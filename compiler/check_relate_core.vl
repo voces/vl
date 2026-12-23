@@ -160,13 +160,13 @@ import {
   annTsOf,
   arenaEditCount,
   arenaEditSlotAt,
-  braceNameStmts,
   callHasTyArgs,
   callTyArgsOf,
   declNameTokOf,
   fnNameIsLambda,
   hasNamedArgs,
   i32ToStr,
+  isBraceName,
   nodeAt,
   nodeChildren,
   nodeChildrenPush,
@@ -182,11 +182,10 @@ import {
   tokLine,
   tokStreamLen,
   tokText,
-  tsKidCount,
-  tsKidStart,
-  tsKids,
-  tsKind,
-  tsText,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
+  tsTextAt,
   tsToName,
   typeofOpOfName,
   udTsRootAt,
@@ -2355,7 +2354,7 @@ export function braceNameNote(at: i32, want: i32): string {
   if at < 0 || at >= P.nodes.length || want < 0 || want >= T.tys.length {
     return ""
   }
-  if !i32ListHas(braceNameStmts, at) { return "" }
+  if !isBraceName(at) { return "" }
   const e = nodeAt(at)
   const w = tyAt(want)
   if e is Ident && w is TyObj {
@@ -4499,14 +4498,13 @@ function applyGenAliasArgs(head: string, inner: string, appIx: i32) {
   }
   const argTys: i32[] = []
   if appIx >= 0 {
-    const astart = tsKidStart[appIx]
-    const acnt = tsKidCount[appIx]
+    const acnt = tsKidN(appIx)
     let ti = 0
     while ti < acnt {
-      const kid = tsKids[astart + ti]
+      const kid = tsKidAt(appIx, ti)
       // The recovery leaf renders `""`, which `splitGenArgs` drops — so `Box<>` is an arity
       // error on both routes, not an unresolved argument.
-      if tsKind[kid] != TS_ERR {
+      if tsKindAt(kid) != TS_ERR {
         const a = tsToTy(kid)
         if a < 0 { return -1 }
         argTys.push(a)
@@ -4730,8 +4728,8 @@ function gaUnionUnwrap(resIx: i32, memoKey: string): i32 {
 // place a written `!T` is kept. Every other position reaches `tsToTy`'s refusing arm,
 // so `A & (B | !C)` — a negation stored inside a union — is refused like any other.
 function tsIsectOperandTy(kid: i32) {
-  if tsKind[kid] == TS_NEG {
-    const inner = tsToTy(tsKids[tsKidStart[kid]])
+  if tsKindAt(kid) == TS_NEG {
+    const inner = tsToTy(tsKidAt(kid, 0))
     if inner < 0 { return -1 }
     return mkNegTy(inner)
   }
@@ -4844,12 +4842,11 @@ export function tsLeafTy(name: string) {
 function builtinCollAppTy(head: string, inner: string, appIx: i32) {
   const argTys: i32[] = []
   if appIx >= 0 {
-    const astart = tsKidStart[appIx]
-    const acnt = tsKidCount[appIx]
+    const acnt = tsKidN(appIx)
     let ti = 0
     while ti < acnt {
-      const kid = tsKids[astart + ti]
-      if tsKind[kid] != TS_ERR {
+      const kid = tsKidAt(appIx, ti)
+      if tsKindAt(kid) != TS_ERR {
         const a = tsToTy(kid)
         if a < 0 { return -1 }
         argTys.push(a)
@@ -5580,12 +5577,11 @@ function annUnionTy(members: i32[], hasNull: boolean): i32 {
 
 function tsToTyReal(ix: i32) {
   if ix < 0 { return -1 }
-  const k = tsKind[ix]
-  if k == TS_TYPEOF { return nameToTyReal(tsText[ix]) }
+  const k = tsKindAt(ix)
+  if k == TS_TYPEOF { return nameToTyReal(tsTextAt(ix)) }
   // An `infer` name is bound only by its arm's type scope (functions.md T9.11).
-  if k == TS_INFER { return tpEnvTyOfName(tsText[ix]) }
-  const start = tsKidStart[ix]
-  const cnt = tsKidCount[ix]
+  if k == TS_INFER { return tpEnvTyOfName(tsTextAt(ix)) }
+  const cnt = tsKidN(ix)
   // An inline union `A | B | null`: a `null` member makes the result nullable, duplicate
   // members collapse, and an unresolved member poisons the whole union (-1) rather than
   // let `assignable` treat the negative sentinel as "accept anything".
@@ -5596,8 +5592,8 @@ function tsToTyReal(ix: i32) {
     let hasNull = false
     let pi = 0
     while pi < cnt {
-      const kid = tsKids[start + pi]
-      const kk = tsKind[kid]
+      const kid = tsKidAt(ix, pi)
+      const kk = tsKindAt(kid)
       if kk == TS_NULL {
         hasNull = true
       } else if kk != TS_ERR {
@@ -5616,7 +5612,7 @@ function tsToTyReal(ix: i32) {
     let acc = -1
     let ii = 0
     while ii < cnt {
-      const operand = tsIsectOperandTy(tsKids[start + ii])
+      const operand = tsIsectOperandTy(tsKidAt(ix, ii))
       if operand < 0 { return -1 }
       if ii == 0 { acc = operand } else { acc = intersectTy(acc, operand) }
       ii = ii + 1
@@ -5627,14 +5623,14 @@ function tsToTyReal(ix: i32) {
   // enforced on one is one a re-render can walk around. `TyErr`, not -1: the diagnosis
   // already stands and -1 would make the caller append a misleading `unknown type`.
   if k == TS_NEG {
-    tErr(negInAnnotationMsg("!" + tsToName(tsKids[start])), annotDiagAt)
+    tErr(negInAnnotationMsg("!" + tsToName(tsKidAt(ix, 0))), annotDiagAt)
     return TY_ERR
   }
   // A parenthesized group `(A)`: strip the parens and re-enter, so a comma group
   // `(A, B)` re-enters on `"A,B"`, matches no arm, and resolves to -1 — a group is a
   // single type or it is nothing.
   if k == TS_PAREN {
-    if cnt == 1 { return tsToTy(tsKids[start]) }
+    if cnt == 1 { return tsToTy(tsKidAt(ix, 0)) }
     return -1
   }
   // A function type `(params)=>ret` — the children are the parameters in order, then
@@ -5645,18 +5641,18 @@ function tsToTyReal(ix: i32) {
     // A lone recovery param renders `""`, so the string arm sees `paramsStr` empty and
     // builds a zero-parameter function; two of them render `","` and do not collapse.
     if pn == 1 {
-      if tsKind[tsKids[start]] == TS_ERR { pn = 0 }
+      if tsKindAt(tsKidAt(ix, 0)) == TS_ERR { pn = 0 }
     }
     let pk = 0
     while pk < pn {
-      const pt = tsToTy(tsKids[start + pk])
+      const pt = tsToTy(tsKidAt(ix, pk))
       if pt < 0 { return -1 }
       ptys.push(pt)
       pk = pk + 1
     }
-    const retIx = tsKids[start + cnt - 1]
+    const retIx = tsKidAt(ix, cnt - 1)
     let rty = TY_NEVER
-    if !(tsKind[retIx] == TS_NAME && spellsNever(tsText[retIx])) {
+    if !(tsKindAt(retIx) == TS_NAME && spellsNever(tsTextAt(retIx))) {
       rty = tsToTy(retIx)
     }
     if rty < 0 { return -1 }
@@ -5667,13 +5663,13 @@ function tsToTyReal(ix: i32) {
   // rule as the literal-expression side. `ast.tsToName` returns `tsText[ix]` verbatim for
   // a `TS_LITSTR` node, matching the string the parser also concatenates into `TypeRef.tyName`.
   if k == TS_LITSTR {
-    const lex = tsText[ix]
+    const lex = tsTextAt(ix)
     return mkLitTy("str", groupInnerOf(lex))
   }
   // An integer-literal type (`0`). A float literal in a type is refused (`floatLitTypeFail`).
   if k == TS_LITNUM {
-    if numLexIsFloat(tsText[ix]) { return floatLitTypeFail(tsText[ix]) }
-    return mkLitTy("int", tsText[ix])
+    if numLexIsFloat(tsTextAt(ix)) { return floatLitTypeFail(tsTextAt(ix)) }
+    return mkLitTy("int", tsTextAt(ix))
   }
   if k == TS_NULL { return TY_NULL }
   // An array type `T[]`. An unresolved element poisons the annotation: `mkArrayTy(-1)`
@@ -5682,12 +5678,12 @@ function tsToTyReal(ix: i32) {
   if k == TS_ARR {
     // A `readonly` marker on this suffix mints the view over the same element — the tree
     // route's twin of `nameToTyReal`'s marker arm.
-    const ro = tsText[ix] == "readonly"
+    const ro = tsTextAt(ix) == "readonly"
     // `u8[]`, `i16[]` — a list element is a storage width's legal position. Matched on the
     // element spelling, since a storage width never resolves as a leaf, which keeps it out of
     // every value position with no context flag threaded through.
-    const aeKid = tsKids[start]
-    const swTy = if tsKind[aeKid] == TS_NAME { subWordTyOfName(tsText[aeKid]) } else { -1 }
+    const aeKid = tsKidAt(ix, 0)
+    const swTy = if tsKindAt(aeKid) == TS_NAME { subWordTyOfName(tsTextAt(aeKid)) } else { -1 }
     if swTy >= 0 {
       if ro { return mkArrayViewTy(swTy) }
       return mkArrayTy(swTy)
@@ -5701,9 +5697,9 @@ function tsToTyReal(ix: i32) {
   // `tsText`; a key `admits(k, "key")` refuses resolves to -1. An unresolved value also poisons the annotation: `mkMapTy(str, -1)`
   // would be indistinguishable from the empty-`Map()` inference hole.
   if k == TS_MAP {
-    const mk = tsLeafTy(tsText[ix])
+    const mk = tsLeafTy(tsTextAt(ix))
     if !admits(mk, "key") { return -1 }
-    const mvTy = tsToTy(tsKids[start])
+    const mvTy = tsToTy(tsKidAt(ix, 0))
     if mvTy < 0 { return -1 }
     return mkMapTy(mk, mvTy, 0)
   }
@@ -5716,19 +5712,19 @@ function tsToTyReal(ix: i32) {
     const ftys: i32[] = []
     let fi = 0
     while fi < cnt {
-      const fdIx = tsKids[start + fi]
+      const fdIx = tsKidAt(ix, fi)
       // A method member in value position — the tree route's half of the refusal
       // `nameToTyReal`'s brace arm raises, so both routes reach one wording. A design
       // rule enforced on only one route is one a re-render can walk around.
-      if tsKind[fdIx] == TS_METHOD {
+      if tsKindAt(fdIx) == TS_METHOD {
         tErr(methodInValuePosMsg(tsToName(fdIx)), annotDiagAt)
         return TY_ERR
       }
-      if tsKind[fdIx] == TS_FIELD {
-        if tsText[fdIx].length > 0 {
-          const fdTy = tsToTy(tsKids[tsKidStart[fdIx]])
+      if tsKindAt(fdIx) == TS_FIELD {
+        if tsTextAt(fdIx).length > 0 {
+          const fdTy = tsToTy(tsKidAt(fdIx, 0))
           if fdTy < 0 { return -1 }
-          fnames.push(tsText[fdIx])
+          fnames.push(tsTextAt(fdIx))
           ftys.push(fdTy)
         }
       }
@@ -5739,10 +5735,10 @@ function tsToTyReal(ix: i32) {
   // A generic alias application `Box<i32>` / `Pair<i32,string>` — substitute the
   // arguments into the declared body. The head is the identifier the parser read,
   // never a slice of a rendered name.
-  if k == TS_APP { return applyGenAliasArgs(tsText[ix], "", ix) }
+  if k == TS_APP { return applyGenAliasArgs(tsTextAt(ix), "", ix) }
   // `TS_NAME` (a bare identifier), and `TS_ERR`, whose `""` text falls through
   // every leaf rung to -1 exactly as `nameToTy("")` does.
-  return tsLeafTy(tsText[ix])
+  return tsLeafTy(tsTextAt(ix))
 }
 
 function nameToTyReal(name: string) {
@@ -16532,12 +16528,11 @@ function unionDeclNeverErr(sx: i32, sd: UnionDecl, variants: string[]) {
   const ops: string[] = []
   const isectRoot = udTsRootAt(sx, 0)
   if isectRoot >= 0 {
-    if tsKind[isectRoot] == TS_ISECT {
-      const opStart = tsKidStart[isectRoot]
+    if tsKindAt(isectRoot) == TS_ISECT {
       let opk = 0
-      while opk < tsKidCount[isectRoot] {
-        opRoots.push(tsKids[opStart + opk])
-        ops.push(tsToName(tsKids[opStart + opk]))
+      while opk < tsKidN(isectRoot) {
+        opRoots.push(tsKidAt(isectRoot, opk))
+        ops.push(tsToName(tsKidAt(isectRoot, opk)))
         opk = opk + 1
       }
     }
