@@ -26,12 +26,7 @@ import {
 import { constLetsAfterParse } from "./const_lets"
 import { modIdAssign, modIdReset, modSuffixOf } from "./modid"
 import { stdRecvRowOf } from "./std_exports"
-import {
-  HOME_SPECS,
-  stdRecvLoad,
-  stdRecvName,
-  stdRecvSpec,
-} from "./std_receivers"
+import { HOME_SPECS } from "./std_receivers"
 import { piBeginFn, piCloseFn, piOpenFn } from "./parse_image_hook"
 // The source-in / bytes-out driver — the interface `scripts/vl-host` embeds against.
 // A real `import`/`export` module that imports the pipeline (lexer → ast → parser →
@@ -189,8 +184,8 @@ import {
   udTsRootAt,
   ufcsAliasAtSite,
   ufcsAliasReset,
-  ufcsHomeMissed,
   ufcsHomeSet,
+  ufcsHomeUsed,
   ufcsImpAdd,
   ufcsModBoundAdd,
   ufcsPlainsOfInto,
@@ -298,6 +293,7 @@ import {
   TPL_INTO_EXPORT,
   TPL_RENDER_EXPORT,
   depFixed,
+  depNameDecls,
   depSpelledIn,
   depStream,
   depUnreached,
@@ -390,8 +386,12 @@ import {
   discLeafScalarAt,
   discLeafTokAt,
 } from "./check_discarded"
-import { isBuiltinCallName, isNumIntrinsicName } from "./check_getter_effects"
-import { T, demangleMsg, nearNamesRead } from "./check_types"
+import {
+  homeMaskOf,
+  isBuiltinCallName,
+  isNumIntrinsicName,
+} from "./check_getter_effects"
+import { T, demangleMsg, nearNameAmong } from "./check_types"
 import {
   expInfMsgAt,
   expInfTokAt,
@@ -510,6 +510,7 @@ import {
   strListIndexOf,
   strMapListPush,
 } from "./listutil"
+import { listMethodNames, strMethodNames } from "./check_suggest"
 import { phaseProbeIsArmed } from "./phase_life"
 import { phaseEnterTop } from "./phase_release_top"
 
@@ -746,6 +747,8 @@ let modAmbValTargets: string[] = []
 // stream, replayable under any later table index. A source change DROPS the key's
 // slot, so an editor re-committing one file cannot bank a slot per keystroke.
 let modCacheKeys: string[] = []
+// Per key in `modCacheKeys`, its slot.
+let modCacheSlots: {[string]: i32} = Map()
 let modCacheSrcs: string[] = []
 let modCacheImpOff: i32[] = []
 let modCacheImpEnd: i32[] = []
@@ -810,13 +813,8 @@ let modCacheDocText: string[] = []
 // The slot holding `key`, or -1. A dropped slot keeps its row but takes the empty
 // key, which no module can carry, so it is skipped here and reused by nothing.
 function modCacheSlotOfKey(key: string): i32 {
-  if key == "" { return -1 }
-  let i = 0
-  while i < modCacheKeys.length {
-    if modCacheKeys[i] == key { return i }
-    i = i + 1
-  }
-  return -1
+  const i = modCacheSlots[key] ?? -1
+  return if i >= 0 && i < modCacheKeys.length && modCacheKeys[i] == key { i } else { -1 }
 }
 // The cache slot for (key, src), or -1. The key has at most one slot, so a source
 // that does not match it is a miss and the slot is the one about to be dropped.
@@ -829,6 +827,7 @@ function modCacheLookup(key: string, src: string): i32 {
 // the cache is transparent, so the cost of a clear is one re-scan per module.
 function modCacheClear(): i32 {
   modCacheKeys = []
+  modCacheSlots = Map()
   modCacheSrcs = []
   modCacheImpOff = []
   modCacheImpEnd = []
@@ -1318,7 +1317,7 @@ export function compileSrc(): i32 {
   // Module mode (H3): a non-empty module table runs the multi-file pipeline
   // (order/validate → parse-merge → rename/rewrite → check/emit). With an EMPTY
   // table (every existing consumer) the single-source path below is untouched.
-  if modKeys.length > 0 { return modCompileHome(1) }
+  if modKeys.length > 0 { return modCompileNear(1) }
   vcLoadToksEntry(vcSource())
   const root = parseProgram()
   if vcParseBlocked() { return 1 }
@@ -1422,7 +1421,7 @@ export function checkSrc(): i32 {
   symSetEnabled(0)
   pipelineReset()
   // Module mode (H3) — see compileSrc; `check` runs the same pipeline minus emit.
-  if modKeys.length > 0 { return modCompileHome(0) }
+  if modKeys.length > 0 { return modCompileNear(0) }
   vcLoadToksEntry(vcSource())
   const root = parseProgram()
   if vcParseBlocked() { return 1 }
@@ -1925,7 +1924,7 @@ export function checkSrcSym(): i32 {
   pipelineReset()
   symCheckedRootIx = -1
   if modKeys.length > 0 {
-    const mrc = modCompileHome(0)
+    const mrc = modCompileNear(0)
     symCheckedRootIx = modLastMerged
     return mrc
   }
@@ -3544,6 +3543,7 @@ function modScanCached(m: i32, key: string, src: string): i32 {
   const reBefore = reExpPublic.length
   const expBefore = expName.length
   modScan(m, src)
+  modCacheSlots[key] = modCacheKeys.length
   modCacheKeys.push(key)
   modCacheSrcs.push(src)
   modCacheImpOff.push(modCacheImpSpec.length)
@@ -4295,13 +4295,12 @@ function modScan(m: i32, src: string): i32 {
   let sawTplHole = false
   let wantHome = 0
   const homeScan = !modKeyIsStd(modKeys[m])
-  if homeScan { stdRecvLoad() }
   let i = 0
   while i < toks.length {
     const k = toks[i].kind
     if homeScan && k == "DOT" && i + 2 < toks.length {
       if toks[i + 1].kind == "IDENT" && toks[i + 2].kind == "LPAREN" {
-        wantHome = wantHome | modHomeMask(toks[i + 1].text)
+        wantHome = wantHome | homeMaskOf(toks[i + 1].text)
       }
     }
     if k == "TEMPLATE_HEAD" {
@@ -4373,34 +4372,32 @@ function modScan(m: i32, src: string): i32 {
   }
   // A built-in head's std home module, when a `.f(` spelling names one of its `self`-exports: the
   // same bare edge, so a method call can reach it with no name imported (E11.4 step 3).
-  let h = 0
-  while h < HOME_SPECS.length {
-    if (wantHome & (1 << h)) != 0 { modInjectEdge(m, HOME_SPECS[h]) }
-    h = h + 1
+  const sureHome = if wantHome == 0 { 0 } else { homeSureMask(toks) }
+  for spec, h in HOME_SPECS {
+    const line = if (sureHome & (1 << h)) != 0 { HOME_SURE_LINE } else { HOME_EDGE_LINE }
+    if (wantHome & (1 << h)) != 0 { modInjectEdge(m, spec, line) }
   }
   return 0
 }
 
-// Whether an injected home edge names a module this merge left out.
-function modHomeHeld(): boolean {
-  let i = 0
-  while i < impMod.length {
-    if impSpecLine[i] == HOME_EDGE_LINE && modHomeIx(impKey[i]) < 0 {
-      return true
-    }
-    i = i + 1
-  }
-  return false
-}
-
-// `modCompile`, again with the home modules merged, or with the dependencies whole, when an answer
-// asks for it.
-function modCompileHome(emit: i32): i32 {
-  modHomeForce = false
+// `modCompile`, again with the home edges followed or not after a wrong first guess, or with the
+// dependencies whole when a diagnostic's near name may be one of the functions left out.
+function modCompileNear(emit: i32): i32 {
   depWhole = false
+  homeOn = i32ListHas(impSpecLine, HOME_SURE_LINE)
+  for key, i in impKey {
+    // A host that brought no such module compiles without it.
+    if !impWritten(i) && modIndexOfKey(key) < 0 { homeOn = false }
+  }
+  homeKept = false
   let rc = modCompile(emit)
-  while rc == HOME_RERUN || rc == DEP_RERUN {
-    if rc == HOME_RERUN { modHomeForce = true } else { depWhole = true }
+  while rc == DEP_RERUN || rc == HOME_RERUN {
+    if rc == DEP_RERUN {
+      depWhole = true
+    } else {
+      homeOn = !homeOn
+      homeKept = homeOn
+    }
     plusLinksClear()
     pipelineReset()
     rc = modCompile(emit)
@@ -4418,37 +4415,98 @@ function modHomeIx(key: string): i32 {
   return -1
 }
 
-// The specifier line an injected home edge carries, which no source line has.
+// The specifier line an injected home edge carries, which no source line has: the second when the
+// call spelled can only be a home method, by what its module declares.
 const HOME_EDGE_LINE = -7
-// Whether this compile follows injected home edges: set for the rerun a home miss asks for.
-let modHomeForce = false
-// `modCompile`'s answer when a method call missed a home module this merge held out.
-const HOME_RERUN = 98
-// Its answer when a diagnostic offered a near name and the parse had left functions out.
+const HOME_SURE_LINE = -8
+// Whether import row `i` stands in the source.
+function impWritten(i: i32): boolean { return impSpecLine[i] > HOME_EDGE_LINE }
+// `modCompile`'s answer when a diagnostic may owe its near name to a function left out.
 const DEP_RERUN = 97
 let depWhole = false
-function depNamesOwed(): boolean {
-  return nearNamesRead && T.diags.length > 0 && depSkipped
-}
+// Whether this compile follows the home edges. A guess, from the edges' lines, until a compile finds
+// it wrong (`homeGuessWrong`): a program is compiled with the edges exactly when a call uses one.
+const HOME_RERUN = 98
+let homeOn = false
+// Whether a compile without the edges asked for them, which settles it.
+let homeKept = false
 
-// Which home modules have a `self`-export `.name(` could reach: bit `k` for `HOME_SPECS[k]`.
-function modHomeMask(name: string): i32 {
-  let out = 0
-  let r = 0
-  while r < stdRecvName.length {
-    if stdRecvName[r] == name {
-      const k = strListIndexOf(HOME_SPECS, stdRecvSpec[r])
-      if k >= 0 { out = out | (1 << k) }
+// The home modules the calls `.f(` in `toks` very likely use, bit `k` for `HOME_SPECS[k]`: `f` names
+// no function or field declared here, and no built-in method unless its receiver is a list literal or a name
+// only bound to lists. A guess at which compile to run first: a wrong one costs a second.
+function homeSureMask(toks: Tok[]): i32 {
+  const own: {[string]: boolean} = Map()
+  const lists: {[string]: boolean} = Map()
+  // Per open `[`, whether it starts a list literal; `lit` answers for the last one closed.
+  const lits: boolean[] = []
+  let lit = false
+  const calls: string[] = []
+  const recvs: string[] = []
+  for i in 0 until toks.length - 2 {
+    const k = toks[i].kind
+    const prev = if i > 0 { toks[i - 1] } else { toks[i] }
+    const next = toks[i + 1]
+    const binds = prev.kind == "IDENT"
+    if k == "FUNCTION" { own[next.text] = true }
+    if (k == "LBRACE" || k == "COMMA" || k == "NEWLINE")
+      && toks[i + 2].kind == "COLON" {
+      own[next.text] = true
     }
-    r = r + 1
+    if k == "LBRACK" {
+      lits.push(!binds && prev.kind != "RPAREN" && prev.kind != "RBRACK")
+    }
+    if k == "RBRACK" { lit = lits.pop() ?? false }
+    if k == "DOT"
+      && toks[i + 2].kind == "LPAREN"
+      && homeMaskOf(next.text) != 0 {
+      calls.push(next.text)
+      recvs.push(if prev.kind == "RBRACK" && lit { "[]" } else { prev.text })
+    }
+    const typed = binds && k == "COLON" && next.kind == "IDENT"
+    const list = typed && toks[i + 2].kind == "LBRACK"
+      || binds && k == "EQUAL" && next.kind == "LBRACK"
+    if list || typed { lists[prev.text] = list && (lists[prev.text] ?? true) }
+  }
+  lists["[]"] = true
+  let out = 0
+  for f, c in calls {
+    const built = strListHas(strMethodNames, f)
+      || strListHas(listMethodNames, f)
+    if !own.has(f) && (!built || (lists[recvs[c]] ?? false)) {
+      out = out | homeMaskOf(f)
+    }
   }
   return out
 }
 
-// Module `m` may need `key` with no name imported: the host fetches it, and the graph follows the
-// edge only when a compile asks for the home modules (`modHomeForce`), so a program whose method
-// calls never reach one compiles as it would with no such edge.
-function modInjectEdge(m: i32, key: string) {
+// The home modules only a home edge names, bit `k` for `HOME_SPECS[k]`.
+function homeOnlyMask(): i32 {
+  let only = 0
+  for key, i in impKey {
+    const m = if impWritten(i) { -1 } else { modIndexOfKey(key) }
+    if m >= 0 && !depWritten[m] {
+      only = only | (1 << strListIndexOf(HOME_SPECS, key))
+    }
+  }
+  return only
+}
+
+// Whether the check found a method in a home module only an edge names and this compile left it out,
+// or found none and this compile merged one.
+function homeGuessWrong(): boolean {
+  const only = if homeKept { 0 } else { homeOnlyMask() }
+  return only != 0 && homeOn == ((ufcsHomeUsed & only) == 0)
+}
+
+// Whether this merge left out a module a held re-export names (`modReach`).
+let modHeld = false
+// Whether a diagnostic may owe its near name to a function or a module left out.
+function depNamesOwed(): boolean {
+  return T.diags.length > 0 && nearNameAmong(depSkipNames, modHeld)
+}
+
+// Module `m` may need `key` with no name imported: an edge no source line writes.
+function modInjectEdge(m: i32, key: string, line: i32) {
   impMod.push(m)
   impSpec.push(key)
   impKey.push(key)
@@ -4456,7 +4514,7 @@ function modInjectEdge(m: i32, key: string) {
   impLocal.push("")
   impNameLine.push(1)
   impNameCol.push(0)
-  impSpecLine.push(HOME_EDGE_LINE)
+  impSpecLine.push(line)
   impSpecCol.push(0)
   impSpecEnd.push(0)
   impSpecChar.push(0)
@@ -5085,6 +5143,58 @@ function modExportOrigin(m: i32, name: string): ModOrigin {
   }
   return { oMod: cm, oName: cn }
 }
+// The modules the program reaches by what it writes, home edges left out.
+let depWritten: boolean[] = []
+// Those this merge holds: `depWritten`, and what home edges add. A module only home edges reach
+// lends its own methods alone: one it re-exports (`std:array`'s `join`) has a home edge of its own
+// to its declaring module wherever it is spelled, so the re-export reaches no further module.
+let modReach: boolean[] = []
+
+function modReachSet() {
+  depWritten = modReachBy(false)
+  modHeld = false
+  modReach = if homeOn { modReachBy(true) } else { depWritten }
+}
+
+// Per module, whether the entry reaches it over the written imports, or with `home` over the home
+// edges too.
+function modReachBy(home: boolean): boolean[] {
+  const all = depWhole || entryIsStdModule()
+  const out: boolean[] = []
+  const edges: i32[][] = []
+  for _ in modKeys {
+    out.push(false)
+    edges.push([])
+  }
+  for key, k in impKey {
+    const d = modIndexOfKey(key)
+    const on = if home { all || depWritten[impMod[k]] || !impReExports(k) } else { impWritten(k) }
+    if d >= 0 && on { edges[impMod[k]].push(d) }
+  }
+  const work = [0]
+  while work.length > 0 {
+    const m = work.pop()
+    if !out[m] {
+      out[m] = true
+      for d in edges[m] { work.push(d) }
+    }
+  }
+  return out
+}
+
+// Whether import row `k` is one name of an `export { … } from` list whose module is a std home.
+function impReExports(k: i32): boolean {
+  if !strListHas(HOME_SPECS, impKey[k]) { return false }
+  for m, r in reExpMod {
+    if m == impMod[k]
+      && reExpKey[r] == impKey[k]
+      && reExpLocal[r] == impLocal[k] {
+      return true
+    }
+  }
+  return false
+}
+
 // Visits module `m`: resolves and validates its imports (unsupported specifier,
 // unresolvable key, cycle back-edge, name-not-exported), recursing into deps first.
 // The DFS recurses once per import-chain link, so an adversarially deep chain is
@@ -5094,7 +5204,7 @@ function modVisit(m: i32, depth: i32): i32 {
   modState[m] = 1
   let i = 0
   while i < impMod.length {
-    if impMod[i] == m && (impSpecLine[i] != HOME_EDGE_LINE || modHomeForce) {
+    if impMod[i] == m {
       const spec = impSpec[i]
       const key = impKey[i]
       if key == "" {
@@ -5138,7 +5248,9 @@ function modVisit(m: i32, depth: i32): i32 {
         }
       } else {
         const d = modIndexOfKey(key)
-        if d < 0 {
+        if d >= 0 && !modReach[d] {
+          modHeld = homeOn
+        } else if d < 0 {
           modDiagSpan(
             m,
             impSpecLine[i],
@@ -5250,7 +5362,7 @@ function modMissingImportIndex() {
   const wLocal: string[] = []
   let wi = 0
   while wi < impMod.length {
-    if impSpecLine[wi] != HOME_EDGE_LINE {
+    if impWritten(wi) {
       wMod.push(impMod[wi])
       wKey.push(impKey[wi])
       wSpec.push(impSpec[wi])
@@ -5303,6 +5415,7 @@ function modOrderGraph(): i32 {
     s = s + 1
   }
   modMissingImportIndex()
+  modReachSet()
   modVisit(0, 0)
   if modDiags.length > 0 {
     // Tokenless (no tokens are loaded yet): position, span + owner ride the
@@ -5525,8 +5638,8 @@ function modCompile(emit: i32): i32 {
   lazyReach()
   const roots = modParseAll()
   depSkip = []
-  // A rerun for a home module reads the scanned streams again.
-  if modOneShot != 0 && !modHomeHeld() { modCacheClear() }
+  // A rerun reads the scanned streams again.
+  if modOneShot != 0 && (homeKept || homeOnlyMask() == 0) { modCacheClear() }
   // The same stage-1 rule the single-source paths use, so a file does not lose
   // type feedback merely by gaining an `import` (see `vcParseBlocked`). The
   // quantifier spans the WHOLE graph — one lossy diagnostic in any module stops
@@ -5546,12 +5659,12 @@ function modCompile(emit: i32): i32 {
   const merged = modMergeRoots(roots)
   modLastMerged = merged
   nodePruneReset()
-  if lazyCheckNow() { lazyStartSet(roots, merged) }
+  if depMods.length > 0 { lazyStartSet(roots, merged) }
   csPreMintLocs()
   expInfSetEntryStd(entryIsStdModule())
   expInfSetReExports(reExpTarget, reExpName)
   checkProgram(merged)
-  if ufcsHomeMissed && !modHomeForce && modHomeHeld() { return HOME_RERUN }
+  if homeGuessWrong() { return HOME_RERUN }
   if depNamesOwed() { return DEP_RERUN }
   checkMemSharedOrigin()
   plusLinksBank()
@@ -5563,6 +5676,7 @@ function modCompile(emit: i32): i32 {
   liveFreeze()
   initMovesApply()
   elabPrepare(merged)
+  if !homeOn && T.diags.length > 0 && homeGuessWrong() { return HOME_RERUN }
   if depNamesOwed() { return DEP_RERUN }
   if T.diags.length > 0 { return 2 }
   if emit == 0 {
@@ -5602,10 +5716,12 @@ function modCompile(emit: i32): i32 {
   return 0
 }
 
-// Whether this compile leaves the dependency declarations it cannot reach unread. An editor's
-// check keeps every std body: completion offers each std declaration from its checked facts
-// (lazy-check.md, Scope).
-function lazyCheckNow(): boolean { return lazyCheckOn && !entryIsStdModule() }
+// Whether this compile leaves the declarations of module `m` it cannot reach unread. An editor's
+// check keeps every body of a std module the program imports: completion offers each declaration
+// from its checked facts (lazy-check.md, Scope).
+function lazyMod(m: i32): boolean {
+  return modIsDep(m) && (lazyCheckOn || !depWritten[m])
+}
 
 // Whether module `m` is a dependency (diagnostics.md D4.7): a std module, or one whose root is not
 // the entry's. A host that stages no root makes every other module the project's.
@@ -5617,11 +5733,11 @@ function modIsDep(m: i32): boolean {
 
 // Per module, whether it is a dependency; the names the project reaches a dependency's declaration
 // by; per module, the token ranges of the dependency functions nothing reaches, which
-// `vcLoadToksMod` leaves out; and whether there are any.
+// `vcLoadToksMod` leaves out; and those functions' names.
 let depMods: boolean[] = []
 let depSpelled: {[string]: boolean} = Map()
 let depSkip: i32[][] = []
-let depSkipped = false
+let depSkipNames: string[] = []
 
 // Module `m`'s tokens: the scan's when it kept them.
 function modTokens(m: i32): Tok[] {
@@ -5682,13 +5798,16 @@ function lazyReach() {
   depMods = []
   depSpelled = Map()
   depSkip = []
-  depSkipped = false
-  if !lazyCheckNow() { return }
-  for _, m in modKeys { depMods.push(modIsDep(m)) }
+  depSkipNames = []
+  if entryIsStdModule() { return }
+  for _, m in modKeys { depMods.push(lazyMod(m)) }
   const deps: i32[] = []
   const streams: DepStream[] = []
   depOpenDrop(deps, streams, lets)
   if deps.length == 0 { return }
+  for m, j in deps {
+    if !depWritten[m] { depNameDecls(streams[j]) }
+  }
   let hole = false
   for m in modOrder {
     if !depMods[m] && depSpelledIn(modTokens(m), depSpelled) { hole = true }
@@ -5710,13 +5829,20 @@ function lazyReach() {
   for _ in modKeys { depSkip.push([]) }
   for ranges, j in depUnreached(streams, depSpelled, hole, lets) {
     depSkip[deps[j]] = ranges
-    if ranges.length > 0 { depSkipped = true }
+    const s = streams[j]
+    let r = 0
+    for at, k in s.starts {
+      if r < ranges.length && ranges[r] == at {
+        depSkipNames.push(s.fns[k])
+        r = r + 2
+      }
+    }
   }
 }
 
 // The lazy check's starting set: a dependency's body the reach over its statements leaves out is pruned.
-// Roots: each dependency statement but a function, and each another module reaches (`depSpelled`). A miss
-// costs time: the check's demand unprunes it.
+// Roots: each dependency statement but a function, and each function the project spells the name of
+// (`depSpelled`). A miss costs time: the check's demand unprunes it.
 function lazyStartSet(roots: i32[], merged: i32) {
   const m = nodeAt(merged)
   if !(m is Program) { return 0 }
@@ -5740,12 +5866,11 @@ function lazyStartSet(roots: i32[], merged: i32) {
     const nd = nodeAt(st)
     // Any statement but a function is read (D4.7), so is a root.
     const quiet = nd is FuncDecl
-    // A project module's imports stay in the list, which tells the reach the program is modular.
-    if nd is ImportDecl && !isDep.has(st) { depStmts.push(st) }
     if isDep.has(st) {
       depStmts.push(st)
-      const nm = rfDeclName(st)
-      if !quiet || depSpelled.has(rfStem(nm)) { reachRoots[st] = true }
+      if !quiet || depSpelled.has(rfStem(rfDeclName(st))) {
+        reachRoots[st] = true
+      }
     }
     // A top-level binding is decided by its writes, a `let`'s own and any path under a `const`
     // (T2.5's width, adopted records, held functions), so every writer of a read one is checked.
@@ -6156,10 +6281,7 @@ function modNoteUfcsImportCand(m: i32, base: string, mangled: string): i32 {
 function modKeyIsEntryImported(key: string): boolean {
   let i = 0
   while i < impMod.length {
-    if impMod[i] == 0
-      && impKey[i] == key
-      && impSpec[i] != ""
-      && impSpecLine[i] != HOME_EDGE_LINE {
+    if impMod[i] == 0 && impKey[i] == key && impSpec[i] != "" && impWritten(i) {
       return true
     }
     i = i + 1
