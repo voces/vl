@@ -5142,37 +5142,25 @@ function cboxNoInitMsg(nm: string) {
     + " one"
 }
 
-// The frame's `let`s with an initializer that a nested function captures where it can run before
-// the initializer: the function sits before the `let` in the arena, or a read of its name does
-// (an earlier statement, or the initializer itself). A literal `const` folds.
+// The frame's `let`s that a nested function captures where it can run before the declaration: the
+// function is made or first reached ahead of the `let` in the order the frame runs.
 function cboxLateLets(body: i32, dlets: i32[]): i32[] {
   const out: i32[] = []
-  // The first arena position each declaration is read at in the frame, taken once on first need.
-  const firstRead: {[i32]: i32} = Map()
-  let firstReadTaken = false
+  const at: {[i32]: i32} = Map()
   for d in dlets {
     const ld = nodeAt(d)
-    if (
-      !(ld is LetDecl)
-      || ld.letInit < 0
-      || (cboxKind[d] ?? CBOX_LET) != CBOX_LET
-    ) {
-      continue
-    }
-    if ld.letKw == "const" && cboxLitInit(ld.letInit) { continue }
+    if !(ld is LetDecl) || (cboxKind[d] ?? CBOX_LET) != CBOX_LET { continue }
     let late = false
     let ci = cboxCapHead[d] ?? -1
     while ci >= 0 && !late {
-      const f = if ci < cboxCapFn.length { cboxCapFn[ci] } else { -1 }
-      const fd = if f >= 0 { nodeAt(f) } else { null }
-      if fd is FuncDecl && f < d { late = true }
-      if !late && fd is FuncDecl && fd.fnName != "" {
-        if !firstReadTaken {
-          cboxFirstReads(body, firstRead)
-          firstReadTaken = true
-        }
-        if (firstRead[f] ?? d) < d { late = true }
+      if at.length == 0 {
+        const fns: {[i32]: boolean} = Map()
+        cboxNamedFns(body, fns)
+        cboxRunOrder(body, at, fns)
       }
+      const f = if ci < cboxCapFn.length { cboxCapFn[ci] } else { -1 }
+      const own = at[d] ?? 0
+      late = (at[f] ?? own) < own
       ci = cboxCapNext[ci]
     }
     if late { out.push(d) }
@@ -5180,25 +5168,29 @@ function cboxLateLets(body: i32, dlets: i32[]): i32[] {
   return out
 }
 
-// Whether `ix` is a literal, which a `const` folds wherever it is read.
-function cboxLitInit(ix: i32): boolean {
-  const n = nodeAt(ix)
-  return n is NumLit || n is StrLit || n is BoolLit
-}
-
-// Records in `out` the lowest arena position each declaration is read at in the subtree at `ix`.
-function cboxFirstReads(ix: i32, out: {[i32]: i32}) {
+// Adds each function declared by name in the subtree at `ix` to `fns`.
+function cboxNamedFns(ix: i32, fns: {[i32]: boolean}) {
   if ix < 0 { return }
   const n = nodeAt(ix)
-  if n is Ident {
-    const d = identDeclOf(ix)
-    if ix < (out[d] ?? ix + 1) { out[d] = ix }
-  }
-  for c in nodeChildren(ix) { cboxFirstReads(c, out) }
+  if n is FuncDecl && n.fnName != "" { fns[ix] = true }
+  for k in nodeChildren(ix) { cboxNamedFns(k, fns) }
+}
+
+// Numbers the nodes of the subtree at `ix` in the order they run, a node after its children. A
+// function in `fns` is numbered, with all it names, where it is first named or where it stands,
+// whichever comes first.
+function cboxRunOrder(ix: i32, at: {[i32]: i32}, fns: {[i32]: boolean}) {
+  if ix < 0 || at.has(ix) { return }
+  const n = nodeAt(ix)
+  if n is FuncDecl { at[ix] = at.length }
+  const to = if n is Ident { identDeclOf(ix) } else if n is Call { memberDeclOf(ix) } else { -1 }
+  if to >= 0 && fns.has(to) { cboxRunOrder(to, at, fns) }
+  for k in nodeChildren(ix) { cboxRunOrder(k, at, fns) }
+  if !(n is FuncDecl) { at[ix] = at.length }
 }
 
 // Splits late `let` `d`: its declaration moves to the head of its block, annotated and with no
-// initializer, and its place takes the assignment of the initializer. False where `d` is not a
+// initializer, and its place takes the assignment of its initializer, if it has one. False where `d` is not a
 // statement of a block in the frame body `body`.
 function cboxSplitLate(body: i32, d: i32): boolean {
   const blk = cboxBlockHolding(body, d)
@@ -5207,21 +5199,36 @@ function cboxSplitLate(body: i32, d: i32): boolean {
   const ty = nodeTyAt(if ld.letType >= 0 { ld.letType } else { ld.letInit }, -1)
   if ty < 0 { return false }
   if ld.letType < 0 { ld.letType = synthTypeRefOfTy(ty, -1) }
-  const tgt = mkIdent(ld.letName, -1)
-  identFromDecl(tgt, d)
-  nodeTyRecord(tgt, ty)
-  const asg = mkBinary("=", tgt, ld.letInit, -1)
-  nodeTyRecord(asg, ty)
-  nodeSrcNote(asg, d)
-  ld.letInit = -1
-  cboxLateCells[d] = 1
   const b = nodeAt(blk)
   if !(b is Block) { return false }
+  let asg = -1
+  if ld.letInit >= 0 {
+    const tgt = mkIdent(ld.letName, -1)
+    identFromDecl(tgt, d)
+    nodeTyRecord(tgt, ty)
+    asg = mkBinary("=", tgt, ld.letInit, -1)
+    nodeTyRecord(asg, ty)
+    nodeSrcNote(asg, d)
+    ld.letInit = -1
+    cboxLateCells[d] = 1
+  }
   const out: i32[] = [d]
-  for st in b.blkStmts { out.push(if st == d { asg } else { st }) }
+  for st in b.blkStmts {
+    if st != d { out.push(st) } else if asg >= 0 { out.push(asg) }
+  }
   b.blkStmts = out
   plCacheBust()
   return true
+}
+
+// Makes each `let` a block of `body` declares that its functions can read before its initializer
+// runs a cell from the block's entry, unset until the initializer writes it; pushed to `alam`.
+function cboxSplitLates(body: i32, dlets: i32[], alam: i32[]) {
+  const had = alam.length
+  for d in cboxLateLets(body, dlets) {
+    if cboxSplitLate(body, d) { alam.push(d) }
+  }
+  if alam.length > had { cboxNoteLateReaders(body, "", false) }
 }
 
 // The block in the frame body `ix` that holds `d` as one of its statements, or -1. A nested
@@ -5291,12 +5298,9 @@ function cboxScalarLets(
       const ld = nodeAt(d)
       // A `let` with no init takes a cell whose reads trap until the first write.
       if ld is LetDecl && ld.letInit >= 0 {
-        let ty = -1
-        if ld.letType >= 0 {
-          ty = nodeTyIxOf(ld.letType)
-        } else {
-          ty = nodeTyIxOf(ld.letInit)
-        }
+        const ty = nodeTyIxOf(
+          if ld.letType >= 0 { ld.letType } else { ld.letInit },
+        )
         const pn = tyPrimNameOf(ty)
         if (
           pn == "i32"
@@ -5345,16 +5349,7 @@ export function captureBoxRewrite(_stmts: i32[]) {
         pi = pi + 1
       }
       cboxScan(fn.fnBody, 0, dlets, alam)
-      // A `let` a block's function can read before its initializer runs is a cell from the
-      // block's entry, unset until the initializer writes it.
-      let split = false
-      for d in cboxLateLets(fn.fnBody, dlets) {
-        if cboxSplitLate(fn.fnBody, d) {
-          alam.push(d)
-          split = true
-        }
-      }
-      if split { cboxNoteLateReaders(fn.fnBody, "", false) }
+      cboxSplitLates(fn.fnBody, dlets, alam)
       const cdecls: i32[] = []
       const tys: i32[] = []
       const cands = cboxScalarLets(dlets, alam, cdecls, tys)
@@ -5416,7 +5411,10 @@ function cboxModuleFrame() {
   const alam: i32[] = []
   let si = 0
   while si < startStmts.length {
-    cboxScan(startStmts[si], 0, dlets, alam)
+    const own: i32[] = []
+    cboxScan(startStmts[si], 0, own, alam)
+    cboxSplitLates(startStmts[si], own, alam)
+    for d in own { dlets.push(d) }
     si = si + 1
   }
   const none: i32[] = []
