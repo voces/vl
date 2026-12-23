@@ -253,7 +253,9 @@ read back from its rep, which names whichever type laid out alike first. A block
 other elements than its loop, or skips a trap its loop would hit: the copy runs only when one
 checked helper proves the loop's ranges and order, and otherwise the loop runs as written. A lowered
 type test that answers by a tag two members share. A value box, unbox, niche read, number widening or
-atom decode written two ways: one node carries them all, and its op names what is written. An importer's emit depending on a body outside
+atom decode written two ways: one node carries them all, and its op names what is written. An atom id
+read as a string, or a string as an id, because a reader judged the storage by its narrowed type. An
+importer's emit depending on a body outside
 its module's emit interface. A trap reason mixed into the program's output: a pipe or a test would
 capture it as output, and no host could tell the two apart. An identity-free value of constants
 rebuilt at every evaluation. A walk over a constant list that reads a value the list no longer
@@ -292,11 +294,12 @@ row. Whether a push writes into a stand-in for the list it names
 (`compiler/wasmEmit.vl:listPushLost`) is asked at lowering, where the fitted empty lists are first
 known, until the builder decides the fit.
 
-A read of an atom's storage, whichever storage it is, yields the id to a consumer that asks for the
-cell and the member string to any other. A local, a captured name and a field answer it in their own
-read (`cell` in `compiler/ir_build.vl:capturedAtom`). A map entry's id is asked by the delivery
-(`atomReadInto`), and an entry `==` narrowed to a member misses by name when delivered to a union
-box, until `mapGetAt` takes the consumer's ask as the others do.
+A read of a non-null atom's storage yields the id to a consumer that asks for the cell or decodes it
+itself, and the member string to any other: a list element and a map entry by the storage
+`compiler/emit_classify.vl:idxReadIsLitAtom` names, a local and a captured name by `cell`
+(`compiler/ir_build.vl:capturedAtom`). Refused by name until they follow it: a `K | null` capture or
+map entry tested equal to one member, and a capture of a loop variable or of a `const` bound under
+such a test.
 
 Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
 decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ
