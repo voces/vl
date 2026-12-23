@@ -109,7 +109,7 @@ construct starts at (`fitsAt`), not from its indent.
 
 ## Interface
 
-- **The parse gate:** `compiler/parser.vl:fmtFixedDiagCount`, the parse diagnostics the formatter
+- **The parse gate:** `compiler/parser.vl:parseProgramFaithful`, whose `fmtFixed` counts the parse diagnostics the formatter
   may print through because its reprint is the fix (a missing separator it inserts, an import below
   the code it hoists); `compiler/driver.vl:formatSrc` refuses an unchanged output that had one.
 - **Producers:** `compiler/format.vl:trailerAt` (the comment anchored at a token's end offset);
