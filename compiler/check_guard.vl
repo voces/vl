@@ -42,8 +42,27 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  hasNamedArgs,
   nodeAt,
+  orderArgsByParamNames,
 } from "./ast"
+import { memberCalleeFn, recvTyOf } from "./check_callee"
+import { identFnDeclOf } from "./check_scopes"
+import {
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  tyAt,
+} from "./check_types"
+import { i32ListIndexOf } from "./listutil"
 
 // The `is`-guard alternative rows (indices into `holeAlt*`) whose then-branch is currently
 // being checked. A `return` inside one is reached only by an argument that satisfies the
@@ -58,10 +77,10 @@ export function guardAltStackPush(v: i32) { return guardAltStack.push(v) }
 
 // Inferred type-guard functions: a named function whose body is exactly
 // `return <null-test-on-a-param>` becomes a guard, so calling it in a condition narrows the
-// argument's null-ness. Parallel arrays: the guard's name, the tested param's index, and 1 when
-// the non-null branch is the then arm (`self != null`), 0 when it is the else (`p == null`).
-export let guardNames: string[] = []
-export function guardNamesPush(v: string) { return guardNames.push(v) }
+// argument's null-ness. Parallel arrays: the guard's declaration, the tested param's index, and
+// 1 when the non-null branch is the then arm (`self != null`), 0 when it is the else (`p == null`).
+export let guardDecls: i32[] = []
+export function guardDeclsPush(v: i32) { return guardDecls.push(v) }
 
 export let guardParamIdxs: i32[] = []
 export function guardParamIdxsPush(v: i32) { return guardParamIdxs.push(v) }
@@ -82,41 +101,71 @@ export function nullCmpPlace(condIx: i32) {
   return -1
 }
 
-// The argument place a guard call narrows in the branch where its non-null side is `wantThen`
-// (1 for then, 0 for else), or -1: not a registered guard call, wrong direction, or no stable
-// argument. Handles the inline form (`present(v)`) and the UFCS form (`v.present()`, where the
-// receiver fills the guard's `self` param 0).
-export function guardCallPlace(cond: Call, wantThen: i32) {
-  if cond.callFn < 0 { return -1 }
-  const cfn = nodeAt(cond.callFn)
-  let gname = ""
-  let gRecv = -1
-  if cfn is Ident {
-    gname = cfn.identName
-  } else if cfn is Member {
-    gname = cfn.memProp
-    gRecv = cfn.memObj
+// The argument place guard call `callIx` narrows in the branch where its non-null side is
+// `wantThen` (1 for then, 0 for else), or -1: the function the call runs is no registered guard,
+// it tests the other way, or the call passes no such argument. A method's receiver is argument 0.
+export function guardCallPlace(callIx: i32, wantThen: i32): i32 {
+  const c = nodeAt(callIx)
+  if guardDecls.length == 0 || !(c is Call) || c.callFn < 0 { return -1 }
+  const cf = nodeAt(c.callFn)
+  let gi = -1
+  const open = cf is Member && guardRecvOpen(recvTyOf(cf.memObj))
+  if cf is Member && open {
+    // What the call runs is each instance's answer, so the last guard of the spelled name stands
+    // for all, in the order its arguments are written.
+    gi = guardNamed(cf.memProp)
+  } else {
+    const d = if cf is Member { memberCalleeFn(c.callFn, callIx) } else { identFnDeclOf(c.callFn) }
+    gi = if d >= 0 { i32ListIndexOf(guardDecls, d) } else { -1 }
   }
-  if gname == "" { return -1 }
-  const gi = guardIndexOf(gname)
-  if gi < 0 { return -1 }
-  if guardThens[gi] != wantThen { return -1 }
-  const pIdx = guardParamIdxs[gi]
-  const cargs = cond.callArgs
-  if gRecv >= 0 {
-    if pIdx == 0 { return gRecv }
-    if pIdx - 1 < cargs.length { return cargs[pIdx - 1] }
-    return -1
-  }
-  if pIdx < cargs.length { return cargs[pIdx] }
-  return -1
+  if gi < 0 || guardThens[gi] != wantThen { return -1 }
+  const at = guardParamIdxs[gi]
+  const off = if cf is Member { 1 } else { 0 }
+  if cf is Member && at == 0 { return cf.memObj }
+  const args = if open { c.callArgs } else { guardArgsInOrder(c, guardDecls[gi], off) }
+  return if at - off < args.length { args[at - off] } else { -1 }
 }
 
-// The innermost guard registration for `name`, or -1 (not a guard).
-function guardIndexOf(name: string) {
-  let i = guardNames.length - 1
+// Call `c`'s arguments by the parameter of `decl` each fills, from parameter `off` on.
+function guardArgsInOrder(c: Call, decl: i32, off: i32): i32[] {
+  const f = nodeAt(decl)
+  if !hasNamedArgs(c.callArgNames) || !(f is FuncDecl) { return c.callArgs }
+  const names: string[] = []
+  for p in f.fnParams.slice(off) {
+    const pn = nodeAt(p)
+    if pn is Param { names.push(pn.parName) }
+  }
+  return orderArgsByParamNames(names, c.callArgs, c.callArgNames)
+}
+
+// Whether an instance can give a receiver of type `ty` a member the body cannot see: `ty` is
+// unknown, or it or a member of its union is a hole or a type parameter.
+function guardRecvOpen(ty: i32): boolean {
+  if ty < 0 { return true }
+  const t = tyAt(ty)
+  match t {
+    TyVar => {
+      return true
+    }
+    TyNullable => {
+      return guardRecvOpen(t.nInner)
+    }
+    TyUnion => {
+      for m in t.uMembers {
+        if guardRecvOpen(m) { return true }
+      }
+    }
+    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyLit | TyNeg => {}
+  }
+  return false
+}
+
+// The last guard registered under the declared name `name`, or -1.
+function guardNamed(name: string): i32 {
+  let i = guardDecls.length - 1
   while i >= 0 {
-    if guardNames[i] == name { return i }
+    const g = nodeAt(guardDecls[i])
+    if g is FuncDecl && g.fnName == name { return i }
     i = i - 1
   }
   return -1
@@ -177,7 +226,7 @@ export function guardFactOf(exprIx: i32, paramNames: string[]) {
 
 export function guardReset() {
   guardAltStack = []
-  guardNames = []
+  guardDecls = []
   guardParamIdxs = []
   return guardThens = []
 }
