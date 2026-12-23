@@ -200,9 +200,9 @@ of its holes.
 5. **Uncalled holes.** A hole function no call reaches has no instance. An argument made only of
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
 6. **Joined empty lists.** An open list joined with a typed one is a join row
-   (`compiler/check_open_join.vl:openListJoin`), settled at the program's end. A join in written text
-   fixes its members (`compiler/check_relate_core.vl:joinIsWritten`), whose literals carry no open
-   mark. Not yet: a join answered at a call's types fixes none, so its tests read the mark.
+   (`compiler/check_open_join.vl:openListJoin`), settled at the program's end. The code that joins
+   the arms a body writes says so (`compiler/check_relate_core.vl:joinWrittenSet`), and that row fixes
+   its members, whose literals carry no open mark. Not yet: a row over a call's join fixes none.
 7. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
    shared by every write and value use through the narrowed row. A test an unwritten collection passes vacuously ([records.md
    §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a

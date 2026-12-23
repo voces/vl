@@ -113,7 +113,6 @@ import {
   FieldDef,
   FieldInit,
   ForIn,
-  ForRange,
   FuncDecl,
   Ident,
   IfStmt,
@@ -732,7 +731,6 @@ import {
   objLacksField,
   objNameSetOfRow,
   objRowNamesDistinct,
-  pinSiteNow,
   primNameStr,
   softenLitTy,
   strLitAsSet,
@@ -2961,19 +2959,25 @@ function joinTysAcc(acc: JoinAcc, a: i32, b: i32): i32 {
   return joinTysRule(acc, a, b, apart)
 }
 
-// Whether a join of lists `a` and `b` made now is the written text's, whose types no call gives: the
-// node in check joins its own arms, elements, returns or breaks. A call or an operator in check joins
-// its callee's arms at that call's types.
-function joinIsWritten(a: i32, b: i32): boolean {
-  const n = if pinSiteNow >= 0 { nodeAt(pinSiteNow) } else { null }
-  const own = n is IfStmt
-    || n is MatchExpr
-    || n is ArrayLit
-    || n is RetStmt
-    || n is WhileStmt
-    || n is ForRange
-    || n is ForIn
-  return own && ownTextChecked() && !tyHasTyVar(a) && !tyHasTyVar(b)
+// Whether the next join is one the text being checked writes: its own arms, elements, returns or
+// breaks meet there. The join takes the flag, so one it leads to, as a function value's body answered
+// at the join's types, is not written.
+let joinWritten = false
+export function joinWrittenSet(on: boolean) {
+  joinWritten = on && ownTextChecked()
+}
+
+// `joinArmLit` for two arms the text being checked joins (`joinWrittenSet`).
+export function joinArmWritten(
+  a: i32,
+  aLit: boolean,
+  b: i32,
+  bLit: boolean,
+): i32 {
+  joinWrittenSet(true)
+  const j = joinArmLit(a, aLit, b, bLit)
+  joinWrittenSet(false)
+  return j
 }
 
 // The join mark a join under rule `apart` records: 2 keeps its members apart at each pin, 1
@@ -2987,6 +2991,8 @@ function joinTysRule(acc: JoinAcc, a: i32, b: i32, apart: boolean): i32 {
   const fixA = njFixA
   const fixB = njFixB
   njFixSet(false, false)
+  const written = joinWritten
+  joinWritten = false
   if a < 0 { return b }
   if b < 0 { return a }
   // A storage element variable beside another type joins as its bound; each arm is then
@@ -3006,9 +3012,9 @@ function joinTysRule(acc: JoinAcc, a: i32, b: i32, apart: boolean): i32 {
   // parameter, union, container or record.
   if a == b && !apart && tyAt(a) is TyPrim { return a }
   // An open list beside a fixed one is a join row recording the open one, which end of check pins
-  // where the join is the written text's or a write reaches the joined value, and tags otherwise.
+  // where the text writes the join or a write reaches the joined value, and tags otherwise.
   const olj = openListJoin(a, b)
-  if olj >= 0 && joinIsWritten(a, b) { openJoinFix(olj, a, b) }
+  if olj >= 0 && written && !tyHasTyVar(olj) { openJoinFix(olj, a, b) }
   if olj >= 0 { return olj }
   // A join is a destination for both sides: an empty `[]` / `Map()` arm takes its sibling's
   // element type, in either order, so the literal is built at the type it flows into.
@@ -17257,6 +17263,7 @@ export function shiftFitWidth(lt: i32, rt: i32): i32 {
 // Restores this module's per-compile globals to their initial values, as a fresh instance
 // has them (`checkStateReset`).
 export function checkRelateCoreStateReset() {
+  joinWritten = false
   lookInOperand = []
   tsvA = []
   tsvB = []
