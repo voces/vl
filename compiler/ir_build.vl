@@ -1,3 +1,5 @@
+import { recCallHeld } from "./check_rec_fresh"
+import { monoCloCoerceSetFes } from "./emit_state"
 import { instReadsHeldUnwritten } from "./inst_built_row"
 import { exprIsBool } from "./emit_closure_sites"
 import { flatDecide } from "./ir_flat"
@@ -8,6 +10,10 @@ import { primTyIxOfName } from "./check_decl_scan"
 import { buildTimeValue } from "./mem_layout"
 import {
   boxOpOf,
+  convCopy,
+  listCopyIsSole,
+  listCopyOp,
+  mapUnboxOp,
   nicheOp,
   opNamesNone,
   rowHeap,
@@ -22,6 +28,7 @@ import { tplIntHoleArg, tplIntoSlot } from "./tpl_hole"
 import {
   DAtomStr,
   DBox,
+  DConv,
   DNumUnion,
   DRebox,
   DStrAtom,
@@ -45,6 +52,7 @@ import {
   mfResultKindOf,
   parentBindingFrameArenaOf,
   parentBindingOf,
+  spreadSrcAtomTexts,
   tyArrayElemOrNeg,
 } from "./emit_classify"
 import { valKeyWalkCode } from "./map_shapes"
@@ -77,19 +85,38 @@ import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import {
+  convAdmitsNull,
+  convAlike,
+  convArm,
+  convArmOfBoxed,
+  convHeap,
+  convNiche,
+  convNonNull,
+  convOpSplits,
+  convOpTakes,
+  convRowListTy,
+  convSpine,
+  convSplits,
+  convTakes,
   eqRepClaimed,
+  eqRepElem,
   eqRepKind,
   eqRepUnionClaimed,
   eqRepValClaimed,
+  eqUnionMembersRaw,
   listRepHeaps,
 } from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
 import { irDce } from "./ir_dce"
 import {
+  elemRecArm,
   injectLitArm,
   injectRecArm,
   injectRecPlan,
   recArmTagIn,
+  tagOfTy,
+  unionArmOf,
+  unionArmOfTy,
   unionBankRetagOf,
 } from "./ir_union"
 import {
@@ -156,6 +183,7 @@ import {
   irTyCount,
   listElemDecide,
   memberUnitAtTy,
+  repHoldsMap,
   slotOwnTy,
   startPosOf,
 } from "./ir_fnrep"
@@ -218,7 +246,6 @@ import {
   listFitShadowTyOf,
   mfCallbackSigOf,
   nulUnitPlaceReadAt,
-  spreadGroupConverts,
 } from "./wasmEmit"
 import {
   ctnArmsAt,
@@ -508,6 +535,7 @@ import {
   movesAlike,
   numKindOf,
   u8sSame,
+  valtypeHeapIdx,
 } from "./ir_verify"
 import {
   cloListUndeclaredTakes,
@@ -672,8 +700,6 @@ import {
   plainCoalesceAt,
   pushManyRunBuild,
   pushManyRunLit,
-  recCopyReReads,
-  recCopyReadsOnce,
   recMemberCallKey,
   recordFitPlanOf,
   recvReadsListPayload,
@@ -830,6 +856,7 @@ import {
   fnCloCoerceAtNode,
   instTyOrSelf,
   listCopyArmAt,
+  listLandsTy,
   narrowedArmNeedsUnbox,
   recCopyCrossesTag,
   recCopyDstTyAt,
@@ -968,7 +995,6 @@ import {
   captureNamesOf,
   captureValKind,
   captureValStructIdx,
-  catWidenSideOfBin,
   cbIdentNamesFn,
   cloSigKeyExt,
   declaredIndexAt,
@@ -1232,7 +1258,6 @@ import {
   tyAt,
   tyElemOf,
   tyHasHole,
-  tyIsRecord,
   tyLitMemberTexts,
   tyScalarBasePrim,
   tyToStr,
@@ -6113,12 +6138,12 @@ function ifValueJoin(b: i32[], n0: IfStmt, ix0: i32, rep: i32, ty0: i32): Opnd {
   if ibMiss != "" { return irBMiss(ibMiss) }
   // Innermost first: link `k` is written into its block, which is link `k - 1`'s `else`, and
   // its out is that link's value.
-  // A record join whose plan names another row than its rep's is decided at its rep's
+  // A record or list join whose plan names another row than its rep's is decided at its rep's
   // (`ifRefJoinAtRep`); one the plan holds opens at the plan the lowering reads.
-  const pj = ifRefJoinOf(ix0, ibFnIx)
-  const aj = ifRefJoinAtRep(ix0, ibFnIx, rep)
-  const jrr = if aj.rjKind == "struct" && aj.rjSlot != pj.rjSlot { aj.rjSlot } else { -1 }
   while k >= 0 {
+    const pj = ifRefJoinOf(ixs[k], ibFnIx)
+    const aj = ifRefJoinAtRep(ixs[k], ibFnIx, rep)
+    const jrr = if aj.rjSlot != pj.rjSlot { aj.rjSlot } else { -1 }
     const si = sIf(conds[k], thens[k], elseB, outs[k], true)
     const sd: SIf = {
       siCond: si.siCond,
@@ -6126,7 +6151,7 @@ function ifValueJoin(b: i32[], n0: IfStmt, ix0: i32, rep: i32, ty0: i32): Opnd {
       siElse: si.siElse,
       siOut: si.siOut,
       siElseKw: si.siElseKw,
-      siJoin: if jrr >= 0 { { rjKind: "struct", rjSlot: jrr } } else { si.siJoin },
+      siJoin: if jrr >= 0 { aj } else { si.siJoin },
       siJoinNul: if jrr >= 0 { ifLinkYieldsNull(ixs[k], ibFnIx) } else { si.siJoinNul },
       siAtDst: si.siAtDst,
     }
@@ -6256,7 +6281,7 @@ function ifRefExpr(b: i32[], n: IfStmt, ix: i32, rep: i32, rj: RefJoin): Opnd {
     if us < 0 || repNodeOfTy(ut) != rep { return irBMiss("if record join row") }
     return refIfLink(b, n, ix, rep, ut, kind, us, false, false)
   }
-  // A record join opens at the row its rep is stored at (`ifRefJoinAtRep`).
+  // A record or list join opens at the row its rep is stored at (`ifRefJoinAtRep`).
   const slot = if atRow { rj.rjSlot } else { ifRefJoinAtRep(ix, ibFnIx, jr).rjSlot }
   return refIfLink(b, n, ix, jr, ty, kind, slot, false, false)
 }
@@ -6708,6 +6733,7 @@ function refIfArm(
   // A literal of a nested link, which legacy's planner arms as its own variant, is built at the
   // join's plain record row all the same.
   const nrow = if toJoin && nested { nestedLitRow(tv, rep) } else { -1 }
+  ib.irIntoAt[unwrapParen(tv)] = rep
   const built = if nrow >= 0 { objLitAt(body, unwrapParen(tv), rep, repTyOf(rep), nrow, false) } else if toJoin { deliver(body, tv, rep, repTyOf(rep)) } else if lt >= 0 { objLitAt(
     body,
     unwrapParen(tv),
@@ -7414,7 +7440,7 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
       && !narrowed
       && !stored
       && holeRetagNoted(cellRep, rep, true)
-      && exprPrePathWhy(ix, ibFnIx) == ""
+      && exprPrePathPastCoerce(ix, ibFnIx) == ""
     // An atom cell read where the checker typed a string passes its id to a delivery's seated
     // read (`cell`), whose atom arm decodes it, as a local's does.
     const atomId = cellRep != rep
@@ -7741,7 +7767,7 @@ function captureRead(
   const holed = cr != rep
     && !narrowed
     && holeRetagNoted(cr, rep, true)
-    && exprPrePathWhy(ix, ibFnIx) == ""
+    && exprPrePathPastCoerce(ix, ibFnIx) == ""
   // A union-box capture read at a narrower union's box is the same box, as a box
   // local's narrowed read is: legacy's `capture` arm writes the env read alone. The checker must
   // have narrowed the read out of the capture's storage (`readNarrowedTyAt`); `narrowed` already
@@ -8457,7 +8483,7 @@ function narrowedLocalRead(
   }
   if (
     holeRetagNoted(ib.irVars[v].vRep, rep, true)
-    && exprPrePathWhy(ix, ibFnIx) == ""
+    && exprPrePathPastCoerce(ix, ibFnIx) == ""
   ) {
     return irDeliver(b, o, "retag", ix, rep, -1)
   }
@@ -13072,7 +13098,30 @@ function recordRepOrNull(r: i32): boolean {
 function builtAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   const fv = if dst >= 0 { deliverFresh(b, ix, dst, dstTy) } else { null }
   if fv != null { return fv }
+  ib.irIntoAt[unwrapParen(ix)] = dst
   return irBExpr(b, ix)
+}
+
+// The rep a list of rep `src` delivered at `ix` is held at by its destination, that of the delivery
+// being built or of the checker's box stamp: the list itself where that is its rep or a box with it
+// as a member, and in an instance the member it lands in, a nullable's own list, or the destination;
+// else -1.
+function listIntoRep(ix: i32, src: i32): i32 {
+  const at = ib.irIntoAt[unwrapParen(ix)] ?? -1
+  const known = at >= 0
+  const bt = if known { -1 } else { boxRecordTyAt(ix, ibFnIx) }
+  const d = if known { at } else if bt >= 0 { repNodeOfTy(bt) } else { -1 }
+  if d < 0 { return -1 }
+  if d == src || heldAsBox(d) && i32ListHas(eqUnionMembersRaw(d), src) {
+    return src
+  }
+  if elabKeyAt(ibFnIx) < 0 || !known { return -1 }
+  if heldAsBox(src) { return d }
+  if heldAsBox(d) {
+    const m = convArm(src, d, true)
+    return if m >= 0 { m } else { src }
+  }
+  return if convNonNull(src) == src { convNonNull(d) } else { d }
 }
 
 // Fresh value `ix` built at destination rep `dst` (type `dstTy`, or `dst`'s own): an object literal
@@ -13179,6 +13228,7 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     && repNodeAt(dst) is RList {
     return arrayLit(b, xn, xu, dst, arrLitListBuild(xu, ibFnIx), repTyOf(dst))
   }
+  ib.irIntoAt[unwrapParen(ix)] = dst
   const o = deliverAt(b, ix, dst, dstTy)
   if dst < 0 { return o }
   // A function value held at another rep than the closure it is delivered at crosses there; into
@@ -13194,6 +13244,15 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     && fnValueAt(ix) {
     const c = irConvert(b, o, cd, if cd == dst { dstTy } else { -1 }, ix)
     return if cd == dst || ibMiss != "" { c } else { irConvert(b, c, dst, dstTy, ix) }
+  }
+  // One rep may hold two unions, a list of one landing in another member of the other.
+  if ibMiss == ""
+    && or == dst
+    && heldAsBox(dst)
+    && repNodeOfTy(heldTy(exprTyOf(ix))) == dst {
+    const ut = if dstTy >= 0 { dstTy } else { holeBoxTyAt(ix, ibFnIx) }
+    const moved = listMoved(b, o, ix, dst, ut)
+    if moved != null { return moved }
   }
   return unionRetagged(b, o, dstTy, ix)
 }
@@ -13267,7 +13326,7 @@ function unionRetagged(b: i32[], v: Opnd, dstTy0: i32, at: i32): Opnd {
 function retagTyClosed(ty: i32, arm: boolean): boolean {
   if ty < 0 || irTyOpen(ty) || tyHasHole(ty) { return false }
   const r = repNodeOfTy(ty)
-  return r >= 0 && heldAsBox(r) || arm && tyIsRecord(ty)
+  return r >= 0 && heldAsBox(r) || arm && tyAt(ty) is TyObj
 }
 
 // `deliver`'s value, before its union retag.
@@ -14141,6 +14200,8 @@ function boxTempIn(
     }
     return nullBox(b, ix, dst, [])
   }
+  const moved = listMoved(b, v, ix, dst, uTy)
+  if moved != null { return moved }
   let p = recRepPlan(b, holeBoxPlanOf(ix, uTy, ibFnIx), v, ix, uTy, at)
   // A call that never returns has no value to box: its temp takes the box's rep, its consumer's,
   // as legacy writes the call alone (`callIsNever`).
@@ -14241,10 +14302,66 @@ function boxTempIn(
     repNodeOfTy(if p.hbKind == 0 { TY_I32 } else { numCastKindTy(p.hbKind) }),
   ) } else if p.hbArm == "atomAsStr" { atomToStr(b, wv, pAt, repNodeOfTy(TY_STR)) } else { wv }
   if ibMiss != "" { return bv }
+  if p.hbArm == "recCopy" {
+    const vt = uVarTyIx[p.hbKind]
+    if convSplits(irBOpRep(bv), repNodeOfTy(vt), true, false)
+      && !recMadeAt(ix) {
+      return convertRefused(irBOpRep(bv), dst)
+    }
+    const cv = irDeliver(b, bv, convCopy(), ix, repNodeOfTy(vt), vt)
+    return irDeliver(b, cv, boxOpOf(p, null, pAt, ibFnIx, false), ix, dst, -1)
+  }
   const lr = letRhsIn(b, b.length, bv)
   const lit = if lr != null && lr is RMakeRec { lr } else { null }
   const op = boxOpOf(p, lit, pAt, ibFnIx, boxSrcFree(ix) || asg)
-  return irDeliver(b, bv, op, ix, dst, -1)
+  // The value's own rep picks the arm where the plan names no tag, or passes a box whose members
+  // `dst` stores otherwise.
+  const asRep: DConv = { dcView: true, dcTexts: [], dcArm: -1, dcList: -1 }
+  const src = irBOpRep(bv)
+  const stray = listTagStray(op, src, dst)
+  const apart = stray || p.hbArm == "pass" && !convAlike(src, dst)
+  const byRep = (opNamesNone(op) || apart) && convOpTakes(asRep, src, dst)
+  if stray && !byRep
+    || byRep && convSplits(src, dst, false, false) && !recMadeAt(ix) {
+    return convertRefused(src, dst)
+  }
+  return irDeliver(b, bv, if byRep { asRep } else { op }, ix, dst, -1)
+}
+
+// Whether node `ix` makes the record it is: a literal, or a call whose result nothing else holds.
+function recMadeAt(ix: i32): boolean {
+  const u = unwrapParen(ix)
+  const n = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
+  return n is ObjLit || n is Call && !recCallHeld(u, [])
+}
+
+// Whether box op `op` tags a list of rep `src` as a member of box `dst` that stores it otherwise. A
+// map's rep names no key type, so a list of maps is never one, nor is a list whose elements are one
+// heap type with a member's (closures, boxes), which that member stores as it is.
+function listTagStray(op: DeliverOp, src: i32, dst: i32): boolean {
+  if !(op is DBox) || !(repNodeAt(src) is RList) || repHoldsMap(src, []) {
+    return false
+  }
+  const ms = eqUnionMembersRaw(dst)
+  if !i32ListHas(ms, src) {
+    const h = convHeap(eqRepElem(src))
+    for m in ms {
+      if convAlike(src, m) { return false }
+      if repNodeAt(m) is RList && h >= 0 && convHeap(eqRepElem(m)) == h {
+        return false
+      }
+    }
+    return true
+  }
+  const arm = unionArmOf(dst, src)
+  const tag = listOpTag(op)
+  return arm != null && tag >= 0 && arm.uaTag != tag
+}
+
+// The tag box op `op` writes for a list; -1 where it names none.
+function listOpTag(op: DeliverOp): i32 {
+  if !(op is DBox) { return -1 }
+  return if op.dxArm == "ref" { op.dxKind } else if op.dxArm == "atom" { scalarTagOfKind(op.dxKind) } else { -1 }
 }
 
 // The null box of node `ix` at rep `dst`, after `read` for its effects.
@@ -14345,6 +14462,15 @@ function fieldNullTemp(b: i32[], row: i32, fi: i32, ix: i32, k: i32): Opnd {
   return repTemp(b, { fnRow: row, fnFi: fi }, ix, k)
 }
 
+// Whether `at` reads a local list whose declaration lays it out at another row than its rep's.
+function listLocalStray(at: i32): boolean {
+  const u = if at >= 0 { unwrapParen(at) } else { -1 }
+  const v = if u >= 0 && u < P.nodes.length && nodeAt(u) is Ident { boundVarOf(u) } else { -1 }
+  if v < 0 || eqRepKind(ib.irVars[v].vRep) != LBK_REF { return false }
+  const at0 = valtypeHeapIdx(irSlotValtype(ib.irVars[v].vSlot))
+  return at0 >= 0 && !i32ListHas(listRepHeaps(ib.irVars[v].vRep), at0)
+}
+
 // Value `v` of node `at` at rep `dst` by `op`, in a temp typed `ty` where that type's rep is
 // `dst`, else at the type that minted the rep: the one builder of a delivery's node.
 export function irDeliver(
@@ -14356,6 +14482,9 @@ export function irDeliver(
   ty: i32,
 ): Opnd {
   if opNamesNone(op) { return irBMiss("delivery op") }
+  if op is DConv && (!convOpTakes(op, irBOpRep(v), dst) || listLocalStray(at)) {
+    return convertRefused(irBOpRep(v), dst)
+  }
   return repTempTy(b, deliverRhs(v, op), at, dst, ty)
 }
 
@@ -14576,41 +14705,174 @@ function neverWidened(b: i32[], v: Opnd, ix: i32, to: i32): Opnd {
   return numDeliver(b, v, ix, to)
 }
 
-// List `+` `ix` as the join of its two sides, a narrower side at its own rep (`RListJoin`).
+// List `+` `ix` as the join of its two sides (`RListJoin`), at its left side's row where its rep has
+// none.
 function listCat(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const ls = b.length
-  const l0 = irBExpr(b, n.binLeft)
+  const lt = heldTy(outTyOf(ix, rep))
+  const l0 = joinSrc(b, irBExpr(b, n.binLeft), n.binLeft, rep, lt)
   if ibMiss != "" { return l0 }
   const at = b.length
-  const r = irBExpr(b, n.binRight)
+  const r = joinSrc(b, irBExpr(b, n.binRight), n.binRight, rep, lt)
   if ibMiss != "" { return r }
   const lead = [l0]
   if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
   const l = lead[0]
-  const side = catWidenSideOfBin(ix, ibFnIx)
-  const ws = if catWidenTakes(ix, ibFnIx) { side } else { 0 }
-  const lok = irBOpRep(l) == rep || ws == 1 && repNodeAt(irBOpRep(l)) is RList
-  const rok = irBOpRep(r) == rep || ws == 2 && repNodeAt(irBOpRep(r)) is RList
-  if !lok || !rok || !(repNodeAt(rep) is RList) {
-    return irBMiss("list concat operand rep")
+  const row = if listRepHeaps(rep).length == 2 { -1 } else { refListSlotOfExpr(n.binLeft, ibFnIx) }
+  return irBLetTemp(b, { jnSrcs: [l, r], jnRow: row }, ix, rep)
+}
+
+// List `v` of node `at` as a source a join of rep `rep` and type `ty` copies from: itself where its
+// elements are the join's, retagged or a width prefix read past, else copied at the join's element.
+function joinSrc(b: i32[], v: Opnd, at: i32, rep: i32, ty: i32): Opnd {
+  const r = irBOpRep(v)
+  if ibMiss != "" || r == rep || convSpine(r, rep) { return v }
+  if listElemMoves(heldTy(exprTyOf(at)), ty) { return convertRefused(r, rep) }
+  if convNiche(r) { return joinSrc(b, readNonNull(b, v, at), at, rep, ty) }
+  if listRetag(r, rep) || holeRetagNoted(r, rep, true) {
+    return irDeliver(b, v, "retag", at, rep, ty)
   }
-  const row = refListSlotOfExpr(
-    if side == 1 { n.binRight } else { n.binLeft },
-    ibFnIx,
-  )
-  return irBLetTemp(
-    b,
-    {
-      jnSrcs: [l, r],
-      jnNodes: [n.binLeft, n.binRight],
-      jnRow: row,
-      jnRows: [],
-      jnBox: ws != 0 && row >= 0,
-      jnOwn: if ws == 0 { [] } else { [ws - 1] },
-    },
-    ix,
-    rep,
-  )
+  const op: DConv = {
+    dcView: false,
+    dcTexts: spreadSrcAtomTexts(at, ibFnIx),
+    dcArm: listArmAt(at, r, ty),
+    dcList: listElemKeeps(heldTy(exprTyOf(at)), r, ty),
+  }
+  if convOpSplits(op, r, rep) && !listCopyIsSole(at, ibFnIx, r, rep) {
+    return convertRefused(r, rep)
+  }
+  return irDeliver(b, v, op, at, rep, ty)
+}
+
+// The type of the member the lists of a list of type `s`, held at rep `src`, land in by the checker's
+// rule in the box a list of type `d` holds, where they are stored as it is; -1 otherwise.
+function listElemKeeps(s: i32, src: i32, d: i32): i32 {
+  if s < 0 || d < 0 { return -1 }
+  const st = tyAt(nonNullTy(s))
+  const dt = tyAt(nonNullTy(d))
+  if !(st is TyArray && dt is TyArray) { return -1 }
+  const e = nonNullTy(tyElemOf(st))
+  const u = nonNullTy(tyElemOf(dt))
+  if e < 0 || u < 0 || !(tyAt(e) is TyArray && tyAt(u) is TyUnion) { return -1 }
+  const r = repNodeOfTy(e)
+  const t = listLandsTy(e, u)
+  return if t >= 0
+    && repNodeOfTy(t) == r
+    && convAlike(convNonNull(eqRepElem(convNonNull(src))), r) { t } else { -1 }
+}
+
+// Whether a box a list of type `s` holds has a list landing in another member of the box a list of
+// type `d` holds (`listMoves`).
+function listElemMoves(s: i32, d: i32): boolean {
+  if s < 0 || d < 0 { return false }
+  const st = tyAt(nonNullTy(s))
+  const dt = tyAt(nonNullTy(d))
+  if !(st is TyArray && dt is TyArray) { return false }
+  return tyAt(nonNullTy(tyElemOf(st))) is TyUnion
+    && listMoves(tyElemOf(st), tyElemOf(dt), -1, false) != -1
+}
+
+// The member type of union type `d` the list a value of type `s` may be lands in by the
+// checker's rule, where that one stores it otherwise; -1 where each list keeps its own, -2 where
+// two land apart, unless a box's tags name each. A value held as list rep `held`, or -1, is of the
+// members that rep can hold. Where `named`, a list that keeps its own has its member told too.
+function listMoves(s: i32, d: i32, held: i32, named: boolean): i32 {
+  if s < 0 || d < 0 || !(tyAt(nonNullTy(d)) is TyUnion) { return -1 }
+  const ms: i32[] = []
+  for m in tyMembersOrSelf(nonNullTy(s)) {
+    if m >= 0 && tyAt(nonNullTy(m)) is TyArray { ms.push(nonNullTy(m)) }
+  }
+  let to = -1
+  let moves = false
+  let apart = false
+  let lands = named
+  // Whether the rep alone lands each list of a box where its type does.
+  let tagged = held < 0
+  for m in ms {
+    // One list type held otherwise lands where its type does.
+    const alone = held >= 0 && ms.length == 1
+    const r = if alone { held } else { repNodeOfTy(m) }
+    // Every closure is one heap type, so a list of them is copied by its own plan.
+    if held >= 0 && r != held && !convAlike(r, held)
+      || repNodeAt(eqRepElem(r)) is RClosure {
+      continue
+    }
+    const t = listLandsTy(m, d)
+    const tr = if t >= 0 { repNodeOfTy(t) } else { r }
+    lands = lands && t >= 0
+    const l = if t >= 0 { t } else { m }
+    apart = apart
+      || to >= 0 && !(repNodeOfTy(to) == tr && tagOfTy(to) == tagOfTy(l))
+    tagged = tagged
+      && convArmOfBoxed(r, repNodeOfTy(d), true) == tr
+      && tagOfTy(repTyOf(tr)) == tagOfTy(l)
+    to = l
+    moves = moves || tr != r && !(alone && convAlike(r, tr))
+  }
+  return if !moves && !lands || apart && tagged { -1 } else if apart { -2 } else { to }
+}
+
+// Value `v` of node `ix`, a list or a box of one, at box rep `dst` of type `ty`, its list
+// converted to the member it lands in; null where each member keeps its own.
+function listMoved(b: i32[], v: Opnd, ix: i32, dst: i32, ty: i32): Opnd | null {
+  const src = irBOpRep(v)
+  const st = heldTy(exprTyOf(ix))
+  const u = unwrapParen(ix)
+  if !heldAsBox(dst) || st < 0 { return null }
+  const list = convNonNull(src)
+  const bare = repNodeAt(list) is RList
+  const named = bare && convArm(list, dst, true) < 0
+  // A list literal is built at the member it lands in.
+  if !named && u >= 0 && nodeAt(u) is ArrayLit { return null }
+  // A nullable list held at the member it lands in is boxed under that member.
+  const at = if convNiche(src) { listMoves(st, ty, -1, false) } else { -1 }
+  const to = if at >= 0 && repNodeOfTy(at) == list { at } else if bare || convAlike(repNodeOfTy(nonNullTy(st)), list) { listMoves(st, ty, if bare { list } else { -1 }, named) } else { -1 }
+  if to == -1 { return null }
+  if to == -2 && bare { return convertRefused(src, dst) }
+  // A list stored as the member stores it needs only the member's tag.
+  if named
+    && to >= 0
+    && convAlike(list, repNodeOfTy(to))
+    && unionArmOfTy(dst, to) != null {
+    const box: DBox = {
+      dxArm: if convNiche(src) { "nulRef" } else { "ref" },
+      dxKind: tagOfTy(to),
+      dxSrc: -1,
+      dxSelf: false,
+      dxTexts: [],
+      dxAt: ix,
+      dxFree: false,
+    }
+    return irDeliver(b, v, box, ix, dst, ty)
+  }
+  if u >= 0 && nodeAt(u) is ArrayLit { return null }
+  const shown: DConv = { dcView: true, dcTexts: [], dcArm: -1, dcList: to }
+  // A list no view reaches is copied where its own delivery to that member would be.
+  const cop = if bare && to >= 0 && !convOpTakes(shown, src, dst) { listCopyOp(ix, ibFnIx, src, repNodeOfTy(to), -1) } else { null }
+  const op: DConv = {
+    dcView: !(cop is DConv) || cop.dcView,
+    dcTexts: [],
+    dcArm: -1,
+    dcList: to,
+  }
+  const takes = to >= 0 && convOpTakes(op, src, dst)
+  // A bare list the op does not take may be built fresh, or be boxed by the node's own plan.
+  if !takes && bare { return null }
+  if !takes || convOpSplits(op, src, dst) && !recMadeAt(ix) {
+    return convertRefused(src, dst)
+  }
+  return irDeliver(b, v, op, ix, dst, ty)
+}
+
+// The variant the records of list node `at`, held at rep `src`, land in at list type `ty`
+// (`elemRecArm`), or -1 where the node's type is not the one it is held at.
+function listArmAt(at: i32, src: i32, ty: i32): i32 {
+  const st = heldTy(exprTyOf(at))
+  if st < 0 || ty < 0 { return -1 }
+  if convNonNull(repNodeOfTy(st)) != convNonNull(src) { return -1 }
+  const s = tyAt(nonNullTy(st))
+  const d = tyAt(nonNullTy(ty))
+  return if s is TyArray && d is TyArray { elemRecArm(tyElemOf(s), tyElemOf(d)) } else { -1 }
 }
 
 // `==`/`!=` over two values one `$eq` compares ([E3.1]): each operand built and held in written
@@ -15693,20 +15955,13 @@ function spreadLit(
   ix: i32,
   want: i32,
   lb: ListBuild,
-  bt: i32,
+  bt0: i32,
 ): Opnd {
   // Legacy notes the literals the spread holds first (`emitArrAt`), so each is typed at its holder's
   // element; the plan asked without that note mints the literals' own lists. The note is idempotent.
   elabSpreadNote(ix)
   // Built at its built type's list, which a fresh source typed at the destination's element sets
   // apart from the literal's own; the consumer meets that rep. A twin keeps the literal's.
-  const btRep = if bt >= 0 { repNodeOfTy(bt) } else { -1 }
-  const rebuilt = btRep >= 0
-    && btRep != want
-    && repNodeAt(btRep) is RList
-    && !listRetag(want, btRep)
-    && !holeRetagNoted(want, btRep, true)
-  const rep = if rebuilt { btRep } else { want }
   const destRow = spreadBoxDestRow(n.arrElems, ibFnIx, lb)
   if destRow >= 0 { return spreadBoxedLit(b, n, ix, destRow) }
   if spreadBoxingSource(ix, ibFnIx) >= 0 {
@@ -15716,28 +15971,15 @@ function spreadLit(
   }
   const p = spreadPlanOf(ix, ibFnIx, lb)
   if p.spWhy != "" { return irBMiss("array spread plan") }
-  // A group at another element kind is converted by the lowering (`joinSrcTail`): an
-  // atom list into a `string` list, or a scalar list widened.
-  const conv: i32[] = []
-  let ck = 0
-  while ck < p.spSrcKinds.length {
-    const k = p.spSrcKinds[ck]
-    if k != p.spKind {
-      if !spreadGroupConverts(k, p.spKind) {
-        return irBMiss("array spread conversion")
-      }
-      conv.push(ck)
-    }
-    ck = ck + 1
-  }
-  // A group at a sub row (a source whose element is a subtype of the row's) is copied from that
-  // row, as the list it is.
-  const atOwn: i32[] = []
-  let gr = 0
-  while gr < p.spGroupRows.length {
-    if i32ListHas(conv, gr) || p.spGroupRows[gr] != p.spRow { atOwn.push(gr) }
-    gr = gr + 1
-  }
+  const rowTy = if p.spKind == "reflist" { convRowListTy(want, p.spRow) } else { -1 }
+  const bt = if rowTy >= 0 { rowTy } else { bt0 }
+  const btRep = if bt >= 0 { repNodeOfTy(bt) } else { -1 }
+  const rebuilt = btRep >= 0
+    && btRep != want
+    && repNodeAt(btRep) is RList
+    && (rowTy >= 0
+    || !listRetag(want, btRep) && !holeRetagNoted(want, btRep, true))
+  const rep = if rebuilt { btRep } else { want }
   if !(repNodeAt(rep) is RList) { return irBMiss("array rep") }
   // Every run literal is made before any group is built.
   const grps: i32[] = []
@@ -15758,14 +16000,20 @@ function spreadLit(
   if grps.length != p.spSrcs.length {
     return irBMiss("array spread plan groups")
   }
+  // A minted literal (a variadic push's run) has no checker type; it holds its build's. A literal
+  // held at its laid-out row is typed at that row's list (`outTyOf`).
+  const lt = if rebuilt { heldTy(bt) } else { heldTy(outTyOf(ix, rep)) }
+  const ty = if placeHeldOpen(exprPlace(ix), lt, rep) && bt >= 0 { heldTy(bt) } else { lt }
   const srcs: Opnd[] = []
   const starts: i32[] = []
-  const own: i32[] = []
   let g = 0
   while g < grps.length {
     starts.push(b.length)
+    // A literal of another element kind is built at the join's.
     const lit = unwrapParen(grps[g])
-    const fresh = i32ListHas(conv, g) && lit >= 0 && nodeAt(lit) is ArrayLit
+    const fresh = p.spSrcKinds[g] != p.spKind
+      && lit >= 0
+      && nodeAt(lit) is ArrayLit
     const v0 = spreadSrcBuild(
       b,
       p,
@@ -15776,22 +16024,8 @@ function spreadLit(
       if fresh { lb } else { null },
     )
     if ibMiss != "" { return v0 }
-    // A fresh group builds at the literal's own kind already.
-    if i32ListHas(atOwn, g) && !(fresh && irBOpRep(v0) == rep) { own.push(g) }
-    // A source list whose rep is the literal's twin, or apart only in a hole, is the same list
-    // retagged: the plan copies its elements raw, at one kind.
-    const v = if irBOpRep(v0) != rep
-      && (listRetag(irBOpRep(v0), rep) || holeRetagNoted(irBOpRep(v0), rep, true)) { irDeliver(b, v0, "retag", grps[g], rep, -1) } else { v0 }
-    // A converted group reaches the tail as a list at its own element rep, which the tail converts.
-    if i32ListHas(conv, g) && irBOpRep(v) == rep && i32ListHas(own, g) {
-      return irBMiss("array spread conversion")
-    }
-    if (
-      irBOpRep(v) != rep
-      && !(i32ListHas(atOwn, g) && repNodeAt(irBOpRep(v)) is RList)
-    ) {
-      return irBMiss("array spread source rep")
-    }
+    const v = joinSrc(b, v0, grps[g], rep, ty)
+    if ibMiss != "" { return v }
     srcs.push(v)
     g = g + 1
   }
@@ -15800,19 +16034,8 @@ function spreadLit(
   ) {
     return srcs[0]
   }
-  const ref = p.spKind == "reflist"
-  const r: Rhs = {
-    jnSrcs: srcs,
-    jnNodes: grps,
-    jnRow: if ref { p.spRow } else { -1 },
-    jnRows: if ref { p.spGroupRows } else { [] },
-    jnBox: false,
-    jnOwn: own,
-  }
-  // A minted literal (a variadic push's run) has no checker type; it holds its build's. A literal
-  // held at its laid-out row is typed at that row's list (`outTyOf`).
-  const lt = if rebuilt { heldTy(bt) } else { heldTy(outTyOf(ix, rep)) }
-  const ty = if placeHeldOpen(exprPlace(ix), lt, rep) && bt >= 0 { heldTy(bt) } else { lt }
+  const row = if p.spKind == "reflist" && listRepHeaps(rep).length != 2 { p.spRow } else { -1 }
+  const r: Rhs = { jnSrcs: srcs, jnRow: row }
   return irBLetTempTy(b, r, ix, rep, ty)
 }
 
@@ -15849,13 +16072,12 @@ function spreadBoxedLit(b: i32[], n: ArrayLit, ix: i32, row: i32): Opnd {
   }
   const srcs: Opnd[] = []
   const starts: i32[] = []
-  const own: i32[] = []
   let g = 0
   while g < grps.length {
     starts.push(b.length)
-    const v = spreadBoxedGroup(b, grps[g], isSrc[g], row, lrep, lt)
+    const v0 = spreadBoxedGroup(b, grps[g], isSrc[g], row, lrep, lt)
+    const v = joinSrc(b, v0, grps[g], lrep, lt)
     if ibMiss != "" { return v }
-    if !spreadBoxedGroupIsRun(grps[g], isSrc[g]) { own.push(g) }
     srcs.push(v)
     g = g + 1
   }
@@ -15864,15 +16086,7 @@ function spreadBoxedLit(b: i32[], n: ArrayLit, ix: i32, row: i32): Opnd {
   ) {
     return srcs[0]
   }
-  const r: Rhs = {
-    jnSrcs: srcs,
-    jnNodes: grps,
-    jnRow: row,
-    jnRows: [],
-    jnBox: true,
-    jnOwn: own,
-  }
-  return irBLetTempTy(b, r, ix, lrep, lt)
+  return irBLetTempTy(b, { jnSrcs: srcs, jnRow: -1 }, ix, lrep, lt)
 }
 
 // Group `grp` of a boxing spread: a run or a linked literal at the union-box row `row` (its list
@@ -17862,9 +18076,8 @@ function copySource(ix: i32): i32 {
   return if t == st || primRepOfTy(t) == primRepOfTy(st) { m.memObj } else { -1 }
 }
 
-// A node-keyed coercion at `ix` (`emitCoerced`): the value built as legacy builds it under
-// `coerceHeld`, past the coercion, then the coercion's tail (`coerceTail`), at the type the copy
-// delivers or, for a retag, at the box's own.
+// A node-keyed coercion at `ix`: the value built past the coercion, then delivered at the type the
+// copy names or, for a retag, at the box's own.
 function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
   const ck = coerceKindAt(ix, ibFnIx)
   if ck == "recCopy" { return recCopied(b, ix, cell) }
@@ -17876,8 +18089,10 @@ function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
   }
   const v = exprAtPre(b, ix, cell, exprPrePathPastCoerce(ix, ibFnIx))
   if ibMiss != "" { return v }
-  const ty = coercedTy(ix, ck)
-  const rep = if ty >= 0 { primRepOfTy(ty) } else { -1 }
+  const into = if ck == "listCopy" { listIntoRep(ix, irBOpRep(v)) } else { -1 }
+  if into >= 0 && into == irBOpRep(v) { return v }
+  const ty = if into >= 0 { repTyOf(into) } else { coercedTy(ix, ck) }
+  const rep = if into >= 0 { into } else if ty >= 0 { primRepOfTy(ty) } else { -1 }
   if rep < 0 { return irBMiss("pre-path coercion " + ck + " rep") }
   if (
     ck != "listCopy"
@@ -17887,7 +18102,86 @@ function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
   ) {
     return irBMiss("pre-path coercion retag rep")
   }
-  return irBLetTempTy(b, { cvV: v, cvAt: ix }, ix, rep, ty)
+  if ck == "fnClo" { return fnCloInto(b, v, ix, rep, ty) }
+  // A list typed past its null still held with it: the null is delivered as the null of its rep.
+  const nul = ck == "listCopy"
+    && convAdmitsNull(irBOpRep(v))
+    && !convAdmitsNull(rep)
+  const dt = if nul { mkNullableTy(ty) } else { ty }
+  const dst = if nul { repNodeOfTy(dt) } else { rep }
+  const src = irBOpRep(v)
+  const moved = if ck == "listCopy" { listMoved(b, v, ix, dst, dt) } else { null }
+  if moved != null { return moved }
+  const op = if ck == "listCopy" { listCopyOp(ix, ibFnIx, src, dst, listArmAt(ix, src, dt)) } else { mapUnboxOp(src, dst) }
+  if op == null { return coerceRefused(ix, ck == "listCopy", repTyOf(src), dt) }
+  // A value no op takes is handed on as built, for its consumer's own conversion at its own rep; a
+  // box for another box is not, since its consumer reads one box as any other.
+  const as0 = if op is DConv { !convOpTakes(op, src, dst) } else { op == "retag" && !convertRetag(v, src, dst, ix, true) }
+  if src == dst || as0 && !(heldAsBox(src) && heldAsBox(dst)) { return v }
+  if as0 { return convertRefused(src, dst) }
+  return irDeliver(b, v, op, ix, dst, dt)
+}
+
+// Reports that the list or union of maps of type `from` at `ix` has no delivery as a `to`.
+function coerceRefused(ix: i32, list: boolean, from: i32, to: i32): Opnd {
+  emitFailAt(
+    if list { "emitProgram: covariant list delivery: a " } else { "emitProgram: a " }
+      + tyToStr(from)
+      + " cannot be delivered as a "
+      + tyToStr(to)
+      + " here: "
+      + if list { "their elements are stored differently, so it would have to be a copy, which a write "
+      + "through either list would not reach. Build the source as the second type, or copy it "
+      + "with `.map`" } else { "a member is stored differently" },
+    ix,
+  )
+  return irBMiss("coercion refused")
+}
+
+function convertRefused(src: i32, dst: i32): Opnd {
+  return irBMiss("convert " + repWhat(src) + " -> " + repWhat(dst))
+}
+
+// Function value `v` of node `ix` as the closure of rep `rep` its delivery instances it at
+// (`fnCloFeOf`): its one instance's, `v` dropped, or the instance its tagged set's id names.
+function fnCloInto(b: i32[], v: Opnd, ix: i32, rep: i32, ty: i32): Opnd {
+  let fes = monoCloCoerceSetFes.get(ix) ?? []
+  if fes.length == 0 { fes = monoCloCoerceSetFes.get(nodeSrcOf(ix)) ?? [] }
+  if fes.length == 0 {
+    if !nulReadDropped(b, v) {
+      const drop: IrNode = { dpV: v }
+      irBNode(b, drop, -1, ibNoValue, ix)
+    }
+    return irBLetTempTy(
+      b,
+      { mcFn: fnCloFeOf(ix), mcEnv: [], mcAt: ix },
+      ix,
+      rep,
+      ty,
+    )
+  }
+  const st = tagCloTy(v, ix)
+  const ms = tagSetMembersOfTy(st)
+  if ms.length != fes.length { return irBMiss("a dispatch lost a member") }
+  const r: Rhs = {
+    tcV: heldAgain(b, v, ix),
+    tcFns: ms,
+    tcFes: fes,
+    tcConv: [],
+    tcAt: ix,
+    tcTy: st,
+    tcBox: false,
+  }
+  return irBLetTempTy(b, r, ix, rep, ty)
+}
+
+// Operand `v` where it is read more than once: itself where its variable is, else a local of it.
+function heldAgain(b: i32[], v: Opnd, at: i32): Opnd {
+  if v is OVar && readsAgain(v) { return v }
+  const rep = irBOpRep(v)
+  const t = irVarNew(ib, rep, repTyOf(rep), "local", -1)
+  irBNode(b, { asDst: t, asSrc: v }, -1, ibNoValue, at)
+  return ovOf(t)
 }
 
 // The type coercion `ck` at `ix` delivers: a list copy's destination, a union of maps' one map
@@ -17902,19 +18196,8 @@ function coercedTy(ix: i32, ck: string): i32 {
   return exprTyOf(ix)
 }
 
-// Whether record copy source `ix` is a name read the builder notes as a variable's or global's
-// (no capture), which the lowering writes again for legacy's copy.
-function recCopySourceIsName(ix: i32): boolean {
-  const u = unwrapParen(ix)
-  if u < 0 || u >= P.nodes.length { return false }
-  const n = nodeAt(u)
-  if !(n is Ident) || captureSlotOf(n.identName, ibFnIx) >= 0 { return false }
-  return localIndexOf(ibFnIx, u) >= 0 || globalTarget(u)
-}
-
-// A record copy at `ix` into a struct row (`emitRecCopyInto`) at the destination record's rep: the
-// value built once past the coercion, then the copy (`coerceTail`); or, for a source the copy
-// re-reads per field (`recCopyReReads`), legacy's whole copy (`RRecCopyPure`).
+// The record copy at `ix`: the value built once past the coercion, then copied (`DConv`) at the
+// destination record's rep.
 function recCopied(b: i32[], ix: i32, cell: boolean): Opnd {
   // A copy into a union's variant row (`-2 - vi`) is legacy's copy over that row's fields too.
   if recCopyRowAt(ix, ibFnIx) == -1 {
@@ -17926,24 +18209,10 @@ function recCopied(b: i32[], ix: i32, cell: boolean): Opnd {
   if rep < 0 || !(repNodeAt(rep) is RRecord) {
     return irBMiss("pre-path coercion recCopy rep")
   }
-  // A pure source is re-read per field, which one built operand cannot be: legacy writes it whole,
-  // over the IR's read of a variable's or a global's source (`recCopySourceIsName`).
-  if recCopyReReads(ix, ibFnIx) {
-    // A source that is no place is read once (a one-field copy), so it is built whole.
-    const once = recCopyReadsOnce(ix)
-    const src: Opnd[] = []
-    if once || recCopySourceIsName(ix) {
-      const sv = exprAtPre(b, ix, cell, exprPrePathPastCoerce(ix, ibFnIx))
-      if ibMiss != "" { return sv }
-      src.push(sv)
-    }
-    return irBLetTempTy(b, { rpAt: ix, rpV: src, rpOnce: once }, ix, rep, ty)
-  }
   const v = exprAtPre(b, ix, cell, exprPrePathPastCoerce(ix, ibFnIx))
   if ibMiss != "" { return v }
-  // The copy's plan reads each field at its checker type; a source whose fields are held at other
-  // reps (a set's ids where the copy writes closures) goes through the one converter instead,
-  // every field by its own rung, or is a named miss: no copy converts only some fields.
+  // A record holding a function set's id where the copy holds a closure is converted field by
+  // field, each by its own rung, or is a named miss: no copy converts only some fields.
   if recCopyCrossesTag(irBOpRep(v), rep) {
     const cv = recFreshConvertAt(b, v, rep, recCopySrcTy(ix), ty, ix)
     if ibMiss != "" { return missKept() }
@@ -17952,7 +18221,7 @@ function recCopied(b: i32[], ix: i32, cell: boolean): Opnd {
     }
     return cv
   }
-  return irBLetTempTy(b, { cvV: v, cvAt: ix }, ix, rep, ty)
+  return irDeliver(b, v, convCopy(), ix, rep, ty)
 }
 
 // The type a record copy's source at `ix` is read at: the instance's result for a call (which
@@ -23193,7 +23462,7 @@ function calleeParamTy(p: i32, fnIx: i32, pos: i32): i32 {
   // A lambda slot's open parameter takes the closed signature mono built the slot at (`calleeSig`).
   const bt = if irTyOpen(ty0) || !valueRep(repNodeOfTy(ty0), ty0) { builtParamTy(p, fnIx, pos) } else { -1 }
   const ty = if bt >= 0 { bt } else { ty0 }
-  if !tyIsRecord(ty) || irTyOpen(ty) { return ty }
+  if ty < 0 || !(tyAt(ty) is TyObj) || irTyOpen(ty) { return ty }
   const k = ibCalleeParamAt[p] ?? -1
   if k >= 0 && (ibCalleeParamFn[p] ?? -1) == fnIx { return k }
   const si = if vtKindOfParam(p) == "struct" && bundleSigsOfParam(p).length == 0 { paramStructIdxOf(p) } else { -1 }
@@ -24860,12 +25129,16 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   if fc != null { return fc }
   const rf = recFieldsConvert(b, v, dst, dstTy, at)
   if rf != null { return rf }
-  return irBMiss("convert " + repWhat(irBOpRep(v)) + " -> " + repWhat(dst))
+  if listCopyIsSole(at, ibFnIx, irBOpRep(v), dst) {
+    return irDeliver(b, v, convCopy(), at, dst, dstTy)
+  }
+  return convertRefused(irBOpRep(v), dst)
 }
 
 // Record `v` into record rep `dst` (or its nullable) field by field, each field converted as any
 // value is (`irConvert`: a tagged set's id crosses into the closure a field of `dst` holds), built at
-// `dst`'s row; null where either is no plain record or a field converts by none.
+// `dst`'s row; null where either is no plain record, a field converts by none, or a field changes
+// storage and the checker noted no copy here (`convSplits`), so another holder may write the record.
 function recFieldsConvert(
   b: i32[],
   v: Opnd,
@@ -24873,7 +25146,11 @@ function recFieldsConvert(
   dstTy: i32,
   at: i32,
 ): Opnd | null {
-  if !(repNodeAt(irBOpRep(v)) is RRecord) { return null }
+  const an = nodeAt(unwrapParen(at))
+  if !(repNodeAt(irBOpRep(v)) is RRecord)
+    || convSplits(irBOpRep(v), dst, !(an is BinExpr), true) && !(an is ObjLit) {
+    return null
+  }
   // The source's fields are typed at whichever of its node's record type and its variable's type
   // names the sets its ids carry, the node's where both or neither do.
   const vt = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { heldTy(ib.irVars[v.ov].vTy) } else { -1 }
@@ -25028,7 +25305,10 @@ function recFreshConvert(
   // stands otherwise.
   const fresh = missOtherwise && kind == 2
   const rt = if fresh { elabCallRetTyAt(u, ibFnIx) } else { -1 }
-  if !noted && rt < 0 { return null }
+  if !noted
+    && (rt < 0 || convSplits(irBOpRep(v), dst, true, true) && !recMadeAt(u)) {
+    return null
+  }
   const srcTy = if noted { heldTy(nodeTyAt(u, ibFnIx)) } else { rt }
   // With no destination type given, the value's own checked type is where it is read: a closure
   // rep's type is a placeholder, so an open field there takes its member's own closure.
@@ -25087,6 +25367,9 @@ function recFreshConvertAt(
   }
   // A destination may be a width supertype: each of its fields is read from the source by name.
   if a.rrFields.length < d.rrFields.length { return null }
+  if !recCopyCrossesTag(src, dst) && convTakes(src, dst, false, false) {
+    return irDeliver(b, v, convCopy(), at, dst, repTyOf(dst))
+  }
   const si = recStorageRow(dst)
   const ri = recStorageRow(src)
   const sty = repTyOf(src)
@@ -25182,7 +25465,7 @@ function irConvertStored(
       return irDeliver(b, v, "retag", at, dst, dstTy)
     }
     if nicheIntoTakes(v, dst, at) { return nicheInto(b, v, dst, at) }
-    return irBMiss("convert " + repWhat(irBOpRep(v)) + " -> " + repWhat(dst))
+    return convertRefused(irBOpRep(v), dst)
   }
   return irConvert(b, v, dst, dstTy, at)
 }
@@ -25415,10 +25698,7 @@ function tagCrossInto(b: i32[], v0: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   const st = tagCloTy(v, at)
   const ms = tagSetMembersOfTy(st)
   const nul = k == TAG_CROSS_BOX_TO_CLO || k == TAG_CROSS_NUL_TO_BOX
-  const held = v is OVar && readsAgain(v)
-  const t = if held { -1 } else { irVarNew(ib, irBOpRep(v), repTyOf(irBOpRep(v)), "local", -1) }
-  if t >= 0 { irBNode(b, { asDst: t, asSrc: v }, -1, ibNoValue, at) }
-  const o: Opnd = if t >= 0 { ovOf(t) } else { v }
+  const o = heldAgain(b, v, at)
   const toClo = k == TAG_CROSS_TO_CLO || k == TAG_CROSS_BOX_TO_CLO
   const fes: i32[] = []
   const convs: i32[] = []
@@ -25525,7 +25805,11 @@ function convertRetag(
     || recValRetagNoted(v, dst)
     || recNullFieldsNoted(src, dst)
     || nullRecRetagAt(src, dst, at)
-  return ok && exprPrePathWhy(at, ibFnIx) == ""
+    || convAlike(src, dst)
+  // A list copy's value is built past its coercion.
+  return ok
+    && (exprPrePathWhy(at, ibFnIx) == ""
+    || coerceKindAt(at, ibFnIx) == "listCopy")
 }
 
 // Whether rep `src` is `dst` as it stands, a list (`listRetagHole`) or, with `clo`, any value

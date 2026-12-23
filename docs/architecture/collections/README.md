@@ -172,7 +172,8 @@ map-only rule beside a list rule would be two producers of one fact.
   `listCopyRefused` and `compiler/emit_plan_coerce.vl` read it. `listCopyRefused` produces the
   refusal of a named list's delivery that would need a converting copy.
 - `compiler/check_fit_rules.vl:deliveryFresh` produces the copy decision (`copySafeAt`: 1 copies,
-  0 views), which `compiler/wasmEmit.vl:emitRefListCopy` reads, and
+  0 views), which `compiler/ir_deliver.vl:listCopyOp` reads through
+  `compiler/emit_plan_coerce.vl:listShareAt`, and
   `compiler/ir_helper.vl:irViewRootFnCode` the list a view of any family reads through; `compiler/ir_helper.vl:identFnCode` reads the second for every `===` and `!==`.
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
   (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`,

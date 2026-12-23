@@ -2,7 +2,7 @@
 // boxed under, and the retag a union value owes delivered at another union type. Imported by the
 // IR builder; it reads reps, types and the union registry, never an AST node, so one answer serves
 // every delivery position.
-import { recHeapOf, repPrim } from "./ir"
+import { heldAsBox, recHeapOf, repPrim } from "./ir"
 import {
   RAtom,
   RBox,
@@ -119,6 +119,52 @@ export function injectRecArm(
   }
   const row = injectRecRow(r)
   return ruledArmOfRow(row, st, arms, uTy)
+}
+
+// The record rep a list of rep `rep` holds innermost, or `rep` itself where it is one; else -1.
+function recRepIn(rep: i32): i32 {
+  let r = rep
+  let n = repNodeAt(r)
+  while n is RList {
+    r = n.rlsElem
+    n = repNodeAt(r)
+  }
+  return if n is RRecord { r } else { -1 }
+}
+
+// Whether every variant held at the record rep in `rep` (`recRepIn`) is of one type, so the rep
+// names its variant.
+export function recRepOneVariant(rep: i32): boolean {
+  const r = recRepIn(rep)
+  let first = -1
+  for t in uVarTyIx {
+    if r < 0 || repNodeOfTy(t) != r { continue }
+    if first < 0 { first = t }
+    if !tySame(first, t) { return false }
+  }
+  return true
+}
+
+// Whether rep `m` is that of one member type of box rep `d`'s union at most, so it names the member.
+// A list of literals shares its tag with one of its base type, and an `is` test reads its elements.
+export function repNamesMember(d: i32, m: i32): boolean {
+  const ts: i32[] = []
+  if recRepIn(m) < 0 || !unionTyMemberTys(repTyOf(d), ts) { return true }
+  let first = -1
+  for t in ts {
+    if repNodeOfTy(t) != m { continue }
+    if first < 0 { first = t }
+    if !tySame(first, t) { return false }
+  }
+  return true
+}
+
+// The variant row a record of type `st` lands in where it is delivered at union type `u`, as the
+// checker's rule picks it (`recArmOf`); -1 where no record is boxed.
+export function elemRecArm(st: i32, u: i32): i32 {
+  if st < 0 || u < 0 || !heldAsBox(repNodeOfTy(u)) { return -1 }
+  const arm = recArmOf(nonNulTyOf(st), u)
+  return if arm >= 0 { injectRecArm(repNodeOfTy(arm), arm, u, -1, -1) } else { -1 }
 }
 
 // The arm of union `uTy` a record at struct row `row`, of static type `st`, is copied onto before
@@ -442,6 +488,18 @@ export const UA_READ_EITHER = 1
 // `null` by the tag an `is` test reads (`isArmTagOfTy`), a record by the arm `injectRecArm`
 // boxes it under, its payload on that arm's heap. Null for a map or closure arm, or no tag.
 export function unionArmOf(boxRep: i32, memberRep: i32): UnionArm | null {
+  return unionArmAt(boxRep, memberRep, repTyOf(memberRep))
+}
+
+// The tag an `is` test reads for a scalar or list member of type `ty`, or -1.
+export function tagOfTy(ty: i32): i32 { return isArmTagOfTy(listStoreTy(ty)) }
+
+// `unionArmOf` for the member of type `ty`, whose rep another member's type may share.
+export function unionArmOfTy(boxRep: i32, ty: i32): UnionArm | null {
+  return unionArmAt(boxRep, repNodeOfTy(ty), ty)
+}
+
+function unionArmAt(boxRep: i32, memberRep: i32, ty: i32): UnionArm | null {
   if !(repNodeAt(boxRep) is RBox || repNodeAt(boxRep) is RNullable) {
     return null
   }
@@ -458,7 +516,7 @@ export function unionArmOf(boxRep: i32, memberRep: i32): UnionArm | null {
   }
   if p == "u8" || p == "v128" { return null }
   // The tag an `is` test reads for the member's type, the layout's one answer for scalars and lists.
-  const t = isArmTagOfTy(listStoreTy(repTyOf(memberRep)))
+  const t = tagOfTy(ty)
   if t < 0 { return null }
   // An atom whose heap carries its tag (a value box, or the string heap) is its own box.
   const ah = if p != null { atomArmHeap(boxTagOfTy(repTyOf(memberRep))) } else { -1 }

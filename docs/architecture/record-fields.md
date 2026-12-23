@@ -35,7 +35,9 @@ A value read out of order. In a rewritten body every value that would wait on th
 another statement waits in a local (`irFieldsHeld`), so the added statements need no order of their
 own. Two values can hold none. A typed `null` is written at its use in no order with the others
 (`compiler/ir_stackify.vl:skUnordered`). A value read at type `null` is dropped where it is read,
-and a typed `null` takes its place (`compiler/ir_rec_value.vl:dropNullUnit`).
+and a typed `null` takes its place (`compiler/ir_rec_value.vl:dropNullUnit`). One the next
+statement returns is left as it is, so a tail call stays one, and an `if`'s value at type `null`
+waits on the stack as in any other body.
 
 ## Relation to other pages
 
