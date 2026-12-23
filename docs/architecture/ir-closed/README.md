@@ -278,7 +278,7 @@ two list members share passes a test of either.
 A list, a record or a box of them delivered at another layout is one op, `DConv`, for its two reps:
 `compiler/ir_eq.vl:convTakes` says which pairs the op converts, the builder and the verifier both ask
 it, and `compiler/ir_helper.vl:irConvFnCode` writes one helper per pair, a fresh copy or a view of a
-list. Five neighbours are decided elsewhere:
+list. Six neighbours are decided elsewhere:
 
 - A value passed as it stands is a retag, licensed by `compiler/ir_eq.vl:convAlike` or by one of the
   noted rows of `compiler/ir_build.vl:convertRetag`, which `compiler/ir_verify.vl:retagFits` checks
@@ -290,9 +290,11 @@ list. Five neighbours are decided elsewhere:
   `compiler/ir_eq.vl:convSpine` shows are the join's own elements, which are copied from their row.
 - A value boxed into a union takes its tag from the legacy box plan, and from `compiler/ir_eq.vl:convArm`
   only where the plan names none, until `convArm` picks every member.
-- A value whose recorded list type no op reaches from its own rep is handed on as built
-  (`compiler/ir_build.vl:coerced`), and its consumer converts it, until the record is made per
-  instance of a generic.
+- A list whose recorded type is a union, or one no op reaches from its own rep on the same heap, is
+  handed on as built (`compiler/ir_build.vl:coerced`) for its consumer to convert, and one already at
+  its argument's rep crosses no copy (`builtAt`), until the record is made per instance of a generic.
+- A value `if` takes its row from the legacy join plan (`compiler/emit_plan_if_join.vl:ifRefJoinOf`),
+  and from its rep only where the two differ (`ifRefJoinAtRep`), until the join opens at its rep alone.
 
 A list whose binding settled at one row and whose value was built at another is refused where it is
 indexed ("index of a list built at another row"), until one row is chosen for both.

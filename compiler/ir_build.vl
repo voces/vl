@@ -81,6 +81,7 @@ import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import {
   convAlike,
+  convHeap,
   convNiche,
   convRowListTy,
   convSpine,
@@ -6087,10 +6088,10 @@ function ifValueJoin(b: i32[], n0: IfStmt, ix0: i32, rep: i32, ty0: i32): Opnd {
   // its out is that link's value.
   // A record or list join whose plan names another row than its rep's is decided at its rep's
   // (`ifRefJoinAtRep`); one the plan holds opens at the plan the lowering reads.
-  const pj = ifRefJoinOf(ix0, ibFnIx)
-  const aj = ifRefJoinAtRep(ix0, ibFnIx, rep)
-  const jrr = if aj.rjSlot != pj.rjSlot { aj.rjSlot } else { -1 }
   while k >= 0 {
+    const pj = ifRefJoinOf(ixs[k], ibFnIx)
+    const aj = ifRefJoinAtRep(ixs[k], ibFnIx, rep)
+    const jrr = if aj.rjSlot != pj.rjSlot { aj.rjSlot } else { -1 }
     const si = sIf(conds[k], thens[k], elseB, outs[k], true)
     const sd: SIf = {
       siCond: si.siCond,
@@ -13309,6 +13310,17 @@ function recordRepOrNull(r: i32): boolean {
 function builtAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   const fv = if dst >= 0 { deliverFresh(b, ix, dst, dstTy) } else { null }
   if fv != null { return fv }
+  // One record serves every instance of a generic: a list whose own rep is the destination's
+  // crosses no copy, whatever another instance's crosses.
+  if (
+    ibMiss == ""
+    && dst >= 0
+    && repNodeAt(dst) is RList
+    && coerceKindAt(ix, ibFnIx) == "listCopy"
+    && exprRepOf(ix) == dst
+  ) {
+    return exprAtPre(b, ix, false, exprPrePathPastCoerce(ix, ibFnIx))
+  }
   return irBExpr(b, ix)
 }
 
@@ -14457,9 +14469,12 @@ function boxTempIn(
   const lr = letRhsIn(b, b.length, bv)
   const lit = if lr != null && lr is RMakeRec { lr } else { null }
   const op = boxOpOf(p, lit, pAt, ibFnIx, boxSrcFree(ix) || asg)
-  // A plan that names no tag leaves the arm to the value's own rep.
+  // A plan that names no tag leaves the arm to the value's own rep, as does one passing a box
+  // whose members `dst` stores otherwise.
   const asRep: DConv = { dcView: true, dcTexts: [] }
-  const byRep = opNamesNone(op) && convOpTakes(asRep, irBOpRep(bv), dst)
+  const apart = p.hbArm == "pass" && !convAlike(irBOpRep(bv), dst)
+  const byRep = (opNamesNone(op) || apart)
+    && convOpTakes(asRep, irBOpRep(bv), dst)
   return irDeliver(b, bv, if byRep { asRep } else { op }, ix, dst, -1)
 }
 
@@ -18138,6 +18153,9 @@ function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
     return irBMiss("pre-path coercion retag rep")
   }
   if ck == "fnClo" { return fnCloInto(b, v, ix, rep, ty) }
+  // One record serves every instance of a generic: a list it names a union for is boxed by its
+  // consumer, where this instance's is one.
+  if ck == "listCopy" && heldAsBox(rep) && !heldAsBox(irBOpRep(v)) { return v }
   // A list typed past its null still held with it: the null is delivered as the null of its rep.
   const nul = ck == "listCopy" && convNiche(irBOpRep(v)) && !convNiche(rep)
   const dt = if nul { mkNullableTy(ty) } else { ty }
@@ -18145,6 +18163,16 @@ function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
   const src = irBOpRep(v)
   const op = if ck == "listCopy" { listCopyOp(ix, ibFnIx, src, dst) } else { mapUnboxOp(src, dst) }
   if op == null { return coerceRefused(ix, ck == "listCopy", repTyOf(src), dt) }
+  // Two lists on two heaps with no conversion between them have no delivery a consumer could make.
+  if (
+    op is DConv
+    && repNodeAt(src) is RList
+    && repNodeAt(dst) is RList
+    && convHeap(src) != convHeap(dst)
+    && !convOpTakes(op, src, dst)
+  ) {
+    return coerceRefused(ix, true, repTyOf(src), dt)
+  }
   // A value no op takes is handed on as built, for its consumer's own conversion at its own rep; a
   // box for another box is not, since its consumer reads one box as any other.
   const as0 = if op is DConv { !convOpTakes(op, src, dst) } else { op == "retag" && !convertRetag(v, src, dst, ix, true) }
