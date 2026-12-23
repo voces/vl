@@ -4613,7 +4613,12 @@ export class Interp {
   // field's type), so an empty container written there is built at it (ruling 4.4).
   // A map's key is written at `t.key` (`key`), a set's element at its one type argument.
   // The key relation's string for key `k` of map or set `o`, read at `o`'s key type (T7.3).
-  keyIn(o: Val, k: Val, map = true): string { return keyOf(litDefault1(this.atElem(o, k, undefined, map))); }
+  // A set asked for a constant its elements cannot be, through a wider `readonly` view, holds none.
+  keyIn(o: Val, k: Val, map = true): string {
+    let at = k;
+    try { at = this.atElem(o, k, undefined, map); } catch (e) { if (map || !(e instanceof TypeFault)) throw e; }
+    return keyOf(litDefault1(at));
+  }
   atElem(o: Val, v: Val, field?: string, key = false): Val {
     const b = builtAt.get(o as object);
     if (!b) return v;

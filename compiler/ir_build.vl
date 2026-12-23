@@ -206,7 +206,7 @@ import {
   irLeafNote,
   irMemFoldAdds,
 } from "./ir_inline"
-import { coerceTakesAtomAsStr } from "./emit_plan_union"
+import { coerceTakesAtomAsStr, mapArmAt } from "./emit_plan_union"
 import { testsNonNull } from "./nul_fn_test"
 import { msSetOfRow } from "./emit_union_registry"
 import { cloParamTok } from "./fnrep_param_kind"
@@ -220,11 +220,11 @@ import {
   repIsBoxShaped,
   scalarTagOfKind,
 } from "./emit_rep"
-import { MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
+import { mapKeyIsStr, mapValKeyTyOf } from "./check_ty_rep"
+import { valKeyIsVal } from "./ir_val_key"
 import {
   mapShapeOfTyPeeled,
   unionClosureArmTyOfTy,
-  unionHasMapArmSlot,
   unionHasRefArrayArmSlot,
 } from "./emit_union_atoms"
 import {
@@ -289,7 +289,6 @@ import {
   htStructHeap,
   lbPlanAdd,
   lbPlanDrop,
-  mapKeyIsStr,
 } from "./emit_bytes"
 import {
   cloLiftLetFe,
@@ -14026,14 +14025,6 @@ function boxPlanOfRep(rep: i32, unionTy: i32): HoleBox {
       const rp: HoleBox = { hbArm: "rec", hbKind: vi, hbSrc: -1 }
       return rp
     }
-    // A map rides under its map arm's tag (`emitUnionMapArmBox`), the member `hbSrc` naming its shape.
-    if (
-      repNodeAt(rep) is RMap
-      && unionHasMapArmSlot(unionTy, mapShapeOfTyPeeled(mt))
-    ) {
-      const mp: HoleBox = { hbArm: "map", hbKind: unionTy, hbSrc: mt }
-      return mp
-    }
     const k = boxAtomKindOfMemberTy(mt)
     if k >= 0 && k != 6 && k != 11 && irBAtomKindRep(k, rep) {
       const ap: HoleBox = { hbArm: "atom", hbKind: k, hbSrc: -1 }
@@ -14242,7 +14233,9 @@ function boxTempIn(
   // A value the node's plan does not take (a `??`'s operand past its null, say) is boxed by its
   // own rep under the union member it is (`boxPlanOfRep`).
   if boxPlanWhy(p, v) != "" {
-    const dp = boxPlanInRep(irBOpRep(v), dst)
+    const mapArm = if repNodeAt(irBOpRep(v)) is RMap { mapArmAt(uTy, ix, ibFnIx) } else { -1 }
+    const byArm: HoleBox = { hbArm: "map", hbKind: uTy, hbSrc: mapArm }
+    const dp = if mapArm >= 0 { byArm } else { boxPlanInRep(irBOpRep(v), dst) }
     const rp0 = if dp.hbArm != "ladder" { dp } else { boxPlanOfRep(irBOpRep(v), uTy) }
     // A wide atom plan is the value's own width below (`wide`); only another plan widens by rep.
     const rp = if rp0.hbArm == "ladder" && !wideAtomPlan(p) { boxWidenPlanOfRep(irBOpRep(v), repTyOf(dst)) } else { rp0 }
@@ -16213,8 +16206,9 @@ function coalArms(
   const pb: i32[] = []
   // A union's box is a box of any union: read at the result's.
   const er0 = if en != null { entryRepOf(en) } else { -1 }
-  const er = if heldAsBox(er0) && heldAsBox(rep) { rep } else { er0 }
-  const lp = if en != null { entryVal(
+  const boxed = en != null && heldAsBox(er0) && heldAsBox(rep)
+  const er = if boxed { rep } else { er0 }
+  const lp0 = if en != null { entryVal(
     pb,
     en,
     n.binLeft,
@@ -16222,6 +16216,12 @@ function coalArms(
     entryTy(en, unwrapParen(n.binLeft), er, ty),
     false,
   ) } else if again { irBExpr(pb, n.binLeft) } else { l }
+  if ibMiss != "" { return lp0 }
+  // That box is retagged from the entry's own union, noted here.
+  if en != null && boxed && lp0 is OVar {
+    irBoxTyNote(ib, lp0.ov, entryTy(en, unwrapParen(n.binLeft), er0, -1))
+  }
+  const lp = if boxed { unionRetagged(pb, lp0, ty, n.binLeft) } else { lp0 }
   if ibMiss != "" { return lp }
   // An operand already at a nullable result's rep (`(a ?? b) ?? c`'s inner) is that result present.
   const nn = if en != null || irBOpRep(lp) == rep { lp } else { readNonNull(pb, lp, ix) }
@@ -16951,10 +16951,10 @@ function mapHold(b: i32[], v: OVar, recvIx: i32): i32 {
 // at its key type, a string, an atom of a literal-set key type, or an `i32`.
 function mapKeyAt(b: i32[], recvIx: i32, keyIx: i32, sh: i32): Opnd {
   const kk = mapShapeKeyKind(sh)
-  const kt = if kk >= MAP_KEY_VAL { mapValKeyTyOf(kk) } else if mapKeyIsStr(kk) { TY_STR } else { nodeMapKeyTyOf(unwrapParen(recvIx)) }
+  const kt = if valKeyIsVal(kk) { mapValKeyTyOf(kk) } else if mapKeyIsStr(kk) { TY_STR } else { nodeMapKeyTyOf(unwrapParen(recvIx)) }
   const r = if kt >= 0 { repNodeOfTy(kt) } else { -1 }
   // An open or absent key type names no rep, and the key is the i32 it is.
-  if kk < MAP_KEY_VAL && !mapKeyIsStr(kk) && !(repNodeAt(r) is RAtom) {
+  if !valKeyIsVal(kk) && !mapKeyIsStr(kk) && !(repNodeAt(r) is RAtom) {
     return irBExpr(b, keyIx)
   }
   return deliver(b, keyIx, r, kt)
@@ -21159,7 +21159,7 @@ function forInStmtAt(
   if mr >= 0 { er = repNodeOfTy(elemOfIterableTyAt(n.fiIter, ibFnIx)) }
   if er < 0 { return skip("for in operand coercion") }
   // A map walks its values into an i32 or a string, or at the rep its receiver's map stores them
-  // at (`rmVal`); its keys at the map type's key (`elemOfIterableTyAt`), which the walk records, as a map rep holds no key. The verifier's rule.
+  // at (`rmVal`); its keys at the map type's key (`elemOfIterableTyAt`), which the walk records. The verifier's rule.
   const vals = mr >= 0 && mapWalkReadsValues(n.fiIter)
   // A variable holding a returned record whole (`holderRecordTy`) walks the values at that record.
   const hv = if vals && n.fiVar2 == "" { holderRecordTy(n.fiDecl1, ibFnIx) } else { -1 }

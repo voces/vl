@@ -6419,6 +6419,7 @@ function assignableGo(src: i32, dst: i32) {
         // An empty `[]` (element `-1`) is assignable to any array; otherwise the
         // element types must be assignable.
         return assignableOrOpen(tyElemOf(sTail), tyElemOf(d))
+          && !boxedMapMoves(tyElemOf(sTail), tyElemOf(d))
       }
       return false
     }
@@ -6431,7 +6432,7 @@ function assignableGo(src: i32, dst: i32) {
         if sTail.mRead == 1 && d.mRead == 0 { return false }
         if d.mSet == 1 {
           return assignableOrOpen(tyKeyOf(sTail), tyKeyOf(d))
-            && assignableOrOpen(tyKeyOf(d), tyKeyOf(sTail))
+            && (d.mRead == 1 || assignableOrOpen(tyKeyOf(d), tyKeyOf(sTail)))
         }
         return assignableOrOpen(tyKeyOf(sTail), tyKeyOf(d))
           && assignableOrOpen(tyValOf(sTail), tyValOf(d))
@@ -17325,3 +17326,34 @@ export function phaseRelease_check_relate_core(p: i32) {
   }
 }
 // phase-life:end
+
+// Whether union `se` boxes a map or set that union `de` holds at no form of its type, so its box
+// takes another tag there.
+export function boxedMapMoves(se: i32, de: i32): boolean {
+  if se < 0 || de < 0 { return false }
+  const s = tyAt(nonNullTy(se))
+  const d = tyAt(nonNullTy(de))
+  if !(s is TyUnion) || !(d is TyUnion) { return false }
+  const sm: i32[] = []
+  const dm: i32[] = []
+  flattenVariantsInto(se, sm)
+  flattenVariantsInto(de, dm)
+  for m in sm {
+    const mt = tyAt(m)
+    if !(mt is TyMap) || tyHoldsHole(m) { continue }
+    let held = false
+    for a in dm {
+      const at = tyAt(a)
+      held = held || at is TyMap && mapFormSame(mt, at) && assignable(m, a)
+    }
+    if !held { return true }
+  }
+  return false
+}
+
+// Whether maps `s` and `d` are one type but for the `readonly` mark.
+export function mapFormSame(s: TyMap, d: TyMap): boolean {
+  return s.mSet == d.mSet
+    && tyEq(tyKeyOf(s), tyKeyOf(d))
+    && tyEq(tyValOf(s), tyValOf(d))
+}

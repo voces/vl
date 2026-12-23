@@ -451,6 +451,7 @@ import {
   annotResolve,
   assignable,
   bindGenWalk,
+  boxedMapMoves,
   coalPartJoin,
   constrainEmpty,
   constrainEmptyAmb,
@@ -463,6 +464,7 @@ import {
   joinFloatLitTails,
   joinTys,
   joinWrittenSet,
+  mapFormSame,
   memberOfWriteIn,
   retWitnessJoin,
   retWitnessLit,
@@ -544,6 +546,7 @@ import {
   listMutableTwin,
   litBaseTy,
   litUnionAliasNameOfTy,
+  mapKeyRepTy,
   mkArrayTy,
   mkFuncTy,
   mkJoinNullableTy,
@@ -559,6 +562,7 @@ import {
   objFieldType,
   structNameOfTy,
   tyAllMaps,
+  tyAmong,
   tyArrayElemIx,
   tyAt,
   tyBearsNull,
@@ -8275,6 +8279,9 @@ function listWidenBuiltMap(x: i32, src: i32, dst: i32, seen: i32[]): boolean {
     }
   }
   if s is TyArray && d is TyArray {
+    if boxedMapMoves(tyElemOf(s), tyElemOf(d)) {
+      return listWidenClaim(x, sn, dn)
+    }
     return listWidenBuiltMap(x, tyElemOf(s), tyElemOf(d), seen)
   }
   if s is TyObj && d is TyObj {
@@ -8334,11 +8341,67 @@ function builtValueConverts(sv: i32, dv: i32): boolean {
 
 // Whether the values of map `s` are read as `d`'s where they are, so a `readonly` map can view it.
 function mapViewServes(s: TyMap, d: TyMap): boolean {
+  if d.mSet == 1 {
+    return d.mRead != 1 || setViewServes(tyKeyOf(s), tyKeyOf(d))
+  }
   const sv = tyValOf(s)
   const dv = tyValOf(d)
   return !containerElemClassDiffers(sv, dv)
     && !mapValueConverts(sv, dv)
     && !mapElemWidens(sv, dv)
+}
+
+// `mapArmOf`'s answer where two members view the map and neither is its own type.
+const MAP_ARM_MANY = -2
+
+// The member of a union's `mems` that map or set `s` lands in, for the check and the emitter alike:
+// the one of its own type, else that type's `readonly` form, else the one that can view it
+// (`mapViewServes`). `MAP_ARM_MANY` where two can, -1 where none does.
+export function mapArmOf(s: i32, mems: i32[]): i32 {
+  const st = tyAt(s)
+  if !(st is TyMap) { return -1 }
+  let form = -1
+  let view = -1
+  // A member may be a union named elsewhere, whose members a box is tagged by.
+  const leaves: i32[] = []
+  for m in mems { flattenVariantsInto(m, leaves) }
+  for m in leaves {
+    const mt = tyAt(m)
+    if !(mt is TyMap) || mt.mSet != st.mSet || !assignable(s, m) { continue }
+    if tyEq(s, m) { return m }
+    if mapFormSame(st, mt) {
+      form = m
+    } else if mapViewServes(st, mt) {
+      if view == -1 { view = m }
+      else if view >= 0 && !tyEq(view, m) { view = MAP_ARM_MANY }
+    }
+  }
+  return if form >= 0 { form } else { view }
+}
+
+// Whether a set of `sk` is one of `dk` as it stands: the members stored and hashed alike, so a
+// lookup at either type finds the same ones. A union's hash reads its member's.
+function setViewServes(sk: i32, dk: i32): boolean {
+  if tyEq(sk, dk) || tyHoldsHole(sk) || tyHoldsHole(dk) { return true }
+  if containerElemClassDiffers(sk, dk) { return false }
+  const sr = mapKeyRepTy(sk)
+  const dr = mapKeyRepTy(dk)
+  if sr < 0 || dr < 0 { return false }
+  if sr == TY_I32 || dr == TY_I32 { return sr == dr }
+  const s = tyAt(nonNullTy(sr))
+  const d = tyAt(nonNullTy(dr))
+  if s is TyUnion && d is TyUnion {
+    if tyAdmitsNull(sr) && !tyAdmitsNull(dr) { return false }
+    const sm: i32[] = []
+    const dm: i32[] = []
+    flattenVariantsInto(nonNullTy(sr), sm)
+    flattenVariantsInto(nonNullTy(dr), dm)
+    for m in sm {
+      if !tyAmong(m, dm) { return false }
+    }
+    return true
+  }
+  return !(s is TyUnion) && !(d is TyUnion) && !mapValueConverts(sr, dr)
 }
 
 // The list literals a `let` read `x` holds, its initializer and each one assigned it whole, where
@@ -8606,7 +8669,7 @@ function listWidenMap(
   const d = tyAt(dst)
   if !(d is TyMap) { return false }
   if listWidenWalk(-1, tyValOf(s), tyValOf(d), depth - 1) { return true }
-  if listElemWidens(tyKeyOf(s), tyKeyOf(d))
+  if listElemWidens(tyKeyOf(s), tyKeyOf(d)) && !(d.mSet == 1 && d.mRead == 1)
     || d.mRead != 1 && listElemWidens(tyValOf(s), tyValOf(d))
     || !mapViewServes(s, d) {
     return listWidenClaim(x, src, dst)
@@ -8636,6 +8699,21 @@ function mapValueConverts(sv: i32, dv: i32): boolean {
   return tyAdmitsNull(dv) && !tyAdmitsNull(sv) && tyIxIsFunc(sv)
 }
 
+// Refuses at `at` a spread of elements `se` into a list of `de` that holds a map or set of theirs as
+// another member (`boxedMapMoves`): a spread hands each element's box over under the tag it has.
+export function spreadMovesMap(se: i32, de: i32, at: i32): boolean {
+  if !boxedMapMoves(se, de) { return false }
+  tErr(
+    "a spread hands each "
+      + tyToStr(se)
+      + " over as it is stored, and "
+      + tyToStr(de)
+      + " stores it differently. Add the elements one at a time in a loop",
+    at,
+  )
+  return true
+}
+
 // Whether union member `m` is a list, and each list of union `d` that accepts it stores its
 // elements in another class, so no box of `m` is a box of `d`.
 function boxedListConverts(m: i32, d: TyUnion): boolean {
@@ -8652,13 +8730,18 @@ function boxedListConverts(m: i32, d: TyUnion): boolean {
   return converts
 }
 
-// Whether container element `se` read as `de` is a map read at a wider value: a map's view is made
-// where the map is delivered, and a container delivers none of its elements.
+// Whether container element `se` read as `de` is a map read at a wider value, or a union boxing one
+// `de` holds at no form of its type: a map's view is made, and its box tagged, where the map is
+// delivered, and a container delivers none of its elements.
 function mapElemWidens(se: i32, de: i32): boolean {
   if se < 0 || de < 0 { return false }
   const s = tyAt(nonNullTy(se))
   const d = tyAt(nonNullTy(de))
-  return s is TyMap && d is TyMap && listElemWidens(tyValOf(s), tyValOf(d))
+  if boxedMapMoves(se, de) { return true }
+  return s is TyMap
+    && d is TyMap
+    && (listElemWidens(tyValOf(s), tyValOf(d))
+    || s.mSet == 1 && listElemWidens(tyKeyOf(s), tyKeyOf(d)))
 }
 
 // A function value: its result is covariant and its parameters contravariant, in the order
@@ -9257,9 +9340,9 @@ function nestUnionMembers(s: i32, d: i32, out: i32[]): boolean {
   return out.length > 0
 }
 
-// The refusal of a delivery of `srcExpr` (`srcTy` into `dstTy`) in which a list, or a source union's
-// list member, fits more than one list arm of a destination union, none storing it as it is, and
-// the scalar ladder picks none (`listArmByElem`). "" for any other delivery or a literal.
+// The refusal of a delivery of `srcExpr` (`srcTy` into `dstTy`) in which a list or map, or a source
+// union's member, fits more than one such arm of a destination union, none its own, and the scalar
+// ladder picks none (`listArmByElem`). "" for any other delivery or a literal.
 export function listArmAmbiguityWhy(
   srcExpr: i32,
   srcTy: i32,
@@ -9269,40 +9352,43 @@ export function listArmAmbiguityWhy(
   const at: i32[] = []
   const seen: i32[] = []
   if !ambiguousListArm(srcTy, dstTy, seen, at) { return "" }
-  const u = tyAt(at[1])
+  const leaves: i32[] = []
+  flattenVariantsInto(at[1], leaves)
   let arms = ""
-  if u is TyUnion {
-    for a in u.uMembers {
-      if listArmFits(at[0], a) && listArmWidens(at[0], a) {
-        if arms != "" { arms = arms + ", " }
-        arms = arms + tyToStr(a)
-      }
+  for a in leaves {
+    if listArmFits(at[0], a) && listArmWidens(at[0], a) {
+      if arms != "" { arms = arms + ", " }
+      arms = arms + tyToStr(a)
     }
   }
+  const isMap = tyAt(at[0]) is TyMap
   return tyToStr(at[0])
-    + " fits more than one list arm of "
+    + (if isMap { " fits more than one member of " } else { " fits more than one list arm of " })
     + tyToStr(at[1])
     + " ("
     + arms
-    + "), each storing its elements differently: say which by binding it first to a name "
-    + "annotated with that arm"
+    + (if isMap { ")" } else { "), each storing its elements differently" })
+    + ": say which by binding it first to a name annotated with that arm"
 }
 
-// Whether list `s` fits `d`'s list arm `a`.
+// Whether list or map `s` fits arm `a`: a list's arm is a list, and a map's is a map or set that
+// reads `s` in place.
 function listArmFits(s: i32, a: i32): boolean {
-  return a >= 0 && a < T.tys.length && tyAt(a) is TyArray && assignable(s, a)
+  if a < 0 || a >= T.tys.length || !assignable(s, a) { return false }
+  return tyAt(a) is TyArray || mapArmOf(s, [a]) >= 0
 }
 
 // Whether list `s` lands in arm `a` it fits only by a conversion: `a` is `readonly` and reads its
-// elements another way.
+// elements another way. A map arm is asked only once no arm is the map's own type (`mapArmOf`).
 function listArmWidens(s: i32, a: i32): boolean {
   const at = tyAt(a)
+  if at is TyMap { return true }
   if !(at is TyArray) || at.aRead != 1 || tyEq(s, a) { return false }
   return listTysElemDiffer(s, a)
 }
 
-// Whether `s` delivered into `d` holds a list that fits two or more list arms of a union in `d`
-// and none as it stands; `at` gets that list and union. `seen` holds the pairs walked, so a
+// Whether `s` delivered into `d` holds a list or map that fits two or more such arms of a union in
+// `d` and none as it stands; `at` gets that container and union. `seen` holds the pairs walked, so a
 // recursive type ends at its revisit.
 function ambiguousListArm(s: i32, d: i32, seen: i32[], at: i32[]): boolean {
   const sn = nonNulTyOf(s)
@@ -9327,11 +9413,17 @@ function ambiguousListArm(s: i32, d: i32, seen: i32[], at: i32[]): boolean {
     }
     return false
   }
-  if !(st is TyArray) { return false }
-  if dt is TyArray {
+  if !(st is TyArray || st is TyMap) { return false }
+  if st is TyArray && dt is TyArray {
     return ambiguousListArm(tyElemOf(st), tyElemOf(dt), seen, at)
   }
   if !(dt is TyUnion) { return false }
+  if st is TyMap {
+    if mapArmOf(sn, dt.uMembers) != MAP_ARM_MANY { return false }
+    at.push(sn)
+    at.push(dn)
+    return true
+  }
   const fits: i32[] = []
   for a in dt.uMembers {
     if listArmFits(sn, a) {
