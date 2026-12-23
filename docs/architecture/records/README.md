@@ -172,6 +172,7 @@ names whichever declaration came first.
 Partial. Every record has one row, width is a prefix subtype or a per-row specialisation, and no
 delivery copies a record another name can reach. The producers of a fresh copy answer apart:
 `recCallHeld` for a call's record and `compiler/check_fit_rules.vl:callBuildsFreshList` for its
-list at check, and `ftValueConvertKind` at emit.
+list at check, and `ftValueConvertKind` at emit. One escape analysis answering for every caller
+replaces the first two.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: records$" tests/cases/known`.
