@@ -20,7 +20,7 @@ import {
   unionArmRowsOfTy,
 } from "./emit_plan_union"
 import { i32ListHas } from "./listutil"
-import { rlSubWidens, rlWidenTagOf } from "./emit_ref_list_kinds"
+import { rlWidenTagOf } from "./emit_ref_list_kinds"
 import { rvPairOf } from "./emit_collect"
 import { refViewMay, svDstOfKind } from "./emit_plan_union"
 import { refViewSyncFn } from "./emit_bytes"
@@ -1958,7 +1958,7 @@ function convSplitsAt(
   sl: i32[],
   sr: i32[],
 ): boolean {
-  if convAlike(s, d) || convSpine(s, d) || convSeen(s, d, sl, sr) {
+  if (convAlike(s, d) || convRecFits(s, d) || convSeen(s, d, sl, sr)) {
     return false
   }
   sl.push(s)
@@ -1969,7 +1969,9 @@ function convSplitsAt(
     for nm in repRecordFieldNames(d) {
       const f = eqRecField(s, nm)
       const g = eqRecField(d, nm)
-      const num = eqRepNumKind(f) >= 0 && eqRepNumKind(g) >= 0
+      // A function's id is a number, made the closure it names.
+      const num = eqRepNumKind(f) >= 0
+        && (eqRepNumKind(g) >= 0 || repNodeAt(g) is RClosure)
       const rec = eqRepRec(f) == f && eqRepRec(g) == g
       out = out
         || !num
@@ -2148,12 +2150,22 @@ export function convRowListTy(r: i32, row: i32): i32 {
   return if convTakes(eqRepElem(r), eqRepElem(repNodeOfTy(t)), false, false) { t } else { -1 }
 }
 
-// Whether the records of a list of rep `s` are each one of rep `d`'s elements as they stand, a width
-// prefix read at its declared supertype, so a copy shares them.
+// Whether the records of a list of rep `s` are each one of rep `d`'s elements as they stand, so a copy
+// shares them.
 export function convSpine(s: i32, d: i32): boolean {
   return eqRepKind(s) == LBK_REF
     && eqRepKind(d) == LBK_REF
-    && rlSubWidens(eqRepSlot(s), eqRepSlot(d))
+    && convRecFits(eqRepElem(s), eqRepElem(d))
+}
+
+// Whether a record of rep `s` is one of rep `d` as it stands, a width prefix read at its declared
+// supertype (`sSuper`).
+export function convRecFits(s: i32, d: i32): boolean {
+  if eqRepRec(convNonNull(s)) < 0 || eqRepRec(convNonNull(d)) < 0 {
+    return false
+  }
+  if convNonNull(s) != s && convNonNull(d) == d { return false }
+  return rowDepthBelowHeap(eqRowOfHeap(convHeap(s)), convHeap(d)) > 0
 }
 
 // The function that makes a view of a list of rep `s` as one of rep `d`: a number pair's or a list
