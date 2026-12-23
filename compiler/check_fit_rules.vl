@@ -8214,7 +8214,10 @@ function listWidenWalk(expr: i32, src: i32, dst: i32, depth: i32): boolean {
     return listWidenClaim(parenPeelIx(expr), src, dst)
   }
   // Nothing wrote an inferred container's type, but its map is the one already built.
-  if x == LW_INFERRED { return listWidenBuiltMap(expr, src, dst, []) }
+  if x == LW_INFERRED {
+    const du = tyAt(nonNullTy(dst))
+    return if du is TyUnion && !(tyAt(src) is TyUnion) { listWidenIntoUnion(expr, src, du.uMembers, depth) } else { listWidenBuiltMap(expr, src, dst, []) }
+  }
   if x >= 0 && (recIsJoin(x) || recCoalesceOperands(x).length == 2) {
     return listWidenJoin(x, dst, depth)
   }
@@ -8259,12 +8262,18 @@ function listWidenBuiltMap(x: i32, src: i32, dst: i32, seen: i32[]): boolean {
   }
   return s is TyMap
     && d is TyMap
-    && builtValueConverts(tyValOf(s), tyValOf(d))
+    && builtMapConverts(s, d)
     && listWidenClaim(x, sn, dn)
 }
 
-// Whether `sv`, a value already built in a map, converts to be a `dv`: a function beside `null`,
-// or a list or map holding, at any depth and outside a record, elements stored or read apart.
+// Whether map `s`, already built, is no `d`: a `readonly` one is a view of what the map holds,
+// and a mutable one has each record stored into it judged at the record it declares.
+function builtMapConverts(s: TyMap, d: TyMap): boolean {
+  return if d.mRead == 1 { !mapViewServes(s, d) } else { builtValueConverts(tyValOf(s), tyValOf(d)) }
+}
+
+// Whether `sv`, a value a mutable map already holds, converts to be a `dv`: a function beside
+// `null`, or a list or map holding, outside a record, elements stored or read apart.
 function builtValueConverts(sv: i32, dv: i32): boolean {
   const sn = nonNullTy(sv)
   const dn = nonNullTy(dv)
@@ -8272,6 +8281,7 @@ function builtValueConverts(sv: i32, dv: i32): boolean {
   if tyIxIsFunc(sn) { return tyAdmitsNull(dv) && !tyAdmitsNull(sv) }
   const s = tyAt(sn)
   const d = tyAt(dn)
+  if s is TyMap && d is TyMap && d.mRead == 1 { return builtMapConverts(s, d) }
   let se = -1
   let de = -1
   if s is TyArray && d is TyArray {
@@ -8282,9 +8292,9 @@ function builtValueConverts(sv: i32, dv: i32): boolean {
     se = tyValOf(s)
     de = tyValOf(d)
   }
-  const sr = nonNullTy(se)
-  if sr < 0 || de < 0 || tyAt(sr) is TyObj { return false }
-  const nested = tyAt(sr) is TyArray || tyAt(sr) is TyMap
+  const er = nonNullTy(se)
+  if er < 0 || de < 0 || tyAt(er) is TyObj { return false }
+  const nested = tyAt(er) is TyArray || tyAt(er) is TyMap
   return if nested && tyAdmitsNull(se) == tyAdmitsNull(de) { builtValueConverts(se, de) } else { listElemDiffers(se, de) }
 }
 
@@ -8293,7 +8303,7 @@ function mapViewServes(s: TyMap, d: TyMap): boolean {
   const sv = tyValOf(s)
   const dv = tyValOf(d)
   return !containerElemClassDiffers(sv, dv)
-    && !mapValueConverts(sv, dv, [])
+    && !mapValueConverts(sv, dv)
     && !mapElemWidens(sv, dv)
 }
 
@@ -8332,8 +8342,18 @@ function listWidenJoin(x: i32, dst: i32, depth: i32): boolean {
   } else {
     for o in recCoalesceOperands(x) { leaves.push(o) }
   }
+  // The left of a `??` is delivered only where it is not `null`.
+  const peel = if recIsJoin(x) { -1 } else { leaves[0] }
   for lf in leaves {
-    if listWidenWalk(lf, nodeTyIxOf(lf), dst, depth - 1) { return true }
+    const lt = nodeTyIxOf(lf)
+    if listWidenWalk(
+        lf,
+        if lf == peel { nonNullTy(lt) } else { lt },
+        dst,
+        depth - 1,
+      ) {
+      return true
+    }
   }
   return false
 }
@@ -8561,33 +8581,21 @@ function listWidenMap(
 }
 
 // Whether map value `sv` is stored apart from `dv` though both are references: a list whose own
-// element differs, a function beside `null`, or a record holding either. The view has no copy.
-function mapValueConverts(sv: i32, dv: i32, seen: i32[]): boolean {
+// element differs, a function beside `null`, or a record storing a field apart. The view has no
+// copy.
+function mapValueConverts(sv: i32, dv: i32): boolean {
+  const sn = nonNullTy(sv)
   const dn = nonNullTy(dv)
-  if sv < 0 || dn < 0 || sv == dv || i32PairsHas(seen, sv, dv) { return false }
-  seen.push(sv)
-  seen.push(dv)
-  const s = tyAt(nonNullTy(sv))
-  if s is TyObj { return mapRecordConverts(s, dn, seen) }
+  if sn < 0 || dn < 0 || sv == dv { return false }
+  const s = tyAt(sn)
+  if s is TyObj { return recStorageFieldOf(sn, dn) != "" }
   if s is TyArray {
     const d = tyAt(dn)
     return d is TyArray
       && (listElemDiffers(tyElemOf(s), tyElemOf(d))
-      || mapValueConverts(tyElemOf(s), tyElemOf(d), seen))
+      || mapValueConverts(tyElemOf(s), tyElemOf(d)))
   }
   return tyAdmitsNull(dv) && !tyAdmitsNull(sv) && tyIxIsFunc(sv)
-}
-
-// `mapValueConverts` for a record value, by the fields `dv` declares.
-function mapRecordConverts(s: TyObj, dv: i32, seen: i32[]): boolean {
-  const d = tyAt(dv)
-  if !(d is TyObj) { return false }
-  for nm, i in d.objFieldNames {
-    if mapValueConverts(objFieldType(s, nm), d.objFieldTypes[i], seen) {
-      return true
-    }
-  }
-  return false
 }
 
 // Whether container element `se` read as `de` is a map read at a wider value: a map's view is made

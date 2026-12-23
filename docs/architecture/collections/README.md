@@ -206,9 +206,10 @@ A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: 
 `TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. So a view is made
 only where both value types share one storage, which `mapViewServes` in
 `compiler/check_fit_rules.vl` answers: it refuses a value of another storage class, and one of the
-same class the emitter would convert (a list or map of a wider element, a function beside `null`).
-A map whose type nothing wrote is held to the same test (`listWidenBuiltMap`), save that a record in
-it is built at the destination.
+same class the emitter would convert (a list or map of a wider element, a function beside `null`, a
+record storing a field apart). A map whose type nothing wrote is held to the same test
+(`listWidenBuiltMap`). Delivered to a mutable map, its records are left to the store each came in
+by, which is judged at the record the destination declares.
 
 A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) read; element and
 length reads read `src`. `__sv_sync_d__` refills it before each whole read.
@@ -264,11 +265,12 @@ optimisation level or call site: one find and one entry read answer each.
 
 ## Status
 
-Partial. The layouts hold for every collection. A map whose type nothing in the program wrote, or
-one an un-annotated function reads from a field, is delivered at a wider value type unless the write
-search (`rcwCovs`) finds a store through it; such a map is followed through a `let` and a held call,
+Partial. The layouts hold for every collection. A map whose type nothing in the program wrote, a
+written map reached through an un-annotated join, and one an un-annotated function returns other than
+by its own name or a `const` alias of it, are delivered at a wider value type unless the write
+search (`rcwCovs`) finds a store through them; an unwritten a map is followed through a `let` and a held call,
 where a list is not (`listOriginExpr`), because a list may be rebuilt at its destination and a map
-never is. Both end when an unwritten container is typed once, at its destination. `mapViewServes`
+never is. These end when an unwritten container is typed once, at its destination. `mapViewServes`
 predicts what the emitter's `convertKindOf` decides, until the check reads the value's rep. Whether
 a list is written is approximated, and
 `compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync outside the IR, until the
