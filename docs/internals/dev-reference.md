@@ -66,4 +66,4 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 - **Refusal criterion**: veto any `runs -> not-runs` regression, new compiler trap, or module build failure. Report `runs -> not-runs` and `-> silent` explicitly, never histogram deltas.
 - **Ablate before grouping**: delta-debug failing cells to minimal witnesses and ablate one ingredient at a time; never group silent cells by validator message alone. Write un-annotated spellings of witnesses before trusting a fix.
 - **Capability matrix**: build lowering, wire every delivery position, then narrow the gate. Grade templates with `vl run scripts/capability-matrix.vl -- <template>` (`--before`/`--after` for two seeds, `--keep` to inspect red cells).
-- **Refusal counts**: count refusal sites with `scripts/emit-refusal-sites.vl` and re-grade the reachable ones with `scripts/capability-probes.vl -- --live-sites` (`scripts/capability-probes/live-sites.json`), never raw grep.
+- **Refusal counts**: count refusal sites with `scripts/emit-refusal-sites.vl`, never raw grep; `tests/cases/known/` holds the programs that reach one.
