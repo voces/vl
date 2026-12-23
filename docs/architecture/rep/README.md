@@ -47,7 +47,8 @@ and read everywhere a value is built, moved or declared.
    of its own (a box's tag, a string's, an atom's or a bool's sentinel), it is written at that
    destination's null (`compiler/ir_build.vl:nullUnitRepAt`). One exhaustive
    match over `RepNode` maps every rep to its valtype, and the lowering declares every slot and
-   temporary from that one answer.
+   temporary from that one answer. A value pushed to a ref list is held as the list's backing stores
+   it (`compiler/ir_lower.vl:rowElemValtype`).
 
    > Why: the key is the type's own, computed when the node is minted, rather than a twin table's
    > answer, which exists only after collect and, for a fold of one union's arms, depends on the
@@ -115,5 +116,7 @@ kind differently from the storage it reads: a string or atom routed at the other
 
 Partial. The rep tree is the one producer for the IR; a record rep names its heap except in the
 function-storage class, a box rep does not, and several paths turn a value into a valtype.
+`compiler/ir_lower.vl:heldDescOf` reads a value's checked type before its rep's own, until every
+local's type is its rep's.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: rep$" tests/cases/known`.

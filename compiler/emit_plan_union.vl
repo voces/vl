@@ -6,7 +6,6 @@
 import { instReadsHeldUnwritten } from "./inst_built_row"
 import { sigKeyOfTy } from "./emit_sig_tokens"
 import { repSlotOfKind } from "./emit_rep_slot"
-import { strReppedLitUnionAt } from "./emit_plan_if_join"
 import {
   ArrayLit,
   AsExpr,
@@ -174,7 +173,6 @@ import {
   eqCmpKindOfOperand,
   eqgListKindOfBin,
   exprIsStrEq,
-  exprPopBits,
   identSlotIsUnionBox,
   identityBinIsMixed,
   identityOperandIsFn,
@@ -202,7 +200,6 @@ import {
 import {
   boxDstName,
   boxOwedAt,
-  boxOwedAtRecord,
   boxRecordTyAt,
   boxRecordUnionTyOf,
   boxTyName,
@@ -303,7 +300,6 @@ import {
   armFieldStoreTy,
   bl8Ty,
   cboxReadTy,
-  cloStructIdx,
   fitGrowTy,
   fitShLocal,
   fitShName,
@@ -328,7 +324,6 @@ import {
   liKinds,
   liSlots,
   listIdxScratchBase,
-  mkArrTy,
   mkListTy,
   monoOrigNode,
   mvValKindAt,
@@ -338,7 +333,6 @@ import {
   pkRowOfKind,
   pkRowOfPrim,
   pkTwinCodeOfRow,
-  rlBackIdx,
   rlElemNullable,
   rlElemTyIx,
   rlRowsMinted,
@@ -349,7 +343,6 @@ import {
   sFieldStart,
   sHeapIdx,
   sSuperAt,
-  sTy,
   sTyIx,
   startStmts,
   svDstOn,
@@ -389,13 +382,9 @@ import {
 } from "./emit_ty_canon"
 import {
   SCRATCH_BY_BOTH,
-  i32PushScr,
   listIdxKindOf,
   memReadCheckerAtomKind,
-  nulRefNichePayloadTy,
-  refPushScr,
   scratchSlot,
-  strPushScr,
   unionHasAtomK,
   unionHasAtomKindArm,
   unionStoreAtomKindOfSet,
@@ -563,8 +552,6 @@ import {
 import { unMemRefArrArmSlot } from "./emit_map_value_slots"
 import { variantRowInRowOfTy } from "./emit_mv_slots"
 import {
-  PopPlan,
-  PushPlan,
   allocLitChunk,
   arrLitBuild,
   arrLitRefPlainSlot,
@@ -574,11 +561,7 @@ import {
   listFitElemKind,
   listFitGrowRow,
   numListElemOf,
-  popPlanOf,
-  popRecvIsList,
-  scalarListUsedOf,
   scalarListWrap,
-  scalarPushScratchBaseOf,
 } from "./emit_plan_list"
 import { paramPosOfRead } from "./emit_query"
 import {
@@ -591,7 +574,6 @@ import { sFieldIndex } from "./emit_struct_order"
 import {
   identChainTyBoxedUnion,
   isUnionOfTy,
-  mapShapeOfTyPeeled,
   mapValueTyOf,
   unionClosureArmTyOfTy,
   unionHasMapArmSlot,
@@ -642,7 +624,6 @@ import {
   tyNumLitMemberTexts,
   tyUnionCovers,
 } from "./tyquery"
-import { fnRetNullBearing } from "./emit_nullable_rets"
 import { mapShapeFoldSet } from "./map_shapes"
 
 // The capture slot `name` reads from the env of capturing function `fnIx`, or -1.
@@ -5889,180 +5870,6 @@ export function strEqLitForm(litIx: i32): i32 {
   return 3
 }
 
-// The scratch base a receiver that stages will use: `base` is the family default already
-// resolved; `refSlot >= 0` defers the ref family's per-element-type frame to here, the one
-// point that knows staging is happening. A `.pop`/`.clear` stages only a receiver it cannot
-// read in place; a `.push` reads `base`..`base+2` regardless, so the ref frame is reserved for the first group only.
-export function listOpStageBase(base: i32, refSlot: i32): i32 {
-  if refSlot < 0 { return base }
-  return refPushScr(refSlot)
-}
-
-// The plan of a variadic push's append: the receiver's list kind and row, the wrapper and
-// backing types, and the frame slots it stages into, asked before the receiver as legacy asks
-// them; null, after an `emitFail`, where the receiver is not a collected list.
-export type PushManyPlan = {
-  pmWrap: i32,
-  pmBack: i32,
-  pmRecvS: i32,
-  pmSrcS: i32,
-  pmBackS: i32,
-  pmTot: i32,
-  pmLb: ListBuild,
-}
-
-// Why push plan `pp` is not the plain append the IR writes, or "": a value the IR delivers at the
-// element rep (as itself, widened, boxed, unboxed from a narrowed arm or an atom decoded to its
-// string), with no late receiver.
-export function pushPlainWhy(pp: PushPlan, fnIx: i32): string {
-  const pv = pp.ppVal
-  if pv.pushNestSlot >= 0 { return "push nested list element" }
-  // A literal's narrow to the receiver's atom is the one element arm the IR does not deliver.
-  if (
-    pv.sk == null
-    && !boxOwedAtRecord(pp.ppArg, fnIx)
-    && pv.isLitArr
-    && litPushNeedsDestNarrow(pp.ppArg, fnIx)
-  ) {
-    return "push element narrow"
-  }
-  if (exprPopBits(pp.ppArg, fnIx) & 512) != 0 { return "push late receiver" }
-  return ""
-}
-
-// The plan of `.pop()` call `callIx` over a ref or string list, as `emitPopGo` lays it out; null for
-// any other list or an uncollected ref row. A staged receiver takes `listOpStageBase`'s frame.
-function popRefPlanOf(callIx: i32, fnIx: i32): PopPlan | null {
-  const c = nodeAt(callIx)
-  if !(c is Call) || c.callFn < 0 { return null }
-  const callee = nodeAt(c.callFn)
-  if !(callee is Member) { return null }
-  const o = callee.memObj
-  if !popRecvIsList(o, fnIx) { return null }
-  if exprRefArray(o, fnIx) {
-    if !rlRowsMinted() { return null }
-    const rslot = refListSlotOfExpr(o, fnIx)
-    if rslot < 0 { return null }
-    const p: PopPlan = {
-      pqRecv: o,
-      pqEk: null,
-      pqWrap: rlWrapIdx[rslot],
-      pqBack: rlBackIdx[rslot],
-      pqBase: -1,
-      pqRefSlot: rslot,
-      pqElemRef: true,
-    }
-    return p
-  }
-  const ek = scalarListElemKind(o, fnIx)
-  if !exprStringArray(o, fnIx) || !(ek == null || ek == "i32") { return null }
-  const sp: PopPlan = {
-    pqRecv: o,
-    pqEk: null,
-    pqWrap: mkListTy(),
-    pqBack: mkArrTy(),
-    pqBase: strPushScr(false),
-    pqRefSlot: -1,
-    pqElemRef: true,
-  }
-  return sp
-}
-
-// The plan of `.pop()` call `callIx` over any list `emitPopGo` pops: a scalar plan, else a ref one.
-export function popAnyPlanOf(callIx: i32, fnIx: i32): PopPlan | null {
-  const pq = popPlanOf(callIx, fnIx)
-  if pq != null { return pq }
-  return popRefPlanOf(callIx, fnIx)
-}
-
-// The plan a list `.clear()` call is lowered by: its receiver, the wrapper whose length it zeroes,
-// and the push scratch base and ref-list slot its receiver stages at. `clFail` is the refusal to
-// raise, or "row" where the receiver's ref-list row does not resolve.
-type ClearPlan = {
-  clFail: string,
-  clRecv: i32,
-  clWrap: i32,
-  clBase: i32,
-  clRefSlot: i32,
-}
-
-function clRefused(why: string): ClearPlan {
-  const p: ClearPlan = {
-    clFail: why,
-    clRecv: -1,
-    clWrap: -1,
-    clBase: -1,
-    clRefSlot: -1,
-  }
-  return p
-}
-
-// The plan of list `.clear()` call `callIx`, asked where legacy's arm asks it; it mints nothing.
-export function clearPlanOf(callIx: i32, fnIx: i32): ClearPlan {
-  if callIx < 0 || callIx >= P.nodes.length {
-    return clRefused("emitProgram: expected a .clear call")
-  }
-  const c = nodeAt(callIx)
-  if !(c is Call) || c.callFn < 0 {
-    return clRefused("emitProgram: expected a .clear call")
-  }
-  const callee = nodeAt(c.callFn)
-  if !(callee is Member) {
-    return clRefused("emitProgram: expected a .clear call")
-  }
-  if c.callArgs.length != 0 {
-    return clRefused(
-      "emitProgram: internal: .clear reached with the wrong argument count — the checker's arity rule refuses it",
-    )
-  }
-  const isRef = exprRefArray(callee.memObj, fnIx)
-  const isStr = exprStringArray(callee.memObj, fnIx)
-  // the scalar-list family, the arm `emitPop` has:
-  // `exprArray` claims only an i32-element list, so `i64[]`/`f64[]`/`f32[]`/`u8[]`
-  // either failed the receiver test or reset the length through the wrong wrapper
-  // type wherever an i32 list happened to be collected too — invalid wasm.
-  let clearEk = scalarListElemKind(callee.memObj, fnIx)
-  if clearEk == "i32" { clearEk = null }
-  if !isRef && !isStr && clearEk == null && !exprArray(callee.memObj, fnIx) {
-    return clRefused("emitProgram: .clear receiver is not a list")
-  }
-  const p = clRefused("")
-  p.clRecv = callee.memObj
-  if isRef {
-    if !rlRowsMinted() {
-      return clRefused(
-        "emitProgram: ref .clear but ref list type not collected",
-      )
-    }
-    // See `emitPop`'s `popRefSlot`.
-    const rslot = refListSlotOfExpr(callee.memObj, fnIx)
-    if rslot < 0 {
-      p.clFail = "row"
-      return p
-    }
-    p.clWrap = rlWrapIdx[rslot]
-    p.clRefSlot = rslot
-  } else if clearEk != null {
-    // The scalar sibling of the i32 default below, and `emitPop`'s arm minus the
-    // backing (a `.clear` writes only the length field, so no `aTy`).
-    if !scalarListUsedOf(clearEk) {
-      return clRefused("emitProgram: .clear but list type not collected")
-    }
-    p.clWrap = scalarListWrap(clearEk, exprPackedRow(callee.memObj, fnIx))
-    p.clBase = scalarPushScratchBaseOf(
-      clearEk,
-      exprPackedRow(callee.memObj, fnIx),
-    )
-  } else if isStr {
-    p.clWrap = mkListTy()
-    p.clBase = strPushScr(false)
-  } else {
-    p.clWrap = lTy()
-    p.clBase = i32PushScr()
-  }
-  return p
-}
-
 // The interned signature of `.map`/`.filter` callback `argIx`: the lifted function `cbFe`'s, or
 // for a closure value (a function-typed parameter or binding) its own `$fnsig` key's. -1 when
 // none is interned.
@@ -6182,23 +5989,6 @@ export function refViewGetFn(slot: i32): i32 {
   const j = nvDstIdx(slot)
   if j >= 0 { return nvDsts[j].ndGet }
   return gHelpRvGet
-}
-
-// Does a `.push` value into a literal-union array need the destination-driven narrow? Only
-// when the recorded type has no answer: an atom-repped value or a member string literal
-// both lower as atoms already.
-function litPushNeedsDestNarrow(valIx: i32, fnIx: i32) {
-  if exprIsLitAtom(valIx, fnIx) { return false }
-  const v = nodeAt(unwrapParen(valIx))
-  if v is StrLit { return false }
-  // A value typed one string literal is that member's atom, as a literal list element's is.
-  const vt = nodeTyAt(valIx, fnIx)
-  const vl = if vt >= 0 && vt < T.tys.length { tyAt(vt) } else { null }
-  if vl is TyLit && vl.litKind == "str" { return false }
-  if strReppedLitUnionAt(valIx, fnIx) {
-    if unionEqOperandOk(valIx) { return false }
-  }
-  return true
 }
 
 // The null (`NULL_OWN_*`) the destination of `null`-typed read `exprIx` holds where its rep's kind,
@@ -6648,36 +6438,6 @@ export function hoistWrapTyOfRow(row: i32) {
     return scalarListWrap("u8list", lhSlot[row])
   }
   return scalarListWrap("i32", 0)
-}
-
-// The heap a propagating `as` over nullable-ref niche operand `obj` leaves its block at, or -1
-// where it has none or the function's result bears no null to return.
-export function asPropNicheHeapOf(obj: i32, fnIx: i32): i32 {
-  const payload = nulRefNichePayloadTy(nodeTyAt(obj, fnIx))
-  if payload < 0 || !fnRetNullBearing(fnIx) { return -1 }
-  return nulNicheHeapOf(obj, payload, fnIx)
-}
-
-// The heap type of the nullable-ref niche operand `obj` whose payload is `payload`, the cell
-// `br_on_non_null` hands back non-null: a string, a list wrapper, a record, a union variant, a map
-// or a closure. -1 for a payload with no such cell.
-function nulNicheHeapOf(obj: i32, payload: i32, fnIx: i32): i32 {
-  if tyPrimNameOf(payload) == "string" { return sTy() }
-  const wrap = nulCollWrapHeap(obj, fnIx)
-  if wrap >= 0 { return wrap }
-  const vi = nulVariantIdxOfExpr(obj, fnIx)
-  if vi >= 0 && vi < uVarRow.length { return variantHeap(vi) }
-  if exprNullableStruct(obj, fnIx) {
-    const si = structIndexOfExpr(obj, fnIx)
-    if si >= 0 && si < sHeapIdx.length { return sHeapIdx[si] }
-  }
-  if exprNulClosure(obj, fnIx) { return cloStructIdx }
-  if exprNullableMap(obj, fnIx) {
-    let ms = mapShapeAt(obj, fnIx)
-    if ms == -3 { ms = mapShapeOfTyPeeled(nodeTyAt(obj, fnIx)) }
-    if ms != -3 { return mapTypeIdxOf(ms) }
-  }
-  return -1
 }
 
 // Whether test `condIx` of function `fnIx` writes as the literal `true`: the literal itself, or under

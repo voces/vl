@@ -1,7 +1,7 @@
 // `emit_lit_atoms.vl` — the literal-atom interner, and whether an expression or
 // push stages an atom narrow.
 
-import { Call, Ident, LetDecl, P, StrLit, nodeAt } from "./ast"
+import { Ident, LetDecl, nodeAt } from "./ast"
 import { nodeArrayElemIsNullUnit, nolLitTakenOther } from "./check_bind_rows"
 import { anyLitUnionUsed } from "./check_leaf_steps"
 import {
@@ -11,22 +11,12 @@ import {
   nodeTyIxOf,
 } from "./check_node_tys"
 import { tyIsNullUnit } from "./check_ty_rep"
-import {
-  T,
-  TyObj,
-  tyAt,
-  tyIsLitUnion,
-  tyIsLitUnionAlias,
-  tyIsLitUnionOrLit,
-  tyIsOneStrLit,
-} from "./check_types"
-import { nodeUnwidenedTyOf } from "./check_wide_lits"
+import { T, TyObj, tyAt, tyIsLitUnion, tyIsOneStrLit } from "./check_types"
 import { variantFieldPackedRow, variantFieldSlotTable } from "./emit_atom_kinds"
-import { tyIsStrLitSetList, unionEqOperandOk, unwrapParen } from "./emit_base"
+import { tyIsStrLitSetList, unwrapParen } from "./emit_base"
 import { emitFail } from "./emit_bytes"
 import { nodeTyAt } from "./emit_capture_frames"
 import { refListElemOf } from "./emit_rep"
-import { ifJoinNarrowsPerArm } from "./emit_local_slots"
 import { paramTypeNodeOfRead } from "./emit_query"
 import {
   uFieldMapShape,
@@ -63,51 +53,6 @@ import {
   tyPeelNul,
   tyStepElem,
 } from "./tyquery"
-
-// Bit 256: does this `.push` need the atom-narrow staging slot? Deliberately an
-// over-approximation, with scope-free inputs — this walk carries no live scope stack, so it
-// claims the whole superset. Claiming too much costs one unused local; claiming too little is
-// a `local.set` against an index the locals vector never declared. It rides `callPushBits`.
-export function pushStagesAtomNarrow(callIx: i32): boolean {
-  if gLitUnionUsed == 0 { return false }
-  const c = nodeAt(callIx)
-  if c is Call {
-    if c.callArgs.length != 1 { return false }
-    const a = nodeAt(unwrapParen(c.callArgs[0]))
-    // A member string literal lowers as its interned id with no tower at all.
-    if a is StrLit { return false }
-    // A re-readable place takes the re-reading tower, which needs no slot.
-    return !unionEqOperandOk(c.callArgs[0])
-  }
-  return false
-}
-
-// Bit 256 at a value position: does the expression at `ix` itself need the atom-narrow staging
-// slot? The sibling of `pushStagesAtomNarrow`, one destination set wider — that one asks of a
-// `.push` argument, where the members come from the destination, this of any value reaching
-// `emitExpr`'s atom hook. `_fnIx` is unused: a scope test here would be wrong.
-export function exprStagesAtomNarrow(exprIx: i32, _fnIx: i32): boolean {
-  if gLitUnionUsed == 0 { return false }
-  const ax = unwrapParen(exprIx)
-  if ax < 0 || ax >= P.nodes.length { return false }
-  const a = nodeAt(ax)
-  // A member string literal lowers as its interned id with no tower at all.
-  if a is StrLit { return false }
-  // A join hands the atom destination to each arm, which the descent below asks about.
-  if ifJoinNarrowsPerArm(ax) { return false }
-  // A re-readable place takes the re-reading tower, which needs no slot.
-  if unionEqOperandOk(exprIx) { return false }
-  // A value whose recorded type is a registered litunion alias is already the atom — no
-  // conversion is wanted at any destination, and the emit declines it through the same test.
-  // Scope-free, an arena index-set membership, so unlike `exprIsLitAtom` as a whole it cannot
-  // answer differently here from at emit time for the shape it claims.
-  const axTy = nodeUnwidenedTyOf(ax)
-  if tyIsLitUnionAlias(axTy) { return false }
-  // The value's own recorded type — `strReppedLitUnionAt`'s test, and a singleton `TyLit`
-  // counts for that predicate's reason: `if s is "aa"` and an `"aa"` parameter both produce
-  // one, whose value is the same string and whose atom-slot destination is the same i32.
-  return tyIsLitUnionOrLit(axTy)
-}
 
 // ── literal-union atoms (`type K = "a" | "b"`) ──
 // A literal-union value is an interned i32 id: each distinct member string gets one id,
