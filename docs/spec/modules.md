@@ -51,8 +51,6 @@ print(first(["a", "b"])) // prints a
 > Why: A module's public surface is the declarations marked `export`, so it can be found by
 > search. The keyword is `export` to match `import`.
 
-> Status: partial: `export` on a declaration inside a function or a block is accepted and does nothing.
-
 <a id="m2-2"></a>**M2.2** An exported binding is shared, not copied. An importer reads the exporter's
 binding as it is at the moment of the read, so a write the exporter makes to an exported
 `let` is seen by every importer.
