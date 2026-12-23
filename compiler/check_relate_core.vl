@@ -23,7 +23,7 @@ import {
   quietRunEnd,
   quietRunOpen,
 } from "./check_rollback"
-import { openJoinIs, openJoinedNote, openListJoin } from "./check_open_join"
+import { openJoinFix, openListJoin } from "./check_open_join"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import {
   OP_INTKIND,
@@ -109,11 +109,11 @@ import {
   ArrayLit,
   BinExpr,
   Block,
-  BreakVal,
   Call,
   FieldDef,
   FieldInit,
   ForIn,
+  ForRange,
   FuncDecl,
   Ident,
   IfStmt,
@@ -2961,35 +2961,19 @@ function joinTysAcc(acc: JoinAcc, a: i32, b: i32): i32 {
   return joinTysRule(acc, a, b, apart)
 }
 
-// Whether the node in check is one whose own arms, elements or returns join, so the join is the
-// written text's; a call's check instead joins its callee's arms at that call's types.
-function textJoins(): boolean {
+// Whether a join of lists `a` and `b` made now is the written text's, whose types no call gives: the
+// node in check joins its own arms, elements, returns or breaks. A call or an operator in check joins
+// its callee's arms at that call's types.
+function joinIsWritten(a: i32, b: i32): boolean {
   const n = if pinSiteNow >= 0 { nodeAt(pinSiteNow) } else { null }
-  return n is IfStmt
+  const own = n is IfStmt
     || n is MatchExpr
     || n is ArrayLit
     || n is RetStmt
-    || n is BreakVal
-    || n is FuncDecl
-    || n is BinExpr && n.binOp == "??"
-}
-
-// A join of open list `a` with a list `b` typed without a call is a use that fixes `a`, as a push
-// is. Where a call types `b`, the literal serves other calls too, so the join is `openListJoin`'s.
-function joinFixesList(a: i32, b: i32) {
-  if !textJoins() || !ownTextChecked() { return 0 }
-  const l = tyAt(a)
-  const o = tyAt(b)
-  if !(l is TyArray) || !(o is TyArray) || !tyElemOpen(l) || tyElemOpen(o) {
-    return 0
-  }
-  if openJoinIs(b) || listElemUnbound(b) || tyHasHole(b) || tyHasTyVar(b) {
-    return 0
-  }
-  constrainEmpty(a, b)
-  noteRowWritten(a)
-  openJoinedNote(a)
-  return 0
+    || n is WhileStmt
+    || n is ForRange
+    || n is ForIn
+  return own && ownTextChecked() && !tyHasTyVar(a) && !tyHasTyVar(b)
 }
 
 // The join mark a join under rule `apart` records: 2 keeps its members apart at each pin, 1
@@ -3021,11 +3005,10 @@ function joinTysRule(acc: JoinAcc, a: i32, b: i32, apart: boolean): i32 {
   // A primitive joined with itself is itself: no rule below holds for a pair that is no
   // parameter, union, container or record.
   if a == b && !apart && tyAt(a) is TyPrim { return a }
-  joinFixesList(a, b)
-  joinFixesList(b, a)
-  // An open list beside one a call types is a join row recording the open one, which end of check pins
-  // where a write reaches the joined value and tags otherwise.
+  // An open list beside a fixed one is a join row recording the open one, which end of check pins
+  // where the join is the written text's or a write reaches the joined value, and tags otherwise.
   const olj = openListJoin(a, b)
+  if olj >= 0 && joinIsWritten(a, b) { openJoinFix(olj, a, b) }
   if olj >= 0 { return olj }
   // A join is a destination for both sides: an empty `[]` / `Map()` arm takes its sibling's
   // element type, in either order, so the literal is built at the type it flows into.
