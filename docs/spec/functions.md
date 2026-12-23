@@ -540,11 +540,11 @@ declared `<T>` is bound by its call ([T9.6](#t9-6)), so its literal stays an `i3
 - **Delivered:** bound, assigned, passed or returned where an `i64` or `i64 | null` is declared,
   directly or through a binding with no annotation. Arithmetic does not count: `const b: i64 = x +
   1` and `t += x` leave `x` an `i32`. Nor does passing the parameter on to one with no annotation.
-- **Needs the `i32`:** a use that an `i64` is refused at, whether of the parameter, in the body or
-  in a function it passes the parameter to, or of the call's result: an index, a range bound, an
-  `i32` destination or arithmetic delivered to one, and an `f64` destination or arithmetic with a
-  float ([types.md §T2.6](types.md#t2-6)). So no literal is refused for the width this rule gives
-  it.
+- **Needs the `i32`:** a use that an `i64` is refused at: an index, a range bound, an `i32`
+  destination or arithmetic delivered to one, and an `f64` destination or arithmetic with a float
+  ([types.md §T2.6](types.md#t2-6)). It may be a use of the parameter, in the body or in a function
+  it is passed to, or a use of the call's result, directly or through a binding or another
+  function's result. A type test is not one, so `x is i32` is false of a widened literal.
 - **Unknown callee:** a call through a parameter has no body to read, so its literal stays an `i32`.
 
 ```vl
@@ -572,14 +572,16 @@ print(r) // prints -2147483648
 ```
 
 > Why: A literal has no width of its own to keep, so it takes the one the body asks for, and
-> arithmetic on it does not wrap at 32 bits. Its kind never changes, so an integer division stays one.
-> A use that needs an `i32` wins, so no call is refused for a width that is written nowhere.
+> arithmetic on it does not wrap at 32 bits unless a use needs the `i32`. Its kind never changes, so
+> an integer division stays one. A use that needs an `i32` wins, so no call is refused for a width
+> its literal does not show.
 
 > Status: partial: a delivery from an arm of an `if`, `match` or `??` does not count. A call above
 > the declaration, of a function with a declared result or through an alias, misses a destination
 > the body assigns to. A literal passed in a recursive call, direct or through another function,
 > stays an `i32`. Where one call needs the `i32`, every call of the function keeps it, and so may
-> another literal whose type must agree with that one's.
+> another literal whose type must agree with that one's. A width that check accepts and the build
+> cannot yet lower is not taken back.
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or
