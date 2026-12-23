@@ -92,6 +92,7 @@ import {
   tokText,
 } from "./ast"
 import { TokKind } from "./lexer"
+import { ModClause, readModClause } from "./parser"
 // The free index-operator declaration-name encoding — the formatter prints the operator
 // back in its source spelling, not the name it declares under.
 import {
@@ -715,57 +716,33 @@ function breakText(ix: i32, indent: i32): string {
   return ""
 }
 
-// Format one recovered `import` or re-export spanning tokens `[kw .. pathTok]`. A braced
-// form is reconstructed and reflowed through `wrapList` — one line when it fits in
-// `fmtWidth`, else one name per line with a trailing comma — which both wraps a long import
-// and normalizes an already-wrapped one. A non-braced form is kept verbatim.
-function fmtImport(kw: i32, pathTok: i32) {
-  const t = kw
-  const endTok = pathTok
-  const afterKw = kw + 1
-  if afterKw >= tokStreamLen() || tokKind(afterKw) != "LBRACE" {
-    return fmtSrc.slice(tokStart(t), tokStart(endTok) + tokText(endTok).length)
-  }
+// Format the `import` or re-export clause `c` whose keyword is token `kw`. A braced form is
+// reflowed through `wrapList`: one line when it fits in `fmtWidth`, else one name per line with
+// a trailing comma. A non-braced form is kept verbatim.
+function fmtImport(kw: i32, c: ModClause) {
+  const start = tokStart(kw)
+  const stop = tokStart(c.pathAt) + tokText(c.pathAt).length
   // A comment inside the braces cannot ride the reflowed list — rebuilt on one
   // line, the `//` would swallow the names after it and the `} from "…"` tail
   // (and the wrapped form would tear it off its name). Keep such an import
   // verbatim, its span marked so the comments the slice reproduces are placed once.
-  if importHasComment(tokStart(t), tokStart(endTok)) {
-    markVerbatim(tokStart(t), tokStart(endTok) + tokText(endTok).length)
-    return fmtSrc.slice(tokStart(t), tokStart(endTok) + tokText(endTok).length)
-  }
-  // The flat `{ … }` name list: find its closing `}` (imports never nest braces).
-  let rb = afterKw + 1
-  while rb < pathTok && tokKind(rb) != "RBRACE" { rb = rb + 1 }
-  const lbrace = afterKw
-  const rbrace = rb
-  const inner = fmtSrc.slice(
-    tokStart(lbrace) + tokText(lbrace).length,
-    tokStart(rbrace),
-  )
-  // Split on top-level commas; each item (a bare name or `a as b`) is whitespace-collapsed.
+  const held = importHasComment(start, tokStart(c.pathAt))
+  if held { markVerbatim(start, stop) }
+  if held || tokKind(kw + 1) != "LBRACE" { return fmtSrc.slice(start, stop) }
   const items: string[] = []
-  let cur = ""
-  let p = 0
-  while p < inner.length {
-    if inner[p] == ',' {
-      const it = trimWs(collapseWs(cur))
-      if it.length > 0 { items.push(it) }
-      cur = ""
-    } else {
-      cur = cur + inner.slice(p, p + 1)
-    }
-    p = p + 1
+  for at, i in c.names {
+    const alias = c.locals[i]
+    items.push(
+      if alias == at { tokText(at) } else { tokText(at) + " as " + tokText(alias) },
+    )
   }
-  const last = trimWs(collapseWs(cur))
-  if last.length > 0 { items.push(last) }
   // Sort the names (a `{ … }` list is a set — order is not significant), so the wrapped
   // one-per-line block reads alphabetically and duplicate/stale imports are easy to spot.
   // Case-sensitive ASCII: capitalised types/singletons (`P`, `T`, `Tok`) sort before
   // lowercase functions. An `a as b` item sorts by its full text (i.e. the source name `a`).
   fmtSortNames(items)
-  const head = tokText(t) + " "
-  const tail = " from " + tokText(endTok)
+  const head = tokText(kw) + " "
+  const tail = " from " + tokText(c.pathAt)
   return head
     + wrapList("{ ", items, " }", 0, dispWidth(head) + dispWidth(tail))
     + tail
@@ -880,14 +857,9 @@ function emitImports() {
       }
     }
     if isImport {
-      let j = i
-      let found = -1
-      while j < tokStreamLen() && found < 0 {
-        if tokKind(j) == "STRING" { found = j }
-        j = j + 1
-      }
-      if found < 0 { return prevLine }
-      const endTok = found
+      const c = readModClause(P.toks, i)
+      const endTok = c.pathAt
+      if endTok < 0 { return prevLine }
       const startLine = tokLine(t)
       let ownFirst = -1
       let ownLast = -1
@@ -912,12 +884,12 @@ function emitImports() {
       } else {
         emitLeadingComments(0, tokStart(t))
       }
-      const src = fmtImport(i, found)
+      const src = fmtImport(i, c)
       emitLine(0, src)
       const tk = trailerAt(tokStart(endTok) + tokText(endTok).length)
       if tk >= 0 { emitTrailer(0, tk) }
       prevLine = tokLine(endTok)
-      i = found + 1
+      i = endTok + 1
     } else {
       if isCode { sawCode = true }
       i = i + 1
