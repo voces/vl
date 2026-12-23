@@ -61,8 +61,9 @@ scripts/fetch-seed.sh           # seed into build/
 scripts/build-binary.sh         # → dist/vl (host); --target <T> or --all to cross-build
 ```
 
-`scripts/build-binary.sh` wraps `cargo build --release --features embed-seed`; the release
-workflow builds every target this way. The two linux-gnu targets link with `cargo zigbuild`
+`scripts/build-binary.sh` wraps `cargo build --release --features embed-seed`. The release
+workflow's `binaries` target builds every target this way and attaches each one that passes to
+the `vl-latest` release. The two linux-gnu targets link with `cargo zigbuild`
 against glibc 2.17, so they need `zig` and `cargo-zigbuild`, and they run on Ubuntu 20.04 and
 older. Each binary also carries the seed precompiled for its target's baseline CPU, so a first
 run starts in well under a second instead of compiling the compiler. How a release binary finds its std and seed is in
