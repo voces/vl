@@ -13,6 +13,7 @@ import {
   Opnd,
   RAfterEffects,
   RAtomEq,
+  RCallRef,
   RListPush,
   RListPushMany,
   RRawOp,
@@ -128,11 +129,24 @@ export function stackifyMarks(f: IrFn, noLocal: i32[]): StackMarks {
 }
 
 // What the lowering writes for `r`, in order: its operands, but a push's list after the value; and
-// for an atom compare that drops a side for its literal's id, what it writes between the two: that
-// id, or the left side's read.
+// what it writes between two of them, as a constant: a closure call's stash and environment, an
+// effect's drop, and, for an atom compare that drops a side for its literal's id, that id or the
+// left side's read.
 function skWrites(r: Rhs): Opnd[] {
   if r is RListPush { return [r.lpX, r.lpV] }
   if r is RListPushMany { return [r.pmL, r.pmV] }
+  if r is RCallRef && !r.crHead && r.crArgs.length > 0 {
+    return [r.crFn, oiOf(-1, 0), ...r.crArgs]
+  }
+  if r is RAfterEffects {
+    const ops: Opnd[] = []
+    for e in r.aeEff {
+      ops.push(e)
+      ops.push(oiOf(-1, 0))
+    }
+    ops.push(r.aeV)
+    return ops
+  }
   return if r is RAtomEq && r.aeStatic > 0 && r.aeStatic < 4 { [r.aeL, oiOf(-1, 0), r.aeR] } else { irRhsOpnds(r) }
 }
 
@@ -303,6 +317,7 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
         for p in pending {
           if w.kwMark[p] == STK_AT_USE { skLocal(w, p) }
         }
+        skTakeOrder(w, w.kwOps[v], pending)
         return 0
       }
       if w.kwMark[v] == STK_NONE { w.kwMark[v] = STK_AT_USE }
@@ -429,10 +444,9 @@ function skFloorReads(w: SkWalk, r: Rhs) {
   return 0
 }
 
-// A reader takes the values staged for it bottom first: one it takes after a constant,
-// a variable or a value read from a local, or below one it took already, waits in a local instead
-// (a staged temp spills, an out takes a local). An at-use temp's own result is not counted as a
-// write above the stack.
+// A reader takes the values staged for it bottom first: one it takes after a constant, a variable,
+// a value read from a local or an at-use temp's result, or below one it took already, waits in a
+// local instead (a staged temp spills, an out takes a local).
 function skTakeOrder(w: SkWalk, ops: Opnd[], pending: i32[]) {
   const t: SkTake = { tkAbove: false, tkAt: -1 }
   for o in ops { skTakeIn(w, o, pending, t) }
@@ -464,6 +478,7 @@ function skTakeIn(w: SkWalk, o: Opnd, pending: i32[], t: SkTake) {
     t.tkAbove = true
   } else if m == STK_AT_USE && w.kwHas[o.ov] && !w.kwStaged[o.ov] {
     for x in w.kwOps[o.ov] { skTakeIn(w, x, pending, t) }
+    t.tkAbove = true
   }
   return 0
 }

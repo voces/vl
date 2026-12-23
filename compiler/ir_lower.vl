@@ -1481,12 +1481,34 @@ function tempAsLocal(v: i32): boolean {
   const at0 = wPos()
   const top = lwLiveEnd.length > 0 && lwLiveEnd[lwLiveEnd.length - 1] == at0
   lwSeq = []
+  lwFloors.push(lwFloor)
+  lwFloor = liveReadAt(r, lwLive.length)
   if lw.irInlOwn < 0 { tempRhsWrite(v) } else { tempRhsWriteInl(v) }
   irLSettle([])
+  lwFloor = lwFloors.pop() ?? 0
   if !irEffectPure(irRhsEffect(tempRhs(v))) { lwEffLets.push(v) }
   const ok = tempSlotTake(v)
   if top && lwLiveEnd.length > 0 { lwLiveEnd[lwLiveEnd.length - 1] = wPos() }
   return ok
+}
+
+// The lowest live index right-hand side `r` reads, through the temps it writes at their use; `top`
+// where it reads no live value.
+function liveReadAt(r: Rhs, top: i32): i32 {
+  if top <= lwFloor { return top }
+  let at = top
+  for o in irRhsOpnds(r) {
+    if o is OVar && o.ov >= 0 && o.ov < lwStackVal.length {
+      if lwStackVal[o.ov] {
+        for k in lwFloor until at {
+          if lwLive[k] == o.ov { at = k }
+        }
+      } else if isTemp(o.ov) && tempSlotOf(o.ov) < 0 && tempDefined(o.ov) {
+        at = liveReadAt(tempRhs(o.ov), at)
+      }
+    }
+  }
+  return at
 }
 
 // By temp, for a plain global's read in its local, whether the read is non-null (1) or not (0),
@@ -1892,7 +1914,14 @@ let lwRootRuns: i32[] = []
 // Whether variable `v` is on the stack already, or a temp defined ahead of every effect in `effs`.
 function aheadOfEffects(v: i32, effs: Opnd[]): boolean {
   if v < 0 || v >= lwStackVal.length { return false }
-  if lwStackVal[v] || tempSlotOf(v) >= 0 { return true }
+  if lwStackVal[v] { return true }
+  // Read from its local, it would cover an effect waiting on the stack.
+  if tempSlotOf(v) >= 0 {
+    for e in effs {
+      if irLStaged(e) { return false }
+    }
+    return true
+  }
   if !isTemp(v) { return false }
   for e in effs {
     if e is OVar && e.ov <= v { return false }
