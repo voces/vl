@@ -278,7 +278,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_hole_pins.vl:holeArgOwnTy`: an argument's type as its call's shape reads it.
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's bounds.
   - `compiler/check_demands.vl:validateRcwPins`: each record delivery row at a call's bindings.
-  - `compiler/check_pins.vl:expInferParam`: an exported function no call instances.
+  - `compiler/check_pins.vl:expInferParam`: a function the host may call that no call instances.
   - `compiler/check_arrow_shapes.vl:arrowResultSites` and `arrowSiteOf`: the arrow solve's sites.
   - `compiler/check_fn_decl.vl:lateLetTy`: a lambda binding read before its statement runs.
   - `compiler/check_relate_core.vl:judgeOptHoleHints`: a null hole nothing filled, at the program's end.
