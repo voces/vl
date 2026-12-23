@@ -185,8 +185,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/emit_classify.vl:capWalk`: a lifted function's captures, the declarations its body
     reads, directly or through a nested function it names, that neither it nor the module makes.
     A capture's kind, row, loop and owning frame are read from that declaration (`capRefOf`). The
-    env field of a read is found by name (`captureSlotOf`), since `shadowRespell` leaves a frame
-    no two bindings of one name.
+    env field of a read is found by name (`captureSlotOf`), since `shadowRespell` gives a
+    captured `let` or loop variable a name of its own. Two written parameters of one name in one
+    frame still share it.
 - **Readers** (consume it):
   - `compiler/ir_lower.vl:unitParamDeclValtype` and `unitResultDecl`: a kept unit's function type.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`, `fnrepParamTyOf` and `fnrepLocalTyOf`: the IR
