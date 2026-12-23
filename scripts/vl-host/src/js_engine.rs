@@ -1,5 +1,5 @@
 //! `vl run --engine=node|bun|deno|js`: the program runs on an external JavaScript engine instead
-//! of wasmtime (docs/internals/js-engine-executor-design.md). The host compiles as usual, then
+//! of wasmtime (docs/architecture/host-floor.md). The host compiles as usual, then
 //! hands the module to `engine_shim.mjs` in a child process with the same host imports.
 //!
 //! The module runs unchanged. The shim loads it through the JS loader (`runtime/loader.js`,
@@ -221,6 +221,12 @@ pub(crate) fn json_str(s: &str) -> String {
     o
 }
 
+/// `b` as a JSON string of one character per byte, U+0000 to U+00FF, which holds bytes that are
+/// not UTF-8.
+fn json_bytes(b: &[u8]) -> String {
+    json_str(&b.iter().map(|&c| c as char).collect::<String>())
+}
+
 /// A scratch directory removed when the run ends, however it ends.
 struct Scratch(PathBuf);
 impl Drop for Scratch {
@@ -305,7 +311,11 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
             .map_or(0, |d| d.as_nanos());
         std::env::temp_dir().join(format!("vl-engine-{}-{stamp}", std::process::id()))
     });
-    std::fs::create_dir_all(&dir)?;
+    // The user's alone: `config.json` holds the program's arguments and some variables.
+    let mut own_dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut own_dir, 0o700);
+    own_dir.recursive(true).create(&dir)?;
     let _ = std::fs::remove_file(dir.join("trap.txt"));
     let scratch = kept.is_none().then(|| Scratch(dir.clone()));
     std::fs::write(dir.join("program.wasm"), bytes)?;
@@ -315,16 +325,23 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
         .lock()
         .unwrap()
         .iter()
-        .map(|a| json_str(&String::from_utf8_lossy(a)))
+        .map(|a| json_bytes(a))
+        .collect();
+    // An engine hands a program its variables as text, so one that is not UTF-8 goes as bytes.
+    let raw_env: Vec<String> = std::env::vars_os()
+        .filter(|(n, v)| n.to_str().is_none() || v.to_str().is_none())
+        .filter_map(|(n, v)| Some((crate::os_str_bytes(&n).ok()?, crate::os_str_bytes(&v).ok()?)))
+        .map(|(n, v)| format!("[{},{}]", json_bytes(&n), json_bytes(&v)))
         .collect();
     let deno_override = std::env::var("VL_DENO_FLAGS").ok();
     std::fs::write(
         dir.join("config.json"),
         format!(
             "{{\"engine\":\"{name}\",\"denoFlagsOverridden\":{},\
-             \"args\":[{}],\"externs\":[{}]}}\n",
+             \"args\":[{}],\"rawEnv\":[{}],\"externs\":[{}]}}\n",
             deno_override.is_some(),
             args.join(","),
+            raw_env.join(","),
             externs.join(",")
         ),
     )?;
@@ -359,7 +376,12 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
         "node" => {
             cmd.arg("--no-warnings");
         }
-        _ => {}
+        _ => {
+            // Bun adds the working directory's `.env` to the variables and runs its `bunfig.toml`.
+            let config = dir.join("vl-bunfig.toml");
+            std::fs::write(&config, "")?;
+            cmd.arg("--no-env-file").arg(format!("--config={}", config.display()));
+        }
     }
     cmd.arg(dir.join("shim.mjs")).arg(&dir);
     let started = |e: std::io::Error| {

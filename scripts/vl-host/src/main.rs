@@ -4127,19 +4127,31 @@ fn floor_wasm_error(f: &Floor, _c: &mut Caller<'_, ()>, _a: &[Val]) -> Result<An
     Ok(Ans::QuietBytes(f.wasm.cell()))
 }
 
-/// `__fs_read__(path)` — the whole file, or empty. A directory is `EISDIR`, from the failed read.
+/// `__fs_read__(path)` — the whole file, or empty. A directory is `EISDIR`, from the failed read,
+/// and a file of more bytes than a `u8[]` can hold `EFBIG`, unread.
 fn floor_fs_read(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
     let path = read_u8_list(c, &a[0])?;
-    Ok(Ans::Bytes(os_path(&path).and_then(|p| std::fs::read(&p).map_err(|err| wasi_errno_at(&err, &p)))))
+    let read = |p: std::path::PathBuf| {
+        if std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() > i32::MAX as u64) {
+            return Err(wasi::EFBIG);
+        }
+        std::fs::read(&p).map_err(|err| wasi_errno_at(&err, &p))
+    };
+    Ok(Ans::Bytes(os_path(&path).and_then(read)))
 }
 
-/// The file `path` open at byte `off`.
+/// The file `path` open at byte `off`, or at its end when `off` is past any the file system holds.
 fn open_at(path: &[u8], off: i64) -> Result<std::fs::File, i32> {
-    use std::io::{Seek, SeekFrom};
+    use std::io::{ErrorKind, Seek, SeekFrom};
     let p = os_path(path)?;
     let mut fh = std::fs::File::open(&p).map_err(|err| wasi_errno_at(&err, &p))?;
-    io_code(fh.seek(SeekFrom::Start(off as u64)))?;
-    Ok(fh)
+    // No file is this long, and a read at an offset near `i64::MAX` is refused.
+    let off = (off as u64).min(1 << 53);
+    let at = fh.seek(SeekFrom::Start(off)).or_else(|err| match err.kind() {
+        ErrorKind::InvalidInput => fh.seek(SeekFrom::End(0)),
+        _ => Err(err),
+    });
+    io_code(at).map(|_| fh)
 }
 
 /// `__fs_read_range__(path, offset, length)` — at most `length` bytes from byte `offset`, fewer
@@ -4310,7 +4322,11 @@ fn spawn_measured(
 /// on the way to it `-ENOTDIR`.
 fn floor_fs_mkdirs(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
     let path = read_u8_list(c, &a[0])?;
-    let r = os_path(&path).and_then(|p| io_code(std::fs::create_dir_all(p)));
+    // `create_dir_all` does not make the missing `a` of `a/.`: `components` drops the dot.
+    let make = |p: std::path::PathBuf| {
+        std::fs::create_dir_all(p.components().collect::<std::path::PathBuf>())
+    };
+    let r = os_path(&path).and_then(|p| io_code(make(p)));
     Ok(Ans::Int(r.map(|()| 0)))
 }
 

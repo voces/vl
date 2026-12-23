@@ -1,10 +1,10 @@
 // `vl run --engine=node|bun|deno`: runs a VL module on a JavaScript engine with the same host
-// imports `vl run` gives it on wasmtime (docs/internals/js-engine-executor-design.md). Plain JS on
+// imports `vl run` gives it on wasmtime (docs/architecture/host-floor.md). Plain JS on
 // `node:*`, so one copy serves all three engines. The host writes `config.json`, `program.wasm`
 // and the JS loader (`loader.js`, runtime/) into one directory and passes it as the only
 // argument; a trap is written to `trap.txt` there for the host to map and report. The loader owns
 // print, the externs, the `u8[]` crossing and running the program body; this file is the floor.
-import { load, VlLoadError } from "./loader.js";
+import { ioWriteImport, load, VlLoadError } from "./loader.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as child from "node:child_process";
@@ -14,8 +14,8 @@ import * as tty from "node:tty";
 const dir = process.argv[process.argv.length - 1];
 const cfg = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8"));
 const engineName = cfg.engine;
-const dec = new TextDecoder();
 const enc = new TextEncoder();
+const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 // Output is buffered and written synchronously, so `__proc_exit__` and a trap lose no line.
 // A chunk is a printed line or a `std:io` write's bytes, which need not end a line.
@@ -75,7 +75,28 @@ const WASI = {
   ESPIPE: 70,
   EXDEV: 75,
 };
-const ALIAS = { ETXTBSY: "EBUSY", EOPNOTSUPP: "ENOTSUP" };
+const ALIAS = { ERR_INVALID_ARG_VALUE: "EINVAL", ETXTBSY: "EBUSY", EOPNOTSUPP: "ENOTSUP" };
+// Bytes for a call that takes only text (a child's arguments, `mkdirSync` on Deno): EILSEQ when
+// they are not UTF-8, never a name with other characters in their place.
+function text(bytes) {
+  try {
+    return strict.decode(bytes);
+  } catch {
+    throw Object.assign(new Error("not UTF-8"), { code: "EILSEQ" });
+  }
+}
+
+// A path row's argument. Deno decodes a Buffer path itself, dropping a byte order mark and altering
+// bytes that are not UTF-8, so it gets text or EILSEQ; the other engines open those bytes as given.
+function pathOf(list) {
+  const b = bytesOf(list);
+  try {
+    return text(b);
+  } catch (e) {
+    if (globalThis.Deno) throw e;
+    return b;
+  }
+}
 
 // A permission Deno withholds is refused by name, never answered as an errno.
 const NEEDS = {
@@ -96,6 +117,8 @@ const NEEDS = {
   __fs_unlink__: "--allow-read and --allow-write",
 };
 function errnoOf(row, e) {
+  // The module trapped while it built the answer: a trap, not the row's failure.
+  if (e instanceof WebAssembly.RuntimeError) throw e;
   if (e && (e.name === "NotCapable" || e.name === "PermissionDenied")) {
     flushOut();
     const why = cfg.denoFlagsOverridden
@@ -155,10 +178,13 @@ const listOf = (bytes) => vlh.u8In(bytes);
 const EMPTY = new Uint8Array(0);
 let errno = 0;
 let procIo = [EMPTY, EMPTY];
-let procCpu = -1;
-const progArgs = cfg.args.map((a) => enc.encode(a));
+// The config holds bytes that may not be UTF-8 as one character each.
+const progArgs = cfg.args.map((a) => Buffer.from(a, "latin1"));
+const rawEnv = new Map(cfg.rawEnv);
 
-function readAt(fd, buf, want, off) {
+function readAt(fd, buf, want, offset) {
+  // Any larger offset is past the end of every file, and Node refuses it.
+  const off = Math.min(Number(offset), Number.MAX_SAFE_INTEGER - want);
   let filled = 0;
   while (filled < want) {
     const k = fs.readSync(fd, buf, filled, want - filled, off + filled);
@@ -199,6 +225,13 @@ function writeMode(p, off, data, mode) {
     if (fd !== undefined) fs.closeSync(fd);
   }
 }
+const occupied = (p) => {
+  try {
+    return !fs.lstatSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
 const sigNum = (s) => os.constants.signals[s] ?? 0;
 
 // The spawn both process rows share: the argv block, run in `cwd` when one is given.
@@ -211,8 +244,6 @@ function procRun(row, block, cwd, extra) {
       start = i + 1;
     }
   }
-  procIo = [EMPTY, EMPTY];
-  procCpu = -1;
   if (parts.length === 0 || parts[0].length === 0) {
     errno = WASI.EINVAL;
     return -WASI.EINVAL;
@@ -234,8 +265,8 @@ function procRun(row, block, cwd, extra) {
   let r;
   try {
     r = child.spawnSync(
-      dec.decode(parts[0]),
-      parts.slice(1).map((a) => dec.decode(a)),
+      text(parts[0]),
+      parts.slice(1).map(text),
       {
         stdio: ["pipe", "pipe", "pipe"],
         cwd,
@@ -248,7 +279,9 @@ function procRun(row, block, cwd, extra) {
     errno = errnoOf(row, e);
     return -errno;
   }
-  if (r.error) {
+  // A child that stops reading its input early still ran: EPIPE beside its status is no failure.
+  // Deno answers an empty object for one, its status and output lost: EIO.
+  if (r.status === undefined || (r.error && !(r.error.code === "EPIPE" && (r.status !== null || r.signal)))) {
     errno = errnoOf(row, r.error);
     return -errno;
   }
@@ -277,23 +310,26 @@ const floor = {
     }
     let v;
     try {
-      v = process.env[dec.decode(name)];
+      // A name the environment does not hold, `toString` among them, is not one of its variables.
+      const n = text(name);
+      if (Object.hasOwn(process.env, n)) v = enc.encode(process.env[n]);
     } catch (e) {
-      errno = errnoOf("__env_get__", e);
-      return listOf(EMPTY);
+      if (e.code !== "EILSEQ") {
+        errno = errnoOf("__env_get__", e);
+        return listOf(EMPTY);
+      }
     }
-    if (v === undefined) {
-      errno = WASI.ENOENT;
-      return listOf(EMPTY);
-    }
-    errno = 0;
-    return listOf(enc.encode(v));
+    const raw = rawEnv.get(name.toString("latin1"));
+    if (raw !== undefined) v = Buffer.from(raw, "latin1");
+    errno = v === undefined ? WASI.ENOENT : 0;
+    return listOf(v ?? EMPTY);
   },
   __fs_read__: (p) => {
     try {
-      const b = fs.readFileSync(bytesOf(p));
-      errno = 0;
-      return listOf(b);
+      const f = pathOf(p);
+      // More bytes than a `u8[]` can hold.
+      errno = fs.statSync(f).size > 0x7fffffff ? WASI.EFBIG : 0;
+      return listOf(errno === 0 ? fs.readFileSync(f) : EMPTY);
     } catch (e) {
       errno = errnoOf("__fs_read__", e);
       return listOf(EMPTY);
@@ -306,9 +342,9 @@ const floor = {
     }
     let fd;
     try {
-      fd = fs.openSync(bytesOf(p), "r");
+      fd = fs.openSync(pathOf(p), "r");
       const buf = Buffer.alloc(len);
-      const got = readAt(fd, buf, len, Number(off));
+      const got = readAt(fd, buf, len, off);
       errno = 0;
       return listOf(buf.subarray(0, got));
     } catch (e) {
@@ -325,7 +361,7 @@ const floor = {
     }
     let fd;
     try {
-      fd = fs.openSync(bytesOf(p), "r");
+      fd = fs.openSync(pathOf(p), "r");
       if (cap === 0) {
         errno = 0;
         return 0;
@@ -335,7 +371,7 @@ const floor = {
         return -WASI.EFAULT;
       }
       const dst = new Uint8Array(memory().buffer, addr, cap);
-      const got = readAt(fd, dst, cap, Number(off));
+      const got = readAt(fd, dst, cap, off);
       errno = 0;
       return got;
     } catch (e) {
@@ -347,7 +383,7 @@ const floor = {
   },
   __fs_list__: (p) => {
     try {
-      const names = fs.readdirSync(bytesOf(p), { encoding: "buffer" })
+      const names = fs.readdirSync(pathOf(p), { encoding: "buffer" })
         .filter((n) =>
           !(n.equals(Buffer.from(".")) || n.equals(Buffer.from("..")))
         );
@@ -365,7 +401,7 @@ const floor = {
   },
   __fs_stat__: (p) => {
     try {
-      const d = fs.statSync(bytesOf(p)).isDirectory();
+      const d = fs.statSync(pathOf(p)).isDirectory();
       errno = 0;
       return d ? 1 : 0;
     } catch (e) {
@@ -375,7 +411,7 @@ const floor = {
   },
   __fs_size__: (p) => {
     try {
-      const st = fs.statSync(bytesOf(p), { bigint: true });
+      const st = fs.statSync(pathOf(p), { bigint: true });
       if (st.isDirectory()) {
         errno = WASI.EISDIR;
         return -BigInt(WASI.EISDIR);
@@ -389,7 +425,7 @@ const floor = {
   },
   __fs_meta__: (p) => {
     try {
-      const st = fs.statSync(bytesOf(p), { bigint: true });
+      const st = fs.statSync(pathOf(p), { bigint: true });
       const b = new Uint8Array(40);
       const v = new DataView(b.buffer);
       v.setInt32(0, st.isDirectory() ? 1 : 0, true);
@@ -407,7 +443,7 @@ const floor = {
   },
   __fs_write__: (p, d) => {
     try {
-      fs.writeFileSync(bytesOf(p), bytesOf(d));
+      fs.writeFileSync(pathOf(p), bytesOf(d));
       errno = 0;
       return 0;
     } catch (e) {
@@ -417,7 +453,7 @@ const floor = {
   },
   __fs_write_at__: (p, off, d, mode) => {
     try {
-      errno = writeMode(bytesOf(p), off, bytesOf(d), mode);
+      errno = writeMode(pathOf(p), off, bytesOf(d), mode);
     } catch (e) {
       errno = errnoOf("__fs_write_at__", e);
     }
@@ -426,11 +462,11 @@ const floor = {
   __fs_write_from__: (p, off, addr, len, mode) => {
     try {
       if (addr < 0 || len < 0) errno = WASI.EINVAL;
-      else if (len === 0) errno = writeMode(bytesOf(p), off, EMPTY, mode);
+      else if (len === 0) errno = writeMode(pathOf(p), off, EMPTY, mode);
       else if (addr + len > memory().buffer.byteLength) errno = WASI.EFAULT;
       else {
         const src = new Uint8Array(memory().buffer, addr, len).slice();
-        errno = writeMode(bytesOf(p), off, src, mode);
+        errno = writeMode(pathOf(p), off, src, mode);
       }
     } catch (e) {
       errno = errnoOf("__fs_write_from__", e);
@@ -439,31 +475,39 @@ const floor = {
   },
   // The environment edit is applied to a copy of this process's; child CPU is not measured here.
   __proc_spawn__: (d, b, e, i) => {
-    const env = { ...process.env };
+    procIo = [EMPTY, EMPTY];
+    // No prototype, so a variable named `__proto__` is one like any other.
+    const env = Object.create(null);
     const eb = bytesOf(e);
-    if (eb.length > 0) {
-      for (const ent of dec.decode(eb).split("\0")) {
+    const dir = bytesOf(d);
+    let cwd;
+    try {
+      Object.assign(env, process.env);
+      if (dir.length > 0) cwd = text(dir);
+      for (const ent of eb.length > 0 ? text(eb).split("\0") : []) {
         const k = ent.indexOf("=");
         if (k < 0) delete env[ent];
         else env[ent.slice(0, k)] = ent.slice(k + 1);
       }
+    } catch (err) {
+      errno = errnoOf("__proc_spawn__", err);
+      return -errno;
     }
-    const dir = bytesOf(d);
-    return procRun(
-      "__proc_spawn__",
-      bytesOf(b),
-      dir.length === 0 ? undefined : dec.decode(dir),
-      { input: bytesOf(i), env },
-    );
+    return procRun("__proc_spawn__", bytesOf(b), cwd, { input: bytesOf(i), env });
   },
-  __proc_cpu__: () => BigInt(procCpu),
+  __proc_cpu__: () => -1n,
   __fs_mkdirs__: (p) => {
+    let dir;
     try {
-      // A string path: Deno's mkdirSync and rmSync take no Buffer, and a std path is UTF-8.
-      fs.mkdirSync(dec.decode(bytesOf(p)), { recursive: true });
+      // A string path: Deno's mkdirSync and rmSync take no Buffer. A last `/` or `/.` is dropped, as
+      // the native host drops it, so what is in the way is found by name.
+      dir = text(bytesOf(p)).replace(/(\/\.?)+$/, "") || "/";
+      fs.mkdirSync(dir, { recursive: true });
       errno = 0;
     } catch (e) {
       errno = errnoOf("__fs_mkdirs__", e);
+      // Anything else at the path, a link that leads nowhere among them, is EEXIST.
+      if (dir !== undefined && occupied(dir)) errno = WASI.EEXIST;
     }
     return -errno;
   },
@@ -471,7 +515,7 @@ const floor = {
   // rmSync removes the links inside as links.
   __fs_rmtree__: (p) => {
     try {
-      const root = rmtreeRoot(dec.decode(bytesOf(p)));
+      const root = rmtreeRoot(text(bytesOf(p)));
       errno = typeof root === "number" ? root : 0;
       if (errno === 0) fs.rmSync(root, { recursive: true });
     } catch (e) {
@@ -483,7 +527,7 @@ const floor = {
   // directory answers EISDIR on every engine, as on the native host.
   __fs_unlink__: (p) => {
     try {
-      const f = dec.decode(bytesOf(p));
+      const f = pathOf(p);
       if (fs.lstatSync(f).isDirectory()) errno = WASI.EISDIR;
       else {
         fs.unlinkSync(f);
@@ -503,30 +547,22 @@ const floor = {
   // `std:io`'s write, as the native host makes it: the bytes at `[addr, addr + len)` of the
   // module's memory, on fd 1 after print's buffer so the two keep order, or on fd 2; any other fd
   // writes nothing and answers -EBADF.
-  __io_write__: (fd, addr, len) => {
-    if (fd !== 1 && fd !== 2) {
-      errno = WASI.EBADF;
-      return -errno;
-    }
-    const all = Buffer.from(vlh.memory.u8().subarray(addr, addr + len));
+  __io_write__: ioWriteImport((fd, all) => {
     if (fd === 1) {
       // Out now: the window already batched it, and a host action may follow.
       outBuf.push(all);
       outLen += all.length;
       flushOut(vlh.quiet);
-      errno = 0;
-      return 0;
+      return;
     }
     flushOut();
     try {
       let off = 0;
       while (off < all.length) off += fs.writeSync(2, all, off);
-      errno = 0;
-    } catch (e) {
-      errno = errnoOf("__io_write__", e);
+    } catch {
+      // STD3.6: a write to stderr that cannot be made is dropped.
     }
-    return -errno;
-  },
+  }, memory),
   // `std:io`'s read, as the native host makes it: up to `cap` bytes of fd 0 into
   // `[addr, addr + cap)`, the count, 0 at the end of input; any other fd is 0 (EBADF).
   __io_read__: (fd, addr, cap) => {
