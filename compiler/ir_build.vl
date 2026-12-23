@@ -14816,21 +14816,25 @@ function listMoves(s: i32, d: i32, held: i32, named: boolean): i32 {
 // converted to the member it lands in; null where each member keeps its own.
 function listMoved(b: i32[], v: Opnd, ix: i32, dst: i32, ty: i32): Opnd | null {
   const src = irBOpRep(v)
-  const st = heldTy(exprTyOf(ix))
   const u = unwrapParen(ix)
+  const lit = u >= 0 && nodeAt(u) is ArrayLit
+  // A list literal is of the member it was built at.
+  const st = heldTy(if lit && v is OVar { ib.irVars[v.ov].vTy } else { exprTyOf(ix) })
   if !heldAsBox(dst) || st < 0 { return null }
   const list = convNonNull(src)
   const bare = repNodeAt(list) is RList
-  const named = bare && convArm(list, dst, true) < 0
-  // A list literal is built at the member it lands in.
-  if !named && u >= 0 && nodeAt(u) is ArrayLit { return null }
   // A nullable list held at the member it lands in is boxed under that member.
   const at = if convNiche(src) { listMoves(st, ty, -1, false) } else { -1 }
-  const to = if at >= 0 && repNodeOfTy(at) == list { at } else if bare || convAlike(repNodeOfTy(nonNullTy(st)), list) { listMoves(st, ty, if bare { list } else { -1 }, named) } else { -1 }
+  const own = at >= 0 && repNodeOfTy(at) == list
+  if !own && !bare && !convAlike(repNodeOfTy(nonNullTy(st)), list) { return null }
+  // A rep list types share names no one tag, so a list's own type does.
+  const by = if own { at } else { listMoves(st, ty, if bare { list } else { -1 }, bare) }
+  // One rep holding a list of either type is boxed under the member the rep names.
+  const to = if by == -2 && bare && convArm(list, dst, true) >= 0 { listMoves(st, ty, list, false) } else { by }
   if to == -1 { return null }
   if to == -2 && bare { return convertRefused(src, dst) }
   // A list stored as the member stores it needs only the member's tag.
-  if named
+  if bare
     && to >= 0
     && convAlike(list, repNodeOfTy(to))
     && unionArmOfTy(dst, to) != null {
@@ -14845,7 +14849,7 @@ function listMoved(b: i32[], v: Opnd, ix: i32, dst: i32, ty: i32): Opnd | null {
     }
     return irDeliver(b, v, box, ix, dst, ty)
   }
-  if u >= 0 && nodeAt(u) is ArrayLit { return null }
+  if lit { return null }
   const shown: DConv = { dcView: true, dcTexts: [], dcArm: -1, dcList: to }
   // A list no view reaches is copied where its own delivery to that member would be.
   const cop = if bare && to >= 0 && !convOpTakes(shown, src, dst) { listCopyOp(ix, ibFnIx, src, repNodeOfTy(to), -1) } else { null }
