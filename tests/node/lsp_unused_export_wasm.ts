@@ -290,3 +290,12 @@ test("wasm-unused-export: a re-export is counted for its origin and never hinted
     throw new Error(`expected no hints on base, got ${JSON.stringify(baseHints)}`);
   }
 });
+
+test("wasm-unused-export: only the graded modules cost a check, and importers still count", { skip: ignore }, async () => {
+  const checker = loadWasmChecker(SEED, log)!;
+  const useMap = await buildUnusedExportUseMap([baseKey, midKey, appKey], readRe, checker, new Set([baseKey]));
+  if ([...useMap.keys()].join() !== baseKey) throw new Error(`expected base alone, got ${[...useMap.keys()]}`);
+  const alpha = useMap.get(baseKey)!.get("alpha")!;
+  if (alpha.cross !== 1) throw new Error(`expected mid's import of alpha counted, got ${JSON.stringify(alpha)}`);
+  if (checker.graphCheckCount() !== 1) throw new Error(`expected one check, got ${checker.graphCheckCount()}`);
+});

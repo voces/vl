@@ -199,16 +199,20 @@ export const referencesAt = async (
   }
   const at = wordAt(text, pos);
   if (at === undefined || at.member) return null;
-  const crossRefs = await crossFileReferences(
-    at.word,
-    text,
-    entryKey,
-    workspace.openDocs(),
-    reader,
-    checker,
-    includeDeclaration,
-    workspace.diskFiles(),
-    pos,
+  const crossRefs = await ask(
+    ctx,
+    crossFileReferences(
+      at.word,
+      text,
+      entryKey,
+      workspace.openDocs(),
+      reader,
+      checker,
+      includeDeclaration,
+      workspace.diskFiles(),
+      pos,
+    ),
+    undefined,
   );
   return crossRefs ?? null;
 };

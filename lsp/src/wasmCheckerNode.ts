@@ -83,9 +83,9 @@ export const loadWasmChecker = (
   let loadedFrom: SeedSource | undefined;
   let loadedMtime = -1;
 
-  const instantiate = (): Exports | undefined => {
+  const instantiate = (broken?: Exports): Exports | undefined => {
     // Fast path: the winning rung's file has not changed.
-    if (exports !== undefined && loadedFrom !== undefined) {
+    if (exports !== undefined && exports !== broken && loadedFrom !== undefined) {
       try {
         if (statSync(loadedFrom.path).mtimeMs === loadedMtime) return exports;
       } catch {

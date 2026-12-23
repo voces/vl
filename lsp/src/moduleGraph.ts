@@ -379,22 +379,27 @@ export type UnusedExportUseMap = Map<string, Map<string, ExportRefCounts>>;
 /**
  * Build the use-map in one pass over `allFiles`. An `import { name }` counts as a cross
  * reference whether or not the importer uses it (`unused-import` covers that). Same-file
- * uses are the binding's references minus its declaration.
+ * uses are the binding's references minus its declaration. Only the modules in `graded` get a
+ * row, each at the cost of a check; the others are scanned for their imports. `between` runs before
+ * each file, and its rejection ends the pass.
  */
 export const buildUnusedExportUseMap = async (
   allFiles: string[],
   read: ModuleReader,
   wasmChecker: WasmChecker,
+  graded: ReadonlySet<string> = new Set(allFiles),
+  between: () => Promise<void> = () => Promise.resolve(),
 ): Promise<UnusedExportUseMap> => {
   // Every readable source with its import/export surface.
   const files = new Map<string, { source: string; surface: WasmModuleSurface }>();
   const useMap: UnusedExportUseMap = new Map();
   for (const key of allFiles) {
+    await between();
     const source = await read(key);
     if (source === undefined) continue;
     const surface = wasmChecker.moduleSurface(source, key);
     files.set(key, { source, surface });
-    if (surface.exports.length === 0) continue;
+    if (surface.exports.length === 0 || !graded.has(key)) continue;
     useMap.set(key, new Map(surface.exports.map((e) => [e.name, { cross: 0, local: 0 }])));
   }
   for (const [key, { source, surface }] of files) {
@@ -402,6 +407,8 @@ export const buildUnusedExportUseMap = async (
       const counts = useMap.get(imp.key)?.get(imp.name);
       if (counts !== undefined) counts.cross++;
     }
+    if (!useMap.has(key)) continue;
+    await between();
     for (const exp of surface.exports) {
       // A re-export declares nothing here; the declaring module's row carries its uses.
       if (exp.origin !== "") continue;
