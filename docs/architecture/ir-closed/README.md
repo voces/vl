@@ -207,7 +207,7 @@ so a body may add one.
   writes them on the node with the address plan: `primOperands` delivers each operand at its prim
   before the next runs. Readers `compiler/ir_lower.vl` and `compiler/ir_verify.vl`.
 - **Module constants:** producer `compiler/emit_state.vl:synthConstRefIdx`; readers
-  `compiler/ir_lower.vl:constBoxOp` and `compiler/ir_lower.vl:forLitHoistClose`; the initializer
+  `compiler/ir_lower.vl:constBoxOp` and `compiler/ir_lower.vl:forIterConst`; the initializer
   checks `compiler/const_init.vl:constBoxInitHeap` and `isOneConstIns`.
 
 ## Entry points
@@ -270,7 +270,9 @@ the cast tails (`RAsTail`, `RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms 
 (`compiler/ir_lower.vl:fieldUnbox`), which convert at lowering, until the builder writes each as a
 delivery. The cast reads its target and domain from its node. A field read asks the legacy box plan
 (`compiler/emit_classify.vl:memReadBoxPlan`) whether its box needs a re-tag, and leaves the stored
-tag where the wide field has a member the read's type lacks.
+tag where the wide field has a member the read's type lacks. A joined source (`RListJoin`) is
+recovered, refreshed and converted at lowering from its node (`compiler/ir_lower.vl:joinSrcTail`),
+until the builder writes each source as a delivery.
 
 Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
 decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ
