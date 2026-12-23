@@ -36,8 +36,9 @@ import {
   renameAt,
   semanticTokensAt,
   signatureHelpAt,
+  stoppedDiagnostic,
 } from "../../lsp/src/features.ts";
-import { uriToPath } from "../../lsp/src/moduleGraph.ts";
+import { uriToPath, workspaceTexts } from "../../lsp/src/moduleGraph.ts";
 import {
   type CompletionEdit,
   type CompletionKind,
@@ -92,11 +93,7 @@ const contextFor = (entryKey: string): FeatureContext | undefined =>
 // document, its key standing in for a URI, and there is no disk.
 const workspaceFor = (entryKey: string): FeatureWorkspace => ({
   uri: entryKey,
-  openDocs: () =>
-    Object.entries(workspaceFiles())
-      .filter(([key]) => key !== entryKey)
-      .map(([key, text]) => ({ uri: key, text })),
-  diskFiles: () => [],
+  docs: () => workspaceTexts(Object.entries(workspaceFiles()).map(([uri, text]) => ({ uri, text })), [], reader),
 });
 
 // A result's document back to its project key: the shared crawl names the entry
@@ -107,15 +104,20 @@ const fileOf = (uri: string): string => uriToPath(uri);
 
 /**
  * Diagnostics for `text` as the entry at `entryKey`: the seed's whole-program
- * `check` plus the lint pass. Empty before the seed loads.
+ * `check` plus the lint pass, or the note that it stopped. Empty before the seed loads.
  */
 export const diagnostics = async (
   text: string,
   entryKey: string = DEFAULT_ENTRY,
 ): Promise<VLDiagnostic[]> => {
   if (checker === undefined) return [];
-  const errors = await checker.check(text, entryKey, reader).catch(() => []);
-  const diags = [...errors, ...checker.lint(text)];
+  let diags: VLDiagnostic[];
+  try {
+    diags = [...await checker.check(text, entryKey, reader), ...checker.lint(text)];
+  } catch (err) {
+    console.debug(`[wasm-checker] check failed: ${err}`);
+    diags = [stoppedDiagnostic()];
+  }
   lastDiagnostics = { text, entryKey, diags };
   return diags;
 };

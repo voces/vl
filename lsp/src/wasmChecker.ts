@@ -70,20 +70,11 @@ export type WasmRange = {
   end: { line: number; character: number };
 };
 
-/**
- * The declaration of the binding under a cursor as resolved at that site: `key` is the
- * declaring module, `range` the name's span there, `line` its 1-based line. A method call
- * answers the candidate its receiver picked.
- */
-export type WasmDefinitionSite = {
-  key: string;
-  range: WasmRange;
-  line: number;
-  name: string;
-};
-
 /** An export as `referencesInEntry` looks for it: its module, its name, and that name's 1-based line and UTF-16 column. */
 export type WasmExportTarget = { key: string; exportedName: string; declLine: number; declCol: number };
+
+/** A declaration, its name's span with it. A method call answers the candidate its receiver picked. */
+export type WasmDefinitionSite = WasmExportTarget & { range: WasmRange };
 
 /**
  * One occurrence from {@link WasmChecker.referencesInEntry}: its 0-based span and whether it
@@ -93,6 +84,9 @@ export type WasmOccurrence = {
   range: WasmRange;
   isDecl: boolean;
 };
+
+/** A name's occurrence and where its declaration's name starts, `undefined` for a builtin. */
+export type WasmBinding = WasmOccurrence & { decl?: { key: string; line: number; character: number } };
 
 /**
  * One callee signature from the `sig*` exports (D9.10): parameters as data and the rendered
@@ -267,8 +261,8 @@ export type WasmModuleExport = {
   origin: string; // "" when declared here; else the re-export's source module key
 };
 
-/** One resolved import: the exporting module's `key` and the exported `name`. */
-export type WasmModuleImport = { key: string; name: string };
+/** One resolved import or re-export: the exporting module's `key`, the exported `name` and the name it gets here. */
+export type WasmModuleImport = { key: string; name: string; local: string };
 
 /** A module's own exports and its resolved imports; bare and unresolved imports are omitted. */
 export type WasmModuleSurface = {
@@ -632,12 +626,12 @@ export const createWasmChecker = (
   };
 
   /** A query over the checked graph of `source` as the entry at `entryKey`; `none` without a usable seed. */
-  const fileQuery = <T>(none: () => T, ask: (exp: Exports, source: string) => T) =>
+  const fileQuery = <T>(none: () => T, ask: (exp: Exports, source: string, entryKey: string) => T) =>
   async (source: string, entryKey: string, read: ModuleReader): Promise<T> => {
     const exp = usable();
     if (exp === undefined) return none();
     await ensurePrepared(exp, source, entryKey, read);
-    return ask(exp, source);
+    return ask(exp, source, entryKey);
   };
 
   /** A {@link fileQuery} at a 0-based position, which `ask` gets as the seed's 1-based line and byte column. */
@@ -676,7 +670,7 @@ export const createWasmChecker = (
     const range = occRange(exp, occ, source);
     const declLine = (moduleText(exp, source, m) ?? "").split(/\r\n|\r|\n/)[range.start.line] ?? "";
     const name = declLine.slice(range.start.character, range.end.character);
-    return { key, range, line: exp.symSpanStartLine(occ), name };
+    return { key, range, exportedName: name, declLine: exp.symSpanStartLine(occ), declCol: range.start.character };
   });
 
   /** Every occurrence of the binding at the cursor, each marked when it is the declaration. */
@@ -699,39 +693,42 @@ export const createWasmChecker = (
       .filter((o) => includeDeclaration || !o.isDecl)
       .map((o) => o.range);
 
-  /**
-   * The occurrences in `candidateSource`, staged as the entry, of the export `target`; none when
-   * the candidate does not reach the declaring module. `crossFileReferences` unions candidates.
-   */
+  /** Every name in `source` the checker knows, with the declaration it is bound to unless builtin. */
+  const bindingsAt = fileQuery<WasmBinding[]>(() => [], (exp, source, entryKey) => {
+    const rows = count(exp.symCount());
+    const declRow = new Map<number, number>();
+    for (const i of rows) {
+      const binding = exp.symBindingId(i);
+      if (binding >= 0 && (exp.symIsDecl(i) & 1) === 1 && !declRow.has(binding)) declRow.set(binding, i);
+    }
+    const sites = new Map<number, WasmBinding["decl"]>();
+    const siteOf = (occ: number): WasmBinding["decl"] => {
+      const m = exp.symOccModuleAt(occ);
+      const key = m <= 0 || m >= exp.modKeyCount() ? entryKey : moduleKey(exp, m);
+      const site = sites.get(occ) ?? { key, ...occRange(exp, occ, source).start };
+      sites.set(occ, site);
+      return site;
+    };
+    return rows.filter((i) => exp.symOccModuleAt(i) === 0 && exp.tokBindKindAt(i) >= 0).map((i) => {
+      const decl = declRow.get(exp.symBindingId(i));
+      return {
+        range: occRange(exp, i, source),
+        isDecl: (exp.symIsDecl(i) & 1) === 1,
+        decl: decl === undefined ? undefined : siteOf(decl),
+      };
+    });
+  });
+
+  /** The occurrences in `source` of the export `target`; none when it does not reach the declaring module. */
   const referencesInEntry = async (
-    candidateSource: string,
-    candidateKey: string,
+    source: string,
+    entryKey: string,
     read: ModuleReader,
     target: WasmExportTarget,
-  ): Promise<WasmOccurrence[]> => {
-    const exp = usable();
-    if (exp === undefined) return [];
-    await ensurePrepared(exp, candidateSource, candidateKey, read);
-    // An import-free candidate has no module table and reaches only its own declarations.
-    const graph = graphOf(exp);
-    const declModule = (graph.length === 0 ? [candidateKey] : graph).indexOf(target.key);
-    if (declModule < 0) return [];
-
-    // The declaration occurrence in the declaring module carries the binding id an importer's
-    // uses share. `target.declCol` is UTF-16 in that module's text.
-    const declCol = columnMap(moduleText(exp, candidateSource, declModule))
-      .toByte(lspLineOf(target.declLine), target.declCol);
-    const occs = count(exp.symCount());
-    const decl = occs.find((i) =>
-      exp.symOccModuleAt(i) === declModule && (exp.symIsDecl(i) & 1) === 1 &&
-      exp.symSpanStartLine(i) === target.declLine && exp.symSpanStartCol(i) === declCol
-    );
-    if (decl === undefined) return [];
-    const binding = exp.symBindingId(decl);
-    return binding < 0 ? [] : occs
-      .filter((i) => exp.symOccModuleAt(i) === 0 && exp.symBindingId(i) === binding)
-      .map((i) => ({ range: occRange(exp, i, candidateSource), isDecl: (exp.symIsDecl(i) & 1) === 1 }));
-  };
+  ): Promise<WasmOccurrence[]> =>
+    (await bindingsAt(source, entryKey, read)).filter(({ decl }) =>
+      decl?.key === target.key && decl.line === target.declLine - 1 && decl.character === target.declCol
+    ).map(({ range, isDecl }) => ({ range, isDecl }));
 
   /** The exact constant under the cursor and, at a use, its type there. Undefined off one. */
   const constAt = async (
@@ -888,36 +885,6 @@ export const createWasmChecker = (
       .filter((m) => m.key !== "" && m.name !== "");
 
   /**
-   * For each local imported name in `source`, where its module declares it. Unresolvable
-   * imports and imports of the entry itself are omitted.
-   */
-  const importedNameSources = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ): Promise<Record<string, WasmExportTarget>> => {
-    const exp = usable();
-    if (exp === undefined) return {};
-    // The tables are filled at commit (`modScan`), so no check is needed and the staging stays
-    // reusable by a symbol query.
-    await ensureStaged(exp, source, entryKey, read);
-    const keyOf = graphOf(exp);
-    const exportsByKey = new Map<string, WasmModuleExport>();
-    for (const i of count(exp.expCount())) {
-      const m = exp.expModAt(i);
-      const row = exportRow(exp, "exp", i, moduleText(exp, source, m));
-      exportsByKey.set(`${keyOf[m]} ${row.name}`, row);
-    }
-    const out: Record<string, WasmExportTarget> = Object.create(null); // a name may be `constructor`
-    for (const { key, name, local } of entryImports(exp)) {
-      const decl = exportsByKey.get(`${key} ${name}`);
-      if (key === entryKey || decl === undefined) continue;
-      out[local] = { key, exportedName: name, declLine: decl.declLine, declCol: decl.declCol };
-    }
-    return out;
-  };
-
-  /**
    * The module key `spec` names from `fromKey` per the compiler's resolver, or `""` for a
    * refused specifier or a `root:` path whose importer has no staged root.
    */
@@ -956,7 +923,28 @@ export const createWasmChecker = (
       seen.add(row.name);
       if (row.origin !== "") exports.push(row); // an unresolved specifier names no origin
     }
-    return { exports, imports: entryImports(exp).map(({ key, name }) => ({ key, name })) };
+    return { exports, imports: entryImports(exp) };
+  };
+
+  /** Where the export `name` of module `key` is declared, through any modules that re-export it. */
+  const exportNamed = async (key: string, name: string, read: ModuleReader): Promise<WasmDefinitionSite | undefined> => {
+    const readModule = wrapReader ? wrapReader(read) : read;
+    for (const seen = new Set<string>(); !seen.has(`${key} ${name}`);) {
+      seen.add(`${key} ${name}`);
+      const source = await readModule(key);
+      const { exports, imports } = source === undefined ? { exports: [], imports: [] } : moduleSurface(source, key);
+      const found = exports.find((e) => e.name === name);
+      if (found === undefined) return undefined;
+      if (found.origin === "") {
+        const { declLine, declCol } = found;
+        const at = (character: number) => ({ line: lspLineOf(declLine), character });
+        return { key, exportedName: name, declLine, declCol, range: { start: at(declCol), end: at(declCol + name.length) } };
+      }
+      const from = imports.find((i) => i.local === name && i.key === found.origin);
+      if (from === undefined) return undefined;
+      ({ key, name } = from);
+    }
+    return undefined;
   };
 
   // The error-tier diagnostics `checkSrc` and `compileSrc` share. Lines are 1-based (0 is
@@ -1182,6 +1170,9 @@ export const createWasmChecker = (
     });
   };
 
+  /** Whether `source` lexes and parses. */
+  const parses = (source: string): boolean => (stageText(source, true)?.lintSrc() ?? 0) >= 0;
+
   /**
    * `lint` with `source` staged as the entry of its graph, so a rule can see an imported
    * module's declarations. Shares the staging `check` reuses.
@@ -1335,6 +1326,7 @@ export const createWasmChecker = (
     occurrencesAt,
     referencesAt,
     referencesInEntry,
+    bindingsAt,
     /** The hover type under the cursor (a binding's, a member's, else a type name's), as `vl type` prints it. */
     hoverTypeAt: textQuery("hoverTypeStr"),
     constAt,
@@ -1355,11 +1347,12 @@ export const createWasmChecker = (
     typeNamesAt,
     memberCompletionsAt,
     ufcsCandidatesAt,
-    importedNameSources,
     moduleSurface,
+    exportNamed,
     resolveSpecifier,
     formatSrc,
     lint,
+    parses,
     lintInGraph,
     bumpReaderGeneration,
     graphCheckCount,

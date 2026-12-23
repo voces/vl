@@ -1,7 +1,8 @@
 // What a trap prints before it aborts. A failing `as!` traps naming the cast, its position and
-// why (`as! i32 at 13:16: not exact`) on stderr, never stdout (diagnostics.md D6.1), followed by
-// the host's note saying what kind of trap it was; a site in an imported module names that module. `__trap__(<atom>)` prints the
-// member's text; tests/cases/traps/trap-atom-message.vl pins only that it traps.
+// why (`as! i32 at a.vl:13:16: 3.9 is not a whole number`) on stderr, never stdout (diagnostics.md
+// D6.1), followed by the host's note saying what kind of trap it was; a site in an imported module names
+// that module. `__trap__(<atom>)` prints the member's text; tests/cases/traps/trap-atom-message.vl
+// pins only that it traps.
 
 import { fail, it } from "std:test"
 import { startsWith } from "std:str"
@@ -12,33 +13,48 @@ type Case = { name: string, want: string, note: string }
 
 const CASES: Case[] = [
   {
+    name: "../generics/as-trap-pinned-union-miss.vl",
+    want: "as! i32 at as-trap-pinned-union-miss.vl:5:41: not of that type",
+    note: "compiler-emitted trap",
+  },
+  {
+    name: "as-cast-trap-oob.vl",
+    want: "as! i32 at as-cast-trap-oob.vl:13:16: 1e+27 is out of range",
+    note: "compiler-emitted trap",
+  },
+  {
+    name: "../traps/twin-record-cast-bang-miss.vl",
+    want: "as! A at twin-record-cast-bang-miss.vl:8:17: not of that type",
+    note: "compiler-emitted trap",
+  },
+  {
     name: "as-cast-trap-fraction.vl",
-    want: "as! i32 at 13:16: not exact",
+    want: "as! i32 at as-cast-trap-fraction.vl:13:16: 3.9 is not a whole number",
     note: "compiler-emitted trap",
   },
   {
     name: "as-cast-u8-trap-range.vl",
-    want: "as! u8 at 13:15: not exact",
+    want: "as! u8 at as-cast-u8-trap-range.vl:13:15: 300 is out of range",
     note: "compiler-emitted trap",
   },
   {
     name: "as-cast-integral-operand-trap-range.vl",
-    want: "as! i32 at as-cast-integral-operand-trap-range.vl:10:17: not exact",
+    want: "as! i32 at as-cast-integral-operand-trap-range.vl:10:17: 3000000000 is out of range",
     note: "outside",
   },
   {
     name: "as-cast-integral-operand-trap-nan.vl",
-    want: "as! i32 at as-cast-integral-operand-trap-nan.vl:10:17: not exact",
+    want: "as! i32 at as-cast-integral-operand-trap-nan.vl:10:17: NaN is not a whole number",
     note: "NaN or",
   },
   {
     name: "as-cast-integral-operand-trap-u8.vl",
-    want: "as! u8 at as-cast-integral-operand-trap-u8.vl:9:30: not exact",
+    want: "as! u8 at as-cast-integral-operand-trap-u8.vl:9:30: 256 is out of range",
     note: "compiler-emitted trap",
   },
   {
     name: "as-cast-integral-operand-trap-shadowed.vl",
-    want: "as! i32 at 7:24: not exact",
+    want: "as! i32 at as-cast-integral-operand-trap-shadowed.vl:7:24: 1.5 is not a whole number",
     note: "compiler-emitted trap",
   },
 ]
@@ -81,13 +97,13 @@ it(
     const d = scratchDir("as-file")
     writeIn(
       d,
-      "lib.vl",
+      "libé.vl",
       "export function half(x: f64): i32 { return (x / 2.0) as! i32 }\n",
     )
     writeIn(
       d,
       "main.vl",
-      "import { half } from \"./lib\"\nprint(half(6.0))\nprint(half(7.0))\n",
+      "import { half } from \"./libé\"\nprint(half(6.0))\nprint(half(7.0))\n",
     )
     const r = vlIn(
       d,
@@ -98,16 +114,68 @@ it(
     if r.code == 0 {
       fail("exited 0 — the cast did not trap.\n  stdout: " + out)
     }
-    if !err.includes("as! i32 at lib.vl:1:58: not exact") {
+    if !err.includes("as! i32 at libé.vl:1:58: 3.5 is not a whole number") {
       fail(
-        "want stderr to contain `as! i32 at lib.vl:1:58: not exact`, got " + err,
+        "want stderr to contain `as! i32 at libé.vl:1:58: 3.5 is not a whole number`, got "
+          + err,
       )
     }
-    if !err.includes("at lib.vl:1:") {
-      fail("want a trap frame in lib.vl, got " + err)
+    if !err.includes("at libé.vl:1:") {
+      fail("want a trap frame in libé.vl, got " + err)
     }
   },
 )
+
+// Each argument and type of a failing `as! i32`, and the number its reason prints.
+const NUMBERS: string[][] = [
+  ["-0.25", "f64", "-0.25 is not a whole number"],
+  ["0.1 + 0.2", "f64", "0.3 is not a whole number"],
+  [
+    "-0.00000012", "f64", "-1.2e-7 is not a whole number",
+  ],
+  [
+    "2147483647.5", "f64", "2147483647.5 is not a whole number",
+  ],
+  [
+    "0.29 * 100.0", "f64", "29 (rounded) is not a whole number",
+  ],
+  [
+    "3.0000002", "f32", "3 (rounded) is not a whole number",
+  ],
+  [
+    "9223372036854775808.0", "f64", "9223372036854775808 is out of range",
+  ],
+  ["1e21", "f64", "1e+21 is out of range"],
+  [
+    "-1e300 * 1e300", "f64", "-Infinity is out of range",
+  ],
+  ["2.1", "f32", "2.1 is not a whole number"],
+  [
+    "9007199254740993", "i64", "9007199254740993 is out of range",
+  ],
+  [
+    "-9223372036854775808", "i64", "-9223372036854775808 is out of range",
+  ],
+]
+
+for n in NUMBERS {
+  it("as! prints the number that did not fit: \{n[2]}", () => {
+    const d = scratchDir("as-number")
+    writeIn(
+      d,
+      "n.vl",
+      "function f(x: \{n[1]}): i32 { return x as! i32 }\nprint(f(\{n[0]}))\n",
+    )
+    const r = vlIn(
+      d,
+      ["run", d + "/n.vl", "--compiler", env("VL_COMPILER_WASM")],
+    )
+    const err = decodeUtf8Lossy(r.stderr)
+    if !err.startsWith("as! i32 at n.vl:1:40: " + n[2] + "\n") {
+      fail("want `" + n[2] + "`, got " + err)
+    }
+  })
+}
 
 // ---- `__trap__` of an atom ----
 

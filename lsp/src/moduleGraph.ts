@@ -6,7 +6,10 @@
 
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
-import { isStdKey } from "./editorText.ts";
+import { isStdKey, wordAt } from "./editorText.ts";
+import { declarationAt, exportUsers, mayImport, moduleSpecs, readAlone } from "./exportUsers.ts";
+import type { OpenDocument, SearchHost } from "./exportUsers.ts";
+import { localName, tokenRange, touches } from "./tokens.ts";
 import type { VLDiagnostic, VLRange } from "../../compiler/diagnostics.ts";
 import type { WasmChecker, WasmDefinitionSite, WasmExportTarget, WasmModuleSurface } from "./wasmChecker.ts";
 
@@ -160,7 +163,7 @@ const defaultReadDisk = (path: string): string | undefined => {
 // WORKSPACE_SENTINELS entry, at most ROOT_WALK_LIMIT levels, else the module's own directory.
 
 /** Maximum `.vl` files read in a single on-disk crawl (cost bound). */
-export const MAX_DISK_FILES = 500;
+export const MAX_DISK_FILES = 20_000;
 
 /** Dirs never descended during the workspace crawl: `vl check`'s skips (`cliSkipDir`,
  * compiler/cli_util.vl) plus `.claude`, whose agent worktrees are copies of the project. */
@@ -256,32 +259,37 @@ const defaultExists = (path: string): boolean => {
   }
 };
 
-// Cross-file find-references searches the current file, other open documents and the crawled
-// files that are not open (open text wins). A symbol's identity across files is its canonical
-// export, `(exportingKey, exportedName)`: the cursor resolves to it, then each file's
-// occurrences of whatever local name denotes it are collected. Purely local symbols skip the
-// crawl.
+// Cross-file find-references. A symbol's identity across files is its canonical export,
+// `(exportingKey, exportedName)`; `exportUsers` finds the files that name it. Purely local symbols
+// skip the crawl.
 
 /** A located reference: the document URI + the occurrence's 0-based range. */
 export type CrossFileReference = { uri: string; range: VLRange };
 
-/** One open document the references search ranges over. */
-export type OpenDocument = { uri: string; text: string };
-
-/** The export a site-resolved declaration names. */
-export const siteTarget = (site: WasmDefinitionSite): WasmExportTarget => ({
-  key: site.key,
-  exportedName: site.name,
-  declLine: site.line,
-  declCol: site.range.start.character,
-});
+/**
+ * Where the export behind the specifier at `at`, or the imported `name`, is declared. It goes by
+ * name: a specifier and a type have no site the checker resolved. A member's name says nothing.
+ */
+export const importedAt = (
+  name: string,
+  source: string,
+  entryKey: string,
+  read: ModuleReader,
+  checker: WasmChecker,
+  at?: { line: number; character: number },
+): Promise<WasmDefinitionSite | undefined> => {
+  const specs = moduleSpecs(source, entryKey, checker);
+  const spec = (at && specs.find((s) => [s.name, s.alias].some((t) => t !== undefined && touches(t, at)))) ??
+    specs.find((s) => !s.reexport && localName(s) === name && !(at && wordAt(source, at)?.member));
+  return spec === undefined ? Promise.resolve(undefined) : checker.exportNamed(spec.key, spec.name.text, read);
+};
 
 /**
  * The canonical export of `name` in `entryKey`, or `undefined` for a non-exported local or an
  * unresolvable import. The checker's declaration for the site `at` decides, which tells apart
- * same-named `self`-functions. An import specifier has no site, so its name decides.
+ * same-named `self`-functions and a local from what it hides; off a site, the name does.
  */
-const canonicalExportOf = async (
+export const canonicalExportOf = async (
   name: string,
   entrySource: string,
   entryKey: string,
@@ -289,77 +297,78 @@ const canonicalExportOf = async (
   wasmChecker: WasmChecker,
   at?: { line: number; character: number },
 ): Promise<WasmExportTarget | undefined> => {
-  const found = at === undefined
-    ? undefined
-    : await wasmChecker.definitionSiteAt(entrySource, entryKey, read, at.line, at.character);
-  const site = found && siteTarget(found);
-  if (site !== undefined && site.key !== entryKey) return site;
-  if (site === undefined) {
-    const imported = (await wasmChecker.importedNameSources(entrySource, entryKey, read))[name];
-    if (imported !== undefined) return imported;
-  }
-  const exp = wasmChecker.moduleSurface(entrySource, entryKey).exports.find((e) =>
-    site === undefined
-      ? e.name === name
-      : e.name === site.exportedName && e.declLine === site.declLine && e.declCol === site.declCol
+  const { exports } = wasmChecker.moduleSurface(entrySource, entryKey);
+  const own = (e?: typeof exports[number]) =>
+    e && { key: entryKey, exportedName: e.name, declLine: e.declLine, declCol: e.declCol };
+  // On an export's own name there is nothing to resolve.
+  const here = exports.find((e) =>
+    e.origin === "" && e.name === name && e.declLine - 1 === at?.line && e.declCol <= at.character &&
+    at.character <= e.declCol + name.length
   );
-  return exp && { key: entryKey, exportedName: exp.name, declLine: exp.declLine, declCol: exp.declCol };
+  if (here !== undefined) return own(here);
+  const member = at !== undefined && wordAt(entrySource, at)?.member === true;
+  const from = member ? read : readAlone(entrySource, entryKey, wasmChecker);
+  const site = at && await wasmChecker.definitionSiteAt(entrySource, entryKey, from, at.line, at.character);
+  if (site?.key === entryKey) {
+    const { exported } = declarationAt(wasmChecker.tokens(entrySource), site.range.start);
+    return exported ? site : undefined;
+  }
+  if (member) return site;
+  const imported = await importedAt(name, entrySource, entryKey, read, wasmChecker, at);
+  if (imported !== undefined) return imported;
+  return own(exports.find((e) => e.name === name));
 };
 
 /**
- * The texts a cross-file search ranges over, by module key: `entry`, `openDocs`, then the
- * `diskFiles` not open. A file in both is searched once, with its open text.
+ * The documents a cross-file search ranges over, by module key: `openDocs`, then the `diskFiles`
+ * not open. One whose text is as in `held`, an earlier answer, is the same object, so what a search
+ * has read off it (`exportUsers`) stays known.
  */
 export const workspaceTexts = async (
-  entryKey: string,
-  entry: OpenDocument,
   openDocs: OpenDocument[],
   diskFiles: string[],
   read: ModuleReader,
+  held: ReadonlyMap<string, OpenDocument> = new Map(),
+  pause: () => Promise<void> = () => Promise.resolve(),
 ): Promise<Map<string, OpenDocument>> => {
-  const docs = new Map([[entryKey, entry]]);
-  for (const d of openDocs) {
-    const key = uriToPath(d.uri);
-    if (!docs.has(key)) docs.set(key, d);
-  }
-  for (const path of diskFiles) {
-    if (docs.has(path)) continue;
-    const text = await read(path);
-    if (text !== undefined) docs.set(path, { uri: pathToUri(path), text });
+  const docs = new Map<string, OpenDocument>();
+  const add = (key: string, uri: string, text: string | undefined) => {
+    const was = held.get(key);
+    if (text !== undefined) docs.set(key, was?.text === text && was.uri === uri ? was : { uri, text });
+  };
+  for (const { uri, text } of openDocs) add(uriToPath(uri), uri, text);
+  for (const [i, path] of diskFiles.entries()) {
+    if (i % 1000 === 999) await pause();
+    if (!docs.has(path)) add(path, pathToUri(path), await read(path));
   }
   return docs;
 };
 
 /**
- * Every reference to the canonical export of the symbol at the cursor, across the current
- * file, `openDocs` and `diskFiles`. `undefined` when the symbol has no cross-module identity, so
- * the caller stays single-file. `at` is the cursor (see `canonicalExportOf`).
+ * Every reference to the canonical export of the symbol at the cursor, across `docs`: its
+ * declaration, its uses, and the import and re-export specifiers that name it. `undefined` when the
+ * symbol has no cross-module identity, so the caller stays single-file. `at` is the cursor (see
+ * `canonicalExportOf`).
  */
 export const crossFileReferences = async (
   name: string,
   entrySource: string,
   entryKey: string,
-  openDocs: OpenDocument[],
+  docs: () => Promise<ReadonlyMap<string, OpenDocument>>,
   read: ModuleReader,
   wasmChecker: WasmChecker,
   includeDeclaration = true,
-  diskFiles: string[] = [],
   at?: { line: number; character: number },
+  host: SearchHost = {},
 ): Promise<CrossFileReference[] | undefined> => {
   const target = await canonicalExportOf(name, entrySource, entryKey, read, wasmChecker, at);
   if (target === undefined) return undefined;
-  const entry = { uri: pathToUri(entryKey), text: entrySource };
-  const refs: CrossFileReference[] = [];
-  for (const [docKey, doc] of await workspaceTexts(entryKey, entry, openDocs, diskFiles, read)) {
-    // Each candidate checks as its own entry: a graph spans only what the entry imports, so a
-    // reference in another importer shows only in that importer's check.
-    for (const occ of await wasmChecker.referencesInEntry(doc.text, docKey, read, target)) {
-      // Only the declaring module has a declaration occurrence.
-      if (occ.isDecl && !includeDeclaration) continue;
-      refs.push({ uri: doc.uri, range: occ.range });
-    }
-  }
-  return refs;
+  const { users } = await exportUsers(target, await docs(), read, wasmChecker, host);
+  const refs = users.flatMap(({ uri, specs, uses }) => [
+    ...specs.map((s) => ({ uri, range: tokenRange(s.name), isDecl: false })),
+    ...uses.map(({ range, isDecl }) => ({ uri, range, isDecl })),
+  ]);
+  return refs.filter((r) => includeDeclaration || !r.isDecl).map(({ uri, range }) => ({ uri, range }));
 };
 
 // Unused-export hints: a debounced pass on save builds one use-map over the crawl, counting
@@ -377,26 +386,27 @@ export type ExportRefCounts = { cross: number; local: number };
 export type UnusedExportUseMap = Map<string, Map<string, ExportRefCounts>>;
 
 /**
- * Build the use-map in one pass over `allFiles`. An `import { name }` counts as a cross
+ * Build the use-map in one pass over `docs`. An `import { name }` counts as a cross
  * reference whether or not the importer uses it (`unused-import` covers that). Same-file
  * uses are the binding's references minus its declaration. Only the modules in `graded` get a
- * row, each at the cost of a check; the others are scanned for their imports. `between` runs before
- * each file, and its rejection ends the pass.
+ * row, each at the cost of a check; of the others, those that may import a graded module
+ * are scanned for their imports.
  */
 export const buildUnusedExportUseMap = async (
-  allFiles: string[],
+  docs: ReadonlyMap<string, OpenDocument>,
   read: ModuleReader,
   wasmChecker: WasmChecker,
-  graded: ReadonlySet<string> = new Set(allFiles),
-  between: () => Promise<void> = () => Promise.resolve(),
+  graded: ReadonlySet<string> = new Set(docs.keys()),
+  { fileOf = (key) => key, pause = () => Promise.resolve() }: SearchHost = {},
 ): Promise<UnusedExportUseMap> => {
-  // Every readable source with its import/export surface.
+  // Every source that matters with its import/export surface.
   const files = new Map<string, { source: string; surface: WasmModuleSurface }>();
   const useMap: UnusedExportUseMap = new Map();
-  for (const key of allFiles) {
-    await between();
-    const source = await read(key);
-    if (source === undefined) continue;
+  const may = [...graded].map(mayImport);
+  for (const [key, doc] of docs) {
+    if (!graded.has(key) && !may.some((imports) => imports(doc))) continue;
+    await pause();
+    const source = doc.text;
     const surface = wasmChecker.moduleSurface(source, key);
     files.set(key, { source, surface });
     if (surface.exports.length === 0 || !graded.has(key)) continue;
@@ -404,11 +414,11 @@ export const buildUnusedExportUseMap = async (
   }
   for (const [key, { source, surface }] of files) {
     for (const imp of surface.imports) {
-      const counts = useMap.get(imp.key)?.get(imp.name);
+      const counts = useMap.get(fileOf(imp.key))?.get(imp.name);
       if (counts !== undefined) counts.cross++;
     }
     if (!useMap.has(key)) continue;
-    await between();
+    await pause();
     for (const exp of surface.exports) {
       // A re-export declares nothing here; the declaring module's row carries its uses.
       if (exp.origin !== "") continue;

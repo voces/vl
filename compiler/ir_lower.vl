@@ -7,8 +7,9 @@
 import { numKindOf } from "./ir_verify"
 import { flatHolds, flatMarkReads } from "./ir_flat"
 import { flatRowOf } from "./ir_flat_rows"
+import { recValueParam, recValueResult } from "./ir_rec_sig"
 import { flatReadAt } from "./ir_flat_help"
-import { flatRefused } from "./emit_bytes"
+import { GLOBAL_MUT, flatRefused } from "./emit_bytes"
 import {
   atomConvOp,
   boxHeapUnboxTail,
@@ -412,7 +413,6 @@ import {
 import {
   armIndexWriteArmsOf,
   arrLitMarkOf,
-  asFailReport,
   atomArmBoxTail,
   atomHookArmOf,
   atomNulStrTail,
@@ -505,6 +505,7 @@ import {
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import {
   armIdxSlot,
+  asExprHoleNumSad,
   asExprNumCastDomain,
   asExprNumTgtName,
   callRefNestSlot,
@@ -537,6 +538,7 @@ import {
   nullValKind,
   repIsBoxShaped,
   repNodeAt,
+  repNodeKids,
   repNodeOfTy,
   repOfTy,
   repPackedRow,
@@ -566,6 +568,8 @@ import {
   SK_NO_LOCAL,
   STK_LOCAL,
   STK_SPILL,
+  isTypedNull,
+  skUnordered,
   stackifyMarks,
 } from "./ir_stackify"
 import { fnEnvIdxOf, nodeTyAt } from "./emit_capture_frames"
@@ -580,7 +584,6 @@ import {
   capCellTargetOf,
   captureNamesOf,
   cloCellReaches,
-  cloRetValSlot,
   cmKeysBack,
   declaredIndexAt,
   exprMap,
@@ -590,7 +593,6 @@ import {
   fieldStoreVariantAt,
   fieldTypedNullWrites,
   fnHasEnvParam,
-  fnReturnsClosure,
   globalCellKind,
   holderRecordRow,
   letCellSlot,
@@ -628,11 +630,9 @@ import {
   tyHasVoid,
   tyIsNonNull,
 } from "./emit_classify"
-import { fnSigIsClosure } from "./emit_closure_sites"
 import { cloCopyCallee, cloCopyTarget } from "./ir_clo_copy"
 import { memberCallYieldsValue, paramStructIdxOf } from "./emit_nullable_rets"
-import { fnOwnParamKind } from "./fnrep_param_kind"
-import { cloLiftWriteCount, cloLifted } from "./ir_lift"
+import { cloLiftWriteCount } from "./ir_lift"
 import { refRepValtype, refRepValtypeAt, rlSlotKeyed } from "./ir_verify_facts"
 import { memNarrowVariantIndex } from "./emit_local_scope"
 import {
@@ -689,6 +689,8 @@ import {
   mkStr,
   nodeAt,
   nodeChildren,
+  tokCol,
+  tokLine,
 } from "./ast"
 import {
   ALLOC_LIT_CHUNK,
@@ -745,7 +747,6 @@ import {
   forLitConstStrOf,
   hoistWrapTyOfRow,
   idxRowsOn,
-  idxSpanOn,
   initBitOf,
   isArmOf,
   isOperandTyAt,
@@ -802,14 +803,10 @@ import {
   globalCellIsImmutable,
   globalIsNonConst,
 } from "./emit_query"
-import {
-  RefJoin,
-  ifJoinPlanOf,
-  ifRefJoinOf,
-  noRefJoin,
-} from "./emit_plan_if_join"
+import { ifJoinPlanOf, ifRefJoinOf, noRefJoin } from "./emit_plan_if_join"
 import { ifLinkYieldsNull } from "./emit_plan_if_tail"
 import {
+  AS_FAIL_DOMS,
   FC_F32,
   FC_I32,
   FC_NUL_BOOL,
@@ -837,26 +834,23 @@ import {
   MF_VALS,
   PK_I16,
   PK_U16,
+  SYNTH_FIELD,
   VKind,
   aTy,
+  asFailFiles,
+  asFailWhys,
   bankSpanRow,
-  bankedRowsDrop,
   callRefDepth,
   cloCellIdx,
   cloStructIdx,
   cmSlot,
   dfeCallee,
-  emitFnSpanEnd,
-  emitFnSpanKind,
-  emitFnSpanNode,
-  emitFnSpanStart,
   emitRootIx,
   emitSoftFail,
   emitSoftMsg,
   envCacheFes,
   envCacheTys,
   fRetColsRead,
-  fRetKind,
   fRetVoid,
   fbEagerScratch,
   fbFrameParams,
@@ -867,17 +861,19 @@ import {
   fnStmts,
   fnStmtsPosOf,
   fnTableSlot,
-  fnValUsed,
   gCellIdx,
   gConstExprEmit,
   gHeapGlobalIdx,
+  gHelpAsFail,
   gHelpF64Rem,
   gHelpSvGet,
   gHelpSvLen,
   gHelpSvSync,
-  gIrShadow,
+  gImports,
   gMapDeletes,
   gPromoOk,
+  gSynthArg,
+  gSynthKind,
   gTestClaimRefusal,
   globalStmts,
   helpBoxPayloadFn,
@@ -905,7 +901,14 @@ import {
 } from "./emit_state"
 import { identDeclOf, sidOfNode } from "./symbols"
 import { globalIndexOfSid, popUnionBoxElem } from "./emit_fn_ret_kinds"
-import { i32ListHas } from "./listutil"
+import { nodeLastTok } from "./fmt_util"
+import { i32ListHas, strListIndexOf } from "./listutil"
+import {
+  AS_FAIL_FRACTION,
+  AS_FAIL_OTHER,
+  AS_FAIL_RANGE,
+  srcmapPlaceOfTok,
+} from "./srcmap"
 import { bundleParamOfRead } from "./emit_bundle"
 import { fieldRowKind } from "./emit_eq_rows"
 import {
@@ -1169,6 +1172,8 @@ function coalNodeAt(ix: i32): boolean {
 // kind `k` and slot `sl`. Where legacy names a valtype too, one that differs is refused as an
 // internal error: legacy's callers build the argument at it.
 export function unitParamDecl(ti: i32, pi: i32, k: VKind, sl: i32) {
+  const rec = recValueParam(ti, pi)
+  if rec >= 0 { return fieldsDecl(rec) }
   const dv = unitParamDeclValtype(ti, pi)
   if dv.length == 0 { return fbValtype(k, sl) }
   wBytes(dv)
@@ -1181,6 +1186,34 @@ export function unitParamDecl(ti: i32, pi: i32, k: VKind, sl: i32) {
   return emitFail(
     "emitProgram: internal: a kept unit's parameter is declared at its IR rep's valtype, which its legacy callers' kind and slot do not build",
   )
+}
+
+// Writes the valtypes of the fields of record rep `r`.
+function fieldsDecl(r: i32) {
+  for k in repNodeKids(r) { wBytes(repValueValtype(k, repTyOf(k))) }
+  return 0
+}
+
+// Writes the results of function `ti` where it returns a record as its fields; false, writing
+// nothing, where it does not.
+export function unitFieldsDecl(ti: i32): boolean {
+  const rec = recValueResult(ti)
+  if rec < 0 { return false }
+  wULEB(repNodeKids(rec).length)
+  fieldsDecl(rec)
+  return true
+}
+
+// Writes synthetic global `i` where it is a field of a module variable (`SYNTH_FIELD`); false,
+// writing nothing, where it is not.
+export function fieldGlobalDecl(i: i32): boolean {
+  if gSynthKind[i] != SYNTH_FIELD { return false }
+  const vt: u8[] = [gSynthArg[i] as% u8]
+  wBytes(vt)
+  wU8(GLOBAL_MUT)
+  valtypeZeroInit(vt)
+  fbEnd()
+  return true
 }
 
 // The valtype slot `ti`'s kept IR function declares parameter `pi` at: its rep's value valtype
@@ -1284,83 +1317,10 @@ export function repLocalValtype(r: i32, ty: i32): u8[] {
   return out
 }
 
-// The heap type operand `o`'s variable is declared at (`lwVarHeap`), or -1 for an immediate.
-function opndHeap(o: Opnd): i32 {
-  return if o is OVar { lwVarHeap(o.ov) } else { -1 }
-}
-
-// A row a plan reader chose, checked against the value it lays out: a receiver read at heap type
-// `heap` fits it (`heapFits`), and a value built at it fits its destination's. A mismatch is a
-// `row fit` row naming reader `who` (`irLowerRowFitsTake`); a side with no concrete heap type is
-// not compared. Asked only under `gIrShadow`: the rep's heap is its cost.
-function lwRowCheck(sub: i32, sup: i32, who: string) {
-  if sub >= 0 && sup >= 0 && !heapFits(sub, sup) {
-    lwRowFits.push("row fit: " + who)
-  }
-  return 0
-}
-
-// The `row fit` rows lowering has noted since the last take: a row a plan chose that the IR rep
-// it lays out does not hold.
-let lwRowFits: string[] = []
-
-// The `row fit` rows noted since the last call, which it clears.
-export function irLowerRowFitsTake(): string[] {
-  const out = lwRowFits
-  lwRowFits = []
-  return out
-}
-
-// A receiver `o` read at heap type `heap`, the row reader `who` chose, checked (`lwRowCheck`).
-export function lwRowRecvHeap(heap: i32, o: Opnd, who: string): i32 {
-  if gIrShadow == 1 { lwRowCheck(opndHeap(o), heap, who) }
-  lwRowValid(opndBuilt(o), heap, who)
-  return heap
-}
-
 // The heap type of struct row `si`, or -1 for none.
 export function structHeapOf(si: i32): i32 {
   return if si >= 0 && si < sHeapIdx.length { sHeapIdx[si] } else { -1 }
 }
-
-// Struct row `si`, chosen by `who`, that receiver `o` is read at.
-function lwRowRecvStruct(si: i32, o: Opnd, who: string): i32 {
-  lwRowRecvHeap(structHeapOf(si), o, who)
-  return si
-}
-
-// Variant `vi`, chosen by `who`, that receiver `o` is read at.
-function lwRowRecvVariant(vi: i32, o: Opnd, who: string): i32 {
-  if vi >= 0 { lwRowRecvHeap(variantHeap(vi), o, who) }
-  return vi
-}
-
-// An operand for a read whose receiver is no operand (one written again from its node), which no
-// row is compared against.
-function lwNoOpnd(): Opnd {
-  const o: OImm = oiOf(-1, 0)
-  return o
-}
-
-// The variant member receiver `x` is read at (`memObjVariantIndex`), read off receiver `o`, or -1.
-function lwRowVariantOfExpr(x: i32, fnIx: i32, o: Opnd): i32 {
-  return lwRowRecvVariant(memObjVariantIndex(x, fnIx), o, "memObjVariantIndex")
-}
-
-// The variant a narrowed `V | null` receiver `x` is read at (`nulVariantIdxOfExpr`), off `o`.
-function lwRowNulVariantOfExpr(x: i32, fnIx: i32, o: Opnd): i32 {
-  return lwRowRecvVariant(
-    nulVariantIdxOfExpr(x, fnIx),
-    o,
-    "nulVariantIdxOfExpr",
-  )
-}
-
-// By variable, the heap type it is declared at (`lwRepHeap`), -2 until first asked.
-let lwVarHeaps: i32[] = []
-
-// By rep, then type, the heap `lwRepHeap` answered in this function: variables share reps.
-let lwRepHeaps: {[i32]: {[i32]: i32}} = Map()
 
 // Whether rep `r`, plain or nullable, is a record's or a list's: the reps a row reader lays out.
 function lwRowRep(r: i32): boolean {
@@ -1400,174 +1360,9 @@ function lwRepHeap(r: i32, ty: i32): i32 {
   return lwKindHeap(k, d.rdSlot)
 }
 
-// By variable, the heap type of the wasm local legacy declared for it, -2 until first asked
-// (`lwSlotHeap`): the type a `local.set` into it must fit.
-let lwSlotHeaps: i32[] = []
-
-// The heap type of the wasm local legacy declared for variable `v`, or -1 where it has none.
-function lwSlotHeap(v: i32): i32 {
-  if v < 0 || v >= lw.irVars.length { return -1 }
-  while lwSlotHeaps.length <= v { lwSlotHeaps.push(-2) }
-  if lwSlotHeaps[v] == -2 { lwSlotHeaps[v] = lwSlotHeapAt(lw.irVars[v].vSlot) }
-  return lwSlotHeaps[v]
-}
-
-// The heap type of wasm local `slot` as legacy declares it (`irSlotValtype`), or -1.
-function lwSlotHeapAt(slot: i32): i32 {
-  const li = slot - fbFrameParams
-  if (
-    slot < 0
-    || li < 0
-    || li >= localIsRef.length
-    || li >= localStructIdx.length
-  ) {
-    return -1
-  }
-  if fbLocalIsUnsetRef(li) { return -1 }
-  return lwKindHeap(localIsRef[li], localStructIdx[li])
-}
-
-// By temp, the heap type its producer built it at (`lwRowBuilt`), else -1 (`irLowerTempBuilt`).
-let lwTempBuilt: i32[] = []
-
-// The heap type temp `v`'s producer built it at, or -1 where no row reader chose one.
-export function irLowerTempBuilt(v: i32): i32 { return i32At(lwTempBuilt, v) }
-
 // List `xs`'s element `i`, or -1 off its ends.
 function i32At(xs: i32[], i: i32): i32 {
   return if i >= 0 && i < xs.length { xs[i] } else { -1 }
-}
-
-// The heap type operand `o` holds as written: a temp's producer's built heap, a local's declared
-// wasm local's, else -1.
-function opndBuilt(o: Opnd): i32 {
-  if !(o is OVar) || o.ov < 0 || o.ov >= lw.irVars.length { return -1 }
-  if isTemp(o.ov) { return irLowerTempBuilt(o.ov) }
-  return lwSlotHeap(o.ov)
-}
-
-// A value built at heap type `sub` where one of heap type `sup` is asked: a pair that does not fit
-// (`heapFits`) is a `row invalid` row naming `who`, a module the validator refuses.
-function lwRowValid(sub: i32, sup: i32, who: string) {
-  if sub >= 0 && sup >= 0 && !heapFits(sub, sup) {
-    lwRowFits.push("row invalid: " + who)
-  }
-  return 0
-}
-
-// The heap type variable `v` is declared at, or -1.
-function lwVarHeap(v: i32): i32 {
-  if v < 0 || v >= lw.irVars.length { return -1 }
-  while lwVarHeaps.length <= v { lwVarHeaps.push(-2) }
-  if lwVarHeaps[v] == -2 {
-    const r = lw.irVars[v].vRep
-    const ty = lw.irVars[v].vTy
-    const byTy = lwRepHeaps[r] ?? Map()
-    const had = byTy.get(ty)
-    const h = if had != null { had } else { lwRepHeap(r, ty) }
-    byTy[ty] = h
-    lwRepHeaps[r] = byTy
-    lwVarHeaps[v] = h
-  }
-  return lwVarHeaps[v]
-}
-
-// Direct call `c`'s arguments, each checked against the heap type its callee declares the
-// parameter at, and its result's heap noted as the one the open temp is built at. Asked only
-// under `gIrShadow`: the callee's declared types are its cost, and only a row reader needs them.
-function lwRowCallArgs(c: RCall) {
-  if gIrShadow != 1 { return 0 }
-  let i = 0
-  while i < c.caArgs.length {
-    lwRowValid(
-      opndBuilt(c.caArgs[i]),
-      lwCalleeParamHeap(c.caCallee, i),
-      "call arg",
-    )
-    i = i + 1
-  }
-  return lwNoteBuilt(lwCalleeRetHeap(c.caCallee))
-}
-
-// Notes heap type `heap` as the one the open temp's value is built at, where no reader built it.
-function lwNoteBuilt(heap: i32) {
-  const n = lwBuiltNow.length
-  if n > 0 && lwBuiltNow[n - 1] < 0 { lwBuiltNow[n - 1] = heap }
-  return 0
-}
-
-// The heap type function `ti` declares its parameter `i` at, as its function type reads it
-// (`unitParamDeclValtype`'s heap, else `fnOwnParamKind` and `paramStructIdxOf`), or -1.
-function lwCalleeParamHeap(ti: i32, i: i32): i32 {
-  if ti < 0 || ti >= fnStmts.length { return -1 }
-  const fn = nodeAt(fnStmts[ti])
-  if !(fn is FuncDecl) || i < 0 || i >= fn.fnParams.length { return -1 }
-  const dv = unitParamDeclValtype(ti, i)
-  if dv.length > 0 { return valtypeHeapIdx(dv) }
-  const p = fn.fnParams[i]
-  return lwKindHeap(fnOwnParamKind(ti, i), paramStructIdxOf(p))
-}
-
-// The heap type function `ti` declares its result at (`emitOneFuncType`'s row arm), or -1 for a
-// void result, a closure signature's or a function value's.
-function lwCalleeRetHeap(ti: i32): i32 {
-  if (
-    ti < 0
-    || ti >= fnStmts.length
-    || ti >= fRetVoid.length
-    || ti >= fRetKind.length
-  ) {
-    return -1
-  }
-  if fRetVoid[ti] == 1 { return -1 }
-  if fnValUsed && !cloLifted(ti) && fnSigIsClosure(ti) { return -1 }
-  const fn = nodeAt(fnStmts[ti])
-  if !(fn is FuncDecl) { return -1 }
-  if fn.fnRet < 0 && fnReturnsClosure(ti) { return -1 }
-  return lwKindHeap(fRetKind[ti], cloRetValSlot(ti))
-}
-
-// The reference join legacy's plan opens valued node `at` at (`ifRefJoinOf`); `lwRowJoinOpen`
-// checks the row where the join opens.
-function lwRowRefJoinOf(at: i32): RefJoin { return ifRefJoinOf(at, lw.irAt) }
-
-// Checks reference join `rj`'s block type (nullable where `nul`) against out `t`'s heap type,
-// the join's value being the out's; called before the join opens, so its scratch write lands
-// ahead of the block.
-function lwRowJoinCheck(rj: RefJoin, nul: boolean, t: i32, who: string) {
-  const k = rj.rjKind
-  if k == null { return 0 }
-  const b: u8[] = []
-  const p = wTarget(b)
-  fbRefIfOpenType(k, rj.rjSlot, nul)
-  wTarget(p)
-  const h = valtypeHeapIdx(b)
-  if gIrShadow == 1 { lwRowCheck(h, lwVarHeap(t), who) }
-  lwRowValid(h, lwSlotHeap(t), who)
-  if t >= 0 && isTemp(t) {
-    while lwTempBuilt.length <= t { lwTempBuilt.push(-1) }
-    lwTempBuilt[t] = h
-  }
-  return h
-}
-
-// The struct row `structIndexOfExpr` reads node `x` at, read off receiver `o`.
-function lwRowStructOfExpr(x: i32, fnIx: i32, o: Opnd): i32 {
-  return lwRowRecvStruct(structIndexOfExpr(x, fnIx), o, "structIndexOfExpr")
-}
-
-// The struct row of receiver `o`'s own rep's type (`structIndexOfTy`).
-function lwRowStructOfRep(o: Opnd): i32 {
-  return lwRowRecvStruct(
-    structIndexOfTy(repTyOf(opRepOf(o))),
-    o,
-    "structIndexOfTy",
-  )
-}
-
-// The struct row an optional chain's receiver `x` is read at (`optChainStructIdxOf`), off `o`.
-function lwRowOptChainStruct(x: i32, fnIx: i32, o: Opnd): i32 {
-  return lwRowRecvStruct(optChainStructIdxOf(x, fnIx), o, "optChainStructIdxOf")
 }
 
 // The descriptor a value of rep `r` typed `ty` (-1 for none) is held at. A type naming no kind (a
@@ -1649,11 +1444,6 @@ function rhsReadsUnmapped(r: Rhs, seen: {[i32]: boolean}): boolean {
     }
   }
   return false
-}
-
-// Whether right-hand side `r` writes a `null` constant.
-function tempIsNull(r: Rhs): boolean {
-  return r is RNullOf || r is RRetNull || r is RJoinNull || r is RFieldNull
 }
 
 // Whether temp `e`'s right-hand side writes variable `v`: a call handing `v` back (`caWb`), the
@@ -1855,7 +1645,11 @@ export function cellDeclValtype(st: i32): u8[] {
 // Writes module cell `st`'s zero initializer at its declared valtype: `ref.null` at its heap, or a
 // scalar zero; false, writing nothing, for a valtype that names no heap index.
 export function cellZeroInit(st: i32): boolean {
-  const vt = cellDeclValtype(st)
+  return valtypeZeroInit(cellDeclValtype(st))
+}
+
+// Writes the zero of valtype `vt` (`cellZeroInit`).
+export function valtypeZeroInit(vt: u8[]): boolean {
   if vt.length > 1 && vt[0] == 99 { fbRefNullEncoded(vt.slice(1)) }
   else if vt.length == 1 && vt[0] == 127 { fbI32Const(0) }
   else if vt.length == 1 && vt[0] == 126 { fbI64Const(0, 0) }
@@ -1938,12 +1732,15 @@ function tempLocalVeto(v: i32, r: Rhs): boolean {
   if isTemp(v) && r is RCallRefHead { return true }
   // A typed `null` fits every reader's reference, which a local at the rep's heap would not; a null
   // box is of the one box heap every reader takes.
-  if isTemp(v) && tempIsNull(r) && !repIsBoxShaped(lw.irVars[v].vRep) {
+  if isTemp(v) && isTypedNull(r) && !repIsBoxShaped(lw.irVars[v].vRep) {
     return true
   }
   // A raw heap reference is held at its own heap whatever its type's rep names.
   if tempNulOf(v) == 6 && !(repNodeAt(lw.irVars[v].vRep) is RRaw) {
-    return true
+    // The null unit has none anywhere; a struct with no interned shape, only where one may wait.
+    return !lw.irFieldsHeld
+      || repPrim(lw.irVars[v].vRep) == "null"
+      || tempRepValtypeOf(v, r).length == 0
   }
   return tempRepValtypeOf(v, r).length == 0
 }
@@ -2103,7 +1900,7 @@ export function irLSkip(o: Opnd) {
     if r is RGetField { irLSkip(r.gfV) }
     const base = lw.irSkipBase.get(o.ov) ?? -1
     if base >= 0 { irLSkip(ovOf(base)) }
-    lwSeq.push(o.ov)
+    if !skUnordered(lw, r) { lwSeq.push(o.ov) }
   }
   return 0
 }
@@ -2133,7 +1930,7 @@ export function irLOpnd(o: Opnd) {
         }
         tempOpenNote(v)
         if lw.irInlOwn < 0 { tempRhsWrite(v) } else { tempRhsWriteInl(v) }
-        lwSeq.push(v)
+        if !skUnordered(lw, tempRhs(v)) { lwSeq.push(v) }
         return 0
       }
       // A split view holds no header; a reader that needs one builds it from the locals.
@@ -2382,17 +2179,18 @@ function call(c: RCall, tail: boolean) {
   if c.caEnv { fbRefNullStruct() }
   for a in c.caCaps { irLOpnd(a) }
   for a in c.caArgs { irLOpnd(a) }
-  lwRowCallArgs(c)
   const callee = cloCopyCallee(lw, c)
   // A call whose callee hands captures back is followed by their sets, so it is never a tail,
   // except a lifted function's call of itself (`liftSelfTail`).
-  if tail && !c.caNever && (c.caWb.length == 0 || liftSelfTail(c)) {
+  if tail
+    && !c.caNever
+    && (c.caWb.length == 0 || liftSelfTail(c) || wbIsRet(c)) {
     fbReturnCall(callee)
   } else {
     fbCall(callee)
     let j = c.caWb.length - 1
     while j >= 0 {
-      const w = varSlot(c.caWb[j])
+      const w = irLBindLocal(c.caWb[j])
       if w < 0 { return irLMiss("call write-back slot") }
       fbLocalSet(w)
       j = j - 1
@@ -2477,26 +2275,9 @@ let lwViewCache: i32[] = []
 // Right-hand side `r` written again as a read, with no destination a built row is compared to.
 function rhsNoDst(r: Rhs) {
   lwBuildDst.push(-1)
-  lwBuiltNow.push(-1)
   const rc = rhs(r, false)
   lwBuildDst.pop()
-  lwBuiltNow.pop()
   return rc
-}
-
-// By open `tempRhsWrite`, innermost last, the heap type its value is built at, -1 until a row
-// reader builds it (`lwRowBuilt`).
-let lwBuiltNow: i32[] = []
-
-// A value built at heap type `heap` by reader `who`: noted as the open temp's built heap, and
-// checked against the destination's rep (`lwRowCheck`). Returns `heap`.
-export function lwRowBuilt(heap: i32, who: string): i32 {
-  const n = lwBuiltNow.length
-  if n > 0 && lwBuiltNow[n - 1] < 0 { lwBuiltNow[n - 1] = heap }
-  if gIrShadow == 1 {
-    lwRowCheck(heap, lwVarHeap(i32At(lwBuildDst, lwBuildDst.length - 1)), who)
-  }
-  return heap
 }
 
 function rhs(r: Rhs, tail: boolean) {
@@ -2818,8 +2599,19 @@ function rawEff(n: SRawOp, pending: i32[], at: i32) {
     "reserve.open" => reserveOpen(n, at)
     "reserve.close" => listBuildClose(n.srImm)
     "sink.put" | "sink.null" | "sink.close" => sinkPairOp(n)
-    "as.fail" => asFailReport(n.srImm)
+    "as.fail" => asFailOther(n.srImm)
   }
+  return 0
+}
+
+// The report of `as!` cast `at` on a value not of its type, where the print scan reserved it: a
+// cast to a number whose operand's type is the instance's.
+function asFailOther(at: i32): i32 {
+  if !asExprHoleNumSad(at) { return 0 }
+  if asFailPlace(at, 0) < 0 { return -1 }
+  fbI32Const(textRow(asFailWhys, AS_FAIL_OTHER))
+  fbI64Const(0, 0)
+  fbCall(gHelpAsFail)
   return 0
 }
 
@@ -2881,7 +2673,7 @@ function stmtsHolding(root: i32, ix: i32, pos: i32): i32[] {
 
 // The row a record literal at `at` is written at: its destination's `rowIn` (a variant's where
 // `variant`), else its own, under the order stash where `stash`; -1 for none.
-function lwRowRecord(
+function literalRowAt(
   at: i32,
   rowIn: i32,
   variant: boolean,
@@ -2921,12 +2713,8 @@ function makeRec(r: RMakeRec) {
   const variant = recIsVariant(r)
   const stash = r.mrSrc.length > 0
   // The row the builder built the fields by: the plain or stash layout, or a row omitting fields.
-  const row = if r.mrBuiltRow >= 0 { r.mrBuiltRow } else { lwRowRecord(r.mrAt, r.mrRow, variant, stash) }
+  const row = if r.mrBuiltRow >= 0 { r.mrBuiltRow } else { literalRowAt(r.mrAt, r.mrRow, variant, stash) }
   if row < 0 { return irLMiss("record row") }
-  lwRowBuilt(
-    if variant { variantHeap(row) } else { structHeapOf(row) },
-    "lwRowRecord",
-  )
   if r.mrSet { return makeRecStashed(r, row, variant) }
   if r.mrFields.length == 0 { leaf() }
   if stash { return makeRecStashFields(r, row, variant) }
@@ -3544,7 +3332,7 @@ function numCastExact(r: RNumCast, c: AsExpr, from: i32, to: i32): i32 {
   fbI32Eqz()
   fbIf(64)
   if c.asMode == "trap" {
-    if asFailReport(r.ncAt) < 0 { return -1 }
+    if numCastFail(r.ncAt, slot, from, whole, cut != null) < 0 { return -1 }
     // A whole float out of the target's own range traps at the conversion, which names the range.
     if !whole || dom == "u8" { fbUnreachable() }
   } else {
@@ -3555,6 +3343,59 @@ function numCastExact(r: RNumCast, c: AsExpr, from: i32, to: i32): i32 {
   fbEnd()
   fbLocalGet(slot)
   return numConvTail(from, to)
+}
+
+// `as!` cast `at`'s failure report, all but its cause and number: the caller pushes a row of
+// `asFailWhys` and the number held as `kind` says (`printNumber`), calls `__as_fail__`, then traps.
+function asFailPlace(at: i32, kind: i32): i32 {
+  if gHelpAsFail < 0 || gImports < 4 || at < 0 || at >= P.nodes.length {
+    return emitFail("emitProgram: `as!` with no `__as_fail__` reserved")
+  }
+  // The type as spelled, which a cast from a union to a wider number converts to after its test.
+  const n = nodeAt(at)
+  const own = if n is AsExpr { strListIndexOf(AS_FAIL_DOMS, n.asTy) } else { -1 }
+  const row = if own >= 0 { own } else { strListIndexOf(AS_FAIL_DOMS, asExprNumCastDomain(at)) }
+  if row < 0 { return emitFail("emitProgram: `as!` to no domain row") }
+  const t = nodeLastTok(at)
+  fbI32Const(textRow(asFailFiles, srcmapPlaceOfTok(t)))
+  fbI32Const(if t < 0 { 0 } else { tokLine(t) })
+  fbI32Const((if t < 0 { 0 } else { (tokCol(t) + 1) << 5 }) | kind << 3 | row)
+  return 0
+}
+
+// The row of `text` in `rows`, added where it is new.
+function textRow(rows: string[], text: string): i32 {
+  const k = strListIndexOf(rows, text)
+  if k < 0 { rows.push(text) }
+  return if k < 0 { rows.length - 1 } else { k }
+}
+
+// The report of failed cast `at` of the kind-`from` number in `slot`, under `cut` truncated: an
+// integer is out of range, a float too where it is whole. `whole` says only a NaN is not.
+function numCastFail(
+  at: i32,
+  slot: i32,
+  from: i32,
+  whole: boolean,
+  cut: boolean,
+): i32 {
+  if asFailPlace(at, from - 3) < 0 { return -1 }
+  const trunc = if from == 5 { F32_TRUNC } else { F64_TRUNC }
+  fbI32Const(textRow(asFailWhys, AS_FAIL_RANGE))
+  if from != 3 {
+    fbI32Const(textRow(asFailWhys, AS_FAIL_FRACTION))
+    fbLocalGet(slot)
+    if !whole { fbI32Bin(trunc) }
+    fbLocalGet(slot)
+    fbI32Bin(lexOpcode("==", if from == 5 { "f32" } else { "f64" }))
+    fbSelect()
+  }
+  fbLocalGet(slot)
+  if cut { fbI32Bin(trunc) }
+  if from == 5 { fbI32Bin(0xbb) } // f64.promote_f32
+  if from != 3 { fbI64ReinterpretF64() }
+  fbCall(gHelpAsFail)
+  return 0
 }
 
 // Whether the i64 in `slot` is in integer domain `dom`.
@@ -3755,6 +3596,7 @@ function isCast(o: Opnd, at: i32, tested: boolean): i32 {
   fbI32Eqz()
   fbIf(64)
   if n.asMode == "trap" {
+    if asFailOther(at) < 0 { return -1 }
     fbUnreachable()
   } else {
     fbLocalGet(slot)
@@ -3868,10 +3710,7 @@ function fieldUnbox(ft: i32, at: i32, dst: i32): i32 {
     return if own >= 0 { emitBoxAtomRetagTys(ft, own) } else { 0 }
   }
   if repNodeAt(rep) is RRecord {
-    return emitArmUnboxCast(
-      if dst >= 0 { lwVarHeap(dst) } else { lwRepHeap(rep, ty) },
-      false,
-    )
+    return emitArmUnboxCast(lwRepHeap(rep, ty), false)
   }
   const want = if repNodeAt(rep) is RAtom { 2 } else { boxTagOfTy(repTyOf(rep)) }
   if want < 0 {
@@ -4189,7 +4028,7 @@ function nnElideDone(rc: i32): i32 {
 // narrowed `V | null` receiver, and no recover the receiver owes before it.
 function fieldTailOpensWithGet(at: i32, m: Member): boolean {
   const fnIx = lw.irAt
-  if lwRowVariantOfExpr(m.memObj, fnIx, lwNoOpnd()) >= 0 { return false }
+  if memObjVariantIndex(m.memObj, fnIx) >= 0 { return false }
   return structFieldPlainOrAt(at, fnIx) >= 0 && !memRecvOwesNonNull(at, fnIx)
 }
 
@@ -4199,14 +4038,14 @@ function getFieldTail(r: RGetField, m: Member, box: boolean) {
   // the builder built it (`memberBoxTemp`).
   if box {
     const marks = memberBoxReadEnter(r.gfAt)
-    const rc = fieldTail(r.gfAt, m, r.gfV, lwDst())
+    const rc = fieldTail(r.gfAt, m, lwDst())
     memberBoxReadLeave(marks)
     return rc
   }
   // A read the builder built at its storage (an `is` receiver's) is lowered at it too.
-  if !r.gfStored { return fieldTail(r.gfAt, m, r.gfV, lwDst()) }
+  if !r.gfStored { return fieldTail(r.gfAt, m, lwDst()) }
   const mark = storageReadEnter(r.gfAt)
-  const rs = fieldTailAt(r.gfAt, m, true, r.gfV, -1)
+  const rs = fieldTailAt(r.gfAt, m, true, -1)
   storageReadLeave(mark)
   return rs
 }
@@ -4239,7 +4078,7 @@ function structFieldRead(si: i32, idx: i32, at: i32) {
 // `emitMemStructRead` writes it for a node no instance typed.
 function sharedField(r: RGetField, m: Member) {
   const fnIx = lw.irAt
-  const si = lwRowStructOfExpr(m.memObj, fnIx, r.gfV)
+  const si = structIndexOfExpr(m.memObj, fnIx)
   const idx = if si >= 0 { sFieldIndex(si, m.memProp) } else { -1 }
   if idx < 0 { return irLMiss("shared field shape") }
   irLOpnd(r.gfV)
@@ -4250,7 +4089,7 @@ function sharedField(r: RGetField, m: Member) {
 // A field read off a value `if` whose join legacy's field plans name no struct for: the field at
 // the row of the record the builder built the join's out at.
 function ifJoinField(r: RGetField, m: Member) {
-  const si = lwRowStructOfRep(r.gfV)
+  const si = structIndexOfTy(repTyOf(opRepOf(r.gfV)))
   const idx = if si >= 0 { sFieldIndex(si, m.memProp) } else { -1 }
   if idx < 0 { return irLMiss("if join field shape") }
   irLOpnd(r.gfV)
@@ -4260,7 +4099,7 @@ function ifJoinField(r: RGetField, m: Member) {
 // The plain field index member read `at` reads, or -1.
 function fieldIdxAt(at: i32, m: Member): i32 {
   const fnIx = lw.irAt
-  if lwRowVariantOfExpr(m.memObj, fnIx, lwNoOpnd()) >= 0 {
+  if memObjVariantIndex(m.memObj, fnIx) >= 0 {
     return variantFieldPlain(at, fnIx)
   }
   const sf = structFieldPlainOrAt(at, fnIx)
@@ -4273,22 +4112,22 @@ function structFieldPlainOrAt(at: i32, fnIx: i32): i32 {
   return if sf >= 0 { sf } else { structFieldAt(at, fnIx) }
 }
 
-// After a plain field read's receiver `o`: the field as variable `dst` holds it (`fieldUnbox`),
+// After a plain field read's receiver: the field as variable `dst` holds it (`fieldUnbox`),
 // and the read's recovery.
-function fieldTail(at: i32, m: Member, o: Opnd, dst: i32) {
-  return fieldTailAt(at, m, false, o, dst)
+function fieldTail(at: i32, m: Member, dst: i32) {
+  return fieldTailAt(at, m, false, dst)
 }
 
 // `fieldTail`, or under `stored` the field's own slot: a union box read at its storage is that
 // box, which no narrowing of the read (a write's included) unboxes.
-function fieldTailAt(at: i32, m: Member, stored: boolean, o: Opnd, dst: i32) {
+function fieldTailAt(at: i32, m: Member, stored: boolean, dst: i32) {
   const fnIx = lw.irAt
-  const vi = lwRowVariantOfExpr(m.memObj, fnIx, o)
+  const vi = memObjVariantIndex(m.memObj, fnIx)
   const sf = if vi < 0 { structFieldPlainOrAt(at, fnIx) } else { -1 }
   const idx = if vi >= 0 { variantFieldPlain(at, fnIx) } else if sf >= 0 { sf } else { nulVariantFieldPlain(at, fnIx) }
   if idx < 0 { return irLMiss("field shape") }
   // A narrowed `V | null` receiver, read non-null as `emitMemNulVariantRead` reads it.
-  const nvi = if vi < 0 && sf < 0 { lwRowNulVariantOfExpr(m.memObj, fnIx, o) } else { -1 }
+  const nvi = if vi < 0 && sf < 0 { nulVariantIdxOfExpr(m.memObj, fnIx) } else { -1 }
   if nvi >= 0 {
     fbRefAsNonNull()
     lwFieldGet(variantHeap(nvi), idx, uFieldStart[nvi] + idx, at, fnIx)
@@ -4299,7 +4138,7 @@ function fieldTailAt(at: i32, m: Member, stored: boolean, o: Opnd, dst: i32) {
       variantFieldGet(vi, idx, at, dst)
     }
   } else {
-    const si = lwRowStructOfExpr(m.memObj, fnIx, o)
+    const si = structIndexOfExpr(m.memObj, fnIx)
     if si < 0 || si >= sHeapIdx.length {
       return emitFail("emitProgram: field read has no struct")
     }
@@ -4407,7 +4246,7 @@ function armWriteStmt(n: SArmWrite, pending: i32[]) {
     const lmark = luOvLocalEnter(recv, loc)
     lwFrames.push(-1)
     body(n.awArms[k], false, -1, false)
-    const st = lwRowIdxStorePlan(t, lw.irAt)
+    const st = idxStorePlanOf(t, lw.irAt)
     if st == null {
       emitFail("emitProgram: an arm's store has no store plan")
     } else {
@@ -4480,7 +4319,6 @@ function armSiteStmt(n: SArmSite, pending: i32[]) {
     if bl < 0 { irLMiss("arm site receiver") }
   }
   irLSettle(pending)
-  const sp = emitFnSpanNode.length
   lwIdxRowMutes.push(n.saAt)
   const recv = armSiteRecv(n.saAt)
   const recvRow = if recv >= 0 && recv < P.nodes.length && nodeAt(recv) is Index { recv } else { -1 }
@@ -4511,7 +4349,6 @@ function armSiteStmt(n: SArmSite, pending: i32[]) {
     k = k - 1
   }
   lwIdxRowMutes.pop()
-  adoptBankedRows(sp)
   // Only an element read banks a row of its own (`emitIndexBanked`).
   if nodeAt(n.saAt) is Index { irLIndexRow(n.saAt, from) }
   lwFloor = lwFloors.pop() ?? 0
@@ -4539,21 +4376,6 @@ function armSiteGlobalArmOpen(at: i32, v: i32, m: i32): i32 {
   armSiteArmTest(at, t, lw.irAt)
   globalGetRhs(g)
   return armSiteArmCast(m)
-}
-
-// Takes the element-read rows legacy's writer banked since mark `sp` as this lowering's, which
-// `fragmentRows` banks again; a writer banks no other kind.
-function adoptBankedRows(sp: i32) {
-  let k = sp
-  while k < emitFnSpanNode.length {
-    if emitFnSpanKind[k] != 6 { return irLMiss("arm site banked row") }
-    lwRowAst.push(emitFnSpanNode[k])
-    lwRowFrom.push(emitFnSpanStart[k])
-    lwRowTo.push(emitFnSpanEnd[k])
-    lwRowKind.push(6)
-    k = k + 1
-  }
-  return bankedRowsDrop(sp)
 }
 
 // The local a named variable `o` is read from with a plain `local.get`, or -1: a temp or a staged
@@ -4597,11 +4419,11 @@ export function listHeapsAt(row: i32, rep: i32): i32[] {
   return if row < rlWrapIdx.length && row < rlBackIdx.length { [rlWrapIdx[row], rlBackIdx[row]] } else { [] }
 }
 
-// `listHeapsAt` for the list the open temp holds, noted as the heap its value is built at.
-function dstListHeaps(row: i32, who: string): i32[] {
+// `listHeapsAt` for the list the open temp holds.
+function dstListHeaps(row: i32): i32[] {
   const v = lwDst()
   const h = listHeapsAt(row, if v >= 0 { lw.irVars[v].vRep } else { -1 })
-  if h.length == 2 { lwRowBuilt(h[0], who) } else { irLMiss("list row") }
+  if h.length != 2 { irLMiss("list row") }
   return h
 }
 
@@ -4637,7 +4459,7 @@ function refNulHold(heap: i32): Hold {
 
 // `RListNew`: the length, held, then the backing it names, filled or zeroed, in its wrapper.
 function listNew(r: RListNew): i32 {
-  const h = dstListHeaps(r.lnRow, "array new")
+  const h = dstListHeaps(r.lnRow)
   if h.length != 2 { return -1 }
   const n = i32Hold()
   irLOpnd(r.lnLen)
@@ -4768,7 +4590,7 @@ function listCopyChecked(r: RListCopy) {
 // is stored element by element (`longList`); any other is one `array.new_fixed` in its wrapper.
 // An empty literal proven fixed or open holds its mark (`arrLitMarkOf`).
 function makeList(r: RMakeList) {
-  const h = dstListHeaps(r.mlRow, "list literal")
+  const h = dstListHeaps(r.mlRow)
   if h.length != 2 { return -1 }
   const n = r.mlElems.length
   const g = if r.mlIter { forIterConst(r, h) } else { -1 }
@@ -4910,7 +4732,7 @@ function forIterElem(e: Opnd, x: i32) {
 // `RListJoin`: every source, a view's snapshot refreshed, then held; a fresh backing of their
 // lengths' sum, each source copied in after the ones before it.
 function listJoin(r: RListJoin): i32 {
-  const h = dstListHeaps(r.jnRow, "list join")
+  const h = dstListHeaps(r.jnRow)
   if h.length != 2 { return -1 }
   const rep = lw.irVars[lwDst()].vRep
   const ls: Hold[] = []
@@ -5018,6 +4840,7 @@ export function listSliceTail(h: i32[], end: boolean): i32 {
 
 // `RGlobalGet`: the global's read, then the recover its consumer owes.
 function globalGetRhs(r: RGlobalGet) {
+  if r.ggSym < -1 { return fbGlobalGet(-2 - r.ggSym) }
   // A receiver its `struct.get` reads next needs no recover: the read traps on null as the
   // recover would (`getField`). The writer checks the `struct.get` does follow.
   if lwNnElideNow {
@@ -5824,10 +5647,6 @@ function refIsIdentity(r: i32): boolean {
   return n is RRecord || n is RMap
 }
 
-function lwRowIdxStorePlan(t: Index, fnIx: i32) {
-  return idxStorePlanOf(t, fnIx)
-}
-
 // `RAsgParked`: the value its element store, field store or map set parked.
 function asgParked(r: RAsgParked) {
   const a = nodeAt(r.apAt)
@@ -5862,7 +5681,7 @@ function asgParked(r: RAsgParked) {
     }
     return 0
   }
-  const st = lwRowIdxStorePlan(t, lw.irAt)
+  const st = idxStorePlanOf(t, lw.irAt)
   if st == null {
     return emitFail("emitProgram: a parked element value has no store plan")
   }
@@ -6089,7 +5908,7 @@ function irHoistRecv(ix: i32): i32 {
   const m = nodeAt(ix)
   if irReadFieldHas(lw, ix) && m is Member {
     if irHoistRecv(unwrapParen(m.memObj)) < 0 { return -1 }
-    return fieldTail(ix, m, lwNoOpnd(), -1)
+    return fieldTail(ix, m, -1)
   }
   const o = lw.irReadOpt.get(ix)
   if o != null { return optReadGo(o, true) }
@@ -6441,7 +6260,23 @@ function callReturns(b: i32[], i: i32): boolean {
   if !(n is SEffect && nx is SReturn) || nx.rtHas { return false }
   const r = n.efRhs
   if r is RCallRef { return r.crVoid && !r.crNever }
-  return r is RCall && !r.caNever && voidTailCallee(r.caCallee)
+  return r is RCall
+    && !r.caNever
+    && (voidTailCallee(r.caCallee) && r.caWb.length == 0 || wbIsRet(r))
+}
+
+// Whether what call `c` hands back is exactly what this function returns after it, so the call can take
+// its tail form.
+function wbIsRet(c: RCall): boolean {
+  if c.caWb.length == 0
+    || c.caCallee < 0
+    || c.caWb.length != lw.irRetExtra.length {
+    return false
+  }
+  for w, i in c.caWb {
+    if w != lw.irRetExtra[i] { return false }
+  }
+  return true
 }
 
 // A tag dispatch's callee id stash. An operand the dispatch follows reaches the stack first, as
@@ -6554,6 +6389,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
         }
         if tempAsLocal(n.lDst) { return 0 }
       }
+      if skUnordered(lw, n.lRhs) { return 0 }
       pending.push(n.lDst)
       // A push is consumed through `lwPushed`, not the pending order of the next node.
       const r = n.lRhs
@@ -6582,15 +6418,13 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
         return irLMiss("slotless local at a rep with no valtype")
       }
       if s < 0 { return irLMiss("unmapped slot") }
-      // The local is legacy's where the variable has a slot, else its own at its rep's valtype.
-      lwRowValid(
-        opndBuilt(n.asSrc),
-        if s0 >= 0 { lwSlotHeap(n.asDst) } else { lwVarHeap(n.asDst) },
-        "local.set",
-      )
       fbLocalSet(s)
     }
     SGlobalSet => {
+      if n.gsSym < -1 {
+        cond(n.gsSrc, pending)
+        return fbGlobalSet(-2 - n.gsSym)
+      }
       const wc = userGlobalWriteClass(n.gsSym, lwGlobalCtx)
       // A write into the cell itself takes its declaration's valtype; a misfit is a builder fault.
       if (wc == "plain" || wc == "guard") && !cellTakesHeap(n.gsSym, n.gsSrc) {
@@ -6636,7 +6470,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       const r = n.efRhs
       if r is RCall {
         const t = tail
-          && (lw.irThunk || voidTailCallee(r.caCallee))
+          && (lw.irThunk || voidTailCallee(r.caCallee) || wbIsRet(r))
           && !irNoTailEffHas(lw, id)
         call(r, t)
         irLSettle(pending)
@@ -6899,7 +6733,7 @@ function lwOptChainLeafNulDisc(si: i32, fi: i32): i32 {
 function lwOptLinkNullOpen(exprIx: i32, fnIx: i32): boolean {
   const e = nodeAt(unwrapParen(exprIx))
   if !(e is OptMember) { return false }
-  const psi = lwRowOptLinkStructIdx(e.omObj, fnIx)
+  const psi = optChainStructIdxOf(e.omObj, fnIx)
   if psi < 0 || psi >= sHeapIdx.length { return false }
   const pfi = sFieldIndex(psi, e.omProp)
   fbIf(127)
@@ -6915,7 +6749,7 @@ function lwOptLinkNullOpen(exprIx: i32, fnIx: i32): boolean {
 function lwOptLinkNullClose(exprIx: i32, fnIx: i32): i32 {
   const e = nodeAt(unwrapParen(exprIx))
   if !(e is OptMember) { return 0 }
-  const psi = lwRowOptLinkStructIdx(e.omObj, fnIx)
+  const psi = optChainStructIdxOf(e.omObj, fnIx)
   if psi < 0 || psi >= sHeapIdx.length { return 0 }
   const pfi = sFieldIndex(psi, e.omProp)
   const disc = lwOptChainLeafNulDisc(psi, pfi)
@@ -6936,11 +6770,7 @@ function lwOptLinkNullClose(exprIx: i32, fnIx: i32): i32 {
   return 0
 }
 
-function lwRowOptLinkStructIdx(objIx: i32, fnIx: i32): i32 {
-  return optChainStructIdxOf(objIx, fnIx)
-}
-
-function lwRowOptRecvStashCast(exprIx: i32, fnIx: i32): i32 {
+function optRecvStashCast(exprIx: i32, fnIx: i32): i32 {
   const sri = structIndexOfExpr(exprIx, fnIx)
   if sri < 0 {
     return emitFailAt(
@@ -6965,7 +6795,7 @@ function optChainValueAt(r: ROptRead, x: i32, read: boolean[]): i32 {
     return 0
   }
   if optChainValueAt(r, m.omObj, read) < 0 { return -1 }
-  const psi = lwRowOptLinkStructIdx(m.omObj, lw.irAt)
+  const psi = optChainStructIdxOf(m.omObj, lw.irAt)
   if psi < 0 || psi >= sHeapIdx.length { return irLMiss("optional link field") }
   const pfi = sFieldIndex(psi, m.omProp)
   if pfi < 0 { return emitFail("emitProgram: `?.` field is not on the struct") }
@@ -6989,7 +6819,7 @@ function optChainRoot(
     irLOpnd(r.orV)
     if !staged { return 0 }
     fbLocalTee(optRecvScr())
-    return if asRef { lwRowOptRecvStashCast(x, lw.irAt) } else { 0 }
+    return if asRef { optRecvStashCast(x, lw.irAt) } else { 0 }
   }
   if staged { return optRecvStashGet(x, lw.irAt, asRef) }
   return opndAgain(r.orV, x)
@@ -7002,7 +6832,7 @@ function optFieldIs(r: ROptRead) {
   if !(n is IsExpr) { return irLMiss("optional field test node") }
   const m = nodeAt(unwrapParen(n.isObj))
   if !(m is OptMember) { return irLMiss("optional field test node") }
-  const si = lwRowOptChainStruct(m.omObj, lw.irAt, r.orV)
+  const si = optChainStructIdxOf(m.omObj, lw.irAt)
   if si < 0 { return irLMiss("optional field test row") }
   irLOpnd(r.orV)
   fbRefIsNull()
@@ -7112,10 +6942,9 @@ function switchFrameOpen(t: i32, at: i32): boolean {
     fbValtype("union", -1)
     return true
   }
-  const rj = if at >= 0 { lwRowRefJoinOf(at) } else { noRefJoin() }
+  const rj = if at >= 0 { ifRefJoinOf(at, lw.irAt) } else { noRefJoin() }
   const rk = rj.rjKind
   if rk != null {
-    lwRowJoinCheck(rj, ifLinkYieldsNull(at, lw.irAt), t, "ifRefJoinOf")
     fbOpenBlock()
     fbRefIfOpenType(rk, rj.rjSlot, ifLinkYieldsNull(at, lw.irAt))
     return true
@@ -7307,18 +7136,11 @@ function inlFrame(pos: i32): i32 {
   return was
 }
 
-// Writes temp `v`'s definition, its heap type the destination a row built for it fits
-// (`lwRowBuilt`).
+// Writes temp `v`'s definition, `v` the destination its plans read (`lwDst`).
 function tempRhsWrite(v: i32) {
   lwBuildDst.push(v)
-  lwBuiltNow.push(-1)
   const rc = tempRhsWriteAt(v)
   lwBuildDst.pop()
-  const built = lwBuiltNow.pop() ?? -1
-  if v >= 0 {
-    while lwTempBuilt.length <= v { lwTempBuilt.push(-1) }
-    lwTempBuilt[v] = built
-  }
   return rc
 }
 
@@ -7370,7 +7192,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     || repBoolNiche(lw.irVars[t].vRep)
   const refOut = lw.irHelper && rr is RRaw
   // A reference join takes legacy's blocktype for the `if` at its node (`emitIfExprRef`).
-  const at = lw.irNodeAt[id] ?? -1
+  const at = if id >= 0 && id < lw.irNodeAt.length { lw.irNodeAt[id] } else { -1 }
   // A join the atom hook takes at an atom out is the hook's while no raw read of it runs, and
   // opens at the i32 blocktype the hook passes `emitIfExprAs`.
   const atomJoin = at >= 0
@@ -7398,7 +7220,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     && at >= 0
     && nodeAt(unwrapParen(at)) is Call
   const decided = n.siJoin.rjKind != null
-  const rj = if vt < 0 && !refOut && !strOut && !boxOut && decided { n.siJoin } else if vt < 0 && !refOut && !strOut && !boxOut && at >= 0 && !coalNodeAt(at) { lwRowRefJoinOf(at) } else { noRefJoin() }
+  const rj = if vt < 0 && !refOut && !strOut && !boxOut && decided { n.siJoin } else if vt < 0 && !refOut && !strOut && !boxOut && at >= 0 && !coalNodeAt(at) { ifRefJoinOf(at, lw.irAt) } else { noRefJoin() }
   const rk = rj.rjKind
   // A join no plan keys (a `??`'s by its rep alone, or a value `if` whose node the checker left
   // untyped) opens at the out's own valtype (`coalNative`): the out's rep is the IR's fact.
@@ -7456,7 +7278,6 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     fbValtype("union", -1)
   } else if rk != null {
     const nul = if decided { n.siJoinNul } else { ifLinkYieldsNull(at, lw.irAt) }
-    lwRowJoinCheck(rj, nul, t, if decided { "siJoin" } else { "ifRefJoinOf" })
     fbOpenIf()
     fbRefIfOpenType(rk, rj.rjSlot, nul)
   } else if ownVt.length > 0 {
@@ -7674,7 +7495,7 @@ function sinkExit() {
 // pushes them (`fbPushRetExtra`); the IR's exits write `fbReturnOp`, never legacy's seeded list.
 function retExtra() {
   for v in lw.irRetExtra {
-    const w = varSlot(v)
+    const w = irLBindLocal(v)
     if w < 0 { return irLMiss("lifted extra result slot") }
     fbLocalGet(w)
   }
@@ -7985,12 +7806,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwViewSlots = []
   lwViewReq = []
   lwViewCache = []
-  lwBuiltNow = []
-  lwTempBuilt = []
   lwCurNode = -1
-  lwVarHeaps = []
-  lwRepHeaps = Map()
-  lwSlotHeaps = []
   lwTempRhs = []
   lwTempDef = []
   lwTempUsed = []
@@ -8134,11 +7950,6 @@ type LwFrame = {
   lfViewSlots: i32[][],
   lfViewReq: i32[][],
   lfViewCache: i32[],
-  lfBuiltNow: i32[],
-  lfTempBuilt: i32[],
-  lfVarHeaps: i32[],
-  lfRepHeaps: {[i32]: {[i32]: i32}},
-  lfSlotHeaps: i32[],
   lfMarks: i32[],
   lfRoots: {[i32]: i32[]},
   lfForced: boolean,
@@ -8187,11 +7998,6 @@ function lwSave(): LwFrame {
     lfViewSlots: lwViewSlots,
     lfViewReq: lwViewReq,
     lfViewCache: lwViewCache,
-    lfBuiltNow: lwBuiltNow,
-    lfTempBuilt: lwTempBuilt,
-    lfVarHeaps: lwVarHeaps,
-    lfRepHeaps: lwRepHeaps,
-    lfSlotHeaps: lwSlotHeaps,
     lfMarks: lwMarks,
     lfRoots: lwRoots,
     lfForced: lwForced,
@@ -8242,11 +8048,6 @@ function lwRestore(f: LwFrame) {
   lwViewSlots = f.lfViewSlots
   lwViewReq = f.lfViewReq
   lwViewCache = f.lfViewCache
-  lwBuiltNow = f.lfBuiltNow
-  lwTempBuilt = f.lfTempBuilt
-  lwVarHeaps = f.lfVarHeaps
-  lwRepHeaps = f.lfRepHeaps
-  lwSlotHeaps = f.lfSlotHeaps
   lwMarks = f.lfMarks
   lwRoots = f.lfRoots
   lwForced = f.lfForced
@@ -8254,23 +8055,14 @@ function lwRestore(f: LwFrame) {
   return 0
 }
 
-// Lowers fragment `f` with value `out` (`irLowerNodeIn`) onto the buffer being written, where
-// legacy's own writer would leave it, in legacy's frame for `fnStmts` slot `fnPos`. "" when
-// written, its rows banked as legacy banks them unless `probe`; else the miss, with the buffer,
-// its relocation rows and the callees as found. A `probe` leaves the emitter's state as found.
-export function irLowerFragment(
-  f: IrFn,
-  out: Opnd,
-  ctx: GlobalCtx,
-  fnPos: i32,
-  probe: boolean,
-): string {
+// Lowers the constant initializer `f` with value `out` onto the buffer being written: "" when
+// written; else the miss, which ends the build with no module.
+export function irLowerFragment(f: IrFn, out: Opnd, ctx: GlobalCtx): string {
   const sv = lwSave()
   const src0 = emitCurSrcIx
+  const depth0 = fc.ctrlDepth
   const callees0 = dfeCallee.length
   const heads0 = vidHeadsMark()
-  const box0 = fc.uBoxNewEnd
-  const depth0 = fc.ctrlDepth
   const cur = wTarget([])
   wTarget(cur)
   const at = cur.length
@@ -8297,18 +8089,6 @@ export function irLowerFragment(
   if lwSinkFired > 0 { irLMiss("fragment return") }
   if fc.ctrlDepth != depth0 { irLMiss("fragment control depth") }
   const why = lwMiss
-  if why == "" && probe {
-    while dfeCallee.length > callees0 { dfeCallee.pop() }
-    vidHeadsReset(heads0)
-    fc.uBoxNewEnd = box0
-  } else if why == "" {
-    fragmentRows(fnPos)
-  } else {
-    while cur.length > at { cur.pop() }
-    while dfeCallee.length > callees0 { dfeCallee.pop() }
-    vidHeadsReset(heads0)
-    fc.ctrlDepth = depth0
-  }
   lwRestore(sv)
   emitCurSrcIx = src0
   return why
@@ -8321,26 +8101,6 @@ function fragmentBody(b: i32[], out: Opnd) {
   if lwMiss != "" { return 0 }
   cond(out, pending)
   if pending.length > 0 { irLMiss("non-stack temp: unconsumed") }
-  return 0
-}
-
-// A fragment's rows, banked as legacy's writers bank them: an element read's only where the
-// `vl-src` section is written; a statement's always.
-function fragmentRows(fnPos: i32) {
-  let r = 0
-  while r < lwRowAst.length {
-    if lwRowKind[r] != 6 || idxSpanOn() {
-      bankSpanRow(
-        lwRowAst[r],
-        fnPos,
-        lwRowFrom[r],
-        lwRowTo[r],
-        lwRowKind[r],
-        "",
-      )
-    }
-    r = r + 1
-  }
   return 0
 }
 
@@ -8392,19 +8152,13 @@ export function irLowerClaim(
   lwForced = false
   lwForcedFresh = false
   let got = entry(f, ctx)
-  let tries = 1
   while tempsRetry() {
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     vidHeadsReset(heads0)
     fbResetLazyFrame()
     got = entry(f, ctx)
-    tries = tries + 1
   }
   lwTempKept = []
-  // Under `$VL_IR_SHADOW`, a function lowered more than once (a stack-order miss, or a temp a
-  // legacy tail re-read) is a row.
-  if gIrShadow == 1 && tries > 1 { lwRowFits.push("stackify retried") }
-
   if gTestClaimRefusal == 2 {
     emitFail("emitProgram: test claim refusal after the body")
   }
@@ -8693,7 +8447,7 @@ function emptyFitArmHead(p: EmptyFitArmsPlan, i: i32) {
 function optRecvStashGet(exprIx: i32, fnIx: i32, asRef: boolean): i32 {
   fbLocalGet(optRecvScr())
   if !asRef { return 0 }
-  return lwRowOptRecvStashCast(exprIx, fnIx)
+  return optRecvStashCast(exprIx, fnIx)
 }
 
 // The box tag of one arm of a union `==`, which is `scalarTagOfKind` for every atom

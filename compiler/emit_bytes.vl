@@ -32,9 +32,6 @@ import {
   ATOMSTAGE_FRAME,
   ByteChunk,
   ByteRope,
-  COALCALL_FRAME,
-  F32PUSH_FRAME,
-  F64PUSH_FRAME,
   FC_CLOSURE,
   FC_F32,
   FC_F32_LIST,
@@ -64,7 +61,6 @@ import {
   FC_UNION,
   FC_V128,
   FC_V128_LIST,
-  I64PUSH_FRAME,
   INIT_REACH_NEVER,
   LBK_F32_LIST,
   LBK_F64_LIST,
@@ -73,27 +69,20 @@ import {
   LBK_STR_LIST,
   LBK_U8_LIST,
   LBK_V128_LIST,
-  LISTGET_FRAME,
   ListKind,
-  MAP_FRAME,
   MAP_OP_ROWS,
   MFDST_FRAME,
   MFSRC_FRAME,
   MF_COUNT,
   MF_FRAME,
   MF_SEQS,
-  NSTRPUSH_FRAME,
   OPTRECV_FRAME,
-  PKPUSH_FRAME,
   PK_I16,
   PK_I8,
-  PUSH_FRAME,
   REBOX_FRAME,
-  REFPUSH_FRAME,
-  STRPUSH_FRAME,
+  SETVAL_FRAME,
   STR_FRAME,
   SYNTH_EMPTY_BACKING,
-  V128PUSH_FRAME,
   VKind,
   W,
   aTy,
@@ -213,7 +202,6 @@ import {
   mNextType,
   maFoldScratchBase,
   mapI32Ty,
-  mapScratchBase,
   mapTy,
   mkArrTy,
   mkListTy,
@@ -233,7 +221,6 @@ import {
   pkWrapTy,
   rlBackIdx,
   rlElemHeap,
-  rlElemNullable,
   rlWrapIdx,
   rvViewTy,
   sBackTy,
@@ -256,12 +243,7 @@ import {
   variantHeap,
   variantRowOf,
 } from "./emit_state"
-import {
-  mValKeyBackOf,
-  mValKeyWrapOf,
-  valKeyFrameValtype,
-  valKeyMapTy,
-} from "./ir_val_key"
+import { mValKeyBackOf, mValKeyWrapOf, valKeyMapTy } from "./ir_val_key"
 import { putSleb, putUleb, ulebWidth } from "./wasm_names"
 
 // ── wasm opcode / type-byte constants ─────────────────────────────────────────
@@ -677,7 +659,7 @@ export function fbNnElideDone() {
 }
 
 // Whether the writer's peepholes run: not in a build `-O` optimises next, whose passes match the
-// shapes they would rewrite (binaryen's loop hoisting, `optMultivalue`) and do the rewrite too.
+// shape they would rewrite (binaryen's loop hoisting) and do the rewrite too.
 function fbPeepholes(): boolean { return gOptimized == 0 }
 
 // Records the instruction just written, opcode `op` with argument `arg`, as the buffer's last.
@@ -2127,7 +2109,6 @@ function fbReserveCollectionFrames() {
   // hoisted operand backings + their two `start` offsets, then the literal-equality
   // pre-check's header — 12 slots).
   // G8 map scratch frame (15 slots).
-  mapScratchBase = -1
   callRefDepth = 0
 }
 // `fbBeginFunc`'s single-purpose stash slots, each appended after every earlier frame so a
@@ -2682,40 +2663,13 @@ function fbStrSlotRun(back: boolean, nul: boolean) {
   return fbRefRun(h)
 }
 
-// Slot `j` of the string-op frame (`strScr`): strScrA/strScrB (string header refs), strScrOut (the
-// backing under construction), four i32 temporaries, the hoisted operand backings and their
-// `start` offsets, and strScrEq, live only between a literal equality's length test and its call.
+// Slot `j` of the string-op frame (`strScr`): a string header ref, another live only between a
+// literal equality's length test and its call, the backing under construction, four i32
+// temporaries and a hoisted operand backing.
 function fbStrFrameSlotRun(j: i32) {
-  if j == 0 || j == 1 || j == 11 { return fbStrSlotRun(false, false) }
+  if j == 0 || j == 1 { return fbStrSlotRun(false, false) }
   if j == 2 { return fbStrSlotRun(true, false) }
-  if j == 7 || j == 8 { return fbStrSlotRun(true, true) }
-  return fbI32Run()
-}
-
-// A single-purpose stash slot of row code `code`: the call-LHS `??` stash's box, `string | null` and `boolean | null` (an i32 where the module mints no such heap);
-// the variant-rebox and `?.` stashes and the `.get` wrapper as any struct, and the index.
-function fbStashSlotRun(code: i32) {
-  if code == COALCALL_FRAME {
-    if uDeclared { return fbRefRun(uBoxIdx) }
-    return fbI32Run()
-  }
-  if code == COALCALL_FRAME + 1 {
-    if strTrioMinted() { return fbRefNullRun(sTy()) }
-    return fbI32Run()
-  }
-  if code == REBOX_FRAME || code == OPTRECV_FRAME || code == LISTGET_FRAME + 1 {
-    return fbStructNullRun()
-  }
-  return fbI32Run()
-}
-
-// Slot `j` of the map frame (`mapScr`), in slot order: mapRef, keyRef, curRef, slot, cap, entry,
-// keysBk, valsBk, chr, hcur, idxBk, rslot, liveBk, hashBk, and valSet, the mono set's value stash.
-function fbMapFrameSlotRun(j: i32) {
-  if j == 0 { return fbRefRun(mapTy()) }
-  if j == 1 || j == 2 { return fbRefRun(sTy()) }
-  if j == 6 { return fbRefRun(mkArrTy()) }
-  if j == 7 || j == 10 || j == 12 || j == 13 { return fbRefRun(aTy()) }
+  if j == 7 { return fbStrSlotRun(true, true) }
   return fbI32Run()
 }
 
@@ -2754,37 +2708,6 @@ function fbNumElemRun(lk: ListKind) {
   return 0
 }
 
-// The element kind a push quad of frame code `code` holds.
-function pushFrameKind(code: i32): ListKind {
-  if code == REFPUSH_FRAME { return "reflist" }
-  if code == PKPUSH_FRAME { return "u8list" }
-  if code == STRPUSH_FRAME || code == NSTRPUSH_FRAME { return "strlist" }
-  if code == F64PUSH_FRAME { return "f64list" }
-  if code == I64PUSH_FRAME { return "i64list" }
-  if code == F32PUSH_FRAME { return "f32list" }
-  if code == V128PUSH_FRAME { return "v128list" }
-  return "list"
-}
-
-// Slot `j` of push quad `code` (value, capacity, backing, receiver wrapper), `key` its packed row or
-// ref-list row: the value slot is the element's, nullable for a nullable-niche element.
-function fbPushSlotRun(code: i32, j: i32, key: i32) {
-  if j == 1 { return fbI32Run() }
-  const lk = pushFrameKind(code)
-  if j == 2 { return fbRefRun(spreadBackIdx(lk, key)) }
-  if j == 3 { return fbRefRun(spreadWrapIdx(lk, key)) }
-  if lk == "reflist" {
-    if key < 0 || key >= rlElemHeap.length || key >= rlElemNullable.length {
-      return fbRefRun(-1)
-    }
-    if rlElemNullable[key] == 1 { return fbRefNullRun(rlElemHeap[key]) }
-    return fbRefRun(rlElemHeap[key])
-  }
-  if lk != "strlist" { return fbNumElemRun(lk) }
-  if code == NSTRPUSH_FRAME { return fbRefNullRun(sTy()) }
-  return fbRefRun(sTy())
-}
-
 // A `.map`/`.filter` source wrapper (`src`) or destination backing slot, typed by its table row.
 function fbMapFilterSlotRun(src: boolean, k: i32) {
   if src {
@@ -2816,12 +2739,12 @@ function fbEmitStagingFrames() {
   fbFrameAt(envCacheBase, "closure env cache")
   for ty in envCacheTys { fbRefNullRun(ty) }
 }
-// The lazy list frame's run for a row whose `liBack` code is 1/3 (a destination backing), 4
+// The lazy list frame's run for a row whose `liBack` code is 3 (a destination backing), 4
 // (a hoisted `len`), 2 (an indexed-store element value) or none of the stash codes (a
 // bounds-check wrapper), each typed by the row's element kind `lk`.
 function fbLazyListKindRun(lk: ListKind, lix: i32) {
   const row = liSlots[lix]
-  if liBack[lix] == 1 || liBack[lix] == 3 {
+  if liBack[lix] == 3 {
     fbRefNullRun(spreadBackIdx(lk, row))
   } else if liBack[lix] == 4 || liBack[lix] == 53 {
     fbI32Run()
@@ -2837,21 +2760,14 @@ function fbLazyListKindRun(lk: ListKind, lix: i32) {
 // itself, and every other row by its element kind through `fbLazyListKindRun`.
 export function fbLazyListSlotRun(lix: i32) {
   const lk = liKinds[lix]
-  if liBack[lix] >= STR_FRAME && liBack[lix] < STR_FRAME + 12 {
+  if liBack[lix] >= STR_FRAME && liBack[lix] < STR_FRAME + 8 {
     fbStrFrameSlotRun(liBack[lix] - STR_FRAME)
-  } else if liBack[lix] >= MAP_FRAME && liBack[lix] < MAP_FRAME + 15 {
-    fbMapFrameSlotRun(liBack[lix] - MAP_FRAME)
-  } else if liBack[lix] >= COALCALL_FRAME && liBack[lix] < LISTGET_FRAME + 2 {
-    fbStashSlotRun(liBack[lix])
-  } else if liBack[lix] >= PUSH_FRAME && liBack[lix] < REFPUSH_FRAME + 4 {
-    fbPushSlotRun(
-      liBack[lix] - liBack[lix] % 10,
-      liBack[lix] % 10,
-      liSlots[lix],
-    )
+  } else if liBack[lix] == REBOX_FRAME || liBack[lix] == OPTRECV_FRAME {
+    fbStructNullRun()
   } else if liBack[lix] == ATOMSTAGE_FRAME {
     if strTrioMinted() { fbRefRun(sTy()) } else { fbI32Run() }
-  } else if liBack[lix] >= MF_FRAME && liBack[lix] < MF_FRAME + 3 {
+  } else if liBack[lix] == SETVAL_FRAME
+    || liBack[lix] >= MF_FRAME && liBack[lix] < MF_FRAME + 3 {
     fbI32Run()
   } else if liBack[lix] == MFSRC_FRAME || liBack[lix] == MFDST_FRAME {
     fbMapFilterSlotRun(liBack[lix] == MFSRC_FRAME, liSlots[lix])
@@ -2886,18 +2802,12 @@ export function fbLazyListSlotRun(lix: i32) {
   } else if liBack[lix] == 9 {
     // The converting copy's fresh destination BACKING (`widenDstBackSlot`) — the
     // `(ref null $rlBack)` array the loop `array.set`s into. Same argument as code 8
-    // for not sharing `liBack` 1/3's backing slot.
+    // for not sharing `liBack` 3's backing slot.
     fbRefNullRun(rlBackIdx[liSlots[lix]])
   } else if liBack[lix] == 17 {
     // A box parked so a tag test and the payload read share one evaluation of a receiver that is
     // no re-readable place.
     fbRefNullRun(uBoxIdx)
-  } else if liBack[lix] == 20 {
-    // A variadic push's list wrapper, its row masked out of the sequence key.
-    fbRefNullRun(spreadWrapIdx(lk, liSlots[lix] % 4096))
-  } else if liBack[lix] == 21 {
-    // The same push's destination backing, same masked key.
-    fbRefNullRun(spreadBackIdx(lk, liSlots[lix] % 4096))
   } else if liBack[lix] == 11 {
     // The scalar converting copy's source wrapper (`widenScalarWrapSlot`): its own code only
     // so the key space cannot collide with a list row index.
@@ -2906,7 +2816,7 @@ export function fbLazyListSlotRun(lix: i32) {
     // The scalar copy's fresh destination backing (`widenScalarBackSlot`), the array the loop
     // `array.set`s the converted element into.
     fbRefNullRun(spreadBackIdx(lk, liSlots[lix]))
-  } else if liBack[lix] == 10 || liBack[lix] == 50 {
+  } else if liBack[lix] == 10 {
     // The converting copy's two i32 temporaries (`widenTmpSlot`): 0 the loop index,
     // 1 the length. `liSlots` is the WHICH, not a ref-list row.
     fbI32Run()
@@ -2935,12 +2845,6 @@ export function fbLazyListSlotRun(lix: i32) {
   } else if liBack[lix] == 33 {
     // An integer `min` / `max` / `abs` operand (`intMinMaxStashSlot`): keys 0-1 i32, 2-3 i64.
     if liSlots[lix] < 2 { fbI32Run() } else { fbI64Run() }
-  } else if liBack[lix] == 34 {
-    // An mv slot's map struct (`fnMvMapRefLocal`); `liSlots` is the mv slot.
-    fbRefRun(mapTypeIdxOf(liSlots[lix]))
-  } else if liBack[lix] == 35 {
-    // An mv slot's values backing (`fnMvValsBkLocal`).
-    fbRefRun(mvValsBackOf(liSlots[lix]))
   } else if liBack[lix] == 36 {
     // An mv slot's value stash (`fnMvValStashLocal`): a scalar for a numeric value, else
     // the nullable element a vals-slot read yields.
@@ -2950,16 +2854,6 @@ export function fbLazyListSlotRun(lix: i32) {
     else if mvValKindAt(mvr) == "f32" { fbF32Run() }
     else if mvValKindAt(mvr) == "v128" { fbV128Run() }
     else { fbRefNullRun(mvValElemHeapOf(mvr)) }
-  } else if liBack[lix] == 38 {
-    // The i32-keyed map frame (`mapI32KeyLocal`): the key, three i32 backings, the map.
-    const k = liSlots[lix]
-    if k == 0 { fbI32Run() }
-    else if k == 4 { fbRefRun(mapI32Ty()) }
-    else { fbRefRun(aTy()) }
-  } else if liBack[lix] == 61 {
-    // A value-keyed map frame (`mapValKeyLocal`), at `valKeyFrameSlot`.
-    fbRun()
-    wBytes(valKeyFrameValtype(liSlots[lix]))
   } else if liBack[lix] == 40 {
     // The `.map`/`.filter` callback closure (`mfCallbackLocal`).
     fbRefRun(cloStructIdx)
@@ -2972,9 +2866,6 @@ export function fbLazyListSlotRun(lix: i32) {
   } else if liBack[lix] == 47 {
     // A per-arm read's map arm payload (`armWrapLocal`); `liSlots` holds its struct's heap.
     fbRefRun(liSlots[lix])
-  } else if liBack[lix] == 51 {
-    // A union-field `??`'s receiver (`coalFieldRecvSlot`); `liSlots` holds its record's heap.
-    fbRefNullRun(liSlots[lix])
   } else if liBack[lix] == 56 {
     // A value the IR lowering reads again from a local (`irOnceSlot`); `liSlots` keys its valtype.
     fbOnceRun(liSlots[lix])
@@ -3002,12 +2893,6 @@ export function fbLazyListSlotRun(lix: i32) {
     if liSlots[lix] == 0 { fbRefNullRun(uBoxIdx) }
     else if liSlots[lix] == 1 { fbI32Run() }
     else { fbRefNullRun(sTy()) }
-  } else if liBack[lix] == 54 {
-    // A nested `.get`'s index stash at the depth its key names (`listGetIdxSlotNow`).
-    fbI32Run()
-  } else if liBack[lix] == 55 {
-    // A nested `.get`'s receiver stash, the list wrapper as `structref` (`listGetRecvSlotNow`).
-    fbStructNullRun()
   } else if liBack[lix] == 43 {
     // The member id a call through a tagged function set dispatches on (`fnTagIdSlot`).
     fbI32Run()
@@ -3024,7 +2909,7 @@ function fbEmitLazyListFrame() {
   fbFrameAt(listIdxScratchBase, "lazy list")
   // Lazy list scratch frame (appended last, after every eager frame above): the shared i32
   // index stash, then one nullable typed slot per `liBack` code — 0 a bounds-check wrapper,
-  // 1/3 a list-literal destination backing, 2 an indexed-store element value, 4 a cached
+  // 3 a list-literal destination backing, 2 an indexed-store element value, 4 a cached
   // header's hoisted `len`, plus codes 5+ documented at their own arm in `fbLazyListSlotRun`.
   if liKinds.length > 0 {
     fbI32Run()
@@ -4471,26 +4356,6 @@ export function fbMemoryGrow() {
   return 0
 }
 
-// How `print` writes its argument: the word `null`, a niche, a box dispatch, an atom chain, a
-// string stream, or one scalar print import (`f32` … `i32`).
-type PrintArm = "nulNone"
-  | "nulRefNiche"
-  | "boxNull"
-  | "mapScalar"
-  | "nulLitPin"
-  | "nulAtom"
-  | "atom"
-  | "nulStr"
-  | "nulBool"
-  | "union"
-  | "unrenderable"
-  | "str"
-  | "f32"
-  | "f64"
-  | "i64"
-  | "bool"
-  | "i32"
-
 // The member a call `callIx` through a bundle parameter, or else a named holder
 // (`holderPickOf`), reads in frame `fnIx`: the record's heap, field `c<k>`, that closure's type and
 // its `$fnsig` key; `bpField` -1 for none.
@@ -4717,7 +4582,7 @@ export function emitPrintStrFromScratch(sb: i32, flush: i32) {
   fbLocalSet(sb + 7)
   fbLocalGet(sb)
   fbStrStart()
-  fbLocalSet(sb + 9)
+  fbLocalSet(sb + 5)
   fbI32Const(0)
   fbLocalSet(sb + 3)
   fbLocalGet(sb)
@@ -4730,7 +4595,7 @@ export function emitPrintStrFromScratch(sb: i32, flush: i32) {
   fbI32Bin(78)
   fbBrIf(1)
   fbLocalGet(sb + 7)
-  fbLocalGet(sb + 9)
+  fbLocalGet(sb + 5)
   fbLocalGet(sb + 3)
   fbI32Bin(106)
   fbArrayGet(sBackTy())

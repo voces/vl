@@ -8,7 +8,7 @@
 // refusals that depend on whether it is already a wasm module.
 
 import { i32ToStr } from "./ast"
-import { strLess, strListHas } from "./listutil"
+import { strListHas } from "./listutil"
 
 // The requests: resolve `argsReqPath()` to a real path (does it exist?), or read its bytes.
 export const ARGS_DONE = 0
@@ -120,10 +120,7 @@ export function argsBegin(args: string[]): i32 {
   if cmd == "run" { return argsRun() }
   if cmd == "build" { return argsBuild() }
   if cmd == "seed" { return argsSeed() }
-  if cmd == "std" { return argsStd() }
-  return argsFail(
-    "vl: `args` parses run, build, seed and std, not `" + cmd + "`",
-  )
+  return argsStd()
 }
 
 // Resumes with the host's answer to the last request: `found` 0 for a miss, and the bytes read.
@@ -542,32 +539,23 @@ function argsBatchErr(msg: string): i32 {
   return argsFail("Error: vl run --batch: " + msg)
 }
 
-// `--case-timeout`'s value: a whole number of seconds, at least 1, as a `u64` reads it (an
-// optional `+`, then digits).
+// `--case-timeout`'s value: a whole number of seconds, at least 1 and under 10^19 (an optional
+// `+`, then digits).
 function argsPositiveU64(v: string): boolean {
   let i = 0
   if v.length > 0 && v[0] == '+' { i = 1 }
-  if i >= v.length { return false }
-  let nonzero = false
   let digits = 0
   while i < v.length {
     const c = v[i]
     if c < '0' || c > '9' { return false }
-    if c != '0' { nonzero = true }
-    if nonzero { digits = digits + 1 }
+    if c != '0' || digits > 0 { digits = digits + 1 }
     i = i + 1
   }
-  if !nonzero { return false }
-  if digits < 20 { return true }
-  if digits > 20 { return false }
-  // Twenty significant digits fit only up to 18446744073709551615.
-  const s = argsStripLeadingZeros(v)
-  return s <= "18446744073709551615"
+  return digits > 0 && digits < 20
 }
 
 function argsStripLeadingZeros(v: string): string {
   let i = 0
-  if v.length > 0 && v[0] == '+' { i = 1 }
   while i < v.length - 1 && v[i] == '0' { i = i + 1 }
   return v.slice(i, v.length)
 }
@@ -585,8 +573,7 @@ function argsIsWasm(bytes: u8[]): boolean {
 
 const BUILD_FLAGS = [
   "-O", "-O3", "--names", "--wat", "--no-validate", "--source-map",
-  "--stable-layout", "--low-memory-unused", "--import-memory",
-  "--test-emit-refusal", "--concise",
+  "--low-memory-unused", "--import-memory", "--test-emit-refusal", "--concise",
 ]
 const BUILD_EQ_FLAGS = [
   "--low-memory-unused=", "--import-memory=", "--shared-memory=",
@@ -729,12 +716,6 @@ function argsBuild(): i32 {
     )
   }
   if low >= 0 { argsPut("low-memory", argsI64Str(low)) }
-  // Every `-O` build keeps the layouts the flag asks for, so it is checked and passed no further.
-  if strListHas(gArgs, "--stable-layout") && !optimizing {
-    return argsUsage(
-      "`--stable-layout` keeps record layouts that only `-O` / `-O3` would change, and neither is given — add one, or drop the flag",
-    )
-  }
   return argsLayout(low)
 }
 
@@ -869,7 +850,7 @@ function argsBuildErr(msg: string, token: string = ""): i32 {
     )
   }
   lines.push(
-    "note: `vl build` takes -o <file>, --compiler <wasm>, --dts <file.d.ts>, --concise, -O, -O3, --names, --wat, --no-validate, --keep-invalid <path>, --source-map, --stable-layout, --low-memory-unused[=<bytes>], --import-memory, --shared-memory=<pages>, --initial-memory=<size>, --max-memory=<size>, --heap-base=<n>, --heap-limit=<n> and --root=<dir>; `vl help build` shows each.",
+    "note: `vl build` takes -o <file>, --compiler <wasm>, --dts <file.d.ts>, --concise, -O, -O3, --names, --wat, --no-validate, --keep-invalid <path>, --source-map, --low-memory-unused[=<bytes>], --import-memory, --shared-memory=<pages>, --initial-memory=<size>, --max-memory=<size>, --heap-base=<n>, --heap-limit=<n> and --root=<dir>; `vl help build` shows each.",
   )
   return argsEnd(lines, EXIT_USAGE)
 }
@@ -945,22 +926,7 @@ function argsMemorySize(flag: string, raw: string): i32 {
   else if argsEnds(raw, "MiB") { unit = 1048576 }
   else if argsEnds(raw, "GiB") { unit = 1073741824 }
   if unit != 1 { digits = raw.slice(0, raw.length - 3) }
-  let ok = digits.length > 0 && argsAllDigits(digits)
-  // Past i64, the digits or their product fail to parse, as an unreadable size.
-  let bytes: i64 = 0
-  if ok {
-    const trimmed = argsStripLeadingZeros(digits)
-    if (
-      trimmed.length > 19
-      || (trimmed.length == 19 && strLess("9223372036854775807", trimmed))
-    ) {
-      ok = false
-    } else {
-      const n = argsDigits(trimmed)
-      if n > 9223372036854775807 / unit { ok = false } else { bytes = n * unit }
-    }
-  }
-  if !ok {
+  if digits.length == 0 || !argsAllDigits(digits) {
     let note = ""
     if (
       argsEndsFolded(raw, "kib")
@@ -979,7 +945,9 @@ function argsMemorySize(flag: string, raw: string): i32 {
       + note
     return -1
   }
-  if bytes > 4294967296 {
+  const t = argsStripLeadingZeros(digits)
+  const n = if t.length > 10 { 4294967297 as i64 } else { argsDigits(t) }
+  if n > 4294967296 / unit {
     gMsg = "`"
       + flag
       + "="
@@ -987,6 +955,7 @@ function argsMemorySize(flag: string, raw: string): i32 {
       + "` is past 4 GiB, the most a 32-bit memory can address (VL emits no memory64)"
     return -1
   }
+  const bytes = n * unit
   if bytes == 0 || bytes % 65536 != 0 {
     const up = (bytes / 65536 + 1) * 65536
     gMsg = "`"
@@ -1254,19 +1223,14 @@ function argsDigits(s: string): i64 {
   return n
 }
 
+// `n`, which is not negative, in decimal.
 function argsI64Str(n: i64): string {
-  if n == 0 { return "0" }
-  let v = n
-  let neg = false
-  if v < 0 { neg = true }
   let out = ""
-  while v != 0 {
-    let d = v % 10
-    if d < 0 { d = 0 - d }
-    out = argsDigit(d) + out
+  let v = n
+  while v > 0 || out == "" {
+    out = argsDigit(v % 10) + out
     v = v / 10
   }
-  if neg { return "-" + out }
   return out
 }
 

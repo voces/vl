@@ -3,7 +3,7 @@
 // line `pick` is declared on.) Each case traps a module under V8 and asks addr2line about the
 // `wasm-function[i]:0xOFF` in the trace. The cases that need no trap are
 // `tests/vl/addr2line.test.vl`. Needs binaryen's `wasm-opt` (`npm ci`).
-import { copyFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
@@ -27,9 +27,9 @@ const vl = (args: string[], env = {}, input: string | Uint8Array = ""): string =
 
 /** Builds `src` into `dir` and traps `fn(arg)`: the module's path and the engine's stack trace. The
  * module is named after its entry, which is how addr2line finds the entry of one with no map. */
-const trap = async (dir: string, src: string, flags: string[], fn: string, arg: number, env = {}) => {
+const trap = async (dir: string, src: string, flags: string[], fn: string, arg: number) => {
   const wasm = `${dir}/${basename(src, ".vl")}.wasm`;
-  vl(["build", src, "--compiler", COMPILER, "-o", wasm, ...flags], env);
+  vl(["build", src, "--compiler", COMPILER, "-o", wasm, ...flags]);
   // The module runs unrewritten (`deferStart: false`), so a frame's offset is the built module's.
   const { instance } = await load(new Uint8Array(readFileSync(wasm)), { print: () => {}, deferStart: false });
   let got: unknown;
@@ -53,13 +53,10 @@ const it = (name: string, body: (dir: string) => Promise<void>) =>
 
 const MAP = "--source-map";
 
-// The caller only reads the record `pick` returns, so under -O the call goes to the multi-value
-// step's twin, code that step moved. It dumps its output only when it changed the module.
+// The caller only reads the record `at` returns, so under -O `at` returns its fields.
 for (const flags of [["-O"], ["-O3"], ["-O3", "--names"]]) {
-  it(`a trap in a multi-value twin keeps its line [${flags.join(" ")}]`, async (dir) => {
-    const dump = `${dir}/step.wasm`;
-    const t = await trap(dir, `${DIR}/record.vl`, [...flags, MAP], "pick", 7, { VL_OPT_MV_DUMP: dump });
-    assertEq(existsSync(dump), true, "CONTROL: the multi-value step made a twin");
+  it(`a trap in a function that returns a record's fields keeps its line [${flags.join(" ")}]`, async (dir) => {
+    const t = await trap(dir, `${DIR}/record.vl`, [...flags, MAP], "pick", 7);
     assertEq(lineOf(t).split(":").slice(0, -1).join(":"), `${DIR}/record.vl:4`, "the trap's line");
   });
 }

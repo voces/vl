@@ -1,5 +1,5 @@
-// The whole `-O` chain on one instance: the multi-value step, the escape step, the loop-chunk step
-// and the rung's argv, in that order. The host stages the emitted module with `optInLoad`, calls
+// The whole `-O` chain on one instance: the escape step, the loop-chunk step and the rung's argv,
+// in that order. The host stages the emitted module with `optInLoad`, calls
 // `optPipeStart`, and answers each request until DONE, doing only what a guest cannot:
 // validating a module, writing a file and running `wasm-opt`.
 
@@ -21,27 +21,21 @@ import {
   optChunkSet,
 } from "./opt_chunk"
 import { optEscapeChoose, optEscapeRestore } from "./opt_escape"
-import { optMultivalue, optMultivalueMoves } from "./opt_multivalue"
 
 // Requests, with `optOut` holding what each carries. The host answers VALIDATE (whether the
-// module it carries validates), VALIDATE_INPUT (whether the pipeline's input validates) and
-// WASM_OPT (1 with the result staged); every other request is answered 0.
+// module it carries validates) and WASM_OPT (1 with the result staged); every other request is answered 0.
 const RQ_DONE = 0
 const RQ_VALIDATE = 2
-const RQ_VALIDATE_INPUT = 3
 const RQ_MOVES = 4
-const RQ_DUMP_MV = 7
 const RQ_DUMP_ESCAPE = 8
 const RQ_WASM_OPT = 9
 const RQ_ERROR = 10
 
 // `optPipeStart`'s option bits, one per flag or variable the host reads.
-const O_NO_MV = 32
 const O_ROUNDTRIP = 256
 const O_ROUNDTRIP_FAULT = 512
 const O_MAP = 1024
 const O_NAMES = 2048
-const O_DUMP_MV = 32768
 const O_DUMP_ESCAPE = 65536
 // The host runs the module itself on wasmtime, which has no baseline tier to stay in.
 const O_ENGINE_WASMTIME = 131072
@@ -55,8 +49,6 @@ const ESCAPE_INLINE_PASSES = [
 ]
 
 // Where the pipeline is, by the step it runs next.
-const P_MV = 2
-const P_MV_CHECKED = 3
 const P_ESCAPE = 4
 const P_ESCAPE_RESTORE = 5
 const P_CHUNK = 6
@@ -70,7 +62,7 @@ let lowMemory = 0
 let opts = 0
 let cur: u8[] = []
 let argvOut: u8[] = []
-// A step's module and its moves, until the module validates.
+// The chunk step's module and its moves, until the module validates.
 let stepOut: u8[] = []
 let stepMoves: u8[] = []
 
@@ -92,8 +84,8 @@ export function optPipeStart(r: i32, low: i32, options: i32): i32 {
   qData = []
   qHead = 0
   if roundTrip(cur, "the emitted module") {
-    ask(RQ_VALIDATE_INPUT, [])
-    pc = P_MV
+    pc = P_ESCAPE
+    advance(0)
   }
   return next()
 }
@@ -164,8 +156,6 @@ function advance(answer: i32) {
 
 // One step; true when it left a request that needs an answer, or ended the chain.
 function runStep(a: i32): boolean {
-  if pc == P_MV { return mv(a) }
-  if pc == P_MV_CHECKED { return mvChecked(a) }
   if pc == P_ESCAPE { return escape() }
   if pc == P_ESCAPE_RESTORE { return escapeRestore() }
   if pc == P_CHUNK { return chunk() }
@@ -174,39 +164,6 @@ function runStep(a: i32): boolean {
   const msg: u8[] = []
   putText(msg, "the compiler's -O pipeline reached an unknown step")
   fail(msg)
-  return true
-}
-
-// The multi-value step, which an input that does not validate skips.
-function mv(valid: i32): boolean {
-  pc = P_ESCAPE
-  if valid != 1 || on(O_NO_MV) { return false }
-  optInSet(cur)
-  if optMultivalue() != 1 { return false }
-  stepOut = optOutBytes()
-  optMultivalueMoves()
-  return check(P_MV_CHECKED)
-}
-
-function mvChecked(valid: i32): boolean {
-  pc = P_ESCAPE
-  if took(valid) && on(O_DUMP_MV) { ask(RQ_DUMP_MV, cur) }
-  return false
-}
-
-// Asks for a step's output to be validated, with `then` taking the answer.
-function check(then: i32): boolean {
-  stepMoves = optOutBytes()
-  ask(RQ_VALIDATE, stepOut)
-  pc = then
-  return true
-}
-
-// Goes on with a step's module when it validates, and else with the step's input.
-function took(valid: i32): boolean {
-  if valid != 1 { return false }
-  cur = stepOut
-  if on(O_MAP) { ask(RQ_MOVES, stepMoves) }
   return true
 }
 
@@ -280,13 +237,22 @@ function chunk(): boolean {
   if optChunk() != 1 { return false }
   stepOut = optOutBytes()
   optChunkMoves()
-  return check(P_CHUNK_CHECKED)
+  stepMoves = optOutBytes()
+  ask(RQ_VALIDATE, stepOut)
+  pc = P_CHUNK_CHECKED
+  return true
 }
 
 // A chunked module that does not validate is dropped, and the chain goes on with its input.
 function chunkChecked(valid: i32): boolean {
   pc = P_ARGV
-  if took(valid) { optRungChunks(true, optChunkSet()) } else { optChunkClear() }
+  if valid == 1 {
+    cur = stepOut
+    if on(O_MAP) { ask(RQ_MOVES, stepMoves) }
+    optRungChunks(true, optChunkSet())
+  } else {
+    optChunkClear()
+  }
   return false
 }
 

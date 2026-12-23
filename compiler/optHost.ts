@@ -233,7 +233,6 @@ export const optimizeModule = (
     opts.lowMemoryUnused ?? 0,
     bits,
   );
-  let inputValid: boolean | undefined;
   for (;;) {
     const data = readOut(exp);
     let answer: number;
@@ -246,13 +245,7 @@ export const optimizeModule = (
         answer = err === undefined ? 1 : 0;
         break;
       }
-      case 3:
-        inputValid ??= WebAssembly.validate(bytes as BufferSource);
-        answer = inputValid ? 1 : 0;
-        break;
       case 4:
-      case 6:
-      case 7:
       case 8:
         answer = 0;
         break;

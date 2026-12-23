@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
-import { pathToUri } from "../../lsp/src/moduleGraph.ts";
+import { pathToUri, workspaceTexts } from "../../lsp/src/moduleGraph.ts";
 import {
   definitionAt,
   documentSymbolsAt,
@@ -49,8 +49,7 @@ const ctxFor = (entryKey: string): FeatureContext => ({
 });
 const workspaceFor = (entryKey: string, keys: string[]): FeatureWorkspace => ({
   uri: pathToUri(entryKey),
-  openDocs: () => keys.map((k) => ({ uri: pathToUri(k), text: files[k] })),
-  diskFiles: () => [],
+  docs: () => workspaceTexts([], keys, read),
 });
 
 const want = (what: string, wanted: unknown, got: unknown): void => {
@@ -80,8 +79,8 @@ test("receiver overload: go-to-definition on each method call picks its receiver
 });
 
 test("receiver overload: find-references on a method call names only its candidate's uses", { skip: ignore }, async () => {
-  // An imported binding's references are the importer's own occurrences of it, so
-  // each call finds itself and not the other candidate's call or declaration.
+  // Each call finds itself, its candidate's declaration and the import that brings it in, and
+  // nothing of the other candidate.
   const ctx = ctxFor("/proj/main.vl");
   const ws = workspaceFor("/proj/main.vl", [
     "/proj/a.vl",
@@ -93,9 +92,9 @@ test("receiver overload: find-references on a method call names only its candida
       [])
       .map((r) => `${r.uri}@${r.range.start.line}:${r.range.start.character}`)
       .sort();
-  const main = pathToUri("/proj/main.vl");
-  want("refs from p.describe()", [`${main}@4:8`], await pick(4));
-  want("refs from q.describe()", [`${main}@5:8`], await pick(5));
+  const at = (key: string, place: string) => `${pathToUri(key)}@${place}`;
+  want("refs from p.describe()", [at("/proj/a.vl", "1:16"), at("/proj/main.vl", "0:12"), at("/proj/main.vl", "4:8")], await pick(4));
+  want("refs from q.describe()", [at("/proj/b.vl", "1:16"), at("/proj/main.vl", "1:12"), at("/proj/main.vl", "5:8")], await pick(5));
 });
 
 test("receiver overload: rename at a method call renames only the picked candidate", { skip: ignore }, async () => {

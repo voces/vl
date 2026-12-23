@@ -26,8 +26,8 @@ section does. Two lowerings, the indexed read (`lowerGet`) and the for-in walk (
 same table and write a flat read out in place (`flatReadAt`); through the array writers it would call
 a helper. The index trap reads the backing raw at -1, which traps in either layout.
 
-A missed write or compare. The scan is an exhaustive `match` over the IR's nodes and right-hand
-sides, so a new kind must be classified. One classified wrongly is an internal error at
+A missed write or compare. `compiler/ir_rec_writes.vl:recWritesNote` notes the nodes that
+write a field or compare a record. One it missed is an internal error at
 `fbStructSet`, `fbArrayNew`, `fbArrayFill` or the identity lowering, not a wrong answer. A record
 that is also a union's arm has its own tag, so its lists stay boxed; that covers a write or a
 compare through a union.
@@ -37,8 +37,9 @@ compare through a union.
 - [`ir-closed`](ir-closed/README.md): the decision reads built IR once no unit is built again, and
   writes only the slots a read needs (`lgSlots`, `xfSlots`).
 - [`clo-copy`](clo-copy.md) copies functions after the decision, so a copy reads the same table.
-- [`loop-chunk`](loop-chunk.md) and the multi-value step work on the emitted module. The multi-value
-  step passes a record a flat read makes as its fields, which is why the read makes it in place.
+- [`record-fields`](record-fields.md) decides first and makes the scan of writes this decision asks
+  (`compiler/ir_rec_writes.vl`).
+- [`loop-chunk`](loop-chunk.md) works on the emitted module.
 
 ## Interface
 
