@@ -225,8 +225,8 @@ define an instance.
 - **A write in an instance reaches its bindings, at its key.** Each write an instance's check made,
   and each delivery at a parameter the checker itself typed, is carried along the calls from callee
   key to caller key (`compiler/check_elab_cap.vl:instWritesTake`). A new one runs another round with
-  that binding read as written there and, but for an empty literal nested in a body's literal, at
-  no other key. A key no call is to takes a called key's writes.
+  that binding read as written there and at no other key (but see [Status](#status)). A write at a
+  key no call is to reaches the arguments of the calls to a key with its bindings.
 - **A lambda has an instance per frame that wrote it.** A call that reaches a lambda from another
   function's instance keys it under each frame traced to create the value, beside the caller's own
   key (`compiler/emit_elab.vl:elabLamMadeNote`, `compiler/inst_made.vl`).

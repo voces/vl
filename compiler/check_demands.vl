@@ -199,6 +199,7 @@ import {
 } from "./check_call_resolve"
 import {
   builtinMethodClaims,
+  callFnValueDecls,
   mapMethodNames,
   memberRetBank,
   opIdxDeclared,
@@ -635,6 +636,7 @@ import {
   cwIxUpAux,
   cwIxUpKind,
   cwOccNext,
+  cwFnValueDeclOf,
   cwOccWalk,
   declFirstParamIsSelf,
   fnDeclIx,
@@ -3666,12 +3668,12 @@ function passingCallOf(ix: i32): i32 {
   return -1
 }
 
-// Whether a module-scope bound recorded at node `site` belongs to another call of `ix`'s callee:
+// Whether a bound recorded at node `site` belongs to another call of `ix`'s callee:
 // a lambda written as such a call's argument takes the callee's open parameter type, so the bounds
 // its body records name the callee's type parameters and are that call's alone.
 export function cstrSiteOfOtherCall(site: i32, ix: i32): boolean {
-  const callee = callNamedDecl(ix)
-  if callee < 0 { return false }
+  const callees = callRunDecls(ix)
+  if callees.length == 0 { return false }
   let other = false
   let cur = site
   while cur >= 0 && cur < cwIxParent.length && cwIxCovers(cur) {
@@ -3686,21 +3688,29 @@ export function cstrSiteOfOtherCall(site: i32, ix: i32): boolean {
       }
       const c = passingCallOf(a)
       if c == ix { return false }
-      if c >= 0 && callNamedDecl(c) == callee { other = true }
+      for d in callRunDecls(c) {
+        if i32ListHas(callees, d) { other = true }
+      }
     }
     cur = cwIxParent[cur]
   }
   return other
 }
 
-// The declaration call `ix` names its callee by, or -1 for a call through no plain name.
-function callNamedDecl(ix: i32): i32 {
-  if ix < 0 || ix >= P.nodes.length { return -1 }
+// The functions call `ix` may run, whatever name or field its callee is read through, or the
+// binding it names where they are not known; [] for any other callee.
+function callRunDecls(ix: i32): i32[] {
+  if ix < 0 || ix >= P.nodes.length { return [] }
   const c = nodeAt(ix)
-  if !(c is Call) { return -1 }
+  if !(c is Call) { return [] }
   const f = parenPeelIx(c.callFn)
-  if f < 0 || f >= P.nodes.length || !(nodeAt(f) is Ident) { return -1 }
-  return identDeclOf(f)
+  if f < 0 || f >= P.nodes.length { return [] }
+  const d = cwFnValueDeclOf(f)
+  if d >= 0 { return [d] }
+  const ds = callFnValueDecls(c)
+  if ds.length > 0 || !(nodeAt(f) is Ident) { return ds }
+  const b = identDeclOf(f)
+  return if b >= 0 { [b] } else { [] }
 }
 
 // Raises identity refusal `msg` at argument `argNo` (node `at`) of a call of `who`, whose body
