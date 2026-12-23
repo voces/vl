@@ -278,16 +278,21 @@ two list members share passes a test of either.
 A list, a record or a box of them delivered at another layout is one op, `DConv`, for its two reps:
 `compiler/ir_eq.vl:convTakes` says which pairs the op converts, the builder and the verifier both ask
 it, and `compiler/ir_helper.vl:irConvFnCode` writes one helper per pair, a fresh copy or a view of a
-list. Three neighbours are decided elsewhere:
+list. Five neighbours are decided elsewhere:
 
 - A value passed as it stands is a retag, licensed by `compiler/ir_eq.vl:convAlike` or by one of the
   noted rows of `compiler/ir_build.vl:convertRetag`, which `compiler/ir_verify.vl:retagFits` checks
   again. The noted rows go when a hole's rep is settled before the IR.
 - A record that carries an id for a function value, or a list of them, is copied in the unit's own
   body (`recFieldsConvert`, `recFreshConvertAt`), because the set an id names is in the type and not
-  in the rep.
+  in the rep. These go when a function value has one storage (`docs/architecture/fnrep/`).
 - A joined source (`RListJoin`) is delivered at the join's rep first, except records that
   `compiler/ir_eq.vl:convSpine` shows are the join's own elements, which are copied from their row.
+- A value boxed into a union takes its tag from the legacy box plan, and from `compiler/ir_eq.vl:convArm`
+  only where the plan names none, until `convArm` picks every member.
+- A value whose recorded list type no op reaches from its own rep is handed on as built
+  (`compiler/ir_build.vl:coerced`), and its consumer converts it, until the record is made per
+  instance of a generic.
 
 A list whose binding settled at one row and whose value was built at another is refused where it is
 indexed ("index of a list built at another row"), until one row is chosen for both.
