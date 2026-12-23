@@ -9,7 +9,7 @@ mark on a `let` and proves no order of its own.
 
 ## Prevents by construction
 
-Operands evaluated in a different order from the source, or a lowering that cannot place a value.
+Operands evaluated in a different order from the source.
 
 ## Interface
 
@@ -29,8 +29,10 @@ Operands evaluated in a different order from the source, or a lowering that cann
 - **Rules the producer applies:** a node that consumes the pending run reads every value in it,
   or the one it does not read takes a local (`compiler/ir_stackify.vl:skConsume`, a body's end
   included); a reader takes the values staged for it in their stack order, so one it takes after
-  a constant, a variable or local's read or an at-use temp's result, or below one it took already, takes a local
-  (`compiler/ir_stackify.vl:skTakeOrder`). It walks a reader's operands in the order the lowering
+  a constant, a variable or local's read or an at-use temp's result, or below one it took already,
+  takes a local (`compiler/ir_stackify.vl:skTakeOrder`). A closure call's head takes no local of its
+  own: it waits as the stash it set, and the call reads its environment from there
+  (`compiler/ir_lower.vl:callRefHead`). It walks a reader's operands in the order the lowering
   writes them (`compiler/ir_stackify.vl:skWrites` over `compiler/ir.vl:irRhsOpnds`, a record
   literal's by `compiler/ir.vl:irRecWriteOrder`).
 - **Reader:** `compiler/ir_lower.vl`. It stages the per-node roots (`compiler/ir_lower.vl:stageLeadOf`),
@@ -50,13 +52,14 @@ Operands evaluated in a different order from the source, or a lowering that cann
 The lowering reads the marks for every temp and valued out. The builder does not emit strict ANF,
 so the lowering proves order at the gaps below; each is a second producer of a reader's
 operand write order, or a check the lowering makes, and names the step that deletes it. Extra
-locals that strict ANF adds are a fuel and seed-size cost, never a capability.
+locals that strict ANF adds are a fuel and seed-size cost.
 
 - **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants, variables' reads,
-  local reads and an at-use temp's result as writes above the stack. What a reader writes between
-  its operands is a list by kind (`compiler/ir_stackify.vl:skWrites`: a push's list after its
-  value, a closure call's environment, an effect's drop, an atom compare's literal id); a reader
-  missing from it is an internal error at `compiler/ir_lower.vl:irLOrderFault`. Deleted by strict ANF.
+  local reads and an at-use temp's result as writes above the stack. It takes every reader to write
+  bytes of its own before each operand, unless `compiler/ir_stackify.vl:skTight` names it as one that
+  does not; a kind missing there costs a local. A kind named there whose lowering does write between
+  its operands, or a value no local holds (a typed `null`) under a reader that writes first, is an
+  internal error at `compiler/ir_lower.vl:irLOrderFault`, on a program that is valid. Deleted by strict ANF.
 - **An after-effects value's effects sit above their own floor.** `compiler/ir_stackify.vl:skFloorReads`
   restates that `compiler/ir_lower.vl:rhs` writes each effect of an `RAfterEffects` above a fresh
   floor, so a value staged below one that the effect reads takes a local. A floor rule in the

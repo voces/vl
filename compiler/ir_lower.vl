@@ -1627,8 +1627,8 @@ function tempNoLocal(v: i32): boolean { return !markLocal(v) }
 // stackify marks take this as an input (`lwReset`), so no mark asks for one.
 function tempLocalVeto(v: i32, r: Rhs): boolean {
   if v < 0 || v >= lw.irVars.length { return true }
-  // A closure call's head leaves its env on the stack for its `RCallRef`, no value of its own.
-  if isTemp(v) && r is RCallRefHead { return true }
+  // A closure call's head waits in the stash its `RCallRef` reads (`callRefHead`).
+  if isTemp(v) && r is RCallRefHead { return false }
   // A typed `null` fits every reader's reference, which a local at the rep's heap would not; a null
   // box is of the one box heap every reader takes.
   if isTemp(v) && tempIsNull(r) && !repIsBoxShaped(lw.irVars[v].vRep) {
@@ -1698,6 +1698,10 @@ function u8sSame(a: u8[], b: u8[]): boolean {
 
 // Reads temp `v` from its local, which its one read leaves free.
 function tempLocalRead(v: i32) {
+  if lwTempRhs[v] is RCallRefHead {
+    callRefEnv(lwHeadSlot[v], lwHeadDepth[v], lwHeadTarget[v])
+    return 0
+  }
   fbLocalGet(tempSlotOf(v))
   // Only a nullable reference local is recovered; an atom's `i32` is no reference.
   const vt = if v < lwTempVtOf.length { lwTempVtOf[v] } else { [] }
@@ -1711,11 +1715,21 @@ function tempLocalRead(v: i32) {
 }
 
 // Sets the value just written for temp `v` into its local; false, writing nothing, without one.
-function tempSlotTake(v: i32): boolean { return tempSlotSet(v, tempSlotFor(v)) }
+function tempSlotTake(v: i32): boolean {
+  if markLocal(v) && lwTempRhs[v] is RCallRefHead {
+    return tempSlotHold(v, lwHeadSlot[v])
+  }
+  return tempSlotSet(v, tempSlotFor(v))
+}
 
 function tempSlotSet(v: i32, s: i32): boolean {
   if s < 0 { return false }
   fbLocalSet(s)
+  return tempSlotHold(v, s)
+}
+
+// Names slot `s`, already set, as the one holding temp `v`.
+function tempSlotHold(v: i32, s: i32): boolean {
   while lwTempSlot.length <= v { lwTempSlot.push(-1) }
   lwTempSlot[v] = s
   while lwTempDepth.length <= v { lwTempDepth.push(0) }
@@ -2095,7 +2109,8 @@ let lwHeadSlot: i32[] = []
 let lwHeadDepth: i32[] = []
 let lwHeadTarget: i32[] = []
 
-// `RCallRefHead`: the closure, its stash and its env, as `callRef` writes them before its arguments.
+// `RCallRefHead`: the closure, its stash and its env, as `callRef` writes them before its arguments. A
+// head marked for a local waits as its stash alone, and its env is written where the call reads it.
 function callRefHead(r: RCallRefHead) {
   const n = lwBuildDst.length
   const v = if n > 0 { lwBuildDst[n - 1] } else { -1 }
@@ -2104,7 +2119,7 @@ function callRefHead(r: RCallRefHead) {
   const d = callRefDepth
   const s = callRefStash()
   const target = cloCopyTarget(lw, r.chFn, r.chSig)
-  callRefEnv(s, d, target)
+  if markLocal(v) { callRefDepth = d + 1 } else { callRefEnv(s, d, target) }
   while lwHeadSlot.length <= v {
     lwHeadSlot.push(-1)
     lwHeadDepth.push(-1)

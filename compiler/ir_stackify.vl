@@ -7,18 +7,40 @@
 // value is written at its `let`, so every temp pending there is written by then too.
 
 import {
+  DBox,
   IrFn,
   OImm,
   OVar,
   Opnd,
   RAfterEffects,
-  RAtomEq,
+  RCall,
+  RCallHost,
   RCallRef,
+  RCallRefHead,
+  RCast,
+  RCopy,
+  RDeliver,
+  RGetField,
+  RListLen,
   RListPush,
   RListPushMany,
+  RMakeList,
+  RMakeRec,
+  RMemAccess,
+  RNulTest,
+  RNumCast,
+  RNumIntr,
+  RNumUnionBin,
+  ROptRead,
+  RPrimOp,
+  RPrint,
   RRawOp,
+  RRecover,
+  RSimd,
+  RStage,
   RStashSet,
   RTagStash,
+  RTest,
   Rhs,
   SArmSite,
   SArmWrite,
@@ -128,27 +150,52 @@ export function stackifyMarks(f: IrFn, noLocal: i32[]): StackMarks {
   return out
 }
 
-// What the lowering writes for `r`, in order: its operands, but a push's list after the value; and
-// what it writes between two of them, as a constant: a closure call's stash and environment, an
-// effect's drop, and, for an atom compare that drops a side for its literal's id, that id or the
-// left side's read.
+// What the lowering writes for `r`, in order: its operands, a push's list after the value; and,
+// unless `skTight` says nothing else is, a constant before each.
 function skWrites(r: Rhs): Opnd[] {
-  if r is RListPush { return [r.lpX, r.lpV] }
-  if r is RListPushMany { return [r.pmL, r.pmV] }
-  if r is RCallRef && !r.crHead && r.crArgs.length > 0 {
-    return [r.crFn, oiOf(-1, 0), ...r.crArgs]
+  const ops = if r is RListPush { [r.lpX, r.lpV] } else if r is RListPushMany { [r.pmL, r.pmV] } else { irRhsOpnds(r) }
+  if ops.length == 0 || skTight(r) { return ops }
+  const out: Opnd[] = []
+  for o in ops {
+    out.push(oiOf(-1, 0))
+    out.push(o)
   }
-  if r is RAfterEffects {
-    const ops: Opnd[] = []
-    for e in r.aeEff {
-      ops.push(e)
-      ops.push(oiOf(-1, 0))
-    }
-    ops.push(r.aeV)
-    return ops
-  }
-  return if r is RAtomEq && r.aeStatic > 0 && r.aeStatic < 4 { [r.aeL, oiOf(-1, 0), r.aeR] } else { irRhsOpnds(r) }
+  return out
 }
+
+// Whether the lowering of `r` takes operands staged on the stack where they wait, with nothing
+// written before or between them. A kind not named here costs a local, never an order fault.
+function skTight(r: Rhs): boolean {
+  return match r {
+    RPrimOp => r.poOp != "neg"
+    RCall => !r.caEnv
+    RCallRef => r.crHead
+    RMakeRec => r.mrSrc.length == 0 && !r.mrSet
+    RMakeList => !r.mlIter && r.mlElems.length <= SK_LIST_TIGHT
+    RNumCast => irRhsOpnds(r).length == 1
+    RDeliver => !(r.dvOp is DBox) || r.dvOp.dxArm != "recCopy"
+    RCallHost |
+      RCallRefHead |
+      RCast |
+      RCopy |
+      RGetField |
+      RListLen |
+      RMemAccess |
+      RNulTest |
+      RNumIntr |
+      RNumUnionBin |
+      ROptRead |
+      RPrint |
+      RRecover |
+      RSimd |
+      RStage |
+      RTest => true
+    _ => false
+  }
+}
+
+// The most elements a list literal is built from the stack with at every element kind.
+const SK_LIST_TIGHT = 64
 
 // One walk's state: the function, its marks, each temp's definition's operands, the roots
 // each staging node leaves, which temps are staged, two mark arrays stamped with `kwEpoch` (a node's
