@@ -220,6 +220,9 @@ members can view, and every box and retag reads the same answer. The rep of a se
 does, and its box is retagged there; `mapRetag` takes it as it stands. A container hands its
 elements over unvisited, so a list, map, record or spread of a union whose map or set the
 destination's union holds as another member (`boxedMapMoves`) is refused at the check.
+An adapter between two function types whose union boxes differ in rep retags them, so it is emitted
+as its own function (`compiler/wasmEmit.vl:cloAdapterCanonOf`); `===` reads the declaration, not the
+emitted function.
 
 A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: the mark is
 `TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. A set's view needs
