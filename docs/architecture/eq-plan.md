@@ -85,6 +85,10 @@ with its own model of the relation.
 
 ## Gaps
 
+- A record shape is told apart by its fields' reps, and a number literal type (`1 | 2`) has its base's rep, so
+  `{f: i32}` and `{f: 1 | 2}` compare as one shape. It goes when a shape is told by its field types.
+- A record with a nested record whose type lists its fields in another order than the row it is stored at has no
+  readable row (`ir_eq.vl:eqRecRow`), so its compare with such a twin is refused at emit.
 - The builder picks a compare's route off the operands' types (`emit_plan_union.vl:eqRouteOf`)
   before `valEq` reads their reps. Every route but the number, numeric-union and no-value ones ends
   in `valEq`, so the rest go when those three are picked by rep too.
