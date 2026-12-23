@@ -137,6 +137,9 @@ with its own model of the relation.
   literal is laid out at its own instance's type.
 - The pin of an un-annotated function value (`binOpDefinedFor`) refuses a pair of different field
   sets below an operand where neither side is assignable to the other.
+- A wider record converted into a type that has a twin storing a field at another rep is copied
+  (`recFreshConvertAt`), so it no longer names its shape. A program that compares a value of that
+  shape is refused at emit (`eqDropCheck`), a compare the copy never reaches included.
 - A receiver, an argument that depends on an un-annotated parameter and the result of a function
   value are bound at the value's own type, not the declared one, once another call hands the
   function a wider record, so a compare inside a field may be refused. A wider record joined with a

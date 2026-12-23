@@ -42,6 +42,7 @@ import {
   numStoreTy,
   repAtomNode,
   repNodeAt,
+  repNodeKids,
   repNodeOfNullUnit,
   repNodeOfTy,
   repOfTy,
@@ -83,6 +84,7 @@ import {
   catBackIdxOf,
   catWrapIdxOf,
   emitFail,
+  emitFailAt,
   mapTypeIdxOf,
 } from "./emit_bytes"
 import { unMemRefArrArmSlot } from "./emit_map_value_slots"
@@ -136,6 +138,8 @@ export function eqPlanReset() {
   eqPlanSeenHits = 0
   eqShapeMemo = Map()
   eqBoxRecsOf = Map()
+  eqDropRep = []
+  eqDropAt = []
   return 0
 }
 
@@ -200,6 +204,75 @@ export function valKeyCodesCheck(): i32 {
     "internal: a value key type was coded after the key codes were laid out",
   )
   return -1
+}
+
+// The record reps a wider record is copied into, each with the node of its first such copy: the
+// copy has lost the shape `==` compares ([T4.3]).
+let eqDropRep: i32[] = []
+let eqDropAt: i32[] = []
+
+// Notes that the value at node `at` is copied into record rep `rep` without some of its fields.
+export function eqDropNote(rep: i32, at: i32) {
+  if i32ListHas(eqDropRep, rep) { return }
+  eqDropRep.push(rep)
+  eqDropAt.push(at)
+}
+
+// -1 after a loud fail when a value a `$eq` compares can hold a record copied so into a rep that
+// has a twin (`eqRepTwin`), else 0. A literal's own record is compared by its fields, so only what
+// it holds counts.
+export function eqDropCheck(): i32 {
+  if eqDropRep.length == 0 { return 0 }
+  let k = 0
+  while k < gEqRepL.length {
+    const seen: i32[] = []
+    if gEqRepMode[k] == "literal" {
+      for r in repNodeKids(gEqRepL[k]) { eqRepsInto(r, seen) }
+      for r in repNodeKids(gEqRepR[k]) { eqRepsInto(r, seen) }
+    } else {
+      eqRepsInto(gEqRepL[k], seen)
+      eqRepsInto(gEqRepR[k], seen)
+    }
+    for r in seen {
+      for d, i in eqDropRep {
+        if !eqRepTwin(d) { continue }
+        if r == d || (repNodeAt(r) is RRecord && eqShapeSame(r, d)) {
+          emitFailAt(
+            "the compiler cannot yet compare a record copied to a type with fewer fields",
+            eqDropAt[i],
+          )
+          return -1
+        }
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+// Whether another rep of record rep `r`'s shape stores a field at another rep, as a nested record
+// whose fields two types list in two orders is.
+function eqRepTwin(r: i32): boolean {
+  let k = 0
+  let n = repNodeAt(0)
+  while n != null {
+    if k != r && n is RRecord && !n.rrVariant && eqShapeSame(k, r) {
+      for x in n.rrFields {
+        if !i32ListHas(repNodeKids(r), x) { return true }
+      }
+    }
+    k = k + 1
+    n = repNodeAt(k)
+  }
+  return false
+}
+
+// Pushes rep `r` and every rep a compare of it reads to `seen`, each once: a closure is compared
+// by identity.
+function eqRepsInto(r: i32, seen: i32[]) {
+  if r < 0 || i32ListHas(seen, r) || repNodeAt(r) is RClosure { return }
+  seen.push(r)
+  for k in repNodeKids(r) { eqRepsInto(k, seen) }
 }
 
 // The export name of key helper row `row`.
