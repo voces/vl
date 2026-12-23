@@ -1,0 +1,121 @@
+// `check_findings.vl` — the warnings and hints the checker records for `vl check`, the editor and
+// the corpus oracle, held apart from its errors (`T.diags`). A recorder beside the rule it reports
+// adds a row here; `check_query.vl` reads the rows once the check is done, and a rolled-back walk
+// drops the ones it added (`lintWalk`). `findingsReset` replaces them all per checker pass.
+
+import { tokCol, tokLine } from "./ast"
+import { jwTokIsGenerated } from "./check_sym_occ"
+import {
+  nodeLastTok,
+  nodeSpanEndTok,
+  nodeStartTok,
+  tokFirstLineEndCol,
+} from "./fmt_util"
+
+// One finding over the first line of the node it names.
+export type Finding = {
+  line: i32, // 1-based line of the node's first token
+  col: i32,  // 0-based start column
+  end: i32,  // 0-based exclusive end column, on `line`
+  tok: i32,  // the anchor token: its module owns the finding
+  code: string,
+  msg: string,
+}
+
+// A `let x: T = init` whose annotation is exactly the type inference gives the initializer on its
+// own. The span is the text the fix deletes, from the `:` to the `=`.
+export type RedunRow = {
+  sLine: i32,
+  sCol: i32,
+  eLine: i32,
+  eCol: i32,
+  name: string,
+  ty: string, // the inferred type, in the user's spelling
+  tok: i32,   // the name token: its module owns the finding
+}
+
+type Findings = {
+  // Code that has no effect at its type: a dead `??` default, a dead null test, a record `==`
+  // that compares a whole list, and the lint codes `recordTestWarning` takes.
+  warns: Finding[],
+  // An `is` that tests a value rather than telling two arms apart.
+  isTests: Finding[],
+  redun: RedunRow[],
+}
+
+function findingsNew(): Findings {
+  return { warns: [], isTests: [], redun: [] }
+}
+
+let fnd: Findings = findingsNew()
+
+export function findingsReset() { return fnd = findingsNew() }
+
+export function warnRows(): Finding[] { return fnd.warns }
+
+export function isTestRows(): Finding[] { return fnd.isTests }
+
+export function redunRows(): RedunRow[] { return fnd.redun }
+
+// Keeps the first `redun`, `warns` and `isTests` rows of each list.
+export function findingsTruncate(redun: i32, warns: i32, isTests: i32) {
+  while fnd.redun.length > redun { fnd.redun.pop() }
+  while fnd.warns.length > warns { fnd.warns.pop() }
+  while fnd.isTests.length > isTests { fnd.isTests.pop() }
+}
+
+// The token a node-anchored finding starts at: the node's first token, else its last, since a
+// node minted after parsing owns no start. `-1` when it has neither, which drops the finding
+// rather than placing it where the author wrote nothing. The raise family's
+// `tErrPushNodeSpan` takes the same two rungs, for the same reason.
+export function findingStartTok(ix: i32) {
+  const first = nodeStartTok(ix)
+  if first >= 0 { return first }
+  return nodeLastTok(ix)
+}
+
+// The token a finding of `rows` at node `ix` starts at, or -1 when there is none to add: the node
+// owns no token, or one already stands there, which is the re-check of one node.
+export function findingNewTok(rows: Finding[], ix: i32): i32 {
+  const tk = findingStartTok(ix)
+  for r in rows {
+    if r.tok == tk { return -1 }
+  }
+  return tk
+}
+
+// `findingNewTok` for a warning, which code the compiler generated never draws.
+export function warnNewTok(ix: i32): i32 {
+  const tk = findingNewTok(fnd.warns, ix)
+  return if tk >= 0 && jwTokIsGenerated(tk) { -1 } else { tk }
+}
+
+// Whether a warning of code `code` is recorded at token `tk`.
+export function warnAt(tk: i32, code: string): boolean {
+  for r in fnd.warns {
+    if r.tok == tk && r.code == code { return true }
+  }
+  return false
+}
+
+// Adds to `rows` the finding at node `ix`, anchored at token `tk`. It ends at the node's last token
+// on the start line, so the span covers the construct the message names, else at `tk`'s own end.
+export function findingAdd(
+  rows: Finding[],
+  ix: i32,
+  tk: i32,
+  code: string,
+  msg: string,
+) {
+  const last = nodeSpanEndTok(ix)
+  rows.push(
+    {
+      line: tokLine(tk),
+      col: tokCol(tk),
+      end: tokFirstLineEndCol(if last >= 0 { last } else { tk }),
+      tok: tk,
+      code: code,
+      msg: msg,
+    },
+  )
+}
