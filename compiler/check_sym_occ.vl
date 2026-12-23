@@ -114,6 +114,8 @@ type SymIndex = {
   fieldOwner: {[i32]: string},
   vis: SymVis[],
   visSeen: {[i32]: boolean},
+  // 2 at each token that spells a record's field and a variable at once, `{ a }`.
+  shorthand: {[i32]: i32},
   // The bindings visible at the last `symScopeAt` position, one per name.
   scope: SymScopeRow[],
   // The occurrences of the binding under one cursor, in occurrence order: the k-th result is an
@@ -147,6 +149,7 @@ function newSymIndex(): SymIndex {
     fieldOwner: Map(),
     vis: [],
     visSeen: Map(),
+    shorthand: Map(),
     scope: [],
     refs: [],
     refLine: -1,
@@ -417,8 +420,7 @@ export function symFlushMethodCalls() {
   return 0
 }
 
-// The tokens that spell a record's field and a variable at once, `{ a }`.
-export let shorthandToks: {[i32]: boolean} = Map()
+export function symShorthandAt(tok: i32) { return sx.shorthand[tok] ?? 0 }
 
 // Give every name the entry spells its occurrence, from the declaration the binder gave it: the
 // walk leaves out a read it answers from a narrowed path or in a decided branch.
@@ -428,18 +430,17 @@ export function symSettle() {
   for o in sx.occs {
     if o.isDecl { decls[o.tok] = o.decl }
   }
-  shorthandToks = Map()
   let ix = 0
   while ix < P.nodes.length {
     const n = nodeAt(ix)
     // A pattern's binding starts at its own name, a plain `let` at the keyword.
     const at = symDeclTok(ix)
     if n is FieldInit && nodePos(n.fiValue) == n.pos {
-      shorthandToks[nodeStartTok(n.fiValue)] = true
+      sx.shorthand[nodeStartTok(n.fiValue)] = 2
     } else if n is LetDecl && at > 0 && tokStart(at) == n.pos {
       let before = at - 1
       while tokKind(before) == "NEWLINE" { before = before - 1 }
-      shorthandToks[at] = tokKind(before) != "COLON"
+      if tokKind(before) != "COLON" { sx.shorthand[at] = 2 }
     }
     const bound = if n is Ident { identDeclOf(ix) } else { -1 }
     const tok = nodeStartTok(ix)
