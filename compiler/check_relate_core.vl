@@ -64,6 +64,7 @@ import {
   elabFnListWidened,
   elabFnRetJoinNote,
   elabFnSetOf,
+  elabFnSetsAlike,
   elabFnSlotWidened,
   elabHoleDeclOf,
   elabHoleDerivedPinNote,
@@ -404,10 +405,12 @@ import {
   hdInner,
   hdInnerIsTy,
   hdJoinArms,
-  hdJoinBindN,
-  hdJoinBindT,
+  hdJoinChain,
+  hdJoinFrom,
+  hdJoinReads,
   hdJoinRetBody,
   hdJoinRoots,
+  hdJoinTests,
   hdJoinTys,
   hdKind,
   hdKindIs,
@@ -745,6 +748,7 @@ import {
   tyElseBase,
   tyElseMinted,
   tyEq,
+  tyEqSameCells,
   tyEqSameHoles,
   tyFieldTyOf,
   tyFreshBegin,
@@ -789,6 +793,7 @@ import {
   tyValOf,
   tyValOpen,
   tyVarOwner,
+  tyVarOwnerOf,
   tyVarRenames,
   wideLitMinted,
 } from "./check_types"
@@ -867,7 +872,10 @@ import {
 import { numLexIsFloat } from "./emit_bignum"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import {
+  i32ListAt,
+  i32ListEq,
   i32ListHas,
+  i32ListIndexOf,
   strListDropLast,
   strListHas,
   strListIndexOf,
@@ -4062,13 +4070,36 @@ function refoldJoinLive(
   return res
 }
 
+// The functions whose parameters `bNames` binds: a function value's own constraints are theirs.
+// [] where a bound name is no such parameter, so every constraint is asked.
+function boundParamFns(bNames: string[]): i32[] {
+  const ds: i32[] = []
+  for nm in bNames {
+    const d = holeParamDecl(nm)
+    if d < 0 { return [] }
+    ds.push(d)
+  }
+  return ds
+}
+
+// Whether constraint owner `owner` is one of functions `ds`, sits inside one, or names none; true
+// where `ds` is empty.
+function cstrInBodyOf(owner: i32, ds: i32[]): boolean {
+  if ds.length == 0 || owner < 0 || owner >= cwIxParent.length { return true }
+  let x = owner
+  while x >= 0 && !i32ListHas(ds, x) { x = cwIxParent[x] }
+  return x >= 0
+}
+
 // Do every deferred binary-op constraint this binding resolves hold — the capability check as a
 // pure boolean, `binRule` being the diagnostic-emitting twin? A constraint still touching
 // an unbound hole defers, answering true.
 function binCstrsHold(bNames: string[], bTys: i32[], calleeFn: i32) {
+  const ds = boundParamFns(bNames)
   let ci = 0
   while ci < bndCount(BND_BIN) {
-    if cstrOwnedBy(bndAt(BND_BIN, ci).fn, calleeFn) {
+    if cstrOwnedBy(bndAt(BND_BIN, ci).fn, calleeFn)
+      && cstrInBodyOf(bndAt(BND_BIN, ci).fn, ds) {
       const clt = substTyDeep(bndAt(BND_BIN, ci).on, bNames, bTys)
       const crt = substTyDeep(bndAt(BND_BIN, ci).a, bNames, bTys)
       if !tyHasHole(clt) {
@@ -4136,6 +4167,8 @@ function genericFnAssignableAt(srcTy: i32, dstTy: i32): boolean {
       const sp = s.fnParamTypes
       const dp = d.fnParamTypes
       if sp.length != dp.length { return false }
+      // A result still being inferred fits no slot, whatever the body's constraints answer.
+      if s.fnRet == RET_PENDING || d.fnRet == RET_PENDING { return false }
       const bNames: string[] = []
       const bTys: i32[] = []
       let i = 0
@@ -6965,26 +6998,26 @@ export function joinLitsFitAt(ix: i32, dst: i32): boolean {
 // twin of `argRule`, for `genericFnAssignable`)? A side still carrying a hole defers, as in
 // `binCstrsHold`; a join term met again under it is cut there (`joinTermAt`).
 function argCstrsHold(bNames: string[], bTys: i32[]) {
+  const ds = boundParamFns(bNames)
   let ci = 0
   while ci < bndCount(BND_ARG) {
+    const row = bndAt(BND_ARG, ci)
+    ci = ci + 1
     // A type arm's row is the shape discharge's, asked at the arm an instance takes (T9.11).
-    if acfIsHoleUse(bndAt(BND_ARG, ci).c)
-      || bndArmFnOf(bndAt(BND_ARG, ci).fn) >= 0 {
-      ci = ci + 1
+    if acfIsHoleUse(row.c)
+      || bndArmFnOf(row.fn) >= 0
+      || !cstrInBodyOf(row.fn, ds) {
       continue
     }
-    const rat = substTyDeep(bndAt(BND_ARG, ci).on, bNames, bTys)
-    const rexp = substTyDeep(bndAt(BND_ARG, ci).a, bNames, bTys)
-    if !tyHasHole(rat) && !tyIsDeferredJoin(rat) {
-      if !tyHasHole(rexp) && !tyIsDeferredJoin(rexp) {
-        if (
-          !argCstrFits(rat, rexp, bndAt(BND_ARG, ci).c, bndAt(BND_ARG, ci).on)
-        ) {
-          return false
-        }
-      }
+    const rat = substTyDeep(row.on, bNames, bTys)
+    const rexp = substTyDeep(row.a, bNames, bTys)
+    if !tyHasHole(rat)
+      && !tyIsDeferredJoin(rat)
+      && !tyHasHole(rexp)
+      && !tyIsDeferredJoin(rexp)
+      && !argCstrFits(rat, rexp, row.c, row.on) {
+      return false
     }
-    ci = ci + 1
   }
   return true
 }
@@ -13463,9 +13496,7 @@ function joinTermAtGo(row: i32, bNames: string[], bTys: i32[]): i32 {
   // (`joinDeadLeavesAt`), whatever its read would give at the pin.
   const roots = hdJoinRoots[row] ?? []
   const rb = hdJoinRetBody[row] ?? -1
-  const chN = hdJoinBindN[row] ?? []
-  const chT = hdJoinBindT[row] ?? []
-  const dead = joinDeadLeavesAt(roots, rb, jArms, chN, chT, bNames, bTys)
+  const dead = joinDeadLeavesAt(row, roots, rb, jArms, bNames, bTys)
   let nLive = 0
   for d in dead {
     if !d { nLive = nLive + 1 }
@@ -13494,30 +13525,27 @@ function joinTermAtGo(row: i32, bNames: string[], bTys: i32[]): i32 {
   // the substituted leaves, rooted at that parameter, so the caller's pin answers it; a fresh
   // literal's own holes are adapted by the fit.
   if open {
-    const re = mkJoinHole(
-      substTyDeep(hdInner[row], bNames, bTys),
-      arms,
-      vals,
-      hdField[row],
-    )
-    if re >= 0 {
-      const rr = hdRowOf(re)
-      if rr >= 0 && hdJoinRoots.has(row) {
-        hdJoinRoots[rr] = hdJoinRoots[row] ?? []
-      }
-      if rr >= 0 && rb >= 0 { hdJoinRetBody[rr] = rb }
-      if rr >= 0 {
-        const nn: string[][] = []
-        const nt: i32[][] = []
-        for c, i in chN {
-          nn.push(c)
-          nt.push(if i < chT.length { chT[i] } else { [] })
-        }
-        nn.push(bNames)
-        nt.push(bTys)
-        hdJoinBindN[rr] = nn
-        hdJoinBindT[rr] = nt
-      }
+    const face = substTyDeep(hdInner[row], bNames, bTys)
+    const tests = hdJoinTests[row] ?? isTestsUnder([rb].concat(roots))
+    const reads: i32[] = []
+    for x, i in tests {
+      const t = joinTestTy(row, i, x)
+      reads.push(if t >= 0 { substTyDeep(t, bNames, bTys) } else { t })
+    }
+    reads.push(face)
+    for v in vals { reads.push(v) }
+    const from = hdJoinFrom[row] ?? row
+    const had = joinTermLike(from, arms, reads)
+    if had >= 0 { return had }
+    const re = mkJoinHole(face, arms, vals, hdField[row])
+    const rr = hdRowOf(re)
+    if rr >= 0 {
+      if hdJoinRoots.has(row) { hdJoinRoots[rr] = roots }
+      if rb >= 0 { hdJoinRetBody[rr] = rb }
+      hdJoinTests[rr] = tests
+      hdJoinFrom[rr] = from
+      hdJoinReads[rr] = reads
+      hdJoinChain[from] = (hdJoinChain[from] ?? []).concat([re])
       return re
     }
     // Leaves open only at holes no parameter or allocation roots (a function value's own)
@@ -13555,16 +13583,71 @@ function joinTermAtGo(row: i32, bNames: string[], bTys: i32[]): i32 {
   return armJoinAt(arms, vals, bNames, bTys)
 }
 
-// Per leaf of `leaves`, whether it sits in a node of the value trees `roots`, or of the return
-// set's body `body` (-1 for none), that never runs at the pin: the instance liveness rule
-// (`liveDeadOf`) over each `is` test's verdict at the term's re-mint bindings `chainN`/`chainT`,
-// then `bNames`/`bTys`.
+// The `is` tests at or below the nodes of `work`, which the walk consumes.
+function isTestsUnder(work: i32[]): i32[] {
+  const out: i32[] = []
+  while work.length > 0 {
+    const ix = work.pop()
+    if ix < 0 || ix >= P.nodes.length { continue }
+    if nodeAt(ix) is IsExpr { out.push(ix) }
+    nodeChildrenPush(ix, work)
+  }
+  return out
+}
+
+// The operand type of `is` test `x`, the `i`-th of join term `row`: at the pin the term was
+// re-minted at, or its own where the term is no re-mint.
+function joinTestTy(row: i32, i: i32, x: i32): i32 {
+  const t = i32ListAt(hdJoinReads[row] ?? [], i)
+  const n = nodeAt(x)
+  return if t >= 0 { t } else if n is IsExpr { nodeTyIxOf(n.isObj) } else { -1 }
+}
+
+// The term re-minted from row `from` over arms `arms` whose types, its test operands', face
+// and arms', are `reads`; -1 for none. Alike types name the same variables, cells and function
+// sets, so the two terms answer every pin alike.
+function joinTermLike(from: i32, arms: i32[], reads: i32[]): i32 {
+  for t in hdJoinChain[from] ?? [] {
+    const r = hdRowOf(t)
+    if i32ListEq(hdJoinArms[r] ?? [], arms)
+      && tysReadAlike(hdJoinReads[r] ?? [], reads) {
+      return t
+    }
+  }
+  return -1
+}
+
+function tysReadAlike(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  for t, i in a {
+    const u = b[i]
+    if t == u { continue }
+    if !tyEqSameCells(t, u)
+      || !elabFnSetsAlike(t, u)
+      || !elabFnSetsAlike(u, t) {
+      return false
+    }
+    // Two declarations' parameters of one name are two variables.
+    const tv: i32[] = []
+    const uv: i32[] = []
+    tyVarsReached(t, tv)
+    tyVarsReached(u, uv)
+    if tv.length != uv.length { return false }
+    for v, k in tv {
+      if tyVarOwnerOf(v) != tyVarOwnerOf(uv[k]) { return false }
+    }
+  }
+  return true
+}
+
+// Per leaf of `leaves`, whether it sits in a node of term `row`'s value trees `roots`, or of the
+// return set's body `body` (-1 for none), that never runs at the pin: the instance liveness rule
+// (`liveDeadOf`) over each `is` test's verdict at `bNames`/`bTys`.
 function joinDeadLeavesAt(
+  row: i32,
   roots: i32[],
   body: i32,
   leaves: i32[],
-  chainN: string[][],
-  chainT: i32[][],
   bNames: string[],
   bTys: i32[],
 ): boolean[] {
@@ -13576,12 +13659,10 @@ function joinDeadLeavesAt(
   if trees.length == 0 { return dead }
   const wasN = joinPinNames
   const wasT = joinPinTys
-  const wasCN = joinPinChainN
-  const wasCT = joinPinChainT
+  const wasR = joinPinRow
   joinPinNames = bNames
   joinPinTys = bTys
-  joinPinChainN = chainN
-  joinPinChainT = chainT
+  joinPinRow = row
   livePinVerdictFn = joinPinVerdict
   for r in trees {
     const dn = liveDeadOf(r, -1, LIVE_AT_PIN)
@@ -13591,8 +13672,7 @@ function joinDeadLeavesAt(
   }
   joinPinNames = wasN
   joinPinTys = wasT
-  joinPinChainN = wasCN
-  joinPinChainT = wasCT
+  joinPinRow = wasR
   return dead
 }
 
@@ -13612,21 +13692,15 @@ function joinIsVerdictNone(
 // The binding `joinPinVerdict` reads, set around each `liveDeadOf` walk.
 let joinPinNames: string[] = []
 let joinPinTys: i32[] = []
-let joinPinChainN: string[][] = []
-let joinPinChainT: i32[][] = []
+let joinPinRow = -1
 
 // Test `ix`'s verdict at the binding `joinDeadLeavesAt` walks under: an `is` test's rule
 // (`isVerdictAt`) over its operand and pattern there; `TEST_MAYBE` where either stays open.
 function joinPinVerdict(ix: i32, _k: i32): i32 {
   const n = nodeAt(ix)
   if !(n is IsExpr) || n.isFit >= 0 { return TEST_MAYBE }
-  const ot = nodeTyIxOf(n.isObj)
-  let pin = ot
-  for cn, i in joinPinChainN {
-    if pin >= 0 && i < joinPinChainT.length {
-      pin = substTyDeep(pin, cn, joinPinChainT[i])
-    }
-  }
+  const i = i32ListIndexOf(hdJoinTests[joinPinRow] ?? [], ix)
+  let pin = joinTestTy(joinPinRow, i, ix)
   if pin >= 0 { pin = substTyDeep(pin, joinPinNames, joinPinTys) }
   if pin < 0 || tyIsHole(pin) || tyHasTyVar(pin) || tyHasHole(pin) {
     return TEST_MAYBE
@@ -17230,8 +17304,7 @@ export function checkRelateCoreStateReset() {
   holeLetClosedRet = -1
   joinPinNames = []
   joinPinTys = []
-  joinPinChainN = []
-  joinPinChainT = []
+  joinPinRow = -1
   lookInFrom = 0
   ceCopyWatch = Map()
   ceCopyClash = []
