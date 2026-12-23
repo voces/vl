@@ -571,13 +571,16 @@ function's caller.
 | `x as? T` | `T \| null` | gives `null` |
 | `x as T` | `T` | returns `null` from the enclosing function; over a union, returns the operand ([E8.6](#e8-6)) |
 
-Where the cast converts a number, `<why>` is that number and its fault: `1.5 is not a whole number`
-for a fraction or NaN, and `300 is out of range` for any other value `T` does not hold. An integer
-is written in full, an `f64` to 12 significant digits and an `f32` to 7, so a value that close to a
-whole number reads as one. Where it selects a union's member
-([E8.6](#e8-6)) or tests for a literal type, `<why>` is `not of that type`. A cast of a type
-parameter follows the type it has in that call, and `not of that type` is the answer for a type
-that is no number.
+| the cast | `<why>` |
+| --- | --- |
+| converts a number that is a fraction or NaN | `1.5 is not a whole number` |
+| converts any other number `T` does not hold | `300 is out of range` |
+| selects a union's member ([E8.6](#e8-6)), tests for a literal type, or has an operand that is no number | `not of that type` |
+
+A cast of a type parameter follows the type it has in that call. A whole number below 2^64 is
+written in full. Any other `f64` is rounded to 12 significant digits and an `f32` to 7, and a
+fraction that rounds to a whole number says so: `0.29 * 100.0` is `29 (rounded) is not a whole
+number`. `<file>` is the path from the entry file's directory.
 
 ```vl
 function whole(u: string | i32): i32 { return u as! i32 }
@@ -585,7 +588,13 @@ print(whole(4)) // prints 4
 print(whole("x")) // traps: as! i32 at main.vl:1:53: not of that type
 ```
 
-> Status: partial: in a function whose operand is a type parameter, a cast to a type other than a number, or from `T | null`, traps with no message.
+```vl
+function half(n: i32): f64 { return (n as f64) / 2.0 }
+print(half(4) as! i32) // prints 2
+print(half(3) as! i32) // traps: as! i32 at main.vl:3:19: 1.5 is not a whole number
+```
+
+> Status: partial: where the operand's type is or contains a type parameter, or its parameter has no annotation, a failed cast to a type other than a number, or from a union such as `T | null` or `T | string`, traps with no message.
 
 A bare `as` that can fail is legal only in a function whose return type admits what it returns:
 `null`, or, over a union, the operand's other members.

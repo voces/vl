@@ -1281,18 +1281,10 @@ function printDecimal(x: Opnd, p: OVar) {
 
 function ten(): Opnd { return oiOf(I64(), 10) }
 
-// Splits float `x` for `printNumber`: `v` its digits as a whole number, its first digit at power
-// `pw`, and `pos` the digits ahead of the point. Twelve digits, seven under `single`. Leaves the
-// block labelled `end` with NaN or an infinity printed. `x` is not 0, which every cast holds.
-function floatDigits(
-  v: OVar,
-  pw: OVar,
-  pos: OVar,
-  single: OVar,
-  x: OVar,
-  lim: OVar,
-  end: i32,
-) {
+// The sign and the special values of the float `v` holds the bits of, for `printNumber`. NaN or
+// an infinity is printed and leaves the block labelled `end`; a whole value below 2^64 becomes the
+// integer `v`, its `kind` 0; `x` is the size of any other.
+function floatParts(v: OVar, kind: OVar, x: OVar, end: i32) {
   set(x, instr(F64(), 0xbf, [v]))
   const nan = test("ne", x, x)
   open()
@@ -1309,9 +1301,33 @@ function floatDigits(
   printText("Infinity")
   hb[hb.length - 1].push(br(end))
   when(inf, close())
+  const whole = instr(
+    BOOL(),
+    0x71,
+    [
+      test("eq", instr(F64(), 0x9d, [x]), x),
+      test("lt", x, f64(18446744073709551616.0)),
+    ],
+  )
+  open()
+  set(v, instr(I64(), 0xb1, [x]))
+  set(kind, i32(0))
+  when(whole, close())
+}
+
+// Rounds `x`, above 0, to twelve digits, or seven where `kind` is 2: `v` those digits as a whole
+// number, `pw` the power of ten of the first, and `pos` how many stand ahead of the point.
+function floatDigits(
+  v: OVar,
+  pw: OVar,
+  pos: OVar,
+  kind: OVar,
+  x: OVar,
+  lim: OVar,
+) {
   set(pw, oiOf(I64(), 100000000000))
   set(pos, i32(12))
-  const short = test("eq", single, i32(2))
+  const short = test("eq", kind, i32(2))
   open()
   set(pw, oiOf(I64(), 1000000))
   set(pos, i32(7))
@@ -1336,25 +1352,37 @@ function floatDigits(
 }
 
 // Prints number `v` as `print` lays it out: an integer where `kind` is 0, else the bits of an f64,
-// rounded to twelve digits, or to seven where `kind` is 2, an f32 widened. `floats` says whether
-// the program can hand it a float. Its locals start at slot `at`.
+// an f32 widened where it is 2. A whole number is printed in full and a fraction rounded
+// (`floatDigits`), marked where the rounding leaves no fraction. `floats` says whether the program
+// can hand it a float. Its locals start at slot `at`.
 function printNumber(v: OVar, kind: OVar, floats: boolean, p: OVar, at: i32) {
   const pw = local(I64(), at)
   const pos = local(I32(), at + 1)
   const i = local(I32(), at + 2)
   const e = local(I32(), at + 3)
+  const x = if floats { local(F64(), at + 4) } else { pw }
   open()
   set(pw, oiOf(I64(), 1))
   set(pos, i32(1))
   set(i, i32(0))
   set(e, i32(0))
-  const isInt = eqz(kind)
+  const given = eqz(kind)
   open()
   const neg = test("lt", v, oiOf(I64(), 0))
   open()
   printText("-")
   set(v, op(I64(), "sub", oiOf(I64(), 0), v))
   when(neg, close())
+  if floats {
+    const ints = close()
+    open()
+    floatParts(v, kind, x, 10)
+    put(sIf(given, ints, close(), -1, true))
+  } else {
+    when(given, close())
+  }
+  const isInt = eqz(kind)
+  open()
   open()
   exitIf(instr(BOOL(), 0x54, [instr(I64(), 0x80, [v, pw]), ten()]), 6)
   set(pw, op(I64(), "mul", pw, ten()))
@@ -1363,15 +1391,7 @@ function printNumber(v: OVar, kind: OVar, floats: boolean, p: OVar, at: i32) {
   if floats {
     const ints = close()
     open()
-    floatDigits(
-      v,
-      pw,
-      pos,
-      kind,
-      local(F64(), at + 4),
-      local(F64(), at + 5),
-      10,
-    )
+    floatDigits(v, pw, pos, kind, x, local(F64(), at + 5))
     const far = instr(
       BOOL(),
       0x72,
@@ -1431,7 +1451,25 @@ function printNumber(v: OVar, kind: OVar, floats: boolean, p: OVar, at: i32) {
     printText("+")
     put(sIf(down, minus, close(), -1, true))
     printDecimal(e, p)
-    when(sci, close())
+    const exps = close()
+    open()
+    // No point was printed: a fraction, which is below 2^53, lost its own to the rounding.
+    const lost = instr(
+      BOOL(),
+      0x71,
+      [
+        instr(
+          BOOL(),
+          0x71,
+          [test("ne", kind, i32(0)), test("le", i, pos)],
+        ),
+        test("lt", pos, i32(18)),
+      ],
+    )
+    open()
+    printText(" (rounded)")
+    when(lost, close())
+    put(sIf(sci, exps, close(), -1, true))
   }
   put({ bkLabel: 10, bkBody: close(), bkOut: -1 })
 }
