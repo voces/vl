@@ -12,6 +12,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 |---|---|
 | [`views`](views.md) | a value stored at one row and read at another goes through a view, never a copy |
 | [`mod-check`](mod-check.md) | a module's check is a function of its source and what it reads from its imports; a compile reads a kept check under the same key instead of checking the module again |
+| [`modules`](modules.md) | each exported name has one binding that every import reads, and one function reads an import clause |
 | [`fn-family`](fn-family.md) | a function value created in a keyed unit names its declaration and the creator's key; fnrep resolves its unit at each decided signature |
 
 ## Lifecycle
