@@ -15,7 +15,9 @@ import { quoteLex } from "./emit_base"
 import { internAtom } from "./emit_lit_atoms"
 import { i32ToStr } from "./ast"
 import {
+  LANDS_APART,
   fnSetAlikeAnswer,
+  isLandsApart,
   listArmHeapOf,
   listIsArmTag,
   listLeafTyOf,
@@ -1475,6 +1477,11 @@ function isBoxTagOf(m: i32, base: i32): i32 {
 // relation passes, so there one passes by value only where it is stored as the tested type is,
 // which the narrowed read reads.
 function isAnswer(c: IsClass, ms: i32[], ts: i32[], mode: i32) {
+  if mode >= IS_BELOW
+    && isLandsApart(c.icMs[0], ms, ts[0], mode / IS_BELOW) == LANDS_APART {
+    c.icAns = IS_NEVER
+    return 0
+  }
   const q = typeTest(c.icMs, ms, ts, isByContents(mode))
   if mode == IS_ARM && !q.ttNull[0] {
     let any = false
@@ -1723,64 +1730,10 @@ function isAllStoredAs(r: i32, m: i32, tos: i32[]): boolean {
 // `r`, is lowered: `IS_ROOT`, or `IS_ARM` where its arm reads a value a member stored apart may hold.
 // -1, the refusal recorded, where that value cannot be left to the `else`.
 export function isRootMode(at: i32, v: i32, r: i32, t: i32, fnIx: i32): i32 {
-  const to = typeArmReads(
-    at,
-    v,
-    t,
-    0,
-    if fnIx >= 0 { [fnIx] } else { startStmts },
-  ).arTy
+  const to = typeArmReads(at, v, t, if fnIx >= 0 { [fnIx] } else { startStmts })
   const m = isApart(v, r, t, to, true, IS_ROOT)
   if m >= 0 { return emitFailAt(testWhy("is", t, [m]), at) }
   return if isApart(v, r, t, to, false, IS_ROOT) >= 0 { IS_ARM } else { IS_ROOT }
-}
-
-// `isRootMode` of test `at` of the field `depth` records below its holder, of type `v`, asked as
-// `t`: by its contents where every value that passes can then be read, else as an operand.
-export function isAskMode(at: i32, v: i32, t: i32, depth: i32, fnIx: i32): i32 {
-  const a = typeArmReads(
-    at,
-    v,
-    t,
-    depth,
-    if fnIx >= 0 { [fnIx] } else { startStmts },
-  )
-  if a.arTy < 0 { return IS_PART + depth * IS_BELOW }
-  // An arm the checker lets no value reach takes what the relation passes.
-  if a.arNever { return IS_ROOT + depth * IS_BELOW }
-  let mode = IS_PART
-  let i = 0
-  while i < a.arFrom.length {
-    const m = a.arFrom[i]
-    const as = a.arAs[i]
-    const r = repNodeOfTy(m)
-    if isApart(m, r, a.arInto, as, true, IS_ROOT) >= 0 {
-      return emitFailAt(testWhy("is", a.arInto, [m]), at)
-    }
-    if isApart(m, r, a.arInto, as, false, IS_ROOT) >= 0 {
-      mode = IS_ARM
-    } else if mode == IS_PART
-      && isApart(m, r, a.arInto, as, false, IS_PART) >= 0 {
-      mode = IS_ROOT
-    }
-    i = i + 1
-  }
-  return mode + depth * IS_BELOW
-}
-
-// What the types alone settle of test `at` of a field read as type `v` at rep `r`: never only where
-// its arm then reads the field, which a list that passes by its contents alone could not be read as.
-export function isAskStatic(at: i32, v: i32, r: i32, t: i32, fnIx: i32): i32 {
-  const p = isStaticAns(v, r, t)
-  if p != IS_NEVER { return p }
-  const a = typeArmReads(
-    at,
-    v,
-    t,
-    0,
-    if fnIx >= 0 { [fnIx] } else { startStmts },
-  )
-  return if a.arIdle { IS_TEST } else { p }
 }
 
 // Why the cast of a value of type `v` at rep `r` to `t`, yielded at rep `out`, cannot yield every

@@ -12,7 +12,6 @@ import {
   tyTestMemberFit,
 } from "./check_relate_core"
 import {
-  TY_NEVER,
   TY_STR,
   TyArray,
   TyFunc,
@@ -32,7 +31,6 @@ import {
   tySame,
   tyToStrUser,
 } from "./check_types"
-import { mkUnionTy } from "./check_union_mint"
 import {
   flattenVariantsInto,
   isNullTy,
@@ -55,20 +53,15 @@ import { narrowedFromTyOf, nodeTyIxOf } from "./check_node_tys"
 import { isThenCase, isThenTy } from "./check_narrow_flow"
 import {
   BinExpr,
-  Call,
   Ident,
   IfStmt,
   Index,
   IsExpr,
-  LetDecl,
   Member,
   NullLit,
   Paren,
-  RetStmt,
   elseIfLink,
   nodeAt,
-  nodeChildrenPush,
-  nodeChildrenPushRev,
   nodeSpineChildren,
   unwrapParen,
 } from "./ast"
@@ -285,51 +278,6 @@ export function typeAskOfField(nm: string, t: i32): i32 {
   return mkObjTy([nm], [t])
 }
 
-// The field a test of holder type `v` at `t` asks of, `depth` records down: its type over every member
-// of `v`, that type's members, and the type it is tested at.
-type AskedField = { taOwn: i32, taFrom: i32[], taInto: i32 }
-
-function typeAsked(v: i32, t: i32, depth: i32): AskedField {
-  let from = typeMembers([v])
-  let into = t
-  let i = 0
-  while i < depth {
-    const o = tyAt(into)
-    const nm = if o is TyObj { o.objFieldNames[0] } else { "" }
-    into = if o is TyObj { o.objFieldTypes[0] } else { into }
-    from = typeFieldsOf(from, nm)
-    i = i + 1
-  }
-  const ms = typeMembers(from)
-  const own = if depth == 0 { v } else if ms.length == 1 { ms[0] } else { mkUnionTy(from) }
-  return { taOwn: own, taFrom: ms, taInto: into }
-}
-
-// Whether a number literal of `t` lands on one member of that field and passes another where its record
-// stands alone (T3.3), so the records cannot be asked apart.
-export function typeLandsApart(v: i32, t: i32, depth: i32): boolean {
-  const f = typeAsked(v, t, depth)
-  const q = typeTest(f.taFrom, f.taFrom, [f.taInto], false)
-  let i = 0
-  while i < q.ttMs.length {
-    const own = typeTest([q.ttMs[i]], [q.ttMs[i]], [f.taInto], false)
-    if own.ttFit[0] != q.ttFit[i] { return true }
-    i = i + 1
-  }
-  return false
-}
-
-// The type each member of `ms` that declares field `nm` declares it at.
-function typeFieldsOf(ms: i32[], nm: string): i32[] {
-  const out: i32[] = []
-  for m in typeMembers(ms) {
-    const o = tyAt(m)
-    const f = if o is TyObj { objFieldType(o, nm) } else { -1 }
-    if f >= 0 { out.push(f) }
-  }
-  return out
-}
-
 // Whether number type `m` holds the integer `text` exactly.
 function typeHolds(m: i32, text: string): boolean {
   const p = primNameOf(if tyAt(m) is TyLit { litSetBaseTy(m) } else { m })
@@ -380,126 +328,17 @@ function typePart(q: TypeTest, nm: string, from: i32[], to: i32) {
   return 0
 }
 
-// How the arm of test `at` reads the field it asks of (`typeAsked`): `arTy` the type, -1 where nothing
-// does; `arFrom` that field's members and `arAs` the type each is read at after the test; `arInto` the
-// tested type; `arIdle` no read of the whole field follows it, `arNever` one the checker leaves no value.
-export type ArmReads = {
-  arTy: i32,
-  arFrom: i32[],
-  arAs: i32[],
-  arInto: i32,
-  arIdle: boolean,
-  arNever: boolean,
-}
-
-export function typeArmReads(
-  at: i32,
-  v: i32,
-  t: i32,
-  depth: i32,
-  within: i32[],
-): ArmReads {
-  const f = typeAsked(v, t, depth)
-  const arm = typeArmTy(at, f.taOwn, f.taInto, within)
-  const to = if arm >= 0 { typeReadAfter(at, arm, within) } else { READ_NONE }
-  const as: i32[] = []
-  for m in f.taFrom { as.push(if to < 0 || to == f.taOwn { m } else { to }) }
-  return {
-    arTy: arm,
-    arFrom: f.taFrom,
-    arAs: as,
-    arInto: f.taInto,
-    arIdle: to == READ_NONE,
-    arNever: to == READ_NEVER,
-  }
-}
-
 // The type the arm of a passed test `at` of `t` reads its operand, of type `v`, at: `v` itself where
 // the test narrows its fields alone, -1 where nothing in the body `within` reads it.
-function typeArmTy(at: i32, v: i32, t: i32, within: i32[]): i32 {
+export function typeArmReads(at: i32, v: i32, t: i32, within: i32[]): i32 {
   const n = nodeAt(at)
   if !(n is IsExpr) || v < 0 || t < 0 { return -1 }
   const nm = rootNameOf(n.isObj)
   let read = false
-  for b in within {
-    read = read || nm != "" && readsName(b, nm, at) && !isValueOnly(b, at)
-  }
+  for b in within { read = read || nm != "" && readsName(b, nm, at) }
   if !read { return -1 }
   isThenCase(v, t, at, true, -1)
   return if isThenTy >= 0 { isThenTy } else { v }
-}
-
-// The type the first whole read after field test `at` loads its place at, where the test narrowed it:
-// `arm` where that is open, `READ_NONE` where only its fields are read or tested, and `READ_NEVER`
-// where the checker leaves it no value.
-const READ_NONE = -1
-const READ_NEVER = -2
-
-function typeReadAfter(at: i32, arm: i32, within: i32[]): i32 {
-  const n = nodeAt(at)
-  if !(n is IsExpr) { return READ_NONE }
-  let past = false
-  for b in within {
-    const open: i32[] = [b]
-    while open.length > 0 {
-      const ix = open.pop() ?? -1
-      if ix == at {
-        past = true
-      } else if past && isSamePlace(ix, n.isObj) && loadsNarrowed(ix) {
-        const t = closedTyAt(ix)
-        if t == TY_NEVER { return READ_NEVER }
-        return if t >= 0 { t } else { arm }
-      } else if ix >= 0 && !(past && readsInPlace(ix, n.isObj)) {
-        nodeChildrenPushRev(ix, open)
-      }
-    }
-  }
-  return READ_NONE
-}
-
-// Whether node `ix` takes a field of record place `at`, or tests that place.
-function readsInPlace(ix: i32, at: i32): boolean {
-  const m = nodeAt(ix)
-  if m is IsExpr { return isSamePlace(m.isObj, at) }
-  if !(m is Member) || !isSamePlace(m.memObj, at) { return false }
-  const t = closedTyAt(m.memObj)
-  return t >= 0 && !(tyAt(t) is TyArray)
-}
-
-// The type the checker reads node `ix` at, or -1 where an instance decides it.
-function closedTyAt(ix: i32): i32 {
-  const t = nodeTyIxOf(ix)
-  return if t >= 0 && !tyHasTyVar(t) && !tyHasHole(t) { t } else { -1 }
-}
-
-// Whether `a` and `b` name one field of one variable.
-function isSamePlace(a: i32, b: i32): boolean {
-  if a < 0 || b < 0 { return false }
-  const x = nodeAt(unwrapParen(a))
-  const y = nodeAt(unwrapParen(b))
-  if x is Ident && y is Ident { return x.identName == y.identName }
-  return x is Member
-    && y is Member
-    && x.memProp == y.memProp
-    && isSamePlace(x.memObj, y.memObj)
-}
-
-// Whether test `at`, below `root`, is a value a call, a declaration or a `return` takes: no read is
-// narrowed by one that is no part of a condition.
-function isValueOnly(root: i32, at: i32): boolean {
-  const open: i32[] = [root]
-  while open.length > 0 {
-    const ix = open.pop() ?? -1
-    const n = if ix >= 0 { nodeAt(ix) } else { null }
-    const from = open.length
-    if n != null { nodeChildrenPush(ix, open) }
-    for k in open.slice(from, open.length) {
-      if k >= 0 && unwrapParen(k) == at && !(n is Paren) {
-        return n is Call || n is LetDecl || n is RetStmt
-      }
-    }
-  }
-  return false
 }
 
 // The name at the root of place `ix`, or "" for a value no name holds.
@@ -547,7 +386,8 @@ function loadsNarrowed(ix: i32): boolean {
   while x >= 0 {
     if narrowedFromTyOf(x) >= 0 { return true }
     const n = nodeAt(x)
-    if n is Ident { return closedTyAt(x) < 0 }
+    const t = nodeTyIxOf(x)
+    if n is Ident { return t < 0 || tyHasTyVar(t) || tyHasHole(t) }
     const kids = nodeSpineChildren(x)
     x = if kids.length > 0 { kids[0] } else { -1 }
   }

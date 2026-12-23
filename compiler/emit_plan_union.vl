@@ -400,7 +400,7 @@ import {
 import { declOrigOf, identDeclOf, nodeSrcOf, sidOfNode } from "./symbols"
 import { litTyOfExpr } from "./check_match_desugar"
 import { assignable, tyFitKind, writeMemberTy } from "./check_relate_core"
-import { typeAskOfField, typeLandsApart } from "./check_type_test"
+import { typeAskOfField, typeTest } from "./check_type_test"
 import { instIsTestAt } from "./inst_is"
 import { mapShapeAt } from "./emit_plan_map"
 import { recArmMisarmedText, recArmOf } from "./check_union_arm"
@@ -830,10 +830,58 @@ export function isHolderOf(obj: i32, t: i32, fnIx: i32): IsHolder | null {
     }
     m = nodeAt(r)
   }
-  if out == null || typeLandsApart(out.ihTy, out.ihAsk, out.ihDepth) {
-    return null
+  if out == null { return null }
+  const ms = typeTest([out.ihTy], [], [], true).ttMs
+  for m in ms {
+    if isLandsApart(m, ms, out.ihAsk, out.ihDepth) == LANDS_PARTLY {
+      return null
+    }
   }
   return out
+}
+
+// Whether a number literal of record test `t` lands on another of holder members `all` than `m` (T3.3),
+// where `m` alone would take it, by the field it asks of `depth` records down: `LANDS_APART` where that
+// field is a record none of whose values pass.
+export const LANDS_HERE = 0
+export const LANDS_PARTLY = 1
+export const LANDS_APART = 2
+
+export function isLandsApart(m: i32, all: i32[], t: i32, depth: i32): i32 {
+  let own = [m]
+  let fs = all
+  let into = t
+  let i = 0
+  while i < depth {
+    const o = tyAt(into)
+    if !(o is TyObj) { return LANDS_HERE }
+    own = fieldTysOf(own, o.objFieldNames[0])
+    fs = fieldTysOf(fs, o.objFieldNames[0])
+    into = o.objFieldTypes[0]
+    i = i + 1
+  }
+  const q = typeTest(own, fs, [into], false)
+  let some = false
+  let every = true
+  let k = 0
+  while k < q.ttMs.length {
+    const alone = typeTest([q.ttMs[k]], [q.ttMs[k]], [into], false)
+    some = some || alone.ttFit[0] != q.ttFit[k]
+    every = every && q.ttFit[k] == 0 && tyAt(q.ttMs[k]) is TyObj
+    k = k + 1
+  }
+  return if !some { LANDS_HERE } else if every { LANDS_APART } else { LANDS_PARTLY }
+}
+
+// The members of the type each record of `ms` that declares field `nm` declares it at.
+function fieldTysOf(ms: i32[], nm: string): i32[] {
+  const out: i32[] = []
+  for m in ms {
+    const o = tyAt(m)
+    const f = if o is TyObj { objFieldType(o, nm) } else { -1 }
+    if f >= 0 { out.push(f) }
+  }
+  return typeTest(out, [], [], true).ttMs
 }
 
 // Whether a read of field `nm` keeps the type its member of union `ms` declares under a passed test
