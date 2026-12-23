@@ -18,8 +18,10 @@ const realTimers: Timers = {
 };
 
 export type LatestWins = {
-  /** Arms (or re-arms) the debounce for `key`. */
-  schedule: (key: string) => void;
+  /** Arms (or re-arms) the debounce for `key`, `delayMs` when it is not the scheduler's own. */
+  schedule: (key: string, delayMs?: number) => void;
+  /** Whether a check of `key` is armed and has not started. */
+  waiting: (key: string) => boolean;
   /** Drops a pending debounce for `key`, as when its document closes. */
   cancel: (key: string) => void;
 };
@@ -53,7 +55,7 @@ export const latestWins = (
   };
 
   return {
-    schedule: (key) => {
+    schedule: (key, ms = delayMs) => {
       const h = armed.get(key);
       if (h !== undefined) timers.clear(h);
       armed.set(
@@ -61,9 +63,10 @@ export const latestWins = (
         timers.set(() => {
           armed.delete(key);
           void start(key);
-        }, delayMs),
+        }, ms),
       );
     },
+    waiting: (key) => armed.has(key),
     cancel: (key) => {
       const h = armed.get(key);
       if (h !== undefined) timers.clear(h);
