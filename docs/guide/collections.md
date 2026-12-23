@@ -153,7 +153,7 @@ print(total(circles)) // prints 1
 * A `readonly T[]` never converts back to `T[]`.
 
 `readonly {[K]: V}` and `readonly Set<T>` are the same kind of view of a map or a set. They
-refuse `m[k] = v`, `set`, `add`, `delete` and `clear`. A `readonly Set<T>` takes only a `Set<T>`.
+refuse `m[k] = v`, `set`, `add`, `delete` and `clear`.
 
 ## A list or map does not widen on its own
 
@@ -187,8 +187,11 @@ names["a"] = "Ada"
 print(filled(names)) // prints 1
 ```
 
-An `i32` is stored differently from an `i32 | null`, so a map of one is not viewed as a map of the
-other. Build the map at the wider type instead. Viewing a map of `i32` as `f64`, as a list can be,
+A set can be read the same way. A `Set<string>` passed as a `readonly Set<string | null>` is the same set, and
+`has(null)` on it is `false`.
+
+An `i32` is stored differently from an `i32 | null`, so a map or set of one is not viewed as a map
+or set of the other. Build it at the wider type instead. Viewing a map of `i32` as `f64`, as a list can be,
 is not built yet.
 
 ## Spread and rest parameters
