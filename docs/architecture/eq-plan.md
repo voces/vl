@@ -90,7 +90,8 @@ with its own model of the relation.
 - A record shape is told apart by its fields' reps, and types with one rep make one shape: `{f: i32}` beside
   `{f: 1 | 2}`, and `{f: "a" | "b"}` beside `{f: "a" | "c"}`. It goes when a shape is told by its field types.
 - A record with a nested record whose type lists its fields in another order than the row it is stored at has no
-  readable row (`ir_eq.vl:eqRecRow`), so its compare with such a twin is refused at emit.
+  readable row (`ir_eq.vl:eqRecRow`), so its compare with such a twin is refused at emit. It goes when
+  `eqRecRow` matches a nested record by field name.
 - A declared-type record pair of two shapes whose fields overlap (`{f: i32}` beside
   `{f: i32 | null}`) compares field by field: `recEqFieldsAt`,
   `check_operators.vl:recEqTypedChain` and `ir_eq.vl:eqDeclaredMeet` judge the declared types, not the
