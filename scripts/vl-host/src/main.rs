@@ -2918,7 +2918,6 @@ fn arm_compile(g: &mut Guest, record: &str) -> Result<()> {
     let num = |key| record_field(record, key).and_then(|v| v.parse::<i32>().ok());
     arm_check(g)?;
     let require = std::env::var("VL_IR_REQUIRE_CLAIM").is_ok_and(|v| !v.is_empty() && v != "0");
-    let core = std::env::var("VL_CORE").is_ok_and(|v| v == "new");
     // The third column is `Guest::switch`'s `flag`.
     for (name, on, flag) in [
         ("setEmitNames", has("names") || has("source-map"), ""),
@@ -2926,7 +2925,6 @@ fn arm_compile(g: &mut Guest, record: &str) -> Result<()> {
         ("setImportMemory", has("import-memory"), "--import-memory"),
         ("setTestEmitRefusal", has("test-emit-refusal"), "--test-emit-refusal"),
         ("setRequireClaim", require, "$VL_IR_REQUIRE_CLAIM"),
-        ("setCoreNew", core, "$VL_CORE"),
     ] {
         if on {
             g.switch(name, 1, flag)?;
@@ -2977,10 +2975,19 @@ fn arm_build(g: &mut Guest, record: &str) -> Result<()> {
     Ok(())
 }
 
-/// Arms the instruments every compiler instance's reports read, a compile's or a check's: the
+/// Picks the compiler's core: `VL_CORE=new` checks and compiles with the one in `compiler/core/`.
+fn arm_core(g: &mut Guest) -> Result<()> {
+    if std::env::var("VL_CORE").is_ok_and(|v| v == "new") {
+        g.switch("setCoreNew", 1, "$VL_CORE")?;
+    }
+    Ok(())
+}
+
+/// Arms what every compiler instance reads, a compile's or a check's: its core, the
 /// classifier census and `$VL_TEST_FAULT`'s test-only faults, whose spec
 /// goes over a byte at a time, then 0 (`compiler/test_fault.vl`).
 fn arm_check(g: &mut Guest) -> Result<()> {
+    arm_core(g)?;
     if knob_on("VL_CLS_CENSUS") {
         g.switch("setClsCensus", 1, "")?;
     }
@@ -5801,6 +5808,7 @@ fn compile_test_file_cold(
 ) -> Result<std::result::Result<Vec<u8>, String>> {
     g.stage_argv(["test", path].into_iter().chain(flags.split('\n')))?;
     g.stage_vl_root_and_cwd()?;
+    arm_core(&mut g)?;
     g.call("cliTestPoolStage", 2)?;
     let mut bytes: Option<Vec<u8>> = None;
     let mut printed = String::new();
