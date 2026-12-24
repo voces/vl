@@ -27,6 +27,7 @@ import {
   elem,
   empty,
   field,
+  global,
   k,
   let_,
   local,
@@ -63,6 +64,7 @@ const JS = "import { readFileSync } from 'fs';"
   + "try { const m = new WebAssembly.Module(b.subarray(at, at + n));"
   + "try { const e = new WebAssembly.Instance(m, { imports }).exports;"
   + "if (e.g0 && e.g1) out.push(e.g0.value === e.g1.value);"
+  + "if (e.make) last = e.make();"
   + "for (const f in e) if (e[f].call) out.push(e[f](last) === last)"
   + "} catch (x) { out.push(x instanceof WebAssembly.RuntimeError ? 'trap' : String(x)) } } catch (x) { out.push(String(x)) }"
   + "at += n; console.log(out.join(' ')) }"
@@ -258,7 +260,44 @@ it("keeps a record whole that the host can tell from a copy", () => {
   ).toEqual(
     "7 0 true | 7 0 true | 0",
   )
-  // A function it calls.
+  // Functions it calls: `make` returns the record that `got` reads from a global, `first` reads one.
+  const outside = none(["same", "make", "got", "first", "start"], () => {
+    start("same", R.pair)
+    const p = param(R.pair)
+    ret(ovOf(p))
+    const same = done()
+    const again = (v: i32): i32 => kept(R.pair, call(R.pair, at(0), [R.pair], [ovOf(v)]))
+    start("make", R.pair)
+    const v = kept(R.pair, rec(R.pair, k(3), k(1)))
+    setGlobal(0, R.pairN, ovOf(again(v)))
+    ret(ovOf(again(v)))
+    const make = done()
+    start("got", R.pair)
+    ret(raw(R.pair, "ref.cast", R.pairTy, [global(0, R.pairN)]))
+    const got = done()
+    start("first", R.i)
+    const f = param(R.pair)
+    ret(field(R.i, ovOf(f), 0))
+    const first = done()
+    const six = (): Opnd => rec(R.pair, k(6), k(1))
+    return [
+      same,
+      make,
+      got,
+      first,
+      startOf(
+        [
+          () => field(R.i, call(R.pair, at(0), [R.pair], [six()]), 0),
+          () => call(R.i, at(3), [R.pair], [six()]),
+        ],
+      ),
+    ]
+  })
+  outside.globals = 1
+  outside.exports = ["got", "first", "make"]
+  expect(both(outside)).toEqual(
+    "6 6 true false false | 6 6 true false false | 0",
+  )
   const exported = told("hold", () => [R.i, R.pair])
   exported.exports = ["id"]
   expect(
@@ -338,7 +377,12 @@ it(
   "knows that a write through a parent, or another rep, reaches a record",
   () => {
     // `put` writes a pair; `reads(a, b)` hands it `a` and reads `b`, the same record.
+    // A first call hands over records nothing else holds.
     const through = (other: () => i32): Case => none(["put", "reads", "start"], () => {
+      const five = (): Opnd => {
+        const second = if other() == R.flags { let_(R.b, { poOp: "gt", poArgs: [k(1), k(0)] }) } else { k(1) }
+        return rec(other(), k(5), second)
+      }
       start("put", R.i)
       const p = param(R.pair)
       stmt({ sfV: ovOf(p), sfIx: 0, sfSrc: k(9), sfPark: false })
@@ -355,17 +399,17 @@ it(
         done(),
         startOf(
           [
+            () => call(R.i, at(1), [other(), other()], [five(), five()]),
             () => {
-              const second = if other() == R.flags { let_(R.b, { poOp: "gt", poArgs: [k(1), k(0)] }) } else { k(1) }
-              const v = kept(other(), rec(other(), k(5), second))
+              const v = kept(other(), five())
               return call(R.i, at(1), [other(), other()], [ovOf(v), ovOf(v)])
             },
           ],
         ),
       ]
     })
-    expect(both(through(() => R.child))).toEqual("9 | 9 | 0")
-    expect(both(through(() => R.flags))).toEqual("9 | 9 | 0")
+    expect(both(through(() => R.child))).toEqual("5 9 | 5 9 | 0")
+    expect(both(through(() => R.flags))).toEqual("5 9 | 5 9 | 0")
   },
 )
 
