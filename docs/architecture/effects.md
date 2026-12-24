@@ -49,14 +49,15 @@ read at the narrowed type and never delivered at it (spec [N1.2](../spec/narrowi
 whether or not a later write can reach it. `compiler/check_narrow_flow.vl:narWideDecl` answers the
 declared type of such a place, or of a field, element or value of one, and
 `compiler/check_narrow_flow.vl:narHandedParts` lists the places an expression hands on (arms,
-`break` values, `??`, `!`, list `+`). Two readers share them: a delivery with a destination type is
+`break` values, `??`, `!`, list `+`). Two readers share them. A delivery with a destination type is
 refused where the declared type does not fit it
-(`compiler/check_narrow_flow.vl:narListDeliveryErr`), and one without, an un-annotated binding,
-result or first store, takes the declared type through its joins and literals
-(`compiler/check_narrow_flow.vl:narUntypedTy`). Gaps: a list's element narrowing still has a second
-answer, by its live key (`compiler/check_narrow_flow.vl:narListSlotDecl`); a place read back out of
-a literal or through a method, a type parameter's place and an open list's first element are
-delivered at the narrowed type.
+(`compiler/check_narrow_flow.vl:narListDeliveryErr`). Where no type is written, in an un-annotated
+binding, result or first store, each place is asked for at its declared type before it is checked
+(`compiler/check_narrow_flow.vl:narAskDeclared`), so the joins and literals around it are typed over
+that type. A delivery's list may still answer by its live element key
+(`compiler/check_narrow_flow.vl:narListSlotDecl`). A loop variable, a place read back out of a
+literal or through a method, a type parameter's place and an open list's first element are not
+asked about, and are delivered at the narrowed type.
 
 **Captures.** A nested function that may run outside the call that makes it, by being
 returned, stored or handed on, loses every captured path narrowing

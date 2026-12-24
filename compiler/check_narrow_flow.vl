@@ -191,6 +191,9 @@ import {
 } from "./check_capture_widen"
 import { mkDerivedHole } from "./check_coal"
 import {
+  NAR_READ_ASKED,
+  NAR_READ_CONCAT,
+  NAR_READ_LIST,
   ambientCtorCalls,
   arrayCtorNote,
   ceHeldRow,
@@ -695,10 +698,8 @@ import {
   addTy,
   brandsApart,
   listArmFitAcrossReps,
-  mkArrayTy,
   mkListRowApart,
   mkNullableTy,
-  mkObjTy,
   newBrandName,
   nhInnerOpen,
   nomNameOfTy,
@@ -730,7 +731,7 @@ import {
   tyValOpen,
 } from "./check_types"
 import { mkUnionTy } from "./check_union_mint"
-import { breakValuesOf, joinLeavesOf } from "./check_unconsumed"
+import { breakValuesOf } from "./check_unconsumed"
 import {
   WeSet,
   callWriteShapes,
@@ -4526,6 +4527,9 @@ export function narListDeliveryErr(
   const s = nodeAt(ix)
   const parts = narHandedParts(ix)
   if parts.length > 0 {
+    if s is BinExpr && s.binOp == "+" && !narHoldsShared(nodeTyOf(ix)) {
+      return false
+    }
     let hitPart = false
     for l in parts {
       if narListDeliveryErr(l, nodeTyOf(l), dstTy) { hitPart = true }
@@ -4574,7 +4578,7 @@ export function narListDeliveryErr(
   const decl = narListSlotDecl(slot, name, rows, srcTy)
   if decl < 0 { return false }
   if narDeclFitsDst(decl, dstTy) {
-    narListDeclReads[ix] = true
+    narListDeclReads[ix] = NAR_READ_LIST
     return false
   }
   return narListDeliveryRefuse(ix, decl, dstTy, depth)
@@ -4593,8 +4597,7 @@ function narHandedParts(ix: i32): i32[] {
     if n is WhileStmt && n.whileBlk == 1 { tailValueLeaves(n.whileBody, parts) }
   } else if n is Unary && n.unOp == "p!" {
     parts.push(unwrapParen(n.unArg))
-  } else if n is BinExpr
-    && (n.binOp == "??" || n.binOp == "+" && narHoldsShared(nodeTyOf(ix))) {
+  } else if n is BinExpr && (n.binOp == "??" || n.binOp == "+") {
     parts.push(unwrapParen(n.binLeft))
     parts.push(unwrapParen(n.binRight))
   }
@@ -4654,89 +4657,45 @@ function narListSlotDecl(slot: i32, name: string, rows: i32, srcTy: i32): i32 {
   return decl
 }
 
-// The type of `srcExpr`, typed `ty`, where no type checks it: an un-annotated binding, an inferred
-// return, or a store into a place still open. Each place in it that `is` narrowed by its contents
-// is read at its declared type there (spec N1.2), and a join or literal over it is typed anew.
-export function narUntypedTy(srcExpr: i32, ty: i32): i32 {
-  const ix = unwrapParen(srcExpr)
-  if ix < 0 || ix >= P.nodes.length || ty < 0 { return ty }
-  const decl = narWideDecl(ix)
-  let t = decl
-  if decl >= 0 {
-    if narContentTy(nonNullTy(decl)) >= 0 { narListDeclReads[ix] = true }
-  } else {
-    const parts = narHandedParts(ix)
-    t = if parts.length > 0 { narUntypedJoin(ix, parts, ty) } else { narUntypedLit(ix, ty) }
-  }
-  if t == ty { return ty }
-  nodeTySetGrow(ix, t)
-  if srcExpr != ix { nodeTySetGrow(srcExpr, t) }
-  return t
-}
+// Asks that each place `e` hands on be read at its declared type (`narDeclaredRead`), since no type
+// checks `e`: an un-annotated binding, an inferred return, or a store into a place still open (spec
+// N1.2). Asked before `e` is checked, so its joins and literals are typed over that type.
+export function narAskDeclared(e: i32) { return narAskAs(e, NAR_READ_ASKED) }
 
-// `narUntypedTy` of the join `ix` of `parts`: `ty` unless a part is read at its declared type.
-function narUntypedJoin(ix: i32, parts: i32[], ty: i32): i32 {
+function narAskAs(e: i32, as: i32) {
+  const ix = unwrapParen(e)
+  if ix < 0 || ix >= P.nodes.length { return 0 }
   const n = nodeAt(ix)
-  let wide = false
-  const tys: i32[] = []
-  for p, i in parts {
-    const was = nodeTyOf(p)
-    let pt = narUntypedTy(p, was)
-    if pt != was { wide = true }
-    // The left of a `??` and the operand of a `!` yield no `null`.
-    if pt >= 0 && i == 0 && (n is Unary || n is BinExpr && n.binOp == "??") {
-      pt = nonNullTy(pt)
-    }
-    tys.push(pt)
-  }
-  if !wide { return ty }
-  let t = narJoinParts(tys)
-  // A loop that ends, or an `if` with no `else`, yields `null`.
-  if tyBearsNull(ty) && !tyBearsNull(t) { t = mkNullableTy(t) }
-  for j in joinLeavesOf(ix) { nodeTySetGrow(j, t) }
-  return t
-}
-
-// The join of the types `tys`, a part that never yields aside.
-function narJoinParts(tys: i32[]): i32 {
-  let t = -1
-  for p in tys {
-    if p >= 0 && p != TY_NEVER { t = if t < 0 { p } else { joinArmTys(t, p) } }
-  }
-  return t
-}
-
-// `narUntypedTy` of the record or list literal `ix`; a spread member is a copy.
-function narUntypedLit(ix: i32, ty: i32): i32 {
-  const n = nodeAt(ix)
-  const lt = tyAt(ty)
-  let wide = false
-  if n is ObjLit && lt is TyObj {
-    const tys: i32[] = []
-    for t in lt.objFieldTypes { tys.push(t) }
+  if n is Ident || n is Member || n is Index {
+    if !narListDeclReads.has(ix) { narListDeclReads[ix] = as }
+  } else if n is ObjLit {
     for f in n.objFields {
       const fn = nodeAt(f)
-      if fn is FieldInit {
-        const was = nodeTyOf(fn.fiValue)
-        const now = narUntypedTy(fn.fiValue, was)
-        if now != was {
-          for name, i in lt.objFieldNames {
-            if name == fn.fiName { tys[i] = now }
-          }
-          wide = true
-        }
-      }
+      if fn is FieldInit { narAskDeclared(fn.fiValue) }
     }
-    return if wide { mkObjTy(lt.objFieldNames, tys) } else { ty }
+  } else if n is ArrayLit {
+    for m in n.arrElems { narAskDeclared(m) }
+  } else {
+    const plus = n is BinExpr && n.binOp == "+"
+    for p in narHandedParts(ix) {
+      narAskAs(p, if plus { NAR_READ_CONCAT } else { as })
+    }
   }
-  if !(n is ArrayLit && lt is TyArray) { return ty }
-  const els: i32[] = []
-  for e in n.arrElems {
-    const was = nodeTyOf(e)
-    els.push(narUntypedTy(e, was))
-    if els[els.length - 1] != was { wide = true }
+  return 0
+}
+
+// The type the read `ix`, checked at `t`, yields: its declared type where that is asked for and
+// `is` narrowed the place by its contents, else `t`.
+export function narDeclaredRead(ix: i32, t: i32): i32 {
+  const as = narListDeclReads[ix] ?? 0
+  if as == 0 || t < 0 || as == NAR_READ_CONCAT && !narHoldsShared(t) {
+    return t
   }
-  return if wide { mkArrayTy(narJoinParts(els)) } else { ty }
+  const decl = narWideDecl(ix)
+  if decl < 0 { return t }
+  if narContentTy(nonNullTy(decl)) >= 0 { narListDeclReads[ix] = NAR_READ_LIST }
+  nodeTySetGrow(ix, decl)
+  return decl
 }
 
 // A place narrowed by `is` to a type its declared type stores wider fits it only by its current
