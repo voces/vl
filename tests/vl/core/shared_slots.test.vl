@@ -1,0 +1,123 @@
+// Records that one module puts in the lists of another (`compiler/core/writes.vl`): what may be written there,
+// and which module is told that it may not.
+
+import { expect, it } from "std:test"
+import { Text, use } from "../support/core_program"
+import { compiledAll } from "../support/core_programs"
+
+const T: Text = {
+  key: "t",
+  src: "type Q = { n: i32 }\ntype P = { q: Q }\nexport const all: P[] = []",
+  uses: [],
+}
+const WRITES: Text = {
+  key: "a",
+  src: "export function reset() { for p in all { p.q = { n: 0 } } }",
+  uses: [use("all", "t")],
+}
+const PUTS: Text = {
+  key: "b",
+  src: "export const w = { q: { n: 1, m: 2 } }\nexport function fill() { all.push(w) }",
+  uses: [use("all", "t")],
+}
+
+function main(src: string, uses: string[][]): Text {
+  return { key: "main", src, uses: uses.map((u) => use(u[0], u[1])) }
+}
+
+// What is wrong with the program of `texts`.
+function wrongIn(texts: Text[]): string {
+  return compiledAll(texts).wrong.map((w) => w.text).join("; ")
+}
+
+it("refuses a wider record at the put, where an import writes it", () => {
+  expect(
+    wrongIn(
+      [
+        T,
+        WRITES,
+        main(
+          "all.push({ q: { n: 1 } })\nconst w = { q: { n: 1, m: 2 } }\nall.push(w)\nreset()",
+          [["all", "t"], ["reset", "a"]],
+        ),
+      ],
+    ),
+  ).toEqual(
+    "an import writes a value of type {n: i32} to a {q: {n: i32}}, which may be this {q: {m: i32, n: i32}}, and would break its `q`",
+  )
+})
+
+it("refuses the write, where an import puts the wider record there", () => {
+  expect(
+    wrongIn(
+      [T, PUTS, main("fill()\nall[0].q = { n: 4 }", [["all", "t"], ["fill", "b"]])],
+    ),
+  ).toEqual(
+    "a {q: {n: i32}} held here may be the {q: {m: i32, n: i32}} that an import puts in one, and a value of type {n: i32} would break its `q`",
+  )
+})
+
+it("refuses the import that brings a write and a wider record together", () => {
+  expect(
+    wrongIn(
+      [T, WRITES, PUTS, main("fill()\nreset()", [["fill", "b"], ["reset", "a"]])],
+    ),
+  ).toEqual(
+    "a value of type {n: i32} that this import writes to a {q: {n: i32}} would break its `q` where that is the {q: {m: i32, n: i32}} that another import puts in one",
+  )
+})
+
+it("takes writes that every record in the list can hold", () => {
+  expect(
+    wrongIn(
+      [
+        T,
+        PUTS,
+        main(
+          "fill()\nall.push({ q: { n: 7 } })\nall[0].q.n = 40",
+          [["all", "t"], ["fill", "b"]],
+        ),
+      ],
+    ),
+  ).toEqual(
+    "",
+  )
+})
+
+it(
+  "names the import that calls the write, and a module's own put before an import's",
+  () => {
+    const set = {
+      key: "s",
+      src: "export function put(p, v) { p.q = v }",
+      uses: [],
+    }
+    const calls = {
+      key: "a",
+      src: "export function reset() { for p in all { put(p, { n: 0 }) } }",
+      uses: [use("all", "t"), use("put", "s")],
+    }
+    const reads = {
+      key: "c",
+      src: "export function count() { return all.length }",
+      uses: [use("all", "t")],
+    }
+    const own = "const w = { q: { n: 1, z: 2 } }\nall.push(w)\n"
+    const text = wrongIn(
+      [
+        T,
+        set,
+        calls,
+        reads,
+        PUTS,
+        main(
+          own + "print(count())\nfill()\nreset()",
+          [["all", "t"], ["count", "c"], ["fill", "b"], ["reset", "a"]],
+        ),
+      ],
+    )
+    expect(text).toEqual(
+      "an import writes a value of type {n: i32} to a {q: {n: i32}}, which may be this {q: {n: i32, z: i32}}, and would break its `q`",
+    )
+  },
+)
