@@ -36,7 +36,6 @@ import {
 } from "./emit_elab"
 import {
   fnParamsOfDecl,
-  idCanon,
   identDeclOf,
   instTemplateOf,
   memberDeclOf,
@@ -69,7 +68,6 @@ import {
 import { calleeCallOf } from "./check_cstr_rows"
 import {
   luAlikeMemberTyOf,
-  monoIsGenericDecl,
   optGuardCall,
   optGuardTest,
   unwrapParen,
@@ -620,16 +618,10 @@ export function instHeaderCallSlot(call: i32): i32 {
   return if k >= 0 { instSlotOfKey.get(k) ?? -1 } else { -1 }
 }
 
-// Under a header, the slot of `fe`'s declaration a function read as a value at `ix` in frame
-// `fnPos` names (at destination type `dstTy`, or -1): the ladder a call there takes
-// (`instHeaderFnSlot`, over the elaboration's value key under the header), else the unique
-// reached instance at the closed signature; -1 where none matches.
-export function instHeaderValueSlot(
-  fe: i32,
-  ix: i32,
-  dstTy: i32,
-  fnPos: i32,
-): i32 {
+// Under a header, the slot of `fe`'s declaration a function read as a value at `ix` names (at
+// destination type `dstTy`, or -1): the slot of the elaboration's value key under the header where
+// its frame fits, else the unique reached instance at the closed signature; -1 where none matches.
+export function instHeaderValueSlot(fe: i32, ix: i32, dstTy: i32): i32 {
   if instHeaderKey < 0 { return fe }
   const u = unwrapParen(ix)
   const decl = instValueDeclOf(fe, u)
@@ -641,8 +633,10 @@ export function instHeaderValueSlot(
     const k = if k0 >= 0 { k0 } else if u != ix { elabValueKeyFrom(ix, instHeaderKey, decl) } else { -1 }
     const ks = elabKeySig(k)
     const kAt = if k >= 0 && (!closedFn || ks < 0 || instSigSame(ks, sig)) { instSlotOfKey.get(k) ?? -1 } else { -1 }
-    const at = instHeaderFnSlot(decl, kAt, fe, fnPos)
-    if at >= 0 { return at }
+    if kAt >= 0
+      && instParentFits(kAt, fe, instSlotOfKey.get(instHeaderKey) ?? -1) {
+      return kAt
+    }
     const kid = instFamilySlot(decl, if closedFn { sig } else { -1 })
     if kid >= 0 { return kid }
   }
@@ -658,22 +652,6 @@ export function instHeaderValueSlot(
   const generic = fe < fnStmts.length && instTemplateOf(fnStmts[fe]) >= 0
   if generic && !(tyArenaAt(sig) is TyFunc) { return -1 }
   return instSlotAtSig(fe, sig, ix, instHeaderKey)
-}
-
-// The slot an INST header's call or value read of declaration `decl` in frame `fnPos` names, one
-// ladder for both: the unique nested slot on the frame's parent chain (`instHeaderDeclSlot`), else
-// `keyed`, the slot of the elaboration's key for it, where its frame fits mono's slot `fe` (-1 for
-// a call, which names none); -1 for neither.
-export function instHeaderFnSlot(
-  decl: i32,
-  keyed: i32,
-  fe: i32,
-  fnPos: i32,
-): i32 {
-  const ds = instHeaderDeclSlot(decl, fnPos)
-  if ds >= 0 { return ds }
-  const hdrSlot = instSlotOfKey.get(instHeaderKey) ?? -1
-  return if keyed >= 0 && instParentFits(keyed, fe, hdrSlot) { keyed } else { -1 }
 }
 
 // Whether slot `at`'s enclosing frame fits `fe` or header slot `hdrSlot`.
@@ -710,38 +688,6 @@ export function instFamilySlot(decl: i32, sig: i32): i32 {
   return hit
 }
 
-// The canonical source declaration of emitted slot `ci` (through template and lambda-clone links).
-function instSlotDecl(ci: i32): i32 {
-  const d = fnStmts[ci]
-  const t = instTemplateOf(d)
-  const b = if t >= 0 { t } else { d }
-  const m = monoLamCloneTmpl.get(b) ?? -1
-  return idCanon(if m >= 0 { m } else { b })
-}
-
-// Under a header at `fnPos`, the unique emitted slot of non-generic declaration `decl` nested on
-// `fnPos`'s parent chain, for a call and a value read alike, or -1. A generic declaration's slots
-// differ by signature, so only its key (`instFamilySlot`) names one.
-export function instHeaderDeclSlot(decl: i32, fnPos: i32): i32 {
-  if instHeaderKey < 0 || decl < 0 { return -1 }
-  const want = idCanon(decl)
-  let hit = -1
-  let p = fnPos
-  let n = 0
-  while p >= 0 && p < instKidSlots.length && n <= instKidSlots.length {
-    for ci in instKidSlots[p] {
-      if instKidDecls[ci] == want {
-        if hit >= 0 && hit != ci { return -1 }
-        hit = ci
-      }
-    }
-    p = instParentOf(p)
-    n = n + 1
-  }
-  // Checked last: most calls name no nested slot, and the generic test reads the declaration.
-  return if hit >= 0 && nodeAt(decl) is FuncDecl && !monoIsGenericDecl(decl) { hit } else { -1 }
-}
-
 // The source function declaration `fe` or unwrapped value read `u` names, or -1.
 function instValueDeclOf(fe: i32, u: i32): i32 {
   if u >= 0 && u < P.nodes.length && nodeAt(u) is FuncDecl { return u }
@@ -758,22 +704,6 @@ function instValueDeclOf(fe: i32, u: i32): i32 {
 // Whether type `t` is left open: unread, a hole or a type variable.
 function instTyOpen(t: i32): boolean {
   return t < 0 || tyHasTyVar(t) || tyHasHole(t) || tyHasInferHole(t)
-}
-
-// The parameter list of header `t` for instance `inst`: template parameters, except any parameter
-// holding a bundle takes the instance's parameter so `bundleSigsOfParam` sees its bundle note.
-export function instHeaderParams(t: FuncDecl, inst: FuncDecl): i32[] {
-  const out: i32[] = []
-  let changed = false
-  let i = 0
-  while i < t.fnParams.length {
-    const ip = if i < inst.fnParams.length { inst.fnParams[i] } else { -1 }
-    const useInst = ip >= 0 && bundleSigsOfParam(ip).length > 0
-    if useInst { changed = true }
-    out.push(if useInst { ip } else { t.fnParams[i] })
-    i = i + 1
-  }
-  return if changed { out } else { t.fnParams }
 }
 
 // Whether declaration `d` has instance slots at more than one elaboration key, so a call of it names
@@ -901,34 +831,17 @@ function instParentOf(fe: i32): i32 {
   return if fe >= 0 && fe < fnParent.length { fnParent[fe] } else { -1 }
 }
 
-// Each slot's directly nested slots, over `instSlotTable`'s slots.
-let instKidSlots: i32[][] = []
-// Each nested slot's canonical declaration (`instSlotDecl`), -1 for a module-scope slot.
-let instKidDecls: i32[] = []
-
 // Each elaboration key's slot over the first `n` slots, read by a call that names an instance by
 // key: the slot whose key is not its parent slot's, since a lifted function carries its encloser's
-// key and may precede it; and each slot's nested slots (`instKidSlots`).
+// key and may precede it.
 export function instSlotTable(n: i32) {
   instSlotOfKey = Map()
-  instKidSlots = []
-  instKidDecls = []
   let ci = 0
-  while ci < n {
-    instKidSlots.push([])
-    instKidDecls.push(-1)
-    ci = ci + 1
-  }
-  ci = 0
   while ci < n {
     const k = elabKeyAtPos(ci)
     const p = instParentOf(ci)
     const own = p < 0 || elabKeyAtPos(p) != k
     if k >= 0 && own && !instSlotOfKey.has(k) { instSlotOfKey.set(k, ci) }
-    if p >= 0 && p < n {
-      instKidSlots[p].push(ci)
-      instKidDecls[ci] = instSlotDecl(ci)
-    }
     ci = ci + 1
   }
   return 0
