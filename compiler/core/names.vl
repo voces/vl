@@ -59,7 +59,7 @@ import {
   tsTypeofOps,
   udTsRootAt,
 } from "../ast"
-import { bindEarlyOf, bindInto } from "../bind"
+import { bindInto } from "../bind"
 import { IDENT_BUILTIN } from "../symbols"
 
 // What is wrong with a name. `first` is the declaration that it meets, a node, or -1.
@@ -69,7 +69,13 @@ export type NameAsk = { q: "undeclared", name: string }
   | { q: "repeated", what: Repeated, name: string, first: i32 }
   | { q: "reserved", name: string }
 
-export type Repeated = "name" | "function" | "overload" | "key" | "field" | "payload" | "arm"
+export type Repeated = "name"
+  | "function"
+  | "overload"
+  | "key"
+  | "field"
+  | "payload"
+  | "arm"
 
 // The same, at node `at`, or at its token `tok` where that is not -1.
 export type NameFault = { at: i32, tok: i32, asked: NameAsk }
@@ -84,15 +90,19 @@ export type ModuleNames = {
   faults: NameFault[],
 }
 
-export const AMBIENT = ["print", "fromCodePoint", "fromCodePoints", "Map", "Set"]
+export const AMBIENT = [
+  "print", "fromCodePoint", "fromCodePoints", "Map", "Set",
+]
 export const AMBIENT_TYPES = [
-  "i32", "i64", "f32", "f64", "boolean", "string", "void", "null", "never", "u8",
-  "i8", "u16", "i16", "v128", "Map", "Set", "record", "function",
+  "i32", "i64", "f32", "f64", "boolean", "string", "void", "null", "never",
+  "u8", "i8", "u16", "i16", "v128", "Map", "Set", "record", "function",
 ]
 const NUMBERS = ["i32", "i64", "f32", "f64"]
 
 type Look = {
   uses: i32[],
+  // Each read above the declaration in its own block, with what that hides or -1.
+  early: {[i32]: i32},
   all: ModuleNames,
   // The type parameters in force.
   vars: string[],
@@ -114,12 +124,14 @@ export function namesOf(
   const all: ModuleNames = { values: Map(), types: Map(), faults: [] }
   const p = if root < 0 || root >= P.nodes.length { null } else { nodeAt(root) }
   if !(p is Program) { return all }
-  bindInto(root, uses)
+  const early = bindInto(root, uses)
   let infers = false
   for r in 0 until shapeRowN() {
-    if shapeKindAt(r) == SHAPE_INFER && within(shapeNodeAt(r), from, root) { infers = true }
+    if shapeKindAt(r) == SHAPE_INFER && within(shapeNodeAt(r), from, root) {
+      infers = true
+    }
   }
-  const l: Look = { uses, all, vars: [], fields: [], infers }
+  const l: Look = { uses, early, all, vars: [], fields: [], infers }
   for s in p.progStmts { declare(all, s) }
   bodyTypes(all, root)
   for name in also {
@@ -137,14 +149,20 @@ export function namesOf(
       const tok = nodeTokOf(at)
       const name = tokText(tok)
       all.faults.push(
-        { at, tok, asked: { q: "repeated", what: "field", name, first: twice[i + 1] } },
+        {
+          at,
+          tok,
+          asked: { q: "repeated", what: "field", name, first: twice[i + 1] },
+        },
       )
     }
   }
   return all
 }
 
-function within(ix: i32, from: i32, to: i32): boolean { return ix >= from && ix <= to }
+function within(ix: i32, from: i32, to: i32): boolean {
+  return ix >= from && ix <= to
+}
 
 function tell(l: Look, at: i32, asked: NameAsk) {
   l.all.faults.push({ at, tok: declNameTokOf(at), asked })
@@ -354,7 +372,8 @@ function look(l: Look, ix: i32) {
 function namesType(l: Look, n: Node, k: i32): boolean {
   const it = if k < 0 { null } else { nodeAt(k) }
   if !(it is Ident) || (l.uses.get(k) ?? -1) >= 0 { return false }
-  const tested = (n is IsExpr || n is MatchExpr) && l.vars.includes(it.identName)
+  const tested = (n is IsExpr || n is MatchExpr)
+    && l.vars.includes(it.identName)
   return tested || n is Member && isType(l, it.identName)
 }
 
@@ -390,14 +409,18 @@ function links(l: Look, ix: i32) {
 
 function use(l: Look, name: string, ix: i32) {
   const d = l.uses.get(ix) ?? -1
-  const hides = bindEarlyOf(ix)
+  const hides = l.early[ix]
   if hides != null {
     tell(l, ix, { q: "early", name, first: d, hides })
     return
   }
   if d != IDENT_BUILTIN && d != -1 { return }
   // The compiler's own names: what the parser writes, and the intrinsics.
-  if name == "" || name[0] == '$' || name.length > 4 && name.slice(0, 2) == "__" { return }
+  if name == ""
+    || name[0] == '$'
+    || name.length > 4 && name.slice(0, 2) == "__" {
+    return
+  }
   if !l.all.values.has(name)
     && !AMBIENT.includes(name)
     && !l.fields.includes(name) {
@@ -431,7 +454,9 @@ function inferred(l: Look, ix: i32) {
     }
   }
   const n = nodeAt(ix)
-  if n is MatchExpr { for p in n.matchPats { inferred(l, p) } }
+  if n is MatchExpr {
+    for p in n.matchPats { inferred(l, p) }
+  }
   for k in nodeChildren(ix) { inferred(l, k) }
 }
 
@@ -439,9 +464,7 @@ function inType(l: Look, n: Node, ix: i32) {
   const outer = l.vars
   l.vars = outer.concat(declGpParamsOf(ix))
   if n is UnionDecl {
-    for _v, k in n.udVariants {
-      written(l, udTsRootAt(ix, k), ix)
-    }
+    for _v, k in n.udVariants { written(l, udTsRootAt(ix, k), ix) }
   }
   for k in nodeChildren(ix) { look(l, k) }
   l.vars = outer
@@ -449,16 +472,15 @@ function inType(l: Look, n: Node, ix: i32) {
 
 function patterns(l: Look, n: MatchExpr) {
   const arms: i32[] = []
-  for a, k in n.matchArmCount { for _i in 0 until a { arms.push(k) } }
+  for a, k in n.matchArmCount {
+    for _i in 0 until a { arms.push(k) }
+  }
   for p, i in n.matchPats {
     const q = nodeAt(p)
     const d = l.uses.get(p) ?? -1
     // A constant's name is a read (S7.4), and `_` is no name.
-    if q is IsExpr && d >= 0 {
-      use(l, q.isVariant, p)
-    } else if !(q is Ident) || q.identName != "_" {
-      look(l, p)
-    }
+    if q is IsExpr && d >= 0 { use(l, q.isVariant, p) }
+    else if !(q is Ident) || q.identName != "_" { look(l, p) }
     const b = if i < n.matchBinds.length { n.matchBinds[i] } else { -1 }
     const names = if b < 0 { null } else { nodeAt(b) }
     if !(names is Block) { continue }
@@ -478,7 +500,9 @@ function patterns(l: Look, n: MatchExpr) {
     for s in body.blkStmts {
       const name = valueName(nodeAt(s))
       const at = seen[name]
-      if at != null { tell(l, at, { q: "repeated", what: "arm", name, first: s }) }
+      if at != null {
+        tell(l, at, { q: "repeated", what: "arm", name, first: s })
+      }
     }
   }
 }
