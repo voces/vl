@@ -62,13 +62,19 @@ const SYNTH_IDX_FAIL = 8
 let idxFailNeeded = false
 let idxFailHelper = -1
 let idxFailAt = -1
+// Whether a failing check only traps, in a module built outside `emitProgram` (`ir_unit.vl`), which
+// has no helper.
+let idxFailBare = false
 
 // Back to the empty state, before a scan.
 export function idxFailReset() {
   idxFailNeeded = false
   idxFailHelper = -1
   idxFailAt = -1
+  idxFailBare = false
 }
+
+export function idxFailBareSet() { idxFailBare = true }
 
 // Whether node `n` calls a `.map`, whose callback may shorten the list it reads, or a
 // string's checked read by name.
@@ -227,6 +233,7 @@ export function emitListIdxTrapOf(
   ix: i32,
   lenSlot: i32,
 ) {
+  if idxFailBare { return fbUnreachable() }
   if idxFailHelper < 0 {
     return emitFail(
       "a list access may fail in a module that reserved no `__index_fail__`",
@@ -254,6 +261,22 @@ function emitStrIdxGuard(hdr: i32[], hs: i32, ix: i32) {
   pushStrLen(hdr, hs)
   fbI32Bin(79) // 0x4f i32.ge_u
   fbIf(64)
+  strIdxTrap(hdr, hs, ix)
+  fbEnd()
+  pushStrBacking(hdr, hs)
+  if hdr.length == 3 {
+    fbLocalGet(hdr[1])
+  } else {
+    fbLocalGet(hs)
+    fbStrStart()
+  }
+  fbLocalGet(ix)
+  return fbI32Bin(106) // 0x6a i32.add
+}
+
+// `emitStrIdxGuard`'s failing arm.
+function strIdxTrap(hdr: i32[], hs: i32, ix: i32) {
+  if idxFailBare { return fbUnreachable() }
   if idxFailHelper < 0 {
     return emitFail(
       "a string access may fail in a module that reserved no `__index_fail__`",
@@ -268,17 +291,7 @@ function emitStrIdxGuard(hdr: i32[], hs: i32, ix: i32) {
     fbI32Bin(114) // 0x72 i32.or, over the 0 the helper answers
     fbArrayGet(sBackTy())
   }
-  fbUnreachable()
-  fbEnd()
-  pushStrBacking(hdr, hs)
-  if hdr.length == 3 {
-    fbLocalGet(hdr[1])
-  } else {
-    fbLocalGet(hs)
-    fbStrStart()
-  }
-  fbLocalGet(ix)
-  return fbI32Bin(106) // 0x6a i32.add
+  return fbUnreachable()
 }
 
 function pushStrBacking(hdr: i32[], hs: i32) {
