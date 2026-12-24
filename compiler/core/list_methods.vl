@@ -1,0 +1,257 @@
+// The methods of lists: `push`, `pop`, `get`, `slice` and `clear`.
+
+import { Call } from "../ast"
+import { Opnd, RListPush, ovOf } from "../ir"
+import { every } from "std:array"
+import {
+  builtOf,
+  copied,
+  forEach,
+  isLike,
+  isSpread,
+  partsOf,
+} from "./build_lists"
+import { assign, imm, let_, local, stmt } from "./code"
+import {
+  cutTo,
+  inside,
+  intoPart,
+  intoSlot,
+  lengthOf,
+  named,
+  ownSlot,
+  readOf,
+  slotOf,
+  writable,
+} from "./lists"
+import { isFilled } from "./nonempty"
+import { tokOf } from "./record"
+import { shapeOf } from "./shapes"
+import { BOOL, I32, NEVER, NOTHING, VOID } from "./table"
+import { listOf } from "./types"
+import {
+  Value,
+  Walk,
+  deliverTo,
+  fault,
+  held,
+  inVariable,
+  isAsked,
+  lasting,
+  noValue,
+  plain,
+  unbuilt,
+  wrote,
+} from "./values"
+
+// The call `n` of method `name` on list `v`, which node `at` gives, whose code ends where the open body does.
+export function listMethod(
+  w: Walk,
+  v: Value,
+  at: i32,
+  name: string,
+  n: Call,
+  node: i32,
+): Value {
+  match name {
+    "push" => {
+      const r = push(w, v, n, node)
+      if n.callArgs.some((a) => !isSpread(a)) { w.pushed = node }
+      return r
+    }
+    "pop" => {
+      return pop(w, v, n, node, at)
+    }
+    "get" => {
+      return get(w, v, n, node)
+    }
+    "slice" => {
+      return slice(w, v, n, node)
+    }
+    "clear" => {
+      return clear(w, v, n, node)
+    }
+    _ => {
+      return unbuilt(w, node, "this method of a list")
+    }
+  }
+}
+
+// Whether the call `n` has from `least` to `most` arguments, none of them a spread, after a fault where
+// it has not.
+function takes(
+  w: Walk,
+  n: Call,
+  node: i32,
+  name: string,
+  least: i32,
+  most: i32,
+): boolean {
+  const got = n.callArgs.length
+  if n.callArgs.every((a) => !isSpread(a)) && got >= least && got <= most {
+    return true
+  }
+  fault(w, "arity", node, [least, got, most], name)
+  return false
+}
+
+// `v` as what is left of a read that may find nothing: `has` says whether it did. Where nothing around the
+// read says what to do then, it is refused.
+function maybe(
+  w: Walk,
+  asked: boolean,
+  node: i32,
+  has: Opnd,
+  take: () => Value,
+): Value {
+  if !asked { return unbuilt(w, node, "null") }
+  const v = plain(NEVER, ovOf(-1))
+  v.maybe = { has, take }
+  return v
+}
+
+function pop(w: Walk, v: Value, n: Call, node: i32, at: i32): Value {
+  if !takes(w, n, node, "pop", 0, 0) || !writable(w, v.ty, node, "`.pop()`") {
+    return noValue()
+  }
+  const list = named(w, v)
+  const some_ = isFilled(w, at)
+  const asked = isAsked(w, node)
+  w.b.tok = tokOf(node)
+  const count = local(w.b, I32)
+  assign(w.b, count, lengthOf(w, list.op))
+  const take = () => {
+    const last = let_(
+      w.b,
+      I32,
+      { poOp: "sub", poArgs: [ovOf(count), imm(I32, 1)] },
+    )
+    return inside(w, v.ty, list.op, lasting(w, last), true)
+  }
+  if some_ && !asked { return take() }
+  return maybe(
+    w,
+    asked,
+    node,
+    let_(w.b, BOOL, { poOp: "ne", poArgs: [ovOf(count), imm(I32, 0)] }),
+    take,
+  )
+}
+
+function get(w: Walk, v: Value, n: Call, node: i32): Value {
+  if !takes(w, n, node, "get", 1, 1) { return noValue() }
+  const asked = isAsked(w, node)
+  const list = named(w, v)
+  const mark = w.b.at.length
+  const i = w.run.expr(w, n.callArgs[0], I32)
+  if i.ty == NEVER { return noValue() }
+  const at = lasting(w, deliverTo(w, i, I32, n.callArgs[0]))
+  const l = held(w, list, mark).op
+  w.b.tok = tokOf(node)
+  // As an unsigned number, one below 0 is past the end.
+  const has = let_(w.b, BOOL, { poOp: "ltu", poArgs: [at, lengthOf(w, l)] })
+  return maybe(w, asked, node, has, () => inside(w, v.ty, l, at, false))
+}
+
+function slice(w: Walk, v: Value, n: Call, node: i32): Value {
+  if !takes(w, n, node, "slice", 1, 2) { return noValue() }
+  const list = inVariable(w, v)
+  const at: Opnd[] = []
+  for a in n.callArgs {
+    const x = w.run.expr(w, a, I32)
+    if x.ty == VOID { fault(w, "novalue", a, [], "") }
+    if x.ty == NEVER || x.ty == VOID { return noValue() }
+    at.push(lasting(w, deliverTo(w, x, I32, a)))
+  }
+  const slot = slotOf(w, v.ty)
+  const ty = listOf(w.ts, slot, false)
+  w.b.tok = tokOf(node)
+  const of = if isLike(w, v.ty, slot) || shapeOf(w.ts, readOf(w, v.ty)) == NOTHING { list.op } else { copied(w, list, ty, (e) => intoSlot(w, e, slot, node)) }
+  return plain(
+    ty,
+    let_(w.b, ty, { scV: of, scArgs: at, scRecv: -1, scRow: -1 }),
+  )
+}
+
+function clear(w: Walk, v: Value, n: Call, node: i32): Value {
+  if !takes(w, n, node, "clear", 0, 0)
+    || !writable(w, v.ty, node, "`.clear()`") {
+    return noValue()
+  }
+  w.b.tok = tokOf(node)
+  cutTo(w, named(w, v).op, imm(I32, 0))
+  return plain(VOID, ovOf(-1))
+}
+
+function push(w: Walk, v: Value, n: Call, node: i32): Value {
+  if n.callArgs.length == 0 {
+    fault(w, "arity", node, [1, 0, -1], "push")
+    return noValue()
+  }
+  if n.callArgs.length > 1 || isSpread(n.callArgs[0]) {
+    return pushAll(w, v, n.callArgs, node)
+  }
+  const list = named(w, v)
+  const mark = w.b.at.length
+  const x = w.run.expr(w, n.callArgs[0], readOf(w, v.ty))
+  if x.ty == VOID { fault(w, "novalue", n.callArgs[0], [], "") }
+  if !writable(w, v.ty, node, "`.push()`") || x.ty == NEVER || x.ty == VOID {
+    return noValue()
+  }
+  const slot = slotOf(w, v.ty)
+  const o = intoPart(w, x, v.ty, slot, ownSlot(w, v.ty), "", n.callArgs[0])
+  if o == null { return noValue() }
+  const to = held(w, list, mark).op
+  w.b.tok = tokOf(node)
+  return plain(I32, let_(w.b, I32, { lpV: to, lpX: o, lpRow: -1, lpAt: -1 }))
+}
+
+// The push of the values `nodes`, spreads among them, on list `v`.
+function pushAll(w: Walk, v: Value, nodes: i32[], node: i32): Value {
+  const list = inVariable(w, v)
+  const p = partsOf(w, nodes, v.ty)
+  if !writable(w, v.ty, node, "`.push()`") || p == null { return noValue() }
+  const slot = slotOf(w, v.ty)
+  const own = ownSlot(w, v.ty)
+  const into = (e: Value, at: i32) => intoPart(w, e, v.ty, slot, own, "", at) ?? ovOf(-1)
+  const push = (o: Opnd): RListPush => ({ lpV: list.op, lpX: o, lpRow: -1, lpAt: -1 })
+  const wrong = w.faults.length
+  let new_: Opnd = ovOf(-1)
+  if p.lists.every((l) => l == null) {
+    for x, k in p.vs {
+      const o = into(x, p.nodes[k])
+      w.b.tok = tokOf(node)
+      if k < p.vs.length - 1 {
+        stmt(w.b, { efRhs: push(o) })
+      } else {
+        new_ = let_(w.b, I32, push(o))
+      }
+    }
+  } else {
+    // An element that is copied with its list is written like any other.
+    for l, k in p.lists {
+      if l != null { wrote(w, v.ty, "", p.vs[k], p.nodes[k]) }
+    }
+    // All of them are in one list before the first is pushed, since a spread may be of this very list.
+    const all = plain(
+      listOf(w.ts, own, false),
+      builtOf(w, p, listOf(w.ts, own, false), false, into),
+    )
+    w.b.tok = tokOf(node)
+    if isLike(w, v.ty, own) {
+      new_ = let_(
+        w.b,
+        I32,
+        { pmV: list.op, pmL: lasting(w, all.op), pmRow: -1 },
+      )
+    } else {
+      forEach(
+        w,
+        plain(all.ty, lasting(w, all.op)),
+        (e) => stmt(w.b, { efRhs: push(e.op) }),
+      )
+      new_ = lengthOf(w, list.op)
+    }
+  }
+  return if w.faults.length > wrong { noValue() } else { plain(I32, new_) }
+}

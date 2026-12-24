@@ -1,0 +1,505 @@
+// Lists and records in the core (`compiler/core/lists.vl`, `compiler/core/records.vl`): what a program
+// may put in a slot, and which writes would break what another place put there.
+
+import { IoError, writeFile } from "std:fs"
+import { expect, fail, it } from "std:test"
+import { P, tsReset } from "../../../compiler/ast"
+import { Tok } from "../../../compiler/lexer"
+import { vcLoadToks } from "../../../compiler/tok_load"
+import { Answer, compileCore } from "../../../compiler/core/program"
+import { has, vlRun } from "../support/fmtcli"
+import { scratchDir } from "../support/harness"
+
+function compiled(src: string): Answer {
+  const none: Tok[] = []
+  P.toks = none
+  P.nodes = []
+  P.diags = []
+  P.pos = 0
+  tsReset()
+  vcLoadToks(src)
+  const a = compileCore("m")
+  expect(P.diags.map((d) => d.msg).join("; ")).toEqual("")
+  return a
+}
+
+const DIR = scratchDir("core-containers")
+
+// Whether the engine refuses to load the file of `a`.
+function isInvalid(a: Answer): boolean {
+  const f = DIR + "/any.wasm"
+  if writeFile(f, a.bytes) is IoError { fail("cannot write " + f) }
+  return has(vlRun(["run", f], null, []).err, "invalid module")
+}
+
+// What is wrong in `src`, or "" where it gives a file.
+function wrong(src: string): string {
+  const a = compiled(src)
+  if a.wrong.length == 0 { expect(isInvalid(a)).toEqual(false) }
+  return a.wrong.map((w) => w.text).join("; ")
+}
+
+const KEEP = "type K = { x: i32 }\ntype A = { k: K, ks: K[] }\nconst q = { x: 1, y: 2 }\n"
+
+it("compiles lists of each kind of element", () => {
+  expect(
+    wrong(
+      "const ns = [1, 2]\nns.push(3)\nns[0] = 4\nconst fs: f32[] = [1, 0.5]\nconst bs: u8[] = [255]\nconst ss = [\"a\"]\nconst ls = [[1], ns]\nlet t = 0\nfor n in ls[1] { t += n }\nprint(t + bs[0])\nprint(fs[1])\nprint(ss[0])",
+    ),
+  ).toEqual(
+    "",
+  )
+})
+
+it("refuses a value that a list does not hold", () => {
+  expect(wrong("const xs = [1, 2]\nxs.push(\"a\")")).toEqual(
+    "expected i32, got string",
+  )
+  expect(wrong("const bs: u8[] = [256]")).toEqual("constant 256 overflows u8")
+  expect(wrong("const xs: readonly i32[] = [1]\nxs[0] = 2")).toEqual(
+    "index assignment writes a value that is `readonly` here: readonly i32[]",
+  )
+})
+
+it("refuses a literal that leaves out a field, or gives one too many", () => {
+  expect(wrong("type K = { x: i32, y: i32 }\nconst k: K = { x: 1 }")).toEqual(
+    "this object literal leaves out `y`, which K has",
+  )
+  expect(wrong("type K = { x: i32 }\nconst k: K = { x: 1, y: 2 }")).toEqual(
+    "this object literal sets `y`, which K does not declare",
+  )
+})
+
+it("takes records with more fields than their slot says", () => {
+  expect(
+    wrong(
+      KEEP
+        + "const ks: K[] = [{ x: 5 }]\nks.push(q)\nks[0] = q\nfor k in ks { k.x += 1 }\nprint(ks[1].x + q.y)",
+    ),
+  ).toEqual(
+    "",
+  )
+  expect(
+    wrong(
+      KEEP
+        + "const as: A[] = [{ k: { x: 1 }, ks: [] }]\nas.push({ k: q, ks: [q] })\nprint(as[1].ks[0].x + as[1].ks.length)",
+    ),
+  ).toEqual(
+    "",
+  )
+})
+
+it("refuses a write that a record in the slot can't take", () => {
+  const held = KEEP + "const w = { k: q, ks: [q] }\nconst as: A[] = [w]\n"
+  expect(wrong(held + "as[0].k = { x: 3 }")).toEqual(
+    "a {k: {x: i32}, ks: {x: i32}[]} held here may be the {k: {x: i32, y: i32}, ks: {x: i32, y: i32}[]} that line 5 puts in one, and a value of type {x: i32} would break its `k`",
+  )
+  expect(wrong(held + "as[0].ks[0] = { x: 3 }")).toEqual(
+    "a {x: i32}[] held here may be the {x: i32, y: i32}[] that line 5 puts in one, and a value of type {x: i32} would break its elements",
+  )
+  // One of the very type that the record holds is fine, and so is a field that all of them share.
+  expect(wrong(held + "as[0].k = q\nas[0].ks.push(q)\nas[0].k.x = 3")).toEqual(
+    "",
+  )
+  // Without the record in the list there is nothing to break.
+  expect(
+    wrong(KEEP + "const as: A[] = [{ k: { x: 1 }, ks: [] }]\nas[0].k = { x: 3 }"),
+  ).toEqual(
+    "",
+  )
+})
+
+it("refuses a write that the record itself can't take", () => {
+  const known = KEEP + "const w = { k: q, ks: [q] }\nconst a: A = w\n"
+  expect(wrong(known + "a.k = { x: 3 }")).toEqual(
+    "this writes a value of type {x: i32} to `k`, and the record itself holds {x: i32, y: i32} there",
+  )
+  expect(wrong(known + "a.ks.push({ x: 3 })")).toEqual(
+    "this writes a value of type {x: i32} to an element, and the list itself holds {x: i32, y: i32} there",
+  )
+  expect(wrong(known + "a.k = q\na.ks.push(q)\na.ks[0] = q")).toEqual("")
+})
+
+it("gives a list that starts empty the type of its uses", () => {
+  expect(wrong("const xs = []\nxs.push(1)\nprint(xs[0] + 1)")).toEqual("")
+  // A place for the whole list decides before what is written to it.
+  expect(
+    wrong(
+      "function f(ys: f64[]) { ys.push(0.5) }\nconst xs = []\nxs.push(1)\nf(xs)\nprint(xs[1] / 2)",
+    ),
+  ).toEqual(
+    "",
+  )
+  expect(
+    wrong(
+      "function add(xs, x) { xs.push(x) }\nconst r = { l: [] }\nadd(r.l, \"a\")\nprint(r.l[0] + \"b\")",
+    ),
+  ).toEqual(
+    "",
+  )
+  expect(wrong("const xs = []\nxs.push(1)\nxs.push(\"a\")")).toEqual(
+    "expected i32, got string",
+  )
+  expect(
+    wrong("const xs = [[]]\nfor x in xs { print(x.length + x[0].length) }"),
+  ).toEqual(
+    "the element type of a container that is never written is unknown here; annotate it",
+  )
+})
+
+it("makes a new list or record at the type of the place it goes to", () => {
+  const w = "type W = { x: f64 }\nfunction mk() { return { x: 1 } }\n"
+  expect(wrong(w + "const a = mk()\nconst b: W = a\nprint(a.x / 2)")).toEqual(
+    "",
+  )
+  expect(wrong(w + "const ws: W[] = [...[mk()], { x: 2 }]\nprint(ws[0].x / 2)")).toEqual(
+    "",
+  )
+  // One that something else holds stays as it is.
+  expect(wrong(w + "const a: { x: i32 } = { x: 1 }\nconst b: W = a")).toEqual(
+    "expected W, got {x: i32}",
+  )
+  expect(wrong("const xs = [1]\nconst ys: f64[] = xs")).toEqual(
+    "expected f64[], got i32[]",
+  )
+})
+
+it("builds lists from other lists", () => {
+  expect(
+    wrong(
+      "function f(a: i32, ...xs: f64[]) { return xs.length + a }\nconst ns = [1, 2]\nprint(f(1, 2.5, ...ns))\nns.push(3, ...ns, ...ns)\nconst all = [...ns, 2.5]\nprint((ns + [4]).length + all.length)",
+    ),
+  ).toEqual(
+    "",
+  )
+  expect(wrong("const xs = [...\"ab\"]")).toEqual(
+    "`...` spreads a list, and this is string",
+  )
+  expect(wrong("function f(a: i32) { print(a) }\nf(...[1])")).toEqual(
+    "`...` unpacks a list into a rest parameter, and `f` has none here",
+  )
+  expect(wrong("const xs = [1] + [\"a\"]")).toEqual(
+    "operator '+' is not defined for i32[] and string[]",
+  )
+})
+
+it("keeps lists of small integers apart from the others", () => {
+  const bs = "const bs: u8[] = [1]\nconst ns = [300]\n"
+  expect(
+    wrong(bs + "bs.push(ns[0])\nconst cs = [...bs]\nconst ds: u8[] = cs + bs"),
+  ).toEqual(
+    "",
+  )
+  expect(wrong(bs + "const cs = [...bs, 2]")).toEqual(
+    "a list literal mixing a `u8[]` spread with other elements has no element type, since `u8` is only an element type; annotate the destination",
+  )
+  expect(wrong(bs + "print((bs + ns).length)")).toEqual(
+    "operator '+' is not defined for u8[] and i32[]",
+  )
+  expect(wrong(bs + "const cs: u8[] = ns")).toEqual("expected u8[], got i32[]")
+})
+
+it("takes a `pop` for a value where the list holds something", () => {
+  expect(wrong("const xs = [1]\nwhile xs.length > 0 { print(xs.pop() + 1) }")).toEqual(
+    "",
+  )
+  expect(wrong("const xs = [1]\nxs.push(2)\nprint(xs.pop() + 1)")).toEqual("")
+  expect(
+    wrong(
+      "const xs = [1]\nprint((xs.pop() ?? 2) + (xs.get(4) ?? 3))\nprint(xs.pop() == null)",
+    ),
+  ).toEqual(
+    "",
+  )
+  const null_ = "not built yet: null"
+  // A second one, one after a call, and one in a loop that the test is not part of.
+  expect(
+    wrong(
+      "const xs = [1]\nif xs.length > 0 {\n  xs.pop()\n  print(xs.pop() + 1)\n}",
+    ),
+  ).toEqual(
+    null_,
+  )
+  expect(
+    wrong(
+      "function f(l: i32[]) { l.clear() }\nconst xs = [1]\nif xs.length > 0 {\n  f(xs)\n  print(xs.pop() + 1)\n}",
+    ),
+  ).toEqual(
+    null_,
+  )
+  expect(
+    wrong(
+      "const xs = [1]\nxs.push(1)\nfor i in 0 until 3 { print(xs.pop() + i) }",
+    ),
+  ).toEqual(
+    null_,
+  )
+})
+
+it("compares lists and records by identity", () => {
+  expect(wrong("const a = [1]\nconst b = a\nprint(a === b)\nprint(a !== [1])")).toEqual(
+    "",
+  )
+  expect(wrong("print([1] === [\"a\"])")).toEqual(
+    "cannot compare i32[] with string[]",
+  )
+})
+
+// What the program of the lines `src` prints when it is run, with a space between its lines.
+function prints(name: string, src: string[]): string {
+  const a = compiled(src.join("\n"))
+  expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+  const f = scratchDir("core-containers-" + name) + "/m.wasm"
+  if writeFile(f, a.bytes) is IoError { fail("cannot write " + f) }
+  const r = vlRun(["run", f], null, [])
+  return (r.out + r.err).trim().replaceAll("\n", " ")
+}
+
+it("keeps to the list as it is when a loop's body makes it shorter", () => {
+  expect(
+    prints(
+      "shorter",
+      [
+        "const xs = [1, 2, 3, 4]",
+        "for x in xs { print(x); xs.pop() }",
+        "const ys = [5, 6]",
+        "for y in ys { print(y); ys.clear() }",
+      ],
+    ),
+  ).toEqual(
+    "1 2 5",
+  )
+})
+
+it("knows of the records that a spread puts in a list out of a slot", () => {
+  const src = "type K = { x: i32 }\nconst js: K[] = [{ x: 3 }]\n"
+  const wide = "const ws = [{ a: \"s\", x: 1 }]\nconst all: K[][] = [ws]\nall[0].push(...js)"
+  expect(has(wrong(src + wide), "would break its elements")).toEqual(true)
+  expect(
+    prints(
+      "spread",
+      [
+        src + "const w = { x: 4, y: 5 }",
+        "const ks: K[] = [w]",
+        "const all: K[][] = [js]",
+        "all[0].push(...ks)",
+        "print(js[1].x)",
+        "print(all[0].length)",
+      ],
+    ),
+  ).toEqual(
+    "4 2",
+  )
+})
+
+it("does everything to a list that is stored in one of several ways", () => {
+  expect(
+    prints(
+      "several",
+      [
+        "type K = { x: i32 }",
+        "const ws = [{ a: \"s\", x: 1 }, { a: \"t\", x: 2 }]",
+        "const js: K[] = [{ x: 3 }, { x: 4 }]",
+        "const all: K[][] = [ws, js]",
+        "let t = 0",
+        "for ks in all {",
+        "  for k in [...ks, ...ks.slice(1), ...(ks + js)] { t = t * 3 + k.x }",
+        "  ks.clear()",
+        "}",
+        "print(t)",
+        "print(ws.length + js.length)",
+      ],
+    ),
+  ).toEqual(
+    "3141958 0",
+  )
+})
+
+it("knows a list to hold something only where that is sure", () => {
+  for body in [
+    "if xs.length > 0 || xs.length == 0 { const n: i32 = xs.pop() }",
+    "const b = c && xs.push(1) == null\nconst n: i32 = xs.pop()",
+    "if c { xs.push(1) }\nconst n: i32 = xs.pop()",
+    "xs.push(1)\nxs.clear()\nconst n: i32 = xs.pop()",
+  ] {
+    const src = "let c = false\nconst xs: i32[] = []\n" + body
+    expect(wrong(src) != "").toEqual(true)
+  }
+  expect(
+    prints(
+      "sure",
+      [
+        "const xs: i32[] = []",
+        "xs.push(7)",
+        "let n = 1",
+        "n = 2",
+        "const v: i32 = xs.pop()",
+        "print(v + n)",
+      ],
+    ),
+  ).toEqual(
+    "9",
+  )
+})
+
+it("gives a parameter that is written to a wider type beside others", () => {
+  expect(
+    prints(
+      "param",
+      [
+        "type K = { x: i32 }",
+        "function f(k: K, n: i32): i32 {",
+        "  const w = { x: 5, y: 6 }",
+        "  if n > 1 { k = w }",
+        "  return k.x + n",
+        "}",
+        "print(f({ x: 1 }, 1))",
+        "print(f({ x: 1 }, 2))",
+      ],
+    ),
+  ).toEqual(
+    "2 7",
+  )
+})
+
+it("reads an element at an index that itself may find nothing", () => {
+  expect(
+    prints(
+      "nested",
+      [
+        "const xs = [1, 5]",
+        "let n = 1",
+        "print(xs.get(xs.get(0) ?? 0) ?? 9)",
+        "print(xs.get(if n == 1 { n } else { 0 }) ?? 9)",
+        "print(xs.get(if n == 1 { 7 } else { 0 }) ?? 9)",
+        "print(xs.get(-1) ?? 9)",
+      ],
+    ),
+  ).toEqual(
+    "5 5 9 9",
+  )
+})
+
+it("gives an empty list one type in whatever order it is used", () => {
+  expect(
+    prints(
+      "order",
+      [
+        "let n = 7",
+        "const a = []",
+        "a.push(n)",
+        "a.push(0.5)",
+        "const b = []",
+        "b.push(0.5)",
+        "b.push(n)",
+        "print(a[0] / 2)",
+        "print(b[1] / 2)",
+        "const c = []",
+        "c.push(9000000000)",
+        "c.push(n)",
+        "print(c[1])",
+      ],
+    ),
+  ).toEqual(
+    "3.5 3.5 7",
+  )
+})
+
+it("says which field a literal inside an argument should not set", () => {
+  const src = "type K = { x: i32 }\nconst ks: K[] = []\nfunction f(a: { x: i32 }): i32 { return a.x }\n"
+  expect(
+    wrong(
+      src
+        + "function g(k: K): i32 { return k.x }\nprint(f({ x: ks.push({ x: 1, y: 2 }) }))",
+    ),
+  ).toEqual(
+    "this object literal sets `y`, which K does not declare",
+  )
+  expect(wrong(src + "print(f({ x: 1, y: 2 }))")).toEqual("")
+})
+
+it(
+  "rounds a number beside a list of `f32`s to one, however the list is spread",
+  () => {
+    expect(
+      prints(
+        "float",
+        [
+          "const f: f32 = 0.1",
+          "const a = [f]",
+          "const ys: f64[] = [...a, 0.1]",
+          "const zs: f64[] = [...[f], 0.1]",
+          "print(ys[1])",
+          "print(zs[1])",
+        ],
+      ),
+    ).toEqual(
+      "0.10000000149011612 0.10000000149011612",
+    )
+  },
+)
+
+it(
+  "passes lists of every small integer type to a function and out of one",
+  () => {
+    expect(
+      prints(
+        "small",
+        [
+          "function a(l: i8[]): i32 { return l[0] }",
+          "function b(l: u16[], m: u8[]): i32 { return l[0] + m[0] }",
+          "function c(): i16[] { return [-5] }",
+          "print(a([-1]))",
+          "print(b([65535], [255]))",
+          "print(c()[0])",
+        ],
+      ),
+    ).toEqual(
+      "-1 65790 -5",
+    )
+  },
+)
+
+it("stores a list that stays empty as one of numbers", () => {
+  expect(
+    prints(
+      "empty",
+      [
+        "const xs = []",
+        "const ys = [1]",
+        "print(xs.length + ys.length)",
+        "const r = { l: [], n: 1 }",
+        "print(r.l.length)",
+        "const g = [[]]",
+        "const h = [[1]]",
+        "print(g[0].length + h[0].length)",
+        "const d = [[[]]]",
+        "print(d[0][0].length)",
+      ],
+    ),
+  ).toEqual(
+    "1 0 1 0",
+  )
+})
+
+it("tells whether two views of one type are of one record", () => {
+  expect(
+    prints(
+      "views",
+      [
+        "type K = { x: i32 }",
+        "const a = { x: 1, y: 2 }",
+        "const b = { x: 1, z: 2 }",
+        "const k: K = a",
+        "const m: K = b",
+        "const l: K[] = [a, b]",
+        "print(k === l[0])",
+        "print(k === l[1])",
+        "print(k === m)",
+        "print(l[0] === l[0])",
+      ],
+    ),
+  ).toEqual(
+    "true false false true",
+  )
+})

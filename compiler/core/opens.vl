@@ -1,0 +1,322 @@
+// Lists that start empty, with no type written: what each holds comes from its uses (T6.1).
+//
+// The element type of such a literal is a name of its own that stands for "nothing yet". A use that
+// says what goes there gives the name a type, and the function is walked again with it, so an error
+// comes from the last walk alone. A name's type only ever rises. The name goes wherever the type
+// goes: into a variable, a field or another list.
+
+import { includes, indexOf, mapIndexed, some } from "std:array"
+import { Instance, OpenBy, OpenType } from "./record"
+import { isNumber, kindOf } from "./fits"
+import { membersOf, shapeOf, unionOf } from "./shapes"
+import { deliver } from "./deliver"
+import {
+  F64,
+  I64,
+  NEVER,
+  NOTHING,
+  Types,
+  UNASKED,
+  VOID,
+  intText,
+  setBody,
+  typeAt,
+} from "./table"
+import {
+  aliasOf,
+  heldAt,
+  listOf,
+  mapOf,
+  recordOf,
+  setOf,
+  slotType,
+} from "./types"
+
+// The open parts in the walk of instance `i`: `all` has every one of the program, by name. `rose` says
+// that a use in this walk gave one of the instance's a type, and `itself` that a list would hold itself.
+export type Opens = {
+  ts: Types,
+  i: Instance,
+  all: {[i32]: OpenType},
+  rose: boolean,
+  itself: boolean,
+}
+
+// The type that uses gave the place `key` of the instance being walked, or a name for it.
+export function openAt(x: Opens, key: string, own: boolean): i32 {
+  const had = x.i.opens[key]
+  if had != null { return if had.ty < 0 { had.name } else { given(x, had.ty) } }
+  const name = aliasOf(x.ts, "open " + intText(x.all.length), [])
+  setBody(x.ts, name, NOTHING)
+  const o: OpenType = { name, ty: -1, by: "view", own }
+  x.i.opens[key] = o
+  x.all[name] = o
+  return name
+}
+
+// Whether `t` has a part that no use gave a type yet.
+export function isOpen(x: Opens, t: i32): boolean {
+  if t < 0 || x.all.length == 0 { return false }
+  if x.all.has(t) { return true }
+  const n = typeAt(x.ts, t)
+  return n.form != "alias"
+    && n.form != "new"
+    && n.form != "knot"
+    && n.kids.some((k) => isOpen(x, k))
+}
+
+// The open parts of `t`, in the order of its parts.
+function openIn(x: Opens, t: i32): i32[] {
+  const out: i32[] = []
+  addOpen(x, t, out)
+  return out
+}
+
+function addOpen(x: Opens, t: i32, out: i32[]) {
+  if !isOpen(x, t) { return }
+  if x.all.has(t) {
+    out.push(t)
+  } else {
+    for k in typeAt(x.ts, t).kids { addOpen(x, k, out) }
+  }
+}
+
+// `t` with `to[i]` in the place of its open part `from[i]`.
+function withOpens(x: Opens, t: i32, from: i32[], to: i32[]): i32 {
+  if !isOpen(x, t) { return t }
+  const i = from.indexOf(t)
+  if i >= 0 { return to[i] }
+  const n = typeAt(x.ts, t)
+  const kids: i32[] = []
+  for k in n.kids { kids.push(withOpens(x, k, from, to)) }
+  return match n.form {
+    "list" => listOf(x.ts, kids[0], n.marks[0])
+    "set" => setOf(x.ts, kids[0], n.marks[0])
+    "map" => mapOf(x.ts, kids[0], kids[1], n.marks[0])
+    "record" => recordOf(
+      x.ts,
+      n.names.mapIndexed((name, k) => ({ name, ty: kids[k], readonly_: n.marks[k] })),
+    )
+    "union" => unionOf(x.ts, kids)
+    "held" => heldAt(x.ts, kids[0])
+    "seen" | "proved" => kids[0]
+    "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "func" | "known" | "new" | "alias" | "knot" => t
+  }
+}
+
+// `t` at the types that uses gave its open parts so far.
+export function given(x: Opens, t: i32): i32 {
+  const names = openIn(x, t)
+  if names.length == 0 { return t }
+  const to: i32[] = []
+  for name in names {
+    const o = x.all[name]
+    to.push(if o == null || o.ty < 0 { name } else { given(x, o.ty) })
+  }
+  return withOpens(x, t, names, to)
+}
+
+// `t`, a type out of another instance, with open parts that belong to this one: `key` says where it
+// came in. `own` is false for a parameter, whose uses the caller reads.
+export function adopted(x: Opens, t: i32, key: string, own: boolean): i32 {
+  const names = openIn(x, t)
+  if names.length == 0 { return t }
+  return withOpens(
+    x,
+    t,
+    names,
+    names.mapIndexed((_name, k) => openAt(x, key + ":" + intText(k), own)),
+  )
+}
+
+// The names of another instance's open parts, and what each is here.
+export type Carried = { from: i32[], to: i32[] }
+
+// Tells the open parts of `args`, the types of a call's arguments, what the called instance does with
+// them. `opens` are that instance's: what it `adopted` for its parameters is under "in 0", "in 1", …, and `key` names the call.
+export function toldBy(
+  x: Opens,
+  args: i32[],
+  opens: {[string]: OpenType},
+  key: string,
+): Carried {
+  const c: Carried = { from: [], to: [] }
+  for t, i in args {
+    for name, k in openIn(x, t) {
+      const o = opens["in " + intText(i) + ":" + intText(k)]
+      if o == null { continue }
+      const root = rootOf(x, o)
+      const met = c.from.indexOf(root.name)
+      if met >= 0 {
+        rise(x, name, c.to[met], "place")
+      } else {
+        c.from.push(root.name)
+        c.to.push(name)
+      }
+    }
+  }
+  for k in 0 until c.from.length {
+    const o = x.all[c.from[k]]
+    if o == null || o.ty < 0 { continue }
+    const t = given(x, o.ty)
+    // A list that the instance puts in it, still open, is a part of this one's too.
+    for p, j in openIn(x, t) {
+      if c.from.includes(p) { continue }
+      c.from.push(p)
+      c.to.push(openAt(x, key + ":" + intText(k) + ":" + intText(j), true))
+    }
+    rise(x, c.to[k], withOpens(x, t, c.from, c.to), o.by)
+  }
+  return c
+}
+
+// The type here of `t`, the result of the instance that `c` comes from: a list that it made and
+// left open goes by `key`.
+export function resultAt(x: Opens, t: i32, c: Carried, key: string): i32 {
+  const names = openIn(x, t)
+  if names.length == 0 { return t }
+  const to = names.mapIndexed((name, k) => {
+    const o = x.all[name]
+    const met = c.from.indexOf(if o == null { name } else { rootOf(x, o).name })
+    return if met >= 0 { c.to[met] } else { openAt(x, key + ":" + intText(k), true) }
+  })
+  return withOpens(x, t, names, to)
+}
+
+// The part that stands for `o` and all it has met.
+function rootOf(x: Opens, o: OpenType): OpenType {
+  let r = o
+  while true {
+    const next = x.all[r.ty]
+    if next == null { return r }
+    r = next
+  }
+}
+
+// A value of type `have` goes to a place of type `want`, or meets one there: each says what the
+// open parts of the other are.
+export function meetOpens(x: Opens, have: i32, want: i32, by: OpenBy) {
+  if isOpen(x, have) { tell(x, have, want, by) }
+  if isOpen(x, want) { tell(x, want, have, by) }
+}
+
+function tell(x: Opens, open: i32, by_: i32, by: OpenBy) {
+  if !isOpen(x, open) { return }
+  if x.all.has(open) {
+    rise(x, open, by_, by)
+    return
+  }
+  const n = kindOf(x.ts, open)
+  for m in membersOf(x.ts, by_) {
+    const y = kindOf(x.ts, m)
+    if y.form != n.form { continue }
+    if n.form == "record" {
+      for name, k in n.names {
+        const at = y.names.indexOf(name)
+        if at < 0 { continue }
+        tell(x, n.kids[k], y.kids[at], if y.marks[at] { "view" } else { by })
+      }
+    } else if n.form == "list" || n.form == "map" || n.form == "set" {
+      for kid, k in n.kids {
+        tell(x, kid, y.kids[k], if y.marks[0] { "view" } else { by })
+      }
+    }
+  }
+}
+
+function rankOf(by: OpenBy): i32 {
+  return match by {
+    "view" => 0
+    "number" => 1
+    "write" => 2
+    "place" => 3
+  }
+}
+
+// Open part `name` holds a `t`. A place that the whole list goes to decides, then what is written to
+// it, then a number written out, which takes the type of whatever is beside it. Two parts that meet
+// are one from then on.
+export function rise(x: Opens, name: i32, t: i32, by: OpenBy) {
+  const at = x.all[name]
+  if at == null { return }
+  const o = rootOf(x, at)
+  const met = x.all[slotType(x.ts, t)]
+  const other = if met == null { null } else { rootOf(x, met) }
+  if other != null && by != "view" {
+    if other === o { return }
+    if holds(x, given(x, other.name), o.name)
+      || holds(x, given(x, o.name), other.name) {
+      x.itself = true
+      return
+    }
+    const ty = o.ty
+    const was = o.by
+    o.ty = other.name
+    if o.own { x.rose = true }
+    if ty >= 0 { rise(x, other.name, ty, was) }
+    return
+  }
+  const to = given(x, slotType(x.ts, t))
+  if to == o.name
+    || x.all.has(to)
+    || to == NEVER
+    || to == NOTHING
+    || to == VOID
+    || to == UNASKED {
+    return
+  }
+  if holds(x, to, o.name) {
+    x.itself = true
+    return
+  }
+  if o.ty >= 0 {
+    if isOpen(x, o.ty) || isOpen(x, to) {
+      meetOpens(x, o.ty, to, by)
+      if shapeOf(x.ts, given(x, o.ty)) == shapeOf(x.ts, given(x, to)) { return }
+    }
+    const old = rankOf(o.by)
+    const now = rankOf(by)
+    const takes = (a: i32, b: i32) => deliver(x.ts, a, b, false).how != "refused"
+    if now < old {
+      // A number written out raises the type of the numbers put there before it, as it would first.
+      const up = by == "number" && o.by == "write"
+      if !up
+        || !isNumber(shapeOf(x.ts, o.ty))
+        || !isNumber(shapeOf(x.ts, to))
+        || takes(to, o.ty)
+        || !takes(o.ty, to) {
+        return
+      }
+      o.ty = to
+      if o.own { x.rose = true }
+      return
+    }
+    if now == old {
+      // Whole numbers written out may be floats, however large they are.
+      const whole = by == "number" && o.ty == I64 && to == F64
+      if whole {
+        o.ty = to
+        if o.own { x.rose = true }
+        return
+      }
+      if by == "place" || by == "view" || takes(to, o.ty) || !takes(o.ty, to) {
+        return
+      }
+    } else if o.by == "number" && by == "write" {
+      if takes(to, o.ty) {
+        o.by = by
+        return
+      }
+      if !isNumber(shapeOf(x.ts, to)) && !takes(o.ty, to) { return }
+    }
+  }
+  o.ty = to
+  o.by = by
+  if o.own { x.rose = true }
+}
+
+function holds(x: Opens, t: i32, name: i32): boolean {
+  if !isOpen(x, t) { return false }
+  return t == name
+    || !x.all.has(t) && typeAt(x.ts, t).kids.some((k) => holds(x, k, name))
+}

@@ -7,8 +7,13 @@ import {
   OVar,
   Opnd,
   RCall,
+  RListCut,
+  RListElem,
+  RListPush,
+  RListPushMany,
   Rhs,
   SAssign,
+  SEffect,
   SIf,
   SLet,
   VarKind,
@@ -56,22 +61,49 @@ export function newCode(result: i32): Code {
 export type Builder = {
   code: Code,
   at: i32[],
+  // The body, open or around the open one, that a trap ended, or null.
+  ended: i32[] | null,
   tok: i32,
   labels: i32,
   calls: {[string]: i32},
+  // How many times a list may have got shorter, or another been put in its place.
+  cuts: i32,
+  // The variables that an `if` leaves its value in, which is read once and right after.
+  outs: {[i32]: boolean},
 }
 
 export function newBuilder(result: i32): Builder {
   const code = newCode(result)
-  return { code, at: code.body, tok: -1, labels: 0, calls: Map() }
+  return {
+    code,
+    at: code.body,
+    ended: null,
+    tok: -1,
+    labels: 0,
+    calls: Map(),
+    cuts: 0,
+    outs: Map(),
+  }
 }
 
 export function stmt(b: Builder, n: IrNode): i32 {
+  if b.ended != null {
+    b.code.stmts.push({ tpWhy: 0 })
+    b.code.ats.push(b.tok)
+    return b.code.stmts.length - 1
+  }
   b.code.stmts.push(n)
   b.code.ats.push(b.tok)
   const id = b.code.stmts.length - 1
   b.at.push(id)
+  if resizing(b, n) == "shortens" { b.cuts += 1 }
+  if n is SIf && n.siOut >= 0 { b.outs[n.siOut] = true }
   return id
+}
+
+// Ends the open body: what follows in it is never reached and leaves no code.
+export function end(b: Builder) {
+  if b.ended == null { b.ended = b.at }
 }
 
 // Starts a body of its own; the result is the one it is in, for `closeBody`.
@@ -83,6 +115,7 @@ export function openBody(b: Builder): i32[] {
 
 export function closeBody(b: Builder, outer: i32[]): i32[] {
   const body = b.at
+  if b.ended === body { b.ended = null }
   b.at = outer
   return body
 }
@@ -136,6 +169,38 @@ export function stageAt(b: Builder, ty: i32, o: Opnd, k: i32): Opnd {
   }
   b.at[k] = id
   return ovOf(t)
+}
+
+// Takes back the value of the last statement, where `o` is that value and only a push gives it.
+export function pushOnly(b: Builder, o: Opnd): boolean {
+  const id = if b.at.length == 0 { -1 } else { b.at[b.at.length - 1] }
+  const n = if id < 0 { null } else { b.code.stmts[id] }
+  if !(n is SLet)
+    || !(o is OVar)
+    || n.lDst != o.ov
+    || !(n.lRhs is RListPush || n.lRhs is RListPushMany) {
+    return false
+  }
+  b.code.stmts[id] = { efRhs: n.lRhs }
+  return true
+}
+
+// What `n` may do to the length of a list. A function that is called may do anything.
+function resizing(b: Builder, n: IrNode): "grows" | "shortens" | "keeps" {
+  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+  const less = r is RListCut
+    || r is RListElem && r.elTake
+    || r is RCall && !b.code.calls[r.caCallee].host
+  const more = r is RListPush || r is RListPushMany
+  return if less { "shortens" } else if more { "grows" } else { "keeps" }
+}
+
+// Whether a statement after the first `from` may change the length of a list.
+export function mayResize(b: Builder, from: i32): boolean {
+  for k in from until b.code.stmts.length {
+    if resizing(b, b.code.stmts[k]) != "keeps" { return true }
+  }
+  return false
 }
 
 export function assign(b: Builder, v: i32, o: Opnd) {

@@ -1,0 +1,404 @@
+// Lists built from values and from other lists: literals, spreads, `+`, a `push` of several values and
+// the arguments that a rest parameter takes. Everything is evaluated first and put together after, so
+// a list that a later part grows is copied grown.
+
+import { ArrayLit, NumLit, Spread, nodeAt } from "../ast"
+import { Opnd, ovOf, sIf } from "../ir"
+import { every, some } from "std:array"
+import {
+  assign,
+  branch,
+  closeBody,
+  imm,
+  let_,
+  local,
+  newLabel,
+  openBody,
+  stmt,
+} from "./code"
+import { ownOf } from "./fits"
+import {
+  builtAt,
+  inOrder,
+  inside,
+  intoSlot,
+  isHeld,
+  lengthOf,
+  listNode,
+  madeElement,
+  named,
+  partMade,
+  readOf,
+  slotOf,
+  smallRange,
+} from "./lists"
+import { Made, eitherMade, eitherType } from "./made"
+import { isOpen, openAt } from "./opens"
+import { tokOf } from "./record"
+import { same, shapeOf } from "./shapes"
+import { BOOL, F32, F64, I32, NEVER, VOID, intText, typeAt } from "./table"
+import { listOf } from "./types"
+import {
+  Value,
+  Walk,
+  deliverTo,
+  fault,
+  inVariable,
+  meets,
+  noValue,
+  plain,
+} from "./values"
+
+// The most values that one instruction makes a list of.
+const AT_ONCE = 10000
+
+// The values of a list to build, in order. Where `lists` has a list, all of its elements are meant, and
+// `vs` has what reading one of them gives.
+export type Parts = { nodes: i32[], vs: Value[], lists: (Value | null)[] }
+
+type Meet = (w: Walk, a: Value, b: Value) => i32
+
+export function isSpread(node: i32): boolean { return nodeAt(node) is Spread }
+
+// ── literals ────────────────────────────────────────────────────────────────
+
+// The list that literal `n` makes, for a place of type `want` or -1. `meet` gives the type of a value
+// that is one of two.
+export function listLiteral(
+  w: Walk,
+  n: ArrayLit,
+  node: i32,
+  want: i32,
+  meet: Meet,
+): Value {
+  const to = builtAt(w, w.i.raised[node] ?? want, "list")
+  if n.arrElems.length > AT_ONCE || n.arrElems.some(isSpread) {
+    const p = partsOf(w, n.arrElems, to)
+    if p == null { return noValue() }
+    const ty = if to >= 0 { to } else { typeOfParts(w, p, meet) }
+    if ty < 0 { return noValue() }
+    w.b.tok = tokOf(node)
+    const slot = slotOf(w, ty)
+    const single = isSingle(w, p.vs)
+    const give = (v: Value, at: i32) => intoNew(w, v, slot, at, single)
+    const v = plain(ty, builtOf(w, p, ty, true, give))
+    v.made = madeOf(w, p.vs, node, slotOf(w, ty))
+    return v
+  }
+  const read = if to < 0 { -1 } else { readOf(w, to) }
+  const vs: Value[] = []
+  const marks: i32[] = []
+  let known = true
+  for e in n.arrElems {
+    const v = w.run.expr(w, e, read)
+    if v.ty == VOID { fault(w, "novalue", e, [], "") }
+    if v.ty == VOID || v.ty == NEVER { known = false }
+    vs.push(v)
+    marks.push(w.b.at.length)
+  }
+  if !known { return noValue() }
+  const ty = if to >= 0 { to } else if vs.length == 0 { listOf(w.ts, openAt(w.opens, intText(node), true), false) } else { typeOfAll(w, vs, n.arrElems, meet) }
+  if ty < 0 { return noValue() }
+  const slot = slotOf(w, ty)
+  const single = to >= 0 && isSingle(w, vs)
+  const elems = inOrder(
+    w,
+    vs,
+    marks,
+    (v, k) => intoNew(w, v, slot, n.arrElems[k], single),
+  )
+  w.b.tok = tokOf(node)
+  const v = plain(ty, made(w, ty, elems))
+  v.made = madeOf(w, vs, node, slot)
+  return v
+}
+
+// Whether the values of a literal meet at `f32`. They meet before their place has a say, unless every
+// one of them is a constant: beside an `f32`, a literal is rounded to one.
+function isSingle(w: Walk, vs: Value[]): boolean {
+  return vs.some((v) => v.tree == null)
+    && vs.every((v) => v.tree != null || shapeOf(w.ts, v.ty) == F32)
+}
+
+function intoNew(
+  w: Walk,
+  v: Value,
+  slot: i32,
+  node: i32,
+  single: boolean,
+): Opnd {
+  if !single || v.tree == null { return intoSlot(w, v, slot, node) }
+  const x = plain(F32, deliverTo(w, v, F32, node))
+  x.end = v.end
+  return intoSlot(w, x, slot, node)
+}
+
+function made(w: Walk, ty: i32, elems: Opnd[]): Opnd {
+  return let_(w.b, ty, { mlElems: elems, mlRow: -1, mlAt: -1, mlIter: false })
+}
+
+// The new list of `vs` that literal `node` makes, whose elements are stored at `slot`.
+function madeOf(w: Walk, vs: Value[], node: i32, slot: i32): Made {
+  let elem = if vs.length == 0 { slot } else { partMade(w, vs[0]) }
+  for v in vs {
+    if elem >= 0 { elem = eitherType(w.ts, elem, partMade(w, v)) }
+  }
+  return {
+    at: [node],
+    list: null,
+    ty: listOf(w.ts, if elem < 0 { slot } else { elem }, false),
+  }
+}
+
+// The type of a list of `vs`, whose place asks for none, or -1 after a fault. The constants come
+// last, as each takes a type beside the others.
+function typeOfAll(w: Walk, vs: Value[], nodes: i32[], meet: Meet): i32 {
+  let all: Value | null = null
+  for constants in [false, true] {
+    for v, k in vs {
+      if (v.tree != null) != constants { continue }
+      if all == null {
+        all = v
+        continue
+      }
+      const t = meet(w, all, v)
+      if t == NEVER {
+        fault(w, "unbuilt", nodes[k], [], "a list of several types")
+        return -1
+      }
+      const new_ = eitherMade(w.ts, all.made, v.made)
+      all = if all.tree == null || v.tree == null { plain(t, ovOf(-1)) } else if v.ty == t { v } else { all }
+      if all.tree == null { all.made = new_ }
+    }
+  }
+  return if all == null { -1 } else { listOf(w.ts, all.ty, false) }
+}
+
+// ── lists of several parts ──────────────────────────────────────────────────
+
+// The values of `nodes`, for a list of type `to` or -1, each in a variable; or null after a fault.
+export function partsOf(w: Walk, nodes: i32[], to: i32): Parts | null {
+  const read = if to < 0 { -1 } else { readOf(w, to) }
+  const float = read >= 0 && shapeOf(w.ts, read) == F64
+  const p: Parts = { nodes: [], vs: [], lists: [] }
+  let known = true
+  for e in nodes {
+    const n = nodeAt(e)
+    const v = w.run.expr(
+      w,
+      if n is Spread { n.spdArg } else { e },
+      if !(n is Spread) { read } else if float && !isNumbers(n.spdArg) { -1 } else { to },
+    )
+    if v.ty == VOID { fault(w, "novalue", e, [], "") }
+    if v.ty == VOID || v.ty == NEVER {
+      known = false
+      continue
+    }
+    if n is Spread && listNode(w, v.ty) == null {
+      fault(w, "spread", n.spdArg, [v.ty], "")
+      known = false
+      continue
+    }
+    const x = inVariable(w, v)
+    x.made = v.made
+    x.open = v.open
+    p.nodes.push(e)
+    if n is Spread {
+      const one = plain(readOf(w, v.ty), ovOf(-1))
+      one.made = madeElement(w, v, one)
+      p.vs.push(one)
+      p.lists.push(x)
+    } else {
+      p.vs.push(x)
+      p.lists.push(null)
+    }
+  }
+  return if known { p } else { null }
+}
+
+// Whether `node` is a list of numbers written out, which leaves its place to say what they are. Any other
+// list may have `f32`s, which have a say in a number beside it before the place does.
+function isNumbers(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is ArrayLit && n.arrElems.every((e) => nodeAt(e) is NumLit)
+}
+
+// The type of a list of the parts `p`, whose place asks for none, or -1 after a fault.
+function typeOfParts(w: Walk, p: Parts, meet: Meet): i32 {
+  // Small integers are only stored: a copy of lists of one width keeps it, and nothing else has it.
+  const slots = p.lists.map(
+    (l) => if l == null { -1 } else { shapeOf(w.ts, slotOf(w, l.ty)) },
+  )
+  if slots.some((s) => s >= 0 && smallRange(s) != null) {
+    if slots.every((s) => s == slots[0]) {
+      return listOf(w.ts, slots[0], false)
+    }
+    fault(
+      w,
+      "small",
+      p.nodes[0],
+      [slots.filter((s) => s >= 0 && smallRange(s) != null)[0]],
+      "",
+    )
+    return -1
+  }
+  // A list that nothing is put in yet has no say, unless there is no other.
+  const some_ = p.vs.filter((v) => !isOpen(w.opens, v.ty))
+  if some_.length > 0 {
+    const at: i32[] = []
+    for v, k in p.vs {
+      if !isOpen(w.opens, v.ty) { at.push(p.nodes[k]) }
+    }
+    return typeOfAll(w, some_, at, meet)
+  }
+  for v in p.vs { meets(w, p.vs[0].ty, v.ty, "place", p.nodes[0]) }
+  return listOf(w.ts, p.vs[0].ty, false)
+}
+
+// Whether list type `t` is stored as a new list with elements stored at `slot` is.
+export function isLike(w: Walk, t: i32, slot: i32): boolean {
+  return !isHeld(w, t) && same(w.ts, slotOf(w, ownOf(w.ts, t)), slot)
+}
+
+// The list of type `ty` that holds `p`, each value as `give` puts it in, with its node. Unless it must be
+// `fresh`, it may be a list that `p` spreads.
+export function builtOf(
+  w: Walk,
+  p: Parts,
+  ty: i32,
+  fresh: boolean,
+  give: (v: Value, at: i32) => Opnd,
+): Opnd {
+  const slot = slotOf(w, ty)
+  const lists: Opnd[] = []
+  let few: Opnd[] = []
+  // Whether the only list so far is another's.
+  let shared = false
+  const flush = () => {
+    if few.length == 0 { return }
+    lists.push(kept(w, ty, made(w, ty, few)))
+    few = []
+  }
+  for v, k in p.vs {
+    const l = p.lists[k]
+    if l == null {
+      few.push(give(v, p.nodes[k]))
+      if few.length == AT_ONCE { flush() }
+      continue
+    }
+    flush()
+    if isLike(w, l.ty, slot) {
+      shared = true
+      lists.push(l.op)
+    } else if isOpen(w.opens, v.ty) {
+      meets(w, v.ty, slot, "view", p.nodes[k])
+    } else {
+      const one = v.made
+      lists.push(
+        copied(w, l, ty, (e) => {
+          e.made = one
+          return give(e, p.nodes[k])
+        }),
+      )
+    }
+  }
+  flush()
+  if lists.length == 0 { return made(w, ty, []) }
+  return if lists.length == 1 && !(fresh && shared) { lists[0] } else { let_(w.b, ty, { jnSrcs: lists, jnRow: -1 }) }
+}
+
+function kept(w: Walk, ty: i32, o: Opnd): Opnd {
+  const v = local(w.b, ty)
+  assign(w.b, v, o)
+  return ovOf(v)
+}
+
+// A new list of type `ty` of what `give` makes of each element of `list`, which is in a variable.
+export function copied(
+  w: Walk,
+  list: Value,
+  ty: i32,
+  give: (e: Value) => Opnd,
+): Opnd {
+  const out = kept(w, ty, made(w, ty, []))
+  forEach(w, list, (e) => {
+    const o = give(e)
+    stmt(w.b, { efRhs: { lpV: out, lpX: o, lpRow: -1, lpAt: -1 } })
+  })
+  return out
+}
+
+// Does `each` with every element that `list`, in a variable, has now.
+export function forEach(w: Walk, list: Value, each: (e: Value) => void) {
+  const k = local(w.b, I32)
+  const most = local(w.b, I32)
+  assign(w.b, k, imm(I32, 0))
+  assign(w.b, most, lengthOf(w, list.op))
+  const out = newLabel(w.b)
+  const again = newLabel(w.b)
+  const around = openBody(w.b)
+  const turn = openBody(w.b)
+  const go = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(k), ovOf(most)] })
+  const leave = openBody(w.b)
+  branch(w.b, out)
+  stmt(w.b, sIf(go, [], closeBody(w.b, leave), -1, true))
+  each(inside(w, list.ty, list.op, ovOf(k), false))
+  assign(
+    w.b,
+    k,
+    let_(w.b, I32, { poOp: "add", poArgs: [ovOf(k), imm(I32, 1)] }),
+  )
+  branch(w.b, again)
+  stmt(w.b, { lpLabel: again, lpBody: closeBody(w.b, turn) })
+  stmt(w.b, { bkLabel: out, bkBody: closeBody(w.b, around), bkOut: -1 })
+}
+
+// The list that a rest parameter of type `ty` takes for the arguments `nodes` of the call at `node`, or
+// null after a fault.
+export function restOf(
+  w: Walk,
+  nodes: i32[],
+  ty: i32,
+  node: i32,
+): Value | null {
+  const p = partsOf(w, nodes, ty)
+  if p == null { return null }
+  w.b.tok = tokOf(node)
+  return plain(
+    ty,
+    builtOf(w, p, ty, true, (v, at) => intoSlot(w, v, slotOf(w, ty), at)),
+  )
+}
+
+// ── `+` ─────────────────────────────────────────────────────────────────────
+
+// The new list `l + r` of two lists, in the order of their evaluation, or null where they aren't of one
+// type.
+export function bothLists(
+  w: Walk,
+  l: Value,
+  r: Value,
+  node: i32,
+  meet: Meet,
+): Value | null {
+  const a = shapeOf(w.ts, slotOf(w, l.ty))
+  const b = shapeOf(w.ts, slotOf(w, r.ty))
+  if a != b && (smallRange(a) != null || smallRange(b) != null) { return null }
+  const t = meet(w, l, r)
+  if t == NEVER || listNode(w, t) == null { return null }
+  // The right one first, as the last one computed.
+  const y = named(w, r)
+  const x = named(w, l)
+  const ones = [x, y].map((v) => plain(readOf(w, v.ty), ovOf(-1)))
+  const ty = listOf(w.ts, slotOf(w, t), false)
+  w.b.tok = tokOf(node)
+  const p: Parts = { nodes: [node, node], vs: ones, lists: [x, y] }
+  const o = builtOf(
+    w,
+    p,
+    ty,
+    true,
+    (v, at) => intoSlot(w, v, slotOf(w, ty), at),
+  )
+  return plain(if typeAt(w.ts, t).form == "list" { t } else { ty }, o)
+}

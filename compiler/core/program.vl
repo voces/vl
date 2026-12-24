@@ -2,14 +2,21 @@
 
 import { P } from "../ast"
 import { newRun, walkModule } from "./module"
-import { newTypes } from "./table"
+import { Types, newTypes } from "./table"
 import { words } from "./words"
-import { buildProgram } from "./unit"
+import { buildProgram, reached } from "./unit"
+import { layoutsOf } from "./storage"
+import { brokenWrites } from "./writes"
+import { Fault } from "./record"
 
 // What is wrong, at node `node`, or at its token `tok` where that is not -1.
 export type Wrong = { node: i32, tok: i32, text: string }
 
 export type Answer = { wrong: Wrong[], bytes: u8[] }
+
+function said(ts: Types, faults: Fault[]): Wrong[] {
+  return faults.map((f) => ({ node: f.node, tok: f.tok, text: words(ts, f) }))
+}
 
 // Compiles the one-module program whose tokens the parser holds.
 export function compileCore(key: string): Answer {
@@ -18,13 +25,12 @@ export function compileCore(key: string): Answer {
   const done = walkModule(run, key)
   if P.diags.length > 0 { return { wrong: [], bytes: [] } }
   const faults = done.faults
-  if faults.length > 0 {
-    return {
-      wrong: faults.map((f) => ({ node: f.node, tok: f.tok, text: words(ts, f) })),
-      bytes: [],
-    }
-  }
-  const b = buildProgram(run, [done.start])
+  if faults.length > 0 { return { wrong: said(ts, faults), bytes: [] } }
+  const all = reached(run, [done.start])
+  const layouts = layoutsOf(ts, all.map((i) => i.puts))
+  const broken = brokenWrites(ts, layouts, all)
+  if broken.length > 0 { return { wrong: said(ts, broken), bytes: [] } }
+  const b = buildProgram(ts, [done.start], all, layouts)
   if b.why != "" {
     return { wrong: [{ node: -1, tok: -1, text: b.why }], bytes: [] }
   }
