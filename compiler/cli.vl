@@ -142,6 +142,7 @@ import {
   lintGraphSevAt,
   lintSrc,
   lintUseCheck,
+  modEntryImports,
   modExportNamesOf,
   modKeyCount,
   modKeyOf,
@@ -168,10 +169,7 @@ import {
 import {
   mimpExtraSet,
   mimpMissed,
-  mimpMovedFrom,
-  mimpMovedMod,
-  mimpMovedName,
-  mimpMovedTo,
+  mimpMoved,
   mimpRelSpec,
 } from "./missing_import"
 import {
@@ -494,8 +492,8 @@ const FIX_STRICT_EQ = "strict equality"
 const FIX_ANNOTATE = "annotate the binding"
 const FIX_NAME_ARG = "name the argument"
 // The imports this file's own errors ask for, one exporter each (`cliAskImport`): the
-// specifier text to add, and the module to add it to.
-type CliImpAsk = { item: string, spec: string }
+// specifier text to add, the module to add it to ("" for none), and whether a method call asks.
+type CliImpAsk = { item: string, spec: string, method: boolean }
 let cliImpAsk: CliImpAsk[] = []
 // A `return ` insert this run owes another of its files, `path`: a callee there ends in a call a
 // caller here uses. It is applied once, when the run fixes that file, which sets `taken`.
@@ -3631,9 +3629,12 @@ function cliCollectFixes(src: string) {
     }
     k = k + 1
   }
+  const mark = cliFixEdits.length
   for lb in impLb {
     cliImportFixEdits(src, lb, impOff, starts, "unused import")
   }
+  // Both rewrite a clause's names, so moved ones wait for the round after the unused ones go.
+  const moves = cliFixEdits.length == mark
   // `return ` before each value tail a block body refused, and each discarded pure one, at the
   // statement's start: before its label or the parentheses that open it.
   // The inserts another file of this run owes this one, taken once.
@@ -3663,7 +3664,7 @@ function cliCollectFixes(src: string) {
   for w in [FIX_ZERO_BYTES, FIX_CAST, FIX_STRICT_EQ, FIX_ANNOTATE, FIX_NAME_ARG] {
     cliAskedEdits(src, starts, w)
   }
-  cliMissingImportEdits(src, starts)
+  cliMissingImportEdits(src, starts, moves)
   // Redundant binding annotations: `let x: T = init` → `let x = init`, the checker's
   // depth-aware span replaced by one space; entry module only. A return annotation is
   // signature documentation, so it is hinted but never removed here.
@@ -3778,6 +3779,24 @@ function cliLineOfOff(starts: i32[], off: i32) {
   return i + 1
 }
 
+// Each specifier's span between the braces `lb` and `rb`, trimmed of blanks and newlines.
+type CliSpan = { at: i32, end: i32 }
+function cliImportSpecs(src: string, lb: i32, rb: i32): CliSpan[] {
+  const out: CliSpan[] = []
+  let seg = lb + 1
+  for i in lb + 1 to rb {
+    if i == rb || src[i] == ',' {
+      let at = seg
+      let end = i
+      while at < end && cliSpaceAt(src, at) { at = at + 1 }
+      while end > at && cliSpaceAt(src, end - 1) { end = end - 1 }
+      if end > at { out.push({ at, end }) }
+      seg = i + 1
+    }
+  }
+  return out
+}
+
 // Push the edits that remove the unused specifiers of the import clause opened at `lb`; a
 // specifier is unused when an offset in `offs` falls in it. A removal takes one adjacent
 // comma with it. A clause left empty drops the whole statement, but only for a `std:`
@@ -3791,36 +3810,16 @@ function cliImportFixEdits(
 ) {
   const rb = cliImportRBrace(src, lb)
   if rb < 0 { return 0 }
-  // Each specifier's content span, trimmed of blanks and newlines.
-  const cs: i32[] = []
-  const ce: i32[] = []
-  let seg = lb + 1
-  let i = lb + 1
-  while i <= rb {
-    if i == rb || src[i] == ',' {
-      let a = seg
-      let e = i
-      while a < e && cliSpaceAt(src, a) { a = a + 1 }
-      while e > a && cliSpaceAt(src, e - 1) { e = e - 1 }
-      if e > a {
-        cs.push(a)
-        ce.push(e)
-      }
-      seg = i + 1
-    }
-    i = i + 1
-  }
+  const specs = cliImportSpecs(src, lb, rb)
   const unused: boolean[] = []
   let lastKept = -1
-  let j = 0
-  while j < cs.length {
+  for sp, j in specs {
     let hit = false
     for o in offs {
-      if o >= cs[j] && o <= ce[j] { hit = true }
+      if o >= sp.at && o <= sp.end { hit = true }
     }
     unused.push(hit)
     if !hit { lastKept = j }
-    j = j + 1
   }
   if lastKept < 0 {
     const end = cliImportStmtEnd(src, rb)
@@ -3832,14 +3831,13 @@ function cliImportFixEdits(
   }
   // Before the last kept specifier, a removal runs to the next one's start; after it, the
   // trailing run goes as one edit from the kept one's end.
-  j = 0
-  while j < lastKept {
-    if unused[j] { cliPushFixEdit(cs[j], cs[j + 1] - cs[j], what, starts) }
-    j = j + 1
+  for j in 0 until lastKept {
+    const at = specs[j].at
+    if unused[j] { cliPushFixEdit(at, specs[j + 1].at - at, what, starts) }
   }
-  if lastKept < cs.length - 1 {
-    const from = ce[lastKept]
-    cliPushFixEdit(from, ce[cs.length - 1] - from, what, starts)
+  if lastKept < specs.length - 1 {
+    const from = specs[lastKept].end
+    cliPushFixEdit(from, specs[specs.length - 1].end - from, what, starts)
   }
   return 0
 }
@@ -3883,7 +3881,7 @@ function cliAskFix(i: i32) {
   const code = vcDiagCode(i)
   const data = vcDiagData(i)
   if code == "missing-import" || code == "ufcs-not-imported" {
-    cliAskImport(data)
+    cliAskImport(data, code == "ufcs-not-imported")
   } else if code == "filled-zero-bytes" {
     // A `filled(n, 0)` delivered into a `u8[]`.
     cliAskSpan(i, FIX_ZERO_BYTES, 0)
@@ -3977,14 +3975,16 @@ function cliAskedEdits(src: string, starts: i32[], what: string) {
 
 // Asks for the import payload `data` names with exactly one exporter. An undeclared name and a UFCS
 // `method` share the payload's `member` and `modules`.
-function cliAskImport(data: string) {
+function cliAskImport(data: string, method: boolean) {
   const mods = cliDataVals(data, "modules")
   const member = cliDataVals(data, "member")
   if mods.length != 1 || member.length != 1 { return 0 }
   // An aliased import also needs the call respelled, which this edit cannot do, so it is left
   // to the author rather than re-proposed under a fresh alias every round.
   if cliDataVals(data, "alias").length > 0 { return 0 }
-  return cliImpAdd(member[0], mods[0])
+  // An imported intrinsic is no method, so a method of its name cannot stand beside it.
+  if method && modEntryImports(member[0], "vl:intrinsics") { return 0 }
+  return cliImpAdd(member[0], mods[0], method)
 }
 
 // Asks for each `return ` a `void` call needs: its callee's block body discards its last value,
@@ -4083,17 +4083,10 @@ function cliZeroBytesEdit(src: string, starts: i32[], so: i32, eo: i32) {
   while b > a && cliSpaceAt(src, b - 1) { b = b - 1 }
   const txt = "zeroBytes(" + src.slice(a, b) + ")"
   cliPushFixRepl(so, eo - so, txt, FIX_ZERO_BYTES, starts)
-  if !cliZbImported(src) { cliImpAdd("zeroBytes", "std:bytes") }
+  if !modEntryImports("zeroBytes", "std:bytes") {
+    cliImpAdd("zeroBytes", "std:bytes", false)
+  }
   return 0
-}
-
-// Whether `src`'s `std:bytes` import clause already names `zeroBytes`.
-function cliZbImported(src: string): boolean {
-  const rb = cliImportClauseOf(src, "std:bytes")
-  if rb < 0 { return false }
-  let lb = rb
-  while lb > 0 && src[lb] != '{' { lb = lb - 1 }
-  return src.slice(lb, rb).includes("zeroBytes")
 }
 
 // The offset of the comma ending `n` in a `filled(n, <fill>)` spanning `[so, eo)`, else -1:
@@ -4129,12 +4122,16 @@ function cliZbCountEnd(src: string, so: i32, eo: i32) {
 }
 
 // Asks for `item` to be imported from `spec`, once. Two method calls (`s.lastIndexOf`,
-// `xs.lastIndexOf`) can each ask for one name from their receiver's module.
-function cliImpAdd(item: string, spec: string) {
+// `xs.lastIndexOf`) can each take one name from their receiver's module; a name asked of two
+// modules in any other way is imported from neither, since one file cannot bind both.
+function cliImpAdd(item: string, spec: string, method: boolean) {
   for a in cliImpAsk {
-    if a.item == item && a.spec == spec { return 0 }
+    if a.item == item && (a.spec == spec || !a.method || !method) {
+      if a.spec != spec { a.spec = "" }
+      return 0
+    }
   }
-  cliImpAsk.push({ item, spec })
+  cliImpAsk.push({ item, spec, method })
   return 0
 }
 
@@ -4171,20 +4168,27 @@ function cliImportClauseOf(src: string, spec: string) {
   return -1
 }
 
-// Where a new import goes: past the last top-level import statement of any form, else past
-// the leading run of blank and `//` lines, so a header comment stays first.
+// Where a new import goes: past the line of the last top-level import statement of any form, or
+// before that import when more code shares its line; with none, past the leading run of blank and
+// `//` lines, so a header comment stays first.
 function cliImportsEnd(src: string) {
+  let from = -1
   let end = -1
-  let open = false
+  let step = 0
   for t in tokenize(src).tokens {
     if t.kind == "IMPORT" {
-      open = true
-    } else if open && t.kind == "STRING" {
-      open = false
+      from = t.start
+      step = 1
+    } else if step == 1 && t.kind == "STRING" {
       end = t.start
+      step = 2
+    } else if step == 2 && t.kind != "SEMI" {
+      step = 0
+      if t.kind != "NEWLINE" && t.kind != "EOF" { end = from }
     }
   }
   if end < 0 { return cliHeaderEnd(src) }
+  if end == from { return end }
   while end < src.length && src[end] != '\n' { end = end + 1 }
   return if end < src.length { end + 1 } else { end }
 }
@@ -4233,44 +4237,34 @@ function cliImportSpecStart(src: string, rb: i32) {
 // The edits for the imports this file's errors ask for. A name exported by exactly one other
 // module moves there first. Each added name then joins an existing import of its module, or
 // a new statement after the last import.
-function cliMissingImportEdits(src: string, starts: i32[]) {
-  let mv = 0
-  while mv < mimpMovedMod.length {
-    if mimpMovedMod[mv] == 0 {
-      cliMovedImportEdit(
-        src,
-        starts,
-        mimpMovedName[mv],
-        mimpMovedFrom[mv],
-        mimpMovedTo[mv],
-      )
+function cliMissingImportEdits(src: string, starts: i32[], moves: boolean) {
+  const froms: string[] = []
+  // The modules whose import becomes another's, which a name can no longer join.
+  const gone: string[] = []
+  for m in mimpMoved {
+    if moves && m.mod == 0 && !strListHas(froms, m.from) {
+      froms.push(m.from)
+      if cliMovedImportEdits(src, starts, m.from) { gone.push(m.from) }
     }
-    mv = mv + 1
   }
   let fresh = ""
-  const done: string[] = []
+  const lists: {[string]: string} = Map()
   for x in cliImpAsk {
-    const spec = x.spec
-    if !strListHas(done, spec) {
-      done.push(spec)
-      let list = ""
-      for y in cliImpAsk {
-        if y.spec == spec {
-          if list != "" { list = list + ", " }
-          list = list + y.item
-        }
-      }
-      const rb = cliImportClauseOf(src, spec)
-      if rb >= 0 {
-        let q = rb - 1
-        while q > 0 && cliSpaceAt(src, q) { q = q - 1 }
-        let txt = ", " + list
-        if src[q] == '{' { txt = " " + list }
-        else if src[q] == ',' { txt = " " + list + "," }
-        cliPushFixRepl(q + 1, 0, txt, "missing import", starts)
-      } else {
-        fresh = fresh + "import { " + list + " } from \"" + spec + "\"\n"
-      }
+    const had = lists[x.spec] ?? ""
+    lists[x.spec] = if had == "" { x.item } else { had + ", " + x.item }
+  }
+  lists.delete("")
+  for spec, list in lists {
+    const rb = if strListHas(gone, spec) { -1 } else { cliImportClauseOf(src, spec) }
+    if rb >= 0 {
+      let q = rb - 1
+      while q > 0 && cliSpaceAt(src, q) { q = q - 1 }
+      let txt = ", " + list
+      if src[q] == '{' { txt = " " + list }
+      else if src[q] == ',' { txt = " " + list + "," }
+      cliPushFixRepl(q + 1, 0, txt, "missing import", starts)
+    } else {
+      fresh = fresh + "import { " + list + " } from \"" + spec + "\"\n"
     }
   }
   if fresh != "" {
@@ -4281,51 +4275,47 @@ function cliMissingImportEdits(src: string, starts: i32[]) {
   return 0
 }
 
-// The edit for `name`, imported from `from` but exported by `to` alone: the specifier
-// becomes `to` when `name` is the clause's only one, else that one name moves to `to`.
-function cliMovedImportEdit(
+// The edits for the names imported from `from` that one other module exports instead: each moves
+// to that module. A clause none of whose names stays takes the first one's module for its own, answered true.
+function cliMovedImportEdits(
   src: string,
   starts: i32[],
-  name: string,
   from: string,
-  to: string,
-) {
+): boolean {
   const rb = cliImportClauseOf(src, from)
-  if rb < 0 { return 0 }
+  if rb < 0 { return false }
   let lb = rb - 1
   while lb >= 0 && src[lb] != '{' { lb = lb - 1 }
-  // Each specifier's trimmed span; the one whose first word is `name` moves.
-  let count = 0
-  let hitAt = -1
-  let hitEnd = -1
-  let seg = lb + 1
-  let i = lb + 1
-  while i <= rb {
-    if i == rb || src[i] == ',' {
-      let a = seg
-      let e = i
-      while a < e && cliSpaceAt(src, a) { a = a + 1 }
-      while e > a && cliSpaceAt(src, e - 1) { e = e - 1 }
-      if e > a {
-        count = count + 1
-        let w = a
-        while w < e && !cliSpaceAt(src, w) { w = w + 1 }
-        if src.slice(a, w) == name {
-          hitAt = a
-          hitEnd = e
-        }
+  const specs = cliImportSpecs(src, lb, rb)
+  const tos: string[] = []
+  for sp in specs {
+    let w = sp.at
+    while w < sp.end && !cliSpaceAt(src, w) { w = w + 1 }
+    let to = from
+    for m in mimpMoved {
+      if m.mod == 0 && m.from == from && m.name == src.slice(sp.at, w) {
+        to = m.to
       }
-      seg = i + 1
     }
-    i = i + 1
+    tos.push(to)
   }
-  if hitAt < 0 { return 0 }
-  if count == 1 {
+  let home = from
+  if tos.length > 0 && !strListHas(tos, from) {
+    home = tos[0]
     const q = cliImportSpecStart(src, rb)
-    return cliPushFixRepl(q, from.length, to, "moved import", starts)
+    cliPushFixRepl(q, from.length, home, "moved import", starts)
   }
-  cliImportFixEdits(src, lb, [hitAt], starts, "moved import")
-  return cliImpAdd(src.slice(hitAt, hitEnd), to)
+  const offs: i32[] = []
+  for sp, k in specs {
+    if tos[k] != home {
+      offs.push(sp.at)
+      cliImpAdd(src.slice(sp.at, sp.end), tos[k], false)
+    }
+  }
+  if offs.length > 0 {
+    cliImportFixEdits(src, lb, offs, starts, "moved import")
+  }
+  return home != from
 }
 
 // `src` with every edit that is `on` applied. A single forward pass into a
