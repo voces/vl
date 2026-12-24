@@ -200,6 +200,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `shadowed-local` | warning | a block-scoped binding hiding one of the same function, unless its name is `_` |
 | `shadowed-function` | warning | a binding hiding a function that the same function calls above the binding's block |
 | `byte-as-code-point` | warning | a string's byte `s[i]` passed where a code point is expected |
+| `dollar-brace-hole` | warning | `${…}` in a string value, holding only names of values in scope (a function where it is called), their members, numbers and `+ - * / . , ( ) [ ]`; it is plain text ([lexical.md §L7.3](lexical.md#l7-3)), and a value is `\{…}` |
 | `dead-coalesce-default` | warning | `x ?? d` where `x` cannot hold `null`; the default is never used |
 | `dead-coalesce-left` | warning | `x ?? d` where `x` is only `null`; the result is always `d` |
 | `dead-optional-chain` | warning | `x?.f` or `x?.f(…)` where `x` is only `null`; the expression is always `null` |
@@ -247,10 +248,23 @@ const same = a == b // warns: `==` on `R` compares every element of its list fie
 print(same) // prints true
 ```
 
+```vl
+const n = 3
+const m = 4
+print("n is ${n}") // warns: `${n}` is plain text here
+print("${n} ${m}") // warns twice, once for each
+print("$5 is ${n}") // no finding: the first `$` opens no `${…}`
+```
+
 > Why: An `is` test that can never match is a warning, not an error, because element types are
 > inferred from writes anywhere, so an error at the test would surface far from its cause.
 > `deep-record-compare` names a compare that is structural ([expressions.md §E3.1](expressions.md#e3-1))
 > where a reader may expect identity, and a list field makes it cost every element.
+
+`dollar-brace-hole` is not reported where the same text, up to the string's ends or its nearest
+`\{…}`, holds a `$` that opens no such `${…}`, as a shell script or a template does; `$`s directly
+before a `${` do not count. A binding or field named in a reported `${…}` counts as used and read, so
+no `unused-*` finding joins it.
 
 The null-handling findings (`dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `dead-null-test`) read the operand's type where it is read, narrowing
@@ -409,12 +423,15 @@ present only when the diagnostic's span ends on a later line. Lines and columns 
 1. `stage` is one of `read`, `import`, `parse`, `type`, `emit`, `validate`, `lint` and
 `fix`.
 
-<a id="d4-5"></a>**D4.5** `vl check --fix` applies the safe edits that findings offer: `let` to `const`,
-removing a redundant annotation, removing an unused import (a whole import only from a
-`std:` module, [modules.md §M6.1](modules.md#m6-1)), and adding the import an error names. When several
-modules export the name, it adds the one whose export accepts the receiver's type, so
-`xs.lastIndexOf(1)` on a list gets `std:array`'s and on a string `std:str`'s. It compiles the file before keeping each edit, and declines an
-edit that would stop the file building.
+<a id="d4-5"></a>**D4.5** `vl check --fix` applies the edits that findings offer. These keep what the
+program does: `let` to `const`, removing a redundant annotation, removing an unused import (a whole
+import only from a `std:` module, [modules.md §M6.1](modules.md#m6-1)), and adding the import an
+error names. When several modules export the name, it adds the one whose export accepts the
+receiver's type, so `xs.lastIndexOf(1)` on a list gets `std:array`'s and on a string `std:str`'s. One
+edit changes what the program does: turning a reported `${n}` into `\{n}` (`dollar-brace-hole`),
+which makes the string hold the value and evaluates the expression. It is made only in a file
+without errors. `--fix` compiles the file before keeping each edit, and declines an edit that would
+stop the file building.
 
 <a id="d4-6"></a>**D4.6** A text report, plain or `--concise`, lists the findings first and the errors last,
 each group in the order of the files the run checked, then line and column, so the errors stand
