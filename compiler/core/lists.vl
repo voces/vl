@@ -8,7 +8,7 @@ import { BinExpr, Index, nodeAt } from "../ast"
 import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
 import { assign, end, imm, let_, local, mayResize, stageAt, stmt } from "./code"
 import { Tree, constAt } from "./consts"
-import { elementOf } from "./joins"
+import { elementOf, keyOf } from "./joins"
 import { tokOf } from "./record"
 import { putInto } from "./storage"
 import { byteAt, isStr } from "./strings"
@@ -60,7 +60,11 @@ export function slotOf(w: Walk, t: i32): i32 {
 }
 
 // The one type of form `form` among the members of `want`, at which a literal is built, or -1.
-export function builtAt(w: Walk, want: i32, form: "list" | "record"): i32 {
+export function builtAt(
+  w: Walk,
+  want: i32,
+  form: "list" | "record" | "map" | "set",
+): i32 {
   if want < 0 { return -1 }
   const ms = membersOf(w.ts, want).filter((m) => kindOf(w.ts, m).form == form)
   return if ms.length == 1 { knownAs(w.ts, ms[0]) } else { -1 }
@@ -132,6 +136,21 @@ export function intoPart(
   return if w.faults.length > wrong { null } else { o }
 }
 
+// Whether `t` is a map or a set.
+export function isKeyed(w: Walk, t: i32): boolean {
+  const n = kindOf(w.ts, t)
+  return n.form == "map" || n.form == "set"
+}
+
+export function isSet(w: Walk, t: i32): boolean {
+  return kindOf(w.ts, t).form == "set"
+}
+
+// The type that reading a key of map or set `t` gives.
+export function keyRead(w: Walk, t: i32): i32 {
+  return if isSet(w, t) { elementOf(w.ts, t) } else { keyOf(w.ts, t) }
+}
+
 // The type at which a list of type `t` stores its elements itself, whatever its place says.
 export function ownSlot(w: Walk, t: i32): i32 {
   return slotOf(w, ownOf(w.ts, t))
@@ -187,16 +206,18 @@ export function named(w: Walk, v: Value): Value {
 }
 
 // Element `at` of list `list`, both evaluated, and where the code of each ends.
-type Place = { list: Value, at: Value, marks: i32[], node: i32 }
+export type Place = { list: Value, at: Value, marks: i32[], node: i32 }
 
-// The place that `n` names, or null after a fault. `again` says that it is both read and written.
-function placeOf(w: Walk, n: Index, again: boolean): Place | null {
+// The place that `n` names, in a list, a string or a map, or null after a fault. `again` says that it is both
+// read and written.
+export function placeOf(w: Walk, n: Index, again: boolean): Place | null {
   const o = w.run.expr(w, n.idxArr, -1)
   const list = if o.ty == NEVER { o } else { named(w, o) }
   const from = w.b.at.length
-  const i = w.run.expr(w, n.idxIndex, I32)
+  const key = if o.ty == NEVER || !isKeyed(w, o.ty) { I32 } else { keyRead(w, o.ty) }
+  const i = w.run.expr(w, n.idxIndex, key)
   if o.ty == NEVER || i.ty == NEVER { return null }
-  if listNode(w, o.ty) == null && !isStr(w, o.ty) {
+  if listNode(w, o.ty) == null && !isStr(w, o.ty) && !isKeyed(w, o.ty) {
     fault(w, "index", n.idxArr, [o.ty], "")
     return null
   }
@@ -214,9 +235,7 @@ function operandsOf(w: Walk, p: Place): Opnd[] {
   )
 }
 
-export function readElement(w: Walk, n: Index, node: i32): Value {
-  const p = placeOf(w, n, false)
-  if p == null { return noValue() }
+export function readElement(w: Walk, p: Place, node: i32): Value {
   if isStr(w, p.list.ty) { return byteAt(w, p.list, p.at, p.marks[0], p.node) }
   return readAt(w, p, node)
 }
@@ -325,19 +344,18 @@ export function writable(w: Walk, t: i32, node: i32, what: string): boolean {
   return false
 }
 
-// `xs[i] = e`, and `xs[i] op= e` with `join` for its operator: the value of the assignment, where it is
+// `xs[i] = e`, where `p` is `xs[i]`, and `xs[i] op= e` with `join` for its operator: the value of the assignment, where it is
 // `used`.
 export function writeElement(
   w: Walk,
+  p: Place | null,
   n: BinExpr,
-  to: Index,
   node: i32,
   used: boolean,
   join: (l: Value, r: Value, at: BinExpr) => Value,
 ): Value {
   const inner = nodeAt(n.binRight)
   const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
-  const p = placeOf(w, to, both != null)
   if p == null {
     w.run.expr(w, if both == null { n.binRight } else { both.binRight }, -1)
     return noValue()

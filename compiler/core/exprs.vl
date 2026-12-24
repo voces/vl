@@ -98,7 +98,15 @@ import {
   widen,
 } from "./values"
 import { answerOf, topConst } from "./tops"
-import { listField, listNode, readElement, writeElement } from "./lists"
+import {
+  isKeyed,
+  listField,
+  listNode,
+  placeOf,
+  readElement,
+  writeElement,
+} from "./lists"
+import { mapField, putEntry, readEntry } from "./maps"
 import { tested } from "./nonempty"
 import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
@@ -126,13 +134,13 @@ export function expr(w: Walk, node: i32, want: i32): Value {
     Ident => readName(w, n, node)
     Unary => unary(w, n, node)
     BinExpr => binary(w, n, node, want)
-    Call => callOf(w, n, node)
+    Call => callOf(w, n, node, want)
     IfStmt => ifValue(w, n, node, want)
     StrLit => literalText(n.strText)
     CharLit => character(n)
     NullLit => unbuilt(w, node, "null")
     Member => part(w, n, node)
-    Index => readElement(w, n, node)
+    Index => element(w, n, node)
     OptMember => unbuilt(w, node, "null")
     ObjLit => recordLiteral(w, n, node, want)
     ArrayLit => listLiteral(w, n, node, want, armType)
@@ -237,7 +245,13 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
   const at = n.binLeft
   const t = nodeAt(at)
   const joinWith = (l: Value, r: Value, b: BinExpr) => combined(w, b.binOp, l, r, node, b.binLeft, b.binRight)
-  if t is Index { return writeElement(w, n, t, node, used, joinWith) }
+  if t is Index {
+    const p = placeOf(w, t, n.binCompound != "")
+    if p != null && isKeyed(w, p.list.ty) {
+      return putEntry(w, p, n, node, used)
+    }
+    return writeElement(w, p, n, node, used, joinWith)
+  }
   if t is Member { return writeField(w, n, t, node, used, joinWith) }
   if !(t is Ident) { return unbuilt(w, at, "a write to a part of a value") }
   const b = bindingOf(w, t.identName)
@@ -259,6 +273,12 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
 
 // ── parts of a value ────────────────────────────────────────────────────────
 
+function element(w: Walk, n: Index, node: i32): Value {
+  const p = placeOf(w, n, false)
+  if p == null { return noValue() }
+  return if isKeyed(w, p.list.ty) { readEntry(w, p, node) } else { readElement(w, p, node) }
+}
+
 function part(w: Walk, n: Member, node: i32): Value {
   const v = expr(w, n.memObj, -1)
   if v.open >= 0 { fault(w, "unknown", n.memObj, [], "") }
@@ -266,6 +286,7 @@ function part(w: Walk, n: Member, node: i32): Value {
   if v.ty == VOID { fault(w, "novalue", n.memObj, [], "") }
   else if isStr(w, v.ty) && n.memProp == "length" { return lengthOf(w, v) }
   else if listNode(w, v.ty) != null { return listField(w, v, n.memProp, node) }
+  else if isKeyed(w, v.ty) { return mapField(w, v, n.memProp, node) }
   else { return readField(w, v, n.memProp, node) }
   return noValue()
 }
@@ -349,7 +370,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   w.b.tok = tokOf(node)
   if n.binIdent != 0 {
     const both = [l, r].every(
-      (v) => listNode(w, v.ty) != null || recordNode(w, v.ty) != null,
+      (v) => listNode(w, v.ty) != null || recordNode(w, v.ty) != null || isKeyed(w, v.ty),
     )
     if both { return identity(w, op, l, r, node) }
     w.faults.push(
@@ -609,6 +630,9 @@ function equality(
   const b = shapeOf(w.ts, r.ty)
   if listNode(w, a) != null && listNode(w, b) != null {
     return unbuilt(w, node, "an equality of lists")
+  }
+  if isKeyed(w, a) && isKeyed(w, b) {
+    return unbuilt(w, node, "an equality of maps")
   }
   if !isNum(a) || !isNum(b) {
     fault(w, "disjoint", node, [l.ty, r.ty], op)

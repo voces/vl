@@ -26,6 +26,7 @@ import {
   RNumCast,
   RNumIntr,
   RPrimOp,
+  RRawOp,
   Rhs,
   SArmSite,
   SArmWrite,
@@ -57,7 +58,7 @@ import {
 } from "./ir"
 import { repNodeAt, repNodeKids } from "./emit_rep"
 import { RClosure } from "./rep_node"
-import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
+import { IrDu, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { fnStmts, gOptimized } from "./emit_state"
 import { bodyUnfolds } from "./unfold"
 import { memLowFoldFits, memLowWrapped } from "./emit_classify"
@@ -144,30 +145,36 @@ function setFirst(f: IrFn): boolean {
   for w, v in f.irVars {
     const uses = if w.vKind == "local" { irDuUses(d, v) } else { [] }
     for u in uses {
-      const defs = irDuDefs(d, v)
-      if defs.length == 0 { return false }
-      const set = defs[0]
-      const at = irDuParent(d, set)
-      const bodies: i32[][] = []
-      if at < 0 {
-        bodies.push(f.irBody)
-      } else {
-        irPushBodies(f, at, bodies, [])
+      let at = u
+      while at >= 0 && !setBefore(f, irDuParent(d, at), at, v) {
+        at = irDuParent(d, at)
       }
-      let use = u
-      while use >= 0 && irDuParent(d, use) != at { use = irDuParent(d, use) }
-      let after = false
-      for b in bodies {
-        let past = false
-        for id in b {
-          if past && id == use { after = true }
-          if id == set { past = true }
-        }
-      }
-      if !after { return false }
+      if at < 0 { return false }
     }
   }
   return true
+}
+
+// Whether a statement before `at`, in the body of node `owner` (-1: of `f`) that holds it, sets `v`.
+function setBefore(f: IrFn, owner: i32, at: i32, v: i32): boolean {
+  const bodies: i32[][] = []
+  if owner < 0 {
+    bodies.push(f.irBody)
+  } else {
+    irPushBodies(f, owner, bodies, [])
+  }
+  return bodies.some(
+    (b) => b.includes(at) && b.slice(0, b.indexOf(at)).some((id) => sets(f, id, v)),
+  )
+}
+
+// Whether node `id` sets `v` whichever way it runs.
+function sets(f: IrFn, id: i32, v: i32): boolean {
+  const n = f.irNodes[id]
+  if n is SAssign { return n.asDst == v }
+  return n is SIf
+    && n.siThen.some((x) => sets(f, x, v))
+    && n.siElse.some((x) => sets(f, x, v))
 }
 
 // Why right side `r` is outside the leaf whitelist, or "" for a numeric cast with no miss operand,
@@ -1048,6 +1055,12 @@ function genRhsOk(f: IrFn, r: Rhs): boolean {
     if r.gfShared || r.gfStored { return false }
     const v = r.gfV
     return v is OVar && irFieldRow(f, v.ov, r) >= 0
+  }
+  // How a unit reads a part of a record that has one of several layouts.
+  if f.irUnit
+    && (r is RRawOp && (r.rwOp == "ref.test" || r.rwOp == "ref.cast")
+      || r is RDeliver && r.dvOp == "retag") {
+    return true
   }
   return leafWhy(r) == "" || r is RCopy
 }
