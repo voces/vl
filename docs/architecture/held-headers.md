@@ -1,0 +1,61 @@
+# List and string headers read once a loop (`held-headers`)
+
+[Architecture](README.md) › `held-headers`
+
+**Status:** built, `compiler/ir_hold.vl:irHoldHeaders`.
+
+**Spec:** none new. A program answers and traps the same whether a header is held or not.
+
+**Invariant.** A loop reads a list's or string's header (its backing, start and length) once, before the
+loop, only where nothing in the loop can change the header or the variable or path naming it, and
+only by reads that cannot trap or cast.
+
+**Class.** A loop that uses a stale length or backing, or that fails on a value its own test keeps it from
+reading.
+
+## Prevents by construction
+
+A header held across a change. `compiler/ir_bce.vl:irWritesOnly` answers for the loop, from its IR:
+false for a call, a pop, and any right side the effect class ([`effects`](effects.md)) says may
+write a list or run a function; else every variable, global and field the loop writes. The proof
+of an index in bounds reads the same answer, so the two cannot differ. A push passes only onto a list
+that nothing but its own variable reaches (`unshared`): that list is not held, and the others are.
+
+A read ahead of its test. A receiver that is a temp is read again before the loop only where each step of
+its path is `compiler/ir_effect.vl:irReadTotal`: a global or a record field read at the rep the cell
+itself has. A field narrowed past `null`, or to one member of a union, is read at another rep than its
+cell's, so it is read where the source reads it, under the test. A unit may read a local or a
+global that nothing set ([`ir-unit`](ir-unit.md)): its local is held only where a statement before the
+loop sets it, and a path from its global is not held.
+
+## Relation to other pages
+
+- [`ir-closed`](ir-closed/README.md): the last pass over a unit, after the loop copier has written its
+  copies and `irBce` has marked its accesses. Built functions and units take it alike.
+- [`strings`](strings.md): a held string is a split view whose definition is the whole string.
+
+## Interface
+
+- **Producer:** `irHoldHeaders` copies each held receiver to a new local, assigned right before the loop
+  and marked in `irStrViews`, and makes each index read, store and length in the loop name it. A list
+  that may be a view of another is not held where the loop stores into any list. For a walk
+  over a list it sets `xfHeld`, which nothing else sets.
+- **Readers:** `compiler/ir_lower.vl:heldAssign` brings a view up to date and keeps the backing and
+  length in locals; `irLHeldList` hands them to the reads and stores of
+  `compiler/ir_lower_ref.vl`; `walkOpen` does the same for a walk. Where a list is stored is
+  `compiler/ir_eq.vl:listStoreOf`'s answer in each.
+
+## How it is checked
+
+- `tests/vl-opt/list_walk_hoist.test.vl` counts the header reads left inside loops, in both directions.
+- `tests/cases/loops/null-checked-list-in-loop.vl` and `list-field-of-two-types-in-loop.vl` hold the
+  reads a test guards; `bounded` and `moving` in `tests/vl/ir_unit.test.vl` hold units.
+
+## Status and gaps
+
+- A call keeps every header of its loop read each turn, though the function may touch no list; so does
+  a push onto a list something else reaches.
+- So does a statement `irWritesOnly` does not model: a list literal, a union arm's site or store, an
+  integer switch.
+- A unit's list in a global is read each turn, though the unit set it before the loop.
+- A nullable list or string is not held, tested or not.

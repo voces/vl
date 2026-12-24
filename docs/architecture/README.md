@@ -153,6 +153,7 @@ line says how much.
 | [`typeof`](typeof.md) | every `typeof x` in the standing check pass resolves to the binding type that pass gives `x`'s declaration | partial |
 | [`check-run`](check-run.md) | every table a quiet probe can leave behind is a column of one rollback family, marked, cut and checked by one walk | partial |
 | [`init-order`](init-order.md) | every binding a run point can touch is assigned in the start order, which one check-time move plan may change from source order | partial |
+| [`held-headers`](held-headers.md) | a loop reads a list's or string's header once only where nothing in it can change the header, by reads that cannot trap | built |
 | [`stackify`](stackify.md) | evaluation order is the order of `let`s; lowering proves no order | partial |
 | [`phase-life`](phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | partial |
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
