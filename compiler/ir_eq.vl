@@ -22,7 +22,7 @@ import {
 import { i32ListHas } from "./listutil"
 import { rlWidenTagOf } from "./emit_ref_list_kinds"
 import { rvPairOf } from "./emit_collect"
-import { refViewMay, svDstOfKind } from "./emit_plan_union"
+import { listLeafTyOf, refViewMay, svDstOfKind } from "./emit_plan_union"
 import { refViewSyncFn } from "./emit_bytes"
 import { DConv, recHeapOf, repPrim } from "./ir"
 import {
@@ -102,7 +102,7 @@ import {
 } from "./emit_state"
 import { unMemRefArrArmSlot } from "./emit_map_value_slots"
 import { eqListKindOfListRep } from "./emit_list_rep"
-import { tyPackedElem } from "./tyquery"
+import { nonNullTy, tyPackedElem } from "./tyquery"
 import { MAP_KEY_I32, MAP_KEY_VAL } from "./check_ty_rep"
 import {
   catBackIdxOf,
@@ -1039,16 +1039,18 @@ function eqRecTags(r: i32, x: i32): i32[] {
 }
 
 // The box tags a value of member `x` of box rep `r` rides, or none: a record's (`eqRecTags`), or
-// that of each of the program's list types stored at `x`, since a list may widen in its box. The
-// first is that of the rep's own type.
-export function eqArmTags(r: i32, x: i32): i32[] {
+// that of each of the program's list types stored at `x`, since a list may widen in its box, first
+// that of the rep's own type. With `m`, its type, of those whose maps `m`'s may be: no rep names a key.
+export function eqArmTags(r: i32, x: i32, m: i32): i32[] {
   if eqArmKind(x) == 8 { return eqRecTags(r, x) }
   const own = unionArmOf(r, x)
   if own == null { return [] }
-  const out = [own.uaTag]
+  const out = [if m >= 0 { tagOfTy(m) } else { own.uaTag }]
   for n, ty in rtByTy {
-    if n == x && repNodeAt(x) is RList && tagOfTy(ty) >= 0 {
-      pushNew(out, [tagOfTy(ty)])
+    const t = if n == x && repNodeAt(x) is RList { tagOfTy(ty) } else { -1 }
+    if t >= 0
+      && (m < 0 || isMapShape([listLeafTyOf(ty)]) == isMapShape([listLeafTyOf(m)])) {
+      pushNew(out, [t])
     }
   }
   return out
@@ -1289,7 +1291,7 @@ export function isClassesOf(
     } else if !(repNodeAt(repNodeOfTy(m)) is RRecord) {
       const s = eqReadRep(repNodeOfTy(m))
       const a = if repNodeAt(s) is RList { unionArmOf(r, s) } else { null }
-      const tags = if a == null { [isBoxTagOf(m, q.ttBase[i])] } else { eqArmTags(r, s) }
+      const tags = if a == null { [isBoxTagOf(m, q.ttBase[i])] } else { eqArmTags(r, s, m) }
       for t in tags {
         isAdd(out, t, m, m, if a == null { s } else { a.uaPayloadRep })
       }
@@ -1675,7 +1677,7 @@ export function isMapHeap(ms: i32[]): i32 {
 export function isMapShape(ms: i32[]): i32 {
   for m in ms {
     if repNodeAt(isInnerRep(repNodeOfTy(m))) is RMap {
-      return mapShapeFoldSet(mapArmShapeOfTy(m))
+      return mapShapeFoldSet(mapArmShapeOfTy(nonNullTy(m)))
     }
   }
   return -1

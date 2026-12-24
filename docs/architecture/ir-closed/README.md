@@ -159,8 +159,7 @@ class whose members are all covered passes on its tag alone. A class with a memb
 covered is tested by content, against the union of its members' fields, elements or values:
 `{kind: "a"}` and `{kind: "b"}` share a tag, so `kind` decides. A list may widen in its box, so its tag
 names its layout alone: `is`, `==`, search, map keys and copies take every tag of it
-(`ir_eq.vl:eqArmTags`), and a type test reads the elements. A walk or an element access tests the
-one tag its delivery wrote.
+(`ir_eq.vl:eqArmTags`), and a test reads the elements. A walk or element access tests its arm's tag.
 
 The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
 literal under its base is compared by value only where the two are stored alike. In a field,
