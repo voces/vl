@@ -30,7 +30,9 @@ operand, which the consumer then reads as a header ref. Any other read takes the
 it reads the view's header cache, which the definition clears, or sets to the header its producer
 left, and the first such read fills from the locals (`strViewLazy`). Every split view has the
 cache, so it allocates at most once a definition, as its slice did, and the split is never a
-refusal. A compare of a view reads its fields through `__str_eq_view__`, which
+refusal. A compare of a view with a short quoted literal tests the bytes in place
+(`compiler/ir_lower_ref.vl:viewEq`), a longer one than a whole string's compare does, since
+`__str_eq__` answers identical strings by identity and a view in locals has none; any other reads its fields through `__str_eq_view__`, which
 shares `__str_eq__`'s byte loop. The index read keeps its own `len` as the bound and drops its
 guard where `irBce` proved it; a loop's header hoist declines a split view, whose header is in
 locals already.
