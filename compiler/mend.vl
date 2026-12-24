@@ -1,0 +1,592 @@
+// `mend.vl` — the text an editor checks while a file does not parse: the declarations that hold a
+// mistake are set aside and the rest stays as written, every kept token on its own line and column.
+//
+// The mistake may be in the lexing itself (a `"` never closed turns every later string inside
+// out), so what is damaged is read off the text and not off the tree. A line that starts with a
+// letter at column 0 may start a statement, with the `//` lines right above it. Each such run is
+// parsed on its own; one that fails goes on over the runs its open brackets, its open string or a
+// last line that asks for more reach, and only what then fails is damaged, as one piece.
+//
+// A damaged piece keeps what is left once its brackets are closed, or its first line where it is a
+// function, `let` or `const`, which then yields `__x`; any other is blanked. Reads of `__x` and of
+// the names a blanked piece declared raise nothing (`dgLostName`).
+import {
+  P,
+  dgAllLossless,
+  dgAtEnd,
+  dgDropped,
+  dgIsLossless,
+  dgLostNames,
+  tokCol,
+  tokLine,
+} from "./ast"
+import { spaces, tokEndCol } from "./fmt_util"
+import { LexResult, Tok, isIdPart, tokenize } from "./lexer"
+import { parseProgram } from "./parser"
+import { diagSpotOf, vcLoadToks } from "./tok_load"
+
+// A mistake at `[col, endCol)` of the 1-based `line`, in the piece on lines `[from, to)`.
+export type MendDiag = {
+  msg: string,
+  line: i32,
+  col: i32,
+  endCol: i32,
+  from: i32,
+  to: i32
+}
+
+// What stands for the written text `src`. `lost`: the names a set-aside piece declared, whose readers
+// may only fail with it; `missed`: any others the parser skipped. `sound`: whether every statement
+// parses, so that some of it follows from what the file imports, and not from its text alone.
+export type Mend = {
+  src: string,
+  text: string,
+  diags: MendDiag[],
+  lost: string[],
+  missed: string[],
+  sound: boolean
+}
+
+// What a set-aside body or initializer yields.
+const MEND_HOLE = "__x"
+
+// A statement to follow a piece parsed alone.
+const MEND_NEXT = "\nlet __x = 0"
+
+// The file is no VL text, or not yet: past this many damaged pieces it is left alone.
+const MEND_MAX = 20
+
+// The bytes `[from, to)` of the text, `line` the first one's, 1-based.
+type Run = { from: i32, to: i32, line: i32 }
+
+function lineStarts(src: string): i32[] {
+  const out = if src == "" { [] } else { [0] }
+  for i in 0 until src.length {
+    if src[i] == '\n' && i + 1 < src.length { out.push(i + 1) }
+  }
+  return out
+}
+
+// `src` cut where a line starts with a letter at column 0. What else stands above the first such
+// line is a run too.
+function runsOf(src: string): Run[] {
+  const out: Run[] = []
+  const starts = lineStarts(src)
+  // The first of the `//` lines right above, which go with the statement, or -1.
+  let noted = -1
+  let stray = false
+  for k in 0 until starts.length {
+    const at = starts[k]
+    const c = src[at]
+    if isIdPart(c)
+      && !(c >= '0' && c <= '9')
+      && !(src.slice(at, at + 4) == "else"
+        && (at + 4 >= src.length || !isIdPart(src[at + 4]))) {
+      if out.length == 0 && stray { out.push({ from: 0, to: at, line: 1 }) }
+      const first = if out.length == 0 { 0 } else if noted >= 0 { noted } else { k }
+      if out.length > 0 { out[out.length - 1].to = starts[first] }
+      out.push({ from: starts[first], to: src.length, line: first + 1 })
+    }
+    const note = c == '/' && at + 1 < src.length && src[at + 1] == '/'
+    if !note && c > ' ' { stray = true }
+    if !note { noted = -1 } else if noted < 0 { noted = k }
+  }
+  return out
+}
+
+// Whether the statement a bracket on `line` stands in is followed by another: left open, that
+// bracket took the rest of the file with it.
+export function swallowed(src: string, line: i32): boolean {
+  const runs = runsOf(src)
+  return runs.length > 0 && line < runs[runs.length - 1].line
+}
+
+// The first mistake of `text` parsed alone, its line counted from 1, or null when a check can read
+// all of it. `next` is the statement that follows, "" for none: a bracket left open is a mistake
+// where it takes that one in. `reset` empties the parse state.
+function mistakeOf(
+  text: string,
+  next: string,
+  reset: () => void,
+): MendDiag | null {
+  reset()
+  vcLoadToks(text + next)
+  parseProgram()
+  if dgAllLossless() && !dgDropped() && (next == "" || dgAtEnd() < 0) {
+    return null
+  }
+  let i = 0
+  while !dgAllLossless() && dgIsLossless(i) { i = i + 1 }
+  return mendDiagOf(i)
+}
+
+// The parse error `i`.
+export function mendDiagOf(i: i32): MendDiag {
+  const d = P.diags[i]
+  const s = diagSpotOf(i)
+  const line = if s != null { s.line } else { tokLine(d.at) }
+  return {
+    msg: d.msg,
+    line: line,
+    col: if s != null { s.col } else { tokCol(d.at) },
+    endCol: if s != null { s.endCol } else { tokEndCol(d.at) },
+    from: line,
+    to: line + 1,
+  }
+}
+
+function isOpen(t: Tok): boolean {
+  return t.kind is "LPAREN" | "LBRACK" | "LBRACE"
+}
+function isShut(t: Tok): boolean {
+  return t.kind is "RPAREN" | "RBRACK" | "RBRACE"
+}
+
+// The index past the last run that the statement starting run `i` goes on to, over the brackets
+// and the string it leaves open; `i + 1` when it ends within its run or never. `rest` is the text
+// from run `i` on.
+function runsJoined(rest: LexResult, runs: Run[], i: i32): i32 {
+  const from = runs[i].from
+  let depth = 0
+  for t in rest.tokens {
+    if t.kind == "EOF" { return i + 1 }
+    if t.kind == "NEWLINE" && depth <= 0 && from + t.start >= runs[i].to - 2 {
+      let j = i + 1
+      while j < runs.length && runs[j].from <= from + t.start { j = j + 1 }
+      return j
+    }
+    if isOpen(t) { depth = depth + 1 } else if isShut(t) { depth = depth - 1 }
+  }
+  return i + 1
+}
+
+// How many lines `src` has up to the last text before byte `to`.
+function linesTo(src: string, to: i32): i32 {
+  let end = to
+  while end > 0 && src[end - 1] <= ' ' { end = end - 1 }
+  return lineStarts(src.slice(0, end)).length
+}
+
+// Whether `text` leaves no bracket and no string open.
+function balanced(text: string): boolean {
+  const cut = tokenize(text)
+  let depth = 0
+  for t in cut.tokens {
+    if isOpen(t) { depth = depth + 1 } else if isShut(t) { depth = depth - 1 }
+  }
+  return depth == 0 && cut.diags.length == 0
+}
+
+// The index past the last run of the statement or damaged piece that run `at` starts, and its
+// mistake, its lines counted in the file.
+function pieceOf(
+  src: string,
+  runs: Run[],
+  at: i32,
+  reset: () => void,
+): { next: i32, bad: MendDiag | null } {
+  const r = runs[at]
+  // The first mistake from here on, in the words of the whole text.
+  const whole = (): MendDiag | null => {
+    const d = mistakeOf(src.slice(r.from, src.length), "", reset)
+    if d != null { d.line = r.line + d.line - 1 }
+    return d
+  }
+  // The first line of run `i` that is no comment.
+  const startOf = (i: i32): i32 => {
+    for t in tokenize(src.slice(runs[i].from, runs[i].to)).tokens {
+      if t.kind != "NEWLINE" { return runs[i].line + t.line - 1 }
+    }
+    return runs[i].line
+  }
+  const alone = (j: i32): MendDiag | null => {
+    const text = src.slice(r.from, runs[j - 1].to)
+    const d = mistakeOf(
+      text,
+      if j < runs.length { MEND_NEXT } else { "" },
+      reset,
+    )
+    if d != null {
+      d.line = r.line + d.line - 1
+      return d
+    }
+    if P.diags.length == 0 || j == runs.length { return null }
+    // An `export` is read otherwise than a plain statement after a bracket left open.
+    const w = whole()
+    return if w != null && w.col == 0 && w.line == startOf(j) { w } else { null }
+  }
+  let next = at + 1
+  let bad = alone(next)
+  if bad == null { return { next: next, bad: null } }
+  const rest = tokenize(src.slice(r.from, src.length))
+  let j = runsJoined(rest, runs, at)
+  let d = if j > next { alone(j) } else { bad }
+  // Past a `"` left open the brackets have no say: that is so where a later one is, too, and where
+  // the mistake stands at a string over several lines.
+  let quoted = rest.diags.length > 0
+  for t in rest.tokens {
+    const first = r.line + t.line - 1
+    const lines = lineStarts(t.text).length
+    if d != null
+      && t.kind == "STRING"
+      && lines > 1
+      && d.line >= first
+      && d.line < first + lines {
+      quoted = true
+    }
+  }
+  if d == null || !quoted {
+    next = j
+    bad = d
+  }
+  j = next
+  d = bad
+  // A mistake at the end or past it asks for more, and the parser reads on: the lines it then gets
+  // through are the statement's. One that leaves a bracket open never ends.
+  while d != null
+    && j < runs.length
+    && d.line >= linesTo(src, runs[j].from)
+    && balanced(src.slice(r.from, runs[j].from)) {
+    const start = startOf(j)
+    const past = d.line > linesTo(src, runs[j].from)
+    j = runsJoined(tokenize(src.slice(runs[j].from, src.length)), runs, j)
+    d = alone(j)
+    const end = if j < runs.length { runs[j].from } else { src.length }
+    if d == null
+      || d.line <= linesTo(src, end)
+        && (d.line > start || d.line == start && d.col > 0) {
+      next = j
+      bad = d
+    } else if !past {
+      d = null
+    }
+  }
+  const end = if next < runs.length { runs[next].from } else { src.length }
+  if bad != null && bad.line > linesTo(src, end) { bad = whole() ?? bad }
+  if bad != null {
+    bad.from = r.line
+    bad.to = if next < runs.length { runs[next].line } else { 2147483647 }
+  }
+  return { next: next, bad: bad }
+}
+
+// `text` with every byte but the line breaks a space.
+function blank(text: string): string {
+  let out = ""
+  let from = 0
+  for i in 0 until text.length {
+    if text[i] == '\n' {
+      out = out + spaces(i - from) + "\n"
+      from = i + 1
+    }
+  }
+  return out + spaces(text.length - from)
+}
+
+// `text` up to byte `to`, then `tail`, then blank lines with `last` on the last one that held code.
+function cutAt(text: string, to: i32, tail: string, last: string): string {
+  let end = text.length
+  while end > to && text[end - 1] <= ' ' { end = end - 1 }
+  return text.slice(0, to)
+    + tail
+    + blank(text.slice(to, end))
+    + last
+    + text.slice(end, text.length)
+}
+
+// The token index past the bracketed run that opens at `i`.
+function pastBrackets(toks: Tok[], i: i32): i32 {
+  let depth = 0
+  for j in i until toks.length {
+    if isOpen(toks[j]) { depth = depth + 1 }
+    if isShut(toks[j]) {
+      depth = depth - 1
+      if depth == 0 { return j + 1 }
+    }
+  }
+  return toks.length - 1
+}
+
+// The first token at or after `i`, outside brackets, that `hit` takes,
+// or -1.
+function tokOutside(
+  toks: Tok[],
+  i: i32,
+  hit: (t: Tok, prev: Tok) => boolean,
+): i32 {
+  let j = i
+  while j < toks.length - 1 {
+    if hit(toks[j], toks[j - 1]) { return j }
+    j = if isOpen(toks[j]) { pastBrackets(toks, j) } else { j + 1 }
+  }
+  return -1
+}
+
+// `text` with a `"` left open closed at the end of its line, then the brackets left open at the end;
+// "" when it holds another closer than the one due.
+function closed(text: string): string {
+  let whole = text
+  const cut = tokenize(text)
+  if cut.diags.length > 0 {
+    const line = cut.diags[0].line
+    const starts = lineStarts(text)
+    let end = if line < starts.length { starts[line] } else { text.length }
+    while end > 0 && text[end - 1] <= ' ' { end = end - 1 }
+    whole = text.slice(0, end) + "\"" + text.slice(end, text.length)
+  }
+  const due: string[] = []
+  let end = 0
+  for t in tokenize(whole).tokens {
+    if isOpen(t) {
+      due.push(
+        if t.text == "(" { ")" } else if t.text == "[" { "]" } else { "}" },
+      )
+    }
+    if isShut(t) && (due.length == 0 || due.pop() != t.text) { return "" }
+    if t.kind != "NEWLINE" && t.kind != "EOF" { end = t.start + t.text.length }
+  }
+  let shut = ""
+  while due.length > 0 { shut = shut + due.pop() }
+  return whole.slice(0, end) + shut + whole.slice(end, whole.length)
+}
+
+// Whether a declaration says its type: a `:` outside brackets, on its first line.
+function typed(toks: Tok[], k: i32): boolean {
+  const at = tokOutside(
+    toks,
+    k,
+    (t, _p) => t.kind is "COLON" | "NEWLINE" | "EQUAL" | "LBRACE",
+  )
+  return at >= 0 && toks[at].kind == "COLON"
+}
+
+// The names the piece `toks` declares from token `k` on, onto `lost`.
+function loseNames(toks: Tok[], k: i32, lost: string[]) {
+  if !(toks[k].kind is "FUNCTION" | "TYPE" | "LET" | "CONST" | "IMPORT") {
+    return
+  }
+  const many = toks[k].kind == "IMPORT"
+    || toks[k + 1].kind is "LBRACE" | "LBRACK"
+  for i in k + 1 until toks.length {
+    const t = toks[i]
+    // An operator's name is a string: `function "+"(…)`.
+    if t.text.slice(0, 1) == "\"" {
+      if !many { lost.push(t.text.slice(1, t.text.length - 1)) }
+      return
+    }
+    if t.text != "" && isIdPart(t.text[0]) { lost.push(t.text) }
+    if !many || t.text == "=" { return }
+  }
+}
+
+// The types that name a lost one, onto `lost`: each may be missing a part of itself.
+function loseTypes(src: string, runs: Run[], lost: string[]) {
+  const users: {[string]: string[]} = Map()
+  for r in runs {
+    const toks = tokenize(src.slice(r.from, r.to)).tokens
+    const k = tokOutside(toks, 1, (_t, p) => p.kind == "TYPE")
+    if k > 0 {
+      for t in toks {
+        const us = users[t.text] ?? []
+        us.push(toks[k].text)
+        users[t.text] = us
+      }
+    }
+  }
+  const seen: {[string]: boolean} = Map()
+  let i = 0
+  while i < lost.length {
+    if !seen.has(lost[i]) {
+      for u in users[lost[i]] ?? [] { lost.push(u) }
+    }
+    seen[lost[i]] = true
+    i = i + 1
+  }
+}
+
+// The damaged piece `text` with what it left open closed, or with its first line kept, when that
+// much of it parses; else blanks. The names whose type is lost with it go onto
+// `lost` and `missed`.
+function stubOf(
+  text: string,
+  lost: string[],
+  missed: string[],
+  reset: () => void,
+): string {
+  const toks = tokenize(text).tokens
+  const whole = closed(text)
+  let k = 0
+  while toks[k].kind == "NEWLINE" { k = k + 1 }
+  if toks[k].kind == "EXPORT" { k = k + 1 }
+  const isFn = toks[k].kind == "FUNCTION"
+  const binds = isFn || toks[k].kind is "LET" | "CONST"
+  if binds && !typed(toks, k + 1) { loseNames(toks, k, lost) }
+  if whole != ""
+    && whole != text
+    && mistakeOf(whole, MEND_NEXT, reset) == null {
+    return whole
+  }
+  if binds {
+    // A `{` after `:`, `|` or `=>` is a type's.
+    const at = if isFn { tokOutside(
+      toks,
+      k + 1,
+      (t, p) => t.kind == "LBRACE" && !(p.kind is "COLON" | "PIPE" | "GT"),
+    ) } else { tokOutside(toks, k + 1, (t, _p) => t.kind == "EQUAL") }
+    const eol = tokOutside(toks, k + 1, (t, _p) => t.kind == "NEWLINE")
+    const shut = if isFn { " }" } else { "" }
+    const tries: string[] = []
+    if at >= 0 {
+      const open = if isFn { " return " } else { " " }
+      tries.push(cutAt(text, toks[at].start + 1, open + MEND_HOLE, shut))
+    }
+    if eol >= 0 {
+      const open = if isFn { " { return " } else { " = " }
+      tries.push(cutAt(text, toks[eol].start, open + MEND_HOLE, shut))
+    }
+    for s in tries {
+      if mistakeOf(s, MEND_NEXT, reset) == null { return s }
+    }
+  }
+  loseNames(toks, k, lost)
+  mistakeOf(text, "", reset)
+  for name in dgLostNames() { missed.push(name) }
+  return blank(text)
+}
+
+// `text` without the import name at `line` and `col`, onto `lost`, or "" when no whole specifier is there.
+function withoutSpecifier(
+  text: string,
+  line: i32,
+  col: i32,
+  lost: string[],
+): string {
+  const toks = tokenize(text).tokens
+  for i in 1 until toks.length - 1 {
+    const t = toks[i]
+    if t.line == line
+      && t.col == col
+      && t.kind == "IDENT"
+      && toks[i - 1].kind is "LBRACE" | "COMMA" | "NEWLINE" {
+      const next = toks[i + 1]
+      if !(next.kind is "COMMA" | "RBRACE" | "NEWLINE") { return "" }
+      lost.push(t.text)
+      const end = if next.kind == "COMMA" { next.start + 1 } else { t.start + t.text.length }
+      return text.slice(0, t.start)
+        + spaces(end - t.start)
+        + text.slice(end, text.length)
+    }
+  }
+  return ""
+}
+
+// Whether the 1-based `line` stands in a piece that holds one of `diags`.
+export function inPiece(line: i32, diags: MendDiag[]): boolean {
+  for d in diags {
+    if line >= d.from && line < d.to { return true }
+  }
+  return false
+}
+
+// Whether an error at the 1-based `line` of `src` may only follow from a mistake: it stands in a
+// piece that holds one of `diags`, or in a statement that reads a name `lost` has.
+export function mayFollow(
+  src: string,
+  line: i32,
+  diags: MendDiag[],
+  lost: (name: string) => boolean,
+): boolean {
+  if inPiece(line, diags) { return true }
+  const runs = runsOf(src)
+  let i = runs.length - 1
+  while i > 0 && runs[i].line > line { i = i - 1 }
+  if i < 0 { return false }
+  for t in tokenize(src.slice(runs[i].from, runs[i].to)).tokens {
+    if lost(t.text) { return true }
+  }
+  return false
+}
+
+// `src` with its damaged declarations set aside; its own text where none is found. `stops` are the
+// mistakes that ended the check: a statement whose parse is sound is damaged when one stands in it.
+export function mendText(
+  src: string,
+  stops: MendDiag[],
+  reset: () => void,
+): Mend {
+  const runs = runsOf(src)
+  const none: Mend = {
+    src: src,
+    text: src,
+    diags: [],
+    lost: [],
+    missed: [],
+    sound: false,
+  }
+  const nexts: i32[] = []
+  const bads: (MendDiag | null)[] = []
+  let count = 0
+  let at = 0
+  while at < runs.length {
+    const p = pieceOf(src, runs, at, reset)
+    nexts.push(p.next)
+    bads.push(p.bad)
+    if p.bad != null { count = count + 1 }
+    if count > MEND_MAX { return none }
+    at = p.next
+  }
+  const mend: Mend = {
+    src: src,
+    text: "",
+    diags: [],
+    lost: [MEND_HOLE],
+    missed: [],
+    sound: count == 0,
+  }
+  // Whether the piece before is damaged too: one mistake is one error.
+  let after = false
+  at = 0
+  for i in 0 until nexts.length {
+    const r = runs[at]
+    const end = if nexts[i] < runs.length { runs[nexts[i]].line } else { 2147483647 }
+    let own = bads[i]
+    let kept = src.slice(r.from, runs[nexts[i] - 1].to)
+    const text = kept
+    for s in stops {
+      if count > 0 {
+        // The whole file's own words for it, but where an open string takes later lines in.
+        if own != null
+          && own.line == s.line
+          && (own.col == s.col || own.col == 0)
+          && tokenize(text).diags.length == 0 {
+          own.msg = s.msg
+          own.col = s.col
+          own.endCol = s.endCol
+        }
+      } else {
+        if s.line >= r.line && s.line < end {
+          s.from = r.line
+          s.to = end
+          mend.diags.push(s)
+          const less = withoutSpecifier(
+            kept,
+            s.line - r.line + 1,
+            s.col,
+            mend.lost,
+          )
+          if less == "" { own = s } else { kept = less }
+        }
+      }
+    }
+    if own != null {
+      if count > 0 && !after { mend.diags.push(own) }
+      kept = stubOf(kept, mend.lost, mend.missed, reset)
+    }
+    after = own != null && !balanced(text)
+    mend.text = mend.text + kept
+    at = nexts[i]
+  }
+  if mend.lost.length > 1 { loseTypes(src, runs, mend.lost) }
+  none.sound = count == 0
+  return if mend.diags.length == 0 || mend.text == src { none } else { mend }
+}

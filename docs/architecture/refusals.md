@@ -94,6 +94,38 @@ or an input that ends inside a bracket anywhere below it in its module
 where it is then missed, anywhere in the program (`compiler/ast.vl:dgLose`). A closing bracket missing before a line break
 is reported at the end of that line, and one the input ends without at its opener.
 
+**A half-typed file costs an editor one declaration.** An unmarked diagnostic stops the check, which
+is right for a command and leaves an editor without a hover in the whole file. So an editor asks
+`compiler/driver.vl:mendBroken` after each check and, while it says so, stages the graph again and
+checks it, five times at most; no other caller asks, so every command sees the written text alone.
+The seed then reads each damaged file as `compiler/mend.vl:mendText` gives it: the damaged
+declarations set aside, every kept token on its own line and column. Files that do not parse come
+first, those they bring in next, and only then what an import leads to and a name declared twice.
+- **Where a declaration ends.** A line that starts with a letter or `_` at column 0, other than
+  `else`, may start a statement, with the `//` lines right above it. That is only where reading
+  resumes after a mistake, since neither a brace nor a quote says so once one is left open. The
+  parser decides the rest: a run of lines that does not parse alone goes on over the runs its
+  brackets or its string reach, or that its last line asks for (`a &&`), and what then does not
+  parse is damaged as one piece. In an unindented body with a brace missing, or past a `"` left open
+  before a string of several lines, the piece ends early and what follows raises errors of its own.
+- **What stands in for it.** The piece with its open string and brackets closed, if that parses;
+  else the first line of a function, `let` or `const`, yielding a name that reads as unknown; else
+  blanks. The names the parser skips in a blanked piece are lost (`compiler/ast.vl:dgLose`), and so
+  is that of a declaration without a written type. An import name its module lacks is blanked alone.
+  A file with more than 20 damaged pieces is left as written.
+- **What is raised.** The first mistake of each piece, in the words and at the place the whole file
+  gives it; a piece right after one that leaves a bracket or a string open raises none. A type error
+  in a damaged piece, on the line of a parse refusal, or in a statement that reads a name a damaged
+  piece declared, is not raised. An importer of a name a damaged `export { … }` passed on is told
+  that the name is not exported.
+- **Who sees the mended tree.** The symbol queries, which read declarations outside the damage and
+  what is left inside it. A check of a mended file always ends with its mistake, so nothing is
+  built; it hands out no finding's code or payload, and lint, formatting, rename and import tidying
+  ask of the written text, which does not parse, and refuse.
+
+The text is cut, not the token stream or the tree: past an open `"` every later string is inside
+out, so neither of those shows where the next declaration starts.
+
 **The emitter does not halt.** `compiler/emit_bytes.vl:emitFail` records the first failure,
 resets the current output buffer and returns `-1`; emission continues. So every reader of a table
 a failed step would have filled bound-checks its index, `compiler/emit_sections.vl:emitProgram`
@@ -139,6 +171,9 @@ the contract (annotate the binding).
   `compiler/emit_bytes.vl:emitFailAt`; the parser's token-stream rules, such as
   `compiler/parser.vl:expectStmtSep`, lossless through `compiler/ast.vl:dgMarkLossless`, so the
   checker still runs (`compiler/tok_load.vl:vcParseBlocked`).
+- **The mended text**: `compiler/mend.vl:mendText` makes it, `compiler/driver.vl:mendBroken` keeps the
+  last one of each module and `compiler/driver.vl:mended` hands it to the staging. The one caller is
+  `lsp/src/wasmChecker.ts`.
 - **The mismatch sentence**: `compiler/check_mismatch.vl:explainMismatch` and
   `compiler/check_mismatch.vl:explainKind` with their position forms, the only builders of a
   type-mismatch sentence at a value position; its payload is `mismatchData`.
@@ -173,6 +208,7 @@ the contract (annotate the binding).
 - `compiler/check_mismatch.vl:explainKind`: the same sentence where the position takes a category of type.
 - `compiler/check_diag_text.vl:typeNotValueText`: the head of every refusal of a type read as a value.
 - `compiler/check_diag_text.vl:foreignMemberNote`: the sentence for another language's string method on a char literal.
+- `compiler/driver.vl:mendBroken`: what an editor asks after a check that a mistake in the text ended.
 - `compiler/emit_bytes.vl:emitFail`: the emitter's non-halting floor.
 - `compiler/ir_build.vl:irBMiss`: the IR builder's decline.
 - `compiler/emit_sections.vl:emitProgram`: fails the compile if any refusal was recorded.
@@ -183,6 +219,8 @@ the contract (annotate the binding).
   corpus oracle at the outcome it is filed under.
 - `scripts/emit-refusal-sites.vl` counts the emit and IR refusal sites and their templates;
   the distinct IR decline templates are an architecture ratchet (`scripts/arch-ratchets.vl`).
+- `tests/node/lsp_lossless_recovery_wasm.ts` breaks one declaration at a time and compares the errors
+  and the hovers elsewhere with the unbroken file's.
 - Wording, and whether a refusal names a contract, is not checked mechanically.
 
 ## Prevents by construction
@@ -191,7 +229,8 @@ A check-clean program refused later for a reason the design does not give, and o
 reported several times in different words. A quick fix or a rename worked out from a file the parser
 read only in part. One position wording a type mismatch differently from another,
 or a difference or remedy reaching one position but not its neighbour. A statement boundary decided
-twice, by the parser and by a later pass, with the two disagreeing. A note that names a different
+twice, by the parser and by a later pass, with the two disagreeing. A mistake that blanks an
+editor's answers outside the declaration it stands in. A note that names a different
 function than the one meant: a name one width suffix away from a name in scope or an export is
 answered with that name, never an edit-distance neighbour.
 

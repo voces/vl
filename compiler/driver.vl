@@ -27,6 +27,15 @@ import {
   mimpSpecsFor,
 } from "./missing_import"
 import { constLetsAfterParse } from "./const_lets"
+import {
+  Mend,
+  MendDiag,
+  inPiece,
+  mayFollow,
+  mendDiagOf,
+  mendText,
+  swallowed,
+} from "./mend"
 import { modIdAssign, modIdReset, modSuffixOf } from "./modid"
 import { stdRecvRowOf } from "./std_exports"
 import { HOME_SPECS } from "./std_receivers"
@@ -109,7 +118,11 @@ import {
   declGpBaseOf,
   declGpParamsOf,
   declNameTokOf,
+  dgAtEnd,
   dgDropped,
+  dgIsLossless,
+  dgLose,
+  dgMarkLossless,
   dgSpanEndTok,
   externArityAt,
   externCount,
@@ -1075,8 +1088,148 @@ let checkDropped = false
 export function checkedPartTree(): boolean { return checkDropped }
 
 function noteDropped() {
-  checkDropped = dgDropped()
-  if checkDropped { symSetEnabled(0) }
+  checkDropped = dgDropped() || mendRaised.length > 0
+  if dgDropped() { symSetEnabled(0) }
+}
+
+// ── the editor's text of a file that does not parse ─────────────────────────────
+// By module key, what an editor's checks read of the last text `mendBroken` found damaged. Only an
+// editor host asks, so every other caller checks what the user wrote; and a check of such a text
+// ends with its mistakes, so none is built or fixed.
+let mends: {[string]: Mend} = Map()
+// Whether the next staging goes on from here: what another module led to holds for no later one.
+let mendAgain = false
+// The `P.diags` indices those texts' own mistakes took in this check, ascending.
+let mendRaised: i32[] = []
+
+// The text the module `key`, written as `src`, is checked as.
+function mended(key: string, src: string): string {
+  const mend = mends[key]
+  if mend == null { return src }
+  if mend.src == src { return mend.text }
+  mends.delete(key)
+  return src
+}
+
+// The staged source, as an editor's check of it alone reads it.
+export function vcMended(): string { return mended("", vcSource()) }
+
+// What module `m` of this check is read as, where that was mended or could not be.
+function mendOf(m: i32): Mend | null {
+  return mends[if modKeys.length == 0 { "" } else { modKeys[if m < 0 { 0 } else { m }] }]
+}
+
+// The written text of module `m`.
+function mendSrcOf(m: i32): string {
+  const mend = mendOf(m)
+  if mend != null { return mend.src }
+  return if modKeys.length == 0 { vcSource() } else { modSrcs[if m < 0 { 0 } else { m }] }
+}
+
+// Raises what was set aside of module `m`, just parsed.
+function mendRaise(m: i32) {
+  const mend = mendOf(m)
+  if mend == null { return }
+  for d in mend.diags {
+    mendRaised.push(P.diags.length)
+    dgMarkLossless(P.diags.length)
+    diagAtSpot(d.msg, d.line, d.col, d.endCol, m)
+  }
+  for name in [...mend.lost, ...mend.missed] { dgLose(name) }
+}
+
+// After a check that a mistake in a file's text ended: 1 when some file now has a text with the
+// damaged declarations set aside, or was found to have none. The check's own answers are then gone,
+// and the host stages the program and checks it again.
+export function mendBroken(): i32 {
+  if P.diags.length == 0 { return 0 }
+  const ends = vcParseBlocked() || dgDropped()
+  // The module a bracket left open took later statements of.
+  const end = dgAtEnd()
+  const endMod = if end < 0 || modKeys.length == 0 { 0 } else { srcmapModOfTok(end) }
+  const left = if end >= 0 && swallowed(mendSrcOf(endMod), tokLine(end)) { endMod } else { -1 }
+  const stops: {[i32]: MendDiag[]} = Map()
+  for i in 0 until P.diags.length {
+    const m = diagModule(i)
+    const was = mendOf(m)
+    if !i32ListHas(mendRaised, i) && (was == null || was.text != was.src) {
+      const at = stops[m] ?? []
+      if !dgIsLossless(i) && diagLine(i) > 0 {
+        const d = mendDiagOf(i)
+        d.msg = vcDiagMsg(i)
+        at.push(d)
+      }
+      if ends || at.length > 0 || left == m { stops[m] = at }
+    }
+  }
+  if stops.length == 0 { return 0 }
+  const made: {[string]: Mend} = Map()
+  for m, at in stops {
+    const was = mendOf(m)
+    const key = if modKeys.length == 0 { "" } else { modKeys[if m < 0 { 0 } else { m }] }
+    const mend = mendText(
+      if was == null { mendSrcOf(m) } else { was.text },
+      at,
+      () => { parseStateReset() },
+    )
+    if was != null {
+      // What a closed string or bracket then led to follows from the mistake it had.
+      const more = mend.diags.filter((d) => !inPiece(d.line, was.diags))
+      mend.src = was.src
+      mend.diags = [...more, ...was.diags]
+      mend.lost = [...mend.lost, ...was.lost]
+      mend.missed = [...mend.missed, ...was.missed]
+    }
+    made[key] = mend
+  }
+  // What an import leads to is only known once every file parses, and it ends a check before the
+  // parse.
+  let parsed = true
+  for _, mend in made {
+    if !mend.sound { parsed = false }
+  }
+  for m in 0 until modKeys.length {
+    const key = modKeys[m]
+    if parsed
+      && made[key] == null
+      && mends[key] == null
+      && key.slice(0, 4) != "std:" {
+      const mend = mendText(modSrcs[m], [], () => { parseStateReset() })
+      if !mend.sound { made[key] = mend }
+    }
+  }
+  for _, mend in made {
+    if !mend.sound { parsed = false }
+  }
+  for key, mend in made {
+    if parsed || !mend.sound { mends[key] = mend }
+  }
+  mendAgain = true
+  return 1
+}
+
+// Whether a file of this check has set aside a declaration of `name`.
+function mendLost(name: string): boolean {
+  for _, mend in mends {
+    if strListHas(mend.lost, name) { return true }
+  }
+  return false
+}
+
+// Whether a type error on the 1-based `line`, ending at token `tok`, may only follow from a mistake.
+function mendFollows(line: i32, tok: i32): boolean {
+  const m = if modKeys.length == 0 || tok < 0 { 0 } else { srcmapModOfTok(tok) }
+  for i in 0 until P.diags.length {
+    if diagLine(i) == line && diagModule(i) == m { return true }
+  }
+  const mend = mendOf(m)
+  return mendRaised.length > 0
+    && mayFollow(
+    mendSrcOf(m),
+    line,
+    if mend == null { [] } else { mend.diags },
+    mendLost,
+  )
 }
 
 // The reset prelude of a compile or check entry: the parse state, the emit-stage ABI (so a
@@ -1084,6 +1237,7 @@ function noteDropped() {
 // the checker. The caller states the `symSetEnabled` mode and whether `entryTreeBank` follows.
 function pipelineReset(): i32 {
   checkDropped = false
+  mendRaised = []
   parseStateReset()
   binderReset()
   checkStateReset()
@@ -1803,7 +1957,12 @@ export function checkSrcSym(): i32 {
   // An editor asks, about one file of a project.
   checkEntry.open = true
   widthsReset()
-  return checkSrcSymOnce()
+  const rc = checkSrcSymOnce()
+  // An error that may only follow from a mistake already raised is not raised beside it.
+  if P.diags.length > 0 {
+    T.diags = T.diags.filter((d) => !mendFollows(d.tline, d.tendTok))
+  }
+  return rc
 }
 function checkSrcSymOnce(): i32 {
   plusLinksClear()
@@ -1815,14 +1974,16 @@ function checkSrcSymOnce(): i32 {
     symCheckedRootIx = modLastMerged
     return mrc
   }
-  vcLoadToksEntry(vcSource())
+  const src = vcMended()
+  vcLoadToksEntry(src)
   const root = parseProgram()
+  mendRaise(0)
   symCheckedRootIx = root
   noteDropped()
   if vcParseBlocked() { return 1 }
   constLetsAfterParse()
   // Banked for the lint that pairs with this check; a compile has no lint to serve.
-  entryTreeBank(vcSource(), root)
+  entryTreeBank(src, root)
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
   expInfSetEntry(entryKind(), [], [])
@@ -2118,6 +2279,11 @@ export function docCharAt(j: i32): i32 { return textBuf[j] }
 
 // What a place expects (`symDueRowsAt`), exposed per-codepoint like `hoverTypeStrAt`.
 export function dueAt(line: i32, col: i32, arg: i32): i32 {
+  const mend = mendOf(0)
+  if mend != null && mend.text != mend.src {
+    textBuf = "u\t\t\n"
+    return textBuf.length
+  }
   return textAt("due", line, col, arg)
 }
 export function dueCharAt(j: i32): i32 { return textBuf[j] }
@@ -3114,6 +3280,14 @@ export function diagDataByte(i: i32, j: i32): i32 { return vcDiagData(i)[j] }
 // loop: commits the entry, asks `modPendingCount` which resolved keys are still
 // needed, and repeats until the graph closes. An empty table resolves nothing natively.
 export function modReset(): i32 {
+  if !mendAgain && mends.length > 0 {
+    const kept: {[string]: Mend} = Map()
+    for key, mend in mends {
+      if !mend.sound { kept[key] = mend }
+    }
+    mends = kept
+  }
+  mendAgain = false
   modIdReset()
   modKeysAbsolute = false
   modKeys = []
@@ -3174,14 +3348,31 @@ export function modCommit(found: i32): i32 {
 // `cliModCommitOne`, VL calling VL with no host boundary. Stages the string
 // directly rather than pushing it element by element into the accumulators, which
 // would double-encode non-ASCII text; those remain only for the genuine host channel.
-export function modCommitStr(rawKey: string, src: string, found: i32): i32 {
+export function modCommitStr(rawKey: string, written: string, found: i32): i32 {
   if modKeys.length == 0 { modKeysAbsolute = modSpecAbsolute(rawKey) }
   const key = modPathKey(rawKey)
   if modKeyIx[key] == null { modKeyIx[key] = modKeys.length }
+  const alone = mends[""]
+  if modKeys.length == 0 && mends[key] == null && alone != null {
+    mends[key] = alone
+  }
+  const src = mended(key, written)
   modKeys.push(key)
   modSrcs.push(src)
   modFound.push(found)
   if found != 0 { modScanCached(modKeys.length - 1, key, src) }
+  if src != written {
+    // The cache answers for the written text (`modCommitCached`). A declaration set aside is still
+    // exported: its importers read an unknown.
+    modCache.delete(key)
+    const m = modKeys.length - 1
+    for r in modScan(key, written).exports {
+      if !modDeclExports(m, r.name) {
+        r.mod = m
+        exps.push(r)
+      }
+    }
+  }
   modRecomputePending()
   return 0
 }
@@ -4807,6 +4998,7 @@ function modParseAll(): i32[] {
     roots.push(root)
     if piSpan.length > 0 { piCloseFn(piSpan, modIdKeyOf(modKeys[m])) }
     parseFlagsMerge(flagsBefore)
+    mendRaise(m)
     o = o + 1
   }
   return roots
