@@ -5,6 +5,7 @@
 // variable that it reaches shows which. Only the others are looked into, and only then is anything
 // worked out of what a function changes (effects.vl).
 
+import { startsWith } from "std:str"
 import { LetDecl, i32ToStr, nodeAt } from "../ast"
 import {
   Effect,
@@ -89,6 +90,8 @@ type Asking = {
   bare: i32[],
   // The functions looked into: a later call finds no more variables late than an earlier one did.
   looked: {[i32]: boolean},
+  // An instance of each function by its key without types, once a call that nothing reaches asks.
+  named: {[string]: i32},
   mv: Moving,
 }
 
@@ -114,6 +117,7 @@ export function orderStart(
       far: [],
       bare: [],
       looked: Map(),
+      named: Map(),
       mv: {
         fx: newEffects(run.ts, run.all),
         effects: Map(),
@@ -186,7 +190,7 @@ function ask(a: Asking): Found {
       if first >= 0 || bare {
         a.late[e.key] = { key: e.key, node: e.node, at: k, step, last: k, bare }
       }
-    } else if first < 0 && (runs(e) || e.does == "read") {
+    } else if first < 0 && (counts(e) || e.does == "read") {
       first = k
     }
   }
@@ -201,8 +205,9 @@ function ask(a: Asking): Found {
         found.why = look(a, i, e, k, step, found)
         if found.why != null { return found }
       }
-    } else if runs(e) {
-      found.why = look(a, a.run.all.byKey[e.key] ?? -1, e, k, step, found)
+    } else if counts(e) {
+      const i = calleeOf(a, e)
+      found.why = if i >= 0 || e.does == "call" { look(a, i, e, k, step, found) } else { unwalked(a, e, e, k) }
       if found.why != null { return found }
     } else if e.does == "read" {
       // One that names it here: a default of a call, or a variable of another module.
@@ -232,6 +237,36 @@ function ask(a: Asking): Found {
 // Whether `e` runs a function of the program, or hands one on that may be run from there on.
 function runs(e: Event): boolean { return e.does == "call" || e.does == "end" }
 
+// Whether `e` counts as running a function: each call that is written does (S3.2).
+function counts(e: Event): boolean { return runs(e) || e.does == "unreached" }
+
+// The number of the instance that `e` calls, or -1. A call that nothing reaches has the types of none,
+// and any one of its function answers for it.
+function calleeOf(a: Asking, e: Event): i32 {
+  if e.does != "unreached" { return a.run.all.byKey[e.key] ?? -1 }
+  if a.named.length == 0 {
+    for i, k in a.run.all.list {
+      const name = i.key.slice(0, i.key.indexOf("("))
+      if !a.named.has(name) { a.named[name] = k }
+    }
+  }
+  return a.named[e.key] ?? -1
+}
+
+// Refuses `e`, which leads to `x`, a call of a function that no walk has gone through, where a variable has no value yet.
+function unwalked(a: Asking, x: Event, e: Event, k: i32): Early | null {
+  // A function of another module uses only what that leaves without one.
+  if a.left.length == 0 && !startsWith(x.key, a.start.home.key + "#") {
+    return null
+  }
+  for _key, l in a.late {
+    if isLate(l, e, k) {
+      return early(a, null, e, [], false, because("unwalked", -1, ""))
+    }
+  }
+  return null
+}
+
 // The functions that the host may call once the start has run.
 function exported(a: Asking): i32[] {
   const m = a.entry
@@ -256,7 +291,7 @@ function lastUnset(a: Asking) {
     if l.bare { by[-2 - l.node] = l }
   }
   for e, k in a.start.events {
-    if !runs(e) { continue }
+    if !counts(e) { continue }
     for slot in e.unset {
       const l = by[slot]
       if l != null { l.last = k + 1 }
@@ -269,7 +304,8 @@ function isLate(l: Late, e: Event, k: i32): boolean {
   return k < l.at || l.at < 0 || l.bare && e.unset.includes(-2 - l.node)
 }
 
-function callersOf(run: Run, base: i32): Callers {
+// `more` are further calls, each the caller and the function, counted from `base`.
+function callersOf(run: Run, base: i32, more: i32[][]): Callers {
   const list = run.all.list
   const n = list.length - base
   const from = filled(n + 1, 0)
@@ -281,6 +317,7 @@ function callersOf(run: Run, base: i32): Callers {
       if at >= base { from[at - base] += 1 }
     }
   }
+  for m in more { from[m[1]] += 1 }
   let sum = 0
   for k in 0 to n {
     const own = from[k]
@@ -299,6 +336,10 @@ function callersOf(run: Run, base: i32): Callers {
       next[at] += 1
     }
   }
+  for m in more {
+    by[next[m[1]]] = m[0]
+    next[m[1]] += 1
+  }
   return { base, from, by }
 }
 
@@ -310,11 +351,16 @@ function filled(n: i32, x: i32): i32[] {
 
 function mark(a: Asking, bares: boolean) {
   const list = a.run.all.list
-  const c = callersOf(a.run, a.base)
+  const more: i32[][] = []
   a.far = filled(list.length - a.base, -1)
   a.bare = if bares { filled(list.length - a.base, -1) } else { [] }
   for k in a.base until list.length {
     for x in list[k].events {
+      if x.does == "unreached" {
+        const to = calleeOf(a, x)
+        if to < 0 { a.far[k - a.base] = a.start.events.length }
+        else if to >= a.base { more.push([k - a.base, to - a.base]) }
+      }
       if x.does != "read" && x.does != "write" { continue }
       const l = a.late[x.key]
       if l == null || l.bare && x.does == "write" { continue }
@@ -322,6 +368,7 @@ function mark(a: Asking, bares: boolean) {
       if to[k - a.base] < l.last { to[k - a.base] = l.last }
     }
   }
+  const c = callersOf(a.run, a.base, more)
   spread(c, a.far, a.start.events.length + 1)
   if bares { spread(c, a.bare, a.start.events.length + 1) }
 }
@@ -382,8 +429,13 @@ function look(
     if a.looked.has(f) && !bare { continue }
     a.looked[f] = true
     for x in list[f].events {
-      if runs(x) {
-        const c = a.run.all.byKey[x.key] ?? -1
+      if counts(x) {
+        const c = calleeOf(a, x)
+        if c < 0 && x.does == "unreached" {
+          const why = unwalked(a, x, e, k)
+          if why != null { return why }
+          continue
+        }
         if !by.has(c) && (reaches(a.far, a, c, k) || reaches(a.bare, a, c, k)) {
           by[c] = f
           todo.push(c)
@@ -717,7 +769,7 @@ function changersOf(a: Asking, key: string): boolean[] | null {
 function reaching(a: Asking, ks: i32[]): boolean[] {
   let c = a.mv.callers
   if c == null {
-    c = callersOf(a.run, 0)
+    c = callersOf(a.run, 0, [])
     a.mv.callers = c
   }
   const does = filled(a.run.all.list.length, -1)
