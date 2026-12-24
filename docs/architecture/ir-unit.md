@@ -171,7 +171,7 @@ its functions were kept from an earlier module.
 
 - **Producer of the notes:** the caller, through `compiler/ir_rep_store.vl:repStoreNote` and
   `compiler/ir_unit_map.vl:unitMap`.
-- **Readers:** `compiler/ir.vl:recHeapOf`, `compiler/ir_eq.vl` (`eqRepKind`, `listRepHeaps`), the
+- **Readers:** `compiler/ir_reps.vl:recHeapOf`, `compiler/ir_eq.vl` (`eqRepKind`, `listRepHeaps`), the
   map tables (`compiler/ir_helper.vl:mapCompactTysOf`, `compiler/emit_bytes.vl:mapTypeIdxOf`), the
   lowering's local types and field, element and record writers (`compiler/ir_lower.vl:entryRead`, and
   `compiler/emit_bytes.vl:listBackOfWrap` through `repStoreBackOf`), and the verifier's `rawAt` and

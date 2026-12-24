@@ -1,0 +1,157 @@
+// The walk of one module: its declarations, its top level, and each function that a call asked for.
+
+import {
+  FuncDecl,
+  LetDecl,
+  Node,
+  P,
+  Program,
+  TypeDecl,
+  UnionDecl,
+  declGpParamsOf,
+  nodeAt,
+} from "../ast"
+import { parseProgram } from "../parser"
+import {
+  Fault,
+  Instance,
+  Instances,
+  Module,
+  faultsOf,
+  instanceOf,
+  newModule,
+  startOf,
+} from "./record"
+import { newSolve, settle } from "./solve"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  Problem,
+  STR,
+  Types,
+  UNASKED,
+} from "./table"
+import { expr } from "./exprs"
+import { statement, walkInstance } from "./stmts"
+import { answerOf } from "./tops"
+import { typeOfDecl } from "./annotations"
+import { Run, newWalk } from "./values"
+
+// A module, the instance that is its top level, and every fault in it.
+export type Walked = { m: Module, start: Instance, faults: Fault[] }
+
+export function newRun(ts: Types): Run {
+  const all: Instances = { list: [], byKey: Map(), walked: 0 }
+  const run: Run = {
+    ts,
+    all,
+    solve: newSolve(ts),
+    statement,
+    expr,
+    walk: (_i) => {},
+  }
+  run.walk = (i) => { walkInstance(run, i) }
+  return run
+}
+
+// Walks the module whose tokens the parser holds: its top level, then each function that a call
+// asked for.
+export function walkModule(run: Run, key: string): Walked {
+  const root = parseProgram()
+  const m = newModule(key, root)
+  const start = startOf(m)
+  if root < 0 || root >= P.nodes.length { return { m, start, faults: [] } }
+  const p = nodeAt(root)
+  if P.diags.length > 0 || !(p is Program) { return { m, start, faults: [] } }
+  for s in p.progStmts { declareTop(m, s) }
+  for _name, d in m.names.decls {
+    const problems: Problem[] = []
+    typeOfDecl(
+      run.ts,
+      d,
+      d.params.map((_p) => UNASKED),
+      { names: m.names, vars: Map(), problems, reading: m.reading },
+    )
+    for w in problems {
+      m.faults.push(
+        { what: "annotation", node: d.declAt, tok: -1, types: [], text: w.text },
+      )
+    }
+  }
+  walkInstance(run, start)
+  walkAsked(run)
+  // A function that nothing calls is checked at the types it is written with, and at each of
+  // `GUESSES` for those it leaves out.
+  const asked: Instance[] = []
+  const guessed: Instance[][] = []
+  const w = newWalk(run, startOf(m))
+  for s in p.progStmts {
+    const d = nodeAt(s)
+    if !(d is FuncDecl) || m.tops[d.fnName] != s { continue }
+    const sig = answerOf(w, m, d.fnName).sig
+    if sig == null { continue }
+    const holes = sig.params.some((t) => t < 0)
+    if holes && run.all.list.some((i) => i.decl == s) { continue }
+    const at = (g: i32) => instanceOf(
+      run.ts,
+      run.all,
+      m,
+      d.fnName,
+      s,
+      sig.params.map((t) => if t < 0 { g } else { t }),
+      sig.result,
+      false,
+    )
+    if holes { guessed.push(GUESSES.map(at)) } else { asked.push(at(NEVER)) }
+    walkAsked(run)
+  }
+  return { m, start, faults: faultsOf(run.all, m, start, asked, guessed) }
+}
+
+// Every operator refuses one of these.
+const GUESSES = [I32, I64, F32, F64, BOOL, STR]
+
+// Walks every instance that is not walked yet, and those that they ask for.
+function walkAsked(run: Run) {
+  let i = run.all.walked
+  while i < run.all.list.length {
+    settle(run.solve, run.all.list[i], null, run.walk)
+    i += 1
+  }
+  run.all.walked = i
+}
+
+function declareTop(m: Module, node: i32) {
+  const n = nodeAt(node)
+  let name = declaredName(n)
+  if name == "" { return }
+  const isType = n is TypeDecl || n is UnionDecl
+  if isType {
+    const params = declGpParamsOf(node)
+    if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
+    m.names.decls[name] = {
+      key: m.key + "#" + name,
+      declAt: node,
+      params,
+      names: m.names,
+    }
+    return
+  }
+  const again = n is FuncDecl && m.tops.has(name)
+  if again {
+    m.faults.push({ what: "redeclared", node, tok: -1, types: [], text: name })
+    return
+  }
+  m.tops[name] = node
+}
+
+// The name that statement `n` declares, or "".
+function declaredName(n: Node): string {
+  const own = if n is FuncDecl { n.fnName } else if n is LetDecl { n.letName } else { "" }
+  const ty = if n is TypeDecl { n.tdName } else if n is UnionDecl { n.udName } else { "" }
+  return own + ty
+}
