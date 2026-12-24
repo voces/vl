@@ -100,6 +100,7 @@ import {
   convSpine,
   convSplits,
   convTakes,
+  eqArmTags,
   eqRepClaimed,
   eqRepElem,
   eqRepKind,
@@ -116,7 +117,6 @@ import {
   injectRecPlan,
   recArmTagIn,
   tagOfTy,
-  unionArmOf,
   unionArmOfTy,
   unionBankRetagOf,
 } from "./ir_union"
@@ -2243,7 +2243,7 @@ function alikeTest(b: i32[], n: IsExpr, ix: i32, rep: i32, tag: i32): Opnd {
     const t: Opnd = oiOf(rep, 1)
     return t
   }
-  return irBLetTemp(b, { teV: v, teTag: tag }, ix, rep)
+  return armTagTest(b, v, tag, ix, rep)
 }
 
 // A test the checker minted as a content check (`isFit`, or the one minted at the instance's key):
@@ -2323,7 +2323,7 @@ function isListAcross(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   if rep != ibBool { return irBMiss("is result rep") }
   const v = irBExpr(b, n.isObj)
   if ibMiss != "" { return v }
-  return irBLetTemp(b, { laV: v, laAt: ix }, ix, rep)
+  return irBLetTemp(b, { laV: v, laAt: ix, laArm: false }, ix, rep)
 }
 
 // `is` test `ix` from rung `arm` on, as `emitIsTestRungs` takes it: a rung that declines passes
@@ -2464,7 +2464,7 @@ function isRung(b: i32[], n: IsExpr, ix: i32, rep: i32, arm: IsArm): Opnd {
   if !(repNodeAt(irBOpRep(v)) is RBox) && !boxedNullable(irBOpRep(v)) {
     return irBMiss("is operand rep")
   }
-  return irBLetTemp(b, { teV: v, teTag: tag }, ix, rep)
+  return armTagTest(b, v, tag, ix, rep)
 }
 
 // `xs is K[]` whose elements never meet `K`'s at some depth, along plan `p`'s walk: the list,
@@ -2944,7 +2944,7 @@ function tagChainTest(b: i32[], n: IsExpr, ix: i32, rep: i32, tag: i32): Opnd {
   if !heldAsBox(irBOpRep(v)) {
     return irBMiss("is variant tagChain receiver rep")
   }
-  return irBLetTemp(b, { teV: v, teTag: tag }, ix, rep)
+  return armTagTest(b, v, tag, ix, rep)
 }
 
 // `recv is X` over a nullable niche at `isArmOf`'s null-test rung: the niche's own null test
@@ -4041,14 +4041,14 @@ function storedBoxTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   if v < 0 && globalBoxSymOf(identDeclOf(r), r) >= 0 {
     const gv = irBBoxLocal(b, r)
     if ibMiss != "" { return gv }
-    return irBLetTemp(b, { teV: gv, teTag: tag }, ix, rep)
+    return armTagTest(b, gv, tag, ix, rep)
   }
   const cb = if v < 0 { capturedBoxRaw(b, r) } else { null }
   if ibMiss != "" { return irBMiss(ibMiss) }
-  if cb != null { return irBLetTemp(b, { teV: cb, teTag: tag }, ix, rep) }
+  if cb != null { return armTagTest(b, cb, tag, ix, rep) }
   if v < 0 { return irBMiss("is box not a local") }
   const o: Opnd = ovOf(v)
-  return irBLetTemp(b, { teV: o, teTag: tag }, ix, rep)
+  return armTagTest(b, o, tag, ix, rep)
 }
 
 // A captured union box `r` read raw past its narrowing: a lifted function's own parameter, or its
@@ -4098,7 +4098,16 @@ function storedMemberBoxTest(
   ) {
     return irBMiss("is member storage rep")
   }
-  return irBLetTemp(b, { teV: v, teTag: tag }, ix, rep)
+  return armTagTest(b, v, tag, ix, rep)
+}
+
+// The test `ix` of box `v` by `tag`; a list's by the type's answer for each member.
+function armTagTest(b: i32[], v: Opnd, tag: i32, ix: i32, rep: i32): Opnd {
+  let list = false
+  for m in tyMembersOrSelf(isTestedTyAt(ix, ibFnIx)) {
+    list = list || repNodeAt(repNodeOfTy(m)) is RList
+  }
+  return if list { irBLetTemp(b, { laV: v, laAt: ix, laArm: true }, ix, rep) } else { irBLetTemp(b, { teV: v, teTag: tag }, ix, rep) }
 }
 
 // A box value's test at its storage, the receiver read under the storage mark as legacy reads it:
@@ -4119,7 +4128,7 @@ function storedValueTagTest(
   if !(repNodeAt(irBOpRep(v)) is RBox) && !boxedNullable(irBOpRep(v)) {
     return irBMiss("is stored box rep " + repWhat(irBOpRep(v)))
   }
-  return irBLetTemp(b, { teV: v, teTag: tag }, ix, rep)
+  return armTagTest(b, v, tag, ix, rep)
 }
 
 // A map the box cannot hold: receiver `v` evaluated and dropped, then `false`, as legacy's
@@ -14003,7 +14012,7 @@ function boxPlanOfRep(rep: i32, unionTy: i32): HoleBox {
     if slot >= 0 && unionHasRefArrayArmSlot(unionTy, slot) {
       const rl: HoleBox = {
         hbArm: "refList",
-        hbKind: refArrSlotTag(slot),
+        hbKind: refArrSlotTag(slot, mt),
         hbSrc: -1,
       }
       return rl
@@ -14280,9 +14289,9 @@ function listTagStray(op: DeliverOp, src: i32, dst: i32): boolean {
     }
     return true
   }
-  const arm = unionArmOf(dst, src)
+  const tags = eqArmTags(dst, src, -1)
   const tag = listOpTag(op)
-  return arm != null && tag >= 0 && arm.uaTag != tag
+  return tags.length > 0 && tag >= 0 && !i32ListHas(tags, tag)
 }
 
 // The tag box op `op` writes for a list; -1 where it names none.
@@ -14709,6 +14718,7 @@ function listMoves(s: i32, d: i32, held: i32, named: boolean): i32 {
   for m in tyMembersOrSelf(nonNullTy(s)) {
     if m >= 0 && tyAt(nonNullTy(m)) is TyArray { ms.push(nonNullTy(m)) }
   }
+  const ds = tyMembersOrSelf(d)
   let to = -1
   let moves = false
   let apart = false
@@ -14724,7 +14734,8 @@ function listMoves(s: i32, d: i32, held: i32, named: boolean): i32 {
       || repNodeAt(eqRepElem(r)) is RClosure {
       continue
     }
-    const t = listLandsTy(m, d)
+    // A list in a box keeps its own type where `d` has it, beside another of its fields in another order.
+    const t = if i32ListHas(ds, m) { m } else { listLandsTy(m, d) }
     const tr = if t >= 0 { repNodeOfTy(t) } else { r }
     lands = lands && t >= 0
     const l = if t >= 0 { t } else { m }
@@ -14736,34 +14747,30 @@ function listMoves(s: i32, d: i32, held: i32, named: boolean): i32 {
     to = l
     moves = moves || tr != r && !(alone && convAlike(r, tr))
   }
-  return if !moves && !lands || apart && tagged { -1 } else if apart { -2 } else { to }
+  return if !moves && (!lands || apart && held < 0) || apart && tagged { -1 } else if apart && (moves || held < 0) { -2 } else { to }
 }
 
 // Value `v` of node `ix`, a list or a box of one, at box rep `dst` of type `ty`, its list
 // converted to the member it lands in; null where each member keeps its own.
 function listMoved(b: i32[], v: Opnd, ix: i32, dst: i32, ty: i32): Opnd | null {
   const src = irBOpRep(v)
-  const st = heldTy(exprTyOf(ix))
-  const u = unwrapParen(ix)
+  const lit = ix >= 0 && nodeAt(unwrapParen(ix)) is ArrayLit
+  const own = if lit && v is OVar && v.ov >= 0 { ib.irVars[v.ov].vTy } else { exprTyOf(ix) }
+  const st = heldTy(own)
   if !heldAsBox(dst) || st < 0 { return null }
   const list = convNonNull(src)
   const bare = repNodeAt(list) is RList
-  const named = bare && convArm(list, dst, true) < 0
-  // A list literal is built at the member it lands in.
-  if !named && u >= 0 && nodeAt(u) is ArrayLit { return null }
   // A nullable list held at the member it lands in is boxed under that member.
   const at = if convNiche(src) { listMoves(st, ty, -1, false) } else { -1 }
-  const to = if at >= 0 && repNodeOfTy(at) == list { at } else if bare || convAlike(repNodeOfTy(nonNullTy(st)), list) { listMoves(st, ty, if bare { list } else { -1 }, named) } else { -1 }
+  const to = if at >= 0 && repNodeOfTy(at) == list { at } else if bare || convAlike(repNodeOfTy(nonNullTy(st)), list) { listMoves(st, ty, if bare { list } else { -1 }, bare) } else { -1 }
   if to == -1 { return null }
   if to == -2 && bare { return convertRefused(src, dst) }
   // A list stored as the member stores it needs only the member's tag.
-  if named
-    && to >= 0
-    && convAlike(list, repNodeOfTy(to))
-    && unionArmOfTy(dst, to) != null {
+  const arm = if bare && to >= 0 && convAlike(list, repNodeOfTy(to)) { unionArmOfTy(dst, to) } else { null }
+  if arm != null {
     const box: DBox = {
       dxArm: if convNiche(src) { "nulRef" } else { "ref" },
-      dxKind: tagOfTy(to),
+      dxKind: arm.uaTag,
       dxSrc: -1,
       dxSelf: false,
       dxTexts: [],
@@ -14772,7 +14779,7 @@ function listMoved(b: i32[], v: Opnd, ix: i32, dst: i32, ty: i32): Opnd | null {
     }
     return irDeliver(b, v, box, ix, dst, ty)
   }
-  if u >= 0 && nodeAt(u) is ArrayLit { return null }
+  if lit { return null }
   const shown: DConv = { dcView: true, dcTexts: [], dcArm: -1, dcList: to }
   // A list no view reaches is copied where its own delivery to that member would be.
   const cop = if bare && to >= 0 && !convOpTakes(shown, src, dst) { listCopyOp(ix, ibFnIx, src, repNodeOfTy(to), -1) } else { null }
@@ -19414,7 +19421,7 @@ function optChainTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd | null {
       rep,
     )
   }
-  return irBLetTemp(b, { teV: v, teTag: tag }, ix, rep)
+  return armTagTest(b, v, tag, ix, rep)
 }
 
 // The box tag member rep `kr` boxes under in box rep `vr` (`boxPlanInRep`), where the plan names

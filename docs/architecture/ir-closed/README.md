@@ -144,19 +144,21 @@ over the rep kind in the same form, so a new rep breaks the self-compile the sam
 two halves. `compiler/check_type_test.vl:typeTest` reads types alone: for each member of `V`,
 whether its values always, never or by content belong to `T`, and the parts a content test visits.
 `compiler/ir_eq.vl:isPlan` maps those answers onto tags and reads: never, always, or a run-time
-test. The type says what may be there and the rep how to read it: a map's rep holds no key type,
-closures of every signature share one, and narrowing removes members the box keeps.
+test. The type says what may be there and the rep how to read it: a map's rep holds its key's kind
+alone, closures of every signature share one, and narrowing removes members the box keeps.
 
 The plan groups `V`'s members by storage class: a box tag, or the one rep of an unboxed value. A
 record member brings every row of its arm set (`compiler/check_relate_core.vl:armSetRowsOf`), since
-a box may hold a wider record under its own tag. The relation
-`compiler/check_relate_core.vl:tyTestMemberFit` answers each member, a record by its fields
-(`isArmSetFit`) and a part or map key by the values it can hold (`tyTestPartFit`): an `f32` widens
-into `f64 | i64` and is still no value of it. `is`, `match`, the member a test names and the failing
-side's remainder ask it, so a member it covers only partly stays.
-`compiler/tyquery.vl:numLitByValueAmong` names the member a number literal is read at. A class whose
-members are all covered passes on its tag alone; any other is tested by content, against the union
-of its members' parts: `{kind: "a"}` and `{kind: "b"}` share a tag, so `kind` decides.
+a box may hold a wider record under its own tag. `check_relate_core.vl:tyTestMemberFit` answers each
+member, a record by its fields (`isArmSetFit`) and a part or map key by the values it can hold
+(`tyTestPartFit`): an `f32` widens into `f64 | i64` and is still no value of it. `is`, `match`, the
+member a test names and the failing side's remainder ask it, so a member it covers only partly
+stays. `compiler/tyquery.vl:numLitByValueAmong` names the member a number literal is read at. A
+class whose members are all covered passes on its tag alone; any other is tested by content, against
+the union of its members' parts: `{kind: "a"}` and `{kind: "b"}` share a tag, so `kind` decides. A
+list may widen in its box, so its tag names its layout: `is`, `==`, search, map keys and copies take
+each tag of it (`ir_eq.vl:eqArmTags`). Lists in a box that no read tells apart (of functions, of maps
+whose keys differ, of records whose inner lists are stored apart) pass on the tag (`isTagAnswer`).
 
 The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
 literal under its base is compared by value only where the two are stored alike. In a part
@@ -167,13 +169,14 @@ minted for (`IS_FIT_PLAN`).
 
 A passed test hands its value to a reader. Where the arm reads it at a type
 (`compiler/check_type_test.vl:typeArmReads`) that a passing member is stored apart from, at any
-depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`). The arm reads it where the unit
-names the value anywhere but bare as a type test's operand or in the `else` the test alone decides.
-A read that keeps the operand's type converts a boxed field and reads a nested record by field, so
-neither is apart. A list or map field below the operand is refused where it is stored apart. A cast
-is the same test followed by the member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss
-by `null`, the miss or the trap. It is refused likewise (`isCastWhy`) where a passing member is
-stored apart from its result, or, in a union, from the member it belongs to there.
+depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`), or, short of N2.2, fails that member where it is
+a list in a box (`ir_build.vl:armTagTest`). The arm reads it where the unit names the value anywhere
+but bare as a type test's operand or in the `else` the test alone decides. A read that keeps the
+operand's type converts a boxed field and reads a nested record by field, so neither is apart. A
+list or map field below the operand is refused where it is stored apart. A cast is the same test
+followed by the member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`, the
+miss or the trap. It is refused likewise (`isCastWhy`) where a passing member is stored apart from
+its result, or, in a union, from the member it belongs to there.
 
 A test of more than one null, tag or scalar compare calls the helper `$is`, minted per member types,
 rep, tested types and mode as `$eq` is per rep ([`eq-plan`](../eq-plan.md)). Its index is reserved
@@ -191,18 +194,17 @@ missing index. A streamer is the `print` node `trapMessage` builds, or the `as!`
 helper; the map-probe helper, an internal-invariant trap, streams a reason only when the import is
 already reserved and reserves nothing itself. `compiler/srcmap.vl:srcmapPlaceOfTok` spells the place.
 
-**Module constants.** A value the program would rebuild identically at every evaluation, which
-no reader can tell from a shared one, is built once as a synthetic global
+**Module constants.** A value the program would rebuild identically at every evaluation, which no
+reader can tell from a shared one, is built once as a synthetic global
 (`compiler/emit_state.vl:synthConstRefIdx`, keyed by its initializer's bytes, so two of the same
 bytes are one global): a list literal only a `for` reads, and a union box of constants
-(`compiler/ir_lower.vl:constBoxOp`, for a `DBox` whose payload is an immediate, a string
-literal or the plan's literal). Sharing is sound because the value has no identity (spec
+(`compiler/ir_lower.vl:constBoxOp`, for a `DBox` whose payload is an immediate, a string literal or
+the plan's literal). Sharing is sound because the value has no identity (spec
 [E3.4](../../spec/expressions.md#e3-4): a union is not an operand of `===`) and its heap is
-immutable. The lowering writes the value's bytes aside and confirms they are a constant
-initializer (`compiler/const_init.vl:constBoxInitHeap`, `isOneConstIns`) before it reads the
-global; bytes that are not are written where they stand. Synthetic globals trail every other
-global, so an initializer may read a pooled string, and their section is framed after the bodies,
-so a body may add one.
+immutable. The lowering writes the value's bytes aside and confirms they are a constant initializer
+(`compiler/const_init.vl:constBoxInitHeap`, `isOneConstIns`) before it reads the global; bytes that
+are not are written where they stand. Synthetic globals trail every other global, so an initializer
+may read a pooled string, and their section is framed after the bodies, so a body may add one.
 
 ## Interface
 
@@ -300,10 +302,8 @@ pair, a fresh copy or a view of a list. Decided elsewhere:
   `ir_build.vl:convertRetag`; the rows go when a hole's rep is settled before the IR.
 - A record that carries a function value's id is copied in the unit's body (`recFieldsConvert`), since
   its type holds the id's set, until a function value has one storage.
-- A list lands in the member of a box the checker's types name (`ir_build.vl:listMoves`, `listElemKeeps`
-  in a join), its records in the variant they name; one of two types that land apart is refused, unless
-  its box's tags tell them. Elsewhere `ir_eq.vl:convArm` picks by rep, which names no literal type or
-  field order: it refuses a wider record, and what two members would hold, but for one a box tags.
+- A list lands in the member of a box the checker's types name, its records in the variant they name. From
+  a box, one the new box has keeps its own; two others that land apart are refused, unless the tags tell them.
 - A record converted where the checker noted no copy is refused where a write could tell (`convSplits`),
   until the checker decides each instance's copies.
 - An instance converts a list to the rep it is delivered at (`listIntoRep`), but copies or views it per
@@ -346,5 +346,5 @@ The checker's signature of a vector, atomic or truncation intrinsic
 (`compiler/check_decl_scan.vl:simdRowTy`, `atomicRowTy`, `declareTruncSatIntrinsics`) is a second
 producer of its prims, until it is built from `intrinsicOf`'s row.
 
-The open defects are the known cases that name this mechanism:
-`grep -rl "^// Mechanism: ir-closed$" tests/cases/known`.
+The open defects are the known cases that name this mechanism: `grep -rl "^// Mechanism: ir-closed$"
+tests/cases/known`.
