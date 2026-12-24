@@ -1,6 +1,7 @@
 // Functions with type parameters. A call binds each one from its arguments (T9.6), and the function is then
 // one whose types are all written.
 
+import { Lack } from "./asked"
 import {
   FuncDecl,
   TS_ISECT,
@@ -61,7 +62,7 @@ export function signatureAt(
   const own = newWalk(w.run, asideOf(a.home))
   for name, k in d.fnTyParams { own.i.types[name] = args[k] }
   const at = signatureOf(own, a.node, d)
-  for f in own.faults { fault(w, f.what, node, f.types, f.text) }
+  for f in own.faults { fault(w, node, f.asked) }
   if at == null { return null }
   at.holes = null
   if hasOpen(w, s, s.result, args) { at.result = -1 }
@@ -89,11 +90,21 @@ export function writtenArgs(
   const s = a.sig
   const h = if s == null { null } else { s.holes }
   if h == null {
-    fault(w, "not generic", node, [], name)
+    fault(w, node, { q: "not generic", name })
     return null
   }
   if nodes.length != h.names.length {
-    fault(w, "type arguments", node, [h.names.length, nodes.length], name)
+    fault(
+      w,
+      node,
+      {
+        q: "type arguments",
+        least: h.names.length,
+        most: h.names.length,
+        got: nodes.length,
+        name,
+      },
+    )
     return null
   }
   const out = nodes.map((n) => writtenAt(w, n))
@@ -203,8 +214,8 @@ function isBounded(
     const at = fnTpBoundOf(a.node, k)
     if at < 0 { continue }
     const lacks = missingIn(w, own, t, annTsOf(at))
-    if lacks != "" {
-      fault(w, "bound", node, [t], lacks)
+    if lacks != null {
+      fault(w, node, { q: "bound", on: t, lacks })
       right = false
     }
   }
@@ -212,8 +223,8 @@ function isBounded(
 }
 
 // The first member of the bound spelled at `at` that `t` does not have, or "".
-function missingIn(w: Walk, own: Walk, t: i32, at: i32): string {
-  if at < 0 { return "" }
+function missingIn(w: Walk, own: Walk, t: i32, at: i32): Lack | null {
+  if at < 0 { return null }
   const kids: i32[] = []
   for k in 0 until tsKidN(at) { kids.push(tsKidAt(at, k)) }
   if tsKindAt(at) == TS_NAME {
@@ -224,20 +235,20 @@ function missingIn(w: Walk, own: Walk, t: i32, at: i32): string {
   if tsKindAt(at) == TS_OBJ || tsKindAt(at) == TS_ISECT {
     for k in kids {
       const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, t, k) } else if tsKindAt(k) == TS_METHOD { methodIn(w, own, t, k) } else { fieldIn(w, t, tsTextAt(k), partAt(own, tsKidAt(k, 0))) }
-      if lacks != "" { return lacks }
+      if lacks != null { return lacks }
     }
-    return ""
+    return null
   }
   const b = partAt(own, at)
   const n = kindOf(w.ts, b)
   if n.form == "record" {
     for name, i in n.names {
       const lacks = fieldIn(w, t, name, n.kids[i])
-      if lacks != "" { return lacks }
+      if lacks != null { return lacks }
     }
-    return ""
+    return null
   }
-  return if b == NEVER || deliver(w.ts, t, b, false).how != "refused" { "" } else { "it is no `" + showType(w.ts, b) + "`" }
+  return if b == NEVER || deliver(w.ts, t, b, false).how != "refused" { null } else { { part: "itself", name: "", ty: b } }
 }
 
 // The bounds of the type parameters of `a`, in what they ask for.
@@ -277,24 +288,20 @@ function askText(own: Walk, at: i32): string {
   return showType(own.ts, t)
 }
 
-function fieldIn(w: Walk, t: i32, name: string, ty: i32): string {
+function fieldIn(w: Walk, t: i32, name: string, ty: i32): Lack | null {
   const has = fieldOf(w.ts, t, name)
-  return if has >= 0 && same(w.ts, knownAs(w.ts, has), ty) { "" } else { "no field `" + name + ": " + showType(w.ts, ty) + "`" }
+  return if has >= 0 && same(w.ts, knownAs(w.ts, has), ty) { null } else { { part: "field", name, ty } }
 }
 
 // The same for method `at`: a function in scope whose `self` takes a `t`, with the bound's parameters and
 // result.
-function methodIn(w: Walk, own: Walk, t: i32, at: i32): string {
+function methodIn(w: Walk, own: Walk, t: i32, at: i32): Lack | null {
   const s = answerOf(w, w.m, tsTextAt(at)).sig
   const to = partAt(own, tsKidAt(at, tsKidN(at) - 1))
   let takes = true
   for k in 0 until tsKidN(at) - 1 {
     const given = partAt(own, tsKidAt(at, k))
-    if given == NEVER {
-      return "its bound's `"
-        + tsTextAt(at)
-        + "` names a type that is not known here"
-    }
+    if given == NEVER { return { part: "type", name: tsTextAt(at), ty: to } }
     const p = if s != null && k + 1 < s.params.length { s.params[k + 1] } else { -1 }
     if s != null
       && p >= 0
@@ -314,7 +321,7 @@ function methodIn(w: Walk, own: Walk, t: i32, at: i32): string {
     && (s.result < 0
     || hasHole(w.ts, s, s.result)
     || same(w.ts, s.result, to))
-  return if right { "" } else { "no method `" + tsTextAt(at) + "` that gives " + showType(w.ts, to) }
+  return if right { null } else { { part: "method", name: tsTextAt(at), ty: to } }
 }
 
 // Gives the names of the type parameters of `d` their types in the body of `w`, an instance whose

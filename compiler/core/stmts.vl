@@ -232,7 +232,7 @@ export function statement(w: Walk, node: i32) {
         const self = if n.fnParams.length > 0 { nodeAt(n.fnParams[0]) } else { null }
         const ty = if self is Param && self.parType >= 0 { shapeOf(w.ts, typeAt(w, self.parType)) } else { -1 }
         if !w.top || w.depth > 0 || isNum(ty) || ty == BOOL || ty == STR {
-          fault(w, "operator name", node, [], n.fnName)
+          fault(w, node, { q: "operator name", name: n.fnName })
         } else {
           unbuilt(w, node, "an operator for a type")
         }
@@ -302,7 +302,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     return
   }
   const v = expr(w, n.letInit, written)
-  if v.ty == VOID { fault(w, "novalue", node, [], "") }
+  if v.ty == VOID { fault(w, node, { q: "novalue" }) }
   const tree = v.tree
   if written < 0 && fixed && tree != null && !isRun(tree) {
     // Each read takes it at its own type, so whether a whole number fits is judged there.
@@ -362,7 +362,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   }
   const v = expr(w, n.letInit, if b.written { b.ty } else { -1 })
   bind(w, b)
-  if v.ty == VOID { fault(w, "novalue", node, [], "") }
+  if v.ty == VOID { fault(w, node, { q: "novalue" }) }
   if v.ty == NEVER {
     event(w, "write", b.cell, node)
     return
@@ -413,7 +413,7 @@ function ifStatement(w: Walk, n: IfStmt) {
 
 function giveBack(w: Walk, arg: i32, node: i32) {
   if w.top {
-    fault(w, "return", node, [], "")
+    fault(w, node, { q: "return" })
     return
   }
   const none = imm(BOOL, 0)
@@ -427,7 +427,7 @@ function giveBack(w: Walk, arg: i32, node: i32) {
     return
   }
   if arg < 0 {
-    if w.result != VOID { fault(w, "falls", node, [w.result], "") }
+    if w.result != VOID { fault(w, node, { q: "falls", name: "" }) }
     stmt(w.b, { rtHas: false, rtV: none })
   } else {
     const v = expr(w, arg, w.result)
@@ -477,7 +477,7 @@ function giveOpen(w: Walk, arg: i32, node: i32) {
 function giveBound(w: Walk, arg: i32, node: i32) {
   const bound = w.i.bound
   if arg < 0 {
-    fault(w, "falls", node, [bound], "")
+    fault(w, node, { q: "falls", name: "" })
     return
   }
   const live = w.live
@@ -509,16 +509,19 @@ function resultOf(w: Walk): i32 {
       const ty = some.value.ty
       fault(
         w,
-        "expected",
         if none.bare { some.node } else { none.node },
-        if none.bare { [VOID, ty] } else { [ty, VOID] },
-        "return",
+        {
+          q: "expected",
+          to: if none.bare { VOID } else { ty },
+          from: if none.bare { ty } else { VOID },
+          name: "return",
+        },
       )
       return -1
     }
     const t = armType(w, all, v)
     if t == NEVER {
-      fault(w, "unbuilt", g.node, [], "a value of several types")
+      fault(w, g.node, { q: "unbuilt", name: "a value of several types" })
       return -1
     }
     const made = eitherMade(w.ts, all.made, v.made)
@@ -538,7 +541,7 @@ function jump(w: Walk, label: string, node: i32, out: boolean) {
     i -= 1
   }
   if i < 0 {
-    fault(w, "outside loop", node, [], label)
+    fault(w, node, { q: "outside loop", name: label })
     return
   }
   const l = w.loops[i]
@@ -624,11 +627,11 @@ function whileLoop(w: Walk, n: WhileStmt) {
 function bound(w: Walk, loop: i32, node: i32, what: string): Opnd {
   const v = expr(w, node, I32)
   if v.tree != null && v.tree.float {
-    fault(w, "expected", loop, [I32, F64], what)
+    fault(w, loop, { q: "expected", to: I32, from: F64, name: what })
     return imm(I32, 0)
   }
   if v.ty != NEVER && shapeOf(w.ts, v.ty) != I32 && v.tree == null {
-    fault(w, "expected", node, [I32, v.ty], what)
+    fault(w, node, { q: "expected", to: I32, from: v.ty, name: what })
     return imm(I32, 0)
   }
   const o = deliverTo(w, v, I32, node)
@@ -660,11 +663,11 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
   if none && w.faults.length == wrong {
     w.faults.push(
       {
-        what: "range step",
-        node: if s == 0 { n.frStep } else { node },
-        tok: if s == 0 { -1 } else { nodeTokOf(n.frFrom) + 1 },
-        types: [],
-        text: "",
+        asked: { q: "range step" },
+        at: {
+          node: if s == 0 { n.frStep } else { node },
+          tok: if s == 0 { -1 } else { nodeTokOf(n.frFrom) + 1 },
+        },
       },
     )
   }
@@ -1058,16 +1061,18 @@ function functionBody(w: Walk, i: Instance) {
   if given >= 0 { giveBack(w, given, given) } else { inBlock(w, d.fnBody) }
   const result = if w.i.bound >= 0 { w.i.bound } else { w.result }
   if w.live && w.i.open && w.i.bound < 0 {
-    fault(w, "unbuilt", d.fnBody, [], "a function that may end with no value")
-  } else if w.live && result != VOID && result != NEVER {
-    const tail = tailOf(d.fnBody)
     fault(
       w,
-      if tail < 0 { "falls" } else { "tail" },
-      if tail < 0 { d.fnBody } else { tail },
-      [result],
-      d.fnName,
+      d.fnBody,
+      { q: "unbuilt", name: "a function that may end with no value" },
     )
+  } else if w.live && result != VOID && result != NEVER {
+    const tail = tailOf(d.fnBody)
+    if tail < 0 {
+      fault(w, d.fnBody, { q: "falls", name: d.fnName })
+    } else {
+      fault(w, tail, { q: "tail", on: result, name: d.fnName })
+    }
   }
   // Every path has returned, which the code's own validation cannot see through a branch.
   const at = w.b.at
