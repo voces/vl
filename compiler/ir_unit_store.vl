@@ -35,7 +35,7 @@ import {
   synthStrIdx,
 } from "./emit_state"
 import { repNodeAt } from "./emit_rep"
-import { IrFn, OImm, OStr } from "./ir"
+import { IrFn, OImm, OStr, RCall, SEffect, SLet } from "./ir"
 import { SYNTH_IDX_FAIL, idxFailFn } from "./ir_index_trap"
 import { strViewEqFn } from "./ir_str_view_bytes"
 import { repStoreBack, repStoreHeap } from "./ir_rep_store"
@@ -254,8 +254,14 @@ function typePiece(entry: u8[], out: Piece): boolean {
 
 // The storage of a type the unit's code is written at, under the producer's name for the type.
 export type UnitStorage = { usType: string, usRep: i32 }
-// A function the unit calls: the storage of its parameters and its result (`usRep`s listed above).
-export type UnitCallee = { ulName: string, ulParams: i32[], ulRet: i32 }
+// A function the unit calls: the storage of its parameters and its result (`usRep`s listed above), and
+// whether it never returns.
+export type UnitCallee = {
+  ulName: string,
+  ulParams: i32[],
+  ulRet: i32,
+  ulNever: boolean,
+}
 // A function whose body the unit holds a copy of, with a digest of the body.
 export type UnitCopied = { uyName: string, uyDigest: string }
 
@@ -300,7 +306,7 @@ function heapText(g: Graph, ix: i32): string {
   }
   for b in p.pcBytes { s = s + "." + i32ToStr(b as i32) }
   for h in p.pcHoles {
-    s = s + "," + i32ToStr(h.hoAt) + heapText(g, typeAsk(h.hoName))
+    s = s + "," + i32ToStr(h.hoAt) + "," + heapText(g, typeAsk(h.hoName))
   }
   return s + ";"
 }
@@ -376,7 +382,7 @@ function keyText(store: UnitStore, n: UnitNeeds): KeyText {
     for at in ats {
       const g = graphOf(store, at)
       k.ktGraphs.push(g)
-      k.ktText = k.ktText + "#" + i32ToStr(g.grNo)
+      k.ktText = k.ktText + "#" + i32ToStr(g.grNo) + ";"
     }
   }
   const end = () => { k.ktText = k.ktText + "|" }
@@ -391,9 +397,11 @@ function keyText(store: UnitStore, n: UnitNeeds): KeyText {
   end()
   // The module's `toStringI64Into` is named by its part in the module, also where the unit calls it itself.
   const at = unitModule().umIntText
-  const text = if at < 0 { "" } else { unitModule().umFuncs[at] }
+  const names = unitModule().umFuncs
+  const text = if at < 0 || at >= names.length { "" } else { names[at] }
   for c in n.unCallees {
     name(if c.ulName == text { "I" } else { "" })
+    name(if c.ulNever { "N" } else { "" })
     row(c.ulName, [...c.ulParams, c.ulRet])
   }
   end()
@@ -437,6 +445,13 @@ function notListed(f: IrFn, n: UnitNeeds): string {
       }
     }
     if !ok { return "the storage of node " + i32ToStr(i) + " is not listed" }
+    const r = if x is SLet { x.lRhs } else if x is SEffect { x.efRhs } else { null }
+    if r is RCall {
+      const as = (c: UnitCallee) => c.ulName == m.umFuncs[r.caCallee] && c.ulNever == r.caNever
+      if !n.unCallees.some(as) {
+        return "node " + i32ToStr(i) + " calls a function not as it is listed"
+      }
+    }
   }
   for sym, i in f.irGlobalSym {
     const at = -2 - sym
@@ -718,6 +733,7 @@ export function unitLinkRest(l: UnitLink): UnitRest {
   if l.ukNext != unitModule().umFuncs.length {
     linkMiss(l, "code for function " + i32ToStr(l.ukNext))
   }
+  if l.ukWhy == "" { l.ukWhy = unitModuleWhy() }
   // A key is made from the notes its types have by then, which must be the last.
   const had = l.ukStore
   for at, g in (if had.usIn == unitSession { had.usGraphs } else { Map() }) {

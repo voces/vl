@@ -78,7 +78,7 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 | `unStorage` | the rep of each type its code is written at |
 | `unGlobals` | the storage of each global it uses |
 | `unTypes` | the heap types its code names that no listed storage is held on, such as a function type |
-| `unCallees` | each called function's parameter and result storage |
+| `unCallees` | each called function's parameter and result storage, and whether it never returns |
 | `unCopied` | each function whose body was copied in, with a digest of the body |
 | `unFields` | which parameters and results are handed over as their fields |
 | `unFlat` | which lists are stored flat |
@@ -106,13 +106,13 @@ each module, or is fixed:
 | Setting | How kept code answers for it |
 |---|---|
 | what `unitsOpen` sets | said on each line there; a test refuses a line that says nothing |
-| what a unit asks for: reps, heap types, helpers, asked globals (`gTailFnRows`, `gSynthKind`, `mAllocKind`, the storage notes) | names; a rep and its notes through the key's graphs |
+| what a unit asks for: reps, heap types, helpers, asked globals (`gTailFnRows`, `gSynthKind`, `mAllocKind`, `sTypeIdx`, the storage notes) | names; a rep and its notes through the key's graphs |
 | the rest of the emitter's state | fixed: `emitProgramReset`, which `unitsOpen` runs, gives each its start value, and only a whole program's passes change it |
-| the lowering's own state (`lw…`, `fb…`, `curBuf`) | fixed: written before it is read in each unit, or put back after use |
+| the lowering's own state (`lw…`, `fb…`, `curBuf`) | fixed: written before it is read in each unit, or put back after use; `lwTempTagN` counts on, and its numbers are only compared with each other |
 | the hooks (`irBoundsRuleHook` and the like) | fixed: `irRefInstall` sets each to its one function |
 | the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
-| the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit's types and nodes are -1 |
-| the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and the random check varies the first two |
+| the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit's own types and nodes are -1, and the scalars' types are made alike at every start |
+| the host's choices beside `-O`: function names, source positions, the memory's kind, the low-memory promise | fixed: they shape other sections, and the random check varies the first two |
 
 The rows come from a recording of every module variable that is read inside `unitCode` and the helpers' and
 entries' writers before that call writes it.
@@ -170,6 +170,9 @@ must be caught using old code.
 - A `u8[]` is held on the runtime's own types (`runtimeType`). `unitCode` refuses a function
   with a variable that is a list of `i8`, `i16`, `u16`, atoms or `boolean | null`.
 - A record field is read and written at its full width: a producer's `struct` entry must not pack one.
+- What a function's `IrFn` holds because of another declaration (a value known not to be null after a call,
+  say) is not checked, save the callee's row: the digest must hold each such decision of the producer.
+- `unitCode` refuses a call that hands over or takes back captures.
 - `unitMake` doesn't notice a type missing from `unStorage` where another listed type has the same rep; the
   kept code would then outlive a change of the missing one. The producer lists every type it asks a rep
   for, the fields it reads through a raw reference among them.
