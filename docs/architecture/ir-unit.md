@@ -7,7 +7,8 @@
 **Invariant.** A unit's code is a function of its `IrFn`, the content of its reps, the heap types
 noted for them and whether the build is `-O`: it reads no checker type and no syntax tree. What was
 compiled or lowered before it changes only the indexes in it, each of which the caller is told, and
-the size at its start.
+the size at its start. Where `unitKept` answers a kept unit, lowering that function afresh in this
+module gives the same code with the same names.
 
 ## How it works
 
@@ -15,12 +16,13 @@ the size at its start.
 `ir_rep_store.vl`, and nothing of the checker or the emitter. For one module:
 
 1. `unitsOpen` starts it, through the reset every program's emit starts with
-   (`compiler/emit_sections.vl:emitProgramReset`). It takes the names of the functions and globals the
-   producer gives out itself, imports first; what the code asks for follows them.
+   (`compiler/emit_sections.vl:emitProgramReset`). It takes the names of the functions, globals and
+   table slots the producer gives out itself, in index order, and whether the build is `-O`. A name is made from content (the
+   module and the declaration), so an edit elsewhere leaves it alone.
 2. `repMint` gives a rep's id from its content. A rep that holds itself is asked for first
    (`repReserve`) and filled later (`repSet`), which fails where the content already has an id. Its
    content names its own id, so the producer keeps one reservation per such type.
-3. `unitType` and `unitTypeSet` add a heap type. `repStoreNote` says which heap type a rep is held
+3. `unitType` and `unitTypeSet` add a heap type, under a name of the same kind. `repStoreNote` says which heap type a rep is held
    on and, for a list, its backing array type. Each reader that would go from a rep through its
    checker type to a heap asks this table first; it is empty in every other compile.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes, with no type (`vTy` -1)
@@ -30,9 +32,8 @@ the size at its start.
    (`compiler/ir_loops.vl:irUnitLoops`), and runs the passes every function gets
    (`compiler/ir_passes.vl:irUnitPasses`), the verifier ([`ir-verify`](ir-verify.md)) and the
    lowering, and answers the code entry and the indexes in it, or why the unit is broken.
-6. `unitHelpers`, `unitGlobals` and `unitTypes`, asked in that order, give the helpers the code
-   calls, the globals it reads and the module's heap types. The producer writes the sections, the
-   imports, the table, the exports and the start code.
+6. `compiler/ir_unit_store.vl` keeps the code and puts the module together from it (below). The
+   producer writes the sections, the imports, the table, the exports and the start code.
 
 **Names of things in a unit.** `RCall.caCallee` is a wasm function index, and `RGlobalGet.ggSym` and
 `SGlobalSet.gsSym` are `-2 - i` for global `i`. A test of a value's heap and a cast to it are
@@ -61,14 +62,77 @@ writes the loop where that declines. The passes that drop a proven bounds check 
 
 **Indexes in the code.** `compiler/wasm_refs.vl:wasmRefsOf` reads them back from the finished bytes:
 types, functions, globals, data segments and table slots. A slot is an `i32.const` under 2^27 padded
-to five bytes, where the writer gives such a number at most four. A caller that moves indexes writes
-each in five bytes, which reads the same in the signed places (a heap type) and the unsigned ones,
-and computes the entry's leading size again. A helper's name (`TailHelper.thName`), a global's
-(`UnitGlobal.ugName`) and `unitTypeName` don't depend on lowering order; an index does.
+to five bytes, where the writer gives such a number at most four. A type where any heap type may stand
+is a signed number (kind `heap`), so index 64 takes two bytes there and one elsewhere.
+
+**Kept code.** `unitMake` runs `unitCode` and keeps the bytes without their indexes; each index is a
+hole with a kind and a name. `nameOf` names an index by asking for each thing there is by name until one
+has that index, so a name that a unit holds can always be asked for in a later module. A global that code asked for is
+named by its text, by its append's place and end, by the type of an empty block, or as the digits' scratch
+or one of a failing index's two. The module's `toStringI64Into` is named by that part (`i`), so kept code
+calls the one this module has, and a module with none stops; where a unit also calls that function itself,
+the key says so. An index with no name refuses the unit.
+
+**The key.** `unitKey` turns a `UnitNeeds` into one text; `unitKept` answers kept code only where the
+text is the same. `UnitNeeds` has no optional field, so a producer states each:
+
+| Field | What it stands for |
+|---|---|
+| `unDigest` | the function as the producer wrote it down, before any storage was chosen, with every number the program gives it that isn't an index (a union's tag, a literal's atom) |
+| `unParams`, `unRet` | its own signature |
+| `unStorage` | the rep of each type its code is written at; the one for no value needs no row |
+| `unGlobals` | the storage of each global it uses |
+| `unTypes` | the heap types its code names that no listed storage is held on, such as a function type |
+| `unCallees` | each called function's parameter and result storage, and whether it never returns |
+| `unCopied` | each function whose body was copied in, with a digest of the body |
+| `unFields` | which parameters and results are handed over as their fields |
+| `unFlat` | which lists are stored flat |
+| `unMapDeletes` | whether the program deletes from a map |
+
+`-O` comes from the module. For each listed rep the key holds its storage graph: every rep it reaches, once
+and then by number, with its heap types by name and each of the producer's heap types' entries (a name
+comes from a declaration, so it stays when the type's shape changes). Two graphs have one text where they
+are the same, whichever part of them a pass reads or compares and in whatever order the reps were made. A
+store keeps a number per text (`usTexts`), and the key holds the numbers. The price is that an edit to a
+type also gives up the code of each function that lists a type reaching it. The compiler itself is not in
+the key: a store lives in one compiler's memory.
+
+`unitMake` refuses a unit whose signature, variables, nodes, operands, globals, calls or named heap types
+the needs don't cover, and `unitCode` one that calls a function of the module by a raw operation, which
+states no signature. The
+prints the lowering calls by itself are not listed: `unitsOpen` stops a module that imports them anywhere
+but first and in order. Two reps with one graph are refused too. `unitLinkRest` stops the module where a rep's
+notes changed after a key was made from them. The needs are held against storage, and the `IrFn` holds no
+type name: see the gap below.
+
+**What the lowering reads beside the unit.** Each setting is in the key, has a name that is looked up in
+each module, or is fixed:
+
+| Setting | How kept code answers for it |
+|---|---|
+| what `unitsOpen` sets | said on each line there; a test refuses a line that says nothing |
+| what a unit asks for: reps, heap types, helpers, asked globals (`gTailFnRows`, `gSynthKind`, `mAllocKind`, `sTypeIdx`, the storage notes) | names; a rep and its notes through the key's graphs |
+| the rest of the emitter's state | fixed: `emitProgramReset`, which `unitsOpen` runs, gives each its start value, and only a whole program's passes change it |
+| the lowering's own state (`lw…`, `fb…`, `curBuf`) | fixed: written before it is read in each unit, or put back after use; `lwTempTagN` counts on, and its numbers are only compared with each other |
+| the hooks (`irBoundsRuleHook` and the like) | fixed: `irRefInstall` sets each to its one function |
+| the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
+| the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit's own types and nodes are -1, and the scalars' types are made alike at every start |
+| the host's choices beside `-O`: function names, source positions, the memory's kind, the low-memory promise | fixed: they shape other sections, and the random check varies the first two |
+
+The rows come from a recording of every module variable that is read inside `unitCode` and the helpers' and
+entries' writers before that call writes it.
+
+**The module.** `unitLinkOpen`, `unitLink` for each function in index order, then `unitLinkRest`. Heap
+types, shared helpers and the globals the code asks for are numbered as the kept code first names them (a
+type after its supertypes), the globals after the producer's own, so the bytes don't show which units were lowered and which were kept. Two functions, globals, slots or
+heap types of one name stop the module (`ukWhy`), as do a name the module doesn't have, a function's code
+given at another's index, a function with none, and kept code that `unitKept` or `unitMake` has not
+answered for this module.
 
 ## Prevents by construction
 
-A new producer's output depending on a checker type, a syntax node or an earlier compile.
+A new producer's output depending on a checker type, a syntax node, an earlier compile, or on which of
+its functions were kept from an earlier module.
 
 ## Interface
 
@@ -76,6 +140,10 @@ A new producer's output depending on a checker type, a syntax node or an earlier
 - **Readers:** `compiler/ir.vl:recHeapOf`, `compiler/ir_eq.vl` (`eqRepKind`, `listRepHeaps`), the
   lowering's local types and field, element and record writers, and the verifier's `rawAt` and
   `storedRetagFits`.
+- **Producer of a unit's needs:** the caller. `compiler/ir_unit_store.vl:unitKey` is their one reader for the
+  key, and `notListed` holds them against the `IrFn`.
+- **Names of asked-for globals:** `compiler/ir_unit_store.vl:globalName` is their one producer; `globalAsk`
+  and `linkIndex` read them.
 - **`IrFn.irUnit`** marks a unit, and `gHelpsOnAsk` a module of them, whose helpers and globals are
   given where first asked for.
 - **Facts on the operation**, given by the producer where today's builder gives a syntax node:
@@ -85,9 +153,17 @@ A new producer's output depending on a checker type, a syntax node or an earlier
 
 `tests/vl/ir_unit.test.vl` builds a module by hand and runs it: loops, records, lists, strings
 joined, grown and compared, numbers, prints, failing indexes, a record that holds itself, tests and
-casts, a million tail calls, calls through a function value, and each loop shape. It also lowers two
-functions in both orders and compares their code by name, and runs `support/ir_unit_reset.vl`, which
-compiles programs first and compares the unit after them with a fresh one.
+casts, a million tail calls, calls through a function value, and each loop shape. It compares that
+module's bytes with those of the same module with some or all of its functions kept, and runs
+`support/ir_unit_reset.vl`, which compiles programs first and compares the unit after them with a fresh
+one.
+
+`tests/vl/ir_unit_store.test.vl` lowers random functions, each in two programs. The second has one thing
+changed that the function depends on, and everything its key is meant to leave out: other type, function
+and global numbers, another order of types and functions, other storage for what it doesn't use, another
+function lowered before it, other prints, another function in the part of `toStringI64Into`. Wherever the key is the same, kept code is compared with fresh code; where only
+the second kind changed, the key must be the same. For each row of the key, and `-O`, a key blind to it
+must be caught using old code.
 
 ## Status and gaps
 
@@ -99,5 +175,13 @@ compiles programs first and compares the unit after them with a fresh one.
 - A `u8[]` is held on the runtime's own types (`runtimeType`). `unitCode` refuses a function
   with a variable that is a list of `i8`, `i16`, `u16`, atoms or `boolean | null`.
 - A record field is read and written at its full width: a producer's `struct` entry must not pack one.
-- `unitCode` reports a failure; a failure to write a shared helper (`unitHelpers`) is not.
+- What a function's `IrFn` holds because of another declaration (a value known not to be null after a call,
+  say) is not checked, save the callee's row: the digest must hold each such decision of the producer.
+- `unitCode` refuses a call that hands over or takes back captures.
+- `unitMake` doesn't notice a type missing from `unStorage` where another listed type has the same rep; the
+  kept code would then outlive a change of the missing one. The producer lists every type it asks a rep
+  for, the fields it reads through a raw reference among them.
+- A data segment has no name, so a unit that uses one is refused.
+- Only plain builds should keep code: at `-O` the whole-module steps run over every function anyway.
+- A store is in memory. Nothing in today's compile passes one.
 - No unit is inlined into another, and the whole-program passes of `-O` skip units.
