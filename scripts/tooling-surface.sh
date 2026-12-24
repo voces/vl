@@ -2,7 +2,7 @@
 # Exit 0 when the change touches FAMILY's surface, so the tooling compiler (compiler/entry_tooling.vl)
 # must be built and that family's rows graded; exit 1 when it does not. The change is the diff from
 # the merge-base with $TOOLING_SURFACE_BASE (default origin/master; $FNREP_SURFACE_BASE is read too)
-# plus the working tree. TOOLING_ALL=1 forces 0 for every family, FNREP_SHADOW=1 for `fnrep`.
+# plus the working tree. TOOLING_ALL=1 forces 0 for every family.
 # Kind: ci
 #
 #   bash scripts/tooling-surface.sh fnrep && echo touched
@@ -33,12 +33,11 @@ family="${1:-}"
 # Every family's surface holds the tooling entry and this script.
 common='compiler/entry_tooling\.vl|scripts/tooling-surface\.sh'
 case "$family" in
-  # The FNREP files, the shadow's own and the libraries it imports, its runner, and the frozen
+  # The FNREP files, the libraries their suites import, their runner, and the frozen
   # function-storage files (recFreshConvert* is in ir_build.vl), per
   # CLAUDE.md's function-storage freeze.
   fnrep)
-    [ "${FNREP_SHADOW:-0}" = 1 ] && exit 0
-    files='compiler/ir_fnrep[^/]*\.vl|compiler/fnrep_[^/]*\.vl|compiler/check_fn_tag(_[^/]*)?\.vl|compiler/place_class\.vl|compiler/emit_sections\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|compiler/ir_build\.vl|scripts/fnrep-shadow[^/]*|scripts/fnrep-shadow/.*|scripts/lib/(common|corpus)\.vl|scripts/vl-test\.sh|tests/vl/support/harness\.vl' ;;
+    files='compiler/ir_fnrep[^/]*\.vl|compiler/fnrep_[^/]*\.vl|compiler/check_fn_tag(_[^/]*)?\.vl|compiler/place_class\.vl|compiler/emit_sections\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|compiler/ir_build\.vl|scripts/lib/(common|corpus)\.vl|scripts/vl-test\.sh|tests/vl/support/harness\.vl' ;;
   # The parse: what writes the arenas a parse image prints, the driver's parse loop, and the image.
   parse-image)
     files='compiler/(lexer|parser|ast|parse_bank|parse_image|parse_image_hook|driver)\.vl|compiler/parse_[^/]*\.vl|tests/node/parse_image_stable\.ts' ;;

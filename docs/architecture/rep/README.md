@@ -18,6 +18,8 @@ and read everywhere a value is built, moved or declared.
    map, a box, a closure, a record, a nullable, no value (`never` and `void`), a raw helper heap,
    and `RUnsup` for a type with no rep. `repNodeOfTy` builds a type's node on first ask, recursively
    over its parts, with a per-type cycle breaker, and hash-conses it, so one structure is one id.
+   A list, map, nullable or function type builds every record and union it leads to before itself
+   (`compiler/emit_rep.vl:rtBuiltByParts`), so two equal parts of a type that recurs through one are one node.
    The tree is rebuilt per epoch, and a node id is never kept across a rebuild.
 2. **The key is the type.** A post-monomorphization arena index already names the instance's
    types, so the rep's key is the type alone. A name or a node reaches a rep only by first
@@ -125,5 +127,7 @@ local's type is its rep's.
 Two answers stand beside `vkHeap`: `compiler/emit_bytes.vl:fieldCodeKind` repeats the list codes of
 `compiler/emit_list_rep.vl:listRepOfFieldCode`, and `compiler/wasmEmit.vl:optChainLeafRefHeap`
 names the list heaps of a `?.` leaf until it retires with that file.
+A type met again while its own parts are built is not split a second time, so two equal parts first
+built there can be two nodes.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: rep$" tests/cases/known`.
