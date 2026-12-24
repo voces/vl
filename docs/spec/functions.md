@@ -580,11 +580,11 @@ print(r) // prints -2147483648
 > the declaration, of a function with a declared result or through an alias, misses a destination
 > the body assigns to; above a nested function's declaration, it misses every destination. A
 > literal passed in a recursive call, direct or through another function, stays an `i32`. Where
-> one call needs the `i32`, every call of the function keeps it, and so may another literal whose
-> type must agree with that one's. A width that check accepts and the build cannot yet lower is
-> not taken back. Where one literal must be an `i64` and another an `i32`, the program may be
-> refused. Each parameter that needs an `i32` is one or more further checks of the program, so
-> many of them make a check slow.
+> one call needs the `i32`, every call of the function keeps it. Literals whose types must agree
+> with each other may all stay `i32`s where any call needs one. A width that check accepts and the
+> build cannot yet lower is not taken back. Where one literal must be an `i64` and another an
+> `i32`, the program may be refused. Each parameter that needs an `i32` is one or more further
+> checks of the program, so many of them make a check slow.
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or
