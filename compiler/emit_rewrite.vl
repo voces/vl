@@ -4305,18 +4305,12 @@ function cboxYieldWrite(tx: i32, boxed: i32[]): i32[] {
     return []
   }
   if tyIsLitUnionOrLit(elemTy) { return [] }
-  return cboxSplitWrite(tx, tn, bd, elemTy, valTy)
+  return cboxSplitWrite(tx, tn, bd, valTy)
 }
 
 // Write `tx` of type `valTy` to the cell of `bd` of element type `elemTy`, split: a copy of its
 // literal after it, or `const t = e`, the write of `t` and `t` read at the write's type.
-function cboxSplitWrite(
-  tx: i32,
-  tn: BinExpr,
-  bd: i32,
-  elemTy: i32,
-  valTy: i32,
-): i32[] {
+function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
   const held = elabValueHeldTy(tn.binRight)
   const lit = cboxLitCopy(tn.binRight)
   if lit >= 0 {
@@ -4330,8 +4324,7 @@ function cboxSplitWrite(
   const late = cboxFnWrites(tn, bd)
   const initTy = if late { cboxLateTempTy(tn.binRight, held, cboxHeldTy(bd)) } else { held }
   const heldTy = if initTy >= 0 { initTy } else { valTy }
-  const arms = late && nodeAt(unwrapParen(tn.binRight)) is IfStmt
-  const ann = if arms { synthTypeRefOfTy(heldTy, -1) } else { -1 }
+  const ann = if late && nodeAt(unwrapParen(tn.binRight)) is IfStmt { synthTypeRefOfTy(heldTy, -1) } else { -1 }
   const tlet = mkLet("const", tname, ann, tn.binRight, tn.pos)
   cboxWriteLets[tlet] = 1
   cboxWriteCells[tlet] = bd
@@ -4340,7 +4333,7 @@ function cboxSplitWrite(
   if late {
     recordRepTyAdopt(store, cboxHeldTy(bd))
   } else {
-    numDeliverStamp(store, heldTy, elemTy)
+    numDeliverStamp(store, heldTy, tyArrayElemIx(cboxCellTy[bd] ?? -1))
   }
   tn.binRight = store
   const yielded = readOfDecl(tname, tlet, heldTy, -1)
@@ -4908,15 +4901,11 @@ function cboxValueWrite(ix: i32, n: BinExpr, bd: i32, valTy: i32): i32 {
   const prim = if dst >= 0 { tyPrimNameOf(nonNullTy(dst)) } else { null }
   const wide = right is NumLit
     && (prim == "i64" || prim == "f64" || prim == "f32")
-  const cellNum = tyPrimNameOf(nonNullTy(cboxHeldTy(bd)))
-  if (cellNum == null || prim != null && prim != "i32")
-    && asgChainsWideRadix(n.binRight) {
-    emitFail(
-      "emitProgram: the value of a nested function's chained write of a radix literal past i32 is not lowered",
-    )
+  if asgChainsWideRadix(n.binRight, cboxHeldTy(bd), dst) {
+    emitFail("emitProgram: a chained write of a radix literal has two widths")
   }
   const at = if wide { nonNullTy(dst) } else { valTy }
-  const parts = if nul { [ix, typed(mkNull("null", -1), at)] } else { cboxSplitWrite(ix, n, bd, cboxHeldTy(bd), at) }
+  const parts = if nul { [ix, typed(mkNull("null", -1), at)] } else { cboxSplitWrite(ix, n, bd, at) }
   const ty = if right is IfStmt { nodeTyIxOf(parts[parts.length - 1]) } else { at }
   const arm = typed(mkBlock(parts, -1), ty)
   const never = typed(mkBlock([mkTrapNever("\"unset\"", -1)], -1), ty)
