@@ -7,7 +7,7 @@
 // only this file reads it.
 
 import { RepNode, RpPrim } from "../rep_node"
-import { concat, find, includes, some, sorted } from "std:array"
+import { concat, find, includes, some } from "std:array"
 import { join as joinText } from "std:str"
 import {
   BOOL,
@@ -30,6 +30,7 @@ import {
   VOID,
   intText,
   isContainer,
+  orderedBy,
   pairKey,
   sortOf,
   typeAt,
@@ -48,7 +49,7 @@ import {
 } from "./shapes"
 import { Field, heldAt, slotType, varies } from "./types"
 import { deliver } from "./deliver"
-import { hides, mayFit, plainOf, readAt } from "./fits"
+import { YES, hides, mayFit, plainOf, readAt, stands } from "./fits"
 
 // ── what modules put where ──────────────────────────────────────────────────
 
@@ -75,8 +76,25 @@ export function newPuts(module: string): Puts {
 export function putInto(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
   const place: Place = { module: log.module, at }
   const d = deliver(ts, value, slot, false)
-  const kept = if d.checked { place } else { null }
-  logPuts(ts, log, value, slot, { place, kept, parts: null })
+  if d.checked {
+    logPuts(ts, log, value, slot, { place, kept: place, parts: null })
+    return
+  }
+  // A value stays right in the slot where one member takes whatever its own type may hold.
+  for m in membersOf(ts, value) {
+    const own = plainOf(ts, m)
+    const safe = !d.guarded
+      || membersOf(ts, slotType(ts, slot)).some(
+      (k) => stands(ts, own, k, "value") == YES,
+    )
+    logPuts(
+      ts,
+      log,
+      m,
+      slot,
+      { place, kept: if safe { null } else { place }, parts: null },
+    )
+  }
 }
 
 // Logs what a test leaves: a value of type `view`, which is then read as slots of those types are.
@@ -134,8 +152,8 @@ function opened(ts: Types, t: i32): i32[] {
   const out: i32[] = []
   for m in shapeMembers(ts, t) {
     const n = typeAt(ts, m)
-    const own = if n.sort == "held" { n.kids[0] } else { m }
-    if sortOf(ts, own) == "new" && inside(ts, own).sort == "union" {
+    const own = if n.form == "held" { n.kids[0] } else { m }
+    if sortOf(ts, own) == "new" && inside(ts, own).form == "union" {
       const base = baseOf(ts, own)
       for x in opened(ts, if own == m { base } else { heldAt(ts, base) }) {
         out.push(x)
@@ -150,8 +168,8 @@ function opened(ts: Types, t: i32): i32[] {
 // Whether a slot of type `x` may hold what another name reaches too, at another type.
 function shared(ts: Types, x: i32): boolean {
   const n = inside(ts, x)
-  return n.sort == "record"
-    || n.sort == "func"
+  return n.form == "record"
+    || n.form == "func"
     || isContainer(n)
     || varies(ts, x)
 }
@@ -235,7 +253,7 @@ function closed(
     const now: Put = { slot: p.slot, own: p.own, trace }
     puts[pair] = now
     const n = typeAt(ts, p.own)
-    const held = n.sort == "held"
+    const held = n.form == "held"
     // A slot of a type that does not vary gives a value back as that type.
     if held || !varies(ts, p.own) {
       const from = key(if held { n.kids[0] } else { p.own })
@@ -310,18 +328,18 @@ function partPuts(ts: Types, p: Put, todo: Put[]) {
   const y = inside(ts, p.slot)
   const kept = first(p.trace.kept, p.trace.parts)
   const trace: Trace = { place: p.trace.place, kept, parts: null }
-  const go = (value: i32, slot: i32) => {
+  function go(value: i32, slot: i32) {
     for q in putsOf(ts, heldAt(ts, value), slot, trace) { todo.push(q) }
   }
-  if y.sort == "func" {
-    if x.sort != "func" { return }
+  if y.form == "func" {
+    if x.form != "func" { return }
     for c, i in y.kids {
       if i < x.marks.length && i < y.marks.length { go(c, x.kids[i]) }
     }
     go(x.kids[x.marks.length], y.kids[y.marks.length])
     return
   }
-  const named = y.sort == "record"
+  const named = y.form == "record"
   for c, i in y.kids {
     const at = if named { x.names.indexOf(y.names[i]) } else { i }
     if at >= 0 { go(x.kids[at], c) }
@@ -388,7 +406,7 @@ export function brokenBy(
 // What a write of field `name` of a `t` writes, or of an element: a map's key and its value.
 function partsAt(ts: Types, t: i32, name: string): Field[] {
   const n = inside(ts, t)
-  if n.sort == "record" {
+  if n.form == "record" {
     const at = n.names.indexOf(name)
     return if at < 0 { [] } else { [{ name, ty: n.kids[at], readonly_: n.marks[at] }] }
   }
@@ -459,9 +477,12 @@ const NULL_BOX = 4
 function repOf(ts: Types, ls: Layouts, arms: Arm[]): i32 {
   // By content, since handles follow the order in which modules are read.
   const all = arms
-    .sorted((a, b) => compareShapes(ts, a.at, b.at) < 0)
+    .orderedBy((a, b) => compareShapes(ts, a.at, b.at) < 0)
     .map(
-      (a) => ({ at: a.at, layouts: a.layouts.sorted((x, y) => compareShapes(ts, x, y) < 0) }),
+      (a) => ({
+        at: a.at,
+        layouts: a.layouts.orderedBy((x, y) => compareShapes(ts, x, y) < 0),
+      }),
     )
   const key = all
     .map((a) => a.layouts.map((l) => intText(l)).joinText(" "))
@@ -481,7 +502,7 @@ function repOf(ts: Types, ls: Layouts, arms: Arm[]): i32 {
     ls.repNodes[r] = armNode(ts, ls, all[0])
   } else if full.length == 1 && all.length == 2 {
     const m = full[0].at
-    const disc = if m == BOOL { NULL_BOOL } else if m != STR && typeAt(ts, m).sort == "prim" { NULL_BOX } else { NULL_REF }
+    const disc = if m == BOOL { NULL_BOOL } else if m != STR && typeAt(ts, m).form == "prim" { NULL_BOX } else { NULL_REF }
     ls.repNodes[r] = { rnInner: repOf(ts, ls, full), rnDisc: disc }
   } else {
     ls.repNodes[r] = { rbArms: all.map((a) => repOf(ts, ls, [a])) }
@@ -501,24 +522,24 @@ function armNode(ts: Types, ls: Layouts, a: Arm): RepNode {
 function nodeOf(ts: Types, ls: Layouts, m: i32): RepNode {
   const n = typeAt(ts, structure(ts, m))
   const slot = (c: i32) => slotStorageOf(ts, ls, c)
-  if n.sort == "list" { return { rlsElem: slot(n.kids[0]) } }
-  if n.sort == "map" { return { rmVal: slot(n.kids[1]), rmKey: -1 } }
-  if n.sort == "set" {
+  if n.form == "list" { return { rlsElem: slot(n.kids[0]) } }
+  if n.form == "map" { return { rmVal: slot(n.kids[1]), rmKey: -1 } }
+  if n.form == "set" {
     return { rmVal: layoutRep(ts, ls, BOOL), rmKey: slot(n.kids[0]) }
   }
   // A record's heap is its own: its names and its declaration decide it beside its fields.
-  if n.sort == "record" {
+  if n.form == "record" {
     return { rrFields: n.kids.map(slot), rrVariant: false, rrHeapKey: m }
   }
   // The function a declaration makes is a record of what it captures.
-  if n.sort == "known" {
+  if n.form == "known" {
     return {
       rrFields: n.kids.map((c) => storageOf(ts, ls, c)),
       rrVariant: false,
       rrHeapKey: m,
     }
   }
-  if n.sort == "func" {
+  if n.form == "func" {
     const last = n.kids.length - 1
     const ps: i32[] = []
     for i in 0 until last { ps.push(slot(n.kids[i])) }
@@ -561,9 +582,9 @@ export function dependsOnProgram(ts: Types, t: i32): boolean {
 function depends(ts: Types, s: i32, slot: boolean, done: i32[]): boolean {
   return shapeMembers(ts, s).some((m) => {
     const n = typeAt(ts, structure(ts, m))
-    if n.sort == "held" || slot && varies(ts, m) { return true }
+    if n.form == "held" || slot && varies(ts, m) { return true }
     if done.includes(m) { return false }
     done.push(m)
-    return n.kids.some((c) => depends(ts, c, n.sort != "known", done))
+    return n.kids.some((c) => depends(ts, c, n.form != "known", done))
   })
 }

@@ -61,13 +61,13 @@ export const YES = 2
 // of it is left out.
 export function knownMembers(ts: Types, m: i32): i32[] {
   const n = typeAt(ts, m)
-  return if n.sort == "seen" { membersOf(ts, n.kids[1]) } else if n.sort == "held" { [n.kids[0]] } else if n.sort == "proved" { knownMembers(ts, n.kids[0]) } else { [m] }
+  return if n.form == "seen" { membersOf(ts, n.kids[1]) } else if n.form == "held" { [n.kids[0]] } else if n.form == "proved" { knownMembers(ts, n.kids[0]) } else { [m] }
 }
 
 // `m` without what places and tests say of it: its own type, or its slot's where a slot gave it.
 export function ownOf(ts: Types, m: i32): i32 {
   const n = typeAt(ts, m)
-  return if n.sort == "seen" || n.sort == "proved" { ownOf(ts, n.kids[0]) } else { m }
+  return if n.form == "seen" || n.form == "proved" { ownOf(ts, n.kids[0]) } else { m }
 }
 
 // The written type the value itself has, or its slot's where a slot gave it.
@@ -78,7 +78,7 @@ export function plainOf(ts: Types, m: i32): i32 {
 // The types a member is read at: what its place knows, or what a test showed of it.
 export function readAt(ts: Types, m: i32): i32[] {
   const n = typeAt(ts, m)
-  return if n.sort == "proved" { membersOf(ts, n.kids[1]) } else { knownMembers(ts, m) }
+  return if n.form == "proved" { membersOf(ts, n.kids[1]) } else { knownMembers(ts, m) }
 }
 
 // ── how a slot is read ──────────────────────────────────────────────────────
@@ -106,7 +106,7 @@ export function slotKind(ts: Types, t: i32): SlotKind {
     const own = typeAt(ts, e)
     const m = ownLayout(
       ts,
-      if own.sort == "held" { shapeOf(ts, own.kids[0]) } else { e },
+      if own.form == "held" { shapeOf(ts, own.kids[0]) } else { e },
     )
     if met.includes(m) { continue }
     met.push(m)
@@ -130,7 +130,7 @@ export function slotKind(ts: Types, t: i32): SlotKind {
 function memberSlot(ts: Types, m: i32): SlotKind {
   const b = literalBase(ts, m)
   const n = typeAt(ts, structure(ts, b))
-  return match n.sort {
+  return match n.form {
     "prim" => primSlot(b)
     "new" => slotKind(ts, baseOf(ts, b))
     "numeral" => primSlot(numeralAlone(n))
@@ -197,14 +197,8 @@ export function stands(ts: Types, a: i32, b: i32, place: Place): i32 {
   const y = shapeOf(ts, b)
   if standsAlone(x, y) { return YES }
   return solve(ts.fits, YES, standsKey(x, y, place), (q, key) => {
-    const hi = (key / 4294967296) as! i32
-    return standsFresh(
-      ts,
-      q,
-      hi / 8,
-      (key % 4294967296) as! i32,
-      PLACES[hi % 8],
-    )
+    const hi = (key >> 32) as% i32
+    return standsFresh(ts, q, hi / 8, key as% i32, PLACES[hi % 8])
   })
 }
 
@@ -279,7 +273,7 @@ function eachMember(
 function rivals(ts: Types, m: i32, x: i32): boolean {
   const n = typeAt(ts, structure(ts, m))
   const y = typeAt(ts, structure(ts, x))
-  if m == x || n.sort != "record" || y.sort != "record" || y.name != "" {
+  if m == x || n.form != "record" || y.form != "record" || y.name != "" {
     return false
   }
   return y.names.every((f) => {
@@ -296,7 +290,7 @@ function sharesValues(ts: Types, a: i32, b: i32): boolean {
     return true
   }
   const x = typeAt(ts, structure(ts, a))
-  return x.kids.length > 0 && x.sort == sortOf(ts, structure(ts, b))
+  return x.kids.length > 0 && x.form == sortOf(ts, structure(ts, b))
 }
 
 // Whether each element of type `a` can be read as a `b` where it is stored: stored alike, a number
@@ -328,27 +322,27 @@ function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
   const y = typeAt(ts, structure(ts, b))
   // What only a test shows of a value ends with a write that no other place can follow, so it does
   // not count here.
-  if x.sort == "seen" || x.sort == "held" || x.sort == "proved" {
+  if x.form == "seen" || x.form == "held" || x.form == "proved" {
     let r = YES
     for k in knownMembers(ts, a) { r = least(r, member(ts, q, k, b, place)) }
     return r
   }
-  if y.sort == "new"
+  if y.form == "new"
     && place == "fresh"
-    && (x.sort == "numeral" || literalBase(ts, a) != a) {
+    && (x.form == "numeral" || literalBase(ts, a) != a) {
     return ask(ts, q, a, baseOf(ts, b), "fresh")
   }
-  if x.sort == "numeral" { return numeralFits(x, b) }
+  if x.form == "numeral" { return numeralFits(x, b) }
   const base = literalBase(ts, a)
   if base != a && base == b { return YES }
   if isNumber(base) && isNumber(b) {
     return if place != "field" && widens(base, b) { YES } else { NO }
   }
-  if x.sort == "known" && y.sort == "func" {
+  if x.form == "known" && y.form == "func" {
     return if place != "field" && ts.knownFits(a, b) { YES } else { NO }
   }
-  if x.sort != y.sort { return NO }
-  return match x.sort {
+  if x.form != y.form { return NO }
+  return match x.form {
     "func" => if place == "value" || place == "fresh" { funcs(ts, q, x, y) } else { NO }
     "record" => records(ts, q, x, y, place)
     "list" | "map" | "set" => containers(ts, q, x, y, place)
@@ -412,7 +406,7 @@ function fieldForm(ts: Types, t: i32): string[] {
   const open = ms.includes(STR)
   for m in ms {
     const n = typeAt(ts, structure(ts, literalBase(ts, m)))
-    const form = if n.name == "string" && !open { "atom " + typeAt(ts, m).name } else if n.sort == "prim" { n.name } else { n.sort }
+    const form = if n.name == "string" && !open { "atom " + typeAt(ts, m).name } else if n.form == "prim" { n.name } else { n.form }
     if form == "record" || !out.includes(form) { out.push(form) }
   }
   return out
@@ -433,7 +427,7 @@ function containers(
   }
   if place == "fresh" { return ask(ts, q, x.kids[last], y.kids[last], "fresh") }
   if y.marks[0] { return ask(ts, q, x.kids[last], y.kids[last], "read") }
-  if x.marks[0] || x.sort == "set" {
+  if x.marks[0] || x.form == "set" {
     return if !x.marks[0] && same(ts, x.kids[last], y.kids[last]) { YES } else { NO }
   }
   return ask(ts, q, x.kids[last], y.kids[last], "slot")
@@ -476,13 +470,13 @@ function hidesIn(ts: Types, a: i32, x: i32, met: {[i64]: boolean}): boolean {
     const y = typeAt(ts, structure(ts, k))
     return from.some((m) => {
       const n = typeAt(ts, structure(ts, m))
-      if n.sort != y.sort || !mayFit(ts, heldAt(ts, m), k) { return false }
+      if n.form != y.form || !mayFit(ts, heldAt(ts, m), k) { return false }
       if isContainer(n) {
         return n.kids
           .mapIndexed((c, i) => hidesIn(ts, c, y.kids[i], met))
           .includes(true)
       }
-      return n.sort == "record"
+      return n.form == "record"
         && y.names.some((f) => {
         const at = n.names.indexOf(f)
         return at < 0
@@ -513,7 +507,7 @@ export function tests(ts: Types, m: i32, x: i32): i32 {
     ts.tests,
     FITS,
     pairKey(a, b),
-    (q, key) => testFresh(ts, q, (key / 4294967296) as! i32, (key % 4294967296) as! i32),
+    (q, key) => testFresh(ts, q, (key >> 32) as% i32, key as% i32),
   )
 }
 
@@ -529,11 +523,11 @@ function testFresh(ts: Types, q: Asking, a: i32, b: i32): i32 {
   const y = typeAt(ts, structure(ts, b))
   if literalBase(ts, a) == b { return FITS }
   if literalBase(ts, b) == a { return MAY_FIT }
-  const alike = n.sort == y.sort
-  return match n.sort {
+  const alike = n.form == y.form
+  return match n.form {
     "seen" | "proved" => knownTest(ts, q, n, b)
     "held" => heldTest(ts, q, n.kids[0], b, y)
-    "known" => if y.sort == "func" && ts.knownFits(a, b) { FITS } else { NEVER_FITS }
+    "known" => if y.form == "func" && ts.knownFits(a, b) { FITS } else { NEVER_FITS }
     "func" => if alike && stands(ts, a, b, "value") != NO { FITS } else { NEVER_FITS }
     "record" => if alike && y.name == "" && y.names.every((f) => n.names.includes(f)) { fieldsTest(ts, q, n, y) } else { NEVER_FITS }
     "list" | "map" | "set" => if alike { partsTest(ts, q, n, y) } else { NEVER_FITS }
@@ -557,7 +551,7 @@ function knownTest(ts: Types, q: Asking, n: TypeNode, b: i32): i32 {
 // A slot written at `k` may hold a record with more fields than `k` has.
 function heldTest(ts: Types, q: Asking, k: i32, b: i32, y: TypeNode): i32 {
   const r = testPart(ts, q, k, b)
-  return if y.sort == "record" { most(r, wider(ts, q, k, y)) } else { r }
+  return if y.form == "record" { most(r, wider(ts, q, k, y)) } else { r }
 }
 
 function most(a: i32, b: i32): i32 { return if a > b { a } else { b } }
@@ -576,7 +570,7 @@ function fieldsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
 // A record held at `k` may have the fields of `y` that `k` lacks, if those they share can fit.
 function wider(ts: Types, q: Asking, k: i32, y: TypeNode): i32 {
   const n = typeAt(ts, structure(ts, k))
-  if n.sort != "record" || y.name != "" { return NEVER_FITS }
+  if n.form != "record" || y.name != "" { return NEVER_FITS }
   return least(MAY_FIT, fieldsTest(ts, q, n, y))
 }
 
@@ -610,7 +604,7 @@ function unionTest(ts: Types, q: Asking, a: i32, b: i32): i32 {
 // Whether a value of type `t` can hold a function anywhere inside it. Two places that can cannot be
 // compared with `==`.
 export function holdsFunc(ts: Types, t: i32): boolean {
-  return holdsPart(ts, t, [], (n) => n.sort == "func" || n.sort == "known")
+  return holdsPart(ts, t, [], (n) => n.form == "func" || n.form == "known")
 }
 
 // Whether `t` can be a map's key or a set's element: a type `==` compares, and not a storage width,
@@ -622,7 +616,7 @@ export function isKeyType(ts: Types, t: i32): boolean {
     ts,
     s,
     [],
-    (n) => n.sort == "func" || n.sort == "known" || n.sort == "prim" && n.name == "v128",
+    (n) => n.form == "func" || n.form == "known" || n.form == "prim" && n.name == "v128",
   )
 }
 
@@ -640,6 +634,6 @@ function holdsPart(
   done.push(s)
   const n = typeAt(ts, structure(ts, s))
   if test(n) { return true }
-  if n.sort == "new" { return holdsPart(ts, baseOf(ts, s), done, test) }
+  if n.form == "new" { return holdsPart(ts, baseOf(ts, s), done, test) }
   return n.kids.some((c) => holdsPart(ts, c, done, test))
 }
