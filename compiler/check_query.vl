@@ -88,7 +88,7 @@ import { gnotRecordBase } from "./check_hole_pins"
 import { inlayHole } from "./check_redundant_annot"
 import { lbiConstUseTy, lbiExactConstLit } from "./check_num_lit_state"
 import { builtinSigOf } from "./check_builtin_methods"
-import { strListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import {
   TyArray,
   TyErr,
@@ -236,10 +236,8 @@ export function symDefAt(line: i32, col: i32) {
 // The declaration occurrence of the binding `decl`, or -1.
 function symDeclOccOf(decl: i32): i32 {
   const occs = symOccs()
-  let i = 0
-  while i < occs.length {
-    if occs[i].isDecl && occs[i].decl == decl { return i }
-    i = i + 1
+  for o, i in occs {
+    if o.isDecl && o.decl == decl { return i }
   }
   return -1
 }
@@ -366,12 +364,10 @@ function namedFnStr(names: string[], ty: i32) {
   if !(t is TyFunc) { return "" }
   if names.length != t.fnParamTypes.length { return "" }
   let s = "("
-  let i = 0
-  while i < names.length {
+  for name, i in names {
     if i > 0 { s = s + ", " }
-    if names[i] != "" { s = s + names[i] + ": " }
+    if name != "" { s = s + name + ": " }
     s = s + tyToStrUser(t.fnParamTypes[i])
-    i = i + 1
   }
   return s + ") => " + tyToStrUser(t.fnRet)
 }
@@ -458,16 +454,13 @@ function symHoverRungOfTok(tk: i32): HoverAnswer {
 // end-inclusive like every position query here, or -1. Two words never touch, so one at most
 // covers; an imported module's token, or one the compiler spliced in, is not the cursor's.
 export function symWordTokAt(line: i32, col: i32): i32 {
-  let i = 0
-  while i < tokStreamLen() {
-    const t = i
+  for t in 0 until tokStreamLen() {
     if tokLine(t) == line
       && col >= tokCol(t)
       && col <= tokCol(t) + tokText(t).length
-      && symIsWordTok(i) {
-      return i
+      && symIsWordTok(t) {
+      return t
     }
-    i = i + 1
   }
   return -1
 }
@@ -527,10 +520,8 @@ function symFieldTypeOfTok(tk: i32): string {
   const t = tyAt(ty)
   if !(t is TyObj) { return "" }
   const name = tokText(tk)
-  let i = 0
-  while i < t.objFieldNames.length {
-    if t.objFieldNames[i] == name { return tyToStrUser(t.objFieldTypes[i]) }
-    i = i + 1
+  for f, i in t.objFieldNames {
+    if f == name { return tyToStrUser(t.objFieldTypes[i]) }
   }
   return ""
 }
@@ -1164,8 +1155,9 @@ function memcPush(nm: string, ds: string, fn: i32, tok: i32, getter: i32) {
 // is a property of its nominal type, so it completes beside the fields, marked as a getter.
 function memcPushGetters(ty: i32) {
   for b in symBinds() {
-    const nd = if b.kind == 2 && b.node >= 0 && b.node < P.nodes.length { nodeAt(b.node) } else { null }
-    const ft = if b.ty >= 0 { tyAt(b.ty) } else { null }
+    if b.kind != 2 || b.node < 0 || b.ty < 0 { continue }
+    const nd = nodeAt(b.node)
+    const ft = tyAt(b.ty)
     if !(nd is FuncDecl) || !(ft is TyFunc) || ft.fnRet < 0 { continue }
     const prop = getDeclPropOf(nd.fnName)
     if prop != ""
@@ -1261,7 +1253,7 @@ function memcFieldTys(ty: i32, field: string): i32[] {
   for m in if t is TyUnion { t.uMembers } else { [ty] } {
     const f = tyFieldTyOf(m, field)
     if f < 0 { return [] }
-    if !out.includes(f) { out.push(f) }
+    if !i32ListHas(out, f) { out.push(f) }
   }
   return out
 }
@@ -1372,7 +1364,7 @@ export function symUfcsScanAt(line: i32, col: i32) {
   const ty = memcSoften(ufcRecvTyAt(line, col))
   if ty < 0 { return 0 }
   for b in symBinds() {
-    if b.kind != 2 || b.node < 0 || b.node >= P.nodes.length { continue }
+    if b.kind != 2 || b.node < 0 || b.ty < 0 { continue }
     const nd = nodeAt(b.node)
     // A getter is read as a property and an operator goes between its operands: neither is offered.
     if !(nd is FuncDecl)
@@ -1381,7 +1373,7 @@ export function symUfcsScanAt(line: i32, col: i32) {
       continue
     }
     const p0 = nodeAt(nd.fnParams[0])
-    const ft = if b.ty >= 0 { tyAt(b.ty) } else { null }
+    const ft = tyAt(b.ty)
     if p0 is Param
       && p0.parName == "self"
       && ft is TyFunc
@@ -1499,11 +1491,7 @@ function sigFill(declNode: i32, ty: i32, skip: i32) {
       // Same arity gate as the names, and for the same reason: a
       // disagreeing pair would attach parameter k+1's default to argument k.
       if nd.fnParams.length == pts.length {
-        let i = 0
-        while i < nd.fnParams.length {
-          dflts.push(sigDefaultText(nd.fnParams[i]))
-          i = i + 1
-        }
+        for p in nd.fnParams { dflts.push(sigDefaultText(p)) }
       }
     }
   }
@@ -1525,19 +1513,13 @@ function sigFill(declNode: i32, ty: i32, skip: i32) {
 // not the property token. A display query: neither arity nor receiver type is asked.
 function sigSelfFnDeclOf(nm: string) {
   for b in symBinds() {
-    if b.kind == 2 {
-      const d = b.node
-      if d >= 0 && d < P.nodes.length {
-        const nd = nodeAt(d)
-        if nd is FuncDecl {
-          if demangleName(nd.fnName) == nm && nd.fnParams.length > 0 {
-            const p0 = nodeAt(nd.fnParams[0])
-            if p0 is Param {
-              if p0.parName == "self" { return d }
-            }
-          }
-        }
-      }
+    if b.kind != 2 || b.node < 0 { continue }
+    const nd = nodeAt(b.node)
+    if nd is FuncDecl
+      && demangleName(nd.fnName) == nm
+      && nd.fnParams.length > 0 {
+      const p0 = nodeAt(nd.fnParams[0])
+      if p0 is Param && p0.parName == "self" { return b.node }
     }
   }
   return -1

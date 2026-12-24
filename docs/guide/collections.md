@@ -141,10 +141,13 @@ Comparing one with `"n"` is an error.
 
 ```vl
 import { codePoints, split } from "std:str"
+
 const s = "né&3"
 print(s.length) // prints 5
 print(s[0] == 'n') // prints true
-for c in s { if c > 127 { print(fromCodePoint(c)) } } // prints é
+for c in s {
+  if c > 127 { print(fromCodePoint(c)) }
+} // prints é
 print("\{s[0]}") // prints 110
 print(s.slice(0, 1)) // prints n
 print(s.codePoints().length) // prints 4
