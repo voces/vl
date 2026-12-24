@@ -93,6 +93,7 @@ import {
   bare,
   beside,
   binding,
+  bringIn,
   deliverTo,
   dropped,
   event,
@@ -119,14 +120,10 @@ function stmts(w: Walk, nodes: i32[]) {
   for s in nodes {
     const n = nodeAt(s)
     if !(n is LetDecl) { continue }
-    let has = false
-    for i in w.block until w.names.length {
-      if w.names[i].name == n.letName { has = true }
-    }
-    if has { continue }
+    if (w.latest[n.letName] ?? -1) >= w.block { continue }
     const b = binding(n.letName, s, NEVER, -1, false, -1)
     b.ahead = true
-    w.names.push(b)
+    bringIn(w, b)
   }
   for s, i in nodes {
     const next = if i + 1 < nodes.length { nodeAt(nodes[i + 1]) } else { null }
@@ -269,19 +266,14 @@ export function statement(w: Walk, node: i32) {
 }
 
 function bind(w: Walk, b: Binding) {
-  let i = w.block
-  while i < w.names.length {
-    if w.names[i].name == b.name {
-      if w.names[i].ahead {
-        w.names[i] = b
-        return
-      }
-      fault(w, b.node, { q: "redeclared", name: b.name })
-      return
-    }
-    i += 1
+  const at = w.latest[b.name] ?? -1
+  if at < w.block { return bringIn(w, b) }
+  if !w.names[at].ahead {
+    fault(w, b.node, { q: "redeclared", name: b.name })
+    return
   }
-  w.names.push(b)
+  b.hides = w.names[at].hides
+  w.names[at] = b
 }
 
 function declare(w: Walk, n: LetDecl, node: i32) {
@@ -691,7 +683,7 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
   const inner = openBody(w.b)
   const each = binding(n.frVar, node, I32, v, false, -1)
   scoped(w, () => {
-    w.names.push(each)
+    bringIn(w, each)
     inTurns(w, () => scoped(w, () => { inBlock(w, n.frBody) }))
   })
   const body = closeBody(w.b, inner)
