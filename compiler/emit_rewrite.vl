@@ -3687,7 +3687,6 @@ function cboxFrameReset() {
   cboxUnsetCells = Map()
   cboxNestCells = Map()
   cboxBareStmt = -1
-  cboxUnread = Map()
   cboxKind = Map()
   cboxLoopUp = []
   cboxLoopAt = -1
@@ -4175,7 +4174,7 @@ function cboxYieldTail(blockIx: i32, boxed: i32[]) {
     if nodeAt(tn.ifElse) is IfStmt { tn.ifElse = mkBlock([tn.ifElse], -1) }
     return cboxYieldTail(tn.ifElse, boxed)
   }
-  const out = if cboxUnread.has(tx) { [] } else { cboxYieldWrite(tx, boxed) }
+  const out = cboxYieldWrite(tx, boxed)
   if out.length == 0 { return 0 }
   st.pop()
   for o in out { st.push(o) }
@@ -4183,25 +4182,10 @@ function cboxYieldTail(blockIx: i32, boxed: i32[]) {
   return 0
 }
 
-// Marks each write that ends the braced function body `ix`, or an arm of the `if` that ends it, as
-// one whose value nothing reads. A string's or a list's write isn't marked: its split converts what
-// it stores. An expression body, whose statement is its value, has no span.
-function cboxTailUnread(ix: i32) {
-  const b = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
-  if b is IfStmt {
-    cboxTailUnread(b.ifThen)
-    cboxTailUnread(b.ifElse)
-  }
-  if !(b is Block) || b.pos < 0 || b.blkStmts.length == 0 { return 0 }
-  const last = b.blkStmts[b.blkStmts.length - 1]
-  const tx = unwrapParen(last)
-  const t = if tx >= 0 && tx < P.nodes.length { nodeAt(tx) } else { null }
-  if t is IfStmt { return cboxTailUnread(tx) }
-  const held = if t is BinExpr && t.binOp == "=" { elabValueHeldTy(t.binRight) } else { -1 }
-  if held < 0 || tyArrayElemIx(held) >= 0 { return 0 }
-  if tyIsLitUnionOrLit(held) || tyPrimNameOf(held) == "string" { return 0 }
-  cboxUnread[last] = 1
-  return 0
+// Whether nothing reads the last statement of the function body `ix`. An expression body, whose
+// statement is its value, has no span.
+function cboxBodyUnread(ix: i32): boolean {
+  return ix >= 0 && ix < P.nodes.length && nodeAt(ix).pos >= 0
 }
 
 // Every `return v = e` of the block at `ix` and the blocks its statements hold, nested functions
@@ -4550,11 +4534,9 @@ let cboxUnsetCells: {[i32]: i32} = Map()
 // Of those, the ones whose type admits `null`: the cell holds `null` until the first write, then
 // a one-element list holding the value, so an unassigned binding is not its own `null`.
 let cboxNestCells: {[i32]: i32} = Map()
-// The block statement `cboxWalk` is at, when it is not its block's last or it is in
-// `cboxUnread`: its value is unread.
+// The statement `cboxWalk` enters next, when nothing reads its value: one that ends no block, or that
+// ends an unread one. A braced function body, a loop's body, and an arm of an unread `if` are unread.
 let cboxBareStmt = -1
-// The block-ending statements whose value nothing reads (`cboxTailUnread`).
-let cboxUnread: {[i32]: i32} = Map()
 // Set while `cboxWalk` rewrites the bare target of an `=`, which a vector cell stores into
 // rather than unboxes.
 let cboxStoreTarget = false
@@ -4716,16 +4698,18 @@ export function rewriteStateReset() {
 function cboxWalk(ix: i32, boxed: i32[]) {
   if ix < 0 { return ix }
   const n = nodeAt(ix)
+  const bare = ix == cboxBareStmt
   match n {
     Ident => {
       return cboxWalkIdent(ix, n, boxed)
     }
     FuncDecl => {
-      cboxTailUnread(n.fnBody)
+      const value = !cboxBodyUnread(n.fnBody)
       if n.fnRet < 0 && !lambdaVoidAdoptedAt(ix) {
-        cboxYieldTail(n.fnBody, boxed)
+        if value { cboxYieldTail(n.fnBody, boxed) }
         cboxYieldRets(n.fnBody, boxed)
       }
+      if !value { cboxBareStmt = n.fnBody }
       n.fnBody = cboxWalk(n.fnBody, boxed)
       return ix
     }
@@ -4733,9 +4717,7 @@ function cboxWalk(ix: i32, boxed: i32[]) {
       const bs = n.blkStmts
       const out: i32[] = []
       for i in 0 until bs.length {
-        if i < bs.length - 1 || cboxUnread.has(bs[i]) {
-          cboxBareStmt = unwrapParen(bs[i])
-        }
+        if bare || i < bs.length - 1 { cboxBareStmt = unwrapParen(bs[i]) }
         out.push(cboxWalk(unwrapParen(bs[i]), boxed))
       }
       n.blkStmts = out
@@ -4751,10 +4733,11 @@ function cboxWalk(ix: i32, boxed: i32[]) {
       return cboxWalkBin(ix, n, boxed)
     }
     IfStmt => {
-      return cboxWalkIf(ix, boxed)
+      return cboxWalkIf(ix, boxed, bare)
     }
     WhileStmt => {
       n.whileCond = cboxWalk(n.whileCond, boxed)
+      cboxBareStmt = n.whileBody
       n.whileBody = cboxWalk(n.whileBody, boxed)
       return ix
     }
@@ -4807,11 +4790,7 @@ function cboxWalk(ix: i32, boxed: i32[]) {
       if nfn != n.callFn { arenaNoteRefWrite() }
       n.callFn = nfn
       const args = n.callArgs
-      let ci = 0
-      while ci < args.length {
-        args[ci] = cboxWalk(args[ci], boxed)
-        ci = ci + 1
-      }
+      for ci in 0 until args.length { args[ci] = cboxWalk(args[ci], boxed) }
       return ix
     }
     // A spread's source is an operand like any other.
@@ -4821,11 +4800,7 @@ function cboxWalk(ix: i32, boxed: i32[]) {
     }
     ArrayLit => {
       const es = n.arrElems
-      let ei = 0
-      while ei < es.length {
-        es[ei] = cboxWalk(es[ei], boxed)
-        ei = ei + 1
-      }
+      for ei in 0 until es.length { es[ei] = cboxWalk(es[ei], boxed) }
       return ix
     }
     ObjLit => {
@@ -4947,17 +4922,37 @@ function cboxValueWrite(ix: i32, n: BinExpr, bd: i32, valTy: i32): i32 {
   return typed(valueIfAdd(w), ty)
 }
 
+// Types the inner write `ix` of a chain at the type it stores, which a literal it writes takes, where
+// the outer binding, of type `outer`, holds that type as it is.
+function cboxChainTy(ix: i32, outer: i32) {
+  const w = unwrapParen(ix)
+  const n = if w >= 0 && w < P.nodes.length { nodeAt(w) } else { null }
+  if !(n is BinExpr) || n.binOp != "=" { return }
+  const to = elabValueHeldTy(n.binLeft)
+  const held = elabValueHeldTy(n.binRight)
+  // A union value is stored as the box it already is.
+  if tyAt(nonNullTy(held)) is TyUnion && !tyIsLitUnionOrLit(nonNullTy(held)) {
+    return
+  }
+  const ms = [nonNullTy(outer)]
+  flattenVariantsInto(ms[0], ms)
+  if held == TY_NULL || !i32ListHas(ms, nonNullTy(to)) { return }
+  nodeTyRecord(w, if tyBearsNull(held) { to } else { nonNullTy(to) })
+}
+
 // `cboxWalk`'s binary operator: renames its join rows, walks both operands with the left
 // flagged as a store target under `=`, and types a boxed left at its cell's element. Returns `ix`.
 function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
+  const bare = ix == cboxBareStmt
   const leftDecl = cboxTypedLeftDecl(n, boxed)
   const valTy = if leftDecl >= 0 { nodeTyIxOf(ix) } else { -1 }
   const unset = leftDecl >= 0 && (cboxUnsetCells[leftDecl] ?? 0) == 1
   const fromFn = unset && n.binOp == "=" && cboxFnWrites(n, leftDecl)
-  if fromFn && ix == cboxBareStmt {
-    cboxRadixWidths(n.binRight, cboxHeldTy(leftDecl), -1, ix)
+  if leftDecl >= 0 && n.binOp == "=" && bare {
+    cboxChainTy(n.binRight, elabValueHeldTy(n.binLeft))
+    if fromFn { cboxRadixWidths(n.binRight, cboxHeldTy(leftDecl), -1, ix) }
   }
-  if fromFn && ix != cboxBareStmt && valTy >= 0 {
+  if fromFn && !bare && valTy >= 0 {
     return cboxWalk(cboxValueWrite(ix, n, leftDecl, valTy), boxed)
   }
   cboxStoreTarget = n.binOp == "=" && nodeAt(unwrapParen(n.binLeft)) is Ident
@@ -4996,7 +4991,7 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
       if nest {
         n.binRight = typed(mkArrayLit([n.binRight], -1), nonNullTy(slotTy))
         // A store whose value is read yields the list it stored, so the read takes its element.
-        if ix != cboxBareStmt {
+        if !bare {
           nodeTyRecord(unwrapParen(n.binLeft), nonNullTy(slotTy))
           return typed(cellRead(typed(ix, nonNullTy(slotTy))), held)
         }
@@ -5019,8 +5014,8 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
   return ix
 }
 
-// `cboxWalk`'s `if`: walks the `else if` chain. Returns `ix`.
-function cboxWalkIf(ix: i32, boxed: i32[]): i32 {
+// `cboxWalk`'s `if`, whose value nothing reads if `bare`: walks the `else if` chain. Returns `ix`.
+function cboxWalkIf(ix: i32, boxed: i32[], bare: boolean): i32 {
   // An `else if` chain is walked along its spine, so its depth costs no stack.
   let cur = ix
   while cur >= 0 {
@@ -5028,11 +5023,13 @@ function cboxWalkIf(ix: i32, boxed: i32[]): i32 {
     cur = -1
     if c is IfStmt {
       c.ifCond = cboxWalk(c.ifCond, boxed)
+      if bare { cboxBareStmt = c.ifThen }
       c.ifThen = cboxWalk(c.ifThen, boxed)
       if c.ifElse >= 0 {
         if nodeAt(c.ifElse) is IfStmt {
           cur = c.ifElse
         } else {
+          if bare { cboxBareStmt = c.ifElse }
           c.ifElse = cboxWalk(c.ifElse, boxed)
         }
       }
@@ -5051,6 +5048,7 @@ function cboxWalkForRange(ix: i32, n: ForRange, boxed: i32[]): i32 {
   // cell's value back to the counter wherever the iteration ends and the loop steps on.
   let rseed = -1
   if i32ListHas(boxed, ix) { rseed = cboxSeedLet(n.frVar, ix, -1, TY_I32) }
+  cboxBareStmt = n.frBody
   n.frBody = cboxWalk(n.frBody, boxed)
   if rseed >= 0 {
     cboxContStoreBack(n.frBody, n.frVar, ix, n.frLabel, 0)
@@ -5078,6 +5076,7 @@ function cboxWalkForIn(ix: i32, n: ForIn, boxed: i32[]): i32 {
   if n.fiVar2 != "" && i32ListHas(boxed, n.fiDecl2) {
     iseed2 = cboxSeedLet(n.fiVar2, n.fiDecl2, -1, forInBindTy(iterTy, true))
   }
+  cboxBareStmt = n.fiBody
   n.fiBody = cboxWalk(n.fiBody, boxed)
   if iseed2 >= 0 { cboxPrepend(n.fiBody, iseed2) }
   if iseed >= 0 { cboxPrepend(n.fiBody, iseed) }
@@ -5373,10 +5372,8 @@ export function captureBoxRewrite(_stmts: i32[]) {
       const cands = cboxScalarLets(dlets, alam, cdecls, tys)
       const unboxedNames = cloUnboxPick(fe, cands, tys)
       const unboxed: i32[] = []
-      let ui = 0
-      while ui < cands.length {
+      for ui in 0 until cands.length {
         if strListHas(unboxedNames, cands[ui]) { unboxed.push(cdecls[ui]) }
-        ui = ui + 1
       }
       const boxed = cboxPick(dlets, alam, unboxed)
       if boxed.length > 0 {
@@ -5388,6 +5385,7 @@ export function captureBoxRewrite(_stmts: i32[]) {
             seeds.push(cboxSeedLet(p.parName, x, p.parType, nodeTyIxOf(x)))
           }
         }
+        if cboxBodyUnread(fn.fnBody) { cboxBareStmt = fn.fnBody }
         fn.fnBody = cboxWalk(fn.fnBody, boxed)
         let si = seeds.length - 1
         while si >= 0 {
@@ -5431,10 +5429,9 @@ function cboxModuleFrame() {
   if boxed.length == 0 { return 0 }
   // An initializer names no block's local at its own root, so it keeps its node.
   for s in inits { cboxWalk(s, boxed) }
-  let wi = 0
-  while wi < startStmts.length {
+  for wi in 0 until startStmts.length {
+    cboxBareStmt = startStmts[wi]
     startStmts[wi] = cboxWalk(startStmts[wi], boxed)
-    wi = wi + 1
   }
   return 0
 }
