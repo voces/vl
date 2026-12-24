@@ -4,6 +4,7 @@
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
+import { repStoreHeap } from "./rep_store"
 import { numKindOf } from "./ir_verify"
 import { flatHolds, flatMarkReads } from "./ir_flat"
 import { flatRowOf } from "./ir_flat_rows"
@@ -128,6 +129,7 @@ import {
   fbI32And,
   fbI32Bin,
   fbI32Const,
+  fbI32ConstWide,
   fbI32Eqz,
   fbI32Load,
   fbI32TruncF32S,
@@ -1261,6 +1263,12 @@ export function repValueValtype(r: i32, ty: i32): u8[] {
 // boxed nullable's nullable, an i32 niche's i32; none for one with no kind or no keyed shape.
 export function repLocalValtype(r: i32, ty: i32): u8[] {
   const out: u8[] = []
+  if repStoreHeap(r) != -1 {
+    const p2 = wTarget(out)
+    fbRefNullValtype(repStoreHeap(r))
+    wTarget(p2)
+    return out
+  }
   // An atom rep is the atom's `i32` id, whatever string type (a lone literal) it is typed at.
   if repNodeAt(r) is RAtom { return [127] }
   const d = heldDescOf(r, ty)
@@ -1408,6 +1416,12 @@ function rowlessRecLocal(v: i32): boolean {
   return repNodeAt(r) is RRecord && rowlessRecHeap(r, lw.irVars[v].vTy) >= 0
 }
 
+// Whether variable `v` is a local of a unit built without types, whose rep is a reference never null:
+// every such local is declared nullable, since a loop may be its first write.
+function unitNonNull(v: i32): boolean {
+  return lwUnit && lw.irVars[v].vKind != "param" && repHeldNonNull(varRepOf(v))
+}
+
 function boxNulLocal(v: i32): boolean {
   if v < 0 || v >= lw.irVars.length || lw.irVars[v].vKind == "param" {
     return false
@@ -1539,6 +1553,9 @@ function tempsRetry(): boolean {
 function tempNulOf(v: i32): i32 {
   const r = lw.irVars[v].vRep
   const ty = lw.irVars[v].vTy
+  if repStoreHeap(r) != -1 {
+    return if repNodeAt(r) is RNullable { 1 } else { 0 }
+  }
   const d = heldDescOf(r, ty)
   const k = d.rdKind
   if k == null { return -1 }
@@ -1586,7 +1603,9 @@ function tempSlotOf(v: i32): i32 {
 function tempAsLocal(v: i32): boolean {
   // A read of a global no index holds is one its consumer writes in its own way (a literal's).
   const r = tempRhs(v)
-  if r is RGlobalGet && irGlobalReadMiss(r.ggSym, lwGlobalCtx) != "" {
+  if r is RGlobalGet
+    && r.ggSym >= -1
+    && irGlobalReadMiss(r.ggSym, lwGlobalCtx) != "" {
     return false
   }
   if tempNoLocal(v) { return false }
@@ -1963,7 +1982,10 @@ export function irLOpnd(o: Opnd) {
       fbLocalGet(s)
       // A boxed nullable's local is declared nullable for its default; its value, a box whose
       // null is a tag, never is, and every other place holds it non-null.
-      if boxNulLocal(v) || rowlessRecLocal(v) || ownedNonNull(v) {
+      if boxNulLocal(v)
+        || rowlessRecLocal(v)
+        || ownedNonNull(v)
+        || unitNonNull(v) {
         fbRefAsNonNull()
       }
       // An arm-site payload standing for an element read banks that read's row (`emitIndexBanked`).
@@ -2188,14 +2210,14 @@ export function opRepOf(o: Opnd): i32 {
 // followed by `unreachable` instead.
 function call(c: RCall, tail: boolean) {
   // A claimed function's legacy never runs, so every index it names must already exist.
-  if c.caCallee < 0 || c.caCallee >= fnStmts.length {
+  if c.caCallee < 0 || !lwUnit && c.caCallee >= fnStmts.length {
     return irLMiss("callee index")
   }
   if c.caArgs.length == 0 || c.caEnv { leaf() }
   if c.caEnv { fbRefNullStruct() }
   for a in c.caCaps { irLOpnd(a) }
   for a in c.caArgs { irLOpnd(a) }
-  const callee = cloCopyCallee(lw, c)
+  const callee = if lwUnit { c.caCallee } else { cloCopyCallee(lw, c) }
   // A call whose callee hands captures back is followed by their sets, so it is never a tail,
   // except a lifted function's call of itself (`liftSelfTail`).
   if tail
@@ -2264,7 +2286,7 @@ function callRef(r: RCallRef, tail: boolean) {
   const d = if !r.crHead { callRefDepth } else if known { lwHeadDepth[h] } else { -1 }
   const s = if !r.crHead { callRefStash() } else if known { lwHeadSlot[h] } else { -1 }
   if s < 0 || d < 0 { return irLMiss("call_ref head") }
-  const target = if bundle { -1 } else if r.crHead { lwHeadTarget[h] } else { cloCopyTarget(lw, r.crFn, r.crSig) }
+  const target = if bundle || lwUnit { -1 } else if r.crHead { lwHeadTarget[h] } else { cloCopyTarget(lw, r.crFn, r.crSig) }
   if !r.crHead { callRefEnv(s, d, target) }
   for a in r.crArgs { irLOpnd(a) }
   callRefDepth = d
@@ -2516,7 +2538,7 @@ function rhs(r: Rhs, tail: boolean) {
     RRawOp => rawOp(r)
     RRel => {
       leaf()
-      fbI32Const(r.rlVal)
+      if r.rlSlot { fbI32ConstWide(r.rlVal) } else { fbI32Const(r.rlVal) }
     }
   }
   return 0
@@ -2726,6 +2748,11 @@ function structStashRowAt(at: i32, si: i32): i32 {
 // the order stash, each field in source order into its scratch slot first, read back in layout;
 // for `mrSet` its `RStashSet`s set the slots, and it only reads them back.
 function makeRec(r: RMakeRec) {
+  const own = repStoreHeap(lw.irVars[lwDst()].vRep)
+  if own != -1 {
+    for o in r.mrFields { irLOpnd(o) }
+    return fbStructNew(own)
+  }
   const variant = recIsVariant(r)
   const stash = r.mrSrc.length > 0
   // The row the builder built the fields by: the plain or stash layout, or a row omitting fields.
@@ -3968,6 +3995,12 @@ function sharedReadRecv(r: RSharedRead, slot: i32) {
 
 // `SSetField`: the record, the value, then legacy's struct-store tail (`fieldStoreTail`).
 function setField(n: SSetField, at: i32) {
+  const own = repStoreHeap(opRepOf(n.sfV))
+  if own != -1 {
+    irLOpnd(n.sfV)
+    irLOpnd(n.sfSrc)
+    return fbStructSet(own, n.sfIx)
+  }
   const a = nodeAt(at)
   if !(a is BinExpr) { return irLMiss("field store node") }
   const lhs = unwrapParen(a.binLeft)
@@ -3998,6 +4031,11 @@ function setField(n: SSetField, at: i32) {
 // `RGetField`: the record, then legacy's field read and its recover, and the read's own recover,
 // as `emitExpr` writes a member read through `emitMemVariantRead` or `emitMemStructRead`.
 function getField(r: RGetField) {
+  const own = repStoreHeap(opRepOf(r.gfV))
+  if own != -1 {
+    irLOpnd(r.gfV)
+    return fbStructGet(own, r.gfIx)
+  }
   const m = nodeAt(r.gfAt)
   if !(m is Member) { return irLMiss("field node") }
   if r.gfShared { return sharedField(r, m) }
@@ -5135,7 +5173,7 @@ function varRepOf(v: i32): i32 { return lw.irVars[v].vRep }
 
 // Whether a value of rep `r` is a reference that is never null, which an element slot, nullable for
 // its default, holds as nullable.
-function repHeldNonNull(r: i32): boolean {
+export function repHeldNonNull(r: i32): boolean {
   const n = repNodeAt(r)
   // A boxed nullable's null is a tag.
   if n is RNullable { return n.rnDisc == 4 }
@@ -6489,7 +6527,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       const r = n.efRhs
       if r is RCall {
         const t = tail
-          && (lw.irThunk || voidTailCallee(r.caCallee) || wbIsRet(r))
+          && (if lwUnit { repIsNoValue(lw.irSigRet[irSigOf(lw, r.caCallee)]) } else { lw.irThunk || voidTailCallee(r.caCallee) || wbIsRet(r) })
           && !irNoTailEffHas(lw, id)
         call(r, t)
         irLSettle(pending)
@@ -7245,7 +7283,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
   const rk = rj.rjKind
   // A join no plan keys (a `??`'s by its rep alone, or a value `if` whose node the checker left
   // untyped) opens at the out's own valtype (`coalNative`): the out's rep is the IR's fact.
-  const ownVt = if vt < 0 && !refOut && !strOut && !boxOut && rk == null && at >= 0 { repLocalValtype(lw.irVars[t].vRep, lw.irVars[t].vTy) } else { [] }
+  const ownVt = if vt < 0 && !refOut && !strOut && !boxOut && rk == null && (at >= 0 || lwUnit) { repLocalValtype(lw.irVars[t].vRep, lw.irVars[t].vTy) } else { [] }
   if (
     vt < 0
     && !refOut
@@ -7307,7 +7345,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     // A `??`'s plain record out is held nullable (`rowlessRecHeap`), but the join yields it
     // non-null; any other join keeps its local's nullable type.
     if ownVt[0] == 99
-      && coalNodeAt(at)
+      && (lwUnit || coalNodeAt(at))
       && !(repNodeAt(lw.irVars[t].vRep) is RNullable) {
       ownVt[0] = 100
     }
@@ -8230,6 +8268,19 @@ export function irLowerThunk(f: IrFn, out: u8[]): string {
   return lowerHelperIn(f, out, true)
 }
 
+// `irLowerThunk` for a function a producer built without a syntax tree or types (`irHelper` and
+// `irThunk`): its calls name wasm function indexes, a temp may wait in a local, and a stack-order
+// miss is lowered again, as a claimed function's is.
+export function irLowerUnit(f: IrFn, out: u8[]): string {
+  lwUnit = true
+  const why = lowerHelperIn(f, out, true)
+  lwUnit = false
+  return why
+}
+
+// Whether the function being lowered is `irLowerUnit`'s.
+let lwUnit = false
+
 function lowerHelperIn(f: IrFn, out: u8[], ownFrame: boolean): string {
   if !f.irHelper { return "not a helper" }
   fc = fnCtxFresh(-1, -1)
@@ -8254,8 +8305,15 @@ function lowerHelperIn(f: IrFn, out: u8[], ownFrame: boolean): string {
     envCacheTys = []
     fbBeginFunc(slot, 0)
   }
-  lwNoTempLocals = true
+  lwNoTempLocals = !lwUnit
+  lwForced = false
+  lwForcedFresh = false
   lowerBody(f, lwGlobalCtx)
+  while lwUnit && tempsRetry() {
+    fbResetLazyFrame()
+    lowerBody(f, lwGlobalCtx)
+  }
+  lwTempKept = []
   lwNoTempLocals = false
   const scratch: u8[] = []
   if !slotsOk || ownFrame && fbEmitLocalsVec(scratch, 0) < 0 {
@@ -8314,8 +8372,8 @@ function helperValtype(r: i32) {
   const t = valtypeOf(r)
   if t >= 0 { return wU8(t) }
   // A helper sets its one local before any read on a straight line, so it is declared at the
-  // rep's value valtype.
-  const b = repValueValtype(r, -1)
+  // rep's value valtype; a unit's may be set in a loop first (`unitNonNull`).
+  const b = if lwUnit { repLocalValtype(r, -1) } else { repValueValtype(r, -1) }
   if b.length == 0 { return irLMiss("helper local rep") }
   return wBytes(b)
 }

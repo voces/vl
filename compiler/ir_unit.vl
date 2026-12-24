@@ -1,0 +1,131 @@
+// The code generator's one door for a producer with no syntax tree and no checker types
+// (docs/architecture/ir-unit.md). It mints reps and heap types, hands over each function as an
+// `IrFn` built from them, and gets back its code entry and the shared helpers the code calls. What a
+// producer imports is this file, `ir.vl` and `rep_store.vl`.
+import { IrFn, irFnNew } from "./ir"
+import { irVerify } from "./ir_verify"
+import { irUnitPasses } from "./ir_passes"
+import { irLowerUnit } from "./ir_lower"
+import { WasmRef, wasmRefsOf } from "./wasm_refs"
+import { initChecker } from "./check_core_state"
+import {
+  TY_BOOL,
+  TY_F32,
+  TY_F64,
+  TY_I32,
+  TY_I64,
+  TY_NEVER,
+  TY_STR,
+  TY_U8,
+  TY_V128,
+} from "./check_types"
+import { cloStructTy, mResetTypeIntern } from "./emit_collect"
+import {
+  TailHelper,
+  emitProgramReset,
+  heapTypeEntries,
+  heapTypeName,
+  tailHelpers,
+} from "./emit_sections"
+import { RepNode, repNodeFill, repNodeMint, repNodeOfTy } from "./emit_rep"
+import { irRefInstall } from "./ir_build_ref"
+import {
+  TSK_HANDED,
+  ba8Ty,
+  bl8Ty,
+  gMapSetFnBase,
+  mAllocSlot,
+  mAllocType,
+  sBackTy,
+  sTy,
+} from "./emit_state"
+import { repStoreReset, repStoreType, repStoreTypeSet } from "./rep_store"
+
+// Starts a module whose first shared helper takes function index `helperBase`, after its imports and
+// its own functions. Every rep and heap type of an earlier one is gone.
+export function unitsOpen(helperBase: i32) {
+  initChecker()
+  emitProgramReset(-1)
+  mResetTypeIntern()
+  irRefInstall()
+  repStoreReset()
+  gMapSetFnBase = helperBase
+  // The scalars' reps carry their checker types, which the lowering reads a number's kind from.
+  for t in [TY_BOOL, TY_I32, TY_I64, TY_F32, TY_F64, TY_V128, TY_STR, TY_U8, TY_NEVER] {
+    repNodeOfTy(t)
+  }
+}
+
+// The rep with content `n`: one id per content. A record's `rrHeapKey` tells its layout and field
+// names from every other's.
+export function repMint(n: RepNode): i32 { return repNodeMint(n) }
+
+// A rep whose content comes later (`repSet`), for one that holds itself.
+export function repReserve(): i32 { return repNodeMint(null) }
+
+// Gives reserved rep `r` its content; false where another rep has it already.
+export function repSet(r: i32, n: RepNode): boolean { return repNodeFill(r, n) }
+
+// A new heap type's index in the module's recursion group, its entry still to come (`unitTypeSet`).
+export function unitType(): i32 {
+  return mAllocType(TSK_HANDED, repStoreType())
+}
+
+export function unitTypeSet(ix: i32, entry: u8[]) {
+  repStoreTypeSet(mAllocSlot[ix], entry)
+}
+
+// The heap types the shared helpers and the string operations read a value at.
+export type RuntimeType = "string"
+  | "string bytes"
+  | "closure"
+  | "u8[]"
+  | "u8[] bytes"
+export function runtimeType(k: RuntimeType): i32 {
+  return match k {
+    "string" => sTy()
+    "string bytes" => sBackTy()
+    "closure" => cloStructTy()
+    "u8[]" => bl8Ty()
+    "u8[] bytes" => ba8Ty()
+  }
+}
+
+// A name for heap type `ix` that no lowering order moves: a runtime type's is its kind's, an own one's
+// counts the calls of `unitType`.
+export function unitTypeName(ix: i32): string { return heapTypeName(ix) }
+
+// An empty function `name`: the producer adds its parameters, variables, nodes and body.
+export function unitNew(name: string, ret: i32): IrFn {
+  const f = irFnNew(-1, name)
+  f.irHelper = true
+  f.irThunk = true
+  f.irRetRep = ret
+  return f
+}
+
+// Every shared helper the code so far calls, in function index order from `unitsOpen`'s base.
+export function unitHelpers(): TailHelper[] { return tailHelpers() }
+
+// How many heap types the module's recursion group holds, and their entries, in index order. Asked last:
+// a helper may add a type.
+export type UnitTypes = { utCount: i32, utEntries: u8[] }
+export function unitTypes(): UnitTypes {
+  const out: UnitTypes = { utCount: 0, utEntries: [] }
+  out.utCount = heapTypeEntries(out.utEntries)
+  return out
+}
+
+// A function's code entry and every index in it, or why the producer's `IrFn` is broken.
+export type UnitCode = { ucWhy: string, ucCode: u8[], ucRefs: WasmRef[] }
+
+// Takes `f` through the passes, the verifier and the lowering.
+export function unitCode(f: IrFn): UnitCode {
+  const out: UnitCode = { ucWhy: "", ucCode: [], ucRefs: [] }
+  irUnitPasses(f, repNodeOfTy(TY_NEVER))
+  const v = irVerify(f)
+  out.ucWhy = if v.vfRule != 0 { "rule \{v.vfRule} at node \{v.vfNode}: \{v.vfMsg}" } else { irLowerUnit(f, out.ucCode) }
+  if out.ucWhy != "" { return out }
+  if !wasmRefsOf(out.ucCode, out.ucRefs) { out.ucWhy = "unreadable code" }
+  return out
+}

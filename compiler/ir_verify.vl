@@ -2,6 +2,7 @@ import { convAlike, convOpTakes, convSpine, listRepHeaps } from "./ir_eq"
 import { collRetag, oiOf, ovOf, rhsOwn } from "./ir"
 import { i32ListEq, i32ListHas } from "./listutil"
 import { irWritten } from "./ir_defuse"
+import { repStoreHeap } from "./rep_store"
 import { unionBankRetagOf } from "./ir_union"
 import { boxRecordTyAt } from "./emit_plan_coerce"
 import {
@@ -1689,7 +1690,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
   return 0
 }
 
-// Whether rep `r` is raw, at heap `heap` unless that is -1.
 // A variable operand naming no variable, for a missing leading operand.
 function i32Opnd(v: i32): Opnd { return ovOf(v) }
 
@@ -1699,9 +1699,12 @@ function untracked(r: i32): boolean {
   return n is RRaw && n.rwHeap == -1
 }
 
+// Whether rep `r` is a raw reference, or one whose rep names its own heap (`repStoreHeap`), at heap
+// `heap` unless that is -1.
 function rawAt(r: i32, heap: i32): boolean {
   const n = repNodeAt(r)
-  return n is RRaw && (heap < 0 || n.rwHeap == heap)
+  const h = if n is RRaw { n.rwHeap } else { repStoreHeap(r) }
+  return (n is RRaw || h != -1) && (heap < 0 || h == heap)
 }
 
 // Rule 10 for a raw value op into destination rep `dst`. A `struct.get` result and a `call`'s
@@ -2509,9 +2512,20 @@ function scalarAtomKind(k: i32): boolean {
   return k == 0 || k == 1 || k >= 3 && k <= 5
 }
 
+// Whether a reference held on its rep's own heap is one of rep `dst` as it stands: no null reaches a
+// rep without one, and the heap is the same or an abstract one above it.
+function storedRetagFits(src: i32, dst: i32): boolean {
+  const nul = repNodeAt(src) is RNullable && !(repNodeAt(dst) is RNullable)
+  return !nul
+    && (repStoreHeap(dst) == repStoreHeap(src) || repStoreHeap(dst) < 0)
+}
+
 // Whether value `v` of rep `src` is one of rep `dst` with nothing written. Union boxes share one
 // wasm type, and no rep tells whose tags a box holds, so one box passes as any other.
 function retagFits(v: Opnd, src: i32, dst: i32, at: i32): boolean {
+  if repStoreHeap(src) != -1 && repStoreHeap(dst) != -1 {
+    return storedRetagFits(src, dst)
+  }
   const d = repNodeAt(dst)
   return repIsBoxShaped(src) && repIsBoxShaped(dst)
     || convAlike(src, dst)
@@ -2760,9 +2774,10 @@ export function irVerify(f: IrFn): IrVerdict {
     vfDefined.push(false)
     const untyped = irUntypedClosure(v.vTy, v.vRep)
     if (rawAt(v.vRep, -1) || v.vTy < 0) && !untyped {
-      // A raw variable has no VL type, and only a helper holds one. One whose heap is not
-      // tracked is a temp, on the stack between its read and its one use.
-      if !f.irHelper || v.vTy >= 0 || !rawAt(v.vRep, -1) {
+      // A raw variable has no VL type, nor has any of a unit built without types, and only a
+      // helper holds one. One whose heap is not tracked is a temp, on the stack between its read
+      // and its one use.
+      if !f.irHelper || v.vTy >= 0 || !rawAt(v.vRep, -1) && !closedRep(v.vRep) {
         fail(
           10,
           -1,

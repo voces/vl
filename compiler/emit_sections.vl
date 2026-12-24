@@ -1,4 +1,5 @@
 import { mapStrNullKey } from "./ir_val_key"
+import { repStoreTypeAt } from "./rep_store"
 import { convRowOfKind, isRowOfKind, isRowsReset } from "./ir_eq"
 import { FLAT_HELP_BASE, flatReset, flatRowAt, flatRowOf } from "./ir_flat_rows"
 import { flatHelpCode, flatHelpName, flatHelpType } from "./ir_flat_help"
@@ -495,6 +496,7 @@ import {
   TSK_F32_LIST,
   TSK_F64_ARRAY,
   TSK_F64_LIST,
+  TSK_HANDED,
   TSK_I32_ARRAY,
   TSK_I32_LIST,
   TSK_I64_ARRAY,
@@ -4967,7 +4969,7 @@ export function sidKeyedTablesReset() {
 
 // `emitProgram`'s prologue: every per-compile table, scalar and memo back to its empty state,
 // so nothing an earlier compile on a shared instance left can reach this one's passes.
-function emitProgramReset(rootIx: i32) {
+export function emitProgramReset(rootIx: i32) {
   // First, so no memo key carries an earlier compile's inputs into this one.
   memoCompileReset()
   // Every module's per-compile scalars back to their declared values (lane L7).
@@ -6620,6 +6622,10 @@ function tsEmitEntry(kind: i32, slot: i32) {
   if kind == TSK_CLO_ENV { return tsCloEnv(slot) }
   if kind == TSK_MV_MAP { return tsMvMap(slot) }
   if kind == TSK_CLO_CELL { return tsCloCell() }
+  if kind == TSK_HANDED {
+    tsEmitted = tsEmitted + 1
+    return wBytes(repStoreTypeAt(slot))
+  }
   return emitFail(
     "emitProgram: the type section has no writer for allocation kind "
       + i32ToStr(kind),
@@ -6878,6 +6884,60 @@ function tsEmitHelperFuncTypes() {
     if row >= TAIL_HELP { tailHelpFuncType(row - TAIL_HELP) }
   }
   return 0
+}
+
+// Writes the entry of every heap type allocated so far onto `out`, in index order: how many.
+export function heapTypeEntries(out: u8[]): i32 {
+  tsEmitted = 0
+  const prev = wTarget(out)
+  let i = 0
+  while i < mAllocKind.length {
+    tsEmitEntry(mAllocKind[i], mAllocSlot[i])
+    i = i + 1
+  }
+  wTarget(prev)
+  return i
+}
+
+// A name for heap type `ix` that no lowering order moves: its family and row.
+export function heapTypeName(ix: i32): string {
+  return "\{mAllocKind[ix]}.\{mAllocSlot[ix]}"
+}
+
+// Shared helper `kind`'s name with a list row, numbered as first asked, given as its list's type.
+function tailHelpStable(kind: i32): string {
+  if kind >= HELP_BOX_ARM
+    || kind < HELP_LIST_GROW
+    || eqRepRowOfKind(kind) >= 0 {
+    return tailHelpName(kind)
+  }
+  const copy = kind >= HELP_LIST_COPY
+  const w = gGrowLTy[kind - (if copy { HELP_LIST_COPY } else { HELP_LIST_GROW })]
+  return (if copy { "__list_copy_" } else { "__grow_" })
+    + heapTypeName(w)
+    + "__"
+}
+
+// A shared helper outside a whole-program emit (`tailHelpers`): its name, functype and code entry.
+export type TailHelper = { thName: string, thSig: u8[], thCode: u8[] }
+
+// Every shared helper a body asked for, and those their own bodies ask for, in index order.
+export function tailHelpers(): TailHelper[] {
+  const out: TailHelper[] = []
+  while out.length < gTailFnRows.length {
+    const kind = gTailFnRows[out.length] - TAIL_HELP
+    const h: TailHelper = {
+      thName: tailHelpStable(kind),
+      thSig: [],
+      thCode: [],
+    }
+    if tailHelpFnCode(h.thCode, kind) < 0 { return out }
+    const prev = wTarget(h.thSig)
+    tailHelpFuncType(kind)
+    wTarget(prev)
+    out.push(h)
+  }
+  return out
 }
 
 // Writes shared helper `kind`'s functype.

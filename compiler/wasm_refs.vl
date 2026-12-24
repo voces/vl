@@ -1,0 +1,92 @@
+// Where a function's code names a type, a function, a global or a table slot, read back from its
+// finished bytes. A caller that keeps the bytes rewrites those indexes when the module around the
+// function changes. A slot is an `i32.const`; `fbI32ConstWide` writes it in five bytes, more than any
+// other constant below 2^28 takes, which is what tells it apart here.
+import { WasmCursor, wcNew, wcOp, wcU32 } from "./wasm_read"
+
+export type WasmRefKind = "type" | "func" | "global" | "slot"
+// The index `wrIndex`, written in the `wrLen` bytes at `wrAt`.
+export type WasmRef = {
+  wrKind: WasmRefKind,
+  wrAt: i32,
+  wrLen: i32,
+  wrIndex: i32,
+}
+
+// Adds every index in code entry `code` (its size, its locals, its instructions) to `out`, in byte
+// order; false for bytes the reader does not know.
+export function wasmRefsOf(code: u8[], out: WasmRef[]): boolean {
+  const c = wcNew(code, 0, code.length)
+  wcU32(c)
+  let runs = wcU32(c)
+  while runs > 0 && !c.failed {
+    wcU32(c)
+    valType(c, out)
+    runs = runs - 1
+  }
+  while !c.failed && c.pos < c.end {
+    const at = c.pos
+    const op = wcOp(c)
+    // The immediates are read again, by a cursor on them alone.
+    if !c.failed { opRefs(op, wcNew(code, at + 1, c.pos), out) }
+  }
+  return !c.failed
+}
+
+// The index at the cursor, of kind `k`.
+function index(c: WasmCursor, k: WasmRefKind, out: WasmRef[]) {
+  const at = c.pos
+  const v = wcU32(c)
+  out.push({ wrKind: k, wrAt: at, wrLen: c.pos - at, wrIndex: v })
+}
+
+// A heap type: an abstract one is a negative number of one byte.
+function heapType(c: WasmCursor, out: WasmRef[]) {
+  if (c.b[c.pos] & 0xc0) == 0x40 {
+    c.pos = c.pos + 1
+  } else {
+    index(c, "type", out)
+  }
+}
+
+function valType(c: WasmCursor, out: WasmRef[]) {
+  const b = c.b[c.pos]
+  c.pos = c.pos + 1
+  if b == 0x63 || b == 0x64 { heapType(c, out) }
+}
+
+// The indexes among the immediates of `op` (`wcOp`'s answer), which `c` holds.
+function opRefs(op: i32, c: WasmCursor, out: WasmRef[]) {
+  if op == 0x10 || op == 0x12 || op == 0xd2 { return index(c, "func", out) }
+  if op == 0x23 || op == 0x24 { return index(c, "global", out) }
+  if op == 0x11 || op == 0x13 || op == 0x14 || op == 0x15 {
+    return index(c, "type", out)
+  }
+  if op == 0x41 && c.end - c.pos == 5 && (c.b[c.end - 1] == 0) {
+    return index(c, "slot", out)
+  }
+  if op >= 0x02 && op <= 0x04 || op == 0x1f {
+    const b = c.b[c.pos]
+    return if b == 0x63 || b == 0x64 { valType(c, out) } else { heapType(c, out) }
+  }
+  if op == 0x1c {
+    for _t in 0 until wcU32(c) { valType(c, out) }
+    return
+  }
+  if op == 0xd0 { return heapType(c, out) }
+  if (op >> 16) != 0xfb { return }
+  const sub = wcU32(c)
+  if sub == 24 || sub == 25 {
+    // `br_on_cast`: its flags, its label, then both heap types.
+    c.pos = c.pos + 1
+    wcU32(c)
+    heapType(c, out)
+    heapType(c, out)
+  } else if sub >= 20 && sub <= 23 {
+    heapType(c, out)
+  } else if sub != 15 && sub < 20 {
+    index(c, "type", out)
+    // `array.copy` names both its arrays' types.
+    if sub == 17 { index(c, "type", out) }
+  }
+}

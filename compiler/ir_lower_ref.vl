@@ -67,8 +67,10 @@ import {
   svTestView,
 } from "./emit_bytes"
 import { RList } from "./emit_rep"
+import { repStoreHeap } from "./rep_store"
 import {
   fcpSpillStashSlot,
+  irOnceSlotAt,
   listIdxKindOf,
   listIdxWrapSlot,
   mfCallbackLocal,
@@ -183,6 +185,7 @@ import {
   refHold,
   refListGetTail,
   refListHoistOf,
+  repHeldNonNull,
   repLocalValtype,
   rowElemValtype,
   saAccGet,
@@ -302,6 +305,7 @@ function provenArm(r: RListGet) {
 
 // `RListGet`'s read, its element-read row banked around it by `irLowerRefList`.
 function lowerGet(r: RListGet): i32 {
+  if r.lgAt < 0 { return getFree(r) }
   const nd = nodeAt(r.lgAt)
   if !(nd is Index) { return irLMiss("list read node") }
   const fnIx = irLFn().irAt
@@ -395,9 +399,28 @@ function listNumKind(o: Opnd): VKind | null {
   return null
 }
 
+// `RListGet` of a unit with no syntax tree: a string's byte or a list's element, by the receiver's rep.
+function getFree(r: RListGet): i32 {
+  if repPrim(opRepOf(r.lgV)) == "str" {
+    const hv = irLViewOf(r.lgV)
+    if hv.length != 3 { irLOpnd(r.lgV) }
+    irLOpnd(r.lgIx)
+    return rawStrGetTail(hv)
+  }
+  const n = repNodeAt(listRepOf(r.lgV))
+  irLOpnd(r.lgV)
+  irLOpnd(r.lgIx)
+  provenArm(r)
+  if repListGetTail(r.lgV, listNumKind(r.lgV), -1) < 0 { return -1 }
+  // A backing holds a reference nullable, for its default; one never null is read as itself.
+  if n is RList && repHeldNonNull(n.rlsElem) { fbRefAsNonNull() }
+  return 0
+}
+
 // The scratch local a list of element `ek` (null for a string list) at list rep `l` is held in
 // across its guard.
 function listWrapLocal(ek: VKind | null, l: i32): i32 {
+  if repStoreHeap(l) != -1 { return irOnceSlotAt(repLocalValtype(l, -1), 0) }
   return listIdxWrapSlot(
     if ek == null { "strlist" } else { listIdxKindOf(ek) },
     eqRepSlot(l),
@@ -445,7 +468,7 @@ function repListGetTail(o: Opnd, ek: VKind | null, hz: i32): i32 {
 // `RListPush`: the value, held in a local where it is built here, then the append to the list the
 // receiver's local holds. `want` leaves the new length.
 function lowerPush(r: RListPush, want: boolean): i32 {
-  if listPushLost(r.lpAt, irLFn().irAt) { return -1 }
+  if r.lpAt >= 0 && listPushLost(r.lpAt, irLFn().irAt) { return -1 }
   const h = listHeapsAt(r.lpRow, opRepOf(r.lpV))
   const l = irLVarLocal(r.lpV)
   if h.length != 2 || l < 0 { return irLMiss("push receiver") }
@@ -480,6 +503,7 @@ function lowerPushMany(r: RListPushMany, want: boolean): i32 {
 // `SListSet`: the receiver (or its live hoist), index and value, then legacy's park, guard and
 // `array.set`; the bounds check before it lowers as nothing.
 export function irLowerRefListSet(n: SListSet, at: i32): i32 {
+  if at < 0 { return setFree(n) }
   const a = nodeAt(at)
   if !(a is BinExpr) { return irLMiss("store node") }
   const t = nodeAt(unwrapParen(a.binLeft))
@@ -494,6 +518,20 @@ export function irLowerRefListSet(n: SListSet, at: i32): i32 {
   idxStoreTail(st, hz)
   idxGuardOffArm(false)
   return 0
+}
+
+// `SListSet` of a unit with no syntax tree.
+function setFree(n: SListSet): i32 {
+  const l = listRepOf(n.lsV)
+  const h = listRepHeaps(l)
+  if h.length != 2 { return irLMiss("store list") }
+  irLOpnd(n.lsV)
+  irLOpnd(n.lsIx)
+  idxGuardOffArm(n.lsProven)
+  emitListIdxGuard(listWrapLocal(listNumKind(n.lsV), l), h[0])
+  idxGuardOffArm(false)
+  irLOpnd(n.lsSrc)
+  return fbArraySet(h[1])
 }
 
 // A list op in statement position.
@@ -879,6 +917,7 @@ function strOrderTail(cmp: i32) {
 // `RStrOp`: its operands, then legacy's operator tail. An equality operand is recovered after
 // it is pushed, as legacy recovers a narrowed nullable read.
 function lowerStr(r: RStrOp): i32 {
+  if r.soAt < 0 { return strFree(r) }
   const e = nodeAt(r.soAt)
   const fnIx = irLFn().irAt
   // A slice asked for its header in locals writes them, after its own operands.
@@ -896,20 +935,9 @@ function lowerStr(r: RStrOp): i32 {
     for a in r.soArgs { irLOpnd(a) }
   }
   return match r.soOp {
-    "concat" => strCatTail(r.soArgs.length, r.soHoles)
     "site" => siteTail(r, fnIx)
     "acc" => if strInPlaceMode(r.soAt, fnIx) < 0 { accAppendTail(r, fnIx, parts) } else { irLMiss("string accumulator") }
     "slice" => sliceInto(into, parts[0])
-    "cplen" => strCpLenTail()
-    "cpat" => strCpAtTail()
-    "charbound" => strIsCharBoundaryTail()
-    "bytes" => strBytesTail()
-    "indexof" => strIndexOfTail(false)
-    "includes" => strIndexOfTail(true)
-    "lt" => strOrderTail(0x48)
-    "gt" => strOrderTail(0x4a)
-    "le" => strOrderTail(0x4c)
-    "ge" => strOrderTail(0x4e)
     "eq" => {
       if !(e is BinExpr) || r.soArgs.length != 2 {
         return irLMiss("string operator node")
@@ -939,8 +967,6 @@ function lowerStr(r: RStrOp): i32 {
       }
       strEqNegTail(e)
     }
-    "fromcp" => fromCpTail()
-    "frombytes" => strFromBytesTail()
     "fromcps" => {
       // A list legacy spills is read once, into the spill slot (`callSpillsFcpArg`).
       if callSpillsFcpArg(r.soAt) { return fcpSpillTail() }
@@ -960,8 +986,47 @@ function lowerStr(r: RStrOp): i32 {
       irLOpnd(r.soArgs[1])
       rawStrGetTail(hz)
     }
-    "len" | "at" => irLMiss("string operator " + r.soOp)
+    "len" | "at" | "concat" | "cplen" | "cpat" | "charbound" | "bytes" | "indexof" | "includes" | "lt" | "gt" | "le" | "ge" | "fromcp" | "frombytes" => strOpTail(r)
   }
+}
+
+// The operator of `RStrOp` `r` whose operands, all written, are all it reads.
+function strOpTail(r: RStrOp): i32 {
+  return match r.soOp {
+    "concat" => strCatTail(r.soArgs.length, r.soHoles)
+    "cplen" => strCpLenTail()
+    "cpat" => strCpAtTail()
+    "charbound" => strIsCharBoundaryTail()
+    "bytes" => strBytesTail()
+    "indexof" => strIndexOfTail(false)
+    "includes" => strIndexOfTail(true)
+    "lt" => strOrderTail(0x48)
+    "gt" => strOrderTail(0x4a)
+    "le" => strOrderTail(0x4c)
+    "ge" => strOrderTail(0x4e)
+    "fromcp" => fromCpTail()
+    "frombytes" => strFromBytesTail()
+    "len" | "at" | "site" | "acc" | "slice" | "eq" | "fromcps" | "charcode" => irLMiss("string operator " + r.soOp)
+  }
+}
+
+// `RStrOp` of a unit with no syntax tree: a first operand held as a header in locals is read there.
+function strFree(r: RStrOp): i32 {
+  const op = r.soOp
+  const into = if op == "slice" { irLViewWant() } else { [] }
+  const viewed = op == "slice"
+    || op == "charcode"
+    || op == "eq" && !sameOpnd(r.soArgs[0], r.soArgs[1])
+  const hv = if viewed { irLViewOf(r.soArgs[0]) } else { [] }
+  if hv.length == 3 && op == "eq" { viewFields(hv) }
+  for a, i in r.soArgs {
+    if i > 0 || hv.length != 3 { irLOpnd(a) }
+  }
+  if op == "slice" { return sliceInto(into, hv) }
+  if op == "charcode" { return rawStrGetTail(hv) }
+  if op != "eq" { return strOpTail(r) }
+  if hv.length == 3 { fbCall(strViewEqFn()) } else { emitStrEqCore() }
+  return 0
 }
 
 // A compare whose first operand is held in view locals `hv`: with quoted literal `lit`, the
@@ -1034,6 +1099,13 @@ function sameOpnd(a: Opnd, b: Opnd): boolean {
 // `RListLen`: legacy's `.length` arm, its receiver the operand; a live loop hoist's cached `len`
 // answers it without the receiver.
 function lowerLen(r: RListLen): i32 {
+  if r.llAt < 0 {
+    const hv = if repPrim(opRepOf(r.llV)) == "str" { irLViewOf(r.llV) } else { [] }
+    if hv.length == 3 { return fbLocalGet(hv[2]) }
+    irLOpnd(r.llV)
+    if repPrim(opRepOf(r.llV)) == "str" { return fbStrLen() }
+    return fbStructGet(listRepHeaps(listRepOf(r.llV))[0], 1)
+  }
   const m = nodeAt(r.llAt)
   if !(m is Member) { return irLMiss("list length node") }
   // Outside a pushing arm's region, the length is its grow row's once that is filled.
