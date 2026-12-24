@@ -114,41 +114,16 @@ jobs:
           key: vl-base-fuel-m-${{ inputs.sha || github.sha }}-${{ needs.fast.outputs.bin_key }}
 
   cadence:
-    # Release and Nightly run from the first push after their slots (seed 02:17 and 14:17 UTC, binaries 14:17; Nightly 04:17).
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Dispatch Release and Nightly once their slot has passed
+      - uses: actions/checkout@v5
+      - run: bash scripts/cadence.sh
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          now=$(date -u +%s); today=$(date -u +%F)
-          slot() {
-            local best=0 t s
-            for t in "$@"; do
-              s=$(date -u -d "$today $t" +%s); [ "$s" -gt "$now" ] && s=$((s - 86400))
-              [ "$s" -gt "$best" ] && best=$s
-            done
-            echo "$best"
-          }
-          last_run() { # of workflow $1, among runs whose title matches $2
-            local at; at=$(gh api "repos/$REPO/actions/workflows/$1/runs?branch=master&per_page=100" --jq "[.workflow_runs[] | select(.display_title | test(\"$2\"))][0].created_at // \"\"")
-            if [ -n "$at" ]; then date -u -d "$at" +%s; else echo 0; fi
-          }
-          have=$(gh release download seed-latest -R "$REPO" -p seed-fingerprint.txt -O - 2>/dev/null | sed -n 's/^commit: *//p' || true)
-          target=
-          if [ "$have" != "$SHA" ] && [ "$(last_run release.yml 'seed|all')" -lt "$(slot 02:17 14:17)" ]; then target=seed; fi
-          if [ "$(last_run release.yml 'binaries|all')" -lt "$(slot 14:17)" ]; then target=all; [ "$have" != "$SHA" ] || target=binaries; fi
-          [ -z "$target" ] || gh api -X POST "repos/$REPO/actions/workflows/release.yml/dispatches" -f ref=master -f "inputs[target]=$target" -f "inputs[sha]=$SHA"
-          echo "Release: ${target:-nothing} dispatched for $SHA"
-          if [ "$(last_run nightly.yml .)" -lt "$(slot 04:17)" ]; then
-            dry=true; [ "$(date -u +%u)" = 1 ] && dry=false
-            gh api -X POST "repos/$REPO/actions/workflows/nightly.yml/dispatches" -f ref=master -f "inputs[branch_sweep_dry_run]=$dry"; echo "Nightly: dispatched (branch sweep dry run: $dry)"
-          else echo "Nightly: slot already served"; fi
 
   pages-build:
     needs: fast
