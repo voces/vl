@@ -1,3 +1,4 @@
+import { widthsOwed, widthsReset } from "./check_literal_width"
 import { symScopeRows } from "./check_sym_occ"
 import { initMovesApply } from "./check_init_order"
 import { fnrepDecidedReset, lvValuesReset } from "./fnrep_state"
@@ -351,12 +352,7 @@ import {
 } from "./emit_reach_first"
 import { rfDeclName, rfHeldSet, rfPreCheckSet } from "./global_reach"
 import { unionBankArmsSet, unionHoldsBody } from "./check_union_inst"
-import {
-  checkProgram,
-  expInfSetEntryStd,
-  expInfSetReExports,
-  widthsOwed,
-} from "./check_pins"
+import { checkProgram, expInfSetEntry } from "./check_pins"
 import { demangleSpelling } from "./tyname"
 import {
   initChecker,
@@ -370,7 +366,6 @@ import {
 } from "./check_core_state"
 import { checkNotIntrinsicImportLocal } from "./check_emit_queries"
 import {
-  ckRootsReset,
   ckRootsSet,
   esDumpText,
   esTextOfDecl,
@@ -1085,13 +1080,21 @@ function pipelineReset(): i32 {
   monoColsReset()
   // The lazy check's mask is this program's alone; `modCompile` builds it after the merge.
   nodePruneReset()
-  ckRootsReset()
   initChecker()
   return 0
 }
 
+// Whether the program just checked is compiled again with other literal widths (`widthsOwed`).
+function widthsRefused(last: boolean): boolean {
+  return widthsOwed(T.diags.map((d) => d.tat), last)
+}
+
 // 0 = ok; 1 = lex/parse error; 2 = type error; 3 = emit error.
 export function compileSrc(): i32 {
+  widthsReset()
+  return compileSrcOnce()
+}
+function compileSrcOnce(): i32 {
   plusLinksClear()
   symSetEnabled(0)
   pipelineReset()
@@ -1106,9 +1109,9 @@ export function compileSrc(): i32 {
   // No `entryTreeBank`: only a check's tree is replayed by the lint, and a compile never is.
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
-  expInfSetEntryStd(entryIsStdModule())
+  expInfSetEntry(entryIsStdModule(), [], [])
   checkProgram(root)
-  if widthsOwed(false) { return compileSrc() }
+  if widthsRefused(false) { return compileSrcOnce() }
   checkMemSharedOrigin()
   plusLinksBank()
   // Emit never proceeds past a parse diagnostic, lossless or not: `vl build`/`vl run`
@@ -1120,7 +1123,7 @@ export function compileSrc(): i32 {
   // raised.
   initMovesApply()
   elabPrepare(root)
-  if widthsOwed(true) { return compileSrc() }
+  if widthsRefused(true) { return compileSrcOnce() }
   if T.diags.length > 0 { return 2 }
   // A single-source program's wasm ABI is its `export`-marked functions and module
   // bindings, staged through the same alias tables a module build fills (public name →
@@ -1200,6 +1203,10 @@ export function rbyteStore(off: i32, count: i32): i32 {
 // valid program the emitter cannot yet lower — an emit-coverage gap is not a check
 // failure. Shares the diagnostic stores (`diagLen`/`diagAt`) with `compileSrc`.
 export function checkSrc(): i32 {
+  widthsReset()
+  return checkSrcOnce()
+}
+function checkSrcOnce(): i32 {
   plusLinksClear()
   symSetEnabled(0)
   pipelineReset()
@@ -1214,9 +1221,9 @@ export function checkSrc(): i32 {
   entryTreeBank(vcSource(), root)
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
-  expInfSetEntryStd(entryIsStdModule())
+  expInfSetEntry(entryIsStdModule(), [], [])
   checkProgram(root)
-  if widthsOwed(false) { return checkSrc() }
+  if widthsRefused(false) { return checkSrcOnce() }
   checkMemSharedOrigin()
   plusLinksBank()
   // A lossless-recovered file reports BOTH streams and keeps rc 1 — the parse
@@ -1226,7 +1233,7 @@ export function checkSrc(): i32 {
   // The elaboration is the last step of check; an error it raised is check's.
   initMovesApply()
   elabPrepare(root)
-  if widthsOwed(true) { return checkSrc() }
+  if widthsRefused(true) { return checkSrcOnce() }
   if T.diags.length > 0 { return 2 }
   redunCount()
   return 0
@@ -1698,6 +1705,10 @@ export function fmtByteAt(j: i32): i32 { return vcFmtOut[j] }
 // below can read occurrence and binding-type tables. Used only by the LSP's
 // go-to-def/find-refs/hover path; every other consumer forces the table off.
 export function checkSrcSym(): i32 {
+  widthsReset()
+  return checkSrcSymOnce()
+}
+function checkSrcSymOnce(): i32 {
   plusLinksClear()
   symSetEnabled(1)
   pipelineReset()
@@ -1717,9 +1728,9 @@ export function checkSrcSym(): i32 {
   entryTreeBank(vcSource(), root)
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
-  expInfSetEntryStd(entryIsStdModule())
+  expInfSetEntry(entryIsStdModule(), [], [])
   checkProgram(root)
-  if widthsOwed(false) { return checkSrcSym() }
+  if widthsRefused(false) { return checkSrcSymOnce() }
   checkMemSharedOrigin()
   plusLinksBank()
   // Lossless recovery: the symbol tables ARE populated for the rc-1 result too,
@@ -1731,7 +1742,7 @@ export function checkSrcSym(): i32 {
   symSetEnabled(0)
   elabPrepare(root)
   symSetEnabled(1)
-  if widthsOwed(true) { return checkSrcSym() }
+  if widthsRefused(true) { return checkSrcSymOnce() }
   if T.diags.length > 0 { return 2 }
   redunCount()
   return 0
@@ -3847,6 +3858,7 @@ function modCompileNear(emit: i32): i32 {
       homeOn = !homeOn
       homeKept = homeOn
     }
+    if rc != WIDTH_RERUN { widthsReset() }
     plusLinksClear()
     pipelineReset()
     rc = modCompile(emit)
@@ -4873,10 +4885,9 @@ function modCompile(emit: i32): i32 {
   if depMods.length > 0 { lazyStartSet(roots, merged) }
   modRootsEmpty(roots)
   csPreMintLocs()
-  expInfSetEntryStd(entryIsStdModule())
-  expInfSetReExports(reExpTarget, reExpName)
+  expInfSetEntry(entryIsStdModule(), reExpTarget, reExpName)
   checkProgram(merged)
-  if widthsOwed(false) { return WIDTH_RERUN }
+  if widthsRefused(false) { return WIDTH_RERUN }
   if homeGuessWrong() { return HOME_RERUN }
   if depNamesOwed() { return DEP_RERUN }
   checkMemSharedOrigin()
@@ -4889,7 +4900,7 @@ function modCompile(emit: i32): i32 {
   liveFreeze()
   initMovesApply()
   elabPrepare(merged)
-  if widthsOwed(true) { return WIDTH_RERUN }
+  if widthsRefused(true) { return WIDTH_RERUN }
   if !homeOn && T.diags.length > 0 && homeGuessWrong() { return HOME_RERUN }
   if depNamesOwed() { return DEP_RERUN }
   if T.diags.length > 0 { return 2 }

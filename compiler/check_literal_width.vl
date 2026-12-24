@@ -1,0 +1,127 @@
+// Which integer literal arguments take an `i64` (functions.md T9.5a), kept across the compiles of
+// one program. Each binds its callee's parameter hole at an `i64`; where the program is refused,
+// the driver compiles it again from its parse with some of those holes out, at an `i32`.
+
+import { strListHas } from "./listutil"
+
+// A literal argument node → the parameter hole it may take an `i64` for, "" for a `const` read
+// there: a fact of one parse.
+let lwHoleOf: {[i32]: string} = Map()
+// The one argument of the call refused at a node, in the pass that stands.
+let lwLoneAt: {[i32]: i32} = Map()
+// The holes out.
+let lwOut: {[string]: boolean} = Map()
+// Whether a hole out is bound at an `i64 | null` the body delivers it to, as a name's is.
+let lwNull = false
+
+// The search for the holes that must stay out, once every hole of `lwHoles` is out. Its first
+// `lwTook` are out beside those already found; the program is refused with `lwLow` of them out, or
+// not yet known to be at -1, and accepted with `lwHigh`.
+const LW_LONE = 0
+const LW_FIND = 1
+const LW_LAST = 2
+let lwStep = LW_LONE
+let lwHoles: string[] = []
+let lwTook = 0
+let lwLow = 0
+let lwHigh = 0
+
+// Starts a program, and a compile whose parse is another.
+export function widthsReset() {
+  lwHoleOf = Map()
+  lwLoneAt = Map()
+  lwOut = Map()
+  lwNull = false
+  lwStep = LW_LONE
+  lwHoles = []
+  lwTook = 0
+  lwLow = 0
+  lwHigh = 0
+}
+
+export function widthsPassReset() { lwLoneAt = Map() }
+
+export function litWideNote(a: i32, hole: string) { lwHoleOf[a] = hole }
+export function litWideNoted(a: i32): boolean { return lwHoleOf.has(a) }
+
+// Whether literal argument `a` binds `hole` at an `i64`.
+export function litWideAt(a: i32, hole: string): boolean {
+  return lwHoleOf[a] == hole && !lwOut.has(hole)
+}
+
+// Whether literal argument `a` leaves `hole` unbound at an `i64 | null` destination.
+export function litNullSkips(a: i32, hole: string): boolean {
+  return !lwNull && lwHoleOf[a] == hole
+}
+
+export function litLoneNote(at: i32, a: i32) { lwLoneAt[at] = a }
+
+// Whether the program, refused at the nodes `bad`, is compiled again with other holes out; asked
+// after the check, and after the elaboration, which is `last`. One refused with every hole out is
+// reported as that compile finds it.
+export function widthsOwed(bad: i32[], last: boolean): boolean {
+  const fits = bad.length == 0
+  if fits && !last || lwStep == LW_LAST || lwStep == LW_LONE && fits {
+    return false
+  }
+  const again = widthsNext(bad, fits)
+  if again { lwHoleOf = Map() }
+  return again
+}
+
+// Moves the search on by one compile's answer, true when it needs another.
+function widthsNext(bad: i32[], fits: boolean): boolean {
+  if lwStep == LW_LONE {
+    // A refused call's one argument needs an `i32`, so its hole is out with no search.
+    let lone = false
+    for at in bad {
+      const h = lwHoleOf[lwLoneAt[at] ?? -1] ?? ""
+      if h != "" && !lwOut.has(h) {
+        lwOut[h] = true
+        lone = true
+      }
+    }
+    if lone { return true }
+    lwStep = LW_FIND
+  }
+  // Until the program is accepted, every hole is out, those a compile finds later too.
+  if !fits && lwTook == lwHoles.length {
+    const wide: string[] = []
+    for a in lwHoleOf.keys() {
+      const h = lwHoleOf[a] ?? ""
+      if h != "" && !lwOut.has(h) && !strListHas(wide, h) { wide.push(h) }
+    }
+    if wide.length == 0 && (lwNull || lwOut.length == 0) { return false }
+    lwNull = wide.length == 0
+    lwHoles = [...lwHoles, ...wide]
+    lwHigh = lwHoles.length
+    widthsTake(lwHigh)
+    return true
+  }
+  if fits { lwHigh = lwTook } else { lwLow = lwTook }
+  // Refused with every hole out, or accepted with no more out than are needed.
+  if lwLow >= lwHigh || lwHigh == 0 || fits && lwHoles.length == 1 {
+    return false
+  }
+  if lwHigh - lwLow > 1 {
+    widthsTake((lwLow + lwHigh) / 2)
+    return true
+  }
+  // The last hole of the accepted ones is needed: it stays out, and the rest are searched.
+  lwHigh = lwHigh - 1
+  const need = lwHoles[lwHigh]
+  lwHoles = lwHoles.slice(0, lwHigh)
+  lwLow = -1
+  widthsTake(0)
+  lwOut[need] = true
+  if lwHigh == 0 { lwStep = LW_LAST }
+  return true
+}
+
+// Leaves out the first `n` holes searched, and not the rest.
+function widthsTake(n: i32) {
+  lwTook = n
+  for h, i in lwHoles {
+    if i < n { lwOut[h] = true } else { lwOut.delete(h) }
+  }
+}

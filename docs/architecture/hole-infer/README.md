@@ -248,9 +248,9 @@ of its holes.
 12. **An integer literal's width.** An integer literal argument binds its hole at `i64` where a
    callee's row is an `i64` or `i64 | null` ([§T9.5a](../../spec/functions.md#t9-5a)). No row
    records a use that needs an `i32`: a refused program is compiled again from its parse with fewer
-   such holes (`compiler/check_pins.vl:widthsOwed`). A refused call's one argument is out at once,
-   then all are, then all with an `i64 | null` row binding its hole; from an accepted set a binary
-   search finds the holes that must stay out, each at about log₂ of the holes compiles.
+   such holes (`compiler/check_literal_width.vl:widthsOwed`). A refused call's one argument is out
+   at once, then all are, then all with an `i64 | null` row binding its hole; from an accepted set a
+   binary search finds the holes that must stay out, each at about log₂ of the holes compiles.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
@@ -272,7 +272,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_value_join.vl:valueJoinEnd`: a join over a parameter, the join term its forms'
     exit mints, answered at each pin by `armJoinAt`.
   - `compiler/check_cstr_rows.vl:noteDstRow`: one `BND_DST` row per delivery of a hole parameter.
-  - `compiler/check_relate_core.vl:dstLitWidens`, `compiler/check_pins.vl:widthsOwed`: step 12's holes.
+  - `compiler/check_relate_core.vl:dstLitWidens`, `compiler/check_literal_width.vl:widthsOwed`: step 12's holes.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls bind
     a hole to a type built from itself ([functions.md §T9.8](../../spec/functions.md#t9-8)).
   - `compiler/check_open_join.vl:openJoinFix`: the join row a body's own text fixes (item 7).

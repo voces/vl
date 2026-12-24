@@ -62,7 +62,7 @@ import { expInfPinLets } from "./check_state"
 import { lamRetApply, lamRetReset } from "./check_fn_decl"
 import { pinHint, pinHintDrop, pinHintReport } from "./check_pin_hints"
 import { nodeStartTok } from "./fmt_util"
-import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
+import { i32ListHas, i32ListIndexOf } from "./listutil"
 import { BND_DST, Bound, bndAt, bndCount } from "./check_iface"
 import { paramHoleName } from "./check_tp_join"
 import { identDeclOf, prunedAny } from "./symbols"
@@ -154,15 +154,6 @@ import {
 } from "./check_fit_rules"
 import { recBindDeclOf } from "./check_record_origins"
 import {
-  dstWideArgs,
-  dstWideLoneAt,
-  dstWideNo,
-  dstWideNullOn,
-  dstWideNullSet,
-  dstWideOf,
-  dstWideReset,
-} from "./check_hole_pins"
-import {
   PinSolver,
   pinRefAt,
   pinRefDrop,
@@ -247,7 +238,6 @@ export function checkProgram(rootIx: i32) {
   pinDeepIsRan = false
   tyFillMisuseReset()
   typeofReset()
-  widthsStart()
   checkProgramResumed(rootIx)
   recConsSettle()
   shapeDischargeRun()
@@ -264,113 +254,6 @@ export function checkProgram(rootIx: i32) {
       rootIx,
     )
   }
-}
-
-// The holes whose integer literal arguments a compile started over leaves at an `i32` are
-// `dstWideNo`. While those of `widthHoles` are searched for the ones the program needs there, the
-// first `widthTook` are left out beside the ones already found; the program is refused with
-// `widthLow` of them out, or not yet known to be at -1, and accepted with `widthHigh`.
-const WIDTH_LONE = 0
-const WIDTH_FIND = 1
-const WIDTH_LAST = 2
-let widthStep = WIDTH_LONE
-let widthHoles: string[] = []
-let widthTook = 0
-let widthLow = 0
-let widthHigh = 0
-let widthAgain = false
-
-function widthsStart() {
-  if !widthAgain {
-    widthStep = WIDTH_LONE
-    widthHoles = []
-    widthTook = 0
-    widthLow = 0
-    widthHigh = 0
-    dstWideNullSet(false)
-    for k in dstWideNo.keys() { dstWideNo.delete(k) }
-  }
-  widthAgain = false
-  dstWideReset()
-}
-
-// Whether the program is compiled again, from its parse, with fewer literal arguments at an `i64`
-// (T9.5a), since it is refused with these; asked after the check, and after the elaboration, which
-// is `last`. A program refused with none at an `i64` is reported as that compile finds it.
-export function widthsOwed(last: boolean): boolean {
-  const fits = T.diags.length == 0
-  if widthStep == WIDTH_LAST || fits && !last { return false }
-  const wide = widthsWide()
-  if widthStep == WIDTH_LONE {
-    if fits { return false }
-    const lone = widthsLone()
-    for h in lone { dstWideNo[h] = true }
-    if lone.length > 0 {
-      widthAgain = true
-      return true
-    }
-    widthStep = WIDTH_FIND
-  }
-  // Until the program is accepted, every hole is out, those a compile finds later too.
-  if !fits && widthTook == widthHoles.length {
-    if wide.length == 0 && (dstWideNullOn() || dstWideNo.length == 0) {
-      return false
-    }
-    dstWideNullSet(wide.length == 0)
-    widthHoles = [...widthHoles, ...wide]
-    widthHigh = widthHoles.length
-    widthTake(widthHigh)
-    widthAgain = true
-    return true
-  }
-  if fits { widthHigh = widthTook } else { widthLow = widthTook }
-  // Refused with every hole out, or accepted with no more out than are needed.
-  if widthLow >= widthHigh || widthHigh == 0 || fits && widthHoles.length == 1 {
-    return false
-  }
-  if widthHigh - widthLow > 1 {
-    widthTake((widthLow + widthHigh) / 2)
-  } else {
-    // The last hole of the accepted ones is needed: it stays out, and the rest are searched.
-    widthHigh = widthHigh - 1
-    const need = widthHoles[widthHigh]
-    widthHoles = widthHoles.slice(0, widthHigh)
-    widthLow = -1
-    widthTake(0)
-    dstWideNo[need] = true
-    if widthHigh == 0 { widthStep = WIDTH_LAST }
-  }
-  widthAgain = true
-  return true
-}
-
-// Leaves out the first `n` holes searched, and not the rest.
-function widthTake(n: i32) {
-  widthTook = n
-  for h, i in widthHoles {
-    if i < n { dstWideNo[h] = true } else { dstWideNo.delete(h) }
-  }
-  return 0
-}
-
-// The holes with a literal argument at an `i64`.
-function widthsWide(): string[] {
-  const out: string[] = []
-  for a in dstWideArgs() {
-    const h = dstWideOf(a)
-    if h != "" && !dstWideNo.has(h) && !strListHas(out, h) { out.push(h) }
-  }
-  return out
-}
-
-// Those of them that a standing refusal's call has as its one argument, and so needs at an `i32`.
-function widthsLone(): string[] {
-  const out: string[] = []
-  for d in T.diags {
-    const h = dstWideOf(dstWideLoneAt(d.tat))
-    if h != "" && !dstWideNo.has(h) && !strListHas(out, h) { out.push(h) }
-  }
-  return out
 }
 
 // `checkProgram` over a tree an earlier check of the same program already pinned, keeping
@@ -838,15 +721,14 @@ let expInfDone: i32[] = []
 // Whether the entry is a std module, which only ever runs imported: its exports have callers.
 let expInfEntryStd = false
 
-// Stages whether the program's entry module is a std module, before `checkProgram`, and clears
-// the staged re-exports.
-export function expInfSetEntryStd(b: boolean) {
-  expInfEntryStd = b
-  return expReSet([], [])
-}
-
-// Stages the entry module's re-exports, after `expInfSetEntryStd` and before `checkProgram`.
-export function expInfSetReExports(targets: string[], publics: string[]) {
+// Stages whether the program's entry module is a std module, and its re-exports, before
+// `checkProgram`.
+export function expInfSetEntry(
+  std: boolean,
+  targets: string[],
+  publics: string[],
+) {
+  expInfEntryStd = std
   return expReSet(targets, publics)
 }
 
