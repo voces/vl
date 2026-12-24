@@ -137,6 +137,12 @@ echo "== self-lint: the compiler module graph (concurrent with fmt) =="
 lint_graded compiler/entry_tooling.vl "$WORK/graph.json" > "$WORK/graph.log" 2>&1 &
 GRAPH_PID=$!
 
+# No entry imports compiler/core/ yet, so its modules are graded as a directory of their own.
+echo "== self-lint: compiler/core/ =="
+CORE_RC=0
+lint_graded compiler/core "$WORK/core.json" || CORE_RC=$?
+[ "$CORE_RC" -le 1 ] || exit "$CORE_RC"
+
 # scripts/ is linted for the interp ratchet only (its baseline's second target), with the
 # baseline's own `exclude` globs; it is not graded at `info` like the two runs above.
 # The globs are read from the line `--write-baseline` writes, so a new one reaches here.
@@ -251,7 +257,7 @@ wait "$SCRIPTS_PID" || SCRIPTS_RC=$?
 join_reports "$WORK/all.json" "$WORK/graph.json" "$WORK/std.json" "$WORK/scripts.json"
 BUDGET_RC=0
 "$VL" run scripts/budget.vl -- "$WORK/all.json" "${BUDGETS[@]}" "$@" || BUDGET_RC=$?
-for rc in "$STD_RC" "$GRAPH_RC" "$BUDGET_RC" "$FMT_RC"; do
+for rc in "$STD_RC" "$CORE_RC" "$GRAPH_RC" "$BUDGET_RC" "$FMT_RC"; do
   [ "$rc" = 0 ] || exit "$rc"
 done
 
