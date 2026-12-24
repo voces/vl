@@ -2,8 +2,8 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-walk`
 
-**Status:** partial. It compiles a program of one module that has numbers, booleans, strings and
-declared functions, when `VL_CORE=new` asks for it. Anything else is refused by name.
+**Status:** partial. It compiles a program of one module that has numbers, booleans, strings,
+[lists and records](containers.md) and declared functions, when `VL_CORE=new` asks for it. Anything else is refused by name.
 
 **Invariant.** Each function is checked and its code written in one walk, at the types of one call.
 What it learns of another declaration comes through `answerOf` and the instance it calls, and
@@ -68,8 +68,7 @@ the shape of a function's code where that is the point.
 
 ## Gaps
 
-- One module, with no variables that functions share, no records, lists, maps, unions or function
-  values. A number in a string is refused.
+- One module, with no variables that functions share, no maps, unions or function values. A number in a string is refused.
 - `Instance.asks` has the names a body asked for and not the answers, so no build reuses another's.
 - A constant with a written type can be read above its declaration.
 - There are no warnings, and the output has no function names and no source lines.
