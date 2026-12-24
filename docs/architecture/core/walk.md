@@ -117,6 +117,28 @@ not:
 | whether anything is wrong in the instance and in all that it calls | whether that number may be an `i64` |
 | whether a number inside gave the callee's result its type (`Instance.wide`) | whether a use may keep it an `i32` |
 
+## What the editor asks
+
+`compiler/core/ask.vl:saidAt` answers what the name at a token is: its type as text, and the token of
+its declaration. A build keeps neither, so the answer comes from walking the function around the
+token once more, as each instance that a call made of it, with a listener (`compiler/core/hear.vl`).
+
+- **The walk speaks, the listener notes.** `expr` tells it the type of each expression, `bind` that of
+  each name it declares, and the places that look up a name tell it which declaration they found and
+  which instance a call runs. `heard` is null unless someone listens to the very instance being
+  walked, so a build pays one test for each.
+- **A copy is walked.** Every callee has settled and every module is closed, so the walk finds the
+  types that the check found. `walkedAgain` gives the copy maps of its own, and the record of the
+  instance, the instances of the program and the open lists stay as they are. The second walk makes
+  the same code.
+- **A constant has no type of its own**, so its name is told the type it takes where nothing asks for
+  another.
+- **More than one instance.** A parameter with no type shows the union of what the calls give it, and a
+  call shows the instance it runs. In a function that nothing calls, a type is shown only where the walks
+  at every guess agree.
+- **Names that no walk meets.** What a function's first line or an import names is answered at its
+  declaration, and a type's name from the declarations of its module, with the fields as they are written.
+
 ## Prevents by construction
 
 - A body checked at one type and compiled at another.

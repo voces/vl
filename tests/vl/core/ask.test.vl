@@ -1,0 +1,214 @@
+// The editor's questions about a name in a checked program (`compiler/core/ask.vl`): what type it is
+// told to have, and where it is declared.
+
+import { expect, it } from "std:test"
+import { join } from "std:str"
+import {
+  P,
+  tokCol,
+  tokKind,
+  tokLine,
+  tokStreamLen,
+  tokText,
+} from "../../../compiler/ast"
+import { Asked, askOf, saidAt, walkedAgain } from "../../../compiler/core/ask"
+import { newRun, walkProgram } from "../../../compiler/core/module"
+import { keepAnswers } from "../../../compiler/core/reuse"
+import { layoutsOf } from "../../../compiler/core/storage"
+import { newTypes } from "../../../compiler/core/table"
+import { buildProgram, reached } from "../../../compiler/core/unit"
+import { words } from "../../../compiler/core/words"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
+
+function asked(texts: Text[]): Asked {
+  forgetTexts()
+  const ts = newTypes()
+  const run = newRun(ts, null)
+  const w = walkProgram(run, sourcesOf(texts))
+  expect(P.diags.length).toEqual(0)
+  expect(w.faults.map((f) => words(ts, f)).join("; ")).toEqual("")
+  return askOf(run, w)
+}
+
+// What each place that `name` stands at says, as `type@line:column` of its declaration.
+function said(texts: Text[], name: string): string {
+  const q = asked(texts)
+  const out: string[] = []
+  for t in 0 until tokStreamLen() {
+    if tokKind(t) != "IDENT" || tokText(t) != name { continue }
+    const s = saidAt(q, t)
+    if s == null {
+      out.push("-")
+    } else {
+      out.push(
+        s.ty
+          + (if s.at < 0 { "" } else { "@\{tokLine(s.at)}:\{tokCol(s.at) + 1}" }),
+      )
+    }
+  }
+  return out.join(", ")
+}
+
+function one(src: string, name: string): string {
+  return said([{ key: "m", src, uses: [] }], name)
+}
+
+it("tells each place of a variable its type and its declaration", () => {
+  const src = "const n = 5\nfunction f(y: f64) {\n  let n = [y]\n  n.push(2)\n  return n\n}\nprint(n)\nf(1)"
+  expect(one(src, "n")).toEqual(
+    "i32@1:7, f64[]@3:7, f64[]@3:7, f64[]@3:7, i32@1:7",
+  )
+})
+
+it("tells a variable the type that a later use gave it", () => {
+  expect(one("let a = 1\na = 3000000000\nprint(a)", "a")).toEqual(
+    "i64@1:5, i64@1:5, i64@1:5",
+  )
+  expect(
+    one("const xs = []\nfunction add(v: f64) { xs.push(v) }\nadd(1)", "xs"),
+  ).toEqual(
+    "f64[]@1:7, f64[]@1:7",
+  )
+  expect(one("const xs = []\nprint(xs.length)", "xs")).toEqual(
+    "nothing[]@1:7, nothing[]@1:7",
+  )
+})
+
+it("tells the names of loops and parameters", () => {
+  const src = "function f(v: string) {\n  for v in 0 until 3 { print(v) }\n  for v, k in [1.5] { print(v + k) }\n}\nf(\"\")"
+  expect(one(src, "v")).toEqual(
+    "string@1:12, i32@2:7, i32@2:7, f64@3:7, f64@3:7",
+  )
+  expect(one(src, "k")).toEqual("i32@3:10, i32@3:10")
+})
+
+it("joins what the calls of a function give a parameter with no type", () => {
+  const src = "function id(x) { return x }\nprint(id(1))\nprint(id(\"a\"))"
+  expect(one(src, "x")).toEqual("string | i32@1:13, string | i32@1:13")
+  expect(one(src, "id")).toEqual(
+    "(x: string | i32) => string | i32@1:10, (x: i32) => i32@1:10, (x: string) => string@1:10",
+  )
+})
+
+it("knows of a function that nothing calls what no call could change", () => {
+  const src = "function f(x, s: string) {\n  const n = s.length\n  return x\n}"
+  expect(one(src, "x")).toEqual("@1:12, @1:12")
+  expect(one(src, "n")).toEqual("i32@2:9")
+  expect(one(src, "f")).toEqual("(x: ?, s: string) => ?@1:10")
+  const ring = "function b(x) { return a(x) }\nfunction a(x) { print(x)\n  return 1 }"
+  expect(one(ring, "a")).toEqual("(x: ?) => i32@2:10, (x: ?) => i32@2:10")
+})
+
+it("tells a member its type, and a name that is no value nothing", () => {
+  const src = "const p = { a: 1, b: \"s\" }\np.a = 2\nprint(p.a + p.b.length)"
+  expect(one(src, "a")).toEqual("-, i32, i32")
+  expect(one(src, "b")).toEqual("-, string")
+  expect(one(src, "length")).toEqual("i32")
+})
+
+it("tells a named type its fields as they are written", () => {
+  const src = "type V = { y: i32, x: W }\ntype W = i32\ntype N = new { v: V }\ntype B<T> = { t: T }\nconst v: V = { y: 1, x: 2 }\nconst b: B<i32> = { t: 1 }"
+  expect(one(src, "V")).toEqual(
+    "{y: i32, x: W}@1:6, {y: i32, x: W}@1:6, {y: i32, x: W}@1:6",
+  )
+  expect(one(src, "W")).toEqual("i32@2:6, i32@2:6")
+  expect(one(src, "N")).toEqual("new {v: V}@3:6")
+  expect(one(src, "B")).toEqual("@4:6, @4:6")
+  expect(one(src, "x")).toEqual("W@1:20, -")
+})
+
+it("finds a declaration in another module, from the import too", () => {
+  const lib = "export type P = { n: i32 }\nexport const c = 2.5\nexport function mk(n) { return { n } }"
+  const main = "import { P, mk, c } from \"a\"\nconst p: P = mk(1)\nprint(p.n)\nprint(c)\nfunction f(d: f64 = c) { return d }\nf()"
+  const texts: Text[] = [
+    { key: "a", src: lib, uses: [] },
+    {
+      key: "b",
+      src: main,
+      uses: [use("P", "a"), use("mk", "a"), use("c", "a")],
+    },
+  ]
+  expect(said(texts, "mk")).toEqual(
+    "(n: i32) => {n: i32}@3:17, (n: i32) => {n: i32}@3:17, (n: i32) => {n: i32}@3:17",
+  )
+  expect(said(texts, "c")).toEqual("f64@2:14, f64@2:14, f64@2:14, f64@2:14")
+  expect(said(texts, "P")).toEqual(
+    "{n: i32}@1:13, {n: i32}@1:13, {n: i32}@1:13",
+  )
+})
+
+// The program's bytes, as the check left its functions or, `again`, with the code of a second walk.
+function bytesOf(texts: Text[], again: boolean): u8[] {
+  const q = asked(texts)
+  const all = reached(q.run, q.w.starts)
+  if again {
+    for i in all {
+      const own = walkedAgain(q.run, i).of
+      i.code = own.code
+      i.puts = own.puts
+      i.writes = own.writes
+    }
+  }
+  const b = buildProgram(
+    q.run,
+    q.w.starts,
+    all,
+    layoutsOf(q.run.ts, all.map((i) => i.puts)),
+  )
+  expect(b.why).toEqual("")
+  return b.bytes
+}
+
+// What a question could change: the instances, what they give and ask, and the open lists.
+function stateOf(q: Asked): string {
+  const each = q.run.all.list.map(
+    (i) => i.key
+      + " \{i.result} \{i.asks.length} \{i.opens.length} \{i.raised.length} \{i.faults.length}",
+  )
+  return each.join("; ") + " \{q.run.opens.length}"
+}
+
+const LIB = "export const xs: string[] = []\nexport function add(v) {\n  let n = 0\n  xs.push(v)\n  for x in xs { n = n + x.length }\n  return n\n}\nexport function fill() {\n  const a = []\n  a.push([])\n  a[0].push(1.5)\n  return a\n}"
+const MAIN = "function even(n) { if n == 0 { return true }\n  return odd(n - 1) }\nfunction odd(n) { if n == 0 { return false }\n  return even(n - 1) }\nfunction id(x) { return x }\nprint(add(\"a\"))\nprint(even(4))\nlet t = 1\nt = id(5000000000)\nconst ys = [id({ k: 1 }), id({ k: 2 })]\nprint(ys[0].k + fill().length)\nprint(id(2.5) + id(1))"
+const BOTH: Text[] = [
+  { key: "a", src: LIB, uses: [] },
+  {
+    key: "b",
+    src: MAIN,
+    uses: [use("add", "a"), use("fill", "a")],
+  },
+]
+
+it("walks a function again to the code that the check made", () => {
+  expect(bytesOf(BOTH, true)).toEqual(bytesOf(BOTH, false))
+})
+
+it("leaves everything as it was", () => {
+  const q = asked(BOTH)
+  const before = stateOf(q)
+  let known = 0
+  for t in 0 until tokStreamLen() {
+    if saidAt(q, t) != null { known += 1 }
+  }
+  expect(known > 30).toEqual(true)
+  expect(stateOf(q)).toEqual(before)
+})
+
+it("answers about a module taken from the build before", () => {
+  forgetTexts()
+  const ts = newTypes()
+  const first = newRun(ts, null)
+  walkProgram(first, sourcesOf(BOTH))
+  keepAnswers(first)
+  const run = newRun(ts, first)
+  const q = askOf(run, walkProgram(run, sourcesOf(BOTH)))
+  expect(run.walked.length).toEqual(0)
+  const out: string[] = []
+  for t in 0 until tokStreamLen() {
+    const s = if tokKind(t) == "IDENT" && tokText(t) == "x" { saidAt(q, t) } else { null }
+    if s != null { out.push(s.ty) }
+  }
+  expect(out.join(", ")).toEqual(
+    "string, string, i32 | i64 | f64 | {k: i32}, i32 | i64 | f64 | {k: i32}",
+  )
+})

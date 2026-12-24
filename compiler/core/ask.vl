@@ -1,0 +1,352 @@
+// The editor's questions about a name in a checked module: its type, and where it is declared.
+//
+// The function around the place is walked again, as each instance that a call made of it, on a copy
+// of the instance with a listener. All that it calls has settled, so the walk finds what the check
+// found and leaves nothing behind.
+
+import {
+  FieldDef,
+  FuncDecl,
+  Ident,
+  ImportDecl,
+  Member,
+  Param,
+  Program,
+  TypeDecl,
+  declNameTokOf,
+  nodeAt,
+  tokKind,
+  tokText,
+} from "../ast"
+import { nodeLastTok, nodeStartTok } from "../fmt_util"
+import { some } from "std:array"
+import { join } from "std:str"
+import { Decl, Names, Scope, typeOfAnnotation, typeOfDecl } from "./annotations"
+import { Listener, nameTokOf, newListener } from "./hear"
+import { Walked } from "./module"
+import { Opens, asRead } from "./opens"
+import {
+  Instance,
+  Module,
+  asideOf,
+  calledFrom,
+  newInstance,
+  newModule,
+} from "./record"
+import { baseOf, same, showType, structure, unionOf } from "./shapes"
+import { walkInstance } from "./stmts"
+import { NEVER, NOTHING, UNASKED, intText } from "./table"
+import { answerOf } from "./tops"
+import { Run, newWalk } from "./values"
+
+// What a name is: its type as a person reads it, "" where none is known, and the token of its
+// declaration, or -1.
+export type Said = { ty: string, at: i32 }
+
+// What one instance's walk said, by the token of each name.
+type Heard = {
+  types: {[i32]: i32},
+  means: {[i32]: i32},
+  calls: {[i32]: string},
+}
+
+// A checked program and what was asked of it so far.
+export type Asked = {
+  run: Run,
+  w: Walked,
+  // The instances that a call or a written type asked for, by `placeKey`.
+  made: {[string]: Instance[]},
+  // The same for what only a guess at a function that nothing calls asked for.
+  guessed: {[string]: Instance[]},
+  opens: Opens,
+  heard: {[string]: Heard},
+}
+
+// A declared function and its module, or the module's top level where `decl` is -1.
+type Around = { home: Module, decl: i32 }
+
+export function askOf(run: Run, w: Walked): Asked {
+  const made = byPlace(calledFrom(run.all, w.starts.concat(w.asked)))
+  const tries: Instance[] = []
+  for g in w.guessed {
+    for i in g { tries.push(i) }
+  }
+  const guessed = byPlace(calledFrom(run.all, tries))
+  const none = asideOf(
+    newModule({ key: "", root: -1, imports: [], exports: [] }),
+  )
+  return {
+    run,
+    w,
+    made,
+    guessed,
+    opens: newWalk(run, none).opens,
+    heard: Map(),
+  }
+}
+
+function byPlace(all: Instance[]): {[string]: Instance[]} {
+  const out: {[string]: Instance[]} = Map()
+  for i in all {
+    const key = placeKey(i.home, i.decl)
+    const had = out[key]
+    if had == null { out[key] = [i] } else { had.push(i) }
+  }
+  return out
+}
+
+function placeKey(m: Module, decl: i32): string {
+  return m.key + "#" + intText(decl)
+}
+
+// What the name at token `tok` is, or null where no name of a value stands there.
+export function saidAt(q: Asked, tok: i32): Said | null {
+  const f = functionAt(q, tok)
+  if f != null {
+    const key = placeKey(f.home, f.decl)
+    const made = q.made[key]
+    const all = made ?? q.guessed[key] ?? []
+    return { ty: signature(q, f, all, made != null), at: tok }
+  }
+  const p = around(q, tok)
+  if p == null { return null }
+  return valueAt(q, p, tok) ?? topNamed(q, p, tok) ?? typeNamed(q, p, tok)
+}
+
+// What the name at token `tok` is where a function's first line or an import names a value of a top
+// level, which no walk of a body meets.
+function topNamed(q: Asked, p: Around, tok: i32): Said | null {
+  const d = if p.decl < 0 { null } else { nodeAt(p.decl) }
+  const inHead = d is FuncDecl && tok < nodeStartTok(d.fnBody)
+  if !inHead && !isImported(p.home, tok) { return null }
+  const w = newWalk(q.run, asideOf(p.home))
+  const a = answerOf(w, p.home, tokText(tok))
+  if a.node < 0 { return null }
+  const at = nameTokOf(a.node, a.name)
+  const said = if at == tok { null } else { saidAt(q, at) }
+  return { ty: if said == null { "" } else { said.ty }, at }
+}
+
+function isImported(m: Module, tok: i32): boolean {
+  const p = nodeAt(m.root)
+  return p is Program
+    && p.progStmts.some((s) => {
+    const n = nodeAt(s)
+    return n is ImportDecl && n.impNameToks.includes(tok)
+  })
+}
+
+function valueAt(q: Asked, p: Around, tok: i32): Said | null {
+  const key = placeKey(p.home, p.decl)
+  const made = q.made[key]
+  const all = made ?? q.guessed[key] ?? []
+  const types: i32[] = []
+  let at = -1
+  let met = false
+  const called: Instance[] = []
+  for i in all {
+    const h = heardOf(q, i)
+    const t = h.types[tok]
+    if t != null { types.push(t) }
+    at = h.means[tok] ?? at
+    met = met || t != null || h.means.has(tok)
+    const callee = h.calls[tok]
+    const to = if callee == null { null } else { q.run.all.byKey[callee] }
+    if to != null { called.push(q.run.all.list[to]) }
+  }
+  if !met { return null }
+  const g = functionAt(q, at)
+  const sure = made != null
+  if g != null { return { ty: signature(q, g, called, sure), at } }
+  return { ty: shown(q, types, sure), at }
+}
+
+// What the name of a type at token `tok` is, in a declaration, an annotation or an import, or what the
+// field that a declaration gives a type there is.
+function typeNamed(q: Asked, p: Around, tok: i32): Said | null {
+  const name = tokText(tok)
+  const f = if p.decl < 0 { null } else { nodeAt(p.decl) }
+  if tokKind(tok) != "IDENT" || tok > 0 && tokKind(tok - 1) == "DOT" {
+    return null
+  }
+  if tokKind(tok + 1) == "COLON" { return fieldAt(q, p, tok) }
+  if f is FuncDecl && f.fnTyParams.includes(name) { return null }
+  const d = p.home.names.decls[name]
+  if d == null { return null }
+  const at = declNameTokOf(d.declAt)
+  if d.params.length > 0 { return { ty: "", at } }
+  const ts = q.run.ts
+  const t = typeOfDecl(ts, d, [], scopeOf(d.names, p.home))
+  const n = nodeAt(d.declAt)
+  const isNew = n is TypeDecl && n.tdNew != 0
+  const own = if isNew { baseOf(ts, t) } else { structure(ts, t) }
+  const s = if n is TypeDecl && n.tdFields.length > 0 { fieldsAsWritten(q, d, p.home) } else { showType(ts, own) }
+  return { ty: if isNew { "new " + s } else { s }, at }
+}
+
+// The fields of declared record `d` in the order they are written, each with the names in its type.
+function fieldsAsWritten(q: Asked, d: Decl, m: Module): string {
+  const n = nodeAt(d.declAt)
+  const all: string[] = []
+  for x in if n is TypeDecl { n.tdFields } else { [] } {
+    const f = nodeAt(x)
+    if !(f is FieldDef) { continue }
+    const t = typeOfAnnotation(q.run.ts, f.fdType, scopeOf(d.names, m))
+    all.push(f.fdName + ": " + showType(q.run.ts, t))
+  }
+  return "{" + all.join(", ") + "}"
+}
+
+// The field of a declared record whose name is token `tok`, or null.
+function fieldAt(q: Asked, p: Around, tok: i32): Said | null {
+  for _name, d in p.home.names.decls {
+    const n = nodeAt(d.declAt)
+    if d.names !== p.home.names || !(n is TypeDecl) || d.params.length > 0 {
+      continue
+    }
+    for x in n.tdFields {
+      const f = nodeAt(x)
+      if !(f is FieldDef) || nodeStartTok(x) != tok || f.fdType < 0 { continue }
+      const t = typeOfAnnotation(q.run.ts, f.fdType, scopeOf(d.names, p.home))
+      return { ty: showType(q.run.ts, t), at: tok }
+    }
+  }
+  return null
+}
+
+function scopeOf(names: Names, m: Module): Scope {
+  return { names, vars: Map(), problems: [], reading: m.reading }
+}
+
+// The function whose declaration names it at token `tok`, or null.
+function functionAt(q: Asked, tok: i32): Around | null {
+  if tok < 0 { return null }
+  const p = around(q, tok)
+  return if p == null || p.decl < 0 || declNameTokOf(p.decl) != tok { null } else { p }
+}
+
+// The one type that a reader is shown for `types`, those of a name in each instance, or "" for none.
+// Where the instances are guesses, and not `sure`, only what all of them agree on is known.
+function shown(q: Asked, types: i32[], sure: boolean): string {
+  const ts = q.run.ts
+  if !sure && types.some((t) => !same(ts, t, types[0])) { return "" }
+  const known: i32[] = []
+  for own in types {
+    const t = asRead(q.opens, own)
+    if t == NEVER || t == NOTHING || t == UNASKED { continue }
+    if !known.some((k) => same(ts, k, t)) { known.push(t) }
+  }
+  if known.length == 0 { return "" }
+  return showType(
+    ts,
+    if known.length == 1 { known[0] } else { unionOf(ts, known) },
+  )
+}
+
+// The type of function `decl` as `made`, its instances, have it: each parameter with its name.
+function signature(
+  q: Asked,
+  f: Around,
+  made: Instance[],
+  sure: boolean,
+): string {
+  const d = nodeAt(f.decl)
+  if !(d is FuncDecl) { return "" }
+  const s = answerOf(newWalk(q.run, asideOf(f.home)), f.home, d.fnName).sig
+  if s == null { return "" }
+  const ps: string[] = []
+  for p, k in d.fnParams {
+    const n = nodeAt(p)
+    const name = if n is Param { n.parName } else { "" }
+    const own: i32[] = []
+    for i in made { own.push(i.params[k]) }
+    ps.push(name + ": " + writtenOr(q, s.params[k], own, sure))
+  }
+  const own: i32[] = []
+  for i in made { own.push(i.result) }
+  return "(" + ps.join(", ") + ") => " + writtenOr(q, s.result, own, sure)
+}
+
+// The text of written type `t`, or where that is -1 of what the instances have there.
+function writtenOr(q: Asked, t: i32, own: i32[], sure: boolean): string {
+  if t >= 0 { return showType(q.run.ts, t) }
+  const said = shown(q, own, sure)
+  return if said == "" { "?" } else { said }
+}
+
+function heardOf(q: Asked, i: Instance): Heard {
+  const had = q.heard[i.key]
+  if had != null { return had }
+  const l = walkedAgain(q.run, i)
+  const h: Heard = { types: l.names, means: Map(), calls: Map() }
+  for tok, _t in l.names { h.means[tok] = tok }
+  const said = l.types
+  for node, t in said {
+    const tok = nameOf(node)
+    if tok >= 0 { h.types[tok] = t }
+  }
+  for node, to in l.means {
+    const tok = nameOf(node)
+    if tok >= 0 { h.means[tok] = to }
+  }
+  for node, key in l.calls {
+    const tok = nameOf(node)
+    if tok >= 0 { h.calls[tok] = key }
+  }
+  q.heard[i.key] = h
+  return h
+}
+
+// The token that expression `node` is or ends in the name of, or -1 for one that is no name, or that
+// the parser made of a pattern.
+function nameOf(node: i32): i32 {
+  const n = nodeAt(node)
+  const name = if n is Ident { n.identName } else if n is Member { n.memProp } else { "" }
+  const tok = nodeLastTok(node)
+  return if tok >= 0 && name != "" && tokText(tok) == name { tok } else { -1 }
+}
+
+// Walks `i`, which has settled, once more on a copy, and gives what that said.
+export function walkedAgain(run: Run, i: Instance): Listener {
+  const own = copyOf(i)
+  const l = newListener(own)
+  run.hears = l
+  walkInstance(run, own)
+  run.hears = null
+  return l
+}
+
+// `i` with collections of its own.
+function copyOf(i: Instance): Instance {
+  const c = newInstance(i.key, i.home, i.decl, i.params, i.result)
+  c.open = i.open
+  c.bound = i.bound
+  c.asked = i.asked
+  c.small = i.small
+  c.at = i.at
+  for k, t in i.raised { c.raised[k] = t }
+  for k, t in i.narrow { c.narrow[k] = t }
+  for k, o in i.opens { c.opens[k] = o }
+  for u, k in i.uses { c.uses[k] = { first: u.first, wide: u.wide } }
+  return c
+}
+
+// What of the program holds token `tok`: a function, or the top level of a module.
+function around(q: Asked, tok: i32): Around | null {
+  for _key, m in q.run.modules {
+    const p = if m.root < 0 { null } else { nodeAt(m.root) }
+    if !(p is Program) || p.progStmts.length == 0 { continue }
+    const all = p.progStmts
+    if tok < nodeStartTok(all[0]) || tok > nodeLastTok(all[all.length - 1]) {
+      continue
+    }
+    let at = all[0]
+    for s in all {
+      if nodeStartTok(s) > tok { break }
+      at = s
+    }
+    const inside = nodeAt(at) is FuncDecl && nodeLastTok(at) >= tok
+    return { home: m, decl: if inside { at } else { -1 } }
+  }
+  return null
+}
