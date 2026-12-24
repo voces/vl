@@ -11,6 +11,7 @@ import {
 } from "../ast"
 import { Code, newCode } from "./code"
 import { Opnd } from "../ir"
+import { AskedFit, Fault, sameFault } from "./asked"
 import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
 import { NEVER, Types, VOID, typeAt } from "./table"
@@ -18,78 +19,6 @@ import { structure, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
 import { same } from "./shapes"
-
-// What is wrong at a node, as facts: `types` and `text` are what its words name (words.vl).
-export type FaultKind = "unbuilt" // a construct the core does not compile
-  | "undeclared"
-  | "redeclared"
-  | "expected" // a value of one type where another is wanted: `types` are the wanted one and its own
-  | "closed" // the same, stored in a variable that a call in its own module would widen
-  | "float" // a constant spelled as a float where an integer is wanted
-  | "range" // a constant past its type
-  | "inexact" // a whole constant that its float type does not hold
-  | "zero" // a division by a constant zero
-  | "count" // a constant shift count past the width
-  | "mixed" // an operator over two number types that do not meet
-  | "operator" // an operator over types it does not take
-  | "equality" // an equality of two number types
-  | "identity" // `===` of values that have none
-  | "index" // an index of a value that has no elements
-  | "spread" // a spread of what is no list
-  | "spread call" // a spread among arguments that no rest parameter takes
-  | "small" // small integers beside other elements, in a list whose place has no type
-  | "key" // a type that no map has for its keys
-  | "stored only" // a type that only a list's elements have, where a map's keys or values are named
-  | "set index" // an index of a set
-  | "entry" // a field of a map, whose entries are read by key
-  | "view" // a write to a `readonly` value
-  | "field" // a field that a type does not have
-  | "property" // a method that a map or a set does not have
-  | "disjoint" // an equality of types with no value in common
-  | "const" // a write to a `const`
-  | "unassigned" // a read before any write
-  | "arity" // `types` are the fewest arguments, those given and the most, or -1
-  | "type arguments" // `types` are the number it takes and the number given
-  | "not generic" // type arguments for a function without type parameters
-  | "bound" // a type argument that its bound does not admit
-  | "unbound" // a type parameter that nothing outside the function gives a type
-  | "grows" // a function that calls itself at types built from its own
-  | "label" // an argument's label that names no parameter
-  | "label twice"
-  | "label order" // an argument without a label after one out of its place
-  | "default type" // a default on a parameter whose type is not written
-  | "default last" // a parameter that a call can't leave out after one it can
-  | "default value" // a default that is no literal and no constant
-  | "immutable" // a write to a byte of a string
-  | "twice" // a field that a literal gives again
-  | "extra" // a field that a literal's place does not have
-  | "missing" // a field that a literal leaves out
-  | "breaks" // a write that a value put in the same slot can't take: `types` are the written one, the
-  // slot's, the value's and the line that puts it there
-  | "narrow" // a write to a field that the record itself has at another type
-  | "unknown" // a part of an element of a list that nothing ever gives a type
-  | "member" // a part that no value of the type has
-  | "condition"
-  | "return" // a `return` outside a function
-  | "falls" // a function whose end is reached without a value
-  | "range step" // a constant range that never runs, or a step of 0
-  | "outside loop"
-  | "tail" // a block body that ends in a value and does not return it
-  | "operator name" // a function named for an operator that nothing would call
-  | "cast" // a cast that is no conversion of numbers, or fails for its constant
-  | "annotation"
-  | "novalue" // a call that gives nothing, where a value is wanted
-  | "unsettled" // a fault of this compiler: rounds that never end
-  | "endless" // a function that only ever calls itself, so nothing says what it gives
-
-export type Fault = {
-  what: FaultKind,
-  node: i32,
-  // The token that is wrong, or -1 for the whole node.
-  tok: i32,
-  types: i32[],
-  text: string,
-}
 
 // A value of type `value`, node `node`, goes to field `name`, or to an element for "", of what a slot
 // written at `to` holds.
@@ -512,12 +441,12 @@ export function faultsOf(
       for i in calledFrom(all, [t]) {
         addFaults(
           own,
-          i.faults.filter((f) => f.what != "closed" && f.what != "unsettled"),
+          i.faults.filter(
+            (f) => f.asked.q != "closed" && f.asked.q != "unsettled",
+          ),
         )
       }
-      left = if left == null { own } else { left.filter(
-        (f) => own.some((g) => g.node == f.node && g.what == f.what && !isGuessed(ts, f, g)),
-      ) }
+      left = if left == null { own } else { left.filter((f) => own.some((g) => sameFault(g, f) && !isGuessed(ts, f, g))) }
     }
     if left != null { addFaults(out, left) }
   }
@@ -527,9 +456,13 @@ export function faultsOf(
 // Whether `f` and `g`, one place's refusal of two guesses, only say that neither guess is a list or a
 // record: no list of guesses holds the one that the place takes.
 function isGuessed(ts: Types, f: Fault, g: Fault): boolean {
-  return f.what == "expected"
-    && !same(ts, f.types[1], g.types[1])
-    && typeAt(ts, structure(ts, f.types[0])).form != "prim"
+  const a = f.asked
+  const b = g.asked
+  return a is AskedFit
+    && b is AskedFit
+    && a.q == "expected"
+    && !same(ts, a.from, b.from)
+    && typeAt(ts, structure(ts, a.to)).form != "prim"
 }
 
 // The instances in `from`, and those that they call.
@@ -555,10 +488,10 @@ export function calledFrom(all: Instances, from: Instance[]): Instance[] {
 
 function addFaults(out: Fault[], more: Fault[]) {
   for f in more {
-    if out.some((o) => o.node == f.node && o.what == f.what) { continue }
+    if out.some((o) => sameFault(o, f)) { continue }
     let i = out.length
     out.push(f)
-    while i > 0 && posOf(out[i - 1].node) > posOf(f.node) {
+    while i > 0 && posOf(out[i - 1].at.node) > posOf(f.at.node) {
       out[i] = out[i - 1]
       i -= 1
     }

@@ -44,6 +44,7 @@ import {
 } from "../../compiler/ir_unit"
 import {
   KeptUnit,
+  PlanUnit,
   UnitNeeds,
   UnitStore,
   unitKept,
@@ -52,6 +53,7 @@ import {
   unitLinkRest,
   unitMake,
   unitStoreNew,
+  unitsPlan,
 } from "../../compiler/ir_unit_store"
 import { repStoreHeap, repStoreNote } from "../../compiler/ir_rep_store"
 
@@ -129,6 +131,8 @@ function open(names: string[], turn: i32, pad: i32) {
     umFuncs: names,
     umGlobals: [],
     umSlots: [],
+    umExports: [],
+    umHostGlobals: [],
     umIntText: -1,
     umMapDeletes: false,
     umOptimized: optimized,
@@ -294,8 +298,6 @@ function needs(f: IrFn, digest: string): UnitNeeds {
     unGlobals: [],
     unTypes: [],
     unCallees: [],
-    unFields: [],
-    unFlat: [],
   }
 }
 
@@ -310,9 +312,15 @@ function module(
   of: {[string]: Fixed[]},
   had: string[],
 ): { m: u8[], lists: i32 } {
-  const units: KeptUnit[] = names.map((name) => {
+  const all: PlanUnit[] = names.map((name) => {
     const f = reads(name, of[name]!)
-    const n = needs(f, of[name]!.map(shown).join(", "))
+    return { puFn: f, puNeeds: needs(f, of[name]!.map(shown).join(", ")) }
+  })
+  if optimized { expect(unitsPlan(store, all)).toEqual("") }
+  const units: KeptUnit[] = all.map((x) => {
+    const f = x.puFn
+    const n = x.puNeeds
+    const name = f.irName
     const old = unitKept(store, name, n)
     if old != null { had.push(name) }
     const u = old ?? unitMake(store, f, n)
@@ -323,7 +331,7 @@ function module(
   const code = units.map((u) => unitLink(l, u))
   const rest = unitLinkRest(l)
   expect(l.ukWhy).toEqual("")
-  const all = names.length + rest.urHelpers.length
+  const total = names.length + rest.urHelpers.length
   // The heap types are one group.
   const types: u8[] = [
     ...leb(2 + rest.urHelpers.length),
@@ -332,8 +340,8 @@ function module(
   ]
   for t in rest.urTypes { types.push(...t) }
   types.push(...bytes("96 0 1 127"))
-  const funcs = [...leb(all)]
-  const codes = [...leb(all)]
+  const funcs = [...leb(total)]
+  const codes = [...leb(total)]
   for c in code {
     funcs.push(...leb(rest.urTypes.length))
     codes.push(...c)
@@ -394,7 +402,8 @@ it("holds each list once, in every order", () => {
     open(order, types, pad)
     const had: string[] = []
     const second = module(store, order, of, had)
-    expect(had.length).toEqual(3)
+    // An `-O` module keeps no code.
+    expect(had.length).toEqual(if optimized { 0 } else { 3 })
     open(order, types, pad)
     const fresh = module(unitStoreNew(), order, of, [])
     if fresh.m != second.m { fail("kept code differs in round \{round}") }
