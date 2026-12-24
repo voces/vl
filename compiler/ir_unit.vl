@@ -73,7 +73,7 @@ import {
   irOpndRep,
   irRhsOpnds,
 } from "./ir"
-import { irVerify } from "./ir_verify"
+import { heapUnder, irVerify } from "./ir_verify"
 import { irUnitPasses } from "./ir_passes"
 import { UNROLL_MAX_TRIPS, WALK_MAX_NODES } from "./ir_loops"
 import { irUnitLoops, irWriteOut } from "./ir_loops"
@@ -89,6 +89,7 @@ import {
   eqRepValClaimed,
   listRepHeaps,
 } from "./ir_eq"
+import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
 import { WasmRef, wasmRefsOf } from "./wasm_refs"
 import { cloStructTy } from "./emit_collect"
 import { fnrepDecidedReset } from "./fnrep_state"
@@ -324,6 +325,25 @@ export function runtimeType(k: RuntimeType): i32 {
   }
 }
 
+// The form byte of the type entry at `c`, which moves past it, with the types it extends added to `over`.
+export function typeForm(c: WasmCursor, over: i32[]): i32 {
+  const b = wcByte(c)
+  if b != 0x50 && b != 0x4f { return b }
+  for _s in 0 until wcU32(c) { over.push(wcU32(c)) }
+  return wcByte(c)
+}
+
+// Whether a reference to heap type `a` is one to `b`: the same, one that `a` extends, or an abstract one.
+export function heapIsA(a: i32, b: i32): boolean {
+  if a < 0 || a == b { return heapUnder(a, b) }
+  const entry = unitTypeEntry(a)
+  const over: i32[] = []
+  const form = typeForm(wcNew(entry, 0, entry.length), over)
+  // `struct` (-21), `array` (-22) or `func` (-16).
+  const top = if form == 0x5f { -21 } else if form == 0x5e { -22 } else { -16 }
+  return heapUnder(top, b) || over.some((x) => heapIsA(x, b))
+}
+
 // The heap type a value of rep `r` is a reference to, or -1.
 export function refHeapOf(r: i32): i32 {
   return if eqRepIsStr(r) { sTy() } else { repStoreHeap(r) }
@@ -422,7 +442,7 @@ function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
     RRawOp => if r.rwOp == "call" { rawCallNotBare(r.rwImm) } else { "" }
     RPrint => printNotBare(f, r)
     RStrOp => strNotBare(r)
-    RMapNew => if r.mnAt < 0 { "" } else { "builds a map from a syntax node" }
+    RMapNew => if r.mnAt >= 0 { "builds a map from a syntax node" } else if repMapSlot(dst) < 0 { "makes a map whose shape is not set" } else { "" }
     RMapOp => mapNotBare(f, r.mpShape, r.mpArgs, 0, [dst], "i32")
     RMapEntryRead => entryNotBare(f, r, dst)
     RMapHelperOp => mapHelpNotBare(f, r, dst)
@@ -499,6 +519,13 @@ function mapNotBare(
   const val = if more > 1 { irOpndRep(f, a[2]) } else { -1 }
   if more > 1 && (if set { repPrim(val) != "i32" } else { val != n.rmVal }) {
     return "has a value of another rep than its map's"
+  }
+  const t = repMapAt(shape)
+  const held = (r: i32, at: i32) => at == -1 || heapIsA(refHeapOf(r), at)
+  if more > 1
+    && t != null
+    && !(held(n.rmKey, t.keyNull) && held(n.rmVal, t.valNull)) {
+    return "stores what its map's lists can't hold"
   }
   return if num.every((r) => repPrim(r) == prim) { "" } else { "has a number or a result of another rep than it reads" }
 }

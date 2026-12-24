@@ -73,7 +73,12 @@ length, or whether an index is outside. `RListCut` drops the tail, to a length n
 none for zeros and nulls. A store or a push reads the backing after its value has run, since a call in the value can replace it.
 
 **Maps.** `compiler/ir_unit_map.vl:unitMap` makes a map rep hold the elements of one list rep as keys
-and of another as values, stored as those lists store them, and answers its shape. The operations name that shape:
+and of another as values, and answers its shape. What a map stores its keys and values as is read from
+the entries of the lists' array types (`elemStored`), never from the reps that read them, so maps over
+the same lists are one shape in whatever order they are made. A map on `Sub[]`'s lists may be read at a
+type that `Sub` extends, and `rhsNotBare` refuses a write its lists can't hold. Where the values hold
+the map itself, `unitMapType` notes the map's heap type before their entries are set, and `unitMap`
+comes after. The operations name the shape:
 `RMapNew` with `mnAt` -1 (an empty map, of its destination's rep), `RMapSet` (a write, a set's of a
 value it ignores), `RMapEntryRead` (the value at an entry), `RMapOp` and `RMapHelperOp` (size, find, delete,
 clear, the keys and values as lists). A find answers the entry counted from 1, or 0. Maps
@@ -232,6 +237,9 @@ must be caught using old code.
 - `rhsNotBare` refuses the operations that make a closure, and `==` on a map, a function or a union. A
   producer writes them as raw operations, or widens the list with a test.
 - A walk over a map is raw operations: `SForIn` reads the loop's syntax.
+- No map holds an atom or `boolean | null`, as no list a unit uses does.
+- A write to a list isn't checked against the entry of its array type, as one to a map is: a producer
+  that reads `Sub[]`'s lists at a wider type must not write through it.
 - One join takes at most 32 integers.
 - A string literal over 10,000 bytes is built each time it is read, with no data segment.
 - `unitCode` refuses a function with a variable that is a list of atoms or `boolean | null`.
@@ -245,7 +253,4 @@ must be caught using old code.
 - A data segment has no name, so a unit that uses one is refused.
 - Only plain builds should keep code: at `-O` the whole-module steps run over every function anyway.
 - A store is in memory. Nothing in today's compile passes one.
-- A map whose values hold the map itself can't be made: `unitMap` reads its lists' storage first.
-- Maps on the same lists share the value storage of the first one made (`repMapFind`), which no key holds: a
-  unit must not read or write such a map at a wider value type. The random check has no map.
 - Only a unit of the same module is offered, and the whole-program passes of `-O` skip units.

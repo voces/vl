@@ -45,14 +45,26 @@ import {
   setEmitSrcMap,
   setLowMemoryUnused,
 } from "../../compiler/emit_sections"
-import { IrFn, Opnd, RCall, oiOf, ovOf, sIf } from "../../compiler/ir"
+import {
+  IrFn,
+  MAP_OP_CLEAR,
+  MAP_OP_FIND,
+  Opnd,
+  RCall,
+  oiOf,
+  ovOf,
+  sIf,
+} from "../../compiler/ir"
+import { unitMap, unitMapType } from "../../compiler/ir_unit_map"
 import {
   PRINTS,
   UnitModule,
+  heapIsA,
   repMint,
   repReserve,
   repSet,
   runtimeType,
+  unitCode,
   unitSession,
   unitType,
   unitTypeSet,
@@ -74,6 +86,7 @@ import {
   unitStoreNew,
 } from "../../compiler/ir_unit_store"
 import {
+  repMapVal,
   repStoreBack,
   repStoreHeap,
   repStoreNote,
@@ -140,7 +153,7 @@ const LEAVES = ["k", "x", "a", "b"]
 const BRANCHES = [
   "add", "sub", "mul", "xor", "if", "wide", "call", "copy", "list", "walk",
   "text", "null", "twin", "rec", "join", "grow", "at", "rem", "own", "stop",
-  "turns", "copies", "vals",
+  "turns", "copies", "vals", "maps",
 ]
 function random(depth: i32): Ex {
   if depth == 0 || rnd(5) == 0 {
@@ -190,6 +203,18 @@ type More = {
   node: i32, nodeN: i32, m: i32, mN: i32,
 }
 let Q: More = { t: -1, u: -1, o: -1, node: -1, nodeN: -1, m: -1, mN: -1 }
+// `Base` or `Sub extends Base`, itself or null, and the maps from numbers and to texts of the `Sub[]`s
+// that read its elements so.
+type View = {
+  v: i32,
+  vN: i32,
+  list: i32,
+  to: i32,
+  toAt: i32,
+  from: i32,
+  fromAt: i32,
+}
+let V: View[] = []
 const CALLEES = ["g", "h", "j"]
 // The functions a caller may hold a copy of: the first reads its parameter twice, the second compares
 // at `N`, and the third calls the first and reads memory.
@@ -313,6 +338,64 @@ function open(w: Program) {
   }
   const all = [lists, nullable, cycle]
   for at in 0 until 3 { all[(at * (1 + w.order % 2) + w.order) % 3]() }
+  views(w)
+}
+
+// Maps over one pair of lists, read at two types and made in either order.
+function views(w: Program) {
+  const base = unitType("Base")
+  unitTypeSet(base, bytes("80 0 95 1 127 1"))
+  const sub = unitType("Sub")
+  unitTypeSet(sub, bytes("80 1 \{index(base)} 95 2 127 1 127 1"))
+  const back = unitType("Sub[] back")
+  unitTypeSet(back, bytes("80 0 94 99 \{index(sub)} 1"))
+  const wrap = unitType("Sub[]")
+  unitTypeSet(wrap, bytes("80 0 95 3 100 \{index(back)} 1 127 1 127 1"))
+  const strs = repMint({ rlsElem: R.s })
+  repStoreNote(strs, runtimeType("string[]"), runtimeType("string[] strings"))
+  const ints = repMint({ rlsElem: R.i })
+  repStoreNote(ints, runtimeType("i32[]"), runtimeType("i32[] numbers"))
+  const none: View = {
+    v: -1,
+    vN: -1,
+    list: -1,
+    to: -1,
+    toAt: -1,
+    from: -1,
+    fromAt: -1,
+  }
+  V = [none, none]
+  for turn in 0 until 2 {
+    const i = (turn + w.order) % 2
+    const v = repMint(
+      {
+        rrFields: if i == 0 { [R.i] } else { [R.i, R.i] },
+        rrVariant: false,
+        rrHeapKey: 6 + i + w.others * 100,
+      },
+    )
+    const vN = repMint({ rnInner: v, rnDisc: 1 })
+    for x in [v, vN] { repStoreNote(x, if i == 0 { base } else { sub }, -1) }
+    const list = repMint({ rlsElem: v })
+    repStoreNote(list, wrap, back)
+    const to = repMint({ rmVal: v, rmKey: R.i })
+    const from = repMint({ rmVal: R.s, rmKey: v })
+    const one = () => unitMap(to, ints, list)
+    const two = () => unitMap(from, list, strs)
+    const late = w.order > 2
+    const first = if late { two() } else { one() }
+    const second = if late { one() } else { two() }
+    V[i] = {
+      v,
+      vN,
+      list,
+      to,
+      toAt: if late { second } else { first },
+      from,
+      fromAt: if late { first } else { second },
+    }
+  }
+  expect(V.every((v) => v.toAt >= 0 && v.fromAt >= 0)).toBeTrue()
 }
 
 let W: Program = {
@@ -477,6 +560,94 @@ function asked(e: Ex, x: Opnd): Opnd {
   return x
 }
 
+// A map to or from the `Sub`s, read as `Sub`s or as `Base`s, emptied; only the first can be written.
+function mapped(e: Ex, x: Opnd): Opnd {
+  const at = V[if e.n == 1 { 0 } else { 1 }]
+  const to = local(at.to)
+  const from = local(at.from)
+  set(to, let_(at.to, { mnAt: -1 }))
+  set(from, let_(at.from, { mnAt: -1 }))
+  const own = local(at.v)
+  set(
+    own,
+    if e.n == 1 { raw(at.v, "struct.new", repStoreHeap(at.v), [x]) } else { rec(at.v, x, k(e.n)) },
+  )
+  if e.n != 1 {
+    stmt(
+      {
+        efRhs: {
+          msLoc: ovOf(to),
+          msShape: at.toAt,
+          msKey: x,
+          msVal: ovOf(own),
+          msPark: false,
+        },
+      },
+    )
+    stmt(
+      {
+        efRhs: {
+          msLoc: ovOf(from),
+          msShape: at.fromAt,
+          msKey: ovOf(own),
+          msVal: text("t"),
+          msPark: false,
+        },
+      },
+    )
+  }
+  const got = local(at.vN)
+  const entry = local(R.i)
+  set(
+    entry,
+    let_(
+      R.i,
+      { hoOp: MAP_OP_FIND, hoShape: at.toAt, hoArgs: [ovOf(to), x], hoHit: false },
+    ),
+  )
+  set(
+    got,
+    let_(
+      at.vN,
+      { meLoc: ovOf(to), meEntry: ovOf(entry), meShape: at.toAt, meNul: true },
+    ),
+  )
+  const there = kept(
+    let_(
+      R.i,
+      {
+        hoOp: MAP_OP_FIND,
+        hoShape: at.fromAt,
+        hoArgs: [ovOf(from), ovOf(own)],
+        hoHit: false,
+      },
+    ),
+  )
+  if e.n == 2 {
+    stmt(
+      {
+        efRhs: { hoOp: MAP_OP_CLEAR, hoShape: at.toAt, hoArgs: [ovOf(to)], hoHit: false },
+      },
+    )
+    stmt(
+      {
+        efRhs: {
+          hoOp: MAP_OP_CLEAR,
+          hoShape: at.fromAt,
+          hoArgs: [ovOf(from)],
+          hoHit: false,
+        },
+      },
+    )
+  }
+  const heap = repStoreHeap(at.v)
+  const none = raw(R.b, "ref.is_null", heap, [ovOf(got)])
+  return add(
+    there,
+    pick(none, () => x, () => raw(R.i, "struct.get", heap, [ovOf(got)])),
+  )
+}
+
 // Counting loops: known turns or `x & 7` of them, one list copied into another, and the elements of a
 // list nothing writes.
 function counted(e: Ex, x: Opnd): Opnd {
@@ -614,6 +785,7 @@ function value(e: Ex): Opnd {
   if e.op == "rec" { return around(x) }
   if ["join", "grow", "at", "rem"].includes(e.op) { return asked(e, x) }
   if e.op == "stop" { return stopped(e, x) }
+  if e.op == "maps" { return mapped(e, x) }
   if ["turns", "copies", "vals"].includes(e.op) { return counted(e, x) }
   if e.op == "own" {
     // The first of the two, called as any function.
@@ -652,6 +824,13 @@ function needs(e: Ex): UnitNeeds {
   if uses(e, "null", -1) { storage.push({ usType: "O | null", usRep: Q.o }) }
   if uses(e, "twin", -1) {
     storage.push({ usType: "T", usRep: Q.t }, { usType: "U", usRep: Q.u })
+  }
+  for v, i in V {
+    if uses(e, "maps", 1 - i) || i == 1 && uses(e, "maps", 2) {
+      for x in [v.v, v.vN, v.list, v.to, v.from] {
+        storage.push({ usType: "view\{i}", usRep: x })
+      }
+    }
   }
   if uses(e, "rec", -1) {
     storage.push(
@@ -717,7 +896,8 @@ function changed(w: Program, e: Ex, what: i32): Program {
   const flips = (i: i32, op: string) => what == i || !uses(e, op, -1) && rnd(2) == 0
   const listed = uses(e, "list", -1) || uses(e, "walk", -1)
   return {
-    deletes: w.deletes != flips(0, "walk"),
+    // Every map's type says whether maps lose entries.
+    deletes: w.deletes != (flips(0, "walk") && (what == 0 || !uses(e, "maps", -1))),
     bodies: [0, 1, 2].map(
       (i) => if what == 1 && i == at || !copies(e, i) { rnd(9) + 9 } else { w.bodies[i] },
     ),
@@ -727,8 +907,7 @@ function changed(w: Program, e: Ex, what: i32): Program {
     split: w.split != (what == 2),
     flat: w.flat != (what == 3 || !listed && rnd(2) == 0),
     wide: w.wide
-      != (what == 4
-      || !uses(e, "wide", -1) && !uses(e, "copy", 1) && rnd(2) == 0),
+      != (what == 4 || !uses(e, "wide", -1) && !uses(e, "copy", 1) && rnd(2) == 0),
     wideCalls: [0, 1, 2].map(
       (i) => w.wideCalls[i] != (what == 5 && i == at || !uses(e, "call", i) && rnd(2) == 0),
     ),
@@ -920,6 +1099,135 @@ it("keeps nothing whose needs are not all listed", () => {
   expect(refused((n) => { n.unCallees[0].ulRet = R.l })).toEqual(
     "callee 4 is not listed as it is called",
   )
+})
+
+it("refuses to store in a map what its lists can't hold", () => {
+  W = PLAIN
+  open(W)
+  const wide = V[0]
+  const put = (x: () => void) => {
+    start("f", R.i)
+    param(R.i)
+    x()
+    ret(k(1))
+    return unitCode(done()).ucWhy
+  }
+  const one = () => {
+    const v = local(wide.v)
+    set(v, raw(wide.v, "struct.new", repStoreHeap(wide.v), [k(1)]))
+    return v
+  }
+  expect(
+    put(() => {
+      const m = local(wide.to)
+      set(m, let_(wide.to, { mnAt: -1 }))
+      const v = one()
+      stmt(
+        {
+          efRhs: {
+            msLoc: ovOf(m),
+            msShape: wide.toAt,
+            msKey: k(1),
+            msVal: ovOf(v),
+            msPark: false,
+          },
+        },
+      )
+    }),
+  ).toEqual(
+    "node 4 stores what its map's lists can't hold",
+  )
+  expect(
+    put(() => {
+      const m = local(wide.from)
+      set(m, let_(wide.from, { mnAt: -1 }))
+      const v = one()
+      stmt(
+        {
+          efRhs: {
+            msLoc: ovOf(m),
+            msShape: wide.fromAt,
+            msKey: ovOf(v),
+            msVal: text("t"),
+            msPark: false,
+          },
+        },
+      )
+    }),
+  ).toEqual(
+    "node 4 stores what its map's lists can't hold",
+  )
+  // A `Base[]`'s elements are no `Sub`s.
+  const bases = repMint({ rlsElem: V[1].v })
+  const back = own(
+    "Base[] back",
+    bases,
+    "80 0 94 99 \{index(repStoreHeap(wide.v))} 1",
+  )
+  repStoreNote(bases, runtimeType("i32[]"), back)
+  const m = repMint({ rmVal: V[1].v, rmKey: R.i })
+  const ints = repMint({ rlsElem: R.i })
+  expect(unitMap(m, ints, bases)).toEqual(-1)
+  // A shape is set by `unitMap` alone.
+  const later = repMint({ rmVal: wide.v, rmKey: wide.v })
+  expect(unitMapType(later, V[0].list, V[0].list) >= 0).toBeTrue()
+  expect(
+    put(() => {
+      const v = local(later)
+      set(v, let_(later, { mnAt: -1 }))
+    }),
+  ).toEqual(
+    "node 0 makes a map whose shape is not set",
+  )
+})
+
+it("holds a map's values as its lists do, whichever map is first", () => {
+  for first in 0 until 2 {
+    unitsOpen(bare(["f"]))
+    scalars()
+    const num = repMint({ rpK: "i32", rpPacked: 0 })
+    const flag = repMint({ rpK: "bool", rpPacked: 0 })
+    const on = (e: i32) => {
+      const list = repMint({ rlsElem: e })
+      repStoreNote(list, runtimeType("i32[]"), runtimeType("i32[] numbers"))
+      return list
+    }
+    const ints = on(num)
+    const map = (e: i32) => unitMap(repMint({ rmVal: e, rmKey: num }), ints, on(e))
+    const pair = if first == 0 { [num, flag] } else { [flag, num] }
+    // What an `i32` list can't be read as makes no map, and leaves none behind.
+    const maybe = repMint({ rnInner: flag, rnDisc: 2 })
+    const long = repMint({ rpK: "i64", rpPacked: 0 })
+    for e in [maybe, repMint({ raAtom: 1 }), long] {
+      expect(map(e)).toEqual(-1)
+    }
+    const at = map(pair[0])
+    expect(at >= 0).toBeTrue()
+    expect(map(pair[1])).toEqual(at)
+    expect(repMapVal(at)).toEqual(num)
+  }
+})
+
+it("knows what a heap type is a kind of", () => {
+  unitsOpen(bare(["f"]))
+  const make = (name: string, entry: string) => {
+    const t = unitType(name)
+    unitTypeSet(t, bytes(entry))
+    return t
+  }
+  const base = make("base", "80 0 95 1 127 1")
+  const types = [
+    base,
+    make("sub", "80 1 \{index(base)} 95 2 127 1 127 1"),
+    make("array", "80 0 94 127 1"),
+    make("func", "96 0 0"),
+  ]
+  // `any`, `eq`, `struct`, `array`, `func`, then `base`.
+  const kinds = [-18, -19, -21, -22, -16, base]
+  const seen = types.map(
+    (t) => kinds.map((k) => if heapIsA(t, k) { "y" } else { "n" }).join(""),
+  )
+  expect(seen.join(" ")).toEqual("yyynny yyynny yynynn nnnnyn")
 })
 
 function bare(funcs: string[]): UnitModule {
