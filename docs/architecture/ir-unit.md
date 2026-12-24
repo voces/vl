@@ -42,7 +42,8 @@ module gives the same code with the same names.
    called (`compiler/ir_inline.vl:irInlineCalls`). A unit that still calls anything is never copied, so
    units that call each other in a ring stay calls. The offer takes the `IrFn` and the needs, also of a
    unit whose code was kept, right after `unitKept` or `unitMake` has answered for it. It answers false
-   where a function the unit calls was offered in between, as the body would not be the one its key is of.
+   where the body is not the one its key is of: a function the unit calls was offered in between, or the
+   `IrFn` was finished under another key. An `IrFn` from an earlier module is refused.
 7. `ir_unit_store.vl` keeps the code and puts the module together from it (below). The
    producer writes the sections, the imports, the table, the exports and the start code.
 
@@ -107,10 +108,10 @@ store keeps a number per text (`usTexts`), and the key holds the numbers. The pr
 type also gives up the code of each function that lists a type reaching it. The compiler itself is not in
 the key: a store lives in one compiler's memory.
 
-Copies need no row. For each listed callee offered by then (`UnitStore.usOffers`), the key holds the
-number of that callee's own key, which stands for its body, its storage and what it copied in turn. Every
-unit of a module goes through one store: `unitMake` refuses a copy that another one offered
-(`IrFn.irCopied`).
+Copies need no row. For each listed callee offered by then, the key holds the number of that callee's
+own key, which stands for its body, its storage and what it copied in turn. It is read off the `IrFn` the
+inliner would copy (`IrFn.irUnder`). Every unit of a module goes through one store: a unit that calls a
+function another store offered is neither kept nor made.
 
 `unitMake` refuses a unit whose signature, variables, nodes, operands, globals, calls or named heap types
 the needs don't cover, and `unitCode` one that calls a function of the module by a raw operation, which
@@ -132,7 +133,8 @@ each module, or is fixed:
 | the hooks (`irBoundsRuleHook` and the like) | fixed: `irRefInstall` sets each to its one function |
 | the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
 | the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit's own types and nodes are -1, and the scalars' types are made alike at every start |
-| the host's choices beside `-O`: function names, source positions, the memory's kind, the low-memory promise | fixed: they shape other sections, and the random check varies all but the memory's kind |
+| the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and the random check varies the first two |
+| the low-memory promise | no unit's code reads it: `ir_inline.vl` skips it for units, and the random check varies it |
 
 The rows come from a recording of every module variable that is read inside `unitCode` and the helpers' and
 entries' writers before that call writes it.
@@ -160,7 +162,7 @@ its functions were kept from an earlier module.
 - **Names of asked-for globals:** `compiler/ir_unit_store.vl:globalName` is their one producer; `globalAsk`
   and `linkIndex` read them.
 - **State:** the offers (`compiler/ir_inline.vl`), forgotten by every module's and program's reset
-  (`irInlineReset`), and their keys (`UnitStore.usOffers`). `IrFn.irReady` says a unit's loops, copies and passes are done.
+  (`irInlineReset`). `IrFn.irReady` says a unit's loops, copies and passes are done.
 - **`IrFn.irUnit`** marks a unit, and `gHelpsOnAsk` a module of them, whose helpers and globals are
   given where first asked for.
 - **Facts on the operation**, given by the producer where today's builder gives a syntax node:
