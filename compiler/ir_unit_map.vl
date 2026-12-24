@@ -1,22 +1,27 @@
 // Maps for a producer with no checker types (docs/architecture/ir-unit.md): how a map rep comes to have
 // the storage that the map operations and their helpers read.
-import { RMap } from "./rep_node"
+import { RMap, RRaw, RpPrim } from "./rep_node"
 import { i32ToStr } from "./ast"
 import { mapKeyCodeOf } from "./emit_list_rep"
 import { mValKeyHand } from "./ir_val_key"
 import { tsMapStructBody } from "./emit_sections"
-import { mapTypeIdxOf, wTarget } from "./emit_bytes"
+import { wTarget } from "./emit_bytes"
 import { repNodeAt, repPackedRow, repRawOf } from "./emit_rep"
 import { repPrim } from "./ir_reps"
 import { part, repName, typeName } from "./ir_unit_store"
-import { refHeapOf, repMint, repStored, unitType, unitTypeSet } from "./ir_unit"
 import {
-  eqPairPlan,
-  eqReadRep,
-  eqRepElem,
-  eqRepNumKind,
-  listRepHeaps,
-} from "./ir_eq"
+  heapIsA,
+  refHeapOf,
+  repMint,
+  repStored,
+  typeForm,
+  unitType,
+  unitTypeEntry,
+  unitTypeNamed,
+  unitTypeSet,
+} from "./ir_unit"
+import { wcByte, wcNew, wcU32 } from "./wasm_read"
+import { eqPairPlan, eqRepElem } from "./ir_eq"
 import {
   repKeyAt,
   repKeyCount,
@@ -24,81 +29,143 @@ import {
   repMapFind,
   repMapNote,
   repMapSet,
-  repMapSlot,
+  repStoreBack,
+  repStoreHeap,
   repStoreNote,
 } from "./ir_rep_store"
 import { aTy, gMapDeletes, ia64Ty, lTy, mkArrTy } from "./emit_state"
 
-// Makes rep `m` a map from the elements of list rep `keys` to those of `vals`, or a set of the first
-// where `vals` is -1: its shape, which its operations name, or -1 where no map can hold them, `m` says
-// others (a set's `rmVal` is void) or `m` is another map's rep. Maps on the same lists are one shape. No
-// list may be of small integers, and string, `i32` and boolean keys are on the runtime's own lists.
-export function unitMap(m: i32, keys: i32, vals: i32): i32 {
-  const kh = listRepHeaps(keys)
-  const vh = if vals < 0 { [lTy(), aTy()] } else { listRepHeaps(vals) }
-  if kh.length != 2 || vh.length != 2 { return -1 }
+// The heap type of rep `m`, a map as `unitMap` makes, for the entries of its values' types where they
+// hold the map itself: `unitMap` follows once those are set. -1 where `m` or the lists fit no map.
+export function unitMapType(m: i32, keys: i32, vals: i32): i32 {
+  const on = heapsOf(keys, vals)
   const k = eqRepElem(keys)
-  const v = if vals < 0 { repMint({ rpK: "i32", rpPacked: 0 }) } else { eqRepElem(vals) }
+  const v = if vals < 0 { repMint({ nvNever: false }) } else { eqRepElem(vals) }
   const n = repNodeAt(m)
+  const p = repPrim(k)
+  const fits = if plainKey(k) { on.length == 4 && on[1] == (if p == "str" { mkArrTy() } else { aTy() }) } else { on.length == 4 && repStored(k, []) }
   if !(n is RMap)
     || n.rmKey != k
-    || n.rmVal != (if vals < 0 { repMint({ nvNever: false }) } else { v }) {
-    return -1
-  }
-  const p = repPrim(k)
-  const plain = p == "str" || p == "i32" || p == "bool"
-  if plain && kh[1] != (if p == "str" { mkArrTy() } else { aTy() })
-    || repPackedRow(k) >= 0
-    || repPackedRow(v) >= 0
-    || !repStored(k, [])
+    || n.rmVal != v
+    || !fits
     || eqPairPlan(k, k) != 1 {
     return -1
   }
-  const valHeap = refHeapOf(v)
-  if valHeap == -1 && eqRepNumKind(v) < 0 && repPrim(v) != "v128" { return -1 }
+  let name = (if vals < 0 { "mapset" } else { "map" })
+    + part(
+    if plainKey(k) { i32ToStr(mapKeyCodeOf(p, -1)) } else { repName(k) },
+  )
+  for h in on { name = name + part(typeName(h)) }
+  const had = unitTypeNamed(name)
+  // A rep has one storage.
+  if repStoreHeap(m) != -1 && (had < 0 || repStoreHeap(m) != had) { return -1 }
+  const at = if had >= 0 { had } else { unitType(name) }
+  repStoreNote(m, at, -1)
+  return at
+}
+
+// The noted wrapper and backing of list rep `keys` and of `vals`, or of the numbers a set has in its
+// place; none where one has no note.
+function heapsOf(keys: i32, vals: i32): i32[] {
+  const on = [repStoreHeap(keys), repStoreBack(keys)]
+  on.push(
+    ...(if vals < 0 { [lTy(), aTy()] } else { [repStoreHeap(vals), repStoreBack(vals)] }),
+  )
+  return if on.includes(-1) { [] } else { on }
+}
+
+// Whether keys of rep `k` are of a kind with a fixed code: strings, `i32`s and booleans.
+function plainKey(k: i32): boolean {
+  const p = repPrim(k)
+  return p == "str" || p == "i32" || p == "bool"
+}
+
+// Makes rep `m` a map from list rep `keys`' elements to those of `vals`, or a set where that is -1: its
+// shape, or -1 where no map can hold them, `m` says others (a set's `rmVal` is void) or `m` is another
+// map's rep. Maps on the same lists are one shape. No list may be of small integers, and string, `i32`
+// and boolean keys are on the runtime's own lists.
+export function unitMap(m: i32, keys: i32, vals: i32): i32 {
+  const on = heapsOf(keys, vals)
+  if on.length != 4 { return -1 }
+  const i32s = repMint({ rpK: "i32", rpPacked: 0 })
+  const k = eqRepElem(keys)
+  const v = if vals < 0 { i32s } else { eqRepElem(vals) }
+  const key = elemStored(on[1], k)
+  const val = elemStored(on[3], v)
+  const mapTy = if key < 0 || val < 0 { -1 } else { unitMapType(m, keys, vals) }
+  if mapTy < 0 { return -1 }
   const own = repKeyCount()
   const kind = mapKeyCodeOf(
-    p,
-    if plain { -1 } else { repKeyNote(keyLike(k), kh[1]) },
+    repPrim(k),
+    if plainKey(k) { -1 } else { repKeyNote(keyLike(k), on[1]) },
   )
-  if repKeyCount() > own { mValKeyHand(kh[1]) }
-  let slot = repMapFind(kind, kh, vh, vals < 0)
-  if repMapSlot(m) >= 0 && repMapSlot(m) != slot { return -1 }
+  if repKeyCount() > own { mValKeyHand(on[1]) }
+  const isSet = vals < 0
+  let slot = repMapFind(kind, on.slice(0, 2), on.slice(2), isSet)
   if slot < 0 {
     // Where entries can go, a map keeps the order they came in.
     if gMapDeletes { ia64Ty() }
     const entry: u8[] = [0x50, 0]
     const prev = wTarget(entry)
-    tsMapStructBody(kh[1], vh[1])
+    tsMapStructBody(on[1], on[3])
     wTarget(prev)
+    unitTypeSet(mapTy, entry)
     const t = {
-      mapTy: unitType(
-        "map"
-          + (if vals < 0 { "set" } else { "" })
-          + mapTypeText(
-          kh,
-          vh,
-          if plain { i32ToStr(kind) } else { repName(k) },
-        ),
-      ),
+      mapTy,
       keyKind: kind,
-      keyNull: refHeapOf(k),
-      keysBack: kh[1],
-      keysWrap: kh[0],
-      valsBack: vh[1],
-      valsWrap: vh[0],
-      valNull: valHeap,
-      isSet: vals < 0,
+      keyNull: rawHeap(key),
+      keysBack: on[1],
+      keysWrap: on[0],
+      valsBack: on[3],
+      valsWrap: on[2],
+      valNull: rawHeap(val),
+      isSet,
     }
-    unitTypeSet(t.mapTy, entry)
-    slot = repMapNote(
-      t,
-      if valHeap == -1 { eqReadRep(v) } else { repRawOf(valHeap, true) },
-    )
+    slot = repMapNote(t, val)
   }
   repMapSet(m, slot)
-  repStoreNote(m, mapTypeIdxOf(slot), -1)
   return slot
+}
+
+// The rep that array type `back` stores its elements at, by the type's entry, or -1 where rep `r` can't
+// read them, a spare place can't be null, or the entry is not set.
+function elemStored(back: i32, r: i32): i32 {
+  const entry = unitTypeEntry(back)
+  // Written to, its last byte says.
+  if entry.length < 3 || entry[entry.length - 1] != 1 { return -1 }
+  const c = wcNew(entry, 0, entry.length)
+  if typeForm(c, []) != 0x5e { return -1 }
+  const b = wcByte(c)
+  const p = repPrim(r)
+  const num = numAt(b)
+  if num != null {
+    const fits = p == num || p == "bool" && num == "i32"
+    return if fits && repPackedRow(r) < 0 { repMint({ rpK: num, rpPacked: 0 }) } else { -1 }
+  }
+  // An abstract heap type is a byte of its own, a negative number.
+  const long = b == 0x63 && (entry[c.pos] & 0xc0) != 0x40
+  const heap = if long { wcU32(c) } else { (if b == 0x63 { wcByte(c) } else { b }) - 0x80 }
+  const as = refHeapOf(r)
+  const ref = b == 0x63 || b >= 0x69 && b <= 0x74
+  return if ref && as != -1 && heapIsA(heap, as) { repRawOf(heap, true) } else { -1 }
+}
+
+// The heap type raw rep `r` is a reference to, or -1 for a number.
+function rawHeap(r: i32): i32 {
+  const n = repNodeAt(r)
+  return if n is RRaw { n.rwHeap } else { -1 }
+}
+
+// The number that value type `b` is, or null.
+function numAt(b: i32): RpPrim | null {
+  return match b {
+    0x7f => "i32"
+    0x7e => "i64"
+    0x7d => "f32"
+    0x7c => "f64"
+    0x7b => "v128"
+    _ => null
+  }
 }
 
 // The noted key rep stored as `k` is, or `k`.
@@ -107,11 +174,4 @@ function keyLike(k: i32): i32 {
     if repName(repKeyAt(i)) == repName(k) { return repKeyAt(i) }
   }
   return k
-}
-
-// The lists a shape is on and its kind of key, a rep's name where keys held alike can compare apart.
-function mapTypeText(kh: i32[], vh: i32[], key: string): string {
-  let s = part(key)
-  for h in [...kh, ...vh] { s = s + part(typeName(h)) }
-  return s
 }
