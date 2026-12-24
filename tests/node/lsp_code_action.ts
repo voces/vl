@@ -17,6 +17,7 @@ import {
   quickFixesForDiagnostic,
   removeImportFix,
   removeStatementFix,
+  spellingFix,
 } from "../../lsp/src/codeActions.ts";
 import type { CompletionEdit, LspRange } from "../../lsp/src/typeFeatures.ts";
 import { file } from "./support/lsp.ts";
@@ -367,6 +368,25 @@ test("letToConstFix preserves indentation", { skip: SEED_SKIP }, () => {
       "function f(): i32 {\n  const v = 1\n  return v\n}\n",
     `applied: ${JSON.stringify(applyEdit(src, fix!.edits[0]))}`,
   );
+});
+
+test("spellingFix replaces the refused spelling where the message names its own", { skip: SEED_SKIP }, () => {
+  const fixed = (src: string, message: string, from: number, to: number): string | null => {
+    const fix = spellingFix(file(src), { message, range: rangeOf(0, from, to) });
+    return fix && applyEdit(src, fix.edits[0]);
+  };
+  const cases: [string, string, number, number, string | null][] = [
+    ["type E = { n: number }", "unknown type 'number' for field 'n'; did you mean 'f64'?", 11, 20, "type E = { n: f64 }"],
+    ["print(xs.append(1))", "no method '.append' on array i32[]; did you mean '.push'?", 9, 15, "print(xs.push(1))"],
+    ['if a === "x" { }', '`===` compares identity, and `"x"` has none — use `==`', 5, 8, 'if a == "x" { }'],
+    // Twice in the range, or a message that names no replacement: no edit.
+    ["f(a, a)", "undeclared identifier 'a'; did you mean 'b'?", 0, 7, null],
+    ["print(a)", "undeclared identifier 'a'", 6, 7, null],
+  ];
+  for (const [src, message, from, to, want] of cases) {
+    const got = fixed(src, message, from, to);
+    assert(got === want, `${message}: ${got}`);
+  }
 });
 
 test("quickFixesForDiagnostic dispatches on diagnostic code", { skip: SEED_SKIP }, () => {
