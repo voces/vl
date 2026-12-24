@@ -31,9 +31,9 @@ the invariant, and each is checked over every case and spec example (below).
    a leaf (no block of its own), stays joined by `; ` when it fits the width, and is split one
    statement per line, at every `;`, when it does not. A run that holds a non-leaf statement is
    always split at every `;`. A trailing comment does not affect either choice. Input whose only
-   parse errors are missing statement separators (lexical.md L4.1) is formatted with the `;` in
-   place, or left unformatted with the parse error when a construct prints its source slice; any
-   other parse error leaves the file unformatted.
+   parse errors are missing statement separators (lexical.md L4.1) gets each `;` in its text and is
+   then formatted, source slices included (`compiler/driver.vl:withSeparators`); any other parse
+   error leaves the file unformatted.
 5. **The width rule.** A construct that fits in 80 columns at its indent is laid out on one line
    when the author wrote it on one line or it has a one-line form that never needs the author's
    consent (a one-statement block); one that does not fit breaks at its outermost break point

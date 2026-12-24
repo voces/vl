@@ -26,7 +26,8 @@ Operands evaluated in a different order from the source, or a lowering that cann
   does a temp of a runtime helper `compiler/ir_lower.vl:irLowerHelper` lowers or of a constant
   expression.
   A bare `null` can hold no local, so where every staged value takes one it is written at its use
-  instead (`compiler/ir_stackify.vl:skUnordered`).
+  instead (`compiler/ir_stackify.vl:skUnordered`); a call that returns `null` takes a `nullref` local
+  (`compiler/ir_lower.vl:nullUnitCall`).
   No mark asks for a local the lowering would refuse. The lowering's no-local cases are the
   producer's input so that the lowering never overrides a mark as a second decider.
 - **Rules the producer applies:** a node that consumes the pending run reads every value in it,
