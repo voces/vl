@@ -2,7 +2,7 @@
 // in two programs that differ in one thing. Where the key says the first one's code still holds, it is
 // the code the second one gets from nothing.
 
-import { expect, it } from "std:test"
+import { expect, fail, it } from "std:test"
 import {
   add,
   body,
@@ -37,6 +37,7 @@ import {
   text,
   widen,
 } from "./support/ir_unit_build"
+import { setEmitNames, setEmitSrcMap } from "../../compiler/emit_sections"
 import { IrFn, Opnd, oiOf, ovOf, sIf } from "../../compiler/ir"
 import {
   PRINTS,
@@ -92,6 +93,12 @@ type Program = {
   twin: boolean,
   // Whether `M`, which `Node` holds and which holds a `Node`, has an `i64`.
   deep: boolean,
+  // Which of two functions is `std:fmt`'s for an integer's digits, or -1.
+  role: i32,
+  // How many of the host's prints it imports.
+  prints: i32,
+  // Whether the host asks for function names, and for source positions.
+  names: boolean,
   // What no function names: heap types, functions and globals before this one's, the order all types
   // are made in, and the order of the functions.
   others: i32,
@@ -119,7 +126,7 @@ function rnd(n: i32): i32 {
 const LEAVES = ["k", "x", "a", "b"]
 const BRANCHES = [
   "add", "sub", "mul", "xor", "if", "wide", "call", "copy", "list", "walk",
-  "text", "null", "twin", "rec", "join", "grow", "at", "rem",
+  "text", "null", "twin", "rec", "join", "grow", "at", "rem", "own",
 ]
 function random(depth: i32): Ex {
   if depth == 0 || rnd(5) == 0 {
@@ -170,8 +177,10 @@ type More = {
 }
 let Q: More = { t: -1, u: -1, o: -1, node: -1, nodeN: -1, m: -1, mN: -1 }
 const CALLEES = ["g", "h", "j"]
-// The functions a unit may call on its own: the host's prints, and `std:fmt`'s for an integer.
-const GIVEN = 8
+// The two functions that may give an integer's digits.
+const DIGITS = ["digits", "other digits"]
+// How many functions stand before `others`: the host's prints and those two.
+function given(w: Program): i32 { return w.prints + 2 }
 // Where callee `i` stands among them.
 function place(w: Program, i: i32): i32 { return (i + w.order) % 3 }
 
@@ -179,7 +188,10 @@ function place(w: Program, i: i32): i32 { return (i + w.order) % 3 }
 function index(ix: i32): string { return "\{ix & 127 | 128} \{ix >> 7}" }
 
 function open(w: Program) {
-  const funcs = [...PRINTS, "digits"]
+  const two = if w.order % 2 == 0 { DIGITS } else { [DIGITS[1], DIGITS[0]] }
+  const funcs = [...PRINTS.slice(0, w.prints), ...two]
+  setEmitNames(if w.names { 1 } else { 0 })
+  setEmitSrcMap(if w.names { 1 } else { 0 })
   const globals: string[] = []
   for i in 0 until w.others {
     funcs.push("other\{i}")
@@ -187,11 +199,11 @@ function open(w: Program) {
   }
   unitsOpen(
     {
-      umImports: GIVEN + w.others + 3,
+      umImports: given(w) + w.others + 3,
       umFuncs: [...funcs, ...[0, 1, 2].map((at) => CALLEES[(at + 3 - w.order % 3) % 3]), "f"],
       umGlobals: [...globals, "ab"],
       umSlots: [],
-      umIntText: GIVEN - 1,
+      umIntText: if w.role < 0 { -1 } else { funcs.indexOf(DIGITS[w.role]) },
       umOptimized: w.optimized,
     },
   )
@@ -290,6 +302,9 @@ let W: Program = {
   bools: false,
   twin: false,
   deep: false,
+  role: -1,
+  prints: 0,
+  names: false,
   others: 0,
   order: 0,
 }
@@ -460,7 +475,7 @@ function value(e: Ex): Opnd {
   }
   if e.op == "call" {
     const r = if W.wideCalls[e.n] { R.l } else { R.i }
-    const got = call(r, GIVEN + W.others + place(W, e.n), [r], [wider(r, x)])
+    const got = call(r, given(W) + W.others + place(W, e.n), [r], [wider(r, x)])
     return pick(prim(R.b, "gt", got, wider(r, k(e.n))), () => k(1), () => x)
   }
   if e.op == "copy" { return add(x, k(W.bodies[e.n])) }
@@ -468,6 +483,10 @@ function value(e: Ex): Opnd {
   if e.op == "twin" { return copied(x) }
   if e.op == "rec" { return around(x) }
   if ["join", "grow", "at", "rem"].includes(e.op) { return asked(e, x) }
+  if e.op == "own" {
+    // The first of the two, called as any function.
+    return call(R.i, W.prints + W.order % 2, [R.i], [x])
+  }
   return if e.op == "text" { add(x, doubled()) } else { total(e, x, y) }
 }
 
@@ -521,6 +540,9 @@ function needs(e: Ex): UnitNeeds {
       bodies.push({ uyName: name, uyDigest: "\{W.bodies[i]}" })
     }
   }
+  if uses(e, "own", -1) {
+    callees.push({ ulName: DIGITS[0], ulParams: [R.i], ulRet: R.i })
+  }
   const listed = uses(e, "list", -1) || uses(e, "walk", -1)
   return {
     unDigest: shown(e),
@@ -539,9 +561,18 @@ function needs(e: Ex): UnitNeeds {
 
 // ── one thing changed ──
 
-const CHANGES = 12
+const CHANGES = 13
 const EDIT = 7
-const NOTHING = 11
+const ROLE = 11
+const NOTHING = 12
+// Which function gives digits, and how many prints there are, in a program that has what `e` asks for.
+function roleFor(e: Ex): i32 {
+  return if uses(e, "join", -1) { rnd(2) } else { rnd(3) - 1 }
+}
+function printsFor(e: Ex): i32 {
+  if uses(e, "rem", -1) { return 6 + rnd(2) }
+  return if uses(e, "join", -1) || rnd(3) > 0 { 4 + rnd(4) } else { 0 }
+}
 // `w` with `what` changed, and with it everything that `e`'s key is meant to leave out.
 function changed(w: Program, e: Ex, what: i32): Program {
   const at = rnd(3)
@@ -562,6 +593,9 @@ function changed(w: Program, e: Ex, what: i32): Program {
     bools: w.bools != flips(8, "null"),
     twin: w.twin != flips(9, "twin"),
     deep: w.deep != flips(10, "rec"),
+    role: if what == ROLE { if w.role == 0 { 1 } else { 0 } } else if uses(e, "own", -1) { w.role } else { roleFor(e) },
+    prints: printsFor(e),
+    names: rnd(2) == 0,
     others: rnd(80),
     order: rnd(6),
   }
@@ -572,7 +606,7 @@ function blindKey(store: UnitStore, n: UnitNeeds, what: i32): string {
   const m: UnitNeeds = {
     unDigest: if what == EDIT { "" } else { n.unDigest },
     unMapDeletes: what != 0 && n.unMapDeletes,
-    unStorage: if what == 4 || what > EDIT && what < NOTHING { [] } else { n.unStorage },
+    unStorage: if what == 4 || what > EDIT && what < ROLE { [] } else { n.unStorage },
     unParams: if what == 2 { [] } else { n.unParams },
     unRet: n.unRet,
     unGlobals: n.unGlobals,
@@ -583,6 +617,7 @@ function blindKey(store: UnitStore, n: UnitNeeds, what: i32): string {
     unFlat: if what == 3 { [] } else { n.unFlat },
   }
   const key = unitKey(store, m)
+  if what == ROLE { return key.split("1:I").join("0:") }
   return if what == 6 { key.split("1:O").join("0:") } else { key }
 }
 
@@ -626,6 +661,9 @@ it("uses kept code exactly where a fresh build gives the same", () => {
       bools: rnd(2) == 0,
       twin: rnd(2) == 0,
       deep: rnd(2) == 0,
+      role: roleFor(e),
+      prints: printsFor(e),
+      names: rnd(2) == 0,
       others: rnd(80),
       order: rnd(6),
     }
@@ -667,20 +705,26 @@ it("uses kept code exactly where a fresh build gives the same", () => {
 
 // ── what is refused ──
 
-const PLAIN: Program = {
-  deletes: false,
-  bodies: [0, 0, 0],
-  split: false,
-  flat: false,
-  wide: false,
-  wideCalls: [false, false, false],
-  optimized: false,
-  bools: false,
-  twin: false,
-  deep: false,
-  others: 0,
-  order: 0,
+function basic(prints: i32, role: i32): Program {
+  return {
+    deletes: false,
+    bodies: [0, 0, 0],
+    split: false,
+    flat: false,
+    wide: false,
+    wideCalls: [false, false, false],
+    optimized: false,
+    bools: false,
+    twin: false,
+    deep: false,
+    role,
+    prints,
+    names: false,
+    others: 0,
+    order: 0,
+  }
 }
+const PLAIN = basic(0, -1)
 const CALL: Ex = { op: "call", n: 1, xs: [{ op: "x", n: 0, xs: [] }] }
 
 // Why `CALL` can't be kept once `spoil` has changed its needs.
@@ -701,13 +745,13 @@ it("keeps nothing whose needs are not all listed", () => {
     "the storage of variable",
   )
   expect(refused((n) => { n.unCallees.pop() })).toEqual(
-    "callee 9 is not listed as it is called",
+    "callee 3 is not listed as it is called",
   )
   expect(refused((n) => { n.unCallees[0].ulParams = [R.l] })).toEqual(
-    "callee 9 is not listed as it is called",
+    "callee 3 is not listed as it is called",
   )
   expect(refused((n) => { n.unCallees[0].ulRet = R.l })).toEqual(
-    "callee 9 is not listed as it is called",
+    "callee 3 is not listed as it is called",
   )
 })
 
@@ -1003,4 +1047,39 @@ it("says what a module lacks that kept code names", () => {
   const l = unitLinkOpen(unitStoreNew())
   unitLink(l, u)
   expect(l.ukWhy.slice(0, 17)).toEqual("the module has no")
+  // An integer's digits, from a function that this module gives no such part.
+  W = basic(7, 0)
+  open(W)
+  const join: Ex = { op: "join", n: 1, xs: [{ op: "x", n: 0, xs: [] }] }
+  const store = unitStoreNew()
+  expect(unitMake(store, made(join), needs(join)).kuWhy).toEqual("")
+  W = basic(7, -1)
+  open(W)
+  const found = unitKept(store, "f", needs(join))
+  if found == null { fail("its needs are the same") }
+  const l2 = unitLinkOpen(store)
+  unitLink(l2, found)
+  expect(l2.ukWhy).toEqual("the module has no `toStringI64Into`")
+})
+
+it("stops a module whose prints are not in their place", () => {
+  const why = (funcs: string[], imports: i32) => {
+    const m = bare(funcs)
+    m.umImports = imports
+    unitsOpen(m)
+    return unitLinkOpen(unitStoreNew()).ukWhy
+  }
+  expect(why([...PRINTS, "f"], 7)).toEqual("")
+  expect(why([...PRINTS.slice(0, 4), PRINTS[5], "f"], 5)).toEqual("")
+  const few = "it does not import the first four prints"
+  expect(why([...PRINTS.slice(0, 3), "f"], 3)).toEqual(few)
+  expect(why([...PRINTS, "f"], 6)).toEqual(few)
+  const out = (p: string) => "its import " + p + " is out of its place"
+  expect(why([PRINTS[1], PRINTS[0], PRINTS[2], PRINTS[3], "f"], 4)).toEqual(
+    out(PRINTS[1]),
+  )
+  expect(why(["f", ...PRINTS.slice(0, 4)], 5)).toEqual(out(PRINTS[3]))
+  expect(why([...PRINTS.slice(0, 4), "g", PRINTS[4], "f"], 6)).toEqual(
+    out(PRINTS[4]),
+  )
 })

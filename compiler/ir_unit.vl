@@ -6,6 +6,7 @@ import {
   DWiden,
   IrFn,
   IrNode,
+  OStr,
   Opnd,
   RAtomic,
   RCall,
@@ -155,17 +156,20 @@ let uWhy = ""
 export function unitModule(): UnitModule { return uModule }
 export function unitModuleWhy(): string { return uWhy }
 
+// What a unit's code reads beside its `IrFn` is in the store's key, has a name that `unitLink` looks up in
+// each module, or is fixed; each line that sets some says which. The page lists what is set elsewhere.
+
 // Starts module `m`: every rep and heap type of an earlier one is gone. Shared helpers take the
 // function indexes after its own.
 export function unitsOpen(m: UnitModule) {
-  fnrepDecidedReset()
-  repScalarsOpen(() => { emitProgramReset(-1) })
-  irRefInstall()
-  uModule = m
-  unitSession = unitSession + 1
-  uTypeNames = []
-  uTypeAt = Map()
-  uWhy = ""
+  fnrepDecidedReset() // fixed: as at the start of any compile
+  repScalarsOpen(() => { emitProgramReset(-1) }) // fixed: the same
+  irRefInstall() // fixed: it always sets the same hooks
+  uModule = m // name, but for `umOptimized`: key
+  unitSession = unitSession + 1 // fixed: no code reads it
+  uTypeNames = [] // name
+  uTypeAt = Map() // name
+  uWhy = "" // fixed: no code reads it
   for names in [m.umFuncs, m.umGlobals, m.umSlots] {
     const seen: {[string]: boolean} = Map()
     for n in names {
@@ -175,19 +179,31 @@ export function unitsOpen(m: UnitModule) {
       seen[n] = true
     }
   }
-  gMapSetFnBase = m.umFuncs.length
-  gOptimized = if m.umOptimized { 1 } else { 0 }
-  gHelpsOnAsk = true
-  fmtScratchLen = UNIT_HOLES * HOLE_BYTES
-  gSynthBase = m.umGlobals.length
-  tplIntoGive(m.umIntText)
-  const at = PRINTS.map((p) => m.umFuncs.indexOf(p))
-  gImports = if at[0] == 0 && at[1] == 1 && at[2] == 2 && at[3] == 3 { 4 } else { 0 }
-  gNeedsI64Print = at[4] == 4
-  gNeedsF64Print = at[5] >= 0
-  gF64PrintIdx = at[5]
-  gNeedsF32Print = at[6] >= 0
-  gF32PrintIdx = at[6]
+  // The prints it imports are its first functions, in `PRINTS`' order, the first four or none.
+  let prints = 0
+  for p, i in PRINTS {
+    const at = m.umFuncs.indexOf(p)
+    if at >= 0 && (at != prints || prints < i && prints < 4) {
+      uWhy = "its import " + p + " is out of its place"
+    }
+    if at >= 0 { prints = prints + 1 }
+  }
+  if prints > 0 && prints < 4 || prints > m.umImports {
+    uWhy = "it does not import the first four prints"
+  }
+  if m.umIntText >= m.umFuncs.length { uWhy = "it has no function `umIntText`" }
+  gMapSetFnBase = m.umFuncs.length // name: a helper's number
+  gSynthBase = m.umGlobals.length // name: an asked global's number
+  gOptimized = if m.umOptimized { 1 } else { 0 } // key
+  gHelpsOnAsk = true // fixed: here
+  fmtScratchLen = UNIT_HOLES * HOLE_BYTES // fixed: here, and `strNotBare` keeps to it
+  tplIntoGive(m.umIntText) // name: `i`
+  gImports = if prints > 0 { 4 } else { 0 } // name: a print's, which the module must import
+  gNeedsI64Print = m.umFuncs.indexOf(PRINTS[4]) >= 0 // name: the same
+  gF64PrintIdx = m.umFuncs.indexOf(PRINTS[5]) // name: the same
+  gNeedsF64Print = gF64PrintIdx >= 0 // name: the same
+  gF32PrintIdx = m.umFuncs.indexOf(PRINTS[6]) // name: the same
+  gNeedsF32Print = gF32PrintIdx >= 0 // name: the same
 }
 
 // The index of a new heap type called `name`, its entry still to come (`unitTypeSet`). Two types of one
@@ -406,7 +422,8 @@ export function unitCode(f: IrFn): UnitCode {
     }
   }
   for n, i in f.irNodes {
-    const why = nodeNotBare(f, n)
+    const tree = unitOpnds(n).some((o) => o is OStr && o.osAt >= 0)
+    const why = if tree { "has a text of a syntax tree" } else { nodeNotBare(f, n) }
     if why != "" {
       out.ucWhy = "node " + i32ToStr(i) + " " + why
       return out

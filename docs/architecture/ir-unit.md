@@ -64,7 +64,9 @@ is a signed number (kind `heap`), so index 64 takes two bytes there and one else
 hole with a kind and a name. `nameOf` names an index by asking for each thing there is by name until one
 has that index, so a name that a unit holds can always be asked for in a later module. A global that code asked for is
 named by its text, by its append's place and end, by the type of an empty block, or as the digits' scratch
-or one of a failing index's two. An index with no name refuses the unit.
+or one of a failing index's two. The module's `toStringI64Into` is named by that part (`i`), so kept code
+calls the one this module has, and a module with none stops; where a unit also calls that function itself,
+the key says so. An index with no name refuses the unit.
 
 **The key.** `unitKey` turns a `UnitNeeds` into one text; `unitKept` answers kept code only where the
 text is the same. `UnitNeeds` has no optional field, so a producer states each:
@@ -92,10 +94,28 @@ the key: a store lives in one compiler's memory.
 
 `unitMake` refuses a unit whose signature, variables, nodes, operands, globals, calls or named heap types
 the needs don't cover, and `unitCode` one that calls a function of the module by a raw operation, which
-states no signature. The functions the lowering calls by itself, the prints and `toStringI64Into`, are not
-listed: each has one signature, and the producer gives it one name in every module. Two reps with one graph are refused too. `unitLinkRest` stops the module where a rep's
+states no signature. The
+prints the lowering calls by itself are not listed: `unitsOpen` stops a module that imports them anywhere
+but first and in order. Two reps with one graph are refused too. `unitLinkRest` stops the module where a rep's
 notes changed after a key was made from them. The needs are held against storage, and the `IrFn` holds no
 type name: see the gap below.
+
+**What the lowering reads beside the unit.** Each setting is in the key, has a name that is looked up in
+each module, or is fixed:
+
+| Setting | How kept code answers for it |
+|---|---|
+| what `unitsOpen` sets | said on each line there; a test refuses a line that says nothing |
+| what a unit asks for: reps, heap types, helpers, asked globals (`gTailFnRows`, `gSynthKind`, `mAllocKind`, the storage notes) | names; a rep and its notes through the key's graphs |
+| the rest of the emitter's state | fixed: `emitProgramReset`, which `unitsOpen` runs, gives each its start value, and only a whole program's passes change it |
+| the lowering's own state (`lw…`, `fb…`, `curBuf`) | fixed: written before it is read in each unit, or put back after use |
+| the hooks (`irBoundsRuleHook` and the like) | fixed: `irRefInstall` sets each to its one function |
+| the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
+| the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit's types and nodes are -1 |
+| the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and the random check varies the first two |
+
+The rows come from a recording of every module variable that is read inside `unitCode` and the helpers' and
+entries' writers before that call writes it.
 
 **The module.** `unitLinkOpen`, `unitLink` for each function in index order, then `unitLinkRest`. Heap
 types, shared helpers and the globals the code asks for are numbered as the kept code first names them (a
@@ -117,6 +137,8 @@ its functions were kept from an earlier module.
   `storedRetagFits`.
 - **Producer of a unit's needs:** the caller. `compiler/ir_unit_store.vl:unitKey` is their one reader for the
   key, and `notListed` holds them against the `IrFn`.
+- **Names of asked-for globals:** `compiler/ir_unit_store.vl:globalName` is their one producer; `globalAsk`
+  and `linkIndex` read them.
 - **`IrFn.irUnit`** marks a unit, and `gHelpsOnAsk` a module of them, whose helpers and globals are
   given where first asked for.
 - **Facts on the operation**, given by the producer where today's builder gives a syntax node:
@@ -134,7 +156,7 @@ one.
 `tests/vl/ir_unit_store.test.vl` lowers random functions, each in two programs. The second has one thing
 changed that the function depends on, and everything its key is meant to leave out: other type, function
 and global numbers, another order of types and functions, other storage for what it doesn't use, another
-function lowered before it. Wherever the key is the same, kept code is compared with fresh code; where only
+function lowered before it, other prints, another function in the part of `toStringI64Into`. Wherever the key is the same, kept code is compared with fresh code; where only
 the second kind changed, the key must be the same. For each row of the key, and `-O`, a key blind to it
 must be caught using old code.
 

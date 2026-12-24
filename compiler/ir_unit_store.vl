@@ -83,7 +83,8 @@ import {
 // type; one no code names is left out of the module.
 
 // A name's first letter says what it is: `f` an own function, `h` a shared helper, `g` one that grows a
-// list, `c` one that copies its block; `t` an own type, `r` a runtime's; `o` an own global, `s` a text,
+// list, `c` one that copies its block; `t` an own type, `r` a runtime's; `i` the module's
+// `toStringI64Into`; `o` an own global, `s` a text,
 // `b` and `e` an append's buffer and frontier, `d` the digits' scratch, `n` a type's empty block.
 
 const RUNTIME: RuntimeType[] = [
@@ -202,7 +203,7 @@ function nameOf(k: WasmRefKind, ix: i32): string {
   const m = unitModule()
   return match k {
     "type" | "heap" => typeName(ix)
-    "func" => if ix < m.umFuncs.length { "f" + m.umFuncs[ix] } else { helperName(ix) }
+    "func" => if ix == m.umIntText { "i" } else if ix < m.umFuncs.length { "f" + m.umFuncs[ix] } else { helperName(ix) }
     "global" => if ix < m.umGlobals.length { "o" + m.umGlobals[ix] } else { globalName(ix - m.umGlobals.length) }
     "slot" => if ix < m.umSlots.length { m.umSlots[ix] } else { "" }
     "data" => ""
@@ -388,7 +389,13 @@ function keyText(store: UnitStore, n: UnitNeeds): KeyText {
   end()
   for t in n.unTypes { row(t, [-2 - unitTypeNamed(t)]) }
   end()
-  for c in n.unCallees { row(c.ulName, [...c.ulParams, c.ulRet]) }
+  // The module's `toStringI64Into` is named by its part in the module, also where the unit calls it itself.
+  const at = unitModule().umIntText
+  const text = if at < 0 { "" } else { unitModule().umFuncs[at] }
+  for c in n.unCallees {
+    name(if c.ulName == text { "I" } else { "" })
+    row(c.ulName, [...c.ulParams, c.ulRet])
+  }
   end()
   for c in n.unCopied {
     name(c.uyName)
@@ -514,17 +521,13 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   if c.ucWhy == "" && !codePiece(c.ucCode, c.ucRefs, p) {
     k.kuWhy = "an index in the code has no name"
   }
-  // The functions the lowering calls by itself, each always of one signature.
-  const m = unitModule()
-  const given = [...PRINTS]
-  if m.umIntText >= 0 { given.push(m.umFuncs[m.umIntText]) }
   for h in p.pcHoles {
     if k.kuWhy != "" { break }
     const own = h.hoName[0]
     const listed = match h.hoKind {
       "func" => own != 'f'
         || n.unCallees.some((x) => h.hoName == "f" + x.ulName)
-        || given.some((x) => h.hoName == "f" + x)
+        || PRINTS.some((x) => h.hoName == "f" + x)
       "type" | "heap" => own != 't' || t.ktGraphs.some((x) => x.grTypes.has(h.hoName))
       _ => true
     }
@@ -624,12 +627,13 @@ export function unitLinkRuntime(l: UnitLink, k: RuntimeType): i32 {
 function linkIndex(l: UnitLink, h: Hole): i32 {
   const name = h.hoName
   const own = name.slice(1, name.length)
+  const text = unitModule().umIntText
   return match h.hoKind {
     "type" | "heap" => linkType(l, name)
     "global" => if name[0] == 'o' { l.ukGlobals[own] ?? linkMiss(l, "global " + own) } else { askedAt(l.ukAsked, name) }
     "slot" => l.ukSlots[name] ?? linkMiss(l, "table slot for " + name)
     "data" => linkMiss(l, "data segment " + name)
-    "func" => if name[0] == 'f' { l.ukFuncs[own] ?? linkMiss(l, "function " + own) } else { askedAt(l.ukHelps, name) }
+    "func" => if name == "i" { if text >= 0 { text } else { linkMiss(l, "`toStringI64Into`") } } else if name[0] == 'f' { l.ukFuncs[own] ?? linkMiss(l, "function " + own) } else { askedAt(l.ukHelps, name) }
   }
 }
 
