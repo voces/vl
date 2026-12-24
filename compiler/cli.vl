@@ -11,7 +11,7 @@ import { findingSeverity } from "./finding_sev"
 import { engineFailOffset } from "./engine_msg"
 import { setTestEmitRefusal } from "./emit_state"
 import { tokenize } from "./lexer"
-import { mapTypeEdits } from "./map_respell"
+import { codeToks, mapTypeEdits } from "./map_respell"
 import {
   strLess,
   strListDropLast,
@@ -3540,7 +3540,7 @@ function cliCollectFixes(src: string) {
   }
   const mark = cliFixEdits.length
   for c in clauses {
-    if impOff.some((o) => o > c.lb && o < c.rb) {
+    if cliAnyIn(impOff, c.lb, c.rb) {
       cliImportFixEdits(c, impOff, starts, "unused import")
     }
   }
@@ -3610,9 +3610,11 @@ function cliCollectFixes(src: string) {
   const maps = if cliFixPassRc == 1 { [] } else { mapTypeEdits(src, cliFixPassRc == 0) }
   for m in maps {
     const end = m.pos + m.len
-    if !cliFixEdits.some((e) => e.pos < end && e.pos + e.len > m.pos) {
-      cliPushFixRepl(m.pos, m.len, m.txt, "map type", starts)
+    let free = true
+    for e in cliFixEdits {
+      if e.pos < end && e.pos + e.len > m.pos { free = false }
     }
+    if free { cliPushFixRepl(m.pos, m.len, m.txt, "map type", starts) }
   }
   // Order the edits by start offset ascending, so `cliApplyFixEdits` can splice in one
   // forward pass and an edit's index stays stable across the verify trials.
@@ -3683,19 +3685,30 @@ function cliClauses(src: string): CliClause[] {
     }
     const lb = toks[i + 1].start
     const rb = toks[j].start
-    if j + 3 >= toks.length || src.slice(lb, rb).includes("/") { continue }
+    if j + 3 >= toks.length || strContains(src.slice(lb, rb), "/") { continue }
     const path = toks[j + 2]
     let e = j + 3
     if toks[e].text == ";" { e = e + 1 }
     if path.kind != "STRING" || path.line != toks[j].line { continue }
     if toks[e].kind != "NEWLINE" && e + 1 < toks.length { continue }
     const past = if e + 1 < toks.length { toks[e].start } else { src.length }
-    const kept = src.slice(path.start + path.text.length, past).includes("/")
+    const kept = strContains(
+      src.slice(path.start + path.text.length, past),
+      "/",
+    )
     const end = if kept { -1 } else { past + toks[e].text.length }
     const spec = path.text.slice(1, path.text.length - 1)
     out.push({ lb, rb, at: path.start + 1, spec, end, names })
   }
   return out
+}
+
+// Whether an offset in `offs` falls in `lo` to `hi`.
+function cliAnyIn(offs: i32[], lo: i32, hi: i32): boolean {
+  for o in offs {
+    if o >= lo && o <= hi { return true }
+  }
+  return false
 }
 
 // The first of `clauses` that imports from `spec`.
@@ -3717,8 +3730,12 @@ function cliImportFixEdits(
   what: string,
 ) {
   const specs = c.names
-  const unused = specs.map((sp) => offs.some((o) => o >= sp.at && o <= sp.end))
-  const lastKept = unused.lastIndexOf(false)
+  const unused: boolean[] = []
+  let lastKept = -1
+  for sp, j in specs {
+    unused.push(cliAnyIn(offs, sp.at, sp.end))
+    if !unused[j] { lastKept = j }
+  }
   if lastKept < 0 {
     if c.spec.slice(0, 4) != "std:" || c.end < 0 { return 0 }
     const st = starts[cliLineOfOff(starts, c.lb) - 1]
@@ -3968,10 +3985,12 @@ function cliDecOf(s: string): i32 {
 function cliZeroBytesEdit(src: string, starts: i32[], so: i32, eo: i32) {
   const call = src.slice(so, eo)
   if call.slice(0, 7) != "filled("
-    || ["//", "\"", "'"].some((s) => call.includes(s)) {
+    || strContains(call, "//")
+    || strContains(call, "\"")
+    || strContains(call, "'") {
     return 0
   }
-  const toks = tokenize(call).tokens.filter((t) => t.kind != "NEWLINE")
+  const toks = codeToks(call)
   const commas: i32[] = []
   let depth = 0
   for t, i in toks {
