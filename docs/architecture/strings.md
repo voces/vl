@@ -92,7 +92,7 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 
 ## Interface
 
-- **Producers** (write the fact): `compiler/emit_state.vl:sTy` and `compiler/emit_state.vl:sBackTy`
+- **Producers** (write the fact): `compiler/gen_state.vl:sTy` and `compiler/gen_state.vl:sBackTy`
   mint the representation; `compiler/ir_build.vl:strChainPartAt` decides which chain parts are
   rendered in place (`RStrOp.soHoles`, by `compiler/tpl_hole.vl:tplIntHoleArg`); `compiler/emit_sections.vl:collectStrPool` builds literals;
   `compiler/emit_plan_union.vl:strAccScan` and `compiler/emit_plan_union.vl:strAccScanStart` decide which
@@ -113,7 +113,7 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 
 ## Entry points
 
-- `compiler/emit_state.vl:sTy`: the string header heap type, minting the string trio on first ask.
+- `compiler/gen_state.vl:sTy`: the string header heap type, minting the string trio on first ask.
 - `compiler/ir_helper.vl:irStrHashFnCode`: the memoised hash every string-keyed map reads.
 - `compiler/ir_helper.vl:irStrConcatFnCode`: the two-part concat the fused and cached forms replace.
 - `compiler/ir_helper.vl:irStrIndexOfFnCode`: the substring search behind `indexOf`, `includes` and `std:str`'s.
