@@ -46,8 +46,11 @@ empty list ([containers](containers.md)), and the uses of the result give it a t
 of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `grows` refuses a function
 that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
 
-**Refusals.** A fault holds facts, not words: its kind, its node or token, and the types it names.
-`compiler/core/words.vl:words` alone makes the message.
+**Refusals.** A fault is a question the program answers badly, at a place
+(`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
+name: a type, a count, a written name, another node. A step reports one with
+`compiler/core/values.vl:fault`, and `compiler/core/words.vl:words` alone makes the message. A new
+question is a name in its record's `q`, and `words.vl` doesn't compile until it has a sentence for it.
 
 ## What a function's code holds of other declarations
 
