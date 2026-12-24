@@ -1,0 +1,163 @@
+import {
+  emitFail,
+  fbI32Bin,
+  fbI32Const,
+  fbLocalGet,
+  fbSelect,
+  njConvert,
+} from "./emit_bytes"
+import { lzp } from "./emit_lazy_plans"
+import {
+  gEmitNames,
+  gEmitSrcMap,
+  svDstOn,
+  svPairOn,
+  svPairs,
+} from "./gen_state"
+import { VKind } from "./value_kinds"
+import { ALLOC_LIT_CHUNK, NEW_FIXED_MAX, gConstExprEmit } from "./gen_state"
+
+// `gen_ops.vl` — small decisions and instruction runs the writers of a module share, none of which
+// asks a type or a syntax tree.
+
+// How many elements a list literal builds with one `array.new_fixed`, fewer where each allocates
+// (`alloc`, a string or ref list); a longer one stores its elements one by one.
+export function listLitCap(alloc: boolean): i32 {
+  return if alloc { allocLitChunk() } else { NEW_FIXED_MAX }
+}
+
+// The cap of a string or ref literal here: a constant initializer has no locals to store its
+// elements through, and `isConstInit` admits one only within the operand cap.
+export function allocLitChunk(): i32 {
+  if gConstExprEmit { return NEW_FIXED_MAX }
+  return ALLOC_LIT_CHUNK
+}
+
+// The longest literal compared byte by byte in place of calling `__str_eq__`.
+const STR_EQ_INLINE_BYTES = 2
+
+// The form a string compare with a literal of `n` bytes takes: 1 a length test alone; 2 its bytes
+// compared in place; 3 the `__str_eq__` call under the length test, the one form that writes the
+// literal. Each holds the other operand in the string-op frame's last slot.
+export function strEqLitForm(n: i32): i32 {
+  if n == 0 { return 1 }
+  return if n <= STR_EQ_INLINE_BYTES { 2 } else { 3 }
+}
+
+// the scalar sibling of `emitRefListWidenTop`: same loop, a numeric convert where
+// the ref version boxes. Exactly the three lossless widenings VL's scalar assignability
+// admits (i32→i64, i32→f64, f32→f64) over the full source/destination grid — every other
+// pair is a design rejection, outside clause 2. Returns the opcode, or -1 for a decline (never an error).
+export function scalarWidenConvOp(srcKind: VKind, dstKind: VKind): i32 {
+  match srcKind {
+    "i32" => {
+      match dstKind {
+        "i64" => {
+          return 172
+        }
+        "f64" => {
+          return 183
+        }
+        // No other destination is a lossless widening of i32.
+        "i32" | "struct" | "list" | "str" | "union" | "reflist" | "map" | "strlist" | "variant" | "nulvariant" | "nulstruct" | "f64list" | "f32" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulreflist" | "nulclosure" | "i64list" | "f32list" | "v128list" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" | "u8list" | "v128" => {}
+      }
+      return -1
+    }
+    "f32" => {
+      match dstKind {
+        "f64" => {
+          return 187
+        }
+        // No other destination is a lossless widening of f32.
+        "i32" | "struct" | "list" | "str" | "union" | "reflist" | "map" | "strlist" | "variant" | "nulvariant" | "nulstruct" | "i64" | "f64list" | "f32" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulreflist" | "nulclosure" | "i64list" | "f32list" | "v128list" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" | "u8list" | "v128" => {}
+      }
+    }
+    // No other source kind widens.
+    "struct" | "list" | "str" | "union" | "reflist" | "map" | "strlist" | "variant" | "nulvariant" | "nulstruct" | "i64" | "f64" | "f64list" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulreflist" | "nulclosure" | "i64list" | "f32list" | "v128list" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" | "u8list" | "v128" => {}
+  }
+  return -1
+}
+
+// The view pair (`svPairOn`) serving a `src` list read as a `dst` one, or -1 where none is built.
+// The three pairs are exactly the three converts `scalarWidenConvOp` names, in its order.
+export function svPairOfKinds(src: VKind, dst: VKind): i32 {
+  const op = scalarWidenConvOp(src, dst)
+  const ops = [172, 183, 187]
+  let p = 0
+  while p < ops.length {
+    if ops[p] == op && svPairOn(p) { return p }
+    p = p + 1
+  }
+  return -1
+}
+
+// The view destination a scalar list of element `k` reads as (0 `i64`, 1 `f64`), or -1 where
+// no view of that element is built: `k` is a destination exactly when an `i32` widens to it.
+export function svDstOfKind(k: VKind | null): i32 {
+  if svPairs == 0 || k == null { return -1 }
+  const d = svPairOfKinds("i32", k)
+  if d == 0 { return 0 }
+  if svDstOn(1) && scalarWidenConvOp("i32", k) == 183 { return 1 }
+  return -1
+}
+
+// Whether wasm local `loc` holds an `is` arm's empty `K[]` this frame's `listFitShadowSet` stored.
+export function listFitShadowHolds(loc: i32): boolean {
+  for f in lzp.fits {
+    if f.local == loc { return true }
+  }
+  return false
+}
+
+// Whether element reads bank their own rows: names and the source map are emitted.
+export function idxSpanOn(): boolean {
+  return gEmitNames != 0 && gEmitSrcMap != 0
+}
+
+// Whether element reads note their rows: for the `vl-src` section.
+export function idxRowsOn(): boolean { return idxSpanOn() }
+
+// Emit `clamp(idx, len)` where `idx` is in i32 local `idxL` and `len` in local
+// `lenL`, leaving the clamped value on the stack — JS slice semantics: a negative
+// index counts from the end (`len + idx`, floored at 0), a non-negative index is capped
+// at `len` (`idx < 0 ? max(len+idx, 0) : min(idx, len)`), built from `select`.
+export function emitClampIdx(idxL: i32, lenL: i32) {
+  // negCase = max(len+idx, 0) = select( len+idx, 0, (len+idx) > 0 )
+  fbLocalGet(lenL)
+  fbLocalGet(idxL)
+  fbI32Bin(106) // i32.add → (len+idx)  [the `a` value]
+  fbI32Const(0) // i32.const 0          [the `b` value]
+  fbLocalGet(lenL)
+  fbLocalGet(idxL)
+  fbI32Bin(106) // i32.add → (len+idx)
+  fbI32Const(0) // i32.const 0
+  fbI32Bin(74)  // 0x4a i32.gt_s → (len+idx) > 0   [cond]
+  fbSelect()    // → negCase on stack
+  // nonNegCase = min(idx, len) = select( idx, len, idx < len )
+  fbLocalGet(idxL) // a = idx
+  fbLocalGet(lenL) // b = len
+  fbLocalGet(idxL)
+  fbLocalGet(lenL)
+  fbI32Bin(72)     // 0x48 i32.lt_s → idx < len   [cond]
+  fbSelect()       // → nonNegCase on stack
+  // result = select( negCase, nonNegCase, idx < 0 )
+  // Stack currently: [negCase, nonNegCase]; push cond then select.
+  fbLocalGet(idxL)
+  fbI32Const(0) // i32.const 0
+  fbI32Bin(72)  // 0x48 i32.lt_s → idx < 0
+  fbSelect()    // → clamped value
+  return 0
+}
+
+// The one instruction that widens a value of kind `src` to kind `dst` (1 i32, 3 i64, 4 f64, 5 f32),
+// `njConvert`'s, which numbers `i32` 0: none for the same kind. Returns 0, or -1 for a pair that
+// narrows, since a delivery only widens.
+export function emitNumOpOf(src: i32, dst: i32): i32 {
+  if src == dst { return 0 }
+  if dst <= 1 || src == 4 {
+    return emitFail(
+      "emitProgram: a numeric delivery records a pair no widening converts",
+    )
+  }
+  return njConvert(if src == 1 { 0 } else { src }, dst)
+}
