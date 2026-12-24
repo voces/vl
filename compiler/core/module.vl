@@ -1,7 +1,7 @@
 // The walk of a program: each module's declarations and top level, and each function that a call
 // asked for.
 
-import { Fault, Spot, faultAt } from "./asked"
+import { AskedFit, Fault, Spot, faultAt } from "./asked"
 import { newKeptCode } from "./kept"
 import {
   FuncDecl,
@@ -540,9 +540,10 @@ function checkExport(
   }
   for t, p in sig.params {
     if t >= 0 { continue }
-    const right = typesOfUses(run, home, name, at, sig, p)
-    // Where no guess is right it takes a list or a record, which says nothing here.
-    if right.length == 0
+    const uses = usesOf(run, home, name, at, sig, p)
+    const right = uses.right
+    if uses.unbuilt
+      || uses.wanted >= 0
       || right.some((g) => right.every((o) => widens(o, g))) {
       continue
     }
@@ -550,27 +551,42 @@ function checkExport(
       faultAt(
         f.fnParams[p],
         {
-          q: "export",
+          q: if uses.apart { "export apart" } else { "export" },
           name: shown,
           param: sig.names[p],
-          fits: if right.length == GUESSES.length { [] } else { right },
+          fits: if uses.apart { uses.wants } else if right.length > GUESSES.length { [] } else { right },
         },
       ),
     )
   }
 }
 
-// The guesses that the body of function `name` of `home` takes as its parameter `p`.
-function typesOfUses(
+// What the body of a function takes as a parameter: the guesses that are `right`, or, where none is,
+// the types that its uses want. `wanted` is the only one of those, or -1, and `apart` says that they
+// are several. `unbuilt` says that the core does not compile the body yet.
+type Uses = {
+  right: i32[],
+  wants: i32[],
+  wanted: i32,
+  apart: boolean,
+  unbuilt: boolean,
+}
+
+// How the body of function `name` of `home` uses its parameter `p`.
+function usesOf(
   run: Run,
   home: Module,
   name: string,
   node: i32,
   sig: Signature,
   p: i32,
-): i32[] {
+): Uses {
   const right: i32[] = []
-  for g in GUESSES {
+  const wants: i32[] = []
+  let other = false
+  let unbuilt = false
+  const list = listOf(run.ts, I32, false)
+  for g in GUESSES.concat([list]) {
     // The others stay open, so that only this one is asked about.
     const given = sig.params.map((t) => if t < 0 { NEVER } else { t })
     given[p] = g
@@ -587,11 +603,24 @@ function typesOfUses(
       false,
     )
     walkAsked(run)
-    if calledFrom(run.all, [i]).every((c) => c.faults.length == 0) {
-      right.push(g)
+    const wrong: Fault[] = []
+    for c in calledFrom(run.all, [i]) { wrong.push(...c.faults) }
+    if wrong.length == 0 { right.push(g) }
+    for f in wrong {
+      const a = f.asked
+      if a.q == "unbuilt" { unbuilt = true }
+      if !(a is AskedFit) || a.q != "expected" { other = true }
+      else if !wants.includes(a.to) { wants.push(a.to) }
     }
   }
-  return right
+  return {
+    // A list of one type is as good as a list of any other.
+    right: if right.length == 1 && right[0] == list { [] } else { right },
+    wants,
+    wanted: if right.length == 0 && wants.length == 1 { wants[0] } else { -1 },
+    apart: right.length == 0 && wants.length > 1 && !other,
+    unbuilt,
+  }
 }
 
 // Whether every number of type `from` is one of type `to`.
