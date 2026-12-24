@@ -44,7 +44,9 @@ a slot of `K` gives" once two meet (`compiler/core/values.vl:oneOf`).
   at a narrower type takes only a value of that very type.
 - Where the receiver came out of a slot, other values may be in slots of that type. The walk logs the
   write (`Instance.writes`), and `compiler/core/writes.vl:brokenWrites` asks `brokenBy` about each once
-  all logs are closed.
+  all logs are closed. Each module is judged by its own logs and those of its imports, so an unrelated
+  module changes nothing. The fault is at the write, or at the put where an import writes, or at the
+  import where one import writes what another puts.
 
 **Several layouts.** A slot that is given records of several types is one plain reference. After the
 walk, `compiler/core/unit.vl` finds every read, write, index, length and `push` on such a value and
@@ -116,9 +118,8 @@ the same program without those fields.
 
 ## Gaps
 
-- A write that breaks a value put in the same slot is reported at the write, also where neither
-  module imports the other and only an importer brings the two together. That importer is the place
-  to report it.
+- Slots are told apart by their type's shape, so a write in one list counts for the records of every list of
+  that shape that the module or its imports fill.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
 - A map whose keys are records of several layouts is refused, and so is `m[k] += v`.
 - Lists of several types, equality and a value that may be null are refused.
