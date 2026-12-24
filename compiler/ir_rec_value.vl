@@ -4,27 +4,15 @@
 // return of which hands over fields returns them, and a module variable holding numbers is one
 // global per field. Then it rewrites the bodies.
 import { recHeapOf } from "./ir_reps"
-import { vidHeapIs } from "./emit_bytes"
-import { fnHasEnvParam } from "./emit_classify"
-import { fnSigIdxOfFn } from "./emit_closure_sites"
-import { initBitOf } from "./emit_plan_union"
-import { globalCellIsImmutable, globalIsNonConst } from "./emit_query"
-import { repNodeAt, repNodeKids, repRecordKidOf, repTyOf } from "./emit_rep"
-import { RMap, RNullable, RPrim, RRecord } from "./rep_node"
+import { repNodeAt, repNodeKids, repTyOf } from "./emit_rep"
+import { RPrim } from "./rep_node"
 import {
   SYNTH_FIELD,
-  fnValUsed,
   gOptimized,
-  gPromoOk,
   gSynthArg,
   gSynthBase,
   gSynthInit,
   gSynthKind,
-  globalStmts,
-  sFieldCount,
-  sFieldNames,
-  sFieldStart,
-  sHeapIdx,
 } from "./emit_state"
 import {
   IrFn,
@@ -58,9 +46,9 @@ import {
   ovOf,
 } from "./ir"
 import { IrDu, irDuDefKinds, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
-import { cloLifted } from "./ir_lift"
-import { heldInLocal, hiddenVars } from "./ir_rec_sroa"
+import { hiddenVars } from "./ir_rec_sroa"
 import {
+  recFacts,
   recHasKin,
   recTouched,
   recWrites,
@@ -78,9 +66,8 @@ import {
 } from "./ir_rec_sig"
 import { i32ListHas, strListHas } from "./listutil"
 
-// The most fields a record is split into, returns as results or holds in globals, and the most
-// parameters a function has before and after. Engines cap both a signature and a frame.
-const MAX_FIELDS = 64
+// The most fields a record returns as results or holds in globals, and the most parameters a function
+// has before and after. Engines cap both a signature and a frame.
 const MAX_RESULTS = 8
 const MAX_PARAMS = 64
 const MAX_SPLIT_PARAMS = 128
@@ -95,8 +82,7 @@ let cellBase: {[i32]: i32} = Map()
 // The rep of a value there is none of (`recValuePlan`).
 let noRep = -1
 
-// By record rep, the heap slot of each kid (`slotsOf`).
-let slotsMemo: {[i32]: i32[]} = Map()
+const NO_SLOTS: i32[] = []
 
 // Whether the module's records may travel as their fields, so a kept unit is rewritten after it is
 // built.
@@ -107,7 +93,6 @@ export function recValueReset() {
   recWritesReset()
   cellRep = Map()
   cellBase = Map()
-  slotsMemo = Map()
   noRep = -1
   return 0
 }
@@ -132,41 +117,7 @@ function isNumbers(r: i32): boolean {
 // The heap slot of each kid of record rep `r`; none where no local may hold a field, or where the
 // record is more than its fields.
 function slotsOf(r: i32): i32[] {
-  const had = slotsMemo[r]
-  if had != null { return had }
-  const out = slotsNow(r)
-  slotsMemo[r] = out
-  return out
-}
-
-function slotsNow(r: i32): i32[] {
-  const n = repNodeAt(r)
-  if !(n is RRecord) || n.rrVariant || n.rrFields.length > MAX_FIELDS {
-    return []
-  }
-  for k in n.rrFields {
-    const kn = repNodeAt(k)
-    const inner = if kn is RNullable { repNodeAt(kn.rnInner) } else { kn }
-    if inner is RMap || !heldInLocal(k) { return [] }
-  }
-  const h = recHeapOf(r)
-  if h < 0 || vidHeapIs(h) { return [] }
-  let out: i32[] = []
-  for x in 0 until sHeapIdx.length {
-    if sHeapIdx[x] != h || sFieldCount[x] != n.rrFields.length { continue }
-    const at = n.rrFields.map((_k) => -1)
-    for s in 0 until sFieldCount[x] {
-      const k = repRecordKidOf(r, repTyOf(r), sFieldNames[sFieldStart[x] + s])
-      if k >= 0 { at[k] = s }
-    }
-    if i32ListHas(at, -1) { continue }
-    // Rows that share the heap agree on where each field is.
-    for s, k in out {
-      if at[k] != s { return [] }
-    }
-    out = at
-  }
-  return out
+  return recFacts.rfPlaces[r]?.rpSlots ?? NO_SLOTS
 }
 
 function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
@@ -350,13 +301,10 @@ function paramOf(b: Body, v: i32): i32 {
 
 // Whether every caller of function `pos` is a direct call the plan sees, and its signature is its
 // parameters and result alone.
-function isOpen(pos: i32, f: IrFn, exported: i32[]): boolean {
-  return !i32ListHas(exported, pos)
-    && !fnHasEnvParam(pos)
-    && !cloLifted(pos)
+function isOpen(pos: i32, f: IrFn): boolean {
+  return (recFacts.rfOpen[pos] ?? false)
     && f.irRetExtra.length == 0
     && !f.irThunk
-    && !(fnValUsed && fnSigIdxOfFn(pos) >= 0)
 }
 
 // Notes what function `pos` may pass and return as fields, before anything is ruled out.
@@ -417,10 +365,7 @@ function noteCell(g: i32, rep: i32, plain: boolean, bad: {[i32]: boolean}) {
     || !isNumbers(rep)
     || recTouched(recHeapOf(rep))
     || recHasKin(recHeapOf(rep))
-    || g < gPromoOk.length && gPromoOk[g] == 1
-    || initBitOf(g) >= 0
-    || !globalIsNonConst(globalStmts[g])
-    || globalCellIsImmutable(g)
+    || !(recFacts.rfCells[g] ?? false)
   ) {
     bad[g] = true
   } else {
@@ -642,20 +587,18 @@ function sweep(bs: Body[], or: Origins | null) {
 
 // Decides which records travel as their fields and rewrites the bodies, before any is lowered. `kept`
 // is every function's IR by position and `starts` every start body's; with one missing
-// (`complete` false) nothing changes. `exported` is the positions of the exported functions, `never`
-// the rep of a value there is none of.
+// (`complete` false) nothing changes. `never` is the rep of a value there is none of.
 export function recValuePlan(
   kept: {[i32]: IrFn},
   starts: IrFn[],
   complete: boolean,
-  exported: i32[],
   never: i32,
 ) {
   if !recValueOn() || !complete { return 0 }
   noRep = never
   const bs: Body[] = []
   for pos, f in kept {
-    if isOpen(pos, f, exported) { noteFn(pos, f) }
+    if isOpen(pos, f) { noteFn(pos, f) }
     bs.push(bodyOf(pos, pos, f))
   }
   for f, i in starts { bs.push(bodyOf(-1, -1 - i, f)) }
@@ -730,8 +673,6 @@ function fieldSym(f: IrFn, g: i32, i: i32, rep: i32): i32 {
 function remade(rep: i32, ls: i32[]): RMakeRec {
   const layout = ls.map((_l) => -1)
   for s, k in slotsOf(rep) { layout[s] = k }
-  let row = 0
-  while sHeapIdx[row] != recHeapOf(rep) { row = row + 1 }
   return {
     mrFields: ls.map((l): Opnd => ovOf(l)),
     mrLayout: layout,
@@ -739,7 +680,7 @@ function remade(rep: i32, ls: i32[]): RMakeRec {
     mrAt: -1,
     mrRow: -1,
     mrVariant: false,
-    mrBuiltRow: row,
+    mrBuiltRow: recFacts.rfPlaces[rep]?.rpRow ?? -1,
     mrSet: false,
   }
 }

@@ -6,8 +6,7 @@ import { BinExpr, nodeAt, unwrapParen } from "./ast"
 import { sharedFieldStorePlan } from "./emit_plan_union"
 import { repNodeAt, repNodeKids } from "./emit_rep"
 import { RNullable, RRecord } from "./rep_node"
-import { sHeapIdx, sSubbedAt, sSuperAt, variantHeap } from "./emit_state"
-import { vidHeapIs } from "./emit_bytes"
+import { variantHeap } from "./emit_state"
 import {
   IrFn,
   RCall,
@@ -25,6 +24,32 @@ import { irRhsEffect } from "./ir_effect"
 // What a function writes: record heaps, each by its root (`rootOf`), or any heap some function writes.
 type Wr = { wrHeaps: {[i32]: boolean}, wrAny: boolean, wrCalls: i32[] }
 
+// Where a record rep keeps each kid, by heap slot, and the first struct row of its heap.
+export type RecPlace = { rpSlots: i32[], rpRow: i32 }
+
+// What the passes ask about a program beside its IR, filled by whoever built it: by function, whether
+// every caller is a direct call the plan sees; the exported functions; by record heap, the heap it
+// extends; the reps whose records may be held as their fields; and by module variable, whether a global
+// per field can stand for it.
+export type RecFacts = {
+  rfOpen: {[i32]: boolean},
+  rfExports: i32[],
+  rfUp: {[i32]: i32},
+  rfPlaces: {[i32]: RecPlace},
+  rfCells: {[i32]: boolean},
+}
+
+export function noRecFacts(): RecFacts {
+  return {
+    rfOpen: Map(),
+    rfExports: [],
+    rfUp: Map(),
+    rfPlaces: Map(),
+    rfCells: Map(),
+  }
+}
+
+export let recFacts: RecFacts = noRecFacts()
 let writes: {[i32]: Wr} = Map()
 let touched: {[i32]: boolean} = Map()
 // Whether any record may be written or compared, as it may until `recWritesNote` has looked.
@@ -37,16 +62,7 @@ function rootOf(h: i32): i32 {
   const had = roots[h]
   if had != null { return had }
   let out = h
-  let x = 0
-  while x < sHeapIdx.length {
-    const up = if sHeapIdx[x] == out { sSuperAt(x) } else { -1 }
-    if up >= 0 {
-      out = sHeapIdx[up]
-      x = 0
-    } else {
-      x = x + 1
-    }
-  }
+  while recFacts.rfUp.has(out) { out = recFacts.rfUp[out] ?? -1 }
   roots[h] = out
   return out
 }
@@ -113,6 +129,7 @@ export function recWritesReset() {
   touched = Map()
   anyTouched = true
   roots = Map()
+  recFacts = noRecFacts()
   return 0
 }
 
@@ -128,17 +145,18 @@ function crosses(r: i32, seen: {[i32]: boolean}) {
   for k in repNodeKids(r) { crosses(k, seen) }
 }
 
-// Notes every body of the program: functions by position, start body `i` at `-1 - i`; `exported` is
-// the positions of the exported functions.
-export function recWritesNote(
-  kept: {[i32]: IrFn},
-  starts: IrFn[],
-  exported: i32[],
-) {
+// Starts over with the facts `fs`; every record counts as written until `recWritesNote` has looked.
+export function recFactsSet(fs: RecFacts) {
   recWritesReset()
+  recFacts = fs
+  return 0
+}
+
+// Notes every body of the program: functions by position, start body `i` at `-1 - i`.
+export function recWritesNote(kept: {[i32]: IrFn}, starts: IrFn[]) {
   anyTouched = false
   const seen: {[i32]: boolean} = Map()
-  for p in exported {
+  for p in recFacts.rfExports {
     const f = kept[p]
     if f == null {
       anyTouched = true
@@ -185,12 +203,11 @@ export function recWrites(pos: i32, h: i32): boolean {
     || w.wrAny && recTouched(h)
 }
 
-// Whether a record at heap `h` may be more than its fields: a tag, or a type that extends another,
-// whose records it may hold.
+// Whether the type of record heap `h` extends another, whose records it may stand for, or is extended.
 export function recHasKin(h: i32): boolean {
-  if vidHeapIs(h) { return true }
-  for x in 0 until sHeapIdx.length {
-    if sHeapIdx[x] == h && (sSuperAt(x) >= 0 || sSubbedAt(x)) { return true }
+  if recFacts.rfUp.has(h) { return true }
+  for up in recFacts.rfUp.values() {
+    if up == h { return true }
   }
   return false
 }
