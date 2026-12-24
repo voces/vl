@@ -17,6 +17,8 @@ from the scrutinee's type in the check that reads it. The `else` of an `is` test
 `match` over records hold the members the test leaves: it takes a member every value of which passes
 (`tyTestMemberFit` answers covered), and a field whose type rests on a type parameter passes whole
 only where the test spells that type.
+A member the generic body's own check leaves in for that reason stays in every instance of the body
+(`recTestTakes`), so the instance reads what its template was checked at.
 
 ## How it works
 
