@@ -249,7 +249,8 @@ function half(): P {
 
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
 is used. Each read of such a `const` is typed as the literal would be in its place
-([types.md §T2.4](types.md#t2-4)). Such a `let` takes the type of what it is delivered to and what is stored
+([types.md §T2.4](types.md#t2-4)), except as an argument to a parameter with no annotation
+([functions.md §T9.5a](functions.md#t9-5a)). Such a `let` takes the type of what it is delivered to and what is stored
 into it, within the kind its literal is spelled in ([types.md §T2.5](types.md#t2-5)).
 
 ```vl

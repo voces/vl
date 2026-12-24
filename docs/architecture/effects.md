@@ -44,10 +44,18 @@ rather than guessing. A module `let` is narrowed by its initializer, so each lat
 whether it may write the cell, which takes one linear writer analysis of the module; a `const` is
 never narrowed this way and pays nothing.
 
-**Deliveries of a narrowed value.** A value narrowed by `is` fits its narrowed type only by its
-current contents, so delivering it at that type is refused only when a later write through its
-wider type can reach the delivered value (`compiler/check_narrow_flow.vl:narListDeliveryErr` and
-its record twin), asked of the same write summaries.
+**Deliveries of a narrowed value.** A record, list or map that `is` narrowed by its contents is
+read at the narrowed type and never delivered at it (spec [N1.2](../spec/narrowing.md#n1-2)),
+whether or not a later write can reach it. `compiler/check_narrow_flow.vl:narWideDecl` answers the
+declared type of such a place, or of a field, element or value of one, while the test is in force
+(`compiler/check_node_tys.vl:isTestLiveOf`), and
+`compiler/check_narrow_flow.vl:narHandedParts` lists the places an expression hands on (arms,
+`break` values, `??`, `!`, list `+`). Two readers share them. A delivery with a destination type is
+refused where the declared type does not fit it
+(`compiler/check_narrow_flow.vl:narListDeliveryErr`). Where no type is written, in an un-annotated
+binding, result or first store, each place is asked for at its declared type before it is checked
+(`compiler/check_narrow_flow.vl:narAskDeclared`), so the joins and literals around it are typed over
+that type.
 
 **Captures.** A nested function that may run outside the call that makes it, by being
 returned, stored or handed on, loses every captured path narrowing
@@ -85,8 +93,10 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
 - **Producer** of the capture loss: `compiler/check_narrow_flow.vl:crPathCaptureLost`; its
   readers are `compiler/check_narrow_flow.vl:crCaptureLosesNarrowing` and
   `compiler/check_narrow_paths.vl:crNoteLostName` (the note).
+- **Producer** of a narrowed place's declared type: `compiler/check_narrow_flow.vl:narWideDecl`;
+  its readers are `compiler/check_narrow_flow.vl:narListDeliveryErr` and
+  `compiler/check_narrow_flow.vl:narDeclaredRead`.
 - **Readers** (consume it): `compiler/check_narrow_flow.vl:callMayWrite` (the narrowing kill);
-  `compiler/check_narrow_flow.vl:narListDeliveryErr` (narrowed deliveries);
   `compiler/check_program.vl:checkInitOrder` (may an initializer move, from the row); `compiler/ir_dce.vl:irDce`,
   `compiler/ir_bce.vl:irBce` and the other IR passes (what may be deleted or moved).
 
@@ -112,13 +122,19 @@ the known cases (`tests/cases/known/`).
 ## Prevents by construction
 
 A narrowing outliving a write that invalidates it (a wrong value), an initializer moved above a
-change it makes or runs (a wrong value), and a narrowing dying at a call
+change it makes or runs (a wrong value), a narrowed value handed on at a type a later write through
+its declared type can break (a wrong value), and a narrowing dying at a call
 that cannot touch it (a refusal of a correct program).
 
 ## Status
 
 Partial. Summaries exist and the kill asks them; they are coarse where function values are
-involved, and the delivery check does not ask them. A `?.` call has an unknown callee, so it ends
+involved. A loop variable, a place read back out of a literal or through a method, a type
+parameter's place, an open list's first element and a place a null test narrows further after `is`
+are delivered at their narrowed type; asking
+`narWideDecl` for them removes the gap. A delivered list still has a second answer by its live
+element key (`compiler/check_narrow_flow.vl:narListSlotDecl`), which goes once `narWideDecl` keeps
+the levels a test covered. A `?.` call has an unknown callee, so it ends
 every narrowing of a path. A narrowing of a module `let` in a top-level statement outlives a write
 reached through a method call or a user operator. A built-in operator in a called function
 counts as every user operator of its symbol. Two `.` calls have no recorded rung to read, and are charged with the one

@@ -223,6 +223,7 @@ import {
   inferRetNextLitSet,
   inferRetNextNodeSet,
   noteInferRetWitness,
+  openMemberRows,
   pushInferRetHoles,
   retInfluencedByAnnot,
   retTailPos,
@@ -237,6 +238,7 @@ import {
   bodyStmtLeave,
   bodyWalkOpen,
   crCaptureWiden,
+  narAskDeclared,
   narrowFreshBinding,
   npInForce,
   popScope,
@@ -360,6 +362,17 @@ import {
   tyReachesEmptyHole,
   tyToStr,
 } from "./check_types"
+import { noteOpenUnionRows } from "./check_hole_links"
+import {
+  builtPlaces,
+  knotOf,
+  readyReturn,
+  resultSame,
+  sameRead,
+  tyDepth,
+  tyHoldsRead,
+  tyKnot,
+} from "./check_self_held"
 import { blockHasBareReturn, fnResultUnconsumed } from "./check_unconsumed"
 import { wsBodyErr } from "./check_width"
 import { fnDeclIx, fnInferKey } from "./check_write_scan"
@@ -568,12 +581,12 @@ function groupMemberNamed(cyc: i32[], name: string, nested: boolean): i32 {
 
 // Puts member `dIx`'s return back to pending, so its next round infers it afresh.
 function settleReset(dIx: i32, nested: boolean) {
+  settledMemo[dIx] = -1
   if !nested {
     const d = nodeAt(dIx)
     if d is FuncDecl { resetReturnPending(d.fnName) }
     return 0
   }
-  settledMemo[dIx] = -1
   const b = declTyOf(dIx)
   if b >= 0 && b < T.tys.length {
     const bt = tyAt(b)
@@ -604,39 +617,90 @@ function blockCycleGroup(fnIx: i32): i32[] {
   return cyc
 }
 
-// Infers declaration `dIx`'s return, then re-infers it against the return the last round left
-// until a round's self-calls read the return it produced, none read it, the return stops
-// moving, or it is open on a hole (a call site decides that one); at most 2000 rounds. A
-// top-level declaration whose return is already resolved is left alone.
+// Infers declaration `dIx`'s return, then re-infers it against the return the last round left until
+// a round's self-calls read the return it produced, none read it, an earlier round had it, or it is
+// open on a hole (a call site decides that one). One nesting past its rounds' places (`builtPlaces`)
+// is taken as endless, which ends the rest. A top-level return already resolved is left alone.
 function settleOne(dIx: i32, nested: boolean) {
   const dn = nodeAt(dIx)
   if !(dn is FuncDecl) { return 0 }
   if !nested && settledRetOf(dIx, false) != -2 { return 0 }
   const saved = settleCell
   let going = true
-  let rounds = 0
   let last = -2
-  while going && rounds < 2000 {
-    rounds = rounds + 1
+  let tied = false
+  const seen = [last]
+  const places: string[] = []
+  let rows = -1
+  while going {
     settleCellSet({ fnIx: dIx, read: -1 })
     if nested {
       checkFuncDeclNodeReal(dn, dIx)
     } else {
       checkFuncDeclNode(dn, dIx)
     }
+    if rows < 0 { rows = T.tys.length }
     const now = settledRetOf(dIx, nested)
     const read = settleCell.read
-    const moved = now != last && (now < 0 || last < 0 || !tySame(now, last))
     const open = now >= 0 && tyHasHole(now)
-    going = moved
-      && !open
-      && (read == -3 || (read >= 0 && (now < 0 || !tySame(read, now))))
-    last = now
-    if !going && nested && !open && now >= 0 && now != TY_ERR {
-      settledMemo[dIx] = now
+    going = !open
+      && (read == -3 || (read >= 0 && (now < 0 || !resultSame(read, now))))
+    for x in seen {
+      if x == now || x >= 0 && now >= 0 && resultSame(x, now) { going = false }
+    }
+    // A return is closed on itself once (`tyKnot`): where it holds the whole read and its round built at
+    // no new place, or nests past its places. Stages told apart by field or literal each build at one.
+    if going {
+      const k = knotOf(now, read)
+      const built = places.length
+      builtPlaces(now, last, places)
+      const over = tyDepth(now, rows, Map()) > 2 * places.length
+      const ties = (tied
+        || over
+        || places.length == built && tyHoldsRead(now, k, true))
+        && read >= 0
+        && last >= 0
+        && sameRead(read, last)
+        && (tied || tyHoldsRead(now, k))
+      if ties || over {
+        last = if tied || !ties { -1 } else { tyKnot(k) }
+        tied = true
+        if last < 0 {
+          last = TY_ERR
+          settledMemo[dIx] = TY_ERR
+          going = false
+        }
+        settleRetPut(dIx, last)
+        seen.push(last)
+        continue
+      }
+      seen.push(now)
+    }
+    // A round that only unrolls the closed result once more leaves it closed.
+    if tied && !going && now >= 0 && last >= 0 && resultSame(now, last) {
+      settleRetPut(dIx, last)
+    } else {
+      last = now
+    }
+    if !going && (nested || tied) && !open && last >= 0 && last != TY_ERR {
+      settledMemo[dIx] = last
     }
   }
   settleCellSet(saved)
+  return 0
+}
+
+// Writes `ret` as the return declaration `dIx` holds.
+function settleRetPut(dIx: i32, ret: i32) {
+  const b = declTyOf(dIx)
+  const t = if b >= 0 { tyAt(b) } else { null }
+  if t is TyFunc {
+    t.fnRet = ret
+    tyMutBump(b, -1)
+  }
+  const opens: i32[] = []
+  openMemberRows(ret, opens)
+  noteOpenUnionRows(opens)
   return 0
 }
 
@@ -803,7 +867,7 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
     ucVoided,
   )
   expObsFnSet(obsWas)
-  fnDeclRetSetJoin(inferring, saved.retLogLen, saved.droppedLen, n.fnBody)
+  fnDeclRetSetJoin(fnIx, inferring, saved.retLogLen, saved.droppedLen, n.fnBody)
   fnDeclLeaveBody(
     n,
     fnIx,
@@ -1793,6 +1857,7 @@ function fnDeclCheckBody(
         if tailIsReturn && inferring {
           retTailPosSet(true)
           noteRetBareLambda(stmts[s])
+          narAskDeclared(stmts[s])
         } else {
           retTailPosSet(false)
         }
@@ -1871,8 +1936,10 @@ function fnDeclCheckBody(
 
 // The return witnesses logged since `logLen`, then those dropped since `droppedLen`, met as a
 // join's arms while the body's parameters are still open: where one moves, the observed return
-// is their fold (`valueJoinRetFold`) and the dropped log is truncated, its rows joined.
+// is their fold (`valueJoinRetFold`) and the dropped log is truncated, its rows joined. While
+// the body's own calls read it pending, the fold is of what none of them reached (`readyReturn`).
 function fnDeclRetSetJoin(
+  fnIx: i32,
   inferring: boolean,
   logLen: i32,
   droppedLen: i32,
@@ -1896,7 +1963,11 @@ function fnDeclRetSetJoin(
     lits.push(inferDroppedLit[dk])
     dk = dk + 1
   }
-  const j = valueJoinRetFold(vals, tys, lits, body)
+  const pending = settleCell.fnIx == fnIx
+    && settleCell.read != -1
+    && settledRetOf(fnIx, false) == -2
+  const ready = if pending { readyReturn(tys, lits) } else { -1 }
+  const j = if ready >= 0 { ready } else { valueJoinRetFold(vals, tys, lits, body) }
   if j < 0 { return 0 }
   inferObservedSet(j)
   inferDroppedTruncate(droppedLen)

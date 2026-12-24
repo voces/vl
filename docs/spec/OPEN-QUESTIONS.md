@@ -298,39 +298,6 @@ types. It would refuse programs that [T6.1](records.md#t6-1) accepts today.
 **Recommendation: (a), built with [S2.2](statements.md#s2-2)'s rule.** The list has no one type that fits both, and an
 answer that depends on statement order is what [S2.2](statements.md#s2-2) removes.
 
-### <a id="q28"></a>Q28. Does an integer literal argument widen as a literal binding does?
-
-Raised by [functions.md §T9.5](functions.md#t9-5).
-
-**Today.** Not at an `i64`. A `let` or `const` holding an integer literal takes the width of an `i64`
-it is delivered to ([types.md §T2.5](types.md#t2-5)). A literal, or a `const` holding one, passed
-to a parameter with no annotation stays an `i32` where the body delivers it to an `i64`, as with a
-declared `<T>`, so arithmetic on the parameter can overflow. (At an `i64 | null` it is widened, a
-gap in [T9.5](functions.md#t9-5)'s `Status:`.)
-
-```vl
-let n = 2147483647
-const a: i64 = n
-print(n + 1) // prints 2147483648
-function next(x) {
-  const b: i64 = x
-  return x + 1
-}
-print(next(2147483647)) // prints -2147483648
-```
-
-**Options.**
-(a) Today's behaviour: the parameter's type is its argument's, and `next<T>(x: T)` agrees.
-(b) An integer literal argument takes the width `i64` where the body delivers the parameter to an
-`i64` and every other closed destination admits `i64`; otherwise it stays an `i32`. Then
-`print(next(2147483647))` prints 2147483648.
-
-**Recommendation: (b).** A literal written at the call then computes as a literal binding does
-outside the function. It is an exception to [T9.5](functions.md#t9-5)'s rule that a delivery leaves the parameter
-alone, limited to width: it never changes a kind, so no division becomes a float one. A `const`
-passed by name still stays an `i32`, `next` and `next<T>` print different values, and a program
-that overflows today prints a different number.
-
 ### <a id="q16"></a>Q16. Tuple types
 
 Raised by [records.md §T6.3](records.md#t6-3).
