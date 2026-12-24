@@ -33,7 +33,7 @@ import {
   armName,
   armOf,
   armType,
-  armsAgree,
+  armsAllow,
   baseOf,
   erased,
   literalBase,
@@ -281,16 +281,18 @@ function standsFresh(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
   return match place {
     "slot" => standsInSlot(ts, q, from, to)
     // Another name may write a value this place cannot tell from its own.
-    "field" => if slotKind(ts, a) == slotKind(ts, b) && armsAgree(ts, a, b) { least(GUARDED, eachMember(ts, q, from, to, place)) } else { NO }
+    "field" => if slotKind(ts, a) == slotKind(ts, b) { least(GUARDED, eachMember(ts, q, from, to, place, a, b)) } else { NO }
     // The members of a box are read as they are, so a number in one is not converted.
-    "read" => if readsInPlace(ts, a, b, from, to) && armsAgree(ts, a, b) { eachMember(
+    "read" => if readsInPlace(ts, a, b, from, to) { eachMember(
       ts,
       q,
       from,
       to,
       if slotKind(ts, a) == "box" { "field" } else { place },
+      a,
+      b,
     ) } else { NO }
-    "value" | "fresh" => eachMember(ts, q, from, to, place)
+    "value" | "fresh" => eachMember(ts, q, from, to, place, -1, -1)
   }
 }
 
@@ -303,7 +305,7 @@ function standsInSlot(ts: Types, q: Asking, from0: i32[], to0: i32[]): i32 {
   const funcs = if both { from0.filter((m) => m != NULL) } else { from0 }
   const at = if both { to0.filter((m) => m != NULL) } else { to0 }
   if funcs.length > 0 && funcs.every((m) => isKnown(ts, m)) && at.length == 1 {
-    return least(GUARDED, eachMember(ts, q, funcs, at, "slot"))
+    return least(GUARDED, eachMember(ts, q, funcs, at, "slot", -1, -1))
   }
   const from = from0
   const to = to0
@@ -312,18 +314,22 @@ function standsInSlot(ts: Types, q: Asking, from0: i32[], to0: i32[]): i32 {
   return least(GUARDED, member(ts, q, from[0], to[0], "slot"))
 }
 
-// How well the worst of `from` stands in for the best of `to` it has.
+// How well the worst of `from` stands in for the best of `to` it has. `a` and `b` are the types whose
+// members these are where the value stays stored as it is, and -1 where it is put anew.
 function eachMember(
   ts: Types,
   q: Asking,
   from: i32[],
   to: i32[],
   place: Place,
+  a: i32,
+  b: i32,
 ): i32 {
   let r = YES
   for m in from {
     let best = NO
     for x in to {
+      if a >= 0 && !armsAllow(ts, a, m, b, x) { continue }
       const one = member(ts, q, m, x, place)
       if one > best { best = one }
     }
@@ -371,7 +377,9 @@ function readsInPlace(
   to: i32[],
 ): boolean {
   const x = slotKind(ts, a)
-  if x == slotKind(ts, b) { return true }
+  const y = slotKind(ts, b)
+  // `null` alone is the null reference, which a slot of functions holds too.
+  if x == y || y == "func" && from.every((m) => m == NULL) { return true }
   if from.length == 1 && isRecord(ts, from[0]) { return true }
   return x != "box"
     && to.length == 1
