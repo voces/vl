@@ -48,7 +48,6 @@ import {
   numStoreTy,
   repAtomNode,
   repCanonId,
-  repHoldsMap,
   repNodeAt,
   repNodeOfNullUnit,
   repNodeOfTy,
@@ -1051,13 +1050,13 @@ function eqRecTags(r: i32, x: i32): i32[] {
 }
 
 // The box tags a value of member `x` of box rep `r` rides: a record's, or, since a list widens in its
-// box, every list type's stored at `x`, but its own `m`'s alone where that holds a function or a map.
+// box, every list type's stored at `x`, but its own `m`'s alone where that holds a function.
 export function eqArmTags(r: i32, x: i32, m: i32): i32[] {
   if eqArmKind(x) == 8 { return eqRecTags(r, x) }
   const own = unionArmOf(r, x)
   if own == null { return [] }
   const out = [if m >= 0 { tagOfTy(m) } else { own.uaTag }]
-  if m >= 0 && (repRowHoldsFn(m) || repHoldsMap(x, [])) { return out }
+  if m >= 0 && repRowHoldsFn(m) { return out }
   for n, ty in rtByTy {
     if n == x && tyRefArrElemOf(ty) >= 0 { pushNew(out, [tagOfTy(ty)]) }
   }
@@ -1221,7 +1220,7 @@ function isKey(ms: i32[], r: i32, ts: i32[], mode: i32): string {
 }
 
 // Whether a value of members `ms` at rep `r` belongs to one of `ts`: `IS_NEVER`, `IS_ALWAYS` or
-// `IS_TEST`; -1, the refusal recorded, for a pair the plan has no answer for. A pair met inside
+// `IS_TEST`; -1 for a pair the plan has no answer for. A pair met inside
 // itself is assumed to pass, and an answer resting on that is kept only once its pair closes.
 export function isPlan(ms: i32[], r: i32, ts: i32[], mode: i32): i32 {
   const key = isKey(ms, r, ts, mode)
@@ -1484,16 +1483,17 @@ function isAnswer(c: IsClass, ms: i32[], ts: i32[], mode: i32) {
   return 0
 }
 
-// `p`, or by the tag alone where class `c` holds lists no read tells apart, of functions or stored apart.
+// `p`, or by the tag alone where boxed class `c` holds lists no read tells apart: of functions, stored
+// apart, or of maps whose keys differ.
 function isTagAnswer(c: IsClass, ts: i32[], p: i32): i32 {
-  if c.icMs.length < 2 || p < 0 || !(repNodeAt(c.icRep) is RList) { return p }
-  let hid = false
+  if c.icTag == IS_PLAIN || c.icMs.length < 2 || !(repNodeAt(c.icRep) is RList) { return p }
+  let hid = p < 0
   let own = IS_NEVER
   for m in c.icMs {
     const r = repNodeOfTy(m)
     hid = hid || repRowHoldsFn(m) || r != c.icRep && !isWiderElem(c.icRep, r)
     for t in ts {
-      if repCanonId(t) == repCanonId(m) { own = IS_ALWAYS }
+      if repCanonId(t) == repCanonId(m) && tagOfTy(m) == c.icTag { own = IS_ALWAYS }
     }
   }
   return if hid { own } else { p }
@@ -1723,11 +1723,7 @@ export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
     }
     return if elabFnSetIsPassing(ms[0], t).length > 0 { IS_TEST } else { IS_NEVER }
   }
-  if n is RMap && isMapsMixed(ms, t) {
-    return emitFail(
-      "a type test cannot yet tell apart maps that are stored alike",
-    )
-  }
+  if n is RMap && isMapsMixed(ms, t) { return -1 }
   if n is RList || n is RMap || n is RRecord {
     const ps = isPartsOf(ms, r, t)
     let all = if ps.length == 0 && !(n is RRecord) { IS_NEVER } else { IS_ALWAYS }

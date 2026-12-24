@@ -156,8 +156,8 @@ stays. `compiler/tyquery.vl:numLitByValueAmong` names the member a number litera
 class whose members are all covered passes on its tag alone; any other is tested by content, against
 the union of its members' parts: `{kind: "a"}` and `{kind: "b"}` share a tag, so `kind` decides. A
 list may widen in its box, so its tag names its layout: `is`, `==`, search, map keys and copies take
-each tag of it (`ir_eq.vl:eqArmTags`); a test, its own alone where it holds a function or a map. Lists
-of functions, or of records whose inner lists are stored apart, pass on a shared tag (`isTagAnswer`).
+each tag of it (`ir_eq.vl:eqArmTags`). Lists in a box that no read tells apart (of functions, of maps
+whose keys differ, of records whose inner lists are stored apart) pass on the tag (`isTagAnswer`).
 
 The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
 literal under its base is compared by value only where the two are stored alike. In a part
