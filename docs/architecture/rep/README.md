@@ -90,7 +90,7 @@ and read everywhere a value is built, moved or declared.
 
 ## Entry points
 
-- `compiler/emit_rep.vl:RepNode`: the closed set of reps.
+- `compiler/rep_node.vl:RepNode`: the closed set of reps.
 - `compiler/emit_rep.vl:repNodeOfTy`: builds and hash-conses a type's rep node.
 - `compiler/ir_rep.vl:repAt`: the rep the IR builder reads for a node.
 - `compiler/ir_lower.vl:valtypeOf`: a scalar rep's valtype.
