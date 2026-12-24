@@ -1,0 +1,480 @@
+// Reads the header of a list or string once before a loop that cannot change it. Where nothing in a
+// loop may resize a list (`irBce`'s rule, `irWritesOnly`), each list or string its body indexes
+// whose variable, global or field path the loop does not write, and which reads without a trap or a cast
+// (`irReadTotal`), is copied into a new local before the loop, and the reads, stores and lengths inside
+// name that local. The local is held as its header's fields (`irStrViews`). It runs last, on every unit:
+// `irBce` and the loop copier have marked and placed the accesses by then. A walk over a list keeps
+// its own header, under the same rule (`xfHeld`).
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  Opnd,
+  RGetField,
+  RListGet,
+  RListLen,
+  RListNew,
+  RListPush,
+  RListPushMany,
+  RMakeList,
+  RStrOp,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SEffect,
+  SForIn,
+  SLet,
+  SListSet,
+  SLoop,
+  irNodeNew,
+  irOpndRep,
+  irPushBodies,
+  irVarNew,
+  ovOf,
+} from "./ir"
+import { irKeyWritten, irListKey, irWritesOnly } from "./ir_bce"
+import { IrDu, irDuDefs, irDuParent, irDuUses } from "./ir_defuse"
+import { irReadTotal } from "./ir_effect"
+import { emitFail } from "./emit_bytes"
+import { i32ListHas, i32ListIndexOf } from "./listutil"
+import { repPrim } from "./ir_reps"
+import { listStoreOf } from "./ir_eq"
+import { repNodeAt } from "./emit_rep"
+import { RList } from "./rep_node"
+import { strAccSlotOf } from "./emit_plan_union"
+
+// A receiver an access of the loop reads: its key, the operand first read, whether an index reads it
+// (a length alone holds nothing), and the local that holds it, -1 until it has one.
+type Held = { hdKey: i32, hdV: Opnd, hdIndexed: boolean, hdVar: i32 }
+
+// What one loop writes: the variables and paths (`irWritesOnly`), a list's element, and the slot of
+// each string an append grows in place, -1 a global's.
+type LoopWrites = { lwKeys: {[i32]: boolean}, lwStore: boolean, lwGrown: i32[] }
+
+// Holds the headers of `f`'s loops, right after `irBce`, whose list keys and uses `d` it reads;
+// `noValue` is the rep of a statement with no value.
+export function irHoldHeaders(f: IrFn, d: IrDu, noValue: i32) {
+  let loops = false
+  for n in f.irNodes {
+    if n is SLoop || n is SForIn {
+      loops = true
+      break
+    }
+  }
+  if !loops { return 0 }
+  const nv = f.irVars.length
+  const under: i32[] = []
+  for _n in f.irNodes { under.push(0) }
+  for n, id in f.irNodes {
+    if irDuParent(d, id) != -2 && recvOf(n) != null {
+      countUnder(d, under, id, 1)
+    }
+  }
+  const bodies: i32[][] = [f.irBody]
+  const pos: i32[] = [0]
+  while bodies.length > 0 {
+    const b = bodies[bodies.length - 1]
+    bodies.pop()
+    // What goes before the statements of `b`, each run of copies at its loop's place.
+    const adds: i32[] = []
+    const ats: i32[] = []
+    for id, i in b {
+      if (under[id] > 0 || f.irNodes[id] is SForIn) && opensLoop(f, id) {
+        holdLoop(f, d, nv, id, noValue, under, adds)
+        while ats.length < adds.length { ats.push(i) }
+      }
+      irPushBodies(f, id, bodies, pos)
+    }
+    insertAll(b, ats, adds)
+  }
+  return 0
+}
+
+// Adds `by` to the count of accesses (`recvOf`) that statement `id` and each around it holds: those no
+// loop has held yet, so a loop inside one that held them all is not looked at.
+function countUnder(d: IrDu, under: i32[], id: i32, by: i32) {
+  let t = id
+  while t >= 0 {
+    under[t] = under[t] + by
+    t = irDuParent(d, t)
+  }
+  return 0
+}
+
+// Puts statement `adds[k]` before what stands at `ats[k]` of `b`, in order.
+function insertAll(b: i32[], ats: i32[], adds: i32[]) {
+  let k = adds.length
+  let i = b.length
+  for id in adds { b.push(id) }
+  while k > 0 {
+    i = i - 1
+    b[i + k] = b[i]
+    while k > 0 && ats[k - 1] == i {
+      k = k - 1
+      b[i + k] = adds[k]
+    }
+  }
+  return 0
+}
+
+// Whether statement `id` is a loop, or the block its exits leave, which holds an unrolled loop's main
+// and rolled copies.
+function opensLoop(f: IrFn, id: i32): boolean {
+  const n = f.irNodes[id]
+  if n is SBlock {
+    for k in n.bkBody {
+      if f.irNodes[k] is SLoop { return true }
+    }
+  }
+  return n is SLoop || n is SForIn
+}
+
+// Holds what loop `id` may, writing the copies before it into `out` and keeping `under`. `nv`: how many variables
+// `f` has that are not held copies.
+function holdLoop(
+  f: IrFn,
+  d: IrDu,
+  nv: i32,
+  id: i32,
+  noValue: i32,
+  under: i32[],
+  out: i32[],
+) {
+  const n = f.irNodes[id]
+  const w: LoopWrites = { lwKeys: Map(), lwStore: false, lwGrown: [] }
+  const pushed: i32[] = []
+  let safe = irWritesOnly(f, id, w.lwKeys, pushed)
+  for v in pushed {
+    safe = safe && v < nv && unshared(f, d, v, id)
+    w.lwKeys[v] = true
+  }
+  const at: i32[] = []
+  if safe { accesses(f, id, at, w) }
+  if n is SForIn && n.xfMap < 0 && safe {
+    const st = listStoreOf(irOpndRep(f, n.xfList), n.xfRow)
+    n.xfHeld = st != null && !(st.lsView && w.lwStore)
+  }
+  if at.length == 0 { return 0 }
+  const held: Held[] = []
+  // The receivers first: one is held only where some access of it is an index.
+  for a in at {
+    const o = recvOf(f.irNodes[a])
+    const k = if o == null { -1 } else { heldKey(f, d, nv, id, o, w) }
+    if o == null || k < 0 { continue }
+    const h = heldAt(held, k)
+    const ix = !readsLength(f.irNodes[a])
+    if h == null {
+      held.push({ hdKey: k, hdV: o, hdIndexed: ix, hdVar: -1 })
+    } else {
+      h.hdIndexed = h.hdIndexed || ix
+    }
+  }
+  const gone: {[i32]: boolean} = Map()
+  const moved: {[i32]: i32} = Map()
+  const into: {[i32]: i32} = Map()
+  for a in at {
+    const o = recvOf(f.irNodes[a])
+    if !(o is OVar) || o.ov >= nv { continue }
+    const h = heldAt(held, heldKey(f, d, nv, id, o, w))
+    if h == null || !h.hdIndexed { continue }
+    if h.hdVar < 0 { h.hdVar = holdBefore(f, d, h.hdV, noValue, out) }
+    readHeld(f, a, h.hdVar)
+    countUnder(d, under, a, -1)
+    if f.irVars[o.ov].vKind != "temp" { continue }
+    const m = (moved[o.ov] ?? 0) + 1
+    moved[o.ov] = m
+    if m == irDuUses(d, o.ov).length {
+      gone[irDuDefs(d, o.ov)[0]] = true
+      into[o.ov] = h.hdVar
+    }
+  }
+  if gone.length == 0 { return 0 }
+  dropReads(f, d, id, gone)
+  // An element the lowering reads again (`irReadElem`) reads its list where the first read does.
+  for k in f.irReadElem.keys() {
+    const r = f.irReadElem[k]
+    if r is RListGet {
+      const t = r.lgV
+      const h = if t is OVar { into[t.ov] ?? -1 } else { -1 }
+      if h >= 0 { r.lgV = ovOf(h) }
+    }
+  }
+  return 0
+}
+
+// Whether local `v` names a list nothing else reaches while loop `id` runs, so a push onto it moves no
+// other list: its one definition is a literal before the loop, in a body around it, and any
+// use but an access or a push follows the loop there, where the next turn of a loop around both
+// makes the list anew.
+function unshared(f: IrFn, d: IrDu, v: i32, id: i32): boolean {
+  const defs = irDuDefs(d, v)
+  if f.irVars[v].vKind != "local" || defs.length != 1 || defs[0] < 0 {
+    return false
+  }
+  const a = f.irNodes[defs[0]]
+  if !(a is SAssign) || !freshList(f, d, a.asSrc) { return false }
+  if !setBefore(f, d, v, id) { return false }
+  const home = irDuParent(d, defs[0])
+  const b = bodyHolding(f, home, defs[0])
+  const at = i32ListIndexOf(b, stepAt(d, id, home))
+  for u in irDuUses(d, v) {
+    if ownUse(f.irNodes[u], v) { continue }
+    const t = stepAt(d, u, home)
+    if t < 0 || i32ListIndexOf(b, t) <= at { return false }
+  }
+  return true
+}
+
+// Whether a definition of `v` runs before every run of loop `id`: it stands before the loop in a body
+// around it.
+function setBefore(f: IrFn, d: IrDu, v: i32, id: i32): boolean {
+  for s in irDuDefs(d, v) {
+    if s < 0 { continue }
+    const home = irDuParent(d, s)
+    const top = stepAt(d, id, home)
+    if top < 0 { continue }
+    const b = bodyHolding(f, home, s)
+    if i32ListIndexOf(b, s) < i32ListIndexOf(b, top) { return true }
+  }
+  return false
+}
+
+// The statement a body of `home` holds that is or holds `id`, or -1.
+function stepAt(d: IrDu, id: i32, home: i32): i32 {
+  let t = id
+  while t >= 0 && irDuParent(d, t) != home { t = irDuParent(d, t) }
+  return t
+}
+
+// Whether `o` is a temp read once that builds a list.
+function freshList(f: IrFn, d: IrDu, o: Opnd): boolean {
+  if !(o is OVar) || f.irVars[o.ov].vKind != "temp" { return false }
+  const defs = irDuDefs(d, o.ov)
+  if defs.length != 1 || defs[0] < 0 || irDuUses(d, o.ov).length != 1 {
+    return false
+  }
+  const n = f.irNodes[defs[0]]
+  if !(n is SLet) { return false }
+  const r = n.lRhs
+  return r is RMakeList || r is RListNew
+}
+
+// Whether statement `n` uses list `v` as an access of it or a push onto it, handing it nowhere.
+function ownUse(n: IrNode, v: i32): boolean {
+  if n is SListSet { return isVar(n.lsV, v) && !isVar(n.lsSrc, v) }
+  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+  if r is RListPush { return isVar(r.lpV, v) && !isVar(r.lpX, v) }
+  if r is RListPushMany { return isVar(r.pmV, v) && !isVar(r.pmL, v) }
+  return isVar(recvOf(n), v)
+}
+
+function isVar(o: Opnd | null, v: i32): boolean {
+  return o is OVar && o.ov == v
+}
+
+// The body of statement `home`, or `f`'s own for -1, that holds `id` itself.
+function bodyHolding(f: IrFn, home: i32, id: i32): i32[] {
+  if home < 0 { return f.irBody }
+  const bodies: i32[][] = []
+  const pos: i32[] = []
+  irPushBodies(f, home, bodies, pos)
+  for b in bodies {
+    if i32ListHas(b, id) { return b }
+  }
+  return []
+}
+
+function heldAt(held: Held[], k: i32): Held | null {
+  for h in held {
+    if h.hdKey == k { return h }
+  }
+  return null
+}
+
+// Notes into `at` the list and string accesses loop `id` holds, and into `w` what it stores into and
+// grows.
+function accesses(f: IrFn, id: i32, at: i32[], w: LoopWrites) {
+  const bodies: i32[][] = []
+  const pos: i32[] = []
+  irPushBodies(f, id, bodies, pos)
+  while bodies.length > 0 {
+    const b = bodies[bodies.length - 1]
+    bodies.pop()
+    for k in b {
+      const n = f.irNodes[k]
+      if n is SListSet { w.lwStore = true }
+      if n is SEffect {
+        const r = n.efRhs
+        if r is RStrOp && r.soOp == "acc" {
+          w.lwGrown.push(strAccSlotOf(r.soAt, f.irAt))
+        }
+      }
+      if recvOf(n) != null { at.push(k) }
+      irPushBodies(f, k, bodies, pos)
+    }
+  }
+}
+
+// The receiver whose header access `n` reads, or null for any other statement.
+function recvOf(n: IrNode): Opnd | null {
+  const v = if n is SListSet { n.lsV } else if n is SBoundsCheck { n.bcV } else { null }
+  if !(n is SLet) { return v }
+  const r = n.lRhs
+  return if r is RListGet && !r.lgAgain { r.lgV } else if r is RListLen { r.llV } else if r is RStrOp && r.soOp == "charcode" { r.soArgs[0] } else { null }
+}
+
+function readsLength(n: IrNode): boolean {
+  return n is SBoundsCheck || n is SLet && n.lRhs is RListLen
+}
+
+// The key receiver `o` is held under in loop `id`, or -1: a list or string that is never null,
+// read by a variable or path the loop does not write, and no view a store in the loop may move.
+function heldKey(
+  f: IrFn,
+  d: IrDu,
+  nv: i32,
+  id: i32,
+  o: Opnd,
+  w: LoopWrites,
+): i32 {
+  if !(o is OVar) || o.ov < 0 || o.ov >= nv { return -1 }
+  const iv = f.irVars[o.ov]
+  if f.irStrViews[o.ov] ?? false { return -1 }
+  const str = repPrim(iv.vRep) == "str"
+  if str {
+    for s in w.lwGrown {
+      if s < 0 || s == iv.vSlot { return -1 }
+    }
+  } else {
+    if !(repNodeAt(iv.vRep) is RList) { return -1 }
+    const st = listStoreOf(iv.vRep, f.irListRow[o.ov] ?? -1)
+    if st == null || st.lsView && w.lwStore { return -1 }
+  }
+  if !readsBefore(f, d, o.ov, id) { return -1 }
+  const k = irListKey(f, d, o)
+  return if k < 0 || irKeyWritten(k, w.lwKeys) { -1 } else { k }
+}
+
+// Whether what `v` reads may be read before loop `id` though the loop might not read it: a variable set
+// by then, or a temp that reads a path to one or to a global, each step inside the loop and total
+// (`irReadTotal`). Only a unit may read a variable or a global that nothing set.
+function readsBefore(f: IrFn, d: IrDu, v: i32, id: i32): boolean {
+  let at = v
+  while f.irVars[at].vKind == "temp" {
+    const defs = irDuDefs(d, at)
+    if defs.length != 1 || defs[0] < 0 { return false }
+    let p = irDuParent(d, defs[0])
+    while p >= 0 && p != id { p = irDuParent(d, p) }
+    const n = f.irNodes[defs[0]]
+    if p != id || !(n is SLet) { return false }
+    const r = n.lRhs
+    if !irReadTotal(f, r, f.irVars[at].vRep) { return false }
+    if !(r is RGetField) { return !f.irUnit }
+    const o = r.gfV
+    if !(o is OVar) { return false }
+    at = o.ov
+  }
+  return !f.irUnit || f.irVars[at].vKind == "param" || setBefore(f, d, at, id)
+}
+
+// Writes into `out` a new local holding what `o` reads, its path read again there; answers the local.
+function holdBefore(f: IrFn, d: IrDu, o: Opnd, noValue: i32, out: i32[]): i32 {
+  const v = if o is OVar { o.ov } else { -1 }
+  const iv = f.irVars[v]
+  const src = readBefore(f, d, v, out)
+  const h = irVarNew(f, iv.vRep, iv.vTy, "local", -1)
+  const row = f.irListRow[v]
+  if row != null { f.irListRow[h] = row }
+  f.irStrViews[h] = true
+  out.push(irNodeNew(f, { asDst: h, asSrc: ovOf(src) }, -1, noValue, -1))
+  return h
+}
+
+// Variable `v`, or a new temp reading temp `v`'s path, written into `out`.
+function readBefore(f: IrFn, d: IrDu, v: i32, out: i32[]): i32 {
+  if f.irVars[v].vKind != "temp" { return v }
+  const at = irDuDefs(d, v)[0]
+  const n = f.irNodes[at]
+  if !(n is SLet) { return v }
+  let r = n.lRhs
+  if r is RGetField {
+    const o = r.gfV
+    r = {
+      gfV: if o is OVar { ovOf(readBefore(f, d, o.ov, out)) } else { o },
+      gfIx: r.gfIx,
+      gfAt: r.gfAt,
+      gfStored: r.gfStored,
+      gfStr: r.gfStr,
+      gfShared: r.gfShared,
+    }
+  }
+  const t = irVarNew(f, f.irVars[v].vRep, f.irVars[v].vTy, "temp", -1)
+  out.push(
+    irNodeNew(
+      f,
+      { lDst: t, lRhs: r },
+      f.irNodeTy[at],
+      f.irNodeRep[at],
+      f.irNodeAt[at],
+    ),
+  )
+  return t
+}
+
+// Makes access `at` read its receiver from local `h`.
+function readHeld(f: IrFn, at: i32, h: i32) {
+  const n = f.irNodes[at]
+  const r = if n is SLet { n.lRhs } else { null }
+  if n is SListSet {
+    n.lsV = ovOf(h)
+  } else if n is SBoundsCheck {
+    n.bcV = ovOf(h)
+  } else if r is RListGet {
+    r.lgV = ovOf(h)
+  } else if r is RListLen {
+    r.llV = ovOf(h)
+  } else if r is RStrOp {
+    r.soArgs[0] = ovOf(h)
+  } else {
+    return emitFail("emitProgram: a held header's access has no receiver")
+  }
+  return 0
+}
+
+// Takes the reads at the nodes `gone` out of loop `id`, and the reads only they used.
+function dropReads(f: IrFn, d: IrDu, id: i32, gone: {[i32]: boolean}) {
+  for k in gone.keys() {
+    let at = k
+    while true {
+      const n = f.irNodes[at]
+      if !(n is SLet) { break }
+      const r = n.lRhs
+      if !(r is RGetField) { break }
+      const o = r.gfV
+      if (
+        !(o is OVar)
+        || f.irVars[o.ov].vKind != "temp"
+        || irDuUses(d, o.ov).length != 1
+      ) {
+        break
+      }
+      at = irDuDefs(d, o.ov)[0]
+      gone[at] = true
+    }
+  }
+  const bodies: i32[][] = []
+  const pos: i32[] = []
+  irPushBodies(f, id, bodies, pos)
+  while bodies.length > 0 {
+    const b = bodies[bodies.length - 1]
+    bodies.pop()
+    let k = 0
+    for x in b.slice(0, b.length) {
+      if gone[x] ?? false { continue }
+      b[k] = x
+      k = k + 1
+      irPushBodies(f, x, bodies, pos)
+    }
+    while b.length > k { b.pop() }
+  }
+}

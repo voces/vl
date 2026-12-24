@@ -29,6 +29,7 @@ import {
   sIf,
 } from "./ir"
 import { RunCopy, copyRereads, copyRun, copySpans } from "./ir_copy"
+import { irWritesOnly } from "./ir_bce"
 import { irWritesIn } from "./ir_defuse"
 import { CopyFact, irLoopStep, irLoopTest, letRhsIn } from "./ir_loop_copy"
 import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
@@ -357,7 +358,7 @@ function unrolledMain(
   const nv = putLet(w, mb, prim("add", vo, by), v)
   put(w, mb, { asDst: v, asSrc: nv })
   put(w, mb, { brLabel: mTop, brHas: false, brVal: c })
-  // Only the loop's own block at its node opens its hoists.
+  // The copies stand at the body; the loop's own node is the rolled loop's.
   const lb: i32[] = []
   put(w, lb, { lpLabel: mTop, lpBody: mb })
   put(w, out, { bkLabel: mOut, bkBody: lb, bkOut: -1 })
@@ -446,9 +447,32 @@ function loopsIn(f: IrFn, b: i32[], noValue: i32, label: Labels) {
     const at = b.length - (all - j)
     const after = b.slice(at, b.length)
     while b.length > at { b.pop() }
+    lengthBefore(site, b, id, lp.lpBody)
     const end = lp.lpBody.length - 3
     const body = irLoopWrite(site, b, lp.lpBody, end, "kept")
     f.irNodes[id] = { bkLabel: n.bkLabel, bkBody: body, bkOut: -1 }
     for x in after { b.push(x) }
   }
+}
+
+// Reads the length that bounds a loop's test, `v < len(xs)`, into a local before the loop, where
+// nothing in the loop at node `id`, of body `body`, writes `xs` or may resize a list.
+function lengthBefore(w: LoopSite, b: i32[], id: i32, body: i32[]) {
+  const f = w.lsF
+  const l = f.irNodes[body[0]]
+  const t = f.irNodes[body[1]]
+  if !(l is SLet) || !(t is SLet) { return 0 }
+  const r = l.lRhs
+  const c = t.lRhs
+  if !(r is RListLen) || !(c is RPrimOp) || c.poArgs.length != 2 { return 0 }
+  const xs = r.llV
+  const to = c.poArgs[1]
+  if !(xs is OVar) || !(to is OVar) || to.ov != l.lDst { return 0 }
+  if f.irVars[xs.ov].vKind == "temp" { return 0 }
+  const wrote: {[i32]: boolean} = Map()
+  if !irWritesOnly(f, id, wrote, null) || (wrote[xs.ov] ?? false) { return 0 }
+  c.poArgs[1] = putLocal(w, b, r, l.lDst)
+  for k in 1 until body.length { body[k - 1] = body[k] }
+  body.pop()
+  return 0
 }

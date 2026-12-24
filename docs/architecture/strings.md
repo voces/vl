@@ -34,8 +34,8 @@ refusal. A compare of a view with a short quoted literal tests the bytes in plac
 (`compiler/ir_lower_ref.vl:viewEq`), a longer one than a whole string's compare does, since
 `__str_eq__` answers identical strings by identity and a view in locals has none; any other reads its fields through `__str_eq_view__`, which
 shares `__str_eq__`'s byte loop. The index read keeps its own `len` as the bound and drops its
-guard where `irBce` proved it; a loop's header hoist declines a split view, whose header is in
-locals already.
+guard where `irBce` proved it. A loop holds the header of a whole string its body indexes in
+a split view of its own ([`held-headers`](held-headers.md)).
 
 **Runtime helpers.** Hashing, equality (of two headers, and of a view's fields with a header),
 ordering (`compiler/ir_helper.vl:irStrOrderFnCode`, one signed answer `<`, `>`, `<=` and `>=` each test),
