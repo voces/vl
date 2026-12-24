@@ -87,8 +87,8 @@ order:
    (`compiler/ir_rec_sroa.vl:irRecSroa`), scalar replacement of string views
    (`compiler/ir_str_view.vl:irStrViewSplit`), one division for a quotient and a remainder of the
    same variables later in its block (`compiler/ir_divrem.vl:irDivRem`), dead-code elimination
-   (`compiler/ir_dce.vl:irDce`) and bounds-check elimination (`compiler/ir_bce.vl:irBce`). The
-   deletable and movable classes come from the per-op effect class ([`effects`](../effects.md)).
+   (`compiler/ir_dce.vl:irDce`), bounds-check elimination (`compiler/ir_bce.vl:irBce`) and a list's
+   header read once a loop (`compiler/ir_hold.vl:irHoldHeaders`). [`effects`](../effects.md) says what may move.
 
    The inliner's budget is a statement count, 16, because a copy is lowered by the same exhaustive
    lowering as the callee, so its cost is its statements; 16 takes the small kernels the pass exists
