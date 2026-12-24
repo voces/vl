@@ -740,3 +740,24 @@ test("seed: an undeclared std function carries `missing-import`, and its quick-f
     `applying the fix must clear the file; got ${JSON.stringify(after.map((x) => x.message))}`,
   );
 });
+
+test("seed: an undeclared name's hint follows the exports of an imported module as they change", { skip: SEED_SKIP }, async () => {
+  const src = 'import { one } from "./lib"\nprint(one() + two())\n';
+  const one = "export function one(): i32 { return 1 }\n";
+  let lib = one;
+  const { checker, read } = checkerAndReader();
+  const reader = (key: string) => key === "/proj/lib.vl" ? lib : read(key);
+  const hint = async () => {
+    // As the server does when another file changes.
+    checker.bumpReaderGeneration();
+    return (await checker.check(src, "/proj/main.vl", reader)).map((d) => d.message).join("\n");
+  };
+  const bare = "undeclared identifier 'two'";
+  const found = bare + " — `two` is exported by \"./lib\"; add it to the existing " +
+    '`import { … } from "./lib"`';
+  for (const has of [false, true, true, false]) {
+    lib = has ? one + "export function two(): i32 { return 2 }\n" : one;
+    const got = await hint();
+    assert(got === (has ? found : bare), `exported ${has}; got ${JSON.stringify(got)}`);
+  }
+});
