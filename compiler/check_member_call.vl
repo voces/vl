@@ -220,6 +220,7 @@ import {
   HD_ITER1,
   HD_ITER2,
   HD_RET,
+  dstArgTyFrom,
   tyIsWriteLandRead,
 } from "./check_hole_pins"
 import {
@@ -298,6 +299,7 @@ import {
   substTyDeep,
   tErr,
   tErrWant,
+  tysShareVar,
   ufcsSelfAccepts,
   widenLitTy,
 } from "./check_relate_core"
@@ -311,6 +313,7 @@ import {
   TY_BOOL,
   TY_ERR,
   TY_I32,
+  TY_I64,
   TY_STR,
   TY_U8,
   TY_VOID,
@@ -394,8 +397,14 @@ function bmArgOk(
     if fvaAdapt(argIx, got, want) { return true }
     // A parameter stored into a closed element is that element, as a binding of it there is: the
     // call's fresh argument is then built there.
-    if bmParamAtClosedSlot(form, got, want, argIx) {
-      return bmArgPred(form, got, want, argIx)
+    if bmParamAtClosedSlot(got, want, argIx) {
+      if form == BM_PUSH || form == BM_SETVAL {
+        return bmArgPred(form, got, want, argIx)
+      }
+      // A key leaves the parameter's type alone, and an integer literal takes its width.
+      if form <= BM_KEYMUST && nonNullTy(want) == TY_I64 {
+        noteDstRow(got, want, argIx, 3)
+      }
     }
     noteBmCstr(form, label, got, want, ctx, argIx)
     // An argument delivered at a parameter that is a hole (the receiver's element hole) holds
@@ -408,15 +417,9 @@ function bmArgOk(
   return bmArgPred(form, got, want, argIx)
 }
 
-// Whether `argIx`, stored by a `.push` or `.set` into an element of a closed type `want`, is a bare
-// read of an un-annotated parameter whose type `got` is still its open hole.
-function bmParamAtClosedSlot(
-  form: i32,
-  got: i32,
-  want: i32,
-  argIx: i32,
-): boolean {
-  if form != BM_PUSH && form != BM_SETVAL { return false }
+// Whether `argIx`, handed to a list's, map's or set's method where it takes the closed type `want`,
+// is a bare read of an un-annotated parameter whose type `got` is still its open hole.
+function bmParamAtClosedSlot(got: i32, want: i32, argIx: i32): boolean {
   if tyHasHole(want) || want < 0 || want >= T.tys.length { return false }
   if got < 0 || got >= T.tys.length || !(tyAt(got) is TyVar) { return false }
   const a = parenPeelIx(argIx)
@@ -581,6 +584,7 @@ function ufcsRecvDemandErr(
 // The explicit arguments of a UFCS call, checked in the direct call's order and seed
 // (`checkCallNode`): a lambda meeting a hole goes last, so `xs.sort((a, b) => …)` types `a` as
 // `sort(xs, …)` does. Each binds into `bNames`/`bTys` and is refused at its own node.
+// Answers whether a refused one leaves the result `retTy` unknown.
 function ufcsCheckArgs(
   ix: i32,
   top: i32,
@@ -590,12 +594,14 @@ function ufcsCheckArgs(
   uDecl: i32[],
   bNames: string[],
   bTys: i32[],
-) {
+  retTy: i32,
+): boolean {
+  let lost = false
   const uOrder = lambdaLastOrder(paramsAfterFirst(params), args)
   let oi = 0
   while oi < uOrder.length {
     const i = uOrder[oi]
-    dstPreBind(params[i + 1], args[i], bNames, bTys)
+    dstPreBind(params[i + 1], args[i], bNames, bTys, tplOwnBody())
     const guess = tyHasTyVar(params[i + 1])
     if guess { cbSeedGuessingAdd(1) }
     seedExpected(args[i], substTyDeep(params[i + 1], bNames, bTys))
@@ -608,7 +614,11 @@ function ufcsCheckArgs(
       // Only its map demand's key and value pins: the shape is judged by the instance's body.
       holeMapDemandPinned(pHole.tvName, args[i], at)
       // The `as` cast the body parked on this hole, re-asked under the argument.
-      holeCastPinCheck(pHole.tvName, at, declParamNameAt(uDecl, i))
+      holeCastPinCheck(
+        pHole.tvName,
+        dstArgTyFrom(args[i], at),
+        declParamNameAt(uDecl, i),
+      )
     }
     const held = callArgHoldEmpty(
       ix,
@@ -628,10 +638,13 @@ function ufcsCheckArgs(
     if !argOk {
       // Anchored at the offending argument (or its offending return site),
       // never at the call node — see `argMismatchErr`.
+      const mark = T.diags.length
       argMismatchErr(i + 1, expected, at, args[i], declParamNameAt(uDecl, i))
+      lost = lost || T.diags.length > mark && tysShareVar(params[i + 1], retTy)
     }
     oi = oi + 1
   }
+  return lost
 }
 
 // `ufcsCallTyGo` with call `ix`'s pins noted as that call's (`elabPinCallSet`), as a direct call's are.
@@ -719,10 +732,6 @@ function ufcsCallTyGo(plainName: string, recvTy: i32, n: Call, ix: i32) {
       && !bindDeclTyArgs(callee.top, "`" + plainName + "`", ix, bNames, bTys) {
       return TY_ERR
     }
-    if p0 is TyVar {
-      // The receiver pins `self` as an argument pins its parameter, casts parked on it included.
-      holeCastPinCheck(p0.tvName, recvTy, declParamNameAt(declPs, 0))
-    }
     // The receiver is the first argument a literal can be, for the destination's binding.
     const uDst: string[] = []
     const uArgs: i32[] = []
@@ -741,7 +750,15 @@ function ufcsCallTyGo(plainName: string, recvTy: i32, n: Call, ix: i32) {
       )
     }
     // A `self` hole its body delivers to a closed destination is bound there first (T9.5).
-    dstPreBind(params[0], ufcsRecvExpr(n), bNames, bTys)
+    dstPreBind(params[0], ufcsRecvExpr(n), bNames, bTys, tplOwnBody())
+    if p0 is TyVar {
+      // The receiver pins `self` as an argument pins its parameter, casts parked on it included.
+      holeCastPinCheck(
+        p0.tvName,
+        dstArgTyFrom(ufcsRecvExpr(n), recvTy),
+        declParamNameAt(declPs, 0),
+      )
+    }
     bindGenWalk(params[0], recvTy, bNames, bTys)
     if ufcsU8RecvRefuses(recvTy, params[0], bNames, bTys, ix) { return TY_ERR }
     // The receiver is the first argument: an empty list it is takes `self`'s element, or holds a
@@ -760,7 +777,17 @@ function ufcsCallTyGo(plainName: string, recvTy: i32, n: Call, ix: i32) {
       )
     }
     ufcsCheckRecvSeam(n, callee.name, callee.decl, recvTy, params, bNames, bTys)
-    ufcsCheckArgs(ix, callee.top, adopted, params, args, uDecl, bNames, bTys)
+    const lost = ufcsCheckArgs(
+      ix,
+      callee.top,
+      adopted,
+      params,
+      args,
+      uDecl,
+      bNames,
+      bTys,
+      retTy,
+    )
     pinHeldAtCall(ix, bNames, bTys)
     // Still held: no argument bound the parameter, and the rows settle it (`settleHeldPins`).
     if !elabCapLive() && i32ListHas(ceHeldCall, ix) { rtpHeldUfcsNote(ix) }
@@ -813,6 +840,7 @@ function ufcsCallTyGo(plainName: string, recvTy: i32, n: Call, ix: i32) {
         topFnOwnerOf(callee.top),
       )
     }
+    if lost { return TY_ERR }
     return heldListRetTy(ix, retTy)
   }
   return -1
@@ -2172,7 +2200,11 @@ function memberCallStringTy(n: Call, ix: i32, prop: string, recvTy: i32): i32 {
   const sargs = n.callArgs
   if sp == "slice" {
     if sargs.length != 2 {
-      tErr("slice expects 2 arguments, got " + i32ToStr(sargs.length), ix)
+      const rest = if sargs.length == 1 { " — `s.slice(from, s.length)` keeps the rest of `s`" } else { "" }
+      tErr(
+        "slice expects 2 arguments, got " + i32ToStr(sargs.length) + rest,
+        ix,
+      )
     } else {
       const s0 = checkNodeHook(sargs[0])
       const s1 = checkNodeHook(sargs[1])

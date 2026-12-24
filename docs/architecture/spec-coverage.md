@@ -121,6 +121,7 @@ By rule, in spec order.
 | [T9.3](../spec/functions.md#t9-3) | [`fnrep`](fnrep/README.md) | unowned |
 | [T9.4](../spec/functions.md#t9-4) | [`ty-canon`](ty-canon.md) | unowned |
 | [T9.5](../spec/functions.md#t9-5) | [`hole-infer`](hole-infer/README.md) | owned |
+| [T9.5a](../spec/functions.md#t9-5a) | [`hole-infer`](hole-infer/README.md) | partial |
 | [T9.6](../spec/functions.md#t9-6) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.7](../spec/functions.md#t9-7) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.8](../spec/functions.md#t9-8) | [`hole-infer`](hole-infer/README.md) | owned |
@@ -336,3 +337,4 @@ By rule, in spec order.
 | [STD3.6](../spec/std.md#std3-6) | [`host-floor`](host-floor.md) | partial |
 | [STD3.7](../spec/std.md#std3-7) | [`host-floor`](host-floor.md) | partial |
 | [STD3.8](../spec/std.md#std3-8) | [`host-floor`](host-floor.md) | unowned |
+| [STD3.9](../spec/std.md#std3-9) | [std review](../internals/std-api-review.md) | review |

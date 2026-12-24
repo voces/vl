@@ -49,13 +49,14 @@ import {
   RpPrim,
 } from "./rep_node"
 import { sFieldIndex } from "./emit_struct_order"
+import { repStoreHeap } from "./ir_rep_store"
 
 // An operand: a variable, an immediate of a primitive rep, or an interned string.
 export type OVar = { ov: i32 }
 export type OImm = { oiRep: i32, oiBits: i64 }
-// `osAt`: the string literal's node, which legacy's literal arm writes at `osRep`, a string or
-// the destination's atom.
-export type OStr = { osAt: i32, osRep: i32 }
+// A string literal: its syntax node, which legacy's literal arm writes at `osRep`, a string or the
+// destination's atom; or -1 and its text.
+export type OStr = { osAt: i32, osRep: i32, osText: string }
 export type Opnd = OVar | OImm | OStr
 
 // The operand reading variable `v`. An operand is a value no pass writes, so every read of index
@@ -562,7 +563,12 @@ export type RStrOp = {
   soArgs: Opnd[],
   soAt: i32,
   soHoles: boolean[],
+  soGrow: StrGrow | null,
 }
+// How a `site` without a syntax node grows its string: the place's name, by which it keeps its buffer
+// (two places of one name copy more often); 1 where the first part is the string grown, 2 where the last is; and whether one buffer serves
+// every call, as at a place outside any loop, or each call has its own.
+export type StrGrow = { sgName: string, sgMode: i32, sgShared: boolean }
 export type RMakeClo = { mcFn: i32, mcEnv: Opnd[], mcAt: i32 }
 // Set id `tcV` (its `i32 | null` box with `tcBox`) as the closure of the member it names (`tcFns`,
 // `tcTy`'s members in id order), taken at slot `tcFes` (`tagCloMemberFe`) or through conversion
@@ -626,8 +632,9 @@ export type RawOp = "struct.get" | "struct.new" | "array.get" | "array.new_defau
   | "ref.eq" | "ref.cast" | "ref.as_non_null" | "ref.null" | "ref.is_null" | "call" | "tee" | "test"
   | "load" | "tag64" | "bits64" | "ref.test" | "select" | "push"
 export type RRawOp = { rwOp: RawOp, rwHeap: i32, rwArgs: Opnd[], rwImm: i32 }
-// A helper's i32 constant `rlVal`.
-export type RRel = { rlVal: i32 }
+// A helper's i32 constant `rlVal`. `rlSlot`: it is a function table slot, written in five bytes whatever
+// its value, which tells it from a number (`wasm_refs.vl`).
+export type RRel = { rlVal: i32, rlSlot: boolean }
 // An operand's own value as a temp, which writes the operand alone: a variable or immediate
 // argument before one whose valued `if` the lowering writes it below (`stageLead`).
 export type RStage = { sgV: Opnd }
@@ -993,6 +1000,9 @@ export type IrFn = {
   // A closure thunk: one call forwarding its parameters, in tail form whatever the callee
   // returns, as `emitCloThunkCode` writes it.
   irThunk: boolean,
+  // A function built without a syntax tree or types (`ir_unit.vl`; `irHelper` holds too): its calls
+  // name wasm function indexes and take their tail form where returned.
+  irUnit: boolean,
   // A thunk whose result type is its rep's own (`repTyOf`), its target's being open: the verifier
   // then checks the thunk forwards faithfully, since that type round-trips to its rep by origin.
   irRetFromRep: boolean,
@@ -1523,6 +1533,7 @@ export function irFnNew(at: i32, name: string): IrFn {
     irHelper: false,
     irFragment: false,
     irThunk: false,
+    irUnit: false,
     irRetFromRep: false,
     irBuiltOnce: false,
     irRetExtra: [],
@@ -3128,6 +3139,7 @@ function fieldsLowerAlike(
 // the heap of the row legacy stores it at, asked so it is recorded (`askRecordHeap`); -1 for none.
 export function recHeapOf(r: i32): i32 {
   if !(repNodeAt(r) is RRecord) { return -1 }
+  if repStoreHeap(r) != -1 { return repStoreHeap(r) }
   repRecordHeapCheck(r)
   const ty = repTyOf(r)
   const h = recordHeapOfTy(ty)

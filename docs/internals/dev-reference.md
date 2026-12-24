@@ -18,7 +18,7 @@ Install host binary in main checkout with `scripts/fetch-host.sh`.
 
 - `vl run <file.vl>` (or `-e "<src>"`, stdin, or `.wasm`)
 - `vl build <file> [-o out.wasm] [-O] [--wat] [--no-validate] [--keep-invalid <path>] [--names]`
-  - Validates the emitted module and exits 1 if the engine rejects it (`--no-validate` skips validation; `--keep-invalid <path>` writes refused module bytes for disassembly).
+  - Validates the emitted module and exits 70 if the engine rejects it (`--no-validate` skips validation; `--keep-invalid <path>` writes refused module bytes for disassembly).
   - `-O` and `--wat` invoke binaryen (`wasm-opt`/`wasm-dis` in `./node_modules/.bin/`).
   - Runs on the command pump: `compiler/cli_build.vl` turns the emitted module into the requested files and drives the `-O` chain, and the host serves its tool runs, file reads and writes, real paths, validation and cache entries. A seed without `buildBytes*` builds through the host's plain compile instead.
 - `vl check <path> [--severity <level>] [--concise] [--codegen] [--fix] [--exclude <glob>]`

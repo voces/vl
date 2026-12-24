@@ -4,7 +4,7 @@
 // leaving aliases and their uses alone; an alias renames only itself and its file's uses.
 //
 // `exportUsers` finds an exported name's places. Refused, since a wrong rename is worse than none:
-// a std-declared binding (`isStdKey`); a type; a file importing one export twice (plainly and
+// a std-declared binding (`isStdKey`); a file importing one export twice (plainly and
 // aliased); a file to edit that does not parse; a new name that is not an identifier or is a
 // keyword (soft keywords re-parse as syntax, as in `type N = new T`); an unresolved import; `self`;
 // and any rename whose result gains an error or binds a name differently (`renameHazard`).
@@ -116,7 +116,9 @@ export const planRenameAt = async (
   if (target === undefined) {
     // A binding of this file alone.
     const refs = await checker.referencesAt(source, entryKey, read, line, character, true);
-    return refs.length === 0 ? undefined : { kind: "local", word, range, occurrences: refs };
+    if (refs.length > 0) return { kind: "local", word, range, occurrences: refs };
+    const type = await ownTypeAt(word, source, entryKey, read, checker, { line, character });
+    return type && { kind: "export", word, range, target: type };
   }
   const onAlias = spec?.alias !== undefined && touches(spec.alias, { line, character });
   // An alias, at its specifier or at a use, is renamed in this file only.
@@ -130,6 +132,24 @@ export const planRenameAt = async (
   }
   if (isStdKey(target.key)) return { kind: "refused", reason: stdRefusal(target.key) };
   return { kind: "export", word, range, target };
+};
+
+/** The type `word` this file alone declares, when the name at `at` is one of its uses. */
+const ownTypeAt = async (
+  word: string,
+  source: string,
+  entryKey: string,
+  read: ModuleReader,
+  checker: WasmChecker,
+  at: LspRange["start"],
+): Promise<WasmExportTarget | undefined> => {
+  const toks = checker.tokens(source);
+  const names = toks.filter((t, i) => t.text === word && toks[i - 1]?.text === "type").map(tokenRange);
+  if (names.length !== 1) return undefined;
+  const [{ start }] = names;
+  const target = { key: entryKey, exportedName: word, declLine: start.line + 1, declCol: start.character };
+  const { users } = await exportUsers(target, new Map([[entryKey, { uri: "", text: source }]]), read, checker);
+  return users.some((u) => u.uses.some((use) => touches(use.range, at))) ? target : undefined;
 };
 
 // ---- edit assembly -----------------------------------------------------------
@@ -196,9 +216,8 @@ export const renameEdits = async (
   // ── kind === "export": the canonical export, everywhere. ────────────────────
   const target = plan.target;
 
-  const { kind, users } = await exportUsers(target, docs, read, checker, host);
+  const { users } = await exportUsers(target, docs, read, checker, host);
   const word = target.exportedName;
-  if (kind === "type") return { error: `cannot rename: the uses of \`${word}\` cannot be tracked` };
   for (const { key, uri, text, specs, uses } of users) {
     // Every specifier's source side spells the exported name; aliases stay.
     const own = specs.filter((s) => s.own);
@@ -271,12 +290,34 @@ const loadAll = (keys: string[], checker: WasmChecker): { key: string; text: str
 };
 
 /**
+ * Where a renamed type is written, by module key, or `undefined` for anything else: the checker
+ * records no binding for a type's use, so the search answers again under the new name.
+ */
+const typePlaces = async (
+  target: WasmExportTarget,
+  newName: string,
+  after: ReadonlyMap<string, { text: string }>,
+  texts: ReadonlyMap<string, OpenDocument>,
+  read: ModuleReader,
+  checker: WasmChecker,
+  host: SearchHost,
+): Promise<Map<string, LspRange[]> | undefined> => {
+  const docs = new Map([...texts].map(([key, doc]) => [key, { ...doc, text: after.get(key)?.text ?? doc.text }]));
+  const { kind, users } = await exportUsers({ ...target, exportedName: newName }, docs, read, checker, host);
+  if (kind !== "type") return undefined;
+  return new Map(users.map(({ key, specs, uses }) => [key, [
+    ...specs.filter((s) => s.own).map((s) => tokenRange(s.name)),
+    ...uses.filter((u) => u.name === newName).map((u) => u.range),
+  ]]));
+};
+
+/**
  * Why the edits would change the program, or `undefined`: a file gains an error, or a name in it
  * binds something else afterwards, as when the new name is already taken in an inner scope.
  */
 export const renameHazard = async (
   changes: RenameEditsByUri,
-  oldName: string,
+  plan: Exclude<RenamePlan, { kind: "refused" }>,
   newName: string,
   texts: ReadonlyMap<string, OpenDocument>,
   read: ModuleReader,
@@ -292,7 +333,7 @@ export const renameHazard = async (
   // that loads a changed one and spells the name is checked too.
   const { pause = () => Promise.resolve() } = host;
   const loads = await loadersOf(after.keys(), texts, checker, host);
-  for (const key of loads) if (!after.has(key) && !texts.get(key)!.text.includes(oldName)) loads.delete(key);
+  for (const key of loads) if (!after.has(key) && !texts.get(key)!.text.includes(plan.word)) loads.delete(key);
   const errors = async (text: string, key: string, from: ModuleReader) =>
     (await checker.check(text, key, from)).filter((d) => d.severity === "error").length;
   const renamed: ModuleReader = (key) => after.get(key)?.text ?? read(key);
@@ -312,8 +353,14 @@ export const renameHazard = async (
         }
       }
     }
+    const typeStarts = plan.kind === "export" && await typePlaces(plan.target, newName, after, texts, renamed, checker, host);
     for (const [key, { text, starts }] of after) {
       await pause();
+      if (typeStarts) {
+        const found = typeStarts.get(key) ?? [];
+        if (found.length === starts.length && starts.every((p) => found.some((r) => touches(r, p)))) continue;
+        return `cannot rename: \`${newName}\` already names something else in ${key}`;
+      }
       const specs = moduleSpecs(text, key, checker)
         .flatMap((s) => s.alias === undefined ? [s.name] : [s.name, s.alias]);
       const uses = starts.filter((p) => !specs.some((s) => touches(s, p)));

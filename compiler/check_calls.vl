@@ -367,7 +367,7 @@ import {
   HD_ELEM,
   HD_PARAM,
   HD_RET,
-  dstArgTyOf,
+  dstArgTyFrom,
   hdLinkSet,
   hdRootTy,
   hdSiteNote,
@@ -518,6 +518,7 @@ import {
   tErrUnsupported,
   tyArgsTaken,
   tyArgsTakenNote,
+  tysShareVar,
   voidStoreRefuse,
   voidValueErr,
   widenLitTy,
@@ -1636,6 +1637,7 @@ function checkCallOnFuncTy(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
 // from the declaration default, and type-parameter bindings solved from the argument types.
 // Always answers; the caller's remaining arms cover an error or still-unsolved callee.
 function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
+  let rtpRefused = false
   let args = n.callArgs
   // An instance's re-check notes a call of a function instanced by its arguments' storage (its
   // declaration's, or a union member's), so the elaboration keys it there.
@@ -1792,6 +1794,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       }
       if wN.length == 0 { break }
       checkRollback(wm, RB_CALL_REJOIN)
+      rtpRefused = false
       bgWidenClear()
       callFtyRebind(bNames, bTys, b0N, b0T, wN, wT)
       while uNames.length > 0 { uNames.pop() }
@@ -1822,6 +1825,10 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       argAt,
     )
     if aRet >= 0 { return aRet }
+    // A refused argument leaves what it would have bound in the result unknown.
+    if aRet == -2 && tysShareVar(params[argOrder[oi]], ft.fnRet) {
+      rtpRefused = true
+    }
     oi = oi + 1
   }
   bgWidenClear()
@@ -1887,7 +1894,6 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   }
   // After the arguments, so a mismatched argument gets the more specific diagnostic first;
   // the answer itself is the callee's declaration, not this site's bindings.
-  let rtpRefused = false
   let rtpDeclared = false
   const fnHeld: string[] = []
   if cfn is Ident {
@@ -2629,8 +2635,8 @@ function calleeParamFixed(callFn: i32, i: i32): boolean {
 
 // Argument `i` of an ordinary call: seeded from its parameter under the bindings so far, a hole
 // one first bound at its destination (`dstPreBind`, T9.5), checked, and bound into `bNames`/`bTys`
-// and `uNames`/`uTys`, its expected type kept in `argExp[i]`. -1 to go on; otherwise the call's own
-// answer (a handled template hole, or `TY_ERR` for a void argument at a generic parameter).
+// and `uNames`/`uTys`, its expected type kept in `argExp[i]`. -1 to go on, -2 after
+// refusing it; otherwise the call's own answer (a handled template hole, or `TY_ERR` for a void argument at a generic parameter).
 function callFtyCheckArg(
   n: Call,
   ix: i32,
@@ -2650,7 +2656,7 @@ function callFtyCheckArg(
   // param type into it so an un-annotated literal param infers from the signature
   // (matching `.map`/`.filter`), substituting type-param bindings from earlier arguments
   // first — `mapArr(xs: T[], f: (T) => R)` called with `[1,2,3]` binds `T = i32` before seeding `f`'s param as `i32`.
-  dstPreBind(params[i], args[i], bNames, bTys)
+  dstPreBind(params[i], args[i], bNames, bTys, tplOwnBody())
   const seedTy = callFtyArgSeedTy(cfn, n.callFn, params, args, i, bNames, bTys)
   const guess = i < params.length && tyHasTyVar(params[i])
   if guess { cbSeedGuessingAdd(1) }
@@ -2822,8 +2828,7 @@ function callFtyCheckArg(
   // A list held open for the callee's own parameter has that parameter's shape and no element a
   // caller can name yet, which `settleHeldPins` binds; it is delivered at its own type.
   const deliverAt = if held && tyHasTyVar(expected) { at } else { expected }
-  callFtyArgAssign(n, params, args, i, at, deliverAt)
-  return -1
+  return if callFtyArgAssign(n, params, args, i, at, deliverAt) { -1 } else { -2 }
 }
 
 // Calls that bound no type parameter and held one open for a list a later write may fix: their
@@ -3356,8 +3361,9 @@ function callFtyHoleParamDemands(
     }
     // The `as` cast the body parked on this hole, re-asked under the argument.
     const hcName = holeCastParamName(n.callFn, dParams, i, pHole.tvName)
-    holeCastPinCheck(pHole.tvName, at, hcName)
-    if hcName == "" { holeCastPinReached(n.callFn, i, at) }
+    const pinTy = dstArgTyFrom(args[i], at)
+    holeCastPinCheck(pHole.tvName, pinTy, hcName)
+    if hcName == "" { holeCastPinReached(n.callFn, i, pinTy) }
   }
 }
 
@@ -3437,7 +3443,8 @@ function elabTplHoleCall(n: Call): boolean {
 }
 
 // Argument `i` delivered to `expected` under the generic-argument and wider-record flags,
-// a mismatch refused at the argument, and a passing hole-bearing function value parked.
+// a mismatch refused at the argument, and a passing hole-bearing function value parked. False
+// when it refused.
 function callFtyArgAssign(
   n: Call,
   params: i32[],
@@ -3445,11 +3452,11 @@ function callFtyArgAssign(
   i: i32,
   at: i32,
   expected: i32,
-) {
+): boolean {
   if nodeIsTplHole(args[i]) { tplJoinSettle(args[i]) }
   if nodeIsTplHole(args[i]) && !tyIsPrimUnion(at) && assignable(at, expected) {
     recordCtxTy(args[i], expected)
-    return
+    return true
   }
   const savedLbiGen = lbiNoDest
   lbiNoDest = tyHasTyVar(params[i])
@@ -3506,7 +3513,9 @@ function callFtyArgAssign(
       note = VALUE_REST_NOTE
     }
     argMismatchErr(i + 1, expected, at, args[i], pn, note)
+    return T.diags.length == diagMark
   }
+  return true
 }
 
 // Whether call `n`'s callee is a declaration with type parameters of its own.
@@ -5976,14 +5985,13 @@ export function checkCallNode(n: Call, ix: i32) {
   if prunedAny() && tplIntHoleArg(ix) >= 0 { siteDeclRecord(ix, tplIntoDecl()) }
   if tplOwnBody() { noteCallHoleUses(n, ix) }
   // A call through a function value notes the set its callee holds, for `fnSetCalledWithAny`,
-  // each argument at the type the call bound its parameter to ahead of it (`dstArgTyOf`).
+  // each argument at the type the call bound its parameter to ahead of it (`dstArgTyFrom`).
   if n.callFn >= 0 {
     const cf = nodeAt(n.callFn)
     const argTys: i32[] = []
     const argGens: i32[] = []
     for a in n.callArgs {
-      const da = dstArgTyOf(a)
-      argTys.push(if da >= 0 { da } else { nodeTyIxOf(a) })
+      argTys.push(dstArgTyFrom(a, nodeTyIxOf(a)))
       const pa = parenPeelIx(a)
       argGens.push(
         if pa >= 0 && nodeAt(pa) is Ident { identFnDeclOf(pa) } else { -1 },

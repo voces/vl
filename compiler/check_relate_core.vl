@@ -1,3 +1,9 @@
+import {
+  litNullSkips,
+  litWideAt,
+  litWideNote,
+  litWideNoted,
+} from "./check_literal_width"
 import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
 import {
@@ -505,9 +511,11 @@ import {
   valueTailSplit,
 } from "./check_num_adopt"
 import {
+  cexEvalAt,
   cexFoldedFrom,
   cexReported,
   cexWideConstNote,
+  lbiIsInlined,
   nlAsgGot,
   nlAsgTgt,
   nlDefaultAnn,
@@ -7102,11 +7110,16 @@ export function dstPreBind(
   a: i32,
   bNames: string[],
   bTys: i32[],
+  own: boolean,
 ): boolean {
   const v = if p >= 0 && p < T.tys.length { tyAt(p) } else { null }
   if !(v is TyVar) || strListHas(bNames, v.tvName) { return false }
-  const d = dstBindTy(p)
-  if d < 0 || dstArgOwnHolds(a, d) { return false }
+  const wide = dstLitWidens(v.tvName, a, own)
+  const d = if wide { TY_I64 } else { dstBindTy(p) }
+  if d < 0 || !wide && dstArgOwnHolds(a, d) { return false }
+  if !wide && nonNullTy(d) == TY_I64 && litNullSkips(a, v.tvName) {
+    return false
+  }
   bNames.push(v.tvName)
   bTys.push(d)
   if a >= 0 {
@@ -7114,6 +7127,37 @@ export function dstPreBind(
     dstArgNote(parenPeelIx(a), d)
   }
   return true
+}
+
+// Whether argument `a` is an integer literal, or a constant expression of literals, that takes the
+// width `i64` at parameter hole `name` (T9.5a): the body delivers the hole to an `i64`, `null` aside,
+// and the program checks there. The body holding the call decides (`own`); its instances' calls
+// read that. A call of the function being checked keeps the literal's own type.
+function dstLitWidens(name: string, a: i32, own: boolean): boolean {
+  if own && !litWideNoted(a) {
+    const d = holeParamDecl(name)
+    let to64 = false
+    for k in bndOwnRows(BND_DST, d) {
+      const b = bndAt(BND_DST, k)
+      if dstRowOf(b, name) && nonNullTy(b.a) == TY_I64 { to64 = true }
+    }
+    if !to64 || i32ListHas(cstrOwnerStack, d) { return false }
+    // Asked once: a later pass reads the literal of a `const` in place of its name.
+    litWideNote(a, if dstLitWritten(a) { name } else { "" }, d)
+  }
+  return litWideAt(a, name)
+}
+
+// Whether `a` is an integer literal or a constant expression of literals, naming no `const`.
+function dstLitWritten(a: i32): boolean {
+  const todo: i32[] = [a]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if nodeAt(x) is Ident || lbiIsInlined(x) { return false }
+    nodeChildrenPush(x, todo)
+  }
+  const v = cexEvalAt(a, 0)
+  return cexOk(v) && !v.cxFloat
 }
 
 // Whether destination `d` is only a bound for argument `a`, which then binds the hole at its own
@@ -11486,9 +11530,7 @@ export function memberRetTermAt(d: i32, args: i32[], owner: i32): i32 {
 // parameters, or a hole of `d`'s or one derived from such a variable. `seen` guards a recursive type.
 function tyVarsBoundBy(t: i32, d: i32, seen: i32[]): boolean {
   if t < 0 || t >= T.tys.length || d < 0 || d >= P.nodes.length { return false }
-  for s in seen {
-    if s == t { return true }
-  }
+  if i32ListHas(seen, t) { return true }
   seen.push(t)
   const v = tyAt(t)
   if v is TyVar {
@@ -11603,6 +11645,17 @@ function tyOpenOnlyInAllocs(t: i32, bNames: string[], bTys: i32[]): boolean {
     if !i32ListHas(held, v) { return false }
   }
   return true
+}
+
+// Whether type `b` names a type variable `a` reaches.
+export function tysShareVar(a: i32, b: i32): boolean {
+  const vars: i32[] = []
+  tyVarsReached(a, vars)
+  for v in vars {
+    const tv = tyAt(v)
+    if tv is TyVar && tyMentionsTyVarNamed(b, tv.tvName) { return true }
+  }
+  return false
 }
 
 // Appends to `out` each type variable `t` reaches.

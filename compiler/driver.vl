@@ -1,3 +1,4 @@
+import { widthsOwed, widthsReset } from "./check_literal_width"
 import { symScopeRows } from "./check_sym_occ"
 import { initMovesApply } from "./check_init_order"
 import { fnrepDecidedReset, lvValuesReset } from "./fnrep_state"
@@ -295,10 +296,12 @@ import { extCollect } from "./extents"
 import { nodeLastTok, nodePos, tokEndCol, tokEndLine } from "./fmt_util"
 import { TokKind, keywordKind, tokenize } from "./lexer"
 import {
+  DepLink,
   DepStream,
   TPL_INTO_EXPORT,
   TPL_RENDER_EXPORT,
   depFixed,
+  depLink,
   depNameDecls,
   depSpelledIn,
   depStream,
@@ -355,7 +358,7 @@ import {
 } from "./emit_reach_first"
 import { rfDeclName, rfHeldSet, rfPreCheckSet } from "./global_reach"
 import { unionBankArmsSet, unionHoldsBody } from "./check_union_inst"
-import { checkProgram, expInfSetEntry, expInfSetReExports } from "./check_pins"
+import { checkProgram, expInfSetEntry } from "./check_pins"
 import { demangleSpelling } from "./tyname"
 import {
   initChecker,
@@ -369,7 +372,6 @@ import {
 } from "./check_core_state"
 import { checkNotIntrinsicImportLocal } from "./check_emit_queries"
 import {
-  ckRootsReset,
   ckRootsSet,
   esDumpText,
   esTextOfDecl,
@@ -1091,9 +1093,13 @@ function pipelineReset(): i32 {
   monoColsReset()
   // The lazy check's mask is this program's alone; `modCompile` builds it after the merge.
   nodePruneReset()
-  ckRootsReset()
   initChecker()
   return 0
+}
+
+// Whether the program just checked is compiled again with other literal widths.
+function widthsRefused(last: boolean): boolean {
+  return widthsOwed(T.diags.map((d) => i32ToStr(d.tat) + " " + d.tmsg), last)
 }
 
 // Whether the emitter shapes the module for the optimizer: the host's opt-in for a build `-O` or
@@ -1116,6 +1122,11 @@ export function compileSrc(): i32 {
 }
 
 function compileOnce(): i32 {
+  widthsReset()
+  return compileSrcOnce()
+}
+
+function compileSrcOnce(): i32 {
   plusLinksClear()
   symSetEnabled(0)
   pipelineReset()
@@ -1130,8 +1141,9 @@ function compileOnce(): i32 {
   // No `entryTreeBank`: only a check's tree is replayed by the lint, and a compile never is.
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
-  expInfSetEntry(entryKind())
+  expInfSetEntry(entryKind(), [], [])
   checkProgram(root)
+  if widthsRefused(false) { return compileSrcOnce() }
   checkMemSharedOrigin()
   plusLinksBank()
   // Emit never proceeds past a parse diagnostic, lossless or not: `vl build`/`vl run`
@@ -1143,6 +1155,7 @@ function compileOnce(): i32 {
   // raised.
   initMovesApply()
   elabPrepare(root)
+  if widthsRefused(true) { return compileSrcOnce() }
   if T.diags.length > 0 { return 2 }
   // A single-source program's wasm ABI is its `export`-marked functions and module
   // bindings, staged through the same alias tables a module build fills (public name →
@@ -1222,6 +1235,10 @@ export function rbyteStore(off: i32, count: i32): i32 {
 // valid program the emitter cannot yet lower — an emit-coverage gap is not a check
 // failure. Shares the diagnostic stores (`diagLen`/`diagAt`) with `compileSrc`.
 export function checkSrc(): i32 {
+  widthsReset()
+  return checkSrcOnce()
+}
+function checkSrcOnce(): i32 {
   plusLinksClear()
   symSetEnabled(0)
   pipelineReset()
@@ -1236,8 +1253,9 @@ export function checkSrc(): i32 {
   entryTreeBank(vcSource(), root)
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
-  expInfSetEntry(entryKind())
+  expInfSetEntry(entryKind(), [], [])
   checkProgram(root)
+  if widthsRefused(false) { return checkSrcOnce() }
   checkMemSharedOrigin()
   plusLinksBank()
   // A lossless-recovered file reports BOTH streams and keeps rc 1 — the parse
@@ -1247,6 +1265,7 @@ export function checkSrc(): i32 {
   // The elaboration is the last step of check; an error it raised is check's.
   initMovesApply()
   elabPrepare(root)
+  if widthsRefused(true) { return checkSrcOnce() }
   if T.diags.length > 0 { return 2 }
   redunCount()
   return 0
@@ -1656,10 +1675,27 @@ export function lintGraphMsgAt(i: i32): string { return lgMsgs[i] }
 // output, re-parsing it as a round-trip safety gate. Returns the formatted length;
 // -1 when the input does not parse, -2 when the output does not re-parse (a formatter bug).
 export let vcFmtOut = ""
-export function formatSrc(): i32 {
+export function formatSrc(): i32 { return formatText(vcSource()) }
+
+// `src` with a `;` between each two statements that miss one, the second starting at `at`.
+function withSeparators(src: string, at: i32[]): string {
+  const parts: string[] = []
+  let from = 0
+  for next in at {
+    let end = next
+    while end > from && (src[end - 1] == ' ' || src[end - 1] == '\t') {
+      end = end - 1
+    }
+    parts.push(src.slice(from, end))
+    from = end
+  }
+  parts.push(src.slice(from, src.length))
+  return parts.join(";")
+}
+
+function formatText(src: string): i32 {
   symSetEnabled(0)
   parseStateReset()
-  const src = vcSource()
   // Lex once, feeding tokens into the parser AND the formatter's comment table
   // (the formatter slices spans from `src` and places comments around them).
   fmtSetSource(src)
@@ -1689,7 +1725,13 @@ export function formatSrc(): i32 {
   // Not `vcParseBlocked`: `vl fmt -w` writes the recovered AST back, which would re-spell the
   // user's mistake, so any parse error stops it, except the ones whose re-spelling is the fix: a
   // missing statement separator (lexical.md L4.1) and an import below the code (modules.md M3.4).
-  if P.diags.length > 0 && P.diags.length != parsed.fmtFixed { return -1 }
+  if P.diags.length > 0
+    && P.diags.length != parsed.sepAt.length + parsed.lateImports {
+    return -1
+  }
+  if parsed.sepAt.length > 0 {
+    return formatText(withSeparators(src, parsed.sepAt))
+  }
   vcFmtOut = formatProgram(parsed.root)
   // A statement the printer would change beyond its layout is printed as written instead.
   let drift = fmtDrift(src, r, vcFmtOut)
@@ -1700,10 +1742,10 @@ export function formatSrc(): i32 {
   if drift >= 0 { return -2 }
   // ── round-trip safety gate ──────────────────────────────────────────────────
   // Re-parses the output: a printer bug's unparseable text is a loud -2, never data loss
-  // through `fmt -w`. An output equal to the input needs no re-parse, unless the input missed a
-  // separator, which a printer that copies its source slice kept (the file stays unformatted).
+  // through `fmt -w`. An output equal to the input needs no re-parse, unless the input holds an
+  // import no printer hoisted (the file stays unformatted).
   if vcFmtOut == src {
-    if parsed.fmtFixed > 0 { return -1 }
+    if parsed.lateImports > 0 { return -1 }
     return vcFmtOut.length
   }
   // A joined line can also parse as something else, which gives a different count of nodes.
@@ -1724,6 +1766,10 @@ export function fmtByteAt(j: i32): i32 { return vcFmtOut[j] }
 export function checkSrcSym(): i32 {
   // An editor asks, about one file of a project.
   checkEntry.open = true
+  widthsReset()
+  return checkSrcSymOnce()
+}
+function checkSrcSymOnce(): i32 {
   plusLinksClear()
   symSetEnabled(1)
   pipelineReset()
@@ -1743,8 +1789,9 @@ export function checkSrcSym(): i32 {
   entryTreeBank(vcSource(), root)
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
-  expInfSetEntry(entryKind())
+  expInfSetEntry(entryKind(), [], [])
   checkProgram(root)
+  if widthsRefused(false) { return checkSrcSymOnce() }
   checkMemSharedOrigin()
   plusLinksBank()
   // Lossless recovery: the symbol tables ARE populated for the rc-1 result too,
@@ -1756,6 +1803,7 @@ export function checkSrcSym(): i32 {
   symSetEnabled(0)
   elabPrepare(root)
   symSetEnabled(1)
+  if widthsRefused(true) { return checkSrcSymOnce() }
   if T.diags.length > 0 { return 2 }
   redunCount()
   return 0
@@ -3566,6 +3614,9 @@ function modUnknownSpecMsg(spec: string): string {
   if name.length > 3 && name.slice(name.length - 3, name.length) == ".vl" {
     name = name.slice(0, name.length - 3)
   }
+  if name.length > 4 && name.slice(0, 4) == "std/" {
+    return head + "a std module is \"std:" + name.slice(4, name.length) + "\""
+  }
   let alt = "a relative path (\"./" + name + "\")"
   if modIsStdSpec("std:" + name) {
     alt = alt
@@ -3866,13 +3917,14 @@ function modCompileNear(emit: i32): i32 {
   }
   homeKept = false
   let rc = modCompile(emit)
-  while rc == DEP_RERUN || rc == HOME_RERUN {
+  while rc == DEP_RERUN || rc == HOME_RERUN || rc == WIDTH_RERUN {
     if rc == DEP_RERUN {
       depWhole = true
-    } else {
+    } else if rc == HOME_RERUN {
       homeOn = !homeOn
       homeKept = homeOn
     }
+    if rc != WIDTH_RERUN { widthsReset() }
     plusLinksClear()
     pipelineReset()
     rc = modCompile(emit)
@@ -3898,6 +3950,8 @@ const HOME_SURE_LINE = -8
 function impWritten(r: ImportRow): boolean {
   return r.specLine > HOME_EDGE_LINE
 }
+// `modCompile`'s answer when a literal argument's width is taken back (`widthsOwed`).
+const WIDTH_RERUN = 96
 // `modCompile`'s answer when a diagnostic may owe its near name to a function left out.
 const DEP_RERUN = 97
 let depWhole = false
@@ -4509,21 +4563,18 @@ function modVisit(m: i32, depth: i32): i32 {
         const d = modIndexOfKey(key)
         if d >= 0 && !modReach[d] {
           modHeld = homeOn
-        } else if d < 0 {
+        } else if d < 0 || modFound[d] == 0 {
           modDiagSpan(
             m,
             r.specLine,
             r.specCol,
             r.specEnd,
-            "Cannot resolve import \"" + spec + "\" (no module \"" + key + "\")",
-          )
-        } else if modFound[d] == 0 {
-          modDiagSpan(
-            m,
-            r.specLine,
-            r.specCol,
-            r.specEnd,
-            "Cannot resolve import \"" + spec + "\" (no module \"" + key + "\")",
+            "Cannot resolve import \""
+              + spec
+              + "\" (no module \""
+              + key
+              + "\")"
+              + (if key.includes(".vl.vl") { " — an import leaves out the `.vl`" } else { "" }),
           )
         } else if modState[d] == 1 {
           modDiagSpan(
@@ -4535,7 +4586,7 @@ function modVisit(m: i32, depth: i32): i32 {
               + spec
               + "\" (module \""
               + key
-              + "\")",
+              + "\") — move what both files use into a third",
           )
         } else {
           if modState[d] == 0 {
@@ -4897,9 +4948,9 @@ function modCompile(emit: i32): i32 {
   if depMods.length > 0 { lazyStartSet(roots, merged) }
   modRootsEmpty(roots)
   csPreMintLocs()
-  expInfSetEntry(entryKind())
-  expInfSetReExports(reExpTarget, reExpName)
+  expInfSetEntry(entryKind(), reExpTarget, reExpName)
   checkProgram(merged)
+  if widthsRefused(false) { return WIDTH_RERUN }
   if homeGuessWrong() { return HOME_RERUN }
   if depNamesOwed() { return DEP_RERUN }
   checkMemSharedOrigin()
@@ -4912,6 +4963,7 @@ function modCompile(emit: i32): i32 {
   liveFreeze()
   initMovesApply()
   elabPrepare(merged)
+  if widthsRefused(true) { return WIDTH_RERUN }
   if !homeOn && T.diags.length > 0 && homeGuessWrong() { return HOME_RERUN }
   if depNamesOwed() { return DEP_RERUN }
   if T.diags.length > 0 { return 2 }
@@ -4985,11 +5037,7 @@ function modTokens(m: i32): Tok[] {
 // Clears `depMods` for each dependency read whole, and lists the others with their streams. One is
 // read whole when it does not lex, or when it or a module it imports, directly or not, may declare
 // a binding typed by its uses, which a function left out could change through any value it holds.
-function depOpenDrop(
-  deps: i32[],
-  streams: DepStream[],
-  lets: {[string]: boolean},
-) {
+function depOpenDrop(deps: i32[], streams: DepStream[]) {
   const edges: i32[][] = []
   for _ in modKeys { edges.push([]) }
   for r in imps {
@@ -5008,9 +5056,7 @@ function depOpenDrop(
       const file = modCacheLookup(modKeys[m], modSrcs[m])
       const s = depStream(modTokens(m))
       all[m] = s
-      if file != null && file.toks == null || !depFixed(s, lets) {
-        whole[m] = true
-      }
+      if file != null && file.toks == null || !depFixed(s) { whole[m] = true }
       for im in edges[m] { met[im] = true }
     }
     o = o - 1
@@ -5031,7 +5077,6 @@ function depOpenDrop(
 
 // Reads them off the scanned streams. A dependency is parsed whole for a rerun that asks for it.
 function lazyReach() {
-  const lets: {[string]: boolean} = Map()
   depMods = []
   depSpelled = Map()
   depSkip = []
@@ -5040,7 +5085,7 @@ function lazyReach() {
   for _, m in modKeys { depMods.push(lazyMod(m)) }
   const deps: i32[] = []
   const streams: DepStream[] = []
-  depOpenDrop(deps, streams, lets)
+  depOpenDrop(deps, streams)
   if deps.length == 0 { return }
   for m, j in deps {
     if !depWritten[m] { depNameDecls(streams[j]) }
@@ -5049,6 +5094,17 @@ function lazyReach() {
   for m in modOrder {
     if !depMods[m] && depSpelledIn(modTokens(m), depSpelled) { hole = true }
   }
+  const links: {[string]: DepLink[]} = Map()
+  for r in imps {
+    const to = modIndexOfKey(r.key)
+    if to >= 0 && r.name != "" {
+      depLink(links, r.local, { at: r.mod, to, real: r.name, met: 0 })
+    }
+  }
+  for x in reExps {
+    depLink(links, x.name, { at: x.mod, to: x.mod, real: x.local, met: 0 })
+  }
+  if !depWhole { depUnreached(streams, deps, links, depSpelled, hole) }
   // Only an import from a dependency or a re-exporting module can name a dependency's function.
   const reExp: {[i32]: boolean} = Map()
   for x in reExps { reExp[x.mod] = true }
@@ -5061,9 +5117,9 @@ function lazyReach() {
   }
   if depWhole { return }
   for _ in modKeys { depSkip.push([]) }
-  for ranges, j in depUnreached(streams, depSpelled, hole, lets) {
+  for s, j in streams {
+    const ranges = s.out
     depSkip[deps[j]] = ranges
-    const s = streams[j]
     let r = 0
     for at, k in s.starts {
       if r < ranges.length && ranges[r] == at {
@@ -5211,6 +5267,15 @@ function modImportIsIntrinsic(r: ImportRow): boolean {
   if d < 0 || !modExportsHas(d, r.name) { return false }
   const o = modExportOrigin(d, r.name)
   return modKeys[o.oMod] == INTR_KEY && r.local == o.oName
+}
+
+// Whether the entry's imports bind `name` to a declaration of the module with key `key`.
+export function modEntryImports(name: string, key: string): boolean {
+  for r in modImpRowsOf(0) {
+    const d = if r.local == name { modIndexOfKey(r.key) } else { -1 }
+    if d >= 0 && modKeys[modExportOrigin(d, r.name).oMod] == key { return true }
+  }
+  return false
 }
 
 // An import's local binding (an `import` or a re-export, aliased or not) may not take

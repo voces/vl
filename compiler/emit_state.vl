@@ -1463,6 +1463,10 @@ export const HELP_STR_ORDER = 524282
 export const HELP_STR_EQ_VIEW = 524280
 // The i32-keyed resize.
 export const HELP_MAP_RESIZE_INT = 524277
+// The helpers only `gHelpsOnAsk` gives here; map compaction rows stay below them.
+export const HELP_F64_REM = 524276
+export const HELP_STR_FROM_BYTES = 524275
+export const HELP_IDX_FAIL = 524274
 // A list grow helper `HELP_LIST_GROW + <list shape row>`.
 export const HELP_LIST_GROW = 524288
 // A checked block copy helper `HELP_LIST_COPY + <list shape row>`; grow rows stay below it.
@@ -1657,6 +1661,19 @@ export const AS_FAIL_DOMS: string[] = ["i32", "i64", "u8", "f32", "f64"]
 // `src[at .. at + count]`, one bounds check and one `array.copy`. Reserved when
 // `gNeedsStrFromBytes` (`scanPrintUse`), so a module that never calls it is unchanged.
 export let gHelpStrFromBytes = -1
+// Whether the helpers a scan of the whole program reserves are given where they are first asked for,
+// in a module built outside `emitProgram` (`ir_unit.vl`).
+export let gHelpsOnAsk = false
+export function helpF64RemFn(): i32 {
+  if gHelpF64Rem < 0 && gHelpsOnAsk { gHelpF64Rem = tailHelpPush(HELP_F64_REM) }
+  return gHelpF64Rem
+}
+export function helpStrFromBytesFn(): i32 {
+  if gHelpStrFromBytes < 0 && gHelpsOnAsk {
+    gHelpStrFromBytes = tailHelpPush(HELP_STR_FROM_BYTES)
+  }
+  return gHelpStrFromBytes
+}
 export let gNeedsStrFromBytes = false
 // A scalar list delivered as a wider `readonly` list from a source other handles may write is a
 // view that keeps its source. `svPairs` is the checker's `scalarViewPairs` less a pair this
@@ -1787,11 +1804,26 @@ export const SYNTH_NULL_BOX = 5
 export const SYNTH_FMT_SCRATCH = 6
 // A field of a module variable held as its fields; its `gSynthArg` is the number's valtype.
 export const SYNTH_FIELD = 7
+// A unit's string literal; its `gSynthArg` is its text's place in `synthNames`.
+export const SYNTH_STR = 9
 export let gSynthBase = -1
 export let gSynthKind: i32[] = []
 export let gSynthArg: i32[] = []
 export let gSynthInit: u8[][] = []
 export let gSynthAt: {[i32]: i32} = Map()
+// No constant minted, and none can be until `emitGlobalSection` places them.
+export function synthReset() {
+  gSynthBase = -1
+  gSynthKind = []
+  gSynthArg = []
+  gSynthInit = []
+  gSynthAt = Map()
+  synthNames = []
+  synthNameAt = Map()
+  nullBoxSynth = -1
+  fmtScratchSynth = -1
+  fmtScratchLen = 0
+}
 // The capture-free function-value adapter standing for every adapter of one callee at one
 // closure signature, keyed "<callee function>|<signature key>", so they share a closure id.
 export let cloAdapterCanon: {[string]: i32} = Map()
@@ -1812,12 +1844,33 @@ export function synthGlobalIdx(kind: i32, arg: i32): i32 {
   return gSynthBase + gSynthKind.length - 1
 }
 
+// What a unit names a global by: a literal's text, or its producer's name for an append site; and each
+// one's number.
+export let synthNames: string[] = []
+let synthNameAt: {[string]: i32} = Map()
+export function synthNameKey(name: string): i32 {
+  const have = synthNameAt[name] ?? -1
+  if have >= 0 { return have }
+  synthNameAt[name] = synthNames.length
+  synthNames.push(name)
+  return synthNames.length - 1
+}
+
+// The global holding string `text`, minted on first ask; past every key `synthGlobalIdx` gives.
+export function synthStrIdx(text: string): i32 {
+  const arg = synthNameKey(text)
+  const key = 1073741824 + arg
+  if !gSynthAt.has(key) {
+    gSynthAt[key] = gSynthKind.length
+    gSynthKind.push(SYNTH_STR)
+    gSynthArg.push(arg)
+    gSynthInit.push([])
+  }
+  return gSynthBase + (gSynthAt[key] ?? 0)
+}
+
 // The shared null box's global, minted on first ask; -1 where no global can be read.
 let nullBoxSynth = -1
-export function synthNullBoxReset() {
-  nullBoxSynth = -1
-  return 0
-}
 export function synthNullBoxIdx(): i32 {
   if gSynthBase < 0 || gConstExprEmit { return -1 }
   if nullBoxSynth < 0 {
@@ -1834,11 +1887,6 @@ export function synthNullBoxIdx(): i32 {
 // a chain renders its holes only once every part is evaluated, and copies them before any other.
 let fmtScratchSynth = -1
 export let fmtScratchLen = 0
-export function synthFmtScratchReset() {
-  fmtScratchSynth = -1
-  fmtScratchLen = 0
-  return 0
-}
 export function synthFmtScratchIdx(n: i32): i32 {
   if gSynthBase < 0 || gConstExprEmit { return -1 }
   if fmtScratchSynth < 0 {
@@ -2246,7 +2294,7 @@ export let fbRunsWritten = 0
 // Type interning (Phase G, replacing `emitModule`'s offset arithmetic): the heap-type
 // index allocator. Every type the module emits occupies one slot in the single rec
 // group, in emit order; `mNextType` is the running counter, `mAllocType` hands out the
-// next index. Reset per program by `mResetTypeIntern`, driven by `mAssignTypeIndices`.
+// next index. Reset per program by `mResetTypeIntern`, driven by `emitProgramReset`.
 export let mNextType = 0
 // What each allocated index is, in allocation order: `mAllocKind[k]` is a `TSK_*` family and
 // `mAllocSlot[k]` the row within it (0 when the family has one). `emitTypeSection` writes
@@ -2632,6 +2680,7 @@ export const TSK_V128_ARRAY = 30
 export const TSK_V128_LIST = 31
 export const TSK_NV_VIEW = 32  // slot = nested view pair
 export const TSK_CLO_BUNDLE = 34
+export const TSK_HANDED = 36   // slot = a unit producer's own type (`repStoreType`)
 export const TSK_MAP_VAL = 35  // slot = value key index
 // Every FuncDecl type-parameter name in the program (`<T, U>` declarations),
 // gathered by `collectA`'s pre-pass and consulted by `gaeArgIsTyParam`.
@@ -3115,6 +3164,10 @@ export function emitStateReset() {
   sBackIdx = 0
   sTypeIdx = 0
   svViewTy = []
+  svPairs = 0
+  rvSrcSlot = []
+  nvPairs = []
+  nvDsts = []
   uBoxIdx = 0
   uBoxPIdx = 0
   unionSinkBase = 0

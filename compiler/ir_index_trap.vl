@@ -38,7 +38,9 @@ import {
   wValI32,
 } from "./emit_bytes"
 import {
+  HELP_IDX_FAIL,
   SYNTH_EMPTY_BACKING,
+  gHelpsOnAsk,
   gOptimized,
   gSynthArg,
   gSynthBase,
@@ -48,6 +50,7 @@ import {
   listIdxScratchBase,
   sBackTy,
   synthGlobalIdx,
+  tailHelpPush,
 } from "./emit_state"
 import { Call, Index, Member, Node, nodeAt } from "./ast"
 import { repNodeAt } from "./emit_rep"
@@ -55,7 +58,7 @@ import { RMap } from "./rep_node"
 import { repAt } from "./ir_rep"
 
 // The synthetic-global kind of the pair.
-const SYNTH_IDX_FAIL = 8
+export const SYNTH_IDX_FAIL = 8
 
 // Whether the program can fail an index, the helper's index and the first global's, -1 until
 // assigned.
@@ -89,8 +92,16 @@ export function idxFailNote(n: Node) {
   idxFailNeeded = idxFailNeeded || isCheckedIndex(n) || isIndexingCall(n)
 }
 
-// The helper's function index, or -1 when the module has none.
-export function idxFailFn(): i32 { return idxFailHelper }
+// The helper's function index, or -1 when the module has none. Where helpers are given on asking,
+// the first ask gives it and its globals.
+export function idxFailFn(): i32 {
+  if idxFailHelper < 0 && gHelpsOnAsk {
+    idxFailNeeded = true
+    idxFailMint()
+    idxFailHelper = tailHelpPush(HELP_IDX_FAIL)
+  }
+  return idxFailHelper
+}
 
 // How many helper functions the module has here: one, or none.
 export function idxFailCount(): i32 { return if idxFailNeeded { 1 } else { 0 } }
@@ -227,7 +238,7 @@ export function emitListIdxTrapOf(
   ix: i32,
   lenSlot: i32,
 ) {
-  if idxFailHelper < 0 {
+  if idxFailFn() < 0 {
     return emitFail(
       "a list access may fail in a module that reserved no `__index_fail__`",
     )
@@ -254,7 +265,22 @@ function emitStrIdxGuard(hdr: i32[], hs: i32, ix: i32) {
   pushStrLen(hdr, hs)
   fbI32Bin(79) // 0x4f i32.ge_u
   fbIf(64)
-  if idxFailHelper < 0 {
+  strIdxTrap(hdr, hs, ix)
+  fbEnd()
+  pushStrBacking(hdr, hs)
+  if hdr.length == 3 {
+    fbLocalGet(hdr[1])
+  } else {
+    fbLocalGet(hs)
+    fbStrStart()
+  }
+  fbLocalGet(ix)
+  return fbI32Bin(106) // 0x6a i32.add
+}
+
+// `emitStrIdxGuard`'s failing arm.
+function strIdxTrap(hdr: i32[], hs: i32, ix: i32) {
+  if idxFailFn() < 0 {
     return emitFail(
       "a string access may fail in a module that reserved no `__index_fail__`",
     )
@@ -268,17 +294,7 @@ function emitStrIdxGuard(hdr: i32[], hs: i32, ix: i32) {
     fbI32Bin(114) // 0x72 i32.or, over the 0 the helper answers
     fbArrayGet(sBackTy())
   }
-  fbUnreachable()
-  fbEnd()
-  pushStrBacking(hdr, hs)
-  if hdr.length == 3 {
-    fbLocalGet(hdr[1])
-  } else {
-    fbLocalGet(hs)
-    fbStrStart()
-  }
-  fbLocalGet(ix)
-  return fbI32Bin(106) // 0x6a i32.add
+  return fbUnreachable()
 }
 
 function pushStrBacking(hdr: i32[], hs: i32) {

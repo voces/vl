@@ -1,8 +1,8 @@
 // Landing gate: prints LAND-OK <sha> only when the PR head is green, mergeable, and the tree
-// master+PR would produce typechecks and, where master's compiler/ moved since the PR's merge base,
-// fits scripts/health-caps.json, builds and passes every tests/cases/distilled case (that build is
-// also the merged tree's typecheck, so `vl check` runs only where compiler/ did not move). Its last
-// line is then the `READY #<pr> <sha>` a lane sends the coordinator, who merges.
+// master+PR would produce typechecks and, where its compiler/ or std/ differs from the PR's merge
+// base, fits scripts/health-caps.json, builds and passes every case in tests/cases, `known` ones
+// included (that build is also the merged tree's typecheck, so `vl check` runs only where neither
+// moved). Its last line is then the `READY #<pr> <sha>` a lane sends the coordinator, who merges.
 // Kind: ci
 // Run by hand: by the integrator before each merge (docs/internals/integrator.md).
 //
@@ -266,7 +266,7 @@ function anyOf(l: string, pats: string[]): boolean {
 }
 
 // The lines of log `path` holding any of `pats`, or its last ten when none does (a step that died
-// before its rows), at most ten, indented.
+// before its rows), at most forty, indented.
 function excerpt(pats: string[], path: string) {
   const ls = linesOf(readText(path))
   let pick: string[] = []
@@ -279,10 +279,11 @@ function excerpt(pats: string[], path: string) {
     pick = ls.slice(from, ls.length)
   }
   let k = 0
-  while k < pick.length && k < 10 {
+  while k < pick.length && k < 40 {
     print("  " + pick[k])
     k = k + 1
   }
+  if k < pick.length { print("  and \{pick.length - k} more lines") }
 }
 
 function strField(m: JsonMap, k: string): string | null {
@@ -477,8 +478,23 @@ function typecheck(d: string): string {
   return subst(text(r.stdout))
 }
 
+// Builds the compiler in the working directory with the host and seed under `$1/host`, counting the
+// caps meanwhile: exits with the build's code, and leaves `$1/caps.failed` where a cap is broken.
+const BUILD_AND_CAPS = join(
+  [
+    "vl=$1/host/vl seed=$1/host/seed.wasm",
+    "\"$vl\" run scripts/check-health-caps.vl --compiler \"$seed\" > \"$1/caps.log\" 2>&1 &",
+    "caps=$!",
+    "timeout 600 \"$vl\" build compiler/entry.vl -o build/vl-compiler.wasm --compiler \"$seed\"",
+    "built=$?",
+    "wait $caps || : > \"$1/caps.failed\"",
+    "exit $built",
+  ],
+  "\n",
+)
+
 // The merged tree's compiler, built with the copied seed in a worktree of the merged commit and
-// graded by the corpus oracle on tests/cases/distilled.
+// graded by the corpus oracle on all of tests/cases.
 function buildAndGrade(d: string, tree: string, main: string, pr: string) {
   const t = d + "/tree"
   const c = must(
@@ -492,40 +508,19 @@ function buildAndGrade(d: string, tree: string, main: string, pr: string) {
   if exists(main + "/node_modules") {
     must("ln", ["-s", main + "/node_modules", t + "/node_modules"])
   }
-  // Each side can fit a cap that the two together break.
-  const caps = merged(
-    [
-      d + "/host/vl",
-      "run",
-      "scripts/check-health-caps.vl",
-      "--compiler",
-      d + "/host/seed.wasm",
-    ],
-    t,
-    [{ name: "VL_STD", value: t + "/std" }],
-    d + "/caps.log",
-  )
-  if caps.code != 0 {
-    print("LAND-NO: the merged tree fails scripts/check-health-caps.vl:")
-    for l in linesOf(readText(d + "/caps.log")) { print("  " + l) }
-    quit(1)
-  }
+  // Each side can fit a cap that the two together break. The caps are counted beside the build,
+  // which takes no answer from them.
   const b = merged(
-    [
-      "timeout",
-      "600",
-      d + "/host/vl",
-      "build",
-      "compiler/entry.vl",
-      "-o",
-      "build/vl-compiler.wasm",
-      "--compiler",
-      d + "/host/seed.wasm",
-    ],
+    ["sh", "-c", BUILD_AND_CAPS, "sh", d],
     t,
     [{ name: "VL_STD", value: t + "/std" }],
     d + "/build.log",
   )
+  if exists(d + "/caps.failed") {
+    print("LAND-NO: the merged tree fails scripts/check-health-caps.vl:")
+    for l in linesOf(readText(d + "/caps.log")) { print("  " + l) }
+    quit(1)
+  }
   if b.code != 0 {
     // A seed that cannot build master either is stale, not evidence against the PR.
     const m = d + "/master"
@@ -588,14 +583,16 @@ function buildAndGrade(d: string, tree: string, main: string, pr: string) {
       { name: "VL_TEST_TMP", value: d + "/oracle" },
       { name: "VL_BINARYEN", value: t + "/node_modules/.bin" },
       { name: "VL_WASM_TOOLS", value: "" },
-      { name: "VL_ORACLE_ONLY", value: "distilled/" },
+      // Every case: a selection left in this environment would grade fewer.
+      { name: "VL_ORACLE_ONLY", value: "" },
+      { name: "VL_CI_SHARD", value: "" },
       { name: "NO_COLOR", value: "1" },
     ],
-    d + "/distilled.log",
+    d + "/cases.log",
   )
   const rc = g.code
   if rc != 0 {
-    const he = hostLoadError(d + "/distilled.log")
+    const he = hostLoadError(d + "/cases.log")
     if he != "" {
       print(
         "LAND-NO: the host could not run the merged tree's compiler (a host older than this tree's? run scripts/fetch-host.sh): "
@@ -605,17 +602,17 @@ function buildAndGrade(d: string, tree: string, main: string, pr: string) {
     }
     // A run that printed no summary line (a timeout, a crash) graded nothing: the instrument
     // failed, which says nothing of the PR.
-    if readText(d + "/distilled.log").indexOf(" passed · ") < 0 {
+    if readText(d + "/cases.log").indexOf(" passed · ") < 0 {
       let why = ""
       if rc == 124 { why = ", timed out after 900 s" }
       print(
-        "LAND-NO: INSTRUMENT failure, not a verdict on #\{pr}: the distilled cases printed no verdict (rc \{rc}\{why})",
+        "LAND-NO: INSTRUMENT failure, not a verdict on #\{pr}: the corpus cases printed no verdict (rc \{rc}\{why})",
       )
-      excerpt(["Error", "panicked", "error"], d + "/distilled.log")
+      excerpt(["Error", "panicked", "error"], d + "/cases.log")
       quit(1)
     }
-    print("LAND-NO: the merged tree's compiler fails a distilled case:")
-    excerpt(["FAIL", "expected", "actual"], d + "/distilled.log")
+    print("LAND-NO: the merged tree's compiler fails a case:")
+    excerpt(["FAIL", "expected", "actual"], d + "/cases.log")
     quit(1)
   }
 }
@@ -672,7 +669,7 @@ function main() {
     exit(1)
   }
   // A host built from other host sources than this tree's reads as a compiler regression further
-  // down (a bare backtrace on a distilled run), so name it first. The host is fresh when built
+  // down (a bare backtrace on a corpus run), so name it first. The host is fresh when built
   // from this checkout's host sources or from origin/master's.
   const hm = subst(text(must("mktemp", ["-d"]).stdout))
   const ls = spawn(
@@ -836,8 +833,8 @@ function main() {
     quit(1)
   }
   const tree = subst(text(mt.stdout))
-  // CI tested master+PR as of its oldest run on this head; where neither compiler/ nor std/ has
-  // a commit on master since (with ten minutes of slack for the merge ref's age), that run already
+  // CI tested master+PR as of its oldest run on this head; where neither compiler/, std/ nor tests/cases/
+  // has a commit on master since (with ten minutes of slack for the merge ref's age), that run already
   // typechecked and graded this very tree, and recomputing it here is the same proof twice.
   const ts = runLines[0].slice(0, runLines[0].indexOf(" "))
   const since = spawn("date", ["-d", ts, "+%s"])
@@ -853,11 +850,14 @@ function main() {
         "--",
         "compiler",
         "std",
+        "tests/cases",
       ],
     )
     if lg.code == 0 && subst(text(lg.stdout)) == "" {
       print(
-        "LAND-OK " + sha + " (CI's run is on master's current compiler/ and std/)",
+        "LAND-OK "
+          + sha
+          + " (CI's run is on master's current compiler/, std/ and tests/cases/)",
       )
       print("READY #" + pr + " " + sha)
       quit(0)
@@ -865,7 +865,7 @@ function main() {
   }
   // A tree this check already passed (a retry, or a second reader of the same pair) is not
   // rebuilt; the key is the merged tree's own hash, so any change to either side misses.
-  const passed = "/tmp/land-check-passed." + tree
+  const passed = "/tmp/land-check-graded." + tree
   if exists(passed) {
     print("LAND-OK " + sha + " (this merged tree passed an earlier check)")
     print("READY #" + pr + " " + sha)
@@ -877,7 +877,7 @@ function main() {
   )
   const df = spawn(
     "git",
-    ["diff", "--quiet", base, "origin/master", "--", "compiler/"],
+    ["diff", "--quiet", base, tree, "--", "compiler", "std"],
   )
   passErr(df)
   const moved = df.code != 0
@@ -888,9 +888,9 @@ function main() {
     quit(2)
   }
   if !moved && !checkedClean(out) { typecheckNo(d, out) }
-  // Two PRs green against an older master can still meet in the merged compiler. Where master's
-  // compiler/ moved after the PR's merge base, the merged tree's compiler is built with this seed
-  // and graded by the corpus oracle on tests/cases/distilled, which reds on any moved verdict.
+  // Two PRs green against an older master can still meet in the merged compiler or std. Where
+  // either side moved them after the merge base, the merged tree's compiler is built with this
+  // seed and graded by the corpus oracle on every case, which reds on any moved verdict.
   if moved { buildAndGrade(d, tree, main, pr) }
   spawn("touch", [passed])
   print("LAND-OK " + sha)

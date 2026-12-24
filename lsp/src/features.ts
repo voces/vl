@@ -23,7 +23,7 @@ import {
   stdExportSurfaces,
   wordAt,
 } from "./editorText.ts";
-import type { OpenDocument, SearchHost } from "./exportUsers.ts";
+import { moduleSpecs, type OpenDocument, type SearchHost } from "./exportUsers.ts";
 import { foldingRanges, type VlFoldingKind } from "./folding.ts";
 import {
   crossFileReferences,
@@ -68,7 +68,7 @@ import {
   UFCS_PROBE_PROP,
   withEffects,
 } from "./typeFeatures.ts";
-import { importStatements } from "./tokens.ts";
+import { type ImportStatement, importStatements, type Token, touches } from "./tokens.ts";
 import type { WasmChecker } from "./wasmChecker.ts";
 
 /**
@@ -294,8 +294,27 @@ export const hoverAt = async (
   }
   // The seed's whole type ladder, printed as given: `vl type` prints the same answer.
   const t = await ask(ctx, checker.hoverTypeAt(...at), undefined);
-  if (!t) return null;
+  if (!t) return await hoverImportAt(word, text, pos, ctx);
   return hoverMarkdown(`${word}: ${t}`, doc, await ask(ctx, checker.effectsAt(...at), undefined));
+};
+
+/** What the declaring module's own hover says of the name at `pos` in an import or re-export. */
+const hoverImportAt = async (
+  word: string,
+  text: string,
+  pos: FeaturePosition,
+  ctx: FeatureContext,
+): Promise<string | null> => {
+  const { checker, entryKey, reader } = ctx;
+  if (!moduleSpecs(text, entryKey, checker).some((s) => [s.name, s.alias].some((t) => t && touches(t, pos)))) {
+    return null;
+  }
+  const site = await ask(ctx, importedAt(word, text, entryKey, reader, checker, pos), undefined);
+  const home = site && await reader(site.key);
+  // By name, since the workspace's copy of a std module can place it elsewhere than the checker's.
+  const decl = home && checker.moduleSurface(home, site.key).exports.find((e) => e.name === site.exportedName);
+  if (!decl) return null;
+  return hoverAt(home, { line: decl.declLine - 1, character: decl.declCol }, { ...ctx, entryKey: site.key });
 };
 
 // ---- inlay hints (D6) -------------------------------------------------------
@@ -375,7 +394,7 @@ export const renameAt = async (
   const answer = await renameEdits(plan, newName, text, entryKey, workspace.uri, texts, reader, checker, workspace);
   if ("error" in answer) return answer;
   const changes = await keepFieldNames(answer.changes, plan.word, texts, checker, workspace);
-  const hazard = await renameHazard(changes, plan.word, newName, texts, reader, checker, workspace);
+  const hazard = await renameHazard(changes, plan, newName, texts, reader, checker, workspace);
   return hazard === undefined ? { changes } : { error: hazard };
 };
 
@@ -429,10 +448,34 @@ const closeLineAt = (source: string, line: number, character: number, checker: P
   return lines.join("\n");
 };
 
+const before = (a: FeaturePosition, b: FeaturePosition): boolean =>
+  a.line < b.line || (a.line === b.line && a.character < b.character);
+
+/** Whether `pos` is in a string's text or a comment, where nothing is a name. */
+const inPlainText = (toks: readonly Token[], pos: FeaturePosition): boolean =>
+  toks.some((t) =>
+    before(t.start, pos) &&
+    (before(pos, t.end) || (t.text.startsWith("//") && t.kind === "comment" && !before(t.end, pos))) &&
+    ["string", "template", "comment"].includes(t.kind)
+  );
+
+/** The import whose braces hold `pos`. */
+const importListAt = (
+  imports: readonly ImportStatement[],
+  toks: readonly Token[],
+  pos: FeaturePosition,
+): ImportStatement | undefined =>
+  imports.find((stmt) => {
+    const inside = toks.filter((t) => t.from >= stmt.from && t.to <= stmt.to);
+    const [open, close] = ["{", "}"].map((b) => inside.find((t) => t.text === b && t.kind === "punct"));
+    return open !== undefined && close !== undefined && !before(pos, open.end) && !before(close.start, pos);
+  });
+
 /**
  * Completions at `pos`. After a `.`: the receiver's fields, then the UFCS functions it
- * dispatches to (with an import edit when unimported). Elsewhere: builtins, scope bindings,
- * type names, unimported std exports, keywords and snippets. `stdCache` memoises std surfaces.
+ * dispatches to (with an import edit when unimported). In an import's braces: what its module
+ * exports. In a string or a comment: nothing. Elsewhere: builtins, scope bindings, type names,
+ * unimported std exports, keywords and snippets. `stdCache` memoises std surfaces.
  */
 export const completionsAt = async (
   text: string,
@@ -442,8 +485,16 @@ export const completionsAt = async (
 ): Promise<Completion[]> => {
   const { checker, entryKey, reader } = ctx;
   const file = sourceTextOf(text, checker);
-  const stdExports = await stdExportSurfaces(checker, reader, reader, stdCache);
   const linePrefix = lineAt(text, pos.line).slice(0, pos.character);
+  if (inPlainText(file.tokens, pos)) return [];
+  const listed = importListAt(file.imports, file.tokens, pos);
+  if (listed !== undefined) {
+    const key = checker.resolveSpecifier(listed.path, entryKey);
+    const names = new Set(checker.moduleSurface((await reader(key)) ?? "", key).exports.map((e) => e.name));
+    for (const spec of listed.specs ?? []) names.delete(spec.name.text);
+    return [...names].map((name) => ({ name, kind: "variable" }));
+  }
+  const stdExports = await stdExportSurfaces(checker, reader, reader, stdCache);
 
   if (linePrefix[linePrefix.length - 1] === ".") {
     // One source answers both halves: the receiver's fields, then its UFCS functions, over the

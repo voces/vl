@@ -184,6 +184,8 @@ type ParseCx = {
   // The parse diagnostics `vl fmt`'s reprint fixes: the missing statement separators, by
   // ascending `P.diags` index, and how many imports sit below the module's code (modules.md M3.4).
   stmtSepIdx: i32[],
+  // Where each of those separators goes: the source offset of the statement after it.
+  stmtSepAt: i32[],
   lateImportDiags: i32,
   // The keyword spellings a binding position took as a name, innermost last. The declaration
   // carries the one diagnostic; a later use where the keyword cannot stand reads as that name.
@@ -256,6 +258,7 @@ type ParseCx = {
 function newParseCx(): ParseCx {
   return {
     stmtSepIdx: [],
+    stmtSepAt: [],
     lateImportDiags: 0,
     kwBoundNames: [],
     kwParamsMark: 0,
@@ -420,6 +423,7 @@ function expectStmtSep(cx: ParseCx, d0: i32, s0: i32) {
   const stray = refuseStrayStmt(cx, k, s0)
   if stray != 0 { return stray }
   cx.stmtSepIdx.push(P.diags.length)
+  cx.stmtSepAt.push(tokStart(P.pos))
   dgMarkLossless(P.diags.length)
   parseErr(
     "expected `;` or a newline between two statements on one line — `vl fmt` inserts it",
@@ -434,12 +438,15 @@ function expectStmtSep(cx: ParseCx, d0: i32, s0: i32) {
 function refuseStrayStmt(cx: ParseCx, k: TokKind, s0: i32): i32 {
   const prev = P.pos - 1
   const lone = s0 == prev && kindAt(s0) == "IDENT"
-  const at = if strListHas(["mut", "not", "typeof"], textAt(prev)) { prev } else if lone || k == "LBRACE" { s0 } else { P.pos }
+  const at = if strListHas(["mut", "not", "typeof", "lambda"], textAt(prev)) { prev } else if lone || k == "LBRACE" { s0 } else { P.pos }
   const note = if kindAt(at) == "IDENT" { foreignWordNote(textAt(at)) } else { "" }
-  if note == "" && !lone && startsStmt(k) { return 0 }
+  const shape = if note == "" && !lone { strayShapeMsg(k, s0) } else { "" }
+  if note == "" && !lone && shape == "" && startsStmt(k) { return 0 }
   dgMarkDropped(P.diags.length)
   if note != "" {
     parseErr("`" + textAt(at) + "` " + note, at)
+  } else if shape != "" {
+    parseErr(shape)
   } else if lone {
     parseErr(
       "`"
@@ -455,6 +462,26 @@ function refuseStrayStmt(cx: ParseCx, k: TokKind, s0: i32): i32 {
   loseNameAt(if kindAt(s0) == "EXPORT" { s0 + 2 } else { s0 + 1 })
   skipStmtRest(cx)
   return if isCloser(k) { 1 } else { 2 }
+}
+
+// The refusal of a `k` that goes on with the statement from token `s0` as another language
+// writes it, or "".
+function strayShapeMsg(k: TokKind, s0: i32): string {
+  const prev = P.pos - 1
+  if k == "STRING" && tokStart(P.pos) == tokStart(prev) + textAt(prev).length {
+    return "a string is written `\"…\"` with no prefix, over several lines if need be, and takes a value as `\\{x}`"
+  }
+  if k == "IDENT" && prev == s0 + 1 && kindAt(s0) is "LET" | "CONST" {
+    return "a type follows a `:`, as in `let n: i32 = 0`"
+  }
+  let j = if k == "IF" { P.pos } else { tokStreamLen() }
+  while j < tokStreamLen() && kindAt(j) != "NEWLINE" && kindAt(j) != "LBRACE" {
+    if kindAt(j) == "ELSE" {
+      return "a choice between two values is `if c { a } else { b }`"
+    }
+    j = j + 1
+  }
+  return ""
 }
 
 // Records the name token `i` spells, if it is one, as lost to a refused statement.
@@ -475,9 +502,15 @@ function strayTokMsg(at: i32): string {
       + " closes nothing: it is one too many, or its opening bracket is missing"
   }
   if k == "LBRACE" {
+    if kindAt(at - 1) == "RPAREN" {
+      return "`{` opens nothing after a call: a function passed to it goes inside, as in `f(…, () => { … })`, and a declaration starts with `function`"
+    }
     return if kindAt(at - 1) == "IDENT" { "a record literal takes no type name: write `const v: T = { … }`" } else { "`{` opens nothing here: a block follows `if`, `else`, `while`, `for`, `match` or a function's parameters" }
   }
   if k == "ELSE" { return "`else` follows no `if`" }
+  if k == "COMMA" {
+    return "`,` joins no statements: each binding takes its own `let` or `const`, and two values are a record, `{ a: 1, b: 2 }`"
+  }
   return "expected the statement to end but found " + head + foundNote(k)
 }
 
@@ -489,8 +522,22 @@ function foundNote(k: TokKind): string {
   if k == "DOT" && kindAt(P.pos - 1) == "DOT" {
     return " — a range is `a until b`, or `a to b` with `b` in it"
   }
+  if k == "COLON"
+    && (kindAt(P.pos - 1) == "LBRACK" || kindAt(P.pos - 2) == "LBRACK") {
+    return " — a part of a list or a string is `xs.slice(from, to)`"
+  }
+  if k == "FOR" {
+    return " — a list is made from another by `xs.map((x) => …)`, or by a loop that pushes"
+  }
   if k == "LBRACK" && kindAt(P.pos - 1) == "COLON" {
     return " — a list type is `T[]`, and a record such as `{ key: string, n: i32 }` does a tuple's work"
+  }
+  if (k == "RETURN" || k == "BREAK" || k == "CONTINUE")
+    && kindAt(P.pos - 2) == "EQUAL"
+    && kindAt(P.pos - 1) == "GT" {
+    return " — a statement after `=>` needs braces: `=> { "
+      + textAt(P.pos)
+      + " … }`"
   }
   return if k == "PIPE" { " — a lambda is written `(x) => …`" } else if k == "AMPERSAND" { " — VL has no references; records and lists are shared as they are" } else { "" }
 }
@@ -658,10 +705,12 @@ function expectClose(kind: TokKind, opener: i32 = -1) {
   // What a line break should have held is missing from the line above, not from the next one.
   const prev = lastTokBefore(P.pos)
   const back = prev < P.pos - 1 && (startsStmt(k0) || k0 == "RBRACE")
-  const closer = if back || k0 == "LBRACE" { closerAhead(kind) } else { -1 }
+  const deflt = k0 == "EQUAL" && kind == "RBRACE"
+  const closer = if back || k0 == "LBRACE" || deflt { closerAhead(kind) } else { -1 }
   if !faultedBefore(P.pos, k0 == "EOF") {
     const want = kindDesc(if closer >= 0 { "COMMA" } else { kind })
-    const found = if back { "end of line" } else { foundDesc(peekTok()) + foundNote(k0) }
+    const note = if k0 == "COMMA" && kind == "RPAREN" { " — two values are a record, `{ a: 1, b: 2 }`" } else if deflt { " — a record's field is `name: value`, and its type holds no default" } else { "" }
+    const found = if back { "end of line" } else { foundDesc(peekTok()) + foundNote(k0) + note }
     parseErr(
       "expected " + want + " but found " + found,
       if k0 == "EOF" && opener >= 0 { opener } else if back || k0 == "EOF" { prev } else { P.pos },
@@ -671,6 +720,7 @@ function expectClose(kind: TokKind, opener: i32 = -1) {
     P.pos = if closer >= 0 { closer + 1 } else { prev + 1 }
   }
   const from = P.pos
+  if k0 == "FOR" && !back { P.pos = P.pos + 1 }
   // Another bracket's closer is that bracket's: this one is only missing.
   let scanning = !back && closer < 0 && !isCloser(k0)
   while scanning && !accept(kind) {
@@ -805,8 +855,11 @@ function takeSep(startsElem: boolean): boolean {
   if !startsElem { return false }
   if P.pos == 0 || kindAt(P.pos - 1) == "NEWLINE" { return false }
   if faultedBefore(P.pos, false) { return true }
-  dgMarkLossless(P.diags.length) // the index this push is about to occupy
-  parseErr("expected `,` but found " + foundDesc(peekTok()))
+  // `f(x i32)`, where a comma would make the type a second name.
+  const typed = textAt(P.pos) is "i32" | "f64" | "int" | "string" | "bool"
+  if !typed { dgMarkLossless(P.diags.length) }
+  const note = if typed { " — a type follows a `:`" } else { "" }
+  parseErr("expected `,` but found " + foundDesc(peekTok()) + note)
   return true
 }
 
@@ -1444,25 +1497,28 @@ function dupNameDiag(names: string[], toks: i32[], what: string): boolean {
 
 // A method member's tail, shared by the two grammars that read a `{ … }` member list. The
 // caller has already consumed the member name and holds its spelling mark; this consumes
-// `( argument types ) : result`. The parameters are the call's arguments and the receiver is
-// implicit. Renders to `f(A,B):R` and leaves one `TS_METHOD` root, result kid last.
+// `( argument types ) : result`, dropping a name before a type. The parameters are the call's
+// arguments and the receiver is implicit. Renders to `f(A,B):R` and leaves one `TS_METHOD` root, result kid last.
 function parseMethodMemberTail(cx: ParseCx, fname: string, fm: i32) {
   advance() // "("
   let inner = ""
+  const pnames: string[] = []
+  const ptoks: i32[] = []
   if peekKind() != "RPAREN" {
-    inner = parseTypeName(cx)
+    inner = parseFnTypeParam(cx, pnames, ptoks)
     let pmore = peekKind() == "COMMA"
     while pmore {
       advance() // ","
       if peekKind() == "RPAREN" {
         pmore = false // tolerated trailing comma, as the function-type arm allows
       } else {
-        inner = inner + "," + parseTypeName(cx)
+        inner = inner + "," + parseFnTypeParam(cx, pnames, ptoks)
         pmore = peekKind() == "COMMA"
       }
     }
   }
   expectClose("RPAREN")
+  fnTypeParamNamesText(pnames, ptoks, true)
   expect("COLON")
   // The result extends as far right as it can, exactly as a function type's does
   // (`(i32) => i32 | null`): `{ find(): Circle | null }` is a method returning a
@@ -1578,7 +1634,7 @@ function parseBraceTypeAtom(cx: ParseCx, tm: i32): string {
         }
         continue
       }
-      expect("COLON")
+      expectFieldColon(fname)
       ftyName = parseTypeName(cx)
       tsMk(TS_FIELD, fname, fm)
       if !first { name = name + "," }
@@ -1596,6 +1652,16 @@ function parseBraceTypeAtom(cx: ParseCx, tm: i32): string {
     tsMk(TS_OBJ, "", tm)
   }
   return name
+}
+
+// The `:` between a record type's field `name` and its type. TypeScript's `?:` is refused and
+// read as one.
+function expectFieldColon(name: string) {
+  if peekKind() == "QUESTION" && peek2Kind() == "COLON" {
+    parseErr("a field that may be absent is `" + name + ": T | null`")
+    P.pos = P.pos + 1
+  }
+  return expect("COLON")
 }
 
 // A named type atom: a bare name, a generic application `Box<i32>`, or a body-scoped `type`
@@ -1985,6 +2051,10 @@ function parsePrimary(cx: ParseCx) {
     )
   }
   advance()
+  // A `return` where a value stands takes its own value with it.
+  if k == "RETURN" && !isSyncKind(peekKind()) && peekKind() != "COMMA" {
+    return parseExpr(cx)
+  }
   return mkErr("expr", P.pos, p0)
 }
 
@@ -2209,7 +2279,11 @@ function parseObjLit(cx: ParseCx) {
     } else {
       // A friendlier message than the generic `expect("IDENT")` ("expected IDENT
       // but found COMMA") — name what's wanted and show the offending lexeme.
-      parseErr("expected a field name but found " + foundDesc(peekTok()))
+      parseErr(
+        "expected a field name but found "
+          + foundDesc(peekTok())
+          + (if peekKind() == "ELLIPSIS" { " — a record literal takes no spread: name each field, `{ x: 1, y: r.y }`" } else if peekKind() == "NUMBER" { " — a map is `Map()`, filled with `m[k] = v`" } else { "" }),
+      )
       advance()
       badKey = true
     }
@@ -2217,8 +2291,9 @@ function parseObjLit(cx: ParseCx) {
       // Recover from a malformed field key (e.g. a doubled comma `{ x: 1,, y }`):
       // skip to the next `,`/`}` so it yields one diagnostic ("expected IDENT …")
       // rather than a cascade of mis-parses from the leftover tokens.
+      const keyed = kindAt(keyTok) == "NUMBER"
       while (
-        peekKind() != "COMMA"
+        (keyed || peekKind() != "COMMA")
         && peekKind() != "RBRACE"
         && peekKind() != "EOF"
       ) {
@@ -3532,7 +3607,7 @@ function parseTypeDeclMembers(
       }
       continue
     }
-    expect("COLON")
+    expectFieldColon(fname)
     const typ0 = peekTok().start // the field type's leading token
     const ftyName = parseTypeName(cx)
     const froot = tsPop()
@@ -5280,8 +5355,9 @@ function parseFor(cx: ParseCx, label: string) {
   ) {
     const excl = peekTok().text == "until" // half-open range: exit `v < to`
     advance()                              // "to" / "until"
-    const to = parseExpr(cx)
-    let step = -1                          // -1 => implicit +1 step
+    // The refused word alone, its bound not written: the loop reads as one over the iterable.
+    const to = if down && peekKind() == "LBRACE" { first } else { parseExpr(cx) }
+    let step = -1 // -1 => implicit +1 step
     if peekKind() == "IDENT" && peekTok().text == "step" {
       advance() // "step"
       step = parseExpr(cx)
@@ -5895,7 +5971,7 @@ function getterFollowsAt(i: i32): boolean {
   return kindAt(i) == "IDENT"
     && tokText(i) == "get"
     && kindAt(i + 1) == "IDENT"
-    && kindAt(i + 2) == "LPAREN"
+    && (kindAt(i + 2) == "LPAREN" || kindAt(i + 2) == "LT")
 }
 
 // `get NAME "(" self: T ")" ":" R body` — a read-only property of the nominal type `T`
@@ -5908,6 +5984,12 @@ function parseGetter(cx: ParseCx, exported: boolean) {
   advance() // "get"
   const nameTok = P.pos
   const prop = advance().text
+  if peekKind() == "LT" {
+    parseErr(
+      "a getter takes no type parameters — write a method: `function` in place of `get`, called with `()`",
+    )
+    while peekKind() != "LPAREN" && !isSyncKind(peekKind()) { advance() }
+  }
   const params = parseParamList(cx)
   let recv = ""
   if params.length == 1 {
@@ -6085,13 +6167,13 @@ function refuseKeyedStmt(): i32 {
   const p0 = peekTok().start
   // pre-v1 migration: the label half, `name: { … }` as a label
   parseErr(
-    "`"
+    if kindAt(P.pos + 2) == "EQUAL" { "`:=` declares nothing: write `const` or `let` before the name, and `=`" } else { "`"
       + peekTok().text
       + ": …` starts no statement: an object literal here needs parentheses, `({ "
       + peekTok().text
       + ": … })`, and a label is written `@"
       + peekTok().text
-      + " { … }`",
+      + " { … }`" },
   )
   let depth = 0
   while kindAt(P.pos) != "EOF" && (depth > 0 || !endsKeyedRun(P.pos)) {
@@ -6148,6 +6230,11 @@ function clauseCut(toks: Tok[], at: i32, inList: boolean): boolean {
   return toks[at - 1].kind == "NEWLINE" && !item
 }
 
+function typeMarksName(toks: Tok[], at: i32): boolean {
+  return toks[at + 1].kind == "IDENT"
+    && !strListHas(["EQUAL", "LT"], toks[at + 2].kind)
+}
+
 // Reads the clause whose keyword is `toks[kw]`, through its path string. A line break or `;`
 // outside the braces, or a keyword that starts a statement (`clauseCut`), ends it, so a clause
 // missing its path or its `}` cannot take the next clause's.
@@ -6173,6 +6260,13 @@ export function readModClause(toks: Tok[], kw: i32): ModClause {
     const at = c.end
     const t = toks[at]
     const k = t.kind
+    // TypeScript's marker, on the clause or on one name; `type X =` begins a declaration.
+    if t.text == "type" && (at == kw + 1 || typeMarksName(toks, at)) {
+      const msg = "an import takes no `type`: a type comes in by its name, as a value does"
+      c.faults.push({ msg, at })
+      c.end = at + 1
+      continue
+    }
     if clauseCut(toks, at, inList) { break }
     // The path of a list with no `}`.
     const open = inList
@@ -6268,7 +6362,9 @@ function parseModClause(what: string): ModClause {
   for d in c.faults { P.diags.push(d) }
   if c.pathAt < 0 {
     parseErr(
-      "malformed " + what + ": expected a module path string literal",
+      "malformed "
+        + what
+        + ": expected a module path string literal, as in `import { sqrt } from \"std:math\"`",
       kwAt,
     )
   } else if tokKind(c.pathAt) == "CHAR" {
@@ -6300,6 +6396,9 @@ function parseImport(): i32 {
     )
   } else if c.path != "" && c.bare >= 0 {
     parseErr(importDefaultMsg(c.path, textAt(c.bare), names), c.bare)
+  } else if kindAt(c.end - 1) == "STRING" && kindAt(c.end - 2) == "IMPORT" {
+    const says = "an import names what it takes — to run a module for its effects, write "
+    parseErr(says + "`import {} from \"" + c.path + "\"`", c.end - 2)
   }
   return mkImport(c.path, names, locals, c.names, p0)
 }
@@ -6378,9 +6477,9 @@ function skipReexport() {
 }
 
 // Parse a whole program in its written shape (`Parsed`): `vl fmt`'s entry. Answers the root and
-// how many of the parse diagnostics its reprint fixes, so it formats a file holding only those: a
-// missing statement separator, which it inserts, and an import below the code, which it hoists.
-export function parseProgramFaithful(): { root: i32, fmtFixed: i32 } {
+// the parse diagnostics it fixes, so it formats a file holding only those: where statements miss a
+// separator, which it inserts, and how many imports sit below the code, which it hoists.
+export function parseProgramFaithful(): { root: i32, sepAt: i32[], lateImports: i32 } {
   // A fresh tree retires `driver.vl`'s parse bank: its row counts index the arena this
   // call is about to fill, and the entry's own re-parse is the case that would coincide.
   arenaEpochBump()
@@ -6450,7 +6549,8 @@ export function parseProgramFaithful(): { root: i32, fmtFixed: i32 } {
   }
   return {
     root: mkProgram(stmts, p0),
-    fmtFixed: cx.stmtSepIdx.length + cx.lateImportDiags,
+    sepAt: cx.stmtSepAt,
+    lateImports: cx.lateImportDiags,
   }
 }
 

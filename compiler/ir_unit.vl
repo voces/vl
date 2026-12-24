@@ -1,0 +1,422 @@
+// The code generator's one door for a producer with no syntax tree and no checker types
+// (docs/architecture/ir-unit.md). It mints reps and heap types, hands over each function as an
+// `IrFn` built from them, and gets back its code entry and the shared helpers the code calls. What a
+// producer imports is this file, `ir.vl`, `rep_node.vl` and `ir_rep_store.vl`.
+import {
+  DWiden,
+  IrFn,
+  IrNode,
+  RAtomic,
+  RCall,
+  RCallRef,
+  RDeliver,
+  RGetField,
+  RGlobalGet,
+  RListGet,
+  RListLen,
+  RListPush,
+  RMakeList,
+  RMakeRec,
+  RMemAccess,
+  RNumIntr,
+  RPrimOp,
+  RPrint,
+  RRawOp,
+  RRel,
+  RSimd,
+  RStrOp,
+  Rhs,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  StrOp,
+  irFnNew,
+  irOpndRep,
+  repPrim,
+} from "./ir"
+import { irVerify } from "./ir_verify"
+import { irUnitPasses } from "./ir_passes"
+import { irLowerThunk } from "./ir_lower"
+import { i32ToStr } from "./ast"
+import { wTarget } from "./emit_bytes"
+import { eqRepRowOfKind, listRepHeaps } from "./ir_eq"
+import { WasmRef, wasmRefsOf } from "./wasm_refs"
+import { cloStructTy } from "./emit_collect"
+import { fnrepDecidedReset } from "./fnrep_state"
+import { SYNTH_IDX_FAIL } from "./ir_index_trap"
+import { HOLE_BYTES, tplIntoFn, tplIntoGive } from "./emit_str_parts"
+import {
+  emitProgramReset,
+  synthGlobalDecl,
+  tailHelpFnCode,
+  tailHelpFuncType,
+  tailHelpName,
+  tsEmitEntry,
+  tsEmitted,
+} from "./emit_sections"
+import { repMint, repNodeAt, repScalarsOpen } from "./emit_rep"
+export { repMint, repReserve, repSet } from "./emit_rep"
+import { irRefInstall } from "./ir_build_ref"
+import {
+  HELP_BOX_ARM,
+  HELP_LIST_COPY,
+  HELP_LIST_GROW,
+  SYNTH_EMPTY_BACKING,
+  SYNTH_FMT_SCRATCH,
+  SYNTH_SITE_BUF,
+  SYNTH_SITE_EDGE,
+  SYNTH_STR,
+  TAIL_HELP,
+  TSK_HANDED,
+  ba8Ty,
+  bl8Ty,
+  emitErr,
+  emitFailed,
+  fmtScratchLen,
+  gF32PrintIdx,
+  gF64PrintIdx,
+  gGrowLTy,
+  gHelpsOnAsk,
+  gImports,
+  gMapSetFnBase,
+  gNeedsF32Print,
+  gNeedsF64Print,
+  gNeedsI64Print,
+  gOptimized,
+  gSynthArg,
+  gSynthBase,
+  gSynthKind,
+  gTailFnRows,
+  mAllocKind,
+  mAllocSlot,
+  mAllocType,
+  sBackTy,
+  sTy,
+  synthNames,
+} from "./emit_state"
+import {
+  RAtom,
+  RBox,
+  RClosure,
+  RLayouts,
+  RList,
+  RMap,
+  RNoValue,
+  RNullable,
+  RPrim,
+  RRaw,
+  RRecord,
+  RUnsup,
+  RpPrim,
+} from "./rep_node"
+import { repStoreHeap, repStoreType, repStoreTypeSet } from "./ir_rep_store"
+
+// A module as its producer lays it out: the name of each function index and of each global index it
+// gives out itself, imports first; the index of `std:fmt`'s `toStringI64Into`, or -1; and whether the
+// build is `-O`. What the code asks for (`unitHelpers`, `unitGlobals`) follows. A module that prints
+// imports the print family first, in `PRINTS`' order: the first four, then each other one it uses.
+export type UnitModule = {
+  umFuncs: string[],
+  umGlobals: string[],
+  umIntText: i32,
+  umOptimized: boolean,
+}
+
+const PRINTS = [
+  "__print_i32__",
+  "__print_bool__",
+  "__print_char__",
+  "__print_str_flush__",
+  "__print_i64__",
+  "__print_f64__",
+  "__print_f32__",
+]
+
+// Starts module `m`. Every rep and heap type of an earlier one is gone.
+export function unitsOpen(m: UnitModule) {
+  fnrepDecidedReset()
+  repScalarsOpen(() => { emitProgramReset(-1) })
+  irRefInstall()
+  gHelpsOnAsk = true
+  fmtScratchLen = UNIT_HOLES * HOLE_BYTES
+  gMapSetFnBase = m.umFuncs.length
+  gSynthBase = m.umGlobals.length
+  gOptimized = if m.umOptimized { 1 } else { 0 }
+  tplIntoGive(m.umIntText)
+  const at = PRINTS.map((p) => m.umFuncs.indexOf(p))
+  gImports = if at[0] == 0 && at[1] == 1 && at[2] == 2 && at[3] == 3 { 4 } else { 0 }
+  gNeedsI64Print = at[4] == 4
+  gNeedsF64Print = at[5] >= 0
+  gF64PrintIdx = at[5]
+  gNeedsF32Print = at[6] >= 0
+  gF32PrintIdx = at[6]
+}
+
+// A new heap type's index in the module's recursion group, its entry still to come (`unitTypeSet`).
+export function unitType(): i32 {
+  return mAllocType(TSK_HANDED, repStoreType())
+}
+
+export function unitTypeSet(ix: i32, entry: u8[]) {
+  repStoreTypeSet(mAllocSlot[ix], entry)
+}
+
+// The heap types the shared helpers and the string operations read a value at.
+export type RuntimeType = "string"
+  | "string bytes"
+  | "closure"
+  | "u8[]"
+  | "u8[] bytes"
+export function runtimeType(k: RuntimeType): i32 {
+  return match k {
+    "string" => sTy()
+    "string bytes" => sBackTy()
+    "closure" => cloStructTy()
+    "u8[]" => bl8Ty()
+    "u8[] bytes" => ba8Ty()
+  }
+}
+
+// A name for heap type `ix` that no lowering order moves: a runtime type's is its kind's, an own one's
+// counts the calls of `unitType`.
+export function unitTypeName(ix: i32): string {
+  return i32ToStr(mAllocKind[ix]) + "." + i32ToStr(mAllocSlot[ix])
+}
+
+// An empty function `name`: the producer adds its parameters, variables, nodes and body.
+export function unitNew(name: string, ret: i32): IrFn {
+  const f = irFnNew(-1, name)
+  f.irHelper = true
+  f.irUnit = true
+  f.irRetRep = ret
+  return f
+}
+
+// Shared helper `kind`'s name with a list row, numbered as first asked, given as its list's type.
+function tailHelpStable(kind: i32): string {
+  if kind >= HELP_BOX_ARM
+    || kind < HELP_LIST_GROW
+    || eqRepRowOfKind(kind) >= 0 {
+    return tailHelpName(kind)
+  }
+  const copy = kind >= HELP_LIST_COPY
+  const w = gGrowLTy[kind - (if copy { HELP_LIST_COPY } else { HELP_LIST_GROW })]
+  return (if copy { "__list_copy_" } else { "__grow_" })
+    + unitTypeName(w)
+    + "__"
+}
+
+// A shared helper outside a whole-program emit (`unitHelpers`): its name, functype and code entry.
+export type TailHelper = { thName: string, thSig: u8[], thCode: u8[] }
+
+// Every shared helper the code so far calls, and those their own bodies call, in function index order
+// from `unitsOpen`'s base.
+export function unitHelpers(): TailHelper[] {
+  const out: TailHelper[] = []
+  while out.length < gTailFnRows.length {
+    const kind = gTailFnRows[out.length] - TAIL_HELP
+    const h: TailHelper = {
+      thName: tailHelpStable(kind),
+      thSig: [],
+      thCode: [],
+    }
+    if tailHelpFnCode(h.thCode, kind) < 0 { return out }
+    const prev = wTarget(h.thSig)
+    tailHelpFuncType(kind)
+    wTarget(prev)
+    out.push(h)
+  }
+  return out
+}
+
+// A global the code reads: a name that no lowering order moves, and its entry in the global section.
+export type UnitGlobal = { ugName: string, ugEntry: u8[] }
+
+function synthName(i: i32): string {
+  const arg = gSynthArg[i]
+  return match gSynthKind[i] {
+    SYNTH_STR => "text " + synthNames[arg]
+    SYNTH_SITE_BUF => "grown " + synthNames[arg]
+    SYNTH_SITE_EDGE => "edge " + synthNames[arg]
+    SYNTH_FMT_SCRATCH => "digits"
+    SYNTH_EMPTY_BACKING => "empty " + unitTypeName(arg)
+    SYNTH_IDX_FAIL => if arg == 0 { "__vl_trap_index__" } else { "__vl_trap_length__" }
+    _ => "global " + i32ToStr(i)
+  }
+}
+
+// Every global the code so far reads that is not the producer's own, in index order after those. Asked
+// after `unitHelpers`: a helper may add one. The pair named `__vl_trap_index__` and
+// `__vl_trap_length__` is exported under those names.
+export function unitGlobals(): UnitGlobal[] {
+  const out: UnitGlobal[] = []
+  for i in 0 until gSynthKind.length {
+    const g: UnitGlobal = { ugName: synthName(i), ugEntry: [] }
+    const prev = wTarget(g.ugEntry)
+    synthGlobalDecl(i)
+    wTarget(prev)
+    out.push(g)
+  }
+  return out
+}
+
+// How many heap types the module's recursion group holds, and their entries, in index order. Asked last:
+// a helper may add a type.
+export type UnitTypes = { utCount: i32, utEntries: u8[] }
+export function unitTypes(): UnitTypes {
+  const out: UnitTypes = { utCount: 0, utEntries: [] }
+  tsEmitted = 0
+  const prev = wTarget(out.utEntries)
+  while out.utCount < mAllocKind.length {
+    tsEmitEntry(mAllocKind[out.utCount], mAllocSlot[out.utCount])
+    out.utCount = out.utCount + 1
+  }
+  wTarget(prev)
+  return out
+}
+
+// A function's code entry and every index in it, or why the producer's `IrFn` is broken.
+export type UnitCode = { ucWhy: string, ucCode: u8[], ucRefs: WasmRef[] }
+
+// Why the lowering can't write operation `r` of `f` with no syntax tree and no checker types, or "".
+function rhsNotBare(f: IrFn, r: Rhs): string {
+  return match r {
+    RAtomic | RCall | RCallRef | RGetField | RGlobalGet | RListGet | RListLen | RListPush | RMakeList | RMakeRec | RMemAccess | RNumIntr | RPrimOp | RRawOp | RRel | RSimd => ""
+    RDeliver => if r.dvOp == "retag" || r.dvOp is DWiden { "" } else { "is a conversion no unit can use" }
+    RPrint => printNotBare(f, r)
+    RStrOp => strNotBare(r)
+    _ => "is an operation no unit can use"
+  }
+}
+
+// `rhsNotBare` for a print.
+function printNotBare(f: IrFn, r: RPrint): string {
+  const k = r.pnKind
+  if gImports < 4 {
+    return "prints in a module that does not import the print family"
+  }
+  if k == 3 && !gNeedsI64Print
+    || k == 4 && !gNeedsF64Print
+    || k == 5 && !gNeedsF32Print {
+    return "prints a number whose print the module does not import"
+  }
+  if k == 6 { return "" }
+  const kinds: RpPrim[] = ["i32", "bool", "str", "i64", "f64", "f32"]
+  const fits = k >= 0
+    && k < kinds.length
+    && repPrim(irOpndRep(f, r.pnV)) == kinds[k]
+  return if fits { "" } else { "prints a value as a kind it is not" }
+}
+
+// The integers one join may hold: the scratch their digits go to has one size, so that what a unit
+// asks for doesn't depend on another.
+const UNIT_HOLES = 32
+
+// How many operands string operation `op` takes; 0 for a join, which takes any number from one up.
+function strOperands(op: StrOp): i32 {
+  return match op {
+    "concat" | "site" | "acc" => 0
+    "len" | "cplen" | "fromcp" | "fromcps" | "bytes" => 1
+    "at" | "eq" | "lt" | "gt" | "le" | "ge" | "indexof" | "includes" | "charcode" | "cpat" | "charbound" => 2
+    "slice" | "frombytes" => 3
+  }
+}
+
+// `rhsNotBare` for a string operation.
+function strNotBare(r: RStrOp): string {
+  const n = r.soArgs.length
+  const want = strOperands(r.soOp)
+  if if want == 0 { n == 0 } else { n != want } {
+    return "is a string operation with the wrong number of operands"
+  }
+  const g = r.soGrow
+  // The part that is the string grown.
+  let grown = -1
+  if r.soOp == "site" {
+    if g == null || g.sgMode != 1 && g.sgMode != 2 {
+      return "grows a string without saying how"
+    }
+    grown = if g.sgMode == 1 { 0 } else { n - 1 }
+  }
+  let holes = 0
+  for h, i in r.soHoles {
+    if h {
+      if want != 0 || i == grown || i >= n {
+        return "has an integer where a string is read"
+      }
+      holes = holes + 1
+    }
+  }
+  if holes == 0 { return "" }
+  if tplIntoFn() < 0 {
+    return "joins an integer to a string without `toStringI64Into`"
+  }
+  return if holes <= UNIT_HOLES { "" } else { "joins more integers to a string than one join can" }
+}
+
+// `rhsNotBare` for a statement.
+function nodeNotBare(f: IrFn, n: IrNode): string {
+  return match n {
+    SLet => rhsNotBare(f, n.lRhs)
+    SEffect => rhsNotBare(f, n.efRhs)
+    SArmSite | SArmWrite | SForIn | SIntSwitch => "is an operation no unit can use"
+    SAssign | SBlock | SBoundsCheck | SBr | SDrop | SGlobalSet | SIf | SListSet | SLoop | SRawOp | SReturn | SSetField | STrap => ""
+  }
+}
+
+// Why no value of rep `r` can be read or written, or "": a list or a record with no storage noted, or
+// a list whose element the lowering has no access for.
+function repNotHeld(r: i32): string {
+  const n = repNodeAt(r)
+  if n == null { return "has no rep" }
+  return match n {
+    RList => if listRepHeaps(r).length == 2 { "" } else { "is a list no unit can use" }
+    RRecord => if repStoreHeap(r) != -1 { "" } else { "is a record with no heap type" }
+    RPrim | RAtom | RMap | RBox | RLayouts | RClosure | RNullable | RUnsup | RNoValue | RRaw => ""
+  }
+}
+
+// Takes `f` through the passes, the verifier and the lowering.
+export function unitCode(f: IrFn): UnitCode {
+  const out: UnitCode = { ucWhy: "", ucCode: [], ucRefs: [] }
+  for v, i in f.irVars {
+    const why = repNotHeld(v.vRep)
+    if why != "" {
+      out.ucWhy = "variable " + i32ToStr(i) + " " + why
+      return out
+    }
+  }
+  for n, i in f.irNodes {
+    const why = nodeNotBare(f, n)
+    if why != "" {
+      out.ucWhy = "node " + i32ToStr(i) + " " + why
+      return out
+    }
+  }
+  irUnitPasses(f, repMint({ nvNever: true }))
+  const v = irVerify(f)
+  out.ucWhy = if v.vfRule == 0 { irLowerThunk(f, out.ucCode) } else { "rule " + i32ToStr(v.vfRule) + " at node " + i32ToStr(v.vfNode) + ": " + v.vfMsg }
+  // A writer that misses something only a whole program reserves says so here.
+  if emitFailed && out.ucWhy == "" { out.ucWhy = emitErr }
+  emitFailed = false
+  emitErr = ""
+  if out.ucWhy != "" { return out }
+  if !wasmRefsOf(out.ucCode, out.ucRefs) { out.ucWhy = "unreadable code" }
+  return out
+}
