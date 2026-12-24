@@ -139,8 +139,8 @@ member, and the union then never holds a value.
   which reports only a clash no other site reported.
 - A literal `match` arm's take: `compiler/check_match.vl:matchLower` writes it and
   `compiler/check_statements.vl:matchArmFacts` reads it at every later check. `matchLower` lowers a
-  `match` only in a check that raised no error in it, so every later check of a refused `match`
-  finds the `match` and refuses it again.
+  `match` only in a check that raised no lasting error in it (a never-matching `is` test ends as a
+  warning), so every later check of a refused `match` finds the `match` and refuses it again.
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/ir_union.vl:unionArmOf` (one member's tag, payload rep and payload read, a record
   member's through `injectRecArm`, for a compare's `$eq`), `compiler/ir_eq.vl:eqRecTags`
