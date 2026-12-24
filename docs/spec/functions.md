@@ -1530,8 +1530,8 @@ print(m + f) // refused: operator '+' mixes Meters and Feet
 > Status: partial: the refusal calls the conversion lossy.
 
 A generic nominal type is branded per instance: `Handle<Texture>` and `Handle<Mesh>` are
-distinct types. Brands are erased at run time, so a union of a nominal type and its base, which
-`is` could not tell apart, is refused.
+distinct types. Brands are erased at run time, so `is` could not tell a nominal type from its
+base, or from another nominal type over the same base. A union of either pair is refused.
 
 ```vl
 type Handle<T> = new i32
@@ -1550,6 +1550,12 @@ const m: Handle<Mesh> = h // refused: `m`: expected Handle<Mesh>, got Handle<Tex
 ```vl
 type Handle<T> = new i32
 function f(h: Handle<string> | i32): boolean { return h is i32 } // refused: union members 'Handle<string>' and 'i32' have the same runtime representation
+```
+
+```vl
+type EntityId = new i32
+type PlayerSlot = new i32
+type Either = EntityId | PlayerSlot // refused: union members 'EntityId' and 'PlayerSlot' have the same runtime representation
 ```
 
 > Why: A handle to one kind of resource passed where another kind is expected is the mistake a
