@@ -8,8 +8,7 @@ import { boxRowsOf } from "./emit_variant_sig"
 import { sFieldIndex } from "./emit_struct_order"
 import { unionTyOfRecv } from "./emit_obj_lit_fits"
 import { fieldRowIsStr } from "./emit_atom_kinds"
-import { mapShapeFoldSet } from "./map_shapes"
-import { mapArmShapeOfTy } from "./emit_ty_canon"
+import { mapArmShapeMinted } from "./emit_ty_canon"
 import { f32Bytes, f64Bytes, parseI64Pair } from "./emit_bignum"
 import { apartWhy, typeArmReads, typeTest } from "./check_type_test"
 import { quoteLex } from "./emit_base"
@@ -28,7 +27,7 @@ import {
   cycleLeave,
   cycleMemoNew,
 } from "./type_cycle"
-import { i32ListHas } from "./listutil"
+import { i32ListEq, i32ListHas } from "./listutil"
 import { rlWidenTagOf } from "./emit_ref_list_kinds"
 import { rvPairOf } from "./emit_collect"
 import { refViewMay, svDstOfKind } from "./emit_plan_union"
@@ -91,6 +90,7 @@ import {
   cloStructIdx,
   gHelpSvMk,
   gHelpSvSync,
+  globalStmts,
   helpMapProbeI32Fn,
   helpMapResizeIntFn,
   nvDsts,
@@ -1072,15 +1072,22 @@ function eqRecTags(r: i32, x: i32): i32[] {
 }
 
 // The box tags a value of member `x` of box rep `r` rides: a record's, or, since a list widens in its
-// box, every list type's stored at `x`, but its own `m`'s alone where that holds a function.
+// box, every list type's stored at `x` or at a member read alike, but its own `m`'s alone where that
+// holds a function.
 export function eqArmTags(r: i32, x: i32, m: i32): i32[] {
   if eqArmKind(x) == 8 { return eqRecTags(r, x) }
   const own = unionArmOf(r, x)
   if own == null { return [] }
   const out = [if m >= 0 { tagOfTy(m) } else { own.uaTag }]
   if m >= 0 && repRowHoldsFn(m) { return out }
+  const base = if m >= 0 { m } else { repTyOf(x) }
+  const ms = eqUnionMembersRaw(r)
   for n, ty in rtByTy {
-    if n == x && tyRefArrElemOf(ty) >= 0 { pushNew(out, [tagOfTy(ty)]) }
+    if tyRefArrElemOf(ty) < 0 || n != x && !i32ListHas(ms, n) { continue }
+    const as = n == x || i32ListEq(listRepHeaps(n), listRepHeaps(x))
+    if as && (m < 0 && n == x || leafRep(base) == leafRep(ty)) {
+      pushNew(out, [tagOfTy(ty)])
+    }
   }
   return out
 }
@@ -1200,8 +1207,8 @@ export function helpIsFn(ms: i32[], r: i32, ts: i32[], mode: i32): i32 {
   while k < gIsFn.length {
     if gIsRep[k] == r
       && gIsMode[k] == mode
-      && isSameMs(gIsMs[k], ms)
-      && isSameMs(gIsTs[k], ts) {
+      && i32ListEq(gIsMs[k], ms)
+      && i32ListEq(gIsTs[k], ts) {
       return gIsFn[k]
     }
     k = k + 1
@@ -1218,16 +1225,6 @@ export function helpIsFn(ms: i32[], r: i32, ts: i32[], mode: i32): i32 {
 // The `$is` row of tail helper kind `kind`, or -1.
 export function isRowOfKind(kind: i32): i32 {
   return if kind >= IS_HELP_BASE && kind < CONV_HELP_BASE { kind - IS_HELP_BASE } else { -1 }
-}
-
-function isSameMs(a: i32[], b: i32[]): boolean {
-  let same = a.length == b.length
-  let i = 0
-  while same && i < a.length && i < b.length {
-    same = a[i] == b[i]
-    i = i + 1
-  }
-  return same
 }
 
 // The members of type `t`, each once.
@@ -1511,10 +1508,10 @@ function isTagAnswer(c: IsClass, p: i32): i32 {
   if c.icTag == IS_PLAIN || !(repNodeAt(c.icRep) is RList) { return p }
   let hid = p < 0
   for m in c.icMs {
-    const r = repNodeOfTy(m)
-    // A map's rep names one record for all that share its row.
-    const as = if r == c.icRep { leafRep(m) == leafRep(repTyOf(r)) } else { isWiderElem(c.icRep, r) }
-    hid = hid || repRowHoldsFn(m) || !as
+    const as = leafRep(m) == leafRep(repTyOf(c.icRep))
+    hid = hid
+      || repRowHoldsFn(m)
+      || !as && !isWiderElem(c.icRep, repNodeOfTy(m))
   }
   if !hid { return p }
   for t in c.icTs {
@@ -1523,6 +1520,7 @@ function isTagAnswer(c: IsClass, p: i32): i32 {
   return IS_NEVER
 }
 
+// What tells lists stored at one rep apart: a map's names one record for all that share its row.
 function leafRep(t: i32): i32 { return repNodeOfTy(listLeafTy(t)) }
 
 // The plan of class `c`'s content against its tested members, one of which passes it.
@@ -1695,7 +1693,12 @@ function isAllStoredAs(r: i32, m: i32, tos: i32[]): boolean {
 // lowered: its arm reads a value that passes at a type it is stored apart from; else "".
 export function isWhyNot(at: i32, v: i32, r: i32, t: i32, fnIx: i32): string {
   if !isBoxed(r) { return "" }
-  const to = typeArmReads(at, v, t, if fnIx >= 0 { [fnIx] } else { startStmts })
+  const to = typeArmReads(
+    at,
+    v,
+    t,
+    if fnIx >= 0 { [fnIx] } else { [...startStmts, ...globalStmts] },
+  )
   const m = isApart(v, r, t, to)
   return if m < 0 { "" } else { apartWhy("is", t, m) }
 }
@@ -1726,7 +1729,7 @@ export function isMapHeap(ms: i32[]): i32 {
 export function isMapShape(ms: i32[]): i32 {
   for m in ms {
     if repNodeAt(isInnerRep(repNodeOfTy(m))) is RMap {
-      return mapShapeFoldSet(mapArmShapeOfTy(m))
+      return mapArmShapeMinted(m)
     }
   }
   return -1
@@ -1942,7 +1945,7 @@ export function convHeap(r: i32): i32 {
     RRecord => recHeapOf(r)
     RBox => uBoxIdx
     RClosure => cloStructIdx
-    RMap => mapTypeIdxOf(mapShapeFoldSet(mapArmShapeOfTy(repTyOf(r))))
+    RMap => mapTypeIdxOf(mapArmShapeMinted(repTyOf(r)))
     RNullable => if n.rnDisc == 4 { uBoxIdx } else if n.rnDisc == 1 { convHeap(n.rnInner) } else { -1 }
     RAtom | RUnsup | RNoValue | RLayouts | RRaw => -1
   }
