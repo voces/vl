@@ -135,9 +135,9 @@ local from before a later write, or a function value kept from an earlier run of
    - emit cannot lower a callback inlined by `map` or `filter` that reads a late local, a call
      through a late record whose result rests on an un-annotated parameter, nor a push from above
      to a late record's empty list;
-   - emit cannot lower the value of a function's write to a later `let` as an element or an arm typed
-     as a string-literal set, nor the read of a later `let` of a nullable set of number literals, or
-     of a nullable union with a list arm after a type test;
+   - emit cannot lower the value of a write to a late `let` of a string-literal set where an `if`
+     chooses what is written or the write is an arm of a `match`, nor the read of a later `let` of a
+     nullable set of number literals, or of a nullable union with a list arm after a type test;
    - the effect walk resolves a getter read's callee by function name, and a member call the binder
      recorded no declaration for falls back to one (`compiler/check_callee.vl:memberCalleeFn`).
 3. **The move plan (built).** A program's bytes change only when a move fires.

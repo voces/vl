@@ -4348,10 +4348,12 @@ function cboxSplitWrite(
   return [tlet, tx, cboxYieldAs(yielded, heldTy, valTy)]
 }
 
-// Whether `n` is a function's write to the binding `bd` its block declares below it.
+// Whether `n` is a function's write to the binding `bd` its block declares below it, of a type whose
+// written value is not the cell's own: a string-literal set's is its atom, stored or read.
 function cboxFnWrites(n: BinExpr, bd: i32): boolean {
   return (cboxUnsetCells[bd] ?? 0) == 1
     && cboxLateReader.has(unwrapParen(n.binLeft))
+    && !tyIsLitUnionOrLit(nonNullTy(cboxHeldTy(bd)))
 }
 
 // The type the temp of a function's write of `v`, held at `held`, to a later `let` of type `cell`
@@ -4364,11 +4366,17 @@ function cboxLateTempTy(v: i32, held: i32, cell: i32): i32 {
     recordRepTyAdopt(v, nonNullTy(cell))
     return nonNullTy(cell)
   }
-  if !(nodeAt(unwrapParen(v)) is IfStmt) { return held }
-  const own = held >= 0
-    && tyPrimNameOf(nonNullTy(held)) != null
-    && recordOwnTyAdopt(v, held)
-  return if own { held } else { cell }
+  const n = nodeAt(unwrapParen(v))
+  if n is IfStmt {
+    const own = held >= 0
+      && tyPrimNameOf(nonNullTy(held)) != null
+      && recordOwnTyAdopt(v, held)
+    return if own { held } else { cell }
+  }
+  if n is BinExpr && n.binOp == "=" && held != TY_NULL {
+    recordOwnTyAdopt(v, held)
+  }
+  return held
 }
 
 // The tail read `rd` of a temp held at `heldTy` as the write's value `valTy`: a radix literal its
@@ -4912,7 +4920,8 @@ function cboxValueWrite(ix: i32, n: BinExpr, bd: i32, valTy: i32): i32 {
     && (prim == "i64" || prim == "f64" || prim == "f32")
   const at = if wide { nonNullTy(dst) } else { valTy }
   const parts = if nul { [ix, typed(mkNull("null", -1), at)] } else { cboxSplitWrite(ix, n, bd, cboxHeldTy(bd), at) }
-  const ty = nodeTyIxOf(parts[parts.length - 1])
+  const own = nodeTyIxOf(parts[parts.length - 1])
+  const ty = if nodeAt(unwrapParen(n.binRight)) is IfStmt || tyPrimNameOf(own) != null { own } else { at }
   const arm = typed(mkBlock(parts, -1), ty)
   const never = typed(mkBlock([mkTrapNever("\"unset\"", -1)], -1), ty)
   const w = mkIf(typed(mkBool(1, -1), TY_BOOL), arm, never, -1)
