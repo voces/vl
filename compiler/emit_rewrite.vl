@@ -822,10 +822,8 @@ function lvSpellOf(ty: i32): string {
 // `s` without its spaces: the emitter's annotation spellings are spaceless (`T|null`).
 function lvSpaceless(s: string): string {
   let out = ""
-  let i = 0
-  while i < s.length {
+  for i in 0 until s.length {
     if s[i] != 32 { out = out + s.slice(i, i + 1) }
-    i = i + 1
   }
   return out
 }
@@ -1072,11 +1070,7 @@ export function nulScalarSplit(rootIx: i32) {
       }
     }
   }
-  let i = 0
-  while i < lets.length {
-    nssTry(blocks[i], lets[i])
-    i = i + 1
-  }
+  for i in 0 until lets.length { nssTry(blocks[i], lets[i]) }
   if lets.length > 0 {
     capMemoNoteEdit()
     plCacheBust()
@@ -3075,12 +3069,10 @@ function asvMoves(asgIx: i32): boolean {
   if !(a is BinExpr) { return false }
   if !(nodeAt(a.binLeft) is Ident) { return false }
   const td = identDeclOf(a.binLeft)
-  let i = 0
   let spilled = true
-  while i < asvReads.length {
-    if asvReads[i] == td || asvReads[i] == ASV_OPAQUE { return false }
-    if !asvIsSpill(asvReads[i]) { spilled = false }
-    i = i + 1
+  for r in asvReads {
+    if r == td || r == ASV_OPAQUE { return false }
+    if !asvIsSpill(r) { spilled = false }
   }
   return spilled || !asvMayWrite(a.binRight)
 }
@@ -4922,11 +4914,21 @@ function cboxValueWrite(ix: i32, n: BinExpr, bd: i32, valTy: i32): i32 {
   return typed(valueIfAdd(w), ty)
 }
 
-// Types the inner write `ix` of a chain at the type it stores, which a literal it writes takes, where
-// the outer binding, of type `outer`, holds that type as it is.
-function cboxChainTy(ix: i32, outer: i32) {
+// Types the value `ix` of a write whose value nothing reads, stored in a binding of type `outer`. An
+// `if` of records takes the binding's own type for that record, whose row its arms are built at. The
+// inner write of a chain takes the type it stores, which a literal it writes takes, where the binding
+// holds that type as it is.
+function cboxWriteTy(ix: i32, outer: i32) {
   const w = unwrapParen(ix)
   const n = if w >= 0 && w < P.nodes.length { nodeAt(w) } else { null }
+  const ms = [nonNullTy(outer)]
+  flattenVariantsInto(ms[0], ms)
+  if n is IfStmt {
+    const own = elabValueHeldTy(w)
+    for m in ms {
+      if own >= 0 && tyAt(m) is TyObj && tySameSealed(m, own) { nodeTyRecord(w, m) }
+    }
+  }
   if !(n is BinExpr) || n.binOp != "=" { return }
   const to = elabValueHeldTy(n.binLeft)
   const held = elabValueHeldTy(n.binRight)
@@ -4934,8 +4936,6 @@ function cboxChainTy(ix: i32, outer: i32) {
   if tyAt(nonNullTy(held)) is TyUnion && !tyIsLitUnionOrLit(nonNullTy(held)) {
     return
   }
-  const ms = [nonNullTy(outer)]
-  flattenVariantsInto(ms[0], ms)
   if held == TY_NULL || !i32ListHas(ms, nonNullTy(to)) { return }
   nodeTyRecord(w, if tyBearsNull(held) { to } else { nonNullTy(to) })
 }
@@ -4949,7 +4949,7 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
   const unset = leftDecl >= 0 && (cboxUnsetCells[leftDecl] ?? 0) == 1
   const fromFn = unset && n.binOp == "=" && cboxFnWrites(n, leftDecl)
   if leftDecl >= 0 && n.binOp == "=" && bare {
-    cboxChainTy(n.binRight, elabValueHeldTy(n.binLeft))
+    cboxWriteTy(n.binRight, elabValueHeldTy(n.binLeft))
     if fromFn { cboxRadixWidths(n.binRight, cboxHeldTy(leftDecl), -1, ix) }
   }
   if fromFn && !bare && valTy >= 0 {
