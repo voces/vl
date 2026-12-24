@@ -16,12 +16,13 @@ import {
   AskedPair,
   AskedPart,
   AskedPlace,
+  AskedRange,
   AskedType,
 } from "./asked"
 import { tokOf } from "./record"
-import { BOOL, F32, F64, I32, I64, Types, U8, intText } from "./table"
+import { BOOL, F32, F64, I32, I64, STR, Types, U8, intText } from "./table"
 import { showType } from "./shapes"
-import { endsWith, startsWith } from "std:str"
+import { endsWith, split, startsWith } from "std:str"
 
 export function words(ts: Types, a: Asked): string {
   if a is AskedName { return ofName(a) }
@@ -34,6 +35,7 @@ export function words(ts: Types, a: Asked): string {
   }
   if a is AskedCount { return ofCount(a) }
   if a is AskedLabel { return ofLabel(a) }
+  if a is AskedRange { return "this range never runs" }
   if a is AskedNoMethod { return ofNoMethod(a) }
   if a is AskedExport { return ofExport(ts, a) }
   if a is AskedBound { return ofBound(ts, a) }
@@ -61,11 +63,12 @@ function ofName(a: AskedName): string {
       + "` binds one of its types to a type built from itself, so every level of the recursion needs a new instance; recurse at the same types"
     "label" => "no parameter named '" + a.name + "'"
     "label twice" => "`" + a.name + "` is already given by an argument before this one; give it once"
-    "falls" => "not all code paths return a value in '" + a.name + "'"
+    "falls" => "not all code paths return a value"
+      + (if a.name == "" { "" } else { " in '" + a.name + "'" })
     "outside loop" => "`break` and `continue` need a loop around them"
       + (if a.name == "" { "" } else { " labelled " + a.name })
     "operator name" => "operator `"
-      + a.name
+      + a.name.split("@")[0]
       + "` can never dispatch: it needs an object on its left and a declaration at the top level"
     "annotation" | "cast" => a.name
     "unsettled" => "compiler bug: the types of '" + a.name + "' do not settle"
@@ -82,7 +85,7 @@ function ofPlace(a: AskedPlace): string {
     "immutable" => "index assignment on a string: strings are immutable — build a new one with `slice` and `+`"
     "unknown" => "the element type of a container that is never written is unknown here; annotate it"
     "return" => "`return` is only valid inside a function"
-    "range step" => "this range never runs"
+    "range step" => "a range with `step 0` never advances"
     "novalue" => "this call gives no value"
   }
 }
@@ -90,7 +93,7 @@ function ofPlace(a: AskedPlace): string {
 function ofType(a: AskedType, on: string): string {
   return match a.q {
     "index" => "cannot index " + on
-    "spread" => "`...` spreads a list, and this is " + on
+    "spread" => "`...` spreads a list, and this is " + on + spreadNote(on)
     "small" => "a list literal mixing a `"
       + on
       + "[]` spread with other elements has no element type, since `"
@@ -117,6 +120,13 @@ function ofPart(a: AskedPart, on: string): string {
       + a.name
       + ".0 to make it a float"
     "range" => "constant " + a.name + " overflows " + on
+    "small range" => "the literal "
+      + a.name
+      + " does not fit a `"
+      + on
+      + "` element ("
+      + (if a.on == U8 { "0..255" } else { "its range" })
+      + ") — a computed value keeps its low bits, but a literal like this is a mistake that the compiler can see"
     "inexact" => "constant "
       + a.name
       + " is not exact at "
@@ -125,6 +135,7 @@ function ofPart(a: AskedPart, on: string): string {
     "zero" => "integer division by zero: the divisor of `"
       + a.name
       + "` is a constant equal to 0"
+    "narrow count" => "shift count " + a.name + " is negative"
     "count" => "shift count " + a.name + " is out of range for an " + on + " operand"
     "identity" => "`"
       + a.name
@@ -203,12 +214,14 @@ export function castNote(to: i32, from: i32): string {
 function ofPair(a: AskedPair, left: string, right: string): string {
   return match a.q {
     "mixed" => "operator '" + a.op + "' mixes " + left + " and " + right
-    "operator" => "operator '"
+    "operator" => if a.op == "~" { "operator '~' operand: expected an integer, got " + left } else { "operator '"
       + a.op
       + (if BIT_OPS.includes(a.op) && isNumber(a.left) && isNumber(a.right) { "' is integer-only, got " } else { "' is not defined for " })
       + left
       + " and "
       + right
+      + (if a.op == "+"
+      && (a.left == STR && isNumber(a.right) || a.right == STR && isNumber(a.left)) { " — write the number as a string, `\"\\{…}\"`" } else { "" }) }
     "equality" => "`"
       + a.op
       + "` compares numbers of one type, and this compares "
@@ -370,9 +383,39 @@ function noLength(name: string, on: string): string {
 }
 
 // "list", "map" or "set" for a type that is shown as one, else "".
-function kindShown(on: string): string {
+export function kindShown(on: string): string {
   const t = if startsWith(on, "readonly ") { on.slice(9, on.length) } else { on }
   return if endsWith(t, "[]") { "list" } else if startsWith(t, "Map<") { "map" } else if startsWith(t, "Set<") { "set" } else { "" }
+}
+
+// How to spread the elements of a value shown as `on`.
+function spreadNote(on: string): string {
+  if on == "string" {
+    return " — a string's characters are `s.split(\"\")`, with `split` from `std:str`"
+  }
+  return if ["map", "set"].includes(kindShown(on)) { " — a set's or a map's values are `.values()`" } else { "" }
+}
+
+// What to do with a list or a map of numbers that would have to widen.
+export function widenNote(ts: Types, to: i32, from: i32): string {
+  const want = showType(ts, to)
+  const has = showType(ts, from)
+  if kindShown(want) != "list" || kindShown(has) != "list" { return "" }
+  const a = elementShown(want)
+  const b = elementShown(has)
+  if !(b == "i32" && (a == "i64" || a == "f64") || b == "f32" && a == "f64") {
+    return ""
+  }
+  return " — a list never widens: copy it with `.map((x) => x as "
+    + a
+    + ")`, or, to only read it, declare the place `readonly "
+    + a
+    + "[]`"
+}
+
+function elementShown(on: string): string {
+  const t = if startsWith(on, "readonly ") { on.slice(9, on.length) } else { on }
+  return t.slice(0, t.length - 2)
 }
 
 function ofView(what: string, on: string): string {

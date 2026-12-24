@@ -8,6 +8,7 @@ import {
   Call,
   CharLit,
   FieldInit,
+  ForRange,
   FuncDecl,
   Ident,
   IfStmt,
@@ -26,13 +27,22 @@ import {
   WhileStmt,
   nodeAt,
   nodeChildren,
+  tokStart,
   tokText,
 } from "../ast"
 import { nodeLastTok, nodeStartTok } from "../fmt_util"
-import { Asked, AskedFit, AskedPart, AskedPlace } from "./asked"
+import {
+  Asked,
+  AskedCount,
+  AskedFit,
+  AskedPart,
+  AskedPlace,
+  AskedRange,
+} from "./asked"
+import { rangeNeverRunsMsg } from "../check_diag_text"
 import { showType } from "./shapes"
-import { BOOL, F32, F64, I32, I64, STR, Types, intText } from "./table"
-import { castNote, words } from "./words"
+import { BOOL, F32, F64, I32, I64, STR, Types, VOID, intText } from "./table"
+import { castNote, kindShown, widenNote, words } from "./words"
 
 // The node that holds each node, or -1.
 export type Around = { up: i32[] }
@@ -127,10 +137,24 @@ export function literalText(ix: i32): string {
   return ""
 }
 
+// The text of `ix`, on one line, with a space wherever the program has any between two tokens.
+function textOf(ix: i32): string {
+  const first = nodeStartTok(ix)
+  const last = nodeLastTok(ix)
+  if first < 0 || last < first { return "" }
+  let out = tokText(first)
+  for t in first + 1 to last {
+    const apart = tokStart(t) > tokStart(t - 1) + tokText(t - 1).length
+    out += (if apart { " " } else { "" }) + tokText(t)
+  }
+  return out
+}
+
 // The operator that `ix` is an operand of, or "".
 export function operatorOver(a: Around, ix: i32): string {
+  const own = nodeAt(ix)
   const h = holderOf(a, ix)
-  const n = if h < 0 { null } else { nodeAt(h) }
+  const n = if own is BinExpr { own } else if h < 0 { null } else { nodeAt(h) }
   if n is BinExpr {
     return if n.binCompound != "" { n.binCompound } else { n.binOp }
   }
@@ -155,6 +179,8 @@ export function wordsAt(ts: Types, asked: Asked, ix: i32, a: Around): string {
   if asked is AskedFit && asked.name == "" && asked.q != "narrow" {
     return fitWords(ts, asked, ix, a)
   }
+  if asked is AskedRange { return neverRuns(asked, ix) }
+  if asked is AskedCount { return plain + countNote(asked, ix) }
   if asked is AskedPlace {
     if asked.q == "novalue" { return noValueWords(ix, a) }
     if asked.q == "default value" { return plain + defaultNote(ix, a) }
@@ -163,6 +189,10 @@ export function wordsAt(ts: Types, asked: Asked, ix: i32, a: Around): string {
   if asked is AskedPart {
     if asked.q == "condition" { return conditionWords(ts, asked, ix) }
     if asked.q == "count" { return countWords(asked, operatorOver(a, ix)) }
+    const n = nodeAt(ix)
+    if n is Member && n.memProp == "length" && isWritten(a, ix) {
+      return lengthWords(showType(ts, asked.on), written(n.memObj))
+    }
   }
   return plain
 }
@@ -170,31 +200,86 @@ export function wordsAt(ts: Types, asked: Asked, ix: i32, a: Around): string {
 function fitWords(ts: Types, f: AskedFit, ix: i32, a: Around): string {
   const place = placeOf(a, ix)
   const lit = literalText(ix)
+  if f.from == VOID && place == "return" {
+    return "return expects a value of type " + showType(ts, f.to) + ", got void"
+  }
   return (if place == "" { "" } else { place + ": " })
     + "expected "
     + showType(ts, f.to)
     + ", got "
     + (if lit == "" { showType(ts, f.from) } else { lit })
     + castNote(f.to, f.from)
+    + widenNote(ts, f.to, f.from)
+    + mapNote(ts, f.to, ix)
     + (if f.to == STR && lit != "" && lit[0] == '\'' { " — a char literal is its i32 code point; use double quotes for a string: \""
     + lit.slice(1, lit.length - 1)
     + "\"" } else { "" })
 }
 
 function noValueWords(ix: i32, a: Around): string {
-  const place = placeOf(a, ix)
-  const n = nodeAt(ix)
-  const f = if n is Call { written(n.callFn) } else { "" }
-  const up = holderOf(a, ix)
-  if up >= 0 && nodeAt(up) is LetDecl && f != "" {
-    return "`"
-      + f
-      + "(…)` returns no value (`void`), so it cannot initialize "
-      + place
+  const d = nodeAt(ix)
+  if d is LetDecl {
+    const n = nodeAt(d.letInit)
+    const f = if n is Call { nodeAt(n.callFn) } else { null }
+    const name = if f is Member { "." + f.memProp } else if n is Call { written(n.callFn) } else { "" }
+    return (if name == "" { "this call returns" } else { "`" + name + "(…)` returns" })
+      + " no value (`void`), so it cannot initialize `"
+      + d.letName
+      + "`"
   }
+  const place = placeOf(a, ix)
   if place == "" { return "this call gives no value" }
   return place
     + (if place == "print" { " expects a value, got void" } else { ": expected a value, got void" })
+}
+
+// Whether `ix` is what an assignment writes.
+function isWritten(a: Around, ix: i32): boolean {
+  const h = holderOf(a, ix)
+  const n = if h < 0 { null } else { nodeAt(h) }
+  return n is BinExpr && n.binOp == "=" && isWithin(a, ix, n.binLeft)
+}
+
+function lengthWords(on: string, name: string): string {
+  const x = if name == "" { "xs" } else { name }
+  return "`length` is read-only"
+    + (match kindShown(on) {
+    "list" => "; to empty a list use `" + x + ".clear()` or `" + x + " = []`"
+    "map" | "set" => "; to empty a map or set use `" + x + ".clear()`"
+    _ => ""
+  })
+}
+
+function mapNote(ts: Types, to: i32, ix: i32): string {
+  const kind = kindShown(showType(ts, to))
+  if !(nodeAt(ix) is ObjLit) || kind != "map" && kind != "set" { return "" }
+  return " — an object literal isn't a map value; construct a map with `Map()` (or a set with `Set()`), e.g. `let m = "
+    + showType(ts, to)
+    + "()`"
+}
+
+function countNote(c: AskedCount, ix: i32): string {
+  const n = nodeAt(ix)
+  if c.q != "arity of" || !(n is Call) { return "" }
+  if c.name == "print" && c.got > 1 {
+    const parts = n.callArgs.map((x) => "\\{" + textOf(x) + "}")
+    return " — print one string, `\"" + parts.join(" ") + "\"`"
+  }
+  const f = nodeAt(n.callFn)
+  const s = if f is Member { written(f.memObj) } else { "" }
+  return if c.name == "slice" && c.got == 1 && s != "" { " — `" + s + ".slice(from, " + s + ".length)` keeps the rest of `" + s + "`" } else { "" }
+}
+
+function neverRuns(r: AskedRange, ix: i32): string {
+  const n = nodeAt(ix)
+  if !(n is ForRange) { return "this range never runs" }
+  return rangeNeverRunsMsg(
+    textOf(n.frFrom),
+    textOf(n.frTo),
+    if n.frStep < 0 { "" } else { textOf(n.frStep) },
+    r.step,
+    n.frExcl,
+  )
 }
 
 // What a refused default at `ix` should be in its place.
