@@ -65,10 +65,11 @@ compiles programs first and compares the unit after them with a fresh one.
 ## Status and gaps
 
 - The lowering's own files still import the checker and the emitter, so both stay linked in.
-- `rhsNotBare` refuses every map, closure, `==` and print operation, a string literal, and an
-  integer in a string's hole. A producer writes them as raw operations, or widens the list with a test.
-- A `u8[]` is held on the runtime's own types (`runtimeType`). A list of `i8`, `i16`, atoms or
-  `boolean | null` is refused.
+- `rhsNotBare` refuses every map, closure, `==` and print operation, and an integer in a string's
+  hole; the lowering refuses a string literal. A producer writes them as raw operations, or widens the list with a test.
+- A `u8[]` is held on the runtime's own types (`runtimeType`). `unitCode` refuses a function
+  with a variable that is a list of `i8`, `i16`, `u16`, atoms or `boolean | null`.
+- A record field is read and written at its full width: a producer's `struct` entry must not pack one.
 - `%` over floats and a string made from bytes are refused: their helpers are reserved by a scan of a
   whole program.
 - A failing list or string index traps without saying which index it was.

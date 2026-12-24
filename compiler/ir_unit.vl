@@ -51,7 +51,7 @@ import { irUnitPasses } from "./ir_passes"
 import { irLowerThunk } from "./ir_lower"
 import { i32ToStr } from "./ast"
 import { wTarget } from "./emit_bytes"
-import { eqRepRowOfKind } from "./ir_eq"
+import { eqRepRowOfKind, listRepHeaps } from "./ir_eq"
 import { WasmRef, wasmRefsOf } from "./wasm_refs"
 import { cloStructTy } from "./emit_collect"
 import { fnrepDecidedReset } from "./fnrep_state"
@@ -64,7 +64,7 @@ import {
   tsEmitEntry,
   tsEmitted,
 } from "./emit_sections"
-import { repMint, repScalarsOpen } from "./emit_rep"
+import { repMint, repNodeAt, repScalarsOpen } from "./emit_rep"
 export { repMint, repReserve, repSet } from "./emit_rep"
 import { irRefInstall } from "./ir_build_ref"
 import {
@@ -87,15 +87,28 @@ import {
   sBackTy,
   sTy,
 } from "./emit_state"
-import { repStoreType, repStoreTypeSet } from "./ir_rep_store"
+import {
+  RAtom,
+  RBox,
+  RClosure,
+  RLayouts,
+  RList,
+  RMap,
+  RNoValue,
+  RNullable,
+  RPrim,
+  RRaw,
+  RRecord,
+  RUnsup,
+} from "./rep_node"
+import { repStoreHeap, repStoreType, repStoreTypeSet } from "./ir_rep_store"
 
 // Starts a module whose first shared helper takes function index `helperBase`, after its imports and
 // its own functions, shaped for `-O` where `optimized`. Every rep and heap type of an earlier one is
 // gone.
 export function unitsOpen(helperBase: i32, optimized: boolean) {
   fnrepDecidedReset()
-  emitProgramReset(-1)
-  repScalarsOpen()
+  repScalarsOpen(() => { emitProgramReset(-1) })
   idxFailBareSet()
   irRefInstall()
   gMapSetFnBase = helperBase
@@ -217,9 +230,28 @@ function nodeNotBare(n: IrNode): string {
   }
 }
 
+// Why no value of rep `r` can be read or written, or "": a list or a record with no storage noted, or
+// a list whose element the lowering has no access for.
+function repNotHeld(r: i32): string {
+  const n = repNodeAt(r)
+  if n == null { return "has no rep" }
+  return match n {
+    RList => if listRepHeaps(r).length == 2 { "" } else { "is a list no unit can use" }
+    RRecord => if repStoreHeap(r) != -1 { "" } else { "is a record with no heap type" }
+    RPrim | RAtom | RMap | RBox | RLayouts | RClosure | RNullable | RUnsup | RNoValue | RRaw => ""
+  }
+}
+
 // Takes `f` through the passes, the verifier and the lowering.
 export function unitCode(f: IrFn): UnitCode {
   const out: UnitCode = { ucWhy: "", ucCode: [], ucRefs: [] }
+  for v, i in f.irVars {
+    const why = repNotHeld(v.vRep)
+    if why != "" {
+      out.ucWhy = "variable " + i32ToStr(i) + " " + why
+      return out
+    }
+  }
   for n, i in f.irNodes {
     const why = nodeNotBare(n)
     if why != "" {
