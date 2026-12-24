@@ -1,4 +1,4 @@
-import { adoptedTyAt } from "./check_core_state"
+import { adoptedTyAt, initChecker } from "./check_core_state"
 
 import { numNearestOf } from "./check_ty_relate"
 
@@ -225,7 +225,6 @@ import {
   tyKeyOf,
   tyPathCycles,
   tyPathWith,
-  tyPrimNameIs,
   tySame,
   tyToStrUser,
   tyValOf,
@@ -1837,7 +1836,7 @@ export function listLitMark(ty: i32): i32 {
   const u = tyAt(nonNullTy(ty))
   if u is TyArray { return listLitMark(tyElemOf(u)) }
   if u is TyMap { return listLitMark(tyValOf(u)) }
-  const one = if tyIsLitUnion(nonNullTy(ty)) { 32 } else if !tyPrimNameIs(nonNullTy(ty), "boolean") { 0 } else if nonNullTy(ty) != ty { 8 } else { 16 }
+  const one = if tyIsLitUnion(nonNullTy(ty)) { 32 } else if primNameOf(nonNullTy(ty)) != "boolean" { 0 } else if nonNullTy(ty) != ty { 8 } else { 16 }
   if one > 0 || !(u is TyUnion) { return one << 20 }
   const ms: i32[] = []
   hcUnionFlatInto(u.uMembers, ms)
@@ -1845,7 +1844,7 @@ export function listLitMark(ty: i32): i32 {
   for m in ms {
     const b = numLitUnionBaseTy(m)
     if b >= 0 { mark = mark | (if b == TY_I32 { 1 } else { 2 }) }
-    else if tyPrimNameIs(m, "string") || repMemberIsLit(m) { mark = mark | 4 }
+    else if primNameOf(m) == "string" || repMemberIsLit(m) { mark = mark | 4 }
   }
   return if mark % 4 > 0 && repUnionIsMixed(ms) { mark << 20 } else { 0 }
 }
@@ -2108,7 +2107,7 @@ export function msSliceValKind(u: i32, i: i32): i32 {
 // The member kind a row-less slice records for member type `t`: 0 for `null`, 2 a primitive, 3
 // otherwise. Its readers ask only whether a member is `null`.
 function msFreeKindOfTy(t: i32): i32 {
-  if t < 0 || tyPrimNameIs(t, "null") { return 0 }
+  if t < 0 || isNullTy(t) { return 0 }
   return if tyAt(t) is TyPrim { 2 } else { 3 }
 }
 
@@ -5082,7 +5081,7 @@ function rtKeyOf(n: RepNode, ty: i32): i32 {
       args.push(if n.rrVariant { 1 } else { 0 })
       args.push(n.rrHeapKey)
       for a in n.rrFields { args.push(a) }
-      const t = tyAt(ty)
+      const t = if ty >= 0 { tyAt(ty) } else { null }
       if t is TyObj {
         for nm in t.objFieldNames { args.push(rtStrId(nm)) }
       }
@@ -5146,6 +5145,42 @@ function rtLeafOf(n: RepNode, ty: i32): i32 {
   return ix
 }
 
+// Starts the checker's tables afresh, runs `emitReset` over them, since it reads some, and mints the
+// scalars' reps from their types, which the lowering reads a number's kind from.
+export function repScalarsOpen(emitReset: () => void) {
+  initChecker()
+  emitReset()
+  let t = 0
+  while t < T.tys.length {
+    if tyAt(t) is TyPrim { repNodeOfTy(t) }
+    t = t + 1
+  }
+}
+
+// The rep with content `n`, whose children are reps already: one id per content. A record's
+// `rrHeapKey` tells its layout and field names from every other's.
+export function repMint(n: RepNode): i32 {
+  rtSync()
+  return rtLeafOf(n, -1)
+}
+
+// A rep whose content comes later (`repSet`), for one that holds itself. Its content names its own id,
+// so the producer keeps one per type: no lookup can find it again.
+export function repReserve(): i32 {
+  rtSync()
+  return rtAlloc({ ruReason: "reserved" }, -1)
+}
+
+// Gives reserved rep `r` its content; false when it has one, or another rep has that content.
+export function repSet(r: i32, n: RepNode): boolean {
+  rtSync()
+  const k = rtKeyOf(n, -1)
+  if !(rtNode[r] is RUnsup) || rtNodeOfKey(k) >= 0 { return false }
+  rtNode[r] = n
+  rtKeyPut(k, r)
+  return true
+}
+
 // An `unsup` leaf with policy reason `reason`.
 function rtUnsup(reason: string, ty: i32): i32 {
   return rtLeafOf({ ruReason: reason }, ty)
@@ -5190,20 +5225,6 @@ export function repNodeKids(ix: i32): i32[] {
       ks
     }
   }
-}
-
-// Whether rep `r` holds a map or set at any depth.
-export function repHoldsMap(r: i32, seen: i32[]): boolean {
-  if r < 0 { return false }
-  for q in seen {
-    if q == r { return false }
-  }
-  if repNodeAt(r) is RMap { return true }
-  seen.push(r)
-  for k in repNodeKids(r) {
-    if repHoldsMap(k, seen) { return true }
-  }
-  return false
 }
 
 // The one total constructor: the rep tree of arena type `ty`. Always returns a

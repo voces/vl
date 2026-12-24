@@ -2,7 +2,8 @@
 // the storage each side is read at. The answer is a function of the two reps and their layout, one relation
 // (`eqPairPlan`) over operands, list elements, record fields and union members; a compare of a
 // pair it declines is refused.
-import { elabFnSetIsPassing, listLeafTy } from "./emit_elab"
+import { elabFnSetIsPassing } from "./emit_elab"
+import { repStoreBack, repStoreHeap } from "./ir_rep_store"
 import { boxRowsOf } from "./emit_variant_sig"
 import { sFieldIndex } from "./emit_struct_order"
 import { unionTyOfRecv } from "./emit_obj_lit_fits"
@@ -47,7 +48,6 @@ import {
   nullBoxTag,
   numStoreTy,
   repAtomNode,
-  repCanonId,
   repNodeAt,
   repNodeOfNullUnit,
   repNodeOfTy,
@@ -61,6 +61,7 @@ import {
   rlRowListTy,
   rtByTy,
   scalarTagOfKind,
+  tyPackedRow,
 } from "./emit_rep"
 import {
   RAtom,
@@ -86,6 +87,7 @@ import {
   LBK_STR_LIST,
   LBK_U8_LIST,
   LBK_V128_LIST,
+  ba8Ty,
   cloStructIdx,
   gHelpSvMk,
   gHelpSvSync,
@@ -93,7 +95,6 @@ import {
   helpMapResizeIntFn,
   nvDsts,
   nvPairs,
-  pkRowOfPrim,
   rlElemHeap,
   rlTwin,
   rvSrcSlot,
@@ -114,7 +115,7 @@ import {
   variantRowOf,
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
-import { tyPackedElem } from "./tyquery"
+import { listLeafTy } from "./check_lit_widen"
 import { MAP_KEY_I32, MAP_KEY_VAL } from "./check_ty_rep"
 import {
   catBackIdxOf,
@@ -338,9 +339,27 @@ export function eqRepIsStr(e: i32): boolean {
 
 // The legacy list kind (`LBK_*`) list rep `l` is stored at, or -1.
 export function eqRepKind(l: i32): i32 {
+  if repStoreBack(l) >= 0 { return storedListKind(l) }
   const d = repOfTy(repTyOf(l))
   if d.rdKind == null || d.rdNul != 0 { return -1 }
   return eqListKindOfListRep(d.rdKind)
+}
+
+// `eqRepKind` of a list whose rep names its own storage: its element's number, or a reference where the
+// element names its heap.
+function storedListKind(l: i32): i32 {
+  const n = repNodeAt(l)
+  return match if n is RList { repPrim(n.rlsElem) } else { null } {
+    "i32" | "bool" => LBK_I32_LIST
+    "i64" => LBK_I64_LIST
+    "f32" => LBK_F32_LIST
+    "f64" => LBK_F64_LIST
+    "v128" => LBK_V128_LIST
+    // Only the runtime's own `u8[]` reads as packed (`pkRowOfBack`).
+    "u8" => if repStoreBack(l) == ba8Ty() { LBK_U8_LIST } else { -1 }
+    "str" => LBK_REF
+    "null" | null => if n is RList && repStoreHeap(n.rlsElem) != -1 { LBK_REF } else { -1 }
+  }
 }
 
 // The slot list rep `l` is stored at: a ref list's wrapper row, a packed list's packed row, or 0
@@ -774,12 +793,15 @@ export function eqRepWrapIdx(l: i32): i32 {
 // is not filed). A `u8[]` is at its packed row.
 export function listRepHeaps(l: i32): i32[] {
   const k = eqRepKind(l)
+  if repStoreBack(l) >= 0 {
+    return if k < 0 { [] } else { [repStoreHeap(l), repStoreBack(l)] }
+  }
   let slot = 0
   if k == LBK_REF {
     slot = eqRepSlot(l)
     if slot < 0 { return [] }
   } else if k == LBK_U8_LIST {
-    slot = pkRowOfPrim(tyPackedElem(repTyOf(l)))
+    slot = tyPackedRow(repTyOf(l))
   } else if (
     k != LBK_I32_LIST
     && k != LBK_I64_LIST
@@ -1479,24 +1501,25 @@ function isAnswer(c: IsClass, ms: i32[], ts: i32[], mode: i32) {
   if all { c.icAns = IS_ALWAYS }
   else if c.icTs.length == 0 { c.icAns = IS_NEVER }
   else if c.icTag == -3 { c.icAns = isNoPlan(c.icMs, ts) }
-  else { c.icAns = isTagAnswer(c, ts, isContentsPlan(c)) }
+  else { c.icAns = isTagAnswer(c, isContentsPlan(c)) }
   return 0
 }
 
 // `p`, or by the tag alone where boxed class `c` holds lists no read tells apart.
-function isTagAnswer(c: IsClass, ts: i32[], p: i32): i32 {
-  if c.icTag == IS_PLAIN || c.icMs.length < 2 || !(repNodeAt(c.icRep) is RList) { return p }
+function isTagAnswer(c: IsClass, p: i32): i32 {
+  if c.icTag == IS_PLAIN || !(repNodeAt(c.icRep) is RList) { return p }
   let hid = p < 0
-  let own = IS_NEVER
   for m in c.icMs {
-    const r = repNodeOfTy(m)
-    hid = hid || repRowHoldsFn(m) || r != c.icRep && !isWiderElem(c.icRep, r)
-    // A map's rep names one record for all its row stores.
-    hid = hid || repNodeOfTy(listLeafTy(m)) != repNodeOfTy(listLeafTy(c.icMs[0]))
-    for t in ts { if repCanonId(t) == repCanonId(m) && tagOfTy(m) == c.icTag { own = IS_ALWAYS } }
+    hid = hid || repRowHoldsFn(m) || leafRep(m) != leafRep(c.icMs[0])
   }
-  return if hid { own } else { p }
+  if !hid { return p }
+  for t in c.icTs {
+    if tagOfTy(t) == c.icTag { return IS_ALWAYS }
+  }
+  return IS_NEVER
 }
+
+function leafRep(t: i32): i32 { return repNodeOfTy(listLeafTy(t)) }
 
 // The plan of class `c`'s content against its tested members, one of which passes it.
 function isContentsPlan(c: IsClass): i32 {

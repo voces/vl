@@ -483,7 +483,6 @@ import {
   pkBackIdx,
   pkTwinRows,
   pkWrapIdx,
-  rlArmRowMintOn,
   rlBackIdx,
   rlElemHeap,
   rlElemKey,
@@ -602,7 +601,6 @@ import {
   mapStructTyOfKey,
   mvValsBackOf,
   packedFieldSet,
-  packedFieldsReset,
   pkWrapAt,
 } from "./emit_bytes"
 import { fnrepTyIsId } from "./fnrep_decided"
@@ -3393,8 +3391,8 @@ function rlHasKind(k: i32): boolean {
   return false
 }
 
-// Reset the interning counter (call once per module, before assigning indices).
-function mResetTypeIntern() {
+// Reset the interning counter, at the start of a module.
+export function mResetTypeIntern() {
   mNextType = 0
   mAllocKind = []
   mAllocSlot = []
@@ -3414,7 +3412,6 @@ function mResetTypeIntern() {
   mStructI32Idx = -1
   mValKeyReset()
   strTrioReset()
-  return 0
 }
 
 // The mv slot a map-element ref-list slot's value occupies, the element-heap resolver's twin of
@@ -3442,7 +3439,6 @@ function rlElemVariantHeap(slot: i32): i32 {
 // Rows are taken at their twin representative, so twins share a view.
 function rvAssignViews() {
   rvUnionSlot = -1
-  rvSrcSlot = []
   rvTag = []
   rvNul = []
   rvViewTy = []
@@ -3494,7 +3490,7 @@ export function rvPairOf(s: i32, tag: i32): i32 {
 function nvRowOfList(ty: i32): i32 {
   if ty < 0 { return -1 }
   const a = tyAt(ty)
-  if a is TyArray { rlRowOfTyMinted(tyElemOf(a)) }
+  if a is TyArray { rlRowMinted(tyElemOf(a), false) }
   return repSlotOfKind("reflist", ty)
 }
 
@@ -3533,8 +3529,6 @@ function nvPairOf(
 // view is built, a maker each numbered from `base`, then a sync, element and length helper per
 // destination row; returns the count numbered. An inner pair is noted before the pairs over it.
 export function nvReserve(base: i32): i32 {
-  nvPairs = []
-  nvDsts = []
   nvOfChecker = []
   let n = 0
   for c in nestViews {
@@ -3617,7 +3611,6 @@ function nvDstOrdinal(d: i32): i32 {
 // nothing, and its index globals still take the counter position they would have occupied.
 export function mAssignTypeIndices(_n: i32) {
   mvWrapsAtMint = false
-  mResetTypeIntern()
   // The box root precedes every record heap that may declare it as supertype.
   if uDeclared { uBoxIdx = mAllocType(TSK_UNION_BOX, 0) }
   mAssignStructHeaps()
@@ -3774,7 +3767,6 @@ function mAssignStructHeaps() {
     shi = shi + 1
   }
   const sOrd = structEmitOrder()
-  packedFieldsReset()
   let soi = 0
   while soi < sOrd.length {
     sHeapIdx[sOrd[soi]] = mAllocType(TSK_STRUCT, sOrd[soi])
@@ -4059,7 +4051,7 @@ function rowsHoldClosureField(): boolean {
 
 // A closure storage row needs the heap struct even when there is no indirect call
 // or constructed closure. Early and late list rows share this one mint.
-function cloStructTy(): i32 {
+export function cloStructTy(): i32 {
   if cloStructIdx < 0 { cloStructIdx = mAllocType(TSK_CLOSURE, 0) }
   return cloStructIdx
 }
@@ -4797,7 +4789,7 @@ function collectAArrayLit(i: i32, nd: ArrayLit) {
       const ae = if elemKind == RLK_STRUCT { arrLitArenaRecElem(i) } else { -1 }
       // A record spelled by shape is built at its declared twin's row, minted first.
       const tw = if elemKind == RLK_STRUCT { rlDeclTwinTy(arrLitElemHintTy(i, -1)) } else { -1 }
-      if tw >= 0 { rlRowOfTyMinted(tw) }
+      if tw >= 0 { rlRowMinted(tw, false) }
       if ae >= 0 {
         rlInternNameTy(rlRowNameOfTy(ae, false), RLK_STRUCT, ae)
       } else if elemKind != RLK_STRUCT || !arrLitRepElemRow(i) {
@@ -5059,8 +5051,7 @@ export function collectUnionAndHeldRows() {
   arrLitMintOn(nodeMintOnRead)
   heldRepMintDone = []
   heldRepMintOn(collectAHeldRep)
-  rlRowMintOn(rlRowOfTyMinted)
-  rlArmRowMintOn(rlRowOfArmTyMinted)
+  rlRowMintOn(rlRowMinted)
   armStructRowMintOn(armFieldStructRowMinted)
   rlOpenRowMintOn(rlRowOfOpenTyMinted)
   rlListOfRowMintOn(rlListOfRowMinted)
@@ -5436,16 +5427,14 @@ function rlRowMinted(et0: i32, arm: boolean): i32 {
   if s >= 0 || k < 0 || k >= T.tys.length || tyHasTyVar(k) { return s }
   const byFn = tyMayHoldFn(k) && !tyIsFuncOrNulFunc(k)
   if !arm && byFn && fnTagHoldsTy(k) { return -1 }
-  if arm && byFn && tyAt(nonNullTy(k)) is TyObj && structRowOfRecordTy(k) < 0 { internShapeDeepTy(k) }
+  if arm && byFn && tyAt(nonNullTy(k)) is TyObj && structRowOfRecordTy(k) < 0 {
+    internShapeDeepTy(k)
+  }
   const tw = rlDeclTwinTy(k)
   rlInternOfTy(if tw >= 0 { tw } else { k })
   if arm && rlSlotOfTy(et) < 0 { rlInternOfTy(k) }
   return rlSlotOfTy(et)
 }
-
-function rlRowOfTyMinted(et: i32): i32 { return rlRowMinted(et, false) }
-
-function rlRowOfArmTyMinted(et: i32): i32 { return rlRowMinted(et, true) }
 
 let heldRepMintDone: boolean[] = []
 // Mints, once, the rows held node `i` is read at: a map of a tagged set's records, or a list of
@@ -9087,7 +9076,7 @@ export function collectU(stmts: i32[]) {
 // Clear every union-registry table and value-box flag `collectU` fills, so this program's
 // registration starts from nothing a previous program left behind; only the i64 and f64 boxes
 // a retag widening asks for start used.
-function collectUReset() {
+export function collectUReset() {
   nulFnIdBoxNote(false)
   ctrDoneAt = []
   ctrDoneAtFn = []
@@ -9139,7 +9128,6 @@ function collectUReset() {
   uVarFieldRow = []
   armsAdopted = false
   variantSigMemoDrop()
-  return 0
 }
 
 // Whether union decl `s` at node `sx` lowers as one struct: every member is one anonymous record
