@@ -1,0 +1,696 @@
+// Laws that hold for any types, on random ones.
+
+import { expect, fail, it } from "std:test"
+import { Rng } from "std:random"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  NULL,
+  STR,
+  Types,
+  VOID,
+  isContainer,
+  newTypes,
+  setBody,
+  typeAt,
+} from "../../../compiler/core/table"
+import {
+  membersOf,
+  same,
+  shapeOf,
+  showType,
+  structure,
+  typeKey,
+} from "../../../compiler/core/shapes"
+import {
+  Field,
+  aliasOf,
+  flatOf,
+  funcOf,
+  heldAt,
+  intLit,
+  listOf,
+  mapOf,
+  newtypeOf,
+  recordOf,
+  setOf,
+  strLit,
+  writtenUnion,
+} from "../../../compiler/core/types"
+import { concat, mapIndexed, reverse, some } from "std:array"
+import { join as joinText } from "std:str"
+import {
+  NEVER_FITS,
+  heldAlike,
+  isNumber,
+  isRecord,
+  slotKind,
+  tests,
+} from "../../../compiler/core/fits"
+import { Delivery, deliver } from "../../../compiler/core/deliver"
+import { fieldOf, join, split } from "../../../compiler/core/joins"
+import {
+  RAtom,
+  RBox,
+  RClosure,
+  RLayouts,
+  RList,
+  RMap,
+  RNoValue,
+  RNullable,
+  RPrim,
+  RRaw,
+  RRecord,
+  RUnsup,
+} from "../../../compiler/rep_node"
+import {
+  Broken,
+  Layouts,
+  Puts,
+  brokenBy,
+  dependsOnProgram,
+  layoutsOf,
+  newPuts,
+  putInto,
+  repAt,
+  slotStorageOf,
+  storageOf,
+  testedAs,
+} from "../../../compiler/core/storage"
+
+const ROUNDS = 40
+
+// A type as a tree of plain numbers, so that one type can be written into a table in several ways.
+type Plan = { op: i32, n: i32, kids: Plan[] }
+
+const REF = 9
+
+function leaf(n: i32): Plan { return { op: 0, n, kids: [] } }
+
+// A random plan. `open` recursive names may be used inside a part.
+function plan(r: Rng, depth: i32, open: i32): Plan {
+  const op = if depth == 0 { r.nextBelow(3) } else { r.nextBelow(13) }
+  const n = r.nextBelow(6)
+  const kids: Plan[] = []
+  const some = (count: i32, inner: i32) => {
+    for _i in 0 until count { kids.push(plan(r, depth - 1, inner)) }
+  }
+  if op == 3 || op == 5 || op == 12 { some(1, open) }
+  if op == 4 { some(2, open) }
+  if op == 6 || op == 7 || op == 10 || op == 11 {
+    some(1 + r.nextBelow(3), open)
+  }
+  if op == 8 { some(1 + r.nextBelow(2), open + 1) }
+  if op == REF && open == 0 { return { op: 0, n, kids } }
+  return { op, n: if op == REF { r.nextBelow(open) } else { n }, kids }
+}
+
+const FIELDS = ["a", "b", "c", "d", "e", "f"]
+
+// Writes `p` into `ts`. `flip` spells it another way: union members turned round, names put on parts
+// and recursive names opened once.
+function write(
+  ts: Types,
+  p: Plan,
+  names: i32[],
+  flip: boolean,
+  tag: string,
+): i32 {
+  const kid = (i: i32) => write(ts, p.kids[i], names, flip, "\{tag}.\{i}")
+  const t = writeNode(ts, p, names, flip, tag, kid)
+  if !flip || p.n % 2 == 0 { return t }
+  const name = aliasOf(ts, "flip#\{tag}", [])
+  setBody(ts, name, t)
+  return name
+}
+
+// `type N0<T> = new i32`, `type N1<T> = new T[]` or `type N2<T> = new {v: T, n: N2<T> | null}`.
+function nominal(ts: Types, which: i32, arg: i32): i32 {
+  const t = newtypeOf(ts, "m#N\{which}", [arg])
+  if ts.bodies[t] >= 0 { return t }
+  const fs = [
+    { name: "v", ty: arg, readonly_: false },
+    { name: "n", ty: writtenUnion(ts, [t, NULL]), readonly_: false },
+  ]
+  setBody(
+    ts,
+    t,
+    if which == 0 { I32 } else if which == 1 { listOf(ts, arg, false) } else { recordOf(ts, fs) },
+  )
+  return t
+}
+
+function writeNode(
+  ts: Types,
+  p: Plan,
+  names: i32[],
+  flip: boolean,
+  tag: string,
+  kid: (i: i32) => i32,
+): i32 {
+  if p.op == 0 { return [I32, I64, F32, F64, BOOL, STR][p.n] }
+  if p.op == 1 {
+    return if p.n < 3 { intLit(ts, 1 + p.n) } else { strLit(ts, FIELDS[p.n]) }
+  }
+  if p.op == 2 { return if p.n < 3 { NULL } else { STR } }
+  if p.op == 3 { return listOf(ts, kid(0), p.n < 3) }
+  if p.op == 4 { return funcOf(ts, [kid(0)], [false], kid(1)) }
+  if p.op == 5 {
+    return if p.n < 3 { mapOf(ts, STR, kid(0), p.n == 0) } else { setOf(ts, STR, p.n == 3) }
+  }
+  if p.op == REF { return names[p.n] }
+  if p.op == 12 { return nominal(ts, p.n % 3, kid(0)) }
+  if p.op == 6 || p.op == 7 {
+    const ms: i32[] = []
+    for i in 0 until p.kids.length {
+      ms.push(kid(if flip { p.kids.length - 1 - i } else { i }))
+    }
+    if flip { ms.push(ms[0]) }
+    return writtenUnion(ts, ms)
+  }
+  if p.op == 8 {
+    // `type name = {next: name | null, …}`, or a list of itself.
+    const name = aliasOf(ts, "\{if flip { "f" } else { "m" }}#\{tag}", [])
+    const inner = [name].concat(names)
+    const parts: i32[] = []
+    for k, i in p.kids { parts.push(write(ts, k, inner, flip, "\{tag}.r\{i}")) }
+    const body = (self: i32) => {
+      const next = if p.n < 4 { writtenUnion(ts, [self, NULL]) } else { listOf(ts, self, false) }
+      const fs = [{ name: "next", ty: next, readonly_: false }]
+      for k, i in parts {
+        fs.push({ name: FIELDS[i], ty: k, readonly_: false })
+      }
+      return recordOf(ts, fs)
+    }
+    setBody(ts, name, body(name))
+    return if flip { body(name) } else { name }
+  }
+  const fs = []
+  for i in 0 until p.kids.length {
+    fs.push(
+      {
+        name: FIELDS[(p.n / 3 + i) % 6],
+        ty: kid(i),
+        readonly_: p.op == 11 && i == 0,
+      },
+    )
+  }
+  return recordOf(ts, if flip { fs.reverse() } else { fs })
+}
+
+// A type near `p`: a part changed, a field more or a member more, so that pairs often fit.
+function near(r: Rng, p: Plan): Plan {
+  if p.kids.length == 0 || r.nextBelow(4) == 0 {
+    const k = r.nextBelow(4)
+    if k == 0 { return { op: 6, n: 0, kids: [p, { op: 2, n: 0, kids: [] }] } }
+    if k == 1 && p.op >= 10 {
+      return { op: p.op, n: p.n, kids: p.kids.concat([leaf(r.nextBelow(6))]) }
+    }
+    if k == 2 && p.op == 3 { return { op: 3, n: 5 - p.n, kids: p.kids } }
+    return if p.op == 1 { { op: 0, n: if p.n < 3 { 0 } else { 5 }, kids: [] } } else { p }
+  }
+  const at = r.nextBelow(p.kids.length)
+  const kids: Plan[] = []
+  for k, i in p.kids { kids.push(if i == at { near(r, k) } else { k }) }
+  return { op: p.op, n: p.n, kids }
+}
+
+// A table with `count` random types, half of them near another.
+function types(r: Rng, ts: Types, count: i32): i32[] {
+  const plans: Plan[] = []
+  for i in 0 until count {
+    plans.push(
+      if i % 2 == 0 { plan(r, 3, 0) } else { near(r, near(r, plans[i - 1])) },
+    )
+  }
+  return plans.mapIndexed((p, i) => write(ts, p, [], false, "t\{i}"))
+}
+
+// Logs that put random values into random slots that take them.
+function randomLog(r: Rng, ts: Types, all: i32[]): Puts {
+  const log = newPuts("m")
+  for _i in 0 until 40 {
+    const a = all[r.nextBelow(all.length)]
+    const b = all[r.nextBelow(all.length)]
+    if deliver(ts, a, b, false).how == "refused" { continue }
+    putInto(ts, log, if r.nextBelow(2) == 0 { a } else { heldAt(ts, a) }, b, 0)
+  }
+  return log
+}
+
+// The whole of rep `r`, with the numbers of this table left out.
+function layoutText(ls: Layouts, r: i32, open: i32[]): string {
+  if open.some((o) => o == r) { return "^" }
+  const inner = open.concat([r])
+  const kids = (rs: i32[]) => rs.map((k) => layoutText(ls, k, inner)).joinText(",")
+  const n = repAt(ls, r)
+  return match n {
+    RPrim => "\{n.rpK}\{n.rpPacked}"
+    RNullable => "null\{n.rnDisc}(\{kids([n.rnInner])})"
+    RList => "list(\{kids([n.rlsElem])})"
+    RMap => "map(\{kids([n.rmVal])})"
+    RBox => "box(\{kids(n.rbArms)})"
+    RRecord => "record(\{kids(n.rrFields)})"
+    RClosure => "func(\{kids(n.rcParams.concat([n.rcRet]))})"
+    RLayouts => "layouts(\{kids(n.rlOf)})"
+    RAtom | RUnsup | RNoValue | RRaw => "other"
+  }
+}
+
+// What a slot of rep `r` is to the machine, in the words of `slotKind`.
+function repKind(ls: Layouts, r: i32): string {
+  const n = repAt(ls, r)
+  return match n {
+    RPrim => match n.rpK {
+      "u8" => "i32"
+      "bool" => "boolean"
+      "str" => "string"
+      "null" => "ref"
+      "i32" | "i64" | "f32" | "f64" | "v128" => n.rpK
+    }
+    RNullable => if n.rnDisc == 4 { "box" } else { repKind(ls, n.rnInner) }
+    RBox => "box"
+    RList | RMap | RRecord | RClosure | RLayouts => "ref"
+    RNoValue => "none"
+    RAtom | RUnsup | RRaw => "other"
+  }
+}
+
+function holds(law: boolean, what: string) {
+  if !law { fail(what) }
+}
+
+it("one type spelled two ways is one type, in one table and in two", () => {
+  for seed in 0 until ROUNDS * 5 {
+    const r = Rng(seed)
+    const p = plan(r, 4, 0)
+    const ts = newTypes()
+    const other = newTypes()
+    const _met_before = types(r, other, 4)
+    const a = write(ts, p, [], false, "x")
+    const b = write(ts, p, [], true, "x")
+    holds(
+      same(ts, a, b),
+      "seed \{seed}: \{showType(ts, shapeOf(ts, a))} and \{showType(ts, shapeOf(ts, b))}",
+    )
+    const c = write(other, p, [], true, "x")
+    holds(
+      typeKey(ts, a) == typeKey(other, c),
+      "seed \{seed}: keys of \{showType(ts, a)}",
+    )
+  }
+})
+
+it("a type goes where it goes in one step or in two", () => {
+  for seed in 0 until ROUNDS {
+    const r = Rng(seed + 1000)
+    const ts = newTypes()
+    const all = types(r, ts, 14)
+    for a in all {
+      holds(
+        deliver(ts, a, a, false).how == "asIs",
+        "to itself: \{showType(ts, a)}",
+      )
+      for b in all {
+        if !heldAlike(ts, a, b) { continue }
+        for c in all {
+          if heldAlike(ts, b, c) {
+            holds(
+              heldAlike(ts, a, c),
+              "seed \{seed}: \{showType(ts, a)} to \{showType(ts, b)} to \{showType(ts, c)}",
+            )
+          }
+        }
+      }
+    }
+  }
+})
+
+it("a join takes each arm, in any order", () => {
+  for seed in 0 until ROUNDS {
+    const r = Rng(seed + 2000)
+    const ts = newTypes()
+    const all = types(r, ts, 12)
+    for i in 2 until all.length {
+      const arms = [all[i - 2], all[i - 1], all[i]]
+      const j = join(ts, arms)
+      const what = "seed \{seed}: \{arms.map((x) => showType(ts, x)).joinText(" with ")} is \{showType(ts, j)}"
+      holds(
+        same(ts, j, join(ts, [arms[2], arms[0], arms[1]])),
+        "order, " + what,
+      )
+      for a in arms { holds(deliver(ts, a, j, true).how != "refused", what) }
+    }
+  }
+})
+
+it("a test leaves each member on a side", () => {
+  for seed in 0 until ROUNDS {
+    const r = Rng(seed + 3000)
+    const ts = newTypes()
+    const all = types(r, ts, 12)
+    for t in all {
+      for x in all {
+        const s = split(ts, t, x)
+        const what = "seed \{seed}: \{showType(ts, t)} is \{showType(ts, x)}: \{showType(ts, s.yes)} / \{showType(ts, s.no)}"
+        for m in membersOf(ts, t) {
+          holds(
+            s.yes != NEVER || membersOf(ts, s.no).some((n) => same(ts, n, m)),
+            what,
+          )
+        }
+        // What is left of a plain value goes where the test asked. A record or a container can fit and
+        // still be stored another way, and a number that equals a literal of another type keeps its own.
+        for m in membersOf(ts, s.yes) {
+          const n = typeAt(ts, structure(ts, m))
+          if n.kids.length == 0 && !isNumber(shapeOf(ts, m)) {
+            holds(deliver(ts, m, x, false).how != "refused", what)
+          }
+        }
+      }
+    }
+  }
+})
+
+it(
+  "a value read or delivered in place keeps its storage, whatever the program puts in slots",
+  () => {
+    for seed in 0 until ROUNDS {
+      const r = Rng(seed + 4000)
+      const ts = newTypes()
+      const all = types(r, ts, 14)
+      for k in 0 until 3 {
+        const ls = layoutsOf(
+          ts,
+          if k == 0 { [] } else { [randomLog(r, ts, all), randomLog(r, ts, all)] },
+        )
+        for a in all {
+          holds(
+            storageOf(ts, ls, heldAt(ts, a)) == slotStorageOf(ts, ls, a),
+            "read of \{showType(ts, a)}",
+          )
+          for b in all {
+            const what = "seed \{seed}, table \{k}: \{showType(ts, a)} as \{showType(ts, b)}"
+            if heldAlike(ts, a, b) {
+              const d = deliver(ts, heldAt(ts, a), b, false)
+              holds(d.how == "asIs", "\{what} \{d.how}")
+              holds(
+                storageOf(ts, ls, d.at) == slotStorageOf(ts, ls, a),
+                "slot, " + what,
+              )
+            }
+            const d = deliver(ts, a, b, false)
+            if d.how == "asIs" {
+              holds(
+                storageOf(ts, ls, d.at) == storageOf(ts, ls, a),
+                "value, " + what,
+              )
+            }
+          }
+        }
+      }
+    }
+  },
+)
+
+it(
+  "storage that does not depend on the program is the same with any table",
+  () => {
+    for seed in 0 until ROUNDS {
+      const r = Rng(seed + 5000)
+      const ts = newTypes()
+      const all = types(r, ts, 14)
+      const one = layoutsOf(ts, [])
+      const two = layoutsOf(ts, [randomLog(r, ts, all)])
+      for t in all {
+        if dependsOnProgram(ts, t) { continue }
+        const a = layoutText(one, storageOf(ts, one, t), [])
+        const b = layoutText(two, storageOf(ts, two, t), [])
+        expect(a).toEqual(b)
+      }
+    }
+  },
+)
+
+// A record of some of three fields, each at one of a few types that overlap.
+function overlapping(r: Rng, ts: Types): i32 {
+  const one = intLit(ts, 1)
+  const few = writtenUnion(ts, [one, intLit(ts, 2)])
+  const z = (ty: i32, more: Field[]) => recordOf(ts, [{ name: "z", ty, readonly_: false }].concat(more))
+  const tys = [
+    I32,
+    few,
+    writtenUnion(ts, [I32, NULL]),
+    writtenUnion(ts, [I32, STR]),
+    STR,
+    z(I32, []),
+    z(few, []),
+    z(I32, [{ name: "w", ty: I32, readonly_: false }]),
+    z(I32, [{ name: "w", ty: one, readonly_: false }]),
+    listOf(ts, I32, false),
+    listOf(ts, few, false),
+    mapOf(ts, STR, z(I32, []), false),
+    funcOf(ts, [z(I32, [])], [false], VOID),
+    funcOf(ts, [z(few, [])], [false], VOID),
+    funcOf(ts, [], [], z(I32, [])),
+    funcOf(ts, [], [], z(few, [])),
+    flatOf(ts, "m#Flat", [{ name: "z", ty: I32, readonly_: false }]),
+  ]
+  const fs = []
+  for f, i in ["a", "b", "c"] {
+    if r.nextBelow(4) > 0 {
+      const k = if r.nextBelow(2) == 0 { i * 3 } else { r.nextBelow(tys.length) }
+      fs.push({ name: f, ty: tys[k], readonly_: r.nextBelow(8) == 0 })
+    }
+  }
+  return recordOf(ts, fs)
+}
+
+// The type of field `f` of `t`, or of its elements where `f` is "", or -1.
+function partOf(ts: Types, t: i32, f: string): i32 {
+  const n = typeAt(ts, structure(ts, t))
+  const at = if f == "" { n.kids.length - 1 } else { n.names.indexOf(f) }
+  return if at < 0 { -1 } else { n.kids[at] }
+}
+
+// What a write of any value that part `f` of an `x` takes would break.
+function written(ts: Types, ls: Layouts, x: i32, f: string): Broken | null {
+  return brokenBy(ts, ls, x, f, partOf(ts, x, f))
+}
+
+// Whether a write of part `f` of an `x` can leave a value of type `own` as no `own`.
+function breaks(ts: Types, own: i32, x: i32, f: string): boolean {
+  const part = partOf(ts, own, f)
+  if part < 0 { return false }
+  const n = typeAt(ts, structure(ts, own))
+  const w = deliver(ts, partOf(ts, x, f), part, false)
+  const fixed = if f == "" { n.marks[0] } else { n.marks[n.names.indexOf(f)] }
+  return fixed || w.how != "asIs" || w.guarded
+}
+
+// Each value `v` with a slot it was read from, or itself, delivered to a union of three records.
+function eachPut(
+  offset: i32,
+  law: (ts: Types, v: i32, from: i32, ms: i32[], d: Delivery, what: string) => void,
+) {
+  for seed in 0 until ROUNDS * 20 {
+    const r = Rng(seed + offset)
+    const ts = newTypes()
+    const v = overlapping(r, ts)
+    const ms = [overlapping(r, ts), overlapping(r, ts), overlapping(r, ts)]
+    const slot = overlapping(r, ts)
+    // The record itself, and one whose slot may not name all its fields.
+    for from in [v, heldAt(ts, slot)] {
+      if from != v {
+        const put = deliver(ts, v, slot, false)
+        if put.how == "refused" || put.guarded { continue }
+      }
+      const d = deliver(ts, from, writtenUnion(ts, ms), false)
+      const what = "seed \{seed}: \{showType(ts, v)} by \{showType(ts, from)} in \{ms.map((m) => showType(ts, m)).joinText(" | ")}"
+      law(ts, v, from, ms, d, what)
+    }
+  }
+}
+
+it(
+  "a record is each member of a union it fits, and a write after a test is guarded",
+  () => {
+    eachPut(6000, (ts, v, from, ms, d, what) => {
+      const back = deliver(
+        ts,
+        from,
+        writtenUnion(ts, [ms[2], ms[0], ms[1]]),
+        false,
+      )
+      holds(
+        d.how == back.how && d.guarded == back.guarded && same(ts, d.at, back.at),
+        "order, " + what,
+      )
+      if d.how == "refused" { return }
+      const log = newPuts("m")
+      putInto(ts, log, v, from, 0)
+      putInto(ts, log, from, writtenUnion(ts, ms), 0)
+      for x in ms {
+        const t = split(ts, d.at, x).yes
+        if t != NEVER { testedAs(ts, log, t, 0) }
+      }
+      const ls = layoutsOf(ts, [log])
+      // The same, where each test's answer goes into a slot for good.
+      const stay = newPuts("m")
+      for x in ms {
+        const t = split(ts, d.at, x).yes
+        if t != NEVER { putInto(ts, stay, t, x, 0) }
+      }
+      const after = layoutsOf(ts, [log, stay])
+      for x in ms {
+        const s = split(ts, d.at, x)
+        const says = "\{what} is \{showType(ts, x)}"
+        if deliver(ts, from, x, false).how != "refused" {
+          holds(s.legal && s.no == NEVER, says)
+        }
+        if s.yes == NEVER { continue }
+        const e = deliver(ts, s.yes, x, false)
+        // A test that no value of the type passes may leave a view that goes nowhere.
+        if tests(ts, v, x) == NEVER_FITS { continue }
+        holds(e.how == "asIs", "goes on, " + says)
+        const y = typeAt(ts, structure(ts, x))
+        for f, i in y.names {
+          const at = fieldOf(ts, s.yes, f)
+          holds(at >= 0 && at != NEVER, "field \{f}, " + says)
+          if y.marks[i] { continue }
+          const broken = written(ts, ls, x, f) != null
+          holds(broken || !breaks(ts, v, x, f), "write of \{f}, " + says)
+          const n = typeAt(ts, structure(ts, v))
+          const own = partOf(ts, v, f)
+          const c = y.kids[i]
+          // A write by the value's own type can end what a slot says of it.
+          if e.checked && !n.marks[n.names.indexOf(f)] {
+            const w = deliver(ts, own, c, false)
+            holds(
+              written(ts, after, v, f) != null || w.how != "refused" && !w.guarded,
+              "own write of \{f}, " + says,
+            )
+          }
+          // A record or a container in the field is one more value that is written.
+          if tests(ts, own, c) == NEVER_FITS { continue }
+          const m = typeAt(ts, structure(ts, c))
+          const fn = typeAt(ts, structure(ts, own))
+          if m.sort == "func" && fn.sort == "func" {
+            // A call of the field gives the function what the test said it takes.
+            const last = fn.marks.length
+            if last > 0 && m.marks.length > 0 {
+              holds(
+                written(ts, ls, fn.kids[0], "z") != null
+                  || !breaks(ts, m.kids[0], fn.kids[0], "z"),
+                "argument of \{f}, " + says,
+              )
+            }
+            if last == 0 && isRecord(ts, m.kids[m.marks.length]) {
+              const to = m.kids[m.marks.length]
+              holds(
+                written(ts, ls, to, "z") != null
+                  || !breaks(ts, fn.kids[0], to, "z"),
+                "result of \{f}, " + says,
+              )
+            }
+          }
+          const inner = if m.sort == "record" { m.names } else if isContainer(m) { [""] } else { [] }
+          if m.sort != typeAt(ts, structure(ts, own)).sort { continue }
+          for g in inner {
+            holds(
+              written(ts, ls, c, g) != null || !breaks(ts, own, c, g),
+              "write of \{f}.\{g}, " + says,
+            )
+            const w = deliver(ts, partOf(ts, own, g), partOf(ts, c, g), false)
+            if e.checked && (w.how == "refused" || w.guarded) {
+              const t = typeAt(ts, structure(ts, own))
+              const fixed = if g == "" { t.marks[0] } else { t.marks[t.names.indexOf(g)] }
+              holds(
+                fixed || written(ts, ls, own, g) != null,
+                "own write of \{f}.\{g}, " + says,
+              )
+            }
+          }
+        }
+      }
+    })
+  },
+)
+
+it("tests of one value add up, in any order", () => {
+  eachPut(8000, (ts, v, _from, ms, d, what) => {
+    if d.how == "refused" { return }
+    for x in ms {
+      for y in ms {
+        const one = split(ts, split(ts, d.at, x).yes, y).yes
+        const two = split(ts, split(ts, d.at, y).yes, x).yes
+        const says = "\{what} is \{showType(ts, x)}, is \{showType(ts, y)}: \{showType(ts, one)}, \{showType(ts, two)}"
+        holds((one == NEVER) == (two == NEVER), says)
+        const never = tests(ts, v, x) == NEVER_FITS
+          || tests(ts, v, y) == NEVER_FITS
+        if one == NEVER || never { continue }
+        for t in [x, y] {
+          const a = deliver(ts, one, t, false)
+          const b = deliver(ts, two, t, false)
+          holds(a.how == "asIs" && b.how == "asIs", "goes on, " + says)
+          holds(
+            a.guarded == b.guarded && a.checked == b.checked,
+            "marks, " + says,
+          )
+          for f in typeAt(ts, structure(ts, t)).names {
+            holds(
+              fieldOf(ts, one, f) >= 0 && fieldOf(ts, two, f) >= 0,
+              "field \{f}, " + says,
+            )
+          }
+        }
+      }
+    }
+  })
+})
+
+it("a join takes each arm that is a view", () => {
+  eachPut(9000, (ts, _v, from, ms, d, what) => {
+    if d.how == "refused" { return }
+    for m in [from, d.at, split(ts, d.at, ms[0]).yes] {
+      if m == NEVER { continue }
+      const j = join(ts, [m, NULL])
+      if j == NEVER { continue }
+      holds(
+        deliver(ts, m, j, false).how != "refused",
+        "\{what}: \{showType(ts, m)} in \{showType(ts, j)}",
+      )
+    }
+  })
+})
+
+it(
+  "what a slot is to the machine follows from its type, whatever is put in it",
+  () => {
+    for seed in 0 until ROUNDS * 2 {
+      const r = Rng(seed + 7000)
+      const ts = newTypes()
+      const all = types(r, ts, 10)
+      for _i in 0 until 6 {
+        const a = overlapping(r, ts)
+        const b = overlapping(r, ts)
+        all.push(a)
+        all.push(writtenUnion(ts, [a, b]))
+        all.push(writtenUnion(ts, [b, NULL]))
+      }
+      for ls in [layoutsOf(ts, []), layoutsOf(ts, [randomLog(r, ts, all)])] {
+        for t in all {
+          const kind = repKind(ls, slotStorageOf(ts, ls, t))
+          holds(
+            kind == slotKind(ts, t),
+            "seed \{seed}: \{showType(ts, t)} is \{kind}, not \{slotKind(ts, t)}",
+          )
+        }
+      }
+    }
+  },
+)
