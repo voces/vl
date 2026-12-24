@@ -3,10 +3,11 @@
 
 import { FuncDecl, hostMayCallBack, nodeAt } from "../ast"
 import { hostKey } from "./hosts"
-import { Instance, Known, Module, instanceOf, startOf } from "./record"
+import { every, findIndex, mapIndexed } from "std:array"
+import { Answer, Instance, Known, Module, calledFrom, instanceOf, startOf } from "./record"
 import { signatureAt } from "./generics"
 import { settle } from "./solve"
-import { BOOL } from "./table"
+import { BOOL, STR } from "./table"
 import { shapeOf } from "./shapes"
 import { answerOf, keyOf } from "./tops"
 import { heldAt, varies } from "./types"
@@ -23,14 +24,15 @@ export type Export = {
 }
 
 // The exports of `m`, the module that the program starts with. A value of any other type than a
-// scalar has no meaning to a host but in a function's hands, and is none of them.
-export function exportsOf(run: Run, m: Module): Export[] {
+// scalar has no meaning to a host but in a function's hands, and is none of them. `roots` are the starts
+// and the functions that are walked though nothing calls them.
+export function exportsOf(run: Run, m: Module, roots: Instance[]): Export[] {
   const out: Export[] = []
   const w = newWalk(run, startOf(m))
   for name, _x in m.exports {
     const a = answerOf(w, m, name)
     if a.means == "function" {
-      const code = exportedAt(run, w, m, name)
+      const code = exportedAt(run, w, m, name, roots)
       if code != null {
         out.push({ name, code, ty: -1, cell: "", known: null })
       }
@@ -55,13 +57,38 @@ export function exportsOf(run: Run, m: Module): Export[] {
 
 function isScalar(t: i32): boolean { return isNum(t) || t == BOOL }
 
+// The types `params` of function `a`, each that is not written as the first typed place in the body
+// that takes the parameter has it; [] where one goes to none.
+function toldByBody(run: Run, a: Answer, params: i32[], result: i32): i32[] {
+  // A value of a type that no number place takes leaves its mark at every one.
+  const own = params.map((t) => if t < 0 { STR } else { t })
+  const i = instanceOf(
+    run.ts,
+    run.all,
+    a.home,
+    a.name,
+    a.node,
+    own,
+    [],
+    result,
+    -1,
+    false,
+  )
+  settle(run.solve, i, null, run.walk)
+  const out = params.mapIndexed(
+    (t, k) => if t < 0 { i.uses[k].first } else { t },
+  )
+  return if out.every((t) => t >= 0) { out } else { [] }
+}
+
 // The instance that the host calls by public name `name` of `m`. What its types leave open is as the
-// program's first call of it has it.
+// first call of it from `roots` has it, and else as its body says.
 function exportedAt(
   run: Run,
   w: Walk,
   m: Module,
   name: string,
+  roots: Instance[],
 ): Instance | null {
   const a = answerOf(w, m, name)
   const s = a.sig
@@ -69,8 +96,9 @@ function exportedAt(
   let params = s.params
   let args: i32[] = []
   if s.holes != null || params.some((t) => t < 0) {
-    const first = run.all.list.find((i) => i.decl == a.node)
-    if first == null {
+    const first = calledFrom(run.all, roots).find((i) => i.decl == a.node)
+    const told = if first == null && s.holes == null { toldByBody(run, a, params, s.result) } else { [] }
+    if first == null && told.length == 0 {
       const d = nodeAt(a.node)
       const open = params.findIndex((t) => t < 0)
       a.home.faults.push(
@@ -86,8 +114,8 @@ function exportedAt(
       )
       return null
     }
-    params = first.params
-    args = first.args
+    params = if first == null { told } else { first.params }
+    args = if first == null { [] } else { first.args }
   }
   const result = if s.holes == null { s.result } else { signatureAt(w, a, args, a.node)?.result ?? -1 }
   // A record goes to the host and back as one in a slot does, whatever else it holds.
