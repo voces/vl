@@ -1,0 +1,624 @@
+// Expressions: each is typed and its code written in one step.
+
+import {
+  ArrayLit,
+  AsExpr,
+  BinExpr,
+  Block,
+  BoolLit,
+  BreakStmt,
+  Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
+  FieldInit,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  ImportDecl,
+  Index,
+  IsExpr,
+  LetDecl,
+  LoopVar,
+  MatchExpr,
+  Member,
+  NullLit,
+  NumLit,
+  ObjLit,
+  OptMember,
+  Param,
+  Paren,
+  Program,
+  RetStmt,
+  ShapeForm,
+  Spread,
+  StrLit,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
+  WhileStmt,
+  nodeAt,
+  nodeTokOf,
+} from "../ast"
+import { OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
+import {
+  Tree,
+  aloneType,
+  constAt,
+  countTree,
+  isRun,
+  literalTree,
+  opTree,
+  pickTree,
+  withParts,
+} from "./consts"
+import {
+  assign,
+  closeBody,
+  imm,
+  joinVar,
+  let_,
+  openBody,
+  stageAt,
+  stmt,
+} from "./code"
+import { tokOf } from "./record"
+import { BOOL, F32, F64, I32, I64, NEVER, VOID, intText } from "./table"
+import { commonNumber } from "./joins"
+import { shapeOf } from "./shapes"
+import {
+  Binding,
+  Unset,
+  Value,
+  Walk,
+  asked,
+  badConstant,
+  bindingOf,
+  constant,
+  deliverTo,
+  fault,
+  held,
+  isBool,
+  isNum,
+  narrowed,
+  noValue,
+  numberAt,
+  operand,
+  plain,
+  scoped,
+  shifted,
+  unbuilt,
+  widen,
+} from "./values"
+import { answerOf, topConst } from "./tops"
+import { callOf } from "./calls"
+
+// The value of expression `node`. `want` is the type of the place it goes to, or -1: only a join
+// reads it, for its arms.
+export function expr(w: Walk, node: i32, want: i32): Value {
+  const n = nodeAt(node)
+  w.b.tok = tokOf(node)
+  return match n {
+    NumLit => constant(literalTree(n.numText))
+    BoolLit => plain(BOOL, imm(BOOL, n.boolVal))
+    Paren => expr(w, n.parInner, want)
+    Ident => readName(w, n, node)
+    Unary => unary(w, n, node)
+    BinExpr => binary(w, n, node)
+    Call => callOf(w, n, node)
+    IfStmt => ifValue(w, n, node, want)
+    StrLit | CharLit => unbuilt(w, node, "a string")
+    NullLit => unbuilt(w, node, "null")
+    Member | OptMember => unbuilt(w, node, "a field or a method")
+    ObjLit => unbuilt(w, node, "a record")
+    ArrayLit | Index | Spread => unbuilt(w, node, "a list")
+    IsExpr | MatchExpr => unbuilt(w, node, "a type test")
+    AsExpr => unbuilt(w, node, "a cast")
+    FuncDecl => unbuilt(w, node, "a function value")
+    WhileStmt | Block => unbuilt(w, node, "a block's value")
+    ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | ShapeForm | UnionDecl => unbuilt(w, node, "this construct")
+  }
+}
+
+// The operand of an expression that must be a `boolean`; `what` names its place in a message.
+export function condition(w: Walk, node: i32, what: string): Opnd {
+  const v = expr(w, node, BOOL)
+  const o = operand(w, v, node)
+  if v.ty == NEVER { return imm(BOOL, 0) }
+  if !isBool(w, v.ty) { fault(w, "condition", node, [v.ty], what) }
+  return o
+}
+
+// ── names ───────────────────────────────────────────────────────────────────
+
+function readName(w: Walk, n: Ident, node: i32): Value {
+  const b = bindingOf(w, n.identName)
+  if b == null { return topConst(w, n.identName, node) }
+  if b.tree != null { return constant(b.tree) }
+  if w.unset.includes(b.slot) { fault(w, "unassigned", node, [], n.identName) }
+  return readOf(b)
+}
+
+function readOf(b: Binding): Value {
+  return {
+    ty: b.ty,
+    op: ovOf(b.slot),
+    tree: null,
+    read: b,
+    writes: b.writes,
+    end: -1,
+    wide: b.wide,
+    beside: null,
+  }
+}
+
+// Stores `v` in binding `b`; the value of the assignment.
+function store(w: Walk, b: Binding, v: Value, node: i32): Value {
+  if v.ty == VOID { fault(w, "novalue", node, [], "") }
+  let o: Opnd = ovOf(-1)
+  if b.width >= 0 && v.ty == F64 && b.ty == F32 && v.tree == null {
+    // It was tried as an `f32`, and stays an `f64`.
+    w.i.raised[b.width] = F64
+    w.again = true
+  } else if b.width >= 0 && (v.tree == null || !v.tree.float) {
+    if v.ty == I64 && b.ty != F64 && v.wide != b.width {
+      w.i.narrow[b.width] = false
+      if w.i.raised[b.width] != I64 {
+        w.i.raised[b.width] = I64
+        w.again = true
+      }
+    } else {
+      widen(w, b, if v.beside === b { F32 } else { v.ty })
+    }
+  }
+  if w.i.raised[b.width] == null || w.i.raised[b.width] == b.ty {
+    if b.written { asked(w, v, b.ty) }
+    o = deliverTo(w, v, b.ty, node)
+  }
+  assign(w.b, b.slot, o)
+  b.writes += 1
+  w.unset = w.unset.filter((u) => u != b.slot)
+  return readOf(b)
+}
+
+function assignment(w: Walk, n: BinExpr, node: i32): Value {
+  let at = n.binLeft
+  let t = nodeAt(at)
+  if !(t is Ident) { return unbuilt(w, at, "a write to a part of a value") }
+  const b = bindingOf(w, t.identName)
+  if b == null {
+    if answerOf(w, w.m, t.identName).kind != "absent" {
+      return unbuilt(w, at, "a variable that functions share")
+    }
+    fault(w, "undeclared", at, [], t.identName)
+    return noValue()
+  }
+  const v = expr(w, n.binRight, b.ty)
+  if b.fixed {
+    fault(w, "const", node, [], t.identName)
+    return noValue()
+  }
+  if b.ty == NEVER || v.ty == NEVER { return noValue() }
+  return store(w, b, v, n.binRight)
+}
+
+// ── operators ───────────────────────────────────────────────────────────────
+
+function unary(w: Walk, n: Unary, node: i32): Value {
+  if n.unOp == "!" {
+    const c = condition(w, n.unArg, "!")
+    return plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [c] }))
+  }
+  const v = expr(w, n.unArg, -1)
+  if v.ty == NEVER { return v }
+  if n.unOp == "p+" || n.unOp == "p-" {
+    // The operand is `x = x ± 1`, and the value is what `x` held.
+    const one = constant(literalTree("1"))
+    return arithmetic(
+      w,
+      if n.unOp == "p+" { "-" } else { "+" },
+      v,
+      one,
+      node,
+      n.unArg,
+      n.unArg,
+    )
+  }
+  if v.tree != null {
+    const t = opTree(if n.unOp == "-" { "neg" } else { "~" }, [v.tree])
+    return if n.unOp == "~" && t.float { wrongOperands(w, "~", v, v, node) } else { constant(t) }
+  }
+  const whole = v.ty == I32 || v.ty == I64
+  if n.unOp == "~" && whole {
+    return madeOf(
+      v,
+      v.ty,
+      let_(w.b, v.ty, { poOp: "xor", poArgs: [v.op, imm(v.ty, -1)] }),
+    )
+  }
+  if n.unOp == "-" && whole {
+    return madeOf(
+      v,
+      v.ty,
+      let_(w.b, v.ty, { poOp: "sub", poArgs: [imm(v.ty, 0), v.op] }),
+    )
+  }
+  if n.unOp == "-" && isNum(v.ty) {
+    return madeOf(v, v.ty, let_(w.b, v.ty, { poOp: "neg", poArgs: [v.op] }))
+  }
+  return wrongOperands(w, n.unOp, v, v, node)
+}
+
+function wrongOperands(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+): Value {
+  fault(w, "operator", node, [l.ty, r.ty], op)
+  return noValue()
+}
+
+function binary(w: Walk, n: BinExpr, node: i32): Value {
+  const op = n.binOp
+  if op == "=" { return assignment(w, n, node) }
+  if op == "&&" || op == "||" { return shortcut(w, n) }
+  if op == "??" { return unbuilt(w, node, "null") }
+  const left = expr(w, n.binLeft, -1)
+  const mark = w.b.at.length
+  const r = expr(w, n.binRight, -1)
+  if left.ty == NEVER || r.ty == NEVER { return noValue() }
+  const l = held(w, left, mark)
+  w.b.tok = tokOf(node)
+  if n.binIdent != 0 {
+    w.faults.push(
+      {
+        kind: "identity",
+        node,
+        tok: nodeTokOf(n.binLeft) + 1,
+        types: [l.ty],
+        text: op,
+      },
+    )
+    return noValue()
+  }
+  return match op {
+    "==" | "!=" => equality(w, op, l, r, node, n)
+    "<" | "<=" | ">" | ">=" => ordering(w, op, l, r, node, n)
+    _ => arithmetic(w, op, l, r, node, n.binLeft, n.binRight)
+  }
+}
+
+// `a && b` and `a || b`: `b` runs only where `a` leaves the answer open.
+function shortcut(w: Walk, n: BinExpr): Value {
+  const and = n.binOp == "&&"
+  const a = condition(w, n.binLeft, n.binOp)
+  const out = joinVar(w.b, BOOL)
+  const outer = openBody(w.b)
+  const before = w.unset
+  assign(w.b, out, condition(w, n.binRight, n.binOp))
+  const rest = closeBody(w.b, outer)
+  w.unset = before
+  w.b.at = []
+  assign(w.b, out, imm(BOOL, if and { 0 } else { 1 }))
+  const known = closeBody(w.b, outer)
+  stmt(
+    w.b,
+    sIf(
+      a,
+      if and { rest } else { known },
+      if and { known } else { rest },
+      out,
+      true,
+    ),
+  )
+  return plain(BOOL, ovOf(out))
+}
+
+function isBitwise(op: string): boolean {
+  return op == "&" || op == "|" || op == "^" || isShift(op)
+}
+
+function isShift(op: string): boolean {
+  return op == "<<" || op == ">>" || op == ">>>"
+}
+
+// The number type that operands `l` and `r` compute at, or `NEVER` where there is none.
+function meeting(w: Walk, l: Value, r: Value): i32 {
+  const a = shapeOf(w.ts, l.ty)
+  const b = shapeOf(w.ts, r.ty)
+  if !isNum(a) || !isNum(b) { return NEVER }
+  if l.tree != null && r.tree == null { return beside(l.tree, b) }
+  if r.tree != null && l.tree == null { return beside(r.tree, a) }
+  const t = commonNumber(w.ts, a, b)
+  return if isNum(t) { t } else { NEVER }
+}
+
+// The type a constant takes beside an operand of number type `t`: that one, or a wider one that
+// the operand also reaches.
+export function beside(c: Tree, t: i32): i32 {
+  if c.open && !c.float && (t == F32 || t == F64) {
+    // It is a whole number that no constant says.
+    return if t == F64 && aloneType(c) == I32 { t } else { NEVER }
+  }
+  if t == I32 && c.float { return F64 }
+  if t == I64 && c.float { return NEVER }
+  return if t == I32 && aloneType(c) == I64 && constAt(c, I32).why == "range" { I64 } else { t }
+}
+
+function noMeeting(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
+  if !isNum(shapeOf(w.ts, l.ty)) || !isNum(shapeOf(w.ts, r.ty)) {
+    return wrongOperands(w, op, l, r, node)
+  }
+  if narrowed(w, l) || narrowed(w, r) { return noValue() }
+  fault(w, "mixed", node, [l.ty, r.ty], op)
+  return noValue()
+}
+
+// The most constants that one tree chooses from.
+const WAYS = 16
+
+function arithmetic(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  lAt: i32,
+  rAt: i32,
+): Value {
+  if l.tree != null && r.tree != null && l.tree.ways * r.tree.ways <= WAYS {
+    const t = opTree(
+      op,
+      [
+        l.tree,
+        if l.tree.ways > 1 { repeatable(w, r.tree) } else { r.tree },
+      ],
+    )
+    return if isBitwise(op) && t.float { wrongOperands(w, op, l, r, node) } else { constant(t) }
+  }
+  if isShift(op) { return shift(w, op, l, r, node, lAt, rAt) }
+  const p = binPrimOp(op, false)
+  const t = meeting(w, l, r)
+  if t == NEVER || p == null { return noMeeting(w, op, l, r, node) }
+  if (t == F32 || t == F64) && (narrowed(w, l) || narrowed(w, r)) {
+    return noValue()
+  }
+  const whole = t == I32 || t == I64
+  if isBitwise(op) && !whole { return wrongOperands(w, op, l, r, node) }
+  if r.tree != null && whole {
+    const c = constAt(r.tree, t)
+    if (op == "/" || op == "%") && c.why == "none" && !c.run && c.bits == 0 {
+      fault(w, "zero", rAt, [t], op)
+      return noValue()
+    }
+  }
+  const b = numberAt(w, r, t, rAt)
+  const a = numberAt(w, l, t, lAt)
+  const v = plain(t, let_(w.b, t, { poOp: p, poArgs: [a, b] }))
+  v.wide = if l.wide >= 0 { l.wide } else { r.wide }
+  if t == F64 && l.ty != r.ty {
+    v.beside = if r.ty == F32 { l.read } else if l.ty == F32 { r.read } else { null }
+  }
+  return v
+}
+
+// The value `o` of type `ty`, computed from `v`.
+function madeOf(v: Value, ty: i32, o: Opnd): Value {
+  const r = plain(ty, o)
+  r.wide = v.wide
+  return r
+}
+
+// A shift works at the width of what it shifts, and takes a count past that modulo the width.
+function shift(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  lAt: i32,
+  rAt: i32,
+): Value {
+  const p = binPrimOp(op, false)
+  const t = shapeOf(w.ts, l.ty)
+  const from = shapeOf(w.ts, r.ty)
+  if p == null || t != I32 && t != I64 || from != I32 && from != I64 {
+    return wrongOperands(w, op, l, r, node)
+  }
+  if r.tree != null && !isRun(r.tree) {
+    const c = constAt(r.tree, I64)
+    if badConstant(w, c.why, rAt, I64, c.text) { return noValue() }
+    if c.bits < 0 || c.bits >= (if t == I32 { 32 } else { 64 }) {
+      fault(w, "count", rAt, [t], intText(c.bits))
+      return noValue()
+    }
+    const a = numberAt(w, l, t, lAt)
+    return madeOf(l, t, let_(w.b, t, { poOp: p, poArgs: [a, imm(t, c.bits)] }))
+  }
+  const count = operand(w, r, rAt)
+  if l.tree != null && !l.tree.float {
+    return constant(opTree(op, [l.tree, countTree(lasting(w, count), from)]))
+  }
+  return madeOf(l, t, shifted(w, op, numberAt(w, l, t, lAt), t, count, from))
+}
+
+function ordering(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+): Value {
+  const p = binPrimOp(op, false)
+  const t = meeting(w, l, r)
+  if t == NEVER || p == null { return noMeeting(w, op, l, r, node) }
+  const b = numberAt(w, r, t, n.binRight)
+  const a = numberAt(w, l, t, n.binLeft)
+  return plain(BOOL, let_(w.b, BOOL, { poOp: p, poArgs: [a, b] }))
+}
+
+function equality(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+): Value {
+  const p: PrimOp = if op == "==" { "eq" } else { "ne" }
+  if isBool(w, l.ty) && isBool(w, r.ty) {
+    return plain(BOOL, let_(w.b, BOOL, { poOp: p, poArgs: [l.op, r.op] }))
+  }
+  const a = shapeOf(w.ts, l.ty)
+  const b = shapeOf(w.ts, r.ty)
+  if !isNum(a) || !isNum(b) {
+    fault(w, "disjoint", node, [l.ty, r.ty], op)
+    return noValue()
+  }
+  const t = meeting(w, l, r)
+  if t == NEVER || l.tree == null && r.tree == null && a != b {
+    fault(w, "equality", node, [l.ty, r.ty], op)
+    return noValue()
+  }
+  const y = numberAt(w, r, t, n.binRight)
+  const x = numberAt(w, l, t, n.binLeft)
+  return plain(BOOL, let_(w.b, BOOL, { poOp: p, poArgs: [x, y] }))
+}
+
+// ── joins ───────────────────────────────────────────────────────────────────
+
+// One arm of a value `if`: its statements, still open for its value to be stored, and that value.
+type Arm = {
+  body: i32[],
+  value: Value,
+  node: i32,
+  live: boolean,
+  unset: Unset,
+}
+
+function armOf(w: Walk, node: i32, want: i32): Arm {
+  const arm: Arm = { body: [], value: noValue(), node, live: true, unset: [] }
+  const live = w.live
+  w.live = true
+  const outer = openBody(w.b)
+  scoped(w, () => {
+    const n = nodeAt(node)
+    const list = if n is Block { n.blkStmts } else { [node] }
+    for s, i in list {
+      if i < list.length - 1 || leaves(s) {
+        w.run.statement(w, s)
+      } else {
+        arm.node = s
+        arm.value = expr(w, s, want)
+      }
+    }
+  })
+  if w.live && arm.node == node && arm.value.ty == NEVER {
+    const n = nodeAt(node)
+    if n is Block && n.blkStmts.length == 0 {
+      arm.value = plain(VOID, ovOf(-1))
+    }
+  }
+  arm.body = closeBody(w.b, outer)
+  arm.live = w.live
+  arm.unset = w.unset
+  w.live = live
+  return arm
+}
+
+function leaves(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is RetStmt || n is BreakStmt || n is ContinueStmt
+}
+
+function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
+  const c = condition(w, n.ifCond, "if")
+  if n.ifElse < 0 {
+    return unbuilt(w, node, "an `if` with no `else` as a value")
+  }
+  const outer = w.b.at
+  const unset = w.unset
+  const a = armOf(w, n.ifThen, want)
+  w.unset = unset
+  const b = armOf(w, n.ifElse, want)
+  w.unset = a.unset.concat(b.unset.filter((u) => !a.unset.includes(u)))
+  w.live = w.live && (a.live || b.live)
+  const x = a.value.tree
+  const y = b.value.tree
+  if a.live
+    && b.live
+    && x != null
+    && y != null
+    && a.body.length + b.body.length == 0
+    && x.ways + y.ways <= WAYS {
+    w.b.at = outer
+    return constant(pickTree(lasting(w, c), x, y))
+  }
+  // The arms meet before their place has a say, unless every one of them is a constant.
+  const met = if x != null && y != null && isNum(want) { want } else if a.value.ty == NEVER { oneArm(b.value, want) } else if b.value.ty == NEVER { oneArm(a.value, want) } else { armType(w, a.value, b.value) }
+  const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && isNum(want) { want } else { met }
+  const out = joinVar(w.b, ty)
+  if ty == NEVER
+    && (a.live && b.live)
+    && a.value.ty != NEVER
+    && b.value.ty != NEVER {
+    fault(w, "unbuilt", node, [], "a value of several types")
+  }
+  for arm in [a, b] {
+    if !arm.live || ty == NEVER || arm.value.ty == NEVER { continue }
+    if arm.value.ty == VOID {
+      fault(w, "expected", node, [ty, VOID], "")
+      continue
+    }
+    w.b.at = arm.body
+    if want >= 0 { asked(w, arm.value, want) }
+    assign(w.b, out, deliverTo(w, arm.value, ty, arm.node))
+  }
+  w.b.at = outer
+  stmt(w.b, sIf(c, a.body, b.body, out, true))
+  const v = plain(ty, ovOf(out))
+  v.wide = if a.value.wide >= 0 { a.value.wide } else { b.value.wide }
+  return v
+}
+
+// The type of a choice whose other arm gives nothing: it is wrong, or its call has no result yet.
+function oneArm(v: Value, want: i32): i32 {
+  return if v.tree != null && isNum(want) { want } else { v.ty }
+}
+
+// `t` with each operand it reads in a variable, since a choice that `t` goes into repeats it.
+function repeatable(w: Walk, t: Tree): Tree {
+  if !isRun(t) { return t }
+  const read = t.op == "pick" || t.op == "count"
+  const at = if read { ovOf(joinVar(w.b, if t.op == "pick" { BOOL } else { t.atTy })) } else { t.at }
+  if at is OVar && read { assign(w.b, at.ov, t.at) }
+  return withParts(t, at, t.kids.map((k) => repeatable(w, k)))
+}
+
+// `o` as a later statement reads it, whatever is written before that.
+function lasting(w: Walk, o: Opnd): Opnd {
+  if !(o is OVar)
+    || w.b.code.vars[o.ov].kind == "temp"
+    || w.names.every((b) => b.slot != o.ov || b.fixed) {
+    return o
+  }
+  return stageAt(w.b, w.b.code.vars[o.ov].ty, o, w.b.at.length)
+}
+
+// The type of a value that is one of two arms', where its place asks for none.
+export function armType(w: Walk, a: Value, b: Value): i32 {
+  if a.ty == NEVER || b.ty == NEVER { return NEVER }
+  if a.ty == b.ty { return a.ty }
+  if a.tree != null && b.tree != null {
+    return if a.tree.float || b.tree.float { F64 } else { I64 }
+  }
+  const t = meeting(w, a, b)
+  return if t != NEVER && (a.tree != null || b.tree != null) { t } else { NEVER }
+}

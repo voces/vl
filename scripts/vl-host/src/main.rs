@@ -2918,6 +2918,7 @@ fn arm_compile(g: &mut Guest, record: &str) -> Result<()> {
     let num = |key| record_field(record, key).and_then(|v| v.parse::<i32>().ok());
     arm_check(g)?;
     let require = std::env::var("VL_IR_REQUIRE_CLAIM").is_ok_and(|v| !v.is_empty() && v != "0");
+    let core = std::env::var("VL_CORE").is_ok_and(|v| v == "new");
     // The third column is `Guest::switch`'s `flag`.
     for (name, on, flag) in [
         ("setEmitNames", has("names") || has("source-map"), ""),
@@ -2925,6 +2926,7 @@ fn arm_compile(g: &mut Guest, record: &str) -> Result<()> {
         ("setImportMemory", has("import-memory"), "--import-memory"),
         ("setTestEmitRefusal", has("test-emit-refusal"), "--test-emit-refusal"),
         ("setRequireClaim", require, "$VL_IR_REQUIRE_CLAIM"),
+        ("setCoreNew", core, "$VL_CORE"),
     ] {
         if on {
             g.switch(name, 1, flag)?;

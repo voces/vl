@@ -1,0 +1,472 @@
+// Trees of number literals. A constant has no type of its own: it is computed where it is used, at
+// the type its use asks for. So is a choice between constants, and a constant shifted by a count
+// that is not known.
+
+import {
+  Cex,
+  cexAdd,
+  cexAtF32,
+  cexBitwise,
+  cexDiv,
+  cexFitsSigned,
+  cexIntExactAt,
+  cexLexeme,
+  cexMul,
+  cexNeg,
+  cexNot,
+  cexOfLexeme,
+  cexOk,
+  cexPatFits,
+  cexRem,
+  cexShift,
+  cexShrUCarrier,
+  cexWrapSigned,
+} from "../const_exact"
+import {
+  f32Bytes,
+  f32LitOverflows,
+  f64Bytes,
+  f64LitOverflows,
+} from "../emit_bignum"
+import { Opnd, ovOf } from "../ir"
+import { mapIndexed, some } from "std:array"
+import { F32, F64, I32, I64 } from "./table"
+
+// A literal (`op` "" and its lexeme in `text`) or an operator over trees. `float` says that a leaf
+// is spelled as a float, `bits` that one is a radix literal, a shift's count aside, `wide` that one
+// needs 64 bits, or that a choice may, and `long` that an operand is shifted by 32 or more.
+//
+// `op` "pick" is `kids[0]` where boolean `at` is true, else `kids[1]`, and is in no other tree.
+// "float" is a whole tree as the float it equals, and "count" a shift's count, `at` of type `atTy`.
+// `ways` counts the constants a tree chooses from, and `open` says that it holds a count.
+export type Tree = {
+  op: string,
+  text: string,
+  kids: Tree[],
+  float: boolean,
+  bits: boolean,
+  wide: boolean,
+  long: boolean,
+  at: Opnd,
+  atTy: i32,
+  ways: i32,
+  open: boolean,
+  kept: Kept | null,
+}
+
+// What a named tree was worked out to, since many trees may read it: its values by how they are
+// read, and what is wrong with its parts.
+type Kept = {
+  values: {[i32]: Cex},
+  bad: {[i32]: ConstAt},
+  inexact: {[i32]: string},
+}
+
+const NOTHING_AT: Opnd = ovOf(-1)
+
+export function literalTree(text: string): Tree {
+  const v = cexOfLexeme(text)
+  const wide = !v.cxFloat
+    && !(if v.cxPat { cexPatFits(v, 32) } else { cexFitsSigned(v, 32) })
+  // A float too large or small to hold exactly is no exact value, and is spelled with `.` or `e`.
+  const float = v.cxFloat || !cexOk(v)
+  return {
+    op: "",
+    text,
+    kids: [],
+    float,
+    bits: v.cxPat,
+    wide,
+    long: false,
+    at: NOTHING_AT,
+    atTy: -1,
+    ways: 1,
+    open: false,
+    kept: null,
+  }
+}
+
+export function pickTree(cond: Opnd, a: Tree, b: Tree): Tree {
+  // One way that is a float makes the other one, whole as it is, the float it equals. The width and
+  // the reading of radix literals are the whole choice's.
+  const bits = a.bits || b.bits
+  const wide = a.wide || b.wide
+  const x = readAs(if b.float { floated(a) } else { a }, bits, wide)
+  const y = readAs(if a.float { floated(b) } else { b }, bits, wide)
+  return {
+    op: "pick",
+    text: "",
+    kids: [x, y],
+    float: x.float,
+    bits,
+    wide,
+    long: x.long || y.long,
+    at: cond,
+    atTy: -1,
+    ways: x.ways + y.ways,
+    open: x.open || y.open,
+    kept: null,
+  }
+}
+
+// `t` as one way of a choice that holds a radix literal (`bits`) or needs 64 bits (`wide`).
+function readAs(t: Tree, bits: boolean, wide: boolean): Tree {
+  if !bits || t.bits && t.wide == wide { return t }
+  const r = withParts(
+    t,
+    t.at,
+    if t.op == "pick" { t.kids.map((k) => readAs(k, bits, wide)) } else { t.kids },
+  )
+  r.bits = bits
+  r.wide = wide
+  return r
+}
+
+function floated(t: Tree): Tree {
+  return if t.float { t } else { opTree("float", [t]) }
+}
+
+export function countTree(count: Opnd, ty: i32): Tree {
+  return {
+    op: "count",
+    text: "",
+    kids: [],
+    float: false,
+    bits: false,
+    wide: false,
+    long: false,
+    at: count,
+    atTy: ty,
+    ways: 1,
+    open: true,
+    kept: null,
+  }
+}
+
+// `t` with other parts and another operand of the same types.
+export function withParts(t: Tree, at: Opnd, kids: Tree[]): Tree {
+  return {
+    op: t.op,
+    text: t.text,
+    kids,
+    float: t.float,
+    bits: t.bits,
+    wide: t.wide,
+    long: t.long,
+    at,
+    atTy: t.atTy,
+    ways: t.ways,
+    open: t.open,
+    kept: null,
+  }
+}
+
+// An operator over a choice is the choice between the operator's values.
+export function opTree(op: string, kids: Tree[]): Tree {
+  for k, i in kids {
+    if k.op != "pick" { continue }
+    const a = opTree(
+      op,
+      kids.mapIndexed((x, j) => if j == i { k.kids[0] } else { x }),
+    )
+    const b = opTree(
+      op,
+      kids.mapIndexed((x, j) => if j == i { k.kids[1] } else { x }),
+    )
+    return pickTree(k.at, a, b)
+  }
+  const shift = isShiftOp(op)
+  const deciding = if shift { [kids[0]] } else { kids }
+  const long = deciding.some((k) => k.long) || shift && isLong(kids[1])
+  // The least number of each width is spelled as the negation of one that does not fit.
+  const least = op == "neg"
+    && kids[0].wide
+    && !kids[0].bits
+    && !kids[0].open
+    && cexFitsSigned(cexNeg(exact(kids[0])), 32)
+  return {
+    op,
+    text: "",
+    kids,
+    float: op == "float" || kids.some((k) => k.float),
+    bits: op != "float" && deciding.some((k) => k.bits),
+    wide: long || !least && deciding.some((k) => k.wide),
+    long,
+    at: NOTHING_AT,
+    atTy: -1,
+    ways: 1,
+    open: kids.some((k) => k.open),
+    kept: null,
+  }
+}
+
+function isShiftOp(op: string): boolean {
+  return op == "<<" || op == ">>" || op == ">>>"
+}
+
+function isLong(count: Tree): boolean {
+  if count.open { return false }
+  const n = exact(count)
+  return cexOk(n) && !n.cxNeg && !cexFitsSigned(n, 6)
+}
+
+// What a `const` of value `t` stands for: beside a radix literal, its value alone says whether it
+// needs 64 bits.
+export function namedTree(t: Tree): Tree {
+  if t.op == "" { return t }
+  if t.bits || t.float || t.long || isRun(t) {
+    const n = withParts(t, t.at, t.kids)
+    n.kept = { values: Map(), bad: Map(), inexact: Map() }
+    return n
+  }
+  const v = exact(t)
+  if !cexOk(v) { return t }
+  const n = literalTree(cexLexeme(v))
+  return if v.cxNeg { opTree("neg", [n]) } else { n }
+}
+
+export type ConstWhy = "none"
+  | "float" // a float where an integer is wanted
+  | "range" // past the integer type
+  | "inexact" // a whole number that the float type does not hold
+  | "zero" // an integer division by zero
+  | "count" // a shift count past the width
+
+// Whether a tree's value is known only when the program runs.
+export function isRun(t: Tree): boolean { return t.open || t.op == "pick" }
+
+// What a tree is at a type: `bits` as the IR holds them, or `run` where the value is not known or
+// no exact number, such as an infinity, and code computes it. `text` spells the value for a message.
+export type ConstAt = { why: ConstWhy, bits: i64, run: boolean, text: string }
+
+function known(bits: i64): ConstAt {
+  return { why: "none", bits, run: false, text: "" }
+}
+
+function wrong(why: ConstWhy, text: string): ConstAt {
+  return { why, bits: 0, run: false, text }
+}
+
+// The tree's value with whole numbers exact and a radix literal read as the number it spells.
+function exact(t: Tree): Cex { return valueOf(t, 0, 0) }
+
+// The tree's value. Whole numbers wrap at `width`, or are exact where that is 0, and there a `>>>`
+// reads its operand at `at` bits, or at 64 where the operand needs them or is a radix literal's
+// with no type asked for (`at` 0, or `AS_F32` where floats round to 32 bits).
+function valueOf(t: Tree, width: i32, at: i32): Cex {
+  const k = t.kept
+  if k == null { return valueFresh(t, width, at) }
+  const how = width * 256 + at
+  const v = k.values[how] ?? valueFresh(t, width, at)
+  k.values[how] = v
+  return v
+}
+
+const AS_F32 = 1
+
+function valueFresh(t: Tree, width: i32, at: i32): Cex {
+  if t.op == "" {
+    const v = cexOfLexeme(t.text)
+    if v.cxFloat || !cexOk(v) { return v }
+    const plain: Cex = {
+      cxErr: "",
+      cxNo: false,
+      cxFloat: false,
+      cxPat: false,
+      cxNeg: v.cxNeg,
+      cxNum: v.cxNum,
+      cxDen: v.cxDen,
+    }
+    return if width == 0 { plain } else { cexWrapSigned(plain, width) }
+  }
+  const a = valueOf(t.kids[0], width, at)
+  if t.op == "float" { return if cexOk(a) { floatOf(a) } else { a } }
+  const v = if t.op == "neg" { cexNeg(a) } else if t.op == "~" { cexNot(a) } else { binary(t, a, width, at) }
+  return if width == 0 || v.cxFloat || !cexOk(v) { v } else { cexWrapSigned(v, width) }
+}
+
+function floatOf(v: Cex): Cex {
+  return {
+    cxErr: "",
+    cxNo: false,
+    cxFloat: true,
+    cxPat: false,
+    cxNeg: v.cxNeg,
+    cxNum: v.cxNum,
+    cxDen: v.cxDen,
+  }
+}
+
+function binary(t: Tree, a: Cex, width: i32, at: i32): Cex {
+  const count = isShiftOp(t.op)
+  const b = valueOf(
+    t.kids[1],
+    if count { 0 } else { width },
+    if count { 0 } else { at },
+  )
+  return match t.op {
+    "+" => cexAdd(a, b, false)
+    "-" => cexAdd(a, b, true)
+    "*" => cexMul(a, b)
+    "/" => cexDiv(a, b)
+    "%" => cexRem(a, b)
+    "<<" | ">>" => cexShift(a, b, t.op)
+    ">>>" => {
+      const l = t.kids[0]
+      const w = if width != 0 { width } else if at == 64 || at < 32 && l.bits || aloneType(l) == I64 { 64 } else { 32 }
+      cexWrapSigned(cexShrUCarrier(a, b, w), w)
+    }
+    _ => cexBitwise(a, b, t.op)
+  }
+}
+
+// The type a tree has where nothing asks for one.
+export function aloneType(t: Tree): i32 {
+  if t.float { return F64 }
+  if t.long { return I64 }
+  if isRun(t) {
+    return if t.kids.some((k) => aloneType(k) == I64) { I64 } else { I32 }
+  }
+  if t.bits { return if t.wide { I64 } else { I32 } }
+  return if cexFitsSigned(exact(t), 32) { I32 } else { I64 }
+}
+
+// The first whole-number division by zero, or shift count that `width` bits do not take, or "none".
+function badPart(t: Tree, width: i32): ConstAt {
+  const k = t.kept
+  if k == null { return badFresh(t, width) }
+  const b = k.bad[width] ?? badFresh(t, width)
+  k.bad[width] = b
+  return b
+}
+
+function badFresh(t: Tree, width: i32): ConstAt {
+  if t.op == "" && t.bits && !cexPatFits(cexOfLexeme(t.text), 64) {
+    return wrong("range", t.text)
+  }
+  for k in t.kids {
+    const p = badPart(k, width)
+    if p.why != "none" { return p }
+  }
+  if (t.op == "/" || t.op == "%")
+    && !t.float
+    && cexLexeme(exact(t.kids[1])) == "0" {
+    return wrong("zero", t.op)
+  }
+  if isShiftOp(t.op) {
+    const n = exact(t.kids[1])
+    if n.cxNeg || !cexFitsSigned(n, 7) || width == 32 && !cexFitsSigned(n, 6) {
+      return wrong("count", signed(n))
+    }
+  }
+  return known(0)
+}
+
+function signed(v: Cex): string {
+  return (if v.cxNeg { "-" } else { "" }) + cexLexeme(v)
+}
+
+// The value of `t` at number type `ty`.
+export function constAt(t: Tree, ty: i32): ConstAt {
+  if isRun(t) { return runAt(t, ty) }
+  const whole = ty == I32 || ty == I64
+  const width = if ty == I32 { 32 } else { 64 }
+  const bad = badPart(t, if t.bits && whole { width } else { 64 })
+  if bad.why != "none" { return bad }
+  if whole {
+    if t.float { return wrong("float", spelled(t)) }
+    if t.bits && t.wide && ty == I32 { return wrong("range", signed(exact(t))) }
+    const v = valueOf(
+      t,
+      if t.bits { width } else { 0 },
+      if t.long { 64 } else { width },
+    )
+    if !cexFitsSigned(v, width) { return wrong("range", signed(v)) }
+    if t.long && ty == I32 { return wrong("count", longCount(t)) }
+    return known(wholeBits(v))
+  }
+  if ty == F32 { cexAtF32(true) }
+  const v = valueOf(t, 0, if ty == F32 { AS_F32 } else { 0 })
+  cexAtF32(false)
+  if !cexOk(v) {
+    if t.op != "" { return { why: "none", bits: 0, run: true, text: "" } }
+    // A literal too small to hold exactly is near zero, and one too large is refused.
+    const over = if ty == F32 { f32LitOverflows(t.text) } else { f64LitOverflows(t.text) }
+    return if over { wrong("range", t.text) } else { known(floatBits(t.text, false, ty)) }
+  }
+  const part = inexactPart(t, ty)
+  if part != "" { return wrong("inexact", part) }
+  return known(floatBits(cexLexeme(v), v.cxNeg, ty))
+}
+
+// The first whole-number part of `t` that float type `ty` does not hold, spelled, or "".
+function inexactPart(t: Tree, ty: i32): string {
+  const k = t.kept
+  if k == null { return inexactFresh(t, ty) }
+  const p = k.inexact[ty] ?? inexactFresh(t, ty)
+  k.inexact[ty] = p
+  return p
+}
+
+function inexactFresh(t: Tree, ty: i32): string {
+  if t.float {
+    for k in t.kids {
+      const p = inexactPart(k, ty)
+      if p != "" { return p }
+    }
+    return ""
+  }
+  const v = exact(t)
+  const holds = if ty == F32 { cexIntExactAt(v, 24, 128) } else { cexIntExactAt(v, 53, 1024) }
+  return if holds { "" } else { signed(v) }
+}
+
+// The first count of 32 or more in `t`, spelled.
+function longCount(t: Tree): string {
+  if isShiftOp(t.op) && isLong(t.kids[1]) { return signed(exact(t.kids[1])) }
+  for k in t.kids {
+    if k.long { return longCount(k) }
+  }
+  return ""
+}
+
+// The first part of a tree known only when the program runs that is wrong at `ty`.
+function runAt(t: Tree, ty: i32): ConstAt {
+  for k in t.kids {
+    const c = constAt(k, ty)
+    if c.why != "none" { return c }
+  }
+  const divides = (t.op == "/" || t.op == "%") && (ty == I32 || ty == I64)
+  if divides && !t.kids[1].open && constAt(t.kids[1], ty).bits == 0 {
+    return wrong("zero", t.op)
+  }
+  return { why: "none", bits: 0, run: true, text: "" }
+}
+
+function spelled(t: Tree): string {
+  const v = exact(t)
+  return if cexOk(v) { signed(v) } else { t.text }
+}
+
+// A whole number that 64 bits hold, limb by limb.
+function wholeBits(v: Cex): i64 {
+  let n: i64 = 0
+  let shift: i64 = 0
+  for l in v.cxNum {
+    n = n | ((l as i64) << shift)
+    shift += 16
+    if shift == 64 { break }
+  }
+  return if v.cxNeg { 0 - n } else { n }
+}
+
+function floatBits(text: string, neg: boolean, ty: i32): i64 {
+  const bytes = if ty == F32 { f32Bytes(text) } else { f64Bytes(text) }
+  let bits: i64 = 0
+  let at: i64 = 0
+  for b in bytes {
+    bits = bits | ((b as i64) << at)
+    at += 8
+  }
+  return if neg { bits | ((1 as i64) << (at - 1)) } else { bits }
+}

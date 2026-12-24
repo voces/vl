@@ -1,0 +1,120 @@
+// What an un-annotated function gives, found by walking its body at the call that asks. Functions
+// that call each other are walked in rounds: a result begins as `never` and only rises, and the
+// outermost of them goes round again until no result changes.
+
+import { FuncDecl, nodeAt } from "../ast"
+import { Fault, Instance, NEW, SETTLED, WAITS } from "./record"
+import { same } from "./shapes"
+import { NEVER, Types } from "./table"
+
+// The instances being walked, outermost first, and those that wait for one of them.
+export type Solve = {
+  ts: Types,
+  stack: Instance[],
+  waiting: Instance[],
+  round: i32,
+  rounds: i32,
+  changed: boolean,
+}
+
+// No open instance: past every place in the stack.
+const NONE = 2147483647
+
+export function newSolve(ts: Types): Solve {
+  return { ts, stack: [], waiting: [], round: 0, rounds: 0, changed: false }
+}
+
+// Walks `i` with `walk` unless its result stands already, and tells the instance around it, `by`,
+// what that result rests on.
+export function settle(
+  s: Solve,
+  i: Instance,
+  by: Instance | null,
+  walk: (i: Instance) => void,
+) {
+  if i.at == NEW || i.at == WAITS && i.round != s.round { rounds(s, i, walk) }
+  if by == null || i.at == SETTLED { return }
+  by.low = min(by.low, if i.at >= 0 { i.at } else { i.low })
+}
+
+function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
+  const outer = s.round
+  const changed = s.changed
+  const from = s.waiting.length
+  const at = s.stack.length
+  i.at = at
+  s.stack.push(i)
+  let any = false
+  let round = 0
+  while true {
+    s.changed = false
+    i.low = NONE
+    const before = i.result
+    const says = saysOf(i)
+    walk(i)
+    if !same(s.ts, i.result, before) || saysOf(i) != says { s.changed = true }
+    any = any || s.changed
+    if i.low < at || i.low == NONE || !s.changed { break }
+    round += 1
+    if round > 100 + 20 * (s.waiting.length - from) {
+      i.faults.push(unsettled(i))
+      break
+    }
+    s.rounds += 1
+    s.round = s.rounds
+  }
+  s.stack.pop()
+  if i.low < at {
+    i.at = WAITS
+    i.round = outer
+    s.waiting.push(i)
+    s.changed = changed || any
+  } else {
+    i.at = SETTLED
+    if i.low == at { checkEnds(i) }
+    // One that the last round did not walk is asked for by nothing.
+    while s.waiting.length > from {
+      const w = s.waiting[s.waiting.length - 1]
+      s.waiting.pop()
+      if w.at != WAITS { continue }
+      w.at = if w.round == s.round { SETTLED } else { NEW }
+      if w.at == SETTLED { checkEnds(w) }
+    }
+    s.changed = changed
+  }
+  s.round = outer
+}
+
+// What a caller reads of `i` beside its result: how its body uses its parameters, and whether
+// something is wrong in it.
+function saysOf(i: Instance): i32 {
+  let n = if i.faults.length > 0 { 1 } else { 0 }
+  if i.wide { n += 2 }
+  for u in i.uses { n = n * 31 + u.first * 2 + (if u.wide { 1 } else { 0 }) }
+  return n
+}
+
+// Refuses a function of a ring in which every way out waits for another's result.
+function checkEnds(i: Instance) {
+  if !i.open || i.result != NEVER || !i.stuck || i.faults.length > 0 { return }
+  i.faults.push(
+    { kind: "endless", node: i.decl, tok: -1, types: [], text: nameOf(i.decl) },
+  )
+}
+
+export function unsettled(i: Instance): Fault {
+  return {
+    kind: "unsettled",
+    node: i.decl,
+    tok: -1,
+    types: [],
+    text: nameOf(i.decl),
+  }
+}
+
+function min(a: i32, b: i32): i32 { return if a < b { a } else { b } }
+
+function nameOf(decl: i32): string {
+  const d = nodeAt(decl)
+  return if d is FuncDecl { d.fnName } else { "" }
+}

@@ -1,0 +1,189 @@
+// The door to a module's top-level names. `answerOf` says what a name is to code that reads it, and
+// everything that one declaration learns of another goes through it.
+
+import {
+  BinExpr,
+  FuncDecl,
+  Ident,
+  LetDecl,
+  NumLit,
+  Param,
+  Paren,
+  RetStmt,
+  Unary,
+  exprBodyOf,
+  nodeAt,
+  nodeChildren,
+} from "../ast"
+import { constAt, isRun, namedTree } from "./consts"
+import { imm } from "./code"
+import {
+  Answer,
+  AnswerKind,
+  Module,
+  Signature,
+  newInstance,
+  startOf,
+} from "./record"
+import { BOOL, NEVER, UNASKED, VOID } from "./table"
+import { typeOfAnnotation, typeOfResult } from "./annotations"
+import { shapeOf } from "./shapes"
+import {
+  Value,
+  Walk,
+  constant,
+  fault,
+  isNum,
+  newWalk,
+  noValue,
+  plain,
+} from "./values"
+
+// What `name` is at the top level of `m`. The question is logged with the asking instance, the
+// answer "absent" too, and answered once: what is wrong with the declaration is the module's.
+export function answerOf(w: Walk, m: Module, name: string): Answer {
+  w.i.asks[m.key + "#" + name] = true
+  const had = m.answers[name]
+  if had != null { return had }
+  const node = m.tops[name] ?? -1
+  const d = if node < 0 { null } else { nodeAt(node) }
+  if d == null { return kept(m, name, "absent", node) }
+  if d is FuncDecl {
+    const own = newWalk(w.run, startOf(m))
+    const a = kept(m, name, "function", node)
+    a.sig = signatureOf(own, node, d)
+    for f in own.faults { m.faults.push(f) }
+    return a
+  }
+  // A `const` that leads to itself reads a variable, here.
+  const a = kept(m, name, "variable", node)
+  if d is LetDecl
+    && d.letKw == "const"
+    && d.letInit >= 0
+    && isNumbers(d.letInit) {
+    numberIn(w, m, d, a)
+  }
+  return a
+}
+
+function kept(m: Module, name: string, kind: AnswerKind, node: i32): Answer {
+  const a: Answer = { kind, node, sig: null, tree: null, ty: -1, bits: 0 }
+  m.answers[name] = a
+  return a
+}
+
+// Whether expression `node` has nothing but numbers, names and operators over them.
+function isNumbers(node: i32): boolean {
+  const n = nodeAt(node)
+  return match n {
+    NumLit | Ident => true
+    Paren => isNumbers(n.parInner)
+    Unary => n.unOp != "p+" && n.unOp != "p-" && isNumbers(n.unArg)
+    BinExpr => n.binOp != "=" && isNumbers(n.binLeft) && isNumbers(n.binRight)
+    _ => false
+  }
+}
+
+// Makes `a` the number that `const` `d` of `m` is, where it is one. What is wrong with it is
+// reported where the start of `m` reaches it.
+function numberIn(w: Walk, m: Module, d: LetDecl, a: Answer) {
+  const own = newWalk(
+    w.run,
+    newInstance(m.key + "#" + d.letName, m, -1, [], VOID),
+  )
+  const v = own.run.expr(own, d.letInit, -1)
+  const t = v.tree
+  if t == null || isRun(t) { return }
+  if d.letType < 0 {
+    a.kind = "constant"
+    a.tree = namedTree(t)
+    return
+  }
+  const ty = typeAt(own, d.letType)
+  const s = shapeOf(w.ts, ty)
+  const c = if isNum(s) { constAt(t, s) } else { null }
+  if c != null && c.why == "none" && !c.run {
+    a.kind = "constant"
+    a.ty = ty
+    a.bits = c.bits
+  }
+}
+
+// The value of name `name`, which no block around it declares.
+export function topConst(w: Walk, name: string, node: i32): Value {
+  const a = answerOf(w, w.m, name)
+  if a.kind == "constant" {
+    return if a.tree != null { constant(a.tree) } else { plain(a.ty, imm(shapeOf(w.ts, a.ty), a.bits)) }
+  }
+  if a.kind == "absent" {
+    fault(w, "undeclared", node, [], name)
+  } else {
+    fault(
+      w,
+      "unbuilt",
+      node,
+      [],
+      if a.kind == "function" { "a function value" } else { "a variable that functions share" },
+    )
+  }
+  return noValue()
+}
+
+// The type written at annotation `node`.
+export function typeAt(w: Walk, node: i32): i32 {
+  return written(w, node, false)
+}
+
+function written(w: Walk, node: i32, result: boolean): i32 {
+  const problems = []
+  const scope = {
+    names: w.m.names,
+    vars: Map(),
+    problems,
+    reading: w.m.reading,
+  }
+  const t = if result { typeOfResult(w.ts, node, scope) } else { typeOfAnnotation(w.ts, node, scope) }
+  for p in problems { fault(w, "annotation", node, [], p.text) }
+  if problems.length > 0 || t == UNASKED { return NEVER }
+  if !isBuilt(shapeOf(w.ts, t)) {
+    fault(w, "unbuilt", node, [], "a value of this type")
+    return NEVER
+  }
+  return t
+}
+
+// The types that the function declared at `at` is written with, or null for one that is not built.
+function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
+  if d.fnTyParams.length > 0 {
+    fault(w, "unbuilt", at, [], "a type parameter")
+    return null
+  }
+  const params: i32[] = []
+  for p in d.fnParams {
+    const q = nodeAt(p)
+    if !(q is Param) || q.parDefault >= 0 || q.parRest != 0 {
+      fault(w, "unbuilt", at, [], "a parameter that a call may leave out")
+      return null
+    }
+    params.push(if q.parType < 0 { -1 } else { typeAt(w, q.parType) })
+  }
+  const nothing = exprBodyOf(at) < 0 && !returnsIn(d.fnBody)
+  const s: Signature = {
+    params,
+    result: if d.fnRet >= 0 { written(w, d.fnRet, true) } else if nothing { VOID } else { -1 },
+  }
+  return s
+}
+
+// Whether the walk can hold a value of shape `t`.
+function isBuilt(t: i32): boolean {
+  return isNum(t) || t == BOOL || t == VOID || t == NEVER
+}
+
+function returnsIn(node: i32): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  if n is RetStmt { return n.retArg >= 0 }
+  if n is FuncDecl { return false }
+  return nodeChildren(node).some((k) => returnsIn(k))
+}

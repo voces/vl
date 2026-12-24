@@ -1,0 +1,226 @@
+// The walk of one module (`compiler/core/module.vl`): which instances its calls make, what each
+// gives, and what is refused where.
+
+import { expect, it } from "std:test"
+import { startsWith } from "std:str"
+import { toString } from "std:fmt"
+import { min } from "std:math"
+import { P, tsReset } from "../../../compiler/ast"
+import { Tok } from "../../../compiler/lexer"
+import { vcLoadToks } from "../../../compiler/tok_load"
+import { Walked, newRun, walkModule } from "../../../compiler/core/module"
+import { Instance } from "../../../compiler/core/record"
+import { showType } from "../../../compiler/core/shapes"
+import { Types, newTypes } from "../../../compiler/core/table"
+import { words } from "../../../compiler/core/words"
+
+type Read = { ts: Types, w: Walked, all: Instance[] }
+
+function walked(src: string): Read {
+  const none: Tok[] = []
+  P.toks = none
+  P.nodes = []
+  P.diags = []
+  P.pos = 0
+  tsReset()
+  vcLoadToks(src)
+  const ts = newTypes()
+  const run = newRun(ts)
+  const w = walkModule(run, "m")
+  expect(P.diags.map((d) => d.msg).slice(0, min(3, P.diags.length)).join("; ")).toEqual(
+    "",
+  )
+  return { ts, w, all: run.all.list }
+}
+
+// The instances of `src`, each with its result, in the order they were first asked for.
+function instances(src: string): string {
+  const r = walked(src)
+  expect(r.w.faults.map((f) => words(r.ts, f)).join("; ")).toEqual("")
+  return r.all
+    .map((i) => i.key.slice(2, i.key.length) + " " + showType(r.ts, i.result))
+    .join(", ")
+}
+
+// The instances that the top level of `src` calls.
+function called(src: string): string {
+  return walked(src).w.start.code.calls
+    .filter((c) => startsWith(c.key, "m#"))
+    .map((c) => c.key.slice(2, c.key.length))
+    .join(", ")
+}
+
+function wrong(src: string): string {
+  const r = walked(src)
+  return r.w.faults.map((f) => words(r.ts, f)).join("; ")
+}
+
+it("makes one instance for each set of argument types", () => {
+  expect(
+    instances(
+      "function twice(x) { return x + x }\nprint(twice(1))\nprint(twice(2))\nprint(twice(1.5))",
+    ),
+  ).toEqual(
+    "twice(03:i32(); i32, twice(03:f64(); f64",
+  )
+})
+
+it("makes one instance of a function whose types are all written", () => {
+  expect(
+    instances("function f(x: f64): f64 { return x }\nprint(f(1))\nprint(f(2.5))"),
+  ).toEqual(
+    "f(03:f64(); f64",
+  )
+})
+
+it("settles a function that calls itself", () => {
+  expect(
+    instances(
+      "function fact(n) { if n < 2 { return 1 }\n return n * fact(n - 1) }\nprint(fact(5))",
+    ),
+  ).toEqual(
+    "fact(03:i32(); i32",
+  )
+})
+
+it("settles functions that call each other", () => {
+  expect(
+    instances(
+      "function even(n: i32) { if n == 0 { return true }\n return odd(n - 1) }\nfunction odd(n: i32) { if n == 0 { return false }\n return even(n - 1) }\nprint(even(10))",
+    ),
+  ).toEqual(
+    "even(03:i32(); boolean, odd(03:i32(); boolean",
+  )
+})
+
+it("settles a ring that only its last function gives a type to", () => {
+  expect(
+    instances(
+      "function a(n: i32) { return b(n) }\nfunction b(n: i32) { return c(n) }\nfunction c(n: i32) { if n > 3 { return 1.5 }\n return a(n + 1) }\nprint(a(0))",
+    ),
+  ).toEqual(
+    "a(03:i32(); f64, b(03:i32(); f64, c(03:i32(); f64",
+  )
+})
+
+it("refuses a function that only ever calls itself", () => {
+  expect(wrong("function f(n: i32) { return f(n + 1) }\nprint(f(0))")).toEqual(
+    "cannot infer a return type for 'f' — annotate a return type",
+  )
+})
+
+it("walks a chain of 100 functions", () => {
+  const lines: string[] = ["function f0(x) { return x }"]
+  for i in 1 until 100 {
+    lines.push(
+      "function f"
+        + toString(i)
+        + "(x) { return f"
+        + toString(i - 1)
+        + "(x) + 1 }",
+    )
+  }
+  lines.push("print(f99(1))")
+  const r = walked(lines.join("\n"))
+  expect(r.w.faults.length).toEqual(0)
+  expect(r.all.length).toEqual(100)
+})
+
+it("keeps an argument's type where the body converts it", () => {
+  expect(
+    instances(
+      "function half(x) { const m: f64 = x\n return x / 2 }\nconst n: i32 = 3\nprint(half(n))",
+    ),
+  ).toEqual(
+    "half(03:i32(); i32",
+  )
+})
+
+it(
+  "gives a literal argument the i64 its body needs, unless a use needs the i32",
+  () => {
+    const wide = "function w(x) { const m: i64 = x\n return x + 1 }\nprint(w(3))"
+    expect(called(wide)).toEqual("w(03:i64();")
+    const both = "function t(v: i32): i32 { return v }\nfunction w(x) { const m: i64 = x\n return t(x) }\nprint(w(3))"
+    expect(called(both)).toEqual("w(03:i32();")
+  },
+)
+
+it("reports what is wrong in a function that nothing calls", () => {
+  expect(wrong("function f(x) { return x + missing }")).toEqual(
+    "undeclared identifier 'missing'",
+  )
+  expect(wrong("function f(x) { return x % 2 }")).toEqual("")
+})
+
+it("reports a mistake once, however many types it is called at", () => {
+  expect(
+    wrong(
+      "function f(x) { const a: boolean = 1\n return x }\nprint(f(1))\nprint(f(2.5))",
+    ),
+  ).toEqual(
+    "expected boolean, got i32",
+  )
+})
+
+it("finds a result that only a call deeper in the ring gives", () => {
+  expect(
+    instances(
+      "function g(n: i32) { return if n > 0 { h(n - 1) } else { k(n) } }\nfunction h(n: i32) { return if n > 1 { g(n) } else { k(n) } }\nfunction k(n: i32) { if n > 5 { return h(n) }\n return 1 }\nprint(g(3))",
+    ),
+  ).toEqual(
+    "g(03:i32(); i32, h(03:i32(); i32, k(03:i32(); i32",
+  )
+  expect(
+    instances(
+      "function a(n: i32) { if n > 0 { c(n - 1) }\n return b(n) }\nfunction b(n: i32) { a(n - 1)\n return d(n) }\nfunction c(n: i32) { d(n)\n return a(n) }\nfunction d(n: i32) { if n > 0 { b(n - 1) }\n return 1 }\nb(0)",
+    ),
+  ).toEqual(
+    "b(03:i32(); i32, a(03:i32(); i32, c(03:i32(); i32, d(03:i32(); i32",
+  )
+})
+
+it("ends where a literal's i64 would go round a ring for ever", () => {
+  expect(
+    called(
+      "function f(n: i32) { return g(1, n) }\nfunction g(x, n: i32) { const m: i64 = x\n if n > 0 { const q: i32 = f(n - 1) }\n return x }\nprint(g(1, 2))",
+    ),
+  ).toEqual(
+    "g(03:i64();03:i32();",
+  )
+})
+
+it("keeps a literal an i32 where a caller of its caller needs one", () => {
+  const src = "function p(x) { const m: i64 = x\n return x }\nfunction z() { return p(1) }\n"
+  expect(called(src + "const k: i32 = z()")).toEqual("z(i32")
+  expect(called(src + "const k = z()")).toEqual("z(")
+})
+
+it(
+  "refuses an unknown type in a signature once, in whichever round it is met",
+  () => {
+    expect(
+      wrong(
+        "function g(): Foo { return 1 }\nfunction f(n) { let v = 1\n const y: i64 = 5\n if false { g() }\n v = y\n return v }\nprint(f(1))",
+      ),
+    ).toEqual(
+      "unknown type `Foo`",
+    )
+  },
+)
+
+it("works out a long chain of constants once", () => {
+  const lines: string[] = ["const c0 = 0.5"]
+  for i in 1 until 60 {
+    lines.push(
+      "const c"
+        + toString(i)
+        + " = c"
+        + toString(i - 1)
+        + " - c"
+        + toString(i - 1),
+    )
+  }
+  lines.push("function f(): f64 { return c59 }\nprint(f())")
+  expect(wrong(lines.join("\n"))).toEqual("")
+})

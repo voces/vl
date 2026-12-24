@@ -1,0 +1,214 @@
+// The code of one function as the walk leaves it: the IR's own statements, with a core type where
+// the IR has a rep and a content name where it has a function's number. Nothing in it depends on
+// another module's storage or on how many functions the program has; unit.vl fills both in.
+
+import {
+  IrNode,
+  OVar,
+  Opnd,
+  RCall,
+  Rhs,
+  SAssign,
+  SIf,
+  SLet,
+  VarKind,
+} from "../ir"
+import { oiOf, ovOf, sIf } from "../ir"
+import { BOOL } from "./table"
+
+export type CodeVar = { ty: i32, kind: VarKind, slot: i32 }
+
+// `calls` are the functions called: an `RCall`'s callee is an index into it. `ats` gives each
+// statement the token it comes from.
+export type Code = {
+  nodes: IrNode[],
+  ats: i32[],
+  vars: CodeVar[],
+  slots: i32,
+  params: i32,
+  result: i32,
+  body: i32[],
+  calls: Callee[],
+}
+
+// A function as a call names it: `key` is an instance's name, or a host function's with `host`.
+export type Callee = {
+  key: string,
+  host: boolean,
+  params: i32[],
+  result: i32,
+}
+
+export function newCode(result: i32): Code {
+  return {
+    nodes: [],
+    ats: [],
+    vars: [],
+    slots: 0,
+    params: 0,
+    result,
+    body: [],
+    calls: [],
+  }
+}
+
+// A builder: statements go to the end of `at`, and come from token `tok`.
+export type Builder = {
+  code: Code,
+  at: i32[],
+  tok: i32,
+  labels: i32,
+  calls: {[string]: i32},
+}
+
+export function newBuilder(result: i32): Builder {
+  const code = newCode(result)
+  return { code, at: code.body, tok: -1, labels: 0, calls: Map() }
+}
+
+export function stmt(b: Builder, n: IrNode): i32 {
+  b.code.nodes.push(n)
+  b.code.ats.push(b.tok)
+  const id = b.code.nodes.length - 1
+  b.at.push(id)
+  return id
+}
+
+// Starts a body of its own; the result is the one it is in, for `closeBody`.
+export function openBody(b: Builder): i32[] {
+  const outer = b.at
+  b.at = []
+  return outer
+}
+
+export function closeBody(b: Builder, outer: i32[]): i32[] {
+  const body = b.at
+  b.at = outer
+  return body
+}
+
+export function newLabel(b: Builder): i32 {
+  b.labels += 1
+  return b.labels - 1
+}
+
+function newVar(b: Builder, ty: i32, kind: VarKind, slot: i32): i32 {
+  b.code.vars.push({ ty, kind, slot })
+  return b.code.vars.length - 1
+}
+
+export function param(b: Builder, ty: i32): i32 {
+  b.code.params += 1
+  return slotted(b, ty, "param")
+}
+
+export function local(b: Builder, ty: i32): i32 {
+  return slotted(b, ty, "local")
+}
+
+function slotted(b: Builder, ty: i32, kind: VarKind): i32 {
+  b.code.slots += 1
+  return newVar(b, ty, kind, b.code.slots - 1)
+}
+
+// The variable that the arms of an `if` leave its value in.
+export function joinVar(b: Builder, ty: i32): i32 {
+  return newVar(b, ty, "local", -1)
+}
+
+export function let_(b: Builder, ty: i32, r: Rhs): Opnd {
+  const t = newVar(b, ty, "temp", -1)
+  stmt(b, { lDst: t, lRhs: r })
+  return ovOf(t)
+}
+
+// Copies `o` into a variable at place `k` of the body, before the statements there.
+export function stageAt(b: Builder, ty: i32, o: Opnd, k: i32): Opnd {
+  const t = joinVar(b, ty)
+  b.code.nodes.push({ asDst: t, asSrc: o })
+  b.code.ats.push(b.tok)
+  const id = b.code.nodes.length - 1
+  b.at.push(id)
+  let i = b.at.length - 1
+  while i > k {
+    b.at[i] = b.at[i - 1]
+    i -= 1
+  }
+  b.at[k] = id
+  return ovOf(t)
+}
+
+export function assign(b: Builder, v: i32, o: Opnd) {
+  stmt(b, { asDst: v, asSrc: o })
+}
+
+// Returns `o`. Where the `if` just written chose it and an arm ends in a call, each arm returns its
+// own value, so that the call is the last thing the function does.
+export function giveValue(b: Builder, o: Opnd) {
+  const id = if b.at.length == 0 { -1 } else { b.at[b.at.length - 1] }
+  if o is OVar && id >= 0 {
+    const n = b.code.nodes[id]
+    if n is SIf
+      && n.siOut == o.ov
+      && (endsInCall(b, n.siThen, o.ov) || endsInCall(b, n.siElse, o.ov)) {
+      b.code.nodes[id] = sIf(
+        n.siCond,
+        returning(b, n.siThen, o.ov),
+        returning(b, n.siElse, o.ov),
+        -1,
+        n.siElseKw,
+      )
+      return
+    }
+  }
+  stmt(b, { rtHas: true, rtV: o })
+}
+
+// What `body` leaves in variable `out` as its last act, or null.
+function leftIn(b: Builder, body: i32[], out: i32): Opnd | null {
+  if body.length == 0 { return null }
+  const n = b.code.nodes[body[body.length - 1]]
+  return if n is SAssign && n.asDst == out { n.asSrc } else { null }
+}
+
+function endsInCall(b: Builder, body: i32[], out: i32): boolean {
+  const o = leftIn(b, body, out)
+  if o == null || !(o is OVar) || body.length < 2 { return false }
+  const n = b.code.nodes[body[body.length - 2]]
+  if n is SLet { return n.lDst == o.ov && n.lRhs is RCall }
+  return n is SIf
+    && n.siOut == o.ov
+    && (endsInCall(b, n.siThen, o.ov) || endsInCall(b, n.siElse, o.ov))
+}
+
+function returning(b: Builder, body: i32[], out: i32): i32[] {
+  const o = leftIn(b, body, out)
+  if o == null { return body }
+  const outer = openBody(b)
+  b.at = body.slice(0, body.length - 1)
+  giveValue(b, o)
+  return closeBody(b, outer)
+}
+
+export function branch(b: Builder, label: i32) {
+  stmt(b, { brLabel: label, brHas: false, brVal: imm(BOOL, 0) })
+}
+
+export function imm(ty: i32, bits: i64): Opnd { return oiOf(ty, bits) }
+
+export function call(b: Builder, f: Callee, args: Opnd[]): Rhs {
+  const k = b.calls[f.key] ?? b.code.calls.length
+  if k == b.code.calls.length {
+    b.code.calls.push(f)
+    b.calls[f.key] = k
+  }
+  return {
+    caCallee: k,
+    caArgs: args,
+    caNever: false,
+    caEnv: false,
+    caCaps: [],
+    caWb: [],
+    caVia: null,
+  }
+}

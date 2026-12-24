@@ -1,0 +1,249 @@
+// Calls: which function, at which types, and what the call gives.
+
+import {
+  BinExpr,
+  Call,
+  Ident,
+  NumLit,
+  Paren,
+  Unary,
+  callHasTyArgs,
+  nodeAt,
+} from "../ast"
+import { Opnd, ovOf } from "../ir"
+import { Callee, call, let_, stmt } from "./code"
+import { constAt } from "./consts"
+import { deliver } from "./deliver"
+import { Instance, SETTLED, instanceOf, tokOf } from "./record"
+import { shapeOf } from "./shapes"
+import { settle } from "./solve"
+import { BOOL, F32, F64, I32, I64, NEVER, VOID } from "./table"
+import { answerOf } from "./tops"
+import {
+  Value,
+  Walk,
+  asked,
+  bindingOf,
+  deliverTo,
+  fault,
+  held,
+  isNum,
+  noValue,
+  nothing,
+  numberAt,
+  operand,
+  plain,
+  unbuilt,
+} from "./values"
+
+export function callOf(w: Walk, n: Call, node: i32): Value {
+  const f = nodeAt(n.callFn)
+  if !(f is Ident) { return unbuilt(w, node, "a method or a call of a value") }
+  const name = f.identName
+  if bindingOf(w, name) != null { return unbuilt(w, node, "a call of a value") }
+  const a = answerOf(w, w.m, name)
+  if a.kind == "absent" {
+    if name == "print" { return print(w, n, node) }
+    fault(w, "undeclared", n.callFn, [], name)
+    return noValue()
+  }
+  if a.kind != "function" { return unbuilt(w, node, "a call of a value") }
+  if n.callArgNames.some((a) => a != "") {
+    return unbuilt(w, node, "a named argument")
+  }
+  if callHasTyArgs(node) { return unbuilt(w, node, "a type argument") }
+  const s = a.sig
+  if s == null { return noValue() }
+  if n.callArgs.length != s.params.length {
+    fault(w, "arity", node, [s.params.length, n.callArgs.length], name)
+    return noValue()
+  }
+  const vs: Value[] = []
+  const marks: i32[] = []
+  for arg, i in n.callArgs {
+    vs.push(w.run.expr(w, arg, s.params[i]))
+    marks.push(w.b.at.length)
+  }
+  let unknown = false
+  for v, i in vs {
+    if v.ty == VOID { fault(w, "novalue", n.callArgs[i], [], "") }
+    if s.params[i] < 0 && (v.ty == VOID || v.ty == NEVER) { unknown = true }
+  }
+  if unknown { return noValue() }
+  // Code that nothing reaches asks for no instance.
+  if !w.live {
+    return if s.result < 0 { noValue() } else { nothing(w, s.result) }
+  }
+  const small = s.result < 0 && w.i.narrow.has(node)
+  const ask = (types: i32[]) => instanceOf(w.ts, w.run.all, w.m, name, a.node, types, s.result, small)
+  const i = chosen(w, ask, s.params, n.callArgs, vs, node)
+  const args = argumentsAt(w, n.callArgs, s.params, i.params, vs, marks)
+  w.b.tok = tokOf(node)
+  if i.open { settle(w.run.solve, i, w.i, w.run.walk) }
+  const r = call(
+    w.b,
+    { key: i.key, host: false, params: i.params, result: i.result },
+    args,
+  )
+  if i.result == VOID || i.result == NEVER {
+    stmt(w.b, { efRhs: r })
+    if i.result == NEVER {
+      // One that gives nothing yet, in a ring of calls, may still come back.
+      if i.at == SETTLED { w.live = false }
+      stmt(w.b, { tpWhy: 0 })
+    }
+    return plain(i.result, ovOf(-1))
+  }
+  const v = plain(i.result, let_(w.b, i.result, r))
+  if i.wide { v.wide = node }
+  for p, k in i.params {
+    if p == I64 && s.params[k] < 0 && vs[k].ty == I32 { v.wide = node }
+  }
+  return v
+}
+
+// The instance that a call at `vs` runs. A parameter with no written type takes its argument's,
+// except that the body has a say in a number written in the call (T9.5, T9.5a).
+function chosen(
+  w: Walk,
+  ask: (types: i32[]) => Instance,
+  params: i32[],
+  nodes: i32[],
+  vs: Value[],
+  node: i32,
+): Instance {
+  const types: i32[] = []
+  const told: boolean[] = []
+  for p, k in params {
+    types.push(if p < 0 { vs[k].ty } else { p })
+    told.push(p < 0 && vs[k].tree != null && isWritten(nodes[k]))
+  }
+  const own = ask(types)
+  if !told.some((t) => t) { return own }
+  settle(w.run.solve, own, w.i, w.run.walk)
+  const wide: i32[] = []
+  for t, k in told {
+    const u = own.uses[k]
+    const tree = vs[k].tree
+    if !t || tree == null { continue }
+    if u.first >= 0
+      && deliver(w.ts, types[k], u.first, false).how == "refused"
+      && constAt(tree, u.first).why == "none" {
+      types[k] = u.first
+    } else if u.wide && types[k] == I32 && !w.i.narrow.has(nodes[k]) {
+      wide.push(k)
+    }
+  }
+  if wide.length == 0 || w.i.narrow.has(node) { return ask(types) }
+  // As many of them as the body takes at an `i64`. One that it does not take stays an `i32`.
+  const all = types.slice(0, types.length)
+  for k in wide { all[k] = I64 }
+  const most = ask(all)
+  if isRight(w, most) { return most }
+  for k in wide {
+    types[k] = I64
+    if wide.length == 1 || !isRight(w, ask(types)) {
+      types[k] = I32
+      w.i.narrow[nodes[k]] = true
+    }
+  }
+  return ask(types)
+}
+
+// Whether nothing is wrong in `i` and in what it calls.
+function isRight(w: Walk, i: Instance): boolean {
+  const reached = [i]
+  const seen: {[string]: boolean} = Map()
+  seen[i.key] = true
+  let right = true
+  let k = 0
+  while right && k < reached.length {
+    const x = reached[k]
+    settle(w.run.solve, x, w.i, w.run.walk)
+    k += 1
+    if x.proof == "right" { continue }
+    if x.proof == "wrong" || x.faults.length > 0 {
+      right = false
+      break
+    }
+    for c in x.code.calls {
+      const at = w.run.all.byKey[c.key]
+      if at == null || seen.has(c.key) { continue }
+      seen[c.key] = true
+      reached.push(w.run.all.list[at])
+    }
+  }
+  if right {
+    if reached.every((x) => x.at == SETTLED) {
+      for x in reached { x.proof = "right" }
+    }
+  } else if i.at == SETTLED && reached[k - 1].at == SETTLED {
+    i.proof = "wrong"
+  }
+  return right
+}
+
+// Whether `node` is a number written out, with operators over such numbers.
+function isWritten(node: i32): boolean {
+  const n = nodeAt(node)
+  return match n {
+    NumLit => true
+    Paren => isWritten(n.parInner)
+    Unary => isWritten(n.unArg)
+    BinExpr => isWritten(n.binLeft) && isWritten(n.binRight)
+    _ => false
+  }
+}
+
+// The arguments in order at `types`, each as it was when it was computed.
+function argumentsAt(
+  w: Walk,
+  nodes: i32[],
+  params: i32[],
+  types: i32[],
+  vs: Value[],
+  marks: i32[],
+): Opnd[] {
+  const out: Opnd[] = nodes.map((_n): Opnd => ovOf(-1))
+  // From the last back, so that no earlier mark moves.
+  let i = nodes.length - 1
+  while i >= 0 {
+    const v = held(w, vs[i], marks[i])
+    if params[i] >= 0 {
+      asked(w, vs[i], types[i])
+      out[i] = deliverTo(w, v, types[i], nodes[i])
+    } else {
+      out[i] = if isNum(types[i]) { numberAt(w, v, types[i], nodes[i]) } else { operand(w, v, nodes[i]) }
+    }
+    i -= 1
+  }
+  return out
+}
+
+function print(w: Walk, n: Call, node: i32): Value {
+  if n.callArgs.length != 1 {
+    fault(w, "arity", node, [1, n.callArgs.length], "print")
+    return noValue()
+  }
+  const v = w.run.expr(w, n.callArgs[0], -1)
+  const t = shapeOf(w.ts, v.ty)
+  if t == NEVER { return noValue() }
+  if t == VOID {
+    fault(w, "novalue", n.callArgs[0], [], "")
+    return noValue()
+  }
+  const o = operand(w, v, n.callArgs[0])
+  const host = match t {
+    BOOL => "__print_bool__"
+    I32 => "__print_i32__"
+    I64 => "__print_i64__"
+    F32 => "__print_f32__"
+    F64 => "__print_f64__"
+    _ => ""
+  }
+  if host == "" { return unbuilt(w, node, "a print of this type") }
+  w.b.tok = tokOf(node)
+  const f: Callee = { key: host, host: true, params: [t], result: VOID }
+  stmt(w.b, { efRhs: call(w.b, f, [o]) })
+  return plain(VOID, ovOf(-1))
+}

@@ -1,0 +1,269 @@
+// What walking one module leaves: its functions at the types they are called with, and what is wrong
+// in it. A build reads a module only through its record.
+
+import { nodeAt, nodeTokOf } from "../ast"
+import { Code, newCode } from "./code"
+import { Tree } from "./consts"
+import { Names, Reading, newReading } from "./annotations"
+import { NEVER, Types, VOID } from "./table"
+import { typeKey } from "./shapes"
+
+// What is wrong at a node, as facts: `types` and `text` are what its words name (words.vl).
+export type FaultKind = "unbuilt" // a construct the core does not compile
+  | "undeclared"
+  | "redeclared"
+  | "expected" // a value of one type where another is wanted: `types` are the wanted one and its own
+  | "float" // a constant spelled as a float where an integer is wanted
+  | "range" // a constant past its type
+  | "inexact" // a whole constant that its float type does not hold
+  | "zero" // a division by a constant zero
+  | "count" // a constant shift count past the width
+  | "mixed" // an operator over two number types that do not meet
+  | "operator" // an operator over types it does not take
+  | "equality" // an equality of two number types
+  | "identity" // `===` of values that have none
+  | "disjoint" // an equality of types with no value in common
+  | "const" // a write to a `const`
+  | "unassigned" // a read before any write
+  | "arity"
+  | "condition"
+  | "return" // a `return` outside a function
+  | "falls" // a function whose end is reached without a value
+  | "range step" // a constant range that never runs, or a step of 0
+  | "outside loop"
+  | "tail" // a block body that ends in a value and does not return it
+  | "operator name" // a function named for an operator that nothing would call
+  | "annotation"
+  | "novalue" // a call that gives nothing, where a value is wanted
+  | "unsettled" // a fault of this compiler: rounds that never end
+  | "endless" // a function that only ever calls itself, so nothing says what it gives
+
+export type Fault = {
+  kind: FaultKind,
+  node: i32,
+  // The token that is wrong, or -1 for the whole node.
+  tok: i32,
+  types: i32[],
+  text: string,
+}
+
+// What a body does with a parameter that has no written type: the first number type it delivers it
+// to (-1 for none), and whether an `i64` is one of them.
+export type Use = { first: i32, wide: boolean }
+
+// How far an instance is: not walked, walked while a call around it is still open, or settled. One
+// being walked has its place in the stack of calls, from 0.
+export const NEW = -1
+export const WAITS = -2
+export const SETTLED = -3
+
+// One function at the parameter types of its calls, with what its body asked of other declarations
+// (`asks`, by module and name). `key` names it in every module, and `home` is where its names are
+// looked up.
+//
+// `open` says that its body gives its result. `at`, `round` and `low` are solve.vl's: how far it is,
+// the round it was last walked in, and the outermost open instance its walk read a result of.
+export type Instance = {
+  key: string,
+  home: Module,
+  decl: i32,
+  params: i32[],
+  result: i32,
+  open: boolean,
+  // Whether a caller needs an `i32` that a literal inside could make an `i64`.
+  small: boolean,
+  // Whether a literal that a call inside took as an `i64` gave the result its type.
+  wide: boolean,
+  // Whether a `return` waits for a call that gives nothing yet.
+  stuck: boolean,
+  uses: Use[],
+  // The types that uses gave the `let`s a literal began, by declaration.
+  raised: {[i32]: i32},
+  // The calls, arguments and `let`s whose literals stay `i32`s, since a use of what they give needs
+  // one; false for a `let` that a store makes an `i64`. Neither this nor `raised` is taken back.
+  narrow: {[i32]: boolean},
+  asks: {[string]: boolean},
+  code: Code,
+  faults: Fault[],
+  proof: Proof,
+  at: i32,
+  round: i32,
+  low: i32,
+}
+
+// Whether something is wrong in an instance or in what it calls, once it has settled.
+export type Proof = "unknown" | "right" | "wrong"
+
+// The types that a declared function takes and gives, -1 for one that is not written.
+export type Signature = { params: i32[], result: i32 }
+
+// What a top-level name is, as `answerOf` (tops.vl) gives it.
+export type AnswerKind = "absent"
+  | "function" // `sig` is null for one that is not built
+  | "constant" // a number known wherever it is read: `tree`, or `ty` and `bits` where its type is written
+  | "variable"
+export type Answer = {
+  kind: AnswerKind,
+  node: i32,
+  sig: Signature | null,
+  tree: Tree | null,
+  ty: i32,
+  bits: i64,
+}
+
+// A module: its key, its top-level names, and what is wrong with their declarations.
+export type Module = {
+  key: string,
+  root: i32,
+  tops: {[string]: i32},
+  names: Names,
+  reading: Reading,
+  answers: {[string]: Answer},
+  faults: Fault[],
+}
+
+// Every instance of the program, in the order they were first asked for. The first `walked` are
+// walked for certain.
+export type Instances = {
+  list: Instance[],
+  byKey: {[string]: i32},
+  walked: i32,
+}
+
+export function newModule(key: string, root: i32): Module {
+  return {
+    key,
+    root,
+    tops: Map(),
+    names: { decls: Map(), valueType: (_operand, _args) => -1 },
+    reading: newReading(),
+    answers: Map(),
+    faults: [],
+  }
+}
+
+// The instance whose body is the top level of `m`.
+export function startOf(m: Module): Instance {
+  return newInstance(m.key + "#", m, -1, [], VOID)
+}
+
+export function newInstance(
+  key: string,
+  home: Module,
+  decl: i32,
+  params: i32[],
+  result: i32,
+): Instance {
+  return {
+    key,
+    home,
+    decl,
+    params,
+    result: if result < 0 { NEVER } else { result },
+    open: result < 0,
+    small: false,
+    wide: false,
+    stuck: false,
+    uses: params.map((_p): Use => ({ first: -1, wide: false })),
+    raised: Map(),
+    narrow: Map(),
+    asks: Map(),
+    code: newCode(NEVER),
+    faults: [],
+    proof: "unknown",
+    at: NEW,
+    round: -1,
+    low: -1,
+  }
+}
+
+// The instance of `home`'s declaration `name` at `params`, its body still to be walked where it is
+// new. `result` is the type written for what it gives, or -1.
+export function instanceOf(
+  ts: Types,
+  all: Instances,
+  home: Module,
+  name: string,
+  decl: i32,
+  params: i32[],
+  result: i32,
+  small: boolean,
+): Instance {
+  let key = home.key + "#" + name + "("
+  for p in params { key = key + typeKey(ts, p) + ";" }
+  if small { key = key + "i32" }
+  const had = all.byKey[key]
+  if had != null { return all.list[had] }
+  const f = newInstance(key, home, decl, params, result)
+  f.small = small
+  all.byKey[key] = all.list.length
+  all.list.push(f)
+  return f
+}
+
+// Every fault of the module in the order of its text, one for each place and kind: those of what
+// its start and `asked` call. `guessed` has, for each function that nothing calls and whose types
+// are not all written, an instance per type tried: what is wrong at each of them is wrong at any.
+export function faultsOf(
+  all: Instances,
+  m: Module,
+  start: Instance,
+  asked: Instance[],
+  guessed: Instance[][],
+): Fault[] {
+  const out: Fault[] = []
+  addFaults(out, m.faults)
+  for i in calledFrom(all, [start].concat(asked)) { addFaults(out, i.faults) }
+  for tries in guessed {
+    let left: Fault[] | null = null
+    for t in tries {
+      const own: Fault[] = []
+      for i in calledFrom(all, [t]) { addFaults(own, i.faults) }
+      left = if left == null { own } else { left.filter((f) => own.some((g) => g.node == f.node && g.kind == f.kind)) }
+    }
+    if left != null { addFaults(out, left) }
+  }
+  return out
+}
+
+// The instances in `from`, and those that they call.
+function calledFrom(all: Instances, from: Instance[]): Instance[] {
+  const seen: {[string]: boolean} = Map()
+  const out: Instance[] = []
+  const add = (i: Instance) => {
+    if seen.has(i.key) { return }
+    seen[i.key] = true
+    out.push(i)
+  }
+  for i in from { add(i) }
+  let k = 0
+  while k < out.length {
+    for c in out[k].code.calls {
+      const at = all.byKey[c.key]
+      if at != null { add(all.list[at]) }
+    }
+    k += 1
+  }
+  return out
+}
+
+function addFaults(out: Fault[], more: Fault[]) {
+  for f in more {
+    if out.some((o) => o.node == f.node && o.kind == f.kind) { continue }
+    let i = out.length
+    out.push(f)
+    while i > 0 && placeOf(out[i - 1]) > placeOf(f) {
+      out[i] = out[i - 1]
+      i -= 1
+    }
+    out[i] = f
+  }
+}
+
+function placeOf(f: Fault): i32 {
+  return if f.node < 0 { -1 } else { nodeAt(f.node).pos }
+}
+
+export function tokOf(node: i32): i32 {
+  return if node < 0 { -1 } else { nodeTokOf(node) }
+}

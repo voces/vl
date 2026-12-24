@@ -18,20 +18,13 @@ import {
   Types,
   intText,
   node,
+  orderBy,
   pairKey,
   sortOf,
   sortRank,
   typeAt,
 } from "./table"
-import {
-  concat,
-  find,
-  includes,
-  indexOf,
-  mapIndexed,
-  some,
-  sort,
-} from "std:array"
+import { concat, find, includes, indexOf, mapIndexed, some } from "std:array"
 import { join, lastIndexOf, startsWith } from "std:str"
 
 // Whether `a` and `b` are the same type.
@@ -88,7 +81,7 @@ function shapeGroups(ts: Types, t: i32) {
 
 function partsOf(ts: Types, t: i32): i32[] {
   const n = typeAt(ts, t)
-  return if n.sort == "alias" { [ts.bodies[t]] } else { n.kids }
+  return if n.form == "alias" { [ts.bodies[t]] } else { n.kids }
 }
 
 function groupFrom(ts: Types, w: Walk, t: i32) {
@@ -113,7 +106,7 @@ function groupFrom(ts: Types, w: Walk, t: i32) {
   const group: i32[] = []
   let more = true
   while more {
-    const m = w.stack.pop()!
+    const m = w.stack.pop() ?? t
     w.onStack[m] = false
     group.push(m)
     more = m != t
@@ -131,14 +124,14 @@ function least(a: i32, b: i32): i32 { return if a < b { a } else { b } }
 // The shape of a node whose parts have theirs.
 function plainShape(ts: Types, t: i32): i32 {
   const n = typeAt(ts, t)
-  if n.sort == "alias" { return ts.shapes[ts.bodies[t]] }
-  if n.sort == "knot" { return t }
+  if n.form == "alias" { return ts.shapes[ts.bodies[t]] }
+  if n.form == "knot" { return t }
   const kids = n.kids.map((c) => ts.shapes[c])
-  if n.sort == "union" { return unionShape(ts, kids) }
-  if n.sort == "held" || n.sort == "seen" || n.sort == "proved" {
-    return tied(ts, node(ts, n.sort, "", [], [], kids))
+  if n.form == "union" { return unionShape(ts, kids) }
+  if n.form == "held" || n.form == "seen" || n.form == "proved" {
+    return tied(ts, node(ts, n.form, "", [], [], kids))
   }
-  return tied(ts, node(ts, n.sort, n.name, n.names, n.marks, kids))
+  return tied(ts, node(ts, n.form, n.name, n.names, n.marks, kids))
 }
 
 // The type a node of shapes is: the knot it is the body of, or itself.
@@ -157,7 +150,7 @@ export function unionShape(ts: Types, shapes: i32[]): i32 {
     return if flat.includes(NOTHING) { NOTHING } else { NEVER }
   }
   if ms.length == 1 { return ms[0] }
-  ms.sort((a, b) => compareShapes(ts, a, b) < 0)
+  ms.orderBy((a, b) => compareShapes(ts, a, b) < 0)
   return tied(ts, node(ts, "union", "", [], [], ms))
 }
 
@@ -182,20 +175,20 @@ function absorbed(ts: Types, flat: i32[]): i32[] {
 function containsShape(ts: Types, o: i32, m: i32): boolean {
   const n = typeAt(ts, m)
   const x = typeAt(ts, o)
-  return match n.sort {
+  return match n.form {
     "strLit" | "intLit" | "boolLit" => o == literalBase(ts, m)
     "seen" => false
     "proved" => o == n.kids[0]
-    "prim" | "numeral" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" => x.sort == "held" && x.kids[0] == m
+    "prim" | "numeral" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" => x.form == "held" && x.kids[0] == m
   }
 }
 
 // The type a literal type is a value of; another type itself.
 export function literalBase(ts: Types, t: i32): i32 {
   const n = typeAt(ts, t)
-  if n.sort == "strLit" { return STR }
-  if n.sort == "boolLit" { return BOOL }
-  if n.sort == "intLit" { return if fitsI32(n.name) { I32 } else { I64 } }
+  if n.form == "strLit" { return STR }
+  if n.form == "boolLit" { return BOOL }
+  if n.form == "intLit" { return if fitsI32(n.name) { I32 } else { I64 } }
   return t
 }
 
@@ -277,8 +270,8 @@ function knotGroup(ts: Types, group: i32[]) {
     const kids = kidsOf(c).map(
       (k) => classShape(ts, g, first, kidsOf, shape, k),
     )
-    if n.sort == "union" { kids.sort((a, b) => compareShapes(ts, a, b) < 0) }
-    const body = node(ts, n.sort, n.name, n.names, n.marks, kids)
+    if n.form == "union" { kids.orderBy((a, b) => compareShapes(ts, a, b) < 0) }
+    const body = node(ts, n.form, n.name, n.names, n.marks, kids)
     ts.bodies[shape[c]] = body
     ts.knots[body] = shape[c]
     ts.shapes[body] = shape[c]
@@ -307,7 +300,7 @@ function classShape(
   if shape[c] >= 0 { return shape[c] }
   const n = g.states[first[c]].n
   const kids = kidsOf(c).map((k) => classShape(ts, g, first, kidsOf, shape, k))
-  shape[c] = if n.sort == "union" { unionShape(ts, kids) } else { tied(ts, node(ts, n.sort, n.name, n.names, n.marks, kids)) }
+  shape[c] = if n.form == "union" { unionShape(ts, kids) } else { tied(ts, node(ts, n.form, n.name, n.names, n.marks, kids)) }
   return shape[c]
 }
 
@@ -334,7 +327,7 @@ function stateOf(ts: Types, g: Graph, t: i32): i32 {
   g.states.push(
     {
       label: "",
-      union: n.sort == "union" && !leaf,
+      union: n.form == "union" && !leaf,
       kids: [],
       shape: known,
       leaf,
@@ -347,7 +340,7 @@ function stateOf(ts: Types, g: Graph, t: i32): i32 {
     return at
   }
   s.label = labelOf(n)
-  const kids = if n.sort == "union" { openMembers(ts, t) } else { n.kids }
+  const kids = if n.form == "union" { openMembers(ts, t) } else { n.kids }
   s.kids = kids.map((c) => stateOf(ts, g, c))
   return at
 }
@@ -385,12 +378,12 @@ function openMembers(ts: Types, t: i32): i32[] {
 }
 
 function labelOf(n: TypeNode): string {
-  let s = intText(sortRank(n.sort))
+  let s = intText(sortRank(n.form))
     + " "
     + n.name
     + " "
     + intText(n.kids.length)
-  if n.sort == "union" { s = "union" }
+  if n.form == "union" { s = "union" }
   for x in n.names { s = s + " " + x }
   for m in n.marks { s = s + (if m { " r" } else { " w" }) }
   return s
@@ -453,7 +446,7 @@ function classesOf(g: Graph): i32[] {
 function setText(g: Graph, classes: i32[], i: i32): string {
   if !g.states[i].union { return intText(classes[i]) }
   const ms = kidClasses(g, classes, i)
-  ms.sort((a, b) => a < b)
+  ms.orderBy((a, b) => a < b)
   return ms.map((c) => intText(c)).join("|")
 }
 
@@ -492,7 +485,7 @@ function ranksOf(
     const parts: i32[][] = []
     for f, c in first {
       const ks = if f < 0 { [] } else { kidsOf(c).map((k) => old[k]) }
-      if f >= 0 && g.states[f].union { ks.sort((a, b) => a < b) }
+      if f >= 0 && g.states[f].union { ks.orderBy((a, b) => a < b) }
       parts.push(ks)
     }
     const cmp = (a: i32, b: i32) => {
@@ -504,7 +497,7 @@ function ranksOf(
       if x.label != y.label { return if x.label < y.label { -1 } else { 1 } }
       return compareInts(parts[a], parts[b])
     }
-    live.sort((a, b) => cmp(a, b) < 0)
+    live.orderBy((a, b) => cmp(a, b) < 0)
     const next = ranks.map((r) => r)
     let r = 0
     for c, i in live {
@@ -538,7 +531,7 @@ function contentOf(
 ): string {
   const seen: i32[] = []
   const out: string[] = []
-  const write = (at: i32) => {
+  function write(at: i32) {
     const had = seen.indexOf(at)
     if had >= 0 {
       out.push("^" + intText(had))
@@ -551,7 +544,7 @@ function contentOf(
       return
     }
     const kids = kidsOf(at)
-    if s.union { kids.sort((a, b) => ranks[a] < ranks[b]) }
+    if s.union { kids.orderBy((a, b) => ranks[a] < ranks[b]) }
     out.push(headText(s.n) + "(")
     for k in kids { write(k) }
     out.push(")")
@@ -597,7 +590,7 @@ function rewritten(
     } else {
       node(
         ts,
-        n.sort,
+        n.form,
         n.name,
         n.names,
         n.marks,
@@ -618,7 +611,7 @@ function rewritten(
 function sized(s: string): string { return intText(s.length) + ":" + s }
 
 function headText(n: TypeNode): string {
-  let s = intText(sortRank(n.sort)) + sized(n.name)
+  let s = intText(sortRank(n.form)) + sized(n.name)
   for x in n.names { s = s + sized(x) }
   for m in n.marks { s = s + (if m { "r" } else { "w" }) }
   return s
@@ -634,7 +627,7 @@ export function typeKey(ts: Types, t: i32): string {
 
 function keyInto(ts: Types, s: i32, seen: i32[], out: string[]) {
   const n = typeAt(ts, s)
-  if n.kids.length > 0 || n.sort == "knot" {
+  if n.kids.length > 0 || n.form == "knot" {
     const had = seen.indexOf(s)
     if had >= 0 {
       out.push("^" + intText(had))
@@ -653,9 +646,9 @@ export function compareShapes(ts: Types, a: i32, b: i32): i32 {
   if a == b { return 0 }
   const x = typeAt(ts, a)
   const y = typeAt(ts, b)
-  if x.sort != y.sort { return sortRank(x.sort) - sortRank(y.sort) }
+  if x.form != y.form { return sortRank(x.form) - sortRank(y.form) }
   // Primitives sit at fixed handles.
-  if x.sort == "prim" { return a - b }
+  if x.form == "prim" { return a - b }
   if x.name != y.name { return if x.name < y.name { -1 } else { 1 } }
   if x.kids.length != y.kids.length { return x.kids.length - y.kids.length }
   for i in 0 until x.names.length {
@@ -740,7 +733,7 @@ function showIn(ts: Types, t: i32, open: i32[]): string {
   const show = (c: i32) => showIn(
     ts,
     c,
-    if n.sort == "knot" || n.sort == "alias" { open.concat([t]) } else { open },
+    if n.form == "knot" || n.form == "alias" { open.concat([t]) } else { open },
   )
   // A union or a function before `[]`, and a function in a union, needs its own parentheses.
   const atom = (c: i32) => {
@@ -749,7 +742,7 @@ function showIn(ts: Types, t: i32, open: i32[]): string {
   }
   const ro = (s: string) => if n.marks[0] { "readonly " + s } else { s }
   const args = () => n.kids.map((c) => show(c)).join(", ")
-  return match n.sort {
+  return match n.form {
     "prim" => n.name
     "numeral" | "intLit" | "boolLit" => n.name
     "strLit" => "\"" + n.name + "\""
@@ -790,7 +783,7 @@ function showIn(ts: Types, t: i32, open: i32[]): string {
 
 function isReadonlyList(ts: Types, t: i32): boolean {
   const n = typeAt(ts, t)
-  return n.sort == "list" && n.marks[0]
+  return n.form == "list" && n.marks[0]
 }
 
 // The name a declaration's key ends in.
@@ -811,18 +804,18 @@ export function erased(ts: Types, t: i32): i32 {
 // how it is laid out.
 export function ownLayout(ts: Types, s: i32): i32 {
   const n = typeAt(ts, structure(ts, s))
-  if n.sort == "func" || !n.marks.includes(true) || n.sort == "numeral" {
+  if n.form == "func" || !n.marks.includes(true) || n.form == "numeral" {
     return s
   }
   return shapeOf(
     ts,
-    node(ts, n.sort, n.name, n.names, n.marks.map((_m) => false), n.kids),
+    node(ts, n.form, n.name, n.names, n.marks.map((_m) => false), n.kids),
   )
 }
 
 function eraseOne(ts: Types, s: i32): i32 {
   const n = typeAt(ts, s)
-  return match n.sort {
+  return match n.form {
     "strLit" | "intLit" | "boolLit" => literalBase(ts, s)
     "new" => eraseOne(ts, structure(ts, baseOf(ts, s)))
     "seen" | "proved" => eraseOne(ts, structure(ts, n.kids[0]))
@@ -837,7 +830,7 @@ export function bare(ts: Types, t: i32): i32 {
 
 function bareOne(ts: Types, s: i32): i32 {
   const n = typeAt(ts, s)
-  if n.sort == "new" { return bareOne(ts, structure(ts, baseOf(ts, s))) }
-  if n.sort != "record" || n.name == "" { return s }
+  if n.form == "new" { return bareOne(ts, structure(ts, baseOf(ts, s))) }
+  if n.form != "record" || n.name == "" { return s }
   return node(ts, "record", "flat", n.names, n.marks, n.kids)
 }

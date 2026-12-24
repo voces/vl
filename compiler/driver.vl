@@ -1,3 +1,4 @@
+import { compileCore } from "./core/program"
 import { widthsOwed, widthsReset } from "./check_literal_width"
 import { symScopeRows } from "./check_sym_occ"
 import { initMovesApply } from "./check_init_order"
@@ -239,6 +240,7 @@ import {
   emitFail,
   emitFailAt,
   ropeAt,
+  ropePush,
   ropeReset,
   ropeSeek,
   wBytes,
@@ -379,7 +381,7 @@ import {
 } from "./check_program"
 import { checkNotIntrinsicName } from "./check_node_rules"
 import { declNameRefusal } from "./check_core_state"
-import { isAmbientTyName, tErr } from "./check_relate_core"
+import { isAmbientTyName, tErr, tErrPushTok } from "./check_relate_core"
 import { canonRestoreSpellings } from "./check_canon_raw"
 import {
   discLeafCollect,
@@ -1110,6 +1112,29 @@ export function setOptimized(on: i32): i32 {
   return 0
 }
 
+// Whether the new core compiles the program: the host's opt-in, `VL_CORE=new`.
+let coreNew = false
+export function setCoreNew(on: i32): i32 {
+  coreNew = on != 0
+  return 0
+}
+
+// `compileSrcOnce` by the new core (docs/architecture/core/README.md).
+function compileByCore(): i32 {
+  const r = compileCore("entry")
+  if P.diags.length > 0 { return 1 }
+  for w in r.wrong {
+    if w.tok < 0 {
+      tErr(w.text, w.node)
+    } else {
+      tErrPushTok(w.text, w.node, w.tok, "", "")
+    }
+  }
+  if r.wrong.length > 0 { return 2 }
+  ropePush(W, r.bytes)
+  return 0
+}
+
 // 0 = ok; 1 = lex/parse error; 2 = type error; 3 = emit error. A module the emitter refuses to
 // shape for `-O` is compiled again as a plain build's, for the optimizer to take.
 export function compileSrc(): i32 {
@@ -1133,8 +1158,13 @@ function compileSrcOnce(): i32 {
   // Module mode (H3): a non-empty module table runs the multi-file pipeline
   // (order/validate → parse-merge → rename/rewrite → check/emit). With an EMPTY
   // table (every existing consumer) the single-source path below is untouched.
-  if modKeys.length > 0 { return modCompileNear(1) }
+  if modKeys.length > 0 {
+    if !coreNew { return modCompileNear(1) }
+    tErr("not built yet: a program of several modules", -1)
+    return 2
+  }
   vcLoadToksEntry(vcSource())
+  if coreNew { return compileByCore() }
   const root = parseProgram()
   if vcParseBlocked() { return 1 }
   constLetsAfterParse()

@@ -1,0 +1,422 @@
+// The state of one function's walk, and the values its expressions leave.
+
+import { Opnd, binPrimOp, ovOf, sIf } from "../ir"
+import { ConstWhy, Tree, aloneType, constAt } from "./consts"
+import {
+  Builder,
+  assign,
+  closeBody,
+  imm,
+  joinVar,
+  let_,
+  newBuilder,
+  openBody,
+  stageAt,
+  stmt,
+} from "./code"
+import { Fault, FaultKind, Instance, Instances, Module } from "./record"
+import { Solve } from "./solve"
+import { BOOL, F32, F64, I32, I64, NEVER, Types } from "./table"
+import { deliver } from "./deliver"
+import { same, shapeOf } from "./shapes"
+
+// A name in scope. `tree` is what a `const` of constants stands for wherever it is read. `width` is
+// the declaration of a `let` that a literal gave its type, which a use may widen, or -1.
+export type Binding = {
+  name: string,
+  node: i32,
+  ty: i32,
+  slot: i32,
+  tree: Tree | null,
+  fixed: boolean,
+  width: i32,
+  writes: i32,
+  // The parameter with no written type that it holds the value of, or -1.
+  from: i32,
+  wide: i32,
+  // Whether its type is written.
+  written: boolean,
+}
+
+// What an expression leaves: an operand of type `ty`, or a constant that waits for its use's type.
+// `read` is the variable an operand reads in place, as it was after `writes` writes, or null.
+// `wide` is the call or `let` it came from that took a literal as an `i64`, or -1.
+// `end` is where in the open body its code ends, where statements for later operands follow, or -1.
+export type Value = {
+  ty: i32,
+  op: Opnd,
+  tree: Tree | null,
+  read: Binding | null,
+  writes: i32,
+  end: i32,
+  wide: i32,
+  // The `let` that made it an `f64` beside an `f32`, or null.
+  beside: Binding | null,
+}
+
+// A loop around a statement: the labels that leave it and start its next turn (-1 for a labelled
+// block), what is unset at each `break`, and how many `continue`s go to it.
+export type Loop = {
+  label: string,
+  out: i32,
+  next: i32,
+  left: Unset[],
+  nexts: i32,
+}
+
+// The slots of the variables with no value yet on one path.
+export type Unset = i32[]
+
+// What a `return` gives, and the type it is written at. A `bare` one is written with no value.
+export type Given = { value: Value, ty: i32, node: i32, bare: boolean }
+
+// The walk of one function's body, or of a module's top level. `again` says that
+// what the instance keeps between rounds changed on this one.
+export type Walk = {
+  ts: Types,
+  run: Run,
+  // The module whose names the body sees.
+  m: Module,
+  b: Builder,
+  names: Binding[],
+  // Where the innermost block's names begin.
+  block: i32,
+  result: i32,
+  top: boolean,
+  loops: Loop[],
+  // Whether control reaches the next statement.
+  live: boolean,
+  unset: Unset,
+  again: boolean,
+  faults: Fault[],
+  // The instance whose body this is.
+  i: Instance,
+  // What each `return` of an un-annotated result gave, and the type it was written at.
+  given: Given[],
+}
+
+// What every walk of a program shares: its types, its instances, and the walks of a statement, an
+// expression and an instance, which other files give.
+export type Run = {
+  ts: Types,
+  all: Instances,
+  solve: Solve,
+  statement: (w: Walk, node: i32) => void,
+  expr: (w: Walk, node: i32, want: i32) => Value,
+  walk: (i: Instance) => void,
+}
+
+export function newWalk(run: Run, i: Instance): Walk {
+  return {
+    ts: run.ts,
+    run,
+    m: i.home,
+    b: newBuilder(i.result),
+    names: [],
+    block: 0,
+    result: i.result,
+    top: i.decl < 0,
+    loops: [],
+    live: true,
+    unset: [],
+    again: false,
+    faults: [],
+    i,
+    given: [],
+  }
+}
+
+const NO_OPERAND: Opnd = ovOf(-1)
+
+export function fault(
+  w: Walk,
+  kind: FaultKind,
+  node: i32,
+  types: i32[],
+  text: string,
+) {
+  w.faults.push({ kind, node, tok: -1, types, text })
+}
+
+// The value of an expression that is wrong, which every use takes.
+export function noValue(): Value { return plain(NEVER, NO_OPERAND) }
+
+// What stands for a value of type `ty` in code that nothing reaches.
+export function nothing(w: Walk, ty: i32): Value {
+  return plain(
+    ty,
+    if isNum(shapeOf(w.ts, ty)) || isBool(w, ty) { imm(shapeOf(w.ts, ty), 0) } else { NO_OPERAND },
+  )
+}
+
+export function unbuilt(w: Walk, node: i32, what: string): Value {
+  fault(w, "unbuilt", node, [], what)
+  return noValue()
+}
+
+export function plain(ty: i32, op: Opnd): Value {
+  return {
+    ty,
+    op,
+    tree: null,
+    read: null,
+    writes: 0,
+    end: -1,
+    wide: -1,
+    beside: null,
+  }
+}
+
+export function constant(t: Tree): Value {
+  return {
+    ty: aloneType(t),
+    op: NO_OPERAND,
+    tree: t,
+    read: null,
+    writes: 0,
+    end: -1,
+    wide: -1,
+    beside: null,
+  }
+}
+
+// Reports what is wrong with constant `text` at type `ty`; false where nothing is.
+export function badConstant(
+  w: Walk,
+  why: ConstWhy,
+  node: i32,
+  ty: i32,
+  text: string,
+): boolean {
+  if why == "none" { return false }
+  fault(w, why, node, [ty], text)
+  return true
+}
+
+// The operand of tree `t` at number type `ty`.
+export function constOperand(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
+  if t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64) {
+    // A shift of whole numbers by a variable count is itself a whole number.
+    const own = aloneType(t)
+    if own != I32 || ty != F64 {
+      fault(w, "expected", node, [ty, own], "")
+      return imm(ty, 0)
+    }
+    return convert(w, constOperand(w, t, own, node), own, ty)
+  }
+  const c = constAt(t, ty)
+  if badConstant(w, c.why, node, ty, c.text) { return imm(ty, 0) }
+  return if c.run { computed(w, t, ty, node) } else { imm(ty, c.bits) }
+}
+
+// The code for tree `t`, which nothing is wrong with at `ty`.
+function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
+  if t.op == "pick" {
+    const out = joinVar(w.b, ty)
+    const outer = openBody(w.b)
+    assign(w.b, out, constOperand(w, t.kids[0], ty, node))
+    const a = closeBody(w.b, outer)
+    w.b.at = []
+    assign(w.b, out, constOperand(w, t.kids[1], ty, node))
+    stmt(w.b, sIf(t.at, a, closeBody(w.b, outer), out, true))
+    return ovOf(out)
+  }
+  if t.kids.length == 2 && t.kids[1].op == "count" {
+    return shifted(
+      w,
+      t.op,
+      constOperand(w, t.kids[0], ty, node),
+      ty,
+      t.kids[1].at,
+      t.kids[1].atTy,
+    )
+  }
+  const a = constOperand(w, t.kids[0], ty, node)
+  if t.op == "float" { return a }
+  const whole = ty == I32 || ty == I64
+  if t.op == "neg" {
+    return let_(
+      w.b,
+      ty,
+      if whole { { poOp: "sub", poArgs: [imm(ty, 0), a] } } else { { poOp: "neg", poArgs: [a] } },
+    )
+  }
+  if t.op == "~" {
+    return let_(w.b, ty, { poOp: "xor", poArgs: [a, imm(ty, -1)] })
+  }
+  const b = constOperand(w, t.kids[1], ty, node)
+  return let_(
+    w.b,
+    ty,
+    { poOp: binPrimOp(t.op, false) ?? "add", poArgs: [a, b] },
+  )
+}
+
+// The wasm instruction that takes the low half of an `i64`.
+const WRAP = 0xa7
+
+// `a` of whole type `ty` shifted by `count` of whole type `from`, taken modulo the width of `ty`.
+export function shifted(
+  w: Walk,
+  op: string,
+  a: Opnd,
+  ty: i32,
+  count: Opnd,
+  from: i32,
+): Opnd {
+  const n = if from == I64 && ty == I32 { let_(w.b, I32, { nxArgs: [count], nxOp: WRAP, nxSel: "op", nxPrim: "i64" }) } else { convert(w, count, from, ty) }
+  return let_(w.b, ty, { poOp: binPrimOp(op, false) ?? "shl", poArgs: [a, n] })
+}
+
+// The operand of `v` at its own type.
+export function operand(w: Walk, v: Value, node: i32): Opnd {
+  return if v.tree != null { numberAt(w, v, v.ty, node) } else { v.op }
+}
+
+// `v` once later operands have added statements to the open body from `mark` on: a variable that
+// they wrote is read before them, and what else `v` needs is computed there.
+export function held(w: Walk, v: Value, mark: i32): Value {
+  const r = v.read
+  const kept = r == null || r.writes == v.writes
+  const op = if kept { v.op } else { stageAt(w.b, v.ty, v.op, mark) }
+  return {
+    ty: v.ty,
+    op,
+    tree: v.tree,
+    read: if kept { r } else { null },
+    writes: v.writes,
+    end: if kept { mark } else { mark + 1 },
+    wide: v.wide,
+    beside: v.beside,
+  }
+}
+
+// What `build` gives, its statements where the code of `v` ends: a stack holds the operands in
+// the order they are taken in.
+function atEnd(w: Walk, v: Value, build: () => Opnd): Opnd {
+  const from = w.b.at.length
+  const o = build()
+  const added = w.b.at.slice(from, w.b.at.length)
+  if v.end < 0 || v.end == from || added.length == 0 { return o }
+  let i = w.b.at.length - 1
+  while i >= v.end + added.length {
+    w.b.at[i] = w.b.at[i - added.length]
+    i -= 1
+  }
+  for n, k in added { w.b.at[v.end + k] = n }
+  return o
+}
+
+// The operand of `v` at number type `ty`, which its own is or meets.
+export function numberAt(w: Walk, v: Value, ty: i32, node: i32): Opnd {
+  return atEnd(
+    w,
+    v,
+    () => if v.tree != null { constOperand(w, v.tree, ty, node) } else { convert(w, v.op, shapeOf(w.ts, v.ty), ty) },
+  )
+}
+
+// A number operand converted from type `from` to a wider one.
+export function convert(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+  if from == to { return o }
+  return let_(
+    w.b,
+    to,
+    {
+      dvV: o,
+      dvOp: { dwSrc: numKind(from), dwDst: numKind(to), dwBack: false },
+    },
+  )
+}
+
+function numKind(t: i32): i32 {
+  return match t {
+    I32 => 1
+    I64 => 3
+    F64 => 4
+    _ => 5
+  }
+}
+
+export function isNum(t: i32): boolean {
+  return t == I32 || t == I64 || t == F32 || t == F64
+}
+
+// Notes that `v` goes to a place written at type `to`.
+export function asked(w: Walk, v: Value, to: i32) {
+  const r = v.read
+  if r == null || r.from < 0 || r.writes != v.writes || !isNum(to) { return }
+  const u = w.i.uses[r.from]
+  if u.first < 0 { u.first = to }
+  if to == I64 { u.wide = true }
+}
+
+// Whether `v` is refused only for a literal that a call or a `let` took as an `i64`, which the next
+// round leaves an `i32`.
+export function narrowed(w: Walk, v: Value): boolean {
+  if v.wide < 0 || w.i.narrow.has(v.wide) { return false }
+  w.i.narrow[v.wide] = true
+  if w.i.raised.has(v.wide) { w.i.raised[v.wide] = I32 }
+  w.again = true
+  return true
+}
+
+// Delivers `v` to a place of type `to`: the operand it has there.
+export function deliverTo(w: Walk, v: Value, to: i32, node: i32): Opnd {
+  if v.ty == NEVER || to == NEVER { return v.op }
+  if v.tree != null && isNum(to) { return numberAt(w, v, to, node) }
+  const from = widened(w, v, to)
+  const d = deliver(w.ts, from, to, false)
+  if d.how == "refused" {
+    if narrowed(w, v) { return v.op }
+    fault(w, "expected", node, [to, from], "")
+    return v.op
+  }
+  if d.how == "convert" { return numberAt(w, v, to, node) }
+  return operand(w, v, node)
+}
+
+// The type `v` has once it goes to a place of type `to`: a `let` that a literal began takes
+// the type of its kind that its uses ask for.
+function widened(w: Walk, v: Value, to: i32): i32 {
+  const r = v.read
+  if r != null && r.width >= 0 { widen(w, r, to) }
+  return v.ty
+}
+
+// Gives binding `r` number type `to` of its own kind on the next round, where a literal began it
+// and a use at `to` asks for that: an `i32` rises to `i64`. An `f64` becomes an `f32`, unless that
+// has been tried and a store wants the `f64`.
+export function widen(w: Walk, r: Binding, to: i32) {
+  const had = w.i.raised[r.width]
+  if to == I64 && w.i.narrow[r.width] == true { return }
+  if !(r.ty == I32 && to == I64 || r.ty == F64 && to == F32 && had == null)
+    || had == to {
+    return
+  }
+  w.i.raised[r.width] = to
+  w.again = true
+}
+
+export function isBool(w: Walk, t: i32): boolean {
+  return t == BOOL || same(w.ts, t, BOOL)
+}
+
+export function bindingOf(w: Walk, name: string): Binding | null {
+  let i = w.names.length - 1
+  while i >= 0 {
+    if w.names[i].name == name { return w.names[i] }
+    i -= 1
+  }
+  return null
+}
+
+// Runs `build` in a scope of its own.
+export function scoped(w: Walk, build: () => void) {
+  const names = w.names.length
+  const block = w.block
+  w.block = names
+  build()
+  while w.names.length > names { w.names.pop() }
+  w.block = block
+}
