@@ -52,7 +52,7 @@ reading it at scattered indices is slower still. In a hot loop, use a plain `i32
 you never store (such as `-1`), or keep a separate `u8[]` that says which slots are filled. A
 nullable record element, `(P | null)[]`, has no such cost.
 
-## Maps — `{[K]: V}`, also spelled `Map<K, V>`
+## Maps — `Map<K, V>`
 
 A map is a hash table. Hashing or comparing a string, record or list key reads its contents.
 

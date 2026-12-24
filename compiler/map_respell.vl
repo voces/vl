@@ -1,0 +1,144 @@
+// The edits that spell map types `Map<K, V>`, for `vl check --fix` (spec D4.5).
+
+import { Tok, tokenize } from "./lexer"
+import { isIdentCharAt } from "./check_suggest"
+
+type MapEdit = { pos: i32, len: i32, txt: string }
+
+// The edits over `src`, in order and apart: each outermost `{[K]: V}` as `Map<K, V>`, and
+// with `move`, `const x: Map<K, V> = Map()` or its `Set` twin as `const x = Map<K, V>()`. A
+// declaration that needs both takes one a round, so its type is respelled even where moving it
+// doesn't check. None where the file names a `Map` or `Set` of its own.
+export function mapTypeEdits(src: string, move: boolean): MapEdit[] {
+  const out: MapEdit[] = []
+  const toks = tokenize(src).tokens.filter((t) => t.kind != "NEWLINE")
+  if ownsCtorName(toks) { return out }
+  let i = 0
+  while i < toks.length {
+    const t = toks[i]
+    if braceKeyEnd(toks, i) > 0 {
+      const end = closer(toks, i)
+      if end > 0 {
+        const after = toks[end + 1]
+        // `>=` would lex as one token.
+        const gap = if after.start == tokEnd(toks[end]) && after.kind == "EQUAL" { " " } else { "" }
+        const txt = respelled(src, toks, i, end) + gap
+        out.push({ pos: t.start, len: tokEnd(toks[end]) - t.start, txt })
+        i = end
+      }
+    } else if move && (t.text == "Map" || t.text == "Set") {
+      const end = closer(toks, i + 1)
+      if end > 0 && bareCtorTyped(toks, i, end) {
+        const pos = tokEnd(toks[i - 2])
+        const txt = " = " + src.slice(t.start, tokEnd(toks[end]))
+        out.push({ pos, len: tokEnd(toks[end + 2]) - pos, txt })
+        i = end
+      }
+    }
+    i = i + 1
+  }
+  return out
+}
+
+// Whether the program `toks` names a `Map` or `Set` of its own.
+function ownsCtorName(toks: Tok[]): boolean {
+  for i in 0 until toks.length {
+    const t = toks[i].text
+    if t != "Map" && t != "Set" { continue }
+    const prev = if i > 0 { toks[i - 1].kind } else { "EOF" }
+    const next = toks[i + 1].kind
+    if prev == "TYPE" || prev == "FUNCTION" { return true }
+    if next != "LT" && next != "LPAREN" { return true }
+  }
+  return false
+}
+
+function tokEnd(t: Tok): i32 { return t.start + t.text.length }
+
+// The index of the `]` in the `{[K]:` or `{[infer K]:` opening at token `i`, which only a map type
+// writes; -1 for anything else.
+function braceKeyEnd(toks: Tok[], i: i32): i32 {
+  if toks[i].kind != "LBRACE" || toks[i + 1].kind != "LBRACK" { return -1 }
+  const k = if toks[i + 2].text == "infer" { i + 3 } else { i + 2 }
+  if k + 2 >= toks.length || toks[k].kind != "IDENT" { return -1 }
+  return if toks[k + 1].kind == "RBRACK" && toks[k + 2].kind == "COLON" { k + 1 } else { -1 }
+}
+
+// The index of the token closing the type bracket at token `i`; -1 when `i` opens none or no
+// token of its own closes it.
+function closer(toks: Tok[], i: i32): i32 {
+  let depth = 0
+  for j in i until toks.length {
+    match toks[j].kind {
+      "LBRACE" | "LBRACK" | "LPAREN" | "LT" => {
+        depth = depth + 1
+      }
+      "RBRACE" | "RBRACK" | "RPAREN" => {
+        depth = depth - 1
+      }
+      // An arrow's `>` closes nothing.
+      "GT" => {
+        if toks[j - 1].kind != "EQUAL" { depth = depth - 1 }
+      }
+      "SHR" => {
+        depth = depth - 2
+      }
+      "USHR" => {
+        depth = depth - 3
+      }
+      "GE" | "SHREQ" | "USHREQ" => {
+        return -1
+      }
+      _ => {}
+    }
+    if depth <= 0 { return if depth == 0 && j > i { j } else { -1 } }
+  }
+  return -1
+}
+
+// Tokens `from` to `to` of `src`, with each `{[K]: V}` among them as `Map<K, V>`. The blanks beside
+// a replaced bracket go with it.
+function respelled(src: string, toks: Tok[], from: i32, to: i32): string {
+  const spelt = Map<i32, string>()
+  let out = ""
+  for j in from to to {
+    const key = braceKeyEnd(toks, j)
+    if key > 0 {
+      spelt[j] = "Map<"
+      spelt[j + 1] = ""
+      spelt[key] = ""
+      spelt[key + 1] = ","
+      spelt[closer(toks, j)] = ">"
+    }
+    out = out + (spelt[j] ?? toks[j].text)
+    const next = spelt[j + 1] ?? "."
+    if j < to
+      && spelt[j] != "Map<"
+      && spelt[j] != ""
+      && next != ""
+      && next != ">" {
+      out = out + src.slice(tokEnd(toks[j]), toks[j + 1].start)
+    }
+  }
+  return out
+}
+
+// Whether the type at tokens `i` to `end` is the whole annotation of a `const` or `let` whose value
+// is a call of the same name alone, with no part left for inference and no trailing comma.
+function bareCtorTyped(toks: Tok[], i: i32, end: i32): boolean {
+  if i < 3 || end + 5 >= toks.length || toks[i - 1].kind != "COLON" {
+    return false
+  }
+  const decl = toks[i - 3].kind
+  if decl != "CONST" && decl != "LET" { return false }
+  const after = toks[end + 5]
+  return toks[end + 1].kind == "EQUAL"
+    && toks[end + 2].text == toks[i].text
+    && toks[end + 3].kind == "LPAREN"
+    && toks[end + 4].kind == "RPAREN"
+    // A next line that opens with an operator or a `.` goes on with this one.
+    && (after.kind == "EOF" || after.kind == "RBRACE" || after.kind == "SEMI"
+      || (after.line > toks[end + 4].line && isIdentCharAt(after.text, 0)))
+    && toks[end - 1].kind != "COMMA"
+    && !toks.slice(i, end).some((t) => t.text == "_" || t.text == "infer")
+}

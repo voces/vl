@@ -423,8 +423,12 @@ present only when the diagnostic's span ends on a later line. Lines and columns 
 1. `stage` is one of `read`, `import`, `parse`, `type`, `emit`, `validate`, `lint` and
 `fix`.
 
-<a id="d4-5"></a>**D4.5** `vl check --fix` applies the edits that findings offer. These keep what the
-program does: `let` to `const`, removing a redundant annotation, removing an unused import (a whole
+<a id="d4-5"></a>**D4.5** `vl check --fix` applies the edits that findings offer, and respells map types,
+which no finding reports: `{[K]: V}` becomes `Map<K, V>`, and `const x: Map<K, V> = Map()` becomes
+`const x = Map<K, V>()`, as does its `Set` twin. A file that gives `Map` or `Set` a meaning of its own
+keeps its map types as written, and the second edit is made only in a file without errors. These
+edits keep what the program does: the map types, `let` to `const`, removing a redundant annotation,
+removing an unused import (a whole
 import only from a `std:` module, [modules.md §M6.1](modules.md#m6-1)), and adding the import an
 error names. When several modules export the name, it adds the one whose export accepts the
 receiver's type, so `xs.lastIndexOf(1)` on a list gets `std:array`'s and on a string `std:str`'s. One

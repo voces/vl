@@ -934,8 +934,9 @@ as a record, which a record pattern may unpack ([statements.md §S2.6](statement
 
 ## <a id="t7"></a>T7. Maps and sets
 
-<a id="t7-1"></a>**T7.1** `{[K]: V}` is the built-in map, and `Map<K, V>` is a longer spelling of the same
-type. `m[k]` is `V | null`; a missing key reads `null`. `m[k] = v` inserts or replaces.
+<a id="t7-1"></a>**T7.1** `Map<K, V>` is the built-in map, and `{[K]: V}` is another spelling of the same type for a
+`K` that is one name. Errors and hover print `Map<K, V>`, and `vl check --fix` writes it
+([diagnostics.md D4.5](diagnostics.md#d4-5)). `m[k]` is `V | null`; a missing key reads `null`. `m[k] = v` inserts or replaces.
 `for k, v in m` walks the map in insertion order.
 
 ```vl
@@ -1015,7 +1016,7 @@ type `==` compares"). A key that is a type parameter is decided at each call
 > or rewritten, so one rule holds at every leaf, a
 > key aliases the caller's value for every key type, and no key type pays for the rule. A key mutated after insertion is lost rather than re-hashed.
 
-> Status: partial: a key type holding a map or a set is refused ("A {[i32]: i32}-keyed Map isn't supported yet").
+> Status: partial: a key type holding a map or a set is refused ("A Map<i32, i32>-keyed Map isn't supported yet").
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.
@@ -1042,7 +1043,7 @@ do ([T6.2](#t6-2)).
 - **Mutable.** This holds whether or not anything writes to it and whether or not the two
   values are stored alike. The one exception is [T6.2](#t6-2)'s, a map of records delivered as a
   map of a narrower record: it is shared, and a write that would store another layout is refused.
-- **Read-only.** `readonly {[K]: T}` is a read-only view of the map it is given, not a copy: a later
+- **Read-only.** `readonly Map<K, T>` is a read-only view of the map it is given, not a copy: a later
   write to the map shows in the view. It refuses `m[k] = v`, `set`, `delete` and `clear`, and is
   never delivered to a mutable map.
 - **Keys.** A map's key type never widens, `readonly` or not.
@@ -1065,7 +1066,7 @@ print(count(m)) // prints 1
 ```
 
 ```vl
-function f(x: readonly {[string]: i32}) { x["a"] = 1 } // refused: index assignment writes the map, and readonly {[string]: i32} is a read-only view
+function f(x: readonly {[string]: i32}) { x["a"] = 1 } // refused: index assignment writes the map, and readonly Map<string, i32> is a read-only view
 ```
 
 ```vl
