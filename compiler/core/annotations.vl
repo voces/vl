@@ -4,7 +4,7 @@
 // may ask for a shape that reaches it, and a step that has to see what an unread name stands for
 // waits in `later` until the outermost declaration is read.
 
-import { every, includes, indexOf, mapIndexed, some, sort } from "std:array"
+import { every, includes, indexOf, mapIndexed, some } from "std:array"
 import { lastIndexOf, startsWith } from "std:str"
 import {
   FieldDef,
@@ -62,6 +62,7 @@ import {
   intText,
   isContainer,
   node,
+  orderBy,
   setBody,
   typeAt,
 } from "./table"
@@ -126,6 +127,13 @@ export function newReading(): Reading {
 // The type of annotation node `node`. A part that has no type is reported and reads as `UNASKED`.
 export function typeOfAnnotation(ts: Types, node: i32, scope: Scope): i32 {
   const t = placeType(ts, annTsOf(node), scope)
+  settleLater(ts, scope)
+  return t
+}
+
+// The same for a function's result, which may be `void` or `never`.
+export function typeOfResult(ts: Types, node: i32, scope: Scope): i32 {
+  const t = read(ts, annTsOf(node), scope)
   settleLater(ts, scope)
   return t
 }
@@ -632,8 +640,8 @@ function hasWidth(ts: Types, t: i32): boolean {
   const h = headOf(ts, t)
   if h == UNASKED { return true }
   const n = typeAt(ts, h)
-  if n.sort == "new" { return hasWidth(ts, bodyOf(ts, h)) }
-  return n.sort == "record" && n.name != ""
+  if n.form == "new" { return hasWidth(ts, bodyOf(ts, h)) }
+  return n.form == "record" && n.name != ""
     || h >= I32 && h <= F64
     || h >= U8 && h <= I16
 }
@@ -642,8 +650,8 @@ function hasWidth(ts: Types, t: i32): boolean {
 function standsFor(ts: Types, t: i32, self: i32): boolean {
   if t == self { return true }
   const n = typeAt(ts, t)
-  if n.sort == "union" { return n.kids.some((m) => standsFor(ts, m, self)) }
-  if n.sort != "alias" && n.sort != "new" { return false }
+  if n.form == "union" { return n.kids.some((m) => standsFor(ts, m, self)) }
+  if n.form != "alias" && n.form != "new" { return false }
   const b = bodyOf(ts, t)
   return b >= 0 && standsFor(ts, b, self)
 }
@@ -661,8 +669,9 @@ function endless(decl: Decl, scope: Scope): boolean {
   for _p, i in decl.params {
     const seen: {[string]: boolean} = Map()
     const work: Step[] = [{ decl, param: i, grew: false }]
-    while work.length > 0 && !found {
-      const s = work.pop()!
+    while !found {
+      const s = work.pop()
+      if s == null { break }
       const key = s.decl.key
         + " "
         + intText(s.param)
@@ -720,7 +729,7 @@ function mentions(at: i32, name: string): boolean {
 // What `t` stands for with its names opened, or -1 where one is not read yet.
 function headOf(ts: Types, t: i32): i32 {
   let h = t
-  while h >= 0 && typeAt(ts, h).sort == "alias" { h = bodyOf(ts, h) }
+  while h >= 0 && typeAt(ts, h).form == "alias" { h = bodyOf(ts, h) }
   return h
 }
 
@@ -730,7 +739,7 @@ function headsOf(ts: Types, t: i32): i32[] | null {
   const h = headOf(ts, t)
   if h < 0 { return null }
   const n = typeAt(ts, h)
-  if n.sort != "union" { return [t] }
+  if n.form != "union" { return [t] }
   const out: i32[] = []
   for m in n.kids {
     const ms = headsOf(ts, m)
@@ -770,8 +779,8 @@ function readonlyOf(ts: Types, t: i32, at: i32, scope: Scope): i32 {
     const h = headOf(ts, t)
     if h == UNASKED { return h }
     const n = typeAt(ts, h)
-    if isContainer(n) { return node(ts, n.sort, "", [], [true], n.kids) }
-    if n.sort == "record" {
+    if isContainer(n) { return node(ts, n.form, "", [], [true], n.kids) }
+    if n.form == "record" {
       return node(
         ts,
         "record",
@@ -825,7 +834,7 @@ function intersection(ts: Types, at: i32, scope: Scope): i32 {
     )
   }
   if all == NEVER { return problem(scope, at, NO_VALUE) }
-  if bodyOf(ts, all) < 0 && typeAt(ts, all).sort == "alias" {
+  if bodyOf(ts, all) < 0 && typeAt(ts, all).form == "alias" {
     scope.reading.checks.push(() => {
       if shapeOf(ts, all) == NEVER { problem(scope, at, NO_VALUE) }
     })
@@ -846,7 +855,7 @@ function meet(
   const ops: i32[] = []
   for t in types { operandsOf(ts, t, ops) }
   if ops.length == 1 { return ops[0] }
-  ops.sort((a, b) => a < b)
+  ops.orderBy((a, b) => a < b)
   return whenRead(ts, "&", ops, at, scope, (in_) => {
     const self = aliasOf(ts, "&", ops)
     if open.includes(self) { return self }
@@ -875,7 +884,7 @@ function meet(
 
 function operandsOf(ts: Types, t: i32, out: i32[]) {
   const n = typeAt(ts, t)
-  if n.sort == "alias" && n.name == "&" {
+  if n.form == "alias" && n.name == "&" {
     for k in n.kids { operandsOf(ts, k, out) }
   } else if !out.includes(t) {
     out.push(t)
@@ -899,7 +908,7 @@ function meetOne(
   open: i32[],
 ): i32 {
   const records = ms.map((m) => typeAt(ts, headOf(ts, m)))
-  if !records.every((n) => n.sort == "record" && n.name == "") {
+  if !records.every((n) => n.form == "record" && n.name == "") {
     let met = ms[0]
     for m in ms { met = meetTwo(ts, met, m, at, scope) }
     return met
@@ -938,13 +947,13 @@ function meetTwo(ts: Types, a: i32, b: i32, at: i32, scope: Scope): i32 {
   if ha == UNASKED || ha == NEVER { return ha }
   const x = typeAt(ts, ha)
   const y = typeAt(ts, hb)
-  if isLiteral(x.sort) {
+  if isLiteral(x.form) {
     return if literalBase(ts, ha) == hb { a } else { NEVER }
   }
-  if isLiteral(y.sort) {
+  if isLiteral(y.form) {
     return if literalBase(ts, hb) == ha { b } else { NEVER }
   }
-  if x.sort != y.sort { return NEVER }
+  if x.form != y.form { return NEVER }
   if isContainer(x) {
     for c, i in x.kids {
       const d = y.kids[i]
@@ -972,7 +981,7 @@ function isRead(ts: Types, t: i32, seen: i32[]): boolean {
   if seen.includes(t) { return true }
   seen.push(t)
   const n = typeAt(ts, t)
-  if n.sort == "alias" || n.sort == "new" {
+  if n.form == "alias" || n.form == "new" {
     const b = bodyOf(ts, t)
     if b < 0 || !isRead(ts, b, seen) { return false }
   }

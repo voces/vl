@@ -7,7 +7,6 @@ import {
   indexOf,
   mapIndexed,
   some,
-  sort,
 } from "std:array"
 import { join as joinText } from "std:str"
 import {
@@ -18,6 +17,7 @@ import {
   I64,
   NEVER,
   NOTHING,
+  Split,
   TypeNode,
   Types,
   U8,
@@ -27,6 +27,9 @@ import {
   intText,
   isContainer,
   node,
+  orderBy,
+  orderedBy,
+  pairKey,
   setBody,
   sortOf,
   typeAt,
@@ -73,6 +76,8 @@ import {
   writtenUnion,
 } from "./types"
 
+export { Split } from "./table"
+
 // ── joins ───────────────────────────────────────────────────────────────────
 
 // An integer literal as an open numeral: a join gives it the type of a value it meets.
@@ -103,7 +108,7 @@ export function join(ts: Types, arms: i32[]): i32 {
   let found = t
   for key, self in q.names {
     const b = bodyOf(ts, self)
-    const ty = if typeAt(ts, b).sort == "union" { unionOf(ts, typeAt(ts, b).kids) } else { b }
+    const ty = if typeAt(ts, b).form == "union" { unionOf(ts, typeAt(ts, b).kids) } else { b }
     ts.joins[key] = ty
     if self == t { found = ty }
   }
@@ -126,7 +131,7 @@ function joinSet(ts: Types, q: Joining, arms: i32[]): i32 {
     }
   }
   if live.length > 1 { removeAt(live, live.findIndex((m) => m == NOTHING)) }
-  live.sort((a, b) => compareShapes(ts, shapeOf(ts, a), shapeOf(ts, b)) < 0)
+  live.orderBy((a, b) => compareShapes(ts, shapeOf(ts, a), shapeOf(ts, b)) < 0)
   if live.length < 2 { return if live.length == 0 { NEVER } else { live[0] } }
   const key = live.map((m) => intText(shapeOf(ts, m))).joinText(" ")
   const had = ts.joins[key] ?? q.names[key]
@@ -147,20 +152,28 @@ function removeAt(xs: i32[], at: i32) {
 function largest(ts: Types, live: i32[]): i32[] {
   let left = live
   for a in live {
-    if left.some((b) => b != a && adopts(ts, a, b)) {
+    if left.some(
+        (b) => b != a && adopts(ts, a, b) && (shares(ts, a, b) || !adopts(ts, b, a)),
+      ) {
       left = left.filter((b) => b != a)
     }
   }
   return left
 }
 
+// Whether an `a` that existed before can be read as a `b`. Two arms that could each be built as the
+// other keep the type that both can be shared at, or meet part by part.
+function shares(ts: Types, a: i32, b: i32): boolean {
+  return deliver(ts, a, b, false).how != "refused"
+}
+
 // Whether arm `a` takes the type of arm `b`: a record with nothing filled in, or a container that
 // is still open.
 function adopts(ts: Types, a: i32, b: i32): boolean {
-  const x = typeAt(ts, structure(ts, a))
-  const y = typeAt(ts, structure(ts, b))
-  if x.sort != y.sort { return false }
-  const may = match x.sort {
+  const x = armNode(ts, a)
+  const y = armNode(ts, b)
+  if x.form != y.form { return false }
+  const may = match x.form {
     "record" => y.name == "" && y.names.every((f) => x.names.includes(f))
     "list" | "map" | "set" => isOpen(ts, a, [])
     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "union" | "func" | "known" | "new" | "alias" | "knot" | "seen" | "proved" | "held" => false
@@ -184,7 +197,7 @@ function joinGroups(ts: Types, q: Joining, arms: i32[]): i32 {
 // The node of what a join reads of arm `m`: a value from a slot joins as the slot's written type.
 function armNode(ts: Types, m: i32): TypeNode {
   const n = typeAt(ts, structure(ts, m))
-  return if n.sort == "held" { typeAt(ts, structure(ts, n.kids[0])) } else { n }
+  return if n.form == "held" { typeAt(ts, structure(ts, n.kids[0])) } else { n }
 }
 
 // Whether two arms make one type of their parts' joins: records of the same fields with no literal
@@ -192,8 +205,8 @@ function armNode(ts: Types, m: i32): TypeNode {
 function meets(ts: Types, a: i32, b: i32): boolean {
   const x = armNode(ts, a)
   const y = armNode(ts, b)
-  if x.sort != y.sort || x.kids.length != y.kids.length { return false }
-  return match x.sort {
+  if x.form != y.form || x.kids.length != y.kids.length { return false }
+  return match x.form {
     "record" => x.name == ""
       && y.name == ""
       && x.names.every((f) => y.names.includes(f))
@@ -220,11 +233,11 @@ function joinGroup(ts: Types, q: Joining, group: i32[]): i32 {
     const parts = ns.map((x) => x.kids[i])
     // The result of a function is either's; one that returns nothing leaves nothing to read.
     kids.push(
-      if n.sort != "func" { joinSet(ts, q, parts) } else if parts.includes(VOID) { VOID } else { unionOf(ts, parts) },
+      if n.form != "func" { joinSet(ts, q, parts) } else if parts.includes(VOID) { VOID } else { unionOf(ts, parts) },
     )
   }
-  const marks = if n.sort == "func" { n.marks } else { n.marks.mapIndexed((_m, i) => ns.some((x) => x.marks[i])) }
-  return node(ts, n.sort, "", n.names, marks, kids)
+  const marks = if n.form == "func" { n.marks } else { n.marks.mapIndexed((_m, i) => ns.some((x) => x.marks[i])) }
+  return node(ts, n.form, "", n.names, marks, kids)
 }
 
 // Whether `t` has an element type or a number that nothing has settled yet.
@@ -234,7 +247,7 @@ function isOpen(ts: Types, t: i32, done: i32[]): boolean {
   done.push(s)
   const n = typeAt(ts, s)
   return s == NOTHING
-    || n.sort == "numeral"
+    || n.form == "numeral"
     || n.kids.some((c) => isOpen(ts, c, done))
 }
 
@@ -287,12 +300,17 @@ export function commonNumber(ts: Types, a: i32, b: i32): i32 {
 
 // ── tests ───────────────────────────────────────────────────────────────────
 
-// What a test leaves of a type: what the value is where the test holds and where it fails. `legal`
-// is false for a record no member can be known to be.
-export type Split = { yes: i32, no: i32, legal: boolean }
-
 // Splits `t` by `x is target`, `x == null` (a target of `null`) or `x == literal`.
 export function split(ts: Types, t: i32, target: i32): Split {
+  const key = pairKey(t, target)
+  const had = ts.splits[key]
+  if had != null { return had }
+  const s = splitFresh(ts, t, target)
+  ts.splits[key] = s
+  return s
+}
+
+function splitFresh(ts: Types, t: i32, target: i32): Split {
   const yes: i32[] = []
   const no: i32[] = []
   const ms = membersOf(ts, t)
@@ -321,7 +339,7 @@ export function split(ts: Types, t: i32, target: i32): Split {
   }
   const legal = qs.every((x) => {
     const n = typeAt(ts, structure(ts, x))
-    return n.sort != "record"
+    return n.form != "record"
       || !ms.some((m) => isRecordArm(ts, m))
       || ms.some((m) => hasFields(ts, m, n))
   })
@@ -372,7 +390,7 @@ export function splitByField(
 function literalAt(ts: Types, ms: i32[], m: i32, x: i32): i32 {
   const lit = shapeOf(ts, x)
   const own = shapeOf(ts, m)
-  if typeAt(ts, lit).sort != "intLit" || !isNumber(own) { return -1 }
+  if typeAt(ts, lit).form != "intLit" || !isNumber(own) { return -1 }
   const has = ms.map((o) => shapeOf(ts, o))
   const base = literalBase(ts, lit)
   if has.some((o) => literalBase(ts, o) == base) {
@@ -441,7 +459,7 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
     }
   }
   if ops.length == 1 { return ops[0] }
-  ops.sort((a, b) => compareShapes(ts, a, b) < 0)
+  ops.orderBy((a, b) => compareShapes(ts, a, b) < 0)
   const self = aliasOf(ts, "met", ops)
   if ts.bodies[self] >= 0 { return ts.bodies[self] }
   if w.made.includes(self) { return self }
@@ -453,7 +471,7 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
     const met: {[string]: boolean} = Map()
     for c in choices {
       for m in shapeMembers(ts, t) {
-        const next = if c.includes(m) { c } else { c.concat([m]).sorted((a, b) => a < b) }
+        const next = if c.includes(m) { c } else { c.concat([m]).orderedBy((a, b) => a < b) }
         const key = next.map((x) => intText(x)).joinText(" ")
         if !met.has(key) { longer.push(next) }
         met[key] = true
@@ -463,7 +481,7 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
   }
   const out: i32[] = []
   for c in choices {
-    c.sort((a, b) => compareShapes(ts, a, b) < 0)
+    c.orderBy((a, b) => compareShapes(ts, a, b) < 0)
     const m = meetOne(ts, c, w)
     if m == NEVER || out.includes(m) { continue }
     out.push(m)
@@ -485,7 +503,7 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
 function meetOne(ts: Types, ms: i32[], w: Overlap): i32 {
   if ms.length == 1 { return ms[0] }
   const ns = ms.map((m) => typeAt(ts, structure(ts, m)))
-  if !ns.every((n) => n.sort == "record" && n.name == "") {
+  if !ns.every((n) => n.form == "record" && n.name == "") {
     // The narrowest, or a container of what two containers both hold.
     let met = ms[0]
     for m in ms {
@@ -533,7 +551,7 @@ function meetParts(ts: Types, a: i32, b: i32, w: Overlap): i32 {
   const parts = x.kids.mapIndexed((k, i) => meet(ts, [k, y.kids[i]], w))
   // An empty one is both.
   if parts.includes(NEVER) { return b }
-  return node(ts, x.sort, "", [], [x.marks[0] && y.marks[0]], parts)
+  return node(ts, x.form, "", [], [x.marks[0] && y.marks[0]], parts)
 }
 
 // Whether member `m` is no wider than `x` with nothing to prove: it keeps its own type.
@@ -555,7 +573,7 @@ function isRecordArm(ts: Types, m: i32): boolean {
 function hasFields(ts: Types, m: i32, y: TypeNode): boolean {
   return readAt(ts, m).some((k) => {
     const n = typeAt(ts, structure(ts, k))
-    return n.sort == "record" && y.names.every((f) => n.names.includes(f))
+    return n.form == "record" && y.names.every((f) => n.names.includes(f))
   })
 }
 
@@ -564,7 +582,7 @@ function hasFields(ts: Types, m: i32, y: TypeNode): boolean {
 // The type of reading field `name` of a value of type `t`, or -1 where a member has no such field.
 export function fieldOf(ts: Types, t: i32, name: string): i32 {
   return partOf(ts, t, (n) => {
-    const at = if n.sort == "record" { n.names.indexOf(name) } else { -1 }
+    const at = if n.form == "record" { n.names.indexOf(name) } else { -1 }
     return if at < 0 { -1 } else { n.kids[at] }
   })
 }
@@ -580,27 +598,27 @@ export function elementOf(ts: Types, t: i32): i32 {
 
 // The type of a map's key, or -1.
 export function keyOf(ts: Types, t: i32): i32 {
-  return partOf(ts, t, (n) => if n.sort == "map" { n.kids[0] } else { -1 })
+  return partOf(ts, t, (n) => if n.form == "map" { n.kids[0] } else { -1 })
 }
 
 function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
   const out: i32[] = []
   for m in membersOf(ts, t) {
     const n = typeAt(ts, m)
-    if n.sort == "seen" || n.sort == "proved" {
+    if n.form == "seen" || n.form == "proved" {
       const own = partOf(ts, n.kids[0], part)
       const known = partOf(ts, n.kids[1], part)
       if known < 0 { return -1 }
       // A record held in a slot may have a field its written type does not say.
       if own < 0 { out.push(known) }
-      else if n.sort == "seen" { out.push(seenPart(ts, own, known)) }
+      else if n.form == "seen" { out.push(seenPart(ts, own, known)) }
       else { out.push(split(ts, own, slotOf(ts, known)).yes) }
       continue
     }
     const p = part(
       typeAt(
         ts,
-        structure(ts, if n.sort == "held" { n.kids[0] } else { m }),
+        structure(ts, if n.form == "held" { n.kids[0] } else { m }),
       ),
     )
     if p < 0 { return -1 }

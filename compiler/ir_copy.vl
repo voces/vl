@@ -1,0 +1,361 @@
+// Copies of a run of an IR body, each with temps and labels of its own, its loop's variable read as
+// a constant or as the variable plus an offset. The loop writers (`ir_loops.vl`) place them.
+import {
+  IrFn,
+  IrNode,
+  OImm,
+  OVar,
+  Opnd,
+  OpndMap,
+  RListGet,
+  RPrimOp,
+  Rhs,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  irNodeNew,
+  irOutVarOf,
+  irRhsOpnds,
+  irRhsWith,
+  irRowRepOf,
+  irSpanNoteKind,
+  irVarHeapNote,
+  irVarNew,
+  irVarRowNote,
+  oiOf,
+  ovOf,
+} from "./ir"
+import { immCmpFold, immFold } from "./ir_fold"
+
+// One copy: variable `cpV` read as `cpAs`, or where that is null as `cpV + cpK`; what each
+// variable, label and node of the run is in the copy; and what gives an unused label.
+export type RunCopy = {
+  // The function the run is in, and whether its locals too have copies (`f`'s own don't).
+  cpFrom: IrFn,
+  cpLocals: boolean,
+  cpV: i32,
+  cpAs: Opnd | null,
+  cpK: i32,
+  cpVar: {[i32]: Opnd},
+  cpLab: {[i32]: i32},
+  cpNode: {[i32]: i32},
+  cpLabNew: () => i32,
+}
+
+// Copies statements `ids` of `cp.cpFrom` into `f`, onto `out`, each a kind `irRhsWith` rebuilds.
+export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
+  const e = cp.cpFrom
+  // What a bounds check leaves the access after it: its index, and a store's value where that too
+  // is the variable.
+  let held: Opnd | null = null
+  let heldSrc: Opnd | null = null
+  for id, j in ids {
+    const n = e.irNodes[id]
+    // A bounds check and the access after it share one `v + k`, as the bounds-check pass needs.
+    const access = n is SListSet || n is SLet && n.lRhs is RListGet
+    const pair = if access { held } else { null }
+    const pairSrc = if access { heldSrc } else { null }
+    held = null
+    heldSrc = null
+    let reads = 0
+    const g = (o: Opnd): Opnd => {
+      if !(o is OVar) || o.ov < 0 { return o }
+      if o.ov != cp.cpV { return cp.cpVar[o.ov] ?? o }
+      const as = cp.cpAs
+      if as != null { return as }
+      if cp.cpK == 0 { return o }
+      reads = reads + 1
+      if pair != null && reads == 1 { return pair }
+      if pairSrc != null { return pairSrc }
+      if !(n is SBoundsCheck) || j + 1 >= ids.length {
+        return sumNew(f, cp, id, reads, out)
+      }
+      const s = sumNew(f, cp, ids[j + 1], 1, out)
+      const to = e.irNodes[ids[j + 1]]
+      if to is SListSet && to.lsSrc is OVar && to.lsSrc.ov == cp.cpV {
+        heldSrc = sumNew(f, cp, ids[j + 1], 2, out)
+      }
+      held = s
+      return s
+    }
+    // What a statement yields waits on the stack: each copy has its own, unless it is declared.
+    const o = irOutVarOf(n)
+    if o >= 0 && e.irVars[o].vSlot < 0 { varCopy(f, cp, o, true) }
+    if n is SIf && n.siOut < 0 && !n.siAtDst {
+      // A test of a constant leaves the arm it takes.
+      const q = g(n.siCond)
+      if q is OImm {
+        f.irLeftOut = true
+        copyRun(f, cp, if q.oiBits != 0 { n.siThen } else { n.siElse }, out)
+        continue
+      }
+    }
+    const r = rhsOf(n)
+    const w = if r == null { null } else { irRhsWith(r, { omAt: g }) }
+    if (
+      n is SLet
+      && w is RPrimOp
+      && cp.cpAs != null
+      && w.poArgs.length == 2
+      && e.irVars[n.lDst].vKind == "temp"
+    ) {
+      const rep = e.irVars[n.lDst].vRep
+      const a = w.poArgs[0]
+      const b = w.poArgs[1]
+      const k = immCmpFold(w.poOp, a, b, rep) ?? immFold(w.poOp, a, b)
+      if k is OImm && k.oiRep == rep {
+        cp.cpVar[n.lDst] = k
+        continue
+      }
+    }
+    if n is SBr
+      && (cp.cpLab[n.brLabel] ?? -1) < 0
+      && cp.cpAs == null
+      && cp.cpK != 0 {
+      // A branch out of the copy leaves the variable at the trip's own value.
+      const a: IrNode = { asDst: cp.cpV, asSrc: g(ovOf(cp.cpV)) }
+      out.push(irNodeNew(f, a, -1, e.irNodeRep[id], e.irNodeAt[id]))
+    }
+    // A label is the copy's only inside its own statement.
+    const own = if n is SBlock { [n.bkLabel] } else if n is SLoop { [n.lpLabel] } else if n is SForIn { [n.xfBrk, n.xfCont] } else { [] }
+    const was = own.map((l) => cp.cpLab[l] ?? -1)
+    const c = nodeWith(f, cp, n, w, { omAt: g })
+    for l, i in own { cp.cpLab[l] = was[i] }
+    const to = irNodeNew(f, c, e.irNodeTy[id], e.irNodeRep[id], e.irNodeAt[id])
+    cp.cpNode[id] = to
+    const site = e.irSiteArmAt[id]
+    if site != null { f.irSiteArmAt[to] = site }
+    out.push(to)
+  }
+}
+
+function rhsOf(n: IrNode): Rhs | null {
+  return if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+}
+
+// Statement `n` in copy `cp`: its right side `w`, its operands as `g` reads them, its variables and
+// labels the copy's.
+function nodeWith(
+  f: IrFn,
+  cp: RunCopy,
+  n: IrNode,
+  w: Rhs | null,
+  m: OpndMap,
+): IrNode {
+  const g = m.omAt
+  const dst = (v: i32): i32 => varCopy(f, cp, v, false)
+  const lab = (l: i32): i32 => {
+    const x = cp.cpLabNew()
+    cp.cpLab[l] = x
+    return x
+  }
+  const run = (ids: i32[]): i32[] => {
+    const out: i32[] = []
+    copyRun(f, cp, ids, out)
+    return out
+  }
+  const runs = (bs: i32[][]): i32[][] => bs.map((b) => run(b))
+  return match n {
+    SLet => { lDst: dst(n.lDst), lRhs: w ?? n.lRhs }
+    SEffect => { efRhs: w ?? n.efRhs }
+    SAssign => { asDst: dst(n.asDst), asSrc: g(n.asSrc) }
+    SListSet => { lsV: g(n.lsV), lsIx: g(n.lsIx), lsSrc: g(n.lsSrc), lsProven: n.lsProven }
+    SBoundsCheck => { bcV: g(n.bcV), bcIx: g(n.bcIx) }
+    SSetField => { sfV: g(n.sfV), sfIx: n.sfIx, sfSrc: g(n.sfSrc), sfPark: n.sfPark }
+    SGlobalSet => { gsSym: n.gsSym, gsSrc: g(n.gsSrc) }
+    SReturn => { rtHas: n.rtHas, rtV: g(n.rtV) }
+    SDrop => { dpV: g(n.dpV) }
+    SBr => {
+      const to = cp.cpLab[n.brLabel] ?? -1
+      return {
+        brLabel: if to >= 0 { to } else { n.brLabel },
+        brHas: n.brHas,
+        brVal: g(n.brVal),
+      }
+    }
+    SIf => {
+      siCond: g(n.siCond),
+      siThen: run(n.siThen),
+      siElse: run(n.siElse),
+      siOut: dst(n.siOut),
+      siElseKw: n.siElseKw,
+      siJoin: n.siJoin,
+      siJoinNul: n.siJoinNul,
+      siAtDst: n.siAtDst,
+    }
+    SBlock => { bkLabel: lab(n.bkLabel), bkBody: run(n.bkBody), bkOut: dst(n.bkOut) }
+    SLoop => { lpLabel: lab(n.lpLabel), lpBody: run(n.lpBody) }
+    SRawOp => { srOp: n.srOp, srHeap: n.srHeap, srArgs: n.srArgs.map(g), srImm: n.srImm }
+    SIntSwitch => {
+      isTail: n.isTail,
+      isOut: dst(n.isOut),
+      isOn: g(n.isOn),
+      isWide: n.isWide,
+      isLo: n.isLo,
+      isTable: n.isTable,
+      isArms: runs(n.isArms),
+      isElse: run(n.isElse),
+    }
+    SArmSite => {
+      saOps: n.saOps.map(g),
+      saVars: n.saVars.map(dst),
+      saIdx: dst(n.saIdx),
+      saAt: n.saAt,
+      saStash: n.saStash,
+      saArms: runs(n.saArms),
+      saOut: dst(n.saOut),
+    }
+    SArmWrite => {
+      awV: g(n.awV),
+      awVars: n.awVars.map(dst),
+      awAt: n.awAt,
+      awArms: runs(n.awArms),
+    }
+    SForIn => {
+      xfList: g(n.xfList),
+      xfVar: n.xfVar,
+      xfVar2: n.xfVar2,
+      xfBrk: lab(n.xfBrk),
+      xfCont: lab(n.xfCont),
+      xfBody: run(n.xfBody),
+      xfAt: n.xfAt,
+      xfMap: n.xfMap,
+      xfMapNonNull: n.xfMapNonNull,
+      xfVals: n.xfVals,
+      xfKeyRep: n.xfKeyRep,
+      xfKeyCode: n.xfKeyCode,
+      xfRow: n.xfRow,
+      xfPairVal: n.xfPairVal,
+      xfSnap: n.xfSnap,
+      xfSlots: n.xfSlots,
+      xfHoist: n.xfHoist,
+    }
+    STrap => n
+  }
+}
+
+// Variable `v` in copy `cp`: a temp has its own there, laid out alike; any other only where `own`.
+function varCopy(f: IrFn, cp: RunCopy, v: i32, own: boolean): i32 {
+  const e = cp.cpFrom
+  const had = cp.cpVar[v]
+  if had is OVar && !own { return had.ov }
+  if v < 0 || !own && !cp.cpLocals && e.irVars[v].vKind != "temp" { return v }
+  const x = e.irVars[v]
+  const t = irVarNew(f, x.vRep, x.vTy, x.vKind, -1)
+  cp.cpVar[v] = ovOf(t)
+  irVarLike(f, t, e, v)
+  return t
+}
+
+// Lays variable `v` of `f` out as variable `w` of `g` is.
+export function irVarLike(f: IrFn, v: i32, g: IrFn, w: i32) {
+  const row = g.irVarRow[w] ?? -1
+  if row >= 0 { irVarRowNote(f, v, row, irRowRepOf(g, row)) }
+  irVarHeapNote(f, v, g.irVarHeap[w] ?? -1)
+  const lr = g.irListRow[w]
+  if lr != null { f.irListRow[v] = lr }
+  const box = g.irBoxTy[w]
+  if box != null { f.irBoxTy[v] = box }
+  if g.irPushRecv.has(w) { f.irPushRecv[v] = true }
+}
+
+// Lets `v + k` of copy `cp` for the `nth` read of `v` by original node `id`, before what builds the
+// operands after that read: the stack holds operands in the order their lets stand.
+function sumNew(f: IrFn, cp: RunCopy, id: i32, nth: i32, out: i32[]): Opnd {
+  const n = f.irNodes[id]
+  const r = rhsOf(n)
+  const os = if r != null { irRhsOpnds(r) } else if n is SListSet { [n.lsV, n.lsIx, n.lsSrc] } else if n is SSetField { [n.sfV, n.sfSrc] } else { [] }
+  let seen = 0
+  let to = out.length
+  for o in os {
+    if !(o is OVar) { continue }
+    if o.ov == cp.cpV { seen = seen + 1 }
+    else if seen >= nth { to = treeStart(f, cp.cpVar[o.ov] ?? o, out, to) }
+  }
+  const x = f.irVars[cp.cpV]
+  const t = ovOf(irVarNew(f, x.vRep, x.vTy, "temp", -1))
+  const l: IrNode = {
+    lDst: t.ov,
+    lRhs: {
+      poOp: "add",
+      poArgs: [ovOf(cp.cpV), oiOf(x.vRep, cp.cpK as i64)],
+    },
+  }
+  const after = out.slice(to, out.length)
+  while out.length > to { out.pop() }
+  out.push(irNodeNew(f, l, x.vTy, x.vRep, f.irNodeAt[id]))
+  for a in after { out.push(a) }
+  return t
+}
+
+// The first position in `out`, at most `to`, of the statements that build operand `o`.
+function treeStart(f: IrFn, o: Opnd, out: i32[], to: i32): i32 {
+  let k = out.length - 1
+  while o is OVar && k >= 0 {
+    const l = f.irNodes[out[k]]
+    if l is SLet && l.lDst == o.ov || irOutVarOf(l) == o.ov {
+      let first = if k < to { k } else { to }
+      const xs = if l is SLet { irRhsOpnds(l.lRhs) } else if l is SIf { [l.siCond] } else { [] }
+      for x in xs { first = treeStart(f, x, out, first) }
+      return first
+    }
+    k = k - 1
+  }
+  return to
+}
+
+// The source spans `from` until `to` over the nodes copy `cp` took, over their copies.
+export function copySpans(f: IrFn, cp: RunCopy, from: i32, to: i32) {
+  for i in from until to {
+    const a = cp.cpNode[f.irSpanFirst[i]] ?? -1
+    const b = cp.cpNode[f.irSpanLast[i]] ?? -1
+    if a >= 0 && b >= 0 {
+      irSpanNoteKind(f, f.irSpanAst[i], a, b, f.irSpanKind[i])
+    }
+  }
+}
+
+// Points what `f` reads again by syntax node at the variables of copy `cp`, which replaces its run.
+export function copyRereads(f: IrFn, cp: RunCopy) {
+  const g = (o: Opnd): Opnd => if o is OVar { cp.cpVar[o.ov] ?? o } else { o }
+  for k in f.irReadVar.keys() {
+    const o = cp.cpVar[f.irReadVar[k] ?? -1]
+    if o is OVar { f.irReadVar[k] = o.ov }
+  }
+  for m in [f.irReadAgain, f.irReadBoxed, f.irReadElem] {
+    for k in m.keys() {
+      const x = m[k]
+      const w = if x == null { null } else { irRhsWith(x, { omAt: g }) }
+      if w != null { m[k] = w } else { f.irLeftOut = true }
+    }
+  }
+  for k in f.irReadOpt.keys() {
+    const x = f.irReadOpt[k]
+    if x != null {
+      f.irReadOpt[k] = { orV: g(x.orV), orAt: x.orAt, orTag: x.orTag }
+    }
+  }
+  for k in f.irIdxRowAt.keys() {
+    const to = cp.cpNode[f.irIdxRowAt[k] ?? -1]
+    if to != null {
+      f.irIdxRowAt[k] = to
+      f.irRowOpens[to] = true
+    }
+  }
+}

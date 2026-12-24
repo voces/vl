@@ -113,7 +113,7 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_fit_rules.vl:cexZeroDivisorsSettled` (the same over a literal tree, at its settled
   width),
   `compiler/check_num_adopt.vl:castTreeSettle` (a radix tree's value under a cast to a float),
-  `compiler/ir_inline.vl:immFold` (a kept tree's value at its width, over immediates),
+  `compiler/ir_fold.vl:immFold` (a kept tree's value at its width, over immediates),
   `compiler/check_fit_rules.vl:cexDeliver` (admission at a width),
   `compiler/check_types.vl:intLitTextBaseTy` (a literal's base type, its sign included),
   `compiler/check_num_lits.vl:radixPinWidth` (the width a radix pattern is read at, through

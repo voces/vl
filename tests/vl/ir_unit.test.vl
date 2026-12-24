@@ -5,14 +5,17 @@
 import { expect, fail, it } from "std:test"
 import { readTextFile, writeFile } from "std:fs"
 import { ProcessOutput, runProgram } from "std:process"
+import { filled } from "std:array"
 import { decodeUtf8Lossy } from "std:utf8"
 import { env, scratchDir } from "./support/harness"
 import {
   N,
   add,
   body,
+  br,
   bytes,
   callOf,
+  count,
   done,
   each,
   elem,
@@ -43,6 +46,7 @@ import {
   stmt,
   str,
   text,
+  walked,
   widen,
 } from "./support/ir_unit_build"
 import {
@@ -55,7 +59,7 @@ import {
   ovOf,
   sIf,
 } from "../../compiler/ir"
-import { UnitCode, repMint, repReserve, repSet } from "../../compiler/ir_unit"
+import { repMint, repReserve, repSet } from "../../compiler/ir_unit"
 import { runtimeType, unitCode } from "../../compiler/ir_unit"
 import { unitType, unitTypeSet, unitsOpen } from "../../compiler/ir_unit"
 import {
@@ -76,7 +80,7 @@ import { repStoreNote } from "../../compiler/ir_rep_store"
 
 // ── the reps, and their heap types: every index is below 64, one byte ──
 
-// The host's functions, then this file's: the first nine of these are exported, each from an i32 to an
+// The host's functions, then this file's: the first twenty of these are exported, each from an i32 to an
 // i32. The last three are `twice`, called through a table; `digits`, `std:fmt`'s place for an integer's
 // text; and `down`, which returns nothing.
 const HOST = [
@@ -98,17 +102,28 @@ const NAMES = [
   "numbers",
   "fails",
   "says",
+  "few",
+  "wraps",
+  "turns",
+  "copies",
+  "walk",
+  "calls",
+  "early",
+  "once",
+  "nested",
+  "least",
+  "grown",
   "twice",
   "digits",
   "down",
 ]
-const EXPORTS = 9
+const EXPORTS = 20
 const FUNCS = [...HOST, ...NAMES]
 type Reps = {
   i: i32, b: i32, s: i32, env: i32, fn: i32,
   pair: i32, pairs: i32, pairTy: i32,
   node: i32, nodeN: i32, nodeTy: i32,
-  either: i32, sigTy: i32,
+  either: i32, sigTy: i32, ints: i32,
   l: i32, d: i32, f: i32, u8: i32, bytes: i32, none: i32,
 }
 
@@ -135,6 +150,13 @@ function open(pad: i32): Reps {
   const back = own("pairs back", pairs, "80 0 94 99 \{pairTy} 1")
   const wrap = own("pairs", pairs, "80 0 95 3 100 \{back} 1 127 1 127 1")
   repStoreNote(pairs, wrap, back)
+  const ints = repMint({ rlsElem: i })
+  const intsBack = own("ints back", ints, "80 0 94 127 1")
+  repStoreNote(
+    ints,
+    own("ints", ints, "80 0 95 3 100 \{intsBack} 1 127 1 127 1"),
+    intsBack,
+  )
   // `{ v: i32, next: itself | null }`, whose rep is asked for before its fields are known.
   const node = repReserve()
   const nodeN = repMint({ rnInner: node, rnDisc: 1 })
@@ -177,6 +199,7 @@ function open(pad: i32): Reps {
     nodeTy,
     either,
     sigTy,
+    ints,
   }
 }
 let R = open(0)
@@ -297,6 +320,117 @@ function build(name: string): IrFn {
         },
       ),
     )
+  } else if name == "few" {
+    // Eight known turns, the variable read after them.
+    count(i, k(0), k(8), () => {
+      const bit = prim(R.i, "and", prim(R.i, "shr", N, ovOf(i)), k(1))
+      set(sum, add(ovOf(sum), prim(R.i, "mul", bit, add(ovOf(i), k(1)))))
+    })
+    ret(add(prim(R.i, "mul", ovOf(sum), k(100)), ovOf(i)))
+  } else if name == "wraps" {
+    // Its test never fails: only the `break` ends it.
+    count(
+      i,
+      k(2147483644),
+      k(2147483647),
+      () => quit(prim(R.b, "eq", ovOf(i), k(2147483647))),
+      "le",
+    )
+    ret(ovOf(i))
+  } else if name == "turns" {
+    count(
+      i,
+      k(0),
+      N,
+      () => set(sum, add(prim(R.i, "mul", ovOf(sum), k(3)), ovOf(i))),
+    )
+    ret(ovOf(sum))
+  } else if name == "copies" {
+    const from = local(R.ints)
+    const to = local(R.ints)
+    set(from, empty(R.ints))
+    set(to, empty(R.ints))
+    count(i, k(0), N, () => {
+      const x = prim(R.i, "mul", ovOf(i), k(3))
+      push(from, x)
+      push(to, k(1))
+    })
+    count(i, k(0), N, () => {
+      const x = elem(R.i, from, ovOf(i))
+      stmt({ bcV: ovOf(to), bcIx: ovOf(i) })
+      stmt({ lsV: ovOf(to), lsIx: ovOf(i), lsSrc: x, lsProven: false })
+    })
+    const n = local(R.i)
+    set(n, len(to))
+    count(
+      i,
+      k(0),
+      ovOf(n),
+      () => set(sum, add(ovOf(sum), elem(R.i, to, ovOf(i)))),
+    )
+    ret(ovOf(sum))
+  } else if name == "walk" {
+    const e = local(R.i)
+    const run = body(() => {
+      const over = prim(R.b, "gt", ovOf(e), k(3))
+      const twice = body(() => set(sum, add(ovOf(sum), ovOf(e))))
+      stmt(sIf(over, twice, [], -1, false))
+      set(sum, add(ovOf(sum), prim(R.i, "mul", ovOf(e), N)))
+    })
+    expect(walked(run, e, [3, 1, 4])).toBeTrue()
+    expect(walked(run, e, filled(17, 0))).toBeFalse()
+    expect(walked([], local(R.s), [1])).toBeFalse()
+    ret(ovOf(sum))
+  } else if name == "calls" {
+    count(
+      i,
+      k(0),
+      k(4),
+      () => set(sum, add(ovOf(sum), let_(R.i, call(R.i, "few", [R.i], [ovOf(i)])))),
+    )
+    ret(ovOf(sum))
+  } else if name == "early" || name == "once" {
+    // Close to a counting loop, and not one: the step's sum made too early, and a last branch out.
+    set(i, k(0))
+    const early = name == "early"
+    const all = body(() => {
+      const go = prim(R.b, "lt", ovOf(i), k(4))
+      stmt(sIf(go, [], body(() => br(0)), -1, true))
+      if !early { set(sum, add(ovOf(sum), k(5))) }
+      const t = add(ovOf(i), k(1))
+      if early { set(sum, add(ovOf(sum), k(5))) }
+      set(i, t)
+      br(if early { 1 } else { 0 })
+    })
+    const lp = body(() => stmt({ lpLabel: 1, lpBody: all }))
+    stmt({ bkLabel: 0, bkBody: lp, bkOut: -1 })
+    ret(add(prim(R.i, "mul", ovOf(sum), k(100)), ovOf(i)))
+  } else if name == "nested" {
+    // Both loops have labels 0 and 1; the `break` after the inner one leaves the outer.
+    const j = local(R.i)
+    count(i, k(0), k(4), () => {
+      count(j, k(0), k(3), () => set(sum, add(ovOf(sum), ovOf(j))))
+      quit(prim(R.b, "eq", ovOf(i), k(2)))
+    })
+    ret(add(prim(R.i, "mul", ovOf(sum), k(100)), ovOf(i)))
+  } else if name == "least" {
+    // The bound's bits are the least `i32`'s, written unsigned.
+    count(i, N, oiOf(R.i, 2147483648), () => {
+      set(sum, add(ovOf(sum), k(1)))
+      quit(prim(R.b, "gt", ovOf(i), k(1000)))
+    })
+    ret(add(prim(R.i, "mul", ovOf(sum), k(100)), ovOf(i)))
+  } else if name == "grown" {
+    // Known turns that grow a string.
+    const s = local(R.s)
+    set(s, text(""))
+    count(i, k(0), k(3), () => {
+      const parts = [ovOf(s), widen(R.l, 1, 3, ovOf(i)), text(",")]
+      set(s, grow("g", false, false, parts, [false, true, false]))
+    })
+    const whole = str(R.b, "eq", [ovOf(s), text("0,1,2,")])
+    stmt(sIf(whole, body(() => ret(k(1))), [], -1, false))
+    ret(k(0))
   } else if name == "joins" {
     // "n=0,n=1,…", grown in one buffer per call, and "<<…", grown at its start in one that every call
     // shares; compared with a literal of either side, short, long and empty.
@@ -550,9 +684,10 @@ function run(m: u8[], args: i32[]): string {
 
 it("runs functions built by hand", () => {
   // The second module starts afresh: its helpers and types are its own.
+  let store = unitStoreNew()
   for pad in [0, 2] {
     R = open(pad)
-    const store = unitStoreNew()
+    store = unitStoreNew()
     const m = module(store, NAMES.map((n) => made(store, n)))
     expect(run(m, [0, 10])).toEqual(
       "lists 0 1090\ntexts 2 1131\nchain 0 45\neither 3 7\nvalued 0 2380\n"
@@ -560,7 +695,8 @@ it("runs functions built by hand", () => {
         + "joins -1 111\nnumbers 1005 1715\nfails 0 of 0 10 of 5\n"
         + "  0\n  false\n  hé \"x\"\n  0\n  0.5\n  null\n  hi\n  <deabc\n"
         + "  10\n  true\n  hé \"x\"\n  100000000000\n  10.5\n  null\n  hi\n  <deabc\n"
-        + "says 0 10\n",
+        + "says 0 10\n"
+        + "few 8 608\nwraps 2147483647 2147483647\nturns 0 14757\ncopies 0 135\nwalk 4 84\ncalls 632 632\nearly 2004 2004\nonce 501 501\nnested 902 902\nleast 0 10\ngrown 1 1\n",
     )
   }
   // A returned call takes its tail form, through a function value and directly; a slot is found.
@@ -573,6 +709,24 @@ it("runs functions built by hand", () => {
   expect(seen("valued").includes("type \{R.sigTy} 19")).toBeTrue()
   expect(seen("valued").includes("slot 1 65")).toBeTrue()
   expect(seen("twice").includes("func \{HOST.length} 18")).toBeTrue()
+  // How many loops each has: none for known turns and constants, two for a counting loop or a list's
+  // sum, one with a block copy before it for a list's copy, one where the turns call.
+  let shape = ""
+  for at in NAMES.indexOf("few") until EXPORTS {
+    const c = unitCode(build(NAMES[at]))
+    const loops = c.ucCode.map((x) => "\{x}").join(" ").split(" 3 64 ").length
+      - 1
+    shape = shape + "\{NAMES[at]} \{loops}"
+    const copies = store.usKept[NAMES[at]]?.kuHoles?.some(
+      (h) => h.hoName[0] == 'c',
+    )
+      ?? false
+    if copies { shape = shape + " block copy" }
+    shape = shape + "\n"
+  }
+  expect(shape).toEqual(
+    "few 0\nwraps 2\nturns 2\ncopies 4 block copy\nwalk 0\ncalls 1\nearly 1\nonce 1\nnested 0\nleast 1\ngrown 0\n",
+  )
 })
 
 it("gives a module the same bytes whichever functions were kept", () => {
