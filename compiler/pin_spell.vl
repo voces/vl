@@ -1,6 +1,7 @@
 // The naming rule's one producer: the spelling an instance's pin takes from its canonical type
 // alone (architecture-target-2026-10.md §3.4). It names each parameter's pin it can spell (`monoPinRespell`), and
 // closes each pin's own type, the column the instance key reads its row class from.
+import { i32ListHas } from "./listutil"
 import {
   T,
   TY_BOOL,
@@ -53,27 +54,27 @@ import { tyHasTyVar } from "./tyquery"
 // name, every other type by its structural spelling with union members sorted and records inside
 // by row name. "" for an open type or a part no annotation can spell.
 export function monoPinSpellOf(ty: i32): string {
-  return monoPinSpellAt(ty, PS_ROWS)
+  return monoPinSpellAt(ty, PS_ROWS, [])
 }
 
 // `monoPinSpellOf`, with a record that has no row spelled as its fields: the spelling a pin that
 // names no row takes.
 export function monoPinSpellShaped(ty: i32): string {
-  return monoPinSpellAt(ty, PS_SHAPES)
+  return monoPinSpellAt(ty, PS_SHAPES, [])
 }
 
 // `monoPinSpellShaped`, with a record whose row is an anonymous `#anon` handle also spelled as
 // its fields, at any depth: a name a spelling reader can parse back.
 export function monoPinSpellNoAnon(ty: i32): string {
-  return monoPinSpellAt(ty, PS_FIELDS)
+  return monoPinSpellAt(ty, PS_FIELDS, [])
 }
 
 // Record `t` spelled as its fields, in their declared order; "" when a field has no spelling.
-function monoPinSpellObjFields(t: TyObj, mode: i32): string {
+function monoPinSpellObjFields(t: TyObj, mode: i32, on: i32[]): string {
   const fs: string[] = []
   let i = 0
   while i < t.objFieldNames.length && i < t.objFieldTypes.length {
-    const f = monoPinSpellAt(t.objFieldTypes[i], mode)
+    const f = monoPinSpellAt(t.objFieldTypes[i], mode, on)
     if f == "" { return "" }
     fs.push(t.objFieldNames[i] + ":" + f)
     i = i + 1
@@ -87,9 +88,18 @@ const PS_ROWS = 0
 const PS_SHAPES = 1
 const PS_FIELDS = 2
 
-// `monoPinSpellOf` under `mode`.
-function monoPinSpellAt(ty: i32, mode: i32): string {
-  if ty < 0 || ty >= T.tys.length || tyHasTyVar(ty) { return "" }
+// `monoPinSpellOf` under `mode`; `on` is the types being spelled, and one met again has no spelling.
+function monoPinSpellAt(ty: i32, mode: i32, on: i32[]): string {
+  if ty < 0 || ty >= T.tys.length || tyHasTyVar(ty) || i32ListHas(on, ty) {
+    return ""
+  }
+  on.push(ty)
+  const s = monoPinSpellGo(ty, mode, on)
+  on.pop()
+  return s
+}
+
+function monoPinSpellGo(ty: i32, mode: i32, on: i32[]): string {
   const t = tyAt(ty)
   match t {
     TyObj => {
@@ -97,7 +107,7 @@ function monoPinSpellAt(ty: i32, mode: i32): string {
       if r >= 0 && r < sNames.length {
         const rn = monoPinSpellRowName(ty, r)
         if mode == PS_FIELDS && strContains(rn, "#anon") {
-          return monoPinSpellObjFields(t, mode)
+          return monoPinSpellObjFields(t, mode, on)
         }
         return rn
       }
@@ -108,12 +118,12 @@ function monoPinSpellAt(ty: i32, mode: i32): string {
       const vr = repVariantShapeRowOf(ty)
       if vr >= 0 && vr < uVariants.length {
         if mode == PS_FIELDS && strContains(uVariants[vr], "#anon") {
-          return monoPinSpellObjFields(t, mode)
+          return monoPinSpellObjFields(t, mode, on)
         }
         return uVariants[vr]
       }
       if mode == PS_ROWS { return "" }
-      return monoPinSpellObjFields(t, mode)
+      return monoPinSpellObjFields(t, mode, on)
     }
     // `never` has no value to pin, so a type holding it has no pin.
     TyPrim => {
@@ -124,13 +134,13 @@ function monoPinSpellAt(ty: i32, mode: i32): string {
       return t.litText
     }
     TyArray => {
-      const e = monoPinSpellAt(tyElemOf(t), mode)
+      const e = monoPinSpellAt(tyElemOf(t), mode, on)
       if e == "" { return "" }
       // A readonly view spells as its list: the view is the node's type, not its rep.
       return monoPinSpellAtom(tyElemOf(t), e) + "[]"
     }
     TyNullable => {
-      const inner = monoPinSpellAt(t.nInner, mode)
+      const inner = monoPinSpellAt(t.nInner, mode, on)
       if inner == "" { return "" }
       // A union's members and `null` spell as one flat union.
       if t.nInner < T.tys.length && tyAt(t.nInner) is TyUnion {
@@ -146,7 +156,7 @@ function monoPinSpellAt(ty: i32, mode: i32): string {
       if ud != "" { return ud }
       const ms: string[] = []
       for m in t.uMembers {
-        const s = monoPinSpellAt(m, mode)
+        const s = monoPinSpellAt(m, mode, on)
         if s == "" { return "" }
         const a = if tyIsUnionish(m) { s } else { monoPinSpellFnAtom(m, s) }
         let j = ms.length
@@ -160,22 +170,22 @@ function monoPinSpellAt(ty: i32, mode: i32): string {
       return monoPinSpellJoin(ms, "|")
     }
     TyMap => {
-      const k = monoPinSpellAt(tyKeyOf(t), mode)
+      const k = monoPinSpellAt(tyKeyOf(t), mode, on)
       if k == "" { return "" }
       // A set spells as the map it is stored as.
-      const v = monoPinSpellAt(tyValOf(t), mode)
+      const v = monoPinSpellAt(tyValOf(t), mode, on)
       if v == "" { return "" }
       return "{[" + k + "]:" + v + "}"
     }
     TyFunc => {
       const ps: string[] = []
       for p in t.fnParamTypes {
-        const s = monoPinSpellAt(p, mode)
+        const s = monoPinSpellAt(p, mode, on)
         if s == "" { return "" }
         ps.push(s)
       }
       // A function that never returns spells its result as `void`, as it lowers.
-      const r = if t.fnRet == TY_NEVER { "void" } else { monoPinSpellAt(t.fnRet, mode) }
+      const r = if t.fnRet == TY_NEVER { "void" } else { monoPinSpellAt(t.fnRet, mode, on) }
       if r == "" { return "" }
       return "("
         + monoPinSpellJoin(ps, ",")
