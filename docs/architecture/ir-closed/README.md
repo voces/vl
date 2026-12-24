@@ -288,9 +288,9 @@ when the builder dispatches on the plan; until then a union test settled by a ta
 content does not fit, or miss one that does (a map at a narrower key, a set at a wider element). A test naming one record arm
 answers by the arm where another meets it only in `null` contents (`tyArmFit`). Maps stored alike
 are refused, as is a shared field its arms store apart (`ir_build_ref.vl:buildMember`). A
-test's own operand passes a member stored apart from the tested type only where the relation passes it;
-a field, element or map value passes by content alone. Where a test names a list the operand's type also
-names, another list that fits in part is told by its tag until such a test reads elements. The checker's
+test's own operand passes a member stored apart from the tested type only where the relation passes it; a
+part passes by content alone. Where a test names a list the operand's type also names, another that fits in
+part is told by its tag, and the relation (`tyTestMemberFit`) still compares `new` names. The checker's
 content tests (`compiler/check_operators.vl:isFitMint`) go when the checker hands the test over whole.
 The open-mark test of an unwritten empty list stays; under a tag two lists share, it passes either.
 
