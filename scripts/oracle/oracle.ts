@@ -4,7 +4,6 @@
 //   node scripts/oracle/oracle.ts run <file.vl>
 //   node scripts/oracle/oracle.ts instances <file.vl>   (the per-instance built-at table)
 //   node scripts/oracle/oracle.ts diff <cases-dir> <vl-batch-out-dir> [--json OUT]
-//   node scripts/oracle/oracle.ts recording <head.jsonl> [--base <base.jsonl>] [--population P] [--budget-ms N]
 //   node scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]   (cases.ts)
 //
 // `run` exits 0 on a clean run, 3 on a trap, 4 on a type fault and 5 outside the subset.
@@ -149,9 +148,6 @@ export function judge(o: Outcome, c: Compiled, expect: string[] | null): { v: Ve
   return { v: "COMPILED-BAD", why: `compiled ${c.cls}; oracle ran ${JSON.stringify(o.out)}` };
 }
 
-function loadJsonl(path: string): Record<string, unknown>[] {
-  return readFileSync(path, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
-}
 function knownLines(): string[] {
   return listLines(KNOWN).map((l) => l.split("#")[0].trim()).filter((l) => l);
 }
@@ -167,17 +163,15 @@ export function knownRefusals(lines = knownLines()): { row: string; fragment: st
   });
 }
 
-// `sig` (recording mode only): the compiled stdout hash and outcome, which a base diff compares.
-type Row = { cell: string; verdict: Verdict; why: string; sig?: string };
+type Row = { cell: string; verdict: Verdict; why: string };
 
-function report(rows: Row[], jsonOut: string | null, elapsed: number, base: Set<string> | null = null): number {
+function report(rows: Row[], jsonOut: string | null, elapsed: number): number {
   const counts = new Map<string, number>();
   for (const r of rows) counts.set(r.verdict, (counts.get(r.verdict) ?? 0) + 1);
   const k = known();
-  const inBase = (r: Row) => base !== null && base.has(sigOf(r));
-  const fresh = rows.filter((r) => (r.verdict === "DISAGREE" || r.verdict === "UNSOUND") && !k.has(r.cell) && !inBase(r));
+  const fresh = rows.filter((r) => (r.verdict === "DISAGREE" || r.verdict === "UNSOUND") && !k.has(r.cell));
   for (const r of rows.filter((r) => r.verdict === "DISAGREE" || r.verdict === "UNSOUND" || r.verdict === "COMPILED-BAD")) {
-    console.log(`${r.verdict.padEnd(12)} ${r.cell}${k.has(r.cell) ? " (known)" : inBase(r) ? " (on the base too)" : ""}  ${r.why.slice(0, 300)}`);
+    console.log(`${r.verdict.padEnd(12)} ${r.cell}${k.has(r.cell) ? " (known)" : ""}  ${r.why.slice(0, 300)}`);
   }
   const perRow = new Map<string, number>();
   for (const r of rows) {
@@ -243,65 +237,6 @@ function diff(args: string[]): number {
   return report(rows, flag(args, "--json"), Date.now() - t0);
 }
 
-// A scripts/sweep.vl recording: `stdout` is the first 16 hex digits of the sha256 of what the
-// compiled program printed, so the oracle compares hashes and compiles nothing itself.
-//
-// A recorded case's `@log` lines are a third opinion. When the oracle prints them and the
-// compiled program does not, the corpus oracle already reds the case, so it is COMPILED-BAD,
-// not a new disagreement. `--base <base.jsonl>` judges the base recording the same
-// way, and a disagreement the base already had (same cell, verdict and compiled stdout) is not new.
-async function recording(args: string[]): Promise<number> {
-  const t0 = Date.now();
-  const budget = Number(flag(args, "--budget-ms") ?? "0");
-  const only = flag(args, "--population") ?? "";
-  const head = await judgeRecording(args[0], only, budget, t0);
-  if (!head) return 2;
-  let base: Set<string> | null = null;
-  const basePath = flag(args, "--base");
-  if (basePath) {
-    const b = await judgeRecording(basePath, only, budget, t0);
-    if (!b) return 2;
-    base = new Set(b.map(sigOf));
-  }
-  if (args.includes("--skips")) skipReasons(head);
-  return report(head, flag(args, "--json"), Date.now() - t0, base);
-}
-
-function sigOf(r: Row): string { return `${r.cell}\t${r.verdict}\t${r.sig ?? ""}`; }
-
-// A case's expected stdout: its `// @log` lines, or undefined when it has none.
-export function logExpectation(src: string): string | undefined {
-  const logs = [...src.matchAll(/^[ \t]*\/\/[ \t]*@log(?: (.*))?$/gm)].map((m) => m[1] ?? "");
-  return logs.length ? logs.join("\n") : undefined;
-}
-
-export async function judgeRecording(path: string, only: string, budget: number, t0: number): Promise<Row[] | null> {
-  const rows: Row[] = [];
-  const enc = new TextEncoder();
-  for (const rec of loadJsonl(path)) {
-    const key = String(rec.cell);
-    if (!key.endsWith(".vl") || key.includes("#") || (only && !key.includes(only))) continue;
-    if (budget && Date.now() - t0 > budget) { console.log(`oracle: wall-clock budget ${budget} ms exhausted after ${rows.length} programs`); return null; }
-    const outcome = String(rec.outcome);
-    if (outcome === "check_clean" || outcome === "timeout") continue;
-    let src: string;
-    try { src = readFileSync(key, "utf8"); } catch { continue; }
-    const o = interpret(src);
-    const cls: Compiled["cls"] = outcome === "runs" ? "runs" : outcome === "check_reject" ? "rejected" : outcome === "trap" || outcome === "run_error" ? "trap" : "invalid";
-    let j = judge(o, { cls, out: [] }, null);
-    if (o.kind === "ok" && cls === "runs") {
-      const text = o.out.length ? o.out.join("\n") + "\n" : "";
-      const h = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(text)))).map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
-      const want = logExpectation(src);
-      if (h === String(rec.stdout)) j = { v: "AGREE", why: "" };
-      else if (want !== undefined && o.out.join("\n") === want) j = { v: "COMPILED-BAD", why: "compiled a wrong value; the oracle prints the corpus expectation" };
-      else j = { v: "DISAGREE", why: `oracle printed ${JSON.stringify(o.out).slice(0, 200)}, a different stdout hash` };
-    }
-    rows.push({ cell: key, verdict: j.v, why: j.why, sig: String(rec.stdout ?? "") + "/" + outcome });
-  }
-  return rows;
-}
-
 function flag(args: string[], name: string): string | null {
   const i = args.indexOf(name);
   return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
@@ -323,7 +258,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     for (const l of lastInterp.instTable()) console.log(l);
     process.exit(0);
   } else if (cmd === "diff") process.exit(diff(rest));
-  else if (cmd === "recording") process.exit(await recording(rest));
   else if (cmd === "cases") process.exit(await cases(rest));
   else {
     console.error("usage: oracle.ts run <file.vl> | instances <file.vl> | diff <cases> <outdir> | cases [--write-baseline]");

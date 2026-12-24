@@ -44,7 +44,6 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 - **Named seed for backtraces**: `vl build compiler/entry.vl --names -o /tmp/names.wasm`.
 - **Probes**: validate every `emitFail` probe against a failing control (`emitFail` records and continues; `tErr` does not surface in emit; never use `print` inside the seed).
 - **Seed poisoning**: an instrumented emitter propagates through `scripts/refresh-compiler.sh` into later seeds. Verify with `cmp`; recover by copying a pristine `build/vl-compiler.wasm` and re-running `scripts/refresh-compiler.sh`.
-- **Unreached files**: `vl run scripts/unreached.vl [-- <dir>]` lists tracked files no file outside their directory names (a lead for dead-file cleanups, not a proof).
 
 ## Ratchets & cost guards
 
@@ -55,6 +54,7 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 - **Wall-time vs fuel**: fuel is the deterministic tripwire; wall-time decisions use `scripts/perf/wall-ab.vl` (interleaved rounds, 95% CI below zero) or `scripts/perf/cache-reading.vl`.
 - **Seed size** (reported, not gated): `vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm` against `scripts/seed-size-baseline.json`.
 - **Late demands & re-type rows**: `vl run scripts/late-demands.vl -- --check` against `scripts/late-demands-baseline.txt` and `scripts/set-gaps-baseline.txt`; any fnrep re-type row fails (`$VL_LATE_DEMANDS=1` prints keys; update baselines only from a fixpoint seed).
+- **The new core against today's**: `vl run scripts/both-cores.vl` runs every program of `tests/cases`, the benchmarks and std's test files on `VL_CORE=new` and counts what is right, not built, refused, wrong or accepted by mistake. `--check` fails when a program of `scripts/both-cores/right.txt` stops being right, or one that `known.txt` doesn't name is wrong; `--accept` writes `right.txt` again.
 - **Lint & structural budgets**:
   - `scripts/budget.vl` counts lint reports against the `scripts/*-budget-baseline.json` files, per file and downward only. `scripts/lint-self.sh` runs it; `scripts/lint-self.sh --why` names the entries that moved and `--write-baseline` records a fall.
   - The kind-ladder, sentinel-index, comment and unused-state codes are at zero and gated at `info` by `scripts/lint-self.sh` ([`comment-style.md`](comment-style.md)); the rules read the closed sets, node fields and passes they know from `compiler/` on each run (`compilerFacts`, `scripts/lib/ladder-walk.vl`).
