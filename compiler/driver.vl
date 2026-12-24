@@ -1675,10 +1675,27 @@ export function lintGraphMsgAt(i: i32): string { return lgMsgs[i] }
 // output, re-parsing it as a round-trip safety gate. Returns the formatted length;
 // -1 when the input does not parse, -2 when the output does not re-parse (a formatter bug).
 export let vcFmtOut = ""
-export function formatSrc(): i32 {
+export function formatSrc(): i32 { return formatText(vcSource()) }
+
+// `src` with a `;` between each two statements that miss one, the second starting at `at`.
+function withSeparators(src: string, at: i32[]): string {
+  const parts: string[] = []
+  let from = 0
+  for next in at {
+    let end = next
+    while end > from && (src[end - 1] == ' ' || src[end - 1] == '\t') {
+      end = end - 1
+    }
+    parts.push(src.slice(from, end))
+    from = end
+  }
+  parts.push(src.slice(from, src.length))
+  return parts.join(";")
+}
+
+function formatText(src: string): i32 {
   symSetEnabled(0)
   parseStateReset()
-  const src = vcSource()
   // Lex once, feeding tokens into the parser AND the formatter's comment table
   // (the formatter slices spans from `src` and places comments around them).
   fmtSetSource(src)
@@ -1708,7 +1725,13 @@ export function formatSrc(): i32 {
   // Not `vcParseBlocked`: `vl fmt -w` writes the recovered AST back, which would re-spell the
   // user's mistake, so any parse error stops it, except the ones whose re-spelling is the fix: a
   // missing statement separator (lexical.md L4.1) and an import below the code (modules.md M3.4).
-  if P.diags.length > 0 && P.diags.length != parsed.fmtFixed { return -1 }
+  if P.diags.length > 0
+    && P.diags.length != parsed.sepAt.length + parsed.lateImports {
+    return -1
+  }
+  if parsed.sepAt.length > 0 {
+    return formatText(withSeparators(src, parsed.sepAt))
+  }
   vcFmtOut = formatProgram(parsed.root)
   // A statement the printer would change beyond its layout is printed as written instead.
   let drift = fmtDrift(src, r, vcFmtOut)
@@ -1719,10 +1742,10 @@ export function formatSrc(): i32 {
   if drift >= 0 { return -2 }
   // ── round-trip safety gate ──────────────────────────────────────────────────
   // Re-parses the output: a printer bug's unparseable text is a loud -2, never data loss
-  // through `fmt -w`. An output equal to the input needs no re-parse, unless the input missed a
-  // separator, which a printer that copies its source slice kept (the file stays unformatted).
+  // through `fmt -w`. An output equal to the input needs no re-parse, unless the input holds an
+  // import no printer hoisted (the file stays unformatted).
   if vcFmtOut == src {
-    if parsed.fmtFixed > 0 { return -1 }
+    if parsed.lateImports > 0 { return -1 }
     return vcFmtOut.length
   }
   // A joined line can also parse as something else, which gives a different count of nodes.

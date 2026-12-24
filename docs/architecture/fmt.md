@@ -31,9 +31,9 @@ the invariant, and each is checked over every case and spec example (below).
    a leaf (no block of its own), stays joined by `; ` when it fits the width, and is split one
    statement per line, at every `;`, when it does not. A run that holds a non-leaf statement is
    always split at every `;`. A trailing comment does not affect either choice. Input whose only
-   parse errors are missing statement separators (lexical.md L4.1) is formatted with the `;` in
-   place, or left unformatted with the parse error when a construct prints its source slice; any
-   other parse error leaves the file unformatted.
+   parse errors are missing statement separators (lexical.md L4.1) gets each `;` in its text and is
+   then formatted, source slices included (`compiler/driver.vl:withSeparators`); any other parse
+   error leaves the file unformatted.
 5. **The width rule.** A construct that fits in 80 columns at its indent is laid out on one line
    when the author wrote it on one line or it has a one-line form that never needs the author's
    consent (a one-statement block); one that does not fit breaks at its outermost break point
@@ -71,7 +71,7 @@ the line before it once the text is whole. A printer that builds its text as a s
 into the buffer (a lambda body, a block expression, a `match`), therefore places comments exactly
 as a statement printer does.
 
-**The drift check.** `formatSrc` compares the output with the source (`fmtDrift`): the
+**The drift check.** `formatText` compares the output with the source (`fmtDrift`): the
 significant tokens in order, and each comment with the tokens before it and whether it trails.
 Where they differ, the innermost statement around that source offset is kept as written
 (`fmtKeepAt`) and the program is formatted again, until nothing differs. A difference that is left
@@ -113,10 +113,10 @@ construct starts at (`fitsAt`), not from its indent.
 
 ## Interface
 
-- **The parse gate:** `compiler/parser.vl:parseProgramFaithful`, whose `fmtFixed` counts the parse
-  diagnostics the formatter may print through because its reprint is the fix (a missing separator it
-  inserts, an import below the code it hoists); `compiler/driver.vl:formatSrc` refuses an unchanged
-  output that had one.
+- **The parse gate:** `compiler/parser.vl:parseProgramFaithful`, which names the parse
+  diagnostics the formatter fixes: where statements miss a separator (`sepAt`), which
+  `compiler/driver.vl:formatText` inserts before it formats, and the imports below the code
+  (`lateImports`), which it hoists; it refuses an unchanged output that had such an import.
 - **Producers:** `compiler/format.vl:trailerAt` (the comment anchored at a token's end offset);
   `compiler/format.vl:commentInNodes` (whether a construct holds a comment and must stay
   multi-line); `compiler/format.vl:writtenOnOneLine` (whether the author wrote it on one line).
@@ -139,7 +139,7 @@ construct starts at (`fitsAt`), not from its indent.
 
 ## Entry points
 
-- `compiler/driver.vl:formatSrc`: lexes, feeds the comment table, parses, formats until
+- `compiler/driver.vl:formatSrc`, through `formatText`: lexes, feeds the comment table, parses, formats until
   `compiler/format_drift.vl:fmtDrift` finds nothing, and re-parses the output as the round-trip gate.
 - `compiler/format.vl:formatProgram`: the printer's entry.
 - `compiler/format.vl:emitStatement`: the one statement dispatcher, whose epilogue places the
@@ -153,7 +153,7 @@ construct starts at (`fitsAt`), not from its indent.
   is skipped) and `tests/fixtures/fmt/*.in`, and pins each fixture's formatted text
   (`*.want`), which covers 4 and 5 for the trailing-comment, `;`-run, one-line chain, lambda and
   `match` shapes.
-- `compiler/driver.vl:formatSrc` compares every output with its source and re-parses it, so a format
+- `compiler/driver.vl:formatText` compares every output with its source and re-parses it, so a format
   that drifts or does not parse fails loudly instead of being written.
 - `scripts/lint-self.sh` keeps the tree a fixed point of `vl fmt`.
 
@@ -171,9 +171,8 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
 - Four constructs still reproduce their source slice when a comment sits inside them, rather than
   laying out around the anchor: a comment between a binary operator and its operand
   (`commentInOperatorGaps`), inside a parenthesised expression's parentheses, between an object
-  field's key and its value (`commentInFieldKeyGaps`), and inside an `if` expression. Each also
-  keeps a missing statement separator its slice holds, so such a file is left unformatted. The step
-  that removes both prints from the AST.
+  field's key and its value (`commentInFieldKeyGaps`), and inside an `if` expression. The step
+  that removes it prints from the AST.
 - A statement whose comment no printer places is kept as written (`fmtKeepAt`). No program in the
   tree reaches it; a comment in a gap such as `if a // why` does.
 - A line break inside explicit type arguments (`h<i32` then `>(null)`), or after a type in

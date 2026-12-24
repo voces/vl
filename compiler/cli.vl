@@ -313,8 +313,8 @@ let cliFileWhy = ""             // why the last read of a named file or stdin fa
 let cliFileFound = 0            // 1 = the host read the file, 0 = missing
 let cliBytesIn: u8[] = []       // the bytes a CMD_READ_FILE_BYTES staged
 let cliExit: CliExit = EXIT_OK  // the process exit code, read after CMD_DONE
-// A `--codegen` file whose emitted module the engine refused. `vl check` said rc 0 to
-// reach the emitter, so an invalid module is the compiler's fault by construction and
+// A `--codegen` file the emitter refused, or whose module the engine did. `vl check` said rc 0
+// to reach the emitter, so either is the compiler's fault by construction and
 // exits 70 (EX_SOFTWARE, the code `report` uses for a compiler trap) rather than 1: a
 // caller can tell a vl bug from a bad program without parsing stderr.
 let cliInvalidModule = 0
@@ -1670,6 +1670,12 @@ function cliCheckCurFile() {
   return cliCheckCurFileRest()
 }
 
+// The current file, which the check accepted, met a compiler fault.
+function cliFoundBug() {
+  cliInvalidModule = 1
+  cliFileInvalid = 1
+}
+
 // The rest of the per-file check, after the engine has had its say (see
 // `cliCheckCurFile`). Split out only so the validate round-trip has somewhere to resume.
 function cliCheckCurFileRest() {
@@ -1696,6 +1702,7 @@ function cliCheckCurFileRest() {
   cliCaptureErrorDiags()
   // An emit refusal's bytes are partial, so the engine's verdict on them says nothing.
   if cliFixPassRc != 0 { cliValidateMsg = "" }
+  if cliFixPassRc == 3 { cliFoundBug() }
   // The engine rejected the module this file emitted. Positioned: the emitter banks
   // each function body's module byte range, so the offset the validator names maps back
   // to the function owning those bytes; an unmapped offset keeps the positionless form.
@@ -1721,8 +1728,7 @@ function cliCheckCurFileRest() {
         + cliValidateMsg,
       emitFnSpanModule(vsp),
     )
-    cliInvalidModule = 1
-    cliFileInvalid = 1
+    cliFoundBug()
     cliValidateMsg = ""
   }
 
@@ -2369,7 +2375,7 @@ function cliFinishSummary() {
 }
 
 // `vl check`'s exit code: a gating diagnostic fails the run, an unreadable `--batch` input
-// outranks that, and a module the engine refused outranks both.
+// outranks that, and a compiler fault (`cliInvalidModule`) outranks both.
 function cliCheckExit(): CliExit {
   if cliInvalidModule > 0 { return EXIT_COMPILER_BUG }
   if cliBatchUnread != 0 { return EXIT_USAGE }
@@ -2495,7 +2501,7 @@ function cliTestEnqueueNext() {
 }
 
 // A pool worker's end: exit 0 once the host holds its module, 1 with the file's report
-// entry in `cliCmdData` when it did not compile.
+// entry in `cliCmdData` when it did not compile, after a NUL when that is the compiler's fault.
 function cliTestWorkerDone(code: CliExit, msg: string) {
   cliCmdData = msg
   cliExit = code
@@ -2531,7 +2537,7 @@ function cliCheckWorkerBegin() {
   if cliCheckPick >= cliFiles.length { return cliCheckWorkerDone() }
   cliFileIdx = cliCheckPick
   // Both are read only by the run's summary, which a worker never reaches; cleared, they
-  // defer only the root that set them, so the instance goes on to its next root.
+  // speak for this root alone.
   cliBatchUnread = 0
   cliInvalidModule = 0
   cliPwBase = [
@@ -2569,17 +2575,12 @@ function cliCheckEnqueueNext() {
 
 // A worker's root is done: `EXIT_OK` with its payload in `cliCmdData`, or `EXIT_FAILED` when the
 // parent must check the root itself. That is a root whose report reads run-wide state:
-// the missing-import scan, an unreadable `--batch` entry, an invalid module. Either way
-// the host hands this instance its next root through `cliCheckNextRoot`.
+// the missing-import scan, an unreadable `--batch` entry. Either way the host
+// hands this instance its next root through `cliCheckNextRoot`.
 function cliCheckWorkerDone() {
   cliExit = EXIT_FAILED
   cliCmdData = ""
-  if (
-    cliPwBase.length > 0
-    && cliSibTried == 0
-    && cliBatchUnread == 0
-    && cliInvalidModule == 0
-  ) {
+  if (cliPwBase.length > 0 && cliSibTried == 0 && cliBatchUnread == 0) {
     cliExit = EXIT_OK
     cliCmdData = cliPwPayload()
   }
@@ -2598,6 +2599,7 @@ function cliPwPayload() {
   cliPwInt(buf, cliGating - cliPwBase[5])
   cliPwInt(buf, cliStdUnlinted - cliPwBase[6])
   cliPwInt(buf, cliPrefUnlinted - cliPwBase[7])
+  cliPwInt(buf, cliInvalidModule)
   cliPwList(buf, cliOut, cliPwBase[0])
   cliPwList(buf, cliJsonItems, cliPwBase[1])
   cliPwList(buf, cliBatchOut, cliPwBase[2])
@@ -2666,6 +2668,7 @@ function cliPoolApply(f: i32) {
   cliGating = cliGating + cliPpInt()
   cliStdUnlinted = cliStdUnlinted + cliPpInt()
   cliPrefUnlinted = cliPrefUnlinted + cliPpInt()
+  cliInvalidModule = cliInvalidModule + cliPpInt()
   const lineBase = if cliJson != 0 { cliJsonItems.length } else { cliOut.length }
   let n = cliPpInt()
   while n > 0 {
@@ -2715,7 +2718,12 @@ function cliStartTestFile() {
 // Record why the current file produced no tests and move to the next one. The message
 // is the file's report entry; the run never stops for it.
 function cliTestFileFailed(msg: string) {
-  if cliTestPoolMode == 2 { return cliTestWorkerDone(EXIT_FAILED, msg) }
+  if cliTestPoolMode == 2 {
+    return cliTestWorkerDone(
+      EXIT_FAILED,
+      if cliInvalidModule > 0 { "\0" + msg } else { msg },
+    )
+  }
   cliTestFileErr[cliFileIdx] = msg
   cliFileIdx = cliFileIdx + 1
   return cliStartTestFile()
@@ -2759,6 +2767,7 @@ function cliTestFetchOrCompile() {
 function cliTestCompileNow() {
   const rc = compileSrc()
   cliModSyncDriver()
+  if rc == 3 { cliFoundBug() }
   if rc != 0 { return cliTestFileFailed(cliCompileReport(rc)) }
   cliTestStash.push(cliCurFile)
   cliTestStashOf.push(cliFileIdx)
@@ -2839,6 +2848,12 @@ function cliTestEmitIndented(text: string) {
   return 0
 }
 
+// The run's exit code: a compiler fault (`cliInvalidModule`) outranks a failed test.
+function cliTestExit(): CliExit {
+  if cliInvalidModule > 0 { return EXIT_COMPILER_BUG }
+  return if cliTestFailed > 0 { EXIT_FAILED } else { EXIT_OK }
+}
+
 // The whole report: one block per file, then the summary. Deterministic — files
 // in sorted order, tests in registration order — however the host scheduled them.
 function cliTestReport() {
@@ -2870,8 +2885,7 @@ function cliTestReport() {
   let code = "32"
   if cliTestFailed > 0 { code = "31" }
   cliOut.push(cliAnsi(cliColor, code, text))
-  cliExit = EXIT_OK
-  if cliTestFailed > 0 { cliExit = EXIT_FAILED }
+  cliExit = cliTestExit()
   return cliBeginPrint()
 }
 
@@ -2984,8 +2998,7 @@ function cliTestReportJson() {
     + ",\"skipped\":"
     + i32ToStr(cliTestSkipped)
     + "}\n"
-  cliExit = EXIT_OK
-  if cliTestFailed > 0 { cliExit = EXIT_FAILED }
+  cliExit = cliTestExit()
   return cliBeginPrint()
 }
 
@@ -3055,8 +3068,12 @@ export function cliTestPoolStage(mode: i32) {
 // 1 = it did not compile, with the file's report entry on the shared `cliResult`.
 export function cliTestCompiledCommit(status: i32) {
   const f = cliTestFileErr.length
-  const msg = cpAccTake(cliResultAcc)
+  let msg = cpAccTake(cliResultAcc)
   if f >= cliFiles.length { return 0 }
+  if msg.length > 0 && msg[0] == 0 {
+    cliFoundBug()
+    msg = msg.slice(1, msg.length)
+  }
   if status == 0 {
     cliTestFileErr.push("")
     cliTestStash.push(cliFiles[f])
@@ -3128,10 +3145,11 @@ export function cliTestNameCommit(_skip: i32) {
   return 0
 }
 // End of one stashed file's registry. `status` 0 = instantiated and read, 1 = its top
-// level trapped, with the message on the shared `cliResult` channel. Files commit in
-// stash order, so `cliTestFileStatus.length` is the stash index being collected, which
-// is what the names above attribute to.
+// level trapped, 2 = the engine refused it, with the message on the shared `cliResult`
+// channel. Files commit in stash order, so `cliTestFileStatus.length` is the stash index
+// being collected, which is what the names above attribute to.
 export function cliTestFileCommit(status: i32) {
+  if status == 2 { cliFoundBug() }
   cliTestFileStatus.push(status)
   cliTestFileMsg.push(cpAccTake(cliResultAcc))
   cliTestFileOut.push(fromCodePoints(cliTestTopAcc))
@@ -4978,7 +4996,7 @@ function cliBuildCompiled() {
       end = end - 1
     }
     cliOut.push(cliReportText.slice(0, end))
-    cliExit = EXIT_FAILED
+    cliExit = if cliFixPassRc == 3 { EXIT_COMPILER_BUG } else { EXIT_FAILED }
     return cliBeginPrint()
   }
   return cliBuildServe(buildAfterCompile(cliBytesIn, cliValidateMsg))

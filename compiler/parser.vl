@@ -184,6 +184,8 @@ type ParseCx = {
   // The parse diagnostics `vl fmt`'s reprint fixes: the missing statement separators, by
   // ascending `P.diags` index, and how many imports sit below the module's code (modules.md M3.4).
   stmtSepIdx: i32[],
+  // Where each of those separators goes: the source offset of the statement after it.
+  stmtSepAt: i32[],
   lateImportDiags: i32,
   // The keyword spellings a binding position took as a name, innermost last. The declaration
   // carries the one diagnostic; a later use where the keyword cannot stand reads as that name.
@@ -256,6 +258,7 @@ type ParseCx = {
 function newParseCx(): ParseCx {
   return {
     stmtSepIdx: [],
+    stmtSepAt: [],
     lateImportDiags: 0,
     kwBoundNames: [],
     kwParamsMark: 0,
@@ -420,6 +423,7 @@ function expectStmtSep(cx: ParseCx, d0: i32, s0: i32) {
   const stray = refuseStrayStmt(cx, k, s0)
   if stray != 0 { return stray }
   cx.stmtSepIdx.push(P.diags.length)
+  cx.stmtSepAt.push(tokStart(P.pos))
   dgMarkLossless(P.diags.length)
   parseErr(
     "expected `;` or a newline between two statements on one line — `vl fmt` inserts it",
@@ -1444,25 +1448,28 @@ function dupNameDiag(names: string[], toks: i32[], what: string): boolean {
 
 // A method member's tail, shared by the two grammars that read a `{ … }` member list. The
 // caller has already consumed the member name and holds its spelling mark; this consumes
-// `( argument types ) : result`. The parameters are the call's arguments and the receiver is
-// implicit. Renders to `f(A,B):R` and leaves one `TS_METHOD` root, result kid last.
+// `( argument types ) : result`, dropping a name before a type. The parameters are the call's
+// arguments and the receiver is implicit. Renders to `f(A,B):R` and leaves one `TS_METHOD` root, result kid last.
 function parseMethodMemberTail(cx: ParseCx, fname: string, fm: i32) {
   advance() // "("
   let inner = ""
+  const pnames: string[] = []
+  const ptoks: i32[] = []
   if peekKind() != "RPAREN" {
-    inner = parseTypeName(cx)
+    inner = parseFnTypeParam(cx, pnames, ptoks)
     let pmore = peekKind() == "COMMA"
     while pmore {
       advance() // ","
       if peekKind() == "RPAREN" {
         pmore = false // tolerated trailing comma, as the function-type arm allows
       } else {
-        inner = inner + "," + parseTypeName(cx)
+        inner = inner + "," + parseFnTypeParam(cx, pnames, ptoks)
         pmore = peekKind() == "COMMA"
       }
     }
   }
   expectClose("RPAREN")
+  fnTypeParamNamesText(pnames, ptoks, true)
   expect("COLON")
   // The result extends as far right as it can, exactly as a function type's does
   // (`(i32) => i32 | null`): `{ find(): Circle | null }` is a method returning a
@@ -5280,8 +5287,9 @@ function parseFor(cx: ParseCx, label: string) {
   ) {
     const excl = peekTok().text == "until" // half-open range: exit `v < to`
     advance()                              // "to" / "until"
-    const to = parseExpr(cx)
-    let step = -1                          // -1 => implicit +1 step
+    // The refused word alone, its bound not written: the loop reads as one over the iterable.
+    const to = if down && peekKind() == "LBRACE" { first } else { parseExpr(cx) }
+    let step = -1 // -1 => implicit +1 step
     if peekKind() == "IDENT" && peekTok().text == "step" {
       advance() // "step"
       step = parseExpr(cx)
@@ -6381,9 +6389,9 @@ function skipReexport() {
 }
 
 // Parse a whole program in its written shape (`Parsed`): `vl fmt`'s entry. Answers the root and
-// how many of the parse diagnostics its reprint fixes, so it formats a file holding only those: a
-// missing statement separator, which it inserts, and an import below the code, which it hoists.
-export function parseProgramFaithful(): { root: i32, fmtFixed: i32 } {
+// the parse diagnostics it fixes, so it formats a file holding only those: where statements miss a
+// separator, which it inserts, and how many imports sit below the code, which it hoists.
+export function parseProgramFaithful(): { root: i32, sepAt: i32[], lateImports: i32 } {
   // A fresh tree retires `driver.vl`'s parse bank: its row counts index the arena this
   // call is about to fill, and the entry's own re-parse is the case that would coincide.
   arenaEpochBump()
@@ -6453,7 +6461,8 @@ export function parseProgramFaithful(): { root: i32, fmtFixed: i32 } {
   }
   return {
     root: mkProgram(stmts, p0),
-    fmtFixed: cx.stmtSepIdx.length + cx.lateImportDiags,
+    sepAt: cx.stmtSepAt,
+    lateImports: cx.lateImportDiags,
   }
 }
 

@@ -5,6 +5,7 @@
 
 import { describe, expect, fail, it, toBeTrue, toEqual } from "std:test"
 import { getEnv } from "std:env"
+import { IoError, ensureDir } from "std:fs"
 import { ProcessOutput, runProgram } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
 import { split, startsWith } from "std:str"
@@ -201,4 +202,51 @@ describe("vl check --codegen: an emit refusal's position", () => {
       }
     },
   )
+})
+
+// Run from `dir` with the compiler under test: the exit code, then all it printed.
+function codeOf(dir: string, args: string[]): { code: i32, text: string } {
+  const r = vlIn(dir, args + ["--compiler", env("VL_COMPILER_WASM")])
+  return {
+    code: r.code,
+    text: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+describe("exit 70, a compiler fault", () => {
+  it("is every command's exit on a refusal after a clean check", () => {
+    const dir = scratchDir("exit-bug")
+    if ensureDir(dir + "/t") is IoError { fail("could not make " + dir + "/t") }
+    writeIn(dir, "a.vl", BODY_WITNESS)
+    writeIn(dir, "t/a.test.vl", BODY_WITNESS)
+    writeIn(
+      dir,
+      "t/b.test.vl",
+      "import { it } from \"std:test\"\nit(\"x\", () => { })\n",
+    )
+    expect(codeOf(dir, ["check", "a.vl"]).code).toEqual(0)
+    const runs = [
+      ["check", "--codegen", "a.vl"],
+      ["check", "--codegen", "--batch", "--json", "t"],
+      ["run", "a.vl"],
+      ["build", "a.vl", "-o", "a.wasm"],
+      ["test", "t"],
+      ["test", "--json", "t"],
+      ["test", "--jobs=1", "t"],
+    ]
+    for args in runs {
+      const r = codeOf(dir, args)
+      if r.code != 70 {
+        fail(args.join(" ") + " exits " + "\{r.code}" + ":\n" + r.text)
+      }
+      expect(r.text.includes("\0")).toEqual(false)
+    }
+  })
+  it("is not a program's own error's", () => {
+    const dir = scratchDir("exit-own")
+    if ensureDir(dir + "/t") is IoError { fail("could not make " + dir + "/t") }
+    writeIn(dir, "t/a.test.vl", "const x: i32 = \"no\"\n")
+    expect(codeOf(dir, ["test", "t"]).code).toEqual(1)
+    expect(codeOf(dir, ["check", "--codegen", "t"]).code).toEqual(1)
+  })
 })
