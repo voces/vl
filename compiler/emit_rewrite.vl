@@ -3455,8 +3455,7 @@ function asvStmt(ix: i32, out: i32[]) {
 function asvList(stmts: i32[], top: boolean) {
   const res: i32[] = []
   let moved = false
-  let i = 0
-  while i < stmts.length {
+  for i in 0 until stmts.length {
     const out: i32[] = []
     asvTopLet = top && nodeAt(stmts[i]) is LetDecl
     asvStmt(stmts[i], out)
@@ -3469,13 +3468,10 @@ function asvList(stmts: i32[], top: boolean) {
       for x in out { res.push(x) }
       res.push(stmts[i])
     }
-    i = i + 1
   }
   if !moved { return 0 }
-  i = 0
-  while i < res.length {
+  for i in 0 until res.length {
     if i < stmts.length { stmts[i] = res[i] } else { stmts.push(res[i]) }
-    i = i + 1
   }
   plCacheBust()
   return 0
@@ -3543,19 +3539,14 @@ function asvChainHasElse(ix: i32): boolean {
 // Whether any of the first `n` nodes is a write `asvPlaceRecordMoves` accepts, which the
 // checker's wider-store record does not note.
 function asvAnyPlaceRecordWrite(n: i32): boolean {
-  let i = 0
-  while i < n {
-    if reachFirstDeadAt(i) {
-      i = i + 1
-      continue
-    }
+  for i in 0 until n {
+    if reachFirstDeadAt(i) { continue }
     const a = nodeAt(i)
     if a is BinExpr {
       if a.binOp == "=" && a.binCompound == "" && asvPlaceRecordMoves(a, i) {
         return true
       }
     }
-    i = i + 1
   }
   return false
 }
@@ -3565,18 +3556,11 @@ export function assignValueSpill(stmts: i32[]) {
   const n = P.nodes.length
   // A program whose every write stores its right side's own type has nothing to move.
   if !asgAnyWiderStore() && !asvAnyPlaceRecordWrite(n) { return 0 }
-  let i = 0
-  while i < n {
-    if reachFirstDeadAt(i) {
-      i = i + 1
-      continue
-    }
+  for i in 0 until n {
+    if reachFirstDeadAt(i) { continue }
     const nd = nodeAt(i)
     if nd is Block { asvList(nd.blkStmts, false) }
-    if nd is FuncDecl {
-      if asvFnYields(i) { asvTail(nd.fnBody) }
-    }
-    i = i + 1
+    if nd is FuncDecl && asvFnYields(i) { asvTail(nd.fnBody) }
   }
   asvList(stmts, true)
   return 0
@@ -3703,6 +3687,7 @@ function cboxFrameReset() {
   cboxUnsetCells = Map()
   cboxNestCells = Map()
   cboxBareStmt = -1
+  cboxUnread = Map()
   cboxKind = Map()
   cboxLoopUp = []
   cboxLoopAt = -1
@@ -4181,22 +4166,41 @@ export function cboxIsWriteLet(d: i32): boolean {
 }
 function cboxYieldTail(blockIx: i32, boxed: i32[]) {
   const b = nodeAt(blockIx)
-  if !(b is Block) { return 0 }
+  if !(b is Block) || b.blkStmts.length == 0 { return 0 }
   const st = b.blkStmts
-  if st.length == 0 { return 0 }
   const tx = st[st.length - 1]
   const tn = nodeAt(tx)
-  if tn is IfStmt {
-    if tn.ifElse < 0 { return 0 }
+  if tn is IfStmt && tn.ifElse >= 0 {
     cboxYieldTail(tn.ifThen, boxed)
     if nodeAt(tn.ifElse) is IfStmt { tn.ifElse = mkBlock([tn.ifElse], -1) }
     return cboxYieldTail(tn.ifElse, boxed)
   }
-  const out = cboxYieldWrite(tx, boxed)
+  const out = if cboxUnread.has(tx) { [] } else { cboxYieldWrite(tx, boxed) }
   if out.length == 0 { return 0 }
   st.pop()
   for o in out { st.push(o) }
   plCacheBust()
+  return 0
+}
+
+// Marks each write that ends the braced function body `ix`, or an arm of the `if` that ends it, as
+// one whose value nothing reads. A string's or a list's write isn't marked: its split converts what
+// it stores. An expression body, whose statement is its value, has no span.
+function cboxTailUnread(ix: i32) {
+  const b = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if b is IfStmt {
+    cboxTailUnread(b.ifThen)
+    cboxTailUnread(b.ifElse)
+  }
+  if !(b is Block) || b.pos < 0 || b.blkStmts.length == 0 { return 0 }
+  const last = b.blkStmts[b.blkStmts.length - 1]
+  const tx = unwrapParen(last)
+  const t = if tx >= 0 && tx < P.nodes.length { nodeAt(tx) } else { null }
+  if t is IfStmt { return cboxTailUnread(tx) }
+  const held = if t is BinExpr && t.binOp == "=" { elabValueHeldTy(t.binRight) } else { -1 }
+  if held < 0 || tyArrayElemIx(held) >= 0 { return 0 }
+  if tyIsLitUnionOrLit(held) || tyPrimNameOf(held) == "string" { return 0 }
+  cboxUnread[last] = 1
   return 0
 }
 
@@ -4208,7 +4212,6 @@ function cboxYieldRets(ix: i32, boxed: i32[]) {
   const n = nodeAt(ix)
   if n is Block {
     const st: i32[] = []
-    let edited = false
     for s in n.blkStmts {
       const r = nodeAt(s)
       const out = if r is RetStmt && r.retArg >= 0 { cboxYieldWrite(r.retArg, boxed) } else { [] }
@@ -4216,13 +4219,12 @@ function cboxYieldRets(ix: i32, boxed: i32[]) {
         for o in out { st.push(o) }
         st.pop()
         r.retArg = out[out.length - 1]
-        edited = true
       } else {
         cboxYieldRets(s, boxed)
       }
       st.push(s)
     }
-    if edited {
+    if st.length != n.blkStmts.length {
       n.blkStmts = st
       plCacheBust()
     }
@@ -4548,8 +4550,11 @@ let cboxUnsetCells: {[i32]: i32} = Map()
 // Of those, the ones whose type admits `null`: the cell holds `null` until the first write, then
 // a one-element list holding the value, so an unassigned binding is not its own `null`.
 let cboxNestCells: {[i32]: i32} = Map()
-// The block statement `cboxWalk` is at, when it is not its block's last: its value is unread.
+// The block statement `cboxWalk` is at, when it is not its block's last or it is in
+// `cboxUnread`: its value is unread.
 let cboxBareStmt = -1
+// The block-ending statements whose value nothing reads (`cboxTailUnread`).
+let cboxUnread: {[i32]: i32} = Map()
 // Set while `cboxWalk` rewrites the bare target of an `=`, which a vector cell stores into
 // rather than unboxes.
 let cboxStoreTarget = false
@@ -4716,6 +4721,7 @@ function cboxWalk(ix: i32, boxed: i32[]) {
       return cboxWalkIdent(ix, n, boxed)
     }
     FuncDecl => {
+      cboxTailUnread(n.fnBody)
       if n.fnRet < 0 && !lambdaVoidAdoptedAt(ix) {
         cboxYieldTail(n.fnBody, boxed)
         cboxYieldRets(n.fnBody, boxed)
@@ -4726,11 +4732,11 @@ function cboxWalk(ix: i32, boxed: i32[]) {
     Block => {
       const bs = n.blkStmts
       const out: i32[] = []
-      let i = 0
-      while i < bs.length {
-        if i < bs.length - 1 { cboxBareStmt = bs[i] }
-        out.push(cboxWalk(bs[i], boxed))
-        i = i + 1
+      for i in 0 until bs.length {
+        if i < bs.length - 1 || cboxUnread.has(bs[i]) {
+          cboxBareStmt = unwrapParen(bs[i])
+        }
+        out.push(cboxWalk(unwrapParen(bs[i]), boxed))
       }
       n.blkStmts = out
       return ix
