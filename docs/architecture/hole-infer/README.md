@@ -198,11 +198,13 @@ of its holes.
    or produce its result, and judge no row.
 5. **Uncalled holes.** A hole function no call reaches has no instance. An argument made only of
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
-6. **Joined empty lists.** An open list joined with a typed one is a join row
+6. **Containers a call fills.** `compiler/check_narrow_flow.vl:calleeWritePinRead` settles an open list
+   at a hole callee's first write, a map where all agree, at a `for` that uses its element.
+7. **Joined empty lists.** An open list joined with a typed one is a join row
    (`compiler/check_open_join.vl:openListJoin`), settled at the program's end. The code that joins
    the arms a body writes says so (`compiler/check_relate_core.vl:joinWrittenSet`), and that row fixes
    its members, whose literals carry no open mark. Not yet: other rows fix none.
-7. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
+8. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
    shared by every write and value use through the narrowed row. A test an unwritten collection passes vacuously ([records.md
    §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a
    read of it that flows on as a value, is a demand on the collection, which pins it to the tested
@@ -221,16 +223,14 @@ of its holes.
    type (`IST_CLASH`, `compiler/check_narrow_flow.vl:isThenCase`) and keeps that arm's first demand;
    the program's end refuses it unless a write, or a value use that hands the collection on, outside any arm fixed the row
    (`compiler/check_hole_links.vl:narClashRefusals`). Either way the test is false at run time.
-
-8. **Null bindings.** An un-annotated binding initialised by a `null`-typed value is an
+9. **Null bindings.** An un-annotated binding initialised by a `null`-typed value is an
    A-infer-null hole, a nullable whose inner a later write fills. Its type is decided at one point:
    a binding no write can reach, a `const` whose initializer is no narrowed read
    (`compiler/check_fit_rules.vl:constBindsNull`), is `null` where it is declared and closed there
    (`compiler/check_null_holes.vl:noteNullConst`), at the module hoist and in the body alike; any
    other closes at scope end, at its fill or at `null`. A `const` cannot be assigned. The rule covers
    the `const` temporaries a lowering mints (a `?.` or `??` operand's) as it covers a written one.
-
-8. **A solve ends.** One derivation read twice is one variable: a derived hole is minted once per
+10. **A solve ends.** One derivation read twice is one variable: a derived hole is minted once per
    name and base (`compiler/check_coal.vl:hdMintNamed`), and one substitution answers each hole
    once (`compiler/check_relate_core.vl:substHoleTy`). A binding that puts a call inside its own
    shape (`g(g(x))` at `x := g(g(x))`, as a recursion handing it on binds it) closes on no shape,
@@ -241,7 +241,7 @@ of its holes.
    finite set of instances, so `pgrRefusals` refuses it by name and nothing composes them.
    An instance's result read off its live returned values asks no key twice: a returned call that
    leads back to one adds no type (`compiler/inst_credit_state.vl:instEnter`).
-9. **Element reads before the first write.** A read of an element no write has typed yet is banked
+11. **Element reads before the first write.** A read of an element no write has typed yet is banked
    and typed after the last pin (`compiler/check_operators.vl:resolveOpenElemReads`). What cannot
    wait is refused by name: a store through such an element, a map key and a loop variable's read.
    A record field holding one stays `TY_OPEN` (`_` in a message), so a walk over a record's field
@@ -271,7 +271,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     its function's own body check, one `BND_DST` row per site.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls bind
     a hole to a type built from itself ([functions.md §T9.8](../../spec/functions.md#t9-8)).
-  - `compiler/check_open_join.vl:openJoinFix`: the join row a body's own text fixes (item 6).
+  - `compiler/check_open_join.vl:openJoinFix`: the join row a body's own text fixes (item 7).
 - **Readers** (consume it):
   - `compiler/check_assignable.vl:ifaceSolveAt`: the call-site solver, which walks the callee's
     bounds in body order.
@@ -337,7 +337,7 @@ spelling of its `null`.
 ## Status
 
 Partial. The scheme, the callee-first order and the one solver walk exist, and other deciders
-answer part of a hole's type. Step 8 has gaps: an `if` whose arms repeat arithmetic, in a group
+answer part of a hole's type. Step 10 has gaps: an `if` whose arms repeat arithmetic, in a group
 of three, costs a multiple per arm; so does each lambda a group rotates beside its other parameters;
 and an un-annotated function returning a record that holds its own call never settles. The other open
 defects are the known cases that name this mechanism:
