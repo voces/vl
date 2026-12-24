@@ -1,7 +1,7 @@
 // Which dependency declarations a program can reach, read off the token streams before any is parsed
 // (docs/architecture/lazy-check.md). A function no reached statement spells is left out of the
-// parse, so no pass over the arena walks it. Names match by spelling alone, across every
-// dependency, so the answer errs toward keeping.
+// parse, so no pass over the arena walks it. A name reaches what its module's scope gives it, and a
+// member every method so spelled, so the answer errs toward keeping.
 import { Tok, TokKind } from "./lexer"
 
 // The std functions a compile calls with no token spelling them: a template hole renders through
@@ -12,31 +12,65 @@ export const TPL_INTO_EXPORT = "toStringI64Into"
 
 // A dependency's token stream, where each of its top-level statements starts, and the name of the
 // function a statement declares, or "" for a statement that always stays: any other, an operator
-// overload, and a function whose text is not one body and nothing after it.
-export type DepStream = { toks: Tok[], starts: i32[], fns: string[] }
+// overload, and a function whose text is not one body and nothing after it. `lets` is `depFixed`'s.
+export type DepStream = {
+  toks: Tok[],
+  starts: i32[],
+  fns: string[],
+  lets: NameSet,
+}
 
 type NameSet = {[string]: boolean}
 
-// Adds to `into` each name `toks` can call a dependency's function by with no import: a member, and an
+// What a name in an import or re-export list of module `at` stands for: `real` of module `to`. `met`
+// is how far `reachName` has gone: 1 for the functions with a `self`, 2 for all.
+export type DepLink = { at: i32, to: i32, real: string, met: i32 }
+
+type DepLinks = {[string]: DepLink[]}
+
+// Adds `v` to what `into` holds under `name`.
+export function depFile<T>(into: {[string]: T[]}, name: string, v: T) {
+  const same = into[name] ?? []
+  same.push(v)
+  into[name] = same
+}
+
+// Adds to `into` each name `toks` can call a dependency's function by with no import: a member, an
 // operator, a compound assignment's included, or an index. Answers whether a template has a hole,
 // whose renderer is a call no token spells.
 export function depSpelledIn(toks: Tok[], into: NameSet): boolean {
   let hole = false
-  let member = false
-  for t in toks {
-    const k = t.kind
-    if member || isPunct(t.text) {
+  for t, i in toks {
+    if memberAt(toks, i) || isPunct(t.text) {
       into[t.text] = true
       const n = t.text.length - 1
       if n > 0 && t.text.charCodeAt(n) == '=' {
         into[t.text.slice(0, n)] = true
       }
     }
-    if k == "LBRACK" { into["[]"] = true }
-    if k == "TEMPLATE_HEAD" { hole = true }
-    member = k == "DOT" || k == "QUESTION_DOT"
+    if t.text == "[" { into["[]"] = true }
+    if t.kind == "TEMPLATE_HEAD" { hole = true }
   }
   return hole
+}
+
+// Whether token `i` names a member: one read off a value, or a bound's method, `name(…): T`.
+function memberAt(toks: Tok[], i: i32): boolean {
+  if i == 0 || toks[i].kind != "IDENT" { return false }
+  const before = toks[i - 1].kind
+  if before == "DOT" || before == "QUESTION_DOT" { return true }
+  if kindIn(toks, i + 1) != "LPAREN"
+    || before == "FUNCTION"
+    || before == "IDENT" {
+    return false
+  }
+  let depth = 1
+  let at = i + 2
+  while depth > 0 && at < toks.length {
+    depth = depth + bracketStep(toks[at].kind)
+    at = at + 1
+  }
+  return kindIn(toks, at) == "COLON"
 }
 
 // Whether the lexeme `text` is an operator or a bracket, not a word, a number or a quoted literal.
@@ -105,7 +139,7 @@ export function depStream(toks: Tok[]): DepStream {
       bodies = 0
     }
     if starts.length == 0 {
-      if k != "NEWLINE" { return { toks: toks, starts: [0], fns: [""] } }
+      if k != "NEWLINE" { return { toks, starts: [0], fns: [""], lets: Map() } }
     } else if k == "LBRACE" || k == "LPAREN" || k == "LBRACK" {
       // A brace after an operand opens the body; after an operator or a `:`, a record type.
       if depth == 0
@@ -119,7 +153,7 @@ export function depStream(toks: Tok[]): DepStream {
       depth = depth + 1
     } else if k == "RBRACE" || k == "RPAREN" || k == "RBRACK" {
       depth = depth - 1
-      if depth < 0 { return { toks: toks, starts: [0], fns: [""] } }
+      if depth < 0 { return { toks, starts: [0], fns: [""], lets: Map() } }
     } else if depth == 0 && k != "NEWLINE" && bodies > 0 {
       bodies = 2
     }
@@ -130,8 +164,8 @@ export function depStream(toks: Tok[]): DepStream {
     const hi = if row + 1 < starts.length { starts[row + 1] } else { toks.length - 1 }
     if fns[row] != "" && !endsInBrace(toks, hi) { fns[row] = "" }
   }
-  if depth != 0 { return { toks: toks, starts: [0], fns: [""] } }
-  return { toks: toks, starts: starts, fns: fns }
+  if depth != 0 { return { toks, starts: [0], fns: [""], lets: Map() } }
+  return { toks, starts, fns, lets: Map() }
 }
 
 // Whether the statement at `lo` is an import or an export list.
@@ -180,21 +214,11 @@ function kindIn(toks: Tok[], i: i32): TokKind {
   return if i < toks.length { toks[i].kind } else { "EOF" }
 }
 
-// Whether the statement at `[lo, hi)` is an import or re-export list with no alias: it names
-// declarations without using them. An alias's own list is how a body reaches the name behind it.
-function plainList(toks: Tok[], lo: i32, hi: i32): boolean {
-  if !isList(toks, lo) { return false }
-  for i in lo until hi {
-    if toks[i].text == "as" { return false }
-  }
-  return true
-}
-
 // Whether no function left out of `s` can change a top-level binding's type (statements.md S2.2):
 // each is annotated, a `const` of a literal or of arithmetic on numbers, or such a `let` that is not
-// exported, which goes into `lets` for `depUnreached`. Any other form answers false, as does a
+// exported, which goes into `s.lets` for `depUnreached`. Any other form answers false, as does a
 // function that shares a binding's name, whose redeclaration must be reported.
-export function depFixed(s: DepStream, lets: NameSet): boolean {
+export function depFixed(s: DepStream): boolean {
   const toks = s.toks
   const numbers: NameSet = Map()
   const bound: NameSet = Map()
@@ -217,7 +241,7 @@ export function depFixed(s: DepStream, lets: NameSet): boolean {
         if k == "LET" {
           if i > 0 && toks[i - 1].kind == "EXPORT" { return false }
           own[name] = true
-          lets[name] = true
+          s.lets[name] = true
         } else if isNumber {
           numbers[name] = true
         }
@@ -315,74 +339,93 @@ function endsInBrace(toks: Tok[], hi: i32): boolean {
   return p >= 0 && toks[p].kind == "RBRACE"
 }
 
-// Per stream, the token ranges `lo, hi, lo, hi, …` of the statements to leave out, ascending.
-// `spelled` holds the names the other modules reach a dependency by, and `hole` whether one of them
-// has a template hole.
+// One statement of a dependency: its stream and module, its tokens `[lo, hi)`, and the function it
+// declares, or "".
+type DepRow = {
+  stream: i32,
+  mod: i32,
+  toks: Tok[],
+  lo: i32,
+  hi: i32,
+  name: string,
+  reached: boolean,
+}
+
+// The statements and the list entries by the names that reach them, and those yet to be read.
+type DepWalk = { rows: {[string]: DepRow[]}, links: DepLinks, work: DepRow[] }
+
+// Per stream, the token ranges `lo, hi, lo, hi, …` of the statements to leave out, ascending. `mods`
+// is each stream's module, `links` every module's lists, `spelled` the members the modules read
+// whole spell, and `hole` whether one of those has a template hole.
 export function depUnreached(
   streams: DepStream[],
+  mods: i32[],
+  links: DepLinks,
   spelled: NameSet,
   hole: boolean,
-  lets: NameSet,
 ): i32[][] {
-  // The statements, one row each: the stream, and the tokens `[lo, hi)`.
-  const stm: i32[] = []
-  const lo: i32[] = []
-  const hi: i32[] = []
-  const reached: boolean[] = []
-  const byName: {[string]: i32[]} = Map()
-  const work: i32[] = []
+  const w: DepWalk = { rows: Map(), links, work: [] }
+  const all: DepRow[] = []
   for s, m in streams {
-    for at, j in s.starts {
-      const row = stm.length
-      stm.push(m)
-      lo.push(at)
+    for lo, j in s.starts {
       // The stream's end marker belongs to no statement.
-      hi.push(
-        if j + 1 < s.starts.length { s.starts[j + 1] } else { s.toks.length - 1 },
-      )
+      const hi = if j + 1 < s.starts.length { s.starts[j + 1] } else { s.toks.length - 1 }
       const name = s.fns[j]
-      reached.push(name == "")
-      if name == "" {
-        work.push(row)
-      } else {
-        const same = byName[name] ?? []
-        same.push(row)
-        byName[name] = same
+      const row = {
+        stream: m,
+        mod: mods[m],
+        toks: s.toks,
+        lo,
+        hi,
+        name,
+        reached: name == "",
       }
+      all.push(row)
+      if name == "" { w.work.push(row) } else { depFile(w.rows, name, row) }
     }
   }
   // What reads a `let` with no annotation reaches every function that names it: one may widen it.
-  for m, row in stm {
-    if !reached[row] {
-      for i in lo[row] until hi[row] {
-        const t = streams[m].toks[i]
-        if t.kind == "IDENT" && lets.has(t.text) {
-          const same = byName[t.text] ?? []
-          same.push(row)
-          byName[t.text] = same
-        }
+  for row in all {
+    for i in row.lo until row.hi {
+      const t = row.toks[i]
+      if !row.reached
+        && t.kind == "IDENT"
+        && streams[row.stream].lets.has(t.text) {
+        depFile(w.rows, t.text, row)
       }
     }
   }
-  if hole { reachName(TPL_RENDER_EXPORT, byName, reached, work) }
-  for name in spelled.keys() { reachName(name, byName, reached, work) }
-  while work.length > 0 {
-    const row = work.pop()
-    const toks = streams[stm[row]].toks
-    if !plainList(toks, lo[row], hi[row]) {
-      // The names a binding declares are not reads of them.
-      for i in boundEnd(toks, lo[row], hi[row]) until hi[row] {
-        const name = calledBy(toks[i])
-        if name != "" { reachName(name, byName, reached, work) }
-      }
+  if hole { reachName(w, -1, TPL_RENDER_EXPORT, true) }
+  for name in spelled.keys() { reachName(w, -1, name, true) }
+  for _, same in links {
+    for l in same {
+      if !mods.includes(l.at) { reachName(w, l.to, l.real, false) }
+    }
+  }
+  while w.work.length > 0 {
+    const row = w.work.pop()
+    // The names a list or a binding declares are not reads of them. Another statement may follow a
+    // list on its row, after the path.
+    let i = boundEnd(row.toks, row.lo, row.hi)
+    while isList(row.toks, row.lo)
+      && i < row.hi
+      && row.toks[i].kind != "STRING" {
+      i = i + 1
+    }
+    while i < row.hi {
+      const t = row.toks[i]
+      if t.kind == "TEMPLATE_HEAD" { reachName(w, -1, TPL_RENDER_EXPORT, true) }
+      if t.kind == "IDENT" { reachName(w, row.mod, t.text, false) }
+      if memberAt(row.toks, i) { reachName(w, -1, t.text, true) }
+      i = i + 1
     }
   }
   const out: i32[][] = []
   for _ in streams { out.push([]) }
-  for m, row in stm {
-    if !reached[row] {
-      out[m].push(lo[row])
-      out[m].push(hi[row])
+  for row in all {
+    if !row.reached {
+      out[row.stream].push(row.lo)
+      out[row.stream].push(row.hi)
     }
   }
   return out
@@ -399,26 +442,31 @@ function boundEnd(toks: Tok[], at: i32, hi: i32): i32 {
   return i
 }
 
-// The function name token `t` may call: an identifier's own, or a template hole's renderer.
-function calledBy(t: Tok): string {
-  const own = if t.kind == "IDENT" { t.text } else { "" }
-  return if t.kind == "TEMPLATE_HEAD" { TPL_RENDER_EXPORT } else { own }
-}
-
-// Marks the functions named `name` reached and queues the ones not reached before.
-function reachName(
-  name: string,
-  byName: {[string]: i32[]},
-  reached: boolean[],
-  work: i32[],
-) {
-  for row in byName[name] ?? [] {
-    if !reached[row] {
-      reached[row] = true
-      work.push(row)
-      if name == TPL_RENDER_EXPORT {
-        reachName(TPL_INTO_EXPORT, byName, reached, work)
-      }
+// Reaches what `name` stands for in module `at`, through its lists. As a `method`, only a function
+// with a `self`; `at` is then -1, any module, since the type of `x` in `x.name(…)` or the caller's
+// scope for a bound's method may find it wherever it is declared or listed (E11.4, T9.2).
+function reachName(w: DepWalk, at: i32, name: string, method: boolean) {
+  for row in w.rows[name] ?? [] {
+    if (at < 0 || row.mod == at)
+      && !row.reached
+      && (!method || isMethod(row, name)) {
+      row.reached = true
+      w.work.push(row)
+      if name == TPL_RENDER_EXPORT { reachName(w, at, TPL_INTO_EXPORT, false) }
     }
   }
+  const met = if method { 1 } else { 2 }
+  for l in w.links[name] ?? [] {
+    if (at < 0 || l.at == at) && l.met < met {
+      l.met = met
+      reachName(w, l.to, l.real, method)
+    }
+  }
+}
+
+function isMethod(row: DepRow, name: string): boolean {
+  for i in row.lo until row.hi {
+    if row.toks[i].text == "self" { return row.name == name }
+  }
+  return false
 }

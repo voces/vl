@@ -296,9 +296,11 @@ import { extCollect } from "./extents"
 import { nodeLastTok, nodePos, tokEndCol, tokEndLine } from "./fmt_util"
 import { TokKind, keywordKind, tokenize } from "./lexer"
 import {
+  DepLink,
   DepStream,
   TPL_INTO_EXPORT,
   TPL_RENDER_EXPORT,
+  depFile,
   depFixed,
   depNameDecls,
   depSpelledIn,
@@ -5012,11 +5014,7 @@ function modTokens(m: i32): Tok[] {
 // Clears `depMods` for each dependency read whole, and lists the others with their streams. One is
 // read whole when it does not lex, or when it or a module it imports, directly or not, may declare
 // a binding typed by its uses, which a function left out could change through any value it holds.
-function depOpenDrop(
-  deps: i32[],
-  streams: DepStream[],
-  lets: {[string]: boolean},
-) {
+function depOpenDrop(deps: i32[], streams: DepStream[]) {
   const edges: i32[][] = []
   for _ in modKeys { edges.push([]) }
   for r in imps {
@@ -5035,9 +5033,7 @@ function depOpenDrop(
       const file = modCacheLookup(modKeys[m], modSrcs[m])
       const s = depStream(modTokens(m))
       all[m] = s
-      if file != null && file.toks == null || !depFixed(s, lets) {
-        whole[m] = true
-      }
+      if file != null && file.toks == null || !depFixed(s) { whole[m] = true }
       for im in edges[m] { met[im] = true }
     }
     o = o - 1
@@ -5058,7 +5054,6 @@ function depOpenDrop(
 
 // Reads them off the scanned streams. A dependency is parsed whole for a rerun that asks for it.
 function lazyReach() {
-  const lets: {[string]: boolean} = Map()
   depMods = []
   depSpelled = Map()
   depSkip = []
@@ -5067,7 +5062,7 @@ function lazyReach() {
   for _, m in modKeys { depMods.push(lazyMod(m)) }
   const deps: i32[] = []
   const streams: DepStream[] = []
-  depOpenDrop(deps, streams, lets)
+  depOpenDrop(deps, streams)
   if deps.length == 0 { return }
   for m, j in deps {
     if !depWritten[m] { depNameDecls(streams[j]) }
@@ -5076,6 +5071,17 @@ function lazyReach() {
   for m in modOrder {
     if !depMods[m] && depSpelledIn(modTokens(m), depSpelled) { hole = true }
   }
+  const links: {[string]: DepLink[]} = Map()
+  for r in imps {
+    const to = modIndexOfKey(r.key)
+    if to >= 0 && r.name != "" {
+      depFile(links, r.local, { at: r.mod, to, real: r.name, met: 0 })
+    }
+  }
+  for x in reExps {
+    depFile(links, x.name, { at: x.mod, to: x.mod, real: x.local, met: 0 })
+  }
+  const left = if depWhole { [] } else { depUnreached(streams, deps, links, depSpelled, hole) }
   // Only an import from a dependency or a re-exporting module can name a dependency's function.
   const reExp: {[i32]: boolean} = Map()
   for x in reExps { reExp[x.mod] = true }
@@ -5088,7 +5094,7 @@ function lazyReach() {
   }
   if depWhole { return }
   for _ in modKeys { depSkip.push([]) }
-  for ranges, j in depUnreached(streams, depSpelled, hole, lets) {
+  for ranges, j in left {
     depSkip[deps[j]] = ranges
     const s = streams[j]
     let r = 0
