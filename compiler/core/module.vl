@@ -347,7 +347,6 @@ function declared(run: Run, s: Source): Module {
   // What another module may read is held whether one does or not: a record rests on no importer.
   for x in s.exports {
     if x.key == s.key { m.held[x.name] = true }
-    if x.local != x.name { freeName(m, x.local, s.root, -1) }
   }
   for at in statementsOf(m) {
     declareTop(m, at)
@@ -380,20 +379,24 @@ function checkImports(run: Run, m: Module, s: Source) {
   if !isStd(m) {
     for x in s.imports.concat(s.exports) {
       const home = run.modules[x.key]
+      const at = importOf(m, x.local)
+      const node = if at.node < 0 { m.root } else { at.node }
+      // What `m` declares itself is looked at there.
+      const own = home === m && x.local == x.name
+      if home != null && !own && !freeName(m, x.local, node, at.tok) { return }
       const found = home == null
         || home === m
         || home.tops.has(x.name)
+        || home.hosts.has(x.name)
         || home.names.decls.has(x.name)
-      const what = if isReserved(x.local) { RESERVED } else if found { "" } else { "a name that several functions of a module share" }
-      if what == "" { continue }
-      const at = importOf(m, x.local)
+      if found { continue }
       m.faults.push(
         {
           what: "unbuilt",
-          node: if at.node < 0 { m.root } else { at.node },
+          node,
           tok: at.tok,
           types: [],
-          text: what,
+          text: "a name that several functions of a module share",
         },
       )
       return
@@ -402,10 +405,6 @@ function checkImports(run: Run, m: Module, s: Source) {
   for x in s.imports {
     const had = first[x.local]
     first[x.local] = x
-    if had == null && run.modules.has(x.key) {
-      const at = importOf(m, x.local)
-      freeName(m, x.local, at.node, at.tok)
-    }
     if had == null || had.key == x.key && had.name == x.name { continue }
     const both = isFunction(run, had) && isFunction(run, x)
     const at = importOf(m, x.local)
@@ -419,15 +418,6 @@ function checkImports(run: Run, m: Module, s: Source) {
       },
     )
   }
-}
-
-const RESERVED = "a name kept for the compiler"
-
-// Whether `name` is spelled as the compiler's own functions are.
-function isReserved(name: string): boolean {
-  return name.length > 4
-    && startsWith(name, "__")
-    && name.slice(name.length - 2, name.length) == "__"
 }
 
 function isFunction(run: Run, x: Import): boolean {
