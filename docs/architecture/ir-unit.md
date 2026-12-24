@@ -53,6 +53,13 @@ slice of the whole string before it: the slice is held as three locals, and no o
 `PK_I16`). Its elements are plain `i32`s in a variable: a store keeps the low bits, a read
 extends them.
 
+**List operations.** Each takes its lists as variables and has -1 for its row. `RListElem` reads an element, whose
+index the producer knows is in the list; under `elNul` one outside reads as `null`, into a nullable noted on the
+element's heap type; under `elTake` the index is the last one, or -1, and the list is cut to it. `RListCount` is the
+length, or whether an index is outside. `RListCut` drops the tail, to a length no greater than the list's. `RListSlice` and
+`RListJoin` make a fresh list, `RListPushMany` appends one, and `RListNew` takes a length and its fill, or
+none for zeros and nulls. A store or a push reads the backing after its value has run, since a call in the value can replace it.
+
 **Maps.** `compiler/ir_unit_map.vl:unitMap` makes a map rep hold the elements of one list rep as keys
 and of another as values, stored as those lists store them, and answers its shape. The operations name that shape:
 `RMapNew` with `mnAt` -1 (an empty map, of its destination's rep), `RMapSet` (a write, a set's of a
@@ -166,7 +173,8 @@ its functions were kept from an earlier module.
   `compiler/ir_unit_map.vl:unitMap`.
 - **Readers:** `compiler/ir_reps.vl:recHeapOf`, `compiler/ir_eq.vl` (`eqRepKind`, `listRepHeaps`), the
   map tables (`compiler/ir_helper.vl:mapCompactTysOf`, `compiler/emit_bytes.vl:mapTypeIdxOf`), the
-  lowering's local types and field, element and record writers, and the verifier's `rawAt` and
+  lowering's local types and field, element and record writers (`compiler/ir_lower.vl:entryRead`, and
+  `compiler/emit_bytes.vl:listBackOfWrap` through `repStoreBackOf`), and the verifier's `rawAt` and
   `storedRetagFits`.
 - **Producer of a unit's needs:** the caller. `compiler/ir_unit_store.vl:unitKey` is their one reader for the
   key, and `notListed` holds them against the `IrFn`.
