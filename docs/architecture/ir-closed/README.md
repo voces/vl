@@ -168,7 +168,7 @@ minted for (`IS_FIT_PLAN`).
 
 A passed test hands its value to a reader. Where the arm reads it at a type
 (`compiler/check_type_test.vl:typeArmReads`) that a passing member is stored apart from, at any
-depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`), or fails that member where it is
+depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`), or, short of N2.2, fails that member where it is
 a list in a box (`ir_build.vl:armTagTest`). The arm reads it where the unit names the value anywhere
 but bare as a type test's operand or in the `else` the test alone decides. A read that keeps the
 operand's type converts a boxed field and reads a nested record by field, so neither is apart. A
@@ -301,8 +301,8 @@ pair, a fresh copy or a view of a list. Decided elsewhere:
   `ir_build.vl:convertRetag`; the rows go when a hole's rep is settled before the IR.
 - A record that carries a function value's id is copied in the unit's body (`recFieldsConvert`), since
   its type holds the id's set, until a function value has one storage.
-- A list lands in the member of a box the checker's types name, its records in the variant they name;
-  two that land apart are refused, unless the tags tell them.
+- A list lands in the member of a box the checker's types name, its records in the variant they name. From
+  a box, one the new box has keeps its own; two others that land apart are refused, unless the tags tell them.
 - A record converted where the checker noted no copy is refused where a write could tell (`convSplits`),
   until the checker decides each instance's copies.
 - An instance converts a list to the rep it is delivered at (`listIntoRep`), but copies or views it per

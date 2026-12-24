@@ -142,8 +142,8 @@ member, and the union then never holds a value.
   `compiler/check_statements.vl:matchArmFacts` reads it at every later check.
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/ir_union.vl:unionArmOf` (one member's tag, payload rep and payload read, a record
-  member's through `injectRecArm`, for a compare's `$eq`), `compiler/ir_eq.vl:eqRecTags`
-  (every tag a record member of a compared box rides),
+  member's through `injectRecArm`, for a compare's `$eq`), `compiler/ir_eq.vl:eqArmTags`
+  (every tag a record or list member of a box rides),
   `compiler/emit_bytes.vl:vidHeapStatic` (whether an arm's payload is read statically) and
   `compiler/emit_bytes.vl:boxPayloadAs` (the payload read at an arm heap),
   `compiler/emit_bytes.vl:armSelfBoxed` (the record-variant view of an id-carrying heap),

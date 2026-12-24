@@ -90,7 +90,6 @@ import {
   cloStructIdx,
   gHelpSvMk,
   gHelpSvSync,
-  globalStmts,
   helpMapProbeI32Fn,
   helpMapResizeIntFn,
   nvDsts,
@@ -105,7 +104,6 @@ import {
   sHeapIdx,
   sSuperAt,
   sTy,
-  startStmts,
   svPairOn,
   tailHelpPush,
   uBoxIdx,
@@ -117,6 +115,7 @@ import {
 import { eqListKindOfListRep } from "./emit_list_rep"
 import { listLeafTy } from "./check_lit_widen"
 import { MAP_KEY_I32, MAP_KEY_VAL } from "./check_ty_rep"
+import { tySame } from "./check_types"
 import {
   catBackIdxOf,
   catWrapIdxOf,
@@ -1072,8 +1071,8 @@ function eqRecTags(r: i32, x: i32): i32[] {
 }
 
 // The box tags a value of member `x` of box rep `r` rides: a record's, or, since a list widens in its
-// box, every list type's stored at `x` or at a member read alike, but its own `m`'s alone where that
-// holds a function.
+// box, every list type's stored and read as `x`, a member's or `m`'s own with its fields in another
+// order, but `m`'s alone where that holds a function.
 export function eqArmTags(r: i32, x: i32, m: i32): i32[] {
   if eqArmKind(x) == 8 { return eqRecTags(r, x) }
   const own = unionArmOf(r, x)
@@ -1083,9 +1082,10 @@ export function eqArmTags(r: i32, x: i32, m: i32): i32[] {
   const base = if m >= 0 { m } else { repTyOf(x) }
   const ms = eqUnionMembersRaw(r)
   for n, ty in rtByTy {
-    if tyRefArrElemOf(ty) < 0 || n != x && !i32ListHas(ms, n) { continue }
+    if tyRefArrElemOf(ty) < 0 { continue }
+    if n != x && !i32ListHas(ms, n) && !tySame(base, ty) { continue }
     const as = n == x || i32ListEq(listRepHeaps(n), listRepHeaps(x))
-    if as && (m < 0 && n == x || leafRep(base) == leafRep(ty)) {
+    if as && (m < 0 && n == x || leafAs(base, ty)) {
       pushNew(out, [tagOfTy(ty)])
     }
   }
@@ -1497,7 +1497,7 @@ function isAnswer(c: IsClass, ms: i32[], ts: i32[], mode: i32) {
   }
   if all { c.icAns = IS_ALWAYS }
   else if c.icTs.length == 0 { c.icAns = IS_NEVER }
-  else if c.icTag == -3 { c.icAns = isNoPlan(c.icMs, ts) }
+  else if c.icTag == -3 { c.icAns = -1 }
   else if c.icMs.length < 2 { c.icAns = isContentsPlan(c) }
   else { c.icAns = isTagAnswer(c, isContentsPlan(c)) }
   return 0
@@ -1508,7 +1508,7 @@ function isTagAnswer(c: IsClass, p: i32): i32 {
   if c.icTag == IS_PLAIN || !(repNodeAt(c.icRep) is RList) { return p }
   let hid = p < 0
   for m in c.icMs {
-    const as = leafRep(m) == leafRep(repTyOf(c.icRep))
+    const as = leafAs(m, repTyOf(c.icRep))
     hid = hid
       || repRowHoldsFn(m)
       || !as && !isWiderElem(c.icRep, repNodeOfTy(m))
@@ -1520,8 +1520,10 @@ function isTagAnswer(c: IsClass, p: i32): i32 {
   return IS_NEVER
 }
 
-// What tells lists stored at one rep apart: a map's names one record for all that share its row.
-function leafRep(t: i32): i32 { return repNodeOfTy(listLeafTy(t, 3)) }
+// Whether lists of types `a` and `b` hold values read alike, whatever order their records' fields are in.
+function leafAs(a: i32, b: i32): boolean {
+  return tySame(listLeafTy(a, 3), listLeafTy(b, 3))
+}
 
 // The plan of class `c`'s content against its tested members, one of which passes it.
 function isContentsPlan(c: IsClass): i32 {
@@ -1689,20 +1691,11 @@ function isAllStoredAs(r: i32, m: i32, tos: i32[]): boolean {
   return any && each || whole
 }
 
-// Why test `at` of `t` in function node `fnIx` (module scope: -1), over an operand of type `v` at rep `r`, cannot be
-// lowered: its arm reads a value that passes at a type it is stored apart from; else "". A list's (`arm`), which
-// fails such a value instead, looks in the module's initializers too.
-export function isWhyNot(
-  at: i32,
-  v: i32,
-  r: i32,
-  t: i32,
-  fnIx: i32,
-  arm: boolean,
-): string {
+// Why test `at` of `t`, whose arm's reads are among nodes `ns`, over an operand of type `v` at rep `r`, cannot be
+// lowered: its arm reads a value that passes at a type it is stored apart from; else "".
+export function isWhyNot(at: i32, v: i32, r: i32, t: i32, ns: i32[]): string {
   if !isBoxed(r) { return "" }
-  const top = if arm { [...startStmts, ...globalStmts] } else { startStmts }
-  const to = typeArmReads(at, v, t, if fnIx >= 0 { [fnIx] } else { top })
+  const to = typeArmReads(at, v, t, ns)
   const m = isApart(v, r, t, to)
   return if m < 0 { "" } else { apartWhy("is", t, m) }
 }
@@ -1725,7 +1718,7 @@ export function isCastWhy(v: i32, r: i32, t: i32, out: i32): string {
 }
 
 // The heap the map among members `ms`, which share one, is stored at, and its shape: a rep names no
-// layout row.
+// key type, so maps of two may share it.
 export function isMapHeap(ms: i32[]): i32 {
   return mapTypeIdxOf(isMapShape(ms))
 }
@@ -1739,21 +1732,13 @@ export function isMapShape(ms: i32[]): i32 {
   return -1
 }
 
-function isNoPlan(ms: i32[], ts: i32[]): i32 {
-  return emitFail(
-    "internal: a type test has no plan: " + isKey(ms, -1, ts, IS_PART),
-  )
-}
-
 // Whether a value of class members `ms` at rep `r`, some not covered, belongs to one member `t`,
 // by its content: against the union of the members' fields, elements or values.
 export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
   const n = repNodeAt(r)
   if n is RPrim || n is RAtom {
     if isLitImm(r, t) != null || isLitText(t) != null { return IS_TEST }
-    if ms.length != 1 || !(repNodeAt(repNodeOfTy(t)) is RClosure) {
-      return isNoPlan(ms, [t])
-    }
+    if ms.length != 1 || !(repNodeAt(repNodeOfTy(t)) is RClosure) { return -1 }
     return if elabFnSetIsPassing(ms[0], t).length > 0 { IS_TEST } else { IS_NEVER }
   }
   if n is RMap && isMapsMixed(ms, t) { return -1 }
@@ -1768,7 +1753,7 @@ export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
     return all
   }
   // A closure carries no signature to test.
-  return if n is RClosure { IS_NEVER } else { isNoPlan(ms, [t]) }
+  return if n is RClosure { IS_NEVER } else { -1 }
 }
 
 // Whether maps `ms`, which share a rep, are some of `t`'s kind and key and some not: a stored map
@@ -2129,6 +2114,8 @@ function convArmAt(s: i32, d: i32, view: boolean, sl: i32[], sr: i32[]): i32 {
   if !list && i32ListHas(ms, s) && recRepOneVariant(s) { return s }
   const held: i32[] = []
   let alike = 0
+  // The list whose records' fields are the source's: it converts back.
+  let back = -1
   for m in ms {
     if list || eqRepRec(s) == s {
       // By elements, whatever rows the two lists have so far, so the pick never changes.
@@ -2137,6 +2124,9 @@ function convArmAt(s: i32, d: i32, view: boolean, sl: i32[], sr: i32[]): i32 {
         && eqNamesSame(repRecordFieldNames(s), repRecordFieldNames(m))
         && convTakesAt(s, m, false, true, sl, sr) }
       if !near { continue }
+      if list && convTakesAt(eqRepElem(m), eqRepElem(s), false, true, sl, sr) {
+        back = m
+      }
       if convAlike(s, m) || eqRepNumKind(eqRepElem(m)) < 0 { alike = alike + 1 }
       held.push(m)
     } else if convAlike(s, m) {
@@ -2144,13 +2134,13 @@ function convArmAt(s: i32, d: i32, view: boolean, sl: i32[], sr: i32[]): i32 {
     }
   }
   if held.length > 0 {
-    let got = held[0]
+    let got = if back >= 0 { back } else { held[0] }
     if list && alike == 0 {
       // Of several lists of numbers, the narrowest its elements widen to.
       for m in held {
         if eqRepNumKind(eqRepElem(m)) < eqRepNumKind(eqRepElem(got)) { got = m }
       }
-    } else if held.length > 1
+    } else if back < 0 && held.length > 1
       || !repNamesMember(d, got)
       || !recRepOneVariant(s)
       || !recRepOneVariant(got) {
