@@ -91,8 +91,8 @@ asks for a copy of a record another name can reach.
    are closed under copies, every value a literal or another of them, and each has field locals of
    its own, so a copy keeps the value it copied. `splitTree` takes the rest, each written once:
    records with stored fields, nested records or references. The builder's re-read
-   tables keyed by syntax node are the record's other readers: the loop prologue re-reads a
-   receiver through `irReadVar` and `irReadField`, and through `irReadElem` and `irReadOpt`,
+   tables keyed by syntax node are the record's other readers: a reader that takes a
+   receiver twice reads it through `irReadVar` and `irReadField`, and through `irReadElem` and `irReadOpt`,
    whose entries name the field read's temp, not the record. `irReadAgain` and `irReadBoxed`
    hold reads of globals, captures, boxes and nullables, never a record member, and the temps
    `irSkipBase` and `irPushRecv` consume are kept out of every class. The split re-points each

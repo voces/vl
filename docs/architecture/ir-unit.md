@@ -112,7 +112,10 @@ local, set right before the block, and a bound that is not a constant is a local
 `continue` leaves a block around the source body. An `i32` immediate is read modulo 2^32. Only that
 shape has its known turns written out or runs several turns a test; any other loop stays as written.
 For a walk over a list of constants the producer hands the body and the constants to `unitWalk`, and
-writes the loop where that declines. The passes that drop a proven bounds check read that shape too.
+writes the loop where that declines. The passes that drop a proven bounds check read that shape too, and
+take a bound that is a list's length read in the test, where nothing in the loop can change it. The
+header of a list or string a loop indexes is read once, before it, on the same condition
+([`held-headers`](held-headers.md)).
 
 **Prints and failures.** `RPrint` calls the host's print family, imported first and in one order
 (`PRINTS`). A failing list or string index leaves the index and the length in the two globals named

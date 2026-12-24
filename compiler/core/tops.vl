@@ -8,6 +8,7 @@ import {
   FuncDecl,
   Ident,
   LetDecl,
+  Member,
   NumLit,
   Param,
   Paren,
@@ -41,11 +42,13 @@ import {
   typeOfPart,
   typeOfResult,
 } from "./annotations"
+import { fieldOf } from "./joins"
 import { shapeOf, structure } from "./shapes"
 import { newtypeOf } from "./types"
 import {
   Value,
   Walk,
+  bindingOf,
   constant,
   deliverTo,
   fault,
@@ -167,7 +170,34 @@ export function partAt(w: Walk, at: i32): i32 {
 }
 
 function scopeOf(w: Walk, problems: Problem[]): Scope {
-  return { names: w.m.names, vars: w.i.types, problems, reading: w.m.reading }
+  return {
+    names: {
+      decls: w.m.names.decls,
+      valueType: (at, _args) => typeOfValue(w, at),
+    },
+    vars: w.i.types,
+    problems,
+    reading: w.m.reading,
+  }
+}
+
+// The type of the variable or the field that `typeof` names at `node`, or -1 after a fault.
+function typeOfValue(w: Walk, node: i32): i32 {
+  const n = nodeAt(node)
+  if n is Paren { return typeOfValue(w, n.parInner) }
+  if n is Ident {
+    const b = bindingOf(w, n.identName)
+    const v = if b == null { topConst(w, n.identName, node).ty } else { b.ty }
+    return if v == NEVER { -1 } else { v }
+  }
+  if n is Member {
+    const of = typeOfValue(w, n.memObj)
+    if of < 0 { return -1 }
+    const t = fieldOf(w.ts, of, n.memProp)
+    if t >= 0 { return t }
+  }
+  fault(w, "unbuilt", node, [], "`typeof` of this")
+  return -1
 }
 
 // The type written for a function's result at annotation `node`.
