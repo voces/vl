@@ -85,9 +85,9 @@ local from before a later write, or a function value kept from an earlier run of
   function shares (`compiler/emit_rewrite.vl:cboxByRef`). One declared after it is a cell from its
   block's entry (`compiler/emit_rewrite.vl:cboxSplitLates`), so the function reads what the
   declaration sets. The function's write of that cell traps in the store's index while the cell is
-  unset (`compiler/emit_rewrite.vl:cboxLateStore`), so no write is lost to the initialiser, and a
-  write whose value is read stores a temporary the value is read from
-  (`compiler/emit_rewrite.vl:cboxValueWrite`). A function's write of a later `let` of `null` alone
+  unset (`compiler/emit_rewrite.vl:cboxLateStore`), so no write is lost to the initialiser, and where the
+  write's value is read, that value is a copy of the literal stored, or a temporary the store reads
+  too (`compiler/emit_rewrite.vl:cboxValueWrite`). A function's write of a later `let` of `null` alone
   or of a nullable set of number literals is refused at check, since the cell cannot hold those
   types (`compiler/check_operators.vl:lateWriteWhy`). A block inside a top-level binding's initializer
   follows the same rule.
@@ -135,6 +135,9 @@ local from before a later write, or a function value kept from an earlier run of
    - emit cannot lower a callback inlined by `map` or `filter` that reads a late local, a call
      through a late record whose result rests on an un-annotated parameter, nor a push from above
      to a late record's empty list;
+   - emit cannot lower the value of a function's write to a later `let` as an element or an arm typed
+     as a string-literal set, nor the read of a later `let` of a nullable set of number literals, or
+     of a nullable union with a list arm after a type test;
    - the effect walk resolves a getter read's callee by function name, and a member call the binder
      recorded no declaration for falls back to one (`compiler/check_callee.vl:memberCalleeFn`).
 3. **The move plan (built).** A program's bytes change only when a move fires.
