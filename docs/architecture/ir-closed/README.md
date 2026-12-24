@@ -59,27 +59,27 @@ order:
    Partial unroll is decided by the induction the IR proves, not by the loop's spelling, so a
    `while` with the same induction unrolls alike and a loop no copy would prove stays rolled. A
    cheap step-1 loop runs four copies per trip because, once the list is scalarised, its cost is
-   per-trip overhead that V8 does not remove; four copies get most of eight's gain at half the code.
-   Copy `k` reads `v + k` as an expression rather than a chained increment, so binaryen's
-   `local-cse` can merge repeated reads of the same element. One copier (`compiler/ir_copy.vl:copyRun`)
-   writes loop copies and inlined bodies. A constant range loop of at most 16 trips whose copies hold
-   at most 256 statements is fully unrolled, so each copy reads the variable as a constant and index
+   per-trip overhead V8 does not remove; four copies get most of eight's gain at half the code. Copy
+   `k` reads `v + k` as an expression rather than a chained increment, so binaryen's `local-cse` can
+   merge repeated reads of the same element. One copier (`compiler/ir_copy.vl:copyRun`) writes loop
+   copies and inlined bodies. A constant range loop of at most 16 trips whose copies hold at most
+   256 statements is fully unrolled, so each copy reads the variable as a constant and index
    arithmetic folds to fixed addresses. It stays rolled when the body writes the variable, holds an
-   operation no copy takes (`irRhsWith`: a closure, a slice), or calls: a call outweighs the test and
-   step, and unrolling a call in run-once code would make the callee run-once and stop it being
-   inlined. A walk over a module `const` list of 1 to 16 `i32` constants, with no index name, is
-   unrolled the same way (`compiler/const_walk.vl:constListVals`) within 128 statements, since
-   such walks sit in ordinary code. Each trip's value is the literal's because nothing writes the
-   list (`compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`): each use is a walk, an index
-   read, a `length`, or an argument whose parameter is used only so. An argument is followed into
-   the declared function its call names, through every arena call that holds it; a call that picks
-   its function at run time, one in a generic body, or one that names no declared function keeps the
-   walk rolled. A loop around a written-out one counts its copies, so the limits don't multiply. Loops
-   stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
+   operation no copy takes (`irRhsWith`: a closure, a slice), or calls: a call outweighs the test
+   and step, and unrolling a call in run-once code would make the callee run-once and stop it being
+   inlined. In a getter, or a function one reaches, it is written out at any size, calls included,
+   since the getter's step budget counts its trips. A walk over a module `const` list of 1 to 16
+   `i32` constants, with no index name, is unrolled the same way
+   (`compiler/const_walk.vl:constListVals`) within 128 statements, since such walks sit in ordinary
+   code. Nothing writes the list (`compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`): each use
+   is a walk, an index read, a `length`, or an argument whose parameter is used only so. An argument
+   is followed into the declared function its call names, through every call that holds it; a call
+   that picks its function at run time, one in a generic body, or one that names no declared
+   function keeps the walk rolled. A loop around a written-out one counts its copies, so the limits
+   don't multiply. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
    bottom-tested form makes the back-edge conditional, which costs Cranelift a register shuffle and
-   a spill per edge (up to 2.4x slower under wasmtime) and is neutral on V8, so emitting it would
-   move that penalty into the default build. A constant range bound is written as an immediate in
-   the test.
+   a spill per edge (up to 2.4x slower under wasmtime) and is neutral on V8, so it would slow the
+   default build. A constant range bound is written as an immediate in the test.
 2. **Optimise**, IR to IR, in a fixed order: inlining of callees whose body holds at most a fixed
    statement budget, from the caller's module or as another module's unfolding (below)
    (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
