@@ -44,10 +44,19 @@ rather than guessing. A module `let` is narrowed by its initializer, so each lat
 whether it may write the cell, which takes one linear writer analysis of the module; a `const` is
 never narrowed this way and pays nothing.
 
-**Deliveries of a narrowed value.** A value narrowed by `is` fits its narrowed type only by its
-current contents, so delivering it at that type is refused only when a later write through its
-wider type can reach the delivered value (`compiler/check_narrow_flow.vl:narListDeliveryErr` and
-its record twin), asked of the same write summaries.
+**Deliveries of a narrowed value.** A record, list or map that `is` narrowed by its contents is
+read at the narrowed type and never delivered at it (spec [N1.2](../spec/narrowing.md#n1-2)),
+whether or not a later write can reach it. `compiler/check_narrow_flow.vl:narWideDecl` answers the
+declared type of such a place, or of a field, element or value of one, and
+`compiler/check_narrow_flow.vl:narHandedParts` lists the places an expression hands on (arms,
+`break` values, `??`, `!`, list `+`). Two readers share them: a delivery with a destination type is
+refused where the declared type does not fit it
+(`compiler/check_narrow_flow.vl:narListDeliveryErr`), and one without, an un-annotated binding,
+result or first store, takes the declared type through its joins and literals
+(`compiler/check_narrow_flow.vl:narUntypedTy`). Gaps: a list's element narrowing still has a second
+answer, by its live key (`compiler/check_narrow_flow.vl:narListSlotDecl`); a place read back out of
+a literal or through a method, a type parameter's place and an open list's first element are
+delivered at the narrowed type.
 
 **Captures.** A nested function that may run outside the call that makes it, by being
 returned, stored or handed on, loses every captured path narrowing
