@@ -1,0 +1,569 @@
+// Records passed and returned as their fields by functions built by hand
+// (`compiler/ir_unit_store.vl:unitsPlan`): each module prints the same with whole records and as the
+// `-O` plan leaves it.
+
+import { expect, fail, it } from "std:test"
+import { writeFile } from "std:fs"
+import { ProcessOutput, runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { scratchDir } from "./support/harness"
+import { putLe32 } from "./support/ir_unit_random"
+import { randomCase, seedAt } from "./support/ir_unit_random"
+import {
+  Case,
+  Made,
+  PRINTED,
+  R,
+  made,
+  needs,
+  none,
+  startOf,
+} from "./support/ir_unit_plan"
+import {
+  add,
+  body,
+  call,
+  done,
+  elem,
+  empty,
+  field,
+  global,
+  k,
+  let_,
+  local,
+  param,
+  prim,
+  push,
+  raw,
+  rec,
+  ret,
+  set,
+  setGlobal,
+  start,
+  stmt,
+} from "./support/ir_unit_build"
+import { IrFn, Opnd, ovOf, sIf } from "../../compiler/ir"
+import { runtimeType } from "../../compiler/ir_unit"
+import {
+  unitKept,
+  unitMake,
+  unitOffer,
+  unitStoreNew,
+  unitsPlan,
+} from "../../compiler/ir_unit_store"
+
+// Runs each module of a file, a length before it, and prints what each printed on a line of its own. The
+// host's `same` compares two references, `keep` its argument with the one before, `back` answers its own;
+// after the start it compares the globals and calls the exports with a pair of their own.
+const JS = "import { readFileSync } from 'fs';"
+  + "const b = readFileSync(process.argv[1]); let at = 0;"
+  + "while (at < b.length) { const n = b.readUInt32LE(at); at += 4; const out = []; let last = null;"
+  + "const imports = { __print_i32__: (x) => out.push(x), __print_bool__() {}, __print_char__() {}, __print_str_flush__() {},"
+  + "same: (x, y) => x === y ? 1 : 0, keep: (_, x) => { const s = x === last ? 1 : 0; last = x; return s }, back: (x) => x,"
+  + "'same raw': (x, y) => x === y ? 1 : 0, hold: (x) => { last = x; return 0 } };"
+  + "try { const m = new WebAssembly.Module(b.subarray(at, at + n));"
+  + "try { const e = new WebAssembly.Instance(m, { imports }).exports;"
+  + "if (e.g0 && e.g1) out.push(e.g0.value === e.g1.value);"
+  + "if (e.make) last = e.make();"
+  + "for (const f in e) if (e[f].call) out.push(e[f](last) === last)"
+  + "} catch (x) { out.push(x instanceof WebAssembly.RuntimeError ? 'trap' : String(x)) } } catch (x) { out.push(String(x)) }"
+  + "at += n; console.log(out.join(' ')) }"
+
+// What each of `ms` prints on Node.
+function ran(ms: Made[]): string[] {
+  const all: u8[] = []
+  for m in ms { putLe32(all, m.bytes.length); all.push(...m.bytes) }
+  const path = scratchDir("ir_unit_plan") + "/all"
+  writeFile(path, all)
+  const r = runProgram("node", ["--input-type=module", "-e", JS, path])
+  if !(r is ProcessOutput) { fail("could not start node: " + r.msg) }
+  expect(decodeUtf8Lossy(r.stderr)).toEqual("")
+  return decodeUtf8Lossy(r.stdout).split("\n")
+}
+
+// What `c` prints both ways, and how many functions the plan changed.
+function both(c: Case): string {
+  const ms = [made(c, false), made(c, true)]
+  for m in ms { expect(m.why).toEqual("") }
+  const out = ran(ms)
+  return "\{out[0]} | \{out[1]} | \{ms[1].split}"
+}
+
+// The module's function `i` behind `hosts` imports of its own.
+function at(i: i32, hosts: i32 = 0): i32 { return PRINTED + hosts + i }
+function kept(r: i32, x: Opnd): i32 {
+  const v = local(r)
+  set(v, x)
+  return v
+}
+function cond(c: Opnd, then: () => void) {
+  stmt(sIf(c, body(then), [], -1, false))
+}
+function gt(x: Opnd, n: i32): Opnd { return prim(R.b, "gt", x, k(n)) }
+function castTo(r: i32, ty: i32, v: i32): Opnd {
+  return raw(r, "ref.cast", ty, [ovOf(v)])
+}
+
+// `id(p)`, and `takes(x)`, which reads what `id` hands back.
+function ids(hosts: i32): IrFn[] {
+  start("id", R.pair)
+  const p = param(R.pair)
+  ret(ovOf(p))
+  const id = done()
+  start("takes", R.i)
+  const x = param(R.i)
+  ret(
+    field(
+      R.i,
+      call(R.pair, at(0, hosts), [R.pair], [rec(R.pair, ovOf(x), ovOf(x))]),
+      0,
+    ),
+  )
+  return [id, done()]
+}
+// Two results of `id` for one record.
+function two(hosts: i32): i32[] {
+  const v = kept(R.pair, rec(R.pair, k(3), k(1)))
+  const got = () => kept(R.pair, call(R.pair, at(0, hosts), [R.pair], [ovOf(v)]))
+  return [got(), got()]
+}
+// A module of `ids` whose start prints what `takes` and `then`, given two results of `id`, answer.
+function telling(c: Case, then: (a: i32, b: i32) => Opnd): Case {
+  const hosts = c.hosts.length
+  const build = (): IrFn[] => {
+    const all = ids(hosts)
+    const seven = (): Opnd => call(R.i, at(1, hosts), [R.i], [k(7)])
+    const told = (): Opnd => {
+      const v = two(hosts)
+      return then(v[0], v[1])
+    }
+    all.push(startOf([seven, told]))
+    return all
+  }
+  return {
+    hosts: c.hosts,
+    funcs: ["id", "takes", "start"],
+    slots: c.slots,
+    exports: c.exports,
+    globals: c.globals,
+    shown: c.shown,
+    build,
+  }
+}
+
+it("passes and returns fields", () => {
+  const c = none(["make", "sum", "on", "start"], () => {
+    start("make", R.pair)
+    const x = param(R.i)
+    ret(rec(R.pair, ovOf(x), k(2)))
+    const make = done()
+    start("sum", R.i)
+    const p = param(R.pair)
+    ret(add(field(R.i, ovOf(p), 0), field(R.i, ovOf(p), 1)))
+    const sum = done()
+    // Hands its own on.
+    start("on", R.i)
+    const q = param(R.pair)
+    ret(call(R.i, at(1), [R.pair], [ovOf(q)]))
+    return [
+      make,
+      sum,
+      done(),
+      startOf(
+        [
+          () => call(R.i, at(2), [R.pair], [call(R.pair, at(0), [R.i], [k(5)])]),
+          () => field(R.i, call(R.pair, at(0), [R.i], [k(9)]), 0),
+        ],
+      ),
+    ]
+  })
+  expect(both(c)).toEqual("7 9 | 7 9 | 3")
+})
+
+// A module with an import of its own.
+function told(name: string, sig: () => i32[]): Case {
+  return {
+    hosts: [{ name, sig }],
+    funcs: [],
+    slots: [],
+    exports: [],
+    globals: 0,
+    shown: [],
+    build: () => [],
+  }
+}
+
+it("keeps a record whole that the host can tell from a copy", () => {
+  // An import handed two records, and at a raw reference to them.
+  expect(
+    both(
+      telling(
+        told("same", () => [R.i, R.pair, R.pair]),
+        (a, b) => call(R.i, PRINTED, [R.pair, R.pair], [ovOf(a), ovOf(b)]),
+      ),
+    ),
+  ).toEqual(
+    "7 1 | 7 1 | 0",
+  )
+  for any in [false, true] {
+    const r = () => if any { R.any } else { R.raw }
+    expect(
+      both(
+        telling(told("same", () => [R.i, r(), r()]), (a, b) => {
+          const heap = if any { -21 } else { R.pairTy }
+          const x = kept(r(), castTo(r(), heap, a))
+          const y = kept(r(), castTo(r(), heap, b))
+          return call(R.i, PRINTED, [r(), r()], [ovOf(x), ovOf(y)])
+        }),
+      ),
+    ).toEqual(
+      "7 1 | 7 1 | 0",
+    )
+  }
+  // One that hands its record back.
+  expect(
+    both(
+      telling(told("back", () => [R.pair, R.pair]), (a, _b) => {
+        const r = kept(R.pair, call(R.pair, PRINTED, [R.pair], [ovOf(a)]))
+        return raw(R.i, "ref.eq", -1, [ovOf(r), ovOf(a)])
+      }),
+    ),
+  ).toEqual(
+    "7 1 | 7 1 | 0",
+  )
+  // One that the table holds.
+  const slot = told("keep", () => [R.i, R.any, R.pair])
+  slot.slots = ["keep"]
+  expect(
+    both(
+      telling(slot, (a, b) => {
+        const g = kept(R.fn, closure(0))
+        const first = kept(R.i, through(g, a))
+        return add(ovOf(first), through(g, b))
+      }),
+    ),
+  ).toEqual(
+    "7 1 | 7 1 | 0",
+  )
+  // Globals the host reads.
+  const globals = none([], () => [])
+  globals.globals = 2
+  globals.shown = [0, 1]
+  expect(
+    both(
+      telling(globals, (a, b) => {
+        setGlobal(0, R.pairN, ovOf(a))
+        setGlobal(1, R.pairN, ovOf(b))
+        return k(0)
+      }),
+    ),
+  ).toEqual(
+    "7 0 true | 7 0 true | 0",
+  )
+  // Functions it calls: `make` returns the record that `got` reads from a global, `first` reads one.
+  const outside = none(["same", "make", "got", "first", "start"], () => {
+    start("same", R.pair)
+    const p = param(R.pair)
+    ret(ovOf(p))
+    const same = done()
+    const again = (v: i32): i32 => kept(R.pair, call(R.pair, at(0), [R.pair], [ovOf(v)]))
+    start("make", R.pair)
+    const v = kept(R.pair, rec(R.pair, k(3), k(1)))
+    setGlobal(0, R.pairN, ovOf(again(v)))
+    ret(ovOf(again(v)))
+    const make = done()
+    start("got", R.pair)
+    ret(raw(R.pair, "ref.cast", R.pairTy, [global(0, R.pairN)]))
+    const got = done()
+    start("first", R.i)
+    const f = param(R.pair)
+    ret(field(R.i, ovOf(f), 0))
+    const first = done()
+    const six = (): Opnd => rec(R.pair, k(6), k(1))
+    return [
+      same,
+      make,
+      got,
+      first,
+      startOf(
+        [
+          () => field(R.i, call(R.pair, at(0), [R.pair], [six()]), 0),
+          () => call(R.i, at(3), [R.pair], [six()]),
+        ],
+      ),
+    ]
+  })
+  outside.globals = 1
+  outside.exports = ["got", "first", "make"]
+  expect(both(outside)).toEqual(
+    "6 6 true false false | 6 6 true false false | 0",
+  )
+  const exported = told("hold", () => [R.i, R.pair])
+  exported.exports = ["id"]
+  expect(
+    both(telling(exported, (a, _b) => call(R.i, PRINTED, [R.pair], [ovOf(a)]))),
+  ).toEqual(
+    "7 0 true | 7 0 true | 0",
+  )
+})
+
+// The function in table slot `i`, as a value.
+function closure(i: i32): Opnd {
+  const env = raw(R.any, "ref.null", -21, [])
+  const slot = let_(R.i, { rlVal: i, rlSlot: true })
+  return raw(R.fn, "struct.new", runtimeType("closure"), [env, slot, k(5)])
+}
+function through(g: i32, v: i32): Opnd {
+  return let_(
+    R.i,
+    {
+      crFn: ovOf(g),
+      crSig: R.sig,
+      crArgs: [ovOf(v)],
+      crVoid: false,
+      crDrop: false,
+      crNever: false,
+      crHead: false,
+      crPlan: -1,
+    },
+  )
+}
+
+it("keeps a record whole that the program can tell from a copy", () => {
+  const same = telling(
+    none([], () => []),
+    (a, b) => raw(R.i, "ref.eq", -1, [ovOf(a), ovOf(b)]),
+  )
+  expect(both(same)).toEqual("7 1 | 7 1 | 0")
+  // At a raw reference.
+  expect(
+    both(
+      telling(none([], () => []), (a, b) => {
+        const x = kept(R.raw, castTo(R.raw, R.pairTy, a))
+        return raw(R.i, "ref.eq", -1, [ovOf(x), ovOf(b)])
+      }),
+    ),
+  ).toEqual(
+    "7 1 | 7 1 | 0",
+  )
+  // Written through another name: a raw one, or its field.
+  for raws in [false, true] {
+    expect(
+      both(
+        telling(none([], () => []), (a, b) => {
+          if raws {
+            const x = kept(R.raw, castTo(R.raw, R.pairTy, a))
+            stmt(
+              {
+                srOp: "struct.set",
+                srHeap: R.pairTy,
+                srArgs: [ovOf(x), k(8)],
+                srImm: 0,
+              },
+            )
+          } else {
+            stmt({ sfV: ovOf(a), sfIx: 0, sfSrc: k(8), sfPark: false })
+          }
+          return field(R.i, ovOf(b), 0)
+        }),
+      ),
+    ).toEqual(
+      "7 8 | 7 8 | 0",
+    )
+  }
+})
+
+it(
+  "knows that a write through a parent, or another rep, reaches a record",
+  () => {
+    // `put` writes a pair; `reads(a, b)` hands it `a` and reads `b`, the same record.
+    // A first call hands over records nothing else holds.
+    const through = (other: () => i32): Case => none(["put", "reads", "start"], () => {
+      const five = (): Opnd => {
+        const second = if other() == R.flags { let_(R.b, { poOp: "gt", poArgs: [k(1), k(0)] }) } else { k(1) }
+        return rec(other(), k(5), second)
+      }
+      start("put", R.i)
+      const p = param(R.pair)
+      stmt({ sfV: ovOf(p), sfIx: 0, sfSrc: k(9), sfPark: false })
+      ret(k(0))
+      const put = done()
+      start("reads", R.i)
+      const a = param(other())
+      const b = param(other())
+      const up = raw(R.pair, "ref.cast", R.pairTy, [ovOf(a)])
+      stmt({ dpV: call(R.i, at(0), [R.pair], [up]) })
+      ret(field(R.i, ovOf(b), 0))
+      return [
+        put,
+        done(),
+        startOf(
+          [
+            () => call(R.i, at(1), [other(), other()], [five(), five()]),
+            () => {
+              const v = kept(other(), five())
+              return call(R.i, at(1), [other(), other()], [ovOf(v), ovOf(v)])
+            },
+          ],
+        ),
+      ]
+    })
+    expect(both(through(() => R.child))).toEqual("5 9 | 5 9 | 0")
+    expect(both(through(() => R.flags))).toEqual("5 9 | 5 9 | 0")
+  },
+)
+
+it("traps where a record is read that nothing set", () => {
+  const unset = (made: () => Opnd): Case => none(["make", "f", "start"], () => {
+    start("make", R.pair)
+    const x = param(R.i)
+    ret(rec(R.pair, ovOf(x), k(1)))
+    const make = done()
+    start("f", R.i)
+    const y = param(R.i)
+    const v = local(R.pair)
+    cond(gt(ovOf(y), 100), () => set(v, made()))
+    ret(field(R.i, ovOf(v), 0))
+    return [
+      make,
+      done(),
+      startOf([200, 5].map((n) => () => call(R.i, at(1), [R.i], [k(n)]))),
+    ]
+  })
+  expect(both(unset(() => rec(R.pair, k(3), k(1))))).toEqual(
+    "3 trap | 3 trap | 0",
+  )
+  expect(both(unset(() => call(R.pair, at(0), [R.i], [k(4)])))).toEqual(
+    "4 trap | 4 trap | 0",
+  )
+})
+
+it("passes a list in a record, and a chain of tail calls", () => {
+  const c = none(["grow", "even", "odd", "start"], () => {
+    // Walks the list while it pushes onto it.
+    start("grow", R.i)
+    const h = param(R.held)
+    const l = kept(R.ints, field(R.ints, ovOf(h), 0))
+    push(l, field(R.i, ovOf(h), 1))
+    const last = kept(R.i, elem(R.i, l, k(1)))
+    ret(add(ovOf(last), elem(R.i, l, k(0))))
+    const grow = done()
+    const ring = (name: string, next: i32) => {
+      start(name, R.i)
+      const p = param(R.pair)
+      const n = kept(R.i, field(R.i, ovOf(p), 0))
+      const m = kept(R.i, field(R.i, ovOf(p), 1))
+      cond(prim(R.b, "eq", ovOf(n), k(0)), () => ret(ovOf(m)))
+      const less = kept(R.i, add(ovOf(n), k(-1)))
+      ret(call(R.i, at(next), [R.pair], [rec(R.pair, ovOf(less), k(next))]))
+      return done()
+    }
+    return [
+      grow,
+      ring("even", 2),
+      ring("odd", 1),
+      startOf(
+        [
+          () => {
+            const l = kept(R.ints, empty(R.ints))
+            push(l, k(30))
+            return call(R.i, at(0), [R.held], [rec(R.held, ovOf(l), k(12))])
+          },
+          () => call(R.i, at(1), [R.pair], [rec(R.pair, k(300001), k(0))]),
+        ],
+      ),
+    ]
+  })
+  expect(both(c)).toEqual("42 2 | 42 2 | 3")
+})
+
+it("leaves a function whole that a value or the host may call", () => {
+  const c = none(["reads", "start"], () => {
+    start("reads", R.i)
+    param(R.any)
+    const p = param(R.pair)
+    ret(field(R.i, ovOf(p), 1))
+    return [
+      done(),
+      startOf(
+        [
+          () => {
+            const g = kept(R.fn, closure(0))
+            const v = kept(R.pair, rec(R.pair, k(1), k(6)))
+            return through(g, v)
+          },
+          () => {
+            const v = kept(R.pair, rec(R.pair, k(1), k(7)))
+            const e = raw(R.any, "ref.null", -21, [])
+            return call(R.i, at(0), [R.any, R.pair], [e, ovOf(v)])
+          },
+        ],
+      ),
+    ]
+  })
+  c.slots = ["reads"]
+  expect(both(c)).toEqual("6 7 | 6 7 | 0")
+})
+
+it("takes a module once, with every function", () => {
+  const names = [
+    "__print_i32__", "__print_bool__", "__print_char__", "__print_str_flush__",
+    "one", "start",
+  ]
+  const open = () => {
+    expect(made(none(["one", "start"], fns), true).why).toEqual("")
+    // A new module with the same reps.
+    const c = none(["one", "start"], () => {
+      built = fns()
+      return built
+    })
+    c.exports = ["missing"]
+    made(c, true)
+  }
+  let built: IrFn[] = []
+  const fns = () => {
+    start("one", R.i)
+    const p = param(R.pair)
+    ret(field(R.i, ovOf(p), 0))
+    return [
+      done(),
+      startOf(
+        [() => call(R.i, at(0), [R.pair], [rec(R.pair, k(4), k(5))])],
+      ),
+    ]
+  }
+  open()
+  const store = unitStoreNew()
+  const unit = (f: IrFn) => ({ puFn: f, puNeeds: needs(f, names) })
+  // `made` gave this module its plan.
+  expect(unitsPlan(store, fns().map(unit))).toEqual("the module has its plan")
+  const fresh = fns()[0]
+  expect(unitMake(store, fresh, needs(fresh, names)).kuWhy).toEqual(
+    "no plan of the module has seen it",
+  )
+  expect(unitKept(store, "one", needs(fresh, names)) == null).toBeTrue()
+  expect(unitOffer(store, fresh, needs(fresh, names))).toBeFalse()
+})
+
+it("prints the same as whole records do, at random", () => {
+  const ROUNDS = 300
+  const ms: Made[] = []
+  let split = 0
+  for round in 0 until ROUNDS {
+    seedAt(round)
+    const c = randomCase(round % 3 == 0)
+    for optimized in [false, true] {
+      const m = made(c, optimized)
+      if m.why != "" { fail("round \{round}: \{m.why}") }
+      ms.push(m)
+      if m.split > 0 { split = split + 1 }
+    }
+  }
+  const out = ran(ms)
+  for round in 0 until ROUNDS {
+    if out[2 * round] != out[2 * round + 1] {
+      fail("round \{round}: \{out[2 * round]} but \{out[2 * round + 1]}")
+    }
+  }
+  expect(split > ROUNDS / 2).toBeTrue()
+})

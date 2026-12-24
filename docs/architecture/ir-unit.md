@@ -8,7 +8,8 @@
 content of its reps, the heap types noted for them and whether the build is `-O`: it reads no checker
 type and no syntax tree. What was compiled or lowered before it changes only the indexes in it, each of
 which the caller is told, and the size at its start. Where `unitKept` answers a kept unit, lowering that function afresh in this
-module gives the same code with the same names.
+module gives the same code with the same names. Under `-O` a unit's code depends on every unit of the
+module, and none is kept.
 
 ## How it works
 
@@ -17,7 +18,8 @@ module gives the same code with the same names.
 
 1. `unitsOpen` starts it, through the reset every program's emit starts with
    (`compiler/emit_sections.vl:emitProgramReset`). It takes the names of the functions, globals and
-   table slots the producer gives out itself, in index order, and whether the build is `-O`. A name is made from content (the
+   table slots the producer gives out itself, in index order, what the host reaches (`umExports`,
+   `umHostGlobals`; the table must not be exported), and whether the build is `-O`. A name is made from content (the
    module and the declaration), so an edit elsewhere leaves it alone.
 2. `repMint` gives a rep's id from its content. A rep that holds itself is asked for first
    (`repReserve`) and filled later (`repSet`), which fails where the content already has an id. Its
@@ -152,11 +154,9 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 | `unGlobals` | the storage of each global it uses |
 | `unTypes` | the heap types its code names that no listed storage is held on, such as a function type |
 | `unCallees` | each called function's parameter and result storage, and whether it never returns |
-| `unFields` | which parameters and results are handed over as their fields |
-| `unFlat` | which lists are stored flat |
 | `unMapDeletes` | whether the program deletes from a map, for a unit that walks one: a map's own operations have the answer in its heap type's entry |
 
-`-O` comes from the module. For each listed rep the key holds its storage graph: every rep it reaches, once
+For each listed rep the key holds its storage graph: every rep it reaches, once
 and then by number, with its heap types by name and each of the producer's heap types' entries (a name
 comes from a declaration, so it stays when the type's shape changes). Two graphs have one text where they
 are the same, whichever part of them a pass reads or compares and in whatever order the reps were made. A
@@ -177,6 +177,13 @@ prints the lowering calls by itself are not listed: `unitsOpen` stops a module t
 but first and in order. Two reps with one graph are refused too. `unitLinkRest` stops the module where a rep's
 notes changed after a key was made from them. The needs are held against storage, and the `IrFn` holds no
 type name: see the gap below.
+
+**Under `-O`.** `unitsPlan` takes every function of the module with its needs, once, before any `unitMake`
+and when each heap type has its entry. It decides which records cross calls as their fields
+([`record-fields`](record-fields.md)) and rewrites the units; `unitSig` answers the signature a function
+then has, for its entry in the type and function sections. `unitMake` refuses a unit the plan has not
+seen, or one whose needs changed since. `unitKept` answers nothing, since an edit to any function may
+change what another hands over.
 
 **What the lowering reads beside the unit.** Each setting is in the key, has a name that is looked up in
 each module, or is fixed:
@@ -247,8 +254,11 @@ changed that the function depends on, and everything its key is meant to leave o
 and global numbers, another order of types and functions, other storage for what it doesn't use, another
 function lowered before it, other prints, another function in the part of `toStringI64Into`, another promise about low memory. Three functions are
 offered to it, one of which copies another. Wherever the key is the same, kept code is compared with fresh code; where only
-the second kind changed, the key must be the same. For each row of the key, the offers and `-O`, a key blind to it
+the second kind changed, the key must be the same. For each row of the key and the offers, a key blind to it
 must be caught using old code.
+
+`tests/vl/ir_unit_plan.test.vl` runs modules that pass records on Node, fixed and random ones, each as a
+plain build writes it and as the `-O` plan leaves it, and compares what they print.
 
 ## Status and gaps
 
@@ -270,6 +280,6 @@ must be caught using old code.
   kept code would then outlive a change of the missing one. The producer lists every type it asks a rep
   for, the fields it reads through a raw reference among them.
 - A data segment has no name, so a unit that uses one is refused.
-- Only plain builds should keep code: at `-O` the whole-module steps run over every function anyway.
 - A store is in memory. Nothing in today's compile passes one.
-- Only a unit of the same module is offered, and the whole-program passes of `-O` skip units.
+- Only a unit of the same module is offered. Of the whole-program passes of `-O`, only the one for records
+  runs over units: lists of records stay unflattened.

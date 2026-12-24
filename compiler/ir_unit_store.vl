@@ -67,7 +67,7 @@ import {
   synthSitePairIdx,
   synthStrIdx,
 } from "./emit_state"
-import { repCount, repNodeAt } from "./emit_rep"
+import { repCount, repNodeAt, repNodeKids } from "./emit_rep"
 import { IrFn, MAP_OP_VALS, OImm, OStr, RCall, SEffect, SLet } from "./ir"
 import { UnitUnder } from "./ir"
 import { SYNTH_IDX_FAIL, idxFailFn } from "./ir_index_trap"
@@ -86,6 +86,7 @@ import {
   RuntimeType,
   noValueRep,
   runtimeType,
+  typeForm,
   unitCode,
   unitGlobalEntry,
   unitHelper,
@@ -97,6 +98,7 @@ import {
   unitTypeEntry,
   unitTypeName,
   unitTypeNamed,
+  unitTypeNames,
 } from "./ir_unit"
 import {
   RAtom,
@@ -120,7 +122,16 @@ import {
   wasmRefsOf,
   wasmTypeRefsOf,
 } from "./wasm_refs"
-import { wcNew } from "./wasm_read"
+import { WasmCursor, wcNew, wcU32 } from "./wasm_read"
+import { i32ListHas, strListHas } from "./listutil"
+import { recHeld } from "./ir_rec_facts"
+import { recValuePlan } from "./ir_rec_value"
+import {
+  RecFacts,
+  noRecFacts,
+  recFactsSet,
+  recWritesNote,
+} from "./ir_rec_writes"
 
 // ── names ───────────────────────────────────────────────────────────────────
 
@@ -539,8 +550,6 @@ export type UnitNeeds = {
   unGlobals: UnitStorage[],
   unTypes: string[],
   unCallees: UnitCallee[],
-  unFields: string[],
-  unFlat: string[],
 }
 
 // A storage graph being written, from one rep or heap type: each rep it reaches, by number, each own heap
@@ -612,6 +621,7 @@ function repText(g: Graph, r: i32): string {
 function storeHere(store: UnitStore) {
   if store.usIn == unitSession { return }
   store.usIn = unitSession
+  store.usPlanned = Map()
   store.usGraphs = Map()
   store.usReps = Map()
   store.usFuncs = byName(unitModule().umFuncs)
@@ -674,7 +684,6 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
   }
   const end = () => { key.push("|") }
   row(n.unDigest, [...n.unParams, n.unRet])
-  name(if unitModule().umOptimized { "O" } else { "" })
   name(if n.unMapDeletes { "D" } else { "" })
   for x in n.unStorage { row(x.usType, [x.usRep]) }
   end()
@@ -700,10 +709,6 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
       }
     }
     row(c.ulName, [...c.ulParams, c.ulRet])
-  }
-  for list in [n.unFields, n.unFlat] {
-    end()
-    for f in list { name(f) }
   }
   k.uuKey = key.join("")
   return k
@@ -799,6 +804,8 @@ export type UnitStore = {
   usIn: i32,
   // The index of each of the module's functions.
   usFuncs: {[string]: i32},
+  // Those the module's plan has covered, by index (`unitsPlan`).
+  usPlanned: {[i32]: IrFn},
   // Tells one store from another.
   usId: i32,
 }
@@ -812,6 +819,7 @@ export function unitStoreNew(): UnitStore {
     usReps: Map(),
     usIn: -1,
     usFuncs: Map(),
+    usPlanned: Map(),
     usId: storesMade,
   }
 }
@@ -824,6 +832,7 @@ export function unitKept(
 ): KeptUnit | null {
   const k = store.usKept[name]
   const t = keyText(store, n)
+  if unitModule().umOptimized { return null }
   if k == null || k.kuKey != t.uuKey || t.uuWhy != "" { return null }
   k.kuIn = unitSession
   return k
@@ -841,8 +850,12 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
     kuHoles: p.pcHoles,
     kuIn: unitSession,
   }
-  if f.irReady { k.kuWhy = "it was offered or coded before it was made" }
-  if k.kuWhy == "" { k.kuWhy = notListed(f, n) }
+  if unitModule().umOptimized {
+    if k.kuWhy == "" { k.kuWhy = notPlanned(store, f, t) }
+  } else {
+    if f.irReady { k.kuWhy = "it was offered or coded before it was made" }
+    if k.kuWhy == "" { k.kuWhy = notListed(f, n) }
+  }
   if k.kuWhy != "" { return k }
   f.irUnder = t
   const c = unitCode(f)
@@ -863,7 +876,7 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
     }
     if !listed { k.kuWhy = "it names " + h.hoName + ", which is not listed" }
   }
-  if k.kuWhy == "" { store.usKept[f.irName] = k }
+  if k.kuWhy == "" && !unitModule().umOptimized { store.usKept[f.irName] = k }
   return k
 }
 
@@ -1131,4 +1144,108 @@ export function unitLinkRest(l: UnitLink): UnitRest {
     out.urTypes.push(linkPiece(l, p.pcBytes, p.pcHoles, false))
   }
   return out
+}
+
+// ── the whole module at `-O` ────────────────────────────────────────────────
+
+// One function of the module: what the producer built, and its needs.
+export type PlanUnit = { puFn: IrFn, puNeeds: UnitNeeds }
+
+// The last module that got a plan (`unitSession`).
+let plannedIn = -1
+
+// Decides which records the functions of an `-O` module pass and return as their fields, and rewrites
+// them (`recValuePlan`); answers why it can't, or "". It takes every function of the module but the
+// imports, once, before `unitMake`, when each heap type has its entry.
+export function unitsPlan(store: UnitStore, all: PlanUnit[]): string {
+  const m = unitModule()
+  if !m.umOptimized { return "only an `-O` module has a plan" }
+  if plannedIn == unitSession { return "the module has its plan" }
+  plannedIn = unitSession
+  const of: {[i32]: IrFn} = Map()
+  storeHere(store)
+  for u in all {
+    const f = u.puFn
+    const n = u.puNeeds
+    const at = store.usFuncs[f.irName] ?? -1
+    const t = keyText(store, n)
+    let why = t.uuWhy
+    if at < m.umImports || of.has(at) {
+      why = "it is given twice or is no function of the module"
+    }
+    if f.irReady { why = "it was coded before the plan" }
+    if why == "" { why = notListed(f, n) }
+    if why == "" { why = unitReady(f) }
+    if why != "" { return f.irName + ": " + why }
+    f.irUnder = t
+    of[at] = f
+  }
+  for name, at in m.umFuncs {
+    if at >= m.umImports && !of.has(at) { return name + ": the plan needs it" }
+  }
+  recFactsSet(unitFacts(store, of))
+  recWritesNote(of, [])
+  recValuePlan(of, [], true, noValueRep())
+  store.usPlanned = of
+  return ""
+}
+
+// Why `f`, whose key is now `t`, is not as the plan left it, or "".
+function notPlanned(store: UnitStore, f: IrFn, t: UnitUnder): string {
+  const at = store.usFuncs[f.irName] ?? -1
+  const u = f.irUnder
+  if store.usPlanned[at] !== f || u == null {
+    return "no plan of the module has seen it"
+  }
+  return if u.uuKey == t.uuKey && u.uuStore == t.uuStore { "" } else { "it was planned with other needs" }
+}
+
+// What the plan asks of a module of units beside their IR, `of` by index.
+function unitFacts(store: UnitStore, of: {[i32]: IrFn}): RecFacts {
+  const m = unitModule()
+  const out = noRecFacts()
+  out.rfExports = m.umExports
+  out.rfImports = m.umImports
+  for name in m.umSlots {
+    if (store.usFuncs[name] ?? -1) < m.umImports { out.rfSlotHost = true }
+  }
+  for name in unitTypeNames() {
+    const ix = unitTypeNamed(name)
+    const over: i32[] = []
+    typeForm(entryAt(ix), over)
+    if over.length > 0 { out.rfUp[ix] = over[0] }
+  }
+  for at, f in of {
+    out.rfOpen[at] = at != m.umIntText
+      && !i32ListHas(m.umExports, at)
+      && !strListHas(m.umSlots, f.irName)
+    for sym, i in f.irGlobalSym {
+      if i32ListHas(m.umHostGlobals, -2 - sym) {
+        out.rfHostReps.push(f.irGlobalRep[i])
+      }
+    }
+    const reps = [f.irRetRep]
+    for v in f.irVars { reps.push(v.vRep) }
+    for r in reps {
+      const n = repNodeKids(r).length
+      if !out.rfPlaces.has(r) && recHeld(r) && fieldsAt(repStoreHeap(r)) == n {
+        const slots: i32[] = []
+        for i in 0 until n { slots.push(i) }
+        out.rfPlaces[r] = { rpSlots: slots, rpRow: -1 }
+      }
+    }
+  }
+  return out
+}
+
+function entryAt(ix: i32): WasmCursor {
+  const entry = unitTypeEntry(ix)
+  return wcNew(entry, 0, entry.length)
+}
+
+// How many fields own heap type `ix` has, or -1 where it is no record's.
+function fieldsAt(ix: i32): i32 {
+  if unitTypeName(ix) == "" { return -1 }
+  const c = entryAt(ix)
+  return if typeForm(c, []) == 0x5f { wcU32(c) } else { -1 }
 }

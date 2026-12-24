@@ -80,13 +80,16 @@ and the number as its reason. A whole number in a string is a hole of the join a
 **One name for several functions.** `overloads.vl:meaningsOf` lists what a name means in a module: its
 own functions and those it imports, whose first parameters are of kinds that share no value
 ([M5.1](../../spec/modules.md#m5-1)). The parser names each of several in one module `name@Self`, and
-`Module.shared` lists them under the plain name. A name with both public and private ones is not built. A method call takes the one whose `self` takes the receiver. Next it
-asks the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the
+`Module.shared` lists them under the plain name. A name with both public and private ones is not
+built. A method call takes the one whose `self` takes the receiver. Next it asks the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the
 methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
 receiver to go by and is refused.
 
-**Refusals.** A fault holds facts, not words: its kind, its node or token, and the types it names.
-`compiler/core/words.vl:words` alone makes the message.
+**Refusals.** A fault is a question the program answers badly, at a place
+(`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
+name: a type, a count, a written name, another node. A step reports one with
+`compiler/core/values.vl:fault`, and `compiler/core/words.vl:words` alone makes the message. A new
+question is a name in its record's `q`, and `words.vl` doesn't compile until it has a sentence for it.
 
 ## Taking a module from the build before
 

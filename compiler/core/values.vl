@@ -1,5 +1,6 @@
 // The state of one function's walk, and the values its expressions leave.
 
+import { Asked, Fault, faultAt } from "./asked"
 import { Paren, nodeAt } from "../ast"
 import { OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber } from "./joins"
@@ -21,8 +22,6 @@ import {
 import {
   Deed,
   Event,
-  Fault,
-  FaultKind,
   Instance,
   Instances,
   Module,
@@ -306,14 +305,8 @@ export function storeShared(w: Walk, b: Binding, o: Opnd, used: boolean): Opnd {
 
 const NO_OPERAND: Opnd = ovOf(-1)
 
-export function fault(
-  w: Walk,
-  what: FaultKind,
-  node: i32,
-  types: i32[],
-  text: string,
-) {
-  w.faults.push({ what, node, tok: -1, types, text })
+export function fault(w: Walk, node: i32, asked: Asked) {
+  w.faults.push(faultAt(node, asked))
 }
 
 // The value of an expression that is wrong, which every use takes.
@@ -327,7 +320,7 @@ export function nothing(w: Walk, ty: i32): Value {
 }
 
 export function unbuilt(w: Walk, node: i32, what: string): Value {
-  fault(w, "unbuilt", node, [], what)
+  fault(w, node, { q: "unbuilt", name: what })
   return noValue()
 }
 
@@ -374,7 +367,7 @@ export function badConstant(
   text: string,
 ): boolean {
   if why == "none" { return false }
-  fault(w, why, node, [ty], text)
+  fault(w, node, { q: why, on: ty, name: text })
   return true
 }
 
@@ -384,7 +377,7 @@ export function constOperand(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
     // A shift of whole numbers by a variable count is itself a whole number.
     const own = aloneType(t)
     if own != I32 || ty != F64 {
-      fault(w, "expected", node, [ty, own], "")
+      fault(w, node, { q: "expected", to: ty, from: own, name: "" })
       return imm(ty, 0)
     }
     return convert(w, constOperand(w, t, own, node), own, ty)
@@ -652,7 +645,7 @@ export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
   meetOpens(w.opens, have, want, by)
   noteRises(w)
   if w.opens.itself {
-    fault(w, "unbuilt", node, [], "a list that holds itself")
+    fault(w, node, { q: "unbuilt", name: "a list that holds itself" })
     w.opens.itself = false
   }
 }
@@ -678,7 +671,7 @@ export function delivered(
   const d = deliver(w.ts, from, to, false)
   if d.how == "refused" {
     if narrowed(w, v) || remade(w, v, to) { return v.op }
-    fault(w, "expected", node, [to, from], "")
+    fault(w, node, { q: "expected", to: to, from: from, name: "" })
     return v.op
   }
   if d.how == "convert" { return numberAt(w, v, to, node) }
@@ -690,10 +683,8 @@ export function delivered(
     }
     fault(
       w,
-      "unbuilt",
       node,
-      [],
-      "a value with more fields than its place says",
+      { q: "unbuilt", name: "a value with more fields than its place says" },
     )
     return v.op
   }

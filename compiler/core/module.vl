@@ -2,6 +2,7 @@
 // asked for.
 
 import { reservedSpellingRefusal } from "../check_intrinsics"
+import { Fault, Spot, faultAt } from "./asked"
 import {
   FuncDecl,
   ImportDecl,
@@ -19,7 +20,6 @@ import {
   ovDeclPlain,
 } from "../ast"
 import {
-  Fault,
   Import,
   Instance,
   Instances,
@@ -225,11 +225,8 @@ function checkDefaults(run: Run, m: Module, start: Instance) {
       if takes(w, cell, sig.params[p]) { continue }
       m.faults.push(
         {
-          what: "expected",
-          node: d,
-          tok: -1,
-          types: [sig.params[p], cell.result],
-          text: "",
+          asked: { q: "expected", to: sig.params[p], from: cell.result, name: "" },
+          at: { node: d, tok: -1 },
         },
       )
     }
@@ -296,13 +293,10 @@ function checkOrder(run: Run, m: Module, start: Instance) {
 }
 
 function tooEarly(node: i32): Fault {
-  return {
-    what: "unbuilt",
+  return faultAt(
     node,
-    tok: -1,
-    types: [],
-    text: "a use of a variable before its value",
-  }
+    { q: "unbuilt", name: "a use of a variable before its value" },
+  )
 }
 
 // Whether `m` is one of std's, which a program compiles only what it uses of.
@@ -357,9 +351,7 @@ function declared(run: Run, s: Source): Module {
       { names: m.names, vars: Map(), problems, reading: m.reading },
     )
     for w in problems {
-      m.faults.push(
-        { what: "annotation", node: d.declAt, tok: -1, types: [], text: w.text },
-      )
+      m.faults.push(faultAt(d.declAt, { q: "annotation", name: w.text }))
     }
   }
   return m
@@ -384,11 +376,8 @@ function checkImports(run: Run, m: Module, s: Source) {
       const at = importOf(m, x.local)
       m.faults.push(
         {
-          what: "unbuilt",
-          node: if at.node < 0 { m.root } else { at.node },
-          tok: at.tok,
-          types: [],
-          text: "a name that several functions of a module share",
+          asked: { q: "unbuilt", name: "a name that several functions of a module share" },
+          at: { node: if at.node < 0 { m.root } else { at.node }, tok: at.tok },
         },
       )
       return
@@ -413,9 +402,7 @@ function checkImports(run: Run, m: Module, s: Source) {
       continue
     }
     const at = importOf(m, x.local)
-    m.faults.push(
-      { what: "redeclared", node: at.node, tok: at.tok, types: [], text: x.local },
-    )
+    m.faults.push({ asked: { q: "redeclared", name: x.local }, at })
   }
 }
 
@@ -424,17 +411,13 @@ function checkReserved(m: Module, s: Source) {
   for x in s.imports {
     if x.key == INTRINSICS || !isReserved(x.local) { continue }
     const at = importOf(m, x.local)
-    m.faults.push(
-      { what: "reserved", node: at.node, tok: at.tok, types: [], text: x.local },
-    )
+    m.faults.push({ asked: { q: "reserved", name: x.local }, at })
   }
   for x in s.exports {
     if x.key == s.key || x.key == INTRINSICS || !isReserved(x.local) {
       continue
     }
-    m.faults.push(
-      { what: "reserved", node: m.root, tok: -1, types: [], text: x.local },
-    )
+    m.faults.push(faultAt(m.root, { q: "reserved", name: x.local }))
   }
 }
 
@@ -460,7 +443,7 @@ function isFunction(run: Run, x: Import): boolean {
 }
 
 // The last import of `m` that names `local`, and the name's token.
-function importOf(m: Module, local: string): { node: i32, tok: i32 } {
+function importOf(m: Module, local: string): Spot {
   const out = { node: -1, tok: -1 }
   for at in statementsOf(m) {
     const n = nodeAt(at)
@@ -604,7 +587,7 @@ function declareTop(run: Run, m: Module, node: i32) {
   let name = declaredName(n)
   if name == "" { return }
   if isReserved(name) {
-    m.faults.push({ what: "reserved", node, tok: -1, types: [], text: name })
+    m.faults.push(faultAt(node, { q: "reserved", name: name }))
     return
   }
   const isType = n is TypeDecl || n is UnionDecl
@@ -612,9 +595,7 @@ function declareTop(run: Run, m: Module, node: i32) {
     const params = declGpParamsOf(node)
     if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
     if m.imports.has(name) {
-      m.faults.push(
-        { what: "redeclared", node, tok: -1, types: [], text: name },
-      )
+      m.faults.push(faultAt(node, { q: "redeclared", name }))
       return
     }
     m.names.decls[name] = {
@@ -638,7 +619,7 @@ function declareTop(run: Run, m: Module, node: i32) {
     || m.shared.has(name) && !(n is FuncDecl)
     || n is FuncDecl && m.tops.has(name)
   if again {
-    m.faults.push({ what: "redeclared", node, tok: -1, types: [], text: name })
+    m.faults.push(faultAt(node, { q: "redeclared", name }))
     return
   }
   m.tops[name] = node
@@ -652,7 +633,7 @@ function declareOneOf(run: Run, m: Module, node: i32, name: string) {
     || m.tops.has(plain)
     || from != null && !isFunction(run, from)
   if again {
-    m.faults.push({ what: "redeclared", node, tok: -1, types: [], text: plain })
+    m.faults.push(faultAt(node, { q: "redeclared", name: plain }))
     return
   }
   if from != null {

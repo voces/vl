@@ -57,8 +57,14 @@ need not name. An arm site's frame has a type with no row, so its rep names it.
 - **Facts.** What the plan and the scan ask beside the IR is one record,
   `compiler/ir_rec_writes.vl:RecFacts`: which functions only direct calls reach, which heap extends
   which, where each record rep keeps its fields, and which module variables may be split.
-  `compiler/ir_rec_facts.vl:recFactsOf` fills it for a checked program. A rep, function or
+  `compiler/ir_rec_facts.vl:recFactsOf` fills it for a checked program,
+  `compiler/ir_unit_store.vl:unitFacts` for a module of units ([`ir-unit`](ir-unit.md)). A rep, function or
   variable it does not name stays whole.
+- **What reaches a host.** The arguments and result of a host call, of a direct call of an import and, where
+  the table holds an import, of any call of a function value; the parameters and result of an exported
+  function; and what the globals a host shares hold.
+- **A unit's local** is held as fields only where it is set before every read: a whole record traps where
+  nothing set it.
 - **A parameter** takes the fields when every use of it reads a field, or passes it to a parameter
   that does. A function takes at most 128 parameters this way.
 - **A result** is up to 8 numbers. A caller that needs the whole record makes it from the fields.
@@ -78,6 +84,8 @@ need not name. An arm site's frame has a type with no row, so its rep names it.
 - `tests/vl-opt/release_multivalue.test.vl` holds what the fixture programs print at `-O` and
   `-O3`, and how many allocations are left. The `start-closure` ones have a closure at top level,
   whose types each build of the start body mints again.
+- `tests/vl/ir_unit_plan.test.vl` runs random modules of units both ways, and one module for each way a
+  program or a host can tell a record from a copy.
 - `tests/node/addr2line.ts` holds the line of a trap in a function that returns fields.
 
 ## Status and gaps
@@ -90,5 +98,6 @@ need not name. An arm site's frame has a type with no row, so its rep names it.
   round of the plan crosses one call where the functions are declared in no order. 3,000 such
   functions take 6 times as long as with whole records.
 - An assignment between two module variables held as fields copies every field.
+- A module variable of a module of units stays whole.
 - A record handed back through a closure call or a union stays whole, and so does a module variable
   whose type extends another.
