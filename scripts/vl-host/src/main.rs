@@ -692,6 +692,10 @@ fn seed_clock_ticks(engine: &Engine) -> bool {
 /// a 2 MB unit's CPU/RSS curve. `$VL_COMPILE_GC_HEAP` overrides it.
 const COPYING_COMPILE_HEAP_INITIAL: u64 = 256 << 20;
 
+/// The resident GC heap a compile aims to stay near: past it, the collector runs sooner and gives
+/// pages back. A program vl runs has no such limit, since the extra collections cost it time.
+const COMPILE_HEAP_BUDGET: u32 = 2560 << 20;
+
 fn compile_collector() -> Result<Collector> {
     match std::env::var("VL_COMPILE_GC").ok().as_deref() {
         None | Some("") | Some("auto") | Some("copying") => Ok(Collector::Copying),
@@ -1199,6 +1203,7 @@ fn instantiate_compiler(
     arm_seed_store(&mut store);
     arm_guest_fuel(&mut store)?;
     let inst = from_compiler(Linker::new(engine).instantiate(&mut store, module))?;
+    store.set_gc_heap_budget(COMPILE_HEAP_BUDGET);
     let mut g = Guest { store, inst };
     check_seed_abi(&mut g, source)?;
     // `$VL_TEST_COMPILER_TRAP=1` (tests only): the compiler traps at the first record type it
@@ -3929,7 +3934,7 @@ fn io_win_of_instance(store: &mut Store<()>, inst: &Instance) -> Option<IoWin> {
     )
 }
 
-/// A list index that failed on its way to a trap (diagnostics.md D6.5), as the reason a host
+/// An index that failed on its way to a trap (diagnostics.md D6.5), as the reason a host
 /// reports: what the module's exported `__vl_trap_index__` and `__vl_trap_length__` hold when the
 /// length is not -1, cleared once read. `inst` is the instance called; with none, after a trap in
 /// a start function, the error's core dump names it.
@@ -3946,7 +3951,7 @@ fn failed_index(store: &mut Store<()>, inst: Option<Instance>, e: &Error) -> Opt
             return None;
         }
         len.set(&mut *store, Val::I32(-1)).ok()?;
-        Some(format!("index {at} is outside a list of length {n}"))
+        Some(format!("index {at} is out of range for length {n}"))
     })
 }
 
