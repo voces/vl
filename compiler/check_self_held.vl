@@ -1,0 +1,418 @@
+// Results that hold themselves: a function whose inferred result holds the result of its own call,
+// closed on the record, union or function that holds it.
+
+import { i32ToStr } from "./ast"
+import { listElemUnbound } from "./check_hole_links"
+import { assignable, retFoldTys, tErr } from "./check_relate_core"
+import {
+  TY_NULL,
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNullable,
+  TyObj,
+  TyUnion,
+  TyVar,
+  mkArrayTy,
+  mkMapOf,
+  mkNullableTy,
+  mkObjTy,
+  objNameSetOfRow,
+  tyAt,
+  tyChildrenOf,
+  tyElemOf,
+  tyEq,
+  tyKeyOf,
+  tyMutBump,
+  tyReachesCycle,
+  tySame,
+  tyValOf,
+} from "./check_types"
+import { tyStepElem } from "./tyquery"
+import { mkUnionTy, noteUnionMembers } from "./check_union_mint"
+import {
+  i32ListEq,
+  i32ListHas,
+  i32ListIndexOf,
+  strListEq,
+  strListHas,
+} from "./listutil"
+
+// Whether two results are one type: `tyEq`, which no depth bounds, or for two that hold themselves
+// each fitting the other where an element is unwritten. A part still pending fits any type.
+export function resultSame(a: i32, b: i32): boolean {
+  return tySame(a, b)
+    || tyEq(a, b)
+    || tyReachesCycle(a)
+    && tyReachesCycle(b)
+    && !holdsErr(a)
+    && !holdsErr(b)
+    && assignable(a, b)
+    && assignable(b, a)
+}
+
+function holdsErr(t: i32): boolean {
+  for x in rowsBelow(t) {
+    if tyAt(x) is TyErr { return true }
+  }
+  return false
+}
+
+// The join of the returned `tys` (each a literal where `lits`) that hold no part still pending, or
+// -1 where they are all there is, or hold no record, list, map or function.
+export function readyReturn(tys: i32[], lits: boolean[]): i32 {
+  const ts: i32[] = []
+  const ls: boolean[] = []
+  let whole = false
+  let cut = false
+  for t, i in tys {
+    for m in membersOf(t) {
+      if holdsErr(m) {
+        cut = true
+        continue
+      }
+      ts.push(m)
+      ls.push(lits[i])
+      if tyIsCompound(m) { whole = true }
+    }
+  }
+  return if whole && cut { retFoldTys(ts, ls) } else { -1 }
+}
+
+// The result `inferred` of function row `fn`: the one its settle closed (`tied`) where a check of
+// the body only unrolled that once more. A result holding `fn` itself unrolls through its row.
+export function resultTied(fn: i32, tied: i32, inferred: i32): i32 {
+  if tied < 0 || tied == inferred || !tyReachesCycle(tied) { return inferred }
+  return if hasSame(rowsBelow(tied), fn) || !resultSame(inferred, tied) { inferred } else { tied }
+}
+
+// Every row `t` holds, at any depth.
+function rowsBelow(t: i32): i32[] {
+  const out: i32[] = []
+  const todo: i32[] = []
+  tyChildrenOf(t, todo)
+  while todo.length > 0 {
+    const x = todo.pop()
+    if x < 0 || i32ListHas(out, x) { continue }
+    out.push(x)
+    tyChildrenOf(x, todo)
+  }
+  return out
+}
+
+function hasSame(ts: i32[], t: i32): boolean {
+  for x in ts {
+    if tySame(x, t) { return true }
+  }
+  return false
+}
+
+// Whether `a` and `b` are one type, an unwritten element in one being an unwritten one in the
+// other: a call reads its own copy of each.
+export function sameRead(a: i32, b: i32): boolean {
+  if a == b { return true }
+  if a < 0 || b < 0 { return a < 0 && b < 0 }
+  if tySame(a, b) || tyReachesCycle(a) { return resultSame(a, b) }
+  const x = tyAt(a)
+  const y = tyAt(b)
+  if x is TyErr && y is TyErr { return true }
+  if x is TyArray && y is TyArray {
+    return unwritten(a) && unwritten(b) || sameRead(tyElemOf(x), tyElemOf(y))
+  }
+  if x is TyMap && y is TyMap {
+    return sameRead(tyKeyOf(x), tyKeyOf(y)) && sameRead(tyValOf(x), tyValOf(y))
+  }
+  if x is TyObj && y is TyObj {
+    if !strListEq(x.objFieldNames, y.objFieldNames) { return false }
+    for i in 0 until x.objFieldTypes.length {
+      if !sameRead(x.objFieldTypes[i], y.objFieldTypes[i]) { return false }
+    }
+    return true
+  }
+  if x is TyFunc && y is TyFunc {
+    return i32ListEq(x.fnParamTypes, y.fnParamTypes)
+      && sameRead(x.fnRet, y.fnRet)
+  }
+  const ms = membersOf(a)
+  const ns = membersOf(b)
+  if ms.length != ns.length || ms.length < 2 { return false }
+  for m in ms {
+    if !hasRead(ns, m) { return false }
+  }
+  return true
+}
+
+// Whether no write reached list `t`: its element is open, its default, or its call's slot variable.
+function unwritten(t: i32): boolean {
+  const e = tyStepElem(t)
+  return listElemUnbound(t) || e >= 0 && tyAt(e) is TyVar
+}
+
+function hasRead(ts: i32[], t: i32): boolean {
+  for x in ts {
+    if sameRead(x, t) { return true }
+  }
+  return false
+}
+
+// The rows of `ts` that are none of `of`.
+function lacking(ts: i32[], of: i32[]): i32[] {
+  const out: i32[] = []
+  for t in ts {
+    if !hasRead(of, t) { out.push(t) }
+  }
+  return out
+}
+
+// The members of `t`, `null` among them; `t` alone where it is no union.
+function membersOf(t: i32): i32[] {
+  if t < 0 { return [t] }
+  const x = tyAt(t)
+  if x is TyUnion {
+    const out: i32[] = []
+    for m in x.uMembers {
+      for y in membersOf(m) { out.push(y) }
+    }
+    return out
+  }
+  return if x is TyNullable { [...membersOf(x.nInner), TY_NULL] } else { [t] }
+}
+
+// One closing of result `now` over the result `read` its round's own calls gave: the members of
+// each, those of `read` this round replaced, the rows made (each beside the row it copies), the
+// unions made (each beside its members), and the lists and maps being copied.
+export type Knot = {
+  now: i32[],
+  read: i32[],
+  gone: i32[],
+  rows: i32[],
+  of: i32[],
+  joins: i32[],
+  joinOf: i32[][],
+  on: i32[],
+}
+
+export function knotOf(now: i32, read: i32): Knot {
+  const ns = membersOf(now)
+  const rs = membersOf(read)
+  return {
+    now: ns,
+    read: rs,
+    gone: lacking(rs, ns),
+    rows: [],
+    of: [],
+    joins: [],
+    joinOf: [],
+    on: [],
+  }
+}
+
+function tyIsCompound(t: i32): boolean {
+  if t < 0 { return false }
+  const x = tyAt(t)
+  return x is TyObj || x is TyFunc || x is TyArray || x is TyMap
+}
+
+// Whether `t` is the read result, or what a test, a `??` or a join made of it: it holds every
+// member, or one this round replaced.
+function isRead(t: i32, k: Knot): boolean {
+  const ms = membersOf(t)
+  for g in k.gone {
+    if tyIsCompound(g) && hasRead(ms, g) { return true }
+  }
+  return lacking(k.read, ms).length == 0
+}
+
+// Whether `t` holds the read result as a part; every member of it in one part where `whole`.
+export function tyHoldsRead(t: i32, k: Knot, whole: boolean = false): boolean {
+  for m in membersOf(t) {
+    for x in rowsBelow(m) {
+      if whole && lacking(k.read, membersOf(x)).length > 0 { continue }
+      if isRead(x, k) { return true }
+    }
+  }
+  return false
+}
+
+// The new result with each part that is the read one made the same part of itself, or -1 where a
+// part is reached through no record, union or function.
+export function tyKnot(k: Knot): i32 {
+  const top = knotRow(k.now, k)
+  let i = 0
+  let j = 0
+  while i < k.rows.length || j < k.joins.length {
+    if j < k.joins.length {
+      const u = tyAt(k.joins[j])
+      for s in k.joinOf[j] {
+        const m = knotMember(s, k)
+        if m == KNOT_NONE { return -1 }
+        if u is TyUnion { u.uMembers.push(m) }
+      }
+      if u is TyUnion { noteUnionMembers(u.uMembers) }
+      tyMutBump(k.joins[j], -1)
+      j = j + 1
+      continue
+    }
+    const o = tyAt(k.rows[i])
+    if o is TyObj {
+      for f in 0 until o.objFieldTypes.length {
+        o.objFieldTypes[f] = knotCopy(o.objFieldTypes[f], k)
+      }
+      if i32ListHas(o.objFieldTypes, KNOT_NONE) { return -1 }
+    } else if o is TyFunc {
+      o.fnRet = knotCopy(o.fnRet, k)
+      if o.fnRet == KNOT_NONE { return -1 }
+    }
+    tyMutBump(k.rows[i], -1)
+    i = i + 1
+  }
+  return if top == KNOT_NONE { -1 } else { top }
+}
+
+// The answer for a part no row can close.
+const KNOT_NONE = -9
+
+// `t`'s own members in the new result: a read one's stand for the new members, less those a test
+// took out.
+function partMembers(t: i32, k: Knot): i32[] {
+  const ms = membersOf(t)
+  if !isRead(t, k) { return ms }
+  const cut = lacking(k.read, ms)
+  const out: i32[] = []
+  for m in ms {
+    const put = if hasRead(k.read, m) { k.now } else { [m] }
+    for n in put {
+      if !hasRead(cut, n) && !hasSame(out, n) { out.push(n) }
+    }
+  }
+  return out
+}
+
+function knotCopy(t: i32, k: Knot): i32 {
+  if t < 0 || !isRead(t, k) && !tyHoldsRead(t, k) { return t }
+  return knotRow(partMembers(t, k), k)
+}
+
+// The row of a value of any of `ms`, a union's filled once every row it needs is made.
+function knotRow(ms: i32[], k: Knot): i32 {
+  const vs = lacking(ms, [TY_NULL])
+  let row = -1
+  if vs.length == 1 {
+    row = knotMember(vs[0], k)
+    if row == KNOT_NONE { return row }
+  } else {
+    for i in 0 until k.joins.length {
+      if i32ListEq(k.joinOf[i], vs) { row = k.joins[i] }
+    }
+    if row < 0 {
+      const none: i32[] = []
+      row = mkUnionTy(none)
+      k.joins.push(row)
+      k.joinOf.push(vs)
+    }
+  }
+  return if vs.length < ms.length { mkNullableTy(row) } else { row }
+}
+
+// The copy of `t`, no union and not the read result itself.
+function knotMember(t: i32, k: Knot): i32 {
+  if t < 0 || !tyHoldsRead(t, k) { return t }
+  const at = i32ListIndexOf(k.of, t)
+  if at >= 0 { return k.rows[at] }
+  if i32ListHas(k.on, t) { return KNOT_NONE }
+  const x = tyAt(t)
+  let row = KNOT_NONE
+  if x is TyObj {
+    row = mkObjTy([...x.objFieldNames], [...x.objFieldTypes])
+  } else if x is TyFunc {
+    // A lambda's row is this round's own, so its result is written in place.
+    if tyHoldsRead(x.fnRet, k) || isRead(x.fnRet, k) { row = t }
+  } else {
+    k.on.push(t)
+    if x is TyArray {
+      const e = knotCopy(tyElemOf(x), k)
+      if e != KNOT_NONE { row = mkArrayTy(e) }
+    } else if x is TyMap {
+      const v = knotCopy(tyValOf(x), k)
+      if v != KNOT_NONE { row = mkMapOf(x, tyKeyOf(x), v) }
+    }
+    k.on.pop()
+    return row
+  }
+  if row >= 0 {
+    k.rows.push(row)
+    k.of.push(t)
+  }
+  return row
+}
+
+// How many records, lists, maps and functions nest on the deepest path through `t`, one met again
+// inside itself adding none (`memo`), nor one made before row `from`.
+export function tyDepth(t: i32, from: i32, memo: Map<i32, i32>): i32 {
+  if t < from { return 0 }
+  const had = memo[t]
+  if had != null { return had }
+  memo[t] = 0
+  const cs: i32[] = []
+  tyChildrenOf(t, cs)
+  let most = 0
+  for c in cs {
+    const n = tyDepth(c, from, memo)
+    if n > most { most = n }
+  }
+  if tyIsCompound(t) { most = most + 1 }
+  memo[t] = most
+  return most
+}
+
+// Adds to `out` each place in `t`, a path of fields and parts, holding a part `last` does not hold:
+// one its round built. A record's field names and the literals its fields hold name its place, so
+// stages told apart by either are a place each.
+export function builtPlaces(t: i32, last: i32, out: string[]) {
+  placesBelow(t, "", [last, ...rowsBelow(last)], [], out)
+}
+
+// `builtPlaces` of the part `t` at `path`; `seen` is the records and functions met, one of which
+// every cycle passes through.
+function placesBelow(
+  t: i32,
+  path: string,
+  had: i32[],
+  seen: i32[],
+  out: string[],
+) {
+  for m in membersOf(t) {
+    if !tyIsCompound(m) || i32ListHas(seen, m) || hasRead(had, m) { continue }
+    const x = tyAt(m)
+    if x is TyObj || x is TyFunc || tyReachesCycle(m) { seen.push(m) }
+    let here = path
+    if x is TyObj {
+      here = here + i32ToStr(objNameSetOfRow(x))
+      for f, i in x.objFieldTypes {
+        for l in membersOf(f) {
+          if l >= 0 && tyAt(l) is TyLit {
+            here = here + "," + i32ToStr(i) + "=" + i32ToStr(l)
+          }
+        }
+      }
+    }
+    if !strListHas(out, here) { out.push(here) }
+    const cs: i32[] = []
+    tyChildrenOf(m, cs)
+    for c, i in cs { placesBelow(c, here + "/" + i32ToStr(i), had, seen, out) }
+  }
+}
+
+// The refusal of function `name`, whose inferred result wraps the result of its own call without
+// end. Its fix is a record: no annotation of the list or map itself describes it.
+export function selfCallHeldErr(name: string, fnIx: i32) {
+  tErr(
+    "cannot infer a return type for '"
+      + name
+      + "': its result is its own result wrapped in one more layer, so the type inferred for it never ends — return the layers in a named record instead, such as `type T = { items: T[] }`",
+    fnIx,
+  )
+  return 0
+}
