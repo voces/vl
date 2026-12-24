@@ -230,20 +230,45 @@ function checkDefaults(run: Run, m: Module, start: Instance) {
   })
 }
 
-// Refuses a start that calls what uses a variable of `m` above its declaration.
+// Refuses a start that reads a variable which may have no value yet, or calls what does.
 function checkOrder(run: Run, m: Module, start: Instance) {
-  // The variables with no value yet, and of each whether it is not declared either.
+  // The variables above whose declaration the start still is, and by its key, each as `unset` names it.
   const late: {[string]: boolean} = Map()
-  for c in m.cells { late[c.key] = true }
+  const slots: {[string]: i32} = Map()
+  // The variables that the modules before it left with no value.
+  const left: {[string]: boolean} = Map()
+  for _key, b in run.modules {
+    for key in b.left.keys() { left[key] = true }
+  }
+  for c in m.cells {
+    late[c.key] = true
+    slots[c.key] = -2 - c.decl
+  }
   for _name, a in m.answers {
     const k = a.known
     if k != null && k.tree == null { late[keyOf(a)] = true }
   }
-  const seen: {[string]: boolean} = Map()
+  let seen: {[string]: boolean} = Map()
+  let unset: i32[] = []
   for e in start.events {
-    if e.does == "write" { late.delete(e.key) }
-    if e.does == "declare" { late[e.key] = false }
-    if e.does != "call" || late.length == 0 { continue }
+    if e.does == "write" || e.does == "declare" { late.delete(e.key) }
+    if e.does == "end" {
+      for c in m.cells {
+        if e.unset.includes(-2 - c.decl) { m.left[c.key] = true }
+      }
+    }
+    if e.does == "read" && left.has(e.key) {
+      m.faults.push(tooEarly(e.node))
+      return
+    }
+    if e.does != "call" || late.length + e.unset.length + left.length == 0 {
+      continue
+    }
+    // A value given in an arm that ends is no value after it.
+    if e.unset !== unset {
+      unset = e.unset
+      seen = Map()
+    }
     const todo = [e.key]
     while todo.length > 0 {
       const key = todo.pop() ?? ""
@@ -252,21 +277,25 @@ function checkOrder(run: Run, m: Module, start: Instance) {
       seen[key] = true
       for x in run.all.list[at].events {
         if x.does == "call" { todo.push(x.key) }
-        const early = late[x.key]
-        if early != null && (x.does == "read" || x.does == "write" && early) {
-          m.faults.push(
-            {
-              what: "unbuilt",
-              node: e.node,
-              tok: -1,
-              types: [],
-              text: "a use of a variable before its value",
-            },
-          )
+        const early = late.has(x.key)
+        if (x.does == "read" || x.does == "write") && early
+          || x.does == "read"
+            && (left.has(x.key) || unset.includes(slots[x.key] ?? 0)) {
+          m.faults.push(tooEarly(e.node))
           return
         }
       }
     }
+  }
+}
+
+function tooEarly(node: i32): Fault {
+  return {
+    what: "unbuilt",
+    node,
+    tok: -1,
+    types: [],
+    text: "a use of a variable before its value",
   }
 }
 
@@ -433,7 +462,10 @@ function isWhole(sig: Signature): boolean {
 // Whether a type parameter of function `node` has a bound.
 function hasBound(node: i32): boolean {
   const d = nodeAt(node)
-  return d is FuncDecl && d.fnTyParams.mapIndexed((_n, k) => fnTpBoundOf(node, k)).some((b) => b >= 0)
+  return d is FuncDecl
+    && d.fnTyParams
+    .mapIndexed((_n, k) => fnTpBoundOf(node, k))
+    .some((b) => b >= 0)
 }
 
 // Notes the functions of `from`, and those that they call.
