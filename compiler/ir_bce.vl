@@ -14,6 +14,7 @@ import {
   OImm,
   OVar,
   Opnd,
+  RAtomic,
   RGetField,
   RGlobalGet,
   RListGet,
@@ -21,6 +22,7 @@ import {
   RListPush,
   RListPushMany,
   RMemAccess,
+  RMemOp,
   RPrimOp,
   Rhs,
   SArmSite,
@@ -44,7 +46,7 @@ import {
   STrap,
   irPushBodies,
 } from "./ir"
-import { IrDu, irDuDefKinds, irDuDefs, irDuOf, irDuParent } from "./ir_defuse"
+import { IrDu, irDuDefKinds, irDuDefs, irDuParent } from "./ir_defuse"
 import { irRhsEffect } from "./ir_effect"
 import { i32ToStr } from "./ast"
 import { i32ListHas } from "./listutil"
@@ -70,11 +72,8 @@ type BceTask = { btBody: i32[], btFacts: BceFact[] }
 
 // Marks the access after every provable list check of `f`; answers how many. Bodies are scanned
 // from a work list, not by recursion, so nesting depth costs no stack.
-export function irBce(f: IrFn): i32 {
-  const d = irDuOf(f)
-  bcePaths = []
-  bceRoots = []
-  bceVars = f.irVars.length
+export function irBce(f: IrFn, d: IrDu): i32 {
+  irKeyReset(f)
   const work: BceTask[] = [{ btBody: f.irBody, btFacts: [] }]
   let n = 0
   while work.length > 0 {
@@ -83,6 +82,14 @@ export function irBce(f: IrFn): i32 {
     n = n + scanBody(f, d, t.btBody, t.btFacts, work)
   }
   return n
+}
+
+// Starts list keys over for `f`.
+function irKeyReset(f: IrFn) {
+  bcePaths = []
+  bceRoots = []
+  bceVars = f.irVars.length
+  return 0
 }
 
 // Queues body `b` to be scanned from a copy of `facts`.
@@ -188,13 +195,13 @@ function markAccess(f: IrFn, d: IrDu, id: i32, fa: BceFact): boolean {
 }
 
 function sameFact(f: IrFn, d: IrDu, v: Opnd, ix: Opnd, fa: BceFact): boolean {
-  return listKey(f, d, v) == fa.bfList && ix is OVar && ix.ov == fa.bfIx
+  return irListKey(f, d, v) == fa.bfList && ix is OVar && ix.ov == fa.bfIx
 }
 
 // The fact a check of list `v` at index `ix` stands for, when the list has a key and the index
 // is a variable.
 function factOf(f: IrFn, d: IrDu, v: Opnd, ix: Opnd): BceFact | null {
-  const k = listKey(f, d, v)
+  const k = irListKey(f, d, v)
   if k < 0 || !(ix is OVar) || ix.ov < 0 { return null }
   return { bfList: k, bfIx: ix.ov, bfLen: false, bfMinus: 0 }
 }
@@ -202,7 +209,7 @@ function factOf(f: IrFn, d: IrDu, v: Opnd, ix: Opnd): BceFact | null {
 // The key of list operand `o`: a local or parameter's variable, or the interned path of a field
 // read `base.field…` off one (a shared field, which another record can write, has none); -1 for
 // any other list.
-function listKey(f: IrFn, d: IrDu, o: Opnd): i32 {
+export function irListKey(f: IrFn, d: IrDu, o: Opnd): i32 {
   if !(o is OVar) || o.ov < 0 { return -1 }
   if f.irVars[o.ov].vKind != "temp" { return o.ov }
   const r = rhsOfTemp(f, d, o)
@@ -210,7 +217,7 @@ function listKey(f: IrFn, d: IrDu, o: Opnd): i32 {
     return intern("g" + i32ToStr(r.ggSym), GLOBAL_ROOT - r.ggSym)
   }
   if !(r is RGetField) || r.gfShared { return -1 }
-  const base = listKey(f, d, r.gfV)
+  const base = irListKey(f, d, r.gfV)
   if base < 0 { return -1 }
   return intern(i32ToStr(base) + "." + i32ToStr(r.gfIx), rootOf(base))
 }
@@ -262,7 +269,7 @@ function lenFactOf(
     r = rhsOfTemp(f, d, src)
   }
   if r is RListLen {
-    const xs = listKey(f, d, r.llV)
+    const xs = irListKey(f, d, r.llV)
     if xs < 0 { return null }
     return { bfList: xs, bfIx: a.asDst, bfLen: true, bfMinus: minus }
   }
@@ -322,17 +329,19 @@ function slackProves(f: IrFn, d: IrDu, facts: BceFact[], fa: BceFact): boolean {
 function afterWrites(f: IrFn, id: i32, facts: BceFact[]): BceFact[] {
   if facts.length == 0 { return facts }
   const wrote: {[i32]: boolean} = Map()
-  if !writesOnly(f, id, wrote) { return [] }
+  if !irWritesOnly(f, id, wrote, null) { return [] }
   const out: BceFact[] = []
   for x in facts {
-    if !keyWritten(x.bfList, wrote) && !(wrote[x.bfIx] ?? false) { out.push(x) }
+    if !irKeyWritten(x.bfList, wrote) && !(wrote[x.bfIx] ?? false) {
+      out.push(x)
+    }
   }
   return out
 }
 
 // Whether list key `k` is ended by the writes `wrote`: its variable, or a path's root or any
 // field store.
-function keyWritten(k: i32, wrote: {[i32]: boolean}): boolean {
+export function irKeyWritten(k: i32, wrote: {[i32]: boolean}): boolean {
   if !isPath(k) { return wrote[k] ?? false }
   return (wrote[rootOf(k)] ?? false)
     || pathHasField(k) && (wrote[FIELD_STORE] ?? false)
@@ -345,25 +354,36 @@ function pathHasField(k: i32): boolean {
 
 // Collects into `wrote` every variable node `id` (and each node it holds) writes; false when one of
 // them may change a list's length or a variable another way: a call, a right side that writes, a
-// variable another kind of statement defines, or a statement this does not model.
-function writesOnly(f: IrFn, id: i32, wrote: {[i32]: boolean}): boolean {
-  return allWriteOnly(f, [id], wrote)
+// variable another kind of statement defines, or a statement this does not model. With `pushed`, a push
+// onto a variable passes, the variable noted there.
+export function irWritesOnly(
+  f: IrFn,
+  id: i32,
+  wrote: {[i32]: boolean},
+  pushed: i32[] | null,
+): boolean {
+  return allWriteOnly(f, [id], wrote, pushed)
 }
 
-// Whether every node in the bodies statement `id` holds passes `writesOnly`.
+// Whether every node in the bodies statement `id` holds passes `irWritesOnly`.
 function bodiesWriteOnly(f: IrFn, id: i32, wrote: {[i32]: boolean}): boolean {
   const stack: i32[] = []
   pushBodyNodes(f, id, stack)
-  return allWriteOnly(f, stack, wrote)
+  return allWriteOnly(f, stack, wrote, null)
 }
 
-// `writesOnly` over every node of `stack` and the nodes they hold, from a work stack, so nesting
+// `irWritesOnly` over every node of `stack` and the nodes they hold, from a work stack, so nesting
 // depth costs no call stack; consumes `stack`.
-function allWriteOnly(f: IrFn, stack: i32[], wrote: {[i32]: boolean}): boolean {
+function allWriteOnly(
+  f: IrFn,
+  stack: i32[],
+  wrote: {[i32]: boolean},
+  pushed: i32[] | null,
+): boolean {
   while stack.length > 0 {
     const id = stack[stack.length - 1]
     stack.pop()
-    if !writeStep(f, id, wrote, stack) { return false }
+    if !writeStep(f, id, wrote, stack, pushed) { return false }
   }
   return true
 }
@@ -384,16 +404,17 @@ function writeStep(
   id: i32,
   wrote: {[i32]: boolean},
   stack: i32[],
+  pushed: i32[] | null,
 ): boolean {
   const node = f.irNodes[id]
   match node {
     SLet => {
-      if mayResize(node.lRhs) { return false }
+      if mayResize(node.lRhs) && !pushes(node.lRhs, pushed) { return false }
       wrote[node.lDst] = true
       return true
     }
     SEffect => {
-      return !mayResize(node.efRhs)
+      return !mayResize(node.efRhs) || pushes(node.efRhs, pushed)
     }
     SAssign => {
       wrote[node.asDst] = true
@@ -419,7 +440,13 @@ function writeStep(
       pushBodyNodes(f, id, stack)
       return true
     }
-    SIf | SBlock | SLoop => {
+    // A valued break sets its block's result; a block around the loop is left with it.
+    SBlock => {
+      if node.bkOut >= 0 { wrote[node.bkOut] = true }
+      pushBodyNodes(f, id, stack)
+      return true
+    }
+    SIf | SLoop => {
       pushBodyNodes(f, id, stack)
       return true
     }
@@ -430,12 +457,21 @@ function writeStep(
   }
 }
 
+// Whether right side `r` is a push onto a variable, which it notes in `pushed` where that is a list.
+function pushes(r: Rhs, pushed: i32[] | null): boolean {
+  const o = if r is RListPush { r.lpV } else if r is RListPushMany { r.pmV } else { null }
+  if pushed == null || !(o is OVar) || o.ov < 0 { return false }
+  pushed.push(o.ov)
+  return true
+}
+
 // Whether right side `r` may change a list's length: a call, or a write other than to linear
 // memory, which holds no list.
 function mayResize(r: Rhs): boolean {
   const e = irRhsEffect(r)
-  if e.rxCall { return true }
-  return e.rxWrite && !(r is RMemAccess)
+  return e.rxCall
+    || e.rxRuns
+    || e.rxWrite && !(r is RMemAccess || r is RMemOp || r is RAtomic)
 }
 
 // The position in loop `lp`'s body of its exit test, an `if c {} else { break }` after nothing but
@@ -473,7 +509,7 @@ function headFacts(
   // `i < len(xs)`, the length read again at each test.
   const len = rhsOfTemp(f, d, c.poArgs[1])
   if len is RListLen {
-    const xs = listKey(f, d, len.llV)
+    const xs = irListKey(f, d, len.llV)
     if c.poOp == "lt" && xs >= 0 && keyNotWrittenIn(f, d, xs, id) {
       out.push({ bfList: xs, bfIx: iv, bfLen: false, bfMinus: 0 })
     }
@@ -569,7 +605,7 @@ function fillFacts(
     }
     const r = if node is SEffect { node.efRhs } else if node is SLet { node.lRhs } else { null }
     if r is RListPush && r.lpV is OVar {
-      const xs = listKey(f, d, r.lpV)
+      const xs = irListKey(f, d, r.lpV)
       if xs >= 0 && !i32ListHas(lists, xs) { lists.push(xs) }
     }
     k = k + 1

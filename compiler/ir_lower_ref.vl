@@ -1,4 +1,4 @@
-import { lzp } from "./emit_lazy_plans"
+import { ListHeld, lzp } from "./emit_lazy_plans"
 import { VKind } from "./value_kinds"
 import { repPrim } from "./ir_reps"
 import { listPushLost } from "./wasmEmit"
@@ -6,7 +6,6 @@ import { emitListIdxGuard, emitListIdxTrapOf } from "./ir_index_trap"
 import { flatRowOf } from "./ir_flat_rows"
 import { flatReadAt } from "./ir_flat_help"
 import {
-  emitArrLenHeld,
   emitFail,
   emitFailAt,
   emitStrEqCore,
@@ -88,7 +87,7 @@ import {
 // §5.3, I2's list half). A list read writes its operands, then the guard and `array.get` at the
 // receiver's list rep, through the arm decision legacy shares (`idxArmOf`); a bounds check lowers
 // as nothing, fused into the read after it (rule 8). Scratch slots come from the shared lazy list
-// frame, and a loop opens legacy's header hoists.
+// frame.
 
 import { unwrapParen } from "./emit_base"
 import {
@@ -99,18 +98,7 @@ import {
   fnrepPlanKind,
   fnrepPlanSig,
 } from "./fnrep_state"
-import {
-  BinExpr,
-  Call,
-  ForRange,
-  Index,
-  Member,
-  Node,
-  P,
-  StrLit,
-  WhileStmt,
-  nodeAt,
-} from "./ast"
+import { BinExpr, Call, Index, Member, Node, P, StrLit, nodeAt } from "./ast"
 import { repNodeAt, repNodeOfNullUnit } from "./emit_rep"
 import { storageReadEnter, storageReadLeave } from "./emit_elab"
 import {
@@ -143,23 +131,19 @@ import {
 } from "./ir_eq"
 import {
   Hold,
-  LoopOpened,
-  arrLenHoistOf,
   callPlanFault,
   emitClosureValue,
-  emitListIdxGuardHoisted,
+  emitListIdxGuardHeld,
   emitStaleBoxRetag,
   holdClose,
   holdOpen,
   i32Hold,
-  idxStoreHoistOf,
   idxStoreTail,
   irLAt,
   irLBindLocal,
   irLBody,
   irLFn,
-  irLHeldHdr,
-  irLHeldRow,
+  irLHeldList,
   irLIndexFrom,
   irLIndexRow,
   irLMakeClo,
@@ -171,7 +155,6 @@ import {
   irLVarLocal,
   irLViewOf,
   irLViewWant,
-  irLoopHoistOpen,
   listCut,
   listEqOperandTail,
   listFitGrowLenClose,
@@ -180,19 +163,15 @@ import {
   mapFilterPlanOf,
   opRepOf,
   rawStrGetTail,
-  rawStrHoistOf,
   refHold,
   refListGetTail,
-  refListHoistOf,
   repHeldNonNull,
   repLocalValtype,
   rowElemValtype,
   saAccGet,
   saAccSet,
-  scalarListHoistOf,
   strCpAtTail,
   strIsCharBoundaryTail,
-  strListHoistOf,
   strSliceTail,
   svSyncRecv,
 } from "./ir_lower"
@@ -203,7 +182,6 @@ import {
   idxArmOf,
   idxCellReadIsNull,
   listFitGrowLenRowOf,
-  loopHoistClose,
   nulRecvNeedsRecover,
   nullReadDstOwnOf,
   refViewGetFn,
@@ -274,7 +252,7 @@ function refReadWhy(nd: Index, fnIx: i32): string {
 }
 
 // `RListGet`: legacy's read arm, scalar or ref, its receiver and index the read's operands. A
-// receiver a live loop hoist holds is consumed without being written.
+// receiver whose header is held (`irLHeldList`) is not written.
 export function irLowerRefList(r: Rhs): i32 {
   if r is RListLen { return lowerLen(r) }
   if r is RStrOp { return lowerStr(r) }
@@ -310,7 +288,7 @@ function strByte(r: RListGet, hdr: i32[], ixAt: i32): i32 {
     fbLocalGet(hdr[0])
     fbLocalGet(hdr[1])
   }
-  irLRecvOpnd(r.lgIx, ixAt, false, r.lgAgain)
+  irLRecvOpnd(r.lgIx, ixAt, r.lgAgain)
   if !proven { return rawStrGetTail(hdr) }
   fbI32Bin(106) // i32.add
   fbArrayGet(sBackTy())
@@ -329,61 +307,59 @@ function lowerGet(r: RListGet): i32 {
   if arm == "string" {
     // A receiver held as a header in locals is read there, its index alone on the stack.
     const hv = if r.lgAgain { [] } else { irLViewOf(r.lgV) }
-    const hdr = if hv.length == 3 { hv } else { irLHeldHdr(r.lgV, rawStrHoistOf(nd.idxArr)) }
-    if hv.length != 3 {
-      irLRecvOpnd(r.lgV, nd.idxArr, hdr.length == 3, r.lgAgain)
-    }
-    return strByte(r, hdr, nd.idxIndex)
+    if hv.length != 3 { irLRecvOpnd(r.lgV, nd.idxArr, r.lgAgain) }
+    return strByte(r, hv, nd.idxIndex)
   }
+  const held = irLHeldList(r.lgV)
   // A `(string | null)` element is recovered non-null only where the checker types it so.
   if arm == "str" || arm == "nulstr" {
-    const lz = irLHeldRow(r.lgV, strListHoistOf(nd))
-    irLRecvOpnd(r.lgV, nd.idxArr, lz >= 0, r.lgAgain)
-    irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
+    listOpnds(r, nd, held)
     provenArm(r)
-    if repListGetTail(r.lgV, null, lz) < 0 { return -1 }
+    if repListGetTail(r.lgV, null, held) < 0 { return -1 }
     if strListReadsNonNull(r.lgAt, arm == "nulstr") { fbRefAsNonNull() }
     return 0
   }
   if arm == "ref" {
     const rslot = refListSlotOfExpr(nd.idxArr, fnIx)
-    const rz = irLHeldRow(r.lgV, refListHoistOf(nd, rslot))
-    irLRecvOpnd(r.lgV, nd.idxArr, rz >= 0, r.lgAgain)
-    irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
+    listOpnds(r, nd, held)
     provenArm(r)
     const kept = rslot >= 0
       && rslot < rlBackIdx.length
       && rslot < rlWrapIdx.length
     const fr = if kept { flatRowOf(rlBackIdx[rslot]) } else { -1 }
     const wrap = if kept { rlWrapIdx[rslot] } else { -1 }
-    if fr >= 0 && (rz >= 0 || !refViewMay(rslot)) {
-      const held = if rz >= 0 { -1 } else { listIdxWrapSlot("reflist", rslot) }
-      const ix = listIdxStash(held)
+    if fr >= 0 && (held != null || !refViewMay(rslot)) {
+      const wL = if held != null { -1 } else { listIdxWrapSlot("reflist", rslot) }
+      const ix = listIdxStash(wL)
       fbLocalGet(ix)
-      if rz >= 0 {
-        emitListIdxGuardHoisted(rz)
+      if held != null {
+        emitListIdxGuardHeld(held)
       } else {
-        emitListIdxGuard(held, wrap)
+        emitListIdxGuard(wL, wrap)
       }
       // the guard's backing and index, which each load pushes for itself
       fbDrop()
       fbDrop()
       const back = () => {
-        if rz >= 0 { return fbLocalGet(lzp.hoists[rz].back) }
-        fbLocalGet(held)
+        if held != null { return fbLocalGet(held.lhBack) }
+        fbLocalGet(wL)
         return fbStructGet(wrap, 0)
       }
       return flatReadAt(fr, r.lgSlots, back, ix, 0)
     }
-    return refListGetTail(nd, r.lgAt, fnIx, rslot, rz)
+    return refListGetTail(nd, r.lgAt, fnIx, rslot, held)
   }
   const ek = nk ?? scalarListElemKind(nd.idxArr, fnIx)
   if ek == null { return irLMiss("list read element") }
-  const hz = irLHeldRow(r.lgV, scalarListHoistOf(nd, ek, fnIx))
-  irLRecvOpnd(r.lgV, nd.idxArr, hz >= 0, r.lgAgain)
-  irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
+  listOpnds(r, nd, held)
   provenArm(r)
-  return repListGetTail(r.lgV, ek, hz)
+  return repListGetTail(r.lgV, ek, held)
+}
+
+// The receiver of list read `r` at node `nd`, unless its header is held, and its index.
+function listOpnds(r: RListGet, nd: Index, held: ListHeld | null) {
+  if held == null { irLRecvOpnd(r.lgV, nd.idxArr, r.lgAgain) }
+  return irLRecvOpnd(r.lgIx, nd.idxIndex, r.lgAgain)
 }
 
 // Scalar or string list operand `o`'s list rep, a narrowed nullable list's inner rep included.
@@ -411,10 +387,11 @@ function getFree(r: RListGet): i32 {
     return strByte(r, hv, -1)
   }
   const n = repNodeAt(listRepOf(r.lgV))
-  irLOpnd(r.lgV)
+  const held = irLHeldList(r.lgV)
+  if held == null { irLOpnd(r.lgV) }
   irLOpnd(r.lgIx)
   provenArm(r)
-  if repListGetTail(r.lgV, listNumKind(r.lgV), -1) < 0 { return -1 }
+  if repListGetTail(r.lgV, listNumKind(r.lgV), held) < 0 { return -1 }
   // A backing holds a reference nullable, for its default; one never null is read as itself.
   if n is RList && repHeldNonNull(n.rlsElem) { fbRefAsNonNull() }
   return 0
@@ -430,18 +407,18 @@ function listWrapLocal(ek: VKind | null, l: i32): i32 {
   )
 }
 
-// A scalar or string list read after its receiver and index: the guard, over live hoist `hz`'s
-// header or the wrapper `o`'s rep is stored at, then the backing's `array.get`. A list of element
-// `ek` that may be a view reads through its source.
-function repListGetTail(o: Opnd, ek: VKind | null, hz: i32): i32 {
+// A scalar or string list read after its receiver and index: the guard, over header `held` or the
+// wrapper `o`'s rep is stored at, then the backing's `array.get`. A list of element `ek` that may be a
+// view reads through its source.
+function repListGetTail(o: Opnd, ek: VKind | null, held: ListHeld | null): i32 {
   const h = listRepHeaps(listRepOf(o))
   if h.length != 2 {
     return emitFail(
       "emitProgram: internal: a list read's receiver has no list rep",
     )
   }
-  if hz >= 0 {
-    emitListIdxGuardHoisted(hz)
+  if held != null {
+    emitListIdxGuardHeld(held)
     fbArrayGet(h[1])
     return 0
   }
@@ -503,7 +480,7 @@ function lowerPushMany(r: RListPushMany, want: boolean): i32 {
   return pushManyTail(h[0], h[1], l, want)
 }
 
-// `SListSet`: the receiver (or its live hoist), index and value, then legacy's park, guard and
+// `SListSet`: the receiver (or its held header), index and value, then legacy's park, guard and
 // `array.set`; the bounds check before it lowers as nothing.
 export function irLowerRefListSet(n: SListSet, at: i32): i32 {
   if at < 0 { return setFree(n) }
@@ -513,12 +490,12 @@ export function irLowerRefListSet(n: SListSet, at: i32): i32 {
   if !(t is Index) { return irLMiss("store target") }
   const st = idxStorePlanOf(t, irLFn().irAt)
   if st == null { return irLMiss("store plan") }
-  const hz = irLHeldRow(n.lsV, idxStoreHoistOf(t, st))
-  if hz >= 0 { irLSkip(n.lsV) } else { irLOpnd(n.lsV) }
+  const held = irLHeldList(n.lsV)
+  if held == null { irLOpnd(n.lsV) }
   irLOpnd(n.lsIx)
   irLOpnd(n.lsSrc)
   idxGuardOffArm(n.lsProven)
-  idxStoreTail(st, hz)
+  idxStoreTail(st, held)
   idxGuardOffArm(false)
   return 0
 }
@@ -530,13 +507,18 @@ function setFree(n: SListSet): i32 {
   const h = listRepHeaps(l)
   const x = n.lsSrc
   const plain = !(x is OVar) || irLVarLocal(x) >= 0
-  irLOpnd(n.lsV)
+  const held = irLHeldList(n.lsV)
+  if held == null { irLOpnd(n.lsV) }
   irLOpnd(n.lsIx)
   if !plain { irLOpnd(x) }
   const hd = if plain { null } else { holdOpen(repLocalValtype(opRepOf(x), -1)) }
   if hd != null { fbLocalSet(hd.hdSlot) }
   idxGuardOffArm(n.lsProven)
-  emitListIdxGuard(listWrapLocal(listNumKind(n.lsV), l), h[0])
+  if held != null {
+    emitListIdxGuardHeld(held)
+  } else {
+    emitListIdxGuard(listWrapLocal(listNumKind(n.lsV), l), h[0])
+  }
   idxGuardOffArm(false)
   if hd == null {
     irLOpnd(x)
@@ -831,13 +813,6 @@ function siteTail(r: RStrOp, fnIx: i32): i32 {
   )
 }
 
-// The live loop hoist's locals holding the header of method call `c`'s string receiver, or [].
-function strCallHoistOf(c: Call): i32[] {
-  if c.callFn < 0 || c.callFn >= P.nodes.length { return [] }
-  const m = nodeAt(c.callFn)
-  return if m is Member { rawStrHoistOf(m.memObj) } else { [] }
-}
-
 // The slice's three fields, built into a header, or held in view locals `into` where asked.
 function sliceInto(into: i32[], hv: i32[]): i32 {
   strSliceTail(hv, into.length != 3)
@@ -988,15 +963,11 @@ function lowerStr(r: RStrOp): i32 {
       fcpLenTail()
     }
     "charcode" => {
-      // A receiver a live loop hoist holds is consumed without being written, as `s[i]`'s is.
       // A receiver held as a header in locals is read there, as `s[i]`'s is.
       const hv = irLViewOf(r.soArgs[0])
-      const hz = if hv.length == 3 { hv } else if e is Call { irLHeldHdr(r.soArgs[0], strCallHoistOf(e)) } else { [] }
-      if hv.length != 3 {
-        if hz.length == 3 { irLSkip(r.soArgs[0]) } else { irLOpnd(r.soArgs[0]) }
-      }
+      if hv.length != 3 { irLOpnd(r.soArgs[0]) }
       irLOpnd(r.soArgs[1])
-      rawStrGetTail(hz)
+      rawStrGetTail(hv)
     }
     "len" | "at" | "concat" | "cplen" | "cpat" | "charbound" | "bytes" | "indexof" | "includes" | "lt" | "gt" | "le" | "ge" | "fromcp" | "frombytes" => strOpTail(r)
   }
@@ -1135,9 +1106,11 @@ function sameOpnd(a: Opnd, b: Opnd): boolean {
   return a is OVar && b is OVar && a.ov == b.ov
 }
 
-// `RListLen`: legacy's `.length` arm, its receiver the operand; a live loop hoist's cached `len`
-// answers it without the receiver.
+// `RListLen`: legacy's `.length` arm, its receiver the operand; a header held in locals answers
+// it without the receiver.
 function lowerLen(r: RListLen): i32 {
+  const held = irLHeldList(r.llV)
+  if held != null { return fbLocalGet(held.lhLen) }
   if r.llAt < 0 {
     const hv = if repPrim(opRepOf(r.llV)) == "str" { irLViewOf(r.llV) } else { [] }
     if hv.length == 3 { return fbLocalGet(hv[2]) }
@@ -1157,13 +1130,8 @@ function lowerLen(r: RListLen): i32 {
   return rc
 }
 
-// The receiver's own `.length`: a live hoist's, or the receiver and legacy's tail.
+// The receiver's own `.length`: the receiver and legacy's tail.
 function lowerLenOf(r: RListLen, m: Member): i32 {
-  const hz = irLHeldRow(r.llV, arrLenHoistOf(m, irLFn().irAt))
-  if hz >= 0 {
-    irLSkip(r.llV)
-    return emitArrLenHeld(hz)
-  }
   const hv = if repPrim(opRepOf(r.llV)) == "str" { irLViewOf(r.llV) } else { [] }
   if hv.length == 3 {
     fbLocalGet(hv[2])
@@ -1178,23 +1146,6 @@ function lowerLenOf(r: RListLen, m: Member): i32 {
   return arrLenTail(m, r.llV, irLFn().irAt)
 }
 
-// The list-header hoists of the loop statement at `at`, opened as legacy's loop opens them. A
-// range loop's guards are proved by `irBce`, never by legacy's range proof.
-function loopOpen(at: i32): LoopOpened {
-  const none: LoopOpened = { loHoists: 0 }
-  if at < 0 { return none }
-  const s = nodeAt(at)
-  // A range loop's hoists open after its bounds (`emitForRangeStmt`).
-  if s is ForRange {
-    return { loHoists: irLoopHoistOpen(-1, s.frBody, at, -1) }
-  }
-  // A labelled block opens no loop, so it hoists nothing (`emitLabelBlock`).
-  if !(s is WhileStmt) || s.whileBlk != 0 { return none }
-  return { loHoists: irLoopHoistOpen(s.whileCond, s.whileBody, -1, -1) }
-}
-
-// Closes what `loopOpen` opened: its hoists, as legacy closes them.
-function loopClose(n: LoopOpened): i32 { return loopHoistClose(n.loHoists) }
 // A bounds check is fused into the `RListGet` after it, which writes the guard; its operand
 // reads consume nothing, so the temps it names stay pending for that read.
 function lowerBounds(_n: SBoundsCheck, _pending: i32[]): i32 { return 0 }
@@ -1202,10 +1153,6 @@ function lowerBounds(_n: SBoundsCheck, _pending: i32[]): i32 { return 0 }
 export function irLowerRefBounds(n: SBoundsCheck, pending: i32[]): i32 {
   return lowerBounds(n, pending)
 }
-
-export function irLowerRefLoopOpen(at: i32): LoopOpened { return loopOpen(at) }
-
-export function irLowerRefLoopClose(n: LoopOpened): i32 { return loopClose(n) }
 
 function isStrLitNode(ix: i32): boolean {
   return ix >= 0 && ix < P.nodes.length && nodeAt(ix) is StrLit

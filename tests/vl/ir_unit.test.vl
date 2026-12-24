@@ -22,6 +22,7 @@ import {
   empty,
   field,
   fn,
+  global,
   grow,
   k,
   len,
@@ -43,6 +44,7 @@ import {
   retag,
   scalars,
   set,
+  setGlobal,
   start,
   stmt,
   str,
@@ -54,6 +56,7 @@ import {
   IrFn,
   OImm,
   OStr,
+  OVar,
   Opnd,
   RCall,
   Rhs,
@@ -108,7 +111,7 @@ import {
 
 // ── the reps, and their heap types: every index is below 64, one byte ──
 
-// The host's functions, then this file's: the first 25 of these are exported, each from an i32 to an
+// The host's functions, then this file's: the first `EXPORTS` of these are exported, each from an i32 to an
 // i32. The last three are `twice`, called through a table; `digits`, `std:fmt`'s place for an integer's
 // text; and `down`, which returns nothing.
 const HOST = [
@@ -146,6 +149,8 @@ const NAMES = [
   "nested",
   "least",
   "grown",
+  "bounded",
+  "moving",
   "bump",
   "clamp",
   "sums",
@@ -158,7 +163,7 @@ const NAMES = [
   "down",
   "area",
 ]
-const EXPORTS = 32
+const EXPORTS = 34
 // The functions offered to the ones that call them, each made and offered in this order before the rest.
 const OFFERED = ["bump", "clamp", "sums", "unset", "even", "odd", "area"]
 const FUNCS = [...HOST, ...NAMES]
@@ -186,7 +191,7 @@ function open(pad: i32): Reps {
     {
       umImports: HOST.length,
       umFuncs: FUNCS,
-      umGlobals: [],
+      umGlobals: ["own"],
       umSlots: ["none", "twice"],
       umIntText: FUNCS.indexOf("digits"),
       umMapDeletes: DEL,
@@ -723,6 +728,74 @@ function build(name: string): IrFn {
       quit(prim(R.b, "gt", ovOf(i), k(1000)))
     })
     ret(add(prim(R.i, "mul", ovOf(sum), k(100)), ovOf(i)))
+  } else if name == "bounded" {
+    // The length is read each turn, and nothing in the loop changes the list.
+    const ps = local(R.pairs)
+    const p = local(R.pair)
+    set(ps, empty(R.pairs))
+    count(
+      i,
+      k(0),
+      N,
+      () => push(ps, rec(R.pair, ovOf(i), prim(R.i, "mul", ovOf(i), k(2)))),
+    )
+    count(
+      i,
+      k(0),
+      N,
+      () => {
+        set(p, elem(R.pair, ps, ovOf(i)))
+        const x = prim(
+          R.i,
+          "mul",
+          field(R.i, ovOf(p), 0),
+          field(R.i, ovOf(p), 1),
+        )
+        set(sum, add(ovOf(sum), x))
+      },
+      "lt",
+      ps,
+    )
+    ret(ovOf(sum))
+  } else if name == "moving" {
+    // One loop's list grows while it runs, the other's variable takes another list.
+    const xs = local(R.ints)
+    set(xs, list(R.ints, [k(1), k(2)]))
+    const grows = () => {
+      set(sum, add(ovOf(sum), elem(R.i, xs, ovOf(i))))
+      const more = body(() => push(xs, k(5)))
+      stmt(sIf(prim(R.b, "lt", len(xs), N), more, [], -1, false))
+    }
+    count(i, k(0), N, grows, "lt", xs)
+    set(xs, list(R.ints, [k(7), k(8), k(9)]))
+    const takes = () => {
+      const x = elem(R.i, xs, ovOf(i))
+      set(sum, add(ovOf(sum), prim(R.i, "mul", x, k(100))))
+      set(xs, list(R.ints, [ovOf(i)]))
+    }
+    count(i, k(0), N, takes, "lt", xs)
+    // A list set only where `n > 5`, as the loop that reads it tests.
+    const ys = local(R.ints)
+    const big = () => prim(R.b, "gt", N, k(5))
+    stmt(sIf(big(), body(() => set(ys, list(R.ints, [k(1)]))), [], -1, false))
+    count(i, k(0), k(20), () => {
+      const one = body(() => set(sum, add(ovOf(sum), elem(R.i, ys, k(0)))))
+      stmt(sIf(big(), one, [], -1, false))
+    })
+    // The same, of a global.
+    const first = body(() => setGlobal(0, R.ints, list(R.ints, [k(1)])))
+    stmt(sIf(big(), first, [], -1, false))
+    count(i, k(0), k(20), () => {
+      const one = body(() => {
+        const g = global(0, R.ints)
+        set(
+          sum,
+          add(ovOf(sum), elem(R.i, if g is OVar { g.ov } else { -1 }, k(0))),
+        )
+      })
+      stmt(sIf(big(), one, [], -1, false))
+    })
+    ret(ovOf(sum))
   } else if name == "grown" {
     // Known turns that grow a string.
     const s = local(R.s)
@@ -1148,7 +1221,7 @@ function needs(g: IrFn): UnitNeeds {
     unStorage: reps.map((r) => { usType: "rep", usRep: r }),
     unParams: g.irParams.map((p) => g.irVars[p].vRep),
     unRet: g.irRetRep,
-    unGlobals: [],
+    unGlobals: if g.irName == "moving" { [{ usType: "own", usRep: R.ints }] } else { [] },
     unTypes: ["sig", "node"],
     unCallees: callees,
     unFields: [],
@@ -1195,6 +1268,7 @@ function module(store: UnitStore, units: KeptUnit[]): u8[] {
   const sig = unitLinkType(l, "sig")
   const byteList = unitLinkRuntime(l, "u8[]")
   const pair = unitLinkType(l, "pair")
+  const ints = unitLinkRuntime(l, "i32[]")
   const rest = unitLinkRest(l)
   expect(l.ukWhy).toEqual("")
   const helpers = rest.urHelpers
@@ -1240,7 +1314,9 @@ function module(store: UnitStore, units: KeptUnit[]): u8[] {
   section(2, imports)
   section(3, funcs)
   section(4, bytes("1 112 0 2"))
-  const globals = bytes("\{rest.urGlobals.length}")
+  const globals = bytes(
+    "\{rest.urGlobals.length + 1} 99 \{ints} 1 208 \{ints} 11",
+  )
   for g in rest.urGlobals { globals.push(...g.lgEntry) }
   section(6, globals)
   const exports = bytes("\{EXPORTS + 2}")
@@ -1250,7 +1326,12 @@ function module(store: UnitStore, units: KeptUnit[]): u8[] {
   }
   for g, i in rest.urGlobals {
     if g.lgName.slice(0, 2) == "__" {
-      exports.push(g.lgName.length as% u8, ...g.lgName.bytes(), 3, i as% u8)
+      exports.push(
+        g.lgName.length as% u8,
+        ...g.lgName.bytes(),
+        3,
+        (i + 1) as% u8,
+      )
     }
   }
   section(7, exports)
@@ -1297,7 +1378,7 @@ it("runs functions built by hand", () => {
         + "says 0 10\nsmall 14408 114408\n"
         + "maps 0 \{if DEL { 90572 } else { 110572 }}\nkeyed 147010150 147213658\n"
         + "cuts 1592004118 1592104138\nstrays 5 10 of 1\n"
-        + "few 8 608\nwraps 2147483647 2147483647\nturns 0 14757\ncopies 0 135\nwalk 4 84\ncalls 632 632\nearly 2004 2004\nonce 501 501\nnested 902 902\nleast 0 10\ngrown 1 1\nbump 1 11\nclamp 3 12\nsums 0 55\nunset 0 5\neven 1 1\nodd 0 0\nuses 1 21667\n",
+        + "few 8 608\nwraps 2147483647 2147483647\nturns 0 14757\ncopies 0 135\nwalk 4 84\ncalls 632 632\nearly 2004 2004\nonce 501 501\nnested 902 902\nleast 0 10\ngrown 1 1\nbounded 0 570\nmoving 703 783\nbump 1 11\nclamp 3 12\nsums 0 55\nunset 0 5\neven 1 1\nodd 0 0\nuses 1 21667\n",
     )
   }
   // A returned call takes its tail form, through a function value and directly; a slot is found.
@@ -1326,7 +1407,7 @@ it("runs functions built by hand", () => {
     shape = shape + "\n"
   }
   expect(shape).toEqual(
-    "few 0\nwraps 2\nturns 2\ncopies 4 block copy\nwalk 0\ncalls 1\nearly 1\nonce 1\nnested 0\nleast 1\ngrown 0\nbump 0\nclamp 0\nsums 0\nunset 0\neven 0\nodd 0\nuses 1\n",
+    "few 0\nwraps 2\nturns 2\ncopies 4 block copy\nwalk 0\ncalls 1\nearly 1\nonce 1\nnested 0\nleast 1\ngrown 0\nbounded 3\nmoving 4\nbump 0\nclamp 0\nsums 0\nunset 0\neven 0\nodd 0\nuses 1\n",
   )
 })
 
