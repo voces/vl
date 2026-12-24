@@ -3,6 +3,21 @@
 // operands, each operation appends its node to the body being built, and a reference the helper
 // holds is a raw rep at its wasm heap type. Each body lowers to the bytes its hand-written
 // writer wrote; a loop exit is `if c { br }`, the `br_if` form, never `if !c {} else { br }`.
+import { mapRowShape, mapShapeIsSet } from "./map_shapes"
+import {
+  MF_COUNT,
+  MF_INDEX,
+  MF_KEYS,
+  MF_LIVE,
+  MF_NEXT,
+  MF_SEQS,
+  MF_SIZE,
+  MF_VALS,
+  MapCompactTys,
+  repKeyAt,
+  repMapAt,
+  repMapVal,
+} from "./ir_rep_store"
 import { decodeStr, strToCps } from "./strutil"
 import { idxFailFn, idxFailResult } from "./ir_index_trap"
 import { mkStr } from "./ast"
@@ -13,6 +28,11 @@ import { oiOf, ovOf } from "./ir"
 import {
   IrFn,
   IrNode,
+  MAP_OP_CLEAR,
+  MAP_OP_DELETE,
+  MAP_OP_FIND,
+  MAP_OP_KEYS,
+  MAP_OP_VALS,
   OStr,
   OVar,
   Opnd,
@@ -34,9 +54,13 @@ import { irNoteVerifyFacts } from "./ir_verify_facts"
 import {
   armSelfAtHeap,
   boxArmSubTags,
-  catBackIdxOf,
   emitFail,
+  mapKeysBackTyOfKey,
+  mapKeysWrapTyOfKey,
+  mapTypeIdxOf,
+  mvValElemHeapOf,
   mvValsBackOf,
+  mvValsWrapOf,
   vidHeapHasSub,
   vidHeapIdIs,
   vidHeapIs,
@@ -49,6 +73,7 @@ import {
 } from "./emit_bytes"
 import {
   boxTagOfTy,
+  mapShapeKeyKind,
   nullBoxTag,
   repNodeAt,
   repNodeOfTy,
@@ -115,6 +140,8 @@ import {
   eqRecCands,
   eqRecField,
   eqRecRow,
+  eqRecSlot,
+  eqRepBackIdx,
   eqRepClaimed,
   eqRepElem,
   eqRepIsStr,
@@ -174,19 +201,6 @@ import {
   LBK_REF,
   LIST_OPEN_CAP,
   LIST_OPEN_DEBUG,
-  MAP_OP_CLEAR,
-  MAP_OP_DELETE,
-  MAP_OP_FIND,
-  MAP_OP_KEYS,
-  MAP_OP_VALS,
-  MF_COUNT,
-  MF_INDEX,
-  MF_KEYS,
-  MF_LIVE,
-  MF_NEXT,
-  MF_SEQS,
-  MF_SIZE,
-  MF_VALS,
   aTy,
   asFailFiles,
   asFailWhys,
@@ -205,6 +219,7 @@ import {
   gMapDeletes,
   helpBoxArmFn,
   helpBoxPayloadFn,
+  helpMapCompactFn,
   helpMapProbeFn,
   helpMapResizeFn,
   helpStrEqFn,
@@ -212,6 +227,9 @@ import {
   helpUtf8DecFn,
   ia64TypeIdx,
   mkArrTy,
+  mvClassIsScalar,
+  mvValClassOf,
+  mvValKindAt,
   rlRowMint,
   rvViewTy,
   sBackTy,
@@ -227,7 +245,7 @@ import {
 } from "./emit_state"
 import { strListHas, strListIndexOf } from "./listutil"
 import { AS_FAIL_FRACTION, AS_FAIL_OTHER, AS_FAIL_RANGE } from "./srcmap"
-import { mValKeyBackOf, mapStrNullKey } from "./ir_val_key"
+import { mValKeyBackOf, mapStrNullKey, valKeyRefHeap } from "./ir_val_key"
 import { elabFnSetIsPassing } from "./emit_elab"
 import { MAP_KEY_VAL, mapKeyIsStr, mapValKeyTyOf } from "./check_ty_rep"
 
@@ -1948,7 +1966,7 @@ function growFull(
 
 // The rep of a map store's value: an mv slot's of kind `vk` over element heap `heap`, a mono
 // map's or a Set's (`vk` "") i32.
-export function irMapSetValRep(vk: string, heap: i32): i32 {
+function irMapSetValRep(vk: string, heap: i32): i32 {
   if vk == "" { return I32() }
   if vk == "f64" { return F64() }
   if vk == "i64" { return I64() }
@@ -1978,13 +1996,11 @@ export function irMapSetFuncType(t: MapCompactTys, valRep: i32) {
 // `__map_set_<row>__(m, key, value)`: a map's `set` or a Set's `add`. A present key's value is
 // overwritten (a Set's left alone); a new key is appended after compacting a map whose dead
 // entries outnumber its live ones by `INITIAL_CAP`, stored as given (T7.3), and indexed, and the
-// index grown by `__map_resize__`. `valRep` is the value's rep, `cmpFn` the compaction or -1.
-export function irMapSetFnCode(
-  out: u8[],
-  t: MapCompactTys,
-  valRep: i32,
-  cmpFn: i32,
-): i32 {
+// index grown by `__map_resize__`. `row` is the shape's helper row (`mapShapeRow`).
+export function irMapSetFnCode(out: u8[], row: i32): i32 {
+  const cmpFn = if gMapDeletes { helpMapCompactFn(row) } else { -1 }
+  const t = mapCompactTysOf(mapRowShape(row))
+  const valRep = mapSetValRepOf(mapRowShape(row))
   const mapTy = t.mapTy
   const kk = t.keyKind
   const vi = kk - MAP_KEY_VAL
@@ -2276,7 +2292,7 @@ function mapDeleteFnCode(out: u8[], t: MapCompactTys): i32 {
     const nul = raw(arr(t.keyNull, true), "ref.null", t.keyNull, [], 0)
     eff("array.set", t.keysBack, [kb, at, nul], 0)
   }
-  if !t.isSet && t.valNull >= 0 {
+  if !t.isSet && t.valNull != -1 {
     const vb = mapArr(m, mapTy, MF_VALS, t.valsBack)
     const at = sub(ent, i32(1))
     const nul = raw(arr(t.valNull, true), "ref.null", t.valNull, [], 0)
@@ -2314,7 +2330,7 @@ function mapClearFnCode(out: u8[], t: MapCompactTys): i32 {
   if t.keyNull >= 0 {
     fillField(m, mapTy, MF_KEYS, t.keysBack, t.keyNull, i32(0))
   }
-  if !t.isSet && t.valNull >= 0 {
+  if !t.isSet && t.valNull != -1 {
     fillField(m, mapTy, MF_VALS, t.valsBack, t.valNull, i32(0))
   }
   eff("struct.set", mapTy, [m, i32(0)], MF_COUNT)
@@ -2487,19 +2503,40 @@ export function irMapResyncFnCode(out: u8[]): i32 {
 
 // —— map compaction and list growth ——
 
-// The heap types `__map_compact__` reads for one map shape: the map, its key kind (`MAP_KEY_*`),
-// the keys' and values' list wrappers and backings, and the key's and value element's heap types
-// when a vacated slot is cleared to null (-1 for a scalar). A Set's `vals` is never written.
-export type MapCompactTys = {
-  mapTy: i32,
-  keyKind: i32,
-  keyNull: i32,
-  keysBack: i32,
-  keysWrap: i32,
-  valsBack: i32,
-  valsWrap: i32,
-  valNull: i32,
-  isSet: boolean,
+// The rep a map store over shape `sh` takes its value at: an mv slot's kind, else i32.
+export function mapSetValRepOf(sh: i32): i32 {
+  if repMapAt(sh) != null { return repMapVal(sh) }
+  const vk = if sh < 0 { "" } else { mvValKindAt(sh) ?? "" }
+  return irMapSetValRep(vk, if sh < 0 { -1 } else { mvValElemHeapOf(sh) })
+}
+
+// `__map_compact__`'s type indices for map shape `sh`: its producer's where it handed them over
+// (`repMapNote`).
+export function mapCompactTysOf(sh: i32): MapCompactTys {
+  const own = repMapAt(sh)
+  if own != null { return own }
+  const mapTy = mapTypeIdxOf(sh)
+  const keyK = mapShapeKeyKind(sh)
+  const keysBack = mapKeysBackTyOfKey(keyK)
+  let valsBack = aTy()
+  let valNull = -1
+  if sh >= 0 {
+    valsBack = mvValsBackOf(sh)
+    const vk = mvValClassOf(sh)
+    if !mvClassIsScalar(vk) { valNull = mvValElemHeapOf(sh) }
+  }
+  const t: MapCompactTys = {
+    mapTy: mapTy,
+    keyKind: keyK,
+    keyNull: valKeyRefHeap(keyK),
+    keysBack: keysBack,
+    keysWrap: mapKeysWrapTyOfKey(keyK),
+    valsBack: valsBack,
+    valsWrap: mvValsWrapOf(sh),
+    valNull: valNull,
+    isSet: mapShapeIsSet(sh),
+  }
+  return t
 }
 
 // `arr[j] = arr[i]` for map field `f`, an entry-parallel array of heap type `back`. The moved
@@ -2567,7 +2604,7 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
       0,
     )
   }
-  if t.valNull >= 0 {
+  if t.valNull != -1 {
     const vb = field(m, mapTy, MF_VALS, arr(t.valsBack, true))
     const nul = raw(arr(t.valNull, true), "ref.null", t.valNull, [], 0)
     eff("array.set", t.valsBack, [vb, i, nul], 0)
@@ -3310,8 +3347,8 @@ function eqRepFnBody(out: u8[], row: i32): i32 {
   }
   const wa = eqRepWrapIdx(la)
   const wb = eqRepWrapIdx(lb)
-  const ba = catBackIdxOf(eqRepKind(la), eqRepSlot(la))
-  const bb = catBackIdxOf(eqRepKind(lb), eqRepSlot(lb))
+  const ba = eqRepBackIdx(la)
+  const bb = eqRepBackIdx(lb)
   begin(I32())
   const a = param(arr(wa, true))
   const b = param(arr(wb, true))
@@ -3716,7 +3753,7 @@ function isContentBody(c: IsClass, v: OVar): i32 {
   if ps.length == 0 { return 0 }
   const map = n is RMap
   const h = if map { isMapHeap(c.icMs) } else { eqRepWrapIdx(r) }
-  const bk = if map { mvValsBackOf(isMapShape(c.icMs)) } else { catBackIdxOf(eqRepKind(r), eqRepSlot(r)) }
+  const bk = if map { mvValsBackOf(isMapShape(c.icMs)) } else { eqRepBackIdx(r) }
   const xs = isLocal(arr(bk, true))
   set(count, field(v, h, if map { MF_COUNT } else { 1 }, I32()))
   set(xs, field(v, h, if map { MF_VALS } else { 0 }, arr(bk, true)))
@@ -3897,8 +3934,6 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
   const rb = eqRepRec(r)
   const ha = recHeapOf(ra)
   const hb = recHeapOf(rb)
-  const rowA = eqRecRow(ra)
-  const rowB = eqRecRow(rb)
   begin(I32())
   const a = param(arr(ha, true))
   const b = param(arr(hb, true))
@@ -3957,8 +3992,8 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
       eqPairSame(
         fa,
         fb,
-        { erV: a, erHeap: ha, erAt: a, erField: sFieldIndex(rowA, nm) },
-        { erV: b, erHeap: hb, erAt: b, erField: sFieldIndex(rowB, nm) },
+        { erV: a, erHeap: ha, erAt: a, erField: eqRecSlot(ra, nm) },
+        { erV: b, erHeap: hb, erAt: b, erField: eqRecSlot(rb, nm) },
         sa,
         sb,
       )
@@ -4274,7 +4309,7 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
   const l = eqRepList(e)
   if l >= 0 {
     const lw = eqRepWrapIdx(l)
-    const lb = catBackIdxOf(eqRepKind(l), eqRepSlot(l))
+    const lb = eqRepBackIdx(l)
     const el = eqRepElem(l)
     const n = local(I32(), 2)
     const i = local(I32(), 3)
@@ -4297,7 +4332,6 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
   const rc = eqRepRec(e)
   if rc >= 0 {
     const hp = recHeapOf(rc)
-    const row = eqRecRow(rc)
     set(h, i32(17))
     let own = false
     for nm in repRecordFieldNames(rc) {
@@ -4311,7 +4345,7 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
         erV: v,
         erHeap: hp,
         erAt: v,
-        erField: sFieldIndex(row, nm),
+        erField: eqRecSlot(rc, nm),
       }
       set(h, keyMix(h, keyLeafHash(f, x, rbits)))
     }
@@ -4467,7 +4501,7 @@ export function mapValKeyListOf(code: i32, out: i32[]): i32 {
   const c = keyElemCode(e)
   if c < -4 { return -1 }
   out.push(if eqRepKind(l) == LBK_REF { eqRepSlot(l) } else { -1 })
-  out.push(catBackIdxOf(eqRepKind(l), eqRepSlot(l)))
+  out.push(eqRepBackIdx(l))
   out.push(eqRepWrapIdx(l))
   out.push(c)
   out.push(eqRepKind(l))
@@ -4492,11 +4526,11 @@ function keyElemCode(e: i32): i32 {
   return -5
 }
 
-// The rep a key of value key code `code` is stored at: its key type's list element; -1 for a
-// scalar code or a key type with no list rep.
+// The rep a key of value key code `code` is stored at: its key type's list element, or the rep its
+// producer noted (`repKeyNote`); -1 for a scalar code or a key type with no list rep.
 function mapValKeyElemRep(code: i32): i32 {
   const k = mapValKeyTyOf(code)
-  if k < 0 { return -1 }
+  if k < 0 { return repKeyAt(code - MAP_KEY_VAL) }
   return eqRepElem(eqRepList(repNodeOfTy(mkArrayTy(k))))
 }
 

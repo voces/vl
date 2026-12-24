@@ -5,6 +5,7 @@
 import { compileSrc, srcPush, srcReset } from "../../../compiler/driver"
 import {
   IrNode,
+  MAP_OP_DELETE,
   Opnd,
   Rhs,
   irNodeNew,
@@ -23,7 +24,9 @@ import {
   unitStoreNew,
 } from "../../../compiler/ir_unit_store"
 import { vbHeapIdxOfKind } from "../../../compiler/emit_rep"
-import { repStoreNote } from "../../../compiler/ir_rep_store"
+import { unitMapResync } from "../../../compiler/ir_unit"
+import { unitMap } from "../../../compiler/ir_unit_map"
+import { repStoreHeap, repStoreNote } from "../../../compiler/ir_rep_store"
 
 function compile(src: string): i32 {
   srcReset()
@@ -40,8 +43,8 @@ function held(name: string, r: i32, back: i32, entry: i32[]): i32 {
 }
 
 // The module of one function that keeps a record on the first heap type, appends to an `f64[]` and
-// reads it, takes a remainder, grows a string by a literal and an integer, reads a byte of it, and joins
-// two strings and takes the length.
+// reads it, keeps the list by a number in a map, compares it, takes a remainder, grows a string by a
+// literal and an integer, reads a byte of it, and joins two strings and takes the length.
 function unit(): string {
   unitsOpen(
     {
@@ -50,6 +53,7 @@ function unit(): string {
       umGlobals: [],
       umSlots: [],
       umIntText: 0,
+      umMapDeletes: true,
       umOptimized: false,
     },
   )
@@ -100,10 +104,48 @@ function unit(): string {
       ),
     },
   )
+  // A map from its element to the list itself.
+  const lists = repMint({ rlsElem: ds })
+  const backs = held(
+    "lists",
+    lists,
+    -1,
+    [0x50, 0, 0x5e, 0x63, repStoreHeap(ds), 1],
+  )
+  held(
+    "lists2",
+    lists,
+    backs,
+    [0x50, 0, 0x5f, 3, 0x64, backs, 1, 0x7f, 1, 0x7f, 1],
+  )
+  const mr = repMint({ rmVal: ds, rmKey: d })
+  const shape = unitMap(mr, ds, lists)
+  const m = irVarNew(f, mr, -1, "local", 4)
+  run({ asDst: m, asSrc: put(mr, { mnAt: -1 }) })
+  run(
+    {
+      efRhs: {
+        msLoc: ovOf(m),
+        msShape: shape,
+        msKey: ovOf(2),
+        msVal: ovOf(l),
+        msPark: false,
+      },
+    },
+  )
+  const gone: Opnd[] = [ovOf(m), ovOf(2)]
+  const bool = repMint({ rpK: "bool", rpPacked: 0 })
+  run(
+    {
+      dpV: put(bool, { hoOp: MAP_OP_DELETE, hoShape: shape, hoArgs: gone, hoHit: false }),
+    },
+  )
+  run({ dpV: put(bool, { veL: ovOf(l), veR: ovOf(l), veAt: -1 }) })
+  unitMapResync()
   const three = oiOf(d, 4613937818241073152 as i64)
   run({ dpV: put(d, { poOp: "rem", poArgs: [ovOf(2), three] }) })
   const lit: Opnd = { osAt: -1, osRep: s, osText: "n=" }
-  const w = irVarNew(f, s, -1, "local", 4)
+  const w = irVarNew(f, s, -1, "local", 5)
   run(
     {
       asDst: w,
@@ -130,7 +172,7 @@ function unit(): string {
     },
   )
   run({ dpV: byte })
-  const h = irVarNew(f, rec, -1, "local", 5)
+  const h = irVarNew(f, rec, -1, "local", 6)
   run(
     {
       asDst: h,
@@ -168,7 +210,7 @@ function unit(): string {
   const n = put(i, { llV: j, llAt: -1 })
   run({ rtHas: true, rtV: n })
   const storage: UnitStorage[] = []
-  for x, at in [i, s, d, rec, ds, repMint({ rpK: "i64", rpPacked: 0 })] {
+  for x, at in [i, s, d, rec, ds, lists, mr, bool, repMint({ rpK: "i64", rpPacked: 0 })] {
     storage.push({ usType: "\{at}", usRep: x })
   }
   const link = unitLinkOpen(unitStoreNew())
@@ -177,9 +219,9 @@ function unit(): string {
     f,
     {
       unDigest: "",
-      unMapDeletes: false,
       unParams: [s, s, d],
       unRet: i,
+      unMapDeletes: true,
       unStorage: storage,
       unGlobals: [],
       unTypes: [],
@@ -229,6 +271,12 @@ function probe(): string {
   if unit() != fresh {
     return "differs after a program with the unit's helpers"
   }
+  // One with maps and compares of its own.
+  const maps = "const m: Map<string[], i32[]> = Map()\nm[[\"a\"]] = [1]\nm.delete([\"a\"])\n"
+    + "const n: {[string]: f64} = Map()\nn[\"a\"] = 1.0\nfor k, v in n { print(k)\nprint(v) }\n"
+    + "print([1.5] == [2.5])\nprint(m.length)\n"
+  if compile(maps) != 0 { return "the map program was refused" }
+  if unit() != fresh { return "differs after a program with maps" }
   // One that stops at a type error leaves the last one's functions over an empty syntax tree.
   compile(maker)
   if compile("const x: i32 = \"s\"\n") != 2 {
