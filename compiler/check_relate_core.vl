@@ -5226,6 +5226,7 @@ function tyValueFit(m: i32, chk: i32): i32 {
   if ttfEpoch != tyMutEpoch {
     pairMemoClear(ttfSome)
     pairMemoClear(ttfAll)
+    ttfHeld = []
     ttfEpoch = tyMutEpoch
   }
   const some = pairMemoGet(ttfSome, m, chk, nomLitRelax)
@@ -5235,6 +5236,7 @@ function tyValueFit(m: i32, chk: i32): i32 {
   }
   // A recursive type meets its own pair inside a list or map: the pair being judged is assumed.
   const at = ttfOpen.length
+  if at == 0 { ttfDown = false }
   let k = 0
   while k + 2 < at {
     if ttfOpen[k] == m && ttfOpen[k + 1] == chk {
@@ -5243,6 +5245,17 @@ function tyValueFit(m: i32, chk: i32): i32 {
     }
     k = k + 3
   }
+  const held = ttfHeld.length
+  k = 0
+  while k < held {
+    if ttfHeld[k] == m
+      && ttfHeld[k + 1] == chk
+      && ttfHeld[k + 2] == nomLitRelax {
+      ttfOpen[at - 1] = 0
+      return ttfHeld[k + 3]
+    }
+    k = k + 4
+  }
   ttfOpen.push(m)
   ttfOpen.push(chk)
   ttfOpen.push(at)
@@ -5250,6 +5263,13 @@ function tyValueFit(m: i32, chk: i32): i32 {
   const low = ttfOpen.pop() ?? at
   ttfOpen.pop()
   ttfOpen.pop()
+  if held < ttfHeld.length { ttfSettle(held, f, low >= at) }
+  if low < at && f != TT_NONE && ttfEpoch == tyMutEpoch {
+    ttfHeld.push(m)
+    ttfHeld.push(chk)
+    ttfHeld.push(nomLitRelax)
+    ttfHeld.push(f)
+  }
   // An answer that rests on a pair still being judged is not final, unless it is none.
   if ttfEpoch == tyMutEpoch && (low >= at || f == TT_NONE) {
     pairMemoPut(ttfSome, m, chk, nomLitRelax, f >= TT_PARTLY)
@@ -5258,6 +5278,33 @@ function tyValueFit(m: i32, chk: i32): i32 {
   if at > 0 && low < ttfOpen[at - 1] { ttfOpen[at - 1] = low }
   return f
 }
+
+// Settles the answers held from row `from` on, once the pair open around them answers `f`: one that
+// assumed more of that pair is forgotten, and where that pair is `final` the rest are memoized.
+function ttfSettle(from: i32, f: i32, final: boolean) {
+  const rows = ttfHeld.slice(from, ttfHeld.length)
+  while ttfHeld.length > from { ttfHeld.pop() }
+  let k = 0
+  while k < rows.length {
+    const g = rows[k + 3]
+    if f == TT_COVERED || f == TT_PARTLY && g == TT_PARTLY && !ttfDown {
+      if final {
+        pairMemoPut(ttfSome, rows[k], rows[k + 1], rows[k + 2], true)
+        pairMemoPut(ttfAll, rows[k], rows[k + 1], rows[k + 2], g == TT_COVERED)
+      } else {
+        for x in rows.slice(k, k + 4) { ttfHeld.push(x) }
+      }
+    }
+    k = k + 4
+  }
+  return 0
+}
+
+// The answers that rest on a pair still being judged: the pair, `nomLitRelax` and the answer.
+let ttfHeld: i32[] = []
+
+// Whether an answer rests on the opposite pair being covered, so a partly answer is no safer.
+let ttfDown = false
 
 // The pairs `tyTestMemberFit` is judging, outermost first: the member, the tested type, and the
 // row of the outermost pair its answer rests on so far.
@@ -5293,7 +5340,10 @@ function tyValueFitGo(m: i32, chk: i32): i32 {
     const f = isArmSetFit(chk, m)
     // A `chk` wider than `m` is a downward test: the stored tag decides it until the emitter reads
     // the arm set (is-width step 3), since a flow type may name a narrower arm than the box holds.
-    if f == TT_NONE && isArmSetFit(m, chk) == TT_COVERED { return TT_PARTLY }
+    if f == TT_NONE && isArmSetFit(m, chk) == TT_COVERED {
+      ttfDown = true
+      return TT_PARTLY
+    }
     return f
   }
   if tyAt(m) is TyVar { return TT_PARTLY }
@@ -6089,7 +6139,7 @@ export function tyFitsAsStored(src: i32, dst: i32): boolean {
 }
 
 // The element type of list `t` or the value type of map `t`, else -1.
-function contentTyOf(t: i32): i32 {
+export function contentTyOf(t: i32): i32 {
   const m = tyAt(t)
   return if m is TyMap { tyValOf(m) } else { tyArrayElemIx(t) }
 }
@@ -17379,6 +17429,8 @@ export function checkRelateCoreStateReset() {
   svMemoVer = -1
   ttfEpoch = -1
   ttfOpen = []
+  ttfHeld = []
+  ttfDown = false
   return 0
 }
 

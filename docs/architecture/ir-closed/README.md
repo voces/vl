@@ -160,26 +160,26 @@ by content, against the union of its members' fields, elements or values: `{kind
 `{kind: "b"}` share a tag, so `kind` decides.
 
 The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
-literal under its base is compared by value only where the two are stored alike. In a field,
-element or value (`IS_PART`) it is compared by value whatever stores it. In the checker's own test
-of the one arm it then reads (`IS_ARM`, a node marked `IS_FIT_ARM`) a value stored apart from that
-arm never passes.
+literal under its base is compared by value only where the two are stored alike. In a part
+(`IS_PART`: a field, element or value) it is compared by value whatever stores it. The checker's
+minted check marks its tests: the one arm it then reads (`IS_FIT_ARM`, `IS_ARM`) passes no value
+stored apart, and the plan answers a list or map part whose pair is minted already (`IS_FIT_PART`)
+and an operand no check can be minted for (`IS_FIT_PLAN`).
 
 A passed test hands its value to a reader. Where the arm reads it at a type
 (`compiler/check_type_test.vl:typeArmReads`) that a passing member is stored apart from, at any
-depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`). The arm counts as reading it
-where the function, or the module's top level, names the value anywhere but bare as a type test's operand
-or in the `else` the test alone decides. A read that keeps the operand's type converts a field out
-of a box and reads a nested record a field at a time, so neither is apart. A list or
-map field below the operand is still refused where it is stored apart from the pattern's. A cast is the same test
+depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`). The arm reads it where the
+function or the top level names the value anywhere but bare as a type test's operand or in the
+`else` the test alone decides. A read that keeps the operand's type converts a field out of a box
+and reads a nested record a field at a time, so neither is apart. A list or map field below the
+operand is still refused where it is stored apart from the pattern's. A cast is the same test
 followed by the member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`, the
 returned miss or the trap. It is refused likewise (`isCastWhy`) where a passing member is stored
 apart from its result, or, in a union, from the member it belongs to there.
 
-A test that needs more than one null, tag or scalar compare is a call of the helper `$is`, minted per
-member types, rep, tested types and mode as `$eq` is per rep ([`eq-plan`](../eq-plan.md)): its
-function index is reserved before its body, so a recursive type calls itself, and the value is its
-one argument, evaluated once. A key the plan has no answer for is an internal error naming it.
+A test of more than one null, tag or scalar compare calls the helper `$is`, minted per member types,
+rep, tested types and mode as `$eq` is per rep ([`eq-plan`](../eq-plan.md)). Its index is reserved
+before its body, so a recursive type calls itself; its argument is evaluated once.
 
 **Trap reasons.** Every streamed trap reason ([diagnostics.md D6.1](../../spec/diagnostics.md#d6-1))
 ends at `__trap_flush__`, never at `__print_str_flush__`, and no streamer reads a fallback. The

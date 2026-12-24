@@ -1035,8 +1035,7 @@ export function recPartFitBuild(
   if !recSameNames(arm, chkTy) { return -1 }
   const site = ix
   const recv = luDecl("const", "$rf" + i32ToStr(ix), objTy, isObj, site, pos)
-  const isArm = luTyTest(luRef(recv, site, pos), arm, site, pos)
-  isFitSet(isArm, IS_FIT_ARM)
+  const isArm = luArmTest(recv, arm, site, pos)
   const own = luDecl(
     "const",
     "$ra" + i32ToStr(ix),
@@ -1394,6 +1393,13 @@ export function luTyTest(v: i32, t: i32, site: i32, pos: i32): i32 {
   return test
 }
 
+// Whether a union box in the local `recv` binds holds arm `arm`, by its tag.
+function luArmTest(recv: i32, arm: i32, site: i32, pos: i32): i32 {
+  const test = luTyTest(luRef(recv, site, pos), arm, site, pos)
+  isFitSet(test, IS_FIT_ARM)
+  return test
+}
+
 // `kw name[: ann] = init`, where `ann` is a type rendered to its spelling (-1: none).
 export function luDecl(
   kw: string,
@@ -1687,38 +1693,6 @@ export function isFitDecides(objTy: i32, chkTy: i32): boolean {
     || recFieldFitNeeds(objTy, chkTy).length > 0
 }
 
-// Whether the check `x is C` mints over `objTy` would hold itself: records that hold their own
-// kind. `path` and `next` hold each pair as operand, then tested type.
-export function isFitEndless(objTy: i32, chkTy: i32, path: i32[]): boolean {
-  if objTy < 0 || chkTy < 0 { return false }
-  let next: i32[] = []
-  if testSplitsByKind(objTy, chkTy) {
-    for m in tyTestMembers(chkTy) { next.push(objTy, m) }
-  } else if isFitDecides(objTy, chkTy) {
-    for o, i in path {
-      if i % 2 == 0 && o == objTy && path[i + 1] == chkTy { return true }
-    }
-    const plan = contentFitPlanOf(objTy, chkTy)
-    const arm = recPartFitArm(objTy, chkTy)
-    const ot = tyAt(objTy)
-    const ct = tyAt(chkTy)
-    if plan.length > 0 {
-      next = [plan[1], plan[2]]
-    } else if arm >= 0 {
-      next = [arm, chkTy]
-    } else if ot is TyObj && ct is TyObj {
-      for f in recFieldFitNeeds(objTy, chkTy) {
-        next.push(objFieldType(ot, ct.objFieldNames[f]), ct.objFieldTypes[f])
-      }
-    }
-  }
-  const open = [...path, objTy, chkTy]
-  for o, i in next {
-    if i % 2 == 0 && isFitEndless(o, next[i + 1], open) { return true }
-  }
-  return false
-}
-
 // `x is C` over a map or list the contents decide (N2.2): the loop for the caller to check and bank
 // on test `ix`, -1 when the pair is not one. `storeTy` is the operand's storage type when it is
 // not `objTy` (a `let` a write narrowed), else -1; the receiver is read there.
@@ -1753,7 +1727,7 @@ export function contentFitBuild(
     "let",
     "$mo" + i32ToStr(ix),
     TY_BOOL,
-    if arm >= 0 && !covered { luTyTest(luRef(recv, site, pos), arm, site, pos) } else if nullable || holdsNull { luNonNull(recv, site, pos) } else { mkBool(1, pos) },
+    if arm >= 0 && !covered { luArmTest(recv, arm, site, pos) } else if nullable || holdsNull { luNonNull(recv, site, pos) } else { mkBool(1, pos) },
     site,
     pos,
   )
@@ -1794,7 +1768,7 @@ export function contentFitBuild(
     stmts.push(
       luAt(
         mkIf(
-          luTyTest(luRef(recv, site, pos), arm, site, pos),
+          luArmTest(recv, arm, site, pos),
           luAt(mkBlock(armStmts, pos), site),
           -1,
           pos,
