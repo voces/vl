@@ -16,6 +16,9 @@ don't change when another module does.
 - A module whose check changes because an unrelated module stores a record somewhere.
 - Two spellings of one type that are told apart, or two answers to "does this fit".
 - A type question on recursive types that never ends.
+- A value read where it is stored as another function type than it was stored at.
+- A layout, or a round of the walk, that changes because a function type did. A layout says how many
+  members of a union only function types tell apart, never which types.
 
 ## Interface
 
@@ -23,13 +26,13 @@ don't change when another module does.
 |---|---|---|
 | `table.vl` | the nodes a program's types are made of | `compiler/core/table.vl:newTypes` |
 | `types.vl` | one constructor for each kind of type | `compiler/core/types.vl:recordOf` and its siblings |
-| `shapes.vl` | same type, union, content, text | `compiler/core/shapes.vl:same`, `compiler/core/shapes.vl:unionOf`, `compiler/core/shapes.vl:typeKey`, `compiler/core/shapes.vl:showType` |
+| `shapes.vl` | same type, union, content, text, what storage can tell | `compiler/core/shapes.vl:same`, `compiler/core/shapes.vl:unionOf`, `compiler/core/shapes.vl:typeKey`, `compiler/core/shapes.vl:showType`, `compiler/core/shapes.vl:erased`, `compiler/core/shapes.vl:armsTell` |
 | `fits.vl` | does one type stand in for another, which test may pass, what a slot is to the machine | `compiler/core/fits.vl:heldAlike`, `compiler/core/fits.vl:tests`, `compiler/core/fits.vl:slotKind` |
 | `deliver.vl` | how a value gets to a place | `compiler/core/deliver.vl:deliver` |
 | `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
 | `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation`, `compiler/core/annotations.vl:typeOfResult` |
 | `names.vl` | which declaration a name means, and what is wrong with a name | `compiler/core/names.vl:namesOf`, `compiler/core/name_words.vl:nameWords` |
-| `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:brokenBy` |
+| `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 
 One function answers each question. A caller that combines two of them to decide a third is asking
 a question that belongs in one of these files.
@@ -116,6 +119,43 @@ that the part holds breaks nothing, whatever the slot says of it. A record is fi
 member that takes its own type unguarded where there is one, or a test looks at the value whatever
 member it is filed under.
 
+**Function values.** Every function value is one object that holds the number of its declaration, so
+its layout never depends on a function type, and a call branches on the number. A slot that nobody
+typed holds the set of `known` functions put there. A value of a written function type stays that
+type beside them. A known function, or a container of them, stands at a written type `F` as it is,
+and reads through that name give an `F`. Where both names may write the container it is `guarded`:
+`brokenBy` lets a function of the set be written through that name, and nothing wider. A value of
+one written type at another is wrapped.
+
+`erased` drops function types from every layout, in two steps: first nominal types and views, then
+function types and literals. Members of a union that are alike once function types, literals and
+marks are gone, and that some value can be of, form a group (`shapes.vl:groupsOf`, the one place that
+says so), and each layout in it gets a numbered arm, in content order, so the box says which one it
+holds. A literal tells two members apart only where no value has both tags (`apart`): at a field
+reached through records alone, each type is a set of literals and they share none. `{t: "a", f: F}`
+and `{t: "b", f: G}` form no group and are one layout with no box; `{t: "a" | "b", f: F}` and
+`{t: "b", f: G}` are two arms, as are tags that are `string`, nullable or lists. Members joined by a
+chain of shared values are one group. The
+box keeps the order of its arms, and `armAt` reads a member's place from it; it has none for a box
+that is a member, or for a type that is stored as no member is.
+
+**Read where it is stored.** A reader knows a value by its layout, its literals and its arm, and by
+nothing else. So where a value stays stored as it is (`fits.vl:inPlace`, for each pair of members
+of which one holds a function):
+
+- an arm takes only its own type, from a box whose group has the same members, so a number means
+  one type on both sides: `(F | G)[]` is a `readonly (F | G | string)[]` as it is, and never a
+  `readonly (F | G | H)[]`;
+- and if a look at the value would take it for a member that it is not, nothing reads it there. The
+  look is `stands` of both with every function one type, written or known (`shapes.vl:blind`). So
+  `{f: F, x: i32}[]` is no `readonly ({f: F} | {f: G})[]`, and no `readonly ({x: i32} | {f: k, x: i32})[]`
+  for a known `k` that is another function.
+
+A known function is the same object at any written type it fits, at any depth. The rule rests on the
+types alone, which costs two things: it refuses a value that no put ever gives to the other member,
+and a record whose field is a union of function types groups with one whose field is one function,
+though their layouts differ, so neither is read as their union in place.
+
 A module's writes are judged by its own log and the logs of what it imports, at any depth
 ([M7.1](../../spec/modules.md#m7-1)). A module it can't reach never refuses it. Where only an
 importer brings a write and a value together, the importer reports it and names both places.
@@ -188,8 +228,9 @@ slot its values are read into is given too, and a record brings the slots inside
   built at a type that takes it as a value, if one does; `slotKind` agrees with the rep, whatever
   the table holds; a record is each member of a union it fits, in any order; tests of one value add
   up, in any order; `brokenBy` finds every write that breaks a value a test found, by either name,
-  and in the records, containers and functions inside; and storage that doesn't depend on the
-  program is the same with any table.
+  and in the records, containers and functions inside; storage that doesn't depend on the
+  program is the same with any table; a part of a container and a value read from a slot are stored
+  as the slot is; `erased` twice is `erased` once; and every member of a box has an arm in it.
 - `scripts/lint-self.sh` lints the folder, and `scripts/dead-exports.vl` counts a test as a user of
   an export.
 
@@ -206,6 +247,21 @@ slot its values are read into is given too, and a record brings the slots inside
 - A join of a join can keep a member that one join of all the arms merges, as `1` beside `i64`. The
   code that asks gathers the arms first.
 - `checked` needs code for the look at the layout, which no walk emits.
+- Two records that differ only in the type of a function field have one layout, so the look that
+  `checked` asks for can't tell a hidden `f: F` from a hidden `f: G`. The code for it has to ask
+  whether the function's number stands at the type, or the closed logs have to refuse the delivery.
+- `tests` and `split` don't ask `inPlace`, so a test of a container can pass where the delivery is
+  refused. The part that builds `is` closes it.
+- Two members of a union that differ only by a `readonly` mark share one arm, and so do a nominal
+  type and a type stored as its base is: a `{f: G, x: i32}[]` is read as a
+  `readonly ({x: i32} | N)[]` where `N` is a nominal type over that record.
+- No law on random types covers reading in place yet, only the examples in `storage.test.vl`. The
+  part that builds `is` adds it, with a `knownFits` that is not always true.
+- `inPlace` walks a group for each pair of members: a union of 800 function types takes seconds to
+  deliver in place.
+- Reading in place is refused by types alone where the closed logs could show that no value of the
+  other function type reaches the place. `null` alone is read as a nullable function, and as no other
+  nullable reference that is stored another way.
 - `Types.knownFits` says whether a declared function fits a function type. Its answer has to be
   final at the first question, also for a function that asks about itself while its body is walked,
   since every answer is kept, those about unions that hold the function too.
