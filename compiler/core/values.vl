@@ -1,6 +1,7 @@
 // The state of one function's walk, and the values its expressions leave.
 
-import { Opnd, binPrimOp, ovOf, sIf } from "../ir"
+import { Paren, nodeAt } from "../ast"
+import { OVar, Opnd, binPrimOp, ovOf, sIf } from "../ir"
 import { ConstWhy, Tree, aloneType, constAt } from "./consts"
 import {
   Builder,
@@ -14,11 +15,37 @@ import {
   stageAt,
   stmt,
 } from "./code"
-import { Fault, FaultKind, Instance, Instances, Module } from "./record"
+import {
+  Fault,
+  FaultKind,
+  Instance,
+  Instances,
+  Module,
+  OpenBy,
+  OpenType,
+  Write,
+} from "./record"
 import { Solve } from "./solve"
-import { BOOL, F32, F64, I32, I64, NEVER, STR, Types, VOID } from "./table"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  NULL,
+  STR,
+  Types,
+  VOID,
+  typeAt,
+} from "./table"
 import { deliver } from "./deliver"
-import { same, shapeOf } from "./shapes"
+import { Made, madeAt } from "./made"
+import { knownAs, ownOf } from "./fits"
+import { Opens, isOpen, meetOpens } from "./opens"
+import { membersOf, same, shapeMembers, shapeOf } from "./shapes"
+import { Puts, newPuts, putInto } from "./storage"
+import { heldAt, isView, listOf, slotType, varies } from "./types"
 
 // A name in scope. `tree` is what a `const` of constants stands for wherever it is read. `width` is
 // the declaration of a `let` that a literal gave its type, which a use may widen, or -1.
@@ -36,6 +63,10 @@ export type Binding = {
   wide: i32,
   // Whether its type is written.
   written: boolean,
+  // The literal that only this variable holds, or null.
+  made: Made | null,
+  // Where it holds nothing yet, being read out of a list still open: the name of that part, or -1.
+  open: i32,
 }
 
 // What an expression leaves: an operand of type `ty`, or a constant that waits for its use's type.
@@ -54,7 +85,17 @@ export type Value = {
   beside: Binding | null,
   // The strings it is a join of, or null.
   join: Join | null,
+  // The new list or record that it is, or null.
+  made: Made | null,
+  // For a value that never comes, since it is read out of a list still open: the name of that part,
+  // which a typed place gives a type. Else -1.
+  open: i32,
+  // For a read that the code around it asked for, and that may find nothing: what it finds, or null.
+  maybe: Maybe | null,
 }
+
+// Whether a read found something, and what writes the code that gives it where it did.
+export type Maybe = { has: Opnd, take: () => Value }
 
 // The statement that joined strings `args`, and the variables read in place among them.
 export type Join = { node: i32, args: Opnd[], reads: Value[] }
@@ -98,6 +139,19 @@ export type Walk = {
   i: Instance,
   // What each `return` of an un-annotated result gave, and the type it is written at.
   given: Given[],
+  // What goes into slots.
+  puts: Puts,
+  // What is written through slots.
+  writes: Write[],
+  opens: Opens,
+  // Whether the expression at hand is an argument, or a part of one that is written out.
+  argument: boolean,
+  // The read that may find nothing whose user says what happens then, as a node.
+  asks: i32,
+  // The lists known to hold something, each with what `Builder.cuts` is where that holds.
+  full: { at: string, cuts: i32 }[],
+  // The last `push` of a value on a list, as a node.
+  pushed: i32,
 }
 
 // What every walk of a program shares: its types, its instances, and the walks of a statement, an
@@ -106,6 +160,8 @@ export type Run = {
   ts: Types,
   all: Instances,
   solve: Solve,
+  // By name: every open part of the program.
+  opens: {[i32]: OpenType},
   statement: (w: Walk, node: i32) => void,
   expr: (w: Walk, node: i32, want: i32) => Value,
   walk: (i: Instance) => void,
@@ -128,6 +184,13 @@ export function newWalk(run: Run, i: Instance): Walk {
     faults: [],
     i,
     given: [],
+    puts: newPuts(i.home.key),
+    writes: [],
+    argument: false,
+    asks: -1,
+    full: [],
+    pushed: -1,
+    opens: { ts: run.ts, i, all: run.opens, rose: false, itself: false },
   }
 }
 
@@ -149,7 +212,7 @@ export function noValue(): Value { return plain(NEVER, NO_OPERAND) }
 // What stands for a value of type `ty` in code that nothing reaches.
 export function nothing(w: Walk, ty: i32): Value {
   const t = shapeOf(w.ts, ty)
-  const none: Opnd = if t == STR { { osAt: -1, osRep: STR, osText: "" } } else if t == VOID { NO_OPERAND } else { imm(t, 0) }
+  const none: Opnd = if t == STR { { osAt: -1, osRep: STR, osText: "" } } else if t == VOID || t == NEVER { NO_OPERAND } else if isNum(t) || isBool(w, ty) { imm(t, 0) } else { ovOf(joinVar(w.b, ty)) }
   return plain(ty, none)
 }
 
@@ -169,6 +232,9 @@ export function plain(ty: i32, op: Opnd): Value {
     wide: -1,
     beside: null,
     join: null,
+    made: null,
+    open: -1,
+    maybe: null,
   }
 }
 
@@ -183,6 +249,9 @@ export function constant(t: Tree): Value {
     wide: -1,
     beside: null,
     join: null,
+    made: null,
+    open: -1,
+    maybe: null,
   }
 }
 
@@ -295,6 +364,9 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     wide: v.wide,
     beside: v.beside,
     join: v.join,
+    made: v.made,
+    open: v.open,
+    maybe: v.maybe,
   }
 }
 
@@ -336,7 +408,7 @@ export function convert(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   )
 }
 
-function numKind(t: i32): i32 {
+export function numKind(t: i32): i32 {
   return match t {
     I32 => 1
     I64 => 3
@@ -352,10 +424,18 @@ export function isNum(t: i32): boolean {
 // Notes that `v` goes to a place written at type `to`.
 export function asked(w: Walk, v: Value, to: i32) {
   const r = v.read
-  if r == null || r.from < 0 || r.writes != v.writes || !isNum(to) { return }
+  if r == null || r.from < 0 || r.writes != v.writes { return }
+  if !isNum(to) && (isNum(r.ty) || !isClosed(w, to)) { return }
   const u = w.i.uses[r.from]
   if u.first < 0 { u.first = to }
   if to == I64 { u.wide = true }
+}
+
+// Whether type `t` says how a list or a record is stored: one type, beside `null` or not, with nothing
+// open in it.
+function isClosed(w: Walk, t: i32): boolean {
+  return !isOpen(w.opens, t)
+    && shapeMembers(w.ts, t).filter((m) => m != NULL).length == 1
 }
 
 // Whether `v` is refused only for a literal that a call or a `let` took as an `i64`, which the next
@@ -368,19 +448,135 @@ export function narrowed(w: Walk, v: Value): boolean {
   return true
 }
 
+// Whether `v`, which a place of type `to` refuses, is new and can be made at that type: the next round
+// makes it so.
+function remade(w: Walk, v: Value, to: i32): boolean {
+  const m = v.made
+  return m != null && madeAgain(w, m, v.ty, to)
+}
+
+function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
+  const t = madeAt(w.ts, m, have, to)
+  const l = m.list
+  if t >= 0 && l != null {
+    return madeAgain(w, l.made, l.ty, listOf(w.ts, t, false))
+  }
+  // The type that an earlier round gave it stays unless this one takes it too.
+  if t < 0
+    || m.at.some((k) => {
+      const had = w.i.raised[k]
+      return had != null
+        && (had == t || deliver(w.ts, had, t, true).how == "refused")
+    }) {
+    return false
+  }
+  for k in m.at { w.i.raised[k] = t }
+  // What open lists took from the type it had is found anew.
+  for _k, o in w.i.opens {
+    o.ty = -1
+    o.by = "view"
+  }
+  w.again = true
+  return true
+}
+
+// A value of type `have` goes to a place of type `want`, or meets one there: each says what the parts
+// of the other are that no use gave a type yet.
+export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
+  meetOpens(w.opens, have, want, by)
+  if w.opens.rose { w.again = true }
+  if w.opens.itself {
+    fault(w, "unbuilt", node, [], "a list that holds itself")
+    w.opens.itself = false
+  }
+}
+
 // Delivers `v` to a place of type `to`: the operand it has there.
 export function deliverTo(w: Walk, v: Value, to: i32, node: i32): Opnd {
+  return delivered(w, v, to, node, false)
+}
+
+// `deliverTo`, where `slot` says that the place holds a value of any type that goes there.
+export function delivered(
+  w: Walk,
+  v: Value,
+  to: i32,
+  node: i32,
+  slot: boolean,
+): Opnd {
+  if v.open >= 0 { meets(w, v.open, to, "place", node) }
   if v.ty == NEVER || to == NEVER { return v.op }
   if v.tree != null && isNum(to) { return numberAt(w, v, to, node) }
+  if !slot { meets(w, v.ty, to, "place", node) }
   const from = widened(w, v, to)
   const d = deliver(w.ts, from, to, false)
   if d.how == "refused" {
-    if narrowed(w, v) { return v.op }
+    if narrowed(w, v) || remade(w, v, to) { return v.op }
     fault(w, "expected", node, [to, from], "")
     return v.op
   }
   if d.how == "convert" { return numberAt(w, v, to, node) }
+  if !slot && !isAt(w.ts, d.at, to) {
+    const n = typeAt(w.ts, to)
+    if n.form == "held" {
+      putInto(w.ts, w.puts, v.ty, n.kids[0], node)
+      return v.op
+    }
+    fault(
+      w,
+      "unbuilt",
+      node,
+      [],
+      "a value with more fields than its place says",
+    )
+    return v.op
+  }
   return operand(w, v, node)
+}
+
+// Logs that `v` is written to part `name` of a value of type `to`, "" for an element. Where the value
+// is known to be of its own type, no slot has another to break.
+export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
+  for m in membersOf(w.ts, ownOf(w.ts, to)) {
+    if typeAt(w.ts, m).form == "held" {
+      w.writes.push({ to: slotType(w.ts, m), name, value: v.ty, node })
+    }
+  }
+}
+
+// Whether a value that is an `at` in its place is stored as a value of type `to` is.
+function isAt(ts: Types, at: i32, to: i32): boolean {
+  if at == to || !varies(ts, to) && !isView(ts, to) || same(ts, at, to) {
+    return true
+  }
+  const n = typeAt(ts, to)
+  return n.form == "held" && same(ts, at, n.kids[0])
+}
+
+// The type of a place that holds values of types `a` and `b`, which their places know at one type, or
+// `NEVER`: what a slot of that type gives, where they are stored apart.
+export function oneOf(ts: Types, a: i32, b: i32): i32 {
+  if a == b { return a }
+  const k = knownAs(ts, a)
+  if !varies(ts, k) { return if same(ts, a, b) { a } else { NEVER } }
+  if isAt(ts, a, b) { return b }
+  if isAt(ts, b, a) { return a }
+  return if same(ts, k, knownAs(ts, b)) { heldAt(ts, k) } else { NEVER }
+}
+
+// Gives `let` `b` a type that also holds values of type `t` on the next round, if one does.
+export function rise(w: Walk, b: Binding, t: i32) {
+  const to = oneOf(w.ts, b.ty, t)
+  if to == NEVER || to == b.ty { return }
+  w.i.raised[b.node] = to
+  w.again = true
+}
+
+// The type that a name written at type `to` has when `v` is all that it ever holds.
+export function placed(w: Walk, v: Value, to: i32): i32 {
+  if !varies(w.ts, to) { return to }
+  const d = deliver(w.ts, v.ty, to, false)
+  return if d.how == "refused" || d.at == NEVER { to } else { d.at }
 }
 
 // The type `v` has once it goes to a place of type `to`: a `let` that a literal began takes
@@ -389,6 +585,34 @@ function widened(w: Walk, v: Value, to: i32): i32 {
   const r = v.read
   if r != null && r.width >= 0 { widen(w, r, to) }
   return v.ty
+}
+
+// `o` as a later statement reads it, whatever is written or computed before that.
+export function lasting(w: Walk, o: Opnd): Opnd {
+  if !(o is OVar)
+    || w.b.code.vars[o.ov].role != "temp"
+      && !w.b.outs.has(o.ov)
+      && w.names.every((b) => b.slot != o.ov || b.fixed) {
+    return o
+  }
+  return stageAt(w.b, w.b.code.vars[o.ov].ty, o, w.b.at.length)
+}
+
+// Notes a write of `v` to a variable, a field or an element: the name of that place may mean
+// another list from here.
+export function replaced(w: Walk, v: Value) {
+  const t = shapeOf(w.ts, v.ty)
+  if !isNum(t) && t != STR && !isBool(w, t) { w.b.cuts += 1 }
+}
+
+// `v` where a later operand's code doesn't come between it and the call.
+export function inVariable(w: Walk, v: Value): Value {
+  if v.tree != null || v.ty == VOID || v.ty == NEVER { return v }
+  const out = joinVar(w.b, v.ty)
+  assign(w.b, out, v.op)
+  const r = plain(v.ty, ovOf(out))
+  r.wide = v.wide
+  return r
 }
 
 // Gives binding `r` number type `to` of its own kind on the next round, where a literal began it
@@ -418,12 +642,45 @@ export function bindingOf(w: Walk, name: string): Binding | null {
   return null
 }
 
+// `node` without the parentheses around it.
+export function bare(node: i32): i32 {
+  const n = nodeAt(node)
+  return if n is Paren { bare(n.parInner) } else { node }
+}
+
+// What `m` finds, and the code that gives it.
+export function found(w: Walk, m: Maybe): { value: Value, body: i32[] } {
+  const live = w.live
+  const outer = openBody(w.b)
+  const value = m.take()
+  w.live = live
+  return { value, body: closeBody(w.b, outer) }
+}
+
+// Writes the code that drops what `m` finds.
+export function dropped(w: Walk, has: Opnd, m: Maybe) {
+  const f = found(w, m)
+  const o = f.value.op
+  if o is OVar && f.value.ty != NEVER {
+    const outer = w.b.at
+    w.b.at = f.body
+    stmt(w.b, { dpV: o })
+    w.b.at = outer
+  }
+  stmt(w.b, sIf(has, f.body, [], -1, false))
+}
+
+// Whether what reads `node` says what happens where it finds nothing.
+export function isAsked(w: Walk, node: i32): boolean { return w.asks == node }
+
 // Runs `build` in a scope of its own.
 export function scoped(w: Walk, build: () => void) {
   const names = w.names.length
   const block = w.block
+  const full = w.full.length
   w.block = names
   build()
+  while w.full.length > full { w.full.pop() }
   while w.names.length > names { w.names.pop() }
   w.block = block
 }
@@ -446,7 +703,7 @@ export function argumentsAt(
       asked(w, vs[i], types[i])
       out[i] = deliverTo(w, v, types[i], nodes[i])
     } else {
-      out[i] = if isNum(types[i]) { numberAt(w, v, types[i], nodes[i]) } else { operand(w, v, nodes[i]) }
+      out[i] = if isNum(types[i]) { numberAt(w, v, types[i], nodes[i]) } else if v.made != null && !same(w.ts, v.ty, types[i]) { deliverTo(w, v, types[i], nodes[i]) } else { operand(w, v, nodes[i]) }
     }
     i -= 1
   }

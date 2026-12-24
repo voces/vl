@@ -1,11 +1,16 @@
 // Calls: which function, at which types, and what the call gives.
 
+import { Made, madeAt } from "./made"
+import { isOpen, resultAt, toldBy } from "./opens"
+import { knownAs } from "./fits"
 import {
+  ArrayLit,
   BinExpr,
   Call,
   Ident,
   Member,
   NumLit,
+  ObjLit,
   P,
   Paren,
   TPL_RENDER_LOCAL,
@@ -15,7 +20,7 @@ import {
   nodeChildren,
 } from "../ast"
 import { ovOf } from "../ir"
-import { Callee, assign, call, joinVar, let_, stmt } from "./code"
+import { Callee, call, let_, stmt } from "./code"
 import { constAt } from "./consts"
 import { deliver } from "./deliver"
 import {
@@ -26,10 +31,25 @@ import {
   instanceOf,
   tokOf,
 } from "./record"
-import { shapeOf } from "./shapes"
+import { isSpread, restOf } from "./build_lists"
+import { listMethod } from "./list_methods"
+import { listNode } from "./lists"
+import { recordNode } from "./records"
+import { same, shapeOf } from "./shapes"
 import { settle } from "./solve"
 import { hasMethod, isStr, method, ofCodePoint, rendered } from "./strings"
-import { BOOL, F32, F64, I32, I64, NEVER, STR, VOID } from "./table"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  STR,
+  VOID,
+  intText,
+  typeAt,
+} from "./table"
 import { answerOf, defaultOf, valueOf } from "./tops"
 import {
   Value,
@@ -37,15 +57,26 @@ import {
   argumentsAt,
   bindingOf,
   fault,
+  inVariable,
   isNum,
   noValue,
   nothing,
   operand,
+  placed,
   plain,
   unbuilt,
 } from "./values"
 
 export function callOf(w: Walk, n: Call, node: i32): Value {
+  // What a literal inside it may set is up to its own place.
+  const around = w.argument
+  w.argument = false
+  const v = called(w, n, node)
+  w.argument = around
+  return v
+}
+
+function called(w: Walk, n: Call, node: i32): Value {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return noValue() }
   const f = nodeAt(n.callFn)
   if f is Member { return methodOf(w, n, f, node) }
@@ -68,7 +99,10 @@ export function callOf(w: Walk, n: Call, node: i32): Value {
 
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
 function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
-  const x = w.run.expr(w, m.memObj, -1)
+  const own = if bindingOf(w, m.memProp) == null { answerOf(w, w.m, m.memProp).sig } else { null }
+  // A record written out is built at the type of the `self` that takes it.
+  const want = if nodeAt(m.memObj) is ObjLit && own != null && own.self { own.params[0] } else { -1 }
+  const x = w.run.expr(w, m.memObj, want)
   if x.ty == NEVER { return noValue() }
   if x.ty == VOID {
     fault(w, "novalue", m.memObj, [], "")
@@ -84,6 +118,9 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
   if isStr(w, x.ty) && hasMethod(name) {
     return method(w, x, name, n.callArgs, m.memObj, node)
   }
+  if listNode(w, x.ty) != null {
+    return listMethod(w, x, m.memObj, name, n, node)
+  }
   return unbuilt(w, node, "a method of std")
 }
 
@@ -92,7 +129,16 @@ function admits(w: Walk, self: i32, t: i32): boolean {
   if self < 0 { return true }
   const a = shapeOf(w.ts, self)
   const b = shapeOf(w.ts, t)
-  return a == b || isNum(a) && isNum(b)
+  if a == b || isNum(a) && isNum(b) { return true }
+  if listNode(w, a) != null { return listNode(w, b) != null }
+  const x = recordNode(w, a)
+  const y = recordNode(w, t)
+  // A record type with a name is a kind of its own, and one without is of every kind that it fits.
+  return x != null
+    && y != null
+    && (shapeOf(w.ts, knownAs(w.ts, t)) == a
+    || typeAt(w.ts, knownAs(w.ts, t)).form == "record"
+    && deliver(w.ts, t, self, false).how != "refused")
 }
 
 // Which parameter each argument written with one of `names` fills, `lead` places after the
@@ -141,14 +187,33 @@ function callTo(
   if callHasTyArgs(node) { return unbuilt(w, node, "a type argument") }
   const lead = if first == null { 0 } else { 1 }
   const got = lead + n.callArgs.length
+  // The parameters that take one argument each.
+  const single = if s.rest { s.params.length - 1 } else { s.params.length }
   const least = s.defaults.filter((d) => d < 0).length
-  const most = s.params.length
-  if got > most || got < least {
-    fault(w, "arity", node, [least - lead, got - lead, most - lead], name)
+    - (s.params.length - single)
+  const wanted = [
+    least - lead,
+    got - lead,
+    if s.rest { -1 } else { single - lead },
+  ]
+  const own = n.callArgs.slice(0, single - lead)
+  const spread = if s.rest { own.findIndex(isSpread) } else { n.callArgs.findIndex(isSpread) }
+  if spread >= 0 {
+    fault(w, "spread call", n.callArgs[spread], [], name)
     return noValue()
   }
-  const places = placesOf(w, s, n.callArgNames, lead, n.callArgs)
-  if places.length != n.callArgs.length { return noValue() }
+  if got > single && !s.rest || got < least {
+    fault(w, "arity", node, wanted, name)
+    return noValue()
+  }
+  const places = placesOf(
+    w,
+    s,
+    n.callArgNames.slice(0, own.length),
+    lead,
+    n.callArgs,
+  )
+  if places.length != own.length { return noValue() }
   // An argument out of its place is kept in a variable, since a call takes them in order.
   let moved = false
   for p, i in places {
@@ -162,17 +227,27 @@ function callTo(
     vs[0] = first
     marks[0] = w.b.at.length
   }
-  for arg, i in n.callArgs {
+  for arg, i in own {
     const p = places[i]
+    const around = w.argument
+    w.argument = isLiteral(arg)
     const v = w.run.expr(w, arg, s.params[p])
+    w.argument = around
     nodes[p] = arg
     vs[p] = if moved { inVariable(w, v) } else { v }
     marks[p] = w.b.at.length
   }
+  if s.rest {
+    const all = restOf(w, n.callArgs.slice(own.length), s.params[single], node)
+    if all == null { return noValue() }
+    nodes[single] = node
+    vs[single] = all
+    marks[single] = w.b.at.length
+  }
   for d, p in s.defaults {
     if nodes[p] >= 0 { continue }
     if d < 0 {
-      fault(w, "arity", node, [least - lead, got - lead, most - lead], name)
+      fault(w, "arity", node, wanted, name)
       return noValue()
     }
     const k = defaultOf(w, a, p)
@@ -194,11 +269,45 @@ function callTo(
     return if s.result < 0 { noValue() } else { nothing(w, s.result) }
   }
   const small = s.result < 0 && w.i.narrow.has(node)
-  const ask = (types: i32[]) => instanceOf(w.ts, w.run.all, a.home, name, a.node, types, s.result, small)
-  const i = chosen(w, ask, s.params, nodes, vs, node)
+  const ask = (types: i32[]) => instanceOf(w.ts, w.run.all, a.home, name, a.node, types, s.result, -1, small)
+  let i = chosen(w, ask, s.params, nodes, vs, node)
   const args = argumentsAt(w, nodes, s.params, i.params, vs, marks)
   w.b.tok = tokOf(node)
-  if i.open { settle(w.run.solve, i, w.i, w.run.walk) }
+  if i.open || i.params.some((p) => isOpen(w.opens, p)) {
+    settle(w.run.solve, i, w.i, w.run.walk)
+  }
+  const types = vs.map((v) => v.ty)
+  let ty = resultAt(
+    w.opens,
+    i.result,
+    toldBy(w.opens, types, i.opens, "of " + intText(node)),
+    "out " + intText(node),
+  )
+  const made: Made | null = if i.gives >= 0 { { at: [node], ty: i.gives, list: null } } else if i.hands >= 0 && vs[i.hands].read == null { vs[i.hands].made } else { null }
+  if i.gives >= 0 { ty = w.i.raised[node] ?? ty }
+  // What the uses of a new list or record out of the call made of it, the callee is told: another
+  // instance makes it at that type.
+  if ty != i.result && !same(w.ts, ty, i.result) {
+    i = instanceOf(
+      w.ts,
+      w.run.all,
+      a.home,
+      name,
+      a.node,
+      i.params,
+      s.result,
+      ty,
+      small,
+    )
+    settle(w.run.solve, i, w.i, w.run.walk)
+    ty = resultAt(
+      w.opens,
+      i.result,
+      toldBy(w.opens, types, i.opens, "of " + intText(node)),
+      "out " + intText(node),
+    )
+  }
+  if w.opens.rose { w.again = true }
   const r = call(
     w.b,
     { key: i.key, host: false, params: i.params, result: i.result },
@@ -213,12 +322,18 @@ function callTo(
     }
     return plain(i.result, ovOf(-1))
   }
-  const v = plain(i.result, let_(w.b, i.result, r))
+  const v = plain(ty, let_(w.b, ty, r))
   if i.wide { v.wide = node }
   for p, k in i.params {
     if p == I64 && s.params[k] < 0 && vs[k].ty == I32 { v.wide = node }
   }
+  v.made = made
   return v
+}
+
+function isLiteral(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is ObjLit || n is ArrayLit || n is Paren && isLiteral(n.parInner)
 }
 
 // The instance that a call at `vs` runs. A parameter with no written type takes its argument's,
@@ -234,8 +349,10 @@ function chosen(
   const types: i32[] = []
   const told: boolean[] = []
   for p, k in params {
-    types.push(if p < 0 { vs[k].ty } else { p })
-    told.push(p < 0 && vs[k].tree != null && isWritten(nodes[k]))
+    types.push(if p < 0 { vs[k].ty } else { placed(w, vs[k], p) })
+    told.push(
+      p < 0 && (vs[k].made != null || vs[k].tree != null && isWritten(nodes[k])),
+    )
   }
   const own = ask(types)
   if !told.some((t) => t) { return own }
@@ -244,6 +361,11 @@ function chosen(
   for t, k in told {
     const u = own.uses[k]
     const tree = vs[k].tree
+    const m = vs[k].made
+    if t && m != null && u.first >= 0 {
+      const to = if deliver(w.ts, types[k], u.first, false).how == "refused" { madeAt(w.ts, m, types[k], u.first) } else { -1 }
+      if to >= 0 { types[k] = to }
+    }
     if !t || tree == null { continue }
     if u.first >= 0
       && deliver(w.ts, types[k], u.first, false).how == "refused"
@@ -342,14 +464,4 @@ function print(w: Walk, n: Call, node: i32): Value {
   const f: Callee = { key: host, host: true, params: [t], result: VOID }
   stmt(w.b, { efRhs: call(w.b, f, [o]) })
   return plain(VOID, ovOf(-1))
-}
-
-// `v` where a later argument's code doesn't come between it and the call.
-function inVariable(w: Walk, v: Value): Value {
-  if v.tree != null || v.ty == VOID || v.ty == NEVER { return v }
-  const out = joinVar(w.b, v.ty)
-  assign(w.b, out, v.op)
-  const r = plain(v.ty, ovOf(out))
-  r.wide = v.wide
-  return r
 }

@@ -1,0 +1,129 @@
+// A record that goes where one of several layouts is held is the same reference at another rep, and
+// the IR has every such step written out. The walk knows no layouts, so `unit.vl` finds the steps
+// when it maps a function's nodes, and they are added here.
+
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  Opnd,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  irNodeNew,
+  irVarNew,
+  ovOf,
+  sIf,
+} from "../ir"
+
+// The nodes that are added to `f` before and after each of its own. `defs` has the node that gives
+// each temp its value.
+export type Steps = {
+  f: IrFn,
+  defs: {[i32]: i32},
+  before: {[i32]: i32[]},
+  after: {[i32]: i32[]},
+}
+
+export function newSteps(f: IrFn): Steps {
+  return { f, defs: Map(), before: Map(), after: Map() }
+}
+
+function add(s: Steps, n: IrNode, rep: i32, at: {[i32]: i32[]}, node: i32) {
+  const id = irNodeNew(s.f, n, -1, rep, -1)
+  const had = at[node]
+  if had == null { at[node] = [id] } else { had.push(id) }
+}
+
+// `o`, which node `node` reads where a value of rep `rep` goes.
+export function atRep(s: Steps, o: Opnd, rep: i32, node: i32): Opnd {
+  if !(o is OVar) || s.f.irVars[o.ov].vRep == rep { return o }
+  const own = s.f.irVars[o.ov].vRep
+  const d = s.defs[o.ov]
+  if d != null {
+    // A temp is read once, so it can have the rep that its reader wants.
+    const n = s.f.irNodes[d]
+    if !(n is SLet) { return o }
+    const t = irVarNew(s.f, own, -1, "temp", -1)
+    s.f.irVars[o.ov].vRep = rep
+    s.f.irNodes[d] = { lDst: t, lRhs: n.lRhs }
+    add(
+      s,
+      { lDst: o.ov, lRhs: { dvV: ovOf(t), dvOp: "retag" } },
+      rep,
+      s.after,
+      d,
+    )
+    return o
+  }
+  const t = irVarNew(s.f, rep, -1, "temp", -1)
+  const v = irVarNew(s.f, rep, -1, "local", -1)
+  add(s, { lDst: t, lRhs: { dvV: o, dvOp: "retag" } }, rep, s.before, node)
+  add(s, { asDst: v, asSrc: ovOf(t) }, rep, s.before, node)
+  return ovOf(v)
+}
+
+// Puts the added nodes in the bodies they belong to.
+export function placeSteps(s: Steps) {
+  if s.before.length + s.after.length == 0 { return }
+  const f = s.f
+  f.irBody = withSteps(s, f.irBody)
+  for n, id in f.irNodes {
+    match n {
+      SIf => {
+        f.irNodes[id] = sIf(
+          n.siCond,
+          withSteps(s, n.siThen),
+          withSteps(s, n.siElse),
+          n.siOut,
+          n.siElseKw,
+        )
+      }
+      SBlock => {
+        f.irNodes[id] = {
+          bkLabel: n.bkLabel,
+          bkBody: withSteps(s, n.bkBody),
+          bkOut: n.bkOut,
+        }
+      }
+      SLoop => {
+        f.irNodes[id] = { lpLabel: n.lpLabel, lpBody: withSteps(s, n.lpBody) }
+      }
+      SArmSite | SArmWrite | SAssign | SBoundsCheck | SBr | SDrop | SEffect | SForIn | SGlobalSet | SIntSwitch | SLet | SListSet | SRawOp | SReturn | SSetField | STrap => {}
+    }
+  }
+}
+
+function withSteps(s: Steps, body: i32[]): i32[] {
+  const out: i32[] = []
+  for id in body {
+    const before = s.before[id] ?? []
+    // A bounds check stays right before the access that it guards.
+    const last = if out.length > 0 { out[out.length - 1] } else { -1 }
+    const guarded = before.length > 0
+      && last >= 0
+      && s.f.irNodes[last] is SBoundsCheck
+    if guarded { out.pop() }
+    for b in before { out.push(b) }
+    if guarded { out.push(last) }
+    out.push(id)
+    for a in s.after[id] ?? [] { out.push(a) }
+  }
+  return out
+}
