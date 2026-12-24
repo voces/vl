@@ -1,0 +1,110 @@
+// The values of primitive operations over immediates, as the wasm instructions compute them.
+import { OImm, Opnd, PrimOp, oiOf, repPrim } from "./ir"
+import {
+  __f32bits__ as f32bits,
+  __f32fromBits__ as f32fromBits,
+  __f64bits__ as f64bits,
+  __f64fromBits__ as f64fromBits,
+} from "vl:intrinsics"
+
+// `x op y` at i32, shift counts taken mod 32 as wasm takes them; null for an operation not folded.
+function foldI32(op: PrimOp, x: i32, y: i32): i32 | null {
+  return match op {
+    "add" => x + y
+    "sub" => x - y
+    "mul" => x * y
+    "and" => x & y
+    "or" => x | y
+    "xor" => x ^ y
+    "shl" => x << (y & 31)
+    "shr" => x >> (y & 31)
+    "shru" => x >>> (y & 31)
+    "div" |
+      "divu" |
+      "rem" |
+      "remu" |
+      "eq" |
+      "ne" |
+      "lt" |
+      "ltu" |
+      "le" |
+      "leu" |
+      "gt" |
+      "gtu" |
+      "ge" |
+      "geu" |
+      "neg" |
+      "not" => null
+  }
+}
+
+// The f64 value of a float immediate's bits at rep `rep`.
+function immF64(rep: i32, bits: i64): f64 {
+  return if repPrim(rep) == "f64" { f64fromBits(bits) } else { f32fromBits(bits as% i32) as f64 }
+}
+
+// The immediate `a op b` computes when both are immediates at one i32, f32 or f64 rep, or null:
+// i32 as wasm wraps, a float IEEE at its width (an f32 op computed in f64 rounds once, exact for
+// one operation) with a NaN the canonical quiet one, so a constant never takes the engine's sign.
+export function immFold(op: PrimOp, a: Opnd, b: Opnd): Opnd | null {
+  if !(a is OImm) || !(b is OImm) || a.oiRep != b.oiRep { return null }
+  const w = repPrim(a.oiRep)
+  if w == "i32" {
+    const v = foldI32(op, a.oiBits as% i32, b.oiBits as% i32)
+    if v == null { return null }
+    return oiOf(a.oiRep, v as i64)
+  }
+  if w != "f64" && w != "f32" { return null }
+  const x = immF64(a.oiRep, a.oiBits)
+  const y = immF64(b.oiRep, b.oiBits)
+  if op != "add" && op != "sub" && op != "mul" && op != "div" { return null }
+  const v = match op {
+    "add" => x + y
+    "sub" => x - y
+    "mul" => x * y
+    _ => x / y
+  }
+  if v != v {
+    return oiOf(
+      a.oiRep,
+      if w == "f64" { 0x7FF8000000000000 } else { 0x7FC00000 },
+    )
+  }
+  if w == "f64" { return oiOf(a.oiRep, f64bits(v)) }
+  return oiOf(a.oiRep, (f32bits(v as f32) as i64) & 0xFFFFFFFF)
+}
+
+// The comparison `op` of two i32 immediates as a boolean immediate at `rep`; null for any other
+// operation or operand.
+export function immCmpFold(
+  op: PrimOp,
+  a: Opnd,
+  b: Opnd,
+  rep: i32,
+): Opnd | null {
+  if !(a is OImm)
+    || !(b is OImm)
+    || a.oiRep != b.oiRep
+    || repPrim(a.oiRep) != "i32" {
+    return null
+  }
+  const x = a.oiBits as% i32
+  const y = b.oiBits as% i32
+  const ux = (a.oiBits & 0xffffffff as i64)
+  const uy = (b.oiBits & 0xffffffff as i64)
+  const r: boolean | null = match op {
+    "eq" => x == y
+    "ne" => x != y
+    "lt" => x < y
+    "le" => x <= y
+    "gt" => x > y
+    "ge" => x >= y
+    "ltu" => ux < uy
+    "leu" => ux <= uy
+    "gtu" => ux > uy
+    "geu" => ux >= uy
+    "add" | "sub" | "mul" | "and" | "or" | "xor" | "shl" | "shr" | "shru" | "div" | "divu" | "rem" | "remu" | "neg" | "not" => null
+  }
+  if r == null { return null }
+  return oiOf(rep, if r { 1 } else { 0 })
+}
