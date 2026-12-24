@@ -1,0 +1,399 @@
+// Functions with type parameters. A call binds each one from its arguments (T9.6), and the function is then
+// one whose types are all written.
+
+import {
+  FuncDecl,
+  TS_ISECT,
+  TS_METHOD,
+  TS_NAME,
+  TS_OBJ,
+  annTsOf,
+  declBoundOf,
+  fnTpBoundOf,
+  nodeAt,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
+  tsTextAt,
+} from "../ast"
+import { some } from "std:array"
+import { ovOf } from "../ir"
+import { deliver } from "./deliver"
+import { kindOf, knownAs } from "./fits"
+import { commonNumber, fieldOf } from "./joins"
+import { listNode, madeElement, readOf } from "./lists"
+import { isOpen, openAt } from "./opens"
+import { Answer, Holes, Instance, Signature, asideOf } from "./record"
+import { membersOf, same, showType } from "./shapes"
+import { NEVER, Types, UNASKED, VOID, intText, typeAt } from "./table"
+import {
+  answerOf,
+  partAt,
+  resultAtNode,
+  signatureOf,
+  typeAt as writtenAt,
+} from "./tops"
+import { Value, Walk, fault, isNum, meets, newWalk, plain } from "./values"
+
+// Whether `t` has one of the type parameters of `s` in it.
+export function hasHole(ts: Types, s: Signature, t: i32): boolean {
+  const h = s.holes
+  return t >= 0 && h != null && hasPart(ts, t, h.types)
+}
+
+function hasPart(ts: Types, t: i32, parts: i32[]): boolean {
+  return parts.includes(t)
+    || typeAt(ts, t).kids.some((k) => hasPart(ts, k, parts))
+}
+
+// What the types `args` leave of the signature of `a`: one with every parameter written, or left
+// out. Its result is too, unless a type parameter in it is still open.
+export function signatureAt(
+  w: Walk,
+  a: Answer,
+  args: i32[],
+  node: i32,
+): Signature | null {
+  const s = a.sig
+  if s == null || a.node < 0 { return null }
+  const d = nodeAt(a.node)
+  if !(d is FuncDecl) { return null }
+  const own = newWalk(w.run, asideOf(a.home))
+  for name, k in d.fnTyParams { own.i.types[name] = args[k] }
+  const at = signatureOf(own, a.node, d)
+  for f in own.faults { fault(w, f.what, node, f.types, f.text) }
+  if at == null { return null }
+  at.holes = null
+  if hasOpen(w, s, s.result, args) { at.result = -1 }
+  return at
+}
+
+function hasOpen(w: Walk, s: Signature, t: i32, args: i32[]): boolean {
+  const h = s.holes
+  if h == null || t < 0 { return false }
+  const open: i32[] = []
+  for hole, k in h.types {
+    if isOpen(w.opens, args[k]) { open.push(hole) }
+  }
+  return hasPart(w.ts, t, open)
+}
+
+// The type arguments that a call writes at `nodes`, or null after a fault.
+export function writtenArgs(
+  w: Walk,
+  a: Answer,
+  name: string,
+  nodes: i32[],
+  node: i32,
+): i32[] | null {
+  const s = a.sig
+  const h = if s == null { null } else { s.holes }
+  if h == null {
+    fault(w, "not generic", node, [], name)
+    return null
+  }
+  if nodes.length != h.names.length {
+    fault(w, "type arguments", node, [h.names.length, nodes.length], name)
+    return null
+  }
+  const out = nodes.map((n) => writtenAt(w, n))
+  return if out.includes(NEVER) || !isBounded(w, a, h, out, node) { null } else { out }
+}
+
+// The type arguments that `vs`, the arguments of a call of `a`, bind. One that they say nothing of is
+// open, and takes its type from what the call's result is used for.
+export function boundBy(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  params: i32[],
+  vs: Value[],
+  node: i32,
+): i32[] | null {
+  const out: i32[] = []
+  for hole, k in h.types {
+    const met: Value[] = []
+    for p, i in params {
+      if p >= 0 { addMet(w, p, vs[i], hole, met) }
+    }
+    const t = typeOf(w, met)
+    out.push(
+      if t >= 0 { t } else { openAt(w.opens, "of " + intText(node) + " " + h.names[k], "walk") },
+    )
+  }
+  return if isBounded(w, a, h, out, node) { out } else { null }
+}
+
+// Adds what `v`, an argument for a parameter written at type `p`, has where `p` has `hole`.
+function addMet(w: Walk, p: i32, v: Value, hole: i32, met: Value[]) {
+  if v.ty == NEVER || v.ty == VOID { return }
+  if p == hole {
+    met.push(v)
+    return
+  }
+  if !hasPart(w.ts, p, [hole]) { return }
+  const ms = membersOf(w.ts, p)
+  if ms.length > 1 {
+    // A member without the type parameter takes the values that it can.
+    const fits = ms.some(
+      (m) => !hasPart(w.ts, m, [hole]) && deliver(w.ts, v.ty, m, false).how != "refused",
+    )
+    if fits { return }
+    for m in ms { addMet(w, m, v, hole, met) }
+    return
+  }
+  const n = kindOf(w.ts, p)
+  if n.form == "map" || n.form == "set" {
+    const own = kindOf(w.ts, v.ty)
+    if own.form != n.form { return }
+    for k, i in n.kids { addMet(w, k, plain(own.kids[i], ovOf(-1)), hole, met) }
+  } else if n.form == "list" {
+    if listNode(w, v.ty) == null { return }
+    const one = plain(readOf(w, v.ty), ovOf(-1))
+    one.made = madeElement(w, v, one)
+    addMet(w, n.kids[0], one, hole, met)
+  } else if n.form == "record" {
+    for name, i in n.names {
+      const t = fieldOf(w.ts, v.ty, name)
+      if t >= 0 { addMet(w, n.kids[i], plain(t, ovOf(-1)), hole, met) }
+    }
+  }
+}
+
+// The type that the values `met` have in common, or that of the first where they have none; -1 for none
+// but open ones. The numbers written out come last, as each takes a type beside the others.
+function typeOf(w: Walk, met: Value[]): i32 {
+  let all: Value | null = null
+  for constants in [false, true] {
+    for v in met {
+      if (v.tree != null) != constants || isOpen(w.opens, v.ty) { continue }
+      if all == null {
+        all = plain(knownAs(w.ts, v.ty), ovOf(-1))
+        all.tree = v.tree
+        all.made = v.made
+        continue
+      }
+      const wide = all.tree == null
+        && v.tree == null
+        && isNum(all.ty)
+        && isNum(v.ty)
+      const t = if wide { commonNumber(w.ts, all.ty, v.ty) } else { w.run.meet(w, all, v) }
+      if t != NEVER && membersOf(w.ts, t).length == 1 {
+        all.ty = knownAs(w.ts, t)
+      }
+    }
+  }
+  if all != null { return all.ty }
+  for v in met { meets(w, met[0].ty, v.ty, "place", -1) }
+  return if met.length == 0 { -1 } else { met[0].ty }
+}
+
+// Whether each of `args` is what the bound of its type parameter asks for (T9.2).
+function isBounded(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  args: i32[],
+  node: i32,
+): boolean {
+  let right = true
+  const own = newWalk(w.run, asideOf(a.home))
+  for name, k in h.names { own.i.types[name] = args[k] }
+  for t, k in args {
+    const at = fnTpBoundOf(a.node, k)
+    if at < 0 { continue }
+    const lacks = missingIn(w, own, t, annTsOf(at))
+    if lacks != "" {
+      fault(w, "bound", node, [t], lacks)
+      right = false
+    }
+  }
+  return right
+}
+
+// The first member of the bound spelled at `at` that `t` does not have, or "".
+function missingIn(w: Walk, own: Walk, t: i32, at: i32): string {
+  if at < 0 { return "" }
+  const kids: i32[] = []
+  for k in 0 until tsKidN(at) { kids.push(tsKidAt(at, k)) }
+  if tsKindAt(at) == TS_NAME {
+    const d = own.m.names.decls[tsTextAt(at)]
+    const b = if d == null { -1 } else { declBoundOf(d.declAt) }
+    if b >= 0 { return missingIn(w, own, t, annTsOf(b)) }
+  }
+  if tsKindAt(at) == TS_OBJ || tsKindAt(at) == TS_ISECT {
+    for k in kids {
+      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, t, k) } else if tsKindAt(k) == TS_METHOD { methodIn(w, own, t, k) } else { fieldIn(w, t, tsTextAt(k), partAt(own, tsKidAt(k, 0))) }
+      if lacks != "" { return lacks }
+    }
+    return ""
+  }
+  const b = partAt(own, at)
+  const n = kindOf(w.ts, b)
+  if n.form == "record" {
+    for name, i in n.names {
+      const lacks = fieldIn(w, t, name, n.kids[i])
+      if lacks != "" { return lacks }
+    }
+    return ""
+  }
+  return if b == NEVER || deliver(w.ts, t, b, false).how != "refused" { "" } else { "it is no `" + showType(w.ts, b) + "`" }
+}
+
+// The bounds of the type parameters of `a`, in what they ask for.
+export function boundsText(w: Walk, a: Answer): string {
+  const h = if a.sig == null { null } else { a.sig.holes }
+  if h == null { return "" }
+  const own = newWalk(w.run, asideOf(a.home))
+  for name, k in h.names { own.i.types[name] = h.types[k] }
+  let s = ""
+  for name, k in h.names {
+    const at = fnTpBoundOf(a.node, k)
+    s = s
+      + "<"
+      + name
+      + (if at < 0 { "" } else { ":" + askText(own, annTsOf(at)) })
+  }
+  return s
+}
+
+function askText(own: Walk, at: i32): string {
+  if at < 0 { return "" }
+  const kind = tsKindAt(at)
+  if kind == TS_NAME {
+    const d = own.m.names.decls[tsTextAt(at)]
+    const b = if d == null { -1 } else { declBoundOf(d.declAt) }
+    if b >= 0 { return askText(own, annTsOf(b)) }
+  }
+  let s = ""
+  if kind == TS_OBJ || kind == TS_ISECT || kind == TS_METHOD {
+    for k in 0 until tsKidN(at) { s = s + ";" + askText(own, tsKidAt(at, k)) }
+    return tsTextAt(at) + "(" + s + ")"
+  }
+  const t = partAt(own, at)
+  if t == NEVER && tsKidN(at) == 1 {
+    return tsTextAt(at) + ":" + askText(own, tsKidAt(at, 0))
+  }
+  return showType(own.ts, t)
+}
+
+function fieldIn(w: Walk, t: i32, name: string, ty: i32): string {
+  const has = fieldOf(w.ts, t, name)
+  return if has >= 0 && same(w.ts, knownAs(w.ts, has), ty) { "" } else { "no field `" + name + ": " + showType(w.ts, ty) + "`" }
+}
+
+// The same for method `at`: a function in scope whose `self` takes a `t`, with the bound's parameters and
+// result.
+function methodIn(w: Walk, own: Walk, t: i32, at: i32): string {
+  const s = answerOf(w, w.m, tsTextAt(at)).sig
+  const to = partAt(own, tsKidAt(at, tsKidN(at) - 1))
+  let takes = true
+  for k in 0 until tsKidN(at) - 1 {
+    const given = partAt(own, tsKidAt(at, k))
+    if given == NEVER {
+      return "its bound's `"
+        + tsTextAt(at)
+        + "` names a type that is not known here"
+    }
+    const p = if s != null && k + 1 < s.params.length { s.params[k + 1] } else { -1 }
+    if s != null
+      && p >= 0
+      && given >= 0
+      && !hasHole(w.ts, s, p)
+      && deliver(w.ts, given, p, false).how == "refused" {
+      takes = false
+    }
+  }
+  const right = takes
+    && s != null
+    && s.self
+    && s.params.length == tsKidN(at)
+    && (s.params[0] < 0
+    || hasHole(w.ts, s, s.params[0])
+    || deliver(w.ts, t, s.params[0], false).how != "refused")
+    && (s.result < 0
+    || hasHole(w.ts, s, s.result)
+    || same(w.ts, s.result, to))
+  return if right { "" } else { "no method `" + tsTextAt(at) + "` that gives " + showType(w.ts, to) }
+}
+
+// Gives the names of the type parameters of `d` their types in the body of `w`, an instance whose
+// parameters have the types `params`. One that the call left open is a part of this body, and is one with
+// what a parameter has in its place.
+export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
+  const i = w.i
+  if d.fnTyParams.length == 0 { return }
+  const s = answerOf(w, i.home, d.fnName).sig
+  const h = if s == null { null } else { s.holes }
+  for name, k in d.fnTyParams {
+    const t = i.args[k]
+    if !isOpen(w.opens, t) {
+      i.types[name] = t
+      continue
+    }
+    const own = openAt(w.opens, "type " + name, "walk")
+    i.types[name] = own
+    if s == null || h == null { continue }
+    const met: Value[] = []
+    for p, j in s.params {
+      if p >= 0 { addMet(w, p, plain(params[j], ovOf(-1)), h.types[k], met) }
+    }
+    for v in met { meets(w, v.ty, own, "place", -1) }
+  }
+}
+
+// The body of function `decl` gives a `t` where its result is written with a type parameter that is open.
+export function meetsResult(w: Walk, decl: i32, t: i32) {
+  const d = nodeAt(decl)
+  if d is FuncDecl && d.fnRet >= 0 && w.i.args.some((a) => isOpen(w.opens, a)) {
+    meets(w, t, resultAtNode(w, d.fnRet), "place", d.fnRet)
+  }
+}
+
+// The first type parameter of `a` that call `node` leaves open and that `i`, the instance it runs, gives a
+// type of its own, or "". Only the uses of the result may.
+export function unboundIn(
+  w: Walk,
+  h: Holes | null,
+  i: Instance,
+  node: i32,
+): string {
+  if h == null { return "" }
+  for name in h.names {
+    if !w.i.opens.has("of " + intText(node) + " " + name) { continue }
+    const o = i.opens["type " + name]
+    if o != null && o.ty >= 0 && !isOpen(w.opens, o.ty) { return name }
+  }
+  return ""
+}
+
+// Whether calls of function `decl` at more and more types led from `i` to one at `types`, each built from
+// the one before (T9.8).
+export function grows(w: Walk, i: Instance, decl: i32, types: i32[]): boolean {
+  let at = i
+  let now = types
+  let steps = 0
+  while true {
+    if at.decl == decl {
+      const had = at.params.concat(at.args)
+      let more = false
+      for t, k in now { more = more || hasInside(w.ts, t, had[k]) }
+      if !more { return false }
+      steps += 1
+      if steps == 3 { return true }
+      now = had
+    }
+    if at.asker < 0 { return false }
+    at = w.run.all.list[at.asker]
+  }
+}
+
+// Whether `part` is inside list or record `t`, which it is not itself.
+function hasInside(ts: Types, t: i32, part: i32): boolean {
+  if t < 0 || t == UNASKED { return false }
+  const n = typeAt(ts, t)
+  return n.form != "alias"
+    && n.form != "new"
+    && n.form != "knot"
+    && n.kids.some((k) => same(ts, k, part) || hasInside(ts, k, part))
+}

@@ -2,6 +2,7 @@
 // which members of the value's type belong to the tested type always, never or by their content,
 // and the parts such a content test visits. It reads types alone; `ir_eq.vl:isPlan` maps its
 // answers to tags, heaps and reads.
+import { nomErasedTyIx } from "./check_ty_rep"
 import { mkUnionTy } from "./check_union_mint"
 import {
   TT_COVERED,
@@ -26,6 +27,7 @@ import {
   objFieldType,
   tyArrayElemIx,
   tyAt,
+  tyEq,
   tyKeyOf,
   tySame,
   tyToStrUser,
@@ -34,6 +36,7 @@ import {
   flattenVariantsInto,
   isNullTy,
   litSetBaseTy,
+  nonNullTy,
   numLitByValueAmong,
   primIsSubWord,
   primNameOf,
@@ -94,8 +97,8 @@ export function typeTest(
   part: boolean,
 ): TypeTest {
   const q: TypeTest = {
-    ttMs: typeMembers(ms),
-    ttTs: typeMembers(ts),
+    ttMs: typeMembers(ms, true),
+    ttTs: typeMembers(ts, true),
     ttNull: [],
     ttBase: [],
     ttLit: [],
@@ -164,23 +167,26 @@ export function typeHeldAtField(t: i32, recv: i32, f: string, but: i32): i32 {
 
 // Whether a value of type `held`, read at type `t`, may be a list or map that fits `chk`, one too,
 // under another box tag than `chk`'s, while no member of `t` is `chk` or `held` holds more than `t`.
-export function typeFitsApart(t: i32, held: i32, chk: i32): boolean {
+// Outside a box (`box`) no tag tells `chk` from the others.
+export function typeApart(t: i32, held: i32, chk: i32, box: boolean): boolean {
   let own = false
   let other = false
   for m in tyTestMembers(held) {
     if typeKid(m, chk) < 0 { continue }
-    if tySame(m, chk) { own = true }
-    else if tyTestMemberFit(m, chk) != TT_NONE { other = true }
+    if tyEq(m, chk) { own = true }
+    else if !box || tyTestMemberFit(m, chk) != TT_NONE { other = true }
   }
-  return other && (!own || held != t)
+  return other && (!own || !box || held != t)
 }
 
-// The members of the union of `ts`, each once; lists are one only by one spelling, as they are stored.
-function typeMembers(ts: i32[]): i32[] {
+// The members of the union of `ts`, each once, a `new` type its base unless `named`; lists are one
+// only by one spelling, as they are stored.
+function typeMembers(ts: i32[], named: boolean): i32[] {
   const flat: i32[] = []
   for t in ts { flattenVariantsInto(t, flat) }
   const out: i32[] = []
-  for t in flat {
+  for u in flat {
+    const t = if named { u } else { nomErasedTyIx(u) }
     let seen = false
     for x in out {
       seen = seen
@@ -281,13 +287,18 @@ function typeParts(q: TypeTest, t: i32) {
   return typePart(q, "", from, e)
 }
 
+// A part's members are asked at the base of each `new` type, whose name no value holds (T10.2).
 function typePart(q: TypeTest, nm: string, from: i32[], to: i32) {
   q.ttNames.push(nm)
-  q.ttFrom.push(typeMembers(from))
-  q.ttInto.push(typeMembers([to]))
+  q.ttFrom.push(typeMembers(from, false))
+  q.ttInto.push(typeMembers([to], false))
   let nul = false
-  for m in from { nul = nul || tyAt(m) is TyNullable }
-  q.ttWide.push(if nul { mkNullableTy(TY_STR) } else { TY_STR })
+  let held = TY_STR
+  for m in from {
+    nul = nul || tyAt(m) is TyNullable
+    if tyAt(nonNullTy(m)) is TyObj { held = nonNullTy(m) }
+  }
+  q.ttWide.push(if nul { mkNullableTy(held) } else { TY_STR })
   return 0
 }
 

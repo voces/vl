@@ -19,6 +19,7 @@ import {
 import { ownOf } from "./fits"
 import {
   builtAt,
+  cutTo,
   inOrder,
   inside,
   intoSlot,
@@ -36,7 +37,17 @@ import { Made, eitherMade, eitherType } from "./made"
 import { isOpen, openAt } from "./opens"
 import { tokOf } from "./record"
 import { same, shapeOf } from "./shapes"
-import { BOOL, F32, F64, I32, NEVER, VOID, intText, typeAt } from "./table"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  NEVER,
+  NOTHING,
+  VOID,
+  intText,
+  typeAt,
+} from "./table"
 import { listOf } from "./types"
 import {
   Value,
@@ -47,6 +58,7 @@ import {
   meets,
   noValue,
   plain,
+  raisedTo,
 } from "./values"
 
 // The most values that one instruction makes a list of.
@@ -71,7 +83,7 @@ export function listLiteral(
   want: i32,
   meet: Meet,
 ): Value {
-  const to = builtAt(w, w.i.raised[node] ?? want, "list")
+  const to = builtAt(w, raisedTo(w, node) ?? want, "list")
   if n.arrElems.length > AT_ONCE || n.arrElems.some(isSpread) {
     const p = partsOf(w, n.arrElems, to)
     if p == null { return noValue() }
@@ -108,7 +120,10 @@ export function listLiteral(
     (v, k) => intoNew(w, v, slot, n.arrElems[k], single),
   )
   w.b.tok = tokOf(node)
-  const v = plain(ty, made(w, ty, elems))
+  const v = plain(
+    ty,
+    if elems.length == 0 { emptyList(w, ty, w.room[node] ?? 0) } else { made(w, ty, elems) },
+  )
   v.made = madeOf(w, vs, node, slot)
   return v
 }
@@ -131,6 +146,19 @@ function intoNew(
   const x = plain(F32, deliverTo(w, v, F32, node))
   x.end = v.end
   return intoSlot(w, x, slot, node)
+}
+
+// A list with nothing in it, which takes `room` elements before it grows.
+function emptyList(w: Walk, ty: i32, room: i32): Opnd {
+  if room == 0 { return made(w, ty, []) }
+  const l = local(w.b, ty)
+  assign(
+    w.b,
+    l,
+    let_(w.b, ty, { lnLen: imm(I32, room), lnFill: [], lnRow: -1 }),
+  )
+  cutTo(w, ovOf(l), imm(I32, 0))
+  return ovOf(l)
 }
 
 function made(w: Walk, ty: i32, elems: Opnd[]): Opnd {
@@ -358,16 +386,26 @@ export function forEach(w: Walk, list: Value, each: (e: Value) => void) {
 export function restOf(
   w: Walk,
   nodes: i32[],
-  ty: i32,
+  want: i32,
   node: i32,
 ): Value | null {
-  const p = partsOf(w, nodes, ty)
+  const p = partsOf(w, nodes, want)
   if p == null { return null }
+  const ty = if want >= 0 { want } else if nodes.length == 0 { listOf(w.ts, openAt(w.opens, "rest " + intText(node), "walk"), false) } else { typeOfParts(w, p, w.run.meet) }
+  if ty < 0 { return null }
   w.b.tok = tokOf(node)
-  return plain(
+  const v = plain(
     ty,
-    builtOf(w, p, ty, true, (v, at) => intoSlot(w, v, slotOf(w, ty), at)),
+    builtOf(
+      w,
+      p,
+      ty,
+      true,
+      (v, at) => intoSlot(w, v, slotOf(w, ty), at),
+    ),
   )
+  if want < 0 { v.made = madeOf(w, p.vs, node, slotOf(w, ty)) }
+  return v
 }
 
 // ── `+` ─────────────────────────────────────────────────────────────────────
@@ -383,7 +421,11 @@ export function bothLists(
 ): Value | null {
   const a = shapeOf(w.ts, slotOf(w, l.ty))
   const b = shapeOf(w.ts, slotOf(w, r.ty))
-  if a != b && (smallRange(a) != null || smallRange(b) != null) { return null }
+  if a != b && (smallRange(a) != null || smallRange(b) != null) {
+    // One that nothing is in yet holds what the other does, from the next walk on.
+    meets(w, l.ty, r.ty, "write", node)
+    return if w.again && (a == NOTHING || b == NOTHING) { noValue() } else { null }
+  }
   const t = meet(w, l, r)
   if t == NEVER || listNode(w, t) == null { return null }
   // The right one first, as the last one computed.
