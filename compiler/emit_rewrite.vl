@@ -3541,11 +3541,7 @@ function asvTail(blockIx: i32) {
   const v = asvWalk(tx, out, true)
   if out.length == 0 { return 0 }
   st.pop()
-  let k = 0
-  while k < out.length {
-    st.push(out[k])
-    k = k + 1
-  }
+  for o in out { st.push(o) }
   st.push(v)
   plCacheBust()
   return 0
@@ -4223,11 +4219,7 @@ function cboxYieldTail(blockIx: i32, boxed: i32[]) {
   if tn is IfStmt {
     if tn.ifElse < 0 { return 0 }
     cboxYieldTail(tn.ifThen, boxed)
-    if nodeAt(tn.ifElse) is IfStmt {
-      const eb: i32[] = []
-      eb.push(tn.ifElse)
-      tn.ifElse = mkBlock(eb, -1)
-    }
+    if nodeAt(tn.ifElse) is IfStmt { tn.ifElse = mkBlock([tn.ifElse], -1) }
     return cboxYieldTail(tn.ifElse, boxed)
   }
   const out = cboxYieldWrite(tx, boxed)
@@ -4251,11 +4243,8 @@ function cboxYieldRets(ix: i32, boxed: i32[]) {
       const r = nodeAt(s)
       const out = if r is RetStmt && r.retArg >= 0 { cboxYieldWrite(r.retArg, boxed) } else { [] }
       if r is RetStmt && out.length > 0 {
-        let k = 0
-        while k < out.length - 1 {
-          st.push(out[k])
-          k = k + 1
-        }
+        for o in out { st.push(o) }
+        st.pop()
         r.retArg = out[out.length - 1]
         edited = true
       } else {
@@ -4292,7 +4281,7 @@ function cboxYieldWrite(tx: i32, boxed: i32[]): i32[] {
   if !(tn is BinExpr) { return [] }
   const bd = cboxTypedLeftDecl(tn, boxed)
   if bd < 0 || tn.binOp != "=" { return [] }
-  if nodeAt(unwrapParen(tn.binRight)) is NullLit { return [] }
+  if cboxWritesNull(tn.binRight) { return [] }
   const elemTy = tyArrayElemIx(cboxCellTy[bd] ?? -1)
   const valTy = nodeTyIxOf(tx)
   if elemTy < 0 || valTy < 0 || tySameSealed(elemTy, valTy) { return [] }
@@ -4324,6 +4313,17 @@ function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
   const late = cboxFnWrites(tn, bd)
   const initTy = if late { cboxLateTempTy(tn.binRight, held, cboxHeldTy(bd)) } else { held }
   const heldTy = if initTy >= 0 { initTy } else { valTy }
+  const dst = nodeCtxTyIxOf(tx)
+  const read = if dst >= 0 { dst } else { valTy }
+  // Records are stored by type, and the read of the temp converts none.
+  if late
+    && tyIsRecord(read)
+    && tyIsRecord(heldTy)
+    && !tySameSealed(read, heldTy) {
+    emitFail(
+      "emitProgram: the value of a write is a record of another type than its binding's",
+    )
+  }
   const ann = if late && nodeAt(unwrapParen(tn.binRight)) is IfStmt { synthTypeRefOfTy(heldTy, -1) } else { -1 }
   const tlet = mkLet("const", tname, ann, tn.binRight, tn.pos)
   cboxWriteLets[tlet] = 1
@@ -4339,6 +4339,11 @@ function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
   const yielded = readOfDecl(tname, tlet, heldTy, -1)
   numDeliverStamp(yielded, heldTy, valTy)
   return [tlet, tx, cboxYieldAs(yielded, heldTy, valTy)]
+}
+
+// Whether the value `v` a write stores is `null` alone, which is read as another `null`.
+function cboxWritesNull(v: i32): boolean {
+  return nodeAt(unwrapParen(v)) is NullLit || elabValueHeldTy(v) == TY_NULL
 }
 
 // Whether `n` is a function's write to the binding `bd` its block declares below it, of a type whose
@@ -4698,8 +4703,7 @@ function cboxWalk(ix: i32, boxed: i32[]) {
       let i = 0
       while i < bs.length {
         if i < bs.length - 1 { cboxBareStmt = bs[i] }
-        const w = cboxWalk(bs[i], boxed)
-        out.push(w)
+        out.push(cboxWalk(bs[i], boxed))
         i = i + 1
       }
       n.blkStmts = out
@@ -4896,7 +4900,7 @@ function cboxHeldTy(bd: i32): i32 {
 function cboxValueWrite(ix: i32, n: BinExpr, bd: i32, valTy: i32): i32 {
   const dst = nodeCtxTyIxOf(ix)
   const right = nodeAt(unwrapParen(n.binRight))
-  const nul = right is NullLit
+  const nul = cboxWritesNull(n.binRight)
   // A number literal is built at the width it is delivered at.
   const prim = if dst >= 0 { tyPrimNameOf(nonNullTy(dst)) } else { null }
   const wide = right is NumLit
