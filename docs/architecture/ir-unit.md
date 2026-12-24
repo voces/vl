@@ -72,4 +72,5 @@ compiles programs first and compares the unit after them with a fresh one.
 - `%` over floats and a string made from bytes are refused: their helpers are reserved by a scan of a
   whole program.
 - A failing list or string index traps without saying which index it was.
+- `unitCode` reports a failure; a failure to write a shared helper (`unitHelpers`) is not.
 - No unit is inlined into another, and the whole-program passes of `-O` skip units.
