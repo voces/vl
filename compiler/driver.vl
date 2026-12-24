@@ -1046,7 +1046,8 @@ function parseStateReset(): i32 {
 
 // The entry of phase `p` from the driver: releases the tables no later phase reads, unless a
 // probe is armed. An instance that builds once (`setOneShot`) reads no source's tokens again past
-// the emitter's entry (5), so its banks go too and the stream moves to columns.
+// the emitter's entry (5), so its banks go too and the stream moves to columns; `compileSrc`'s
+// second compile scans the sources anew.
 function phaseTop(p: i32) {
   if phaseProbeIsArmed() { return 0 }
   phaseEnterTop(p)
@@ -1099,8 +1100,26 @@ function pipelineReset(): i32 {
   return 0
 }
 
-// 0 = ok; 1 = lex/parse error; 2 = type error; 3 = emit error.
+// Whether the emitter shapes the module for the optimizer: the host's opt-in for a build `-O` or
+// `-O3` optimises next. Any nonzero `on` enables it, `0` disables it.
+let optShape = false
+export function setOptimized(on: i32): i32 {
+  optShape = on != 0
+  return 0
+}
+
+// 0 = ok; 1 = lex/parse error; 2 = type error; 3 = emit error. A module the emitter refuses to
+// shape for `-O` is compiled again as a plain build's, for the optimizer to take.
 export function compileSrc(): i32 {
+  const rc = compileOnce()
+  if rc != 3 || !optShape { return rc }
+  optShape = false
+  const plain = compileOnce()
+  optShape = true
+  return plain
+}
+
+function compileOnce(): i32 {
   plusLinksClear()
   symSetEnabled(0)
   pipelineReset()
@@ -1154,7 +1173,7 @@ export function compileSrc(): i32 {
   // Read before emit, which may elaborate again and drop what that raises.
   const owed = elabErrorCount()
   phaseTop(5)
-  const rc = emitProgram(root)
+  const rc = emitProgram(root, optShape)
   // A program that builds no further owes its instances' diagnostics (`elabErrors`).
   if rc < 0 && owed == 0 {
     while T.diags.length > 0 { T.diags.pop() }
@@ -3132,16 +3151,18 @@ function modScanCached(m: i32, key: string, src: string): i32 {
   }
   return 0
 }
-// `vcLoadToks` for module `m` through the cache. A module whose lex left diagnostics is lexed
-// again, which raises them.
+// `vcLoadToks` for module `m` through the cache, less the functions `depSkip` leaves out: with the
+// cache dropped, such a module is scanned again. A module whose lex left diagnostics is lexed again,
+// which raises them.
 function vcLoadToksMod(m: i32): i32 {
   entryTree = null
-  const file = modCacheLookup(modKeys[m], modSrcs[m])
+  const skip = if m < depSkip.length { depSkip[m] } else { [] }
+  let file = modCacheLookup(modKeys[m], modSrcs[m])
+  if file == null && skip.length > 0 { file = modScan(modKeys[m], modSrcs[m]) }
   const cached = if file != null { file.toks } else { null }
   if file == null || cached == null { return vcLoadToks(modSrcs[m], m) }
   const dst = P.toks
   const n = cached.length
-  const skip = if m < depSkip.length { depSkip[m] } else { [] }
   let sk = 0
   let ti = 0
   while ti < n {
@@ -4899,7 +4920,7 @@ function modCompile(emit: i32): i32 {
   }
   if emit != 0 {
     phaseTop(5)
-    const rc = emitProgram(merged)
+    const rc = emitProgram(merged, optShape)
     // The lazy check's guard: no function the module keeps has a body the check never read.
     const unread = if prunedAny() { prunedKeptNames(fnStmts, dfeByRef) } else { "" }
     if unread != "" {
