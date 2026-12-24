@@ -15,6 +15,7 @@ import {
   ObjLit,
   OptMember,
   P,
+  declHasExportKw,
   externLinkOf,
   externMayCallBack,
   getDeclPropOf,
@@ -39,7 +40,12 @@ import {
   tyAt,
   tyToStr,
 } from "./check_types"
-import { cwLetWrittenInClosure, cwPeel, fnDeclIx } from "./check_write_scan"
+import {
+  cwLetUnwritten,
+  cwLetWrittenInClosure,
+  cwPeel,
+  fnDeclIx,
+} from "./check_write_scan"
 import { nomErasedTyIx } from "./check_ty_rep"
 import { nodeTyIxOf } from "./check_node_tys"
 import { ES_OUT, esRows } from "./check_effect_rows"
@@ -202,8 +208,8 @@ export function esCalleeDecl(owner: i32, n: Call, ix: i32, kind: i32): i32 {
 export const ES_EXTERN = -3
 
 // What name `ix` may run where it stands, called or handed on: its declaration's `esRunTarget`,
-// or `ES_EXTERN`; -1 for any other node. The initializer of a `const` runs nothing
-// (`esBindsFn`): each later mention of the `const` answers here for itself.
+// or `ES_EXTERN`; -1 for any other node. The initializer of an `esBindsFn` binding
+// runs nothing: each later mention of the binding answers here for itself.
 export function esNameRuns(ix: i32): i32 {
   const n = nodeAt(ix)
   if !(n is Ident) { return -1 }
@@ -212,15 +218,24 @@ export function esNameRuns(ix: i32): i32 {
   return esRunTarget(d)
 }
 
-// Whether declaration `n` is a `const` whose initializer only names or creates a function.
-export function esBindsFn(n: LetDecl): boolean {
-  if n.letKw != "const" || n.letInit < 0 { return false }
+// Whether binding `d` has an initializer and is never assigned again: a `const`, or an unexported
+// `let` nothing else writes.
+export function esFixed(d: i32): boolean {
+  const n = nodeAt(d)
+  if !(n is LetDecl) || n.letInit < 0 { return false }
+  return n.letKw == "const" || !declHasExportKw(d) && cwLetUnwritten(d)
+}
+
+// Whether `d` is an `esFixed` binding whose initializer only names or creates a function.
+export function esBindsFn(d: i32): boolean {
+  const n = nodeAt(d)
+  if !(n is LetDecl) || n.letInit < 0 || !esFixed(d) { return false }
   const i = nodeAt(n.letInit)
   return i is FuncDecl || i is Ident
 }
 
-// The function a binding `decl` runs when called or named: the function itself, or the one a
-// `const` holds by name or as a lambda, through any chain of names; `ES_EXTERN` where the chain
+// The function a binding `decl` runs when called or named: the function itself, or the one an
+// `esFixed` binding holds by name or as a lambda, through any chain of names; `ES_EXTERN` where the chain
 // ends at an `extern` the host may call back from; -1 for any other binding.
 export function esRunTarget(decl: i32): i32 {
   let d = decl
@@ -230,7 +245,7 @@ export function esRunTarget(decl: i32): i32 {
     const n = nodeAt(d)
     if n is FuncDecl { return d }
     if !(n is LetDecl) { return -1 }
-    if n.letInit < 0 || !esBindsFn(n) { return -1 }
+    if n.letInit < 0 || !esBindsFn(d) { return -1 }
     const init = nodeAt(n.letInit)
     if init is FuncDecl { return n.letInit }
     d = identDeclOf(n.letInit)
@@ -314,20 +329,14 @@ function esUnionHasField(ty: i32, prop: string): boolean {
 // to the wrong argument.
 export function esCallArgs(n: Call): i32[] {
   const out: i32[] = []
-  let k = 0
-  while k < n.callArgNames.length {
-    if n.callArgNames[k] != "" { return out }
-    k = k + 1
+  for nm in n.callArgNames {
+    if nm != "" { return out }
   }
   if n.callFn >= 0 {
     const recv = memberObjOf(n.callFn)
     if recv >= 0 { out.push(recv) }
   }
-  let i = 0
-  while i < n.callArgs.length {
-    out.push(n.callArgs[i])
-    i = i + 1
-  }
+  for a in n.callArgs { out.push(a) }
   return out
 }
 
