@@ -6957,6 +6957,8 @@ type IoMoves = {
   exports: i32[],
   // The binding whose initializer literal the graded function value escapes into, or -1.
   own: i32,
+  // `ioLateOf` by module.
+  late: {[i32]: i32},
 }
 
 // Refuses each run point that can reach a binding not yet assigned there (statements.md S3.2):
@@ -6979,6 +6981,7 @@ function checkInitOrder(root: i32) {
     back: false,
     exports: [],
     own: -1,
+    late: Map(),
   }
   mv.plans[root] = top
   const exports = mv.exports
@@ -7073,15 +7076,56 @@ function ioRuns(i: i32): i32 {
 // The entry-module exports run point `i`, running `fn`, may re-enter: every one when it runs an
 // `extern` or a function reaching one, since the host may call any export back from there (S3.2).
 function ioReentered(fn: i32, exports: i32[]): i32[] {
-  if fn == ES_EXTERN { return exports }
+  if fn == ES_EXTERN || exports.length == 0 { return exports }
   const r = if fn >= 0 { esDeclRow(fn) } else { -1 }
   return if r >= 0 && r < esRows.ext.length && esRows.ext[r] { exports } else { [] }
 }
 
 // Whether run point `i`, running `fn`, is graded: it runs a function, and is neither the
-// initialiser of a `const` that holds it nor a top-level function declaration.
+// initialiser of a `const` that holds it nor a top-level function declaration. With no `let` still
+// unassigned there, two kinds of run reach nothing late: a function of another module, since that
+// module and all it imports ran whole before (M6.2), and a top-level function of this one run after
+// the last binding any function names (`ioLateOf`).
 function ioGraded(mv: IoMoves, i: i32, fn: i32): boolean {
-  return fn >= 0 && ioSitePlaced(mv, i)
+  if fn < 0 || !ioSitePlaced(mv, i) { return false }
+  if ioLive[i].length > 0 { return true }
+  const own = ufcsModOfNode(ioSite[i])
+  const of = ufcsModOfNode(fn)
+  if own >= 0 && of >= 0 && own != of { return false }
+  if ioStmt[i] < 0 || own != of { return true }
+  if !mv.top.was.has(fn) && !mv.top.was.has(cwIxParent[fn]) { return true }
+  return ioLateOf(mv, own) >= (mv.top.was[ioStmt[i]] ?? 0)
+}
+
+// The position, in the order as written, of the last top-level binding of module `m` that a function
+// names, or -1.
+function ioLateOf(mv: IoMoves, m: i32): i32 {
+  const known = mv.late.get(m)
+  if known != null { return known }
+  const stmts = mv.top.ord
+  let late = -1
+  for st in stmts {
+    const at = mv.top.was[st] ?? -1
+    if at > late
+      && ufcsModOfNode(st) == m
+      && nodeAt(st) is LetDecl
+      && ioFnNames(st) {
+      late = at
+    }
+  }
+  mv.late[m] = late
+  return late
+}
+
+// Whether a function body may name binding `d`. A binding that holds a function may also be named by a
+// method call, which the occurrence index files apart.
+function ioFnNames(d: i32): boolean {
+  if esBindsFn(d) { return true }
+  const ow = cwOccWalk(d)
+  while cwOccNext(ow) {
+    if cwEnclosingFnOf(cwIxNode[ow.row]) >= 0 { return true }
+  }
+  return false
 }
 
 // Whether site `i` is one the order is graded at: not a `const`'s function initialiser, not a
