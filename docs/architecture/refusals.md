@@ -22,6 +22,12 @@ downstream.
   with its own (`compiler/ir_lower.vl:irLMiss`), and a unit no one claimed fails the compile with
   "the compiler cannot yet lower …"; a broken verifier rule is an internal error at the unit
   ([`ir-verify`](ir-verify.md)). The driver returns 3 (`compiler/driver.vl:compileSrc`).
+  Under `-O` the emitter shapes a module for the optimizer in ways a plain build does not. When it
+  refuses that module (3), `compileSrc` compiles the program again as a plain build, every other
+  option unchanged, and the optimizer takes that module: an `-O` build has no refusal of its own.
+  The first refusal is not reported, and a trap or an optimizer failure is not retried. The second
+  compile equals a plain build as far as each compile resets what the last one left, which
+  `tests/node/instance_state_leak.ts` holds by compiling each program twice.
 - **Driver codes are internal.** The driver's return codes (1 parse, 2 type, 3 emit) are not the
   CLI's exit codes: the host maps all three to exit 1, "a compile error"
   ([diagnostics.md §D5.1](../spec/diagnostics.md#d5-1)); only a compiler trap or an invalid
@@ -193,6 +199,7 @@ answered with that name, never an edit-distance neighbour.
 ## Status
 
 Partial. Checker and emitter refusals are separated; the wording, origin and reason are not
-carried as data.
+carried as data. The second compile `-O` makes after a refusal is deleted when the emitter
+refuses nothing `vl check` accepts.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: refusals$" tests/cases/known`.

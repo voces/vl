@@ -1030,31 +1030,14 @@ export function callPlanFault() {
 // tail re-read retries as `tempsRetry` says. A miss after those is the compiler's fault, never a
 // refusal; `why` names the construct.
 export function irLRetry(why: string) {
-  return retryOrFault(
-    "internal compiler error: a stack-order miss no retry holds ("
-      + why
-      + ")",
-  )
-}
-
-// A staging plan the lowering writes only from the stack (a staged `is` or
-// compare, a valued `if`'s out): a miss retries as `irLRetry` does. `why` names the plan.
-export function irLPlanRetry(why: string) {
-  return retryOrFault(
-    "internal compiler error: a staging plan no retry holds (" + why + ")",
-  )
-}
-
-// The try misses and the function is lowered again, or, where no retry changes anything
-// (`retryPending`), the compiler faults with `fault`.
-function retryOrFault(fault: string) {
   if lwMiss != "" { return 0 }
   lwMiss = "stack-order retry"
-
   forceLocals()
   if !retryPending() {
     emitSoftFail = false
-    emitFail(fault)
+    emitFail(
+      "internal compiler error: a stack-order miss no retry holds (" + why + ")",
+    )
   }
   return 0
 }
@@ -1566,13 +1549,6 @@ function tempNonNull(v: i32): boolean {
   }
   const nul = tempNulOf(v)
   return nul == 0 || nul == 4
-}
-
-// Notes that a legacy tail writes temp `v` from its right-hand side: one its `let` wrote is kept
-// on the stack on the next try.
-function tempReread(v: i32) {
-  if tempSlotOf(v) >= 0 { lwTempSkipped.push(v) }
-  return 0
 }
 
 function tempKept(v: i32): boolean {
@@ -3254,11 +3230,11 @@ function listEmpty(r: RListEmpty) {
 function isStaged(r: RIsStaged) {
   const n = nodeAt(r.stAt)
   if !(n is IsExpr) || r.stVar < 0 || r.stVar >= lw.irVars.length {
-    return irLPlanRetry("is staged node")
+    return irLRetry("is staged node")
   }
-  if isRecvStagedIx >= 0 { return irLPlanRetry("is staged nested") }
+  if isRecvStagedIx >= 0 { return irLRetry("is staged nested") }
   if isRecvStageRep(r.stAt, lw.irAt) != r.stKey {
-    return irLPlanRetry("is staged plan")
+    return irLRetry("is staged plan")
   }
   irLOpnd(r.stV)
   const slot = isRecvStashSlot(r.stKey)
@@ -7200,11 +7176,11 @@ function stageRoot(v: i32) {
 function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
   const t = n.siOut
   if varSlot(t) >= 0 {
-    irLPlanRetry("valued if into a slot")
+    irLRetry("valued if into a slot")
     return IF_DONE
   }
   if t < 0 || t >= lw.irVars.length || t >= lwStackVal.length {
-    irLPlanRetry("valued if out")
+    irLRetry("valued if out")
     return IF_DONE
   }
   // A helper's `if` may yield a raw reference, as its hand-written body's did.
@@ -7257,7 +7233,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     && rk == null
     && ownVt.length == 0
   ) {
-    irLPlanRetry("valued if rep")
+    irLRetry("valued if rep")
     return IF_DONE
   }
   const roots = stageLeadOf(pending)
@@ -7281,7 +7257,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     } else {
       const kind = repSigKindOfTy(ty)
       if kind == null {
-        irLPlanRetry("valued if rep")
+        irLRetry("valued if rep")
       } else {
         let rslot = -1
         if (
@@ -7448,7 +7424,6 @@ function ret(n: SReturn, pending: i32[]) {
   if callee >= 0 && !(inner is OVar && irNoTailHas(lw, inner.ov)) {
     const t = inner
     if t is OVar {
-      tempReread(t.ov)
       if outer >= 0 { takeUse(outer) }
       takeUse(t.ov)
       const r = tempRhs(t.ov)
@@ -7492,7 +7467,6 @@ function retAfterEffectsTail(v: Opnd, pending: i32[]): boolean {
     irLOpnd(e)
     fbDrop()
   }
-  tempReread(iv.ov)
   takeUse(iv.ov)
   const r = tempRhs(iv.ov)
   if r is RCall { call(r, true) }
