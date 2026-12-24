@@ -107,14 +107,16 @@ first, those they bring in next, and only then what an import leads to and a nam
   parser decides the rest: a run of lines that does not parse alone goes on over the runs its
   brackets or its string reach, or that its last line asks for (`a &&`), and what then does not
   parse is damaged as one piece. In an unindented body with a brace missing, or past a `"` left open
-  before a string of several lines, the piece ends early and what follows raises errors of its own.
-- **What stands in for it.** The piece with its open string and brackets closed, if that parses;
+  before a string of several lines, the piece ends early and what follows raises errors of its own; there the answer may also depend on the file checked before.
+- **What stands in for it.** Unless it is a type, the piece with its open string and brackets closed,
+  if that parses;
   else the first line of a function, `let` or `const`, yielding a name that reads as unknown; else
   blanks. The names the parser skips in a blanked piece are lost (`compiler/ast.vl:dgLose`), and so
-  is that of a declaration without a written type. An import name its module lacks is blanked alone.
+  are those its first words declare (`compiler/mend.vl:loseNames`, which also silence what only
+  follows), and the name of a declaration without a written type. An import name its module lacks is blanked alone.
   A file with more than 20 damaged pieces is left as written.
 - **What is raised.** The first mistake of each piece, in the words and at the place the whole file
-  gives it; a piece right after one that leaves a bracket or a string open raises none. A type error
+  or the piece alone gives it; a piece right after one that leaves a bracket or a string open raises none. A type error
   in a damaged piece, on the line of a parse refusal, or in a statement that reads a name a damaged
   piece declared, is not raised. An importer of a name a damaged `export { … }` passed on is told
   that the name is not exported.

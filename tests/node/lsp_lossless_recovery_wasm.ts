@@ -338,6 +338,8 @@ const BESIDE: [what: string, text: string, errors: string[]][] = [
   ]],
   ["parameters half typed above a call", "function f(a: i32,\n\nconst z = 1\nprint(z)\n", ["2 `const`"]],
   ["a sound type over two lines", "type X = i32\ntype A = null |\nX\nfoo.\nconst a: A = 1\nprint(a == null)\n", ["3 expected"]],
+  ["a record type left open", "type P = {\nexport function mk(): P {\n  return { x: 1 }\n}\nconst p = mk()\nprint(p.x)\n", ["1 "]],
+  ["an extern half typed", "extern function now(): \nconst t = now()\nprint(t)\n", ["0 expected"]],
   ["two mistakes side by side", "foo.\n\n// note\nbar.\n", ["0 expected", "3 expected"]],
   ["two statements on a line", 'import { a } from "./gone"; foo.\nprint(a)\n', ["0 expected"]],
   ["line ends of Windows", "function g(a: i32): i32 {\r\n  return a.\r\n}\r\nconst z = 1\r\nprint(z)\r\n", ["1 expected"]],
