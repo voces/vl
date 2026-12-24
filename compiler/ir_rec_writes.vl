@@ -5,16 +5,19 @@ import { recHeapOf } from "./ir_reps"
 import { BinExpr, nodeAt, unwrapParen } from "./ast"
 import { sharedFieldStorePlan } from "./emit_plan_union"
 import { repNodeAt, repNodeKids } from "./emit_rep"
-import { RNullable, RRecord } from "./rep_node"
+import { RMap, RNullable, RRaw, RRecord } from "./rep_node"
 import { variantHeap } from "./emit_state"
 import {
   IrFn,
   RCall,
   RCallHost,
+  RCallRef,
   RIdentityEq,
+  RRawOp,
   RSharedFieldSet,
   SEffect,
   SLet,
+  SRawOp,
   SSetField,
   irOpndRep,
   irRhsOpnds,
@@ -30,13 +33,17 @@ export type RecPlace = { rpSlots: i32[], rpRow: i32 }
 // What the passes ask about a program beside its IR, filled by whoever built it: by function, whether
 // every caller is a direct call the plan sees; the exported functions; by record heap, the heap it
 // extends; the reps whose records may be held as their fields; and by module variable, whether a global
-// per field can stand for it.
+// per field can stand for it. What reaches the host beside an exported function and an `RCallHost`: the
+// functions below `rfImports`, any function value where `rfSlotHost`, and values of the reps `rfHostReps`.
 export type RecFacts = {
   rfOpen: {[i32]: boolean},
   rfExports: i32[],
   rfUp: {[i32]: i32},
   rfPlaces: {[i32]: RecPlace},
   rfCells: {[i32]: boolean},
+  rfImports: i32,
+  rfSlotHost: boolean,
+  rfHostReps: i32[],
 }
 
 export function noRecFacts(): RecFacts {
@@ -46,6 +53,9 @@ export function noRecFacts(): RecFacts {
     rfUp: Map(),
     rfPlaces: Map(),
     rfCells: Map(),
+    rfImports: 0,
+    rfSlotHost: false,
+    rfHostReps: [],
   }
 }
 
@@ -102,10 +112,17 @@ function noteFn(f: IrFn): Wr {
         w.wrAny = true
       }
     }
+    if n is SRawOp && n.srOp == "struct.set" { touch(w, n.srHeap) }
     const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
     if r == null { continue }
-    if r is RCallHost {
+    if r is RCallHost
+      || r is RCall && r.caCallee < recFacts.rfImports
+      || r is RCallRef && recFacts.rfSlotHost {
       for o in irRhsOpnds(r) { crosses(irOpndRep(f, o), Map()) }
+      if n is SLet { crosses(f.irVars[n.lDst].vRep, Map()) }
+    }
+    if r is RRawOp && r.rwOp == "ref.eq" {
+      for o in r.rwArgs { named(irOpndRep(f, o)) }
     }
     if r is RCall {
       w.wrCalls.push(r.caCallee)
@@ -138,11 +155,21 @@ export function recWritesReset() {
 function crosses(r: i32, seen: {[i32]: boolean}) {
   if r < 0 || (seen[r] ?? false) { return }
   seen[r] = true
-  if repNodeAt(r) is RRecord {
-    const h = recHeapOf(r)
+  named(r)
+  const n = repNodeAt(r)
+  if n is RMap { crosses(n.rmKey, seen) }
+  for k in repNodeKids(r) { crosses(k, seen) }
+}
+
+// Notes that a value of rep `r` may be told from a copy of it: a record's heap, or the one a raw
+// reference names, which may be any where it is abstract (`struct`, `eq` or `any`).
+function named(r: i32) {
+  const n = repNodeAt(r)
+  const inner = if n is RNullable { repNodeAt(n.rnInner) } else { n }
+  if inner is RRecord | RRaw {
+    const h = if inner is RRaw { inner.rwHeap } else { heapOf(r) }
     if h >= 0 { touched[rootOf(h)] = true } else { anyTouched = true }
   }
-  for k in repNodeKids(r) { crosses(k, seen) }
 }
 
 // Starts over with the facts `fs`; every record counts as written until `recWritesNote` has looked.
@@ -165,6 +192,7 @@ export function recWritesNote(kept: {[i32]: IrFn}, starts: IrFn[]) {
     for v in f.irParams { crosses(f.irVars[v].vRep, seen) }
     crosses(f.irRetRep, seen)
   }
+  for r in recFacts.rfHostReps { crosses(r, seen) }
   for p, f in kept { writes[p] = noteFn(f) }
   for f, i in starts { writes[-1 - i] = noteFn(f) }
   let more = true
