@@ -3,6 +3,7 @@
 // (`holeBoxPlanOf`), and how two union or atom operands compare.
 // It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
 
+import { lzp } from "./emit_lazy_plans"
 import { LitIsArm, VKind } from "./value_kinds"
 import { decodeStr, strToCps } from "./strutil"
 import { instReadsHeldUnwritten } from "./inst_built_row"
@@ -315,11 +316,6 @@ import {
   armFieldStoreTy,
   bl8Ty,
   cboxReadTy,
-  fitGrowTy,
-  fitShLocal,
-  fitShName,
-  fitShRecv,
-  fitShTy,
   fl128Ty,
   fl32Ty,
   fl64Ty,
@@ -516,10 +512,7 @@ import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
 import {
   emitFail,
   emitFailAt,
-  lhKind,
-  lhLive,
-  lhOpen,
-  lhSlot,
+  lazySlot,
   listBackOfWrap,
   mapTypeIdxOf,
   pkWrapAt,
@@ -3691,8 +3684,8 @@ export function memberLengthArmPastGrow(
 function lengthGrowCandidate(m: Member, fnIx: i32): boolean {
   if !(nodeAt(m.memObj) is Ident) { return false }
   const g = listFitGrowRow(m.memObj, -1, fnIx)
-  if g < 0 || g >= fitGrowTy.length { return false }
-  const kt = tyAt(fitGrowTy[g])
+  if g < 0 || g >= lzp.grows.length { return false }
+  const kt = tyAt(lzp.grows[g].ty)
   if !(kt is TyArray) { return false }
   const heaps: i32[] = []
   return listFitElemKind(tyElemOf(kt), heaps) != null
@@ -5983,7 +5976,7 @@ export function scalarListUsed(elemKind: VKind) {
 export function listFitShadowRead(name: string, exprIx: i32, fnIx: i32): i32 {
   const row = listFitShadowRow(name, exprIx, fnIx)
   if row < 0 { return -1 }
-  return fitShLocal[row]
+  return lzp.fits[row].local
 }
 
 // The grow row whose `K[]` read `m`, a `name.length` outside the region, answers once filled
@@ -5994,7 +5987,7 @@ export function listFitGrowLenRowOf(m: Member, fnIx: i32): i32 {
   if listFitShadowRead(o.identName, m.memObj, fnIx) >= 0 { return -1 }
   const g = listFitGrowRow(m.memObj, -1, fnIx)
   if g < 0 { return -1 }
-  const kt = tyAt(fitGrowTy[g])
+  const kt = tyAt(lzp.grows[g].ty)
   if !(kt is TyArray) { return -1 }
   const heaps: i32[] = []
   return if listFitElemKind(tyElemOf(kt), heaps) == null { -1 } else { g }
@@ -6004,9 +5997,9 @@ export function listFitGrowLenRowOf(m: Member, fnIx: i32): i32 {
 export function loopHoistClose(n: i32) {
   let i = 0
   while i < n {
-    const row = lhOpen[lhOpen.length - 1]
-    lhOpen.pop()
-    lhLive[row] = 0
+    const row = lzp.open[lzp.open.length - 1]
+    lzp.open.pop()
+    lzp.hoists[row].live = 0
     i = i + 1
   }
   return 0
@@ -6213,8 +6206,8 @@ export function rcRowOfTy(ty: i32): i32 {
 
 // Whether wasm local `loc` holds an `is` arm's empty `K[]` this frame's `listFitShadowSet` stored.
 export function listFitShadowHolds(loc: i32): boolean {
-  for l in fitShLocal {
-    if l == loc { return true }
+  for f in lzp.fits {
+    if f.local == loc { return true }
   }
   return false
 }
@@ -6233,13 +6226,13 @@ export function listFitShadowLocalOf(isIx: i32, fnIx: i32): i32 {
   )
   let loc = -1
   let i = 0
-  while i < fitShName.length {
+  while i < lzp.fits.length {
     if (
-      fitShName[i] == key
-      && tySame(fitShTy[i], kTy)
-      && fitShRecv[i] == recvLoc
+      lzp.fits[i].name == key
+      && tySame(lzp.fits[i].ty, kTy)
+      && lzp.fits[i].recv == recvLoc
     ) {
-      loc = fitShLocal[i]
+      loc = lzp.fits[i].local
     }
     i = i + 1
   }
@@ -6411,10 +6404,7 @@ function njSlot(code: i32, kind: ListKind, key: i32): i32 {
     }
     k = k + 1
   }
-  liKinds.push(kind)
-  liSlots.push(key)
-  liBack.push(code)
-  return listIdxScratchBase + liKinds.length
+  return lazySlot(kind, key, code)
 }
 
 // The slot `numUnionStashTail` sets a side into: its box, or its scalar at kind `k`.
@@ -6598,8 +6588,8 @@ export function arrLitUnionLongSlot(
 // `hoistRowOfRecv`'s rep decision, and the type the prologue's two `struct.get`s
 // carry.
 export function hoistWrapTyOfRow(row: i32) {
-  const k = lhKind[row]
-  if k == "reflist" { return rlWrapIdx[lhSlot[row]] }
+  const k = lzp.hoists[row].listKind
+  if k == "reflist" { return rlWrapIdx[lzp.hoists[row].slot] }
   if k == "strlist" { return mkListTy() }
   const nek = numListElemOf(k)
   if nek != null { return scalarListWrap(nek, 0) }
@@ -6607,8 +6597,8 @@ export function hoistWrapTyOfRow(row: i32) {
   // `$bl8TypeIdx` — the i32 fall-through below would name the 4-byte list's wrapper for a
   // row whose local is typed `(ref null $bl8TypeIdx)`.
   if k == "u8list" {
-    if row < 0 || row >= lhSlot.length { return -1 }
-    return scalarListWrap("u8list", lhSlot[row])
+    if row < 0 || row >= lzp.hoists.length { return -1 }
+    return scalarListWrap("u8list", lzp.hoists[row].slot)
   }
   return scalarListWrap("i32", 0)
 }
