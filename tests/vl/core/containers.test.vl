@@ -1,43 +1,9 @@
 // Lists and records in the core (`compiler/core/lists.vl`, `compiler/core/records.vl`): what a program
 // may put in a slot, and which writes would break what another place put there.
 
-import { IoError, writeFile } from "std:fs"
-import { expect, fail, it } from "std:test"
-import { P, tsReset } from "../../../compiler/ast"
-import { Tok } from "../../../compiler/lexer"
-import { vcLoadToks } from "../../../compiler/tok_load"
-import { Answer, compileCore } from "../../../compiler/core/program"
-import { has, vlRun } from "../support/fmtcli"
-import { scratchDir } from "../support/harness"
-
-function compiled(src: string): Answer {
-  const none: Tok[] = []
-  P.toks = none
-  P.nodes = []
-  P.diags = []
-  P.pos = 0
-  tsReset()
-  vcLoadToks(src)
-  const a = compileCore("m")
-  expect(P.diags.map((d) => d.msg).join("; ")).toEqual("")
-  return a
-}
-
-const DIR = scratchDir("core-containers")
-
-// Whether the engine refuses to load the file of `a`.
-function isInvalid(a: Answer): boolean {
-  const f = DIR + "/any.wasm"
-  if writeFile(f, a.bytes) is IoError { fail("cannot write " + f) }
-  return has(vlRun(["run", f], null, []).err, "invalid module")
-}
-
-// What is wrong in `src`, or "" where it gives a file.
-function wrong(src: string): string {
-  const a = compiled(src)
-  if a.wrong.length == 0 { expect(isInvalid(a)).toEqual(false) }
-  return a.wrong.map((w) => w.text).join("; ")
-}
+import { expect, it } from "std:test"
+import { has } from "../support/fmtcli"
+import { compiled, prints, wrong } from "../support/core_programs"
 
 const KEEP = "type K = { x: i32 }\ntype A = { k: K, ks: K[] }\nconst q = { x: 1, y: 2 }\n"
 
@@ -245,16 +211,6 @@ it("compares lists and records by identity", () => {
   )
 })
 
-// What the program of the lines `src` prints when it is run, with a space between its lines.
-function prints(name: string, src: string[]): string {
-  const a = compiled(src.join("\n"))
-  expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
-  const f = scratchDir("core-containers-" + name) + "/m.wasm"
-  if writeFile(f, a.bytes) is IoError { fail("cannot write " + f) }
-  const r = vlRun(["run", f], null, [])
-  return (r.out + r.err).trim().replaceAll("\n", " ")
-}
-
 it("keeps to the list as it is when a loop's body makes it shorter", () => {
   expect(
     prints(
@@ -439,6 +395,121 @@ it(
   },
 )
 
+it("runs a function with type parameters once for each type", () => {
+  expect(
+    prints(
+      "generic",
+      [
+        "type Box<T> = { v: T }",
+        "function id<T>(x: T): T { return x }",
+        "function add<T>(xs: T[], y: T): T[] { xs.push(y); return xs }",
+        "function unbox<T>(b: Box<T>): T { return b.v }",
+        "function count<T>(...xs: T[]): i32 xs.length",
+        "print(id(3))",
+        "print(id(\"s\"))",
+        "print(id<f64>(3) / 2)",
+        "print(add([1], 2.5)[1])",
+        "print(unbox({ v: 7 }))",
+        "print(count(1, 2.5, 3))",
+        "print(count())",
+      ],
+    ),
+  ).toEqual(
+    "3 s 1.5 2.5 7 3 0",
+  )
+})
+
+it(
+  "gives a type parameter that no argument fixes the type of the result's uses",
+  () => {
+    expect(
+      prints(
+        "generic-open",
+        [
+          "function make<T>(): T[] { return [] }",
+          "const a = make()",
+          "a.push(0.5)",
+          "print(a[0])",
+          "const b: string[] = make()",
+          "print(b.length)",
+        ],
+      ),
+    ).toEqual(
+      "0.5 0",
+    )
+  },
+)
+
+it("holds a type parameter to its bound", () => {
+  const fns = "type C = { r: f64 }\nfunction scale(self: C, k: f64): f64 { return self.r * k }\n"
+  const twice = "function twice<T: S>(x: T): f64 { return x.scale(2.0) }\n"
+  const call = "print(twice({ r: 1.5 }))"
+  expect(wrong(fns + "type S = { scale(f64): f64 }\n" + twice + call)).toEqual(
+    "",
+  )
+  expect(wrong(fns + "type S = { scale(string): f64 }\n" + twice + call)).toEqual(
+    "{r: f64} does not satisfy its bound: no method `scale` that gives f64",
+  )
+  expect(wrong(fns + "type S = { scale(U): f64 }\n" + twice + call)).toEqual(
+    "{r: f64} does not satisfy its bound: its bound's `scale` names a type that is not known here",
+  )
+  const field = "function n<T: { n: i32 }>(x: T): i32 { return x.n }\n"
+  expect(wrong(field + "print(n({ n: 4, m: 1 }))")).toEqual("")
+  expect(wrong(field + "print(n({ m: 1 }))")).toEqual(
+    "{m: i32} does not satisfy its bound: no field `n: i32`",
+  )
+})
+
+it("refuses a function that calls itself at ever larger types", () => {
+  expect(
+    wrong(
+      "function f<T>(x: T, n: i32): i32 { return if n == 0 { 0 } else { f([x], n - 1) } }\nprint(f(1, 3))",
+    )
+      != "",
+  ).toEqual(
+    true,
+  )
+})
+
+it(
+  "refuses a list of small integers where a type parameter's list is asked for",
+  () => {
+    expect(
+      wrong(
+        "function f<T>(xs: T[]): i32 { return xs.length }\nconst b: u8[] = [1]\nprint(f(b))",
+      )
+        != "",
+    ).toEqual(
+      true,
+    )
+  },
+)
+
+it(
+  "fills a list in a counted loop, which may also stop early or go on elsewhere",
+  () => {
+    expect(
+      prints(
+        "room",
+        [
+          "const xs = []",
+          "for i in 0 until 12 { xs.push(i * 3) }",
+          "for i in 0 until 40 { xs.push(i) }",
+          "print(xs[5] + xs.length)",
+          "const us: u8[] = []",
+          "for i in 0 until 5 { if i == 3 { break }; us.push(i) }",
+          "print(us.length)",
+          "const ss = []",
+          "for i in 0 to 2 { ss.push(\"a\"); ss.push(\"b\") }",
+          "print(ss[5])",
+        ],
+      ),
+    ).toEqual(
+      "67 3 b",
+    )
+  },
+)
+
 it(
   "passes lists of every small integer type to a function and out of one",
   () => {
@@ -501,5 +572,112 @@ it("tells whether two views of one type are of one record", () => {
     ),
   ).toEqual(
     "true false false true",
+  )
+})
+
+it(
+  "reads a text field of a record that has one of two layouts inside a loop",
+  () => {
+    expect(
+      prints(
+        "two-layouts",
+        [
+          "type K = { s: string }",
+          "const ks: K[] = []",
+          "const w = { s: \"a\", n: 1 }",
+          "ks.push(w)",
+          "ks.push({ s: \"b\" })",
+          "let t = \"\"",
+          "for k in ks { t = t + k.s }",
+          "w.s = \"c\"",
+          "for k in ks { t = t + k.s }",
+          "print(t)",
+        ],
+      ),
+    ).toEqual(
+      "abcb",
+    )
+  },
+)
+
+it("joins text in a walk that ends before its type is known", () => {
+  expect(
+    prints(
+      "text-in-a-round",
+      [
+        "const c = \"a\"",
+        "const o = []",
+        "o.push(true)",
+        "o[0] = o[0]",
+        "if true { print(c + c) }",
+      ],
+    ),
+  ).toEqual(
+    "aa",
+  )
+})
+
+it(
+  "gives an empty list the small integers of the list it is joined with",
+  () => {
+    expect(
+      prints(
+        "open-small",
+        [
+          "const xs = []",
+          "const b: u8[] = [1, 2]",
+          "const c = xs + b",
+          "print(c[1])",
+          "xs.push(255)",
+          "print(xs[0])",
+        ],
+      ),
+    ).toEqual(
+      "2 255",
+    )
+  },
+)
+
+it(
+  "lets a number written out raise an empty list inside a record of a list",
+  () => {
+    expect(
+      prints(
+        "open-inside",
+        [
+          "const xs = []",
+          "xs.push({ a: 1, l: [] })",
+          "xs[0].l.push(0.5)",
+          "xs.push({ a: 2, l: [1] })",
+          "print(xs[0].l[0])",
+          "print(xs[1].l[0] / 2)",
+        ],
+      ),
+    ).toEqual(
+      "0.5 0.5",
+    )
+  },
+)
+
+it("reads the type of a variable or a field with `typeof`", () => {
+  expect(
+    prints(
+      "typeof",
+      [
+        "const r = { a: [1.5] }",
+        "let e: (typeof r.a)[] = [r.a]",
+        "print(e[0][0])",
+        "let n = 1",
+        "const m: typeof n = n",
+        "function g(x: i64): i64 { return x }",
+        "print(g(n))",
+        "print(m)",
+      ],
+    ),
+  ).toEqual(
+    "1.5 1 1",
+  )
+  expect(wrong("const c = 1\ntype T = typeof c\nconst t: T = 1")).toEqual(
+    "not built yet: a value of this type",
   )
 })
