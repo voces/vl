@@ -80,6 +80,8 @@ export type Binding = {
   made: Made | null,
   // Where it holds nothing yet, being read out of a list still open: the name of that part, or -1.
   open: i32,
+  // The place in `Walk.names` of the binding that it hides, or -1.
+  hides: i32,
 }
 
 export function binding(
@@ -107,6 +109,7 @@ export function binding(
     ahead: false,
     made: null,
     open: -1,
+    hides: -1,
   }
 }
 
@@ -166,6 +169,8 @@ export type Walk = {
   m: Module,
   b: Builder,
   names: Binding[],
+  // Where the binding that each name means now stands in `names`, or -1.
+  latest: {[string]: i32},
   // Where the innermost block's names begin.
   block: i32,
   // How many blocks are open.
@@ -239,6 +244,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     m: i.home,
     b: newBuilder(i.result),
     names: [],
+    latest: Map(),
     block: 0,
     depth: 0,
     result: i.result,
@@ -819,12 +825,15 @@ export function isBool(w: Walk, t: i32): boolean {
 }
 
 export function bindingOf(w: Walk, name: string): Binding | null {
-  let i = w.names.length - 1
-  while i >= 0 {
-    if w.names[i].name == name { return w.names[i] }
-    i -= 1
-  }
-  return null
+  const at = w.latest[name] ?? -1
+  return if at < 0 { null } else { w.names[at] }
+}
+
+// Makes its name mean `b` until the innermost scope ends.
+export function bringIn(w: Walk, b: Binding) {
+  b.hides = w.latest[b.name] ?? -1
+  w.latest[b.name] = w.names.length
+  w.names.push(b)
 }
 
 // `node` without the parentheses around it.
@@ -875,7 +884,11 @@ export function scoped(w: Walk, build: () => void) {
   build()
   w.depth -= 1
   while w.full.length > full { w.full.pop() }
-  while w.names.length > names { w.names.pop() }
+  while w.names.length > names {
+    const b = w.names[w.names.length - 1]
+    w.latest[b.name] = b.hides
+    w.names.pop()
+  }
   w.block = block
 }
 
