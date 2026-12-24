@@ -2,11 +2,13 @@
 // one program. Each binds its callee's parameter hole at an `i64`; where the program is refused,
 // the driver compiles it again from its parse with some of those holes out, at an `i32`.
 
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 
 // A literal argument node → the parameter hole it may take an `i64` for, "" for a `const` read
 // there: a fact of one parse.
 let lwHoleOf: {[i32]: string} = Map()
+// A hole → the function whose parameter it is.
+let lwDeclOf: {[string]: i32} = Map()
 // The holes out.
 let lwOut: {[string]: boolean} = Map()
 // Whether a hole out is bound at an `i64 | null` the body delivers it to, as a name's is.
@@ -21,7 +23,9 @@ const LW_PROVE = 4 // `lwTrial` is put back, and the other holes out stay out
 const LW_DONE = 5
 let lwStep = LW_START
 let lwHoles: string[] = []
-// The refusals with every hole in, and with every hole out: the latter are no hole's doing.
+// The refusals with every hole not yet judged in, and with every hole out. A guess rests on the
+// former alone, since two holes that must agree are refused where one is out; the latter are no
+// hole's doing.
 let lwFirst: string[] = []
 let lwBase: string[] = []
 // The holes whose place among the `i64`s ends one of `lwBase`, and whether the last search gave one.
@@ -32,6 +36,7 @@ let lwKeeps = false
 let lwSet: string[] = []
 let lwParts: string[][] = []
 let lwSplit = 1
+let lwByDecl = false
 let lwFound = false
 // Each hole pooled has a word, a set of `lwPools` pools all of one odd size. A refusal in exactly the
 // pools of a hole's word is most likely that hole's, wherever it stands: a guess, which says only
@@ -48,6 +53,7 @@ let lwBack = false
 // Starts a program, and a compile whose parse is another.
 export function widthsReset() {
   lwHoleOf = Map()
+  lwDeclOf = Map()
   lwOut = Map()
   lwNull = false
   lwStep = LW_START
@@ -59,6 +65,7 @@ export function widthsReset() {
   lwSet = []
   lwParts = []
   lwSplit = 1
+  lwByDecl = false
   lwFound = false
   lwPools = 0
   lwPool = 0
@@ -69,7 +76,10 @@ export function widthsReset() {
   lwBack = false
 }
 
-export function litWideNote(a: i32, hole: string) { lwHoleOf[a] = hole }
+export function litWideNote(a: i32, hole: string, decl: i32) {
+  lwDeclOf[hole] = decl
+  return lwHoleOf[a] = hole
+}
 export function litWideNoted(a: i32): boolean { return lwHoleOf.has(a) }
 
 // Whether literal argument `a` binds `hole` at an `i64`.
@@ -121,7 +131,7 @@ function widthsNext(bad: string[]): boolean {
     }
     if fits && lwHoles.length < 2 { return widthsProve() }
     if lwHoles.length == 0 { return false }
-    return if widthsBased(lwFirst) { widthsLast() } else { widthsSplit(1) }
+    return if widthsBased(lwFirst) { widthsLast() } else { widthsSplit(1, false) }
   }
   if lwStep == LW_POOL {
     for r in bad { lwSeen[r] = (lwSeen[r] ?? 0) | 1 << lwPool }
@@ -131,10 +141,10 @@ function widthsNext(bad: string[]): boolean {
   if lwStep == LW_REST {
     if fits { return widthsProve() }
     if lwHoles.length == 0 || widthsBased(bad) { return false }
-    if !lwKeeps { return widthsSplit(1) }
+    lwFirst = bad
+    if !lwKeeps { return widthsSplit(1, false) }
     // What every other hole out leaves is asked again, with those kept in.
     lwKeeps = false
-    lwFirst = bad
     lwStep = LW_ALL
     return widthsOut(lwHoles)
   }
@@ -177,9 +187,10 @@ function widthsOut(holes: string[]): boolean {
   return true
 }
 
-// Pools the holes in `n` parts, each with the others out: two holes a call refuses alike, its
+// Pools the holes, those of one function together where `byDecl`, in `n` parts, each with the others out: two holes a call refuses alike, its
 // neighbours, are read apart.
-function widthsSplit(n: i32): boolean {
+function widthsSplit(n: i32, byDecl: boolean): boolean {
+  lwByDecl = byDecl
   lwSplit = n
   lwFound = false
   lwParts = []
@@ -203,14 +214,28 @@ function widthsPools(): boolean {
   lwPools = 0
   lwSeen = Map()
   lwWords = []
-  while lwWords.length < lwSet.length {
+  const decls: i32[] = []
+  if lwByDecl {
+    for h in lwSet {
+      const d = lwDeclOf[h] ?? -1
+      if !i32ListHas(decls, d) { decls.push(d) }
+    }
+  }
+  const need = if lwByDecl { decls.length } else { lwSet.length }
+  let all: i32[] = []
+  while all.length < need {
     lwPools = lwPools + 1
-    lwWords = []
+    all = []
     for w in 0 until 1 << lwPools {
       let size = 0
       for b in 0 until lwPools { size = size + (w >> b & 1) }
-      if size == (lwPools / 2 | 1) { lwWords.push(w) }
+      if size == (lwPools / 2 | 1) { all.push(w) }
     }
+  }
+  for h, i in lwSet {
+    lwWords.push(
+      all[if lwByDecl { i32ListIndexOf(decls, lwDeclOf[h] ?? -1) } else { i }],
+    )
   }
   return widthsPoolIn()
 }
@@ -233,7 +258,9 @@ function widthsRead(): boolean {
   const words: i32[] = []
   const ends: i32[] = []
   for r in lwSeen.keys() {
-    if !strListHas(lwBase, r) { words.push(lwSeen[r] ?? 0) }
+    if strListHas(lwFirst, r) && !strListHas(lwBase, r) {
+      words.push(lwSeen[r] ?? 0)
+    }
   }
   for r in lwBase { ends.push((1 << lwPools) - 1 - (lwSeen[r] ?? 0)) }
   widthsOut(lwSet)
@@ -255,7 +282,10 @@ function widthsRead(): boolean {
     for h in lwHoles { lwOut.delete(h) }
     return true
   }
-  if lwSplit < 4 && lwSplit < lwHoles.length { return widthsSplit(lwSplit * 2) }
+  if !lwByDecl && lwSplit == 1 { return widthsSplit(1, true) }
+  if lwSplit < 4 && lwSplit < lwHoles.length {
+    return widthsSplit(lwSplit * 2, false)
+  }
   if lwBase.length > 0 { return widthsLast() }
   lwStep = LW_REST
   widthsOut(lwHoles)

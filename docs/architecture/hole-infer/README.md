@@ -249,10 +249,9 @@ of its holes.
    callee's row is an `i64` or `i64 | null` ([§T9.5a](../../spec/functions.md#t9-5a)). No row
    records a use that needs an `i32`: a refused program is compiled again from its parse with fewer
    such holes (`compiler/check_literal_width.vl:widthsOwed`). All are out first, for the refusals no
-   width causes. Then each hole is in for its own set of a few compiles; a refusal in exactly those
-   makes it a suspect, and halving finds what no set names. A suspect stays out only where the
-   program is refused with it alone put back. Each program resets the search, not the per-compile
-   registry.
+   width causes; then each hole is in for its own set of a few compiles, and a refusal in exactly
+   those guesses it. A hole stays out only where the accepted program is refused with it alone put
+   back. Each program resets the search, not the per-compile registry.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
