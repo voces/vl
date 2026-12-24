@@ -1,6 +1,7 @@
 // The walk of a program: each module's declarations and top level, and each function that a call
 // asked for.
 
+import { Fault, Spot, faultAt } from "./asked"
 import {
   FuncDecl,
   ImportDecl,
@@ -17,7 +18,6 @@ import {
   nodeAt,
 } from "../ast"
 import {
-  Fault,
   Import,
   Instance,
   Instances,
@@ -36,7 +36,6 @@ import {
 } from "./record"
 import { startsWith } from "std:str"
 import { leftBelow, orderStart } from "./order"
-import { earlyWords } from "./words"
 import { newSolve, settle, unsettled } from "./solve"
 import {
   BOOL,
@@ -229,17 +228,7 @@ function madeBy(
     && start.faults.length == 0
     && m.made.every((i) => i.faults.length == 0)
   const e = if sound { orderStart(run, m, start, count, entry) } else { null }
-  if e != null {
-    m.faults.push(
-      if e.why != null && e.why.what == "unwalked" { {
-        what: "unbuilt",
-        node: e.at,
-        tok: -1,
-        types: [],
-        text: "a call, before a variable has its value, that reaches a function which only unreached code calls",
-      } } else { { what: "early", node: e.at, tok: -1, types: [], text: earlyWords(e) } },
-    )
-  }
+  if e != null { m.faults.push(e) }
   checkDefaults(run, m, start)
 }
 
@@ -256,11 +245,8 @@ function checkDefaults(run: Run, m: Module, start: Instance) {
       if takes(w, cell, sig.params[p]) { continue }
       m.faults.push(
         {
-          what: "expected",
-          node: d,
-          tok: -1,
-          types: [sig.params[p], cell.result],
-          text: "",
+          asked: { q: "expected", to: sig.params[p], from: cell.result, name: "" },
+          at: { node: d, tok: -1 },
         },
       )
     }
@@ -312,9 +298,7 @@ function declared(run: Run, s: Source): Module {
       { names: m.names, vars: Map(), problems, reading: m.reading },
     )
     for w in problems {
-      m.faults.push(
-        { what: "annotation", node: d.declAt, tok: -1, types: [], text: w.text },
-      )
+      m.faults.push(faultAt(d.declAt, { q: "annotation", name: w.text }))
     }
   }
   return m
@@ -336,11 +320,8 @@ function checkImports(run: Run, m: Module, s: Source) {
       const at = importOf(m, x.local)
       m.faults.push(
         {
-          what: "unbuilt",
-          node: if at.node < 0 { m.root } else { at.node },
-          tok: at.tok,
-          types: [],
-          text: what,
+          asked: { q: "unbuilt", name: what },
+          at: { node: if at.node < 0 { m.root } else { at.node }, tok: at.tok },
         },
       )
       return
@@ -354,11 +335,8 @@ function checkImports(run: Run, m: Module, s: Source) {
     const at = importOf(m, x.local)
     m.faults.push(
       {
-        what: if both { "unbuilt" } else { "redeclared" },
-        node: at.node,
-        tok: at.tok,
-        types: [],
-        text: if both { "functions of one name from two modules" } else { x.local },
+        asked: if both { { q: "unbuilt", name: "functions of one name from two modules" } } else { { q: "redeclared", name: x.local } },
+        at,
       },
     )
   }
@@ -380,7 +358,7 @@ function isFunction(run: Run, x: Import): boolean {
 }
 
 // The last import of `m` that names `local`, and the name's token.
-function importOf(m: Module, local: string): { node: i32, tok: i32 } {
+function importOf(m: Module, local: string): Spot {
   const out = { node: -1, tok: -1 }
   for at in statementsOf(m) {
     const n = nodeAt(at)
@@ -528,9 +506,7 @@ function declareTop(m: Module, node: i32) {
     const params = declGpParamsOf(node)
     if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
     if m.imports.has(name) {
-      m.faults.push(
-        { what: "redeclared", node, tok: -1, types: [], text: name },
-      )
+      m.faults.push(faultAt(node, { q: "redeclared", name }))
       return
     }
     m.names.decls[name] = {
@@ -543,7 +519,7 @@ function declareTop(m: Module, node: i32) {
   }
   const again = m.imports.has(name) || n is FuncDecl && m.tops.has(name)
   if again {
-    m.faults.push({ what: "redeclared", node, tok: -1, types: [], text: name })
+    m.faults.push(faultAt(node, { q: "redeclared", name }))
     return
   }
   m.tops[name] = node

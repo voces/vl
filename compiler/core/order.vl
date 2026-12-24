@@ -22,7 +22,7 @@ import {
 import { Event, Instance, Module } from "./record"
 import { walkInstance } from "./stmts"
 import { Run } from "./values"
-import { Early, Why, WhyKind } from "./words"
+import { AskedEarly, Fault, Why, WhyKind, faultAt } from "./asked"
 
 // A variable that has no value where the start begins, and the event that declares it, in step `step`.
 // It has one from there on, unless it is `bare`: declared with none. `last` is the last event that may
@@ -103,7 +103,7 @@ export function orderStart(
   start: Instance,
   base: i32,
   entry: boolean,
-): Early | null {
+): Fault | null {
   const seen: {[string]: boolean} = Map()
   const left = leftBelow(run, m)
   while true {
@@ -163,7 +163,7 @@ export function orderStart(
 // ── asking ──────────────────────────────────────────────────────────────────
 
 // What is wrong, and the first declaration that moves, as what would be wrong if it didn't.
-type Found = { why: Early | null, first: Early | null }
+type Found = { why: Fault | null, first: Fault | null }
 
 // Looks for a use of a variable before its value, and notes in `a.mv` what must move.
 function ask(a: Asking): Found {
@@ -254,14 +254,20 @@ function calleeOf(a: Asking, e: Event): i32 {
 }
 
 // Refuses `e`, which leads to `x`, a call of a function that no walk has gone through, where a variable has no value yet.
-function unwalked(a: Asking, x: Event, e: Event, k: i32): Early | null {
+function unwalked(a: Asking, x: Event, e: Event, k: i32): Fault | null {
   // A function of another module uses only what that leaves without one.
   if a.left.length == 0 && !startsWith(x.key, a.start.home.key + "#") {
     return null
   }
   for _key, l in a.late {
     if isLate(l, e, k) {
-      return early(a, null, e, [], false, because("unwalked", -1, ""))
+      return faultAt(
+        e.node,
+        {
+          q: "unbuilt",
+          name: "a call, before a variable has its value, that reaches a function which only unreached code calls",
+        },
+      )
     }
   }
   return null
@@ -416,7 +422,7 @@ function look(
   k: i32,
   step: i32,
   found: Found,
-): Early | null {
+): Fault | null {
   if !reaches(a.far, a, i, k) && !reaches(a.bare, a, i, k) { return null }
   const list = a.run.all.list
   // The function that calls each one here.
@@ -445,25 +451,25 @@ function look(
       const write = x.does == "write"
       const l = if write || x.does == "read" { a.late[x.key] } else { null }
       if l == null || !isLate(l, e, k) || l.bare && write { continue }
-      const wrong = (why: Why | null): Early => {
+      const wrong = (writes: boolean, why: Why | null): Fault => {
         const chain: i32[] = []
         let g = f
         while g >= 0 {
           chain.push(g)
           g = by[g] ?? -1
         }
-        return early(a, l, e, chain.reverse(), write, why)
+        return early(a, l, e, chain.reverse(), writes, why)
       }
-      if l.bare || write { return wrong(null) }
+      if l.bare || write { return wrong(write, null) }
       const changers = changersOf(a, l.key)
-      if changers != null && changers[i] {
-        const w = wrong(null)
-        w.write = true
-        return w
-      }
+      if changers != null && changers[i] { return wrong(true, null) }
       if a.mv.needs.has(l.step) { continue }
-      if !canMove(a, l.step, e, k, step) { return wrong(a.mv.stuck[l.step]) }
-      if found.first == null { found.first = wrong(because("told", -1, "")) }
+      if !canMove(a, l.step, e, k, step) {
+        return wrong(write, a.mv.stuck[l.step])
+      }
+      if found.first == null {
+        found.first = wrong(write, because("told", -1, ""))
+      }
     }
   }
   return null
@@ -471,24 +477,27 @@ function look(
 
 function early(
   a: Asking,
-  l: Late | null,
+  l: Late,
   e: Event,
   chain: i32[],
   write: boolean,
   why: Why | null,
-): Early {
-  const key = if l == null { e.key } else { l.key }
+): Fault {
   const list = a.run.all.list
-  return {
-    name: nameOf(key),
-    decl: if l == null { -1 } else { l.node },
-    at: if e.does == "end" { list[chain[0]].decl } else { e.node },
+  const asked: AskedEarly = {
+    q: "early",
+    name: nameOf(l.key),
+    decl: l.node,
     after: e.does == "end",
     by: chain.map((i) => nameOf(list[i].key)),
-    bare: l != null && l.bare,
+    bare: l.bare,
     write,
     why,
   }
+  return faultAt(
+    if e.does == "end" { list[chain[0]].decl } else { e.node },
+    asked,
+  )
 }
 
 // The name in the key of a variable or an instance.
