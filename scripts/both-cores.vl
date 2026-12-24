@@ -1,0 +1,657 @@
+// Every program of the repository on both cores: which are right, refused, wrong or accepted by mistake.
+// Kind: ratchet
+// Siblings: tests/vl-oracle grades the same cases on today's core, stage by stage
+//
+//     vl run scripts/both-cores.vl [-- flags]
+//
+// Runs tests/cases, the benchmarks, std's test files and some of the compiler's modules on
+// `VL_CORE=new` (the tooling compiler, built from this tree when it changed) and grades each by what
+// it declares (`scripts/lib/core-grade.vl`). A program that declares no output runs on today's core
+// (`build/vl-compiler.wasm`) too, and has to do the same. Answers are kept in `build/both-cores/`,
+// so a program runs again only when it, the compiler, the host or std changed.
+//
+//   --both            run and grade every program on today's core as well
+//   --check           exit 1 when a program of right.txt isn't right, or one that known.txt
+//                     doesn't name is wrong, accepted, invalid, crashing or endless
+//   --if-touched      with --check: do nothing when the branch changes nothing the new core uses
+//   --accept          write right.txt again from this run
+//   --only P          the programs whose name starts with P
+//   --list V[:CAUSE]  the names with verdict V, and only those whose causes hold CAUSE
+//   --why NAME        what the new core and today's did with one program
+//   --out F           every program with its verdict and causes, tab-separated
+//   --against F       what moved since the run that wrote F with `--out`
+//   --page F          the counts by chapter, as markdown
+//   --new W           a tooling compiler to use in place of this tree's
+//   --today W         the same for today's core
+//
+// `scripts/both-cores/right.txt` holds the programs the new core gets right, one a line. known.txt
+// holds the exceptions: name, verdict and reason, tab-separated.
+
+import { programArgs } from "std:args"
+import { find, includes, sorted } from "std:array"
+import { JsonError, parseJson } from "std:json"
+import { exit } from "std:process"
+import {
+  endsWith,
+  join,
+  replaceAll,
+  split,
+  startsWith,
+  toUpperAscii,
+  trim,
+} from "std:str"
+import { Utf8Error } from "std:utf8"
+import { JsonMap, die, envOr, exists } from "./lib/common"
+import {
+  Answer,
+  Grade,
+  NEVER,
+  Program,
+  VERDICTS,
+  answerOf,
+  gradeOf,
+} from "./lib/core-grade"
+import { spawn, strField, writeText } from "./lib/corpus"
+import {
+  EXPECTED_DIVERGENCES,
+  oracleCases,
+  trapReasons,
+} from "./lib/corpus-oracle"
+import {
+  Wave,
+  parseCaseDirectives,
+  rawText,
+  roundRobin,
+  runWaves,
+  spawnJobs,
+  tierOf,
+  walkVl,
+} from "./lib/directives"
+
+const VL = envOr("VL_BIN", "scripts/vl-host/target/release/vl")
+const KEPT = "build/both-cores"
+const RIGHT = "scripts/both-cores/right.txt"
+const KNOWN = "scripts/both-cores/known.txt"
+
+// Seconds a program may take, compile and run: a case, and a benchmark or a compiler module.
+const SHORT = "10"
+const LONG = "300"
+// Programs one process runs.
+const BATCH = 200
+
+// The compiler's modules that stand for its source, smallest first.
+const MODULES = [
+  "ast", "parser", "check_init_order", "check_call_resolve", "typecheck",
+  "entry_tooling",
+]
+
+// The chapter of the plan that builds what "not built yet: <key>" names.
+const CHAPTER_OF = Map()
+for c in [
+  "a type parameter", "this method of a list", "an equality of lists",
+  "a list of several types", "a list that holds itself",
+  "a loop over a value of this type", "a type argument", "a spread",
+  "a print of this type", "undeclared identifier 'Map'",
+  "undeclared identifier 'Set'",
+] {
+  CHAPTER_OF[c] = 3
+}
+for c in [
+  "a value of this type", "a type test", "null", "a function value",
+  "a call of a value", "a cast", "a value of several types",
+  "an `if` with no `else` as a value", "a block's value",
+  "a function inside another", "a type inside a function",
+  "a field of a value of several types", "a field that a test found",
+  "a function that may end with no value", "a write to a part of a value",
+] {
+  CHAPTER_OF[c] = 4
+}
+for c in [
+  "a method of std", "an import", "a number in a string",
+  "a variable that functions share", "an operator for a type", "an intrinsic",
+] {
+  CHAPTER_OF[c] = 5
+}
+
+type Row = { p: Program, now: Grade, before: Grade, did: Answer, was: Answer }
+
+function program(
+  name: string,
+  path: string,
+  want: string,
+  text: string,
+): Program {
+  return { name, path, want, d: parseCaseDirectives(""), text }
+}
+
+// The meta key of a benchmark's expected output: `expect`, and `expectOptFast` for `opt-fast.vl`.
+function expectKey(stem: string): string {
+  if stem == "main" { return "expect" }
+  let key = "expect"
+  for part in split(stem.replaceAll("_", "-"), "-") {
+    key = key + toUpperAscii(part.slice(0, 1)) + part.slice(1, part.length)
+  }
+  return key
+}
+
+function benches(out: Program[]) {
+  for f in walkVl(".", "bench") {
+    const at = f.lastIndexOf("/")
+    const meta = f.slice(0, at) + "/meta.json"
+    if !exists(meta) { continue }
+    const m = parseJson(rawText(meta))
+    if m is JsonError || !(m is JsonMap) || strField(m, "void") != "" {
+      continue
+    }
+    const own = strField(m, expectKey(f.slice(at + 1, f.length - 3)))
+    const text = if own != "" { own } else { strField(m, "expect") }
+    out.push(program(f, f, "text", text))
+  }
+}
+
+function programs(only: string): Program[] {
+  const out: Program[] = []
+  for c in oracleCases("tests/cases") {
+    if EXPECTED_DIVERGENCES[c.name] != null { continue }
+    const d = parseCaseDirectives(rawText(c.entry))
+    const tier = tierOf(d)
+    if tier == "" || d.skip != null || d.noInstantiate.length > 0 { continue }
+    out.push({ name: c.name, path: c.entry, want: tier, d, text: "" })
+  }
+  benches(out)
+  for f in walkVl(".", "tests/vl") {
+    if startsWith(f, "tests/vl/std_") && endsWith(f, ".test.vl") {
+      out.push(program(f, f, "suite", ""))
+    }
+  }
+  for m in MODULES {
+    out.push(program("compiler/\{m}.vl", "compiler/\{m}.vl", "compiles", ""))
+  }
+  return if only == "" { out } else { out.filter((p) => startsWith(p.name, only)) }
+}
+
+function shell(cmd: string): string {
+  const r = spawn("sh", ["-c", cmd])
+  if r.code != 0 { die("both-cores: `\{cmd}` failed: \{r.err}", 2) }
+  return trim(r.out)
+}
+
+const LIST_VL = "find compiler std -name '*.vl' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16"
+
+// The tooling compiler of this tree.
+function tooling(today: string): string {
+  const key = shell(
+    "{ \{LIST_VL}; sha256sum < \{today}; } | sha256sum | cut -c1-16",
+  )
+  const w = "\{KEPT}/tooling-\{key}.wasm"
+  if exists(w) { return w }
+  print("building the tooling compiler (about two minutes)")
+  shell(
+    "rm -f \{KEPT}/tooling-*.wasm && \{VL} build compiler/entry_tooling.vl --compiler \{today} -o \{w}.part && mv \{w}.part \{w}",
+  )
+  return w
+}
+
+// Whether the branch or the working tree changes a file the new core is built from or graded by.
+// Today's checker and what only it feeds are left out.
+function touched(): boolean {
+  const base = spawn("git", ["merge-base", "HEAD", "origin/master"])
+  if base.code != 0 { return true }
+  const files = shell(
+    "{ git diff --name-only \{trim(base.out)}; git ls-files --others --exclude-standard; } | grep -E '^(compiler|std|scripts/vl-host)/|^scripts/(both-cores|lib/core-grade)' | grep -vE '^compiler/(check|elab|fnrep|inst|mono|typecheck)' | head -1",
+  )
+  return files != ""
+}
+
+const ALL = "every case"
+
+// Each source file of the programs, with its hash, and the hash of all cases together at `ALL`.
+function hashes(): Map<string, string> {
+  const out: Map<string, string> = Map()
+  const text = shell(
+    "find tests/cases bench tests/vl compiler -name '*.vl' -type f -print0 | xargs -0 sha256sum",
+  )
+  for l in split(text, "\n") { out[l.slice(66, l.length)] = l.slice(0, 16) }
+  out[ALL] = shell(
+    "find tests/cases -name '*.vl' -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16",
+  )
+  return out
+}
+
+// What `p`'s answer rests on: its own files, or every case for one that imports a file beside it.
+function sourceKey(p: Program, hash: Map<string, string>): string {
+  if p.want == "compiles" || p.want == "suite" { return "with the compiler" }
+  if endsWith(p.name, "/") {
+    const dir = p.path.slice(0, p.path.lastIndexOf("/"))
+    return join(walkVl(".", dir).map((f) => hash[f] ?? ""), "")
+  }
+  const own = !rawText(p.path).includes("from \".")
+  return hash[if own { p.path } else { ALL }] ?? ""
+}
+
+function answerPath(dir: string, p: Program): string {
+  return dir + "/out/" + replaceAll(p.path, "/", "__")
+}
+
+// Runs `ps`, and again without the first when a process dies on it, whose answer is its `.died`.
+function runAll(
+  dir: string,
+  core: string,
+  wasm: string,
+  ps: Program[],
+  limit: string,
+) {
+  let left = ps
+  while left.length > 0 {
+    const waves: Wave[] = []
+    const groups = roundRobin(
+      left.map((p) => p.path),
+      (left.length + BATCH - 1) / BATCH,
+    )
+    for g in groups {
+      waves.push(
+        {
+          prefix: "\{dir}/wave\{waves.length}",
+          argv: [
+            "env",
+            "VL_NO_CACHE=compile",
+            "NO_COLOR=1",
+            "VL_CORE=\{core}",
+            VL,
+            "run",
+            "--batch",
+            "--concise",
+            "--key-by-path",
+            "--case-timeout",
+            limit,
+            "--out-dir",
+            dir + "/out",
+            "--compiler",
+            wasm,
+            ...g,
+          ],
+        },
+      )
+    }
+    const why = runWaves(dir, waves, spawnJobs())
+    if why != "" { die("both-cores: " + why, 2) }
+    const missing = left.filter((p) => !exists(answerPath(dir, p) + ".out"))
+    if missing.length == left.length && left.length > 1 {
+      die("both-cores: no program ran: " + rawText(dir + "/wave0.stderr"), 2)
+    }
+    const dead: Program[] = []
+    for g in groups {
+      for f in g {
+        const p = missing.find((m) => m.path == f)
+        if p == null { continue }
+        writeText(answerPath(dir, p) + ".died", "")
+        dead.push(p)
+        break
+      }
+    }
+    left = missing.filter((p) => !includes(dead, p))
+  }
+}
+
+// What each of `ps` did on `wasm`'s core, from `build/both-cores/` where nothing it rests on changed.
+function answers(
+  core: string,
+  wasm: string,
+  ps: Program[],
+  hash: Map<string, string>,
+): Answer[] {
+  const key = shell(
+    "{ sha256sum < \{wasm}; sha256sum < \{VL}; find std -name '*.vl' | LC_ALL=C sort | xargs sha256sum; echo \{SHORT}; } | sha256sum | cut -c1-16",
+  )
+  const dir = "\{KEPT}/\{core}-\{key}"
+  shell(
+    "mkdir -p \{dir}/out && touch \{dir} && ls -dt \{KEPT}/\{core}-* | tail -n +4 | xargs rm -rf",
+  )
+  const index = Map()
+  for l in split(rawText(dir + "/index.tsv"), "\n") {
+    const t = l.indexOf("\t")
+    if t > 0 { index[l.slice(0, t)] = l.slice(t + 1, l.length) }
+  }
+  const stale: Program[] = []
+  const keys = Map()
+  for p in ps {
+    const k = sourceKey(p, hash)
+    keys[p.name] = k
+    if index[p.name] != k { stale.push(p) }
+  }
+  if stale.length > 0 {
+    print("running \{stale.length} programs on \{core}'s core")
+    const at: string[] = stale.map((p) => answerPath(dir, p))
+    writeText(
+      dir + "/stale",
+      join(at.map((a) => "\{a}.out\n\{a}.err\n\{a}.died"), "\n") + "\n",
+    )
+    shell("xargs rm -f < \{dir}/stale")
+    const long = (p: Program) => p.want == "text" || p.want == "compiles"
+    runAll(dir, core, wasm, stale.filter((p) => !long(p)), SHORT)
+    runAll(dir, core, wasm, stale.filter(long), LONG)
+    for p in stale {
+      const k = keys[p.name]
+      if k != null { index[p.name] = k }
+    }
+    let text = ""
+    for n in index { text = text + n + "\t" + (index[n] ?? "") + "\n" }
+    writeText(dir + "/index.tsv", text)
+  }
+  const reasons = trapReasons(".")
+  return ps.map((p) => {
+    const a = answerPath(dir, p)
+    if exists(a + ".died") {
+      return { end: "crash", out: "", reason: "the process died", faults: [] }
+    }
+    const err = if exists(a + ".err") { rawText(a + ".err") } else { null }
+    return answerOf(reasons, rawText(a + ".out"), err)
+  })
+}
+
+// ── reports ───────────────────────────────────────────────────────────────────────────
+
+const GROUPS = [
+  "should run", "should be refused", "known bugs", "std's test files",
+  "the compiler's modules",
+]
+
+function groupOf(p: Program): i32 {
+  return match p.want {
+    "reject" => 1
+    "known" | "emit-reject" => 2
+    "suite" => 3
+    "compiles" => 4
+    _ => 0
+  }
+}
+
+function tally(rows: Row[], of: (Row) => string): Map<string, i32> {
+  const out: Map<string, i32> = Map()
+  for r in rows {
+    const k = of(r)
+    out[k] = (out[k] ?? 0) + 1
+  }
+  return out
+}
+
+function byCount(m: Map<string, i32>): string[] {
+  const names: string[] = []
+  for k in m { names.push(k) }
+  return sorted(
+    names,
+    (a, b) => (m[a] ?? 0) > (m[b] ?? 0) || (m[a] == m[b] && a < b),
+  )
+}
+
+function line(counts: Map<string, i32>): string {
+  const out: string[] = []
+  for v in VERDICTS {
+    const n = counts[v] ?? 0
+    if n > 0 { out.push("\{v} \{n}") }
+  }
+  return join(out, ", ")
+}
+
+function summary(rows: Row[], both: boolean) {
+  for g in 0 until GROUPS.length {
+    const mine = rows.filter((r) => groupOf(r.p) == g)
+    if mine.length == 0 { continue }
+    print("\{GROUPS[g]}, \{mine.length}")
+    print("  new core:   " + line(tally(mine, (r) => r.now.verdict)))
+    if both && g < 3 {
+      print("  today's:    " + line(tally(mine, (r) => r.before.verdict)))
+    }
+  }
+}
+
+function waits(r: Row): boolean {
+  return r.now.verdict == "not built" || r.now.verdict == "refused"
+}
+
+function chapterOf(g: Grade): i32 {
+  let last = 0
+  for c in g.causes {
+    const k = CHAPTER_OF[c] ?? 9
+    if k > last { last = k }
+  }
+  return last
+}
+
+function pageOf(rows: Row[], head: string): string {
+  const run = rows.filter((r) => groupOf(r.p) == 0)
+  const chapters = tally(run.filter(waits), (r) => "\{chapterOf(r.now)}")
+  let out = "# How far the new core is\n\n\{head}\n\n"
+    + "| Programs | All | Right | Not built | Refused | Other words | Other error | Wrong or accepted | Crash, no end | No answer known |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+  for g in 0 until GROUPS.length {
+    const mine = rows.filter((r) => groupOf(r.p) == g)
+    const n = tally(mine, (r) => r.now.verdict)
+    const of = (v: string) => n[v] ?? 0
+    out = out
+      + "| \{GROUPS[g]} | \{mine.length} | \{of("right")} | \{of("not built")} | \{of("refused")} | \{of("other words")} | \{of("other error")} | \{of("wrong") + of("accepted") + of("invalid")} | \{of("crash") + of("no end")} | \{of("open")} |\n"
+  }
+  out = out
+    + "\n## What the programs that should run wait for\n\nBy the last chapter a program needs.\n\n| Chapter | Programs |\n|---|---:|\n"
+  for c in ["3", "4", "5", "9"] {
+    const name = if c == "9" { "none named" } else { c }
+    out = out + "| \{name} | \{chapters[c] ?? 0} |\n"
+  }
+  const all: Map<string, i32> = Map()
+  const alone = Map()
+  for r in run {
+    if !waits(r) { continue }
+    for c in r.now.causes {
+      all[c] = (all[c] ?? 0) + 1
+      if r.now.causes.length == 1 { alone[c] = (alone[c] ?? 0) + 1 }
+    }
+  }
+  out = out
+    + "\n## Causes\n\n\"Only this\" counts the programs that name nothing else, though another cause can hide behind it.\n\n| Cause | Chapter | Programs | Only this |\n|---|---|---:|---:|\n"
+  for c in byCount(all).slice(0, 60) {
+    const k = CHAPTER_OF[c]
+    out = out
+      + "| \{replaceAll(c, "|", "\\|")} | \{if k == null { "" } else { "\{k}" }} | \{all[c] ?? 0} | \{alone[c] ?? 0} |\n"
+  }
+  return out
+}
+
+function table(rows: Row[]): string {
+  const out: string[] = []
+  for r in rows {
+    out.push("\{r.p.name}\t\{r.now.verdict}\t" + join(r.now.causes, "; "))
+  }
+  return join(out, "\n") + "\n"
+}
+
+function verdictsIn(file: string): Map<string, string> {
+  if !exists(file) { die("both-cores: no file \{file}", 2) }
+  const out: Map<string, string> = Map()
+  for l in split(rawText(file), "\n") {
+    const cells = split(l, "\t")
+    if cells.length > 1 { out[cells[0]] = cells[1] }
+  }
+  return out
+}
+
+function moved(rows: Row[], file: string) {
+  const was = verdictsIn(file)
+  const steps = tally(
+    rows.filter(
+      (r) => (was[r.p.name] ?? "new program") != r.now.verdict,
+    ),
+    (r) => (was[r.p.name] ?? "new program") + " -> " + r.now.verdict,
+  )
+  print("moved since \{file}:")
+  for s in byCount(steps) { print("  \{s}: \{steps[s] ?? 0}") }
+  for r in rows {
+    if was[r.p.name] == "right" && r.now.verdict != "right" {
+      print(
+        "  was right: \{r.p.name}: \{r.now.verdict}: " + join(r.now.causes, "; "),
+      )
+    }
+  }
+}
+
+function linesOf(file: string): string[] {
+  return split(rawText(file), "\n").filter(
+    (l) => l != "" && !startsWith(l, "#"),
+  )
+}
+
+// The programs that break the rule of `--check`.
+function broken(rows: Row[]): string[] {
+  const right = Map()
+  for n in linesOf(RIGHT) { right[n] = true }
+  const known = Map()
+  for l in linesOf(KNOWN) {
+    const cells = split(l, "\t")
+    if cells.length < 3 {
+      die("both-cores: \{KNOWN}: a row is name, verdict, reason: \{l}", 2)
+    }
+    known[cells[0]] = cells[1]
+  }
+  const out: string[] = []
+  for r in rows {
+    const v = r.now.verdict
+    const why = "\{r.p.name}: \{v}: " + join(r.now.causes, "; ")
+    if known[r.p.name] == v { continue }
+    if right[r.p.name] != null && v != "right" {
+      out.push("was right: " + why)
+    } else if includes(NEVER, v) {
+      out.push(why)
+    } else if known[r.p.name] != null {
+      out.push("\{r.p.name} is \{v}: take it out of \{KNOWN}")
+    }
+  }
+  return out
+}
+
+function accept(rows: Row[]) {
+  const was = linesOf(RIGHT)
+  const seen = Map()
+  for r in rows {
+    if r.now.verdict == "right" { seen[r.p.name] = true }
+  }
+  const names: string[] = []
+  for n in seen { names.push(n) }
+  writeText(RIGHT, join(sorted(names, (a, b) => a < b), "\n") + "\n")
+  print("\{RIGHT}: \{was.length} programs before, \{names.length} now")
+}
+
+function show(r: Row) {
+  for name in ["new core", "today's core"] {
+    const side = if name == "new core" { r.did } else { r.was }
+    print("== " + name)
+    print(side.end + (if side.reason == "" { "" } else { ": " + side.reason }))
+    for f in side.faults { print("  [\{f.line}:\{f.col}] \{f.text}") }
+    if side.out != "" { print(side.out) }
+  }
+  print("verdict: \{r.now.verdict}, today's \{r.before.verdict}")
+}
+
+function flag(argv: string[], name: string): string {
+  for i in 0 until argv.length - 1 {
+    if argv[i] == name { return argv[i + 1] }
+  }
+  return ""
+}
+
+function main(argv: string[]) {
+  const withValue = [
+    "--only", "--list", "--why", "--out", "--against", "--page", "--new",
+    "--today",
+  ]
+  let i = 0
+  while i < argv.length {
+    if includes(withValue, argv[i]) {
+      i = i + 1
+    } else if !includes(["--check", "--accept", "--both", "--if-touched"], argv[i]) {
+      die("both-cores: unknown argument \{argv[i]}", 2)
+    }
+    i = i + 1
+  }
+  if includes(argv, "--if-touched") && !touched() {
+    print("nothing the new core uses changed")
+    return
+  }
+  shell("mkdir -p \{KEPT}")
+  const why = flag(argv, "--why")
+  const only = if why != "" { why } else { flag(argv, "--only") }
+  const today = if flag(argv, "--today") != "" { flag(argv, "--today") } else { "build/vl-compiler.wasm" }
+  const wasm = if flag(argv, "--new") != "" { flag(argv, "--new") } else { tooling(today) }
+  const hash = hashes()
+  const ps = programs(only)
+  if ps.length == 0 {
+    die("both-cores: no program's name starts with \{only}", 2)
+  }
+  const did = answers("new", wasm, ps, hash)
+  const both = includes(argv, "--both") || why != ""
+  const asks = (p: Program, a: Answer) => p.want != "compiles"
+    && (both
+    || a.end == "no end"
+    || (p.want == "accept" && a.end != "refused")
+    || (p.want == "reject" && a.end == "refused"))
+  const asked: Program[] = []
+  for k in 0 until ps.length {
+    if asks(ps[k], did[k]) { asked.push(ps[k]) }
+  }
+  const told = answers("today", today, asked, hash)
+  const rows: Row[] = []
+  let next = 0
+  for k in 0 until ps.length {
+    const has = asks(ps[k], did[k])
+    const was = if has { told[next] } else { did[k] }
+    if has { next = next + 1 }
+    rows.push(
+      {
+        p: ps[k],
+        now: gradeOf(ps[k], did[k], if has { was } else { null }),
+        before: gradeOf(ps[k], was, null),
+        did: did[k],
+        was,
+      },
+    )
+  }
+  if why != "" {
+    for r in rows { show(r) }
+    return
+  }
+  const list = split(flag(argv, "--list"), ":")
+  if list[0] != "" {
+    for r in rows {
+      const causes = join(r.now.causes, "; ")
+      if r.now.verdict == list[0]
+        && (list.length < 2 || causes.includes(list[1])) {
+        print("\{r.p.name}\t\{causes}")
+      }
+    }
+    return
+  }
+  summary(rows, both)
+  if flag(argv, "--out") != "" { writeText(flag(argv, "--out"), table(rows)) }
+  if flag(argv, "--against") != "" { moved(rows, flag(argv, "--against")) }
+  if flag(argv, "--page") != "" {
+    writeText(
+      flag(argv, "--page"),
+      pageOf(
+        rows,
+        "Written by `vl run scripts/both-cores.vl -- --page` at commit "
+          + shell("git rev-parse --short HEAD")
+          + ".",
+      ),
+    )
+  }
+  if includes(argv, "--accept") { accept(rows) }
+  if includes(argv, "--check") {
+    const bad = broken(rows)
+    for b in bad { print(b) }
+    if bad.length > 0 {
+      print("\{bad.length} programs break the rule; `--why NAME` shows one")
+      exit(1)
+    }
+    print("nothing that was right was lost, and nothing is wrong")
+  }
+}
+
+const given = programArgs()
+main(if given is Utf8Error { [] } else { given })

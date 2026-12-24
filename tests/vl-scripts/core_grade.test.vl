@@ -1,0 +1,104 @@
+// `scripts/lib/core-grade.vl`: what a `vl run --batch --concise` answer says a program did, and the
+// verdict on it.
+
+import { expect, it } from "std:test"
+import { Program, answerOf, gradeOf } from "../../scripts/lib/core-grade"
+import { trapReasons } from "../../scripts/lib/corpus-oracle"
+import { parseCaseDirectives, tierOf } from "../../scripts/lib/directives"
+import { env } from "../vl/support/harness"
+
+const STD = env("VL_STD")
+const REASONS = trapReasons(STD.slice(0, STD.length - 4))
+
+const TRAP = "error while executing\n\nCaused by:\n    wasm trap: integer divide by zero\n"
+const LATE = "Caused by:\n    the case ran past --case-timeout\n"
+
+function err(line: string): string {
+  return "a.vl: error [\{line}\nFound 1 error. (type error)\n"
+}
+
+// The verdict and causes on a program that declares `directives`, whose new core gave `out` and
+// `bad` and today's core `was`.
+function graded(
+  directives: string,
+  out: string,
+  bad: string | null,
+  was: string | null,
+) {
+  const d = parseCaseDirectives(directives)
+  const p: Program = {
+    name: "a.vl",
+    path: "a.vl",
+    want: tierOf(d),
+    d,
+    text: "",
+  }
+  const g = gradeOf(
+    p,
+    answerOf(REASONS, out, bad),
+    answerOf(REASONS, "1\n", was),
+  )
+  return g.verdict
+    + (if g.causes.length > 0 { ": " + g.causes.join(", ") } else { "" })
+}
+
+it("grades a program that should run by its output", () => {
+  const d = "// @run\n// @log 1\n"
+  expect(graded(d, "1\n", null, null)).toEqual("right")
+  expect(graded(d, "2\n", null, null)).toEqual("wrong: other output")
+  expect(graded(d, "1\n1\n", null, null)).toEqual("wrong: other output")
+  expect(graded(d, "", TRAP, null)).toEqual(
+    "wrong: stops: runtime error — division by zero",
+  )
+  expect(graded(d, "", LATE, null)).toEqual("no end")
+  expect(graded(d, "", err("1:2] not built yet: a cast"), null)).toEqual(
+    "not built: a cast",
+  )
+  expect(graded(d, "", err("1:2] expected `i32`, got `f64`"), null)).toEqual(
+    "refused: expected _, got _",
+  )
+  expect(graded(d, "", err("1:2] e#f(): rule 2 at node 1: no"), null)).toEqual(
+    "invalid: the core's own code is broken",
+  )
+  expect(graded(d, "", "the module does not validate\n", null)).toEqual(
+    "invalid: the module does not validate",
+  )
+})
+
+it("grades a program that should stop by the reason", () => {
+  const d = "// @trap runtime error in half — division by zero\n"
+  expect(graded(d, "", TRAP, null)).toEqual("right")
+  expect(graded(d, "", null, null)).toEqual("wrong: runs to its end")
+  expect(graded("// @trap out of bounds\n", "", TRAP, null)).toEqual(
+    "wrong: stops for another reason: runtime error — division by zero",
+  )
+})
+
+it("grades a mistake by its errors and their places", () => {
+  const d = "// @error-at 0:1 mixes `i32`\n"
+  const today = err("1:2] this mixes 'i32'")
+  expect(graded(d, "", today, today)).toEqual("right")
+  expect(graded(d, "1\n", null, today)).toEqual("accepted")
+  expect(graded(d, "", err("1:2] no such thing"), today)).toEqual(
+    "other words: missing: mixes _",
+  )
+  expect(graded(d, "", err("2:2] this mixes 'i32'"), today)).toEqual(
+    "other error: elsewhere: mixes _",
+  )
+  expect(graded(d, "", today + err("3:1] and another"), today)).toEqual(
+    "other error: extra: and another",
+  )
+  expect(graded(d, "", today + err("3:1] not built yet: null"), today)).toEqual(
+    "not built: null",
+  )
+})
+
+it("grades a program that states no output by what today's core did", () => {
+  const d = "// @check\n"
+  expect(graded(d, "1\n", null, null)).toEqual("right")
+  expect(graded(d, "2\n", null, null)).toEqual("wrong: other output")
+  expect(graded(d, "1\n", TRAP, null)).toEqual(
+    "wrong: trap, and today's core: ran",
+  )
+  expect(graded(d, "", LATE, LATE)).toEqual("right")
+})
