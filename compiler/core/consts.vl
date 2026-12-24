@@ -3,6 +3,10 @@
 // that is not known.
 
 import {
+  __f32fromBits__ as f32fromBits,
+  __f64fromBits__ as f64fromBits,
+} from "vl:intrinsics"
+import {
   Cex,
   cexAdd,
   cexAtF32,
@@ -398,7 +402,14 @@ export function constAt(t: Tree, ty: i32): ConstAt {
   const v = valueOf(t, 0, if ty == F32 { AS_F32 } else { 0 })
   cexAtF32(false)
   if !cexOk(v) {
-    if t.op != "" { return { amiss: "none", bits: 0, run: true, text: "" } }
+    if t.op != "" {
+      const n = floatAt(t, ty)
+      // The sign of a computed NaN depends on the machine, and a constant one has none.
+      if n != n {
+        return known(if ty == F32 { 0x7fc00000 } else { 0x7ff8000000000000 })
+      }
+      return { amiss: "none", bits: 0, run: true, text: "" }
+    }
     // A literal too small to hold exactly is near zero, and one too large is refused.
     const over = if ty == F32 { f32LitOverflows(t.text) } else { f64LitOverflows(t.text) }
     return if over { wrong("range", t.text) } else { known(floatBits(t.text, false, ty)) }
@@ -406,6 +417,28 @@ export function constAt(t: Tree, ty: i32): ConstAt {
   const part = inexactPart(t, ty)
   if part != "" { return wrong("inexact", part) }
   return known(floatBits(cexLexeme(v), v.cxNeg, ty))
+}
+
+// The value of constant tree `t` with each step rounded to float type `ty`.
+function floatAt(t: Tree, ty: i32): f64 {
+  const c = if t.op == "" || !t.float { constAt(t, ty) } else { null }
+  if c != null {
+    if c.run || c.amiss != "none" { return 0.0 }
+    return if ty == F32 { f32fromBits(c.bits as% i32) as f64 } else { f64fromBits(c.bits) }
+  }
+  const a = floatAt(t.kids[0], ty)
+  if t.op == "float" { return a }
+  if t.op == "neg" { return -a }
+  const b = floatAt(t.kids[1], ty)
+  const v = match t.op {
+    "+" => a + b
+    "-" => a - b
+    "*" => a * b
+    "/" => a / b
+    "%" => a % b
+    _ => 0.0
+  }
+  return if ty == F32 { (v as f32) as f64 } else { v }
 }
 
 // The operator of the first division in whole tree `t` whose divisor is zero at `width`, or "".

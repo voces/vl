@@ -2,7 +2,7 @@
 
 import { Made, madeAt } from "./made"
 import { anyOpen, isOpen, resultAt, toldBy } from "./opens"
-import { knownAs } from "./fits"
+import { kindOf, knownAs } from "./fits"
 import {
   ArrayLit,
   BinExpr,
@@ -20,7 +20,7 @@ import {
   nodeChildren,
 } from "../ast"
 import { ovOf } from "../ir"
-import { Callee, call, let_, stmt } from "./code"
+import { Callee, LINE_END, call, end, let_, stmt } from "./code"
 import { constAt } from "./consts"
 import { deliver } from "./deliver"
 import {
@@ -38,7 +38,10 @@ import { listNode } from "./lists"
 import { recordNode } from "./records"
 import { same, shapeOf } from "./shapes"
 import { settle } from "./solve"
-import { hasMethod, isStr, method, ofCodePoint, rendered } from "./strings"
+import { floorCall } from "./floor"
+import { hole } from "./std_calls"
+import { byTypeName, homeOf, meaningsOf } from "./overloads"
+import { hasMethod, isStr, method, ofCodePoint, ofCodePoints } from "./strings"
 import {
   BOOL,
   F32,
@@ -71,30 +74,37 @@ import {
   unbuilt,
 } from "./values"
 
-export function callOf(w: Walk, n: Call, node: i32): Value {
+export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   // What a literal inside it may set is up to its own place.
   const around = w.argument
   w.argument = false
-  const v = called(w, n, node)
+  const v = called(w, n, node, want)
   w.argument = around
   return v
 }
 
-function called(w: Walk, n: Call, node: i32): Value {
+function called(w: Walk, n: Call, node: i32, want: i32): Value {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return noValue() }
   const f = nodeAt(n.callFn)
   if f is Member { return methodOf(w, n, f, node) }
   if !(f is Ident) { return unbuilt(w, node, "a call of a value") }
   const name = f.identName
   if name == TPL_RENDER_LOCAL {
-    return rendered(w, w.run.expr(w, n.callArgs[0], -1), n.callArgs[0])
+    return hole(w, w.run.expr(w, n.callArgs[0], -1), n.callArgs[0])
   }
   if bindingOf(w, name) != null { return unbuilt(w, node, "a call of a value") }
   const a = answerOf(w, w.m, name)
   if a.means == "absent" {
     if name == "print" { return print(w, n, node) }
     if name == "fromCodePoint" { return ofCodePoint(w, n.callArgs, node) }
+    if name == "fromCodePoints" { return ofCodePoints(w, n.callArgs, node) }
+    const low = floorCall(w, name, n, node, want)
+    if low != null { return low }
     fault(w, "undeclared", n.callFn, [], name)
+    return noValue()
+  }
+  if a.means == "several" {
+    fault(w, "which", n.callFn, [], name)
     return noValue()
   }
   if a.means == "machine" { return numberOp(w, a.name, n, null, -1, node) }
@@ -106,21 +116,23 @@ function called(w: Walk, n: Call, node: i32): Value {
 function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
   const name = m.memProp
   const own = bindingOf(w, name)
-  const a = if own == null || own.ahead { answerOf(w, w.m, name) } else { null }
-  const sig = if a == null { null } else { a.sig }
-  // A record written out is built at the type of the `self` that takes it.
-  const want = if nodeAt(m.memObj) is ObjLit && sig != null && sig.self { sig.params[0] } else { -1 }
-  const x = w.run.expr(w, m.memObj, want)
+  const all = if own == null || own.ahead { meaningsOf(w, name) } else { [] }
+  const x = w.run.expr(w, m.memObj, selfFor(w, all, m.memObj))
   if x.ty == NEVER { return noValue() }
   if x.ty == VOID {
     fault(w, "novalue", m.memObj, [], "")
     return noValue()
   }
-  if a != null && a.means == "machine" && isNum(shapeOf(w.ts, x.ty)) {
-    return numberOp(w, a.name, n, x, m.memObj, node)
+  const number = isNum(shapeOf(w.ts, x.ty))
+  for a in all {
+    if a.means == "machine" && number {
+      return numberOp(w, a.name, n, x, m.memObj, node)
+    }
+    if takesSelf(w, a, x) { return callTo(w, a, n, x, m.memObj, node) }
   }
-  if a != null && sig != null && sig.self && admits(w, sig.params[0], x.ty) {
-    return callTo(w, a, n, x, m.memObj, node)
+  const near = byTypeName(w, x.ty, name)
+  if near != null && takesSelf(w, near, x) {
+    return callTo(w, near, n, x, m.memObj, node)
   }
   if isStr(w, x.ty) && hasMethod(name) {
     return method(w, x, name, n.callArgs, m.memObj, node)
@@ -128,26 +140,46 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
   if listNode(w, x.ty) != null && isListMethod(name) {
     return listMethod(w, x, m.memObj, name, n, node)
   }
-  // Only a name that the module does not give to something else reaches std's (E11.4).
-  const free = a != null
-    && (a.means == "absent"
-    || a.means == "machine"
-    || sig != null && sig.self)
-  if !free {
-    fault(w, "member", n.callFn, [x.ty], name)
-    return noValue()
-  }
-  if isNum(shapeOf(w.ts, x.ty)) && isNumberOp(name) {
+  if number && isNumberOp(name) {
     return numberOp(w, name, n, x, m.memObj, node)
   }
-  const std = if isStr(w, x.ty) { publicOf(w, "std:str", name) } else { null }
-  if std != null
-    && std.sig != null
-    && std.sig.self
-    && admits(w, std.sig.params[0], x.ty) {
+  const home = homeOf(w, x.ty)
+  const std = if home == "" { null } else { publicOf(w, home, name) }
+  if std != null && takesSelf(w, std, x) {
     return callTo(w, std, n, x, m.memObj, node)
   }
-  return unbuilt(w, node, "a method of std")
+  if std != null && std.means == "function" && std.sig == null {
+    return unbuilt(w, node, "this function of std")
+  }
+  for a in all {
+    const s = a.sig
+    if s != null && s.self && kindOf(w.ts, s.params[0]).form == "union" {
+      return unbuilt(w, node, "a method of a union")
+    }
+  }
+  fault(w, "member", n.callFn, [x.ty], name)
+  return noValue()
+}
+
+// The type that a record written out as the receiver is built at: that of the `self` that takes it, or -1.
+function selfFor(w: Walk, all: Answer[], node: i32): i32 {
+  if !(nodeAt(node) is ObjLit) { return -1 }
+  for a in all {
+    const s = a.sig
+    if s != null
+      && s.self
+      && s.params[0] >= 0
+      && recordNode(w, s.params[0]) != null {
+      return s.params[0]
+    }
+  }
+  return -1
+}
+
+// Whether a method call on `x` calls function `a`.
+function takesSelf(w: Walk, a: Answer, x: Value): boolean {
+  const s = a.sig
+  return s != null && s.self && admits(w, s.params[0], x.ty)
 }
 
 // Whether a `self` written at type `self`, or at none, is of the kind of a value of type `t`.
@@ -360,8 +392,10 @@ function callTo(
     stmt(w.b, { efRhs: r })
     if i.result == NEVER {
       // One that gives nothing yet, in a ring of calls, may still come back.
-      if !i.open || i.at == SETTLED { w.live = false }
+      const over = !i.open || i.at == SETTLED
+      if over { w.live = false }
       stmt(w.b, { tpWhy: 0 })
+      if over { end(w.b) }
     }
     return plain(i.result, ovOf(-1))
   }
@@ -505,7 +539,7 @@ function print(w: Walk, n: Call, node: i32): Value {
   event(w, "host", if t == STR { "print" } else { host }, node)
   if t == STR {
     w.b.tok = tokOf(node)
-    stmt(w.b, { efRhs: { pnV: o, pnKind: 2, pnFlush: 3 } })
+    stmt(w.b, { efRhs: { pnV: o, pnKind: 2, pnFlush: LINE_END } })
     return plain(VOID, ovOf(-1))
   }
   if host == "" { return unbuilt(w, node, "a print of this type") }

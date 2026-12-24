@@ -1,6 +1,7 @@
 // The walk of a program: each module's declarations and top level, and each function that a call
 // asked for.
 
+import { reservedSpellingRefusal } from "../check_intrinsics"
 import {
   FuncDecl,
   ImportDecl,
@@ -49,6 +50,7 @@ import {
 import { expr } from "./exprs"
 import { statement, walkInstance } from "./stmts"
 import { faceOf, reuse, reuseModule } from "./reuse"
+import { checkShared } from "./overloads"
 import { answerOf, cellBinding, constantCell, keyOf, takes } from "./tops"
 import { listOf } from "./types"
 import { typeOfDecl } from "./annotations"
@@ -96,7 +98,10 @@ export function newRun(ts: Types, before: Run | null): Run {
 // its own module, so the types of a module's variables are settled before the next one.
 export function walkProgram(run: Run, sources: Source[]): Walked {
   const modules = sources.map((s) => declared(run, s))
-  for m in modules { holdValues(m) }
+  for m in modules {
+    holdValues(m)
+    checkShared(run, m, (local) => importOf(m, local))
+  }
   const starts: {[string]: Instance} = Map()
   const asked: Instance[] = []
   const guessed: Instance[][] = []
@@ -287,6 +292,7 @@ function declared(run: Run, s: Source): Module {
     if d != null { m.names.decls[x.local] = d }
   }
   checkImports(run, m, s)
+  checkReserved(m, s)
   m.face = faceOf(run, m)
   const had = if run.before == null { null } else { run.before.modules[s.key] }
   if had != null && had.face == m.face { m.edition = had.edition }
@@ -296,7 +302,7 @@ function declared(run: Run, s: Source): Module {
     if x.key == s.key { m.held[x.name] = true }
   }
   for at in statementsOf(m) {
-    declareTop(m, at)
+    declareTop(run, m, at)
     holdNames(m, at, false)
   }
   for name, d in m.names.decls {
@@ -317,25 +323,53 @@ function declared(run: Run, s: Source): Module {
   return m
 }
 
-// Refuses a name that `s` imports twice, from two declarations.
+// Finds the names that `s` imports twice. Two functions share one (overloads.vl); any other two
+// declarations are refused.
 function checkImports(run: Run, m: Module, s: Source) {
   const first: {[string]: Import} = Map()
   for x in s.imports {
     const had = first[x.local]
-    first[x.local] = x
-    if had == null || had.key == x.key && had.name == x.name { continue }
-    const both = isFunction(run, had) && isFunction(run, x)
+    if had == null {
+      first[x.local] = x
+      continue
+    }
+    const all = m.shared[x.local] ?? [had]
+    if all.some((y) => y.key == x.key && y.name == x.name) { continue }
+    if isFunction(run, had) && isFunction(run, x) {
+      m.shared[x.local] = all.concat([x])
+      m.imports.delete(x.local)
+      continue
+    }
     const at = importOf(m, x.local)
     m.faults.push(
-      {
-        what: if both { "unbuilt" } else { "redeclared" },
-        node: at.node,
-        tok: at.tok,
-        types: [],
-        text: if both { "functions of one name from two modules" } else { x.local },
-      },
+      { what: "redeclared", node: at.node, tok: at.tok, types: [], text: x.local },
     )
   }
+}
+
+// Refuses each import or re-export of `s` under a name that is the compiler's own.
+function checkReserved(m: Module, s: Source) {
+  for x in s.imports {
+    if x.key == INTRINSICS || !isReserved(x.local) { continue }
+    const at = importOf(m, x.local)
+    m.faults.push(
+      { what: "reserved", node: at.node, tok: at.tok, types: [], text: x.local },
+    )
+  }
+  for x in s.exports {
+    if x.key == s.key || x.key == INTRINSICS || !isReserved(x.local) {
+      continue
+    }
+    m.faults.push(
+      { what: "reserved", node: m.root, tok: -1, types: [], text: x.local },
+    )
+  }
+}
+
+const INTRINSICS = "vl:intrinsics"
+
+function isReserved(name: string): boolean {
+  return reservedSpellingRefusal(name) != ""
 }
 
 function isFunction(run: Run, x: Import): boolean {
@@ -467,10 +501,14 @@ function walkAsked(run: Run) {
   run.all.walked = i
 }
 
-function declareTop(m: Module, node: i32) {
+function declareTop(run: Run, m: Module, node: i32) {
   const n = nodeAt(node)
   let name = declaredName(n)
   if name == "" { return }
+  if isReserved(name) {
+    m.faults.push({ what: "reserved", node, tok: -1, types: [], text: name })
+    return
+  }
   const isType = n is TypeDecl || n is UnionDecl
   if isType {
     const params = declGpParamsOf(node)
@@ -489,7 +527,14 @@ function declareTop(m: Module, node: i32) {
     }
     return
   }
-  const again = m.imports.has(name) || n is FuncDecl && m.tops.has(name)
+  const from = m.imports[name]
+  if from != null && n is FuncDecl && isFunction(run, from) {
+    m.shared[name] = [from]
+    m.imports.delete(name)
+  }
+  const again = m.imports.has(name)
+    || m.shared.has(name) && !(n is FuncDecl)
+    || n is FuncDecl && m.tops.has(name)
   if again {
     m.faults.push({ what: "redeclared", node, tok: -1, types: [], text: name })
     return

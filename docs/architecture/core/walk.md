@@ -62,6 +62,20 @@ wrong in the instance and in what that calls.
 **Strings in loops.** A string that a loop indexes and does not write is read through a slice made
 before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
 
+**What std is written with.** `floor.vl:floorCall` builds the calls of `vl:intrinsics` that work on lists,
+strings and traps; `numbers.vl:numberOp` builds those on numbers from today's table of them. A name in
+neither is undeclared. A cast that can fail (`casts.vl:checked`) takes the nearest value that its
+type has and compares it with the number: where they differ, the program traps with the cast's place
+and the number as its reason. A whole number in a string is a hole of the join around it
+(`strings.vl:wholeHole`), which writes its digits in place with std's own function.
+
+**One name for several functions.** `overloads.vl:meaningsOf` lists what a name means in a module: its
+own function and those it imports, whose first parameters are of kinds that share no value
+([M5.1](../../spec/modules.md#m5-1)). A method call takes the one whose `self` takes the receiver. Next it
+asks the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the
+methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
+receiver to go by and is refused.
+
 **Refusals.** A fault holds facts, not words: its kind, its node or token, and the types it names.
 `compiler/core/words.vl:words` alone makes the message.
 
@@ -134,11 +148,12 @@ refusals and which modules were walked.
 ## Gaps
 
 - A few legal rings of functions with no written types never settle and are refused as that fault.
-- No maps, unions or function values, and no casts that can fail. A
-  number in a string is refused.
+- No maps, unions or function values, and no cast that gives `null`. A decimal number in a string is
+  refused, since std's function for its digits takes a union.
 - A build is taken from only while the process lives: records have no file format. The code of each
   function goes to the store and is not read back.
 - A call that could use a variable before its value is refused as not built, even where the value is
   one the start could give first.
-- Functions of one name that come from two modules, each for another kind of `self`, are refused.
+- Two functions of one name declared in one module, each for another kind of `self`, are refused.
+- `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings, and the output has no function names and no source lines.

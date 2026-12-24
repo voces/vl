@@ -18,6 +18,7 @@ import {
   RListGet,
   RListJoin,
   RListLen,
+  RListNew,
   RListPush,
   RListPushMany,
   RListSlice,
@@ -87,13 +88,16 @@ import {
 import { RLayouts, RList, RPrim, RRecord, RepNode } from "../rep_node"
 import { repStoreHeap, repStoreNote } from "../ir_rep_store"
 import { putSleb, putUleb } from "../wasm_names"
-import { join as joinText } from "std:str"
+import { join as joinText, startsWith } from "std:str"
 import { indexOf, mapIndexed } from "std:array"
 import { atRep, newSteps, placeSteps } from "./retag"
 import { PartOp, Way, partFunction } from "./parts"
 import { ownOf } from "./fits"
 import { heldAt } from "./types"
-import { Code, Global } from "./code"
+import { Code, Global, NO_END, TRAP_END } from "./code"
+import { INTO_TEXT } from "./std_calls"
+import { helpNumFailFn } from "../emit_state"
+import { TRAP_FLUSH } from "../trap_flush"
 import { Instance } from "./record"
 import { Run, isNum, numKind } from "./values"
 import { shapeOf, structure, typeKey } from "./shapes"
@@ -120,8 +124,9 @@ const HOSTS = [
   "__print_i64__",
   "__print_f64__",
   "__print_f32__",
+  TRAP_FLUSH,
 ]
-const HOST_TYPES = [[I32], [BOOL], [I32], [], [I64], [F64], [F32]]
+const HOST_TYPES = [[I32], [BOOL], [I32], [], [I64], [F64], [F32], []]
 const ALWAYS = 4
 const TRAP_GLOBALS = ["__vl_trap_index__", "__vl_trap_length__"]
 
@@ -231,7 +236,11 @@ export function buildProgram(
       imports.push(i)
     }
   }
-  for f in all { numbers[f.key] = numbers.length }
+  let intoText = -1
+  for f in all {
+    if startsWith(f.key, INTO_TEXT) { intoText = numbers.length }
+    numbers[f.key] = numbers.length
+  }
   const globals: {[string]: i32} = Map()
   const kept: Global[] = []
   for f in all {
@@ -253,7 +262,7 @@ export function buildProgram(
       umFuncs: names,
       umGlobals: kept.map((g) => g.key),
       umSlots: [],
-      umIntText: -1,
+      umIntText: intoText,
       umMapDeletes: false,
       umOptimized: false,
     },
@@ -350,23 +359,24 @@ function opened(p: Build, r: i32, heap: i32, back: i32): i32 {
 function mintedList(p: Build, r: i32, n: RList): i32 {
   const e = repAt(p.layouts, n.rlsElem)
   const small = if e is RPrim && e.rpK == "u8" { e.rpPacked } else { -1 }
-  if small >= 0 {
-    // In the order of `rpPacked`: unsigned and signed, of 8 bits and of 16.
+  // The runtime's own functions read these: small integers in the order of `rpPacked`, unsigned and
+  // signed, of 8 bits and of 16; and code points.
+  if small >= 0 || repType(p.layouts, n.rlsElem) == I32 {
     const name: RuntimeType = match small {
       0 => "u8[]"
       1 => "i8[]"
       2 => "u16[]"
-      _ => "i16[]"
+      3 => "i16[]"
+      _ => "i32[]"
     }
-    const back = runtimeType(
-      match small {
-        0 => "u8[] bytes"
-        1 => "i8[] bytes"
-        2 => "u16[] bytes"
-        _ => "i16[] bytes"
-      },
-    )
-    const own = opened(p, r, runtimeType(name), back)
+    const back: RuntimeType = match small {
+      0 => "u8[] bytes"
+      1 => "i8[] bytes"
+      2 => "u16[] bytes"
+      3 => "i16[] bytes"
+      _ => "i32[] numbers"
+    }
+    const own = opened(p, r, runtimeType(name), runtimeType(back))
     p.runtime[own] = name
     return filled(p, r, own, { rlsElem: minted(p, n.rlsElem) })
   }
@@ -851,6 +861,14 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
     SReturn => {
       return { rtHas: n.rtHas, rtV: opndOf(p, n.rtV) }
     }
+    SRawOp => {
+      return {
+        srOp: n.srOp,
+        srHeap: n.srHeap,
+        srArgs: n.srArgs.map((o) => opndOf(p, o)),
+        srImm: helpNumFailFn(n.srImm != 0),
+      }
+    }
     SDrop => {
       return { dpV: opndOf(p, n.dpV) }
     }
@@ -1025,6 +1043,13 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
     RListJoin => {
       return { jnSrcs: all(r.jnSrcs), jnRow: r.jnRow }
     }
+    RListNew => {
+      return {
+        lnLen: opndOf(p, r.lnLen),
+        lnFill: all(r.lnFill),
+        lnRow: r.lnRow,
+      }
+    }
     RListPush => {
       const call = partCall(p, f, c, "append", r.lpV, 0, [r.lpX])
       if call != null { return call }
@@ -1051,7 +1076,7 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
         soOp: r.soOp,
         soArgs: all(r.soArgs),
         soAt: r.soAt,
-        soHoles: [],
+        soHoles: r.soHoles.slice(0, r.soHoles.length),
         soGrow: r.soGrow,
       }
     }
@@ -1072,7 +1097,11 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
       }
     }
     RPrint => {
-      return { pnV: opndOf(p, r.pnV), pnKind: r.pnKind, pnFlush: r.pnFlush }
+      return {
+        pnV: opndOf(p, r.pnV),
+        pnKind: r.pnKind,
+        pnFlush: if r.pnFlush == TRAP_END { p.numbers[TRAP_FLUSH] ?? -1 } else if r.pnFlush == NO_END { -1 } else { r.pnFlush },
+      }
     }
     _ => {
       p.missing = "an operation"
