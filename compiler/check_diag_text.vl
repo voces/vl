@@ -5,16 +5,17 @@ import { identTyOf } from "./check_nar_store"
 import { ambientTyOf, identConstDeclOf } from "./check_scopes"
 import { i32ListHas, strListHas } from "./listutil"
 import {
+  ArrayLit,
   BinExpr,
   Call,
   CharLit,
+  FieldInit,
   FuncDecl,
   Ident,
   Index,
   LetDecl,
   Member,
   P,
-  Paren,
   StrLit,
   TypeRef,
   callHasTyArgs,
@@ -43,15 +44,17 @@ import {
   tyDidYouMean,
   tyElemOf,
   tyElemOpen,
+  tySame,
   tyToStr,
+  tyValOf,
 } from "./check_types"
 import { placeKeyOf, subscriptKeyTextOf } from "./check_places"
 import { NAR_READ_LIST, narListDeclReads } from "./check_core_state"
-import { nodeTyOf } from "./check_node_tys"
+import { narrowedArmTyOf, nodeTyOf } from "./check_node_tys"
 import { identDeclOf } from "./symbols"
 import { nodeLineOf } from "./check_capture_loss"
 import { foreignGenericHead } from "./check_suggest"
-import { isStringTy, isVoidTy, primNameOf } from "./tyquery"
+import { isStringTy, isVoidTy, nonNullTy, primNameOf } from "./tyquery"
 import {
   ESC_F32,
   ESC_F64,
@@ -367,40 +370,110 @@ function elemClassIsNumeric(ty: i32): boolean {
 }
 
 // The clause a refusal at `at` ends with where it reads an un-annotated binding, or a part of one,
-// that took the declared type of a place `is` narrowed (spec N1.2); "" for none.
+// that `is` would have typed otherwise had it not taken its place's declared type (spec N1.2).
 export function declaredBindNote(at: i32): string {
   if at < 0 || at >= P.nodes.length { return "" }
   const n = nodeAt(at)
-  if n is BinExpr {
+  if n is BinExpr && n.binOp != "=" {
     const l = declaredBindNote(n.binLeft)
     return if l != "" { l } else { declaredBindNote(n.binRight) }
   }
-  if n is Member { return declaredBindNote(n.memObj) }
-  if n is Index { return declaredBindNote(n.idxArr) }
-  if n is Paren { return declaredBindNote(n.parInner) }
-  if !(n is Ident) { return "" }
-  const d = identDeclOf(at)
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { n }
-  if !(dn is LetDecl) || dn.letType >= 0 || dn.letInit < 0 { return "" }
-  const todo: i32[] = [dn.letInit]
-  while todo.length > 0 {
-    const ix = todo.pop() ?? -1
-    if ix >= 0 && ix < P.nodes.length && !(nodeAt(ix) is FuncDecl) {
-      if (narListDeclReads[ix] ?? 0) >= NAR_READ_LIST {
-        return " — `"
-          + n.identName
-          + "` takes the declared type of `"
-          + placeKeyOf(ix)
-          + "`, "
-          + tyToStr(nodeTyOf(ix))
-          + ": `is` narrows only the reads of `"
-          + placeKeyOf(ix)
-          + "` itself"
-      }
-      for k in nodeChildren(ix) { todo.push(k) }
-    }
+  const steps: string[] = []
+  let ix = unwrapParen(at)
+  while ix >= 0 {
+    const r = nodeAt(ix)
+    if r is Member { steps.push(r.memProp) }
+    else if r is Index { steps.push("[]") }
+    else { break }
+    ix = unwrapParen(
+      if r is Member { r.memObj } else if r is Index { r.idxArr } else { -1 },
+    )
   }
-  return ""
+  const root = if ix >= 0 { nodeAt(ix) } else { n }
+  if !(root is Ident) { return "" }
+  const read = declaredBindRead(ix, steps, 0)
+  if read < 0 { return "" }
+  const key = placeKeyOf(read)
+  return " — `"
+    + root.identName
+    + "` takes the declared type of `"
+    + key
+    + "`, "
+    + tyToStr(nodeTyOf(read))
+    + ": `is` narrows only the reads of `"
+    + key
+    + "` itself"
+}
+
+// The read, in the initializer of the un-annotated binding `ix` names, whose declared type gives
+// the part `steps` (outermost last) a type its narrowing does not, or -1; `hops` bindings in.
+function declaredBindRead(ix: i32, steps: string[], hops: i32): i32 {
+  if hops > 8 { return -1 }
+  const d = identDeclOf(ix)
+  if d < 0 || d >= P.nodes.length { return -1 }
+  const dn = nodeAt(d)
+  if !(dn is LetDecl) || dn.letType >= 0 { return -1 }
+  return declaredPartRead(dn.letInit, steps, hops + 1)
+}
+
+// `declaredBindRead` for the part `steps` of the value of `e`.
+function declaredPartRead(e: i32, steps: string[], hops: i32): i32 {
+  const ix = unwrapParen(e)
+  if ix < 0 || ix >= P.nodes.length { return -1 }
+  if (narListDeclReads[ix] ?? 0) >= NAR_READ_LIST {
+    const same = tyPartSame(narrowedArmTyOf(ix), nodeTyOf(ix), steps)
+    return if same { -1 } else { ix }
+  }
+  const n = nodeAt(ix)
+  if n is FuncDecl || n is LetDecl { return -1 }
+  if n is Ident { return declaredBindRead(ix, steps, hops) }
+  const rest = steps.slice(
+    0,
+    if steps.length > 0 { steps.length - 1 } else { 0 },
+  )
+  const step = if steps.length > 0 { steps[steps.length - 1] } else { "" }
+  for k in nodeChildren(ix) {
+    const kn = nodeAt(k)
+    let r = -1
+    if kn is FieldInit {
+      if step == "" || step == kn.fiName {
+        r = declaredPartRead(kn.fiValue, rest, hops)
+      }
+    } else {
+      r = declaredPartRead(k, if n is ArrayLit { rest } else { steps }, hops)
+    }
+    if r >= 0 { return r }
+  }
+  return -1
+}
+
+// Whether the part `steps` of a value typed `a` has the type it has of one typed `b`. A name no
+// record field answers is a method, whose receiver is compared; a part one may miss differs.
+function tyPartSame(a0: i32, b0: i32, steps: string[]): boolean {
+  let a = a0
+  let b = b0
+  let i = steps.length - 1
+  while i >= 0 && a >= 0 && b >= 0 {
+    const an = nonNullTy(a)
+    const bn = nonNullTy(b)
+    if (an == a) != (bn == b) { return false }
+    const at = tyAt(an)
+    const bt = tyAt(bn)
+    if at is TyObj && bt is TyObj {
+      a = objFieldType(at, steps[i])
+      b = objFieldType(bt, steps[i])
+    } else if steps[i] == "[]" && at is TyArray && bt is TyArray {
+      a = tyElemOf(at)
+      b = tyElemOf(bt)
+    } else if steps[i] == "[]" && at is TyMap && bt is TyMap {
+      a = tyValOf(at)
+      b = tyValOf(bt)
+    } else {
+      break
+    }
+    i = i - 1
+  }
+  return a == b || a >= 0 && b >= 0 && tySame(a, b)
 }
 
 // The clause naming delivery `at` that a refusal raised elsewhere ends with, "" for none.

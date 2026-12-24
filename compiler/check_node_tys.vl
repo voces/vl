@@ -4,6 +4,7 @@
 // queries instead of re-deriving it from the spelling. A node minted after the table is sized
 // reads -1. Nothing here reads the scope chain, a constraint table or `tErr`.
 
+import { i32ListHas } from "./listutil"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { EqCmpKind, eqCmpKindOfTy } from "./check_ty_relate"
 import {
@@ -413,23 +414,81 @@ export function narrowedTestOf(ix: i32): i32 {
   return narrowedTestIx.get(ix) ?? -1
 }
 
-// While the template is checked, the `is` test whose then arm last narrowed place `p` to type
-// `ty`, keyed `p|ty`: a read the walk then types at `ty` out of `p` is typed by that test.
-export let isTestLive: {[i64]: i32} = Map()
+// The `is` tests in force while the template is checked. `noted` holds, per `place|type`, the test a
+// condition last narrowed the place to that type by; applying the narrowing adds a row, which
+// ends with its scope. A row with test -1 is a write to the place, past which no test types it.
+type IsTests = {
+  noted: {[i64]: i32},
+  places: i32[],
+  tys: i32[],
+  tests: i32[],
+  depths: i32[],
+}
+
+export function isTestsNew(): IsTests {
+  return { noted: Map(), places: [], tys: [], tests: [], depths: [] }
+}
+
+export let isTestLive = isTestsNew()
 
 function isTestLiveKey(p: i32, ty: i32): i64 {
   return (p as i64) * 4294967296 + (ty as i64)
 }
 
+// Notes that the condition being read narrows place `p` to `ty` by `test`, -1 for no `is` test.
 export function isTestLiveNote(p: i32, ty: i32, test: i32) {
   if p < 0 || ty < 0 { return 0 }
-  isTestLive[isTestLiveKey(p, ty)] = test
+  const key = isTestLiveKey(p, ty)
+  if test >= 0 { isTestLive.noted[key] = test }
+  else if isTestLive.noted.has(key) { isTestLive.noted.delete(key) }
   return 0
 }
 
+function isTestLiveRow(p: i32, ty: i32, test: i32) {
+  isTestLive.places.push(p)
+  isTestLive.tys.push(ty)
+  isTestLive.tests.push(test)
+  isTestLive.depths.push(T.frames.length)
+  return 0
+}
+
+// Puts in force, for the innermost scope, the test noted for narrowing place `p` to `ty`.
+export function isTestLiveApply(p: i32, ty: i32) {
+  if p < 0 || ty < 0 { return 0 }
+  const test = isTestLive.noted.get(isTestLiveKey(p, ty)) ?? -1
+  return if test >= 0 { isTestLiveRow(p, ty, test) } else { 0 }
+}
+
+// A write to place `p`: no test of it before the write types a read after.
+export function isTestLiveEnd(p: i32) {
+  return if i32ListHas(isTestLive.places, p) { isTestLiveRow(p, -1, -1) } else { 0 }
+}
+
+// Drops the rows of the scopes deeper than `depth`.
+export function isTestLivePopTo(depth: i32) {
+  let n = isTestLive.depths.length
+  while n > 0 && isTestLive.depths[n - 1] > depth {
+    isTestLive.places.pop()
+    isTestLive.tys.pop()
+    isTestLive.tests.pop()
+    isTestLive.depths.pop()
+    n = n - 1
+  }
+  return 0
+}
+
+// The `is` test in force that types place `p` at `ty`, or -1.
 export function isTestLiveOf(p: i32, ty: i32): i32 {
   if p < 0 || ty < 0 { return -1 }
-  return isTestLive.get(isTestLiveKey(p, ty)) ?? -1
+  let i = isTestLive.places.length - 1
+  while i >= 0 {
+    if isTestLive.places[i] == p {
+      const test = isTestLive.tests[i]
+      if test < 0 || isTestLive.tys[i] == ty { return test }
+    }
+    i = i - 1
+  }
+  return -1
 }
 
 // The arm each narrowed read is typed at, by read node, or -1: the type the narrowing gave it,

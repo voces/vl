@@ -512,8 +512,11 @@ import {
   reScopeBases,
 } from "./check_narrow_paths"
 import {
+  isTestLiveApply,
+  isTestLiveEnd,
   isTestLiveNote,
   isTestLiveOf,
+  isTestLivePopTo,
   narrowedArmTyOf,
   narrowedFromTyOf,
   narrowedFromTySet,
@@ -3498,6 +3501,7 @@ export function retireNarrowingsForWrite(
   const tgtKey = placeKeyOf(tgtIx)
   // Found, not made: most writes are to places no narrowing names, and a push below makes it.
   let tgtPlace = placeAtKey(tgtIx, tgtKey)
+  isTestLiveEnd(tgtPlace)
   retireAliasedNarrowings(tgtIx, tgtKey, tgtPlace, rt, atIx)
   // A variable-index write names no cell and therefore may have hit any of them. `xs[i] = null`
   // keys "" and the loop below would retire nothing at all, which is a soundness hole the moment
@@ -4714,8 +4718,10 @@ function narRecDeliveryErr(ix: i32, srcTy: i32, dstTy: i32): boolean {
 // The refusal of the place read whole at `ix`, declared `decl`, narrowed by `is` to `ty` and
 // handed on as `dstTy`.
 function narWideRefuse(ix: i32, decl: i32, ty: i32, dstTy: i32): boolean {
-  if !(tyAt(nonNullTy(ty)) is TyObj) && !tyIsHole(ty) {
-    return narListDeliveryRefuse(ix, decl, dstTy, narListDepth(decl, ty))
+  for m in narRecArms(ty) {
+    if narContentTy(m) >= 0 {
+      return narListDeliveryRefuse(ix, decl, dstTy, narListDepth(decl, ty))
+    }
   }
   return narRecDeliveryRefuse(ix, decl, ty)
 }
@@ -4723,6 +4729,7 @@ function narWideRefuse(ix: i32, decl: i32, ty: i32, dstTy: i32): boolean {
 // The refusal of the record read whole at `ix`, declared `decl` and narrowed by `is` to `ty`.
 function narRecDeliveryRefuse(ix: i32, decl: i32, ty: i32): boolean {
   const text = narRowText(ix)
+  const copy = if tyAt(nonNullTy(ty)) is TyObj { ". Copy it with '" + recCopyText(text, ty) + "'" } else { ". Test it for one record type and copy its fields" }
   tErr(
     "'"
       + text
@@ -4730,9 +4737,7 @@ function narRecDeliveryRefuse(ix: i32, decl: i32, ty: i32): boolean {
       + tyToStr(decl)
       + " and a later write may widen it, so it cannot be delivered as "
       + tyToStr(ty)
-      + ". Copy it with '"
-      + recCopyText(text, ty)
-      + "'",
+      + copy,
     ix,
   )
   return true
@@ -4857,10 +4862,17 @@ function narWideDeclAt(ix: i32, nt: i32, live: boolean): i32 {
   return -1
 }
 
-// Whether a member of `mems` holds every value of a member of `t` and stores a part of it wider.
+// Whether a value of `t` may be of a member of `mems` that `t` does not name and that stores a part
+// of it wider.
 function narStoredWider(mems: i32[], t: i32): boolean {
-  for nt in narRecArms(t) {
-    if narMemberWider(mems, nt) { return true }
+  const own = narRecArms(t)
+  const rest: i32[] = []
+  for m in mems {
+    if !narMembersIn([m], own) { rest.push(m) }
+  }
+  if rest.length == 0 { return false }
+  for nt in own {
+    if narMemberWider(rest, nt) { return true }
   }
   return false
 }
@@ -7588,6 +7600,7 @@ export function applyNarrows(places: i32[], tys: i32[]) {
   let i = 0
   while i < places.length {
     const p = places[i]
+    isTestLiveApply(p, tys[i])
     if placeIsPath(p) {
       const pathDecl = narKeyNowTy(p)
       npKeysPush(p)
@@ -7636,6 +7649,7 @@ export function popScope() {
     narWrPopTo(T.frames.length - 1)
   }
   scopeFramePop()
+  isTestLivePopTo(T.frames.length)
   // The collapsed-binding marks go with the frame their bindings did. One length test
   // when the list is empty, which is nearly every program.
   collBindPopTo(T.frames.length)

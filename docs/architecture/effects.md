@@ -47,7 +47,8 @@ never narrowed this way and pays nothing.
 **Deliveries of a narrowed value.** A record, list or map that `is` narrowed by its contents is
 read at the narrowed type and never delivered at it (spec [N1.2](../spec/narrowing.md#n1-2)),
 whether or not a later write can reach it. `compiler/check_narrow_flow.vl:narWideDecl` answers the
-declared type of such a place, or of a field, element or value of one, and
+declared type of such a place, or of a field, element or value of one, while the test is in force
+(`compiler/check_node_tys.vl:isTestLiveOf`), and
 `compiler/check_narrow_flow.vl:narHandedParts` lists the places an expression hands on (arms,
 `break` values, `??`, `!`, list `+`). Two readers share them. A delivery with a destination type is
 refused where the declared type does not fit it
