@@ -40,14 +40,13 @@ import { GLOBAL_MUT, flatRefused } from "./emit_bytes"
 import {
   atomConvOp,
   boxHeapUnboxTail,
-  emitClampIdx,
-  emitNumOpOf,
   emitStaleBoxRetag,
   heapStashSlot,
   litSegOf,
   mapSeqSaveSlot,
   strToAtomTail,
 } from "./wasmEmit"
+import { emitClampIdx, emitNumOpOf } from "./gen_ops"
 import {
   IS_ALWAYS,
   IS_ARM,
@@ -457,7 +456,6 @@ import {
   fieldStoreArmOf,
   identListOverrideOf,
   listBuildClose,
-  listCastForPush,
   listFitGrowFill,
   listFitShadowSet,
   listReserveOpen,
@@ -466,9 +464,10 @@ import {
   numCastExactSrc,
   objLitVariantDropStashAt,
   optLeafArmOf,
-  pushRecvCastSet,
   strToAtomSoleTail,
 } from "./wasmEmit"
+import { pushRecvCastSet } from "./gen_state"
+import { listCastForPush } from "./gen_state"
 export {
   emitClosureValue,
   emitListIdxGuardHeld,
@@ -508,10 +507,12 @@ import {
 } from "./fnrep_state"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import {
-  armIdxSlot,
   asExprHoleNumSad,
   asExprNumCastDomain,
   asExprNumTgtName,
+} from "./emit_union_casts"
+import {
+  armIdxSlot,
   callRefNestSlot,
   intMinMaxStashSlot,
   irOnceSlot,
@@ -520,7 +521,7 @@ import {
   optRecvScr,
   sharedFieldRecvSlot,
   strScr,
-} from "./emit_union_casts"
+} from "./gen_slots"
 import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 
 import {
@@ -528,17 +529,11 @@ import {
   atomArmBuilt,
   boxTagOfTy,
   castTestedTyAt,
-  nodeIsBoxShaped,
   nullBoxTag,
   nullValKind,
-  repIsBoxShaped,
-  repNodeAt,
-  repNodeKids,
   repNodeOfTy,
   repOfTy,
-  repPackedRow,
   repSigKindOfTy,
-  repTyOf,
   sFieldElemTyIxAt,
   scalarSelfBoxed,
   scalarTagOfKind,
@@ -547,6 +542,14 @@ import {
   valBlockTypeOfKind,
   vbHeapIdxOfKind,
 } from "./emit_rep"
+import {
+  nodeIsBoxShaped,
+  repIsBoxShaped,
+  repNodeAt,
+  repNodeKids,
+  repPackedRow,
+  repTyOf,
+} from "./rep_table"
 import {
   RAtom,
   RClosure,
@@ -641,12 +644,8 @@ import { memberCallYieldsValue, paramStructIdxOf } from "./emit_nullable_rets"
 import { cloLiftWriteCount } from "./ir_lift"
 import { refRepValtype, refRepValtypeAt, rlSlotKeyed } from "./ir_verify_facts"
 import { memNarrowVariantIndex } from "./emit_local_scope"
-import {
-  luOvEnter,
-  luOvLeave,
-  storageReadEnter,
-  storageReadLeave,
-} from "./emit_elab"
+import { luOvEnter, luOvLeave } from "./emit_elab"
+import { storageReadEnter, storageReadLeave } from "./gen_state"
 import {
   ArrayLit,
   AsExpr,
@@ -699,16 +698,13 @@ import {
   tokCol,
   tokLine,
 } from "./ast"
+import { LIT_PART, isRecvStagedIx, quoteLex, unwrapParen } from "./emit_base"
 import {
   ALLOC_LIT_CHUNK,
-  LIT_PART,
-  NEW_FIXED_MAX,
-  isRecvStagedIx,
   isRecvStagedNonNull,
   isRecvStagedSlot,
-  quoteLex,
-  unwrapParen,
-} from "./emit_base"
+} from "./gen_state"
+import { NEW_FIXED_MAX } from "./gen_state"
 import {
   fieldRowIsPlainI32,
   fieldRowIsStr,
@@ -752,7 +748,6 @@ import {
   condFoldsTrue,
   fieldNullOwnOf,
   forLitConstStrOf,
-  idxRowsOn,
   initBitOf,
   isArmOf,
   isOperandTyAt,
@@ -760,7 +755,6 @@ import {
   isTestedTyAt,
   listArmHeapOf,
   listFitGrowOf,
-  listFitShadowHolds,
   listFitShadowLocalOf,
   listIsArmTag,
   memRecvOwesNonNull,
@@ -789,6 +783,7 @@ import {
   unionMemberTags,
   variantFieldPlain,
 } from "./emit_plan_union"
+import { idxRowsOn, listFitShadowHolds } from "./gen_ops"
 import {
   NULL_OWN_ATOM,
   NULL_OWN_BOOL,
@@ -799,7 +794,8 @@ import {
   nulStrReadRecovers,
   nullRetPlanOf,
 } from "./emit_plan_null"
-import { idxStorePlanOf, listFitElemKind, listLitCap } from "./emit_plan_list"
+import { idxStorePlanOf, listFitElemKind } from "./emit_plan_list"
+import { listLitCap } from "./gen_ops"
 import { repSlotOfKind } from "./emit_rep_slot"
 import { tyRefArrElemOf } from "./emit_map_value_slots"
 import {
@@ -811,12 +807,39 @@ import { ifJoinPlanOf, ifRefJoinOf, noRefJoin } from "./emit_plan_if_join"
 import { ifLinkYieldsNull } from "./emit_plan_if_tail"
 import {
   AS_FAIL_DOMS,
-  FC_F32,
   FC_I32,
   FC_NUL_BOOL,
   FC_NUL_LIT_UNION,
   FC_NUL_STR,
   FC_STR,
+  asFailFiles,
+  asFailWhys,
+  bankSpanRow,
+  cloCellIdx,
+  emitRootIx,
+  fRetColsRead,
+  fRetVoid,
+  fnIdx,
+  fnStmtsPosOf,
+  fnTableSlot,
+  gCellIdx,
+  gHeapGlobalIdx,
+  gHelpSvLen,
+  gPromoOk,
+  gTestClaimRefusal,
+  helpBoxPayloadFn,
+  markFnAddrTaken,
+  sFieldStart,
+  startStmts,
+  synthConstRefIdx,
+  uFieldStart,
+  uTags,
+  uVarRow,
+  variantHeap,
+} from "./emit_state"
+import { gHelpAsFail } from "./gen_state"
+import {
+  FC_F32,
   LBK_F32_LIST,
   LBK_F64_LIST,
   LBK_I32_LIST,
@@ -831,43 +854,26 @@ import {
   PK_U16,
   SYNTH_FIELD,
   aTy,
-  asFailFiles,
-  asFailWhys,
-  bankSpanRow,
   callRefDepth,
-  cloCellIdx,
   cloStructIdx,
   cmSlot,
   dfeCallee,
-  emitRootIx,
   emitSoftFail,
   emitSoftMsg,
   envCacheFes,
   envCacheTys,
-  fRetColsRead,
-  fRetVoid,
   fbEagerScratch,
   fbFrameParams,
   fc,
   fnCtxFresh,
-  fnIdx,
   fnStmts,
-  fnStmtsPosOf,
-  fnTableSlot,
-  gCellIdx,
   gConstExprEmit,
-  gHeapGlobalIdx,
-  gHelpAsFail,
   gHelpSvGet,
-  gHelpSvLen,
   gImports,
   gMapDeletes,
-  gPromoOk,
   gSynthArg,
   gSynthKind,
-  gTestClaimRefusal,
   globalStmts,
-  helpBoxPayloadFn,
   helpF64RemFn,
   helpListCopyFn,
   helpUtf8DecFn,
@@ -875,24 +881,16 @@ import {
   listIdxScratchBase,
   localIsRef,
   localStructIdx,
-  markFnAddrTaken,
   rlBackIdx,
   rlElemHeap,
   rlWrapIdx,
-  sFieldStart,
   sHeapIdx,
   sTy,
-  startStmts,
-  synthConstRefIdx,
   synthStrIdx,
   uBoxIdx,
   uDeclared,
-  uFieldStart,
-  uTags,
-  uVarRow,
   unionSinkBase,
-  variantHeap,
-} from "./emit_state"
+} from "./gen_state"
 import { identDeclOf, sidOfNode } from "./symbols"
 import { globalIndexOfSid, popUnionBoxElem } from "./emit_fn_ret_kinds"
 import { nodeLastTok } from "./fmt_util"

@@ -32,7 +32,7 @@ table's emptiness for "no fact".
   (`compiler/emit_bytes.vl:fbResetLazyFrame`). Readers call the owner's functions, so a reset can't
   miss a column and no other module writes the table. `LazyKeyed` and `LazyPlans` sit outside
   `FnCtx` because a kept unit carries them in its `LazyRows`.
-- **Per-function emit state** lives in one `FnCtx` created by `compiler/emit_state.vl:fnCtxFresh`
+- **Per-function emit state** lives in one `FnCtx` created by `compiler/gen_state.vl:fnCtxFresh`
   per frame builder, never read across entries.
 
 ## Interface

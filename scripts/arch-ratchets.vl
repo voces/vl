@@ -9,8 +9,10 @@
 // `--compare` grades two such readings (scripts/arch-ratchets-check.vl takes them at the change's
 // base and at its head): a fall or an equal count passes; a rise fails unless one of the
 // `scripts/ratchet-ledger.d/` entries names that row and the rise exactly (an entry for a total
-// covers its `<total>:<file>` rows, which can also be named alone); an entry whose row did not rise
-// so fails. `legacy-emit-lines` accepts only an `ir wiring` or `transitional` entry.
+// covers its `<total>:<file>` rows, which can also be named alone), or the row is of a file the
+// base has no row for and its total did not rise: state moved between files, none added. An entry
+// whose row did not rise so fails. `legacy-emit-lines` accepts only an `ir wiring` or
+// `transitional` entry.
 // `compiler-lines` rows are a report: a rise prints, never fails, and an entry naming one is ignored, as
 // is a `spec-` one (`spec-diverges`, `spec-sketch`). Template counts run through `$VL_BIN`.
 
@@ -728,6 +730,12 @@ function ledgerLine(row: string, d: i32): string {
 // The rows of `emitter-state-audit.vl --tsv`, one per name: about 800, printed only when one moves.
 const STATE = "inner-state"
 
+// The file of a `<total>:<file>` row, "" for a total's own row.
+function fileOfRow(row: string): string {
+  const colon = findFrom(row, ":", 0)
+  return if colon > 0 { row.slice(colon + 1, row.length) } else { "" }
+}
+
 // Grades the head reading against the base one with the change's own entries; the exit code.
 function compare(
   basePath: string,
@@ -741,6 +749,13 @@ function compare(
   const used: boolean[] = []
   for _e in es { used.push(false) }
   let red = 0
+  // The totals that rose, and the files the base has no row for at all.
+  const rose: {[string]: boolean} = Map()
+  const known: {[string]: boolean} = Map()
+  for b in rowsOf(basePath) { known[fileOfRow(b.name)] = true }
+  for c in rowsOf(headPath) {
+    if c.n > (base[c.name] ?? 0) { rose[c.name] = true }
+  }
   // The full ledger line of each unnamed or misnamed rise, printed after the table to paste.
   const owed: string[] = []
   for c in rowsOf(headPath) {
@@ -768,6 +783,13 @@ function compare(
       } else if total == STATE {
         note = "  NEW: no ledger entry covers it"
         red = red + 1
+      } else if (
+        k < 0
+        && total != ""
+        && known[fileOfRow(c.name)] == null
+        && rose[total] == null
+      ) {
+        note = "  new file, and \{total} did not rise: moved here"
       } else if k < 0 {
         note = "  ROSE from \{toString(b)}: name it in \{ledger}"
         owed.push(ledgerLine(c.name, d))

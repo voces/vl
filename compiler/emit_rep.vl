@@ -1,3 +1,20 @@
+import {
+  repNodeAt,
+  repNodeKids,
+  repTyOf,
+  rtAlloc,
+  rtClear,
+  rtGen,
+  rtIntern,
+  rtKeyOf,
+  rtKeyPut,
+  rtNoNames,
+  rtNode,
+  rtNodeOfKey,
+  rtShared,
+  rtStrId,
+  rtTy,
+} from "./rep_table"
 import { VKind } from "./value_kinds"
 import { repStoreHeap } from "./ir_rep_store"
 import { adoptedTyAt, initChecker } from "./check_core_state"
@@ -33,15 +50,7 @@ import {
 } from "./rep_node"
 import { mapFixedShapeKeyKind } from "./map_shapes"
 import { canonRepDirty, canonRepUnready, tySameSealed } from "./emit_ty_seal"
-import {
-  Interner,
-  internId,
-  internIdIn,
-  internLen,
-  internNew,
-  internReset,
-  internResetIn,
-} from "./intern"
+import { internId, internLen, internReset } from "./intern"
 import { i32ListHas } from "./listutil"
 
 import {
@@ -66,7 +75,6 @@ import {
 } from "./emit_bytes"
 import {
   FC_CLOSURE,
-  FC_F32,
   FC_F32_LIST,
   FC_F64,
   FC_F64_LIST,
@@ -97,7 +105,6 @@ import {
   FC_UNION,
   FC_V128,
   FC_V128_LIST,
-  PK_U8,
   RLK_CLOSURE,
   RLK_F32_LIST,
   RLK_F64_LIST,
@@ -115,9 +122,6 @@ import {
   armStageElemTyIx,
   emitCurStmtIx,
   emitPhaseReached,
-  emitSoftFail,
-  fc,
-  gConstExprEmit,
   msGen,
   mvKeyKind,
   mvValArmSig,
@@ -130,7 +134,6 @@ import {
   pkTwinRows,
   rlElemNullable,
   rlElemTyIx,
-  rvSrcSlot,
   sAnonOwnTy,
   sFieldCount,
   sFieldElemName,
@@ -144,7 +147,6 @@ import {
   sNames,
   sRowDecl,
   sTwin,
-  sTy,
   sTyIx,
   uVarTyIx,
   uVarTyIxResets,
@@ -171,6 +173,15 @@ import {
   vbV128Idx,
   vbV128Used,
 } from "./emit_state"
+import {
+  FC_F32,
+  PK_U8,
+  emitSoftFail,
+  fc,
+  gConstExprEmit,
+  rvSrcSlot,
+  sTy,
+} from "./gen_state"
 import { resolveAnnot } from "./check_annot_resolve"
 import { nodeTyIsUnionAlias, primTyOfName } from "./check_decl_scan"
 import { nodeHoleElemOf } from "./check_side_rows"
@@ -255,13 +266,13 @@ import {
   memoPassMoved,
 } from "./memo"
 import {
-  MAP_KEY_STR,
   mapKeyKindOfTy,
   mapTwinUnionMember,
   nulDisciplineOfTy,
   tyIsValueUnionBox,
   valueRowKind,
 } from "./check_ty_rep"
+import { MAP_KEY_STR } from "./rep_table"
 
 // One struct per classified type. `rdKind` is the `VKind` member, or `null` where there is no
 // value to represent (the file header); `rdNul` is how `null` is
@@ -4870,38 +4881,12 @@ export function repNodeScalarMask(ix: i32) {
   return repTyScalarMask(ty)
 }
 
-// The packed row storage-width rep `r` is held at (`u8` to `i16`), or -1 for any other rep.
-export function repPackedRow(r: i32): i32 {
-  const n = repNodeAt(r)
-  return if n is RPrim && n.rpK == "u8" { n.rpPacked } else { -1 }
-}
-
-// The recursive rep tree (rep-rewrite Stage A, see ROADMAP.md): the total,
-// compositional successor of the flat descriptor — where `RepDesc` classifies at
-// most one wrapper deep and answers uncovered for anything it cannot name, the
-// tree denotes every post-mono type, with an unhandled shape becoming an explicit `unsup` node carrying a stable reason code rather than a silent fall-through.
-let rtNode: RepNode[] = []
-// The arena index that built each node: provenance a reader may consult, never identity (a
-// hash-cons merge keeps the first builder's).
-let rtTy: i32[] = []
 export let rtByTy: i32[] = [] // Ty index → node index (-1 unfilled); the cycle breaker
-// Whether the node has no type of its own (minted untyped) or another type maps to it, judged by
-// `tySameSealed`: brand-blind, since a brand has no rep. Its `rtTy` then names no one value's type.
-let rtShared: boolean[] = []
-// The `repTyOf` answers given for a shared node (`repTyOfSharedReads`).
-let rtSharedReads = 0
 // Inner Ty index → the nullable node over it (-1 unfilled). Two nullable types over one inner
 // are one node, so a recursive record's self fields share the node its cycle reaches.
 let rtNulByInner: i32[] = []
-// The hash-cons: a node's structural key interned in `rtKeys`, and the node each key id names.
-const rtKeys: Interner = internNew()
-let rtByKey: i32[] = []
-// Ids for the strings a key holds: field names and `unsup` reasons.
-let rtStrIds: {[string]: i32} = Map()
-let rtStrN = 0
 // The generations `rtSync` last built at; plain stamps, as `repKeyMemoEpoch` is.
 let rtEpoch = -1
-let rtGen = 0
 let rtUserVer = -1
 
 // Invalidate the tree: the next `rtSync` rebuilds.
@@ -4927,9 +4912,7 @@ function rtSync() {
   }
   rtUnRows = unMemTyStart.length
   canonRepDirty()
-  rtNode = []
-  rtTy = []
-  rtShared = []
+  rtClear()
   rtRecTys = Map()
   rtRecPend = Map()
   rtRecHeap = Map()
@@ -4937,14 +4920,9 @@ function rtSync() {
   rtNulByInner = []
   rtSplitting = Set()
   rncMemo = []
-  internResetIn(rtKeys)
-  rtByKey = []
   rtDeclSeen = Map()
-  rtStrIds = Map()
-  rtStrN = 0
   rtEpoch = tyEmitEpoch
   rtUserVer = cUserTypesVer
-  rtGen = rtGen + 1
   return 0
 }
 
@@ -4956,16 +4934,6 @@ let rtUnRows = 0
 export function repNodeGen(): i32 {
   rtSync()
   return rtGen
-}
-
-// A new node `n` built from arena type `ty`. A composite is allocated before its children are
-// built, so a cycle through it re-enters at its index; `rtComplete` then interns it.
-function rtAlloc(n: RepNode, ty: i32): i32 {
-  const ix = rtNode.length
-  rtNode.push(n)
-  rtTy.push(ty)
-  rtShared.push(ty < 0)
-  return ix
 }
 
 function rtByTyPut(ty: i32, ix: i32) {
@@ -5035,114 +5003,8 @@ export function repRecordHeapCheck(r: i32) {
   return 0
 }
 
-// The id of string `x` among the keys' strings.
-function rtStrId(x: string): i32 {
-  const hit = rtStrIds[x] ?? -1
-  if hit >= 0 { return hit }
-  const id = rtStrN
-  rtStrIds[x] = id
-  rtStrN = rtStrN + 1
-  return id
-}
-
-// The structural key of node `n` built from `ty`, as an id in `rtKeys`: its kind, then its
-// discriminators and child node indices, then (records) the field names, since the twin
-// equivalence keys `{a:i32}` apart from `{b:i32}`. Child identity, not a render, so equal keys
-// mean equal layout trees, and a cycle participant's key holds its own index.
-function rtKeyOf(n: RepNode, ty: i32): i32 {
-  const args: i32[] = []
-  match n {
-    RPrim => {
-      args.push(rtStrId(n.rpK))
-      args.push(n.rpPacked)
-      return internIdIn(rtKeys, 0, args, 0)
-    }
-    RAtom => {
-      return internIdIn(rtKeys, 1, args, 0)
-    }
-    RList => {
-      args.push(n.rlsElem)
-      return internIdIn(rtKeys, 2, args, 0)
-    }
-    RMap => {
-      args.push(n.rmVal)
-      args.push(n.rmKey)
-      return internIdIn(rtKeys, 3, args, 0)
-    }
-    RBox => {
-      for a in n.rbArms { args.push(a) }
-      return internIdIn(rtKeys, 4, args, 0)
-    }
-    RClosure => {
-      args.push(if n.rcVoid { 1 } else { 0 })
-      for a in n.rcParams { args.push(a) }
-      args.push(n.rcRet)
-      return internIdIn(rtKeys, 5, args, 0)
-    }
-    RRecord => {
-      args.push(if n.rrVariant { 1 } else { 0 })
-      args.push(n.rrHeapKey)
-      for a in n.rrFields { args.push(a) }
-      const t = if ty >= 0 { tyAt(ty) } else { null }
-      if t is TyObj {
-        for nm in t.objFieldNames { args.push(rtStrId(nm)) }
-      }
-      return internIdIn(rtKeys, 6, args, 0)
-    }
-    RNullable => {
-      args.push(n.rnDisc)
-      args.push(n.rnInner)
-      return internIdIn(rtKeys, 7, args, 0)
-    }
-    RUnsup => {
-      args.push(rtStrId(n.ruReason))
-      return internIdIn(rtKeys, 8, args, 0)
-    }
-    RNoValue => {
-      return internIdIn(rtKeys, 9, args, 0)
-    }
-    RLayouts => {
-      return internIdIn(rtKeys, 11, n.rlOf, 0)
-    }
-    RRaw => {
-      args.push(n.rwHeap)
-      args.push(if n.rwNull { 1 } else { 0 })
-      return internIdIn(rtKeys, 10, args, 0)
-    }
-  }
-}
-
-// The node key `k` names, or -1.
-function rtNodeOfKey(k: i32): i32 {
-  if k < rtByKey.length { return rtByKey[k] }
-  return -1
-}
-
-function rtKeyPut(k: i32, ix: i32) {
-  while rtByKey.length <= k { rtByKey.push(-1) }
-  rtByKey[k] = ix
-  return 0
-}
-
-// A LEAF node (no children), interned by key before any allocation, so a hit allocates nothing.
-// The interned atom node, which every literal set and a single string literal held as its id
-// share: an atom carries no set of its own.
-export function repAtomNode(): i32 { return rtLeafOf({ raAtom: 0 }, -1) }
-
-// The rep of a string.
-export function repStrNode(): i32 {
-  return rtLeafOf({ rpK: "str", rpPacked: 0 }, -1)
-}
-
 function rtLeafOf(n: RepNode, ty: i32): i32 {
-  const k = rtKeyOf(n, ty)
-  const hit = rtNodeOfKey(k)
-  if hit >= 0 {
-    if ty >= 0 { rtByTyPut(ty, hit) }
-    return hit
-  }
-  const ix = rtAlloc(n, ty)
-  rtKeyPut(k, ix)
+  const ix = rtIntern(n, ty)
   if ty >= 0 { rtByTyPut(ty, ix) }
   return ix
 }
@@ -5159,30 +5021,6 @@ export function repScalarsOpen(emitReset: () => void) {
   }
 }
 
-// The rep with content `n`, whose children are reps already: one id per content. A record's
-// `rrHeapKey` tells its layout and field names from every other's.
-export function repMint(n: RepNode): i32 {
-  rtSync()
-  return rtLeafOf(n, -1)
-}
-
-// A rep whose content comes later (`repSet`), for one that holds itself. Its content names its own id,
-// so the producer keeps one per type: no lookup can find it again.
-export function repReserve(): i32 {
-  rtSync()
-  return rtAlloc({ ruReason: "reserved" }, -1)
-}
-
-// Gives reserved rep `r` its content; false when it has one, or another rep has that content.
-export function repSet(r: i32, n: RepNode): boolean {
-  rtSync()
-  const k = rtKeyOf(n, -1)
-  if !(rtNode[r] is RUnsup) || rtNodeOfKey(k) >= 0 { return false }
-  rtNode[r] = n
-  rtKeyPut(k, r)
-  return true
-}
-
 // An `unsup` leaf with policy reason `reason`.
 function rtUnsup(reason: string, ty: i32): i32 {
   return rtLeafOf({ ruReason: reason }, ty)
@@ -5197,7 +5035,11 @@ function rtPrimLeaf(k: RpPrim, ty: i32): i32 {
 // wins: `ix` is orphaned (at most one per distinct `Ty` per generation) and the `Ty` memo
 // redirects. A cycle participant cannot collide, as its key holds its own index.
 function rtComplete(ix: i32, ty: i32): i32 {
-  const k = rtKeyOf(rtNode[ix], rtTy[ix])
+  const t = if rtTy[ix] >= 0 { tyAt(rtTy[ix]) } else { null }
+  const k = rtKeyOf(
+    rtNode[ix],
+    if t is TyObj { t.objFieldNames } else { rtNoNames },
+  )
   const hit = rtNodeOfKey(k)
   if hit >= 0 && hit != ix {
     if ty >= 0 { rtByTyPut(ty, hit) }
@@ -5205,28 +5047,6 @@ function rtComplete(ix: i32, ty: i32): i32 {
   }
   rtKeyPut(k, ix)
   return ix
-}
-
-// The children of node `ix` a value of it stores, in key order (a set's `rmKey` names no stored
-// child, since each element is read at the set's type); empty for a leaf or an index outside the tree.
-export function repNodeKids(ix: i32): i32[] {
-  if ix < 0 || ix >= rtNode.length { return [] }
-  const n = rtNode[ix]
-  return match n {
-    RPrim | RAtom | RUnsup | RNoValue | RRaw => []
-    RLayouts => n.rlOf
-    RList => [n.rlsElem]
-    RMap => [n.rmVal]
-    RNullable => [n.rnInner]
-    RBox => n.rbArms
-    RRecord => n.rrFields
-    RClosure => {
-      const ks: i32[] = []
-      for p in n.rcParams { ks.push(p) }
-      ks.push(n.rcRet)
-      ks
-    }
-  }
 }
 
 // The one total constructor: the rep tree of arena type `ty`. Always returns a
@@ -6043,18 +5863,6 @@ function rtNulVKind(ix: i32): VKind | null {
   }
 }
 
-// Whether the tree has type `ty` as a type no value has, so a result of it returns nothing.
-// The type that first built rep node `r`, whose rep is `r`; -1 outside the tree.
-export function repTyOf(r: i32): i32 {
-  if r < 0 || r >= rtTy.length { return -1 }
-  if rtShared[r] { rtSharedReads = rtSharedReads + 1 }
-  return rtTy[r]
-}
-
-// How many times `repTyOf` has answered for a node several types share: the answer is then a
-// type of that layout, not the reader's, and the end state gives none such.
-export function repTyOfSharedReads(): i32 { return rtSharedReads }
-
 // The type `repNodeOfDesc`'s node is of, or -1.
 export function repDescTy(d: RepDesc): i32 {
   if d.rdKind == null || d.rdAtom == 1 { return -1 }
@@ -6192,32 +6000,6 @@ export function repClosureOfReps(
   const cn: RClosure = { rcParams: ps, rcRet: ret, rcVoid: isVoid }
   const ix = rtAlloc(cn, -1)
   return rtComplete(ix, -1)
-}
-
-// The raw rep at wasm heap type `heap`, nullable when `nul`: a runtime helper's own value.
-export function repRawOf(heap: i32, nul: boolean): i32 {
-  rtSync()
-  return rtLeafOf({ rwHeap: heap, rwNull: nul }, -1)
-}
-
-// How many reps the tree has.
-export function repCount(): i32 { return rtNode.length }
-
-// Tree node `r`, or null outside the tree.
-export function repNodeAt(r: i32): RepNode | null {
-  if r < 0 || r >= rtNode.length { return null }
-  return rtNode[r]
-}
-
-// Whether node `n` is the union box: a union's own, or a `T | null` held as the same
-// `{tag, payload}` box, its null one more tag (disc 4).
-export function nodeIsBoxShaped(n: RepNode | null): boolean {
-  return n is RBox || n is RNullable && n.rnDisc == 4
-}
-
-// Whether rep `r` is the union box (`nodeIsBoxShaped`).
-export function repIsBoxShaped(r: i32): boolean {
-  return nodeIsBoxShaped(repNodeAt(r))
 }
 
 // The tree's `rdNul` projection: the null discipline of the TOP node.
