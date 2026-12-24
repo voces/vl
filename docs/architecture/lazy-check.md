@@ -26,24 +26,29 @@ stages no root.
 
 **The spelled names.** `lazyReach` reads the project's token streams once, before any parse, for the
 names they can reach a dependency by (`depSpelled`): each name imported from one, followed through
-re-exports (`modExportOrigin`), and each member, operator and index spelling
+re-exports (`modExportOrigin`), each member, operator and index spelling
 (`compiler/dep_reach.vl:depSpelledIn`), which may pick a dependency's method, getter or overload
-with no import. Both steps below start from this one set.
+with no import, and each method a generic's bound names, which a function of that name satisfies.
+Both steps below start from this one set.
 
 **A module only a home edge reaches** ([home-methods](home-methods.md)) has no name the project
 imports, so more of it is left out: `depNameDecls` lets the parse drop its types and bindings as it
 drops functions.
 
 **The parse.** `compiler/dep_reach.vl:depUnreached` walks the dependencies' top-level statements and
-drops each named function no reached statement spells. Every other statement stays, so everything
-that runs on import does. Names match by spelling alone across every dependency. `depStream` finds
-the statements by bracket depth and line, whatever the layout, and a function is dropped only when
-its row is exactly one function. The two calls no token spells are added: a template hole reaches
-`TPL_RENDER_EXPORT`, and that reaches `TPL_INTO_EXPORT`; the driver's renames read the same two
-constants. `vcLoadToksMod` skips the dropped token ranges, so no node, type or name of a dropped
-function exists. An instance that keeps parses for a later compile (`parse_bank.vl`) banks a module
-with the ranges left out of it and replays it only for the same ranges, so a reused instance builds
-the module a fresh one does.
+drops each named function no reached statement names. Every other statement stays, so everything
+that runs on import does. One table holds what a name stands for: the functions declared under it
+and the import and re-export lists that give it (`DepLink`), each followed to what it lists. A name
+read in a body reaches what it stands for in that body's module, so what another module calls the
+same never keeps a function. A member (`x.f`, or a bound's `f(): T`) reaches every function with a
+`self` that `f` stands for in any module: no type is known yet, and the type's home module or the
+caller's scope may lend it (E11.4, T9.2). `depStream` finds the statements by bracket depth and
+line, whatever the layout, and a function is dropped only when its row is exactly one function. The
+two calls no token spells are added: a template hole reaches `TPL_RENDER_EXPORT`, and that reaches
+`TPL_INTO_EXPORT`; the driver's renames read the same two constants. `vcLoadToksMod` skips the
+dropped token ranges, so no node, type or name of a dropped function exists. An instance that keeps
+parses for a later compile (`parse_bank.vl`) banks a module with the ranges left out of it and
+replays it only for the same ranges, so a reused instance builds the module a fresh one does.
 
 **Bindings typed by their uses.** A top-level binding with no annotation takes its type from its
 uses ([statements.md S2.2](../spec/statements.md#s2-2)), and any function that holds its value may
@@ -113,7 +118,7 @@ by them, so the driver reports the first such demand as an internal error. The b
 - The spelled names cost one pass over the project's tokens and one over the import rows, and the
   parse filter a fixed number of passes over the dependencies' tokens. The
   starting set walks the parsed dependency statements once.
-- In a dependency `depFixed` proves, a function nothing spells costs its lexing and nothing after it. A compile with a
+- In a dependency `depFixed` proves, a function nothing reached names costs its lexing and nothing after it. A compile with a
   near-name diagnostic a dropped function could answer pays its check twice.
 - Pruning fills the mask once and walks each pruned body once.
 - A demand walks the one body it unprunes, plus its recorded references.
@@ -140,6 +145,11 @@ by them, so the driver reports the first such demand as an internal error. The b
   function the program does not reach.
 - `tests/cases/modules/unreached-dependency-function.vl` pins a library outside std: its unreached
   functions' errors are not reported, whatever its layout, and its statements run.
+- `tests/cases/modules/unreached-dependency-function-named-elsewhere.vl` pins the same where other
+  modules spell those functions' names, and `err-library-function-reached.vl` that a function
+  reached through a renamed re-export, a method, a template or a stored value is still checked.
+- `tests/cases/modules/library-function-reached-by-a-bound-or-a-list.vl` pins the functions a bound
+  or a home module's renamed re-export reaches with no body naming them.
 - `tests/cases/modules/unreached-dependency-function-types-binding.vl` pins library bindings an
   unreached function types, through an accessor, a shared row, a call and a project module.
 - `tests/cases/modules/unreached-library-arm-beside-*.vl` pin generic function values returned,
@@ -155,9 +165,9 @@ by them, so the driver reports the first such demand as an internal error. The b
 ## Prevents by construction
 
 In a dependency `depFixed` proves, an unreached body costing the check its work or refusing the
-program; a reached
-body going unchecked because no pass happened to read it; a declaration's type depending on which
-bodies the importer reaches.
+program because an unrelated module spells its name other than as a member, or has a template where
+it is `toString`; a reached body going unchecked because no pass happened to read it; a
+declaration's type depending on which bodies the importer reaches.
 
 ## Status
 
