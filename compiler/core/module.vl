@@ -16,6 +16,7 @@ import {
   fnTpBoundOf,
   i32ToStr,
   nodeAt,
+  ovDeclPlain,
 } from "../ast"
 import {
   Fault,
@@ -338,6 +339,12 @@ function declared(run: Run, s: Source): Module {
     declareTop(run, m, at)
     holdNames(m, at, false)
   }
+  // Which functions of one name are public is not known where only some are.
+  for name, all in m.shared {
+    const own = all.filter((x) => x.key == m.key).length
+    const open = s.exports.filter((x) => x.key == m.key && x.name == name)
+    if open.length < own { m.exports.delete(name) }
+  }
   for name, d in m.names.decls {
     if m.imports.has(name) { continue }
     // A bound with a method in it is no type.
@@ -358,18 +365,21 @@ function declared(run: Run, s: Source): Module {
   return m
 }
 
-// Refuses a name that `s` takes from a module that declares several functions of it, and finds the
-// names that `s` imports twice. Two functions share one (overloads.vl); any other two declarations
+// Refuses a name that `s` passes on, or takes some private functions of, from a module that declares
+// several functions of it, and finds the names that `s` imports twice. Two functions share one (overloads.vl); any other two declarations
 // are refused.
 function checkImports(run: Run, m: Module, s: Source) {
   const first: {[string]: Import} = Map()
   if !isStd(m) {
-    for x in s.imports.concat(s.exports) {
+    for x, n in s.imports.concat(s.exports) {
       const home = run.modules[x.key]
       const found = home == null
         || home === m
         || home.tops.has(x.name)
         || home.names.decls.has(x.name)
+        || n < s.imports.length
+        && home.exports.has(x.name)
+        && namedBy(run, x).length > 1
       if found { continue }
       const at = importOf(m, x.local)
       m.faults.push(
@@ -386,14 +396,19 @@ function checkImports(run: Run, m: Module, s: Source) {
   }
   for x in s.imports {
     const had = first[x.local]
+    const own = namedBy(run, x)
     if had == null {
       first[x.local] = x
+      if own.length > 1 {
+        m.shared[x.local] = own
+        m.imports.delete(x.local)
+      }
       continue
     }
     const all = m.shared[x.local] ?? [had]
-    if all.some((y) => y.key == x.key && y.name == x.name) { continue }
-    if isFunction(run, had) && isFunction(run, x) {
-      m.shared[x.local] = all.concat([x])
+    if all.some((y) => y.key == x.key && y.name == own[0].name) { continue }
+    if all.concat(own).every((y) => isFunction(run, y)) {
+      m.shared[x.local] = all.concat(own)
       m.imports.delete(x.local)
       continue
     }
@@ -427,6 +442,15 @@ const INTRINSICS = "vl:intrinsics"
 
 function isReserved(name: string): boolean {
   return reservedSpellingRefusal(name) != ""
+}
+
+// What import `x` brings: the several functions that its module declares by the name, or `x` alone.
+function namedBy(run: Run, x: Import): Import[] {
+  const home = run.modules[x.key]
+  const all = if home == null { null } else { home.shared[x.name] }
+  const own = if all == null { [] } else { all.filter((y) => y.key == x.key) }
+  if own.length == 0 { return [x] }
+  return own.map((y) => ({ local: x.local, key: y.key, name: y.name }))
 }
 
 function isFunction(run: Run, x: Import): boolean {
@@ -601,6 +625,10 @@ function declareTop(run: Run, m: Module, node: i32) {
     }
     return
   }
+  if n is FuncDecl && ovDeclPlain(name) != name {
+    declareOneOf(run, m, node, name)
+    return
+  }
   const from = m.imports[name]
   if from != null && n is FuncDecl && isFunction(run, from) {
     m.shared[name] = [from]
@@ -613,6 +641,26 @@ function declareTop(run: Run, m: Module, node: i32) {
     m.faults.push({ what: "redeclared", node, tok: -1, types: [], text: name })
     return
   }
+  m.tops[name] = node
+}
+
+// Declares function `node` of `m`, one of several that share the name in front of the "@" of `name`.
+function declareOneOf(run: Run, m: Module, node: i32, name: string) {
+  const plain = ovDeclPlain(name)
+  const from = m.imports[plain]
+  const again = m.tops.has(name)
+    || m.tops.has(plain)
+    || from != null && !isFunction(run, from)
+  if again {
+    m.faults.push({ what: "redeclared", node, tok: -1, types: [], text: plain })
+    return
+  }
+  if from != null {
+    m.shared[plain] = [from]
+    m.imports.delete(plain)
+  }
+  const all = m.shared[plain] ?? []
+  m.shared[plain] = all.concat([{ local: plain, key: m.key, name }])
   m.tops[name] = node
 }
 

@@ -78,8 +78,9 @@ and the number as its reason. A whole number in a string is a hole of the join a
 (`strings.vl:wholeHole`), which writes its digits in place with std's own function.
 
 **One name for several functions.** `overloads.vl:meaningsOf` lists what a name means in a module: its
-own function and those it imports, whose first parameters are of kinds that share no value
-([M5.1](../../spec/modules.md#m5-1)). A method call takes the one whose `self` takes the receiver. Next it
+own functions and those it imports, whose first parameters are of kinds that share no value
+([M5.1](../../spec/modules.md#m5-1)). The parser names each of several in one module `name@Self`, and
+`Module.shared` lists them under the plain name. A name with both public and private ones is not built. A method call takes the one whose `self` takes the receiver. Next it
 asks the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the
 methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
 receiver to go by and is refused.
