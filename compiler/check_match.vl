@@ -13,6 +13,7 @@ import { parenPeelIx } from "./check_places"
 import { nodeStartTok } from "./fmt_util"
 import {
   deadArmNote,
+  errStandsSince,
   recordDeadTest,
   recordTestWarning,
 } from "./check_side_rows"
@@ -318,9 +319,10 @@ function matchIntSetKeys(setTys: i32[], keys: string[], labels: string[]) {
 }
 
 // Lowers the checked `match` at `ix`, whose arms take `takes`, in place and checks the one node the
-// lowering built; the quiet pass lowers nothing.
-function matchLower(ix: i32, takes: {[i32]: ArmTake}) {
-  if inferQuiet { return 0 }
+// lowering built. The quiet pass lowers nothing, and a `match` with an error in it (one past the
+// `errs` before its arms) stays one: the next pass over the tree has to find it to refuse it again.
+function matchLower(ix: i32, takes: {[i32]: ArmTake}, errs: i32) {
+  if inferQuiet || errStandsSince(errs) { return 0 }
   const m = nodeAt(ix)
   const scrut = if m is MatchExpr { m.matchScrut } else { -1 }
   const field = scrut >= 0 && nodeAt(scrut) is Member
@@ -389,6 +391,7 @@ function checkMatchIntArms(
   st: i32,
   setTys: i32[],
   setNul: boolean,
+  errs: i32,
 ) {
   const setKeys: string[] = []
   const setLabels: string[] = []
@@ -511,7 +514,7 @@ function checkMatchIntArms(
   }
   // Lower to an if/else chain in place (real pass only) so lint + emit see only if-chains.
   if !inferQuiet {
-    matchLower(ix, takes)
+    matchLower(ix, takes, errs)
     if !sawBadPat && setKeys.length == 0 { noteIntMatchHead(ix) }
   }
   return matchTy
@@ -520,7 +523,7 @@ function checkMatchIntArms(
 // `match` over a `string`: string-literal arms plus a mandatory `_`, as for an integer. A string
 // is an open set, so the wildcard is its exhaustiveness; a literal named twice is an error. The
 // lowering compares by byte equality, `scrut == pat`.
-function checkMatchStrArms(n: MatchExpr, ix: i32) {
+function checkMatchStrArms(n: MatchExpr, ix: i32, errs: i32) {
   const claimed: {[string]: boolean} = Map()
   let hasWild = false
   let wildArm = -1
@@ -575,7 +578,7 @@ function checkMatchStrArms(n: MatchExpr, ix: i32) {
   if !hasWild && !sawBadPat {
     tErr("non-exhaustive match — a string `match` needs a `_` arm", ix)
   }
-  matchLower(ix, Map())
+  matchLower(ix, Map(), errs)
   return matchTy
 }
 
@@ -656,7 +659,13 @@ function matchArmJoinStep(
   j.lit = j.lit && bodyLit
 }
 
-function checkMatchTypeArms(n: MatchExpr, ix: i32, st: i32, uMems: i32[]) {
+function checkMatchTypeArms(
+  n: MatchExpr,
+  ix: i32,
+  st: i32,
+  uMems: i32[],
+  errs: i32,
+) {
   // `uMems` is the scrutinee's variant list (a nullable contributes its inner variants plus
   // `null`) — a data structure, never a re-split of a rendered spelling. `covered` is parallel.
   const covered: i32[] = []
@@ -715,7 +724,7 @@ function checkMatchTypeArms(n: MatchExpr, ix: i32, st: i32, uMems: i32[]) {
   if !hasWild && !scan.sawBadPat { matchTypeExhaustive(ix, uMems, covered) }
   // Lower to an if/else chain in place (real pass only) so lint + emit see only if-chains.
   if !inferQuiet {
-    matchLower(ix, Map())
+    matchLower(ix, Map(), errs)
     if litMems { matchBankValTests(ix, n.matchScrut) }
   }
   return matchTy
@@ -981,8 +990,8 @@ function matchTypePatCover(
   const hit = matchPatCover(uMems, covered, pt, meet >= 0)
   if hit == 2 { return false }
   // A record pattern one member may pass by its fields' values tests as `is` does.
-  if hit == 0 && pn.isFit < 0 && !inferQuiet {
-    const pf = recPartFitBuild(pn.isObj, patIx, st, pt, pn.pos)
+  if hit == 0 && !inferQuiet {
+    const pf = if pn.isFit >= 0 { pn.isFit } else { recPartFitBuild(pn.isObj, patIx, st, pt, pn.pos) }
     if pf >= 0 {
       pn.isFit = pf
       checkNodeHook(pf)
@@ -1561,6 +1570,7 @@ function checkMatchExprAtScrut(
   st: i32,
   written: boolean,
 ): i32 {
+  const errs = T.diags.length
   symDueAfter(n.matchScrut, 1, ix, st)
   matchCheckPatReads(n, st)
   // An un-annotated scrutinee agrees with its annotated twin (S7.2), a declared `T` being its own;
@@ -1570,7 +1580,7 @@ function checkMatchExprAtScrut(
   }
   const typed = matchSpellsType(n)
   if matchArmVocab(written, st, typed) == MV_MEMBER {
-    return checkMatchUnionScrut(n, ix, st, true)
+    return checkMatchUnionScrut(n, ix, st, true, errs)
   }
   const strSet = matchLitSetTys(st, "str").length > 0
   const intSet = matchLitSetTys(st, "int")
@@ -1578,19 +1588,21 @@ function checkMatchExprAtScrut(
   if matchLitVocab(st) != MV_NONE { resolveMatchConstPats(n, false) }
   else if tyIsHole(st) { resolveMatchConstPats(n, true) }
   if tyIsIntMatchScrut(st) || (tyIsHole(st) && matchArmsAreIntLits(n)) {
-    return checkMatchIntArms(n, ix, st, [], false)
+    return checkMatchIntArms(n, ix, st, [], false, errs)
   }
-  if tyIsStrMatchScrut(st) { return checkMatchStrArms(n, ix) }
+  if tyIsStrMatchScrut(st) { return checkMatchStrArms(n, ix, errs) }
   if matchScrutOpen(st) && !matchArmsAreIntLits(n) {
     const au = matchArmUnion(n)
     if au >= 0 { return checkMatchOpenScrut(n, ix, mTail, st, au) }
   }
-  if intSet.length > 0 { return checkMatchIntArms(n, ix, st, intSet, setNul) }
+  if intSet.length > 0 {
+    return checkMatchIntArms(n, ix, st, intSet, setNul, errs)
+  }
   // A NULLABLE literal union takes the member-string vocabulary too, with `null` as
   // one more member: it is the same interned i32 atom as the bare set, `null` riding the spare
   // `-1`, so the desugared `k is null` / `k == "a"` chain is what already lowers.
-  if !strSet { return checkMatchUnionScrut(n, ix, st, written) }
-  return checkMatchLitUnionArms(n, ix, st, setNul)
+  if !strSet { return checkMatchUnionScrut(n, ix, st, written, errs) }
+  return checkMatchLitUnionArms(n, ix, st, setNul, errs)
 }
 
 // Whether `st` is a parameter's still-open type: a hole (un-annotated) or a type parameter.
@@ -1787,6 +1799,7 @@ function checkMatchUnionScrut(
   ix: i32,
   st: i32,
   written: boolean,
+  errs: i32,
 ): i32 {
   // A value typed `null` alone (`const v = null`) has the one member `null`, which its `null`
   // arm tests; its inner hole is no member.
@@ -1795,7 +1808,7 @@ function checkMatchUnionScrut(
   if onlyNull { uMems = [TY_NULL] } else { flattenVariantsInto(st, uMems) }
   if uMems.length > 1 || onlyNull || written && uMems.length == 1 {
     if unionHasLitMember(uMems) { resolveMatchConstPats(n, false) }
-    return checkMatchTypeArms(n, ix, st, uMems)
+    return checkMatchTypeArms(n, ix, st, uMems, errs)
   }
   // A `match` needs a closed member set, or an integer or a string, which take a `_`.
   if st < 0 || !(tyAt(st) is TyErr) {
@@ -1866,6 +1879,7 @@ function checkMatchLitUnionArms(
   ix: i32,
   st: i32,
   nulLit: boolean,
+  errs: i32,
 ): i32 {
   // A parallel covered-flag per member; the `null` member rides `nulCovered`.
   const members = matchLitUnionMembers(st)
@@ -1996,7 +2010,7 @@ function checkMatchLitUnionArms(
     matchLitUnionExhaustive(ix, members, covered, nulLit && !nulCovered, "\"")
   }
   // Lower to an if/else chain in place (real pass only) so lint + emit see only if-chains.
-  matchLower(ix, takes)
+  matchLower(ix, takes, errs)
   return matchTy
 }
 

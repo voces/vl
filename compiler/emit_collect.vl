@@ -483,7 +483,6 @@ import {
   pkBackIdx,
   pkTwinRows,
   pkWrapIdx,
-  rlArmRowMintOn,
   rlBackIdx,
   rlElemHeap,
   rlElemKey,
@@ -616,6 +615,7 @@ import {
   fieldLitTyIn,
   mvSlotKeyKind,
   nodeMapValTyIx,
+  numStoreTy,
   recordSFieldElemRowTy,
   recordSRowDeclOfName,
   recordSTyIx,
@@ -3490,7 +3490,7 @@ export function rvPairOf(s: i32, tag: i32): i32 {
 function nvRowOfList(ty: i32): i32 {
   if ty < 0 { return -1 }
   const a = tyAt(ty)
-  if a is TyArray { rlRowOfTyMinted(tyElemOf(a)) }
+  if a is TyArray { rlRowMinted(tyElemOf(a), false) }
   return repSlotOfKind("reflist", ty)
 }
 
@@ -3883,9 +3883,9 @@ function rlTwinSigOf(rs: i32): string {
   } else if rsk == RLK_CLOSURE || isScalarBackedListRep(rlElemListRepAt(rs)) {
     sig = "k:" + i32ToStr(rsk)
   } else if rsk == RLK_REF_LIST {
-    // An inner slot interned after this one has no twin yet, so this slot is not merged.
     const inner = rlElemInnerSlot(rs)
-    if inner >= 0 && inner < rs { sig = "9:" + i32ToStr(rlTwin[inner]) }
+    if inner > rs { sig = "9:" + rlTwinSigOf(inner) } // Not signed yet.
+    if inner >= 0 && inner < rlTwinSig.length { sig = "9:" + rlTwinSig[inner] }
   } else if rsk == RLK_MAP {
     // A map element. A mono map element resolves its key's map struct; a typed-value
     // one resolves its value slot's `mvMapTypeIdx`, whose twin decision is knowable here from
@@ -4789,7 +4789,7 @@ function collectAArrayLit(i: i32, nd: ArrayLit) {
       const ae = if elemKind == RLK_STRUCT { arrLitArenaRecElem(i) } else { -1 }
       // A record spelled by shape is built at its declared twin's row, minted first.
       const tw = if elemKind == RLK_STRUCT { rlDeclTwinTy(arrLitElemHintTy(i, -1)) } else { -1 }
-      if tw >= 0 { rlRowOfTyMinted(tw) }
+      if tw >= 0 { rlRowMinted(tw, false) }
       if ae >= 0 {
         rlInternNameTy(rlRowNameOfTy(ae, false), RLK_STRUCT, ae)
       } else if elemKind != RLK_STRUCT || !arrLitRepElemRow(i) {
@@ -5051,8 +5051,7 @@ export function collectUnionAndHeldRows() {
   arrLitMintOn(nodeMintOnRead)
   heldRepMintDone = []
   heldRepMintOn(collectAHeldRep)
-  rlRowMintOn(rlRowOfTyMinted)
-  rlArmRowMintOn(rlRowOfArmTyMinted)
+  rlRowMintOn(rlRowMinted)
   armStructRowMintOn(armFieldStructRowMinted)
   rlOpenRowMintOn(rlRowOfOpenTyMinted)
   rlListOfRowMintOn(rlListOfRowMinted)
@@ -5419,26 +5418,21 @@ function rlListOfRowMinted(r: i32): i32 {
   return if s >= 0 && s < rlElemName.length { s } else { -1 }
 }
 
-// The ref-list row of element type `et`, keyed as `rlTagOpenKeyTy` keys it, minted on a miss; a
-// record spelled by shape mints its declared twin's row, which it shares. -1 for -1, an open key,
-// or a type holding a tagged set's ids inside a record, list or map, whose row that set decides.
-function rlRowOfTyMinted(et: i32): i32 {
+// The ref-list row of element type `et0`, keyed as `rlTagOpenKeyTy` keys it, minted on a miss (at its
+// declared twin, or its numbers' base). -1 for none: an open key, or, but for `arm`, one ids decide.
+function rlRowMinted(et0: i32, arm: boolean): i32 {
+  const et = if refListElemKindOfTy(et0) < 0 { numStoreTy(et0) } else { et0 }
   const s = rlSlotOfTy(et)
   const k = rlTagOpenKeyTy(et)
   if s >= 0 || k < 0 || k >= T.tys.length || tyHasTyVar(k) { return s }
-  if tyMayHoldFn(k) && !tyIsFuncOrNulFunc(k) && fnTagHoldsTy(k) { return -1 }
+  const byFn = tyMayHoldFn(k) && !tyIsFuncOrNulFunc(k)
+  if !arm && byFn && fnTagHoldsTy(k) { return -1 }
+  if arm && byFn && tyAt(nonNullTy(k)) is TyObj && structRowOfRecordTy(k) < 0 {
+    internShapeDeepTy(k)
+  }
   const tw = rlDeclTwinTy(k)
   rlInternOfTy(if tw >= 0 { tw } else { k })
-  return rlSlotOfTy(et)
-}
-
-// `rlRowOfTyMinted` for a union arm's element, which mints an element holding a function too:
-// the arm's declared type, not a function-value set, decides that row.
-function rlRowOfArmTyMinted(et: i32): i32 {
-  const s = rlRowOfTyMinted(et)
-  const k = rlTagOpenKeyTy(et)
-  if s >= 0 || k < 0 || k >= T.tys.length || tyHasTyVar(k) { return s }
-  rlInternOfTy(k)
+  if arm && rlSlotOfTy(et) < 0 { rlInternOfTy(k) }
   return rlSlotOfTy(et)
 }
 

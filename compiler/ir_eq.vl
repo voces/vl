@@ -9,8 +9,7 @@ import { boxRowsOf } from "./emit_variant_sig"
 import { sFieldIndex } from "./emit_struct_order"
 import { unionTyOfRecv } from "./emit_obj_lit_fits"
 import { fieldRowIsStr } from "./emit_atom_kinds"
-import { mapShapeFoldSet } from "./map_shapes"
-import { mapArmShapeOfTy } from "./emit_ty_canon"
+import { mapArmShapeMinted } from "./emit_ty_canon"
 import { f32Bytes, f64Bytes, parseI64Pair } from "./emit_bignum"
 import { apartWhy, typeArmReads, typeTest } from "./check_type_test"
 import { quoteLex } from "./emit_base"
@@ -29,7 +28,7 @@ import {
   cycleLeave,
   cycleMemoNew,
 } from "./type_cycle"
-import { i32ListHas } from "./listutil"
+import { i32ListEq, i32ListHas } from "./listutil"
 import { rlWidenTagOf } from "./emit_ref_list_kinds"
 import { rvPairOf } from "./emit_collect"
 import { refViewMay, svDstOfKind } from "./emit_plan_union"
@@ -38,6 +37,7 @@ import { DConv } from "./ir"
 import {
   recRepOneVariant,
   repNamesMember,
+  tagOfTy,
   unionArmOf,
   unionArmOfTy,
 } from "./ir_union"
@@ -55,10 +55,13 @@ import {
   repPackedRow,
   repRecordFieldNames,
   repRecordKidOf,
+  repRowHoldsFn,
   repStrNode,
   repTyOf,
   rlRowListTy,
+  rtByTy,
   scalarTagOfKind,
+  tyPackedRow,
 } from "./emit_rep"
 import {
   RAtom,
@@ -92,7 +95,6 @@ import {
   helpMapResizeIntFn,
   nvDsts,
   nvPairs,
-  pkRowOfPrim,
   rlElemHeap,
   rlTwin,
   rvSrcSlot,
@@ -103,7 +105,6 @@ import {
   sHeapIdx,
   sSuperAt,
   sTy,
-  startStmts,
   svPairOn,
   tailHelpPush,
   uBoxIdx,
@@ -113,7 +114,7 @@ import {
   variantRowOf,
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
-import { tyPackedElem } from "./tyquery"
+import { listsReadAs } from "./check_lit_widen"
 import { MAP_KEY_I32, MAP_KEY_VAL } from "./check_ty_rep"
 import {
   catBackIdxOf,
@@ -121,10 +122,9 @@ import {
   emitFail,
   mapTypeIdxOf,
 } from "./emit_bytes"
-import { unMemRefArrArmSlot } from "./emit_map_value_slots"
 import { valKeyCodesMoved } from "./ir_val_key"
 import { repStructRowOfTy, rlSlotOfTyOrTwin } from "./emit_shape_rows"
-import { tyRefArrElemOf } from "./emit_map_value_slots"
+import { tyRefArrElemOf, unMemRefArrArmSlot } from "./emit_map_value_slots"
 
 // A rep pair compare's tail row, `EQ_REP_BASE + <row>`, above every legacy helper kind.
 const EQ_REP_BASE = 1310720
@@ -368,7 +368,8 @@ export function eqRepSlot(l: i32): i32 {
   if eqRepKind(l) != LBK_REF { return 0 }
   const e = tyRefArrElemOf(repTyOf(l))
   const s = rlSlotOfTyOrTwin(e)
-  return if s >= 0 { s } else { rlSlotOfTyOrTwin(numStoreTy(e)) }
+  const n = if s >= 0 { s } else { rlSlotOfTyOrTwin(numStoreTy(e)) }
+  return if n >= 0 { n } else { unMemRefArrArmSlot(repTyOf(l)) } // An arm no value is built at.
 }
 
 // Whether `==` on reps `a` and `b`, each a list or a niche-nullable list, lowers through the
@@ -517,12 +518,6 @@ function eqPlanClass(r: i32): i32 {
 function eqListPlan(la: i32, lb: i32, at: i32, sl: i32[], sr: i32[]): i32 {
   const e = eqPlanAt(eqRepElem(la), eqRepElem(lb), at | EQ_AT_NESTED, sl, sr)
   if e < 0 { return -1 }
-  for l in [la, lb] {
-    // A union arm no value is built at has no ref row until it is asked for.
-    if eqRepKind(l) == LBK_REF && eqRepSlot(l) < 0 {
-      unMemRefArrArmSlot(repTyOf(l))
-    }
-  }
   // Elements that share no value are never read: the lists are equal when both are empty.
   if e == 0 {
     return if listRepHeaps(la).length == 2 && listRepHeaps(lb).length == 2 { 1 } else { -1 }
@@ -805,7 +800,7 @@ export function listRepHeaps(l: i32): i32[] {
     slot = eqRepSlot(l)
     if slot < 0 { return [] }
   } else if k == LBK_U8_LIST {
-    slot = pkRowOfPrim(tyPackedElem(repTyOf(l)))
+    slot = tyPackedRow(repTyOf(l))
   } else if (
     k != LBK_I32_LIST
     && k != LBK_I64_LIST
@@ -1065,7 +1060,7 @@ function eqBoxRecs(r: i32): EqBoxRecs {
 }
 
 // The box tags a value of record member `x` of box rep `r` rides (`EqBoxRecs`), or none.
-export function eqRecTags(r: i32, x: i32): i32[] {
+function eqRecTags(r: i32, x: i32): i32[] {
   const t = eqBoxRecs(r)
   let k = 0
   while k < t.brOf.length {
@@ -1073,6 +1068,28 @@ export function eqRecTags(r: i32, x: i32): i32[] {
     k = k + 1
   }
   return []
+}
+
+// The box tags a value of member `x` of box rep `r` rides: a record's, or, since a list widens in its
+// box, every list type's stored and read as `x`: a member's, and any `m` is but for its fields' order,
+// these alone where it holds a function.
+export function eqArmTags(r: i32, x: i32, m: i32): i32[] {
+  if eqArmKind(x) == 8 { return eqRecTags(r, x) }
+  const own = unionArmOf(r, x)
+  if own == null { return [] }
+  const out = [if m >= 0 { tagOfTy(m) } else { own.uaTag }]
+  const alone = m >= 0 && repRowHoldsFn(m)
+  const base = if m >= 0 { m } else { repTyOf(x) }
+  const ms = eqUnionMembersRaw(r)
+  for n, ty in rtByTy {
+    if tyRefArrElemOf(ty) < 0 { continue }
+    const near = !alone && (n == x || i32ListHas(ms, n))
+    const as = m < 0 && n == x || listsReadAs(base, ty, near)
+    if as && (n == x || i32ListEq(listRepHeaps(n), listRepHeaps(x))) {
+      pushNew(out, [tagOfTy(ty)])
+    }
+  }
+  return out
 }
 
 // Whether member `x` of side `r`, which some pair meets, is of a kind a union `$eq` reads and, in a
@@ -1190,8 +1207,8 @@ export function helpIsFn(ms: i32[], r: i32, ts: i32[], mode: i32): i32 {
   while k < gIsFn.length {
     if gIsRep[k] == r
       && gIsMode[k] == mode
-      && isSameMs(gIsMs[k], ms)
-      && isSameMs(gIsTs[k], ts) {
+      && i32ListEq(gIsMs[k], ms)
+      && i32ListEq(gIsTs[k], ts) {
       return gIsFn[k]
     }
     k = k + 1
@@ -1210,16 +1227,6 @@ export function isRowOfKind(kind: i32): i32 {
   return if kind >= IS_HELP_BASE && kind < CONV_HELP_BASE { kind - IS_HELP_BASE } else { -1 }
 }
 
-function isSameMs(a: i32[], b: i32[]): boolean {
-  let same = a.length == b.length
-  let i = 0
-  while same && i < a.length && i < b.length {
-    same = a[i] == b[i]
-    i = i + 1
-  }
-  return same
-}
-
 // The members of type `t`, each once.
 export function isMs(t: i32): i32[] { return typeTest([t], [], [], true).ttMs }
 
@@ -1232,7 +1239,7 @@ function isKey(ms: i32[], r: i32, ts: i32[], mode: i32): string {
 }
 
 // Whether a value of members `ms` at rep `r` belongs to one of `ts`: `IS_NEVER`, `IS_ALWAYS` or
-// `IS_TEST`; -1, the refusal recorded, for a pair the plan has no answer for. A pair met inside
+// `IS_TEST`; -1 for a pair the plan has no answer for. A pair met inside
 // itself is assumed to pass, and an answer resting on that is kept only once its pair closes.
 export function isPlan(ms: i32[], r: i32, ts: i32[], mode: i32): i32 {
   const key = isKey(ms, r, ts, mode)
@@ -1309,11 +1316,9 @@ export function isClassesOf(
     } else if !(repNodeAt(repNodeOfTy(m)) is RRecord) {
       const s = eqReadRep(repNodeOfTy(m))
       const a = if repNodeAt(s) is RList { unionArmOf(r, s) } else { null }
-      const own = isBoxTagOf(m, q.ttBase[i])
-      isAdd(out, own, m, m, if a == null { s } else { a.uaPayloadRep })
-      // A list whose rep a twin list shares may also ride the twin's tag.
-      if a != null && a.uaTag != own {
-        isAdd(out, a.uaTag, m, m, a.uaPayloadRep)
+      const tags = if a == null { [isBoxTagOf(m, q.ttBase[i])] } else { eqArmTags(r, s, m) }
+      for t in tags {
+        isAdd(out, t, m, m, if a == null { s } else { a.uaPayloadRep })
       }
     }
     i = i + 1
@@ -1428,7 +1433,8 @@ function isWiderElem(a: i32, b: i32): boolean {
   const x = isKidRep(a)
   const y = isKidRep(b)
   if x < 0 || y < 0 { return false }
-  if repNodeAt(x) is RNullable { return !(repNodeAt(y) is RNullable) }
+  const n = repNodeAt(x)
+  if n is RNullable { return n.rnInner == y || y == repNodeOfNullUnit() }
   return isWiderElem(x, y)
 }
 
@@ -1466,8 +1472,9 @@ function isBoxTagOf(m: i32, base: i32): i32 {
 // relation passes, so there one passes by value only where it is stored as the tested type is,
 // which the narrowed read reads.
 function isAnswer(c: IsClass, ms: i32[], ts: i32[], mode: i32) {
-  if mode == IS_ARM
-    && !isStoredAs(c.icRep, c.icMs[0], repNodeOfTy(ts[0]), ts[0]) {
+  let as = mode != IS_ARM
+  for t in ts { as = as || isStoredAs(c.icRep, c.icMs[0], repNodeOfTy(t), t) }
+  if !as {
     c.icAns = IS_NEVER
     return 0
   }
@@ -1491,9 +1498,27 @@ function isAnswer(c: IsClass, ms: i32[], ts: i32[], mode: i32) {
   }
   if all { c.icAns = IS_ALWAYS }
   else if c.icTs.length == 0 { c.icAns = IS_NEVER }
-  else if c.icTag == -3 { c.icAns = isNoPlan(c.icMs, ts) }
-  else { c.icAns = isContentsPlan(c) }
+  else if c.icTag == -3 { c.icAns = -1 }
+  else if c.icMs.length < 2 { c.icAns = isContentsPlan(c) }
+  else { c.icAns = isTagAnswer(c, isContentsPlan(c)) }
   return 0
+}
+
+// `p`, or by the tag alone where boxed class `c` holds lists no read tells apart.
+function isTagAnswer(c: IsClass, p: i32): i32 {
+  if c.icTag == IS_PLAIN || !(repNodeAt(c.icRep) is RList) { return p }
+  let hid = p < 0
+  for m in c.icMs {
+    const as = listsReadAs(m, repTyOf(c.icRep), true)
+    hid = hid
+      || repRowHoldsFn(m)
+      || !as && !isWiderElem(c.icRep, repNodeOfTy(m))
+  }
+  if !hid { return p }
+  for t in c.icTs {
+    if tagOfTy(t) == c.icTag { return IS_ALWAYS }
+  }
+  return IS_NEVER
 }
 
 // The plan of class `c`'s content against its tested members, one of which passes it.
@@ -1662,11 +1687,11 @@ function isAllStoredAs(r: i32, m: i32, tos: i32[]): boolean {
   return any && each || whole
 }
 
-// Why test `at` of `t` in function node `fnIx` (module scope: -1), over an operand of type `v` at rep `r`, cannot be
+// Why test `at` of `t`, whose arm's reads are among nodes `ns`, over an operand of type `v` at rep `r`, cannot be
 // lowered: its arm reads a value that passes at a type it is stored apart from; else "".
-export function isWhyNot(at: i32, v: i32, r: i32, t: i32, fnIx: i32): string {
+export function isWhyNot(at: i32, v: i32, r: i32, t: i32, ns: i32[]): string {
   if !isBoxed(r) { return "" }
-  const to = typeArmReads(at, v, t, if fnIx >= 0 { [fnIx] } else { startStmts })
+  const to = typeArmReads(at, v, t, ns)
   const m = isApart(v, r, t, to)
   return if m < 0 { "" } else { apartWhy("is", t, m) }
 }
@@ -1697,16 +1722,10 @@ export function isMapHeap(ms: i32[]): i32 {
 export function isMapShape(ms: i32[]): i32 {
   for m in ms {
     if repNodeAt(isInnerRep(repNodeOfTy(m))) is RMap {
-      return mapShapeFoldSet(mapArmShapeOfTy(m))
+      return mapArmShapeMinted(m)
     }
   }
   return -1
-}
-
-function isNoPlan(ms: i32[], ts: i32[]): i32 {
-  return emitFail(
-    "internal: a type test has no plan: " + isKey(ms, -1, ts, IS_PART),
-  )
 }
 
 // Whether a value of class members `ms` at rep `r`, some not covered, belongs to one member `t`,
@@ -1715,16 +1734,10 @@ export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
   const n = repNodeAt(r)
   if n is RPrim || n is RAtom {
     if isLitImm(r, t) != null || isLitText(t) != null { return IS_TEST }
-    if ms.length != 1 || !(repNodeAt(repNodeOfTy(t)) is RClosure) {
-      return isNoPlan(ms, [t])
-    }
+    if ms.length != 1 || !(repNodeAt(repNodeOfTy(t)) is RClosure) { return -1 }
     return if elabFnSetIsPassing(ms[0], t).length > 0 { IS_TEST } else { IS_NEVER }
   }
-  if n is RMap && isMapsMixed(ms, t) {
-    return emitFail(
-      "a type test cannot yet tell apart maps that are stored alike",
-    )
-  }
+  if n is RMap && isMapsMixed(ms, t) { return -1 }
   if n is RList || n is RMap || n is RRecord {
     const ps = isPartsOf(ms, r, t)
     let all = if ps.length == 0 && !(n is RRecord) { IS_NEVER } else { IS_ALWAYS }
@@ -1736,7 +1749,7 @@ export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
     return all
   }
   // A closure carries no signature to test.
-  return if n is RClosure { IS_NEVER } else { isNoPlan(ms, [t]) }
+  return if isKindOf(r) == 13 { IS_NEVER } else { -1 }
 }
 
 // Whether maps `ms`, which share a rep, are some of `t`'s kind and key and some not: a stored map
@@ -1917,7 +1930,7 @@ export function convHeap(r: i32): i32 {
     RRecord => recHeapOf(r)
     RBox => uBoxIdx
     RClosure => cloStructIdx
-    RMap => mapTypeIdxOf(mapShapeFoldSet(mapArmShapeOfTy(repTyOf(r))))
+    RMap => mapTypeIdxOf(mapArmShapeMinted(repTyOf(r)))
     RNullable => if n.rnDisc == 4 { uBoxIdx } else if n.rnDisc == 1 { convHeap(n.rnInner) } else { -1 }
     RAtom | RUnsup | RNoValue | RLayouts | RRaw => -1
   }
@@ -2097,6 +2110,8 @@ function convArmAt(s: i32, d: i32, view: boolean, sl: i32[], sr: i32[]): i32 {
   if !list && i32ListHas(ms, s) && recRepOneVariant(s) { return s }
   const held: i32[] = []
   let alike = 0
+  // The list whose records' fields are the source's: it converts back.
+  let back = -1
   for m in ms {
     if list || eqRepRec(s) == s {
       // By elements, whatever rows the two lists have so far, so the pick never changes.
@@ -2105,6 +2120,11 @@ function convArmAt(s: i32, d: i32, view: boolean, sl: i32[], sr: i32[]): i32 {
         && eqNamesSame(repRecordFieldNames(s), repRecordFieldNames(m))
         && convTakesAt(s, m, false, true, sl, sr) }
       if !near { continue }
+      if list
+        && back < 0
+        && convTakesAt(eqRepElem(m), eqRepElem(s), false, true, sl, sr) {
+        back = m
+      }
       if convAlike(s, m) || eqRepNumKind(eqRepElem(m)) < 0 { alike = alike + 1 }
       held.push(m)
     } else if convAlike(s, m) {
@@ -2112,13 +2132,13 @@ function convArmAt(s: i32, d: i32, view: boolean, sl: i32[], sr: i32[]): i32 {
     }
   }
   if held.length > 0 {
-    let got = held[0]
+    let got = if back >= 0 { back } else { held[0] }
     if list && alike == 0 {
       // Of several lists of numbers, the narrowest its elements widen to.
       for m in held {
         if eqRepNumKind(eqRepElem(m)) < eqRepNumKind(eqRepElem(got)) { got = m }
       }
-    } else if held.length > 1
+    } else if back < 0 && held.length > 1
       || !repNamesMember(d, got)
       || !recRepOneVariant(s)
       || !recRepOneVariant(got) {

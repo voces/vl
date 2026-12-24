@@ -899,6 +899,7 @@ import {
   sFieldStart,
   sHeapIdx,
   sTy,
+  startStmts,
   synthConstRefIdx,
   synthStrIdx,
   uBoxIdx,
@@ -2353,10 +2354,10 @@ function rhs(r: Rhs, tail: boolean) {
     RStashSet => irLMiss("stash set as a value")
     RListEmpty => listEmpty(r)
     RListEmptyArms => listEmptyArms(r)
-    RListIsAcross => isLower(r.laV, r.laAt)
-    RListFitIs => isLower(r.lsV, r.lsAt)
-    RLitArms => isLower(r.liV, r.liAt)
-    RNumIs => isLower(r.niV, r.niAt)
+    RListIsAcross => isLower(r.laV, r.laAt, r.laArm)
+    RListFitIs => isLower(r.lsV, r.lsAt, false)
+    RLitArms => isLower(r.liV, r.liAt, false)
+    RNumIs => isLower(r.niV, r.niAt, false)
     RIsStaged => isStaged(r)
     RArmElem => {
       const h = listArmHeapOf(r.aeTy)
@@ -2491,9 +2492,9 @@ function rhs(r: Rhs, tail: boolean) {
       irLOpnd(r.teV)
       boxTagIsTail(r.teTag)
     }
-    RRecordFitIs => isLower(r.rfV, r.rfAt)
-    RVariantChain => isLower(r.vcV, r.vcAt)
-    RVariantDiscrim => isLower(r.vdV, r.vdAt)
+    RRecordFitIs => isLower(r.rfV, r.rfAt, false)
+    RVariantChain => isLower(r.vcV, r.vcAt, false)
+    RVariantDiscrim => isLower(r.vdV, r.vdAt, false)
     RBoxField => boxField(r)
     RSharedRead => sharedRead(r)
     RSharedFieldSet => irLMiss("shared field store value")
@@ -3523,16 +3524,31 @@ function floatConst(k: i32, text: string, neg: boolean) {
   return 0
 }
 
-// Type test `is` at node `at` over operand `o`, by the one plan (`ir_eq.vl:isPlan`).
-function isLower(o: Opnd, at: i32): i32 {
+// Type test `is` at node `at` over operand `o`, by the plan `isPlan`; with `arm`, never refused.
+function isLower(o: Opnd, at: i32, arm: boolean): i32 {
   const n = nodeAt(at)
   if !(n is IsExpr) { return irLMiss("type test node") }
   const v = isOperandTyAt(at, lw.irAt, -1)
   const t = isTestedTyAt(at, lw.irAt)
   if n.isFit == IS_FIT_ARM { return isLowerTys(o, v, t, IS_ARM) }
   if n.isFit == IS_FIT_PART { return isLowerTys(o, v, t, IS_PART) }
-  const why = isWhyNot(at, v, opRepOf(o), t, lw.irAt)
-  if why == "" { return isLowerTys(o, v, t, IS_ROOT) }
+  // A list's test, never refused, is read in the module's initializers too.
+  let ns = if arm { [...startStmts, ...globalStmts] } else { startStmts }
+  if lw.irAt >= 0 { ns = [lw.irAt] }
+  const why = isWhyNot(at, v, opRepOf(o), t, ns)
+  const mode = if why == "" { IS_ROOT } else { IS_ARM }
+  if arm {
+    irLOpnd(o)
+    const r = opRepOf(o)
+    // A narrowed type can lack a list that a wider one takes in; the box still holds it.
+    const ms = isMs(v)
+    const held = isMs(repTyOf(r))
+    for m in isMs(t) {
+      if i32ListHas(held, m) { ms.push(m) }
+    }
+    return isTail(ms, r, isMs(t), o, mode)
+  }
+  if why == "" { return isLowerTys(o, v, t, mode) }
   // The operand is taken off the stack order first, so the refusal is what is reported.
   irLOpnd(o)
   return emitFailAt(why, at)
@@ -3556,7 +3572,7 @@ function castObjTy(at: i32): i32 {
 // `$is`. `o`, where given, is the operand that value reads; `mode` is `IS_PART` or one of its peers.
 function isTail(ms: i32[], r: i32, ts: i32[], o: Opnd | null, mode: i32): i32 {
   const p = isPlan(ms, r, ts, mode)
-  if p < 0 { return -1 }
+  if p < 0 { return emitFail("a type test cannot tell these types apart") }
   if p != IS_TEST {
     fbDrop()
     fbI32Const(if p == IS_ALWAYS { 1 } else { 0 })
