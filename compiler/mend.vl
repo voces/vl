@@ -21,9 +21,10 @@ import {
   tokLine,
 } from "./ast"
 import { spaces, tokEndCol } from "./fmt_util"
-import { LexResult, Tok, isIdPart, tokenize } from "./lexer"
+import { LexResult, Tok, TokKind, isIdPart, tokenize } from "./lexer"
+import { strListHas } from "./listutil"
 import { parseProgram } from "./parser"
-import { diagSpotOf, vcLoadToks } from "./tok_load"
+import { diagSpotOf, parseTablesReset, vcLoadToks } from "./tok_load"
 
 // A mistake at `[col, endCol)` of the 1-based `line`, in the piece on lines `[from, to)`.
 export type MendDiag = {
@@ -103,13 +104,9 @@ export function swallowed(src: string, line: i32): boolean {
 
 // The first mistake of `text` parsed alone, its line counted from 1, or null when a check can read
 // all of it. `next` is the statement that follows, "" for none: a bracket left open is a mistake
-// where it takes that one in. `reset` empties the parse state.
-function mistakeOf(
-  text: string,
-  next: string,
-  reset: () => void,
-): MendDiag | null {
-  reset()
+// where it takes that one in.
+function mistakeOf(text: string, next: string): MendDiag | null {
+  parseTablesReset()
   vcLoadToks(text + next)
   parseProgram()
   if dgAllLossless() && !dgDropped() && (next == "" || dgAtEnd() < 0) {
@@ -183,12 +180,11 @@ function pieceOf(
   src: string,
   runs: Run[],
   at: i32,
-  reset: () => void,
 ): { next: i32, bad: MendDiag | null } {
   const r = runs[at]
   // The first mistake from here on, in the words of the whole text.
   const whole = (): MendDiag | null => {
-    const d = mistakeOf(src.slice(r.from, src.length), "", reset)
+    const d = mistakeOf(src.slice(r.from, src.length), "")
     if d != null { d.line = r.line + d.line - 1 }
     return d
   }
@@ -201,11 +197,7 @@ function pieceOf(
   }
   const alone = (j: i32): MendDiag | null => {
     const text = src.slice(r.from, runs[j - 1].to)
-    const d = mistakeOf(
-      text,
-      if j < runs.length { MEND_NEXT } else { "" },
-      reset,
-    )
+    const d = mistakeOf(text, if j < runs.length { MEND_NEXT } else { "" })
     if d != null {
       d.line = r.line + d.line - 1
       return d
@@ -307,16 +299,11 @@ function pastBrackets(toks: Tok[], i: i32): i32 {
   return toks.length - 1
 }
 
-// The first token at or after `i`, outside brackets, that `hit` takes,
-// or -1.
-function tokOutside(
-  toks: Tok[],
-  i: i32,
-  hit: (t: Tok, prev: Tok) => boolean,
-): i32 {
+// The first `kind` token at or after `i`, outside brackets, or -1.
+function tokOutside(toks: Tok[], i: i32, kind: TokKind): i32 {
   let j = i
   while j < toks.length - 1 {
-    if hit(toks[j], toks[j - 1]) { return j }
+    if toks[j].kind == kind { return j }
     j = if isOpen(toks[j]) { pastBrackets(toks, j) } else { j + 1 }
   }
   return -1
@@ -352,12 +339,22 @@ function closed(text: string): string {
 
 // Whether a declaration says its type: a `:` outside brackets, on its first line.
 function typed(toks: Tok[], k: i32): boolean {
-  const at = tokOutside(
-    toks,
-    k,
-    (t, _p) => t.kind is "COLON" | "NEWLINE" | "EQUAL" | "LBRACE",
-  )
-  return at >= 0 && toks[at].kind == "COLON"
+  const at = tokOutside(toks, k, "COLON")
+  if at < 0 { return false }
+  for i in k until at {
+    if toks[i].kind is "NEWLINE" | "EQUAL" | "LBRACE" { return false }
+  }
+  return true
+}
+
+// The `{` of a function's body, looked for from token `k`, or -1. After `:`, `|` or `=>` it is a
+// type's.
+function bodyOf(toks: Tok[], k: i32): i32 {
+  let at = tokOutside(toks, k, "LBRACE")
+  while at >= 0 && toks[at - 1].kind is "COLON" | "PIPE" | "GT" {
+    at = tokOutside(toks, pastBrackets(toks, at), "LBRACE")
+  }
+  return at
 }
 
 // The names the piece `toks` declares from token `k` on, onto `lost`.
@@ -384,7 +381,7 @@ function loseTypes(src: string, runs: Run[], lost: string[]) {
   const users: {[string]: string[]} = Map()
   for r in runs {
     const toks = tokenize(src.slice(r.from, r.to)).tokens
-    const k = tokOutside(toks, 1, (_t, p) => p.kind == "TYPE")
+    const k = tokOutside(toks, 0, "TYPE") + 1
     if k > 0 {
       for t in toks {
         const us = users[t.text] ?? []
@@ -407,12 +404,7 @@ function loseTypes(src: string, runs: Run[], lost: string[]) {
 // The damaged piece `text` with what it left open closed, or with its first line kept, when that
 // much of it parses; else blanks. The names whose type is lost with it go onto
 // `lost` and `missed`.
-function stubOf(
-  text: string,
-  lost: string[],
-  missed: string[],
-  reset: () => void,
-): string {
+function stubOf(text: string, lost: string[], missed: string[]): string {
   const toks = tokenize(text).tokens
   const whole = closed(text)
   let k = 0
@@ -424,17 +416,12 @@ function stubOf(
   if whole != ""
     && whole != text
     && toks[k].kind != "TYPE"
-    && mistakeOf(whole, MEND_NEXT, reset) == null {
+    && mistakeOf(whole, MEND_NEXT) == null {
     return whole
   }
   if binds {
-    // A `{` after `:`, `|` or `=>` is a type's.
-    const at = if isFn { tokOutside(
-      toks,
-      k + 1,
-      (t, p) => t.kind == "LBRACE" && !(p.kind is "COLON" | "PIPE" | "GT"),
-    ) } else { tokOutside(toks, k + 1, (t, _p) => t.kind == "EQUAL") }
-    const eol = tokOutside(toks, k + 1, (t, _p) => t.kind == "NEWLINE")
+    const at = if isFn { bodyOf(toks, k + 1) } else { tokOutside(toks, k + 1, "EQUAL") }
+    const eol = tokOutside(toks, k + 1, "NEWLINE")
     const shut = if isFn { " }" } else { "" }
     const tries: string[] = []
     if at >= 0 {
@@ -446,11 +433,11 @@ function stubOf(
       tries.push(cutAt(text, toks[eol].start, open + MEND_HOLE, shut))
     }
     for s in tries {
-      if mistakeOf(s, MEND_NEXT, reset) == null { return s }
+      if mistakeOf(s, MEND_NEXT) == null { return s }
     }
   }
   loseNames(toks, k, lost)
-  mistakeOf(text, "", reset)
+  mistakeOf(text, "")
   for name in dgLostNames() { missed.push(name) }
   return blank(text)
 }
@@ -495,7 +482,7 @@ export function mayFollow(
   src: string,
   line: i32,
   diags: MendDiag[],
-  lost: (name: string) => boolean,
+  lost: string[],
 ): boolean {
   if inPiece(line, diags) { return true }
   const runs = runsOf(src)
@@ -503,18 +490,14 @@ export function mayFollow(
   while i > 0 && runs[i].line > line { i = i - 1 }
   if i < 0 { return false }
   for t in tokenize(src.slice(runs[i].from, runs[i].to)).tokens {
-    if lost(t.text) { return true }
+    if strListHas(lost, t.text) { return true }
   }
   return false
 }
 
 // `src` with its damaged declarations set aside; its own text where none is found. `stops` are the
 // mistakes that ended the check: a statement whose parse is sound is damaged when one stands in it.
-export function mendText(
-  src: string,
-  stops: MendDiag[],
-  reset: () => void,
-): Mend {
+export function mendText(src: string, stops: MendDiag[]): Mend {
   const runs = runsOf(src)
   const none: Mend = {
     src: src,
@@ -529,7 +512,7 @@ export function mendText(
   let count = 0
   let at = 0
   while at < runs.length {
-    const p = pieceOf(src, runs, at, reset)
+    const p = pieceOf(src, runs, at)
     nexts.push(p.next)
     bads.push(p.bad)
     if p.bad != null { count = count + 1 }
@@ -581,7 +564,7 @@ export function mendText(
     }
     if own != null {
       if count > 0 && !after { mend.diags.push(own) }
-      kept = stubOf(kept, mend.lost, mend.missed, reset)
+      kept = stubOf(kept, mend.lost, mend.missed)
     }
     after = own != null && !balanced(text)
     mend.text = mend.text + kept

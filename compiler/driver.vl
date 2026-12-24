@@ -133,7 +133,6 @@ import {
   externNameAt,
   externParamAt,
   externRenameDecl,
-  externReset,
   externRetAt,
   externSetMod,
   fnTpBoundOf,
@@ -188,7 +187,6 @@ import {
   tokStart,
   tokStreamLen,
   tokStreamPack,
-  tokStreamReset,
   tokText,
   tplHomeAdd,
   tplNonHomeAdd,
@@ -196,7 +194,6 @@ import {
   tsKidAt,
   tsKidN,
   tsKindAt,
-  tsReset,
   tsSetText,
   tsTextAt,
   tsToName,
@@ -326,11 +323,11 @@ import {
   DocLine,
   diagAtSpot,
   diagSpotOf,
-  diagSpotsReset,
   docLinesIn,
   docLinesOf,
   docLinesReset,
   docLinesSet,
+  parseTablesReset,
   vcLoadToks,
   vcParseBlocked,
 } from "./tok_load"
@@ -363,7 +360,6 @@ import {
   sidNodeTruncate,
   sidNoteNodeName,
   sidOf,
-  sidReset,
 } from "./symbols"
 import {
   reachFirstCompute,
@@ -1049,18 +1045,10 @@ function ambTopTarget(name: string): string {
 // Parse-side state every entry that re-parses clears first. `NeverCalls` and the sid-keyed
 // tables are per-parse; a stale row would answer for the previous program's nodes.
 function parseStateReset(): i32 {
-  tokStreamReset()
-  P.nodes = []
-  sidReset()
-  externReset()
+  parseTablesReset()
   sidKeyedTablesReset()
-  P.diags = []
   vcDiagMsgBufI = -1
-  P.pos = 0
-  tsReset()
   tplRenderNamesSet("", "")
-  callNeverReset()
-  diagSpotsReset()
   modResolveDiagN = 0
   return 0
 }
@@ -1114,7 +1102,7 @@ function mended(key: string, src: string): string {
 // The staged source, as an editor's check of it alone reads it.
 export function vcMended(): string { return mended("", vcSource()) }
 
-// What module `m` of this check is read as, where that was mended or could not be.
+// What module `m` of this check is read as, where that is mended or can not be.
 function mendOf(m: i32): Mend | null {
   return mends[if modKeys.length == 0 { "" } else { modKeys[if m < 0 { 0 } else { m }] }]
 }
@@ -1126,7 +1114,7 @@ function mendSrcOf(m: i32): string {
   return if modKeys.length == 0 { vcSource() } else { modSrcs[if m < 0 { 0 } else { m }] }
 }
 
-// Raises what was set aside of module `m`, just parsed.
+// Raises what is set aside of module `m`, just parsed.
 function mendRaise(m: i32) {
   const mend = mendOf(m)
   if mend == null { return }
@@ -1139,7 +1127,7 @@ function mendRaise(m: i32) {
 }
 
 // After a check that a mistake in a file's text ended: 1 when some file now has a text with the
-// damaged declarations set aside, or was found to have none. The check's own answers are then gone,
+// damaged declarations set aside, or has none to set aside. The check's own answers are then gone,
 // and the host stages the program and checks it again.
 export function mendBroken(): i32 {
   if P.diags.length == 0 { return 0 }
@@ -1163,15 +1151,12 @@ export function mendBroken(): i32 {
     }
   }
   if stops.length == 0 { return 0 }
+  parseStateReset()
   const made: {[string]: Mend} = Map()
   for m, at in stops {
     const was = mendOf(m)
     const key = if modKeys.length == 0 { "" } else { modKeys[if m < 0 { 0 } else { m }] }
-    const mend = mendText(
-      if was == null { mendSrcOf(m) } else { was.text },
-      at,
-      () => { parseStateReset() },
-    )
+    const mend = mendText(if was == null { mendSrcOf(m) } else { was.text }, at)
     if was != null {
       // What a closed string or bracket then led to follows from the mistake it had.
       const more = mend.diags.filter((d) => !inPiece(d.line, was.diags))
@@ -1194,7 +1179,7 @@ export function mendBroken(): i32 {
       && made[key] == null
       && mends[key] == null
       && key.slice(0, 4) != "std:" {
-      const mend = mendText(modSrcs[m], [], () => { parseStateReset() })
+      const mend = mendText(modSrcs[m], [])
       if !mend.sound { made[key] = mend }
     }
   }
@@ -1208,27 +1193,23 @@ export function mendBroken(): i32 {
   return 1
 }
 
-// Whether a file of this check has set aside a declaration of `name`.
-function mendLost(name: string): boolean {
-  for _, mend in mends {
-    if strListHas(mend.lost, name) { return true }
-  }
-  return false
-}
-
 // Whether a type error on the 1-based `line`, ending at token `tok`, may only follow from a mistake.
 function mendFollows(line: i32, tok: i32): boolean {
   const m = if modKeys.length == 0 || tok < 0 { 0 } else { srcmapModOfTok(tok) }
   for i in 0 until P.diags.length {
     if diagLine(i) == line && diagModule(i) == m { return true }
   }
+  if mendRaised.length == 0 { return false }
+  const lost: string[] = []
+  for _, mend in mends {
+    for name in mend.lost { lost.push(name) }
+  }
   const mend = mendOf(m)
-  return mendRaised.length > 0
-    && mayFollow(
+  return mayFollow(
     mendSrcOf(m),
     line,
     if mend == null { [] } else { mend.diags },
-    mendLost,
+    lost,
   )
 }
 
