@@ -1,6 +1,7 @@
 // The walk of a program: each module's declarations and top level, and each function that a call
 // asked for.
 
+import { Fault, Spot, faultAt } from "./asked"
 import { newKeptCode } from "./kept"
 import {
   FuncDecl,
@@ -18,7 +19,6 @@ import {
   nodeAt,
 } from "../ast"
 import {
-  Fault,
   Import,
   Instance,
   Instances,
@@ -221,11 +221,8 @@ function checkDefaults(run: Run, m: Module, start: Instance) {
       if takes(w, cell, sig.params[p]) { continue }
       m.faults.push(
         {
-          what: "expected",
-          node: d,
-          tok: -1,
-          types: [sig.params[p], cell.result],
-          text: "",
+          asked: { q: "expected", to: sig.params[p], from: cell.result, name: "" },
+          at: { node: d, tok: -1 },
         },
       )
     }
@@ -259,7 +256,7 @@ function checkOrder(run: Run, m: Module, start: Instance) {
         if e.unset.includes(-2 - c.decl) { m.left[c.key] = true }
       }
     }
-    if e.does == "read" && left.has(e.key) {
+    if e.does == "read" && (left.has(e.key) || late.has(e.key)) {
       m.faults.push(tooEarly(e.node))
       return
     }
@@ -292,13 +289,10 @@ function checkOrder(run: Run, m: Module, start: Instance) {
 }
 
 function tooEarly(node: i32): Fault {
-  return {
-    what: "unbuilt",
+  return faultAt(
     node,
-    tok: -1,
-    types: [],
-    text: "a use of a variable before its value",
-  }
+    { q: "unbuilt", name: "a use of a variable before its value" },
+  )
 }
 
 // Whether `m` is one of std's, which a program compiles only what it uses of.
@@ -346,9 +340,7 @@ function declared(run: Run, s: Source): Module {
       { names: m.names, vars: Map(), problems, reading: m.reading },
     )
     for w in problems {
-      m.faults.push(
-        { what: "annotation", node: d.declAt, tok: -1, types: [], text: w.text },
-      )
+      m.faults.push(faultAt(d.declAt, { q: "annotation", name: w.text }))
     }
   }
   return m
@@ -370,11 +362,8 @@ function checkImports(run: Run, m: Module, s: Source) {
       const at = importOf(m, x.local)
       m.faults.push(
         {
-          what: "unbuilt",
-          node: if at.node < 0 { m.root } else { at.node },
-          tok: at.tok,
-          types: [],
-          text: what,
+          asked: { q: "unbuilt", name: what },
+          at: { node: if at.node < 0 { m.root } else { at.node }, tok: at.tok },
         },
       )
       return
@@ -388,11 +377,8 @@ function checkImports(run: Run, m: Module, s: Source) {
     const at = importOf(m, x.local)
     m.faults.push(
       {
-        what: if both { "unbuilt" } else { "redeclared" },
-        node: at.node,
-        tok: at.tok,
-        types: [],
-        text: if both { "functions of one name from two modules" } else { x.local },
+        asked: if both { { q: "unbuilt", name: "functions of one name from two modules" } } else { { q: "redeclared", name: x.local } },
+        at,
       },
     )
   }
@@ -414,7 +400,7 @@ function isFunction(run: Run, x: Import): boolean {
 }
 
 // The last import of `m` that names `local`, and the name's token.
-function importOf(m: Module, local: string): { node: i32, tok: i32 } {
+function importOf(m: Module, local: string): Spot {
   const out = { node: -1, tok: -1 }
   for at in statementsOf(m) {
     const n = nodeAt(at)
@@ -562,9 +548,7 @@ function declareTop(m: Module, node: i32) {
     const params = declGpParamsOf(node)
     if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
     if m.imports.has(name) {
-      m.faults.push(
-        { what: "redeclared", node, tok: -1, types: [], text: name },
-      )
+      m.faults.push(faultAt(node, { q: "redeclared", name }))
       return
     }
     m.names.decls[name] = {
@@ -577,7 +561,7 @@ function declareTop(m: Module, node: i32) {
   }
   const again = m.imports.has(name) || n is FuncDecl && m.tops.has(name)
   if again {
-    m.faults.push({ what: "redeclared", node, tok: -1, types: [], text: name })
+    m.faults.push(faultAt(node, { q: "redeclared", name }))
     return
   }
   m.tops[name] = node
