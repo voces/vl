@@ -1027,10 +1027,10 @@ print(strings({ a: "x", b: 1, c: "y" })) // prints 2
 There are four, and `infer` binds nowhere else: not in a signature and not in a type alias.
 
 - `(infer E)[]`: `E` is the element type.
-- `{[infer K]: infer V}`: `K` is the key type and `V` the value type ([records.md §T7.1](records.md#t7-1)). `K` is a
+- `Map<infer K, infer V>`: `K` is the key type and `V` the value type ([records.md §T7.1](records.md#t7-1)). `K` is a
   key type by the map's own rule ([records.md §T7.3](records.md#t7-3)), so the pattern adds no bound.
-  `{[string]: infer V}` is the pattern with its key fixed: it fits only a map keyed by `string`.
-  `Map<infer K, infer V>` is the same pattern in [T7.1](records.md#t7-1)'s longer spelling.
+  `Map<string, infer V>` is the pattern with its key fixed: it fits only a map keyed by `string`.
+  `{[infer K]: infer V}` is the same pattern in [T7.1](records.md#t7-1)'s other spelling.
 - `Set<infer E>`: `E` is the element type ([records.md §T7.2](records.md#t7-2)).
 - `(infer U) | null`: fits when `T` admits `null` and something else, and `U` is `T` without
   `null`.
@@ -1041,7 +1041,7 @@ The name it binds:
   function or of one enclosing it, an `infer` name an enclosing arm binds, or a declared type)
   until the arm ends, as [statements.md §S3.3](statements.md#s3-3) hides any outer name.
 - **Once:** a pattern binds each `infer` name once. Written anywhere else in the pattern, before or
-  after its `infer`, it names that binding, so `{[infer K]: K}` fits a map whose values have its
+  after its `infer`, it names that binding, so `Map<infer K, K>` fits a map whose values have its
   keys' type.
 - **Written types:** in the map pattern, the key or the value may instead be a written type: one
   that names no `infer` name, or the `infer` name the pattern binds itself.
@@ -1076,7 +1076,7 @@ print(pick(a, 1)) // prints a
 ```vl
 function twice<T>(_x: T): string {
   return match T {
-    {[infer K]: infer K} => "map" // refused: `K` is bound twice in this pattern; give each `infer` its own name
+    Map<infer K, infer K> => "map" // refused: `K` is bound twice in this pattern; give each `infer` its own name
     _ => "other"
   }
 }
@@ -1085,11 +1085,11 @@ function twice<T>(_x: T): string {
 ```vl
 function same<T>(_x: T): string {
   return match T {
-    {[K]: infer K} => "same" // `K` before its `infer` names the same binding
+    Map<K, infer K> => "same" // `K` before its `infer` names the same binding
     _ => "other"
   }
 }
-const m: {[string]: string} = Map()
+const m = Map<string, string>()
 print(same(m)) // prints same
 ```
 

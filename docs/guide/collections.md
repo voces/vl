@@ -7,7 +7,7 @@ stores a value for each key. A set holds each value at most once.
 | --- | --- | --- |
 | a list | `T[]`, such as `string[]` or `i32[][]` | `["a", "b"]`, `[]` |
 | a list of bytes | `u8[]` | `zeroBytes(n)` from `std:bytes`, `readFile` from `std:fs` |
-| a map | `Map<K, V>` or `{[K]: V}` | `Map()` |
+| a map | `Map<K, V>` | `Map()` |
 | a set | `Set<T>` | `Set()` |
 
 What each operation costs is on [the cost page](costs.md).
@@ -37,7 +37,7 @@ An empty `[]` takes its element type from how you use it.
 
 ## Maps
 
-`Map<K, V>` and `{[K]: V}` are two spellings of one type. A key can be any type `==` compares by
+`Map<K, V>` is a map's type; `{[K]: V}` is another spelling of it. A key can be any type `==` compares by
 value, such as a string, a number, a record or a list ([spec T7.3](../spec/records.md#t7-3)).
 
 ```vl
@@ -98,7 +98,7 @@ refused with the VL name in the message:
 | `xs.contains(x)` | `xs.includes(x)` |
 | `"a" in m` | `m.has("a")` |
 | `Array<i32>` | `i32[]` |
-| `Record<string, i32>` | `{[string]: i32}` |
+| `Record<string, i32>` | `Map<string, i32>` |
 
 These names are still yours to use. A field called `size` or a function called `len` works,
 and the hint appears only when nothing in scope has the name.
@@ -176,7 +176,7 @@ print(total(circles)) // prints 1
 * A view is shallow. `xs[0].r = 2` is allowed, and every holder of the list sees it.
 * A `readonly T[]` never converts back to `T[]`.
 
-`readonly {[K]: V}` and `readonly Set<T>` are the same kind of view of a map or a set. They
+`readonly Map<K, V>` and `readonly Set<T>` are the same kind of view of a map or a set. They
 refuse `m[k] = v`, `set`, `add`, `delete` and `clear`.
 
 ## A list or map does not widen on its own
@@ -195,18 +195,18 @@ print(scaled[1] + wide[0]) // prints 3
 The one exception is a read-only view, which is safe to widen because nothing writes through
 it. That is why `total` above accepts a `Circle[]` for a `readonly Shape[]`.
 
-Maps follow the same rule. A `{[string]: string}` is not a `{[string]: string | null}`, but
+Maps follow the same rule. A `Map<string, string>` is not a `Map<string, string | null>`, but
 it can be read as one:
 
 ```vl
-function filled(m: readonly {[string]: string | null}): i32 {
+function filled(m: readonly Map<string, string | null>): i32 {
   let n = 0
   for v in m.values() {
     if v != null { n += 1 }
   }
   return n
 }
-const names: {[string]: string} = Map()
+const names = Map<string, string>()
 names["a"] = "Ada"
 print(filled(names)) // prints 1
 ```

@@ -32,7 +32,7 @@ A change to a rule here is reviewed against the languages in
 ## Design principles
 
 * **One spelling.** The language spells each thing one way. A second spelling is chosen, and
-  its rule says so, like `Map<K, V>` beside `{[K]: V}` ([records.md §T7.1](records.md#t7-1)).
+  its rule says so, like `{[K]: V}` beside `Map<K, V>` ([records.md §T7.1](records.md#t7-1)).
 
 ## Conventions
 
