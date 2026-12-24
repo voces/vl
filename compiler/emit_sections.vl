@@ -1,5 +1,6 @@
 import { decodeStr, strToCps } from "./strutil"
 import { mapStrNullKey } from "./ir_val_key"
+import { repStoreReset, repStoreTypeAt } from "./ir_rep_store"
 import { convRowOfKind, isRowOfKind, isRowsReset } from "./ir_eq"
 import { FLAT_HELP_BASE, flatReset, flatRowAt, flatRowOf } from "./ir_flat_rows"
 import { flatHelpCode, flatHelpName, flatHelpType } from "./ir_flat_help"
@@ -110,8 +111,10 @@ import { readAtomKindReset } from "./emit_start_block"
 import {
   arrLitMintTrees,
   arrNewTopRowsMint,
+  collectUReset,
   fnSigRowsMint,
   isListArmRowsMint,
+  mResetTypeIntern,
   mapCtorRowsMint,
   markInferredIfJoins,
   markTagCallJoins,
@@ -505,6 +508,7 @@ import {
   TSK_F32_LIST,
   TSK_F64_ARRAY,
   TSK_F64_LIST,
+  TSK_HANDED,
   TSK_I32_ARRAY,
   TSK_I32_LIST,
   TSK_I64_ARRAY,
@@ -537,7 +541,6 @@ import {
   annRlNul,
   annRlSlot,
   armPreludeBlocks,
-  armStageElemTyIx,
   arrLitCommitAnn,
   arrLitCommitName,
   asFailFiles,
@@ -719,7 +722,6 @@ import {
   gStrPoolIx,
   gStrPoolTexts,
   gSynthArg,
-  gSynthAt,
   gSynthBase,
   gSynthInit,
   gSynthKind,
@@ -817,8 +819,7 @@ import {
   svPairOn,
   svPairs,
   svViewTy,
-  synthFmtScratchReset,
-  synthNullBoxReset,
+  synthReset,
   uBoxIdx,
   uBoxPIdx,
   uFieldCount,
@@ -828,9 +829,6 @@ import {
   uVarTyIx,
   unMemAtoms,
   unMemKinds,
-  unMemTyCount,
-  unMemTyStart,
-  unMemTys,
   variantHeap,
   variantRowOf,
   vbBoolIdx,
@@ -901,6 +899,7 @@ import {
   mvValElemHeapOf,
   mvValsBackOf,
   mvValsWrapOf,
+  packedFieldsReset,
   packedStorageOf,
   pkBackAt,
   pkWrapAt,
@@ -1205,7 +1204,6 @@ function emitReset() {
   wStray = []
   curBuf = wStray
   curBufGen = curBufGen + 1
-  return 0
 }
 
 // ── module header ────────────────────────────────────────────────────────────
@@ -3255,7 +3253,7 @@ function nameHelpers() {
 }
 
 // Writes shared helper `kind`'s code entry to `out`; -1 on a refusal.
-function tailHelpFnCode(out: u8[], kind: i32): i32 {
+export function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_STR_HASH { return irStrHashFnCode(out) }
   if kind == HELP_BOX_PAYLOAD {
     return fbBoxPayloadCode(out, uBoxIdx, uBoxPIdx)
@@ -3316,7 +3314,7 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
 }
 
 // The name-section name of shared helper `kind`, a `HELP_*` row.
-function tailHelpName(kind: i32): string {
+export function tailHelpName(kind: i32): string {
   if kind == HELP_STR_HASH { return "__str_hash__" }
   if kind == HELP_BOX_PAYLOAD { return "__box_payload__" }
   if kind == HELP_BOX_NEW { return "__box_new__" }
@@ -3761,13 +3759,6 @@ function emitModule(_stmts: i32[]) {
 
   // Placed by `emitGlobalSection`, which runs before any function body is emitted.
   gHeapGlobalIdx = -1
-  gSynthBase = -1
-  gSynthKind = []
-  gSynthArg = []
-  gSynthInit = []
-  gSynthAt = Map()
-  synthNullBoxReset()
-  synthFmtScratchReset()
   cloAdapterCanon = Map()
   cloDeclAt = Map()
   envCacheKids = Map()
@@ -3977,14 +3968,8 @@ function emitElementSection(n: i32) {
   }
 }
 
-// `emitModule`'s shared-helper index assignment: resets every `gHelp*` index, then gives each
-// helper the program enables the next function index from `helpBase` on. Returns how many it
-// assigned.
-function assignSharedHelperIndices(helpBase: i32) {
-  // ── shared runtime helpers (module-tail functions) ──
-  // Assigns each enabled helper the next function index after the start fn and the `__log__`
-  // decoder (so no other index shifts), in a fixed order keyed only on type-presence flags —
-  // deterministic per program, so the self-compile fixpoint converges. An enabled-but-uncalled helper costs a few dozen bytes, never correctness.
+// No shared helper has a function index, and no tail helper is asked for.
+function sharedHelpersReset() {
   gHelpStrHash = -1
   gHelpBoxPayload = -1
   gHelpBoxNew = -1
@@ -4003,6 +3988,45 @@ function assignSharedHelperIndices(helpBase: i32) {
   gHelpStrIndexOf = -1
   gHelpStrOrder = -1
   gHelpF64Rem = -1
+  // The delete family has helpers only in a module that deletes: a map nothing deletes from never
+  // has a dead entry, so it never compacts and no walk resyncs. One compaction helper per map
+  // shape, since each names its shape's heap types.
+  gHelpMapResync = -1
+  gHelpMapCompact = []
+  gHelpInitFail = -1
+  gInitGIdx = []
+  gInitGNames = []
+  gInitGLocs = []
+  gInitReaders = []
+  gHelpRvSync = -1
+  gHelpRvGet = -1
+  gHelpRvLen = -1
+  gHelpViewRoot = -1
+  gHelpAsFail = -1
+  gHelpStrFromBytes = -1
+  gHelpStrFill = -1
+  // Each map store helper takes its functype ordinal and a function index, after every helper
+  // the program enables and before the thunks, when a set site first calls it, so a shape no site
+  // sets costs nothing.
+  gMapSetTyRows = []
+  gMapSetFn = []
+  gTailFnRows = []
+  growRowsReset()
+  eqRepRowsReset()
+  isRowsReset()
+  flatReset()
+  gTailHelpTyN = 0
+  gMapSetTyBase = 0
+  gMapSetFnBase = 0
+}
+
+// `emitModule`'s shared-helper index assignment: gives each helper the program enables the next
+// function index from `helpBase` on. Returns how many it assigned.
+function assignSharedHelperIndices(helpBase: i32) {
+  // ── shared runtime helpers (module-tail functions) ──
+  // Assigns each enabled helper the next function index after the start fn and the `__log__`
+  // decoder (so no other index shifts), in a fixed order keyed only on type-presence flags —
+  // deterministic per program, so the self-compile fixpoint converges. An enabled-but-uncalled helper costs a few dozen bytes, never correctness.
   let nHelpers = 0
   // The float remainder helper, last for the reason its neighbour above gives: no
   // existing helper index moves in a program without one. It is the first helper gated on
@@ -4011,17 +4035,7 @@ function assignSharedHelperIndices(helpBase: i32) {
     gHelpF64Rem = helpBase + nHelpers
     nHelpers = nHelpers + 1
   }
-  // The delete family, last for the same reason, and only in a module that deletes: a
-  // map nothing deletes from never has a dead entry, so it never compacts and no walk resyncs.
-  // One compaction helper per map shape, since each names its shape's heap types.
-  gHelpMapResync = -1
-  gHelpMapCompact = []
   // The read-before-init trap, last for the same reason.
-  gHelpInitFail = -1
-  gInitGIdx = []
-  gInitGNames = []
-  gInitGLocs = []
-  gInitReaders = []
   if gInitAny {
     gHelpInitFail = helpBase + nHelpers
     nHelpers = nHelpers + 1
@@ -4049,9 +4063,6 @@ function assignSharedHelperIndices(helpBase: i32) {
     svd = svd + 1
   }
   // The record-list views, after them: a sync, an element and a length helper.
-  gHelpRvSync = -1
-  gHelpRvGet = -1
-  gHelpRvLen = -1
   if rvWanted() {
     gHelpRvSync = helpBase + nHelpers
     gHelpRvGet = helpBase + nHelpers + 1
@@ -4062,26 +4073,22 @@ function assignSharedHelperIndices(helpBase: i32) {
   // helper per destination row. They follow the scalar views, whose makers they call.
   nHelpers = nHelpers + nvReserve(helpBase + nHelpers)
   // The view root, after every view family.
-  gHelpViewRoot = -1
   if svDstOn(0) || svDstOn(1) || gHelpRvSync >= 0 || nvDsts.length > 0 {
     gHelpViewRoot = helpBase + nHelpers
     nHelpers = nHelpers + 1
   }
   // The `as!` reason (SP-056), after them.
-  gHelpAsFail = -1
   if gNeedsAsFail {
     gHelpAsFail = helpBase + nHelpers
     nHelpers = nHelpers + 1
   }
   nHelpers = idxFailAssign(helpBase + nHelpers) - helpBase
   // `__str_from_bytes__`, after them.
-  gHelpStrFromBytes = -1
   if gNeedsStrFromBytes {
     gHelpStrFromBytes = helpBase + nHelpers
     nHelpers = nHelpers + 1
   }
   // `__str_fill__`, after them, only when the pool has a segment to fill from.
-  gHelpStrFill = -1
   if gStrFillSeg >= 0 {
     gHelpStrFill = helpBase + nHelpers
     nHelpers = nHelpers + 1
@@ -4091,19 +4098,6 @@ function assignSharedHelperIndices(helpBase: i32) {
   const hxRes: i32[] = []
   for hs in hxSlots { hxRes.push(abiResultKind(hs, fnOwnResultKind(hs))) }
   nHelpers = nHelpers + hostHelpersPlan(helpBase + nHelpers, hxSlots, hxRes)
-  // Each map store helper takes its functype ordinal and a function index, after every helper
-  // above and before the thunks, when a set site first calls it, so a shape no site sets costs
-  // nothing.
-  gMapSetTyRows = []
-  gMapSetFn = []
-  gTailFnRows = []
-  growRowsReset()
-  eqRepRowsReset()
-  isRowsReset()
-  flatReset()
-  gTailHelpTyN = 0
-  gMapSetTyBase = 0
-  gMapSetFnBase = 0
   return nHelpers
 }
 
@@ -4972,11 +4966,22 @@ export function sidKeyedTablesReset() {
 
 // `emitProgram`'s prologue: every per-compile table, scalar and memo back to its empty state,
 // so nothing an earlier compile on a shared instance left can reach this one's passes.
-function emitProgramReset(rootIx: i32) {
+export function emitProgramReset(rootIx: i32) {
   // First, so no memo key carries an earlier compile's inputs into this one.
   memoCompileReset()
   // Every module's per-compile scalars back to their declared values (lane L7).
   emitStateReset()
+  repStoreReset()
+  // What `emitModule` fills by heap type, function position or helper: a unit's module (`ir_unit.vl`)
+  // never runs the passes that fill these again.
+  fnStmts = []
+  collectUReset()
+  mResetTypeIntern()
+  vidHeapsReset()
+  vidResvReset()
+  packedFieldsReset()
+  sharedHelpersReset()
+  synthReset()
   tailStmtValueFn = stmtIsTailValue
   ifTailSummaryReset()
   elabCallOwnersReset()
@@ -5056,15 +5061,11 @@ function emitProgramReset(rootIx: i32) {
   // on a shared instance it names the program before this one.
   fmSeenFns = -1
   fmResumeArmed = false
-  sFieldElemTyIx = []   // a struct FIELD's element type     [collectS]
+  sFieldElemTyIx = [] // a struct FIELD's element type     [collectS]
   fcHoldFnReset()
-  armStageElemTyIx = [] // a VARIANT field's element type    [collectU]
-  unMemTyStart = []     // union MEMBER types per row        [collectU]
-  unMemTyCount = []
-  unMemTys = []
-  unMemAtoms = []       // the member-REFERENCE columns      [collectU]
+  unMemAtoms = []     // the member-REFERENCE columns      [collectU]
   unMemKinds = []
-  msPoolReset()         // the member SETS interned over those columns
+  msPoolReset()       // the member SETS interned over those columns
   // The if-expression arm blocks whose prelude locals the collect pass allocated. Arena node
   // indices, so it is the same hazard as the columns above and worse: a stale index that happens
   // to name a node in program N grants the emitter permission to lower a prelude with no allocated locals, claiming another binding's slot.
@@ -5823,7 +5824,6 @@ function rowEffK(r: i32, k: i32): i32 {
 // Sets each reservation once per heap (`vidResvSet`): the heap of an arm that reserves a lead
 // arm's fields, the lead's row, and the defaults its constructions push.
 function resvRowsBuild() {
-  vidResvReset()
   const byHeap: {[i32]: i32} = Map()
   let vi = 0
   while vi < uVarRow.length {
@@ -6012,7 +6012,6 @@ function armLeadRowOf(c: i32): i32 {
 // one by a declared-supertype edge, either way, until none changes: a sub's fields start with
 // its super's, so both carry the id or neither does.
 function buildVidHeaps() {
-  vidHeapsReset()
   valueBoxVidsSet()
   let vi = 0
   while vi < uVarRow.length {
@@ -6150,7 +6149,7 @@ function armSuperOf(c: i32, bestLen: i32): i32 {
 }
 
 // The rec-group entries `emitTypeSection` has written so far; entry k is heap type k.
-let tsEmitted = 0
+export let tsEmitted = 0
 
 // The closure-signature pool's entry offsets and lengths in `cloSigTwinsBuild`'s scratch
 // buffer, for the twin column it fills.
@@ -6572,7 +6571,7 @@ function tsMvMap(mvs: i32) {
 
 // The type-section dispatch: one entry per `mAllocType` call, in allocation order, so the
 // section cannot be written in any order other than the one the indices are handed out in.
-function tsEmitEntry(kind: i32, slot: i32) {
+export function tsEmitEntry(kind: i32, slot: i32) {
   if kind == TSK_STRUCT { return tsStruct(slot) }
   if kind == TSK_VARIANT { return tsVariant(slot) }
   if kind == TSK_UNION_BOX { return tsUnionBox(slot) }
@@ -6612,6 +6611,10 @@ function tsEmitEntry(kind: i32, slot: i32) {
   if kind == TSK_CLO_ENV { return tsCloEnv(slot) }
   if kind == TSK_MV_MAP { return tsMvMap(slot) }
   if kind == TSK_CLO_CELL { return tsCloCell() }
+  if kind == TSK_HANDED {
+    tsEmitted = tsEmitted + 1
+    return wBytes(repStoreTypeAt(slot))
+  }
   return emitFail(
     "emitProgram: the type section has no writer for allocation kind "
       + i32ToStr(kind),
@@ -6874,7 +6877,7 @@ function tsEmitHelperFuncTypes() {
 }
 
 // Writes shared helper `kind`'s functype.
-function tailHelpFuncType(kind: i32) {
+export function tailHelpFuncType(kind: i32) {
   if kind == HELP_STR_HASH { return helpFuncType("s", "i") }
   if kind == HELP_BOX_PAYLOAD { return fbBoxPayloadFuncType(uBoxIdx) }
   if kind == HELP_BOX_NEW { return fbBoxNewFuncType(uBoxIdx) }

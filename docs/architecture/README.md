@@ -136,6 +136,7 @@ line says how much.
 | [`refusals`](refusals.md) | a refusal is decided once by the phase owning its rule and names its contract | partial |
 | [`ir-closed`](ir-closed/README.md) | the IR builder reads only types and rows; lowering is exhaustive over op × rep kind | partial |
 | [`ir-verify`](ir-verify.md) | every IR move and declared slot is checked against the destination's rep | partial |
+| [`ir-unit`](ir-unit.md) | a unit handed over with no checker types compiles to code that is a function of its IR, its reps' content and their noted heap types | partial |
 | [`flat-lists`](flat-lists.md) | under `-O`, a list of small records is stored as its fields side by side only where no function writes, compares or exports such a record; one decision names those lists and every reader asks it | partial |
 | [`loop-chunk`](loop-chunk.md) | every loop of run-once code runs in a chunk its driver re-enters, counted for its first calls | partial |
 | [`record-fields`](record-fields.md) | under `-O`, a record crosses a call, a return or a module variable as its fields only where no function that can run while it is held writes or compares a record of its heap | partial |
