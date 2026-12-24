@@ -1,0 +1,180 @@
+// What a program takes from its host and shows it (`compiler/core/hosts.vl`, `exports.vl`,
+// `machine.vl`), and nominal types (`newtypes.vl`).
+
+import { expect, it } from "std:test"
+import { P } from "../../../compiler/ast"
+import { Walked, newRun, walkProgram } from "../../../compiler/core/module"
+import { showType } from "../../../compiler/core/shapes"
+import { Types, newTypes } from "../../../compiler/core/table"
+import { words } from "../../../compiler/core/words"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
+
+function program(texts: Text[]): { ts: Types, w: Walked } {
+  forgetTexts()
+  const ts = newTypes()
+  const w = walkProgram(newRun(ts, null), sourcesOf(texts))
+  expect(P.diags.map((d) => d.msg).join("; ")).toEqual("")
+  return { ts, w }
+}
+
+function wrongIn(texts: Text[]): string {
+  const r = program(texts)
+  return r.w.faults.map((f) => words(r.ts, f)).join("; ")
+}
+
+function wrong(src: string): string {
+  return wrongIn([{ key: "m", src, uses: [] }])
+}
+
+// The exports of `src`, each with the types the host sees.
+function shown(src: string): string {
+  const r = program([{ key: "m", src, uses: [] }])
+  expect(r.w.faults.map((f) => words(r.ts, f)).join("; ")).toEqual("")
+  return r.w.exports
+    .map((x) => {
+      const c = x.code
+      if c == null { return x.name + ": " + showType(r.ts, x.ty) }
+      const params = c.params.map((t) => showType(r.ts, t)).join(", ")
+      return x.name + "(" + params + "): " + showType(r.ts, c.result)
+    })
+    .join("; ")
+}
+
+it("exports a function that nothing calls, at its written types", () => {
+  expect(shown("export function f(x: i64, s: string): f64 { return 1.5 }")).toEqual(
+    "f(i64, string): f64",
+  )
+})
+
+it("exports a function at the one type that the program calls it at", () => {
+  expect(shown("export function f(x) { return x }\nprint(f(1.5))")).toEqual(
+    "f(f64): f64",
+  )
+})
+
+it("refuses an export whose parameter has no one type", () => {
+  const none = "the host calls exported function `f`, so each of its parameters needs a type"
+  expect(wrong("export function f(x) { return x }")).toEqual(none)
+  expect(wrong("export function f(x) { return x }\nprint(f(1.5))\nprint(f(true))")).toEqual(
+    none,
+  )
+})
+
+it("exports variables", () => {
+  expect(shown("export const a = 1.5\nexport let b: i64 = 2")).toEqual(
+    "a: f64; b: i64",
+  )
+})
+
+it("takes functions and variables from the host", () => {
+  const r = program(
+    [
+      {
+        key: "m",
+        src: "extern function tick(n: i32): i64\nextern let seed: f64\nprint(tick(1))\nprint(seed)",
+        uses: [],
+      },
+    ],
+  )
+  expect(r.w.faults.length).toEqual(0)
+  expect(r.w.hosts.map((h) => h.kind + " " + h.name).join(", ")).toEqual(
+    "function tick, let seed",
+  )
+})
+
+it("refuses an argument that a host function does not take", () => {
+  expect(wrong("extern function tick(n: i32): i64\nprint(tick(true))")).toEqual(
+    "expected i32, got boolean",
+  )
+})
+
+it("refuses a variable that the host may read through an export before its value", () => {
+  expect(
+    wrong(
+      "extern function go(): void\nexport function get(): i32 { return n }\ngo()\nlet n = 1",
+    ),
+  ).toEqual("not built yet: a variable that an export may use before its value")
+})
+
+it("keeps what only std may ask of the build out of a program", () => {
+  expect(wrong("print(__memory_shared__())")).toEqual(
+    "'__memory_shared__' is internal to std; build-dependent code is not a user feature yet",
+  )
+})
+
+it("takes the immediate of a vector instruction as a constant", () => {
+  const lane = (at: string) => "const n: i32 = 1\nlet i = n\nprint(__extract_lane_i32x4__(__splat_i32x4__(7), " + at + "))"
+  expect(wrong(lane("3"))).toEqual("")
+  expect(wrong(lane("i")) == "").toEqual(false)
+  expect(wrong(lane("4")) == "").toEqual(false)
+})
+
+const METERS = "type Meters = new f64\ntype Feet = new f64\nconst x: f64 = 2.5\nconst m: Meters = 1\nconst f: Feet = 2.5\n"
+
+it("computes with a nominal number, its own kind and literals", () => {
+  expect(wrong(METERS + "const s: Meters = m + m * 2 - 1.5\nprint(-s)\nprint(m < 3)")).toEqual(
+    "",
+  )
+})
+
+it("mixes no two nominal types, and none with a value of its base", () => {
+  expect(wrong(METERS + "print(m + f)")).toEqual(
+    "operator '+' is not defined for Meters and Feet",
+  )
+  expect(wrong(METERS + "print(m + x)")).toEqual(
+    "operator '+' is not defined for Meters and f64",
+  )
+  expect(wrong(METERS + "const o: Meters = x")).toEqual("expected Meters, got f64")
+  expect(wrong(METERS + "const o: f64 = m")).toEqual("expected f64, got Meters")
+})
+
+it("crosses between nominal types and their base by a cast", () => {
+  expect(
+    wrong(METERS + "const a: Meters = x as Meters\nconst b: Feet = a as Feet\nconst c: f64 = b as f64"),
+  ).toEqual("")
+})
+
+it("admits a literal to a nominal record where it is written, and no variable that holds one", () => {
+  const p = "type P = new { x: i32 }\n"
+  expect(wrong(p + "const p: P = { x: 1 }\np.x = 2\nprint(p.x)")).toEqual("")
+  expect(wrong(p + "const w = { x: 1 }\nconst p: P = w")).toEqual(
+    "expected P, got {x: i32}",
+  )
+})
+
+it("reads a type's name in the module that writes the cast", () => {
+  const lib = { key: "a", src: "export type N = new i32\nexport function n(): N { return 5 }", uses: [] }
+  expect(
+    wrongIn(
+      [
+        lib,
+        {
+          key: "b",
+          src: "import { n } from \"./a\"\nprint(n() as! i32)",
+          uses: [use("n", "a")],
+        },
+      ],
+    ),
+  ).toEqual("")
+})
+
+it("takes a name for a constant as a value of the constant's own type", () => {
+  expect(wrong("type N = new i32\nconst raw = 7\nconst n: N = raw")).toEqual(
+    "expected N, got i32",
+  )
+})
+
+it("keeps the compiler's own names from a program", () => {
+  const said = "'__a__' is a reserved spelling: a name that begins and ends with `__` belongs to the compiler — rename it"
+  for src in [
+    "function __a__(): i32 { return 1 }",
+    "const __a__ = 1",
+    "type __a__ = { x: i32 }",
+    "function f(): i32 { const __a__ = 1\n return __a__ }\nprint(f())",
+  ] {
+    expect(wrong(src)).toEqual(said)
+  }
+  expect(wrong("function __memory_size__(): i32 { return 1 }")).toEqual(
+    "'__memory_size__' is a compiler intrinsic and cannot be redefined — every call to it lowers to instructions inline, so this definition would never run",
+  )
+})

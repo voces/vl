@@ -50,7 +50,7 @@ import {
 import { expr } from "./exprs"
 import { statement, walkInstance } from "./stmts"
 import { Export, checkCallbacks, exportsOf } from "./exports"
-import { declareHosts } from "./hosts"
+import { declareHosts, reservedName } from "./hosts"
 import { faceOf, reuse, reuseModule } from "./reuse"
 import { answerOf, cellBinding, constantCell, keyOf, takes } from "./tops"
 import { listOf } from "./types"
@@ -315,6 +315,7 @@ function declared(run: Run, s: Source): Module {
   // What another module may read is held whether one does or not: a record rests on no importer.
   for x in s.exports {
     if x.key == s.key { m.held[x.name] = true }
+    if x.local != x.name { freeName(m, x.local, s.root, -1) }
   }
   for at in statementsOf(m) {
     declareTop(m, at)
@@ -344,6 +345,10 @@ function checkImports(run: Run, m: Module, s: Source) {
   for x in s.imports {
     const had = first[x.local]
     first[x.local] = x
+    if had == null && run.modules.has(x.key) {
+      const at = importOf(m, x.local)
+      freeName(m, x.local, at.node, at.tok)
+    }
     if had == null || had.key == x.key && had.name == x.name { continue }
     const both = isFunction(run, had) && isFunction(run, x)
     const at = importOf(m, x.local)
@@ -488,14 +493,22 @@ function walkAsked(run: Run) {
   run.all.walked = i
 }
 
+// Whether `m` may give `name` a meaning of its own.
+function freeName(m: Module, name: string, node: i32, tok: i32): boolean {
+  const text = reservedName(name)
+  if text != "" { m.faults.push({ what: "host", node, tok, types: [], text }) }
+  return text == ""
+}
+
 function declareTop(m: Module, node: i32) {
   const n = nodeAt(node)
   let name = declaredName(n)
   if name == "" { return }
   const isType = n is TypeDecl || n is UnionDecl
+  const params = if isType { declGpParamsOf(node) } else { [] }
+  if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
+  if !freeName(m, name, node, -1) { return }
   if isType {
-    const params = declGpParamsOf(node)
-    if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
     if m.imports.has(name) {
       m.faults.push(
         { what: "redeclared", node, tok: -1, types: [], text: name },
