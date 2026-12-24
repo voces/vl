@@ -4292,7 +4292,9 @@ function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
   const own = branch
     && !cboxReadsAs(read, initTy)
     && !cboxReadsAs(valTy, initTy)
-  if own && tyAt(nonNullTy(read)) is TyUnion {
+  if own
+    && tyAt(nonNullTy(read)) is TyUnion
+    && !tyIsLitUnionOrLit(nonNullTy(read)) {
     emitFailAt(
       "emitProgram: the value of a write is a union stored differently from its binding's type",
       tx,
@@ -4324,31 +4326,41 @@ function cboxReadsAs(read: i32, held: i32): boolean {
   const r = nonNullTy(read)
   const h = nonNullTy(held)
   if r < 0 || h < 0 { return false }
-  if tyPrimNameOf(r) != null
-    || tyIsLitUnionOrLit(r)
-    || tyCanonFoldKey(r) == tyCanonFoldKey(h) {
+  if tyPrimNameOf(r) != null || tyCanonFoldKey(r) == tyCanonFoldKey(h) {
     return true
   }
+  if tyIsLitUnionOrLit(r) { return false }
   const rt = tyAt(r)
   if rt is TyUnion {
     for m in rt.uMembers {
-      if !cboxReadsAs(m, h) { return false }
+      if !cboxReadsInto(m, h) { return false }
     }
     return true
   }
   const ht = tyAt(h)
-  if ht is TyUnion {
-    for m in ht.uMembers {
-      if cboxReadsAs(r, m) { return true }
-    }
-    return false
-  }
+  if ht is TyUnion { return false }
   const re = nonNullTy(tyArrayElemIx(r))
   const he = nonNullTy(tyArrayElemIx(h))
   if re < 0 || he < 0 { return false }
+  if tyArrayElemIx(re) >= 0 && tyArrayElemIx(he) >= 0 {
+    return cboxReadsAs(re, he)
+  }
   const flat = tyPrimNameOf(re) ?? "string"
-  return tyAt(re) is TyUnion
+  return (tyAt(re) is TyUnion && !tyIsLitUnionOrLit(re))
     || flat == "string" && tyCanonFoldKey(re) == tyCanonFoldKey(he)
+}
+
+// Whether member `m` of a union read is read from a value held at `h`, as it is stored.
+function cboxReadsInto(m: i32, h: i32): boolean {
+  if tyIsLitUnionOrLit(m) { return true }
+  const ht = tyAt(h)
+  if ht is TyUnion {
+    for k in ht.uMembers {
+      if cboxReadsAs(m, k) { return true }
+    }
+    return false
+  }
+  return cboxReadsAs(m, h)
 }
 
 // Whether the value `v` a write stores is `null` alone, which is read as another `null`.
