@@ -21,8 +21,8 @@ import {
   nodeAt,
   nodeChildren,
 } from "../ast"
-import { ovOf } from "../ir"
-import { Callee, call, let_, stmt } from "./code"
+import { ovOf, sIf } from "../ir"
+import { Callee, call, closeBody, let_, openBody, stmt } from "./code"
 import { constAt } from "./consts"
 import { deliver } from "./deliver"
 import {
@@ -49,7 +49,14 @@ import {
   unboundIn,
   writtenArgs,
 } from "./generics"
-import { hasMethod, isStr, method, ofCodePoint, rendered } from "./strings"
+import {
+  hasMethod,
+  isStr,
+  literalText,
+  method,
+  ofCodePoint,
+  rendered,
+} from "./strings"
 import {
   BOOL,
   F32,
@@ -57,6 +64,7 @@ import {
   I32,
   I64,
   NEVER,
+  NULL,
   STR,
   VOID,
   intText,
@@ -71,6 +79,9 @@ import {
   fault,
   inVariable,
   isNum,
+  isTemp,
+  lasting,
+  mayBeNull,
   noValue,
   nothing,
   operand,
@@ -78,6 +89,7 @@ import {
   plain,
   unbuilt,
 } from "./values"
+import { isNull, present } from "./nulls"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   // What a literal inside it may set is up to its own place.
@@ -441,7 +453,7 @@ function chosen(
   const own = ask(types)
   if !told.some((t) => t) { return own }
   settle(w.run.solve, own, w.i, w.run.walk)
-  const wide: i32[] = []
+  const wide = []
   for t, k in told {
     const u = own.uses[k]
     const tree = vs[k].tree
@@ -478,7 +490,7 @@ function chosen(
 // Whether nothing is wrong in `i` and in what it calls.
 function isRight(w: Walk, i: Instance): boolean {
   const reached = [i]
-  const seen: {[string]: boolean} = Map()
+  const seen = Map()
   seen[i.key] = true
   let right = true
   let k = 0
@@ -527,13 +539,34 @@ function print(w: Walk, n: Call, node: i32): Value {
     return noValue()
   }
   const v = w.run.expr(w, n.callArgs[0], -1)
-  const t = shapeOf(w.ts, v.ty)
-  if t == NEVER { return noValue() }
-  if t == VOID {
+  if shapeOf(w.ts, v.ty) == VOID {
     fault(w, n.callArgs[0], { q: "novalue" })
     return noValue()
   }
-  const o = operand(w, v, n.callArgs[0])
+  return printed(w, v, node, n.callArgs[0])
+}
+
+// Prints `v`, the value of `arg`, for the `print` at `node`.
+function printed(w: Walk, v: Value, node: i32, arg: i32): Value {
+  const t = shapeOf(w.ts, v.ty)
+  if t == NEVER { return noValue() }
+  if t == NULL {
+    const o = operand(w, v, arg)
+    if isTemp(w, o) { stmt(w.b, { dpV: o }) }
+    return printed(w, literalText("\"null\""), node, arg)
+  }
+  if mayBeNull(w.ts, v.ty) {
+    const held = lasting(w, operand(w, v, arg))
+    const none = isNull(w, held)
+    const outer = openBody(w.b)
+    printed(w, literalText("\"null\""), node, arg)
+    const null_ = closeBody(w.b, outer)
+    w.b.at = []
+    printed(w, present(w, held, v.ty), node, arg)
+    stmt(w.b, sIf(none, null_, closeBody(w.b, outer), -1, false))
+    return plain(VOID, ovOf(-1))
+  }
+  const o = operand(w, v, arg)
   const host = match t {
     BOOL => "__print_bool__"
     I32 => "__print_i32__"

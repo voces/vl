@@ -46,6 +46,25 @@ empty list ([containers](containers.md)), and the uses of the result give it a t
 of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `grows` refuses a function
 that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
 
+**Null.** `compiler/core/nulls.vl` holds what a value that may be null adds. Such a value is stored
+another way than what it is when it isn't, so the walk writes a step wherever one becomes the other
+(`values.vl:heldAs`): at a delivery, and at a read that a test allows. `unit.vl:restored` writes the
+step for the storage at hand. A reference is null itself. A number or a boolean is in an object of
+its own, and the reference to that is null.
+
+A test against `null` shows what a variable is (`shownBy`), through `!`, `&&` and `||`. The fact holds
+in the arm that the test guards, and after an `if` whose other arm never ends. It names the variable
+and how often it had been written, so the next write ends it, and the write starts another: the
+variable holds what was written. A loop that writes the variable ends the fact before its first turn,
+since a later turn comes after the write (`forgetWritten`), and nothing that a turn shows holds after
+the loop. Where a fact leaves no type at all, the arm it guards is not walked (`rulesOut`): an
+instance is walked at the types of its call, and `if r != null` has no arm for a call that hands
+over `null`.
+
+`??`, `?.`, `x!`, `== null` and `print` read such a value by one test, `isNull`. A read that may find
+nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
+the value or null (`orNull`).
+
 **Refusals.** A fault is a question the program answers badly, at a place
 (`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
 name: a type, a count, a written name, another node. A step reports one with
@@ -70,17 +89,26 @@ not:
 ## Prevents by construction
 
 - A body checked at one type and compiled at another.
+- A read at a type that a write since the test has made wrong: the fact is void by the count of
+  writes, with no list of places that end it.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 
 ## How it is checked
 
 `tests/vl/core/walk.test.vl` compiles small programs and compares their output or their refusal, and
-the shape of a function's code where that is the point.
+the shape of a function's code where that is the point. `tests/vl/core/nulls.test.vl` does the same for values that
+may be null.
 
 ## Gaps
 
-- One module, with no variables that functions share, no unions or function values. A number in a string is refused.
+- One module, with no variables that functions share, no function values, and no union but a type
+  with `null`. A number in a string is refused.
+- A fact is about a variable. A test of a field or an element shows nothing, and no test after a
+  loop's end or a `break` does.
+- A boolean that may be null is in an object, as a number is, where the storage tables give it a
+  third value.
+- `x!` on null stops the program with the engine's message, not E8.8's.
 - `Instance.asks` has the names a body asked for and not the answers, so no build reuses another's.
 - A constant with a written type can be read above its declaration.
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is

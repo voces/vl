@@ -59,6 +59,16 @@ import { armType, assigned, beside, condition, expr } from "./exprs"
 import { bindTypes, meetsResult } from "./generics"
 import { asStatement, inTurns, tested } from "./nonempty"
 import {
+  forget,
+  forgetWritten,
+  heldNow,
+  know,
+  knowAll,
+  knowBoth,
+  rulesOut,
+  shownBy,
+} from "./nulls"
+import {
   elementAt,
   isKeyed,
   isSet,
@@ -185,10 +195,10 @@ export function statement(w: Walk, node: i32) {
       ifStatement(w, n)
     }
     WhileStmt => {
-      whileLoop(w, n)
+      turning(w, node, () => { whileLoop(w, n) })
     }
     ForRange => {
-      rangeLoop(w, n, node)
+      turning(w, node, () => { rangeLoop(w, n, node) })
     }
     BreakStmt => {
       if n.brkHasVal != 0 { unbuilt(w, node, "a block's value") }
@@ -223,7 +233,7 @@ export function statement(w: Walk, node: i32) {
       if !w.top { unbuilt(w, node, "a type inside a function") }
     }
     ForIn => {
-      listLoop(w, n, node)
+      turning(w, node, () => { listLoop(w, n, node) })
     }
     _ => {
       if assigned(w, node) { return }
@@ -353,14 +363,31 @@ function ifStatement(w: Walk, n: IfStmt) {
   const live = w.live
   const unset = w.unset
   const full = w.full.length
+  const mark = w.known.length
+  const yes = shownBy(w, n.ifCond, true)
+  const no = shownBy(w, n.ifCond, false)
+  know(w, yes)
   tested(w, n.ifCond)
-  const then = bodyOf(w, n.ifThen)
+  // An arm that the types rule out is not walked.
+  if rulesOut(yes) { w.live = false }
+  const then = if rulesOut(yes) { [] } else { bodyOf(w, n.ifThen) }
   while w.full.length > full { w.full.pop() }
+  const thenKnown = heldNow(w)
+  forget(w, mark)
   const thenLive = w.live
   const thenUnset = w.unset
   w.live = live
   w.unset = unset
-  const else_ = if n.ifElse < 0 { [] } else { bodyOf(w, n.ifElse) }
+  // The other arm's writes did not run on this path.
+  knowAll(w, no)
+  if rulesOut(no) { w.live = false }
+  const else_ = if n.ifElse < 0 || rulesOut(no) { [] } else { bodyOf(w, n.ifElse) }
+  const elseKnown = heldNow(w)
+  forget(w, mark)
+  // Past an arm that never ends, what the other one knows still holds.
+  if !thenLive { knowAll(w, elseKnown) }
+  else if !w.live { knowAll(w, thenKnown) }
+  else { knowBoth(w, thenKnown, elseKnown) }
   stmt(w.b, sIf(c, then, else_, -1, false))
   if thenLive {
     w.unset = if w.live { either(thenUnset, w.unset) } else { thenUnset }
@@ -443,7 +470,7 @@ function giveBound(w: Walk, arg: i32, node: i32) {
   if v.ty == NEVER || !w.live { return }
   const at = placed(w, v, bound)
   const all = if w.i.result == NEVER { at } else { oneOf(w.ts, w.i.result, at) }
-  const ty = if all == w.i.result { all } else { at }
+  const ty = if all != NEVER && same(w.ts, all, w.i.result) { w.i.result } else { at }
   const o = deliverTo(w, v, ty, arg)
   const back = plain(at, ovOf(-1))
   back.made = v.made
@@ -516,6 +543,15 @@ function loopOf(label: string, out: i32, next: i32): Loop {
   return { label, out, next, left: [], nexts: 0 }
 }
 
+// Runs `walk`, the walk of loop `node`. What is known of a variable that the loop writes does not
+// hold in it, and nothing that a turn shows holds after it.
+function turning(w: Walk, node: i32, walk: () => void) {
+  forgetWritten(w, node)
+  const mark = w.known.length
+  walk()
+  forget(w, mark)
+}
+
 // Control after loop `l`: from its test, with `unset`, where `tested`, and from each `break`.
 function afterLoop(w: Walk, l: Loop, tested: boolean, unset: Unset) {
   w.live = tested || l.left.length > 0
@@ -548,9 +584,11 @@ function whileLoop(w: Walk, n: WhileStmt) {
   w.loops.push(l)
   const full = w.full.length
   let body: i32[] = []
+  const shown = if forever { [] } else { shownBy(w, n.whileCond, true) }
+  know(w, shown)
   inTurns(w, () => {
     tested(w, n.whileCond)
-    body = bodyOf(w, n.whileBody)
+    if !rulesOut(shown) { body = bodyOf(w, n.whileBody) }
   })
   while w.full.length > full { w.full.pop() }
   w.loops.pop()
@@ -890,7 +928,9 @@ export function walkInstance(run: Run, i: Instance) {
       if t >= 0 {
         // The first name that a type came with stays.
         if !same(run.ts, t, i.result) { i.result = t }
-        if w.given.some((g) => g.ty != i.result) { continue }
+        if w.given.some((g) => g.ty != i.result && !same(run.ts, g.ty, i.result)) {
+          continue
+        }
       }
       i.wide = w.given.some((g) => g.value.wide >= 0)
       const back = w.given.map((g) => g.value)
