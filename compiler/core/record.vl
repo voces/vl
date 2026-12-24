@@ -2,6 +2,8 @@
 // in it. A build reads a module only through its record.
 
 import {
+  ExternDecl,
+  ExternGlobalDecl,
   FuncDecl,
   Ident,
   LetDecl,
@@ -69,6 +71,7 @@ export type FaultKind = "unbuilt" // a construct the core does not compile
   | "cast" // a cast that is no conversion of numbers, or fails for its constant
   | "annotation"
   | "novalue" // a call that gives nothing, where a value is wanted
+  | "host" // a declaration of the host's, or a call of a machine function: `text` says what
   | "unsettled" // a fault of this compiler: rounds that never end
   | "endless" // a function that only ever calls itself, so nothing says what it gives
 
@@ -224,6 +227,7 @@ export type Known = { ty: i32, tree: Tree | null, op: Opnd }
 export type AnswerKind = "absent"
   | "function" // `sig` is null for one that is not built
   | "machine" // a function of `vl:intrinsics`
+  | "extern" // a function of the host's, called by its `name`
   | "constant" // `known` is its value
   | "variable"
 export type Answer = {
@@ -241,7 +245,8 @@ export type Answer = {
 // What a walk does that the order of the program's start rests on: it declares, reads or writes the
 // variable `key`, or calls the function or host function of that key, at `node`. `unset` are the
 // variables of its own with no value there.
-export type Deed = "declare" | "read" | "write" | "call" | "host"
+// "end" is the end of a module's start.
+export type Deed = "declare" | "read" | "write" | "call" | "host" | "end"
 export type Event = {
   does: Deed,
   key: string,
@@ -249,17 +254,30 @@ export type Event = {
   unset: i32[],
 }
 
+// An import of the program: a function's parameters and result, or a variable's type as `result`.
+// `text` is its declaration, which every module that declares it has to agree on.
+export type Host = {
+  name: string,
+  kind: "function" | "let" | "const",
+  params: i32[],
+  result: i32,
+  text: string,
+}
+
 // A name that a module imports: the module that declares it, past any that pass it on, and its name
 // there.
 export type Import = { local: string, key: string, name: string }
 
 // A module as it is read: its syntax tree, and what its imports stand for.
-// `exports` are its public names, those it passes on too.
+// `exports` are its public names, those it passes on too. `hosts` and `hostVars` are the functions and
+// variables that it declares `extern`.
 export type Source = {
   key: string,
   root: i32,
   imports: Import[],
   exports: Import[],
+  hosts: ExternDecl[],
+  hostVars: ExternGlobalDecl[],
 }
 
 // A module: its key, its top-level names, and what is wrong with their declarations.
@@ -273,6 +291,10 @@ export type Module = {
   imports: {[string]: Import},
   exports: {[string]: Import},
   tops: {[string]: i32},
+  // Its functions of the host's by name, and the name that the host has for each of its variables that
+  // are the host's, by declaration.
+  hosts: {[string]: Signature},
+  hostVars: {[i32]: string},
   names: Names,
   reading: Reading,
   answers: {[string]: Answer},
@@ -362,6 +384,8 @@ export function newModule(s: Source): Module {
     imports,
     exports,
     tops: Map(),
+    hosts: Map(),
+    hostVars: Map(),
     names: { decls: Map(), valueType: (_operand, _args) => -1 },
     reading: newReading(),
     answers: Map(),
@@ -520,7 +544,11 @@ export function calledFrom(all: Instances, from: Instance[]): Instance[] {
 
 function addFaults(out: Fault[], more: Fault[]) {
   for f in more {
-    if out.some((o) => o.node == f.node && o.what == f.what) { continue }
+    if out.some(
+      (o) => o.node == f.node && o.what == f.what && (f.node >= 0 || o.tok == f.tok),
+    ) {
+      continue
+    }
     let i = out.length
     out.push(f)
     while i > 0 && posOf(out[i - 1].node) > posOf(f.node) {

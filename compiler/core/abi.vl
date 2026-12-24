@@ -1,0 +1,85 @@
+// The section `vl-abi`, which tells a host how each value that crosses is written
+// (docs/architecture/js-embed.md).
+
+import {
+  ABI_BOOL,
+  ABI_F32,
+  ABI_F64,
+  ABI_GEN,
+  ABI_I32,
+  ABI_I64,
+  ABI_REF,
+  ABI_SCALAR,
+  ABI_STR,
+  ABI_U8S,
+  ABI_VOID,
+} from "../emit_abi_kind"
+import { MemFacts } from "../mem_layout"
+import { putUleb } from "../wasm_names"
+import { Export } from "./exports"
+import { Walked } from "./module"
+import { shapeOf, structure, typeKey } from "./shapes"
+import { BOOL, F32, F64, I32, I64, NEVER, STR, Types, U8, VOID, typeAt } from "./table"
+
+// The exports of `w` that the host sees: a variable named `memory` gives way to the memory itself.
+export function shownOf(w: Walked, memory: MemFacts | null): Export[] {
+  const own = memory != null && !memory.mfImport
+  return w.exports.filter((x) => !(own && x.code == null && x.name == "memory"))
+}
+
+// How a value of type `t` crosses.
+function kindOf(ts: Types, t: i32): i32 {
+  if t == VOID || t == NEVER { return ABI_VOID }
+  const known = [I32, I64, F32, F64, BOOL].indexOf(t)
+  if known >= 0 { return [ABI_I32, ABI_I64, ABI_F32, ABI_F64, ABI_BOOL][known] }
+  if shapeOf(ts, t) == STR { return ABI_STR }
+  const n = typeAt(ts, structure(ts, t))
+  if n.form == "list" && shapeOf(ts, n.kids[0]) == U8 { return ABI_U8S }
+  // A number type with a name of its own, or a vector.
+  return if n.form == "prim" { ABI_SCALAR } else { ABI_REF }
+}
+
+// The body of the section, or none for a program that has nothing to do with its host.
+export function abiOf(ts: Types, w: Walked, memory: MemFacts | null): u8[] {
+  const shown = shownOf(w, memory)
+  if shown.length == 0 && w.hosts.length == 0 { return [] }
+  const out: u8[] = []
+  // Two values of opaque scalar types stand for each other where the numbers of their types agree.
+  const domains: string[] = []
+  const put = (t: i32) => {
+    const k = kindOf(ts, t)
+    out.push(k as% u8)
+    if k != ABI_SCALAR { return }
+    const key = typeKey(ts, t)
+    if !domains.includes(key) { domains.push(key) }
+    putUleb(out, domains.indexOf(key) + 1)
+  }
+  const label = (text: string) => {
+    const bytes = text.bytes()
+    putUleb(out, bytes.length)
+    for b in bytes { out.push(b) }
+  }
+  const row = (text: string, params: i32[], result: i32) => {
+    label(text)
+    putUleb(out, params.length)
+    for t in params { put(t) }
+    put(result)
+  }
+  const functions = shown.filter((x) => x.code != null)
+  const variables = shown.filter((x) => x.code == null)
+  const calls = w.hosts.filter((h) => h.kind == "function")
+  const taken = w.hosts.filter((h) => h.kind != "function")
+  label("vl-abi")
+  out.push(ABI_GEN as% u8)
+  putUleb(out, functions.length)
+  for x in functions {
+    if x.code != null { row(x.name, x.code.params, x.code.result) }
+  }
+  putUleb(out, variables.length)
+  for x in variables { row(x.name, [], x.ty) }
+  putUleb(out, calls.length)
+  for h in calls { row(h.name, h.params, h.result) }
+  putUleb(out, taken.length)
+  for h in taken { row(h.name, [], h.result) }
+  return out
+}

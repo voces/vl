@@ -42,6 +42,7 @@ import {
   Types,
   U8,
   UNASKED,
+  V128,
   VOID,
   typeAt as typeNode,
 } from "./table"
@@ -62,6 +63,7 @@ import {
   plain,
   readOf,
 } from "./values"
+import { hostKey } from "./hosts"
 import { settle } from "./solve"
 import { heldAt, varies } from "./types"
 
@@ -73,6 +75,12 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
   if had != null { return had }
   const from = m.imports[name]
   if from != null { return passedOn(w, m, name, from) }
+  const host = m.hosts[name]
+  if host != null {
+    const a = kept(m, name, "extern", -1)
+    a.sig = host
+    return a
+  }
   const node = m.tops[name] ?? -1
   const d = if node < 0 { null } else { nodeAt(node) }
   if d == null { return kept(m, name, "absent", node) }
@@ -88,11 +96,19 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
   a.known = if d is LetDecl && d.letKw == "const" && d.letInit >= 0 { knownAt(w, m, d.letInit, d.letType) } else { null }
   if a.known != null {
     a.means = "constant"
-  } else if d is LetDecl && m.held.has(name) {
+  } else if d is LetDecl && (m.held.has(name) || m.hostVars.has(node)) {
     const ann = if d.letType < 0 { -1 } else { typeAt(newWalk(w.run, asideOf(m)), d.letType) }
     // What each place puts there keeps its own type.
     const written = if ann >= 0 && varies(w.ts, ann) { heldAt(w.ts, ann) } else { ann }
-    const cell = newInstance(keyOf(a), m, node, [], written)
+    // Every module that declares a variable of the host's reads the same one.
+    const own = m.hostVars[node]
+    const cell = newInstance(
+      if own == null { keyOf(a) } else { hostKey(own) },
+      m,
+      node,
+      [],
+      written,
+    )
     a.cell = cell
     m.cells.push(cell)
     w.run.cells[node] = cell
@@ -331,6 +347,7 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
   if isNum(t)
     || t == BOOL
     || t == STR
+    || t == V128
     || t == VOID
     || t == NEVER
     || open.includes(t) {

@@ -23,6 +23,8 @@ import { ovOf } from "../ir"
 import { Callee, call, let_, stmt } from "./code"
 import { constAt } from "./consts"
 import { deliver } from "./deliver"
+import { externCall } from "./hosts"
+import { machineCall } from "./machine"
 import {
   Answer,
   Instance,
@@ -94,11 +96,15 @@ function called(w: Walk, n: Call, node: i32): Value {
   if a.means == "absent" {
     if name == "print" { return print(w, n, node) }
     if name == "fromCodePoint" { return ofCodePoint(w, n.callArgs, node) }
+    const v = machineCall(w, name, n, node)
+    if v != null { return v }
     fault(w, "undeclared", n.callFn, [], name)
     return noValue()
   }
   if a.means == "machine" { return numberOp(w, a.name, n, null, -1, node) }
-  if a.means != "function" { return unbuilt(w, node, "a call of a value") }
+  if a.means != "function" && a.means != "extern" {
+    return unbuilt(w, node, "a call of a value")
+  }
   return callTo(w, a, n, null, -1, node)
 }
 
@@ -300,6 +306,10 @@ function callTo(
   if !w.live {
     return if s.result < 0 { noValue() } else { nothing(w, s.result) }
   }
+  if a.means == "extern" {
+    const given = argumentsAt(w, nodes, s.params, s.params, vs, marks)
+    return externCall(w, a.name, s, given, node)
+  }
   const small = s.result < 0 && w.i.narrow.has(node)
   // A type that the call gives has no name in the instance, which other calls share.
   const askAt = (types: i32[], asked: i32) => {
@@ -353,7 +363,13 @@ function callTo(
   event(w, "call", i.key, node)
   const r = call(
     w.b,
-    { key: i.key, host: false, params: i.params, result: i.result },
+    {
+      key: i.key,
+      host: false,
+      back: false,
+      params: i.params,
+      result: i.result,
+    },
     args,
   )
   if i.result == VOID || i.result == NEVER {
@@ -510,7 +526,7 @@ function print(w: Walk, n: Call, node: i32): Value {
   }
   if host == "" { return unbuilt(w, node, "a print of this type") }
   w.b.tok = tokOf(node)
-  const f: Callee = { key: host, host: true, params: [t], result: VOID }
+  const f: Callee = { key: host, host: true, back: false, params: [t], result: VOID }
   stmt(w.b, { efRhs: call(w.b, f, [o]) })
   return plain(VOID, ovOf(-1))
 }
