@@ -1,6 +1,6 @@
 // Maps for a producer with no checker types (docs/architecture/ir-unit.md): how a map rep comes to have
 // the storage that the map operations and their helpers read.
-import { RMap } from "./rep_node"
+import { RMap, RRaw, RpPrim } from "./rep_node"
 import { i32ToStr } from "./ast"
 import { mapKeyCodeOf } from "./emit_list_rep"
 import { mValKeyHand } from "./ir_val_key"
@@ -14,13 +14,14 @@ import {
   refHeapOf,
   repMint,
   repStored,
+  typeForm,
   unitType,
   unitTypeEntry,
   unitTypeNamed,
   unitTypeSet,
 } from "./ir_unit"
 import { wcByte, wcNew, wcU32 } from "./wasm_read"
-import { eqPairPlan, eqRepElem, eqRepNumKind } from "./ir_eq"
+import { eqPairPlan, eqRepElem } from "./ir_eq"
 import {
   repKeyAt,
   repKeyCount,
@@ -90,9 +91,9 @@ export function unitMap(m: i32, keys: i32, vals: i32): i32 {
   const i32s = repMint({ rpK: "i32", rpPacked: 0 })
   const k = eqRepElem(keys)
   const v = if vals < 0 { i32s } else { eqRepElem(vals) }
-  const keyNull = elemHeap(on[1], k)
-  const valNull = elemHeap(on[3], v)
-  const mapTy = if keyNull == -2 || valNull == -2 { -1 } else { unitMapType(m, keys, vals) }
+  const key = elemStored(on[1], k)
+  const val = elemStored(on[3], v)
+  const mapTy = if key < 0 || val < 0 { -1 } else { unitMapType(m, keys, vals) }
   if mapTy < 0 { return -1 }
   const own = repKeyCount()
   const kind = mapKeyCodeOf(
@@ -113,43 +114,59 @@ export function unitMap(m: i32, keys: i32, vals: i32): i32 {
     const t = {
       mapTy,
       keyKind: kind,
-      keyNull,
+      keyNull: rawHeap(key),
       keysBack: on[1],
       keysWrap: on[0],
       valsBack: on[3],
       valsWrap: on[2],
-      valNull,
+      valNull: rawHeap(val),
       isSet,
     }
-    slot = repMapNote(
-      t,
-      if valNull != -1 { repRawOf(valNull, true) } else if repPrim(v) == "bool" { i32s } else { v },
-    )
+    slot = repMapNote(t, val)
   }
   repMapSet(m, slot)
   return slot
 }
 
-// The heap type the elements of array type `back` are references to, or -1 for a number, by the type's entry;
-// or -2 where rep `r` can't read them, a spare place can't be null, or the entry is not set.
-function elemHeap(back: i32, r: i32): i32 {
+// The rep that array type `back` stores its elements at, by the type's entry, or -1 where rep `r` can't
+// read them, a spare place can't be null, or the entry is not set.
+function elemStored(back: i32, r: i32): i32 {
   const entry = unitTypeEntry(back)
+  // Written to, its last byte says.
+  if entry.length < 3 || entry[entry.length - 1] != 1 { return -1 }
   const c = wcNew(entry, 0, entry.length)
-  if wcByte(c) != 0x5e {
-    for _s in 0 until wcU32(c) { wcU32(c) }
-    if wcByte(c) != 0x5e { return -2 }
-  }
-  let b = wcByte(c)
-  const as = refHeapOf(r)
-  if b >= 0x7b {
-    const num = eqRepNumKind(r) >= 0 || repPrim(r) == "v128"
-    return if num && repPackedRow(r) < 0 { -1 } else { -2 }
+  if typeForm(c, []) != 0x5e { return -1 }
+  const b = wcByte(c)
+  const p = repPrim(r)
+  const num = numAt(b)
+  if num != null {
+    const fits = p == num || p == "bool" && num == "i32"
+    return if fits && repPackedRow(r) < 0 { repMint({ rpK: num, rpPacked: 0 }) } else { -1 }
   }
   // An abstract heap type is a byte of its own, a negative number.
-  if b == 0x63 && (entry[c.pos] & 0xc0) == 0x40 { b = wcByte(c) }
-  const heap = if b == 0x63 { wcU32(c) } else { b - 0x80 }
+  const long = b == 0x63 && (entry[c.pos] & 0xc0) != 0x40
+  const heap = if long { wcU32(c) } else { (if b == 0x63 { wcByte(c) } else { b }) - 0x80 }
+  const as = refHeapOf(r)
   const ref = b == 0x63 || b >= 0x69 && b <= 0x74
-  return if ref && !c.failed && as != -1 && heapIsA(heap, as) { heap } else { -2 }
+  return if ref && as != -1 && heapIsA(heap, as) { repRawOf(heap, true) } else { -1 }
+}
+
+// The heap type raw rep `r` is a reference to, or -1 for a number.
+function rawHeap(r: i32): i32 {
+  const n = repNodeAt(r)
+  return if n is RRaw { n.rwHeap } else { -1 }
+}
+
+// The number that value type `b` is, or null.
+function numAt(b: i32): RpPrim | null {
+  return match b {
+    0x7f => "i32"
+    0x7e => "i64"
+    0x7d => "f32"
+    0x7c => "f64"
+    0x7b => "v128"
+    _ => null
+  }
 }
 
 // The noted key rep stored as `k` is, or `k`.

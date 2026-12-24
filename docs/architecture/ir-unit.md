@@ -73,11 +73,12 @@ length, or whether an index is outside. `RListCut` drops the tail, to a length n
 none for zeros and nulls. A store or a push reads the backing after its value has run, since a call in the value can replace it.
 
 **Maps.** `compiler/ir_unit_map.vl:unitMap` makes a map rep hold the elements of one list rep as keys
-and of another as values, and answers its shape. What a map stores its keys and values as is what the entries of
-the lists' array types say, never the rep that reads them, so maps over the same lists are one shape in whatever order
-they are made. A map of `Sub[]`s may be read at a type that `Sub` extends, and written only at reps its lists can
-hold. Where the values hold the map itself, `unitMapType` names its heap type before their entries are set, and
-`unitMap` comes after. The operations name the shape:
+and of another as values, and answers its shape. What a map stores its keys and values as is read from
+the entries of the lists' array types (`elemStored`), never from the reps that read them, so maps over
+the same lists are one shape in whatever order they are made. A map on `Sub[]`'s lists may be read at a
+type that `Sub` extends, and `rhsNotBare` refuses a write its lists can't hold. Where the values hold
+the map itself, `unitMapType` notes the map's heap type before their entries are set, and `unitMap`
+comes after. The operations name the shape:
 `RMapNew` with `mnAt` -1 (an empty map, of its destination's rep), `RMapSet` (a write, a set's of a
 value it ignores), `RMapEntryRead` (the value at an entry), `RMapOp` and `RMapHelperOp` (size, find, delete,
 clear, the keys and values as lists). A find answers the entry counted from 1, or 0. Maps
@@ -233,6 +234,9 @@ must be caught using old code.
 - `rhsNotBare` refuses the operations that make a closure, and `==` on a map, a function or a union. A
   producer writes them as raw operations, or widens the list with a test.
 - A walk over a map is raw operations: `SForIn` reads the loop's syntax.
+- No map holds an atom or `boolean | null`, as no list a unit uses does.
+- A write to a list isn't checked against the entry of its array type, as one to a map is: a producer
+  that reads `Sub[]`'s lists at a wider type must not write through it.
 - One join takes at most 32 integers.
 - A string literal over 10,000 bytes is built each time it is read, with no data segment.
 - `unitCode` refuses a function with a variable that is a list of atoms or `boolean | null`.

@@ -171,7 +171,7 @@ type Reps = {
   either: i32, sigTy: i32,
   l: i32, d: i32, f: i32, u8: i32, bytes: i32, none: i32,
   i8s: i32, u16s: i32, strs: i32, ints: i32, own: i32, ownN: i32,
-  byName: Shape, byNumber: Shape, byPair: Shape, seen: Shape, counts: Shape, nest: Shape,
+  byName: Shape, byNumber: Shape, byPair: Shape, seen: Shape, counts: Shape, nest: Shape, mixed: Shape,
 }
 
 // Whether the module's maps lose entries.
@@ -296,6 +296,14 @@ function open(pad: i32): Reps {
     repStoreHeap(nests),
     bytes("80 0 95 3 100 \{leb(nestBack)} 1 127 1 127 1"),
   )
+  // Values of a union, held as `anyref`.
+  const eithers = repMint({ rlsElem: either })
+  const eithersBack = own("eithers back", eithers, "80 0 94 110 1")
+  repStoreNote(
+    eithers,
+    own("eithers", eithers, "80 0 95 3 100 \{eithersBack} 1 127 1 127 1"),
+    eithersBack,
+  )
   return {
     i8s: list(repMint({ rpK: "u8", rpPacked: 1 }), "i8[]", "i8[] bytes"),
     u16s: list(repMint({ rpK: "u8", rpPacked: 2 }), "u16[]", "u16[] bytes"),
@@ -313,6 +321,7 @@ function open(pad: i32): Reps {
       key: i,
       val: nest,
     },
+    mixed: map(ints, i, eithers, either),
     own: ownList,
     ownN,
     i,
@@ -891,6 +900,21 @@ function build(name: string): IrFn {
       return prim(R.i, "mul", add(mapSize(R.nest, got), k(1)), k(10000000))
     }
     for x in [1, 2] { mapFind(R.nest, all, k(x), sum, size) }
+    // One that is cleared of a union's values.
+    const mixed = mapNew(R.mixed)
+    mapPut(R.mixed, mixed, k(1), retag(R.either, rec(R.pair, k(5), k(6))))
+    mapFind(R.mixed, mixed, k(1), sum, (_) => k(100000000))
+    stmt(
+      {
+        efRhs: {
+          hoOp: MAP_OP_CLEAR,
+          hoShape: R.mixed.shape,
+          hoArgs: [ovOf(mixed)],
+          hoHit: false,
+        },
+      },
+    )
+    mapFind(R.mixed, mixed, k(1), sum, (_) => k(100000000))
     const two = () => list(R.pairs, [rec(R.pair, N, k(1)), rec(R.pair, k(2), k(3))])
     score(sum, 10000, same(two(), two()))
     score(sum, 100000, same(two(), list(R.pairs, [rec(R.pair, N, k(1))])))
@@ -1271,7 +1295,7 @@ it("runs functions built by hand", () => {
         + "  0\n  false\n  hé \"x\"\n  0\n  0.5\n  null\n  hi\n  <deabc\n"
         + "  10\n  true\n  hé \"x\"\n  100000000000\n  10.5\n  null\n  hi\n  <deabc\n"
         + "says 0 10\nsmall 14408 114408\n"
-        + "maps 0 \{if DEL { 90572 } else { 110572 }}\nkeyed 47010150 47213658\n"
+        + "maps 0 \{if DEL { 90572 } else { 110572 }}\nkeyed 147010150 147213658\n"
         + "cuts 1592004118 1592104138\nstrays 5 10 of 1\n"
         + "few 8 608\nwraps 2147483647 2147483647\nturns 0 14757\ncopies 0 135\nwalk 4 84\ncalls 632 632\nearly 2004 2004\nonce 501 501\nnested 902 902\nleast 0 10\ngrown 1 1\nbump 1 11\nclamp 3 12\nsums 0 55\nunset 0 5\neven 1 1\nodd 0 0\nuses 1 21667\n",
     )
@@ -1491,7 +1515,9 @@ it("says why a function is broken", () => {
   expect(why(() => let_(R.i, { mnAt: 0 }))).toEqual(
     "node 0 builds a map from a syntax node",
   )
-  expect(why(() => let_(R.i, { mnAt: -1 }))).toEqual("rule 2")
+  expect(why(() => let_(R.i, { mnAt: -1 }))).toEqual(
+    "node 0 makes a map whose shape is not set",
+  )
   const other = why(
     () => mapOp(R.i, R.byName, MAP_OP_FIND, [ovOf(mapNew(R.seen)), text("a")]),
   )
