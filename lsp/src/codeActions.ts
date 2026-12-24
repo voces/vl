@@ -157,6 +157,14 @@ export const letToConstFix = (
   };
 };
 
+/** `dollar-brace-hole`: the `$` the diagnostic starts on becomes a `\`. */
+export const dollarHoleFix = ({ start }: LspRange): QuickFix => ({
+  title: "Print the value: write `\\{…}`",
+  kind: "quickfix",
+  isPreferred: true,
+  edits: [{ range: { start, end: { ...start, character: start.character + 1 } }, newText: "\\" }],
+});
+
 /**
  * A type error that names the spelling to use in place of another: `did you mean 'f64'?`, or
  * `==` for `===`. The refused spelling is replaced where it stands once in the range.
@@ -362,6 +370,8 @@ export const quickFixesForDiagnostic = (
         return [removeImportFix(file, range)];
       case "prefer-const":
         return [letToConstFix(file.source, range)];
+      case "dollar-brace-hole":
+        return [dollarHoleFix(range)];
       case "unused-pure-expression":
         return [removeStatementFix(file, range, "Remove this expression")];
       default:

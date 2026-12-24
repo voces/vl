@@ -200,6 +200,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `shadowed-local` | warning | a block-scoped binding hiding one of the same function, unless its name is `_` |
 | `shadowed-function` | warning | a binding hiding a function the same function calls above it |
 | `byte-as-code-point` | warning | a string's byte `s[i]` passed where a code point is expected |
+| `dollar-brace-hole` | warning | `${…}` over names in scope in a string, which prints it as written; a value is `\{…}` |
 | `dead-coalesce-default` | warning | `x ?? d` where `x` cannot hold `null`; the default is never used |
 | `dead-coalesce-left` | warning | `x ?? d` where `x` is only `null`; the result is always `d` |
 | `dead-optional-chain` | warning | `x?.f` or `x?.f(…)` where `x` is only `null`; the expression is always `null` |
@@ -411,7 +412,8 @@ present only when the diagnostic's span ends on a later line. Lines and columns 
 
 <a id="d4-5"></a>**D4.5** `vl check --fix` applies the safe edits that findings offer: `let` to `const`,
 removing a redundant annotation, removing an unused import (a whole import only from a
-`std:` module, [modules.md §M6.1](modules.md#m6-1)), and adding the import an error names. When several
+`std:` module, [modules.md §M6.1](modules.md#m6-1)), turning `${n}` into `\{n}` in a string
+(`dollar-brace-hole`), and adding the import an error names. When several
 modules export the name, it adds the one whose export accepts the receiver's type, so
 `xs.lastIndexOf(1)` on a list gets `std:array`'s and on a string `std:str`'s. It compiles the file before keeping each edit, and declines an
 edit that would stop the file building.

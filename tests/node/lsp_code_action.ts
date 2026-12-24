@@ -10,6 +10,7 @@
 
 import { test } from "node:test";
 import {
+  dollarHoleFix,
   type FixableDiagnostic,
   fixableDiagnosticsForRange,
   letToConstFix,
@@ -350,6 +351,12 @@ test("letToConstFix rewrites `let` to `const` before the identifier", { skip: SE
     applyEdit(src, edit) === "const total = 1\n",
     `applied: ${JSON.stringify(applyEdit(src, edit))}`,
   );
+});
+
+test("dollarHoleFix turns the `$` of a hole into a backslash", { skip: SEED_SKIP }, () => {
+  const src = 'print("n is ${n}")\n';
+  const fix = dollarHoleFix(rangeOf(0, 12, 16));
+  assert(applyEdit(src, fix.edits[0]) === 'print("n is \\{n}")\n', applyEdit(src, fix.edits[0]));
 });
 
 test("letToConstFix returns null when there is no `let` keyword", { skip: SEED_SKIP }, () => {

@@ -1530,6 +1530,70 @@ function piOperandSource(ix: i32) {
   return out
 }
 
+// ── 4i. another language's hole in a string (dollar-brace-hole) ───────────────
+
+// `"${n}"` is text, and `"\{n}"` prints `n`. Fires where every name between the braces is in
+// scope, and nowhere in a string with any other `$`, which is a shell's or a template's own.
+function dollarHoleVisit(ix: i32) {
+  const tk = lintAnchorTok(ix)
+  if tk < 0 { return 0 }
+  const s = tokText(tk)
+  for i in 1 until s.length {
+    if s[i - 1] == '$' && s[i] != '$' && dollarHoleEnd(s, i, false) < 0 {
+      return 0
+    }
+  }
+  let ln = tokLine(tk)
+  let bol = -tokCol(tk)
+  for i in 1 until s.length {
+    if s[i - 1] == '\n' {
+      ln = ln + 1
+      bol = i
+    }
+    if s[i - 1] == '$' && s[i] != '$' {
+      const end = dollarHoleEnd(s, i, true)
+      const hole = s.slice(i, end)
+      const msg = "`$"
+        + hole
+        + "` is plain text here: a string takes a value as `\\"
+        + hole
+        + "`"
+      const co = i - 1 - bol
+      lintEmitAtSpan("dollar-brace-hole", msg, "warning", ln, co, end - bol)
+    }
+  }
+  return 0
+}
+
+// The offset past the `}` of the hole whose `{` is at `at` in the literal `s`, or -1 when it is
+// no expression over names in scope. `mark` counts those names as used.
+function dollarHoleEnd(s: string, at: i32, mark: boolean): i32 {
+  if s[at] != '{' { return -1 }
+  let i = at + 1
+  let named = false
+  while s[i] != '}' {
+    let e = i
+    while lintIsBareName("_" + s.slice(e, e + 1)) { e = e + 1 }
+    const word = s.slice(i, e)
+    if mark && word != "" {
+      refNamesAdd(word)
+      propNamesAdd(word)
+      bindMark(word, 0)
+    }
+    if lintIsBareName(word) && s[i - 1] != '.' {
+      const id = lnFind(word)
+      if id < 0 || lnHead[id] < 0 && (lnModFnTok[id] < 0 || s[e] != '(') {
+        return -1
+      }
+      named = true
+    } else if word == "" && !" +-*/().,[]".includes(s.slice(i, i + 1)) {
+      return -1
+    }
+    i = if e > i { e } else { i + 1 }
+  }
+  return if named { i + 1 } else { -1 }
+}
+
 // ── 4f. a string's byte where a code point is meant (byte-as-code-point) ──────
 
 // `s[i]` over a `string` is a UTF-8 byte, a character only while the text is ASCII, so
@@ -3094,6 +3158,8 @@ function nameVisit(ix: i32) {
       }
     }
     vecNoteCall(n, ix)
+  } else if n is StrLit {
+    dollarHoleVisit(ix)
   } else if n is Ident {
     // Every occurrence counts as a use, an assignment LHS included, which keeps a
     // write-only binding off the unused-variable list.
