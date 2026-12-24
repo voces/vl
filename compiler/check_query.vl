@@ -875,13 +875,10 @@ export function symDocAt(line: i32, col: i32) {
 // `symDocAt` so the cursor scan and the declaration scan are one loop each rather than
 // one nested in the other.
 function docTypeDeclRun(name: string) {
-  let i = 1
-  while i < tokStreamLen() {
-    const t = i
-    if tokKind(t) == "IDENT" && tokText(t) == name && tokKind(i - 1) == "TYPE" {
-      return docForDeclTok(i)
+  for t in 1 until tokStreamLen() {
+    if tokKind(t) == "IDENT" && tokText(t) == name && tokKind(t - 1) == "TYPE" {
+      return docForDeclTok(t)
     }
-    i = i + 1
   }
   return ""
 }
@@ -890,20 +887,14 @@ function docTypeDeclRun(name: string) {
 // file already brought the name in — the same rule the UFCS scan applies to a `self`-function
 // it would otherwise advertise with an import the checker then refuses.
 function tscEntryImports(name: string) {
-  let i = 0
   let inImport = false
-  while i < tokStreamLen() {
-    if srcmapModOfTok(i) != 0 {
-      i = i + 1
-      continue
-    }
-    const t = i
+  for t in 0 until tokStreamLen() {
+    if srcmapModOfTok(t) != 0 { continue }
     // The clause is delimited by the two keywords' LEXEMES: this is a scanner over one
     // statement shape, not a dispatch over `TokKind`, and reading them by text keeps it so.
     if tokText(t) == "import" { inImport = true }
     if tokText(t) == "from" { inImport = false }
     if inImport && tokKind(t) == "IDENT" && tokText(t) == name { return true }
-    i = i + 1
   }
   return false
 }
@@ -912,10 +903,8 @@ function tscEntryImports(name: string) {
 // under its local spelling (the merge renames the declaration), so its detail is empty and
 // the item carries its name and its `///` alone.
 function tscDetailOf(name: string) {
-  let ty = cUserTypes[name] ?? (-1)
-  if ty < 0 { ty = cUserTypes[name + modSuffixOf(0)] ?? (-1) }
-  if ty < 0 { return "" }
-  return tyToStructStrUser(ty)
+  const ty = cUserTypes[name] ?? cUserTypes[name + modSuffixOf(0)] ?? (-1)
+  return if ty < 0 { "" } else { tyToStructStrUser(ty) }
 }
 
 // Every `type` NAME this file can complete to: its own top-level declarations plus the ones
@@ -926,19 +915,17 @@ export function symTypeScan() {
   scanBegin()
   qr.types = []
   let depth = 0
-  let i = 1
-  while i < tokStreamLen() {
-    const t = i
+  for t in 1 until tokStreamLen() {
     if tokText(t) == "{" { depth = depth + 1 }
     if tokText(t) == "}" { depth = depth - 1 }
-    if tokKind(t) == "IDENT" && tokKind(i - 1) == "TYPE" {
-      const own = srcmapModOfTok(i) == 0 && depth == 0
+    if tokKind(t) == "IDENT" && tokKind(t - 1) == "TYPE" {
+      const own = srcmapModOfTok(t) == 0 && depth == 0
       if own || tscEntryImports(tokText(t)) {
         qr.types.push(
           {
             name: tokText(t),
             detail: tscDetailOf(tokText(t)),
-            tok: i,
+            tok: t,
             isFn: 0,
             isGetter: 0,
             exported: 0,
@@ -946,7 +933,6 @@ export function symTypeScan() {
         )
       }
     }
-    i = i + 1
   }
   return qr.types.length
 }
@@ -973,11 +959,8 @@ export function symTypeScanDocCharAt(i: i32, j: i32) {
 // over a `TyFunc`) shows the parameter names its declaration wrote; anything else takes the
 // structural render, since the query asks what the name stands for (not `Pt` for `Pt`).
 function aliasHoverStr(key: string, ty: i32) {
-  let fty = ty
   const tu = tyAt(ty)
-  if tu is TyUnion {
-    if tu.uMembers.length == 1 { fty = tu.uMembers[0] }
-  }
+  const fty = if tu is TyUnion && tu.uMembers.length == 1 { tu.uMembers[0] } else { ty }
   const tf = tyAt(fty)
   if tf is TyFunc {
     const n = tf.fnParamTypes.length
@@ -1004,10 +987,8 @@ function symTypeAliasOfTok(tk: i32) {
 }
 // The rendered type of the member access in row `row`, or "".
 function symMemTypeStrOfRow(row: i32) {
-  if row < 0 { return "" }
-  const ty = symMems()[row].ty
-  if ty < 0 { return "" }
-  return tyToStrUser(ty)
+  const ty = if row < 0 { -1 } else { symMems()[row].ty }
+  return if ty < 0 { "" } else { tyToStrUser(ty) }
 }
 // The recorded member access whose property name is the word token covering (line, col), or -1.
 // Signature help and hover ask this one question by the token, so they cannot pick different
@@ -1041,9 +1022,8 @@ export function symMemberLen(i: i32) {
   return symMems()[i].endCol - symMems()[i].col
 }
 export function symMemberIsMethod(i: i32) {
-  if symMems()[i].ty == SYM_MEM_METHOD { return 1 }
-  if symMemIsFn(symMems()[i].ty) { return 1 }
-  return 0
+  const ty = symMems()[i].ty
+  return if ty == SYM_MEM_METHOD || symMemIsFn(ty) { 1 } else { 0 }
 }
 // 1 when recorded member `i` reads a getter (a computed, read-only property), else 0.
 export function symMemberIsGetter(i: i32) {
@@ -1056,15 +1036,13 @@ export function symMemberIsGetter(i: i32) {
 // so it goes through the user pathway.
 export function symBindTypeStr(declNode: i32) {
   const ty = bindTypeOf(declNode)
-  if ty < 0 { return "" }
-  return tyToStrUser(ty)
+  return if ty < 0 { "" } else { tyToStrUser(ty) }
 }
 // Whether span `s` contains (line, col) — `start` inclusive, `stop` inclusive (a cursor at a
 // scope's last column still counts).
 function visContainsPos(s: SymSpan, line: i32, col: i32) {
-  const afterStart = line > s.sl || (line == s.sl && col >= s.sc)
-  const beforeEnd = line < s.el || (line == s.el && col <= s.ec)
-  return afterStart && beforeEnd
+  return (line > s.sl || line == s.sl && col >= s.sc)
+    && (line < s.el || line == s.el && col <= s.ec)
 }
 // Whether `v` is visible at the entry file's (line, col). A span is in its own file's
 // lines, so only an entry binding is tested against the position; another module's binding
