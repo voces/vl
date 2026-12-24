@@ -934,9 +934,12 @@ as a record, which a record pattern may unpack ([statements.md §S2.6](statement
 
 ## <a id="t7"></a>T7. Maps and sets
 
-<a id="t7-1"></a>**T7.1** `{[K]: V}` is the built-in map, and `Map<K, V>` is a longer spelling of the same
-type. `m[k]` is `V | null`; a missing key reads `null`. `m[k] = v` inserts or replaces.
-`for k, v in m` walks the map in insertion order.
+<a id="t7-1"></a>**T7.1** `Map<K, V>` is the built-in map. `m[k]` is `V | null`; a missing key reads `null`.
+`m[k] = v` inserts or replaces. `for k, v in m` walks the map in insertion order.
+
+`{[K]: V}` is another spelling of the same type. Its `K` is a single name, so a key such as `i32[]`
+needs `Map<i32[], V>`. Messages and hover print `Map<K, V>`, and `vl check --fix` writes it
+([diagnostics.md D4.5](diagnostics.md#d4-5)).
 
 ```vl
 const m = Map<string, i32>()
@@ -951,7 +954,7 @@ for k, v in m {
 
 > Why: A record is a fixed set of named fields, and a program pays for hashing only where it uses
 > a map. A map walks in insertion order so a program's output is deterministic. `Set<T>` is its
-> own type rather than `{[T]: boolean}` because a set spelled as a boolean map invites the bugs a
+> own type rather than `Map<T, boolean>` because a set spelled as a boolean map invites the bugs a
 > distinct type rules out.
 
 <a id="t7-2"></a>**T7.2** `Set<T>` is a distinct type with `add`, `has` and `delete`. It is not a map to
@@ -1015,7 +1018,7 @@ type `==` compares"). A key that is a type parameter is decided at each call
 > or rewritten, so one rule holds at every leaf, a
 > key aliases the caller's value for every key type, and no key type pays for the rule. A key mutated after insertion is lost rather than re-hashed.
 
-> Status: partial: a key type holding a map or a set is refused ("A {[i32]: i32}-keyed Map isn't supported yet").
+> Status: partial: a key type holding a map or a set is refused ("A Map<i32, i32>-keyed Map isn't supported yet").
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.
@@ -1042,7 +1045,7 @@ do ([T6.2](#t6-2)).
 - **Mutable.** This holds whether or not anything writes to it and whether or not the two
   values are stored alike. The one exception is [T6.2](#t6-2)'s, a map of records delivered as a
   map of a narrower record: it is shared, and a write that would store another layout is refused.
-- **Read-only.** `readonly {[K]: T}` is a read-only view of the map it is given, not a copy: a later
+- **Read-only.** `readonly Map<K, T>` is a read-only view of the map it is given, not a copy: a later
   write to the map shows in the view. It refuses `m[k] = v`, `set`, `delete` and `clear`, and is
   never delivered to a mutable map.
 - **Keys.** A map's key type never widens, `readonly` or not.
@@ -1051,21 +1054,21 @@ do ([T6.2](#t6-2)).
   ([T7.3](#t7-3)).
 
 ```vl
-const m: {[string]: string} = Map()
-const w: {[string]: string | null} = m // refused: … a container never widens implicitly, and only a readonly map is covariant
+const m = Map<string, string>()
+const w: Map<string, string | null> = m // refused: … a container never widens implicitly, and only a readonly map is covariant
 ```
 
 ```vl
-function count(x: readonly {[string]: string | null}): i32 { return x.length }
-const m: {[string]: string} = Map()
-const v: readonly {[string]: string | null} = m
+function count(x: readonly Map<string, string | null>): i32 { return x.length }
+const m = Map<string, string>()
+const v: readonly Map<string, string | null> = m
 m["a"] = "x"
 print(v["a"] ?? "-") // prints x
 print(count(m)) // prints 1
 ```
 
 ```vl
-function f(x: readonly {[string]: i32}) { x["a"] = 1 } // refused: index assignment writes the map, and readonly {[string]: i32} is a read-only view
+function f(x: readonly Map<string, i32>) { x["a"] = 1 } // refused: index assignment writes the map, and readonly Map<string, i32> is a read-only view
 ```
 
 ```vl
