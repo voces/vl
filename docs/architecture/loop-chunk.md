@@ -21,7 +21,7 @@ code for its whole loop. Wasmtime compiles each function once and has no such cl
 ## Prevents by construction
 
 A hot loop in the start function, or in a function only run-once code calls, running at V8's
-baseline tier for its whole life.
+baseline tier for its whole life. A trap's reporting code copied into the hot loop that can reach it.
 
 ## Relation to other pages
 
@@ -39,8 +39,9 @@ baseline tier for its whole life.
   loop immediately encloses. Its copy with no counter keeps each such loop that holds no loop in
   place, and a driver stands in place of each other one, calling the counted copy's chunk for the
   same loop with what that chunk carries, so a nest of k loops makes k chunks. The step runs once and does not
-  apply to its own output. A loop stays in place, with every loop it holds, when its function's
-  last op calls `__trap_flush__` (`__as_fail__`: each site traps after it), when it lies inside a
+  apply to its own output. A loop stays in place, with every loop it holds, when its function
+  only reports a trap (`ScanState.bodyReports`: every path reports one before any loop, or the
+  report is the function's last op, after which its caller traps, as with `__as_fail__`), when it lies inside a
   `try_table` (a throw out of the chunk would drop the carried writes the handler reads), when its
   function holds a legacy `try`, when a slot type has no default (an exact reference), when it
   would carry more values than V8 allows, or when its block type does not decode.
@@ -75,7 +76,8 @@ baseline tier for its whole life.
   baseline tier, which is the behaviour without the step, never worse.
 - **Kept out of line:** the step stages the chunk set with the module, and `optRungArgv` marks
   every chunk `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
-  The marks are the chunk set with `runOnceHotCallees` of the chunked module: there the hot
+  The marks are the chunk set, every function that traps on all paths (`bodyTraps`), whose body would grow the loop
+  that calls them, and `runOnceHotCallees` of the chunked module: there the hot
   callees of run-once code are the outermost chunks and the callees of any loop left in place.
 - **Place in the chain:** after the escape step's restore and before the rung's argument list, so
   no later step renames, twins or inlines a chunk.
@@ -98,6 +100,7 @@ baseline tier for its whole life.
 
 - `compiler/opt_pipe.vl:optPipeStart`: the chain the step joins.
 - `compiler/opt_scan.vl:optRungArgv`: the `--no-inline` marks.
+- `compiler/opt_scan.vl:scanBody`: which functions trap, and which only report.
 - `compiler/opt_scan.vl:runOnceSet`: run-once code.
 - `compiler/wasm_write.vl:wmRead`: the module model the step edits.
 
@@ -116,7 +119,8 @@ baseline tier for its whole life.
 `tests/vl-opt/release_chunk.test.vl`: fixtures for each exit kind, nesting, carried references
 and floats, built at both rungs with the step and with `$VL_OPT_NO_CHUNK`; both print the
 fixture's log, the chunked module holds a named chunk and its counter, and the control holds
-none. The shape suites (`release_shape`, `release_loops`, `release_melt`, `release_inline`,
+none. It also chunks a loop that a reasoned trap follows, and `release_leaf` keeps a cast's and a
+program's own trap reporter as calls. The shape suites (`release_shape`, `release_loops`, `release_melt`, `release_inline`,
 `view_bounds_shape`) build with `$VL_OPT_NO_CHUNK`: they pin the optimiser's own choices, and a
 chunk adds a function and carried values by design.
 
