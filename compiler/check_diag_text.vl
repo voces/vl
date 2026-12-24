@@ -391,7 +391,7 @@ export function declaredBindNote(at: i32): string {
   }
   const root = if ix >= 0 { nodeAt(ix) } else { n }
   if !(root is Ident) { return "" }
-  const read = declaredBindRead(ix, steps, 0)
+  const read = declaredBindRead(ix, steps, [])
   if read < 0 { return "" }
   const key = placeKeyOf(read)
   return " — `"
@@ -406,18 +406,19 @@ export function declaredBindNote(at: i32): string {
 }
 
 // The read, in the initializer of the un-annotated binding `ix` names, whose declared type gives
-// the part `steps` (outermost last) a type its narrowing does not, or -1; `hops` bindings in.
-function declaredBindRead(ix: i32, steps: string[], hops: i32): i32 {
-  if hops > 8 { return -1 }
+// the part `steps` (outermost last) a type its narrowing does not, or -1. `seen`: the bindings
+// followed so far.
+function declaredBindRead(ix: i32, steps: string[], seen: i32[]): i32 {
   const d = identDeclOf(ix)
-  if d < 0 || d >= P.nodes.length { return -1 }
+  if d < 0 || d >= P.nodes.length || i32ListHas(seen, d) { return -1 }
   const dn = nodeAt(d)
   if !(dn is LetDecl) || dn.letType >= 0 { return -1 }
-  return declaredPartRead(dn.letInit, steps, hops + 1)
+  seen.push(d)
+  return declaredPartRead(dn.letInit, steps, seen)
 }
 
 // `declaredBindRead` for the part `steps` of the value of `e`.
-function declaredPartRead(e: i32, steps: string[], hops: i32): i32 {
+function declaredPartRead(e: i32, steps: string[], seen: i32[]): i32 {
   const ix = unwrapParen(e)
   if ix < 0 || ix >= P.nodes.length { return -1 }
   if (narListDeclReads[ix] ?? 0) >= NAR_READ_LIST {
@@ -426,7 +427,7 @@ function declaredPartRead(e: i32, steps: string[], hops: i32): i32 {
   }
   const n = nodeAt(ix)
   if n is FuncDecl || n is LetDecl { return -1 }
-  if n is Ident { return declaredBindRead(ix, steps, hops) }
+  if n is Ident { return declaredBindRead(ix, steps, seen) }
   const rest = steps.slice(
     0,
     if steps.length > 0 { steps.length - 1 } else { 0 },
@@ -437,10 +438,10 @@ function declaredPartRead(e: i32, steps: string[], hops: i32): i32 {
     let r = -1
     if kn is FieldInit {
       if step == "" || step == kn.fiName {
-        r = declaredPartRead(kn.fiValue, rest, hops)
+        r = declaredPartRead(kn.fiValue, rest, seen)
       }
     } else {
-      r = declaredPartRead(k, if n is ArrayLit { rest } else { steps }, hops)
+      r = declaredPartRead(k, if n is ArrayLit { rest } else { steps }, seen)
     }
     if r >= 0 { return r }
   }
@@ -456,7 +457,7 @@ function tyPartSame(a0: i32, b0: i32, steps: string[]): boolean {
   while i >= 0 && a >= 0 && b >= 0 {
     const an = nonNullTy(a)
     const bn = nonNullTy(b)
-    if (an == a) != (bn == b) { return false }
+    if an < 0 || bn < 0 || (an == a) != (bn == b) { return false }
     const at = tyAt(an)
     const bt = tyAt(bn)
     if at is TyObj && bt is TyObj {
