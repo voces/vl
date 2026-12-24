@@ -307,7 +307,7 @@ print(xs[k])
     threw = true;
   }
   assertEq(threw, true, "the out-of-bounds read traps");
-  assertEq(events, ["out:partial", "err:half", "trap:index 3 is outside a list of length 1"], "both pending lines are emitted when the start throws");
+  assertEq(events, ["out:partial", "err:half", "trap:index 3 is out of range for length 1"], "both pending lines are emitted when the start throws");
   events.length = 0;
   await load(build(`
 import { panic } from "std:panic"
@@ -410,7 +410,7 @@ export function div(a: i32, b: i32): i32 { return a / b }
     assertEq(throws(() => exports.at(5)), true, "the index traps");
     assertEq(throws(() => exports.div(1, 0)), true, "the division traps");
     assertEq(exports.at(1), 2, "the instance still answers");
-    assertEq(said, ["index 5 is outside a list of length 2"], "the reasons");
+    assertEq(said, ["index 5 is out of range for length 2"], "the reasons");
     assertEq(Object.keys(exports).some((n) => n.startsWith("__vl_")), false, "the globals stay hidden");
     raw = instance.exports as typeof raw;
     assertEq(throws(() => raw.at(9)), true, "a raw call traps past the loader");
