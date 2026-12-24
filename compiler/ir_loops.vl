@@ -1,0 +1,466 @@
+// What a loop is written as, decided from its rolled IR whatever built it: its trips written out
+// where they are few and known, a block copy or a main loop of several turns per test before it, or
+// the loop alone. Limits are chosen in docs/architecture/ir-closed/README.md.
+import {
+  IrFn,
+  IrNode,
+  OImm,
+  OVar,
+  Opnd,
+  PrimOp,
+  RCall,
+  RListLen,
+  RListPush,
+  RPrimOp,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBr,
+  SEffect,
+  SIf,
+  SLet,
+  SLoop,
+  irNodeNew,
+  irPushBodies,
+  irRhsWith,
+  irVarNew,
+  oiOf,
+  ovOf,
+  repPrim,
+  sIf,
+} from "./ir"
+import { RunCopy, copyRereads, copyRun, copySpans } from "./ir_copy"
+import { CopyFact, letRhsIn } from "./ir_loop_copy"
+import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
+
+// The most trips, and the most statements summed over every copy, a loop is written out at.
+export const UNROLL_MAX_TRIPS = 16
+const UNROLL_MAX_NODES = 256
+// The most statements summed over every copy: tighter than a constant range's, since these walks
+// sit in ordinary code, where size costs more than the list reads saved.
+export const WALK_MAX_NODES = 128
+// What a push weighs, whose growing path is written in place.
+const PUSH_NODES = 12
+
+// Where a loop is written: its function, its labels (its own, and the block's its exit leaves), the
+// syntax nodes of the loop and its body, the first source span noted in the body, the rep of a
+// statement with no value, and what gives a label no branch uses.
+export type LoopSite = {
+  lsF: IrFn,
+  lsTop: i32,
+  lsOut: i32,
+  lsAt: i32,
+  lsBodyAt: i32,
+  lsSpans: i32,
+  lsNone: i32,
+  lsLabel: () => i32,
+}
+
+// Whether a loop's trips may be written out: never, within the limits, within them with the
+// variable read after the loop, or whatever they cost, as a getter's step budget needs.
+export type WriteOut = "no" | "small" | "kept" | "always"
+
+// The statements that stand for a rolled loop in the block its exits leave. `body` is its exit test
+// after nothing but lets, the source body, from `end` the step, and the back edge; `before` is what
+// runs before it, which a limit may be added to.
+export function irLoopWrite(
+  w: LoopSite,
+  before: i32[],
+  body: i32[],
+  end: i32,
+  how: WriteOut,
+): i32[] {
+  const f = w.lsF
+  const out: i32[] = []
+  let at = 0
+  while f.irNodes[body[at]] is SLet { at = at + 1 }
+  const run = body.slice(at + 1, end)
+  const trips = if how == "no" { null } else { constTrips(w, before, body, at) }
+  // A rolled loop that ends past the range never leaves by its test.
+  if trips != null && (how != "kept" || trips.ctEnd != null) {
+    const cap = if how == "always" { -1 } else { UNROLL_MAX_NODES }
+    if irWriteOut(w, out, run, trips.ctVar, trips.ctVals, cap) {
+      const last = trips.ctEnd
+      if how == "kept" && last != null {
+        put(w, out, { asDst: trips.ctVar, asSrc: last })
+      }
+      return out
+    }
+  }
+  const shape = irLoopShape(f, body, w.lsTop)
+  const ex = f.irNodes[body[at]]
+  const test = if ex is SIf && ex.siCond is OVar { ex.siCond.ov } else { -1 }
+  if shape is CopyFact { copyPrologue(w, out, shape, test) }
+  if shape is UnrollFact {
+    unrolledMain(w, before, out, shape, run, test, end < body.length - 3)
+  }
+  put(w, out, { lpLabel: w.lsTop, lpBody: body })
+  return out
+}
+
+// Writes loop body `run` out once for each of `vals`, variable `v` set to and read as that value;
+// false, with nothing written, when a copy is not possible or all hold more than `cap` statements
+// (-1 for any number, calls included).
+export function irWriteOut(
+  w: LoopSite,
+  out: i32[],
+  run: i32[],
+  v: i32,
+  vals: i32[],
+  cap: i32,
+): boolean {
+  const f = w.lsF
+  const cost = runCost(w, run, v, cap < 0)
+  if cost < 0 || cap >= 0 && cost * vals.length > cap { return false }
+  if vals.length == 0 { f.irLeftOut = true }
+  const spans = f.irSpanAst.length
+  for val, i in vals {
+    const c = oiOf(f.irVars[v].vRep, val as i64)
+    put(w, out, { asDst: v, asSrc: c })
+    const cp = copyNew(w, v, c, 0)
+    copyRun(f, cp, run, out)
+    copySpans(f, cp, w.lsSpans, spans)
+    if i == vals.length - 1 { copyRereads(f, cp) }
+  }
+  return true
+}
+
+function copyNew(w: LoopSite, v: i32, as: Opnd | null, k: i32): RunCopy {
+  return {
+    cpFrom: w.lsF,
+    cpLocals: false,
+    cpV: v,
+    cpAs: as,
+    cpK: k,
+    cpVar: Map(),
+    cpLab: Map(),
+    cpNode: Map(),
+    cpLabNew: w.lsLabel,
+  }
+}
+
+// The statements `ids` hold, or -1 when one writes `v`, goes to the loop's top, is of a kind no copy
+// takes, or, unless `calls`, calls: a call outweighs the test and step saved, and the host reads
+// one in a loop as hot.
+function runCost(w: LoopSite, ids: i32[], v: i32, calls: boolean): i32 {
+  const f = w.lsF
+  let cost = 0
+  for id in ids {
+    const n = f.irNodes[id]
+    if n is SAssign && n.asDst == v || n is SBr && n.brLabel == w.lsTop {
+      return -1
+    }
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if r != null && irRhsWith(r, (o) => o) == null { return -1 }
+    if r is RCall && !calls { return -1 }
+    cost = cost + (if r is RListPush { PUSH_NODES } else { 1 })
+    const subs: i32[][] = []
+    irPushBodies(f, id, subs, [])
+    for s in subs {
+      const c = runCost(w, s, v, calls)
+      if c < 0 { return -1 }
+      cost = cost + c
+    }
+  }
+  return cost
+}
+
+// The values a loop's variable takes, and the one it ends at, null past the i32 range.
+type ConstTrips = { ctVar: i32, ctVals: i32[], ctEnd: Opnd | null }
+
+// The trips of loop body `body`, whose exit test is its statement `at`, when its start, bound and
+// step are constants and there are at most `UNROLL_MAX_TRIPS`; else null.
+function constTrips(
+  w: LoopSite,
+  before: i32[],
+  body: i32[],
+  at: i32,
+): ConstTrips | null {
+  const f = w.lsF
+  if at != 1 || body.length < 5 { return null }
+  const ex = f.irNodes[body[at]]
+  const set = f.irNodes[body[body.length - 2]]
+  if !(ex is SIf) || !(set is SAssign) { return null }
+  const go = if ex.siThen.length == 0 && ex.siElse.length == 1 { f.irNodes[ex.siElse[0]] } else { null }
+  if !(go is SBr) || go.brLabel != w.lsOut { return null }
+  const test = letRhsIn(f, body, at, ex.siCond)
+  const step = letRhsIn(f, body, body.length, set.asSrc)
+  if !(test is RPrimOp) || !(step is RPrimOp) || step.poOp != "add" {
+    return null
+  }
+  const v = test.poArgs[0]
+  const to = test.poArgs[1]
+  const by = step.poArgs[1]
+  const x = step.poArgs[0]
+  if !(v is OVar) || !(to is OImm) || !(by is OImm) || !(x is OVar) {
+    return null
+  }
+  if repPrim(f.irVars[v.ov].vRep) != "i32" { return null }
+  const from = lastSet(f, before, v.ov)
+  if set.asDst != v.ov || x.ov != v.ov || !(from is OImm) || by.oiBits == 0 {
+    return null
+  }
+  const vals: i32[] = []
+  let i = from.oiBits
+  while true {
+    const more = match test.poOp {
+      "lt" => i < to.oiBits
+      "le" => i <= to.oiBits
+      "gt" => i > to.oiBits
+      "ge" => i >= to.oiBits
+      _ => {
+        return null
+      }
+    }
+    if !more { break }
+    if vals.length == UNROLL_MAX_TRIPS { return null }
+    vals.push(i as% i32)
+    i = i + by.oiBits
+  }
+  return {
+    ctVar: v.ov,
+    ctVals: vals,
+    ctEnd: if i == i as% i32 as i64 { oiOf(from.oiRep, i) } else { null },
+  }
+}
+
+// What the assignments ending `b` last set `v` to, or null.
+function lastSet(f: IrFn, b: i32[], v: i32): Opnd | null {
+  let k = b.length - 1
+  while k >= 0 {
+    const a = f.irNodes[b[k]]
+    if a is SAssign && a.asDst == v { return a.asSrc }
+    if !(a is SAssign) && !(a is SLet) { return null }
+    k = k - 1
+  }
+  return null
+}
+
+function put(w: LoopSite, b: i32[], n: IrNode) {
+  b.push(irNodeNew(w.lsF, n, -1, w.lsNone, w.lsAt))
+}
+
+function prim(op: PrimOp, a: Opnd, b: Opnd): Rhs {
+  return { poOp: op, poArgs: [a, b] }
+}
+
+// Lets `rhs` in `b`, a temp of variable `like`'s rep and type.
+function putLet(w: LoopSite, b: i32[], rhs: Rhs, like: i32): Opnd {
+  const f = w.lsF
+  const x = f.irVars[like]
+  const t = irVarNew(f, x.vRep, x.vTy, "temp", -1)
+  b.push(irNodeNew(f, { lDst: t, lRhs: rhs }, x.vTy, x.vRep, w.lsAt))
+  return ovOf(t)
+}
+
+// `rhs` in a local of its own, of variable `like`'s rep and type.
+function putLocal(w: LoopSite, b: i32[], rhs: Rhs, like: i32): Opnd {
+  const f = w.lsF
+  const v = irVarNew(f, f.irVars[like].vRep, f.irVars[like].vTy, "local", -1)
+  put(w, b, { asDst: v, asSrc: putLet(w, b, rhs, like) })
+  return ovOf(v)
+}
+
+// A copy loop's prologue (`irCopyFact`) into `out`, before the rolled loop: when the loop would
+// run a trip, its `n` trips as one checked block copy, and when that copies, each stepped variable
+// advanced by `n`, so the rolled loop's first test leaves it. `test` is a boolean variable.
+function copyPrologue(w: LoopSite, out: i32[], cf: CopyFact, test: i32) {
+  const f = w.lsF
+  const v = cf.cfIv
+  const iv = ovOf(v)
+  const bo = cf.cfBound
+  const lt: PrimOp = if cf.cfDown { "gt" } else { "lt" }
+  const runs = putLet(w, out, prim(lt, iv, bo), test)
+  const th: i32[] = []
+  // `bound - iv` counting up, `iv - bound` counting down: the trip count as an unsigned i32.
+  const no = putLocal(
+    w,
+    th,
+    if cf.cfDown { prim("sub", iv, bo) } else { prim("sub", bo, iv) },
+    v,
+  )
+  const ds = copyStart(w, th, cf.cfDBase, cf.cfDK)
+  const ss = copyStart(w, th, cf.cfSBase, cf.cfSK)
+  const dir = oiOf(f.irVars[v].vRep, if cf.cfDown { 1 } else { 0 })
+  const ok = putLet(
+    w,
+    th,
+    {
+      lcArgs: [ovOf(cf.cfDst), ds, ovOf(cf.cfSrc), ss, no, dir],
+      lcAt: -1,
+    },
+    test,
+  )
+  const adv: i32[] = []
+  for x in cf.cfSteps {
+    const t = putLet(
+      w,
+      adv,
+      prim(if cf.cfDown { "sub" } else { "add" }, ovOf(x), no),
+      x,
+    )
+    put(w, adv, { asDst: x, asSrc: t })
+  }
+  put(w, th, sIf(ok, adv, [], -1, false))
+  put(w, out, sIf(runs, th, [], -1, false))
+}
+
+// The first trip's index `base + k`, held in a local of its own unless `k` is 0.
+function copyStart(w: LoopSite, out: i32[], base: i32, k: i64): Opnd {
+  if k == 0 { return ovOf(base) }
+  const f = w.lsF
+  const ko = oiOf(f.irVars[base].vRep, k)
+  return putLocal(w, out, prim("add", ovOf(base), ko), base)
+}
+
+// A partial unroll's main loop (`irUnrollFact`) into `out`, before the rolled loop: while
+// `v < bound - d` (once, guarded where it could wrap), `UNROLL_COPIES` copies of `run` reading
+// `v + k`, then `v` steps by the copy count. Where `wraps`, the bound
+// may be the last i32, so the rolled loop runs the last trips.
+function unrolledMain(
+  w: LoopSite,
+  b: i32[],
+  out: i32[],
+  fa: UnrollFact,
+  run: i32[],
+  test: i32,
+  wraps: boolean,
+) {
+  const f = w.lsF
+  const v = fa.ufVar
+  const ri = f.irVars[v].vRep
+  const d = if fa.ufLe && !wraps { UNROLL_COPIES - 2 } else { UNROLL_COPIES - 1 }
+  const intMin = -2147483647 - 1
+  const bo = fa.ufBound
+  // A copy's access is proven by the slack fact only under its own list's length; otherwise each
+  // copy would keep its own guard.
+  const list = boundListOf(f, b, bo)
+  if fa.ufLists.length > 1 || fa.ufLists.length == 1 && list != fa.ufLists[0] {
+    return
+  }
+  let lim: Opnd = bo
+  const less = prim("sub", bo, oiOf(ri, d as i64))
+  if bo is OImm {
+    if bo.oiBits < (intMin + d) as i64 { return }
+    lim = oiOf(ri, bo.oiBits - d as i64)
+  } else if list != -1 {
+    // A length is never negative, so `len - d` cannot wrap.
+    lim = putLocal(w, b, less, v)
+  } else {
+    const lv = irVarNew(f, ri, f.irVars[v].vTy, "local", -1)
+    put(w, b, { asDst: lv, asSrc: oiOf(ri, intMin as i64) })
+    const edge = oiOf(ri, (intMin + d) as i64)
+    const ok = putLet(w, b, prim("ge", bo, edge), test)
+    const th: i32[] = []
+    put(w, th, { asDst: lv, asSrc: putLet(w, th, less, v) })
+    put(w, b, sIf(ok, th, [], -1, false))
+    lim = ovOf(lv)
+  }
+  const mOut = w.lsLabel()
+  const mTop = w.lsLabel()
+  const mb: i32[] = []
+  const vo = ovOf(v)
+  const c = putLet(w, mb, prim("lt", vo, lim), test)
+  const exit: i32[] = []
+  put(w, exit, { brLabel: mOut, brHas: false, brVal: c })
+  put(w, mb, sIf(c, [], exit, -1, true))
+  const spans = f.irSpanAst.length
+  for k in 0 until UNROLL_COPIES {
+    const cp = copyNew(w, v, null, k)
+    copyRun(f, cp, run, mb)
+    copySpans(f, cp, w.lsSpans, spans)
+  }
+  const by = oiOf(ri, UNROLL_COPIES as i64)
+  const nv = putLet(w, mb, prim("add", vo, by), v)
+  put(w, mb, { asDst: v, asSrc: nv })
+  put(w, mb, { brLabel: mTop, brHas: false, brVal: c })
+  // Only the loop's own block at its node opens its hoists.
+  const lb: i32[] = []
+  put(w, lb, { lpLabel: mTop, lpBody: mb })
+  put(w, out, { bkLabel: mOut, bkBody: lb, bkOut: -1 })
+  f.irNodeAt[lb[0]] = w.lsBodyAt
+  f.irNodeAt[out[out.length - 1]] = w.lsBodyAt
+}
+
+// The list variable whose length, or that length less a constant in `[0, 2^30]`, `b`'s last
+// assignment of bound `o` reads: neither can wrap when a few more are subtracted. -2 for the length
+// of a list that is not a variable; -1 when `o` is not such a length.
+function boundListOf(f: IrFn, b: i32[], o: Opnd): i32 {
+  if !(o is OVar) { return -1 }
+  let k = b.length - 1
+  while k >= 0 {
+    const a = f.irNodes[b[k]]
+    if a is SAssign && a.asDst == o.ov {
+      let r = letRhsIn(f, b, k, a.asSrc)
+      if r is RPrimOp && r.poOp == "sub" && r.poArgs.length == 2 {
+        const m = r.poArgs[1]
+        if !(m is OImm) || m.oiBits < 0 || m.oiBits > 1073741824 { return -1 }
+        r = letRhsIn(f, b, k, r.poArgs[0])
+      }
+      if !(r is RListLen) { return -1 }
+      const x = r.llV
+      return if x is OVar && x.ov >= 0 { x.ov } else { -2 }
+    }
+    k = k - 1
+  }
+  return -1
+}
+
+// Writes the loops of `f`, built with no syntax tree, innermost first: each a block of one loop
+// whose body ends `t = v + k; v = t; br`. `noValue` is the rep of a statement with no value.
+export function irUnitLoops(f: IrFn, noValue: i32) {
+  loopsIn(f, f.irBody, noValue, labelsPast(f, 0))
+}
+
+// Gives labels from `from` that no statement of `f` has.
+export function labelsPast(f: IrFn, from: i32): () => i32 {
+  let next = from
+  for n in f.irNodes {
+    const l = if n is SBlock { n.bkLabel } else if n is SLoop { n.lpLabel } else { -1 }
+    if l >= next { next = l + 1 }
+  }
+  return () => {
+    next = next + 1
+    return next - 1
+  }
+}
+
+// Where a loop is written that has no syntax nodes.
+export function unitSite(
+  f: IrFn,
+  top: i32,
+  out: i32,
+  noValue: i32,
+  label: () => i32,
+): LoopSite {
+  return {
+    lsF: f,
+    lsTop: top,
+    lsOut: out,
+    lsAt: -1,
+    lsBodyAt: -1,
+    lsSpans: 0,
+    lsNone: noValue,
+    lsLabel: label,
+  }
+}
+
+function loopsIn(f: IrFn, b: i32[], noValue: i32, label: () => i32) {
+  const all = b.length
+  for id, j in b.slice(0, b.length) {
+    const subs: i32[][] = []
+    irPushBodies(f, id, subs, [])
+    for s in subs { loopsIn(f, s, noValue, label) }
+    const n = f.irNodes[id]
+    const lp = if n is SBlock && n.bkOut < 0 && n.bkBody.length == 1 { f.irNodes[n.bkBody[0]] } else { null }
+    if !(n is SBlock) || !(lp is SLoop) || lp.lpBody.length < 5 { continue }
+    const site = unitSite(f, lp.lpLabel, n.bkLabel, noValue, label)
+    const at = b.length - (all - j)
+    const after = b.slice(at, b.length)
+    while b.length > at { b.pop() }
+    const end = lp.lpBody.length - 3
+    const body = irLoopWrite(site, b, lp.lpBody, end, "kept")
+    f.irNodes[id] = { bkLabel: n.bkLabel, bkBody: body, bkOut: -1 }
+    for x in after { b.push(x) }
+  }
+}

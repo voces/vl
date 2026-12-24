@@ -25,7 +25,8 @@ the size at its start.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes, with no type (`vTy` -1)
    and no syntax node (-1).
 5. `unitCode` refuses a unit with an operation the lowering can't write without a syntax node
-   (`rhsNotBare`, `nodeNotBare`). It then runs the passes every function gets
+   (`rhsNotBare`, `nodeNotBare`). It then writes the loops as any function's are
+   (`compiler/ir_loops.vl:irUnitLoops`), and runs the passes every function gets
    (`compiler/ir_passes.vl:irUnitPasses`), the verifier ([`ir-verify`](ir-verify.md)) and the
    lowering, and answers the code entry and the indexes in it, or why the unit is broken.
 6. `unitTypes` and `unitHelpers` give the module's heap types and the helpers its code calls. The
@@ -35,6 +36,13 @@ the size at its start.
 `SGlobalSet.gsSym` are `-2 - i` for global `i`. A test of a value's heap and a cast to it are
 `RRawOp` `ref.test` and `ref.cast` on the target rep's heap. A function value is a struct holding a
 table slot, called with `RCallRef`; the slot is an `RRel` with `rlSlot`.
+
+**Loops.** A counting loop is an `SBlock` of one `SLoop` whose body is lets, `if test {} else { br
+out }`, the source body, and last `t = v + k`, `v = t` and the branch back. `v` is a local, set right
+before the block, and a bound that is not a constant is a local or a parameter. A `continue` leaves a
+block around the source body. Only that shape has its known turns written out or runs several turns a
+test; any other loop stays as written. For a walk over a list of constants the producer hands the
+body and the constants to `unitWalk`, and writes the loop where that declines.
 
 **Indexes in the code.** `compiler/wasm_refs.vl:wasmRefsOf` reads them back from the finished bytes:
 types, functions, globals, data segments and table slots. A slot is an `i32.const` under 2^27 padded
@@ -58,7 +66,8 @@ A new producer's output depending on a checker type, a syntax node or an earlier
 ## How it is checked
 
 `tests/vl/ir_unit.test.vl` builds a module by hand and runs it: loops, records, lists, strings, a
-record that holds itself, tests and casts, and calls through a function value. It also lowers two
+record that holds itself, tests and casts, calls through a function value, and each loop shape. It
+also lowers two
 functions in both orders and compares their code by name, and runs `support/ir_unit_reset.vl`, which
 compiles programs first and compares the unit after them with a fresh one.
 

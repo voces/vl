@@ -4,7 +4,7 @@
 // loop writes only by a closing `v = v + 1`, and a cheap body of at most `UNROLL_MAX_NODES`
 // statements with no call, loop or resize. Every bounded access is the pair `irBce`'s slack fact
 // proves in each copy: a check of one list at `v` and its access, under that list's length
-// (`ufLists`). The builder writes the copies (`unrolledMain`), each reading `v + k`.
+// (`ufLists`). `unrolledMain` writes the copies, each reading `v + k`.
 import { DWiden, RDeliver, ovOf } from "./ir"
 import {
   IrFn,
@@ -42,8 +42,7 @@ import {
   repPrim,
 } from "./ir"
 import { irRhsEffect } from "./ir_effect"
-import { CopyFact, irCopyFact } from "./ir_loop_copy"
-import { irTyI32 } from "./ir_helper"
+import { CopyFact, irCopyFact, letRhsIn } from "./ir_loop_copy"
 import { i32ListHas } from "./listutil"
 
 // The copies per main-loop trip, and the most statements a body may hold to be copied; chosen in
@@ -52,8 +51,8 @@ export const UNROLL_COPIES = 4
 const UNROLL_MAX_NODES = 40
 
 // A proven induction: the variable, the bound, whether the test admits the bound (`<=`), and
-// the lists the body accesses at `v`, each through its own check. The builder unrolls a body with
-// such a list only under that list's length, where `irBce`'s slack fact proves every copy.
+// the lists the body accesses at `v`, each through its own check. A body with such a list is
+// unrolled only under that list's length, where `irBce`'s slack fact proves every copy.
 export type UnrollFact = {
   ufVar: i32,
   ufBound: Opnd,
@@ -83,7 +82,7 @@ export function irUnrollFact(
     return null
   }
   if !(f.irNodes[ex.siElse[0]] is SBr) { return null }
-  const test = letRhs(f, body, at, ex.siCond)
+  const test = letRhsIn(f, body, at, ex.siCond)
   if !(test is RPrimOp) || test.poArgs.length != 2 { return null }
   if test.poOp != "lt" && test.poOp != "le" { return null }
   const iv = test.poArgs[0]
@@ -92,7 +91,7 @@ export function irUnrollFact(
     return null
   }
   // The copies read `v + k` as an `i32`; a wider or narrower induction stays rolled.
-  if f.irVars[iv.ov].vTy != irTyI32() { return null }
+  if repPrim(f.irVars[iv.ov].vRep) != "i32" { return null }
   const v = iv.ov
   const n = body.length
   const step = f.irNodes[body[n - 3]]
@@ -135,7 +134,7 @@ export function irUnrollFact(
   return { ufVar: v, ufBound: bound, ufLe: test.poOp == "le", ufLists: lists }
 }
 
-// How the rolled loop body `body` of label `top` is built, decided once for both loop builders: a
+// How the rolled loop body `body` of label `top` is built, decided once for every loop: a
 // block copy before it (`irCopyFact`), else an unrolled main loop (`irUnrollFact`), else rolled.
 // A copy loop is not unrolled: once the copy runs, the rolled loop runs no trip.
 export function irLoopShape(
@@ -146,18 +145,6 @@ export function irLoopShape(
   const c = irCopyFact(f, body, top)
   if c != null { return c }
   return irUnrollFact(f, body, top)
-}
-
-// The right side of the let among `body[0..at)` that defines temp `c`, or null.
-function letRhs(f: IrFn, body: i32[], at: i32, c: Opnd): Rhs | null {
-  if !(c is OVar) { return null }
-  let k = 0
-  while k < at {
-    const l = f.irNodes[body[k]]
-    if l is SLet && l.lDst == c.ov { return l.lRhs }
-    k = k + 1
-  }
-  return null
 }
 
 function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }

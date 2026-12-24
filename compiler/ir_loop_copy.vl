@@ -1,5 +1,5 @@
 // The copy-loop fact: a rolled loop whose every trip moves one element from a list to a list of
-// the same rep, at indices that step with the loop, is a block copy. The builder writes a guarded
+// the same rep, at indices that step with the loop, is a block copy. `copyPrologue` writes a guarded
 // `RListCopy` before the loop (`irListCopyFnCode` checks the ranges and the order); when it
 // copies, the inductions jump to their end and the loop's first test leaves it, and when it does
 // not, the loop runs unchanged, trapping where it would have. Chosen in
@@ -23,7 +23,6 @@ import {
   repSubWord,
 } from "./ir"
 import { irRhsEffect } from "./ir_effect"
-import { irTyI32 } from "./ir_helper"
 import { listRepHeaps } from "./ir_eq"
 import { repNodeAt } from "./emit_rep"
 import { RList } from "./rep_node"
@@ -73,7 +72,7 @@ export function irCopyFact(f: IrFn, body: i32[], top: i32): CopyFact | null {
   if !(f.irNodes[ex.siElse[0]] is SBr) { return null }
   const back = f.irNodes[body[n - 1]]
   if !(back is SBr) || back.brLabel != top { return null }
-  const test = letRhs(f, body, at, ex.siCond)
+  const test = letRhsIn(f, body, at, ex.siCond)
   if !(test is RPrimOp) || test.poArgs.length != 2 { return null }
   if test.poOp != "lt" && test.poOp != "gt" { return null }
   const down = test.poOp == "gt"
@@ -168,7 +167,8 @@ export function irCopyFact(f: IrFn, body: i32[], top: i32): CopyFact | null {
   if si == null || di == null { return null }
   if bound is OVar {
     if bound.ov < 0 || f.irVars[bound.ov].vKind == "temp" { return null }
-    if i32ListHas(steps, bound.ov) || f.irVars[bound.ov].vTy != irTyI32() {
+    if i32ListHas(steps, bound.ov)
+      || repPrim(f.irVars[bound.ov].vRep) != "i32" {
       return null
     }
   } else if !(bound is OImm) {
@@ -236,7 +236,7 @@ function intLocal(f: IrFn, v: i32): boolean {
   return v >= 0
     && v < f.irVars.length
     && f.irVars[v].vKind == "local"
-    && f.irVars[v].vTy == irTyI32()
+    && repPrim(f.irVars[v].vRep) == "i32"
 }
 
 function namedList(f: IrFn, v: i32): boolean {
@@ -258,14 +258,14 @@ function sameOpnd(a: Opnd, b: Opnd): boolean {
   }
 }
 
-// The right side of the let among `body[0..at)` that defines temp `c`, or null.
-function letRhs(f: IrFn, body: i32[], at: i32, c: Opnd): Rhs | null {
-  if !(c is OVar) { return null }
-  let k = 0
-  while k < at {
-    const l = f.irNodes[body[k]]
-    if l is SLet && l.lDst == c.ov { return l.lRhs }
-    k = k + 1
+// The right side of the last let among `b[0..at)` that defines temp `t`, or null.
+export function letRhsIn(f: IrFn, b: i32[], at: i32, t: Opnd): Rhs | null {
+  if !(t is OVar) { return null }
+  let j = at - 1
+  while j >= 0 {
+    const l = f.irNodes[b[j]]
+    if l is SLet && l.lDst == t.ov { return l.lRhs }
+    j = j - 1
   }
   return null
 }

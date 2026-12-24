@@ -6,6 +6,7 @@ import { expect, fail, it } from "std:test"
 import { parseI32 } from "std:fmt"
 import { writeFile } from "std:fs"
 import { ProcessOutput, runProgram } from "std:process"
+import { filled } from "std:array"
 import { decodeUtf8Lossy } from "std:utf8"
 import { env, scratchDir } from "./support/harness"
 import { IrNode, Opnd, PrimOp, RawOp, Rhs, StrOp } from "../../compiler/ir"
@@ -14,7 +15,12 @@ import { ovOf, sIf } from "../../compiler/ir"
 import { UnitCode, repMint, repReserve, repSet } from "../../compiler/ir_unit"
 import { runtimeType, unitCode, unitHelpers } from "../../compiler/ir_unit"
 import { unitNew, unitType, unitTypeName } from "../../compiler/ir_unit"
-import { unitTypeSet, unitTypes, unitsOpen } from "../../compiler/ir_unit"
+import {
+  unitTypeSet,
+  unitTypes,
+  unitWalk,
+  unitsOpen,
+} from "../../compiler/ir_unit"
 import { repStoreNote } from "../../compiler/ir_rep_store"
 
 // The bytes `t` lists, in decimal.
@@ -24,12 +30,16 @@ function bytes(t: string): u8[] {
 
 // ── the reps, and their heap types: every index is below 64, one byte ──
 
-const NAMES = ["lists", "texts", "chain", "either", "valued", "twice"]
+const NAMES = [
+  "lists", "texts", "chain", "either", "valued", "twice", "few", "wraps",
+  "turns", "copies", "walk", "calls",
+]
+const TWICE = 5 // in the table, so it is of another type and not exported
 type Reps = {
   i: i32, b: i32, s: i32, env: i32, fn: i32,
   pair: i32, pairs: i32, pairTy: i32,
   node: i32, nodeN: i32, nodeTy: i32,
-  either: i32, sigTy: i32,
+  either: i32, sigTy: i32, ints: i32,
 }
 
 function own(rep: i32, entry: string): i32 {
@@ -52,6 +62,13 @@ function open(pad: i32): Reps {
   const back = own(pairs, "80 0 94 99 \{pairTy} 1")
   const wrap = own(pairs, "80 0 95 3 100 \{back} 1 127 1 127 1")
   repStoreNote(pairs, wrap, back)
+  const ints = repMint({ rlsElem: i })
+  const intsBack = own(ints, "80 0 94 127 1")
+  repStoreNote(
+    ints,
+    own(ints, "80 0 95 3 100 \{intsBack} 1 127 1 127 1"),
+    intsBack,
+  )
   // `{ v: i32, next: itself | null }`, whose rep is asked for before its fields are known.
   const node = repReserve()
   const nodeN = repMint({ rnInner: node, rnDisc: 1 })
@@ -85,6 +102,7 @@ function open(pad: i32): Reps {
     nodeTy,
     either,
     sigTy,
+    ints,
   }
 }
 let R = open(0)
@@ -187,6 +205,56 @@ function each(i: i32, ps: i32, step: i32[]) {
   const n = () => if ps == -1 { N } else { len(ps) }
   const all = body(() => quit(prim(R.b, "ge", ovOf(i), n())))
   loop([...all, ...step, ...body(() => set(i, add(ovOf(i), k(1))))])
+}
+
+// `for i in from until to { step }` (`to` too for `le`), in the shape the loop writers read.
+function count(
+  i: i32,
+  from: Opnd,
+  to: Opnd,
+  step: () => void,
+  test: PrimOp = "lt",
+) {
+  set(i, from)
+  const all = body(() => {
+    const go = prim(R.b, test, ovOf(i), to)
+    stmt(sIf(go, [], body(() => br(0)), -1, true))
+    step()
+    set(i, add(ovOf(i), k(1)))
+    br(1)
+  })
+  const lp = body(() => stmt({ lpLabel: 1, lpBody: all }))
+  stmt({ bkLabel: 0, bkBody: lp, bkOut: -1 })
+}
+function get(l: i32, i: Opnd): Opnd {
+  stmt({ bcV: ovOf(l), bcIx: i })
+  return let_(
+    R.i,
+    {
+      lgV: ovOf(l),
+      lgIx: i,
+      lgAt: -1,
+      lgStored: false,
+      lgAgain: false,
+      lgProven: false,
+      lgSlots: -1,
+    },
+  )
+}
+function call(callee: i32, x: Opnd): Opnd {
+  irSigNote(f, callee, [R.i], R.i)
+  return let_(
+    R.i,
+    {
+      caCallee: callee,
+      caArgs: [x],
+      caNever: false,
+      caEnv: false,
+      caCaps: [],
+      caWb: [],
+      caVia: null,
+    },
+  )
 }
 
 // ── the functions, each built, lowered and answered as its code ──
@@ -310,6 +378,64 @@ function build(name: string): UnitCode {
         },
       ),
     )
+  } else if name == "few" {
+    // Eight known turns, the variable read after them.
+    count(i, k(0), k(8), () => {
+      const bit = prim(R.i, "and", prim(R.i, "shr", N, ovOf(i)), k(1))
+      set(sum, add(ovOf(sum), prim(R.i, "mul", bit, add(ovOf(i), k(1)))))
+    })
+    ret(add(prim(R.i, "mul", ovOf(sum), k(100)), ovOf(i)))
+  } else if name == "wraps" {
+    // Its test never fails: only the `break` ends it.
+    count(
+      i,
+      k(2147483644),
+      k(2147483647),
+      () => quit(prim(R.b, "eq", ovOf(i), k(2147483647))),
+      "le",
+    )
+    ret(ovOf(i))
+  } else if name == "turns" {
+    count(
+      i,
+      k(0),
+      N,
+      () => set(sum, add(prim(R.i, "mul", ovOf(sum), k(3)), ovOf(i))),
+    )
+    ret(ovOf(sum))
+  } else if name == "copies" {
+    const from = local(R.ints)
+    const to = local(R.ints)
+    set(from, let_(R.ints, { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }))
+    set(to, let_(R.ints, { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }))
+    count(i, k(0), N, () => {
+      const x = prim(R.i, "mul", ovOf(i), k(3))
+      stmt({ efRhs: { lpV: ovOf(from), lpX: x, lpRow: -1, lpAt: -1 } })
+      stmt({ efRhs: { lpV: ovOf(to), lpX: k(1), lpRow: -1, lpAt: -1 } })
+    })
+    count(i, k(0), N, () => {
+      const x = get(from, ovOf(i))
+      stmt({ bcV: ovOf(to), bcIx: ovOf(i) })
+      stmt({ lsV: ovOf(to), lsIx: ovOf(i), lsSrc: x, lsProven: false })
+    })
+    const n = local(R.i)
+    set(n, len(to))
+    count(i, k(0), ovOf(n), () => set(sum, add(ovOf(sum), get(to, ovOf(i)))))
+    ret(ovOf(sum))
+  } else if name == "walk" {
+    const e = local(R.i)
+    const run = body(() => {
+      const over = prim(R.b, "gt", ovOf(e), k(3))
+      const twice = body(() => set(sum, add(ovOf(sum), ovOf(e))))
+      stmt(sIf(over, twice, [], -1, false))
+      set(sum, add(ovOf(sum), prim(R.i, "mul", ovOf(e), N)))
+    })
+    expect(unitWalk(f, at, run, e, [3, 1, 4])).toBeTrue()
+    expect(unitWalk(f, at, run, e, filled(17, 0))).toBeFalse()
+    ret(ovOf(sum))
+  } else if name == "calls" {
+    count(i, k(0), k(4), () => set(sum, add(ovOf(sum), call(6, ovOf(i)))))
+    ret(ovOf(sum))
   } else {
     // `twice`: function 0, `lists`, of twice the parameter after its environment.
     f = unitNew(name, R.i)
@@ -346,7 +472,10 @@ function run(codes: UnitCode[], args: i32[]): string {
   const types = bytes("\{2 + helpers.length} 78 \{n}")
   types.push(...heap.utEntries, ...bytes("96 1 127 1 127"))
   const count = bytes("\{NAMES.length + helpers.length}")
-  const funcs = [...count, ...bytes("\{n} \{n} \{n} \{n} \{n} \{R.sigTy}")]
+  const funcs = [...count]
+  for i in 0 until NAMES.length {
+    funcs.push(if i == TWICE { R.sigTy as% u8 } else { n as% u8 })
+  }
   const code = [...count]
   for c in codes { code.push(...c.ucCode) }
   for h, i in helpers {
@@ -367,8 +496,9 @@ function run(codes: UnitCode[], args: i32[]): string {
   const ab = "100 \{s} 0 65 225 0 65 226 0 \{made} 2 65 0 65 2 65 0 251 0 \{s} 11"
   const c = "100 \{s} 0 65 227 0 \{made} 1 65 0 65 1 65 0 251 0 \{s} 11"
   section(6, bytes("2 \{ab} \{c}"))
-  const exports = bytes("5")
-  for i in 0 until 5 {
+  const exports = bytes("\{NAMES.length - 1}")
+  for i in 0 until NAMES.length {
+    if i == TWICE { continue }
     exports.push(NAMES[i].length as% u8, ...NAMES[i].bytes(), 0, i as% u8)
   }
   section(7, exports)
@@ -392,7 +522,8 @@ it("runs functions built by hand", () => {
     R = open(pad)
     codes = NAMES.map((n) => build(n))
     expect(run(codes, [0, 10])).toEqual(
-      "lists 0 1090\ntexts 2 1131\nchain 0 45\neither 3 7\nvalued 0 2380\n",
+      "lists 0 1090\ntexts 2 1131\nchain 0 45\neither 3 7\nvalued 0 2380\n"
+        + "few 8 608\nwraps 2147483647 2147483647\nturns 0 14757\ncopies 0 135\nwalk 4 84\ncalls 632 632\n",
     )
   }
   // A returned call takes its tail form, through a function value and directly; a slot is found.
@@ -400,6 +531,26 @@ it("runs functions built by hand", () => {
   expect(seen(codes[4]).includes("type \{R.sigTy} 19")).toBeTrue()
   expect(seen(codes[4]).includes("slot 1 65")).toBeTrue()
   expect(seen(codes[5]).includes("func 0 18")).toBeTrue()
+  // How many loops each has: none for known turns and constants, two for a counting loop or a list's
+  // sum, one with a block copy before it for a list's copy, one where the turns call.
+  let shape = ""
+  for c, at in codes {
+    if at <= TWICE { continue }
+    const loops = plain(c.ucCode, 0, c.ucCode.length).split(" 3 64 ").length - 1
+    shape = shape + "\{NAMES[at]} \{loops}"
+    for r in c.ucRefs {
+      const h = r.wrIndex - NAMES.length
+      if r.wrKind == "func"
+        && h >= 0
+        && unitHelpers()[h].thName.includes("list_copy") {
+        shape = shape + " block copy"
+      }
+    }
+    shape = shape + "\n"
+  }
+  expect(shape).toEqual(
+    "few 0\nwraps 2\nturns 2\ncopies 4 block copy\nwalk 0\ncalls 1\n",
+  )
 })
 
 function plain(b: u8[], from: i32, to: i32): string {
