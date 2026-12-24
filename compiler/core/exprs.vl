@@ -71,7 +71,7 @@ import {
 } from "./code"
 import { tokOf } from "./record"
 import { BOOL, F32, F64, I32, I64, NEVER, VOID, intText } from "./table"
-import { same, shapeOf } from "./shapes"
+import { isNew, same, shapeOf } from "./shapes"
 import {
   Binding,
   Unset,
@@ -119,6 +119,7 @@ import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { callOf } from "./calls"
+import { asString, atBase, based } from "./newtypes"
 import { castOf } from "./casts"
 import {
   character,
@@ -154,7 +155,7 @@ export function expr(w: Walk, node: i32, want: i32): Value {
     ArrayLit => listLiteral(w, n, node, want, armType)
     Spread => unbuilt(w, node, "a spread")
     IsExpr | MatchExpr => unbuilt(w, node, "a type test")
-    AsExpr => castOf(w, n, node)
+    AsExpr => castOf(w, n, expr(w, n.asObj, -1), node)
     FuncDecl => unbuilt(w, node, "a function value")
     WhileStmt | Block => unbuilt(w, node, "a block's value")
     ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | ShapeForm | UnionDecl => unbuilt(w, node, "this construct")
@@ -295,7 +296,7 @@ function topBinding(w: Walk, name: string, node: i32): Binding | null {
 // ── parts of a value ────────────────────────────────────────────────────────
 
 function part(w: Walk, n: Member, node: i32): Value {
-  const v = expr(w, n.memObj, -1)
+  const v = asString(w, expr(w, n.memObj, -1))
   if v.open >= 0 { fault(w, "unknown", n.memObj, [], "") }
   if v.ty == NEVER { return noValue() }
   if v.ty == VOID { fault(w, "novalue", n.memObj, [], "") }
@@ -314,6 +315,13 @@ function unary(w: Walk, n: Unary, node: i32): Value {
   }
   const v = expr(w, n.unArg, -1)
   if v.ty == NEVER { return v }
+  if !isNew(w.ts, v.ty) { return ofOne(w, n, v, node) }
+  const r = ofOne(w, n, based(w, v), node)
+  return if r.ty == NEVER { r } else { plain(v.ty, r.op) }
+}
+
+// Operator `n` of the number `v`.
+function ofOne(w: Walk, n: Unary, v: Value, node: i32): Value {
   if n.unOp == "p+" || n.unOp == "p-" {
     // The operand is `x = x ± 1`, and the value is what `x` held.
     const one = constant(literalTree("1"))
@@ -399,14 +407,50 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     return noValue()
   }
   return match op {
-    "==" | "!=" => equality(w, op, l, r, node, n)
-    "<" | "<=" | ">" | ">=" => ordering(w, op, l, r, node, n)
+    "==" | "!=" => atBase(
+      w,
+      op,
+      l,
+      r,
+      [node, n.binLeft, n.binRight],
+      false,
+      (a, b) => equality(w, op, a, b, node, n),
+    )
+    "<" | "<=" | ">" | ">=" => atBase(
+      w,
+      op,
+      l,
+      r,
+      [node, n.binLeft, n.binRight],
+      false,
+      (a, b) => ordering(w, op, a, b, node, n),
+    )
     _ => combined(w, op, l, r, node, n.binLeft, n.binRight)
   }
 }
 
 // `l op r` for an operator that gives a value of its operands' kind.
 function combined(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  lAt: i32,
+  rAt: i32,
+): Value {
+  return atBase(
+    w,
+    op,
+    l,
+    r,
+    [node, lAt, rAt],
+    true,
+    (a, b) => computed(w, op, a, b, node, lAt, rAt),
+  )
+}
+
+function computed(
   w: Walk,
   op: string,
   l: Value,
