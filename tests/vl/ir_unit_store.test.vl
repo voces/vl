@@ -39,6 +39,7 @@ import {
   repReserve,
   repSet,
   runtimeType,
+  unitSession,
   unitType,
   unitTypeSet,
   unitsOpen,
@@ -611,6 +612,35 @@ it("sees a change that no variable holds", () => {
       "new",
     )
   }
+  // A field that goes from `boolean` to `i32` behind `P | null`: the heap type is the same.
+  expect(
+    across(
+      (wide) => {
+        const b = repMint({ rpK: "bool", rpPacked: 0 })
+        const t = if wide { i32s() } else { b }
+        const p = repMint({ rrFields: [t], rrVariant: false, rrHeapKey: 1 })
+        const at = own("P", p, "80 0 95 1 127 1")
+        const r = repMint({ rnInner: p, rnDisc: 1 })
+        repStoreNote(r, at, -1)
+        start("f", i32s())
+        param(i32s())
+        const v = local(r)
+        set(v, raw(r, "ref.null", at, []))
+        const w = local(t)
+        set(w, raw(t, "struct.get", at, [ovOf(v)]))
+        if wide {
+          ret(add(ovOf(w), k(1)))
+        } else {
+          stmt(sIf(ovOf(w), body(() => ret(k(10))), [], -1, false))
+          ret(k(20))
+        }
+        return plain(i32s(), [b, r], (_n) => {})
+      },
+      (n) => { n.unStorage = [] },
+    ),
+  ).toEqual(
+    "new",
+  )
   // The type a function value is called at.
   let listed = true
   const called = (wide: boolean) => {
@@ -653,6 +683,27 @@ it("sees a change that no variable holds", () => {
   )
 })
 
+it("refuses what the needs can't answer for", () => {
+  // A number at a storage the needs don't list, outside a right-hand side, and a raw call.
+  const why = (build: () => void) => {
+    unitsOpen(bare(["f", "g"]))
+    scalars()
+    start("f", i32s())
+    param(i32s())
+    build()
+    ret(k(0))
+    return unitMake(Map(), done(), plain(i32s(), [], (_n) => {})).kuWhy
+  }
+  expect(why(() => {})).toEqual("")
+  expect(why(() => stmt({ dpV: oiOf(i64s(), 3) }))).toEqual(
+    "the storage of node 0 is not listed",
+  )
+  const call = () => stmt({ srOp: "call", srHeap: -1, srArgs: [k(3)], srImm: 1 })
+  expect(why(call)).toEqual(
+    "node 0 calls a function of the module by a raw call",
+  )
+})
+
 it("writes a key for a type that holds itself on no heap type", () => {
   unitsOpen(bare(["f"]))
   scalars()
@@ -661,7 +712,7 @@ it("writes a key for a type that holds itself on no heap type", () => {
   start("f", i32s())
   param(i32s())
   const n = plain(i32s(), [own], (_n) => {})
-  expect(unitKey(n).includes("closure(^1)")).toBeTrue()
+  expect(unitKey(n).includes("closure(@-1/-1i32.0)(^1)")).toBeTrue()
 })
 
 it("refuses code in another function's place", () => {
@@ -675,6 +726,13 @@ it("refuses code in another function's place", () => {
   unitLink(l, u)
   unitLink(l, u)
   expect(l.ukWhy).toEqual("the module has no function f at index 1")
+  // Code kept from an earlier module, which nobody asked this one about.
+  unitsOpen(bare(["f"]))
+  const old = unitLinkOpen()
+  unitLink(old, u)
+  expect(old.ukWhy).toEqual("the module has no answer for the kept code of f")
+  unitsOpen(bare(["f", "g"]))
+  u.kuIn = unitSession
   const short = unitLinkOpen()
   unitLink(short, u)
   unitLinkRest(short)

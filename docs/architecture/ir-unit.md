@@ -7,7 +7,8 @@
 **Invariant.** A unit's code is a function of its `IrFn`, the content of its reps, the heap types
 noted for them and whether the build is `-O`: it reads no checker type and no syntax tree. What was
 compiled or lowered before it changes only the indexes in it, each of which the caller is told, and
-the size at its start.
+the size at its start. Where `unitKept` answers a kept unit, lowering that function afresh in this
+module gives the same code with the same names.
 
 ## How it works
 
@@ -64,18 +65,21 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 | `unFlat` | which lists are stored flat |
 | `unMapDeletes` | whether the program deletes from a map |
 
-`-O` comes from the module. A rep's text holds its content and its heap types' names, never an index, and
-the entry of each of the producer's heap types once: a name comes from a declaration, so it stays when
-the type's shape changes. The compiler itself is not in the key: a store lives in one compiler's memory.
+`-O` comes from the module. A rep's text holds what its records, lists and function types hold, one level
+down, and its heap types' names, never an index. The entry of each of the producer's heap types is in it
+once: a name comes from a declaration, so it stays when the type's shape changes. The compiler itself is
+not in the key: a store lives in one compiler's memory.
 
 `unitMake` refuses a unit whose signature, variables, nodes, operands, globals, calls or named heap types
-the needs don't cover. It compares storage, and the `IrFn` holds no type name: see the gap below.
+the needs don't cover, and one that calls a function of the module by a raw operation, which states no
+signature. It compares storage, and the `IrFn` holds no type name: see the gap below.
 
 **The module.** `unitLinkOpen`, `unitLink` for each function in index order, then `unitLinkRest`. Heap
 types and shared helpers are numbered as the kept code first names them (a type after its supertypes),
 so the bytes don't show which units were lowered and which were kept. Two functions, globals, slots or
 heap types of one name stop the module (`ukWhy`), as do a name the module doesn't have, a function's code
-given at another's index, and a function with none.
+given at another's index, a function with none, and kept code that `unitKept` or `unitMake` has not
+answered for this module.
 
 ## Prevents by construction
 
@@ -117,7 +121,7 @@ thing, and compares kept code with fresh code wherever the key is the same. For 
 - A failing list or string index traps without saying which index it was.
 - `unitMake` doesn't notice a type missing from `unStorage` where another listed type has the same rep; the
   kept code would then outlive a change of the missing one. The producer lists every type it asks a rep
-  for.
+  for, the fields it reads through a raw reference among them.
 - A data segment has no name, so a unit that uses one is refused.
 - Only plain builds should keep code: at `-O` the whole-module steps run over every function anyway.
 - A store is in memory. Nothing in today's compile passes one.

@@ -20,7 +20,33 @@ import {
   helpUtf8EncFn,
 } from "./emit_state"
 import { repNodeAt } from "./emit_rep"
-import { IrFn, OImm, Opnd, SEffect, SLet, irRhsOpnds } from "./ir"
+import {
+  IrFn,
+  IrNode,
+  OImm,
+  Opnd,
+  RRawOp,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  irRhsOpnds,
+} from "./ir"
 import { strViewEqFn } from "./ir_str_view_bytes"
 import { repStoreBack, repStoreHeap } from "./ir_rep_store"
 import {
@@ -30,6 +56,7 @@ import {
   unitHelper,
   unitModule,
   unitModuleWhy,
+  unitSession,
   unitTypeEntry,
   unitTypeName,
   unitTypeNamed,
@@ -215,11 +242,12 @@ export type UnitNeeds = {
   unFlat: string[],
 }
 
-// A key being written: the own heap types whose entry it holds, the reps `repText` is inside of, and
-// why it can't stand for its needs, or "".
+// A key being written: the own heap types whose entry it holds, the reps `repText` is inside of, how
+// many of them hold others as their content, and why it can't stand for its needs, or "".
 type KeyText = {
   ktTypes: {[string]: boolean},
   ktOpen: i32[],
+  ktDeep: i32,
   ktWhy: string,
 }
 
@@ -241,9 +269,9 @@ function heapText(k: KeyText, ix: i32): string {
   return s + ";"
 }
 
-// Rep `r` in text. A record, list or map inside another is its heap types alone: code that looks into
-// one has a value of it, which is a storage of its own, or names its heap type. A rep inside itself is
-// how far out it is.
+// Rep `r` in text, with what a record, list, map or function type of it holds; `T | null` and a union
+// hold what their members do. What one of those held holds is left out: code that looks into it has a
+// value of it, which is a storage of its own. A rep inside itself is how far out it is.
 function repText(k: KeyText, r: i32): string {
   const n = repNodeAt(r)
   if n == null { return "?" }
@@ -252,23 +280,28 @@ function repText(k: KeyText, r: i32): string {
   }
   const heap = repStoreHeap(r)
   const on = "@" + heapText(k, heap) + "/" + heapText(k, repStoreBack(r))
-  const cut = k.ktOpen.length > 0 && heap >= 0
   k.ktOpen.push(r)
   const all = (rs: i32[]) => {
     let s = "("
     for x in rs { s = s + repText(k, x) }
     return s + ")"
   }
+  const held = (rs: i32[]) => {
+    if k.ktDeep > 0 { return "" }
+    k.ktDeep = 1
+    const s = all(rs)
+    k.ktDeep = 0
+    return s
+  }
   const of = match n {
     RPrim => n.rpK + "." + i32ToStr(n.rpPacked)
     RAtom => "atom" + i32ToStr(n.raAtom)
-    RList => "list" + (if cut { "" } else { all([n.rlsElem]) })
-    RRecord => (if n.rrVariant { "variant" } else { "record" })
-      + (if cut { "" } else { all(n.rrFields) })
-    RMap => "map" + (if cut { "" } else { all([n.rmVal, n.rmKey]) })
+    RList => "list" + held([n.rlsElem])
+    RRecord => (if n.rrVariant { "variant" } else { "record" }) + held(n.rrFields)
+    RMap => "map" + held([n.rmVal, n.rmKey])
     RBox => "box" + all(n.rbArms)
     RLayouts => "layouts" + all(n.rlOf)
-    RClosure => "closure" + all(n.rcParams) + (if n.rcVoid { "void" } else { all([n.rcRet]) })
+    RClosure => "closure" + (if n.rcVoid { "void" } else { held([n.rcRet]) }) + held(n.rcParams)
     RNullable => "null" + i32ToStr(n.rnDisc) + all([n.rnInner])
     RUnsup => "none" + part(n.ruReason)
     RNoValue => "never"
@@ -314,25 +347,48 @@ function keyText(k: KeyText, n: UnitNeeds): string {
 
 // Everything the bytes of a unit with needs `n` depend on, as one text that reads one way only.
 export function unitKey(n: UnitNeeds): string {
-  return keyText({ ktTypes: Map(), ktOpen: [], ktWhy: "" }, n)
+  return keyText({ ktTypes: Map(), ktOpen: [], ktDeep: 0, ktWhy: "" }, n)
 }
 
-function sameReps(a: i32[], b: i32[]): boolean {
-  if a.length != b.length { return false }
-  for x, i in a {
-    if x != b[i] { return false }
+// The operands statement `n` reads.
+function nodeOpnds(n: IrNode): Opnd[] {
+  return match n {
+    SLet => irRhsOpnds(n.lRhs)
+    SEffect => irRhsOpnds(n.efRhs)
+    SAssign => [n.asSrc]
+    SBoundsCheck => [n.bcV, n.bcIx]
+    SBr => if n.brHas { [n.brVal] } else { [] }
+    SDrop => [n.dpV]
+    SGlobalSet => [n.gsSrc]
+    SIf => [n.siCond]
+    SIntSwitch => [n.isOn]
+    SListSet => [n.lsV, n.lsIx, n.lsSrc]
+    SRawOp => n.srArgs
+    SReturn => if n.rtHas { [n.rtV] } else { [] }
+    SSetField => [n.sfV, n.sfSrc]
+    SForIn => [n.xfList]
+    SArmSite => n.saOps
+    SArmWrite => [n.awV]
+    SBlock | SLoop | STrap => []
   }
-  return true
+}
+
+// The function a raw call in `n` goes to, or -1. Nothing says which signature it is called at.
+function rawCallee(n: IrNode): i32 {
+  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+  if n is SRawOp && n.srOp == "call" { return n.srImm }
+  return if r is RRawOp && r.rwOp == "call" { r.rwImm } else { -1 }
 }
 
 // What `f` uses that needs `n` do not list, or "". It is asked before the passes, which hold values at
 // no rep but these and their parts.
 function notListed(f: IrFn, n: UnitNeeds): string {
+  const m = unitModule()
   const known: {[i32]: boolean} = Map()
   for x in n.unStorage { known[x.usRep] = true }
   const params: i32[] = []
   for v in f.irParams { params.push(f.irVars[v].vRep) }
-  if !sameReps(params, n.unParams) || f.irRetRep != n.unRet {
+  if params != n.unParams || f.irRetRep != n.unRet {
     return "its own signature is not the listed one"
   }
   for v, i in f.irVars {
@@ -342,17 +398,17 @@ function notListed(f: IrFn, n: UnitNeeds): string {
   }
   for x, i in f.irNodes {
     let ok = known.has(f.irNodeRep[i])
-    const opnds: Opnd[] = match x {
-      SLet => irRhsOpnds(x.lRhs)
-      SEffect => irRhsOpnds(x.efRhs)
-      _ => []
-    }
-    for o in opnds {
+    for o in nodeOpnds(x) {
       if o is OImm && !known.has(o.oiRep) { ok = false }
     }
     if !ok { return "the storage of node " + i32ToStr(i) + " is not listed" }
+    const callee = rawCallee(x)
+    if callee >= 0 && callee < m.umFuncs.length {
+      return "node "
+        + i32ToStr(i)
+        + " calls a function of the module by a raw call"
+    }
   }
-  const m = unitModule()
   for sym, i in f.irGlobalSym {
     const at = -2 - sym
     let same = false
@@ -369,8 +425,7 @@ function notListed(f: IrFn, n: UnitNeeds): string {
     let same = false
     for c in n.unCallees {
       if at >= 0 && at < m.umFuncs.length && c.ulName == m.umFuncs[at] {
-        same = c.ulRet == f.irSigRet[i]
-          && sameReps(c.ulParams, f.irSigParams[i])
+        same = c.ulRet == f.irSigRet[i] && c.ulParams == f.irSigParams[i]
       }
     }
     if !same {
@@ -388,6 +443,8 @@ export type KeptUnit = {
   kuKey: string,
   kuBytes: u8[],
   kuHoles: Hole[],
+  // The module it was last found to hold in (`unitSession`).
+  kuIn: i32,
 }
 // Kept units by function name. A producer that keeps nothing passes a new one each time.
 export type UnitStore = {[string]: KeptUnit}
@@ -399,19 +456,22 @@ export function unitKept(
   n: UnitNeeds,
 ): KeptUnit | null {
   const k = store[name]
-  return if k != null && k.kuKey == unitKey(n) { k } else { null }
+  if k == null || k.kuKey != unitKey(n) { return null }
+  k.kuIn = unitSession
+  return k
 }
 
 // Lowers `f`, which has needs `n`, and keeps its code, or says in `kuWhy` what is wrong with it.
 export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   const p: Piece = { pcBytes: [], pcHoles: [] }
-  const t: KeyText = { ktTypes: Map(), ktOpen: [], ktWhy: "" }
+  const t: KeyText = { ktTypes: Map(), ktOpen: [], ktDeep: 0, ktWhy: "" }
   const k: KeptUnit = {
     kuName: f.irName,
     kuWhy: "",
     kuKey: keyText(t, n),
     kuBytes: p.pcBytes,
     kuHoles: p.pcHoles,
+    kuIn: unitSession,
   }
   k.kuWhy = if t.ktWhy != "" { t.ktWhy } else { notListed(f, n) }
   if k.kuWhy != "" { return k }
@@ -581,6 +641,9 @@ function linkPiece(
 export function unitLink(l: UnitLink, k: KeptUnit): u8[] {
   const names = unitModule().umFuncs
   if l.ukWhy == "" { l.ukWhy = k.kuWhy }
+  if k.kuIn != unitSession {
+    linkMiss(l, "answer for the kept code of " + k.kuName)
+  }
   if l.ukNext >= names.length || names[l.ukNext] != k.kuName {
     linkMiss(l, "function " + k.kuName + " at index " + i32ToStr(l.ukNext))
   }
