@@ -31,7 +31,7 @@ export const REQUIRED_EXPORTS: readonly string[] = (
   "checkEntryPathCommit checkEntryPathPush checkSrc checkSrcSym " +
   "compileSrc constAt constCharAt defAt diagCodeByte diagCodeLen diagCol diagCount diagDataByte " +
   "diagDataLen diagEndCol diagEndLine diagLine diagModule diagMsgAt diagMsgLen diagOrderKey " +
-  "docAt docCharAt effectsAt effectsCharAt effectsDump effectsDumpCharAt emitFnSpanAt " +
+  "docAt docCharAt dueAt dueCharAt effectsAt effectsCharAt effectsDump effectsDumpCharAt emitFnSpanAt " +
   "emitFnSpanCol emitFnSpanKindOf emitFnSpanLine emitFnSpanModule emitFnSpanNameAt " +
   "emitFnSpanNameLen expCount expDeclColAt expDeclLineAt expKwColAt expKwLineAt expModAt " +
   "expNameCharAt expNameLen extentEndColAt extentEndLineAt extentHdrColAt extentHdrLineAt " +
@@ -196,6 +196,20 @@ export const parseExactConst = (fields: string): WasmExactConst | undefined => {
   if (rest.length > 0 || mag === undefined || shown === "") return undefined;
   if (kind !== "int" && kind !== "float" && kind !== "pattern") return undefined;
   return { kind, shown, mag };
+};
+
+/**
+ * What a place expects: the text of each string literal, every other member that is no record as
+ * written, and the records. A record's `clashes` are the fields written with a literal it refuses.
+ */
+export type WasmExpected = {
+  strings: string[];
+  others: string[];
+  records: {
+    name: string;
+    fields: { name: string; type: string; required: boolean; expected: WasmExpected }[];
+    clashes: string[];
+  }[];
 };
 
 /**
@@ -672,6 +686,40 @@ export const createWasmChecker = (
     const name = declLine.slice(range.start.character, range.end.character);
     return { key, range, exportedName: name, declLine: exp.symSpanStartLine(occ), declCol: range.start.character };
   });
+
+  /**
+   * What is expected of the value or `match` whose own token starts at the position, or of
+   * argument `arg` of the function named there: undefined when nothing is, null when the source did
+   * not parse. The rows are `symDueRowsAt`'s.
+   */
+  const expectedAt = async (
+    source: string,
+    entryKey: string,
+    read: ModuleReader,
+    line: number,
+    character: number,
+    arg = -1,
+  ): Promise<WasmExpected | undefined | null> => {
+    const query = atQuery<string | null>(() => null, (exp, l, c) => {
+      const len = exp.dueAt(l, c, arg);
+      return len < 0 ? null : readString(len, (j) => exp.dueCharAt(j));
+    });
+    const text = await query(source, entryKey, read, line, character);
+    if (text === null) return null;
+    const rows = text.split("\n").slice(0, -1);
+    const none = (): WasmExpected => ({ strings: [], others: [], records: [] });
+    const all = none();
+    let into = all;
+    for (const [kind, name, type] of rows.map((r) => r.split("\t"))) {
+      const record = all.records.at(-1);
+      if (kind === "r") all.records.push({ name, fields: [], clashes: [] });
+      else if (kind === "x") record?.clashes.push(name);
+      else if (kind === "s") into.strings.push(name);
+      else if (kind === "v") into.others.push(name);
+      else record?.fields.push({ name, type, required: kind === "1", expected: into = none() });
+    }
+    return rows.length > 0 ? all : undefined;
+  };
 
   /** Every occurrence of the binding at the cursor, each marked when it is the declaration. */
   const occurrencesAt = atQuery<WasmOccurrence[]>(() => [], (exp, line, col, source) =>
@@ -1333,6 +1381,7 @@ export const createWasmChecker = (
     signatureAt,
     /** The `///` block directly above the declaration the name under the cursor resolves to (D9.11). */
     docAt: textQuery("doc"),
+    expectedAt,
     /** The one-line effects summary of the function under the cursor. */
     effectsAt: textQuery("effects"),
     effectsDump,

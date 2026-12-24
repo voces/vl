@@ -361,6 +361,8 @@ export type CompletionItem = {
   insertText?: string;
   description?: string;
   additionalTextEdits?: CompletionEdit[];
+  range?: LspRange;
+  sortText?: string;
 };
 
 const stdExportCache: StdSurfaceCache = new Map();
@@ -382,6 +384,8 @@ export const completion = async (
     if (c.insertText !== undefined) item.insertText = c.insertText;
     if (c.description !== undefined) item.description = c.description;
     if (c.extraEdits !== undefined) item.additionalTextEdits = c.extraEdits;
+    if (c.range !== undefined) item.range = c.range;
+    if (c.sortText !== undefined) item.sortText = c.sortText;
     return item;
   });
 };
