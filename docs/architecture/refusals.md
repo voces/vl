@@ -29,10 +29,9 @@ downstream.
   compile equals a plain build as far as each compile resets what the last one left, which
   `tests/node/instance_state_leak.ts` holds by compiling each program twice.
 - **Driver codes are internal.** The driver's return codes (1 parse, 2 type, 3 emit) are not the
-  CLI's exit codes: the host maps all three to exit 1, "a compile error"
-  ([diagnostics.md §D5.1](../spec/diagnostics.md#d5-1)); only a compiler trap or an invalid
-  module exits 70. A refusal after a clean `vl check` is a defect by this page's rule, not by its
-  exit code.
+  CLI's exit codes ([diagnostics.md §D5.1](../spec/diagnostics.md#d5-1)): 1 and 2 are the
+  program's errors and exit 1; 3, a refusal after a clean `vl check`, is a compiler defect and exits
+  70, as an invalid module and a compiler trap do (`compiler/cli.vl:cliFoundBug`).
 
 A reject derived from a dispatch decision calls the predicate that makes the decision rather than
 re-listing its cases, so the refused set is by construction the set dispatch passes over. The phase
