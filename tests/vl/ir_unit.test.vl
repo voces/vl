@@ -7,7 +7,7 @@ import { parseI32 } from "std:fmt"
 import { writeFile } from "std:fs"
 import { ProcessOutput, runProgram } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
-import { scratchDir } from "./support/harness"
+import { env, scratchDir } from "./support/harness"
 import { IrNode, Opnd, PrimOp, RawOp, Rhs, StrOp } from "../../compiler/ir"
 import { irNodeNew, irSigNote, irVarNew, oiOf } from "../../compiler/ir"
 import { ovOf, sIf } from "../../compiler/ir"
@@ -431,6 +431,45 @@ it("gives a function the same code whatever was lowered before it", () => {
   R = open(0)
   const last = [named(build("lists")), named(build("texts"))]
   expect(first).toEqual([last[1], last[0]])
+})
+
+it("starts a module afresh after any compile", () => {
+  const r = runProgram(
+    env("VL_BIN"),
+    ["run", "tests/vl/support/ir_unit_reset.vl"],
+  )
+  if !(r is ProcessOutput) { fail("could not start vl: " + r.msg) }
+  expect(decodeUtf8Lossy(r.stdout)).toEqual("same\n")
+})
+
+it("traps on a byte list's bad index", () => {
+  R = open(0)
+  const u8 = repMint({ rpK: "u8", rpPacked: 0 })
+  const list = repMint({ rlsElem: u8 })
+  repStoreNote(list, runtimeType("u8[]"), runtimeType("u8[] bytes"))
+  fn("byte")
+  const l = local(list)
+  set(l, let_(list, { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }))
+  stmt({ bcV: ovOf(l), bcIx: N })
+  const got = let_(
+    u8,
+    {
+      lgV: ovOf(l),
+      lgIx: N,
+      lgAt: -1,
+      lgStored: false,
+      lgAgain: false,
+      lgProven: false,
+      lgSlots: -1,
+    },
+  )
+  stmt({ dpV: got })
+  ret(k(0))
+  f.irBody = at
+  const c = unitCode(f)
+  expect(c.ucWhy).toEqual("")
+  // `i32.ge_u`, then an `if` that holds `unreachable`.
+  expect(plain(c.ucCode, 0, c.ucCode.length).includes(" 79 4 64 0 11 ")).toBeTrue()
 })
 
 it("tells a table slot from a large number", () => {

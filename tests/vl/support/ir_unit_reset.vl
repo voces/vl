@@ -1,0 +1,70 @@
+// Prints "same" where a module of units starts afresh (`compiler/ir_unit.vl:unitsOpen`): whatever this
+// instance compiled before, its code, helpers and heap types are the same. `ir_unit.test.vl` runs it
+// as a program, because a test file that holds the whole compiler runs out of memory.
+
+import { compileSrc, srcPush, srcReset } from "../../../compiler/driver"
+import { Rhs, irNodeNew, irVarNew, ovOf } from "../../../compiler/ir"
+import { UnitTypes, repMint, runtimeType } from "../../../compiler/ir_unit"
+import {
+  unitCode,
+  unitHelpers,
+  unitNew,
+  unitTypes,
+} from "../../../compiler/ir_unit"
+import { unitsOpen } from "../../../compiler/ir_unit"
+
+function compile(src: string): i32 {
+  srcReset()
+  for i in 0 until src.length { srcPush(src[i]) }
+  return compileSrc()
+}
+
+// The module of one function that joins two strings and takes the sum's length and one byte.
+function unit(): string {
+  unitsOpen(1)
+  const i = repMint({ rpK: "i32", rpPacked: 0 })
+  const s = repMint({ rpK: "str", rpPacked: 0 })
+  runtimeType("closure")
+  const f = unitNew("join", i)
+  f.irParams = [irVarNew(f, s, -1, "param", 0), irVarNew(f, s, -1, "param", 1)]
+  const put = (r: i32, x: Rhs) => {
+    const t = irVarNew(f, r, -1, "temp", -1)
+    f.irBody.push(irNodeNew(f, { lDst: t, lRhs: x }, -1, r, -1))
+    return ovOf(t)
+  }
+  const j = put(
+    s,
+    {
+      soOp: "concat",
+      soArgs: [ovOf(0), ovOf(1)],
+      soAt: -1,
+      soHoles: [],
+    },
+  )
+  const n = put(i, { llV: j, llAt: -1 })
+  f.irBody.push(irNodeNew(f, { rtHas: true, rtV: n }, -1, i, -1))
+  const c = unitCode(f)
+  if c.ucWhy != "" { return c.ucWhy }
+  const t: UnitTypes = unitTypes()
+  const all = [c.ucCode, t.utEntries]
+  for h in unitHelpers() { all.push(h.thSig, h.thCode) }
+  return all.map((b) => b.map((x) => "\{x}").join(" ")).join("\n")
+}
+
+// What differs from a fresh instance's unit after each compile, or "same".
+function probe(): string {
+  const fresh = unit()
+  // Its records take the heap types the unit's string and closure have.
+  const union = "type U = {a: i32} | {b: string} | {c: f64} | {d: i64} | {e: boolean}\n"
+    + "const u: U = {a: 1}\nif u is {a: i32} { print(u.a) }\n"
+  const maker = "export function mk(): (b: i32) => i32 { return (b) => b }\n"
+  if compile(union + maker) != 0 { return "the program was refused" }
+  if unit() != fresh { return "differs after a compile" }
+  // One that stops at a type error leaves the last one's functions over an empty syntax tree.
+  compile(maker)
+  if compile("const x: i32 = \"s\"\n") != 2 {
+    return "the type error was missed"
+  }
+  return if unit() == fresh { "same" } else { "differs after a type error" }
+}
+print(probe())

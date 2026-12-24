@@ -1,3 +1,5 @@
+import { packedFieldsReset } from "./emit_bytes"
+import { mResetTypeIntern } from "./emit_collect"
 import { mapStrNullKey } from "./ir_val_key"
 import { repStoreReset, repStoreTypeAt } from "./rep_store"
 import { convRowOfKind, isRowOfKind, isRowsReset } from "./ir_eq"
@@ -3983,14 +3985,8 @@ function emitElementSection(n: i32) {
   }
 }
 
-// `emitModule`'s shared-helper index assignment: resets every `gHelp*` index, then gives each
-// helper the program enables the next function index from `helpBase` on. Returns how many it
-// assigned.
-export function assignSharedHelperIndices(helpBase: i32) {
-  // ── shared runtime helpers (module-tail functions) ──
-  // Assigns each enabled helper the next function index after the start fn and the `__log__`
-  // decoder (so no other index shifts), in a fixed order keyed only on type-presence flags —
-  // deterministic per program, so the self-compile fixpoint converges. An enabled-but-uncalled helper costs a few dozen bytes, never correctness.
+// No shared helper has a function index, and no tail helper is asked for.
+function sharedHelpersReset() {
   gHelpStrHash = -1
   gHelpBoxPayload = -1
   gHelpBoxNew = -1
@@ -4009,6 +4005,47 @@ export function assignSharedHelperIndices(helpBase: i32) {
   gHelpStrIndexOf = -1
   gHelpStrOrder = -1
   gHelpF64Rem = -1
+  // The delete family has helpers only in a module that deletes: a map nothing deletes from never
+  // has a dead entry, so it never compacts and no walk resyncs. One compaction helper per map
+  // shape, since each names its shape's heap types.
+  gHelpMapResync = -1
+  gHelpMapCompact = []
+  gHelpInitFail = -1
+  gInitGIdx = []
+  gInitGNames = []
+  gInitGLocs = []
+  gInitReaders = []
+  gHelpRvSync = -1
+  gHelpRvGet = -1
+  gHelpRvLen = -1
+  gHelpViewRoot = -1
+  gHelpAsFail = -1
+  gHelpStrFromBytes = -1
+  gHelpStrFill = -1
+  // Each map store helper takes its functype ordinal and a function index, after every helper
+  // the program enables and before the thunks, when a set site first calls it, so a shape no site
+  // sets costs nothing.
+  gMapSetTyRows = []
+  gMapSetFn = []
+  gTailFnRows = []
+  growRowsReset()
+  eqRepRowsReset()
+  isRowsReset()
+  flatReset()
+  gTailHelpTyN = 0
+  gMapSetTyBase = 0
+  gMapSetFnBase = 0
+  return 0
+}
+
+// `emitModule`'s shared-helper index assignment: gives each helper the program enables the next
+// function index from `helpBase` on. Returns how many it assigned.
+function assignSharedHelperIndices(helpBase: i32) {
+  // ── shared runtime helpers (module-tail functions) ──
+  // Assigns each enabled helper the next function index after the start fn and the `__log__`
+  // decoder (so no other index shifts), in a fixed order keyed only on type-presence flags —
+  // deterministic per program, so the self-compile fixpoint converges. An enabled-but-uncalled helper costs a few dozen bytes, never correctness.
+  sharedHelpersReset()
   let nHelpers = 0
   // The float remainder helper, last for the reason its neighbour above gives: no
   // existing helper index moves in a program without one. It is the first helper gated on
@@ -4017,17 +4054,7 @@ export function assignSharedHelperIndices(helpBase: i32) {
     gHelpF64Rem = helpBase + nHelpers
     nHelpers = nHelpers + 1
   }
-  // The delete family, last for the same reason, and only in a module that deletes: a
-  // map nothing deletes from never has a dead entry, so it never compacts and no walk resyncs.
-  // One compaction helper per map shape, since each names its shape's heap types.
-  gHelpMapResync = -1
-  gHelpMapCompact = []
   // The read-before-init trap, last for the same reason.
-  gHelpInitFail = -1
-  gInitGIdx = []
-  gInitGNames = []
-  gInitGLocs = []
-  gInitReaders = []
   if gInitAny {
     gHelpInitFail = helpBase + nHelpers
     nHelpers = nHelpers + 1
@@ -4055,9 +4082,6 @@ export function assignSharedHelperIndices(helpBase: i32) {
     svd = svd + 1
   }
   // The record-list views, after them: a sync, an element and a length helper.
-  gHelpRvSync = -1
-  gHelpRvGet = -1
-  gHelpRvLen = -1
   if rvWanted() {
     gHelpRvSync = helpBase + nHelpers
     gHelpRvGet = helpBase + nHelpers + 1
@@ -4068,26 +4092,22 @@ export function assignSharedHelperIndices(helpBase: i32) {
   // helper per destination row. They follow the scalar views, whose makers they call.
   nHelpers = nHelpers + nvReserve(helpBase + nHelpers)
   // The view root, after every view family.
-  gHelpViewRoot = -1
   if svDstOn(0) || svDstOn(1) || gHelpRvSync >= 0 || nvDsts.length > 0 {
     gHelpViewRoot = helpBase + nHelpers
     nHelpers = nHelpers + 1
   }
   // The `as!` reason (SP-056), after them.
-  gHelpAsFail = -1
   if gNeedsAsFail {
     gHelpAsFail = helpBase + nHelpers
     nHelpers = nHelpers + 1
   }
   nHelpers = idxFailAssign(helpBase + nHelpers) - helpBase
   // `__str_from_bytes__`, after them.
-  gHelpStrFromBytes = -1
   if gNeedsStrFromBytes {
     gHelpStrFromBytes = helpBase + nHelpers
     nHelpers = nHelpers + 1
   }
   // `__str_fill__`, after them, only when the pool has a segment to fill from.
-  gHelpStrFill = -1
   if gStrFillSeg >= 0 {
     gHelpStrFill = helpBase + nHelpers
     nHelpers = nHelpers + 1
@@ -4097,19 +4117,6 @@ export function assignSharedHelperIndices(helpBase: i32) {
   const hxRes: i32[] = []
   for hs in hxSlots { hxRes.push(abiResultKind(hs, fnOwnResultKind(hs))) }
   nHelpers = nHelpers + hostHelpersPlan(helpBase + nHelpers, hxSlots, hxRes)
-  // Each map store helper takes its functype ordinal and a function index, after every helper
-  // above and before the thunks, when a set site first calls it, so a shape no site sets costs
-  // nothing.
-  gMapSetTyRows = []
-  gMapSetFn = []
-  gTailFnRows = []
-  growRowsReset()
-  eqRepRowsReset()
-  isRowsReset()
-  flatReset()
-  gTailHelpTyN = 0
-  gMapSetTyBase = 0
-  gMapSetFnBase = 0
   return nHelpers
 }
 
@@ -4984,6 +4991,15 @@ export function emitProgramReset(rootIx: i32) {
   // Every module's per-compile scalars back to their declared values (lane L7).
   emitStateReset()
   repStoreReset()
+  // What `emitModule` fills by heap type, function position or helper: a unit's module (`ir_unit.vl`)
+  // never runs the passes that fill these again.
+  fnStmts = []
+  mResetTypeIntern()
+  vidHeapsReset()
+  vidResvReset()
+  packedFieldsReset()
+  sharedHelpersReset()
+  synthReset()
   tailStmtValueFn = stmtIsTailValue
   ifTailSummaryReset()
   elabCallOwnersReset()

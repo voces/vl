@@ -14,7 +14,8 @@ the size at its start.
 `compiler/ir_unit.vl` is the one door. A producer imports it, `ir.vl` and `rep_store.vl`, and
 nothing of the checker or the emitter. For one module:
 
-1. `unitsOpen(base)` starts it; shared helpers take function indexes from `base` up.
+1. `unitsOpen(base)` starts it, through the reset every program's emit starts with
+   (`compiler/emit_sections.vl:emitProgramReset`); shared helpers take function indexes from `base` up.
 2. `repMint` gives a rep's id from its content. A rep that holds itself is asked for first
    (`repReserve`) and filled later (`repSet`), which fails where the content already has an id. Its
    content names its own id, so the producer keeps one reservation per such type.
@@ -58,7 +59,8 @@ A new producer's output depending on a checker type, a syntax node or an earlier
 
 `tests/vl/ir_unit.test.vl` builds a module by hand and runs it: loops, records, lists, strings, a
 record that holds itself, tests and casts, and calls through a function value. It also lowers two
-functions in both orders and compares their code by name.
+functions in both orders and compares their code by name, and runs `support/ir_unit_reset.vl`, which
+compiles programs first and compares the unit after them with a fresh one.
 
 ## Status and gaps
 
@@ -67,4 +69,7 @@ functions in both orders and compares their code by name.
   in a string's hole. A producer writes them as raw operations, or widens the list with a test.
 - A `u8[]` is held on the runtime's own types (`runtimeType`). A list of `i8`, `i16`, atoms or
   `boolean | null` is refused.
+- `%` over floats and a string made from bytes are refused: their helpers are reserved by a scan of a
+  whole program.
+- A failing list index traps without saying which index it was.
 - No unit is inlined into another, and the whole-program passes of `-O` skip units.
