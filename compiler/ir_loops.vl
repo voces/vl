@@ -17,7 +17,6 @@ import {
   SBlock,
   SBr,
   SEffect,
-  SIf,
   SLet,
   SLoop,
   irNodeNew,
@@ -26,11 +25,10 @@ import {
   irVarNew,
   oiOf,
   ovOf,
-  repPrim,
   sIf,
 } from "./ir"
 import { RunCopy, copyRereads, copyRun, copySpans } from "./ir_copy"
-import { CopyFact, letRhsIn } from "./ir_loop_copy"
+import { CopyFact, irLoopStep, irLoopTest, letRhsIn } from "./ir_loop_copy"
 import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
 
 // The most trips, and the most statements summed over every copy, a loop is written out at.
@@ -61,7 +59,7 @@ export type LoopSite = {
 export type WriteOut = "no" | "small" | "kept" | "always"
 
 // The statements that stand for a rolled loop in the block its exits leave. `body` is its exit test
-// after nothing but lets, the source body, from `end` the step, and the back edge; `before` is what
+// (`irLoopTest`), the source body, from `end` the step, and the back edge; `before` is what
 // runs before it, which a limit may be added to.
 export function irLoopWrite(
   w: LoopSite,
@@ -72,10 +70,8 @@ export function irLoopWrite(
 ): i32[] {
   const f = w.lsF
   const out: i32[] = []
-  let at = 0
-  while f.irNodes[body[at]] is SLet { at = at + 1 }
-  const run = body.slice(at + 1, end)
-  const trips = if how == "no" { null } else { constTrips(w, before, body, at) }
+  const run = body.slice(2, end)
+  const trips = if how == "no" { null } else { constTrips(w, before, body) }
   // A rolled loop that ends past the range never leaves by its test.
   if trips != null && (how != "kept" || trips.ctEnd != null) {
     const cap = if how == "always" { -1 } else { UNROLL_MAX_NODES }
@@ -87,9 +83,9 @@ export function irLoopWrite(
       return out
     }
   }
-  const shape = irLoopShape(f, body, w.lsTop)
-  const ex = f.irNodes[body[at]]
-  const test = if ex is SIf && ex.siCond is OVar { ex.siCond.ov } else { -1 }
+  const shape = irLoopShape(f, body, w.lsTop, w.lsOut)
+  const l = f.irNodes[body[0]]
+  const test = if l is SLet { l.lDst } else { -1 }
   if shape is CopyFact { copyPrologue(w, out, shape, test) }
   if shape is UnrollFact {
     unrolledMain(w, before, out, shape, run, test, end < body.length - 3)
@@ -168,46 +164,30 @@ function runCost(w: LoopSite, ids: i32[], v: i32, calls: boolean): i32 {
 // The values a loop's variable takes, and the one it ends at, null past the i32 range.
 type ConstTrips = { ctVar: i32, ctVals: i32[], ctEnd: Opnd | null }
 
-// The trips of loop body `body`, whose exit test is its statement `at`, when its start, bound and
-// step are constants and there are at most `UNROLL_MAX_TRIPS`; else null.
+// The trips of loop body `body`, when its start (last set in `before`), bound and step are
+// constants and there are at most `UNROLL_MAX_TRIPS`; else null.
 function constTrips(
   w: LoopSite,
   before: i32[],
   body: i32[],
-  at: i32,
 ): ConstTrips | null {
   const f = w.lsF
-  if at != 1 || body.length < 5 { return null }
-  const ex = f.irNodes[body[at]]
-  const set = f.irNodes[body[body.length - 2]]
-  if !(ex is SIf) || !(set is SAssign) { return null }
-  const go = if ex.siThen.length == 0 && ex.siElse.length == 1 { f.irNodes[ex.siElse[0]] } else { null }
-  if !(go is SBr) || go.brLabel != w.lsOut { return null }
-  const test = letRhsIn(f, body, at, ex.siCond)
-  const step = letRhsIn(f, body, body.length, set.asSrc)
-  if !(test is RPrimOp) || !(step is RPrimOp) || step.poOp != "add" {
-    return null
-  }
-  const v = test.poArgs[0]
-  const to = test.poArgs[1]
-  const by = step.poArgs[1]
-  const x = step.poArgs[0]
-  if !(v is OVar) || !(to is OImm) || !(by is OImm) || !(x is OVar) {
-    return null
-  }
-  if repPrim(f.irVars[v.ov].vRep) != "i32" { return null }
-  const from = lastSet(f, before, v.ov)
-  if set.asDst != v.ov || x.ov != v.ov || !(from is OImm) || by.oiBits == 0 {
-    return null
-  }
+  const t = irLoopTest(f, body, w.lsTop, w.lsOut)
+  const v = if t == null { -1 } else { t.ltVar }
+  const by = if t == null { null } else { irLoopStep(f, body, v) }
+  const from = lastSet(f, before, v)
+  if t == null || !(from is OImm) || by == null || by == 0 { return null }
+  const end = t.ltBound
+  if !(end is OImm) { return null }
+  const to = end.oiBits as% i32
   const vals: i32[] = []
-  let i = from.oiBits
+  let i = from.oiBits as% i32 as i64
   while true {
-    const more = match test.poOp {
-      "lt" => i < to.oiBits
-      "le" => i <= to.oiBits
-      "gt" => i > to.oiBits
-      "ge" => i >= to.oiBits
+    const more = match t.ltOp {
+      "lt" => i < to
+      "le" => i <= to
+      "gt" => i > to
+      "ge" => i >= to
       _ => {
         return null
       }
@@ -215,10 +195,10 @@ function constTrips(
     if !more { break }
     if vals.length == UNROLL_MAX_TRIPS { return null }
     vals.push(i as% i32)
-    i = i + by.oiBits
+    i = i + by
   }
   return {
-    ctVar: v.ov,
+    ctVar: v,
     ctVals: vals,
     ctEnd: if i == i as% i32 as i64 { oiOf(from.oiRep, i) } else { null },
   }

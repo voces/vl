@@ -37,8 +37,8 @@ the size at its start.
 `RRawOp` `ref.test` and `ref.cast` on the target rep's heap. A function value is a struct holding a
 table slot, called with `RCallRef`; the slot is an `RRel` with `rlSlot`.
 
-**Loops.** A counting loop is an `SBlock` of one `SLoop` whose body is lets, `if test {} else { br
-out }`, the source body, and last `t = v + k`, `v = t` and the branch back. `v` is a local, set right
+**Loops.** A counting loop is an `SBlock` of one `SLoop` whose body is the let of its test, `if test
+{} else { br out }`, the source body, and last `t = v + k`, `v = t` and the branch back. `v` is a local, set right
 before the block, and a bound that is not a constant is a local or a parameter. A `continue` leaves a
 block around the source body. Only that shape has its known turns written out or runs several turns a
 test; any other loop stays as written. For a walk over a list of constants the producer hands the

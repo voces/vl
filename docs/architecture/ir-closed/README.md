@@ -74,8 +74,8 @@ order:
    read, a `length`, or an argument whose parameter is used only so. An argument is followed into
    the declared function its call names, through every arena call that holds it; a call that picks
    its function at run time, one in a generic body, or one that names no declared function keeps the
-   walk rolled. So does another unroll's copy around it, which keeps the two budgets from
-   multiplying. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
+   walk rolled. A loop around a written-out one counts its copies, so the limits don't multiply. Loops
+   stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
    bottom-tested form makes the back-edge conditional, which costs Cranelift a register shuffle and
    a spill per edge (up to 2.4x slower under wasmtime) and is neutral on V8, so emitting it would
    move that penalty into the default build. A constant range bound is written as an immediate in
@@ -333,9 +333,9 @@ an un-annotated binding, an `if` joined before its delivery, a record stored int
 string or list read into a wider union, until the solve types the read from the map's values.
 
 Whether a range loop's end is a constant has two producers:
-`compiler/check_range_var.vl:constRangeParts` decides the full unroll, and
+`compiler/check_range_var.vl:constRangeParts` gives the ends of a loop written out, and
 `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ on a
-local `const` and on one naming another `const`, until the rolled loop reads the first. A vector lane's
+local `const`, on one naming another `const`, and on the literal `-2147483648`, until the rolled loop reads the first. A vector lane's
 immediate and a constant list's elements (`compiler/const_walk.vl:constListVals`) read `rangeConstIs`
 too. Whose list a walk reads (`globalLetOfRead`) is the legacy emitters' test, until the builder owns it.
 

@@ -60,29 +60,37 @@ export type RunCopy = {
 // Copies statements `ids` of `cp.cpFrom` into `f`, onto `out`, each a kind `irRhsWith` rebuilds.
 export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
   const e = cp.cpFrom
+  // What a bounds check leaves the access after it: its index, and a store's value where that too
+  // is the variable.
   let held: Opnd | null = null
+  let heldSrc: Opnd | null = null
   for id, j in ids {
     const n = e.irNodes[id]
     // A bounds check and the access after it share one `v + k`, as the bounds-check pass needs.
     const access = n is SListSet || n is SLet && n.lRhs is RListGet
-    let sum = if access { held } else { null }
+    const pair = if access { held } else { null }
+    const pairSrc = if access { heldSrc } else { null }
     held = null
+    heldSrc = null
+    let reads = 0
     const g = (o: Opnd): Opnd => {
       if !(o is OVar) || o.ov < 0 { return o }
       if o.ov != cp.cpV { return cp.cpVar[o.ov] ?? o }
       const as = cp.cpAs
       if as != null { return as }
       if cp.cpK == 0 { return o }
-      const had = sum
-      if had != null && !(n is SLet && n.lRhs is RPrimOp) { return had }
-      const s = sumNew(
-        f,
-        cp,
-        if n is SBoundsCheck && j + 1 < ids.length { ids[j + 1] } else { id },
-        had != null,
-        out,
-      )
-      sum = s
+      reads = reads + 1
+      if pair != null && reads == 1 { return pair }
+      if pairSrc != null { return pairSrc }
+      if !(n is SBoundsCheck) || j + 1 >= ids.length {
+        return sumNew(f, cp, id, reads, out)
+      }
+      const s = sumNew(f, cp, ids[j + 1], 1, out)
+      const to = e.irNodes[ids[j + 1]]
+      if to is SListSet && to.lsSrc is OVar && to.lsSrc.ov == cp.cpV {
+        heldSrc = sumNew(f, cp, ids[j + 1], 2, out)
+      }
+      held = s
       return s
     }
     // What a statement yields waits on the stack: each copy has its own, unless it is declared.
@@ -109,13 +117,19 @@ export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
         continue
       }
     }
-    if n is SBr && !cp.cpLab.has(n.brLabel) && cp.cpAs == null && cp.cpK != 0 {
+    if n is SBr
+      && (cp.cpLab[n.brLabel] ?? -1) < 0
+      && cp.cpAs == null
+      && cp.cpK != 0 {
       // A branch out of the copy leaves the variable at the trip it was.
       const a: IrNode = { asDst: cp.cpV, asSrc: g(ovOf(cp.cpV)) }
       out.push(irNodeNew(f, a, -1, e.irNodeRep[id], e.irNodeAt[id]))
     }
+    // A label is the copy's only inside its own statement.
+    const own = if n is SBlock { [n.bkLabel] } else if n is SLoop { [n.lpLabel] } else if n is SForIn { [n.xfBrk, n.xfCont] } else { [] }
+    const was = own.map((l) => cp.cpLab[l] ?? -1)
     const c = nodeWith(f, cp, n, w, g)
-    if n is SBoundsCheck { held = sum }
+    for l, i in own { cp.cpLab[l] = was[i] }
     const to = irNodeNew(f, c, e.irNodeTy[id], e.irNodeRep[id], e.irNodeAt[id])
     cp.cpNode[id] = to
     const site = e.irSiteArmAt[id]
@@ -168,8 +182,9 @@ function nodeWith(
   if n is SReturn { return { rtHas: n.rtHas, rtV: g(n.rtV) } }
   if n is SDrop { return { dpV: g(n.dpV) } }
   if n is SBr {
+    const to = cp.cpLab[n.brLabel] ?? -1
     return {
-      brLabel: cp.cpLab[n.brLabel] ?? n.brLabel,
+      brLabel: if to >= 0 { to } else { n.brLabel },
       brHas: n.brHas,
       brVal: g(n.brVal),
     }
@@ -283,24 +298,18 @@ export function irVarLike(f: IrFn, v: i32, g: IrFn, w: i32) {
   if g.irPushRecv.has(w) { f.irPushRecv[v] = true }
 }
 
-// Lets `v + k` of copy `cp` for original node `id`, before the values `id`'s later operands are built
-// from, since the stack holds operands in the order they were made; last in `out` where `last`.
-function sumNew(
-  f: IrFn,
-  cp: RunCopy,
-  id: i32,
-  last: boolean,
-  out: i32[],
-): Opnd {
+// Lets `v + k` of copy `cp` for the `nth` read of `v` by original node `id`, before what builds the
+// operands after that read: the stack holds operands in the order they were made.
+function sumNew(f: IrFn, cp: RunCopy, id: i32, nth: i32, out: i32[]): Opnd {
   const n = f.irNodes[id]
   const r = rhsOf(n)
   const os = if r != null { irRhsOpnds(r) } else if n is SListSet { [n.lsV, n.lsIx, n.lsSrc] } else if n is SSetField { [n.sfV, n.sfSrc] } else { [] }
-  let past = false
+  let seen = 0
   let to = out.length
   for o in os {
-    if !(o is OVar) || last { continue }
-    if o.ov == cp.cpV { past = true }
-    else if past { to = treeStart(f, cp.cpVar[o.ov] ?? o, out, to) }
+    if !(o is OVar) { continue }
+    if o.ov == cp.cpV { seen = seen + 1 }
+    else if seen >= nth { to = treeStart(f, cp.cpVar[o.ov] ?? o, out, to) }
   }
   const x = f.irVars[cp.cpV]
   const t = ovOf(irVarNew(f, x.vRep, x.vTy, "temp", -1))
@@ -318,14 +327,15 @@ function sumNew(
   return t
 }
 
-// The first position in `out`, at most `to`, of the lets that build operand `o`.
+// The first position in `out`, at most `to`, of the statements that build operand `o`.
 function treeStart(f: IrFn, o: Opnd, out: i32[], to: i32): i32 {
   let k = out.length - 1
   while o is OVar && k >= 0 {
     const l = f.irNodes[out[k]]
-    if l is SLet && l.lDst == o.ov {
+    if l is SLet && l.lDst == o.ov || irOutVarOf(l) == o.ov {
       let first = if k < to { k } else { to }
-      for x in irRhsOpnds(l.lRhs) { first = treeStart(f, x, out, first) }
+      const xs = if l is SLet { irRhsOpnds(l.lRhs) } else if l is SIf { [l.siCond] } else { [] }
+      for x in xs { first = treeStart(f, x, out, first) }
       return first
     }
     k = k - 1
