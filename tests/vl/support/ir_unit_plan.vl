@@ -1,0 +1,323 @@
+// Modules built by hand whose functions pass records, each written whole (a plain build) and as `-O`'s
+// plan leaves it (`compiler/ir_unit_store.vl:unitsPlan`). A module's last function is its start.
+
+import { mapIndexed } from "std:array"
+import { bytes, done, own, print_, scalars, start } from "./ir_unit_build"
+import { IrFn, OImm, OStr, Opnd } from "../../../compiler/ir"
+import {
+  PRINTS,
+  UnitSig,
+  repMint,
+  runtimeType,
+  unitOpnds,
+  unitSig,
+  unitsOpen,
+} from "../../../compiler/ir_unit"
+import {
+  KeptUnit,
+  PlanUnit,
+  UnitCallee,
+  UnitLink,
+  UnitNeeds,
+  unitLink,
+  unitLinkOpen,
+  unitLinkRest,
+  unitLinkRuntime,
+  unitLinkType,
+  unitMake,
+  unitStoreNew,
+  unitsPlan,
+} from "../../../compiler/ir_unit_store"
+import { repStoreNote } from "../../../compiler/ir_rep_store"
+import { putSleb, putUleb } from "../../../compiler/wasm_names"
+
+// The reps. `pair` is `{ a: i32, b: i32 }`; `child` extends it; `flags` is `{ a: i32, b: boolean }` on its heap
+// type; `held` is `{ list: i32[], n: i32 }`; `raw` is any reference to a pair, `any` one to any record.
+export type Reps = {
+  i: i32, b: i32, pair: i32, child: i32, flags: i32, held: i32, ints: i32, raw: i32, any: i32, pairN: i32,
+  fn: i32, sig: i32, pairTy: i32, childTy: i32, heldTy: i32,
+}
+export let R: Reps = {
+  i: -1,
+  b: -1,
+  pair: -1,
+  child: -1,
+  flags: -1,
+  held: -1,
+  ints: -1,
+  raw: -1,
+  any: -1,
+  pairN: -1,
+  fn: -1,
+  sig: -1,
+  pairTy: -1,
+  childTy: -1,
+  heldTy: -1,
+}
+
+// A module: the host functions it imports behind the prints, by name with the reps of the result and the
+// parameters; its own functions, the start last; what is in the table, whose functions take an
+// environment first; what the host reaches; and how many globals hold a pair or null.
+export type Case = {
+  hosts: { name: string, sig: () => i32[] }[],
+  funcs: string[],
+  slots: string[],
+  exports: string[],
+  globals: i32,
+  shown: i32[],
+  build: () => IrFn[],
+}
+export const PRINTED = 4
+export function none(funcs: string[], build: () => IrFn[]): Case {
+  return {
+    hosts: [],
+    funcs,
+    slots: [],
+    exports: [],
+    globals: 0,
+    shown: [],
+    build,
+  }
+}
+
+function open(c: Case, optimized: boolean): string[] {
+  const names = [
+    ...PRINTS.slice(0, PRINTED),
+    ...c.hosts.map((h) => h.name),
+    ...c.funcs,
+  ]
+  const globals: string[] = []
+  for g in 0 until c.globals { globals.push("g\{g}") }
+  unitsOpen(
+    {
+      umImports: PRINTED + c.hosts.length,
+      umFuncs: names,
+      umGlobals: globals,
+      umSlots: c.slots,
+      umExports: c.exports.map((x) => names.indexOf(x)),
+      umHostGlobals: c.shown,
+      umIntText: -1,
+      umMapDeletes: false,
+      umOptimized: optimized,
+    },
+  )
+  scalars()
+  const i = repMint({ rpK: "i32", rpPacked: 0 })
+  const b = repMint({ rpK: "bool", rpPacked: 0 })
+  const record = (fields: i32[], key: i32) => repMint({ rrFields: fields, rrVariant: false, rrHeapKey: key })
+  const pair = record([i, i], 1)
+  const pairTy = own("pair", pair, "80 0 95 2 127 1 127 1")
+  const child = record([i, i], 2)
+  const childTy = own("child", child, "80 1 \{pairTy} 95 2 127 1 127 1")
+  const flags = record([i, b], 3)
+  repStoreNote(flags, pairTy, -1)
+  const ints = repMint({ rlsElem: i })
+  repStoreNote(ints, runtimeType("i32[]"), runtimeType("i32[] numbers"))
+  const held = record([ints, i], 4)
+  const heldTy = own(
+    "held",
+    held,
+    "80 0 95 2 99 \{runtimeType("i32[]")} 1 127 1",
+  )
+  const raw = repMint({ rwHeap: pairTy, rwNull: true })
+  const any = repMint({ rwHeap: -21, rwNull: true })
+  const pairN = repMint({ rnInner: pair, rnDisc: 1 })
+  repStoreNote(pairN, pairTy, -1)
+  const fn = repMint({ rcParams: [pair], rcRet: i, rcVoid: false })
+  repStoreNote(fn, runtimeType("closure"), -1)
+  const sig = own("sig", any, "96 2 99 107 99 \{pairTy} 1 127")
+  repStoreNote(any, -1, -1)
+  R = {
+    i,
+    b,
+    pair,
+    child,
+    flags,
+    held,
+    ints,
+    raw,
+    any,
+    pairN,
+    fn,
+    sig,
+    pairTy,
+    childTy,
+    heldTy,
+  }
+  return names
+}
+
+export function needs(f: IrFn, names: string[]): UnitNeeds {
+  const reps: i32[] = []
+  const see = (r: i32) => {
+    if !reps.includes(r) { reps.push(r) }
+  }
+  for v in f.irVars { see(v.vRep) }
+  for r in f.irNodeRep { see(r) }
+  for n in f.irNodes {
+    for o in unitOpnds(n) {
+      see(if o is OImm { o.oiRep } else if o is OStr { o.osRep } else { R.i })
+    }
+  }
+  return {
+    unDigest: f.irName,
+    unMapDeletes: false,
+    unParams: f.irParams.map((p) => f.irVars[p].vRep),
+    unRet: f.irRetRep,
+    unStorage: reps.map((r) => { usType: "rep", usRep: r }),
+    unGlobals: f.irGlobalSym.map((s) => { usType: "g\{-2 - s}", usRep: R.pairN }),
+    unTypes: ["pair", "child", "held", "sig"],
+    unCallees: mapIndexed(
+      f.irSigFn,
+      (at, i): UnitCallee => {
+        ulName: names[at],
+        ulParams: f.irSigParams[i],
+        ulRet: f.irSigRet[i],
+        ulNever: false,
+      },
+    ),
+  }
+}
+
+// The parts of a module's bytes: a value's type, a function's, a name, an index and a section.
+function valued(l: UnitLink, to: u8[], r: i32) {
+  if r == R.i || r == R.b {
+    to.push(127)
+  } else if r == R.any {
+    to.push(99, 107)
+  } else {
+    const at = if r == R.held { unitLinkType(l, "held") } else if r == R.child { unitLinkType(l, "child") } else if r == R.ints { unitLinkRuntime(l, "i32[]") } else { unitLinkType(l, "pair") }
+    to.push(99)
+    putSleb(to, at)
+  }
+}
+function typed(l: UnitLink, s: UnitSig): u8[] {
+  const t: u8[] = [96]
+  for rs in [s.sgParams, s.sgResults] {
+    putUleb(t, rs.length)
+    for r in rs { valued(l, t, r) }
+  }
+  return t
+}
+function name(s: string): u8[] { return [s.length as% u8, ...s.bytes()] }
+function typeAt(i: i32): u8[] {
+  const b: u8[] = []
+  putUleb(b, i)
+  return b
+}
+function section(m: u8[], id: i32, count: i32, parts: u8[][]) {
+  const b: u8[] = []
+  putUleb(b, count)
+  for p in parts { b.push(...p) }
+  m.push(id as% u8)
+  putUleb(m, b.length)
+  m.push(...b)
+}
+
+// The module of `c`, how many of its functions pass or return a record as its fields, or why there is
+// none.
+export type Made = { why: string, bytes: u8[], split: i32 }
+export function made(c: Case, optimized: boolean): Made {
+  const names = open(c, optimized)
+  const fs = c.build()
+  const store = unitStoreNew()
+  const us: PlanUnit[] = fs.map((f) => ({ puFn: f, puNeeds: needs(f, names) }))
+  const out: Made = { why: "", bytes: [], split: 0 }
+  const wide = fs.map((f) => unitSig(f))
+  if optimized { out.why = unitsPlan(store, us) }
+  if out.why != "" { return out }
+  for f, i in fs {
+    const s = unitSig(f)
+    if s.sgParams != wide[i].sgParams || s.sgResults != wide[i].sgResults {
+      out.split = out.split + 1
+    }
+  }
+  const kept: KeptUnit[] = us.map((u) => unitMake(store, u.puFn, u.puNeeds))
+  const l = unitLinkOpen(store)
+  const code = kept.map((u) => unitLink(l, u))
+  const last = fs.length - 1
+  const sigs = [bytes("96 1 127 0"), bytes("96 0 0")]
+  for h in c.hosts {
+    const s = h.sig()
+    sigs.push(typed(l, { sgParams: s.slice(1, s.length), sgResults: [s[0]] }))
+  }
+  for f, i in fs {
+    sigs.push(if i == last { bytes("96 0 0") } else { typed(l, unitSig(f)) })
+  }
+  const slotTy = unitLinkType(l, "sig")
+  const globals: u8[][] = []
+  for _g in 0 until c.globals {
+    const g: u8[] = []
+    valued(l, g, R.pair)
+    g.push(1, 208)
+    putSleb(g, unitLinkType(l, "pair"))
+    g.push(11)
+    globals.push(g)
+  }
+  const rest = unitLinkRest(l)
+  out.why = l.ukWhy
+  if l.ukWhy != "" { return out }
+  for g in rest.urGlobals { globals.push(g.lgEntry) }
+
+  const m = bytes("0 97 115 109 1 0 0 0")
+  const n = rest.urTypes.length
+  const group: u8[] = [78]
+  putUleb(group, n)
+  section(
+    m,
+    1,
+    1 + sigs.length + rest.urHelpers.length,
+    [group, ...rest.urTypes, ...sigs, ...rest.urHelpers.map((h) => h.lhSig)],
+  )
+  const host = c.hosts.length
+  const asked = mapIndexed(names.slice(0, PRINTED + host), (x, i): u8[] => {
+    const t = if i < 3 { n } else if i == 3 { n + 1 } else { n + 2 + i - PRINTED }
+    return [
+      ...name("imports"),
+      ...name(x),
+      0,
+      ...typeAt(if c.slots.includes(x) { slotTy } else { t }),
+    ]
+  })
+  section(m, 2, asked.length, asked)
+  const all = fs.length + rest.urHelpers.length
+  const kinds: u8[][] = []
+  for i in 0 until all {
+    const tabled = i <= last && c.slots.includes(c.funcs[i])
+    kinds.push(typeAt(if tabled { slotTy } else { n + 2 + host + i }))
+  }
+  section(m, 3, all, kinds)
+  if c.slots.length > 0 { section(m, 4, 1, [[112, 0, c.slots.length as% u8]]) }
+  if globals.length > 0 { section(m, 6, globals.length, globals) }
+  section(
+    m,
+    7,
+    c.exports.length + c.shown.length,
+    [
+      ...c.exports.map((x): u8[] => [...name(x), 0, names.indexOf(x) as% u8]),
+      ...c.shown.map((g): u8[] => [...name("g\{g}"), 3, g as% u8]),
+    ],
+  )
+  section(m, 8, names.length - 1, [])
+  if c.slots.length > 0 {
+    section(
+      m,
+      9,
+      1,
+      [
+        [0, 65, 0, 11, c.slots.length as% u8],
+        c.slots.map((s) => names.indexOf(s) as% u8),
+      ],
+    )
+  }
+  section(m, 10, all, [...code, ...rest.urHelpers.map((h) => h.lhCode)])
+  out.bytes = m
+  return out
+}
+
+// The start function, which prints what each of `values` answers.
+export function startOf(values: (() => Opnd)[]): IrFn {
+  start("start", repMint({ nvNever: true }))
+  for v in values { print_(0, v()) }
+  return done()
+}

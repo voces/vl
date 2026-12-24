@@ -36,7 +36,9 @@ is narrowed to, where the destination holds a member under another tag; delivere
 One rule decides the row of an un-annotated list or map: every store into it (a `Map()` store, a
 list-literal element, an index store through its binding) contributes the stored value's build.
 Agreeing builds are the container's row, and builds that land apart refuse at their own row; a
-map-only rule beside a list rule would be two producers of one fact.
+map-only rule beside a list rule would be two producers of one fact. A `Map` call that writes its
+type arguments has that type, as an annotated binding does: no reader changes it, and a value stored
+into it is typed at the written value type.
 
 **Lists.**
 
