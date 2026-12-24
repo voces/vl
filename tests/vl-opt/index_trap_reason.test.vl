@@ -5,7 +5,14 @@
 import { expect, fail, it, toEqual } from "std:test"
 import { split, startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { build, env, scratchDir, vl, writeIn } from "../vl/support/harness"
+import {
+  binaryen,
+  env,
+  scratchDir,
+  vl,
+  vlEnv,
+  writeIn,
+} from "../vl/support/harness"
 import { exportEntries, moduleBytes } from "../vl/support/wasm"
 
 type Case = { name: string, xs: string, body: string }
@@ -77,16 +84,19 @@ const RUNS: string[][] = [
   ["-O3", "--engine=node"],
 ]
 
-function stderrOf(args: string[]): string {
+// The stderr of the compiler under test, run with the pinned `wasm-opt`; it must exit `code`.
+function stderrExit(args: string[], code: i32): string {
   const all = args.slice(0)
   all.push("--compiler")
   all.push(env("VL_COMPILER_WASM"))
-  const r = vl(all)
-  if r.code != 1 {
-    fail("want exit 1, got \{r.code}\n" + decodeUtf8Lossy(r.stderr))
+  const r = vlEnv(all, [{ name: "VL_WASM_OPT", value: binaryen("wasm-opt") }])
+  if r.code != code {
+    fail("want exit \{code}, got \{r.code}\n" + decodeUtf8Lossy(r.stderr))
   }
   return decodeUtf8Lossy(r.stderr)
 }
+
+function stderrOf(args: string[]): string { return stderrExit(args, 1) }
 
 // Reads through a `readonly` view of a list of another element type, one per view family; the
 // first call keeps a list of the view's own type in the program too.
@@ -187,7 +197,8 @@ it(
   () => {
     const dir = scratchDir("index-trap-exports")
     const has = (src: string, flag: string) => {
-      const wasm = build(writeIn(dir, "m.vl", src), dir + "/m.wasm", [flag])
+      const wasm = dir + "/m.wasm"
+      stderrExit(["build", writeIn(dir, "m.vl", src), "-o", wasm, flag], 0)
       let n = 0
       for e in exportEntries(moduleBytes(wasm)) {
         if startsWith(e.name, "__vl_trap_") { n += 1 }
