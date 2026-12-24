@@ -576,3 +576,66 @@ it(
     }
   },
 )
+
+// A name nothing declares is looked for in the files beside the program, which is checked again only
+// where one of them exports a name the check asked about.
+it(
+  "vl check: a missing name's hint follows the files beside the program",
+  () => {
+    const dir = scratchDir("check-beside")
+    const other = "export function other(): i32 { return 1 }\n"
+    const helper = "export function helper(): i32 { return 1 }\n"
+    const lost = "p.vl: error [1:7] undeclared identifier 'helper'"
+    const said = (spec: string) => lost
+      + " — `helper` is exported by \"\{spec}\"; add `import { helper } from \"\{spec}\"`"
+    writeIn(dir, "p.vl", "print(helper())\n")
+    const steps: { file: string, text: string, want: string }[] = [
+      {
+        file: "lib.vl",
+        text: other,
+        want: lost,
+      },
+      {
+        file: "lib.vl",
+        text: other + helper,
+        want: said("./lib"),
+      },
+      {
+        file: "lib.vl",
+        text: other,
+        want: lost,
+      },
+      {
+        file: "late.vl",
+        text: helper,
+        want: said("./late"),
+      },
+    ]
+    for s in steps {
+      writeIn(dir, s.file, s.text)
+      const r = checkIn(dir, ["p.vl"], [])
+      if !(split(r.err + r.out, "\n").includes(s.want)) {
+        fail("want " + s.want + "\ngot:\n" + r.err + r.out)
+      }
+    }
+    // A near name of an imported module is asked about too, so another file with it is named beside it.
+    writeIn(dir, "far.vl", "export function measure(): i32 { return 1 }\n")
+    writeIn(
+      dir,
+      "q.vl",
+      "import { helper } from \"./late\"\nprint(helper() + padStrat(\"a\"))\n",
+    )
+    const near = "q.vl: error [2:18] undeclared identifier 'padStrat'; did you mean 'padStart'? — `padStart` is exported by "
+    const q = () => {
+      const r = checkIn(dir, ["q.vl"], [])
+      return r.err + r.out
+    }
+    const first = q()
+    if !first.includes(near + "\"std:str\"") { fail("got:\n" + first) }
+    writeIn(dir, "far.vl", "export function padStart(): i32 { return 1 }\n")
+    const then = q()
+    if !then.includes(near + "\"./far\" and \"std:str\"") {
+      fail("got:\n" + then)
+    }
+  },
+)
