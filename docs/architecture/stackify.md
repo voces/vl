@@ -58,7 +58,8 @@ locals that strict ANF adds are a fuel and seed-size cost, never a capability.
   stack: a variable's read before a staged value, or the recovery
   `compiler/ir_lower_ref.vl:lowerValEq` writes after each list operand. A reader that finds its
   value out of order lowers the function once more with no value left on the stack below a
-  statement (`compiler/ir_lower.vl:irLRetry`); a miss after that is an internal compiler error.
+  statement (`compiler/ir_lower.vl:irLRetry`); a miss after that is an internal compiler error,
+  which under `-O` compiles the program again as a plain build ([`refusals`](refusals.md)).
   Deleted by strict ANF.
 - **Legacy tails re-read temps.** A legacy writer that re-derives a temp from its definition
   keeps it at its use on the next try (`compiler/ir_lower.vl:tempsRetry`). Deleted when those tails
