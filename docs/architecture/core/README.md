@@ -25,7 +25,7 @@ don't change when another module does.
 | `fits.vl` | does one type stand in for another, which test may pass, what a slot is to the machine | `compiler/core/fits.vl:heldAlike`, `compiler/core/fits.vl:tests`, `compiler/core/fits.vl:slotKind` |
 | `deliver.vl` | how a value gets to a place | `compiler/core/deliver.vl:deliver` |
 | `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
-| `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation` |
+| `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation`, `compiler/core/annotations.vl:typeOfResult` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:brokenBy` |
 
 One function answers each question. A caller that combines two of them to decide a third is asking
@@ -42,6 +42,16 @@ identity between two tables; `typeKey` is, because it spells a type's content an
 module. A written name is an alias node, kept for messages. `shapeOf` gives a type without its
 names, and two types are the same when their shapes are one handle. A nominal type stands for
 itself; `baseOf` is the one way to what it is made of, and storage, reads and tests all ask it.
+
+**Kept answers.** `membersOf`, `stands`, `tests`, `deliver`, `split` and `join` keep their answers
+in the `Types` table, by handle. An answer rests on the bodies of the names in it, which are set
+before it is asked, and on `knownFits`, so none is ever dropped. No answer rests on what a slot
+holds: a slot whose type is still open has another handle once it is settled. `deliver` also keeps
+the answer for each record of a union, because each arm of a long `match` leaves another union of
+the same records. It doesn't for a record a test showed, whose answer rests on the other members, or
+inside a question still open. Members are found by key, so listing or joining a union costs about
+one step for each member. The first delivery of a union of records asks each record about each
+member of the place.
 
 **Recursive types.** A type's nodes form a graph. The nodes that contain each other are taken as
 one group and split by what tells them apart until nothing does, which is how a minimal automaton
@@ -93,15 +103,20 @@ for the view a test leaves. Every write then asks `brokenBy` at each type its re
 with the type of the value, delivered or not. A test's answer about the value ends at the next write
 that may reach it, so only a slot that is given the whole tested value says it for good. A part's
 type carries no sign of the test, so every part counts as given to such a slot, and a function
-inside counts as called with what its new type takes. Where `deliver` answers `guarded`, the types
-already show the write that would break the value, and the walk judges it there.
+inside counts as called with what its new type takes. `putInto` also keeps the place of a `guarded`
+delivery, unless one member of the slot takes whatever the value's own type may hold. Slots are
+known by type, so a write to another object of that type is refused too. A record is filed under a
+member that takes its own type unguarded where there is one, or a test looks at the value whatever
+member it is filed under.
 
 A module's writes are judged by its own log and the logs of what it imports, at any depth
 ([M7.1](../../spec/modules.md#m7-1)). A module it can't reach never refuses it. Where only an
 importer brings a write and a value together, the importer reports it and names both places.
 
 A literal is delivered part by part: `fresh` is true for the parts that are literals themselves, and
-false for a value that existed before, which can't be built again.
+false for a value that existed before, which can't be built again. Where a union of records takes a
+literal, the types alone choose what each field is built at: a type that takes the field as a value, else one
+it can be built at.
 
 **Several tests.** What tests showed is met: a record that is an `x` and a `y` has the fields of
 both, each at what both say. A type made so stands for the types it was made of, so more tests add
@@ -115,7 +130,9 @@ reference that may be null, or a box. What the program puts in a slot never chan
 **Joins.** `join` keeps the members of its arms, merges records of one field set
 ([T4.10](../../spec/records.md#t4-10)), and leaves number literals open until `settle` gives them a
 type ([T3.6](../../spec/types.md#t3-6)). A join on recursive records meets its own arms again, so
-each set of arms has a name before its type is built, and a queue builds each set once.
+each set of arms has a name before its type is built, and a queue builds each set once. Of two arms
+that could each be built as the other, the one that can be shared as the other gives way; if neither
+can, they meet part by part.
 
 **Written types.** A declaration's node exists before its body is read, so a body can name it. A
 step that needs a body not read yet waits, and a check that needs a finished type waits until no
@@ -156,12 +173,14 @@ slot its values are read into is given too, and a record brings the slots inside
 - `tests/vl/core/` has a test for each rule, with the spec's own examples.
 - `tests/vl/core/laws.test.vl` holds these laws on random types, recursive ones included: one type
   spelled two ways has one key in two tables; what goes in two steps goes in one; a join takes each
-  arm, in any order; a test leaves each member on a side; a value delivered in place keeps its
-  storage, with random layouts put in the table; `slotKind` agrees with the rep, whatever the table
-  holds; a record is each member of a union it fits, in any order; tests of one value add up, in any
-  order; `brokenBy` finds every write that breaks a value a test found, by either name, and in the
-  records, containers and functions inside; and storage that doesn't depend on the program is the
-  same with any table.
+  arm, in any order; a record from a slot joins as the record the slot is written at; a test leaves
+  each member on a side; a value delivered in place keeps its storage, with random layouts put in
+  the table; no answer depends on what was asked or put in a slot before it; a literal's field is
+  built at a type that takes it as a value, if one does; `slotKind` agrees with the rep, whatever
+  the table holds; a record is each member of a union it fits, in any order; tests of one value add
+  up, in any order; `brokenBy` finds every write that breaks a value a test found, by either name,
+  and in the records, containers and functions inside; and storage that doesn't depend on the
+  program is the same with any table.
 - `scripts/lint-self.sh` lints the folder, and `scripts/dead-exports.vl` counts a test as a user of
   an export.
 
@@ -180,7 +199,12 @@ slot its values are read into is given too, and a record brings the slots inside
 - `checked` needs code for the look at the layout, which no walk emits.
 - `Types.knownFits` says whether a declared function fits a function type. Its answer has to be
   final at the first question, also for a function that asks about itself while its body is walked,
-  since every answer is kept.
+  since every answer is kept, those about unions that hold the function too.
+- `orderBy` and `orderedBy` stand in for std's `sort` and `sorted`, which today's compiler refuses in
+  its own source. They go when it no longer compiles this folder.
+- The types can't tell a literal from a value that existed before. In a literal for a union of
+  records, a field that no choice takes as a value counts as a literal. A field can also land at a
+  type that takes it `guarded` where another takes it whole.
 - Each test of a recursive record multiplies the types made by the members of its union: five tests
   of unions of four make about 8,000 nodes.
 - A declared function has no type of its own here, so the logs can't see what it is called with. The
