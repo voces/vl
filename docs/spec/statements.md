@@ -406,8 +406,8 @@ may run the function only where the binding is already initialised.
   ([std.md STD2.7](std.md#std2-7)), so `const t0 = nowMillis()` is not such a run point. An
   `extern` naming a host import that a std module declares is that std function, whoever declares
   it; any other `extern` a program declares counts.
-- Inside a function body, the rule applies the same way to a binding of that body that a local
-  function or closure reads: a `let` with no initialiser ([S2.3](#s2-3)), or a binding declared
+- Inside a block or a function body, the rule applies the same way to a binding declared there that a
+  local function or closure reads or writes: a `let` with no initialiser ([S2.3](#s2-3)), or a binding declared
   below the local function ([S9.1](#s9-1)).
 
 ```vl
@@ -467,7 +467,9 @@ print(g.length)
 
 > Status: partial: a call through a field (`x.g()`) is not a run point, so some programs that would run are refused;
 > where a nested block reuses the name of a `let` with no initialiser, assigning the inner one counts as
-> assigning the outer one, and a function reading an assigned outer one can be refused.
+> assigning the outer one, so a read of the unassigned outer one can trap at run time, and a function that
+> reads the outer one can be refused although it is assigned; a function's write to a `let` declared below
+> it in its block is refused for some types, a union among them.
 
 <a id="s3-3"></a>**S3.3** Two bindings of one name in one scope are refused. A binding in an inner block or
 an inner function may reuse an outer name, and hides the outer binding in its block

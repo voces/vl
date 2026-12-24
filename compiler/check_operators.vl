@@ -1,6 +1,10 @@
 // The type of an operator expression: binary and assignment operators (with a declared
 // operator function), `in`, unary operators, `as` casts and `is` tests.
 
+import { tokAtSuffix } from "./check_getter_effects"
+import { demangleName } from "./check_suggest"
+import { moduleDeclOf } from "./bind"
+import { numKindOfTy } from "./check_join_tail"
 import { demangleSpelling } from "./tyname"
 import { tyIsGradualTerm } from "./check_tp_join"
 import { checkShapeTest } from "./check_shape_tpl"
@@ -27,7 +31,9 @@ import {
   mkLitTy,
   newBrandName,
   nhInnerOpen,
+  numLitUnionBaseTy,
   strLitRecvTy,
+  tyIsLitUnionOrLit,
   tyMentionsErr,
 } from "./check_types"
 import { wsSlotTestNote } from "./check_width"
@@ -103,6 +109,7 @@ import {
   WhileStmt,
   callHasTyArgs,
   castSiteNote,
+  declNameTokOf,
   exprExits,
   i32ToStr,
   mkBinary,
@@ -655,10 +662,13 @@ import {
 import { isWideLitJoin } from "./check_wide_lits"
 import {
   cwBindingWrittenValues,
+  cwIxBuild,
+  cwIxParent,
   cwUseInOtherFrame,
   fnDeclIx,
 } from "./check_write_scan"
 import {
+  declShadowOf,
   identDeclOf,
   listIsOpenOnly,
   listIsTestNote,
@@ -1211,6 +1221,41 @@ function asgTargetIsPlace(n: BinExpr): boolean {
   return false
 }
 
+// Why write `ix` to `at`, spelled `name`, of declared type `t` is refused where a function writes a
+// `let` its block declares below the function: the emitter builds no store of a union but one of
+// literals, of a nullable wide number, or of a nullable or a record whose value is read. "" where it does.
+function lateWriteWhy(ix: i32, at: i32, name: string, t: i32): string {
+  const d = identDeclOf(at)
+  if d < 0 || t < 0 || !(nodeAt(d) is LetDecl) { return "" }
+  if moduleDeclOf(name) == d || nodeTokOf(d) <= nodeTokOf(at) { return "" }
+  const some = nonNullTy(t)
+  const nullable = some != t
+  const st = if some >= 0 { tyAt(some) } else { null }
+  const literals = tyIsLitUnionOrLit(some) || numLitUnionBaseTy(some) >= 0
+  const built = if nullable { !(st is TyUnion) && !(st is TyLit) && numKindOfTy(some) < 3 } else { !(st is TyUnion) || literals }
+  if built && !((nullable || st is TyObj) && valueIsRead(ix)) { return "" }
+  const nm = "`" + demangleName(name) + "`"
+  const o = declShadowOf(d)
+  return "a function above "
+    + nm
+    + tokAtSuffix(declNameTokOf(d))
+    + " writes it, which is not supported for its type `"
+    + tyToStr(t)
+    + "`"
+    + (if built { " where the assignment's value is read" } else { "" })
+    + "; move the declaration above the function"
+    + (if o >= 0 { ", or rename it to write the " + nm + tokAtSuffix(declNameTokOf(o)) } else { "" })
+}
+
+// Whether the value of expression `ix` goes anywhere but a statement or a function's result.
+function valueIsRead(ix: i32): boolean {
+  cwIxBuild()
+  let q = if ix < cwIxParent.length { cwIxParent[ix] } else { -1 }
+  while q >= 0 && nodeAt(q) is Paren { q = cwIxParent[q] }
+  const n = if q >= 0 { nodeAt(q) } else { null }
+  return !(n is Block || n is RetStmt || n is FuncDecl)
+}
+
 // Assignment `n` with left type `lt` and right type `rt`: a `const` or early top-level write,
 // an index store's pin and its write operator, then `checkAssignStore`. Answers the
 // expression's type, `TY_ERR` after an index-write refusal.
@@ -1223,6 +1268,9 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   if tgt is Ident {
     if namedConstDeclOf(n.binLeft) >= 0 {
       tErr("cannot reassign `const` " + tgt.identName, ix)
+    } else {
+      const why = lateWriteWhy(ix, n.binLeft, tgt.identName, lt)
+      if why != "" { tErr(why, n.binLeft) }
     }
     // A top-level write above the declaration would be overwritten by its initializer.
     if daLive.length > 0 && globalBeforeDecl(n.binLeft, tgt.identName) {

@@ -1136,6 +1136,39 @@ function jwBindAfterGuard(
   return jwInsertStmt(blk, at + 1, letIx)
 }
 
+// Whether the rest of `if` `g`'s test, which runs after the type test `siteIx` in it, ends the
+// narrowing of the place.
+function jwTestEnds(g: i32, siteIx: i32, key: string, root: string): boolean {
+  const gi = nodeAt(g)
+  let cur = if gi is IfStmt { gi.ifCond } else { -1 }
+  while cur >= 0 && cur != siteIx {
+    const n = nodeAt(cur)
+    if n is Paren {
+      cur = n.parInner
+    } else if n is Unary {
+      cur = n.unArg
+    } else if n is BinExpr {
+      if jwPolarity(n.binRight, siteIx) != 0 {
+        cur = n.binRight
+      } else {
+        if jwCutTok(n.binRight, key, root) >= 0 { return true }
+        cur = n.binLeft
+      }
+    } else {
+      return false
+    }
+  }
+  return false
+}
+
+// Whether the side of `if` `g` a passing test `siteIx` takes ends the narrowing of the place.
+function jwPassEnds(g: i32, siteIx: i32, key: string, root: string): boolean {
+  const gi = nodeAt(g)
+  if !(gi is IfStmt) { return false }
+  const side = if jwPolarity(gi.ifCond, siteIx) == 1 { gi.ifThen } else { gi.ifElse }
+  return jwCutTok(side, key, root) >= 0
+}
+
 // The first `if` after `siteIx` whose test holds the site with a polarity, or -1: the node
 // `jwArmBlockOf` takes the arm of, and -1 where it meets a polarized loop test first.
 function jwGuardIf(siteIx: i32): i32 {
@@ -1305,19 +1338,20 @@ function jwRewriteSite(siteIx: i32, k: i32): string {
     const tok = nodeTokOf(siteIx)
     const arm = jwArmBlockOf(siteIx)
     const key = jwPlaceKey(recvIx)
-    let armRan = JW_RAN
+    const root = jwKeyRoot(key)
+    const g = if key != "" { jwGuardIf(siteIx) } else { -1 }
+    const testEnds = g >= 0 && jwTestEnds(g, siteIx, key, root)
+    const ends = testEnds || (g >= 0 && jwPassEnds(g, siteIx, key, root))
     // The narrowed binding, prepended to the arm. Only a stable place can carry one; a
     // call result has none, so the test there is a plain boolean. An arm that declares a name of
-    // the place cannot read the place, but may end its narrowing.
-    const root = jwKeyRoot(key)
-    if arm >= 0 && key != "" && jwHides(arm, recvIx) {
-      if jwCutTok(arm, key, root) >= 0 { armRan = JW_ENDED }
-    } else if arm >= 0 && key != "" {
+    // the place cannot read the place, and one the test ended the narrowing before reads it as is.
+    if arm >= 0 && key != "" && !testEnds && !jwHides(arm, recvIx) {
       jwVarCtr = jwVarCtr + 1
       const vname = "__vljv" + i32ToStr(jwVarCtr)
       jwVarPlaceOf[vname] = key
-      armRan = jwSubstScoped(arm, key, root, vname)
-      if armRan == JW_FAILED { return "internal: deep `is` arm is not a block" }
+      if jwSubstScoped(arm, key, root, vname) == JW_FAILED {
+        return "internal: deep `is` arm is not a block"
+      }
       const cp = jwCopyPlace(recvIx, tok)
       if cp < 0 { return "internal: deep `is` receiver has no copyable place" }
       const gid = nodeTokSet(mkIdent(jwWalkerName(k), -1), tok)
@@ -1329,9 +1363,8 @@ function jwRewriteSite(siteIx: i32, k: i32): string {
         return "internal: deep `is` arm is not a block"
       }
     }
-    // The statements after a guard whose failing arm exits run with the test passed, unless the
-    // arm they follow ended the narrowing.
-    if key != "" && armRan == JW_RAN {
+    // The statements after a guard whose failing arm exits run with the test passed.
+    if key != "" && !ends {
       if !jwBindAfterGuard(siteIx, recvIx, key, k, tok) {
         return "internal: deep `is` guard could not be rewritten"
       }
