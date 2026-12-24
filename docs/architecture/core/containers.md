@@ -122,8 +122,7 @@ the same program without those fields.
 - A map whose keys are records of several layouts is refused, and so is `m[k] += v`.
 - Lists of several types, equality and a value that may be null are refused.
 - Any call ends what is known of a list's length, also one that can't shorten it.
-- `xs + b`, where `xs` starts empty and `b` is a list of small integers, is refused, and so is a use that would
-  raise the element type of an empty list inside a record of a list.
+- `typeof` in a declared type is refused, and so is `typeof` of anything but a variable or a field.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - `made.vl` (`eitherType`, `settled`, `ofKind`, `keepsAll`) and `opens.vl:tell` ask for each form of type by an
