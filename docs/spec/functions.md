@@ -527,7 +527,7 @@ print(widenT({ x: 1 }))
 > Status: partial: at a destination that is not a plain number type, only a name with a type
 > annotation keeps its own type; any other argument takes the destination's. A call above the
 > declaration, of a function with a declared result or through an alias, misses a destination the
-> body assigns to.
+> body assigns to; above a nested function's declaration, it misses every destination.
 
 <a id="t9-5a"></a>**T9.5a** An integer literal passed to a parameter with no annotation is an `i64`,
 where it would be an `i32`, if the body delivers the parameter to an `i64` and no use needs the
@@ -578,10 +578,12 @@ print(r) // prints -2147483648
 
 > Status: partial: a delivery from an arm of an `if`, `match` or `??` does not count. A call above
 > the declaration, of a function with a declared result or through an alias, misses a destination
-> the body assigns to. A literal passed in a recursive call, direct or through another function,
-> stays an `i32`. Where one call needs the `i32`, every call of the function keeps it, and so may
-> another literal whose type must agree with that one's. A width that check accepts and the build
-> cannot yet lower is not taken back.
+> the body assigns to; above a nested function's declaration, it misses every destination. A literal
+> passed in a recursive call, direct or through another function, stays an `i32`. Where one call
+> needs the `i32`, every call of the function keeps it, and so may another literal whose type must
+> agree with that one's. A width that check accepts and the build cannot yet lower is not taken
+> back. Each parameter kept at an `i32` costs some more checks of the whole program, so many of them
+> make a check slow.
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or

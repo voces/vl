@@ -248,9 +248,10 @@ of its holes.
 12. **An integer literal's width.** An integer literal argument binds its hole at `i64` where a
    callee's row is an `i64` or `i64 | null` ([§T9.5a](../../spec/functions.md#t9-5a)). No row
    records a use that needs an `i32`: a refused program is compiled again from its parse with fewer
-   such holes (`compiler/check_literal_width.vl:widthsOwed`). A refused call's one argument is out
-   at once, then all are, then all with an `i64 | null` row binding its hole; from an accepted set a
-   binary search finds the holes that must stay out, each at about log₂ of the holes compiles.
+   such holes (`compiler/check_literal_width.vl:widthsOwed`). First all are out, then all with an
+   `i64 | null` row binding its hole; from an accepted set a binary search finds the holes that must
+   stay out, each at about log₂ of the holes compiles. Its state outlives a compile, so each program
+   resets it, not the per-compile registry.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
