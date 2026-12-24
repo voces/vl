@@ -1,3 +1,9 @@
+import {
+  litNullSkips,
+  litWideAt,
+  litWideNote,
+  litWideNoted,
+} from "./check_literal_width"
 import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
 import {
@@ -99,6 +105,7 @@ import { declTyOf, identTyOf } from "./check_nar_store"
 import {
   calleeFnDeclOf,
   calleeFnOfDecl,
+  fnInCheck,
   identConstDeclOf,
   identDepthOf,
   identFnDeclOf,
@@ -505,9 +512,11 @@ import {
   valueTailSplit,
 } from "./check_num_adopt"
 import {
+  cexEvalAt,
   cexFoldedFrom,
   cexReported,
   cexWideConstNote,
+  lbiIsInlined,
   nlAsgGot,
   nlAsgTgt,
   nlDefaultAnn,
@@ -7107,11 +7116,16 @@ export function dstPreBind(
   a: i32,
   bNames: string[],
   bTys: i32[],
+  own: boolean,
 ): boolean {
   const v = if p >= 0 && p < T.tys.length { tyAt(p) } else { null }
   if !(v is TyVar) || strListHas(bNames, v.tvName) { return false }
-  const d = dstBindTy(p)
-  if d < 0 || dstArgOwnHolds(a, d) { return false }
+  const wide = dstLitWidens(v.tvName, a, own)
+  const d = if wide { TY_I64 } else { dstBindTy(p) }
+  if d < 0 || !wide && dstArgOwnHolds(a, d) { return false }
+  if !wide && nonNullTy(d) == TY_I64 && litNullSkips(a, v.tvName) {
+    return false
+  }
   bNames.push(v.tvName)
   bTys.push(d)
   if a >= 0 {
@@ -7119,6 +7133,37 @@ export function dstPreBind(
     dstArgNote(parenPeelIx(a), d)
   }
   return true
+}
+
+// Whether argument `a` is an integer literal, or a constant expression of literals, that takes the
+// width `i64` at parameter hole `name` (T9.5a): the body delivers the hole to an `i64`, `null` aside,
+// and the program checks there. The body holding the call decides (`own`); its instances' calls
+// read that. A call of the function being checked keeps the literal's own type.
+function dstLitWidens(name: string, a: i32, own: boolean): boolean {
+  if own && !litWideNoted(a) {
+    const d = holeParamDecl(name)
+    let to64 = false
+    for k in bndOwnRows(BND_DST, d) {
+      const b = bndAt(BND_DST, k)
+      if dstRowOf(b, name) && nonNullTy(b.a) == TY_I64 { to64 = true }
+    }
+    if !to64 || i32ListHas(cstrOwnerStack, d) { return false }
+    // Asked once: a later pass reads the literal of a `const` in place of its name.
+    litWideNote(a, if dstLitWritten(a) { name } else { "" }, d)
+  }
+  return litWideAt(a, name)
+}
+
+// Whether `a` is an integer literal or a constant expression of literals, naming no `const`.
+function dstLitWritten(a: i32): boolean {
+  const todo: i32[] = [a]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if nodeAt(x) is Ident || lbiIsInlined(x) { return false }
+    nodeChildrenPush(x, todo)
+  }
+  const v = cexEvalAt(a, 0)
+  return cexOk(v) && !v.cxFloat
 }
 
 // Whether destination `d` is only a bound for argument `a`, which then binds the hole at its own
@@ -9056,7 +9101,10 @@ export function closureCallSetSplits(ft: i32, d: i32): boolean {
 // True when it checked it.
 function setMemberInfer(d: i32): boolean {
   const f = nodeAt(d)
-  if !(f is FuncDecl) || !directHoleDecl(d) || onInferStack(f.fnName) {
+  if !(f is FuncDecl)
+    || !directHoleDecl(d)
+    || onInferStack(f.fnName)
+    || fnInCheck(d) {
     return false
   }
   if nodeTyOf(d) >= 0 || (fnDeclIx[f.fnName] ?? -1) != d { return false }

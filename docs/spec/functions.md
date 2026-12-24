@@ -455,7 +455,8 @@ if s != null {
 
 A hole parameter keeps its argument's own type where its body can deliver that type. The delivery
 converts the value there and leaves the parameter alone, as a use of the other kind does for a
-literal binding ([types.md §T2.5](types.md#t2-5)).
+literal binding ([types.md §T2.5](types.md#t2-5)). An integer literal argument may take an `i64`
+instead ([T9.5a](#t9-5a)).
 
 ```vl
 function half(x) {
@@ -524,10 +525,66 @@ print(widenT({ x: 1 }))
 > promises a body that works at every type its callers pick, so its body never chooses its type.
 
 > Status: partial: at a destination that is not a plain number type, only a name with a type
-> annotation keeps its own type; any other argument takes the destination's.
+> annotation keeps its own type; any other argument takes the destination's. A call above the
+> declaration, of a function with a declared result or through an alias, misses a destination the
+> body assigns to; above a nested function's declaration, it misses every destination.
 
-Open question: whether an integer literal argument takes the width of an `i64` its body delivers it to
-([OPEN-QUESTIONS.md Q28](OPEN-QUESTIONS.md#q28)).
+<a id="t9-5a"></a>**T9.5a** An integer literal passed to a parameter with no annotation is an `i64`,
+where it would be an `i32`, if the body delivers the parameter to an `i64` and no use needs the
+`i32`. This is an exception to [T9.5](#t9-5), which leaves the parameter at its argument's type. A
+declared `<T>` is bound by its call ([T9.6](#t9-6)), so its literal stays an `i32`.
+- **Literal:** a number written in the call, negated or in arithmetic over literals too. An `if` or
+  `match` is not one, and neither is an expression that reads a name. A name keeps its type, a
+  `const` included ([types.md §T2.4](types.md#t2-4)).
+- **Radix literal:** read at the `i64`, so `0xFFFFFFFF` is 4294967295.
+- **Delivered:** bound, assigned, passed or returned where an `i64` or `i64 | null` is declared,
+  directly or through a binding with no annotation. Arithmetic does not count: `const b: i64 = x +
+  1` and `t += x` leave `x` an `i32`. Nor does passing the parameter on to one with no annotation.
+- **Needs the `i32`:** a use that an `i64` is refused at: an index, a range bound, an `i32`
+  destination or arithmetic delivered to one, and an `f64` destination or arithmetic with a float
+  ([types.md §T2.6](types.md#t2-6)). It may be a use of the parameter, in the body or in a function
+  it is passed to, or a use of the call's result, directly or through a binding or another
+  function's result. A type test is not one, so `x is i32` is false of a widened literal.
+- **Unknown callee:** a call through a parameter has no body to read, so its literal stays an `i32`.
+
+```vl
+function next(x) {
+  const b: i64 = x
+  return x + 1
+}
+print(next(2147483647)) // prints 2147483648
+const k = 2147483647
+print(next(k)) // prints -2147483648
+```
+
+```vl
+function at(x) {
+  const b: i64 = x
+  return [10, 20][x] // an index is an i32, so `x` is one
+}
+print(at(1)) // prints 20
+function next(x) {
+  const b: i64 = x
+  return x + 1
+}
+const r: i32 = next(2147483647) // the result is needed at an i32, so `x` is one
+print(r) // prints -2147483648
+```
+
+> Why: A literal has no width of its own to keep, so it takes the one the body asks for, and
+> arithmetic on it does not wrap at 32 bits unless a use needs the `i32`. Its kind never changes, so
+> an integer division stays one. A use that needs an `i32` wins, so no call is refused for a width
+> its literal does not show.
+
+> Status: partial: a delivery from an arm of an `if`, `match` or `??` does not count. A call above
+> the declaration, of a function with a declared result or through an alias, misses a destination
+> the body assigns to; above a nested function's declaration, it misses every destination. A
+> literal passed in a recursive call, direct or through another function, stays an `i32`. Where
+> one call needs the `i32`, every call of the function keeps it. Literals whose types must agree
+> with each other may all stay `i32`s where any call needs one. A width that check accepts and the
+> build cannot yet lower is not taken back. Where one literal must be an `i64` and another an
+> `i32`, the program may be refused. Each parameter that needs an `i32` is one or more further
+> checks of the program, so many of them make a check slow.
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or
