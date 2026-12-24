@@ -1,3 +1,4 @@
+import { lzp } from "./emit_lazy_plans"
 import { VKind } from "./value_kinds"
 import {
   atomNullable,
@@ -224,11 +225,6 @@ import {
   hoistRowIsStr,
   hoistRowReads,
   initGuardNeeded,
-  lhBack,
-  lhLen,
-  lhLive,
-  lhOpen,
-  lhStart,
   listBackOfWrap,
   listIdxValSlot,
   mapOpTail,
@@ -868,7 +864,6 @@ import {
   fbEagerScratch,
   fbFrameParams,
   fc,
-  fitGrowLocal,
   fnCtxFresh,
   fnIdx,
   fnStmts,
@@ -917,7 +912,7 @@ import {
 import { identDeclOf, sidOfNode } from "./symbols"
 import { globalIndexOfSid, popUnionBoxElem } from "./emit_fn_ret_kinds"
 import { nodeLastTok } from "./fmt_util"
-import { i32ListHas, strListIndexOf } from "./listutil"
+import { i32ListHas, strListIndexOf, u8ListEq } from "./listutil"
 import {
   AS_FAIL_FRACTION,
   AS_FAIL_OTHER,
@@ -1181,7 +1176,7 @@ export function unitParamDecl(ti: i32, pi: i32, k: VKind, sl: i32) {
   const p = wTarget(lv)
   fbValtype(k, sl)
   wTarget(p)
-  if u8sSame(lv, dv) { return 0 }
+  if u8ListEq(lv, dv) { return 0 }
   return emitFail(
     "emitProgram: internal: a kept unit's parameter is declared at its IR rep's valtype, which its legacy callers' kind and slot do not build",
   )
@@ -1687,7 +1682,7 @@ function cellTakesHeap(g: i32, src: Opnd): boolean {
   if dv.length > 1 {
     const vh = valtypeHeapIdx(vv)
     const dh = valtypeHeapIdx(dv)
-    if vh < 0 || dh < 0 { return u8sSame(vv, dv) }
+    if vh < 0 || dh < 0 { return u8ListEq(vv, dv) }
     return heapFits(vh, dh)
   }
   if !(inner is RClosure) { return true }
@@ -1816,7 +1811,7 @@ function tempRepValtypeOf(v: i32, r: Rhs): u8[] {
 function tempTagFor(vt: u8[]): i32 {
   let i = lwFreeTag.length - 1
   while i >= 0 {
-    if u8sSame(lwFreeVt[i], vt) {
+    if u8ListEq(lwFreeVt[i], vt) {
       const tag = lwFreeTag[i]
       lwFreeTag[i] = lwFreeTag[lwFreeTag.length - 1]
       lwFreeVt[i] = lwFreeVt[lwFreeVt.length - 1]
@@ -1828,16 +1823,6 @@ function tempTagFor(vt: u8[]): i32 {
   }
   lwTempTagN = lwTempTagN + 1
   return -1 - lwTempTagN
-}
-
-function u8sSame(a: u8[], b: u8[]): boolean {
-  if a.length != b.length { return false }
-  let i = 0
-  while i < a.length {
-    if a[i] != b[i] { return false }
-    i = i + 1
-  }
-  return true
 }
 
 // Reads temp `v` from its local, which its one read leaves free.
@@ -3284,8 +3269,8 @@ function listEmpty(r: RListEmpty) {
     if loc < 0 { return irLMiss("list fit shadow local") }
     lw.irVars[r.leFit].vSlot = loc
   }
-  if grow >= 0 && grow < fitGrowLocal.length {
-    fbLocalGet(fitGrowLocal[grow]); fbRefIsNull(); fbIf(127)
+  if grow >= 0 && grow < lzp.grows.length {
+    fbLocalGet(lzp.grows[grow].local); fbRefIsNull(); fbIf(127)
   }
   irLOpnd(r.leV)
   // On the `never` rung the instance's type rules the list out, so only the open mark fits.
@@ -5979,8 +5964,8 @@ export function irLoopHoistOpen(
         hoistReadTail(row, k, c.hcRecv, fnIx)
         k = k + 1
       }
-      lhLive[row] = 1
-      lhOpen.push(row)
+      lzp.hoists[row].live = 1
+      lzp.open.push(row)
       opened = opened + 1
     }
   }
@@ -8819,13 +8804,13 @@ function hoistReadTail(row: i32, k: i32, recvIx: i32, fnIx: i32) {
   if hoistRowIsStr(row) {
     if k == 0 {
       fbStrBack()
-      fbLocalSet(lhBack[row])
+      fbLocalSet(lzp.hoists[row].back)
     } else if k == 1 {
       fbStrStart()
-      fbLocalSet(lhStart[row])
+      fbLocalSet(lzp.hoists[row].start)
     } else {
       fbStrLen()
-      fbLocalSet(lhLen[row])
+      fbLocalSet(lzp.hoists[row].len)
     }
     return 0
   }
@@ -8833,10 +8818,10 @@ function hoistReadTail(row: i32, k: i32, recvIx: i32, fnIx: i32) {
   if k == 0 {
     svSyncRecv(recvIx, fnIx)
     fbStructGet(wrapTy, 0) // field 0: backing
-    fbLocalSet(lhBack[row])
+    fbLocalSet(lzp.hoists[row].back)
   } else {
     fbStructGet(wrapTy, 1) // field 1: len
-    fbLocalSet(lhLen[row])
+    fbLocalSet(lzp.hoists[row].len)
   }
   return 0
 }
