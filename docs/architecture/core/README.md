@@ -16,6 +16,7 @@ don't change when another module does.
 - A module whose check changes because an unrelated module stores a record somewhere.
 - Two spellings of one type that are told apart, or two answers to "does this fit".
 - A type question on recursive types that never ends.
+- A value read where it is stored as another function type than it was stored at.
 - A layout, or a round of the walk, that changes because a function type did. A layout says how many
   members of a union only function types tell apart, never which types.
 
@@ -25,7 +26,7 @@ don't change when another module does.
 |---|---|---|
 | `table.vl` | the nodes a program's types are made of | `compiler/core/table.vl:newTypes` |
 | `types.vl` | one constructor for each kind of type | `compiler/core/types.vl:recordOf` and its siblings |
-| `shapes.vl` | same type, union, content, text, what storage can tell | `compiler/core/shapes.vl:same`, `compiler/core/shapes.vl:unionOf`, `compiler/core/shapes.vl:typeKey`, `compiler/core/shapes.vl:showType`, `compiler/core/shapes.vl:erased`, `compiler/core/shapes.vl:armsAllow` |
+| `shapes.vl` | same type, union, content, text, what storage can tell | `compiler/core/shapes.vl:same`, `compiler/core/shapes.vl:unionOf`, `compiler/core/shapes.vl:typeKey`, `compiler/core/shapes.vl:showType`, `compiler/core/shapes.vl:erased`, `compiler/core/shapes.vl:armsTell` |
 | `fits.vl` | does one type stand in for another, which test may pass, what a slot is to the machine | `compiler/core/fits.vl:heldAlike`, `compiler/core/fits.vl:tests`, `compiler/core/fits.vl:slotKind` |
 | `deliver.vl` | how a value gets to a place | `compiler/core/deliver.vl:deliver` |
 | `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
@@ -124,15 +125,23 @@ and reads through that name give an `F`. Where both names may write the containe
 one written type at another is wrapped.
 
 `erased` drops function types from every layout, in two steps: first everything but the function
-types, then those. Members of a union that are stored alike once the function types are gone form a
-group, and each gets a numbered arm, in content order, so the box says which one it holds. A number
-means a type only within its group. So where a value stays stored as it is, a member lands on a
-member of the place only if neither has an arm, or both are stored as one type but for marks, in
-groups of the same members (`armsAllow`, asked for each pair of members). `(F | G)[]` is a
-`readonly (F | G | string)[]` as it is, and never a `readonly (F | G | H)[]`; a wider record
-`{f: F, x: i32}` lands on no arm `{f: F}`. Where neither has an arm, the reader knows the
-value by its layout alone, so the place has no member stored as it is with other function types. The box keeps the order of its arms, and `armAt` reads a
-member's place from it, for a member that is no box itself.
+types, then those. Members of a union that are stored alike once function types and marks are gone
+form a group (`shapes.vl:groupsOf`, the one place that says so), and each gets a numbered arm, in
+content order, so the box says which one it holds. The box keeps the order of its arms, and `armAt`
+reads a member's place from it; it has none for a type that is no member, or that is a box itself.
+
+**Read where it is stored.** A reader knows a value by its layout and its arm, and by nothing else.
+So where a value stays stored as it is (`fits.vl:inPlace`, for each pair of members):
+
+- an arm takes only its own type, from a box whose group has the same members, so a number means
+  one type on both sides: `(F | G)[]` is a `readonly (F | G | string)[]` as it is, and never a
+  `readonly (F | G | H)[]`;
+- and if a look at the layout would take the value for a member that it is not, by its function
+  types, nothing reads it there. The look is `stands` of both with every function one type. So
+  `{f: F, x: i32}[]` is no `readonly ({f: F} | {f: G})[]`.
+
+A known function is the same object at any written type it fits, at any depth. The rule rests on the
+types alone, so it refuses a value that no put ever gives to the other member.
 
 A module's writes are judged by its own log and the logs of what it imports, at any depth
 ([M7.1](../../spec/modules.md#m7-1)). A module it can't reach never refuses it. Where only an
@@ -229,8 +238,9 @@ slot its values are read into is given too, and a record brings the slots inside
 - `tests` and `split` don't ask `armsAllow`, so a test of a container for a type with more arms
   passes where the delivery is refused. The part that builds `is` closes it.
 - Two members of a union that differ only by a `readonly` mark share one arm.
-- `rivals` takes a known function and a written type for different fields, so `{f: k}[]` at a
-  `readonly ({f: k} | {f: F})[]` is not `guarded`. `brokenBy` still finds the write.
+- Reading in place is refused by types alone where the closed logs could show that no value of the
+  other function type reaches the place. `null` alone is read as a nullable function, and as no other
+  nullable reference that is stored another way.
 - `Types.knownFits` says whether a declared function fits a function type. Its answer has to be
   final at the first question, also for a function that asks about itself while its body is walked,
   since every answer is kept, those about unions that hold the function too.

@@ -33,9 +33,11 @@ import {
   armName,
   armOf,
   armType,
-  armsAllow,
+  armsTell,
   baseOf,
+  blind,
   erased,
+  isArmed,
   literalBase,
   membersOf,
   ownLayout,
@@ -43,6 +45,7 @@ import {
   shapeMembers,
   shapeOf,
   structure,
+  toldAlike,
 } from "./shapes"
 import { heldAt, slotType } from "./types"
 
@@ -281,7 +284,7 @@ function standsFresh(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
   return match place {
     "slot" => standsInSlot(ts, q, from, to)
     // Another name may write a value this place cannot tell from its own.
-    "field" => if slotKind(ts, a) == slotKind(ts, b) { least(GUARDED, eachMember(ts, q, from, to, place, a, b)) } else { NO }
+    "field" => if sameSlot(ts, a, b, from) { least(GUARDED, eachMember(ts, q, from, to, place, a, b)) } else { NO }
     // The members of a box are read as they are, so a number in one is not converted.
     "read" => if readsInPlace(ts, a, b, from, to) { eachMember(
       ts,
@@ -329,8 +332,8 @@ function eachMember(
   for m in from {
     let best = NO
     for x in to {
-      if a >= 0 && !armsAllow(ts, a, m, b, x) { continue }
-      const one = member(ts, q, m, x, place)
+      const one = if a < 0 { member(ts, q, m, x, place) } else { inPlace(ts, q, m, x, place, a, b) }
+      if one == NEVER_READ { return NO }
       if one > best { best = one }
     }
     if best == YES && place != "fresh" {
@@ -340,6 +343,33 @@ function eachMember(
     if r == NO { return NO }
   }
   return r
+}
+
+// No answer of `member`: the place would take the value for a member that it is not.
+const NEVER_READ = -9
+
+// How member `m` of `a` stands in for member `x` of `b` where it stays stored as it is. The reader
+// knows a value by its layout and its arm alone. So an arm takes only its own type, in a box of the
+// same arms. And wherever a look at the layout would take the value for an `x` that it is not, by
+// its function types, nothing reads it there.
+function inPlace(
+  ts: Types,
+  q: Asking,
+  m: i32,
+  x: i32,
+  place: Place,
+  a: i32,
+  b: i32,
+): i32 {
+  const told = armsTell(ts, a, m, b, x)
+  const arms = isArmed(ts, a, m) || isArmed(ts, b, x)
+  const one = if !arms || told && toldAlike(ts, m, x) { member(ts, q, m, x, place) } else { NO }
+  if one != NO || told { return one }
+  const seen = blind(ts, m)
+  const as_ = blind(ts, x)
+  if seen == m && as_ == x { return NO }
+  // A question of its own: its answer holds no function type, and falls with none here.
+  return if stands(ts, seen, as_, place) == NO { NO } else { NEVER_READ }
 }
 
 // Whether a test for record type `x` can hold of a record of type `m`, by their names and the sorts
@@ -377,14 +407,19 @@ function readsInPlace(
   to: i32[],
 ): boolean {
   const x = slotKind(ts, a)
-  const y = slotKind(ts, b)
-  // `null` alone is the null reference, which a slot of functions holds too.
-  if x == y || y == "func" && from.every((m) => m == NULL) { return true }
+  if sameSlot(ts, a, b, from) { return true }
   if from.length == 1 && isRecord(ts, from[0]) { return true }
   return x != "box"
     && to.length == 1
     && isNumber(to[0])
     && from.every((m) => isNumber(literalBase(ts, m)))
+}
+
+// Whether a slot of `a` is to the machine what a slot of `b` is. `null` alone is the null reference,
+// which a slot of functions holds too.
+function sameSlot(ts: Types, a: i32, b: i32, from: i32[]): boolean {
+  const y = slotKind(ts, b)
+  return slotKind(ts, a) == y || y == "func" && from.every((m) => m == NULL)
 }
 
 export function isRecord(ts: Types, t: i32): boolean {

@@ -911,7 +911,7 @@ function eraseOne(ts: Types, s: i32): i32 {
     [],
     [],
     toldMembers(ts, s).map((m) => {
-      const own = laidOut(ts, m)
+      const own = layoutOf(ts, m)
       const alike = groups[loose(ts, own)] ?? []
       return if alike.length == 1 { m } else { armOf(ts, armLabel(alike.indexOf(own)), m) }
     }),
@@ -926,7 +926,7 @@ function groupsOf(ts: Types, s: i32): {[i32]: i32[]} {
   const groups: {[i32]: i32[]} = Map()
   const met: {[i32]: boolean} = Map()
   for m in toldMembers(ts, s) {
-    const own = laidOut(ts, m)
+    const own = layoutOf(ts, m)
     if met.has(own) { continue }
     met[own] = true
     const l = loose(ts, own)
@@ -959,36 +959,55 @@ function toldMembers(ts: Types, s: i32): i32[] {
   return out
 }
 
-// Whether member `m` of a value of type `a` can be read as member `x` of a `b` where it is stored, as
-// far as functions go. The reader knows a value by its layout and its arm. So where either side has
-// arms, the two are stored as one type but for marks, in groups of the same members; and where
-// neither has, no member of `b` is stored as `m` is with other function types.
-export function armsAllow(ts: Types, a: i32, m: i32, b: i32, x: i32): boolean {
+// Whether the arms say which of `m` and `x` a value is, where a value of type `a` is read as a `b`
+// where it is stored: the members of `b` stored as `m` is are the ones `a` has, `x` among them, so
+// that a number means one type on both sides.
+export function armsTell(ts: Types, a: i32, m: i32, b: i32, x: i32): boolean {
   const own = toldLayout(ts, m)
-  const at = toldLayout(ts, x)
   const from = groupOf(ts, a, own)
-  const to = groupOf(ts, b, at)
-  if from.length < 2 && to.length < 2 {
-    // A known function is the same object at any written type it fits.
-    return own == functionObject(ts)
-      || groupOf(ts, b, own).every((y) => y == own)
+  const to = groupOf(ts, b, own)
+  if from.length != to.length || !to.includes(toldLayout(ts, x)) {
+    return false
   }
-  if own != at || from.length != to.length { return false }
   for g, i in from {
     if to[i] != g { return false }
   }
   return true
 }
 
-// The number of the arm that member `m` of `t` is stored in, or -1 where its type alone tells it.
+// Whether member `m` of `t` is one of several that only function types tell apart.
+export function isArmed(ts: Types, t: i32, m: i32): boolean {
+  return groupOf(ts, t, toldLayout(ts, m)).length > 1
+}
+
+// Whether `m` and `x` are one type to storage, function types included.
+export function toldAlike(ts: Types, m: i32, x: i32): boolean {
+  return toldLayout(ts, m) == toldLayout(ts, x)
+}
+
+// `m` as a look at its layout sees it, with every function one type, or `m` where it holds none.
+export function blind(ts: Types, m: i32): i32 {
+  const all = told(ts, m)
+  const seen = loose(ts, all)
+  return if seen == all { m } else { seen }
+}
+
+// The number of the arm that member `m` of `t` is stored in, or -1: its type alone tells it, or it is
+// no member.
 export function armNumber(ts: Types, t: i32, m: i32): i32 {
   const own = toldLayout(ts, m)
   const alike = groupOf(ts, t, own)
   return if alike.length < 2 { -1 } else { alike.indexOf(own) }
 }
 
+// Whether `m` is stored as a member of `t` is, function types included.
+export function isStoredIn(ts: Types, t: i32, m: i32): boolean {
+  const own = toldLayout(ts, m)
+  return groupOf(ts, t, own).includes(own)
+}
+
 function toldLayout(ts: Types, m: i32): i32 {
-  return laidOut(ts, structure(ts, told(ts, m)))
+  return layoutOf(ts, structure(ts, told(ts, m)))
 }
 
 // The members of `t` that are stored as told layout `own` is.
@@ -996,7 +1015,7 @@ function groupOf(ts: Types, t: i32, own: i32): i32[] {
   const s = structure(ts, told(ts, t))
   const n = typeAt(ts, s)
   const all = if n.form == "held" { structure(ts, n.kids[0]) } else { s }
-  return groupsOf(ts, all)[loose(ts, own)] ?? [own]
+  return groupsOf(ts, all)[loose(ts, own)] ?? []
 }
 
 // The name of arm `k`, which orders as its number does.
@@ -1006,13 +1025,25 @@ export function armLabel(k: i32): string {
   return "arm " + digits
 }
 
-// The layout of union member `m`, or of what a slot of that type gives back.
-function laidOut(ts: Types, m: i32): i32 {
+// What storage tells of told member `m`, or of what a slot of that type gives back: a mark says who
+// may write, at any depth, and is in no layout.
+function layoutOf(ts: Types, m: i32): i32 {
   const n = typeAt(ts, m)
-  return shapeOf(
+  return rewrite(
     ts,
-    ownLayout(ts, if n.form == "held" { n.kids[0] } else { m }),
+    ts.unmarked,
+    "unmarked",
+    if n.form == "held" { n.kids[0] } else { m },
+    (s) => unmarkOne(ts, s),
   )
+}
+
+function unmarkOne(ts: Types, s: i32): i32 {
+  const n = typeAt(ts, s)
+  if n.form == "func" || n.form == "numeral" || !n.marks.includes(true) {
+    return s
+  }
+  return node(ts, n.form, n.name, n.names, n.marks.map((_m) => false), n.kids)
 }
 
 // Told type `m` with every function one type.
