@@ -193,6 +193,21 @@ for (const [order, steps] of ORDERS) {
   });
 }
 
+// `vl build`'s mode packs the token stream and drops the token banks before it emits.
+test("instance-leak: a one-shot build leaves nothing the next compile or check reads", { skip }, () => {
+  const e = seedExports();
+  e.setOneShot(1);
+  const lists = { name: "std import", src: 'import { startsWith } from "std:str"\nprint(startsWith("ab", "a"))\n' };
+  for (const p of [minters[0], lists, plain[0], lists, minters[1], plain[1]]) {
+    assertEq(difference(compile(e, p.src), fresh(p)), "", p.name);
+  }
+  e.srcReset();
+  e.modReset();
+  for (const ch of "print(1)\n\nprint(nope)\n") e.srcPush(ch.codePointAt(0)!);
+  e.checkSrc();
+  if (!/^3:6 /.test(diagsOf(e))) throw new Error(`want one diagnostic at 3:6, got: ${diagsOf(e)}`);
+});
+
 const checker = () => loadWasmChecker(COMPILER, () => {})!;
 
 test("instance-leak: an earlier file does not change what the LSP checker answers", { skip }, async () => {
