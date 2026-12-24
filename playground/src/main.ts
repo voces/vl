@@ -431,10 +431,11 @@ const COMPLETION_KIND: Record<lsp.CompletionItem["kind"], monaco.languages.Compl
   keyword: monaco.languages.CompletionItemKind.Keyword,
   snippet: monaco.languages.CompletionItemKind.Snippet,
   property: monaco.languages.CompletionItemKind.Property,
+  value: monaco.languages.CompletionItemKind.EnumMember,
 };
 
 monaco.languages.registerCompletionItemProvider(VL_LANGUAGE_ID, {
-  triggerCharacters: ["."],
+  triggerCharacters: [".", '"'],
   provideCompletionItems: async (model, position, context) => {
     const items = await lsp.completion(
       model.getValue(),
@@ -466,7 +467,8 @@ monaco.languages.registerCompletionItemProvider(VL_LANGUAGE_ID, {
           range: toMonacoRange(e.range),
           text: e.newText,
         })),
-        range,
+        range: c.range ? toMonacoRange(c.range) : range,
+        sortText: c.sortText,
       })),
     };
   },
