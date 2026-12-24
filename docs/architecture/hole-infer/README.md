@@ -281,9 +281,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     argument's own type meets. The second holds a function value to each row.
   - `compiler/check_hole_pins.vl:holeArgOwnTy`: an argument's type as its call's shape reads it.
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's bounds.
-  - `compiler/check_demands.vl:validateRcwPins`: each record delivery row at a call's bindings. A
-    call visits its callee's own rows and module scope's, through the owner's list
-    (`compiler/check_covar_pins.vl:rcwPinRows`); `rcwPinNoteAt` is the one writer of both.
+  - `compiler/check_demands.vl:validateRcwPins`: a callee's record deliveries at a call.
   - `compiler/check_pins.vl:expInferParam`: a function the host may call that no call instances.
   - `compiler/check_arrow_shapes.vl:arrowResultSites` and `arrowSiteOf`: the arrow solve's sites.
   - `compiler/check_fn_decl.vl:lateLetTy`: a lambda binding read before its statement runs.
@@ -313,8 +311,7 @@ each may only fall against the change's measured base (`scripts/arch-ratchets-ch
 A call through a function held anywhere in an argument (a list element, an iterated element, a
 field, at any depth) keyed at another result than the same call gets through the function passed
 directly; a literal binding pinned beside one call reading a join of the holder's other calls. A
-call whose cost grows with the rows of functions it does not call. A hole
-parameter whose type depends on which reader asked, in what order, or under which quiet
+hole parameter whose type depends on which reader asked, in what order, or under which quiet
 re-check. A check that does not end on a recursion whose bindings grow, or on a bound whose relation
 re-enters the solve that consults it. A call that infers, or bounds as self-recursion, a declaration
 other than the one its scope resolves, such as a nested function sharing its encloser's name. An

@@ -428,10 +428,9 @@ define an instance.
   its own node types (`compiler/inst_adopt.vl:instAdoptBank`); the rep is what that evaluation
   stamps. Terms are grouped once under every enclosing function or field walk, keyed or not, so a
   new instance never regroups them. A join arm's or a `??` default's destination is the join's own
-  type at the instance, and
-  a nested function's result its type there. A width is not decided there: a literal's width is
-  the template's under substitution (`HD_LITW`). A node a rewrite copied is built where its source
-  is.
+  type at the instance, and a nested function's result its type there. A width is not decided there:
+  a literal's width is the template's under substitution (`HD_LITW`). A node a rewrite copied is
+  built where its source is.
 - **An instance with no valid typing.** A stored default whose body does not check at its key
   (`compiler/emit_elab.vl:elabKeyBodyRefused`) is built as a trap naming the instance and key
   (`compiler/trap_build.vl:refusedInstBody`), never as an empty body padded with `unreachable`:
