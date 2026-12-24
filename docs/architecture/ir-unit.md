@@ -26,7 +26,8 @@ the size at its start.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes, with no type (`vTy` -1)
    and no syntax node (-1).
 5. `unitCode` refuses a unit with an operation the lowering can't write without a syntax node
-   (`rhsNotBare`, `nodeNotBare`). It then runs the passes every function gets
+   (`rhsNotBare`, `nodeNotBare`). It then writes the loops as any function's are
+   (`compiler/ir_loops.vl:irUnitLoops`), and runs the passes every function gets
    (`compiler/ir_passes.vl:irUnitPasses`), the verifier ([`ir-verify`](ir-verify.md)) and the
    lowering, and answers the code entry and the indexes in it, or why the unit is broken.
 6. `unitHelpers`, `unitGlobals` and `unitTypes`, asked in that order, give the helpers the code
@@ -46,9 +47,13 @@ append is a `site` operation, which says how the string grows (`StrGrow`). Each 
 its own; two that share one share a buffer and copy more often. A loop over a string takes a
 slice of the whole string before it: the slice is held as three locals, and no object is made.
 
-**Loops.** The passes that drop a proven bounds check read one shape: the body starts with lets and
-`if i < n {} else { break }`, `n` a variable or a constant, and ends with `t = i + 1; i = t` and the
-branch back.
+**Loops.** A counting loop is an `SBlock` of one `SLoop` whose body is the let of its test, `if test
+{} else { br out }`, the source body, and last `t = v + k`, `v = t` and the branch back. `v` is a
+local, set right before the block, and a bound that is not a constant is a local or a parameter. A
+`continue` leaves a block around the source body. An `i32` immediate is read modulo 2^32. Only that
+shape has its known turns written out or runs several turns a test; any other loop stays as written.
+For a walk over a list of constants the producer hands the body and the constants to `unitWalk`, and
+writes the loop where that declines. The passes that drop a proven bounds check read that shape too.
 
 **Prints and failures.** `RPrint` calls the host's print family, imported first and in one order
 (`PRINTS`). A failing list or string index leaves the index and the length in the two globals named
@@ -80,7 +85,7 @@ A new producer's output depending on a checker type, a syntax node or an earlier
 
 `tests/vl/ir_unit.test.vl` builds a module by hand and runs it: loops, records, lists, strings
 joined, grown and compared, numbers, prints, failing indexes, a record that holds itself, tests and
-casts, a million tail calls, and calls through a function value. It also lowers two
+casts, a million tail calls, calls through a function value, and each loop shape. It also lowers two
 functions in both orders and compares their code by name, and runs `support/ir_unit_reset.vl`, which
 compiles programs first and compares the unit after them with a fresh one.
 

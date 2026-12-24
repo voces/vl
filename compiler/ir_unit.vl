@@ -52,6 +52,9 @@ import {
 } from "./ir"
 import { irVerify } from "./ir_verify"
 import { irUnitPasses } from "./ir_passes"
+import { UNROLL_MAX_TRIPS, WALK_MAX_NODES } from "./ir_loops"
+import { irUnitLoops, irWriteOut } from "./ir_loops"
+import { labelsPast, unitSite } from "./ir_loops"
 import { irLowerThunk } from "./ir_lower"
 import { i32ToStr } from "./ast"
 import { wTarget } from "./emit_bytes"
@@ -392,6 +395,23 @@ function repNotHeld(r: i32): string {
   }
 }
 
+function noValueRep(): i32 { return repMint({ nvNever: true }) }
+
+// Writes `run`, a walk's body reading each element as variable `v`, onto `out` once for each of
+// `vals`, the elements of a list nothing writes; false, with nothing written, past the limits: the
+// producer then writes the loop. The copies' labels start at 2^20, above the producer's own.
+export function unitWalk(
+  f: IrFn,
+  out: i32[],
+  run: i32[],
+  v: i32,
+  vals: i32[],
+): boolean {
+  if vals.length > UNROLL_MAX_TRIPS { return false }
+  const w = unitSite(f, -1, -1, noValueRep(), labelsPast(f, 1048576))
+  return irWriteOut(w, out, run, v, vals, WALK_MAX_NODES)
+}
+
 // Takes `f` through the passes, the verifier and the lowering.
 export function unitCode(f: IrFn): UnitCode {
   const out: UnitCode = { ucWhy: "", ucCode: [], ucRefs: [] }
@@ -409,7 +429,9 @@ export function unitCode(f: IrFn): UnitCode {
       return out
     }
   }
-  irUnitPasses(f, repMint({ nvNever: true }))
+  const none = noValueRep()
+  irUnitLoops(f, none)
+  irUnitPasses(f, none)
   const v = irVerify(f)
   out.ucWhy = if v.vfRule == 0 { irLowerThunk(f, out.ucCode) } else { "rule " + i32ToStr(v.vfRule) + " at node " + i32ToStr(v.vfNode) + ": " + v.vfMsg }
   // A writer that misses something only a whole program reserves says so here.
