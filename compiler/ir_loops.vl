@@ -29,6 +29,7 @@ import {
   sIf,
 } from "./ir"
 import { RunCopy, copyRereads, copyRun, copySpans } from "./ir_copy"
+import { irWritesIn } from "./ir_defuse"
 import { CopyFact, irLoopStep, irLoopTest, letRhsIn } from "./ir_loop_copy"
 import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
 
@@ -212,7 +213,7 @@ function lastSet(f: IrFn, b: i32[], v: i32): Opnd | null {
   while k >= 0 {
     const a = f.irNodes[b[k]]
     if a is SAssign && a.asDst == v { return a.asSrc }
-    if !(a is SAssign) && !(a is SLet) { return null }
+    if !(a is SAssign) && !(a is SLet) || irWritesIn(f, b[k], v) { return null }
     k = k - 1
   }
   return null
@@ -383,22 +384,10 @@ function boundListOf(f: IrFn, b: i32[], o: Opnd): i32 {
       const x = r.llV
       return if x is OVar && x.ov >= 0 { x.ov } else { -2 }
     }
-    if setsWithin(f, b[k], o.ov) { return -1 }
+    if irWritesIn(f, b[k], o.ov) { return -1 }
     k = k - 1
   }
   return -1
-}
-
-// Whether a body inside statement `id` assigns `v`.
-function setsWithin(f: IrFn, id: i32, v: i32): boolean {
-  const subs: i32[][] = []
-  irPushBodies(f, id, subs, [])
-  return subs.some(
-    (s) => s.some((x) => {
-      const a = f.irNodes[x]
-      return a is SAssign && a.asDst == v || setsWithin(f, x, v)
-    }),
-  )
 }
 
 // Writes the loops of `f`, built with no syntax tree, innermost first: each a block of one loop
