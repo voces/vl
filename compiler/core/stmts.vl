@@ -3,6 +3,7 @@
 import { eitherMade, madeAt, namedMade } from "./made"
 import { adopted } from "./opens"
 import {
+  ArrayLit,
   BinExpr,
   Block,
   BoolLit,
@@ -16,6 +17,8 @@ import {
   IfStmt,
   ImportDecl,
   LetDecl,
+  Member,
+  Node,
   NumLit,
   P,
   Param,
@@ -27,6 +30,7 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  exprBodyOf,
   nodeAt,
   nodeTokOf,
 } from "../ast"
@@ -52,8 +56,27 @@ import { BOOL, F64, I32, I64, NEVER, STR, Types, VOID, intText } from "./table"
 import { same, shapeOf } from "./shapes"
 import { deliver } from "./deliver"
 import { armType, assigned, beside, condition, expr } from "./exprs"
+import { bindTypes, meetsResult } from "./generics"
 import { asStatement, inTurns, tested } from "./nonempty"
-import { elementAt, lengthOf, listNode, load, madeElement } from "./lists"
+import {
+  elementAt,
+  isKeyed,
+  isSet,
+  lengthOf,
+  listNode,
+  load,
+  madeElement,
+} from "./lists"
+import {
+  WALK_COUNT,
+  WALK_LIVE,
+  WALK_MARK,
+  WALK_MOVED,
+  WALK_ON,
+  keyAt,
+  valueAt,
+  walked,
+} from "./maps"
 import { unsettled } from "./solve"
 import { typeAt } from "./tops"
 import {
@@ -70,6 +93,7 @@ import {
   dropped,
   fault,
   isNum,
+  lasting,
   narrowed,
   newWalk,
   oneOf,
@@ -83,7 +107,57 @@ import {
 // ── blocks ──────────────────────────────────────────────────────────────────
 
 function stmts(w: Walk, nodes: i32[]) {
-  for s in nodes { statement(w, s) }
+  for s, i in nodes {
+    const next = if i + 1 < nodes.length { nodeAt(nodes[i + 1]) } else { null }
+    if next is ForRange { giveRoom(w, nodeAt(s), next) }
+    statement(w, s)
+  }
+}
+
+// The most elements a list is made with room for before anything is put in it.
+const MOST_ROOM = 1024
+
+// Has the empty list that `s` declares made with room for what loop `n`, the next statement, pushes on
+// it: a known number of turns, each with the same pushes as statements of its body.
+function giveRoom(w: Walk, s: Node, n: ForRange) {
+  if !(s is LetDecl) || s.letInit < 0 || n.frStep >= 0 { return }
+  const init = nodeAt(s.letInit)
+  const from = wholeAt(n.frFrom)
+  const to = wholeAt(n.frTo)
+  if !(init is ArrayLit)
+    || init.arrElems.length > 0
+    || from == null
+    || to == null
+    || to > MOST_ROOM {
+    return
+  }
+  const body = nodeAt(n.frBody)
+  const each = if body is Block { body.blkStmts } else { [n.frBody] }
+  const pushes = each.filter((x) => isPushOn(x, s.letName)).length
+  const turns = if n.frExcl { to - from } else { to - from + 1 }
+  const most = turns * pushes
+  if turns > 0 && most > 0 && most <= MOST_ROOM { w.room[s.letInit] = most }
+}
+
+// The whole number written at `node`, or null for anything else and for more than five digits.
+function wholeAt(node: i32): i32 | null {
+  const n = nodeAt(node)
+  if !(n is NumLit) || n.numText.length > 5 { return null }
+  let v = 0
+  for c in n.numText {
+    if c < '0' || c > '9' { return null }
+    v = v * 10 + (c as i32) - 48
+  }
+  return v
+}
+
+function isPushOn(node: i32, name: string): boolean {
+  const n = nodeAt(node)
+  if !(n is Call) || n.callArgs.length != 1 || n.callFn < 0 { return false }
+  const f = nodeAt(n.callFn)
+  if !(f is Member) || f.memProp != "push" { return false }
+  const list = nodeAt(f.memObj)
+  return list is Ident && list.identName == name
 }
 
 // The body of `node`, a block or a single statement, as statements of its own.
@@ -124,7 +198,7 @@ export function statement(w: Walk, node: i32) {
       jump(w, n.contLabel, node, false)
     }
     RetStmt => {
-      giveBack(w, n, node)
+      giveBack(w, n.retArg, node)
     }
     Block => {
       scoped(w, () => { stmts(w, n.blkStmts) })
@@ -294,7 +368,7 @@ function ifStatement(w: Walk, n: IfStmt) {
   w.live = w.live || thenLive
 }
 
-function giveBack(w: Walk, n: RetStmt, node: i32) {
+function giveBack(w: Walk, arg: i32, node: i32) {
   if w.top {
     fault(w, "return", node, [], "")
     return
@@ -302,20 +376,20 @@ function giveBack(w: Walk, n: RetStmt, node: i32) {
   const none = imm(BOOL, 0)
   if w.i.open {
     if w.i.bound >= 0 {
-      giveBound(w, n.retArg, node)
+      giveBound(w, arg, node)
     } else {
-      giveOpen(w, n.retArg, node)
+      giveOpen(w, arg, node)
     }
     w.live = false
     return
   }
-  if n.retArg < 0 {
+  if arg < 0 {
     if w.result != VOID { fault(w, "falls", node, [w.result], "") }
     stmt(w.b, { rtHas: false, rtV: none })
   } else {
-    const v = expr(w, n.retArg, w.result)
+    const v = expr(w, arg, w.result)
     asked(w, v, w.result)
-    const o = deliverTo(w, v, w.result, n.retArg)
+    const o = deliverTo(w, v, w.result, arg)
     w.b.tok = tokOf(node)
     if w.result == VOID {
       stmt(w.b, { rtHas: false, rtV: none })
@@ -587,6 +661,10 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
 function listLoop(w: Walk, n: ForIn, node: i32) {
   const v = expr(w, n.fiIter, -1)
   if v.ty == NEVER { return }
+  if isKeyed(w, v.ty) {
+    mapLoop(w, n, v, node)
+    return
+  }
   if listNode(w, v.ty) == null {
     unbuilt(w, node, "a loop over a value of this type")
     return
@@ -646,6 +724,85 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
     )
     branch(w.b, again)
   }
+  const turn = closeBody(w.b, o)
+  const o3 = openBody(w.b)
+  stmt(w.b, { lpLabel: again, lpBody: turn })
+  const run = closeBody(w.b, o3)
+  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
+  afterLoop(w, l, true, unset)
+}
+
+// `for k, v in m`, and `for x, i in s` for a set. The walk reads the map's own entries in their order, so it meets
+// what the body adds, and skips what it deletes. A map without its dead entries has the others at new places:
+// each has a mark, by which the walk finds its place again.
+function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
+  const m = lasting(w, v.op)
+  const set = isSet(w, v.ty)
+  const at = local(w.b, I32)
+  const mark = local(w.b, I64)
+  const turns = if set && n.fiVar2 != "" { local(w.b, I32) } else { -1 }
+  const l = loopOf(n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const again = newLabel(w.b)
+  const unset = w.unset
+  w.loops.push(l)
+  const next = (k: i32) => assign(w.b, k, let_(w.b, I32, { poOp: "add", poArgs: [ovOf(k), imm(I32, 1)] }))
+  const outer = openBody(w.b)
+  scoped(w, () => {
+    const bound = (name: string, e: Value) => {
+      const x = local(w.b, e.ty)
+      if e.ty != NEVER { assign(w.b, x, e.op) }
+      const b = binding(name, node, e.ty, x, false, -1)
+      b.open = e.open
+      bind(w, b)
+    }
+    bound(n.fiVar, keyAt(w, v.ty, m, ovOf(at)))
+    if turns >= 0 {
+      bound(n.fiVar2, plain(I32, ovOf(turns)))
+      next(turns)
+    } else if n.fiVar2 != "" {
+      const entry = local(w.b, I32)
+      assign(
+        w.b,
+        entry,
+        let_(w.b, I32, { poOp: "add", poArgs: [ovOf(at), imm(I32, 1)] }),
+      )
+      bound(n.fiVar2, valueAt(w, v.ty, m, ovOf(entry)))
+    }
+    inTurns(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+  })
+  const body = closeBody(w.b, outer)
+  w.loops.pop()
+  assign(w.b, at, imm(I32, 0))
+  if turns >= 0 { assign(w.b, turns, imm(I32, 0)) }
+  const o = openBody(w.b)
+  const go = let_(
+    w.b,
+    BOOL,
+    {
+      poOp: "lt",
+      poArgs: [ovOf(at), walked(w, I32, WALK_COUNT, m, [])],
+    },
+  )
+  const o2 = openBody(w.b)
+  branch(w.b, l.out)
+  stmt(w.b, sIf(go, [], closeBody(w.b, o2), -1, true))
+  const live = walked(w, BOOL, WALK_LIVE, m, [ovOf(at)])
+  const visit = openBody(w.b)
+  assign(w.b, mark, walked(w, I64, WALK_MARK, m, [ovOf(at)]))
+  if l.nexts > 0 {
+    stmt(w.b, { bkLabel: l.next, bkBody: body, bkOut: -1 })
+  } else {
+    for s in body { w.b.at.push(s) }
+  }
+  if w.live || l.nexts > 0 {
+    const moved = walked(w, BOOL, WALK_MOVED, m, [ovOf(at), ovOf(mark)])
+    const find = openBody(w.b)
+    assign(w.b, at, walked(w, I32, WALK_ON, m, [ovOf(mark)]))
+    stmt(w.b, sIf(moved, closeBody(w.b, find), [], -1, false))
+  }
+  stmt(w.b, sIf(live, closeBody(w.b, visit), [], -1, false))
+  next(at)
+  branch(w.b, again)
   const turn = closeBody(w.b, o)
   const o3 = openBody(w.b)
   stmt(w.b, { lpLabel: again, lpBody: turn })
@@ -728,6 +885,7 @@ export function walkInstance(run: Run, i: Instance) {
     if w.again { continue }
     if i.open {
       const t = resultOf(w)
+      if t >= 0 { meetsResult(w, i.decl, t) }
       if w.again { continue }
       if t >= 0 {
         // The first name that a type came with stays.
@@ -821,6 +979,7 @@ function functionBody(w: Walk, i: Instance) {
       own.push(b)
     }
   }
+  bindTypes(w, d, own.map((b) => b.ty))
   for b in own {
     // A write in the body gives it another type than the call did.
     const to = i.raised[b.node]
@@ -832,7 +991,8 @@ function functionBody(w: Walk, i: Instance) {
     }
     bind(w, b)
   }
-  inBlock(w, d.fnBody)
+  const given = exprBodyOf(i.decl)
+  if given >= 0 { giveBack(w, given, given) } else { inBlock(w, d.fnBody) }
   const result = if w.i.bound >= 0 { w.i.bound } else { w.result }
   if w.live && w.i.open && w.i.bound < 0 {
     fault(w, "unbuilt", d.fnBody, [], "a function that may end with no value")

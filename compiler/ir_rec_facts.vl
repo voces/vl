@@ -1,0 +1,106 @@
+// What the passes that hold a record as its fields ask about a checked program (`RecFacts`), from the
+// tables of the checker and the emitter, once, before any of them runs.
+import { RecFacts, noRecFacts } from "./ir_rec_writes"
+import { IrFn } from "./ir"
+import { cloLifted } from "./ir_lift"
+import { heldInLocal } from "./ir_rec_sroa"
+import { recHeapOf } from "./ir_reps"
+import { RMap, RNullable, RRecord } from "./rep_node"
+import { repNodeAt, repRecordKidOf, repTyOf } from "./emit_rep"
+import { i32ListHas, i32ListIndexOf } from "./listutil"
+import { initBitOf } from "./emit_plan_union"
+import { globalCellIsImmutable, globalIsNonConst } from "./emit_query"
+import { vidHeapIs } from "./emit_bytes"
+import { fnHasEnvParam } from "./emit_classify"
+import { fnSigIdxOfFn } from "./emit_closure_sites"
+import {
+  fnValUsed,
+  gPromoOk,
+  globalStmts,
+  sFieldCount,
+  sFieldNames,
+  sFieldStart,
+  sHeapIdx,
+  sSuperAt,
+} from "./emit_state"
+
+// The most fields a record is split into: engines cap a frame.
+const MAX_FIELDS = 64
+
+// The facts of the functions `kept`, by position, and the start bodies `starts`; `exported` is the
+// positions of the exported functions.
+export function recFactsOf(
+  kept: {[i32]: IrFn},
+  starts: IrFn[],
+  exported: i32[],
+): RecFacts {
+  const out = noRecFacts()
+  out.rfExports = exported
+  for h, x in sHeapIdx {
+    const up = sSuperAt(x)
+    if up >= 0 && !out.rfUp.has(h) { out.rfUp[h] = sHeapIdx[up] }
+  }
+  for _s, g in globalStmts {
+    out.rfCells[g] = !(g < gPromoOk.length && gPromoOk[g] == 1)
+      && initBitOf(g) < 0
+      && globalIsNonConst(globalStmts[g])
+      && !globalCellIsImmutable(g)
+  }
+  const seen: {[i32]: boolean} = Map()
+  for pos, f in kept {
+    out.rfOpen[pos] = !i32ListHas(exported, pos)
+      && !fnHasEnvParam(pos)
+      && !cloLifted(pos)
+      && !(fnValUsed && fnSigIdxOfFn(pos) >= 0)
+  }
+  for f in [...kept.values(), ...starts] {
+    notePlace(out, f.irRetRep, seen)
+    for v in f.irVars { notePlace(out, v.vRep, seen) }
+  }
+  return out
+}
+
+// Notes where record rep `r` keeps each field, unless `seen` has it.
+function notePlace(out: RecFacts, r: i32, seen: {[i32]: boolean}) {
+  if r < 0 || seen.has(r) { return 0 }
+  seen[r] = true
+  const at = slotsNow(r)
+  if at.length == 0 { return 0 }
+  out.rfPlaces[r] = {
+    rpSlots: at,
+    rpRow: i32ListIndexOf(sHeapIdx, recHeapOf(r)),
+  }
+  return 0
+}
+
+// The heap slot of each kid of record rep `r`; none where no local may hold a field, or where the
+// record is more than its fields.
+function slotsNow(r: i32): i32[] {
+  const n = repNodeAt(r)
+  if !(n is RRecord) || n.rrVariant || n.rrFields.length > MAX_FIELDS {
+    return []
+  }
+  for k in n.rrFields {
+    const kn = repNodeAt(k)
+    const inner = if kn is RNullable { repNodeAt(kn.rnInner) } else { kn }
+    if inner is RMap || !heldInLocal(k) { return [] }
+  }
+  const h = recHeapOf(r)
+  if h < 0 || vidHeapIs(h) { return [] }
+  let out: i32[] = []
+  for x in 0 until sHeapIdx.length {
+    if sHeapIdx[x] != h || sFieldCount[x] != n.rrFields.length { continue }
+    const at = n.rrFields.map((_k) => -1)
+    for s in 0 until sFieldCount[x] {
+      const k = repRecordKidOf(r, repTyOf(r), sFieldNames[sFieldStart[x] + s])
+      if k >= 0 { at[k] = s }
+    }
+    if i32ListHas(at, -1) { continue }
+    // Rows that share the heap agree on where each field is.
+    for s, k in out {
+      if at[k] != s { return [] }
+    }
+    out = at
+  }
+  return out
+}

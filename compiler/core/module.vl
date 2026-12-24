@@ -8,7 +8,9 @@ import {
   Program,
   TypeDecl,
   UnionDecl,
+  declBoundOf,
   declGpParamsOf,
+  fnTpBoundOf,
   nodeAt,
 } from "../ast"
 import { parseProgram } from "../parser"
@@ -35,9 +37,10 @@ import {
   Types,
   UNASKED,
 } from "./table"
-import { expr } from "./exprs"
+import { armType, expr } from "./exprs"
 import { statement, walkInstance } from "./stmts"
 import { answerOf } from "./tops"
+import { signatureAt } from "./generics"
 import { listOf } from "./types"
 import { typeOfDecl } from "./annotations"
 import { Run, newWalk } from "./values"
@@ -54,6 +57,7 @@ export function newRun(ts: Types): Run {
     opens: Map(),
     statement,
     expr,
+    meet: armType,
     walk: (_i) => {},
   }
   run.walk = (i) => { walkInstance(run, i) }
@@ -71,6 +75,8 @@ export function walkModule(run: Run, key: string): Walked {
   if P.diags.length > 0 || !(p is Program) { return { m, start, faults: [] } }
   for s in p.progStmts { declareTop(m, s) }
   for _name, d in m.names.decls {
+    // A bound with a method in it is no type.
+    if declBoundOf(d.declAt) >= 0 { continue }
     const problems: Problem[] = []
     typeOfDecl(
       run.ts,
@@ -96,19 +102,28 @@ export function walkModule(run: Run, key: string): Walked {
     if !(d is FuncDecl) || m.tops[d.fnName] != s { continue }
     const sig = answerOf(w, m, d.fnName).sig
     if sig == null { continue }
-    const holes = sig.params.some((t) => t < 0)
+    const holes = sig.params.some((t) => t < 0) || sig.holes != null
     if holes && run.all.list.some((i) => i.decl == s) { continue }
-    const at = (g: i32) => instanceOf(
-      run.ts,
-      run.all,
-      m,
-      d.fnName,
-      s,
-      sig.params.map((t) => if t < 0 { g } else { t }),
-      sig.result,
-      -1,
-      false,
-    )
+    // A bound says what its body may do, and none of the guesses has that.
+    if d.fnTyParams.some((n) => fnTpBoundOf(s, d.fnTyParams.indexOf(n)) >= 0) {
+      continue
+    }
+    const at = (g: i32) => {
+      const args = d.fnTyParams.map((_n) => g)
+      const own = if args.length == 0 { sig } else { signatureAt(w, answerOf(w, m, d.fnName), args, s) ?? sig }
+      return instanceOf(
+        run.ts,
+        run.all,
+        m,
+        d.fnName,
+        s,
+        own.params.map((t) => if t < 0 { g } else { t }),
+        args,
+        own.result,
+        -1,
+        false,
+      )
+    }
     if holes {
       guessed.push(GUESSES.concat([listOf(run.ts, I32, false)]).map(at))
     } else {

@@ -100,7 +100,7 @@ test("displayable-type: absence markers are filtered, elision is not", () => {
       "_ | _", // an inference hole: present + polymorphic, not our business
       "(_) => _",
       "_[]", // an empty literal's element
-      "{[_]: _}", // an empty `Map()`
+      "Map<_, _>", // an empty `Map()`
       "_ | null", // a lone `null`
       "{foo_bar: i32}", // a real type whose NAME contains the blank's character
     ]
