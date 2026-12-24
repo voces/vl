@@ -46,6 +46,9 @@ export interface VlExports {
   __vl_str_of_u8__(list: unknown): unknown;
   __vl_u8_of_str__(s: unknown): unknown;
   memory: WebAssembly.Memory;
+  /** After a call traps on a list index: that index, and the list's length, else -1. */
+  __vl_trap_index__: WebAssembly.Global;
+  __vl_trap_length__: WebAssembly.Global;
 }
 
 /** The exports as `load` from the VL loader gives them (`vl-abi` crossing kinds). */

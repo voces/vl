@@ -383,12 +383,22 @@ test("loader: a failed list index reaches the `trap` sink once, and a later trap
     const bytes = build(
       `const xs = [1, 2]
 export function at(i: i32): i32 { return xs[i] }
+extern function swallow(i: i32): i32
+export function nest(i: i32): i32 { return swallow(i) / (i - i) }
 export function div(a: i32, b: i32): i32 { return a / b }
 `,
       flags,
     );
     const said: string[] = [];
-    const { exports, instance } = await load(bytes, { trap: (r: string) => said.push(r) });
+    let raw: Record<string, (i: number) => number> = {};
+    const swallow = (i: number) => {
+      try {
+        return raw.at(i);
+      } catch {
+        return 1;
+      }
+    };
+    const { exports, instance } = await load(bytes, { trap: (r: string) => said.push(r), externs: { swallow } });
     const throws = (f: () => unknown) => {
       try {
         f();
@@ -402,9 +412,11 @@ export function div(a: i32, b: i32): i32 { return a / b }
     assertEq(exports.at(1), 2, "the instance still answers");
     assertEq(said, ["index 5 is outside a list of length 2"], "the reasons");
     assertEq(Object.keys(exports).some((n) => n.startsWith("__vl_")), false, "the globals stay hidden");
-    const raw = instance.exports as Record<string, (i: number) => number>;
+    raw = instance.exports as typeof raw;
     assertEq(throws(() => raw.at(9)), true, "a raw call traps past the loader");
     assertEq(throws(() => exports.div(1, 0)), true, "the division traps");
     assertEq(said.length, 1, "the raw call's index is not the division's reason");
+    assertEq(throws(() => exports.nest(9)), true, "the division after a caught index traps");
+    assertEq(said.length, 1, "nor is one an extern caught during the call");
   }
 });

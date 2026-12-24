@@ -629,7 +629,8 @@ print(at([7, 8], 5)) // traps: index 5 is outside a list of length 2
 > Why: The index and the length usually are the bug. Most programs index a list, so an import would
 > make nearly every host supply one; an export costs a host that ignores it nothing.
 
-> Status: partial: a string index out of range ([types.md §T1.7](types.md#t1-7)) traps with no reason of its own.
+> Status: partial: a string index out of range ([types.md §T1.7](types.md#t1-7)) traps with no reason of its own,
+> and `std:wasm` gives none for a guest whose start function fails.
 
 ## <a id="d7"></a>D7. Suppression
 

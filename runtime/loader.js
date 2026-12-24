@@ -677,7 +677,15 @@ export async function load(source, options = {}) {
       const quiet = name === "__trap_flush__" || name === "__print_char__" ? 1 : 0;
       mod[name] = (/** @type {unknown[]} */ ...a) => {
         drain(quiet);
-        return f(...a);
+        // An index trap the import caught is over; one it lets through is still on its way.
+        try {
+          const r = f(...a);
+          clearIndex();
+          return r;
+        } catch (e) {
+          if (!(e instanceof WebAssembly.RuntimeError)) clearIndex();
+          throw e;
+        }
       };
     }
   }
