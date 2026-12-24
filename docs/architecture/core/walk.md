@@ -38,6 +38,14 @@ number written in the call ([T9.5](../../spec/functions.md#t9-5)): `Instance.use
 with each parameter, and the call tries an `i64` where some use takes one, keeping it if nothing is
 wrong in the instance and in what that calls.
 
+**Type parameters.** `compiler/core/generics.vl` holds what they add. In a signature, `T` is a type of its
+own that stands for nothing (`Signature.holes`). `boundBy` finds each one's type from the arguments at a
+call, or `writtenArgs` reads it from `f<A>(…)`, and the instance is made at the types that result, so its
+body never meets a `T`. One that no argument fixes, as in `make<T>(): T[]`, is open like the element of an
+empty list ([containers](containers.md)), and the uses of the result give it a type. `isBounded` asks
+of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `grows` refuses a function
+that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
+
 **Refusals.** A fault holds facts, not words: its kind, its node or token, and the types it names.
 `compiler/core/words.vl:words` alone makes the message.
 
@@ -49,6 +57,7 @@ not:
 | Fact | Where it shows |
 |---|---|
 | a parameter's name, place, written type and default | which value goes where, and how it is converted |
+| its type parameters and their bounds | which instance is called, and whether it may be |
 | a constant's value and type | written into the code |
 | what the callee gives, `never` too | the type of the call, and whether what follows it is code at all |
 | how the callee uses a parameter (`Instance.uses`) | the type of a number written in the call |
@@ -68,7 +77,11 @@ the shape of a function's code where that is the point.
 
 ## Gaps
 
-- One module, with no variables that functions share, no maps, unions or function values. A number in a string is refused.
+- One module, with no variables that functions share, no unions or function values. A number in a string is refused.
 - `Instance.asks` has the names a body asked for and not the answers, so no build reuses another's.
 - A constant with a written type can be read above its declaration.
+- A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
+  not fixed by an argument of that type.
+- The body of a function with bounds is walked only where it is called, so a member that its bound does
+  not name is found only where the argument lacks it too.
 - There are no warnings, and the output has no function names and no source lines.

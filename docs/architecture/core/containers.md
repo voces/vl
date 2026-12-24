@@ -1,9 +1,9 @@
-# Lists and records in the core (`core-containers`)
+# Lists, records, maps and sets in the core (`core-containers`)
 
 [Architecture](../README.md) › [`core`](README.md) › `core-containers`
 
-**Status:** partial. Lists, small-integer lists and records of one module: literals, spreads, `+`, rest
-parameters, reads, writes, `push`, `pop`, `get`, `slice`, `clear` and `===`. Every other operation is
+**Status:** partial. Lists, small-integer lists, records, maps and sets of one module: literals, spreads,
+`+`, rest parameters, reads, writes, walks, `===` and the methods of each. Every other operation is
 refused by name.
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type:
@@ -18,6 +18,8 @@ how anything is stored, and no refusal depends on it.
 - `compiler/core/build_lists.vl`: `listLiteral`, `partsOf` and `builtOf` make lists;
   `compiler/core/list_methods.vl:listMethod` is a method call on one.
 - `compiler/core/records.vl:recordLiteral` makes a record.
+- `compiler/core/maps.vl`: `newMap` makes a map or a set, `readEntry` and `writeEntry` are `m[k]`,
+  `mapMethod` is a method call on one, and `walked` and `keyAt` are what a walk reads.
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
 - `compiler/core/values.vl:Maybe` is a read that may find nothing.
@@ -81,6 +83,23 @@ which lists are known to hold something ([N3.5](../../spec/narrowing.md#n3-5)). 
 and a `push` that is a statement of its own show it, and `compiler/core/code.vl:stmt` counts, for every
 statement it writes, whether the fact may have ended.
 
+**Maps.** A map keeps its keys as a list of its keys' type is kept, and its values likewise; a set has the
+keys alone (`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). So what a map stores is
+answered by the rules of lists, and a value goes into one through `intoSlot`. A read finds the entry, which
+is its test, and then takes the value (`compiler/core/maps.vl:readEntry`).
+
+**Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and
+after its body whether the entries have moved. The questions are written by name, and
+`compiler/core/map_steps.vl:addReads` turns them into code once the whole program is known: where nothing is
+ever deleted or cleared, they are left out.
+
+**Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and
+an `i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.
+
+**Fields of several layouts.** `compiler/core/parts.vl:partFunction` writes the function that reads such a
+field. It is made before the functions that call it, so that `compiler/ir_inline.vl` copies a small one
+into them.
+
 ## Prevents by construction
 
 - A value that is put in a slot and that the program's layouts don't know of.
@@ -89,7 +108,8 @@ statement it writes, whether the fact may have ended.
 
 ## How it is checked
 
-`tests/vl/core/containers.test.vl` compiles small programs and compares their refusal, and
+`tests/vl/core/containers.test.vl` and `tests/vl/core/maps.test.vl` compile small programs, load what comes
+out and compare their output or their refusal, and
 `tests/vl/core/storage.test.vl` asks `brokenBy` directly. Random programs with lists and records are
 compared with today's compiler: programs with more fields than their slots name are compared with
 the same program without those fields.
@@ -98,11 +118,11 @@ the same program without those fields.
 
 - One module. `brokenBy` is asked of the whole program's logs, which is right only while it is one
   module: with more, each is judged by its own log and those it imports.
-- A field of a slot with several layouts costs a call and one test per layout.
+- A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
+- A map whose keys are records of several layouts is refused, and so is `m[k] += v`.
 - Lists of several types, equality and a value that may be null are refused.
 - Any call ends what is known of a list's length, also one that can't shorten it.
-- `xs + b`, where `xs` starts empty and `b` is a list of small integers, is refused, and so is a use that would
-  raise the element type of an empty list inside a record of a list.
+- `typeof` in a declared type is refused, and so is `typeof` of anything but a variable or a field.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - `made.vl` (`eitherType`, `settled`, `ofKind`, `keepsAll`) and `opens.vl:tell` ask for each form of type by an
