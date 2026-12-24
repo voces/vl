@@ -5,7 +5,7 @@
 // and a type a checker arena index. Conversions arrive as one coercion node with `coercionAt`
 // (step I3).
 import { i32ListHas, i32PairsHas } from "./listutil"
-import { P, unwrapParen } from "./ast"
+import { Member, P, nodeAt, unwrapParen } from "./ast"
 import { nodeTyAt } from "./emit_capture_frames"
 import { TyObj, tyAt, tyIsRecord } from "./check_types"
 import { MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
@@ -986,6 +986,9 @@ export type IrFn = {
   irRetRep: i32,
   irRetTy: i32,
   irAt: i32,
+  // The source module it is written in: 0 in a program of one file, as for a unit; -1 for one a pass
+  // minted.
+  irMod: i32,
   // The `fnStmts` slot of a function claimed as a leaf (`irLeafNote`), else -1: the frame its
   // copies lower under, which `irAt` does not name where several slots share one declaration.
   irPos: i32,
@@ -1003,6 +1006,8 @@ export type IrFn = {
   // A function built without a syntax tree or types (`ir_unit.vl`; `irHelper` holds too): its calls
   // name wasm function indexes and take their tail form where returned.
   irUnit: boolean,
+  // Whether a unit's loops are written and its passes run (`ir_unit.vl:unitReady`).
+  irReady: boolean,
   // A thunk whose result type is its rep's own (`repTyOf`), its target's being open: the verifier
   // then checks the thunk forwards faithfully, since that type round-trips to its rep by origin.
   irRetFromRep: boolean,
@@ -1530,12 +1535,14 @@ export function irFnNew(at: i32, name: string): IrFn {
     irRetTy: -1,
     irAt: at,
     irPos: -1,
+    irMod: -1,
     irName: name,
     irPoolFill: false,
     irHelper: false,
     irFragment: false,
     irThunk: false,
     irUnit: false,
+    irReady: false,
     irRetFromRep: false,
     irBuiltOnce: false,
     irRetExtra: [],
@@ -1741,6 +1748,16 @@ export function irRecvRow(f: IrFn, v: i32, name: string): i32 {
   const vr = irVarRow(f, v)
   const row = if vr >= 0 { vr } else { irVarHeapOf(f, v) }
   return if row >= 0 && sFieldIndex(row, name) >= 0 { row } else { -1 }
+}
+
+// The heap type field read `r` reads off variable `v` of `f`: the one noted for its rep, else its
+// struct row (`irRecvRow`); -1 where the lowering reads it off the frame.
+export function irFieldRow(f: IrFn, v: i32, r: RGetField): i32 {
+  if v < 0 || v >= f.irVars.length { return -1 }
+  const own = repStoreHeap(f.irVars[v].vRep)
+  if own != -1 { return own }
+  const m = if r.gfAt >= 0 { nodeAt(r.gfAt) } else { null }
+  return if m is Member { irRecvRow(f, v, m.memProp) } else { -1 }
 }
 
 // The struct row operand `o` is laid out at: its variable's (`irVarRow`), or -1 for an immediate.

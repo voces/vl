@@ -19,7 +19,12 @@ import {
   unitGlobals,
   unitHelpers,
 } from "../../compiler/ir_unit"
-import { unitNew, unitType, unitTypeName } from "../../compiler/ir_unit"
+import {
+  unitNew,
+  unitOffer,
+  unitType,
+  unitTypeName,
+} from "../../compiler/ir_unit"
 import {
   unitTypeSet,
   unitTypes,
@@ -68,11 +73,21 @@ const NAMES = [
   "nested",
   "least",
   "grown",
+  "bump",
+  "clamp",
+  "sums",
+  "unset",
+  "even",
+  "odd",
+  "uses",
   "twice",
   "digits",
   "down",
+  "area",
 ]
-const EXPORTS = 20
+const EXPORTS = 27
+// The functions offered to the ones that call them, built first and in this order.
+const OFFERED = ["bump", "clamp", "sums", "unset", "even", "odd", "area"]
 const FUNCS = [...HOST, ...NAMES]
 type Reps = {
   i: i32, b: i32, s: i32, env: i32, fn: i32,
@@ -337,6 +352,21 @@ function count(
 const F64_HALF = 4602678819172646912 as i64
 const F64_THREE = 4613937818241073152 as i64
 const F64_TEN = 4621819117588971520 as i64
+
+// What `bump` adds and where `sums` starts, for a test that edits one.
+let bumpBy = 1
+let sumsFrom = 0
+// The names `unitOffer` took.
+let taken: string[] = []
+// `fn(n - 1)` where `n > 0`, else `last`.
+function stepDown(name: string, last: Opnd, plus: Opnd) {
+  const more = body(() => {
+    const got = let_(R.i, call(R.i, name, [R.i], [prim(R.i, "sub", N, k(1))]))
+    ret(add(got, plus))
+  })
+  stmt(sIf(prim(R.b, "gt", N, k(0)), more, [], -1, false))
+  ret(last)
+}
 
 // ── the functions, each built, lowered and answered as its code ──
 
@@ -646,6 +676,60 @@ function build(name: string): UnitCode {
     const deep = prim(R.i, "mul", N, k(100000))
     stmt({ efRhs: call(R.none, "down", [R.i], [deep]) })
     ret(N)
+  } else if name == "bump" {
+    ret(add(N, k(bumpBy)))
+  } else if name == "clamp" {
+    // A local, a branch and a copied call: `bump(n) * 3`, and no more than 12.
+    const up = let_(R.i, call(R.i, "bump", [R.i], [N]))
+    set(i, prim(R.i, "mul", up, k(3)))
+    stmt(
+      sIf(
+        prim(R.b, "gt", ovOf(i), k(12)),
+        body(() => set(i, k(12))),
+        [],
+        -1,
+        false,
+      ),
+    )
+    ret(ovOf(i))
+  } else if name == "sums" {
+    // The sum of 1 to n, and two that call each other: whether n is even, and whether it is odd.
+    stepDown("sums", k(sumsFrom), N)
+  } else if name == "unset" {
+    // 5 over 3, else what its local starts at.
+    stmt(sIf(prim(R.b, "gt", N, k(3)), body(() => set(i, k(5))), [], -1, false))
+    ret(ovOf(i))
+  } else if name == "even" {
+    stepDown("odd", k(1), k(0))
+  } else if name == "odd" {
+    stepDown("even", k(0), k(0))
+  } else if name == "area" {
+    f = unitNew(name, R.i)
+    const p = ovOf(irVarNew(f, R.pair, -1, "param", 0))
+    f.irParams = [0]
+    ret(prim(R.i, "mul", field(R.i, p, 0), field(R.i, p, 1)))
+  } else if name == "uses" {
+    const one = (to: string, x: Opnd) => let_(R.i, call(R.i, to, [R.i], [x]))
+    set(sum, k(0))
+    each(
+      i,
+      -1,
+      body(() => {
+        const p = local(R.pair)
+        set(p, rec(R.pair, ovOf(i), k(2)))
+        set(
+          sum,
+          add(ovOf(sum), let_(R.i, call(R.i, "area", [R.pair], [ovOf(p)]))),
+        )
+        set(sum, add(ovOf(sum), one("clamp", ovOf(i))))
+        set(sum, add(ovOf(sum), one("bump", ovOf(sum))))
+        // 9 down to 0: the local starts at zero again each turn.
+        set(sum, add(ovOf(sum), one("unset", prim(R.i, "sub", k(9), ovOf(i)))))
+      }),
+    )
+    set(sum, add(ovOf(sum), one("sums", N)))
+    set(sum, add(ovOf(sum), one("even", N)))
+    ret(ovOf(sum))
   } else if name == "digits" {
     // `digits(v, to, at)`: the last digit of `v` written at `at`, and where the next byte goes.
     f = unitNew(name, R.i)
@@ -677,9 +761,21 @@ function build(name: string): UnitCode {
     ret(let_(R.i, call(R.i, "lists", [R.i], [add(n, n)])))
   }
   f.irBody = at
+  if OFFERED.includes(name) && unitOffer(f, FUNCS.indexOf(name)) {
+    taken.push(name)
+  }
   const c = unitCode(f)
   expect(c.ucWhy).toEqual("")
   return c
+}
+
+// `names` built, the offered ones first.
+function buildAll(names: string[]): UnitCode[] {
+  const early = OFFERED.map((n) => build(n))
+  return names.map((n) => {
+    const i = OFFERED.indexOf(n)
+    return if i >= 0 { early[i] } else { build(n) }
+  })
 }
 
 // The module of `codes`, one per name, and its exports' answers for each of `args`, run on Node: what
@@ -697,6 +793,7 @@ function run(codes: UnitCode[], args: i32[]): string {
     "96 1 124 0",
     "96 1 125 0",
     "96 3 126 100 \{runtimeType("u8[]")} 127 1 127", // `digits`
+    "96 1 100 \{R.pairTy} 1 127",                    // `area`
   ]
   const types = bytes("\{1 + own.length + helpers.length} 78 \{n}")
   types.push(...heap.utEntries)
@@ -711,7 +808,7 @@ function run(codes: UnitCode[], args: i32[]): string {
   const count = bytes("\{NAMES.length + helpers.length}")
   const funcs = [...count]
   for i in 0 until EXPORTS { funcs.push(n as% u8) }
-  funcs.push(...bytes("\{R.sigTy} \{n + 6} \{n + 1}"))
+  funcs.push(...bytes("\{R.sigTy} \{n + 6} \{n + 1} \{n + 7}"))
   const code = [...count]
   for c in codes { code.push(...c.ucCode) }
   for h, i in helpers {
@@ -766,7 +863,7 @@ it("runs functions built by hand", () => {
   let codes: UnitCode[] = []
   for pad in [0, 2] {
     R = open(pad)
-    codes = NAMES.map((n) => build(n))
+    codes = buildAll(NAMES)
     expect(run(codes, [0, 10])).toEqual(
       "lists 0 1090\ntexts 2 1131\nchain 0 45\neither 3 7\nvalued 0 2380\n"
         + "  <<<<<<<<<<|n=0,n=1,n=2,n=3,n=4,n=5,n=6,n=7,n=8,n=9,\n"
@@ -774,7 +871,7 @@ it("runs functions built by hand", () => {
         + "  0\n  false\n  hé \"x\"\n  0\n  0.5\n  null\n  hi\n  <deabc\n"
         + "  10\n  true\n  hé \"x\"\n  100000000000\n  10.5\n  null\n  hi\n  <deabc\n"
         + "says 0 10\n"
-        + "few 8 608\nwraps 2147483647 2147483647\nturns 0 14757\ncopies 0 135\nwalk 4 84\ncalls 632 632\nearly 2004 2004\nonce 501 501\nnested 902 902\nleast 0 10\ngrown 1 1\n",
+        + "few 8 608\nwraps 2147483647 2147483647\nturns 0 14757\ncopies 0 135\nwalk 4 84\ncalls 632 632\nearly 2004 2004\nonce 501 501\nnested 902 902\nleast 0 10\ngrown 1 1\nbump 1 11\nclamp 3 12\nsums 0 55\nunset 0 5\neven 1 1\nodd 0 0\nuses 1 21667\n",
     )
   }
   // A returned call takes its tail form, through a function value and directly; a slot is found.
@@ -800,7 +897,7 @@ it("runs functions built by hand", () => {
     shape = shape + "\n"
   }
   expect(shape).toEqual(
-    "few 0\nwraps 2\nturns 2\ncopies 4 block copy\nwalk 0\ncalls 1\nearly 1\nonce 1\nnested 0\nleast 1\ngrown 0\n",
+    "few 0\nwraps 2\nturns 2\ncopies 4 block copy\nwalk 0\ncalls 1\nearly 1\nonce 1\nnested 0\nleast 1\ngrown 0\nbump 0\nclamp 0\nsums 0\nunset 0\neven 0\nodd 0\nuses 1\n",
   )
 })
 
@@ -849,6 +946,49 @@ it("starts a module afresh after any compile", () => {
   expect(decodeUtf8Lossy(r.stdout)).toEqual("same\n")
 })
 
+it("copies an offered function where it is called", () => {
+  // `uses` built after the others: its code by name, after the functions it calls.
+  const uses = () => {
+    R = open(0)
+    taken = []
+    const c = buildAll(["uses"])[0]
+    const to = c.ucRefs.filter((r) => r.wrKind == "func")
+    return to.map((r) => FUNCS[r.wrIndex] + " ").join("") + "| " + named(c)
+  }
+  const first = uses()
+  // `clamp` holds a copy of `bump`; one still calling anything is never copied, so a ring ends.
+  expect(taken).toEqual(["bump", "clamp", "area"])
+  expect(first.split("|")[0]).toEqual("unset sums even ")
+  // The record `area` read is held in locals: nothing is made (`struct.new`).
+  expect(first.includes(" 251 0")).toBeFalse()
+  // An edit to a copied function changes its caller's code; one to a called function does not.
+  bumpBy = 2
+  expect(uses() == first).toBeFalse()
+  bumpBy = 1
+  sumsFrom = 5
+  expect(uses()).toEqual(first)
+  sumsFrom = 0
+  // An offer that is refused takes back the one before it.
+  R = open(0)
+  const calls = () => {
+    fn("few")
+    ret(let_(R.i, call(R.i, "bump", [R.i], [N])))
+    f.irBody = at
+    return unitCode(f).ucRefs.length
+  }
+  const offer = (v: () => Opnd) => {
+    fn("bump")
+    ret(v())
+    f.irBody = at
+    return unitOffer(f, FUNCS.indexOf("bump"))
+  }
+  expect(calls()).toEqual(1)
+  expect(offer(() => add(N, k(1)))).toBeTrue()
+  expect(calls()).toEqual(0)
+  expect(offer(() => let_(R.i, call(R.i, "sums", [R.i], [N])))).toBeFalse()
+  expect(calls()).toEqual(1)
+})
+
 it("tells a table slot from a large number", () => {
   R = open(0)
   fn("large")
@@ -882,6 +1022,14 @@ it("says why a function is broken", () => {
   expect(why(() => field(R.i, retag(R.pair, any()), 0))).toEqual("rule 2")
   expect(why(() => let_(R.i, { mnAt: -1 }))).toEqual(
     "node 0 is an operation no unit can use",
+  )
+  expect(
+    why(() => {
+      add(N, k(1))
+      return k(0)
+    }),
+  ).toEqual(
+    "node 0 is a value nothing reads or drops",
   )
   const digits = oiOf(R.l, 7)
   const count = "node 0 is a string operation with the wrong number of operands"

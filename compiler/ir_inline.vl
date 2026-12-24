@@ -45,22 +45,21 @@ import {
   SReturn,
   SSetField,
   STrap,
+  irFieldRow,
   irFnBuiltOnce,
   irNodeNew,
   irOpndRep,
   irOutVarOf,
   irPushBodies,
-  irRecvRow,
   irRhsOpnds,
   irRhsWith,
   irVarNew,
   repIsScalar,
   repSubWord,
 } from "./ir"
-import { Member, nodeAt, ufcsModOfNode } from "./ast"
 import { repNodeAt, repNodeKids } from "./emit_rep"
 import { RClosure } from "./rep_node"
-import { IrDu, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
+import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { fnStmts, gOptimized } from "./emit_state"
 import { bodyUnfolds } from "./unfold"
 import { memLowFoldFits, memLowWrapped } from "./emit_classify"
@@ -96,7 +95,7 @@ export function irInlineReset() {
 // Forgets the caches `irInlineCalls` keeps for the function it is inlining into.
 export function irInlineFnCacheReset() {
   ilDu = null
-  ilOutsFn = -1
+  ilOutsOn = false
   ilOuts = Map()
   return 0
 }
@@ -110,26 +109,56 @@ export function irIsLeaf(pos: i32): boolean {
 // leaf, and under the low-memory promise, where it lets an accessor's address fold.
 function inlineOn(): boolean { return gOptimized == 0 || memLowFoldFits(0) }
 
-// Keeps function `f`, just claimed at `fnStmts` slot `pos`, when it is a leaf.
-export function irLeafNote(pos: i32, f: IrFn) {
-  if pos < 0 || !inlineOn() { return 0 }
+// Keeps function `f`, which calls name `pos` (its `fnStmts` slot, or a unit's function index), when
+// a caller finished after it may hold a copy; answers whether.
+export function irLeafNote(pos: i32, f: IrFn): boolean {
+  if pos < 0 || !inlineOn() { return false }
   f.irPos = pos
+  ilRoot[pos] = -1
   const r = leafRoot(f)
-  if r < 0 {
-    if genCost(f) >= 0 {
-      ilLeaf[pos] = f
-      ilRoot[pos] = IL_GEN
-      ilCount = ilCount + 1
-    }
-    return 0
-  }
+  // A source local is set where it is declared.
+  if r < 0 && (genCost(f) < 0 || f.irUnit && !setFirst(f)) { return false }
   ilLeaf[pos] = f
-  ilRoot[pos] = r
-  const reads: i32[] = []
-  leafReads(f, r, reads)
-  ilReads[pos] = reads
+  ilRoot[pos] = if r < 0 { IL_GEN } else { r }
+  if r >= 0 {
+    const reads: i32[] = []
+    leafReads(f, r, reads)
+    ilReads[pos] = reads
+  }
   ilCount = ilCount + 1
-  return 0
+  return true
+}
+
+// Whether each local of `f` is set before it is read, whichever way its body runs: a copy's local
+// keeps the last copy's value where a call's starts at zero.
+function setFirst(f: IrFn): boolean {
+  const d = irDuOf(f)
+  for w, v in f.irVars {
+    const uses = if w.vKind == "local" { irDuUses(d, v) } else { [] }
+    for u in uses {
+      const set = irDuDefs(d, v)[0] ?? -1
+      if set < 0 { return false }
+      const at = irDuParent(d, set)
+      const bodies: i32[][] = []
+      if at < 0 {
+        bodies.push(f.irBody)
+      } else {
+        irPushBodies(f, at, bodies, [])
+      }
+      let use = u
+      while use >= 0 && irDuParent(d, use) != at { use = irDuParent(d, use) }
+      let after = false
+      for b in bodies {
+        let past = false
+        for id in b {
+          if past && id == use { after = true }
+          if id == set { past = true }
+        }
+      }
+      if !after { return false }
+    }
+  }
+  return true
 }
 
 // Why right side `r` is outside the leaf whitelist, or "" for a numeric cast with no miss operand,
@@ -166,21 +195,23 @@ function memAccessAt(r: RMemAccess, args: Opnd[], off: i64): Rhs {
   }
 }
 
+// Whether a copy of `f` may stand for a call of it: a unit, or a function built once, no helper,
+// thunk or fragment; and no handed-back captures or fold rows.
+function copyable(f: IrFn): boolean {
+  const own = f.irAt >= 0
+    && !f.irHelper
+    && !f.irThunk
+    && !f.irFragment
+    && irFnBuiltOnce(f)
+  return (own || f.irUnit) && f.irRetExtra.length == 0 && f.irMaDecl.length == 0
+}
+
 // The node of leaf `f`'s body that ends it (its return or its one effect), or -1 when `f` is no
-// leaf: built once, no helper, thunk or fragment, no handed-back captures or fold rows; every
+// leaf: `copyable`, every
 // variable a parameter or a temp; a body of at most `IL_MAX_NODES` lets of whitelisted right sides
 // and that end; every temp read once, and every parameter read once, in parameter order.
 function leafRoot(f: IrFn): i32 {
-  if (
-    f.irAt < 0
-    || f.irHelper
-    || f.irThunk
-    || f.irFragment
-    || !irFnBuiltOnce(f)
-  ) {
-    return -1
-  }
-  if f.irRetExtra.length > 0 || f.irMaDecl.length > 0 { return -1 }
+  if !copyable(f) { return -1 }
   const b = f.irBody
   if b.length == 0 || b.length > IL_MAX_NODES || b.length != f.irNodes.length {
     return -1
@@ -334,7 +365,7 @@ type IlCopy = {
 
 // Replaces each direct call of a leaf in `f` by a copy of the leaf; answers how many.
 export function irInlineCalls(f: IrFn): i32 {
-  if f.irAt < 0 || !f.irCallsLeaf { return 0 }
+  if ilCount == 0 || !(f.irCallsLeaf || f.irUnit) { return 0 }
   irInlineFnCacheReset()
   let n = 0
   const bodies: i32[][] = [f.irBody]
@@ -504,9 +535,7 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
     return false
   }
   if c.caArgs.length != g.irParams.length { return false }
-  if !memLowFoldFits(0) && !oneModule(f.irNodeAt[callId], c.caCallee, g) {
-    return false
-  }
+  if !memLowFoldFits(0) && !oneModule(f.irMod, c.caCallee, g) { return false }
   const root = ilRoot[c.caCallee] ?? -1
   if root < 0 { return false }
   const gEnd = g.irNodes[root]
@@ -625,16 +654,13 @@ function copyEnd(f: IrFn, callId: i32, cp: IlCopy, callee: i32): boolean {
   return true
 }
 
-// Whether call node `callAt` may hold a copy of `g`, the function at `fnStmts` slot `callee`: one
+// Whether a call in module `from` may hold a copy of `g`, the function `callee` names: one
 // in its own module, or one whose body unfolds (`bodyUnfolds`) and whose IR holds no copy of a body
 // that does not, so reading 9 of the interface hash covers every body the copy carries. A build
 // with no merge is one file. The low-memory promise copies accessors across modules (PL-061).
-function oneModule(callAt: i32, callee: i32, g: IrFn): boolean {
-  if callee < 0 || callee >= fnStmts.length { return false }
-  const m = ufcsModOfNode(fnStmts[callee])
-  if m < 0 { return ufcsModOfNode(0) < 0 }
-  if ufcsModOfNode(callAt) == m { return true }
-  return bodyUnfolds(fnStmts[callee]) && copiesUnfold(g)
+function oneModule(from: i32, callee: i32, g: IrFn): boolean {
+  if g.irMod < 0 { return false }
+  return from == g.irMod || bodyUnfolds(fnStmts[callee]) && copiesUnfold(g)
 }
 
 // Whether every copy `g` holds came from a function whose body unfolds; a copy's origin is its
@@ -928,16 +954,7 @@ function foldAt(f: IrFn, bd: IlBody, j: i32, drop: {[i32]: boolean}): boolean {
 // statement one `genNodeOk` copies; a `return` only as the body's last statement; and at most
 // `INL_BUDGET` statements.
 function genCost(f: IrFn): i32 {
-  if (
-    f.irAt < 0
-    || f.irHelper
-    || f.irThunk
-    || f.irFragment
-    || !irFnBuiltOnce(f)
-  ) {
-    return -1
-  }
-  if f.irRetExtra.length > 0 || f.irMaDecl.length > 0 { return -1 }
+  if !copyable(f) { return -1 }
   const b = f.irBody
   if b.length == 0 { return -1 }
   // A function value's places are FNREP's: a copy would move one its decision counted.
@@ -1014,17 +1031,14 @@ function numRecLit(r: Rhs, rep: i32): boolean {
 }
 
 // Whether the general rule copies right side `r` of `f`, a list of admitted kinds: the leaf's, a
-// copy, and a field read the callee's lowering reads at a row (`irRecvRow`), which a copy reads at
+// copy, and a field read the callee's lowering reads at a row (`irFieldRow`), which a copy reads at
 // the same row. A read off the frame, a shared template or a stored field stays a call, as does a
 // call: its signature row is the callee's own (`irSigOf`).
 function genRhsOk(f: IrFn, r: Rhs): boolean {
   if r is RGetField {
     if r.gfShared || r.gfStored { return false }
     const v = r.gfV
-    const m = nodeAt(r.gfAt)
-    if !(v is OVar) || !(m is Member) { return false }
-    // The callee's own lowering reads this field at a row (`irRecvRow`), not off the frame.
-    return irRecvRow(f, v.ov, m.memProp) >= 0
+    return v is OVar && irFieldRow(f, v.ov, r) >= 0
   }
   return leafWhy(r) == "" || r is RCopy
 }
@@ -1044,7 +1058,7 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
     return false
   }
   if c.caArgs.length != g.irParams.length { return false }
-  if !oneModule(callSiteAt(f, callId), c.caCallee, g) { return false }
+  if !oneModule(f.irMod, c.caCallee, g) { return false }
   const gb = g.irBody
   const endId = gb[gb.length - 1]
   const gEnd = g.irNodes[endId]
@@ -1205,13 +1219,6 @@ function heldIndex(f: IrFn, bd: IlBody) {
   return 0
 }
 
-// A source node of call `callId`'s module: its own, or, for a call the parse did not write (an
-// operator's), the declaration of the function it sits in.
-function callSiteAt(f: IrFn, callId: i32): i32 {
-  const at = f.irNodeAt[callId]
-  return if ufcsModOfNode(at) >= 0 { at } else { f.irAt }
-}
-
 // Whether caller operand `a` of `f` reads the same value however often a copy reads it: an
 // immediate, a string, or a parameter or local.
 function freeRead(f: IrFn, a: Opnd): boolean {
@@ -1220,9 +1227,8 @@ function freeRead(f: IrFn, a: Opnd): boolean {
       return false
     }
     // A statement's out-variable is its value on the stack, read once like a temp.
-    if ilOutsFn != f.irAt {
-      ilOutsFn = f.irAt
-      ilOuts = Map()
+    if !ilOutsOn {
+      ilOutsOn = true
       for n in f.irNodes {
         const o = irOutVarOf(n)
         if o >= 0 { ilOuts[o] = true }
@@ -1234,7 +1240,7 @@ function freeRead(f: IrFn, a: Opnd): boolean {
 }
 
 // The out-variables of the function `freeRead` last indexed.
-let ilOutsFn = -1
+let ilOutsOn = false
 let ilOuts: {[i32]: boolean} = Map()
 
 // Whether every field read among statements `b` of `g` finds its row once copied, marking in
@@ -1255,9 +1261,8 @@ function genFieldsOk(
     }
     const r = stmtRhs(n)
     if r is RGetField {
-      const m = nodeAt(r.gfAt)
       const v = r.gfV
-      if !(m is Member) || !(v is OVar) || v.ov < 0 { return false }
+      if !(v is OVar) || irFieldRow(g, v.ov, r) < 0 { return false }
       const k = pidx[v.ov] ?? -1
       const a = if k >= 0 { args[k] } else { null }
       if (
@@ -1265,9 +1270,8 @@ function genFieldsOk(
         && f.irVars[a.ov].vKind != "temp"
         && !(spill[v.ov] ?? false)
       ) {
-        if irRecvRow(f, a.ov, m.memProp) < 0 { spill[v.ov] = true }
+        if irFieldRow(f, a.ov, r) < 0 { spill[v.ov] = true }
       }
-      if irRecvRow(g, v.ov, m.memProp) < 0 { return false }
     }
   }
   return true

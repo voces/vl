@@ -4,10 +4,10 @@
 
 **Status:** partial
 
-**Invariant.** A unit's code is a function of its `IrFn`, the content of its reps, the heap types
-noted for them and whether the build is `-O`: it reads no checker type and no syntax tree. What was
-compiled or lowered before it changes only the indexes in it, each of which the caller is told, and
-the size at its start.
+**Invariant.** A unit's code is a function of its `IrFn`, the units offered before it that it calls, the
+content of its reps, the heap types noted for them and whether the build is `-O`: it reads no checker type and no
+syntax tree. What was compiled or lowered before it changes only the indexes in it, each of which the
+caller is told, and the size at its start.
 
 ## How it works
 
@@ -24,13 +24,23 @@ the size at its start.
    on and, for a list, its backing array type. Each reader that would go from a rep through its
    checker type to a heap asks this table first; it is empty in every other compile.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes, with no type (`vTy` -1)
-   and no syntax node (-1).
+   and no syntax node (-1). A temp is read or dropped once, and the
+   temps waiting to be read are read in the order they were made; `unitCode` refuses any other unit. A
+   unit that may read a local before setting it reads zero there, and is never copied.
 5. `unitCode` refuses a unit with an operation the lowering can't write without a syntax node
    (`rhsNotBare`, `nodeNotBare`). It then writes the loops as any function's are
-   (`compiler/ir_loops.vl:irUnitLoops`), and runs the passes every function gets
-   (`compiler/ir_passes.vl:irUnitPasses`), the verifier ([`ir-verify`](ir-verify.md)) and the
-   lowering, and answers the code entry and the indexes in it, or why the unit is broken.
-6. `unitHelpers`, `unitGlobals` and `unitTypes`, asked in that order, give the helpers the code
+   (`compiler/ir_loops.vl:irUnitLoops`), copies in the offered functions it calls, and runs the passes
+   every function gets (`compiler/ir_passes.vl:irUnitPasses`), the verifier
+   ([`ir-verify`](ir-verify.md)) and the lowering, and answers the code entry and the indexes in it, or
+   why the unit is broken.
+6. `unitOffer` offers a unit to the ones offered or coded for the first time after it, and forgets an
+   earlier offer at its index. Where it answers true, a plain build may copy the unit's body where it is
+   called (`compiler/ir_inline.vl:irInlineCalls`). So a caller's code depends on which of the functions
+   it calls were offered before it, on each answer, and on each body copied, along with the bodies
+   copied into that one: the producer codes the caller again when any of these changes. A unit that
+   still calls anything is never copied, so units that call each other in a ring stay calls. An offer is
+   not verified: a module with a unit that `unitCode` finds broken is thrown away whole.
+7. `unitHelpers`, `unitGlobals` and `unitTypes`, asked in that order, give the helpers the code
    calls, the globals it reads and the module's heap types. The producer writes the sections, the
    imports, the table, the exports and the start code.
 
@@ -76,6 +86,8 @@ A new producer's output depending on a checker type, a syntax node or an earlier
 - **Readers:** `compiler/ir.vl:recHeapOf`, `compiler/ir_eq.vl` (`eqRepKind`, `listRepHeaps`), the
   lowering's local types and field, element and record writers, and the verifier's `rawAt` and
   `storedRetagFits`.
+- **State:** the offers (`compiler/ir_inline.vl`), forgotten by every module's and program's reset
+  (`irInlineReset`). `IrFn.irReady` says a unit's loops, copies and passes are done.
 - **`IrFn.irUnit`** marks a unit, and `gHelpsOnAsk` a module of them, whose helpers and globals are
   given where first asked for.
 - **Facts on the operation**, given by the producer where today's builder gives a syntax node:
@@ -85,9 +97,10 @@ A new producer's output depending on a checker type, a syntax node or an earlier
 
 `tests/vl/ir_unit.test.vl` builds a module by hand and runs it: loops, records, lists, strings
 joined, grown and compared, numbers, prints, failing indexes, a record that holds itself, tests and
-casts, a million tail calls, calls through a function value, and each loop shape. It also lowers two
-functions in both orders and compares their code by name, and runs `support/ir_unit_reset.vl`, which
-compiles programs first and compares the unit after them with a fresh one.
+casts, a million tail calls, calls through a function value, each loop shape, and copied calls with an
+edit to the copied function and to a called one. It also lowers two functions in both orders and
+compares their code by name, and runs `support/ir_unit_reset.vl`, which compiles programs first and
+compares the unit after them with a fresh one, and checks that no earlier offer reaches it.
 
 ## Status and gaps
 
@@ -100,4 +113,4 @@ compiles programs first and compares the unit after them with a fresh one.
   with a variable that is a list of `i8`, `i16`, `u16`, atoms or `boolean | null`.
 - A record field is read and written at its full width: a producer's `struct` entry must not pack one.
 - `unitCode` reports a failure; a failure to write a shared helper (`unitHelpers`) is not.
-- No unit is inlined into another, and the whole-program passes of `-O` skip units.
+- Only a unit of the same module is offered, and the whole-program passes of `-O` skip units.

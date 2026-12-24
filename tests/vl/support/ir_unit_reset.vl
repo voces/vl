@@ -2,12 +2,20 @@
 // instance compiled before, its code, helpers and heap types are the same. `ir_unit.test.vl` runs it
 // as a program, because a test file that holds the whole compiler runs out of memory.
 
-import { compileSrc, srcPush, srcReset } from "../../../compiler/driver"
+import {
+  compileSrc,
+  modCommitStr,
+  modPendingKeyAt,
+  modReset,
+  srcPush,
+  srcReset,
+} from "../../../compiler/driver"
 import {
   IrNode,
   Opnd,
   Rhs,
   irNodeNew,
+  irSigNote,
   irVarNew,
   oiOf,
   ovOf,
@@ -18,6 +26,7 @@ import {
   unitGlobals,
   unitHelpers,
   unitNew,
+  unitOffer,
   unitTypes,
 } from "../../../compiler/ir_unit"
 import { unitType, unitTypeSet, unitsOpen } from "../../../compiler/ir_unit"
@@ -176,6 +185,43 @@ function unit(): string {
   return all.map((b) => b.map((x) => "\{x}").join(" ")).join("\n")
 }
 
+// The indexes in a module's one function, which calls function 1, and whether 1 is offered first.
+function caller(offer: boolean): string {
+  unitsOpen(
+    { umFuncs: ["few", "bump"], umGlobals: [], umIntText: -1, umOptimized: false },
+  )
+  const i = repMint({ rpK: "i32", rpPacked: 0 })
+  const make = (name: string, x: Rhs) => {
+    const f = unitNew(name, i)
+    f.irParams = [irVarNew(f, i, -1, "param", 0)]
+    const t = irVarNew(f, i, -1, "temp", -1)
+    f.irBody = [
+      irNodeNew(f, { lDst: t, lRhs: x }, -1, i, -1),
+      irNodeNew(f, { rtHas: true, rtV: ovOf(t) }, -1, i, -1),
+    ]
+    irSigNote(f, 1, [i], i)
+    return f
+  }
+  if offer {
+    unitOffer(make("bump", { poOp: "add", poArgs: [ovOf(0), oiOf(i, 1)] }), 1)
+  }
+  const c = unitCode(
+    make(
+      "few",
+      {
+        caCallee: 1,
+        caArgs: [ovOf(0)],
+        caNever: false,
+        caEnv: false,
+        caCaps: [],
+        caWb: [],
+        caVia: null,
+      },
+    ),
+  )
+  return c.ucWhy + c.ucRefs.map((r) => r.wrKind + " ").join("")
+}
+
 // What differs from a fresh instance's unit after each compile, or "same".
 function probe(): string {
   const fresh = unit()
@@ -209,6 +255,25 @@ function probe(): string {
   if compile("const x: i32 = \"s\"\n") != 2 {
     return "the type error was missed"
   }
-  return if unit() == fresh { "same" } else { "differs after a type error" }
+  if unit() != fresh { return "differs after a type error" }
+  // Small functions of a program are no unit's, nor one module's another's.
+  const small = "function a(x: i32): i32 { return x * 3 }\nfunction b(x: i32): i32 { return x * 4 }\n"
+  if compile(small + "print(a(1) + b(1))\n") != 0 {
+    return "the small functions were refused"
+  }
+  if caller(false) != "func " { return "a program's function was copied" }
+  srcReset()
+  modReset()
+  modCommitStr("a.vl", "import { g } from \"./b\"\nprint(g(1))\n", 1)
+  modCommitStr(
+    modPendingKeyAt(0),
+    "export function g(x: i32): i32 { return x + 1 }\n",
+    1,
+  )
+  if compileSrc() != 0 { return "the two modules were refused" }
+  if caller(true) != "" {
+    return "an offered function is called after two modules"
+  }
+  return if caller(false) == "func " { "same" } else { "a function was copied into the next module" }
 }
 print(probe())
