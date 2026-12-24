@@ -696,9 +696,9 @@ function answer(i: WasmInstance): i32 {
 > `stdout` are one stream ([STD3.6](#std3-6)); the binding goes when `print` does.
 
 <a id="std3-9"></a>**STD3.9** `at(j, ...path)` of `std:json` is the value `path` leads to in the tree `j`, itself
-and not a copy: a string step names an object's member and a number an array's element, from 0.
-It is `null` when a step finds no such member or element, or when `j` is a `JsonError`, and `j`
-when there are no steps.
+and not a copy: a string step names an object's member and an `i32` an array's element, from 0.
+With no steps it is `j`. It is `null` when a step finds no such member or element, and always when
+`j` is a `JsonError`.
 
 ```vl
 import { at, parseJson } from "std:json"
@@ -706,5 +706,11 @@ import { at, parseJson } from "std:json"
 const j = parseJson("{\"hosts\":[{\"name\":\"a\"},{\"name\":\"b\"}]}")
 const name = j.at("hosts", 1, "name")
 if name is string { print(name) } // prints b
-print(j.at("hosts", 2, "name") == null) // prints true
+print(j.at("hosts", -1) == null) // prints true
+```
+
+```vl
+import { at, parseJson } from "std:json"
+
+const n: f64 = parseJson("[3]").at(0) // refused: `n`: expected f64, got Json
 ```
