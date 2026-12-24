@@ -3,6 +3,7 @@
 // Does not import the checker.
 import { P } from "./ast"
 import { cstrOwnerTop } from "./check_cstr_rows"
+import { bndFirstAbove } from "./check_iface"
 import {
   T,
   TyArray,
@@ -44,6 +45,7 @@ export function covarWriteReset() {
   rcwPinFn = []
   rcwPinDecl = []
   rcwPinPi = []
+  rcwPinsByFn = Map()
   cwArenaLen = -1
   return cwFrameReset()
 }
@@ -268,6 +270,30 @@ export let rcwPinDstTy: i32[] = []
 export let rcwPinFn: i32[] = []
 export let rcwPinDecl: i32[] = []
 export let rcwPinPi: i32[] = []
+// Each owner's pins, ascending.
+let rcwPinsByFn: {[i32]: i32[]} = Map()
+
+// The pins a call of `callee` may own, ascending, as they stand now: every pin for an undeclared
+// callee, else the callee's and the owner-less ones. A pin's owner is a declaration
+// (`cstrOwnerTop`), never a type-test arm, so this needs no arm case as `bndNextRow` does.
+export function rcwPinRows(callee: i32): i32[] {
+  const out: i32[] = []
+  const n = rcwPinSrc.length
+  if callee < 0 {
+    for i in 0 until n { out.push(i) }
+    return out
+  }
+  const own = rcwPinsByFn[callee] ?? []
+  const free = rcwPinsByFn[-1] ?? []
+  let i = -1
+  while i < n {
+    const x = bndFirstAbove(own, i, n)
+    const y = bndFirstAbove(free, i, n)
+    i = if x < y { x } else { y }
+    if i < n { out.push(i) }
+  }
+  return out
+}
 
 // Record a delivery of `srcExpr`, typed at a hole `srcTy`, into `dstTy` for the pins of the
 // function whose body is being checked.
@@ -296,18 +322,18 @@ export function rcwPinNoteAt(
   pi: i32,
 ) {
   const owner = cstrOwnerTop()
-  let i = 0
-  while i < rcwPinSrc.length {
+  const own = rcwPinsByFn[owner] ?? []
+  for i in own {
     if (
       rcwPinSrc[i] == srcExpr
       && rcwPinSrcTy[i] == srcTy
       && rcwPinDstTy[i] == dstTy
-      && rcwPinFn[i] == owner
     ) {
       return 0
     }
-    i = i + 1
   }
+  own.push(rcwPinSrc.length)
+  rcwPinsByFn[owner] = own
   rcwPinSrc.push(srcExpr)
   rcwPinSrcTy.push(srcTy)
   rcwPinDstTy.push(dstTy)

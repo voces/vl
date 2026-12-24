@@ -184,7 +184,7 @@ s[0] = 65 // refused: index assignment on a string: strings are immutable
 
 ```vl
 const s = "abc"
-print(s[5]) // traps
+print(s[5]) // traps: index 5 is out of range for length 3
 ```
 
 > Why: Strings are byte-indexed because programs read strings sequentially or relative to their

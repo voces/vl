@@ -199,7 +199,7 @@ vl.instance;               // the raw instance
   registry. A test asserts that the loader's default names equal that list.
 - **Print and trap.** Print reaches the `print` sink. A trap's reason ends at its own import,
   `__trap_flush__`, and reaches the `trap` sink (by default `console.error`) before `load` or the
-  call rejects ([diagnostics.md D6.1](../spec/diagnostics.md#d6-1)). A failed list index reaches
+  call rejects ([diagnostics.md D6.1](../spec/diagnostics.md#d6-1)). A failed index reaches
   the same sink, read from the exported globals `__vl_trap_index__` and `__vl_trap_length__`.
 - **`std:io`.** The loader serves `__io_write__` itself: fd 1 to the `print` sink, fd 2 to the
   `stderr` sink. The sinks take lines, so text short of a newline waits per stream and goes out

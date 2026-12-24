@@ -283,7 +283,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     argument's own type meets. The second holds a function value to each row.
   - `compiler/check_hole_pins.vl:holeArgOwnTy`: an argument's type as its call's shape reads it.
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's bounds.
-  - `compiler/check_demands.vl:validateRcwPins`: each record delivery row at a call's bindings.
+  - `compiler/check_demands.vl:validateRcwPins`: a callee's record deliveries at a call.
   - `compiler/check_pins.vl:expInferParam`: a function the host may call that no call instances.
   - `compiler/check_arrow_shapes.vl:arrowResultSites` and `arrowSiteOf`: the arrow solve's sites.
   - `compiler/check_fn_decl.vl:lateLetTy`: a lambda binding read before its statement runs.
