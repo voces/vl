@@ -130,7 +130,8 @@ that cannot touch it (a refusal of a correct program).
 
 Partial. Summaries exist and the kill asks them; they are coarse where function values are
 involved. A loop variable, a place read back out of a literal or through a method, a type
-parameter's place and an open list's first element are delivered at their narrowed type; asking
+parameter's place, an open list's first element and a place a null test narrows further after `is`
+are delivered at their narrowed type; asking
 `narWideDecl` for them removes the gap. A delivered list still has a second answer by its live
 element key (`compiler/check_narrow_flow.vl:narListSlotDecl`), which goes once `narWideDecl` keeps
 the levels a test covered. A `?.` call has an unknown callee, so it ends
