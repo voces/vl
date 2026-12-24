@@ -1503,12 +1503,13 @@ function f(h: Handle<string> | i32): boolean { return h is i32 } // refused: uni
 <a id="t11-1"></a>**T11.1** `typeof x`, written where a type is expected, is the type of the value
 binding `x`. It exists so a second place can share a type that inference left unwritten. Its
 operand is a name, optionally followed by field steps (`typeof cfg.theme`); a call, an index, a
-`?.` step or any other expression is a parse error, naming what an operand may be. The name resolves as a read of it at that
-position would. A block's `const` or `let` is visible in its whole block, and is refused above its
-declaration and within it, except in the body of a function written in that block
-([statements.md §S3.1](statements.md#s3-1)). A module binding and a function are visible everywhere
-in their module, and an imported binding in the importing module. In a function signature, each
-parameter is visible to the annotations after it and to the return type. A name that resolves to a type, or to nothing, is refused.
+`?.` step or any other expression is a parse error, naming what an operand may be. The name
+resolves as a read of it at that position would. A block's `const` or `let` is visible in its whole
+block, and is refused above its declaration and within it, except in the body of a function written
+in that block ([statements.md §S3.1](statements.md#s3-1)). A module binding and a function are
+visible everywhere in their module, and an imported binding in the importing module. In a function
+signature, each parameter is visible to the annotations after it and to the return type. A name
+that resolves to a type, or to nothing, is refused.
 
 ```vl
 const defaults = { size: 3, scale: 1.5 }
@@ -1532,7 +1533,7 @@ let a: typeof missing = 1 // refused: `typeof missing`: cannot find name `missin
 a value holds ([T3](types.md#t3)), so a second spelling of that question would not earn its place.
 
 > Status: partial: a function that names `typeof` an un-annotated binding of its block, whose own
-> initialiser holds or calls that function, is refused or fails to build.
+> initialiser holds that function or calls it, directly or through another, can be refused or fail to build.
 
 > Why: Inference leaves types unwritten ([T2](types.md#t2)), including record shapes nobody wants to spell
 > out; `typeof` names one by the binding it came from, so a second place shares it without copying

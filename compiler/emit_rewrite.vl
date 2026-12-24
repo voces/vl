@@ -38,10 +38,13 @@ import {
   listCopyMove,
   loopValAny,
   memSharedCalls,
+  nodeBoxTyIx,
   nodeCtxTyDeliver,
   optCallCalleeOf,
   optReadParts,
 } from "./check_core_state"
+import { numKindOfTy } from "./check_join_tail"
+import { sparseSet } from "./sparse_table"
 import {
   forInBindTy,
   lvTyBool,
@@ -56,6 +59,7 @@ import {
   numDeliverStamp,
   numSlotStamp,
   recordRepTyAdopt,
+  tyIsUnionDst,
 } from "./check_fit_rules"
 import {
   lambdaVoidAdoptedAt,
@@ -3726,7 +3730,6 @@ let cboxCapArm: i32[] = []
 // of one, by the reading function's name; the guard reads a write stands for.
 let cboxLateCells: {[i32]: i32} = Map()
 let cboxLateReader: {[i32]: string} = Map()
-// The guard a nested function's write to a late cell owes before its statement, and that write.
 // The arm each nested function's captures sit in: its block's for one a block of the frame declares.
 let cboxFnArms: {[i32]: i32} = Map()
 // The nested functions already scanned.
@@ -3763,6 +3766,7 @@ function cboxFrameReset() {
   cboxUnsetCells = Map()
   cboxNestCells = Map()
   cboxBareStmt = -1
+  cboxBareBlk = -1
   cboxKind = Map()
   cboxLoopUp = []
   cboxLoopAt = -1
@@ -4266,7 +4270,7 @@ function cboxYieldTail(blockIx: i32, boxed: i32[]) {
     }
     return cboxYieldTail(tn.ifElse, boxed)
   }
-  const out = cboxYieldWrite(tx, boxed)
+  const out = cboxYieldWrite(unwrapParen(tx), boxed)
   if out.length == 0 { return 0 }
   st.pop()
   for o in out { st.push(o) }
@@ -4516,6 +4520,9 @@ let cboxUnsetCells: {[i32]: i32} = Map()
 let cboxNestCells: {[i32]: i32} = Map()
 // The block statement `cboxWalk` is at, when it is not its block's last: its value is unread.
 let cboxBareStmt = -1
+// The block whose last statement's value nothing reads either: a loop's body or an arm of an
+// `if` that has no value or whose value nothing reads.
+let cboxBareBlk = -1
 // Set while `cboxWalk` rewrites the bare target of an `=`, which a vector cell stores into
 // rather than unboxes.
 let cboxStoreTarget = false
@@ -4698,9 +4705,10 @@ function cboxWalk(ix: i32, boxed: i32[]) {
     Block => {
       const bs = n.blkStmts
       const out: i32[] = []
+      const last = if ix == cboxBareBlk { bs.length } else { bs.length - 1 }
       let i = 0
       while i < bs.length {
-        if i < bs.length - 1 { cboxBareStmt = bs[i] }
+        if i < last { cboxBareStmt = bs[i] }
         const w = cboxWalk(bs[i], boxed)
         out.push(w)
         i = i + 1
@@ -4722,6 +4730,7 @@ function cboxWalk(ix: i32, boxed: i32[]) {
     }
     WhileStmt => {
       n.whileCond = cboxWalk(n.whileCond, boxed)
+      cboxBareBlk = n.whileBody
       n.whileBody = cboxWalk(n.whileBody, boxed)
       return ix
     }
@@ -4740,6 +4749,7 @@ function cboxWalk(ix: i32, boxed: i32[]) {
       return ix
     }
     Paren => {
+      if ix == cboxBareStmt { cboxBareStmt = n.parInner }
       n.parInner = cboxWalk(n.parInner, boxed)
       return ix
     }
@@ -4871,6 +4881,32 @@ export function cboxElemTyOfCell(cellTy: i32): i32 {
   return if cellTy >= 0 { tyArrayElemIx(cellTy) } else { -1 }
 }
 
+// Read `v` of the value an assignment of type `valTy` stored into a late cell, held there at
+// `held`: past a `null` that `valTy` has none of, but for a number or a union box, which convert to
+// `valTy` where they are read and keep a `null` they hold.
+function cboxStoredValue(v: i32, held: i32, valTy: i32): i32 {
+  const some = nonNullTy(held)
+  const wide = numKindOfTy(some) > 0
+    || some >= 0 && tyAt(some) is TyUnion && !tyIsLitUnionOrLit(some)
+  if (
+    wide
+    || valTy < 0
+    || valTy == TY_NULL
+    || some == held
+    || nonNullTy(valTy) != valTy
+  ) {
+    nodeTyRecord(
+      v,
+      if valTy < 0 || wide && valTy == TY_NULL { held } else { valTy },
+    )
+    return v
+  }
+  nodeTyRecord(v, held)
+  const past = mkBinary("??", v, mkTrapNever("\"unset\"", -1), -1)
+  nodeTyRecord(past, some)
+  return past
+}
+
 // `cboxWalk`'s binary operator: renames its join rows, walks both operands with the left
 // flagged as a store target under `=`, and types a boxed left at its cell's element. Returns `ix`.
 function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
@@ -4902,6 +4938,10 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
     if n.binOp == "=" {
       const slotTy = tyArrayElemIx(cboxCellTy[leftDecl] ?? -1)
       nodeTyRecord(unwrapParen(n.binLeft), slotTy)
+      if tyIsUnionDst(slotTy) {
+        sparseSet(nodeBoxTyIx, n.binRight, slotTy)
+        sparseSet(nodeBoxTyIx, ix, slotTy)
+      }
       if (cboxNestCells[leftDecl] ?? 0) == 1 {
         const els: i32[] = []
         els.push(n.binRight)
@@ -4913,10 +4953,10 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
           nodeTyRecord(unwrapParen(n.binLeft), nonNullTy(slotTy))
           nodeTyRecord(ix, nonNullTy(slotTy))
           const v = mkIndex(ix, mkNumTyped("0", -1, TY_I32), -1)
-          const held = tyArrayElemIx(nonNullTy(slotTy))
-          nodeTyRecord(v, if valTy >= 0 { valTy } else { held })
-          return v
+          return cboxStoredValue(v, tyArrayElemIx(nonNullTy(slotTy)), valTy)
         }
+      } else if ix != cboxBareStmt {
+        return cboxStoredValue(ix, slotTy, valTy)
       }
     }
     return ix
@@ -4940,16 +4980,19 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
 function cboxWalkIf(ix: i32, boxed: i32[]): i32 {
   // An `else if` chain is walked along its spine, so its depth costs no stack.
   let cur = ix
+  const bare = ix == cboxBareStmt || !asvChainHasElse(ix)
   while cur >= 0 {
     const c = nodeAt(cur)
     cur = -1
     if c is IfStmt {
       c.ifCond = cboxWalk(c.ifCond, boxed)
+      if bare { cboxBareBlk = c.ifThen }
       c.ifThen = cboxWalk(c.ifThen, boxed)
       if c.ifElse >= 0 {
         if nodeAt(c.ifElse) is IfStmt {
           cur = c.ifElse
         } else {
+          if bare { cboxBareBlk = c.ifElse }
           c.ifElse = cboxWalk(c.ifElse, boxed)
         }
       }
@@ -4968,6 +5011,7 @@ function cboxWalkForRange(ix: i32, n: ForRange, boxed: i32[]): i32 {
   // cell's value back to the counter wherever the iteration ends and the loop steps on.
   let rseed = -1
   if i32ListHas(boxed, ix) { rseed = cboxSeedLet(n.frVar, ix, -1, TY_I32) }
+  cboxBareBlk = n.frBody
   n.frBody = cboxWalk(n.frBody, boxed)
   if rseed >= 0 {
     cboxContStoreBack(n.frBody, n.frVar, ix, n.frLabel, 0)
@@ -4995,6 +5039,7 @@ function cboxWalkForIn(ix: i32, n: ForIn, boxed: i32[]): i32 {
   if n.fiVar2 != "" && i32ListHas(boxed, n.fiDecl2) {
     iseed2 = cboxSeedLet(n.fiVar2, n.fiDecl2, -1, forInBindTy(iterTy, true))
   }
+  cboxBareBlk = n.fiBody
   n.fiBody = cboxWalk(n.fiBody, boxed)
   if iseed2 >= 0 { cboxPrepend(n.fiBody, iseed2) }
   if iseed >= 0 { cboxPrepend(n.fiBody, iseed) }

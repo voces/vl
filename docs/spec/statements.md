@@ -466,10 +466,10 @@ print(g.length)
 > so it does not make `x` a cycle.
 
 > Status: partial: a call through a field (`x.g()`) is not a run point, so some programs that would run are refused;
-> where a nested block reuses the name of a `let` with no initialiser, assigning the inner one counts as
-> assigning the outer one, so a read of the unassigned outer one can trap at run time, and a function that
-> reads the outer one can be refused although it is assigned; a function's write to a `let` declared below
-> it in its block is refused for some types, a union among them.
+> where a nested block reuses the name of a `let` with no initialiser, giving the inner one a value counts as
+> assigning the outer one, so a read of the unassigned outer one is accepted, and traps, reads a zero or fails
+> to build; a function that reads the outer one can be refused although it is assigned; a function's write to a
+> `let` declared below it in its block is refused for some types that admit `null`.
 
 <a id="s3-3"></a>**S3.3** Two bindings of one name in one scope are refused. A binding in an inner block or
 an inner function may reuse an outer name, and hides the outer binding in its block
@@ -569,9 +569,9 @@ A call of a function value counts as an effect and as changing all of these, unl
 is known: one bound to a name that is never assigned again, or one handed to a built-in method such as
 `map`.
 
-Inside a function body the same rule moves a local declaration that a local function reads
-([S9.1](#s9-1)), within that body. Moved declarations run in the order their initialisers need,
-and otherwise in source order. A program [S3.2](#s3-2) accepts as written runs as written.
+Inside a block or a function body the same rule moves a declaration there that a local function
+reads ([S9.1](#s9-1)), within that block or body. Moved declarations run in the order their
+initialisers need, and otherwise in source order. A program [S3.2](#s3-2) accepts as written runs as written.
 Nothing else moves: not a statement, not a declaration with no initialiser, and not one in
 another module ([modules.md §M6.1](modules.md#m6-1) already runs those first). A write before the
 declaration is never rescued. A move is silent. An initialiser that can trap, or does not end,

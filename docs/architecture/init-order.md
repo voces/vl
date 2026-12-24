@@ -84,9 +84,12 @@ local from before a later write, or a function value kept from an earlier run of
   loop's turn (`compiler/ir_build.vl:envDrops`). A local written after that point is a cell the
   function shares (`compiler/emit_rewrite.vl:cboxByRef`). One declared after it is a cell from its
   block's entry (`compiler/emit_rewrite.vl:cboxSplitLates`), so the function reads what the
-  declaration sets. The function's write of that cell traps in the store's index while the cell is unset
-  (`compiler/emit_rewrite.vl:cboxLateStore`), so no write is lost to the initialiser, and one of a type
-  the cell has no store for is refused at check (`compiler/check_operators.vl:lateWriteWhy`). A block inside a top-level binding's initializer follows the same rule.
+  declaration sets. The function's write of that cell traps in the store's index while the cell is
+  unset (`compiler/emit_rewrite.vl:cboxLateStore`), so no write is lost to the initialiser, and a
+  read of the write's value goes through `compiler/emit_rewrite.vl:cboxStoredValue`. A nullable type
+  the cell has no store or read for is refused at check
+  (`compiler/check_operators.vl:lateWriteWhy`). A block inside a top-level binding's initializer
+  follows the same rule.
 - **Readers:** `compiler/check_init_order.vl:initMovesApply` puts each planned statement list
   in run order as check's last step before the elaboration (`compiler/driver.vl`), in place,
   so that every statement-list reader gets the run order with no second carrier; the start order (`compiler/emit_state.vl:startStmtOrd`,
