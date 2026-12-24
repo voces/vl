@@ -141,45 +141,45 @@ over the rep kind in the same form, so a new rep breaks the self-compile the sam
 
 **Type tests.** Whether a value of type `V`, held at rep `R`, belongs to type `T` has one answer in
 two halves. `compiler/check_type_test.vl:typeTest` reads types alone: for each member of `V`,
-whether its values always, never or by their content belong to `T`, and the fields, elements or
-values a content test visits. `compiler/ir_eq.vl:isPlan` maps those answers onto tags and reads:
-never, always, or a run-time test. The type says what may be there and the rep says how to read it:
-a map's rep does not hold its key type, closures of every signature share one rep, and narrowing
-removes members from the type while the box keeps its arms.
+whether its values always, never or by content belong to `T`, and the parts a content test visits.
+`compiler/ir_eq.vl:isPlan` maps those answers onto tags and reads: never, always, or a run-time
+test. The type says what may be there and the rep how to read it: a map's rep holds no key type,
+closures of every signature share one, and narrowing removes members the box keeps.
 
 The plan groups `V`'s members by storage class: a box tag, or the one rep of an unboxed value. A
 record member brings every row of its arm set (`compiler/check_relate_core.vl:armSetRowsOf`), since
 a box may hold a wider record under its own tag. The relation
 `compiler/check_relate_core.vl:tyTestMemberFit` answers each member, a record by its fields
-(`isArmSetFit`) and a field, element, map key or map value by the values it can hold
-(`tyTestPartFit`): an `f32` widens into `f64 | i64` and is still no value of it. `is`, `match`, the
-member a test names and the failing side's remainder ask it, so a member it covers only partly stays.
+(`isArmSetFit`) and a part or map key by the values it can hold (`tyTestPartFit`): an `f32` widens
+into `f64 | i64` and is still no value of it. `is`, `match`, the member a test names and the failing
+side's remainder ask it, so a member it covers only partly stays.
 `compiler/tyquery.vl:numLitByValueAmong` names the member a number literal is read at. A class whose
-members are all covered passes on its tag alone. A class with a member that is not covered is tested
-by content, against the union of its members' fields, elements or values: `{kind: "a"}` and
-`{kind: "b"}` share a tag, so `kind` decides.
+members are all covered passes on its tag alone; any other is tested by content, against the union
+of its members' parts: `{kind: "a"}` and `{kind: "b"}` share a tag, so `kind` decides.
 
 The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
-literal under its base is compared by value only where the two are stored alike. In a field,
-element or value (`IS_PART`) it is compared by value whatever stores it. In the checker's own test
-of the one arm it then reads (`IS_ARM`, a node marked `IS_FIT_ARM`) a value stored apart from that
-arm never passes.
+literal under its base is compared by value only where the two are stored alike. In a part
+(`IS_PART`: a field, element or value) it is compared by value whatever stores it. The checker's
+minted check marks its tests: the one arm it reads (`IS_FIT_ARM`, `IS_ARM`) passes no value stored
+apart; the plan answers a part whose pair is minted (`IS_FIT_PART`) and an operand no check can be
+minted for (`IS_FIT_PLAN`).
 
 A passed test hands its value to a reader. Where the arm reads it at a type
 (`compiler/check_type_test.vl:typeArmReads`) that a passing member is stored apart from, at any
-depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`). The arm counts as reading it
-where the function, or the module's top level, names the value anywhere but bare as a type test's operand
-or in the `else` the test alone decides. A read that keeps the operand's type converts a field out
-of a box and reads a nested record a field at a time, so neither is apart. A list or
-map field below the operand is still refused where it is stored apart from the pattern's. A cast is the same test
-followed by the member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`, the
-returned miss or the trap. It is refused likewise (`isCastWhy`) where a passing member is stored
-apart from its result, or, in a union, from the member it belongs to there.
+depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`). The arm reads it where the unit
+names the value anywhere but bare as a type test's operand or in the `else` the test alone decides.
+A read that keeps the operand's type converts a boxed field and reads a nested record by field, so
+neither is apart. A list or map field below the operand is refused where it is stored apart. A cast
+is the same test followed by the member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss
+by `null`, the miss or the trap. It is refused likewise (`isCastWhy`) where a passing member is
+stored apart from its result, or, in a union, from the member it belongs to there.
 
-A test that needs more than one null, tag or scalar compare is a call of the helper `$is`, minted per
-member types, rep, tested types and mode as `$eq` is per rep ([`eq-plan`](../eq-plan.md)): its
-function index is reserved before its body, so a recursive type calls itself, and the value is its
-one argument, evaluated once. A key the plan has no answer for is an internal error naming it.
+A test of more than one null, tag or scalar compare calls the helper `$is`, minted per member types,
+rep, tested types and mode as `$eq` is per rep ([`eq-plan`](../eq-plan.md)). Its index is reserved
+before its body, so a recursive type calls itself. The relation and the plan assume a question met
+inside itself to hold (`compiler/type_cycle.vl:cycleEnter`), and answers resting on that settle when it
+closes. A JSON tree's test at no arm of it is a walk that reads at that type
+(`compiler/check_demands.vl:jsonDeepIsSite`).
 
 **Trap reasons.** Every streamed trap reason ([diagnostics.md D6.1](../../spec/diagnostics.md#d6-1))
 ends at `__trap_flush__`, never at `__print_str_flush__`, and no streamer reads a fallback. The
@@ -219,9 +219,9 @@ so a body may add one.
 - **Lists nothing writes:** producer `compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`; reader
   `compiler/ir_build.vl:forInStmtAt`.
 - **Type tests:** producers `compiler/check_relate_core.vl:tyTestMemberFit` (the relation),
-  `check_type_test.vl:typeTest` (types), `typeHeldAtField` and `typeFitsApart` (what else a shared
-  field holds) and `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
-  `compiler/ir_lower.vl` (`isTail`, `isCast`) and `compiler/ir_helper.vl:irIsFnCode`.
+  `check_type_test.vl:typeTest` (types), `typeHeldAtField` and `typeFitsApart` (a shared field),
+  `compiler/ir_eq.vl:isPlan` (tags, reads), `compiler/type_cycle.vl:cycleLeave` (cyclic answers);
+  readers `compiler/ir_lower.vl` (`isTail`, `isCast`) and `compiler/ir_helper.vl:irIsFnCode`.
 - **Deliveries** (a value at another rep than its own, `compiler/ir.vl:RDeliver`): the op's producer
   `compiler/ir_deliver.vl`, the node's `compiler/ir_build.vl:irDeliver`; reader
   `compiler/ir_lower.vl:deliverWrite`; check `compiler/ir_verify.vl:deliverCheck`.

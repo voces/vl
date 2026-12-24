@@ -92,7 +92,7 @@ import {
 import { regionsReset } from "./binding_regions"
 import { unionInstNote } from "./check_union_inst"
 import { instVecDeliveryClose } from "./check_bind_adopt"
-import { spellTyShadowSweep } from "./emit_union_atoms"
+
 import { monoPinSpellShaped } from "./pin_spell"
 import { tyClosedGivenTags } from "./check_fn_tag_facts"
 import {
@@ -346,7 +346,6 @@ import {
   repNodeScalarMask,
   repReset,
   repRowId,
-  repShadowSweep,
   repTyIsVariant,
   repVariantShapesPrime,
   rlElemKindAt,
@@ -989,7 +988,6 @@ import { scopePop, scopePush, scopeUnbind } from "./emit_mv_slots"
 import { addLocalSlot } from "./emit_local_slots"
 import {
   fnUnionLetSinkOk,
-  repLadderABSweep,
   resetAnonPinLitTy,
   resetGlobalCellKindMemo,
   resetRetMapFlight,
@@ -1006,7 +1004,7 @@ import {
   valueUnionNameOfTy,
 } from "./emit_union_atoms"
 import { asExprHoleNumSad, asExprNumFallible } from "./emit_union_casts"
-import { unionKeySweep } from "./emit_union_registry"
+
 import { auditRecordJoinLeaves, callResultTextsReset } from "./emit_value_sites"
 import { fnRecordedRetTy } from "./fn_ret_shadow"
 import {
@@ -1020,7 +1018,7 @@ import {
 import { cloLiftWriteCapAt, cloLiftWriteCount, cloLifted } from "./ir_lift"
 import { cloLiftScan } from "./ir_lift_scan"
 import { criFnIsAnonLambda } from "./emit_local_scope"
-import { identAuditBegin, identAuditMark, identAuditRun } from "./ident_audit"
+
 import {
   buildFnMap,
   collectAnnShapes,
@@ -1168,13 +1166,6 @@ export function setMemoryPages(initial: i32, max: i32) {
   }
   gInitialMemPages = initial
   gMaxMemPages = max
-  return 0
-}
-
-// Host opt-in for a build `-O` / `-O3` will optimise next (see `gOptimized`); the driver never
-// calls it. Any nonzero `on` enables, `0` disables.
-export function setOptimized(on: i32) {
-  if on != 0 { gOptimized = 1 } else { gOptimized = 0 }
   return 0
 }
 
@@ -5290,7 +5281,6 @@ function runEmitPasses(stmts: i32[], rootIx: i32): i32 {
   irStartPrologueHook = emitStrFillCalls
   irInitProgressHook = emitInitProgressAt
   tyHasFnMemoReset()
-  identAuditBegin()
   const passDone: EmitPass[] = []
   let pi = 0
   while pi < passTable.length {
@@ -5311,7 +5301,6 @@ function runEmitPasses(stmts: i32[], rootIx: i32): i32 {
     const prc = runEmitPass(pname, stmts, rootIx)
     capMemoArmed = false
     if prc < 0 { return -1 }
-    identAuditMark(pname)
     // The phases a pass row advances; see `EmitPhase`.
     if pname == "monomorphize" {
       emitPhaseSet("monomorphized")
@@ -5351,8 +5340,10 @@ function recordHeapAll(ty: i32): i32 {
 
 // Lowers the checked program at `rootIx`; a negative return is a failed emit. A checker
 // diagnostic an emit pass raises by re-entering the checker is dropped, as it never fails a
-// build, so `vl check --codegen` reports what `vl build` and `vl run` do.
-export function emitProgram(rootIx: i32) {
+// build, so `vl check --codegen` reports what `vl build` and `vl run` do. `optimized`: the module
+// is shaped for `-O` (`gOptimized`).
+export function emitProgram(rootIx: i32, optimized: boolean) {
+  gOptimized = if optimized { 1 } else { 0 }
   fnRecordedRetTyFn = fnRecordedRetTy
   letMapHeldTyFn = letMapHeldTy
   tagRepNameFn = tagRepNameOfTy
@@ -5452,13 +5443,6 @@ export function elabPrepare(rootIx: i32) {
   return 0
 }
 
-// Runs the union-instance judgment again on the compiled program, as a re-check pass of an
-// optimised build does.
-export function unionInstRenote() {
-  unionInstNote(true, unionArmsStoreMembers)
-  return 0
-}
-
 // The scratch the elaboration reads reset, its defaults primed, and the elaboration run.
 function elabPrepareRun(rootIx: i32) {
   const rn = nodeAt(rootIx)
@@ -5527,7 +5511,6 @@ function emitProgramRun(rootIx: i32) {
     }
     valKeyCodesFreeze()
     if runEmitPasses(stmts, rootIx) < 0 { return -1 }
-    identAuditRun(stmts, fnStmts)
     // The last row has run, so nothing rewrites the arena from here on and a whole-program
     // index is safe to build. Its own contract is on the declaration.
     mapTwinSettle()
@@ -5540,12 +5523,6 @@ function emitProgramRun(rootIx: i32) {
     // An `emitFail` whose -1 a deep helper swallowed (e.g. inside a valtype write)
     // must still fail the WHOLE emit: a failed module never reaches instantiation.
     if emitFailed { return -1 }
-    // The rep-tree differential harness (debug-only; a no-op unless the host
-    // armed `setRepShadow`) — swept HERE because the arena is final now.
-    repShadowSweep()
-    unionKeySweep()
-    spellTyShadowSweep()
-    repLadderABSweep()
     return rc
   }
   return emitFail("emitProgram: root node is not a Program")

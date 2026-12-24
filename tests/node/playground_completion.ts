@@ -14,6 +14,7 @@
 // Run with:
 //   node --test tests/node/playground_completion.ts
 
+import { wrapStdReader } from "../../lsp/src/editorText.ts";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { type CompletionItem, completion, initLsp } from "../../playground/src/lspAdapter.ts";
@@ -37,7 +38,7 @@ const module = seedExists
 const init = (): void => {
   if (!module) throw new Error(`no seed at ${SEED}`);
   const instance = new WebAssembly.Instance(module, {});
-  initLsp(createWasmChecker(() => instance.exports as unknown as Exports));
+  initLsp(createWasmChecker(() => instance.exports as unknown as Exports, wrapStdReader));
 };
 
 const assert = (cond: boolean, msg: string): void => {
@@ -50,6 +51,8 @@ const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
 };
 
 const labels = (cs: CompletionItem[]) => cs.map((c) => c.label);
+// The receiver's own fields, apart from the functions its type dispatches to.
+const fields = (cs: CompletionItem[]) => labels(cs.filter((c) => c.kind === "variable")).sort();
 const find = (cs: CompletionItem[], label: string) =>
   cs.find((c) => c.label === label);
 
@@ -61,7 +64,7 @@ test("completion: member completion after `.` lists a struct's fields", { skip: 
   const src = "let p = { x: 1, y: 2 }\nconst v = p.\n";
   // Cursor at the end of line 2 (0-based line 1), just past the `.`.
   const cs = await completion(src, { line: 1, character: 12 }, ".");
-  assertEquals(labels(cs).sort(), ["x", "y"], "fields of `p`");
+  assertEquals(fields(cs), ["x", "y"], "fields of `p`");
   assertEquals(find(cs, "x")?.kind, "variable", "a plain field is a variable");
   // Member items carry the inline type detail + a highlighted documentation block,
   // never a keyword/snippet kind.
@@ -84,7 +87,7 @@ test("completion: member completion resolves a parameter's declared object type"
     "}\n";
   // Line 3 (0-based 2), just past `p.`.
   const cs = await completion(src, { line: 2, character: 11 }, ".");
-  assertEquals(labels(cs).sort(), ["x", "y"], "fields of `Point`");
+  assertEquals(fields(cs), ["x", "y"], "fields of `Point`");
 });
 
 test("completion: a `.` with no resolvable receiver yields no items", { skip: ignore }, async () => {
@@ -101,7 +104,43 @@ test("completion: a `.` detected from the line prefix (no triggerChar) still com
   // falls back to the char before the cursor, inside the shared `completionsAt`.
   const src = "let p = { x: 1 }\nconst v = p.\n";
   const cs = await completion(src, { line: 1, character: 12 }); // no triggerChar
-  assertEquals(labels(cs), ["x"], "member detected from the line prefix");
+  assertEquals(fields(cs), ["x"], "member detected from the line prefix");
+});
+
+// Cursor just past the `|` in `src`, which is taken out.
+const at = async (src: string): Promise<CompletionItem[]> => {
+  const before = src.slice(0, src.indexOf("|>")).split("\n");
+  return await completion(src.replace("|>", ""), { line: before.length - 1, character: before.at(-1)!.length }, ".");
+};
+const HEAD = "type R = { kind: \"a\", at: i32 } | { kind: \"b\", at: string, b: i32 }\n" +
+  "function g(r: R, xs: string[], m: readonly Map<string, i32>, s: Set<i32>, n: i32) {\n";
+
+test("completion: lists, maps and sets offer `length` and their own methods", { skip: ignore }, async () => {
+  init();
+  const offered = async (expr: string, names: string[]) => {
+    const got = labels(await at(`${HEAD}  ${expr}.|>\n}\n`));
+    return names.filter((n) => got.includes(n));
+  };
+  assertEquals(await offered("xs", ["length", "push", "map", "has"]), ["length", "push", "map"], "list");
+  assertEquals(await offered("m", ["length", "get", "has", "set", "add"]), ["length", "get", "has"], "read-only map");
+  assertEquals(await offered("s", ["length", "has", "add", "get", "set"]), ["length", "has", "add"], "set");
+  assertEquals(await offered("xs[0]", ["length", "slice", "push"]), ["length", "slice"], "any expression");
+});
+
+test("completion: a union offers the fields every member has, a narrowed one its own", { skip: ignore }, async () => {
+  init();
+  const cs = await at(`${HEAD}  print(r.|>)\n}\n`);
+  assertEquals(fields(cs), ["at", "kind"], "shared fields");
+  assertEquals(find(cs, "at")?.labelDetail, ": i32 | string");
+  const arm = await at(`${HEAD}  match r.kind {\n    "a" => {}\n    "b" => { print(r.|>) }\n  }\n}\n`);
+  assertEquals(fields(arm), ["at", "b", "kind"], "in its arm");
+});
+
+test("completion: a line still being typed completes its receiver", { skip: ignore }, async () => {
+  init();
+  for (const line of ["if r.|>", "while n > 0 && r.|>", "for x in r.|>", "match r.|>", "print(\"\" + g(r.|>", "if n > 0 { print([r.|>", "g(r.|>, xs)"]) {
+    assertEquals(fields(await at(`${HEAD}  ${line}\n  print(n)\n}\n`)), ["at", "kind"], line);
+  }
 });
 
 // ---- identifier completion (non-member) ------------------------------------

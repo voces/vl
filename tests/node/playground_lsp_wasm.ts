@@ -1,6 +1,7 @@
 // The browser playground's LSP adapter (`playground/src/lspAdapter.ts`) and Run path over the
 // on-disk seed, injected where the page fetches it: each seed-backed feature, the features' answers
 // before a seed is wired, and the gate on a seed of another host ABI.
+import { wrapStdReader } from "../../lsp/src/editorText.ts";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createWasmChecker, type Exports, REQUIRED_EXPORTS, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
@@ -17,7 +18,7 @@ const seedChecker = (patch: (e: Exports) => void = () => {}): WasmChecker => {
   // A copy: a wasm instance's exports are read-only.
   const seed = { ...seedExports() } as unknown as Exports;
   patch(seed);
-  return createWasmChecker(() => seed);
+  return createWasmChecker(() => seed, wrapStdReader);
 };
 const none = () => undefined;
 const at = (line: number, character: number) => ({ line, character });
@@ -141,7 +142,7 @@ lspTest("semantic tokens are a delta stream of five numbers each", async () => {
 lspTest("completion lists a binding in scope, and a record's fields after a dot", async () => {
   has("in scope", (await lsp.completion("let xy = 1\nprint(x)\n", at(1, 7))).map((c) => c.label).join(), "xy");
   const fields = await lsp.completion("let p = { x: 1, y: 2 }\nprint(p.)\n", at(1, 8), ".");
-  assertEq(fields.map((c) => c.label).sort(), ["x", "y"], "fields");
+  assertEq(fields.filter((c) => c.kind === "variable").map((c) => c.label).sort(), ["x", "y"], "fields");
 });
 
 lspTest("format reprints the source", () => {
