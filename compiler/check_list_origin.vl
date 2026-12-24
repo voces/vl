@@ -26,7 +26,12 @@ import { ctnLitInitOf } from "./check_ctn_lit_bind"
 import { a20RetWalk } from "./check_nj_gate"
 import { nodeTyIxOf, nodeTyOf } from "./check_node_tys"
 import { exprIsCollCtorCall, parenPeelIx } from "./check_places"
-import { declDepthOf, identDepthOf, identFnDeclOf } from "./check_scopes"
+import {
+  declDepthOf,
+  identBoundFnDeclOf,
+  identDepthOf,
+  identFnDeclOf,
+} from "./check_scopes"
 import { tyHasTyVar, tyHoldsHole } from "./tyquery"
 import {
   T,
@@ -78,7 +83,8 @@ export function listOriginExpr(expr: i32): i32 {
       hops = hops + 1
       continue
     }
-    if callResultIsInferred(x) || exprIsCollCtorCall(x) && !callHasTyArgs(x) {
+    if callResultIsInferred(x, false)
+      || exprIsCollCtorCall(x) && !callHasTyArgs(x) {
       return LW_INFERRED
     }
     return x
@@ -238,27 +244,20 @@ export function callPassesList(c: Call): boolean {
 
 // Is `ix` a call whose result is built at the type it flows into: the fill intrinsic, a
 // function with no declared return, or a generic whose declared result names a type parameter
-// and which no existing list goes into (`filled(2, { r: 1 })`, not `id(xs)`)?
-function callResultIsInferred(ix: i32): boolean {
+// and which no existing list goes into (`filled(2, { r: 1 })`, not `id(xs)`)? With `bound`, the
+// callee is what `identBoundFnDeclOf` answers.
+export function callResultIsInferred(ix: i32, bound: boolean): boolean {
   const e = nodeAt(ix)
-  if e is Call {
-    if e.callFn < 0 { return false }
-    const cn = nodeAt(e.callFn)
-    if cn is Ident {
-      if cn.identName == "__array_new__" { return true }
-      const fd = identFnDeclOf(e.callFn)
-      if fd >= 0 {
-        const f = nodeAt(fd)
-        if f is FuncDecl {
-          if f.fnRet < 0 { return !noRetFnRelaysList(fd, e) }
-          if f.fnTyParams.length > 0 && fnDeclRetHasTyVar(fd) {
-            return !callPassesList(e)
-          }
-        }
-      }
-    }
-  }
-  return false
+  if !(e is Call) || e.callFn < 0 { return false }
+  const cn = nodeAt(e.callFn)
+  if !(cn is Ident) { return false }
+  if cn.identName == "__array_new__" { return true }
+  const fd = if bound { identBoundFnDeclOf(e.callFn) } else { identFnDeclOf(e.callFn) }
+  if fd < 0 { return false }
+  const f = nodeAt(fd)
+  if !(f is FuncDecl) { return false }
+  if f.fnRet < 0 { return !noRetFnRelaysList(fd, e) }
+  return f.fnTyParams.length > 0 && fnDeclRetHasTyVar(fd) && !callPassesList(e)
 }
 
 // Whether the function at `fd`, which declares no result, hands call `c` back an existing list:

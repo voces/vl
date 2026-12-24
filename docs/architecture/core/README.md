@@ -202,6 +202,8 @@ slot its values are read into is given too, and a record brings the slots inside
 - `Types.knownFits` says whether a declared function fits a function type. Its answer has to be
   final at the first question, also for a function that asks about itself while its body is walked,
   since every answer is kept, those about unions that hold the function too.
+- To compile, a callback given to std's `some` or `every` costs about five times a `for` loop with a
+  test, one given to `map` or `filter` about three times, and `includes` about twice.
 - `orderBy` and `orderedBy` stand in for std's `sort` and `sorted`, which today's compiler refuses in
   its own source. They go when it no longer compiles this folder.
 - The types can't tell a literal from a value that existed before. In a literal for a union of

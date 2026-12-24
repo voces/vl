@@ -138,7 +138,7 @@ export { unwrapParen } from "./ast"
 // so the checker shares the exact same overflow judgement (`f64LitOverflows`/
 // `f32LitOverflows`) without an import cycle.
 
-// The block whose let plan the `pl*` tables below hold, or -1. The plan is the current entry
+// The block whose let plan `pl` holds, or -1. The plan is the current entry
 // of a small most-recently-used cache (`plSaved*`), so a question about a callee's body does
 // not cost the caller a rebuild of its own. `resetParentLetCache` clears every entry
 // at `emitProgram` start — a stale block index from a prior compile must not be trusted.
@@ -158,11 +158,18 @@ export function plCacheBust() {
   return 0
 }
 
-// One cached plan's tables, parked while another block's plan is current. Field for field the
-// `pl*` globals below; `plSave`/`plLoad` are the only code that moves between the two.
+// One block's let plan.
 type PlPlan = {
+  // `sidVal`/`sidGen` are `plCacheMap`: a dense sid-indexed array, not a
+  // per-block `{[string]: i32}` that could not be cleared cheaply. A slot counts as present only
+  // when its `sidGen` stamp equals the current `plGen`, so clearing is O(1). `plGen` starts at
+  // 0 and is bumped before the first build, so a lookup always sees `plGen >= 1`, and `sidArrPut`'s -1 fill value can never look present.
   sidVal: i32[],
   sidGen: i32[],
+  // The owner of `sidVal`'s first occurrence, same generation stamp — the function-scope
+  // twin of `mllOwner`. `dupGen[sid] == plGen` flags a name bound more than once in the
+  // CURRENT function; its later bindings live in the flat `more*` rows below, chained per
+  // sid through `moreHead`/`moreNext` rather than scanned whole.
   ownerVal: i32[],
   dupGen: i32[],
   moreSid: i32[],
@@ -170,21 +177,70 @@ type PlPlan = {
   moreOwner: i32[],
   moreNext: i32[],
   moreHead: i32[],
+  // Every loop variable's scope in the current build, chained per sid like `more*`: the
+  // variable is visible at `atIx` when `lxLo < atIx <= lxHi` (one below the body's first-built
+  // node, then the body block's own index — the arena is post-order). Rebuilt with the rest.
   lxLo: i32[],
   lxHi: i32[],
+  // The `ForRange`/`ForIn` each `lx*` row belongs to, so a query can name the loop.
   lxLoop: i32[],
   lxNext: i32[],
   lxHead: i32[],
+  // The sid each `lx*` row chains under, so the next build can clear exactly the
+  // `lxHead` slots this one wrote (see `plBuildLetMap`).
   lxSid: i32[],
+  // A lazily-built, ASCENDING-by-`cand` materialization of one sid's `more*` chain, binary
+  // searched instead of walked per query. `sortStart`/`sortCount` locate sid's
+  // slice of the flat, per-function `sortedCand`/`sortedOwner`; `sortGen` names the
+  // build's own generation.
   sortStart: i32[],
   sortCount: i32[],
   sortGen: i32[],
   sortedCand: i32[],
   sortedOwner: i32[],
+  // The nearest EARLIER entry (a global index into these same flat arrays, or -1) whose block
+  // still encloses this one's — a monotonic-stack build in `plBuildSortedDup` lets
+  // `plBestDupAt` jump past a whole closed sibling subtree in one step instead of stepping
+  // past each of its members.
   sortedSkip: i32[],
+  // The loop-variable half of `plCacheMap`'s plan: `name -> ForRange/ForIn` arena index,
+  // first-wins, under the same generation stamp. A `for v in …` variable is a function-scoped
+  // local like a body `let`, but is not a `LetDecl`, so it needs its own array — `parentLetOf`
+  // hands its answer to callers that decode it as a `LetDecl` index, and widening that return would break every one of them.
   loopSidVal: i32[],
   loopSidGen: i32[],
 }
+
+function plNew(): PlPlan {
+  return {
+    sidVal: [],
+    sidGen: [],
+    ownerVal: [],
+    dupGen: [],
+    moreSid: [],
+    moreIx: [],
+    moreOwner: [],
+    moreNext: [],
+    moreHead: [],
+    lxLo: [],
+    lxHi: [],
+    lxLoop: [],
+    lxNext: [],
+    lxHead: [],
+    lxSid: [],
+    sortStart: [],
+    sortCount: [],
+    sortGen: [],
+    sortedCand: [],
+    sortedOwner: [],
+    sortedSkip: [],
+    loopSidVal: [],
+    loopSidGen: [],
+  }
+}
+
+// The current plan.
+let pl = plNew()
 
 // The parked plans, most recent first, with the block and generation each belongs to. A
 // parked plan's stamps all name its own generation, so loading it back needs no rebuild.
@@ -197,57 +253,7 @@ const PL_PARKED = 3
 // The last generation any build took. Each build takes the next one, so a recycled plan's
 // older stamps can never read as present.
 let plGenTop: i32 = 0
-// `plSidVal`/`plSidGen` are the R6 form of `plCacheMap`: a dense sid-indexed array replaces a
-// per-block `{[string]: i32}` that could not be cleared cheaply. A slot counts as present only
-// when its `plSidGen` stamp equals the current `plGen`, so clearing is O(1). `plGen` starts at
-// 0 and is bumped before the first build, so a lookup always sees `plGen >= 1`, and `sidArrPut`'s -1 fill value can never look present.
-let plSidVal: i32[] = []
-let plSidGen: i32[] = []
 let plGen: i32 = 0
-// The owner of `plSidVal`'s first occurrence, same generation stamp — the function-scope
-// twin of `mllOwner`. `plDupGen[sid] == plGen` flags a name bound more than once in the
-// CURRENT function; its later bindings live in the flat `plMore*` rows below, chained per
-// sid through `plMoreHead`/`plMoreNext` rather than scanned whole.
-let plOwnerVal: i32[] = []
-let plDupGen: i32[] = []
-let plMoreSid: i32[] = []
-let plMoreIx: i32[] = []
-let plMoreOwner: i32[] = []
-let plMoreNext: i32[] = []
-let plMoreHead: i32[] = []
-// Every loop variable's scope in the current build, chained per sid like `plMore*`: the
-// variable is visible at `atIx` when `plLxLo < atIx <= plLxHi` (one below the body's first-built
-// node, then the body block's own index — the arena is post-order). Rebuilt with the rest.
-let plLxLo: i32[] = []
-let plLxHi: i32[] = []
-// The `ForRange`/`ForIn` each `plLx*` row belongs to, so a query can name the loop.
-let plLxLoop: i32[] = []
-let plLxNext: i32[] = []
-let plLxHead: i32[] = []
-// The sid each `plLx*` row chains under, so the next build can clear exactly the
-// `plLxHead` slots this one wrote (see `plBuildLetMap`).
-let plLxSid: i32[] = []
-// A lazily-built, ASCENDING-by-`cand` materialization of one sid's `plMore*` chain, binary
-// searched instead of walked per query. `plSortStart`/`plSortCount` locate sid's
-// slice of the flat, per-function `plSortedCand`/`plSortedOwner`; `plSortGen` names the
-// build's own generation.
-let plSortStart: i32[] = []
-let plSortCount: i32[] = []
-let plSortGen: i32[] = []
-let plSortedCand: i32[] = []
-let plSortedOwner: i32[] = []
-// The nearest EARLIER entry (a global index into these same flat arrays, or -1) whose block
-// still encloses this one's — a monotonic-stack build in `plBuildSortedDup` lets
-// `plBestDupAt` jump past a whole closed sibling subtree in one step instead of stepping
-// past each of its members.
-let plSortedSkip: i32[] = []
-
-// The loop-variable half of `plCacheMap`'s plan: `name -> ForRange/ForIn` arena index,
-// first-wins, under the same generation stamp. A `for v in …` variable is a function-scoped
-// local like a body `let`, but is not a `LetDecl`, so it needs its own array — `parentLetOf`
-// hands its answer to callers that decode it as a `LetDecl` index, and widening that return would break every one of them.
-let plLoopSidVal: i32[] = []
-let plLoopSidGen: i32[] = []
 
 // Whether this compile has walked the module scope's block bindings below.
 let mlvBuilt: boolean = false
@@ -365,29 +371,7 @@ export function paramShadowedInBody(fnIx: i32, sid: i32): boolean {
 // re-issue `plGen` from 0 and match program N's rows, handing out that program's arena indices.
 export function sidResetParentLet() {
   plCacheBlock = -1
-  plSidVal = []
-  plSidGen = []
-  plOwnerVal = []
-  plDupGen = []
-  plMoreSid = []
-  plMoreIx = []
-  plMoreOwner = []
-  plMoreNext = []
-  plMoreHead = []
-  plLxLo = []
-  plLxHi = []
-  plLxLoop = []
-  plLxNext = []
-  plLxHead = []
-  plLxSid = []
-  plSortStart = []
-  plSortCount = []
-  plSortGen = []
-  plSortedCand = []
-  plSortedOwner = []
-  plSortedSkip = []
-  plLoopSidVal = []
-  plLoopSidGen = []
+  pl = plNew()
   plGen = 0
   plGenTop = 0
   plLxIdxKey = Map()
@@ -458,20 +442,20 @@ function plScanStmt(ix: i32, owner: i32) {
     // generation blocks a later one; a later write in the same generation is recorded as a
     // duplicate rather than dropped.
     const lsid = sidOfNode(ix)
-    if sidArrGet(plSidGen, lsid) != plGen {
-      sidArrPut(plSidGen, lsid, plGen)
-      sidArrPut(plSidVal, lsid, ix)
-      sidArrPut(plOwnerVal, lsid, owner)
+    if sidArrGet(pl.sidGen, lsid) != plGen {
+      sidArrPut(pl.sidGen, lsid, plGen)
+      sidArrPut(pl.sidVal, lsid, ix)
+      sidArrPut(pl.ownerVal, lsid, owner)
     } else {
-      sidArrPut(plDupGen, lsid, plGen)
-      // Chained into `plMoreHead[lsid]`: the new row's `plMoreNext` slot holds
+      sidArrPut(pl.dupGen, lsid, plGen)
+      // Chained into `moreHead[lsid]`: the new row's `moreNext` slot holds
       // whatever this sid's head pointed at, then becomes the head — a query for `lsid`
       // walks only ITS rows, not every duplicate LetDecl in the function.
-      plMoreNext.push(sidArrGet(plMoreHead, lsid))
-      sidArrPut(plMoreHead, lsid, plMoreSid.length)
-      plMoreSid.push(lsid)
-      plMoreIx.push(ix)
-      plMoreOwner.push(owner)
+      pl.moreNext.push(sidArrGet(pl.moreHead, lsid))
+      sidArrPut(pl.moreHead, lsid, pl.moreSid.length)
+      pl.moreSid.push(lsid)
+      pl.moreIx.push(ix)
+      pl.moreOwner.push(owner)
     }
     plScanStmt(st.letInit, owner)
   } else if st is IfStmt {
@@ -591,16 +575,16 @@ function plBodyLo(body: i32): i32 {
   return lo - 1
 }
 
-// Chains one loop variable's scope row onto its sid (`plLx*`).
+// Chains one loop variable's scope row onto its sid (`lx*`).
 function plRecordLoopExtent(name: string, lo: i32, hi: i32, loop: i32) {
   if name == "" { return 0 }
   const lsid = sidOf(name)
-  plLxNext.push(sidArrGet(plLxHead, lsid))
-  sidArrPut(plLxHead, lsid, plLxLo.length)
-  plLxSid.push(lsid)
-  plLxLo.push(lo)
-  plLxHi.push(hi)
-  plLxLoop.push(loop)
+  pl.lxNext.push(sidArrGet(pl.lxHead, lsid))
+  sidArrPut(pl.lxHead, lsid, pl.lxLo.length)
+  pl.lxSid.push(lsid)
+  pl.lxLo.push(lo)
+  pl.lxHi.push(hi)
+  pl.lxLoop.push(loop)
   return 0
 }
 
@@ -610,9 +594,9 @@ function plRecordLoopExtent(name: string, lo: i32, hi: i32, loop: i32) {
 function plRecordLoopVar(name: string, ix: i32) {
   if name == "" { return 0 }
   const lsid = sidOf(name)
-  if sidArrGet(plLoopSidGen, lsid) != plGen {
-    sidArrPut(plLoopSidGen, lsid, plGen)
-    sidArrPut(plLoopSidVal, lsid, ix)
+  if sidArrGet(pl.loopSidGen, lsid) != plGen {
+    sidArrPut(pl.loopSidGen, lsid, plGen)
+    sidArrPut(pl.loopSidVal, lsid, ix)
   }
   return 0
 }
@@ -875,29 +859,29 @@ function mllSortFind(off: i32, cnt: i32, atIx: i32): i32 {
   return -1
 }
 
-// Rebuilds the per-function plan. `plMore*` holds only the CURRENT build's duplicate rows
+// Rebuilds the per-function plan. `more*` holds only the CURRENT build's duplicate rows
 // — cleared here rather than generation-stamped per row, since it is a flat list a
 // stale entry could not be told apart from a fresh one within.
 function plBuildLetMap(blockIx: i32) {
   // The two sid-indexed heads are cleared where the last build wrote them, not replaced: a
   // fresh `[]` regrows to the program's sid count on every build.
-  plClearHeads(plLxHead, plLxSid)
-  plClearHeads(plMoreHead, plMoreSid)
-  plLxLo = []
-  plLxHi = []
-  plLxLoop = []
-  plLxNext = []
-  plLxSid = []
-  plMoreSid = []
-  plMoreIx = []
-  plMoreOwner = []
-  plMoreNext = []
-  // `plSortedCand`/`plSortedOwner`/`plSortedSkip` are flat too (a stale slice cannot be told
-  // apart from a fresh one within), while `plSortStart`/`plSortCount`/`plSortGen` are
-  // sid-indexed and self-invalidate against `plGen` like `plSidGen`/`plDupGen` do.
-  plSortedCand = []
-  plSortedOwner = []
-  plSortedSkip = []
+  plClearHeads(pl.lxHead, pl.lxSid)
+  plClearHeads(pl.moreHead, pl.moreSid)
+  pl.lxLo = []
+  pl.lxHi = []
+  pl.lxLoop = []
+  pl.lxNext = []
+  pl.lxSid = []
+  pl.moreSid = []
+  pl.moreIx = []
+  pl.moreOwner = []
+  pl.moreNext = []
+  // `sortedCand`/`sortedOwner`/`sortedSkip` are flat too (a stale slice cannot be told
+  // apart from a fresh one within), while `sortStart`/`sortCount`/`sortGen` are
+  // sid-indexed and self-invalidate against `plGen` like `sidGen`/`dupGen` do.
+  pl.sortedCand = []
+  pl.sortedOwner = []
+  pl.sortedSkip = []
   plScanStmt(blockIx, blockIx)
 }
 
@@ -912,129 +896,50 @@ function plClearHeads(heads: i32[], sids: i32[]) {
   return 0
 }
 
-// The current plan's tables, to park.
-function plSave(): PlPlan {
-  const p: PlPlan = {
-    sidVal: plSidVal,
-    sidGen: plSidGen,
-    ownerVal: plOwnerVal,
-    dupGen: plDupGen,
-    moreSid: plMoreSid,
-    moreIx: plMoreIx,
-    moreOwner: plMoreOwner,
-    moreNext: plMoreNext,
-    moreHead: plMoreHead,
-    lxLo: plLxLo,
-    lxHi: plLxHi,
-    lxLoop: plLxLoop,
-    lxNext: plLxNext,
-    lxHead: plLxHead,
-    lxSid: plLxSid,
-    sortStart: plSortStart,
-    sortCount: plSortCount,
-    sortGen: plSortGen,
-    sortedCand: plSortedCand,
-    sortedOwner: plSortedOwner,
-    sortedSkip: plSortedSkip,
-    loopSidVal: plLoopSidVal,
-    loopSidGen: plLoopSidGen,
-  }
-  return p
-}
-
-// Makes the parked plan `p` current.
-function plLoad(p: PlPlan) {
-  plSidVal = p.sidVal
-  plSidGen = p.sidGen
-  plOwnerVal = p.ownerVal
-  plDupGen = p.dupGen
-  plMoreSid = p.moreSid
-  plMoreIx = p.moreIx
-  plMoreOwner = p.moreOwner
-  plMoreNext = p.moreNext
-  plMoreHead = p.moreHead
-  plLxLo = p.lxLo
-  plLxHi = p.lxHi
-  plLxLoop = p.lxLoop
-  plLxNext = p.lxNext
-  plLxHead = p.lxHead
-  plLxSid = p.lxSid
-  plSortStart = p.sortStart
-  plSortCount = p.sortCount
-  plSortGen = p.sortGen
-  plSortedCand = p.sortedCand
-  plSortedOwner = p.sortedOwner
-  plSortedSkip = p.sortedSkip
-  plLoopSidVal = p.loopSidVal
-  plLoopSidGen = p.loopSidGen
-  return 0
-}
-
 // Makes `blockIx`'s plan current: already current, parked (loaded back), or built — into the
 // least recently used parked plan's tables once `PL_PARKED` are held, else into fresh ones.
 // The plan it replaces is parked first, most recent.
 function plEnsure(blockIx: i32) {
   if blockIx == plCacheBlock { return 0 }
   // No current plan (the first ask, or after a bust) — nothing to park, build in place.
-  if plCacheBlock < 0 {
-    plGenTop = plGenTop + 1
-    plGen = plGenTop
-    plBuildLetMap(blockIx)
-    plCacheBlock = blockIx
-    return 0
-  }
-  const cur = plSave()
-  const curBlock = plCacheBlock
-  const curGen = plGen
-  let hit = -1
-  let i = 0
-  while i < plSavedBlock.length && hit < 0 {
-    if plSavedBlock[i] == blockIx { hit = i }
-    i = i + 1
-  }
-  // The slot the current plan is parked over: the hit, the oldest when full, else a new one.
-  let slot = hit
-  if slot < 0 {
-    if plSaved.length >= PL_PARKED {
-      slot = plSaved.length - 1
-      plLoad(plSaved[slot])
-    } else {
-      slot = plSaved.length
-      plSaved.push(cur)
-      plSavedBlock.push(-1)
-      plSavedGen.push(0)
-      plLxHead = []
-      plLxSid = []
-      plMoreHead = []
-      plMoreSid = []
-      plSidVal = []
-      plSidGen = []
-      plOwnerVal = []
-      plDupGen = []
-      plSortStart = []
-      plSortCount = []
-      plSortGen = []
-      plLoopSidVal = []
-      plLoopSidGen = []
+  if plCacheBlock >= 0 {
+    let hit = -1
+    let i = 0
+    while i < plSavedBlock.length && hit < 0 {
+      if plSavedBlock[i] == blockIx { hit = i }
+      i = i + 1
     }
-    plGenTop = plGenTop + 1
-    plGen = plGenTop
-    plBuildLetMap(blockIx)
-  } else {
-    plLoad(plSaved[hit])
-    plGen = plSavedGen[hit]
+    // The slot the current plan is parked over: the hit, the oldest when full, else a new one.
+    let slot = hit
+    if slot < 0 {
+      if plSaved.length < PL_PARKED {
+        plSaved.push(plNew())
+        plSavedBlock.push(-1)
+        plSavedGen.push(0)
+      }
+      slot = plSaved.length - 1
+    }
+    const next = plSaved[slot]
+    const nextGen = plSavedGen[slot]
+    // Shift the entries before `slot` down one and park the current plan at the front.
+    let j = slot
+    while j > 0 {
+      plSaved[j] = plSaved[j - 1]
+      plSavedBlock[j] = plSavedBlock[j - 1]
+      plSavedGen[j] = plSavedGen[j - 1]
+      j = j - 1
+    }
+    plSaved[0] = pl
+    plSavedBlock[0] = plCacheBlock
+    plSavedGen[0] = plGen
+    pl = next
+    plGen = nextGen
+    plCacheBlock = blockIx
+    if hit >= 0 { return 0 }
   }
-  // Shift the entries before `slot` down one and park the old current plan at the front.
-  let j = slot
-  while j > 0 {
-    plSaved[j] = plSaved[j - 1]
-    plSavedBlock[j] = plSavedBlock[j - 1]
-    plSavedGen[j] = plSavedGen[j - 1]
-    j = j - 1
-  }
-  plSaved[0] = cur
-  plSavedBlock[0] = curBlock
-  plSavedGen[0] = curGen
+  plGenTop = plGenTop + 1
+  plGen = plGenTop
+  plBuildLetMap(blockIx)
   plCacheBlock = blockIx
   return 0
 }
@@ -1057,22 +962,22 @@ export function parentLetOfSid(blockIx: i32, sid: i32) {
   if blockIx < 0 { return -1 }
   plEnsure(blockIx)
   if sid < 0 { return -1 }
-  if sidArrGet(plSidGen, sid) != plGen { return -1 }
-  return sidArrGet(plSidVal, sid)
+  if sidArrGet(pl.sidGen, sid) != plGen { return -1 }
+  return sidArrGet(pl.sidVal, sid)
 }
 
-// Lazily materializes `sid`'s `plMore*` chain (DESCENDING) into an ASCENDING-by-`cand` slice
-// of `plSortedCand`/`plSortedOwner`, plus `plSortedSkip`: a monotonic stack of open scopes
+// Lazily materializes `sid`'s `more*` chain (DESCENDING) into an ASCENDING-by-`cand` slice
+// of `sortedCand`/`sortedOwner`, plus `sortedSkip`: a monotonic stack of open scopes
 // gives each entry the nearest EARLIER one whose owner has not yet closed — its nearest
 // ENCLOSING declaration of the same name, exact since blocks nest as intervals.
 function plBuildSortedDup(sid: i32) {
   const tmpCand: i32[] = []
   const tmpOwner: i32[] = []
-  let i = sidArrGet(plMoreHead, sid)
+  let i = sidArrGet(pl.moreHead, sid)
   while i >= 0 {
-    tmpCand.push(plMoreIx[i])
-    tmpOwner.push(plMoreOwner[i])
-    i = plMoreNext[i]
+    tmpCand.push(pl.moreIx[i])
+    tmpOwner.push(pl.moreOwner[i])
+    i = pl.moreNext[i]
   }
   // Sorted DESCENDING by `cand`, which the stack below assumes: the walk records a binding
   // before scanning its initializer, whose bindings are earlier in the post-order arena.
@@ -1090,44 +995,44 @@ function plBuildSortedDup(sid: i32) {
     tmpOwner[sj] = o
     si = si + 1
   }
-  const start = plSortedCand.length
+  const start = pl.sortedCand.length
   const stack: i32[] = []
   let j = tmpCand.length - 1
   while j >= 0 {
     const cand = tmpCand[j]
-    while stack.length > 0 && plSortedOwner[stack[stack.length - 1]] <= cand {
+    while stack.length > 0 && pl.sortedOwner[stack[stack.length - 1]] <= cand {
       stack.pop()
     }
     let skip = -1
     if stack.length > 0 { skip = stack[stack.length - 1] }
-    const idx = plSortedCand.length
-    plSortedCand.push(cand)
-    plSortedOwner.push(tmpOwner[j])
-    plSortedSkip.push(skip)
+    const idx = pl.sortedCand.length
+    pl.sortedCand.push(cand)
+    pl.sortedOwner.push(tmpOwner[j])
+    pl.sortedSkip.push(skip)
     stack.push(idx)
     j = j - 1
   }
-  sidArrPut(plSortStart, sid, start)
-  sidArrPut(plSortCount, sid, tmpCand.length)
-  sidArrPut(plSortGen, sid, plGen)
+  sidArrPut(pl.sortStart, sid, start)
+  sidArrPut(pl.sortCount, sid, tmpCand.length)
+  sidArrPut(pl.sortGen, sid, plGen)
 }
 
 // The LARGEST `cand` among `first` and sid's duplicate chain with `cand < atIx <= own` —
 // `parentLetOfAt`'s and `parentLetCoversAt`'s shared search: binary search for the rightmost
-// `cand < atIx`, then follow `plSortedSkip` to the nearest ENCLOSING declaration whenever one
+// `cand < atIx`, then follow `sortedSkip` to the nearest ENCLOSING declaration whenever one
 // does not cover `atIx`, bounded by nesting depth rather than duplicate count.
 function plBestDupAt(sid: i32, atIx: i32, first: i32, fOwner: i32): i32 {
   let best = -1
   if first < atIx && atIx <= fOwner { best = first }
-  if sidArrGet(plSortGen, sid) != plGen { plBuildSortedDup(sid) }
-  const start = sidArrGet(plSortStart, sid)
-  const count = sidArrGet(plSortCount, sid)
+  if sidArrGet(pl.sortGen, sid) != plGen { plBuildSortedDup(sid) }
+  const start = sidArrGet(pl.sortStart, sid)
+  const count = sidArrGet(pl.sortCount, sid)
   let lo = 0
   let hi = count - 1
   let pos = -1
   while lo <= hi {
     const mid = (lo + hi) / 2
-    if plSortedCand[start + mid] < atIx {
+    if pl.sortedCand[start + mid] < atIx {
       pos = mid
       lo = mid + 1
     } else {
@@ -1137,12 +1042,12 @@ function plBestDupAt(sid: i32, atIx: i32, first: i32, fOwner: i32): i32 {
   let k = start + pos
   let searching = pos >= 0
   while searching && k >= start {
-    const cand = plSortedCand[k]
-    if atIx <= plSortedOwner[k] {
+    const cand = pl.sortedCand[k]
+    if atIx <= pl.sortedOwner[k] {
       if cand > best { best = cand }
       searching = false
     } else {
-      k = plSortedSkip[k]
+      k = pl.sortedSkip[k]
       if k < start { searching = false }
     }
   }
@@ -1157,11 +1062,11 @@ export function parentLetOfAt(blockIx: i32, sid: i32, atIx: i32) {
   if blockIx < 0 { return -1 }
   plEnsure(blockIx)
   if sid < 0 { return -1 }
-  if sidArrGet(plSidGen, sid) != plGen { return -1 }
-  const first = sidArrGet(plSidVal, sid)
-  if sidArrGet(plDupGen, sid) != plGen { return first }
+  if sidArrGet(pl.sidGen, sid) != plGen { return -1 }
+  const first = sidArrGet(pl.sidVal, sid)
+  if sidArrGet(pl.dupGen, sid) != plGen { return first }
   if atIx < 0 { return -1 }
-  return plBestDupAt(sid, atIx, first, sidArrGet(plOwnerVal, sid))
+  return plBestDupAt(sid, atIx, first, sidArrGet(pl.ownerVal, sid))
 }
 
 // `parentLetReadAt`'s answer when the plan cannot place the read: a binding of `sid` lies past
@@ -1175,28 +1080,28 @@ export const PL_READ_UNPLACED = -2
 export function parentLetReadAt(blockIx: i32, sid: i32, atIx: i32): i32 {
   if blockIx < 0 || sid < 0 || atIx < 0 { return -1 }
   if blockIx != plCacheBlock { plEnsure(blockIx) }
-  // `plSidVal` and `plOwnerVal` are written with `plSidGen`, so one bound serves all three.
-  if sid >= plSidGen.length || plSidGen[sid] != plGen { return -1 }
-  const first = plSidVal[sid]
+  // `sidVal` and `ownerVal` are written with `sidGen`, so one bound serves all three.
+  if sid >= pl.sidGen.length || pl.sidGen[sid] != plGen { return -1 }
+  const first = pl.sidVal[sid]
   if first > blockIx { return PL_READ_UNPLACED }
   let li = -1
-  if sid >= plDupGen.length || plDupGen[sid] != plGen {
-    if first < atIx && atIx <= plOwnerVal[sid] { li = first }
+  if sid >= pl.dupGen.length || pl.dupGen[sid] != plGen {
+    if first < atIx && atIx <= pl.ownerVal[sid] { li = first }
   } else {
-    if sidArrGet(plSortGen, sid) != plGen { plBuildSortedDup(sid) }
+    if sidArrGet(pl.sortGen, sid) != plGen { plBuildSortedDup(sid) }
     // The duplicates' largest index, off the slice sorted ascending once per plan.
-    const count = sidArrGet(plSortCount, sid)
+    const count = sidArrGet(pl.sortCount, sid)
     if (
       count > 0
-      && plSortedCand[sidArrGet(plSortStart, sid) + count - 1] > blockIx
+      && pl.sortedCand[sidArrGet(pl.sortStart, sid) + count - 1] > blockIx
     ) {
       return PL_READ_UNPLACED
     }
-    li = plBestDupAt(sid, atIx, first, plOwnerVal[sid])
+    li = plBestDupAt(sid, atIx, first, pl.ownerVal[sid])
   }
   if li < 0 { return -1 }
   // A loop variable between the `let` and the read shadows it.
-  if sid >= plLxHead.length || plLxHead[sid] < 0 { return li }
+  if sid >= pl.lxHead.length || pl.lxHead[sid] < 0 { return li }
   const lp = parentLoopAt(blockIx, sid, atIx)
   if lp >= 0 && parentLoopAt(blockIx, sid, li) != lp { return -1 }
   return li
@@ -1207,14 +1112,14 @@ export function parentLetReadAt(blockIx: i32, sid: i32, atIx: i32): i32 {
 export function parentLetAtPos(blockIx: i32, sid: i32, pos: i32): i32 {
   if blockIx < 0 || sid < 0 || pos < 0 { return -1 }
   plEnsure(blockIx)
-  if sidArrGet(plSidGen, sid) != plGen { return -1 }
-  if plLetPosIs(sidArrGet(plSidVal, sid), pos) {
-    return sidArrGet(plSidVal, sid)
+  if sidArrGet(pl.sidGen, sid) != plGen { return -1 }
+  if plLetPosIs(sidArrGet(pl.sidVal, sid), pos) {
+    return sidArrGet(pl.sidVal, sid)
   }
-  let i = sidArrGet(plMoreHead, sid)
+  let i = sidArrGet(pl.moreHead, sid)
   while i >= 0 {
-    if plLetPosIs(plMoreIx[i], pos) { return plMoreIx[i] }
-    i = plMoreNext[i]
+    if plLetPosIs(pl.moreIx[i], pos) { return pl.moreIx[i] }
+    i = pl.moreNext[i]
   }
   return -1
 }
@@ -1235,11 +1140,11 @@ export function parentLetCoversAt(blockIx: i32, sid: i32, atIx: i32): boolean {
   plEnsure(blockIx)
   if sid < 0 { return false }
   if atIx < 0 { return false }
-  if sidArrGet(plSidGen, sid) != plGen { return false }
-  const first = sidArrGet(plSidVal, sid)
-  const fOwner = sidArrGet(plOwnerVal, sid)
+  if sidArrGet(pl.sidGen, sid) != plGen { return false }
+  const first = sidArrGet(pl.sidVal, sid)
+  const fOwner = sidArrGet(pl.ownerVal, sid)
   if first < atIx && atIx <= fOwner { return true }
-  if sidArrGet(plDupGen, sid) != plGen { return false }
+  if sidArrGet(pl.dupGen, sid) != plGen { return false }
   return plBestDupAt(sid, atIx, first, fOwner) >= 0
 }
 
@@ -1256,12 +1161,12 @@ export function parentLetOwnedBy(blockIx: i32, sid: i32, letIx: i32): boolean {
 export function parentLetOwnerOf(blockIx: i32, sid: i32, letIx: i32): i32 {
   if blockIx < 0 || sid < 0 || letIx < 0 { return -1 }
   plEnsure(blockIx)
-  if sidArrGet(plSidGen, sid) != plGen { return -1 }
-  if sidArrGet(plSidVal, sid) == letIx { return sidArrGet(plOwnerVal, sid) }
-  let i = sidArrGet(plMoreHead, sid)
+  if sidArrGet(pl.sidGen, sid) != plGen { return -1 }
+  if sidArrGet(pl.sidVal, sid) == letIx { return sidArrGet(pl.ownerVal, sid) }
+  let i = sidArrGet(pl.moreHead, sid)
   while i >= 0 {
-    if plMoreIx[i] == letIx { return plMoreOwner[i] }
-    i = plMoreNext[i]
+    if pl.moreIx[i] == letIx { return pl.moreOwner[i] }
+    i = pl.moreNext[i]
   }
   return -1
 }
@@ -1326,10 +1231,10 @@ export function bodyLetOfDecl(bodyIx: i32, d: i32): i32 {
 export function parentLoopCoversAt(blockIx: i32, sid: i32, atIx: i32): boolean {
   if blockIx < 0 || sid < 0 || atIx < 0 { return false }
   plEnsure(blockIx)
-  let i = sidArrGet(plLxHead, sid)
+  let i = sidArrGet(pl.lxHead, sid)
   while i >= 0 {
-    if plLxLo[i] < atIx && atIx <= plLxHi[i] { return true }
-    i = plLxNext[i]
+    if pl.lxLo[i] < atIx && atIx <= pl.lxHi[i] { return true }
+    i = pl.lxNext[i]
   }
   return false
 }
@@ -1341,21 +1246,21 @@ export function parentLoopAt(blockIx: i32, sid: i32, atIx: i32): i32 {
   if blockIx < 0 || sid < 0 || atIx < 0 { return -1 }
   plEnsure(blockIx)
   let n = 0
-  let c = sidArrGet(plLxHead, sid)
+  let c = sidArrGet(pl.lxHead, sid)
   while c >= 0 && n <= PL_LX_SCAN {
     n = n + 1
-    c = plLxNext[c]
+    c = pl.lxNext[c]
   }
   if n > PL_LX_SCAN { return plLxIndexedAt(plLxIndexOf(sid), atIx) }
   let best = -1
   let bestLo = -1
-  let i = sidArrGet(plLxHead, sid)
+  let i = sidArrGet(pl.lxHead, sid)
   while i >= 0 {
-    if plLxLo[i] < atIx && atIx <= plLxHi[i] && plLxLo[i] > bestLo {
-      best = plLxLoop[i]
-      bestLo = plLxLo[i]
+    if pl.lxLo[i] < atIx && atIx <= pl.lxHi[i] && pl.lxLo[i] > bestLo {
+      best = pl.lxLoop[i]
+      bestLo = pl.lxLo[i]
     }
-    i = plLxNext[i]
+    i = pl.lxNext[i]
   }
   return best
 }
@@ -1366,9 +1271,9 @@ export function parentLoopAt(blockIx: i32, sid: i32, atIx: i32): i32 {
 export function parentLoopOfDecl(blockIx: i32, sid: i32, decl: i32): i32 {
   if blockIx < 0 || sid < 0 || decl < 0 { return -1 }
   plEnsure(blockIx)
-  let i = sidArrGet(plLxHead, sid)
+  let i = sidArrGet(pl.lxHead, sid)
   while i >= 0 {
-    const lp = plLxLoop[i]
+    const lp = pl.lxLoop[i]
     if lp >= 0 && lp < P.nodes.length {
       const l = nodeAt(lp)
       if l is ForIn {
@@ -1377,7 +1282,7 @@ export function parentLoopOfDecl(blockIx: i32, sid: i32, decl: i32): i32 {
         return lp
       }
     }
-    i = plLxNext[i]
+    i = pl.lxNext[i]
   }
   return -1
 }
@@ -1400,10 +1305,10 @@ function plLxIndexOf(sid: i32): i32 {
   let e = plLxIdxKey.get(sid) ?? -1
   if e >= 0 && plLxIdxGen[e] == plGen { return e }
   const rows: i32[] = []
-  let i = sidArrGet(plLxHead, sid)
+  let i = sidArrGet(pl.lxHead, sid)
   while i >= 0 {
     rows.push(i)
-    i = plLxNext[i]
+    i = pl.lxNext[i]
   }
   // Insertion by header: the chain is pushed in scan order, which is nearly always ascending.
   const lo: i32[] = []
@@ -1416,15 +1321,15 @@ function plLxIndexOf(sid: i32): i32 {
     lo.push(0)
     hi.push(0)
     lp.push(0)
-    while at > 0 && lo[at - 1] > plLxLo[row] {
+    while at > 0 && lo[at - 1] > pl.lxLo[row] {
       lo[at] = lo[at - 1]
       hi[at] = hi[at - 1]
       lp[at] = lp[at - 1]
       at = at - 1
     }
-    lo[at] = plLxLo[row]
-    hi[at] = plLxHi[row]
-    lp[at] = plLxLoop[row]
+    lo[at] = pl.lxLo[row]
+    hi[at] = pl.lxHi[row]
+    lp[at] = pl.lxLoop[row]
     r = r - 1
   }
   // Ranges of one tree nest or are disjoint, so a stack of open ranges names each one's parent.
@@ -1492,8 +1397,8 @@ function parentLoopVarOfSid(blockIx: i32, sid: i32) {
   if blockIx < 0 { return -1 }
   plEnsure(blockIx)
   if sid < 0 { return -1 }
-  if sidArrGet(plLoopSidGen, sid) != plGen { return -1 }
-  return sidArrGet(plLoopSidVal, sid)
+  if sidArrGet(pl.loopSidGen, sid) != plGen { return -1 }
+  return sidArrGet(pl.loopSidVal, sid)
 }
 // Find the value-expr index for declared field `fieldName` in the object literal at
 // `objIx`, or -1 if the literal does not set that field.

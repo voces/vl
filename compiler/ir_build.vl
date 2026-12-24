@@ -6766,7 +6766,7 @@ function letIfSinkLink(b: i32[], ifIx: i32, v: i32, vr: i32, uty: i32) {
   if !(n is IfStmt) { return skip("declaration if per arm node") }
   const c = irBExpr(b, n.ifCond)
   if ibMiss != "" || irBOpRep(c) != ibBool { return skip("condition") }
-  const thenB = letIfSinkBody(n.ifThen, v, vr, uty)
+  const thenB = letIfArmBody(n.ifThen, v, vr, uty, true)
   if ibMiss != "" { return 0 }
   const elseB: i32[] = []
   if n.ifElse < 0 {
@@ -6785,7 +6785,7 @@ function letIfSinkLink(b: i32[], ifIx: i32, v: i32, vr: i32, uty: i32) {
       letIfSinkLink(elseB, n.ifElse, v, vr, uty)
     }
   } else {
-    for x in letIfSinkBody(n.ifElse, v, vr, uty) { elseB.push(x) }
+    for x in letIfArmBody(n.ifElse, v, vr, uty, true) { elseB.push(x) }
   }
   if ibMiss != "" { return 0 }
   irBNode(b, sIf(c, thenB, elseB, -1, true), -1, ibNoValue, ifIx)
@@ -6800,31 +6800,6 @@ function armBoxDeliver(b: i32[], tv: i32, vr: i32, uty: i32): Opnd {
     return x
   }
   return boxTempRetag(b, x, tv, vr, -1, uty)
-}
-
-// One arm of `letIfSinkLink`: its prelude, then its value boxed at `v`'s union `uty`
-// (`armBoxDeliver`), as `emitUnionArmToPair` writes it, and put into the sink pair.
-function letIfSinkBody(blockIx: i32, v: i32, vr: i32, uty: i32): i32[] {
-  const body: i32[] = []
-  const blk = nodeAt(blockIx)
-  const tv = ifArmValueExpr(blockIx)
-  if !(blk is Block) || tv < 0 {
-    skip("declaration if per arm prelude")
-    return body
-  }
-  // The statements before the value, as legacy's `emitIfArmOpen` writes them.
-  armPrelude(body, blockIx)
-  if ibMiss != "" { return body }
-  // A call that never returns is the arm's statement: legacy writes it and no store after it.
-  if callNeverHere(unwrapParen(tv)) {
-    stmtNode(body, tv, NO_SIBS, -1)
-    if ibMiss == "" && !irBodyLeaves(ib, body) && !endsPath(body) {
-      skip("declaration if never arm")
-    }
-    return body
-  }
-  sinkPutArm(body, tv, v, vr, uty, blockIx)
-  return body
 }
 
 // Arm value `tv` boxed at `v`'s union `uty` (`armBoxDeliver`) and put into the sink pair at `at`.
@@ -6864,7 +6839,7 @@ function letIfArmLink(
   if !(n is IfStmt) { return skip("declaration if per arm node") }
   const c = irBExpr(b, n.ifCond)
   if ibMiss != "" || irBOpRep(c) != ibBool { return skip("condition") }
-  const thenB = letIfArmBody(n.ifThen, v, vr, uty)
+  const thenB = letIfArmBody(n.ifThen, v, vr, uty, false)
   if ibMiss != "" { return 0 }
   const elseB: i32[] = []
   if n.ifElse < 0 {
@@ -6877,16 +6852,22 @@ function letIfArmLink(
       letIfArmLink(elseB, n.ifElse, v, vr, own, uty)
     }
   } else {
-    for x in letIfArmBody(n.ifElse, v, vr, uty) { elseB.push(x) }
+    for x in letIfArmBody(n.ifElse, v, vr, uty, false) { elseB.push(x) }
   }
   if ibMiss != "" { return 0 }
   irBNode(b, sIf(c, thenB, elseB, -1, true), -1, ibNoValue, ifIx)
   return 0
 }
 
-// One arm of `letIfArmLink`: its prelude, then its value delivered into `v` (`armBoxDeliver`), as
-// `emitNulArmToLocal` writes it.
-function letIfArmBody(blockIx: i32, v: i32, vr: i32, uty: i32): i32[] {
+// One arm of `letIfArmLink`, or with `sink` of `letIfSinkLink`: its prelude, then its value
+// delivered at `v`'s type `uty` (`armBoxDeliver`) into `v`, or into the sink pair.
+function letIfArmBody(
+  blockIx: i32,
+  v: i32,
+  vr: i32,
+  uty: i32,
+  sink: boolean,
+): i32[] {
   const body: i32[] = []
   const blk = nodeAt(blockIx)
   const tv = ifArmValueExpr(blockIx)
@@ -6905,7 +6886,11 @@ function letIfArmBody(blockIx: i32, v: i32, vr: i32, uty: i32): i32[] {
     }
     return body
   }
-  storeArm(body, tv, v, vr, uty, blockIx)
+  if sink {
+    sinkPutArm(body, tv, v, vr, uty, blockIx)
+  } else {
+    storeArm(body, tv, v, vr, uty, blockIx)
+  }
   return body
 }
 
