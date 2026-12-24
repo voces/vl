@@ -16,12 +16,12 @@ import {
 import { oiOf, ovOf, sIf } from "../ir"
 import { BOOL } from "./table"
 
-export type CodeVar = { ty: i32, kind: VarKind, slot: i32 }
+export type CodeVar = { ty: i32, role: VarKind, slot: i32 }
 
 // `calls` are the functions called: an `RCall`'s callee is an index into it. `ats` gives each
 // statement the token it comes from.
 export type Code = {
-  nodes: IrNode[],
+  stmts: IrNode[],
   ats: i32[],
   vars: CodeVar[],
   slots: i32,
@@ -41,7 +41,7 @@ export type Callee = {
 
 export function newCode(result: i32): Code {
   return {
-    nodes: [],
+    stmts: [],
     ats: [],
     vars: [],
     slots: 0,
@@ -67,9 +67,9 @@ export function newBuilder(result: i32): Builder {
 }
 
 export function stmt(b: Builder, n: IrNode): i32 {
-  b.code.nodes.push(n)
+  b.code.stmts.push(n)
   b.code.ats.push(b.tok)
-  const id = b.code.nodes.length - 1
+  const id = b.code.stmts.length - 1
   b.at.push(id)
   return id
 }
@@ -92,8 +92,8 @@ export function newLabel(b: Builder): i32 {
   return b.labels - 1
 }
 
-function newVar(b: Builder, ty: i32, kind: VarKind, slot: i32): i32 {
-  b.code.vars.push({ ty, kind, slot })
+function newVar(b: Builder, ty: i32, role: VarKind, slot: i32): i32 {
+  b.code.vars.push({ ty, role, slot })
   return b.code.vars.length - 1
 }
 
@@ -106,9 +106,9 @@ export function local(b: Builder, ty: i32): i32 {
   return slotted(b, ty, "local")
 }
 
-function slotted(b: Builder, ty: i32, kind: VarKind): i32 {
+function slotted(b: Builder, ty: i32, role: VarKind): i32 {
   b.code.slots += 1
-  return newVar(b, ty, kind, b.code.slots - 1)
+  return newVar(b, ty, role, b.code.slots - 1)
 }
 
 // The variable that the arms of an `if` leave its value in.
@@ -125,9 +125,9 @@ export function let_(b: Builder, ty: i32, r: Rhs): Opnd {
 // Copies `o` into a variable at place `k` of the body, before the statements there.
 export function stageAt(b: Builder, ty: i32, o: Opnd, k: i32): Opnd {
   const t = joinVar(b, ty)
-  b.code.nodes.push({ asDst: t, asSrc: o })
+  b.code.stmts.push({ asDst: t, asSrc: o })
   b.code.ats.push(b.tok)
-  const id = b.code.nodes.length - 1
+  const id = b.code.stmts.length - 1
   b.at.push(id)
   let i = b.at.length - 1
   while i > k {
@@ -147,11 +147,11 @@ export function assign(b: Builder, v: i32, o: Opnd) {
 export function giveValue(b: Builder, o: Opnd) {
   const id = if b.at.length == 0 { -1 } else { b.at[b.at.length - 1] }
   if o is OVar && id >= 0 {
-    const n = b.code.nodes[id]
+    const n = b.code.stmts[id]
     if n is SIf
       && n.siOut == o.ov
       && (endsInCall(b, n.siThen, o.ov) || endsInCall(b, n.siElse, o.ov)) {
-      b.code.nodes[id] = sIf(
+      b.code.stmts[id] = sIf(
         n.siCond,
         returning(b, n.siThen, o.ov),
         returning(b, n.siElse, o.ov),
@@ -167,14 +167,14 @@ export function giveValue(b: Builder, o: Opnd) {
 // What `body` leaves in variable `out` as its last act, or null.
 function leftIn(b: Builder, body: i32[], out: i32): Opnd | null {
   if body.length == 0 { return null }
-  const n = b.code.nodes[body[body.length - 1]]
+  const n = b.code.stmts[body[body.length - 1]]
   return if n is SAssign && n.asDst == out { n.asSrc } else { null }
 }
 
 function endsInCall(b: Builder, body: i32[], out: i32): boolean {
   const o = leftIn(b, body, out)
   if o == null || !(o is OVar) || body.length < 2 { return false }
-  const n = b.code.nodes[body[body.length - 2]]
+  const n = b.code.stmts[body[body.length - 2]]
   if n is SLet { return n.lDst == o.ov && n.lRhs is RCall }
   return n is SIf
     && n.siOut == o.ov

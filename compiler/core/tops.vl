@@ -54,15 +54,13 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
   }
   // A `const` that leads to itself reads a variable, here.
   const a = kept(m, name, "variable", node)
-  if d is LetDecl && d.letKw == "const" && d.letInit >= 0 {
-    a.known = knownAt(w, m, d.letInit, d.letType)
-    if a.known != null { a.kind = "constant" }
-  }
+  a.known = if d is LetDecl && d.letKw == "const" && d.letInit >= 0 { knownAt(w, m, d.letInit, d.letType) } else { null }
+  if a.known != null { a.means = "constant" }
   return a
 }
 
-function kept(m: Module, name: string, kind: AnswerKind, node: i32): Answer {
-  const a: Answer = { kind, home: m, node, sig: null, known: null }
+function kept(m: Module, name: string, means: AnswerKind, node: i32): Answer {
+  const a: Answer = { means, home: m, node, sig: null, known: null }
   m.answers[name] = a
   return a
 }
@@ -70,13 +68,15 @@ function kept(m: Module, name: string, kind: AnswerKind, node: i32): Answer {
 // Whether expression `node` has nothing but literals, names and operators over them.
 function isPlain(node: i32): boolean {
   const n = nodeAt(node)
-  return match n {
-    NumLit | Ident | BoolLit | StrLit | CharLit => true
-    Paren => isPlain(n.parInner)
-    Unary => n.unOp != "p+" && n.unOp != "p-" && isPlain(n.unArg)
-    BinExpr => n.binOp != "=" && isPlain(n.binLeft) && isPlain(n.binRight)
-    _ => false
-  }
+  const leaf = n is NumLit
+    || n is Ident
+    || n is BoolLit
+    || n is StrLit
+    || n is CharLit
+  const over = n is Paren
+    || n is Unary && n.unOp != "p+" && n.unOp != "p-"
+    || n is BinExpr && n.binOp != "="
+  return leaf || over && nodeChildren(node).every((k) => isPlain(k))
 }
 
 // What `node` is in the scope of `m` at annotation `ann`, or at none where that is -1, if no code
@@ -96,7 +96,7 @@ function knownIn(own: Walk, node: i32, ty: i32): Known | null {
   }
   const op = if ty < 0 { v.op } else { deliverTo(own, v, ty, node) }
   const plainly = op is OImm || op is OStr
-  if !plainly || own.b.code.nodes.length > 0 || own.faults.length > 0 {
+  if !plainly || own.b.code.stmts.length > 0 || own.faults.length > 0 {
     return null
   }
   return { ty: if ty < 0 { v.ty } else { ty }, tree: null, op }
@@ -116,7 +116,7 @@ export function valueOf(k: Known): Value {
 export function topConst(w: Walk, name: string, node: i32): Value {
   const a = answerOf(w, w.m, name)
   if a.known != null { return valueOf(a.known) }
-  if a.kind == "absent" {
+  if a.means == "absent" {
     fault(w, "undeclared", node, [], name)
   } else {
     fault(
@@ -124,7 +124,7 @@ export function topConst(w: Walk, name: string, node: i32): Value {
       "unbuilt",
       node,
       [],
-      if a.kind == "function" { "a function value" } else { "a variable that functions share" },
+      if a.means == "function" { "a function value" } else { "a variable that functions share" },
     )
   }
   return noValue()

@@ -68,7 +68,7 @@ export type Built = { why: string, bytes: u8[] }
 
 // One build: the rep of each core type, the function types written so far, and the number of each
 // function by its content name.
-type Program = {
+type Build = {
   ts: Types,
   layouts: Layouts,
   reps: {[i32]: i32},
@@ -118,7 +118,7 @@ export function buildProgram(run: Run, starts: Instance[]): Built {
   unitsOpen(
     { umFuncs: names, umGlobals: [], umIntText: -1, umOptimized: false },
   )
-  const p: Program = {
+  const p: Build = {
     ts,
     layouts: layoutsOf(ts, [newPuts("")]),
     reps: Map(),
@@ -137,7 +137,7 @@ export function buildProgram(run: Run, starts: Instance[]): Built {
 
 // ── one function ────────────────────────────────────────────────────────────
 
-function repOf(p: Program, t: i32): i32 {
+function repOf(p: Build, t: i32): i32 {
   const had = p.reps[t]
   if had != null { return had }
   const r = if t == VOID || t == NEVER { repMint({ nvNever: true }) } else { repMint(repAt(p.layouts, storageOf(p.ts, p.layouts, t))) }
@@ -146,10 +146,10 @@ function repOf(p: Program, t: i32): i32 {
 }
 
 // The IR of `f`, made afresh: the passes write in it, and the record stays as the walk left it.
-function irOf(p: Program, i: Instance): IrFn {
+function irOf(p: Build, i: Instance): IrFn {
   const c = i.code
   const f = unitNew(i.key, repOf(p, c.result))
-  for v in c.vars { irVarNew(f, repOf(p, v.ty), -1, v.kind, v.slot) }
+  for v in c.vars { irVarNew(f, repOf(p, v.ty), -1, v.role, v.slot) }
   for k in 0 until c.params { f.irParams.push(k) }
   for k in c.calls {
     irSigNote(
@@ -160,7 +160,7 @@ function irOf(p: Program, i: Instance): IrFn {
     )
   }
   const plain = repOf(p, I32)
-  for n in c.nodes {
+  for n in c.stmts {
     irNodeNew(
       f,
       nodeOf(p, c, n),
@@ -173,7 +173,7 @@ function irOf(p: Program, i: Instance): IrFn {
   return f
 }
 
-function opndOf(p: Program, o: Opnd): Opnd {
+function opndOf(p: Build, o: Opnd): Opnd {
   return match o {
     OVar => o
     OImm => oiOf(repOf(p, o.oiRep), o.oiBits)
@@ -181,7 +181,7 @@ function opndOf(p: Program, o: Opnd): Opnd {
   }
 }
 
-function nodeOf(p: Program, c: Code, n: IrNode): IrNode {
+function nodeOf(p: Build, c: Code, n: IrNode): IrNode {
   match n {
     SLet => {
       return { lDst: n.lDst, lRhs: rhsOf(p, c, n.lRhs) }
@@ -223,7 +223,7 @@ function nodeOf(p: Program, c: Code, n: IrNode): IrNode {
       return { bcV: opndOf(p, n.bcV), bcIx: opndOf(p, n.bcIx) }
     }
     _ => {
-      p.missing = "a statement"
+      p.missing = "a statement that this file does not map to the IR"
       return n
     }
   }
@@ -231,7 +231,7 @@ function nodeOf(p: Program, c: Code, n: IrNode): IrNode {
 
 function copied(ids: i32[]): i32[] { return ids.slice(0, ids.length) }
 
-function rhsOf(p: Program, c: Code, r: Rhs): Rhs {
+function rhsOf(p: Build, c: Code, r: Rhs): Rhs {
   const all = (xs: Opnd[]) => xs.map((o) => opndOf(p, o))
   match r {
     RPrimOp => {
@@ -286,7 +286,7 @@ function rhsOf(p: Program, c: Code, r: Rhs): Rhs {
       return { pnV: opndOf(p, r.pnV), pnKind: r.pnKind, pnFlush: r.pnFlush }
     }
     _ => {
-      p.missing = "an operation"
+      p.missing = "an operation that this file does not map to the IR"
       return r
     }
   }
@@ -308,7 +308,7 @@ function sigIndex(s: Sigs, entry: u8[]): i32 {
 }
 
 // Adds the machine type that a value of type `t` is passed as.
-function putType(p: Program, out: u8[], t: i32) {
+function putType(p: Build, out: u8[], t: i32) {
   const r = repAt(p.layouts, storageOf(p.ts, p.layouts, t))
   const kind = if r is RPrim { r.rpK } else { "null" }
   match kind {
@@ -334,7 +334,7 @@ function putType(p: Program, out: u8[], t: i32) {
   }
 }
 
-function sigOf(p: Program, params: i32[], result: i32): u8[] {
+function sigOf(p: Build, params: i32[], result: i32): u8[] {
   const out: u8[] = [0x60]
   putUleb(out, params.length)
   for t in params { putType(p, out, t) }
@@ -364,7 +364,7 @@ function name(out: u8[], text: string) {
 }
 
 function fileOf(
-  p: Program,
+  p: Build,
   starts: Instance[],
   all: Instance[],
   imports: i32[],
