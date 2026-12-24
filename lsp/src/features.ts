@@ -23,7 +23,7 @@ import {
   stdExportSurfaces,
   wordAt,
 } from "./editorText.ts";
-import type { OpenDocument, SearchHost } from "./exportUsers.ts";
+import { moduleSpecs, type OpenDocument, type SearchHost } from "./exportUsers.ts";
 import { foldingRanges, type VlFoldingKind } from "./folding.ts";
 import {
   crossFileReferences,
@@ -68,7 +68,7 @@ import {
   UFCS_PROBE_PROP,
   withEffects,
 } from "./typeFeatures.ts";
-import { importStatements } from "./tokens.ts";
+import { touches, importStatements } from "./tokens.ts";
 import type { WasmChecker } from "./wasmChecker.ts";
 
 /**
@@ -294,8 +294,27 @@ export const hoverAt = async (
   }
   // The seed's whole type ladder, printed as given: `vl type` prints the same answer.
   const t = await ask(ctx, checker.hoverTypeAt(...at), undefined);
-  if (!t) return null;
+  if (!t) return await hoverImportAt(word, text, pos, ctx);
   return hoverMarkdown(`${word}: ${t}`, doc, await ask(ctx, checker.effectsAt(...at), undefined));
+};
+
+/** What the declaring module's own hover says of the name at `pos` in an import or re-export. */
+const hoverImportAt = async (
+  word: string,
+  text: string,
+  pos: FeaturePosition,
+  ctx: FeatureContext,
+): Promise<string | null> => {
+  const { checker, entryKey, reader } = ctx;
+  if (!moduleSpecs(text, entryKey, checker).some((s) => [s.name, s.alias].some((t) => t && touches(t, pos)))) {
+    return null;
+  }
+  const site = await ask(ctx, importedAt(word, text, entryKey, reader, checker, pos), undefined);
+  const home = site && await reader(site.key);
+  // By name, since the workspace's copy of a std module can place it elsewhere than the checker's.
+  const decl = home && checker.moduleSurface(home, site.key).exports.find((e) => e.name === site.exportedName);
+  if (!decl) return null;
+  return hoverAt(home, { line: decl.declLine - 1, character: decl.declCol }, { ...ctx, entryKey: site.key });
 };
 
 // ---- inlay hints (D6) -------------------------------------------------------
@@ -375,7 +394,7 @@ export const renameAt = async (
   const answer = await renameEdits(plan, newName, text, entryKey, workspace.uri, texts, reader, checker, workspace);
   if ("error" in answer) return answer;
   const changes = await keepFieldNames(answer.changes, plan.word, texts, checker, workspace);
-  const hazard = await renameHazard(changes, plan.word, newName, texts, reader, checker, workspace);
+  const hazard = await renameHazard(changes, plan, newName, texts, reader, checker, workspace);
   return hazard === undefined ? { changes } : { error: hazard };
 };
 
