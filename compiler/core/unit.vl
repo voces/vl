@@ -1,6 +1,7 @@
 // The program's file, from the records of its modules: every function gets its number, every type
 // its rep, and today's passes and lowering write each function's code.
 
+import { codeOf, digestOf, forgetOthers, newKeptCode } from "./kept"
 import {
   IrFn,
   IrNode,
@@ -82,8 +83,6 @@ import {
   unitLinkRuntime,
   unitLinkType,
   unitMake,
-  unitOffer,
-  unitStoreNew,
   unitsPlan,
 } from "../ir_unit_store"
 import { RLayouts, RList, RMap, RPrim, RRecord, RepNode } from "../rep_node"
@@ -114,6 +113,7 @@ import {
   TypeNode,
   Types,
   VOID,
+  intText,
   typeAt,
 } from "./table"
 import { Layouts, repAt, repType, storageOf } from "./storage"
@@ -170,6 +170,8 @@ type Build = {
   deletes: boolean,
   // The functions that read or write a part of one of those, in the order they are met.
   parts: {[string]: Part},
+  // Where each layout has the part, for the part function being written.
+  places: string,
 }
 
 // A map's rep, and those of the lists of its keys and of its values, -1 for a set's.
@@ -305,44 +307,50 @@ export function buildProgram(
     keyLists: Map(),
     deletes,
     parts,
+    places: "",
   }
-  const store = unitStoreNew()
+  // `-O` neither takes code from the build before nor keeps any.
+  const k = if optimized { newKeptCode() } else { run.kept }
+  k.made = 0
   const made: {[string]: KeptUnit} = Map()
   // The functions as the code generator got them, and at `-O` those whose code waits for all the others.
   const irs: {[string]: IrFn} = Map()
   const waiting: PlanUnit[] = []
-  const add = (key: string, own: boolean, globals: Global[], make: () => IrFn): string => {
+  const add = (key: string, own: Code | null, make: () => IrFn): string => {
     p.uses = Map()
     p.kin = Map()
     const ir = make()
-    const needs = needsOf(p, key, ir, globals)
-    if p.missing != "" { return key + ": " + p.missing }
+    const digest = if own == null { key + p.places } else { digestOf(ts, k, key, own) }
+    const needs = needsOf(
+      p,
+      ir,
+      digest,
+      if own == null { [] } else { own.globals },
+    )
     irs[key] = ir
     if optimized {
       waiting.push({ puFn: ir, puNeeds: needs })
-      return ""
+      return if p.missing != "" { key + ": " + p.missing } else { "" }
     }
-    const u = unitMake(store, ir, needs)
+    const u = codeOf(k, ir, needs)
     const why = if p.missing != "" { p.missing } else { u.kuWhy }
     if why != "" { return key + ": " + why }
     made[key] = u
-    // A small function's body is copied into the callers that are written after it.
-    if own { unitOffer(store, ir, needs) }
     return ""
   }
   for key, x in parts {
-    const why = add(key, true, [], () => partOf(p, key, x))
+    const why = add(key, null, () => partOf(p, key, x))
     if why != "" { return { why, bytes: [] } }
   }
   for f in calleesFirst(run, all) {
-    const why = add(f.key, true, f.code.globals, () => irOf(p, f))
+    const why = add(f.key, f.code, () => irOf(p, f))
     if why != "" { return { why, bytes: [] } }
   }
   if optimized {
-    const why = unitsPlan(store, waiting)
+    const why = unitsPlan(k.store, waiting)
     if why != "" { return { why, bytes: [] } }
     for x in waiting {
-      const u = unitMake(store, x.puFn, x.puNeeds)
+      const u = unitMake(k.store, x.puFn, x.puNeeds)
       const name = x.puFn.irName
       if u.kuWhy != "" { return { why: name + ": " + u.kuWhy, bytes: [] } }
       made[name] = u
@@ -357,7 +365,8 @@ export function buildProgram(
     const u = made[key]
     if u != null { units.push(u) }
   }
-  return fileOf(p, starts, imports, kept, unitLinkOpen(store), units, irs)
+  forgetOthers(k, units)
+  return fileOf(p, starts, imports, kept, unitLinkOpen(k.store), units, irs)
 }
 
 // Whether `n` deletes from a map, or empties one: a walk under way has to find its place again.
@@ -374,7 +383,7 @@ function repOf(p: Build, t: i32): i32 {
   const r = p.reps[t]
     ?? (if none { repMint({ nvNever: true }) } else { minted(p, storageOf(p.ts, p.layouts, t)) })
   p.reps[t] = r
-  if !none { p.uses[t] = r }
+  if !none { p.uses[shapeOf(p.ts, t)] = r }
   return r
 }
 
@@ -587,17 +596,17 @@ function partKey(ts: Types, t: i32, name: string, op: PartOp): string {
   return typeKey(ts, ownOf(ts, t)) + " " + op + " " + name
 }
 
-type Use = { of: Opnd, at: i32, partOp: PartOp }
+type Use = { whole: Opnd, at: i32, partOp: PartOp }
 
 // The part that `r` reads or writes. Any other operation on a value of several layouts is written out
 // by the walk, part by part.
 function partUsed(r: Rhs): Use | null {
   return match r {
-    RGetField => ({ of: r.gfV, at: r.gfIx, partOp: "read" })
-    RListGet => ({ of: r.lgV, at: 0, partOp: "at" })
-    RListLen => ({ of: r.llV, at: 0, partOp: "size" })
-    RListPush => ({ of: r.lpV, at: 0, partOp: "append" })
-    RListCut => ({ of: r.lkV, at: 0, partOp: "cut" })
+    RGetField => ({ whole: r.gfV, at: r.gfIx, partOp: "read" })
+    RListGet => ({ whole: r.lgV, at: 0, partOp: "at" })
+    RListLen => ({ whole: r.llV, at: 0, partOp: "size" })
+    RListPush => ({ whole: r.lpV, at: 0, partOp: "append" })
+    RListCut => ({ whole: r.lkV, at: 0, partOp: "cut" })
     _ => noPart()
   }
 }
@@ -628,7 +637,7 @@ function partsOf(ts: Types, ls: Layouts, all: Instance[]): {[string]: Part} {
       if n is SListSet { add(n.lsV, 0, "setAt") }
       const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
       const use = if r == null { null } else { partUsed(r) }
-      if use != null { add(use.of, use.at, use.partOp) }
+      if use != null { add(use.whole, use.at, use.partOp) }
     }
   }
   return out
@@ -650,6 +659,8 @@ function partSig(x: Part): { params: i32[], result: i32 } {
 function partOf(p: Build, key: string, x: Part): IrFn {
   const r = repAt(p.layouts, storageOf(p.ts, p.layouts, x.rec))
   const part = repOf(p, x.field)
+  const to = repAt(p.layouts, storageOf(p.ts, p.layouts, x.field))
+  p.places = ""
   const ways: Way[] = []
   if r is RLayouts {
     for l in r.rlOf {
@@ -662,11 +673,10 @@ function partOf(p: Build, key: string, x: Part): IrFn {
         continue
       }
       const rep = minted(p, l)
-      const a = shapeOf(p.ts, n.kids[at])
-      const b = shapeOf(p.ts, x.field)
       const stored = minted(p, has)
       p.kin[rep] = true
       p.kin[stored] = true
+      p.places = p.places + " " + intText(at)
       ways.push(
         {
           rep,
@@ -674,7 +684,7 @@ function partOf(p: Build, key: string, x: Part): IrFn {
           at,
           part: stored,
           partHeap: if repAt(p.layouts, has) is RPrim { -1 } else { repStoreHeap(stored) },
-          widen: if isNum(a) && a != b { [numKind(a), numKind(b)] } else { [] },
+          widen: widening(repAt(p.layouts, has), to),
         },
       )
     }
@@ -687,6 +697,19 @@ function partOf(p: Build, key: string, x: Part): IrFn {
     ways,
     { none: repOf(p, VOID), int: repOf(p, I32), bool: repOf(p, BOOL) },
   )
+}
+
+// The kinds of number that a part stored as `from` is and one read as `to` has to be, where they differ.
+// It asks the storage and no type, since that is what the key of the function's code holds.
+function widening(from: RepNode, to: RepNode): i32[] {
+  const a = numberIn(from)
+  const b = numberIn(to)
+  return if a < 0 || b < 0 || a == b { [] } else { [numKind(a), numKind(b)] }
+}
+
+function numberIn(n: RepNode): i32 {
+  const at = if n is RPrim { ["i32", "i64", "f32", "f64"].indexOf(n.rpK) } else { -1 }
+  return if at < 0 { -1 } else { [I32, I64, F32, F64][at] }
 }
 
 // How WebAssembly spells the type of a value of rep `n`, a number or a string.
@@ -704,20 +727,19 @@ function refTo(heap: i32): u8[] {
   return out
 }
 
-// What the code of the function `key`, written down as `ir`, depends on. No code is kept from one build to the next,
-// so its digest is its name.
+// What the code of a function, written down as `ir`, depends on. `digest` stands for its body.
 function needsOf(
   p: Build,
-  key: string,
   ir: IrFn,
+  digest: string,
   globals: Global[],
 ): UnitNeeds {
   const storage = []
   for t, r in p.uses { storage.push({ usType: typeKey(p.ts, t), usRep: r }) }
   for r, _k in p.kin { storage.push({ usType: "", usRep: r }) }
   return {
-    unDigest: key,
-    unMapDeletes: p.deletes,
+    unDigest: digest,
+    unMapDeletes: p.deletes && usesMap(p),
     unParams: ir.irParams.map((v) => ir.irVars[v].vRep),
     unRet: ir.irRetRep,
     unStorage: storage,
@@ -732,6 +754,14 @@ function needsOf(
       }),
     ),
   }
+}
+
+// Whether the function being written uses a map or a set.
+function usesMap(p: Build): boolean {
+  for _t, r in p.uses {
+    if p.keyLists.has(r) { return true }
+  }
+  return false
 }
 
 // The IR of `f`, made afresh: the passes write in it, and the record stays as the walk left it.
@@ -770,7 +800,7 @@ function irOf(p: Build, i: Instance): IrFn {
   }
   f.irBody = c.body.slice(0, c.body.length)
   if p.several.length > 0 { addSteps(p, f) }
-  if p.keyLists.length > 0 {
+  if usesMap(p) {
     const s = newSteps(f)
     const reps = {
       bool: repOf(p, BOOL),
