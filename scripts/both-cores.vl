@@ -203,9 +203,10 @@ function touched(): boolean {
   return files != ""
 }
 
-const ALL = "every case"
+const ALL = "every file"
 
-// Each source file of the programs, with its hash, and the hash of all cases together at `ALL`.
+// Each source file of the programs, with its hash, and the hash of all of them but the
+// benchmarks at `ALL`.
 function hashes(): Map<string, string> {
   const out: Map<string, string> = Map()
   const text = shell(
@@ -213,14 +214,13 @@ function hashes(): Map<string, string> {
   )
   for l in split(text, "\n") { out[l.slice(66, l.length)] = l.slice(0, 16) }
   out[ALL] = shell(
-    "find tests/cases -name '*.vl' -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16",
+    "find tests/cases tests/vl compiler -name '*.vl' -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16",
   )
   return out
 }
 
-// What `p`'s answer rests on: its own files, or every case for one that imports a file beside it.
+// What `p`'s answer rests on: its own files, or every file for one that imports a file beside it.
 function sourceKey(p: Program, hash: Map<string, string>): string {
-  if p.want == "compiles" || p.want == "suite" { return "with the compiler" }
   if endsWith(p.name, "/") {
     const dir = p.path.slice(0, p.path.lastIndexOf("/"))
     return join(walkVl(".", dir).map((f) => hash[f] ?? ""), "")
@@ -332,7 +332,12 @@ function answers(
     runAll(dir, core, wasm, stale.filter(long), LONG)
     for p in stale {
       const k = keys[p.name]
-      if k != null { index[p.name] = k }
+      // A busy machine can end a program too: ask again what didn't end by itself.
+      const byItself = !exists(answerPath(dir, p) + ".died")
+        && !rawText(answerPath(dir, p) + ".err").includes(
+        "--case-timeout",
+      )
+      if k != null { index[p.name] = if byItself { k } else { "" } }
     }
     let text = ""
     for n in index { text = text + n + "\t" + (index[n] ?? "") + "\n" }
@@ -643,6 +648,13 @@ function main(argv: string[]) {
   }
   if includes(argv, "--accept") { accept(rows) }
   if includes(argv, "--check") {
+    const held = linesOf(RIGHT)
+      .filter((n) => only == "" || startsWith(n, only))
+      .length
+    const now = tally(rows, (r) => r.now.verdict)["right"] ?? 0
+    if now > held {
+      print("\{now - held} programs are newly right: `--accept` holds them")
+    }
     const bad = broken(rows)
     for b in bad { print(b) }
     if bad.length > 0 {

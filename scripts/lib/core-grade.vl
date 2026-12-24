@@ -48,9 +48,10 @@ export const UNBUILT = "not built yet: "
 // Whether an error is the core finding its own code broken (`entry#f(): rule 2 at node 1: …`).
 function isBroken(text: string): boolean {
   const at = text.indexOf("#")
-  return at > 0
+  return startsWith(text, "compiler bug: ")
+    || (at > 0
     && !text.slice(0, at).includes(" ")
-    && (text.includes(": rule ") || text.includes(": node "))
+    && (text.includes(": rule ") || text.includes(": node ")))
 }
 
 const MARK = ": error ["
@@ -225,8 +226,9 @@ export function gradeOf(p: Program, a: Answer, today: Answer | null): Grade {
       if !includes(unbuilt, c) { unbuilt.push(c) }
     }
     if unbuilt.length > 0 { return { verdict: "not built", causes: unbuilt } }
-    if some(a.faults, (f) => isBroken(f.text)) {
-      return { verdict: "invalid", causes: ["the core's own code is broken"] }
+    const broken = a.faults.filter((f) => isBroken(f.text))
+    if broken.length > 0 {
+      return { verdict: "invalid", causes: [split(broken[0].text, "\n")[0]] }
     }
     if p.want == "reject" {
       const g = mistake(p.d, a.faults)
@@ -240,15 +242,18 @@ export function gradeOf(p: Program, a: Answer, today: Answer | null): Grade {
     }
     return { verdict: "refused", causes: [causeOf(a.faults[0].text)] }
   }
-  if a.end == "no end" && today != null && today.end == "no end" {
+  if a.end == "no end"
+    && p.want == "accept"
+    && today != null
+    && today.end == "no end" {
     return RIGHT
   }
-  if a.end == "no host" { return OPEN }
-  if a.end != "ran" && a.end != "trap" {
+  if !includes(["ran", "trap", "no host"], a.end) {
     const causes = if a.reason == "" { [] } else { [causeOf(a.reason)] }
     return { verdict: a.end, causes }
   }
   if p.want == "reject" { return { verdict: "accepted", causes: [] } }
+  if a.end == "no host" { return OPEN }
   if p.want == "run" { return printed(a, sameLines(a.out, p.d.logs)) }
   if p.want == "text" { return printed(a, a.out == p.text) }
   if p.want == "trap" { return stops(p.d, a) }
@@ -258,10 +263,11 @@ export function gradeOf(p: Program, a: Answer, today: Answer | null): Grade {
   }
   if p.want != "accept" { return OPEN }
   if today == null { return RIGHT }
-  if today.end != a.end {
+  if today.end != a.end || reasonIn(today.reason) != reasonIn(a.reason) {
+    const of = (x: Answer) => if x.reason == "" { x.end } else { x.reason }
     return {
       verdict: "wrong",
-      causes: ["\{a.end}, and today's core: \{today.end}"],
+      causes: ["\{of(a)}, and today's core: \{of(today)}"],
     }
   }
   return if today.out == a.out { RIGHT } else { { verdict: "wrong", causes: ["other output"] } }
