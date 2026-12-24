@@ -1,0 +1,505 @@
+// Code kept from one module to the next (`compiler/ir_unit_store.vl`): random functions, each lowered
+// in two programs that differ in one thing. Where the key says the first one's code still holds, it is
+// the code the second one gets from nothing.
+
+import { expect, it } from "std:test"
+import {
+  add,
+  body,
+  bytes,
+  call,
+  done,
+  each,
+  elem,
+  empty,
+  field,
+  k,
+  len,
+  let_,
+  local,
+  own,
+  param,
+  prim,
+  push,
+  rec,
+  ret,
+  scalars,
+  set,
+  start,
+  stmt,
+  str,
+  text,
+} from "./support/ir_unit_build"
+import { IrFn, Opnd, ovOf, sIf } from "../../compiler/ir"
+import {
+  repMint,
+  unitType,
+  unitTypeSet,
+  unitsOpen,
+} from "../../compiler/ir_unit"
+import {
+  KeptUnit,
+  UnitCallee,
+  UnitNeeds,
+  UnitStorage,
+  UnitStore,
+  unitKept,
+  unitKey,
+  unitLink,
+  unitLinkOpen,
+  unitLinkRest,
+  unitMake,
+} from "../../compiler/ir_unit_store"
+import { repStoreNote } from "../../compiler/ir_rep_store"
+
+// ── a program, as far as one function can tell ──
+
+// The function is `f(x: i32, q: P): i32`, with `type P = { a: i32, b: i32 }` and a number type `N`. It may
+// call or copy each of three others.
+type Program = {
+  deletes: boolean,
+  // What each copied function adds to its argument.
+  bodies: i32[],
+  // Whether `q` comes as its two fields.
+  split: boolean,
+  // Whether a list of `P` holds its records' fields in one list of numbers.
+  flat: boolean,
+  // Whether `N`, and each called function's parameter and result, is an `i64`.
+  wide: boolean,
+  wideCalls: boolean[],
+  optimized: boolean,
+  // Heap types, functions and globals before this one's that it doesn't use.
+  others: i32,
+}
+
+type Ex = { op: string, n: i32, xs: Ex[] }
+
+function shown(e: Ex): string {
+  return "\{e.op}\{e.n}(\{e.xs.map((x) => shown(x)).join(",")})"
+}
+function uses(e: Ex, op: string, n: i32): boolean {
+  if e.op == op && (n < 0 || e.n == n) { return true }
+  for x in e.xs {
+    if uses(x, op, n) { return true }
+  }
+  return false
+}
+
+let seed: i64 = 20261224
+function rnd(n: i32): i32 {
+  seed = (seed * 1103515245 + 12345) % 2147483648
+  return ((seed / 65536) % n) as! i32
+}
+const LEAVES = ["k", "x", "a", "b"]
+const BRANCHES = [
+  "add", "sub", "mul", "xor", "if", "wide", "call", "copy", "list", "walk",
+  "text",
+]
+function random(depth: i32): Ex {
+  if depth == 0 || rnd(5) == 0 {
+    return { op: LEAVES[rnd(4)], n: rnd(300), xs: [] }
+  }
+  const op = BRANCHES[rnd(BRANCHES.length)]
+  const xs = [random(depth - 1)]
+  if op != "call" && op != "copy" && op != "text" { xs.push(random(depth - 1)) }
+  return { op, n: rnd(3), xs }
+}
+// `e` with one constant or operator changed.
+function edited(e: Ex): Ex {
+  if e.xs.length > 0 && rnd(3) > 0 {
+    const xs = [...e.xs]
+    const at = rnd(xs.length)
+    xs[at] = edited(xs[at])
+    return { op: e.op, n: e.n, xs }
+  }
+  return match e.op {
+    "k" => { op: "k", n: e.n + 1, xs: [] }
+    _ => { op: "add", n: 0, xs: [e, { op: "k", n: 1, xs: [] }] }
+  }
+}
+
+// ── the producer ──
+
+type Reps = {
+  i: i32, b: i32, s: i32, l: i32, n: i32,
+  p: i32, ps: i32, flat: i32,
+}
+let R: Reps = { i: -1, b: -1, s: -1, l: -1, n: -1, p: -1, ps: -1, flat: -1 }
+const CALLEES = ["g", "h", "j"]
+
+function open(w: Program) {
+  const funcs: string[] = []
+  const globals: string[] = []
+  for i in 0 until w.others {
+    funcs.push("other\{i}")
+    globals.push("other\{i}")
+  }
+  unitsOpen(
+    {
+      umFuncs: [...funcs, "f", ...CALLEES],
+      umGlobals: [...globals, "ab"],
+      umSlots: [],
+      umOptimized: w.optimized,
+    },
+  )
+  for i in 0 until w.others {
+    unitTypeSet(unitType("other\{i}"), bytes("80 0 95 0"))
+  }
+  scalars()
+  const i = repMint({ rpK: "i32", rpPacked: 0 })
+  const l = repMint({ rpK: "i64", rpPacked: 0 })
+  const p = repMint({ rrFields: [i, i], rrVariant: false, rrHeapKey: 1 })
+  const pTy = own("P", p, "80 0 95 2 127 1 127 1")
+  const list = (name: string, of: i32, elem: string) => {
+    const r = repMint({ rlsElem: of })
+    const back = own(name + " back", r, "80 0 94 \{elem} 1")
+    const at = own(name, r, "80 0 95 3 100 \{back} 1 127 1 127 1")
+    repStoreNote(r, at, back)
+    return r
+  }
+  R = {
+    i,
+    b: repMint({ rpK: "bool", rpPacked: 0 }),
+    s: repMint({ rpK: "str", rpPacked: 0 }),
+    l,
+    n: if w.wide { l } else { i },
+    p,
+    ps: list("P[]", p, "99 \{pTy}"),
+    flat: list("i32[]", i, "127"),
+  }
+}
+
+let W: Program = {
+  deletes: false,
+  bodies: [],
+  split: false,
+  flat: false,
+  wide: false,
+  wideCalls: [],
+  optimized: false,
+  others: 0,
+}
+let qa: Opnd = k(0)
+let qb: Opnd = k(0)
+
+// An `i32` at rep `r`.
+function wider(r: i32, x: Opnd): Opnd {
+  return if r == R.i { x } else { let_(r, { dvV: x, dvOp: { dwSrc: 1, dwDst: 3, dwBack: false } }) }
+}
+// `if c { x } else { y }`
+function pick(c: Opnd, x: () => Opnd, y: () => Opnd): Opnd {
+  const v = local(R.i)
+  const yes = body(() => set(v, x()))
+  stmt(sIf(c, yes, body(() => set(v, y())), -1, false))
+  return ovOf(v)
+}
+function kept(x: Opnd): Opnd {
+  const v = local(R.i)
+  set(v, x)
+  return ovOf(v)
+}
+
+// The length of "ab" doubled `x` times.
+function doubled(): Opnd {
+  const s = local(R.s)
+  set(s, text(W.others))
+  const more = () => str(R.s, "concat", [ovOf(s), ovOf(s)])
+  each(local(R.i), -1, body(() => set(s, more())))
+  return len(s)
+}
+
+function total(e: Ex, x: Opnd, y: Opnd): Opnd {
+  const walk = e.op == "walk"
+  // Two records pushed onto a list and summed; a walk of a map's entries looks for deleted ones.
+  const l = local(if W.flat { R.flat } else { R.ps })
+  set(l, empty(if W.flat { R.flat } else { R.ps }))
+  for v in [x, y] {
+    if W.flat {
+      push(l, v)
+      push(l, k(e.n))
+    } else {
+      push(l, rec(R.p, v, k(e.n)))
+    }
+  }
+  const sum = local(R.i)
+  const i = local(R.i)
+  each(
+    i,
+    l,
+    body(() => {
+      const e = if W.flat { elem(R.i, l, ovOf(i)) } else { field(R.i, elem(R.p, l, ovOf(i)), 0) }
+      const more = kept(add(ovOf(sum), e))
+      if W.deletes && walk {
+        stmt(
+          sIf(
+            prim(R.b, "ne", more, k(0)),
+            body(() => set(sum, more)),
+            [],
+            -1,
+            false,
+          ),
+        )
+      } else {
+        set(sum, more)
+      }
+    }),
+  )
+  return ovOf(sum)
+}
+
+function value(e: Ex): Opnd {
+  const x = if e.xs.length > 0 && e.op != "if" { kept(value(e.xs[0])) } else { k(0) }
+  const y = if e.xs.length > 1 && e.op != "if" { kept(value(e.xs[1])) } else { k(0) }
+  if e.op == "k" { return k(e.n) }
+  if e.op == "x" { return ovOf(0) }
+  if e.op == "a" { return qa }
+  if e.op == "b" { return qb }
+  if e.op == "add" { return add(x, y) }
+  if e.op == "sub" { return prim(R.i, "sub", x, y) }
+  if e.op == "mul" { return prim(R.i, "mul", x, y) }
+  if e.op == "xor" { return prim(R.i, "xor", x, y) }
+  if e.op == "if" {
+    return pick(
+      prim(R.b, "lt", ovOf(0), k(e.n)),
+      () => value(e.xs[0]),
+      () => value(e.xs[1]),
+    )
+  }
+  if e.op == "wide" {
+    // Whether a sum at type `N` is above a third number.
+    const sum = prim(R.n, "add", wider(R.n, x), wider(R.n, y))
+    return pick(prim(R.b, "gt", sum, wider(R.n, k(e.n))), () => k(1), () => x)
+  }
+  if e.op == "call" {
+    const r = if W.wideCalls[e.n] { R.l } else { R.i }
+    const got = call(r, W.others + 1 + e.n, [r], [wider(r, x)])
+    return pick(prim(R.b, "gt", got, wider(r, k(e.n))), () => k(1), () => x)
+  }
+  if e.op == "copy" { return add(x, k(W.bodies[e.n])) }
+  return if e.op == "text" { add(x, doubled()) } else { total(e, x, y) }
+}
+
+function made(e: Ex): IrFn {
+  start("f", R.i)
+  param(R.i)
+  if W.split {
+    qa = ovOf(param(R.i))
+    qb = ovOf(param(R.i))
+  } else {
+    const q = ovOf(param(R.p))
+    qa = kept(field(R.i, q, 0))
+    qb = kept(field(R.i, q, 1))
+  }
+  ret(value(e))
+  return done()
+}
+
+function needs(e: Ex): UnitNeeds {
+  const storage: UnitStorage[] = [
+    { usType: "i32", usRep: R.i },
+    { usType: "boolean", usRep: R.b },
+    { usType: "string", usRep: R.s },
+    { usType: "i64", usRep: R.l },
+    { usType: "P", usRep: R.p },
+    { usType: "P[]", usRep: R.ps },
+    { usType: "flat P[]", usRep: R.flat },
+  ]
+  if uses(e, "wide", -1) { storage.push({ usType: "N", usRep: R.n }) }
+  const callees: UnitCallee[] = []
+  const copied: { uyName: string, uyDigest: string }[] = []
+  for name, i in CALLEES {
+    const r = if W.wideCalls[i] { R.l } else { R.i }
+    if uses(e, "call", i) {
+      callees.push({ ulName: name, ulParams: [r], ulRet: r })
+    }
+    if uses(e, "copy", i) {
+      copied.push({ uyName: name, uyDigest: "\{W.bodies[i]}" })
+    }
+  }
+  const listed = uses(e, "list", -1) || uses(e, "walk", -1)
+  return {
+    unDigest: shown(e),
+    unMapDeletes: W.deletes && uses(e, "walk", -1),
+    unStorage: storage,
+    unCallees: callees,
+    unCopied: copied,
+    unFields: if W.split { ["q"] } else { [] },
+    unFlat: if W.flat && listed { ["P[]"] } else { [] },
+  }
+}
+
+// ── one thing changed ──
+
+const CHANGES = 9
+function changed(w: Program, what: i32): Program {
+  const at = rnd(3)
+  const bodies = [...w.bodies]
+  const wideCalls = [...w.wideCalls]
+  if what == 1 { bodies[at] = bodies[at] + 1 }
+  if what == 5 { wideCalls[at] = !wideCalls[at] }
+  return {
+    deletes: w.deletes != (what == 0),
+    bodies,
+    split: w.split != (what == 2),
+    flat: w.flat != (what == 3),
+    wide: w.wide != (what == 4),
+    wideCalls,
+    optimized: w.optimized != (what == 6),
+    others: rnd(80),
+  }
+}
+
+// The key of needs `n` in a program like `W`, blind to what `changed` changes for `what`.
+function blindKey(n: UnitNeeds, what: i32): string {
+  const m: UnitNeeds = {
+    unDigest: if what == 7 { "" } else { n.unDigest },
+    unMapDeletes: what != 0 && n.unMapDeletes,
+    unStorage: if what == 4 { [] } else { n.unStorage },
+    unCallees: if what == 5 { [] } else { n.unCallees },
+    unCopied: if what == 1 { [] } else { n.unCopied },
+    unFields: if what == 2 { [] } else { n.unFields },
+    unFlat: if what == 3 { [] } else { n.unFlat },
+  }
+  const key = unitKey(m)
+  if what != 6 { return key }
+  const o = "\{m.unDigest.length}:\{m.unDigest}".length
+  return key.slice(0, o) + key.slice(o + 1, key.length)
+}
+
+// Unit `u` linked as a module's only one: its code, then all it asks for.
+function linked(u: KeptUnit): string {
+  const l = unitLinkOpen()
+  const all = [unitLink(l, u)]
+  const rest = unitLinkRest(l)
+  all.push(...rest.urTypes)
+  for h in rest.urHelpers { all.push(h.lhSig, h.lhCode) }
+  return l.ukWhy + all.map((b) => b.map((x) => "\{x}").join(" ")).join("\n")
+}
+function same(a: KeptUnit, b: KeptUnit): boolean {
+  if a.kuBytes != b.kuBytes || a.kuHoles.length != b.kuHoles.length {
+    return false
+  }
+  for h, i in a.kuHoles {
+    if h != b.kuHoles[i] { return false }
+  }
+  return true
+}
+
+it("uses kept code exactly where a fresh build gives the same", () => {
+  let kept = 0
+  let stale = 0
+  const missed: i32[] = []
+  for _ in 0 until CHANGES { missed.push(0) }
+  for round in 0 until 3000 {
+    const e = random(3)
+    const what = round % CHANGES
+    W = {
+      deletes: rnd(2) == 0,
+      bodies: [rnd(9), rnd(9), rnd(9)],
+      split: rnd(2) == 0,
+      flat: rnd(2) == 0,
+      wide: rnd(2) == 0,
+      wideCalls: [rnd(2) == 0, rnd(2) == 0, rnd(2) == 0],
+      optimized: rnd(2) == 0,
+      others: rnd(80),
+    }
+    open(W)
+    const store: UnitStore = Map()
+    const old = unitMake(store, made(e), needs(e))
+    if old.kuWhy != "" { expect(shown(e) + old.kuWhy).toEqual("") }
+    const oldKeys: string[] = []
+    for c in 0 until CHANGES { oldKeys.push(blindKey(needs(e), c)) }
+
+    const e2 = if what == 7 { edited(e) } else { e }
+    W = changed(W, what)
+    open(W)
+    const found = unitKept(store, "f", needs(e2))
+    const reused = if found == null { "" } else { linked(found) }
+    open(W)
+    const now = unitMake(Map(), made(e2), needs(e2))
+    if found != null {
+      kept = kept + 1
+      if reused != linked(now) || !same(found, now) { stale = stale + 1 }
+    }
+    if blindKey(needs(e2), what) == oldKeys[what] && !same(old, now) {
+      missed[what] = missed[what] + 1
+    }
+  }
+  expect(stale).toEqual(0)
+  expect(kept > 500).toBeTrue()
+  // A key blind to any one thing a program can change would use old code.
+  for c in 0 until CHANGES - 1 { expect(missed[c] > 0).toBeTrue() }
+  expect(missed[CHANGES - 1]).toEqual(0)
+})
+
+// ── what is refused ──
+
+const PLAIN: Program = {
+  deletes: false,
+  bodies: [0, 0, 0],
+  split: false,
+  flat: false,
+  wide: false,
+  wideCalls: [false, false, false],
+  optimized: false,
+  others: 0,
+}
+const CALL: Ex = { op: "call", n: 1, xs: [{ op: "x", n: 0, xs: [] }] }
+
+// Why `CALL` can't be kept once `spoil` has changed its needs.
+function refused(spoil: (n: UnitNeeds) => void): string {
+  W = PLAIN
+  open(W)
+  const store: UnitStore = Map()
+  const n = needs(CALL)
+  spoil(n)
+  const u = unitMake(store, made(CALL), n)
+  expect(store.has("f")).toEqual(u.kuWhy == "")
+  return u.kuWhy
+}
+
+it("keeps nothing whose needs are not all listed", () => {
+  expect(refused((n) => { n.unMapDeletes = false })).toEqual("")
+  expect(refused((n) => { n.unStorage = [n.unStorage[0]] }).slice(0, 23)).toEqual(
+    "the storage of variable",
+  )
+  expect(refused((n) => { n.unCallees.pop() })).toEqual(
+    "callee 2 is not listed as it is called",
+  )
+  expect(refused((n) => { n.unCallees[0].ulParams = [R.l] })).toEqual(
+    "callee 2 is not listed as it is called",
+  )
+  expect(refused((n) => { n.unCallees[0].ulRet = R.l })).toEqual(
+    "callee 2 is not listed as it is called",
+  )
+})
+
+it("stops a module where two things have one name", () => {
+  const twice = (funcs: string[], globals: string[], slots: string[]) => {
+    unitsOpen(
+      { umFuncs: funcs, umGlobals: globals, umSlots: slots, umOptimized: false },
+    )
+    return unitLinkOpen().ukWhy
+  }
+  expect(twice(["f", "g"], ["f"], ["f"])).toEqual("")
+  expect(twice(["f", "f"], [], [])).toEqual(
+    "two functions, globals or table slots are named f",
+  )
+  expect(twice([], ["a", "b", "a"], [])).toEqual(
+    "two functions, globals or table slots are named a",
+  )
+  expect(twice(["f"], [], [])).toEqual("")
+  unitType("T")
+  unitType("T")
+  expect(unitLinkOpen().ukWhy).toEqual("two heap types are named T")
+})
+
+it("says what a module lacks that kept code names", () => {
+  W = PLAIN
+  open(W)
+  const u = unitMake(Map(), made(CALL), needs(CALL))
+  unitsOpen({ umFuncs: ["f"], umGlobals: [], umSlots: [], umOptimized: false })
+  const l = unitLinkOpen()
+  unitLink(l, u)
+  expect(l.ukWhy.slice(0, 17)).toEqual("the module has no")
+})

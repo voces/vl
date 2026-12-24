@@ -1,0 +1,207 @@
+// Functions built by hand for the code generator's door (`compiler/ir_unit.vl`), one at a time:
+// `f` is the one being built and `at` the body its nodes go to.
+
+import { parseI32 } from "std:fmt"
+import {
+  IrFn,
+  IrNode,
+  Opnd,
+  PrimOp,
+  RawOp,
+  Rhs,
+  StrOp,
+} from "../../../compiler/ir"
+import {
+  irNodeNew,
+  irSigNote,
+  irVarNew,
+  oiOf,
+  ovOf,
+  sIf,
+} from "../../../compiler/ir"
+import {
+  repMint,
+  unitNew,
+  unitType,
+  unitTypeSet,
+} from "../../../compiler/ir_unit"
+import { repStoreNote } from "../../../compiler/ir_rep_store"
+
+// The bytes `t` lists, in decimal.
+export function bytes(t: string): u8[] {
+  return t.split(" ").map((x) => (parseI32(x) ?? -1) as% u8)
+}
+
+// Heap type `name` of the bytes `entry` lists, with rep `rep` held on it.
+export function own(name: string, rep: i32, entry: string): i32 {
+  const t = unitType(name)
+  unitTypeSet(t, bytes(entry))
+  repStoreNote(rep, t, -1)
+  return t
+}
+
+// The reps of `i32`, `boolean` and `string`, which `scalars` mints for a new module.
+let I = -1
+let B = -1
+let S = -1
+export function scalars() {
+  I = repMint({ rpK: "i32", rpPacked: 0 })
+  B = repMint({ rpK: "bool", rpPacked: 0 })
+  S = repMint({ rpK: "str", rpPacked: 0 })
+}
+
+let f = unitNew("", -1)
+let at: i32[] = []
+let slots = 1
+
+// Starts function `name`, which returns a value at rep `r`.
+export function start(name: string, r: i32) {
+  f = unitNew(name, r)
+  at = []
+  slots = 0
+}
+// Its next parameter.
+export function param(r: i32): i32 {
+  const p = irVarNew(f, r, -1, "param", slots)
+  slots = slots + 1
+  f.irParams.push(p)
+  return p
+}
+export function fn(name: string) {
+  start(name, I)
+  param(I)
+}
+export const N = ovOf(0) // the first parameter
+export function stmt(n: IrNode) { at.push(irNodeNew(f, n, -1, I, -1)) }
+export function let_(r: i32, x: Rhs): Opnd {
+  const t = irVarNew(f, r, -1, "temp", -1)
+  at.push(irNodeNew(f, { lDst: t, lRhs: x }, -1, r, -1))
+  return ovOf(t)
+}
+export function local(r: i32): i32 {
+  slots = slots + 1
+  return irVarNew(f, r, -1, "local", slots - 1)
+}
+// The nodes `build` makes, as a body of their own.
+export function body(build: () => void): i32[] {
+  const outer = at
+  at = []
+  build()
+  const b = at
+  at = outer
+  return b
+}
+export function k(x: i32): Opnd { return oiOf(I, x) }
+// A variable the arms of a valued `if` deliver to.
+export function result(r: i32): i32 { return irVarNew(f, r, -1, "local", -1) }
+export function set(d: i32, o: Opnd) { stmt({ asDst: d, asSrc: o }) }
+export function ret(o: Opnd) { stmt({ rtHas: true, rtV: o }) }
+export function br(label: i32) {
+  stmt({ brLabel: label, brHas: false, brVal: k(0) })
+}
+export function prim(r: i32, o: PrimOp, x: Opnd, y: Opnd): Opnd {
+  return let_(r, { poOp: o, poArgs: [x, y] })
+}
+export function add(x: Opnd, y: Opnd): Opnd { return prim(I, "add", x, y) }
+export function raw(r: i32, o: RawOp, heap: i32, a: Opnd[]): Opnd {
+  return let_(r, { rwOp: o, rwHeap: heap, rwArgs: a, rwImm: 0 })
+}
+export function str(r: i32, o: StrOp, a: Opnd[]): Opnd {
+  return let_(r, { soOp: o, soArgs: a, soAt: -1, soHoles: [] })
+}
+// Literal `i` of the module's pool, an immutable global.
+export function text(i: i32): Opnd {
+  f.irGlobalAt[-2 - i] = 0
+  f.irGlobalRep = [S]
+  return let_(S, { ggSym: -2 - i, ggNonNull: false, ggNn: -1 })
+}
+export function rec(r: i32, x: Opnd, y: Opnd): Opnd {
+  return let_(
+    r,
+    {
+      mrFields: [x, y],
+      mrLayout: [0, 1],
+      mrSrc: [],
+      mrAt: -1,
+      mrRow: -1,
+      mrVariant: false,
+      mrBuiltRow: -1,
+      mrSet: false,
+    },
+  )
+}
+export function field(r: i32, v: Opnd, i: i32): Opnd {
+  return let_(
+    r,
+    {
+      gfV: v,
+      gfIx: i,
+      gfAt: -1,
+      gfStored: false,
+      gfStr: false,
+      gfShared: false,
+    },
+  )
+}
+export function retag(r: i32, v: Opnd): Opnd {
+  return let_(r, { dvV: v, dvOp: "retag" })
+}
+export function len(v: i32): Opnd { return let_(I, { llV: ovOf(v), llAt: -1 }) }
+// `if x { break }`, for the innermost `loop`.
+export function quit(x: Opnd) { stmt(sIf(x, body(() => br(0)), [], -1, false)) }
+// `loop { step }`
+export function loop(step: i32[]) {
+  step.push(...body(() => br(1)))
+  const lp = body(() => stmt({ lpLabel: 1, lpBody: step }))
+  stmt({ bkLabel: 0, bkBody: lp, bkOut: -1 })
+}
+// `for i in 0 until n { step }`, or over list `ps` where it is not -1.
+export function each(i: i32, ps: i32, step: i32[]) {
+  set(i, k(0))
+  const n = () => if ps == -1 { N } else { len(ps) }
+  const all = body(() => quit(prim(B, "ge", ovOf(i), n())))
+  loop([...all, ...step, ...body(() => set(i, add(ovOf(i), k(1))))])
+}
+export function push(l: i32, x: Opnd) {
+  stmt({ efRhs: { lpV: ovOf(l), lpX: x, lpRow: -1, lpAt: -1 } })
+}
+export function empty(r: i32): Opnd {
+  return let_(r, { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false })
+}
+// Element `i` of list `l` at rep `r`, checked.
+export function elem(r: i32, l: i32, i: Opnd): Opnd {
+  stmt({ bcV: ovOf(l), bcIx: i })
+  return let_(
+    r,
+    {
+      lgV: ovOf(l),
+      lgIx: i,
+      lgAt: -1,
+      lgStored: false,
+      lgAgain: false,
+      lgProven: false,
+      lgSlots: -1,
+    },
+  )
+}
+// Function `i` of the module, taking `ps` and returning a value at rep `r`, called with `args`.
+export function call(r: i32, i: i32, ps: i32[], args: Opnd[]): Opnd {
+  irSigNote(f, i, ps, r)
+  return let_(
+    r,
+    {
+      caCallee: i,
+      caArgs: args,
+      caNever: false,
+      caEnv: false,
+      caCaps: [],
+      caWb: [],
+      caVia: null,
+    },
+  )
+}
+// The function being built, finished.
+export function done(): IrFn {
+  f.irBody = at
+  return f
+}

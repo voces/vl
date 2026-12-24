@@ -51,7 +51,7 @@ import { irUnitPasses } from "./ir_passes"
 import { irLowerThunk } from "./ir_lower"
 import { i32ToStr } from "./ast"
 import { wTarget } from "./emit_bytes"
-import { eqRepRowOfKind, listRepHeaps } from "./ir_eq"
+import { listRepHeaps } from "./ir_eq"
 import { WasmRef, wasmRefsOf } from "./wasm_refs"
 import { cloStructTy } from "./emit_collect"
 import { fnrepDecidedReset } from "./fnrep_state"
@@ -60,7 +60,6 @@ import {
   emitProgramReset,
   tailHelpFnCode,
   tailHelpFuncType,
-  tailHelpName,
   tsEmitEntry,
   tsEmitted,
 } from "./emit_sections"
@@ -68,19 +67,13 @@ import { repMint, repNodeAt, repScalarsOpen } from "./emit_rep"
 export { repMint, repReserve, repSet } from "./emit_rep"
 import { irRefInstall } from "./ir_build_ref"
 import {
-  HELP_BOX_ARM,
-  HELP_LIST_COPY,
-  HELP_LIST_GROW,
-  TAIL_HELP,
   TSK_HANDED,
   ba8Ty,
   bl8Ty,
   emitErr,
   emitFailed,
-  gGrowLTy,
   gMapSetFnBase,
   gOptimized,
-  gTailFnRows,
   mAllocKind,
   mAllocSlot,
   mAllocType,
@@ -103,21 +96,69 @@ import {
 } from "./rep_node"
 import { repStoreHeap, repStoreType, repStoreTypeSet } from "./ir_rep_store"
 
-// Starts a module whose first shared helper takes function index `helperBase`, after its imports and
-// its own functions, shaped for `-O` where `optimized`. Every rep and heap type of an earlier one is
-// gone.
-export function unitsOpen(helperBase: i32, optimized: boolean) {
+// What the producer numbers itself, each by a name made from its content (its module and its
+// declaration), which an edit elsewhere leaves alone: functions (the imports first), globals, and the
+// function in each table slot. `umOptimized` shapes the code for `-O`.
+export type UnitModule = {
+  umFuncs: string[],
+  umGlobals: string[],
+  umSlots: string[],
+  umOptimized: boolean,
+}
+let uModule: UnitModule = {
+  umFuncs: [],
+  umGlobals: [],
+  umSlots: [],
+  umOptimized: false,
+}
+// The own heap types' names, by row, and each name's index.
+let uTypeNames: string[] = []
+let uTypeAt: {[string]: i32} = Map()
+// Why the module can't be built whatever its functions hold, or "".
+let uWhy = ""
+export function unitModule(): UnitModule { return uModule }
+export function unitModuleWhy(): string { return uWhy }
+
+// Starts module `m`: every rep and heap type of an earlier one is gone. Shared helpers take the
+// function indexes after its own.
+export function unitsOpen(m: UnitModule) {
   fnrepDecidedReset()
   repScalarsOpen(() => { emitProgramReset(-1) })
   idxFailBareSet()
   irRefInstall()
-  gMapSetFnBase = helperBase
-  gOptimized = if optimized { 1 } else { 0 }
+  uModule = m
+  uTypeNames = []
+  uTypeAt = Map()
+  uWhy = ""
+  for names in [m.umFuncs, m.umGlobals, m.umSlots] {
+    const seen: {[string]: boolean} = Map()
+    for n in names {
+      if seen.has(n) {
+        uWhy = "two functions, globals or table slots are named " + n
+      }
+      seen[n] = true
+    }
+  }
+  gMapSetFnBase = m.umFuncs.length
+  gOptimized = if m.umOptimized { 1 } else { 0 }
 }
 
-// A new heap type's index in the module's recursion group, its entry still to come (`unitTypeSet`).
-export function unitType(): i32 {
-  return mAllocType(TSK_HANDED, repStoreType())
+// The index of a new heap type called `name`, its entry still to come (`unitTypeSet`). Two types of one
+// name stop the module.
+export function unitType(name: string): i32 {
+  const ix = mAllocType(TSK_HANDED, repStoreType())
+  if uTypeAt.has(name) { uWhy = "two heap types are named " + name }
+  uTypeNames.push(name)
+  uTypeAt[name] = ix
+  return ix
+}
+
+// The index of own heap type `name`, or -1.
+export function unitTypeNamed(name: string): i32 { return uTypeAt[name] ?? -1 }
+
+// The name of heap type `ix` where it is an own one, or "".
+export function unitTypeName(ix: i32): string {
+  return if ix >= 0 && ix < mAllocKind.length && mAllocKind[ix] == TSK_HANDED { uTypeNames[mAllocSlot[ix]] } else { "" }
 }
 
 export function unitTypeSet(ix: i32, entry: u8[]) {
@@ -140,12 +181,6 @@ export function runtimeType(k: RuntimeType): i32 {
   }
 }
 
-// A name for heap type `ix` that no lowering order moves: a runtime type's is its kind's, an own one's
-// counts the calls of `unitType`.
-export function unitTypeName(ix: i32): string {
-  return i32ToStr(mAllocKind[ix]) + "." + i32ToStr(mAllocSlot[ix])
-}
-
 // An empty function `name`: the producer adds its parameters, variables, nodes and body.
 export function unitNew(name: string, ret: i32): IrFn {
   const f = irFnNew(-1, name)
@@ -155,54 +190,23 @@ export function unitNew(name: string, ret: i32): IrFn {
   return f
 }
 
-// Shared helper `kind`'s name with a list row, numbered as first asked, given as its list's type.
-function tailHelpStable(kind: i32): string {
-  if kind >= HELP_BOX_ARM
-    || kind < HELP_LIST_GROW
-    || eqRepRowOfKind(kind) >= 0 {
-    return tailHelpName(kind)
-  }
-  const copy = kind >= HELP_LIST_COPY
-  const w = gGrowLTy[kind - (if copy { HELP_LIST_COPY } else { HELP_LIST_GROW })]
-  return (if copy { "__list_copy_" } else { "__grow_" })
-    + unitTypeName(w)
-    + "__"
+// Shared helper `kind`'s function type and code entry, or null where it can't be written.
+export type UnitHelper = { uhSig: u8[], uhCode: u8[] }
+export function unitHelper(kind: i32): UnitHelper | null {
+  const h: UnitHelper = { uhSig: [], uhCode: [] }
+  if tailHelpFnCode(h.uhCode, kind) < 0 { return null }
+  const prev = wTarget(h.uhSig)
+  tailHelpFuncType(kind)
+  wTarget(prev)
+  return h
 }
 
-// A shared helper outside a whole-program emit (`unitHelpers`): its name, functype and code entry.
-export type TailHelper = { thName: string, thSig: u8[], thCode: u8[] }
-
-// Every shared helper the code so far calls, and those their own bodies call, in function index order
-// from `unitsOpen`'s base.
-export function unitHelpers(): TailHelper[] {
-  const out: TailHelper[] = []
-  while out.length < gTailFnRows.length {
-    const kind = gTailFnRows[out.length] - TAIL_HELP
-    const h: TailHelper = {
-      thName: tailHelpStable(kind),
-      thSig: [],
-      thCode: [],
-    }
-    if tailHelpFnCode(h.thCode, kind) < 0 { return out }
-    const prev = wTarget(h.thSig)
-    tailHelpFuncType(kind)
-    wTarget(prev)
-    out.push(h)
-  }
-  return out
-}
-
-// How many heap types the module's recursion group holds, and their entries, in index order. Asked last:
-// a helper may add a type.
-export type UnitTypes = { utCount: i32, utEntries: u8[] }
-export function unitTypes(): UnitTypes {
-  const out: UnitTypes = { utCount: 0, utEntries: [] }
-  tsEmitted = 0
-  const prev = wTarget(out.utEntries)
-  while out.utCount < mAllocKind.length {
-    tsEmitEntry(mAllocKind[out.utCount], mAllocSlot[out.utCount])
-    out.utCount = out.utCount + 1
-  }
+// The type section entry of heap type `ix`.
+export function unitTypeEntry(ix: i32): u8[] {
+  const out: u8[] = []
+  tsEmitted = ix
+  const prev = wTarget(out)
+  tsEmitEntry(mAllocKind[ix], mAllocSlot[ix])
   wTarget(prev)
   return out
 }
@@ -244,7 +248,8 @@ function repNotHeld(r: i32): string {
 
 // Takes `f` through the passes, the verifier and the lowering.
 export function unitCode(f: IrFn): UnitCode {
-  const out: UnitCode = { ucWhy: "", ucCode: [], ucRefs: [] }
+  const out: UnitCode = { ucWhy: uWhy, ucCode: [], ucRefs: [] }
+  if uWhy != "" { return out }
   for v, i in f.irVars {
     const why = repNotHeld(v.vRep)
     if why != "" {

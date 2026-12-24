@@ -3,24 +3,58 @@
 // nothing of the checker or the emitter.
 
 import { expect, fail, it } from "std:test"
-import { parseI32 } from "std:fmt"
 import { writeFile } from "std:fs"
 import { ProcessOutput, runProgram } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
 import { env, scratchDir } from "./support/harness"
-import { IrNode, Opnd, PrimOp, RawOp, Rhs, StrOp } from "../../compiler/ir"
-import { irNodeNew, irSigNote, irVarNew, oiOf } from "../../compiler/ir"
-import { ovOf, sIf } from "../../compiler/ir"
-import { UnitCode, repMint, repReserve, repSet } from "../../compiler/ir_unit"
-import { runtimeType, unitCode, unitHelpers } from "../../compiler/ir_unit"
-import { unitNew, unitType, unitTypeName } from "../../compiler/ir_unit"
-import { unitTypeSet, unitTypes, unitsOpen } from "../../compiler/ir_unit"
+import {
+  N,
+  add,
+  body,
+  bytes,
+  call,
+  done,
+  each,
+  elem,
+  empty,
+  field,
+  fn,
+  k,
+  len,
+  let_,
+  local,
+  loop,
+  own,
+  param,
+  prim,
+  push,
+  quit,
+  raw,
+  rec,
+  result,
+  ret,
+  retag,
+  scalars,
+  set,
+  start,
+  stmt,
+  str,
+  text,
+} from "./support/ir_unit_build"
+import { IrFn, Opnd, irVarNew, ovOf, sIf } from "../../compiler/ir"
+import { repMint, repReserve, repSet } from "../../compiler/ir_unit"
+import { runtimeType, unitCode, unitNew } from "../../compiler/ir_unit"
+import { unitType, unitTypeSet, unitsOpen } from "../../compiler/ir_unit"
+import { KeptUnit, UnitCallee, UnitStore } from "../../compiler/ir_unit_store"
+import {
+  UnitNeeds,
+  unitKept,
+  unitLink,
+  unitLinkOpen,
+} from "../../compiler/ir_unit_store"
+import { unitLinkRest, unitLinkRuntime } from "../../compiler/ir_unit_store"
+import { unitLinkType, unitMake } from "../../compiler/ir_unit_store"
 import { repStoreNote } from "../../compiler/ir_rep_store"
-
-// The bytes `t` lists, in decimal.
-function bytes(t: string): u8[] {
-  return t.split(" ").map((x) => (parseI32(x) ?? -1) as% u8)
-}
 
 // ── the reps, and their heap types: every index is below 64, one byte ──
 
@@ -32,25 +66,26 @@ type Reps = {
   either: i32, sigTy: i32,
 }
 
-function own(rep: i32, entry: string): i32 {
-  const t = unitType()
-  unitTypeSet(t, bytes(entry))
-  repStoreNote(rep, t, -1)
-  return t
-}
-
 // Starts a module whose first `pad` heap types are nobody's.
 function open(pad: i32): Reps {
-  unitsOpen(NAMES.length, false)
-  for _ in 0 until pad { unitTypeSet(unitType(), bytes("80 0 95 0")) }
+  unitsOpen(
+    {
+      umFuncs: NAMES,
+      umGlobals: ["ab", "c"],
+      umSlots: ["none", "twice"],
+      umOptimized: false,
+    },
+  )
+  for i in 0 until pad { unitTypeSet(unitType("pad\{i}"), bytes("80 0 95 0")) }
+  scalars()
   const i = repMint({ rpK: "i32", rpPacked: 0 })
   const s = repMint({ rpK: "str", rpPacked: 0 })
   // `{ a: i32, b: i32 }`, and a list of them.
   const pair = repMint({ rrFields: [i, i], rrVariant: false, rrHeapKey: 1 })
-  const pairTy = own(pair, "80 0 95 2 127 1 127 1")
+  const pairTy = own("pair", pair, "80 0 95 2 127 1 127 1")
   const pairs = repMint({ rlsElem: pair })
-  const back = own(pairs, "80 0 94 99 \{pairTy} 1")
-  const wrap = own(pairs, "80 0 95 3 100 \{back} 1 127 1 127 1")
+  const back = own("pairs back", pairs, "80 0 94 99 \{pairTy} 1")
+  const wrap = own("pairs", pairs, "80 0 95 3 100 \{back} 1 127 1 127 1")
   repStoreNote(pairs, wrap, back)
   // `{ v: i32, next: itself | null }`, whose rep is asked for before its fields are known.
   const node = repReserve()
@@ -58,7 +93,7 @@ function open(pad: i32): Reps {
   const fields = { rrFields: [i, nodeN], rrVariant: false, rrHeapKey: 2 }
   expect(repSet(node, fields)).toBeTrue()
   expect(repSet(repReserve(), fields)).toBeFalse()
-  const nodeTy = unitType()
+  const nodeTy = unitType("node")
   unitTypeSet(nodeTy, bytes("80 0 95 2 127 1 99 \{nodeTy} 1"))
   repStoreNote(node, nodeTy, -1)
   repStoreNote(nodeN, nodeTy, -1)
@@ -68,7 +103,7 @@ function open(pad: i32): Reps {
   repStoreNote(fn, runtimeType("closure"), -1)
   const env = repMint({ rwHeap: -21, rwNull: true })
   // A function in the table takes its environment first.
-  const sigTy = own(env, "96 2 99 107 127 1 127")
+  const sigTy = own("sig", env, "96 2 99 107 127 1 127")
   repStoreNote(env, -1, -1)
   const b = repMint({ rpK: "bool", rpPacked: 0 })
   return {
@@ -89,109 +124,9 @@ function open(pad: i32): Reps {
 }
 let R = open(0)
 
-// ── a function: `f` is the one being built, `at` the body its nodes go to ──
+// ── the functions ──
 
-let f = unitNew("", -1)
-let at: i32[] = []
-let slots = 1
-
-function fn(name: string) {
-  f = unitNew(name, R.i)
-  f.irParams.push(irVarNew(f, R.i, -1, "param", 0))
-  at = []
-  slots = 1
-}
-const N = ovOf(0) // the parameter
-function stmt(n: IrNode) { at.push(irNodeNew(f, n, -1, R.i, -1)) }
-function let_(r: i32, x: Rhs): Opnd {
-  const t = irVarNew(f, r, -1, "temp", -1)
-  at.push(irNodeNew(f, { lDst: t, lRhs: x }, -1, r, -1))
-  return ovOf(t)
-}
-function local(r: i32): i32 {
-  slots = slots + 1
-  return irVarNew(f, r, -1, "local", slots - 1)
-}
-// The nodes `build` makes, as a body of their own.
-function body(build: () => void): i32[] {
-  const outer = at
-  at = []
-  build()
-  const b = at
-  at = outer
-  return b
-}
-function k(x: i32): Opnd { return oiOf(R.i, x) }
-function set(d: i32, o: Opnd) { stmt({ asDst: d, asSrc: o }) }
-function ret(o: Opnd) { stmt({ rtHas: true, rtV: o }) }
-function br(label: i32) { stmt({ brLabel: label, brHas: false, brVal: k(0) }) }
-function prim(r: i32, o: PrimOp, x: Opnd, y: Opnd): Opnd {
-  return let_(r, { poOp: o, poArgs: [x, y] })
-}
-function add(x: Opnd, y: Opnd): Opnd { return prim(R.i, "add", x, y) }
-function raw(r: i32, o: RawOp, heap: i32, a: Opnd[]): Opnd {
-  return let_(r, { rwOp: o, rwHeap: heap, rwArgs: a, rwImm: 0 })
-}
-function str(r: i32, o: StrOp, a: Opnd[]): Opnd {
-  return let_(r, { soOp: o, soArgs: a, soAt: -1, soHoles: [] })
-}
-// Literal `i` of the module's pool, an immutable global.
-function text(i: i32): Opnd {
-  f.irGlobalAt[-2 - i] = 0
-  f.irGlobalRep = [R.s]
-  return let_(R.s, { ggSym: -2 - i, ggNonNull: false, ggNn: -1 })
-}
-function rec(r: i32, x: Opnd, y: Opnd): Opnd {
-  return let_(
-    r,
-    {
-      mrFields: [x, y],
-      mrLayout: [0, 1],
-      mrSrc: [],
-      mrAt: -1,
-      mrRow: -1,
-      mrVariant: false,
-      mrBuiltRow: -1,
-      mrSet: false,
-    },
-  )
-}
-function field(r: i32, v: Opnd, i: i32): Opnd {
-  return let_(
-    r,
-    {
-      gfV: v,
-      gfIx: i,
-      gfAt: -1,
-      gfStored: false,
-      gfStr: false,
-      gfShared: false,
-    },
-  )
-}
-function retag(r: i32, v: Opnd): Opnd {
-  return let_(r, { dvV: v, dvOp: "retag" })
-}
-function len(v: i32): Opnd { return let_(R.i, { llV: ovOf(v), llAt: -1 }) }
-// `if x { break }`, for the innermost `loop`.
-function quit(x: Opnd) { stmt(sIf(x, body(() => br(0)), [], -1, false)) }
-// `loop { step }`
-function loop(step: i32[]) {
-  step.push(...body(() => br(1)))
-  const lp = body(() => stmt({ lpLabel: 1, lpBody: step }))
-  stmt({ bkLabel: 0, bkBody: lp, bkOut: -1 })
-}
-// `for i in 0 until n { step }`, or over list `ps` where it is not -1.
-function each(i: i32, ps: i32, step: i32[]) {
-  set(i, k(0))
-  const n = () => if ps == -1 { N } else { len(ps) }
-  const all = body(() => quit(prim(R.b, "ge", ovOf(i), n())))
-  loop([...all, ...step, ...body(() => set(i, add(ovOf(i), k(1))))])
-}
-
-// ── the functions, each built, lowered and answered as its code ──
-
-function build(name: string): UnitCode {
+function build(name: string): IrFn {
   fn(name)
   const i = local(R.i)
   const sum = local(R.i)
@@ -199,13 +134,13 @@ function build(name: string): UnitCode {
     // Records pushed onto a list, one written after it was stored, one split into locals.
     const ps = local(R.pairs)
     const p = local(R.pair)
-    set(ps, let_(R.pairs, { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }))
+    set(ps, empty(R.pairs))
     each(
       i,
       -1,
       body(() => {
         set(p, rec(R.pair, k(9), ovOf(i)))
-        stmt({ efRhs: { lpV: ovOf(ps), lpX: ovOf(p), lpRow: -1, lpAt: -1 } })
+        push(ps, ovOf(p))
         stmt({ sfV: ovOf(p), sfIx: 0, sfSrc: k(2), sfPark: false })
       }),
     )
@@ -215,23 +150,8 @@ function build(name: string): UnitCode {
       body(() => {
         const q = local(R.pair)
         set(q, rec(R.pair, ovOf(i), k(100)))
-        stmt({ bcV: ovOf(ps), bcIx: ovOf(i) })
         const e = local(R.pair)
-        set(
-          e,
-          let_(
-            R.pair,
-            {
-              lgV: ovOf(ps),
-              lgIx: ovOf(i),
-              lgAt: -1,
-              lgStored: false,
-              lgAgain: false,
-              lgProven: false,
-              lgSlots: -1,
-            },
-          ),
-        )
+        set(e, elem(R.pair, ps, ovOf(i)))
         const kept = prim(
           R.i,
           "mul",
@@ -273,7 +193,7 @@ function build(name: string): UnitCode {
     ret(ovOf(sum))
   } else if name == "either" {
     // One of two records, told apart by its heap type and cast to it.
-    const v = irVarNew(f, R.either, -1, "local", -1)
+    const v = result(R.either)
     const e = local(R.either)
     const big = body(() => set(v, retag(R.either, rec(R.pair, N, k(7)))))
     const small = body(
@@ -312,47 +232,69 @@ function build(name: string): UnitCode {
     )
   } else {
     // `twice`: function 0, `lists`, of twice the parameter after its environment.
-    f = unitNew(name, R.i)
-    const env = irVarNew(f, R.env, -1, "param", 0)
-    const n = ovOf(irVarNew(f, R.i, -1, "param", 1))
-    f.irParams = [env, 1]
-    irSigNote(f, 0, [R.i], R.i)
-    ret(
-      let_(
-        R.i,
-        {
-          caCallee: 0,
-          caArgs: [add(n, n)],
-          caNever: false,
-          caEnv: false,
-          caCaps: [],
-          caWb: [],
-          caVia: null,
-        },
-      ),
-    )
+    start(name, R.i)
+    param(R.env)
+    const n = ovOf(param(R.i))
+    ret(call(R.i, 0, [R.i], [add(n, n)]))
   }
-  f.irBody = at
-  const c = unitCode(f)
-  expect(c.ucWhy).toEqual("")
-  return c
+  return done()
 }
 
-// The module of `codes`, one per name, and its exports' answers for each of `args`, run on Node.
-function run(codes: UnitCode[], args: i32[]): string {
-  const helpers = unitHelpers()
-  const heap = unitTypes()
-  const n = heap.utCount
+// Everything `g`'s code depends on.
+function needs(g: IrFn): UnitNeeds {
+  const reps: i32[] = []
+  for v in g.irVars {
+    if !reps.includes(v.vRep) { reps.push(v.vRep) }
+  }
+  for r in g.irNodeRep {
+    if !reps.includes(r) { reps.push(r) }
+  }
+  const callees: UnitCallee[] = []
+  for at, i in g.irSigFn {
+    callees.push(
+      { ulName: NAMES[at], ulParams: g.irSigParams[i], ulRet: g.irSigRet[i] },
+    )
+  }
+  return {
+    unDigest: g.irName,
+    unMapDeletes: false,
+    unStorage: reps.map((r) => { usType: "rep\{r}", usRep: r }),
+    unCallees: callees,
+    unCopied: [],
+    unFields: [],
+    unFlat: [],
+  }
+}
+
+// The code of function `name`: kept, where `store` has it.
+function made(store: UnitStore, name: string): KeptUnit {
+  const g = build(name)
+  const n = needs(g)
+  return unitKept(store, name, n) ?? unitMake(store, g, n)
+}
+
+// The bytes of the module of `units`, one per name.
+function module(units: KeptUnit[]): u8[] {
+  const l = unitLinkOpen()
+  const own: u8[] = []
+  for u in units { own.push(...unitLink(l, u)) }
+  const sig = unitLinkType(l, "sig")
+  const string = unitLinkRuntime(l, "string")
+  const chars = unitLinkRuntime(l, "string bytes")
+  const rest = unitLinkRest(l)
+  expect(l.ukWhy).toEqual("")
+  const helpers = rest.urHelpers
+  const n = rest.urTypes.length
   const types = bytes("\{2 + helpers.length} 78 \{n}")
-  types.push(...heap.utEntries, ...bytes("96 1 127 1 127"))
+  for t in rest.urTypes { types.push(...t) }
+  types.push(...bytes("96 1 127 1 127"))
   const count = bytes("\{NAMES.length + helpers.length}")
-  const funcs = [...count, ...bytes("\{n} \{n} \{n} \{n} \{n} \{R.sigTy}")]
-  const code = [...count]
-  for c in codes { code.push(...c.ucCode) }
+  const funcs = [...count, ...bytes("\{n} \{n} \{n} \{n} \{n} \{sig}")]
+  const code = [...count, ...own]
   for h, i in helpers {
-    types.push(...h.thSig)
+    types.push(...h.lhSig)
     funcs.push((n + 1 + i) as% u8)
-    code.push(...h.thCode)
+    code.push(...h.lhCode)
   }
   const m = bytes("0 97 115 109 1 0 0 0")
   const section = (id: i32, b: u8[]) => {
@@ -362,10 +304,10 @@ function run(codes: UnitCode[], args: i32[]): string {
   section(3, funcs)
   section(4, bytes("1 112 0 2"))
   // The pool: "ab" and "c", each a backing, a start, a length and no hash yet.
-  const s = runtimeType("string")
-  const made = "251 8 \{runtimeType("string bytes")}"
-  const ab = "100 \{s} 0 65 225 0 65 226 0 \{made} 2 65 0 65 2 65 0 251 0 \{s} 11"
-  const c = "100 \{s} 0 65 227 0 \{made} 1 65 0 65 1 65 0 251 0 \{s} 11"
+  const s = string
+  const array = "251 8 \{chars}"
+  const ab = "100 \{s} 0 65 225 0 65 226 0 \{array} 2 65 0 65 2 65 0 251 0 \{s} 11"
+  const c = "100 \{s} 0 65 227 0 \{array} 1 65 0 65 1 65 0 251 0 \{s} 11"
   section(6, bytes("2 \{ab} \{c}"))
   const exports = bytes("5")
   for i in 0 until 5 {
@@ -374,6 +316,11 @@ function run(codes: UnitCode[], args: i32[]): string {
   section(7, exports)
   section(9, bytes("1 0 65 1 11 1 5"))
   section(10, code)
+  return m
+}
+
+// The answers of module `m`'s exports for each of `args`, run on Node.
+function run(m: u8[], args: i32[]): string {
   const path = scratchDir("ir_unit") + "/m.wasm"
   writeFile(path, m)
   const load = "new WebAssembly.Module(require('fs').readFileSync(process.argv[1]))"
@@ -387,50 +334,48 @@ function run(codes: UnitCode[], args: i32[]): string {
 
 it("runs functions built by hand", () => {
   // The second module starts afresh: its helpers and types are its own.
-  let codes: UnitCode[] = []
   for pad in [0, 2] {
     R = open(pad)
-    codes = NAMES.map((n) => build(n))
-    expect(run(codes, [0, 10])).toEqual(
+    const m = module(NAMES.map((n) => made(Map(), n)))
+    expect(run(m, [0, 10])).toEqual(
       "lists 0 1090\ntexts 2 1131\nchain 0 45\neither 3 7\nvalued 0 2380\n",
     )
   }
   // A returned call takes its tail form, through a function value and directly; a slot is found.
-  const seen = (c: UnitCode) => c.ucRefs.map((r) => "\{r.wrKind} \{r.wrIndex} \{c.ucCode[r.wrAt - 1]}")
-  expect(seen(codes[4]).includes("type \{R.sigTy} 19")).toBeTrue()
-  expect(seen(codes[4]).includes("slot 1 65")).toBeTrue()
-  expect(seen(codes[5]).includes("func 0 18")).toBeTrue()
+  const seen = (name: string) => {
+    const c = unitCode(build(name))
+    return c.ucRefs.map(
+      (r) => "\{r.wrKind} \{r.wrIndex} \{c.ucCode[r.wrAt - 1]}",
+    )
+  }
+  expect(seen("valued").includes("type \{R.sigTy} 19")).toBeTrue()
+  expect(seen("valued").includes("slot 1 65")).toBeTrue()
+  expect(seen("twice").includes("func 0 18")).toBeTrue()
 })
 
-function plain(b: u8[], from: i32, to: i32): string {
-  return b.slice(from, to).map((x) => "\{x} ").join("")
-}
+function plain(b: u8[]): string { return b.map((x) => "\{x} ").join("") }
 
-// `c`'s bytes with each index by the name of what it means.
-function named(c: UnitCode): string {
-  const helpers = unitHelpers()
-  let out = ""
-  let done = 2 // the size, two bytes for either function, follows how wide the indexes are
-  for r in c.ucRefs {
-    out = out + plain(c.ucCode, done, r.wrAt) + r.wrKind + " "
-    const h = r.wrIndex - NAMES.length
-    out = out
-      + (match r.wrKind {
-      "type" => unitTypeName(r.wrIndex)
-      "func" => if h >= 0 { helpers[h].thName } else { "\{r.wrIndex}" }
-      _ => "\{r.wrIndex}"
-    })
-    done = r.wrAt + r.wrLen
+it("gives a module the same bytes whichever functions were kept", () => {
+  R = open(0)
+  const store: UnitStore = Map()
+  const first = module(NAMES.map((n) => made(store, n)))
+  // Each module starts with other heap types, asks for its functions in another order, and lowers only
+  // those not kept: all, all but one, or none.
+  for lowered in [...NAMES, ""] {
+    R = open(3)
+    const some: UnitStore = Map()
+    for n in NAMES {
+      const u = store[n]
+      if n != lowered && u != null { some[n] = u }
+    }
+    const units: {[string]: KeptUnit} = Map()
+    for i in 0 until NAMES.length {
+      const n = NAMES[NAMES.length - 1 - i]
+      expect(some.has(n)).toEqual(n != lowered)
+      units[n] = made(some, n)
+    }
+    expect(module(NAMES.map((n) => units[n]!))).toEqual(first)
   }
-  return out + plain(c.ucCode, done, c.ucCode.length)
-}
-
-it("gives a function the same code whatever was lowered before it", () => {
-  R = open(0)
-  const first = [named(build("texts")), named(build("lists"))]
-  R = open(0)
-  const last = [named(build("lists")), named(build("texts"))]
-  expect(first).toEqual([last[1], last[0]])
 })
 
 it("starts a module afresh after any compile", () => {
@@ -449,35 +394,20 @@ it("traps on a byte list's bad index", () => {
   repStoreNote(list, runtimeType("u8[]"), runtimeType("u8[] bytes"))
   fn("byte")
   const l = local(list)
-  set(l, let_(list, { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }))
-  stmt({ bcV: ovOf(l), bcIx: N })
-  const got = let_(
-    u8,
-    {
-      lgV: ovOf(l),
-      lgIx: N,
-      lgAt: -1,
-      lgStored: false,
-      lgAgain: false,
-      lgProven: false,
-      lgSlots: -1,
-    },
-  )
-  stmt({ dpV: got })
+  set(l, empty(list))
+  stmt({ dpV: elem(u8, l, N) })
   ret(k(0))
-  f.irBody = at
-  const c = unitCode(f)
+  const c = unitCode(done())
   expect(c.ucWhy).toEqual("")
   // `i32.ge_u`, then an `if` that holds `unreachable`.
-  expect(plain(c.ucCode, 0, c.ucCode.length).includes(" 79 4 64 0 11 ")).toBeTrue()
+  expect(plain(c.ucCode).includes(" 79 4 64 0 11 ")).toBeTrue()
 })
 
 it("tells a table slot from a large number", () => {
   R = open(0)
   fn("large")
   ret(add(N, k(134217728)))
-  f.irBody = at
-  expect(unitCode(f).ucRefs.length).toEqual(0)
+  expect(unitCode(done()).ucRefs.length).toEqual(0)
 })
 
 // Why a function returning `v()` is refused.
@@ -485,8 +415,7 @@ function why(v: () => Opnd): string {
   R = open(0)
   fn("broken")
   ret(v())
-  f.irBody = at
-  return unitCode(f).ucWhy.split(" at node")[0]
+  return unitCode(done()).ucWhy.split(" at node")[0]
 }
 
 it("says why a function is broken", () => {

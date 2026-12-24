@@ -1,0 +1,539 @@
+// A unit's code kept from one module to the next (docs/architecture/ir-unit.md). Kept code names what
+// it refers to and holds no index; its key holds everything its bytes depend on. A module is put
+// together from kept code alone, so it has the same bytes whichever of its units were lowered for it.
+import { i32ToStr } from "./ast"
+import {
+  TAIL_HELP,
+  gGrowATy,
+  gGrowLTy,
+  gTailFnRows,
+  helpListCopyFn,
+  helpListGrowFn,
+  helpStrBytesFn,
+  helpStrConcatFn,
+  helpStrEqFn,
+  helpStrHashFn,
+  helpStrIndexOfFn,
+  helpStrOrderFn,
+  helpUtf8CpLenFn,
+  helpUtf8DecFn,
+  helpUtf8EncFn,
+} from "./emit_state"
+import { repNodeAt } from "./emit_rep"
+import { IrFn } from "./ir"
+import { strViewEqFn } from "./ir_str_view_bytes"
+import { repStoreBack, repStoreHeap } from "./ir_rep_store"
+import {
+  RuntimeType,
+  runtimeType,
+  unitCode,
+  unitHelper,
+  unitModule,
+  unitModuleWhy,
+  unitTypeEntry,
+  unitTypeName,
+  unitTypeNamed,
+} from "./ir_unit"
+import {
+  RAtom,
+  RBox,
+  RClosure,
+  RLayouts,
+  RList,
+  RMap,
+  RNoValue,
+  RNullable,
+  RPrim,
+  RRaw,
+  RRecord,
+  RUnsup,
+} from "./rep_node"
+import { WasmRef, WasmRefKind, wasmRefsOf, wasmTypeRefsOf } from "./wasm_refs"
+
+// ── names ───────────────────────────────────────────────────────────────────
+
+// Every index in a unit's code has a name that means the same in another module. The one way to name
+// an index is to ask for each name there is until one gives that index, so whatever has a name can be
+// asked for again; asking mints a helper or a runtime type that no code of this module asked for, and
+// one that no code names is left out of the module. A name's first letter says what it is of: an own
+// function `f`, a shared helper `h`, one that grows a list `g` or copies a block of it `c`, an own heap
+// type `t`, a runtime one `r`.
+
+const RUNTIME: RuntimeType[] = [
+  "string",
+  "string bytes",
+  "closure",
+  "u8[]",
+  "u8[] bytes",
+]
+
+// The shared helpers that serve every module alike.
+type FixedHelper = { fhName: string, fhAsk: () => i32 }
+const FIXED: FixedHelper[] = [
+  { fhName: "str_hash", fhAsk: helpStrHashFn },
+  { fhName: "str_eq", fhAsk: helpStrEqFn },
+  { fhName: "str_eq_view", fhAsk: strViewEqFn },
+  { fhName: "str_order", fhAsk: helpStrOrderFn },
+  { fhName: "str_index_of", fhAsk: helpStrIndexOfFn },
+  { fhName: "str_concat", fhAsk: helpStrConcatFn },
+  { fhName: "str_bytes", fhAsk: helpStrBytesFn },
+  { fhName: "utf8_dec", fhAsk: helpUtf8DecFn },
+  { fhName: "utf8_enc", fhAsk: helpUtf8EncFn },
+  { fhName: "utf8_cplen", fhAsk: helpUtf8CpLenFn },
+]
+
+// `s` with its length first, so that a run of them reads one way only.
+function part(s: string): string { return i32ToStr(s.length) + ":" + s }
+
+function typeName(ix: i32): string {
+  const own = unitTypeName(ix)
+  if own != "" { return "t" + own }
+  for w in RUNTIME {
+    if runtimeType(w) == ix { return "r" + w }
+  }
+  return ""
+}
+
+function typeAsk(name: string): i32 {
+  if name == "" { return -1 }
+  if name[0] == 't' { return unitTypeNamed(name.slice(1, name.length)) }
+  for w in RUNTIME {
+    if name == "r" + w { return runtimeType(w) }
+  }
+  return -1
+}
+
+function helperName(ix: i32): string {
+  for h in FIXED {
+    if h.fhAsk() == ix { return "h" + h.fhName }
+  }
+  for l, i in gGrowLTy {
+    const of = part(typeName(l)) + typeName(gGrowATy[i])
+    if helpListGrowFn(l, gGrowATy[i]) == ix { return "g" + of }
+    if helpListCopyFn(l, gGrowATy[i]) == ix { return "c" + of }
+  }
+  return ""
+}
+
+function helperAsk(name: string): i32 {
+  for h in FIXED {
+    if name == "h" + h.fhName { return h.fhAsk() }
+  }
+  if name[0] != 'g' && name[0] != 'c' { return -1 }
+  // The list's name, by its length, then its backing's.
+  let at = 1
+  let n = 0
+  while name[at] != ':' {
+    n = n * 10 + (name[at] - '0')
+    at = at + 1
+  }
+  const l = typeAsk(name.slice(at + 1, at + 1 + n))
+  const b = typeAsk(name.slice(at + 1 + n, name.length))
+  if l < 0 || b < 0 { return -1 }
+  return if name[0] == 'g' { helpListGrowFn(l, b) } else { helpListCopyFn(l, b) }
+}
+
+// The name of index `ix` of kind `k`, or "" where another module couldn't find what it is.
+function nameOf(k: WasmRefKind, ix: i32): string {
+  const m = unitModule()
+  return match k {
+    "type" | "heap" => typeName(ix)
+    "func" => if ix < m.umFuncs.length { "f" + m.umFuncs[ix] } else { helperName(ix) }
+    "global" => if ix < m.umGlobals.length { m.umGlobals[ix] } else { "" }
+    "slot" => if ix < m.umSlots.length { m.umSlots[ix] } else { "" }
+    "data" => ""
+  }
+}
+
+// ── code without indexes ────────────────────────────────────────────────────
+
+// An index left out before byte `hoAt` of what stays.
+export type Hole = { hoAt: i32, hoKind: WasmRefKind, hoName: string }
+type Piece = { pcBytes: u8[], pcHoles: Hole[] }
+
+// Bytes `b` from `from` on without the indexes `refs`; false where one has no name.
+function pieceOf(b: u8[], from: i32, refs: WasmRef[], out: Piece): boolean {
+  let at = from
+  for r in refs {
+    while at < r.wrAt {
+      out.pcBytes.push(b[at])
+      at = at + 1
+    }
+    const name = nameOf(r.wrKind, r.wrIndex)
+    if name == "" { return false }
+    out.pcHoles.push(
+      { hoAt: out.pcBytes.length, hoKind: r.wrKind, hoName: name },
+    )
+    at = r.wrAt + r.wrLen
+  }
+  while at < b.length {
+    out.pcBytes.push(b[at])
+    at = at + 1
+  }
+  return true
+}
+
+// A code entry's piece, without the size at its start.
+function codePiece(code: u8[], refs: WasmRef[], out: Piece): boolean {
+  let at = 0
+  while (code[at] & 0x80) != 0 { at = at + 1 }
+  return pieceOf(code, at + 1, refs, out)
+}
+
+function typePiece(entry: u8[], out: Piece): boolean {
+  const refs: WasmRef[] = []
+  return wasmTypeRefsOf(entry, refs) && pieceOf(entry, 0, refs, out)
+}
+
+// ── what a unit's bytes depend on ───────────────────────────────────────────
+
+// The storage of a type the unit's code is written at, under the producer's name for the type.
+export type UnitStorage = { usType: string, usRep: i32 }
+// A function the unit calls: the storage of its parameters and its result (`usRep`s listed above).
+export type UnitCallee = { ulName: string, ulParams: i32[], ulRet: i32 }
+// A function whose body was copied into the unit, with a digest of the body.
+export type UnitCopied = { uyName: string, uyDigest: string }
+
+// `unDigest` is a digest of the function as the producer wrote it down, before any storage was chosen.
+// `unFields` says which parameters and results the program hands over as their fields, and `unFlat`
+// which lists it stores flat; `unMapDeletes`, whether it deletes from any map.
+export type UnitNeeds = {
+  unDigest: string,
+  unMapDeletes: boolean,
+  unStorage: UnitStorage[],
+  unCallees: UnitCallee[],
+  unCopied: UnitCopied[],
+  unFields: string[],
+  unFlat: string[],
+}
+
+// Whether a text since `unitMake` last cleared this met a heap type that has no name.
+let unnamedHeap = false
+
+function heapText(ix: i32): string {
+  if ix < 0 { return i32ToStr(ix) }
+  const name = typeName(ix)
+  if name == "" { unnamedHeap = true }
+  return part(name)
+}
+
+// Rep `r` in text. A record or a list inside another is its heap types' names: code that looks into one
+// has a value of it, which is a storage of its own.
+function repText(r: i32, inside: boolean): string {
+  const n = repNodeAt(r)
+  if n == null { return "?" }
+  const heap = repStoreHeap(r)
+  const on = "@" + heapText(heap) + "/" + heapText(repStoreBack(r))
+  const cut = inside && heap >= 0
+  const all = (rs: i32[]) => {
+    let s = "("
+    for x in rs { s = s + repText(x, true) }
+    return s + ")"
+  }
+  return on
+    + (match n {
+    RPrim => n.rpK + "." + i32ToStr(n.rpPacked)
+    RAtom => "atom" + i32ToStr(n.raAtom)
+    RList => if cut { "list" } else { "list" + all([n.rlsElem]) }
+    RRecord => (if n.rrVariant { "variant" } else { "record" })
+      + (if cut { "" } else { all(n.rrFields) })
+    RMap => "map" + (if cut { "" } else { all([n.rmVal, n.rmKey]) })
+    RBox => "box" + all(n.rbArms)
+    RLayouts => "layouts" + all(n.rlOf)
+    RClosure => "closure" + all(n.rcParams) + (if n.rcVoid { "void" } else { all([n.rcRet]) })
+    RNullable => "null" + i32ToStr(n.rnDisc) + all([n.rnInner])
+    RUnsup => "none" + part(n.ruReason)
+    RNoValue => "never"
+    RRaw => "raw" + heapText(n.rwHeap) + (if n.rwNull { "?" } else { "" })
+  })
+}
+
+// Everything the bytes of a unit with needs `n` depend on, as one text that reads one way only.
+export function unitKey(n: UnitNeeds): string {
+  let s = part(n.unDigest)
+    + (if unitModule().umOptimized { "O" } else { "-" })
+    + (if n.unMapDeletes { "D" } else { "-" })
+  s = s + "|"
+  for x in n.unStorage {
+    s = s + part(x.usType) + part(repText(x.usRep, false))
+  }
+  s = s + "|"
+  for c in n.unCallees {
+    s = s + part(c.ulName)
+    for p in c.ulParams { s = s + part(repText(p, false)) }
+    s = s + ">" + part(repText(c.ulRet, false))
+  }
+  s = s + "|"
+  for c in n.unCopied { s = s + part(c.uyName) + part(c.uyDigest) }
+  s = s + "|"
+  for f in n.unFields { s = s + part(f) }
+  s = s + "|"
+  for f in n.unFlat { s = s + part(f) }
+  return s
+}
+
+// What `f` uses that needs `n` do not list, or "". It is asked before the passes, which hold values at
+// no rep but these and their parts.
+function notListed(f: IrFn, n: UnitNeeds): string {
+  const known: {[i32]: boolean} = Map()
+  for x in n.unStorage { known[x.usRep] = true }
+  for v, i in f.irVars {
+    if !known.has(v.vRep) {
+      return "the storage of variable " + i32ToStr(i) + " is not listed"
+    }
+  }
+  for r, i in f.irNodeRep {
+    if !known.has(r) {
+      return "the storage of node " + i32ToStr(i) + " is not listed"
+    }
+  }
+  const names = unitModule().umFuncs
+  for at, i in f.irSigFn {
+    let same = false
+    for c in n.unCallees {
+      if at >= 0 && at < names.length && c.ulName == names[at] {
+        same = c.ulRet == f.irSigRet[i] && c.ulParams == f.irSigParams[i]
+      }
+    }
+    if !same {
+      return "callee " + i32ToStr(at) + " is not listed as it is called"
+    }
+  }
+  return ""
+}
+
+// ── the store ───────────────────────────────────────────────────────────────
+
+export type KeptUnit = {
+  kuWhy: string,
+  kuKey: string,
+  kuBytes: u8[],
+  kuHoles: Hole[],
+}
+// Kept units by function name. A producer that keeps nothing passes a new one each time.
+export type UnitStore = {[string]: KeptUnit}
+
+// The code kept for function `name`, where it still has needs `n`.
+export function unitKept(
+  store: UnitStore,
+  name: string,
+  n: UnitNeeds,
+): KeptUnit | null {
+  const k = store[name]
+  return if k != null && k.kuKey == unitKey(n) { k } else { null }
+}
+
+// Lowers `f`, which has needs `n`, and keeps its code, or says in `kuWhy` what is wrong with it.
+export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
+  const p: Piece = { pcBytes: [], pcHoles: [] }
+  unnamedHeap = false
+  const k: KeptUnit = {
+    kuWhy: "",
+    kuKey: unitKey(n),
+    kuBytes: p.pcBytes,
+    kuHoles: p.pcHoles,
+  }
+  k.kuWhy = if unnamedHeap { "a listed storage is on a heap type with no name" } else { notListed(f, n) }
+  if k.kuWhy != "" { return k }
+  const c = unitCode(f)
+  k.kuWhy = c.ucWhy
+  if c.ucWhy == "" && !codePiece(c.ucCode, c.ucRefs, p) {
+    k.kuWhy = "an index in the code has no name"
+  }
+  for h in p.pcHoles {
+    if k.kuWhy != "" { break }
+    if h.hoKind == "func" && h.hoName[0] == 'f' {
+      let listed = false
+      for x in n.unCallees {
+        if h.hoName == "f" + x.ulName { listed = true }
+      }
+      if !listed { k.kuWhy = "it calls " + h.hoName + ", which is not listed" }
+    }
+  }
+  if k.kuWhy == "" { store[f.irName] = k }
+  return k
+}
+
+// ── the module ──────────────────────────────────────────────────────────────
+
+// A module being put together. Heap types and shared helpers are numbered as its code first names
+// them, a type after the types it extends.
+export type UnitLink = {
+  ukWhy: string,
+  ukFuncs: {[string]: i32},
+  ukGlobals: {[string]: i32},
+  ukSlots: {[string]: i32},
+  ukTypes: {[string]: i32},
+  ukTypeOrder: string[],
+  ukHelps: {[string]: i32},
+  ukHelpOrder: string[],
+}
+
+function byName(names: string[]): {[string]: i32} {
+  const out: {[string]: i32} = Map()
+  for n, i in names { out[n] = i }
+  return out
+}
+
+export function unitLinkOpen(): UnitLink {
+  const m = unitModule()
+  return {
+    ukWhy: unitModuleWhy(),
+    ukFuncs: byName(m.umFuncs),
+    ukGlobals: byName(m.umGlobals),
+    ukSlots: byName(m.umSlots),
+    ukTypes: Map(),
+    ukTypeOrder: [],
+    ukHelps: Map(),
+    ukHelpOrder: [],
+  }
+}
+
+function linkMiss(l: UnitLink, what: string): i32 {
+  if l.ukWhy == "" { l.ukWhy = "the module has no " + what }
+  return 0
+}
+
+// The final index of the heap type of kept name `name`.
+function linkType(l: UnitLink, name: string): i32 {
+  const had = l.ukTypes[name]
+  if had != null { return had }
+  const ix = typeAsk(name)
+  if ix < 0 { return linkMiss(l, "type " + name) }
+  const refs: WasmRef[] = []
+  if !wasmTypeRefsOf(unitTypeEntry(ix), refs) {
+    return linkMiss(l, "readable type " + name)
+  }
+  for r in refs {
+    if r.wrKind == "type" { linkType(l, typeName(r.wrIndex)) }
+  }
+  const at = l.ukTypeOrder.length
+  l.ukTypes[name] = at
+  l.ukTypeOrder.push(name)
+  return at
+}
+
+// The final index of own heap type `name`, and of a runtime one, for a section the producer writes.
+export function unitLinkType(l: UnitLink, name: string): i32 {
+  return linkType(l, "t" + name)
+}
+export function unitLinkRuntime(l: UnitLink, k: RuntimeType): i32 {
+  return linkType(l, "r" + k)
+}
+
+function linkIndex(l: UnitLink, h: Hole): i32 {
+  const name = h.hoName
+  return match h.hoKind {
+    "type" | "heap" => linkType(l, name)
+    "global" => l.ukGlobals[name] ?? linkMiss(l, "global " + name)
+    "slot" => l.ukSlots[name] ?? linkMiss(l, "table slot for " + name)
+    "data" => linkMiss(l, "data segment " + name)
+    "func" => if name[0] == 'f' { l.ukFuncs[name.slice(1, name.length)] ?? linkMiss(l, "function " + name) } else { linkHelper(l, name) }
+  }
+}
+
+function linkHelper(l: UnitLink, name: string): i32 {
+  const base = unitModule().umFuncs.length
+  const had = l.ukHelps[name]
+  if had != null { return base + had }
+  l.ukHelps[name] = l.ukHelpOrder.length
+  l.ukHelpOrder.push(name)
+  return base + l.ukHelpOrder.length - 1
+}
+
+// How many bytes index `n` takes: a table slot has five, by which `wasmRefsOf` tells it from a number.
+function indexLen(k: WasmRefKind, n: i32): i32 {
+  if k == "slot" { return 5 }
+  let len = 1
+  let v = if k == "heap" { n >> 6 } else { n >> 7 }
+  while v != 0 {
+    len = len + 1
+    v = v >> 7
+  }
+  return len
+}
+
+function putNumber(out: u8[], n: i32, len: i32) {
+  let v = n
+  for i in 0 until len {
+    out.push((if i < len - 1 { v & 127 | 128 } else { v & 127 }) as% u8)
+    v = v >> 7
+  }
+}
+
+// `p` with its indexes filled in, after its size where it is a code entry (`sized`).
+function linkPiece(
+  l: UnitLink,
+  bytes: u8[],
+  holes: Hole[],
+  sized: boolean,
+): u8[] {
+  const at: i32[] = holes.map((h) => linkIndex(l, h))
+  const out: u8[] = []
+  if sized {
+    let size = bytes.length
+    for h, i in holes { size = size + indexLen(h.hoKind, at[i]) }
+    putNumber(out, size, indexLen("func", size))
+  }
+  let from = 0
+  for h, i in holes {
+    while from < h.hoAt {
+      out.push(bytes[from])
+      from = from + 1
+    }
+    putNumber(out, at[i], indexLen(h.hoKind, at[i]))
+  }
+  while from < bytes.length {
+    out.push(bytes[from])
+    from = from + 1
+  }
+  return out
+}
+
+// The code entry of the next function of the module, in the order of their indexes.
+export function unitLink(l: UnitLink, k: KeptUnit): u8[] {
+  if l.ukWhy == "" { l.ukWhy = k.kuWhy }
+  return linkPiece(l, k.kuBytes, k.kuHoles, true)
+}
+
+// What the module holds beside its own functions: each shared helper's function type and code entry, in
+// index order after them, and the heap types' entries.
+export type UnitRest = { urHelpers: LinkedHelper[], urTypes: u8[][] }
+export type LinkedHelper = { lhName: string, lhSig: u8[], lhCode: u8[] }
+
+// Asked last: a helper's code may call another, and a type may name another. `ukWhy` then says why the
+// module can't be built, or "".
+export function unitLinkRest(l: UnitLink): UnitRest {
+  const out: UnitRest = { urHelpers: [], urTypes: [] }
+  while l.ukWhy == "" && out.urHelpers.length < l.ukHelpOrder.length {
+    const name = l.ukHelpOrder[out.urHelpers.length]
+    const ix = helperAsk(name)
+    const h = if ix < 0 { null } else { unitHelper(gTailFnRows[ix - unitModule().umFuncs.length] - TAIL_HELP) }
+    const refs: WasmRef[] = []
+    const sig: Piece = { pcBytes: [], pcHoles: [] }
+    const code: Piece = { pcBytes: [], pcHoles: [] }
+    if h == null
+      || !typePiece(h.uhSig, sig)
+      || !wasmRefsOf(h.uhCode, refs)
+      || !codePiece(h.uhCode, refs, code) {
+      linkMiss(l, "helper " + name)
+      return out
+    }
+    out.urHelpers.push(
+      {
+        lhName: name,
+        lhSig: linkPiece(l, sig.pcBytes, sig.pcHoles, false),
+        lhCode: linkPiece(l, code.pcBytes, code.pcHoles, true),
+      },
+    )
+  }
+  while l.ukWhy == "" && out.urTypes.length < l.ukTypeOrder.length {
+    const p: Piece = { pcBytes: [], pcHoles: [] }
+    if !typePiece(unitTypeEntry(typeAsk(l.ukTypeOrder[out.urTypes.length])), p) {
+      linkMiss(l, "readable type")
+      return out
+    }
+    out.urTypes.push(linkPiece(l, p.pcBytes, p.pcHoles, false))
+  }
+  return out
+}

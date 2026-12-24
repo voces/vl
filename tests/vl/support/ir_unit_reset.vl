@@ -11,14 +11,15 @@ import {
   oiOf,
   ovOf,
 } from "../../../compiler/ir"
-import { UnitTypes, repMint, runtimeType } from "../../../compiler/ir_unit"
-import {
-  unitCode,
-  unitHelpers,
-  unitNew,
-  unitTypes,
-} from "../../../compiler/ir_unit"
+import { repMint, runtimeType, unitNew } from "../../../compiler/ir_unit"
 import { unitType, unitTypeSet, unitsOpen } from "../../../compiler/ir_unit"
+import {
+  UnitStorage,
+  unitLink,
+  unitLinkOpen,
+  unitLinkRest,
+  unitMake,
+} from "../../../compiler/ir_unit_store"
 import { vbHeapIdxOfKind } from "../../../compiler/emit_rep"
 import { repStoreNote } from "../../../compiler/ir_rep_store"
 
@@ -28,9 +29,9 @@ function compile(src: string): i32 {
   return compileSrc()
 }
 
-// A heap type of `entry`'s bytes, with rep `r` held on it and `back` its backing where it is a list.
-function held(r: i32, back: i32, entry: i32[]): i32 {
-  const t = unitType()
+// Heap type `name` of `entry`'s bytes, with rep `r` held on it and `back` its backing where it is a list.
+function held(name: string, r: i32, back: i32, entry: i32[]): i32 {
+  const t = unitType(name)
   unitTypeSet(t, entry.map((x) => x as% u8))
   repStoreNote(r, t, back)
   return t
@@ -39,15 +40,17 @@ function held(r: i32, back: i32, entry: i32[]): i32 {
 // The module of one function that keeps a record on the first heap type, appends to an `f64[]` and
 // reads it, and joins two strings and takes the length.
 function unit(): string {
-  unitsOpen(1, false)
+  unitsOpen(
+    { umFuncs: ["join"], umGlobals: [], umSlots: [], umOptimized: false },
+  )
   const i = repMint({ rpK: "i32", rpPacked: 0 })
   const s = repMint({ rpK: "str", rpPacked: 0 })
   const d = repMint({ rpK: "f64", rpPacked: 0 })
   const rec = repMint({ rrFields: [i], rrVariant: false, rrHeapKey: 1 })
-  held(rec, -1, [0x50, 0, 0x5f, 1, 0x7f, 1])
+  held("rec", rec, -1, [0x50, 0, 0x5f, 1, 0x7f, 1])
   const ds = repMint({ rlsElem: d })
-  const back = held(ds, -1, [0x50, 0, 0x5e, 0x7c, 1])
-  held(ds, back, [0x50, 0, 0x5f, 3, 0x64, back, 1, 0x7f, 1, 0x7f, 1])
+  const back = held("back", ds, -1, [0x50, 0, 0x5e, 0x7c, 1])
+  held("ds", ds, back, [0x50, 0, 0x5f, 3, 0x64, back, 1, 0x7f, 1, 0x7f, 1])
   runtimeType("closure")
   const f = unitNew("join", i)
   f.irParams = [
@@ -123,14 +126,32 @@ function unit(): string {
   )
   const n = put(i, { llV: j, llAt: -1 })
   run({ rtHas: true, rtV: n })
-  const c = unitCode(f)
-  if c.ucWhy != "" {
-    print(c.ucWhy)
-    return c.ucWhy
+  const storage: UnitStorage[] = []
+  for x, at in [i, s, d, rec, ds] {
+    storage.push({ usType: "\{at}", usRep: x })
   }
-  const t: UnitTypes = unitTypes()
-  const all = [c.ucCode, t.utEntries]
-  for x in unitHelpers() { all.push(x.thSig, x.thCode) }
+  const link = unitLinkOpen()
+  const kept = unitMake(
+    Map(),
+    f,
+    {
+      unDigest: "",
+      unMapDeletes: false,
+      unStorage: storage,
+      unCallees: [],
+      unCopied: [],
+      unFields: [],
+      unFlat: [],
+    },
+  )
+  const all = [unitLink(link, kept)]
+  const rest = unitLinkRest(link)
+  if link.ukWhy != "" {
+    print(link.ukWhy)
+    return link.ukWhy
+  }
+  all.push(...rest.urTypes)
+  for x in rest.urHelpers { all.push(x.lhSig, x.lhCode) }
   return all.map((b) => b.map((x) => "\{x}").join(" ")).join("\n")
 }
 
