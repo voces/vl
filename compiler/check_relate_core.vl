@@ -888,6 +888,15 @@ import {
   strListIndexOf,
 } from "./listutil"
 import {
+  CYCLE_ALL,
+  CYCLE_NONE,
+  CYCLE_SOME,
+  cycleEnter,
+  cycleLeave,
+  cycleMemoForget,
+  cycleMemoNew,
+} from "./type_cycle"
+import {
   memoKeyNew,
   memoMoved3,
   pairMemoClear,
@@ -5187,9 +5196,9 @@ export function sameTypeTestNote(obj: i32, name: string, ix: i32) {
 }
 
 // `tyTestMemberFit`'s three answers.
-export const TT_NONE = 0
-export const TT_PARTLY = 1
-export const TT_COVERED = 2
+export const TT_NONE = CYCLE_NONE
+export const TT_PARTLY = CYCLE_SOME
+export const TT_COVERED = CYCLE_ALL
 
 // What a type test of `chk` answers for a value of one operand member `m`, the one rule `is`, `as`
 // and `match` share: covered where every value of `m` fits `chk`, partly where some may (or `m` is a
@@ -5227,6 +5236,7 @@ function tyValueFit(m: i32, chk: i32): i32 {
   if ttfEpoch != tyMutEpoch {
     pairMemoClear(ttfSome)
     pairMemoClear(ttfAll)
+    cycleMemoForget(ttfCycle)
     ttfEpoch = tyMutEpoch
   }
   const some = pairMemoGet(ttfSome, m, chk, nomLitRelax)
@@ -5234,35 +5244,33 @@ function tyValueFit(m: i32, chk: i32): i32 {
   if some >= 0 && all >= 0 {
     return if all == 1 { TT_COVERED } else if some == 1 { TT_PARTLY } else { TT_NONE }
   }
-  // A recursive type meets its own pair inside a list or map: the pair being judged is assumed.
-  const at = ttfOpen.length
-  let k = 0
-  while k + 2 < at {
-    if ttfOpen[k] == m && ttfOpen[k + 1] == chk {
-      if k < ttfOpen[at - 1] { ttfOpen[at - 1] = k }
-      return TT_COVERED
-    }
-    k = k + 3
-  }
-  ttfOpen.push(m)
-  ttfOpen.push(chk)
-  ttfOpen.push(at)
+  // A recursive type meets its own pair inside a list or map.
+  if ttfCycle.open.length == 0 { ttfDown = false }
+  const known = cycleEnter(ttfCycle, m, chk, nomLitRelax)
+  if known >= 0 { return known }
   const f = tyValueFitGo(m, chk)
-  const low = ttfOpen.pop() ?? at
-  ttfOpen.pop()
-  ttfOpen.pop()
-  // An answer that rests on a pair still being judged is not final, unless it is none.
-  if ttfEpoch == tyMutEpoch && (low >= at || f == TT_NONE) {
-    pairMemoPut(ttfSome, m, chk, nomLitRelax, f >= TT_PARTLY)
-    pairMemoPut(ttfAll, m, chk, nomLitRelax, f == TT_COVERED)
+  const final = cycleLeave(ttfCycle, f, ttfDown)
+  if ttfEpoch != tyMutEpoch { return f }
+  if final { ttfPut(m, chk, nomLitRelax, f) }
+  const rows = ttfCycle.done
+  let k = 0
+  while k + 3 < rows.length {
+    ttfPut(rows[k], rows[k + 1], rows[k + 2], rows[k + 3])
+    k = k + 4
   }
-  if at > 0 && low < ttfOpen[at - 1] { ttfOpen[at - 1] = low }
   return f
 }
 
-// The pairs `tyTestMemberFit` is judging, outermost first: the member, the tested type, and the
-// row of the outermost pair its answer rests on so far.
-let ttfOpen: i32[] = []
+function ttfPut(m: i32, chk: i32, relax: i32, f: i32) {
+  pairMemoPut(ttfSome, m, chk, relax, f >= TT_PARTLY)
+  return pairMemoPut(ttfAll, m, chk, relax, f == TT_COVERED)
+}
+
+// The pairs `tyValueFit` is judging: the member, the tested type and `nomLitRelax`.
+const ttfCycle = cycleMemoNew()
+
+// Whether an answer rests on the opposite pair being covered, so a partly answer is no safer.
+let ttfDown = false
 
 // `tyTestMemberFit`'s answers per type pair and literal relaxation, as two bits (some values fit,
 // every value does), forgotten whenever an in-place pin moves `tyMutEpoch`.
@@ -5294,7 +5302,10 @@ function tyValueFitGo(m: i32, chk: i32): i32 {
     const f = isArmSetFit(chk, m)
     // A `chk` wider than `m` is a downward test: the stored tag decides it until the emitter reads
     // the arm set (is-width step 3), since a flow type may name a narrower arm than the box holds.
-    if f == TT_NONE && isArmSetFit(m, chk) == TT_COVERED { return TT_PARTLY }
+    if f == TT_NONE && isArmSetFit(m, chk) == TT_COVERED {
+      ttfDown = true
+      return TT_PARTLY
+    }
     return f
   }
   if tyAt(m) is TyVar { return TT_PARTLY }
@@ -6090,7 +6101,7 @@ export function tyFitsAsStored(src: i32, dst: i32): boolean {
 }
 
 // The element type of list `t` or the value type of map `t`, else -1.
-function contentTyOf(t: i32): i32 {
+export function contentTyOf(t: i32): i32 {
   const m = tyAt(t)
   return if m is TyMap { tyValOf(m) } else { tyArrayElemIx(t) }
 }
@@ -17382,7 +17393,8 @@ export function checkRelateCoreStateReset() {
   svMemoEpoch = -1
   svMemoVer = -1
   ttfEpoch = -1
-  ttfOpen = []
+  ttfCycle.open = []
+  ttfDown = false
   return 0
 }
 
