@@ -362,7 +362,7 @@ export const seedStatusView = (origin: SeedOriginInfo | null): SeedStatusView =>
 /**
  * The completion category in LSP-neutral terms; `server.ts` maps it to `CompletionItemKind`.
  */
-export type CompletionKind = BindingKind | "keyword" | "snippet" | "property";
+export type CompletionKind = BindingKind | "keyword" | "snippet" | "property" | "value";
 
 /** One completion candidate, runtime-agnostic; `server.ts` wraps it for LSP. */
 export type Completion = {
@@ -377,6 +377,10 @@ export type Completion = {
   doc?: string;
   /** Snippet insert text in LSP tab-stop syntax; absent when `name` is the insert text. */
   insertText?: string;
+  /** The text the item replaces, when it is not the word at the cursor. */
+  range?: LspRange;
+  /** The item's place in the list, when it is not its label's. */
+  sortText?: string;
   /** `labelDetails.description`, right-aligned; auto-import items carry the module key. */
   description?: string;
   /** LSP `additionalTextEdits`; auto-import items carry the import rewrite and rank after in-scope names. */
