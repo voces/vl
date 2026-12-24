@@ -158,7 +158,7 @@ class whose members are all covered passes on its tag alone; any other is tested
 the union of its members' parts: `{kind: "a"}` and `{kind: "b"}` share a tag, so `kind` decides. In
 a part a `new` type is its base, since no value holds the name. A list may widen in its box, so its tag
 names its layout: `is`, `==`, search, map keys and copies take each tag of it (`ir_eq.vl:eqArmTags`).
-Lists no read tells apart (of functions, maps by key, inner lists) pass on the tag (`isTagAnswer`).
+Lists apart only in a function's type, a map's key or an inner list pass on the tag (`isTagAnswer`).
 
 The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
 literal under its base is compared by value only where the two are stored alike. In a part
@@ -222,7 +222,7 @@ may read a pooled string, and their section is framed after the bodies, so a bod
 - **Lists nothing writes:** producer `compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`; reader
   `compiler/ir_build.vl:forInStmtAt`.
 - **Type tests:** producers `compiler/check_relate_core.vl:tyTestMemberFit` (the relation),
-  `check_type_test.vl:typeTest` (types), `typeHeldAtField` and `typeFitsApart` (a shared field),
+  `check_type_test.vl:typeTest` (types), `typeHeldAtField` and `typeApart` (a shared field),
   `compiler/ir_eq.vl:isPlan` (tags, reads), `compiler/type_cycle.vl:cycleLeave` (cyclic answers);
   readers `compiler/ir_lower.vl` (`isTail`, `isCast`) and `compiler/ir_helper.vl:irIsFnCode`.
 - **Deliveries** (a value at another rep than its own, `compiler/ir.vl:RDeliver`): the op's producer
@@ -290,9 +290,9 @@ answers by the arm where another meets it only in `null` contents (`tyArmFit`). 
 are refused, as is a shared field its arms store apart (`ir_build_ref.vl:buildMember`). A
 test's own operand passes a member stored apart from the tested type only where the relation passes it; a
 part passes by content alone. Where a test names a list the operand's type also names, another that fits in
-part is told by its tag, and the relation (`tyTestMemberFit`) still compares `new` names. The checker's
-content tests (`compiler/check_operators.vl:isFitMint`) go when the checker hands the test over whole.
-The open-mark test of an unwritten empty list stays; under a tag two lists share, it passes either.
+part, or one of recursive records, is told by its tag, and `tyTestMemberFit` still compares `new` names.
+The checker's content tests (`compiler/check_operators.vl:isFitMint`) go when the checker hands the test
+over whole. The open-mark test of an unwritten empty list stays; under a tag two lists share, it passes either.
 
 A list, a record or a box of them delivered at another layout is one op, `DConv`, for its two reps:
 `ir_eq.vl:convTakes` says which pairs it converts, and `ir_helper.vl:irConvFnCode` writes one helper per
