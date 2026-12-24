@@ -887,6 +887,10 @@ import {
   strListIndexOf,
 } from "./listutil"
 import {
+  cycleEnter,
+  cycleLeave,
+  cycleMemoForget,
+  cycleMemoNew,
   memoKeyNew,
   memoMoved3,
   pairMemoClear,
@@ -5226,7 +5230,7 @@ function tyValueFit(m: i32, chk: i32): i32 {
   if ttfEpoch != tyMutEpoch {
     pairMemoClear(ttfSome)
     pairMemoClear(ttfAll)
-    ttfHeld = []
+    cycleMemoForget(ttfCycle)
     ttfEpoch = tyMutEpoch
   }
   const some = pairMemoGet(ttfSome, m, chk, nomLitRelax)
@@ -5234,81 +5238,27 @@ function tyValueFit(m: i32, chk: i32): i32 {
   if some >= 0 && all >= 0 {
     return if all == 1 { TT_COVERED } else if some == 1 { TT_PARTLY } else { TT_NONE }
   }
-  // A recursive type meets its own pair inside a list or map: the pair being judged is assumed.
-  const at = ttfOpen.length
-  if at == 0 { ttfDown = false }
+  // A recursive type meets its own pair inside a list or map.
+  if ttfCycle.open.length == 0 { ttfDown = false }
+  const known = cycleEnter(ttfCycle, m, chk, nomLitRelax)
+  if known >= 0 { return known }
+  const f = tyValueFitGo(m, chk)
+  const rows = cycleLeave(ttfCycle, f, ttfDown)
   let k = 0
-  while k + 2 < at {
-    if ttfOpen[k] == m && ttfOpen[k + 1] == chk {
-      if k < ttfOpen[at - 1] { ttfOpen[at - 1] = k }
-      return TT_COVERED
-    }
-    k = k + 3
-  }
-  const held = ttfHeld.length
-  k = 0
-  while k < held {
-    if ttfHeld[k] == m
-      && ttfHeld[k + 1] == chk
-      && ttfHeld[k + 2] == nomLitRelax {
-      ttfOpen[at - 1] = 0
-      return ttfHeld[k + 3]
-    }
+  while k + 3 < rows.length && ttfEpoch == tyMutEpoch {
+    const g = rows[k + 3]
+    pairMemoPut(ttfSome, rows[k], rows[k + 1], rows[k + 2], g >= TT_PARTLY)
+    pairMemoPut(ttfAll, rows[k], rows[k + 1], rows[k + 2], g == TT_COVERED)
     k = k + 4
   }
-  ttfOpen.push(m)
-  ttfOpen.push(chk)
-  ttfOpen.push(at)
-  const f = tyValueFitGo(m, chk)
-  const low = ttfOpen.pop() ?? at
-  ttfOpen.pop()
-  ttfOpen.pop()
-  if held < ttfHeld.length { ttfSettle(held, f, low >= at) }
-  if low < at && f != TT_NONE && ttfEpoch == tyMutEpoch {
-    ttfHeld.push(m)
-    ttfHeld.push(chk)
-    ttfHeld.push(nomLitRelax)
-    ttfHeld.push(f)
-  }
-  // An answer that rests on a pair still being judged is not final, unless it is none.
-  if ttfEpoch == tyMutEpoch && (low >= at || f == TT_NONE) {
-    pairMemoPut(ttfSome, m, chk, nomLitRelax, f >= TT_PARTLY)
-    pairMemoPut(ttfAll, m, chk, nomLitRelax, f == TT_COVERED)
-  }
-  if at > 0 && low < ttfOpen[at - 1] { ttfOpen[at - 1] = low }
   return f
 }
 
-// Settles the answers held from row `from` on, once the pair open around them answers `f`: one that
-// assumed more of that pair is forgotten, and where that pair is `final` the rest are memoized.
-function ttfSettle(from: i32, f: i32, final: boolean) {
-  const rows = ttfHeld.slice(from, ttfHeld.length)
-  while ttfHeld.length > from { ttfHeld.pop() }
-  let k = 0
-  while k < rows.length {
-    const g = rows[k + 3]
-    if f == TT_COVERED || f == TT_PARTLY && g == TT_PARTLY && !ttfDown {
-      if final {
-        pairMemoPut(ttfSome, rows[k], rows[k + 1], rows[k + 2], true)
-        pairMemoPut(ttfAll, rows[k], rows[k + 1], rows[k + 2], g == TT_COVERED)
-      } else {
-        for x in rows.slice(k, k + 4) { ttfHeld.push(x) }
-      }
-    }
-    k = k + 4
-  }
-  return 0
-}
-
-// The answers that rest on a pair still being judged: the pair, `nomLitRelax` and the answer.
-let ttfHeld: i32[] = []
+// The pairs `tyValueFit` is judging: the member, the tested type and `nomLitRelax`.
+const ttfCycle = cycleMemoNew()
 
 // Whether an answer rests on the opposite pair being covered, so a partly answer is no safer.
 let ttfDown = false
-
-// The pairs `tyTestMemberFit` is judging, outermost first: the member, the tested type, and the
-// row of the outermost pair its answer rests on so far.
-let ttfOpen: i32[] = []
 
 // `tyTestMemberFit`'s answers per type pair and literal relaxation, as two bits (some values fit,
 // every value does), forgotten whenever an in-place pin moves `tyMutEpoch`.
@@ -17428,8 +17378,7 @@ export function checkRelateCoreStateReset() {
   svMemoEpoch = -1
   svMemoVer = -1
   ttfEpoch = -1
-  ttfOpen = []
-  ttfHeld = []
+  ttfCycle.open = []
   ttfDown = false
   return 0
 }
