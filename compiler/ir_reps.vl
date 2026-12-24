@@ -1,0 +1,917 @@
+// What the IR asks about reps: how a variable is held, which notes let a value be read at another
+// rep as it is, and which struct row a record is built at.
+import { i32ListHas, i32PairsHas } from "./listutil"
+import {
+  recordHeapOfTy,
+  recordHeapSubOf,
+  recordResvNames,
+  recordRowLeadsWith,
+  structRowHeap,
+} from "./emit_shape_intern"
+import {
+  askRecordHeap,
+  repIsBoxShaped,
+  repNodeAt,
+  repNodeKids,
+  repPackedRow,
+  repRecordFieldNames,
+  repRecordHeapCheck,
+  repRecordKidOf,
+  repTyOf,
+} from "./emit_rep"
+import {
+  RAtom,
+  RBox,
+  RClosure,
+  RLayouts,
+  RList,
+  RMap,
+  RNoValue,
+  RNullable,
+  RPrim,
+  RRaw,
+  RRecord,
+  RUnsup,
+  RpPrim,
+} from "./rep_node"
+import { sFieldIndex } from "./emit_struct_order"
+import { repStoreHeap } from "./ir_rep_store"
+import {
+  IrFn,
+  NulTestArm,
+  irRecHeapNoteOne,
+  irRecHeapOf,
+  irVarHeapOf,
+  irVarRow,
+  primLowersAs,
+  sameArmSet,
+} from "./ir"
+
+// The struct row field `name` is read at off variable `v` of `f`: its laid-out row, else its built
+// row, when that row holds `name`. -1 for none, a variant or a non-record, where the lowering
+// reads the field off the frame instead.
+export function irRecvRow(f: IrFn, v: i32, name: string): i32 {
+  if v < 0 || v >= f.irVars.length { return -1 }
+  const n = repNodeAt(f.irVars[v].vRep)
+  if !(n is RRecord) || n.rrVariant { return -1 }
+  const vr = irVarRow(f, v)
+  const row = if vr >= 0 { vr } else { irVarHeapOf(f, v) }
+  return if row >= 0 && sFieldIndex(row, name) >= 0 { row } else { -1 }
+}
+
+// Whether rep `r` is held as an `i32`: an `i32` or `boolean`, a literal-union atom, or its
+// `K | null` (discipline 3) or `boolean | null` (discipline 2) niche.
+export function repHeldAsI32(r: i32): boolean {
+  const p = repPrim(r)
+  if p == "i32" || p == "bool" { return true }
+  const n = repNodeAt(r)
+  return n is RAtom || n is RNullable && (n.rnDisc == 2 || n.rnDisc == 3)
+}
+
+// Whether rep `r` is the `boolean | null` niche (discipline 2): an i32 cell, `2` for null.
+export function repBoolNiche(r: i32): boolean {
+  const n = repNodeAt(r)
+  return n is RNullable && n.rnDisc == 2 && repPrim(n.rnInner) == "bool"
+}
+
+// Whether a value at rep `src` is already one of rep `dst` with nothing written: the `null` unit's
+// bottom ref into a rep that lowers to a nullable reference (`ref null $T`, discipline 1). A niche
+// nullable (an atom's `-1`, a boolean's `2`, a box's null tag) encodes its null, so it is no such rep.
+export function repNullRefFits(src: i32, dst: i32): boolean {
+  const d = repNodeAt(dst)
+  return repPrim(src) == "null" && d is RNullable && d.rnDisc == 1
+}
+
+// The rep a values walk of map rep `m` (or a nullable map) binds, its value (`rmVal`); -1 when `m`
+// is no map. A key is no part of a map rep, so a keys walk's rep is recorded on the walk.
+export function mapWalkValRep(m: i32): i32 {
+  const n = repNodeAt(m)
+  const c = if n is RNullable { n.rnInner } else { m }
+  const cn = repNodeAt(c)
+  return if cn is RMap { cn.rmVal } else { -1 }
+}
+
+// The union box rep `r` holds: the box under any boxed nullables (discipline 4, whose `null` is
+// one more tag of the same box), else `r`.
+export function repBoxCore(r: i32): i32 {
+  let c = r
+  let n = repNodeAt(c)
+  while n is RNullable && n.rnDisc == 4 {
+    c = n.rnInner
+    n = repNodeAt(c)
+  }
+  return c
+}
+
+// Rep `r`'s primitive when it is an unpacked primitive leaf, else null.
+export function repPrim(r: i32): RpPrim | null {
+  const n = repNodeAt(r)
+  if n == null { return null }
+  return match n {
+    RPrim => if n.rpPacked != 0 { null } else { n.rpK }
+    RAtom |
+      RBox |
+      RClosure |
+      RLayouts |
+      RList |
+      RMap |
+      RNoValue |
+      RNullable |
+      RRaw |
+      RRecord |
+      RUnsup => null
+  }
+}
+
+// Whether rep `r` is a sub-word storage width: a `u8`, or a packed row (a `flat` record's
+// `i8`, `u16` or `i16` field). Such a slot takes a plain i32, which its store truncates.
+export function repSubWord(r: i32): boolean { return repPackedRow(r) >= 0 }
+
+// Whether rep `r` is a value rep a variable may hold: a primitive I1 lowers.
+export function repIsScalar(r: i32): boolean {
+  const p = repPrim(r)
+  return p == "i32" || p == "i64" || p == "f64" || p == "f32" || p == "bool"
+}
+
+export function repIsNoValue(r: i32): boolean {
+  return repNodeAt(r) is RNoValue
+}
+
+// Rep `r` for a reader: its primitive or its node's kind, `?` outside the tree.
+export function repWhat(r: i32): string {
+  const n = repNodeAt(r)
+  if n == null { return "?" }
+  return match n {
+    RPrim => n.rpK
+    RAtom => "atom"
+    RList => "list"
+    RMap => "map"
+    RBox => "box"
+    RClosure => "closure"
+    RRecord => "record"
+    RNullable => "nullable"
+    RUnsup => "unsup"
+    RNoValue => "novalue"
+    RRaw => "raw"
+    RLayouts => "layouts"
+  }
+}
+
+// Whether a list at rep `src` is the list at rep `dst` as it stands: the same record, list or map
+// elements, or record twins on one heap (`recordRetag`), one side's possibly `| null`, which one ref
+// list holds (its backing is already nullable).
+export function listRetag(src: i32, dst: i32): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if !(a is RList) || !(d is RList) { return false }
+  // A `boolean[]` rides the `i32[]` backing, so either is the other as it stands.
+  if i32Backed(a.rlsElem) && i32Backed(d.rlsElem) && a.rlsElem != d.rlsElem {
+    return true
+  }
+  return elemCoresRetag(a.rlsElem, d.rlsElem)
+}
+
+// Whether element or value reps `a` and `d` are stored alike: one core (`recElemCore`), or
+// record twins on one heap.
+function elemCoresRetag(a: i32, d: i32): boolean {
+  const ea = recElemCore(a)
+  const ed = recElemCore(d)
+  return ea >= 0 && (ea == ed || ed >= 0 && recordRetag(ea, ed, Map()))
+}
+
+// Whether element rep `e` is an unpacked `i32` or `bool`, which an `i32[]` backing holds.
+function i32Backed(e: i32): boolean {
+  const n = repNodeAt(e)
+  return n is RPrim && n.rpPacked == 0 && (n.rpK == "i32" || n.rpK == "bool")
+}
+
+// Whether a list at rep `src` and one at rep `dst` hold union boxes of one element kind (both
+// boxes, or both boxed nullables): every union row twins one wasm list over the one box heap
+// (`rlTwinSigOf`), whose tags are program-global, so the one is the other as it stands.
+export function boxListRetag(src: i32, dst: i32): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if !(a is RList) || !(d is RList) { return false }
+  const ea = repNodeAt(a.rlsElem)
+  const ed = repNodeAt(d.rlsElem)
+  if ea == null { return false }
+  return match ea {
+    RBox => ed is RBox
+    // A list of such lists is one wasm list over the one twin in turn.
+    RList => ed is RList && boxListRetag(a.rlsElem, d.rlsElem)
+    RNullable => ea.rnDisc == 4 && ed is RNullable && ed.rnDisc == 4
+    RAtom |
+      RClosure |
+      RLayouts |
+      RMap |
+      RNoValue |
+      RPrim |
+      RRaw |
+      RRecord |
+      RUnsup => false
+  }
+}
+
+// Whether a union box at rep `src` is one at rep `dst` as it stands: one box heap whose tags are
+// program-global, so a box whose every arm is an arm of `dst` (and whose null `dst` admits) is
+// already that box. A twin arm under another tag is no retag.
+export function boxRetag(src: i32, dst: i32): boolean {
+  if src == dst || !repIsBoxShaped(src) || !repIsBoxShaped(dst) { return false }
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if a is RNullable && !(d is RNullable) { return false }
+  const da = boxArmsOf(dst)
+  for x in boxArmsOf(src) {
+    if !i32ListHas(da, x) { return false }
+  }
+  return true
+}
+
+// The member reps a box or boxed nullable at rep `r` holds, its null aside; any other rep holds
+// none.
+function boxArmsOf(r: i32): i32[] {
+  const n = repNodeAt(r)
+  if n == null { return [] }
+  return match n {
+    RBox => n.rbArms
+    RNullable => {
+      const i = repNodeAt(n.rnInner)
+      if i is RBox { i.rbArms } else { [n.rnInner] }
+    }
+    RAtom |
+      RClosure |
+      RLayouts |
+      RList |
+      RMap |
+      RNoValue |
+      RPrim |
+      RRaw |
+      RRecord |
+      RUnsup => []
+  }
+}
+
+// Whether a map at rep `src` and one at rep `dst` hold union boxes as values, a box or a boxed
+// nullable on either side: one map shape over the one box heap, whose values are nullable refs.
+export function boxMapRetag(src: i32, dst: i32): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if !(a is RMap) || !(d is RMap) || a.rmVal == d.rmVal { return false }
+  return repIsBoxShaped(a.rmVal) && repIsBoxShaped(d.rmVal)
+}
+
+// Whether a map at rep `src` is the map at rep `dst` as it stands: values, or a set's elements,
+// stored alike (`elemCoresRetag`), one side's possibly `| null`, or union boxes (`boxMapRetag`).
+export function mapRetag(src: i32, dst: i32): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if !(a is RMap) || !(d is RMap) || src == dst { return false }
+  if a.rmKey >= 0 && d.rmKey >= 0 {
+    return elemCoresRetag(a.rmKey, d.rmKey)
+      || repIsBoxShaped(a.rmKey) && repIsBoxShaped(d.rmKey)
+  }
+  return elemCoresRetag(a.rmVal, d.rmVal) || boxMapRetag(src, dst)
+}
+
+// Whether a list or map at rep `src` is the one at rep `dst` as it stands, or each is the
+// reference niche (`| null`) of such a pair.
+export function collRetag(src: i32, dst: i32): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if a is RNullable && d is RNullable && a.rnDisc == 1 && d.rnDisc == 1 {
+    return collRetag(a.rnInner, d.rnInner)
+  }
+  return listRetag(src, dst) || boxListRetag(src, dst) || mapRetag(src, dst)
+}
+
+// Whether a list at rep `src` is the list at rep `dst` as it stands, `dst` leaving a closure's
+// parameter or result unknown: a result whose type still holds a hole the value fills.
+export function listRetagHole(f: IrFn, src: i32, dst: i32): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if !(a is RList) || !(d is RList) { return false }
+  return repFillsHole(f, a.rlsElem, d.rlsElem, false, [])
+}
+
+// Whether a closure at rep `src`, or a list, map or record holding one, is the value at `dst` as it
+// stands: the two differ only where one side leaves a closure's parameter or result unknown, and
+// every closure lowers to the one closure struct.
+export function cloHoleRetag(f: IrFn, src: i32, dst: i32): boolean {
+  if src == dst { return false }
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  // A map's values, at the top only: `repFillsHole` itself, behind `listRetagHole`, admits none.
+  if a is RMap && d is RMap {
+    return a.rmVal != d.rmVal && cloHoleRetag(f, a.rmVal, d.rmVal)
+  }
+  return repFillsHole(f, src, dst, false, [])
+    || repFillsHole(f, dst, src, false, [])
+}
+
+// Notes, for each record of hole rep `dst` that has no heap, the heap of the record of `src` that
+// fills it, walking both alike: a record with an open field has no row of its own, so the value
+// stands on its filler's. A second filler on another heap leaves it with none (`irRecHeapNoteOne`).
+export function recHoleHeapsNote(f: IrFn, src: i32, dst: i32) {
+  return holeHeapsNoteIn(f, src, dst, false, [])
+}
+
+// `recHoleHeapsNote` under a closure (`inClo`), where a field may be left unknown; a closure pair
+// in `seen` is met again through itself.
+function holeHeapsNoteIn(
+  f: IrFn,
+  src: i32,
+  dst: i32,
+  inClo: boolean,
+  seen: i32[],
+) {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if src == dst || a == null || d == null { return 0 }
+  match d {
+    RList => if a is RList { holeHeapsNoteIn(f, a.rlsElem, d.rlsElem, inClo, seen) }
+    RNullable => if a is RNullable { holeHeapsNoteIn(f, a.rnInner, d.rnInner, inClo, seen) }
+    RMap => if a is RMap { holeHeapsNoteIn(f, a.rmVal, d.rmVal, inClo, seen) }
+    RClosure => if a is RClosure
+      && a.rcParams.length == d.rcParams.length
+      && !i32PairsHas(seen, src, dst) {
+      seen.push(src)
+      seen.push(dst)
+      let i = 0
+      while i < d.rcParams.length {
+        holeHeapsNoteIn(f, a.rcParams[i], d.rcParams[i], true, seen)
+        i = i + 1
+      }
+      holeHeapsNoteIn(f, a.rcRet, d.rcRet, true, seen)
+    }
+    RRecord => if a is RRecord && recHoleFilledBy(f, src, dst, inClo, seen) { irRecHeapNoteOne(f, dst, irRecHeapOf(f, src)) }
+    RAtom |
+      RBox |
+      RLayouts |
+      RNoValue |
+      RPrim |
+      RRaw |
+      RUnsup => 0
+  }
+  return 0
+}
+
+// Whether record `src`, on a noted heap, fills record hole `dst`, which has none: one variant flag,
+// the same field names, and each field filling its hole, records among them noted first.
+function recHoleFilledBy(
+  f: IrFn,
+  src: i32,
+  dst: i32,
+  inClo: boolean,
+  seen: i32[],
+): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if !(a is RRecord) || !(d is RRecord) || a.rrVariant != d.rrVariant {
+    return false
+  }
+  if (
+    irRecHeapOf(f, src) < 0
+    || irRecHeapOf(f, dst) != -1
+    || recHeapOf(dst) >= 0
+  ) {
+    return false
+  }
+  const na = repRecordFieldNames(src)
+  const nd = repRecordFieldNames(dst)
+  if na.length != nd.length || a.rrFields.length != d.rrFields.length {
+    return false
+  }
+  let i = 0
+  while i < nd.length && i < d.rrFields.length {
+    if na[i] != nd[i] { return false }
+    holeHeapsNoteIn(f, a.rrFields[i], d.rrFields[i], inClo, seen)
+    if !repFillsHole(f, a.rrFields[i], d.rrFields[i], inClo, []) {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
+// Whether rep `src` is `dst`, or `dst` with parts of a closure (`inClo`) left unknown; a closure
+// pair in `seen` is met again through itself, and is as the rest decides.
+function repFillsHole(
+  f: IrFn,
+  src: i32,
+  dst: i32,
+  inClo: boolean,
+  seen: i32[],
+): boolean {
+  if src == dst || i32PairsHas(seen, src, dst) { return true }
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if a == null || d == null { return false }
+  return match d {
+    RUnsup => inClo
+    RList => a is RList && repFillsHole(f, a.rlsElem, d.rlsElem, inClo, seen)
+    RNullable => a is RNullable
+      && a.rnDisc == d.rnDisc
+      && repFillsHole(f, a.rnInner, d.rnInner, inClo, seen)
+    // A record is the value at its heap whatever its fields' reps, and a recursive record's fields
+    // lead back to it, so two records are one value exactly where one noted heap stores both.
+    RRecord => a is RRecord
+      && a.rrVariant == d.rrVariant
+      && irRecHeapOf(f, src) >= 0
+      && irRecHeapOf(f, src) == irRecHeapOf(f, dst)
+    RClosure => {
+      if !(a is RClosure) || a.rcVoid != d.rcVoid { return false }
+      seen.push(src)
+      seen.push(dst)
+      repsFillHoles(f, a.rcParams, d.rcParams, true, seen)
+        && repFillsHole(f, a.rcRet, d.rcRet, true, seen)
+    }
+    // Every union lowers to the one box, its tags program-global, so two unions of one member set
+    // in either order are one value.
+    RBox => a is RBox && sameArmSet(a.rbArms, d.rbArms)
+    RAtom |
+      RLayouts |
+      RMap |
+      RNoValue |
+      RPrim |
+      RRaw => false
+  }
+}
+
+// Whether each of reps `src` fills the hole of the same-placed rep of `dst`.
+function repsFillHoles(
+  f: IrFn,
+  src: i32[],
+  dst: i32[],
+  inClo: boolean,
+  seen: i32[],
+): boolean {
+  if src.length != dst.length { return false }
+  let i = 0
+  while i < src.length {
+    if !repFillsHole(f, src[i], dst[i], inClo, seen) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Whether a record at rep `src` is the record at rep `dst` as it stands: two record reps on one
+// heap (as noted in `hs`, else their own) whose fields lower alike, plain to plain by name or as a
+// narrower view (`recFieldsWiden`), and otherwise the same fields, a `null` unit over its nullable.
+export function recordRetag(src: i32, dst: i32, hs: {[i32]: i32}): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if !(a is RRecord) || !(d is RRecord) || src == dst { return false }
+  const h = heapNotedOr(hs, src)
+  if h < 0 || h != heapNotedOr(hs, dst) { return false }
+  if !a.rrVariant && !d.rrVariant {
+    recHeapsNote(hs, src)
+    recHeapsNote(hs, dst)
+    return repsLowerAlike(src, dst, hs) || recFieldsWiden(src, dst, hs)
+  }
+  if a.rrFields.length != d.rrFields.length { return false }
+  const na = repRecordFieldNames(src)
+  const nd = repRecordFieldNames(dst)
+  let i = 0
+  while i < a.rrFields.length {
+    const x = a.rrFields[i]
+    const y = d.rrFields[i]
+    if i < na.length && i < nd.length && na[i] != nd[i] { return false }
+    if x != y && !nullUnitOver(x, y) && !nullUnitOver(y, x) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Whether field rep `b` is the `null` unit over nullable field rep `a`: on one heap the field is
+// the nullable's storage, which holds the `null` the unit's type admits alone.
+function nullUnitOver(a: i32, b: i32): boolean {
+  const y = repNodeAt(b)
+  return y is RPrim && y.rpK == "null" && repNodeAt(a) is RNullable
+}
+
+// Whether plain record rep `src`, with no heap of its own, held on heap `h` (a list's element storage
+// legacy lays out) stands at plain record rep `dst` on `h` as `recordRetag` admits; where it does,
+// `src` is noted at `h` in `hs`, so the retag's check reads the same heap.
+export function recRowRetagOn(
+  src: i32,
+  dst: i32,
+  h: i32,
+  hs: {[i32]: i32},
+): boolean {
+  if h < 0 || heapNotedOr(hs, src) >= 0 || heapNotedOr(hs, dst) != h {
+    return false
+  }
+  hs[src] = h
+  if recordRetag(src, dst, hs) { return true }
+  hs[src] = -1
+  return false
+}
+
+// Whether record temp `v` at plain record rep `src`, built at a struct row (`irVarHeapOf`) its rep
+// notes no heap for, stands at plain record rep `dst` on that row's heap (`structRowHeap`): fields
+// lower alike by name over the heaps noted in `f`. A row with no heap stands nowhere. The note is
+// the temp's own, so it says nothing of another value of `src`.
+export function recValRetag(f: IrFn, v: i32, src: i32, dst: i32): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  const h = structRowHeap(irVarHeapOf(f, v))
+  if (
+    !(a is RRecord)
+    || !(d is RRecord)
+    || a.rrVariant
+    || d.rrVariant
+    || src == dst
+    || h < 0
+    || heapNotedOr(f.irRecHeap, src) >= 0
+  ) {
+    return false
+  }
+  return h == heapNotedOr(f.irRecHeap, dst)
+    && fieldsLowerAlike(src, dst, [src], [dst], f.irRecHeap)
+}
+
+// Rep `r`'s heap as noted in `hs`, else its own (`recHeapOf`); -1 for none or a conflicting note.
+function heapNotedOr(hs: {[i32]: i32}, r: i32): i32 {
+  const n = hs[r] ?? -1
+  if n != -1 { return n }
+  return recHeapOf(r)
+}
+
+// Whether plain record rep `src` stands at plain record rep `dst`, both noted in `hs` at one heap,
+// as a narrower view: each field lowers alike, or goes into a nullable field of `dst` as that field's
+// inner rep or as `null`. The ref is the same; the row stores the nullable field.
+export function recFieldsWiden(src: i32, dst: i32, hs: {[i32]: i32}): boolean {
+  const x = repNodeAt(src)
+  const y = repNodeAt(dst)
+  if !(x is RRecord) || !(y is RRecord) || x.rrVariant || y.rrVariant {
+    return false
+  }
+  const h = hs[src] ?? -1
+  if h < 0 || h != (hs[dst] ?? -1) { return false }
+  const nb = repRecordFieldNames(dst)
+  if (
+    repRecordFieldNames(src).length != nb.length
+    || x.rrFields.length != y.rrFields.length
+  ) {
+    return false
+  }
+  let j = 0
+  while j < nb.length && j < y.rrFields.length {
+    const i = repRecordKidOf(src, repTyOf(src), nb[j])
+    if (
+      i < 0
+      || i >= x.rrFields.length
+      || !fieldWidens(x.rrFields[i], y.rrFields[j], hs)
+    ) {
+      return false
+    }
+    j = j + 1
+  }
+  return true
+}
+
+// Whether field rep `a` is stored as field rep `b`: alike, or `b` nullable over `a` or `a` `null`.
+function fieldWidens(a: i32, b: i32, hs: {[i32]: i32}): boolean {
+  if repsLowerAlike(a, b, hs) { return true }
+  const y = repNodeAt(b)
+  if !(y is RNullable) { return false }
+  const x = repNodeAt(a)
+  return repsLowerAlike(a, y.rnInner, hs) || x is RPrim && x.rpK == "null"
+}
+
+// Whether record rep `src` stands at record rep `dst`, either one a variant, as one value on one
+// heap (`heapNotedOr` over `hs`): same field names, each field alike, widened (`fieldWidens`), or
+// a nullable read at `dst` as `null`, which the checker's type says it holds. Fields read by heap.
+export function recNullFieldsAlike(
+  src: i32,
+  dst: i32,
+  hs: {[i32]: i32},
+): boolean {
+  const x = repNodeAt(src)
+  const y = repNodeAt(dst)
+  if !(x is RRecord) || !(y is RRecord) || src == dst { return false }
+  const h = heapNotedOr(hs, src)
+  if h < 0 || h != heapNotedOr(hs, dst) { return false }
+  const nb = repRecordFieldNames(dst)
+  if (
+    repRecordFieldNames(src).length != nb.length
+    || x.rrFields.length != y.rrFields.length
+    || nb.length != y.rrFields.length
+  ) {
+    return false
+  }
+  let j = 0
+  while j < nb.length {
+    const i = repRecordKidOf(src, repTyOf(src), nb[j])
+    if i < 0 || i >= x.rrFields.length { return false }
+    const a = x.rrFields[i]
+    const b = y.rrFields[j]
+    const bn = repNodeAt(b)
+    const narrowed = repNodeAt(a) is RNullable
+      && bn is RPrim
+      && bn.rpK == "null"
+    if !narrowed && !fieldWidens(a, b, hs) { return false }
+    j = j + 1
+  }
+  return true
+}
+
+// Whether a record at rep `src`, a union arm's or not, stands at record rep `dst` as it is, by
+// width, as the builder admits it: `dst`'s heap is a declared supertype of `src`'s or of its storage row `srcRow`'s
+// (`recordHeapSubOf`), noted in `subs` with both reps' heaps in `hs`, and `recSubRetag` holds.
+export function recSubAdmit(
+  src: i32,
+  srcRow: i32,
+  dst: i32,
+  hs: {[i32]: i32},
+  subs: i32[],
+): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if (!(a is RRecord) || !(d is RRecord) || src == dst) { return false }
+  if !recordHeapSubOf(repTyOf(src), srcRow, repTyOf(dst)) { return false }
+  if !i32PairsHas(subs, src, dst) {
+    subs.push(src)
+    subs.push(dst)
+  }
+  recHeapsNote(hs, src)
+  recHeapsNote(hs, dst)
+  return recSubRetag(src, dst, hs, subs)
+}
+
+// Whether record rep `dst` is a declared supertype of record rep `src` the builder
+// noted (`subs`), whose fields lead `src`'s by name and lower alike over the heaps noted in `hs`.
+export function recSubRetag(
+  src: i32,
+  dst: i32,
+  hs: {[i32]: i32},
+  subs: i32[],
+): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if (!(a is RRecord) || !(d is RRecord) || src == dst) { return false }
+  return i32PairsHas(subs, src, dst) && recPrefixLowersAlike(src, dst, hs)
+}
+
+// Whether nullable record rep `src` stands at nullable record rep `dst` as it is: both a `ref null`
+// (discipline 1) over plain records, and the records retag (`recordRetag` or `recSubRetag`), so the
+// null and the record go across alike.
+export function nullRecRetag(
+  src: i32,
+  dst: i32,
+  hs: {[i32]: i32},
+  subs: i32[],
+): boolean {
+  const a = repNodeAt(src)
+  const d = repNodeAt(dst)
+  if !(a is RNullable) || !(d is RNullable) || src == dst { return false }
+  if a.rnDisc != 1 || d.rnDisc != 1 { return false }
+  return recordRetag(a.rnInner, d.rnInner, hs)
+    || recSubRetag(a.rnInner, d.rnInner, hs, subs)
+}
+
+// Whether record rep `dst`'s fields, in name order, lead record rep `src`'s and lower alike to
+// them, as a wasm supertype's fields lead its subtype's.
+function recPrefixLowersAlike(src: i32, dst: i32, hs: {[i32]: i32}): boolean {
+  const x = repNodeAt(src)
+  const y = repNodeAt(dst)
+  const ns = repRecordFieldNames(src)
+  const nd = repRecordFieldNames(dst)
+  if (
+    !(x is RRecord)
+    || !(y is RRecord)
+    || nd.length >= ns.length
+    || nd.length != y.rrFields.length
+  ) {
+    return false
+  }
+  let last = ""
+  let j = 0
+  while j < nd.length {
+    const i = repRecordKidOf(src, repTyOf(src), nd[j])
+    if (
+      i < 0
+      || i >= x.rrFields.length
+      || !repsLowerAlike(x.rrFields[i], y.rrFields[j], hs)
+    ) {
+      return false
+    }
+    if nd[j] > last { last = nd[j] }
+    j = j + 1
+  }
+  // The row `src` is stored at says which fields lead; with no row, name order does.
+  const lead: string[] = recordResvNames(repTyOf(dst))
+  for n in nd { lead.push(n) }
+  const leads = recordRowLeadsWith(repTyOf(src), -1, lead)
+  if leads >= 0 { return leads == 1 }
+  for n in ns {
+    if repRecordKidOf(dst, repTyOf(dst), n) < 0 && n < last { return false }
+  }
+  return true
+}
+
+// Whether reps `a` and `b` lower to the same valtypes: one scalar class, any two closures or any two
+// boxes (each kind is one struct), two records on one struct heap noted in `hs` whose fields, by
+// name, lower alike, or the same list, map or nullable shape kid by kid. A pair met again holds.
+export function repsLowerAlike(a: i32, b: i32, hs: {[i32]: i32}): boolean {
+  return lowerAlikeOn(a, b, [], [], hs)
+}
+
+// Notes in `hs` the struct heap (`recHeapOf`) of each record rep reachable from rep `r`, as the
+// builder's IR fact that `repsLowerAlike` reads. A rep already noted still has its kids walked.
+export function recHeapsNote(hs: {[i32]: i32}, r: i32) {
+  const todo: i32[] = [r]
+  const seen: {[i32]: boolean} = Map()
+  while todo.length > 0 {
+    const t = todo.pop() ?? -1
+    if t < 0 || (seen[t] ?? false) { continue }
+    seen[t] = true
+    if repNodeAt(t) is RRecord && (hs[t] ?? -1) == -1 { hs[t] = recHeapOf(t) }
+    for k in repNodeKids(t) { todo.push(k) }
+  }
+  return 0
+}
+
+function lowerAlikeOn(
+  a: i32,
+  b: i32,
+  pa: i32[],
+  pb: i32[],
+  hs: {[i32]: i32},
+): boolean {
+  if a == b { return true }
+  let k = 0
+  while k < pa.length {
+    if pa[k] == a && pb[k] == b { return true }
+    k = k + 1
+  }
+  const x = repNodeAt(a)
+  const y = repNodeAt(b)
+  if x == null || y == null { return false }
+  pa.push(a)
+  pb.push(b)
+  const ok = match x {
+    RPrim => y is RPrim && primLowersAs(x) == primLowersAs(y) && x.rpPacked == y.rpPacked
+    RAtom => y is RAtom
+    RNullable => y is RNullable
+      && x.rnDisc == y.rnDisc
+      && lowerAlikeOn(x.rnInner, y.rnInner, pa, pb, hs)
+    RList => y is RList && lowerAlikeOn(x.rlsElem, y.rlsElem, pa, pb, hs)
+    RMap => y is RMap && lowerAlikeOn(x.rmVal, y.rmVal, pa, pb, hs)
+    RBox => y is RBox
+    RClosure => y is RClosure
+    RRecord => y is RRecord
+      && x.rrVariant == y.rrVariant
+      && (hs[a] ?? -1) >= 0
+      && (hs[a] ?? -1) == (hs[b] ?? -1)
+      && fieldsLowerAlike(a, b, pa, pb, hs)
+    RLayouts |
+      RNoValue |
+      RRaw |
+      RUnsup => false
+  }
+  pa.pop()
+  pb.pop()
+  return ok
+}
+
+// A record rep's fields follow its type's spelling, so `b`'s are matched to `a`'s by name.
+function fieldsLowerAlike(
+  a: i32,
+  b: i32,
+  pa: i32[],
+  pb: i32[],
+  hs: {[i32]: i32},
+): boolean {
+  const x = repNodeAt(a)
+  const y = repNodeAt(b)
+  const na = repRecordFieldNames(a)
+  const nb = repRecordFieldNames(b)
+  if (
+    !(x is RRecord)
+    || !(y is RRecord)
+    || na.length != nb.length
+    || x.rrFields.length != y.rrFields.length
+  ) {
+    return false
+  }
+  let j = 0
+  while j < nb.length && j < y.rrFields.length {
+    const i = repRecordKidOf(a, repTyOf(a), nb[j])
+    if (
+      i < 0
+      || i >= x.rrFields.length
+      || !lowerAlikeOn(x.rrFields[i], y.rrFields[j], pa, pb, hs)
+    ) {
+      return false
+    }
+    j = j + 1
+  }
+  return true
+}
+
+// The struct heap a value of record rep `r` is stored at: its type's own (`recordHeapOfTy`), else
+// the heap of the row legacy stores it at, asked so it is recorded (`askRecordHeap`); -1 for none.
+export function recHeapOf(r: i32): i32 {
+  if !(repNodeAt(r) is RRecord) { return -1 }
+  if repStoreHeap(r) != -1 { return repStoreHeap(r) }
+  repRecordHeapCheck(r)
+  const ty = repTyOf(r)
+  const h = recordHeapOfTy(ty)
+  if h >= 0 { return h }
+  return askRecordHeap(ty)
+}
+
+// The rep list element `e` is stored at with or without a `| null`, or -1: a record, list, map or
+// string its nullable ref backing holds alike, or a boolean or atom its i32 backing holds with the
+// null as the niche's sentinel.
+function recElemCore(e: i32): i32 {
+  const n = repNodeAt(e)
+  if n == null { return -1 }
+  return match n {
+    RAtom |
+      RList |
+      RMap |
+      RRecord => e
+    RPrim => if (n.rpK == "str" || n.rpK == "bool") && n.rpPacked == 0 { e } else { -1 }
+    RNullable => {
+      const i = repNodeAt(n.rnInner)
+      const ref = i is RRecord
+        || i is RList
+        || i is RMap
+        || n.rnDisc == 1 && repPrim(n.rnInner) == "str"
+      const niche = n.rnDisc == 2 && repPrim(n.rnInner) == "bool"
+        || n.rnDisc == 3 && i is RAtom
+      if ref || niche { n.rnInner } else { -1 }
+    }
+    RBox |
+      RClosure |
+      RLayouts |
+      RNoValue |
+      RRaw |
+      RUnsup => -1
+  }
+}
+
+// Whether rep `r` is a literal-union atom's `K | null` (discipline 3): the id, or a sentinel.
+export function atomNullable(r: i32): boolean {
+  const n = repNodeAt(r)
+  return n is RNullable && n.rnDisc == 3
+}
+
+// Whether rep `r` is `string | null` (discipline 1): the string's ref, or a null ref.
+export function strNullable(r: i32): boolean {
+  const n = repNodeAt(r)
+  if !(n is RNullable) || n.rnDisc != 1 { return false }
+  const p = repPrim(n.rnInner)
+  return p != null && p == "str"
+}
+
+// Whether rep `r` is a record, list, map or closure or null (discipline 1): the reference, or a
+// null reference of its type.
+export function refNullable(r: i32): boolean {
+  const n = repNodeAt(r)
+  if !(n is RNullable) || n.rnDisc != 1 { return false }
+  const i = repNodeAt(n.rnInner)
+  return i is RRecord || i is RList || i is RMap || i is RClosure
+}
+
+// Whether rep `r` is `boolean | null` (discipline 2): the i32 0 or 1, or the sentinel 2.
+export function boolNullable(r: i32): boolean {
+  const n = repNodeAt(r)
+  return n is RNullable && n.rnDisc == 2 && repPrim(n.rnInner) == "bool"
+}
+
+// Whether rep `r` is a nullable boxed as a union is (discipline 4): `{tag, payload}`.
+export function boxedNullable(r: i32): boolean {
+  const n = repNodeAt(r)
+  return n is RNullable && n.rnDisc == 4
+}
+
+// Whether rep `r` is held as a union box: a box, or a boxed nullable.
+export function heldAsBox(r: i32): boolean {
+  return repNodeAt(r) is RBox || boxedNullable(r)
+}
+
+// Whether null-test arm `arm` tests a value at rep `vr`: the builder checks it before it builds an
+// `RNulTest`, and the verifier checks the node's `ntArm` by it; an arm no `RNulTest` takes fits none.
+export function nulTestArmFits(arm: NulTestArm, vr: i32): boolean {
+  return match arm {
+    "atom" => atomNullable(vr)
+    "bool" => boolNullable(vr)
+    "nulStr" => strNullable(vr)
+    // A `const` holding a record of members reads as that record (`holderRecordSigs`).
+    "nullRef" => strNullable(vr) || refNullable(vr) || repNodeAt(vr) is RRecord
+    "boxTag" => heldAsBox(vr)
+    "nnfold" | "nulfold" | "nullty" | "optChain" | "mapHas" | "instMap" | "none" => false
+  }
+}
+
+// The null test a nullable value at rep `vr` takes by its discipline: a ref's or string's
+// `ref.is_null`, a boolean's or atom's sentinel, a union box's tag; "none" for a rep with none.
+export function repNulTestArm(vr: i32): NulTestArm {
+  const n = repNodeAt(vr)
+  if n is RBox { return "boxTag" }
+  if !(n is RNullable) { return "none" }
+  return if n.rnDisc == 1 { "nullRef" } else if n.rnDisc == 2 { "bool" } else if n.rnDisc == 3 { "atom" } else if n.rnDisc == 4 { "boxTag" } else { "none" }
+}

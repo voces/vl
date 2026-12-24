@@ -43,7 +43,7 @@ and read everywhere a value is built, moved or declared.
    takes that arm's node (`compiler/emit_rep.vl:repNarrowArmOf`). So, outside the class the gaps
    name, two types with one rep share one heap. Two reps on one heap are allowed, and a delivery
    between them is a retag that writes no bytes, admitted on that heap by one check
-   (`compiler/ir.vl:recordRetag`): plain pairs whose fields lower alike by name, and variant pairs
+   (`compiler/ir_reps.vl:recordRetag`): plain pairs whose fields lower alike by name, and variant pairs
    with the same field names and nodes, a `null` unit standing over its nullable. A `null`-unit
    value carries no null of its own, so where it is asked at the unit and its destination has a null
    of its own (a box's tag, a string's, an atom's or a bool's sentinel), it is written at that
@@ -103,7 +103,7 @@ and read everywhere a value is built, moved or declared.
 - `compiler/ir_verify.vl:irVerify` (rules on closed reps, rep agreement and types against reps),
   run on every unit after its last IR pass; `compiler/ir_build.vl:verifyIce` turns a break into an
   internal error at the unit.
-- `compiler/emit_rep.vl:repRecordHeapCheck`, asked by every `compiler/ir.vl:recHeapOf`: two record
+- `compiler/emit_rep.vl:repRecordHeapCheck`, asked by every `compiler/ir_reps.vl:recHeapOf`: two record
   types that share a node and are stored on two heaps, outside the function-storage class, fail
   the compile as an internal error. It fires only where a program shares such a node, not when a
   heap-fact arm is added, and it does not look inside a record that holds a function.

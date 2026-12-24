@@ -73,7 +73,7 @@ A new producer's output depending on a checker type, a syntax node or an earlier
 ## Interface
 
 - **Producer of the notes:** the caller, through `compiler/ir_rep_store.vl:repStoreNote`.
-- **Readers:** `compiler/ir.vl:recHeapOf`, `compiler/ir_eq.vl` (`eqRepKind`, `listRepHeaps`), the
+- **Readers:** `compiler/ir_reps.vl:recHeapOf`, `compiler/ir_eq.vl` (`eqRepKind`, `listRepHeaps`), the
   lowering's local types and field, element and record writers, and the verifier's `rawAt` and
   `storedRetagFits`.
 - **`IrFn.irUnit`** marks a unit, and `gHelpsOnAsk` a module of them, whose helpers and globals are
