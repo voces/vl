@@ -54,6 +54,11 @@ need not name. An arm site's frame has a type with no row, so its rep names it.
 
 ## Interface
 
+- **Facts.** What the plan and the scan ask beside the IR is one record,
+  `compiler/ir_rec_writes.vl:RecFacts`: which functions only direct calls reach, which heap extends
+  which, where each record rep keeps its fields, and which module variables may be split.
+  `compiler/ir_rec_facts.vl:recFactsOf` fills it for a checked program. A rep, function or
+  variable it does not name stays whole.
 - **A parameter** takes the fields when every use of it reads a field, or passes it to a parameter
   that does. A function takes at most 128 parameters this way.
 - **A result** is up to 8 numbers. A caller that needs the whole record makes it from the fields.
