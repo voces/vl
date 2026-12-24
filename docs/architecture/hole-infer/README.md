@@ -157,17 +157,16 @@ of its holes.
    tested record's fields. Each pin answers the face as the concrete test does
    (`compiler/check_narrow_flow.vl:isThenFaceTy`), and so does the reachability of a guarded return
    (`HD_GALT`) and of a then-arm a call's body walk skips (`pinPassesTest`). So `u`, `[u]` and
-   `{ v: u }` read the pin's member that passes by its fields' values, as the annotated spelling
-   does.
+   `{ v: u }` read the pin's member that passes by its fields' values, as annotated.
 3. **Return inference.** An un-annotated return is inferred from the checked body's returns. A
    recursion group settles by a fixpoint: its members settle, and those a cycle break left tentative
    settle again until no fewer remain. A member is closed on itself once
    (`compiler/check_self_held.vl:tyKnot`), at the record, union or function holding its calls' read
-   result: where two rounds running hold all of it, or where they nest over twice as many new layers
-   as they build places (`builtPlaces`), which a chain of stages never does. It is refused where
-   none holds it or a round moves it again. A join term evaluated at a binding
-   (`compiler/check_relate_core.vl:joinTermAt`) is cut where it meets itself under its own leaves,
-   keyed by the term's row, and no memo keeps that answer.
+   result: where a round holds all of it and builds at no new place (`builtPlaces`), or its rounds
+   nest over twice as many layers as they built places. A chain of tagged stages builds at a new one
+   each round. It is refused where none holds it or a round moves it again. A join term evaluated at
+   a binding (`compiler/check_relate_core.vl:joinTermAt`) is cut where it meets itself under its own
+   leaves, keyed by the term's row, and no memo keeps that answer.
 4. **At each call.** The solver instantiates the scheme with fresh variables, unifies each
    parameter with its argument's type, and solves the bounds in body order (rows by width
    subtyping, arrows against the argument's function type or each member of its set at the call
@@ -341,8 +340,8 @@ Partial. Other deciders than the one solver walk answer part of a hole's type. S
 `if` whose arms repeat arithmetic, in a group of three, costs a multiple per arm; so does each
 lambda a group rotates. A part read off another member's pending result stays an error. A result
 holding itself in a part only, or moved once closed, is refused though a finite type may exist; one
-whose branches rotate many fields can take minutes. Known cases: `grep -rl "^// Mechanism:
-hole-infer$" tests/cases/known`.
+whose branches rotate many fields can take minutes.
+Known cases: `grep -rl "^// Mechanism: hole-infer$" tests/cases/known`.
 
 ## Open questions
 
