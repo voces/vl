@@ -103,12 +103,9 @@ type Program = {
   offered: boolean[],
   // Whether `q` comes as its two fields.
   split: boolean,
-  // Whether a list of `P` holds its records' fields in one list of numbers.
-  flat: boolean,
   // Whether `N`, and each called function's parameter and result, is an `i64`.
   wide: boolean,
   wideCalls: boolean[],
-  optimized: boolean,
   // Whether the field of `O` is a `boolean`, or a number.
   bools: boolean,
   // Whether `U`, held on the heap type of `T = { a: i32, b: i32[] }`, has a `boolean[]` instead.
@@ -251,9 +248,11 @@ function open(w: Program) {
       ],
       umGlobals: [...globals, "ab"],
       umSlots: [],
+      umExports: [],
+      umHostGlobals: [],
       umIntText: if w.role < 0 { -1 } else { funcs.indexOf(DIGITS[w.role]) },
       umMapDeletes: w.deletes,
-      umOptimized: w.optimized,
+      umOptimized: false,
     },
   )
   for i in 0 until w.others {
@@ -403,10 +402,8 @@ let W: Program = {
   bodies: [],
   offered: [],
   split: false,
-  flat: false,
   wide: false,
   wideCalls: [],
-  optimized: false,
   bools: false,
   twin: false,
   deep: false,
@@ -450,23 +447,16 @@ function doubled(): Opnd {
 function total(e: Ex, x: Opnd, y: Opnd): Opnd {
   const walk = e.op == "walk"
   // Two records pushed onto a list and summed; a walk of a map's entries looks for deleted ones.
-  const l = local(if W.flat { R.flat } else { R.ps })
-  set(l, empty(if W.flat { R.flat } else { R.ps }))
-  for v in [x, y] {
-    if W.flat {
-      push(l, v)
-      push(l, k(e.n))
-    } else {
-      push(l, rec(R.p, v, k(e.n)))
-    }
-  }
+  const l = local(R.ps)
+  set(l, empty(R.ps))
+  for v in [x, y] { push(l, rec(R.p, v, k(e.n))) }
   const sum = local(R.i)
   const i = local(R.i)
   each(
     i,
     l,
     body(() => {
-      const e = if W.flat { elem(R.i, l, ovOf(i)) } else { field(R.i, elem(R.p, l, ovOf(i)), 0) }
+      const e = field(R.i, elem(R.p, l, ovOf(i)), 0)
       const more = kept(add(ovOf(sum), e))
       if W.deletes && walk {
         stmt(
@@ -738,9 +728,7 @@ function offers(store: UnitStore) {
       expect(unitMake(store, f, n).kuWhy).toEqual("")
     }
     const took = W.offered[i] && unitOffer(store, f, n)
-    expect(took).toEqual(
-      W.offered[i] && !W.optimized && (i < 2 || W.offered[0]),
-    )
+    expect(took).toEqual(W.offered[i] && (i < 2 || W.offered[0]))
   }
 }
 function calls(name: string): UnitCallee {
@@ -817,7 +805,7 @@ function needs(e: Ex): UnitNeeds {
     { usType: "i64", usRep: R.l },
     { usType: "P", usRep: R.p },
     { usType: "P[]", usRep: R.ps },
-    { usType: "flat P[]", usRep: R.flat },
+    { usType: "i32[]", usRep: R.flat },
   ]
   if uses(e, "rem", -1) { storage.push({ usType: "f64", usRep: R.d }) }
   if uses(e, "wide", -1) { storage.push({ usType: "N", usRep: R.n }) }
@@ -859,7 +847,6 @@ function needs(e: Ex): UnitNeeds {
       },
     )
   }
-  const listed = uses(e, "list", -1) || uses(e, "walk", -1)
   return {
     unDigest: shown(e),
     unMapDeletes: W.deletes && uses(e, "walk", -1),
@@ -869,19 +856,17 @@ function needs(e: Ex): UnitNeeds {
     unGlobals: if uses(e, "text", -1) { [{ usType: "ab", usRep: R.s }] } else { [] },
     unTypes: [],
     unCallees: callees,
-    unFields: if W.split { ["q"] } else { [] },
-    unFlat: if W.flat && listed { ["P[]"] } else { [] },
   }
 }
 
 // ── one thing changed ──
 
-const CHANGES = 15
+const CHANGES = 13
 const EDIT = 7
 const ROLE = 11
-const HALTS = 12
-const OFFERS = 13
-const NOTHING = 14
+const HALTS = 3
+const OFFERS = 6
+const NOTHING = 12
 // Which function gives digits, and how many prints there are, in a program that has what `e` asks for.
 function roleFor(e: Ex): i32 {
   return if uses(e, "join", -1) { rnd(2) } else { rnd(3) - 1 }
@@ -894,7 +879,6 @@ function printsFor(e: Ex): i32 {
 function changed(w: Program, e: Ex, what: i32): Program {
   const at = rnd(3)
   const flips = (i: i32, op: string) => what == i || !uses(e, op, -1) && rnd(2) == 0
-  const listed = uses(e, "list", -1) || uses(e, "walk", -1)
   return {
     // Every map's type says whether maps lose entries.
     deletes: w.deletes != (flips(0, "walk") && (what == 0 || !uses(e, "maps", -1))),
@@ -905,13 +889,11 @@ function changed(w: Program, e: Ex, what: i32): Program {
       (i) => w.offered[i] != (what == OFFERS && i == at || !copies(e, i) && rnd(2) == 0),
     ),
     split: w.split != (what == 2),
-    flat: w.flat != (what == 3 || !listed && rnd(2) == 0),
     wide: w.wide
       != (what == 4 || !uses(e, "wide", -1) && !uses(e, "copy", 1) && rnd(2) == 0),
     wideCalls: [0, 1, 2].map(
       (i) => w.wideCalls[i] != (what == 5 && i == at || !uses(e, "call", i) && rnd(2) == 0),
     ),
-    optimized: w.optimized != (what == 6),
     bools: w.bools != flips(8, "null"),
     twin: w.twin != flips(9, "twin"),
     deep: w.deep != flips(10, "rec"),
@@ -936,13 +918,11 @@ function blindKey(store: UnitStore, n: UnitNeeds, what: i32): string {
     unGlobals: n.unGlobals,
     unTypes: n.unTypes,
     unCallees: if what == 5 { [] } else if what == 1 || what == OFFERS { n.unCallees.filter((c) => !COPIED.includes(c.ulName)) } else { n.unCallees },
-    unFields: if what == 2 { [] } else { n.unFields },
-    unFlat: if what == 3 { [] } else { n.unFlat },
   }
   const key = unitKey(store, m)
   if what == ROLE { return key.split("1:I").join("0:") }
   if what == HALTS { return key.split("1:N").join("0:") }
-  return if what == 6 { key.split("1:O").join("0:") } else { key }
+  return key
 }
 
 // Unit `u` linked as a module's only one: its code, then all it asks for.
@@ -980,10 +960,8 @@ it("uses kept code exactly where a fresh build gives the same", () => {
       bodies: [rnd(9), rnd(9), rnd(9)],
       offered: [rnd(4) > 0, rnd(4) > 0, rnd(4) > 0],
       split: rnd(2) == 0,
-      flat: rnd(2) == 0,
       wide: rnd(2) == 0,
       wideCalls: [rnd(2) == 0, rnd(2) == 0, rnd(2) == 0],
-      optimized: rnd(2) == 0,
       bools: rnd(2) == 0,
       twin: rnd(2) == 0,
       deep: rnd(2) == 0,
@@ -1052,10 +1030,8 @@ function basic(prints: i32, role: i32): Program {
     bodies: [0, 0, 0],
     offered: [false, false, false],
     split: false,
-    flat: false,
     wide: false,
     wideCalls: [false, false, false],
-    optimized: false,
     bools: false,
     twin: false,
     deep: false,
@@ -1245,6 +1221,8 @@ function bare(funcs: string[]): UnitModule {
     umFuncs: funcs,
     umGlobals: ["g"],
     umSlots: ["f"],
+    umExports: [],
+    umHostGlobals: [],
     umIntText: -1,
     umMapDeletes: false,
     umOptimized: false,
@@ -1290,8 +1268,6 @@ function plain(ret: i32, rows: i32[], more: (n: UnitNeeds) => void): UnitNeeds {
     unGlobals: [],
     unTypes: [],
     unCallees: [],
-    unFields: [],
-    unFlat: [],
   }
   for r in rows { n.unStorage.push({ usType: "T", usRep: r }) }
   more(n)
@@ -1511,6 +1487,8 @@ it("stops a module where two things have one name", () => {
         umFuncs: funcs,
         umGlobals: globals,
         umSlots: slots,
+        umExports: [],
+        umHostGlobals: [],
         umIntText: -1,
         umMapDeletes: false,
         umOptimized: false,
