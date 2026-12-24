@@ -1,0 +1,394 @@
+// Written types in `compiler/core/annotations.vl`, read from parsed programs.
+
+import { expect, it } from "std:test"
+import { join, startsWith } from "std:str"
+import {
+  LetDecl,
+  P,
+  Program,
+  TypeDecl,
+  UnionDecl,
+  declBoundOf,
+  declGpParamsOf,
+  nodeAt,
+  tsReset,
+} from "../../../compiler/ast"
+import { parseProgram } from "../../../compiler/parser"
+import { vcLoadToks } from "../../../compiler/tok_load"
+import {
+  I32,
+  Problem,
+  Types,
+  UNASKED,
+  VOID,
+  newTypes,
+} from "../../../compiler/core/table"
+import { same, shapeOf, showType } from "../../../compiler/core/shapes"
+import { funcOf, listOf } from "../../../compiler/core/types"
+import {
+  Names,
+  newReading,
+  typeOfAnnotation,
+  typeOfDecl,
+} from "../../../compiler/core/annotations"
+
+type Read = {
+  ts: Types,
+  problems: Problem[],
+  vars: {[string]: i32},
+  names: Names,
+}
+
+// The types the variables of `src` are written at, by name.
+function readTypes(src: string): Read {
+  P.toks = []
+  P.nodes = []
+  P.diags = []
+  P.pos = 0
+  tsReset()
+  vcLoadToks(src)
+  const root = nodeAt(parseProgram())
+  const ts = newTypes()
+  const names: Names = {
+    decls: Map(),
+    valueType: (_op, _args) => listOf(ts, I32, false),
+  }
+  const problems: Problem[] = []
+  const reading = newReading()
+  const vars: {[string]: i32} = Map()
+  const stmts = if root is Program { root.progStmts } else { [] }
+  for s in stmts {
+    const n = nodeAt(s)
+    let name = ""
+    if n is TypeDecl { name = n.tdName }
+    if n is UnionDecl { name = n.udName }
+    if name == "" { continue }
+    const params = declGpParamsOf(s)
+    if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
+    names.decls[name] = { key: "m#" + name, node: s, params, names }
+  }
+  for _name, decl in names.decls {
+    if declBoundOf(decl.node) >= 0 { continue }
+    typeOfDecl(
+      ts,
+      decl,
+      decl.params.map((_p) => UNASKED),
+      { names, vars: Map(), problems, reading },
+    )
+  }
+  for s in stmts {
+    const n = nodeAt(s)
+    if n is LetDecl && n.letType >= 0 {
+      vars[n.letName] = typeOfAnnotation(
+        ts,
+        n.letType,
+        { names, vars: Map(), problems, reading },
+      )
+    }
+  }
+  expect(P.diags.length).toEqual(0)
+  return { ts, problems, vars, names }
+}
+
+function typeIn(r: Read, name: string): i32 { return r.vars[name] ?? -1 }
+
+// The one type in `src`, printed with its names opened.
+function shown(src: string): string {
+  const r = readTypes(src)
+  expect(r.problems.map((p) => p.text).join("; ")).toEqual("")
+  return showType(r.ts, shapeOf(r.ts, typeIn(r, "x")))
+}
+
+// What is wrong with the types in `src`.
+function wrong(src: string): string {
+  return readTypes(src).problems.map((p) => p.text).join("; ")
+}
+
+function sameIn(src: string): boolean {
+  const r = readTypes(src)
+  expect(r.problems.length).toEqual(0)
+  return same(r.ts, typeIn(r, "x"), typeIn(r, "y"))
+}
+
+it("reads every spelling", () => {
+  expect(shown("let x: i32[] = []")).toEqual("i32[]")
+  expect(shown("let x: readonly i32[][] = []")).toEqual("readonly i32[][]")
+  expect(shown("let x: (readonly i32[])[] = []")).toEqual("(readonly i32[])[]")
+  expect(shown("let x: {[string]: i32 | null} = Map()")).toEqual(
+    "{[string]: i32 | null}",
+  )
+  expect(shown("let x: Map<i64, f64> = Map()")).toEqual("{[i64]: f64}")
+  expect(shown("let x: Set<string> = Set()")).toEqual("Set<string>")
+  expect(shown("let x: readonly Set<string> = Set()")).toEqual(
+    "readonly Set<string>",
+  )
+  expect(shown("let x: { b: i32, a: \"q\\\"\\u{41}\" } = 1")).toEqual(
+    "{a: \"q\"A\", b: i32}",
+  )
+  expect(shown("let x: (i32, s: string) => void = 1")).toEqual(
+    "(i32, string) => void",
+  )
+  expect(shown("let x: () => never = 1")).toEqual("() => never")
+  expect(shown("let x: 0x1F | 9999999999 = 1")).toEqual("31 | 9999999999")
+  expect(shown("let x: u8[] = []")).toEqual("u8[]")
+})
+
+it("T10.1: an alias is the type it names", () => {
+  expect(
+    sameIn(
+      "type A = i32[]\ntype B = A | null\nlet x: B = 1\nlet y: i32[] | null = 1",
+    ),
+  ).toEqual(
+    true,
+  )
+})
+
+it("T10.2: a nominal type is its own, at each argument", () => {
+  expect(sameIn("type N = new i32\nlet x: N = 1\nlet y: i32 = 1")).toEqual(
+    false,
+  )
+  const h = "type H<T> = new i32\nlet x: H<string> = 1\nlet y: H<"
+  expect(sameIn(h + "string> = 1")).toEqual(true)
+  expect(sameIn(h + "i32> = 1")).toEqual(false)
+})
+
+it("T10.2: a union has no nominal type beside its base", () => {
+  expect(wrong("type N = new i32\nlet x: N | i32 = 1")).toEqual(
+    "`i32` and `N` are the same at run time, so no test can tell them apart in one union",
+  )
+  expect(
+    wrong("type H<T> = new i32\ntype U = H<string> | H<i32>\nlet x: U = 1"),
+  ).toEqual(
+    "`H<string>` and `H<i32>` are the same at run time, so no test can tell them apart in one union",
+  )
+  expect(wrong("type N = new i32\nlet x: N | i64 = 1")).toEqual("")
+})
+
+it("T9.4: a generic alias is its body at the arguments", () => {
+  expect(shown("type P<A, B> = { a: A, b: B[] }\nlet x: P<i32, string> = 1")).toEqual(
+    "{a: i32, b: string[]}",
+  )
+  // Two instances that name each other.
+  expect(
+    sameIn(
+      "type P<A, B> = { a: A, b: P<B, A> | null }\nlet x: P<i32, i32> = 1\ntype Q = { a: i32, b: Q | null }\nlet y: Q = 1",
+    ),
+  ).toEqual(
+    true,
+  )
+})
+
+it("reads recursive declarations in any order", () => {
+  expect(
+    sameIn(
+      "type A = { b: B[] }\ntype B = { a: A | null }\nlet x: A = 1\nlet y: { b: { a: A | null }[] } = 1",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(
+    sameIn("type L = { next: readonly L | null }\nlet x: L = 1\nlet y: L = 1"),
+  ).toEqual(
+    true,
+  )
+})
+
+it("refuses a type that is a member of itself, or never ends", () => {
+  expect(
+    wrong("type A = A | null\nlet x: A = 1").startsWith(
+      "this type is a member of itself",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(
+    wrong("type A = new B\ntype B = new A\nlet x: A = 1").startsWith(
+      "this type is a member of itself",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(
+    wrong("type A = { x: i32 } & A\nlet x: A = 1").startsWith(
+      "this type is a member of itself",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(wrong("type P<T> = { n: P<T[]> | null }\nlet x: P<i32> = 1")).toEqual(
+    "each instance of `P` needs a larger one, so they never end",
+  )
+  expect(
+    wrong(
+      "type P<T> = { n: Q<T> | null }\ntype Q<U> = { p: P<{ u: U }>[] }\nlet x: P<i32> = 1",
+    ),
+  ).toEqual(
+    "each instance of `P` needs a larger one, so they never end; each instance of `Q` needs a larger one, so they never end",
+  )
+})
+
+it("T3.5: `&` keeps what both hold", () => {
+  expect(shown("let x: { a: i32 } & { b: string } = 1")).toEqual(
+    "{a: i32, b: string}",
+  )
+  expect(shown("let x: { a: i32 | string } & { a: i32 | null } = 1")).toEqual(
+    "{a: i32}",
+  )
+  expect(shown("let x: (\"a\" | \"b\" | \"c\") & (\"b\" | \"c\" | \"d\") = 1")).toEqual(
+    "\"b\" | \"c\"",
+  )
+  expect(
+    shown("let x: ({ k: \"a\" } | { k: \"b\", w: i32 }) & { k: \"b\" } = 1"),
+  ).toEqual(
+    "{k: \"b\", w: i32}",
+  )
+  expect(shown("let x: 5 & i32 = 1")).toEqual("5")
+  expect(shown("let x: (0 | 1 | 2) & !2 = 1")).toEqual("0 | 1")
+  expect(shown("let x: readonly i32[] & i32[] = 1")).toEqual("i32[]")
+  expect(wrong("let x: i32 & string = 1")).toEqual(
+    "no value has all of these types",
+  )
+  expect(wrong("let x: { k: \"a\" } & { k: \"b\" } = 1")).toEqual(
+    "no value has all of these types",
+  )
+})
+
+it("T3.5: `&` reads through recursive types", () => {
+  expect(
+    sameIn(
+      "type A = { x: i32 } & B\ntype B = { y: A | null }\nlet x: A = 1\ntype C = { x: i32, y: C | null }\nlet y: C = 1",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(
+    sameIn(
+      "type A = { n: A | null, x: i32 }\ntype B = { n: B | null, y: i32 }\nlet x: A & B = 1\ntype C = { n: C | null, x: i32, y: i32 }\nlet y: C = 1",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(
+    sameIn(
+      "type A = { n: A | null, x: i32 } & { n: B | null }\ntype B = { n: B | null, y: i32 }\nlet x: A = 1\nlet y: { n: (A & B) | null, x: i32 } = 1",
+    ),
+  ).toEqual(
+    true,
+  )
+})
+
+it("T3.5: a negation only narrows", () => {
+  expect(
+    wrong("let x: !string = 1").startsWith("`!T` says what a value is not"),
+  ).toEqual(
+    true,
+  )
+  expect(
+    wrong("let x: !string & !i32 = 1").startsWith("`!T` says what a value is not"),
+  ).toEqual(
+    true,
+  )
+  expect(wrong("let x: string & !\"a\" = 1")).toEqual(
+    "`string` without `\"a\"` is not a type that can be written",
+  )
+})
+
+it("T4.9: `readonly` marks a container's slots or a record's fields", () => {
+  expect(shown("type R = { a: i32, b: string }\nlet x: readonly R = 1")).toEqual(
+    "{readonly a: i32, readonly b: string}",
+  )
+  expect(shown("type L = i32[]\nlet x: readonly L = 1")).toEqual(
+    "readonly i32[]",
+  )
+  expect(wrong("let x: (readonly i32)[] = 1")).toEqual(
+    "`readonly i32`: `readonly` describes a list, a map, a set or a record",
+  )
+})
+
+it("T4.8: a flat record keeps its field order and takes widths", () => {
+  const f = "flat type F = { y: i32, x: u8 }\n"
+  expect(shown(f + "let x: F = 1")).toEqual("{y: i32, x: u8}")
+  expect(
+    sameIn(f + "flat type G = { y: i32, x: u8 }\nlet x: F = 1\nlet y: G = 1"),
+  ).toEqual(
+    false,
+  )
+  expect(wrong(f + "flat type H = { f: F, s: string }\nlet x: H = 1")).toEqual(
+    "`string` has no width in bytes, so a `flat` record cannot have it in a field",
+  )
+  expect(wrong("flat type H = { size: i32 }\nlet x: H = 1")).toEqual(
+    "a `flat` record has no field `size`",
+  )
+})
+
+it("T11: `typeof` is the type its operand has", () => {
+  expect(shown("const v = 1\nlet x: typeof v[] = 1")).toEqual("i32[][]")
+  expect(shown("const v = 1\nlet x: readonly typeof v = 1")).toEqual(
+    "readonly i32[]",
+  )
+})
+
+it("names what is wrong with a name", () => {
+  expect(wrong("let x: Nope = 1")).toEqual("unknown type `Nope`")
+  expect(wrong("type L<T> = T[]\nlet x: L = 1")).toEqual(
+    "`L` takes 1 type arguments, and here it has 0",
+  )
+  expect(wrong("let x: Map<i32> = 1")).toEqual(
+    "`Map` takes 2 type arguments, and here it has 1",
+  )
+  expect(
+    wrong("type S = { toString(): string }\nlet x: S = 1").startsWith(
+      "`S` constrains a type parameter",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(wrong("let x: u8 = 1").startsWith("`u8` is a storage type")).toEqual(
+    true,
+  )
+  expect(wrong("let x: { a: i32, a: i32 } = 1")).toEqual(
+    "field `a` is declared twice in this record type",
+  )
+  expect(wrong("let x: void[] = 1")).toEqual("`void` has no value")
+  expect(wrong("let x: 1.5 = 1").startsWith("a float literal is not a type")).toEqual(
+    true,
+  )
+  expect(wrong("let x: 0xFFFFFFFFFFFFFFFF = 1")).toEqual(
+    "`0xFFFFFFFFFFFFFFFF` does not fit an `i64`",
+  )
+})
+
+it("a declaration's problems are its own, whoever names it first", () => {
+  const src = "type P<T> = { a: T, b: T }\ntype A = A | null\ntype B = { x: readonly A }\ntype K<T> = Set<T>\n"
+  const r = readTypes(
+    src + "let x: A = 1\nlet y: B = 1\nlet z: K<() => void> = 1",
+  )
+  const texts = r.problems.map((p) => p.text.slice(0, 27))
+  expect(texts.join("; ")).toEqual(
+    "this type is a member of it; `() => void` cannot be the ",
+  )
+  const pair = typeOfDecl(
+    r.ts,
+    r.names.decls["P"]!,
+    [I32],
+    {
+      names: r.names,
+      vars: Map(),
+      problems: [],
+      reading: newReading(),
+    },
+  )
+  expect(showType(r.ts, shapeOf(r.ts, pair))).toEqual("{a: i32, b: i32}")
+  // A second module that names the types hears only of what it wrote itself.
+  const other: Problem[] = []
+  for name in ["A", "K"] {
+    const args = if name == "K" { [funcOf(r.ts, [], [], VOID)] } else { [] }
+    typeOfDecl(
+      r.ts,
+      r.names.decls[name]!,
+      args,
+      { names: r.names, vars: Map(), problems: other, reading: newReading() },
+    )
+  }
+  expect(other.length).toEqual(2)
+})

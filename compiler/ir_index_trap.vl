@@ -1,4 +1,4 @@
-// A list access's bounds check, and what a failing one leaves the host (diagnostics.md D6.5).
+// A list or string access's bounds check, and what a failing one leaves the host (diagnostics.md D6.5).
 // `__index_fail__(index, length)` stores both in two mutable i32 globals, exported as
 // `__vl_trap_index__` and `__vl_trap_length__`; a length of -1 says no index failed. The print
 // scan notes a program that can fail an index, and only its module has the helper and the globals.
@@ -8,6 +8,7 @@ import {
   GLOBAL_MUT,
   arrayGetRaw,
   emitFail,
+  fbArrayGet,
   fbCall,
   fbEnd,
   fbGlobalGet,
@@ -18,11 +19,17 @@ import {
   fbLocalGet,
   fbLocalSet,
   fbSelect,
+  fbStrBack,
+  fbStrLen,
+  fbStrStart,
   fbStructGet,
   fbUnreachable,
   idxGuardTake,
   listBackOfWrap,
   listIdxStash,
+  pushStrHdrEnd,
+  stashStrRecvIdx,
+  strHdrSlot,
   wBytes,
   wName,
   wTarget,
@@ -37,16 +44,20 @@ import {
   gSynthBase,
   gSynthInit,
   gSynthKind,
+  helpUtf8DecFn,
+  listIdxScratchBase,
+  sBackTy,
   synthGlobalIdx,
 } from "./emit_state"
 import { Call, Index, Member, Node, nodeAt } from "./ast"
-import { RMap, RPrim, repNodeAt } from "./emit_rep"
+import { repNodeAt } from "./emit_rep"
+import { RMap } from "./rep_node"
 import { repAt } from "./ir_rep"
 
 // The synthetic-global kind of the pair.
 const SYNTH_IDX_FAIL = 8
 
-// Whether the program can fail a list index, the helper's index and the first global's, -1 until
+// Whether the program can fail an index, the helper's index and the first global's, -1 until
 // assigned.
 let idxFailNeeded = false
 let idxFailHelper = -1
@@ -59,23 +70,23 @@ export function idxFailReset() {
   idxFailAt = -1
 }
 
-// Whether node `n` calls a `.map`, whose callback may shorten the list it reads.
-function isMapCall(n: Node): boolean {
+// Whether node `n` calls a `.map`, whose callback may shorten the list it reads, or a
+// string's checked read by name.
+function isIndexingCall(n: Node): boolean {
   if !(n is Call) || n.callFn < 0 { return false }
   const f = nodeAt(n.callFn)
-  return f is Member && f.memProp == "map"
+  return f is Member
+    && (f.memProp == "map" || f.memProp == "cpAt" || f.memProp == "charCodeAt")
 }
 
-// Whether node `n` indexes a value that may be a list: a string's or a map's own read is not one.
-function isListIndex(n: Node): boolean {
-  if !(n is Index) { return false }
-  const r = repNodeAt(repAt(n.idxArr, -1))
-  return !(r is RMap) && !(r is RPrim)
+// Whether node `n` indexes a list or a string: a map's own read is not one.
+function isCheckedIndex(n: Node): boolean {
+  return n is Index && !(repNodeAt(repAt(n.idxArr, -1)) is RMap)
 }
 
 // Notes node `n` when it can fail an index. `emitListIdxTrapOf` refuses a check no note covers.
 export function idxFailNote(n: Node) {
-  idxFailNeeded = idxFailNeeded || isListIndex(n) || isMapCall(n)
+  idxFailNeeded = idxFailNeeded || isCheckedIndex(n) || isIndexingCall(n)
 }
 
 // The helper's function index, or -1 when the module has none.
@@ -160,7 +171,7 @@ export function idxFailExports() {
 // The pair's `.d.ts` members.
 export function idxFailDts(): string {
   if !idxFailNeeded { return "" }
-  return "  /** After a call traps on a list index: that index, and the list's length, else -1. */\n"
+  return "  /** After a call traps on an index: that index, and the length it was checked against, else -1. */\n"
     + "  __vl_trap_index__: WebAssembly.Global;\n  __vl_trap_length__: WebAssembly.Global;\n"
 }
 
@@ -233,4 +244,74 @@ export function emitListIdxTrapOf(
   fbCall(idxFailHelper)
   if g >= 0 { arrayGetRaw(back) }
   return fbUnreachable()
+}
+
+// Checks byte `ix` of a string against the string's length, then leaves [backing, offset],
+// `offset` being `start + ix`. The header is in locals `hdr` (backing, start, len), or in the one
+// local `hs` when `hdr` is []. The backing outlives a view of it, so the check is the view's own.
+function emitStrIdxGuard(hdr: i32[], hs: i32, ix: i32) {
+  fbLocalGet(ix)
+  pushStrLen(hdr, hs)
+  fbI32Bin(79) // 0x4f i32.ge_u
+  fbIf(64)
+  if idxFailHelper < 0 {
+    return emitFail(
+      "a string access may fail in a module that reserved no `__index_fail__`",
+    )
+  }
+  if gOptimized == 0 { pushStrBacking(hdr, hs) }
+  fbLocalGet(ix)
+  pushStrLen(hdr, hs)
+  fbCall(idxFailHelper)
+  if gOptimized == 0 {
+    fbI32Const(-1)
+    fbI32Bin(114) // 0x72 i32.or, over the 0 the helper answers
+    fbArrayGet(sBackTy())
+  }
+  fbUnreachable()
+  fbEnd()
+  pushStrBacking(hdr, hs)
+  if hdr.length == 3 {
+    fbLocalGet(hdr[1])
+  } else {
+    fbLocalGet(hs)
+    fbStrStart()
+  }
+  fbLocalGet(ix)
+  return fbI32Bin(106) // 0x6a i32.add
+}
+
+function pushStrBacking(hdr: i32[], hs: i32) {
+  if hdr.length == 3 { return fbLocalGet(hdr[0]) }
+  fbLocalGet(hs)
+  return fbStrBack()
+}
+
+function pushStrLen(hdr: i32[], hs: i32) {
+  if hdr.length == 3 { return fbLocalGet(hdr[2]) }
+  fbLocalGet(hs)
+  return fbStrLen()
+}
+
+// The half after the operands of a string `s[i]`: the check, over a header held in locals `hdr`
+// (a loop hoist row's or a split view's) or, with [], the receiver's; then the byte.
+export function rawStrGetTail(hdr: i32[]): i32 {
+  const hs = if hdr.length == 3 { -1 } else { strHdrSlot() }
+  const ix = listIdxStash(hs)
+  if hs >= 0 { fbLocalSet(hs) }
+  emitStrIdxGuard(hdr, hs, ix)
+  fbArrayGet(sBackTy())
+  return 0
+}
+
+// After `s.cpAt(i)`'s receiver and offset: the receiver stashed, its checked decode at the offset,
+// and the code point with the width dropped.
+export function strCpAtTail(): i32 {
+  const hs = stashStrRecvIdx()
+  emitStrIdxGuard([], hs, listIdxScratchBase)
+  pushStrHdrEnd(hs)
+  fbCall(helpUtf8DecFn())
+  fbI32Const(16777215) // 0x00ffffff: drop the width, keep the code point
+  fbI32Bin(113)        // 0x71 i32.and
+  return 0
 }

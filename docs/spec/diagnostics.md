@@ -583,7 +583,7 @@ failure with a reason returns a union of the result and the error. A trap is for
 | operation | rule |
 | --- | --- |
 | integer `/` or `%` by zero, and `MIN / -1` | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
-| a list index out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1) |
+| a list or string index out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1), [types.md §T1.7](types.md#t1-7) |
 | `as!` on a value that does not fit | [expressions.md §E8](expressions.md#e8) |
 | `x!` on `null` | [expressions.md §E8.8](expressions.md#e8-8) |
 | `panic(msg)`, `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
@@ -611,26 +611,27 @@ function f(a: i32): i32 { return a / 0 } // refused: division by zero
 > Why: The division never yields a value, so it is a bug whatever the dividend; legality must not
 > depend on whether the dividend is constant.
 
-<a id="d6-5"></a>**D6.5** A list index out of range traps with a reason in every build: `index 5 is outside a list of
-length 2`. `vl run` and `vl test` report it where they report the reasons of [D6.1](#d6-1).
+<a id="d6-5"></a>**D6.5** A list or string index out of range traps with a reason in every build: `index 5 is out of
+range for length 2`. `vl run` and `vl test` report it where they report the reasons of [D6.1](#d6-1).
 
-- **Exports.** The module needs no import for it. One that can fail a list index exports two mutable
-  `i32` globals: `__vl_trap_index__`, the index, and `__vl_trap_length__`, the list's length, which is
-  -1 when no index has failed.
+- **Exports.** The module needs no import for it. One that can fail an index exports two mutable `i32`
+  globals: `__vl_trap_index__`, the index, and `__vl_trap_length__`, the length of the list or, in
+  bytes, of the string. The length is -1 when no index has failed.
 - **Host.** A host reads them after a call fails, then sets the length back to -1. The module never
   resets it.
 
 ```vl
 function at(xs: i32[], i: i32): i32 { return xs[i] }
 print(at([7, 8], 1)) // prints 8
-print(at([7, 8], 5)) // traps: index 5 is outside a list of length 2
+function byteAt(s: string, i: i32): i32 { return s[i] }
+print(byteAt("hé", 2)) // prints 169
+print(at([7, 8], 5)) // traps: index 5 is out of range for length 2
 ```
 
-> Why: The index and the length usually are the bug. Most programs index a list, so an import would
-> make nearly every host supply one; an export costs a host that ignores it nothing.
+> Why: The index and the length usually are the bug. Most programs index a list or a string, so an
+> import would make nearly every host supply one; an export costs a host that ignores it nothing.
 
-> Status: partial: a string index out of range ([types.md §T1.7](types.md#t1-7)) traps with no reason of its own,
-> and `std:wasm` gives none for a guest whose start function fails.
+> Status: partial: `std:wasm` gives no reason for a guest whose start function fails.
 
 ## <a id="d7"></a>D7. Suppression
 

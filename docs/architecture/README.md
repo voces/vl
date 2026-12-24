@@ -120,6 +120,7 @@ line says how much.
 | mechanism | invariant | status |
 |---|---|---|
 | [`ty-canon`](ty-canon.md) | one structural type has one interned id and one canonical spelling | built |
+| [`core`](core/README.md) | what a type is, what fits where and what a join gives are functions of the types alone; only the table closed after the last module says how a slot is stored | partial |
 | [`hole-infer`](hole-infer/README.md) | an un-annotated parameter's type is solved from one constraint scheme over its body's demands and its call sites | partial |
 | [`inst`](inst/README.md) | a node's type at an instance is the template's type under the instance's substitution | partial |
 | [`fnrep`](fnrep/README.md) | every class of function-holding places joined by moves has exactly one representation | partial |

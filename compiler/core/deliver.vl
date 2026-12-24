@@ -1,0 +1,471 @@
+// How a value gets to a place: `deliver` turns what the types allow into what happens to the value.
+
+import { concat, every, includes, some } from "std:array"
+import {
+  F32,
+  F64,
+  I16,
+  I32,
+  I64,
+  I8,
+  NEVER,
+  NOTHING,
+  TypeNode,
+  Types,
+  U16,
+  U8,
+  UNASKED,
+  isContainer,
+  pairKey,
+  sortOf,
+  typeAt,
+} from "./table"
+import {
+  baseOf,
+  compareShapes,
+  literalBase,
+  membersOf,
+  same,
+  shapeMembers,
+  shapeOf,
+  structure,
+  unionOf,
+} from "./shapes"
+import { Field, isView, recordOf, seenAs, slotType } from "./types"
+import {
+  FITS,
+  GUARDED,
+  NO,
+  STORED_ONLY,
+  YES,
+  hides,
+  holdsExactly,
+  isNumber,
+  isRecord,
+  knownMembers,
+  mayFit,
+  numeralAlone,
+  numeralFits,
+  ownOf,
+  plainOf,
+  readAt,
+  stands,
+  tests,
+  wholeOf,
+  widens,
+} from "./fits"
+
+export type How = "asIs" // the place holds the value itself
+  | "convert" // a number, converted to a wider one
+  | "wrap" // a function, called through another type
+  | "build" // a literal, built at the place's type
+  | "each" // a union, each of its members in its own way
+  | "refused"
+
+export type Refusal = "none"
+  | "kind" // no value of the one type is one of the other
+  | "lossy" // a number the destination does not hold
+  | "container" // a container both sides may write, of another element type
+  | "stored" // a part the destination stores another way
+  | "readonly" // a read-only view, where the destination may write
+  | "missing" // a field the destination needs
+  | "proved" // a type only a test shows, which a later write can end
+  | "several" // more than one member takes the value, and its type picks none
+
+// What delivering a value does. `at` is the type the value has in its place. `guarded` says that a
+// part differs in type between the value and the place, or a member of it the value fits, so no
+// name may write that part. `checked` says that the place reads fields only a test found, so
+// whether it can take the value's layout is known at run time.
+export type Delivery = {
+  how: How,
+  at: i32,
+  guarded: boolean,
+  checked: boolean,
+  why: Refusal,
+}
+
+// Delivers a value of type `from` to a place of type `to`. `fresh` says the value is a literal
+// that nothing else holds.
+export function deliver(
+  ts: Types,
+  from: i32,
+  to: i32,
+  fresh: boolean,
+): Delivery {
+  return deliverIn(ts, from, slotType(ts, to), fresh, [])
+}
+
+// `under` holds the deliveries of elements that picked the containers this one is inside.
+function deliverIn(
+  ts: Types,
+  from: i32,
+  to: i32,
+  fresh: boolean,
+  under: i64[],
+): Delivery {
+  if same(ts, from, to) && !membersOf(ts, to).some((m) => isRecord(ts, m)) {
+    return done("asIs", to)
+  }
+  const ms = membersOf(ts, from)
+  const declared: i32[] = []
+  for m in ms {
+    for k in knownMembers(ts, m) { declared.push(shapeOf(ts, k)) }
+  }
+  const ds = ms.map((m) => land(ts, m, declared, to, fresh, under))
+  if ds.length == 1 { return ds[0] }
+  for d in ds {
+    if d.how == "refused" { return d }
+  }
+  return {
+    how: if ds.every((d) => d.how == "asIs") { "asIs" } else { "each" },
+    at: unionOf(ts, ds.map((d) => d.at)),
+    guarded: ds.some((d) => d.guarded),
+    checked: ds.some((d) => d.checked),
+    why: "none",
+  }
+}
+
+function done(how: How, at: i32): Delivery {
+  return { how, at, guarded: false, checked: false, why: "none" }
+}
+
+function refused(why: Refusal): Delivery {
+  return { how: "refused", at: NEVER, guarded: false, checked: false, why }
+}
+
+// Delivers one member of a value's type: to the member of `to` its own type picks, by the spec's
+// order, and refused where its type picks none. A record goes to every member it fits. `declared`
+// are the shapes the value's place knows it as, all its members together.
+function land(
+  ts: Types,
+  m: i32,
+  declared: i32[],
+  to: i32,
+  fresh: boolean,
+  under: i64[],
+): Delivery {
+  const known = readAt(ts, m)
+  if known.every((k) => isRecord(ts, k)) {
+    return landRecord(ts, m, known, declared, to, fresh)
+  }
+  const n = typeAt(ts, m)
+  if n.sort == "proved" {
+    const d = land(ts, n.kids[0], declared, to, fresh, under)
+    return if d.how == "refused" && stands(ts, n.kids[1], to, "value") != NO { refused("proved") } else { d }
+  }
+  const own = shapeOf(ts, known[0])
+  if own == NEVER || own == NOTHING || own == UNASKED { return done("asIs", m) }
+  const qs = membersOf(ts, to)
+  // A slot's type may hide fields of what is in it, also inside a container.
+  const plain = plainOf(ts, m)
+  if qs.some((x) => shapeOf(ts, x) == own) {
+    return {
+      how: "asIs",
+      at: m,
+      guarded: isView(ts, m) && stands(ts, plain, own, "value") == GUARDED,
+      checked: hides(ts, plain, own),
+      why: "none",
+    }
+  }
+  const base = literalBase(ts, own)
+  if sortOf(ts, own) == "numeral" || isNumber(base) {
+    const d = landNumber(ts, own, base, qs, fresh)
+    return if d.how == "refused" && fresh { landNew(ts, own, qs, d.why) } else { d }
+  }
+  const at = (x: i32) => stands(ts, m, x, "value")
+  const fits = qs.filter((x) => at(x) != NO)
+  if fits.length > 0 && !(fresh && fits.every((x) => at(x) == GUARDED)) {
+    const x = if fits.length == 1 { fits[0] } else { pick(ts, own, fits, under) }
+    if x < 0 { return refused("several") }
+    const how: How = if sortOf(ts, structure(ts, x)) == "func" { "wrap" } else if isEmpty(ts, own) { "build" } else { "asIs" }
+    return {
+      how,
+      at: if how != "asIs" || base == x { x } else { seenAs(ts, m, x) },
+      guarded: at(x) == GUARDED,
+      checked: false,
+      why: "none",
+    }
+  }
+  const why = whyNot(ts, own, qs)
+  if !fresh { return refused(why) }
+  const built = qs.filter((x) => stands(ts, m, x, "fresh") != NO)
+  if built.length == 0 { return landNew(ts, own, qs, why) }
+  const x = if built.length == 1 { built[0] } else { pick(ts, own, built, under) }
+  return if x < 0 { refused("several") } else { done("build", x) }
+}
+
+// Delivers record `m`, read as one of `known`. It is known at `to` as each member it can be there,
+// so no answer depends on which one a caller stores it under. It goes where its place or its own
+// type lets it: what a test showed picks among those, and lets it go nowhere else.
+function landRecord(
+  ts: Types,
+  m: i32,
+  known: i32[],
+  declared: i32[],
+  to: i32,
+  fresh: boolean,
+): Delivery {
+  const own = ownOf(ts, m)
+  const plain = plainOf(ts, m)
+  const qs = membersOf(ts, to)
+  const shown = sortOf(ts, m) == "proved"
+  const from = declared.concat([shapeOf(ts, plain)])
+  const at: i32[] = []
+  let why: Refusal = "none"
+  let checked = false
+  for k in known {
+    const fits = qs.filter((x) => goesTo(ts, k, x, shown, from))
+    if fits.length == 0 {
+      why = if qs.some((x) => stands(ts, k, x, "value") != NO) { "proved" } else { whyNot(ts, k, qs) }
+    }
+    checked = checked || fits.every((x) => hides(ts, plain, x))
+    const value = seenAs(ts, own, k)
+    for x in qs {
+      if fits.includes(x) || isRecord(ts, x) && mayFit(ts, value, x) {
+        at.push(x)
+      }
+    }
+  }
+  // Fields that only a hidden width can give it are for `brokenBy` to ask of the whole program.
+  const guarded = at.some(
+    (x) => !hides(ts, plain, x) && stands(ts, plain, x, "value") != YES,
+  )
+  if fresh && (guarded || why != "none") {
+    const built = qs.filter((x) => stands(ts, own, x, "fresh") != NO)
+    if built.length > 0 { return buildRecord(ts, own, built, to) }
+    if why != "none" { return landNew(ts, own, qs, why) }
+  }
+  if why != "none" { return refused(why) }
+  return {
+    how: "asIs",
+    at: seenAs(ts, own, unionOf(ts, at)),
+    guarded,
+    checked,
+    why,
+  }
+}
+
+// Whether a record read as a `k` goes to an `x`: one a test showed to be a `k` does where it is also
+// one of `from` that does.
+function goesTo(
+  ts: Types,
+  k: i32,
+  x: i32,
+  shown: boolean,
+  from: i32[],
+): boolean {
+  if !shown { return stands(ts, k, x, "value") != NO }
+  return tests(ts, k, x) == FITS
+    && from.some(
+    (d) => tests(ts, k, d) == FITS && stands(ts, d, x, "value") != NO,
+  )
+}
+
+// Builds a record literal of type `own` that fits each of `built`, members of `to`: every field at
+// a type those members give it, so that the record is all of them.
+function buildRecord(ts: Types, own: i32, built: i32[], to: i32): Delivery {
+  const first = mostFields(ts, built)
+  const y = typeAt(ts, structure(ts, first))
+  if membersOf(ts, to).length == 1 || y.name != "" {
+    return done("build", first)
+  }
+  const n = typeAt(ts, structure(ts, own))
+  const ys = built.map((x) => typeAt(ts, structure(ts, x)))
+  const fields: Field[] = []
+  for f in n.names.concat(y.names.filter((g) => !n.names.includes(g))) {
+    const has = ys.filter((o) => o.names.includes(f))
+    const at = n.names.indexOf(f)
+    fields.push(
+      {
+        name: f,
+        ty: fieldBuilt(
+          ts,
+          if at < 0 { -1 } else { n.kids[at] },
+          has.map((o) => o.kids[o.names.indexOf(f)]),
+        ),
+        readonly_: has.some((o) => o.marks[o.names.indexOf(f)]),
+      },
+    )
+  }
+  const all = recordOf(ts, fields)
+  const d = landRecord(ts, all, [all], [], to, false)
+  if d.how == "refused" { return done("build", first) }
+  return {
+    how: "build",
+    at: d.at,
+    guarded: d.guarded,
+    checked: false,
+    why: "none",
+  }
+}
+
+// The type a literal field of type `t`, -1 where it is left out, is built at: the one of `tys` it
+// lands in.
+function fieldBuilt(ts: Types, t: i32, tys: i32[]): i32 {
+  if tys.length == 0 { return t }
+  if t < 0 || tys.length == 1 { return tys[0] }
+  const lands = shapeOf(ts, deliver(ts, t, unionOf(ts, tys), true).at)
+  for o in tys {
+    if shapeMembers(ts, o).includes(lands) { return o }
+  }
+  return tys[0]
+}
+
+// Builds a literal of type `own` at the one nominal member of `qs` whose base takes it.
+function landNew(ts: Types, own: i32, qs: i32[], why: Refusal): Delivery {
+  const fits = if sortOf(ts, structure(ts, own)) == "new" { [] } else { qs.filter(
+    (x) => sortOf(ts, structure(ts, x)) == "new"
+      && stands(ts, own, baseOf(ts, x), "fresh") != NO,
+  ) }
+  if fits.length == 0 { return refused(why) }
+  if fits.length > 1 { return refused("several") }
+  return done("build", fits[0])
+}
+
+function landNumber(
+  ts: Types,
+  own: i32,
+  base: i32,
+  qs: i32[],
+  fresh: boolean,
+): Delivery {
+  const shapes = qs.map((x) => shapeOf(ts, x))
+  const at = (t: i32): Delivery => {
+    const how: How = if t == base { "asIs" } else if fresh { "build" } else { "convert" }
+    return done(how, t)
+  }
+  const n = typeAt(ts, own)
+  if n.sort == "numeral" {
+    // An open literal lands at its own type, else at the first that holds it.
+    for t in [numeralAlone(n), I64, F64, F32] {
+      if shapes.includes(t) && numeralFits(n, t) == YES { return at(t) }
+    }
+    return refused("lossy")
+  }
+  if shapes.includes(base) { return at(base) }
+  for t in [I64, F64] {
+    if shapes.includes(t) && widens(base, t) { return at(t) }
+  }
+  if fresh && n.sort == "intLit" {
+    for t in [F64, F32] {
+      if shapes.includes(t) && holdsExactly(n.name, t) { return at(t) }
+    }
+    for t in [U8, I8, U16, I16] {
+      if shapes.includes(t) && inStorage(n.name, t) { return at(t) }
+    }
+  }
+  if [U8, I8, U16, I16].some((t) => shapes.includes(t))
+    && base == I32
+    && (n.sort == "prim" || inStorage(n.name, shapes[0])) {
+    return at(shapes[0])
+  }
+  return refused(
+    if shapes.some((t) => isNumber(literalBase(ts, t)) || STORED_ONLY.includes(t)) { "lossy" } else { "kind" },
+  )
+}
+
+function inStorage(text: string, t: i32): boolean {
+  const v = wholeOf(text)
+  if t == U8 { return v >= 0 && v <= 255 }
+  if t == I8 { return v >= -128 && v <= 127 }
+  return if t == U16 { v >= 0 && v <= 65535 } else { v >= -32768 && v <= 32767 }
+}
+
+// The member of `fits` that the type of the value picks where it is none of them itself, or -1.
+function pick(ts: Types, own: i32, fits: i32[], under: i64[]): i32 {
+  const n = typeAt(ts, structure(ts, own))
+  return match n.sort {
+    "list" | "map" | "set" => pickContainer(ts, own, fits, under)
+    "func" => pickFunc(ts, n, fits)
+    "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "record" | "union" | "known" | "new" | "alias" | "knot" | "seen" | "proved" | "held" => -1
+  }
+}
+
+// Its own type but for `readonly`, else where its element would land.
+function pickContainer(ts: Types, own: i32, fits: i32[], under: i64[]): i32 {
+  const elem = lastKid(ts, own)
+  for x in fits {
+    if same(ts, lastKid(ts, x), elem) { return x }
+  }
+  if elem == NOTHING { return -1 }
+  const to = unionOf(ts, fits.map((x) => lastKid(ts, x)))
+  // A list of itself says nothing that tells the members apart.
+  const key = pairKey(shapeOf(ts, elem), shapeOf(ts, to))
+  if under.includes(key) { return -1 }
+  const d = deliverIn(ts, elem, to, false, under.concat([key]))
+  if d.how == "refused" { return -1 }
+  const at = shapeOf(ts, knownMembers(ts, d.at)[0])
+  const hits = fits.filter((x) => shapeMembers(ts, lastKid(ts, x)).includes(at))
+  return if hits.length == 1 { hits[0] } else { -1 }
+}
+
+// The member that names most fields, the first by content among equals.
+function mostFields(ts: Types, ms: i32[]): i32 {
+  const count = (x: i32) => typeAt(ts, structure(ts, x)).names.length
+  let best = ms[0]
+  for x in ms {
+    const more = count(x) - count(best)
+    const first = compareShapes(ts, shapeOf(ts, x), shapeOf(ts, best)) < 0
+    if more > 0 || more == 0 && first { best = x }
+  }
+  return best
+}
+
+// Its own parameters, which a call then passes as they are, else as many as it has.
+function pickFunc(ts: Types, n: TypeNode, fits: i32[]): i32 {
+  const full = fits.filter(
+    (x) => typeAt(ts, structure(ts, x)).marks.length == n.marks.length,
+  )
+  const exact = full.filter(
+    (x) => sameParams(ts, n, typeAt(ts, structure(ts, x))),
+  )
+  if exact.length == 1 { return exact[0] }
+  return if full.length == 1 { full[0] } else { -1 }
+}
+
+// Whether two functions of as many parameters take the same types.
+function sameParams(ts: Types, x: TypeNode, y: TypeNode): boolean {
+  for _m, i in x.marks {
+    if !same(ts, x.kids[i], y.kids[i]) { return false }
+  }
+  return true
+}
+
+// Whether `t` is the type of a container with nothing in it, which has no storage before its place
+// gives it one.
+function isEmpty(ts: Types, t: i32): boolean {
+  const n = typeAt(ts, structure(ts, t))
+  return n.kids.length > 0
+    && isContainer(n)
+    && n.kids[n.kids.length - 1] == NOTHING
+}
+
+function lastKid(ts: Types, t: i32): i32 {
+  const kids = typeAt(ts, structure(ts, t)).kids
+  return kids[kids.length - 1]
+}
+
+// Why no member of `qs` takes a value of type `own`.
+function whyNot(ts: Types, own: i32, qs: i32[]): Refusal {
+  const x = typeAt(ts, structure(ts, own))
+  let why: Refusal = "kind"
+  for t in qs {
+    const y = typeAt(ts, structure(ts, t))
+    if x.sort != y.sort { continue }
+    if isContainer(x) {
+      why = if x.marks[0] && !y.marks[0] { "readonly" } else if y.marks[0] { "stored" } else { "container" }
+    }
+    if x.sort == "record" {
+      why = "stored"
+      for f, i in y.names {
+        const at = x.names.indexOf(f)
+        if at < 0 {
+          why = "missing"
+        } else if x.marks[at] && !y.marks[i] && why == "stored" {
+          why = "readonly"
+        }
+      }
+    }
+  }
+  return why
+}
