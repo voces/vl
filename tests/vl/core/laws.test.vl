@@ -48,6 +48,7 @@ import {
   heldAlike,
   isNumber,
   isRecord,
+  plainOf,
   slotKind,
   tests,
 } from "../../../compiler/core/fits"
@@ -579,7 +580,7 @@ it(
           if tests(ts, own, c) == NEVER_FITS { continue }
           const m = typeAt(ts, structure(ts, c))
           const fn = typeAt(ts, structure(ts, own))
-          if m.sort == "func" && fn.sort == "func" {
+          if m.form == "func" && fn.form == "func" {
             // A call of the field gives the function what the test said it takes.
             const last = fn.marks.length
             if last > 0 && m.marks.length > 0 {
@@ -598,8 +599,8 @@ it(
               )
             }
           }
-          const inner = if m.sort == "record" { m.names } else if isContainer(m) { [""] } else { [] }
-          if m.sort != typeAt(ts, structure(ts, own)).sort { continue }
+          const inner = if m.form == "record" { m.names } else if isContainer(m) { [""] } else { [] }
+          if m.form != typeAt(ts, structure(ts, own)).form { continue }
           for g in inner {
             holds(
               written(ts, ls, c, g) != null || !breaks(ts, own, c, g),
@@ -690,6 +691,107 @@ it(
             "seed \{seed}: \{showType(ts, t)} is \{kind}, not \{slotKind(ts, t)}",
           )
         }
+      }
+    }
+  },
+)
+
+it("a record from a slot joins as the record the slot is written at", () => {
+  for seed in 0 until ROUNDS * 20 {
+    const r = Rng(seed + 11000)
+    const ts = newTypes()
+    const a = overlapping(r, ts)
+    const b = overlapping(r, ts)
+    const all = join(ts, [a, b])
+    const what = "seed \{seed}: \{showType(ts, a)} with \{showType(ts, b)}"
+    for arms in [[heldAt(ts, a), b], [b, heldAt(ts, a)]] {
+      const j = join(ts, arms)
+      holds(
+        same(ts, plainOf(ts, j), all),
+        "\{what} is \{showType(ts, all)}, from a slot \{showType(ts, j)}",
+      )
+    }
+  }
+})
+
+it("no answer depends on what was asked or put in a slot before it", () => {
+  for seed in 0 until ROUNDS {
+    // The same types in two tables, one asked in order and one from the end.
+    const tables = [newTypes(), newTypes()]
+    const alls = tables.map((ts) => {
+      const r = Rng(seed + 10000)
+      const all = types(r, ts, 10)
+      for _i in 0 until 4 { all.push(overlapping(r, ts)) }
+      all.push(writtenUnion(ts, all.map((t) => t)))
+      return all
+    })
+    const r = Rng(seed + 11000)
+    const asks: i32[][] = []
+    for _i in 0 until 200 {
+      asks.push([r.nextBelow(3), r.nextBelow(15), r.nextBelow(15)])
+    }
+    const answer = (ts: Types, all: i32[], q: i32[]) => {
+      if q[0] == 2 {
+        const s = split(ts, all[q[1]], all[q[2]])
+        return "\{typeKey(ts, s.yes)} \{typeKey(ts, s.no)} \{s.legal}"
+      }
+      const d = deliver(ts, all[q[1]], all[q[2]], q[0] == 1)
+      return "\{d.how} \{typeKey(ts, d.at)} \{d.guarded} \{d.checked} \{d.why}"
+    }
+    const first = asks.map((q) => answer(tables[0], alls[0], q))
+    // What the program puts in slots moves no answer either: a slot's contents are no part of a type.
+    layoutsOf(tables[0], [randomLog(Rng(seed), tables[0], alls[0])])
+    const again = asks.map((q) => answer(tables[0], alls[0], q))
+    const last = asks
+      .reverse()
+      .map((q) => answer(tables[1], alls[1], q))
+      .reverse()
+    for q, i in asks {
+      const a = showType(tables[0], alls[0][q[1]])
+      const b = showType(tables[0], alls[0][q[2]])
+      holds(
+        first[i] == last[i] && first[i] == again[i],
+        "seed \{seed}, question \{q[0]}: \{a} and \{b}: \{first[i]}, not \{last[i]}",
+      )
+    }
+  }
+})
+
+it(
+  "a literal's field is built at a type that takes it as a value, if one does",
+  () => {
+    for seed in 0 until ROUNDS * 5 {
+      const r = Rng(seed + 12000)
+      const ts = newTypes()
+      const all = types(r, ts, 12)
+      for i in 0 until 6 {
+        all.push(
+          writtenUnion(ts, [all[r.nextBelow(12)], [NULL, STR, I32][i % 3]]),
+        )
+      }
+      // `s` makes the literal one that is built, whatever `x` is.
+      const wide = writtenUnion(ts, [NULL, I64])
+      const two = (x: i32, s: i32) => recordOf(
+        ts,
+        [{ name: "x", ty: x, readonly_: false }, { name: "s", ty: s, readonly_: false }],
+      )
+      for _i in 0 until 40 {
+        const v = all[r.nextBelow(18)]
+        const a = all[r.nextBelow(18)]
+        const b = all[r.nextBelow(18)]
+        const takes = (o: i32) => deliver(ts, v, o, false).how != "refused"
+        if !takes(a) && !takes(b) { continue }
+        const d = deliver(
+          ts,
+          two(v, I32),
+          writtenUnion(ts, [two(a, wide), two(b, wide)]),
+          true,
+        )
+        if d.how != "build" { continue }
+        holds(
+          takes(fieldOf(ts, plainOf(ts, d.at), "x")),
+          "seed \{seed}: \{showType(ts, v)} to \{showType(ts, a)} or \{showType(ts, b)}",
+        )
       }
     }
   },
