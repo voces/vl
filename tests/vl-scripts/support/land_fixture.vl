@@ -1,9 +1,10 @@
 // A landing fixture for scripts/land-check.vl's tests: an origin with a PR head at
 // refs/pull/1/head, a clone of it holding a stub host and an empty seed, and a stub `gh` that
-// answers the PR clean, labelled `full`, CI green and the check runs given. Master's second commit
-// moves compiler/ (`moved`) or only std/, so the merged tree is built and graded or only checked.
-// The stub host checks clean, builds (failing with a host load error under `STUB=build-error`)
-// and fails a distilled case.
+// answers the PR clean, labelled `full`, CI green and the check runs given. The PR adds feature.txt
+// and master's second commit adds a line `m1` to the file named: one under compiler/ or std/ has
+// the merged tree built and graded, any other only checked. The stub host checks clean, builds
+// (failing with a host load error under `STUB=build-error`) and plants a conflict: a whole-corpus
+// run fails one `known` case where feature.txt meets an `m1` under compiler/ or std/.
 
 import { fail } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
@@ -19,11 +20,11 @@ const SETUP = join(
     "g() { git -c commit.gpgsign=false -c init.defaultBranch=master \"$@\"; }",
     "g init -q w",
     "mkdir -p w/compiler w/std",
-    "echo 'print(1)' > w/compiler/entry.vl; echo x > w/std/a.vl",
+    "echo m0 | tee w/compiler/entry.vl w/std/a.vl > w/README",
     "g -C w add -A; g -C w commit -qm m0",
     "g -C w checkout -q -b pr; echo feat > w/feature.txt; g -C w add -A; g -C w commit -qm pr",
     "g -C w checkout -q master",
-    "if [ \"$1\" = moved ]; then echo 'print(2)' >> w/compiler/entry.vl; else echo y >> w/std/a.vl; fi",
+    "echo m1 >> \"w/$1\"",
     "g -C w add -A; g -C w commit -qm m1",
     "g clone -q --bare w o.git",
     "sha=$(g -C w rev-parse pr)",
@@ -41,7 +42,9 @@ const SETUP = join(
     "  build) case \"$PWD\" in */master) exit 0 ;; esac",
     "    [ \"$STUB\" = build-error ] || exit 0",
     "    echo 'Stack backtrace:'; echo 'Error: unknown import __proc_spawn__' >&2; exit 1 ;;",
-    "  test) printf 'FAIL distilled/d1.vl\\n       log mismatch\\n1 files · 0 passed · 1 failed\\n'; exit 1 ;;",
+    "  test) if [ -z \"$VL_ORACLE_ONLY\" ] && [ -e feature.txt ] && grep -q m1 compiler/entry.vl std/a.vl; then",
+    "      printf 'FAIL known/k1.vl\\n       log mismatch\\n1 files · 0 passed · 1 failed\\n'; exit 1; fi",
+    "    echo '1 files · 1 passed · 0 failed' ;;",
     "esac",
     "exit 0",
     "EOF",
@@ -66,17 +69,15 @@ export function landWasm(file: string): string {
   return built
 }
 
-// The fixture in scratch directory `name`, master moving compiler/ when `moved`, the check runs
+// The fixture in scratch directory `name`, master's second commit in file `moved`, the check runs
 // `checks` (one JSON object a line); its directory.
 export function landFixture(
   name: string,
-  moved: boolean,
+  moved: string,
   checks: string,
 ): string {
   const dir = scratchDir(name)
-  let kind = "still"
-  if moved { kind = "moved" }
-  const r = runIn(dir, ["sh", "-c", SETUP, "setup", kind, checks])
+  const r = runIn(dir, ["sh", "-c", SETUP, "setup", moved, checks])
   if r.code != 0 { fail("fixture setup failed:\n" + decodeUtf8Lossy(r.stderr)) }
   return dir
 }

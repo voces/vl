@@ -27,7 +27,6 @@ clause are read from its tokens by one function, and every phase takes them from
 ## How it would be built
 
 - The `cliImport*` functions of `compiler/cli.vl` find a clause's parts in the source text. They
-  would take them from `readModClause`, and so would `compiler/dep_reach.vl:plainList`, which looks
-  for the text `as`.
+  would take them from `readModClause`, and `compiler/dep_reach.vl:depUnreached` the clause's end.
 - The binding half replaces the import and export columns of `compiler/driver.vl` with one row per
   exported name, which an import row points at.
