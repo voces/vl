@@ -761,8 +761,8 @@ function modCacheLookup(key: string, src: string): ModFile | null {
   return null
 }
 
-// Lexes the entry for another pipeline: a program's first module, or the one source.
-export function vcLoadEntry() {
+// Lexes the entry: a program's first module, or the one source.
+function vcLoadEntry() {
   vcLoadToksEntry(if modKeys.length > 0 { modSrcs[0] } else { vcSource() })
 }
 
@@ -1260,6 +1260,55 @@ export function setOptimized(on: i32): i32 {
 // before the first program.
 let otherBuild: (() => i32) | null = null
 export function setOtherBuild(build: () => i32) { otherBuild = build }
+
+// A parsed module: its `Program`, and by the module that declares it each name it imports or exports.
+export type Declared = { local: string, key: string, name: string }
+export type ParsedModule = {
+  key: string,
+  root: i32,
+  imports: Declared[],
+  exports: Declared[],
+}
+
+// The program's modules, each after those it imports: none where the graph is wrong, which leaves its
+// diagnostics.
+export function parsedModules(): ParsedModule[] {
+  if modKeys.length == 0 {
+    vcLoadEntry()
+    return [{ key: "entry", root: parseProgram(), imports: [], exports: [] }]
+  }
+  homeOn = true
+  for r in imps {
+    if !impWritten(r) && modIndexOfKey(r.key) < 0 { homeOn = false }
+  }
+  if modOrderGraph() != 0 { return [] }
+  const roots = modParseAll()
+  const out: ParsedModule[] = []
+  for root, o in roots {
+    const m = modOrder[o]
+    if modKeys[m] == INTR_KEY { continue }
+    const named = (local: string, d: i32, name: string): Declared => {
+      const from = modExportOrigin(d, name)
+      return { local, key: modKeys[from.oMod], name: from.oName }
+    }
+    const rows = imps.filter((r) => r.mod == m && r.name != "" && impWritten(r))
+    const own = exps
+      .filter((x) => x.mod == m)
+      .map((x) => named(x.name, m, x.name))
+    const passed = reExps
+      .filter((x) => x.mod == m)
+      .map((x) => named(x.name, m, x.name))
+    out.push(
+      {
+        key: modKeys[m],
+        root,
+        imports: rows.map((r) => named(r.local, modIndexOfKey(r.key), r.name)),
+        exports: own.concat(passed),
+      },
+    )
+  }
+  return out
+}
 
 // Reports a type error of the other build's: at token `tok`, or at `node` where it names none.
 export function reportWrong(text: string, node: i32, tok: i32) {

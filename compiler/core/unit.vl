@@ -13,6 +13,7 @@ import {
   RCall,
   RDeliver,
   RGetField,
+  RGlobalGet,
   RListCount,
   RListCut,
   RListElem,
@@ -56,7 +57,16 @@ import {
   SSetField,
   STrap,
 } from "../ir"
-import { irNodeNew, irSigNote, irVarNew, oiOf, sIf } from "../ir"
+import {
+  irGlobalNote,
+  irNodeNew,
+  irPushBodies,
+  irSigNote,
+  irVarNew,
+  oiOf,
+  ovOf,
+  sIf,
+} from "../ir"
 import {
   RuntimeType,
   repMint,
@@ -64,6 +74,7 @@ import {
   repSet,
   runtimeType,
   unitNew,
+  unitOpnds,
   unitType,
   unitTypeName,
   unitTypeSet,
@@ -94,7 +105,7 @@ import { PartOp, Way, partFunction } from "./parts"
 import { ownOf } from "./fits"
 import { addReads } from "./map_steps"
 import { heldAt, listOf } from "./types"
-import { Code } from "./code"
+import { Code, Global } from "./code"
 import { Instance } from "./record"
 import { Run, isNum, numKind } from "./values"
 import { shapeOf, structure, typeKey } from "./shapes"
@@ -146,6 +157,8 @@ type Build = {
   uses: {[i32]: i32},
   kin: {[i32]: boolean},
   numbers: {[string]: i32},
+  // The place of each module variable among the file's globals.
+  globals: {[string]: i32},
   names: string[],
   // What the walk writes and this file does not map, or "".
   missing: string,
@@ -190,13 +203,47 @@ export function reached(run: Run, starts: Instance[]): Instance[] {
   return out
 }
 
+// `all`, each function after those it calls, but for the calls that close a ring.
+function calleesFirst(run: Run, all: Instance[]): Instance[] {
+  const out: Instance[] = []
+  const seen: {[string]: boolean} = Map()
+  // The functions begun, and how many calls of each have been followed.
+  const open: Instance[] = []
+  const next: i32[] = []
+  for f in all {
+    if seen.has(f.key) { continue }
+    seen[f.key] = true
+    open.push(f)
+    next.push(0)
+    while open.length > 0 {
+      const top = open.length - 1
+      const calls = open[top].code.calls
+      if next[top] == calls.length {
+        out.push(open[top])
+        open.pop()
+        next.pop()
+        continue
+      }
+      const key = calls[next[top]].key
+      next[top] += 1
+      const at = run.all.byKey[key]
+      if at == null || seen.has(key) { continue }
+      seen[key] = true
+      open.push(run.all.list[at])
+      next.push(0)
+    }
+  }
+  return out
+}
+
 // The file of the program that starts at `starts` and reaches `all`.
 export function buildProgram(
-  ts: Types,
+  run: Run,
   starts: Instance[],
   all: Instance[],
   layouts: Layouts,
 ): Built {
+  const ts = run.ts
   const numbers: {[string]: i32} = Map()
   const imports: i32[] = []
   const used: {[string]: boolean} = Map()
@@ -212,6 +259,15 @@ export function buildProgram(
     }
   }
   for f in all { numbers[f.key] = numbers.length }
+  const globals: {[string]: i32} = Map()
+  const kept: Global[] = []
+  for f in all {
+    for g in f.code.globals {
+      if globals.has(g.key) { continue }
+      globals[g.key] = kept.length
+      kept.push(g)
+    }
+  }
   const parts = partsOf(ts, layouts, all)
   for key, _p in parts { numbers[key] = numbers.length }
   // The host functions' names are the door's own; every other one is an instance's.
@@ -223,7 +279,7 @@ export function buildProgram(
     {
       umImports: imports.length,
       umFuncs: names,
-      umGlobals: [],
+      umGlobals: kept.map((g) => g.key),
       umSlots: [],
       umIntText: -1,
       umMapDeletes: deletes,
@@ -241,6 +297,7 @@ export function buildProgram(
     uses: Map(),
     kin: Map(),
     numbers,
+    globals,
     names,
     missing: "",
     several: Map(),
@@ -253,30 +310,38 @@ export function buildProgram(
     parts,
   }
   const store = unitStoreNew()
-  const units: KeptUnit[] = []
-  const add = (key: string, make: () => IrFn, to: KeptUnit[]): string => {
+  const made: {[string]: KeptUnit} = Map()
+  const add = (key: string, own: boolean, globals: Global[], make: () => IrFn): string => {
     p.uses = Map()
     p.kin = Map()
     const ir = make()
-    const needs = needsOf(p, key, ir)
+    const needs = needsOf(p, key, ir, globals)
     const u = unitMake(store, ir, needs)
-    to.push(u)
     const why = if p.missing != "" { p.missing } else { u.kuWhy }
-    // The functions made after a small one may hold copies of it.
-    if why == "" { unitOffer(store, ir, needs) }
-    return if why == "" { "" } else { key + ": " + why }
+    if why != "" { return key + ": " + why }
+    made[key] = u
+    // A small function's body is copied into the callers that are written after it.
+    if own { unitOffer(store, ir, needs) }
+    return ""
   }
-  const last: KeptUnit[] = []
   for key, x in parts {
-    const why = add(key, () => partOf(p, key, x), last)
+    const why = add(key, true, [], () => partOf(p, key, x))
     if why != "" { return { why, bytes: [] } }
   }
+  for f in calleesFirst(run, all) {
+    const why = add(f.key, true, f.code.globals, () => irOf(p, f))
+    if why != "" { return { why, bytes: [] } }
+  }
+  const units: KeptUnit[] = []
   for f in all {
-    const why = add(f.key, () => irOf(p, f), units)
-    if why != "" { return { why, bytes: [] } }
+    const u = made[f.key]
+    if u != null { units.push(u) }
   }
-  units.push(...last)
-  return fileOf(p, starts, all, imports, unitLinkOpen(store), units)
+  for key, _x in parts {
+    const u = made[key]
+    if u != null { units.push(u) }
+  }
+  return fileOf(p, starts, all, imports, kept, unitLinkOpen(store), units)
 }
 
 // Whether `n` deletes from a map, or empties one: a walk under way has to find its place again.
@@ -625,7 +690,12 @@ function refTo(heap: i32): u8[] {
 
 // What the code of the function `key`, written down as `ir`, depends on. No code is kept from one build to the next,
 // so its digest is its name.
-function needsOf(p: Build, key: string, ir: IrFn): UnitNeeds {
+function needsOf(
+  p: Build,
+  key: string,
+  ir: IrFn,
+  globals: Global[],
+): UnitNeeds {
   const storage = []
   for t, r in p.uses { storage.push({ usType: typeKey(p.ts, t), usRep: r }) }
   for r, _k in p.kin { storage.push({ usType: "", usRep: r }) }
@@ -635,7 +705,7 @@ function needsOf(p: Build, key: string, ir: IrFn): UnitNeeds {
     unParams: ir.irParams.map((v) => ir.irVars[v].vRep),
     unRet: ir.irRetRep,
     unStorage: storage,
-    unGlobals: [],
+    unGlobals: globals.map((g) => ({ usType: g.key, usRep: repOf(p, g.ty) })),
     unTypes: [],
     unCallees: ir.irSigFn.mapIndexed(
       (at, k) => ({
@@ -668,11 +738,12 @@ function irOf(p: Build, i: Instance): IrFn {
   for k in c.calls {
     irSigNote(
       f,
-      p.numbers[k.key] ?? -1,
+      numberOf(p, k.key),
       k.params.map((t) => repOf(p, t)),
       repOf(p, k.result),
     )
   }
+  for g in c.globals { irGlobalNote(f, globalOf(p, g), repOf(p, g.ty)) }
   const plain = repOf(p, I32)
   for n in c.stmts {
     irNodeNew(
@@ -698,7 +769,50 @@ function irOf(p: Build, i: Instance): IrFn {
     for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
     placeSteps(s)
   }
+  dropUnread(f, plain)
   return f
+}
+
+// Drops each value that no statement of `f` reads, right after the one that makes it.
+function dropUnread(f: IrFn, plain: i32) {
+  const read = f.irVars.map((_v) => false)
+  for n in f.irNodes {
+    for o in unitOpnds(n) {
+      if o is OVar && o.ov >= 0 { read[o.ov] = true }
+    }
+  }
+  const unread = (id: i32): i32 => {
+    const n = f.irNodes[id]
+    return if n is SLet && f.irVars[n.lDst].vKind == "temp" && !read[n.lDst] { n.lDst } else { -1 }
+  }
+  const bodies = [f.irBody]
+  while bodies.length > 0 {
+    const body = bodies[bodies.length - 1]
+    bodies.pop()
+    for id in body { irPushBodies(f, id, bodies, []) }
+    if !body.some((id) => unread(id) >= 0) { continue }
+    const ids = copied(body)
+    body.clear()
+    for id in ids {
+      body.push(id)
+      const v = unread(id)
+      if v >= 0 { body.push(irNodeNew(f, { dpV: ovOf(v) }, -1, plain, -1)) }
+    }
+  }
+}
+
+// The number of the function or host function `key`.
+function numberOf(p: Build, key: string): i32 {
+  const at = p.numbers[key]
+  if at == null { p.missing = "a call of a function that was not walked" }
+  return at ?? -1
+}
+
+// The code generator's number for variable `g`: those from -2 down are the producer's own.
+function globalOf(p: Build, g: Global): i32 {
+  const at = p.globals[g.key]
+  if at == null { p.missing = "a variable that no module declares" }
+  return -2 - (at ?? 0)
 }
 
 function opndOf(p: Build, o: Opnd): Opnd {
@@ -858,6 +972,12 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
     }
     SAssign => {
       return { asDst: n.asDst, asSrc: opndOf(p, n.asSrc) }
+    }
+    SGlobalSet => {
+      return {
+        gsSym: globalOf(p, c.globals[n.gsSym]),
+        gsSrc: opndOf(p, n.gsSrc),
+      }
     }
     SIf => {
       return sIf(
@@ -1111,7 +1231,7 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
     }
     RCall => {
       return {
-        caCallee: p.numbers[c.calls[r.caCallee].key] ?? -1,
+        caCallee: numberOf(p, c.calls[r.caCallee].key),
         caArgs: all(r.caArgs),
         caNever: r.caNever,
         caEnv: false,
@@ -1135,6 +1255,14 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
         rwHeap: r.rwHeap,
         rwArgs: all(r.rwArgs),
         rwImm: r.rwImm,
+      }
+    }
+    RGlobalGet => {
+      const g = c.globals[r.ggSym]
+      return {
+        ggSym: globalOf(p, g),
+        ggNonNull: !isNum(shapeOf(p.ts, g.ty)) && shapeOf(p.ts, g.ty) != BOOL,
+        ggNn: -1,
       }
     }
     RPrint => {
@@ -1192,6 +1320,42 @@ function putType(p: Build, l: UnitLink, out: u8[], t: i32) {
   else { p.missing = "a parameter or a result of this type" }
 }
 
+// The entry of a variable that begins as zero, or as no string.
+function globalEntry(p: Build, l: UnitLink, t: i32): u8[] {
+  const own: u8[] = []
+  putType(p, l, own, t)
+  const kind = own[0]
+  if kind == 0x64 {
+    own[0] = 0x63
+    const heap = own.slice(1, own.length)
+    own.push(1)
+    own.push(0xd0)
+    pushAll(own, heap)
+  } else {
+    own.push(1)
+    match kind {
+      0x7e => {
+        own.push(0x42)
+        own.push(0)
+      }
+      0x7d => {
+        own.push(0x43)
+        for _k in 0 until 4 { own.push(0) }
+      }
+      0x7c => {
+        own.push(0x44)
+        for _k in 0 until 8 { own.push(0) }
+      }
+      _ => {
+        own.push(0x41)
+        own.push(0)
+      }
+    }
+  }
+  own.push(0x0b)
+  return own
+}
+
 function sigOf(p: Build, l: UnitLink, params: i32[], result: i32): u8[] {
   const out: u8[] = [0x60]
   putUleb(out, params.length)
@@ -1230,6 +1394,17 @@ function listed(entries: u8[][]): u8[] {
   return counted(entries.length, body)
 }
 
+// The code entry of a function that calls each of `starts`.
+function startsCode(starts: i32[]): u8[] {
+  const body: u8[] = [0]
+  for f in starts {
+    body.push(0x10)
+    putUleb(body, f)
+  }
+  body.push(0x0b)
+  return counted(body.length, body)
+}
+
 function name(out: u8[], text: string) {
   putUleb(out, text.bytes().length)
   pushAll(out, text.bytes())
@@ -1240,6 +1415,7 @@ function fileOf(
   starts: Instance[],
   all: Instance[],
   imports: i32[],
+  globals: Global[],
   l: UnitLink,
   units: KeptUnit[],
 ): Built {
@@ -1250,6 +1426,7 @@ function fileOf(
     const g = partSig(x)
     own.push(sigOf(p, l, g.params, g.result))
   }
+  const cells = globals.map((g) => globalEntry(p, l, g.ty))
   const rest = unitLinkRest(l)
   const why = if p.missing != "" { p.missing } else { l.ukWhy }
   if why != "" { return { why, bytes: [] } }
@@ -1269,6 +1446,10 @@ function fileOf(
     putUleb(funcs, sigIndex(sigs, h.lhSig))
     code.push(h.lhCode)
   }
+  // The host starts one function, so one last function starts each module in turn.
+  const from = imports.length + code.length
+  putUleb(funcs, sigIndex(sigs, sigOf(p, l, [], VOID)))
+  code.push(startsCode(starts.map((i) => numberOf(p, i.key))))
   const types: u8[] = []
   putUleb(types, sigs.entries.length + (if heap > 0 { 1 } else { 0 }))
   if heap > 0 {
@@ -1282,9 +1463,8 @@ function fileOf(
   section(out, 1, types)
   section(out, 2, imported)
   section(out, 3, counted(code.length, funcs))
-  if rest.urGlobals.length > 0 {
-    section(out, 6, listed(rest.urGlobals.map((g) => g.lgEntry)))
-  }
+  const held = cells.concat(rest.urGlobals.map((g) => g.lgEntry))
+  if held.length > 0 { section(out, 6, listed(held)) }
   // The host reads where an index failed in the globals that the lowering names so.
   const shown: u8[] = []
   let shownCount = 0
@@ -1292,12 +1472,12 @@ function fileOf(
     if !TRAP_GLOBALS.includes(g.lgName) { continue }
     name(shown, g.lgName)
     shown.push(3)
-    putUleb(shown, i)
+    putUleb(shown, globals.length + i)
     shownCount += 1
   }
   if shownCount > 0 { section(out, 7, counted(shownCount, shown)) }
   const start: u8[] = []
-  putUleb(start, p.numbers[starts[starts.length - 1].key] ?? -1)
+  putUleb(start, from)
   section(out, 8, start)
   section(out, 10, listed(code))
   return { why: "", bytes: out }
