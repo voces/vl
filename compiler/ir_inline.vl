@@ -6,13 +6,10 @@
 // The copy keeps the callee's nodes, reps and source nodes, and each copied node lowers under the
 // callee's function index. The callee is still emitted. A callee claimed after its caller is
 // called, not copied.
-import {
-  __f32bits__ as f32bits,
-  __f32fromBits__ as f32fromBits,
-  __f64bits__ as f64bits,
-  __f64fromBits__ as f64fromBits,
-} from "vl:intrinsics"
-import { DWiden, RDeliver, oiOf, ovOf } from "./ir"
+import { emitFail } from "./emit_bytes"
+import { RunCopy, copyRun, irVarLike } from "./ir_copy"
+import { immFold } from "./ir_fold"
+import { DWiden, RDeliver, ovOf } from "./ir"
 
 import {
   IrFn,
@@ -20,7 +17,6 @@ import {
   OImm,
   OVar,
   Opnd,
-  PrimOp,
   RCall,
   RCopy,
   RGetField,
@@ -56,18 +52,12 @@ import {
   irPushBodies,
   irRecvRow,
   irRhsOpnds,
-  irRowRepOf,
-  irVarHeapNote,
-  irVarHeapOf,
+  irRhsWith,
   irVarNew,
-  irVarRow,
-  irVarRowNote,
   repIsScalar,
-  repPrim,
   repSubWord,
 } from "./ir"
 import { Member, nodeAt, ufcsModOfNode } from "./ast"
-import { emitFail } from "./emit_bytes"
 import { repNodeAt, repNodeKids } from "./emit_rep"
 import { RClosure } from "./rep_node"
 import { IrDu, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
@@ -174,36 +164,6 @@ function memAccessAt(r: RMemAccess, args: Opnd[], off: i64): Rhs {
     mmSlot: r.mmSlot,
     mmOff: off,
   }
-}
-
-// Right side `r` with operand `k` of `leafOpnds` replaced by `ops[k]`.
-function leafRebuild(r: Rhs, ops: Opnd[]): Rhs {
-  if r is RNumCast {
-    const c: Rhs = { ncV: ops[0], ncAt: r.ncAt, ncMiss: r.ncMiss }
-    return c
-  }
-  if r is RDeliver {
-    const w: Rhs = { dvV: ops[0], dvOp: r.dvOp }
-    return w
-  }
-  if r is RPrimOp {
-    const p: Rhs = { poOp: r.poOp, poArgs: ops }
-    return p
-  }
-  if r is RNumIntr {
-    const i: Rhs = {
-      nxArgs: ops,
-      nxOp: r.nxOp,
-      nxSel: r.nxSel,
-      nxPrim: r.nxPrim,
-    }
-    return i
-  }
-  if r is RMemAccess { return memAccessAt(r, ops, r.mmOff) }
-  emitFail(
-    "emitProgram: internal: the inliner copied a right side outside its whitelist",
-  )
-  return r
 }
 
 // The node of leaf `f`'s body that ends it (its return or its one effect), or -1 when `f` is no
@@ -741,108 +701,6 @@ function foldImm(r: Rhs, rep: i32): Opnd | null {
   return immFold(r.poOp, a, r.poArgs[1])
 }
 
-// The immediate `a op b` computes when both are immediates at one i32, f32 or f64 rep, or null:
-// i32 as wasm wraps, a float IEEE at its width (an f32 op computed in f64 rounds once, exact for
-// one operation) with a NaN the canonical quiet one, so a constant never takes the engine's sign.
-export function immFold(op: PrimOp, a: Opnd, b: Opnd): Opnd | null {
-  if !(a is OImm) || !(b is OImm) || a.oiRep != b.oiRep { return null }
-  const w = repPrim(a.oiRep)
-  if w == "i32" {
-    const v = foldI32(op, a.oiBits as% i32, b.oiBits as% i32)
-    if v == null { return null }
-    return oiOf(a.oiRep, v as i64)
-  }
-  if w != "f64" && w != "f32" { return null }
-  const x = immF64(a.oiRep, a.oiBits)
-  const y = immF64(b.oiRep, b.oiBits)
-  if op != "add" && op != "sub" && op != "mul" && op != "div" { return null }
-  const v = match op {
-    "add" => x + y
-    "sub" => x - y
-    "mul" => x * y
-    _ => x / y
-  }
-  if v != v {
-    return oiOf(
-      a.oiRep,
-      if w == "f64" { 0x7FF8000000000000 } else { 0x7FC00000 },
-    )
-  }
-  if w == "f64" { return oiOf(a.oiRep, f64bits(v)) }
-  return oiOf(a.oiRep, (f32bits(v as f32) as i64) & 0xFFFFFFFF)
-}
-
-// The f64 value of a float immediate's bits at rep `rep`.
-function immF64(rep: i32, bits: i64): f64 {
-  return if repPrim(rep) == "f64" { f64fromBits(bits) } else { f32fromBits(bits as% i32) as f64 }
-}
-
-// The comparison `op` of two i32 immediates as a boolean immediate at `rep`; null for any other
-// operation or operand.
-export function immCmpFold(
-  op: PrimOp,
-  a: Opnd,
-  b: Opnd,
-  rep: i32,
-): Opnd | null {
-  if !(a is OImm)
-    || !(b is OImm)
-    || a.oiRep != b.oiRep
-    || repPrim(a.oiRep) != "i32" {
-    return null
-  }
-  const x = a.oiBits as% i32
-  const y = b.oiBits as% i32
-  const ux = (a.oiBits & 0xffffffff as i64)
-  const uy = (b.oiBits & 0xffffffff as i64)
-  const r: boolean | null = match op {
-    "eq" => x == y
-    "ne" => x != y
-    "lt" => x < y
-    "le" => x <= y
-    "gt" => x > y
-    "ge" => x >= y
-    "ltu" => ux < uy
-    "leu" => ux <= uy
-    "gtu" => ux > uy
-    "geu" => ux >= uy
-    "add" | "sub" | "mul" | "and" | "or" | "xor" | "shl" | "shr" | "shru" | "div" | "divu" | "rem" | "remu" | "neg" | "not" => null
-  }
-  if r == null { return null }
-  return oiOf(rep, if r { 1 } else { 0 })
-}
-
-// `x op y` at i32, shift counts taken mod 32 as wasm takes them; null for an operation not folded.
-function foldI32(op: PrimOp, x: i32, y: i32): i32 | null {
-  return match op {
-    "add" => x + y
-    "sub" => x - y
-    "mul" => x * y
-    "and" => x & y
-    "or" => x | y
-    "xor" => x ^ y
-    "shl" => x << (y & 31)
-    "shr" => x >> (y & 31)
-    "shru" => x >>> (y & 31)
-    "div" |
-      "divu" |
-      "rem" |
-      "remu" |
-      "eq" |
-      "ne" |
-      "lt" |
-      "ltu" |
-      "le" |
-      "leu" |
-      "gt" |
-      "gtu" |
-      "ge" |
-      "geu" |
-      "neg" |
-      "not" => null
-  }
-}
-
 // The body index a copy of leaf temp `v` goes before when no argument temp is read ahead of it:
 // the next argument temp `reads` reads after `v`, else the call at `i`.
 function nextArgIndex(
@@ -893,23 +751,14 @@ function spanStart(f: IrFn, bd: IlBody, j: i32): i32 {
 // Right side `r` of the copied leaf with each parameter read as its argument and each temp as
 // its copy.
 function copyRhs(cp: IlCopy, r: Rhs): Rhs {
-  const os = leafOpnds(r)
-  if os == null { return r }
-  const out: Opnd[] = []
-  for o in os {
-    if o is OVar {
-      const a = cp.icArgs[o.ov] ?? cp.icImm[o.ov] ?? null
-      if a != null {
-        out.push(a)
-      } else {
-        const t: Opnd = ovOf(cp.icTemp[o.ov] ?? -1)
-        out.push(t)
-      }
-    } else {
-      out.push(o)
-    }
+  const read = (o: Opnd): Opnd => if o is OVar { cp.icArgs[o.ov] ?? cp.icImm[o.ov] ?? ovOf(cp.icTemp[o.ov] ?? -1) } else { o }
+  const w = irRhsWith(r, { omAt: read })
+  if w == null {
+    emitFail(
+      "emitProgram: internal: the inliner copied a right side outside its whitelist",
+    )
   }
-  return leafRebuild(r, out)
+  return w ?? r
 }
 
 // Under the low-memory promise, moves the immediate terms of each memory access's address into
@@ -1180,10 +1029,6 @@ function genRhsOk(f: IrFn, r: Rhs): boolean {
   return leafWhy(r) == "" || r is RCopy
 }
 
-// One general copy in progress: the callee, each callee variable's operand in the caller, and the
-// function index each copied node lowers under.
-type GenCopy = { gcF: IrFn, gcVar: {[i32]: Opnd} }
-
 // Copies the call at `b[i]` of a general-rule callee; true when it did. An argument read the same
 // however often (an immediate, or a parameter or local the callee never assigns) is read in place;
 // any other is assigned to a local first, last argument first, as the stack holds them. A staged
@@ -1219,7 +1064,18 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
     q0 = q0 + 1
   }
   if !genFieldsOk(f, g, gb, c.caArgs, pidx, assigned) { return false }
-  const cp: GenCopy = { gcF: g, gcVar: Map() }
+  // No label is copied: `genNodeCost` admits no block.
+  const cp: RunCopy = {
+    cpFrom: g,
+    cpLocals: true,
+    cpV: -1,
+    cpAs: null,
+    cpK: 0,
+    cpVar: Map(),
+    cpLab: Map(),
+    cpNode: Map(),
+    cpLabNew: () => -1,
+  }
   const spills: i32[] = []
   let p = 0
   while p < g.irParams.length {
@@ -1227,12 +1083,12 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
     const a = c.caArgs[p]
     if irOpndRep(f, a) != g.irVars[pv].vRep { return false }
     if !(assigned[pv] ?? false) && freeRead(f, a) {
-      cp.gcVar[pv] = a
+      cp.cpVar[pv] = a
     } else {
       const l = irVarNew(f, g.irVars[pv].vRep, g.irVars[pv].vTy, "local", -1)
-      genLayout(f, l, g, pv)
+      irVarLike(f, l, g, pv)
       const lo: Opnd = ovOf(l)
-      cp.gcVar[pv] = lo
+      cp.cpVar[pv] = lo
       spills.push(p)
     }
     p = p + 1
@@ -1243,7 +1099,7 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
   while s >= 0 {
     const q = spills[s]
     const pq = g.irParams[q]
-    const lv = cp.gcVar[pq] ?? null
+    const lv = cp.cpVar[pq] ?? null
     if lv is OVar {
       const asg: IrNode = { asDst: lv.ov, asSrc: c.caArgs[q] }
       const pr = g.irVars[pq]
@@ -1251,18 +1107,26 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
     }
     s = s - 1
   }
-  let k = 0
-  while k < gb.length {
-    if gb[k] != endId || !(gEnd is SReturn) {
-      list.push(genCopyNode(f, cp, gb[k]))
-    }
-    k = k + 1
+  copyRun(
+    f,
+    cp,
+    if gEnd is SReturn { gb.slice(0, gb.length - 1) } else { gb },
+    list,
+  )
+  for k in cp.cpNode.keys() {
+    const to = cp.cpNode[k] ?? -1
+    const at = genOrigin(g, k)
+    const n = f.irNodes[to]
+    f.irInlStmt[to] = at
+    if n is SEffect { f.irInlEff[to] = at }
+    if n is SLet { f.irInlTemp[n.lDst] = at }
   }
   bd.ibBefore[i] = list
   f.irInlOwn = f.irAt
   // The call's own node takes the returned value, so its spans and tail marks keep pointing at it.
   if gEnd is SReturn && gEnd.rtHas {
-    const rv = genOpnd(cp, gEnd.rtV)
+    const end = gEnd.rtV
+    const rv = if end is OVar { cp.cpVar[end.ov] ?? end } else { end }
     if cn is SLet {
       f.irNodes[callId] = { lDst: cn.lDst, lRhs: { cpV: rv } }
       f.irInlTemp[cn.lDst] = genOrigin(g, endId)
@@ -1475,169 +1339,4 @@ function genOrigin(g: IrFn, id: i32): i32 {
   }
   const t = if v >= 0 { g.irInlTemp[v] ?? -1 } else { -1 }
   return if t >= 0 { t } else { g.irPos }
-}
-
-// The caller operand callee operand `o` reads in copy `cp`: a temp or local's copy, a parameter's
-// argument, or `o` itself.
-function genOpnd(cp: GenCopy, o: Opnd): Opnd {
-  if !(o is OVar) || o.ov < 0 { return o }
-  return cp.gcVar[o.ov] ?? o
-}
-
-// The caller variable callee temp or local `v` is in `f`, minted at its first sight.
-function genVar(f: IrFn, cp: GenCopy, v: i32): i32 {
-  const have = cp.gcVar[v] ?? null
-  if have is OVar { return have.ov }
-  const g = cp.gcF
-  const nv = irVarNew(
-    f,
-    g.irVars[v].vRep,
-    g.irVars[v].vTy,
-    g.irVars[v].vKind,
-    -1,
-  )
-  genLayout(f, nv, g, v)
-  const o: Opnd = ovOf(nv)
-  cp.gcVar[v] = o
-  return nv
-}
-
-// Gives caller variable `v` of `f` the row and heap type callee variable `w` of `g` is laid
-// out at, where `v` has none of its own: a field read off it finds its row as the callee's did.
-function genLayout(f: IrFn, v: i32, g: IrFn, w: i32) {
-  const row = irVarRow(g, w)
-  if row >= 0 { irVarRowNote(f, v, row, irRowRepOf(g, row)) }
-  if irVarHeapOf(f, v) < 0 { irVarHeapNote(f, v, irVarHeapOf(g, w)) }
-  const lr = g.irListRow[w] ?? -1
-  if lr >= 0 { f.irListRow[v] = lr }
-  return 0
-}
-
-// Copies node `id` of the callee into `f`, nested bodies included, and answers the copy's node.
-function genCopyNode(f: IrFn, cp: GenCopy, id: i32): i32 {
-  const g = cp.gcF
-  const n = g.irNodes[id]
-  const at = genOrigin(g, id)
-  const out: IrNode = match n {
-    SLet => {
-      const r = genRhs(cp, n.lRhs)
-      const t = genVar(f, cp, n.lDst)
-      f.irInlTemp[t] = at
-      const l: IrNode = { lDst: t, lRhs: r }
-      l
-    }
-    SEffect => {
-      const e: IrNode = { efRhs: genRhs(cp, n.efRhs) }
-      e
-    }
-    SAssign => {
-      const src = genOpnd(cp, n.asSrc)
-      const asg: IrNode = { asDst: genVar(f, cp, n.asDst), asSrc: src }
-      asg
-    }
-    SDrop => {
-      const d: IrNode = { dpV: genOpnd(cp, n.dpV) }
-      d
-    }
-    SBoundsCheck => {
-      const bc: IrNode = { bcV: genOpnd(cp, n.bcV), bcIx: genOpnd(cp, n.bcIx) }
-      bc
-    }
-    STrap => {
-      const tp: IrNode = { tpWhy: n.tpWhy }
-      tp
-    }
-    SIf => genCopyIf(f, cp, n)
-    // The body's last `return` is never copied: the call's own node takes its value.
-    SReturn => n
-    SArmSite |
-      SArmWrite |
-      SBlock |
-      SBr |
-      SForIn |
-      SGlobalSet |
-      SIntSwitch |
-      SListSet |
-      SLoop |
-      SRawOp |
-      SSetField => {
-      emitFail(
-        "emitProgram: internal: the inliner copied a statement `genNodeCost` refuses",
-      )
-      n
-    }
-  }
-  const nid = irNodeNew(f, out, g.irNodeTy[id], g.irNodeRep[id], g.irNodeAt[id])
-  f.irInlStmt[nid] = at
-  if n is SEffect { f.irInlEff[nid] = at }
-  return nid
-}
-
-// A statement `if` of the callee copied into `f`, both arms included.
-function genCopyIf(f: IrFn, cp: GenCopy, n: SIf): IrNode {
-  const c = genOpnd(cp, n.siCond)
-  const th: i32[] = []
-  for x in n.siThen { th.push(genCopyNode(f, cp, x)) }
-  const el: i32[] = []
-  for x in n.siElse { el.push(genCopyNode(f, cp, x)) }
-  const o: IrNode = {
-    siCond: c,
-    siThen: th,
-    siElse: el,
-    siOut: -1,
-    siElseKw: n.siElseKw,
-    siJoin: n.siJoin,
-    siJoinNul: n.siJoinNul,
-    siAtDst: false,
-  }
-  return o
-}
-
-// Right side `r` of the callee with each operand read as its copy's, for the kinds `genRhsOk`
-// admits.
-function genRhs(cp: GenCopy, r: Rhs): Rhs {
-  if r is RGetField {
-    const gf: Rhs = {
-      gfV: genOpnd(cp, r.gfV),
-      gfIx: r.gfIx,
-      gfAt: r.gfAt,
-      gfStored: r.gfStored,
-      gfStr: r.gfStr,
-      gfShared: r.gfShared,
-    }
-    return gf
-  }
-  if r is RMakeRec {
-    const fs: Opnd[] = []
-    for o in r.mrFields { fs.push(genOpnd(cp, o)) }
-    const mk: Rhs = {
-      mrFields: fs,
-      mrLayout: r.mrLayout,
-      mrSrc: r.mrSrc,
-      mrAt: r.mrAt,
-      mrRow: r.mrRow,
-      mrVariant: r.mrVariant,
-      mrBuiltRow: r.mrBuiltRow,
-      mrSet: r.mrSet,
-    }
-    return mk
-  }
-  if r is RCopy {
-    const cv: Rhs = { cpV: genOpnd(cp, r.cpV) }
-    return cv
-  }
-  const os = leafOpnds(r)
-  if os == null {
-    emitFail(
-      "emitProgram: internal: the inliner copied a right side it does not copy",
-    )
-    return r
-  }
-  const out: Opnd[] = []
-  for o in os { out.push(genOpnd(cp, o)) }
-  if r is RNumCast {
-    const c: Rhs = { ncV: out[0], ncAt: r.ncAt, ncMiss: genOpnd(cp, r.ncMiss) }
-    return c
-  }
-  return leafRebuild(r, out)
 }

@@ -1,7 +1,7 @@
 import { convAlike, convOpTakes, convSpine, listRepHeaps } from "./ir_eq"
 import { collRetag, oiOf, ovOf, rhsOwn } from "./ir"
 import { i32ListEq, i32ListHas } from "./listutil"
-import { irWritten } from "./ir_defuse"
+import { irRereadsLost } from "./ir_defuse"
 import { repStoreHeap } from "./ir_rep_store"
 import { unionBankRetagOf } from "./ir_union"
 import { boxRecordTyAt } from "./emit_plan_coerce"
@@ -160,7 +160,6 @@ import {
   irFnNew,
   irGlobalRepOf,
   irGlobalStoreTyOf,
-  irRhsOpnds,
   irRowRepOf,
   irSigOf,
   irVarHeapOf,
@@ -2853,8 +2852,14 @@ export function irVerify(f: IrFn): IrVerdict {
     fail(2, -1, "a stash set no record reads")
   }
   if vfRule == 0 {
-    const rr = rereadsWhy(f)
-    if rr != "" { fail(4, -1, rr) }
+    const lost = irRereadsLost(f, false)
+    if lost != null {
+      fail(
+        4,
+        -1,
+        "a re-read names v" + i32ToStr(lost) + ", which nothing defines",
+      )
+    }
   }
   if vfRule == 0 && vfPushed.length > 0 {
     fail(10, -1, "a push no store consumes")
@@ -3058,38 +3063,6 @@ function tagIdBoxed(r: i32): boolean {
   const n = repNodeAt(r)
   return n is RNullable && n.rnDisc == 4 && repPrim(n.rnInner) == "i32"
 }
-
-// Why a re-read the lowering writes again by syntax node (`irReadVar`, `irReadAgain`,
-// `irReadBoxed`, `irReadElem`, `irReadOpt`) names a variable no parameter is and no statement of `f`
-// writes (`irWritten`), or "": a pass that removes a variable must re-point or drop its entries.
-function rereadsWhy(f: IrFn): string {
-  const vs: i32[] = []
-  for k in f.irReadVar.keys() { vs.push(f.irReadVar[k] ?? -1) }
-  const rs: Rhs[] = []
-  for k in f.irReadAgain.keys() { rs.push(f.irReadAgain[k] ?? noRead) }
-  for k in f.irReadBoxed.keys() { rs.push(f.irReadBoxed[k] ?? noRead) }
-  for k in f.irReadElem.keys() { rs.push(f.irReadElem[k] ?? noRead) }
-  for r in rs {
-    for o in irRhsOpnds(r) {
-      if o is OVar { vs.push(o.ov) }
-    }
-  }
-  for k in f.irReadOpt.keys() {
-    const o = f.irReadOpt[k]
-    if o != null && o.orV is OVar { vs.push(o.orV.ov) }
-  }
-  if vs.length == 0 { return "" }
-  const w = irWritten(f)
-  for v in vs {
-    if v < 0 || v >= f.irVars.length { return "a re-read names no variable" }
-    if !w[v] {
-      return "a re-read names v" + i32ToStr(v) + ", which nothing defines"
-    }
-  }
-  return ""
-}
-
-const noRead: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
 
 // Rule 11, R2a's flip dispatch, on unit `f` as built: each call `irFlipArms` records tests every
 // member id of its class but the one its final `else` takes, and each arm's direct call is that

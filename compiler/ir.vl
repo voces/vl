@@ -1095,6 +1095,8 @@ export type IrFn = {
   irHasSiteArms: boolean,
   // The variable each name read the builder took as a plain read of it, by the read's node.
   irReadVar: {[i32]: i32},
+  // Whether a copy of a loop left out statements the reads above and below may name.
+  irLeftOut: boolean,
   // A global read the builder built, by the read's node: written again as it stands.
   irReadAgain: {[i32]: Rhs},
   // The rep each delivered value's destination holds it at, by its node (paren stripped). It picks a
@@ -1579,6 +1581,7 @@ export function irFnNew(at: i32, name: string): IrFn {
     irSiteArmAt: Map(),
     irHasSiteArms: false,
     irReadVar: Map(),
+    irLeftOut: false,
     irNoTail: [],
     irNoTailEff: [],
     irReadAgain: Map(),
@@ -2294,6 +2297,184 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RRawOp => r.rwArgs
     RRel => []
     RStage => [r.sgV]
+  }
+}
+
+// What a copy reads for each operand. It is a record, since a declared function with a function
+// parameter turns on callback specialization for the compiler's whole build (`emit_mono.vl`).
+export type OpndMap = { omAt: (o: Opnd) => Opnd }
+
+// `r` with each operand read as `m` answers, in the order the fields stand; null for the kinds named
+// last, which no copy takes: a loop holding one stays rolled.
+export function irRhsWith(r: Rhs, m: OpndMap): Rhs | null {
+  const g = m.omAt
+  return match r {
+    RPrimOp => { poOp: r.poOp, poArgs: r.poArgs.map(g) }
+    RListGet => {
+      lgV: g(r.lgV),
+      lgIx: g(r.lgIx),
+      lgAt: r.lgAt,
+      lgStored: r.lgStored,
+      lgAgain: r.lgAgain,
+      lgProven: r.lgProven,
+      lgSlots: r.lgSlots,
+    }
+    RListLen => { llV: g(r.llV), llAt: r.llAt }
+    RDeliver => { dvV: g(r.dvV), dvOp: r.dvOp }
+    RGetField => {
+      gfV: g(r.gfV),
+      gfIx: r.gfIx,
+      gfAt: r.gfAt,
+      gfStored: r.gfStored,
+      gfStr: r.gfStr,
+      gfShared: r.gfShared,
+    }
+    RNumCast => { ncV: g(r.ncV), ncAt: r.ncAt, ncMiss: g(r.ncMiss) }
+    RMemAccess => {
+      mmArgs: r.mmArgs.map(g),
+      mmOp: r.mmOp,
+      mmAlign: r.mmAlign,
+      mmPrim: r.mmPrim,
+      mmSlot: r.mmSlot,
+      mmOff: r.mmOff,
+    }
+    RStrOp => {
+      soOp: r.soOp,
+      soArgs: r.soArgs.map(g),
+      soAt: r.soAt,
+      soHoles: r.soHoles,
+      soGrow: r.soGrow,
+    }
+    RStage => { sgV: g(r.sgV) }
+    RCopy => { cpV: g(r.cpV) }
+    RNumIntr => { nxArgs: r.nxArgs.map(g), nxOp: r.nxOp, nxSel: r.nxSel, nxPrim: r.nxPrim }
+    RSimd => {
+      sdArgs: r.sdArgs.map(g),
+      sdOp: r.sdOp,
+      sdImm: r.sdImm,
+      sdPrims: r.sdPrims,
+      sdResPrim: r.sdResPrim,
+    }
+    RCast => { ctV: g(r.ctV), ctTarget: r.ctTarget, ctOnFail: r.ctOnFail }
+    RMakeRec => {
+      mrFields: r.mrFields.map(g),
+      mrLayout: r.mrLayout,
+      mrSrc: r.mrSrc,
+      mrAt: r.mrAt,
+      mrRow: r.mrRow,
+      mrVariant: r.mrVariant,
+      mrBuiltRow: r.mrBuiltRow,
+      mrSet: r.mrSet,
+    }
+    RMakeList => { mlElems: r.mlElems.map(g), mlRow: r.mlRow, mlAt: r.mlAt, mlIter: r.mlIter }
+    RListPush => { lpV: g(r.lpV), lpX: g(r.lpX), lpRow: r.lpRow, lpAt: r.lpAt }
+    RMapSet => {
+      msLoc: g(r.msLoc),
+      msShape: r.msShape,
+      msKey: g(r.msKey),
+      msVal: g(r.msVal),
+      msPark: r.msPark,
+    }
+    RMapOp => { mpOp: r.mpOp, mpArgs: r.mpArgs.map(g), mpShape: r.mpShape }
+    RMapEntryRead => { meLoc: g(r.meLoc), meEntry: g(r.meEntry), meShape: r.meShape, meNul: r.meNul }
+    RMapHelperOp => { hoOp: r.hoOp, hoShape: r.hoShape, hoArgs: r.hoArgs.map(g), hoHit: r.hoHit }
+    RMaFoldInit => { mfiV: g(r.mfiV), mfiSlot: r.mfiSlot, mfiK: r.mfiK }
+    RRecover => { rcV: g(r.rcV), rcAt: r.rcAt, rcNn: r.rcNn }
+    RNullOf => { nuAt: r.nuAt, nuOwn: r.nuOwn, nuRead: r.nuRead.map(g) }
+    RNulTest => { ntV: g(r.ntV), ntInvert: r.ntInvert, ntAt: r.ntAt, ntArm: r.ntArm }
+    RTest => { teV: g(r.teV), teTag: r.teTag }
+    RBoxField => { bfV: g(r.bfV), bfAt: r.bfAt }
+    RListElem => {
+      elV: g(r.elV),
+      elIx: g(r.elIx),
+      elRow: r.elRow,
+      elNul: r.elNul,
+      elTake: r.elTake,
+    }
+    RListCount => { ltV: g(r.ltV), ltRow: r.ltRow, ltIx: g(r.ltIx) }
+    RAtomEq => {
+      aeL: g(r.aeL),
+      aeR: g(r.aeR),
+      aeStatic: r.aeStatic,
+      aeNe: r.aeNe,
+      aeAt: r.aeAt,
+    }
+    RValEq => { veL: g(r.veL), veR: g(r.veR), veAt: r.veAt }
+    RStashSet => {
+      ssV: g(r.ssV),
+      ssAt: r.ssAt,
+      ssBuiltRow: r.ssBuiltRow,
+      ssVariant: r.ssVariant,
+      ssFi: r.ssFi,
+      ssK: r.ssK,
+    }
+    RCall => {
+      caCallee: r.caCallee,
+      caArgs: r.caArgs.map(g),
+      caNever: r.caNever,
+      caEnv: r.caEnv,
+      caCaps: r.caCaps.map(g),
+      caWb: r.caWb,
+      caVia: if r.caVia == null { null } else { g(r.caVia) },
+    }
+    RRawOp => { rwOp: r.rwOp, rwHeap: r.rwHeap, rwArgs: r.rwArgs.map(g), rwImm: r.rwImm }
+    RAsgParked |
+      RAtomSole |
+      REnvDrop |
+      REnvGet |
+      RFieldNull |
+      RGlobalGet |
+      RInitProgress |
+      RJoinNull |
+      RMapNew |
+      RRel |
+      RRetNull |
+      RTagIs => r
+    RAfterEffects |
+      RArmElem |
+      RAsHit |
+      RAsUnion |
+      RAtomic |
+      RBundlePick |
+      RCallHost |
+      RCallRef |
+      RCallRefHead |
+      RCloTag |
+      RDeadNever |
+      RDeadNullTest |
+      RFreshEmpty |
+      RHandPick |
+      RHolderPick |
+      RHoleOptBox |
+      RIdentityEq |
+      RIsStaged |
+      RListCopy |
+      RListCut |
+      RListEmpty |
+      RListEmptyArms |
+      RListFitIs |
+      RListIsAcross |
+      RListJoin |
+      RListNew |
+      RListPushMany |
+      RListSlice |
+      RLitArms |
+      RMakeClo |
+      RMapFilter |
+      RMemOp |
+      RNumIs |
+      RNumUnionBin |
+      ROptRead |
+      RPrint |
+      RRecMember |
+      RRecordFitIs |
+      RResultPick |
+      RSharedFieldSet |
+      RSharedRead |
+      RTagClo |
+      RTagStash |
+      RVariantChain |
+      RVariantDiscrim => null
   }
 }
 

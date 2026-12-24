@@ -1,6 +1,9 @@
 // The type of an operator expression: binary and assignment operators (with a declared
 // operator function), `in`, unary operators, `as` casts and `is` tests.
 
+import { tokAtSuffix } from "./check_getter_effects"
+import { demangleName } from "./check_suggest"
+import { moduleDeclOf } from "./bind"
 import { demangleSpelling } from "./tyname"
 import { tyIsGradualTerm } from "./check_tp_join"
 import { checkShapeTest } from "./check_shape_tpl"
@@ -27,6 +30,7 @@ import {
   mkLitTy,
   newBrandName,
   nhInnerOpen,
+  numLitUnionBaseTy,
   strLitRecvTy,
   tyMentionsErr,
 } from "./check_types"
@@ -104,6 +108,7 @@ import {
   WhileStmt,
   callHasTyArgs,
   castSiteNote,
+  declNameTokOf,
   exprExits,
   i32ToStr,
   mkBinary,
@@ -160,9 +165,9 @@ import {
 import {
   declareAmbient,
   identFnDeclOf,
-  identIsConst,
   identSlotOf,
   identStoreTyOf,
+  namedConstDeclOf,
 } from "./check_scopes"
 import {
   asgOpenElemRow,
@@ -661,6 +666,7 @@ import {
   fnDeclIx,
 } from "./check_write_scan"
 import {
+  declShadowOf,
   identDeclOf,
   listIsOpenOnly,
   listIsTestNote,
@@ -1214,6 +1220,27 @@ function asgTargetIsPlace(n: BinExpr): boolean {
   return false
 }
 
+// Why a write to `at`, spelled `name`, of declared type `t` is refused where a function writes a
+// `let` its block declares below the function, or "": the shared cell holds no `null` binding and
+// no nullable set of number literals.
+function lateWriteWhy(at: i32, name: string, t: i32): string {
+  const d = identDeclOf(at)
+  if d < 0 || t < 0 || !(nodeAt(d) is LetDecl) { return "" }
+  if moduleDeclOf(name) == d || nodeTokOf(d) <= nodeTokOf(at) { return "" }
+  const some = nonNullTy(t)
+  if t != TY_NULL && (some == t || numLitUnionBaseTy(some) < 0) { return "" }
+  const nm = "`" + demangleName(name) + "`"
+  const o = declShadowOf(d)
+  return "a function above "
+    + nm
+    + tokAtSuffix(declNameTokOf(d))
+    + " writes it, which is not supported for its type `"
+    + tyToStr(t)
+    + "`"
+    + "; move the declaration above the function"
+    + (if o >= 0 { ", or rename it to write the " + nm + tokAtSuffix(declNameTokOf(o)) } else { "" })
+}
+
 // Assignment `n` with left type `lt` and right type `rt`: a `const` or early top-level write,
 // an index store's pin and its write operator, then `checkAssignStore`. Answers the
 // expression's type, `TY_ERR` after an index-write refusal.
@@ -1224,8 +1251,11 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   recConsAssign(n, ix)
   if tgt is Member { sharedFieldWriteRefused(tgt, n.binRight, rt, ix) }
   if tgt is Ident {
-    if identIsConst(n.binLeft) {
+    if namedConstDeclOf(n.binLeft) >= 0 {
       tErr("cannot reassign `const` " + tgt.identName, ix)
+    } else {
+      const why = lateWriteWhy(n.binLeft, tgt.identName, lt)
+      if why != "" { tErr(why, n.binLeft) }
     }
     // A top-level write above the declaration would be overwritten by its initializer.
     if daLive.length > 0 && globalBeforeDecl(n.binLeft, tgt.identName) {

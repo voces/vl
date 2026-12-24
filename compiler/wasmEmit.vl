@@ -1,3 +1,5 @@
+import { cwBindingOnlyReadInCalls } from "./check_write_scan"
+import { constListVals } from "./const_walk"
 import { strBuildTail, strEqLitHead, strLitBytes } from "./emit_str_parts"
 import { instReadsHeldUnwritten, instReadsUnwritten } from "./inst_built_row"
 import { emitListIdxGuard, emitListIdxTrapOf } from "./ir_index_trap"
@@ -76,6 +78,7 @@ import {
   fnStmtTyOf,
   globalCellKind,
   globalCellStructIdx,
+  globalLetOfRead,
   holderCallMember,
   holderRecordSigs,
   identIsBoundClosure,
@@ -410,7 +413,6 @@ import {
   unionArmRowOfTy,
 } from "./emit_local_slots"
 import { recKeptFnDstOf } from "./check_rec_rows"
-import { constRangeParts, constRangeTrips } from "./check_range_var"
 import { esGetterReach } from "./check_effect_rows"
 import {
   bundleFieldOfCall,
@@ -696,7 +698,6 @@ import {
   lbCnt,
   lbEnd,
   lbList,
-  lbPlanned,
   lbPush,
   lbPushOf,
   lbWrap,
@@ -7875,21 +7876,6 @@ function listReserveSizedOf(
   return { rzR: r, rzWant: want, rzRow: row, rzWrap: wrap, rzBack: back }
 }
 
-// The pushes `listReserveOpen` counts in the build region it opens after `let` `s`, or none
-// where it opens none: the plan the IR builds a region's range loops against.
-export function listReserveRegionPushes(
-  s: LetDecl,
-  stmts: i32[],
-  pos: i32,
-  slot: i32,
-  fnIx: i32,
-): i32[] {
-  const none: i32[] = []
-  const p = listReserveSizedOf(s, stmts, pos, slot, fnIx)
-  if p == null || p.rzR.lrLast >= stmts.length - 1 { return none }
-  return p.rzR.lrPushes
-}
-
 // The receiver node of the `push` call at `callIx`.
 function listPushRecv(callIx: i32): i32 {
   const n = nodeAt(callIx)
@@ -8238,22 +8224,6 @@ export function lvTailAssigns(s: WhileStmt): boolean {
   return false
 }
 
-// The full unroll of range loop `s` (statement `stmtIx` of `fnIx`): its first value, its
-// step and its trip count; none for a loop it does not unroll. A getter's constant range is
-// always unrolled, so its lowering holds no loop (§D3a).
-export function forRangeUnrollPlan(s: ForRange, stmtIx: i32, fnIx: i32): i32[] {
-  const none: i32[] = []
-  const t = constRangeTrips(stmtIx, UNROLL_MAX_TRIPS + 1)
-  if t < 0 || t > UNROLL_MAX_TRIPS { return none }
-  if !inGetterReach(fnIx) {
-    if t == 0 { return none }
-    const cost = unrollCost(s.frBody, fnIx, UNROLL_MAX_NODES)
-    if cost < 0 || cost * t > UNROLL_MAX_NODES { return none }
-  }
-  const parts = constRangeParts(stmtIx)
-  return [parts[0], parts[2], t]
-}
-
 const PARTIAL_UNROLL_MAX_NODES = 40
 
 // The node count under `ix`, or -1 past `PARTIAL_UNROLL_MAX_NODES` or on a kind outside the
@@ -8304,60 +8274,20 @@ function partialUnrollCost(ix: i32, fnIx: i32): i32 {
   return cnt
 }
 
-// The most trips, and the most body nodes summed over every copy, a range loop is fully unrolled
-// at; the two limits are chosen in docs/architecture/ir-closed/README.md.
-export const UNROLL_MAX_TRIPS = 16
-const UNROLL_MAX_NODES = 640
-const UNROLL_PUSH_NODES = 16
+// The constants walk `n` in function `fnIx` visits, where it is over a module `const` list of them
+// that nothing writes, with no index name; else none.
+export function constWalkVals(n: ForIn, fnIx: i32): i32[] {
+  const li = if n.fiVar2 == "" { globalLetOfRead(fnIx, unwrapParen(n.fiIter)) } else { -1 }
+  const vals = constListVals(li)
+  return if vals.length > 0 && !cwBindingOnlyReadInCalls(li) { [] } else { vals }
+}
 
 // Whether function `fnIx` is a getter, or one a getter reaches by direct calls (`esGetterReach`):
-// the step budget holds its constant ranges within `UNROLL_MAX_TRIPS`.
-function inGetterReach(fnIx: i32): boolean {
+// the step budget holds to loops written out within `UNROLL_MAX_TRIPS`.
+export function inGetterReach(fnIx: i32): boolean {
   const f = if fnIx >= 0 && fnIx < P.nodes.length { nodeAt(fnIx) } else { null }
   return f is FuncDecl
     && (getDeclPropOf(f.fnName) != "" || (esGetterReach[fnIx] ?? false))
-}
-
-// The node count of the code under `ix`, a nested constant range loop's body counted once per
-// trip, or -1 when it holds a function, a call that is not an inline memory intrinsic, or exceeds
-// `cap`. A call outweighs the test and step unrolling saves, and the host reads a call inside a
-// loop as hot. A build region's push is inline, weighing `UNROLL_PUSH_NODES` more.
-export function unrollCost(ix: i32, fnIx: i32, cap: i32): i32 {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  const n = nodeAt(ix)
-  if n is FuncDecl { return -1 }
-  let cnt = 1
-  if n is Call {
-    if listBuildRegionOf(ix) >= 0 || i32ListHas(lbPlanned, ix) {
-      cnt = cnt + UNROLL_PUSH_NODES
-    } else if !hoistSafeMemCall(ix, fnIx) {
-      return -1
-    }
-  }
-  if n is ForRange {
-    const inner = constRangeTrips(ix, UNROLL_MAX_TRIPS + 1)
-    if inner > 0 && inner <= UNROLL_MAX_TRIPS {
-      const b = unrollCost(n.frBody, fnIx, cap)
-      if b < 0 { return -1 }
-      const tot = 3 + b * inner
-      if tot > cap { return -1 }
-      return tot
-    }
-  }
-  let cur = ix
-  while cur >= 0 {
-    const kids = nodeSpineChildren(cur)
-    let i = 0
-    while i < kids.length {
-      const c = unrollCost(kids[i], fnIx, cap)
-      if c < 0 { return -1 }
-      cnt = cnt + c
-      if cnt > cap { return -1 }
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return cnt
 }
 
 // The hoist of list walk `s`. A body that cannot reallocate a list (no call, so no push or pop
