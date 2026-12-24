@@ -142,6 +142,8 @@ token once more, as each instance that a call made of it, with a listener (`comp
   the same code.
 - **A constant has no type of its own**, so its name is told the type it takes where nothing asks for
   another.
+- **A type parameter keeps its name** in the function that has it: the copy is walked with a name for each
+  type that the call gives. The call shows what they stand for.
 - **More than one instance.** A parameter with no type shows the union of what the calls give it, and a
   call shows the instance it runs. In a function that nothing calls, a type is shown only where the walks
   at every guess agree.
@@ -176,4 +178,7 @@ refusals and which modules were walked.
 - A call that could use a variable before its value is refused as not built, even where the value is
   one the start could give first.
 - Functions of one name that come from two modules, each for another kind of `self`, are refused.
+- `saidAt` knows nothing of the name after `typeof`, of a built-in function such as `print`, and of the
+  body of an uncalled function whose type parameter has a bound with a method.
+- A top level is walked as one function, so the first question there costs as much as all of its code.
 - There are no warnings, and the output has no function names and no source lines.
