@@ -3929,7 +3929,7 @@ fn io_win_of_instance(store: &mut Store<()>, inst: &Instance) -> Option<IoWin> {
     )
 }
 
-/// A list index that failed on its way to a trap (diagnostics.md D6.5), as the reason a host
+/// An index that failed on its way to a trap (diagnostics.md D6.5), as the reason a host
 /// reports: what the module's exported `__vl_trap_index__` and `__vl_trap_length__` hold when the
 /// length is not -1, cleared once read. `inst` is the instance called; with none, after a trap in
 /// a start function, the error's core dump names it.
@@ -3946,7 +3946,7 @@ fn failed_index(store: &mut Store<()>, inst: Option<Instance>, e: &Error) -> Opt
             return None;
         }
         len.set(&mut *store, Val::I32(-1)).ok()?;
-        Some(format!("index {at} is outside a list of length {n}"))
+        Some(format!("index {at} is out of range for length {n}"))
     })
 }
 
