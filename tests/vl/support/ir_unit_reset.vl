@@ -20,16 +20,22 @@ import {
   oiOf,
   ovOf,
 } from "../../../compiler/ir"
-import { UnitTypes, repMint, runtimeType } from "../../../compiler/ir_unit"
 import {
+  repMint,
+  runtimeType,
   unitCode,
-  unitGlobals,
-  unitHelpers,
   unitNew,
   unitOffer,
-  unitTypes,
 } from "../../../compiler/ir_unit"
 import { unitType, unitTypeSet, unitsOpen } from "../../../compiler/ir_unit"
+import {
+  UnitStorage,
+  unitLink,
+  unitLinkOpen,
+  unitLinkRest,
+  unitMake,
+  unitStoreNew,
+} from "../../../compiler/ir_unit_store"
 import { vbHeapIdxOfKind } from "../../../compiler/emit_rep"
 import { repStoreNote } from "../../../compiler/ir_rep_store"
 
@@ -39,9 +45,9 @@ function compile(src: string): i32 {
   return compileSrc()
 }
 
-// A heap type of `entry`'s bytes, with rep `r` held on it and `back` its backing where it is a list.
-function held(r: i32, back: i32, entry: i32[]): i32 {
-  const t = unitType()
+// Heap type `name` of `entry`'s bytes, with rep `r` held on it and `back` its backing where it is a list.
+function held(name: string, r: i32, back: i32, entry: i32[]): i32 {
+  const t = unitType(name)
   unitTypeSet(t, entry.map((x) => x as% u8))
   repStoreNote(r, t, back)
   return t
@@ -53,9 +59,11 @@ function held(r: i32, back: i32, entry: i32[]): i32 {
 function unit(): string {
   unitsOpen(
     {
-      umFuncs: ["join", "digits"],
+      umImports: 1,
+      umFuncs: ["digits", "join"],
       umGlobals: [],
-      umIntText: 1,
+      umSlots: [],
+      umIntText: 0,
       umOptimized: false,
     },
   )
@@ -63,10 +71,10 @@ function unit(): string {
   const s = repMint({ rpK: "str", rpPacked: 0 })
   const d = repMint({ rpK: "f64", rpPacked: 0 })
   const rec = repMint({ rrFields: [i], rrVariant: false, rrHeapKey: 1 })
-  held(rec, -1, [0x50, 0, 0x5f, 1, 0x7f, 1])
+  held("rec", rec, -1, [0x50, 0, 0x5f, 1, 0x7f, 1])
   const ds = repMint({ rlsElem: d })
-  const back = held(ds, -1, [0x50, 0, 0x5e, 0x7c, 1])
-  held(ds, back, [0x50, 0, 0x5f, 3, 0x64, back, 1, 0x7f, 1, 0x7f, 1])
+  const back = held("back", ds, -1, [0x50, 0, 0x5e, 0x7c, 1])
+  held("ds", ds, back, [0x50, 0, 0x5f, 3, 0x64, back, 1, 0x7f, 1, 0x7f, 1])
   runtimeType("closure")
   const f = unitNew("join", i)
   f.irParams = [
@@ -168,27 +176,56 @@ function unit(): string {
       soArgs: [ovOf(0), ovOf(1)],
       soAt: -1,
       soHoles: [],
+      soGrow: null,
     },
   )
   const n = put(i, { llV: j, llAt: -1 })
   run({ rtHas: true, rtV: n })
-  const c = unitCode(f)
-  if c.ucWhy != "" {
-    print(c.ucWhy)
-    return c.ucWhy
+  const storage: UnitStorage[] = []
+  for x, at in [i, s, d, rec, ds, repMint({ rpK: "i64", rpPacked: 0 })] {
+    storage.push({ usType: "\{at}", usRep: x })
   }
-  const all = [c.ucCode]
-  for x in unitHelpers() { all.push(x.thSig, x.thCode) }
-  for g in unitGlobals() { all.push(g.ugName.bytes(), g.ugEntry) }
-  const t = unitTypes()
-  all.push(t.utEntries)
+  const link = unitLinkOpen(unitStoreNew())
+  const kept = unitMake(
+    unitStoreNew(),
+    f,
+    {
+      unDigest: "",
+      unMapDeletes: false,
+      unParams: [s, s, d],
+      unRet: i,
+      unStorage: storage,
+      unGlobals: [],
+      unTypes: [],
+      unCallees: [],
+      unCopied: [],
+      unFields: [],
+      unFlat: [],
+    },
+  )
+  const all = [unitLink(link, kept)]
+  const rest = unitLinkRest(link)
+  if link.ukWhy != "" {
+    print(link.ukWhy)
+    return link.ukWhy
+  }
+  all.push(...rest.urTypes)
+  for g in rest.urGlobals { all.push(g.lgName.bytes(), g.lgEntry) }
+  for x in rest.urHelpers { all.push(x.lhSig, x.lhCode) }
   return all.map((b) => b.map((x) => "\{x}").join(" ")).join("\n")
 }
 
 // The indexes in a module's one function, which calls function 1, and whether 1 is offered first.
 function caller(offer: boolean): string {
   unitsOpen(
-    { umFuncs: ["few", "bump"], umGlobals: [], umIntText: -1, umOptimized: false },
+    {
+      umImports: 0,
+      umFuncs: ["few", "bump"],
+      umGlobals: [],
+      umSlots: [],
+      umIntText: -1,
+      umOptimized: false,
+    },
   )
   const i = repMint({ rpK: "i32", rpPacked: 0 })
   const make = (name: string, x: Rhs) => {

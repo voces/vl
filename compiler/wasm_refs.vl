@@ -2,9 +2,15 @@
 // back from its finished bytes. A caller that keeps the bytes rewrites those indexes when the module
 // around the function changes. A slot is an `i32.const` under 2^27 that `fbI32ConstWide` pads to five
 // bytes; the encoder writes such a number in at most four, which is what tells a slot apart here.
-import { WasmCursor, wcNew, wcOp, wcU32 } from "./wasm_read"
+import { WasmCursor, wcByte, wcNew, wcOp, wcU32 } from "./wasm_read"
 
-export type WasmRefKind = "type" | "func" | "global" | "slot" | "data"
+// A "heap" is a type's index where any heap type may stand, written as a signed number.
+export type WasmRefKind = "type"
+  | "heap"
+  | "func"
+  | "global"
+  | "slot"
+  | "data"
 // The index `wrIndex`, written in the `wrLen` bytes at `wrAt`.
 export type WasmRef = {
   wrKind: WasmRefKind,
@@ -24,6 +30,20 @@ export function wasmRefsOf(code: u8[], out: WasmRef[]): boolean {
     valType(c, out)
     runs = runs - 1
   }
+  return instrRefs(code, c, out)
+}
+
+// `wasmRefsOf` for an entry of the global section: its type, whether it can change, its first value.
+export function wasmGlobalRefsOf(entry: u8[], out: WasmRef[]): boolean {
+  if entry.length == 0 { return false }
+  const c = wcNew(entry, 0, entry.length)
+  valType(c, out)
+  wcByte(c)
+  return instrRefs(entry, c, out)
+}
+
+// The indexes in the instructions from the cursor to the end of `code`.
+function instrRefs(code: u8[], c: WasmCursor, out: WasmRef[]): boolean {
   while !c.failed && c.pos < c.end {
     const at = c.pos
     const op = wcOp(c)
@@ -31,6 +51,30 @@ export function wasmRefsOf(code: u8[], out: WasmRef[]): boolean {
     if !c.failed { opRefs(op, wcNew(code, at + 1, c.pos), out) }
   }
   return !c.failed
+}
+
+// `wasmRefsOf` for a function type or a type section entry. Its supertypes are its only refs of kind
+// "type".
+export function wasmTypeRefsOf(entry: u8[], out: WasmRef[]): boolean {
+  const c = wcNew(entry, 0, entry.length)
+  let b = wcByte(c)
+  if b == 0x50 || b == 0x4f {
+    for _s in 0 until wcU32(c) { index(c, "type", out) }
+    b = wcByte(c)
+  }
+  if b == 0x60 {
+    for _part in 0 until 2 {
+      for _v in 0 until wcU32(c) { valType(c, out) }
+    }
+  } else if b == 0x5f || b == 0x5e {
+    for _f in 0 until (if b == 0x5f { wcU32(c) } else { 1 }) {
+      valType(c, out)
+      wcByte(c)
+    }
+  } else {
+    return false
+  }
+  return !c.failed && c.pos == c.end
 }
 
 // The index at the cursor, of kind `k`.
@@ -45,7 +89,7 @@ function heapType(c: WasmCursor, out: WasmRef[]) {
   if (c.b[c.pos] & 0xc0) == 0x40 {
     c.pos = c.pos + 1
   } else {
-    index(c, "type", out)
+    index(c, "heap", out)
   }
 }
 
