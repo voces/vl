@@ -133,6 +133,27 @@ end, and the compiler warns about that shape. [Loops](loops.md) covers labels an
 A walk checks the list's length on every step, so an element pushed during the walk is
 visited, and a `pop` ends the walk early.
 
+## Strings and characters
+
+A string holds UTF-8 text. `s[i]` and `.length` count its bytes, and `for c in s` walks its
+characters. Either way a character is a number, its code, written in single quotes as `'n'`.
+Comparing one with `"n"` is an error.
+
+```vl
+import { codePoints, split } from "std:str"
+const s = "né&3"
+print(s.length) // prints 5
+print(s[0] == 'n') // prints true
+for c in s { if c > 127 { print(fromCodePoint(c)) } } // prints é
+print("\{s[0]}") // prints 110
+print(s.slice(0, 1)) // prints n
+print(s.codePoints().length) // prints 4
+print(s.split("")[1]) // prints é
+```
+
+`fromCodePoint(c)` turns a character into text, where `"\{c}"` writes its number. `s.slice(from, to)`
+takes both ends, as byte positions.
+
 ## Read-only lists and maps
 
 `readonly T[]` is a view of a list that cannot write to it. Passing a `T[]` where a

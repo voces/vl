@@ -31,6 +31,7 @@ import {
   IsExpr,
   LetDecl,
   MatchExpr,
+  Member,
   NumLit,
   P,
   Param,
@@ -40,6 +41,7 @@ import {
   i32ToStr,
   mkBinary,
   mkIdent,
+  mkMember,
   nodeAt,
   shapeTyTestAt,
   stmtAlwaysExits,
@@ -129,7 +131,12 @@ import {
   matchPatLabel,
   matchPatValNode,
 } from "./check_match_desugar"
-import { noteIntMatchHead } from "./check_match_heads"
+import {
+  ArmTake,
+  noteIntMatchHead,
+  noteMatchScrut,
+  noteMatchTake,
+} from "./check_match_heads"
 import {
   applyNarrows,
   armPathEnd,
@@ -141,8 +148,8 @@ import {
   isOperandAtStorage,
   isTestMeetOf,
   letWriteNarrowedStore,
-  matchRestNarrows,
   matchScrutNarrows,
+  matchTakeNarrows,
   matchValPatFact,
   narKeysNowTys,
   operandDeclaredTy,
@@ -159,7 +166,13 @@ import { armLit } from "./check_nj_join"
 import { joinTreeNote, valueJoinArmTys } from "./check_value_join"
 import { oerArmTail } from "./check_asg_rows"
 import { checkMatchBindNames, refuseNestedExitFirst } from "./check_node_rules"
-import { nodeTyIx, nodeTyOf, nodeTyRecord, nodeTySet } from "./check_node_tys"
+import {
+  nodeTyIx,
+  nodeTyOf,
+  nodeTyRecord,
+  nodeTySet,
+  nodeTySetGrow,
+} from "./check_node_tys"
 import { litArmJoinHole, numLitAdoptDst } from "./check_num_adopt"
 import { dstIntWidth, matchPatIntNumOf } from "./check_num_lits"
 import { numLexRadixBits } from "./emit_bignum"
@@ -307,16 +320,31 @@ function matchIntSetKeys(setTys: i32[], keys: string[], labels: string[]) {
   return 0
 }
 
-// Lowers the checked `match` at `ix` in place and checks the one node the lowering built; the
-// quiet pass lowers nothing.
-function matchLower(ix: i32) {
+// Lowers the checked `match` at `ix`, whose arms take `takes`, in place and checks the one node the
+// lowering built; the quiet pass lowers nothing.
+function matchLower(ix: i32, takes: (ArmTake | null)[]) {
   if inferQuiet { return 0 }
+  const m = nodeAt(ix)
+  const scrut = if m is MatchExpr { m.matchScrut } else { -1 }
+  const field = scrut >= 0 && nodeAt(scrut) is Member
+  const last = if m is MatchExpr { matchElseArmOf(m.matchPats, m.matchArmStart, m.matchArmCount, matchDeadPats) } else { -1 }
   const built = desugarMatchAt(ix, [], matchDeadPats)
   if built >= 0 { checkNodeHook(built) }
   let at = ix
+  let ai = 0
   while at >= 0 {
     const c = nodeAt(at)
+    // The chain ends in the block of arm `last`, wherever that arm stands in the source.
+    if ai == last { ai = ai + 1 }
+    const take = takes.get(if c is IfStmt { ai } else { last })
+    if take != null {
+      noteMatchTake(if c is IfStmt { c.ifThen } else { at }, take)
+    }
     if !(c is IfStmt) { return 0 }
+    ai = ai + 1
+    // A later check of the chain types each test's read as the earlier tests leave the record, so
+    // a field's tests share no node.
+    if field { matchFreshScrutIn(c.ifCond, scrut) }
     matchCondStamp(c.ifCond)
     at = c.ifElse
   }
@@ -375,6 +403,9 @@ function checkMatchIntArms(
   // The arm that first took each member of the set, and `null`, or -1; none where the scrutinee
   // is no place an arm's fact could narrow.
   const owner: i32[] = []
+  const takes: (ArmTake | null)[] = n.matchBodies.map(
+    (_b): ArmTake | null => null,
+  )
   if setKeys.length > 0 && matchScrutNarrows(n.matchScrut) {
     for k in setKeys { owner.push(-1) }
   }
@@ -442,7 +473,7 @@ function checkMatchIntArms(
         k = k + 1
       }
       if nulOwner < 0 && nulCovered { nulOwner = ai }
-      const removed = matchArmRemoved(
+      takes[ai] = matchArmTake(
         setTys,
         owner,
         ai,
@@ -450,7 +481,7 @@ function checkMatchIntArms(
         setNul,
         nulOwner,
       )
-      matchRestNarrows(n.matchScrut, removed, restNm, restTy)
+      matchTakeNarrows(n.matchScrut, takes[ai], restNm, restTy)
     }
     let restEnt: i32[] = []
     if restNm.length > 0 {
@@ -476,7 +507,7 @@ function checkMatchIntArms(
   }
   // Lower to an if/else chain in place (real pass only) so lint + emit see only if-chains.
   if !inferQuiet {
-    matchLower(ix)
+    matchLower(ix, takes)
     if !sawBadPat && setKeys.length == 0 { noteIntMatchHead(ix) }
   }
   return matchTy
@@ -540,7 +571,7 @@ function checkMatchStrArms(n: MatchExpr, ix: i32) {
   if !hasWild && !sawBadPat {
     tErr("non-exhaustive match — a string `match` needs a `_` arm", ix)
   }
-  matchLower(ix)
+  matchLower(ix, [])
   return matchTy
 }
 
@@ -680,7 +711,7 @@ function checkMatchTypeArms(n: MatchExpr, ix: i32, st: i32, uMems: i32[]) {
   if !hasWild && !scan.sawBadPat { matchTypeExhaustive(ix, uMems, covered) }
   // Lower to an if/else chain in place (real pass only) so lint + emit see only if-chains.
   if !inferQuiet {
-    matchLower(ix)
+    matchLower(ix, [])
     if litMems { matchBankValTests(ix, n.matchScrut) }
   }
   return matchTy
@@ -1117,12 +1148,26 @@ function matchBankValTests(ix: i32, scrut: i32) {
   return 0
 }
 
-// Gives each `scrut == p` test under `condIx` a fresh copy of the name `scrut`, checked in the
-// current scope, and under the left's failure for the right of `||`. A scrutinee that is not a
-// bare name keeps the shared node.
+// A fresh copy of the name or field path `ix`, or -1 for any other expression.
+function matchPlaceCopy(ix: i32): i32 {
+  const n = nodeAt(ix)
+  if n is Ident {
+    const id = mkIdent(n.identName, n.pos)
+    identFrom(id, ix)
+    return id
+  }
+  if !(n is Member) { return -1 }
+  const obj = matchPlaceCopy(n.memObj)
+  if obj < 0 { return -1 }
+  const id = mkMember(obj, n.memProp, n.pos)
+  identFrom(id, ix)
+  return id
+}
+
+// Gives each `scrut == p` test under `condIx` a fresh copy of the place `scrut`, checked in the
+// current scope, and under the left's failure for the right of `||`. A scrutinee that is no name
+// or field path keeps the shared node.
 function matchFreshScrutIn(condIx: i32, scrut: i32) {
-  const sn = nodeAt(scrut)
-  if !(sn is Ident) { return 0 }
   const c = nodeAt(condIx)
   if c is BinExpr {
     if c.binOp == "||" {
@@ -1135,11 +1180,14 @@ function matchFreshScrutIn(condIx: i32, scrut: i32) {
       matchFreshScrutIn(c.binRight, scrut)
       popScope()
     } else if c.binOp == "==" && c.binLeft == scrut {
-      const id = mkIdent(sn.identName, sn.pos)
-      identFrom(id, scrut)
-      const idTy = checkNodeHook(id)
-      while nodeTyIx.length <= id { nodeTyIx.push(-1) }
-      nodeTySet(id, idTy)
+      const id = matchPlaceCopy(scrut)
+      if id < 0 { return 0 }
+      // The check records the copy's receiver too, so the column holds every new node first.
+      nodeTySetGrow(id, -1)
+      // A name's copy reads as the tests before it leave the name; a field's, as the field is stored.
+      const ty = checkNodeHook(id)
+      nodeTySet(id, if nodeAt(id) is Ident { ty } else { nodeTyOf(scrut) })
+      noteMatchScrut(id)
       arenaReplaceNode(condIx, mkBinary("==", id, c.binRight, c.pos))
     }
   }
@@ -1777,36 +1825,27 @@ function matchWildLastAt(n: MatchExpr, ai: i32, wildArm: i32) {
   }
 }
 
-// The members of literal set `memTys` arm `ai`'s path does not take, which its fact removes from
-// the scrutinee (spec S7.1): those another arm took first (`owner`) and, but for a `_` arm, those
-// it does not name; `null` alike where `nul`. Empty when the arm takes nothing.
-function matchArmRemoved(
+// What arm `ai` takes of literal set `memTys` (spec S7.1): the members it took first (`owner`), or
+// for a `_` arm those no arm did; `null` alike where `nul`. Null when it takes none, or all.
+function matchArmTake(
   memTys: i32[],
   owner: i32[],
   ai: i32,
   wild: boolean,
   nul: boolean,
   nulOwner: i32,
-): i32[] {
-  const out: i32[] = []
-  let took = false
-  let i = 0
-  while i < memTys.length && i < owner.length {
-    if owner[i] == ai || (wild && owner[i] < 0) {
-      took = true
-    } else {
-      out.push(memTys[i])
-    }
-    i = i + 1
-  }
-  if nul {
-    if nulOwner == ai || (wild && nulOwner < 0) {
-      took = true
-    } else {
-      out.push(TY_NULL)
+): ArmTake | null {
+  const takes = (o: i32) => o == ai || wild && o < 0
+  const take: ArmTake = { kind: "str", texts: [], nul: nul && takes(nulOwner) }
+  for m, i in memTys {
+    const mt = tyAt(m)
+    if mt is TyLit && i < owner.length && takes(owner[i]) {
+      if mt.litKind != "str" { take.kind = "int" }
+      take.texts.push(mt.litText)
     }
   }
-  return if took { out } else { [] }
+  const all = take.texts.length == memTys.length && take.nul == nul
+  return if all || take.texts.length == 0 && !take.nul { null } else { take }
 }
 
 // A literal union's arms: each pattern is a member string, `null` on a nullable set, a
@@ -1837,6 +1876,9 @@ function checkMatchLitUnionArms(
   const join = matchJoinBegin(ix)
   // The arm that first took each member, and `null`, or -1, as `checkMatchIntArms` keeps them.
   const owner: i32[] = []
+  const takes: (ArmTake | null)[] = n.matchBodies.map(
+    (_b): ArmTake | null => null,
+  )
   let memTys: i32[] = []
   if matchScrutNarrows(n.matchScrut) {
     memTys = matchLitSetTys(st, "str")
@@ -1918,7 +1960,7 @@ function checkMatchLitUnionArms(
         k = k + 1
       }
       if nulOwner < 0 && nulCovered { nulOwner = ai }
-      const removed = matchArmRemoved(
+      takes[ai] = matchArmTake(
         memTys,
         owner,
         ai,
@@ -1926,7 +1968,7 @@ function checkMatchLitUnionArms(
         nulLit,
         nulOwner,
       )
-      matchRestNarrows(n.matchScrut, removed, restNm, restTy)
+      matchTakeNarrows(n.matchScrut, takes[ai], restNm, restTy)
     }
     let restEnt: i32[] = []
     if restNm.length > 0 {
@@ -1945,7 +1987,7 @@ function checkMatchLitUnionArms(
     matchLitUnionExhaustive(ix, members, covered, nulLit && !nulCovered, "\"")
   }
   // Lower to an if/else chain in place (real pass only) so lint + emit see only if-chains.
-  matchLower(ix)
+  matchLower(ix, takes)
   return matchTy
 }
 

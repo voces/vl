@@ -11451,7 +11451,7 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     }
     env = cloEnvOf(b, cbFe, cb)
     if ibMiss != "" { return missRhs(ibMiss) }
-    if b.length != at { return missRhs("map callback env read") }
+    if stmtWrittenFrom(b, at) { return missRhs("map callback env read") }
   }
   const isMap = m.memProp == "map"
   // Each element's delivery to the callback, and a map's result's to the destination, by
@@ -11660,7 +11660,7 @@ function listSliceRhs(b: i32[], c: Call, m: Member): Rhs {
   if ibMiss != "" { return missRhsKept() }
   if !(repNodeAt(irBOpRep(v)) is RList) { return missRhs("slice receiver rep") }
   const ops = [v]
-  if (!stagedOperands(b, ops, starts, [m.memObj], c.callArgs)) {
+  if (!stagedOperands(b, ops, starts, [m.memObj], c.callArgs, false)) {
     return missRhs(ibMiss)
   }
   const args = ops.slice(1)
@@ -11678,18 +11678,20 @@ function listSliceRhs(b: i32[], c: Call, m: Member): Rhs {
 
 // Builds the operands `ixs` after `ops` (built from `starts`, for nodes `opIxs`), each earlier
 // operand staged below a later one that holds a valued `if`, a `??`, a store or a stash, as a
-// call's arguments are (`irBStageLeads`). False, with the build's miss, when one cannot be.
+// call's arguments are (`irBStageLeads`), and each built as string text where `str`. False, with the
+// build's miss, when one cannot be.
 function stagedOperands(
   b: i32[],
   ops: Opnd[],
   starts: i32[],
   opIxs: i32[],
   ixs: i32[],
+  str: boolean,
 ): boolean {
   for a in ixs {
     const at = b.length
     starts.push(at)
-    const o = irBExpr(b, a)
+    const o = if str { strPartAt(b, a) } else { irBExpr(b, a) }
     if ibMiss != "" { return false }
     if !irBStageLeads(b, at, starts, ops, opIxs) { return false }
     ops.push(o)
@@ -11772,14 +11774,15 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   } else if !exprIsStrMethod(ix, ibFnIx, "slice") {
     return nonBuiltinMethodRhs(b, c, m, ix)
   }
+  // The receiver is a string, a needle a string, and every other argument an i32.
+  const needle = op == "indexof" || op == "includes"
+  const argPrim = if needle { "str" } else { "i32" }
   const starts = [b.length]
   const args: Opnd[] = [strPartAt(b, m.memObj)]
   if ibMiss != "" { return missRhsKept() }
-  if (!stagedOperands(b, args, starts, [m.memObj], c.callArgs)) {
+  if (!stagedOperands(b, args, starts, [m.memObj], c.callArgs, needle)) {
     return missRhs(ibMiss)
   }
-  // The receiver is a string, a needle a string, and every other argument an i32.
-  const argPrim = if op == "indexof" || op == "includes" { "str" } else { "i32" }
   let i = 0
   while i < args.length {
     const p = repPrim(irBOpRep(args[i]))

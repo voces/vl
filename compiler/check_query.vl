@@ -87,16 +87,24 @@ import { assignable } from "./check_relate_core"
 import { gnotRecordBase } from "./check_hole_pins"
 import { inlayHole } from "./check_redundant_annot"
 import { lbiConstUseTy, lbiExactConstLit } from "./check_num_lit_state"
+import { builtinSigOf } from "./check_builtin_methods"
+import { strListHas } from "./listutil"
 import {
+  TyArray,
+  TyErr,
   TyFunc,
   TyLit,
+  TyMap,
   TyNullable,
   TyObj,
   TyPrim,
   TyUnion,
   cUserTypes,
+  mkFuncTy,
   strLitRecvTy,
   tyAt,
+  tyElemOf,
+  tyFieldTyOf,
   tyReaderBegin,
   tyReaderEnd,
   tyToStrUser,
@@ -1152,28 +1160,19 @@ export function symScopeDocCharAt(i: i32, j: i32) { return scopeDocOf(i)[j] }
 // operator field names (`+`, `==`, …) an object type also carries. Mirrors the
 // host's `/^[A-Za-z_][A-Za-z0-9_]*$/` guard.
 function isIdentName(nm: string) {
-  if nm.length == 0 { return false }
-  const c0 = nm[0]
-  if !((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 == 95) {
-    return false
-  }
-  let k = 1
-  while k < nm.length {
+  for k in 0 until nm.length {
     const c = nm[k]
-    const ok = (c >= 65 && c <= 90)
-      || (c >= 97 && c <= 122)
-      || c == 95
-      || (c >= 48 && c <= 57)
-    if !ok { return false }
-    k = k + 1
+    const letter = c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_'
+    if !letter && (k == 0 || c < '0' || c > '9') { return false }
   }
-  return true
+  return nm.length > 0
 }
 // Soften a receiver type to its member-bearing core: unwrap a nullable (`o?.`), and read a
-// one-literal type as the `string` whose members it has.
+// one-literal type as the `string` whose members it has. A refused receiver has none.
 function memcSoften(ty: i32) {
   if ty < 0 { return ty }
   const t = tyAt(ty)
+  if t is TyErr { return -1 }
   if t is TyNullable { return memcSoften(t.nInner) }
   return strLitRecvTy(ty)
 }
@@ -1187,28 +1186,16 @@ function memcPush(nm: string, ds: string, fn: i32, tok: i32, getter: i32) {
 // is a property of its nominal type, so it completes beside the fields, marked as a getter.
 function memcPushGetters(ty: i32) {
   for b in symBinds() {
-    if b.kind == 2 {
-      const d = b.node
-      if d >= 0 && d < P.nodes.length {
-        const nd = nodeAt(d)
-        if nd is FuncDecl {
-          const prop = getDeclPropOf(nd.fnName)
-          const fty = b.ty
-          if prop != "" && fty >= 0 {
-            const ft = tyAt(fty)
-            if ft is TyFunc {
-              if ft.fnParamTypes.length == 1 && ft.fnRet >= 0 {
-                if assignable(ty, ft.fnParamTypes[0]) {
-                  memcPush(prop, tyToStrUser(ft.fnRet), 0, declNameTokOf(d), 1)
-                }
-              }
-            }
-          }
-        }
-      }
+    const nd = if b.kind == 2 && b.node >= 0 && b.node < P.nodes.length { nodeAt(b.node) } else { null }
+    const ft = if b.ty >= 0 { tyAt(b.ty) } else { null }
+    if !(nd is FuncDecl) || !(ft is TyFunc) || ft.fnRet < 0 { continue }
+    const prop = getDeclPropOf(nd.fnName)
+    if prop != ""
+      && ft.fnParamTypes.length == 1
+      && assignable(ty, ft.fnParamTypes[0]) {
+      memcPush(prop, tyToStrUser(ft.fnRet), 0, declNameTokOf(b.node), 1)
     }
   }
-  return 0
 }
 
 // The NAME token of the one `type` declaration whose arena type is `ty`, or -1. A `TyObj`
@@ -1218,20 +1205,15 @@ function memcPushGetters(ty: i32) {
 function memcTypeNameTok(ty: i32) {
   let found = -1
   let n = 0
-  let i = 1
-  while i < tokStreamLen() {
-    const t = i
-    if tokKind(t) == "IDENT" && tokKind(i - 1) == "TYPE" {
-      // A multi-module merge renames the entry's own type decls, so the map's key is
-      // mangled while the token still reads the source name (`symTypeAliasOfTok` says why).
-      let uty = cUserTypes[tokText(t)] ?? (-1)
-      if uty < 0 { uty = cUserTypes[tokText(t) + modSuffixOf(0)] ?? (-1) }
-      if uty == ty {
-        n = n + 1
-        found = i
-      }
+  for i in 1 until tokStreamLen() {
+    if tokKind(i) != "IDENT" || tokKind(i - 1) != "TYPE" { continue }
+    // A multi-module merge renames the entry's own type decls, so the map's key is
+    // mangled while the token still reads the source name (`symTypeAliasOfTok` says why).
+    const name = tokText(i)
+    if (cUserTypes[name] ?? cUserTypes[name + modSuffixOf(0)] ?? (-1)) == ty {
+      n = n + 1
+      found = i
     }
-    i = i + 1
   }
   if n == 1 { return found }
   return -1
@@ -1243,9 +1225,7 @@ function memcTypeNameTok(ty: i32) {
 function memcFieldTok(nameTok: i32, field: string) {
   if nameTok < 0 { return -1 }
   let depth = 0
-  let i = nameTok + 1
-  while i < tokStreamLen() {
-    const t = i
+  for t in nameTok + 1 until tokStreamLen() {
     // The nesting is matched on the LEXEME, not the kind: this is a brace matcher over one
     // declaration, not a dispatch over `TokKind`, and reading the two braces by their text
     // keeps it from being one.
@@ -1255,57 +1235,85 @@ function memcFieldTok(nameTok: i32, field: string) {
       if depth <= 0 { return -1 }
     }
     if depth == 1 && tokKind(t) == "IDENT" && tokText(t) == field {
-      if i + 1 < tokStreamLen() && tokKind(i + 1) == "COLON" { return i }
+      if t + 1 < tokStreamLen() && tokKind(t + 1) == "COLON" { return t }
     }
-    i = i + 1
   }
   return -1
 }
 
-// Collects the members the receiver at (line, col) offers: a record's identifier-named fields or
-// the `string` builtins, then the getters. Lists and maps offer none, matching the host.
+// The built-in methods, by the count of arguments each is offered with.
+const MEMC_METHODS = [
+  ["pop", "clear", "keys", "values", "cpLen", "bytes"],
+  [
+    "push", "get", "add", "has", "delete", "indexOf", "includes", "charCodeAt",
+    "cpAt", "isCharBoundary",
+  ],
+  ["slice", "set"],
+]
+
+// Offers `length` and the built-in methods of the list, map, set or string `ty`; a read-only view
+// has no method that writes, and a set none that reads a value.
+function memcPushBuiltins(ty: i32) {
+  const t = tyAt(ty)
+  const view = t is TyArray && t.aRead == 1 || t is TyMap && t.mRead == 1
+  const no = if t is TyMap && t.mSet == 1 { ["get", "set"] } else { ["add"] }
+  if view { no.push("push", "pop", "clear", "set", "add", "delete") }
+  memcPush("length", "i32", 0, -1, 0)
+  for names, argc in MEMC_METHODS {
+    for name in names {
+      const params: i32[] = []
+      const ret = if strListHas(no, name) { -1 } else { builtinSigOf(ty, name, argc, params) }
+      if ret >= 0 {
+        memcPush(name, tyToStrUser(mkFuncTy(params, ret)), 1, -1, 0)
+      }
+    }
+  }
+  if t is TyArray {
+    const el = tyToStrUser(tyElemOf(t))
+    memcPush("map", "((" + el + ") => U) => U[]", 1, -1, 0)
+    memcPush("filter", "((" + el + ") => boolean) => " + el + "[]", 1, -1, 0)
+  }
+}
+
+// The types a field of a value of `ty` can have: one for a record, one per member for a union
+// whose every member has that field, none otherwise.
+function memcFieldTys(ty: i32, field: string): i32[] {
+  const t = tyAt(ty)
+  const out: i32[] = []
+  for m in if t is TyUnion { t.uMembers } else { [ty] } {
+    const f = tyFieldTyOf(m, field)
+    if f < 0 { return [] }
+    if !out.includes(f) { out.push(f) }
+  }
+  return out
+}
+
+// Collects the members the receiver at (line, col) offers: the identifier-named fields of a record
+// or those every member of a union has, or the built-in members of a list, map, set or string;
+// then the getters.
 export function symMemberScanAt(line: i32, col: i32) {
   scanBegin()
   qr.members = []
-  const occ = symOccAt(line, col)
-  if occ < 0 { return 0 }
-  // The same choice hover makes (`symOccQueryTy`): a receiver under a flow narrowing
-  // offers the narrowed arm's members, and the declared union offers none at all.
-  let ty = symOccQueryTy(occ)
-  if ty < 0 { return 0 }
-  ty = memcSoften(ty)
+  const ty = memcSoften(ufcRecvTyAt(line, col))
   if ty < 0 { return 0 }
   const t = tyAt(ty)
-  if t is TyObj {
+  const first = if t is TyUnion { tyAt(t.uMembers[0]) } else { t }
+  if first is TyObj {
     // Once per scan, not once per field: the walk is over the whole token stream, and every
     // field of one receiver is declared in the same `type`.
     const declTok = memcTypeNameTok(ty)
-    let k = 0
-    while k < t.objFieldNames.length {
-      const nm = t.objFieldNames[k]
-      if isIdentName(nm) {
-        const fty = t.objFieldTypes[k]
-        let isfn = 0
-        if symMemIsFn(fty) { isfn = 1 }
-        memcPush(nm, tyToStrUser(fty), isfn, memcFieldTok(declTok, nm), 0)
+    for nm in first.objFieldNames {
+      const tys = memcFieldTys(ty, nm)
+      if isIdentName(nm) && tys.length > 0 {
+        const isfn = if symMemIsFn(tys[0]) { 1 } else { 0 }
+        const shown = tys.map((f) => tyToStrUser(f)).join(" | ")
+        memcPush(nm, shown, isfn, memcFieldTok(declTok, nm), 0)
       }
-      k = k + 1
     }
-  } else if t is TyPrim {
-    if t.primName == "string" {
-      // The string builtin methods the host surfaces, hand-written into the column
-      // `tyToStr` fills above, so a signature reads the way VL source spells it (`=>`).
-      memcPush("slice", "(i32, i32) => string", 1, -1, 0)
-      memcPush("indexOf", "(string) => i32", 1, -1, 0)
-      memcPush("includes", "(string) => boolean", 1, -1, 0)
-      memcPush("charCodeAt", "(i32) => i32", 1, -1, 0)
-      // The Stage 2c codec trio, offered here as well as typed in `typecheck`: the
-      // completion table is a sibling ladder that can lag the type rules (§2.7 L6).
-      memcPush("cpAt", "(i32) => i32", 1, -1, 0)
-      memcPush("cpLen", "() => i32", 0, -1, 0)
-      memcPush("isCharBoundary", "(i32) => boolean", 1, -1, 0)
-      memcPush("bytes", "() => u8[]", 0, -1, 0)
-    }
+  } else if t is TyArray
+    || t is TyMap
+    || t is TyPrim && t.primName == "string" {
+    memcPushBuiltins(ty)
   }
   memcPushGetters(ty)
   return qr.members.length
@@ -1341,28 +1349,19 @@ export function symMemberScanIsGetter(i: i32) {
 function ufcSigStr(declNode: i32, ty: i32) {
   // `fnSigStr` with the receiver row dropped, the same `skip = 1` signature help
   // applies (`sigFill`): `self` is supplied, so showing it would misname argument 1.
-  if declNode < 0 || declNode >= P.nodes.length { return "" }
+  if declNode < 0 || declNode >= P.nodes.length || ty < 0 { return "" }
   const nd = nodeAt(declNode)
-  if !(nd is FuncDecl) { return "" }
-  if ty < 0 { return "" }
   const t = tyAt(ty)
-  if !(t is TyFunc) { return "" }
+  if !(nd is FuncDecl) || !(t is TyFunc) { return "" }
   const pts = t.fnParamTypes
   let s = "("
-  let i = 1
-  while i < pts.length {
+  for i in 1 until pts.length {
+    const pn = nodeAt(
+      if nd.fnParams.length == pts.length { nd.fnParams[i] } else { declNode },
+    )
     if i > 1 { s = s + ", " }
-    let nm = ""
-    if nd.fnParams.length == pts.length {
-      const pn = nodeAt(nd.fnParams[i])
-      if pn is Param { nm = pn.parName }
-    }
-    if nm == "" {
-      s = s + tyToStrUser(pts[i])
-    } else {
-      s = s + nm + ": " + tyToStrUser(pts[i])
-    }
-    i = i + 1
+    if pn is Param && pn.parName != "" { s = s + pn.parName + ": " }
+    s = s + tyToStrUser(pts[i])
   }
   return s + ") => " + tyToStrUser(t.fnRet)
 }
@@ -1371,80 +1370,55 @@ function ufcSigStr(declNode: i32, ty: i32) {
 // access's object, whatever expression it is), or a tracked binding occurrence. Route
 // 1 first — a bare identifier on a member's property is the property name, not the receiver.
 function ufcRecvTyAt(line: i32, col: i32) {
-  let i = 0
-  while i < P.nodes.length {
-    const nd = nodeAt(i)
-    let obj = -1
-    let pl = 0
-    if nd is Member {
-      obj = nd.memObj
-      pl = nd.memProp.length
-    } else if nd is OptMember {
-      obj = nd.omObj
-      pl = nd.omProp.length
+  for nd, i in P.nodes {
+    const obj = if nd is Member { nd.memObj } else if nd is OptMember { nd.omObj } else { -1 }
+    // The member node's anchor is the property token — the anchor `symMem`
+    // spans, plus the unresolved members it never records, which a missing import makes.
+    const t = if obj >= 0 { nodeTokOf(i) } else { -1 }
+    // The cursor is in the entry module: another module's member on the same line is not it.
+    if t >= 0
+      && t < tokStreamLen()
+      && srcmapModOfTok(t) == 0
+      && tokLine(t) == line {
+      const at = col - tokCol(t)
+      const ty = nodeTyIxOf(obj)
+      if at >= 0 && at <= tokText(t).length && ty >= 0 { return ty }
     }
-    if obj >= 0 {
-      // The member node's anchor is the property token — the anchor `symMem`
-      // spans, plus the unresolved members it never records, which a missing import makes.
-      const tk = nodeTokOf(i)
-      // The cursor is in the entry module: another module's member on the same line is not it.
-      if tk >= 0 && tk < tokStreamLen() && srcmapModOfTok(tk) == 0 {
-        const t = tk
-        if tokLine(t) == line && col >= tokCol(t) && col <= tokCol(t) + pl {
-          const rt = nodeTyIxOf(obj)
-          if rt >= 0 { return rt }
-        }
-      }
-    }
-    i = i + 1
   }
   const occ = symOccAt(line, col)
-  if occ < 0 { return -1 }
-  return symOccQueryTy(occ)
+  return if occ < 0 { -1 } else { symOccQueryTy(occ) }
 }
 export function symUfcsScanAt(line: i32, col: i32) {
   scanBegin()
   qr.ufcs = []
-  let ty = ufcRecvTyAt(line, col)
-  if ty < 0 { return 0 }
-  ty = memcSoften(ty)
+  const ty = memcSoften(ufcRecvTyAt(line, col))
   if ty < 0 { return 0 }
   for b in symBinds() {
-    if b.kind == 2 {
-      const d = b.node
-      if d >= 0 && d < P.nodes.length {
-        const nd = nodeAt(d)
-        // A getter is read as a property, never called, so it is no UFCS candidate.
-        if nd is FuncDecl && getDeclPropOf(nd.fnName) == "" {
-          if nd.fnParams.length > 0 {
-            const p0 = nodeAt(nd.fnParams[0])
-            if p0 is Param {
-              if p0.parName == "self" {
-                const fty = b.ty
-                if fty >= 0 {
-                  const ft = tyAt(fty)
-                  if ft is TyFunc {
-                    if ft.fnParamTypes.length > 0 {
-                      if assignable(ty, ft.fnParamTypes[0]) {
-                        qr.ufcs.push(
-                          {
-                            name: demangleName(nd.fnName),
-                            detail: ufcSigStr(d, fty),
-                            tok: declNameTokOf(d),
-                            isFn: 1,
-                            isGetter: 0,
-                            exported: if declHasExportKw(d) { 1 } else { 0 },
-                          },
-                        )
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
+    if b.kind != 2 || b.node < 0 || b.node >= P.nodes.length { continue }
+    const nd = nodeAt(b.node)
+    // A getter is read as a property and an operator goes between its operands: neither is offered.
+    if !(nd is FuncDecl)
+      || !isIdentName(demangleName(nd.fnName))
+      || nd.fnParams.length == 0 {
+      continue
+    }
+    const p0 = nodeAt(nd.fnParams[0])
+    const ft = if b.ty >= 0 { tyAt(b.ty) } else { null }
+    if p0 is Param
+      && p0.parName == "self"
+      && ft is TyFunc
+      && ft.fnParamTypes.length > 0
+      && assignable(ty, ft.fnParamTypes[0]) {
+      qr.ufcs.push(
+        {
+          name: demangleName(nd.fnName),
+          detail: ufcSigStr(b.node, b.ty),
+          tok: declNameTokOf(b.node),
+          isFn: 1,
+          isGetter: 0,
+          exported: if declHasExportKw(b.node) { 1 } else { 0 },
+        },
+      )
     }
   }
   return qr.ufcs.length
