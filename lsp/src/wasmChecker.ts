@@ -700,12 +700,9 @@ export const createWasmChecker = (
     character: number,
     arg = -1,
   ): Promise<WasmExpected | undefined | null> => {
-    const query = atQuery<string | null>(() => null, (exp, l, c) => {
-      const len = exp.dueAt(l, c, arg);
-      return len < 0 ? null : readString(len, (j) => exp.dueCharAt(j));
-    });
+    const query = atQuery(() => "", (exp, l, c) => readString(exp.dueAt(l, c, arg), (j) => exp.dueCharAt(j)));
     const text = await query(source, entryKey, read, line, character);
-    if (text === null) return null;
+    if (text.startsWith("u")) return null;
     const rows = text.split("\n").slice(0, -1);
     const none = (): WasmExpected => ({ strings: [], others: [], records: [] });
     const all = none();
