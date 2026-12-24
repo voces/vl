@@ -457,6 +457,7 @@ import {
   constrainEmptyAmb,
   heldJoinOf,
   heldJoinParts,
+  instAllocSlotFrameOf,
   isArmSetFit,
   joinArmFits,
   joinArmLit,
@@ -2071,7 +2072,7 @@ export function listCopyRefusedErrAt(srcTy: i32, dstTy: i32, at: i32) {
 // into, so everything reachable under it counts as widened. Answers whether `s` and `d` differ.
 export function rcwCovs(s: i32, d: i32, path: string, out: string[]): boolean {
   if s < 0 || d < 0 || s >= T.tys.length || d >= T.tys.length { return false }
-  if s == d || tyEq(s, d) { return false }
+  if s == d || tyEq(s, d) || rcwUnwrittenArms(s, d) { return false }
   let k = 0
   while k < rcwCovA.length {
     if rcwCovA[k] == s && rcwCovB[k] == d {
@@ -2085,6 +2086,25 @@ export function rcwCovs(s: i32, d: i32, path: string, out: string[]): boolean {
   rcwCovA.pop()
   rcwCovB.pop()
   return r
+}
+
+// Whether union `s` is union `d` but for lists nothing wrote, whose element is their call's slot
+// variable: none has an element to share, so each lands in `d`'s list arm as it is.
+function rcwUnwrittenArms(s: i32, d: i32): boolean {
+  if !(tyAt(s) is TyUnion) || !(tyAt(d) is TyUnion) { return false }
+  const ds = rcwMembersOf(d)
+  const ss = rcwMembersOf(s)
+  if ss.length != ds.length { return false }
+  for m in ss {
+    const mt = tyAt(m)
+    const bare = mt is TyArray && instAllocSlotFrameOf(tyElemOf(mt)) >= 0
+    let met = false
+    for x in ds {
+      if tyEq(m, x) || bare && tyAt(x) is TyArray { met = true }
+    }
+    if !met { return false }
+  }
+  return true
 }
 
 // The (source, destination) pairs `rcwCovs` is inside, so a recursive type's walk meets its
@@ -2937,6 +2957,16 @@ function recUnionLandsAt(own: i32, dst: i32): i32 {
 
 // The functions `recFnBuiltAtDst` is handing a destination on from, innermost last.
 let recHandingOn: i32[] = []
+// The destination each is built at.
+let recHandingAt: i32[] = []
+
+// Whether function `fd` is already being built at `dst` further up, in a recursion.
+function recHandsOn(fd: i32, dst: i32): boolean {
+  for i in 0 until recHandingOn.length {
+    if recHandingOn[i] == fd && recHandingAt[i] == dst { return true }
+  }
+  return false
+}
 
 // A function with no declared result called only at `call`, whose every returned value is an
 // object literal: each is built at the record the call delivers it to, `dstTy`'s member it
@@ -2952,6 +2982,7 @@ function recFnBuiltAtDst(fd: i32, call: i32, srcTy: i32, dstTy: i32): boolean {
   if dst < 0 || !(tyAt(dst) is TyObj) || !objFieldNameSetsEq(own, dst) {
     return false
   }
+  if recHandsOn(fd, dst) { return true }
   cwIxBuild()
   const sites: i32[] = []
   if rcwCallSites(fd, sites) >= 0 || !recSitesLandAt(sites, call, own, dst) {
@@ -3004,6 +3035,8 @@ function recFnBuiltAtDst(fd: i32, call: i32, srcTy: i32, dstTy: i32): boolean {
     }
     i = i + 1
   }
+  recHandingOn.push(fd)
+  recHandingAt.push(dst)
   // A literal read through a binding is built at `dst`, and the binding keeps its type. A
   // re-pointed binding also holds what is written to it, delivered as its own read is.
   i = 0
@@ -3022,13 +3055,13 @@ function recFnBuiltAtDst(fd: i32, call: i32, srcTy: i32, dstTy: i32): boolean {
   }
   // A leaf calling another such function hands the destination on to it; one handing it on
   // further up, in a recursion, is being built at it.
-  recHandingOn.push(fd)
   for cl in calls {
     if !i32ListHas(recHandingOn, recInferredFnOf(cl)) {
       recAdoptNote(cl, nodeTyIxOf(cl), dst)
     }
   }
   recHandingOn.pop()
+  recHandingAt.pop()
   for rd in reads {
     recAdoptNote(rd, nodeTyIxOf(rd), dst)
     builtTyStamp(cwPeelValue(rd), dst)
@@ -12501,6 +12534,7 @@ let boxWriteSrc = -1
 // Forgets the join a write in progress names, before every compile (`checkStateReset`).
 export function checkFitRulesStateReset() {
   recHandingOn = []
+  recHandingAt = []
   boxWriteSrc = -1
   slJoinTexts = Map()
   slJoinEpoch = Map()
@@ -13695,6 +13729,7 @@ function callBuildsRetLits(c: i32, dst: i32): boolean {
     || !listOfRecords(dst) {
     return false
   }
+  if recHandsOn(fd, dst) { return true }
   const sites: i32[] = []
   if rcwCallSites(fd, sites) >= 0 || sites.length != 1 || sites[0] != c * 2 {
     return false
@@ -13705,7 +13740,11 @@ function callBuildsRetLits(c: i32, dst: i32): boolean {
     const l = cwPeelValue(v)
     if l < 0 || l >= P.nodes.length || !(nodeAt(l) is ArrayLit) { return false }
   }
+  recHandingOn.push(fd)
+  recHandingAt.push(dst)
   for v in lits { recordRepTyAdopt(cwPeelValue(v), dst) }
+  recHandingOn.pop()
+  recHandingAt.pop()
   for v in lits {
     if !tySame(nodeBuiltTy[cwPeelValue(v)] ?? -1, dst) { return false }
   }
