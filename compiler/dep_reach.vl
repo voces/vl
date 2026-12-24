@@ -3,6 +3,7 @@
 // parse, so no pass over the arena walks it. A name reaches what its module's scope gives it, and a
 // member every method so spelled, so the answer errs toward keeping.
 import { Tok, TokKind } from "./lexer"
+import { i32ListHas } from "./listutil"
 
 // The std functions a compile calls with no token spelling them: a template hole renders through
 // `TPL_RENDER_EXPORT`, and a string chain renders an integer call of it through
@@ -12,12 +13,14 @@ export const TPL_INTO_EXPORT = "toStringI64Into"
 
 // A dependency's token stream, where each of its top-level statements starts, and the name of the
 // function a statement declares, or "" for a statement that always stays: any other, an operator
-// overload, and a function whose text is not one body and nothing after it. `lets` is `depFixed`'s.
+// overload, and a function whose text is not one body and nothing after it. `lets` is `depFixed`'s
+// and `out` is `depUnreached`'s.
 export type DepStream = {
   toks: Tok[],
   starts: i32[],
   fns: string[],
   lets: NameSet,
+  out: i32[],
 }
 
 type NameSet = {[string]: boolean}
@@ -28,10 +31,9 @@ export type DepLink = { at: i32, to: i32, real: string, met: i32 }
 
 type DepLinks = {[string]: DepLink[]}
 
-// Adds `v` to what `into` holds under `name`.
-export function depFile<T>(into: {[string]: T[]}, name: string, v: T) {
+export function depLink(into: DepLinks, name: string, l: DepLink) {
   const same = into[name] ?? []
-  same.push(v)
+  same.push(l)
   into[name] = same
 }
 
@@ -139,7 +141,9 @@ export function depStream(toks: Tok[]): DepStream {
       bodies = 0
     }
     if starts.length == 0 {
-      if k != "NEWLINE" { return { toks, starts: [0], fns: [""], lets: Map() } }
+      if k != "NEWLINE" {
+        return { toks, starts: [0], fns: [""], lets: Map(), out: [] }
+      }
     } else if k == "LBRACE" || k == "LPAREN" || k == "LBRACK" {
       // A brace after an operand opens the body; after an operator or a `:`, a record type.
       if depth == 0
@@ -153,7 +157,9 @@ export function depStream(toks: Tok[]): DepStream {
       depth = depth + 1
     } else if k == "RBRACE" || k == "RPAREN" || k == "RBRACK" {
       depth = depth - 1
-      if depth < 0 { return { toks, starts: [0], fns: [""], lets: Map() } }
+      if depth < 0 {
+        return { toks, starts: [0], fns: [""], lets: Map(), out: [] }
+      }
     } else if depth == 0 && k != "NEWLINE" && bodies > 0 {
       bodies = 2
     }
@@ -164,8 +170,10 @@ export function depStream(toks: Tok[]): DepStream {
     const hi = if row + 1 < starts.length { starts[row + 1] } else { toks.length - 1 }
     if fns[row] != "" && !endsInBrace(toks, hi) { fns[row] = "" }
   }
-  if depth != 0 { return { toks, starts: [0], fns: [""], lets: Map() } }
-  return { toks, starts, fns, lets: Map() }
+  if depth != 0 {
+    return { toks, starts: [0], fns: [""], lets: Map(), out: [] }
+  }
+  return { toks, starts, fns, lets: Map(), out: [] }
 }
 
 // Whether the statement at `lo` is an import or an export list.
@@ -339,12 +347,11 @@ function endsInBrace(toks: Tok[], hi: i32): boolean {
   return p >= 0 && toks[p].kind == "RBRACE"
 }
 
-// One statement of a dependency: its stream and module, its tokens `[lo, hi)`, and the function it
+// One statement of a dependency: its stream `s` and module, its tokens `[lo, hi)`, and the function it
 // declares, or "".
 type DepRow = {
-  stream: i32,
+  s: DepStream,
   mod: i32,
-  toks: Tok[],
   lo: i32,
   hi: i32,
   name: string,
@@ -354,8 +361,8 @@ type DepRow = {
 // The statements and the list entries by the names that reach them, and those yet to be read.
 type DepWalk = { rows: {[string]: DepRow[]}, links: DepLinks, work: DepRow[] }
 
-// Per stream, the token ranges `lo, hi, lo, hi, …` of the statements to leave out, ascending. `mods`
-// is each stream's module, `links` every module's lists, `spelled` the members the modules read
+// Sets each stream's `out`: the token ranges `lo, hi, lo, hi, …` of the statements to leave out,
+// ascending. `mods` is each stream's module, `links` every module's lists, `spelled` the members the modules read
 // whole spell, and `hole` whether one of those has a template hole.
 export function depUnreached(
   streams: DepStream[],
@@ -363,7 +370,7 @@ export function depUnreached(
   links: DepLinks,
   spelled: NameSet,
   hole: boolean,
-): i32[][] {
+) {
   const w: DepWalk = { rows: Map(), links, work: [] }
   const all: DepRow[] = []
   for s, m in streams {
@@ -371,27 +378,17 @@ export function depUnreached(
       // The stream's end marker belongs to no statement.
       const hi = if j + 1 < s.starts.length { s.starts[j + 1] } else { s.toks.length - 1 }
       const name = s.fns[j]
-      const row = {
-        stream: m,
-        mod: mods[m],
-        toks: s.toks,
-        lo,
-        hi,
-        name,
-        reached: name == "",
-      }
+      const row = { s, mod: mods[m], lo, hi, name, reached: name == "" }
       all.push(row)
-      if name == "" { w.work.push(row) } else { depFile(w.rows, name, row) }
+      if name == "" { w.work.push(row) } else { fileRow(w, name, row) }
     }
   }
   // What reads a `let` with no annotation reaches every function that names it: one may widen it.
   for row in all {
     for i in row.lo until row.hi {
-      const t = row.toks[i]
-      if !row.reached
-        && t.kind == "IDENT"
-        && streams[row.stream].lets.has(t.text) {
-        depFile(w.rows, t.text, row)
+      const t = row.s.toks[i]
+      if !row.reached && t.kind == "IDENT" && row.s.lets.has(t.text) {
+        fileRow(w, t.text, row)
       }
     }
   }
@@ -399,36 +396,39 @@ export function depUnreached(
   for name in spelled.keys() { reachName(w, -1, name, true) }
   for _, same in links {
     for l in same {
-      if !mods.includes(l.at) { reachName(w, l.to, l.real, false) }
+      if !i32ListHas(mods, l.at) { reachName(w, l.to, l.real, false) }
     }
   }
   while w.work.length > 0 {
     const row = w.work.pop()
     // The names a list or a binding declares are not reads of them. Another statement may follow a
     // list on its row, after the path.
-    let i = boundEnd(row.toks, row.lo, row.hi)
-    while isList(row.toks, row.lo)
+    let i = boundEnd(row.s.toks, row.lo, row.hi)
+    while isList(row.s.toks, row.lo)
       && i < row.hi
-      && row.toks[i].kind != "STRING" {
+      && row.s.toks[i].kind != "STRING" {
       i = i + 1
     }
     while i < row.hi {
-      const t = row.toks[i]
+      const t = row.s.toks[i]
       if t.kind == "TEMPLATE_HEAD" { reachName(w, -1, TPL_RENDER_EXPORT, true) }
       if t.kind == "IDENT" { reachName(w, row.mod, t.text, false) }
-      if memberAt(row.toks, i) { reachName(w, -1, t.text, true) }
+      if memberAt(row.s.toks, i) { reachName(w, -1, t.text, true) }
       i = i + 1
     }
   }
-  const out: i32[][] = []
-  for _ in streams { out.push([]) }
   for row in all {
     if !row.reached {
-      out[row.stream].push(row.lo)
-      out[row.stream].push(row.hi)
+      row.s.out.push(row.lo)
+      row.s.out.push(row.hi)
     }
   }
-  return out
+}
+
+function fileRow(w: DepWalk, name: string, row: DepRow) {
+  const same = w.rows[name] ?? []
+  same.push(row)
+  w.rows[name] = same
 }
 
 // Where the binding statement `[at, hi)` stops naming what it declares: at its annotation's `:`,
@@ -466,7 +466,7 @@ function reachName(w: DepWalk, at: i32, name: string, method: boolean) {
 
 function isMethod(row: DepRow, name: string): boolean {
   for i in row.lo until row.hi {
-    if row.toks[i].text == "self" { return row.name == name }
+    if row.s.toks[i].text == "self" { return row.name == name }
   }
   return false
 }
