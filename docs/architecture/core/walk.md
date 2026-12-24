@@ -27,6 +27,8 @@ refusals in the same order.
    code holds a core type, and where it has a function's number it holds the instance's key.
 4. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
    hands every function to today's passes and lowering.
+   `compiler/core/places.vl` says which function and which statement built each run of the file's bytes, for
+   the names and lines of a trap.
 
 **Results.** The result of a function with no written one is found by walking its body at the call
 that asks (`compiler/core/solve.vl:settle`). Functions that call each other go in rounds: a result
@@ -184,4 +186,7 @@ were generated.
 - A call that could use a variable before its value is refused as not built, even where the value is
   one the start could give first.
 - Functions of one name that come from two modules, each for another kind of `self`, are refused.
-- There are no warnings, and the output has no function names and no source lines.
+- There are no warnings.
+- `places.vl` places a trap in the statement whose bytes hold it. A value that is computed inside a copied
+  function is placed at its function only, and a program's last call leaves no frame for its caller.
+- The places of a function taken from the build before are those of the text it was walked in.

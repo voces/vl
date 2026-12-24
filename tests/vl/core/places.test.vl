@@ -1,0 +1,139 @@
+// Where the new core's code entries came from: the function, and the statement of each run of bytes.
+
+import { expect, it } from "std:test"
+import { nodePos } from "../../../compiler/fmt_util"
+import { Code, newCode } from "../../../compiler/core/code"
+import { sameBody } from "../../../compiler/core/same"
+import { VOID, newTypes } from "../../../compiler/core/table"
+import { CodeEntry } from "../../../compiler/core/places"
+import { compileCore } from "../../../compiler/core/program"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
+
+const DIVIDE = 0x6d
+
+// The text `src` from syntax node `node` to the end of its line.
+function lineAt(src: string, node: i32): string {
+  const rest = src.slice(nodePos(node), src.length)
+  return rest.slice(0, rest.indexOf("\n"))
+}
+
+function holds(b: u8[], from: i32, to: i32, byte: i32): boolean {
+  for i in from until to {
+    if b[i] == byte { return true }
+  }
+  return false
+}
+
+function entry(all: CodeEntry[], name: string): CodeEntry {
+  return all.find((e) => e.name == name) ?? all[0]
+}
+
+function shown(all: CodeEntry[]): string {
+  return all
+    .map(
+      (e) => e.name + " " + e.rows.map((r) => "\{r.from}-\{r.to}@\{r.node}").join(" "),
+    )
+    .join("; ")
+}
+
+const LIB: Text = {
+  key: "lib",
+  src: "export function half(n: i32, by: i32): i32 {\n  const m = n + 1\n  const q = m / by\n  return q * m\n}\n",
+  uses: [],
+}
+
+const MAIN: Text = {
+  key: "main",
+  src: "print(half(6, 2))\nprint(half(8, 0))\n",
+  uses: [use("half", "lib")],
+}
+
+it("a statement's bytes hold what it computes", () => {
+  forgetTexts()
+  const r = compileCore(sourcesOf([LIB, MAIN]), null, false)
+  expect(r.wrong.length).toEqual(0)
+  const e = entry(r.entries, "half")
+  const holding = e.rows.filter((s) => holds(r.bytes, s.from, s.to, DIVIDE))
+  expect(holding.map((s) => lineAt(LIB.src, s.node))).toEqual(
+    ["const q = m / by"],
+  )
+})
+
+it("each function has its name, and its statements lie inside it", () => {
+  forgetTexts()
+  const r = compileCore(sourcesOf([LIB, MAIN]), null, false)
+  expect(r.entries.map((e) => e.name).filter((n) => n != "")).toEqual(
+    ["__start__", "__start__", "half", "__start__"],
+  )
+  let last = 0
+  for e in r.entries {
+    expect(e.from > last).toEqual(true)
+    expect(e.to > e.from).toEqual(true)
+    for s in e.rows {
+      expect(s.from >= e.from && s.to <= e.to && s.from < s.to).toEqual(true)
+    }
+    last = e.from
+  }
+  expect(last < r.bytes.length).toEqual(true)
+})
+
+// How the body of `f` can be written on one line or on more with the same code.
+const PAIRS = [
+  ["return a / b", "const t = a / b\n  return t"],
+  ["g(a / b)\n  return a", "const t = a / b\n  g(t)\n  return a"],
+  [
+    "g(g(a) / b)\n  return a", "const t = g(a)\n  g(t / b)\n  return a",
+  ],
+  [
+    "if a > b { return a / b }\n  return b",
+    "const t = a > b\n  if t { return a / b }\n  return b",
+  ],
+  [
+    "let k = a\n  k += a / b\n  return k",
+    "let k = a\n  const t = a / b\n  k += t\n  return k",
+  ],
+]
+
+it("code kept from the build before has the places of the new text", () => {
+  for pair in PAIRS {
+    for way in [0, 1] {
+      forgetTexts()
+      const at = (body: string) => sourcesOf(
+        [
+          {
+            key: "m",
+            src: "function g(n: i32): i32 {\n  print(n)\n  return n + 1\n}\nfunction f(a: i32, b: i32): i32 {\n  \{body}\n}\nprint(f(6, 2))\n",
+            uses: [],
+          },
+        ],
+      )
+      const one = compileCore(at(pair[way]), null, true)
+      expect(one.wrong.map((w) => w.text).join("; ")).toEqual("")
+      const next = at(pair[1 - way])
+      const two = compileCore(next, one.run, true)
+      const fresh = compileCore(next, null, false)
+      expect(two.bytes == fresh.bytes).toEqual(true)
+      expect(shown(two.entries)).toEqual(shown(fresh.entries))
+    }
+  }
+})
+
+it(
+  "a body is another one where one syntax node made what two made before",
+  () => {
+    const ts = newTypes()
+    const at = (ats: i32[]): Code => {
+      const c = newCode(VOID)
+      for a in ats {
+        c.body.push(c.stmts.length)
+        c.stmts.push({ tpWhy: 0 })
+        c.ats.push(a)
+      }
+      return c
+    }
+    expect(sameBody(ts, at([4, 4, 7]), at([9, 9, 2]))).toEqual(true)
+    expect(sameBody(ts, at([4, 4, 7]), at([4, 5, 7]))).toEqual(false)
+    expect(sameBody(ts, at([4, 5, 7]), at([4, 4, 7]))).toEqual(false)
+    expect(sameBody(ts, at([4, 5, 4]), at([4, 5, 6]))).toEqual(false)
+  },
+)

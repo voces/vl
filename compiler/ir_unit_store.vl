@@ -2,6 +2,7 @@
 // it refers to and holds no index; its key holds everything its bytes depend on. A module is put
 // together from kept code alone, so its bytes don't show which units it lowered itself.
 import { repCount, repNodeAt, repNodeKids } from "./rep_table"
+import { EntryRow } from "./ir_lower"
 import {
   HELP_MAP_COMPACT,
   HELP_MAP_OP,
@@ -84,6 +85,7 @@ import {
 import {
   PRINTS,
   RuntimeType,
+  UnitCode,
   noValueRep,
   runtimeType,
   typeForm,
@@ -512,6 +514,30 @@ function codePiece(code: u8[], refs: WasmRef[], out: Piece): boolean {
   return pieceOf(code, at + 1, refs, out)
 }
 
+// The rows of `c`, counted in the piece of its code entry.
+function rowsWithout(c: UnitCode): EntryRow[] {
+  let size = 0
+  while size < c.ucCode.length && (c.ucCode[size] & 0x80) != 0 {
+    size = size + 1
+  }
+  const gone = c.ucRefs.map((r) => r.wrLen)
+  const ends = c.ucRefs.map((r) => r.wrAt + r.wrLen)
+  const at = (x: i32): i32 => x - size - 1 - lengthsTo(ends, gone, x)
+  return c.ucRows.map((r) => {
+    return { rwAst: r.rwAst, rwFrom: at(r.rwFrom), rwTo: at(r.rwTo) }
+  })
+}
+
+// The sum of the `lens` whose place in `ats`, which rise, is at most `x`.
+function lengthsTo(ats: i32[], lens: i32[], x: i32): i32 {
+  let sum = 0
+  for a, i in ats {
+    if a > x { return sum }
+    sum = sum + lens[i]
+  }
+  return sum
+}
+
 function typePiece(entry: u8[], out: Piece): boolean {
   const refs: WasmRef[] = []
   return wasmTypeRefsOf(entry, refs) && pieceOf(entry, 0, refs, out)
@@ -782,6 +808,8 @@ export type KeptUnit = {
   kuKey: string,
   kuBytes: u8[],
   kuHoles: Hole[],
+  // The bytes each statement span built, by its `irSpanAst`, counted without the indexes.
+  kuRows: EntryRow[],
   // The last module it holds in (`unitSession`).
   kuIn: i32,
 }
@@ -840,6 +868,7 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
     kuKey: t.uuKey,
     kuBytes: p.pcBytes,
     kuHoles: p.pcHoles,
+    kuRows: [],
     kuIn: unitSession,
   }
   if unitModule().umOptimized {
@@ -855,6 +884,7 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   if c.ucWhy == "" && !codePiece(c.ucCode, c.ucRefs, p) {
     k.kuWhy = "an index in the code has no name"
   }
+  k.kuRows = rowsWithout(c)
   const callees: {[string]: boolean} = Map()
   for x in PRINTS { callees["f" + x] = true }
   for x in n.unCallees { callees["f" + x.ulName] = true }
@@ -1060,6 +1090,19 @@ export function unitLink(l: UnitLink, k: KeptUnit): u8[] {
   }
   l.ukNext = l.ukNext + 1
   return linkPiece(l, k.kuBytes, k.kuHoles, true)
+}
+
+// The statement rows of `k` in the code entry that `unitLink` gave for it.
+export function unitLinkRows(l: UnitLink, k: KeptUnit): EntryRow[] {
+  const lens = k.kuHoles.map((h) => indexLen(h.hoKind, linkIndex(l, h)))
+  const ats = k.kuHoles.map((h) => h.hoAt)
+  let size = k.kuBytes.length
+  for n in lens { size = size + n }
+  const from = indexLen("func", size)
+  const at = (x: i32): i32 => from + x + lengthsTo(ats, lens, x)
+  return k.kuRows.map((r) => {
+    return { rwAst: r.rwAst, rwFrom: at(r.rwFrom), rwTo: at(r.rwTo) }
+  })
 }
 
 // What the module holds beside its own functions: each shared helper's function type and code entry, in
