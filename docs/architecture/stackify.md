@@ -40,8 +40,6 @@ Operands evaluated in a different order from the source, or a lowering that cann
 - **Reader:** `compiler/ir_lower.vl`. It stages the per-node roots (`compiler/ir_lower.vl:stageLeadOf`),
   writes a local-marked temp at its `let`, and spills a spill-marked one where it stages. A
   mismatch between its pending run and the marks is an internal compiler error, not a refusal.
-  A reader whose receiver a live loop hoist holds reads a staged receiver from the stack: the hoist
-  yields to the mark (`compiler/ir_lower.vl:irLHeldRow`).
 - **Builder:** emits only variable and immediate operands; a valued `if` (a boxed `??` is one) is
   always the right-hand side of its own `let`. It defines every target (a call's receiver and
   callee, an assignment's place) before the operands that follow it (spec E10.1). A list
@@ -77,10 +75,6 @@ locals that strict ANF adds are a fuel and seed-size cost, never a capability.
   `let`.
 - **The helper `br_if` shape.** `compiler/ir_stackify.vl:skNode` copies the lowering's
   `if c { br L }` peephole for helper bodies. Deleted by strict ANF.
-- **A loop hoist is decided at emit time.** A live hoist row (`compiler/wasmEmit.vl:liveHoistRow`)
-  decides whether a reader writes or skips its receiver, which the builder cannot see; every
-  reader that skips asks `compiler/ir_lower.vl:irLHeldRow` first, so the hoist never contradicts a
-  staged mark. Deleted when the hoist is a plan the builder reads.
 - **Builder staging.** The builder stages leads per construct (`compiler/ir_build.vl:irBStageLeads`,
   `compiler/ir_build.vl:ifBelowLead`). `irBStageLeads` places a variable lead after the last statement
   in its own operand's span that writes it (an assignment, or `compiler/ir.vl:irOutVarOf`), and

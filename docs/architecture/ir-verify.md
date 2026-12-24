@@ -38,7 +38,7 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   is its storage row's. This catches a builder reading a template's type at an instance.
 - **Definitions before uses**, by structured scoping. Every variable a read the lowering writes
   again by syntax node names (`irReadVar`, and the operands in `irReadAgain`, `irReadBoxed`,
-  `irReadElem` and `irReadOpt`: how the loop prologue reads a receiver) is a parameter or a
+  `irReadElem` and `irReadOpt`: how a reader takes an operand twice) is a parameter or a
   variable some statement of the unit writes (`compiler/ir_defuse.vl:irDuOf`, whose writes
   include `compiler/ir.vl:irRhsWrites` and `irRawWrites`), so an in-place pass that removes a
   variable cannot leave a re-read of one nothing writes. Whether that write reaches the re-read is

@@ -289,7 +289,7 @@ import {
   asgFieldParks,
   boxOperandIsNulNone,
   catWidenTakes,
-  forInHoistOf,
+  forInCopies,
   listFitShadowIsRef,
   listFitShadowPlanOf,
   listFitShadowReadsRow,
@@ -2700,7 +2700,7 @@ function isLitArmsTest(
   if !ok { return irBMiss("is literal arms operand rep") }
   const why = if la == "memberEq" { memberEqMissOf(n.isObj, ix, irBOpRep(v)) } else if la == "boxLits" || la == "numBox" { boxLitsMissOf(ix, n.isObj, litIsBoxLexes(ix, la, ibFnIx)) } else { "" }
   if why != "" { return irBMiss(why) }
-  // A receiver read more than once is read again as the builder read it (`irHoistRecv`); a temp
+  // A receiver read more than once is read again as the builder read it (`irRecvAgain`); a temp
   // no read writes again is held in a local, read once (it reads no effect).
   let rv = v
   if (
@@ -8323,7 +8323,7 @@ function narrowedLocalRead(
   if ba == "atom" {
     const ak = identUnboxAtomOf(ix, ibFnIx)
     if ak < 0 { return irBMiss("narrowed read dead") }
-    // A loop's hoisted receiver reads it the same way again, where the unbox leaves `rep`.
+    // A read written again reads it the same way, where the unbox leaves `rep`.
     if irBUnboxKindRep(ak, rep) == rep {
       ib.irReadAgain[ix] = deliverRhs(o, unboxAtom(ak))
     }
@@ -8332,7 +8332,7 @@ function narrowedLocalRead(
   // A union-box local narrowed to a ref-element list or a map arm reads unboxed to it.
   const con = boxContainerReadOf(n, ix, ib.irVars[v].vRep, rep)
   if con >= 0 {
-    // A loop's hoisted receiver reads it the same way again.
+    // A read written again reads it the same way.
     const op = unboxContainer(ix, ibFnIx, con)
     ib.irReadAgain[ix] = deliverRhs(o, op)
     return irDeliverRead(b, o, op, ix, rep)
@@ -8415,7 +8415,7 @@ function narrowedLocalRead(
   return irBMiss("narrowed read")
 }
 
-// Notes node `ix` as a plain field read, kid `k`, the loop prologue may write again
+// Notes node `ix` as a plain field read, kid `k`, which may be written again
 // (`irReadField`).
 export function irBNoteFieldReread(ix: i32, k: i32) {
   ib.irReadField[ix] = k
@@ -8460,7 +8460,7 @@ function globalUnboxRead(
   const box = globalBoxAt(b, g, d, ix, cellRep)
   if ibMiss != "" { return box }
   const op = if ak >= 0 { unboxAtom(ak) } else if con >= 0 { unboxContainer(ix, ibFnIx, con) } else { unboxRec(ix, ibFnIx, rep) }
-  // A loop's hoisted receiver reads it again from the global, where the unbox leaves `rep`.
+  // A read written again reads the global, where the unbox leaves `rep`.
   if ak < 0 || irBUnboxKindRep(ak, rep) == rep {
     ib.irReadAgain[ix] = deliverRhs(box, op)
     ib.irReadBoxed[ix] = globalBoxRhs(g, ix)
@@ -16460,7 +16460,7 @@ function coalAsBuilt(b: i32[], x: i32, rep: i32, arm: string): Opnd {
   return v
 }
 
-// Whether the read built at node `ix` can be written again as built (`irHoistRecv`): a variable's
+// Whether the read built at node `ix` can be written again as built (`irRecvAgain`): a variable's
 // read, a global's, or a plain field read of one of those.
 export function recvReadsAgain(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
@@ -20127,7 +20127,7 @@ function elemArmWrite(b: i32[], n: BinExpr, t: Index, ix: i32) {
   const v = irBExpr(b, recv)
   if ibMiss != "" { return 0 }
   // Legacy reads the box again by its name at each arm: a variable's local, or a global the
-  // lowering reads again (`irHoistRecv`).
+  // lowering reads again (`irRecvAgain`).
   if (
     !(v is OVar)
     || v.ov < 0
@@ -20216,7 +20216,7 @@ function elemStore(b: i32[], n: BinExpr, t: Index, ix: i32) {
     return skip("store operand coercion")
   }
   // A valued `if` is written in place after the receiver and index, which are staged below it;
-  // the store's tail is their one consumer, and reads a staged receiver even where it is hoisted.
+  // the store's tail is their one consumer.
   const lead = [rv[0], i]
   if !irBStageLeads(b, xat + sh, [vat, at + sh], lead, [t.idxArr, t.idxIndex]) {
     return 0
@@ -21201,7 +21201,8 @@ function forInStmtAt(
       xfPairVal: v2 >= 0 && forInPairIsMapVal(n.fiIter, ibFnIx),
       xfSnap: mr >= 0 && mr != n.fiIter,
       xfSlots: -1,
-      xfHoist: if ln is RList { forInHoistOf(n, ibFnIx) } else { "none" },
+      xfCopies: ln is RList && forInCopies(n, ibFnIx),
+      xfHeld: false,
     },
     -1,
     ibNoValue,
@@ -21452,7 +21453,6 @@ function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
   ibLoopBrk.pop()
   ibLoopCont.pop()
   if ibMiss != "" { return 0 }
-  // The continue block is at the body, so only the loop's outer block at `ix` opens its hoists.
   if hasCont {
     irBNode(
       loopBody,
