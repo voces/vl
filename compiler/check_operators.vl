@@ -33,7 +33,6 @@ import {
   nhInnerOpen,
   numLitUnionBaseTy,
   strLitRecvTy,
-  tyIsRecord,
   tyMentionsErr,
 } from "./check_types"
 import { wsSlotTestNote } from "./check_width"
@@ -1221,21 +1220,15 @@ function asgTargetIsPlace(n: BinExpr): boolean {
   return false
 }
 
-// Why write `ix`, of a value of type `vt`, to `at`, spelled `name`, of declared type `t` is refused
-// where a function writes a `let` its block declares below the function, or "" where it is built.
-// The shared cell holds no `null` binding and no nullable set of number literals, and what it
-// yields of a nullable number is not read at another width, nor of a nullable union as a record.
-function lateWriteWhy(ix: i32, vt: i32, at: i32, name: string, t: i32): string {
+// Why a write to `at`, spelled `name`, of declared type `t` is refused where a function writes a
+// `let` its block declares below the function, or "": the shared cell holds no `null` binding and
+// no nullable set of number literals.
+function lateWriteWhy(at: i32, name: string, t: i32): string {
   const d = identDeclOf(at)
   if d < 0 || t < 0 || !(nodeAt(d) is LetDecl) { return "" }
   if moduleDeclOf(name) == d || nodeTokOf(d) <= nodeTokOf(at) { return "" }
   const some = nonNullTy(t)
-  if some == t && t != TY_NULL { return "" }
-  const kind = numKindOfTy(some)
-  const wide = kind > 1 && numKindOfTy(vt) > 0 && numKindOfTy(vt) != kind
-  const arm = some >= 0 && tyAt(some) is TyUnion && tyIsRecord(vt)
-  const read = (wide || arm) && valueIsRead(ix)
-  if !read && t != TY_NULL && numLitUnionBaseTy(some) < 0 { return "" }
+  if t != TY_NULL && (some == t || numLitUnionBaseTy(some) < 0) { return "" }
   const nm = "`" + demangleName(name) + "`"
   const o = declShadowOf(d)
   return "a function above "
@@ -1244,33 +1237,8 @@ function lateWriteWhy(ix: i32, vt: i32, at: i32, name: string, t: i32): string {
     + " writes it, which is not supported for its type `"
     + tyToStr(t)
     + "`"
-    + (if read { " where the assignment's value is read" } else { "" })
     + "; move the declaration above the function"
     + (if o >= 0 { ", or rename it to write the " + nm + tokAtSuffix(declNameTokOf(o)) } else { "" })
-}
-
-// Whether the value of expression `ix` goes anywhere but a statement or a function's result, a block
-// passing its last expression's value on to the `if` or `match` it is an arm of.
-function valueIsRead(ix: i32): boolean {
-  cwIxBuild()
-  let at = ix
-  let q = if ix < cwIxParent.length { cwIxParent[ix] } else { -1 }
-  while q >= 0 {
-    const n = nodeAt(q)
-    const arm = n is IfStmt && n.ifCond != at
-    const last = n is Block && n.blkStmts[n.blkStmts.length - 1] == at
-    if !(n is Paren || last || n is IfStmt && arm && n.ifElse >= 0) {
-      const unread = arm
-        || n is Block
-        || n is RetStmt
-        || n is FuncDecl
-        || n is Program
-      return !unread && !(n is WhileStmt || n is ForRange || n is ForIn)
-    }
-    at = q
-    q = cwIxParent[q]
-  }
-  return false
 }
 
 // Assignment `n` with left type `lt` and right type `rt`: a `const` or early top-level write,
@@ -1286,7 +1254,7 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     if namedConstDeclOf(n.binLeft) >= 0 {
       tErr("cannot reassign `const` " + tgt.identName, ix)
     } else {
-      const why = lateWriteWhy(ix, rt, n.binLeft, tgt.identName, lt)
+      const why = lateWriteWhy(n.binLeft, tgt.identName, lt)
       if why != "" { tErr(why, n.binLeft) }
     }
     // A top-level write above the declaration would be overwritten by its initializer.

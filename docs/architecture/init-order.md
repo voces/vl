@@ -86,9 +86,10 @@ local from before a later write, or a function value kept from an earlier run of
   block's entry (`compiler/emit_rewrite.vl:cboxSplitLates`), so the function reads what the
   declaration sets. The function's write of that cell traps in the store's index while the cell is
   unset (`compiler/emit_rewrite.vl:cboxLateStore`), so no write is lost to the initialiser, and a
-  read of the write's value goes through `compiler/emit_rewrite.vl:cboxStoredValue`. A nullable type
-  the cell has no store or read for is refused at check
-  (`compiler/check_operators.vl:lateWriteWhy`). A block inside a top-level binding's initializer
+  write whose value is read stores a temporary the value is read from
+  (`compiler/emit_rewrite.vl:cboxValueWrite`). A function's write of a later `let` of `null` alone
+  or of a nullable set of number literals is refused at check, since the cell cannot hold those
+  types (`compiler/check_operators.vl:lateWriteWhy`). A block inside a top-level binding's initializer
   follows the same rule.
 - **Readers:** `compiler/check_init_order.vl:initMovesApply` puts each planned statement list
   in run order as check's last step before the elaboration (`compiler/driver.vl`), in place,
@@ -149,3 +150,6 @@ in the importer's time.
 
 - Whether a host that re-enters an export from inside an import called during start needs more
   than "a run reaching an `extern` runs every export".
+- How a cell unset at its block's entry holds `null` alone, or a nullable set of number literals.
+  Until it does, a function's write of a later `let` of those types is refused, and its read of one
+  can fail to build.
