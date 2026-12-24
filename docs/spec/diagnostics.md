@@ -197,7 +197,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively |
 | `discarded-tail-value` | warning | a pure expression left at the tail of a function's block body that returns no value, its value discarded ([expressions.md §E13.1](expressions.md#e13-1)) |
 | `return-void-value` | warning | a block body's last statement is a `return` of a `void` value, which the bare call does alike; an earlier `return` of one is not warned |
-| `shadowed-local` | warning | a block-scoped binding hiding one of the same function |
+| `shadowed-local` | warning | a block-scoped binding hiding one of the same function, unless its name is `_` |
 | `shadowed-function` | warning | a binding hiding a function the same function calls above it |
 | `byte-as-code-point` | warning | a string's byte `s[i]` passed where a code point is expected |
 | `dead-coalesce-default` | warning | `x ?? d` where `x` cannot hold `null`; the default is never used |
@@ -554,9 +554,8 @@ module whose program holds such a trap, called or not, declares that import: a h
 a module's imports itself provides it for such a module, and a module without one links as before.
 
 > Why: A reason is about the failure, not the program's output; on stdout it would mix into what a
-> pipe or a test runner captures, and the runner could report only the engine's `unreachable`. An
-> import of its own is how a module tells its host anything, so every host, an embedder included,
-> receives it apart. A host may supply an import a module does not declare.
+> pipe or a test runner captures, and the runner could report only the engine's `unreachable`. With an
+> import of its own, every host, an embedder included, receives it apart. A host may supply an import a module does not declare.
 
 > Status: partial: the range checks of `std:buffer`'s views and two of `std:test`'s trap with no reason.
 
@@ -612,7 +611,28 @@ function f(a: i32): i32 { return a / 0 } // refused: division by zero
 > Why: The division never yields a value, so it is a bug whatever the dividend; legality must not
 > depend on whether the dividend is constant.
 
+<a id="d6-5"></a>**D6.5** A list index out of range traps with a reason in every build: `index 5 is outside a list of
+length 2`. `vl run` and `vl test` report it where they report the reasons of [D6.1](#d6-1).
+
+- **Exports.** The module needs no import for it. One that can fail a list index exports two mutable
+  `i32` globals: `__vl_trap_index__`, the index, and `__vl_trap_length__`, the list's length, which is
+  -1 when no index has failed.
+- **Host.** A host reads them after a call fails, then sets the length back to -1. The module never
+  resets it.
+
+```vl
+function at(xs: i32[], i: i32): i32 { return xs[i] }
+print(at([7, 8], 1)) // prints 8
+print(at([7, 8], 5)) // traps: index 5 is outside a list of length 2
+```
+
+> Why: The index and the length usually are the bug. Most programs index a list, so an import would
+> make nearly every host supply one; an export costs a host that ignores it nothing.
+
+> Status: partial: a string index out of range ([types.md §T1.7](types.md#t1-7)) traps with no reason of its own,
+> and `std:wasm` gives none for a guest whose start function fails.
+
 ## <a id="d7"></a>D7. Suppression
 
 <a id="d7-1"></a>**D7.1** No comment silences a finding. The `_` prefix ([D3.2](#d3-2)) is the only way to mark one
-as intended, and it covers only unused names.
+as intended, and it covers only unused names. A binding named `_` may also hide another ([D3.1](#d3-1)).

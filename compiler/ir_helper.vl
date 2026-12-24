@@ -3,6 +3,7 @@
 // operands, each operation appends its node to the body being built, and a reference the helper
 // holds is a raw rep at its wasm heap type. Each body lowers to the bytes its hand-written
 // writer wrote; a loop exit is `if c { br }`, the `br_if` form, never `if !c {} else { br }`.
+import { idxFailFn, idxFailResult } from "./ir_index_trap"
 import { mkStr } from "./ast"
 import { irOpndRep, repPrim } from "./ir"
 import { __f64bits__ as f64bits } from "vl:intrinsics"
@@ -2787,6 +2788,23 @@ function guardedIdx(idx: Opnd, recv: Opnd, wrap: i32): Opnd {
   return raw(I32(), "select", -1, [idx, i32(-1), inRange], 0)
 }
 
+// Hands an index `ix` past the end of list `recv` (wrapper `wrap`) and that list's length to
+// `__index_fail__`, before the `guardedIdx` read that traps.
+function noteFailedIdx(ix: Opnd, recv: Opnd, wrap: i32) {
+  const h = idxFailFn()
+  if h < 0 { return }
+  const bad = geU(ix, field(recv, wrap, 1, I32()))
+  open()
+  const len = field(recv, wrap, 1, I32())
+  if idxFailResult() == "" {
+    eff("call", -1, [ix, len], h)
+  } else {
+    // The 0 a plain build's helper answers is taken by a test with nothing to run.
+    when(truthy(raw(I32(), "call", -1, [ix, len], h)), [])
+  }
+  when(bad, close())
+}
+
 function isView(x: Opnd, vt: i32): Opnd {
   return raw(BOOL(), "ref.test", vt, [x], 0)
 }
@@ -3131,11 +3149,13 @@ export function irViewGetFnCode(
     const c = isView(x, r.vrVt)
     open()
     set(s, field(viewOf(x, r.vrVt), r.vrVt, 3, arr(r.vrSrcWrap, true)))
+    noteFailedIdx(ix, s, r.vrSrcWrap)
     ret(sourceElem(l, r, s, ix, true))
     when(c, close())
     j = j + 1
   }
   const own = field(x, l.vlWrap, 0, arr(l.vlBack, true))
+  noteFailedIdx(ix, x, l.vlWrap)
   const at = guardedIdx(ix, x, l.vlWrap)
   if l.vlBox < 0 || l.vlElemNul {
     ret(raw(viewElem(l), "array.get", l.vlBack, [own, at], 0))

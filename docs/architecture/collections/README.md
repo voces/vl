@@ -8,7 +8,8 @@
 rep; a list delivered at a wider element type is a view of it, which every read and every identity
 compare reads through to that list, or is refused where no view serves it (the gaps list the
 deliveries not yet judged); a map or set is one struct per key storage, with one value row per value
-storage, insertion-ordered; a map or set's shape (its struct and value row) is a
+storage, insertion-ordered; every list access that fails its bounds check stores its index and that
+list's length before it traps; a map or set's shape (its struct and value row) is a
 function of its checked type, read through one reader; a walk over a map has JS `Map` semantics
 under any mutation.
 
@@ -60,7 +61,11 @@ map-only rule beside a list rule would be two producers of one fact.
 4. A walk re-reads the length each step, so a write in the body is seen. Every element access is
    bounds-checked (verifier rule 8) unless a pass proves it in range. A copy loop's block copy
    (`irListCopyFnCode`) checks its whole range against both lengths and, out of range, copies
-   nothing and answers 0, so the loop's own checks run.
+   nothing and answers 0, so the loop's own checks run. A failing check first stores its index and
+   the list's length through `__index_fail__`, and a check emitted in a module that reserved no
+   helper is refused. A view getter stores them too, or nothing in a module that indexes no list,
+   where only a walk calls it, with an index in range. The hosts read the
+   two exported globals after the trap ([D6.5](../../spec/diagnostics.md#d6-5)).
 5. An empty literal that nothing ever writes is marked open by a negative capacity
    (`LIST_OPEN_CAP`, every empty literal not fixed), so a later `is K[]` can still accept it. A read of
    an unwritten list, set or map narrowed to another type (`unwrittenCollReadRow`, asked per unit
@@ -159,7 +164,9 @@ map-only rule beside a list rule would be two producers of one fact.
 
 ## Interface
 
-- **Producers** (write the fact): `compiler/check_ty_rep.vl:mapKeyKindOfTy` (the key kind),
+- **Producers** (write the fact): `compiler/ir_index_trap.vl:idxFailNote` (whether a module can fail
+  an index), `compiler/ir_index_trap.vl:idxFailCode` (the failed index and length),
+  `compiler/check_ty_rep.vl:mapKeyKindOfTy` (the key kind),
   `compiler/emit_state.vl:mapTy` and siblings (the map structs), `compiler/emit_state.vl:lTy` (a
   scalar list wrapper), `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing), `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin` (a ref-list slot),
   `compiler/emit_state.vl:mapDeleteMerge` (the delete family switch),
@@ -187,7 +194,9 @@ map-only rule beside a list rule would be two producers of one fact.
   0 views), which `compiler/ir_deliver.vl:listCopyOp` reads through
   `compiler/emit_plan_coerce.vl:listShareAt`, and
   `compiler/ir_helper.vl:irViewRootFnCode` the list a view of any family reads through; `compiler/ir_helper.vl:identFnCode` reads the second for every `===` and `!==`.
-- **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
+- **Readers** (consume it): `compiler/ir_index_trap.vl:emitListIdxTrapOf` and
+  `compiler/ir_helper.vl:noteFailedIdx` (the failed index, stored before the trap),
+  the runtime helpers in `compiler/ir_helper.vl`
   (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`,
   `compiler/ir_helper.vl:probeVal`, the small-mode scan
   `compiler/ir_helper.vl:scanBegin`, `compiler/ir_helper.vl:irMapResizeFnCode`,
@@ -291,7 +300,8 @@ shape writes every append. A find, or a keys or values copy, that differs by opt
 call site: one operation helper per shape answers each. A map or set tagged as a union member other than the one
 its type selects, or by the order the members are written. A helper called for another shape, or
 refused, because a map type was laid out after its row was numbered. A map read's value that differs by
-optimisation level or call site: one find and one entry read answer each.
+optimisation level or call site: one find and one entry read answer each. A list access that traps
+without its index because its lowering has a check of its own.
 
 ## Status
 

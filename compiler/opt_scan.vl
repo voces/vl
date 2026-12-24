@@ -65,11 +65,14 @@ let optOut: u8[] = []
 export type ScanState = {
   full: boolean,
   nImports: i32,
+  flush: i32,
   start: i32,
   escapes: i32[],
   bodySize: i32[],
   bodyLoop: boolean[],
   bodyCalls: boolean[],
+  bodyTraps: boolean[],
+  bodyReports: boolean[],
   bodySets: i32[],
   siteCaller: i32[],
   siteCallee: i32[],
@@ -135,8 +138,12 @@ export function optRungArgv(rung: i32, names: i32, lowMemory: i32): i32 {
   const s = newScanState(false)
   const scanned = scanModule(s)
   if scanned {
-    // The chunks, and the hot callees of any run-once loop the chunk step left in place.
+    // The chunks, the hot callees of any run-once loop the chunk step left in place, and the
+    // functions that always trap, which would grow the code that calls them.
     const hot = runOnceHotCallees(s)
+    for t, d in s.bodyTraps {
+      if t { hot.push(s.nImports + d) }
+    }
     if chunkRan {
       for f in chunkMarks {
         let seen = false
@@ -290,11 +297,14 @@ export function newScanState(full: boolean): ScanState {
   return {
     full: full,
     nImports: 0,
+    flush: -1,
     start: -1,
     escapes: [],
     bodySize: [],
     bodyLoop: [],
     bodyCalls: [],
+    bodyTraps: [],
+    bodyReports: [],
     bodySets: [],
     siteCaller: [],
     siteCallee: [],
@@ -406,11 +416,20 @@ export function scanModule(s: ScanState): boolean {
 function scanImports(s: ScanState, m: WasmModule) {
   for im in m.imports {
     if im.kind == 0 {
+      if isTrapFlush(m, im.fieldAt, im.fieldEnd) { s.flush = s.nImports }
       s.nImports = s.nImports + 1
     } else if im.kind == 1 || im.kind == 3 {
       hold(s, wcValIdx(wcNew(m.b, im.valAt, im.valEnd)))
     }
   }
+}
+
+// Whether the import name `m.b[at, end)` is `__trap_flush__`.
+function isTrapFlush(m: WasmModule, at: i32, end: i32): boolean {
+  const name = "__trap_flush__"
+  let i = 0
+  while i < name.length && at + i < end && m.b[at + i] == name[i] { i = i + 1 }
+  return i == name.length && at + i == end
 }
 
 // Records a type some heap location can hold; numbers and abstract references are not one.
@@ -600,9 +619,27 @@ function scanBody(s: ScanState, c: WasmCursor, caller: i32, size: i32) {
   let loops = 0
   let hasLoop = false
   let callsDefined = false
+  // Whether the body calls anything, may have returned, and has reported or reached a trap on
+  // every path: anywhere (`traps`), and before any loop (`cold`). `last`: whether the last op
+  // but the body's `end` is a report. A body that is neither may loop over the program's work.
+  let calls = false
+  let left = false
+  let traps = false
+  let cold = false
+  let last = false
   let sets = 0
   while c.pos < c.end && !c.failed {
     const op = wcOp(c)
+    calls = calls || op == 0x10
+    left = left || leavesBody(op, c.imm, ctrl.length)
+    if ctrl.length == 0 && !left {
+      const report = op == 0x10 && c.imm == s.flush
+      traps = traps || op == 0x00 || report
+      cold = cold || traps && !hasLoop
+      last = report || last && op == 0x0b
+    } else if left {
+      last = false
+    }
     if op == 0x03 {
       ctrl.push(true)
       loops = loops + 1
@@ -634,7 +671,29 @@ function scanBody(s: ScanState, c: WasmCursor, caller: i32, size: i32) {
   s.bodySize.push(size)
   s.bodyLoop.push(hasLoop)
   s.bodyCalls.push(callsDefined)
+  s.bodyTraps.push(traps && calls)
+  s.bodyReports.push((cold || last) && calls)
   s.bodySets.push(sets)
+}
+
+// Whether op `op` under `depth` open blocks can leave the body without trapping; a branch whose
+// label `wcOp` does not report counts as one that can.
+function leavesBody(op: i32, label: i32, depth: i32): boolean {
+  if op == 0x0c || op == 0x0d { return label == depth }
+  return op == 0x0f
+    || op == 0x08
+    || op == 0x09
+    || op == 0x0a
+    || op == 0x12
+    || op == 0x13
+    || op == 0x15
+    || op == 0x0e
+    || op == 0x18
+    || op == 0x1f
+    || op == 0xd5
+    || op == 0xd6
+    || op == 0xfb0018
+    || op == 0xfb0019
 }
 
 // Every `name` custom section's function-name entries (subsection 1), in order; a later

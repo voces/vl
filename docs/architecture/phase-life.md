@@ -53,6 +53,7 @@ table's emptiness for "no fact".
 - `compiler/check_pins.vl:checkProgram`, `compiler/emit_sections.vl:elabPrepare`,
   `compiler/emit_sections.vl:buildCodePayload`: phase boundaries.
 - `compiler/phase_life.vl:phaseProbeArm`: the probe flag.
+- `compiler/ast.vl:tokStreamPack`: token stream to columns.
 - `scripts/perf/phase-life.vl:main`: lifetime generator.
 - `compiler/name_section.vl:nameUserGlobals`: global-name subsection the generator reads.
 - `compiler/emit_elab.vl:elabWorkRelease` and `compiler/inst_delivered.vl:instDeliveredBank`:
@@ -76,6 +77,10 @@ table's emptiness for "no fact".
 - **Release and reset are two writers.** Each module's generated `phaseRelease_<module>` sits
   beside its hand-written `*StateReset`. Deleted when the generator emits the module's reset and
   the release calls it.
+- **One-shot release.** An instance that builds once (`setOneShot`) drops the module and entry token
+  banks at the emitter's entry and moves the token stream to columns, by hand in `phaseTop`. Under
+  `VL_COMPILE_GC=null`, which frees nothing, the columns are extra. Deleted when the generated
+  `phaseRelease_driver` does both.
 - **`P` struct fields** are read from the declaration until `--names` emits struct field names.
 - **`elabWorkRelease`** releases `ElabWork` by hand before prebuild, serving payload readers through
   `instDeliveredBank` and `elabValueSlotUncalled`; it moves into the registry once FNREP's early
@@ -96,7 +101,7 @@ table's emptiness for "no fact".
 
 Each bank lands only if `VL_GC_STATS=1` shows a peak live reduction over 1% and the data-dependent
 paths (generic aliases, uncalled slots, self-dispatch operators, record-literal globals) run with
-the tables released. Releasing the parser's token list needs a compact node-span table.
+the tables released. Releasing the packed token stream needs a compact node-span table.
 
 ## Open questions
 
