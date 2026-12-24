@@ -1419,7 +1419,9 @@ function rowlessRecLocal(v: i32): boolean {
 // Whether variable `v` is a local of a unit built without types, whose rep is a reference never null:
 // every such local is declared nullable, since a loop may be its first write.
 function unitNonNull(v: i32): boolean {
-  return lwUnit && lw.irVars[v].vKind != "param" && repHeldNonNull(varRepOf(v))
+  return lw.irUnit
+    && lw.irVars[v].vKind != "param"
+    && repHeldNonNull(varRepOf(v))
 }
 
 function boxNulLocal(v: i32): boolean {
@@ -2012,6 +2014,7 @@ export function irLOpnd(o: Opnd) {
 
 // A string literal operand: at an atom rep its member's id, else legacy's literal writer.
 function strOpnd(o: OStr) {
+  if o.osAt < 0 { return irLMiss("string literal node") }
   const n = nodeAt(o.osAt)
   if repNodeAt(o.osRep) is RAtom && n is StrLit {
     fbI32Const(internAtom(n.strText))
@@ -2210,14 +2213,14 @@ export function opRepOf(o: Opnd): i32 {
 // followed by `unreachable` instead.
 function call(c: RCall, tail: boolean) {
   // A claimed function's legacy never runs, so every index it names must already exist.
-  if c.caCallee < 0 || !lwUnit && c.caCallee >= fnStmts.length {
+  if c.caCallee < 0 || !lw.irUnit && c.caCallee >= fnStmts.length {
     return irLMiss("callee index")
   }
   if c.caArgs.length == 0 || c.caEnv { leaf() }
   if c.caEnv { fbRefNullStruct() }
   for a in c.caCaps { irLOpnd(a) }
   for a in c.caArgs { irLOpnd(a) }
-  const callee = if lwUnit { c.caCallee } else { cloCopyCallee(lw, c) }
+  const callee = if lw.irUnit { c.caCallee } else { cloCopyCallee(lw, c) }
   // A call whose callee hands captures back is followed by their sets, so it is never a tail,
   // except a lifted function's call of itself (`liftSelfTail`).
   if tail
@@ -2286,7 +2289,7 @@ function callRef(r: RCallRef, tail: boolean) {
   const d = if !r.crHead { callRefDepth } else if known { lwHeadDepth[h] } else { -1 }
   const s = if !r.crHead { callRefStash() } else if known { lwHeadSlot[h] } else { -1 }
   if s < 0 || d < 0 { return irLMiss("call_ref head") }
-  const target = if bundle || lwUnit { -1 } else if r.crHead { lwHeadTarget[h] } else { cloCopyTarget(lw, r.crFn, r.crSig) }
+  const target = if bundle || lw.irUnit { -1 } else if r.crHead { lwHeadTarget[h] } else { cloCopyTarget(lw, r.crFn, r.crSig) }
   if !r.crHead { callRefEnv(s, d, target) }
   for a in r.crArgs { irLOpnd(a) }
   callRefDepth = d
@@ -6527,7 +6530,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       const r = n.efRhs
       if r is RCall {
         const t = tail
-          && (if lwUnit { repIsNoValue(lw.irSigRet[irSigOf(lw, r.caCallee)]) } else { lw.irThunk || voidTailCallee(r.caCallee) || wbIsRet(r) })
+          && (if lw.irUnit { repIsNoValue(lw.irSigRet[irSigOf(lw, r.caCallee)]) } else { lw.irThunk || voidTailCallee(r.caCallee) || wbIsRet(r) })
           && !irNoTailEffHas(lw, id)
         call(r, t)
         irLSettle(pending)
@@ -6691,6 +6694,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       if (
         lw.irHelper
         && !lw.irThunk
+        && !lw.irUnit
         && n.rtHas
         && id == lw.irBody[lw.irBody.length - 1]
       ) {
@@ -7283,7 +7287,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
   const rk = rj.rjKind
   // A join no plan keys (a `??`'s by its rep alone, or a value `if` whose node the checker left
   // untyped) opens at the out's own valtype (`coalNative`): the out's rep is the IR's fact.
-  const ownVt = if vt < 0 && !refOut && !strOut && !boxOut && rk == null && (at >= 0 || lwUnit) { repLocalValtype(lw.irVars[t].vRep, lw.irVars[t].vTy) } else { [] }
+  const ownVt = if vt < 0 && !refOut && !strOut && !boxOut && rk == null && (at >= 0 || lw.irUnit) { repLocalValtype(lw.irVars[t].vRep, lw.irVars[t].vTy) } else { [] }
   if (
     vt < 0
     && !refOut
@@ -7345,7 +7349,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     // A `??`'s plain record out is held nullable (`rowlessRecHeap`), but the join yields it
     // non-null; any other join keeps its local's nullable type.
     if ownVt[0] == 99
-      && (lwUnit || coalNodeAt(at))
+      && (lw.irUnit || coalNodeAt(at))
       && !(repNodeAt(lw.irVars[t].vRep) is RNullable) {
       ownVt[0] = 100
     }
@@ -7833,7 +7837,7 @@ function lowerBodyAt(f: IrFn, ctx: GlobalCtx) {
   // body that hands captures back after it (`irRetExtra`).
   body(
     f.irBody,
-    !valued && (f.irAt >= 0 || f.irThunk) && f.irRetExtra.length == 0,
+    !valued && (f.irAt >= 0 || f.irThunk || f.irUnit) && f.irRetExtra.length == 0,
     -1,
     false,
   )
@@ -8268,18 +8272,11 @@ export function irLowerThunk(f: IrFn, out: u8[]): string {
   return lowerHelperIn(f, out, true)
 }
 
-// `irLowerThunk` for a function a producer built without a syntax tree or types (`irHelper` and
-// `irThunk`): its calls name wasm function indexes, a temp may wait in a local, and a stack-order
-// miss is lowered again, as a claimed function's is.
+// `irLowerThunk` for a unit (`irUnit`): a temp may wait in a local, and a stack-order miss is
+// lowered again, as a claimed function's is.
 export function irLowerUnit(f: IrFn, out: u8[]): string {
-  lwUnit = true
-  const why = lowerHelperIn(f, out, true)
-  lwUnit = false
-  return why
+  return lowerHelperIn(f, out, true)
 }
-
-// Whether the function being lowered is `irLowerUnit`'s.
-let lwUnit = false
 
 function lowerHelperIn(f: IrFn, out: u8[], ownFrame: boolean): string {
   if !f.irHelper { return "not a helper" }
@@ -8305,11 +8302,11 @@ function lowerHelperIn(f: IrFn, out: u8[], ownFrame: boolean): string {
     envCacheTys = []
     fbBeginFunc(slot, 0)
   }
-  lwNoTempLocals = !lwUnit
+  lwNoTempLocals = !f.irUnit
   lwForced = false
   lwForcedFresh = false
   lowerBody(f, lwGlobalCtx)
-  while lwUnit && tempsRetry() {
+  while f.irUnit && tempsRetry() {
     fbResetLazyFrame()
     lowerBody(f, lwGlobalCtx)
   }
@@ -8373,7 +8370,7 @@ function helperValtype(r: i32) {
   if t >= 0 { return wU8(t) }
   // A helper sets its one local before any read on a straight line, so it is declared at the
   // rep's value valtype; a unit's may be set in a loop first (`unitNonNull`).
-  const b = if lwUnit { repLocalValtype(r, -1) } else { repValueValtype(r, -1) }
+  const b = if lw.irUnit { repLocalValtype(r, -1) } else { repValueValtype(r, -1) }
   if b.length == 0 { return irLMiss("helper local rep") }
   return wBytes(b)
 }

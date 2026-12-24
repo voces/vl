@@ -2,7 +2,37 @@
 // (docs/architecture/ir-unit.md). It mints reps and heap types, hands over each function as an
 // `IrFn` built from them, and gets back its code entry and the shared helpers the code calls. What a
 // producer imports is this file, `ir.vl` and `rep_store.vl`.
-import { IrFn, irFnNew } from "./ir"
+import {
+  DWiden,
+  IrFn,
+  IrNode,
+  RAtomic,
+  RCall,
+  RCallRef,
+  RDeliver,
+  RGetField,
+  RGlobalGet,
+  RListGet,
+  RListLen,
+  RListPush,
+  RMakeList,
+  RMakeRec,
+  RMemAccess,
+  RNumIntr,
+  RPrimOp,
+  RRawOp,
+  RRel,
+  RSimd,
+  RStrOp,
+  Rhs,
+  SArmSite,
+  SArmWrite,
+  SEffect,
+  SForIn,
+  SIntSwitch,
+  SLet,
+  irFnNew,
+} from "./ir"
 import { irVerify } from "./ir_verify"
 import { irUnitPasses } from "./ir_passes"
 import { irLowerUnit } from "./ir_lower"
@@ -22,6 +52,7 @@ import {
 import { cloStructTy, mResetTypeIntern } from "./emit_collect"
 import {
   TailHelper,
+  assignSharedHelperIndices,
   emitProgramReset,
   heapTypeEntries,
   heapTypeName,
@@ -38,8 +69,9 @@ import {
   mAllocType,
   sBackTy,
   sTy,
+  synthReset,
 } from "./emit_state"
-import { repStoreReset, repStoreType, repStoreTypeSet } from "./rep_store"
+import { repStoreType, repStoreTypeSet } from "./rep_store"
 
 // Starts a module whose first shared helper takes function index `helperBase`, after its imports and
 // its own functions. Every rep and heap type of an earlier one is gone.
@@ -48,7 +80,8 @@ export function unitsOpen(helperBase: i32) {
   emitProgramReset(-1)
   mResetTypeIntern()
   irRefInstall()
-  repStoreReset()
+  assignSharedHelperIndices(0)
+  synthReset()
   gMapSetFnBase = helperBase
   // The scalars' reps carry their checker types, which the lowering reads a number's kind from.
   for t in [TY_BOOL, TY_I32, TY_I64, TY_F32, TY_F64, TY_V128, TY_STR, TY_U8, TY_NEVER] {
@@ -60,7 +93,8 @@ export function unitsOpen(helperBase: i32) {
 // names from every other's.
 export function repMint(n: RepNode): i32 { return repNodeMint(n) }
 
-// A rep whose content comes later (`repSet`), for one that holds itself.
+// A rep whose content comes later (`repSet`), for one that holds itself. Its content names its own id,
+// so the producer keeps one per type: no lookup can find it again.
 export function repReserve(): i32 { return repNodeMint(null) }
 
 // Gives reserved rep `r` its content; false where another rep has it already.
@@ -99,7 +133,7 @@ export function unitTypeName(ix: i32): string { return heapTypeName(ix) }
 export function unitNew(name: string, ret: i32): IrFn {
   const f = irFnNew(-1, name)
   f.irHelper = true
-  f.irThunk = true
+  f.irUnit = true
   f.irRetRep = ret
   return f
 }
@@ -119,9 +153,35 @@ export function unitTypes(): UnitTypes {
 // A function's code entry and every index in it, or why the producer's `IrFn` is broken.
 export type UnitCode = { ucWhy: string, ucCode: u8[], ucRefs: WasmRef[] }
 
+// Whether the lowering writes operation `r` with no syntax tree and no checker types.
+function rhsBare(r: Rhs): boolean {
+  return match r {
+    RAtomic | RCall | RCallRef | RGetField | RGlobalGet | RListGet | RListLen | RListPush | RMakeList | RMakeRec | RMemAccess | RNumIntr | RPrimOp | RRawOp | RRel | RSimd => true
+    RDeliver => r.dvOp == "retag" || r.dvOp is DWiden
+    RStrOp => r.soHoles.length == 0
+    _ => false
+  }
+}
+
+// `rhsBare` for a statement.
+function nodeBare(n: IrNode): boolean {
+  return match n {
+    SLet => rhsBare(n.lRhs)
+    SEffect => rhsBare(n.efRhs)
+    SArmSite | SArmWrite | SForIn | SIntSwitch => false
+    _ => true
+  }
+}
+
 // Takes `f` through the passes, the verifier and the lowering.
 export function unitCode(f: IrFn): UnitCode {
   const out: UnitCode = { ucWhy: "", ucCode: [], ucRefs: [] }
+  for n, i in f.irNodes {
+    if !nodeBare(n) {
+      out.ucWhy = "node \{i} is an operation no unit can use"
+      return out
+    }
+  }
   irUnitPasses(f, repNodeOfTy(TY_NEVER))
   const v = irVerify(f)
   out.ucWhy = if v.vfRule != 0 { "rule \{v.vfRule} at node \{v.vfNode}: \{v.vfMsg}" } else { irLowerUnit(f, out.ucCode) }

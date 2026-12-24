@@ -4,9 +4,10 @@
 
 **Status:** partial
 
-**Invariant.** A unit's code is a function of its `IrFn`, the content of its reps and the heap types
-noted for them: it reads no checker type and no syntax tree, and no unit lowered before it changes
-more than the indexes in it, each of which the caller is told.
+**Invariant.** A unit's code is a function of its `IrFn`, the content of its reps, the heap types
+noted for them and whether the build is `-O`: it reads no checker type and no syntax tree. What was
+compiled or lowered before it changes only the indexes in it, each of which the caller is told, and
+the size at its start.
 
 ## How it works
 
@@ -15,15 +16,17 @@ nothing of the checker or the emitter. For one module:
 
 1. `unitsOpen(base)` starts it; shared helpers take function indexes from `base` up.
 2. `repMint` gives a rep's id from its content. A rep that holds itself is asked for first
-   (`repReserve`) and filled later (`repSet`), which fails where the content already has an id.
+   (`repReserve`) and filled later (`repSet`), which fails where the content already has an id. Its
+   content names its own id, so the producer keeps one reservation per such type.
 3. `unitType` and `unitTypeSet` add a heap type. `repStoreNote` says which heap type a rep is held
    on and, for a list, its backing array type. Each reader that would go from a rep through its
    checker type to a heap asks this table first; it is empty in every other compile.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes, with no type (`vTy` -1)
    and no syntax node (-1).
-5. `unitCode` runs the passes every function gets (`compiler/ir_passes.vl:irUnitPasses`), then the
-   verifier ([`ir-verify`](ir-verify.md)), then the lowering, and answers the code entry and the
-   indexes in it, or why the unit is broken.
+5. `unitCode` refuses a unit with an operation the lowering can't write without a syntax node
+   (`rhsBare`, `nodeBare`). It then runs the passes every function gets
+   (`compiler/ir_passes.vl:irUnitPasses`), the verifier ([`ir-verify`](ir-verify.md)) and the
+   lowering, and answers the code entry and the indexes in it, or why the unit is broken.
 6. `unitTypes` and `unitHelpers` give the module's heap types and the helpers its code calls. The
    producer writes the sections, the imports, the table and the start code.
 
@@ -33,9 +36,23 @@ nothing of the checker or the emitter. For one module:
 table slot, called with `RCallRef`; the slot is an `RRel` with `rlSlot`.
 
 **Indexes in the code.** `compiler/wasm_refs.vl:wasmRefsOf` reads them back from the finished bytes:
-types, functions, globals and table slots. A slot is an `i32.const` written in five bytes, a length
-the writer gives no other small constant. A helper's name (`TailHelper.thName`) and
+types, functions, globals, data segments and table slots. A slot is an `i32.const` under 2^27 padded
+to five bytes, where the writer gives such a number at most four. A caller that moves indexes writes
+each in five bytes, which reads the same in the signed places (a heap type) and the unsigned ones,
+and computes the entry's leading size again. A helper's name (`TailHelper.thName`) and
 `unitTypeName` don't depend on lowering order; an index does.
+
+## Prevents by construction
+
+A new producer's output depending on a checker type, a syntax node or an earlier compile.
+
+## Interface
+
+- **Producer of the notes:** the caller, through `compiler/rep_store.vl:repStoreNote`.
+- **Readers:** `compiler/ir.vl:recHeapOf`, `compiler/ir_eq.vl` (`eqRepKind`, `listRepHeaps`), the
+  lowering's local types and field, element and record writers, and the verifier's `rawAt` and
+  `storedRetagFits`.
+- **`IrFn.irUnit`** marks a unit; the lowering and the verifier ask nothing else.
 
 ## How it is checked
 
@@ -46,6 +63,8 @@ functions in both orders and compares their code by name.
 ## Status and gaps
 
 - The lowering's own files still import the checker and the emitter, so both stay linked in.
-- `RMakeClo`, `RMapNew`, `RValEq`, `RIdentityEq`, `RMemOp` and an integer in an `RStrOp` hole
-  read a syntax node, so a unit can't use them.
+- `rhsBare` leaves out every map, closure, `==` and print operation, a string literal, and an integer
+  in a string's hole. A producer writes them as raw operations, or widens the list with a test.
+- A `u8[]` is held on the runtime's own types (`runtimeType`). A list of `i8`, `i16`, atoms or
+  `boolean | null` is refused.
 - No unit is inlined into another, and the whole-program passes of `-O` skip units.

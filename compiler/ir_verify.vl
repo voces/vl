@@ -1684,6 +1684,9 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if dst >= 0 && dst != vfI32 {
         return fail(2, at, "a relocated constant is an i32")
       }
+      if r.rlSlot && (r.rlVal < 0 || r.rlVal >= 1 << 27) {
+        return fail(10, at, "a table slot is at least 0 and under 2^27")
+      }
       0
     }
   }
@@ -1724,7 +1727,9 @@ function rawRhs(r: RRawOp, dst: i32, at: i32) {
     "struct.new" => rawAt(dst, h)
     "ref.eq" => n == 2 && rawAt(opRep(a[0]), -1) && rawAt(opRep(a[1]), -1)
     "ref.cast" => n == 1 && rawAt(opRep(a[0]), -1) && rawAt(dst, h)
-    "ref.null" => n == 0 && rawAt(dst, h)
+    "ref.null" => n == 0
+      && rawAt(dst, h)
+      && (repNodeAt(dst) is RRaw || repNodeAt(dst) is RNullable)
     "call" => true
     "test" => n == 1 && opRep(a[0]) == vfI32 && dst == vfBool
     "load" => n == 1 && opRep(a[0]) == vfI32 && dst == vfI32
@@ -2512,12 +2517,21 @@ function scalarAtomKind(k: i32): boolean {
   return k == 0 || k == 1 || k >= 3 && k <= 5
 }
 
+// Whether heap `a` is `b` or below it. A rep's own concrete heap is a struct's.
+function heapUnder(a: i32, b: i32): boolean {
+  // `any` (-18) is over `eq` (-19), which is over `i31`, `struct` and `array` (-20 to -22).
+  const low = a >= 0 || a <= -20 && a >= -22
+  return a == b
+    || b == -18 && (low || a == -19)
+    || b == -19 && low
+    || b == -21 && a >= 0
+}
+
 // Whether a reference held on its rep's own heap is one of rep `dst` as it stands: no null reaches a
 // rep without one, and the heap is the same or an abstract one above it.
 function storedRetagFits(src: i32, dst: i32): boolean {
   const nul = repNodeAt(src) is RNullable && !(repNodeAt(dst) is RNullable)
-  return !nul
-    && (repStoreHeap(dst) == repStoreHeap(src) || repStoreHeap(dst) < 0)
+  return !nul && heapUnder(repStoreHeap(src), repStoreHeap(dst))
 }
 
 // Whether value `v` of rep `src` is one of rep `dst` with nothing written. Union boxes share one
@@ -2777,7 +2791,9 @@ export function irVerify(f: IrFn): IrVerdict {
       // A raw variable has no VL type, nor has any of a unit built without types, and only a
       // helper holds one. One whose heap is not tracked is a temp, on the stack between its read
       // and its one use.
-      if !f.irHelper || v.vTy >= 0 || !rawAt(v.vRep, -1) && !closedRep(v.vRep) {
+      if !f.irHelper
+        || v.vTy >= 0
+        || !rawAt(v.vRep, -1) && !(f.irUnit && closedRep(v.vRep)) {
         fail(
           10,
           -1,

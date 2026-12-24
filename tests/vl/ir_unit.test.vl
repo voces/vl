@@ -39,8 +39,10 @@ function own(rep: i32, entry: string): i32 {
   return t
 }
 
-function open(): Reps {
+// Starts a module whose first `pad` heap types are nobody's.
+function open(pad: i32): Reps {
   unitsOpen(NAMES.length)
+  for _ in 0 until pad { unitTypeSet(unitType(), bytes("80 0 95 0")) }
   const i = repMint({ rpK: "i32", rpPacked: 0 })
   const s = repMint({ rpK: "str", rpPacked: 0 })
   // `{ a: i32, b: i32 }`, and a list of them.
@@ -85,7 +87,7 @@ function open(): Reps {
     sigTy,
   }
 }
-let R = open()
+let R = open(0)
 
 // ── a function: `f` is the one being built, `at` the body its nodes go to ──
 
@@ -384,11 +386,15 @@ function run(codes: UnitCode[], args: i32[]): string {
 }
 
 it("runs functions built by hand", () => {
-  R = open()
-  const codes = NAMES.map((n) => build(n))
-  expect(run(codes, [0, 10])).toEqual(
-    "lists 0 1090\ntexts 2 1131\nchain 0 45\neither 3 7\nvalued 0 2380\n",
-  )
+  // The second module starts afresh: its helpers and types are its own.
+  let codes: UnitCode[] = []
+  for pad in [0, 2] {
+    R = open(pad)
+    codes = NAMES.map((n) => build(n))
+    expect(run(codes, [0, 10])).toEqual(
+      "lists 0 1090\ntexts 2 1131\nchain 0 45\neither 3 7\nvalued 0 2380\n",
+    )
+  }
   // A returned call takes its tail form, through a function value and directly; a slot is found.
   const seen = (c: UnitCode) => c.ucRefs.map((r) => "\{r.wrKind} \{r.wrIndex} \{c.ucCode[r.wrAt - 1]}")
   expect(seen(codes[4]).includes("type \{R.sigTy} 19")).toBeTrue()
@@ -404,7 +410,7 @@ function plain(b: u8[], from: i32, to: i32): string {
 function named(c: UnitCode): string {
   const helpers = unitHelpers()
   let out = ""
-  let done = 0
+  let done = 2 // the size, two bytes for either function, follows how wide the indexes are
   for r in c.ucRefs {
     out = out + plain(c.ucCode, done, r.wrAt) + r.wrKind + " "
     const h = r.wrIndex - NAMES.length
@@ -420,17 +426,38 @@ function named(c: UnitCode): string {
 }
 
 it("gives a function the same code whatever was lowered before it", () => {
-  R = open()
+  R = open(0)
   const first = [named(build("texts")), named(build("lists"))]
-  R = open()
+  R = open(0)
   const last = [named(build("lists")), named(build("texts"))]
   expect(first).toEqual([last[1], last[0]])
 })
 
-it("says why a function is broken", () => {
-  R = open()
-  fn("mixed")
-  ret(text(0))
+it("tells a table slot from a large number", () => {
+  R = open(0)
+  fn("large")
+  ret(add(N, k(134217728)))
   f.irBody = at
-  expect(unitCode(f).ucWhy == "").toBeFalse()
+  expect(unitCode(f).ucRefs.length).toEqual(0)
+})
+
+// Why a function returning `v()` is refused.
+function why(v: () => Opnd): string {
+  R = open(0)
+  fn("broken")
+  ret(v())
+  f.irBody = at
+  return unitCode(f).ucWhy.split(" at node")[0]
+}
+
+it("says why a function is broken", () => {
+  expect(why(() => text(0))).toEqual("rule 2")
+  // A null where the rep has none, and `anyref` where a struct is wanted.
+  const none = () => raw(R.pair, "ref.null", R.pairTy, [])
+  expect(why(() => field(R.i, none(), 0))).toEqual("rule 10")
+  const any = () => retag(R.either, rec(R.pair, N, N))
+  expect(why(() => field(R.i, retag(R.pair, any()), 0))).toEqual("rule 2")
+  expect(why(() => let_(R.i, { mnAt: -1 }))).toEqual(
+    "node 0 is an operation no unit can use",
+  )
 })
