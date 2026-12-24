@@ -1129,31 +1129,26 @@ export function tyDidYouMean(name: string) {
 }
 
 // —— type → string (for diagnostics) ——
-// Renders a type-arena index as a readable name. The `nominal` bit: true renders a
-// declared type by its name (`Cat`, `Box<i32>`); false is the structural spelling the
+// Renders a type-arena index as a readable name. The `names` faces render a
+// declared type by its name (`Cat`, `Box<i32>`); the `struct` faces are the structural spelling the
 // emitter's name-keyed tables need — both spell composites as VL source does (`=>`, `T | null`).
-export function tyToStr(ix: i32) { return tyToStrAt(ix, true) }
+export function tyToStr(ix: i32) { return tyToStrAt(ix, "names") }
 
 // The structural render — `tyToStr`'s recursion with the nominal legs off. Read by the
 // checker's emitter-facing name producers, whose result is a key into an emitter table
 // keyed by structural spelling (`structIndexOfTypeName` matches a `{…}` shape by field
 // set) — a nominal name there is a key those tables do not hold.
-export function tyToStructStr(ix: i32) { return tyRenderSrc(ix, false) }
+export function tyToStructStr(ix: i32) { return tyToStrAt(ix, "struct-src") }
 
 // `tyToStr` as text the compiler parses back or keys by: a map is in braces, which mean the
 // built-in map even where the program names its own `Map`.
-export function tyToSrc(ix: i32) { return tyRenderSrc(ix, true) }
+export function tyToSrc(ix: i32) { return tyToStrAt(ix, "names-src") }
 
-let tyStrSrc = false
-function tyRenderSrc(ix: i32, nominal: boolean): string {
-  const was = tyStrSrc
-  tyStrSrc = true
-  const s = tyToStrAt(ix, nominal)
-  tyStrSrc = was
-  return s
-}
+// How a render spells a declared type (by its name, or by its structure) and a map (`Map<K, V>` for
+// people, braces in source text).
+type TyRender = "names" | "names-src" | "struct" | "struct-src"
 
-function tyToStrAt(ix: i32, nominal: boolean) {
+function tyToStrAt(ix: i32, face: TyRender) {
   // Both bail-outs return single tokens — one atom, like every arm that writes no
   // top-level `|`.
   tyStrAtoms = 1
@@ -1165,7 +1160,7 @@ function tyToStrAt(ix: i32, nominal: boolean) {
   if tyToStrDepth <= 8 {
     if tyToStrDepth == 0 { tyToStrBudget = 4096 }
     tyToStrDepth = tyToStrDepth + 1
-    const s0 = tyToStrGo(ix, nominal)
+    const s0 = tyToStrGo(ix, face)
     tyToStrDepth = tyToStrDepth - 1
     return s0
   }
@@ -1177,14 +1172,14 @@ function tyToStrAt(ix: i32, nominal: boolean) {
   tyToStrBudget = tyToStrBudget - 1
   tyToStrDepth = tyToStrDepth + 1
   tyToStrStack.push(ix)
-  const s = tyToStrGo(ix, nominal)
+  const s = tyToStrGo(ix, face)
   tyToStrStack.pop()
   tyToStrDepth = tyToStrDepth - 1
   return s
 }
 
-function tyToStrGo(ix: i32, nominal: boolean) {
-  const nn = tyToStrNameOf(ix, nominal)
+function tyToStrGo(ix: i32, face: TyRender) {
+  const nn = tyToStrNameOf(ix, face)
   if nn != "" { return nn }
   const t = tyAt(ix)
   // Exhaustive over `Ty`, deliberately without a `_` arm: a new variant breaks the
@@ -1197,22 +1192,22 @@ function tyToStrGo(ix: i32, nominal: boolean) {
       return "<error>"
     }
     TyObj => {
-      return tyToStrObj(t, nominal)
+      return tyToStrObj(t, face)
     }
     TyFunc => {
-      return tyToStrFunc(t, nominal)
+      return tyToStrFunc(t, face)
     }
     TyUnion => {
-      return tyToStrUnion(t, nominal)
+      return tyToStrUnion(t, face)
     }
     TyNullable => {
-      return tyToStrNullable(t, nominal)
+      return tyToStrNullable(t, face)
     }
     TyArray => {
-      return tyToStrArray(t, nominal)
+      return tyToStrArray(t, face)
     }
     TyMap => {
-      return tyToStrMap(t, nominal)
+      return tyToStrMap(t, face)
     }
     TyVar => {
       // An inference hole (`?fn.N`) renders as the blank `_`, which never joins the LSP's
@@ -1223,7 +1218,7 @@ function tyToStrGo(ix: i32, nominal: boolean) {
         return if tyReaderOn { tyReaderHole(t.tvName) } else { "_" }
       }
       const shown = tvSlotShownAs(t.tvBinder, t.tvIdx)
-      if shown >= 0 { return tyToStrAt(shown, nominal) }
+      if shown >= 0 { return tyToStrAt(shown, face) }
       return t.tvName
     }
     TyLit => {
@@ -1233,7 +1228,7 @@ function tyToStrGo(ix: i32, nominal: boolean) {
       return t.litText
     }
     TyNeg => {
-      const ns = tyToStrAt(t.negTy, nominal)
+      const ns = tyToStrAt(t.negTy, face)
       // A residual negation has no source spelling at all, so its width is nominal — one
       // atom, like every other non-`|`-writing arm.
       tyStrAtoms = 1
@@ -1243,15 +1238,15 @@ function tyToStrGo(ix: i32, nominal: boolean) {
 }
 
 // The name type `ix` renders as before any structural render: a newtype's name always, and
-// under `nominal` a declared struct, generic application or union alias. "" when none applies.
-function tyToStrNameOf(ix: i32, nominal: boolean): string {
+// under a `names` face a declared struct, generic application or union alias. "" when none applies.
+function tyToStrNameOf(ix: i32, face: TyRender): string {
   // A nominal newtype renders as its name — the only renderer that must, since "cannot
   // assign i32 to i32" for `const e: EntityId = n` hides the very distinction the type
   // exists to draw. The emit renderers (`tyToEmitName`, `canonEmitName`) deliberately lack
   // this arm: a newtype must be erased in the emitter's vocabulary.
   const nwn = nomNameOfTy(ix)
   // An application's stored name writes a map argument in braces, which people see as `Map<K, V>`.
-  if !tyStrSrc && nominal {
+  if face == "names" {
     const ga = genAppRowOf(ix)
     const nm = if ga < 0 || nwn != "" { nwn } else { genAppRowRender(ga) }
     if ga >= 0 && nm.indexOf("{[") >= 0 { return genAppShown(ga) }
@@ -1261,7 +1256,7 @@ function tyToStrNameOf(ix: i32, nominal: boolean): string {
   // declared struct, generic application, declared union alias — application before union,
   // since an application expands to the `TyObj`/`TyUnion` this exists to replace. Each leg
   // declines with "" for a type it cannot name, so an unnamed type still renders structurally.
-  if nominal {
+  if face == "names" || face == "names-src" {
     const sdn = structNameOfTy(ix)
     if sdn != "" { return sdn }
     // A recursive instance too: a message names `L<i32>` rather than unrolling it.
@@ -1279,14 +1274,14 @@ function genAppShown(i: i32): string {
   const args = gaAppArgFlat.slice(at, at + gaAppArgCount[i])
   const s = gaAppHeads[i]
     + "<"
-    + args.map((a) => tyToStrAt(a, true)).join(", ")
+    + args.map((a) => tyToStrAt(a, "names")).join(", ")
     + ">"
   tyStrAtoms = 1
   return s
 }
 
 // A record type's render, `{a: A, b: B}`, one atom.
-function tyToStrObj(t: TyObj, nominal: boolean): string {
+function tyToStrObj(t: TyObj, face: TyRender): string {
   // `.length`/index chained directly on an array field of an `is`-narrowed value
   // miscompiles, so the array fields are bound to locals first.
   const names = t.objFieldNames
@@ -1295,7 +1290,7 @@ function tyToStrObj(t: TyObj, nominal: boolean): string {
   let i = 0
   while i < names.length {
     if i > 0 { s = s + ", " }
-    s = s + names[i] + ": " + tyToStrAt(ftys[i], nominal)
+    s = s + names[i] + ": " + tyToStrAt(ftys[i], face)
     i = i + 1
   }
   // Every field separator sits inside the braces — one atom. Set explicitly rather
@@ -1305,16 +1300,16 @@ function tyToStrObj(t: TyObj, nominal: boolean): string {
 }
 
 // A function type's render, `(params) => ret`, one atom; a function result keeps its parens.
-function tyToStrFunc(t: TyFunc, nominal: boolean): string {
+function tyToStrFunc(t: TyFunc, face: TyRender): string {
   const ptys = t.fnParamTypes
   let s = "("
   let i = 0
   while i < ptys.length {
     if i > 0 { s = s + ", " }
-    s = s + tyToStrAt(ptys[i], nominal)
+    s = s + tyToStrAt(ptys[i], face)
     i = i + 1
   }
-  let rs = tyToStrAt(t.fnRet, nominal)
+  let rs = tyToStrAt(t.fnRet, face)
   // A function type is one atom: params are parenthesized and everything after the
   // top-level arrow belongs to the result. Set explicitly, since the param/result
   // renders leave their own widths behind.
@@ -1327,7 +1322,7 @@ function tyToStrFunc(t: TyFunc, nominal: boolean): string {
 }
 
 // A union's render, its members joined by ` | `, with `tyStrAtoms` set to their summed width.
-function tyToStrUnion(t: TyUnion, nominal: boolean): string {
+function tyToStrUnion(t: TyUnion, face: TyRender): string {
   const members = t.uMembers
   let s = ""
   // The render's atom count, accumulated as members join: a member is not always one
@@ -1337,7 +1332,7 @@ function tyToStrUnion(t: TyUnion, nominal: boolean): string {
   let i = 0
   while i < members.length {
     if i > 0 { s = s + " | " }
-    let ms = tyToStrAt(members[i], nominal)
+    let ms = tyToStrAt(members[i], face)
     let mw = tyStrAtoms
     // A function-type member renders parenthesized (`((i32) => f64) | string`) —
     // bare, the closure's result would swallow the union's sibling members
@@ -1355,8 +1350,8 @@ function tyToStrUnion(t: TyUnion, nominal: boolean): string {
 }
 
 // A nullable's render, `T | null`, one atom wider than its inner's.
-function tyToStrNullable(t: TyNullable, nominal: boolean): string {
-  const inner = tyToStrAt(t.nInner, nominal)
+function tyToStrNullable(t: TyNullable, face: TyRender): string {
+  const inner = tyToStrAt(t.nInner, face)
   const innerAtoms = tyStrAtoms
   // VL has no `T?` suffix — a nullable is written `T | null`. A nullable function
   // type keeps grouping parens (`((i32) => string) | null`), else ` | null` binds
@@ -1373,8 +1368,8 @@ function tyToStrNullable(t: TyNullable, nominal: boolean): string {
 }
 
 // A list's render, `T[]` or `readonly T[]`, one atom; a wide or view element is grouped.
-function tyToStrArray(t: TyArray, nominal: boolean): string {
-  const el = tyToStrAt(tyElemOf(t), nominal)
+function tyToStrArray(t: TyArray, face: TyRender): string {
+  const el = tyToStrAt(tyElemOf(t), face)
   const elw = tyStrAtoms
   // A list render is one atom in every form — a wide element is parenthesized so its
   // `|`s stop being top-level. Set explicitly, since the element render left its own width behind.
@@ -1387,8 +1382,8 @@ function tyToStrArray(t: TyArray, nominal: boolean): string {
 }
 
 // A map's render, `Map<K, V>` (`{[K]: V}` in `tyToSrc`), or a set's `Set<K>`; one atom.
-function tyToStrMap(t: TyMap, nominal: boolean): string {
-  const mk = tyToStrAt(tyKeyOf(t), nominal)
+function tyToStrMap(t: TyMap, face: TyRender): string {
+  const mk = tyToStrAt(tyKeyOf(t), face)
   const ro = if t.mRead == 1 { "readonly " } else { "" }
   // A set is its own type and reads as one in every render, so no name the emitter keys by
   // folds it into its boolean map.
@@ -1396,11 +1391,11 @@ function tyToStrMap(t: TyMap, nominal: boolean): string {
     tyStrAtoms = 1
     return ro + "Set<" + mk + ">"
   }
-  const mv = tyToStrAt(tyValOf(t), nominal)
+  const mv = tyToStrAt(tyValOf(t), face)
   // The key/value separator sits inside the brackets — one atom.
   tyStrAtoms = 1
   return ro
-    + (if tyStrSrc { "{[" + mk + "]: " + mv + "}" } else { "Map<" + mk + ", " + mv + ">" })
+    + (if face == "names-src" || face == "struct-src" { "{[" + mk + "]: " + mv + "}" } else { "Map<" + mk + ", " + mv + ">" })
 }
 
 // The spelling tree of `tyToStr(ix)`: the tree `parseType` builds from that render, built from
@@ -6028,7 +6023,7 @@ export const inlineLitUnionPrefix = "#lu"
 export function tyToStrUser(ix: i32) { return demangleMsg(tyToStr(ix)) }
 
 export function tyToStructStrUser(ix: i32) {
-  return demangleMsg(tyToStrAt(ix, false))
+  return demangleMsg(tyToStrAt(ix, "struct"))
 }
 
 // Whether union members `a` and `b` are one member, as the member render spells members: the
