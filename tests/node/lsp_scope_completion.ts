@@ -1,13 +1,7 @@
-// Unit tests for the wasm scope-at-position completion helper
-// (`scopeCompletionsFromBindings` in `lsp/src/typeFeatures.ts`), the kill-TS
-// counterpart of `identifierCompletions`'s user-binding half.
+// Tests for completion where no receiver is named: `scopeCompletionsFromBindings`, driven
+// directly, and `completionsAt` over the seed.
 //
-// These drive the PURE helper directly — no wasm seed is touched (the native
-// `scopeAt`/`scopeNameLen`/… exports are exercised by the seed-dependent
-// integration suite, not here). As with the other LSP helper tests, the request
-// plumbing in `server.ts` can't be imported under Deno. Run with:
-//   node --test tests/node/lsp_scope_completion.ts
-// (also included in `npm run test:node`).
+// Run with: node --test tests/node/lsp_scope_completion.ts
 
 import { test } from "node:test";
 import {
@@ -15,6 +9,10 @@ import {
   type ScopeBinding,
   scopeCompletionsFromBindings,
 } from "../../lsp/src/typeFeatures.ts";
+import { completionsAt } from "../../lsp/src/features.ts";
+import { wrapStdReader } from "../../lsp/src/editorText.ts";
+import { seedChecker } from "./support/lsp.ts";
+import { SEED_SKIP } from "./support/vl.ts";
 
 const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
   const a = JSON.stringify(actual);
@@ -71,4 +69,27 @@ test("scopeCompletionsFromBindings: de-dups by name, last wins", () => {
 
 test("scopeCompletionsFromBindings: empty input yields no completions", () => {
   assertEquals(scopeCompletionsFromBindings([]).length, 0);
+});
+
+// `|` marks the cursor.
+const namesAt = async (marked: string): Promise<string[]> => {
+  const head = marked.slice(0, marked.indexOf("|")).split("\n");
+  const reader = wrapStdReader((key) => key === "/w/lib.vl" ? "export type Dir = i32\nexport function pick(d: Dir) { }\n" : undefined);
+  const ctx = { checker: seedChecker(), entryKey: "/w/main.vl", reader };
+  const at = { line: head.length - 1, character: head.at(-1)!.length };
+  return (await completionsAt(marked.replace("|", ""), at, ctx, new Map())).map((c) => c.name);
+};
+
+test("completionsAt: an import's braces offer what its module exports", { skip: SEED_SKIP }, async () => {
+  assertEquals((await namesAt('import { | } from "./lib"\n')).sort(), ["Dir", "pick"]);
+  assertEquals(await namesAt('import { pick, | } from "./lib"\n'), ["Dir"]);
+  assertEquals((await namesAt('import { | } from "std:random"\n')).includes("nextBelow"), true);
+  assertEquals((await namesAt('import { pick } from "./lib"\n|')).includes("pick"), true);
+});
+
+test("completionsAt: a string's text and a comment offer nothing, a hole does", { skip: SEED_SKIP }, async () => {
+  for (const text of ['const n = 1\nprint("|")\n', 'const n = 1\nprint("a.|")\n', "const n = 1 // a.|\n", 'const n = 1\nprint("a| \\{n}")\n']) {
+    assertEquals(await namesAt(text), [], text);
+  }
+  assertEquals((await namesAt('const n = 1\nprint("a \\{|n}")\n')).includes("n"), true);
 });
