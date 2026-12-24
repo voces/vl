@@ -157,5 +157,5 @@ in the importer's time.
   Until it does, a function's write of a later `let` of those types is refused, and its read of one
   can fail to build.
 - How the value of a function's write to a later `let` is read where it is not the cell's own: a
-  postfix step, a chain to a radix literal past `i32` read at two widths, or an `if` whose record
-  arms are stored differently from the `let`'s type. The emitter refuses these.
+  postfix step, a chain to a radix literal past `i32` read at two widths, or an `if` whose
+  arms are stored differently from the `let`'s type, at any depth. The emitter refuses these.

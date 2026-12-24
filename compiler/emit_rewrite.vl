@@ -10,7 +10,7 @@ import { emitFail } from "./emit_bytes"
 // (`captureBoxRewrite`). Consults the classifiers (`emit_classify.vl`); writes no bytes.
 
 import { aliasRootParamOwner, aliasedParamName } from "./check_call_resolve"
-import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
+import { tyCanonFoldKey, tyEqSealed, tySameSealed } from "./emit_ty_seal"
 import { monoPinSpellNoAnon } from "./pin_spell"
 import { cwDeclAssigned, cwFieldNameWritten } from "./check_write_scan"
 import {
@@ -4060,11 +4060,7 @@ function cboxScan(ix: i32, inFn: i32, dlets: i32[], alam: i32[]) {
         cboxArgFloor = cboxOrd
       }
       const args = n.callArgs
-      let ci = 0
-      while ci < args.length {
-        cboxScan(args[ci], inFn, dlets, alam)
-        ci = ci + 1
-      }
+      for x in args { cboxScan(x, inFn, dlets, alam) }
       cboxArgFloor = savedFloor
       return 0
     }
@@ -4074,11 +4070,7 @@ function cboxScan(ix: i32, inFn: i32, dlets: i32[], alam: i32[]) {
     }
     ArrayLit => {
       const es = n.arrElems
-      let ei = 0
-      while ei < es.length {
-        cboxScan(es[ei], inFn, dlets, alam)
-        ei = ei + 1
-      }
+      for x in es { cboxScan(x, inFn, dlets, alam) }
       return 0
     }
     ObjLit => {
@@ -4281,7 +4273,9 @@ function cboxYieldWrite(tx: i32, boxed: i32[]): i32[] {
   if !(tn is BinExpr) { return [] }
   const bd = cboxTypedLeftDecl(tn, boxed)
   if bd < 0 || tn.binOp != "=" { return [] }
-  if cboxWritesNull(tn.binRight) { return [] }
+  if if cboxFnWrites(tn, bd) { cboxWritesNull(tn.binRight) } else { nodeAt(unwrapParen(tn.binRight)) is NullLit } {
+    return []
+  }
   const elemTy = tyArrayElemIx(cboxCellTy[bd] ?? -1)
   const valTy = nodeTyIxOf(tx)
   if elemTy < 0 || valTy < 0 || tySameSealed(elemTy, valTy) { return [] }
@@ -4316,13 +4310,14 @@ function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
   const dst = nodeCtxTyIxOf(tx)
   const read = if dst >= 0 { dst } else { valTy }
   const branch = late && nodeAt(unwrapParen(tn.binRight)) is IfStmt
-  // Records are stored by type, and the read of the temp converts none.
-  if branch
-    && tyIsRecord(read)
-    && tyIsRecord(heldTy)
-    && !tySameSealed(read, heldTy) {
-    emitFail(
-      "emitProgram: the value of a write is a record of another type than its binding's",
+  // The write's value is delivered from its own type; the temp's read converts only numbers to it.
+  const heldKey = tyCanonFoldKey(heldTy)
+  const apart = tyCanonFoldKey(read) != heldKey
+    && tyCanonFoldKey(valTy) != heldKey
+  if branch && apart && tyPrimNameOf(nonNullTy(read)) == null {
+    emitFailAt(
+      "emitProgram: the value of a write is stored differently from its binding's type",
+      tx,
     )
   }
   const ann = if branch { synthTypeRefOfTy(heldTy, -1) } else { -1 }
@@ -4907,7 +4902,10 @@ function cboxValueWrite(ix: i32, n: BinExpr, bd: i32, valTy: i32): i32 {
   const wide = right is NumLit
     && (prim == "i64" || prim == "f64" || prim == "f32")
   if asgChainsWideRadix(n.binRight, cboxHeldTy(bd), dst) {
-    emitFail("emitProgram: a chained write of a radix literal has two widths")
+    emitFailAt(
+      "emitProgram: a chained write of a radix literal has two widths",
+      ix,
+    )
   }
   const at = if wide { nonNullTy(dst) } else { valTy }
   const parts = if nul { [ix, typed(mkNull("null", -1), at)] } else { cboxSplitWrite(ix, n, bd, at) }
