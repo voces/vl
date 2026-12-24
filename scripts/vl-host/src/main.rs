@@ -5277,6 +5277,8 @@ struct TestRegistry {
     tests: Vec<(String, i32)>,
     /// Why the module failed to load or its top level trapped, else empty.
     error: String,
+    /// Whether the engine refused the module.
+    refused: bool,
     /// The instance collection ran the top level in, which the file's first test takes, so the
     /// top level runs once. `None` when the run makes its own (`test_keep_instance`).
     live: Mutex<Option<Guest>>,
@@ -5579,7 +5581,7 @@ fn collect_test_file(engine: &Engine, path: &str, bytes: &[u8], stream: bool) ->
     let sink = TestSink { stream, ..TestSink::default() };
     let mut reg = TestRegistry { path: path.to_string(), sink, ..TestRegistry::default() };
     if let Err(e) = reg.collect(engine, bytes) {
-        reg.module = None;
+        reg.refused = reg.module.take().is_none();
         reg.error = e;
     }
     reg.top_output = reg.sink.take();
@@ -6917,7 +6919,8 @@ fn pump_session(
                     if g.has("cliTestTopOutPush") {
                         g.send("cliTestTopOut", &reg.top_output)?;
                     }
-                    g.call("cliTestFileCommit", i32::from(!reg.error.is_empty()))?;
+                    let status = if reg.refused { 2 } else { i32::from(!reg.error.is_empty()) };
+                    g.call("cliTestFileCommit", status)?;
                 }
                 collected = Some((on, regs));
             }
