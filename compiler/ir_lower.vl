@@ -964,8 +964,8 @@ let lwEffLets: i32[] = []
 let lwTempUsed: boolean[] = []
 // The marks set in `lwTempDef`, `lwTempUsed` and `lwStackVal`, oldest first (`tempMark`).
 let lwMarkLog: i32[] = []
-// The receiver temp a field read is about to write, whose `struct.get` follows it directly, so a
-// global read it stands for owes no non-null recover (`getField`); -1 when none. `lwNnElideNow`
+// The receiver a field read is about to write, whose `struct.get` follows it directly, so a
+// global or a unit's local it stands for owes no non-null recover (`getField`); -1 when none. `lwNnElideNow`
 // holds while that temp's own definition is written.
 let lwNnElideV = -1
 let lwNnElideNow = false
@@ -1959,7 +1959,7 @@ export function irLOpnd(o: Opnd) {
       if boxNulLocal(v)
         || rowlessRecLocal(v)
         || ownedNonNull(v)
-        || unitNonNull(v) {
+        || unitNonNull(v) && v != lwNnElideV {
         fbRefAsNonNull()
       }
       // An arm-site payload standing for an element read banks that read's row (`emitIndexBanked`).
@@ -2293,8 +2293,8 @@ let lwBuildDst: i32[] = []
 // locals a slice temp's definition writes its header into instead of building one, by temp; and
 // each view's header cache (`strViewLazy`).
 let lwViewSlots: i32[][] = []
-// The locals of each list `irHoldHeaders` holds, by variable.
-let lwHeld: {[i32]: ListHeld} = Map()
+// The locals of each list `irHoldHeaders` holds, by variable, null where it holds none.
+let lwHeld: (ListHeld | null)[] = []
 let lwViewReq: i32[][] = []
 let lwViewCache: i32[] = []
 
@@ -4039,8 +4039,11 @@ function setField(n: SSetField, at: i32) {
 function getField(r: RGetField) {
   const own = repStoreHeap(opRepOf(r.gfV))
   if own != -1 {
-    irLOpnd(r.gfV)
-    return fbStructGet(own, r.gfIx)
+    const u = r.gfV
+    lwNnElideV = if u is OVar { u.ov } else { -1 }
+    irLOpnd(u)
+    lwNnElideV = -1
+    return nnElideDone(fbStructGet(own, r.gfIx))
   }
   const m = nodeAt(r.gfAt)
   if !(m is Member) { return irLMiss("field node") }
@@ -6014,7 +6017,7 @@ function cond(o: Opnd, pending: i32[]) {
 
 // The locals the header of list operand `o` is held in, where `irHoldHeaders` holds it; else null.
 export function irLHeldList(o: Opnd): ListHeld | null {
-  return if o is OVar && isView(o.ov) { lwHeld[o.ov] } else { null }
+  return if o is OVar && isView(o.ov) && o.ov < lwHeld.length { lwHeld[o.ov] } else { null }
 }
 
 // Held list `v`'s definition from `src`: a view refreshed, then its backing and length in locals.
@@ -6026,6 +6029,7 @@ function heldAssign(v: i32, src: Opnd, pending: i32[]): i32 {
     lhBack: heapStashSlot(st.lsBack),
     lhLen: strI32Slot(),
   }
+  while lwHeld.length <= v { lwHeld.push(null) }
   lwHeld[v] = h
   cond(src, pending)
   if st.lsSync >= 0 { fbCall(st.lsSync) }
@@ -7857,7 +7861,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwNumDepth = 0
   lwBuildDst = []
   lwViewSlots = []
-  lwHeld = Map()
+  lwHeld = []
   lwViewReq = []
   lwViewCache = []
   lwCurNode = -1
@@ -8004,7 +8008,7 @@ type LwFrame = {
   lfPushing: boolean,
   lfBuildDst: i32[],
   lfViewSlots: i32[][],
-  lfHeld: {[i32]: ListHeld},
+  lfHeld: (ListHeld | null)[],
   lfViewReq: i32[][],
   lfViewCache: i32[],
   lfMarks: i32[],
