@@ -11,7 +11,9 @@ import {
   Program,
   TypeDecl,
   UnionDecl,
+  declBoundOf,
   declGpParamsOf,
+  fnTpBoundOf,
   i32ToStr,
   nodeAt,
 } from "../ast"
@@ -47,8 +49,9 @@ import {
   Types,
   UNASKED,
 } from "./table"
-import { expr } from "./exprs"
+import { armType, expr } from "./exprs"
 import { statement, walkInstance } from "./stmts"
+import { signatureAt } from "./generics"
 import { faceOf, reuse, reuseModule } from "./reuse"
 import { answerOf, cellBinding, constantCell, keyOf, takes } from "./tops"
 import { listOf } from "./types"
@@ -73,6 +76,7 @@ export function newRun(ts: Types, before: Run | null): Run {
     opens: Map(),
     statement,
     expr,
+    meet: armType,
     walk: (_i) => {},
     before,
     kept: if before == null { newKeptCode() } else { before.kept },
@@ -332,6 +336,8 @@ function declared(run: Run, s: Source): Module {
   }
   for name, d in m.names.decls {
     if m.imports.has(name) { continue }
+    // A bound with a method in it is no type.
+    if declBoundOf(d.declAt) >= 0 { continue }
     const problems: Problem[] = []
     typeOfDecl(
       run.ts,
@@ -348,9 +354,32 @@ function declared(run: Run, s: Source): Module {
   return m
 }
 
-// Refuses a name that `s` imports twice, from two declarations.
+// Refuses a name that `s` imports twice, from two declarations, one that its module declares several
+// functions of, and one kept for the compiler.
 function checkImports(run: Run, m: Module, s: Source) {
   const first: {[string]: Import} = Map()
+  if !isStd(m) {
+    for x in s.imports.concat(s.exports) {
+      const home = run.modules[x.key]
+      const found = home == null
+        || home === m
+        || home.tops.has(x.name)
+        || home.names.decls.has(x.name)
+      const what = if isReserved(x.local) { RESERVED } else if found { "" } else { "a name that several functions of a module share" }
+      if what == "" { continue }
+      const at = importOf(m, x.local)
+      m.faults.push(
+        {
+          what: "unbuilt",
+          node: if at.node < 0 { m.root } else { at.node },
+          tok: at.tok,
+          types: [],
+          text: what,
+        },
+      )
+      return
+    }
+  }
   for x in s.imports {
     const had = first[x.local]
     first[x.local] = x
@@ -367,6 +396,15 @@ function checkImports(run: Run, m: Module, s: Source) {
       },
     )
   }
+}
+
+const RESERVED = "a name kept for the compiler"
+
+// Whether `name` is spelled as the compiler's own functions are.
+function isReserved(name: string): boolean {
+  return name.length > 4
+    && startsWith(name, "__")
+    && name.slice(name.length - 2, name.length) == "__"
 }
 
 function isFunction(run: Run, x: Import): boolean {
@@ -415,10 +453,10 @@ function statementsOf(m: Module): i32[] {
 function walkRest(run: Run, m: Module): Instance[] {
   const out: Instance[] = []
   const loose = m.cells.some((c) => c.open && !isFixed(c.decl))
-  eachFunction(run, m, (sig, at, _node) => {
+  eachFunction(run, m, (sig, at, node) => {
     // What a function stores whatever it is called with counts for the variables too.
-    const whole = sig.params.every((t) => t >= 0)
-    if !whole && !loose { return }
+    const whole = isWhole(sig)
+    if !whole && (!loose || hasBound(node)) { return }
     const i = at(NEVER)
     if whole { out.push(i) }
     walkAsked(run)
@@ -441,12 +479,27 @@ function guessRest(
   called: {[i32]: boolean},
 ) {
   eachFunction(run, m, (sig, at, node) => {
-    if called.has(node) || !sig.params.some((t) => t < 0) { return }
+    // A bound says what its body may do, and none of the guesses has that.
+    if called.has(node) || isWhole(sig) || hasBound(node) { return }
     const tries = GUESSES.concat([listOf(run.ts, I32, false)]).map(at)
     guessed.push(tries)
     walkAsked(run)
     noteCalled(run, called, tries)
   })
+}
+
+// Whether the types that `sig` writes are all that a walk of its function needs.
+function isWhole(sig: Signature): boolean {
+  return sig.holes == null && sig.params.every((t) => t >= 0)
+}
+
+// Whether a type parameter of function `node` has a bound.
+function hasBound(node: i32): boolean {
+  const d = nodeAt(node)
+  return d is FuncDecl
+    && d.fnTyParams
+    .mapIndexed((_n, k) => fnTpBoundOf(node, k))
+    .some((b) => b >= 0)
 }
 
 // Notes the functions of `from`, and those that they call.
@@ -467,21 +520,23 @@ function eachFunction(
     if !(d is FuncDecl) || m.tops[d.fnName] != s { continue }
     const sig = answerOf(w, m, d.fnName).sig
     if sig == null { continue }
-    visit(
-      sig,
-      (g) => instanceOf(
+    const at = (g: i32) => {
+      const args = d.fnTyParams.map((_n) => g)
+      const own = if args.length == 0 { sig } else { signatureAt(w, answerOf(w, m, d.fnName), args, s) ?? sig }
+      return instanceOf(
         run.ts,
         run.all,
         m,
         d.fnName,
         s,
-        sig.params.map((t) => if t < 0 { g } else { t }),
-        sig.result,
+        own.params.map((t) => if t < 0 { g } else { t }),
+        args,
+        own.result,
         -1,
         false,
-      ),
-      s,
-    )
+      )
+    }
+    visit(sig, at, s)
   }
 }
 

@@ -1,10 +1,11 @@
 // What the repo-meta readers in tests/vl-scripts share: the checkout root, file reads that fail
-// the test, and the byte classes their hand-written matchers use.
+// the test, child runs, the jobs of ci.yml, and the byte classes their hand-written matchers use.
 
+import { decodeUtf8Lossy } from "std:utf8"
 import { fail } from "std:test"
 import { IoError, pathKind, readTextFile } from "std:fs"
-import { isAsciiAlnum } from "std:str"
-import { env } from "../../vl/support/harness"
+import { indexOfFrom, isAsciiAlnum, join, split, startsWith } from "std:str"
+import { env, runIn } from "../../vl/support/harness"
 
 // The checkout root, from `$VL_STD` (`<root>/std`).
 export function root(): string {
@@ -36,4 +37,79 @@ export function isWordByte(b: i32): boolean {
 // A regex `\s` byte (ASCII): space, tab, newline, carriage return, form feed, vertical tab.
 export function isSpaceByte(b: i32): boolean {
   return b == 32 || b == 9 || b == 10 || b == 13 || b == 12 || b == 11
+}
+
+export function has(xs: string[], x: string): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+// A child's exit code, and its stdout then its stderr.
+export type Res = { code: i32, out: string }
+
+export function run(cwd: string, argv: string[]): Res {
+  const r = runIn(cwd, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// `git` as a fixed author; fails the test when it does.
+export function git(dir: string, args: string[]): Res {
+  const argv = [
+    "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+    "commit.gpgsign=false",
+  ]
+  for a in args { argv.push(a) }
+  const r = run(dir, argv)
+  if r.code != 0 { fail("git " + args[0] + " failed:\n" + r.out) }
+  return r
+}
+
+export type Job = { name: string, body: string }
+
+function isJobHead(l: string): boolean {
+  if !startsWith(l, "  ") || l.length < 4 || l[l.length - 1] != 58 {
+    return false
+  }
+  const c = l[2]
+  if c < 97 || c > 122 { return false }
+  let i = 3
+  while i < l.length - 1 {
+    const d = l[i]
+    if !((d >= 97 && d <= 122) || (d >= 48 && d <= 57) || d == 45) {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
+// Top-level jobs of ci.yml, name and body.
+export function jobs(ci: string): Job[] {
+  const at = indexOfFrom(ci, "\njobs:\n", 0)
+  const out: Job[] = []
+  let name = ""
+  let body: string[] = []
+  for l in split(ci.slice(at, ci.length), "\n") {
+    if isJobHead(l) {
+      if name != "" { out.push({ name: name, body: join(body, "\n") }) }
+      name = l.slice(2, l.length - 1)
+      body = [l]
+    } else if name != "" {
+      body.push(l)
+    }
+  }
+  if name != "" { out.push({ name: name, body: join(body, "\n") }) }
+  return out
+}
+
+export function jobBody(all: Job[], name: string): string {
+  for j in all {
+    if j.name == name { return j.body }
+  }
+  return ""
 }
