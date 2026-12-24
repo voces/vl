@@ -3,8 +3,8 @@
 [Architecture](../README.md) › [`core`](README.md) › `core-walk`
 
 **Status:** partial. It compiles programs of numbers, booleans, strings, [lists and
-records](containers.md), declared functions and module variables, of any number of modules, when `VL_CORE=new` asks for it. Anything else is refused
-by name. Taking a module from the build before works within one process; no command does it yet.
+records](containers.md), nominal types, vectors, declared functions, module variables and what the
+host gives and takes, of any number of modules, when `VL_CORE=new` asks for it. Anything else is refused by name. Taking a module from the build before works within one process; no command does it yet.
 
 **Invariant.** Each function is checked and its code written in one walk, at the types of one call.
 What it learns of another declaration comes through `answerOf` and the instance it calls, and
@@ -66,6 +66,32 @@ body never meets a `T`. One that no argument fixes, as in `make<T>(): T[]`, is o
 empty list ([containers](containers.md)), and the uses of the result give it a type. `isBounded` asks
 of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `grows` refuses a function
 that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
+
+**The host.** `compiler/core/hosts.vl:declareHosts` turns each `extern` declaration into a signature, or
+into a variable whose value is there from the start. Two modules that declare one name have to agree on it. `compiler/core/exports.vl:exportsOf` gives the
+entry module's public functions, each as an instance at its written types, and its public numbers and
+booleans; any other variable is not exported. A parameter with no written type takes the type of the
+program's first call of the function, then the first typed place that the body puts it in, and else the
+export is refused. An `extern` function may run every export, so `checkCallbacks` refuses a program
+where that could use a variable before its value: at a call that leads to an `extern`, or once the start is over.
+
+**The machine's functions.** A `__name__` that `std` calls is found by
+`compiler/core/machine.vl:machineCall` in the tables of `check_intrinsics.vl`: linear memory, atomics,
+vectors, and the host's files, processes and streams. A lane is a literal in the source; an offset may also be
+a constant's name. What a build says of its memory (`FACTS`: where the heap begins and ends,
+the io window) is a read of a variable of that name in the function's code. `unit.vl` puts the number there,
+so no walk rests on a build's settings.
+
+**The file.** `unit.vl` numbers the host's functions first, then the program's, and writes one start
+function that runs each module's top level in order. `compiler/core/abi.vl:abiOf` writes how each
+exported value crosses ([`js-embed`](../js-embed.md)), and a program whose exports take or give strings
+or `u8[]`s carries the helpers that a host makes and reads them with. The memory is there only where
+the code touches it.
+
+**Nominal types.** A value of `type N = new B` is stored as a `B`. A literal goes to an `N` as it
+stands, and any other value needs a cast. `compiler/core/newtypes.vl:atBase` runs an operator at the base and gives an
+`N` back where the result has the base's type; two nominal types don't meet in one. `lists.vl:madeAs`
+opens an `N` for a literal of a list, a map or a record.
 
 **Strings in loops.** A string that a loop indexes and does not write is read through a slice made
 before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
@@ -148,6 +174,9 @@ refusals and which modules were walked.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No unions or function values, and no casts that can fail. A
   number in a string is refused.
+- Operators declared for a nominal type, getters, `flat` types, `__callsite__`, a cast of a record to a
+  nominal type and a value of one in a string are refused.
+- An export that may use a variable before its value is refused even where the host would call it later.
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
   not fixed by an argument of that type.
 - The body of a function with bounds is walked only where it is called, so a member that its bound does
