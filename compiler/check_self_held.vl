@@ -1,6 +1,7 @@
 // Results that hold themselves: a function whose inferred result holds the result of its own call,
 // closed on the record, union or function that holds it.
 
+import { i32ToStr } from "./ast"
 import { listElemUnbound } from "./check_hole_links"
 import { assignable, retFoldTys, tErr } from "./check_relate_core"
 import {
@@ -17,6 +18,7 @@ import {
   mkMapOf,
   mkNullableTy,
   mkObjTy,
+  objNameSetOfRow,
   tyAt,
   tyChildrenOf,
   tyElemOf,
@@ -29,16 +31,25 @@ import {
 } from "./check_types"
 import { tyStepElem } from "./tyquery"
 import { mkUnionTy, noteUnionMembers } from "./check_union_mint"
-import { i32ListEq, i32ListHas, i32ListIndexOf, strListEq } from "./listutil"
+import {
+  i32ListEq,
+  i32ListHas,
+  i32ListIndexOf,
+  strListEq,
+  strListHas,
+} from "./listutil"
 
-// Whether two results are one type: `tySame`, or for two that hold themselves, which no walk of
-// bounded depth can tell, `tyEq` or each fitting the other where an element is unwritten. A part
-// still pending is an error, which fits any type.
+// Whether two results are one type: `tyEq`, which no depth bounds, or for two that hold themselves
+// each fitting the other where an element is unwritten. A part still pending fits any type.
 export function resultSame(a: i32, b: i32): boolean {
-  if tySame(a, b) { return true }
-  if !tyReachesCycle(a) || !tyReachesCycle(b) { return false }
-  return tyEq(a, b)
-    || !holdsErr(a) && !holdsErr(b) && assignable(a, b) && assignable(b, a)
+  return tySame(a, b)
+    || tyEq(a, b)
+    || tyReachesCycle(a)
+    && tyReachesCycle(b)
+    && !holdsErr(a)
+    && !holdsErr(b)
+    && assignable(a, b)
+    && assignable(b, a)
 }
 
 function holdsErr(t: i32): boolean {
@@ -210,8 +221,10 @@ function isRead(t: i32, k: Knot): boolean {
 
 // Whether `t` holds the read result as a part.
 export function tyHoldsRead(t: i32, k: Knot): boolean {
-  for x in rowsBelow(t) {
-    if isRead(x, k) { return true }
+  for m in membersOf(t) {
+    for x in rowsBelow(m) {
+      if isRead(x, k) { return true }
+    }
   }
   return false
 }
@@ -345,6 +358,33 @@ export function tyDepth(t: i32, memo: Map<i32, i32>): i32 {
   if tyIsCompound(t) { most = most + 1 }
   memo.set(t, most)
   return most
+}
+
+// Adds to `out` each place in `t`, a path of fields and parts, holding a part `last` does not hold:
+// one its round built. A result that builds no part inside itself has at most one layer for each.
+export function builtPlaces(t: i32, last: i32, out: string[]) {
+  placesBelow(t, "", [last, ...rowsBelow(last)], [], out)
+}
+
+// `builtPlaces` of the part `t` at `path`; `seen` is the records and functions met, one of which
+// every cycle passes through.
+function placesBelow(
+  t: i32,
+  path: string,
+  had: i32[],
+  seen: i32[],
+  out: string[],
+) {
+  for m in membersOf(t) {
+    if !tyIsCompound(m) || i32ListHas(seen, m) || hasRead(had, m) { continue }
+    const x = tyAt(m)
+    if x is TyObj || x is TyFunc { seen.push(m) }
+    const here = if x is TyObj { path + i32ToStr(objNameSetOfRow(x)) } else { path }
+    if !strListHas(out, here) { out.push(here) }
+    const cs: i32[] = []
+    tyChildrenOf(m, cs)
+    for c, i in cs { placesBelow(c, here + "/" + i32ToStr(i), had, seen, out) }
+  }
 }
 
 // The refusal of function `name`, whose inferred result wraps the result of its own call without

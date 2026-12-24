@@ -165,9 +165,10 @@ of its holes.
    no fewer remain. A member whose round holds the result its own call read is closed on itself once
    (`compiler/check_self_held.vl:tyKnot`) at the record, union or function that holds it, the three
    a walk stops at when met again. It is refused where none holds it, where a round moves it again,
-   or where it nests deeper than its body's reads can without repeating. A join term's evaluation at
-   a binding (`compiler/check_relate_core.vl:joinTermAt`) is cut where it meets the same term again
-   under its own leaves, keyed by the term's row, and no memo keeps an answer the cut was under.
+   or where it nests deeper than the places its rounds build in (`builtPlaces`). A join term's
+   evaluation at a binding (`compiler/check_relate_core.vl:joinTermAt`) is cut where it meets the
+   same term again under its own leaves, keyed by the term's row, and no memo keeps an answer the
+   cut was under.
 4. **At each call.** The solver instantiates the scheme with fresh variables, unifies each
    parameter with its argument's type, and solves the bounds in body order (rows by width
    subtyping, arrows against the argument's function type or each member of its set at the call
