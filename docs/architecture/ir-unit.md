@@ -65,14 +65,19 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 | `unFlat` | which lists are stored flat |
 | `unMapDeletes` | whether the program deletes from a map |
 
-`-O` comes from the module. A rep's text holds what its records, lists and function types hold, one level
-down, and its heap types' names, never an index. The entry of each of the producer's heap types is in it
-once: a name comes from a declaration, so it stays when the type's shape changes. The compiler itself is
-not in the key: a store lives in one compiler's memory.
+`-O` comes from the module. For each listed rep the key holds its storage graph: every rep it reaches, once
+and then by number, with its heap types by name and each of the producer's heap types' entries (a name
+comes from a declaration, so it stays when the type's shape changes). Two graphs have one text where they
+are the same, whichever part of them a pass reads or compares and in whatever order the reps were made. A
+store keeps a number per text (`usTexts`), and the key holds the numbers. The price is that an edit to a
+type also gives up the code of each function that lists a type reaching it. The compiler itself is not in
+the key: a store lives in one compiler's memory.
 
 `unitMake` refuses a unit whose signature, variables, nodes, operands, globals, calls or named heap types
-the needs don't cover, and one that calls a function of the module by a raw operation, which states no
-signature. It compares storage, and the `IrFn` holds no type name: see the gap below.
+the needs don't cover, and `unitCode` one that calls a function of the module by a raw operation, which
+states no signature. Two reps with one graph are refused too. `unitLinkRest` stops the module where a rep's
+notes changed after a key was made from them. The needs are held against storage, and the `IrFn` holds no
+type name: see the gap below.
 
 **The module.** `unitLinkOpen`, `unitLink` for each function in index order, then `unitLinkRest`. Heap
 types and shared helpers are numbered as the kept code first names them (a type after its supertypes),
@@ -104,9 +109,12 @@ bytes with those of the same module with some or all of its functions kept, and 
 `support/ir_unit_reset.vl`, which compiles programs first and compares the unit after them with a fresh
 one.
 
-`tests/vl/ir_unit_store.test.vl` lowers random functions, each in two programs that differ in one
-thing, and compares kept code with fresh code wherever the key is the same. For each row of the key, and
-`-O`, a key blind to it must be caught using old code.
+`tests/vl/ir_unit_store.test.vl` lowers random functions, each in two programs. The second has one thing
+changed that the function depends on, and everything its key is meant to leave out: other type, function
+and global numbers, another order of types and functions, other storage for what it doesn't use, another
+function lowered before it. Wherever the key is the same, kept code is compared with fresh code; where only
+the second kind changed, the key must be the same. For each row of the key, and `-O`, a key blind to it
+must be caught using old code.
 
 ## Status and gaps
 

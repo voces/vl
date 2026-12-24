@@ -24,6 +24,7 @@ import {
   raw,
   rec,
   ret,
+  retag,
   scalars,
   set,
   setGlobal,
@@ -56,8 +57,13 @@ import {
   unitLinkOpen,
   unitLinkRest,
   unitMake,
+  unitStoreNew,
 } from "../../compiler/ir_unit_store"
-import { repStoreNote } from "../../compiler/ir_rep_store"
+import {
+  repStoreBack,
+  repStoreHeap,
+  repStoreNote,
+} from "../../compiler/ir_rep_store"
 
 // ── a program, as far as one function can tell ──
 
@@ -75,8 +81,16 @@ type Program = {
   wide: boolean,
   wideCalls: boolean[],
   optimized: boolean,
-  // Heap types, functions and globals before this one's that it doesn't use.
+  // Whether the field of `O` is a `boolean`, or a number.
+  bools: boolean,
+  // Whether `U`, held on the heap type of `T = { a: i32, b: i32[] }`, has a `boolean[]` instead.
+  twin: boolean,
+  // Whether `M`, which `Node` holds and which holds a `Node`, has an `i64`.
+  deep: boolean,
+  // What no function names: heap types, functions and globals before this one's, the order all types
+  // are made in, and the order of the functions.
   others: i32,
+  order: i32,
 }
 
 type Ex = { op: string, n: i32, xs: Ex[] }
@@ -100,7 +114,7 @@ function rnd(n: i32): i32 {
 const LEAVES = ["k", "x", "a", "b"]
 const BRANCHES = [
   "add", "sub", "mul", "xor", "if", "wide", "call", "copy", "list", "walk",
-  "text",
+  "text", "null", "twin", "rec",
 ]
 function random(depth: i32): Ex {
   if depth == 0 || rnd(5) == 0 {
@@ -108,7 +122,9 @@ function random(depth: i32): Ex {
   }
   const op = BRANCHES[rnd(BRANCHES.length)]
   const xs = [random(depth - 1)]
-  if op != "call" && op != "copy" && op != "text" { xs.push(random(depth - 1)) }
+  if BRANCHES.indexOf(op) < 6 || op == "list" || op == "walk" {
+    xs.push(random(depth - 1))
+  }
   return { op, n: rnd(3), xs }
 }
 // `e` with one constant or operator changed.
@@ -132,7 +148,15 @@ type Reps = {
   p: i32, ps: i32, flat: i32,
 }
 let R: Reps = { i: -1, b: -1, s: -1, l: -1, n: -1, p: -1, ps: -1, flat: -1 }
+// `T`, `U` and `O | null`; `Node`, `M`, and either or null.
+type More = {
+  t: i32, u: i32, o: i32,
+  node: i32, nodeN: i32, m: i32, mN: i32,
+}
+let Q: More = { t: -1, u: -1, o: -1, node: -1, nodeN: -1, m: -1, mN: -1 }
 const CALLEES = ["g", "h", "j"]
+// Where callee `i` stands among them.
+function place(w: Program, i: i32): i32 { return (i + w.order) % 3 }
 
 // Heap type index `ix` as an entry holds it, for `bytes`: a signed number, so past 63 it takes two.
 function index(ix: i32): string { return "\{ix & 127 | 128} \{ix >> 7}" }
@@ -147,7 +171,7 @@ function open(w: Program) {
   unitsOpen(
     {
       umImports: w.others + 3,
-      umFuncs: [...funcs, ...CALLEES, "f"],
+      umFuncs: [...funcs, ...[0, 1, 2].map((at) => CALLEES[(at + 3 - w.order % 3) % 3]), "f"],
       umGlobals: [...globals, "ab"],
       umSlots: [],
       umOptimized: w.optimized,
@@ -156,11 +180,18 @@ function open(w: Program) {
   for i in 0 until w.others {
     unitTypeSet(unitType("other\{i}"), bytes("80 0 95 0"))
   }
+  if w.order % 2 == 1 {
+    repMint({ rpK: "f64", rpPacked: 0 })
+    repMint({ rpK: "i64", rpPacked: 0 })
+  }
   scalars()
   const i = repMint({ rpK: "i32", rpPacked: 0 })
   const l = repMint({ rpK: "i64", rpPacked: 0 })
-  const p = repMint({ rrFields: [i, i], rrVariant: false, rrHeapKey: 1 })
-  const pTy = own("P", p, "80 0 95 2 127 1 127 1")
+  const b = repMint({ rpK: "bool", rpPacked: 0 })
+  const s = repMint({ rpK: "str", rpPacked: 0 })
+  const record = (fields: i32[], n: i32) => {
+    return { rrFields: fields, rrVariant: false, rrHeapKey: n + w.others * 100 }
+  }
   const list = (name: string, of: i32, elem: string) => {
     const r = repMint({ rlsElem: of })
     const back = own(name + " back", r, "80 0 94 \{elem} 1")
@@ -168,16 +199,65 @@ function open(w: Program) {
     repStoreNote(r, at, back)
     return r
   }
-  R = {
-    i,
-    b: repMint({ rpK: "bool", rpPacked: 0 }),
-    s: repMint({ rpK: "str", rpPacked: 0 }),
-    l,
-    n: if w.wide { l } else { i },
-    p,
-    ps: list("P[]", p, "99 \{index(pTy)}"),
-    flat: list("i32[]", i, "127"),
+  const lists = () => {
+    const p = repMint(record([i, i], 1))
+    const pTy = own("P", p, "80 0 95 2 127 1 127 1")
+    const n = if w.wide { l } else { i }
+    R = {
+      i,
+      b,
+      s,
+      l,
+      n,
+      p,
+      ps: list("P[]", p, "99 \{index(pTy)}"),
+      flat: list("i32[]", i, "127"),
+    }
+    Q.t = repMint(record([i, R.flat], 2))
+    const at = own(
+      "T",
+      Q.t,
+      "80 0 95 2 127 1 99 \{index(repStoreHeap(R.flat))} 1",
+    )
+    Q.u = Q.t
+    if w.twin {
+      const other = repMint({ rlsElem: b })
+      repStoreNote(other, repStoreHeap(R.flat), repStoreBack(R.flat))
+      Q.u = repMint(record([i, other], 2))
+      repStoreNote(Q.u, at, -1)
+    }
   }
+  const nullable = () => {
+    const o = repMint(record([if w.bools { b } else { i }], 3))
+    const at = own("O", o, "80 0 95 1 127 1")
+    Q.o = repMint({ rnInner: o, rnDisc: 1 })
+    repStoreNote(Q.o, at, -1)
+  }
+  const cycle = () => {
+    // The one made first differs.
+    const first = repReserve()
+    const second = repReserve()
+    const flip = w.order % 2 == 1
+    Q.node = if flip { second } else { first }
+    Q.m = if flip { first } else { second }
+    Q.nodeN = repMint({ rnInner: Q.node, rnDisc: 1 })
+    Q.mN = repMint({ rnInner: Q.m, rnDisc: 1 })
+    const a = unitType(if flip { "M" } else { "Node" })
+    const c = unitType(if flip { "Node" } else { "M" })
+    const node = if flip { c } else { a }
+    const m = if flip { a } else { c }
+    repSet(Q.node, record([i, Q.mN], 4))
+    repSet(Q.m, record([if w.deep { l } else { i }, Q.nodeN], 5))
+    unitTypeSet(node, bytes("80 0 95 2 127 1 99 \{index(m)} 1"))
+    unitTypeSet(
+      m,
+      bytes("80 0 95 2 \{if w.deep { 126 } else { 127 }} 1 99 \{index(node)} 1"),
+    )
+    for r in [Q.node, Q.nodeN] { repStoreNote(r, node, -1) }
+    for r in [Q.m, Q.mN] { repStoreNote(r, m, -1) }
+  }
+  const all = [lists, nullable, cycle]
+  for at in 0 until 3 { all[(at * (1 + w.order % 2) + w.order) % 3]() }
 }
 
 let W: Program = {
@@ -188,7 +268,11 @@ let W: Program = {
   wide: false,
   wideCalls: [],
   optimized: false,
+  bools: false,
+  twin: false,
+  deep: false,
   others: 0,
+  order: 0,
 }
 let qa: Opnd = k(0)
 let qb: Opnd = k(0)
@@ -258,6 +342,42 @@ function total(e: Ex, x: Opnd, y: Opnd): Opnd {
   return ovOf(sum)
 }
 
+// The field of an `O | null`, read through its heap type.
+function behindNull(x: Opnd): Opnd {
+  const at = repStoreHeap(Q.o)
+  const v = local(Q.o)
+  set(v, raw(Q.o, "ref.null", at, []))
+  const of = if W.bools { R.b } else { R.i }
+  const w = local(of)
+  set(w, raw(of, "struct.get", at, [ovOf(v)]))
+  return if W.bools { pick(ovOf(w), () => k(10), () => x) } else { add(ovOf(w), x) }
+}
+
+// A field of a `T` held as a `U`.
+function copied(x: Opnd): Opnd {
+  const l = local(R.flat)
+  set(l, empty(R.flat))
+  const v = local(Q.t)
+  set(v, rec(Q.t, x, ovOf(l)))
+  const w = local(Q.u)
+  set(w, if W.twin { retag(Q.u, ovOf(v)) } else { ovOf(v) })
+  return field(R.i, ovOf(w), 0)
+}
+
+// The number of the `M` in a `Node`.
+function around(x: Opnd): Opnd {
+  const of = if W.deep { R.l } else { R.i }
+  const number = wider(of, x)
+  const none = raw(Q.nodeN, "ref.null", repStoreHeap(Q.node), [])
+  const m = rec(Q.m, number, none)
+  const node = local(Q.node)
+  set(node, rec(Q.node, k(1), retag(Q.mN, m)))
+  const held = field(Q.mN, ovOf(node), 1)
+  const got = raw(Q.m, "ref.as_non_null", repStoreHeap(Q.m), [held])
+  const more = prim(R.b, "gt", field(of, got, 0), wider(of, k(3)))
+  return pick(more, () => k(1), () => x)
+}
+
 function value(e: Ex): Opnd {
   const x = if e.xs.length > 0 && e.op != "if" { kept(value(e.xs[0])) } else { k(0) }
   const y = if e.xs.length > 1 && e.op != "if" { kept(value(e.xs[1])) } else { k(0) }
@@ -283,10 +403,13 @@ function value(e: Ex): Opnd {
   }
   if e.op == "call" {
     const r = if W.wideCalls[e.n] { R.l } else { R.i }
-    const got = call(r, W.others + e.n, [r], [wider(r, x)])
+    const got = call(r, W.others + place(W, e.n), [r], [wider(r, x)])
     return pick(prim(R.b, "gt", got, wider(r, k(e.n))), () => k(1), () => x)
   }
   if e.op == "copy" { return add(x, k(W.bodies[e.n])) }
+  if e.op == "null" { return behindNull(x) }
+  if e.op == "twin" { return copied(x) }
+  if e.op == "rec" { return around(x) }
   return if e.op == "text" { add(x, doubled()) } else { total(e, x, y) }
 }
 
@@ -316,15 +439,27 @@ function needs(e: Ex): UnitNeeds {
     { usType: "flat P[]", usRep: R.flat },
   ]
   if uses(e, "wide", -1) { storage.push({ usType: "N", usRep: R.n }) }
+  if uses(e, "null", -1) { storage.push({ usType: "O | null", usRep: Q.o }) }
+  if uses(e, "twin", -1) {
+    storage.push({ usType: "T", usRep: Q.t }, { usType: "U", usRep: Q.u })
+  }
+  if uses(e, "rec", -1) {
+    storage.push(
+      { usType: "Node", usRep: Q.node },
+      { usType: "M", usRep: Q.m },
+      { usType: "Node | null", usRep: Q.nodeN },
+      { usType: "M | null", usRep: Q.mN },
+    )
+  }
   const callees: UnitCallee[] = []
-  const copied: { uyName: string, uyDigest: string }[] = []
+  const bodies: { uyName: string, uyDigest: string }[] = []
   for name, i in CALLEES {
     const r = if W.wideCalls[i] { R.l } else { R.i }
     if uses(e, "call", i) {
       callees.push({ ulName: name, ulParams: [r], ulRet: r })
     }
     if uses(e, "copy", i) {
-      copied.push({ uyName: name, uyDigest: "\{W.bodies[i]}" })
+      bodies.push({ uyName: name, uyDigest: "\{W.bodies[i]}" })
     }
   }
   const listed = uses(e, "list", -1) || uses(e, "walk", -1)
@@ -337,7 +472,7 @@ function needs(e: Ex): UnitNeeds {
     unGlobals: if uses(e, "text", -1) { [{ usType: "ab", usRep: R.s }] } else { [] },
     unTypes: [],
     unCallees: callees,
-    unCopied: copied,
+    unCopied: bodies,
     unFields: if W.split { ["q"] } else { [] },
     unFlat: if W.flat && listed { ["P[]"] } else { [] },
   }
@@ -345,31 +480,40 @@ function needs(e: Ex): UnitNeeds {
 
 // ── one thing changed ──
 
-const CHANGES = 9
-function changed(w: Program, what: i32): Program {
+const CHANGES = 12
+const EDIT = 7
+const NOTHING = 11
+// `w` with `what` changed, and with it everything that `e`'s key is meant to leave out.
+function changed(w: Program, e: Ex, what: i32): Program {
   const at = rnd(3)
-  const bodies = [...w.bodies]
-  const wideCalls = [...w.wideCalls]
-  if what == 1 { bodies[at] = bodies[at] + 1 }
-  if what == 5 { wideCalls[at] = !wideCalls[at] }
+  const flips = (i: i32, op: string) => what == i || !uses(e, op, -1) && rnd(2) == 0
+  const listed = uses(e, "list", -1) || uses(e, "walk", -1)
   return {
-    deletes: w.deletes != (what == 0),
-    bodies,
+    deletes: w.deletes != flips(0, "walk"),
+    bodies: [0, 1, 2].map(
+      (i) => if what == 1 && i == at || !uses(e, "copy", i) { rnd(9) + 9 } else { w.bodies[i] },
+    ),
     split: w.split != (what == 2),
-    flat: w.flat != (what == 3),
-    wide: w.wide != (what == 4),
-    wideCalls,
+    flat: w.flat != (what == 3 || !listed && rnd(2) == 0),
+    wide: w.wide != flips(4, "wide"),
+    wideCalls: [0, 1, 2].map(
+      (i) => w.wideCalls[i] != (what == 5 && i == at || !uses(e, "call", i) && rnd(2) == 0),
+    ),
     optimized: w.optimized != (what == 6),
+    bools: w.bools != flips(8, "null"),
+    twin: w.twin != flips(9, "twin"),
+    deep: w.deep != flips(10, "rec"),
     others: rnd(80),
+    order: rnd(6),
   }
 }
 
 // The key of needs `n` in a program like `W`, blind to what `changed` changes for `what`.
-function blindKey(n: UnitNeeds, what: i32): string {
+function blindKey(store: UnitStore, n: UnitNeeds, what: i32): string {
   const m: UnitNeeds = {
-    unDigest: if what == 7 { "" } else { n.unDigest },
+    unDigest: if what == EDIT { "" } else { n.unDigest },
     unMapDeletes: what != 0 && n.unMapDeletes,
-    unStorage: if what == 4 { [] } else { n.unStorage },
+    unStorage: if what == 4 || what > EDIT && what < NOTHING { [] } else { n.unStorage },
     unParams: if what == 2 { [] } else { n.unParams },
     unRet: n.unRet,
     unGlobals: n.unGlobals,
@@ -379,15 +523,13 @@ function blindKey(n: UnitNeeds, what: i32): string {
     unFields: if what == 2 { [] } else { n.unFields },
     unFlat: if what == 3 { [] } else { n.unFlat },
   }
-  const key = unitKey(m)
-  if what != 6 { return key }
-  const o = "\{m.unDigest.length}:\{m.unDigest}".length
-  return key.slice(0, o) + key.slice(o + 1, key.length)
+  const key = unitKey(store, m)
+  return if what == 6 { key.split("1:O").join("0:") } else { key }
 }
 
 // Unit `u` linked as a module's only one: its code, then all it asks for.
 function linked(u: KeptUnit): string {
-  const l = unitLinkOpen()
+  const l = unitLinkOpen(unitStoreNew())
   const all = [unitLink(l, u)]
   const rest = unitLinkRest(l)
   all.push(...rest.urTypes)
@@ -407,6 +549,7 @@ function same(a: KeptUnit, b: KeptUnit): boolean {
 it("uses kept code exactly where a fresh build gives the same", () => {
   let kept = 0
   let stale = 0
+  let lost = 0
   const missed: i32[] = []
   for _ in 0 until CHANGES { missed.push(0) }
   for round in 0 until 3000 {
@@ -420,35 +563,46 @@ it("uses kept code exactly where a fresh build gives the same", () => {
       wide: rnd(2) == 0,
       wideCalls: [rnd(2) == 0, rnd(2) == 0, rnd(2) == 0],
       optimized: rnd(2) == 0,
+      bools: rnd(2) == 0,
+      twin: rnd(2) == 0,
+      deep: rnd(2) == 0,
       others: rnd(80),
+      order: rnd(6),
     }
     open(W)
-    const store: UnitStore = Map()
+    const store = unitStoreNew()
     const old = unitMake(store, made(e), needs(e))
     if old.kuWhy != "" { expect(shown(e) + old.kuWhy).toEqual("") }
     const oldKeys: string[] = []
-    for c in 0 until CHANGES { oldKeys.push(blindKey(needs(e), c)) }
+    for c in 0 until CHANGES { oldKeys.push(blindKey(store, needs(e), c)) }
 
-    const e2 = if what == 7 { edited(e) } else { e }
-    W = changed(W, what)
+    const e2 = if what == EDIT { edited(e) } else { e }
+    W = changed(W, e2, what)
     open(W)
     const found = unitKept(store, "f", needs(e2))
     const reused = if found == null { "" } else { linked(found) }
     open(W)
-    const now = unitMake(Map(), made(e2), needs(e2))
+    // Whatever another function leaves behind.
+    if rnd(3) == 0 {
+      const other = random(2)
+      unitMake(unitStoreNew(), made(other), needs(other))
+    }
+    const now = unitMake(unitStoreNew(), made(e2), needs(e2))
+    if what == NOTHING && found == null { lost = lost + 1 }
     if found != null {
       kept = kept + 1
       if reused != linked(now) || !same(found, now) { stale = stale + 1 }
     }
-    if blindKey(needs(e2), what) == oldKeys[what] && !same(old, now) {
+    if blindKey(store, needs(e2), what) == oldKeys[what] && !same(old, now) {
       missed[what] = missed[what] + 1
     }
   }
   expect(stale).toEqual(0)
+  // The key doesn't depend on numbers, on order or on what the function doesn't use.
+  expect(lost).toEqual(0)
   expect(kept > 500).toBeTrue()
   // A key blind to any one thing a program can change would use old code.
-  for c in 0 until CHANGES - 1 { expect(missed[c] > 0).toBeTrue() }
-  expect(missed[CHANGES - 1]).toEqual(0)
+  for c in 0 until NOTHING { expect(missed[c] > 0).toBeTrue() }
 })
 
 // ── what is refused ──
@@ -461,7 +615,11 @@ const PLAIN: Program = {
   wide: false,
   wideCalls: [false, false, false],
   optimized: false,
+  bools: false,
+  twin: false,
+  deep: false,
   others: 0,
+  order: 0,
 }
 const CALL: Ex = { op: "call", n: 1, xs: [{ op: "x", n: 0, xs: [] }] }
 
@@ -469,11 +627,11 @@ const CALL: Ex = { op: "call", n: 1, xs: [{ op: "x", n: 0, xs: [] }] }
 function refused(spoil: (n: UnitNeeds) => void): string {
   W = PLAIN
   open(W)
-  const store: UnitStore = Map()
+  const store = unitStoreNew()
   const n = needs(CALL)
   spoil(n)
   const u = unitMake(store, made(CALL), n)
-  expect(store.has("f")).toEqual(u.kuWhy == "")
+  expect(store.usKept.has("f")).toEqual(u.kuWhy == "")
   return u.kuWhy
 }
 
@@ -512,21 +670,21 @@ function across(
 ): string {
   unitsOpen(bare(["f"]))
   scalars()
-  const store: UnitStore = Map()
+  const store = unitStoreNew()
   const n = build(false)
   const old = unitMake(store, done(), n)
   expect(old.kuWhy).toEqual("")
   hide(n)
-  const blind = unitKey(n)
+  const blind = unitKey(store, n)
   unitsOpen(bare(["f"]))
   scalars()
   const m = build(true)
   const found = unitKept(store, "f", m)
-  const now = unitMake(Map(), done(), m)
+  const now = unitMake(unitStoreNew(), done(), m)
   expect(now.kuWhy).toEqual("")
   expect(same(old, now)).toBeFalse()
   hide(m)
-  expect(unitKey(m)).toEqual(blind)
+  expect(unitKey(store, m)).toEqual(blind)
   return if found == null { "new" } else { "stale" }
 }
 function i32s(): i32 { return repMint({ rpK: "i32", rpPacked: 0 }) }
@@ -678,7 +836,7 @@ it("sees a change that no variable holds", () => {
   unitsOpen(bare(["f"]))
   scalars()
   const n = called(false)
-  expect(unitMake(Map(), done(), n).kuWhy).toEqual(
+  expect(unitMake(unitStoreNew(), done(), n).kuWhy).toEqual(
     "it names tsig, which is not listed",
   )
 })
@@ -692,7 +850,7 @@ it("refuses what the needs can't answer for", () => {
     param(i32s())
     build()
     ret(k(0))
-    return unitMake(Map(), done(), plain(i32s(), [], (_n) => {})).kuWhy
+    return unitMake(unitStoreNew(), done(), plain(i32s(), [], (_n) => {})).kuWhy
   }
   expect(why(() => {})).toEqual("")
   expect(why(() => stmt({ dpV: oiOf(i64s(), 3) }))).toEqual(
@@ -700,7 +858,7 @@ it("refuses what the needs can't answer for", () => {
   )
   const call = () => stmt({ srOp: "call", srHeap: -1, srArgs: [k(3)], srImm: 1 })
   expect(why(call)).toEqual(
-    "node 0 calls a function of the module by a raw call",
+    "node 0 calls the module's own function by a raw call",
   )
 })
 
@@ -712,7 +870,15 @@ it("writes a key for a type that holds itself on no heap type", () => {
   start("f", i32s())
   param(i32s())
   const n = plain(i32s(), [own], (_n) => {})
-  expect(unitKey(n).includes("closure(@-1/-1i32.0)(^1)")).toBeTrue()
+  // The same type made after others, which its number then counts.
+  const store = unitStoreNew()
+  const first = unitKey(store, n)
+  unitsOpen(bare(["f"]))
+  repMint({ rpK: "f64", rpPacked: 0 })
+  const again = repReserve()
+  scalars()
+  repSet(again, { rcParams: [again], rcRet: i32s(), rcVoid: false })
+  expect(unitKey(store, plain(i32s(), [again], (_n) => {}))).toEqual(first)
 })
 
 it("refuses code in another function's place", () => {
@@ -721,19 +887,19 @@ it("refuses code in another function's place", () => {
   start("f", i32s())
   param(i32s())
   ret(k(1))
-  const u = unitMake(Map(), done(), plain(i32s(), [], (_n) => {}))
-  const l = unitLinkOpen()
+  const u = unitMake(unitStoreNew(), done(), plain(i32s(), [], (_n) => {}))
+  const l = unitLinkOpen(unitStoreNew())
   unitLink(l, u)
   unitLink(l, u)
   expect(l.ukWhy).toEqual("the module has no function f at index 1")
   // Code kept from an earlier module, which nobody asked this one about.
   unitsOpen(bare(["f"]))
-  const old = unitLinkOpen()
+  const old = unitLinkOpen(unitStoreNew())
   unitLink(old, u)
   expect(old.ukWhy).toEqual("the module has no answer for the kept code of f")
   unitsOpen(bare(["f", "g"]))
   u.kuIn = unitSession
-  const short = unitLinkOpen()
+  const short = unitLinkOpen(unitStoreNew())
   unitLink(short, u)
   unitLinkRest(short)
   expect(short.ukWhy).toEqual("the module has no code for function 1")
@@ -750,7 +916,7 @@ it("stops a module where two things have one name", () => {
         umOptimized: false,
       },
     )
-    return unitLinkOpen().ukWhy
+    return unitLinkOpen(unitStoreNew()).ukWhy
   }
   expect(twice(["f", "g"], ["f"], ["f"])).toEqual("")
   expect(twice(["f", "f"], [], [])).toEqual(
@@ -762,15 +928,17 @@ it("stops a module where two things have one name", () => {
   expect(twice(["f"], [], [])).toEqual("")
   unitType("T")
   unitType("T")
-  expect(unitLinkOpen().ukWhy).toEqual("two heap types are named T")
+  expect(unitLinkOpen(unitStoreNew()).ukWhy).toEqual(
+    "two heap types are named T",
+  )
 })
 
 it("says what a module lacks that kept code names", () => {
   W = PLAIN
   open(W)
-  const u = unitMake(Map(), made(CALL), needs(CALL))
+  const u = unitMake(unitStoreNew(), made(CALL), needs(CALL))
   unitsOpen(bare(["f"]))
-  const l = unitLinkOpen()
+  const l = unitLinkOpen(unitStoreNew())
   unitLink(l, u)
   expect(l.ukWhy.slice(0, 17)).toEqual("the module has no")
 })

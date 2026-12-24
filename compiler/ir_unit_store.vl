@@ -20,33 +20,7 @@ import {
   helpUtf8EncFn,
 } from "./emit_state"
 import { repNodeAt } from "./emit_rep"
-import {
-  IrFn,
-  IrNode,
-  OImm,
-  Opnd,
-  RRawOp,
-  SArmSite,
-  SArmWrite,
-  SAssign,
-  SBlock,
-  SBoundsCheck,
-  SBr,
-  SDrop,
-  SEffect,
-  SForIn,
-  SGlobalSet,
-  SIf,
-  SIntSwitch,
-  SLet,
-  SListSet,
-  SLoop,
-  SRawOp,
-  SReturn,
-  SSetField,
-  STrap,
-  irRhsOpnds,
-} from "./ir"
+import { IrFn, OImm } from "./ir"
 import { strViewEqFn } from "./ir_str_view_bytes"
 import { repStoreBack, repStoreHeap } from "./ir_rep_store"
 import {
@@ -56,6 +30,7 @@ import {
   unitHelper,
   unitModule,
   unitModuleWhy,
+  unitOpnds,
   unitSession,
   unitTypeEntry,
   unitTypeName,
@@ -242,142 +217,135 @@ export type UnitNeeds = {
   unFlat: string[],
 }
 
-// A key being written: the own heap types whose entry it holds, the reps `repText` is inside of, how
-// many of them hold others as their content, and why it can't stand for its needs, or "".
-type KeyText = {
-  ktTypes: {[string]: boolean},
-  ktOpen: i32[],
-  ktDeep: i32,
-  ktWhy: string,
+// A storage graph being written, from one rep or heap type: each rep it reaches, by number, each own heap
+// type, and why it can't be written, or "".
+type Graph = {
+  grReps: {[i32]: i32},
+  grTypes: {[string]: boolean},
+  grWhy: string,
+  grNo: i32,
 }
 
 // Heap type `ix` by name, and at its first mention its entry: a name comes from a declaration, and
 // stays when the type's shape changes.
-function heapText(k: KeyText, ix: i32): string {
+function heapText(g: Graph, ix: i32): string {
   if ix < 0 { return i32ToStr(ix) }
   const name = typeName(ix)
-  if name == "" { k.ktWhy = "a listed storage is on a heap type with no name" }
+  if name == "" { g.grWhy = "a listed storage is on a heap type with no name" }
   let s = part(name)
-  if name == "" || name[0] != 't' || k.ktTypes.has(name) { return s }
-  k.ktTypes[name] = true
+  if name == "" || name[0] != 't' || g.grTypes.has(name) { return s }
+  g.grTypes[name] = true
   const p: Piece = { pcBytes: [], pcHoles: [] }
   if !typePiece(unitTypeEntry(ix), p) {
-    k.ktWhy = "heap type " + name + " has no readable entry"
+    g.grWhy = "heap type " + name + " has no readable entry"
   }
   for b in p.pcBytes { s = s + "." + i32ToStr(b as i32) }
-  for h in p.pcHoles { s = s + "," + i32ToStr(h.hoAt) + part(h.hoName) }
+  for h in p.pcHoles {
+    s = s + "," + i32ToStr(h.hoAt) + heapText(g, typeAsk(h.hoName))
+  }
   return s + ";"
 }
 
-// Rep `r` in text, with what a record, list, map or function type of it holds; `T | null` and a union
-// hold what their members do. What one of those held holds is left out: code that looks into it has a
-// value of it, which is a storage of its own. A rep inside itself is how far out it is.
-function repText(k: KeyText, r: i32): string {
+// Rep `r` in text: at its first mention its heap types and all it holds, then its number.
+function repText(g: Graph, r: i32): string {
+  const had = g.grReps[r]
+  if had != null { return "#" + i32ToStr(had) }
+  g.grReps[r] = g.grReps.length
   const n = repNodeAt(r)
   if n == null { return "?" }
-  for o, i in k.ktOpen {
-    if o == r { return "^" + i32ToStr(k.ktOpen.length - i) }
-  }
-  const heap = repStoreHeap(r)
-  const on = "@" + heapText(k, heap) + "/" + heapText(k, repStoreBack(r))
-  k.ktOpen.push(r)
   const all = (rs: i32[]) => {
     let s = "("
-    for x in rs { s = s + repText(k, x) }
+    for x in rs { s = s + repText(g, x) }
     return s + ")"
   }
-  const held = (rs: i32[]) => {
-    if k.ktDeep > 0 { return "" }
-    k.ktDeep = 1
-    const s = all(rs)
-    k.ktDeep = 0
-    return s
-  }
-  const of = match n {
+  return "@"
+    + heapText(g, repStoreHeap(r))
+    + "/"
+    + heapText(g, repStoreBack(r))
+    + (match n {
     RPrim => n.rpK + "." + i32ToStr(n.rpPacked)
     RAtom => "atom" + i32ToStr(n.raAtom)
-    RList => "list" + held([n.rlsElem])
-    RRecord => (if n.rrVariant { "variant" } else { "record" }) + held(n.rrFields)
-    RMap => "map" + held([n.rmVal, n.rmKey])
+    RList => "list" + all([n.rlsElem])
+    RRecord => (if n.rrVariant { "variant" } else { "record" }) + all(n.rrFields)
+    RMap => "map" + all([n.rmVal, n.rmKey])
     RBox => "box" + all(n.rbArms)
     RLayouts => "layouts" + all(n.rlOf)
-    RClosure => "closure" + (if n.rcVoid { "void" } else { held([n.rcRet]) }) + held(n.rcParams)
+    RClosure => "closure" + (if n.rcVoid { "void" } else { all([n.rcRet]) }) + all(n.rcParams)
     RNullable => "null" + i32ToStr(n.rnDisc) + all([n.rnInner])
     RUnsup => "none" + part(n.ruReason)
     RNoValue => "never"
-    RRaw => "raw" + heapText(k, n.rwHeap) + (if n.rwNull { "?" } else { "" })
-  }
-  k.ktOpen.pop()
-  return on + of
+    RRaw => "raw" + heapText(g, n.rwHeap) + (if n.rwNull { "?" } else { "" })
+  })
 }
 
-function signatureText(k: KeyText, params: i32[], ret: i32): string {
-  let s = ""
-  for p in params { s = s + part(repText(k, p)) }
-  return s + ">" + part(repText(k, ret))
+// The graph of rep `at`, or of heap type `-2 - at`, numbered among all that `store` has met: two have
+// one number where they are the same.
+function graphNew(store: UnitStore, at: i32): Graph {
+  const g: Graph = { grReps: Map(), grTypes: Map(), grWhy: "", grNo: -1 }
+  const s = if at < -1 { heapText(g, -2 - at) } else { repText(g, at) }
+  g.grNo = store.usTexts[s] ?? store.usTexts.length
+  store.usTexts[s] = g.grNo
+  return g
 }
 
-function keyText(k: KeyText, n: UnitNeeds): string {
-  let s = part(n.unDigest)
-    + (if unitModule().umOptimized { "O" } else { "-" })
-    + (if n.unMapDeletes { "D" } else { "-" })
-    + signatureText(k, n.unParams, n.unRet)
-  for list in [n.unStorage, n.unGlobals] {
-    s = s + "|"
-    for x in list { s = s + part(x.usType) + part(repText(k, x.usRep)) }
+// `graphNew`, once for each in a module.
+function graphOf(store: UnitStore, at: i32): Graph {
+  if store.usIn != unitSession {
+    store.usIn = unitSession
+    store.usGraphs = Map()
+    store.usReps = Map()
   }
-  s = s + "|"
-  for t in n.unTypes {
-    const ix = unitTypeNamed(t)
-    if ix < 0 { k.ktWhy = "the module has no heap type " + t }
-    s = s + part(t) + part(heapText(k, ix))
+  const had = store.usGraphs[at]
+  if had != null { return had }
+  const g = graphNew(store, at)
+  if at >= 0 && store.usReps.has(g.grNo) {
+    g.grWhy = "two storages have the same content"
   }
-  s = s + "|"
-  for c in n.unCallees {
-    s = s + part(c.ulName) + signatureText(k, c.ulParams, c.ulRet)
+  if at >= 0 { store.usReps[g.grNo] = at }
+  store.usGraphs[at] = g
+  return g
+}
+
+// A key's text, and the graphs it names.
+type KeyText = { ktText: string, ktGraphs: Graph[] }
+function keyText(store: UnitStore, n: UnitNeeds): KeyText {
+  const k: KeyText = { ktText: "", ktGraphs: [] }
+  const name = (s: string) => { k.ktText = k.ktText + part(s) }
+  // Row `of`: a name, then the storage it has.
+  const row = (of: string, ats: i32[]) => {
+    name(of)
+    for at in ats {
+      const g = graphOf(store, at)
+      k.ktGraphs.push(g)
+      k.ktText = k.ktText + "#" + i32ToStr(g.grNo)
+    }
   }
-  s = s + "|"
-  for c in n.unCopied { s = s + part(c.uyName) + part(c.uyDigest) }
+  const end = () => { k.ktText = k.ktText + "|" }
+  row(n.unDigest, [...n.unParams, n.unRet])
+  name(if unitModule().umOptimized { "O" } else { "" })
+  name(if n.unMapDeletes { "D" } else { "" })
+  for x in n.unStorage { row(x.usType, [x.usRep]) }
+  end()
+  for x in n.unGlobals { row(x.usType, [x.usRep]) }
+  end()
+  for t in n.unTypes { row(t, [-2 - unitTypeNamed(t)]) }
+  end()
+  for c in n.unCallees { row(c.ulName, [...c.ulParams, c.ulRet]) }
+  end()
+  for c in n.unCopied {
+    name(c.uyName)
+    name(c.uyDigest)
+  }
   for list in [n.unFields, n.unFlat] {
-    s = s + "|"
-    for f in list { s = s + part(f) }
+    end()
+    for f in list { name(f) }
   }
-  return s
+  return k
 }
 
 // Everything the bytes of a unit with needs `n` depend on, as one text that reads one way only.
-export function unitKey(n: UnitNeeds): string {
-  return keyText({ ktTypes: Map(), ktOpen: [], ktDeep: 0, ktWhy: "" }, n)
-}
-
-// The operands statement `n` reads.
-function nodeOpnds(n: IrNode): Opnd[] {
-  return match n {
-    SLet => irRhsOpnds(n.lRhs)
-    SEffect => irRhsOpnds(n.efRhs)
-    SAssign => [n.asSrc]
-    SBoundsCheck => [n.bcV, n.bcIx]
-    SBr => if n.brHas { [n.brVal] } else { [] }
-    SDrop => [n.dpV]
-    SGlobalSet => [n.gsSrc]
-    SIf => [n.siCond]
-    SIntSwitch => [n.isOn]
-    SListSet => [n.lsV, n.lsIx, n.lsSrc]
-    SRawOp => n.srArgs
-    SReturn => if n.rtHas { [n.rtV] } else { [] }
-    SSetField => [n.sfV, n.sfSrc]
-    SForIn => [n.xfList]
-    SArmSite => n.saOps
-    SArmWrite => [n.awV]
-    SBlock | SLoop | STrap => []
-  }
-}
-
-// The function a raw call in `n` goes to, or -1. Nothing says which signature it is called at.
-function rawCallee(n: IrNode): i32 {
-  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-  if n is SRawOp && n.srOp == "call" { return n.srImm }
-  return if r is RRawOp && r.rwOp == "call" { r.rwImm } else { -1 }
+export function unitKey(store: UnitStore, n: UnitNeeds): string {
+  return keyText(store, n).ktText
 }
 
 // What `f` uses that needs `n` do not list, or "". It is asked before the passes, which hold values at
@@ -398,37 +366,23 @@ function notListed(f: IrFn, n: UnitNeeds): string {
   }
   for x, i in f.irNodes {
     let ok = known.has(f.irNodeRep[i])
-    for o in nodeOpnds(x) {
+    for o in unitOpnds(x) {
       if o is OImm && !known.has(o.oiRep) { ok = false }
     }
     if !ok { return "the storage of node " + i32ToStr(i) + " is not listed" }
-    const callee = rawCallee(x)
-    if callee >= 0 && callee < m.umFuncs.length {
-      return "node "
-        + i32ToStr(i)
-        + " calls a function of the module by a raw call"
-    }
   }
   for sym, i in f.irGlobalSym {
     const at = -2 - sym
-    let same = false
-    for g in n.unGlobals {
-      if at >= 0 && at < m.umGlobals.length && g.usType == m.umGlobals[at] {
-        same = g.usRep == f.irGlobalRep[i]
-      }
-    }
-    if !same {
+    const as = (g: UnitStorage) => g.usType == m.umGlobals[at] && g.usRep == f.irGlobalRep[i]
+    if at < 0 || at >= m.umGlobals.length || !n.unGlobals.some(as) {
       return "global " + i32ToStr(at) + " is not listed as it is used"
     }
   }
   for at, i in f.irSigFn {
-    let same = false
-    for c in n.unCallees {
-      if at >= 0 && at < m.umFuncs.length && c.ulName == m.umFuncs[at] {
-        same = c.ulRet == f.irSigRet[i] && c.ulParams == f.irSigParams[i]
-      }
-    }
-    if !same {
+    const as = (c: UnitCallee) => c.ulName == m.umFuncs[at]
+      && c.ulRet == f.irSigRet[i]
+      && c.ulParams == f.irSigParams[i]
+    if at < 0 || at >= m.umFuncs.length || !n.unCallees.some(as) {
       return "callee " + i32ToStr(at) + " is not listed as it is called"
     }
   }
@@ -446,8 +400,25 @@ export type KeptUnit = {
   // The module it was last found to hold in (`unitSession`).
   kuIn: i32,
 }
-// Kept units by function name. A producer that keeps nothing passes a new one each time.
-export type UnitStore = {[string]: KeptUnit}
+// Kept units by function name, a number for each storage graph any of them had, and the graphs of module
+// `usIn`. A producer that keeps nothing passes a new one for each module.
+export type UnitStore = {
+  usKept: {[string]: KeptUnit},
+  usTexts: {[string]: i32},
+  usGraphs: {[i32]: Graph},
+  // The rep each number stands for.
+  usReps: {[i32]: i32},
+  usIn: i32,
+}
+export function unitStoreNew(): UnitStore {
+  return {
+    usKept: Map(),
+    usTexts: Map(),
+    usGraphs: Map(),
+    usReps: Map(),
+    usIn: -1,
+  }
+}
 
 // The code kept for function `name`, where it still has needs `n`.
 export function unitKept(
@@ -455,8 +426,8 @@ export function unitKept(
   name: string,
   n: UnitNeeds,
 ): KeptUnit | null {
-  const k = store[name]
-  if k == null || k.kuKey != unitKey(n) { return null }
+  const k = store.usKept[name]
+  if k == null || k.kuKey != unitKey(store, n) { return null }
   k.kuIn = unitSession
   return k
 }
@@ -464,16 +435,19 @@ export function unitKept(
 // Lowers `f`, which has needs `n`, and keeps its code, or says in `kuWhy` what is wrong with it.
 export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   const p: Piece = { pcBytes: [], pcHoles: [] }
-  const t: KeyText = { ktTypes: Map(), ktOpen: [], ktDeep: 0, ktWhy: "" }
+  const t = keyText(store, n)
   const k: KeptUnit = {
     kuName: f.irName,
     kuWhy: "",
-    kuKey: keyText(t, n),
+    kuKey: t.ktText,
     kuBytes: p.pcBytes,
     kuHoles: p.pcHoles,
     kuIn: unitSession,
   }
-  k.kuWhy = if t.ktWhy != "" { t.ktWhy } else { notListed(f, n) }
+  for x in t.ktGraphs {
+    if x.grWhy != "" { k.kuWhy = x.grWhy }
+  }
+  if k.kuWhy == "" { k.kuWhy = notListed(f, n) }
   if k.kuWhy != "" { return k }
   const c = unitCode(f)
   k.kuWhy = c.ucWhy
@@ -483,18 +457,14 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   for h in p.pcHoles {
     if k.kuWhy != "" { break }
     const own = h.hoName[0]
-    let listed = true
-    if h.hoKind == "func" && own == 'f' {
-      listed = false
-      for x in n.unCallees {
-        if h.hoName == "f" + x.ulName { listed = true }
-      }
-    } else if (h.hoKind == "type" || h.hoKind == "heap") && own == 't' {
-      listed = t.ktTypes.has(h.hoName)
+    const listed = match h.hoKind {
+      "func" => own != 'f' || n.unCallees.some((x) => h.hoName == "f" + x.ulName)
+      "type" | "heap" => own != 't' || t.ktGraphs.some((x) => x.grTypes.has(h.hoName))
+      _ => true
     }
     if !listed { k.kuWhy = "it names " + h.hoName + ", which is not listed" }
   }
-  if k.kuWhy == "" { store[f.irName] = k }
+  if k.kuWhy == "" { store.usKept[f.irName] = k }
   return k
 }
 
@@ -504,6 +474,7 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
 // them, a type after the types it extends.
 export type UnitLink = {
   ukWhy: string,
+  ukStore: UnitStore,
   ukFuncs: {[string]: i32},
   ukGlobals: {[string]: i32},
   ukSlots: {[string]: i32},
@@ -521,10 +492,11 @@ function byName(names: string[]): {[string]: i32} {
   return out
 }
 
-export function unitLinkOpen(): UnitLink {
+export function unitLinkOpen(store: UnitStore): UnitLink {
   const m = unitModule()
   return {
     ukWhy: unitModuleWhy(),
+    ukStore: store,
     ukFuncs: byName(m.umFuncs),
     ukGlobals: byName(m.umGlobals),
     ukSlots: byName(m.umSlots),
@@ -662,6 +634,13 @@ export function unitLinkRest(l: UnitLink): UnitRest {
   const out: UnitRest = { urHelpers: [], urTypes: [] }
   if l.ukNext != unitModule().umFuncs.length {
     linkMiss(l, "code for function " + i32ToStr(l.ukNext))
+  }
+  // A key was made from what was noted for its types by then.
+  const had = l.ukStore
+  for at, g in (if had.usIn == unitSession { had.usGraphs } else { Map() }) {
+    if graphNew(had, at).grNo != g.grNo {
+      linkMiss(l, "one storage for a type: it changed after a key was made")
+    }
   }
   while l.ukWhy == "" && out.urHelpers.length < l.ukHelpOrder.length {
     const name = l.ukHelpOrder[out.urHelpers.length]
