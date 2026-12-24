@@ -1,3 +1,4 @@
+import { lzp } from "./ir_lazy_keyed"
 import { cwBindingOnlyReadInCalls } from "./check_write_scan"
 import { constListVals } from "./const_walk"
 import { strBuildTail, strEqLitHead, strLitBytes } from "./emit_str_parts"
@@ -324,13 +325,6 @@ import {
   fRetKind,
   fRetVoid,
   fc,
-  fitGrowLocal,
-  fitGrowTy,
-  fitShLocal,
-  fitShName,
-  fitShRecv,
-  fitShSlot,
-  fitShTy,
   fl128Ty,
   fl32Ty,
   fl64Ty,
@@ -361,9 +355,6 @@ import {
   il64Ty,
   isMkListTy,
   lTy,
-  liBack,
-  liKinds,
-  liSlots,
   listIdxScratchBase,
   localIsRef,
   markFnAddrTaken,
@@ -692,27 +683,7 @@ import {
   globalCtxNow,
   hoistRowIsStr,
   idxGuardTake,
-  lbBack,
-  lbBackTy,
-  lbCap,
-  lbCnt,
-  lbEnd,
-  lbList,
-  lbPush,
-  lbPushOf,
-  lbWrap,
-  lhBack,
-  lhKind,
-  lhLen,
-  lhLive,
-  lhOpen,
-  lhProp,
-  lhRoot,
-  lhScanProp,
-  lhScanRep,
-  lhScanRoot,
-  lhSlot,
-  lhStart,
+  lazySlot,
   listBackOfWrap,
   listBuildRegionOf,
   listIdxStash,
@@ -2234,12 +2205,16 @@ export function listFitShadowSet(
   const grow = listFitGrowRow(unwrapParen(nd.isObj), kTy, fnIx)
   let loc = listFitShadowLocalOf(isIx, fnIx)
   if loc < 0 {
-    loc = if grow >= 0 { fitGrowLocal[grow] } else { listFitSlot(kind, slot, 11) }
-    fitShName.push(key)
-    fitShTy.push(kTy)
-    fitShLocal.push(loc)
-    fitShRecv.push(recvLoc)
-    fitShSlot.push(if kind == "reflist" { slot } else { -1 })
+    loc = if grow >= 0 { lzp.grows[grow].local } else { listFitSlot(kind, slot, 11) }
+    lzp.fits.push(
+      {
+        name: key,
+        ty: kTy,
+        local: loc,
+        recv: recvLoc,
+        slot: if kind == "reflist" { slot } else { -1 },
+      },
+    )
   }
   if grow >= 0 { return 2 }
   fbBacking(back, 0)
@@ -2389,21 +2364,23 @@ export function listFitShadowIsRef(recv: i32, fnIx: i32): boolean {
   const r = nodeAt(unwrapParen(recv))
   if !(r is Ident) { return false }
   const row = listFitShadowRow(r.identName, unwrapParen(recv), fnIx)
-  return row >= 0 && fitShSlot[row] >= 0 && !listFitGrowHolds(fitShLocal[row])
+  return row >= 0
+    && lzp.fits[row].slot >= 0
+    && !listFitGrowHolds(lzp.fits[row].local)
 }
 
-// Whether `loc` is the local of a `fitGrow*` row, which a push may append to.
+// Whether `loc` is the local of a `lzp.grows` row, which a push may append to.
 function listFitGrowHolds(loc: i32): boolean {
-  for l in fitGrowLocal {
-    if l == loc { return true }
+  for g in lzp.grows {
+    if g.local == loc { return true }
   }
   return false
 }
 
 // With the test's answer on the stack inside the `if` `emitListEmptyFitIs` opened on a null
-// `fitGrowLocal[row]`, stores a fresh `K[]` there when it fits; a set local answers 1 untested.
+// `lzp.grows[row].local`, stores a fresh `K[]` there when it fits; a set local answers 1 untested.
 export function listFitGrowFill(row: i32): i32 {
-  const kt = tyAt(fitGrowTy[row])
+  const kt = tyAt(lzp.grows[row].ty)
   if !(kt is TyArray) { return emitFail(LIST_FIT_SHADOW_MSG) }
   const heaps: i32[] = []
   if listFitElemKind(tyElemOf(kt), heaps) == null {
@@ -2413,7 +2390,7 @@ export function listFitGrowFill(row: i32): i32 {
   fbBacking(heaps[1], 0)
   arrLitWrap(0, heaps[2])
   if row < 0 { return -1 }
-  fbLocalSet(fitGrowLocal[row])
+  fbLocalSet(lzp.grows[row].local)
   fbI32Const(1)
   fbElse()
   fbI32Const(0)
@@ -2426,13 +2403,13 @@ export function listFitGrowFill(row: i32): i32 {
 
 // After the receiver's own length: else the grow row `g`'s `K[]` length, closing the `if`.
 export function listFitGrowLenClose(g: i32) {
-  if g < 0 || g >= fitGrowTy.length || g >= fitGrowLocal.length { return -1 }
-  const kt = tyAt(fitGrowTy[g])
+  if g < 0 || g >= lzp.grows.length { return -1 }
+  const kt = tyAt(lzp.grows[g].ty)
   const heaps: i32[] = []
   const kind = if kt is TyArray { listFitElemKind(tyElemOf(kt), heaps) } else { null }
   if kind == null { return -1 }
   fbElse()
-  fbLocalGet(fitGrowLocal[g])
+  fbLocalGet(lzp.grows[g].local)
   fbRefAsNonNull()
   emitListLenOnStack(kind, heaps[0])
   fbEnd()
@@ -4327,26 +4304,26 @@ export function emitListIdxGuardHoisted(row: i32) {
   const proven = idxGuardTake()
   if back >= 0 && !proven {
     fbLocalGet(ix)
-    fbLocalGet(lhLen[row])
+    fbLocalGet(lzp.hoists[row].len)
     fbI32Bin(79) // 0x4f i32.ge_u
     fbIf(64)
-    emitListIdxTrapOf(back, -1, -1, ix, lhLen[row])
+    emitListIdxTrapOf(back, -1, -1, ix, lzp.hoists[row].len)
     fbEnd()
-    fbLocalGet(lhBack[row])
+    fbLocalGet(lzp.hoists[row].back)
     fbLocalGet(ix)
     return 0
   }
-  fbLocalGet(lhBack[row]) // the cached backing (was `struct.get` field 0)
+  fbLocalGet(lzp.hoists[row].back) // the cached backing (was `struct.get` field 0)
   if proven {
     fbLocalGet(ix)
     return 0
   }
   fbLocalGet(ix)
-  fbI32Const(-1)         // the out-of-range replacement index
+  fbI32Const(-1)                  // the out-of-range replacement index
   fbLocalGet(ix)
-  fbLocalGet(lhLen[row]) // the cached len (was `struct.get` field 1)
-  fbI32Bin(73)           // 0x49 i32.lt_u
-  fbSelect()             // → i if in-bounds else -1
+  fbLocalGet(lzp.hoists[row].len) // the cached len (was `struct.get` field 1)
+  fbI32Bin(73)                    // 0x49 i32.lt_u
+  fbSelect()                      // → i if in-bounds else -1
   return 0
 }
 
@@ -4404,34 +4381,33 @@ function stmtAssignsProp(ix: i32, prop: string): boolean {
 // this kind's backing array) and the i32 `len` (`liBack` 4).
 function listHoistRow(d: i32, prop: string, kind: ListKind, slot: i32) {
   let k = 0
-  while k < lhRoot.length {
+  while k < lzp.hoists.length {
     if (
-      lhRoot[k] == d
-      && lhProp[k] == prop
-      && lhKind[k] == kind
-      && lhSlot[k] == slot
+      lzp.hoists[k].root == d
+      && lzp.hoists[k].prop == prop
+      && lzp.hoists[k].kind == kind
+      && lzp.hoists[k].slot == slot
     ) {
       return k
     }
     k = k + 1
   }
-  liKinds.push(kind)
-  liSlots.push(slot)
-  liBack.push(3)
-  const bSlot = listIdxScratchBase + liKinds.length
-  liKinds.push(kind)
-  liSlots.push(slot)
-  liBack.push(4)
-  const lSlot = listIdxScratchBase + liKinds.length
-  lhRoot.push(d)
-  lhProp.push(prop)
-  lhKind.push(kind)
-  lhSlot.push(slot)
-  lhBack.push(bSlot)
-  lhLen.push(lSlot)
-  lhStart.push(0 - 1) // a list header has no `start`
-  lhLive.push(0)
-  return lhRoot.length - 1
+  const back = lazySlot(kind, slot, 3)
+  const len = lazySlot(kind, slot, 4)
+  // A list header has no `start`.
+  lzp.hoists.push(
+    {
+      root: d,
+      prop: prop,
+      kind: kind,
+      slot: slot,
+      back: back,
+      len: len,
+      start: -1,
+      live: 0,
+    },
+  )
+  return lzp.hoists.length - 1
 }
 
 // Find (or mint) the hoist row for raw string receiver (`d`, `prop`), minting three slots of
@@ -4440,50 +4416,41 @@ function listHoistRow(d: i32, prop: string, kind: ListKind, slot: i32) {
 // rebinding of the declaration can invalidate the cache, which `blockRebindsDecl` refuses.
 function strHoistRow(d: i32, prop: string) {
   let k = 0
-  while k < lhRoot.length {
-    if lhRoot[k] == d && lhProp[k] == prop && hoistRowIsStr(k) { return k }
+  while k < lzp.hoists.length {
+    if lzp.hoists[k].root == d
+      && lzp.hoists[k].prop == prop
+      && hoistRowIsStr(k) {
+      return k
+    }
     k = k + 1
   }
-  liKinds.push("list")
-  liSlots.push(0)
-  liBack.push(5)
-  const sbSlot = listIdxScratchBase + liKinds.length
-  liKinds.push("list")
-  liSlots.push(0)
-  liBack.push(4)
-  const stSlot = listIdxScratchBase + liKinds.length
-  liKinds.push("list")
-  liSlots.push(0)
-  liBack.push(4)
-  const slSlot = listIdxScratchBase + liKinds.length
-  lhRoot.push(d)
-  lhProp.push(prop)
-  lhKind.push("list")
-  lhSlot.push(0 - 1)
-  lhBack.push(sbSlot)
-  lhLen.push(slSlot)
-  lhStart.push(stSlot)
-  lhLive.push(0)
-  return lhRoot.length - 1
+  const back = lazySlot("list", 0, 5)
+  const start = lazySlot("list", 0, 4)
+  const len = lazySlot("list", 0, 4)
+  lzp.hoists.push(
+    {
+      root: d,
+      prop: prop,
+      kind: "list",
+      slot: -1,
+      back: back,
+      len: len,
+      start: start,
+      live: 0,
+    },
+  )
+  return lzp.hoists.length - 1
 }
 
 // Mint a fresh `(ref null <heap>)` lazy-frame slot (`liBack` 22), never deduped: a walk holds its
 // map or backing in one across a body whose own walks and map ops take others.
 export function heapStashSlot(heap: i32): i32 {
-  liKinds.push("list")
-  liSlots.push(heap)
-  liBack.push(22)
-  return listIdxScratchBase + liKinds.length
+  return lazySlot("list", heap, 22)
 }
 
 // Mint a FRESH i64 lazy-frame slot holding a map walk's saved entry sequence. Its
 // `liSlots` tag is -7 so `listIdxValSlot`'s dedupe never hands it to an i64 store stash.
-export function mapSeqSaveSlot() {
-  liKinds.push("i64list")
-  liSlots.push(0 - 7)
-  liBack.push(2)
-  return listIdxScratchBase + liKinds.length
-}
+export function mapSeqSaveSlot() { return lazySlot("i64list", 0 - 7, 2) }
 
 // True when the call at `callIx` lowers to linear-memory instructions and nothing else:
 // a bare-identifier callee, unshadowed here, in the load/store/bulk/size families. No GC
@@ -4820,13 +4787,11 @@ function blockRebindsDecl(ix: i32, d: i32): boolean {
 // sighting is kept — every later sighting of the same receiver reads the same binding.
 function hoistScanAdd(d: i32, prop: string, idxIx: i32) {
   let i = 0
-  while i < lhScanRoot.length {
-    if lhScanRoot[i] == d && lhScanProp[i] == prop { return 0 }
+  while i < lzp.scans.length {
+    if lzp.scans[i].root == d && lzp.scans[i].prop == prop { return 0 }
     i = i + 1
   }
-  lhScanRoot.push(d)
-  lhScanProp.push(prop)
-  lhScanRep.push(idxIx)
+  lzp.scans.push({ root: d, prop: prop, rep: idxIx })
   return 0
 }
 
@@ -4970,18 +4935,16 @@ export function loopHoistCands(
   const out: HoistCand[] = []
   if !hoistSafeExpr(condIx, fnIx) || exprCallsLeaf(condIx, fnIx) { return out }
   if !hoistSafeBlock(bodyIx, fnIx) { return out }
-  lhScanRoot = []
-  lhScanProp = []
-  lhScanRep = []
+  lzp.scans = []
   hoistScanExpr(condIx)
   hoistScanBlock(bodyIx)
   const own = hoistDeclKey(ownDecl)
   const own2 = hoistDeclKey(ownDecl2)
   let i = 0
-  while i < lhScanRoot.length {
-    const root = lhScanRoot[i]
-    const prop = lhScanProp[i]
-    const scanned = nodeAt(lhScanRep[i])
+  while i < lzp.scans.length {
+    const root = lzp.scans[i].root
+    const prop = lzp.scans[i].prop
+    const scanned = nodeAt(lzp.scans[i].rep)
     let ok = root != own && root != own2
     if ok && exprRebindsDecl(condIx, root) { ok = false }
     if ok && blockRebindsDecl(bodyIx, root) { ok = false }
@@ -5011,7 +4974,7 @@ export function hoistCandRow(
 ): i32 {
   if svHoistBlocked(c.hcRecv, fnIx, condIx, bodyIx) { return -1 }
   const row = hoistRowOfRecv(c.hcRecv, c.hcRoot, c.hcProp, fnIx)
-  if row < 0 || lhLive[row] != 0 { return -1 }
+  if row < 0 || lzp.hoists[row].live != 0 { return -1 }
   return row
 }
 
@@ -7812,28 +7775,28 @@ export function listReserveOpen(
   fbStructSet(wrap, 2) // cap
   // The length is written back after the region's last statement, so one must follow it.
   if r.lrLast >= stmts.length - 1 { return 0 }
-  liKinds.push(want)
-  liSlots.push(row)
-  liBack.push(3)
-  const bSlot = listIdxScratchBase + liKinds.length
+  const bSlot = lazySlot(want, row, 3)
   const cSlot = strI32Slot()
   fbLocalGet(idx)
   fbStructGet(wrap, 0)
   fbLocalSet(bSlot)
   fbI32Const(0)
   fbLocalSet(cSlot)
-  const reg = lbList.length
-  lbList.push(idx)
-  lbEnd.push(stmts[r.lrLast])
-  lbBack.push(bSlot)
-  lbCnt.push(cSlot)
-  lbCap.push(r.lrCount)
-  lbWrap.push(wrap)
-  lbBackTy.push(back)
+  const reg = lzp.builds.length
+  lzp.builds.push(
+    {
+      list: idx,
+      end: stmts[r.lrLast],
+      back: bSlot,
+      cnt: cSlot,
+      cap: r.lrCount,
+      wrap: wrap,
+      backTy: back,
+    },
+  )
   let k = 0
   while k < r.lrPushes.length {
-    lbPush.push(r.lrPushes[k])
-    lbPushOf.push(reg)
+    lzp.pushes.push({ node: r.lrPushes[k], build: reg })
     k = k + 1
   }
   // A block's hoist safety reads the open regions (`listBuildRegionOf`), so its memo restarts.
@@ -7889,12 +7852,12 @@ function listPushRecv(callIx: i32): i32 {
 // After statement `ix`: write back the length of every open build region it ends.
 export function listBuildClose(ix: i32) {
   let reg = 0
-  while reg < lbEnd.length {
-    if lbEnd[reg] == ix {
-      fbLocalGet(lbList[reg])
-      fbLocalGet(lbCnt[reg])
-      fbStructSet(lbWrap[reg], 1) // len
-      lbEnd[reg] = -1
+  while reg < lzp.builds.length {
+    if lzp.builds[reg].end == ix {
+      fbLocalGet(lzp.builds[reg].list)
+      fbLocalGet(lzp.builds[reg].cnt)
+      fbStructSet(lzp.builds[reg].wrap, 1) // len
+      lzp.builds[reg].end = -1
       hmFn = -2
     }
     reg = reg + 1
@@ -9649,13 +9612,13 @@ function liveHoistRow(exprIx: i32, kind: ListKind, slot: i32) {
   if d < 0 { return 0 - 1 }
   const p = hoistPathProp(exprIx)
   let k = 0
-  while k < lhRoot.length {
+  while k < lzp.hoists.length {
     if (
-      lhLive[k] > 0
-      && lhRoot[k] == d
-      && lhProp[k] == p
-      && lhKind[k] == kind
-      && lhSlot[k] == slot
+      lzp.hoists[k].live > 0
+      && lzp.hoists[k].root == d
+      && lzp.hoists[k].prop == p
+      && lzp.hoists[k].kind == kind
+      && lzp.hoists[k].slot == slot
     ) {
       return k
     }
@@ -9700,7 +9663,7 @@ export function strListHoistOf(nd: Index): i32 {
 // hoist's locals holding the header of string receiver `recvIx` (backing, start, len), or [].
 export function rawStrHoistOf(recvIx: i32): i32[] {
   const k = liveHoistRow(recvIx, "list", 0 - 1)
-  return if k < 0 { [] } else { [lhBack[k], lhStart[k], lhLen[k]] }
+  return if k < 0 { [] } else { [lzp.hoists[k].back, lzp.hoists[k].start, lzp.hoists[k].len] }
 }
 
 // The ref list read both emitters write, in two halves around its operands, as the scalar
@@ -9725,7 +9688,7 @@ export function scalarListHoistOf(nd: Index, ek: VKind, fnIx: i32): i32 {
 // its header here, since a view's `len` is not its wrapper's.
 export function arrLenHoistOf(m: Member, fnIx: i32): i32 {
   // Outside a hoisting loop no row is live, which most `.length`s are.
-  if lhOpen.length == 0 { return -1 }
+  if lzp.open.length == 0 { return -1 }
   if exprRefArray(m.memObj, fnIx) {
     const rslot = refListSlotOfExpr(m.memObj, fnIx)
     if rslot < 0 || rslot >= rlWrapIdx.length || !refViewMay(rslot) {

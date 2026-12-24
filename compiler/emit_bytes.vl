@@ -4,7 +4,16 @@
 // use. It reads/writes the shared `emit_state` and calls the pure lower modules, but
 // never the lowering — a clean layer (`emit_state → emit_bytes → wasmEmit`).
 
-import { LazyKeyed, lazyKeyedCopy, lazyKeyedFresh } from "./ir_lazy_keyed"
+import {
+  LazyKeyed,
+  LazyPlans,
+  lazyKeyedCopy,
+  lazyKeyedFresh,
+  lazyPlansCopy,
+  lazyPlansFresh,
+  lazyPlansTake,
+  lzp,
+} from "./ir_lazy_keyed"
 import { f32Bytes, f64Bytes, gIeeeOverflow } from "./emit_bignum"
 import { i32ListHas, u8ListEq } from "./listutil"
 import {
@@ -123,15 +132,6 @@ import {
   fbRunsWritten,
   fbScratchCur,
   fc,
-  fitGrowFn,
-  fitGrowLocal,
-  fitGrowName,
-  fitGrowTy,
-  fitShLocal,
-  fitShName,
-  fitShRecv,
-  fitShSlot,
-  fitShTy,
   fl128Ty,
   fl32Ty,
   fl64Ty,
@@ -192,8 +192,6 @@ import {
   liFieldKind,
   liKinds,
   liSlots,
-  listFitStoodIn,
-  listFitStoodTy,
   listIdxScratchBase,
   localIsRef,
   localStructIdx,
@@ -226,7 +224,6 @@ import {
   sHeapIdx,
   sSuperAt,
   sTy,
-  strCatSlotIx,
   strTrioMinted,
   svPairOn,
   svViewTy,
@@ -2225,39 +2222,7 @@ export function fbResetLazyFrame() {
   liBack = []
   lzk = lazyKeyedFresh()
   liFieldKind = []
-  fitShName = []
-  fitShTy = []
-  fitShLocal = []
-  fitShRecv = []
-  fitShSlot = []
-  fitGrowFn = -1
-  fitGrowName = []
-  fitGrowTy = []
-  fitGrowLocal = []
-  listFitStoodIn = -1
-  listFitStoodTy = -1
-  strCatSlotIx = []
-  lhRoot = []
-  lhProp = []
-  lhKind = []
-  lhSlot = []
-  lhBack = []
-  lhLen = []
-  lhStart = []
-  lhLive = []
-  lhOpen = []
-  lhScanRoot = []
-  lhScanProp = []
-  lhScanRep = []
-  lbList = []
-  lbEnd = []
-  lbBack = []
-  lbCnt = []
-  lbCap = []
-  lbWrap = []
-  lbBackTy = []
-  lbPush = []
-  lbPushOf = []
+  lzp = lazyPlansFresh()
 }
 // The lazy frame a unit's build left (`fbResetLazyFrame` empties each table here): the list-index
 // rows (`listIdxValSlot`, `scratchSlot`, `listFitSlot`, ...), taken with its IR so its lowering
@@ -2268,53 +2233,15 @@ export type LazyRows = {
   lrBack: i32[],
   lrFieldKind: VKind[],
   lrKeyed: LazyKeyed,
-  lrRest: LazyRest | null,
-}
-
-// The rest of that frame, null when its build opened none of it: the planners' rows that name
-// those slots (`fitGrow*` from `listFitGrowScan`, the stand-ins, hoists and builds).
-type LazyRest = {
-  lzFitShName: string[],
-  lzFitShTy: i32[],
-  lzFitShLocal: i32[],
-  lzFitShRecv: i32[],
-  lzFitShSlot: i32[],
-  lzFitGrowFn: i32,
-  lzFitGrowName: string[],
-  lzFitGrowTy: i32[],
-  lzFitGrowLocal: i32[],
-  lzListFitStoodIn: i32,
-  lzListFitStoodTy: i32,
-  lzStrCatSlotIx: i32[],
-  lzLhRoot: i32[],
-  lzLhProp: string[],
-  lzLhKind: ListKind[],
-  lzLhSlot: i32[],
-  lzLhBack: i32[],
-  lzLhLen: i32[],
-  lzLhStart: i32[],
-  lzLhLive: i32[],
-  lzLhOpen: i32[],
-  lzLhScanRoot: i32[],
-  lzLhScanProp: string[],
-  lzLhScanRep: i32[],
-  lzLbList: i32[],
-  lzLbEnd: i32[],
-  lzLbBack: i32[],
-  lzLbCnt: i32[],
-  lzLbCap: i32[],
-  lzLbWrap: i32[],
-  lzLbBackTy: i32[],
-  lzLbPush: i32[],
-  lzLbPushOf: i32[],
+  lrPlans: LazyPlans | null,
 }
 
 // The lazy frame open now, since this function's `fbResetLazyFrame`; null when it is as that
 // reset leaves it.
 export function fbLazyRowsTake(): LazyRows | null {
-  const rest = lazyRestTake()
+  const plans = lazyPlansTake(lzp)
   if (
-    rest == null
+    plans == null
     && liKinds.length == 0
     && liSlots.length == 0
     && liBack.length == 0
@@ -2332,86 +2259,9 @@ export function fbLazyRowsTake(): LazyRows | null {
     lrBack: liBack,
     lrFieldKind: liFieldKind,
     lrKeyed: lzk,
-    lrRest: rest,
+    lrPlans: plans,
   }
   return r
-}
-
-// The planners' part of the lazy frame, null when every table is empty and no stand-in is open. A
-// `fitGrowFn` that found no row is not kept: its scan opens nothing when the lowering asks again.
-function lazyRestTake(): LazyRest | null {
-  if (
-    fitShName.length == 0
-    && fitShTy.length == 0
-    && fitShLocal.length == 0
-    && fitShRecv.length == 0
-    && fitShSlot.length == 0
-    && fitGrowName.length == 0
-    && fitGrowTy.length == 0
-    && fitGrowLocal.length == 0
-    && strCatSlotIx.length == 0
-    && lhRoot.length == 0
-    && lhProp.length == 0
-    && lhKind.length == 0
-    && lhSlot.length == 0
-    && lhBack.length == 0
-    && lhLen.length == 0
-    && lhStart.length == 0
-    && lhLive.length == 0
-    && lhOpen.length == 0
-    && lhScanRoot.length == 0
-    && lhScanProp.length == 0
-    && lhScanRep.length == 0
-    && lbList.length == 0
-    && lbEnd.length == 0
-    && lbBack.length == 0
-    && lbCnt.length == 0
-    && lbCap.length == 0
-    && lbWrap.length == 0
-    && lbBackTy.length == 0
-    && lbPush.length == 0
-    && lbPushOf.length == 0
-    && listFitStoodIn == -1
-    && listFitStoodTy == -1
-  ) {
-    return null
-  }
-  const z: LazyRest = {
-    lzFitShName: fitShName,
-    lzFitShTy: fitShTy,
-    lzFitShLocal: fitShLocal,
-    lzFitShRecv: fitShRecv,
-    lzFitShSlot: fitShSlot,
-    lzFitGrowFn: fitGrowFn,
-    lzFitGrowName: fitGrowName,
-    lzFitGrowTy: fitGrowTy,
-    lzFitGrowLocal: fitGrowLocal,
-    lzListFitStoodIn: listFitStoodIn,
-    lzListFitStoodTy: listFitStoodTy,
-    lzStrCatSlotIx: strCatSlotIx,
-    lzLhRoot: lhRoot,
-    lzLhProp: lhProp,
-    lzLhKind: lhKind,
-    lzLhSlot: lhSlot,
-    lzLhBack: lhBack,
-    lzLhLen: lhLen,
-    lzLhStart: lhStart,
-    lzLhLive: lhLive,
-    lzLhOpen: lhOpen,
-    lzLhScanRoot: lhScanRoot,
-    lzLhScanProp: lhScanProp,
-    lzLhScanRep: lhScanRep,
-    lzLbList: lbList,
-    lzLbEnd: lbEnd,
-    lzLbBack: lbBack,
-    lzLbCnt: lbCnt,
-    lzLbCap: lbCap,
-    lzLbWrap: lbWrap,
-    lzLbBackTy: lbBackTy,
-    lzLbPush: lbPush,
-    lzLbPushOf: lbPushOf,
-  }
-  return z
 }
 
 // Reopens frame `r` in the frame `fbBeginFunc` just laid out, for the lowering of the unit that
@@ -2422,80 +2272,18 @@ export function fbLazyRowsPut(r: LazyRows) {
   liBack = [...r.lrBack]
   liFieldKind = [...r.lrFieldKind]
   lzk = lazyKeyedCopy(r.lrKeyed)
-  const z = r.lrRest
-  if z != null {
-    fitShName = [...z.lzFitShName]
-    fitShTy = [...z.lzFitShTy]
-    fitShLocal = [...z.lzFitShLocal]
-    fitShRecv = [...z.lzFitShRecv]
-    fitShSlot = [...z.lzFitShSlot]
-    fitGrowFn = z.lzFitGrowFn
-    fitGrowName = [...z.lzFitGrowName]
-    fitGrowTy = [...z.lzFitGrowTy]
-    fitGrowLocal = [...z.lzFitGrowLocal]
-    listFitStoodIn = z.lzListFitStoodIn
-    listFitStoodTy = z.lzListFitStoodTy
-    strCatSlotIx = [...z.lzStrCatSlotIx]
-    lhRoot = [...z.lzLhRoot]
-    lhProp = [...z.lzLhProp]
-    lhKind = [...z.lzLhKind]
-    lhSlot = [...z.lzLhSlot]
-    lhBack = [...z.lzLhBack]
-    lhLen = [...z.lzLhLen]
-    lhStart = [...z.lzLhStart]
-    lhLive = [...z.lzLhLive]
-    lhOpen = [...z.lzLhOpen]
-    lhScanRoot = [...z.lzLhScanRoot]
-    lhScanProp = [...z.lzLhScanProp]
-    lhScanRep = [...z.lzLhScanRep]
-    lbList = [...z.lzLbList]
-    lbEnd = [...z.lzLbEnd]
-    lbBack = [...z.lzLbBack]
-    lbCnt = [...z.lzLbCnt]
-    lbCap = [...z.lzLbCap]
-    lbWrap = [...z.lzLbWrap]
-    lbBackTy = [...z.lzLbBackTy]
-    lbPush = [...z.lzLbPush]
-    lbPushOf = [...z.lzLbPushOf]
-  }
+  if r.lrPlans != null { lzp = lazyPlansCopy(r.lrPlans) }
   return 0
 }
 
-// List-header hoist rows: a row caches one binding's list header (backing ref, `len`)
-// in locals of the lazy list frame, so a loop that cannot reallocate the list reads
-// them with `local.get`. Keyed on the binding's declaration `lhRoot`, the field `lhProp` ("" for the
-// binding itself), `lhKind` and `lhSlot`; `lhStart` is -1 on every list row, and `lhLive` scopes a header.
-export let lhRoot: i32[] = []
-export let lhProp: string[] = []
-export let lhKind: ListKind[] = []
-export let lhSlot: i32[] = []
-export let lhBack: i32[] = []
-export let lhLen: i32[] = []
-// The raw-string row's `start` local; -1 on a list row (which has no such field).
-export let lhStart: i32[] = []
-export let lhLive: i32[] = []
-// The rows each open loop activated, innermost last — `loopHoistClose` pops the
-// count its own `loopHoistOpen` returned.
-export let lhOpen: i32[] = []
-// Scratch for the candidate scan: the distinct receivers (a declaration and a field, "" for
-// the binding itself) indexed in the loop body being considered, each with one representative
-// `Index` node (the node the rep classifiers are asked about).
-export let lhScanRoot: i32[] = []
-export let lhScanProp: string[] = []
-export let lhScanRep: i32[] = []
-// List build regions: a fresh reserved list whose next uses are only `push`es keeps
-// its count in local `lbCnt[r]` and appends into local `lbBack[r]` while under `lbCap[r]`;
-// `lbEnd[r]` is the region's last statement, -1 once its length is written back. `lbPush`
-// holds each counted push node and `lbPushOf` its region.
-export let lbList: i32[] = []
-export let lbEnd: i32[] = []
-export let lbBack: i32[] = []
-export let lbCnt: i32[] = []
-export let lbCap: i32[] = []
-export let lbWrap: i32[] = []
-export let lbBackTy: i32[] = []
-export let lbPush: i32[] = []
-export let lbPushOf: i32[] = []
+// A new row of the lazy frame, its slot typed by `code` (`liBack`) with `kind` and `slot`: its local.
+export function lazySlot(kind: ListKind, slot: i32, code: i32): i32 {
+  liKinds.push(kind)
+  liSlots.push(slot)
+  liBack.push(code)
+  return listIdxScratchBase + liKinds.length
+}
+
 // One immutable i32 struct field: the value type, then mutability 0.
 export function fbImmutI32Field() {
   wU8(VT_I32)
@@ -3188,8 +2976,8 @@ export function fbF32Neg() {
 
 // Before the receiver's own length: an `if` on grow row `g`'s local still being null.
 export function listFitGrowLenOpen(g: i32) {
-  if g < 0 || g >= fitGrowLocal.length { return -1 }
-  fbLocalGet(fitGrowLocal[g])
+  if g < 0 || g >= lzp.grows.length { return -1 }
+  fbLocalGet(lzp.grows[g].local)
   fbRefIsNull()
   fbIf(127) // i32
   return 0
@@ -3256,15 +3044,12 @@ export function listIdxValSlot(kind: ListKind, slot: i32) {
     }
     k = k + 1
   }
-  liKinds.push(kind)
-  liSlots.push(slot)
-  liBack.push(2)
-  return listIdxScratchBase + liKinds.length
+  return lazySlot(kind, slot, 2)
 }
 
 // A held `.length`: the hoist row's cached `len`.
 export function emitArrLenHeld(hz: i32) {
-  fbLocalGet(lhLen[hz])
+  fbLocalGet(lzp.hoists[hz].len)
   return 0
 }
 
@@ -3434,11 +3219,11 @@ export function pushListBacking(lIdx: i32, lTy: i32) {
 
 // The open build region whose counted pushes include `callIx`, or -1.
 export function listBuildRegionOf(callIx: i32): i32 {
-  let k = lbPush.length - 1
+  let k = lzp.pushes.length - 1
   while k >= 0 {
-    if lbPush[k] == callIx {
-      const reg = lbPushOf[k]
-      if lbEnd[reg] >= 0 { return reg }
+    if lzp.pushes[k].node == callIx {
+      const reg = lzp.pushes[k].build
+      if lzp.builds[reg].end >= 0 { return reg }
       return -1
     }
     k = k - 1
@@ -3612,17 +3397,12 @@ export function mapOpTail(op: i32, shape: i32): i32 {
 // are (kind "list", slot 0), so the two can never be confused by `liveHoistRow`'s rep check.
 // `hoistRowIsStr` reads the same pair.
 export function hoistRowIsStr(row: i32) {
-  return lhKind[row] == "list" && lhSlot[row] < 0
+  return lzp.hoists[row].kind == "list" && lzp.hoists[row].slot < 0
 }
 
 // Mint a FRESH i32 lazy-frame slot (`liBack` 4, the same code a hoisted list `len` uses).
 // Fresh for the same reason `strBackSlot` is.
-export function strI32Slot() {
-  liKinds.push("list")
-  liSlots.push(0)
-  liBack.push(4)
-  return listIdxScratchBase + liKinds.length
-}
+export function strI32Slot() { return lazySlot("list", 0, 4) }
 
 // How many times the prologue of header row `row` reads its receiver: a raw string's three
 // fields, a list's two.
@@ -4074,22 +3854,14 @@ export function strHdrSlot() {
     if liBack[k] == 6 { return listIdxScratchBase + 1 + k }
     k = k + 1
   }
-  liKinds.push("list")
-  liSlots.push(0)
-  liBack.push(6)
-  return listIdxScratchBase + liKinds.length
+  return lazySlot("list", 0, 6)
 }
 
 // Mint a FRESH `(ref null $sBackIdx)` lazy-frame slot — the same `liBack` 5 typing a chunked
 // string literal's destination gets, without emitting anything. Fresh and never deduped: the
 // caller holds the backing live across a whole loop, so two nested `for cp in s` loops
 // sharing one slot would clobber the outer one's backing with the inner one's.
-export function strBackSlot() {
-  liKinds.push("list")
-  liSlots.push(0)
-  liBack.push(5)
-  return listIdxScratchBase + liKinds.length
-}
+export function strBackSlot() { return lazySlot("list", 0, 5) }
 
 // Stash [receiver, index] off the wasm stack into the shared header/index slots. On entry
 // BOTH are fully evaluated (a nested string index inside either has already come and gone
