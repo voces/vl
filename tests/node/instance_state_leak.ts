@@ -193,7 +193,7 @@ for (const [order, steps] of ORDERS) {
   });
 }
 
-// `vl build`'s mode packs the token stream and drops the token banks before it emits. D20850.
+// `vl build`'s mode packs the token stream and drops the token banks before it emits.
 test("instance-leak: a one-shot build leaves nothing the next compile or check reads", { skip }, () => {
   const e = seedExports();
   e.setOneShot(1);
