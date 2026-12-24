@@ -153,13 +153,14 @@ a box may hold a wider record under its own tag. The relation
 `compiler/check_relate_core.vl:tyTestMemberFit` answers each member, a record by its fields
 (`isArmSetFit`) and a field, element, map key or map value by the values it can hold
 (`tyTestPartFit`): an `f32` widens into `f64 | i64` and is still no value of it. `is`, `match`, the
-member a test names and the failing side's remainder ask it, so a member it covers only partly stays.
-`compiler/tyquery.vl:numLitByValueAmong` names the member a number literal is read at. A class whose
-members are all covered passes on its tag alone. A class with a member that is not covered is tested
-by content, against the union of its members' fields, elements or values: `{kind: "a"}` and
-`{kind: "b"}` share a tag, so `kind` decides.
-A list may widen in its box, or be held as any of several types, so its tag names its layout alone:
-each reader takes every tag of it (`ir_eq.vl:eqArmTags`), and a type test reads the elements.
+member a test names and the failing side's remainder ask it, so a member it covers only partly
+stays. `compiler/tyquery.vl:numLitByValueAmong` names the member a number literal is read at. A
+class whose members are all covered passes on its tag alone. A class with a member that is not
+covered is tested by content, against the union of its members' fields, elements or values: `{kind:
+"a"}` and `{kind: "b"}` share a tag, so `kind` decides. A list may widen in its box, so its tag
+names its layout alone: `is`, `==`, search, map keys and copies take every tag of it
+(`ir_eq.vl:eqArmTags`), and a type test reads the elements. A walk or an element access tests the
+one tag its delivery wrote.
 
 The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
 literal under its base is compared by value only where the two are stored alike. In a field,
@@ -169,19 +170,20 @@ arm never passes.
 
 A passed test hands its value to a reader. Where the arm reads it at a type
 (`compiler/check_type_test.vl:typeArmReads`) that a passing member is stored apart from, at any
-depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`). The arm counts as reading it
-where the function, or the module's top level, names the value anywhere but bare as a type test's operand
-or in the `else` the test alone decides. A read that keeps the operand's type converts a field out
-of a box and reads a nested record a field at a time, so neither is apart. A list or
-map field below the operand is still refused where it is stored apart from the pattern's. A cast is the same test
-followed by the member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`, the
-returned miss or the trap. It is refused likewise (`isCastWhy`) where a passing member is stored
-apart from its result, or, in a union, from the member it belongs to there.
+depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`), or fails that member where it is
+a list in a box (`ir_build.vl:armTagTest`). The arm counts as reading it where the function, or the
+module's top level, names the value anywhere but bare as a type test's operand or in the `else` the
+test alone decides. A read that keeps the operand's type converts a field out of a box and reads a
+nested record a field at a time, so neither is apart. A list or map field below the operand is still
+refused where it is stored apart from the pattern's. A cast is the same test followed by the
+member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`, the returned miss or
+the trap. It is refused likewise (`isCastWhy`) where a passing member is stored apart from its
+result, or, in a union, from the member it belongs to there.
 
-A test that needs more than one null, tag or scalar compare is a call of the helper `$is`, minted per
-member types, rep, tested types and mode as `$eq` is per rep ([`eq-plan`](../eq-plan.md)): its
+A test that needs more than one null, tag or scalar compare is a call of the helper `$is`, minted
+per member types, rep, tested types and mode as `$eq` is per rep ([`eq-plan`](../eq-plan.md)): its
 function index is reserved before its body, so a recursive type calls itself, and the value is its
-one argument, evaluated once. A key the plan has no answer for is an internal error naming it.
+one argument, evaluated once.
 
 **Trap reasons.** Every streamed trap reason ([diagnostics.md D6.1](../../spec/diagnostics.md#d6-1))
 ends at `__trap_flush__`, never at `__print_str_flush__`, and no streamer reads a fallback. The

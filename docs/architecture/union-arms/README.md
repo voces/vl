@@ -43,7 +43,8 @@ monomorphization. No reader re-derives it from a spelling.
    (`variantTagKey`), so equal signatures share one tag and a record carries the same tag in every
    union that holds it; widening one union into another re-tags no record. Value atoms (scalars,
    `null`, scalar lists, closures) take fixed codes above the variant ranks (`scalarTagOfKind`);
-   ref-element lists, maps and closure signatures take interned slot bands above those. A
+   ref-element lists, maps and closure signatures take interned slot bands above those, a list's
+   with the number literals its slot's key hides (`compiler/emit_rep.vl:listLitMark`). A
    registered row's member columns stay in member order and are never deduplicated or reordered.
 5. **The box, and arms that are their own box.** Every union's valtype is `(ref null $uBox)`,
    where `$uBox` is the tag-only root `(sub (struct i32))`. An arm whose heap carries its tag at
