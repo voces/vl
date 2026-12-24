@@ -82,6 +82,7 @@ import {
   unitLinkRuntime,
   unitLinkType,
   unitMake,
+  unitOffer,
   unitStoreNew,
 } from "../../compiler/ir_unit_store"
 import { unitMapResync, unitOpnds } from "../../compiler/ir_unit"
@@ -145,11 +146,21 @@ const NAMES = [
   "nested",
   "least",
   "grown",
+  "bump",
+  "clamp",
+  "sums",
+  "unset",
+  "even",
+  "odd",
+  "uses",
   "twice",
   "digits",
   "down",
+  "area",
 ]
-const EXPORTS = 25
+const EXPORTS = 32
+// The functions offered to the ones that call them, each made and offered in this order before the rest.
+const OFFERED = ["bump", "clamp", "sums", "unset", "even", "odd", "area"]
 const FUNCS = [...HOST, ...NAMES]
 // A map type: its rep, its shape, and the reps of its keys' list, a key and a value.
 type Shape = { rep: i32, shape: i32, keys: i32, key: i32, val: i32 }
@@ -311,6 +322,19 @@ function call(r: i32, name: string, params: i32[], a: Opnd[]): Rhs {
   return callOf(r, FUNCS.indexOf(name), params, a)
 }
 
+// What `bump` adds and where `sums` starts, for a test that edits one.
+let bumpBy = 1
+let sumsFrom = 0
+// `fn(n - 1)` plus `plus` where `n > 0`, else `last`.
+function stepDown(name: string, last: Opnd, plus: Opnd) {
+  const more = body(() => {
+    const got = let_(R.i, call(R.i, name, [R.i], [prim(R.i, "sub", N, k(1))]))
+    ret(add(got, plus))
+  })
+  stmt(sIf(prim(R.b, "gt", N, k(0)), more, [], -1, false))
+  ret(last)
+}
+
 // ── maps ──
 
 function mapOp(r: i32, m: Shape, op: i32, a: Opnd[]): Opnd {
@@ -341,16 +365,16 @@ function mapFind(
   v: i32,
   key: Opnd,
   sum: i32,
-  use: (x: Opnd) => Opnd,
+  use: (x: () => Opnd) => Opnd,
 ) {
   const e = local(R.i)
   set(e, mapOp(R.i, m, MAP_OP_FIND, [ovOf(v), key]))
-  const hit = body(() => set(sum, add(ovOf(sum), use(mapAt(m, v, e)))))
+  const hit = body(() => set(sum, add(ovOf(sum), use(() => mapAt(m, v, e)))))
   stmt(sIf(prim(R.b, "ne", ovOf(e), k(0)), hit, [], -1, false))
 }
 // `for key in m { step(key) }`, `m` of string keys, over the map's own fields. A map that deletes also
 // holds each entry's number and whether it is live, and a walk whose entry has moved goes to the next.
-function mapWalk(m: Shape, v: i32, step: (key: Opnd) => void) {
+function mapWalk(m: Shape, v: i32, step: (key: () => Opnd) => void) {
   const heap = repStoreHeap(m.rep)
   const own = (r: i32, i: i32) => let_(r, { rwOp: "struct.get", rwHeap: heap, rwArgs: [ovOf(v)], rwImm: i })
   const at = (r: i32, list: RuntimeType, i: i32, e: i32) => {
@@ -371,10 +395,12 @@ function mapWalk(m: Shape, v: i32, step: (key: Opnd) => void) {
       const visit = body(() => {
         if DEL { set(seq, at(R.l, "i64[] numbers", MF_SEQS, e)) }
         const back = repStoreBack(m.keys)
-        const list = own(repMint({ rwHeap: back, rwNull: false }), MF_KEYS)
+        const list = () => own(repMint({ rwHeap: back, rwNull: false }), MF_KEYS)
         const text = repMint({ rwHeap: runtimeType("string"), rwNull: true })
-        const key = raw(text, "array.get", back, [list, ovOf(e)])
-        step(raw(R.s, "ref.as_non_null", runtimeType("string"), [key]))
+        step(() => {
+          const key = raw(text, "array.get", back, [list(), ovOf(e)])
+          return raw(R.s, "ref.as_non_null", runtimeType("string"), [key])
+        })
         if DEL {
           const moved = body(() => {
             const seqs = repMint(
@@ -784,14 +810,14 @@ function build(name: string): IrFn {
       stmt({ dpV: mapOp(R.b, R.byName, MAP_OP_DELETE, [ovOf(m), text("k3")]) })
       mapFind(R.byName, m, text("k3"), sum, (_) => k(1000000))
     }
-    mapFind(R.byName, m, text("k9"), sum, (x) => x)
-    mapFind(R.counts, last, k(4), sum, (x) => x)
+    mapFind(R.byName, m, text("k9"), sum, (x) => x())
+    mapFind(R.counts, last, k(4), sum, (x) => x())
     mapFind(R.byName, m, text("k10"), sum, (_) => k(1000000))
     // The length of every key, each deleted as it is passed.
     mapWalk(R.byName, m, (key) => {
       set(sum, add(ovOf(sum), k(10000)))
       if DEL {
-        stmt({ dpV: mapOp(R.b, R.byName, MAP_OP_DELETE, [ovOf(m), key]) })
+        stmt({ dpV: mapOp(R.b, R.byName, MAP_OP_DELETE, [ovOf(m), key()]) })
       }
     })
     if DEL { set(sum, add(ovOf(sum), mapSize(R.byName, m))) }
@@ -827,8 +853,8 @@ function build(name: string): IrFn {
     )
     mapPut(R.byNumber, m, nan(), rec(R.pair, k(40), k(1)))
     mapPut(R.byNumber, m, nan(), rec(R.pair, k(50), k(1)))
-    mapFind(R.byNumber, m, nan(), sum, (x) => field(R.i, x, 0))
-    mapFind(R.byNumber, m, oiOf(R.d, F64_THREE), sum, (x) => field(R.i, x, 0))
+    mapFind(R.byNumber, m, nan(), sum, (x) => field(R.i, x(), 0))
+    mapFind(R.byNumber, m, oiOf(R.d, F64_THREE), sum, (x) => field(R.i, x(), 0))
     set(sum, add(ovOf(sum), prim(R.i, "mul", mapSize(R.byNumber, m), k(100))))
     set(sum, add(ovOf(sum), prim(R.i, "mul", mapSize(R.byPair, p), k(1000))))
     const two = () => list(R.pairs, [rec(R.pair, N, k(1)), rec(R.pair, k(2), k(3))])
@@ -941,6 +967,62 @@ function build(name: string): IrFn {
     const deep = prim(R.i, "mul", N, k(100000))
     stmt({ efRhs: call(R.none, "down", [R.i], [deep]) })
     ret(N)
+  } else if name == "bump" {
+    ret(add(N, k(bumpBy)))
+  } else if name == "clamp" {
+    // A local, a branch and a copied call: `bump(n) * 3`, and no more than 12.
+    const c = local(R.i)
+    const up = let_(R.i, call(R.i, "bump", [R.i], [N]))
+    set(c, prim(R.i, "mul", up, k(3)))
+    stmt(
+      sIf(
+        prim(R.b, "gt", ovOf(c), k(12)),
+        body(() => set(c, k(12))),
+        [],
+        -1,
+        false,
+      ),
+    )
+    ret(ovOf(c))
+  } else if name == "sums" {
+    // The sum of 1 to n, and two that call each other: whether n is even, and whether it is odd.
+    stepDown("sums", k(sumsFrom), N)
+  } else if name == "unset" {
+    // 5 over 3, else what its local starts at.
+    const c = local(R.i)
+    stmt(sIf(prim(R.b, "gt", N, k(3)), body(() => set(c, k(5))), [], -1, false))
+    ret(ovOf(c))
+  } else if name == "even" {
+    stepDown("odd", k(1), k(0))
+  } else if name == "odd" {
+    stepDown("even", k(0), k(0))
+  } else if name == "area" {
+    start(name, R.i)
+    const p = ovOf(param(R.pair))
+    ret(prim(R.i, "mul", field(R.i, p, 0), field(R.i, p, 1)))
+  } else if name == "uses" {
+    const u = local(R.i)
+    const at = local(R.i)
+    const plus = (to: string, x: Opnd) => {
+      set(u, add(ovOf(u), let_(R.i, call(R.i, to, [R.i], [x]))))
+    }
+    set(u, k(0))
+    each(
+      at,
+      -1,
+      body(() => {
+        const p = local(R.pair)
+        set(p, rec(R.pair, ovOf(at), k(2)))
+        set(u, add(ovOf(u), let_(R.i, call(R.i, "area", [R.pair], [ovOf(p)]))))
+        plus("clamp", ovOf(at))
+        plus("bump", ovOf(u))
+        // 9 down to 0: the local starts at zero again each turn.
+        plus("unset", prim(R.i, "sub", k(9), ovOf(at)))
+      }),
+    )
+    plus("sums", N)
+    plus("even", N)
+    ret(ovOf(u))
   } else if name == "digits" {
     // `digits(v, to, at)`: the last digit of `v` written at `at`, and where the next byte goes.
     start(name, R.i)
@@ -971,6 +1053,10 @@ function build(name: string): IrFn {
   return done()
 }
 
+// The functions `unitOffer` took in this module, and those `made` lowered.
+let taken: string[] = []
+let lowered: string[] = []
+
 // Everything `g`'s code depends on.
 function needs(g: IrFn): UnitNeeds {
   const reps: i32[] = []
@@ -997,16 +1083,16 @@ function needs(g: IrFn): UnitNeeds {
       },
     )
   }
+  const edit = if g.irName == "bump" { bumpBy } else if g.irName == "sums" { sumsFrom } else { 0 }
   return {
-    unDigest: g.irName,
+    unDigest: "\{g.irName} \{edit}",
     unMapDeletes: DEL,
-    unStorage: reps.map((r) => { usType: "rep\{r}", usRep: r }),
+    unStorage: reps.map((r) => { usType: "rep", usRep: r }),
     unParams: g.irParams.map((p) => g.irVars[p].vRep),
     unRet: g.irRetRep,
     unGlobals: [],
     unTypes: ["sig", "node"],
     unCallees: callees,
-    unCopied: [],
     unFields: [],
     unFlat: [],
   }
@@ -1016,9 +1102,32 @@ function needs(g: IrFn): UnitNeeds {
 function made(store: UnitStore, name: string): KeptUnit {
   const g = build(name)
   const n = needs(g)
-  const u = unitKept(store, name, n) ?? unitMake(store, g, n)
+  const kept = unitKept(store, name, n)
+  if kept == null { lowered.push(name) }
+  const u = kept ?? unitMake(store, g, n)
   expect("\{name}: \{u.kuWhy}").toEqual(name + ": ")
+  if OFFERED.includes(name) && unitOffer(store, g, n) { taken.push(name) }
   return u
+}
+
+// What to do after each function of a module is made.
+let whenMade: (name: string) => void = (_n) => {}
+// A new module's functions `names`, one after another behind the offered ones.
+function madeAll(store: UnitStore, names: string[]): {[string]: KeptUnit} {
+  taken = []
+  lowered = []
+  const units: {[string]: KeptUnit} = Map()
+  for n in [...OFFERED, ...names] {
+    if !units.has(n) {
+      units[n] = made(store, n)
+      whenMade(n)
+    }
+  }
+  return units
+}
+function moduleOf(store: UnitStore): u8[] {
+  const units = madeAll(store, NAMES)
+  return module(store, NAMES.map((n) => units[n]!))
 }
 
 // The bytes of the module of `units`, one per name.
@@ -1027,6 +1136,7 @@ function module(store: UnitStore, units: KeptUnit[]): u8[] {
   const linked = units.map((u) => unitLink(l, u))
   const sig = unitLinkType(l, "sig")
   const byteList = unitLinkRuntime(l, "u8[]")
+  const pair = unitLinkType(l, "pair")
   const rest = unitLinkRest(l)
   expect(l.ukWhy).toEqual("")
   const helpers = rest.urHelpers
@@ -1039,6 +1149,7 @@ function module(store: UnitStore, units: KeptUnit[]): u8[] {
     "96 1 124 0",
     "96 1 125 0",
     "96 3 126 100 \{byteList} 127 1 127", // `digits`
+    "96 1 100 \{pair} 1 127",             // `area`
   ]
   const types = bytes("\{1 + own.length + helpers.length} 78 \{n}")
   for t in rest.urTypes { types.push(...t) }
@@ -1053,7 +1164,7 @@ function module(store: UnitStore, units: KeptUnit[]): u8[] {
   const count = bytes("\{NAMES.length + helpers.length}")
   const funcs = [...count]
   for _ in 0 until EXPORTS { funcs.push(n as% u8) }
-  funcs.push(...bytes("\{sig} \{n + 6} \{n + 1}"))
+  funcs.push(...bytes("\{sig} \{n + 6} \{n + 1} \{n + 7}"))
   const code = [...count]
   for c in linked { code.push(...c) }
   for h, i in helpers {
@@ -1118,7 +1229,7 @@ it("runs functions built by hand", () => {
     DEL = pad > 0
     R = open(pad)
     store = unitStoreNew()
-    const m = module(store, NAMES.map((n) => made(store, n)))
+    const m = moduleOf(store)
     expect(run(m, [0, 10])).toEqual(
       "lists 0 1090\ntexts 2 1131\nchain 0 45\neither 3 7\nvalued 0 2380\n"
         + "  <<<<<<<<<<|n=0,n=1,n=2,n=3,n=4,n=5,n=6,n=7,n=8,n=9,\n"
@@ -1128,7 +1239,7 @@ it("runs functions built by hand", () => {
         + "says 0 10\nsmall 14408 114408\n"
         + "maps 0 \{if DEL { 90572 } else { 110572 }}\nkeyed 7010150 7213658\n"
         + "cuts 1592004118 1592104138\nstrays 5 10 of 1\n"
-        + "few 8 608\nwraps 2147483647 2147483647\nturns 0 14757\ncopies 0 135\nwalk 4 84\ncalls 632 632\nearly 2004 2004\nonce 501 501\nnested 902 902\nleast 0 10\ngrown 1 1\n",
+        + "few 8 608\nwraps 2147483647 2147483647\nturns 0 14757\ncopies 0 135\nwalk 4 84\ncalls 632 632\nearly 2004 2004\nonce 501 501\nnested 902 902\nleast 0 10\ngrown 1 1\nbump 1 11\nclamp 3 12\nsums 0 55\nunset 0 5\neven 1 1\nodd 0 0\nuses 1 21667\n",
     )
   }
   // A returned call takes its tail form, through a function value and directly; a slot is found.
@@ -1157,7 +1268,7 @@ it("runs functions built by hand", () => {
     shape = shape + "\n"
   }
   expect(shape).toEqual(
-    "few 0\nwraps 2\nturns 2\ncopies 4 block copy\nwalk 0\ncalls 1\nearly 1\nonce 1\nnested 0\nleast 1\ngrown 0\n",
+    "few 0\nwraps 2\nturns 2\ncopies 4 block copy\nwalk 0\ncalls 1\nearly 1\nonce 1\nnested 0\nleast 1\ngrown 0\nbump 0\nclamp 0\nsums 0\nunset 0\neven 0\nodd 0\nuses 1\n",
   )
 })
 
@@ -1165,30 +1276,143 @@ it("gives a module the same bytes whichever functions were kept", () => {
   DEL = true
   R = open(0)
   const store = unitStoreNew()
-  const first = module(store, NAMES.map((n) => made(store, n)))
+  const first = moduleOf(store)
   // Each module starts with other heap types, asks for its functions in another order, and lowers only
   // those not kept: all, all but one, or none.
-  for lowered in [...NAMES, ""] {
+  for one in [...NAMES, ""] {
     R = open(3)
     const some = unitStoreNew()
     for n in NAMES {
       const u = store.usKept[n]
-      if n != lowered && u != null { some.usKept[n] = u }
+      if n != one && u != null { some.usKept[n] = u }
     }
-    const units: {[string]: KeptUnit} = Map()
     // `small`, which has compares, comes before a storage that `keyed` compares is known.
-    const order = ["small"]
-    for i in 0 until NAMES.length {
-      const n = NAMES[NAMES.length - 1 - i]
-      if n != "small" { order.push(n) }
-    }
-    for n in order {
-      expect(some.usKept.has(n)).toEqual(n != lowered)
-      units[n] = made(some, n)
+    const order = [...NAMES, "small"]
+    order.reverse()
+    whenMade = (n) => {
       if n == "small" { repStoreNote(R.pairsN, repStoreHeap(R.pairs), -1) }
     }
+    const units = madeAll(some, order)
+    whenMade = (_n) => {}
+    expect(lowered).toEqual(if one == "" { [] } else { [one] })
     expect(module(some, NAMES.map((n) => units[n]!))).toEqual(first)
   }
+})
+
+it("copies an offered function where it is called", () => {
+  R = open(0)
+  const store = unitStoreNew()
+  const uses = madeAll(store, ["uses"])["uses"]!
+  // `clamp` holds a copy of `bump`; one still calling anything is never copied, so a ring ends, nor is
+  // one that may read a local first.
+  expect(taken).toEqual(["bump", "clamp", "area"])
+  const calls = uses.kuHoles.filter((h) => h.hoKind == "func")
+  expect(calls.map((h) => h.hoName)).toEqual(["funset", "fsums", "feven"])
+  // The record `area` read is held in locals: nothing is made (`struct.new`).
+  const code = uses.kuBytes.map((x) => "\{x}").join(" ")
+  expect(code.includes(" 251 0")).toBeFalse()
+})
+
+it("writes a function again where one it copied has changed", () => {
+  R = open(0)
+  const store = unitStoreNew()
+  moduleOf(store)
+  // `clamp` copies `bump`, and `uses` copies both; `uses` calls `sums`.
+  for edit in ["bump clamp uses", "sums"] {
+    if edit == "sums" { sumsFrom = 5 } else { bumpBy = 2 }
+    R = open(0)
+    const kept = moduleOf(store)
+    expect(lowered.join(" ")).toEqual(edit)
+    R = open(0)
+    expect(kept).toEqual(moduleOf(unitStoreNew()))
+  }
+  bumpBy = 1
+  sumsFrom = 0
+  // A copy that the store has not offered is refused, as is a unit coded first.
+  R = open(0)
+  madeAll(store, [])
+  const uses = build("uses")
+  expect(unitMake(unitStoreNew(), uses, needs(uses)).kuWhy).toEqual(
+    "it calls bump, which another store offered",
+  )
+  const area = build("area")
+  unitCode(area)
+  expect(unitMake(store, area, needs(area)).kuWhy).toEqual(
+    "it was offered or coded before it was made",
+  )
+})
+
+it("offers a function only while what it copied still holds", () => {
+  const store = unitStoreNew()
+  // `clamp` is made before `bump` is offered, so the body it offers after that is not the one its key
+  // is of, whether it was lowered here or kept. Made again behind `bump`, it is offered.
+  for kept in [false, true] {
+    R = open(0)
+    const again = (name: string) => {
+      const f = build(name)
+      const n = needs(f)
+      const u = unitKept(store, name, n) ?? unitMake(store, f, n)
+      expect(u.kuWhy).toEqual("")
+      return () => unitOffer(store, f, n)
+    }
+    const bump = again("bump")
+    const clamp = build("clamp")
+    expect(unitKept(store, "clamp", needs(clamp)) != null).toEqual(kept)
+    const offer = again("clamp")
+    expect(bump()).toBeTrue()
+    expect(offer()).toBeFalse()
+    if kept { expect(again("clamp")()).toBeTrue() }
+  }
+  // `early` holds a copy of `bump`, which is then taken back: `clamp`'s kept code calls it.
+  const n = needs(build("clamp"))
+  const early = build("clamp")
+  expect(unitMake(store, early, n).kuWhy).toEqual("")
+  expect(unitOffer(store, build("bump"), n)).toBeFalse()
+  expect(unitMake(store, build("clamp"), n).kuWhy).toEqual("")
+  expect(unitOffer(store, early, n)).toBeFalse()
+  // What another store has offered is neither copied nor called from kept code.
+  const uses = needs(build("uses"))
+  expect(unitMake(store, build("uses"), uses).kuWhy).toEqual("")
+  expect(unitKept(store, "uses", uses) != null).toBeTrue()
+  const other = unitStoreNew()
+  expect(unitMake(other, build("area"), needs(build("area"))).kuWhy).toEqual("")
+  expect(unitOffer(other, build("area"), needs(build("area")))).toBeTrue()
+  expect(unitKept(store, "uses", uses)).toEqual(null)
+  expect(unitOffer(store, build("uses"), uses)).toBeFalse()
+  R = open(0)
+  expect(unitCode(early).ucWhy).toEqual("it was built for another module")
+})
+
+it("takes back an offer where the next one is refused", () => {
+  R = open(0)
+  const store = unitStoreNew()
+  const calls = () => {
+    fn("few")
+    ret(let_(R.i, call(R.i, "bump", [R.i], [N])))
+    return unitCode(done()).ucRefs.length
+  }
+  const offer = (v: () => Opnd) => {
+    fn("bump")
+    ret(v())
+    const f = done()
+    const n = needs(f)
+    unitMake(store, f, n)
+    return unitOffer(store, f, n)
+  }
+  expect(calls()).toEqual(1)
+  expect(offer(() => add(N, k(1)))).toBeTrue()
+  expect(calls()).toEqual(0)
+  expect(offer(() => let_(R.i, call(R.i, "sums", [R.i], [N])))).toBeFalse()
+  expect(calls()).toEqual(1)
+  expect(offer(() => add(N, k(1)))).toBeTrue()
+  const unread = () => {
+    add(N, k(1))
+    return k(0)
+  }
+  expect(offer(unread)).toBeFalse()
+  expect(calls()).toEqual(1)
+  // A local never set is zero, and stays its function's own.
+  expect(offer(() => add(ovOf(local(R.i)), k(1)))).toBeFalse()
 })
 
 it("starts a module afresh after any compile", () => {
@@ -1257,6 +1481,14 @@ it("says why a function is broken", () => {
     return let_(R.i, c)
   }
   expect(why(env)).toEqual("node 0 hands over captures, which no unit can")
+  expect(
+    why(() => {
+      add(N, k(1))
+      return k(0)
+    }),
+  ).toEqual(
+    "node 0 is a value nothing reads or drops",
+  )
   const digits = oiOf(R.l, 7)
   const count = "node 0 is a string operation with the wrong number of operands"
   expect(whyStr("concat", [], [])).toEqual(count)

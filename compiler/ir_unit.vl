@@ -78,6 +78,8 @@ import { irUnitPasses } from "./ir_passes"
 import { UNROLL_MAX_TRIPS, WALK_MAX_NODES } from "./ir_loops"
 import { irUnitLoops, irWriteOut } from "./ir_loops"
 import { labelsPast, unitSite } from "./ir_loops"
+import { irInlineCalls } from "./ir_inline"
+import { irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
 import { irLowerThunk } from "./ir_lower"
 import { i32ToStr } from "./ast"
 import { wTarget } from "./emit_bytes"
@@ -348,8 +350,10 @@ export function repStored(r: i32, seen: i32[]): boolean {
 // An empty function `name`: the producer adds its parameters, variables, nodes and body.
 export function unitNew(name: string, ret: i32): IrFn {
   const f = irFnNew(-1, name)
+  f.irMod = 0
   f.irHelper = true
   f.irUnit = true
+  f.irUnitIn = unitSession
   f.irRetRep = ret
   return f
 }
@@ -692,32 +696,43 @@ export function unitWalk(
   return irWriteOut(w, out, run, v, vals, WALK_MAX_NODES)
 }
 
-// Takes `f` through the passes, the verifier and the lowering.
-export function unitCode(f: IrFn): UnitCode {
-  const out: UnitCode = { ucWhy: uWhy, ucCode: [], ucRefs: [] }
-  if uWhy != "" { return out }
+// Writes `f`'s loops, copies the offered functions it calls and runs the passes, once; answers why it
+// is broken, or "".
+export function unitReady(f: IrFn): string {
+  if f.irUnitIn != unitSession { return "it was built for another module" }
+  if uWhy != "" || f.irReady { return uWhy }
   for v, i in f.irVars {
     const why = repNotHeld(v.vRep)
-    if why != "" {
-      out.ucWhy = "variable " + i32ToStr(i) + " " + why
-      return out
-    }
+    if why != "" { return "variable " + i32ToStr(i) + " " + why }
   }
   if f.irRetExtra.length > 0 {
-    out.ucWhy = "it hands back captures, which no unit can"
-    return out
+    return "it hands back captures, which no unit can"
   }
   for n, i in f.irNodes {
     const tree = unitOpnds(n).some((o) => o is OStr && o.osAt >= 0)
     const why = if tree { "has a text of a syntax tree" } else { nodeNotBare(f, n) }
-    if why != "" {
-      out.ucWhy = "node " + i32ToStr(i) + " " + why
-      return out
+    if why != "" { return "node " + i32ToStr(i) + " " + why }
+  }
+  const d = irDuOf(f)
+  for v, i in f.irVars {
+    if v.vKind == "temp" && irDuUses(d, i).length == 0 {
+      for at in irDuDefs(d, i) {
+        return "node " + i32ToStr(at) + " is a value nothing reads or drops"
+      }
     }
   }
   const none = noValueRep()
   irUnitLoops(f, none)
+  irInlineCalls(f)
   irUnitPasses(f, none)
+  f.irReady = true
+  return ""
+}
+
+// Takes `f` through the passes, the verifier and the lowering.
+export function unitCode(f: IrFn): UnitCode {
+  const out: UnitCode = { ucWhy: unitReady(f), ucCode: [], ucRefs: [] }
+  if out.ucWhy != "" { return out }
   const v = irVerify(f)
   out.ucWhy = if v.vfRule == 0 { irLowerThunk(f, out.ucCode) } else { "rule " + i32ToStr(v.vfRule) + " at node " + i32ToStr(v.vfNode) + ": " + v.vfMsg }
   // A writer that misses something only a whole program reserves says so here.

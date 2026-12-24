@@ -33,6 +33,7 @@ import {
   fbLoop,
   fbRefAsNonNull,
   fbRefNullNone,
+  fbSelect,
   fbStrBack,
   fbStrHead,
   fbStrLen,
@@ -1225,7 +1226,8 @@ export function strEqFirstOf(e: BinExpr, lit: i32): i32 {
 }
 
 // After a variadic push's run is on the stack: the receiver grown to the new length where its
-// capacity is short, the run copied in, the length written, and (`wantValue`) that length.
+// capacity is short, the run copied in, the length written, and (`wantValue`) that length. It grows
+// to twice its capacity where that holds the run, so repeated appends copy each element few times.
 function pushManyTail(
   wrap: i32,
   back: i32,
@@ -1238,6 +1240,8 @@ function pushManyTail(
   const srcS = src.hdSlot
   const backS = grown.hdSlot
   const totL = tot.hdSlot
+  const cap = i32Hold()
+  const capL = cap.hdSlot
   fbLocalSet(srcS)
   // tot = recv.len + new.len
   fbLocalGet(recvS)
@@ -1246,14 +1250,23 @@ function pushManyTail(
   fbStructGet(wrap, 1)
   fbI32Bin(106) // 0x6a i32.add
   fbLocalSet(totL)
-  // if recv.cap < tot, grow the backing to EXACTLY tot — a bulk append knows the length
-  // it needs, so the doubling a one-at-a-time push amortizes over has nothing to buy.
   fbLocalGet(recvS)
   fbStructGet(wrap, 2)
+  fbLocalTee(capL)
   fbLocalGet(totL)
-  fbI32Bin(72) // 0x48 i32.lt_s
-  fbIf(64)     // 0x04 if, 0x40 void blocktype
+  fbI32Bin(72)  // 0x48 i32.lt_s
+  fbIf(64)      // 0x04 if, 0x40 void blocktype
+  // cap = max(2 * cap, tot); a doubling past `i32` is negative, and the length wins.
+  fbLocalGet(capL)
+  fbI32Const(2)
+  fbI32Bin(108) // 0x6c i32.mul
+  fbLocalTee(capL)
   fbLocalGet(totL)
+  fbLocalGet(capL)
+  fbLocalGet(totL)
+  fbI32Bin(74)  // 0x4a i32.gt_s
+  fbSelect()
+  fbLocalTee(capL)
   fbArrayNewDefault(back)
   fbLocalSet(backS)
   fbLocalGet(backS)
@@ -1269,9 +1282,9 @@ function pushManyTail(
   fbRefAsNonNull()
   fbStructSet(wrap, 0)
   fbLocalGet(recvS)
-  fbLocalGet(totL)
+  fbLocalGet(capL)
   fbStructSet(wrap, 2)
-  fbEnd()      // 0x0b end (if)
+  fbEnd()       // 0x0b end (if)
   // recv.backing[recv.len ..] = new
   fbLocalGet(recvS)
   fbStructGet(wrap, 0)
@@ -1289,6 +1302,7 @@ function pushManyTail(
   // The value a `.push` yields is the new length, read back from the field this
   // same sequence just wrote, so the two cannot disagree.
   if wantValue { fbLocalGet(totL) }
+  holdClose(cap)
   holdClose(tot)
   holdClose(grown)
   return holdClose(src)
