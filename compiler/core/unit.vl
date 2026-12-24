@@ -11,30 +11,18 @@ import {
   OVar,
   Opnd,
   RCall,
-  RDeliver,
   RGetField,
-  RListCount,
   RListCut,
-  RListElem,
   RListGet,
-  RListJoin,
   RListLen,
   RListNew,
   RListPush,
-  RListPushMany,
-  RListSlice,
   RMakeList,
   RMakeRec,
   RMapEntryRead,
   RMapHelperOp,
-  RMapNew,
   RMapOp,
   RMapSet,
-  RNumIntr,
-  RPrimOp,
-  RPrint,
-  RRawOp,
-  RStrOp,
   Rhs,
   SArmSite,
   SArmWrite,
@@ -56,7 +44,7 @@ import {
   SSetField,
   STrap,
 } from "../ir"
-import { irNodeNew, irSigNote, irVarNew, oiOf, sIf } from "../ir"
+import { irNodeNew, irRhsWith, irSigNote, irVarNew, oiOf, sIf } from "../ir"
 import {
   RuntimeType,
   repMint,
@@ -726,40 +714,22 @@ function addSteps(p: Build, f: IrFn) {
     }
     match n {
       SAssign => {
-        f.irNodes[id] = {
-          asDst: n.asDst,
-          asSrc: at(n.asSrc, f.irVars[n.asDst].vRep),
-        }
+        n.asSrc = at(n.asSrc, f.irVars[n.asDst].vRep)
       }
       SReturn => {
-        if n.rtHas {
-          f.irNodes[id] = { rtHas: true, rtV: at(n.rtV, f.irRetRep) }
-        }
+        if n.rtHas { n.rtV = at(n.rtV, f.irRetRep) }
       }
       SListSet => {
-        f.irNodes[id] = {
-          lsV: n.lsV,
-          lsIx: n.lsIx,
-          lsSrc: at(n.lsSrc, partRep(p, f, n.lsV, 0)),
-          lsProven: n.lsProven,
-        }
+        n.lsSrc = at(n.lsSrc, partRep(p, f, n.lsV, 0))
       }
       SSetField => {
-        f.irNodes[id] = {
-          sfV: n.sfV,
-          sfIx: n.sfIx,
-          sfSrc: at(n.sfSrc, partRep(p, f, n.sfV, n.sfIx)),
-          sfPark: false,
-        }
+        n.sfSrc = at(n.sfSrc, partRep(p, f, n.sfV, n.sfIx))
       }
       SLet => {
-        const r = stepsIn(p, f, n.lRhs, f.irVars[n.lDst].vRep, at)
-        // Its own temp may have been given another variable for the value.
-        const now = f.irNodes[id]
-        if now is SLet { f.irNodes[id] = { lDst: now.lDst, lRhs: r } }
+        stepsIn(p, f, n.lRhs, f.irVars[n.lDst].vRep, at)
       }
       SEffect => {
-        f.irNodes[id] = { efRhs: stepsIn(p, f, n.efRhs, -1, at) }
+        stepsIn(p, f, n.efRhs, -1, at)
       }
       SArmSite | SArmWrite | SBlock | SBoundsCheck | SBr | SDrop | SForIn | SGlobalSet | SIf | SIntSwitch | SLoop | SRawOp | STrap => {}
     }
@@ -777,70 +747,43 @@ function kidRep(p: Build, r: i32, at: i32): i32 {
   return if kids == null || at >= kids.length { -1 } else { kids[at] }
 }
 
+// Has what operation `r` puts in a slot, for a result of rep `own`, go through `at`.
 function stepsIn(
   p: Build,
   f: IrFn,
   r: Rhs,
   own: i32,
   at: (o: Opnd, rep: i32) => Opnd,
-): Rhs {
-  return match r {
-    RMakeRec => ({
-      mrFields: r.mrFields.mapIndexed((o, i) => at(o, kidRep(p, own, i))),
-      mrLayout: r.mrLayout,
-      mrSrc: [],
-      mrAt: -1,
-      mrRow: -1,
-      mrVariant: false,
-      mrBuiltRow: -1,
-      mrSet: false,
-    })
-    RMakeList => ({
-      mlElems: r.mlElems.map((o) => at(o, kidRep(p, own, 0))),
-      mlRow: r.mlRow,
-      mlAt: r.mlAt,
-      mlIter: r.mlIter,
-    })
-    RListPush => ({
-      lpV: r.lpV,
-      lpX: at(r.lpX, partRep(p, f, r.lpV, 0)),
-      lpRow: r.lpRow,
-      lpAt: r.lpAt,
-    })
+) {
+  match r {
+    RMakeRec => {
+      for o, i in r.mrFields { r.mrFields[i] = at(o, kidRep(p, own, i)) }
+    }
+    RMakeList => {
+      for o, i in r.mlElems { r.mlElems[i] = at(o, kidRep(p, own, 0)) }
+    }
+    RListPush => {
+      r.lpX = at(r.lpX, partRep(p, f, r.lpV, 0))
+    }
     RCall => {
       const k = f.irSigFn.indexOf(r.caCallee)
       const ps = if k < 0 { [] } else { f.irSigParams[k] }
-      return {
-        caCallee: r.caCallee,
-        caArgs: r.caArgs.mapIndexed((o, i) => at(o, ps[i])),
-        caNever: r.caNever,
-        caEnv: false,
-        caCaps: [],
-        caWb: [],
-        caVia: null,
-      }
+      for o, i in r.caArgs { r.caArgs[i] = at(o, ps[i]) }
     }
-    RMapSet => ({
-      msLoc: r.msLoc,
-      msShape: r.msShape,
-      msKey: at(r.msKey, partRep(p, f, r.msLoc, 0)),
-      msVal: at(r.msVal, partRep(p, f, r.msLoc, 1)),
-      msPark: false,
-    })
-    RMapHelperOp => ({
-      hoOp: r.hoOp,
-      hoShape: r.hoShape,
-      hoArgs: r.hoArgs.mapIndexed(
-        (o, i) => if i == 0 { o } else { at(o, partRep(p, f, r.hoArgs[0], 0)) },
-      ),
-      hoHit: r.hoHit,
-    })
-    _ => asItIs(r)
+    RMapSet => {
+      r.msKey = at(r.msKey, partRep(p, f, r.msLoc, 0))
+      r.msVal = at(r.msVal, partRep(p, f, r.msLoc, 1))
+    }
+    RMapHelperOp => {
+      const key = partRep(p, f, r.hoArgs[0], 0)
+      for i in 1 until r.hoArgs.length { r.hoArgs[i] = at(r.hoArgs[i], key) }
+    }
+    _ => noSlot(r)
   }
 }
 
 // An operation that puts nothing in a slot.
-function asItIs(r: Rhs): Rhs { return r }
+function noSlot(_r: Rhs) {}
 
 function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
   match n {
@@ -959,192 +902,25 @@ function partCall(
 
 function copied(ids: i32[]): i32[] { return ids.slice(0, ids.length) }
 
+// Operation `r` over the file's reps and function numbers, in a record of its own.
 function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
-  const all = (xs: Opnd[]) => xs.map((o) => opndOf(p, o))
-  match r {
-    RPrimOp => {
-      return { poOp: r.poOp, poArgs: all(r.poArgs) }
-    }
-    RDeliver => {
-      return { dvV: opndOf(p, r.dvV), dvOp: r.dvOp }
-    }
-    RNumIntr => {
-      return {
-        nxArgs: all(r.nxArgs),
-        nxOp: r.nxOp,
-        nxSel: r.nxSel,
-        nxPrim: r.nxPrim,
-      }
-    }
-    RMakeRec => {
-      return {
-        mrFields: all(r.mrFields),
-        mrLayout: copied(r.mrLayout),
-        mrSrc: [],
-        mrAt: -1,
-        mrRow: -1,
-        mrVariant: false,
-        mrBuiltRow: -1,
-        mrSet: false,
-      }
-    }
-    RGetField => {
-      const call = partCall(p, f, c, "read", r.gfV, r.gfIx, [])
-      if call != null { return call }
-      return {
-        gfV: opndOf(p, r.gfV),
-        gfIx: r.gfIx,
-        gfAt: -1,
-        gfStored: false,
-        gfStr: false,
-        gfShared: false,
-      }
-    }
-    RMakeList => {
-      return {
-        mlElems: all(r.mlElems),
-        mlRow: r.mlRow,
-        mlAt: r.mlAt,
-        mlIter: r.mlIter,
-      }
-    }
-    RListGet => {
-      const call = partCall(p, f, c, "at", r.lgV, 0, [r.lgIx])
-      if call != null { return call }
-      return {
-        lgV: opndOf(p, r.lgV),
-        lgIx: opndOf(p, r.lgIx),
-        lgAt: r.lgAt,
-        lgStored: r.lgStored,
-        lgAgain: r.lgAgain,
-        lgProven: r.lgProven,
-        lgSlots: r.lgSlots,
-      }
-    }
-    RListLen => {
-      const call = partCall(p, f, c, "size", r.llV, 0, [])
-      if call != null { return call }
-      return { llV: opndOf(p, r.llV), llAt: r.llAt }
-    }
-    RListPushMany => {
-      return { pmV: opndOf(p, r.pmV), pmL: opndOf(p, r.pmL), pmRow: r.pmRow }
-    }
-    RListSlice => {
-      return {
-        scV: opndOf(p, r.scV),
-        scArgs: all(r.scArgs),
-        scRecv: r.scRecv,
-        scRow: r.scRow,
-      }
-    }
-    RMapNew => {
-      return r
-    }
-    RMapSet => {
-      return {
-        msLoc: opndOf(p, r.msLoc),
-        msShape: shapeAt(p, c, r.msLoc),
-        msKey: opndOf(p, r.msKey),
-        msVal: opndOf(p, r.msVal),
-        msPark: false,
-      }
-    }
-    RMapEntryRead => {
-      return {
-        meLoc: opndOf(p, r.meLoc),
-        meEntry: opndOf(p, r.meEntry),
-        meShape: shapeAt(p, c, r.meLoc),
-        meNul: r.meNul,
-      }
-    }
-    RMapOp => {
-      return {
-        mpOp: r.mpOp,
-        mpArgs: all(r.mpArgs),
-        mpShape: shapeAt(p, c, r.mpArgs[0]),
-      }
-    }
-    RMapHelperOp => {
-      return {
-        hoOp: r.hoOp,
-        hoShape: shapeAt(p, c, r.hoArgs[0]),
-        hoArgs: all(r.hoArgs),
-        hoHit: r.hoHit,
-      }
-    }
-    RListNew => {
-      return {
-        lnLen: opndOf(p, r.lnLen),
-        lnFill: all(r.lnFill),
-        lnRow: r.lnRow,
-      }
-    }
-    RListCut => {
-      const call = partCall(p, f, c, "cut", r.lkV, 0, [r.lkN])
-      if call != null { return call }
-      return { lkV: opndOf(p, r.lkV), lkN: opndOf(p, r.lkN), lkRow: r.lkRow }
-    }
-    RListCount => {
-      return { ltV: opndOf(p, r.ltV), ltRow: r.ltRow, ltIx: opndOf(p, r.ltIx) }
-    }
-    RListElem => {
-      return {
-        elV: opndOf(p, r.elV),
-        elIx: opndOf(p, r.elIx),
-        elRow: r.elRow,
-        elNul: r.elNul,
-        elTake: r.elTake,
-      }
-    }
-    RListJoin => {
-      return { jnSrcs: all(r.jnSrcs), jnRow: r.jnRow }
-    }
-    RListPush => {
-      const call = partCall(p, f, c, "append", r.lpV, 0, [r.lpX])
-      if call != null { return call }
-      return {
-        lpV: opndOf(p, r.lpV),
-        lpX: opndOf(p, r.lpX),
-        lpRow: r.lpRow,
-        lpAt: r.lpAt,
-      }
-    }
-    RCall => {
-      return {
-        caCallee: p.numbers[c.calls[r.caCallee].key] ?? -1,
-        caArgs: all(r.caArgs),
-        caNever: r.caNever,
-        caEnv: false,
-        caCaps: [],
-        caWb: [],
-        caVia: null,
-      }
-    }
-    RStrOp => {
-      return {
-        soOp: r.soOp,
-        soArgs: all(r.soArgs),
-        soAt: r.soAt,
-        soHoles: [],
-        soGrow: r.soGrow,
-      }
-    }
-    RRawOp => {
-      return {
-        rwOp: r.rwOp,
-        rwHeap: r.rwHeap,
-        rwArgs: all(r.rwArgs),
-        rwImm: r.rwImm,
-      }
-    }
-    RPrint => {
-      return { pnV: opndOf(p, r.pnV), pnKind: r.pnKind, pnFlush: r.pnFlush }
-    }
-    _ => {
-      p.missing = "an operation"
-      return r
-    }
+  const call = match r {
+    RGetField => partCall(p, f, c, "read", r.gfV, r.gfIx, [])
+    RListGet => partCall(p, f, c, "at", r.lgV, 0, [r.lgIx])
+    RListLen => partCall(p, f, c, "size", r.llV, 0, [])
+    RListCut => partCall(p, f, c, "cut", r.lkV, 0, [r.lkN])
+    RListPush => partCall(p, f, c, "append", r.lpV, 0, [r.lpX])
+    _ => null
   }
+  if call != null { return call }
+  const w = irRhsWith(r, { omAt: (o) => opndOf(p, o) })
+  if w is RCall { w.caCallee = p.numbers[c.calls[w.caCallee].key] ?? -1 }
+  if w is RMapSet { w.msShape = shapeAt(p, c, w.msLoc) }
+  if w is RMapEntryRead { w.meShape = shapeAt(p, c, w.meLoc) }
+  if w is RMapOp { w.mpShape = shapeAt(p, c, w.mpArgs[0]) }
+  if w is RMapHelperOp { w.hoShape = shapeAt(p, c, w.hoArgs[0]) }
+  if w == null { p.missing = "an operation" }
+  return w ?? r
 }
 
 // ── the file ────────────────────────────────────────────────────────────────
