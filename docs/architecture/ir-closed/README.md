@@ -158,6 +158,9 @@ member a test names and the failing side's remainder ask it, so a member it cove
 members are all covered passes on its tag alone. A class with a member that is not covered is tested
 by content, against the union of its members' fields, elements or values: `{kind: "a"}` and
 `{kind: "b"}` share a tag, so `kind` decides.
+A list may widen in its box, or be held as any of several types, so its tag tells its layout alone:
+every list type of the layout has one tag (`refArrSlotTag`), each reader takes all of them
+(`compiler/ir_eq.vl:eqArmTags`), and a type test reads the elements.
 
 The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
 literal under its base is compared by value only where the two are stored alike. In a field,
@@ -300,9 +303,7 @@ pair, a fresh copy or a view of a list. Decided elsewhere:
 - A record that carries a function value's id is copied in the unit's body (`recFieldsConvert`), since
   its type holds the id's set, until a function value has one storage.
 - A list lands in the member of a box the checker's types name, its records in the variant they name;
-  two that land apart are refused, unless the tags tell them. A list type has one tag, its row's with a
-  mark for number literals the key hides (`refArrSlotTag`), and lists of one layout are told apart by
-  the plan (`armTagTest`). One held bare as any of several types rides the widest's, until boxed.
+  two that land apart are refused, unless the tags tell them.
 - A record converted where the checker noted no copy is refused where a write could tell (`convSplits`),
   until the checker decides each instance's copies.
 - An instance converts a list to the rep it is delivered at (`listIntoRep`), but copies or views it per

@@ -28,6 +28,7 @@ import { DConv, recHeapOf, repPrim } from "./ir"
 import {
   recRepOneVariant,
   repNamesMember,
+  tagOfTy,
   unionArmOf,
   unionArmOfTy,
 } from "./ir_union"
@@ -46,7 +47,6 @@ import {
   RpPrim,
   armOwnArmsOf,
   boxTagOfTy,
-  hcUnionFlatInto,
   listStoreTy,
   nullBoxTag,
   numStoreTy,
@@ -1039,21 +1039,19 @@ function eqRecTags(r: i32, x: i32): i32[] {
 }
 
 // The box tags a value of member `x` of box rep `r` rides, or none: a record's (`eqRecTags`), or
-// that of each list type the box's unions store at `x`. The first is one stored by its rep's.
+// that of each of the program's list types stored at `x`, since a list may widen in its box. The
+// first is that of the rep's own type.
 export function eqArmTags(r: i32, x: i32): i32[] {
   if eqArmKind(x) == 8 { return eqRecTags(r, x) }
   const own = unionArmOf(r, x)
   if own == null { return [] }
-  const ms: i32[] = []
-  for b, ty in rtByTy {
-    if b == isInnerRep(r) { hcUnionFlatInto([ty], ms) }
+  const out = [own.uaTag]
+  for n, ty in rtByTy {
+    if n == x && repNodeAt(x) is RList && tagOfTy(ty) >= 0 {
+      pushNew(out, [tagOfTy(ty)])
+    }
   }
-  const out: i32[] = []
-  for m in ms {
-    const a = unionArmOfTy(r, m)
-    if a != null && a.uaPayloadRep == x { pushNew(out, [a.uaTag]) }
-  }
-  return if i32ListHas(out, own.uaTag) { [own.uaTag, ...out] } else { [...out, own.uaTag] }
+  return out
 }
 
 // Whether member `x` of side `r`, which some pair meets, is of a kind a union `$eq` reads and, in a
@@ -1291,8 +1289,10 @@ export function isClassesOf(
     } else if !(repNodeAt(repNodeOfTy(m)) is RRecord) {
       const s = eqReadRep(repNodeOfTy(m))
       const a = if repNodeAt(s) is RList { unionArmOf(r, s) } else { null }
-      const own = isBoxTagOf(m, q.ttBase[i])
-      isAdd(out, own, m, m, if a == null { s } else { a.uaPayloadRep })
+      const tags = if a == null { [isBoxTagOf(m, q.ttBase[i])] } else { eqArmTags(r, s) }
+      for t in tags {
+        isAdd(out, t, m, m, if a == null { s } else { a.uaPayloadRep })
+      }
     }
     i = i + 1
   }
