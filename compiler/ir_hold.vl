@@ -1,17 +1,17 @@
 // Reads the header of a list or string once before a loop that cannot change it. Where nothing in a
 // loop may resize a list (`irBce`'s rule, `irWritesOnly`), each list or string its body indexes
-// whose variable, global or field path the loop does not write is copied into a new local before the
+// whose variable, global or field path the loop does not write, and which reads without a trap or a cast
+// (`irReadTotal`), is copied into a new local before the
 // loop, and the reads, stores and lengths inside name that local. The local is held as its header's
 // fields (`irStrViews`), so an access costs no read of the header. It runs last, on every unit:
 // `irBce` and the loop copier have marked and placed the accesses by then. A walk over a list keeps
-// its own header, under the same rule (`xfHoist`).
+// its own header, under the same rule (`xfHeld`).
 import {
   IrFn,
   IrNode,
   OVar,
   Opnd,
   RGetField,
-  RGlobalGet,
   RListGet,
   RListLen,
   RListNew,
@@ -35,11 +35,12 @@ import {
 } from "./ir"
 import { irKeyReset, irKeyWritten, irListKey, irWritesOnly } from "./ir_bce"
 import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
+import { irReadTotal } from "./ir_effect"
 import { i32ListHas, i32ListIndexOf } from "./listutil"
 import { repPrim } from "./ir_reps"
 import { listStoreOf } from "./ir_eq"
 import { repNodeAt } from "./emit_rep"
-import { RList, RRecord } from "./rep_node"
+import { RList } from "./rep_node"
 import { strAccSlotOf } from "./emit_plan_union"
 
 // A receiver an access of the loop reads: its key, the operand first read, whether an index reads it
@@ -120,10 +121,9 @@ function holdLoop(
   }
   const at: i32[] = []
   if safe { accesses(f, id, at, w) }
-  if n is SForIn && n.xfHoist != "none" {
+  if n is SForIn && n.xfMap < 0 && safe {
     const st = listStoreOf(irOpndRep(f, n.xfList), n.xfRow)
-    const view = st != null && st.lsView
-    if !safe || view && w.lwStore { n.xfHoist = "none" }
+    n.xfHeld = st != null && !(st.lsView && w.lwStore)
   }
   if at.length == 0 { return 0 }
   const held: Held[] = []
@@ -183,21 +183,37 @@ function unshared(f: IrFn, d: IrDu, v: i32, id: i32): boolean {
   }
   const a = f.irNodes[defs[0]]
   if !(a is SAssign) || !freshList(f, d, a.asSrc) { return false }
+  if !setBefore(f, d, v, id) { return false }
   const home = irDuParent(d, defs[0])
-  // The statement of the definition's body that holds the loop.
-  let top = id
-  while top >= 0 && irDuParent(d, top) != home { top = irDuParent(d, top) }
-  if top < 0 { return false }
-  const b = if home < 0 { f.irBody } else { bodyHolding(f, home, top) }
-  const at = i32ListIndexOf(b, top)
-  if at < 0 || !(i32ListIndexOf(b, defs[0]) < at) { return false }
+  const b = bodyHolding(f, home, defs[0])
+  const at = i32ListIndexOf(b, stepAt(d, id, home))
   for u in irDuUses(d, v) {
     if ownUse(f.irNodes[u], v) { continue }
-    let t = u
-    while t >= 0 && irDuParent(d, t) != home { t = irDuParent(d, t) }
+    const t = stepAt(d, u, home)
     if t < 0 || i32ListIndexOf(b, t) <= at { return false }
   }
   return true
+}
+
+// Whether a definition of `v` runs before every run of loop `id`: it stands before the loop in a body
+// around it.
+function setBefore(f: IrFn, d: IrDu, v: i32, id: i32): boolean {
+  for s in irDuDefs(d, v) {
+    if s < 0 { continue }
+    const home = irDuParent(d, s)
+    const top = stepAt(d, id, home)
+    if top < 0 { continue }
+    const b = bodyHolding(f, home, s)
+    if i32ListIndexOf(b, s) < i32ListIndexOf(b, top) { return true }
+  }
+  return false
+}
+
+// The statement a body of `home` holds that is or holds `id`, or -1.
+function stepAt(d: IrDu, id: i32, home: i32): i32 {
+  let t = id
+  while t >= 0 && irDuParent(d, t) != home { t = irDuParent(d, t) }
+  return t
 }
 
 // Whether `o` is a temp read once that builds a list.
@@ -226,8 +242,9 @@ function isVar(o: Opnd | null, v: i32): boolean {
   return o is OVar && o.ov == v
 }
 
-// The body of statement `home` that holds `id` itself.
+// The body of statement `home`, or `f`'s own for -1, that holds `id` itself.
 function bodyHolding(f: IrFn, home: i32, id: i32): i32[] {
+  if home < 0 { return f.irBody }
   const bodies: i32[][] = []
   const pos: i32[] = []
   irPushBodies(f, home, bodies, pos)
@@ -270,14 +287,10 @@ function accesses(f: IrFn, id: i32, at: i32[], w: LoopWrites) {
 
 // The receiver whose header access `n` reads, or null for any other statement.
 function recvOf(n: IrNode): Opnd | null {
-  if n is SListSet { return n.lsV }
-  if n is SBoundsCheck { return n.bcV }
-  if !(n is SLet) { return null }
+  const v = if n is SListSet { n.lsV } else if n is SBoundsCheck { n.bcV } else { null }
+  if !(n is SLet) { return v }
   const r = n.lRhs
-  if r is RListGet && !r.lgAgain { return r.lgV }
-  if r is RListLen { return r.llV }
-  if r is RStrOp && r.soOp == "charcode" { return r.soArgs[0] }
-  return null
+  return if r is RListGet && !r.lgAgain { r.lgV } else if r is RListLen { r.llV } else if r is RStrOp && r.soOp == "charcode" { r.soArgs[0] } else { null }
 }
 
 function readsLength(n: IrNode): boolean {
@@ -307,13 +320,15 @@ function heldKey(
     const st = listStoreOf(iv.vRep, f.irListRow[o.ov] ?? -1)
     if st == null || st.lsView && w.lwStore { return -1 }
   }
-  if iv.vKind == "temp" && !pathWithin(f, d, o.ov, id) { return -1 }
+  if !readsBefore(f, d, o.ov, id) { return -1 }
   const k = irListKey(f, d, o)
   return if k < 0 || irKeyWritten(k, w.lwKeys) { -1 } else { k }
 }
 
-// Whether temp `v` reads a global or a path of plain record fields, each read inside loop `id`.
-function pathWithin(f: IrFn, d: IrDu, v: i32, id: i32): boolean {
+// Whether what `v` reads may be read before loop `id` though the loop might not read it: a variable set
+// by then, or a temp that reads a path to one or to a global, each step inside the loop and total
+// (`irReadTotal`). Only a unit may hold a variable nothing set.
+function readsBefore(f: IrFn, d: IrDu, v: i32, id: i32): boolean {
   let at = v
   while f.irVars[at].vKind == "temp" {
     const defs = irDuDefs(d, at)
@@ -323,13 +338,13 @@ function pathWithin(f: IrFn, d: IrDu, v: i32, id: i32): boolean {
     const n = f.irNodes[defs[0]]
     if p != id || !(n is SLet) { return false }
     const r = n.lRhs
-    if r is RGlobalGet { return true }
-    if !(r is RGetField) { return false }
+    if !irReadTotal(f, r, f.irVars[at].vRep) { return false }
+    if !(r is RGetField) { return true }
     const o = r.gfV
-    if !(o is OVar) || !(repNodeAt(irOpndRep(f, o)) is RRecord) { return false }
+    if !(o is OVar) { return false }
     at = o.ov
   }
-  return true
+  return !f.irUnit || f.irVars[at].vKind == "param" || setBefore(f, d, at, id)
 }
 
 // Writes into `out` a new local holding what `o` reads, its path read again there; answers the local.

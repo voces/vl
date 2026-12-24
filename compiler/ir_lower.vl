@@ -244,7 +244,6 @@ import {
   pushFieldStorage,
   recBoxNew,
   refViewLenFn,
-  refViewSyncFn,
   sharedFieldArmCast,
   sharedRecvSlotGet,
   sinkBoxNew,
@@ -771,7 +770,6 @@ import {
   nulVariantFieldPlain,
   numUnionStashSlot,
   refViewGetFn,
-  refViewMay,
   sharedArmModeOf,
   sharedArmNullOf,
   sharedArmRefTag,
@@ -787,7 +785,6 @@ import {
   strSiteArmMint,
   structFieldAt,
   structFieldPlain,
-  svDstOfKind,
   unionFieldNarrowUnboxOf,
   unionMemberTags,
   variantFieldPlain,
@@ -863,7 +860,6 @@ import {
   gHelpAsFail,
   gHelpSvGet,
   gHelpSvLen,
-  gHelpSvSync,
   gImports,
   gMapDeletes,
   gPromoOk,
@@ -4906,7 +4902,10 @@ export function listSliceTail(h: i32[], end: boolean): i32 {
 
 // `RGlobalGet`: the global's read, then the recover its consumer owes.
 function globalGetRhs(r: RGlobalGet) {
-  if r.ggSym < -1 { return fbGlobalGet(-2 - r.ggSym) }
+  if r.ggSym < -1 {
+    lwNnElideNow = false
+    return fbGlobalGet(-2 - r.ggSym)
+  }
   // A receiver its `struct.get` reads next needs no recover: the read traps on null as the
   // recover would (`getField`). The writer checks the `struct.get` does follow.
   if lwNnElideNow {
@@ -4975,7 +4974,7 @@ function forIn(n: SForIn, pending: i32[]) {
   fbBlock(64)
   lwFrames.push(n.xfBrk)
   const marks = lwMarkLog.length
-  if n.xfHoist == "unroll" && repPrim(varRepOf(n.xfVar)) != "null" {
+  if n.xfHeld && n.xfCopies && repPrim(varRepOf(n.xfVar)) != "null" {
     walkCopies(n, w, cont, marks)
   }
   fbLoop(64)
@@ -5077,26 +5076,16 @@ function walkOpen(n: SForIn, v: i32, cs: i32, pending: i32[]): Walk | null {
       walkStrOpen(w)
       return w
     }
-    const ln = repNodeAt(lr)
-    if n.xfRow >= 0 {
-      w.wkRow = n.xfRow
-      w.wkHdrTy = rlWrapIdx[n.xfRow]
-      w.wkArr = rlBackIdx[n.xfRow]
-      if refViewMay(n.xfRow) {
-        w.wkRv = n.xfRow
-        fbCall(refViewSyncFn(n.xfRow))
-      }
-    } else {
-      const hs = listRepHeaps(lr)
-      if hs.length != 2 { return null }
-      w.wkHdrTy = hs[0]
-      w.wkArr = hs[1]
-      const p = if ln is RList { repPrim(ln.rlsElem) } else { null }
-      w.wkSv = if p == "f64" { svDstOfKind("f64") } else if p == "i64" { svDstOfKind("i64") } else { -1 }
-      if w.wkSv >= 0 { fbCall(gHelpSvSync[w.wkSv]) }
-    }
+    const st = listStoreOf(lr, n.xfRow)
+    if st == null { return null }
+    w.wkRow = n.xfRow
+    w.wkHdrTy = st.lsWrap
+    w.wkArr = st.lsBack
+    w.wkSv = st.lsKind
+    if st.lsView && st.lsKind < 0 { w.wkRv = n.xfRow }
+    if st.lsSync >= 0 { fbCall(st.lsSync) }
     fbLocalSet(w.wkHdr)
-    if n.xfHoist != "none" {
+    if n.xfHeld {
       w.wkSv = -1
       w.wkRv = -1
       const back = heapStashSlot(w.wkArr)
@@ -5459,18 +5448,11 @@ function listCount(r: RListCount) {
 
 // The length of list `v` of row `row`; one that may be a view is brought up to date first.
 function listLength(v: Opnd, row: i32) {
-  const h = listHeapsAt(row, opRepOf(v))
-  if h.length != 2 { return irLMiss("list length storage") }
+  const st = listStoreOf(opRepOf(v), row)
+  if st == null { return irLMiss("list length storage") }
   irLOpnd(v)
-  if row >= 0 {
-    if refViewMay(row) { fbCall(refViewSyncFn(row)) }
-  } else {
-    const ln = repNodeAt(opRepOf(v))
-    const p = if ln is RList { repPrim(ln.rlsElem) } else { null }
-    const d = if p == "f64" { svDstOfKind("f64") } else if p == "i64" { svDstOfKind("i64") } else { -1 }
-    if d >= 0 { fbCall(gHelpSvSync[d]) }
-  }
-  return fbStructGet(h[0], 1)
+  if st.lsSync >= 0 { fbCall(st.lsSync) }
+  return fbStructGet(st.lsWrap, 1)
 }
 
 // `RMapHelperOp`: the operands in order, then the shape's helper for the op; a find is tested
