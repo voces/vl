@@ -177,6 +177,8 @@ slot its values are read into is given too, and a record brings the slots inside
 
 ## How it is checked
 
+- `scripts/both-cores.vl` runs every program of the repository on the core and grades it by what the
+  program declares. The gate row `both cores` holds `scripts/both-cores/right.txt`.
 - `tests/vl/core/` has a test for each rule, with the spec's own examples.
 - `tests/vl/core/laws.test.vl` holds these laws on random types, recursive ones included: one type
   spelled two ways has one key in two tables; what goes in two steps goes in one; a join takes each
