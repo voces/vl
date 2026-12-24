@@ -54,10 +54,7 @@ refused where the declared type does not fit it
 (`compiler/check_narrow_flow.vl:narListDeliveryErr`). Where no type is written, in an un-annotated
 binding, result or first store, each place is asked for at its declared type before it is checked
 (`compiler/check_narrow_flow.vl:narAskDeclared`), so the joins and literals around it are typed over
-that type. A delivery's list may still answer by its live element key
-(`compiler/check_narrow_flow.vl:narListSlotDecl`). A loop variable, a place read back out of a
-literal or through a method, a type parameter's place and an open list's first element are not
-asked about, and are delivered at the narrowed type.
+that type.
 
 **Captures.** A nested function that may run outside the call that makes it, by being
 returned, stored or handed on, loses every captured path narrowing
@@ -95,8 +92,10 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
 - **Producer** of the capture loss: `compiler/check_narrow_flow.vl:crPathCaptureLost`; its
   readers are `compiler/check_narrow_flow.vl:crCaptureLosesNarrowing` and
   `compiler/check_narrow_paths.vl:crNoteLostName` (the note).
+- **Producer** of a narrowed place's declared type: `compiler/check_narrow_flow.vl:narWideDecl`;
+  its readers are `compiler/check_narrow_flow.vl:narListDeliveryErr` and
+  `compiler/check_narrow_flow.vl:narDeclaredRead`.
 - **Readers** (consume it): `compiler/check_narrow_flow.vl:callMayWrite` (the narrowing kill);
-  `compiler/check_narrow_flow.vl:narListDeliveryErr` (narrowed deliveries);
   `compiler/check_program.vl:checkInitOrder` (may an initializer move, from the row); `compiler/ir_dce.vl:irDce`,
   `compiler/ir_bce.vl:irBce` and the other IR passes (what may be deleted or moved).
 
@@ -122,13 +121,18 @@ the known cases (`tests/cases/known/`).
 ## Prevents by construction
 
 A narrowing outliving a write that invalidates it (a wrong value), an initializer moved above a
-change it makes or runs (a wrong value), and a narrowing dying at a call
+change it makes or runs (a wrong value), a narrowed value handed on at a type a later write through
+its declared type can break (a wrong value), and a narrowing dying at a call
 that cannot touch it (a refusal of a correct program).
 
 ## Status
 
 Partial. Summaries exist and the kill asks them; they are coarse where function values are
-involved, and the delivery check does not ask them. A `?.` call has an unknown callee, so it ends
+involved. A loop variable, a place read back out of a literal or through a method, a type
+parameter's place and an open list's first element are delivered at their narrowed type; asking
+`narWideDecl` for them removes the gap. A delivered list still has a second answer by its live
+element key (`compiler/check_narrow_flow.vl:narListSlotDecl`), which goes once `narWideDecl` keeps
+the levels a test covered. A `?.` call has an unknown callee, so it ends
 every narrowing of a path. A narrowing of a module `let` in a top-level statement outlives a write
 reached through a method call or a user operator. A built-in operator in a called function
 counts as every user operator of its symbol. Two `.` calls have no recorded rung to read, and are charged with the one

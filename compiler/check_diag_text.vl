@@ -8,16 +8,19 @@ import {
   BinExpr,
   Call,
   CharLit,
+  FuncDecl,
   Ident,
   Index,
   LetDecl,
   Member,
   P,
+  Paren,
   StrLit,
   TypeRef,
   callHasTyArgs,
   i32ToStr,
   nodeAt,
+  nodeChildren,
   ufcsModOfNode,
   unwrapParen,
 } from "./ast"
@@ -43,6 +46,9 @@ import {
   tyToStr,
 } from "./check_types"
 import { placeKeyOf, subscriptKeyTextOf } from "./check_places"
+import { NAR_READ_LIST, narListDeclReads } from "./check_core_state"
+import { nodeTyOf } from "./check_node_tys"
+import { identDeclOf } from "./symbols"
 import { nodeLineOf } from "./check_capture_loss"
 import { foreignGenericHead } from "./check_suggest"
 import { isStringTy, isVoidTy, primNameOf } from "./tyquery"
@@ -358,6 +364,43 @@ export function recCopyLitText(dst: i32, root: string): string {
 function elemClassIsNumeric(ty: i32): boolean {
   const c = elemStoreClassOf(ty)
   return c == ESC_I32 || c == ESC_I64 || c == ESC_F32 || c == ESC_F64
+}
+
+// The clause a refusal at `at` ends with where it reads an un-annotated binding, or a part of one,
+// that took the declared type of a place `is` narrowed (spec N1.2); "" for none.
+export function declaredBindNote(at: i32): string {
+  if at < 0 || at >= P.nodes.length { return "" }
+  const n = nodeAt(at)
+  if n is BinExpr {
+    const l = declaredBindNote(n.binLeft)
+    return if l != "" { l } else { declaredBindNote(n.binRight) }
+  }
+  if n is Member { return declaredBindNote(n.memObj) }
+  if n is Index { return declaredBindNote(n.idxArr) }
+  if n is Paren { return declaredBindNote(n.parInner) }
+  if !(n is Ident) { return "" }
+  const d = identDeclOf(at)
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { n }
+  if !(dn is LetDecl) || dn.letType >= 0 || dn.letInit < 0 { return "" }
+  const todo: i32[] = [dn.letInit]
+  while todo.length > 0 {
+    const ix = todo.pop() ?? -1
+    if ix >= 0 && ix < P.nodes.length && !(nodeAt(ix) is FuncDecl) {
+      if (narListDeclReads[ix] ?? 0) >= NAR_READ_LIST {
+        return " — `"
+          + n.identName
+          + "` takes the declared type of `"
+          + placeKeyOf(ix)
+          + "`, "
+          + tyToStr(nodeTyOf(ix))
+          + ": `is` narrows only the reads of `"
+          + placeKeyOf(ix)
+          + "` itself"
+      }
+      for k in nodeChildren(ix) { todo.push(k) }
+    }
+  }
+  return ""
 }
 
 // The clause naming delivery `at` that a refusal raised elsewhere ends with, "" for none.

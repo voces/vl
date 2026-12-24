@@ -193,6 +193,7 @@ import { mkDerivedHole } from "./check_coal"
 import {
   NAR_READ_ASKED,
   NAR_READ_CONCAT,
+  NAR_READ_DECL,
   NAR_READ_LIST,
   ambientCtorCalls,
   arrayCtorNote,
@@ -4691,10 +4692,10 @@ export function narDeclaredRead(ix: i32, t: i32): i32 {
   if as == 0 || t < 0 || as == NAR_READ_CONCAT && !narHoldsShared(t) {
     return t
   }
-  const decl = narWideDecl(ix)
+  const decl = narWideDeclAt(ix, t, true)
   if decl < 0 { return t }
-  if narContentTy(nonNullTy(decl)) >= 0 { narListDeclReads[ix] = NAR_READ_LIST }
-  nodeTySetGrow(ix, decl)
+  narListDeclReads[ix] = if narContentTy(nonNullTy(decl)) >= 0 { NAR_READ_LIST } else { NAR_READ_DECL }
+  if !inferQuiet { nodeTySetGrow(ix, decl) }
   return decl
 }
 
@@ -4797,11 +4798,18 @@ function narFieldFactContractErr(
 }
 
 // The declared type of the place read whole at `ix` where an `is` test narrowed it to a record,
-// list or map it fits by its contents alone, or -1. A record's own live test decides first; a
-// read whose test's arm has closed is judged by the two types recorded for it.
+// list or map it fits by its contents alone, or -1. A read whose test's arm may have closed is
+// judged by the two types recorded for it.
 function narWideDecl(ix: i32): i32 {
+  return narWideDeclAt(ix, nodeTyOf(ix), false)
+}
+
+// `narWideDecl` of the read `ix` typed `nt`. Where `live`, the read is being checked, and the
+// narrowings in force answer, since a pass that infers records nothing.
+function narWideDeclAt(ix: i32, nt: i32, live: boolean): i32 {
   const n = nodeAt(ix)
-  if !(n is Ident || n is Member || n is Index) { return -1 }
+  if !(n is Ident || n is Member || n is Index) || nt < 0 { return -1 }
+  let decl = -1
   if n is Ident {
     // A minted check only reads the arm it takes out of its own `$rf` copy.
     if n.identName.startsWith("$rf") { return -1 }
@@ -4809,11 +4817,17 @@ function narWideDecl(ix: i32): i32 {
     if s >= 0 && narRecFitLive(s, n.identName) {
       return identStoreTyOf(ix, n.identName)
     }
+    // A record's fields are entered at its test, so a live name with none fits as declared.
+    if live {
+      if tyAt(nt) is TyObj { return -1 }
+      decl = identStoreTyOf(ix, n.identName)
+    }
+  } else if live && npKeys.length > 0 {
+    decl = placeReadStoreTy(ix)
   }
-  const nt = nodeTyOf(ix)
-  if nt < 0 { return -1 }
-  const decl = narrowedFromTyOf(ix)
-  const test = narrowedTestOf(ix)
+  let test = if live { isTestLiveOf(placeAt(ix), nt) } else { -1 }
+  if decl < 0 { decl = narrowedFromTyOf(ix) }
+  if test < 0 { test = narrowedTestOf(ix) }
   // A test that rebuilt the place reads a copy, which is the reader's own.
   if decl >= 0
     && test >= 0
@@ -4823,7 +4837,16 @@ function narWideDecl(ix: i32): i32 {
     if narStoredWider(narRecArms(decl), nt) { return decl }
   }
   // A field, element or value of a place so narrowed is declared as the place is.
-  const up = if n is Member { narWideDecl(unwrapParen(n.memObj)) } else if n is Index { narWideDecl(unwrapParen(n.idxArr)) } else { -1 }
+  if n is Ident { return -1 }
+  const recv = unwrapParen(
+    if n is Member { n.memObj } else if n is Index { n.idxArr } else { -1 },
+  )
+  const none: i32[] = []
+  const up = narWideDeclAt(
+    recv,
+    if live { placeCurTy(recv, none, none) } else { nodeTyOf(recv) },
+    live,
+  )
   if up < 0 { return -1 }
   for m in narRecArms(up) {
     const pt = if n is Member { tyFieldTyOf(m, n.memProp) } else { narContentTy(m) }
@@ -6873,7 +6896,7 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
         const copyArm = jwSiteArmOf(condIx)
         if copyArm >= 0 { narCopyNote(placeOf(isPl), isThenTy, copyArm) }
         // A list-union rewrite's arm reads are typed per arm by its override, not by this test.
-        if !inferQuiet && !elabCapLive() && c != IST_LU {
+        if !elabCapLive() && c != IST_LU {
           isTestLiveNote(placeOf(isPl), isThenTy, condIx)
         }
       }
