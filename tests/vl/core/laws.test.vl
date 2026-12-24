@@ -20,6 +20,7 @@ import {
   typeAt,
 } from "../../../compiler/core/table"
 import {
+  erased,
   membersOf,
   same,
   shapeOf,
@@ -77,6 +78,7 @@ import {
   Broken,
   Layouts,
   Puts,
+  armAt,
   brokenBy,
   dependsOnProgram,
   layoutsOf,
@@ -718,8 +720,64 @@ it(
         all.push(writtenUnion(ts, [a, b]))
         all.push(writtenUnion(ts, [b, NULL]))
       }
+      // Members that only a function type tells apart, bare and inside a record or a list.
+      const funcs = [
+        funcOf(ts, [I32], [false], I32),
+        funcOf(ts, [STR], [false], I32),
+        funcOf(ts, [F64], [false], I32),
+        known(ts, 0),
+      ]
+      for _i in 0 until 6 {
+        const ms: i32[] = []
+        for f in funcs {
+          const m = r.nextBelow(4)
+          if m == 1 { ms.push(f) }
+          if m == 2 {
+            ms.push(recordOf(ts, [{ name: "f", ty: f, readonly_: false }]))
+          }
+          if m == 3 { ms.push(listOf(ts, f, r.nextBelow(2) == 0)) }
+        }
+        if r.nextBelow(3) == 0 { ms.push(NULL) }
+        if r.nextBelow(3) == 0 { ms.push(all[r.nextBelow(all.length)]) }
+        if ms.length > 0 {
+          const u = writtenUnion(ts, ms)
+          all.push(u)
+          if r.nextBelow(2) == 0 {
+            const brand = newtypeOf(ts, "m#N\{all.length}", [])
+            setBody(ts, brand, u)
+            all.push(brand)
+          }
+        }
+      }
       for ls in [layoutsOf(ts, []), layoutsOf(ts, [randomLog(r, ts, all)])] {
         for t in all {
+          const what = "seed \{seed}: \{showType(ts, t)}"
+          const slot = slotStorageOf(ts, ls, t)
+          // A part of a container is stored as a slot of its type is, and a value read from one too.
+          const list = repAt(ls, storageOf(ts, ls, listOf(ts, t, false)))
+          holds(
+            list is RList && list.rlsElem == slot,
+            "\{what} is stored another way in a list",
+          )
+          holds(
+            storageOf(ts, ls, heldAt(ts, t)) == slot,
+            "\{what} is stored another way when read from a slot",
+          )
+          holds(
+            erased(ts, erased(ts, t)) == erased(ts, t),
+            "\{what} is erased twice",
+          )
+          const ms = membersOf(ts, t)
+          const at = ms
+            .filter((m) => slotKind(ts, m) != "box")
+            .map((m) => armAt(ts, ls, t, m))
+          const box = repAt(ls, slot)
+          if box is RBox && ms.length > 1 {
+            holds(
+              at.every((k) => k >= 0 && k < box.rbArms.length),
+              "\{what} has a member with no arm",
+            )
+          }
           const kind = repKind(ts, ls, slotStorageOf(ts, ls, t))
           holds(
             kind == slotKind(ts, t),

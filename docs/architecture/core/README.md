@@ -16,6 +16,7 @@ don't change when another module does.
 - A module whose check changes because an unrelated module stores a record somewhere.
 - Two spellings of one type that are told apart, or two answers to "does this fit".
 - A type question on recursive types that never ends.
+- A layout, or a round of the walk, that changes because a function type did.
 
 ## Interface
 
@@ -117,10 +118,16 @@ member it is filed under.
 its layout never depends on a function type, and a call branches on the number. A slot that nobody
 typed holds the set of `known` functions put there. A value of a written function type stays that
 type beside them. A known function, or a container of them, stands at a written type `F` as it is,
-and reads through that name give an `F`. It is `guarded`: `brokenBy` lets a function of the set be
-written through that name, and nothing wider. A value of one written type at another is wrapped.
-`erased` drops function types from every layout. Members of a union that only those types tell apart
-become numbered arms, so the box still says which one it holds.
+and reads through that name give an `F`. Where both names may write the container it is `guarded`:
+`brokenBy` lets a function of the set be written through that name, and nothing wider. A value of
+one written type at another is wrapped.
+
+`erased` drops function types from every layout, in two steps: first everything but the function
+types, then those. Members of a union that are stored alike once the function types are gone form a
+group, and each gets a numbered arm, in content order, so the box says which one it holds. A number
+means a type only within its group. So a value is read where it is stored only by a place whose
+group has the same members (`armsAgree`): `(F | G)[]` is a `readonly (F | G | string)[]` as it is,
+and never a `readonly (F | G | H)[]`. `armAt` is the one way from a member to its arm in the box.
 
 A module's writes are judged by its own log and the logs of what it imports, at any depth
 ([M7.1](../../spec/modules.md#m7-1)). A module it can't reach never refuses it. Where only an
@@ -210,6 +217,11 @@ slot its values are read into is given too, and a record brings the slots inside
 - A join of a join can keep a member that one join of all the arms merges, as `1` beside `i64`. The
   code that asks gathers the arms first.
 - `checked` needs code for the look at the layout, which no walk emits.
+- Two records that differ only in the type of a function field have one layout, so the look that
+  `checked` asks for can't tell a hidden `f: F` from a hidden `f: G`. The code for it has to ask
+  whether the function's number stands at the type, or the closed logs have to refuse the delivery.
+- `rivals` takes a known function and a written type for different fields, so `{f: k}[]` at a
+  `readonly ({f: k} | {f: F})[]` is not `guarded`. `brokenBy` still finds the write.
 - `Types.knownFits` says whether a declared function fits a function type. Its answer has to be
   final at the first question, also for a function that asks about itself while its body is walked,
   since every answer is kept, those about unions that hold the function too.

@@ -740,7 +740,11 @@ export function writtenMembers(ts: Types, t: i32): i32[] {
 function addWritten(ts: Types, t: i32, open: i32[], out: i32[]) {
   if open.includes(t) { return }
   let at = t
-  while sortOf(ts, at) == "alias" { at = ts.bodies[at] }
+  const names: i32[] = []
+  while sortOf(ts, at) == "alias" && !names.includes(at) {
+    names.push(at)
+    at = ts.bodies[at]
+  }
   if sortOf(ts, at) == "union" {
     for m in typeAt(ts, at).kids { addWritten(ts, m, open.concat([t]), out) }
   } else if !out.includes(t) {
@@ -850,8 +854,13 @@ function declName(key: string): string {
 // that only their function types tell apart are stored alike and called differently, so each is an
 // `arm` with a number of its own: a layout depends on how many there are, never on a function type.
 export function erased(ts: Types, t: i32): i32 {
-  const told = rewrite(ts, ts.told, "told", t, (s) => tellOne(ts, s))
-  return rewrite(ts, ts.erasures, "erased", told, (s) => eraseOne(ts, s))
+  return rewrite(ts, ts.erasures, "erased", told(ts, t), (s) => eraseOne(ts, s))
+}
+
+// `t` erased but for its function types. `erased` then makes the arms, and leaves a type that it
+// made as it is.
+function told(ts: Types, t: i32): i32 {
+  return rewrite(ts, ts.told, "told", t, (s) => tellOne(ts, s))
 }
 
 // The layout of a value whose own type is erased shape `s`: the mark says who may write it, not
@@ -867,8 +876,8 @@ export function ownLayout(ts: Types, s: i32): i32 {
   )
 }
 
-// What is erased but the functions. A written function type is named by its content and has no parts,
-// and the known functions are one type, since the object says which it is.
+// A written function type is named by its content and has no parts, and the known functions are one
+// type, since the object says which it is.
 function tellOne(ts: Types, s: i32): i32 {
   const n = typeAt(ts, s)
   return match n.form {
@@ -876,9 +885,14 @@ function tellOne(ts: Types, s: i32): i32 {
     "new" => tellOne(ts, structure(ts, baseOf(ts, s)))
     "seen" | "proved" => tellOne(ts, structure(ts, n.kids[0]))
     "func" => node(ts, "known", "is " + typeKey(ts, s), [], [], [])
-    "known" => functionObject(ts)
+    "known" => if isErasure(n.name) { s } else { functionObject(ts) }
     "prim" | "numeral" | "list" | "map" | "set" | "record" | "held" | "union" | "alias" | "knot" => s
   }
+}
+
+// Whether a `known` node of this name is made by erasure, and is no function of the program.
+function isErasure(name: string): boolean {
+  return name == "" || name.startsWith("is ") || name.startsWith("arm ")
 }
 
 // The erased type of every function.
@@ -889,36 +903,111 @@ export function functionObject(ts: Types): i32 {
 function eraseOne(ts: Types, s: i32): i32 {
   const n = typeAt(ts, s)
   if n.form == "known" && n.name.startsWith("is ") { return functionObject(ts) }
-  if n.form != "union" { return s }
-  const tolds = n.kids.map((m) => laidOut(ts, m))
-  const looses = tolds.map(
-    (m) => rewrite(ts, ts.looses, "loose", m, (p) => looseOne(ts, p)),
-  )
+  if n.form != "union" || n.kids.some((m) => armName(ts, m) != "") { return s }
+  const groups = groupsOf(ts, s)
   return node(
     ts,
     "union",
     "",
     [],
     [],
-    n.kids.mapIndexed((m, i) => {
-      // The members stored as this one is, each once.
-      const alike: i32[] = []
-      for l, k in looses {
-        if l == looses[i] && !alike.includes(tolds[k]) { alike.push(tolds[k]) }
-      }
-      return if alike.length == 1 { m } else { armOf(ts, "arm " + intText(alike.indexOf(tolds[i])), m) }
+    toldMembers(ts, s).map((m) => {
+      const own = laidOut(ts, m)
+      const alike = groups[loose(ts, own)] ?? []
+      return if alike.length == 1 { m } else { armOf(ts, armLabel(alike.indexOf(own)), m) }
     }),
   )
+}
+
+// The members of told type `s` that are stored alike, by what they are stored as, in content order.
+// A place that reads a value where it is stored agrees with it on each group that needs arms.
+function groupsOf(ts: Types, s: i32): {[i32]: i32[]} {
+  const had = ts.armGroups[s]
+  if had != null { return had }
+  const groups: {[i32]: i32[]} = Map()
+  const met: {[i32]: boolean} = Map()
+  for m in toldMembers(ts, s) {
+    const own = laidOut(ts, m)
+    if met.has(own) { continue }
+    met[own] = true
+    const l = loose(ts, own)
+    const g = groups[l]
+    if g == null { groups[l] = [own] } else { g.push(own) }
+  }
+  for l in groups {
+    const g = groups[l] ?? []
+    if g.length > 1 { g.orderBy((a, b) => compareShapes(ts, a, b) < 0) }
+  }
+  ts.armGroups[s] = groups
+  return groups
+}
+
+// The members of told type `s`. A value read from a slot of a union is one read from a slot of a
+// member, so that it has the arms the slot has.
+function toldMembers(ts: Types, s: i32): i32[] {
+  const n = typeAt(ts, s)
+  if n.form != "union" { return [s] }
+  const out: i32[] = []
+  for m in n.kids {
+    const h = typeAt(ts, m)
+    const inner = if h.form == "held" { typeAt(ts, structure(ts, h.kids[0])) } else { h }
+    if h.form == "held" && inner.form == "union" {
+      for k in inner.kids { out.push(node(ts, "held", "", [], [], [k])) }
+    } else {
+      out.push(m)
+    }
+  }
+  return out
+}
+
+// Whether a value of type `a` can be read as a `b` where it is stored, as far as arms go: members
+// that only function types tell apart are the same ones on both sides, so a number means one type.
+export function armsAgree(ts: Types, a: i32, b: i32): boolean {
+  const from = groupsOf(ts, structure(ts, told(ts, a)))
+  const to = groupsOf(ts, structure(ts, told(ts, b)))
+  for l in from {
+    const x = from[l] ?? []
+    const y = to[l]
+    if y == null || x.length == 1 && y.length == 1 { continue }
+    if x.length != y.length { return false }
+    for m, i in x {
+      if y[i] != m { return false }
+    }
+  }
+  return true
+}
+
+// The number of the arm that member `m` of `t` is stored in, or -1 where its type alone tells it.
+export function armNumber(ts: Types, t: i32, m: i32): i32 {
+  const own = laidOut(ts, structure(ts, told(ts, m)))
+  const alike = groupsOf(ts, structure(ts, told(ts, t)))[loose(ts, own)] ?? []
+  return if alike.length < 2 { -1 } else { alike.indexOf(own) }
+}
+
+// The name of arm `k`, which orders as its number does.
+export function armLabel(k: i32): string {
+  let digits = intText(k)
+  while digits.length < 6 { digits = "0" + digits }
+  return "arm " + digits
 }
 
 // The layout of union member `m`, or of what a slot of that type gives back.
 function laidOut(ts: Types, m: i32): i32 {
   const n = typeAt(ts, m)
-  return ownLayout(ts, if n.form == "held" { n.kids[0] } else { m })
+  return shapeOf(
+    ts,
+    ownLayout(ts, if n.form == "held" { n.kids[0] } else { m }),
+  )
+}
+
+// Told type `m` with every function one type.
+function loose(ts: Types, m: i32): i32 {
+  return rewrite(ts, ts.looses, "loose", m, (p) => looseOne(ts, p))
 }
 
 function looseOne(ts: Types, s: i32): i32 {
-  return if sortOf(ts, s) == "known" { functionObject(ts) } else { s }
+  const n = typeAt(ts, s)
+  return if n.form == "known" && n.name.startsWith("is ") { functionObject(ts) } else { s }
 }
 
 // Member `m` of an erased union as arm `name`, or `m` alone for "".
@@ -929,7 +1018,7 @@ export function armOf(ts: Types, name: string, m: i32): i32 {
 // The name of arm `m` of an erased union, or "" where its type alone tells it apart.
 export function armName(ts: Types, m: i32): string {
   const n = typeAt(ts, m)
-  return if n.form == "known" { n.name } else { "" }
+  return if n.form == "known" && n.name.startsWith("arm ") { n.name } else { "" }
 }
 
 // What arm `m` of an erased union holds.

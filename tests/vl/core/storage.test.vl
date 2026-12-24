@@ -13,11 +13,13 @@ import {
   Types,
   VOID,
   newTypes,
+  orderedBy,
   setBody,
   sortOf,
   typeAt,
 } from "../../../compiler/core/table"
 import {
+  armNumber,
   baseOf,
   membersOf,
   same,
@@ -48,6 +50,7 @@ import { elementOf, fieldOf, join, split } from "../../../compiler/core/joins"
 import {
   Layouts,
   Puts,
+  armAt,
   brokenBy,
   dependsOnProgram,
   layoutsOf,
@@ -262,6 +265,88 @@ it(
       7,
     )
     expect(brokenBy(ts, ls, at, "f", toInt)?.place?.at).toEqual(7)
+  },
+)
+
+it("a value read where it is stored has the arms its place has", () => {
+  const ts = newTypes()
+  ts.knownFits = (_k, _f) => true
+  const f = funcOf(ts, [I32], [false], I32)
+  const g = funcOf(ts, [STR], [false], I32)
+  const h = funcOf(ts, [F64], [false], I32)
+  const k = knownFunc(ts, "m#k", [])
+  const one = (t: i32) => rec(ts, ["f"], [t])
+  const how = (from: i32, to: i32) => deliver(ts, from, to, false).how
+  const lists = (ms: i32[], ro: boolean) => listOf(ts, writtenUnion(ts, ms), ro)
+  // A number in the box means a type only among the same members.
+  expect(how(lists([f, g], false), lists([f, g, h], true))).toEqual("refused")
+  expect(how(lists([I32, f], false), lists([I32, f, g], true))).toEqual(
+    "refused",
+  )
+  expect(how(lists([one(f)], false), lists([one(f), one(g)], true))).toEqual(
+    "refused",
+  )
+  expect(how(lists([one(k)], false), lists([one(f), one(k)], true))).toEqual(
+    "refused",
+  )
+  expect(
+    how(
+      lists([one(lists([f], false))], false),
+      lists([one(lists([f, g], true))], true),
+    ),
+  ).toEqual(
+    "refused",
+  )
+  expect(how(lists([f, g], false), lists([f, g, STR], true))).toEqual("asIs")
+  expect(how(lists([k], false), lists([f], false))).toEqual("asIs")
+  // A mark that only says who may write changes no number.
+  const own = writtenUnion(ts, [listOf(ts, g, false), listOf(ts, f, false)])
+  const marked = writtenUnion(ts, [listOf(ts, g, true), listOf(ts, f, false)])
+  expect(how(listOf(ts, own, false), listOf(ts, marked, true))).toEqual("asIs")
+  expect(armNumber(ts, own, listOf(ts, g, false))).toEqual(
+    armNumber(ts, marked, listOf(ts, g, true)),
+  )
+  // `null` alone is no function.
+  expect(how(listOf(ts, NULL, false), lists([I32, NULL], false))).toEqual(
+    "refused",
+  )
+  expect(how(listOf(ts, NULL, false), lists([f, NULL], false))).toEqual(
+    "refused",
+  )
+})
+
+it(
+  "each member of a box of functions has its arm, in the order of its number",
+  () => {
+    const ts = newTypes()
+    const ms: i32[] = []
+    for i in 0 until 12 {
+      ms.push(funcOf(ts, ms.map((_m) => I32), ms.map((_m) => false), I32))
+    }
+    const u = writtenUnion(ts, [...ms, STR, NULL])
+    const ls = layoutsOf(ts, [])
+    const box = repAt(ls, slotStorageOf(ts, ls, u))
+    expect(if box is RBox { box.rbArms.length } else { -1 }).toEqual(14)
+    const byNumber = ms.orderedBy(
+      (a, b) => armNumber(ts, u, a) < armNumber(ts, u, b),
+    )
+    const at = byNumber.map((m) => armAt(ts, ls, u, m))
+    for k, i in at {
+      if i > 0 { expect(k).toEqual(at[i - 1] + 1) }
+    }
+    expect(armNumber(ts, u, STR)).toEqual(-1)
+    expect(
+      at.includes(armAt(ts, ls, u, STR)) || at.includes(armAt(ts, ls, u, NULL)),
+    ).toEqual(
+      false,
+    )
+    // The box is not the type of one function.
+    expect(
+      repType(ls, slotStorageOf(ts, ls, writtenUnion(ts, [ms[0], ms[1]])))
+        != repType(ls, storageOf(ts, ls, ms[0])),
+    ).toEqual(
+      true,
+    )
   },
 )
 
