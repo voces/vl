@@ -124,24 +124,30 @@ and reads through that name give an `F`. Where both names may write the containe
 `brokenBy` lets a function of the set be written through that name, and nothing wider. A value of
 one written type at another is wrapped.
 
-`erased` drops function types from every layout, in two steps: first everything but the function
-types, then those. Members of a union that are stored alike once function types and marks are gone
-form a group (`shapes.vl:groupsOf`, the one place that says so), and each gets a numbered arm, in
-content order, so the box says which one it holds. The box keeps the order of its arms, and `armAt`
-reads a member's place from it; it has none for a type that is no member, or that is a box itself.
+`erased` drops function types from every layout, in two steps: first nominal types and views, then
+function types and literals. Members of a union that are alike once function types and marks are
+gone form a group (`shapes.vl:groupsOf`, the one place that says so), and each gets a numbered arm,
+in content order, so the box says which one it holds. A literal counts: `{t: "a", f: F}` and
+`{t: "b", f: G}` are told apart by a look at `t`, form no group, and are one layout with no box. The
+box keeps the order of its arms, and `armAt` reads a member's place from it; it has none for a box
+that is a member, or for a type that is stored as no member is.
 
-**Read where it is stored.** A reader knows a value by its layout and its arm, and by nothing else.
-So where a value stays stored as it is (`fits.vl:inPlace`, for each pair of members):
+**Read where it is stored.** A reader knows a value by its layout, its literals and its arm, and by
+nothing else. So where a value stays stored as it is (`fits.vl:inPlace`, for each pair of members
+of which one holds a function):
 
 - an arm takes only its own type, from a box whose group has the same members, so a number means
   one type on both sides: `(F | G)[]` is a `readonly (F | G | string)[]` as it is, and never a
   `readonly (F | G | H)[]`;
-- and if a look at the layout would take the value for a member that it is not, by its function
-  types, nothing reads it there. The look is `stands` of both with every function one type. So
-  `{f: F, x: i32}[]` is no `readonly ({f: F} | {f: G})[]`.
+- and if a look at the value would take it for a member that it is not, nothing reads it there. The
+  look is `stands` of both with every function one type, written or known (`shapes.vl:blind`). So
+  `{f: F, x: i32}[]` is no `readonly ({f: F} | {f: G})[]`, and no `readonly ({x: i32} | {f: k, x: i32})[]`
+  for a known `k` that is another function.
 
 A known function is the same object at any written type it fits, at any depth. The rule rests on the
-types alone, so it refuses a value that no put ever gives to the other member.
+types alone, which costs two things: it refuses a value that no put ever gives to the other member,
+and a record whose field is a union of function types groups with one whose field is one function,
+though their layouts differ, so neither is read as their union in place.
 
 A module's writes are judged by its own log and the logs of what it imports, at any depth
 ([M7.1](../../spec/modules.md#m7-1)). A module it can't reach never refuses it. Where only an
@@ -235,9 +241,15 @@ slot its values are read into is given too, and a record brings the slots inside
 - Two records that differ only in the type of a function field have one layout, so the look that
   `checked` asks for can't tell a hidden `f: F` from a hidden `f: G`. The code for it has to ask
   whether the function's number stands at the type, or the closed logs have to refuse the delivery.
-- `tests` and `split` don't ask `armsAllow`, so a test of a container for a type with more arms
-  passes where the delivery is refused. The part that builds `is` closes it.
-- Two members of a union that differ only by a `readonly` mark share one arm.
+- `tests` and `split` don't ask `inPlace`, so a test of a container can pass where the delivery is
+  refused. The part that builds `is` closes it.
+- Two members of a union that differ only by a `readonly` mark share one arm, and so do a nominal
+  type and a type stored as its base is: a `{f: G, x: i32}[]` is read as a
+  `readonly ({x: i32} | N)[]` where `N` is a nominal type over that record.
+- No law on random types covers reading in place yet, only the examples in `storage.test.vl`. The
+  part that builds `is` adds it, with a `knownFits` that is not always true.
+- `inPlace` walks a group for each pair of members: a union of 800 function types takes seconds to
+  deliver in place.
 - Reading in place is refused by types alone where the closed logs could show that no value of the
   other function type reaches the place. `null` alone is read as a nullable function, and as no other
   nullable reference that is stored another way.
