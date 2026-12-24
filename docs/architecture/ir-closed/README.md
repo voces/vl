@@ -65,7 +65,7 @@ order:
    copier (`compiler/ir_copy.vl:copyRun`) writes loop copies and inlined bodies. A constant range
    loop of at most 16 trips whose copies hold at most 256 statements is fully unrolled, so each copy
    reads the variable as a constant and index arithmetic folds to fixed addresses. It stays rolled
-   when the body writes the variable, holds an operation no copy takes (`irRhsWith`: a closure, a
+   when the body writes the variable, holds an operation that keeps it rolled (`runCost`: a closure, a
    slice), or calls: a call outweighs the test and step, and unrolling a call in run-once code would
    make the callee run-once and stop it being inlined. In a getter, or a function one reaches, it is
    written out at any size, calls included, since the getter's step budget counts its trips. A walk
