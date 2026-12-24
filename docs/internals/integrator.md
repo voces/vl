@@ -70,7 +70,7 @@ The work moves between several Claude accounts during a week. Each account has i
    - Required verdicts are quoted in the PR body and passing (`AGENTS.md`, "Mandatory second-pass reviews"). `PER-ROW` and `UNSOUND` are refusals.
    - Net size: growth in `compiler/` lines, file count, or any file scheduled for deletion is called out in the PR body, and a move is not labeled a deletion.
    - `vl run scripts/land-check.vl -- <pr>` prints `LAND-OK <sha>` (grep for it, never `tail -1`).
-3. Squash-merge `<sha>` in a separate command. When the merge deletes a large batch (more than 500 files or 2,000 compiler lines), lower the matching ceiling in `scripts/health-caps.json`.
+3. Squash-merge `<sha>` in a separate command. When the merge deletes a large batch (more than 500 files), lower the matching ceiling in `scripts/health-caps.json`.
 4. **Revert discipline**: a merge that turns `master` red is reverted, not fixed forward, unless the fix is a verified one-line typo. Do not force catch-up merges on `READY` PRs unless GitHub reports a conflict.
 5. Owner-locked PRs (`AGENTS.md`, "Owner-locked surfaces") wait for the owner's approval on the PR.
 
