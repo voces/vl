@@ -174,7 +174,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
 export function condition(w: Walk, node: i32, what: string): Opnd {
   const v = expr(w, node, BOOL)
   if v.ty != NEVER && !isBool(w, v.ty) {
-    fault(w, "condition", node, [v.ty], what)
+    fault(w, node, { q: "condition", on: v.ty, name: what })
   }
   return if isBool(w, v.ty) { operand(w, v, node) } else { imm(BOOL, 0) }
 }
@@ -186,11 +186,13 @@ function readName(w: Walk, n: Ident, node: i32): Value {
   if b == null { return topConst(w, n.identName, node) }
   names(w, node, b)
   if b.ahead {
-    fault(w, "unassigned", node, [], n.identName)
+    fault(w, node, { q: "unassigned", name: n.identName })
     return noValue()
   }
   if b.tree != null { return constant(b.tree) }
-  if w.unset.includes(b.slot) { fault(w, "unassigned", node, [], n.identName) }
+  if w.unset.includes(b.slot) {
+    fault(w, node, { q: "unassigned", name: n.identName })
+  }
   return readOf(w, b, node)
 }
 
@@ -204,7 +206,7 @@ function names(w: Walk, node: i32, b: Binding) {
 
 // Stores `v`, the value of `node`, in binding `b`; the value of the assignment where it is `used`.
 function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
-  if v.ty == VOID { fault(w, "novalue", node, [], "") }
+  if v.ty == VOID { fault(w, node, { q: "novalue" }) }
   let o: Opnd = ovOf(-1)
   const h = holderOf(w, b.width)
   if b.width >= 0 && canChange(w, h) {
@@ -223,7 +225,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   const known = knownAs(w.ts, b.ty)
   if varies(w.ts, known) { rise(w, b, placed(w, v, known)) }
   if b.width >= 0 && !canChange(w, h) && b.ty == I32 && v.ty == I64 {
-    fault(w, "closed", node, [b.ty, v.ty], "")
+    fault(w, node, { q: "closed", to: b.ty, from: v.ty, name: "" })
   } else if h.raised[b.width] == null || h.raised[b.width] == b.ty {
     if b.written { asked(w, v, b.ty) }
     o = deliverTo(w, v, b.ty, node)
@@ -280,13 +282,13 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
   const b = bindingOf(w, t.identName) ?? topBinding(w, t.identName, node)
   if b == null { return noValue() }
   if b.ahead {
-    fault(w, "unassigned", at, [], t.identName)
+    fault(w, at, { q: "unassigned", name: t.identName })
     return noValue()
   }
   names(w, at, b)
   const v = expr(w, n.binRight, b.ty)
   if b.fixed {
-    fault(w, "const", node, [], t.identName)
+    fault(w, node, { q: "const", name: t.identName })
     return noValue()
   }
   if b.ty == NEVER || v.ty == NEVER { return noValue() }
@@ -302,13 +304,13 @@ function topBinding(w: Walk, name: string, node: i32): Binding | null {
   if a.cell != null && !isAbove(w, a) { return cellBinding(w, a, a.cell) }
   match a.means {
     "absent" => {
-      fault(w, "undeclared", at, [], name)
+      fault(w, at, { q: "undeclared", name })
     }
     "constant" => {
-      fault(w, "const", node, [], name)
+      fault(w, node, { q: "const", name })
     }
     "variable" => {
-      fault(w, "unassigned", at, [], name)
+      fault(w, at, { q: "unassigned", name })
     }
     _ => {
       unbuilt(w, at, "a write to a function")
@@ -327,9 +329,9 @@ function element(w: Walk, n: Index, node: i32): Value {
 
 function part(w: Walk, n: Member, node: i32): Value {
   const v = expr(w, n.memObj, -1)
-  if v.open >= 0 { fault(w, "unknown", n.memObj, [], "") }
+  if v.open >= 0 { fault(w, n.memObj, { q: "unknown" }) }
   if v.ty == NEVER { return noValue() }
-  if v.ty == VOID { fault(w, "novalue", n.memObj, [], "") }
+  if v.ty == VOID { fault(w, n.memObj, { q: "novalue" }) }
   else if isStr(w, v.ty) && n.memProp == "length" { return lengthOf(w, v) }
   else if listNode(w, v.ty) != null { return listField(w, v, n.memProp, node) }
   else if isKeyed(w, v.ty) { return mapField(w, v, n.memProp, node) }
@@ -391,7 +393,7 @@ function wrongOperands(
   r: Value,
   node: i32,
 ): Value {
-  fault(w, "operator", node, [l.ty, r.ty], op)
+  fault(w, node, { q: "operator", left: l.ty, right: r.ty, op })
   return noValue()
 }
 
@@ -421,11 +423,8 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     if both { return identity(w, op, l, r, node) }
     w.faults.push(
       {
-        what: "identity",
-        node,
-        tok: nodeTokOf(n.binLeft) + 1,
-        types: [l.ty],
-        text: op,
+        asked: { q: "identity", on: l.ty, name: op },
+        at: { node, tok: nodeTokOf(n.binLeft) + 1 },
       },
     )
     return noValue()
@@ -495,7 +494,7 @@ function noMeeting(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
     return wrongOperands(w, op, l, r, node)
   }
   if narrowed(w, l) || narrowed(w, r) { return noValue() }
-  fault(w, "mixed", node, [l.ty, r.ty], op)
+  fault(w, node, { q: "mixed", left: l.ty, right: r.ty, op })
   return noValue()
 }
 
@@ -533,7 +532,7 @@ function arithmetic(
   if r.tree != null && whole {
     const c = constAt(r.tree, t)
     if (op == "/" || op == "%") && c.amiss == "none" && !c.run && c.bits == 0 {
-      fault(w, "zero", rAt, [t], op)
+      fault(w, rAt, { q: "zero", on: t, name: op })
       return noValue()
     }
   }
@@ -574,7 +573,7 @@ function shift(
     const c = constAt(r.tree, from)
     if badConstant(w, c.amiss, rAt, from, c.text) { return noValue() }
     if c.bits < 0 || c.bits >= (if t == I32 { 32 } else { 64 }) {
-      fault(w, "count", rAt, [t], intText(c.bits))
+      fault(w, rAt, { q: "count", on: t, name: intText(c.bits) })
       return noValue()
     }
     const a = numberAt(w, l, t, lAt)
@@ -609,7 +608,7 @@ function identity(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
   // Two places may know one object as one type and each say another thing of what it is.
   if !mayMeet(w, l.ty, r.ty)
     && !mayMeet(w, knownAs(w.ts, l.ty), knownAs(w.ts, r.ty)) {
-    fault(w, "disjoint", node, [l.ty, r.ty], op)
+    fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
     return noValue()
   }
   const v = let_(
@@ -658,12 +657,12 @@ function equality(
     return unbuilt(w, node, "an equality of maps")
   }
   if !isNum(a) || !isNum(b) {
-    fault(w, "disjoint", node, [l.ty, r.ty], op)
+    fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
     return noValue()
   }
   const t = meeting(w, l, r)
   if t == NEVER || l.tree == null && r.tree == null && a != b {
-    fault(w, "equality", node, [l.ty, r.ty], op)
+    fault(w, node, { q: "equality", left: l.ty, right: r.ty, op })
     return noValue()
   }
   const y = numberAt(w, r, t, n.binRight)
@@ -856,12 +855,12 @@ function choice(
     && (a.live && b.live)
     && a.value.ty != NEVER
     && b.value.ty != NEVER {
-    fault(w, "unbuilt", node, [], "a value of several types")
+    fault(w, node, { q: "unbuilt", name: "a value of several types" })
   }
   for arm in [a, b] {
     if !arm.live || ty == NEVER || arm.value.ty == NEVER { continue }
     if arm.value.ty == VOID {
-      fault(w, "expected", node, [ty, VOID], "")
+      fault(w, node, { q: "expected", to: ty, from: VOID, name: "" })
       continue
     }
     w.b.at = arm.body
