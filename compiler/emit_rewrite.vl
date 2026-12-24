@@ -38,13 +38,10 @@ import {
   listCopyMove,
   loopValAny,
   memSharedCalls,
-  nodeBoxTyIx,
   nodeCtxTyDeliver,
   optCallCalleeOf,
   optReadParts,
 } from "./check_core_state"
-import { numKindOfTy } from "./check_join_tail"
-import { sparseSet } from "./sparse_table"
 import {
   forInBindTy,
   lvTyBool,
@@ -59,7 +56,6 @@ import {
   numDeliverStamp,
   numSlotStamp,
   recordRepTyAdopt,
-  tyIsUnionDst,
 } from "./check_fit_rules"
 import {
   lambdaVoidAdoptedAt,
@@ -4386,8 +4382,7 @@ function cboxYieldAs(rd: i32, heldTy: i32, valTy: i32): i32 {
   } else if held != "i64" {
     return rd
   }
-  const w = mkAsExpr(wide, "i32", "wrap", -1)
-  nodeTyRecord(w, valTy)
+  const w = typed(mkAsExpr(wide, "i32", "wrap", -1), valTy)
   numCastStamp(wide, valTy, true, false)
   return w
 }
@@ -4622,7 +4617,7 @@ function cboxStoreBack(name: string, decl: i32) {
   if cellTy >= 0 { nodeTyRecord(cell, cellTy) }
   const tgt = mkIdent(name, -1)
   identFromDecl(tgt, decl)
-  return mkBinary("=", tgt, mkIndex(cell, mkNumTyped("0", -1, TY_I32), -1), -1)
+  return mkBinary("=", tgt, cellRead(cell), -1)
 }
 
 // Puts `name = cell[0]` before each `continue` under `ix` that targets the range loop `decl`
@@ -4836,7 +4831,7 @@ function cboxWalkIdent(ix: i32, n: Ident, boxed: i32[]): i32 {
     }
     const cellTy = cboxCellTy[bd] ?? -1
     if cellTy >= 0 { nodeTyRecord(cell, cellTy) }
-    const rd = if cboxStoreTarget && cboxLateReader.has(ix) { cboxLateStore(cell, ix, bd, n.identName) } else { mkIndex(cell, mkNumTyped("0", -1, TY_I32), -1) }
+    const rd = if cboxStoreTarget && cboxLateReader.has(ix) { cboxLateStore(cell, ix, bd, n.identName) } else { cellRead(cell) }
     // A never-filled `let x = null` is read at the `null` type, as its `null[]` cell holds it.
     const rty0 = nodeTyIxOf(ix)
     const rty = if rty0 >= 0 && nhOpen(rty0) { TY_NULL } else { rty0 }
@@ -4881,30 +4876,37 @@ export function cboxElemTyOfCell(cellTy: i32): i32 {
   return if cellTy >= 0 { tyArrayElemIx(cellTy) } else { -1 }
 }
 
+// Node `ix`, recorded at type `t`.
+function typed(ix: i32, t: i32): i32 {
+  nodeTyRecord(ix, t)
+  return ix
+}
+
+// The read `c[0]` of the cell at `cell`.
+function cellRead(cell: i32): i32 {
+  return mkIndex(cell, mkNumTyped("0", -1, TY_I32), -1)
+}
+
+// Whether type `t` is a union a cell holds as a box, not as an atom.
+function cboxBoxes(t: i32): boolean {
+  return t >= 0 && tyAt(t) is TyUnion && !tyIsLitUnionOrLit(t)
+}
+
 // Read `v` of the value an assignment of type `valTy` stored into a late cell, held there at
-// `held`: past a `null` that `valTy` has none of, but for a number or a union box, which convert to
+// `held`: past a `null` that `valTy` has none of, but for a primitive or a union box, which convert to
 // `valTy` where they are read and keep a `null` they hold.
 function cboxStoredValue(v: i32, held: i32, valTy: i32): i32 {
   const some = nonNullTy(held)
-  const wide = numKindOfTy(some) > 0
-    || some >= 0 && tyAt(some) is TyUnion && !tyIsLitUnionOrLit(some)
-  if (
-    wide
-    || valTy < 0
-    || valTy == TY_NULL
-    || some == held
-    || nonNullTy(valTy) != valTy
-  ) {
-    nodeTyRecord(
-      v,
-      if valTy < 0 || wide && valTy == TY_NULL { held } else { valTy },
-    )
-    return v
-  }
-  nodeTyRecord(v, held)
-  const past = mkBinary("??", v, mkTrapNever("\"unset\"", -1), -1)
-  nodeTyRecord(past, some)
-  return past
+  const wide = tyPrimNameOf(some) != null || cboxBoxes(some)
+  const none = valTy == TY_NULL
+  const past = !wide
+    && !none
+    && valTy >= 0
+    && some != held
+    && nonNullTy(valTy) == valTy
+  typed(v, if past || valTy < 0 || wide && none { held } else { valTy })
+  if !past { return v }
+  return typed(mkBinary("??", v, mkTrapNever("\"unset\"", -1), -1), some)
 }
 
 // `cboxWalk`'s binary operator: renames its join rows, walks both operands with the left
@@ -4937,26 +4939,22 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
     // A read is already typed at the binding's type; a store into a nested cell wraps its value.
     if n.binOp == "=" {
       const slotTy = tyArrayElemIx(cboxCellTy[leftDecl] ?? -1)
+      const nest = (cboxNestCells[leftDecl] ?? 0) == 1
+      const held = if nest { tyArrayElemIx(nonNullTy(slotTy)) } else { slotTy }
       nodeTyRecord(unwrapParen(n.binLeft), slotTy)
-      if tyIsUnionDst(slotTy) {
-        sparseSet(nodeBoxTyIx, n.binRight, slotTy)
-        sparseSet(nodeBoxTyIx, ix, slotTy)
+      if cboxBoxes(nonNullTy(held)) || tyHasTyVar(held) {
+        recordRepTyAdopt(n.binRight, held)
+        recordRepTyAdopt(ix, held)
       }
-      if (cboxNestCells[leftDecl] ?? 0) == 1 {
-        const els: i32[] = []
-        els.push(n.binRight)
-        const wrap = mkArrayLit(els, -1)
-        nodeTyRecord(wrap, nonNullTy(slotTy))
-        n.binRight = wrap
+      if nest {
+        n.binRight = typed(mkArrayLit([n.binRight], -1), nonNullTy(slotTy))
+      }
+      if ix != cboxBareStmt {
+        if !nest { return cboxStoredValue(ix, held, valTy) }
         // A store whose value is read yields the list it stored, so the read takes its element.
-        if ix != cboxBareStmt {
-          nodeTyRecord(unwrapParen(n.binLeft), nonNullTy(slotTy))
-          nodeTyRecord(ix, nonNullTy(slotTy))
-          const v = mkIndex(ix, mkNumTyped("0", -1, TY_I32), -1)
-          return cboxStoredValue(v, tyArrayElemIx(nonNullTy(slotTy)), valTy)
-        }
-      } else if ix != cboxBareStmt {
-        return cboxStoredValue(ix, slotTy, valTy)
+        nodeTyRecord(unwrapParen(n.binLeft), nonNullTy(slotTy))
+        const list = typed(ix, nonNullTy(slotTy))
+        return cboxStoredValue(cellRead(list), held, valTy)
       }
     }
     return ix
@@ -5057,11 +5055,9 @@ function cboxUnsetInit(d: i32, letType: i32): i32 {
   cboxUnsetCells[d] = 1
   if tyBearsNull(ty) {
     cboxNestCells[d] = 1
-    nodeTyRecord(nl, mkNullableTy(mkArrayTy(ty)))
-    return nl
+    return typed(nl, mkNullableTy(mkArrayTy(ty)))
   }
-  nodeTyRecord(nl, mkNullableTy(ty))
-  return nl
+  return typed(nl, mkNullableTy(ty))
 }
 
 // Whether a read typed `rty` of the `T | null` cell typed `cellTy` is narrowed below `T`: the
@@ -5082,17 +5078,13 @@ function cboxUnsetRead(
   rty: i32,
   nest: boolean,
 ): i32 {
-  nodeTyRecord(rd, elemTy)
   // A literal's text is its raw spelling, quotes included.
   const trap = mkTrapNever("\"" + text + "\"", -1)
-  const co = mkBinary("??", rd, trap, -1)
+  const co = mkBinary("??", typed(rd, elemTy), trap, -1)
   if nest {
     nodeTyRecord(co, nonNullTy(elemTy))
-    const v = mkIndex(co, mkNumTyped("0", -1, TY_I32), -1)
-    nodeTyRecord(
-      v,
-      if rty >= 0 { rty } else { tyArrayElemIx(nonNullTy(elemTy)) },
-    )
+    const own = tyArrayElemIx(nonNullTy(elemTy))
+    const v = typed(cellRead(co), if rty >= 0 { rty } else { own })
     narrowedFromTyCopy(ix, v)
     nodeSrcNote(v, ix)
     return v
@@ -5127,24 +5119,16 @@ function cboxUnsetText(
 // is `if c[0] == null { __trap__(…) } else { 0 }`, so the write traps naming it while the cell is
 // unset, before the stored value runs, wherever the write stands.
 function cboxLateStore(cell: i32, ix: i32, bd: i32, name: string): i32 {
-  const slotTy = tyArrayElemIx(cboxCellTy[bd] ?? -1)
-  const rc = mkIdent(cboxCellOf[bd] ?? name, -1)
+  const cellTy = cboxCellTy[bd] ?? -1
+  const rc = typed(mkIdent(cboxCellOf[bd] ?? name, -1), cellTy)
   identFrom(rc, cell)
-  nodeTyRecord(rc, cboxCellTy[bd] ?? -1)
-  const rd = mkIndex(rc, mkNumTyped("0", -1, TY_I32), -1)
-  nodeTyRecord(rd, slotTy)
-  const nul = mkNull("null", -1)
-  nodeTyRecord(nul, TY_NULL)
-  const cond = mkBinary("==", rd, nul, -1)
-  nodeTyRecord(cond, TY_BOOL)
+  const rd = typed(cellRead(rc), tyArrayElemIx(cellTy))
+  const unset = mkBinary("==", rd, typed(mkNull("null", -1), TY_NULL), -1)
   const text = "\"" + cboxUnsetText(bd, name, ix, "written") + "\""
-  const trap = mkBlock([mkTrapNever(text, -1)], -1)
-  nodeTyRecord(trap, TY_I32)
-  const zero = mkBlock([mkNumTyped("0", -1, TY_I32)], -1)
-  nodeTyRecord(zero, TY_I32)
-  const at = valueIfAdd(mkIf(cond, trap, zero, -1))
-  nodeTyRecord(at, TY_I32)
-  return mkIndex(cell, at, -1)
+  const trap = typed(mkBlock([mkTrapNever(text, -1)], -1), TY_I32)
+  const zero = typed(mkBlock([mkNumTyped("0", -1, TY_I32)], -1), TY_I32)
+  const at = valueIfAdd(mkIf(typed(unset, TY_BOOL), trap, zero, -1))
+  return mkIndex(cell, typed(at, TY_I32), -1)
 }
 
 // Records each read of a late cell inside a function nested in the frame at `ix`, with the name of
