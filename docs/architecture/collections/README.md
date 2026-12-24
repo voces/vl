@@ -48,7 +48,7 @@ into it is typed at the written value type.
    A nullable scalar element is a union box. Every slot below a list's length holds a value of its
    element type; only the slots from the length to the capacity are default.
 2. Scalar and string lists have one fixed wrapper each (`lTy` and its siblings in
-   `emit_state.vl`). A scalar or string list's read, `.length` and `get ?? d` take the wrapper and
+   `gen_state.vl`). A scalar or string list's read, `.length` and `get ?? d` take the wrapper and
    backing from the receiver's list rep (`ir_eq.vl:listRepHeaps`, a narrowed nullable's inner rep);
    its push, store and pop still take them from the per-storage tables (`scalarListWrap`). A list of
    references takes a ref-list slot keyed by its element type (`rlSlotOfTyOrTwin`); slots whose
@@ -123,7 +123,7 @@ into it is typed at the written value type.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/emit_classify.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position,
-   and a key walk's one producer `compiler/map_shapes.vl:valKeyWalkCode`, read by
+   and a key walk's one producer `compiler/emit_list_rep.vl:valKeyWalkCode`, read by
    `forInVarStructIdx`, `declareForInLocals` and the IR walk gate;
    the value side is key-blind. A value key joins that
    enumeration, and each point only dispatches to an `ir_helper` function per key code that holds
@@ -131,7 +131,7 @@ into it is typed at the written value type.
    own type, so no reader widens it.
 2. A map holds its keys' and values' backings directly, in insertion order: `count` is their entry
    length and the keys backing's array length their capacity; a Set's values backing is the shared
-   empty one. One writer lays the struct out (`compiler/emit_sections.vl:tsMapStructBody`, its
+   empty one. One writer lays the struct out (`compiler/gen_helpers.vl:tsMapStructBody`, its
    fields named `MF_*`). Its hash index is either empty or placed. An empty index (small mode, the shared empty array) means every probe
    scans entries `[0, count)`; a placed one holds every live entry at under 1/2 occupancy. The one
    transition, empty to placed, is the append's resize once `count` passes `SMALL_MAP` (8):
@@ -169,14 +169,14 @@ into it is typed at the written value type.
 - **Producers** (write the fact): `compiler/ir_index_trap.vl:idxFailNote` (whether a module can fail
   an index), `compiler/ir_index_trap.vl:idxFailCode` (the failed index and length),
   `compiler/check_ty_rep.vl:mapKeyKindOfTy` (the key kind),
-  `compiler/emit_state.vl:mapTy` and siblings (the map structs), `compiler/emit_state.vl:lTy` (a
+  `compiler/gen_state.vl:mapTy` and siblings (the map structs), `compiler/gen_state.vl:lTy` (a
   scalar list wrapper), `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing), `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin` (a ref-list slot),
-  `compiler/emit_state.vl:mapDeleteMerge` (the delete family switch),
+  `compiler/gen_state.vl:mapDeleteMerge` (the delete family switch),
   `compiler/emit_plan_map.vl:mapShapeAt` (a node's map shape, off its checked type) and
   `compiler/emit_plan_map.vl:mapShapeOfMapAt` (the same read, refusing a node whose type names no
   map), `compiler/ir_build.vl:mapFind` and `compiler/ir_build.vl:listFind` (the entry a map
   read, a list `.get` or a `.pop` finds) and `compiler/ir_build.vl:entryVal` (the value at it), `compiler/ir_lower.vl:walkOpen` (a walk's cursor, bound and backing, by its rep),
-  and for a value key `compiler/check_ty_rep.vl:mapValKeyTyOf` (the key type of a code),
+  and for a value key `compiler/rep_table.vl:mapValKeyTyOf` (the key type of a code),
   `compiler/ir_val_key.vl:mapValTy` (its map struct) and `compiler/ir_helper.vl:mapValKeyListOf`
   (its key list, from the eq rep catalog).
 - `compiler/check_types.vl:mkViewTy` marks a map or list type read-only,
@@ -257,8 +257,8 @@ length reads read `src`. `__sv_sync_d__` refills it before each whole read.
 ## Entry points
 
 - `compiler/check_ty_rep.vl:mapKeyKindOfTy`: the key kind that picks a map's struct and probe.
-- `compiler/emit_state.vl:mapTy`: the string-keyed map struct, minted after the types it names.
-- `compiler/emit_sections.vl:tsMapStructBody`: the map struct's one layout.
+- `compiler/gen_state.vl:mapTy`: the string-keyed map struct, minted after the types it names.
+- `compiler/gen_helpers.vl:tsMapStructBody`: the map struct's one layout.
 - `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin`: the ref-list slot of an element type.
 - `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
 - `compiler/ir_helper.vl:irListCopyFnCode`: the checked block copy a copy loop's prologue calls.
@@ -266,7 +266,7 @@ length reads read `src`. `__sv_sync_d__` refills it before each whole read.
 - `compiler/check_fit_rules.vl:listCopyRefused`: whether a named list's delivery would need a copy, and is refused.
 - `compiler/check_write_scan.vl:cwRunsOncePerBind`: whether a read runs at most once per binding.
 - `compiler/ir_helper.vl:irViewRootFnCode`: the list a view of any family reads through.
-- `compiler/emit_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
+- `compiler/gen_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
 - `compiler/emit_plan_map.vl:mapShapeAt`: the shape a map operation reads, by its operand's type.
 - `compiler/ir_helper.vl:irMapCompactFnCode`: insert-time compaction of dead entries.
 - `compiler/ir_helper.vl:irMapResyncFnCode`: the cursor resync after a compaction.
