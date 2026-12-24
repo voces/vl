@@ -21,18 +21,24 @@ import {
   param,
   prim,
   push,
+  raw,
   rec,
   ret,
   scalars,
   set,
+  setGlobal,
   start,
   stmt,
   str,
   text,
 } from "./support/ir_unit_build"
-import { IrFn, Opnd, ovOf, sIf } from "../../compiler/ir"
+import { IrFn, Opnd, oiOf, ovOf, sIf } from "../../compiler/ir"
 import {
+  UnitModule,
   repMint,
+  repReserve,
+  repSet,
+  runtimeType,
   unitType,
   unitTypeSet,
   unitsOpen,
@@ -127,6 +133,9 @@ type Reps = {
 let R: Reps = { i: -1, b: -1, s: -1, l: -1, n: -1, p: -1, ps: -1, flat: -1 }
 const CALLEES = ["g", "h", "j"]
 
+// Heap type index `ix` as an entry holds it, for `bytes`: a signed number, so past 63 it takes two.
+function index(ix: i32): string { return "\{ix & 127 | 128} \{ix >> 7}" }
+
 function open(w: Program) {
   const funcs: string[] = []
   const globals: string[] = []
@@ -136,7 +145,8 @@ function open(w: Program) {
   }
   unitsOpen(
     {
-      umFuncs: [...funcs, "f", ...CALLEES],
+      umImports: w.others + 3,
+      umFuncs: [...funcs, ...CALLEES, "f"],
       umGlobals: [...globals, "ab"],
       umSlots: [],
       umOptimized: w.optimized,
@@ -153,7 +163,7 @@ function open(w: Program) {
   const list = (name: string, of: i32, elem: string) => {
     const r = repMint({ rlsElem: of })
     const back = own(name + " back", r, "80 0 94 \{elem} 1")
-    const at = own(name, r, "80 0 95 3 100 \{back} 1 127 1 127 1")
+    const at = own(name, r, "80 0 95 3 100 \{index(back)} 1 127 1 127 1")
     repStoreNote(r, at, back)
     return r
   }
@@ -164,7 +174,7 @@ function open(w: Program) {
     l,
     n: if w.wide { l } else { i },
     p,
-    ps: list("P[]", p, "99 \{pTy}"),
+    ps: list("P[]", p, "99 \{index(pTy)}"),
     flat: list("i32[]", i, "127"),
   }
 }
@@ -272,7 +282,7 @@ function value(e: Ex): Opnd {
   }
   if e.op == "call" {
     const r = if W.wideCalls[e.n] { R.l } else { R.i }
-    const got = call(r, W.others + 1 + e.n, [r], [wider(r, x)])
+    const got = call(r, W.others + e.n, [r], [wider(r, x)])
     return pick(prim(R.b, "gt", got, wider(r, k(e.n))), () => k(1), () => x)
   }
   if e.op == "copy" { return add(x, k(W.bodies[e.n])) }
@@ -321,6 +331,10 @@ function needs(e: Ex): UnitNeeds {
     unDigest: shown(e),
     unMapDeletes: W.deletes && uses(e, "walk", -1),
     unStorage: storage,
+    unParams: if W.split { [R.i, R.i, R.i] } else { [R.i, R.p] },
+    unRet: R.i,
+    unGlobals: if uses(e, "text", -1) { [{ usType: "ab", usRep: R.s }] } else { [] },
+    unTypes: [],
     unCallees: callees,
     unCopied: copied,
     unFields: if W.split { ["q"] } else { [] },
@@ -355,6 +369,10 @@ function blindKey(n: UnitNeeds, what: i32): string {
     unDigest: if what == 7 { "" } else { n.unDigest },
     unMapDeletes: what != 0 && n.unMapDeletes,
     unStorage: if what == 4 { [] } else { n.unStorage },
+    unParams: if what == 2 { [] } else { n.unParams },
+    unRet: n.unRet,
+    unGlobals: n.unGlobals,
+    unTypes: n.unTypes,
     unCallees: if what == 5 { [] } else { n.unCallees },
     unCopied: if what == 1 { [] } else { n.unCopied },
     unFields: if what == 2 { [] } else { n.unFields },
@@ -464,20 +482,215 @@ it("keeps nothing whose needs are not all listed", () => {
     "the storage of variable",
   )
   expect(refused((n) => { n.unCallees.pop() })).toEqual(
-    "callee 2 is not listed as it is called",
+    "callee 1 is not listed as it is called",
   )
   expect(refused((n) => { n.unCallees[0].ulParams = [R.l] })).toEqual(
-    "callee 2 is not listed as it is called",
+    "callee 1 is not listed as it is called",
   )
   expect(refused((n) => { n.unCallees[0].ulRet = R.l })).toEqual(
-    "callee 2 is not listed as it is called",
+    "callee 1 is not listed as it is called",
   )
+})
+
+function bare(funcs: string[]): UnitModule {
+  return {
+    umImports: 0,
+    umFuncs: funcs,
+    umGlobals: ["g"],
+    umSlots: ["f"],
+    umOptimized: false,
+  }
+}
+
+// Whether the code of what `build` makes still holds in a module where `wide` has changed, and whether
+// that module's own code is the same: "new" or "stale". `build` answers what the unit needs. The change
+// is in what `hide` takes out of the key, and in nothing else.
+function across(
+  build: (wide: boolean) => UnitNeeds,
+  hide: (n: UnitNeeds) => void,
+): string {
+  unitsOpen(bare(["f"]))
+  scalars()
+  const store: UnitStore = Map()
+  const n = build(false)
+  const old = unitMake(store, done(), n)
+  expect(old.kuWhy).toEqual("")
+  hide(n)
+  const blind = unitKey(n)
+  unitsOpen(bare(["f"]))
+  scalars()
+  const m = build(true)
+  const found = unitKept(store, "f", m)
+  const now = unitMake(Map(), done(), m)
+  expect(now.kuWhy).toEqual("")
+  expect(same(old, now)).toBeFalse()
+  hide(m)
+  expect(unitKey(m)).toEqual(blind)
+  return if found == null { "new" } else { "stale" }
+}
+function i32s(): i32 { return repMint({ rpK: "i32", rpPacked: 0 }) }
+function i64s(): i32 { return repMint({ rpK: "i64", rpPacked: 0 }) }
+// Needs of `f(x: i32)` returning rep `ret`, with storage `rows`.
+function plain(ret: i32, rows: i32[], more: (n: UnitNeeds) => void): UnitNeeds {
+  const n: UnitNeeds = {
+    unDigest: "f",
+    unMapDeletes: false,
+    unParams: [i32s()],
+    unRet: ret,
+    unStorage: [{ usType: "i32", usRep: i32s() }],
+    unGlobals: [],
+    unTypes: [],
+    unCallees: [],
+    unCopied: [],
+    unFields: [],
+    unFlat: [],
+  }
+  for r in rows { n.unStorage.push({ usType: "T", usRep: r }) }
+  more(n)
+  return n
+}
+
+it("sees a change that no variable holds", () => {
+  // Its own result, from a constant.
+  expect(
+    across(
+      (wide) => {
+        const t = if wide { i64s() } else { i32s() }
+        start("f", t)
+        param(i32s())
+        ret(oiOf(t, 3))
+        return plain(t, [t], (_n) => {})
+      },
+      (n) => {
+        n.unRet = i32s()
+        n.unStorage = []
+      },
+    ),
+  ).toEqual(
+    "new",
+  )
+  // A global's type.
+  expect(
+    across(
+      (wide) => {
+        const t = if wide { i64s() } else { i32s() }
+        start("f", i32s())
+        param(i32s())
+        setGlobal(0, t, oiOf(t, 3))
+        ret(k(0))
+        return plain(i32s(), [i32s(), i64s()], (n) => { n.unGlobals = [{ usType: "g", usRep: t }] })
+      },
+      (n) => { n.unGlobals = [] },
+    ),
+  ).toEqual(
+    "new",
+  )
+  // A field of a record read through `P | null`, and of a raw reference: the type keeps its name.
+  for raws in [false, true] {
+    expect(
+      across(
+        (wide) => {
+          const t = if wide { i64s() } else { i32s() }
+          const p = repMint({ rrFields: [t], rrVariant: false, rrHeapKey: 1 })
+          const at = own("P", p, "80 0 95 1 \{if wide { 126 } else { 127 }} 1")
+          const r = if raws { repMint({ rwHeap: at, rwNull: true }) } else { repMint({ rnInner: p, rnDisc: 1 }) }
+          repStoreNote(r, at, -1)
+          start("f", repMint({ rpK: "bool", rpPacked: 0 }))
+          param(i32s())
+          const v = local(r)
+          set(v, raw(r, "ref.null", at, []))
+          const b = repMint({ rpK: "bool", rpPacked: 0 })
+          const w = local(t)
+          set(w, raw(t, "struct.get", at, [ovOf(v)]))
+          ret(prim(b, "eq", ovOf(w), ovOf(w)))
+          return plain(b, [r, b, t], (_n) => {})
+        },
+        (n) => { n.unStorage = [] },
+      ),
+    ).toEqual(
+      "new",
+    )
+  }
+  // The type a function value is called at.
+  let listed = true
+  const called = (wide: boolean) => {
+    const t = if wide { i64s() } else { i32s() }
+    const sig = unitType("sig")
+    unitTypeSet(sig, bytes("96 2 99 107 \{if wide { 126 } else { 127 }} 1 127"))
+    const g = repMint({ rcParams: [i32s()], rcRet: i32s(), rcVoid: false })
+    repStoreNote(g, runtimeType("closure"), -1)
+    start("f", i32s())
+    param(i32s())
+    const v = local(g)
+    const env = repMint({ rwHeap: -21, rwNull: true })
+    const no = raw(env, "ref.null", -21, [])
+    const slot = let_(i32s(), { rlVal: 0, rlSlot: true })
+    set(v, raw(g, "struct.new", runtimeType("closure"), [no, slot, k(5)]))
+    ret(
+      let_(
+        i32s(),
+        {
+          crFn: ovOf(v),
+          crSig: sig,
+          crArgs: [oiOf(t, 3)],
+          crVoid: false,
+          crDrop: false,
+          crNever: false,
+          crHead: false,
+          crPlan: -1,
+        },
+      ),
+    )
+    return plain(i32s(), [i32s(), i64s(), g, env], (n) => { n.unTypes = if listed { ["sig"] } else { [] } })
+  }
+  expect(across(called, (n) => { n.unTypes = [] })).toEqual("new")
+  listed = false
+  unitsOpen(bare(["f"]))
+  scalars()
+  const n = called(false)
+  expect(unitMake(Map(), done(), n).kuWhy).toEqual(
+    "it names tsig, which is not listed",
+  )
+})
+
+it("writes a key for a type that holds itself on no heap type", () => {
+  unitsOpen(bare(["f"]))
+  scalars()
+  const own = repReserve()
+  repSet(own, { rcParams: [own], rcRet: i32s(), rcVoid: false })
+  start("f", i32s())
+  param(i32s())
+  const n = plain(i32s(), [own], (_n) => {})
+  expect(unitKey(n).includes("closure(^1)")).toBeTrue()
+})
+
+it("refuses code in another function's place", () => {
+  unitsOpen(bare(["f", "g"]))
+  scalars()
+  start("f", i32s())
+  param(i32s())
+  ret(k(1))
+  const u = unitMake(Map(), done(), plain(i32s(), [], (_n) => {}))
+  const l = unitLinkOpen()
+  unitLink(l, u)
+  unitLink(l, u)
+  expect(l.ukWhy).toEqual("the module has no function f at index 1")
+  const short = unitLinkOpen()
+  unitLink(short, u)
+  unitLinkRest(short)
+  expect(short.ukWhy).toEqual("the module has no code for function 1")
 })
 
 it("stops a module where two things have one name", () => {
   const twice = (funcs: string[], globals: string[], slots: string[]) => {
     unitsOpen(
-      { umFuncs: funcs, umGlobals: globals, umSlots: slots, umOptimized: false },
+      {
+        umImports: 0,
+        umFuncs: funcs,
+        umGlobals: globals,
+        umSlots: slots,
+        umOptimized: false,
+      },
     )
     return unitLinkOpen().ukWhy
   }
@@ -498,7 +711,7 @@ it("says what a module lacks that kept code names", () => {
   W = PLAIN
   open(W)
   const u = unitMake(Map(), made(CALL), needs(CALL))
-  unitsOpen({ umFuncs: ["f"], umGlobals: [], umSlots: [], umOptimized: false })
+  unitsOpen(bare(["f"]))
   const l = unitLinkOpen()
   unitLink(l, u)
   expect(l.ukWhy.slice(0, 17)).toEqual("the module has no")

@@ -53,22 +53,29 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 
 | Field | What it stands for |
 |---|---|
-| `unDigest` | the function as the producer wrote it down, before any storage was chosen |
-| `unStorage` | the rep of each type the unit's code is written at |
+| `unDigest` | the function as the producer wrote it down, before any storage was chosen, with every number the program gives it that isn't an index (a union's tag, a literal's atom) |
+| `unParams`, `unRet` | its own signature |
+| `unStorage` | the rep of each type its code is written at |
+| `unGlobals` | the storage of each global it uses |
+| `unTypes` | the heap types its code names that no listed storage is held on, such as a function type |
 | `unCallees` | each called function's parameter and result storage |
 | `unCopied` | each function whose body was copied in, with a digest of the body |
 | `unFields` | which parameters and results are handed over as their fields |
 | `unFlat` | which lists are stored flat |
 | `unMapDeletes` | whether the program deletes from a map |
 
-`-O` comes from the module. A rep's text holds its content and its heap types' names, not their indexes.
-`unitMake` refuses a unit with a variable, node or call whose storage the needs don't list. The compiler
-itself is not in the key: a store lives in one compiler's memory.
+`-O` comes from the module. A rep's text holds its content and its heap types' names, never an index, and
+the entry of each of the producer's heap types once: a name comes from a declaration, so it stays when
+the type's shape changes. The compiler itself is not in the key: a store lives in one compiler's memory.
+
+`unitMake` refuses a unit whose signature, variables, nodes, operands, globals, calls or named heap types
+the needs don't cover. It compares storage, and the `IrFn` holds no type name: see the gap below.
 
 **The module.** `unitLinkOpen`, `unitLink` for each function in index order, then `unitLinkRest`. Heap
 types and shared helpers are numbered as the kept code first names them (a type after its supertypes),
 so the bytes don't show which units were lowered and which were kept. Two functions, globals, slots or
-heap types of one name stop the module (`ukWhy`), as does a name the module doesn't have.
+heap types of one name stop the module (`ukWhy`), as do a name the module doesn't have, a function's code
+given at another's index, and a function with none.
 
 ## Prevents by construction
 
@@ -81,6 +88,8 @@ its functions were kept from an earlier module.
 - **Readers:** `compiler/ir.vl:recHeapOf`, `compiler/ir_eq.vl` (`eqRepKind`, `listRepHeaps`), the
   lowering's local types and field, element and record writers, and the verifier's `rawAt` and
   `storedRetagFits`.
+- **Producer of a unit's needs:** the caller. `compiler/ir_unit_store.vl:unitKey` is their one reader for the
+  key, and `notListed` holds them against the `IrFn`.
 - **`IrFn.irUnit`** marks a unit; the lowering and the verifier ask nothing else.
 
 ## How it is checked
@@ -91,7 +100,7 @@ bytes with those of the same module with some or all of its functions kept, and 
 `support/ir_unit_reset.vl`, which compiles programs first and compares the unit after them with a fresh
 one.
 
-`tests/vl/ir_unit_store.test.vl` lowers 3,000 random functions, each in two programs that differ in one
+`tests/vl/ir_unit_store.test.vl` lowers random functions, each in two programs that differ in one
 thing, and compares kept code with fresh code wherever the key is the same. For each row of the key, and
 `-O`, a key blind to it must be caught using old code.
 
@@ -106,6 +115,9 @@ thing, and compares kept code with fresh code wherever the key is the same. For 
 - `%` over floats and a string made from bytes are refused: their helpers are reserved by a scan of a
   whole program.
 - A failing list or string index traps without saying which index it was.
+- `unitMake` doesn't notice a type missing from `unStorage` where another listed type has the same rep; the
+  kept code would then outlive a change of the missing one. The producer lists every type it asks a rep
+  for.
 - A data segment has no name, so a unit that uses one is refused.
 - Only plain builds should keep code: at `-O` the whole-module steps run over every function anyway.
 - A store is in memory. Nothing in today's compile passes one.
