@@ -10,16 +10,11 @@ Rule for adding, keeping, and deleting gate rows. Each row is one line of `scrip
 - **Full tier**: runs on master's scheduled grade, nightly, and PRs labelled `full` (applied before `READY`), except a PR that changes only docs and comments outside compiler and test inputs, which stays on the fast tier (`.github/actions/docs-only`). A red master is bisected and reverted.
 - **Records are not just tests**: known cases (`tests/cases/known/D<id>-<slug>.vl`, each `// @known D<id> <outcome>`, graded by the corpus oracle) record defects; deleting one requires measurement and owner sign-off. A known case whose outcome moves fails the oracle: a fixed one becomes a regression case (its `@want` lines turn into `@log`), any other move is re-filed or fixed.
 
-## 2. Measuring redundancy: the kill matrix
+## 2. Measuring redundancy
 
-Redundancy is measured against broken compilers (`scripts/kill-matrix/mutants/`, reverted fixes in `reverts.txt` and hand diffs in `*.diff`):
+Redundancy is measured against broken compilers. In a copy of `compiler/` and `std/`, plant one fault at a time (a changed operator or guard in the functions the check reaches, or a past fix undone), build it with `vl build`, and run the check and its survivors on each.
 
-```sh
-scripts/kill-matrix/run.sh [--out DIR] [MUTANT...]   # requires wasm-tools, /usr/bin/time, binaryen
-vl run scripts/kill-matrix/report.vl -- [DIR]
-```
-
-`run.sh` applies each mutant to `compiler/`, rebuilds the seed via `scripts/refresh-compiler.sh`, runs every `gate.sh` row, and restores the tree. A deletion PR must cite the matrix rows of everything the deleted check caught (with surviving catchers), include a mutant aimed at the deleted check's own intent caught by a survivor, and report the cost saved.
+A deletion PR lists the faults the deleted check caught with the surviving check that catches each, includes a fault aimed at the deleted check's own intent, and reports the cost saved. A fault only the deleted check catches keeps the check.
 
 ## 3. Per-compile state on a shared instance
 
