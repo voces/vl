@@ -130,7 +130,8 @@ means a type only within its group. So where a value stays stored as it is, a me
 member of the place only if neither has an arm, or both are stored as one type but for marks, in
 groups of the same members (`armsAllow`, asked for each pair of members). `(F | G)[]` is a
 `readonly (F | G | string)[]` as it is, and never a `readonly (F | G | H)[]`; a wider record
-`{f: F, x: i32}` lands on no arm `{f: F}`. The box keeps the order of its arms, and `armAt` reads a
+`{f: F, x: i32}` lands on no arm `{f: F}`. Where neither has an arm, the reader knows the
+value by its layout alone, so the place has no member stored as it is with other function types. The box keeps the order of its arms, and `armAt` reads a
 member's place from it, for a member that is no box itself.
 
 A module's writes are judged by its own log and the logs of what it imports, at any depth
