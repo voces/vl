@@ -1,0 +1,569 @@
+// How a type is stored: a rep per type, in the IR's own nodes.
+//
+// A value's own type says which record it is, so its storage is that record's. A slot (an element, a
+// field, a map's value, a function type's parameter) is written at one type and may be given a
+// narrower record from any module, so its storage depends on what the whole program puts there.
+// Each module logs its own puts; `layoutsOf` closes the logs of all modules into one table, and
+// only this file reads it.
+
+import { RepNode, RpPrim } from "../rep_node"
+import { concat, find, includes, some, sorted } from "std:array"
+import { join as joinText } from "std:str"
+import {
+  BOOL,
+  F32,
+  F64,
+  I16,
+  I32,
+  I64,
+  I8,
+  NEVER,
+  NOTHING,
+  NULL,
+  STR,
+  TypeNode,
+  Types,
+  U16,
+  U8,
+  UNASKED,
+  V128,
+  VOID,
+  intText,
+  isContainer,
+  pairKey,
+  sortOf,
+  typeAt,
+} from "./table"
+import {
+  bare,
+  baseOf,
+  compareShapes,
+  erased,
+  membersOf,
+  ownLayout,
+  shapeMembers,
+  shapeOf,
+  structure,
+  unionShape,
+} from "./shapes"
+import { Field, heldAt, slotType, varies } from "./types"
+import { deliver } from "./deliver"
+import { hides, mayFit, plainOf, readAt } from "./fits"
+
+// ── what modules put where ──────────────────────────────────────────────────
+
+// Where a program puts a value, for a message: `at` is a number that its module gives the place.
+export type Place = { module: string, at: i32 }
+
+// `place` is where a value comes from. `kept` is where a value that a test found to be a type is
+// put in a slot, which goes on saying so, and `parts` where the test is: the parts of the value
+// count as kept from there on, since their types carry no sign of the test.
+type Trace = { place: Place, kept: Place | null, parts: Place | null }
+
+// A value of type `own` goes into a slot written at `slot`, both shapes.
+export type Put = { slot: i32, own: i32, trace: Trace }
+
+// One module's log. Its entries are types, so a module that did not change logs the same ones
+// whatever the others do.
+export type Puts = { module: string, puts: Put[], seen: {[string]: boolean} }
+
+export function newPuts(module: string): Puts {
+  return { module, puts: [], seen: Map() }
+}
+
+// Logs that a value of type `value` goes into a slot written at `slot`, also by a cast.
+export function putInto(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
+  const place: Place = { module: log.module, at }
+  const d = deliver(ts, value, slot, false)
+  const kept = if d.checked { place } else { null }
+  logPuts(ts, log, value, slot, { place, kept, parts: null })
+}
+
+// Logs what a test leaves: a value of type `view`, which is then read as slots of those types are.
+export function testedAs(ts: Types, log: Puts, view: i32, at: i32) {
+  const place: Place = { module: log.module, at }
+  for m in membersOf(ts, view) {
+    for k in readAt(ts, m) {
+      const parts = if hides(ts, plainOf(ts, m), k) { place } else { null }
+      logPuts(ts, log, m, k, { place, kept: null, parts })
+    }
+  }
+}
+
+function logPuts(ts: Types, log: Puts, value: i32, slot: i32, trace: Trace) {
+  for p in putsOf(ts, value, slotType(ts, slot), trace) {
+    const word = if p.trace.kept != null { " kept" } else if p.trace.parts != null { " parts" } else { "" }
+    const key = intText(p.slot) + " " + intText(p.own) + word
+    if log.seen.has(key) { continue }
+    log.seen[key] = true
+    log.puts.push(p)
+  }
+}
+
+// The puts of a value of type `value` into a slot written at `slot`. A record is every member of
+// the slot's type that it fits, and a test may ask for any of them, so each of them is given it.
+function putsOf(ts: Types, value: i32, slot: i32, trace: Trace): Put[] {
+  const out: Put[] = []
+  for m in membersOf(ts, value) {
+    let own = shapeOf(ts, m)
+    while sortOf(ts, own) == "seen" || sortOf(ts, own) == "proved" {
+      own = typeAt(ts, own).kids[0]
+    }
+    for k in shapeMembers(ts, slot) {
+      if own == k || own == shapeOf(ts, heldAt(ts, k)) { continue }
+      // Only a test makes another value a nominal type, and not even the layout is looked at.
+      const kept = if sortOf(ts, k) == "new" { trace.place } else { trace.kept }
+      const by: Trace = { place: trace.place, kept, parts: trace.parts }
+      for x in opened(ts, k) {
+        for o in opened(ts, own) {
+          if o != x
+            && o != shapeOf(ts, heldAt(ts, x))
+            && shared(ts, x)
+            && canHold(ts, x, o) {
+            out.push({ slot: x, own: o, trace: by })
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+// The members of `t`, with those of a nominal type that is made of a union in its place.
+function opened(ts: Types, t: i32): i32[] {
+  const out: i32[] = []
+  for m in shapeMembers(ts, t) {
+    const n = typeAt(ts, m)
+    const own = if n.sort == "held" { n.kids[0] } else { m }
+    if sortOf(ts, own) == "new" && inside(ts, own).sort == "union" {
+      const base = baseOf(ts, own)
+      for x in opened(ts, if own == m { base } else { heldAt(ts, base) }) {
+        out.push(x)
+      }
+    } else {
+      out.push(m)
+    }
+  }
+  return out
+}
+
+// Whether a slot of type `x` may hold what another name reaches too, at another type.
+function shared(ts: Types, x: i32): boolean {
+  const n = inside(ts, x)
+  return n.sort == "record"
+    || n.sort == "func"
+    || isContainer(n)
+    || varies(ts, x)
+}
+
+// The node that says what a value of type `t` is made of, nominal types opened too.
+function inside(ts: Types, t: i32): TypeNode {
+  let s = structure(ts, t)
+  while sortOf(ts, s) == "new" { s = structure(ts, baseOf(ts, s)) }
+  return typeAt(ts, s)
+}
+
+// Whether a slot of type `x` can come to hold a value of type `own`: delivered, or left by a test,
+// which does not see a nominal type.
+function canHold(ts: Types, x: i32, own: i32): boolean {
+  return mayFit(ts, bare(ts, own), bare(ts, x))
+    || deliver(ts, own, x, false).how != "refused"
+}
+
+// ── the program's layouts ───────────────────────────────────────────────────
+
+// What is put in slots. By the erased type a slot is written at, `given` has the layouts of the
+// narrower values it is given; by its shape, `values` has those values. By a value's own type,
+// `kept` has the slots that say for good what a test found it to be. `reps` numbers the storage of
+// each type met, and `types` says which type a rep stores.
+export type Layouts = {
+  given: {[i32]: i32[]},
+  values: {[i32]: Put[]},
+  kept: {[i32]: Put[]},
+  reps: {[string]: i32},
+  repNodes: RepNode[],
+  types: i32[],
+}
+
+// The closed table of `logs`, one log per module.
+export function layoutsOf(ts: Types, logs: Puts[]): Layouts {
+  const given: {[i32]: i32[]} = Map()
+  // Slots that are stored alike share their layouts, whoever they are written by.
+  for at, ps in closed(ts, logs, (slot) => erased(ts, slot)) {
+    if !varies(ts, at) { continue }
+    const out: i32[] = []
+    for p in ps {
+      const own = ownLayout(ts, erased(ts, p.own))
+      if own != ownLayout(ts, at) && !out.includes(own) { out.push(own) }
+    }
+    given[at] = out
+  }
+  const values = closed(ts, logs, (slot) => shapeOf(ts, slot))
+  const kept: {[i32]: Put[]} = Map()
+  for _at, ps in values {
+    for p in ps {
+      if p.trace.kept != null { kept[p.own] = (kept[p.own] ?? []).concat([p]) }
+    }
+  }
+  return { given, values, kept, reps: Map(), repNodes: [], types: [] }
+}
+
+// What the slots of each type hold, by the `key` of the type. What a slot is given, every slot its
+// values are read into is given too, also later. A record or a container that goes into a slot
+// brings its own slots with it: what they hold is then read at the slot's part types.
+function closed(
+  ts: Types,
+  logs: Puts[],
+  key: (slot: i32) => i32,
+): {[i32]: Put[]} {
+  // The puts into each slot, and those that go on from it, as pairs of a slot and a type.
+  const has: {[i32]: i64[]} = Map()
+  const feeds: {[i32]: i64[]} = Map()
+  // The put of each pair, from the first place of all it comes from.
+  const puts: {[i64]: Put} = Map()
+  const todo: Put[] = []
+  for l in logs {
+    for p in l.puts { todo.push(p) }
+  }
+  while todo.length > 0 {
+    const p = todo.pop()
+    if !canHold(ts, p.slot, p.own) { continue }
+    const pair = pairKey(p.slot, p.own)
+    const had = puts[pair]
+    const trace = if had == null { p.trace } else { earlier(had.trace, p.trace) }
+    if had != null && sameTrace(trace, had.trace) { continue }
+    const now: Put = { slot: p.slot, own: p.own, trace }
+    puts[pair] = now
+    const n = typeAt(ts, p.own)
+    const held = n.sort == "held"
+    // A slot of a type that does not vary gives a value back as that type.
+    if held || !varies(ts, p.own) {
+      const from = key(if held { n.kids[0] } else { p.own })
+      if had == null { feeds[from] = (feeds[from] ?? []).concat([pair]) }
+      for v in has[from] ?? [] {
+        const value = puts[v]
+        if value != null {
+          todo.push(onward(now, value.own, value.trace.place))
+        }
+      }
+    }
+    if held {
+      todo.push(onward(now, shapeOf(ts, n.kids[0]), trace.place))
+      continue
+    }
+    const at = key(p.slot)
+    if had == null { has[at] = (has[at] ?? []).concat([pair]) }
+    for f in feeds[at] ?? [] {
+      const to = puts[f]
+      if to != null { todo.push(onward(to, p.own, trace.place)) }
+    }
+    partPuts(ts, now, todo)
+  }
+  const out: {[i32]: Put[]} = Map()
+  for at, pairs in has {
+    const ps: Put[] = []
+    for pair in pairs {
+      const p = puts[pair]
+      if p != null { ps.push(p) }
+    }
+    out[at] = ps
+  }
+  return out
+}
+
+// Whether place `a` comes before `b`, whatever order the modules are read in.
+function before(a: Place, b: Place): boolean {
+  return a.module < b.module || a.module == b.module && a.at < b.at
+}
+
+function first(a: Place | null, b: Place | null): Place | null {
+  if a == null { return b }
+  return if b != null && before(b, a) { b } else { a }
+}
+
+function earlier(a: Trace, b: Trace): Trace {
+  return {
+    place: if before(b.place, a.place) { b.place } else { a.place },
+    kept: first(a.kept, b.kept),
+    parts: first(a.parts, b.parts),
+  }
+}
+
+function sameTrace(a: Trace, b: Trace): boolean {
+  return a.place == b.place && a.kept == b.kept && a.parts == b.parts
+}
+
+// A value of type `own`, put in a slot at `place`, where slot values go on by `to`.
+function onward(to: Put, own: i32, place: Place): Put {
+  return {
+    slot: to.slot,
+    own,
+    trace: { place, kept: to.trace.kept, parts: to.trace.parts },
+  }
+}
+
+// The slots of value `p.own`, read through slot `p.slot`. A function takes the arguments that its
+// slot is called with, and gives the slot its result.
+function partPuts(ts: Types, p: Put, todo: Put[]) {
+  if p.own == p.slot { return }
+  const x = inside(ts, p.own)
+  const y = inside(ts, p.slot)
+  const kept = first(p.trace.kept, p.trace.parts)
+  const trace: Trace = { place: p.trace.place, kept, parts: null }
+  const go = (value: i32, slot: i32) => {
+    for q in putsOf(ts, heldAt(ts, value), slot, trace) { todo.push(q) }
+  }
+  if y.sort == "func" {
+    if x.sort != "func" { return }
+    for c, i in y.kids {
+      if i < x.marks.length && i < y.marks.length { go(c, x.kids[i]) }
+    }
+    go(x.kids[x.marks.length], y.kids[y.marks.length])
+    return
+  }
+  const named = y.sort == "record"
+  for c, i in y.kids {
+    const at = if named { x.names.indexOf(y.names[i]) } else { i }
+    if at >= 0 { go(x.kids[at], c) }
+  }
+}
+
+// A value that a write would break, and the place that put it where the write reaches it.
+export type Broken = { slot: i32, own: i32, place: Place }
+
+// What a write of a value of type `value` breaks first, or null. It goes to field `name`, or to an
+// element for "", through a slot written at `x`. The value there has that part at another type, or
+// as one nobody may write, or a slot still says what a test found it to be before the write. It is
+// asked of the closed logs, and no type or layout depends on the answer.
+export function brokenBy(
+  ts: Types,
+  ls: Layouts,
+  x: i32,
+  name: string,
+  value: i32,
+): Broken | null {
+  const all: Broken[] = []
+  for one in opened(ts, x) {
+    const to = partsAt(ts, one, name)
+    // A map's key keeps the type of the slot.
+    if to.length > 0 {
+      const last = to[to.length - 1]
+      last.ty = deliver(ts, value, last.ty, false).at
+    }
+    const owns = [one]
+    for p in ls.values[one] ?? [] {
+      if p.own == one { continue }
+      owns.push(p.own)
+      const has = partsAt(ts, p.own, name)
+      for t, i in to {
+        if i >= has.length { continue }
+        const d = deliver(ts, t.ty, has[i].ty, false)
+        if has[i].readonly_ || d.how != "asIs" || d.guarded {
+          all.push({ slot: one, own: p.own, place: p.trace.place })
+        }
+      }
+    }
+    for own in owns {
+      for k in ls.kept[own] ?? [] {
+        const seen = partsAt(ts, k.slot, name)
+        for t, i in to {
+          if i >= seen.length { continue }
+          const d = deliver(ts, t.ty, seen[i].ty, false)
+          if d.how == "refused" || d.guarded {
+            all.push(
+              { slot: k.slot, own, place: k.trace.kept ?? k.trace.place },
+            )
+          }
+        }
+      }
+    }
+  }
+  let least: Broken | null = null
+  for b in all {
+    if least == null || before(b.place, least.place) { least = b }
+  }
+  return least
+}
+
+// What a write of field `name` of a `t` writes, or of an element: a map's key and its value.
+function partsAt(ts: Types, t: i32, name: string): Field[] {
+  const n = inside(ts, t)
+  if n.sort == "record" {
+    const at = n.names.indexOf(name)
+    return if at < 0 { [] } else { [{ name, ty: n.kids[at], readonly_: n.marks[at] }] }
+  }
+  if !isContainer(n) || name != "" { return [] }
+  return n.kids.map((ty) => ({ name, ty, readonly_: n.marks[0] }))
+}
+
+// ── reps ────────────────────────────────────────────────────────────────────
+
+// One member of a type as it is stored: the layout it is written at, and every layout a value there
+// may have. How many arms a type has depends on the type alone, whatever other modules put in it.
+type Arm = { at: i32, layouts: i32[] }
+
+// The rep of a value of type `t`.
+export function storageOf(ts: Types, ls: Layouts, t: i32): i32 {
+  const arms: Arm[] = []
+  for m in shapeMembers(ts, erased(ts, t)) {
+    if sortOf(ts, m) == "held" {
+      for k in shapeMembers(ts, typeAt(ts, m).kids[0]) {
+        slotArm(ts, ls, k, arms)
+      }
+    } else {
+      addArm(arms, ownLayout(ts, m), [])
+    }
+  }
+  return repOf(ts, ls, arms)
+}
+
+// The rep of a slot written at `t`.
+export function slotStorageOf(ts: Types, ls: Layouts, t: i32): i32 {
+  const arms: Arm[] = []
+  for m in shapeMembers(ts, erased(ts, slotType(ts, t))) {
+    slotArm(ts, ls, m, arms)
+  }
+  return repOf(ts, ls, arms)
+}
+
+function slotArm(ts: Types, ls: Layouts, t: i32, arms: Arm[]) {
+  const s = shapeOf(ts, t)
+  addArm(arms, ownLayout(ts, s), ls.given[s] ?? [])
+}
+
+function addArm(arms: Arm[], at: i32, given: i32[]) {
+  let arm = arms.find((a) => a.at == at)
+  if arm == null {
+    arm = { at, layouts: [at] }
+    arms.push(arm)
+  }
+  for g in given {
+    if !arm.layouts.includes(g) { arm.layouts.push(g) }
+  }
+}
+
+// The node of rep `r`.
+export function repAt(ls: Layouts, r: i32): RepNode { return ls.repNodes[r] }
+
+// The type rep `r` stores, without what storage cannot tell. It names a record's fields and a
+// map's key, which the node does not.
+export function repType(ls: Layouts, r: i32): i32 { return ls.types[r] }
+
+// A machine word for `null` beside a value: the null reference, a third boolean, or the box's tag.
+const NULL_REF = 1
+const NULL_BOOL = 2
+const NULL_BOX = 4
+
+// The rep of a value that is one of `arms`. Its number is taken before its parts have theirs, since
+// a recursive type is a part of itself.
+function repOf(ts: Types, ls: Layouts, arms: Arm[]): i32 {
+  // By content, since handles follow the order in which modules are read.
+  const all = arms
+    .sorted((a, b) => compareShapes(ts, a.at, b.at) < 0)
+    .map(
+      (a) => ({ at: a.at, layouts: a.layouts.sorted((x, y) => compareShapes(ts, x, y) < 0) }),
+    )
+  const key = all
+    .map((a) => a.layouts.map((l) => intText(l)).joinText(" "))
+    .joinText("|")
+  const had = ls.reps[key]
+  if had != null { return had }
+  const r = ls.repNodes.length
+  ls.reps[key] = r
+  const layouts: i32[] = []
+  for a in all {
+    for l in a.layouts { layouts.push(l) }
+  }
+  ls.types.push(unionShape(ts, layouts))
+  ls.repNodes.push({ nvNever: true })
+  const full = all.filter((a) => a.at != NULL)
+  if all.length == 1 {
+    ls.repNodes[r] = armNode(ts, ls, all[0])
+  } else if full.length == 1 && all.length == 2 {
+    const m = full[0].at
+    const disc = if m == BOOL { NULL_BOOL } else if m != STR && typeAt(ts, m).sort == "prim" { NULL_BOX } else { NULL_REF }
+    ls.repNodes[r] = { rnInner: repOf(ts, ls, full), rnDisc: disc }
+  } else {
+    ls.repNodes[r] = { rbArms: all.map((a) => repOf(ts, ls, [a])) }
+  }
+  return r
+}
+
+function layoutRep(ts: Types, ls: Layouts, m: i32): i32 {
+  return repOf(ts, ls, [{ at: m, layouts: [m] }])
+}
+
+function armNode(ts: Types, ls: Layouts, a: Arm): RepNode {
+  if a.layouts.length == 1 { return nodeOf(ts, ls, a.at) }
+  return { rlOf: a.layouts.map((m) => layoutRep(ts, ls, m)) }
+}
+
+function nodeOf(ts: Types, ls: Layouts, m: i32): RepNode {
+  const n = typeAt(ts, structure(ts, m))
+  const slot = (c: i32) => slotStorageOf(ts, ls, c)
+  if n.sort == "list" { return { rlsElem: slot(n.kids[0]) } }
+  if n.sort == "map" { return { rmVal: slot(n.kids[1]), rmKey: -1 } }
+  if n.sort == "set" {
+    return { rmVal: layoutRep(ts, ls, BOOL), rmKey: slot(n.kids[0]) }
+  }
+  // A record's heap is its own: its names and its declaration decide it beside its fields.
+  if n.sort == "record" {
+    return { rrFields: n.kids.map(slot), rrVariant: false, rrHeapKey: m }
+  }
+  // The function a declaration makes is a record of what it captures.
+  if n.sort == "known" {
+    return {
+      rrFields: n.kids.map((c) => storageOf(ts, ls, c)),
+      rrVariant: false,
+      rrHeapKey: m,
+    }
+  }
+  if n.sort == "func" {
+    const last = n.kids.length - 1
+    const ps: i32[] = []
+    for i in 0 until last { ps.push(slot(n.kids[i])) }
+    return {
+      rcParams: ps,
+      rcRet: slot(n.kids[last]),
+      rcVoid: n.kids[last] == VOID,
+    }
+  }
+  return primNode(m)
+}
+
+function primNode(t: i32): RepNode {
+  const prim = (k: RpPrim, packed: i32): RepNode => {
+    return { rpK: k, rpPacked: packed }
+  }
+  if t == I32 || t == VOID { return prim("i32", 0) }
+  if t == I64 { return prim("i64", 0) }
+  if t == F32 { return prim("f32", 0) }
+  if t == F64 { return prim("f64", 0) }
+  if t == BOOL { return prim("bool", 0) }
+  if t == STR { return prim("str", 0) }
+  if t == NULL { return prim("null", 0) }
+  if t == V128 { return prim("v128", 0) }
+  // The rows of `emit_state.vl` that hold small numbers.
+  if t == U8 { return prim("u8", 0) }
+  if t == I8 { return prim("u8", 1) }
+  if t == U16 { return prim("u8", 2) }
+  if t == I16 { return prim("u8", 3) }
+  if t == NEVER || t == NOTHING || t == UNASKED { return { nvNever: true } }
+  return { ruReason: "open type" }
+}
+
+// Whether the storage of `t` depends on what other modules put in slots. Where it does not,
+// `storageOf` answers the same with any table.
+export function dependsOnProgram(ts: Types, t: i32): boolean {
+  return depends(ts, erased(ts, t), false, [])
+}
+
+function depends(ts: Types, s: i32, slot: boolean, done: i32[]): boolean {
+  return shapeMembers(ts, s).some((m) => {
+    const n = typeAt(ts, structure(ts, m))
+    if n.sort == "held" || slot && varies(ts, m) { return true }
+    if done.includes(m) { return false }
+    done.push(m)
+    return n.kids.some((c) => depends(ts, c, n.sort != "known", done))
+  })
+}
