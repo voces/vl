@@ -138,6 +138,7 @@ takes from it. `unit.vl:buildProgram` writes down every function's IR, and gener
 | how each type is stored, with the layouts the program puts in its slots | the storage graph of each type the function uses |
 | what it calls, and the body of a small function that is copied into it | the callees' rows |
 | for a function that `partOf` writes, the layouts it tests and how it converts each part | the layouts' storage, and the part's place in each. `partOf` asks a type for nothing else |
+| whether the program deletes from a map, for a function that uses a map or a set | a mark of its own, `unMapDeletes` |
 | the numbers of functions, variables and heap types | nothing: the code names them, and the link fills them in |
 
 `sameBody` compares types without their names, so a type that is only declared again keeps the code that
