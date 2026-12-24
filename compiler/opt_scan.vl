@@ -72,6 +72,7 @@ export type ScanState = {
   bodyLoop: boolean[],
   bodyCalls: boolean[],
   bodyTraps: boolean[],
+  bodyReports: boolean[],
   bodySets: i32[],
   siteCaller: i32[],
   siteCallee: i32[],
@@ -138,7 +139,7 @@ export function optRungArgv(rung: i32, names: i32, lowMemory: i32): i32 {
   const scanned = scanModule(s)
   if scanned {
     // The chunks, the hot callees of any run-once loop the chunk step left in place, and the
-    // functions that only report a trap, which would grow the code that calls them.
+    // functions that always trap, which would grow the code that calls them.
     const hot = runOnceHotCallees(s)
     for t, d in s.bodyTraps {
       if t { hot.push(s.nImports + d) }
@@ -303,6 +304,7 @@ export function newScanState(full: boolean): ScanState {
     bodyLoop: [],
     bodyCalls: [],
     bodyTraps: [],
+    bodyReports: [],
     bodySets: [],
     siteCaller: [],
     siteCallee: [],
@@ -618,11 +620,12 @@ function scanBody(s: ScanState, c: WasmCursor, caller: i32, size: i32) {
   let hasLoop = false
   let callsDefined = false
   // Whether the body calls anything, may have returned, and has reported or reached a trap on
-  // every path before any loop. Past a loop, which may be the program's own work, only a report
-  // that ends the body counts: `last`, whether the last op but the body's `end` is one.
+  // every path: anywhere (`traps`), and before any loop (`cold`). `last`: whether the last op
+  // but the body's `end` is a report. A body that is neither may loop over the program's work.
   let calls = false
   let left = false
   let traps = false
+  let cold = false
   let last = false
   let sets = 0
   while c.pos < c.end && !c.failed {
@@ -631,8 +634,11 @@ function scanBody(s: ScanState, c: WasmCursor, caller: i32, size: i32) {
     left = left || leavesBody(op, c.imm, ctrl.length)
     if ctrl.length == 0 && !left {
       const report = op == 0x10 && c.imm == s.flush
-      traps = traps || !hasLoop && (op == 0x00 || report)
+      traps = traps || op == 0x00 || report
+      cold = cold || traps && !hasLoop
       last = report || last && op == 0x0b
+    } else if left {
+      last = false
     }
     if op == 0x03 {
       ctrl.push(true)
@@ -665,7 +671,8 @@ function scanBody(s: ScanState, c: WasmCursor, caller: i32, size: i32) {
   s.bodySize.push(size)
   s.bodyLoop.push(hasLoop)
   s.bodyCalls.push(callsDefined)
-  s.bodyTraps.push((traps || last) && calls)
+  s.bodyTraps.push(traps && calls)
+  s.bodyReports.push((cold || last) && calls)
   s.bodySets.push(sets)
 }
 
@@ -674,7 +681,9 @@ function scanBody(s: ScanState, c: WasmCursor, caller: i32, size: i32) {
 function leavesBody(op: i32, label: i32, depth: i32): boolean {
   if op == 0x0c || op == 0x0d { return label == depth }
   return op == 0x0f
+    || op == 0x08
     || op == 0x09
+    || op == 0x0a
     || op == 0x12
     || op == 0x13
     || op == 0x15
