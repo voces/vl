@@ -25,8 +25,10 @@ caller is told, and the size at its start.
    checker type to a heap asks this table first; it is empty in every other compile.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes, with no type (`vTy` -1)
    and no syntax node (-1). A temp is read or dropped once, and the
-   temps waiting to be read are read in the order they were made; `unitCode` refuses any other unit. A
-   unit that may read a local before setting it reads zero there, and is never copied.
+   temps waiting to be read are read in the order they were made. A unit that breaks this is invalid,
+   and `unitCode` refuses it where the lowering meets the break. A unit that may read a local before
+   setting it reads zero there. It is never copied, and neither is one whose first write of a local
+   does not come before every read, such as a local set in both arms of an `if`.
 5. `unitCode` refuses a unit with an operation the lowering can't write without a syntax node
    (`rhsNotBare`, `nodeNotBare`). It then writes the loops as any function's are
    (`compiler/ir_loops.vl:irUnitLoops`), copies in the offered functions it calls, and runs the passes
