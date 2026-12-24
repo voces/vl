@@ -2,8 +2,9 @@
 
 [Architecture](../README.md) › `core`
 
-**Status:** partial. `compiler/core/` decides types and storage; nothing in it walks a program
-yet, and no compile reads it.
+**Status:** partial. `compiler/core/` decides types and storage, and [its walk](walk.md) reads them
+for programs of one module. Only the tooling compiler (`compiler/entry_tooling.vl`, through
+`compiler/core_build.vl`) holds it, and a compile uses it only when `VL_CORE=new` asks for it.
 
 **Invariant.** What a type is, what fits where and what a join gives are functions of the types
 alone; only the table closed after the last module says how a slot is stored. A module's answers
@@ -187,7 +188,7 @@ slot its values are read into is given too, and a record brings the slots inside
 
 ## Gaps
 
-- Nothing walks a program with these answers.
+- The [walk](walk.md) takes no program with a slot yet, so nothing asks `putInto` or `brokenBy`.
 - `storedApart` refuses the shared records that today's emitter stores in two ways, which
   [T4.5](../../spec/records.md#t4-5) allows.
 - The sets of arms a join of large recursive families meets are finite, but nothing bounds their

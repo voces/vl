@@ -2,8 +2,11 @@
 // boxed under, and the retag a union value owes delivered at another union type. Imported by the
 // IR builder; it reads reps, types and the union registry, never an AST node, so one answer serves
 // every delivery position.
-import { i32ToStr } from "./ast"
-import { heldAsBox, recHeapOf, repPrim } from "./ir"
+import { IrFn } from "./ir"
+import { nodeTyAt } from "./emit_capture_frames"
+import { heldAsBox, recHeapOf, repPrim } from "./ir_reps"
+import { P, i32ToStr } from "./ast"
+
 import {
   atomArmHeap,
   boxAtomKindOfMemberTy,
@@ -62,9 +65,9 @@ import {
   objFieldIndexOf,
   tyAmong,
   tyAt,
-  tyIsRecord,
   tySame,
 } from "./check_types"
+import { mapValKeyTyOf } from "./check_ty_rep"
 import { recAdLanding, widenMemberPairs } from "./check_ty_relate"
 import { nonNulTyOf, unionLeavesInto } from "./tyquery"
 import {
@@ -74,7 +77,7 @@ import {
 } from "./emit_obj_lit_fits"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import { elabIsBundleTy } from "./emit_elab"
-import { i32ListEq } from "./listutil"
+import { i32ListEq, i32ListHas } from "./listutil"
 import { vidHeapIs } from "./emit_bytes"
 
 // The arm of `uTy` a record of rep `r` at static type `st` is boxed under as itself: its own
@@ -335,7 +338,7 @@ export function unionBankRetagOf(
 function recArmsAgree(st: i32, a: i32, b: i32): boolean {
   const ms: i32[] = []
   recArmMembers(st, ms)
-  if ms.length == 0 && tyIsRecord(st) { ms.push(st) }
+  if ms.length == 0 && st >= 0 && tyAt(st) is TyObj { ms.push(st) }
   for m in ms {
     const x = recArmOf(m, a)
     const y = recArmOf(m, b)
@@ -580,4 +583,29 @@ export function fnBoxRepsKey(ft: i32): string {
     if repIsBoxShaped(r) { key = key + "|" + i32ToStr(at) + ":" + i32ToStr(r) }
   }
   return key
+}
+
+// The type union box variable `v` of node `at` is retagged from: the one noted for it (`irBoxTyNote`),
+// else the node's checked type in emitted function `fnIx`, since union boxes share one rep.
+export function retagSrcTy(f: IrFn, v: i32, at: i32, fnIx: i32): i32 {
+  const held = f.irBoxTy[v] ?? -1
+  if held >= 0 { return held }
+  const u = unwrapParen(at)
+  const nt = if u >= 0 && u < P.nodes.length { nodeTyAt(u, fnIx) } else { -1 }
+  // A field read off a record delivered at the record's node is typed by its field: that is its source.
+  const vt = f.irVars[v].vTy
+  const rt = if nt >= 0 { tyAt(nt) } else { null }
+  if rt is TyObj && vt >= 0 && i32ListHas(rt.objFieldTypes, vt) { return vt }
+  return nt
+}
+
+// Whether rep `r` is one a map with key code `code` holds its key at: value key code `code`'s key
+// type's rep, else an `i32` or `boolean`, an `i64`, an `f64`, a string or an atom.
+export function mapKeyRep(r: i32, code: i32): boolean {
+  const k = mapValKeyTyOf(code)
+  if k >= 0 { return r == repNodeOfTy(k) }
+  const p = repPrim(r)
+  return p != null
+    && (p == "i32" || p == "bool" || p == "i64" || p == "f64" || p == "str")
+    || repNodeAt(r) is RAtom
 }
