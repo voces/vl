@@ -4360,23 +4360,16 @@ function cboxFnWrites(n: BinExpr, bd: i32): boolean {
 // takes, `v` delivered at it: a number the cell's width, which `cboxYieldAs` narrows, a nullable
 // number its own, an `if` the cell's type, and any other value its own.
 function cboxLateTempTy(v: i32, held: i32, cell: i32): i32 {
-  const num = tyPrimNameOf(held)
   const wide = tyPrimNameOf(nonNullTy(cell))
-  if num == "i32" && (wide == "i64" || wide == "f64") {
+  if tyPrimNameOf(held) == "i32" && (wide == "i64" || wide == "f64") {
     recordRepTyAdopt(v, nonNullTy(cell))
     return nonNullTy(cell)
   }
   const n = nodeAt(unwrapParen(v))
-  if n is IfStmt {
-    const own = held >= 0
-      && tyPrimNameOf(nonNullTy(held)) != null
-      && recordOwnTyAdopt(v, held)
-    return if own { held } else { cell }
-  }
-  if n is BinExpr && n.binOp == "=" && held != TY_NULL {
-    recordOwnTyAdopt(v, held)
-  }
-  return held
+  const branch = n is IfStmt && tyPrimNameOf(nonNullTy(held)) != null
+  const chain = n is BinExpr && n.binOp == "=" && held != TY_NULL
+  const own = held >= 0 && (branch || chain) && recordOwnTyAdopt(v, held)
+  return if n is IfStmt && !own { cell } else { held }
 }
 
 // The tail read `rd` of a temp held at `heldTy` as the write's value `valTy`: a radix literal its
@@ -4897,11 +4890,6 @@ function cellRead(cell: i32): i32 {
   return mkIndex(cell, mkNumTyped("0", -1, TY_I32), -1)
 }
 
-// Whether type `t` is a union a cell holds as a box, not as an atom.
-function cboxBoxes(t: i32): boolean {
-  return t >= 0 && tyAt(t) is TyUnion && !tyIsLitUnionOrLit(t)
-}
-
 // The type the unset cell of `bd` holds a value at: its element's, or a nested cell's list's.
 function cboxHeldTy(bd: i32): i32 {
   const slot = nonNullTy(tyArrayElemIx(cboxCellTy[bd] ?? -1))
@@ -4913,15 +4901,16 @@ function cboxHeldTy(bd: i32): i32 {
 // write is.
 function cboxValueWrite(ix: i32, n: BinExpr, bd: i32, valTy: i32): i32 {
   const dst = nodeCtxTyIxOf(ix)
-  const nul = nodeAt(unwrapParen(n.binRight)) is NullLit
+  const right = nodeAt(unwrapParen(n.binRight))
+  const nul = right is NullLit
   // A number literal is built at the width it is delivered at.
   const prim = if dst >= 0 { tyPrimNameOf(nonNullTy(dst)) } else { null }
-  const wide = nodeAt(unwrapParen(n.binRight)) is NumLit
+  const wide = right is NumLit
     && (prim == "i64" || prim == "f64" || prim == "f32")
   const at = if wide { nonNullTy(dst) } else { valTy }
   const parts = if nul { [ix, typed(mkNull("null", -1), at)] } else { cboxSplitWrite(ix, n, bd, cboxHeldTy(bd), at) }
   const own = nodeTyIxOf(parts[parts.length - 1])
-  const ty = if nodeAt(unwrapParen(n.binRight)) is IfStmt || tyPrimNameOf(own) != null { own } else { at }
+  const ty = if right is IfStmt || tyPrimNameOf(own) != null { own } else { at }
   const arm = typed(mkBlock(parts, -1), ty)
   const never = typed(mkBlock([mkTrapNever("\"unset\"", -1)], -1), ty)
   const w = mkIf(typed(mkBool(1, -1), TY_BOOL), arm, never, -1)
@@ -4966,7 +4955,9 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
       const slotTy = tyArrayElemIx(cboxCellTy[leftDecl] ?? -1)
       const nest = (cboxNestCells[leftDecl] ?? 0) == 1
       const held = cboxHeldTy(leftDecl)
-      if fromFn && (cboxBoxes(nonNullTy(held)) || tyHasTyVar(held)) {
+      if fromFn
+        && held >= 0
+        && (tyAt(nonNullTy(held)) is TyUnion || tyHasTyVar(held)) {
         recordRepTyAdopt(n.binRight, held)
         recordRepTyAdopt(ix, held)
       }
