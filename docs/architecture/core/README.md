@@ -90,7 +90,7 @@ questions wait:
 
 What the walk owes: `putInto` for every value that goes into a slot, by a cast too, and `testedAs`
 for the view a test leaves. Every write then asks `brokenBy` at each type its receiver is read at,
-with the type the value has once delivered. A test's answer about the value ends at the next write
+with the type of the value, delivered or not. A test's answer about the value ends at the next write
 that may reach it, so only a slot that is given the whole tested value says it for good. A part's
 type carries no sign of the test, so every part counts as given to such a slot, and a function
 inside counts as called with what its new type takes. Where `deliver` answers `guarded`, the types
