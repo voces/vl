@@ -2,8 +2,8 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-containers`
 
-**Status:** partial. Lists, small-integer lists, records, maps and sets of one module: literals, spreads,
-`+`, rest parameters, reads, writes, walks, `===` and the methods of each. Every other operation is
+**Status:** partial. Lists, small-integer lists, records, maps and sets: literals, spreads, `+`, rest
+parameters, reads, writes, walks, `===` and the methods of each. Every other operation is
 refused by name.
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type:
@@ -116,8 +116,9 @@ the same program without those fields.
 
 ## Gaps
 
-- One module. `brokenBy` is asked of the whole program's logs, which is right only while it is one
-  module: with more, each is judged by its own log and those it imports.
+- A write that breaks a value put in the same slot is reported at the write, also where neither
+  module imports the other and only an importer brings the two together. That importer is the place
+  to report it.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
 - A map whose keys are records of several layouts is refused, and so is `m[k] += v`.
 - Lists of several types, equality and a value that may be null are refused.

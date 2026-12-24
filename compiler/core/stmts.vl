@@ -34,7 +34,7 @@ import {
   nodeAt,
   nodeTokOf,
 } from "../ast"
-import { OImm, OVar, Opnd, PrimOp, ovOf, sIf } from "../ir"
+import { OImm, OVar, Opnd, PrimOp, SReturn, ovOf, sIf } from "../ir"
 import {
   assign,
   branch,
@@ -55,7 +55,7 @@ import { Instance, tokOf } from "./record"
 import { BOOL, F64, I32, I64, NEVER, STR, Types, VOID, intText } from "./table"
 import { same, shapeOf } from "./shapes"
 import { deliver } from "./deliver"
-import { armType, assigned, beside, condition, expr } from "./exprs"
+import { armType, assigned, condition, expr } from "./exprs"
 import { bindTypes, meetsResult } from "./generics"
 import { asStatement, inTurns, tested } from "./nonempty"
 import {
@@ -78,7 +78,8 @@ import {
   walked,
 } from "./maps"
 import { unsettled } from "./solve"
-import { typeAt } from "./tops"
+import { overViews } from "./strings"
+import { answerOf, cellBinding, keyOf, typeAt } from "./tops"
 import {
   Binding,
   Loop,
@@ -89,8 +90,11 @@ import {
   asked,
   badConstant,
   bare,
+  beside,
+  binding,
   deliverTo,
   dropped,
+  event,
   fault,
   isNum,
   lasting,
@@ -100,13 +104,29 @@ import {
   operand,
   placed,
   plain,
+  raisedTo,
   scoped,
+  storeShared,
   unbuilt,
 } from "./values"
 
 // ── blocks ──────────────────────────────────────────────────────────────────
 
+// The statements of a block that is not a top level. A name it declares means that variable in all of
+// it, so above the declaration a use is refused (S3.1).
 function stmts(w: Walk, nodes: i32[]) {
+  for s in nodes {
+    const n = nodeAt(s)
+    if !(n is LetDecl) { continue }
+    let has = false
+    for i in w.block until w.names.length {
+      if w.names[i].name == n.letName { has = true }
+    }
+    if has { continue }
+    const b = binding(n.letName, s, NEVER, -1, false, -1)
+    b.ahead = true
+    w.names.push(b)
+  }
   for s, i in nodes {
     const next = if i + 1 < nodes.length { nodeAt(nodes[i + 1]) } else { null }
     if next is ForRange { giveRoom(w, nodeAt(s), next) }
@@ -185,10 +205,14 @@ export function statement(w: Walk, node: i32) {
       ifStatement(w, n)
     }
     WhileStmt => {
-      whileLoop(w, n)
+      if n.whileBlk != 0 {
+        whileLoop(w, n)
+      } else {
+        overViews(w, [n.whileCond, n.whileBody], () => { whileLoop(w, n) })
+      }
     }
     ForRange => {
-      rangeLoop(w, n, node)
+      overViews(w, [n.frFrom, n.frTo, n.frStep, n.frBody], () => { rangeLoop(w, n, node) })
     }
     BreakStmt => {
       if n.brkHasVal != 0 { unbuilt(w, node, "a block's value") }
@@ -207,18 +231,16 @@ export function statement(w: Walk, node: i32) {
       if isOperator(n.fnName) {
         const self = if n.fnParams.length > 0 { nodeAt(n.fnParams[0]) } else { null }
         const ty = if self is Param && self.parType >= 0 { shapeOf(w.ts, typeAt(w, self.parType)) } else { -1 }
-        if !w.top || w.block > 0 || isNum(ty) || ty == BOOL || ty == STR {
+        if !w.top || w.depth > 0 || isNum(ty) || ty == BOOL || ty == STR {
           fault(w, node, { q: "operator name", name: n.fnName })
         } else {
           unbuilt(w, node, "an operator for a type")
         }
         return
       }
-      if !w.top || w.block > 0 { unbuilt(w, node, "a function inside another") }
+      if !w.top || w.depth > 0 { unbuilt(w, node, "a function inside another") }
     }
-    ImportDecl => {
-      unbuilt(w, node, "an import")
-    }
+    ImportDecl => {}
     TypeDecl | UnionDecl => {
       if !w.top { unbuilt(w, node, "a type inside a function") }
     }
@@ -249,6 +271,10 @@ function bind(w: Walk, b: Binding) {
   let i = w.block
   while i < w.names.length {
     if w.names[i].name == b.name {
+      if w.names[i].ahead {
+        w.names[i] = b
+        return
+      }
       fault(w, b.node, { q: "redeclared", name: b.name })
       return
     }
@@ -259,6 +285,14 @@ function bind(w: Walk, b: Binding) {
 
 function declare(w: Walk, n: LetDecl, node: i32) {
   const fixed = n.letKw == "const"
+  if w.top && w.depth == 0 {
+    const a = answerOf(w, w.m, n.letName)
+    if a.cell != null {
+      declareShared(w, n, node, cellBinding(w, a, a.cell))
+      return
+    }
+    if a.known != null { event(w, "write", keyOf(a), node) }
+  }
   const written = if n.letType < 0 { -1 } else { typeAt(w, n.letType) }
   if n.letInit < 0 {
     if written < 0 {
@@ -293,7 +327,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     return
   }
   const born = written < 0 && tree != null && !isRun(tree)
-  const ty = if w.i.raised.has(node) && !born { w.i.raised[node] ?? v.ty } else if written >= 0 { placed(w, v, written) } else if v.ty == VOID { NEVER } else if born { w.i.raised[node] ?? v.ty } else { v.ty }
+  const ty = if w.i.raised.has(node) && !born { raisedTo(w, node) ?? v.ty } else if written >= 0 { placed(w, v, written) } else if v.ty == VOID { NEVER } else if born { w.i.raised[node] ?? v.ty } else { v.ty }
   if written >= 0 { asked(w, v, ty) }
   const o = deliverTo(w, v, ty, n.letInit)
   const slot = local(w.b, ty)
@@ -319,29 +353,42 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   bind(w, b)
 }
 
-function binding(
-  name: string,
-  node: i32,
-  ty: i32,
-  slot: i32,
-  fixed: boolean,
-  width: i32,
-): Binding {
-  return {
-    name,
-    node,
-    ty,
-    slot,
-    tree: null,
-    fixed,
-    width,
-    writes: 0,
-    from: -1,
-    wide: -1,
-    written: false,
-    made: null,
-    open: -1,
+// Declares `b`, a variable of the module that functions share, and stores what it begins with.
+function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
+  if n.letInit < 0 {
+    bind(w, b)
+    event(w, "declare", b.cell, node)
+    if n.letType < 0 {
+      unbuilt(w, node, "a variable with no type and no value")
+    }
+    w.unset = w.unset.concat([b.slot])
+    return
   }
+  const v = expr(w, n.letInit, if b.written { b.ty } else { -1 })
+  bind(w, b)
+  if v.ty == VOID { fault(w, node, { q: "novalue" }) }
+  if v.ty == NEVER {
+    event(w, "write", b.cell, node)
+    return
+  }
+  if b.ty == NEVER {
+    unbuilt(w, node, "a variable whose type its value alone does not say")
+    return
+  }
+  const o = deliverTo(w, v, b.ty, n.letInit)
+  w.b.tok = tokOf(node)
+  event(w, "write", b.cell, node)
+  storeShared(w, b, o, false)
+}
+
+// The walk of a cell, which gives its variable the type of what it begins with.
+function cellBody(w: Walk, i: Instance, n: LetDecl) {
+  if !i.open || n.letInit < 0 { return }
+  const v = expr(w, n.letInit, -1)
+  i.born = v.tree != null && !isRun(v.tree)
+  const ty = if i.born { i.raised[i.decl] ?? v.ty } else { v.ty }
+  i.wide = i.born && ty == I64 && v.ty == I32
+  if ty != VOID { i.result = ty }
 }
 
 function either(a: Unset, b: Unset): Unset {
@@ -516,9 +563,16 @@ function loopOf(label: string, out: i32, next: i32): Loop {
   return { label, out, next, left: [], nexts: 0 }
 }
 
-// Control after loop `l`: from its test, with `unset`, where `tested`, and from each `break`.
-function afterLoop(w: Walk, l: Loop, tested: boolean, unset: Unset) {
-  w.live = tested || l.left.length > 0
+// Control after loop `l`, which it reached where `was`: from its test, with `unset`, where `tested`,
+// and from each `break`.
+function afterLoop(
+  w: Walk,
+  l: Loop,
+  was: boolean,
+  tested: boolean,
+  unset: Unset,
+) {
+  w.live = was && (tested || l.left.length > 0)
   let u = if tested { unset } else { [] }
   for x in l.left { u = either(u, x) }
   w.unset = u
@@ -531,6 +585,7 @@ function isTrue(node: i32): boolean {
 
 function whileLoop(w: Walk, n: WhileStmt) {
   const once = n.whileBlk != 0
+  const was = w.live
   const l = loopOf(
     n.whileLabel,
     newLabel(w.b),
@@ -560,7 +615,7 @@ function whileLoop(w: Walk, n: WhileStmt) {
     const run = closeBody(w.b, outer)
     const left = w.unset
     stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
-    afterLoop(w, l, ends, left)
+    afterLoop(w, l, was, ends, left)
     return
   }
   if w.live { branch(w.b, l.next) }
@@ -569,7 +624,7 @@ function whileLoop(w: Walk, n: WhileStmt) {
   stmt(w.b, { lpLabel: l.next, lpBody: turn })
   const run = closeBody(w.b, o2)
   stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
-  afterLoop(w, l, !forever, unset)
+  afterLoop(w, l, was, !forever, unset)
 }
 
 // A bound of a range: a constant, or a variable that holds it for every turn.
@@ -610,14 +665,17 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
     && (s == 0
     || a != null && z != null && (if s > 0 { a > z } else { a < z }))
   if none && w.faults.length == wrong {
-    const tok = nodeTokOf(if s == 0 { n.frStep } else { n.frFrom })
     w.faults.push(
       {
         asked: { q: "range step" },
-        at: { node, tok: if s == 0 { tok } else { tok + 1 } },
+        at: {
+          node: if s == 0 { n.frStep } else { node },
+          tok: if s == 0 { -1 } else { nodeTokOf(n.frFrom) + 1 },
+        },
       },
     )
   }
+  const was = w.live
   const v = local(w.b, I32)
   assign(w.b, v, from)
   const l = loopOf(n.frLabel, newLabel(w.b), newLabel(w.b))
@@ -653,7 +711,7 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
   stmt(w.b, { lpLabel: again, lpBody: turn })
   const run = closeBody(w.b, o2)
   stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
-  afterLoop(w, l, true, unset)
+  afterLoop(w, l, was, true, unset)
 }
 
 // `for x, i in xs`. The length is read at every turn, or once where nothing in the body can change
@@ -671,11 +729,12 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
   }
   const b = v.read
   let list = v.op
-  if b == null || !b.fixed {
+  if b == null || !b.fixed || b.cell != "" {
     const s = local(w.b, v.ty)
     assign(w.b, s, v.op)
     list = ovOf(s)
   }
+  const was = w.live
   const k = local(w.b, I32)
   const most = local(w.b, I32)
   const l = loopOf(n.fiLabel, newLabel(w.b), newLabel(w.b))
@@ -729,7 +788,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
   stmt(w.b, { lpLabel: again, lpBody: turn })
   const run = closeBody(w.b, o3)
   stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
-  afterLoop(w, l, true, unset)
+  afterLoop(w, l, was, true, unset)
 }
 
 // `for k, v in m`, and `for x, i in s` for a set. The walk reads the map's own entries in their order, so it meets
@@ -737,6 +796,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
 // each has a mark, by which the walk finds its place again.
 function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const m = lasting(w, v.op)
+  const was = w.live
   const set = isSet(w, v.ty)
   const at = local(w.b, I32)
   const mark = local(w.b, I64)
@@ -808,7 +868,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   stmt(w.b, { lpLabel: again, lpBody: turn })
   const run = closeBody(w.b, o3)
   stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
-  afterLoop(w, l, true, unset)
+  afterLoop(w, l, was, true, unset)
 }
 
 // Leaves the loop where the step after `v` would pass the ends of `i32`, unless no value that the
@@ -881,6 +941,12 @@ export function walkInstance(run: Run, i: Instance) {
     rounds += 1
     const w = newWalk(run, i)
     i.stuck = false
+    const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
+    if d is LetDecl {
+      cellBody(w, i, d)
+      if w.again { continue }
+      return
+    }
     if i.decl < 0 { topLevel(w) } else { functionBody(w, i) }
     if w.again { continue }
     if i.open {
@@ -890,7 +956,7 @@ export function walkInstance(run: Run, i: Instance) {
       if t >= 0 {
         // The first name that a type came with stays.
         if !same(run.ts, t, i.result) { i.result = t }
-        if w.given.some((g) => g.ty != i.result) { continue }
+        if w.given.some((g) => !same(run.ts, g.ty, i.result)) { continue }
       }
       i.wide = w.given.some((g) => g.value.wide >= 0)
       const back = w.given.map((g) => g.value)
@@ -902,6 +968,7 @@ export function walkInstance(run: Run, i: Instance) {
     i.puts = w.puts
     i.writes = w.writes
     i.faults = w.faults
+    i.events = w.events
     return
   }
   i.faults.push(unsettled(i))
@@ -929,7 +996,10 @@ function sameParameter(vs: Value[]): i32 {
 
 function topLevel(w: Walk) {
   const p = nodeAt(w.m.root)
-  if p is Program { stmts(w, p.progStmts) }
+  if p is Program {
+    for s in p.progStmts { statement(w, s) }
+  }
+  event(w, "end", "", w.m.root)
 }
 
 function isOperator(name: string): boolean {
@@ -963,16 +1033,16 @@ function functionBody(w: Walk, i: Instance) {
   if !(d is FuncDecl) { return }
   // The caller asked for a result whose lists may still be open.
   if i.bound >= 0 {
-    i.bound = adopted(w.opens, i.bound, "out", false)
+    i.bound = adopted(w.opens, i.bound, "out", "caller")
   } else if !i.open {
-    i.result = adopted(w.opens, i.result, "out", false)
+    i.result = adopted(w.opens, i.result, "out", "caller")
     w.result = i.result
   }
   const own: Binding[] = []
   for p, k in d.fnParams {
     const q = nodeAt(p)
     if q is Param {
-      const ty = adopted(w.opens, i.params[k], "in " + intText(k), false)
+      const ty = adopted(w.opens, i.params[k], "in " + intText(k), "caller")
       const b = binding(q.parName, p, ty, param(w.b, ty), false, -1)
       b.from = if q.parType < 0 { k } else { -1 }
       b.written = true
@@ -1009,5 +1079,9 @@ function functionBody(w: Walk, i: Instance) {
     }
   }
   // Every path has returned, which the code's own validation cannot see through a branch.
-  if !w.live && w.result != VOID { stmt(w.b, { tpWhy: 0 }) }
+  const at = w.b.at
+  const last = if at.length == 0 { null } else { w.b.code.stmts[at[at.length - 1]] }
+  if !w.live && w.result != VOID && !(last is SReturn) {
+    stmt(w.b, { tpWhy: 0 })
+  }
 }

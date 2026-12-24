@@ -1,16 +1,24 @@
 // What walking one module leaves: its functions at the types they are called with, and what is wrong
 // in it. A build reads a module only through its record.
 
-import { nodeAt, nodeTokOf } from "../ast"
+import {
+  FuncDecl,
+  Ident,
+  LetDecl,
+  nodeAt,
+  nodeChildren,
+  nodeTokOf,
+} from "../ast"
 import { Code, newCode } from "./code"
 import { Opnd } from "../ir"
-import { Fault, sameFault } from "./asked"
+import { AskedFit, Fault, sameFault } from "./asked"
 import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
-import { NEVER, Types, VOID } from "./table"
-import { typeKey } from "./shapes"
+import { NEVER, Types, VOID, typeAt } from "./table"
+import { structure, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
+import { same } from "./shapes"
 
 // A value of type `value`, node `node`, goes to field `name`, or to an element for "", of what a slot
 // written at `to` holds.
@@ -21,12 +29,56 @@ export type Write = { to: i32, name: string, value: i32, node: i32 }
 export type OpenBy = "view" | "number" | "write" | "place"
 
 // A part of a list that started empty. `name` stands for it in types, and `ty` is what uses gave it so
-// far, or -1. A parameter's is not the instance's `own`: its caller reads it.
-export type OpenType = { name: i32, ty: i32, by: OpenBy, own: boolean }
+// far, or -1. `reader` says who reads what it became: the instance itself, the caller of one that came in as
+// a parameter, or every function of the module, for a variable that they share. `home`
+// is the key of its module.
+export type OpenType = {
+  name: i32,
+  ty: i32,
+  by: OpenBy,
+  reader: OpenOf,
+  home: string,
+  // The instance that it belongs to, as `ownerOf` gives it.
+  owner: string,
+}
+export type OpenOf = "walk" | "caller" | "module"
 
 // What a body does with a parameter that has no written type: the first number type it delivers it
 // to (-1 for none), and whether an `i64` is one of them.
 export type Use = { first: i32, wide: boolean }
+
+// A question that a walk asked of another declaration: what a name of a module is, what one of its
+// public names is, what a call of instance `whom` gives, how it uses its parameters, whether anything
+// is wrong in it, or what the variable that it is the cell of holds. "code" is asked while code is
+// written, and its answer changes no walk. `says` is the answer, once a build is kept for the next.
+export type About = "name"
+  | "public"
+  | "call"
+  | "uses"
+  | "right"
+  | "cell"
+  | "code"
+export type Ask = {
+  about: About,
+  module: string,
+  name: string,
+  whom: Place | null,
+  says: string,
+}
+
+// Where an instance is found again in another build. It holds none, so that no build keeps the ones
+// before it.
+export type Place = {
+  key: string,
+  home: string,
+  name: string,
+  params: i32[],
+  // The types of its type parameters.
+  args: i32[],
+  // The type that a caller asked for in place of the one written or found, or -1.
+  asked: i32,
+  small: boolean,
+}
 
 // How far an instance is: not walked, walked while a call around it is still open, or settled. One
 // being walked has its place in the stack of calls, from 0.
@@ -35,7 +87,7 @@ export const WAITS = -2
 export const SETTLED = -3
 
 // One function at the parameter types of its calls, with what its body asked of other declarations
-// (`asks`, by module and name). `key` names it in every module, and `home` is where its names are
+// (`asks`). `key` names it in every module, and `home` is where its names are
 // looked up.
 
 // `open` says that its body gives its result. `at`, `round` and `low` are solve.vl's: how far it is,
@@ -52,8 +104,12 @@ export type Instance = {
   asker: i32,
   result: i32,
   open: boolean,
+  // Whether a literal gave a variable its type, for the instance that is its cell.
+  born: boolean,
   // The type written for its result where a value of more than one own type goes there, or -1.
   bound: i32,
+  // The type that a caller asked for in place of its own, or -1.
+  asked: i32,
   // Whether a caller needs an `i32` that a literal inside could make an `i64`.
   small: boolean,
   // Whether a literal that a call inside took as an `i64` gave the result its type.
@@ -73,12 +129,19 @@ export type Instance = {
   narrow: {[i32]: boolean},
   // By the node of a list that starts empty, or by where one came in: what its uses made of it.
   opens: {[string]: OpenType},
-  asks: {[string]: boolean},
+  asks: {[string]: Ask},
+  events: Event[],
   code: Code,
   puts: Puts,
   writes: Write[],
   faults: Fault[],
   proof: Proof,
+  // Whether the build before has had its turn to give it.
+  tried: boolean,
+  // The instance whose call settled it: the one its ring is entered by, or itself where
+  // it is in no ring. `by` is what first asks for it, or "".
+  ring: string,
+  by: string,
   at: i32,
   round: i32,
   low: i32,
@@ -111,26 +174,72 @@ export type Known = { ty: i32, tree: Tree | null, op: Opnd }
 // What a top-level name is, as `answerOf` (tops.vl) gives it.
 export type AnswerKind = "absent"
   | "function" // `sig` is null for one that is not built
+  | "machine" // a function of `vl:intrinsics`
   | "constant" // `known` is its value
   | "variable"
 export type Answer = {
   means: AnswerKind,
-  // The module that declares it.
+  // The module that declares it, and its name there.
   home: Module,
+  name: string,
   node: i32,
   sig: Signature | null,
   known: Known | null,
+  // What gives a variable its type: an instance whose body is the value it begins with.
+  cell: Instance | null,
+}
+
+// What a walk does that the order of the program's start rests on: it declares, reads or writes the
+// variable `key`, or calls the function or host function of that key, at `node`; or a start comes to its end. `unset` are the
+// variables of its own with no value there.
+export type Deed = "declare" | "read" | "write" | "call" | "host" | "end"
+export type Event = {
+  does: Deed,
+  key: string,
+  node: i32,
+  unset: i32[],
+}
+
+// A name that a module imports: the module that declares it, past any that pass it on, and its name
+// there.
+export type Import = { local: string, key: string, name: string }
+
+// A module as it is read: its syntax tree, and what its imports stand for.
+// `exports` are its public names, those it passes on too.
+export type Source = {
+  key: string,
+  root: i32,
+  imports: Import[],
+  exports: Import[],
 }
 
 // A module: its key, its top-level names, and what is wrong with their declarations.
 export type Module = {
   key: string,
   root: i32,
+  // Its text and imports, and what tells its types from those of its other texts in one table:
+  // builds after each other share one (reuse.vl).
+  face: string,
+  edition: string,
+  imports: {[string]: Import},
+  exports: {[string]: Import},
   tops: {[string]: i32},
   names: Names,
   reading: Reading,
   answers: {[string]: Answer},
+  // The names that its functions hold, or that another module imports: a variable of another name is
+  // its start's own.
+  held: {[string]: boolean},
+  // Its variables that an answer gave a cell.
+  cells: Instance[],
+  // What walking it left: its top level, its functions at the types that calls ask for before
+  // its variables settle, and those of them that are walked though nothing calls them.
+  start: Instance | null,
+  made: Instance[],
+  asked: Instance[],
   faults: Fault[],
+  // The keys of its variables that may still have no value where its start ends.
+  left: {[string]: boolean},
 }
 
 // Every instance of the program, in the order of the first question for each. The first `walked`
@@ -141,14 +250,81 @@ export type Instances = {
   walked: i32,
 }
 
-export function newModule(key: string, root: i32): Module {
+// Notes that `i` asks this, before the answer is known.
+export function noteAsk(
+  i: Instance,
+  about: About,
+  module: string,
+  name: string,
+  at: Instance | null,
+) {
+  const key = about + " " + module + "#" + name
+  if i.asks[key] != null { return }
+  const place = if at == null { null } else { placeOf(at) }
+  i.asks[key] = { about, module, name, whom: place, says: "" }
+}
+
+export function placeOf(i: Instance): Place {
+  const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
+  const name = if d is FuncDecl { d.fnName } else if d is LetDecl { d.letName } else { "" }
   return {
-    key,
-    root,
+    key: i.key,
+    home: i.home.key,
+    name,
+    params: i.params,
+    args: i.args,
+    asked: i.asked,
+    small: i.small,
+  }
+}
+
+// Notes the names in the functions under `node`.
+export function holdNames(m: Module, node: i32, inside: boolean) {
+  const n = nodeAt(node)
+  if n is Ident && inside { m.held[n.identName] = true }
+  const within = inside || n is FuncDecl
+  for k in nodeChildren(node) {
+    if k >= 0 { holdNames(m, k, within) }
+  }
+}
+
+// Makes `i` one that is not walked yet. What uses gave its variables stays.
+export function again(i: Instance) {
+  i.at = NEW
+  if i.open { i.result = NEVER }
+}
+
+// Forgets the instances after the first `count`.
+export function forget(all: Instances, count: i32) {
+  while all.list.length > count {
+    all.byKey.delete(all.list[all.list.length - 1].key)
+    all.list.pop()
+  }
+  all.walked = count
+}
+
+export function newModule(s: Source): Module {
+  const imports: {[string]: Import} = Map()
+  const exports: {[string]: Import} = Map()
+  for x in s.imports { imports[x.local] = x }
+  for x in s.exports { exports[x.local] = x }
+  return {
+    key: s.key,
+    root: s.root,
+    face: "",
+    edition: "",
+    imports,
+    exports,
     tops: Map(),
     names: { decls: Map(), valueType: (_operand, _args) => -1 },
     reading: newReading(),
     answers: Map(),
+    held: Map(),
+    cells: [],
+    start: null,
+    made: [],
+    asked: [],
+    left: Map(),
     faults: [],
   }
 }
@@ -156,6 +332,11 @@ export function newModule(key: string, root: i32): Module {
 // The instance whose body is the top level of `m`.
 export function startOf(m: Module): Instance {
   return newInstance(m.key + "#", m, -1, [], VOID)
+}
+
+// An instance of `m` that no code comes of: what its walk computes is known without it.
+export function asideOf(m: Module): Instance {
+  return newInstance(m.key + "#", m, -2, [], VOID)
 }
 
 export function newInstance(
@@ -175,7 +356,9 @@ export function newInstance(
     asker: -1,
     result: if result < 0 { NEVER } else { result },
     open: result < 0,
+    born: false,
     bound: -1,
+    asked: -1,
     small: false,
     wide: false,
     stuck: false,
@@ -186,11 +369,15 @@ export function newInstance(
     narrow: Map(),
     opens: Map(),
     asks: Map(),
+    events: [],
     code: newCode(NEVER),
     puts: newPuts(home.key),
     writes: [],
     faults: [],
     proof: "unknown",
+    tried: false,
+    ring: key,
+    by: "",
     at: NEW,
     round: -1,
     low: -1,
@@ -224,38 +411,62 @@ export function instanceOf(
   if varying { f.bound = to }
   f.small = small
   f.args = args
-  all.byKey[key] = all.list.length
-  all.list.push(f)
+  f.asked = asked
+  addInstance(all, f)
   return f
 }
 
-// Every fault of the module in the order of its text, one for each place and kind: those of what
-// its start and `asked` call. `guessed` has, for each function that nothing calls and whose types
-// are not all written, an instance per type tried: what is wrong at each of them is wrong at any.
+export function addInstance(all: Instances, i: Instance) {
+  all.byKey[i.key] = all.list.length
+  all.list.push(i)
+}
+
+// Every fault of the program in the order of its text, one for each place and kind: those of its
+// `modules`' declarations and of what `asked` calls. `guessed` has, for each function that nothing calls and whose types
+// are not all written, an instance per type tried: what is wrong at each of them is wrong at any. A guess that never settles says nothing.
 export function faultsOf(
+  ts: Types,
   all: Instances,
-  m: Module,
-  start: Instance,
+  modules: Module[],
   asked: Instance[],
   guessed: Instance[][],
 ): Fault[] {
   const out: Fault[] = []
-  addFaults(out, m.faults)
-  for i in calledFrom(all, [start].concat(asked)) { addFaults(out, i.faults) }
+  for m in modules { addFaults(out, m.faults) }
+  for i in calledFrom(all, asked) { addFaults(out, i.faults) }
   for tries in guessed {
     let left: Fault[] | null = null
     for t in tries {
       const own: Fault[] = []
-      for i in calledFrom(all, [t]) { addFaults(own, i.faults) }
-      left = if left == null { own } else { left.filter((f) => own.some((g) => sameFault(g, f))) }
+      for i in calledFrom(all, [t]) {
+        addFaults(
+          own,
+          i.faults.filter(
+            (f) => f.asked.q != "closed" && f.asked.q != "unsettled",
+          ),
+        )
+      }
+      left = if left == null { own } else { left.filter((f) => own.some((g) => sameFault(g, f) && !isGuessed(ts, f, g))) }
     }
     if left != null { addFaults(out, left) }
   }
   return out
 }
 
+// Whether `f` and `g`, one place's refusal of two guesses, only say that neither guess is a list or a
+// record: no list of guesses holds the one that the place takes.
+function isGuessed(ts: Types, f: Fault, g: Fault): boolean {
+  const a = f.asked
+  const b = g.asked
+  return a is AskedFit
+    && b is AskedFit
+    && a.q == "expected"
+    && !same(ts, a.from, b.from)
+    && typeAt(ts, structure(ts, a.to)).form != "prim"
+}
+
 // The instances in `from`, and those that they call.
-function calledFrom(all: Instances, from: Instance[]): Instance[] {
+export function calledFrom(all: Instances, from: Instance[]): Instance[] {
   const seen: {[string]: boolean} = Map()
   const out: Instance[] = []
   const add = (i: Instance) => {
@@ -288,7 +499,9 @@ function addFaults(out: Fault[], more: Fault[]) {
   }
 }
 
-function posOf(node: i32): i32 { return nodeAt(node).pos }
+function posOf(node: i32): i32 {
+  return if node < 0 { 0 } else { nodeAt(node).pos }
+}
 
 export function tokOf(node: i32): i32 {
   return if node < 0 { -1 } else { nodeTokOf(node) }

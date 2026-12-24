@@ -1,0 +1,183 @@
+// Casts between numbers that can't fail: to a type that holds or rounds every value, or to a whole
+// type's low bits. One of a constant is computed here, and refused where it can't succeed.
+
+import { AsExpr } from "../ast"
+import { Opnd } from "../ir"
+import { imm, let_ } from "./code"
+import {
+  ConstAt,
+  Tree,
+  castFrom,
+  constAt,
+  radixAt,
+  spelled,
+  wholeFloat,
+  wrappedAt,
+} from "./consts"
+import { shapeOf, showType } from "./shapes"
+import { F32, F64, I32, I64, NEVER } from "./table"
+import {
+  Value,
+  Walk,
+  choice,
+  constant,
+  fault,
+  isBool,
+  isNum,
+  noValue,
+  numberAt,
+  plain,
+  unbuilt,
+} from "./values"
+
+// A type a cast names: the type its values have, and how many bits a whole one keeps. Only `u8`,
+// whose values are an `i32`'s, has no negative ones.
+type Target = { called: string, ty: i32, bits: i32 }
+
+function targetOf(name: string): Target | null {
+  const all: Target[] = [
+    { called: "i32", ty: I32, bits: 32 },
+    { called: "i64", ty: I64, bits: 64 },
+    { called: "u8", ty: I32, bits: 8 },
+    { called: "f32", ty: F32, bits: 0 },
+    { called: "f64", ty: F64, bits: 0 },
+  ]
+  for t in all {
+    if t.called == name { return t }
+  }
+  return null
+}
+
+export function castOf(w: Walk, n: AsExpr, node: i32): Value {
+  const v = w.run.expr(w, n.asObj, -1)
+  if v.ty == NEVER { return v }
+  const to = targetOf(n.asTy)
+  if to == null { return unbuilt(w, node, "a cast to this type") }
+  const from = shapeOf(w.ts, v.ty)
+  if n.asMode == "wrap" {
+    if !isNum(from) || from == F32 || from == F64 || to.bits == 0 {
+      return refused(
+        w,
+        node,
+        "`as%` wraps between integer widths, and `"
+          + showType(w.ts, v.ty)
+          + "` to `"
+          + n.asTy
+          + "` is not that",
+      )
+    }
+    if v.tree != null { return plain(to.ty, lowBits(w, v.tree, to, node)) }
+    return plain(to.ty, cut(w, v.op, from, to))
+  }
+  if isBool(w, v.ty) && isNum(to.ty) {
+    const one = choice(w, I32, v.op, () => imm(I32, 1), () => imm(I32, 0))
+    return plain(to.ty, turned(w, one, I32, to.ty))
+  }
+  if !isNum(from) {
+    return refused(w, node, "`as` supports numeric conversions only")
+  }
+  if v.tree != null { return plain(to.ty, constantTo(w, v.tree, to, n, node)) }
+  const sure = to.bits == 0
+    || (to.bits == 64 || to.bits == 32 && from == I32)
+    && (from == I32 || from == I64)
+  if !sure { return unbuilt(w, node, "a cast that can fail") }
+  return plain(to.ty, turned(w, v.op, from, to.ty))
+}
+
+function refused(w: Walk, node: i32, text: string): Value {
+  fault(w, node, { q: "cast", name: text })
+  return noValue()
+}
+
+// ── constants ───────────────────────────────────────────────────────────────
+
+// Constant `t` as a value of `to`, each way of a choice by itself.
+function constantTo(w: Walk, t: Tree, to: Target, n: AsExpr, node: i32): Opnd {
+  if t.op == "pick" {
+    const way = (i: i32) => constantTo(w, t.kids[i], to, n, node)
+    return choice(w, to.ty, t.at, () => way(0), () => way(1))
+  }
+  const from = castFrom(t, to.ty)
+  const v = constant(t)
+  if to.bits == 0 {
+    const r = radixAt(t, to.ty)
+    return if r.run { turned(w, numberAt(w, v, from, n.asObj), from, to.ty) } else { taken(w, r, to, node) }
+  }
+  const c = if t.float { wholeFloat(t) } else { constAt(t, from) }
+  if c.run {
+    if from == to.ty && to.bits > 8 { return numberAt(w, v, from, n.asObj) }
+    unbuilt(w, node, "a cast that can fail")
+    return imm(to.ty, 0)
+  }
+  const fits = to.bits == 64
+    || c.bits < (1 as i64) << (if to.bits == 8 { 8 } else { 31 })
+    && c.bits >= (if to.bits == 8 { 0 } else { -2147483648 })
+  if c.amiss == "float" || c.amiss == "none" && !fits {
+    refused(
+      w,
+      node,
+      "constant "
+        + spelled(t)
+        + (if fits { " is not a whole number, so `" + n.asTy + "` cannot hold it" } else { " does not fit `" + n.asTy + "`" }),
+    )
+  }
+  return taken(w, c, to, node)
+}
+
+// The low bits of constant `t`, each way of a choice by itself.
+function lowBits(w: Walk, t: Tree, to: Target, node: i32): Opnd {
+  if t.op == "pick" {
+    const way = (i: i32) => lowBits(w, t.kids[i], to, node)
+    return choice(w, to.ty, t.at, () => way(0), () => way(1))
+  }
+  const c = wrappedAt(t, if to.bits == 64 { 64 } else { 32 })
+  if c.run {
+    const v = constant(t)
+    return cut(w, numberAt(w, v, v.ty, node), v.ty, to)
+  }
+  if to.bits == 8 { c.bits = c.bits & 0xff }
+  return taken(w, c, to, node)
+}
+
+// Constant `c` as an operand of `to`, or what is wrong with it.
+function taken(w: Walk, c: ConstAt, to: Target, node: i32): Opnd {
+  if c.amiss != "none" && c.amiss != "float" {
+    fault(w, node, { q: c.amiss, on: to.ty, name: c.text })
+  }
+  return imm(to.ty, c.bits)
+}
+
+// ── the instructions ────────────────────────────────────────────────────────
+
+function raw(w: Walk, o: Opnd, prim: string, op: i32, to: i32): Opnd {
+  return let_(w.b, to, { nxArgs: [o], nxOp: op, nxSel: "op", nxPrim: prim })
+}
+
+// Whole number `o` cut to the low bits of `to`.
+function cut(w: Walk, o: Opnd, from: i32, to: Target): Opnd {
+  const a = turned(w, o, from, to.ty)
+  return if to.bits == 8 { let_(w.b, I32, { poOp: "and", poArgs: [a, imm(I32, 0xff)] }) } else { a }
+}
+
+// Number `o` of type `from` as one of type `to`: rounded to a float, or the low half of an `i64`.
+function turned(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+  if from == to { return o }
+  return match from {
+    I32 => raw(
+      w,
+      o,
+      "i32",
+      if to == I64 { 0xac } else if to == F32 { 0xb2 } else { 0xb7 },
+      to,
+    )
+    I64 => raw(
+      w,
+      o,
+      "i64",
+      if to == I32 { 0xa7 } else if to == F32 { 0xb4 } else { 0xb9 },
+      to,
+    )
+    F32 => raw(w, o, "f32", 0xbb, to)
+    _ => raw(w, o, "f64", 0xb6, to)
+  }
+}

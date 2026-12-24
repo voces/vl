@@ -1,6 +1,7 @@
 // The door to a module's top-level names. `answerOf` says what a name is to code that reads it, and
 // everything that one declaration learns of another goes through it.
 
+import { deliver } from "./deliver"
 import {
   BinExpr,
   BoolLit,
@@ -19,9 +20,21 @@ import {
   nodeAt,
   nodeChildren,
 } from "../ast"
+import { replaceAll } from "std:str"
 import { OImm, OStr } from "../ir"
 import { isRun, namedTree } from "./consts"
-import { Answer, AnswerKind, Known, Module, Signature, startOf } from "./record"
+import {
+  Answer,
+  AnswerKind,
+  Import,
+  Instance,
+  Known,
+  Module,
+  Signature,
+  asideOf,
+  newInstance,
+  noteAsk,
+} from "./record"
 import {
   BOOL,
   I16,
@@ -46,29 +59,38 @@ import { fieldOf } from "./joins"
 import { shapeOf, structure } from "./shapes"
 import { newtypeOf } from "./types"
 import {
+  Binding,
   Value,
   Walk,
+  binding,
   bindingOf,
   constant,
   deliverTo,
+  event,
   fault,
   isNum,
   newWalk,
   noValue,
   plain,
+  readOf,
+  unbuilt,
 } from "./values"
+import { settle } from "./solve"
+import { heldAt, varies } from "./types"
 
 // What `name` is at the top level of `m`. The question is logged with the asking instance, the
 // answer "absent" too, and answered once: what is wrong with the declaration is the module's.
 export function answerOf(w: Walk, m: Module, name: string): Answer {
-  w.i.asks[m.key + "#" + name] = true
+  noteAsk(w.i, "name", m.key, name, null)
   const had = m.answers[name]
   if had != null { return had }
+  const from = m.imports[name]
+  if from != null { return passedOn(w, m, name, from) }
   const node = m.tops[name] ?? -1
   const d = if node < 0 { null } else { nodeAt(node) }
   if d == null { return kept(m, name, "absent", node) }
   if d is FuncDecl {
-    const own = newWalk(w.run, startOf(m))
+    const own = newWalk(w.run, asideOf(m))
     const a = kept(m, name, "function", node)
     for p in d.fnTyParams {
       const t = newtypeOf(w.ts, m.key + "#" + d.fnName + "." + p, [])
@@ -82,12 +104,47 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
   // A `const` that leads to itself reads a variable, here.
   const a = kept(m, name, "variable", node)
   a.known = if d is LetDecl && d.letKw == "const" && d.letInit >= 0 { knownAt(w, m, d.letInit, d.letType) } else { null }
-  if a.known != null { a.means = "constant" }
+  if a.known != null {
+    a.means = "constant"
+  } else if d is LetDecl && m.held.has(name) {
+    const ann = if d.letType < 0 { -1 } else { typeAt(newWalk(w.run, asideOf(m)), d.letType) }
+    // What each place puts there keeps its own type.
+    const written = if ann >= 0 && varies(w.ts, ann) { heldAt(w.ts, ann) } else { ann }
+    const cell = newInstance(keyOf(a), m, node, [], written)
+    a.cell = cell
+    m.cells.push(cell)
+    w.run.cells[node] = cell
+  }
   return a
 }
 
+// What `name` of module `m` is, declared as `from` says.
+function passedOn(w: Walk, m: Module, name: string, from: Import): Answer {
+  const home = w.run.modules[from.key]
+  if home != null { return answerOf(w, home, from.name) }
+  const a = kept(m, name, "machine", -1)
+  a.name = replaceAll(from.name, "_", "")
+  return a
+}
+
+// What the public name `name` of module `key` is, or null for one that the program doesn't hold.
+export function publicOf(w: Walk, key: string, name: string): Answer | null {
+  const m = w.run.modules[key]
+  noteAsk(w.i, "public", key, name, null)
+  const from = if m == null { null } else { m.exports[name] }
+  return if m == null || from == null { null } else if from.key == key { answerOf(w, m, from.name) } else { passedOn(w, m, name, from) }
+}
+
 function kept(m: Module, name: string, means: AnswerKind, node: i32): Answer {
-  const a: Answer = { means, home: m, node, sig: null, known: null }
+  const a: Answer = {
+    means,
+    home: m,
+    name,
+    node,
+    sig: null,
+    known: null,
+    cell: null,
+  }
   m.answers[name] = a
   return a
 }
@@ -110,7 +167,7 @@ function isPlain(node: i32): boolean {
 // computes it. What is wrong with it is reported where the start of `m` reaches it.
 function knownAt(w: Walk, m: Module, node: i32, ann: i32): Known | null {
   if !isPlain(node) { return null }
-  const own = newWalk(w.run, startOf(m))
+  const own = newWalk(w.run, asideOf(m))
   return knownIn(own, node, if ann < 0 { -1 } else { typeAt(own, ann) })
 }
 
@@ -129,10 +186,42 @@ function knownIn(own: Walk, node: i32, ty: i32): Known | null {
   return { ty: if ty < 0 { v.ty } else { ty }, tree: null, op }
 }
 
-// The value of the default of parameter `p` of function `a`, in the scope it is declared in.
-export function defaultOf(w: Walk, a: Answer, p: i32): Known | null {
+// The value of the default of parameter `p` of function `a` in the call at `node`, or null after a
+// fault. It is looked up in the scope it is declared in.
+export function defaultOf(w: Walk, a: Answer, p: i32, node: i32): Value | null {
   const s = a.sig
-  return if s == null { null } else { knownIn(newWalk(w.run, startOf(a.home)), s.defaults[p], s.params[p]) }
+  if s == null { return null }
+  const c = constantCell(w, a.home, s.defaults[p])
+  const cell = if c == null { null } else { c.cell }
+  if c != null && cell != null {
+    const b = cellBinding(w, c, cell)
+    // The module that declares the function reports one that does not fit.
+    if !takes(w, cell, s.params[p]) { return null }
+    return readOf(w, b, node)
+  }
+  const k = knownDefault(w, a, p)
+  return if k == null { null } else { valueOf(k) }
+}
+
+// Whether a parameter of type `to` takes what the settled `cell` holds.
+export function takes(w: Walk, cell: Instance, to: i32): boolean {
+  return cell.result == NEVER
+    || deliver(w.ts, cell.result, to, false).how != "refused"
+}
+
+// What expression `node` of module `m` names, where that is a `const` whose value is known only when
+// the program runs.
+export function constantCell(w: Walk, m: Module, node: i32): Answer | null {
+  const n = nodeAt(node)
+  if !(n is Ident) { return null }
+  const a = answerOf(w, m, n.identName)
+  const d = if a.cell == null || a.node < 0 { null } else { nodeAt(a.node) }
+  return if d is LetDecl && d.letKw == "const" { a } else { null }
+}
+
+export function knownDefault(w: Walk, a: Answer, p: i32): Known | null {
+  const s = a.sig
+  return if s == null { null } else { knownIn(newWalk(w.run, asideOf(a.home)), s.defaults[p], s.params[p]) }
 }
 
 export function valueOf(k: Known): Value {
@@ -142,20 +231,50 @@ export function valueOf(k: Known): Value {
 // The value of name `name`, which no block around it declares.
 export function topConst(w: Walk, name: string, node: i32): Value {
   const a = answerOf(w, w.m, name)
-  if a.known != null { return valueOf(a.known) }
+  const k = a.known
+  if k != null && (k.tree != null || !isAbove(w, a)) {
+    // A constant with a written type is a variable to the order of the start (S3.1).
+    if k.tree == null { event(w, "read", keyOf(a), node) }
+    return valueOf(k)
+  }
   if a.means == "absent" {
     fault(w, node, { q: "undeclared", name })
+  } else if k == null && a.means != "variable" {
+    unbuilt(w, node, "a function value")
+  } else if a.cell == null || isAbove(w, a) {
+    // Only the start's own code can name a variable that has no cell.
+    fault(w, node, { q: "unassigned", name })
   } else {
-    fault(
-      w,
-      node,
-      {
-        q: "unbuilt",
-        name: if a.means == "function" { "a function value" } else { "a variable that functions share" },
-      },
-    )
+    return readOf(w, cellBinding(w, a, a.cell), node)
   }
   return noValue()
+}
+
+// Whether `w` is the walk of a start that has not declared its own variable `a`.
+export function isAbove(w: Walk, a: Answer): boolean {
+  return w.top && a.home.key == w.m.key
+}
+
+// What the module variable or constant of answer `a` is called in every module.
+export function keyOf(a: Answer): string { return a.home.key + "#" + a.name }
+
+// The variable that answer `a` stands for, in `cell`, as walk `w` reads and writes it.
+export function cellBinding(w: Walk, a: Answer, cell: Instance): Binding {
+  noteAsk(w.i, "cell", a.home.key, a.name, cell)
+  settle(w.run.solve, cell, w.i, w.run.walk)
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  const b = binding(
+    a.name,
+    a.node,
+    cell.result,
+    -2 - a.node,
+    d is LetDecl && d.letKw == "const",
+    if cell.born { a.node } else { -1 },
+  )
+  b.cell = cell.key
+  b.written = d is LetDecl && d.letType >= 0
+  b.wide = if cell.wide { a.node } else { -1 }
+  return b
 }
 
 // The type written at annotation `node`.
@@ -241,8 +360,9 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
       fault(w, p, { q: "default type" })
     } else {
       const wrong = w.faults.length
-      if !isPlain(q.parDefault)
-        || knownIn(w, q.parDefault, ty) == null && w.faults.length == wrong {
+      if constantCell(w, w.m, q.parDefault) == null
+        && (!isPlain(q.parDefault)
+          || knownIn(w, q.parDefault, ty) == null && w.faults.length == wrong) {
         fault(w, q.parDefault, { q: "default value" })
       }
     }

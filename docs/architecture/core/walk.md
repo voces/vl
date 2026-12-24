@@ -2,21 +2,26 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-walk`
 
-**Status:** partial. It compiles a program of one module that has numbers, booleans, strings,
-[lists and records](containers.md) and declared functions, when `VL_CORE=new` asks for it. Anything else is refused by name.
+**Status:** partial. It compiles programs of numbers, booleans, strings, [lists and
+records](containers.md), declared functions and module variables, of any number of modules, when `VL_CORE=new` asks for it. Anything else is refused
+by name. Taking a module from the build before works within one process; no command does it yet.
 
 **Invariant.** Each function is checked and its code written in one walk, at the types of one call.
 What it learns of another declaration comes through `answerOf` and the instance it calls, and
-nothing in what the walk leaves depends on storage, on the order of functions or on their number.
+nothing in what the walk leaves depends on storage, on the order of functions, on their number or on
+who asked first. A build that takes from another gives the bytes of a build from nothing, and its
+refusals in the same order.
 
 ## How it works
 
-1. `compiler/core/module.vl:walkModule` declares the module's names, walks its top level, and then
-   every function a call asked for. A function that nothing calls is walked at its written types. One
-   whose types are not all written is walked at each of a few types, and what is wrong at every one
-   of them is reported.
+1. `compiler/core/module.vl:walkProgram` takes the modules in order, each after those it imports. It
+   walks a module's top level, every function a call asked for, and the module's functions whose types
+   are all written. A function that nothing in the program calls and whose types are not all written
+   is walked at each of a few types, and what is wrong at every one of them is reported, except that a
+   place for a record or a list refuses each of them.
 2. A call names an **instance**: a function at the types of its parameters
-   (`compiler/core/record.vl:instanceOf`). Two calls at the same types share it.
+   (`compiler/core/record.vl:instanceOf`). Two calls at the same types share it,
+   from whichever modules they come.
 3. `compiler/core/exprs.vl` and `compiler/core/stmts.vl` type each expression and write its code in
    the same step, as the IR's own statements ([`ir-unit`](../ir-unit.md)). Where the IR has a rep the
    code holds a core type, and where it has a function's number it holds the instance's key.
@@ -26,7 +31,23 @@ nothing in what the walk leaves depends on storage, on the order of functions or
 **Results.** The result of a function with no written one is found by walking its body at the call
 that asks (`compiler/core/solve.vl:settle`). Functions that call each other go in rounds: a result
 begins as `never` and only rises, and the outermost of them is walked again until nothing a caller
-reads of any of them changes. A ring that never settles is a fault of the compiler and is reported.
+reads of any of them changes. One limit on rounds holds for a ring and those inside it. A ring that
+passes it is a fault of the compiler and is reported.
+
+**Variables that functions share.** A module's variable that a function holds or an import can name
+is a **cell** (`Answer.cell`): an instance whose body is the value it begins with. Each module is
+walked until the types of its cells stand (`settleModule`), and then they are closed: a later module
+reads them and cannot change them ([M7.1](../../spec/modules.md#m7-1)). A function whose types are not
+all written is walked there with those left out, so that what it stores whatever it is called with
+counts as well. A module of `std` is walked only as far as a program uses it, so no other function
+of it counts. A top-level variable that no
+function holds and no import names is a local of the module's start. A shared list that starts empty
+takes its type from the uses in its own module, and one whose slots can hold records with more fields
+is a slot of its written type.
+
+**Order of the start.** `Instance.events` lists what a body declares, reads, writes and calls, in
+order. `module.vl` follows the calls of a module's start through them, and refuses one that could
+read a variable before its value.
 
 **Numbers.** A number written in the source has no type until it is used. `compiler/core/consts.vl`
 keeps an expression over such numbers as a tree and computes it at the type its use asks for. A
@@ -46,11 +67,52 @@ empty list ([containers](containers.md)), and the uses of the result give it a t
 of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `grows` refuses a function
 that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
 
+**Strings in loops.** A string that a loop indexes and does not write is read through a slice made
+before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
+
 **Refusals.** A fault is a question the program answers badly, at a place
 (`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
 name: a type, a count, a written name, another node. A step reports one with
 `compiler/core/values.vl:fault`, and `compiler/core/words.vl:words` alone makes the message. A new
 question is a name in its record's `q`, and `words.vl` doesn't compile until it has a sentence for it.
+
+## Taking a module from the build before
+
+`compiler/core/reuse.vl` fills an instance or a module from the build before, instead of walking it,
+when two things hold:
+
+1. Its **face** is the same: its syntax tree, its imports and exports, and the types it imports.
+2. Every question it asked of another declaration has the answer it had.
+
+`record.vl:noteAsk` logs each question on the instance that asks, before the answer is known, so an
+"absent" is a question like any other. `keepAnswers` writes the answers as text once a build is done.
+Text is compared, never a type's number: two builds share one table, and a declared type's key has
+the edition of its module's face.
+
+| Question | Its answer |
+|---|---|
+| `name`, `public` | what a name of a module is: its kind, signature, defaults and constant value |
+| `call` | what an instance gives. Where that is written, `name` has it already |
+| `uses` | how an instance uses its parameters, asked for a number written in the call |
+| `right` | whether anything is wrong in an instance and in what it calls. It is asked again of each instance of another module that the answer rests on |
+| `cell` | the type of a module's variable |
+| `code` | nothing that a walk rests on: it is asked while code is written |
+
+A module's own instances stand or fall together, since its variables' types rest on all of them.
+Such a module is asked nothing of itself, only what it asked of others, and that includes what its
+functions asked in rounds that were thrown away (`keepAsks`): those gave its variables their types. An
+instance made later, for another module's call, stands on its own, with the functions of its module
+that it forms a ring with, if the ring is entered where it was: what its functions give can rest on
+which of them was asked for first (`Instance.ring`). An instance is asked for in the build before
+once, before its first round. No record rests on an importer: a fact that depends on one, such as
+whether a function is called at all, is found for the whole program on each build. For the same reason
+an instance's parameters have the names of types that are written on them, never those of a call. An
+argument's open parts are named by their places (`opens.vl:anyOpen`), and an open part of an instance by
+the instance and the node, so the next build finds the same names. The answer to `call` says what the
+instance did with them (`opens.vl:openText`).
+
+**A new kind of question needs a kind of its own in `About`, a `noteAsk` before the answer, and a line
+in `answerNow`.** A walk that reads another declaration without one gives a stale build.
 
 ## What a function's code holds of other declarations
 
@@ -72,19 +134,27 @@ not:
 - A body checked at one type and compiled at another.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
+- A module refused, or typed differently, because of one it does not import.
 
 ## How it is checked
 
 `tests/vl/core/walk.test.vl` compiles small programs and compares their output or their refusal, and
-the shape of a function's code where that is the point.
+the shape of a function's code where that is the point. `tests/vl/core/reuse.test.vl` edits programs
+and compares each build that takes from the one before with a build from nothing: the bytes, the
+refusals and which modules were walked.
 
 ## Gaps
 
-- One module, with no variables that functions share, no unions or function values. A number in a string is refused.
-- `Instance.asks` has the names a body asked for and not the answers, so no build reuses another's.
-- A constant with a written type can be read above its declaration.
+- A few legal rings of functions with no written types never settle and are refused as that fault.
+- No unions or function values, and no casts that can fail. A
+  number in a string is refused.
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
   not fixed by an argument of that type.
 - The body of a function with bounds is walked only where it is called, so a member that its bound does
   not name is found only where the argument lacks it too.
+- A build is taken from only while the process lives: records have no file format. The code of each
+  function goes to the store and is not read back.
+- A call that could use a variable before its value is refused as not built, even where the value is
+  one the start could give first.
+- Functions of one name that come from two modules, each for another kind of `self`, are refused.
 - There are no warnings, and the output has no function names and no source lines.

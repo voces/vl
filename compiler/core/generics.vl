@@ -24,8 +24,8 @@ import { kindOf, knownAs } from "./fits"
 import { commonNumber, fieldOf } from "./joins"
 import { listNode, madeElement, readOf } from "./lists"
 import { isOpen, openAt } from "./opens"
-import { Answer, Holes, Instance, Signature, startOf } from "./record"
-import { membersOf, same } from "./shapes"
+import { Answer, Holes, Instance, Signature, asideOf } from "./record"
+import { membersOf, same, showType } from "./shapes"
 import { NEVER, Types, UNASKED, VOID, intText, typeAt } from "./table"
 import {
   answerOf,
@@ -59,7 +59,7 @@ export function signatureAt(
   if s == null || a.node < 0 { return null }
   const d = nodeAt(a.node)
   if !(d is FuncDecl) { return null }
-  const own = newWalk(w.run, startOf(a.home))
+  const own = newWalk(w.run, asideOf(a.home))
   for name, k in d.fnTyParams { own.i.types[name] = args[k] }
   const at = signatureOf(own, a.node, d)
   for f in own.faults { fault(w, node, f.asked) }
@@ -129,7 +129,7 @@ export function boundBy(
     }
     const t = typeOf(w, met)
     out.push(
-      if t >= 0 { t } else { openAt(w.opens, "of " + intText(node) + " " + h.names[k], true) },
+      if t >= 0 { t } else { openAt(w.opens, "of " + intText(node) + " " + h.names[k], "walk") },
     )
   }
   return if isBounded(w, a, h, out, node) { out } else { null }
@@ -208,7 +208,7 @@ function isBounded(
   node: i32,
 ): boolean {
   let right = true
-  const own = newWalk(w.run, startOf(a.home))
+  const own = newWalk(w.run, asideOf(a.home))
   for name, k in h.names { own.i.types[name] = args[k] }
   for t, k in args {
     const at = fnTpBoundOf(a.node, k)
@@ -249,6 +249,43 @@ function missingIn(w: Walk, own: Walk, t: i32, at: i32): Lack | null {
     return null
   }
   return if b == NEVER || deliver(w.ts, t, b, false).how != "refused" { null } else { { part: "itself", name: "", ty: b } }
+}
+
+// The bounds of the type parameters of `a`, in what they ask for.
+export function boundsText(w: Walk, a: Answer): string {
+  const h = if a.sig == null { null } else { a.sig.holes }
+  if h == null { return "" }
+  const own = newWalk(w.run, asideOf(a.home))
+  for name, k in h.names { own.i.types[name] = h.types[k] }
+  let s = ""
+  for name, k in h.names {
+    const at = fnTpBoundOf(a.node, k)
+    s = s
+      + "<"
+      + name
+      + (if at < 0 { "" } else { ":" + askText(own, annTsOf(at)) })
+  }
+  return s
+}
+
+function askText(own: Walk, at: i32): string {
+  if at < 0 { return "" }
+  const kind = tsKindAt(at)
+  if kind == TS_NAME {
+    const d = own.m.names.decls[tsTextAt(at)]
+    const b = if d == null { -1 } else { declBoundOf(d.declAt) }
+    if b >= 0 { return askText(own, annTsOf(b)) }
+  }
+  let s = ""
+  if kind == TS_OBJ || kind == TS_ISECT || kind == TS_METHOD {
+    for k in 0 until tsKidN(at) { s = s + ";" + askText(own, tsKidAt(at, k)) }
+    return tsTextAt(at) + "(" + s + ")"
+  }
+  const t = partAt(own, at)
+  if t == NEVER && tsKidN(at) == 1 {
+    return tsTextAt(at) + ":" + askText(own, tsKidAt(at, 0))
+  }
+  return showType(own.ts, t)
 }
 
 function fieldIn(w: Walk, t: i32, name: string, ty: i32): Lack | null {
@@ -301,7 +338,7 @@ export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
       i.types[name] = t
       continue
     }
-    const own = openAt(w.opens, "type " + name, true)
+    const own = openAt(w.opens, "type " + name, "walk")
     i.types[name] = own
     if s == null || h == null { continue }
     const met: Value[] = []

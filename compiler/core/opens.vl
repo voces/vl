@@ -6,7 +6,9 @@
 // goes: into a variable, a field or another list.
 
 import { includes, indexOf, mapIndexed, some } from "std:array"
-import { Instance, OpenBy, OpenType } from "./record"
+import { Instance, OpenBy, OpenOf, OpenType } from "./record"
+import { LetDecl, nodeAt } from "../ast"
+import { startsWith } from "std:str"
 import { isNumber, kindOf } from "./fits"
 import { membersOf, shapeOf, unionOf } from "./shapes"
 import { deliver } from "./deliver"
@@ -40,19 +42,79 @@ export type Opens = {
   i: Instance,
   all: {[i32]: OpenType},
   rose: boolean,
+  // The key of the module that may still change its variables, or "", and whether a use here did.
+  open: string,
+  shared: boolean,
   itself: boolean,
 }
 
 // The type that uses gave the place `key` of the instance being walked, or a name for it.
-export function openAt(x: Opens, key: string, own: boolean): i32 {
+export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
   const had = x.i.opens[key]
   if had != null { return if had.ty < 0 { had.name } else { given(x, had.ty) } }
-  const name = aliasOf(x.ts, "open " + intText(x.all.length), [])
+  // One build's name for it is the next one's.
+  const name = aliasOf(x.ts, "open " + ownerOf(x.i) + " " + key, [])
   setBody(x.ts, name, NOTHING)
-  const o: OpenType = { name, ty: -1, by: "view", own }
+  const mine = reader == "walk" && typeIsShared(x.i)
+  const o: OpenType = {
+    name,
+    ty: -1,
+    by: "view",
+    reader: if mine { "module" } else { reader },
+    home: x.i.home.key,
+    owner: ownerOf(x.i),
+  }
   x.i.opens[key] = o
   x.all[name] = o
   return name
+}
+
+function ownerOf(i: Instance): string { return i.key + intText(i.decl) }
+
+// Whether `i` is the cell of a variable that functions share.
+function typeIsShared(i: Instance): boolean {
+  return i.decl >= 0 && nodeAt(i.decl) is LetDecl
+}
+
+// `t`, the type of an argument, as every caller of the instance asks for it: without the names of its
+// parts, and with the open ones named by their places.
+export function anyOpen(x: Opens, t: i32): i32 {
+  const names = openIn(x, t)
+  if names.length == 0 { return shapeOf(x.ts, t) }
+  let k = 0
+  return rebuilt(x, t, (p) => {
+    if !x.all.has(p) { return shapeOf(x.ts, p) }
+    k += 1
+    return slotAt(x, k)
+  })
+}
+
+const SLOT = "open slot "
+
+function slotAt(x: Opens, k: i32): i32 {
+  const name = aliasOf(x.ts, SLOT + intText(k), [])
+  setBody(x.ts, name, NOTHING)
+  noteSlots(x.ts, x.all, name)
+  return name
+}
+
+// Notes that the places which `anyOpen` named in `t` are open, in a build that has not met them.
+export function noteSlots(ts: Types, all: {[i32]: OpenType}, t: i32) {
+  const n = typeAt(ts, t)
+  if n.form == "alias" {
+    if startsWith(n.name, SLOT) && !all.has(t) {
+      all[t] = {
+        name: t,
+        ty: -1,
+        by: "view",
+        reader: "caller",
+        home: "",
+        owner: "",
+      }
+    }
+  } else if n.form != "new" && n.form != "knot" {
+    for k in n.kids { noteSlots(ts, all, k) }
+  }
 }
 
 // Whether `t` has a part that no use gave a type yet.
@@ -84,12 +146,18 @@ function addOpen(x: Opens, t: i32, out: i32[]) {
 
 // `t` with `to[i]` in the place of its open part `from[i]`.
 function withOpens(x: Opens, t: i32, from: i32[], to: i32[]): i32 {
-  if !isOpen(x, t) { return t }
-  const i = from.indexOf(t)
-  if i >= 0 { return to[i] }
+  return rebuilt(x, t, (p) => {
+    const i = from.indexOf(p)
+    return if i >= 0 { to[i] } else { p }
+  })
+}
+
+// `t` with what `leaf` gives for each open part, and for each part that has none.
+function rebuilt(x: Opens, t: i32, leaf: (p: i32) => i32): i32 {
+  if !isOpen(x, t) || x.all.has(t) { return leaf(t) }
   const n = typeAt(x.ts, t)
   const kids: i32[] = []
-  for k in n.kids { kids.push(withOpens(x, k, from, to)) }
+  for k in n.kids { kids.push(rebuilt(x, k, leaf)) }
   return match n.form {
     "list" => listOf(x.ts, kids[0], n.marks[0])
     "set" => setOf(x.ts, kids[0], n.marks[0])
@@ -126,15 +194,17 @@ export function givenSoFar(x: Opens, t: i32): i32 {
 }
 
 // `t`, a type out of another instance, with open parts that belong to this one: `key` says where it
-// came in. `own` is false for a parameter, whose uses the caller reads.
-export function adopted(x: Opens, t: i32, key: string, own: boolean): i32 {
+// came in.
+export function adopted(x: Opens, t: i32, key: string, reader: OpenOf): i32 {
   const names = openIn(x, t)
   if names.length == 0 { return t }
   return withOpens(
     x,
     t,
     names,
-    names.mapIndexed((_name, k) => openAt(x, key + ":" + intText(k), own)),
+    names.mapIndexed(
+      (_name, k) => openAt(x, key + ":" + intText(k), reader),
+    ),
   )
 }
 
@@ -172,7 +242,7 @@ export function toldBy(
     for p, j in openIn(x, t) {
       if c.from.includes(p) { continue }
       c.from.push(p)
-      c.to.push(openAt(x, key + ":" + intText(k) + ":" + intText(j), true))
+      c.to.push(openAt(x, key + ":" + intText(k) + ":" + intText(j), "walk"))
     }
     rise(x, c.to[k], withOpens(x, t, c.from, c.to), o.by)
   }
@@ -187,7 +257,7 @@ export function resultAt(x: Opens, t: i32, c: Carried, key: string): i32 {
   const to = names.mapIndexed((name, k) => {
     const o = x.all[name]
     const met = c.from.indexOf(if o == null { name } else { rootOf(x, o).name })
-    return if met >= 0 { c.to[met] } else { openAt(x, key + ":" + intText(k), true) }
+    return if met >= 0 { c.to[met] } else { openAt(x, key + ":" + intText(k), "walk") }
   })
   return withOpens(x, t, names, to)
 }
@@ -256,9 +326,14 @@ function rankOf(by: OpenBy): i32 {
 export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
   const by: OpenBy = if how != "view" && kindOf(x.ts, t).form == "numeral" { "number" } else { how }
   const at = x.all[name]
-  if at == null { return }
+  if at == null || at.home == "" { return }
   const o = rootOf(x, at)
+  // Once its module is closed, only the walk that it belongs to gives a part its type.
+  const own = o.reader != "module" && o.owner == ownerOf(x.i)
+  if o.home != "" && o.home != x.open && !own { return }
   const met = x.all[slotType(x.ts, t)]
+  // What a caller named by its place is any caller's: it says nothing here.
+  if met != null && met.home == "" { return }
   const other = if met == null { null } else { rootOf(x, met) }
   if other != null && by != "view" {
     if other === o { return }
@@ -270,7 +345,7 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
     const ty = o.ty
     const was = o.by
     o.ty = other.name
-    if o.own { x.rose = true }
+    noteRise(x, o)
     if ty >= 0 { rise(x, other.name, ty, was) }
     return
   }
@@ -308,7 +383,7 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
         return
       }
       o.ty = to
-      if o.own { x.rose = true }
+      noteRise(x, o)
       return
     }
     if now == old {
@@ -316,7 +391,7 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
       const whole = by == "number" && o.ty == I64 && to == F64
       if whole {
         o.ty = to
-        if o.own { x.rose = true }
+        noteRise(x, o)
         return
       }
       if by == "place" || by == "view" || takes(to, has) || !takes(has, to) {
@@ -332,7 +407,78 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
   }
   o.ty = to
   o.by = by
-  if o.own { x.rose = true }
+  noteRise(x, o)
+}
+
+function noteRise(x: Opens, o: OpenType) {
+  match o.reader {
+    "walk" => {
+      x.rose = true
+    }
+    "module" => {
+      x.shared = true
+    }
+    "caller" => {}
+  }
+}
+
+// Names the open parts of `i`, taken from the build before, in this one.
+export function openAgain(all: {[i32]: OpenType}, i: Instance) {
+  for _k, o in i.opens { all[o.name] = o }
+}
+
+// What a caller reads of the open parts of `i`, as text: which of them met, and what they became.
+export function openText(
+  ts: Types,
+  all: {[i32]: OpenType},
+  i: Instance,
+  show: (t: i32) => string,
+): string {
+  if i.opens.length == 0 { return "" }
+  const x: Opens = {
+    ts,
+    i,
+    all,
+    rose: false,
+    open: "",
+    shared: false,
+    itself: false,
+  }
+  const met: i32[] = []
+  let s = ""
+  const add = (o: OpenType) => {
+    const r = rootOf(x, o)
+    let at = met.indexOf(r.name)
+    if at < 0 {
+      at = met.length
+      met.push(r.name)
+    }
+    s = s + intText(at) + r.by
+  }
+  for key, o in i.opens {
+    if !startsWith(key, "in ") { continue }
+    s = s + " " + key + "="
+    add(o)
+  }
+  s = s + " out"
+  for name in openIn(x, i.result) {
+    const o = x.all[name]
+    if o != null { add(o) }
+  }
+  // A type that one of them took can have more in it.
+  let k = 0
+  while k < met.length {
+    const o = x.all[met[k]]
+    k += 1
+    if o == null || o.ty < 0 { continue }
+    const t = given(x, o.ty)
+    s = s + " " + intText(k) + "=" + show(t)
+    for name in openIn(x, t) {
+      const p = x.all[name]
+      if p != null { add(p) }
+    }
+  }
+  return s
 }
 
 function holds(x: Opens, t: i32, name: i32): boolean {
