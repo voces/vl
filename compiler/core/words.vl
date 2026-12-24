@@ -1,5 +1,6 @@
 // What a fault says.
 
+import { nodeTokOf, tokLine } from "../ast"
 import { Fault } from "./record"
 import { F32, F64, I32, I64, Types, intText } from "./table"
 import { showType } from "./shapes"
@@ -102,7 +103,7 @@ export function words(ts: Types, f: Fault): string {
     "operator name" => "operator `"
       + f.text
       + "` can never dispatch: it needs an object on its left and a declaration at the top level"
-    "annotation" | "cast" => f.text
+    "annotation" | "cast" | "early" => f.text
     "unsettled" => "compiler bug: the types of '" + f.text + "' do not settle"
     "endless" => "cannot infer a return type for '" + f.text + "' — annotate a return type"
     "novalue" => "this call gives no value"
@@ -125,3 +126,86 @@ function castHint(f: Fault): string {
 }
 
 function count(f: Fault, i: i32): string { return intText(f.types[i]) }
+
+// A use of a variable before its value: the variable and its declaration, where the start runs what
+// uses it (`after` the start, where the host does), the functions called from there on, the last of
+// which uses it, and why the declaration can't move up, or null where none could.
+export type Early = {
+  name: string,
+  decl: i32,
+  at: i32,
+  after: boolean,
+  by: string[],
+  bare: boolean,
+  write: boolean,
+  why: Why | null,
+}
+
+export type WhyKind = "itself"
+  | "unassigned"
+  | "writes"
+  | "host"
+  | "unknown"
+  | "needs"
+  | "variable"
+  | "object"
+  | "memory"
+  | "any"
+  | "told"
+
+// Why a declaration stays where it is: what its value does or needs, or what the statement at `node`
+// changes that it reads. `text` names a variable or a host function.
+export type Why = {
+  what: WhyKind,
+  node: i32,
+  text: string,
+  needs: Why | null,
+}
+
+export function earlyWords(e: Early): string {
+  const names = e.by.map((f) => "`" + f + "`")
+  const rest = names.slice(1, names.length).join(" and ")
+  const through = if rest == "" { ", and " } else { ", through " + rest + ", and " }
+  const how = if names.length == 0 { "" } else if e.after { "the host may call the export " + names[0] + " after the top level" + through } else { "running " + names[0] + " here reaches it" + through }
+  const what = if e.bare { "no top-level code assigns it on every path before this point" } else { "it is initialised" + lineOf(e.decl) }
+  const why = if e.why == null { "" } else { ", and it cannot move above here: " + whyWords(e.why) }
+  return "`"
+    + e.name
+    + "` may be "
+    + (if e.write { "written" } else { "read" })
+    + (if e.bare { " before it is assigned: " } else { " before its initializer runs: " })
+    + how
+    + what
+    + why
+}
+
+function whyWords(w: Why): string {
+  const name = "`" + w.text + "`"
+  const place = "what runs" + lineOf(w.node)
+  return match w.what {
+    "itself" => "its initializer reads it"
+    "unassigned" => "it has no initializer"
+    "writes" => "its initializer writes "
+      + (if w.text == "" { "something that it did not create" } else { name })
+    "host" => "its initializer calls the host function " + name
+    "unknown" => "its initializer calls a function that is not known here"
+    "needs" => "its initializer needs "
+      + (if w.text == "" { "a value" } else { name })
+      + ", which cannot move either"
+      + (if w.needs == null { "" } else { ": " + whyWords(w.needs) })
+    "variable" => place
+      + " writes "
+      + (if w.text == "" { "a variable" } else { name })
+      + ", which its initializer reads"
+    "object" => place
+      + " changes a list, map or object, which may be what its initializer reads"
+    "memory" => place + " writes memory, which its initializer reads"
+    "any" => place
+      + " calls a function that is not known here, which may change what its initializer reads"
+    "told" => "its initializer relies on what the statements between tell of a value"
+  }
+}
+
+function lineOf(node: i32): string {
+  return if node < 0 { "" } else { " at line " + intText(tokLine(nodeTokOf(node))) }
+}
