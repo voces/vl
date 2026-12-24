@@ -3,17 +3,17 @@
 // small integer type is an `i32` once it is read.
 
 import { Made, numeralIn } from "./made"
-import { isOpen } from "./opens"
+import { givenSoFar, isOpen } from "./opens"
 import { BinExpr, Index, nodeAt } from "../ast"
 import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
 import { assign, end, imm, let_, local, mayResize, stageAt, stmt } from "./code"
 import { Tree, constAt } from "./consts"
-import { elementOf } from "./joins"
+import { elementOf, keyOf } from "./joins"
 import { tokOf } from "./record"
 import { putInto } from "./storage"
 import { byteAt, isStr } from "./strings"
 import { asString } from "./newtypes"
-import { baseOf, membersOf, rootOf, shapeOf, structure, unionOf } from "./shapes"
+import { membersOf, rootOf, shapeOf, structure, unionOf } from "./shapes"
 import { isOneOf, kindOf, knownAs, ownOf } from "./fits"
 import {
   I16,
@@ -47,11 +47,17 @@ import {
 
 // ── what a list holds ───────────────────────────────────────────────────────
 
+// The node that says what a value of type `t` is made of: a nominal type's is its base's.
+export function madeAs(w: Walk, t: i32): TypeNode {
+  const n = kindOf(w.ts, t)
+  return if n.form == "new" { kindOf(w.ts, rootOf(w.ts, knownAs(w.ts, t))) } else { n }
+}
+
 // The node of list type `t`, or null for any other type.
 export function listNode(w: Walk, t: i32): TypeNode | null {
   if t < 0 { return null }
-  const n = kindOf(w.ts, t)
-  return if n.form == "list" { n } else if n.form == "new" { listNode(w, baseOf(w.ts, knownAs(w.ts, t))) } else { null }
+  const n = madeAs(w, t)
+  return if n.form == "list" { n } else { null }
 }
 
 // The type that the elements of list type `t` are stored at.
@@ -61,16 +67,23 @@ export function slotOf(w: Walk, t: i32): i32 {
 }
 
 // The one type of form `form` among the members of `want`, at which a literal is built, or -1.
-export function builtAt(w: Walk, want: i32, form: "list" | "record"): i32 {
+export function builtAt(
+  w: Walk,
+  want: i32,
+  form: "list" | "record" | "map" | "set",
+): i32 {
   if want < 0 { return -1 }
   const ms = membersOf(w.ts, want).filter((m) => {
-    return kindOf(w.ts, rootOf(w.ts, knownAs(w.ts, m))).form == form
+    return madeAs(w, m).form == form
   })
   return if ms.length == 1 { knownAs(w.ts, ms[0]) } else { -1 }
 }
 
-// The type that reading an element of list type `t` gives.
-export function readOf(w: Walk, t: i32): i32 { return elementOf(w.ts, t) }
+// The type that reading an element of list type `t` gives. Where uses above in this very walk gave it one, that
+// one, whose own open parts keep their names for the uses below.
+export function readOf(w: Walk, t: i32): i32 {
+  return givenSoFar(w.opens, elementOf(w.ts, t))
+}
 
 // The least and the most that small integer type `t` holds, or null for any other type.
 export function smallRange(t: i32): { least: i64, most: i64 } | null {
@@ -87,7 +100,14 @@ export function smallRange(t: i32): { least: i64, most: i64 } | null {
 // whatever is wrong with it. A small integer slot keeps the low bits of an `i32`, but a constant
 // must be in its range.
 export function intoSlot(w: Walk, v: Value, slot: i32, node: i32): Opnd {
-  meets(w, slot, v.ty, if v.tree == null { "write" } else { "number" }, node)
+  const m = v.made
+  meets(
+    w,
+    slot,
+    if m == null { v.ty } else { m.ty },
+    if v.tree == null { "write" } else { "number" },
+    node,
+  )
   const s = shapeOf(w.ts, slot)
   const small = smallRange(s)
   if small == null {
@@ -133,6 +153,21 @@ export function intoPart(
     fault(w, "narrow", node, [v.ty, own], name)
   }
   return if w.faults.length > wrong { null } else { o }
+}
+
+// Whether `t` is a map or a set.
+export function isKeyed(w: Walk, t: i32): boolean {
+  const n = madeAs(w, t)
+  return n.form == "map" || n.form == "set"
+}
+
+export function isSet(w: Walk, t: i32): boolean {
+  return madeAs(w, t).form == "set"
+}
+
+// The type that reading a key of map or set `t` gives.
+export function keyRead(w: Walk, t: i32): i32 {
+  return if isSet(w, t) { elementOf(w.ts, t) } else { keyOf(w.ts, t) }
 }
 
 // The type at which a list of type `t` stores its elements itself, whatever its place says.
@@ -197,16 +232,18 @@ export function named(w: Walk, v: Value): Value {
 }
 
 // Element `at` of list `list`, both evaluated, and where the code of each ends.
-type Place = { list: Value, at: Value, marks: i32[], node: i32 }
+export type Place = { list: Value, at: Value, marks: i32[], node: i32 }
 
-// The place that `n` names, or null after a fault. `again` says that it is both read and written.
-function placeOf(w: Walk, n: Index, again: boolean): Place | null {
+// The place that `n` names, in a list, a string or a map, or null after a fault. `again` says that it is both
+// read and written.
+export function placeOf(w: Walk, n: Index, again: boolean): Place | null {
   const o = asString(w, w.run.expr(w, n.idxArr, -1))
   const list = if o.ty == NEVER { o } else { named(w, o) }
   const from = w.b.at.length
-  const i = w.run.expr(w, n.idxIndex, I32)
+  const key = if o.ty == NEVER || !isKeyed(w, o.ty) { I32 } else { keyRead(w, o.ty) }
+  const i = w.run.expr(w, n.idxIndex, key)
   if o.ty == NEVER || i.ty == NEVER { return null }
-  if listNode(w, o.ty) == null && !isStr(w, o.ty) {
+  if listNode(w, o.ty) == null && !isStr(w, o.ty) && !isKeyed(w, o.ty) {
     fault(w, "index", n.idxArr, [o.ty], "")
     return null
   }
@@ -224,9 +261,7 @@ function operandsOf(w: Walk, p: Place): Opnd[] {
   )
 }
 
-export function readElement(w: Walk, n: Index, node: i32): Value {
-  const p = placeOf(w, n, false)
-  if p == null { return noValue() }
+export function readElement(w: Walk, p: Place, node: i32): Value {
   if isStr(w, p.list.ty) { return byteAt(w, p.list, p.at, p.marks[0], p.node) }
   return readAt(w, p, node)
 }
@@ -335,19 +370,18 @@ export function writable(w: Walk, t: i32, node: i32, what: string): boolean {
   return false
 }
 
-// `xs[i] = e`, and `xs[i] op= e` with `join` for its operator: the value of the assignment, where it is
+// `xs[i] = e`, where `p` is `xs[i]`, and `xs[i] op= e` with `join` for its operator: the value of the assignment, where it is
 // `used`.
 export function writeElement(
   w: Walk,
+  p: Place | null,
   n: BinExpr,
-  to: Index,
   node: i32,
   used: boolean,
   join: (l: Value, r: Value, at: BinExpr) => Value,
 ): Value {
   const inner = nodeAt(n.binRight)
   const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
-  const p = placeOf(w, to, both != null)
   if p == null {
     w.run.expr(w, if both == null { n.binRight } else { both.binRight }, -1)
     return noValue()

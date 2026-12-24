@@ -9,6 +9,7 @@ import {
   FuncDecl,
   Ident,
   LetDecl,
+  Member,
   NumLit,
   Param,
   Paren,
@@ -38,6 +39,7 @@ import {
 import {
   BOOL,
   I16,
+  I32,
   NEVER,
   Problem,
   STR,
@@ -46,15 +48,25 @@ import {
   UNASKED,
   V128,
   VOID,
+  setBody,
   typeAt as typeNode,
 } from "./table"
-import { Scope, typeOfAnnotation, typeOfDecl, typeOfResult } from "./annotations"
+import {
+  Scope,
+  typeOfAnnotation,
+  typeOfDecl,
+  typeOfPart,
+  typeOfResult,
+} from "./annotations"
+import { fieldOf } from "./joins"
 import { baseOf, shapeOf, structure } from "./shapes"
+import { newtypeOf } from "./types"
 import {
   Binding,
   Value,
   Walk,
   binding,
+  bindingOf,
   constant,
   deliverTo,
   event,
@@ -89,6 +101,11 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
   if d is FuncDecl {
     const own = newWalk(w.run, asideOf(m))
     const a = kept(m, name, "function", node)
+    for p in d.fnTyParams {
+      const t = newtypeOf(w.ts, m.key + "#" + d.fnName + "." + p, [])
+      setBody(w.ts, t, I32)
+      own.i.types[p] = t
+    }
     a.sig = signatureOf(own, node, d)
     for f in own.faults { m.faults.push(f) }
     return a
@@ -282,8 +299,10 @@ export function typeAt(w: Walk, node: i32): i32 {
   return written(w, node, false)
 }
 
-// The type named `name` in the module being walked, or -1 where it has none that is built.
+// The type named `name` where `w` is, or -1 where it has none that is built.
 export function typeNamed(w: Walk, name: string): i32 {
+  const own = w.i.types[name]
+  if own != null { return own }
   const d = w.m.names.decls[name]
   if d == null || d.params.length > 0 { return -1 }
   // What is wrong with a declaration is reported at it.
@@ -291,13 +310,46 @@ export function typeNamed(w: Walk, name: string): i32 {
   return if t == UNASKED || !isBuilt(w.ts, shapeOf(w.ts, t), []) { -1 } else { t }
 }
 
+// The type of spelling node `at`, a part of an annotation, or `NEVER` where it has none.
+export function partAt(w: Walk, at: i32): i32 {
+  const t = typeOfPart(w.ts, at, scopeOf(w, []))
+  return if t == UNASKED { NEVER } else { t }
+}
+
 function scopeOf(w: Walk, problems: Problem[]): Scope {
   return {
-    names: w.m.names,
-    vars: Map(),
+    names: {
+      decls: w.m.names.decls,
+      valueType: (at, _args) => typeOfValue(w, at),
+    },
+    vars: w.i.types,
     problems,
     reading: w.m.reading,
   }
+}
+
+// The type of the variable or the field that `typeof` names at `node`, or -1 after a fault.
+function typeOfValue(w: Walk, node: i32): i32 {
+  const n = nodeAt(node)
+  if n is Paren { return typeOfValue(w, n.parInner) }
+  if n is Ident {
+    const b = bindingOf(w, n.identName)
+    const v = if b == null { topConst(w, n.identName, node).ty } else { b.ty }
+    return if v == NEVER { -1 } else { v }
+  }
+  if n is Member {
+    const of = typeOfValue(w, n.memObj)
+    if of < 0 { return -1 }
+    const t = fieldOf(w.ts, of, n.memProp)
+    if t >= 0 { return t }
+  }
+  fault(w, "unbuilt", node, [], "`typeof` of this")
+  return -1
+}
+
+// The type written for a function's result at annotation `node`.
+export function resultAtNode(w: Walk, node: i32): i32 {
+  return written(w, node, true)
 }
 
 function written(w: Walk, node: i32, result: boolean): i32 {
@@ -306,7 +358,11 @@ function written(w: Walk, node: i32, result: boolean): i32 {
   const t = if result { typeOfResult(w.ts, node, scope) } else { typeOfAnnotation(w.ts, node, scope) }
   for p in problems { fault(w, "annotation", node, [], p.text) }
   if problems.length > 0 || t == UNASKED { return NEVER }
-  if !isBuilt(w.ts, shapeOf(w.ts, t), []) {
+  if !isBuilt(
+      w.ts,
+      shapeOf(w.ts, t),
+      w.i.types.values().map((v) => shapeOf(w.ts, v)),
+    ) {
     fault(w, "unbuilt", node, [], "a value of this type")
     return NEVER
   }
@@ -314,11 +370,7 @@ function written(w: Walk, node: i32, result: boolean): i32 {
 }
 
 // The types that the function declared at `at` is written with, or null for one that is not built.
-function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
-  if d.fnTyParams.length > 0 {
-    fault(w, "unbuilt", at, [], "a type parameter")
-    return null
-  }
+export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
   if getDeclPropOf(d.fnName) != "" {
     fault(w, "unbuilt", at, [], "a getter")
     return null
@@ -358,6 +410,7 @@ function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
     defaults,
     rest,
     self: names.length > 0 && names[0] == "self",
+    holes: if d.fnTyParams.length == 0 { null } else { { names: d.fnTyParams, types: d.fnTyParams.map((n) => w.i.types[n] ?? NEVER) } },
   }
 }
 
@@ -374,7 +427,12 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
   }
   const n = typeNode(ts, structure(ts, t))
   if n.form == "new" { return isBuilt(ts, shapeOf(ts, baseOf(ts, t)), open.concat([t])) }
-  if n.form != "list" && n.form != "record" { return false }
+  if n.form != "list"
+    && n.form != "record"
+    && n.form != "map"
+    && n.form != "set" {
+    return false
+  }
   const inner = open.concat([t])
   return n.kids.every((k) => {
     const s = shapeOf(ts, k)

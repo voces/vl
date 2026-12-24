@@ -4,6 +4,7 @@
 import { FuncDecl, hostMayCallBack, nodeAt } from "../ast"
 import { hostKey } from "./hosts"
 import { Instance, Known, Module, instanceOf, startOf } from "./record"
+import { signatureAt } from "./generics"
 import { settle } from "./solve"
 import { BOOL } from "./table"
 import { shapeOf } from "./shapes"
@@ -46,8 +47,8 @@ export function exportsOf(run: Run, m: Module): Export[] {
 
 function isScalar(t: i32): boolean { return isNum(t) || t == BOOL }
 
-// The instance that the host calls by public name `name` of `m`. A parameter with no written type has
-// the one type that the program calls the function at.
+// The instance that the host calls by public name `name` of `m`. What its types leave open is as the
+// program's first call of it has it.
 function exportedAt(
   run: Run,
   w: Walk,
@@ -58,30 +59,29 @@ function exportedAt(
   const s = a.sig
   if s == null { return null }
   let params = s.params
-  if params.some((t) => t < 0) {
-    const called: i32[][] = []
-    for i in run.all.list {
-      if i.decl == a.node && !called.some((c) => c == i.params) {
-        called.push(i.params)
-      }
-    }
-    if called.length != 1 {
+  let args: i32[] = []
+  if s.holes != null || params.some((t) => t < 0) {
+    const first = run.all.list.find((i) => i.decl == a.node)
+    if first == null {
       const d = nodeAt(a.node)
+      const open = params.findIndex((t) => t < 0)
       a.home.faults.push(
         {
           what: "host",
-          node: if d is FuncDecl { d.fnParams[params.findIndex((t) => t < 0)] } else { a.node },
+          node: if d is FuncDecl && open >= 0 { d.fnParams[open] } else { a.node },
           tok: -1,
           types: [],
           text: "the host calls exported function `"
             + name
-            + "`, so each of its parameters needs a type",
+            + (if open >= 0 { "`, so each of its parameters needs a type" } else { "`, so it can't be generic" }),
         },
       )
       return null
     }
-    params = called[0]
+    params = first.params
+    args = first.args
   }
+  const result = if s.holes == null { s.result } else { signatureAt(w, a, args, a.node)?.result ?? -1 }
   // A record goes to the host and back as one in a slot does, whatever else it holds.
   const at = (asked: i32) => instanceOf(
     run.ts,
@@ -90,11 +90,12 @@ function exportedAt(
     a.name,
     a.node,
     params.map((t) => heldAt(run.ts, t)),
-    s.result,
+    args,
+    result,
     asked,
     false,
   )
-  const i = at(if s.result >= 0 && varies(run.ts, s.result) { heldAt(run.ts, s.result) } else { -1 })
+  const i = at(if result >= 0 && varies(run.ts, result) { heldAt(run.ts, result) } else { -1 })
   settle(run.solve, i, null, run.walk)
   return if varies(run.ts, i.result) { at(heldAt(run.ts, i.result)) } else { i }
 }

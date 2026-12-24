@@ -1,0 +1,396 @@
+// Maps and sets: how one is made, read, written and walked. A map keeps its keys and its values as lists do
+// (`unit.vl` puts them on the storage of a list of each), and a set is a map with keys alone.
+//
+// A read finds an entry first and takes its value after, so what a missing key means is up to whoever
+// reads (`values.vl:Maybe`), and no value that may be null is made.
+
+import { BinExpr, Call, callHasTyArgs, callTyArgsOf } from "../ast"
+import {
+  MAP_OP_CLEAR,
+  MAP_OP_DELETE,
+  MAP_OP_FIND,
+  MAP_OP_KEYS,
+  MAP_OP_VALS,
+  Opnd,
+  Rhs,
+  ovOf,
+} from "../ir"
+import { copied } from "./build_lists"
+import { assign, imm, let_, local, stmt } from "./code"
+import { isKeyType, ownOf } from "./fits"
+import { elementOf } from "./joins"
+import {
+  Place,
+  builtAt,
+  elementAt,
+  intoPart,
+  intoSlot,
+  isSet,
+  keyRead,
+  madeAs,
+  named,
+  smallRange,
+} from "./lists"
+import { maybe, takes } from "./list_methods"
+import { isOpen, openAt } from "./opens"
+import { tokOf } from "./record"
+import { shapeOf } from "./shapes"
+import { BOOL, I32, NEVER, NOTHING, TypeNode, VOID, intText } from "./table"
+import { listOf, mapOf, setOf } from "./types"
+import {
+  Value,
+  Walk,
+  fault,
+  held,
+  isAsked,
+  lasting,
+  noValue,
+  plain,
+  replaced,
+  unbuilt,
+} from "./values"
+import { typeAt as writtenAt } from "./tops"
+
+// ── types ───────────────────────────────────────────────────────────────────
+
+// The node of map or set type `t`, or null for any other type.
+export function mapNode(w: Walk, t: i32): TypeNode | null {
+  if t < 0 { return null }
+  const n = madeAs(w, t)
+  return if n.form == "map" || n.form == "set" { n } else { null }
+}
+
+// The type at which `t` stores its keys, for `at` 0, or its values, for 1, whatever its place says.
+function ownSlot(w: Walk, t: i32, at: i32): i32 {
+  const n = mapNode(w, ownOf(w.ts, t))
+  return if n == null { NEVER } else { n.kids[at] }
+}
+
+// ── making one ──────────────────────────────────────────────────────────────
+
+// `Map()` or `Set()`, where `name` says which, for a place of type `want` or -1.
+export function newMap(
+  w: Walk,
+  name: string,
+  n: Call,
+  node: i32,
+  want: i32,
+): Value {
+  if n.callArgs.length > 0 {
+    fault(w, "arity", node, [0, n.callArgs.length, 0], name)
+    return noValue()
+  }
+  const t = typeOfNew(w, name == "Set", name, node, want)
+  if t == NEVER { return noValue() }
+  w.b.tok = tokOf(node)
+  return plain(t, let_(w.b, t, { mnAt: -1 }))
+}
+
+function typeOfNew(
+  w: Walk,
+  set: boolean,
+  name: string,
+  node: i32,
+  want: i32,
+): i32 {
+  const both = (ts: i32[]) => if set { setOf(w.ts, ts[0], false) } else { mapOf(w.ts, ts[0], ts[1], false) }
+  if callHasTyArgs(node) {
+    const nodes = callTyArgsOf(node)
+    const most = if set { 1 } else { 2 }
+    if nodes.length != most {
+      fault(w, "type arguments", node, [most, nodes.length], name)
+      return NEVER
+    }
+    const ts = nodes.map((a) => writtenAt(w, a))
+    if ts.includes(NEVER) { return NEVER }
+    for t in ts {
+      if smallRange(shapeOf(w.ts, t)) != null {
+        fault(w, "stored only", node, [t], "")
+        return NEVER
+      }
+    }
+    if !isKeyType(w.ts, ts[0]) {
+      fault(w, "key", node, [ts[0]], "")
+      return NEVER
+    }
+    return both(ts)
+  }
+  const to = builtAt(w, want, if set { "set" } else { "map" })
+  if to >= 0 { return to }
+  const key = openAt(w.opens, intText(node) + " key", "walk")
+  return both(
+    if set { [key] } else { [key, openAt(w.opens, intText(node), "walk")] },
+  )
+}
+
+// ── entries ─────────────────────────────────────────────────────────────────
+
+function helper(w: Walk, ty: i32, op: i32, args: Opnd[]): Opnd {
+  return let_(w.b, ty, { hoOp: op, hoShape: -1, hoArgs: args, hoHit: false })
+}
+
+// Key `v` as map `m` stores its keys.
+function keyOperand(w: Walk, v: Value, m: i32, node: i32): Opnd {
+  return intoSlot(w, v, ownSlot(w, m, 0), node)
+}
+
+// Key `p.at` of map `p.list`, as an operand, or null after a fault. `now` says that nothing is computed between
+// this and its use.
+export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
+  const wrong = w.faults.length
+  const k = keyOperand(w, p.at, p.list.ty, p.node)
+  if w.faults.length > wrong { return null }
+  return if now { k } else { lasting(w, k) }
+}
+
+// The map that `p` names, whatever is assigned to its name after.
+function mapIn(w: Walk, p: Place): Opnd {
+  return held(w, p.list, p.marks[0]).op
+}
+
+// The value at key `p.at`, for whoever reads `node`.
+export function readEntry(w: Walk, p: Place, node: i32): Value {
+  if isSet(w, p.list.ty) {
+    fault(w, "set index", node, [], "")
+    return noValue()
+  }
+  const asked = isAsked(w, node)
+  const key = keyIn(w, p, true)
+  if key == null { return noValue() }
+  const m = mapIn(w, p)
+  w.b.tok = tokOf(node)
+  const at = local(w.b, I32)
+  assign(w.b, at, helper(w, I32, MAP_OP_FIND, [m, key]))
+  return maybe(
+    w,
+    asked,
+    node,
+    let_(w.b, BOOL, { poOp: "ne", poArgs: [ovOf(at), imm(I32, 0)] }),
+    () => valueAt(w, p.list.ty, m, ovOf(at)),
+  )
+}
+
+// The value at entry `at` of map `m` of type `ty`, counted from 1.
+export function valueAt(w: Walk, ty: i32, m: Opnd, at: Opnd): Value {
+  const r: Rhs = { meLoc: m, meEntry: at, meShape: -1, meNul: false }
+  return elementAt(w, ty, r)
+}
+
+// `m[k] = e`, where `p` is `m[k]`, `key` its operand and `v` the value: the value of the assignment, where it is
+// `used`.
+export function writeEntry(
+  w: Walk,
+  p: Place,
+  key: Opnd,
+  v: Value,
+  node: i32,
+  at: i32,
+  used: boolean,
+): Value {
+  const ty = p.list.ty
+  if v.ty == VOID { fault(w, "novalue", at, [], "") }
+  if v.ty == NEVER || v.ty == VOID { return noValue() }
+  const t = elementOf(w.ts, ty)
+  const n = mapNode(w, ty)
+  const slot = if n == null { NEVER } else { n.kids[1] }
+  const o = intoPart(w, v, ty, slot, ownSlot(w, ty, 1), "", at)
+  if o == null { return noValue() }
+  replaced(w, v)
+  const x = if used { named(w, plain(t, o)).op } else { o }
+  const m = mapIn(w, p)
+  w.b.tok = tokOf(node)
+  stmt(
+    w.b,
+    { efRhs: { msLoc: m, msShape: -1, msKey: key, msVal: x, msPark: false } },
+  )
+  return plain(t, x)
+}
+
+// `m[k] = e`, where `p` is `m[k]` and `n` the assignment.
+export function putEntry(
+  w: Walk,
+  p: Place,
+  n: BinExpr,
+  node: i32,
+  used: boolean,
+): Value {
+  if isSet(w, p.list.ty) {
+    fault(w, "set index", node, [], "")
+    return noValue()
+  }
+  if !mapWritable(w, p.list, n.binLeft, "index assignment") { return noValue() }
+  if n.binCompound != "" { return unbuilt(w, node, "null") }
+  const key = keyIn(w, p, false)
+  const v = w.run.expr(w, n.binRight, elementOf(w.ts, p.list.ty))
+  return if key == null { noValue() } else { writeEntry(w, p, key, v, node, n.binRight, used) }
+}
+
+// ── methods and fields ──────────────────────────────────────────────────────
+
+export function sizeOf(w: Walk, m: Opnd): Opnd {
+  return let_(w.b, I32, { mpOp: "size", mpArgs: [m], mpShape: -1 })
+}
+
+// Field `name` of map or set `v`.
+export function mapField(w: Walk, v: Value, name: string, node: i32): Value {
+  if name == "length" { return plain(I32, sizeOf(w, v.op)) }
+  fault(w, if isSet(w, v.ty) { "field" } else { "entry" }, node, [v.ty], name)
+  return noValue()
+}
+
+// Whether `v` may be written, after a fault at `node` where it may not.
+export function mapWritable(
+  w: Walk,
+  v: Value,
+  node: i32,
+  what: string,
+): boolean {
+  const n = mapNode(w, v.ty)
+  if n == null || !n.marks[0] { return true }
+  fault(w, "view", node, [v.ty], what)
+  return false
+}
+
+// The call `n` of method `name` on map or set `v`, whose code ends where the open body does.
+export function mapMethod(
+  w: Walk,
+  v: Value,
+  name: string,
+  n: Call,
+  node: i32,
+): Value {
+  const set = isSet(w, v.ty)
+  const keyed = ["get", "has", "delete"].includes(name)
+    && (name != "get" || !set)
+  const many = if name == "set" && !set { 2 } else if keyed || name == "add" && set { 1 } else if ["clear", "keys", "values"].includes(name) { 0 } else { -1 }
+  if many < 0 {
+    fault(w, "property", node, [v.ty], name)
+    return noValue()
+  }
+  if !takes(w, n, node, name, many, many) { return noValue() }
+  const writes = name == "set"
+    || name == "add"
+    || name == "delete"
+    || name == "clear"
+  if writes && !mapWritable(w, v, node, "`." + name + "()`") {
+    return noValue()
+  }
+  const m = named(w, v)
+  if name == "clear" {
+    w.b.tok = tokOf(node)
+    stmt(
+      w.b,
+      { efRhs: { hoOp: MAP_OP_CLEAR, hoShape: -1, hoArgs: [m.op], hoHit: false } },
+    )
+    return plain(VOID, ovOf(-1))
+  }
+  if many == 0 { return partsOf(w, m, name == "keys" || set, node) }
+  const from = w.b.at.length
+  const k = w.run.expr(w, n.callArgs[0], keyRead(w, v.ty))
+  if k.ty == VOID { fault(w, "novalue", n.callArgs[0], [], "") }
+  if k.ty == NEVER || k.ty == VOID { return noValue() }
+  const p: Place = {
+    list: m,
+    at: k,
+    marks: [from, w.b.at.length],
+    node: n.callArgs[0],
+  }
+  if name == "get" { return readEntry(w, p, node) }
+  const key = keyIn(w, p, many == 1)
+  if name == "set" {
+    const x = w.run.expr(w, n.callArgs[1], elementOf(w.ts, v.ty))
+    if key != null { writeEntry(w, p, key, x, node, n.callArgs[1], false) }
+    return plain(VOID, ovOf(-1))
+  }
+  if key == null { return noValue() }
+  const at = mapIn(w, p)
+  w.b.tok = tokOf(node)
+  if name == "add" {
+    // A set stores a number in a value's place, which nothing reads.
+    stmt(
+      w.b,
+      {
+        efRhs: { msLoc: at, msShape: -1, msKey: key, msVal: imm(I32, 1), msPark: false },
+      },
+    )
+    return plain(VOID, ovOf(-1))
+  }
+  if name == "delete" {
+    return plain(BOOL, helper(w, BOOL, MAP_OP_DELETE, [at, key]))
+  }
+  return plain(
+    BOOL,
+    let_(
+      w.b,
+      BOOL,
+      { hoOp: MAP_OP_FIND, hoShape: -1, hoArgs: [at, key], hoHit: true },
+    ),
+  )
+}
+
+// The new list of the keys of `m`, or of its values.
+function partsOf(w: Walk, m: Value, keys: boolean, node: i32): Value {
+  const n = mapNode(w, m.ty)
+  if n == null { return noValue() }
+  const at = if keys { 0 } else { 1 }
+  const own = ownSlot(w, m.ty, at)
+  const ty = listOf(w.ts, own, false)
+  w.b.tok = tokOf(node)
+  const o = helper(w, ty, if keys { MAP_OP_KEYS } else { MAP_OP_VALS }, [m.op])
+  const slot = n.kids[at]
+  if shapeOf(w.ts, own) == shapeOf(w.ts, slot) || isOpen(w.opens, own) {
+    return plain(ty, o)
+  }
+  // A `readonly` map may say a wider type than it stores.
+  const to = listOf(w.ts, slot, false)
+  return plain(
+    to,
+    copied(
+      w,
+      plain(ty, lasting(w, o)),
+      to,
+      (e) => intoSlot(w, e, slot, node),
+    ),
+  )
+}
+
+// ── walks ───────────────────────────────────────────────────────────────────
+
+// What a walk reads of the map itself, which has a place among the map's own fields (`map_steps.vl`).
+export const WALK_COUNT = -2
+export const WALK_KEY = -3
+export const WALK_LIVE = -4
+export const WALK_MARK = -5
+export const WALK_MOVED = -6
+export const WALK_ON = -7
+
+// Part `what` of the walk of map `m` at entry `at`, counted from 0; `mark` is what `WALK_MARK` gave there.
+export function walked(
+  w: Walk,
+  ty: i32,
+  what: i32,
+  m: Opnd,
+  more: Opnd[],
+): Opnd {
+  return let_(
+    w.b,
+    ty,
+    { rwOp: "call", rwHeap: what, rwArgs: [m].concat(more), rwImm: -1 },
+  )
+}
+
+// The key at entry `at`.
+export function keyAt(w: Walk, ty: i32, m: Opnd, at: Opnd): Value {
+  const t = keyRead(w, ty)
+  const n = mapNode(w, ty)
+  if n == null || shapeOf(w.ts, t) == NOTHING {
+    const v = noValue()
+    if isOpen(w.opens, t) { v.open = t }
+    return v
+  }
+  if isSet(w, ty)
+    && shapeOf(w.ts, ownSlot(w, ty, 0)) != shapeOf(w.ts, n.kids[0]) {
+    return unbuilt(w, -1, "a set of another element type than its view")
+  }
+  return plain(t, walked(w, t, WALK_KEY, m, [at]))
+}
