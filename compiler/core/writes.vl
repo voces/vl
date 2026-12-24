@@ -3,29 +3,132 @@
 // A write through a slot of type `K` reaches every value that the program puts in one, and a value
 // with more fields may store the written part at a narrower type than `K` says. The walk logs its
 // writes, and this asks each of them of the closed logs, which no type and no layout depends on.
+//
+// What is wrong in a module follows from it and its imports, so each is asked with their logs alone. One
+// question over all logs comes first: where it finds nothing, no module has a fault.
 
-import { some } from "std:array"
-import { Fault, Instance, tokOf } from "./record"
+import { concat, includes } from "std:array"
+import { Fault, Instance, Module, Write, tokOf } from "./record"
 import { Types } from "./table"
-import { Layouts, brokenBy } from "./storage"
-import { tokLine } from "../ast"
+import { Broken, Layouts, brokenBy, layoutsOf } from "./storage"
+import { ImportDecl, Program, nodeAt, tokLine } from "../ast"
+import { Run } from "./values"
+import { reached } from "./unit"
 
-export function brokenWrites(ts: Types, ls: Layouts, all: Instance[]): Fault[] {
-  const out: Fault[] = []
-  for i in all {
+// The faults of the program whose modules, each after those it imports, start at `starts`. `all` and `ls` are
+// the functions that these reach, and what their logs say.
+export function brokenWrites(
+  run: Run,
+  starts: Instance[],
+  all: Instance[],
+  ls: Layouts,
+): Fault[] {
+  const modules = run.modules.values()
+  // A function that nothing calls is no part of the file, and is judged all the same.
+  const asked: Instance[] = []
+  for m in modules { asked.push(...m.asked) }
+  const seen = if asked.length == 0 { all } else { reached(run, starts.concat(asked)) }
+  const every = if seen.length == all.length { ls } else { logsOf(run.ts, seen) }
+  const nodes: {[i32]: string} = Map()
+  for i in seen {
     for w in i.writes {
-      const b = brokenBy(ts, ls, w.to, w.name, w.value)
-      if b == null || out.some((f) => f.node == w.node) { continue }
-      out.push(
-        {
-          what: "breaks",
-          node: w.node,
-          tok: -1,
-          types: [w.value, b.slot, b.own, tokLine(tokOf(b.place.at))],
-          text: w.name,
-        },
-      )
+      if broken(run.ts, every, w) != null { nodes[w.node] = i.home.key }
+    }
+  }
+  const out: Fault[] = []
+  if nodes.length == 0 { return out }
+  // By module, the writes that it or an import has a fault for.
+  const told: {[string]: {[i32]: boolean}} = Map()
+  const below: {[string]: {[string]: boolean}} = Map()
+  for m, k in modules {
+    const under: {[string]: boolean} = Map()
+    const had: {[i32]: boolean} = Map()
+    // The last module starts the program, and holds all others.
+    const near = if k == modules.length - 1 { modules.map((x) => x.key) } else { m.imports.values().map((x) => x.key) }
+    for key in near {
+      under[key] = true
+      for deep in (below[key] ?? Map<string, boolean>()).keys() {
+        under[deep] = true
+      }
+      for node in (told[key] ?? Map<i32, boolean>()).keys() { had[node] = true }
+    }
+    under[m.key] = true
+    below[m.key] = under
+    told[m.key] = had
+    const left = nodes
+      .keys()
+      .filter((n) => !had.has(n) && under.has(nodes[n] ?? ""))
+    if left.length == 0 { continue }
+    const roots: Instance[] = []
+    for x in modules {
+      if !under.has(x.key) { continue }
+      if x.start != null { roots.push(x.start) }
+      roots.push(...x.asked)
+    }
+    const known = reached(run, roots)
+    const own = logsOf(run.ts, known)
+    for i in known {
+      for w in i.writes {
+        if !left.includes(w.node) || had.has(w.node) { continue }
+        const b = broken(run.ts, own, w)
+        if b == null { continue }
+        had[w.node] = true
+        out.push(faultIn(m, i.home, w, b, below))
+      }
     }
   }
   return out
+}
+
+function logsOf(ts: Types, all: Instance[]): Layouts {
+  return layoutsOf(ts, all.map((i) => i.puts))
+}
+
+function broken(ts: Types, ls: Layouts, w: Write): Broken | null {
+  return brokenBy(ts, ls, w.to, w.name, w.value)
+}
+
+// Write `w` of module `home` breaks what `b` says, as `m` sees the two: at the write if it is `m`'s own, else at
+// the put, else where `m` imports what writes.
+function faultIn(
+  m: Module,
+  home: Module,
+  w: Write,
+  b: Broken,
+  below: {[string]: {[string]: boolean}},
+): Fault {
+  const own = home.key == m.key
+  const near = b.place.module == m.key
+  return {
+    what: if own { "breaks" } else if near { "breaks put" } else { "breaks import" },
+    node: if own { w.node } else if near { b.place.at } else { importOver(m, home.key, below) },
+    tok: -1,
+    types: [
+      w.value,
+      b.slot,
+      b.own,
+      if near { tokLine(tokOf(b.place.at)) } else { -1 },
+    ],
+    text: w.name,
+  }
+}
+
+// The first import of `m` that brings in module `key`, or its first statement.
+function importOver(
+  m: Module,
+  key: string,
+  below: {[string]: {[string]: boolean}},
+): i32 {
+  const p = nodeAt(m.root)
+  if !(p is Program) { return m.root }
+  for at in p.progStmts {
+    const n = nodeAt(at)
+    if !(n is ImportDecl) { continue }
+    for l in n.impLocals {
+      const x = m.imports[l]
+      const under = if x == null { null } else { below[x.key] }
+      if under != null && under.has(key) { return at }
+    }
+  }
+  return if p.progStmts.length > 0 { p.progStmts[0] } else { m.root }
 }
