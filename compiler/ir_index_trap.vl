@@ -1,0 +1,236 @@
+// A list access's bounds check, and what a failing one leaves the host (diagnostics.md D6.5).
+// `__index_fail__(index, length)` stores both in two mutable i32 globals, exported as
+// `__vl_trap_index__` and `__vl_trap_length__`; a length of -1 says no index failed. The print
+// scan notes a program that can fail an index, and only its module has the helper and the globals.
+
+import {
+  EXPORT_GLOBAL,
+  GLOBAL_MUT,
+  arrayGetRaw,
+  emitFail,
+  fbCall,
+  fbEnd,
+  fbGlobalGet,
+  fbGlobalSet,
+  fbI32Bin,
+  fbI32Const,
+  fbIf,
+  fbLocalGet,
+  fbLocalSet,
+  fbSelect,
+  fbStructGet,
+  fbUnreachable,
+  idxGuardTake,
+  listBackOfWrap,
+  listIdxStash,
+  wBytes,
+  wName,
+  wTarget,
+  wU8,
+  wULEB,
+  wValI32,
+} from "./emit_bytes"
+import {
+  SYNTH_EMPTY_BACKING,
+  gOptimized,
+  gSynthArg,
+  gSynthBase,
+  gSynthInit,
+  gSynthKind,
+  synthGlobalIdx,
+} from "./emit_state"
+import { Call, Index, Member, Node, nodeAt } from "./ast"
+import { RMap, RPrim, repNodeAt } from "./emit_rep"
+import { repAt } from "./ir_rep"
+
+// The synthetic-global kind of the pair.
+const SYNTH_IDX_FAIL = 8
+
+// Whether the program can fail a list index, the helper's index and the first global's, -1 until
+// assigned.
+let idxFailNeeded = false
+let idxFailHelper = -1
+let idxFailAt = -1
+
+// Back to the empty state, before a scan.
+export function idxFailReset() {
+  idxFailNeeded = false
+  idxFailHelper = -1
+  idxFailAt = -1
+}
+
+// Whether node `n` calls a `.map`, whose callback may shorten the list it reads.
+function isMapCall(n: Node): boolean {
+  if !(n is Call) || n.callFn < 0 { return false }
+  const f = nodeAt(n.callFn)
+  return f is Member && f.memProp == "map"
+}
+
+// Whether node `n` indexes a value that may be a list: a string's or a map's own read is not one.
+function isListIndex(n: Node): boolean {
+  if !(n is Index) { return false }
+  const r = repNodeAt(repAt(n.idxArr, -1))
+  return !(r is RMap) && !(r is RPrim)
+}
+
+// Notes node `n` when it can fail an index. `emitListIdxTrapOf` refuses a check no note covers.
+export function idxFailNote(n: Node) {
+  idxFailNeeded = idxFailNeeded || isListIndex(n) || isMapCall(n)
+}
+
+// The helper's function index, or -1 when the module has none.
+export function idxFailFn(): i32 { return idxFailHelper }
+
+// How many helper functions the module has here: one, or none.
+export function idxFailCount(): i32 { return if idxFailNeeded { 1 } else { 0 } }
+
+// Gives the helper function index `next`; answers the next free one.
+export function idxFailAssign(next: i32): i32 {
+  if idxFailNeeded { idxFailHelper = next }
+  return next + idxFailCount()
+}
+
+// The helper's parameter and result types, for `helpFuncType`: a plain build's answers 0.
+export const IDX_FAIL_PARAMS = "ii"
+export function idxFailResult(): string {
+  return if gOptimized == 0 { "i" } else { "" }
+}
+
+// The name-section entry, when reserved.
+export function idxFailName() {
+  if !idxFailNeeded { return 0 }
+  wULEB(idxFailHelper)
+  wName("__index_fail__")
+  return 0
+}
+
+// The helper's code entry.
+export function idxFailCode(): u8[] {
+  const body: u8[] = []
+  const entry: u8[] = []
+  const prev = wTarget(body)
+  wULEB(0)
+  fbLocalGet(0)
+  fbGlobalSet(idxFailAt)
+  fbLocalGet(1)
+  fbGlobalSet(idxFailAt + 1)
+  if gOptimized == 0 { fbI32Const(0) }
+  fbEnd()
+  wTarget(entry)
+  wULEB(body.length)
+  wBytes(body)
+  wTarget(prev)
+  return entry
+}
+
+// Mints the pair, first of the synthetic globals.
+export function idxFailMint() {
+  if !idxFailNeeded { return 0 }
+  idxFailAt = gSynthBase + gSynthKind.length
+  for k in 0 until 2 {
+    gSynthKind.push(SYNTH_IDX_FAIL)
+    gSynthArg.push(k)
+    gSynthInit.push([])
+  }
+  return 0
+}
+
+// Writes synthetic global `i` when it is one of the pair.
+export function idxFailGlobalDecl(i: i32): boolean {
+  if gSynthKind[i] != SYNTH_IDX_FAIL { return false }
+  wValI32()
+  wU8(GLOBAL_MUT)
+  fbI32Const(-1)
+  fbEnd()
+  return true
+}
+
+// The pair's export-section entries, `2 * idxFailCount()` of them.
+export function idxFailExports() {
+  if !idxFailNeeded { return 0 }
+  wName("__vl_trap_index__")
+  wU8(EXPORT_GLOBAL)
+  wULEB(idxFailAt)
+  wName("__vl_trap_length__")
+  wU8(EXPORT_GLOBAL)
+  wULEB(idxFailAt + 1)
+  return 0
+}
+
+// The pair's `.d.ts` members.
+export function idxFailDts(): string {
+  if !idxFailNeeded { return "" }
+  return "  /** After a call traps on a list index: that index, and the list's length, else -1. */\n"
+    + "  __vl_trap_index__: WebAssembly.Global;\n  __vl_trap_length__: WebAssembly.Global;\n"
+}
+
+// Lower the `len`-bounds guard of a list `xs[i]` read/write: stack holds [wrapper,
+// index] on entry, leaves [backing, i]. One unsigned compare covers negative and past-len, and
+// a failing one traps (`emitListIdxTrapOf`) instead of reading the zero-init slack `.push` leaves
+// past `len`. A list whose backing this module never typed keeps the older `select` to -1.
+export function emitListIdxGuard(wrapSlot: i32, lTy: i32) {
+  const back = listBackOfWrap(lTy)
+  const ix = listIdxStash(wrapSlot)
+  if back >= 0 && idxGuardTake() {
+    fbLocalSet(wrapSlot)
+    fbLocalGet(wrapSlot)
+    fbStructGet(lTy, 0) // field 0: backing
+    fbLocalGet(ix)
+    return 0
+  }
+  if back >= 0 {
+    fbLocalSet(wrapSlot)
+    fbLocalGet(ix)
+    fbLocalGet(wrapSlot)
+    fbStructGet(lTy, 1) // field 1: len
+    fbI32Bin(79) // 0x4f i32.ge_u
+    fbIf(64)
+    emitListIdxTrapOf(back, wrapSlot, lTy, ix, -1)
+    fbEnd()
+    fbLocalGet(wrapSlot)
+    fbStructGet(lTy, 0) // field 0: backing
+    fbLocalGet(ix)
+    return 0
+  }
+  fbLocalSet(wrapSlot) // 0x21 local.set — stash the wrapper ref
+  fbLocalGet(wrapSlot)
+  fbStructGet(lTy, 0)  // field 0: backing
+  fbLocalGet(ix)
+  fbI32Const(-1)       // the out-of-range replacement index
+  fbLocalGet(ix)
+  fbLocalGet(wrapSlot)
+  fbStructGet(lTy, 1)  // field 1: len
+  fbI32Bin(73)         // 0x49 i32.lt_u
+  fbSelect()           // → i if in-bounds else -1
+  return 0
+}
+
+// A guard's failing arm: `__index_fail__` takes the index (`ix`) and the length (`lenSlot`, else the
+// wrapper's field 1), then the trap is here, in the read's own frame. A plain build makes the
+// engine's bounds trap on the module's empty array of `back`, at the 0 the helper answers; `-O`
+// has `unreachable` alone, so binaryen can share one trap block.
+export function emitListIdxTrapOf(
+  back: i32,
+  wrapSlot: i32,
+  lTy: i32,
+  ix: i32,
+  lenSlot: i32,
+) {
+  if idxFailHelper < 0 {
+    return emitFail(
+      "a list access may fail in a module that reserved no `__index_fail__`",
+    )
+  }
+  const g = if gOptimized == 0 { synthGlobalIdx(SYNTH_EMPTY_BACKING, back) } else { -1 }
+  if g >= 0 { fbGlobalGet(g) }
+  fbLocalGet(ix)
+  if lenSlot >= 0 {
+    fbLocalGet(lenSlot)
+  } else {
+    fbLocalGet(wrapSlot)
+    fbStructGet(lTy, 1)
+  }
+  fbCall(idxFailHelper)
+  if g >= 0 { arrayGetRaw(back) }
+  return fbUnreachable()
+}

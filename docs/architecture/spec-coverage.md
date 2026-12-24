@@ -316,6 +316,7 @@ By rule, in spec order.
 | [D6.2](../spec/diagnostics.md#d6-2) | [`ir-closed`](ir-closed/README.md) | partial |
 | [D6.3](../spec/diagnostics.md#d6-3) | [`ir-closed`](ir-closed/README.md) | partial |
 | [D6.4](../spec/diagnostics.md#d6-4) | [`num-lits`](num-lits.md) | owned |
+| [D6.5](../spec/diagnostics.md#d6-5) | [`collections`](collections/README.md) | owned |
 | [D7.1](../spec/diagnostics.md#d7-1) | [`refusals`](refusals.md) | unowned |
 | [STD1.1](../spec/std.md#std1-1) | [`std-resolve`](std-resolve.md) | owned |
 | [STD1.2](../spec/std.md#std1-2) | [`std-resolve`](std-resolve.md) | partial |

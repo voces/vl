@@ -530,15 +530,19 @@ export async function load(source, options = {}) {
     pend[i] = "";
     if (p !== "") lineSinks[i](p);
   };
-  const prints = printImports(
-    sink,
-    (reason) => {
-      flushPend(0);
-      flushPend(1);
-      trapTo(reason);
-    },
-    write,
-  );
+  // The length global back to -1, no index failed.
+  const clearIndex = () => {
+    const len = rawExports?.__vl_trap_length__;
+    if (len instanceof WebAssembly.Global) len.value = -1;
+  };
+  /** @param {string} reason */
+  const trapWith = (reason) => {
+    clearIndex();
+    flushPend(0);
+    flushPend(1);
+    trapTo(reason);
+  };
+  const prints = printImports(sink, trapWith, write);
   const ioWrite = ioWriteImport(write, () => ioMem());
   // `std:io`'s read: the `stdin` option's bytes (none unless given), handed out in order by both
   // modes, a line through its newline or all that is left; empty is the end. Any other fd is empty.
@@ -580,6 +584,15 @@ export async function load(source, options = {}) {
       quietSend = false;
     }
     dv.setInt32(base, 0, true);
+  };
+  // After a failed call: a list index that failed (diagnostics.md D6.5) is the trap's reason. The
+  // module leaves the index and the list's length in two globals; a length of -1 is none.
+  const failedIndex = () => {
+    const at = rawExports?.__vl_trap_index__;
+    const len = rawExports?.__vl_trap_length__;
+    if (!(at instanceof WebAssembly.Global && len instanceof WebAssembly.Global) || len.value < 0) return;
+    const reason = `index ${at.value} is outside a list of length ${len.value}`;
+    trapWith(reason);
   };
   /** @type {MemoryView | null} */
   let memory = null;
@@ -664,7 +677,15 @@ export async function load(source, options = {}) {
       const quiet = name === "__trap_flush__" || name === "__print_char__" ? 1 : 0;
       mod[name] = (/** @type {unknown[]} */ ...a) => {
         drain(quiet);
-        return f(...a);
+        // An index trap the import caught is over; one it lets through is still on its way.
+        try {
+          const r = f(...a);
+          clearIndex();
+          return r;
+        } catch (e) {
+          if (!(e instanceof WebAssembly.RuntimeError)) clearIndex();
+          throw e;
+        }
       };
     }
   }
@@ -713,8 +734,14 @@ export async function load(source, options = {}) {
           throw new VlLoadError(`export \`${row.name}\` takes ${row.params.length} arguments, not ${args.length}`);
         }
         const ins = args.map((a, i) => inbound(row.params[i], a, `export \`${row.name}\` argument ${i}`, cx, row.keys[i]));
+        // An extern may have caught an index trap from a raw export; it is not this call's.
+        clearIndex();
         try {
           return outbound(row.result, f(...ins), `export \`${row.name}\``, cx, row.keys[row.params.length]);
+        } catch (e) {
+          drain(1);
+          failedIndex();
+          throw e;
         } finally {
           drain();
         }
@@ -737,6 +764,7 @@ export async function load(source, options = {}) {
       raw[startExport]();
     } catch (e) {
       drain(1);
+      failedIndex();
       // A trap's stack offsets are into the rewritten bytes; `codeOffsetDelta` maps them back.
       if (e && typeof e === "object") Object.assign(e, { codeOffsetDelta: delta });
       throw e;
