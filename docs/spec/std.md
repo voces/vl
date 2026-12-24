@@ -269,7 +269,7 @@ source, which `vl std --dump <dir>` writes out.
 | `std:fs` | files and directories |
 | `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison |
 | `std:io` | this program's standard streams as values written to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) |
-| `std:json` | RFC 8259 JSON as a VL value tree |
+| `std:json` | RFC 8259 JSON as a VL value tree, and the value at a path in it ([STD3.9](#std3-9)) |
 | `std:map` | updating a map entry in place |
 | `std:math` | deterministic trig, length, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's); `PI`, `INFINITY` and `NAN` are constants at their use's width ([expressions.md §E9.1](expressions.md#e9-1)), and its functions are generic over `f64` and `f32` |
 | `std:options` | long command-line options read out of an argument list |
@@ -694,3 +694,17 @@ function answer(i: WasmInstance): i32 {
 > producer of the loader's start rewrite (if it is ever deferred, the emitter writes the body as
 > an export). A guest's `print` joins its kept standard output, one-way, because `print` and
 > `stdout` are one stream ([STD3.6](#std3-6)); the binding goes when `print` does.
+
+<a id="std3-9"></a>**STD3.9** `at(j, ...path)` of `std:json` is the value `path` leads to in the tree `j`, itself
+and not a copy: a string step names an object's member and a number an array's element, from 0.
+It is `null` when a step finds no such member or element, or when `j` is a `JsonError`, and `j`
+when there are no steps.
+
+```vl
+import { at, parseJson } from "std:json"
+
+const j = parseJson("{\"hosts\":[{\"name\":\"a\"},{\"name\":\"b\"}]}")
+const name = j.at("hosts", 1, "name")
+if name is string { print(name) } // prints b
+print(j.at("hosts", 2, "name") == null) // prints true
+```
