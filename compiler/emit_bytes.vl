@@ -177,7 +177,6 @@ import {
   helpStrEqFn,
   helpStrIndexOfFn,
   helpUtf8CpLenFn,
-  helpUtf8DecFn,
   helpUtf8EncFn,
   ia64Ty,
   ia64TypeIdx,
@@ -4102,7 +4101,7 @@ export function arrLitWrap(n: i32, wrapTy: i32): i32 {
 // function since every `s[i]` / `s.charCodeAt(i)` shares it safely — the receiver
 // stashes only after both it and the index are fully evaluated, so a nested string
 // index has already passed through; it rides the lazy frame, so `emitStrCharCode` needs no `exprHasStrOp` arm.
-function strHdrSlot() {
+export function strHdrSlot() {
   let k = 0
   while k < liKinds.length {
     if liBack[k] == 6 { return listIdxScratchBase + 1 + k }
@@ -4112,29 +4111,6 @@ function strHdrSlot() {
   liSlots.push(0)
   liBack.push(6)
   return listIdxScratchBase + liKinds.length
-}
-
-// Lower the bounds guard of a raw-string `s[i]` read: stack holds [string, index] on
-// entry, leaves [backing, offset] where `offset` is `start + i` when `i u< len` and `-1`
-// otherwise, so the read traps rather than silently returning a sibling view's character
-// (the backing is longer than the view). The select is over the offset, not the raw index.
-function emitStrIdxGuard() {
-  const hs = strHdrSlot()
-  const ix = listIdxStash(hs)
-  fbLocalSet(hs) // 0x21 local.set — stash the string header
-  fbLocalGet(hs)
-  fbStrBack()    // field 0: backing
-  fbLocalGet(hs)
-  fbStrStart()   // field 1: start
-  fbLocalGet(ix)
-  fbI32Bin(106)  // 0x6a i32.add → start + i   [a]
-  fbI32Const(-1) // the out-of-range replacement offset  [b]
-  fbLocalGet(ix)
-  fbLocalGet(hs)
-  fbStrLen()     // field 2: len
-  fbI32Bin(73)   // 0x49 i32.lt_u (covers negative + past-len)
-  fbSelect()     // → start+i if in-bounds else -1
-  return 0
 }
 
 // Mint a FRESH `(ref null $sBackIdx)` lazy-frame slot — the same `liBack` 5 typing a chunked
@@ -4148,36 +4124,11 @@ export function strBackSlot() {
   return listIdxScratchBase + liKinds.length
 }
 
-// The twin of `emitStrIdxGuard` over a header held in locals `hdr` (backing, start, len): a loop
-// hoist row's or a split view's. The receiver is never emitted and the stack holds only the
-// index; it leaves the same [backing, offset] pair, the bound the same `len`.
-function emitStrIdxGuardIn(hdr: i32[]) {
-  const ix = listIdxStash(-1)
-  fbLocalGet(hdr[0])
-  fbLocalGet(hdr[1])
-  fbLocalGet(ix)
-  fbI32Bin(106)  // 0x6a i32.add → start + i   [a]
-  fbI32Const(-1) // the out-of-range replacement offset  [b]
-  fbLocalGet(ix)
-  fbLocalGet(hdr[2])
-  fbI32Bin(73)   // 0x49 i32.lt_u
-  fbSelect()
-  return 0
-}
-
-// The half after the operands: the guard, over a header held in locals `hdr` (a hoist row's or a
-// split view's) or, with [], the receiver's; then the backing's `array.get`.
-export function rawStrGetTail(hdr: i32[]): i32 {
-  if hdr.length == 3 { emitStrIdxGuardIn(hdr) } else { emitStrIdxGuard() }
-  fbArrayGet(sBackTy()) // 0xfb 0x0b <string backing array type index>
-  return 0
-}
-
 // Stash [receiver, index] off the wasm stack into the shared header/index slots. On entry
 // BOTH are fully evaluated (a nested string index inside either has already come and gone
 // through these slots — the nested-op discipline `strHdrSlot`'s header states). Returns the
 // header slot; the index is at `listIdxScratchBase`.
-function stashStrRecvIdx() {
+export function stashStrRecvIdx() {
   const hs = strHdrSlot()
   fbLocalSet(listIdxScratchBase) // the index
   fbLocalSet(hs)                 // the header
@@ -4187,43 +4138,12 @@ function stashStrRecvIdx() {
 // Push the header's one-past-the-end BACKING offset, `start + len` — `__utf8_dec__`'s bound,
 // and the reason a sequence that runs off the end of a VIEW decodes to U+FFFD instead of
 // reading its sibling view's bytes.
-function pushStrHdrEnd(hs: i32) {
+export function pushStrHdrEnd(hs: i32) {
   fbLocalGet(hs)
   fbStrStart()
   fbLocalGet(hs)
   fbStrLen()
   fbI32Bin(106) // 0x6a i32.add
-  return 0
-}
-
-// Push the guarded BACKING offset of byte `i`: `start + i` when `i u< len`, else `-1`. The
-// SAME select `emitStrIdxGuard` builds, so an out-of-range `cpAt` traps exactly where an
-// out-of-range `s[i]` does rather than decoding a neighbour's bytes.
-function pushStrGuardedOff(hs: i32) {
-  fbLocalGet(hs)
-  fbStrStart()
-  fbLocalGet(listIdxScratchBase)
-  fbI32Bin(106)  // i32.add → start + i
-  fbI32Const(-1) // the out-of-range replacement offset
-  fbLocalGet(listIdxScratchBase)
-  fbLocalGet(hs)
-  fbStrLen()
-  fbI32Bin(73)   // 0x49 i32.lt_u — covers negative and past-len in one compare
-  fbSelect()
-  return 0
-}
-
-// After `s.cpAt(i)`'s receiver and offset: the receiver stashed, its guarded decode at the offset,
-// and the code point with the width dropped.
-export function strCpAtTail(): i32 {
-  const hs = stashStrRecvIdx()
-  fbLocalGet(hs)
-  fbStrBack()
-  pushStrGuardedOff(hs)
-  pushStrHdrEnd(hs)
-  fbCall(helpUtf8DecFn())
-  fbI32Const(16777215) // 0x00ffffff — drop the width, keep the code point
-  fbI32Bin(113)        // 0x71 i32.and
   return 0
 }
 

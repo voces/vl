@@ -13,6 +13,22 @@ import { numNearestOf } from "./check_ty_relate"
 // open type, which has no rep until an instance binds it. Recursive types are real arena
 // cycles: the canonical structural key (`repCanonKey`) terminates them with a de-Bruijn back-edge.
 
+import {
+  RAtom,
+  RBox,
+  RClosure,
+  RLayouts,
+  RList,
+  RMap,
+  RNoValue,
+  RNullable,
+  RPrim,
+  RRaw,
+  RRecord,
+  RUnsup,
+  RepNode,
+  RpPrim,
+} from "./rep_node"
 import { mapFixedShapeKeyKind } from "./map_shapes"
 import { canonRepDirty, canonRepUnready, tySameSealed } from "./emit_ty_seal"
 import {
@@ -3932,7 +3948,7 @@ function repTreeAtomOf(ix: i32): i32 {
     RAtom => 1
     // The atom sentinel discipline is the nullable atom.
     RNullable => if n.rnDisc == 3 { 1 } else { 0 }
-    RPrim | RList | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RRaw => 0
+    RPrim | RList | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RLayouts | RRaw => 0
   }
 }
 
@@ -5187,59 +5203,16 @@ export function repNodeScalarMask(ix: i32) {
   return repTyScalarMask(ty)
 }
 
-// The recursive rep tree (rep-rewrite Stage A, see ROADMAP.md): the total,
-// compositional successor of the flat descriptor — where `RepDesc` classifies at
-// most one wrapper deep and answers uncovered for anything it cannot name, the
-// tree denotes every post-mono type, with an unhandled shape becoming an explicit `unsup` node carrying a stable reason code rather than a silent fall-through.
-export type RpPrim = "i32"
-  | "bool"
-  | "i64"
-  | "f64"
-  | "f32"
-  | "str"
-  | "u8"
-  | "null"
-  | "v128"
-
-// The node kinds. `rpPacked` is a storage width's packed row (`u8` only, else 0); a record's
-// `rrVariant` marks a union-variant member; a closure's result is `rcRet`, its declared `void`
-// `rcVoid`; a nullable's `rnDisc` is `rdNul`'s discipline (1 niche, 2 i32, 3 atom, 4 boxed).
-export type RPrim = { rpK: RpPrim, rpPacked: i32 }
-
 // The packed row storage-width rep `r` is held at (`u8` to `i16`), or -1 for any other rep.
 export function repPackedRow(r: i32): i32 {
   const n = repNodeAt(r)
   return if n is RPrim && n.rpK == "u8" { n.rpPacked } else { -1 }
 }
-export type RAtom = { raAtom: i32 }
-export type RList = { rlsElem: i32 }
-// `rmKey` is a set's element node, -1 for a map: sets of two elements stored alike are one struct
-// but two nodes, so a delivery between them is one the converters see.
-export type RMap = { rmVal: i32, rmKey: i32 }
-export type RBox = { rbArms: i32[] }
-export type RClosure = { rcParams: i32[], rcRet: i32, rcVoid: boolean }
-// `rrHeapKey` holds what decides the record's heap that its field nodes do not (`rtRecHeapKey`),
-// so two types the twin tables put on two heaps never share a node.
-export type RRecord = { rrFields: i32[], rrVariant: boolean, rrHeapKey: i32 }
-export type RNullable = { rnInner: i32, rnDisc: i32 }
-export type RUnsup = { ruReason: string }
-// `never`: a type no value has. A result of it returns nothing; elsewhere it has no flat kind.
-export type RNoValue = { nvNever: boolean }
-// A wasm GC reference at heap type `rwHeap`, which no VL type names: a runtime helper's own
-// values (a string's backing, a map's row array). Only a helper's IR holds one.
-export type RRaw = { rwHeap: i32, rwNull: boolean }
-export type RepNode = RPrim
-  | RAtom
-  | RList
-  | RMap
-  | RBox
-  | RClosure
-  | RRecord
-  | RNullable
-  | RUnsup
-  | RNoValue
-  | RRaw
 
+// The recursive rep tree (rep-rewrite Stage A, see ROADMAP.md): the total,
+// compositional successor of the flat descriptor — where `RepDesc` classifies at
+// most one wrapper deep and answers uncovered for anything it cannot name, the
+// tree denotes every post-mono type, with an unhandled shape becoming an explicit `unsup` node carrying a stable reason code rather than a silent fall-through.
 let rtNode: RepNode[] = []
 // The arena index that built each node: provenance a reader may consult, never identity (a
 // hash-cons merge keeps the first builder's).
@@ -5546,6 +5519,9 @@ function rtKeyOf(n: RepNode, ty: i32): i32 {
     RNoValue => {
       return internIdIn(rtKeys, 9, args, 0)
     }
+    RLayouts => {
+      return internIdIn(rtKeys, 11, n.rlOf, 0)
+    }
     RRaw => {
       args.push(n.rwHeap)
       args.push(if n.rwNull { 1 } else { 0 })
@@ -5637,6 +5613,7 @@ export function repNodeKids(ix: i32): i32[] {
   const n = rtNode[ix]
   return match n {
     RPrim | RAtom | RUnsup | RNoValue | RRaw => []
+    RLayouts => n.rlOf
     RList => [n.rlsElem]
     RMap => [n.rmVal]
     RNullable => [n.rnInner]
@@ -6229,7 +6206,7 @@ function repTreeVKind(ix: i32): VKind | null {
     RNullable => {
       return rtNulVKind(ix)
     }
-    RUnsup | RNoValue | RRaw => {
+    RUnsup | RNoValue | RLayouts | RRaw => {
       return null
     }
   }
@@ -6254,7 +6231,7 @@ function rtListVKind(elem: i32): VKind | null {
   // A list element is never a raw value box unless a registry row makes it a reference, so a
   // new element kind decides its list vocabulary here.
   match n {
-    RUnsup | RNoValue | RRaw => {
+    RUnsup | RNoValue | RLayouts | RRaw => {
       return null
     }
     // Atom elements share the i32-list backing (interned i32 ids).
@@ -6357,7 +6334,7 @@ function rtNulNicheElemName(elem: i32): string {
     RMap => "map"
     RList => "list"
     // A box inner takes a box, never a niche.
-    RAtom | RBox | RNullable | RUnsup | RNoValue | RRaw => ""
+    RAtom | RBox | RNullable | RUnsup | RNoValue | RLayouts | RRaw => ""
   }
 }
 
@@ -6425,7 +6402,7 @@ function rtNulVKind(ix: i32): VKind | null {
       return rtNulListOf(rtListVKind(n.rlsElem))
     }
     // A box, nested nullable or unsup inner has no nullable kind of its own.
-    RAtom | RBox | RNullable | RUnsup | RNoValue | RRaw => {
+    RAtom | RBox | RNullable | RUnsup | RNoValue | RLayouts | RRaw => {
       return null
     }
   }
@@ -6613,7 +6590,7 @@ function repTreeNulOf(ix: i32): i32 {
     RNullable => n.rnDisc
     // `null` itself is the null of the niche discipline.
     RPrim => if n.rpK == "null" { 1 } else { 0 }
-    RAtom | RList | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RRaw => 0
+    RAtom | RList | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RLayouts | RRaw => 0
   }
 }
 
@@ -6643,7 +6620,7 @@ function rtElemName(elem: i32): string {
     RList => "list"
     RNullable => rtNulElemName(elem)
     RBox => if rtIsRecordJoin(elem) { "struct" } else { "union" }
-    RUnsup | RNoValue | RRaw => ""
+    RUnsup | RNoValue | RLayouts | RRaw => ""
   }
 }
 

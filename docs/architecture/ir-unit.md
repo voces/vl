@@ -11,8 +11,8 @@ the size at its start.
 
 ## How it works
 
-`compiler/ir_unit.vl` is the one door. A producer imports it, `ir.vl` and `rep_store.vl`, and
-nothing of the checker or the emitter. For one module:
+`compiler/ir_unit.vl` is the one door. A producer imports it, `ir.vl`, `rep_node.vl` and
+`rep_store.vl`, and nothing of the checker or the emitter. For one module:
 
 1. `unitsOpen(base)` starts it, through the reset every program's emit starts with
    (`compiler/emit_sections.vl:emitProgramReset`); shared helpers take function indexes from `base` up.
@@ -71,5 +71,5 @@ compiles programs first and compares the unit after them with a fresh one.
   `boolean | null` is refused.
 - `%` over floats and a string made from bytes are refused: their helpers are reserved by a scan of a
   whole program.
-- A failing list index traps without saying which index it was.
+- A failing list or string index traps without saying which index it was.
 - No unit is inlined into another, and the whole-program passes of `-O` skip units.

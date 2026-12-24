@@ -119,7 +119,7 @@ const b: u8[] = [1, 2, 3]
 print(b.i32le(0)) // traps
 ```
 
-The message starts with `index 3 is outside a list of length 3`. A short read never answers `0`, because
+The message starts with `index 3 is out of range for length 3`. A short read never answers `0`, because
 that would be a wrong number rather than a failure. Check `b.length` at your record boundaries,
 as a parser does anyway.
 

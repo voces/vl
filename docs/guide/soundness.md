@@ -199,7 +199,7 @@ output printed before it is kept. These operations trap
 ([spec D6](../spec/diagnostics.md#d6)):
 
 - integer `/` or `%` by zero, and the smallest integer divided by `-1`;
-- a list index out of range;
+- a list or string index out of range;
 - `as!` on a value that does not fit;
 - `panic(msg)` from `std:panic`, `x!` on `null`, or a call to a function whose result type is
   `never`;
