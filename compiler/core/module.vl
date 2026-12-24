@@ -10,7 +10,9 @@ import {
   Program,
   TypeDecl,
   UnionDecl,
+  declBoundOf,
   declGpParamsOf,
+  fnTpBoundOf,
   i32ToStr,
   nodeAt,
 } from "../ast"
@@ -46,8 +48,9 @@ import {
   Types,
   UNASKED,
 } from "./table"
-import { expr } from "./exprs"
+import { armType, expr } from "./exprs"
 import { statement, walkInstance } from "./stmts"
+import { signatureAt } from "./generics"
 import { faceOf, reuse, reuseModule } from "./reuse"
 import { answerOf, cellBinding, constantCell, keyOf, takes } from "./tops"
 import { listOf } from "./types"
@@ -72,6 +75,7 @@ export function newRun(ts: Types, before: Run | null): Run {
     opens: Map(),
     statement,
     expr,
+    meet: armType,
     walk: (_i) => {},
     before,
     edition: if before == null { 0 } else { ts.editions },
@@ -330,6 +334,8 @@ function declared(run: Run, s: Source): Module {
   }
   for name, d in m.names.decls {
     if m.imports.has(name) { continue }
+    // A bound with a method in it is no type.
+    if declBoundOf(d.declAt) >= 0 { continue }
     const problems: Problem[] = []
     typeOfDecl(
       run.ts,
@@ -445,10 +451,10 @@ function statementsOf(m: Module): i32[] {
 function walkRest(run: Run, m: Module): Instance[] {
   const out: Instance[] = []
   const loose = m.cells.some((c) => c.open && !isFixed(c.decl))
-  eachFunction(run, m, (sig, at, _node) => {
+  eachFunction(run, m, (sig, at, node) => {
     // What a function stores whatever it is called with counts for the variables too.
-    const whole = sig.params.every((t) => t >= 0)
-    if !whole && !loose { return }
+    const whole = isWhole(sig)
+    if !whole && (!loose || hasBound(node)) { return }
     const i = at(NEVER)
     if whole { out.push(i) }
     walkAsked(run)
@@ -471,12 +477,27 @@ function guessRest(
   called: {[i32]: boolean},
 ) {
   eachFunction(run, m, (sig, at, node) => {
-    if called.has(node) || !sig.params.some((t) => t < 0) { return }
+    // A bound says what its body may do, and none of the guesses has that.
+    if called.has(node) || isWhole(sig) || hasBound(node) { return }
     const tries = GUESSES.concat([listOf(run.ts, I32, false)]).map(at)
     guessed.push(tries)
     walkAsked(run)
     noteCalled(run, called, tries)
   })
+}
+
+// Whether the types that `sig` writes are all that a walk of its function needs.
+function isWhole(sig: Signature): boolean {
+  return sig.holes == null && sig.params.every((t) => t >= 0)
+}
+
+// Whether a type parameter of function `node` has a bound.
+function hasBound(node: i32): boolean {
+  const d = nodeAt(node)
+  return d is FuncDecl
+    && d.fnTyParams
+    .mapIndexed((_n, k) => fnTpBoundOf(node, k))
+    .some((b) => b >= 0)
 }
 
 // Notes the functions of `from`, and those that they call.
@@ -497,21 +518,23 @@ function eachFunction(
     if !(d is FuncDecl) || m.tops[d.fnName] != s { continue }
     const sig = answerOf(w, m, d.fnName).sig
     if sig == null { continue }
-    visit(
-      sig,
-      (g) => instanceOf(
+    const at = (g: i32) => {
+      const args = d.fnTyParams.map((_n) => g)
+      const own = if args.length == 0 { sig } else { signatureAt(w, answerOf(w, m, d.fnName), args, s) ?? sig }
+      return instanceOf(
         run.ts,
         run.all,
         m,
         d.fnName,
         s,
-        sig.params.map((t) => if t < 0 { g } else { t }),
-        sig.result,
+        own.params.map((t) => if t < 0 { g } else { t }),
+        args,
+        own.result,
         -1,
         false,
-      ),
-      s,
-    )
+      )
+    }
+    visit(sig, at, s)
   }
 }
 
