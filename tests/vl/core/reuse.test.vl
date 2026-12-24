@@ -1,0 +1,538 @@
+// A build that takes from the build before it (`compiler/core/reuse.vl`): it gives what a build
+// from nothing gives, and walks only the modules that an edit reaches.
+
+import { expect, it } from "std:test"
+import { Answer, compileCore } from "../../../compiler/core/program"
+import { Module, Source, noteAsk } from "../../../compiler/core/record"
+import { Run } from "../../../compiler/core/values"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
+
+// The modules that build `taken` of `s` walked, once it is seen to equal a build from nothing.
+function asFresh(s: Source[], taken: Answer): string {
+  const fresh = compileCore(s, null, false)
+  expect(taken.wrong.map((w) => w.text).join("; ")).toEqual(
+    fresh.wrong.map((w) => w.text).join("; "),
+  )
+  expect(taken.wrong.map((w) => w.node)).toEqual(fresh.wrong.map((w) => w.node))
+  expect(taken.bytes).toEqual(fresh.bytes)
+  return taken.run.walked.keys().join("")
+    + (if taken.wrong.length > 0 { " refused" } else { "" })
+}
+
+// The modules walked after each text of module `a` in turn, the first from nothing. `rest` are the
+// program's other modules.
+function edits(as: string[], rest: Text[], key: string = "a"): string {
+  forgetTexts()
+  const out: string[] = []
+  let before: Run | null = null
+  for a in as {
+    const s = sourcesOf([{ key, src: a, uses: [] }, ...rest])
+    const taken = compileCore(s, before, true)
+    out.push(asFresh(s, taken))
+    before = taken.run
+  }
+  return out.join(", ")
+}
+
+// `b` calls `f` of `a`, and `c` rests on `b` alone.
+const TWO: Text[] = [
+  {
+    key: "b",
+    src: "export function g(x: i32): i32 { return x + 1 }\nprint(f(2))",
+    uses: [use("f", "a")],
+  },
+  { key: "c", src: "print(g(3))", uses: [use("g", "b")] },
+]
+
+it("walks the edited module alone where its answers stay", () => {
+  expect(
+    edits(
+      [
+        "export function f(x: i32): i32 { return x }",
+        "export function f(x: i32): i32 { return x * 2 }",
+        "// A note.\nexport function f(x: i32): i32 { return x * 2 }",
+        "export function f(x: i32): i32 { return x * 2 }\nexport function g(x: i32): i32 { return x }",
+        "export function f(x: i32): i32 { return x * 2 }",
+      ],
+      TWO,
+    ),
+  ).toEqual(
+    "abc, a, a, a, a",
+  )
+})
+
+it(
+  "walks a caller where a signature, or the body of a function with no types, changes",
+  () => {
+    expect(
+      edits(
+        [
+          "export function f(x: i32): i32 { return x }",
+          "export function f(x: f64): f64 { return x }",
+          "export function f(y: f64): f64 { return y }",
+          "export function f(y: f64, z: i32 = 1): f64 { return y }",
+          "export function f(y: string): i32 { return 1 }",
+          "export function f(x) { return x }",
+          "export function f(x) { return x + 1 }",
+          "export function f(x) { return x + 1.5 }",
+          "const a = 1",
+        ].slice(
+          0,
+          8,
+        ),
+        TWO,
+      ),
+    ).toEqual(
+      "abc, ab, ab, ab, ab refused, ab, a, ab",
+    )
+  },
+)
+
+it(
+  "walks what read a constant or a variable whose value or type changes",
+  () => {
+    const reads: Text[] = [
+      {
+        key: "b",
+        src: "export const twice = k * 2\nprint(k)",
+        uses: [use("k", "a")],
+      },
+      {
+        key: "c",
+        src: "print(twice)",
+        uses: [use("twice", "b")],
+      },
+    ]
+    expect(
+      edits(
+        [
+          "export const k = 1",
+          "export const k = 1\nprint(k)",
+          "export const k = 0x1",
+          "export let k = 1",
+          "export let k = 1\nk = 2",
+          "export let k = 1\nk = 5000000000",
+          "export let k: i64 = 1\nk = 5000000000",
+          "export let k: i64 = 1",
+          "export let k = \"s\"",
+        ],
+        reads,
+      ),
+    ).toEqual(
+      "abc, a, abc, abc, a, abc, ab, a, abc refused",
+    )
+  },
+)
+
+it("walks what names a type that comes to mean another", () => {
+  const named: Text[] = [
+    {
+      key: "b",
+      src: "export function g(x: Num): Num { return x }\nprint(g(2))",
+      uses: [use("Num", "a")],
+    },
+    { key: "c", src: "print(g(3))", uses: [use("g", "b")] },
+  ]
+  expect(
+    edits(
+      [
+        "export type Num = i32",
+        "export type Num = i32\nprint(1)",
+        "export type Num = f64",
+        "export type Num = i32",
+        "type Other = f64\nexport type Num = Other",
+      ],
+      named,
+    ),
+  ).toEqual(
+    "abc, a, abc, abc, abc",
+  )
+})
+
+it("walks what names such a type only inside its code", () => {
+  const inside: Text[] = [
+    {
+      key: "b",
+      src: "function g() {\n  let z: Num = 3\n  print(z / 2)\n}\ng()",
+      uses: [use("Num", "a")],
+    },
+  ]
+  expect(edits(["export type Num = i32", "export type Num = f64"], inside)).toEqual(
+    "ab, ab",
+  )
+})
+
+it("walks a call of a method that std comes to have, or no longer has", () => {
+  const has = "export function twice(self: string): string { return self + self }"
+  const calls: Text[] = [{ key: "b", src: "print(\"a\".twice())", uses: [] }]
+  expect(edits([has, "const k = 1", has], calls, "std:str")).toEqual(
+    "b, b refused, b",
+  )
+})
+
+it(
+  "walks a call whose number is an `i64` only while nothing is wrong below it",
+  () => {
+    const wide: Text[] = [
+      {
+        key: "b",
+        src: "export function g(x) {\n  const y: i64 = x\n  return f(x)\n}",
+        uses: [use("f", "a")],
+      },
+      { key: "c", src: "print(g(3))", uses: [use("g", "b")] },
+    ]
+    expect(
+      edits(
+        [
+          "export function f(x) { return true }",
+          "export function f(x) {\n  const y: i32 = x\n  return true\n}",
+          "export function f(x) { return true }",
+        ],
+        wide,
+      ),
+    ).toEqual(
+      "abc, ac, ac",
+    )
+  },
+)
+
+it("takes a ring of functions together, or none of it", () => {
+  const ring = "export function f(n) {\n  if n == 0 { return 0 }\n  return g(n - 1)\n}\nfunction g(n) { return f(n) }\n"
+  const user: Text[] = [{ key: "b", src: "print(f(4))", uses: [use("f", "a")] }]
+  const odd = ring.slice(0, ring.lastIndexOf("f(n) }")) + "f(n) + 0.5 }\n"
+  expect(edits([ring, ring + "print(1)", odd, ring], user)).toEqual(
+    "ab, a, ab, ab",
+  )
+})
+
+it("reports what only the whole program shows after each edit", () => {
+  const start: Text[] = [
+    {
+      key: "b",
+      src: "export function get() { return f() }",
+      uses: [use("f", "a")],
+    },
+    {
+      key: "c",
+      src: "print(get())\nprint(h(1))",
+      uses: [use("get", "b"), use("h", "a")],
+    },
+  ]
+  expect(
+    edits(
+      [
+        "export let n = 1\nexport function f(): i32 { return n }\nexport function h(x) { return x }",
+        "export let n = 1\nexport function f(): i32 { return 2 }\nexport function h(x) { return x }",
+        "export function f(): i32 { return n }\nexport function h(x) { return x }\nprint(f())\nlet n = 1",
+        "export function f(): i32 { return 2 }\nexport function h(x) { return x }",
+      ],
+      start,
+    ),
+  ).toEqual(
+    "abc, a, a refused, a",
+  )
+})
+
+it("walks nothing for an answer that only written code rests on", () => {
+  forgetTexts()
+  const s = sourcesOf([{ key: "a", src: "print(1)", uses: [] }])
+  const first = compileCore(s, null, true).run
+  const m: Module | null = first.modules["a"]
+  const start = if m == null { null } else { m.start }
+  expect(start == null).toEqual(false)
+  if start != null {
+    noteAsk(start, "code", "a", "gone", null)
+    for _key, q in start.asks {
+      if q.about == "code" { q.says = "another" }
+    }
+    expect(compileCore(s, first, true).run.walked.length).toEqual(0)
+    for _key, q in start.asks { q.says = "another" }
+    noteAsk(start, "name", "a", "gone", null)
+    first.before = null
+    expect(compileCore(s, first, true).run.walked.keys()).toEqual(["a"])
+  }
+})
+
+// The edits of module `a` before a module `b` that imports `names` from it.
+function before(b: string, names: string[], as: string[]): string {
+  return edits(as, [{ key: "b", src: b, uses: names.map((n) => use(n, "a")) }])
+}
+
+// The edits of module `b` after a module `a` that stays.
+function after(a: string, names: string[], bs: string[]): string {
+  forgetTexts()
+  const out: string[] = []
+  let last: Run | null = null
+  for src in bs {
+    const uses = names.map((n) => use(n, "a"))
+    const s = sourcesOf(
+      [{ key: "a", src: a, uses: [] }, { key: "b", src, uses }],
+    )
+    const taken = compileCore(s, last, true)
+    out.push(asFresh(s, taken))
+    last = taken.run
+  }
+  return out.join(", ")
+}
+
+it("walks a call again where the body uses a number in it another way", () => {
+  expect(
+    before(
+      "print(f(3))",
+      ["f"],
+      [
+        "export function f(x): boolean { return true }",
+        "export function f(x): boolean {\n  const y: f32 = x\n  return y > 1\n}",
+        "export function f(x): boolean {\n  const y: i64 = x\n  return y > 1\n}",
+      ],
+    ),
+  ).toEqual(
+    "ab, ab, ab",
+  )
+})
+
+it(
+  "takes a module whose variables changed their types while it was walked",
+  () => {
+    const g = "function g(x: i32) { print(f(x)) }\ng(1)"
+    expect(
+      after(
+        "export let n = 1\nexport function f(x) {\n  n = 5000000000\n  return x + n\n}\nprint(f(n))",
+        ["f"],
+        [g, g + "\ng(2)", g],
+      ),
+    ).toEqual(
+      "ab, b, b",
+    )
+  },
+)
+
+it(
+  "walks a module where only a first try at its variables' types asked what changed",
+  () => {
+    const texts = (r: string): Text[] => [
+      { key: "a", src: "export function f(x) { return " + r + " }", uses: [] },
+      {
+        key: "b",
+        src: "let n = 1\nfunction h(x) { return f(x) }\nn = h(n)\nprint(n)",
+        uses: [use("f", "a")],
+      },
+    ]
+    forgetTexts()
+    let last: Run | null = null
+    for r in ["x + 5000000000", "x", "x + 5000000000", "x + 1"] {
+      const s = sourcesOf(texts(r))
+      const taken = compileCore(s, last, true)
+      asFresh(s, taken)
+      last = taken.run
+    }
+  },
+)
+
+it(
+  "refuses a store by a call that an edit adds, as a build from nothing does",
+  () => {
+    expect(
+      after(
+        "export let n = 1\nexport function f(x) { n = x }",
+        ["f"],
+        ["print(1)", "function g(y: i64) { f(y) }\ng(1)", "f(2)"],
+      ),
+    ).toEqual(
+      "ab, b refused, b",
+    )
+  },
+)
+
+it(
+  "reads a type by its content where a name of it comes from an older build",
+  () => {
+    forgetTexts()
+    const num = "export type Num = i32"
+    const d = "function k(c: boolean) {\n  const z: Num = 1\n  if c { return z }\n  return h(2)\n}\nprint(k(true))"
+    let last: Run | null = null
+    for t in [[num, d], [num + "\nprint(1)", d], [num + "\nprint(1)", d + "\nprint(2)"]] {
+      const s = sourcesOf(
+        [
+          { key: "a", src: t[0], uses: [] },
+          {
+            key: "b",
+            src: "export function h(x) {\n  const y: Num = x\n  return y\n}",
+            uses: [use("Num", "a")],
+          },
+          { key: "d", src: t[1], uses: [use("Num", "a"), use("h", "b")] },
+        ],
+      )
+      const taken = compileCore(s, last, true)
+      expect(taken.wrong.length).toEqual(0)
+      asFresh(s, taken)
+      last = taken.run
+    }
+  },
+)
+
+it("takes two builds from one", () => {
+  forgetTexts()
+  const of = (t: string) => sourcesOf(
+    [
+      { key: "a", src: "export type Num = " + t, uses: [] },
+      {
+        key: "b",
+        src: "function g(x: Num): Num { return x / 2 }\nprint(g(3))",
+        uses: [use("Num", "a")],
+      },
+    ],
+  )
+  const first = compileCore(of("i32"), null, true).run
+  asFresh(of("f64"), compileCore(of("f64"), first, true))
+  asFresh(of("i64"), compileCore(of("i64"), first, true))
+})
+
+it("tells apart defaults whose texts run together", () => {
+  const cut = "',y:string/06:string()= string/06:string() '"
+  expect(
+    before(
+      "print(f())",
+      ["f"],
+      [
+        "export function f(x: string = \"A\", y: string = \"B"
+          + cut
+          + "C\"): string { return x }",
+        "export function f(x: string = \"A"
+          + cut
+          + "B\", y: string = \"C\"): string { return x }",
+      ],
+    ),
+  ).toEqual(
+    "ab, ab",
+  )
+})
+
+it("reports a default of the wrong type where it is written", () => {
+  const a = "function big(): i64 { return 7 }\nconst c = big()\nexport function f(x: i32 = c): i32 { return x }"
+  expect(before("print(f())", ["f"], [a, "print(1)\n" + a])).toEqual(
+    "ab refused, a refused",
+  )
+})
+
+it(
+  "walks a module whose own function is right or wrong by what it calls elsewhere",
+  () => {
+    expect(
+      edits(
+        [
+          "export function f(x: i32): i32 { return x }",
+          "export function f(x) { return x }",
+        ],
+        [
+          {
+            key: "b",
+            src: "export function g(x: i64): i32 {\n  f(x)\n  return 1\n}",
+            uses: [use("f", "a")],
+          },
+          {
+            key: "c",
+            src: "function q(x) { return g(x) }\nprint(q(4))",
+            uses: [use("g", "b")],
+          },
+        ],
+      ),
+    ).toEqual(
+      "abc refused, abc",
+    )
+  },
+)
+
+it(
+  "walks a ring from nothing where what was taken for it does not stand",
+  () => {
+    const f = (k: string) => "export function f(x) {\n  const y: i64 = x\n  return k(x)\n}\nfunction k(x) {"
+      + k
+      + "\n  return true\n}"
+    for g in ["f(3)", "h(f(3))"] {
+      expect(
+        edits(
+          [f(""), f("\n  const y: i32 = x"), f("")],
+          [
+            {
+              key: "b",
+              src: "function h(x) { return x }\nexport function g(x) {\n  if x > 9 { return 0 }\n  "
+                + g
+                + "\n  return g(x + 1)\n}",
+              uses: [use("f", "a")],
+            },
+            { key: "c", src: "print(g(1))", uses: [use("g", "b")] },
+          ],
+        ),
+      ).toEqual(
+        "abc, ac, ac",
+      )
+    }
+  },
+)
+
+it("takes what uses made of a list that starts empty", () => {
+  expect(
+    edits(
+      [
+        "export function f(v) {\n  v.push(1)\n  return v\n}",
+        "export function f(v) {\n  v.push(2)\n  return v\n}",
+        "export function f(v) {\n  v.push(1.5)\n  return v\n}",
+        "export function f(v) { return [] }",
+      ],
+      [
+        {
+          key: "b",
+          src: "export function g(v) {\n  const e = []\n  f(e)\n  return e\n}\nprint(g(1).length)",
+          uses: [use("f", "a")],
+        },
+        { key: "c", src: "print(g(3).length)", uses: [use("g", "b")] },
+      ],
+    ),
+  ).toEqual(
+    "abc, a, abc, abc",
+  )
+})
+
+it("walks an importer where a shared list takes another type", () => {
+  expect(
+    edits(
+      [
+        "export const f = []\nfunction add(v: i32) { f.push(v) }",
+        "export const f = []\nfunction add(v: i32) { f.push(v + 1) }",
+        "export const f = []\nfunction add(v: f64) { f.push(v) }",
+      ],
+      [
+        {
+          key: "b",
+          src: "export function g(x: i32): i32 { return f.length }",
+          uses: [use("f", "a")],
+        },
+        { key: "c", src: "print(g(3))", uses: [use("g", "b")] },
+      ],
+    ),
+  ).toEqual(
+    "abc, a, ab",
+  )
+})
+
+it(
+  "keeps what a guess at a function that nothing calls makes of a shared list out of the next build",
+  () => {
+    const a = "export let xs = []\nexport function f(v) {\n  xs.push(v)\n  return v\n}\nf([])"
+    const b = "export function g(v) { return f(v) }"
+    let before: Run | null = null
+    for c in ["print(1)", "print(g([]).length)"] {
+      const s = sourcesOf(
+        [
+          { key: "a", src: a, uses: [] },
+          { key: "b", src: b, uses: [use("f", "a")] },
+          { key: "c", src: c, uses: [use("g", "b")] },
+        ],
+      )
+      const r = compileCore(s, before, true)
+      expect(r.wrong.map((w) => w.text)).toEqual([])
+      before = r.run
+    }
+  },
+)

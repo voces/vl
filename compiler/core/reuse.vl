@@ -1,0 +1,366 @@
+// A build after another: an instance or a module whose text is the same, and whose questions have
+// the answers they had, is taken from the build before and not walked.
+
+import { LetDecl, i32ToStr, nodeAt } from "../ast"
+import { OImm, OStr, Opnd } from "../ir"
+import { typeOfDecl } from "./annotations"
+import { isRight } from "./calls"
+import { Tree } from "./consts"
+import {
+  Answer,
+  Ask,
+  Instance,
+  Known,
+  Module,
+  NEW,
+  Place,
+  SETTLED,
+  addInstance,
+  asideOf,
+  forget,
+  instanceOf,
+  placeOf,
+} from "./record"
+import { noteSlots, openAgain, openText } from "./opens"
+import { shapeOf, showType, sized, typeKey } from "./shapes"
+import { settle } from "./solve"
+import { BOOL, NEVER, STR, Types } from "./table"
+import { answerOf, constantCell, keyOf, knownDefault, publicOf } from "./tops"
+import { Run, isNum, newWalk } from "./values"
+
+// Fills `i` from the build before, if it still stands. One of the module whose variables may still
+// change their types is only taken with its module.
+export function reuse(run: Run, i: Instance): boolean {
+  const before = run.before
+  if before == null || i.home.key == run.open { return false }
+  const had = before.modules[i.home.key]
+  if had == null { return false }
+  const old = if i.decl < 0 { had.start } else { instanceOfBefore(run, had, placeOf(i)) }
+  return old != null
+    && old.at == SETTLED
+    && take(run, had, i.home, [old], i, false)
+}
+
+// The same for `m`, its top level into `start`: all that was walked while its variables had no
+// settled types. Gives the functions that nothing had to call, or null where it does not stand.
+// `count` is how many instances the build had before it came to `m`.
+export function reuseModule(
+  run: Run,
+  m: Module,
+  start: Instance,
+  count: i32,
+): Instance[] | null {
+  const before = run.before
+  const had = if before == null { null } else { before.modules[m.key] }
+  if had == null || had.start == null { return null }
+  const all = [had.start].concat(had.cells).concat(had.made)
+  const taken = take(run, had, m, all, start, true)
+  // What an answer walked of `m` itself was walked at types that may not stand.
+  const kept: {[string]: boolean} = Map()
+  if taken {
+    for i in had.made { kept[i.key] = true }
+  } else {
+    for c in m.cells { empty(c, true) }
+  }
+  const news = run.all.list.slice(count, run.all.list.length)
+  forget(run.all, count)
+  if !taken { return null }
+  for i in news {
+    if i.home.key != m.key || kept.has(i.key) { addInstance(run.all, i) }
+  }
+  const out: Instance[] = []
+  for a in had.asked {
+    const i = instanceNow(run, placeOf(a))
+    if i != null { out.push(i) }
+  }
+  return out
+}
+
+// Writes down the answers to every question of the build, for the next one.
+export function keepAnswers(run: Run) {
+  const said: {[string]: string} = Map()
+  const keep = (i: Instance) => {
+    for key, q in i.asks {
+      const had = said[key]
+      const says = had ?? answerNow(run, q)
+      if had == null { said[key] = says }
+      q.says = says
+    }
+  }
+  for i in run.all.list { keep(i) }
+  for _key, m in run.modules {
+    if m.start != null { keep(m.start) }
+    for c in m.cells { keep(c) }
+  }
+}
+
+// Fills the instances of `olds`, all of module `had`, into those of `m`, the first into `first`, if
+// every question they ask of anything else has its old answer. Unless `whole`, those of `had` that
+// they rest on join them: a ring of functions stands or falls together. A whole module is asked
+// nothing of its own instances, whose types may not stand yet: they follow from its text and from
+// what it asked of others.
+function take(
+  run: Run,
+  had: Module,
+  m: Module,
+  olds: Instance[],
+  first: Instance,
+  whole: boolean,
+): boolean {
+  if had.face != m.face { return false }
+  const inside: {[string]: boolean} = Map()
+  for o in olds { inside[o.key] = true }
+  let k = 0
+  while k < olds.length {
+    for _key, q in olds[k].asks {
+      const at = q.at
+      if q.about == "right" || q.about == "code" { continue }
+      if at != null && at.home == m.key {
+        if whole || inside.has(at.key) { continue }
+        const now = instanceNow(run, at)
+        if now != null && now.at == NEW {
+          const old = instanceOfBefore(run, had, at)
+          if old == null { return false }
+          inside[at.key] = true
+          olds.push(old)
+          continue
+        }
+        if now != null && now.at != SETTLED { return false }
+      }
+      if answerNow(run, q) != q.says { return false }
+    }
+    k += 1
+  }
+  if !whole && !olds.every((o) => entersAlike(o, olds)) { return false }
+  const news: Instance[] = [first]
+  for o, n in olds {
+    if n == 0 { continue }
+    const i = instanceNow(run, placeOf(o))
+    if i == null { return false }
+    news.push(i)
+  }
+  for o, n in olds {
+    fill(news[n], o, n > 0)
+    openAgain(run.opens, o)
+  }
+  // Whether anything is wrong in what a call reaches is asked of the filled ones.
+  const stands = olds.every((o) => {
+    let same = true
+    for _key, q in o.asks {
+      const own = whole && q.at != null && q.at.home == m.key
+      if q.about == "right" && !own && answerNow(run, q) != q.says {
+        same = false
+      }
+    }
+    return same
+  })
+  if !stands {
+    for i, n in news { empty(i, n > 0) }
+  }
+  return stands
+}
+
+// Whether a walk of `olds` from the first on would come to the ring that `o` is in as the build before
+// did: what its functions give can rest on which of them is asked for first.
+function entersAlike(o: Instance, olds: Instance[]): boolean {
+  if o.ring == o.key && !olds.some((x) => x !== o && x.ring == o.key) {
+    return true
+  }
+  if o.ring == olds[0].key { return true }
+  for x in olds {
+    if x.key == o.ring { return olds.some((y) => y.key == x.by) }
+  }
+  return false
+}
+
+function instanceOfBefore(run: Run, had: Module, p: Place): Instance | null {
+  for c in had.cells {
+    if c.key == p.key { return c }
+  }
+  const before = run.before
+  const at = if before == null { null } else { before.all.byKey[p.key] }
+  return if before == null || at == null { null } else { before.all.list[at] }
+}
+
+function fill(i: Instance, o: Instance, settled: boolean) {
+  i.result = o.result
+  i.born = o.born
+  i.wide = o.wide
+  i.stuck = o.stuck
+  i.uses = o.uses
+  i.gives = o.gives
+  i.hands = o.hands
+  i.opens = o.opens
+  i.raised = o.raised
+  i.narrow = o.narrow
+  i.asks = o.asks
+  i.events = o.events
+  i.code = o.code
+  i.puts = o.puts
+  i.writes = o.writes
+  i.faults = o.faults
+  i.proof = "unknown"
+  i.ring = o.ring
+  if settled {
+    i.at = o.at
+    i.by = o.by
+  }
+}
+
+function empty(i: Instance, settled: boolean) {
+  const own = asideOf(i.home)
+  own.result = if i.open { NEVER } else { i.result }
+  own.uses = i.params.map((_p) => ({ first: -1, wide: false }))
+  own.at = NEW
+  fill(i, own, settled)
+}
+
+// The text and the imports of `m`, with what the types it imports stand for.
+export function faceOf(run: Run, m: Module): string {
+  let s = i32ToStr(m.root)
+  for _n, x in m.exports { s = s + ";" + x.local + "=" + x.key + "#" + x.name }
+  for _n, x in m.imports {
+    s = s + "," + x.local + "=" + x.key + "#" + x.name
+    const d = m.names.decls[x.local]
+    if d == null { continue }
+    if d.params.length > 0 {
+      s = s + ":" + d.key
+    } else {
+      s = s
+        + ":"
+        + typeText(
+        run.ts,
+        typeOfDecl(
+          run.ts,
+          d,
+          [],
+          { names: d.names, vars: Map(), problems: [], reading: m.reading },
+        ),
+      )
+    }
+  }
+  return s
+}
+
+// The instance of this build at `p`, or null if its declaration is gone.
+function instanceNow(run: Run, p: Place): Instance | null {
+  const m = run.modules[p.home]
+  if m == null || p.name == "" { return null }
+  const a = answerOf(newWalk(run, asideOf(m)), m, p.name)
+  if a.cell != null { return if a.cell.key == p.key { a.cell } else { null } }
+  const s = a.sig
+  if s == null || s.params.length != p.params.length { return null }
+  for t in p.params { noteSlots(run.ts, run.opens, t) }
+  if p.asked >= 0 { noteSlots(run.ts, run.opens, p.asked) }
+  return instanceOf(
+    run.ts,
+    run.all,
+    m,
+    p.name,
+    a.node,
+    p.params,
+    s.result,
+    p.asked,
+    p.small,
+  )
+}
+
+// The answer to `q` in this build, as text.
+function answerNow(run: Run, q: Ask): string {
+  const old = q.at
+  if old != null {
+    const i = instanceNow(run, old)
+    if i == null { return "none" }
+    if q.about == "right" {
+      return if isRight(newWalk(run, asideOf(i.home)), i) { "right" } else { "wrong" }
+    }
+    // The question "name" has the types that are written.
+    if !i.open && q.about == "call" { return "" }
+    settle(run.solve, i, null, run.walk)
+    return if q.about == "uses" { usesText(run.ts, i) } else { resultText(run, i) }
+  }
+  const m = run.modules[q.module]
+  if m == null { return "none" }
+  const w = newWalk(run, asideOf(m))
+  const a = if q.about == "public" { publicOf(w, q.module, q.name) } else { answerOf(w, m, q.name) }
+  return if a == null { "none" } else { textOf(run, a) }
+}
+
+function resultText(run: Run, i: Instance): string {
+  const ts = run.ts
+  return typeText(ts, i.result)
+    + (if i.gives < 0 { "" } else { " new " + typeText(ts, i.gives) })
+    + (if i.hands < 0 || isPlain(ts, i.params[i.hands]) { "" } else { " back " + i32ToStr(i.hands) })
+    + openText(ts, run.opens, i, (t) => typeText(ts, t))
+    + (if i.born { " born" } else { "" })
+    + (if i.wide { " wide" } else { "" })
+}
+
+// Whether a value of type `t` has no parts that a caller could still make at another type.
+function isPlain(ts: Types, t: i32): boolean {
+  const s = shapeOf(ts, t)
+  return isNum(s) || s == STR || s == BOOL
+}
+
+function usesText(ts: Types, i: Instance): string {
+  let s = ""
+  for u in i.uses {
+    s = s + " " + typeText(ts, u.first) + (if u.wide { "+" } else { "" })
+  }
+  return s
+}
+
+// What a top-level name is, without the type that uses give a variable.
+function textOf(run: Run, a: Answer): string {
+  let s = a.means + " " + a.home.key + "#" + a.name
+  const g = a.sig
+  if g != null {
+    if g.self { s = s + " self" }
+    for p, k in g.params {
+      s = s + "," + g.names[k] + ":" + typeText(run.ts, p)
+      if g.defaults[k] >= 0 { s = s + "=" + defaultText(run, a, k) }
+    }
+    s = s + "->" + typeText(run.ts, g.result)
+  }
+  if a.known != null { s = s + knownText(run.ts, a.known) }
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  if d is LetDecl {
+    s = s + " " + d.letKw + (if d.letType < 0 { "" } else { " written" })
+  }
+  return s
+}
+
+function defaultText(run: Run, a: Answer, p: i32): string {
+  const s = a.sig
+  const w = newWalk(run, asideOf(a.home))
+  const c = if s == null { null } else { constantCell(w, a.home, s.defaults[p]) }
+  if c != null { return keyOf(c) }
+  const k = knownDefault(w, a, p)
+  return if k == null { "none" } else { knownText(run.ts, k) }
+}
+
+function knownText(ts: Types, k: Known): string {
+  return " "
+    + typeText(ts, k.ty)
+    + " "
+    + (if k.tree == null { opndText(k.op) } else { treeText(k.tree) })
+}
+
+// A constant as it is written, whose value may differ by the type it is read at.
+function treeText(t: Tree): string {
+  const kinds = (if t.float { "f" } else { "" })
+    + (if t.bits { "b" } else { "" })
+    + (if t.wide { "w" } else { "" })
+  const parts = [t.op, t.text, kinds]
+  for k in t.kids { parts.push(treeText(k)) }
+  return "(" + parts.join(" ") + ")"
+}
+
+function opndText(o: Opnd): string {
+  return if o is OImm { i32ToStr(o.oiBits as% i32) + ":" + i32ToStr((o.oiBits >> 32) as% i32) } else if o is OStr { sized("'" + o.osText) } else { "" }
+}
+
+// A type by its content and by the names it is written with.
+function typeText(ts: Types, t: i32): string {
+  return if t < 0 { "?" } else { sized(showType(ts, t)) + sized(typeKey(ts, t)) }
+}
