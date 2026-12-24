@@ -673,8 +673,7 @@ function lvChoiceOf(
     identFromDecl(rd, decl)
     nodeTyRecord(rd, TY_I32)
     const num = mkNumTyped(i32ToStr(k), pos, TY_I32)
-    const cond = mkBinary("==", rd, num, pos)
-    nodeTyRecord(cond, lvTyBool())
+    const cond = typed(mkBinary("==", rd, num, pos), lvTyBool())
     let els = acc
     if !(nodeAt(acc) is IfStmt) { els = lvChoiceArm(x, acc, ty, pos) }
     const w = mkIf(cond, lvChoiceArm(x, fns[k], ty, pos), els, pos)
@@ -772,7 +771,7 @@ function lvTailFrom(
   }
   // An arm that exits ends in the `__trap__` `exitArmsEndNever` appended after its `break`.
   const tl = nodeAt(st[k - 1])
-  const callee = if tl is Call { nodeAt(tl.callFn) } else { null }
+  const callee = if tl is Call && tl.callFn >= 0 { nodeAt(tl.callFn) } else { null }
   const trapped = k - from > 1
     && callee is Ident
     && callee.identName == "__trap__"
@@ -806,14 +805,12 @@ function lvIfAt(x: i32, thenB: i32, ty: i32, atStmt: boolean) {
   lvValueTy(x, thenB, ty)
   const trapFn = mkIdent("__trap__", pos)
   identFromDecl(trapFn, IDENT_BUILTIN)
-  const trap = mkCall(trapFn, [], pos)
-  nodeTyRecord(trap, lvTyNever())
+  const trap = typed(mkCall(trapFn, [], pos), lvTyNever())
   markCallNever(trap)
   const elseSt: i32[] = []
   elseSt.push(trap)
   const elseB = mkBlock(elseSt, pos)
-  const cond = mkBool(1, -1)
-  nodeTyRecord(cond, lvTyBool())
+  const cond = typed(mkBool(1, -1), lvTyBool())
   const w: Node = { ifCond: cond, ifThen: thenB, ifElse: elseB, pos: pos }
   arenaSetNode(x, w)
   lvValueTy(x, x, ty)
@@ -854,8 +851,7 @@ function exitArmsEndNever() {
     if b is Block {
       const trapFn = mkIdent("__trap__", b.pos)
       identFromDecl(trapFn, IDENT_BUILTIN)
-      const trap = mkCall(trapFn, [], b.pos)
-      nodeTyRecord(trap, lvTyNever())
+      const trap = typed(mkCall(trapFn, [], b.pos), lvTyNever())
       markCallNever(trap)
       b.blkStmts.push(trap)
     }
@@ -1277,34 +1273,28 @@ function nssRewrite(
   const np = "$np" + i32ToStr(b.blkStmts[at])
   const nv = "$nv" + i32ToStr(b.blkStmts[at])
   const tb = lvTyBool()
-  const init = mkBool(1, pos)
-  nodeTyRecord(init, tb)
-  const npDecl = mkLet("let", np, synthTypeRefTy("boolean", pos, tb), init, pos)
-  nodeTyRecord(npDecl, tb)
+  const init = typed(mkBool(1, pos), tb)
+  const npDecl = typed(
+    mkLet("let", np, synthTypeRefTy("boolean", pos, tb), init, pos),
+    tb,
+  )
   const npT = mkIdent(np, pos)
   identFromDecl(npT, npDecl)
   nodeTyRecord(npT, tb)
-  const clr = mkBool(0, pos)
-  nodeTyRecord(clr, tb)
+  const clr = typed(mkBool(0, pos), tb)
   const asg = mkBinary("=", npT, clr, pos)
   nodeTyCarry(asg, clr)
   const missSt: i32[] = [asg, nssZero(s, pos)]
-  const miss = mkBlock(missSt, pos)
-  nodeTyRecord(miss, s)
+  const miss = typed(mkBlock(missSt, pos), s)
   const otherSt: i32[] = [nssZero(s, pos)]
-  const other = mkBlock(otherSt, pos)
-  nodeTyRecord(other, s)
-  const cond = mkBool(1, -1)
-  nodeTyRecord(cond, tb)
-  const def = mkIf(cond, miss, other, pos)
-  nodeTyRecord(def, s)
+  const other = typed(mkBlock(otherSt, pos), s)
+  const cond = typed(mkBool(1, -1), tb)
+  const def = typed(mkIf(cond, miss, other, pos), s)
   valueIfAdd(def)
-  const co = mkBinary("??", d.letInit, def, pos)
-  nodeTyRecord(co, s)
+  const co = typed(mkBinary("??", d.letInit, def, pos), s)
   // Each value the rewrite mints is delivered at `S`, the binding's own width.
   for v in [missSt[1], otherSt[0], def, co] { numDeliverStamp(v, s, s) }
-  const nvDecl = mkLet("const", nv, synthTypeRefOfTy(s, pos), co, pos)
-  nodeTyRecord(nvDecl, s)
+  const nvDecl = typed(mkLet("const", nv, synthTypeRefOfTy(s, pos), co, pos), s)
   const old = b.blkStmts
   const st: i32[] = []
   let i = 0
@@ -1340,11 +1330,9 @@ function nssRewrite(
       nodeTyRecord(cv, s)
       numDeliverStamp(cv, s, ty)
       const thenSt: i32[] = [cv]
-      const thenB = mkBlock(thenSt, -1)
-      nodeTyRecord(thenB, ty)
+      const thenB = typed(mkBlock(thenSt, -1), ty)
       const elseSt: i32[] = [c.binRight]
-      const elseB = mkBlock(elseSt, -1)
-      nodeTyRecord(elseB, ty)
+      const elseB = typed(mkBlock(elseSt, -1), ty)
       const w: Node = { ifCond: cp, ifThen: thenB, ifElse: elseB, pos: c.pos }
       arenaSetNode(ix, w)
       nodeTyRecord(ix, ty)
@@ -1714,8 +1702,7 @@ function drwOptGuard(
   if drwRecvOnlyNull(recvIx) && drwPureRecv(recvIx) {
     capMemoNoteEdit()
     if atStmt { return mkBlock([], pos) }
-    const nl = mkNull("null", pos)
-    nodeTyRecord(nl, TY_NULL)
+    const nl = typed(mkNull("null", pos), TY_NULL)
     return nl
   }
   const cTy = nodeTyIxOf(ix)
@@ -1915,8 +1902,7 @@ function drwRecvFieldIsFn(recv: i32, name: string): boolean {
 
 // The callee `recv.name` of an operator call through a closure field, typed at that field's type.
 function drwFieldCallee(recv: i32, name: string): i32 {
-  const m = mkMember(recv, name, -1)
-  nodeTyRecord(m, tyFieldTyOf(nodeTyIxOf(recv), name))
+  const m = typed(mkMember(recv, name, -1), tyFieldTyOf(nodeTyIxOf(recv), name))
   return m
 }
 
@@ -2874,15 +2860,11 @@ function drwCompoundValueSpill(ix: i32, ctx: i32): i32 {
   const st: i32[] = []
   spillCompoundPlace(ix, st, ctx)
   st.push(ix)
-  const thenB = mkBlock(st, pos)
-  nodeTyRecord(thenB, ty)
+  const thenB = typed(mkBlock(st, pos), ty)
   const elseSt: i32[] = [z]
-  const elseB = mkBlock(elseSt, pos)
-  nodeTyRecord(elseB, ty)
-  const cond = mkBool(1, -1)
-  nodeTyRecord(cond, lvTyBool())
-  const w = mkIf(cond, thenB, elseB, pos)
-  nodeTyRecord(w, ty)
+  const elseB = typed(mkBlock(elseSt, pos), ty)
+  const cond = typed(mkBool(1, -1), lvTyBool())
+  const w = typed(mkIf(cond, thenB, elseB, pos), ty)
   valueIfAdd(w)
   return w
 }
@@ -6106,8 +6088,7 @@ function icraFieldValue(ol: ObjLit, name: string): i32 {
 // The desugared null test `l != null` at `pos`, typed `boolean` as the checker types a comparison:
 // the rewrite's node has no check of its own to record it.
 export function mkNullTestNe(l: i32, pos: i32): i32 {
-  const t = mkBinary("!=", l, mkNull("null", pos), pos)
-  nodeTyRecord(t, TY_BOOL)
+  const t = typed(mkBinary("!=", l, mkNull("null", pos), pos), TY_BOOL)
   return t
 }
 
