@@ -13,12 +13,15 @@
 //   --both            run and grade every program on today's core as well
 //   --whole           compile the whole compiler too, which takes minutes
 //   --check           exit 1 when a program of right.txt isn't right, or one that known.txt
-//                     doesn't name is wrong, accepted, invalid, crashing or endless
+//                     doesn't name is wrong, accepted, invalid, crashing or endless, or when
+//                     `vl check` refuses a program that is right
 //   --if-touched      with --check: do nothing when the branch changes nothing the new core uses
 //   --accept          write right.txt again from this run
 //   --only P          the programs whose name starts with P
 //   --list V[:CAUSE]  the names with verdict V, and only those whose causes hold CAUSE
 //   --why NAME        what the new core and today's did with one program
+//   --warnings        what `vl check` says of each right program on either core, and what one core
+//                     alone says, by code
 //   --out F           every program with its verdict and causes, tab-separated
 //   --against F       what moved since the run that wrote F with `--out`
 //   --page F          the counts by chapter, as markdown
@@ -30,7 +33,7 @@
 
 import { programArgs } from "std:args"
 import { find, includes, sorted } from "std:array"
-import { JsonError, parseJson } from "std:json"
+import { Json, JsonError, parseJson } from "std:json"
 import { exit } from "std:process"
 import {
   endsWith,
@@ -557,6 +560,114 @@ function show(r: Row) {
   print("verdict: \{r.now.verdict}, today's \{r.before.verdict}")
 }
 
+function place(d: JsonMap, key: string): i32 {
+  const v = d[key]
+  return if v is f64 { v as! i32 } else { 0 }
+}
+
+// What `vl check` says of each of `ps` on one core: a line for each diagnostic, by path.
+function checked(
+  core: string,
+  wasm: string,
+  ps: Program[],
+): Map<string, string[]> {
+  const dir = "\{KEPT}/warnings-\{core}"
+  shell("rm -rf \{dir} && mkdir -p \{dir}")
+  const waves: Wave[] = []
+  const groups = roundRobin(
+    ps.map((p) => p.path),
+    (ps.length + BATCH - 1) / BATCH,
+  )
+  for g in groups {
+    waves.push(
+      {
+        prefix: "\{dir}/wave\{waves.length}",
+        argv: [
+          "env",
+          "VL_CORE=\{core}",
+          VL,
+          "check",
+          "--batch",
+          "--json",
+          "--compiler",
+          wasm,
+          ...g,
+        ],
+      },
+    )
+  }
+  const why = runWaves(dir, waves, spawnJobs())
+  if why != "" { die("both-cores: " + why, 2) }
+  const out: Map<string, string[]> = Map()
+  for w in waves {
+    for l in split(rawText(w.prefix + ".stdout"), "\n") {
+      const r = parseJson(l)
+      if r is JsonError || !(r is JsonMap) { continue }
+      const said: string[] = []
+      const ds = r["diagnostics"]
+      if ds is Json[] {
+        for d in ds {
+          if !(d is JsonMap) { continue }
+          const code = strField(d, "code")
+          const at = "\{place(d, "line")}:\{place(d, "col")}"
+          said.push(
+            "\{if code == "" { strField(d, "severity") } else { code }}\t\{strField(d, "file")}:\{at}: \{strField(d, "message")}",
+          )
+        }
+      }
+      out[strField(r, "file")] = said
+    }
+  }
+  return out
+}
+
+// The right programs that `vl check` refuses on the new core, which `vl run` takes.
+function refusedByCheck(rows: Row[], wasm: string): string[] {
+  const ps = rows
+    .filter((r) => r.now.verdict == "right" && groupOf(r.p) == 0)
+    .map((r) => r.p)
+  const said = checked("new", wasm, ps)
+  const out: string[] = []
+  for p in ps {
+    const lines = said[p.path] ?? ["error\tno answer"]
+    const e = lines.find((l) => startsWith(l, "error\t"))
+    if e != null { out.push("`vl check` refuses \{p.name}: \{e}") }
+  }
+  return out
+}
+
+// Prints by code how many warnings only one core gives, each with the first of them.
+function warnings(rows: Row[], wasm: string, today: string) {
+  const ps = rows
+    .filter((r) => r.now.verdict == "right" && groupOf(r.p) == 0)
+    .map((r) => r.p)
+  const ours = checked("new", wasm, ps)
+  const theirs = checked("today", today, ps)
+  let same = 0
+  const only = Map()
+  const first = Map()
+  const miss = (side: string, a: string[], b: string[]) => {
+    for w in a {
+      if includes(b, w) { continue }
+      const cells = split(w, "\t")
+      const k = "\{side}: \{cells[0]}"
+      if only[k] == null { first[k] = cells[1] }
+      only[k] = (only[k] ?? 0) + 1
+    }
+  }
+  for p in ps {
+    const a = ours[p.path] ?? ["no answer\t\{p.path}"]
+    const b = theirs[p.path] ?? ["no answer\t\{p.path}"]
+    if join(a, "\n") == join(b, "\n") { same = same + 1 }
+    miss("only the new core", a, b)
+    miss("only today's", b, a)
+  }
+  print("`vl check` warns alike on \{same} of \{ps.length} right programs")
+  for k in byCount(only) {
+    print("  \{k} \{only[k] ?? 0}, as \{first[k] ?? ""}")
+  }
+}
+
 function flag(argv: string[], name: string): string {
   for i in 0 until argv.length - 1 {
     if argv[i] == name { return argv[i + 1] }
@@ -574,7 +685,7 @@ function main(argv: string[]) {
     if includes(withValue, argv[i]) {
       i = i + 1
     } else if !includes(
-        ["--check", "--accept", "--both", "--if-touched", "--whole"],
+        ["--check", "--accept", "--both", "--if-touched", "--whole", "--warnings"],
         argv[i],
       ) {
       die("both-cores: unknown argument \{argv[i]}", 2)
@@ -652,6 +763,7 @@ function main(argv: string[]) {
       ),
     )
   }
+  if includes(argv, "--warnings") { warnings(rows, wasm, today) }
   if includes(argv, "--accept") { accept(rows) }
   if includes(argv, "--check") {
     const held = linesOf(RIGHT)
@@ -661,7 +773,7 @@ function main(argv: string[]) {
     if now > held {
       print("\{now - held} programs are newly right: `--accept` holds them")
     }
-    const bad = broken(rows)
+    const bad = broken(rows).concat(refusedByCheck(rows, wasm))
     for b in bad { print(b) }
     if bad.length > 0 {
       print("\{bad.length} programs break the rule; `--why NAME` shows one")

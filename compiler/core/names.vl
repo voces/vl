@@ -225,7 +225,9 @@ function reserved(l: Look, s: i32) {
   if n is ImportDecl && n.impPath != "vl:intrinsics" {
     for local, i in n.impLocals {
       if !isReserved(local) { continue }
+      // An alias stands two tokens after the name, past `as`.
       const tok = n.impNameToks[i]
+        + (if n.impNames[i] == local { 0 } else { 2 })
       l.all.faults.push({ at: s, tok, asked: { q: "reserved", name: local } })
     }
   }
@@ -278,12 +280,19 @@ function kindsOf(l: Look, at: i32): string[] | null {
   if !(p is Param) || p.parName != "self" { return null }
   if p.parType < 0 { return [""] }
   const out: string[] = []
-  kindsIn(l, annTsWrittenOf(p.parType), f.fnTyParams, out, 0)
+  kindsIn(l, annTsWrittenOf(p.parType), f.fnTyParams, out, [])
   return out
 }
 
-function kindsIn(l: Look, ts: i32, vars: string[], out: string[], depth: i32) {
-  if ts < 0 || depth > 20 {
+// `within` are the aliases it is inside of.
+function kindsIn(
+  l: Look,
+  ts: i32,
+  vars: string[],
+  out: string[],
+  within: i32[],
+) {
+  if ts < 0 {
     out.push("")
     return
   }
@@ -291,10 +300,10 @@ function kindsIn(l: Look, ts: i32, vars: string[], out: string[], depth: i32) {
   const name = tsTextAt(ts)
   if kind == TS_UNION {
     for k in 0 until tsKidN(ts) {
-      kindsIn(l, tsKidAt(ts, k), vars, out, depth + 1)
+      kindsIn(l, tsKidAt(ts, k), vars, out, within)
     }
   } else if kind == TS_PAREN && tsKidN(ts) == 1 {
-    kindsIn(l, tsKidAt(ts, 0), vars, out, depth + 1)
+    kindsIn(l, tsKidAt(ts, 0), vars, out, within)
   } else if kind == TS_LITSTR {
     out.push("string")
   } else if kind == TS_LITNUM {
@@ -313,9 +322,11 @@ function kindsIn(l: Look, ts: i32, vars: string[], out: string[], depth: i32) {
     // An alias of one other type has that type's kind.
     const d = l.all.types[name] ?? -1
     const u = if d < 0 { null } else { nodeAt(d) }
-    if u is UnionDecl && u.udNew == 0 && declBoundOf(d) < 0 {
+    if within.includes(d) {
+      out.push("")
+    } else if u is UnionDecl && u.udNew == 0 && declBoundOf(d) < 0 {
       for _v, k in u.udVariants {
-        kindsIn(l, udTsRootAt(d, k), declGpParamsOf(d), out, depth + 1)
+        kindsIn(l, udTsRootAt(d, k), declGpParamsOf(d), out, within.concat([d]))
       }
     } else {
       out.push(name)

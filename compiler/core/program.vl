@@ -24,13 +24,15 @@ import { isReserved, namesOf } from "./names"
 import { nameWords, reservedWords } from "./name_words"
 import { wrongExterns, wrongNumbers } from "./syntax"
 import { brokenWrites } from "./writes"
-import { Fault } from "./record"
+import { AskedPart, Fault } from "./asked"
 
 // `run` is what the next build may take from.
 export type Answer = { wrong: Wrong[], bytes: u8[], run: Run }
 
 function said(ts: Types, faults: Fault[]): Wrong[] {
-  return faults.map((f) => ({ node: f.node, tok: f.tok, text: words(ts, f) }))
+  return faults.map(
+    (f) => ({ node: f.at.node, tok: f.at.tok, text: words(ts, f.asked) }),
+  )
 }
 
 // The top-level statement of module `root` that holds node `at`, or -1. A parse makes the nodes of one
@@ -82,7 +84,7 @@ function wrongText(sources: Source[], called: {[i32]: boolean}): Wrong[] {
         {
           node: own,
           tok: declNameTokOf(own),
-          text: "`\{h}` is declared `extern` in this module too: rename one",
+          text: "'\{h}' is declared `extern` — every call to it lowers to a host import, so this definition would never run",
         },
       )
     }
@@ -111,18 +113,22 @@ function besides(wrong: Wrong[], faults: Fault[]): Fault[] {
     if n is NumLit { numbers[n.numText] = true }
   }
   return faults.filter(
-    (f) => f.what != "unbuilt"
-      && !told.has(f.node)
-      && !(f.what == "range" && numbers.has(f.text)),
+    (f) => f.asked.q != "unbuilt"
+      && !told.has(f.at.node)
+      && !(f.asked is AskedPart
+      && ["range", "pattern", "literal"].includes(f.asked.q)
+      && numbers.has(f.asked.name)),
   )
 }
 
 // Compiles the program of `sources`, each after those it imports. What `before` walked and still
-// stands is not walked again; for the next build to take from this one, `keep` is set.
+// stands is not walked again; for the next build to take from this one, `keep` is set. Without `emit`
+// the program is checked and no bytes come out.
 export function compileCore(
   sources: Source[],
   before: Run | null,
   keep: boolean,
+  emit: boolean = true,
 ): Answer {
   const ts = if before == null { newTypes() } else { before.ts }
   const run = newRun(ts, before)
@@ -138,6 +144,7 @@ export function compileCore(
   const layouts = layoutsOf(ts, all.map((i) => i.puts))
   const broken = brokenWrites(ts, layouts, all)
   if broken.length > 0 { return { wrong: said(ts, broken), bytes: [], run } }
+  if !emit { return { wrong: [], bytes: [], run } }
   const b = buildProgram(run, done.starts, all, layouts)
   if b.why != "" {
     return { wrong: [{ node: -1, tok: -1, text: b.why }], bytes: [], run }
