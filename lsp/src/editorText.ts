@@ -13,31 +13,6 @@ export const isStdKey = (key: string): boolean => key.startsWith("std:");
 export const wrapStdReader = (read: ModuleReader): ModuleReader => (key) =>
   isStdKey(key) ? STD_SOURCES[key] : read(key);
 
-// The identifier immediately left of `character` on `line` (the `<name>.` receiver), or null.
-export const wordEndingBefore = (
-  line: string,
-  character: number,
-): string | null => {
-  const isWordChar = (c: string) => /[A-Za-z0-9_]/.test(c);
-  const end = character;
-  let start = end;
-  while (start > 0 && isWordChar(line[start - 1])) start--;
-  if (start === end) return null;
-  const word = line.slice(start, end);
-  return /^[A-Za-z_]/.test(word) ? word : null;
-};
-
-// `text` without the character at 0-based (`line`, `col`): strips a trailing `.` so the
-// receiver parses as a bare expression. A no-op out of range.
-export const removeCharAt = (text: string, line: number, col: number): string => {
-  const lines = text.split("\n");
-  if (line < 0 || line >= lines.length) return text;
-  const l = lines[line];
-  if (col < 0 || col >= l.length) return text;
-  lines[line] = l.slice(0, col) + l.slice(col + 1);
-  return lines.join("\n");
-};
-
 // Per std module, the export surface `stdAutoImportCompletions` ranks over. `readSrc` lets the
 // server read its workspace `std/` first (`undefined` takes the embedded source). `cache` holds
 // each surface with the sources of the module's whole graph, so a std edit refreshes every

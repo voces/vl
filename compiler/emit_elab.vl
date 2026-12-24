@@ -101,7 +101,6 @@ import {
   elabValCallSetSolvedIn,
   fpkArgOfParam,
   fpkHeldArgTyHook,
-  fsKeyServes,
   rowsAgree,
 } from "./fn_param_key"
 import { isBlockBody } from "./block_body"
@@ -261,7 +260,6 @@ import {
   callTyArgsOf,
   elseIfLink,
   fnNameIsLambda,
-  fnTpBoundOf,
   hasNamedArgs,
   hasSpreadItem,
   i32ToStr,
@@ -467,7 +465,6 @@ import {
   REC_REBUILT_DEPTH,
   callArgRepTy,
   recArgBuiltTyIn,
-  recListRepWidens,
   recRebuiltLeafRow,
   recRepWidens,
 } from "./check_bind_adopt"
@@ -1421,44 +1418,6 @@ export function elabErrorCount(): i32 { return elabErrors.length }
 let elabReprKeys: {[i32]: boolean} = Map()
 let elabRepresenting = false
 let elabHoleCur = 0
-// The hole-pin rows the last elaboration made no instance of, each with the instance it is
-// enqueued under (`elabHoleRowShortCount`).
-let elabShortRows: i32[] = []
-let elabShortFrom: i32[] = []
-
-// How many of `elabShortRows` name, once completed from their call's binding, an instance the
-// elaboration does not have (`elabHoleRowBindKey`).
-export function elabHoleRowShortCount(): i32 {
-  let n = 0
-  let i = 0
-  while i < elabShortRows.length {
-    const key = elabHoleRowBindKey(elabShortRows[i], elabShortFrom[i])
-    if key != ""
-      && (ekIndex[key] ?? -1) < 0
-      && !elabRowServedSolved(elabShortRows[i]) {
-      n = n + 1
-    }
-    i = i + 1
-  }
-  return n
-}
-
-// Whether an instance of row `r`'s declaration binds its completed binding, each tagged set at a
-// type carrying that set (`fsKeyServes`), as a forwarded solved type keys it.
-function elabRowServedSolved(r: i32): boolean {
-  const n0: string[] = []
-  const t0: i32[] = []
-  const names: string[] = []
-  const tys: i32[] = []
-  const d = elabHoleRowDecl[r]
-  if !elabHoleRowCompleted(r, n0, t0) || !elabCanon(d, n0, t0, names, tys) {
-    return false
-  }
-  for k in ekByDecl[d] ?? [] {
-    if fsKeyServes(names, tys, ekNames[k], ekTys[k]) { return true }
-  }
-  return false
-}
 
 // Row `r`'s binding into `outN`/`outT` with each name of its declaration its call's binding holds
 // and the row leaves out added; false when the binding adds none.
@@ -1491,35 +1450,6 @@ function elabHoleRowHoldsSet(r: i32): boolean {
     if fnTagSetOfTy(ty) >= 0 { return true }
   }
   return false
-}
-
-// The key row `r` enqueued under `from` takes once completed (`elabHoleRowCompleted`), when that
-// binding closes; else "".
-function elabHoleRowBindKey(r: i32, from: i32): string {
-  const n0: string[] = []
-  const t0: i32[] = []
-  if !elabHoleRowCompleted(r, n0, t0) { return "" }
-  const d = elabHoleRowDecl[r]
-  if d < 0 || !(nodeAt(d) is FuncDecl) { return "" }
-  const pc = if r < elabHoleRowCall.length { elabHoleRowCall[r] } else { -1 }
-  const t1 = elabCallSetSolved(pc, from, d, n0, t0)
-  const names: string[] = []
-  const tys: i32[] = []
-  if !elabCanon(d, n0, t1, names, tys) { return "" }
-  const parent = elabParentFor(d, from)
-  if parent == 0 - 2 { return "" }
-  const fn: string[] = names.slice(0, names.length)
-  const ft: i32[] = tys.slice(0, tys.length)
-  if parent >= 0 {
-    let i = 0
-    while i < ekNames[parent].length {
-      fn.push(ekNames[parent][i])
-      ft.push(ekTys[parent][i])
-      i = i + 1
-    }
-  }
-  if !elabParamsClosed(d, fn, ft) { return "" }
-  return elabKeyStrUnder(parent, d, names, tys)
 }
 
 // The index text of declaration `d`'s key at `ns`/`ts` under key `p` (-1 the root), its rows read
@@ -1612,10 +1542,6 @@ function elabDrainHoleRows() {
             from,
             elabHoleRowJoinTys(d, n1, t1),
           )
-        }
-        if k0 < 0 {
-          elabShortRows.push(r)
-          elabShortFrom.push(from)
         }
         elabReachNote(from, k0, -1)
         elabPinRecord(from, k0, pc)
@@ -10367,8 +10293,6 @@ export function elabRun() {
   elabSiteRows = []
   elabSiteFrom = -1
   elabSiteNest = 0
-  elabShortRows = []
-  elabShortFrom = []
   elabWideCur = 0
   elabHoleDeferred = []
   instCopyRows = []
@@ -10769,12 +10693,6 @@ let erFrom: i32[] = []
 let erKey: i32[] = []
 let erArgAt: i32[] = []
 let erArgRep: i32[] = []
-// Beside each slot of `erArgRep`, the record the argument is built at where the call's bind row
-// keys or pins it at its rep, against the argument's own type; -1 otherwise.
-let erArgBuilt: i32[] = []
-// Beside each slot, the type a list or record literal argument is built at where that is the
-// instance parameter's type and not the literal's own (a converting delivery); -1 otherwise.
-let erArgConv: i32[] = []
 // Each bundle record a reach row delivers, as a slot's rep or a closure rep's one parameter, and
 // its signatures in field order.
 let erBundles: i32[] = []
@@ -10793,8 +10711,6 @@ export function elabReachRows() {
   erKey = []
   erArgAt = []
   erArgRep = []
-  erArgBuilt = []
-  erArgConv = []
   erBundles = []
   erBundleSigs = Map()
   erRowAt = Map()
@@ -10814,15 +10730,11 @@ export function elabReachRows() {
       let i = 0
       while i < np {
         erArgRep.push(elabArgRepFrom(ix, i, ks[j]))
-        erArgBuilt.push(-1)
-        erArgConv.push(-1)
         i = i + 1
       }
       j = j + 2
     }
   }
-  elabReachBuilt()
-  elabReachConv()
   elabReachBundles()
   return 0
 }
@@ -10849,24 +10761,6 @@ export function elabDeliveredBundleSigs(t: i32): i32[] {
   return erBundleSigs.get(t) ?? none
 }
 
-// Records with a delivered bundle's shape that no reach row delivers, in the thousands, and the
-// delivered bundles in the units; read by `tests/vl-instruments/elab_arg_rep.test.vl`.
-export function elabBundleTwinProbe(): i32 {
-  let twins = 0
-  let t = 0
-  while t < T.tys.length {
-    if !erBundleSigs.has(t) {
-      let shaped = false
-      for b in erBundles {
-        if tySameSealed(t, b) { shaped = true }
-      }
-      if shaped { twins = twins + 1 }
-    }
-    t = t + 1
-  }
-  return twins * 1000 + erBundles.length
-}
-
 // Whether type `t` is a bundle record a reach row delivers, the record itself or one spelled afresh
 // with its fields (a pin).
 export function elabIsBundleTy(t: i32): boolean {
@@ -10884,69 +10778,6 @@ export function elabKeyDeclOf(k: i32): i32 {
 
 // Every bundle record a reach row delivers, in row order.
 export function elabDeliveredBundles(): i32[] { return erBundles }
-
-// Fills `erArgBuilt` for each argument the write index places at a recorded call, by the
-// parameter position it takes there.
-function elabReachBuilt() {
-  cwIxWant()
-  let r = 0
-  while r < erCall.length {
-    const ix = erCall[r]
-    const cn = nodeAt(ix)
-    if cn is Call {
-      const args: i32[] = []
-      for a in cn.callArgs { args.push(parenPeelIx(a)) }
-      const cf = if cn.callFn >= 0 { nodeAt(cn.callFn) } else { null }
-      if cf is Member { args.push(parenPeelIx(cf.memObj)) }
-      const end = if r + 1 < erArgAt.length { erArgAt[r + 1] } else { erArgRep.length }
-      for a in args {
-        if (
-          a >= 0
-          && a < cwIxCoveredLen()
-          && cwIxUpKind[a] == CW_UP_ARG
-          && cwIxUp[a] == ix
-        ) {
-          const at = erArgAt[r] + cwUpAuxOf(a)
-          if at < end { erArgBuilt[at] = elabArgBuiltOf(ix, cwUpAuxOf(a), a) }
-        }
-      }
-    }
-    r = r + 1
-  }
-  return 0
-}
-
-// The record argument `a` (position `i` of call `ix`) is built at, where the call's bind row keys
-// or pins it at its rep and that is another record than its own type; -1 otherwise.
-function elabArgBuiltOf(ix: i32, i: i32, a: i32): i32 {
-  const own = nodeTyIxOf(a)
-  // A value holding functions is built where the call's instance takes it (FNREP's storage).
-  if own < 0 || own >= T.tys.length || tyMayHoldFn(own) { return -1 }
-  const sc = solvedCallAt(ix)
-  if sc == null || !(sc.repKeyed || sc.repMixed) { return -1 }
-  const r = callArgRepTy(ix, i, own)
-  return if r < 0 || r >= T.tys.length || tySameSealed(r, own) || !(tyAt(r) is TyObj) { -1 } else { r }
-}
-
-// The record argument `a` is built at by the call it is handed to, reached from instance `from`
-// (`erArgBuilt`); -1 where it is built at its own type or the write index places it at no
-// recorded call, as an instance copy mono minted past the index is.
-export function elabArgBuiltRep(a: i32, from: i32): i32 {
-  cwIxWant()
-  if a < 0 || !cwIxReadCovered(a) || cwIxUpKind[a] != CW_UP_ARG { return -1 }
-  const ix = cwIxUp[a]
-  const r0 = erRowAt[ix] ?? -1
-  if r0 < 0 { return -1 }
-  let r = r0
-  let hit = r0
-  while r < erCall.length && erCall[r] == ix {
-    if erFrom[r] == from { hit = r }
-    r = r + 1
-  }
-  const at = erArgAt[hit] + cwUpAuxOf(a)
-  const end = if hit + 1 < erArgAt.length { erArgAt[hit + 1] } else { erArgRep.length }
-  return if at < end { erArgBuilt[at] } else { -1 }
-}
 
 // The rep parameter `i` of the instance call `ix` reaches from `from` is delivered at, where
 // that is not its type: the record of one closure per signature a bundle parameter is called at,
@@ -11000,121 +10831,8 @@ function elabCloBundleRep(ix: i32, i: i32, from: i32): i32 {
   return mkFuncTy(ps, ret)
 }
 
-// How many argument slots the reach rows record a built record at (`erArgBuilt`); read by
-// `tests/vl-instruments/elab_arg_rep.test.vl`.
-export function elabArgBuiltProbe(): i32 {
-  let n = 0
-  for b in erArgBuilt {
-    if b >= 0 { n = n + 1 }
-  }
-  return n
-}
-
-// Fills `erArgConv` for each list or record literal the write index places at a recorded call.
-function elabReachConv() {
-  cwIxWant()
-  let r = 0
-  while r < erCall.length {
-    const cn = nodeAt(erCall[r])
-    if cn is Call {
-      const end = if r + 1 < erArgAt.length { erArgAt[r + 1] } else { erArgRep.length }
-      for a0 in cn.callArgs {
-        const a = parenPeelIx(a0)
-        if (
-          a >= 0
-          && a < cwIxCoveredLen()
-          && cwIxUpKind[a] == CW_UP_ARG
-          && cwIxUp[a] == erCall[r]
-        ) {
-          const p = callArgParamOf(
-            erCall[r],
-            elabKeyDeclOf(erKey[r]),
-            a,
-            cwUpAuxOf(a),
-          )
-          const at = erArgAt[r] + p
-          if at < end {
-            erArgConv[at] = elabArgConvOf(erCall[r], p, a, erFrom[r])
-          }
-        }
-      }
-    }
-    r = r + 1
-  }
-  return 0
-}
-
-// The instance parameter type list or record literal `a` (parameter `i` of call `ix`, reached from
-// `from`) is built at, where that closed type has the literal's shape and admits the literal's own
-// type without being it: a list of literals widened (`[v]` at `f64[]`) or of records built wider.
-// -1 for any other argument, and where the parameter is a union.
-function elabArgConvOf(ix: i32, i: i32, a: i32, from: i32): i32 {
-  const n = nodeAt(a)
-  if !(n is ArrayLit || n is ObjLit) { return -1 }
-  const pt = elabCallParamTyFrom(ix, i, from)
-  if pt < 0 || pt >= T.tys.length || tyHasTyVar(pt) || !elabTyClosed(pt) {
-    return -1
-  }
-  // A nullable parameter takes the literal built at it only where the declaration's parameter is
-  // a bare type variable; under a declared `| null` the literal is built at its own type and boxed.
-  let shape = pt
-  const pv = tyAt(pt)
-  if pv is TyNullable {
-    if !elabDeclParamIsTyVar(ix, i, from) { return -1 }
-    shape = pv.nInner
-  }
-  if shape < 0 || shape >= T.tys.length { return -1 }
-  if n is ArrayLit && !(tyAt(shape) is TyArray) { return -1 }
-  if n is ObjLit && !(tyAt(shape) is TyObj) { return -1 }
-  const kt = if from >= 0 { elabEmitNodeTy(a, from) } else { -1 }
-  const own = if kt >= 0 { kt } else { nodeTyIxOf(a) }
-  if (
-    own < 0
-    || own >= T.tys.length
-    || tyHasTyVar(own)
-    || tySameSealed(own, pt)
-  ) {
-    return -1
-  }
-  if !assignable(own, pt) { return -1 }
-  // Built at the parameter: a literal the checker left open, or one holding records. A closed
-  // literal of other values converts at the delivery instead.
-  const ct = nodeTyIxOf(a)
-  if ct < 0 || tyHasTyVar(ct) || tyHoldsHole(ct) { return pt }
-  return if tyHoldsObj(pt, 8) { pt } else { -1 }
-}
-
-// Whether parameter `i` of the declaration call `ix` reaches from `from` is written as a bare type
-// variable.
-function elabDeclParamIsTyVar(ix: i32, i: i32, from: i32): boolean {
-  const k = elabCallInstFrom(ix, from)
-  if k < 0 || k >= ekDecl.length { return false }
-  const dn = nodeAt(ekDecl[k])
-  if !(dn is FuncDecl) || i < 0 || i >= dn.fnParams.length { return false }
-  const t = nodeTyIxOf(dn.fnParams[i])
-  return t >= 0 && t < T.tys.length && tyAt(t) is TyVar
-}
-
-// Whether the instance call `ix` reaches from `from` is of a declaration with a bounded type
-// parameter: a parameter's rep widened to a bound is the parameter's, the argument keeping its record.
-function elabCalleeBounded(ix: i32, from: i32): boolean {
-  const k = elabCallInstFrom(ix, from)
-  if k < 0 || k >= ekDecl.length { return false }
-  const d = ekDecl[k]
-  const dn = nodeAt(d)
-  if !(dn is FuncDecl) { return false }
-  let j = 0
-  while j < dn.fnTyParams.length {
-    if fnTpBoundOf(d, j) >= 0 { return true }
-    j = j + 1
-  }
-  return false
-}
-
-// The type argument `a` is delivered at by the call it is handed to, reached from instance `from`,
-// where that is not its own: the record the call builds it at (`erArgBuilt`), the wider record its
-// parameter's rep is where no bound widened it (`erArgRep`), or the parameter's type a literal is
-// built at (`erArgConv`). -1 where it is delivered at its own type or at no recorded call.
+// The wider number type argument `a` is delivered at by the call it is handed to, reached from
+// instance `from`; -1 where it is delivered at its own type or at no recorded call.
 export function elabArgDeliveredTy(a: i32, from: i32): i32 {
   cwIxWant()
   if a < 0 || !cwIxReadCovered(a) || cwIxUpKind[a] != CW_UP_ARG { return -1 }
@@ -11128,53 +10846,10 @@ export function elabArgDeliveredTy(a: i32, from: i32): i32 {
     r = r + 1
   }
   if hit < 0 { return -1 }
-  const end = if hit + 1 < erArgAt.length { erArgAt[hit + 1] } else { erArgRep.length }
-  // `erArgBuilt` is placed by argument position, the other two columns by parameter.
-  const bt = erArgAt[hit] + cwUpAuxOf(a)
-  if bt < end && erArgBuilt[bt] >= 0 { return erArgBuilt[bt] }
   const i = callArgParamOf(ix, elabKeyDeclOf(erKey[hit]), a, cwUpAuxOf(a))
-  const at = erArgAt[hit] + i
-  if at >= end { return -1 }
-  if erArgConv[at] >= 0 { return erArgConv[at] }
-  const rep = erArgRep[at]
   const pt = elabCallParamTyFrom(ix, i, from)
-  // A number the parameter's type widens losslessly is delivered at that wider number.
   const own = elabEmitNodeTy(a, from)
-  if pt >= 0 && own >= 0 && numWidens(own, pt) { return pt }
-  if (
-    rep >= 0
-    && pt >= 0
-    && !elabCalleeBounded(ix, from)
-    && elabCallBundleSigsFrom(ix, i, from).length < 2
-    && (recRepWidens(pt, rep) || recListRepWidens(pt, rep))
-  ) {
-    return rep
-  }
-  return -1
-}
-
-// How many argument slots the reach rows record a converting delivery at (`erArgConv`), in the
-// units, and in the thousands each one whose parameter is not the instance's; read by
-// `tests/vl-instruments/elab_arg_rep.test.vl`.
-export function elabArgConvProbe(): i32 {
-  let n = 0
-  let bad = 0
-  let r = 0
-  while r < erCall.length {
-    const end = if r + 1 < erArgAt.length { erArgAt[r + 1] } else { erArgRep.length }
-    let at = erArgAt[r]
-    while at < end {
-      const c = erArgConv[at]
-      if c >= 0 {
-        n = n + 1
-        const pt = elabCallParamTyFrom(erCall[r], at - erArgAt[r], erFrom[r])
-        if pt < 0 || !tySameSealed(pt, c) { bad = bad + 1 }
-      }
-      at = at + 1
-    }
-    r = r + 1
-  }
-  return bad * 1000 + n
+  return if pt >= 0 && own >= 0 && numWidens(own, pt) { pt } else { -1 }
 }
 
 // Whether every call through parameter `par` under node `x` hands one argument, a read naming a
@@ -11385,59 +11060,11 @@ export function elabFnDeclRetAt(lx0: i32, qs: i32[]): i32 {
   return elabFnDeclRetAtUnder(lx0, qs, noN, noT)
 }
 
-// The reach rows' bundle-family slots: closures taking a bundle in the thousands, bundle records in
-// the units; read by `tests/vl-instruments/elab_arg_rep.test.vl`.
-export function elabArgBundleKindProbe(): i32 {
-  let clos = 0
-  let recs = 0
-  for rep in erArgRep {
-    if tyIsFuncArena(rep) { clos = clos + 1 }
-    const fs = elabRecFieldTys(rep)
-    if fs.length >= 2 && elabPinIsBundleOf(rep, fs) { recs = recs + 1 }
-  }
-  return clos * 1000 + recs
-}
-
 // The field types of record `rep`, in order; none where it is no record.
 function elabRecFieldTys(rep: i32): i32[] {
   const none: i32[] = []
   const t = if rep >= 0 && rep < T.tys.length { tyAt(rep) } else { null }
   return if t is TyObj { t.objFieldTypes } else { none }
-}
-
-// Grades every reach row against the rule that a rep differs from its parameter's type only as a
-// bundle's record (or a closure taking one) or a wider record: bundles in the thousands, wider records in the units, and each
-// slot breaking the rule a million; read by `tests/vl-instruments/elab_arg_rep.test.vl`.
-export function elabArgRepProbe(): i32 {
-  let bundles = 0
-  let wides = 0
-  let bad = 0
-  let r = 0
-  while r < erCall.length {
-    const end = if r + 1 < erArgAt.length { erArgAt[r + 1] } else { erArgRep.length }
-    let at = erArgAt[r]
-    while at < end {
-      const rep = erArgRep[at]
-      if rep >= 0 {
-        const i = at - erArgAt[r]
-        const sigs = elabCallBundleSigsFrom(erCall[r], i, erFrom[r])
-        const pt = elabCallParamTyFrom(erCall[r], i, erFrom[r])
-        if sigs.length >= 2 {
-          bundles = bundles + 1
-        } else if (
-          pt >= 0
-          && (recRepWidens(pt, rep) || recListRepWidens(pt, rep))
-        ) {
-          wides = wides + 1
-        } else {
-          bad = bad + 1
-        }
-      }
-      at = at + 1
-    }
-    r = r + 1
-  }
-  return bad * 1000000 + bundles * 1000 + wides
 }
 
 // The rep parameter `i` of the instance call `ix` reaches is delivered at, that instance being `k`
@@ -16319,27 +15946,6 @@ export function elabFnTyRetAt(lt: i32, qs: i32[]): i32 {
   return dr
 }
 
-// Whether the value bound at declaration `d` reaches a return of function `f`, as the forward
-// climb follows it through aliases, joins and slots.
-export function elabValueReturnsFrom(d: i32, f: i32): boolean {
-  return eplValueReturnsFrom(d, f)
-}
-
-// Test probe: with top-level functions `g`, `f1` and `f2` in the checked program, whether `g`'s
-// value reaches a return of `f1`, of `f2`, and of `f1` asked again, as bits 0, 1 and 2; -1
-// without them.
-export function elabRetsReachProbe(): i32 {
-  const g = fnDeclIx["g"] ?? -1
-  const f1 = fnDeclIx["f1"] ?? -1
-  const f2 = fnDeclIx["f2"] ?? -1
-  if g < 0 || f1 < 0 || f2 < 0 { return -1 }
-  let bits = 0
-  if elabValueReturnsFrom(g, f1) { bits = bits + 1 }
-  if elabValueReturnsFrom(g, f2) { bits = bits + 2 }
-  if elabValueReturnsFrom(g, f1) { bits = bits + 4 }
-  return bits
-}
-
 // `elabSlotHeldFns` of a slot below the binding's own value, [] for the value itself.
 export function elabSlotSrcFns(d: i32, path: string[]): i32[] {
   if path.length == 0 { return [] }
@@ -18946,7 +18552,7 @@ export function elabValueKeyNote(x: i32, from: i32, k: i32) {
 
 // The instance key of declaration `decl` the elaboration made for the call or function value at
 // `x` under the instance being walked: a call's own key, a value call's member, else the key it
-// noted for that value; -1 for none. Read by the instance-key shadow (architecture-target §3.4).
+// noted for that value; -1 for none. The canonical instance key reads it (architecture-target §3.4).
 export function elabWalkKeyOf(x: i32, isCall: boolean, decl: i32): i32 {
   if x < 0 { return -1 }
   const top = elabWalkTop()
@@ -22882,50 +22488,6 @@ function eplSlotCallsAt(
   }
   eplLive().k = k0
   return ok
-}
-
-// Whether the value bound at `d` flows into a return of function `f`, in any instance of `f`.
-function eplValueReturnsFrom(d: i32, f: i32): boolean {
-  if d < 0 || d >= P.nodes.length || f < 0 || f >= P.nodes.length {
-    return false
-  }
-  const k0 = eplLive().k
-  const p = eplSlotPlace(d, [], -1)
-  const reach: i32[] = []
-  for c in if p >= 0 { eplReach(p, true) } else { [] } { reach.push(c) }
-  // A named function's value is held where each read of it is.
-  if nodeAt(d) is FuncDecl {
-    cwIxWant()
-    const ow = cwOccWalk(d)
-    while cwOccNext(ow) {
-      const u = cwIxNode[ow.row]
-      if cwIxKind[ow.row] == CW_OCC_USE && u >= 0 && cwIxReadCovered(u) {
-        const fr = eplFrameOf(recEnclosingFn(u))
-        const kus: i32[] = [-1]
-        if eplInstanced(fr) {
-          for kk in eplLive().insts.get(fr) ?? [] { kus.push(kk) }
-        }
-        for kk in kus {
-          eplLive().k = kk
-          const pu = eplPlaceOf(u, 0)
-          for c in if pu >= 0 { eplReach(pu, true) } else { [] } {
-            if !i32ListHas(reach, c) { reach.push(c) }
-          }
-        }
-      }
-    }
-  }
-  const ks: i32[] = [-1]
-  for kk in eplFrameKeysOf(f) { ks.push(kk) }
-  let hit = false
-  for kk in ks {
-    eplLive().k = kk
-    const own = eplKeyOfFn(f)
-    const r = if own == -2 { -1 } else { eplChild(eplRootK(f, own), "r") }
-    if !hit && r >= 0 && i32ListHas(reach, eplFind(r)) { hit = true }
-  }
-  eplLive().k = k0
-  return hit
 }
 
 // Whether the instances of the function `holder` sits in deliver slot `path` at different function

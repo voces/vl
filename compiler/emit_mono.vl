@@ -153,7 +153,6 @@ import {
   elabValueInstKey,
   elabValueInstSig,
   elabValueOnlyCall,
-  elabValueReturnsFrom,
   elabValueSlotCopy,
   elabValueSlotNote,
   elabValueSlotOmitSet,
@@ -447,10 +446,8 @@ import {
 // Monomorphization rewrites a call's callee name on a node the arena already holds;
 // `compiler/symbols.vl` is the discipline that in-place write follows.
 import {
-  IDENT_DROP_MONO_CALLEE,
   declOrigOf,
   fnOnlyReturnsParam,
-  identAuditDrop,
   identDeclOf,
   identFrom,
   identFromDecl,
@@ -687,7 +684,6 @@ import {
   anonPinLitCarry,
   monoRetRowName,
   pinKindOfName,
-  repABNote,
   sigKeyPinPayload,
   synthTypeRefFb,
   synthTypeRefTy,
@@ -703,16 +699,9 @@ import {
   repPinTyOverRow,
   repRowId,
   repRowOfTyStruct,
-  repShadowOn,
   sFieldElemTyIxAt,
 } from "./emit_rep"
-import {
-  instKeyCallTime,
-  instKeyCanon,
-  instKeyNote,
-  instKeyReset,
-  instKeyValueTime,
-} from "./emit_inst_key"
+import { instKeyCanon, instKeyValueTime } from "./emit_inst_key"
 import { internOwnShapeOfTy } from "./emit_shape_intern"
 import {
   anonHandleTyIx,
@@ -736,7 +725,6 @@ import {
   ekNames,
   ekTys,
   elabAliasNote,
-  elabArgBuiltRep,
   elabArgDeliveredTy,
   elabArmSigAt,
   elabBindUnionArmsFromCall,
@@ -1229,8 +1217,6 @@ function monoArgRowArmTy(ax: i32, fnIx: i32): i32 {
   ) {
     return brt
   }
-  const rr = elabArgBuiltRep(ax, elabWalkTop())
-  if rr >= 0 { return rr }
   const cpy = recCopyTyOf(ax)
   return if cpy >= 0 && cpy < T.tys.length && monoRecordNominalPin(cpy) != "" { cpy } else { -1 }
 }
@@ -2776,9 +2762,6 @@ function monoIfChainRebuildPinned(
   ccs: i32[],
   cts: i32[],
   ce0: i32,
-  bN: string[],
-  bT: i32[],
-  sink: boolean,
 ): i32 {
   let ce = ce0
   let li = links.length - 1
@@ -2790,30 +2773,6 @@ function monoIfChainRebuildPinned(
       // the checker's join, so a sibling can hold another type (a literal `5`).
       const raw = nodeTyIxOf(at)
       let pty = -1
-      // Only a binding the return reads: a sink or a tail re-joins its arms itself. Recorded,
-      // not returned: the rebuild goes on and the failure stops the build.
-      // A `??` join over a type parameter pinned narrower than the instance's elaborated join loses
-      // a member; the template's join keeps the arm, so this refusal stays loud.
-      if !sink && monoPinLetReaches && raw >= 0 && raw < T.tys.length {
-        const rv = tyAt(raw)
-        const pin = monoPinnedTyOf(at, bN, bT)
-        const ej = elabEmitNodeTy(at, elabWalkTop())
-        if (
-          rv is TyVar
-          && rv.tvName.length > 0
-          && rv.tvName[0] == "?"[0]
-          && pin >= 0
-          && pin < T.tys.length
-          && tyAt(pin) is TyUnion
-          && ej >= 0
-          && elabTyClosed(ej)
-          && !assignable(ej, pin)
-        ) {
-          emitFail(
-            "emitProgram: a join of a `??` with a type parameter drops a member of that parameter at this instance",
-          )
-        }
-      }
       // A join the checker kept apart as `T | C` is read at the pin wherever it goes, and
       // so is a `??` over one, whose result the checker re-joins without the mark.
       // The instance's elaborated join, where it is closed and is not the template's own.
@@ -4255,10 +4214,7 @@ function monoPinBodyLambdasRaw(
   }
   if n is LetDecl {
     monoPinSink = n.letType < 0 && !(monoPinUnsafeNames.get(n.letName) ?? false)
-    const savedReach = monoPinLetReaches
-    monoPinLetReaches = monoPinReachNames.get(n.letName) ?? false
     const ci = monoPinValueLambda(n.letInit, typarams, tvN, tvV, bN, bT)
-    monoPinLetReaches = savedReach
     monoPinSink = false
     // A binding inside an expression (an `if` arm's prelude), which the statement clone does
     // not reach, has its annotation substituted here.
@@ -4321,9 +4277,6 @@ function monoPinBodyLambdasRaw(
         bN,
         bT,
       ),
-      bN,
-      bT,
-      sink,
     )
   }
   if n is ForRange {
@@ -4587,71 +4540,6 @@ let monoPinSink = false
 
 // The names the instance body reads anywhere but as such a sink, set before its walk.
 let monoPinUnsafeNames: {[string]: boolean} = Map()
-
-// Notes in `monoPinReachNames` each `let` of template function `td` whose value reaches one of its
-// returns (`elabValueReturnsFrom`).
-function monoPinNoteReach(td: i32) {
-  const tn = if td >= 0 && td < P.nodes.length { nodeAt(td) } else { null }
-  if tn is FuncDecl { monoPinNoteReachLets(tn.fnBody, td) }
-  return 0
-}
-
-function monoPinNoteReachLets(ix: i32, td: i32) {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  const n = nodeAt(ix)
-  if n is FuncDecl { return 0 }
-  if n is LetDecl && elabValueReturnsFrom(ix, td) {
-    monoPinReachNames[n.letName] = true
-  }
-  let cur = ix
-  while cur >= 0 {
-    const kids = nodeSpineChildren(cur)
-    let i = 0
-    while i < kids.length {
-      monoPinNoteReachLets(kids[i], td)
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return 0
-}
-
-// Whether a name in `monoPinReachNames` is declared more than once under `body`.
-function monoPinReachShadowed(body: i32): boolean {
-  const seen: {[string]: i32} = Map()
-  return monoPinCountDecls(body, seen) > 0
-}
-
-// Counts every `let`/`const` declaration name under `ix` into `seen`; how many reaching names
-// it finds declared a second time.
-function monoPinCountDecls(ix: i32, seen: {[string]: i32}): i32 {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  const n = nodeAt(ix)
-  let dup = 0
-  if n is LetDecl {
-    const c = (seen.get(n.letName) ?? 0) + 1
-    seen[n.letName] = c
-    if c > 1 && (monoPinReachNames.get(n.letName) ?? false) { dup = 1 }
-  }
-  let cur = ix
-  while cur >= 0 {
-    const kids = nodeSpineChildren(cur)
-    let i = 0
-    while i < kids.length {
-      dup = dup + monoPinCountDecls(kids[i], seen)
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return dup
-}
-
-// The names of the template's bindings whose value reaches its return. Only these can put a
-// join's rep into the return box.
-let monoPinReachNames: {[string]: boolean} = Map()
-
-// Whether the binding whose initializer the per-instance walk is in reaches the return.
-let monoPinLetReaches = false
 
 // Whether the instance being walked returns an annotated union box, so a binding its body
 // returns by name is delivered as that union too.
@@ -8401,7 +8289,6 @@ export function monoStateReset() {
   monoLamPinT = []
   monoLamPinCtx = -1
   monoPinInLit = false
-  monoPinLetReaches = false
   monoWriteCoercedCall = -1
   structTyAliasableReset()
   return 0
@@ -8706,9 +8593,7 @@ function monoMakeInstanceHit(
         cal.identName = monoInstName[k]
         monoNoteRenamed(calleeIx, monoInstFe[k])
         // R4 writer 5 of 8 (`compiler/symbols.vl`; census in `perf-program.md`).
-        let instDecl = fnStmts[monoInstFe[k]]
-        if identAuditDrop == IDENT_DROP_MONO_CALLEE { instDecl = -1 }
-        sidNoteNodeName(calleeIx, instDecl)
+        sidNoteNodeName(calleeIx, fnStmts[monoInstFe[k]])
       }
     }
   }
@@ -8986,7 +8871,7 @@ function monoMakeInstanceParams(
 }
 
 // The instance body cloned at this pin with its lambdas pinned: `monoCloneBody` at the
-// binding (joined with the holes' binding where a join names a hole), then the reach and
+// binding (joined with the holes' binding where a join names a hole), then the
 // unsafe-name notes and `monoPinBodyLambdas`. Restores every pin global it sets.
 function monoMakeInstanceBodyPinned(
   fn: FuncDecl,
@@ -9031,12 +8916,6 @@ function monoMakeInstanceBodyPinned(
       && nrb < T.tys.length
       && tyAt(nrb) is TyUnion
       && !tyBearsNull(nrb)
-  }
-  monoPinReachNames = Map()
-  monoPinNoteReach(monoOrigNode[origFe])
-  if monoPinReachShadowed(instBody0) {
-    monoPinRetBox = false
-    monoPinReachNames = Map()
   }
   monoPinNoteUnsafeBody(instBody0)
   monoPinRetBox = false
@@ -9244,9 +9123,7 @@ function monoCallInstByName(calleeIx: i32, instFe: i32, instName: string) {
     monoAliasCallNote(calleeIx)
     cal.identName = instName
     monoNoteRenamed(calleeIx, instFe)
-    let instDecl = fnStmts[instFe]
-    if identAuditDrop == IDENT_DROP_MONO_CALLEE { instDecl = -1 }
-    sidNoteNodeName(calleeIx, instDecl)
+    sidNoteNodeName(calleeIx, fnStmts[instFe])
   }
   return 0
 }
@@ -10248,12 +10125,6 @@ function monoMakeInstanceGo(
       ekN,
       ekT,
     )
-    const ctk = instKeyCallTime(
-      tplCall,
-      calleeIx,
-      monoOrigNode[origFe],
-      pinnedTyIx,
-    )
     // A demand names the key it serves; a call's build demands its own. A build in a frame no key
     // names demands none, and is the instance its pins bind.
     const dk = if req.demandKey >= 0 { req.demandKey } else { elabDemand(monoOrigNode[origFe], ekN, ekT, pinnedTyIx, tplCall, req.retWidenTy) }
@@ -10396,23 +10267,6 @@ function monoMakeInstanceGo(
     monoMakeInstanceRegister(k.key, origFe, instName, instFe, twoListTy)
     elabSlotNote(instFe, ek)
     monoInstEk[instFe] = ek
-    instKeyNote(
-      origFe,
-      fn.fnName,
-      ek,
-      ctk,
-      pinnedTyIx,
-      req.frame,
-      cbFnNames,
-      instFe,
-    )
-    if repShadowOn && tplCall >= 0 {
-      repABNote(
-        "instKey",
-        "half",
-        if valueHalf { "value " + fn.fnName } else { "call" },
-      )
-    }
     monoInstPins[instFe] = pinnedTyIx
     monoCadNoteInstance(origFe, instFe, req.delivery, cadEncl, cbFnNames)
     monoArmRowNote(calleeIx, instFe)
@@ -20369,10 +20223,7 @@ function monoKeyPins(
   if !(c is Call) { return 0 }
   const k = elabCallInstFrom(monoCallTplOf(callIx), elabKeyAt(ctx))
   const fu = instKeyFnUndecided(k, fn, params, args, ctx)
-  if fu != "" {
-    if repShadowOn { repABNote("keyPin", "decline", fu) }
-    return 0
-  }
+  if fu != "" { return 0 }
   const kb = instKeyClosedBinds(k, elabKeyAt(ctx), fn.fnTyParams)
   if kb.length != fn.fnTyParams.length {
     return monoKeyInvariant(callIx, fn, "leaves its binding open")
@@ -20479,7 +20330,6 @@ function monoKeyPins(
     }
     i = i + 1
   }
-  if repShadowOn { repABNote("keyPin", "keyed", "") }
   return 1
 }
 
@@ -26707,7 +26557,6 @@ export function monomorphize(stmts: i32[]) {
   monoKeyRow = Map()
   monoTypedKeys = Map()
   monoInstEk = Map()
-  instKeyReset()
   monoInstPins = Map()
   monoInstOrig = []
   monoInstName = []
