@@ -113,9 +113,8 @@ import {
   variantRowOf,
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
-import { listLeafTy } from "./check_lit_widen"
+import { listsReadAs } from "./check_lit_widen"
 import { MAP_KEY_I32, MAP_KEY_VAL } from "./check_ty_rep"
-import { tySame } from "./check_types"
 import {
   catBackIdxOf,
   catWrapIdxOf,
@@ -1071,21 +1070,21 @@ function eqRecTags(r: i32, x: i32): i32[] {
 }
 
 // The box tags a value of member `x` of box rep `r` rides: a record's, or, since a list widens in its
-// box, every list type's stored and read as `x`, a member's or `m`'s own with its fields in another
-// order, but `m`'s alone where that holds a function.
+// box, every list type's stored and read as `x`: a member's, and any `m` is but for its fields' order,
+// these alone where it holds a function.
 export function eqArmTags(r: i32, x: i32, m: i32): i32[] {
   if eqArmKind(x) == 8 { return eqRecTags(r, x) }
   const own = unionArmOf(r, x)
   if own == null { return [] }
   const out = [if m >= 0 { tagOfTy(m) } else { own.uaTag }]
-  if m >= 0 && repRowHoldsFn(m) { return out }
+  const alone = m >= 0 && repRowHoldsFn(m)
   const base = if m >= 0 { m } else { repTyOf(x) }
   const ms = eqUnionMembersRaw(r)
   for n, ty in rtByTy {
     if tyRefArrElemOf(ty) < 0 { continue }
-    if n != x && !i32ListHas(ms, n) && !tySame(base, ty) { continue }
-    const as = n == x || i32ListEq(listRepHeaps(n), listRepHeaps(x))
-    if as && (m < 0 && n == x || leafAs(base, ty)) {
+    const near = !alone && (n == x || i32ListHas(ms, n))
+    const as = m < 0 && n == x || listsReadAs(base, ty, near)
+    if as && (n == x || i32ListEq(listRepHeaps(n), listRepHeaps(x))) {
       pushNew(out, [tagOfTy(ty)])
     }
   }
@@ -1508,7 +1507,7 @@ function isTagAnswer(c: IsClass, p: i32): i32 {
   if c.icTag == IS_PLAIN || !(repNodeAt(c.icRep) is RList) { return p }
   let hid = p < 0
   for m in c.icMs {
-    const as = leafAs(m, repTyOf(c.icRep))
+    const as = listsReadAs(m, repTyOf(c.icRep), true)
     hid = hid
       || repRowHoldsFn(m)
       || !as && !isWiderElem(c.icRep, repNodeOfTy(m))
@@ -1518,11 +1517,6 @@ function isTagAnswer(c: IsClass, p: i32): i32 {
     if tagOfTy(t) == c.icTag { return IS_ALWAYS }
   }
   return IS_NEVER
-}
-
-// Whether lists of types `a` and `b` hold values read alike, whatever order their records' fields are in.
-function leafAs(a: i32, b: i32): boolean {
-  return tySame(listLeafTy(a, 3), listLeafTy(b, 3))
 }
 
 // The plan of class `c`'s content against its tested members, one of which passes it.
@@ -1753,7 +1747,7 @@ export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
     return all
   }
   // A closure carries no signature to test.
-  return if n is RClosure { IS_NEVER } else { -1 }
+  return if isKindOf(r) == 13 { IS_NEVER } else { -1 }
 }
 
 // Whether maps `ms`, which share a rep, are some of `t`'s kind and key and some not: a stored map
@@ -2124,7 +2118,9 @@ function convArmAt(s: i32, d: i32, view: boolean, sl: i32[], sr: i32[]): i32 {
         && eqNamesSame(repRecordFieldNames(s), repRecordFieldNames(m))
         && convTakesAt(s, m, false, true, sl, sr) }
       if !near { continue }
-      if list && convTakesAt(eqRepElem(m), eqRepElem(s), false, true, sl, sr) {
+      if list
+        && back < 0
+        && convTakesAt(eqRepElem(m), eqRepElem(s), false, true, sl, sr) {
         back = m
       }
       if convAlike(s, m) || eqRepNumKind(eqRepElem(m)) < 0 { alike = alike + 1 }
