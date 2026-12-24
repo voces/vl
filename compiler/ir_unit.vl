@@ -15,6 +15,7 @@ import {
   MAP_OP_KEYS,
   MAP_OP_VALS,
   OStr,
+  OVar,
   Opnd,
   RAtomic,
   RCall,
@@ -79,7 +80,7 @@ import { UNROLL_MAX_TRIPS, WALK_MAX_NODES } from "./ir_loops"
 import { irUnitLoops, irWriteOut } from "./ir_loops"
 import { labelsPast, unitSite } from "./ir_loops"
 import { irInlineCalls } from "./ir_inline"
-import { irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
+import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
 import { irLowerThunk } from "./ir_lower"
 import { i32ToStr } from "./ast"
 import { wTarget } from "./emit_bytes"
@@ -437,7 +438,7 @@ function rawCallNotBare(i: i32): string {
 function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
   return match r {
     RCall => if r.caEnv || r.caCaps.length + r.caWb.length > 0 || r.caVia != null { "hands over captures, which no unit can" } else { "" }
-    RAtomic | RCallRef | RGetField | RGlobalGet | RListGet | RListLen | RListPush | RMakeList | RMakeRec | RMemAccess | RNumIntr | RPrimOp | RRel | RSimd => ""
+    RAtomic | RCallRef | RGetField | RGlobalGet | RListGet | RListLen | RListPush | RMakeRec | RMemAccess | RNumIntr | RPrimOp | RRel | RSimd => ""
     RDeliver => if r.dvOp == "retag" || r.dvOp is DWiden { "" } else { "is a conversion no unit can use" }
     RRawOp => if r.rwOp == "call" { rawCallNotBare(r.rwImm) } else { "" }
     RPrint => printNotBare(f, r)
@@ -448,6 +449,7 @@ function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
     RMapHelperOp => mapHelpNotBare(f, r, dst)
     RMapSet => if r.msPark { "keeps a stored value for its assignment" } else { mapNotBare(f, r.msShape, [r.msLoc, r.msKey, r.msVal], 2, [], "i32") }
     RValEq => eqNotBare(f, r, dst)
+    RMakeList => if r.mlIter && r.mlElems.some((e) => e is OVar) { "shares a list of values it works out" } else { "" }
     RListCount => rowNotBare(r.ltRow)
     RListCut => rowNotBare(r.lkRow)
     RListElem => elemNotBare(f, r, dst)
@@ -675,6 +677,26 @@ function nodeNotBare(f: IrFn, n: IrNode): string {
   }
 }
 
+// The node that may write or keep a list which variable `v`, not one of `seen`, holds, or -1: any that does
+// more than read an element or the length, or name it again.
+function listLeak(f: IrFn, d: IrDu, v: i32, seen: i32[]): i32 {
+  if seen.includes(v) { return -1 }
+  seen.push(v)
+  for at in irDuUses(d, v) {
+    const n = f.irNodes[at]
+    const r = if n is SLet { n.lRhs } else { null }
+    const read = n is SBoundsCheck
+      || n is SDrop
+      || r is RListGet
+      || r is RListLen
+      || r is RListCount
+      || r is RListElem && !r.elTake
+    const leak = if n is SAssign { listLeak(f, d, n.asDst, seen) } else if read { -1 } else { at }
+    if leak >= 0 { return leak }
+  }
+  return -1
+}
+
 // The operands statement `n` reads, none for one that `nodeNotBare` refuses.
 export function unitOpnds(n: IrNode): Opnd[] {
   return match n {
@@ -745,6 +767,17 @@ export function unitReady(f: IrFn): string {
     if v.vKind == "temp" && irDuUses(d, i).length == 0 {
       for at in irDuDefs(d, i) {
         return "node " + i32ToStr(at) + " is a value nothing reads or drops"
+      }
+    }
+  }
+  for n, i in f.irNodes {
+    if n is SLet && n.lRhs is RMakeList && n.lRhs.mlIter {
+      const at = listLeak(f, d, n.lDst, [])
+      if at >= 0 {
+        return "node "
+          + i32ToStr(at)
+          + " may write or keep the shared list of node "
+          + i32ToStr(i)
       }
     }
   }
