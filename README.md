@@ -70,7 +70,7 @@ const words = ["apple", "fig", "banana", "kiwi", "avocado"]
 const long = words.filter((w) => w.length > 3).map((w) => w.toUpperAscii())
 print(long.join(", ")) // prints APPLE, BANANA, KIWI, AVOCADO
 
-const byLetter: {[string]: i32} = Map()
+const byLetter = Map<string, i32>()
 for w in words {
   const first = w.slice(0, 1)
   byLetter[first] = (byLetter[first] ?? 0) + 1
