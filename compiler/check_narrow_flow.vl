@@ -1745,6 +1745,20 @@ function calleeWrittenElem(ty: i32): i32 {
   return -1
 }
 
+// A read of what open container `ty` holds pins it to what calls wrote into it, where every write
+// into a map agrees. A row no call has written stays open: a parameter's is each call's to settle.
+export function calleeWritePinRead(ty: i32) {
+  if calleeWrittenElem(ty) < 0 || calleeWritePin(ty) { return }
+  let got = -1
+  for r, i in calleeWriteRow {
+    if r == ty && tyAt(calleeWriteGot[i]) is TyMap {
+      if got >= 0 && !tySame(got, calleeWriteGot[i]) { return }
+      got = calleeWriteGot[i]
+    }
+  }
+  calleeWritePinTo(ty, got)
+}
+
 // Pin a still-open list, map or set row at scope close to what a hole callee's write gave it: a
 // list's element, or the closed map the write demanded; false when no callee wrote it, which
 // leaves the row's own diagnostic or default standing.
@@ -1771,15 +1785,15 @@ function calleeWritePinMap(ty: i32, t: TyMap): boolean {
   if !tyKeyOpen(t) && !tyValOpen(t) { return false }
   const rows = [ty]
   for c in instAllocCopies.get(ty) ?? [] { rows.push(c) }
-  for c in rows { calleeWritePinCopy(c) }
+  for c in rows { calleeWritePinTo(c) }
   noteSettledRow(ty)
   return calleeWriteOwnGot(ty) >= 0
 }
 
-// Pins row `c` at its own call's write (`calleeWriteOwnGot`): a list's element, or the closed map a
-// map or set write demanded; false where no write settles it.
-function calleeWritePinCopy(c: i32): boolean {
-  const w = calleeWriteOwnGot(c)
+// Pins open row `c` to a call's write `got`, or its own call's (`calleeWriteOwnGot`) where that is -1:
+// a list's element, or the closed map a map or set write demanded; false where neither settles it.
+function calleeWritePinTo(c: i32, got: i32 = -1): boolean {
+  const w = if got >= 0 { got } else { calleeWriteOwnGot(c) }
   if w < 0 { return false }
   const wt = tyAt(w)
   const ct = tyAt(c)
@@ -1905,7 +1919,7 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
   if apply && instAllocCopies.length > 0 {
     // A copy a callee writes settles at that write, as every row this defaults does.
     for c in instAllocCopies.get(ty) ?? [] {
-      if !calleeWritePinCopy(c) && calleeWrittenElem(c) < 0 {
+      if !calleeWritePinTo(c) && calleeWrittenElem(c) < 0 {
         defaultOpenHoles(c, depth, true)
       }
     }
@@ -1979,7 +1993,7 @@ function instAllocSlotsSolve() {
       // settles at its own call's write, whatever holds it.
       for c in instAllocCopies.get(t) ?? [] {
         const fr = cwEnclosingFnOf(instCopySiteOf(c))
-        if fr >= 0 && !ikGeneric(fr) { calleeWritePinCopy(c) }
+        if fr >= 0 && !ikGeneric(fr) { calleeWritePinTo(c) }
       }
       if calleeWrittenElem(t) < 0 { defaultOpenHoles(t, 1, true) }
     }
