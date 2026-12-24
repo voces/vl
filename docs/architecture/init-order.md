@@ -165,7 +165,9 @@ in the importer's time.
   emitter refuses a postfix step, a radix literal past `i32` that a chain or an `if` branch reads at
   two widths, and an `if` whose value is stored differently from the `let`'s type and which the
   store does not convert. It also refuses such a value where it becomes an element of a list of
-  nullable lists, an `if` of literal-union and number arms read at a wider union, and a returned
-  list whose elements are nullable. A list literal that mixes a record with other types, written to
+  nullable lists, an `if` of literal-union and number arms read at a wider union, a returned list
+  whose elements are nullable, a string literal that ends a function's chain into a union of
+  literal and other arms, and an `if` whose arms are one record of a union of tagged records where a
+  statement follows. A list literal that mixes a record with other types, written to
   a list of a union, traps when such an element is read, and so does `null` returned on one path
   beside a narrower number on another, wherever the `let` stands.
