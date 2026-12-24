@@ -275,7 +275,7 @@ test("auto-import: a file importing std:args is offered Utf8Error from std:args"
 test("std surfaces: a std module's types return once the module it imports parses again", { skip: SEED_SKIP }, async () => {
   const checker = loadWasmChecker(COMPILER, () => {}, () => "/w/std")!;
   const cache: StdSurfaceCache = new Map();
-  let utf8 = "function (";
+  let utf8 = "\"\"\"";
   const onDisk = (path: string) => path === "/w/std/utf8.vl" ? utf8 : undefined;
   const read = makeWorkspaceReader({ get: () => undefined }, onDisk, () => "/w/std");
   const getEnv = async () =>
