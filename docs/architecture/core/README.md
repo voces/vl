@@ -125,10 +125,14 @@ and reads through that name give an `F`. Where both names may write the containe
 one written type at another is wrapped.
 
 `erased` drops function types from every layout, in two steps: first nominal types and views, then
-function types and literals. Members of a union that are alike once function types and marks are
-gone form a group (`shapes.vl:groupsOf`, the one place that says so), and each gets a numbered arm,
-in content order, so the box says which one it holds. A literal counts: `{t: "a", f: F}` and
-`{t: "b", f: G}` are told apart by a look at `t`, form no group, and are one layout with no box. The
+function types and literals. Members of a union that are alike once function types, literals and
+marks are gone, and that some value can be of, form a group (`shapes.vl:groupsOf`, the one place that
+says so), and each layout in it gets a numbered arm, in content order, so the box says which one it
+holds. A literal tells two members apart only where no value has both tags (`apart`): at a field
+reached through records alone, each type is a set of literals and they share none. `{t: "a", f: F}`
+and `{t: "b", f: G}` form no group and are one layout with no box; `{t: "a" | "b", f: F}` and
+`{t: "b", f: G}` are two arms, as are tags that are `string`, nullable or lists. Members joined by a
+chain of shared values are one group. The
 box keeps the order of its arms, and `armAt` reads a member's place from it; it has none for a box
 that is a member, or for a type that is stored as no member is.
 
