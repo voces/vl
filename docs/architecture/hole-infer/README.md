@@ -159,16 +159,15 @@ of its holes.
    (`HD_GALT`) and of a then-arm a call's body walk skips (`pinPassesTest`). So `u`, `[u]` and
    `{ v: u }` read the pin's member that passes by its fields' values, as the annotated spelling
    does.
-3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
-   checked. A recursion group settles by a fixpoint: its members settle, and those a cycle break
-   left tentative are reset and settle again until no fewer remain. A member is closed on itself
-   once (`compiler/check_self_held.vl:tyKnot`) where two rounds running hold the whole result their
-   own call read, or where its rounds nest over twice as many new layers as they build places
-   (`builtPlaces`): a chain of stages holds only a part of the read, and ends. It closes at the
-   record, union or function holding the read and is refused where none does or a round moves it
-   again. A join term evaluated at a binding (`compiler/check_relate_core.vl:joinTermAt`) is cut
-   where it meets the same term again under its own leaves, keyed by the term's row, and no memo
-   keeps an answer the cut was under.
+3. **Return inference.** An un-annotated return is inferred from the checked body's returns. A
+   recursion group settles by a fixpoint: its members settle, and those a cycle break left tentative
+   settle again until no fewer remain. A member is closed on itself once
+   (`compiler/check_self_held.vl:tyKnot`), at the record, union or function holding its calls' read
+   result: where two rounds running hold all of it, or where they nest over twice as many new layers
+   as they build places (`builtPlaces`), which a chain of stages never does. It is refused where
+   none holds it or a round moves it again. A join term evaluated at a binding
+   (`compiler/check_relate_core.vl:joinTermAt`) is cut where it meets itself under its own leaves,
+   keyed by the term's row, and no memo keeps that answer.
 4. **At each call.** The solver instantiates the scheme with fresh variables, unifies each
    parameter with its argument's type, and solves the bounds in body order (rows by width
    subtyping, arrows against the argument's function type or each member of its set at the call
@@ -338,12 +337,12 @@ spelling of its `null`.
 
 ## Status
 
-Partial. The scheme, the callee-first order and the one solver walk exist, and other deciders answer
-part of a hole's type. Step 10 has gaps: an `if` whose arms repeat arithmetic, in a group of three,
-costs a multiple per arm; so does each lambda a group rotates. A part read off another member's
-pending result stays an error. A result holding itself only in a part, or moved once closed, is
-refused though a finite type may exist; one whose branches rotate many fields can take minutes.
-Known cases: `grep -rl "^// Mechanism: hole-infer$" tests/cases/known`.
+Partial. Other deciders than the one solver walk answer part of a hole's type. Step 10 has gaps: an
+`if` whose arms repeat arithmetic, in a group of three, costs a multiple per arm; so does each
+lambda a group rotates. A part read off another member's pending result stays an error. A result
+holding itself in a part only, or moved once closed, is refused though a finite type may exist; one
+whose branches rotate many fields can take minutes. Known cases: `grep -rl "^// Mechanism:
+hole-infer$" tests/cases/known`.
 
 ## Open questions
 
