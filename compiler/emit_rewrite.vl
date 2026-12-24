@@ -361,11 +361,9 @@ export function loopValueRewrite(rootIx: i32) {
       }
       const inList = n is Block || n is Program
       const kids = nodeChildren(ix)
-      let i = 0
-      while i < kids.length {
-        todo.push(kids[i])
+      for x in kids {
+        todo.push(x)
         todoStmt.push(inList)
-        i = i + 1
       }
     }
   }
@@ -1349,11 +1347,7 @@ function isMemSharedIf(ix: i32): boolean {
   const s = nodeAt(ix)
   if s is IfStmt {
     if s.ifElse >= 0 { return false }
-    let i = 0
-    while i < memSharedCalls.length {
-      if memSharedCalls[i] == s.ifCond { return true }
-      i = i + 1
-    }
+    if i32ListHas(memSharedCalls, s.ifCond) { return true }
   }
   return false
 }
@@ -1493,20 +1487,16 @@ export function drwFillDefaults(ix: i32, ctx: i32) {
           // A named call may skip a middle parameter (`f(1, c: 3)`), found by binding
           // names to slots; the name list is dropped once arguments are in param order.
           const pNames: string[] = []
-          let pn = 0
-          while pn < ps.length {
-            const pnode = nodeAt(ps[pn])
+          for x in ps {
+            const pnode = nodeAt(x)
             if pnode is Param { pNames.push(pnode.parName) }
-            pn = pn + 1
           }
           if pNames.length != ps.length { return 0 }
           const ordered = orderArgsByParamNames(pNames, args, n.callArgNames)
           if ordered.length != ps.length { return 0 }
           let gap = false
-          let gi = 0
-          while gi < ordered.length {
-            if ordered[gi] < 0 { gap = true }
-            gi = gi + 1
+          for x in ordered {
+            if x < 0 { gap = true }
           }
           // No gap: leave the call unchanged, so every working named call keeps
           // taking the emitter's own reorder path.
@@ -2036,11 +2026,9 @@ function drwWalk(ix: i32, ctx: i32) {
     }
     ObjLit => {
       const fs = n.objFields
-      let i4 = 0
-      while i4 < fs.length {
-        const f = nodeAt(fs[i4])
+      for x in fs {
+        const f = nodeAt(x)
         if f is FieldInit { f.fiValue = drwWalk(f.fiValue, ctx) }
-        i4 = i4 + 1
       }
       return ix
     }
@@ -2682,11 +2670,7 @@ function spillTail(blockIx: i32) {
     // The tail now yields `val` where it yielded the write's value, so the write's facts answer.
     nodeSrcNote(val, last)
     b.blkStmts.pop()
-    let k = 0
-    while k < out.length {
-      b.blkStmts.push(out[k])
-      k = k + 1
-    }
+    for x in out { b.blkStmts.push(x) }
     b.blkStmts.push(last)
     b.blkStmts.push(val)
     capMemoNoteEdit()
@@ -3482,11 +3466,7 @@ function asvList(stmts: i32[], top: boolean) {
       out.push(stmts[i])
       res.push(blk)
     } else {
-      let k = 0
-      while k < out.length {
-        res.push(out[k])
-        k = k + 1
-      }
+      for x in out { res.push(x) }
       res.push(stmts[i])
     }
     i = i + 1
@@ -4075,11 +4055,9 @@ function cboxScan(ix: i32, inFn: i32, dlets: i32[], alam: i32[]) {
     }
     ObjLit => {
       const fs = n.objFields
-      let fi = 0
-      while fi < fs.length {
-        const f = nodeAt(fs[fi])
+      for x in fs {
+        const f = nodeAt(x)
         if f is FieldInit { cboxScan(f.fiValue, inFn, dlets, alam) }
-        fi = fi + 1
       }
       return 0
     }
@@ -4304,23 +4282,26 @@ function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
   const tname = "__cbv" + i32ToStr(cboxYieldCtr)
   cboxYieldCtr = cboxYieldCtr + 1
   // The temp holds the value as written, which a literal adapts to the cell (`0xfffffffe` into `i64`).
-  const late = cboxFnWrites(tn, bd)
-  const initTy = if late { cboxLateTempTy(tn.binRight, held, cboxHeldTy(bd)) } else { held }
-  const heldTy = if initTy >= 0 { initTy } else { valTy }
+  const fnWrite = cboxFnWrites(tn, bd)
+  const initTy = if fnWrite { cboxLateTempTy(tn.binRight, held, cboxHeldTy(bd)) } else { held }
   const dst = nodeCtxTyIxOf(tx)
   const read = if dst >= 0 { dst } else { valTy }
-  const branch = late && nodeAt(unwrapParen(tn.binRight)) is IfStmt
-  // The write's value is delivered from its own type; the temp's read converts only numbers to it.
-  const heldKey = tyCanonFoldKey(heldTy)
-  const apart = tyCanonFoldKey(read) != heldKey
-    && tyCanonFoldKey(valTy) != heldKey
-  if branch && apart && tyPrimNameOf(nonNullTy(read)) == null {
+  const branch = fnWrite && nodeAt(unwrapParen(tn.binRight)) is IfStmt
+  // An `if` the temp cannot be read from at the cell's type is held as itself, and the store converts
+  // it or is refused.
+  const own = branch
+    && !cboxReadsAs(read, initTy)
+    && !cboxReadsAs(valTy, initTy)
+  if own && tyAt(nonNullTy(read)) is TyUnion {
     emitFailAt(
-      "emitProgram: the value of a write is stored differently from its binding's type",
+      "emitProgram: the value of a write is a union stored differently from its binding's type",
       tx,
     )
   }
-  const ann = if branch { synthTypeRefOfTy(heldTy, -1) } else { -1 }
+  const late = fnWrite && !own
+  const tempTy = if own { held } else { initTy }
+  const heldTy = if tempTy >= 0 { tempTy } else { valTy }
+  const ann = if branch && late { synthTypeRefOfTy(heldTy, -1) } else { -1 }
   const tlet = mkLet("const", tname, ann, tn.binRight, tn.pos)
   cboxWriteLets[tlet] = 1
   cboxWriteCells[tlet] = bd
@@ -4335,6 +4316,39 @@ function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
   const yielded = readOfDecl(tname, tlet, heldTy, -1)
   numDeliverStamp(yielded, heldTy, valTy)
   return [tlet, tx, cboxYieldAs(yielded, heldTy, valTy)]
+}
+
+// Whether a value held at type `held` is read at `read` as it is stored. The read of the temp casts a
+// number, a union keeps each member at the member's own type, and a list of unions holds boxes.
+function cboxReadsAs(read: i32, held: i32): boolean {
+  const r = nonNullTy(read)
+  const h = nonNullTy(held)
+  if r < 0 || h < 0 { return false }
+  if tyPrimNameOf(r) != null
+    || tyIsLitUnionOrLit(r)
+    || tyCanonFoldKey(r) == tyCanonFoldKey(h) {
+    return true
+  }
+  const rt = tyAt(r)
+  if rt is TyUnion {
+    for m in rt.uMembers {
+      if !cboxReadsAs(m, h) { return false }
+    }
+    return true
+  }
+  const ht = tyAt(h)
+  if ht is TyUnion {
+    for m in ht.uMembers {
+      if cboxReadsAs(r, m) { return true }
+    }
+    return false
+  }
+  const re = nonNullTy(tyArrayElemIx(r))
+  const he = nonNullTy(tyArrayElemIx(h))
+  if re < 0 || he < 0 { return false }
+  const flat = tyPrimNameOf(re) ?? "string"
+  return tyAt(re) is TyUnion
+    || flat == "string" && tyCanonFoldKey(re) == tyCanonFoldKey(he)
 }
 
 // Whether the value `v` a write stores is `null` alone, which is read as another `null`.
@@ -4592,11 +4606,9 @@ function cboxInsert(blk: i32, after: i32, stmt: i32) {
   if b is Block {
     const out: i32[] = []
     if after < 0 { out.push(stmt) }
-    let i = 0
-    while i < b.blkStmts.length {
-      out.push(b.blkStmts[i])
-      if b.blkStmts[i] == after { out.push(stmt) }
-      i = i + 1
+    for x in b.blkStmts {
+      out.push(x)
+      if x == after { out.push(stmt) }
     }
     b.blkStmts = out
     plCacheBust()
@@ -4655,11 +4667,7 @@ function cboxContStoreBack(
     let inner = nest
     if n is WhileStmt || n is ForRange || n is ForIn { inner = nest + 1 }
     const kids = nodeValueSpineChildren(cur)
-    let k = 0
-    while k < kids.length {
-      cboxContStoreBack(kids[k], name, decl, label, inner)
-      k = k + 1
-    }
+    for x in kids { cboxContStoreBack(x, name, decl, label, inner) }
     cur = elseIfLink(cur)
   }
   return 0
@@ -4794,11 +4802,9 @@ function cboxWalk(ix: i32, boxed: i32[]) {
     }
     ObjLit => {
       const fs = n.objFields
-      let fi = 0
-      while fi < fs.length {
-        const f = nodeAt(fs[fi])
+      for x in fs {
+        const f = nodeAt(x)
         if f is FieldInit { f.fiValue = cboxWalk(f.fiValue, boxed) }
-        fi = fi + 1
       }
       return ix
     }
@@ -5330,11 +5336,9 @@ export function captureBoxRewrite(_stmts: i32[]) {
       const dlets: i32[] = []
       const alam: i32[] = []
       const ps = fn.fnParams
-      let pi = 0
-      while pi < ps.length {
-        const p = nodeAt(ps[pi])
-        if p is Param { cboxDeclare(CBOX_PARAM, ps[pi], dlets) }
-        pi = pi + 1
+      for x in ps {
+        const p = nodeAt(x)
+        if p is Param { cboxDeclare(CBOX_PARAM, x, dlets) }
       }
       cboxScan(fn.fnBody, -1, dlets, alam)
       cboxSplitLates(fn.fnBody, dlets, alam)
@@ -5352,17 +5356,11 @@ export function captureBoxRewrite(_stmts: i32[]) {
       if boxed.length > 0 {
         // A parameter's cell is seeded at the top of the body, from the argument.
         const seeds: i32[] = []
-        pi = 0
-        while pi < ps.length {
-          const p = nodeAt(ps[pi])
-          if p is Param {
-            if i32ListHas(boxed, ps[pi]) {
-              seeds.push(
-                cboxSeedLet(p.parName, ps[pi], p.parType, nodeTyIxOf(ps[pi])),
-              )
-            }
+        for x in ps {
+          const p = nodeAt(x)
+          if p is Param && i32ListHas(boxed, x) {
+            seeds.push(cboxSeedLet(p.parName, x, p.parType, nodeTyIxOf(x)))
           }
-          pi = pi + 1
         }
         fn.fnBody = cboxWalk(fn.fnBody, boxed)
         let si = seeds.length - 1
@@ -5732,11 +5730,7 @@ export function synthExternValues() {
   while extValFe.length < externCount() { extValFe.push(-1) }
   const root = nodeAt(emitRootIx)
   if root is Program {
-    let s = 0
-    while s < root.progStmts.length {
-      extvRespellIn(root.progStmts[s], -1)
-      s = s + 1
-    }
+    for x in root.progStmts { extvRespellIn(x, -1) }
   }
   const nFns = fnStmts.length
   let fe = 0
@@ -5774,10 +5768,8 @@ function extvRespellIn(ix: i32, fnIx: i32) {
       if nodeAt(unwrapParen(n.callFn)) is Ident { skip = n.callFn }
     }
     const kids = nodeSpineChildren(cur)
-    let k = 0
-    while k < kids.length {
-      if kids[k] != skip { extvRespellIn(kids[k], fnIx) }
-      k = k + 1
+    for x in kids {
+      if x != skip { extvRespellIn(x, fnIx) }
     }
     cur = elseIfLink(cur)
   }
