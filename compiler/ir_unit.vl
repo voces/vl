@@ -27,10 +27,23 @@ import {
   Rhs,
   SArmSite,
   SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
   SEffect,
   SForIn,
+  SGlobalSet,
+  SIf,
   SIntSwitch,
   SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
   irFnNew,
 } from "./ir"
 import { irVerify } from "./ir_verify"
@@ -184,23 +197,23 @@ export function unitTypes(): UnitTypes {
 // A function's code entry and every index in it, or why the producer's `IrFn` is broken.
 export type UnitCode = { ucWhy: string, ucCode: u8[], ucRefs: WasmRef[] }
 
-// Whether the lowering writes operation `r` with no syntax tree and no checker types.
-function rhsBare(r: Rhs): boolean {
+// Why the lowering can't write operation `r` with no syntax tree and no checker types, or "".
+function rhsNotBare(r: Rhs): string {
   return match r {
-    RAtomic | RCall | RCallRef | RGetField | RGlobalGet | RListGet | RListLen | RListPush | RMakeList | RMakeRec | RMemAccess | RNumIntr | RPrimOp | RRawOp | RRel | RSimd => true
-    RDeliver => r.dvOp == "retag" || r.dvOp is DWiden
-    RStrOp => r.soHoles.length == 0
-    _ => false
+    RAtomic | RCall | RCallRef | RGetField | RGlobalGet | RListGet | RListLen | RListPush | RMakeList | RMakeRec | RMemAccess | RNumIntr | RPrimOp | RRawOp | RRel | RSimd => ""
+    RDeliver => if r.dvOp == "retag" || r.dvOp is DWiden { "" } else { "is a conversion no unit can use" }
+    RStrOp => if r.soHoles.length == 0 { "" } else { "joins an integer to a string, which no unit can" }
+    _ => "is an operation no unit can use"
   }
 }
 
-// `rhsBare` for a statement.
-function nodeBare(n: IrNode): boolean {
+// `rhsNotBare` for a statement.
+function nodeNotBare(n: IrNode): string {
   return match n {
-    SLet => rhsBare(n.lRhs)
-    SEffect => rhsBare(n.efRhs)
-    SArmSite | SArmWrite | SForIn | SIntSwitch => false
-    _ => true
+    SLet => rhsNotBare(n.lRhs)
+    SEffect => rhsNotBare(n.efRhs)
+    SArmSite | SArmWrite | SForIn | SIntSwitch => "is an operation no unit can use"
+    SAssign | SBlock | SBoundsCheck | SBr | SDrop | SGlobalSet | SIf | SListSet | SLoop | SRawOp | SReturn | SSetField | STrap => ""
   }
 }
 
@@ -208,14 +221,15 @@ function nodeBare(n: IrNode): boolean {
 export function unitCode(f: IrFn): UnitCode {
   const out: UnitCode = { ucWhy: "", ucCode: [], ucRefs: [] }
   for n, i in f.irNodes {
-    if !nodeBare(n) {
-      out.ucWhy = "node \{i} is an operation no unit can use"
+    const why = nodeNotBare(n)
+    if why != "" {
+      out.ucWhy = "node " + i32ToStr(i) + " " + why
       return out
     }
   }
   irUnitPasses(f, repMint({ nvNever: true }))
   const v = irVerify(f)
-  out.ucWhy = if v.vfRule != 0 { "rule \{v.vfRule} at node \{v.vfNode}: \{v.vfMsg}" } else { irLowerThunk(f, out.ucCode) }
+  out.ucWhy = if v.vfRule == 0 { irLowerThunk(f, out.ucCode) } else { "rule " + i32ToStr(v.vfRule) + " at node " + i32ToStr(v.vfNode) + ": " + v.vfMsg }
   // A writer that misses something only a whole program reserves says so here.
   if emitFailed && out.ucWhy == "" { out.ucWhy = emitErr }
   emitFailed = false

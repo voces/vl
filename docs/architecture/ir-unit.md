@@ -25,7 +25,7 @@ the size at its start.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes, with no type (`vTy` -1)
    and no syntax node (-1).
 5. `unitCode` refuses a unit with an operation the lowering can't write without a syntax node
-   (`rhsBare`, `nodeBare`). It then runs the passes every function gets
+   (`rhsNotBare`, `nodeNotBare`). It then runs the passes every function gets
    (`compiler/ir_passes.vl:irUnitPasses`), the verifier ([`ir-verify`](ir-verify.md)) and the
    lowering, and answers the code entry and the indexes in it, or why the unit is broken.
 6. `unitTypes` and `unitHelpers` give the module's heap types and the helpers its code calls. The
@@ -65,8 +65,8 @@ compiles programs first and compares the unit after them with a fresh one.
 ## Status and gaps
 
 - The lowering's own files still import the checker and the emitter, so both stay linked in.
-- `rhsBare` leaves out every map, closure, `==` and print operation, a string literal, and an integer
-  in a string's hole. A producer writes them as raw operations, or widens the list with a test.
+- `rhsNotBare` refuses every map, closure, `==` and print operation, a string literal, and an
+  integer in a string's hole. A producer writes them as raw operations, or widens the list with a test.
 - A `u8[]` is held on the runtime's own types (`runtimeType`). A list of `i8`, `i16`, atoms or
   `boolean | null` is refused.
 - `%` over floats and a string made from bytes are refused: their helpers are reserved by a scan of a
