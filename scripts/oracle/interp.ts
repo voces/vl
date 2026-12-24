@@ -1652,7 +1652,8 @@ export class Interp {
         // An `is` over an empty map, at any depth, reads the type it was built at (ruling 4.4).
         if (exact && v.m.size === 0 && builtAt.has(v)) {
           const bt = builtAt.get(v)!;
-          try { return this.canonTy(bt.t, bt.env) === this.canonTy(t, env); } catch { /* by value */ }
+          const b = this.resolve(bt.t, bt.env);
+          if (b.k === "map") return this.canonTy(b.key, bt.env) === this.canonTy(t.key, env) && (this.subTy(t.val, env, b.val, bt.env) || this.subTy(b.val, bt.env, t.val, env));
         }
         return [...v.m.values()].every(([k, x]) => this.fits(k, t.key, env, memo, exact) && this.fits(x, t.val, env, memo, exact));
       case "rec": {
@@ -1885,20 +1886,22 @@ export class Interp {
 
   // Whether every value of `a` is a value of `b`: a literal type or a union of them by its
   // members, a record by its fields (width), anything else by its canonical spelling.
-  subTy(a: Ty, ea: Env, b: Ty, eb: Env, depth = 0): boolean {
-    if (depth > 8) return false;
+  subTy(a: Ty, ea: Env, b: Ty, eb: Env, open: [Ty, Ty][] = []): boolean {
     let ra: Ty, rb: Ty;
     try { ra = this.resolve(a, ea); rb = this.resolve(b, eb); } catch { return false; }
     try { if (this.canonTy(ra, ea) === this.canonTy(rb, eb)) return true; } catch { /* by shape */ }
-    if (ra.k === "union") return ra.arms.every((x) => this.subTy(x, ea, rb, eb, depth + 1));
+    // A recursive type meets its own pair again: the pair being judged is assumed.
+    if (open.length > 40 || open.some(([x, y]) => x === ra && y === rb)) return true;
+    if (ra.k === "union") return ra.arms.every((x) => this.subTy(x, ea, rb, eb, [...open, [ra, rb]]));
     if (ra.k === "lit") {
       if (typeof ra.v !== "bigint") return this.fits(ra.v, rb, eb);
       try { return this.fits(this.convert(new Lit(ra.v, null, 0), rb, eb), rb, eb); } catch { return false; }
     }
-    if (rb.k === "union") return rb.arms.some((y) => this.subTy(ra, ea, y, eb, depth + 1));
-    if (ra.k === "list" && rb.k === "list") return this.subTy(ra.el, ea, rb.el, eb, depth + 1);
+    if (rb.k === "union") return rb.arms.some((y) => this.subTy(ra, ea, y, eb, [...open, [ra, rb]]));
+    if (ra.k === "list" && rb.k === "list") return this.subTy(ra.el, ea, rb.el, eb, [...open, [ra, rb]]);
+    if (ra.k === "map" && rb.k === "map") return this.canonTy(ra.key, ea) === this.canonTy(rb.key, eb) && this.subTy(ra.val, ea, rb.val, eb, [...open, [ra, rb]]);
     if (ra.k === "rec" && rb.k === "rec") {
-      return rb.fields.every((g) => { const f = ra.fields.find((x) => x.name === g.name); return f ? this.subTy(f.ty, ea, g.ty, eb, depth + 1) : g.opt; });
+      return rb.fields.every((g) => { const f = ra.fields.find((x) => x.name === g.name); return f ? this.subTy(f.ty, ea, g.ty, eb, [...open, [ra, rb]]) : g.opt; });
     }
     if (rb.k === "name" && ra.k === "null") return false;
     return false;
