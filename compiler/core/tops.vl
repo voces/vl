@@ -21,9 +21,19 @@ import {
 import { OImm, OStr } from "../ir"
 import { isRun, namedTree } from "./consts"
 import { Answer, AnswerKind, Known, Module, Signature, startOf } from "./record"
-import { BOOL, NEVER, STR, UNASKED, VOID } from "./table"
+import {
+  BOOL,
+  I16,
+  NEVER,
+  STR,
+  Types,
+  U8,
+  UNASKED,
+  VOID,
+  typeAt as typeNode,
+} from "./table"
 import { typeOfAnnotation, typeOfResult } from "./annotations"
-import { shapeOf } from "./shapes"
+import { shapeOf, structure } from "./shapes"
 import {
   Value,
   Walk,
@@ -146,7 +156,7 @@ function written(w: Walk, node: i32, result: boolean): i32 {
   const t = if result { typeOfResult(w.ts, node, scope) } else { typeOfAnnotation(w.ts, node, scope) }
   for p in problems { fault(w, "annotation", node, [], p.text) }
   if problems.length > 0 || t == UNASKED { return NEVER }
-  if !isBuilt(shapeOf(w.ts, t)) {
+  if !isBuilt(w.ts, shapeOf(w.ts, t), []) {
     fault(w, "unbuilt", node, [], "a value of this type")
     return NEVER
   }
@@ -162,15 +172,14 @@ function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
   const params: i32[] = []
   const names: string[] = []
   const defaults: i32[] = []
+  let rest = false
   for p in d.fnParams {
     const q = nodeAt(p)
-    if !(q is Param) || q.parRest != 0 {
-      fault(w, "unbuilt", at, [], "a parameter that takes the rest")
-      return null
-    }
+    if !(q is Param) { return null }
+    if q.parRest != 0 { rest = true }
     const ty = if q.parType < 0 { -1 } else { typeAt(w, q.parType) }
     if q.parDefault < 0 {
-      if defaults.length > 0 && defaults[defaults.length - 1] >= 0 {
+      if !rest && defaults.length > 0 && defaults[defaults.length - 1] >= 0 {
         fault(w, "default last", p, [], "")
       }
     } else if ty < 0 {
@@ -192,13 +201,29 @@ function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
     result: if d.fnRet >= 0 { written(w, d.fnRet, true) } else if nothing { VOID } else { -1 },
     names,
     defaults,
+    rest,
     self: names.length > 0 && names[0] == "self",
   }
 }
 
-// Whether the walk can hold a value of shape `t`.
-function isBuilt(t: i32): boolean {
-  return isNum(t) || t == BOOL || t == STR || t == VOID || t == NEVER
+// Whether the walk can hold a value of shape `t`, a part of each of `open`.
+function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
+  if isNum(t)
+    || t == BOOL
+    || t == STR
+    || t == VOID
+    || t == NEVER
+    || open.includes(t) {
+    return true
+  }
+  const n = typeNode(ts, structure(ts, t))
+  if n.form != "list" && n.form != "record" { return false }
+  const inner = open.concat([t])
+  return n.kids.every((k) => {
+    const s = shapeOf(ts, k)
+    return s >= U8 && s <= I16 && n.form == "list"
+      || s != VOID && s != NEVER && isBuilt(ts, s, inner)
+  })
 }
 
 function returnsIn(node: i32): boolean {

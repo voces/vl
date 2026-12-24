@@ -3,8 +3,9 @@
 [Architecture](../README.md) › `core`
 
 **Status:** partial. `compiler/core/` decides types and storage, and [its walk](walk.md) reads them
-for programs of one module. Only the tooling compiler (`compiler/entry_tooling.vl`, through
-`compiler/core_build.vl`) holds it, and a compile uses it only when `VL_CORE=new` asks for it.
+for programs of one module, with [lists and records](containers.md). Only the tooling compiler
+(`compiler/entry_tooling.vl`, through `compiler/core_build.vl`) holds it, and a compile uses it only
+when `VL_CORE=new` asks for it.
 
 **Invariant.** What a type is, what fits where and what a join gives are functions of the types
 alone; only the table closed after the last module says how a slot is stored. A module's answers
@@ -107,7 +108,8 @@ that may reach it, so only a slot that is given the whole tested value says it f
 type carries no sign of the test, so every part counts as given to such a slot, and a function
 inside counts as called with what its new type takes. `putInto` also keeps the place of a `guarded`
 delivery, unless one member of the slot takes whatever the value's own type may hold. Slots are
-known by type, so a write to another object of that type is refused too. A record is filed under a
+known by type, so a write to another object of that type is refused too. A value of the very type
+that the part holds breaks nothing, whatever the slot says of it. A record is filed under a
 member that takes its own type unguarded where there is one, or a test looks at the value whatever
 member it is filed under.
 
@@ -165,8 +167,8 @@ slot its values are read into is given too, and a record brings the slots inside
 - **An importer can be refused without need.** Slots are known by the shape of their type, so two
   lists of one shape count as one, also where they never meet.
 - **The order of modules shows nowhere.** Arms and layouts are in the order of their content.
-- **Checking can't reach the layouts.** Only `storage.vl` reads the closed table, and no other
-  file of the core imports it.
+- **Checking can't reach the layouts.** Only `storage.vl` reads the closed table. The walk uses it for
+  its log alone, and the table is closed when the walk is over.
 - **The key of a kept answer** is `typeKey`, which is equal for equal types in any program and
   whatever order the files are read in.
 
@@ -188,7 +190,7 @@ slot its values are read into is given too, and a record brings the slots inside
 
 ## Gaps
 
-- The [walk](walk.md) takes no program with a slot yet, so nothing asks `putInto` or `brokenBy`.
+- The [walk](walk.md) takes one module, so `brokenBy` is asked of the whole program's logs at once.
 - `storedApart` refuses the shared records that today's emitter stores in two ways, which
   [T4.5](../../spec/records.md#t4-5) allows.
 - The sets of arms a join of large recursive families meets are finite, but nothing bounds their

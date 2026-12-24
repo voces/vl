@@ -1,0 +1,179 @@
+// The functions that read and write one part of a record or a list that has one of several layouts: a
+// slot of type `K` that also gets records with more fields, or lists of them. Each tests which layout
+// its argument has, so that a new layout changes these functions and not the code that calls them.
+
+import {
+  IrFn,
+  IrNode,
+  Opnd,
+  RawOp,
+  Rhs,
+  irNodeNew,
+  irVarNew,
+  ovOf,
+  sIf,
+} from "../ir"
+import { unitNew } from "../ir_unit"
+
+// What a function does with field `name` of a record, or with an element of a list.
+export type PartOp = "read"
+  | "write"
+  | "at"
+  | "setAt"
+  | "size"
+  | "append"
+  | "cut"
+
+// One layout: its rep and heap type, where the field is in it, the rep of the field or an element
+// there, that rep's heap type or -1, and the numbers it is converted between, or [] where it is not.
+export type Way = {
+  rep: i32,
+  heap: i32,
+  at: i32,
+  part: i32,
+  partHeap: i32,
+  widen: i32[],
+}
+
+// The reps of no result, a number and a test.
+export type Plain = { none: i32, int: i32, bool: i32 }
+
+type Making = { f: IrFn, at: i32[], plain: Plain }
+
+function stmt(m: Making, n: IrNode) {
+  m.at.push(irNodeNew(m.f, n, -1, m.plain.bool, -1))
+}
+
+function let_(m: Making, rep: i32, r: Rhs): Opnd {
+  const t = irVarNew(m.f, rep, -1, "temp", -1)
+  m.at.push(irNodeNew(m.f, { lDst: t, lRhs: r }, -1, rep, -1))
+  return ovOf(t)
+}
+
+function raw(m: Making, op: RawOp, rep: i32, heap: i32, o: Opnd): Opnd {
+  return let_(m, rep, { rwOp: op, rwHeap: heap, rwArgs: [o], rwImm: 0 })
+}
+
+function param(m: Making, rep: i32): Opnd {
+  const at = m.f.irParams.length
+  m.f.irParams.push(at)
+  return ovOf(irVarNew(m.f, rep, -1, "param", at))
+}
+
+// A part of rep `w.part`, as the function gives it, at rep `to`.
+function given(m: Making, w: Way, to: i32, x: Opnd): Opnd {
+  if w.widen.length == 2 {
+    return let_(
+      m,
+      to,
+      {
+        dvV: x,
+        dvOp: { dwSrc: w.widen[0], dwDst: w.widen[1], dwBack: false },
+      },
+    )
+  }
+  return if w.part == to { x } else { let_(m, to, { dvV: x, dvOp: "retag" }) }
+}
+
+// Parameter `x`, of rep `from`, as this layout stores it. The write of a value that it can't take is
+// refused before any code is written.
+function taken(m: Making, w: Way, from: i32, x: Opnd): Opnd | null {
+  if w.part == from { return x }
+  return if w.partHeap == -1 { null } else { raw(m, "ref.cast", w.part, w.partHeap, x) }
+}
+
+// The function `name` that does `op` with a value of rep `rec` that has one of `ways`, whose part is
+// taken and given at rep `part`.
+export function partFunction(
+  name: string,
+  op: PartOp,
+  rec: i32,
+  part: i32,
+  ways: Way[],
+  plain: Plain,
+): IrFn {
+  const result = match op {
+    "read" | "at" => part
+    "write" | "setAt" | "cut" => plain.none
+    "size" | "append" => plain.int
+  }
+  const f = unitNew(name, result)
+  const m: Making = { f, at: [], plain }
+  const v = param(m, rec)
+  const ix = if op == "at" || op == "setAt" || op == "cut" { param(m, plain.int) } else { v }
+  const to = if op == "write" || op == "setAt" || op == "append" { param(m, part) } else { v }
+  const back = (o: Opnd) => { stmt(m, { rtHas: true, rtV: o }) }
+  for w, i in ways {
+    const last = i == ways.length - 1
+    const outer = m.at
+    const test = if last { v } else { raw(m, "ref.test", plain.bool, w.heap, v) }
+    if !last { m.at = [] }
+    let own = raw(m, "ref.cast", w.rep, w.heap, v)
+    if op != "read" && op != "write" && op != "size" {
+      // These take the list in a variable.
+      const o = irVarNew(f, w.rep, -1, "local", -1)
+      stmt(m, { asDst: o, asSrc: own })
+      own = ovOf(o)
+    }
+    if op == "read" {
+      const x = let_(
+        m,
+        w.part,
+        {
+          gfV: own,
+          gfIx: w.at,
+          gfAt: -1,
+          gfStored: false,
+          gfStr: false,
+          gfShared: false,
+        },
+      )
+      back(given(m, w, part, x))
+    } else if op == "at" {
+      stmt(m, { bcV: own, bcIx: ix })
+      const x = let_(
+        m,
+        w.part,
+        {
+          lgV: own,
+          lgIx: ix,
+          lgAt: -1,
+          lgStored: false,
+          lgAgain: false,
+          lgProven: false,
+          lgSlots: -1,
+        },
+      )
+      back(given(m, w, part, x))
+    } else if op == "size" {
+      back(let_(m, plain.int, { llV: own, llAt: -1 }))
+    } else if op == "cut" {
+      stmt(m, { efRhs: { lkV: own, lkN: ix, lkRow: -1 } })
+      stmt(m, { rtHas: false, rtV: v })
+    } else {
+      const x = taken(m, w, part, to)
+      if x == null {
+        stmt(m, { tpWhy: 0 })
+      } else if op == "append" {
+        back(let_(m, plain.int, { lpV: own, lpX: x, lpRow: -1, lpAt: -1 }))
+      } else if op == "write" {
+        stmt(m, { sfV: own, sfIx: w.at, sfSrc: x, sfPark: false })
+        stmt(m, { rtHas: false, rtV: v })
+      } else {
+        const y = irVarNew(f, w.part, -1, "local", -1)
+        stmt(m, { asDst: y, asSrc: x })
+        stmt(m, { bcV: own, bcIx: ix })
+        stmt(m, { lsV: own, lsIx: ix, lsSrc: ovOf(y), lsProven: false })
+        stmt(m, { rtHas: false, rtV: v })
+      }
+    }
+    if !last {
+      const then = m.at
+      m.at = outer
+      stmt(m, sIf(test, then, [], -1, false))
+    }
+  }
+  stmt(m, { tpWhy: 0 })
+  f.irBody = m.at
+  return f
+}

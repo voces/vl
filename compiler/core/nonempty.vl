@@ -1,0 +1,85 @@
+// Which lists the code around a `pop()` shows to hold something (N3.5). A fact names a place and holds
+// in the block it stands in, until anything may take an element out of a list or put another list in a
+// place: `Builder.cuts` counts those.
+
+import { BinExpr, Call, Ident, Member, NumLit, P, Paren, nodeAt } from "../ast"
+import { some } from "std:array"
+import { intText } from "./table"
+import { Value, Walk, bindingOf } from "./values"
+
+// The name of the place that `node` reads, or "" where it isn't a variable or a field of one.
+function placeAt(w: Walk, node: i32): string {
+  const n = nodeAt(node)
+  if n is Paren { return placeAt(w, n.parInner) }
+  if n is Ident {
+    const b = bindingOf(w, n.identName)
+    return if b == null { "" } else { intText(b.slot) }
+  }
+  if !(n is Member) { return "" }
+  const of = placeAt(w, n.memObj)
+  return if of == "" { "" } else { of + "." + n.memProp }
+}
+
+// Notes that the list at place `node` holds something.
+function filled(w: Walk, node: i32) {
+  const at = placeAt(w, node)
+  if at != "" { w.full.push({ at, cuts: w.b.cuts }) }
+}
+
+// Runs `walk`, the walk of statement `node`. After a `push` of a value, the list holds something, unless an
+// argument put another list in the place that is named.
+export function asStatement(w: Walk, node: i32, walk: () => Value): Value {
+  const n = nodeAt(node)
+  const f = if n is Call && n.callFn >= 0 && n.callFn < P.nodes.length { nodeAt(n.callFn) } else { null }
+  const at = if f is Member { nodeAt(f.memObj) } else { null }
+  const b = if at is Ident { bindingOf(w, at.identName) } else { null }
+  const writes = if b == null { 0 } else { b.writes }
+  const cuts = w.b.cuts
+  const v = walk()
+  const same_ = if b == null { w.b.cuts == cuts } else { b.writes == writes }
+  if f is Member && w.pushed == node && same_ { filled(w, f.memObj) }
+  return v
+}
+
+// Whether the list at place `node` is known to hold something.
+export function isFilled(w: Walk, node: i32): boolean {
+  const at = placeAt(w, node)
+  return at != "" && w.full.some((f) => f.at == at && f.cuts == w.b.cuts)
+}
+
+// Notes what test `node` shows in the block it guards.
+export function tested(w: Walk, node: i32) {
+  const n = nodeAt(node)
+  if n is Paren { tested(w, n.parInner) }
+  if !(n is BinExpr) { return }
+  const a = lengthIn(n.binLeft)
+  const b = lengthIn(n.binRight)
+  if a >= 0 && (n.binOp == ">" || n.binOp == "!=") && isNumber(n.binRight, "0")
+    || a >= 0 && n.binOp == ">=" && isNumber(n.binRight, "1") {
+    filled(w, a)
+  } else if b >= 0 && (n.binOp == "<" || n.binOp == "!=") && isNumber(n.binLeft, "0")
+    || b >= 0 && n.binOp == "<=" && isNumber(n.binLeft, "1") {
+    filled(w, b)
+  }
+}
+
+// The place whose length `node` reads, or -1.
+function lengthIn(node: i32): i32 {
+  const n = nodeAt(node)
+  if n is Member && n.memProp == "length" { return n.memObj }
+  return if n is Paren { lengthIn(n.parInner) } else { -1 }
+}
+
+function isNumber(node: i32, text: string): boolean {
+  const n = nodeAt(node)
+  return n is NumLit && n.numText == text
+}
+
+// Runs `turn`, the walk of a loop's body. What is known before the loop holds in it, and after, only
+// where no turn ends it.
+export function inTurns(w: Walk, turn: () => void) {
+  const cuts = w.b.cuts
+  w.b.cuts += 1
+  turn()
+  if w.b.cuts == cuts + 1 { w.b.cuts = cuts }
+}
