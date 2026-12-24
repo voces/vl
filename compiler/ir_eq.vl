@@ -3,6 +3,7 @@
 // (`eqPairPlan`) over operands, list elements, record fields and union members; a compare of a
 // pair it declines is refused.
 import { elabFnSetIsPassing } from "./emit_elab"
+import { repStoreBack, repStoreHeap } from "./ir_rep_store"
 import { boxRowsOf } from "./emit_variant_sig"
 import { sFieldIndex } from "./emit_struct_order"
 import { unionTyOfRecv } from "./emit_obj_lit_fits"
@@ -82,6 +83,7 @@ import {
   LBK_STR_LIST,
   LBK_U8_LIST,
   LBK_V128_LIST,
+  ba8Ty,
   cloStructIdx,
   gHelpSvMk,
   gHelpSvSync,
@@ -335,9 +337,27 @@ export function eqRepIsStr(e: i32): boolean {
 
 // The legacy list kind (`LBK_*`) list rep `l` is stored at, or -1.
 export function eqRepKind(l: i32): i32 {
+  if repStoreBack(l) >= 0 { return storedListKind(l) }
   const d = repOfTy(repTyOf(l))
   if d.rdKind == null || d.rdNul != 0 { return -1 }
   return eqListKindOfListRep(d.rdKind)
+}
+
+// `eqRepKind` of a list whose rep names its own storage: its element's number, or a reference where the
+// element names its heap.
+function storedListKind(l: i32): i32 {
+  const n = repNodeAt(l)
+  return match if n is RList { repPrim(n.rlsElem) } else { null } {
+    "i32" | "bool" => LBK_I32_LIST
+    "i64" => LBK_I64_LIST
+    "f32" => LBK_F32_LIST
+    "f64" => LBK_F64_LIST
+    "v128" => LBK_V128_LIST
+    // Only the runtime's own `u8[]` reads as packed (`pkRowOfBack`).
+    "u8" => if repStoreBack(l) == ba8Ty() { LBK_U8_LIST } else { -1 }
+    "str" => LBK_REF
+    "null" | null => if n is RList && repStoreHeap(n.rlsElem) != -1 { LBK_REF } else { -1 }
+  }
 }
 
 // The slot list rep `l` is stored at: a ref list's wrapper row, a packed list's packed row, or 0
@@ -776,6 +796,9 @@ export function eqRepWrapIdx(l: i32): i32 {
 // is not filed). A `u8[]` is at its packed row.
 export function listRepHeaps(l: i32): i32[] {
   const k = eqRepKind(l)
+  if repStoreBack(l) >= 0 {
+    return if k < 0 { [] } else { [repStoreHeap(l), repStoreBack(l)] }
+  }
   let slot = 0
   if k == LBK_REF {
     slot = eqRepSlot(l)
