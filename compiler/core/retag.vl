@@ -7,6 +7,7 @@ import {
   IrNode,
   OVar,
   Opnd,
+  Rhs,
   SArmSite,
   SArmWrite,
   SAssign,
@@ -33,22 +34,30 @@ import {
 } from "../ir"
 
 // The nodes that are added to `f` before and after each of its own. `defs` has the node that gives
-// each temp its value.
+// each temp its value, and `instead` the nodes that stand for one, or none.
 export type Steps = {
   f: IrFn,
   defs: {[i32]: i32},
   before: {[i32]: i32[]},
   after: {[i32]: i32[]},
+  instead: {[i32]: i32[]},
 }
 
 export function newSteps(f: IrFn): Steps {
-  return { f, defs: Map(), before: Map(), after: Map() }
+  return { f, defs: Map(), before: Map(), after: Map(), instead: Map() }
 }
 
 function add(s: Steps, n: IrNode, rep: i32, at: {[i32]: i32[]}, node: i32) {
   const id = irNodeNew(s.f, n, -1, rep, -1)
   const had = at[node]
   if had == null { at[node] = [id] } else { had.push(id) }
+}
+
+// What `r`, computed right before node `node`, gives at rep `rep`.
+export function addBefore(s: Steps, r: Rhs, rep: i32, node: i32): Opnd {
+  const t = irVarNew(s.f, rep, -1, "temp", -1)
+  add(s, { lDst: t, lRhs: r }, rep, s.before, node)
+  return ovOf(t)
 }
 
 // `o`, which node `node` reads where a value of rep `rep` goes.
@@ -81,7 +90,7 @@ export function atRep(s: Steps, o: Opnd, rep: i32, node: i32): Opnd {
 
 // Puts the added nodes in the bodies they belong to.
 export function placeSteps(s: Steps) {
-  if s.before.length + s.after.length == 0 { return }
+  if s.before.length + s.after.length + s.instead.length == 0 { return }
   const f = s.f
   f.irBody = withSteps(s, f.irBody)
   for n, id in f.irNodes {
@@ -113,6 +122,11 @@ export function placeSteps(s: Steps) {
 function withSteps(s: Steps, body: i32[]): i32[] {
   const out: i32[] = []
   for id in body {
+    const other = s.instead[id]
+    if other != null {
+      for x in withSteps(s, other) { out.push(x) }
+      continue
+    }
     const before = s.before[id] ?? []
     // A bounds check stays right before the access that it guards.
     const last = if out.length > 0 { out[out.length - 1] } else { -1 }

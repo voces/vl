@@ -12,6 +12,7 @@ import { startsWith } from "std:str"
 import { isNumber, kindOf } from "./fits"
 import { membersOf, shapeOf, unionOf } from "./shapes"
 import { deliver } from "./deliver"
+import { settled } from "./made"
 import {
   F64,
   I64,
@@ -189,6 +190,14 @@ export function given(x: Opens, t: i32): i32 {
   return withOpens(x, t, names, to)
 }
 
+// The type that uses gave `t` where it is itself an open part, or `t`.
+export function givenSoFar(x: Opens, t: i32): i32 {
+  const o = x.all[t]
+  if o == null { return t }
+  const root = rootOf(x, o)
+  return if root.ty < 0 { root.name } else { root.ty }
+}
+
 // `t`, a type out of another instance, with open parts that belong to this one: `key` says where it
 // came in.
 export function adopted(x: Opens, t: i32, key: string, of: OpenOf): i32 {
@@ -256,6 +265,14 @@ export function resultAt(x: Opens, t: i32, c: Carried, key: string): i32 {
   return withOpens(x, t, names, to)
 }
 
+// `t`, the result of an instance that makes it for a place of type `to`, with the names that `to` has for the
+// parts that are open in both.
+export function namedAs(x: Opens, t: i32, to: i32): i32 {
+  const theirs = openIn(x, t)
+  const ours = openIn(x, to)
+  return if theirs.length == ours.length { withOpens(x, t, theirs, ours) } else { to }
+}
+
 // The part that stands for `o` and all it has met.
 function rootOf(x: Opens, o: OpenType): OpenType {
   let r = o
@@ -308,15 +325,18 @@ function rankOf(by: OpenBy): i32 {
 
 // Open part `name` holds a `t`. A place that the whole list goes to decides, then what is written to
 // it, then a number written out, which takes the type of whatever is beside it. Two parts that meet
-// are one from then on.
-export function rise(x: Opens, name: i32, t: i32, by: OpenBy) {
+// are one from then on. A numeral in `t` is a number written out.
+export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
+  const by: OpenBy = if how != "view" && kindOf(x.ts, t).form == "numeral" { "number" } else { how }
   const at = x.all[name]
-  if at == null { return }
+  if at == null || at.home == "" { return }
   const o = rootOf(x, at)
   // Once its module is closed, only the walk that it belongs to gives a part its type.
   const own = o.of != "module" && o.owner == ownerOf(x.i)
   if o.home != "" && o.home != x.open && !own { return }
   const met = x.all[slotType(x.ts, t)]
+  // What a caller named by its place is any caller's: it says nothing here.
+  if met != null && met.home == "" { return }
   const other = if met == null { null } else { rootOf(x, met) }
   if other != null && by != "view" {
     if other === o { return }
@@ -332,7 +352,8 @@ export function rise(x: Opens, name: i32, t: i32, by: OpenBy) {
     if ty >= 0 { rise(x, other.name, ty, was) }
     return
   }
-  const to = given(x, slotType(x.ts, t))
+  const parts = given(x, slotType(x.ts, t))
+  const to = settled(x.ts, parts)
   if to == o.name
     || x.all.has(to)
     || to == NEVER
@@ -347,9 +368,10 @@ export function rise(x: Opens, name: i32, t: i32, by: OpenBy) {
   }
   if o.ty >= 0 {
     if isOpen(x, o.ty) || isOpen(x, to) {
-      meetOpens(x, o.ty, to, by)
+      meetOpens(x, o.ty, parts, by)
       if shapeOf(x.ts, given(x, o.ty)) == shapeOf(x.ts, given(x, to)) { return }
     }
+    const has = given(x, o.ty)
     const old = rankOf(o.by)
     const now = rankOf(by)
     const takes = (a: i32, b: i32) => deliver(x.ts, a, b, false).how != "refused"
@@ -357,10 +379,10 @@ export function rise(x: Opens, name: i32, t: i32, by: OpenBy) {
       // A number written out raises the type of the numbers put there before it, as it would first.
       const up = by == "number" && o.by == "write"
       if !up
-        || !isNumber(shapeOf(x.ts, o.ty))
+        || !isNumber(shapeOf(x.ts, has))
         || !isNumber(shapeOf(x.ts, to))
-        || takes(to, o.ty)
-        || !takes(o.ty, to) {
+        || takes(to, has)
+        || !takes(has, to) {
         return
       }
       o.ty = to
@@ -375,15 +397,15 @@ export function rise(x: Opens, name: i32, t: i32, by: OpenBy) {
         noteRise(x, o)
         return
       }
-      if by == "place" || by == "view" || takes(to, o.ty) || !takes(o.ty, to) {
+      if by == "place" || by == "view" || takes(to, has) || !takes(has, to) {
         return
       }
     } else if o.by == "number" && by == "write" {
-      if takes(to, o.ty) {
+      if takes(to, has) {
         o.by = by
         return
       }
-      if !isNumber(shapeOf(x.ts, to)) && !takes(o.ty, to) { return }
+      if !isNumber(shapeOf(x.ts, to)) && !takes(has, to) { return }
     }
   }
   o.ty = to

@@ -1,6 +1,7 @@
 // A build after another: an instance or a module whose text is the same, and whose questions have
 // the answers they had, is taken from the build before and not walked.
 
+import { boundsText, signatureAt } from "./generics"
 import { LetDecl, i32ToStr, nodeAt } from "../ast"
 import { OImm, OStr, Opnd } from "../ir"
 import { typeOfDecl } from "./annotations"
@@ -113,7 +114,7 @@ function take(
   let k = 0
   while k < olds.length {
     for _key, q in olds[k].asks {
-      const at = q.at
+      const at = q.whom
       if q.about == "right" || q.about == "code" { continue }
       if at != null && at.home == m.key {
         if whole || inside.has(at.key) { continue }
@@ -147,7 +148,7 @@ function take(
   const stands = olds.every((o) => {
     let same = true
     for _key, q in o.asks {
-      const own = whole && q.at != null && q.at.home == m.key
+      const own = whole && q.whom != null && q.whom.home == m.key
       if q.about == "right" && !own && answerNow(run, q) != q.says {
         same = false
       }
@@ -248,7 +249,12 @@ function instanceNow(run: Run, p: Place): Instance | null {
   if m == null || p.name == "" { return null }
   const a = answerOf(newWalk(run, asideOf(m)), m, p.name)
   if a.cell != null { return if a.cell.key == p.key { a.cell } else { null } }
-  const s = a.sig
+  const h = if a.sig == null { null } else { a.sig.holes }
+  if (if h == null { 0 } else { h.names.length }) != p.args.length {
+    return null
+  }
+  for t in p.args { noteSlots(run.ts, run.opens, t) }
+  const s = if h == null { a.sig } else { signatureAt(newWalk(run, asideOf(m)), a, p.args, a.node) }
   if s == null || s.params.length != p.params.length { return null }
   for t in p.params { noteSlots(run.ts, run.opens, t) }
   if p.asked >= 0 { noteSlots(run.ts, run.opens, p.asked) }
@@ -259,6 +265,7 @@ function instanceNow(run: Run, p: Place): Instance | null {
     p.name,
     a.node,
     p.params,
+    p.args,
     s.result,
     p.asked,
     p.small,
@@ -267,7 +274,7 @@ function instanceNow(run: Run, p: Place): Instance | null {
 
 // The answer to `q` in this build, as text.
 function answerNow(run: Run, q: Ask): string {
-  const old = q.at
+  const old = q.whom
   if old != null {
     const i = instanceNow(run, old)
     if i == null { return "none" }
@@ -315,6 +322,7 @@ function textOf(run: Run, a: Answer): string {
   let s = a.means + " " + a.home.key + "#" + a.name
   const g = a.sig
   if g != null {
+    s = s + boundsText(newWalk(run, asideOf(a.home)), a)
     if g.self { s = s + " self" }
     for p, k in g.params {
       s = s + "," + g.names[k] + ":" + typeText(run.ts, p)
