@@ -64,7 +64,7 @@ loads.
 | `1` | your program failed: a compile diagnostic, a runtime trap, a failing test, `fmt --check` drift |
 | `2` | usage: an unparseable command line, an unreadable input, an unknown flag |
 | `3` | `vl fmt` only: an internal formatter bug (the formatted output failed to re-parse) |
-| `70` | the compiler itself crashed; this is a vl bug, not your program's |
+| `70` | a vl bug, not your program's: the compiler crashed, refused a program `vl check` accepts, or wrote a module the engine refuses |
 
 A wasm trap looks the same whichever module raised it, so a crash inside the compiler could
 look like your own out-of-range index. Exit `70` and a banner say which it is:

@@ -525,8 +525,6 @@ Every command exits 70 when the compiler itself trapped, emitted a module the en
 refuses as invalid, or refused a program after `vl check` accepted it ([D2.4](#d2-4)). Each is a
 compiler defect.
 
-> Status: partial: a refusal after `vl check` accepted the program exits 1, not 70.
-
 <a id="d5-2"></a>**D5.2** A program that calls `exit(code)` from `std:process` ends at once, and `vl run`
 exits with `code`. Output printed before the call is kept. When sending its held output fails,
 the program exits with the failure's code instead ([std.md §STD3.6](std.md#std3-6)).
