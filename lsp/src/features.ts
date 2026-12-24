@@ -23,6 +23,7 @@ import {
   stdExportSurfaces,
   wordAt,
 } from "./editorText.ts";
+import { expectedCompletions, filledAt, stringAt } from "./expected.ts";
 import { moduleSpecs, type OpenDocument, type SearchHost } from "./exportUsers.ts";
 import { foldingRanges, type VlFoldingKind } from "./folding.ts";
 import {
@@ -474,8 +475,10 @@ const importListAt = (
 /**
  * Completions at `pos`. After a `.`: the receiver's fields, then the UFCS functions it
  * dispatches to (with an import edit when unimported). In an import's braces: what its module
- * exports. In a string or a comment: nothing. Elsewhere: builtins, scope bindings, type names,
- * unimported std exports, keywords and snippets. `stdCache` memoises std surfaces.
+ * exports. In a comment: nothing. In a record literal: the fields it lacks. Elsewhere: the
+ * literals or `match` patterns expected there, which are all a string gets, then builtins, scope
+ * bindings, type names, unimported std exports, keywords and snippets. `stdCache` memoises std
+ * surfaces.
  */
 export const completionsAt = async (
   text: string,
@@ -486,7 +489,8 @@ export const completionsAt = async (
   const { checker, entryKey, reader } = ctx;
   const file = sourceTextOf(text, checker);
   const linePrefix = lineAt(text, pos.line).slice(0, pos.character);
-  if (inPlainText(file.tokens, pos)) return [];
+  const held = stringAt(file.tokens, pos);
+  if (held === undefined && inPlainText(file.tokens, pos)) return [];
   const listed = importListAt(file.imports, file.tokens, pos);
   if (listed !== undefined) {
     const key = checker.resolveSpecifier(listed.path, entryKey);
@@ -494,9 +498,22 @@ export const completionsAt = async (
     for (const spec of listed.specs ?? []) names.delete(spec.name.text);
     return [...names].map((name) => ({ name, kind: "variable" }));
   }
+  const dotted = held === undefined && linePrefix.endsWith(".");
+  // A word being typed is read as it stands, so a keystroke costs no check but the document's.
+  const asWritten = dotted || (held === undefined && wordAt(text, pos) !== undefined);
+  const unread = !asWritten &&
+    await ask(ctx, checker.expectedAt(text, entryKey, reader, 0, 0), undefined) === null;
+  const source = unread ? filledAt(text, pos, held, checker.parses) : text;
+  const expected = dotted ? [] : await expectedCompletions(
+    source === text ? file.tokens : checker.tokens(source),
+    pos,
+    async (at, arg) =>
+      await ask(ctx, checker.expectedAt(source, entryKey, reader, at.line, at.character, arg), undefined) ?? undefined,
+  );
+  if (held !== undefined || expected[0]?.kind === "property") return expected;
   const stdExports = await stdExportSurfaces(checker, reader, reader, stdCache);
 
-  if (linePrefix[linePrefix.length - 1] === ".") {
+  if (dotted) {
     // One source answers both halves: the receiver's fields, then its UFCS functions, over the
     // file's graph plus every std module.
     const probe = ufcsProbeSource(text, file.imports, ufcsProbeModules(stdExports), pos);
@@ -511,7 +528,7 @@ export const completionsAt = async (
 
   const bindings = await ask(
     ctx,
-    checker.scopeAt(text, entryKey, reader, pos.line, pos.character),
+    checker.scopeAt(source, entryKey, reader, pos.line, pos.character),
     [],
   );
   const byName = new Map<string, Completion>();
@@ -521,12 +538,13 @@ export const completionsAt = async (
   for (const c of scopeCompletionsFromBindings(bindings)) byName.set(c.name, c);
   // Type names never take a label a value already holds: at a use site the value is
   // what the author reaches for.
-  const typeNames = await ask(ctx, checker.typeNamesAt(text, entryKey, reader), []);
+  const typeNames = await ask(ctx, checker.typeNamesAt(source, entryKey, reader), []);
   for (const c of typeCompletionsFromWasm(typeNames, (n) => byName.has(n))) {
     byName.set(c.name, c);
   }
   const autoImports = stdAutoImportCompletions(file, stdExports, (name) => byName.has(name));
   return [
+    ...expected,
     ...byName.values(),
     ...autoImports,
     ...keywordCompletions(false),
