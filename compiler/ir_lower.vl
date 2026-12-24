@@ -64,7 +64,6 @@ import {
   EmptyFitArmsPlan,
   GlobalCtx,
   GlobalWriteClass,
-  HT_NONE,
   MISC_MEMORY_COPY,
   MISC_MEMORY_FILL,
   PARTIAL_UNROLL_COPIES,
@@ -794,6 +793,7 @@ import {
   NULL_OWN_ATOM,
   NULL_OWN_BOOL,
   NULL_OWN_BOX,
+  NULL_OWN_NONE,
   NULL_OWN_STR,
   NullRet,
   nulStrReadRecovers,
@@ -1716,10 +1716,10 @@ function tempLocalVeto(v: i32, r: Rhs): boolean {
   if isTemp(v) && isTypedNull(r) && !repIsBoxShaped(lw.irVars[v].vRep) {
     return true
   }
+  if ranNullOf(v, r) >= 0 { return false }
   // A raw heap reference is held at its own heap whatever its type's rep names.
   if tempNulOf(v) == 6 && !(repNodeAt(lw.irVars[v].vRep) is RRaw) {
-    // The null unit has none anywhere; a struct with no interned shape, only where one may wait.
-    if nullUnitCall(r) { return false }
+    // A bare null unit has none anywhere; a struct with no interned shape, only where one may wait.
     return !lw.irFieldsHeld
       || repPrim(lw.irVars[v].vRep) == "null"
       || tempRepValtypeOf(v, r).length == 0
@@ -1727,13 +1727,17 @@ function tempLocalVeto(v: i32, r: Rhs): boolean {
   return tempRepValtypeOf(v, r).length == 0
 }
 
-// Whether `r` calls a function whose result is the null unit: a `nullref`, which a local can hold,
-// where any other null unit is an `i32` or a null reference by its reader.
-function nullUnitCall(r: Rhs): boolean {
-  if !(r is RCall) { return false }
-  const si = irSigOf(lw, r.caCallee)
-  return si >= 0 && repPrim(lw.irSigRet[si]) == "null"
+// The null (`NULL_OWN_*`) temp `v`, defined by `r`, always is though `r` runs code: any value of the
+// null unit, and a null carrying the read it stands for. Its local takes no slot (`RAN_NULL`): the
+// value is dropped there and the reader gets that null, written afresh. -1 for any other.
+function ranNullOf(v: i32, r: Rhs): i32 {
+  if isTypedNull(r) { return -1 }
+  if r is RNullOf { return r.nuOwn }
+  return if repPrim(lw.irVars[v].vRep) == "null" { NULL_OWN_NONE } else { -1 }
 }
+
+// The slot `lwTempSlot` gives such a temp once its value ran.
+const RAN_NULL = 0x40000000
 
 // The local temp `v` would take, else -1.
 function tempSlotFor(v: i32): i32 {
@@ -1774,7 +1778,6 @@ function tempRepValtypeOf(v: i32, r: Rhs): u8[] {
   if v < 0 || v >= lw.irVars.length { return [] }
   const gv = tempGlobalValtype(v, r)
   if gv.length > 0 { return gv }
-  if nullUnitCall(r) { return [HT_NONE] }
   return repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
 }
 
@@ -1809,6 +1812,9 @@ function u8sSame(a: u8[], b: u8[]): boolean {
 
 // Reads temp `v` from its local, which its one read leaves free.
 function tempLocalRead(v: i32) {
+  if tempSlotOf(v) == RAN_NULL {
+    return emitNullOwn(ranNullOf(v, lwTempRhs[v]))
+  }
   fbLocalGet(tempSlotOf(v))
   // Only a nullable reference local is recovered; an atom's `i32` is no reference.
   const vt = if v < lwTempVtOf.length { lwTempVtOf[v] } else { [] }
@@ -1822,11 +1828,16 @@ function tempLocalRead(v: i32) {
 }
 
 // Sets the value just written for temp `v` into its local; false, writing nothing, without one.
-function tempSlotTake(v: i32): boolean { return tempSlotSet(v, tempSlotFor(v)) }
+function tempSlotTake(v: i32): boolean {
+  if !tempNoLocal(v) && ranNullOf(v, lwTempRhs[v]) >= 0 {
+    return tempSlotSet(v, RAN_NULL)
+  }
+  return tempSlotSet(v, tempSlotFor(v))
+}
 
 function tempSlotSet(v: i32, s: i32): boolean {
   if s < 0 { return false }
-  fbLocalSet(s)
+  if s == RAN_NULL { fbDrop() } else { fbLocalSet(s) }
   while lwTempSlot.length <= v { lwTempSlot.push(-1) }
   lwTempSlot[v] = s
   while lwTempDepth.length <= v { lwTempDepth.push(0) }
