@@ -1,6 +1,7 @@
 // The program's file, from the records of its modules: every function gets its number, every type
 // its rep, and today's passes and lowering write each function's code.
 
+import { codeOf, digestOf, forgetOthers } from "./kept"
 import {
   IrFn,
   IrNode,
@@ -80,9 +81,6 @@ import {
   unitLinkRest,
   unitLinkRuntime,
   unitLinkType,
-  unitMake,
-  unitOffer,
-  unitStoreNew,
 } from "../ir_unit_store"
 import { RLayouts, RList, RPrim, RRecord, RepNode } from "../rep_node"
 import { repStoreHeap, repStoreNote } from "../ir_rep_store"
@@ -276,27 +274,27 @@ export function buildProgram(
     kids: Map(),
     parts,
   }
-  const store = unitStoreNew()
+  const k = run.kept
+  k.made = 0
   const made: {[string]: KeptUnit} = Map()
-  const add = (key: string, own: boolean, globals: Global[], make: () => IrFn): string => {
+  const add = (key: string, own: Code | null, make: () => IrFn): string => {
     p.uses = Map()
     p.kin = Map()
     const ir = make()
-    const needs = needsOf(p, key, ir, globals)
-    const u = unitMake(store, ir, needs)
+    const digest = if own == null { key } else { digestOf(ts, k, key, own) }
+    const used = if own == null { [] } else { own.globals }
+    const u = codeOf(k, ir, needsOf(p, ir, digest, used))
     const why = if p.missing != "" { p.missing } else { u.kuWhy }
     if why != "" { return key + ": " + why }
     made[key] = u
-    // A small function's body is copied into the callers that are written after it.
-    if own { unitOffer(store, ir, needs) }
     return ""
   }
   for key, x in parts {
-    const why = add(key, false, [], () => partOf(p, key, x))
+    const why = add(key, null, () => partOf(p, key, x))
     if why != "" { return { why, bytes: [] } }
   }
   for f in calleesFirst(run, all) {
-    const why = add(f.key, true, f.code.globals, () => irOf(p, f))
+    const why = add(f.key, f.code, () => irOf(p, f))
     if why != "" { return { why, bytes: [] } }
   }
   const units: KeptUnit[] = []
@@ -308,7 +306,8 @@ export function buildProgram(
     const u = made[key]
     if u != null { units.push(u) }
   }
-  return fileOf(p, starts, all, imports, kept, unitLinkOpen(store), units)
+  forgetOthers(k, units)
+  return fileOf(p, starts, all, imports, kept, unitLinkOpen(k.store), units)
 }
 
 // ── one function ────────────────────────────────────────────────────────────
@@ -318,7 +317,7 @@ function repOf(p: Build, t: i32): i32 {
   const r = p.reps[t]
     ?? (if none { repMint({ nvNever: true }) } else { minted(p, storageOf(p.ts, p.layouts, t)) })
   p.reps[t] = r
-  if !none { p.uses[t] = r }
+  if !none { p.uses[shapeOf(p.ts, t)] = r }
   return r
 }
 
@@ -570,19 +569,18 @@ function refTo(heap: i32): u8[] {
   return out
 }
 
-// What the code of the function `key`, written down as `ir`, depends on. No code is kept from one build to the next,
-// so its digest is its name.
+// What the code of a function, written down as `ir`, depends on. `digest` stands for its body.
 function needsOf(
   p: Build,
-  key: string,
   ir: IrFn,
+  digest: string,
   globals: Global[],
 ): UnitNeeds {
   const storage = []
   for t, r in p.uses { storage.push({ usType: typeKey(p.ts, t), usRep: r }) }
   for r, _k in p.kin { storage.push({ usType: "", usRep: r }) }
   return {
-    unDigest: key,
+    unDigest: digest,
     unMapDeletes: false,
     unParams: ir.irParams.map((v) => ir.irVars[v].vRep),
     unRet: ir.irRetRep,
