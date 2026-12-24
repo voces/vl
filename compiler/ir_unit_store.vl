@@ -434,16 +434,24 @@ function constAsk(name: string): i32 {
 // Where the global of name `name` stands among them, asked for, or -1.
 function globalAsk(name: string): i32 {
   const of = name.slice(1, name.length)
-  if name[0] == 's' { return synthStrIdx(of) - gSynthBase }
-  if name[0] == 'l' { return constAsk(name) - gSynthBase }
-  if name[0] == 'b' || name[0] == 'e' { synthSitePairIdx(synthNameKey(of)) }
-  if name[0] == 'd' { synthFmtScratchIdx(0) }
-  if name[0] == 'n' { synthGlobalIdx(SYNTH_EMPTY_BACKING, typeAsk(of)) }
-  if name[0] == '_' { idxFailFn() }
-  for i in 0 until gSynthKind.length {
-    if globalName(i) == name { return i }
+  if name[0] == '_' {
+    idxFailFn()
+    for k, i in gSynthKind {
+      if k == SYNTH_IDX_FAIL && globalName(i) == name { return i }
+    }
+    return -1
   }
-  return -1
+  const at = match name.slice(0, 1) {
+    "s" => synthStrIdx(of)
+    "l" => constAsk(name)
+    "b" | "e" => synthSitePairIdx(synthNameKey(of))
+    "d" => synthFmtScratchIdx(0)
+    "n" => synthGlobalIdx(SYNTH_EMPTY_BACKING, typeAsk(of))
+    _ => -1
+  }
+  // An append's two globals are neighbours.
+  const from = if at < 0 { -1 } else { at - gSynthBase + (if name[0] == 'e' { 1 } else { 0 }) }
+  return if from >= 0 && globalName(from) == name { from } else { -1 }
 }
 
 // The name of index `ix` of kind `k`, or "" where another module couldn't find what it is.
@@ -644,7 +652,8 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
     uuTypes: [],
     uuWhy: "",
   }
-  const name = (s: string) => { k.uuKey = k.uuKey + part(s) }
+  const key: string[] = []
+  const name = (s: string) => { key.push(part(s)) }
   // Row `of`: a name, then the storage it has.
   const row = (of: string, ats: i32[]) => {
     name(of)
@@ -652,10 +661,10 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
       const g = graphOf(store, at)
       k.uuTypes.push(g.grTypes)
       if g.grWhy != "" { k.uuWhy = g.grWhy }
-      k.uuKey = k.uuKey + "#" + i32ToStr(g.grNo) + ";"
+      key.push("#" + i32ToStr(g.grNo) + ";")
     }
   }
-  const end = () => { k.uuKey = k.uuKey + "|" }
+  const end = () => { key.push("|") }
   row(n.unDigest, [...n.unParams, n.unRet])
   name(if unitModule().umOptimized { "O" } else { "" })
   name(if n.unMapDeletes { "D" } else { "" })
@@ -688,6 +697,7 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
     end()
     for f in list { name(f) }
   }
+  k.uuKey = key.join("")
   return k
 }
 
@@ -716,6 +726,16 @@ function notListed(f: IrFn, n: UnitNeeds): string {
       return "the storage of variable " + i32ToStr(i) + " is not listed"
     }
   }
+  // Each callee's rows, by its name.
+  const callees: {[string]: UnitCallee[]} = Map()
+  for c in n.unCallees {
+    const had = callees[c.ulName]
+    if had == null { callees[c.ulName] = [c] } else { had.push(c) }
+  }
+  const calls = (at: i32, as: (c: UnitCallee) => boolean) => {
+    const had = if at < 0 || at >= m.umFuncs.length { null } else { callees[m.umFuncs[at]] }
+    return had != null && had.some(as)
+  }
   for x, i in f.irNodes {
     let ok = known.has(f.irNodeRep[i])
     for o in unitOpnds(x) {
@@ -726,8 +746,7 @@ function notListed(f: IrFn, n: UnitNeeds): string {
     if !ok { return "the storage of node " + i32ToStr(i) + " is not listed" }
     const r = if x is SLet { x.lRhs } else if x is SEffect { x.efRhs } else { null }
     if r is RCall {
-      const as = (c: UnitCallee) => c.ulName == m.umFuncs[r.caCallee] && c.ulNever == r.caNever
-      if r.caCallee >= m.umFuncs.length || !n.unCallees.some(as) {
+      if !calls(r.caCallee, (c) => c.ulNever == r.caNever) {
         return "node " + i32ToStr(i) + " calls a function not as it is listed"
       }
     }
@@ -740,10 +759,10 @@ function notListed(f: IrFn, n: UnitNeeds): string {
     }
   }
   for at, i in f.irSigFn {
-    const as = (c: UnitCallee) => c.ulName == m.umFuncs[at]
-      && c.ulRet == f.irSigRet[i]
-      && c.ulParams == f.irSigParams[i]
-    if at < 0 || at >= m.umFuncs.length || !n.unCallees.some(as) {
+    if !calls(
+        at,
+        (c) => c.ulRet == f.irSigRet[i] && c.ulParams == f.irSigParams[i],
+      ) {
       return "callee " + i32ToStr(at) + " is not listed as it is called"
     }
   }
@@ -823,13 +842,14 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   if c.ucWhy == "" && !codePiece(c.ucCode, c.ucRefs, p) {
     k.kuWhy = "an index in the code has no name"
   }
+  const callees: {[string]: boolean} = Map()
+  for x in PRINTS { callees["f" + x] = true }
+  for x in n.unCallees { callees["f" + x.ulName] = true }
   for h in p.pcHoles {
     if k.kuWhy != "" { break }
     const own = h.hoName[0]
     const listed = match h.hoKind {
-      "func" => own != 'f'
-        || n.unCallees.some((x) => h.hoName == "f" + x.ulName)
-        || PRINTS.some((x) => h.hoName == "f" + x)
+      "func" => own != 'f' || callees.has(h.hoName)
       "type" | "heap" => own != 't' || t.uuTypes.some((x) => x.has(h.hoName))
       _ => true
     }

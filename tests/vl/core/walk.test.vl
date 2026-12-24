@@ -1,32 +1,30 @@
-// The walk of one module (`compiler/core/module.vl`): which instances its calls make, what each
+// The walk of a program (`compiler/core/module.vl`): which instances its calls make, what each
 // gives, and what is refused where.
 
 import { expect, it } from "std:test"
 import { startsWith } from "std:str"
 import { toString } from "std:fmt"
 import { min } from "std:math"
-import { P, tsReset } from "../../../compiler/ast"
-import { Tok } from "../../../compiler/lexer"
-import { vcLoadToks } from "../../../compiler/tok_load"
-import { Walked, newRun, walkModule } from "../../../compiler/core/module"
-import { Instance } from "../../../compiler/core/record"
+import { P } from "../../../compiler/ast"
+import { Walked, newRun, walkProgram } from "../../../compiler/core/module"
+import { Import, Instance } from "../../../compiler/core/record"
 import { showType } from "../../../compiler/core/shapes"
 import { Types, newTypes } from "../../../compiler/core/table"
 import { words } from "../../../compiler/core/words"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
 
 type Read = { ts: Types, w: Walked, all: Instance[] }
 
 function walked(src: string): Read {
-  const none: Tok[] = []
-  P.toks = none
-  P.nodes = []
-  P.diags = []
-  P.pos = 0
-  tsReset()
-  vcLoadToks(src)
+  return program([{ key: "m", src, uses: [] }])
+}
+
+// The program of `texts`, each after those it imports.
+function program(texts: Text[]): Read {
+  forgetTexts()
   const ts = newTypes()
-  const run = newRun(ts)
-  const w = walkModule(run, "m")
+  const run = newRun(ts, null)
+  const w = walkProgram(run, sourcesOf(texts))
   expect(P.diags.map((d) => d.msg).slice(0, min(3, P.diags.length)).join("; ")).toEqual(
     "",
   )
@@ -44,7 +42,7 @@ function instances(src: string): string {
 
 // The instances that the top level of `src` calls.
 function called(src: string): string {
-  return walked(src).w.start.code.calls
+  return walked(src).w.starts[0].code.calls
     .filter((c) => startsWith(c.key, "m#"))
     .map((c) => c.key.slice(2, c.key.length))
     .join(", ")
@@ -228,7 +226,7 @@ it("works out a long chain of constants once", () => {
 it("joins the parts of a chain of strings in one step", () => {
   // The join, and its print.
   expect(
-    walked("print(\"a\" + \"b\" + \"c\" + \"d\")").w.start.code.body.length,
+    walked("print(\"a\" + \"b\" + \"c\" + \"d\")").w.starts[0].code.body.length,
   ).toEqual(
     2,
   )
@@ -272,7 +270,7 @@ it(
 it(
   "leaves a range before its next step passes the ends of `i32`, where the body writes it",
   () => {
-    const steps = (body: string) => walked("for i in 1 to 4 { " + body + " }").w.start.code.stmts.length
+    const steps = (body: string) => walked("for i in 1 to 4 { " + body + " }").w.starts[0].code.stmts.length
     expect(steps("i = i * 7") > steps("print(i * 7)") + 1).toBeTrue()
   },
 )
@@ -293,3 +291,242 @@ it("computes a constant shift count at the type it has by itself", () => {
     "shift count 4294967298 is out of range for an i32 operand",
   )
 })
+
+// ── modules ──
+
+it("makes one instance of a written function that twenty modules call", () => {
+  const texts: Text[] = [
+    {
+      key: "a",
+      src: "export function half(x: f64): f64 { return x / 2 }",
+      uses: [],
+    },
+  ]
+  for i in 0 until 20 {
+    texts.push(
+      { key: "m" + toString(i), src: "print(half(3))", uses: [use("half", "a")] },
+    )
+  }
+  const r = program(texts)
+  expect(r.w.faults.map((f) => words(r.ts, f)).join("; ")).toEqual("")
+  expect(r.all.map((i) => i.key).join(", ")).toEqual("a#half(03:f64();")
+})
+
+it("makes an instance for each type along a chain of modules", () => {
+  const texts: Text[] = [
+    {
+      key: "m0",
+      src: "export function f0(x) { return x }",
+      uses: [],
+    },
+  ]
+  for i in 1 until 200 {
+    const below = toString(i - 1)
+    texts.push(
+      {
+        key: "m" + toString(i),
+        src: "export function f\{i}(x) { return f\{below}(x) }\nprint(f\{i}(1))\nprint(f\{i}(1.5))\nprint(f\{i}(true))",
+        uses: [use("f" + below, "m" + below)],
+      },
+    )
+  }
+  const r = program(texts)
+  expect(r.w.faults.map((f) => words(r.ts, f)).join("; ")).toEqual("")
+  expect(r.all.length).toEqual(600)
+  expect(r.w.starts.map((s) => s.key).slice(0, 3).join(" ")).toEqual(
+    "m0# m1# m2#",
+  )
+})
+
+it("reads a name as its own module does", () => {
+  const r = program(
+    [
+      {
+        key: "a",
+        src: "const k = 2.5\nexport function f() { return k }",
+        uses: [],
+      },
+      {
+        key: "b",
+        src: "const k = 7\nprint(f())\nprint(k)",
+        uses: [use("f", "a")],
+      },
+    ],
+  )
+  expect(r.w.faults.length).toEqual(0)
+  expect(r.all.map((i) => i.key + " " + showType(r.ts, i.result)).join(", ")).toEqual(
+    "a#f( f64",
+  )
+})
+
+it(
+  "gives a variable that functions share the type its own module's uses ask for",
+  () => {
+    const n = "let n = 0\nfunction up() { n = n + 5000000000 }\nfunction get() { return n }\n"
+    expect(instances(n + "up()\nprint(get())")).toEqual("up( void, get( i64")
+    // One that a use takes at an `i32` stays one, unless a store needs the `i64`.
+    expect(
+      instances(
+        "let n = 0\nfunction a(): i64 { return n }\nfunction b() { const k: i32 = n\n return k }\nprint(a() + b())",
+      ),
+    ).toEqual(
+      "a( i64, b( i32",
+    )
+    expect(wrong(n + "function b() { const k: i32 = n\n return k }")).toEqual(
+      "expected i32, got i64 — not every value fits, so write `… as! i32`, which stops the program where one does not",
+    )
+  },
+)
+
+it("keeps a variable's type whatever another module does with it", () => {
+  const set = {
+    key: "a",
+    src: "let n = 0\nexport function set(x) { n = x }",
+    uses: [],
+  }
+  const r = program(
+    [set, { key: "b", src: "set(5000000000)", uses: [use("set", "a")] }],
+  )
+  expect(r.w.faults.map((f) => words(r.ts, f)).join("; ")).toEqual(
+    "expected i32, got i64 — not every value fits, so write `… as! i32`, which stops the program where one does not",
+  )
+})
+
+it("refuses a start that needs a variable above its declaration", () => {
+  const early = "not built yet: a use of a variable before its value"
+  const get = "function get() { return n }\n"
+  expect(wrong(get + "print(get())\nlet n = 1")).toEqual(early)
+  expect(wrong(get + "let n: i32\nprint(get())\nn = 1")).toEqual(early)
+  expect(wrong(get + "let n: i32\nn = 1\nprint(get())")).toEqual("")
+})
+
+it("knows a name of a block, or of the start, above its declaration", () => {
+  const above = "`n` is used before it is assigned"
+  expect(wrong("let n = 1\nif true {\n  print(n)\n  const n = 2\n}")).toEqual(
+    above,
+  )
+  expect(wrong("let n = n + 1\nfunction get() { return n }\nprint(get())")).toEqual(
+    above,
+  )
+  // A default that reads one is no use of it.
+  expect(
+    wrong(
+      "const s: string = \"a\"\nfunction f(x: string = s) { return x }\nprint(f())",
+    ),
+  ).toEqual(
+    "",
+  )
+})
+
+it("refuses a call that gives nothing as a condition", () => {
+  expect(wrong("function no() { return }\nprint(if no() { 1 } else { 2 })")).toEqual(
+    "if-condition: expected boolean, got void",
+  )
+})
+
+it("lets a function that nothing calls store what a call would widen", () => {
+  expect(
+    wrong("let n = 5\nfunction f(x) {\n  let k: i64 = 0\n  n += k\n}\nprint(n)"),
+  ).toEqual(
+    "",
+  )
+})
+
+it("takes a constant's width from every part of it", () => {
+  const known = (src: string) => walked("const k = " + src + "\nprint(k)").w.starts[0].code.calls[0].key
+  expect(known("-0o17 + -(14 % -9007199254740993)")).toEqual("__print_i64__")
+  expect(known("0x1 + -2147483648")).toEqual("__print_i32__")
+})
+
+it("goes on past code that nothing reaches", () => {
+  expect(
+    wrong(
+      "function f(n: i32): i32 {\n  return n\n  while n > 1 { }\n  n + 1\n}\nprint(f(1))",
+    ),
+  ).toEqual(
+    "",
+  )
+  expect(
+    wrong(
+      "function die(): never { while true { } }\nfunction two(a: i32, b: i32): i32 { return a + b }\nfunction f(n: i32): i32 {\n  two(n + 1, die())\n}\nprint(f(1))",
+    ),
+  ).toEqual(
+    "",
+  )
+})
+
+it("refuses a divisor that is zero once it wraps", () => {
+  expect(wrong("print(-2 / (0x40000000 * 4))")).toEqual(
+    "integer division by zero: the divisor of `/` is a constant equal to 0",
+  )
+  expect(wrong("const x: i64 = -2 / (0x40000000 * 4)\nprint(x)")).toEqual("")
+})
+
+it("names the cast that a refused number needs", () => {
+  expect(wrong("let v = 0.1\nconst x: f32 = -v\nprint(x)")).toEqual(
+    "expected f32, got f64 — the conversion loses digits, so write `… as f32`",
+  )
+})
+
+it("ends on a ring whose types never settle", () => {
+  expect(
+    wrong(
+      "const k = o(3)\nfunction o(x: i32, y: i32 = k) {\n  if x > 9 { return 1 }\n  o(5)\n  return x + 5000000000\n}",
+    ),
+  ).toEqual(
+    "expected i32, got i64 — not every value fits, so write `… as! i32`, which stops the program where one does not",
+  )
+})
+
+it(
+  "checks a default that names a variable of std that nothing else reads",
+  () => {
+    const read = program(
+      [
+        {
+          key: "std:v",
+          src: "export const c = big()\nfunction big(): i64 { return 7 }",
+          uses: [],
+        },
+        {
+          key: "a",
+          src: "export function f(x: i32 = c): i32 { return x }",
+          uses: [use("c", "std:v")],
+        },
+        { key: "b", src: "print(f())", uses: [use("f", "a")] },
+      ],
+    )
+    expect(read.w.faults.length).toEqual(1)
+  },
+)
+
+it(
+  "refuses a name that two modules give, or that a module also declares",
+  () => {
+    const texts = (src: string, uses: Import[]): Text[] => [
+      {
+        key: "a",
+        src: "export const c = 1\nexport function f(self: i32) { return 1 }",
+        uses: [],
+      },
+      {
+        key: "b",
+        src: "export const c = 2\nexport function f(self: string) { return 2 }",
+        uses: [],
+      },
+      { key: "m", src, uses },
+    ]
+    const said = (src: string, uses: Import[]) => {
+      const r = program(texts(src, uses))
+      return r.w.faults.map((f) => words(r.ts, f)).join("; ")
+    }
+    expect(said("print(c)", [use("c", "a"), use("c", "b")])).toEqual(
+      "redeclared c",
+    )
+    expect(said("type c = i32", [use("c", "a")])).toEqual("redeclared c")
+    expect(said("print(f(\"s\"))", [use("f", "a"), use("f", "b")])).toEqual(
+      "not built yet: functions of one name from two modules",
+    )
+    expect(said("print(c)", [use("c", "a"), use("c", "a")])).toEqual("")
+  },
+)

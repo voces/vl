@@ -1,7 +1,8 @@
 // The state of one function's walk, and the values its expressions leave.
 
 import { Paren, nodeAt } from "../ast"
-import { OVar, Opnd, binPrimOp, ovOf, sIf } from "../ir"
+import { OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
+import { commonNumber } from "./joins"
 import { ConstWhy, Tree, aloneType, constAt } from "./consts"
 import {
   Builder,
@@ -12,10 +13,14 @@ import {
   let_,
   newBuilder,
   openBody,
+  readGlobal,
   stageAt,
   stmt,
+  writeGlobal,
 } from "./code"
 import {
+  Deed,
+  Event,
   Fault,
   FaultKind,
   Instance,
@@ -63,10 +68,45 @@ export type Binding = {
   wide: i32,
   // Whether its type is written.
   written: boolean,
+  // The key of its cell where functions share it, or "". `slot` is then a number below -1, no other
+  // variable's, and no slot of the code.
+  cell: string,
+  // A slice of the whole string that it holds, made before the loop being walked, or -1.
+  view: i32,
+  // Whether its declaration is still to come in the block that holds it.
+  ahead: boolean,
   // The literal that only this variable holds, or null.
   made: Made | null,
   // Where it holds nothing yet, being read out of a list still open: the name of that part, or -1.
   open: i32,
+}
+
+export function binding(
+  name: string,
+  node: i32,
+  ty: i32,
+  slot: i32,
+  fixed: boolean,
+  width: i32,
+): Binding {
+  return {
+    name,
+    node,
+    ty,
+    slot,
+    tree: null,
+    fixed,
+    width,
+    writes: 0,
+    from: -1,
+    wide: -1,
+    written: false,
+    cell: "",
+    view: -1,
+    ahead: false,
+    made: null,
+    open: -1,
+  }
 }
 
 // What an expression leaves: an operand of type `ty`, or a constant that waits for its use's type.
@@ -127,6 +167,8 @@ export type Walk = {
   names: Binding[],
   // Where the innermost block's names begin.
   block: i32,
+  // How many blocks are open.
+  depth: i32,
   result: i32,
   top: boolean,
   loops: Loop[],
@@ -137,6 +179,7 @@ export type Walk = {
   faults: Fault[],
   // The instance whose body this is.
   i: Instance,
+  events: Event[],
   // What each `return` of an un-annotated result gave, and the type it is written at.
   given: Given[],
   // What goes into slots.
@@ -159,12 +202,25 @@ export type Walk = {
 export type Run = {
   ts: Types,
   all: Instances,
+  // Every module read so far, by its key.
+  modules: {[string]: Module},
+  // The cell of each variable that has one, by its declaration.
+  cells: {[i32]: Instance},
+  // The key of the module whose variables may still change their types, or "", and whether one has
+  // since its last round began.
+  open: string,
+  stale: boolean,
   solve: Solve,
   // By name: every open part of the program.
   opens: {[i32]: OpenType},
   statement: (w: Walk, node: i32) => void,
   expr: (w: Walk, node: i32, want: i32) => Value,
   walk: (i: Instance) => void,
+  // The build whose walks this one may take, and the modules that something was walked of.
+  before: Run | null,
+  // How many builds came before it.
+  edition: i32,
+  walked: {[string]: boolean},
 }
 
 export function newWalk(run: Run, i: Instance): Walk {
@@ -175,14 +231,16 @@ export function newWalk(run: Run, i: Instance): Walk {
     b: newBuilder(i.result),
     names: [],
     block: 0,
+    depth: 0,
     result: i.result,
-    top: i.decl < 0,
+    top: i.decl == -1,
     loops: [],
     live: true,
     unset: [],
     again: false,
     faults: [],
     i,
+    events: [],
     given: [],
     puts: newPuts(i.home.key),
     writes: [],
@@ -190,8 +248,53 @@ export function newWalk(run: Run, i: Instance): Walk {
     asks: -1,
     full: [],
     pushed: -1,
-    opens: { ts: run.ts, i, all: run.opens, rose: false, itself: false },
+    opens: {
+      ts: run.ts,
+      i,
+      all: run.opens,
+      rose: false,
+      open: run.open,
+      shared: false,
+      itself: false,
+    },
   }
+}
+
+// Notes that the walk `does` this at `node`.
+export function event(w: Walk, does: Deed, key: string, node: i32) {
+  w.events.push({ does, key, node, unset: w.unset })
+}
+
+// What reading variable `b` gives. One that functions share is read at once: a call after it may
+// write it.
+export function readOf(w: Walk, b: Binding, node: i32): Value {
+  let op: Opnd = ovOf(b.slot)
+  if b.cell != "" && b.ty != NEVER {
+    event(w, "read", b.cell, node)
+    op = readGlobal(w.b, b.cell, b.ty)
+  }
+  return {
+    ty: b.ty,
+    op,
+    tree: null,
+    read: b,
+    writes: b.writes,
+    end: -1,
+    wide: b.wide,
+    beside: null,
+    join: null,
+    made: b.made,
+    open: b.open,
+    maybe: null,
+  }
+}
+
+// Stores `o` in variable `b` that functions share, and gives what it holds then where that is `used`.
+export function storeShared(w: Walk, b: Binding, o: Opnd, used: boolean): Opnd {
+  // A slot for records of several layouts takes one of them by way of a variable.
+  const from = if used || typeAt(w.ts, b.ty).form == "held" { stageAt(w.b, b.ty, o, w.b.at.length) } else { o }
+  writeGlobal(w.b, b.cell, b.ty, from)
+  return from
 }
 
 const NO_OPERAND: Opnd = ovOf(-1)
@@ -284,22 +387,39 @@ export function constOperand(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
   return if c.run { computed(w, t, ty, node) } else { imm(ty, c.bits) }
 }
 
+// What `yes` gives where `cond` is true, else what `no` gives, of type `ty`.
+export function choice(
+  w: Walk,
+  ty: i32,
+  cond: Opnd,
+  yes: () => Opnd,
+  no: () => Opnd,
+): Opnd {
+  const out = joinVar(w.b, ty)
+  const outer = openBody(w.b)
+  assign(w.b, out, yes())
+  const a = closeBody(w.b, outer)
+  w.b.at = []
+  assign(w.b, out, no())
+  stmt(w.b, sIf(cond, a, closeBody(w.b, outer), out, true))
+  return ovOf(out)
+}
+
 // The code for tree `t`, which nothing is wrong with at `ty`.
 function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
   if t.op == "pick" {
-    const out = joinVar(w.b, ty)
-    const outer = openBody(w.b)
-    assign(w.b, out, constOperand(w, t.kids[0], ty, node))
-    const a = closeBody(w.b, outer)
-    w.b.at = []
-    assign(w.b, out, constOperand(w, t.kids[1], ty, node))
-    stmt(w.b, sIf(t.at, a, closeBody(w.b, outer), out, true))
-    return ovOf(out)
+    return choice(
+      w,
+      ty,
+      t.at,
+      () => constOperand(w, t.kids[0], ty, node),
+      () => constOperand(w, t.kids[1], ty, node),
+    )
   }
   if t.kids.length == 2 && t.kids[1].op == "count" {
     return shifted(
       w,
-      t.op,
+      primOf(t.op),
       constOperand(w, t.kids[0], ty, node),
       ty,
       t.kids[1].at,
@@ -320,27 +440,30 @@ function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
     return let_(w.b, ty, { poOp: "xor", poArgs: [a, imm(ty, -1)] })
   }
   const b = constOperand(w, t.kids[1], ty, node)
-  return let_(
-    w.b,
-    ty,
-    { poOp: binPrimOp(t.op, false) ?? "add", poArgs: [a, b] },
-  )
+  return let_(w.b, ty, { poOp: primOf(t.op), poArgs: [a, b] })
 }
 
 // The wasm instruction that takes the low half of an `i64`.
 const WRAP = 0xa7
 
+// The IR's name for a tree's binary operator.
+function primOf(op: string): PrimOp {
+  const p = binPrimOp(op, false)
+  if p == null { __trap__() }
+  return p
+}
+
 // `a` of whole type `ty` shifted by `count` of whole type `from`, taken modulo the width of `ty`.
 export function shifted(
   w: Walk,
-  op: string,
+  op: PrimOp,
   a: Opnd,
   ty: i32,
   count: Opnd,
   from: i32,
 ): Opnd {
   const n = if from == I64 && ty == I32 { let_(w.b, I32, { nxArgs: [count], nxOp: WRAP, nxSel: "op", nxPrim: "i64" }) } else { convert(w, count, from, ty) }
-  return let_(w.b, ty, { poOp: binPrimOp(op, false) ?? "shl", poArgs: [a, n] })
+  return let_(w.b, ty, { poOp: op, poArgs: [a, n] })
 }
 
 // The operand of `v` at its own type.
@@ -441,11 +564,34 @@ function isClosed(w: Walk, t: i32): boolean {
 // Whether `v` is refused only for a literal that a call or a `let` took as an `i64`, which the next
 // round leaves an `i32`.
 export function narrowed(w: Walk, v: Value): boolean {
-  if v.wide < 0 || w.i.narrow.has(v.wide) { return false }
-  w.i.narrow[v.wide] = true
-  if w.i.raised.has(v.wide) { w.i.raised[v.wide] = I32 }
-  w.again = true
+  if v.wide < 0 { return false }
+  const h = holderOf(w, v.wide)
+  if h.narrow.has(v.wide) || !canChange(w, h) { return false }
+  h.narrow[v.wide] = true
+  if h.raised.has(v.wide) { h.raised[v.wide] = I32 }
+  changed(w, h)
   return true
+}
+
+// The instance that keeps the type of the `let` at `node`: its cell, or the one being walked.
+export function holderOf(w: Walk, node: i32): Instance {
+  return w.run.cells[node] ?? w.i
+}
+
+// Whether a use may give a variable that `h` keeps another type.
+export function canChange(w: Walk, h: Instance): boolean {
+  return h === w.i || h.home.key == w.run.open
+}
+
+function changed(w: Walk, h: Instance) {
+  if h === w.i { w.again = true } else { w.run.stale = true }
+}
+
+// Gives the variable at `node`, which `h` keeps, type `to` from the next round on.
+export function raise(w: Walk, h: Instance, node: i32, to: i32) {
+  if h.raised[node] == to { return }
+  h.raised[node] = to
+  changed(w, h)
 }
 
 // Whether `v`, which a place of type `to` refuses, is new and can be made at that type: the next round
@@ -480,11 +626,17 @@ function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
   return true
 }
 
+// Asks for another round where a use gave an open part a type.
+export function noteRises(w: Walk) {
+  if w.opens.rose { w.again = true }
+  if w.opens.shared { w.run.stale = true }
+}
+
 // A value of type `have` goes to a place of type `want`, or meets one there: each says what the parts
 // of the other are that no use gave a type yet.
 export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
   meetOpens(w.opens, have, want, by)
-  if w.opens.rose { w.again = true }
+  noteRises(w)
   if w.opens.itself {
     fault(w, "unbuilt", node, [], "a list that holds itself")
     w.opens.itself = false
@@ -567,9 +719,9 @@ export function oneOf(ts: Types, a: i32, b: i32): i32 {
 // Gives `let` `b` a type that also holds values of type `t` on the next round, if one does.
 export function rise(w: Walk, b: Binding, t: i32) {
   const to = oneOf(w.ts, b.ty, t)
-  if to == NEVER || to == b.ty { return }
-  w.i.raised[b.node] = to
-  w.again = true
+  const h = holderOf(w, b.node)
+  if to == NEVER || to == b.ty || !canChange(w, h) { return }
+  raise(w, h, b.node, to)
 }
 
 // The type that a name written at type `to` has when `v` is all that it ever holds.
@@ -619,14 +771,14 @@ export function inVariable(w: Walk, v: Value): Value {
 // and a use at `to` asks for that: an `i32` rises to `i64`. An `f64` becomes an `f32`, unless that
 // has been tried and a store wants the `f64`.
 export function widen(w: Walk, r: Binding, to: i32) {
-  const had = w.i.raised[r.width]
-  if to == I64 && w.i.narrow[r.width] == true { return }
+  const h = holderOf(w, r.width)
+  const had = h.raised[r.width]
+  if !canChange(w, h) || to == I64 && h.narrow[r.width] == true { return }
   if !(r.ty == I32 && to == I64 || r.ty == F64 && to == F32 && had == null)
     || had == to {
     return
   }
-  w.i.raised[r.width] = to
-  w.again = true
+  raise(w, h, r.width, to)
 }
 
 export function isBool(w: Walk, t: i32): boolean {
@@ -679,7 +831,9 @@ export function scoped(w: Walk, build: () => void) {
   const block = w.block
   const full = w.full.length
   w.block = names
+  w.depth += 1
   build()
+  w.depth -= 1
   while w.full.length > full { w.full.pop() }
   while w.names.length > names { w.names.pop() }
   w.block = block
@@ -708,4 +862,27 @@ export function argumentsAt(
     i -= 1
   }
   return out
+}
+
+// The number type that operands `l` and `r` compute at, or `NEVER` where there is none.
+export function meeting(w: Walk, l: Value, r: Value): i32 {
+  const a = shapeOf(w.ts, l.ty)
+  const b = shapeOf(w.ts, r.ty)
+  if !isNum(a) || !isNum(b) { return NEVER }
+  if l.tree != null && r.tree == null { return beside(l.tree, b) }
+  if r.tree != null && l.tree == null { return beside(r.tree, a) }
+  const t = commonNumber(w.ts, a, b)
+  return if isNum(t) { t } else { NEVER }
+}
+
+// The type a constant takes beside an operand of number type `t`: that one, or a wider one that
+// the operand also reaches.
+export function beside(c: Tree, t: i32): i32 {
+  if c.open && !c.float && (t == F32 || t == F64) {
+    // It is a whole number that no constant says.
+    return if t == F64 && aloneType(c) == I32 { t } else { NEVER }
+  }
+  if t == I32 && c.float { return F64 }
+  if t == I64 && c.float { return NEVER }
+  return if t == I32 && aloneType(c) == I64 && constAt(c, I32).amiss == "range" { I64 } else { t }
 }
