@@ -24,6 +24,7 @@ import {
   HELP_MAP_COMPACT,
   HELP_MAP_OP,
   MAP_OP_ROWS,
+  SYNTH_CONST_REF,
   SYNTH_EMPTY_BACKING,
   SYNTH_FMT_SCRATCH,
   SYNTH_SITE_BUF,
@@ -33,6 +34,8 @@ import {
   gGrowATy,
   gGrowLTy,
   gSynthArg,
+  gSynthBase,
+  gSynthInit,
   gSynthKind,
   gTailFnRows,
   helpF64RemFn,
@@ -55,6 +58,7 @@ import {
   helpUtf8CpLenFn,
   helpUtf8DecFn,
   helpUtf8EncFn,
+  synthConstRefIdx,
   synthFmtScratchIdx,
   synthGlobalIdx,
   synthNameKey,
@@ -110,10 +114,12 @@ import {
 import {
   WasmRef,
   WasmRefKind,
+  instrRefs,
   wasmGlobalRefsOf,
   wasmRefsOf,
   wasmTypeRefsOf,
 } from "./wasm_refs"
+import { wcNew } from "./wasm_read"
 
 // ── names ───────────────────────────────────────────────────────────────────
 
@@ -363,7 +369,7 @@ function partNumber(s: string): i32 {
 const INDEX_FAIL = ["__vl_trap_index__", "__vl_trap_length__"]
 
 // The name of the global that code asked for as the module's `i`th: `s` a text, `b` and `e` an append's
-// buffer and frontier, `d` the digits' scratch, `n` a type's empty block.
+// buffer and frontier, `d` the digits' scratch, `n` a type's empty block, `l` a constant list.
 function globalName(i: i32): string {
   const arg = gSynthArg[i]
   return match gSynthKind[i] {
@@ -373,14 +379,62 @@ function globalName(i: i32): string {
     SYNTH_FMT_SCRATCH => "d"
     SYNTH_EMPTY_BACKING => if typeName(arg) == "" { "" } else { "n" + typeName(arg) }
     SYNTH_IDX_FAIL => INDEX_FAIL[arg]
+    SYNTH_CONST_REF => constName(gSynthInit[i])
     _ => ""
   }
+}
+
+// The name of the constant that instructions `init` build: a part for each byte, as a number, and for what
+// each index names, the last its own type.
+function constName(init: u8[]): string {
+  const refs: WasmRef[] = []
+  const p: Piece = { pcBytes: [], pcHoles: [] }
+  const read = instrRefs(init, wcNew(init, 0, init.length), refs)
+  if !read || !pieceOf(init, 0, refs, p) { return "" }
+  let out = "l"
+  let from = 0
+  for h in p.pcHoles {
+    while from < h.hoAt {
+      out = out + part(i32ToStr(p.pcBytes[from]))
+      from = from + 1
+    }
+    out = out + part(h.hoName)
+  }
+  return out
+}
+
+function constParts(name: string): string[] {
+  const out: string[] = []
+  let at = 1
+  while at < name.length {
+    const p = partAt(name, at)
+    out.push(p.ptText)
+    at = p.ptEnd
+  }
+  return out
+}
+
+// The global of the constant of name `name`.
+function constAsk(name: string): i32 {
+  const init: u8[] = []
+  let ix = -1
+  for s in constParts(name) {
+    if s[0] >= '0' && s[0] <= '9' {
+      init.push(partNumber(s) as% u8)
+    } else {
+      ix = if s[0] == 's' { synthStrIdx(s.slice(1, s.length)) } else { typeAsk(s) }
+      if ix < 0 { return -1 }
+      putNumber(init, ix, indexLen("type", ix))
+    }
+  }
+  return synthConstRefIdx(ix, init)
 }
 
 // Where the global of name `name` stands among them, asked for, or -1.
 function globalAsk(name: string): i32 {
   const of = name.slice(1, name.length)
-  if name[0] == 's' { synthStrIdx(of) }
+  if name[0] == 's' { return synthStrIdx(of) - gSynthBase }
+  if name[0] == 'l' { return constAsk(name) - gSynthBase }
   if name[0] == 'b' || name[0] == 'e' { synthSitePairIdx(synthNameKey(of)) }
   if name[0] == 'd' { synthFmtScratchIdx(0) }
   if name[0] == 'n' { synthGlobalIdx(SYNTH_EMPTY_BACKING, typeAsk(of)) }
@@ -894,11 +948,21 @@ function linkIndex(l: UnitLink, h: Hole): i32 {
   const text = unitModule().umIntText
   return match h.hoKind {
     "type" | "heap" => linkType(l, name)
-    "global" => if name[0] == 'o' { l.ukGlobals[own] ?? linkMiss(l, "global " + own) } else { askedAt(l.ukAsked, name) }
+    "global" => if name[0] == 'o' { l.ukGlobals[own] ?? linkMiss(l, "global " + own) } else { linkAsked(l, name) }
     "slot" => l.ukSlots[name] ?? linkMiss(l, "table slot for " + name)
     "data" => linkMiss(l, "data segment " + name)
     "func" => if name == "i" { if text >= 0 { text } else { linkMiss(l, "`toStringI64Into`") } } else if name[0] == 'f' { l.ukFuncs[own] ?? linkMiss(l, "function " + own) } else { askedAt(l.ukHelps, name) }
   }
+}
+
+// The final index of asked global `name`, after those of the texts a constant list holds.
+function linkAsked(l: UnitLink, name: string): i32 {
+  if name[0] == 'l' {
+    for s in constParts(name) {
+      if s[0] == 's' { askedAt(l.ukAsked, s) }
+    }
+  }
+  return askedAt(l.ukAsked, name)
 }
 
 // How many bytes index `n` takes: a table slot has five, by which `wasmRefsOf` tells it from a number.
