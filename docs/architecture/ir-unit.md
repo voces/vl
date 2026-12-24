@@ -72,6 +72,16 @@ length, or whether an index is outside. `RListCut` drops the tail, to a length n
 `RListJoin` make a fresh list, `RListPushMany` appends one, and `RListNew` takes a length and its fill, or
 none for zeros and nulls. A store or a push reads the backing after its value has run, since a call in the value can replace it.
 
+**Constant lists.** `RMakeList` with `mlIter` and `mlAt` -1 reads a list that the module holds once per type and the constants that build it.
+Its elements are immediates and string literals. The producer promises that nothing writes the list or keeps
+it, and `unitReady` refuses the unit where a variable that holds it does more than give an element or the length, have an index checked, be
+dropped, or be assigned to a variable of which the same is true (`listLeak`). Today's
+code has the same rule in one place: `compiler/wasmEmit.vl:arrLitIsForIter` marks a list literal that stands
+as a `for` loop's iterable, which no name reaches, so only the loop reads it. An empty list, one of over
+10,000 elements and one with a text of over 10,000 bytes are made at each read. The global is named by the
+instructions that build it (`compiler/ir_unit_store.vl:constName`), with each type and text in them by name,
+so the name means the same list in any module, and a text's global comes before the list's.
+
 **Maps.** `compiler/ir_unit_map.vl:unitMap` makes a map rep hold the elements of one list rep as keys
 and of another as values, and answers its shape. What a map stores its keys and values as is read from
 the entries of the lists' array types (`elemStored`), never from the reps that read them, so maps over
@@ -102,7 +112,10 @@ local, set right before the block, and a bound that is not a constant is a local
 `continue` leaves a block around the source body. An `i32` immediate is read modulo 2^32. Only that
 shape has its known turns written out or runs several turns a test; any other loop stays as written.
 For a walk over a list of constants the producer hands the body and the constants to `unitWalk`, and
-writes the loop where that declines. The passes that drop a proven bounds check read that shape too.
+writes the loop where that declines. The passes that drop a proven bounds check read that shape too, and
+take a bound that is a list's length read in the test, where nothing in the loop can change it. The
+header of a list or string a loop indexes is read once, before it, on the same condition
+([`held-headers`](held-headers.md)).
 
 **Prints and failures.** `RPrint` calls the host's print family, imported first and in one order
 (`PRINTS`). A failing list or string index leaves the index and the length in the two globals named
@@ -116,7 +129,7 @@ is a signed number (kind `heap`), so index 64 takes two bytes there and one else
 **Kept code.** `unitMake` runs `unitCode` and keeps the bytes without their indexes; each index is a
 hole with a kind and a name. `nameOf` names an index by asking for each thing there is by name until one
 has that index, so a name that a unit holds can always be asked for in a later module. A global that code asked for is
-named by its text, by its append's place and end, by the type of an empty block, or as the digits' scratch
+named by its text, by what a constant list is built of, by its append's place and end, by the type of an empty block, or as the digits' scratch
 or one of a failing index's two. A map's heap type is named by its kind of key and its lists,
 and a map's helper by that type. A helper that compares or hashes is named by the content of the rep it works on,
 with heap types by name: reps of one content are stored alike, and one's helper serves the other. The module's
@@ -208,6 +221,7 @@ its functions were kept from an earlier module.
 - **`IrFn.irUnit`** marks a unit, and `gHelpsOnAsk` a module of them, whose helpers and globals are
   given where first asked for.
 - **Facts on the operation**, given by the producer where today's builder gives a syntax node:
+  `RMakeList.mlIter` (nothing writes or keeps the list; `unitReady` holds the unit to it),
   `OStr.osText` (a literal's text) and `RStrOp.soGrow` (how an append grows its string).
 
 ## How it is checked
@@ -219,6 +233,9 @@ function value, each loop shape and copied calls. It compares that module's byte
 module with some or all of its functions kept, and with an edit to a copied function and to a called one. It
 runs `support/ir_unit_reset.vl`, which compiles programs first, compares the unit after them with a fresh
 one, and checks that no earlier offer reaches it.
+
+`tests/vl/ir_unit_const.test.vl` builds random pairs of modules whose functions share constant lists, in two
+orders, compares kept code with fresh code, and runs each module on Node against a model.
 
 `tests/vl/ir_unit_store.test.vl` lowers random functions, each in two programs. The second has one thing
 changed that the function depends on, and everything its key is meant to leave out: other type, function

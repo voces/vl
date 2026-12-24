@@ -1,5 +1,5 @@
-import { lzp } from "./emit_lazy_plans"
-import { ForInHoist, VKind } from "./value_kinds"
+import { ListHeld, lzp } from "./emit_lazy_plans"
+import { VKind } from "./value_kinds"
 import { cwBindingOnlyReadInCalls } from "./check_write_scan"
 import { constListVals } from "./const_walk"
 import { strBuildTail, strEqLitHead, strLitBytes } from "./emit_str_parts"
@@ -52,7 +52,6 @@ import {
   exprNulClosure,
   exprNulLitUnion,
   exprNulScalarListKind,
-  exprNulStrArray,
   exprNullableList,
   exprNullableMap,
   exprNullableRefArray,
@@ -120,7 +119,6 @@ import {
   optLeafDecodesStr,
   placeReadContainerAt,
   placeRecordSigs,
-  readCellHoldsNullRef,
   refListReadUnboxOf,
   refListSlotOfExpr,
   sFieldStoreKind,
@@ -139,7 +137,6 @@ import {
   MfSrcTys,
   OptLeafArm,
   armsHoldHeap,
-  arrLenWideKind,
   atomKindNeedsValueBox,
   boxAtomRetagKind,
   captureSlotOf,
@@ -147,8 +144,6 @@ import {
   eqRouteOf,
   exprRecordArmsAt,
   fieldLitEqOk,
-  hoistDeclKey,
-  hoistWrapTyOfRow,
   initBitOf,
   isArmOf,
   isArmPatTy,
@@ -177,7 +172,6 @@ import {
   refViewMay,
   refViewRecvSlot,
   ruledArmOfRow,
-  scalarListUsed,
   scalarWidenConvOp,
   sharedFieldAssignPlanOf,
   strAccStateReset,
@@ -599,7 +593,6 @@ import {
   tokStreamLen,
   tokText,
   ufcsAliasAtSite,
-  ufcsModOfNode,
 } from "./ast"
 // `wasmEmit.vl` — emitter lowering tails (calls, assignment, records, unions, closures, strings,
 // lists, coalescing). Classifiers live in `emit_classify.vl`, byte encodings in `emit_bytes.vl`,
@@ -681,11 +674,9 @@ import {
   fbUnreachable,
   fbValtype,
   globalCtxNow,
-  hoistRowIsStr,
   idxGuardTake,
   lazySlot,
   listBackOfWrap,
-  listBuildRegionOf,
   listIdxStash,
   listIdxValSlot,
   mapTypeIdxOf,
@@ -4293,152 +4284,21 @@ function lwoListVariant(v: string): boolean {
 let forIterLits: {[i32]: boolean} = Map()
 let forIterScanned = 0
 
-// The hoisted twin of `emitListIdxGuard`, for an access whose receiver is a binding
-// with a live cached header: the backing ref and `len` are already in locals, so the
-// receiver is never (re-)emitted and the stack holds only the index. Leaves the same
-// [backing, safeIndex] pair; an index the IR proved in bounds (`idxGuardTake`) skips the select.
-export function emitListIdxGuardHoisted(row: i32) {
+// `emitListIdxGuard` over a list whose header is held in locals (`irHoldHeaders`), only the index on
+// the stack: leaves the same [backing, safe index] pair, with no guard where the IR proved the index.
+export function emitListIdxGuardHeld(h: ListHeld) {
   const ix = listIdxStash(-1)
-  const back = listBackOfWrap(hoistWrapTyOfRow(row))
-  const proven = idxGuardTake()
-  if back >= 0 && !proven {
+  if !idxGuardTake() {
     fbLocalGet(ix)
-    fbLocalGet(lzp.hoists[row].len)
+    fbLocalGet(h.lhLen)
     fbI32Bin(79) // 0x4f i32.ge_u
     fbIf(64)
-    emitListIdxTrapOf(back, -1, -1, ix, lzp.hoists[row].len)
+    emitListIdxTrapOf(h.lhBackTy, -1, -1, ix, h.lhLen)
     fbEnd()
-    fbLocalGet(lzp.hoists[row].back)
-    fbLocalGet(ix)
-    return 0
   }
-  fbLocalGet(lzp.hoists[row].back) // the cached backing (was `struct.get` field 0)
-  if proven {
-    fbLocalGet(ix)
-    return 0
-  }
+  fbLocalGet(h.lhBack)
   fbLocalGet(ix)
-  fbI32Const(-1)                  // the out-of-range replacement index
-  fbLocalGet(ix)
-  fbLocalGet(lzp.hoists[row].len) // the cached len (was `struct.get` field 1)
-  fbI32Bin(73)                    // 0x49 i32.lt_u
-  fbSelect()                      // → i if in-bounds else -1
   return 0
-}
-
-// Whether field receiver `memIx` (`b.xs`, `b` an identifier) lowers to one `struct.get` of a
-// plain struct field, so the prologue may read it ahead of the loop: not a union, variant or
-// nullable receiver, and not a narrowed read, each of which lowers through a dispatch or a guard.
-function hoistFieldRecvOk(memIx: i32, fnIx: i32): boolean {
-  const m = nodeAt(memIx)
-  if m is Member {
-    const o = m.memObj
-    if (
-      memNarrowVariantIndex(memIx, fnIx) >= 0
-      || exprUnion(o, fnIx)
-      || exprNullableStruct(o, fnIx)
-    ) {
-      return false
-    }
-    if exprVariantIndex(o, fnIx) >= 0 || nulVariantIdxOfExpr(o, fnIx) >= 0 {
-      return false
-    }
-    const si = structIndexOfExpr(o, fnIx)
-    return si >= 0 && sFieldIndex(si, m.memProp) >= 0
-  }
-  return false
-}
-
-// Does the code under `ix` assign a field named `prop`, of any receiver? A cached `b.xs` is stale
-// after `c.xs = …` whenever `c` aliases `b`, and the name is all that can be compared here.
-function stmtAssignsProp(ix: i32, prop: string): boolean {
-  let cur = ix
-  while cur >= 0 {
-    if cur >= P.nodes.length { return false }
-    const n = nodeAt(cur)
-    if n is BinExpr {
-      if n.binOp == "=" {
-        const t = nodeAt(unwrapParen(n.binLeft))
-        if t is Member {
-          if t.memProp == prop { return true }
-        }
-      }
-    }
-    const kids = nodeSpineChildren(cur)
-    let i = 0
-    while i < kids.length {
-      if stmtAssignsProp(kids[i], prop) { return true }
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return false
-}
-
-// Find (or mint) the hoist row for receiver (`d`, `prop`) at list rep (`kind`, `slot`).
-// Minting takes two slots of the lazy list frame — the backing ref (`liBack` 3, typed as
-// this kind's backing array) and the i32 `len` (`liBack` 4).
-function listHoistRow(d: i32, prop: string, kind: ListKind, slot: i32) {
-  let k = 0
-  while k < lzp.hoists.length {
-    if (
-      lzp.hoists[k].root == d
-      && lzp.hoists[k].prop == prop
-      && lzp.hoists[k].listKind == kind
-      && lzp.hoists[k].slot == slot
-    ) {
-      return k
-    }
-    k = k + 1
-  }
-  const back = lazySlot(kind, slot, 3)
-  const len = lazySlot(kind, slot, 4)
-  // A list header has no `start`.
-  lzp.hoists.push(
-    {
-      root: d,
-      prop: prop,
-      listKind: kind,
-      slot: slot,
-      back: back,
-      len: len,
-      start: -1,
-      live: 0,
-    },
-  )
-  return lzp.hoists.length - 1
-}
-
-// Find (or mint) the hoist row for raw string receiver (`d`, `prop`), minting three slots of
-// the lazy list frame (backing ref, `start`, `len`). Safe because the header is loop-invariant
-// by construction — strings are immutable and there is no string element store — so only a
-// rebinding of the declaration can invalidate the cache, which `blockRebindsDecl` refuses.
-function strHoistRow(d: i32, prop: string) {
-  let k = 0
-  while k < lzp.hoists.length {
-    if lzp.hoists[k].root == d
-      && lzp.hoists[k].prop == prop
-      && hoistRowIsStr(k) {
-      return k
-    }
-    k = k + 1
-  }
-  const back = lazySlot("list", 0, 5)
-  const start = lazySlot("list", 0, 4)
-  const len = lazySlot("list", 0, 4)
-  lzp.hoists.push(
-    {
-      root: d,
-      prop: prop,
-      listKind: "list",
-      slot: -1,
-      back: back,
-      len: len,
-      start: start,
-      live: 0,
-    },
-  )
-  return lzp.hoists.length - 1
 }
 
 // Mint a fresh `(ref null <heap>)` lazy-frame slot (`liBack` 22), never deduped: a walk holds its
@@ -4476,507 +4336,6 @@ function hoistSafeMemCall(callIx: i32, fnIx: i32): boolean {
   return false
 }
 
-// Whether `callIx` directly calls a function whose body is one return of an expression over its own
-// parameters, literals, operators and casts: it calls and writes nothing, so it reallocates no list.
-function hoistSafeLeafCall(callIx: i32, fnIx: i32): boolean {
-  const c = nodeAt(callIx)
-  if !(c is Call) || c.callFn < 0 { return false }
-  const callee = nodeAt(c.callFn)
-  if !(callee is Ident) { return false }
-  const fe = userFnCallTarget(c, callee, fnIx)
-  if (
-    fe < 0
-    || fe >= fnStmts.length
-    || userFnCallRoutesRef(c, callee, fnIx, fe)
-  ) {
-    return false
-  }
-  // A caller's code reads no body outside its own module here, so it depends on the other module's
-  // emit interface alone (ir-closed, Unfoldings); a build with no merge is one file.
-  const m = ufcsModOfNode(fnStmts[fe])
-  if m < 0 && ufcsModOfNode(0) >= 0 { return false }
-  if m >= 0 && ufcsModOfNode(callIx) != m { return false }
-  const d = nodeAt(fnStmts[fe])
-  if !(d is FuncDecl) || d.fnBody < 0 { return false }
-  const b = nodeAt(d.fnBody)
-  if !(b is Block) || b.blkStmts.length != 1 { return false }
-  const r = nodeAt(b.blkStmts[0])
-  return r is RetStmt && leafPureExpr(r.retArg, d.fnParams)
-}
-
-// Whether expression `ix` holds a call only `hoistSafeLeafCall` admits. A condition that calls one is
-// a scan whose loop seldom runs twice, which a prologue's header reads cost more than they save.
-function exprCallsLeaf(ix: i32, fnIx: i32): boolean {
-  if ix < 0 { return false }
-  if nodeAt(ix) is Call && hoistSafeLeafCall(ix, fnIx) { return true }
-  for k in nodeChildren(ix) {
-    if exprCallsLeaf(k, fnIx) { return true }
-  }
-  return false
-}
-
-// Whether expression `ix` reads only the parameters `params` and literals, through operators,
-// parentheses and casts; every other kind may call, write or read through a getter.
-function leafPureExpr(ix: i32, params: i32[]): boolean {
-  if ix < 0 { return false }
-  const e = nodeAt(ix)
-  return match e {
-    NumLit | CharLit | BoolLit => true
-    Ident => i32ListHas(params, identDeclOf(ix))
-    Paren => leafPureExpr(e.parInner, params)
-    Unary => leafPureExpr(e.unArg, params)
-    AsExpr => leafPureExpr(e.asObj, params)
-    BinExpr => leafPureExpr(e.binLeft, params) && leafPureExpr(e.binRight, params)
-    StrLit | NullLit | IsExpr | Member | Index | Call | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => false
-  }
-}
-
-// The soundness condition for list-header hoisting: across a loop body that cannot
-// reallocate a list, its backing ref and `len` are loop-invariant, so hoisting reads them
-// once before the loop instead of per access. Declines on a rebinding, a nullable receiver,
-// and every call but `hoistSafeMemCall`'s — any other may reallocate through a param.
-function hoistSafeExpr(ix: i32, fnIx: i32): boolean {
-  if ix < 0 { return true }
-  const e = nodeAt(ix)
-  match e {
-    NumLit => {
-      return true
-    }
-    StrLit => {
-      return true
-    }
-    CharLit => {
-      return true
-    }
-    BoolLit => {
-      return true
-    }
-    NullLit => {
-      return true
-    }
-    Ident => {
-      return true
-    }
-    Unary => {
-      return hoistSafeExpr(e.unArg, fnIx)
-    }
-    Paren => {
-      return hoistSafeExpr(e.parInner, fnIx)
-    }
-    IsExpr => {
-      return hoistSafeExpr(isExprKid(e), fnIx)
-    }
-    AsExpr => {
-      return hoistSafeExpr(e.asObj, fnIx)
-    }
-    Member => {
-      return hoistSafeExpr(e.memObj, fnIx)
-    }
-    Index => {
-      if !hoistSafeExpr(e.idxArr, fnIx) { return false }
-      return hoistSafeExpr(e.idxIndex, fnIx)
-    }
-    BinExpr => {
-      if !hoistSafeExpr(e.binLeft, fnIx) { return false }
-      return hoistSafeExpr(e.binRight, fnIx)
-    }
-    Call => {
-      // A counted push of an open build region moves only its own fresh list, which nothing
-      // else holds and the region never indexes.
-      if (
-        !hoistSafeMemCall(ix, fnIx)
-        && !hoistSafeLeafCall(ix, fnIx)
-        && listBuildRegionOf(ix) < 0
-      ) {
-        return false
-      }
-      const args = e.callArgs
-      let a = 0
-      while a < args.length {
-        if !hoistSafeExpr(args[a], fnIx) { return false }
-        a = a + 1
-      }
-      return true
-    }
-    // Every other expression is outside the hoist whitelist.
-    OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return false
-}
-
-// The statement half of the whitelist. The fall-through hands an unrecognised
-// statement to the EXPRESSION walk (a bare expression statement is how an
-// assignment and a call both appear), which declines anything it does not know.
-function hoistSafeStmt(ix: i32, fnIx: i32): boolean {
-  if ix < 0 { return true }
-  const s = nodeAt(ix)
-  if s is LetDecl { return hoistSafeExpr(s.letInit, fnIx) }
-  if s is RetStmt { return hoistSafeExpr(s.retArg, fnIx) }
-  if s is BreakStmt { return true }
-  if s is ContinueStmt { return true }
-  if s is Block { return hoistSafeBlock(ix, fnIx) }
-  if s is IfStmt {
-    if !hoistSafeExpr(s.ifCond, fnIx) { return false }
-    if !hoistSafeStmt(s.ifThen, fnIx) { return false }
-    return hoistSafeStmt(s.ifElse, fnIx)
-  }
-  if s is WhileStmt {
-    if !hoistSafeExpr(s.whileCond, fnIx) { return false }
-    return hoistSafeStmt(s.whileBody, fnIx)
-  }
-  if s is ForRange {
-    if !hoistSafeExpr(s.frFrom, fnIx) { return false }
-    if !hoistSafeExpr(s.frTo, fnIx) { return false }
-    if !hoistSafeExpr(s.frStep, fnIx) { return false }
-    return hoistSafeStmt(s.frBody, fnIx)
-  }
-  if s is ForIn {
-    if !hoistSafeExpr(s.fiIter, fnIx) { return false }
-    return hoistSafeStmt(s.fiBody, fnIx)
-  }
-  return hoistSafeExpr(ix, fnIx)
-}
-
-// Every loop asks both walks of its whole body, so a loop nest would cost the square of its
-// depth; the answers are kept per block for one function. `hmSafe` holds
-// `hoistSafeBlock`'s, and `hmNoIdx` the blocks in which `hoistScanExpr` found no index at all.
-let hmFn = -2
-let hmSafe: {[i32]: boolean} = Map()
-let hmNoIdx: {[i32]: boolean} = Map()
-let hmIdxSeen = 0
-
-// Start the memos over when the function changes; `emitFuncBody` forces it with `-2`.
-function hoistMemoFor(fnIx: i32) {
-  if hmFn != fnIx {
-    hmFn = fnIx
-    hmSafe = Map()
-    hmNoIdx = Map()
-  }
-  return 0
-}
-
-function hoistSafeBlock(ix: i32, fnIx: i32): boolean {
-  if ix < 0 { return false }
-  const b = nodeAt(ix)
-  if b is Block {
-    hoistMemoFor(fnIx)
-    const known = hmSafe[ix]
-    if known != null { return known }
-    const stmts = b.blkStmts
-    let safe = true
-    let i = 0
-    while safe && i < stmts.length {
-      if !hoistSafeStmt(stmts[i], fnIx) { safe = false }
-      i = i + 1
-    }
-    hmSafe[ix] = safe
-    return safe
-  }
-  return false
-}
-
-// True when declaration `d` is assigned anywhere in the expression at `ix` — only an `x = …`
-// rebinds in an expression, and one whose target resolves to no declaration counts. Runs
-// over an already whitelisted body, so the enumeration matches `hoistSafeExpr`'s exactly.
-function exprRebindsDecl(ix: i32, d: i32): boolean {
-  if ix < 0 { return false }
-  const e = nodeAt(ix)
-  match e {
-    BinExpr => {
-      if e.binOp == "=" {
-        const lhs = nodeAt(e.binLeft)
-        if lhs is Ident {
-          const ld = identDeclOf(e.binLeft)
-          if ld < 0 || hoistDeclKey(ld) == d { return true }
-        }
-      }
-      if exprRebindsDecl(e.binLeft, d) { return true }
-      return exprRebindsDecl(e.binRight, d)
-    }
-    Unary => {
-      return exprRebindsDecl(e.unArg, d)
-    }
-    Paren => {
-      return exprRebindsDecl(e.parInner, d)
-    }
-    IsExpr => {
-      return exprRebindsDecl(isExprKid(e), d)
-    }
-    AsExpr => {
-      return exprRebindsDecl(e.asObj, d)
-    }
-    Member => {
-      return exprRebindsDecl(e.memObj, d)
-    }
-    Index => {
-      if exprRebindsDecl(e.idxArr, d) { return true }
-      return exprRebindsDecl(e.idxIndex, d)
-    }
-    Call => {
-      if exprRebindsDecl(e.callFn, d) { return true }
-      const args = e.callArgs
-      let a = 0
-      while a < args.length {
-        if exprRebindsDecl(args[a], d) { return true }
-        a = a + 1
-      }
-    }
-    // No other expression the whitelist admits can rebind a name.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return false
-}
-
-// True when declaration `d` is declared or assigned anywhere in the statement at `ix`: a
-// `let`/`const` or a loop variable that is `d`, or an assignment to it. Either means the body's
-// `d` is not the wrapper the prologue cached.
-function stmtRebindsDecl(ix: i32, d: i32): boolean {
-  if ix < 0 { return false }
-  const s = nodeAt(ix)
-  if s is LetDecl {
-    if hoistDeclKey(ix) == d { return true }
-    return exprRebindsDecl(s.letInit, d)
-  }
-  if s is RetStmt { return exprRebindsDecl(s.retArg, d) }
-  if s is BreakStmt { return false }
-  if s is ContinueStmt { return false }
-  if s is Block { return blockRebindsDecl(ix, d) }
-  if s is IfStmt {
-    if exprRebindsDecl(s.ifCond, d) { return true }
-    if stmtRebindsDecl(s.ifThen, d) { return true }
-    return stmtRebindsDecl(s.ifElse, d)
-  }
-  if s is WhileStmt {
-    if exprRebindsDecl(s.whileCond, d) { return true }
-    return stmtRebindsDecl(s.whileBody, d)
-  }
-  if s is ForRange {
-    if hoistDeclKey(ix) == d { return true }
-    if exprRebindsDecl(s.frFrom, d) { return true }
-    if exprRebindsDecl(s.frTo, d) { return true }
-    if exprRebindsDecl(s.frStep, d) { return true }
-    return stmtRebindsDecl(s.frBody, d)
-  }
-  if s is ForIn {
-    if hoistDeclKey(s.fiDecl1) == d || hoistDeclKey(s.fiDecl2) == d {
-      return true
-    }
-    if exprRebindsDecl(s.fiIter, d) { return true }
-    return stmtRebindsDecl(s.fiBody, d)
-  }
-  return exprRebindsDecl(ix, d)
-}
-
-function blockRebindsDecl(ix: i32, d: i32): boolean {
-  if ix < 0 { return false }
-  const b = nodeAt(ix)
-  if b is Block {
-    const stmts = b.blkStmts
-    let i = 0
-    while i < stmts.length {
-      if stmtRebindsDecl(stmts[i], d) { return true }
-      i = i + 1
-    }
-  }
-  return false
-}
-
-// Record one index receiver (`d`, `prop`) and the `Index` node it is first seen on. The
-// representative node is what the rep classifiers are asked about later, so the first
-// sighting is kept — every later sighting of the same receiver reads the same binding.
-function hoistScanAdd(d: i32, prop: string, idxIx: i32) {
-  let i = 0
-  while i < lzp.scans.length {
-    if lzp.scans[i].root == d && lzp.scans[i].prop == prop { return 0 }
-    i = i + 1
-  }
-  lzp.scans.push({ root: d, prop: prop, rep: idxIx })
-  return 0
-}
-
-function hoistScanExpr(ix: i32) {
-  if ix < 0 { return 0 }
-  const e = nodeAt(ix)
-  match e {
-    Index => {
-      hmIdxSeen = hmIdxSeen + 1
-      const pd = hoistPathDecl(e.idxArr)
-      if pd >= 0 { hoistScanAdd(pd, hoistPathProp(e.idxArr), ix) }
-      hoistScanExpr(e.idxArr)
-      hoistScanExpr(e.idxIndex)
-      return 0
-    }
-    Unary => {
-      return hoistScanExpr(e.unArg)
-    }
-    Paren => {
-      return hoistScanExpr(e.parInner)
-    }
-    IsExpr => {
-      return hoistScanExpr(isExprKid(e))
-    }
-    AsExpr => {
-      return hoistScanExpr(e.asObj)
-    }
-    Member => {
-      return hoistScanExpr(e.memObj)
-    }
-    BinExpr => {
-      hoistScanExpr(e.binLeft)
-      return hoistScanExpr(e.binRight)
-    }
-    Call => {
-      hoistScanExpr(e.callFn)
-      const args = e.callArgs
-      let a = 0
-      while a < args.length {
-        hoistScanExpr(args[a])
-        a = a + 1
-      }
-    }
-    // No other expression holds an index the guard can hoist.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return 0
-}
-
-function hoistScanStmt(ix: i32) {
-  if ix < 0 { return 0 }
-  const s = nodeAt(ix)
-  if s is LetDecl { return hoistScanExpr(s.letInit) }
-  if s is RetStmt { return hoistScanExpr(s.retArg) }
-  if s is Block { return hoistScanBlock(ix) }
-  if s is IfStmt {
-    hoistScanExpr(s.ifCond)
-    hoistScanStmt(s.ifThen)
-    return hoistScanStmt(s.ifElse)
-  }
-  if s is WhileStmt {
-    hoistScanExpr(s.whileCond)
-    return hoistScanStmt(s.whileBody)
-  }
-  if s is ForRange {
-    hoistScanExpr(s.frFrom)
-    hoistScanExpr(s.frTo)
-    hoistScanExpr(s.frStep)
-    return hoistScanStmt(s.frBody)
-  }
-  if s is ForIn {
-    hoistScanExpr(s.fiIter)
-    return hoistScanStmt(s.fiBody)
-  }
-  return hoistScanExpr(ix)
-}
-
-function hoistScanBlock(ix: i32) {
-  if ix < 0 { return 0 }
-  const b = nodeAt(ix)
-  if b is Block {
-    if hmNoIdx.has(ix) { return 0 }
-    const seen = hmIdxSeen
-    const stmts = b.blkStmts
-    let i = 0
-    while i < stmts.length {
-      hoistScanStmt(stmts[i])
-      i = i + 1
-    }
-    if hmIdxSeen == seen { hmNoIdx[ix] = true }
-  }
-  return 0
-}
-
-// Resolve the list rep of an index receiver into a hoist row, or -1 when this receiver
-// is not one of the reps the guard hoists. The cascade mirrors `emitIndex`'s own order,
-// so a row is only minted for a rep whose access path the hoisted guard can actually
-// serve; the nullable arms, checked first exactly as there, decline.
-function hoistRowOfRecv(recvIx: i32, d: i32, prop: string, fnIx: i32) {
-  // A cell that can hold null declines, however the read narrows: the prologue reads the
-  // header above the null guard, and in a loop condition in front of `ref.is_null`.
-  if readCellHoldsNullRef(recvIx, fnIx) { return 0 - 1 }
-  if exprRefArray(recvIx, fnIx) {
-    if !rlRowsMinted() { return 0 - 1 }
-    return listHoistRow(d, prop, "reflist", refListSlotOfExpr(recvIx, fnIx))
-  }
-  if exprNulStrArray(recvIx, fnIx) || exprStringArray(recvIx, fnIx) {
-    return listHoistRow(d, prop, "strlist", 0)
-  }
-  const ek = scalarListElemKind(recvIx, fnIx)
-  if ek != null {
-    if !scalarListUsed(ek) { return 0 - 1 }
-    return listHoistRow(d, prop, listIdxKindOf(ek), exprPackedRow(recvIx, fnIx))
-  }
-  // A raw string receiver is checked last, after every list rep, so `exprString` never
-  // gets a chance to answer for one. The `| null` niche declines too, for the same reason
-  // `exprNullableList` does: the prologue would read the header above the null guard and
-  // trap on a null receiver. `exprNullableString` is strictly wider than `exprString`.
-  if exprString(recvIx, fnIx) {
-    if exprNullableString(recvIx, fnIx) { return 0 - 1 }
-    return strHoistRow(d, prop)
-  }
-  return 0 - 1
-}
-
-// A receiver a loop's prologue may hoist: list read `hcRecv`, held to root declaration `hcRoot`
-// and field `hcProp` ("" for the root itself).
-export type HoistCand = { hcRecv: i32, hcRoot: i32, hcProp: string }
-
-// The receivers whose headers the prologue of the loop over `condIx` and `bodyIx` may hoist: no
-// rebinding of the root (bar the loop's own `ownDecl`/`ownDecl2`), no write of the field, and a
-// field receiver that reads as one plain `struct.get`. The condition re-runs every iteration, so
-// it is held to the body's own hoist-safety standard.
-export function loopHoistCands(
-  condIx: i32,
-  bodyIx: i32,
-  fnIx: i32,
-  ownDecl: i32,
-  ownDecl2: i32,
-): HoistCand[] {
-  const out: HoistCand[] = []
-  if !hoistSafeExpr(condIx, fnIx) || exprCallsLeaf(condIx, fnIx) { return out }
-  if !hoistSafeBlock(bodyIx, fnIx) { return out }
-  lzp.scans = []
-  hoistScanExpr(condIx)
-  hoistScanBlock(bodyIx)
-  const own = hoistDeclKey(ownDecl)
-  const own2 = hoistDeclKey(ownDecl2)
-  let i = 0
-  while i < lzp.scans.length {
-    const root = lzp.scans[i].root
-    const prop = lzp.scans[i].prop
-    const scanned = nodeAt(lzp.scans[i].rep)
-    let ok = root != own && root != own2
-    if ok && exprRebindsDecl(condIx, root) { ok = false }
-    if ok && blockRebindsDecl(bodyIx, root) { ok = false }
-    if ok && prop != "" {
-      if stmtAssignsProp(condIx, prop) || stmtAssignsProp(bodyIx, prop) {
-        ok = false
-      }
-      if ok && scanned is Index {
-        if !hoistFieldRecvOk(scanned.idxArr, fnIx) { ok = false }
-      }
-    }
-    if ok && scanned is Index {
-      out.push({ hcRecv: scanned.idxArr, hcRoot: root, hcProp: prop })
-    }
-    i = i + 1
-  }
-  return out
-}
-
-// The header row the prologue opens for `c`, or -1: no row, a view a store in the loop would
-// leave stale, or a row an enclosing loop already holds.
-export function hoistCandRow(
-  c: HoistCand,
-  condIx: i32,
-  bodyIx: i32,
-  fnIx: i32,
-): i32 {
-  if svHoistBlocked(c.hcRecv, fnIx, condIx, bodyIx) { return -1 }
-  const row = hoistRowOfRecv(c.hcRecv, c.hcRoot, c.hcProp, fnIx)
-  if row < 0 || lzp.hoists[row].live != 0 { return -1 }
-  return row
-}
-
 // The half after the receiver and index: the guard and the backing's `array.get` (or a view's
 // read through its source), then the element: kept nullable for a nullable niche, else
 // recovered non-null, retagged and unboxed where its place narrows.
@@ -4985,10 +4344,10 @@ export function refListGetTail(
   idxIx: i32,
   fnIx: i32,
   rslot: i32,
-  rlHz: i32,
+  held: ListHeld | null,
 ): i32 {
-  if rlHz >= 0 {
-    emitListIdxGuardHoisted(rlHz)
+  if held != null {
+    emitListIdxGuardHeld(held)
     fbArrayGet(rlBackIdx[rslot]) // 0xfb 0x0b <this slot's ref backing array>
   } else if refViewMay(rslot) {
     emitRvIndexRead(rslot)
@@ -7013,11 +6372,11 @@ export function idxStoreSiteBoxes(st: IdxStore, rhs: i32, fnIx: i32): boolean {
 
 // After a store's receiver, index and value: the value parked, the guard over the hoisted
 // header or the wrapper, then the backing's `array.set`. Returns the park slot.
-export function idxStoreTail(st: IdxStore, stHz: i32): i32 {
+export function idxStoreTail(st: IdxStore, held: ListHeld | null): i32 {
   const storeValSlot = listIdxValSlot(st.mfKind, st.slot)
   fbLocalSet(storeValSlot) // 0x21 — park the value under the guard operands
-  if stHz >= 0 {
-    emitListIdxGuardHoisted(stHz)
+  if held != null {
+    emitListIdxGuardHeld(held)
   } else {
     emitListIdxGuard(listIdxWrapSlot(st.mfKind, st.slot), st.lTy)
   }
@@ -7318,79 +6677,6 @@ export function svSyncRecv(recvIx: i32, fnIx: i32) {
   const d = svDstOfKind(scalarListElemKind(recvIx, fnIx))
   if d >= 0 { fbCall(gHelpSvSync[d]) }
   return 0
-}
-
-// Whether the statement or expression at `ix` stores through an index anywhere, over the node
-// kinds `hoistSafeStmt` admits: such a store reaches a view's source without passing its snapshot.
-function storesIndex(ix: i32, fnIx: i32): boolean {
-  if ix < 0 { return false }
-  const e = nodeAt(ix)
-  if e is Block {
-    let i = 0
-    while i < e.blkStmts.length {
-      if storesIndex(e.blkStmts[i], fnIx) { return true }
-      i = i + 1
-    }
-    return false
-  }
-  if e is LetDecl { return storesIndex(e.letInit, fnIx) }
-  if e is BreakStmt || e is ContinueStmt { return false }
-  if e is RetStmt { return storesIndex(e.retArg, fnIx) }
-  if e is IfStmt {
-    return storesIndex(e.ifCond, fnIx)
-      || storesIndex(e.ifThen, fnIx)
-      || storesIndex(e.ifElse, fnIx)
-  }
-  if e is WhileStmt {
-    return storesIndex(e.whileCond, fnIx) || storesIndex(e.whileBody, fnIx)
-  }
-  if e is ForRange {
-    return storesIndex(e.frFrom, fnIx)
-      || storesIndex(e.frTo, fnIx)
-      || storesIndex(e.frStep, fnIx)
-      || storesIndex(e.frBody, fnIx)
-  }
-  if e is ForIn {
-    return storesIndex(e.fiIter, fnIx) || storesIndex(e.fiBody, fnIx)
-  }
-  if e is Unary { return storesIndex(e.unArg, fnIx) }
-  if e is Paren { return storesIndex(e.parInner, fnIx) }
-  if e is IsExpr { return storesIndex(e.isObj, fnIx) }
-  if e is AsExpr { return storesIndex(e.asObj, fnIx) }
-  if e is Member { return storesIndex(e.memObj, fnIx) }
-  if e is Index {
-    return storesIndex(e.idxArr, fnIx) || storesIndex(e.idxIndex, fnIx)
-  }
-  if e is BinExpr {
-    if e.binOp == "=" && nodeAt(e.binLeft) is Index { return true }
-    return storesIndex(e.binLeft, fnIx) || storesIndex(e.binRight, fnIx)
-  }
-  if e is Call {
-    let a = 0
-    while a < e.callArgs.length {
-      if storesIndex(e.callArgs[a], fnIx) { return true }
-      a = a + 1
-    }
-    return storesIndex(e.callFn, fnIx)
-  }
-  // A literal or a name stores nothing; any other kind is one the hoist whitelist refuses.
-  return !hoistSafeExpr(ix, fnIx)
-}
-
-// Whether a loop over `condIx` and `bodyIx` may not cache the header of the list at `recvIx`:
-// it may be a view, and the loop stores through an index, which its snapshot would not see.
-function svHoistBlocked(
-  recvIx: i32,
-  fnIx: i32,
-  condIx: i32,
-  bodyIx: i32,
-): boolean {
-  if refViewRecvSlot(recvIx, fnIx) >= 0 {
-    return storesIndex(condIx, fnIx) || storesIndex(bodyIx, fnIx)
-  }
-  if svPairs == 0 { return false }
-  if svDstOfKind(scalarListElemKind(recvIx, fnIx)) < 0 { return false }
-  return storesIndex(condIx, fnIx) || storesIndex(bodyIx, fnIx)
 }
 
 // The element read of a union-box list at ref-list row `rslot` that may be a view, with the list
@@ -7798,8 +7084,6 @@ export function listReserveOpen(
     lzp.pushes.push({ node: r.lrPushes[k], build: reg })
     k = k + 1
   }
-  // A block's hoist safety reads the open regions (`listBuildRegionOf`), so its memo restarts.
-  hmFn = -2
   return 0
 }
 
@@ -7857,7 +7141,6 @@ export function listBuildClose(ix: i32) {
       fbLocalGet(lzp.builds[reg].cnt)
       fbStructSet(lzp.builds[reg].wrap, 1) // len
       lzp.builds[reg].end = -1
-      hmFn = -2
     }
     reg = reg + 1
   }
@@ -8252,18 +7535,10 @@ export function inGetterReach(fnIx: i32): boolean {
     && (getDeclPropOf(f.fnName) != "" || (esGetterReach[fnIx] ?? false))
 }
 
-// The hoist of list walk `s`. A body that cannot reallocate a list (no call, so no push or pop
-// through any alias) sees one backing and one `len`; any other body's walk reads the header each
-// step, and a view's through its source.
-export function forInHoistOf(s: ForIn, fnIx: i32): ForInHoist {
-  if (
-    !hoistSafeBlock(s.fiBody, fnIx)
-    || svHoistBlocked(s.fiIter, fnIx, -1, s.fiBody)
-  ) {
-    return "none"
-  }
-  const copies = s.fiVar2 == "" && partialUnrollCost(s.fiBody, fnIx) >= 0
-  return if copies { "unroll" } else { "header" }
+// Whether the body of list walk `s` is small enough to run in several copies a test, where its header is
+// read once (`irHoldHeaders`).
+export function forInCopies(s: ForIn, fnIx: i32): boolean {
+  return s.fiVar2 == "" && partialUnrollCost(s.fiBody, fnIx) >= 0
 }
 
 // The type a union-of-lists walk `s` binds its variable at: `K` under `is K[]`, else the element
@@ -8433,8 +7708,6 @@ export function wasmEmitStateReset() {
   forIterScanned = 0
   lwf = null
   pushRunLits = Map()
-  hmFn = -2
-  hmIdxSeen = 0
   fitWraps = Map()
   fitWrapsAt = -1
   nulAtomTyMemoReset()
@@ -9600,115 +8873,6 @@ function asgYieldsParkedCell(asgIx: i32, fnIx: i32): boolean {
 // Whether `-` over operand `ix` is a two-base literal set's, negated at `i64`.
 export function negIsLitSet(ix: i32, fnIx: i32): boolean {
   return !tyIsPrimIx(nodeTyAt(ix, fnIx)) && njIsLitSide(ix, fnIx)
-}
-
-// The live hoist row for an index receiver, or -1: the receiver must be a bare
-// identifier matching the row's binding, the row must be live, and its rep must match
-// the arm asking. The rep check is the backstop that makes a classifier disagreement
-// between the prologue and the access decline, rather than read a wrongly-typed local.
-function liveHoistRow(exprIx: i32, kind: ListKind, slot: i32) {
-  const d = hoistPathDecl(exprIx)
-  if d < 0 { return 0 - 1 }
-  const p = hoistPathProp(exprIx)
-  let k = 0
-  while k < lzp.hoists.length {
-    if (
-      lzp.hoists[k].live > 0
-      && lzp.hoists[k].root == d
-      && lzp.hoists[k].prop == p
-      && lzp.hoists[k].listKind == kind
-      && lzp.hoists[k].slot == slot
-    ) {
-      return k
-    }
-    k = k + 1
-  }
-  return 0 - 1
-}
-
-// The declaration a hoist row caches the receiver at `ix` under, with `hoistPathProp`'s field:
-// a bare identifier's, or the root identifier's of a field `b.xs`; -1 for any other receiver.
-export function hoistPathDecl(ix: i32) {
-  if ix < 0 || ix >= P.nodes.length { return 0 - 1 }
-  const e = nodeAt(ix)
-  if e is Member { return hoistRootDecl(e.memObj) }
-  return hoistRootDecl(ix)
-}
-
-// The field a hoist row caches at `ix`: `xs` for `b.xs`, "" for the binding itself.
-export function hoistPathProp(ix: i32): string {
-  if ix < 0 || ix >= P.nodes.length { return "" }
-  const e = nodeAt(ix)
-  if e is Member { return e.memProp }
-  return ""
-}
-
-// The declaration of the bare identifier at `ix`, or -1 for any other node or an identifier
-// that resolves to none: the only root a hoist row keys on.
-function hoistRootDecl(ix: i32) {
-  if ix < 0 || ix >= P.nodes.length { return 0 - 1 }
-  const e = nodeAt(ix)
-  if e is Ident { return hoistDeclKey(identDeclOf(ix)) }
-  return 0 - 1
-}
-
-// The string list read in two halves around its operands, as the scalar read's are: the live
-// loop hoist holding receiver `nd`, or -1; under one the receiver is not written.
-export function strListHoistOf(nd: Index): i32 {
-  return liveHoistRow(nd.idxArr, "strlist", 0)
-}
-
-// The raw string read in two halves around its operands, as the list reads are: the live loop
-// hoist's locals holding the header of string receiver `recvIx` (backing, start, len), or [].
-export function rawStrHoistOf(recvIx: i32): i32[] {
-  const k = liveHoistRow(recvIx, "list", 0 - 1)
-  return if k < 0 { [] } else { [lzp.hoists[k].back, lzp.hoists[k].start, lzp.hoists[k].len] }
-}
-
-// The ref list read both emitters write, in two halves around its operands, as the scalar
-// read's are. This half: the live loop hoist holding receiver `nd` of ref-list row `rslot`, or
-// -1; under one the receiver is not written.
-export function refListHoistOf(nd: Index, rslot: i32): i32 {
-  return liveHoistRow(nd.idxArr, "reflist", rslot)
-}
-
-// The scalar list read both emitters write, in two halves around its operands. This half: the
-// live loop hoist holding the receiver, or -1; under one the receiver is not written.
-export function scalarListHoistOf(nd: Index, ek: VKind, fnIx: i32): i32 {
-  return liveHoistRow(
-    nd.idxArr,
-    listIdxKindOf(ek),
-    exprPackedRow(nd.idxArr, fnIx),
-  )
-}
-
-// The `.length` both emitters write, in two halves around its receiver. This half: the live
-// loop hoist whose cached `len` answers it, or -1. Only a list that may be a view keeps reading
-// its header here, since a view's `len` is not its wrapper's.
-export function arrLenHoistOf(m: Member, fnIx: i32): i32 {
-  // Outside a hoisting loop no row is live, which most `.length`s are.
-  if lzp.open.length == 0 { return -1 }
-  if exprRefArray(m.memObj, fnIx) {
-    const rslot = refListSlotOfExpr(m.memObj, fnIx)
-    if rslot < 0 || rslot >= rlWrapIdx.length || !refViewMay(rslot) {
-      return -1
-    }
-    return liveHoistRow(m.memObj, "reflist", rslot)
-  }
-  if exprStringArray(m.memObj, fnIx) { return -1 }
-  const lek = arrLenWideKind(m, fnIx)
-  if lek == null || svDstOfKind(lek) < 0 { return -1 }
-  return liveHoistRow(
-    m.memObj,
-    listIdxKindOf(lek),
-    exprPackedRow(m.memObj, fnIx),
-  )
-}
-
-// The live loop hoist holding element store `target`'s receiver, or -1; under one the receiver
-// is not written.
-export function idxStoreHoistOf(target: Index, st: IdxStore): i32 {
-  return liveHoistRow(target.idxArr, st.mfKind, st.slot)
 }
 
 // Writes into `src` the source list types for receiver kind `recvK` at `recvIx`; `src` arrives

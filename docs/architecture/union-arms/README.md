@@ -13,7 +13,12 @@ converted at the member it holds, by a function of its type past its null test a
 destination's. A written value is stored at the member `writeMemberTy` names for it, and a read
 after the write is narrowed to that member or wider. An arm of a `match` over literals narrows its
 scrutinee by what its own test proves; the arm with no test, by what the other arms took, subtracted
-from the scrutinee's type in the check that reads it.
+from the scrutinee's type in the check that reads it. The `else` of an `is` test and every later arm of a
+`match` over records hold the members the test leaves: it takes a member every value of which passes
+(`tyTestMemberFit` answers covered), and a field whose type rests on a type parameter passes whole
+only where the test spells that type.
+A member the generic body's own check leaves in for that reason stays in every instance of the body
+(`recTestTakes`), so the instance reads what its template was checked at.
 
 ## How it works
 
@@ -264,11 +269,14 @@ one delivery site converts and another refuses. And a store and the narrowed rea
 member a written value landed in; and a value delivered as a join arm or a list element landing on
 another member than the same value delivered alone. And a member chosen by declaration order, by
 a widened type, or by a reader's own ranking. And a refusal of a `match` raised by one check of the
-program and lost by the next.
+program and lost by the next. And a member kept past a test all its values pass, whether the test
+names its type or some of its fields.
+
 ## Status
 
 Partial. The layout is a function of the type; member choice is recomputed by its readers over the
 delivered type rather than read from a record, and some conversions between disciplines are
-refused. A later check at a wider type does not repeat a `match`'s exhaustiveness check. The open
-defects are the known cases that name this mechanism:
+refused. A later check at a wider type does not repeat a `match`'s exhaustiveness check. `subtractLeavesNothing`, which decides
+that an `else` is dead, asks only for the member's own type, so a record test that takes every member
+raises no finding. The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: union-arms$" tests/cases/known`.

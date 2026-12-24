@@ -1,4 +1,4 @@
-import { lzp } from "./emit_lazy_plans"
+import { ListHeld, lzp } from "./emit_lazy_plans"
 import { VKind } from "./value_kinds"
 import {
   atomNullable,
@@ -84,6 +84,7 @@ import {
   isPlan,
   isWhyNot,
   listRepHeaps,
+  listStoreOf,
 } from "./ir_eq"
 import {
   BOX_ARM_ANY,
@@ -222,8 +223,6 @@ import {
   fbValtypeNullable,
   fbVecOp,
   globalCtxNow,
-  hoistRowIsStr,
-  hoistRowReads,
   initGuardNeeded,
   listBackOfWrap,
   listIdxValSlot,
@@ -245,7 +244,6 @@ import {
   pushFieldStorage,
   recBoxNew,
   refViewLenFn,
-  refViewSyncFn,
   sharedFieldArmCast,
   sharedRecvSlotGet,
   sinkBoxNew,
@@ -457,14 +455,12 @@ import {
   emptyFitArmsPlanOf,
   emptyFitPlanOf,
   fieldStoreArmOf,
-  hoistCandRow,
   identListOverrideOf,
   listBuildClose,
   listCastForPush,
   listFitGrowFill,
   listFitShadowSet,
   listReserveOpen,
-  loopHoistCands,
   luOvLocalEnter,
   luOvLocalLeave,
   numCastExactSrc,
@@ -472,24 +468,17 @@ import {
   optLeafArmOf,
   pushRecvCastSet,
   strToAtomSoleTail,
-  svSyncRecv,
 } from "./wasmEmit"
 export {
-  arrLenHoistOf,
   emitClosureValue,
-  emitListIdxGuardHoisted,
+  emitListIdxGuardHeld,
   emitStaleBoxRetag,
-  idxStoreHoistOf,
   idxStoreTail,
   listEqOperandTail,
   listFitGrowLenClose,
   mapFilterPlanOf,
-  rawStrHoistOf,
   refListGetTail,
-  refListHoistOf,
   saAccGet,
-  scalarListHoistOf,
-  strListHoistOf,
   strSliceTail,
   svSyncRecv,
 } from "./wasmEmit"
@@ -763,7 +752,6 @@ import {
   condFoldsTrue,
   fieldNullOwnOf,
   forLitConstStrOf,
-  hoistWrapTyOfRow,
   idxRowsOn,
   initBitOf,
   isArmOf,
@@ -775,7 +763,6 @@ import {
   listFitShadowHolds,
   listFitShadowLocalOf,
   listIsArmTag,
-  loopHoistClose,
   memRecvOwesNonNull,
   memberBoxReadAt,
   narrowedFieldPlain,
@@ -783,7 +770,6 @@ import {
   nulVariantFieldPlain,
   numUnionStashSlot,
   refViewGetFn,
-  refViewMay,
   sharedArmModeOf,
   sharedArmNullOf,
   sharedArmRefTag,
@@ -799,7 +785,6 @@ import {
   strSiteArmMint,
   structFieldAt,
   structFieldPlain,
-  svDstOfKind,
   unionFieldNarrowUnboxOf,
   unionMemberTags,
   variantFieldPlain,
@@ -875,7 +860,6 @@ import {
   gHelpAsFail,
   gHelpSvGet,
   gHelpSvLen,
-  gHelpSvSync,
   gImports,
   gMapDeletes,
   gPromoOk,
@@ -976,8 +960,8 @@ let lwEffLets: i32[] = []
 let lwTempUsed: boolean[] = []
 // The marks set in `lwTempDef`, `lwTempUsed` and `lwStackVal`, oldest first (`tempMark`).
 let lwMarkLog: i32[] = []
-// The receiver temp a field read is about to write, whose `struct.get` follows it directly, so a
-// global read it stands for owes no non-null recover (`getField`); -1 when none. `lwNnElideNow`
+// The receiver a field read is about to write, whose `struct.get` follows it directly, so a
+// global or a unit's local it stands for owes no non-null recover (`getField`); -1 when none. `lwNnElideNow`
 // holds while that temp's own definition is written.
 let lwNnElideV = -1
 let lwNnElideNow = false
@@ -1901,19 +1885,7 @@ export function irLStaged(o: Opnd): boolean {
   return o is OVar && o.ov >= 0 && o.ov < lwStackVal.length && lwStackVal[o.ov]
 }
 
-// Live hoist row `row` of a reader's receiver `o`, or -1 where `o` is staged: a staged receiver is
-// read from the stack, so the hoist yields to the stackify mark. Every hoist that skips asks this.
-export function irLHeldRow(o: Opnd, row: i32): i32 {
-  return if irLStaged(o) { -1 } else { row }
-}
-
-// `irLHeldRow` for a hoisted string header (its three locals), none where `o` is staged.
-export function irLHeldHdr(o: Opnd, hdr: i32[]): i32[] {
-  const none: i32[] = []
-  return if irLStaged(o) { none } else { hdr }
-}
-
-// Consumes operand `o` without writing it, as legacy skips a receiver a live hoist already holds:
+// Consumes operand `o` without writing it, as a tail that reads the receiver itself does:
 // a temp's one use is taken in its order and its right-hand side never written; a variable
 // reads nothing.
 export function irLSkip(o: Opnd) {
@@ -1983,7 +1955,7 @@ export function irLOpnd(o: Opnd) {
       if boxNulLocal(v)
         || rowlessRecLocal(v)
         || ownedNonNull(v)
-        || unitNonNull(v) {
+        || unitNonNull(v) && v != lwNnElideV {
         fbRefAsNonNull()
       }
       // An arm-site payload standing for an element read banks that read's row (`emitIndexBanked`).
@@ -2317,6 +2289,8 @@ let lwBuildDst: i32[] = []
 // locals a slice temp's definition writes its header into instead of building one, by temp; and
 // each view's header cache (`strViewLazy`).
 let lwViewSlots: i32[][] = []
+// The locals of each list `irHoldHeaders` holds, by variable, null where it holds none.
+let lwHeld: (ListHeld | null)[] = []
 let lwViewReq: i32[][] = []
 let lwViewCache: i32[] = []
 
@@ -4061,8 +4035,11 @@ function setField(n: SSetField, at: i32) {
 function getField(r: RGetField) {
   const own = repStoreHeap(opRepOf(r.gfV))
   if own != -1 {
-    irLOpnd(r.gfV)
-    return fbStructGet(own, r.gfIx)
+    const u = r.gfV
+    lwNnElideV = if u is OVar { u.ov } else { -1 }
+    irLOpnd(u)
+    lwNnElideV = -1
+    return nnElideDone(fbStructGet(own, r.gfIx))
   }
   const m = nodeAt(r.gfAt)
   if !(m is Member) { return irLMiss("field node") }
@@ -4298,7 +4275,7 @@ function armWriteStmt(n: SArmWrite, pending: i32[]) {
   if arms.length == 0 || arms.length != n.awArms.length {
     return irLMiss("arm write arms")
   }
-  // A variable's box is its local; a global's is read again at each use (`irHoistRecv`).
+  // A variable's box is its local; a global's is read again at each use (`irRecvAgain`).
   const bl = plainVarLocal(n.awV)
   if bl < 0 && !irReadsAgain(recv) { return irLMiss("arm write receiver") }
   if bl < 0 { irLSkip(n.awV) }
@@ -4358,7 +4335,7 @@ function armWriteRecv(bl: i32, recv: i32): i32 {
     fbLocalGet(bl)
     return 0
   }
-  return irHoistRecv(recv)
+  return irRecvAgain(recv)
 }
 
 // `SArmSite` as legacy's tag chain (`emitArmSiteAt`) writes it: an index set once into its stash
@@ -4779,9 +4756,8 @@ function litRun(r: RMakeList, bTy: i32, dst: Hold, from: i32, to: i32) {
 function forIterConst(r: RMakeList, h: i32[]): i32 {
   const n = r.mlElems.length
   const a = if r.mlAt >= 0 && r.mlAt < P.nodes.length { nodeAt(r.mlAt) } else { null }
-  if n == 0 || n > NEW_FIXED_MAX || !(a is ArrayLit) || a.arrElems.length != n {
-    return -1
-  }
+  const xs = if a is ArrayLit { a.arrElems } else { [] }
+  if n == 0 || n > NEW_FIXED_MAX || r.mlAt >= 0 && xs.length != n { return -1 }
   const init: u8[] = []
   const prev = wTarget(init)
   let ok = true
@@ -4789,8 +4765,11 @@ function forIterConst(r: RMakeList, h: i32[]): i32 {
   while ok && i < n {
     const one: u8[] = []
     wTarget(one)
-    forIterElem(r.mlElems[i], a.arrElems[i])
+    forIterElem(r.mlElems[i], if r.mlAt < 0 { -1 } else { xs[i] })
+    // A unit's text is one global's read, where it isn't built in place.
+    const e = r.mlElems[i]
     ok = isOneConstIns(one)
+      || e is OStr && e.osAt < 0 && e.osText.length <= NEW_FIXED_MAX
     for x in one { init.push(x) }
     i = i + 1
   }
@@ -4925,7 +4904,10 @@ export function listSliceTail(h: i32[], end: boolean): i32 {
 
 // `RGlobalGet`: the global's read, then the recover its consumer owes.
 function globalGetRhs(r: RGlobalGet) {
-  if r.ggSym < -1 { return fbGlobalGet(-2 - r.ggSym) }
+  if r.ggSym < -1 {
+    lwNnElideNow = false
+    return fbGlobalGet(-2 - r.ggSym)
+  }
   // A receiver its `struct.get` reads next needs no recover: the read traps on null as the
   // recover would (`getField`). The writer checks the `struct.get` does follow.
   if lwNnElideNow {
@@ -4990,13 +4972,11 @@ function forIn(n: SForIn, pending: i32[]) {
     fbI32Const(0)
     fbLocalSet(w.wkTrip)
   }
-  const h = irLoopHoistOpen(-1, s.fiBody, s.fiDecl1, s.fiDecl2)
-  if h < 0 { return irLMiss("walk hoists") }
   const cont = blockHasContinueFor(s.fiBody, s.fiLabel, false)
   fbBlock(64)
   lwFrames.push(n.xfBrk)
   const marks = lwMarkLog.length
-  if n.xfHoist == "unroll" && repPrim(varRepOf(n.xfVar)) != "null" {
+  if n.xfHeld && n.xfCopies && repPrim(varRepOf(n.xfVar)) != "null" {
     walkCopies(n, w, cont, marks)
   }
   fbLoop(64)
@@ -5026,7 +5006,6 @@ function forIn(n: SForIn, pending: i32[]) {
   fbEnd()
   lwFrames.pop()
   fbEnd()
-  loopHoistClose(h)
   return 0
 }
 
@@ -5099,26 +5078,16 @@ function walkOpen(n: SForIn, v: i32, cs: i32, pending: i32[]): Walk | null {
       walkStrOpen(w)
       return w
     }
-    const ln = repNodeAt(lr)
-    if n.xfRow >= 0 {
-      w.wkRow = n.xfRow
-      w.wkHdrTy = rlWrapIdx[n.xfRow]
-      w.wkArr = rlBackIdx[n.xfRow]
-      if refViewMay(n.xfRow) {
-        w.wkRv = n.xfRow
-        fbCall(refViewSyncFn(n.xfRow))
-      }
-    } else {
-      const hs = listRepHeaps(lr)
-      if hs.length != 2 { return null }
-      w.wkHdrTy = hs[0]
-      w.wkArr = hs[1]
-      const p = if ln is RList { repPrim(ln.rlsElem) } else { null }
-      w.wkSv = if p == "f64" { svDstOfKind("f64") } else if p == "i64" { svDstOfKind("i64") } else { -1 }
-      if w.wkSv >= 0 { fbCall(gHelpSvSync[w.wkSv]) }
-    }
+    const st = listStoreOf(lr, n.xfRow)
+    if st == null { return null }
+    w.wkRow = n.xfRow
+    w.wkHdrTy = st.lsWrap
+    w.wkArr = st.lsBack
+    w.wkSv = st.lsKind
+    if st.lsView && st.lsKind < 0 { w.wkRv = n.xfRow }
+    if st.lsSync >= 0 { fbCall(st.lsSync) }
     fbLocalSet(w.wkHdr)
-    if n.xfHoist != "none" {
+    if n.xfHeld {
       w.wkSv = -1
       w.wkRv = -1
       const back = heapStashSlot(w.wkArr)
@@ -5481,18 +5450,11 @@ function listCount(r: RListCount) {
 
 // The length of list `v` of row `row`; one that may be a view is brought up to date first.
 function listLength(v: Opnd, row: i32) {
-  const h = listHeapsAt(row, opRepOf(v))
-  if h.length != 2 { return irLMiss("list length storage") }
+  const st = listStoreOf(opRepOf(v), row)
+  if st == null { return irLMiss("list length storage") }
   irLOpnd(v)
-  if row >= 0 {
-    if refViewMay(row) { fbCall(refViewSyncFn(row)) }
-  } else {
-    const ln = repNodeAt(opRepOf(v))
-    const p = if ln is RList { repPrim(ln.rlsElem) } else { null }
-    const d = if p == "f64" { svDstOfKind("f64") } else if p == "i64" { svDstOfKind("i64") } else { -1 }
-    if d >= 0 { fbCall(gHelpSvSync[d]) }
-  }
-  return fbStructGet(h[0], 1)
+  if st.lsSync >= 0 { fbCall(st.lsSync) }
+  return fbStructGet(st.lsWrap, 1)
 }
 
 // `RMapHelperOp`: the operands in order, then the shape's helper for the op; a find is tested
@@ -5777,7 +5739,7 @@ function asgParked(r: RAsgParked) {
   return 0
 }
 
-// Whether `irHoistRecv` writes node `ix`'s read again: a variable's, a global's or an element's
+// Whether `irRecvAgain` writes node `ix`'s read again: a variable's, a global's or an element's
 // read the builder noted, or a noted field read of one.
 function irReadsAgain(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
@@ -5943,40 +5905,11 @@ function payReadsAfterHeadAt(v: Opnd, seen: i32[]): boolean {
   return true
 }
 
-// Opens legacy's header hoists for the loop over `condIx` and `bodyIx`, its rows and header
-// reads legacy's, each receiver read as the builder read it (`irHoistRecv`).
-export function irLoopHoistOpen(
-  condIx: i32,
-  bodyIx: i32,
-  own: i32,
-  own2: i32,
-): i32 {
-  const fnIx = lw.irAt
-  let opened = 0
-  for c in loopHoistCands(condIx, bodyIx, fnIx, own, own2) {
-    // A split view's header is in locals already.
-    const hv = irReadVarOf(lw, c.hcRecv)
-    const row = if hv >= 0 && isView(hv) { -1 } else { hoistCandRow(c, condIx, bodyIx, fnIx) }
-    if row >= 0 {
-      let k = 0
-      while k < hoistRowReads(row) {
-        if irHoistRecv(c.hcRecv) < 0 { return -1 }
-        hoistReadTail(row, k, c.hcRecv, fnIx)
-        k = k + 1
-      }
-      lzp.hoists[row].live = 1
-      lzp.open.push(row)
-      opened = opened + 1
-    }
-  }
-  return opened
-}
-
-// A hoisted receiver's read, as the builder read it: its variable, a global's read, or a plain
+// A receiver's read written again, as the builder read it: its variable, a global's read, or a plain
 // field read's object read the same way, then the field.
-function irHoistRecv(ix: i32): i32 {
+function irRecvAgain(ix: i32): i32 {
   if ix < 0 || ix >= P.nodes.length {
-    irLMiss("hoisted receiver node")
+    irLMiss("receiver read again: node")
     return -1
   }
   const v = irReadVarOf(lw, ix)
@@ -5992,36 +5925,28 @@ function irHoistRecv(ix: i32): i32 {
   }
   const m = nodeAt(ix)
   if irReadFieldHas(lw, ix) && m is Member {
-    if irHoistRecv(unwrapParen(m.memObj)) < 0 { return -1 }
+    if irRecvAgain(unwrapParen(m.memObj)) < 0 { return -1 }
     return fieldTail(ix, m, -1)
   }
   const o = lw.irReadOpt.get(ix)
   if o != null { return optReadGo(o, true) }
-  irLMiss("hoisted receiver read")
+  irLMiss("receiver read again")
   return -1
 }
 
-// List read operand `o` at node `ix`: taken (`irLOpnd`, or `irLSkip` when `skip`), or, in a read
-// written once more (`again`), its temp's read written again or, skipped, nothing.
-export function irLRecvOpnd(
-  o: Opnd,
-  ix: i32,
-  skip: boolean,
-  again: boolean,
-): i32 {
-  if again && o is OVar && isTemp(o.ov) {
-    if skip { return 0 }
-    return irHoistRecv(unwrapParen(ix))
-  }
-  if skip { irLSkip(o) } else { irLOpnd(o) }
+// List read operand `o` at node `ix`: taken (`irLOpnd`), or, in a read written once more (`again`),
+// its temp's read written again.
+export function irLRecvOpnd(o: Opnd, ix: i32, again: boolean): i32 {
+  if again && o is OVar && isTemp(o.ov) { return irRecvAgain(unwrapParen(ix)) }
+  irLOpnd(o)
   return 0
 }
 
 // Operand `o` of node `ix` read once more: a variable's read, or a temp's read written again as the
-// builder read it (`irHoistRecv`).
+// builder read it (`irRecvAgain`).
 function opndAgain(o: Opnd, ix: i32): i32 {
   if o is OVar && o.ov >= 0 && lw.irVars[o.ov].vKind == "temp" {
-    return irHoistRecv(unwrapParen(ix))
+    return irRecvAgain(unwrapParen(ix))
   }
   irLOpnd(o)
   return 0
@@ -6074,8 +5999,36 @@ function cond(o: Opnd, pending: i32[]) {
   irLSettle(pending)
 }
 
+// The locals the header of list operand `o` is held in, where `irHoldHeaders` holds it; else null.
+export function irLHeldList(o: Opnd): ListHeld | null {
+  return if o is OVar && isView(o.ov) && o.ov < lwHeld.length { lwHeld[o.ov] } else { null }
+}
+
+// Held list `v`'s definition from `src`: a view refreshed, then its backing and length in locals.
+function heldAssign(v: i32, src: Opnd, pending: i32[]): i32 {
+  const st = listStoreOf(lw.irVars[v].vRep, lw.irListRow[v] ?? -1)
+  if st == null { return irLMiss("held list storage") }
+  const h: ListHeld = {
+    lhBackTy: st.lsBack,
+    lhBack: heapStashSlot(st.lsBack),
+    lhLen: strI32Slot(),
+  }
+  while lwHeld.length <= v { lwHeld.push(null) }
+  lwHeld[v] = h
+  cond(src, pending)
+  if st.lsSync >= 0 { fbCall(st.lsSync) }
+  const w = heapStashSlot(st.lsWrap)
+  fbLocalTee(w)
+  fbStructGet(st.lsWrap, 0)
+  fbLocalSet(h.lhBack)
+  fbLocalGet(w)
+  fbStructGet(st.lsWrap, 1)
+  return fbLocalSet(h.lhLen)
+}
+
 // Split view `v`'s definition from slice temp `src`: the slice written into `v`'s header locals.
 function viewAssign(v: i32, src: Opnd, pending: i32[]): i32 {
+  if repPrim(varRepOf(v)) != "str" { return heldAssign(v, src, pending) }
   const hdr = viewSlotsOf(v)
   const t = if src is OVar { src.ov } else { -1 }
   viewReqSet(t, hdr)
@@ -6684,19 +6637,15 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
     SArmWrite => armWriteStmt(n, pending)
     SBlock => {
       if n.bkOut >= 0 && varSlot(n.bkOut) >= 0 {
-        return loopValueBlock(n, pending, id)
+        return loopValueBlock(n, pending)
       }
       if n.bkOut >= 0 { return valuedBlock(n, pending) }
       irLSettle(pending)
-      // A loop's list-header hoists open before its block, as legacy's do.
-      const hoists = irLoopOpenHook(lw.irNodeAt[id])
-      if hoists.loHoists < 0 { return irLMiss("loop hoist prologue") }
       fbBlock(64)
       lwFrames.push(n.bkLabel)
       body(n.bkBody, false, -1, false)
       lwFrames.pop()
       fbEnd()
-      irLoopCloseHook(hoists)
     }
     SLoop => {
       irLSettle(pending)
@@ -6765,7 +6714,7 @@ function optRead(r: ROptRead) {
   return optReadGo(r, false)
 }
 
-// `optRead`'s untagged read, written `again` (its root read again from the first, `irHoistRecv`).
+// `optRead`'s untagged read, written `again` (its root read again from the first, `irRecvAgain`).
 function optReadGo(r: ROptRead, again: boolean): i32 {
   const arm = optLeafArmOf(r.orAt, lw.irAt)
   if arm == "fail" { return irLMiss("optional read arm") }
@@ -7415,8 +7364,8 @@ function ifClose(id: i32, k: i32, pending: i32[]) {
 
 // A loop value's frame (`lvFrameOpen`): typed by its result binding, which each `break v` reads
 // before branching out; a tail assigning it falls out with it, and the frame's value is stored back
-// into the binding. A `while`'s list-header hoists open around it, as legacy's do.
-function loopValueBlock(n: SBlock, pending: i32[], id: i32) {
+// into the binding.
+function loopValueBlock(n: SBlock, pending: i32[]) {
   if n.bkOut < 0 || n.bkOut >= lw.irVars.length {
     return irLMiss("loop value out")
   }
@@ -7431,8 +7380,6 @@ function loopValueBlock(n: SBlock, pending: i32[], id: i32) {
     return irLMiss("loop value rep")
   }
   irLSettle(pending)
-  const hoists = irLoopOpenHook(lw.irNodeAt[id])
-  if hoists.loHoists < 0 { return irLMiss("loop hoist prologue") }
   if vt >= 0 {
     fbBlock(vt)
   } else {
@@ -7459,7 +7406,6 @@ function loopValueBlock(n: SBlock, pending: i32[], id: i32) {
   lwFrames.pop()
   fbEnd()
   fbLocalSet(slot)
-  irLoopCloseHook(hoists)
   return 0
 }
 
@@ -7899,6 +7845,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwNumDepth = 0
   lwBuildDst = []
   lwViewSlots = []
+  lwHeld = []
   lwViewReq = []
   lwViewCache = []
   lwCurNode = -1
@@ -8045,6 +7992,7 @@ type LwFrame = {
   lfPushing: boolean,
   lfBuildDst: i32[],
   lfViewSlots: i32[][],
+  lfHeld: (ListHeld | null)[],
   lfViewReq: i32[][],
   lfViewCache: i32[],
   lfMarks: i32[],
@@ -8095,6 +8043,7 @@ function lwSave(): LwFrame {
     lfPushing: lwPushing,
     lfBuildDst: lwBuildDst,
     lfViewSlots: lwViewSlots,
+    lfHeld: lwHeld,
     lfViewReq: lwViewReq,
     lfViewCache: lwViewCache,
     lfMarks: lwMarks,
@@ -8147,6 +8096,7 @@ function lwRestore(f: LwFrame) {
   lwPushing = f.lfPushing
   lwBuildDst = f.lfBuildDst
   lwViewSlots = f.lfViewSlots
+  lwHeld = f.lfHeld
   lwViewReq = f.lfViewReq
   lwViewCache = f.lfViewCache
   lwMarks = f.lfMarks
@@ -8484,14 +8434,6 @@ function boundsUnset(_n: SBoundsCheck, _p: i32[]): i32 {
   return irLMiss("bounds hook not installed")
 }
 
-// What a loop's prologue opened: its list-header hoists (-1 on a failed prologue), closed by
-// `irLoopCloseHook`.
-export type LoopOpened = { loHoists: i32 }
-
-function loopOpenNone(_at: i32): LoopOpened { return { loHoists: 0 } }
-
-function loopCloseNone(_n: LoopOpened): i32 { return 0 }
-
 // The list lowering's hooks (`ir_lower_ref.vl`), installed before emit; the defaults leave list
 // reads and bounds checks unlowered.
 export let irLowerListHook: (r: Rhs) => i32 = listUnset
@@ -8506,11 +8448,6 @@ export let irLowerListSetHook: (n: SListSet, at: i32) => i32 = listSetUnset
 // A list op in statement position, whose value is not wanted.
 export let irLowerEffectHook: (r: Rhs) => i32 = effectUnset
 export let irLowerBoundsHook: (n: SBoundsCheck, pending: i32[]) => i32 = boundsUnset
-// Opens the list-header hoists and range proof of the loop statement at AST node `at`, and closes
-// what it opened; the defaults open none.
-export let irLoopOpenHook: (at: i32) => LoopOpened = loopOpenNone
-export let irLoopCloseHook: (n: LoopOpened) => i32 = loopCloseNone
-
 // Member function `fe`'s closure identity (`cloDeclOf`) as an i32, for a compare against a
 // closure's field 2; `fe` is marked address-taken, as a closure of it would be.
 function cloDeclConstTail(fe: i32) {
@@ -8795,34 +8732,6 @@ function emitMapNew(slot: i32) {
   // map struct { keys, vals, live, index, count, size, hashes[, seqs, next] } — the mono
   // struct, or the mv slot's (identical shape, vals field referencing the slot's wrapper).
   fbStructNew(mapTypeIdxOf(slot))
-  return 0
-}
-
-// After read `k` of row `row`'s receiver `recvIx`: that header field into its local. A raw
-// string's header is `{backing, start, len}`, three reads; a list's `{backing, len}`, two.
-function hoistReadTail(row: i32, k: i32, recvIx: i32, fnIx: i32) {
-  if hoistRowIsStr(row) {
-    if k == 0 {
-      fbStrBack()
-      fbLocalSet(lzp.hoists[row].back)
-    } else if k == 1 {
-      fbStrStart()
-      fbLocalSet(lzp.hoists[row].start)
-    } else {
-      fbStrLen()
-      fbLocalSet(lzp.hoists[row].len)
-    }
-    return 0
-  }
-  const wrapTy = hoistWrapTyOfRow(row)
-  if k == 0 {
-    svSyncRecv(recvIx, fnIx)
-    fbStructGet(wrapTy, 0) // field 0: backing
-    fbLocalSet(lzp.hoists[row].back)
-  } else {
-    fbStructGet(wrapTy, 1) // field 1: len
-    fbLocalSet(lzp.hoists[row].len)
-  }
   return 0
 }
 

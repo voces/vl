@@ -1,0 +1,504 @@
+// Lists that a unit's module holds once (`RMakeList` with `mlIter`): random functions that read some, in
+// two modules whose types, texts and functions stand in different orders. Code kept from the first is the
+// code the second one gets from nothing, and each module runs on Node and answers what a model does.
+
+import { expect, fail, it } from "std:test"
+import { writeFile } from "std:fs"
+import { ProcessOutput, runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { scratchDir } from "./support/harness"
+import {
+  add,
+  body,
+  bytes,
+  call,
+  count,
+  done,
+  elem,
+  k,
+  len,
+  let_,
+  local,
+  num,
+  own,
+  prim,
+  push,
+  raw,
+  ret,
+  scalars,
+  set,
+  start,
+  stmt,
+  text,
+} from "./support/ir_unit_build"
+import { IrFn, OImm, OStr, Opnd, oiOf, ovOf, sIf } from "../../compiler/ir"
+import {
+  UnitModule,
+  repMint,
+  runtimeType,
+  unitCode,
+  unitOpnds,
+  unitType,
+  unitTypeSet,
+  unitsOpen,
+} from "../../compiler/ir_unit"
+import {
+  KeptUnit,
+  UnitNeeds,
+  UnitStore,
+  unitKept,
+  unitLink,
+  unitLinkOpen,
+  unitLinkRest,
+  unitMake,
+  unitStoreNew,
+} from "../../compiler/ir_unit_store"
+import { repStoreHeap, repStoreNote } from "../../compiler/ir_rep_store"
+
+let seed: i64 = 20261225
+function rnd(n: i32): i32 {
+  seed = (seed * 1103515245 + 12345) % 2147483648
+  return ((seed / 65536) % n) as! i32
+}
+
+// A list's type, and its elements: a number's bits, or a text's place in `TEXTS`.
+type Kind = "flag" | "i32" | "u8" | "i64" | "f32" | "f64" | "text"
+type Fixed = { kind: Kind, xs: i64[] }
+const KINDS: Kind[] = ["flag", "i32", "u8", "i64", "f32", "f64", "text"]
+const TEXTS = ["a", "héllo", "2:65", "s", "l:1", "b"]
+const PLACES: i64[] = [0, 1, 2, 3, 4, 5]
+const FLAGS: i64[] = [0, 1, 1]
+const SMALL: i64[] = [0, 1, 3, 9, 100, 127, 128, 255]
+const INTS: i64[] = [...SMALL, 300, 70000, 2147483647, -1, -65, -2147483648]
+// The same in 32 bits: 0.5, -0.0 and two `NaN`s.
+const HALVES: i64[] = [1056964608, -2147483648, 2143289344, 2143289345]
+// 0.5, 3.0, 0.0, -0.0, the least number, infinity, and `NaN` with two payloads.
+const FLOATS: i64[] = [
+  4602678819172646912,
+  4613937818241073152,
+  0,
+  -9223372036854775807 - 1,
+  1,
+  9218868437227405312,
+  9221120237041090560,
+  9221120237041090561,
+]
+
+function fixed(): Fixed {
+  const kind = KINDS[rnd(KINDS.length)]
+  const from = match kind {
+    "flag" => FLAGS
+    "i32" => INTS
+    "u8" => SMALL
+    "i64" => [...INTS, 4294967296, -9223372036854775807]
+    "f32" => HALVES
+    "f64" => FLOATS
+    "text" => PLACES
+  }
+  // Few different ones, so that functions share them.
+  const n = if rnd(40) == 0 { 200 } else { rnd(4) }
+  const at = rnd(from.length)
+  const xs: i64[] = []
+  for i in 0 until n { xs.push(from[(at + i * (1 + at % 2)) % from.length]) }
+  return { kind, xs }
+}
+function shown(l: Fixed): string {
+  return "\{l.kind} \{l.xs.map((x) => "\{x}").join(" ")}"
+}
+
+// ── a module ──
+
+type Lists = { [string]: i32 }
+let R: { i: i32, b: i32, s: i32, l: i32, d: i32, e: i32, byte: i32 } = {
+  i: -1,
+  b: -1,
+  s: -1,
+  l: -1,
+  d: -1,
+  e: -1,
+  byte: -1,
+}
+// Whether the module is an `-O` one.
+let optimized = false
+let LISTS: Lists = Map()
+
+// Starts a module of `names`, whose list types are made from the `turn`th on behind `pad` others.
+function open(names: string[], turn: i32, pad: i32) {
+  const m: UnitModule = {
+    umImports: 0,
+    umFuncs: names,
+    umGlobals: [],
+    umSlots: [],
+    umIntText: -1,
+    umMapDeletes: false,
+    umOptimized: optimized,
+  }
+  unitsOpen(m)
+  scalars()
+  for i in 0 until pad {
+    unitTypeSet(unitType("other\{i}"), bytes("80 0 95 0"))
+  }
+  R = {
+    i: repMint({ rpK: "i32", rpPacked: 0 }),
+    b: repMint({ rpK: "bool", rpPacked: 0 }),
+    s: repMint({ rpK: "str", rpPacked: 0 }),
+    l: repMint({ rpK: "i64", rpPacked: 0 }),
+    d: repMint({ rpK: "f64", rpPacked: 0 }),
+    e: repMint({ rpK: "f32", rpPacked: 0 }),
+    byte: repMint({ rpK: "u8", rpPacked: 0 }),
+  }
+  LISTS = Map()
+  for at in 0 until KINDS.length {
+    const kind = KINDS[(at + turn) % KINDS.length]
+    const of = match kind {
+      "flag" => R.b
+      "i32" => R.i
+      "u8" => R.byte
+      "i64" => R.l
+      "f32" => R.e
+      "f64" => R.d
+      "text" => R.s
+    }
+    const r = repMint({ rlsElem: of })
+    LISTS[kind] = r
+    const made = (entry: string) => {
+      const back = own(kind + " back", r, entry)
+      const b = "\{back & 127 | 128} \{back >> 7}"
+      const wrap = own(kind, r, "80 0 95 3 100 \{b} 1 127 1 127 1")
+      repStoreNote(r, wrap, back)
+    }
+    match kind {
+      "flag" => made("80 0 94 127 1")
+      "i64" => made("80 0 94 126 1")
+      "f32" => made("80 0 94 125 1")
+      "f64" => made("80 0 94 124 1")
+      "i32" => repStoreNote(r, runtimeType("i32[]"), runtimeType("i32[] numbers"))
+      "u8" => repStoreNote(r, runtimeType("u8[]"), runtimeType("u8[] bytes"))
+      "text" => repStoreNote(r, runtimeType("string[]"), runtimeType("string[] strings"))
+    }
+  }
+}
+
+// List `l`, held by the module.
+function share(l: Fixed): Opnd {
+  const xs = l.xs.map((x): Opnd => {
+    if l.kind == "text" { return text(TEXTS[x as! i32]) }
+    const of = match l.kind {
+      "flag" => R.b
+      "i64" => R.l
+      "f32" => R.e
+      "f64" => R.d
+      _ => R.i
+    }
+    return oiOf(of, x)
+  })
+  return let_(
+    LISTS[l.kind]!,
+    { mlElems: xs, mlRow: -1, mlAt: -1, mlIter: true },
+  )
+}
+
+// Both halves of 64 bits, added.
+function halves(x: Opnd): Opnd {
+  const v = local(R.l)
+  set(v, x)
+  const high = prim(R.l, "shr", ovOf(v), oiOf(R.l, 32))
+  const w = local(R.l)
+  set(w, high)
+  return add(num(R.i, 0xa7, "i64", [ovOf(v)]), num(R.i, 0xa7, "i64", [ovOf(w)]))
+}
+
+// A function that folds each of `ls`: the length, then every element.
+function reads(name: string, ls: Fixed[]): IrFn {
+  start(name, R.i)
+  const sum = local(R.i)
+  const i = local(R.i)
+  const got = local(R.i)
+  const take = (x: Opnd) => {
+    set(got, x)
+    set(sum, add(prim(R.i, "mul", ovOf(sum), k(31)), ovOf(got)))
+  }
+  for l in ls {
+    const v = local(LISTS[l.kind]!)
+    set(v, share(l))
+    take(len(v))
+    if l.kind == "text" {
+      for _, at in l.xs {
+        const s = local(R.s)
+        set(s, elem(R.s, v, k(at)))
+        take(len(s))
+        take(elem(R.i, s, k(0)))
+      }
+      continue
+    }
+    count(
+      i,
+      k(0),
+      len(v),
+      () => match l.kind {
+        "i64" => take(halves(elem(R.l, v, ovOf(i))))
+        "f32" => take(num(R.i, 0xbc, "f32", [elem(R.e, v, ovOf(i))]))
+        "f64" => take(halves(num(R.l, 0xbd, "f64", [elem(R.d, v, ovOf(i))])))
+        "flag" => {
+          take(k(0))
+          const one = body(() => set(sum, add(ovOf(sum), k(1))))
+          stmt(sIf(elem(R.b, v, ovOf(i)), one, [], -1, false))
+        }
+        _ => take(elem(R.i, v, ovOf(i)))
+      },
+    )
+  }
+  ret(ovOf(sum))
+  return done()
+}
+
+// What `reads` answers.
+function model(ls: Fixed[]): i32 {
+  let sum = 0
+  const take = (x: i64) => { sum = ((sum as i64) * 31 + x) as% i32 }
+  for l in ls {
+    take(l.xs.length)
+    for x in l.xs {
+      if l.kind == "text" {
+        const b = TEXTS[x as! i32].bytes()
+        take(b.length)
+        take(b[0])
+      } else {
+        take(
+          if l.kind == "i64" || l.kind == "f64" { (x & 4294967295) + (x >> 32) } else { x },
+        )
+      }
+    }
+  }
+  return sum
+}
+
+function needs(f: IrFn, digest: string): UnitNeeds {
+  const reps: i32[] = []
+  const see = (r: i32) => {
+    if !reps.includes(r) { reps.push(r) }
+  }
+  for v in f.irVars { see(v.vRep) }
+  for r in f.irNodeRep { see(r) }
+  for n in f.irNodes {
+    for o in unitOpnds(n) {
+      see(if o is OImm { o.oiRep } else if o is OStr { o.osRep } else { R.i })
+    }
+  }
+  return {
+    unDigest: digest,
+    unMapDeletes: false,
+    unStorage: reps.map((r) => { usType: "rep", usRep: r }),
+    unParams: [],
+    unRet: R.i,
+    unGlobals: [],
+    unTypes: [],
+    unCallees: [],
+    unFields: [],
+    unFlat: [],
+  }
+}
+
+function leb(n: i32): u8[] {
+  return [(n & 127 | 128) as% u8, (n >> 7 & 127 | 128) as% u8, (n >> 14) as% u8]
+}
+
+// The module of functions `names`, with code from `store` where it has some, and how many lists it holds.
+function module(
+  store: UnitStore,
+  names: string[],
+  of: {[string]: Fixed[]},
+  had: string[],
+): { m: u8[], lists: i32 } {
+  const units: KeptUnit[] = names.map((name) => {
+    const f = reads(name, of[name]!)
+    const n = needs(f, of[name]!.map(shown).join(", "))
+    const old = unitKept(store, name, n)
+    if old != null { had.push(name) }
+    const u = old ?? unitMake(store, f, n)
+    expect(u.kuWhy).toEqual("")
+    return u
+  })
+  const l = unitLinkOpen(store)
+  const code = units.map((u) => unitLink(l, u))
+  const rest = unitLinkRest(l)
+  expect(l.ukWhy).toEqual("")
+  const all = names.length + rest.urHelpers.length
+  // The heap types are one group.
+  const types: u8[] = [
+    ...leb(2 + rest.urHelpers.length),
+    78,
+    ...leb(rest.urTypes.length),
+  ]
+  for t in rest.urTypes { types.push(...t) }
+  types.push(...bytes("96 0 1 127"))
+  const funcs = [...leb(all)]
+  const codes = [...leb(all)]
+  for c in code {
+    funcs.push(...leb(rest.urTypes.length))
+    codes.push(...c)
+  }
+  for h, i in rest.urHelpers {
+    types.push(...h.lhSig)
+    funcs.push(...leb(rest.urTypes.length + 1 + i))
+    codes.push(...h.lhCode)
+  }
+  const globals = [...leb(rest.urGlobals.length)]
+  for g in rest.urGlobals { globals.push(...g.lgEntry) }
+  const exports = [...leb(names.length)]
+  for n, i in names { exports.push(n.length as% u8, ...n.bytes(), 0, i as% u8) }
+  const m = bytes("0 97 115 109 1 0 0 0")
+  const section = (id: i32, b: u8[]) => m.push(id as% u8, ...leb(b.length), ...b)
+  section(1, types)
+  section(3, funcs)
+  section(6, globals)
+  section(7, exports)
+  section(10, codes)
+  return { m, lists: rest.urGlobals.filter((g) => g.lgName[0] == 'l').length }
+}
+
+// Runs each module of file `at`, its length before it, and prints what is unlike `at`.txt.
+const JS = "import { readFileSync } from 'fs';"
+  + "const b = readFileSync(process.argv[1]), w = readFileSync(process.argv[1] + '.txt', 'utf8').split('\\n');"
+  + "let at = 0, i = 0, bad = 0;"
+  + "while (at < b.length) { const n = b.readUInt32LE(at); at += 4; let got;"
+  + "try { const e = new WebAssembly.Instance(new WebAssembly.Module(b.subarray(at, at + n))).exports;"
+  + "got = Object.keys(e).sort().map((x) => x + e[x]()).join(' ') } catch (x) { got = String(x) }"
+  + "if (got !== w[i] && bad++ < 3) console.log(i + ': ' + got + ' not ' + w[i]);"
+  + "at += n; i++ } console.log(i + ' modules, ' + bad + ' wrong')"
+
+it("holds each list once, in every order", () => {
+  const ROUNDS = 1000
+  const all: u8[] = []
+  const want: string[] = []
+  let shared = 0
+  for round in 0 until ROUNDS {
+    const names = ["f", "g", "h"]
+    const of: {[string]: Fixed[]} = Map()
+    const pool = [fixed(), fixed(), fixed()]
+    for n in names {
+      of[n] = [
+        pool[rnd(3)],
+        pool[rnd(3)],
+        ...(if rnd(2) == 0 { [fixed()] } else { [] }),
+      ]
+    }
+    const store = unitStoreNew()
+    optimized = rnd(2) == 0
+    open(names, rnd(7), rnd(3) * 50)
+    const first = module(store, names, of, [])
+    const turn = rnd(3)
+    const order = [0, 1, 2].map((i) => names[(turn + i * (1 + round % 2)) % 3])
+    const types = rnd(7)
+    const pad = rnd(3) * 50
+    open(order, types, pad)
+    const had: string[] = []
+    const second = module(store, order, of, had)
+    expect(had.length).toEqual(3)
+    open(order, types, pad)
+    const fresh = module(unitStoreNew(), order, of, [])
+    if fresh.m != second.m { fail("kept code differs in round \{round}") }
+    // An empty list is made where it is read.
+    const each: string[] = []
+    let uses = 0
+    for n in names {
+      for l in of[n]! {
+        if l.xs.length == 0 { continue }
+        uses = uses + 1
+        if !each.includes(shown(l)) { each.push(shown(l)) }
+      }
+    }
+    expect(first.lists).toEqual(each.length)
+    expect(second.lists).toEqual(each.length)
+    shared = shared + uses - each.length
+    for x in [first, second] {
+      const n = x.m.length
+      all.push(n as% u8, (n >> 8) as% u8, (n >> 16) as% u8, 0, ...x.m)
+      want.push(names.map((n) => "\{n}\{model(of[n]!)}").join(" "))
+    }
+  }
+  expect(shared > ROUNDS).toBeTrue()
+  const path = scratchDir("ir_unit_const") + "/all"
+  writeFile(path, all)
+  writeFile(path + ".txt", want.join("\n").bytes())
+  const r = runProgram("node", ["--input-type=module", "-e", JS, path])
+  if !(r is ProcessOutput) { fail("could not start node: " + r.msg) }
+  expect(decodeUtf8Lossy(r.stderr) + decodeUtf8Lossy(r.stdout)).toEqual(
+    "\{2 * ROUNDS} modules, 0 wrong\n",
+  )
+})
+
+it("refuses to share a list that may change or get out", () => {
+  const few: Fixed = { kind: "i32", xs: [1, 3, 9] }
+  const why = (use: (v: i32) => void): string => {
+    open(["f", "g"], 0, 0)
+    start("f", R.i)
+    const v = local(LISTS["i32"]!)
+    set(v, share(few))
+    use(v)
+    ret(len(v))
+    return unitCode(done()).ucWhy
+  }
+  const list = () => LISTS["i32"]!
+  const again = (v: i32): i32 => {
+    const w = local(list())
+    set(w, ovOf(v))
+    return w
+  }
+  const leak = " may write or keep the shared list of node 0"
+  expect(why((_) => {})).toEqual("")
+  // One no one reads, and one that says it is a syntax node's.
+  expect(why((_) => { stmt({ dpV: share(few) }) })).toEqual("")
+  expect(
+    why((_) => {
+      stmt(
+        {
+          dpV: let_(list(), { mlElems: [k(1)], mlRow: -1, mlAt: 0, mlIter: true }),
+        },
+      )
+    }),
+  ).toEqual(
+    "node 2 builds a list from a syntax node",
+  )
+  expect(why((v) => set(local(R.i), len(again(v))))).toEqual("")
+  expect(why((v) => push(v, k(1)))).toEqual("node 2" + leak)
+  expect(why((v) => push(again(v), k(1)))).toEqual("node 3" + leak)
+  expect(
+    why((v) => stmt({ lsV: ovOf(v), lsIx: k(0), lsSrc: k(1), lsProven: false })),
+  ).toEqual(
+    "node 2" + leak,
+  )
+  expect(why((v) => stmt({ dpV: call(R.i, 1, [list()], [ovOf(v)]) }))).toEqual(
+    "node 2" + leak,
+  )
+  expect(why((v) => stmt({ rtHas: true, rtV: ovOf(v) }))).toEqual(
+    "node 2" + leak,
+  )
+  const back = (v: i32) => raw(
+    repMint({ rwHeap: runtimeType("i32[] numbers"), rwNull: false }),
+    "struct.get",
+    repStoreHeap(list()),
+    [ovOf(v)],
+  )
+  expect(why((v) => stmt({ dpV: back(v) }))).toEqual("node 2" + leak)
+  expect(
+    why(
+      (v) => stmt(
+        {
+          dpV: let_(R.i, { elV: ovOf(v), elIx: k(0), elRow: -1, elNul: false, elTake: true }),
+        },
+      ),
+    ),
+  ).toEqual(
+    "node 2" + leak,
+  )
+  expect(
+    why(
+      (v) => stmt(
+        { dpV: let_(list(), { mlElems: [len(v)], mlRow: -1, mlAt: -1, mlIter: true }) },
+      ),
+    ),
+  ).toEqual(
+    "node 3 shares a list of values it works out",
+  )
+})
