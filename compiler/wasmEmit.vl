@@ -1,6 +1,6 @@
 import { cwBindingOnlyReadInCalls } from "./check_write_scan"
 import { constListVals } from "./const_walk"
-import { decodeStr, strToCps } from "./strutil"
+import { strBuildTail, strEqLitHead, strLitBytes } from "./emit_str_parts"
 import { instReadsHeldUnwritten, instReadsUnwritten } from "./inst_built_row"
 import { emitListIdxGuard, emitListIdxTrapOf } from "./ir_index_trap"
 import { fnBoxRepsKey } from "./ir_union"
@@ -180,7 +180,6 @@ import {
   sharedFieldAssignPlanOf,
   strAccStateReset,
   strEqLitForm,
-  strLitLenOf,
   svDstOfKind,
   tagIsArmOf,
   testedCrossRowsAt,
@@ -616,8 +615,6 @@ import {
 // shared state in `emit_state.vl`, and section assembly in `emit_sections.vl`.
 import { numLexIsFloat, parseI32, parseI64Pair } from "./emit_bignum"
 import {
-  NEW_FIXED_MAX,
-  cpsToUtf8,
   initGuardDeclText,
   initGuardReaderText,
   isTestsNull,
@@ -649,11 +646,9 @@ import {
   emitFailAt,
   emitFoldedConstRead,
   envCacheSlotOf,
-  fbArrayCopy,
   fbArrayGet,
   fbArrayNewData,
   fbArrayNewDefault,
-  fbArrayNewFixed,
   fbArraySet,
   fbBacking,
   fbBlock,
@@ -687,11 +682,8 @@ import {
   fbRefTest,
   fbSelect,
   fbSelectRef,
-  fbStrBack,
   fbStrHead,
-  fbStrLen,
   fbStrNew,
-  fbStrStart,
   fbStructGet,
   fbStructNew,
   fbStructSet,
@@ -3819,47 +3811,7 @@ function sharedFieldAssignTaken(memIx: i32, fnIx: i32): boolean {
 // every rep that has a length is answered by a classifier above, and a declared struct with a
 // `length` field by the struct read these floors guard.
 
-// ── string-literal decoding ─────────────────────────────────────────────────
-
-// A `StrLit` carries the raw lexeme in `strText` — quotes kept, escapes unresolved — so the
-// emitter decodes it here to the sequence of Unicode code points the string denotes, walking the
-// lexeme by iteration under the same escape grammar the lexer applies (`scanQuoted`):
-// `\n \t \r \\ \" \' \0 \b \f \v`, `\xXX`, `\uXXXX`, `\u{…}`. `cpsToUtf8` then encodes them.
-
-// The string backing of bytes `cps`, more than one `array.new_fixed` takes: a fresh backing in a
-// slot of its own, `array.copy`d into a chunk of `NEW_FIXED_MAX` at a time.
-function emitStrBackingChunked(cps: i32[]) {
-  const dst = listFitSlot("list", 0, 5)
-  fbI32Const(cps.length)
-  fbArrayNewDefault(sBackTy())
-  fbLocalSet(dst)
-  let at = 0
-  while at < cps.length {
-    const end = if cps.length - at > NEW_FIXED_MAX { at + NEW_FIXED_MAX } else { cps.length }
-    fbLocalGet(dst)
-    fbI32Const(at)
-    let i = at
-    while i < end {
-      fbI32Const(cps[i])
-      i = i + 1
-    }
-    fbArrayNewFixed(sBackTy(), end - at)
-    fbI32Const(0)
-    fbI32Const(end - at)
-    fbArrayCopy(sBackTy(), sBackTy())
-    at = end
-  }
-  fbLocalGet(dst)
-  fbRefAsNonNull() // (the slot is declared nullable)
-}
-
-// Lower a string literal onto `body`: decode `strText` to its code-point vector, UTF-8-encode it,
-// push each byte as `i32.const`, then `array.new_fixed $sBackIdx <count>` for the packed
-// `(array (mut i8))` backing and `struct.new $sTypeIdx` for the whole-backing header.
-
-// A literal past the `array.new_fixed` operand cap builds its backing chunked. The cap is counted in bytes, because the operands are bytes, and `collectStrPool`
-// applies the same budget: a literal the pool accepted but this rejected would be emitted twice
-// under two different shapes.
+// Writes string literal node `strIx`: its pooled global, its data segment, or its bytes built here.
 export function emitStr(strIx: i32, _fnIx: i32) {
   if strIx < 0 { return -1 }
   const s = nodeAt(strIx)
@@ -3873,12 +3825,11 @@ export function emitStr(strIx: i32, _fnIx: i32) {
       fbGlobalGet(externGlobalCount() + pi)
       return 0
     }
-    // Every build below is a header, so its head goes first.
-    fbStrHead()
     // A literal past the cap reads its data segment: a few code bytes whatever its length.
     const di = if gStrDataLen.length > 0 { gStrDataIx[s.strText] ?? -1 } else { -1 }
     if di >= 0 {
       const dn = gStrDataLen[di]
+      fbStrHead()
       fbI32Const(0)  // segment offset
       fbI32Const(dn) // byte count
       fbArrayNewData(sBackTy(), di)
@@ -3887,24 +3838,7 @@ export function emitStr(strIx: i32, _fnIx: i32) {
       fbStrNew()
       return 0
     }
-    const cps = cpsToUtf8(decodeStr(strToCps(s.strText)))
-    if cps.length > NEW_FIXED_MAX {
-      emitStrBackingChunked(cps)
-      fbI32Const(0)          // start
-      fbI32Const(cps.length) // len
-      fbStrNew()             // the view over the whole freshly built backing
-      return 0
-    }
-    let i = 0
-    while i < cps.length {
-      fbI32Const(cps[i]) // 0x41 i32.const <code point>
-      i = i + 1
-    }
-    fbArrayNewFixed(sBackTy(), cps.length) // 0xfb 0x08 <typeidx> <count>
-    fbI32Const(0)                          // start
-    fbI32Const(cps.length)                 // len
-    fbStrNew()                             // 0xfb 0x00 <string header>
-    return 0
+    return strBuildTail(strLitBytes(strIx))
   }
   return emitFail("emitProgram: expected a string literal")
 }
@@ -5163,57 +5097,12 @@ export function saAccGet(slot: i32, gIx: i32) {
   return emitUserGlobalGet(gIx)
 }
 
-// Leave 1 when every byte of the string in the string-op frame's last slot, whose length is
-// already known to be `bytes.length`, equals the matching byte of `bytes`, else 0.
-function emitStrBytesEq(bytes: i32[]) {
-  let k = 0
-  while k < bytes.length {
-    fbLocalGet(strScr() + 1)
-    fbStrBack()
-    fbLocalGet(strScr() + 1)
-    fbStrStart()
-    if k > 0 {
-      fbI32Const(k)
-      fbI32Bin(106) // 0x6a i32.add
-    }
-    fbArrayGet(sBackTy())
-    fbI32Const(bytes[k])
-    fbI32Bin(70) // 0x46 i32.eq
-    if k > 0 {
-      fbI32Bin(113) // 0x71 i32.and
-    }
-    k = k + 1
-  }
-  return 0
-}
-
-// Writes form `f`'s code before its literal: forms 1 and 2 whole, form 3 the length test and the
-// held operand's read. A length other than the literal's answers 0 without the literal.
-export function strEqLitHead(litIx: i32, f: i32) {
-  if f == 0 { return 0 }
-  fbLocalTee(strScr() + 1)
-  fbStrLen()
-  if f == 1 { return fbI32Eqz() }
-  fbI32Const(strLitLenOf(litIx))
-  fbI32Bin(70) // 0x46 i32.eq
-  fbIf(127)    // if (result i32)
-  if f == 3 { return fbLocalGet(strScr() + 1) }
-  const lit = nodeAt(litIx)
-  if lit is StrLit {
-    emitStrBytesEq(cpsToUtf8(decodeStr(strToCps(lit.strText))))
-  }
-  fbElse()
-  fbI32Const(0)
-  return fbEnd()
-}
-
 // Compares the string on the stack with literal node `litIx`, leaving the 0/1 result.
 function emitStrEqLit(litIx: i32, fnIx: i32) {
-  const f = strEqLitForm(litIx)
-  strEqLitHead(litIx, f)
-  if f == 0 || f == 3 {
-    if emitStrLitValue(litIx, fnIx) < 0 { return -1 }
-  }
+  const lit = strLitBytes(litIx)
+  const f = strEqLitForm(lit.length)
+  strEqLitHead(lit, f)
+  if f == 3 && emitStrLitValue(litIx, fnIx) < 0 { return -1 }
   return strEqLitTail(f)
 }
 

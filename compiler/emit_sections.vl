@@ -1,3 +1,4 @@
+import { strBuildTail, strBytesOf, tplIntoGive } from "./emit_str_parts"
 import { decodeStr, strToCps } from "./strutil"
 import { mapStrNullKey } from "./ir_val_key"
 import { repStoreReset, repStoreTypeAt } from "./ir_rep_store"
@@ -466,6 +467,8 @@ import {
   HELP_BOX_ARM,
   HELP_BOX_NEW,
   HELP_BOX_PAYLOAD,
+  HELP_F64_REM,
+  HELP_IDX_FAIL,
   HELP_LIST_COPY,
   HELP_LIST_GROW,
   HELP_MAP_COMPACT,
@@ -479,6 +482,7 @@ import {
   HELP_STR_CONCAT,
   HELP_STR_EQ,
   HELP_STR_EQ_VIEW,
+  HELP_STR_FROM_BYTES,
   HELP_STR_HASH,
   HELP_STR_INDEX_OF,
   HELP_STR_ORDER,
@@ -498,6 +502,7 @@ import {
   SYNTH_NULL_BOX,
   SYNTH_SITE_BUF,
   SYNTH_SITE_EDGE,
+  SYNTH_STR,
   TAIL_HELP,
   TSK_CLOSURE,
   TSK_CLO_BUNDLE,
@@ -672,6 +677,7 @@ import {
   gHelpUtf8Dec,
   gHelpUtf8Enc,
   gHelpViewRoot,
+  gHelpsOnAsk,
   gImportMemory,
   gImports,
   gInitAny,
@@ -819,6 +825,7 @@ import {
   svPairOn,
   svPairs,
   svViewTy,
+  synthNames,
   synthReset,
   uBoxIdx,
   uBoxPIdx,
@@ -3275,6 +3282,12 @@ export function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind >= FLAT_HELP_BASE { return flatHelpCode(out, kind - FLAT_HELP_BASE) }
   if convRowOfKind(kind) >= 0 { return irConvFnCode(out, convRowOfKind(kind)) }
   if kind == HELP_STR_ORDER { return irStrOrderFnCode(out) }
+  if kind == HELP_F64_REM { return irF64RemFnCode(out) }
+  if kind == HELP_STR_FROM_BYTES { return irStrFromBytesFnCode(out) }
+  if kind == HELP_IDX_FAIL {
+    out.push(...idxFailCode())
+    return 0
+  }
   if isRowOfKind(kind) >= 0 { return irIsFnCode(out, isRowOfKind(kind)) }
   if keyRowOf(kind) >= 0 { return irKeyHelpFnCode(out, keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 {
@@ -3336,6 +3349,9 @@ export function tailHelpName(kind: i32): string {
     return "__conv_" + i32ToStr(convRowOfKind(kind)) + "__"
   }
   if kind == HELP_STR_ORDER { return "__str_order__" }
+  if kind == HELP_F64_REM { return "__f64_rem__" }
+  if kind == HELP_STR_FROM_BYTES { return "__str_from_bytes__" }
+  if kind == HELP_IDX_FAIL { return "__index_fail__" }
   if isRowOfKind(kind) >= 0 {
     return "__is_" + i32ToStr(isRowOfKind(kind)) + "__"
   }
@@ -4004,6 +4020,7 @@ function sharedHelpersReset() {
   gHelpViewRoot = -1
   gHelpAsFail = -1
   gHelpStrFromBytes = -1
+  gHelpsOnAsk = false
   gHelpStrFill = -1
   // Each map store helper takes its functype ordinal and a function index, after every helper
   // the program enables and before the thunks, when a set site first calls it, so a shape no site
@@ -5018,6 +5035,7 @@ export function emitProgramReset(rootIx: i32) {
   gNeedsF64Rem = false
   gNeedsAsFail = false
   idxFailReset()
+  tplIntoGive(-1)
   asFailFiles = []
   asFailWhys = []
   gNeedsStrFromBytes = false
@@ -6904,6 +6922,11 @@ export function tailHelpFuncType(kind: i32) {
   if kind == HELP_STR_INDEX_OF || kind == HELP_STR_ORDER {
     return helpFuncType("ss", "i")
   }
+  if kind == HELP_F64_REM { return helpFuncType("ff", "f") }
+  if kind == HELP_STR_FROM_BYTES { return helpFuncType("yii", "s") }
+  if kind == HELP_IDX_FAIL {
+    return helpFuncType(IDX_FAIL_PARAMS, idxFailResult())
+  }
   if kind >= FLAT_HELP_BASE { return flatHelpType(kind - FLAT_HELP_BASE) }
   if convRowOfKind(kind) >= 0 { return irConvFuncType(convRowOfKind(kind)) }
   if isRowOfKind(kind) >= 0 { return irIsFuncType(isRowOfKind(kind)) }
@@ -7420,6 +7443,51 @@ function renderGlobalEntries() {
   return 0
 }
 
+// Writes synthetic global `i`'s entry of the global section.
+export function synthGlobalDecl(i: i32) {
+  if fieldGlobalDecl(i) || idxFailGlobalDecl(i) { return 0 }
+  let ty = cloStructIdx
+  if gSynthKind[i] == SYNTH_STR { ty = sTy() }
+  else if gSynthKind[i] != SYNTH_CLOSURE { ty = gSynthArg[i] }
+  // An append site's pair is mutable and starts empty; every other synthetic is a constant.
+  const site = gSynthKind[i] == SYNTH_SITE_BUF
+    || gSynthKind[i] == SYNTH_SITE_EDGE
+  if gSynthKind[i] == SYNTH_SITE_BUF { fbRefNullValtype(sBackTy()) }
+  else if gSynthKind[i] == SYNTH_SITE_EDGE { fbValtype("i32", -1) }
+  else { fbRefValtype(ty) }
+  wU8(if site { 1 } else { 0 }) // mutability
+  if gSynthKind[i] == SYNTH_SITE_BUF {
+    fbRefNull(sBackTy())
+  } else if gSynthKind[i] == SYNTH_SITE_EDGE {
+    fbI32Const(0)
+  } else if gSynthKind[i] == SYNTH_EMPTY_BACKING {
+    fbArrayNewFixed(ty, 0)
+  } else if gSynthKind[i] == SYNTH_NULL_BOX {
+    fbI32Const(nullBoxTag())
+    fbRefNullNone()
+    fbStructNew(ty)
+  } else if gSynthKind[i] == SYNTH_CONST_REF {
+    wBytes(gSynthInit[i])
+  } else if gSynthKind[i] == SYNTH_STR {
+    strBuildTail(strBytesOf(synthNames[gSynthArg[i]]))
+  } else if gSynthKind[i] == SYNTH_FMT_SCRATCH {
+    // `u8[]` of `fmtScratchLen` zero bytes: its backing, its length and its capacity.
+    fbI32Const(fmtScratchLen)
+    fbArrayNewDefault(ba8Ty())
+    fbI32Const(fmtScratchLen)
+    fbI32Const(fmtScratchLen)
+    fbStructNew(ty)
+  } else {
+    fbRefNullStruct()
+    fbI32Const(fnTableSlot(gSynthArg[i]))
+    const decl = cloDeclAt[gSynthArg[i]] ?? gSynthArg[i]
+    fbI32Const(fnTableSlot(decl))
+    fbStructNew(ty)
+  }
+  fbEnd()
+  return 0
+}
+
 // Frames the global section at the place `emitGlobalSection` left for it: its entries, then
 // one immutable global per synthetic constant the bodies minted, in minting order.
 function frameGlobalSection() {
@@ -7430,50 +7498,7 @@ function frameGlobalSection() {
   const prev = wTarget(countBuf)
   wULEB(n)
   wTarget(synthBuf)
-  let i = 0
-  while i < gSynthKind.length {
-    if fieldGlobalDecl(i) || idxFailGlobalDecl(i) {
-      i = i + 1
-      continue
-    }
-    let ty = cloStructIdx
-    if gSynthKind[i] != SYNTH_CLOSURE { ty = gSynthArg[i] }
-    // An append site's pair is mutable and starts empty; every other synthetic is a constant.
-    const site = gSynthKind[i] == SYNTH_SITE_BUF
-      || gSynthKind[i] == SYNTH_SITE_EDGE
-    if gSynthKind[i] == SYNTH_SITE_BUF { fbRefNullValtype(sBackTy()) }
-    else if gSynthKind[i] == SYNTH_SITE_EDGE { fbValtype("i32", -1) }
-    else { fbRefValtype(ty) }
-    wU8(if site { 1 } else { 0 }) // mutability
-    if gSynthKind[i] == SYNTH_SITE_BUF {
-      fbRefNull(sBackTy())
-    } else if gSynthKind[i] == SYNTH_SITE_EDGE {
-      fbI32Const(0)
-    } else if gSynthKind[i] == SYNTH_EMPTY_BACKING {
-      fbArrayNewFixed(ty, 0)
-    } else if gSynthKind[i] == SYNTH_NULL_BOX {
-      fbI32Const(nullBoxTag())
-      fbRefNullNone()
-      fbStructNew(ty)
-    } else if gSynthKind[i] == SYNTH_CONST_REF {
-      wBytes(gSynthInit[i])
-    } else if gSynthKind[i] == SYNTH_FMT_SCRATCH {
-      // `u8[]` of `fmtScratchLen` zero bytes: its backing, its length and its capacity.
-      fbI32Const(fmtScratchLen)
-      fbArrayNewDefault(ba8Ty())
-      fbI32Const(fmtScratchLen)
-      fbI32Const(fmtScratchLen)
-      fbStructNew(ty)
-    } else {
-      fbRefNullStruct()
-      fbI32Const(fnTableSlot(gSynthArg[i]))
-      const decl = cloDeclAt[gSynthArg[i]] ?? gSynthArg[i]
-      fbI32Const(fnTableSlot(decl))
-      fbStructNew(ty)
-    }
-    fbEnd()
-    i = i + 1
-  }
+  for i in 0 until gSynthKind.length { synthGlobalDecl(i) }
   wTarget(prev)
   return wSectionPartsAt(gGlobalRopeAt, 6, [countBuf, gGlobalEntries, synthBuf])
 }
