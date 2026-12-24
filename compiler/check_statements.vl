@@ -1,5 +1,6 @@
 import { litMemberWriteTy } from "./check_narrow_flow"
 import { preferMatchJudge } from "./check_match"
+import { matchTakeAt } from "./check_match_heads"
 import { inferCycleShared } from "./check_infer_groups"
 import { valueAtDstTy } from "./check_value_join"
 import { valueTailLeaves } from "./check_num_adopt"
@@ -340,6 +341,7 @@ import {
   loopExitOpen,
   loopRegionClose,
   lpPopResult,
+  matchTakeNarrows,
   narConvListDelivery,
   narIpUndoArm,
   narKeysNowTys,
@@ -1736,11 +1738,13 @@ function ifCheckCondNarrows(
   const thenMark = deadElseMark()
   const neverMark = neverIsSeenMark()
   collectThenNarrows(n.ifCond, tnPlaces, tnTys)
+  matchArmFacts(n.ifCond, n.ifThen, tnPlaces, tnTys)
   neverIsSeenSince(neverMark, n.ifThen)
   const vacThen = deadElseVacSince(thenMark)
   const whyThen = deadElseSince(thenMark)
   const deadMark = deadElseMark()
   collectElseNarrows(n.ifCond, enPlaces, enTys)
+  matchArmFacts(n.ifCond, n.ifElse, enPlaces, enTys)
   // A test the operand's closed type always passes leaves the `else` arm dead (the `then` arm under
   // `!`): a warning, and the operand reads as `never` there. An instance's dead arm is
   // the elaboration's, and a check whose types do not stand records none. A pass only through a
@@ -1785,6 +1789,18 @@ function ifCheckCondNarrows(
     }
   }
   return 0
+}
+
+// The facts of the lowered `match` arm `block`, whose chain's test `cond` reads the scrutinee; none
+// for any other block.
+function matchArmFacts(cond: i32, block: i32, places: i32[], tys: i32[]) {
+  if block < 0 || cond < 0 { return 0 }
+  const c = nodeAt(cond)
+  if c is BinExpr && c.binOp == "||" {
+    return matchArmFacts(c.binLeft, block, places, tys)
+  }
+  const scrut = if c is BinExpr { c.binLeft } else if c is IsExpr { c.isObj } else { -1 }
+  return matchTakeNarrows(scrut, matchTakeAt(block), places, tys)
 }
 
 // Enters the then arm of one link: its narrows `tnPlaces`/`tnTys` in a fresh scope and the
