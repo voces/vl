@@ -28,6 +28,16 @@ refusals in the same order.
 4. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
    hands every function to today's passes and lowering.
 
+**Names.** What is wrong with a name needs no type, so it is found on each module's syntax tree
+(`compiler/core/names.vl:namesOf`): a value or a type that nothing declares, a name that its scope
+binds twice, a read above the declaration in its own block, and a name that belongs to the compiler.
+Code that nothing calls is covered, and each mistake is told once however often its function is
+walked. `namesOf` is the only one that reports these. The walk gives a wrong name no type and goes
+on, and `compiler/core/program.vl` drops what the walk says at the same place, along with what is
+not built yet, which is no fault of a program that has another. `uses` gives the declaration that
+each use means, by node. `compiler/core/name_words.vl` finds the name that was probably meant, and
+runs only for an error.
+
 **Results.** The result of a function with no written one is found by walking its body at the call
 that asks (`compiler/core/solve.vl:settle`). Functions that call each other go in rounds: a result
 begins as `never` and only rises, and the outermost of them is walked again until nothing a caller
@@ -127,12 +137,15 @@ not:
 ## How it is checked
 
 `tests/vl/core/walk.test.vl` compiles small programs and compares their output or their refusal, and
-the shape of a function's code where that is the point. `tests/vl/core/reuse.test.vl` edits programs
+the shape of a function's code where that is the point. `tests/vl/core/names.test.vl` holds the
+sentences for names. `tests/vl/core/reuse.test.vl` edits programs
 and compares each build that takes from the one before with a build from nothing: the bytes, the
 refusals and which modules were walked.
 
 ## Gaps
 
+- A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias, and a
+  name kept for the compiler is not refused in a re-export.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No maps, unions or function values, and no casts that can fail. A
   number in a string is refused.
