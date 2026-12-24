@@ -177,7 +177,7 @@ stored apart from its result, or, in a union, from the member it belongs to ther
 A test of more than one null, tag or scalar compare calls the helper `$is`, minted per member types,
 rep, tested types and mode as `$eq` is per rep ([`eq-plan`](../eq-plan.md)). Its index is reserved
 before its body, so a recursive type calls itself. The relation and the plan assume a question met
-inside itself to hold (`compiler/memo.vl:cycleEnter`), and answers resting on that settle when it
+inside itself to hold (`compiler/type_cycle.vl:cycleEnter`), and answers resting on that settle when it
 closes. A JSON tree's test at no arm of it is a walk that reads at that type
 (`compiler/check_demands.vl:jsonDeepIsSite`).
 
@@ -219,9 +219,9 @@ so a body may add one.
 - **Lists nothing writes:** producer `compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`; reader
   `compiler/ir_build.vl:forInStmtAt`.
 - **Type tests:** producers `compiler/check_relate_core.vl:tyTestMemberFit` (the relation),
-  `check_type_test.vl:typeTest` (types), `typeHeldAtField` and `typeFitsApart` (what else a shared
-  field holds) and `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
-  `compiler/ir_lower.vl` (`isTail`, `isCast`) and `compiler/ir_helper.vl:irIsFnCode`.
+  `check_type_test.vl:typeTest` (types), `typeHeldAtField` and `typeFitsApart` (a shared field),
+  `compiler/ir_eq.vl:isPlan` (tags, reads), `compiler/type_cycle.vl:cycleLeave` (cyclic answers);
+  readers `compiler/ir_lower.vl` (`isTail`, `isCast`) and `compiler/ir_helper.vl:irIsFnCode`.
 - **Deliveries** (a value at another rep than its own, `compiler/ir.vl:RDeliver`): the op's producer
   `compiler/ir_deliver.vl`, the node's `compiler/ir_build.vl:irDeliver`; reader
   `compiler/ir_lower.vl:deliverWrite`; check `compiler/ir_verify.vl:deliverCheck`.
