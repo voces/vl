@@ -1,0 +1,345 @@
+// Whose mistake each fault is, and where it is reported: in the function that has it, or at the call
+// that gave the function its types. The walk is over when this asks, and what it asks for walks more
+// instances, whose code no program holds.
+
+import { Call, FuncDecl, Param, nodeAt } from "../ast"
+import { Asked, Fault, sameFault } from "./asked"
+import { Called, Instance, Module, instanceOf, startOf } from "./record"
+import { settle } from "./solve"
+import { UNKNOWN, intText, orderedBy } from "./table"
+import { answerOf } from "./tops"
+import { hasPart, knownBy, signatureAt } from "./generics"
+import { Run, newWalk } from "./values"
+
+// The call `at` in the body of `by`.
+type Up = { by: Instance, at: Called }
+
+// What placing the faults of one module needs: every instance reached, the calls of each, and how many
+// walks it may still ask for.
+type Work = {
+  run: Run,
+  m: Module,
+  live: Instance[],
+  ups: {[string]: Up[]},
+  // How many instances of each declaration are reached.
+  many: {[i32]: i32},
+  out: Fault[],
+  // The faults that are placed: those of a function, by place and question.
+  own: {[string]: boolean},
+  // The faults that are reported at a call.
+  told: {[string]: boolean},
+  // The instances that a fault went up from, by both.
+  seen: {[string]: boolean},
+  // The instances that no call made.
+  roots: {[string]: boolean},
+  left: i32,
+}
+
+// A part of a call that nothing written fixes: a parameter without a type, or a type parameter.
+type Slot = { param: i32, hole: i32 }
+
+// Every fault of module `m` in the order of its text, each where it is to be put right. `from` are its
+// top level and an instance, at types that nothing says, of each function that nothing calls.
+export function placeFaults(run: Run, m: Module, from: Instance[]): Fault[] {
+  const w: Work = {
+    run,
+    m,
+    live: [],
+    ups: Map(),
+    many: Map(),
+    out: m.faults.slice(0, m.faults.length),
+    own: Map(),
+    told: Map(),
+    seen: Map(),
+    roots: Map(),
+    left: 0,
+  }
+  for i in from { w.roots[i.key] = true }
+  reach(w, from)
+  w.left = w.live.length + 64
+  for i in w.live.slice(0, w.live.length) {
+    for f in i.faults { place(w, i, f) }
+  }
+  // A fault that found no call to be reported at is the function's.
+  for i in w.live {
+    for f in i.faults {
+      const key = keyOf(f)
+      if w.own.has(key) || w.told.has(key) { continue }
+      w.own[key] = true
+      w.out.push(f)
+    }
+  }
+  return merged(w.out)
+}
+
+// Adds `from` and all that they call to what is live.
+function reach(w: Work, from: Instance[]) {
+  const seen: {[string]: boolean} = Map()
+  const add = (i: Instance) => {
+    if seen.has(i.key) { return }
+    seen[i.key] = true
+    w.live.push(i)
+    w.many[i.decl] = (w.many[i.decl] ?? 0) + 1
+  }
+  for i in from { add(i) }
+  let k = 0
+  while k < w.live.length {
+    const by = w.live[k]
+    for at in by.calls {
+      const n = w.run.all.byKey[at.key]
+      if n == null { continue }
+      add(w.run.all.list[n])
+      const had = w.ups[at.key]
+      if had == null {
+        w.ups[at.key] = [{ by, at }]
+      } else {
+        had.push({ by, at })
+      }
+    }
+    k += 1
+  }
+}
+
+// ── a function's own mistakes ───────────────────────────────────────────────
+
+function place(w: Work, i: Instance, f: Fault) {
+  const key = keyOf(f)
+  if w.own.has(key) { return }
+  const open = openIn(i)
+  if open.length == 0
+    || isAlways(f.asked)
+    || w.roots.has(i.key)
+    || isOwn(w, i, f, open) {
+    w.own[key] = true
+    w.out.push(f)
+    return
+  }
+  climb(w, i, f, blamed(w, open, (slots) => !has(unknownAt(w, i, slots), f)), i)
+}
+
+function keyOf(f: Fault): string { return f.asked.q + " " + intText(f.at.node) }
+
+// Whether `q` is a fault of the function at whatever types it is called: one of its text, or of what
+// this compiler takes.
+function isAlways(a: Asked): boolean {
+  return [
+    "unbuilt", "unsettled", "endless", "grows", "undeclared", "annotation",
+  ].includes(
+    a.q,
+  )
+}
+
+// Whether `f` is wrong at the types of every call, and where nothing is known of them.
+function isOwn(w: Work, i: Instance, f: Fault, open: Slot[]): boolean {
+  let with_ = 0
+  for x in w.live {
+    if x.decl == i.decl && has(x, f) { with_ += 1 }
+  }
+  return with_ == w.many[i.decl] && has(unknownAt(w, i, open), f)
+}
+
+function has(i: Instance, f: Fault): boolean {
+  return i.faults.some((g) => sameFault(g, f))
+}
+
+// What nothing written fixes in a call of the function of `i`.
+function openIn(i: Instance): Slot[] {
+  const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
+  const out: Slot[] = []
+  if !(d is FuncDecl) { return out }
+  for p, k in d.fnParams {
+    const q = nodeAt(p)
+    if q is Param && q.parType < 0 { out.push({ param: k, hole: -1 }) }
+  }
+  for _name, k in d.fnTyParams { out.push({ param: -1, hole: k }) }
+  return out
+}
+
+// The function of `i` at its types, except that nothing is known of those in `slots`.
+function unknownAt(w: Work, i: Instance, slots: Slot[]): Instance {
+  const d = nodeAt(i.decl)
+  if !(d is FuncDecl) { return i }
+  const params = i.params.slice(0, i.params.length)
+  const args = i.args.slice(0, i.args.length)
+  for s in slots {
+    if s.param >= 0 {
+      params[s.param] = UNKNOWN
+    } else {
+      args[s.hole] = knownBy(newWalk(w.run, startOf(i.home)), i.decl, s.hole)
+    }
+  }
+  return walkedAt(w.run, i.home, i.decl, d.fnName, params, args)
+}
+
+// The instance of function `name` at `params`, whose written types are those that `args` give.
+export function walkedAt(
+  run: Run,
+  m: Module,
+  decl: i32,
+  name: string,
+  params: i32[],
+  args: i32[],
+): Instance {
+  const w = newWalk(run, startOf(m))
+  const a = answerOf(w, m, name)
+  const own = a.sig
+  const s = if own == null || args.length == 0 { own } else { signatureAt(w, a, args, decl) ?? own }
+  const i = instanceOf(
+    run.ts,
+    run.all,
+    m,
+    name,
+    decl,
+    params.mapIndexed(
+      (p, k) => if s == null || s.params[k] < 0 || args.length == 0 { p } else { s.params[k] },
+    ),
+    args,
+    if s == null { -1 } else { s.result },
+    -1,
+    false,
+  )
+  settle(run.solve, i, null, run.walk)
+  return i
+}
+
+// ── a call's mistakes ───────────────────────────────────────────────────────
+
+// The one of `slots` that decides by itself, all of them where none or several do, and none where the
+// budget is spent. `goes` says whether nothing is wrong once those it is given are unknown.
+function blamed(
+  w: Work,
+  slots: Slot[],
+  goes: (slots: Slot[]) => boolean,
+): Slot[] {
+  let left = slots
+  while left.length > 1 {
+    if w.left < 2 { return [] }
+    w.left -= 2
+    const half = left.length / 2
+    const a = left.slice(0, half)
+    const b = left.slice(half, left.length)
+    const first = goes(a)
+    if first == goes(b) { return slots }
+    left = if first { a } else { b }
+  }
+  return left
+}
+
+// Reports `f`, a fault of `home` that the types in `bad` slots of `i` cause, at each call that chose
+// them.
+function climb(w: Work, i: Instance, f: Fault, bad: Slot[], home: Instance) {
+  const key = i.key + " " + keyOf(f)
+  if w.seen.has(key) { return }
+  w.seen[key] = true
+  for up in w.ups[i.key] ?? [] {
+    const open = if w.roots.has(up.by.key) || bad.length == 0 || w.left < 1 { [] } else { openIn(up.by) }
+    if open.length > 0 {
+      w.left -= 1
+      const other = (slots: Slot[]) => !asksAlike(w, unknownAt(w, up.by, slots), up.at, i, bad)
+      if other(open) {
+        climb(w, up.by, f, blamed(w, open, other), home)
+        continue
+      }
+    }
+    report(w, up, i, f, bad, home)
+  }
+}
+
+// Whether `by` makes the call `at` of an instance that has the types of `i` in `bad`.
+function asksAlike(
+  w: Work,
+  by: Instance,
+  at: Called,
+  i: Instance,
+  bad: Slot[],
+): boolean {
+  for c in by.calls {
+    if c.node != at.node { continue }
+    const x = w.run.all.list[w.run.all.byKey[c.key] ?? 0]
+    if x.decl == i.decl && bad.every((s) => typeIn(x, s) == typeIn(i, s)) {
+      return true
+    }
+  }
+  return false
+}
+
+function typeIn(i: Instance, s: Slot): i32 {
+  return if s.param >= 0 { i.params[s.param] } else { i.args[s.hole] }
+}
+
+function report(
+  w: Work,
+  up: Up,
+  i: Instance,
+  f: Fault,
+  bad: Slot[],
+  home: Instance,
+) {
+  const n = nodeAt(up.at.node)
+  const d = nodeAt(home.decl)
+  const k = if bad.length == 1 { paramOf(w, i, bad[0]) } else { -1 }
+  const node = if k < 0 { -1 } else { up.at.args[k] }
+  const argument = if n is Call { n.callArgs.indexOf(node) } else { -1 }
+  w.told[keyOf(f)] = true
+  w.out.push(
+    {
+      asked: f.asked,
+      at: { node: if argument < 0 { up.at.node } else { node }, tok: -1 },
+      by: {
+        argument,
+        name: if d is FuncDecl { d.fnName } else { "" },
+        node: f.at.node,
+        more: 0,
+      },
+    },
+  )
+}
+
+// The parameter of `i` that fixes slot `s`, or -1 where several do.
+function paramOf(w: Work, i: Instance, s: Slot): i32 {
+  if s.param >= 0 { return s.param }
+  const d = nodeAt(i.decl)
+  const sig = if d is FuncDecl { answerOf(newWalk(w.run, startOf(i.home)), i.home, d.fnName).sig } else { null }
+  const h = if sig == null { null } else { sig.holes }
+  if sig == null || h == null { return -1 }
+  let at = -1
+  for p, k in sig.params {
+    if p < 0 || !hasPart(w.run.ts, p, [h.types[s.hole]]) { continue }
+    if at >= 0 { return -1 }
+    at = k
+  }
+  return at
+}
+
+// ── one error for each ──────────────────────────────────────────────────────
+
+// `faults` in the order of the text, one for each place and question, and one for each argument that is
+// to blame, with how many more it causes.
+function merged(faults: Fault[]): Fault[] {
+  const out: Fault[] = []
+  const met: {[string]: boolean} = Map()
+  for f in faults.orderedBy(isBefore) {
+    const by = f.by
+    const key = keyOf(f)
+      + (if by == null { "" } else { " " + intText(by.node) })
+    if met.has(key) { continue }
+    met[key] = true
+    const last = if out.length == 0 { null } else { out[out.length - 1].by }
+    if by != null && last != null && out[out.length - 1].at.node == f.at.node {
+      last.more += 1
+      continue
+    }
+    out.push(f)
+  }
+  return out
+}
+
+function isBefore(a: Fault, b: Fault): boolean {
+  const x = nodeAt(a.at.node).pos
+  const y = nodeAt(b.at.node).pos
+  if x != y { return x < y }
+  const p = a.by
+  const q = b.by
+  if p == null || q == null { return p == null && q != null }
+  return nodeAt(p.node).pos < nodeAt(q.node).pos
+}

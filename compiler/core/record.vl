@@ -1,10 +1,10 @@
 // What walking one module leaves: its functions at the types they are called with, and what is wrong
 // in it. A build reads a module only through its record.
 
-import { nodeAt, nodeTokOf } from "../ast"
+import { nodeTokOf } from "../ast"
 import { Code, newCode } from "./code"
 import { Opnd } from "../ir"
-import { Fault, sameFault } from "./asked"
+import { Fault } from "./asked"
 import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
 import { NEVER, Types, VOID } from "./table"
@@ -33,6 +33,9 @@ export type Use = { first: i32, wide: boolean }
 export const NEW = -1
 export const WAITS = -2
 export const SETTLED = -3
+
+// The call at `node` of the instance `key`. `args` has the node of each argument, by parameter.
+export type Called = { node: i32, key: string, args: i32[] }
 
 // One function at the parameter types of its calls, with what its body asked of other declarations
 // (`asks`, by module and name). `key` names it in every module, and `home` is where its names are
@@ -75,9 +78,13 @@ export type Instance = {
   opens: {[string]: OpenType},
   asks: {[string]: boolean},
   code: Code,
+  // The calls of functions of the program, in the order of the text.
+  calls: Called[],
   puts: Puts,
   writes: Write[],
   faults: Fault[],
+  // Whether something is wrong in it or in what it calls, as far as its walk knew.
+  wrong: boolean,
   proof: Proof,
   at: i32,
   round: i32,
@@ -187,9 +194,11 @@ export function newInstance(
     opens: Map(),
     asks: Map(),
     code: newCode(NEVER),
+    calls: [],
     puts: newPuts(home.key),
     writes: [],
     faults: [],
+    wrong: false,
     proof: "unknown",
     at: NEW,
     round: -1,
@@ -228,67 +237,6 @@ export function instanceOf(
   all.list.push(f)
   return f
 }
-
-// Every fault of the module in the order of its text, one for each place and kind: those of what
-// its start and `asked` call. `guessed` has, for each function that nothing calls and whose types
-// are not all written, an instance per type tried: what is wrong at each of them is wrong at any.
-export function faultsOf(
-  all: Instances,
-  m: Module,
-  start: Instance,
-  asked: Instance[],
-  guessed: Instance[][],
-): Fault[] {
-  const out: Fault[] = []
-  addFaults(out, m.faults)
-  for i in calledFrom(all, [start].concat(asked)) { addFaults(out, i.faults) }
-  for tries in guessed {
-    let left: Fault[] | null = null
-    for t in tries {
-      const own: Fault[] = []
-      for i in calledFrom(all, [t]) { addFaults(own, i.faults) }
-      left = if left == null { own } else { left.filter((f) => own.some((g) => sameFault(g, f))) }
-    }
-    if left != null { addFaults(out, left) }
-  }
-  return out
-}
-
-// The instances in `from`, and those that they call.
-function calledFrom(all: Instances, from: Instance[]): Instance[] {
-  const seen: {[string]: boolean} = Map()
-  const out: Instance[] = []
-  const add = (i: Instance) => {
-    if seen.has(i.key) { return }
-    seen[i.key] = true
-    out.push(i)
-  }
-  for i in from { add(i) }
-  let k = 0
-  while k < out.length {
-    for c in out[k].code.calls {
-      const at = all.byKey[c.key]
-      if at != null { add(all.list[at]) }
-    }
-    k += 1
-  }
-  return out
-}
-
-function addFaults(out: Fault[], more: Fault[]) {
-  for f in more {
-    if out.some((o) => sameFault(o, f)) { continue }
-    let i = out.length
-    out.push(f)
-    while i > 0 && posOf(out[i - 1].at.node) > posOf(f.at.node) {
-      out[i] = out[i - 1]
-      i -= 1
-    }
-    out[i] = f
-  }
-}
-
-function posOf(node: i32): i32 { return nodeAt(node).pos }
 
 export function tokOf(node: i32): i32 {
   return if node < 0 { -1 } else { nodeTokOf(node) }

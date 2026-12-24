@@ -11,39 +11,19 @@ import {
   UnionDecl,
   declBoundOf,
   declGpParamsOf,
-  fnTpBoundOf,
   nodeAt,
 } from "../ast"
 import { parseProgram } from "../parser"
-import {
-  Instance,
-  Instances,
-  Module,
-  faultsOf,
-  instanceOf,
-  newModule,
-  startOf,
-} from "./record"
+import { Instance, Instances, Module, newModule, startOf } from "./record"
 import { newSolve, settle } from "./solve"
-import {
-  BOOL,
-  F32,
-  F64,
-  I32,
-  I64,
-  NEVER,
-  Problem,
-  STR,
-  Types,
-  UNASKED,
-} from "./table"
+import { Problem, Types, UNKNOWN } from "./table"
 import { armType, expr } from "./exprs"
 import { statement, walkInstance } from "./stmts"
 import { answerOf } from "./tops"
-import { signatureAt } from "./generics"
-import { listOf } from "./types"
 import { typeOfDecl } from "./annotations"
 import { Run, newWalk } from "./values"
+import { knownBy } from "./generics"
+import { placeFaults, walkedAt } from "./place"
 
 // A module, the instance that is its top level, and every fault in it.
 export type Walked = { m: Module, start: Instance, faults: Fault[] }
@@ -81,7 +61,7 @@ export function walkModule(run: Run, key: string): Walked {
     typeOfDecl(
       run.ts,
       d,
-      d.params.map((_p) => UNASKED),
+      d.params.map((_p) => UNKNOWN),
       { names: m.names, vars: Map(), problems, reading: m.reading },
     )
     for w in problems {
@@ -90,50 +70,32 @@ export function walkModule(run: Run, key: string): Walked {
   }
   walkInstance(run, start)
   walkAsked(run)
-  // A function that nothing calls is checked at the types it is written with, and at each of
-  // `GUESSES` for those it leaves out.
-  const asked: Instance[] = []
-  const guessed: Instance[][] = []
-  const w = newWalk(run, startOf(m))
+  // A function that nothing calls is checked at the types it is written with, and with nothing known of
+  // those it leaves out.
+  const from = [start]
   for s in p.progStmts {
     const d = nodeAt(s)
-    if !(d is FuncDecl) || m.tops[d.fnName] != s { continue }
-    const sig = answerOf(w, m, d.fnName).sig
-    if sig == null { continue }
-    const holes = sig.params.some((t) => t < 0) || sig.holes != null
-    if holes && run.all.list.some((i) => i.decl == s) { continue }
-    // A bound says what its body may do, and none of the guesses has that.
-    if d.fnTyParams.some((n) => fnTpBoundOf(s, d.fnTyParams.indexOf(n)) >= 0) {
+    if !(d is FuncDecl)
+      || m.tops[d.fnName] != s
+      || run.all.list.some((i) => i.decl == s) {
       continue
     }
-    const at = (g: i32) => {
-      const args = d.fnTyParams.map((_n) => g)
-      const own = if args.length == 0 { sig } else { signatureAt(w, answerOf(w, m, d.fnName), args, s) ?? sig }
-      return instanceOf(
-        run.ts,
-        run.all,
+    const sig = answerOf(newWalk(run, start), m, d.fnName).sig
+    if sig == null { continue }
+    from.push(
+      walkedAt(
+        run,
         m,
-        d.fnName,
         s,
-        own.params.map((t) => if t < 0 { g } else { t }),
-        args,
-        own.result,
-        -1,
-        false,
-      )
-    }
-    if holes {
-      guessed.push(GUESSES.concat([listOf(run.ts, I32, false)]).map(at))
-    } else {
-      asked.push(at(NEVER))
-    }
+        d.fnName,
+        sig.params.map((t) => if t < 0 { UNKNOWN } else { t }),
+        d.fnTyParams.mapIndexed((_n, k) => knownBy(newWalk(run, start), s, k)),
+      ),
+    )
     walkAsked(run)
   }
-  return { m, start, faults: faultsOf(run.all, m, start, asked, guessed) }
+  return { m, start, faults: placeFaults(run, m, from) }
 }
-
-// Every operator and every number type refuses one of these, beside a list.
-const GUESSES = [I32, I64, F32, F64, BOOL, STR]
 
 // Walks every instance that is not walked yet, and those that they ask for.
 function walkAsked(run: Run) {

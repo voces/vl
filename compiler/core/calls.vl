@@ -14,6 +14,7 @@ import {
   ObjLit,
   P,
   Paren,
+  Spread,
   TPL_RENDER_LOCAL,
   Unary,
   callHasTyArgs,
@@ -69,7 +70,9 @@ import {
   argumentsAt,
   bindingOf,
   fault,
+  goneBy,
   inVariable,
+  isGone,
   isNum,
   noValue,
   nothing,
@@ -119,7 +122,10 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
     && own.self
     && !hasHole(w.ts, own, own.params[0]) { own.params[0] } else { -1 }
   const x = w.run.expr(w, m.memObj, want)
-  if x.ty == NEVER { return noValue() }
+  if isGone(x.ty) {
+    for a in n.callArgs { valueIn(w, a) }
+    return goneBy([x.ty])
+  }
   if x.ty == VOID {
     fault(w, m.memObj, { q: "novalue" })
     return noValue()
@@ -139,6 +145,12 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
   }
   if isKeyed(w, x.ty) { return mapMethod(w, x, name, n, node) }
   return unbuilt(w, node, "a method of std")
+}
+
+// Walks argument `a` of a call of something unknown.
+function valueIn(w: Walk, a: i32) {
+  const n = nodeAt(a)
+  w.run.expr(w, if n is Spread { n.spdArg } else { a }, -1)
 }
 
 // Whether the `self` of `s` is of the kind of a value of type `t`.
@@ -392,6 +404,7 @@ function callTo(
     ty = namedAs(w.opens, i.result, ty)
   }
   if w.opens.rose { w.again = true }
+  w.calls.push({ node, key: i.key, args: nodes })
   const r = call(
     w.b,
     { key: i.key, host: false, params: i.params, result: i.result },
@@ -400,8 +413,10 @@ function callTo(
   if i.result == VOID || i.result == NEVER {
     stmt(w.b, { efRhs: r })
     if i.result == NEVER {
-      // One that gives nothing yet, in a ring of calls, may still come back.
-      if i.at == SETTLED { w.live = false }
+      // One that gives nothing yet, in a ring of calls, may still come back, and so would one that is
+      // wrong.
+      if i.at == SETTLED && !i.wrong { w.live = false }
+      if i.wrong { w.doubt = true }
       stmt(w.b, { tpWhy: 0 })
     }
     return plain(i.result, ovOf(-1))
@@ -441,7 +456,7 @@ function chosen(
   const own = ask(types)
   if !told.some((t) => t) { return own }
   settle(w.run.solve, own, w.i, w.run.walk)
-  const wide: i32[] = []
+  const wide = []
   for t, k in told {
     const u = own.uses[k]
     const tree = vs[k].tree
@@ -478,7 +493,7 @@ function chosen(
 // Whether nothing is wrong in `i` and in what it calls.
 function isRight(w: Walk, i: Instance): boolean {
   const reached = [i]
-  const seen: {[string]: boolean} = Map()
+  const seen = Map()
   seen[i.key] = true
   let right = true
   let k = 0
@@ -528,7 +543,7 @@ function print(w: Walk, n: Call, node: i32): Value {
   }
   const v = w.run.expr(w, n.callArgs[0], -1)
   const t = shapeOf(w.ts, v.ty)
-  if t == NEVER { return noValue() }
+  if isGone(t) { return goneBy([t]) }
   if t == VOID {
     fault(w, n.callArgs[0], { q: "novalue" })
     return noValue()
