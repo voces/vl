@@ -1,0 +1,511 @@
+// The code generator's door for a producer with no syntax tree and no checker types
+// (`compiler/ir_unit.vl`): functions built by hand here become a module Node runs. This file imports
+// nothing of the checker or the emitter.
+
+import { expect, fail, it } from "std:test"
+import { parseI32 } from "std:fmt"
+import { writeFile } from "std:fs"
+import { ProcessOutput, runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir } from "./support/harness"
+import { IrNode, Opnd, PrimOp, RawOp, Rhs, StrOp } from "../../compiler/ir"
+import { irNodeNew, irSigNote, irVarNew, oiOf } from "../../compiler/ir"
+import { ovOf, sIf } from "../../compiler/ir"
+import { UnitCode, repMint, repReserve, repSet } from "../../compiler/ir_unit"
+import { runtimeType, unitCode, unitHelpers } from "../../compiler/ir_unit"
+import { unitNew, unitType, unitTypeName } from "../../compiler/ir_unit"
+import { unitTypeSet, unitTypes, unitsOpen } from "../../compiler/ir_unit"
+import { repStoreNote } from "../../compiler/ir_rep_store"
+
+// The bytes `t` lists, in decimal.
+function bytes(t: string): u8[] {
+  return t.split(" ").map((x) => (parseI32(x) ?? -1) as% u8)
+}
+
+// ── the reps, and their heap types: every index is below 64, one byte ──
+
+const NAMES = ["lists", "texts", "chain", "either", "valued", "twice"]
+type Reps = {
+  i: i32, b: i32, s: i32, env: i32, fn: i32,
+  pair: i32, pairs: i32, pairTy: i32,
+  node: i32, nodeN: i32, nodeTy: i32,
+  either: i32, sigTy: i32,
+}
+
+function own(rep: i32, entry: string): i32 {
+  const t = unitType()
+  unitTypeSet(t, bytes(entry))
+  repStoreNote(rep, t, -1)
+  return t
+}
+
+// Starts a module whose first `pad` heap types are nobody's.
+function open(pad: i32): Reps {
+  unitsOpen(NAMES.length, false)
+  for _ in 0 until pad { unitTypeSet(unitType(), bytes("80 0 95 0")) }
+  const i = repMint({ rpK: "i32", rpPacked: 0 })
+  const s = repMint({ rpK: "str", rpPacked: 0 })
+  // `{ a: i32, b: i32 }`, and a list of them.
+  const pair = repMint({ rrFields: [i, i], rrVariant: false, rrHeapKey: 1 })
+  const pairTy = own(pair, "80 0 95 2 127 1 127 1")
+  const pairs = repMint({ rlsElem: pair })
+  const back = own(pairs, "80 0 94 99 \{pairTy} 1")
+  const wrap = own(pairs, "80 0 95 3 100 \{back} 1 127 1 127 1")
+  repStoreNote(pairs, wrap, back)
+  // `{ v: i32, next: itself | null }`, whose rep is asked for before its fields are known.
+  const node = repReserve()
+  const nodeN = repMint({ rnInner: node, rnDisc: 1 })
+  const fields = { rrFields: [i, nodeN], rrVariant: false, rrHeapKey: 2 }
+  expect(repSet(node, fields)).toBeTrue()
+  expect(repSet(repReserve(), fields)).toBeFalse()
+  const nodeTy = unitType()
+  unitTypeSet(nodeTy, bytes("80 0 95 2 127 1 99 \{nodeTy} 1"))
+  repStoreNote(node, nodeTy, -1)
+  repStoreNote(nodeN, nodeTy, -1)
+  const either = repMint({ rbArms: [pair, node] })
+  repStoreNote(either, -18, -1) // `anyref`
+  const fn = repMint({ rcParams: [i], rcRet: i, rcVoid: false })
+  repStoreNote(fn, runtimeType("closure"), -1)
+  const env = repMint({ rwHeap: -21, rwNull: true })
+  // A function in the table takes its environment first.
+  const sigTy = own(env, "96 2 99 107 127 1 127")
+  repStoreNote(env, -1, -1)
+  const b = repMint({ rpK: "bool", rpPacked: 0 })
+  return {
+    i,
+    b,
+    s,
+    env,
+    fn,
+    pair,
+    pairs,
+    pairTy,
+    node,
+    nodeN,
+    nodeTy,
+    either,
+    sigTy,
+  }
+}
+let R = open(0)
+
+// ── a function: `f` is the one being built, `at` the body its nodes go to ──
+
+let f = unitNew("", -1)
+let at: i32[] = []
+let slots = 1
+
+function fn(name: string) {
+  f = unitNew(name, R.i)
+  f.irParams.push(irVarNew(f, R.i, -1, "param", 0))
+  at = []
+  slots = 1
+}
+const N = ovOf(0) // the parameter
+function stmt(n: IrNode) { at.push(irNodeNew(f, n, -1, R.i, -1)) }
+function let_(r: i32, x: Rhs): Opnd {
+  const t = irVarNew(f, r, -1, "temp", -1)
+  at.push(irNodeNew(f, { lDst: t, lRhs: x }, -1, r, -1))
+  return ovOf(t)
+}
+function local(r: i32): i32 {
+  slots = slots + 1
+  return irVarNew(f, r, -1, "local", slots - 1)
+}
+// The nodes `build` makes, as a body of their own.
+function body(build: () => void): i32[] {
+  const outer = at
+  at = []
+  build()
+  const b = at
+  at = outer
+  return b
+}
+function k(x: i32): Opnd { return oiOf(R.i, x) }
+function set(d: i32, o: Opnd) { stmt({ asDst: d, asSrc: o }) }
+function ret(o: Opnd) { stmt({ rtHas: true, rtV: o }) }
+function br(label: i32) { stmt({ brLabel: label, brHas: false, brVal: k(0) }) }
+function prim(r: i32, o: PrimOp, x: Opnd, y: Opnd): Opnd {
+  return let_(r, { poOp: o, poArgs: [x, y] })
+}
+function add(x: Opnd, y: Opnd): Opnd { return prim(R.i, "add", x, y) }
+function raw(r: i32, o: RawOp, heap: i32, a: Opnd[]): Opnd {
+  return let_(r, { rwOp: o, rwHeap: heap, rwArgs: a, rwImm: 0 })
+}
+function str(r: i32, o: StrOp, a: Opnd[]): Opnd {
+  return let_(r, { soOp: o, soArgs: a, soAt: -1, soHoles: [] })
+}
+// Literal `i` of the module's pool, an immutable global.
+function text(i: i32): Opnd {
+  f.irGlobalAt[-2 - i] = 0
+  f.irGlobalRep = [R.s]
+  return let_(R.s, { ggSym: -2 - i, ggNonNull: false, ggNn: -1 })
+}
+function rec(r: i32, x: Opnd, y: Opnd): Opnd {
+  return let_(
+    r,
+    {
+      mrFields: [x, y],
+      mrLayout: [0, 1],
+      mrSrc: [],
+      mrAt: -1,
+      mrRow: -1,
+      mrVariant: false,
+      mrBuiltRow: -1,
+      mrSet: false,
+    },
+  )
+}
+function field(r: i32, v: Opnd, i: i32): Opnd {
+  return let_(
+    r,
+    {
+      gfV: v,
+      gfIx: i,
+      gfAt: -1,
+      gfStored: false,
+      gfStr: false,
+      gfShared: false,
+    },
+  )
+}
+function retag(r: i32, v: Opnd): Opnd {
+  return let_(r, { dvV: v, dvOp: "retag" })
+}
+function len(v: i32): Opnd { return let_(R.i, { llV: ovOf(v), llAt: -1 }) }
+// `if x { break }`, for the innermost `loop`.
+function quit(x: Opnd) { stmt(sIf(x, body(() => br(0)), [], -1, false)) }
+// `loop { step }`
+function loop(step: i32[]) {
+  step.push(...body(() => br(1)))
+  const lp = body(() => stmt({ lpLabel: 1, lpBody: step }))
+  stmt({ bkLabel: 0, bkBody: lp, bkOut: -1 })
+}
+// `for i in 0 until n { step }`, or over list `ps` where it is not -1.
+function each(i: i32, ps: i32, step: i32[]) {
+  set(i, k(0))
+  const n = () => if ps == -1 { N } else { len(ps) }
+  const all = body(() => quit(prim(R.b, "ge", ovOf(i), n())))
+  loop([...all, ...step, ...body(() => set(i, add(ovOf(i), k(1))))])
+}
+
+// ── the functions, each built, lowered and answered as its code ──
+
+function build(name: string): UnitCode {
+  fn(name)
+  const i = local(R.i)
+  const sum = local(R.i)
+  if name == "lists" {
+    // Records pushed onto a list, one written after it was stored, one split into locals.
+    const ps = local(R.pairs)
+    const p = local(R.pair)
+    set(ps, let_(R.pairs, { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }))
+    each(
+      i,
+      -1,
+      body(() => {
+        set(p, rec(R.pair, k(9), ovOf(i)))
+        stmt({ efRhs: { lpV: ovOf(ps), lpX: ovOf(p), lpRow: -1, lpAt: -1 } })
+        stmt({ sfV: ovOf(p), sfIx: 0, sfSrc: k(2), sfPark: false })
+      }),
+    )
+    each(
+      i,
+      ps,
+      body(() => {
+        const q = local(R.pair)
+        set(q, rec(R.pair, ovOf(i), k(100)))
+        stmt({ bcV: ovOf(ps), bcIx: ovOf(i) })
+        const e = local(R.pair)
+        set(
+          e,
+          let_(
+            R.pair,
+            {
+              lgV: ovOf(ps),
+              lgIx: ovOf(i),
+              lgAt: -1,
+              lgStored: false,
+              lgAgain: false,
+              lgProven: false,
+              lgSlots: -1,
+            },
+          ),
+        )
+        const kept = prim(
+          R.i,
+          "mul",
+          field(R.i, ovOf(e), 0),
+          field(R.i, ovOf(e), 1),
+        )
+        set(sum, add(ovOf(sum), add(kept, field(R.i, ovOf(q), 1))))
+      }),
+    )
+    ret(ovOf(sum))
+  } else if name == "texts" {
+    // "ab" and `n` times "cab": its third byte, 1000 where that is "c", and its length.
+    const s = local(R.s)
+    const t = local(R.s)
+    set(s, text(0))
+    const more = () => str(R.s, "concat", [ovOf(s), text(1), text(0)])
+    each(i, -1, body(() => set(s, more())))
+    set(t, str(R.s, "slice", [ovOf(s), k(2), k(3)]))
+    const same = body(
+      () => set(sum, add(str(R.i, "charcode", [ovOf(t), k(0)]), k(1000))),
+    )
+    stmt(sIf(str(R.b, "eq", [ovOf(t), text(1)]), same, [], -1, false))
+    ret(add(ovOf(sum), len(s)))
+  } else if name == "chain" {
+    // A linked list built and walked, through the rep that holds itself.
+    const head = local(R.nodeN)
+    const cur = local(R.node)
+    set(head, raw(R.nodeN, "ref.null", R.nodeTy, []))
+    const link = () => retag(R.nodeN, rec(R.node, ovOf(i), ovOf(head)))
+    each(i, -1, body(() => set(head, link())))
+    loop(
+      body(() => {
+        quit(raw(R.b, "ref.is_null", R.nodeTy, [ovOf(head)]))
+        set(cur, raw(R.node, "ref.as_non_null", R.nodeTy, [ovOf(head)]))
+        set(sum, add(ovOf(sum), field(R.i, ovOf(cur), 0)))
+        set(head, field(R.nodeN, ovOf(cur), 1))
+      }),
+    )
+    ret(ovOf(sum))
+  } else if name == "either" {
+    // One of two records, told apart by its heap type and cast to it.
+    const v = irVarNew(f, R.either, -1, "local", -1)
+    const e = local(R.either)
+    const big = body(() => set(v, retag(R.either, rec(R.pair, N, k(7)))))
+    const small = body(
+      () => set(
+        v,
+        retag(R.either, rec(R.node, k(3), raw(R.nodeN, "ref.null", R.nodeTy, []))),
+      ),
+    )
+    stmt(sIf(prim(R.b, "gt", N, k(5)), big, small, v, true))
+    set(e, ovOf(v))
+    const pair = body(
+      () => ret(field(R.i, raw(R.pair, "ref.cast", R.pairTy, [ovOf(e)]), 1)),
+    )
+    stmt(sIf(raw(R.b, "ref.test", R.pairTy, [ovOf(e)]), pair, [], -1, false))
+    ret(field(R.i, raw(R.node, "ref.cast", R.nodeTy, [ovOf(e)]), 0))
+  } else if name == "valued" {
+    // Function 5, `twice`, called through a function value in slot 1 of the table.
+    const g = local(R.fn)
+    const env = raw(R.env, "ref.null", -21, [])
+    const slot = let_(R.i, { rlVal: 1, rlSlot: true })
+    set(g, raw(R.fn, "struct.new", runtimeType("closure"), [env, slot, k(5)]))
+    ret(
+      let_(
+        R.i,
+        {
+          crFn: ovOf(g),
+          crSig: R.sigTy,
+          crArgs: [N],
+          crVoid: false,
+          crDrop: false,
+          crNever: false,
+          crHead: false,
+          crPlan: -1,
+        },
+      ),
+    )
+  } else {
+    // `twice`: function 0, `lists`, of twice the parameter after its environment.
+    f = unitNew(name, R.i)
+    const env = irVarNew(f, R.env, -1, "param", 0)
+    const n = ovOf(irVarNew(f, R.i, -1, "param", 1))
+    f.irParams = [env, 1]
+    irSigNote(f, 0, [R.i], R.i)
+    ret(
+      let_(
+        R.i,
+        {
+          caCallee: 0,
+          caArgs: [add(n, n)],
+          caNever: false,
+          caEnv: false,
+          caCaps: [],
+          caWb: [],
+          caVia: null,
+        },
+      ),
+    )
+  }
+  f.irBody = at
+  const c = unitCode(f)
+  expect(c.ucWhy).toEqual("")
+  return c
+}
+
+// The module of `codes`, one per name, and its exports' answers for each of `args`, run on Node.
+function run(codes: UnitCode[], args: i32[]): string {
+  const helpers = unitHelpers()
+  const heap = unitTypes()
+  const n = heap.utCount
+  const types = bytes("\{2 + helpers.length} 78 \{n}")
+  types.push(...heap.utEntries, ...bytes("96 1 127 1 127"))
+  const count = bytes("\{NAMES.length + helpers.length}")
+  const funcs = [...count, ...bytes("\{n} \{n} \{n} \{n} \{n} \{R.sigTy}")]
+  const code = [...count]
+  for c in codes { code.push(...c.ucCode) }
+  for h, i in helpers {
+    types.push(...h.thSig)
+    funcs.push((n + 1 + i) as% u8)
+    code.push(...h.thCode)
+  }
+  const m = bytes("0 97 115 109 1 0 0 0")
+  const section = (id: i32, b: u8[]) => {
+    m.push(...bytes("\{id} \{b.length & 127 | 128} \{b.length >> 7}"), ...b)
+  }
+  section(1, types)
+  section(3, funcs)
+  section(4, bytes("1 112 0 2"))
+  // The pool: "ab" and "c", each a backing, a start, a length and no hash yet.
+  const s = runtimeType("string")
+  const made = "251 8 \{runtimeType("string bytes")}"
+  const ab = "100 \{s} 0 65 225 0 65 226 0 \{made} 2 65 0 65 2 65 0 251 0 \{s} 11"
+  const c = "100 \{s} 0 65 227 0 \{made} 1 65 0 65 1 65 0 251 0 \{s} 11"
+  section(6, bytes("2 \{ab} \{c}"))
+  const exports = bytes("5")
+  for i in 0 until 5 {
+    exports.push(NAMES[i].length as% u8, ...NAMES[i].bytes(), 0, i as% u8)
+  }
+  section(7, exports)
+  section(9, bytes("1 0 65 1 11 1 5"))
+  section(10, code)
+  const path = scratchDir("ir_unit") + "/m.wasm"
+  writeFile(path, m)
+  const load = "new WebAssembly.Module(require('fs').readFileSync(process.argv[1]))"
+  const js = "const e = new WebAssembly.Instance(\{load}).exports; "
+    + "const a = process.argv.slice(2); "
+    + "for (const n in e) console.log(n, ...a.map((x) => e[n](+x)))"
+  const r = runProgram("node", ["-e", js, path, ...args.map((x) => "\{x}")])
+  if !(r is ProcessOutput) { fail("could not start node: " + r.msg) }
+  return decodeUtf8Lossy(r.stderr) + decodeUtf8Lossy(r.stdout)
+}
+
+it("runs functions built by hand", () => {
+  // The second module starts afresh: its helpers and types are its own.
+  let codes: UnitCode[] = []
+  for pad in [0, 2] {
+    R = open(pad)
+    codes = NAMES.map((n) => build(n))
+    expect(run(codes, [0, 10])).toEqual(
+      "lists 0 1090\ntexts 2 1131\nchain 0 45\neither 3 7\nvalued 0 2380\n",
+    )
+  }
+  // A returned call takes its tail form, through a function value and directly; a slot is found.
+  const seen = (c: UnitCode) => c.ucRefs.map((r) => "\{r.wrKind} \{r.wrIndex} \{c.ucCode[r.wrAt - 1]}")
+  expect(seen(codes[4]).includes("type \{R.sigTy} 19")).toBeTrue()
+  expect(seen(codes[4]).includes("slot 1 65")).toBeTrue()
+  expect(seen(codes[5]).includes("func 0 18")).toBeTrue()
+})
+
+function plain(b: u8[], from: i32, to: i32): string {
+  return b.slice(from, to).map((x) => "\{x} ").join("")
+}
+
+// `c`'s bytes with each index by the name of what it means.
+function named(c: UnitCode): string {
+  const helpers = unitHelpers()
+  let out = ""
+  let done = 2 // the size, two bytes for either function, follows how wide the indexes are
+  for r in c.ucRefs {
+    out = out + plain(c.ucCode, done, r.wrAt) + r.wrKind + " "
+    const h = r.wrIndex - NAMES.length
+    out = out
+      + (match r.wrKind {
+      "type" => unitTypeName(r.wrIndex)
+      "func" => if h >= 0 { helpers[h].thName } else { "\{r.wrIndex}" }
+      _ => "\{r.wrIndex}"
+    })
+    done = r.wrAt + r.wrLen
+  }
+  return out + plain(c.ucCode, done, c.ucCode.length)
+}
+
+it("gives a function the same code whatever was lowered before it", () => {
+  R = open(0)
+  const first = [named(build("texts")), named(build("lists"))]
+  R = open(0)
+  const last = [named(build("lists")), named(build("texts"))]
+  expect(first).toEqual([last[1], last[0]])
+})
+
+it("starts a module afresh after any compile", () => {
+  const r = runProgram(
+    env("VL_BIN"),
+    ["run", "tests/vl/support/ir_unit_reset.vl"],
+  )
+  if !(r is ProcessOutput) { fail("could not start vl: " + r.msg) }
+  expect(decodeUtf8Lossy(r.stdout)).toEqual("same\n")
+})
+
+it("traps on a byte list's bad index", () => {
+  R = open(0)
+  const u8 = repMint({ rpK: "u8", rpPacked: 0 })
+  const list = repMint({ rlsElem: u8 })
+  repStoreNote(list, runtimeType("u8[]"), runtimeType("u8[] bytes"))
+  fn("byte")
+  const l = local(list)
+  set(l, let_(list, { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }))
+  stmt({ bcV: ovOf(l), bcIx: N })
+  const got = let_(
+    u8,
+    {
+      lgV: ovOf(l),
+      lgIx: N,
+      lgAt: -1,
+      lgStored: false,
+      lgAgain: false,
+      lgProven: false,
+      lgSlots: -1,
+    },
+  )
+  stmt({ dpV: got })
+  ret(k(0))
+  f.irBody = at
+  const c = unitCode(f)
+  expect(c.ucWhy).toEqual("")
+  // `i32.ge_u`, then an `if` that holds `unreachable`.
+  expect(plain(c.ucCode, 0, c.ucCode.length).includes(" 79 4 64 0 11 ")).toBeTrue()
+})
+
+it("tells a table slot from a large number", () => {
+  R = open(0)
+  fn("large")
+  ret(add(N, k(134217728)))
+  f.irBody = at
+  expect(unitCode(f).ucRefs.length).toEqual(0)
+})
+
+// Why a function returning `v()` is refused.
+function why(v: () => Opnd): string {
+  R = open(0)
+  fn("broken")
+  ret(v())
+  f.irBody = at
+  return unitCode(f).ucWhy.split(" at node")[0]
+}
+
+it("says why a function is broken", () => {
+  expect(why(() => text(0))).toEqual("rule 2")
+  // A null where the rep has none, and `anyref` where a struct is wanted.
+  const none = () => raw(R.pair, "ref.null", R.pairTy, [])
+  expect(why(() => field(R.i, none(), 0))).toEqual("rule 10")
+  const any = () => retag(R.either, rec(R.pair, N, N))
+  expect(why(() => field(R.i, retag(R.pair, any()), 0))).toEqual("rule 2")
+  expect(why(() => let_(R.i, { mnAt: -1 }))).toEqual(
+    "node 0 is an operation no unit can use",
+  )
+  // A string literal has no syntax node, and nothing reads a packed element.
+  const lit = () => let_(R.i, { llV: { osAt: -1, osRep: R.s }, llAt: -1 })
+  expect(why(lit)).toEqual("string literal node")
+  const bytes = () => {
+    const packed = repMint({ rlsElem: repMint({ rpK: "u8", rpPacked: 1 }) })
+    repStoreNote(packed, runtimeType("u8[]"), runtimeType("u8[] bytes"))
+    return len(local(packed))
+  }
+  expect(why(bytes).includes("is a list no unit can use")).toBeTrue()
+})

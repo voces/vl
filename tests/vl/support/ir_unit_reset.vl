@@ -1,0 +1,163 @@
+// Prints "same" where a module of units starts afresh (`compiler/ir_unit.vl:unitsOpen`): whatever this
+// instance compiled before, its code, helpers and heap types are the same. `ir_unit.test.vl` runs it
+// as a program, because a test file that holds the whole compiler runs out of memory.
+
+import { compileSrc, srcPush, srcReset } from "../../../compiler/driver"
+import {
+  IrNode,
+  Rhs,
+  irNodeNew,
+  irVarNew,
+  oiOf,
+  ovOf,
+} from "../../../compiler/ir"
+import { UnitTypes, repMint, runtimeType } from "../../../compiler/ir_unit"
+import {
+  unitCode,
+  unitHelpers,
+  unitNew,
+  unitTypes,
+} from "../../../compiler/ir_unit"
+import { unitType, unitTypeSet, unitsOpen } from "../../../compiler/ir_unit"
+import { vbHeapIdxOfKind } from "../../../compiler/emit_rep"
+import { repStoreNote } from "../../../compiler/ir_rep_store"
+
+function compile(src: string): i32 {
+  srcReset()
+  for i in 0 until src.length { srcPush(src[i]) }
+  return compileSrc()
+}
+
+// A heap type of `entry`'s bytes, with rep `r` held on it and `back` its backing where it is a list.
+function held(r: i32, back: i32, entry: i32[]): i32 {
+  const t = unitType()
+  unitTypeSet(t, entry.map((x) => x as% u8))
+  repStoreNote(r, t, back)
+  return t
+}
+
+// The module of one function that keeps a record on the first heap type, appends to an `f64[]` and
+// reads it, and joins two strings and takes the length.
+function unit(): string {
+  unitsOpen(1, false)
+  const i = repMint({ rpK: "i32", rpPacked: 0 })
+  const s = repMint({ rpK: "str", rpPacked: 0 })
+  const d = repMint({ rpK: "f64", rpPacked: 0 })
+  const rec = repMint({ rrFields: [i], rrVariant: false, rrHeapKey: 1 })
+  held(rec, -1, [0x50, 0, 0x5f, 1, 0x7f, 1])
+  const ds = repMint({ rlsElem: d })
+  const back = held(ds, -1, [0x50, 0, 0x5e, 0x7c, 1])
+  held(ds, back, [0x50, 0, 0x5f, 3, 0x64, back, 1, 0x7f, 1, 0x7f, 1])
+  runtimeType("closure")
+  const f = unitNew("join", i)
+  f.irParams = [
+    irVarNew(f, s, -1, "param", 0),
+    irVarNew(f, s, -1, "param", 1),
+    irVarNew(f, d, -1, "param", 2),
+  ]
+  const run = (n: IrNode) => f.irBody.push(irNodeNew(f, n, -1, i, -1))
+  const put = (r: i32, x: Rhs) => {
+    const t = irVarNew(f, r, -1, "temp", -1)
+    f.irBody.push(irNodeNew(f, { lDst: t, lRhs: x }, -1, r, -1))
+    return ovOf(t)
+  }
+  const zero = oiOf(i, 0)
+  const l = irVarNew(f, ds, -1, "local", 3)
+  run(
+    {
+      asDst: l,
+      asSrc: put(ds, { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }),
+    },
+  )
+  run({ efRhs: { lpV: ovOf(l), lpX: ovOf(2), lpRow: -1, lpAt: -1 } })
+  run({ bcV: ovOf(l), bcIx: zero })
+  run(
+    {
+      dpV: put(
+        d,
+        {
+          lgV: ovOf(l),
+          lgIx: zero,
+          lgAt: -1,
+          lgStored: false,
+          lgAgain: false,
+          lgProven: false,
+          lgSlots: -1,
+        },
+      ),
+    },
+  )
+  const h = irVarNew(f, rec, -1, "local", 4)
+  run(
+    {
+      asDst: h,
+      asSrc: put(
+        rec,
+        {
+          mrFields: [zero],
+          mrLayout: [0],
+          mrSrc: [],
+          mrAt: -1,
+          mrRow: -1,
+          mrVariant: false,
+          mrBuiltRow: -1,
+          mrSet: false,
+        },
+      ),
+    },
+  )
+  // A raw read, which keeps the record whole.
+  const whole = put(
+    i,
+    { rwOp: "struct.get", rwHeap: 0, rwArgs: [ovOf(h)], rwImm: 0 },
+  )
+  run({ dpV: whole })
+  const j = put(
+    s,
+    {
+      soOp: "concat",
+      soArgs: [ovOf(0), ovOf(1)],
+      soAt: -1,
+      soHoles: [],
+    },
+  )
+  const n = put(i, { llV: j, llAt: -1 })
+  run({ rtHas: true, rtV: n })
+  const c = unitCode(f)
+  if c.ucWhy != "" {
+    print(c.ucWhy)
+    return c.ucWhy
+  }
+  const t: UnitTypes = unitTypes()
+  const all = [c.ucCode, t.utEntries]
+  for x in unitHelpers() { all.push(x.thSig, x.thCode) }
+  return all.map((b) => b.map((x) => "\{x}").join(" ")).join("\n")
+}
+
+// What differs from a fresh instance's unit after each compile, or "same".
+function probe(): string {
+  const fresh = unit()
+  // Its records take the heap types the unit's string and closure have.
+  const union = "type U = {a: i32} | {b: string} | {c: f64} | {d: i64} | {e: boolean}\n"
+    + "const u: U = {a: 1}\nif u is {a: i32} { print(u.a) }\n"
+  const maker = "export function mk(): (b: i32) => i32 { return (b) => b }\n"
+  if compile(union + maker) != 0 { return "the program was refused" }
+  if unit() != fresh { return "differs after a compile" }
+  const view = "function f(xs: readonly f64[]) { print(xs[0]) }\nconst xs: i32[] = [1]\nf(xs)\n"
+  if compile(view) != 0 { return "the list program was refused" }
+  if unit() != fresh { return "differs after a list read as a wider one" }
+  // One that boxes an `i64` leaves no box behind: a unit's own first heap type has the box's index.
+  const wide = "function f(xs: readonly (i64 | string)[]): i32 { return xs.length }\n"
+    + "const xs: (i32 | string)[] = [1, \"a\"]\nprint(f(xs))\n"
+  if compile(wide) != 0 { return "the widening program was refused" }
+  if unit() != fresh || vbHeapIdxOfKind(3) != -1 {
+    return "differs after a list read at a wider number"
+  }
+  // One that stops at a type error leaves the last one's functions over an empty syntax tree.
+  compile(maker)
+  if compile("const x: i32 = \"s\"\n") != 2 {
+    return "the type error was missed"
+  }
+  return if unit() == fresh { "same" } else { "differs after a type error" }
+}
+print(probe())
