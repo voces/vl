@@ -62,14 +62,16 @@ function rnd(n: i32): i32 {
 }
 
 // A list's type, and its elements: a number's bits, or a text's place in `TEXTS`.
-type Kind = "flag" | "i32" | "u8" | "i64" | "f64" | "text"
+type Kind = "flag" | "i32" | "u8" | "i64" | "f32" | "f64" | "text"
 type Fixed = { kind: Kind, xs: i64[] }
-const KINDS: Kind[] = ["flag", "i32", "u8", "i64", "f64", "text"]
+const KINDS: Kind[] = ["flag", "i32", "u8", "i64", "f32", "f64", "text"]
 const TEXTS = ["a", "héllo", "2:65", "s", "l:1", "b"]
 const PLACES: i64[] = [0, 1, 2, 3, 4, 5]
 const FLAGS: i64[] = [0, 1, 1]
 const SMALL: i64[] = [0, 1, 3, 9, 100, 127, 128, 255]
 const INTS: i64[] = [...SMALL, 300, 70000, 2147483647, -1, -65, -2147483648]
+// The same in 32 bits: 0.5, -0.0 and two `NaN`s.
+const HALVES: i64[] = [1056964608, -2147483648, 2143289344, 2143289345]
 // 0.5, 3.0, 0.0, -0.0, the least number, infinity, and `NaN` with two payloads.
 const FLOATS: i64[] = [
   4602678819172646912,
@@ -89,6 +91,7 @@ function fixed(): Fixed {
     "i32" => INTS
     "u8" => SMALL
     "i64" => [...INTS, 4294967296, -9223372036854775807]
+    "f32" => HALVES
     "f64" => FLOATS
     "text" => PLACES
   }
@@ -106,14 +109,17 @@ function shown(l: Fixed): string {
 // ── a module ──
 
 type Lists = { [string]: i32 }
-let R: { i: i32, b: i32, s: i32, l: i32, d: i32, byte: i32 } = {
+let R: { i: i32, b: i32, s: i32, l: i32, d: i32, e: i32, byte: i32 } = {
   i: -1,
   b: -1,
   s: -1,
   l: -1,
   d: -1,
+  e: -1,
   byte: -1,
 }
+// Whether the module is an `-O` one.
+let optimized = false
 let LISTS: Lists = Map()
 
 // Starts a module of `names`, whose list types are made from the `turn`th on behind `pad` others.
@@ -125,7 +131,7 @@ function open(names: string[], turn: i32, pad: i32) {
     umSlots: [],
     umIntText: -1,
     umMapDeletes: false,
-    umOptimized: false,
+    umOptimized: optimized,
   }
   unitsOpen(m)
   scalars()
@@ -138,6 +144,7 @@ function open(names: string[], turn: i32, pad: i32) {
     s: repMint({ rpK: "str", rpPacked: 0 }),
     l: repMint({ rpK: "i64", rpPacked: 0 }),
     d: repMint({ rpK: "f64", rpPacked: 0 }),
+    e: repMint({ rpK: "f32", rpPacked: 0 }),
     byte: repMint({ rpK: "u8", rpPacked: 0 }),
   }
   LISTS = Map()
@@ -148,6 +155,7 @@ function open(names: string[], turn: i32, pad: i32) {
       "i32" => R.i
       "u8" => R.byte
       "i64" => R.l
+      "f32" => R.e
       "f64" => R.d
       "text" => R.s
     }
@@ -162,6 +170,7 @@ function open(names: string[], turn: i32, pad: i32) {
     match kind {
       "flag" => made("80 0 94 127 1")
       "i64" => made("80 0 94 126 1")
+      "f32" => made("80 0 94 125 1")
       "f64" => made("80 0 94 124 1")
       "i32" => repStoreNote(r, runtimeType("i32[]"), runtimeType("i32[] numbers"))
       "u8" => repStoreNote(r, runtimeType("u8[]"), runtimeType("u8[] bytes"))
@@ -177,6 +186,7 @@ function share(l: Fixed): Opnd {
     const of = match l.kind {
       "flag" => R.b
       "i64" => R.l
+      "f32" => R.e
       "f64" => R.d
       _ => R.i
     }
@@ -227,6 +237,7 @@ function reads(name: string, ls: Fixed[]): IrFn {
       len(v),
       () => match l.kind {
         "i64" => take(halves(elem(R.l, v, ovOf(i))))
+        "f32" => take(num(R.i, 0xbc, "f32", [elem(R.e, v, ovOf(i))]))
         "f64" => take(halves(num(R.l, 0xbd, "f64", [elem(R.d, v, ovOf(i))])))
         "flag" => {
           take(k(0))
@@ -373,11 +384,12 @@ it("holds each list once, in every order", () => {
       ]
     }
     const store = unitStoreNew()
-    open(names, rnd(6), rnd(3) * 50)
+    optimized = rnd(2) == 0
+    open(names, rnd(7), rnd(3) * 50)
     const first = module(store, names, of, [])
     const turn = rnd(3)
     const order = [0, 1, 2].map((i) => names[(turn + i * (1 + round % 2)) % 3])
-    const types = rnd(6)
+    const types = rnd(7)
     const pad = rnd(3) * 50
     open(order, types, pad)
     const had: string[] = []
@@ -435,6 +447,19 @@ it("refuses to share a list that may change or get out", () => {
   }
   const leak = " may write or keep the shared list of node 0"
   expect(why((_) => {})).toEqual("")
+  // One no one reads, and one that says it is a syntax node's.
+  expect(why((_) => { stmt({ dpV: share(few) }) })).toEqual("")
+  expect(
+    why((_) => {
+      stmt(
+        {
+          dpV: let_(list(), { mlElems: [k(1)], mlRow: -1, mlAt: 0, mlIter: true }),
+        },
+      )
+    }),
+  ).toEqual(
+    "node 2 builds a list from a syntax node",
+  )
   expect(why((v) => set(local(R.i), len(again(v))))).toEqual("")
   expect(why((v) => push(v, k(1)))).toEqual("node 2" + leak)
   expect(why((v) => push(again(v), k(1)))).toEqual("node 3" + leak)

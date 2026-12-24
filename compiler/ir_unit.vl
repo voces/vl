@@ -449,7 +449,7 @@ function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
     RMapHelperOp => mapHelpNotBare(f, r, dst)
     RMapSet => if r.msPark { "keeps a stored value for its assignment" } else { mapNotBare(f, r.msShape, [r.msLoc, r.msKey, r.msVal], 2, [], "i32") }
     RValEq => eqNotBare(f, r, dst)
-    RMakeList => if r.mlIter && r.mlElems.some((e) => e is OVar) { "shares a list of values it works out" } else { "" }
+    RMakeList => if r.mlAt >= 0 { "builds a list from a syntax node" } else if r.mlIter && r.mlElems.some((e) => e is OVar) { "shares a list of values it works out" } else { "" }
     RListCount => rowNotBare(r.ltRow)
     RListCut => rowNotBare(r.lkRow)
     RListElem => elemNotBare(f, r, dst)
@@ -677,21 +677,16 @@ function nodeNotBare(f: IrFn, n: IrNode): string {
   }
 }
 
-// The node that may write or keep a list which variable `v`, not one of `seen`, holds, or -1: any that does
-// more than read an element or the length, or name it again.
+// The node that may write or keep a list which variable `v`, not one of `seen`, holds, or -1.
 function listLeak(f: IrFn, d: IrDu, v: i32, seen: i32[]): i32 {
   if seen.includes(v) { return -1 }
   seen.push(v)
   for at in irDuUses(d, v) {
     const n = f.irNodes[at]
     const r = if n is SLet { n.lRhs } else { null }
-    const read = n is SBoundsCheck
-      || n is SDrop
-      || r is RListGet
-      || r is RListLen
-      || r is RListCount
+    const read = r is RListGet | RListLen | RListCount
       || r is RListElem && !r.elTake
-    const leak = if n is SAssign { listLeak(f, d, n.asDst, seen) } else if read { -1 } else { at }
+    const leak = if n is SAssign { listLeak(f, d, n.asDst, seen) } else if read || n is SBoundsCheck | SDrop { -1 } else { at }
     if leak >= 0 { return leak }
   }
   return -1
@@ -771,14 +766,9 @@ export function unitReady(f: IrFn): string {
     }
   }
   for n, i in f.irNodes {
-    if n is SLet && n.lRhs is RMakeList && n.lRhs.mlIter {
-      const at = listLeak(f, d, n.lDst, [])
-      if at >= 0 {
-        return "node "
-          + i32ToStr(at)
-          + " may write or keep the shared list of node "
-          + i32ToStr(i)
-      }
+    const at = if n is SLet && n.lRhs is RMakeList && n.lRhs.mlIter { listLeak(f, d, n.lDst, []) } else { -1 }
+    if at >= 0 {
+      return "node \{i32ToStr(at)} may write or keep the shared list of node \{i32ToStr(i)}"
     }
   }
   const none = noValueRep()

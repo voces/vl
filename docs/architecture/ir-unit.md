@@ -72,9 +72,10 @@ length, or whether an index is outside. `RListCut` drops the tail, to a length n
 `RListJoin` make a fresh list, `RListPushMany` appends one, and `RListNew` takes a length and its fill, or
 none for zeros and nulls. A store or a push reads the backing after its value has run, since a call in the value can replace it.
 
-**Constant lists.** `RMakeList` with `mlIter` reads a list that the module holds once per type and content.
+**Constant lists.** `RMakeList` with `mlIter` and `mlAt` -1 reads a list that the module holds once per type and the constants that build it.
 Its elements are immediates and string literals. The producer promises that nothing writes the list or keeps
-it, and `unitReady` refuses the unit where a variable that holds it is more than read (`listLeak`). Today's
+it, and `unitReady` refuses the unit where a variable that holds it does more than give an element or the length, have an index checked, be
+dropped, or be assigned to a variable of which the same is true (`listLeak`). Today's
 code has the same rule in one place: `compiler/wasmEmit.vl:arrLitIsForIter` marks a list literal that stands
 as a `for` loop's iterable, which no name reaches, so only the loop reads it. An empty list, one of over
 10,000 elements and one with a text of over 10,000 bytes are made at each read. The global is named by the
@@ -217,6 +218,7 @@ its functions were kept from an earlier module.
 - **`IrFn.irUnit`** marks a unit, and `gHelpsOnAsk` a module of them, whose helpers and globals are
   given where first asked for.
 - **Facts on the operation**, given by the producer where today's builder gives a syntax node:
+  `RMakeList.mlIter` (nothing writes or keeps the list; `unitReady` holds the unit to it),
   `OStr.osText` (a literal's text) and `RStrOp.soGrow` (how an append grows its string).
 
 ## How it is checked
@@ -229,7 +231,7 @@ module with some or all of its functions kept, and with an edit to a copied func
 runs `support/ir_unit_reset.vl`, which compiles programs first, compares the unit after them with a fresh
 one, and checks that no earlier offer reaches it.
 
-`tests/vl/ir_unit_const.test.vl` builds 1,000 random pairs of modules whose functions share constant lists, in two
+`tests/vl/ir_unit_const.test.vl` builds random pairs of modules whose functions share constant lists, in two
 orders, compares kept code with fresh code, and runs each module on Node against a model.
 
 `tests/vl/ir_unit_store.test.vl` lowers random functions, each in two programs. The second has one thing
