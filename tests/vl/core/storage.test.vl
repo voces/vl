@@ -13,11 +13,13 @@ import {
   Types,
   VOID,
   newTypes,
+  orderedBy,
   setBody,
   sortOf,
   typeAt,
 } from "../../../compiler/core/table"
 import {
+  armNumber,
   baseOf,
   membersOf,
   same,
@@ -48,6 +50,7 @@ import { elementOf, fieldOf, join, split } from "../../../compiler/core/joins"
 import {
   Layouts,
   Puts,
+  armAt,
   brokenBy,
   dependsOnProgram,
   layoutsOf,
@@ -181,19 +184,284 @@ it("a readonly container in a slot keeps its own elements", () => {
   expect(shown(ls, slotStorageOf(ts, ls, floats))).toEqual("2 layouts")
 })
 
+it("a function is one object, whatever its type and wherever it is", () => {
+  const ts = newTypes()
+  ts.knownFits = (_k, _f) => true
+  const f = knownFunc(ts, "m#f", [I32, STR])
+  const g = knownFunc(ts, "m#g", [])
+  const toInt = funcOf(ts, [I32], [false], I32)
+  const toText = funcOf(ts, [I32], [false], STR)
+  const log = newPuts("m")
+  putInto(ts, log, f, unionOf(ts, [f, g]), 0)
+  putInto(ts, log, rec(ts, ["f"], [f]), rec(ts, ["f"], [toInt]), 1)
+  const ls = layoutsOf(ts, [log])
+  const object = storageOf(ts, ls, f)
+  const n = repAt(ls, object)
+  expect(if n is RRecord { n.rrFields.length } else { -1 }).toEqual(1)
+  for t in [g, toInt, toText, unionOf(ts, [f, g])] {
+    expect(storageOf(ts, ls, t)).toEqual(object)
+    expect(slotStorageOf(ts, ls, t)).toEqual(object)
+  }
+  for t in [f, g, toText, unionOf(ts, [f, g])] {
+    const inList = listOf(ts, t, false)
+    const inField = rec(ts, ["f"], [t])
+    expect(storageOf(ts, ls, inList)).toEqual(
+      storageOf(ts, ls, listOf(ts, toInt, false)),
+    )
+    expect(storageOf(ts, ls, inField)).toEqual(
+      storageOf(ts, ls, rec(ts, ["f"], [toInt])),
+    )
+  }
+  // Two written types need a box to say which one a value has, inside records too.
+  expect(shown(ls, slotStorageOf(ts, ls, writtenUnion(ts, [toInt, toText])))).toEqual(
+    "box2",
+  )
+  const a = rec(ts, ["f"], [toInt])
+  const b = rec(ts, ["f"], [toText])
+  expect(shown(ls, slotStorageOf(ts, ls, writtenUnion(ts, [a, b])))).toEqual(
+    "box2",
+  )
+  // A known function beside a value of a written type is told from it.
+  expect(shown(ls, slotStorageOf(ts, ls, unionOf(ts, [f, toInt])))).toEqual(
+    "box2",
+  )
+})
+
 it(
-  "a known function is what it captures, and a rep names the type it stores",
+  "known functions stand at a written type in place, and none leaves a wider one",
   () => {
     const ts = newTypes()
+    ts.knownFits = (_k, _f) => true
+    const f = knownFunc(ts, "m#f", [])
+    const g = knownFunc(ts, "m#g", [])
+    const both = unionOf(ts, [f, g])
+    const toInt = funcOf(ts, [I32], [false], I32)
+    const own = rec(ts, ["f"], [both])
+    const d = deliver(ts, own, rec(ts, ["f"], [toInt]), false)
+    expect(d.how).toEqual("asIs")
+    expect(same(ts, fieldOf(ts, d.at, "f"), toInt)).toEqual(true)
+    const list = deliver(
+      ts,
+      listOf(ts, both, false),
+      listOf(ts, toInt, false),
+      false,
+    )
+    expect(list.how).toEqual("asIs")
+    expect(same(ts, elementOf(ts, list.at), toInt)).toEqual(true)
+    expect(
+      deliver(ts, listOf(ts, toInt, false), listOf(ts, both, false), false).how,
+    ).toEqual(
+      "refused",
+    )
+    expect(deliver(ts, toInt, both, false).how).toEqual("refused")
+    // Through the written type a function of the set may be written, any other breaks the value.
+    const log = newPuts("m")
+    putInto(ts, log, own, rec(ts, ["f"], [toInt]), 7)
+    const ls = layoutsOf(ts, [log])
+    const at = rec(ts, ["f"], [toInt])
+    expect(brokenBy(ts, ls, at, "f", f) == null).toEqual(true)
+    expect(brokenBy(ts, ls, at, "f", both) == null).toEqual(true)
+    expect(brokenBy(ts, ls, at, "f", knownFunc(ts, "m#h", []))?.place?.at).toEqual(
+      7,
+    )
+    expect(brokenBy(ts, ls, at, "f", toInt)?.place?.at).toEqual(7)
+  },
+)
+
+it("a value read where it is stored has the arms its place has", () => {
+  const ts = newTypes()
+  ts.knownFits = (_k, _f) => true
+  const f = funcOf(ts, [I32], [false], I32)
+  const g = funcOf(ts, [STR], [false], I32)
+  const h = funcOf(ts, [F64], [false], I32)
+  const k = knownFunc(ts, "m#k", [])
+  const one = (t: i32) => rec(ts, ["f"], [t])
+  const how = (from: i32, to: i32) => deliver(ts, from, to, false).how
+  const lists = (ms: i32[], ro: boolean) => listOf(ts, writtenUnion(ts, ms), ro)
+  // A number in the box means a type only among the same members.
+  expect(how(lists([f, g], false), lists([f, g, h], true))).toEqual("refused")
+  expect(how(lists([I32, f], false), lists([I32, f, g], true))).toEqual(
+    "refused",
+  )
+  expect(how(lists([one(f)], false), lists([one(f), one(g)], true))).toEqual(
+    "refused",
+  )
+  expect(how(lists([one(k)], false), lists([one(f), one(k)], true))).toEqual(
+    "refused",
+  )
+  expect(
+    how(
+      lists([one(lists([f], false))], false),
+      lists([one(lists([f, g], true))], true),
+    ),
+  ).toEqual(
+    "refused",
+  )
+  expect(how(lists([f, g], false), lists([f, g, STR], true))).toEqual("asIs")
+  // A wider record, a known function or a nested mark is another layout, so it lands on no arm.
+  const wide = (t: i32) => rec(ts, ["f", "x"], [t, I32])
+  const arms = lists([one(f), one(g)], true)
+  expect(how(lists([wide(f)], false), arms)).toEqual("refused")
+  expect(how(lists([wide(k)], false), arms)).toEqual("refused")
+  expect(
+    how(lists([wide(f), wide(g)], false), lists([one(f), one(g), one(h)], true)),
+  ).toEqual(
+    "refused",
+  )
+  expect(how(lists([wide(f), STR], false), lists([one(f), one(g), STR], true))).toEqual(
+    "refused",
+  )
+  expect(how(lists([one(f), one(g), wide(f)], false), arms)).toEqual("refused")
+  expect(how(lists([one(f), one(g)], false), arms)).toEqual("asIs")
+  const deep = (t: i32, ro: boolean) => listOf(ts, listOf(ts, t, ro), ro)
+  expect(
+    how(
+      lists([deep(f, false), deep(g, false)], false),
+      lists([deep(f, true), deep(g, true), deep(h, true)], true),
+    ),
+  ).toEqual(
+    "refused",
+  )
+  const fields = (ms: i32[], ro: boolean) => recordOf(ts, [{ name: "v", ty: writtenUnion(ts, ms), readonly_: ro }])
+  expect(
+    how(fields([wide(f), wide(g)], false), fields([one(f), one(g), one(h)], true)),
+  ).toEqual(
+    "refused",
+  )
+  // Two recursive records that only a function type tells apart: the place knows one by its layout.
+  const r = aliasOf(ts, "m#R", [])
+  setBody(ts, r, rec(ts, ["f", "n"], [f, writtenUnion(ts, [r, NULL])]))
+  const s = aliasOf(ts, "m#S", [])
+  setBody(ts, s, rec(ts, ["f", "n"], [g, writtenUnion(ts, [s, NULL])]))
+  expect(how(lists([s], false), lists([r, one(g)], true))).toEqual("refused")
+  // Nor is the other read there: by its layout it could be the member with the other function.
+  expect(how(lists([r], false), lists([r, one(g)], true))).toEqual("refused")
+  expect(how(lists([r], false), lists([r, one(f)], true))).toEqual("asIs")
+  // A mark inside is in no layout, so it hides no function type.
+  const inner = (t: i32, ro: boolean) => listOf(ts, listOf(ts, t, ro), false)
+  const marked2 = lists([inner(f, true), inner(g, false), STR], true)
+  expect(how(lists([inner(f, true), STR], false), marked2)).toEqual("refused")
+  expect(how(lists([inner(g, false), STR], false), marked2)).toEqual("refused")
+  expect(how(lists([inner(f, true), inner(g, false), STR], false), marked2)).toEqual(
+    "asIs",
+  )
+  // Two wide records with one layout: a look at it would take either for the member with `y`.
+  const withY = (t: i32, y: i32) => rec(ts, ["f", "y"], [t, y])
+  const either = lists([one(f), withY(g, writtenUnion(ts, [STR, NULL]))], true)
+  expect(how(lists([withY(f, STR)], false), either)).toEqual("refused")
+  // A known function is the same object at a written type, at any depth.
+  const ks = listOf(ts, k, false)
+  const ro = (name: string, t: i32) => recordOf(ts, [{ name, ty: t, readonly_: true }])
+  expect(how(rec(ts, ["l"], [ks]), ro("l", listOf(ts, f, true)))).toEqual(
+    "asIs",
+  )
+  expect(how(listOf(ts, ks, false), listOf(ts, listOf(ts, f, true), true))).toEqual(
+    "asIs",
+  )
+  expect(how(rec(ts, ["r"], [one(k)]), ro("r", ro("f", f)))).toEqual("asIs")
+  expect(how(lists([one(k)], false), lists([one(f)], true))).toEqual("asIs")
+  expect(how(rec(ts, ["l"], [ks]), rec(ts, ["l"], [listOf(ts, f, false)]))).toEqual(
+    "asIs",
+  )
+  expect(how(lists([one(k), STR], false), lists([one(f), STR], true))).toEqual(
+    "asIs",
+  )
+  // A list of nothing but `null` is read as a list of functions that may be null.
+  expect(how(listOf(ts, NULL, false), lists([f, NULL], true))).toEqual("asIs")
+  expect(how(lists([k], false), lists([f], false))).toEqual("asIs")
+  // A mark that only says who may write changes no number.
+  const own = writtenUnion(ts, [listOf(ts, g, false), listOf(ts, f, false)])
+  const marked = writtenUnion(ts, [listOf(ts, g, true), listOf(ts, f, false)])
+  expect(how(listOf(ts, own, false), listOf(ts, marked, true))).toEqual("asIs")
+  expect(armNumber(ts, own, listOf(ts, g, false))).toEqual(
+    armNumber(ts, marked, listOf(ts, g, true)),
+  )
+  // `null` alone is no function.
+  expect(how(listOf(ts, NULL, false), lists([I32, NULL], false))).toEqual(
+    "refused",
+  )
+  expect(how(listOf(ts, NULL, false), lists([f, NULL], false))).toEqual(
+    "refused",
+  )
+})
+
+it("a look at a layout takes no value for another function type", () => {
+  const ts = newTypes()
+  const f = funcOf(ts, [I32], [false], I32)
+  const g = funcOf(ts, [STR], [false], I32)
+  const k0 = knownFunc(ts, "m#k0", [])
+  const k1 = knownFunc(ts, "m#k1", [])
+  ts.knownFits = (k, to) => (k == k0) == same(ts, to, f)
+  const x = rec(ts, ["x"], [I32])
+  const fx = (t: i32) => rec(ts, ["f", "x"], [t, I32])
+  const how = (from: i32[], to: i32[]) => deliver(
+    ts,
+    listOf(ts, writtenUnion(ts, from), false),
+    listOf(ts, writtenUnion(ts, to), true),
+    false,
+  ).how
+  // The wider record has the layout of the member with another function, written or known.
+  expect(how([fx(f)], [x, fx(g)])).toEqual("refused")
+  expect(how([fx(g)], [x, fx(k0)])).toEqual("refused")
+  expect(how([fx(k1)], [x, fx(f)])).toEqual("refused")
+  expect(how([x, fx(k1)], [x, fx(f)])).toEqual("refused")
+  expect(how([fx(k1)], [x, fx(k0)])).toEqual("refused")
+  const lists = (t: i32) => rec(ts, ["r", "x"], [listOf(ts, t, false), I32])
+  expect(how([lists(k0)], [x, lists(g)])).toEqual("refused")
+  expect(how([fx(k0)], [x, fx(f)])).toEqual("asIs")
+  expect(how([fx(f)], [x, fx(f)])).toEqual("asIs")
+  // A tag tells two records apart whatever their functions are.
+  const tag = (name: string, t: i32) => rec(ts, ["f", "t"], [t, strLit(ts, name)])
+  const tags = [tag("a", f), tag("b", g)]
+  expect(how([tag("a", f)], tags)).toEqual("asIs")
+  expect(how([tag("b", g)], tags)).toEqual("asIs")
+  expect(how([tag("a", g)], tags)).toEqual("refused")
+  const ls = layoutsOf(ts, [])
+  expect(shown(ls, slotStorageOf(ts, ls, writtenUnion(ts, tags)))).toEqual(
+    "record",
+  )
+  const twice = writtenUnion(ts, [tag("a", f), tag("a", g)])
+  expect(shown(ls, slotStorageOf(ts, ls, twice))).toEqual("box2")
+})
+
+it(
+  "each member of a box of functions has its arm, in the order of its number",
+  () => {
+    const ts = newTypes()
+    const ms: i32[] = []
+    for i in 0 until 12 {
+      ms.push(funcOf(ts, ms.map((_m) => I32), ms.map((_m) => false), I32))
+    }
+    const u = writtenUnion(ts, [...ms, STR, NULL])
     const ls = layoutsOf(ts, [])
-    const f = storageOf(ts, ls, knownFunc(ts, "m#f", [I32, STR]))
-    const n = repAt(ls, f)
-    expect(if n is RRecord { n.rrFields.length } else { -1 }).toEqual(2)
-    const g = storageOf(ts, ls, knownFunc(ts, "m#g", [I32, STR]))
-    expect(f != g).toEqual(true)
-    const wide = rec(ts, ["k"], [STR])
-    expect(repType(ls, storageOf(ts, ls, rec(ts, ["k"], [strLit(ts, "a")])))).toEqual(
-      wide,
+    const box = repAt(ls, slotStorageOf(ts, ls, u))
+    expect(if box is RBox { box.rbArms.length } else { -1 }).toEqual(14)
+    const byNumber = ms.orderedBy(
+      (a, b) => armNumber(ts, u, a) < armNumber(ts, u, b),
+    )
+    const at = byNumber.map((m) => armAt(ts, ls, u, m))
+    for k, i in at {
+      if i > 0 { expect(k).toEqual(at[i - 1] + 1) }
+    }
+    expect(armNumber(ts, u, STR)).toEqual(-1)
+    expect(
+      at.includes(armAt(ts, ls, u, STR)) || at.includes(armAt(ts, ls, u, NULL)),
+    ).toEqual(
+      false,
+    )
+    // A slot that is no box has no arms, and a type that is no member has none.
+    expect(armAt(ts, ls, writtenUnion(ts, [ms[0], STR]), ms[1])).toEqual(-1)
+    const maybe = writtenUnion(ts, [ms[0], NULL])
+    expect(armAt(ts, ls, maybe, ms[0])).toEqual(-1)
+    expect(armAt(ts, ls, maybe, NULL)).toEqual(-1)
+    expect(armAt(ts, ls, ms[0], ms[0])).toEqual(-1)
+    expect(armAt(ts, ls, u, BOOL)).toEqual(-1)
+    // The box is not the type of one function.
+    expect(
+      repType(ls, slotStorageOf(ts, ls, writtenUnion(ts, [ms[0], ms[1]])))
+        != repType(ls, storageOf(ts, ls, ms[0])),
+    ).toEqual(
+      true,
     )
   },
 )
@@ -208,7 +476,7 @@ it("only a slot of records or views depends on the program", () => {
   expect(dependsOnProgram(ts, mapOf(ts, STR, unionOf(ts, [a, NULL]), false))).toEqual(
     true,
   )
-  expect(dependsOnProgram(ts, funcOf(ts, [a], [false], I32))).toEqual(true)
+  expect(dependsOnProgram(ts, funcOf(ts, [a], [false], I32))).toEqual(false)
 })
 
 it("functions whose results hold them end every question", () => {
@@ -658,3 +926,68 @@ it("a tested value put in a slot is kept there member by member", () => {
     -1,
   )
 })
+
+it(
+  "a literal tells two records apart only where no value has both tags",
+  () => {
+    const ts = newTypes()
+    const f = funcOf(ts, [I32], [false], I32)
+    const g = funcOf(ts, [STR], [false], I32)
+    const ls = layoutsOf(ts, [])
+    const st = (ms: i32[]) => shown(ls, slotStorageOf(ts, ls, writtenUnion(ts, ms)))
+    const how = (from: i32[], to: i32[]) => deliver(
+      ts,
+      listOf(ts, writtenUnion(ts, from), false),
+      listOf(ts, writtenUnion(ts, to), true),
+      false,
+    ).how
+    const tag = (t: i32, fn: i32) => rec(ts, ["f", "t"], [fn, t])
+    const a = strLit(ts, "a")
+    const b = strLit(ts, "b")
+    const ab = unionOf(ts, [a, b])
+    const bc = unionOf(ts, [b, strLit(ts, "c")])
+    const inner = (t: i32) => rec(ts, ["t"], [t])
+    // The tag says which function type the field is of.
+    expect(st([tag(a, f), tag(b, g)])).toEqual("record")
+    expect(st([tag(intLit(ts, 1), f), tag(intLit(ts, 2), g)])).toEqual("record")
+    expect(st([tag(inner(a), f), tag(inner(b), g)])).toEqual("record")
+    // A value with a tag both members take needs an arm to say it.
+    expect(st([tag(ab, f), tag(b, g)])).toEqual("box2")
+    expect(st([tag(STR, f), tag(b, g)])).toEqual("box2")
+    expect(st([tag(ab, f), tag(bc, g)])).toEqual("box2")
+    expect(st([tag(intLit(ts, 1), f), tag(I32, g)])).toEqual("box2")
+    expect(st([tag(inner(ab), f), tag(inner(b), g)])).toEqual("box2")
+    // Null and an empty list are values of both tags.
+    const orNull = (t: i32) => unionOf(ts, [t, NULL])
+    const listed = (t: i32) => listOf(ts, t, false)
+    expect(st([tag(orNull(a), f), tag(orNull(b), g)])).toEqual("box2")
+    expect(st([tag(listed(a), f), tag(listed(b), g)])).toEqual("box2")
+    // Members a chain of shared values joins are one group: three arms, not two and a record.
+    expect(
+      st([tag(a, f), tag(ab, g), tag(b, funcOf(ts, [BOOL], [false], I32))]),
+    ).toEqual(
+      "box3",
+    )
+    // Tags alone make no arm.
+    expect(st([tag(a, f), tag(ab, f)])).toEqual("record")
+    // A list of one member is no list of the box, and a tag never reads a function as another type.
+    expect(how([tag(ab, f)], [tag(ab, f), tag(b, g)])).toEqual("refused")
+    expect(how([tag(b, f)], [tag(a, f), tag(b, g)])).toEqual("refused")
+    expect(how([tag(STR, f)], [tag(STR, f), tag(b, g)])).toEqual("refused")
+    // Arms that mean the same types on both sides read in place, whatever the tags widen to.
+    const view = (t: i32, fn: i32) => recordOf(
+      ts,
+      [{ name: "f", ty: fn, readonly_: false }, { name: "t", ty: t, readonly_: true }],
+    )
+    expect(how([view(a, f), view(a, g)], [view(ab, f), view(ab, g)])).toEqual(
+      "asIs",
+    )
+    expect(how([view(a, f), view(a, g)], [view(ab, f), view(b, g)])).toEqual(
+      "refused",
+    )
+    expect(how([tag(a, f), tag(a, g)], [tag(a, f), tag(a, g), tag(b, f)])).toEqual(
+      "asIs",
+    )
+    expect(how([tag(a, f)], [tag(a, f), tag(b, g)])).toEqual("asIs")
+  },
+)

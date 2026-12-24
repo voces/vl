@@ -2,7 +2,7 @@
 
 import { Asked } from "./asked"
 import { Made, madeAt } from "./made"
-import { isOpen, namedAs, resultAt, toldBy } from "./opens"
+import { anyOpen, isOpen, namedAs, resultAt, toldBy } from "./opens"
 import { kindOf, knownAs } from "./fits"
 import {
   ArrayLit,
@@ -33,10 +33,11 @@ import {
   SETTLED,
   Signature,
   instanceOf,
+  noteAsk,
   tokOf,
 } from "./record"
 import { isSpread, restOf } from "./build_lists"
-import { listMethod } from "./list_methods"
+import { isListMethod, listMethod } from "./list_methods"
 import { isKeyed, listNode } from "./lists"
 import { mapMethod, newMap } from "./maps"
 import { recordNode } from "./records"
@@ -63,22 +64,26 @@ import {
   intText,
   typeAt,
 } from "./table"
-import { answerOf, defaultOf, valueOf } from "./tops"
+import { isNumberOp, numberOp } from "./numbers"
+import { answerOf, defaultOf, publicOf } from "./tops"
 import {
   Value,
   Walk,
   argumentsAt,
   bindingOf,
+  event,
   fault,
   goneBy,
   inVariable,
   isGone,
   isNum,
   noValue,
+  noteRises,
   nothing,
   operand,
   placed,
   plain,
+  raisedTo,
   unbuilt,
 } from "./values"
 
@@ -109,18 +114,22 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
     fault(w, n.callFn, { q: "undeclared", name })
     return noValue()
   }
+  if a.means == "machine" { return numberOp(w, a.name, n, null, -1, node) }
   if a.means != "function" { return unbuilt(w, node, "a call of a value") }
-  return callTo(w, a, name, n, null, -1, node)
+  return callTo(w, a, n, null, -1, node)
 }
 
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
 function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
-  const own = if bindingOf(w, m.memProp) == null { answerOf(w, w.m, m.memProp).sig } else { null }
+  const name = m.memProp
+  const own = bindingOf(w, name)
+  const a = if own == null || own.ahead { answerOf(w, w.m, name) } else { null }
+  const sig = if a == null { null } else { a.sig }
   // A record written out is built at the type of the `self` that takes it.
   const want = if nodeAt(m.memObj) is ObjLit
-    && own != null
-    && own.self
-    && !hasHole(w.ts, own, own.params[0]) { own.params[0] } else { -1 }
+    && sig != null
+    && sig.self
+    && !hasHole(w.ts, sig, sig.params[0]) { sig.params[0] } else { -1 }
   const x = w.run.expr(w, m.memObj, want)
   if isGone(x.ty) {
     for a in n.callArgs { valueIn(w, a) }
@@ -130,20 +139,38 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
     fault(w, m.memObj, { q: "novalue" })
     return noValue()
   }
-  const name = m.memProp
-  if bindingOf(w, name) == null {
-    const a = answerOf(w, w.m, name)
-    if a.sig != null && a.sig.self && admits(w, a.sig, x.ty) {
-      return callTo(w, a, name, n, x, m.memObj, node)
-    }
+  if a != null && a.means == "machine" && isNum(shapeOf(w.ts, x.ty)) {
+    return numberOp(w, a.name, n, x, m.memObj, node)
+  }
+  if a != null && sig != null && sig.self && admits(w, sig, x.ty) {
+    return callTo(w, a, n, x, m.memObj, node)
   }
   if isStr(w, x.ty) && hasMethod(name) {
     return method(w, x, name, n.callArgs, m.memObj, node)
   }
-  if listNode(w, x.ty) != null {
+  if listNode(w, x.ty) != null && isListMethod(name) {
     return listMethod(w, x, m.memObj, name, n, node)
   }
   if isKeyed(w, x.ty) { return mapMethod(w, x, name, n, node) }
+  // Only a name that the module does not give to something else reaches std's (E11.4).
+  const free = a != null
+    && (a.means == "absent"
+    || a.means == "machine"
+    || sig != null && sig.self)
+  if !free {
+    fault(w, n.callFn, { q: "member", on: x.ty, name })
+    return noValue()
+  }
+  if isNum(shapeOf(w.ts, x.ty)) && isNumberOp(name) {
+    return numberOp(w, name, n, x, m.memObj, node)
+  }
+  const std = if isStr(w, x.ty) { publicOf(w, "std:str", name) } else { null }
+  if std != null
+    && std.sig != null
+    && std.sig.self
+    && admits(w, std.sig, x.ty) {
+    return callTo(w, std, n, x, m.memObj, node)
+  }
   return unbuilt(w, node, "a method of std")
 }
 
@@ -212,11 +239,16 @@ function placesOf(
   return out
 }
 
-// The call of function `name` that `n` writes, `first` its receiver at `firstAt` where it has one.
+// The name that call `n` is written with.
+function spelled(n: Call): string {
+  const f = if n.callFn < 0 || n.callFn >= P.nodes.length { null } else { nodeAt(n.callFn) }
+  return if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
+}
+
+// The call of function `a` that `n` writes, `first` its receiver at `firstAt` where it has one.
 function callTo(
   w: Walk,
   a: Answer,
-  name: string,
   n: Call,
   first: Value | null,
   firstAt: i32,
@@ -226,7 +258,7 @@ function callTo(
   if s == null { return noValue() }
   let types_: i32[] = []
   if callHasTyArgs(node) {
-    const given = writtenArgs(w, a, name, callTyArgsOf(node), node)
+    const given = writtenArgs(w, a, a.name, callTyArgsOf(node), node)
     if given == null { return noValue() }
     s = signatureAt(w, a, given, node)
     if s == null { return noValue() }
@@ -243,12 +275,12 @@ function callTo(
     least: least - lead,
     most: if s.rest { -1 } else { single - lead },
     got: got - lead,
-    name,
+    name: spelled(n),
   }
   const own = n.callArgs.slice(0, single - lead)
   const spread = if s.rest { own.findIndex(isSpread) } else { n.callArgs.findIndex(isSpread) }
   if spread >= 0 {
-    fault(w, n.callArgs[spread], { q: "spread call", name })
+    fault(w, n.callArgs[spread], { q: "spread call", name: spelled(n) })
     return noValue()
   }
   if got > single && !s.rest || got < least {
@@ -304,10 +336,11 @@ function callTo(
       fault(w, node, wanted)
       return noValue()
     }
-    const k = defaultOf(w, a, p)
-    if k == null { return noValue() }
-    nodes[p] = d
-    vs[p] = valueOf(k)
+    const v = defaultOf(w, a, p, node)
+    if v == null { return noValue() }
+    nodes[p] = node
+    vs[p] = v
+    marks[p] = w.b.at.length
   }
   if moved {
     for _m, p in marks { marks[p] = w.b.at.length }
@@ -335,32 +368,39 @@ function callTo(
   }
   const small = s.result < 0 && w.i.narrow.has(node)
   const result = s.result
-  const args_ = types_
+  const written = s.params
+  const args_ = types_.map((t) => anyOpen(w.opens, t))
   const asker = w.run.all.byKey[w.i.key] ?? -1
   let endless = false
-  const ask = (types: i32[]) => {
-    if grows(w, w.i, a.node, types.concat(args_)) {
+  // A type that the call gives has no name in the instance, which other calls share.
+  const askAt = (types: i32[], asked: i32) => {
+    if asked < 0 && grows(w, w.i, a.node, types.concat(args_)) {
       endless = true
       return w.i
     }
+    const own = types.mapIndexed(
+      (t, k) => if written[k] < 0 || isOpen(w.opens, t) { anyOpen(w.opens, t) } else { t },
+    )
     const i = instanceOf(
       w.ts,
       w.run.all,
       a.home,
-      name,
+      a.name,
       a.node,
-      types,
+      own,
       args_,
       result,
-      -1,
+      if asked < 0 { -1 } else { anyOpen(w.opens, asked) },
       small,
     )
     if i.at == NEW && i.asker < 0 { i.asker = asker }
+    noteAsk(w.i, "call", a.home.key, i.key, i)
     return i
   }
+  const ask = (types: i32[]) => askAt(types, -1)
   let i = chosen(w, ask, s.params, nodes, vs, node)
   if endless {
-    fault(w, node, { q: "grows", name })
+    fault(w, node, { q: "grows", name: a.name })
     return noValue()
   }
   const args = argumentsAt(w, nodes, s.params, i.params, vs, marks)
@@ -383,28 +423,18 @@ function callTo(
   // The callee's names for what is still open mean nothing here.
   const gives = if isOpen(w.opens, i.gives) { ty } else { i.gives }
   const made: Made | null = if gives >= 0 { { at: [node], ty: gives, list: null } } else if i.hands >= 0 && vs[i.hands].read == null { vs[i.hands].made } else { null }
-  if i.gives >= 0 { ty = w.i.raised[node] ?? ty }
+  if i.gives >= 0 { ty = raisedTo(w, node) ?? ty }
   // What the uses of a new list or record out of the call made of it, the callee is told: another
   // instance makes it at that type.
   if ty != i.result && !same(w.ts, ty, i.result) {
-    i = instanceOf(
-      w.ts,
-      w.run.all,
-      a.home,
-      name,
-      a.node,
-      i.params,
-      args_,
-      result,
-      ty,
-      small,
-    )
+    i = askAt(i.params, ty)
     settle(w.run.solve, i, w.i, w.run.walk)
     toldBy(w.opens, types, i.opens, "of " + intText(node))
     ty = namedAs(w.opens, i.result, ty)
   }
-  if w.opens.rose { w.again = true }
+  noteRises(w)
   w.calls.push({ node, key: i.key, args: nodes })
+  event(w, "call", i.key, node)
   const r = call(
     w.b,
     { key: i.key, host: false, params: i.params, result: i.result },
@@ -415,14 +445,14 @@ function callTo(
     if i.result == NEVER {
       // One that gives nothing yet, in a ring of calls, may still come back, and so would one that is
       // wrong.
-      if i.at == SETTLED && !i.wrong { w.live = false }
+      if (!i.open || i.at == SETTLED) && !i.wrong { w.live = false }
       if i.wrong { w.doubt = true }
       stmt(w.b, { tpWhy: 0 })
     }
     return plain(i.result, ovOf(-1))
   }
   const v = plain(ty, let_(w.b, ty, r))
-  if i.wide { v.wide = node }
+  if i.open && i.wide { v.wide = node }
   for p, k in i.params {
     if p == I64 && s.params[k] < 0 && vs[k].ty == I32 { v.wide = node }
   }
@@ -455,6 +485,7 @@ function chosen(
   }
   const own = ask(types)
   if !told.some((t) => t) { return own }
+  noteAsk(w.i, "uses", own.home.key, own.key, own)
   settle(w.run.solve, own, w.i, w.run.walk)
   const wide = []
   for t, k in told {
@@ -491,7 +522,8 @@ function chosen(
 }
 
 // Whether nothing is wrong in `i` and in what it calls.
-function isRight(w: Walk, i: Instance): boolean {
+export function isRight(w: Walk, i: Instance): boolean {
+  noteAsk(w.i, "right", i.home.key, i.key, i)
   const reached = [i]
   const seen = Map()
   seen[i.key] = true
@@ -499,6 +531,9 @@ function isRight(w: Walk, i: Instance): boolean {
   let k = 0
   while right && k < reached.length {
     const x = reached[k]
+    // What is wrong in another module is asked by itself: a module taken whole from the build before
+    // is asked nothing of its own instances.
+    if x.home !== w.m { noteAsk(w.i, "right", x.home.key, x.key, x) }
     settle(w.run.solve, x, w.i, w.run.walk)
     k += 1
     if x.proof == "right" { continue }
@@ -557,6 +592,7 @@ function print(w: Walk, n: Call, node: i32): Value {
     F64 => "__print_f64__"
     _ => ""
   }
+  event(w, "host", if t == STR { "print" } else { host }, node)
   if t == STR {
     w.b.tok = tokOf(node)
     stmt(w.b, { efRhs: { pnV: o, pnKind: 2, pnFlush: 3 } })
