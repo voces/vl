@@ -59,12 +59,10 @@ const INERT: &[&str] = &[
 const HARNESS: &[&str] = &["VL_BIN", "VL_BINARYEN", "VL_TEST_TMP"];
 
 /// A variable that exists to OBSERVE a compile: a hit would skip the thing measured, and a
-/// store would key a result on an observation. `VL_REP_SHADOW` prints a report the guest
-/// computes during the compile, so it is one too. `VL_CHECK_KEEP_MODULES` writes files a hit would not write, and
+/// store would key a result on an observation. `VL_CHECK_KEEP_MODULES` writes files a hit would not write, and
 /// `VL_LATE_DEMANDS` prints the elaboration work the compile asked for after the run,
 /// `VL_TOUCH_SET` each function's touch set, `VL_CHECK_COST` the checker's passes and arena size,
-/// `VL_CLS_CENSUS` the classifier phase census, `VL_IR_SHADOW` the IR shadow's rows, and
-/// `VL_FNREP_SHADOW` adds FNREP R1's to them.
+/// `VL_CLS_CENSUS` the classifier phase census and `VL_IR_SHADOW` the IR shadow's rows.
 fn is_bypass(k: &str) -> bool {
     matches!(
         k,
@@ -73,14 +71,12 @@ fn is_bypass(k: &str) -> bool {
             | "VL_TEST_TRACE"
             | "VL_COMPILE_GC_TRACE"
             | "VL_FAULT_INJECT"
-            | "VL_REP_SHADOW"
             | "VL_CHECK_COST"
             | "VL_CHECK_KEEP_MODULES"
             | "VL_LATE_DEMANDS"
             | "VL_TOUCH_SET"
             | "VL_CLS_CENSUS"
             | "VL_IR_SHADOW"
-            | "VL_FNREP_SHADOW"
     ) || k.starts_with("VL_PROFILE")
         || k.ends_with("_DUMP")
 }

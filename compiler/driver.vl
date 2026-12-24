@@ -1139,7 +1139,7 @@ function compileSrcOnce(): i32 {
   // No `entryTreeBank`: only a check's tree is replayed by the lint, and a compile never is.
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
-  expInfSetEntry(entryIsStdModule(), [], [])
+  expInfSetEntry(entryKind(), [], [])
   checkProgram(root)
   if widthsRefused(false) { return compileSrcOnce() }
   checkMemSharedOrigin()
@@ -1251,7 +1251,7 @@ function checkSrcOnce(): i32 {
   entryTreeBank(vcSource(), root)
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
-  expInfSetEntry(entryIsStdModule(), [], [])
+  expInfSetEntry(entryKind(), [], [])
   checkProgram(root)
   if widthsRefused(false) { return checkSrcOnce() }
   checkMemSharedOrigin()
@@ -1461,15 +1461,19 @@ export function checkEntryPathPush(c: i32): i32 {
   return 0
 }
 export function checkEntryPathCommit(): i32 {
-  return checkEntryPathSet(cpAccTake(cepAcc))
+  return checkEntryPathSet(cpAccTake(cepAcc), false)
 }
 // The VL-to-VL twin of the push/commit pair above — `cli.vl` already holds a real
 // `string`, so it sets it directly rather than re-encoding through the accumulator.
-export function checkEntryPathSet(p: string): i32 {
-  checkEntryPath = p
+export function checkEntryPathSet(p: string, open: boolean): i32 {
+  checkEntry.path = p
+  checkEntry.open = open
   return srcmapSetKeys([p])
 }
-let checkEntryPath = ""
+const checkEntry = { path: "", open: false }
+function entryKind(): "std" | "open" | "program" {
+  return if entryIsStdModule() { "std" } else if checkEntry.open { "open" } else { "program" }
+}
 
 // `rawKey` as `checkMemSharedOrigin` wants it: relative to the staged checkout root,
 // a relative key joined with the staged cwd and normalized rather than trusted by spelling,
@@ -1735,6 +1739,8 @@ export function fmtByteAt(j: i32): i32 { return vcFmtOut[j] }
 // below can read occurrence and binding-type tables. Used only by the LSP's
 // go-to-def/find-refs/hover path; every other consumer forces the table off.
 export function checkSrcSym(): i32 {
+  // An editor asks, about one file of a project.
+  checkEntry.open = true
   widthsReset()
   return checkSrcSymOnce()
 }
@@ -1758,7 +1764,7 @@ function checkSrcSymOnce(): i32 {
   entryTreeBank(vcSource(), root)
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
-  expInfSetEntry(entryIsStdModule(), [], [])
+  expInfSetEntry(entryKind(), [], [])
   checkProgram(root)
   if widthsRefused(false) { return checkSrcSymOnce() }
   checkMemSharedOrigin()
@@ -1800,14 +1806,14 @@ export function modOfTok(tok: i32): i32 { return srcmapModOfTok(tok) }
 // relativized against the checkout root.
 function entryIsStdModule(): boolean {
   if modKeys.length > 0 && modKeyIsStd(modKeys[0]) { return true }
-  const rel = checkOriginKeyOf(checkEntryPath)
+  const rel = checkOriginKeyOf(checkEntry.path)
   return rel.length >= 4 && rel.slice(0, 4) == "std/"
 }
 
 // `__memory_shared__()` is std-internal: a call outside std is refused, once
 // `checkProgram` fills `memSharedCalls` with every call it resolved to the intrinsic.
 // Origin is the call's module key (`std:` only from a real specifier) OR, for the
-// entry, `checkEntryPath` relativized against the checkout root (`checkOriginKeyOf`).
+// entry, `checkEntry.path` relativized against the checkout root (`checkOriginKeyOf`).
 function checkMemSharedOrigin(): i32 {
   let i = 0
   while i < memSharedCalls.length {
@@ -1827,7 +1833,7 @@ function checkMemSharedOrigin(): i32 {
     // specifier, never a relative one, so a raw path elsewhere in the graph is
     // always a user file.
     if !std && isEntry {
-      const rel = checkOriginKeyOf(checkEntryPath)
+      const rel = checkOriginKeyOf(checkEntry.path)
       std = rel.length >= 4 && rel.slice(0, 4) == "std/"
     }
     if !std {
@@ -3252,7 +3258,7 @@ export function modKeyAtCharAt(m: i32, j: i32): i32 { return modKeys[m][j] }
 // diagnostic renderer quotes after a compile (`diagReportBuild`).
 export function modKeyOf(m: i32): string { return modKeys[m] }
 export function modSrcOf(m: i32): string { return modSrcs[m] }
-export function entryPathText(): string { return checkEntryPath }
+export function entryPathText(): string { return checkEntry.path }
 
 // The table index of the module that owns diagnostic `i` (via `modOfTok`), or 0
 // (the entry) when the anchor is positionless. Mirrors `diagLine`/`diagEndCol`'s
@@ -4917,7 +4923,7 @@ function modCompile(emit: i32): i32 {
   if depMods.length > 0 { lazyStartSet(roots, merged) }
   modRootsEmpty(roots)
   csPreMintLocs()
-  expInfSetEntry(entryIsStdModule(), reExpTarget, reExpName)
+  expInfSetEntry(entryKind(), reExpTarget, reExpName)
   checkProgram(merged)
   if widthsRefused(false) { return WIDTH_RERUN }
   if homeGuessWrong() { return HOME_RERUN }

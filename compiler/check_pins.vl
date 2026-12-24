@@ -1,3 +1,4 @@
+import { matchHeadsReset } from "./check_match_heads"
 import { fnTagWriteJoinsMint } from "./check_elab_cap"
 import { shapeDischargeRun } from "./check_shape_discharge"
 import { joinBrandUnionsJudge } from "./check_call_brands"
@@ -222,6 +223,8 @@ export function checkProgram(rootIx: i32) {
   // Once per program and before any table is sized, so every node it mints is checked
   // and a re-walk starts from the lowered tree.
   lowerResolved(rootIx)
+  // A `match` is lowered in the first pass that reports, and every later pass reads the chain.
+  matchHeadsReset()
   // The last pass's kept functions and builds, and the arm-adoption queues, key by node index:
   // a program on a shared instance starts with none of the last program's.
   recBuildReset()
@@ -718,17 +721,19 @@ function pgrRaise(): boolean {
 
 // The parameters annotated so far, so a re-check does not infer them twice.
 let expInfDone: i32[] = []
-// Whether the entry is a std module, which only ever runs imported: its exports have callers.
-let expInfEntryStd = false
+// What the entry is: a std module, which only ever runs imported, so its exports have callers; a
+// file an editor holds or a directory's check found, whose callers can be outside this check, so an
+// export is refused only where its own uses rule every caller out; or a named program.
+type ExpEntry = "std" | "open" | "program"
+let expInfEntry: ExpEntry = "program"
 
-// Stages whether the program's entry module is a std module, and its re-exports, before
-// `checkProgram`.
+// Stages what the program's entry module is, and its re-exports, before `checkProgram`.
 export function expInfSetEntry(
-  std: boolean,
+  e: ExpEntry,
   targets: string[],
   publics: string[],
 ) {
-  expInfEntryStd = std
+  expInfEntry = e
   return expReSet(targets, publics)
 }
 
@@ -737,7 +742,7 @@ export function expInfSetEntry(
 // the entry re-exports from a dependency is one too.
 function expUncalledExports(): i32[] {
   const out: i32[] = []
-  if expInfEntryStd { return out }
+  if expInfEntry == "std" { return out }
   const cands: i32[] = []
   expShWanted = Map()
   for st in gRootStmts {
@@ -923,6 +928,7 @@ function expParamInfer(): i32 {
     const f = nodeAt(fx)
     if f is FuncDecl {
       if f.fnTyParams.length > 0 {
+        if expInfEntry == "open" { continue }
         let pub = expRePublicOf(f.fnName)
         if pub == "" { pub = demangleName(f.fnName) }
         expInfRefuse(
@@ -1053,7 +1059,9 @@ function expInferParam(
     + fname
     + "`; the host calls it, so its signature must be explicit. "
   // An overloaded member call on it already refuses, naming the candidates (`ovUnpinnedReport`).
-  if pinTy.length == 0 && overloaded != "" { return false }
+  if pinTy.length == 0 && (overloaded != "" || expInfEntry == "open") {
+    return false
+  }
   if pinTy.length == 0 {
     let cands = "any type"
     if numeric { cands = "i32, i64, f32, f64, …" }

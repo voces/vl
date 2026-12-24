@@ -17,6 +17,7 @@
 // module pipeline serves tokens from a cache, so a suite of single-file fixtures cannot see
 // a whole class of defect. Every new doc suite carries one from now on.
 
+import { wrapStdReader } from "../../lsp/src/editorText.ts";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
@@ -236,7 +237,7 @@ const module = seedExists
 test("field docs: the playground panel carries the same prose", { skip: ignore }, async () => {
   if (!module) throw new Error(`no seed at ${SEED}`);
   const instance = new WebAssembly.Instance(module, {});
-  initLsp(createWasmChecker(() => instance.exports as unknown as Exports));
+  initLsp(createWasmChecker(() => instance.exports as unknown as Exports, wrapStdReader));
   // `p.` — the member-completion cursor, one past the dot.
   const src = SRC.replace("print(p)", "print(p.)");
   const cs = await completion(src, { line: 12, character: 8 }, ".");

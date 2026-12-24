@@ -19,11 +19,9 @@ import {
 } from "./codeActions.ts";
 import {
   lineAt,
-  removeCharAt,
   type StdSurfaceCache,
   stdExportSurfaces,
   wordAt,
-  wordEndingBefore,
 } from "./editorText.ts";
 import type { OpenDocument, SearchHost } from "./exportUsers.ts";
 import { foldingRanges, type VlFoldingKind } from "./folding.ts";
@@ -67,6 +65,7 @@ import {
   ufcsCompletions,
   type UfcsProbeModule,
   ufcsProbeSource,
+  UFCS_PROBE_PROP,
   withEffects,
 } from "./typeFeatures.ts";
 import { importStatements } from "./tokens.ts";
@@ -410,6 +409,26 @@ const ufcsProbeModules = (
     exports.length > 0 ? [{ key, anyExport: exports[0].name }] : []
   );
 
+const CLOSERS: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+
+/**
+ * `source` with the line being typed cut at (`line`, `character`) and closed there: a block for
+ * each `if`, `while`, `for` or `match` still without one, and every bracket the line opened.
+ */
+const closeLineAt = (source: string, line: number, character: number, checker: Pick<WasmChecker, "tokens">): string => {
+  const lines = source.split("\n");
+  const open: string[] = [];
+  for (const t of checker.tokens(lines[line].slice(0, character))) {
+    if (["if", "while", "for", "match"].includes(t.text)) open.push(" {}");
+    else if (t.kind === "punct" && t.text in CLOSERS) {
+      if (t.text === "{" && open.at(-1) === " {}") open.pop();
+      open.push(CLOSERS[t.text]);
+    } else if (t.kind === "punct" && t.text === open.at(-1)) open.pop();
+  }
+  lines[line] = lines[line].slice(0, character) + open.reverse().join("");
+  return lines.join("\n");
+};
+
 /**
  * Completions at `pos`. After a `.`: the receiver's fields, then the UFCS functions it
  * dispatches to (with an import edit when unimported). Elsewhere: builtins, scope bindings,
@@ -427,30 +446,14 @@ export const completionsAt = async (
   const linePrefix = lineAt(text, pos.line).slice(0, pos.character);
 
   if (linePrefix[linePrefix.length - 1] === ".") {
-    // The parser is not error-tolerant for `receiver.`, so the `.` is removed and a
-    // bare-identifier receiver is resolved at its own position.
-    const receiver = wordEndingBefore(linePrefix, linePrefix.length - 1);
-    const dotCol = pos.character - 1;
-    const members = receiver === null ? [] : await ask(
-      ctx,
-      checker.memberCompletionsAt(
-        removeCharAt(text, pos.line, dotCol),
-        entryKey,
-        reader,
-        pos.line,
-        dotCol - receiver.length,
-      ),
-      [],
-    );
-    const fields = memberCompletionsFromWasm(members);
-    const byName = new Set(fields.map((f) => f.name));
-    // The receiver's UFCS functions, over the file's graph plus every std module.
+    // One source answers both halves: the receiver's fields, then its UFCS functions, over the
+    // file's graph plus every std module.
     const probe = ufcsProbeSource(text, file.imports, ufcsProbeModules(stdExports), pos);
-    const candidates = await ask(
-      ctx,
-      checker.ufcsCandidatesAt(probe.source, entryKey, reader, pos.line + probe.lineOffset, pos.character),
-      [],
-    );
+    if (!checker.parses(probe.source)) probe.source = closeLineAt(probe.source, pos.line + probe.lineOffset, pos.character + UFCS_PROBE_PROP.length, checker);
+    const at = [probe.source, entryKey, reader, pos.line + probe.lineOffset, pos.character] as const;
+    const fields = memberCompletionsFromWasm(await ask(ctx, checker.memberCompletionsAt(...at), []));
+    const byName = new Set(fields.map((f) => f.name));
+    const candidates = await ask(ctx, checker.ufcsCandidatesAt(...at), []);
     const taken = (name: string) => byName.has(name);
     return [...fields, ...ufcsCompletions(file, entryKey, candidates, taken, checker.resolveSpecifier)];
   }
