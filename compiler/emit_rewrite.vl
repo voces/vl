@@ -1,4 +1,5 @@
-import { asgChainsWideRadix } from "./check_num_adopt"
+import { cexRadixTree } from "./check_num_lit_state"
+import { asgBranchesWideRadix, asgChainsWideRadix } from "./check_num_adopt"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { mkTrapNever } from "./trap_build"
 import { recConsKindAt } from "./check_rec_cons"
@@ -4283,15 +4284,22 @@ function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
   cboxYieldCtr = cboxYieldCtr + 1
   // The temp holds the value as written, which a literal adapts to the cell (`0xfffffffe` into `i64`).
   const fnWrite = cboxFnWrites(tn, bd)
-  const initTy = if fnWrite { cboxLateTempTy(tn.binRight, held, cboxHeldTy(bd)) } else { held }
+  const cell = cboxHeldTy(bd)
+  const initTy = if fnWrite { cboxLateTempTy(tn.binRight, held, cell) } else { held }
   const dst = nodeCtxTyIxOf(tx)
   const read = if dst >= 0 { dst } else { valTy }
   const branch = fnWrite && nodeAt(unwrapParen(tn.binRight)) is IfStmt
+  cboxRadixRefuse(fnWrite && asgBranchesWideRadix(tn.binRight, cell), tx)
   // An `if` the temp cannot be read from at the cell's type is held as itself, and the store converts
   // it or is refused.
   const own = branch
-    && !cboxReadsAs(read, initTy)
-    && !cboxReadsAs(valTy, initTy)
+    && held >= 0
+    && (nonNullTy(read) == read
+    && nonNullTy(held) == held
+    && held != initTy
+    && tySameSealed(held, nonNullTy(initTy))
+    && !(tyAt(held) is TyUnion)
+    || !cboxReadsAs(read, initTy) && !cboxReadsAs(valTy, initTy))
   if own
     && tyAt(nonNullTy(read)) is TyUnion
     && !tyIsLitUnionOrLit(nonNullTy(read)) {
@@ -4301,8 +4309,7 @@ function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
     )
   }
   const late = fnWrite && !own
-  const tempTy = if own { held } else { initTy }
-  const heldTy = if tempTy >= 0 { tempTy } else { valTy }
+  const heldTy = if own { held } else if initTy >= 0 { initTy } else { valTy }
   const ann = if branch && late { synthTypeRefOfTy(heldTy, -1) } else { -1 }
   const tlet = mkLet("const", tname, ann, tn.binRight, tn.pos)
   cboxWriteLets[tlet] = 1
@@ -4310,7 +4317,7 @@ function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
   nodeTyRecord(tlet, heldTy)
   const store = readOfDecl(tname, tlet, heldTy, -1)
   if late {
-    recordRepTyAdopt(store, cboxHeldTy(bd))
+    recordRepTyAdopt(store, cell)
   } else {
     numDeliverStamp(store, heldTy, tyArrayElemIx(cboxCellTy[bd] ?? -1))
   }
@@ -4320,15 +4327,20 @@ function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
   return [tlet, tx, cboxYieldAs(yielded, heldTy, valTy)]
 }
 
+// Refuses the write at `ix` when a radix literal in its value has `two` widths.
+function cboxRadixRefuse(two: boolean, ix: i32) {
+  if two { emitFailAt("emitProgram: a radix literal at two widths", ix) }
+}
+
 // Whether a value held at type `held` is read at `read` as it is stored. The read of the temp casts a
 // number, a union keeps each member at the member's own type, and a list of unions holds boxes.
 function cboxReadsAs(read: i32, held: i32): boolean {
   const r = nonNullTy(read)
   const h = nonNullTy(held)
   if r < 0 || h < 0 { return false }
-  if tyPrimNameOf(r) != null || tyCanonFoldKey(r) == tyCanonFoldKey(h) {
-    return true
-  }
+  if tyAt(h) is TyUnion && !(tyAt(r) is TyUnion) { return false }
+  if tyPrimNameOf(r) != null { return true }
+  if tyCanonFoldKey(r) == tyCanonFoldKey(h) { return true }
   if tyIsLitUnionOrLit(r) { return false }
   const rt = tyAt(r)
   if rt is TyUnion {
@@ -4337,8 +4349,6 @@ function cboxReadsAs(read: i32, held: i32): boolean {
     }
     return true
   }
-  const ht = tyAt(h)
-  if ht is TyUnion { return false }
   const re = nonNullTy(tyArrayElemIx(r))
   const he = nonNullTy(tyArrayElemIx(h))
   if re < 0 || he < 0 { return false }
@@ -4381,12 +4391,14 @@ function cboxFnWrites(n: BinExpr, bd: i32): boolean {
 // number its own, an `if` the cell's type, and any other value its own.
 function cboxLateTempTy(v: i32, held: i32, cell: i32): i32 {
   const wide = tyPrimNameOf(nonNullTy(cell))
+  const n = nodeAt(unwrapParen(v))
   if tyPrimNameOf(held) == "i32"
+    && cexRadixTree(v)
+    && !(n is BinExpr && n.binOp == "??")
     && (wide == "i64" || wide == "f64" || wide == "f32") {
-    recordRepTyAdopt(v, nonNullTy(cell))
+    if !(n is IfStmt) { recordRepTyAdopt(v, nonNullTy(cell)) }
     return nonNullTy(cell)
   }
-  const n = nodeAt(unwrapParen(v))
   const branch = n is IfStmt && tyPrimNameOf(nonNullTy(held)) != null
   const chain = n is BinExpr && n.binOp == "=" && held != TY_NULL
   const own = held >= 0 && (branch || chain) && recordOwnTyAdopt(v, held)
@@ -4917,15 +4929,10 @@ function cboxValueWrite(ix: i32, n: BinExpr, bd: i32, valTy: i32): i32 {
   const nul = cboxWritesNull(n.binRight)
   // A number literal is built at the width it is delivered at.
   const prim = if dst >= 0 { tyPrimNameOf(nonNullTy(dst)) } else { null }
-  const wide = right is NumLit
+  const wide = (right is NumLit || right is IfStmt && cexRadixTree(n.binRight))
     && (prim == "i64" || prim == "f64" || prim == "f32")
-  if asgChainsWideRadix(n.binRight, cboxHeldTy(bd), dst) {
-    emitFailAt(
-      "emitProgram: a chained write of a radix literal has two widths",
-      ix,
-    )
-  }
-  const at = if wide { nonNullTy(dst) } else { valTy }
+  cboxRadixRefuse(asgChainsWideRadix(n.binRight, cboxHeldTy(bd), dst), ix)
+  const at = if wide { nonNullTy(dst) } else if nul && dst >= 0 { dst } else { valTy }
   const parts = if nul { [ix, typed(mkNull("null", -1), at)] } else { cboxSplitWrite(ix, n, bd, at) }
   const ty = if right is IfStmt { nodeTyIxOf(parts[parts.length - 1]) } else { at }
   const arm = typed(mkBlock(parts, -1), ty)
@@ -4942,6 +4949,9 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
   const valTy = if leftDecl >= 0 { nodeTyIxOf(ix) } else { -1 }
   const unset = leftDecl >= 0 && (cboxUnsetCells[leftDecl] ?? 0) == 1
   const fromFn = unset && n.binOp == "=" && cboxFnWrites(n, leftDecl)
+  if fromFn && ix == cboxBareStmt {
+    cboxRadixRefuse(asgBranchesWideRadix(n.binRight, cboxHeldTy(leftDecl)), ix)
+  }
   if fromFn && ix != cboxBareStmt && valTy >= 0 {
     return cboxWalk(cboxValueWrite(ix, n, leftDecl, valTy), boxed)
   }
@@ -4975,7 +4985,6 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
       if fromFn
         && held >= 0
         && (tyAt(nonNullTy(held)) is TyUnion || tyHasTyVar(held)) {
-        recordRepTyAdopt(n.binRight, held)
         recordRepTyAdopt(ix, held)
       }
       nodeTyRecord(unwrapParen(n.binLeft), slotTy)

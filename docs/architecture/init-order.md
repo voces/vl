@@ -161,8 +161,11 @@ in the importer's time.
 - How a cell unset at its block's entry holds `null` alone, or a nullable set of number literals.
   Until it does, a function's write of a later `let` of those types is refused, and its read of one
   can fail to build.
-- How the value of a function's write to a later `let` is read where it is not the cell's own: a
-  postfix step, a chain to a radix literal past `i32` read at two widths, or an `if` whose value
-  is stored differently from the `let`'s type and which the store does not convert. The emitter
-  refuses these. A list literal that mixes a record with other types, written to a list of a
-  union, traps when such an element is read, wherever the `let` stands.
+- How the value of a function's write to a later `let` is read where it is not the cell's own. The
+  emitter refuses a postfix step, a radix literal past `i32` that a chain or an `if` branch reads at
+  two widths, and an `if` whose value is stored differently from the `let`'s type and which the
+  store does not convert. It also refuses such a value where it becomes an element of a list of
+  nullable lists, an `if` of literal-union and number arms read at a wider union, and a returned
+  list whose elements are nullable. A list literal that mixes a record with other types, written to
+  a list of a union, traps when such an element is read, and so does `null` returned on one path
+  beside a narrower number on another, wherever the `let` stands.
