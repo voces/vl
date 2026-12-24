@@ -128,11 +128,14 @@ takes from it. `unit.vl:buildProgram` writes down every function's IR, and gener
 | the body the walk wrote: its statements, constants, texts and the names it calls | a number, the same one for two bodies that `same.vl:sameBody` finds equal |
 | how each type is stored, with the layouts the program puts in its slots | the storage graph of each type the function uses |
 | what it calls, and the body of a small function that is copied into it | the callees' rows |
+| for a function that `partOf` writes, the layouts it tests and how it converts each part | the layouts' storage, and the part's place in each. `partOf` asks a type for nothing else |
 | the numbers of functions, variables and heap types | nothing: the code names them, and the link fills them in |
 
 `sameBody` compares types without their names, so a type that is only declared again keeps the code that
 uses it. **It goes through every field of every statement, and a kind of statement or field it doesn't
 know counts as a difference**, so a new one costs reuse until `same.vl` has it and never gives old code.
+**A new field of `Code` itself, or of its variables, callees and globals, has to be added to `sameBody` by
+hand.**
 A `new` type of a module whose text changed is another type, so what uses one is generated again.
 
 The code is kept in memory only. On disk it would need the compiler's identity in the key, and content in place of the
@@ -144,6 +147,7 @@ two kinds of number that count what one process has met: a body's, and the store
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A module refused, or typed differently, because of one it does not import.
+- Code kept from a build whose storage or callees were different.
 
 ## How it is checked
 
@@ -158,8 +162,8 @@ were generated.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No maps, unions or function values, and no casts that can fail. A
   number in a string is refused.
-- A build is taken from only while the process lives: records have no file format. The code of each
-  function goes to the store and is not read back.
+- A build is taken from only while the process lives: records have no file format.
+- The code store never forgets the texts it numbered: about two for each edit of a function.
 - A call that could use a variable before its value is refused as not built, even where the value is
   one the start could give first.
 - Functions of one name that come from two modules, each for another kind of `self`, are refused.

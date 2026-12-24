@@ -17,19 +17,27 @@ import { Code } from "./code"
 import { sameBody } from "./same"
 import { Types } from "./table"
 
-// The body a function had and its number, and whether the functions after it may copy it.
-type Body = { code: Code, no: i32, small: boolean }
+// The body a function had and its number.
+type Body = { code: Code, no: i32 }
 
-// `made` counts the functions that the last build generated.
+// `large` has the key at which a function was too large to be copied into others. `made` counts the
+// functions that the last build to get so far generated.
 export type KeptCode = {
   store: UnitStore,
   bodies: {[string]: Body},
+  large: {[string]: string},
   numbers: i32,
   made: i32,
 }
 
 export function newKeptCode(): KeptCode {
-  return { store: unitStoreNew(), bodies: Map(), numbers: 0, made: 0 }
+  return {
+    store: unitStoreNew(),
+    bodies: Map(),
+    large: Map(),
+    numbers: 0,
+    made: 0,
+  }
 }
 
 // What says that function `key` has body `c`.
@@ -40,34 +48,38 @@ export function digestOf(ts: Types, k: KeptCode, key: string, c: Code): string {
     return key + " " + i32ToStr(had.no)
   }
   k.numbers += 1
-  k.bodies[key] = { code: c, no: k.numbers, small: true }
+  k.bodies[key] = { code: c, no: k.numbers }
   return key + " " + i32ToStr(k.numbers)
 }
 
-// The code of `f`, which has needs `n`: the kept one where it still holds. Its body is offered to the
-// functions after it.
+// The code of `f`, which has needs `n`: the kept one where it still holds. If `f` has a body of its own
+// it is offered to the functions after it, which copy a small one.
 export function codeOf(k: KeptCode, f: IrFn, n: UnitNeeds): KeptUnit {
-  const b = k.bodies[f.irName]
   const had = unitKept(k.store, f.irName, n)
-  if had != null {
-    if b != null && b.small { b.small = unitOffer(k.store, f, n) }
-    return had
+  if had == null { k.made += 1 }
+  const u = had ?? unitMake(k.store, f, n)
+  if u.kuWhy == ""
+    && k.bodies.has(f.irName)
+    && k.large[f.irName] != u.kuKey
+    && !unitOffer(k.store, f, n) {
+    k.large[f.irName] = u.kuKey
   }
-  k.made += 1
-  const u = unitMake(k.store, f, n)
-  if b != null { b.small = u.kuWhy == "" && unitOffer(k.store, f, n) }
   return u
 }
 
 // Forgets the code of every function but those of `units`, which are a whole program.
 export function forgetOthers(k: KeptCode, units: KeptUnit[]) {
   const bodies: {[string]: Body} = Map()
+  const large: {[string]: string} = Map()
   const kept: {[string]: KeptUnit} = Map()
   for u in units {
     const b = k.bodies[u.kuName]
+    const l = k.large[u.kuName]
     if b != null { bodies[u.kuName] = b }
+    if l != null { large[u.kuName] = l }
     kept[u.kuName] = u
   }
   k.bodies = bodies
+  k.large = large
   k.store.usKept = kept
 }

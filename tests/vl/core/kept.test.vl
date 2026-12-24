@@ -5,7 +5,10 @@ import { P } from "../../../compiler/ast"
 import { compileCore } from "../../../compiler/core/program"
 import { Run } from "../../../compiler/core/values"
 import { expect, it } from "std:test"
-import { Text, forgetTexts, sourcesOf } from "../support/core_program"
+import { codeOf } from "../../../compiler/core/kept"
+import { repMint, unitNew } from "../../../compiler/ir_unit"
+import { irVarNew } from "../../../compiler/ir"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
 
 // Builds `src` after `before`, and says which functions it generated.
 function built(src: string, before: Run | null): { run: Run, made: string } {
@@ -141,4 +144,66 @@ print(other(99))
   ).toEqual(
     true,
   )
+})
+
+const LISTS = "type K = { p: readonly i64[] }
+const ks: K[] = [{ p: [5000000000] }]
+function kp(i: i32): i64 {
+  const xs = ks[i].p
+  if xs.length == 0 { return 7 }
+  return xs[0]
+}
+const w = { p: e }
+ks.push(w)
+print(kp(0))
+print(kp(1))
+type J = { q: readonly i32[] }
+const js: J[] = [{ q: [1] }]
+print(js[0].q[0])
+"
+
+it("reads a list of another module that an edit leaves empty", () => {
+  forgetTexts()
+  let before: Run | null = null
+  for e in ["[5]", "[]", "[5]"] {
+    const s = sourcesOf(
+      [
+        { key: "a", src: "export const e = " + e, uses: [] },
+        { key: "m", src: LISTS, uses: [use("e", "a")] },
+      ],
+    )
+    const a = compileCore(s, before, true)
+    const b = compileCore(s, null, false)
+    expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+    expect(b.wrong.map((w) => w.text).join("; ")).toEqual("")
+    expect(a.bytes).toEqual(b.bytes)
+    before = a.run
+  }
+})
+it("copies a kept function again after its code was refused once", () => {
+  const src = "function low(x: i32): i32 { return x * 2 }\nfunction top(x: i32): i32 {\n  let t = low(x)\n  while t > 9 { t -= low(t) }\n  return t\n}\nprint(top(3))\n"
+  forgetTexts()
+  const a = built(src, null).run
+  const key = a.kept.bodies.keys().filter((k) => k.includes("low"))[0]
+  const int = repMint({ rpK: "i32", rpPacked: 0 })
+  const f = unitNew(key, int)
+  irVarNew(f, int, -1, "param", 0)
+  const refused = codeOf(
+    a.kept,
+    f,
+    {
+      unDigest: key,
+      unMapDeletes: false,
+      unParams: [],
+      unRet: int,
+      unStorage: [],
+      unGlobals: [],
+      unTypes: [],
+      unCallees: [],
+      unFields: [],
+      unFlat: [],
+    },
+  )
+  expect(refused.kuWhy == "").toEqual(false)
+  expect(built(src, a).made).toEqual("")
 })
