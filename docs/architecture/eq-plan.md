@@ -63,8 +63,8 @@ operator's own. For any other pair `ir_build.vl:valEq` builds both operands in w
 and hands them to one node (`RValEq`). The lowering calls the `$eq` of the two reps. Two operands that read
 back as one scalar primitive compare inline. A function, map or vector meets no value of
 another class (`eqPlanClass`), a nullable function or map is compared by its null alone
-(`eqRepNullTested`), and a record member answers for every box tag its rows ride
-(`eqRecTags`).
+(`eqRepNullTested`), and a record or list member answers for every box tag its
+values ride (`eqArmTags`).
 
 **Identity.** The parser's `===` and `!==` become a compare marked `binIdent`, the one record that it
 is an identity. A pass that rebuilds a compare over new operands uses `ast.vl:mkBinaryOver`, which
@@ -106,9 +106,5 @@ with its own model of the relation.
   relation.
 - `ir_lower_ref.vl:lowerValEqWrite` recovers two list operands by their nodes
   (`wasmEmit.vl:listEqOperandTail`) before their `$eq`. It goes when `valEq` delivers them recovered.
-- A nested or nullable list of number literals (`(1 | 2)[][]`, `(1 | 2 | null)[]`) shares its rep with its base's list
-  but not its box tag, and `unionArmOf` finds a tag through the rep's one recorded type, so in a
-  program with both, a union holding either reads as holding neither. It goes when
-  the two lists share a tag.
 - The generic-instance pin (`check_relate_core.vl:binOpDefinedFor`) asks assignability instead of
   `eqApart`; a body's `==` is refused at the instance by re-checking the body.
