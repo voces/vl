@@ -9,7 +9,9 @@ import { words } from "./words"
 import { buildProgram, reached } from "./unit"
 import { layoutsOf } from "./storage"
 import {
+  FuncDecl,
   NumLit,
+  Program,
   declNameTokOf,
   externDecls,
   externGlobalLinkOfNode,
@@ -31,6 +33,14 @@ function said(ts: Types, faults: Fault[]): Wrong[] {
   return faults.map((f) => ({ node: f.node, tok: f.tok, text: words(ts, f) }))
 }
 
+// The top-level statement of module `root` that holds node `at`, or -1. A parse makes the nodes of one
+// after those of the statements above it.
+function statementAt(root: i32, at: i32): i32 {
+  const p = nodeAt(root)
+  if !(p is Program) { return -1 }
+  return p.progStmts.find((s) => s >= at) ?? -1
+}
+
 // The token that names `name` in an `export { … }` of the module of nodes `from` to `root`, or -1.
 function exportTok(from: i32, root: i32, name: string): i32 {
   for t in nodeTokOf(from - 1) + 1 to nodeTokOf(root) {
@@ -40,7 +50,7 @@ function exportTok(from: i32, root: i32, name: string): i32 {
 }
 
 // What the text of `sources` alone shows to be wrong, whether anything calls the code or not.
-function wrongText(sources: Source[]): Wrong[] {
+function wrongText(sources: Source[], called: {[i32]: boolean}): Wrong[] {
   const out = wrongExterns()
   const uses: i32[] = []
   for s in sources {
@@ -53,8 +63,14 @@ function wrongText(sources: Source[]): Wrong[] {
       .filter((d) => d.mod == mod || mod < 0)
       .map((d) => d.vl)
     const linked = s.imports.concat(s.exports).map((x) => x.local)
+    // A function of a dependency that nothing reaches is not reported (D4.7).
+    const reached = (at: i32) => {
+      const top = if s.dep { statementAt(s.root, at) } else { -1 }
+      return top < 0 || !(nodeAt(top) is FuncDecl) || called.has(top)
+    }
     const names = namesOf(from, s.root, hosts.concat(linked), uses)
     for f in names.faults {
+      if !reached(f.at) { continue }
       out.push(
         { node: f.at, tok: f.tok, text: nameWords(names, s.key, s.root, f) },
       )
@@ -77,7 +93,9 @@ function wrongText(sources: Source[]): Wrong[] {
         out.push({ node: s.root, tok, text: reservedWords(x.local) })
       }
     }
-    for w in wrongNumbers(from, s.root) { out.push(w) }
+    for w in wrongNumbers(from, s.root) {
+      if reached(w.node) { out.push(w) }
+    }
   }
   return out
 }
@@ -111,7 +129,7 @@ export function compileCore(
   const done = walkProgram(run, sources)
   if keep { keepAnswers(run) }
   run.before = null
-  const text = wrongText(sources)
+  const text = wrongText(sources, done.called)
   const faults = if text.length == 0 { done.faults } else { besides(text, done.faults) }
   if text.length + faults.length > 0 {
     return { wrong: text.concat(said(ts, faults)), bytes: [], run }
