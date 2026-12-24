@@ -60,12 +60,11 @@ import {
   sIf,
 } from "../../compiler/ir"
 import { repMint, repReserve, repSet } from "../../compiler/ir_unit"
-import { runtimeType, unitCode, unitOffer } from "../../compiler/ir_unit"
+import { runtimeType, unitCode } from "../../compiler/ir_unit"
 import { unitType, unitTypeSet, unitsOpen } from "../../compiler/ir_unit"
 import {
   KeptUnit,
   UnitCallee,
-  UnitCopied,
   UnitNeeds,
   UnitStore,
   unitKept,
@@ -75,6 +74,7 @@ import {
   unitLinkRuntime,
   unitLinkType,
   unitMake,
+  unitOffer,
   unitStoreNew,
 } from "../../compiler/ir_unit_store"
 import { repStoreNote } from "../../compiler/ir_rep_store"
@@ -632,8 +632,8 @@ function build(name: string): IrFn {
   return done()
 }
 
-// The needs of each function `unitOffer` took in this module, and what `made` lowered.
-let taken: {[string]: UnitNeeds} = Map()
+// The functions `unitOffer` took in this module, and those `made` lowered.
+let taken: string[] = []
 let lowered: string[] = []
 
 // Everything `g`'s code depends on.
@@ -645,7 +645,6 @@ function needs(g: IrFn): UnitNeeds {
   for r in g.irNodeRep {
     if !reps.includes(r) { reps.push(r) }
   }
-  const copied: UnitCopied[] = []
   const callees: UnitCallee[] = []
   for at, i in g.irSigFn {
     callees.push(
@@ -656,14 +655,6 @@ function needs(g: IrFn): UnitNeeds {
         ulNever: false,
       },
     )
-    // A copied body brings its storage and the bodies copied into it.
-    const c = taken[FUNCS[at]]
-    if c != null {
-      copied.push({ uyName: FUNCS[at], uyDigest: c.unDigest }, ...c.unCopied)
-      for s in c.unStorage {
-        if !reps.includes(s.usRep) { reps.push(s.usRep) }
-      }
-    }
   }
   const edit = if g.irName == "bump" { bumpBy } else if g.irName == "sums" { sumsFrom } else { 0 }
   return {
@@ -675,7 +666,6 @@ function needs(g: IrFn): UnitNeeds {
     unGlobals: [],
     unTypes: ["sig", "node"],
     unCallees: callees,
-    unCopied: copied,
     unFields: [],
     unFlat: [],
   }
@@ -688,15 +678,15 @@ function made(store: UnitStore, name: string): KeptUnit {
   const kept = unitKept(store, name, n)
   if kept == null { lowered.push(name) }
   const u = kept ?? unitMake(store, g, n)
-  if OFFERED.includes(name) && unitOffer(g, FUNCS.indexOf(name)) {
-    taken[name] = n
+  if OFFERED.includes(name) && unitOffer(store, g, n, FUNCS.indexOf(name)) {
+    taken.push(name)
   }
   return u
 }
 
 // A new module's functions `names`, one after another behind the offered ones.
 function madeAll(store: UnitStore, names: string[]): {[string]: KeptUnit} {
-  taken = Map()
+  taken = []
   lowered = []
   const units: {[string]: KeptUnit} = Map()
   for n in [...OFFERED, ...names] {
@@ -873,7 +863,7 @@ it("copies an offered function where it is called", () => {
   const uses = madeAll(store, ["uses"])["uses"]!
   // `clamp` holds a copy of `bump`; one still calling anything is never copied, so a ring ends, nor is
   // one that may read a local first.
-  expect(taken.keys()).toEqual(["bump", "clamp", "area"])
+  expect(taken).toEqual(["bump", "clamp", "area"])
   const calls = uses.kuHoles.filter((h) => h.hoKind == "func")
   expect(calls.map((h) => h.hoName)).toEqual(["funset", "fsums", "feven"])
   // The record `area` read is held in locals: nothing is made (`struct.new`).
@@ -896,24 +886,46 @@ it("writes a function again where one it copied has changed", () => {
   }
   bumpBy = 1
   sumsFrom = 0
-  // A copy the needs leave out is refused, as is a unit offered first.
+  // A copy that the store has not offered is refused, as is a unit coded first.
   R = open(0)
   madeAll(store, [])
   const uses = build("uses")
-  const n = needs(uses)
-  n.unCopied = n.unCopied.filter((c) => c.uyName != "area")
-  expect(unitMake(store, uses, n).kuWhy).toEqual(
-    "it copies area, which is not listed",
+  expect(unitMake(unitStoreNew(), uses, needs(uses)).kuWhy).toEqual(
+    "it copies bump, which another store offered",
   )
   const area = build("area")
-  unitOffer(area, FUNCS.indexOf("area"))
+  unitCode(area)
   expect(unitMake(store, area, needs(area)).kuWhy).toEqual(
     "it was offered or coded before it was made",
   )
 })
 
+it("offers a function only while what it copied still holds", () => {
+  const store = unitStoreNew()
+  // `clamp` is made before `bump` is offered, so the body it offers after that is not the one its key
+  // is of, whether it was lowered here or kept. Made again behind `bump`, it is offered.
+  for kept in [false, true] {
+    R = open(0)
+    const again = (name: string) => {
+      const f = build(name)
+      const n = needs(f)
+      const u = unitKept(store, name, n) ?? unitMake(store, f, n)
+      expect(u.kuWhy).toEqual("")
+      return () => unitOffer(store, f, n, FUNCS.indexOf(name))
+    }
+    const bump = again("bump")
+    const clamp = build("clamp")
+    expect(unitKept(store, "clamp", needs(clamp)) != null).toEqual(kept)
+    const offer = again("clamp")
+    expect(bump()).toBeTrue()
+    expect(offer()).toBeFalse()
+    if kept { expect(again("clamp")()).toBeTrue() }
+  }
+})
+
 it("takes back an offer where the next one is refused", () => {
   R = open(0)
+  const store = unitStoreNew()
   const calls = () => {
     fn("few")
     ret(let_(R.i, call(R.i, "bump", [R.i], [N])))
@@ -922,7 +934,10 @@ it("takes back an offer where the next one is refused", () => {
   const offer = (v: () => Opnd) => {
     fn("bump")
     ret(v())
-    return unitOffer(done(), FUNCS.indexOf("bump"))
+    const f = done()
+    const n = needs(f)
+    unitMake(store, f, n)
+    return unitOffer(store, f, n, FUNCS.indexOf("bump"))
   }
   expect(calls()).toEqual(1)
   expect(offer(() => add(N, k(1)))).toBeTrue()

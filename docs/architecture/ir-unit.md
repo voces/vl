@@ -37,13 +37,13 @@ module gives the same code with the same names.
    every function gets (`compiler/ir_passes.vl:irUnitPasses`), the verifier
    ([`ir-verify`](ir-verify.md)) and the lowering, and answers the code entry and the indexes in it, or
    why the unit is broken.
-6. `unitOffer` offers a unit to the ones offered or coded for the first time after it, and forgets an
-   earlier offer at its index. Where it answers true, a plain build may copy the unit's body where it is
+6. `compiler/ir_unit_store.vl:unitOffer` offers a unit to the ones kept or made after it, and forgets an
+   earlier offer of it. Where it answers true, a plain build may copy the unit's body where it is
    called (`compiler/ir_inline.vl:irInlineCalls`). A unit that still calls anything is never copied, so
-   units that call each other in a ring stay calls. The offer needs the `IrFn`, also of a unit whose
-   code was kept, and comes after its `unitMake`. It is not verified: a module with a unit that
-   `unitCode` finds broken is thrown away whole.
-7. `compiler/ir_unit_store.vl` keeps the code and puts the module together from it (below). The
+   units that call each other in a ring stay calls. The offer takes the `IrFn` and the needs, also of a
+   unit whose code was kept, right after `unitKept` or `unitMake` has answered for it. It answers false
+   where a function the unit calls was offered in between, as the body would not be the one its key is of.
+7. `ir_unit_store.vl` keeps the code and puts the module together from it (below). The
    producer writes the sections, the imports, the table, the exports and the start code.
 
 **Names of things in a unit.** `RCall.caCallee` is a wasm function index, and `RGlobalGet.ggSym` and
@@ -95,7 +95,6 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 | `unGlobals` | the storage of each global it uses |
 | `unTypes` | the heap types its code names that no listed storage is held on, such as a function type |
 | `unCallees` | each called function's parameter and result storage, and whether it never returns |
-| `unCopied` | each function it calls whose offer before it was taken, and each one that function lists, with a digest of the body |
 | `unFields` | which parameters and results are handed over as their fields |
 | `unFlat` | which lists are stored flat |
 | `unMapDeletes` | whether the program deletes from a map |
@@ -108,8 +107,10 @@ store keeps a number per text (`usTexts`), and the key holds the numbers. The pr
 type also gives up the code of each function that lists a type reaching it. The compiler itself is not in
 the key: a store lives in one compiler's memory.
 
-A copied body is written at the caller's own places, so the caller also lists the storage and the heap types
-the copied function lists. `unitMake` refuses a copy that `unCopied` leaves out (`IrFn.irCopied`).
+Copies need no row. For each listed callee offered by then (`UnitStore.usOffers`), the key holds the
+number of that callee's own key, which stands for its body, its storage and what it copied in turn. Every
+unit of a module goes through one store: `unitMake` refuses a copy that another one offered
+(`IrFn.irCopied`).
 
 `unitMake` refuses a unit whose signature, variables, nodes, operands, globals, calls or named heap types
 the needs don't cover, and `unitCode` one that calls a function of the module by a raw operation, which
@@ -131,7 +132,7 @@ each module, or is fixed:
 | the hooks (`irBoundsRuleHook` and the like) | fixed: `irRefInstall` sets each to its one function |
 | the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
 | the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit's own types and nodes are -1, and the scalars' types are made alike at every start |
-| the host's choices beside `-O`: function names, source positions, the memory's kind, the low-memory promise | fixed: they shape other sections, and the random check varies the first two |
+| the host's choices beside `-O`: function names, source positions, the memory's kind, the low-memory promise | fixed: they shape other sections, and the random check varies all but the memory's kind |
 
 The rows come from a recording of every module variable that is read inside `unitCode` and the helpers' and
 entries' writers before that call writes it.
@@ -159,7 +160,7 @@ its functions were kept from an earlier module.
 - **Names of asked-for globals:** `compiler/ir_unit_store.vl:globalName` is their one producer; `globalAsk`
   and `linkIndex` read them.
 - **State:** the offers (`compiler/ir_inline.vl`), forgotten by every module's and program's reset
-  (`irInlineReset`). `IrFn.irReady` says a unit's loops, copies and passes are done.
+  (`irInlineReset`), and their keys (`UnitStore.usOffers`). `IrFn.irReady` says a unit's loops, copies and passes are done.
 - **`IrFn.irUnit`** marks a unit, and `gHelpsOnAsk` a module of them, whose helpers and globals are
   given where first asked for.
 - **Facts on the operation**, given by the producer where today's builder gives a syntax node:
@@ -177,8 +178,9 @@ first, compares the unit after them with a fresh one, and checks that no earlier
 `tests/vl/ir_unit_store.test.vl` lowers random functions, each in two programs. The second has one thing
 changed that the function depends on, and everything its key is meant to leave out: other type, function
 and global numbers, another order of types and functions, other storage for what it doesn't use, another
-function lowered before it, other prints, another function in the part of `toStringI64Into`. Wherever the key is the same, kept code is compared with fresh code; where only
-the second kind changed, the key must be the same. For each row of the key, and `-O`, a key blind to it
+function lowered before it, other prints, another function in the part of `toStringI64Into`, another promise about low memory. Three functions are
+offered to it, one of which copies another. Wherever the key is the same, kept code is compared with fresh code; where only
+the second kind changed, the key must be the same. For each row of the key, the offers and `-O`, a key blind to it
 must be caught using old code.
 
 ## Status and gaps

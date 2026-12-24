@@ -105,9 +105,11 @@ export function irIsLeaf(pos: i32): boolean {
   return ilCount > 0 && ilLeaf.has(pos)
 }
 
-// Whether the inliner runs: in a build no `-O` follows, which has no binaryen pass to inline a
-// leaf, and under the low-memory promise, where it lets an accessor's address fold.
-function inlineOn(): boolean { return gOptimized == 0 || memLowFoldFits(0) }
+// Whether `f` may be copied: in a build no `-O` follows, which has no binaryen pass to inline a leaf,
+// and under the low-memory promise, where it lets an accessor's address fold. No unit reads the promise.
+function inlineOn(f: IrFn): boolean {
+  return gOptimized == 0 || !f.irUnit && memLowFoldFits(0)
+}
 
 // Takes back the offer at `pos`.
 export function irLeafForget(pos: i32) { ilRoot[pos] = -1 }
@@ -115,7 +117,7 @@ export function irLeafForget(pos: i32) { ilRoot[pos] = -1 }
 // Keeps function `f`, which calls name `pos` (its `fnStmts` slot, or a unit's function index), when
 // a caller finished after it may hold a copy; answers whether.
 export function irLeafNote(pos: i32, f: IrFn): boolean {
-  if pos < 0 || !inlineOn() { return false }
+  if pos < 0 || !inlineOn(f) { return false }
   f.irPos = pos
   irLeafForget(pos)
   const r = leafRoot(f)
@@ -641,7 +643,7 @@ function copyEnd(f: IrFn, callId: i32, cp: IlCopy, callee: i32): boolean {
   const root = ilRoot[callee] ?? -1
   const cn = f.irNodes[callId]
   f.irInlOwn = f.irAt
-  if f.irUnit { f.irCopied.push(callee, ...g.irCopied) }
+  if f.irUnit { f.irCopied.push(callee) }
   // The end takes the call's own node, so its spans and tail marks keep pointing at it.
   const endRhs = copyRhs(cp, leafRhs(g, root))
   // A returned value's node is its temp's let.
@@ -696,7 +698,7 @@ function copyUnordered(
 ): boolean {
   const g = cp.icF
   // The inliner runs only where no `-O` follows or under the low-memory promise (`inlineOn`).
-  if memLowFoldFits(0) { return false }
+  if !f.irUnit && memLowFoldFits(0) { return false }
   for a in c.caArgs {
     if !freeRead(f, a) { return false }
   }
@@ -1142,7 +1144,7 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
   }
   bd.ibBefore[i] = list
   f.irInlOwn = f.irAt
-  if f.irUnit { f.irCopied.push(c.caCallee, ...g.irCopied) }
+  if f.irUnit { f.irCopied.push(c.caCallee) }
   // The call's own node takes the returned value, so its spans and tail marks keep pointing at it.
   if gEnd is SReturn && gEnd.rtHas {
     const end = gEnd.rtV

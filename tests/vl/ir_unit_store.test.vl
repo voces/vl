@@ -40,7 +40,11 @@ import {
   walked,
   widen,
 } from "./support/ir_unit_build"
-import { setEmitNames, setEmitSrcMap } from "../../compiler/emit_sections"
+import {
+  setEmitNames,
+  setEmitSrcMap,
+  setLowMemoryUnused,
+} from "../../compiler/emit_sections"
 import { IrFn, Opnd, RCall, oiOf, ovOf, sIf } from "../../compiler/ir"
 import {
   PRINTS,
@@ -66,6 +70,7 @@ import {
   unitLinkOpen,
   unitLinkRest,
   unitMake,
+  unitOffer,
   unitStoreNew,
 } from "../../compiler/ir_unit_store"
 import {
@@ -80,8 +85,9 @@ import {
 // call or copy each of three others.
 type Program = {
   deletes: boolean,
-  // What each copied function adds to its argument.
+  // The number each function of `COPIED` holds, and whether it is offered to its callers.
   bodies: i32[],
+  offered: boolean[],
   // Whether `q` comes as its two fields.
   split: boolean,
   // Whether a list of `P` holds its records' fields in one list of numbers.
@@ -104,6 +110,8 @@ type Program = {
   prints: i32,
   // Whether the host asks for function names, and for source positions.
   names: boolean,
+  // Whether the host promises that low memory is unused.
+  low: boolean,
   // What no function names: heap types, functions and globals before this one's, the order all types
   // are made in, and the order of the functions.
   others: i32,
@@ -183,6 +191,9 @@ type More = {
 }
 let Q: More = { t: -1, u: -1, o: -1, node: -1, nodeN: -1, m: -1, mN: -1 }
 const CALLEES = ["g", "h", "j"]
+// The functions a caller may hold a copy of: the first reads its parameter twice, the second compares
+// at `N`, and the third calls the first.
+const COPIED = ["plus", "above", "scaled"]
 // The two functions that may give an integer's digits.
 const DIGITS = ["digits", "other digits"]
 // How many functions stand before `others`: the host's prints, those two and `halt`.
@@ -198,6 +209,7 @@ function open(w: Program) {
   const funcs = [...PRINTS.slice(0, w.prints), ...two, "halt"]
   setEmitNames(if w.names { 1 } else { 0 })
   setEmitSrcMap(if w.names { 1 } else { 0 })
+  setLowMemoryUnused(if w.low { 1024 } else { 0 })
   const globals: string[] = []
   for i in 0 until w.others {
     funcs.push("other\{i}")
@@ -205,8 +217,13 @@ function open(w: Program) {
   }
   unitsOpen(
     {
-      umImports: given(w) + w.others + 3,
-      umFuncs: [...funcs, ...[0, 1, 2].map((at) => CALLEES[(at + 3 - w.order % 3) % 3]), "f"],
+      umImports: given(w) + w.others + 6,
+      umFuncs: [
+        ...funcs,
+        ...[0, 1, 2].map((at) => CALLEES[(at + 3 - w.order % 3) % 3]),
+        ...COPIED,
+        "f",
+      ],
       umGlobals: [...globals, "ab"],
       umSlots: [],
       umIntText: if w.role < 0 { -1 } else { funcs.indexOf(DIGITS[w.role]) },
@@ -300,6 +317,7 @@ function open(w: Program) {
 let W: Program = {
   deletes: false,
   bodies: [],
+  offered: [],
   split: false,
   flat: false,
   wide: false,
@@ -312,6 +330,7 @@ let W: Program = {
   halts: false,
   prints: 0,
   names: false,
+  low: false,
   others: 0,
   order: 0,
 }
@@ -499,6 +518,56 @@ function stopped(e: Ex, x: Opnd): Opnd {
   return x
 }
 
+// A call of `COPIED`'s function `i`.
+function copyOf(i: i32, x: Opnd): Opnd {
+  return kept(call(R.i, given(W) + W.others + 3 + i, [R.i], [x]))
+}
+// Makes the functions of `COPIED` and offers them.
+function offers(store: UnitStore) {
+  for name, i in COPIED {
+    start(name, R.i)
+    param(R.i)
+    const x = ovOf(0)
+    const by = k(W.bodies[i])
+    const n = plain(R.i, [], (n) => { n.unDigest = "\{name}\{W.bodies[i]}" })
+    if i == 0 {
+      ret(add(prim(R.i, "mul", x, by), x))
+    } else if i == 1 {
+      const out = local(R.i)
+      set(out, by)
+      const v = local(R.n)
+      set(v, prim(R.n, "mul", wider(R.n, x), wider(R.n, k(65537))))
+      const more = prim(R.b, "gt", ovOf(v), wider(R.n, by))
+      stmt(sIf(more, body(() => set(out, x)), [], -1, false))
+      ret(ovOf(out))
+      n.unStorage.push(
+        { usType: "boolean", usRep: R.b },
+        { usType: "N", usRep: R.n },
+        { usType: "i64", usRep: R.l },
+      )
+    } else {
+      ret(prim(R.i, "mul", copyOf(0, x), by))
+      n.unCallees.push(calls("plus"))
+    }
+    const f = done()
+    if unitKept(store, name, n) == null {
+      expect(unitMake(store, f, n).kuWhy).toEqual("")
+    }
+    const at = given(W) + W.others + 3 + i
+    const took = W.offered[i] && unitOffer(store, f, n, at)
+    expect(took).toEqual(
+      W.offered[i] && !W.optimized && (i < 2 || W.offered[0]),
+    )
+  }
+}
+function calls(name: string): UnitCallee {
+  return { ulName: name, ulParams: [R.i], ulRet: R.i, ulNever: false }
+}
+// Whether `e`'s code depends on `COPIED`'s function `i`.
+function copies(e: Ex, i: i32): boolean {
+  return uses(e, "copy", i) || i == 0 && uses(e, "copy", 2)
+}
+
 function value(e: Ex): Opnd {
   const x = if e.xs.length > 0 && e.op != "if" { kept(value(e.xs[0])) } else { k(0) }
   const y = if e.xs.length > 1 && e.op != "if" { kept(value(e.xs[1])) } else { k(0) }
@@ -527,7 +596,7 @@ function value(e: Ex): Opnd {
     const got = call(r, given(W) + W.others + place(W, e.n), [r], [wider(r, x)])
     return pick(prim(R.b, "gt", got, wider(r, k(e.n))), () => k(1), () => x)
   }
-  if e.op == "copy" { return add(x, k(W.bodies[e.n])) }
+  if e.op == "copy" { return copyOf(e.n, x) }
   if e.op == "null" { return behindNull(x) }
   if e.op == "twin" { return copied(x) }
   if e.op == "rec" { return around(x) }
@@ -581,21 +650,14 @@ function needs(e: Ex): UnitNeeds {
     )
   }
   const callees: UnitCallee[] = []
-  const bodies: { uyName: string, uyDigest: string }[] = []
   for name, i in CALLEES {
     const r = if W.wideCalls[i] { R.l } else { R.i }
     if uses(e, "call", i) {
       callees.push({ ulName: name, ulParams: [r], ulRet: r, ulNever: false })
     }
-    if uses(e, "copy", i) {
-      bodies.push({ uyName: name, uyDigest: "\{W.bodies[i]}" })
-    }
+    if uses(e, "copy", i) { callees.push(calls(COPIED[i])) }
   }
-  if uses(e, "own", -1) {
-    callees.push(
-      { ulName: DIGITS[0], ulParams: [R.i], ulRet: R.i, ulNever: false },
-    )
-  }
+  if uses(e, "own", -1) { callees.push(calls(DIGITS[0])) }
   if uses(e, "stop", -1) {
     callees.push(
       {
@@ -616,7 +678,6 @@ function needs(e: Ex): UnitNeeds {
     unGlobals: if uses(e, "text", -1) { [{ usType: "ab", usRep: R.s }] } else { [] },
     unTypes: [],
     unCallees: callees,
-    unCopied: bodies,
     unFields: if W.split { ["q"] } else { [] },
     unFlat: if W.flat && listed { ["P[]"] } else { [] },
   }
@@ -624,11 +685,12 @@ function needs(e: Ex): UnitNeeds {
 
 // ── one thing changed ──
 
-const CHANGES = 14
+const CHANGES = 15
 const EDIT = 7
 const ROLE = 11
 const HALTS = 12
-const NOTHING = 13
+const OFFERS = 13
+const NOTHING = 14
 // Which function gives digits, and how many prints there are, in a program that has what `e` asks for.
 function roleFor(e: Ex): i32 {
   return if uses(e, "join", -1) { rnd(2) } else { rnd(3) - 1 }
@@ -645,11 +707,16 @@ function changed(w: Program, e: Ex, what: i32): Program {
   return {
     deletes: w.deletes != flips(0, "walk"),
     bodies: [0, 1, 2].map(
-      (i) => if what == 1 && i == at || !uses(e, "copy", i) { rnd(9) + 9 } else { w.bodies[i] },
+      (i) => if what == 1 && i == at || !copies(e, i) { rnd(9) + 9 } else { w.bodies[i] },
+    ),
+    offered: [0, 1, 2].map(
+      (i) => w.offered[i] != (what == OFFERS && i == at || !copies(e, i) && rnd(2) == 0),
     ),
     split: w.split != (what == 2),
     flat: w.flat != (what == 3 || !listed && rnd(2) == 0),
-    wide: w.wide != flips(4, "wide"),
+    wide: w.wide
+      != (what == 4
+      || !uses(e, "wide", -1) && !uses(e, "copy", 1) && rnd(2) == 0),
     wideCalls: [0, 1, 2].map(
       (i) => w.wideCalls[i] != (what == 5 && i == at || !uses(e, "call", i) && rnd(2) == 0),
     ),
@@ -661,6 +728,7 @@ function changed(w: Program, e: Ex, what: i32): Program {
     halts: w.halts != flips(HALTS, "stop"),
     prints: printsFor(e),
     names: rnd(2) == 0,
+    low: rnd(2) == 0,
     others: rnd(80),
     order: rnd(6),
   }
@@ -677,11 +745,13 @@ function blindKey(store: UnitStore, n: UnitNeeds, what: i32): string {
     unGlobals: n.unGlobals,
     unTypes: n.unTypes,
     unCallees: if what == 5 { [] } else { n.unCallees },
-    unCopied: if what == 1 { [] } else { n.unCopied },
     unFields: if what == 2 { [] } else { n.unFields },
     unFlat: if what == 3 { [] } else { n.unFlat },
   }
+  const offered = store.usOffers
+  if what == 1 || what == OFFERS { store.usOffers = Map() }
   const key = unitKey(store, m)
+  store.usOffers = offered
   if what == ROLE { return key.split("1:I").join("0:") }
   if what == HALTS { return key.split("1:N").join("0:") }
   return if what == 6 { key.split("1:O").join("0:") } else { key }
@@ -712,6 +782,7 @@ it("uses kept code exactly where a fresh build gives the same", () => {
   let stale = 0
   let lost = 0
   const missed: i32[] = []
+  const held = [0, 0, 0]
   for _ in 0 until CHANGES { missed.push(0) }
   for round in 0 until 3000 {
     const e = random(3)
@@ -719,6 +790,7 @@ it("uses kept code exactly where a fresh build gives the same", () => {
     W = {
       deletes: rnd(2) == 0,
       bodies: [rnd(9), rnd(9), rnd(9)],
+      offered: [rnd(4) > 0, rnd(4) > 0, rnd(4) > 0],
       split: rnd(2) == 0,
       flat: rnd(2) == 0,
       wide: rnd(2) == 0,
@@ -731,11 +803,13 @@ it("uses kept code exactly where a fresh build gives the same", () => {
       halts: rnd(2) == 0,
       prints: printsFor(e),
       names: rnd(2) == 0,
+      low: rnd(2) == 0,
       others: rnd(80),
       order: rnd(6),
     }
     open(W)
     const store = unitStoreNew()
+    offers(store)
     const old = unitMake(store, made(e), needs(e))
     if old.kuWhy != "" { expect(shown(e) + old.kuWhy).toEqual("") }
     const oldKeys: string[] = []
@@ -744,6 +818,8 @@ it("uses kept code exactly where a fresh build gives the same", () => {
     const e2 = if what == EDIT { edited(e) } else { e }
     W = changed(W, e2, what)
     open(W)
+    offers(store)
+    const blind = blindKey(store, needs(e2), what)
     const found = unitKept(store, "f", needs(e2))
     const reused = if found == null { "" } else { linked(found) }
     open(W)
@@ -752,13 +828,22 @@ it("uses kept code exactly where a fresh build gives the same", () => {
       const other = random(2)
       unitMake(unitStoreNew(), made(other), needs(other))
     }
-    const now = unitMake(unitStoreNew(), made(e2), needs(e2))
+    const fresh = unitStoreNew()
+    offers(fresh)
+    const now = unitMake(fresh, made(e2), needs(e2))
+    if now.kuWhy != "" { expect(shown(e2) + now.kuWhy).toEqual("") }
+    for name, i in COPIED {
+      if uses(e2, "copy", i)
+        && !now.kuHoles.some((h) => h.hoName == "f" + name) {
+        held[i] = held[i] + 1
+      }
+    }
     if what == NOTHING && found == null { lost = lost + 1 }
     if found != null {
       kept = kept + 1
       if reused != linked(now) || !same(found, now) { stale = stale + 1 }
     }
-    if blindKey(store, needs(e2), what) == oldKeys[what] && !same(old, now) {
+    if blind == oldKeys[what] && !same(old, now) {
       missed[what] = missed[what] + 1
     }
   }
@@ -766,6 +851,7 @@ it("uses kept code exactly where a fresh build gives the same", () => {
   // The key doesn't depend on numbers, on order or on what the function doesn't use.
   expect(lost).toEqual(0)
   expect(kept > 500).toBeTrue()
+  for h in held { expect(h > 20).toBeTrue() }
   // A key blind to any one thing a program can change would use old code.
   for c in 0 until NOTHING { expect(missed[c] > 0).toBeTrue() }
 })
@@ -776,6 +862,7 @@ function basic(prints: i32, role: i32): Program {
   return {
     deletes: false,
     bodies: [0, 0, 0],
+    offered: [false, false, false],
     split: false,
     flat: false,
     wide: false,
@@ -788,6 +875,7 @@ function basic(prints: i32, role: i32): Program {
     halts: false,
     prints,
     names: false,
+    low: false,
     others: 0,
     order: 0,
   }
@@ -875,7 +963,6 @@ function plain(ret: i32, rows: i32[], more: (n: UnitNeeds) => void): UnitNeeds {
     unGlobals: [],
     unTypes: [],
     unCallees: [],
-    unCopied: [],
     unFields: [],
     unFlat: [],
   }

@@ -37,6 +37,7 @@ import {
 import { repNodeAt } from "./emit_rep"
 import { IrFn, OImm, OStr, RCall, SEffect, SLet } from "./ir"
 import { SYNTH_IDX_FAIL, idxFailFn } from "./ir_index_trap"
+import { irLeafForget, irLeafNote } from "./ir_inline"
 import { strViewEqFn } from "./ir_str_view_bytes"
 import { repStoreBack, repStoreHeap } from "./ir_rep_store"
 import {
@@ -50,6 +51,7 @@ import {
   unitModule,
   unitModuleWhy,
   unitOpnds,
+  unitReady,
   unitSession,
   unitTypeEntry,
   unitTypeName,
@@ -263,8 +265,6 @@ export type UnitCallee = {
   ulRet: i32,
   ulNever: boolean,
 }
-// A function whose body the unit holds a copy of, with a digest of the body.
-export type UnitCopied = { uyName: string, uyDigest: string }
 
 // What a unit's bytes depend on, which the producer knows before it has the unit's `IrFn`. The page's
 // table says what each stands for; `unTypes` are the own heap types the code names that no listed
@@ -278,7 +278,6 @@ export type UnitNeeds = {
   unGlobals: UnitStorage[],
   unTypes: string[],
   unCallees: UnitCallee[],
-  unCopied: UnitCopied[],
   unFields: string[],
   unFlat: string[],
 }
@@ -344,23 +343,32 @@ function repText(g: Graph, r: i32): string {
   })
 }
 
+// Makes `store` this module's, at the module's first use of it.
+function storeHere(store: UnitStore) {
+  if store.usIn == unitSession { return }
+  store.usIn = unitSession
+  store.usGraphs = Map()
+  store.usReps = Map()
+  store.usOffers = Map()
+}
+// The number of `s` among the texts `store` has met.
+function textNo(store: UnitStore, s: string): i32 {
+  const no = store.usTexts[s] ?? store.usTexts.length
+  store.usTexts[s] = no
+  return no
+}
+
 // The graph of rep `at`, or of heap type `-2 - at`, numbered among all that `store` has met: two have
 // one number where they are the same.
 function graphNew(store: UnitStore, at: i32): Graph {
   const g: Graph = { grReps: Map(), grTypes: Map(), grWhy: "", grNo: -1 }
   const s = if at < -1 { heapText(g, -2 - at) } else { repText(g, at) }
-  g.grNo = store.usTexts[s] ?? store.usTexts.length
-  store.usTexts[s] = g.grNo
+  g.grNo = textNo(store, s)
   return g
 }
 
 // `graphNew`, once for each in a module.
 function graphOf(store: UnitStore, at: i32): Graph {
-  if store.usIn != unitSession {
-    store.usIn = unitSession
-    store.usGraphs = Map()
-    store.usReps = Map()
-  }
   const had = store.usGraphs[at]
   if had != null { return had }
   const g = graphNew(store, at)
@@ -375,6 +383,7 @@ function graphOf(store: UnitStore, at: i32): Graph {
 // A key's text, and the graphs it names.
 type KeyText = { ktText: string, ktGraphs: Graph[] }
 function keyText(store: UnitStore, n: UnitNeeds): KeyText {
+  storeHere(store)
   const k: KeyText = { ktText: "", ktGraphs: [] }
   const name = (s: string) => { k.ktText = k.ktText + part(s) }
   // Row `of`: a name, then the storage it has.
@@ -403,12 +412,11 @@ function keyText(store: UnitStore, n: UnitNeeds): KeyText {
   for c in n.unCallees {
     name(if c.ulName == text { "I" } else { "" })
     name(if c.ulNever { "N" } else { "" })
+    // A copy of its body brings all that the body depends on.
+    const o = store.usOffers[c.ulName]
+    name(if o == null { "" } else { i32ToStr(o.ofNo) })
+    if o != null { k.ktGraphs.push(...o.ofGraphs) }
     row(c.ulName, [...c.ulParams, c.ulRet])
-  }
-  end()
-  for c in n.unCopied {
-    name(c.uyName)
-    name(c.uyDigest)
   }
   for list in [n.unFields, n.unFlat] {
     end()
@@ -493,7 +501,11 @@ export type UnitStore = {
   // The rep each number stands for.
   usReps: {[i32]: i32},
   usIn: i32,
+  // The module's functions that a caller may hold a copy of (`unitOffer`), by name.
+  usOffers: {[string]: Offer},
 }
+// The number of an offered unit's key, and the graphs the key names.
+type Offer = { ofNo: i32, ofGraphs: Graph[] }
 export function unitStoreNew(): UnitStore {
   return {
     usKept: Map(),
@@ -501,6 +513,7 @@ export function unitStoreNew(): UnitStore {
     usGraphs: Map(),
     usReps: Map(),
     usIn: -1,
+    usOffers: Map(),
   }
 }
 
@@ -541,8 +554,8 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   }
   for at in f.irCopied {
     const name = unitModule().umFuncs[at]
-    if !n.unCopied.some((x) => x.uyName == name) {
-      k.kuWhy = "it copies " + name + ", which is not listed"
+    if !store.usOffers.has(name) {
+      k.kuWhy = "it copies " + name + ", which another store offered"
     }
   }
   for h in p.pcHoles {
@@ -559,6 +572,30 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   }
   if k.kuWhy == "" { store.usKept[f.irName] = k }
   return k
+}
+
+// Offers `f`, wasm function `index`, to the units kept or made after it; answers whether their code may
+// hold a copy of its body. `store` has answered for `f` with needs `n` in this module, and none of the
+// functions `f` calls was offered since: so the body is the same one where its code was kept.
+export function unitOffer(
+  store: UnitStore,
+  f: IrFn,
+  n: UnitNeeds,
+  index: i32,
+): boolean {
+  const t = keyText(store, n)
+  irLeafForget(index)
+  store.usOffers.delete(f.irName)
+  const k = store.usKept[f.irName]
+  if k == null || k.kuIn != unitSession || k.kuKey != t.ktText { return false }
+  if unitModule().umFuncs[index] != f.irName { return false }
+  if !f.irReady && notListed(f, n) != "" { return false }
+  if unitReady(f) != "" || !irLeafNote(index, f) { return false }
+  store.usOffers[f.irName] = {
+    ofNo: textNo(store, t.ktText),
+    ofGraphs: t.ktGraphs,
+  }
+  return true
 }
 
 // ── the module ──────────────────────────────────────────────────────────────
