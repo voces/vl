@@ -311,7 +311,10 @@ fn none_of(req: &Req) -> Out {
 
 /// A failed guest call's fault: a `trap`, whose message is the reason the guest streamed before
 /// trapping when it streamed one.
-fn guest_fault(g: &Guest, e: &Error) -> Fault {
+fn guest_fault(g: &mut Guest, e: &Error) -> Fault {
+    if let Some(why) = crate::failed_index(&mut g.store, Some(g.inst), e) {
+        return Fault(TRAP, why);
+    }
     Fault(TRAP, trap_msg(g.io.as_deref(), e))
 }
 

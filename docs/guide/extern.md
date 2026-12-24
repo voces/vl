@@ -40,6 +40,36 @@ print(nowMillis() > 0) // prints true
 Importing anything from `std:time` declares both clocks, so a JS host that runs the module
 must supply both. `std:random` declares `entropyU64`.
 
+## A function only some hosts have
+
+Every host must supply every extern a module declares. Where a browser has a function that
+`vl run` lacks, such as a progress report, let the shared code take the function as a parameter,
+and give each host an entry file of its own. Only the browser's entry file declares the extern:
+
+```vl
+// file: sim.vl
+export function simulate(steps: i32, report: (done: f64) => void): i32 {
+  let total = 0
+  for i in 0 until steps {
+    total += i
+    report((i + 1) as f64 / steps)
+  }
+  return total
+}
+// file: web.vl
+import { simulate } from "./sim"
+
+extern function progress(done: f64): void
+
+export function run(steps: i32): i32 { return simulate(steps, progress) }
+// file: main.vl
+import { simulate } from "./sim"
+
+print(simulate(4, (done) => print(done)))
+```
+
+`vl build web.vl` imports `progress`, and `vl run main.vl` needs nothing from its host.
+
 ## Types that cross
 
 Parameters and results may be `i32`, `i64`, `f32`, `f64` or `boolean`. A `boolean` crosses as
@@ -162,6 +192,13 @@ list or a record is an opaque reference, and a `boolean` is 0 or 1.
 `as!` cast, sends its reason one byte at a time to `__print_char__`, calls `__trap_flush__` and
 then traps. If your host stubs them out, you see only the engine's `RuntimeError: unreachable`.
 
+**Read `__vl_trap_index__` and `__vl_trap_length__` to see which list index failed.** After a call
+throws, `exports.__vl_trap_length__.value` is the list's length and `exports.__vl_trap_index__.value`
+the index, unless the length is -1, which means no list index failed. Set the length back to -1
+once you have read it, or a later trap of another kind looks like an index. When one instance's
+exports are another's externs, read the pair of the instance whose code failed. A module with no
+list index that can fail exports neither.
+
 A VL module's `export function f(a: i32): void` is a wasm function with no result. So a unit
 built separately can use it to satisfy its own `extern function f(a: i32): void`. You can link
 them either way:
@@ -257,7 +294,9 @@ wasm-merge facade.wasm extern ua.wasm ua ub.wasm ub -o linked.wasm --rename-expo
 ```
 
 After the merge every call is direct and every global access uses the defining unit's global.
-No `extern` import is left.
+No `extern` import is left. Two units that index lists both export `__vl_trap_index__` and
+`__vl_trap_length__`, so the merge needs `--rename-export-conflicts`, and the later unit's pair gets a
+number after its name.
 
 ## Exported records
 
