@@ -1,0 +1,90 @@
+// What the new core refuses in a program's text whatever its types are, and in what its host is given.
+
+import { expect, it } from "std:test"
+import { toString } from "std:fmt"
+import { P, externReset, tokLine } from "../../../compiler/ast"
+import { compileCore } from "../../../compiler/core/program"
+import { forgetTexts, sourcesOf } from "../support/core_program"
+
+function said(src: string): string {
+  forgetTexts()
+  externReset()
+  const r = compileCore(sourcesOf([{ key: "m", src, uses: [] }]), null, false)
+  expect(P.diags.length).toEqual(0)
+  return r.wrong
+    .map(
+      (w) => (if w.tok < 0 { "" } else { toString(tokLine(w.tok)) + " " }) + w.text,
+    )
+    .join("\n")
+}
+
+it("refuses a number that no type holds, once, where it is written", () => {
+  expect(said("const a = 1e400\nprint(a)")).toEqual(
+    "float literal overflows f64",
+  )
+  expect(said("const c = 0x1_0000_0000_0000_0000\nprint(c)").includes("\n")).toEqual(
+    false,
+  )
+  expect(said("print(0xFFFF_FFFF_FFFF_FFFF)")).toEqual("")
+})
+
+it("refuses an extern that no host can provide", () => {
+  expect(
+    said("extern let name: string").includes("cannot cross a host boundary"),
+  ).toEqual(
+    true,
+  )
+  expect(
+    said("extern function f(s: string): i32").includes(
+      "extern `f` takes `string`",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(
+    said("extern function f(): i64\nextern let f: i64").includes(
+      "both as a function and as a variable",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(
+    said("extern function f(): i64\nextern function f(): i32").includes(
+      "elsewhere",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(said("extern function f(): i64\nfunction f(): i64 { return 0 }")).toEqual(
+    "2 `f` is declared `extern` in this module too: rename one",
+  )
+  expect(
+    said("extern const w: i32\nw = 4").includes("cannot reassign `const` w"),
+  ).toEqual(
+    true,
+  )
+})
+
+it(
+  "refuses an export that nothing calls where its body leaves a parameter open",
+  () => {
+    const open = (src: string) => said(src).includes("has no type and nothing in the program calls")
+    expect(open("export function f(x) { return x * 2 }")).toEqual(true)
+    expect(open("export function f(x) { return x }")).toEqual(true)
+    expect(open("export function f(x) { return x }\nprint(f(1))")).toEqual(
+      false,
+    )
+    expect(open("export function f(x) { const m: i64 = x\n return m }")).toEqual(
+      false,
+    )
+    expect(open("export function f(x) { const m: f64 = x\n return x * 2 }")).toEqual(
+      false,
+    )
+    expect(
+      open("export function f(x, s) { const n: i32 = x\n const t: string = s }"),
+    ).toEqual(
+      false,
+    )
+    expect(open("function f(x) { return x * 2 }")).toEqual(false)
+  },
+)

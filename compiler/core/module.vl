@@ -11,6 +11,7 @@ import {
   TypeDecl,
   UnionDecl,
   declGpParamsOf,
+  declHasExportKw,
   i32ToStr,
   nodeAt,
 } from "../ast"
@@ -127,6 +128,7 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
   for m in modules {
     if !isStd(m) { guessRest(run, m, guessed, called) }
   }
+  if modules.length > 0 { checkExports(run, modules) }
   const inOrder: Instance[] = []
   for m in modules {
     const i = starts[m.key]
@@ -445,6 +447,99 @@ function guessRest(
     walkAsked(run)
     noteCalled(run, called, tries)
   })
+}
+
+// Refuses a function that the last of `modules` exports and nothing calls where its body leaves the type of a
+// parameter open: the host calls it, so nothing else can say what it is given.
+function checkExports(run: Run, modules: Module[]) {
+  const called: {[i32]: boolean} = Map()
+  const starts = modules.map((m) => m.start ?? startOf(m))
+  for i in starts.concat(run.all.list) {
+    for c in i.code.calls {
+      const at = run.all.byKey[c.key]
+      const to = if at == null { i.decl } else { run.all.list[at].decl }
+      if to != i.decl { called[to] = true }
+    }
+  }
+  const entry = modules[modules.length - 1]
+  for name, at in entry.tops {
+    if declHasExportKw(at) { checkExport(run, entry, name, name, called) }
+  }
+  for shown, x in entry.exports {
+    const home = run.modules[x.key]
+    if home != null && home.key != entry.key {
+      checkExport(run, home, x.name, shown, called)
+    }
+  }
+}
+
+// The same for function `name` of `home`, exported as `shown`.
+function checkExport(
+  run: Run,
+  home: Module,
+  name: string,
+  shown: string,
+  called: {[i32]: boolean},
+) {
+  const at = home.tops[name] ?? -1
+  const f = if at < 0 { null } else { nodeAt(at) }
+  const sig = answerOf(newWalk(run, startOf(home)), home, name).sig
+  if !(f is FuncDecl) || sig == null || called.has(at) { return }
+  for t, p in sig.params {
+    if t >= 0 || typeOfUses(run, home, name, at, sig, p) != UNASKED { continue }
+    home.faults.push(
+      {
+        what: "export",
+        node: f.fnParams[p],
+        tok: -1,
+        types: [],
+        text: shown + "." + sig.names[p],
+      },
+    )
+  }
+}
+
+// The type that the body of function `name` of `home` gives its parameter `p`: of the guesses that it
+// takes, the one that all the others convert to. `UNASKED` where there is none, and `NEVER` where the
+// body takes no guess, which says nothing: what it takes may be a list or a record.
+function typeOfUses(
+  run: Run,
+  home: Module,
+  name: string,
+  node: i32,
+  sig: Signature,
+  p: i32,
+): i32 {
+  const right: i32[] = []
+  for g in GUESSES {
+    // The others stay open, so that only this one is asked about.
+    const given = sig.params.map((t) => if t < 0 { NEVER } else { t })
+    given[p] = g
+    const i = instanceOf(
+      run.ts,
+      run.all,
+      home,
+      name,
+      node,
+      given,
+      sig.result,
+      -1,
+      false,
+    )
+    walkAsked(run)
+    if calledFrom(run.all, [i]).every((c) => c.faults.length == 0) {
+      right.push(g)
+    }
+  }
+  if right.length == 0 { return NEVER }
+  return right.find((g) => right.every((o) => widens(o, g))) ?? UNASKED
+}
+
+// Whether every number of type `from` is one of type `to`.
+function widens(from: i32, to: i32): boolean {
+  return from == to
+    || to == F64 && (from == I32 || from == F32)
+    || to == I64 && from == I32
 }
 
 // Notes the functions of `from`, and those that they call.

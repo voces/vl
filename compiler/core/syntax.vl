@@ -1,0 +1,113 @@
+// What a module's text says that is wrong whatever its types are, names aside (names.vl): a number
+// that no type holds, and an `extern` that no host can provide.
+
+import {
+  NumLit,
+  externDecls,
+  externGlobalDecls,
+  externGlobals,
+  externLinks,
+  nodeAt,
+} from "../ast"
+import { cexOfLexeme, cexPatFits } from "../const_exact"
+import { f64LitOverflows } from "../emit_bignum"
+import { Wrong } from "./record"
+
+// The numbers among the nodes `from` to `to` that no type holds.
+export function wrongNumbers(from: i32, to: i32): Wrong[] {
+  const out: Wrong[] = []
+  for ix in from to to {
+    const n = nodeAt(ix)
+    if !(n is NumLit) { continue }
+    if f64LitOverflows(n.numText) {
+      out.push({ node: ix, tok: -1, text: "float literal overflows f64" })
+      continue
+    }
+    const v = cexOfLexeme(n.numText)
+    if v.cxPat && !cexPatFits(v, 64) {
+      out.push(
+        {
+          node: ix,
+          tok: -1,
+          text: n.numText
+            + " does not fit a 64-bit destination: its digits are a bit pattern, and 64 bits is the widest that VL has",
+        },
+      )
+    }
+  }
+  return out
+}
+
+const SCALARS = ["i32", "i64", "f32", "f64", "boolean"]
+
+// What is wrong with the `extern`s of the program. One name is one import of the whole program, so
+// every declaration of it has to agree with the first.
+export function wrongExterns(): Wrong[] {
+  const out: Wrong[] = []
+  const links = externLinks()
+  const add = (tok: i32, text: string) => { out.push({ node: -1, tok, text }) }
+  const taken: {[string]: boolean} = Map()
+  for f in links {
+    taken[f.imp] = true
+    for t in f.parTys {
+      if t == "void" {
+        add(
+          f.tokIx,
+          "extern `\{f.imp}` takes `void`, which is not a value: only an extern's return type may be `void`",
+        )
+      } else if !SCALARS.includes(t) {
+        add(f.tokIx, crossing("extern `\{f.imp}` takes `\{t}`"))
+      }
+    }
+    if f.ret != ""
+      && f.ret != "void"
+      && f.ret != "never"
+      && !SCALARS.includes(f.ret) {
+      add(f.tokIx, crossing("extern `\{f.imp}` returns `\{f.ret}`"))
+    }
+  }
+  for d in externDecls() {
+    if d.ret == "" {
+      add(
+        d.tokIx,
+        "extern `\{d.imp}` has no return type, and no body to infer one from; write `: void` for one that returns nothing",
+      )
+    } else if links[d.link].ret != "" && links[d.link].sig != d.sig {
+      add(d.tokIx, apart(d.imp, d.sig, links[d.link].sig))
+    }
+  }
+  for g in externGlobalDecls() {
+    const first = externGlobals()[g.link]
+    if g.ty != "" && !SCALARS.includes(g.ty) {
+      add(
+        g.tokIx,
+        "extern `\{g.imp}` is typed `\{g.ty}`, which cannot cross a host boundary: an imported variable holds an i32, i64, f32, f64 or boolean",
+      )
+    }
+    if first.ty != g.ty || first.isMut != g.isMut {
+      add(
+        g.tokIx,
+        apart(g.imp, kindOf(g.isMut, g.ty), kindOf(first.isMut, first.ty)),
+      )
+    }
+    if taken.has(g.imp) {
+      add(
+        g.tokIx,
+        "extern `\{g.imp}` is declared both as a function and as a variable: one name is one host import",
+      )
+    }
+  }
+  return out
+}
+
+function crossing(what: string): string {
+  return "\{what}, which cannot cross a host boundary: an extern carries i32, i64, f32, f64 and boolean only; pass bytes as a `Buf`'s `base` and `length`, and read them through the module's exported `memory`"
+}
+
+function apart(name: string, here: string, there: string): string {
+  return "extern `\{name}` is declared `\{here}` here and `\{there}` elsewhere: one name is one host import, so every declaration of it must agree"
+}
+
+function kindOf(changes: i32, ty: string): string {
+  return if changes == 1 { "let: " + ty } else { "const: " + ty }
+}
