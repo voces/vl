@@ -1,8 +1,29 @@
 // A unit's code kept from one module to the next (docs/architecture/ir-unit.md). Kept code names what
 // it refers to and holds no index; its key holds everything its bytes depend on. A module is put
 // together from kept code alone, so its bytes don't show which units it lowered itself.
+import { mapSetFnOf } from "./emit_bytes"
+import { mapRowShape, mapShapeRow } from "./map_shapes"
+import {
+  KEY_OP_HASH,
+  KEY_OP_PROBE,
+  KEY_OP_RESIZE,
+  KEY_OP_SAME,
+  gEqRepFn,
+  gEqRepKey,
+  gEqRepL,
+  gEqRepMem,
+  gEqRepR,
+  gKeyHelpArg,
+  gKeyHelpFn,
+  gKeyHelpOp,
+  helpEqRepFnMode,
+  helpKeyFn,
+} from "./ir_eq"
 import { i32ToStr } from "./ast"
 import {
+  HELP_MAP_COMPACT,
+  HELP_MAP_OP,
+  MAP_OP_ROWS,
   SYNTH_EMPTY_BACKING,
   SYNTH_FMT_SCRATCH,
   SYNTH_SITE_BUF,
@@ -17,6 +38,13 @@ import {
   helpF64RemFn,
   helpListCopyFn,
   helpListGrowFn,
+  helpMapCompactFn,
+  helpMapOpFn,
+  helpMapProbeFn,
+  helpMapProbeI32Fn,
+  helpMapResizeFn,
+  helpMapResizeIntFn,
+  helpMapResyncFn,
   helpStrBytesFn,
   helpStrConcatFn,
   helpStrEqFn,
@@ -34,12 +62,20 @@ import {
   synthSitePairIdx,
   synthStrIdx,
 } from "./emit_state"
-import { repNodeAt } from "./emit_rep"
-import { IrFn, OImm, OStr, RCall, SEffect, SLet, UnitUnder } from "./ir"
+import { repCount, repNodeAt } from "./emit_rep"
+import { IrFn, MAP_OP_VALS, OImm, OStr, RCall, SEffect, SLet } from "./ir"
+import { UnitUnder } from "./ir"
 import { SYNTH_IDX_FAIL, idxFailFn } from "./ir_index_trap"
 import { irLeafAt, irLeafForget, irLeafNote } from "./ir_inline"
 import { strViewEqFn } from "./ir_str_view_bytes"
-import { repStoreBack, repStoreHeap } from "./ir_rep_store"
+import {
+  repKeyAt,
+  repKeyBack,
+  repKeyCount,
+  repMapAt,
+  repStoreBack,
+  repStoreHeap,
+} from "./ir_rep_store"
 import {
   PRINTS,
   RuntimeType,
@@ -85,10 +121,10 @@ import {
 // one has that index, so it can be asked for again. Asking may mint a helper, a global or a runtime
 // type; one no code names is left out of the module.
 
-// A name's first letter says what it is: `f` an own function, `h` a shared helper, `g` one that grows a
-// list, `c` one that copies its block; `t` an own type, `r` a runtime's; `i` the module's
-// `toStringI64Into`; `o` an own global, `s` a text,
-// `b` and `e` an append's buffer and frontier, `d` the digits' scratch, `n` a type's empty block.
+// A name's first letter says what it is. A function: `f` an own one, `i` the module's `toStringI64Into`,
+// `h` a shared helper; one that `g` grows a list, `c` copies its block, `q` compares two values, `k` serves
+// a map's keys, `w` stores into a map, `p` compacts it, `m` does its other operations. A type: `t` an own
+// one, `r` a runtime's. A global (`globalName`): `o` an own one, else one that code asked for.
 
 const RUNTIME: RuntimeType[] = [
   "string",
@@ -96,6 +132,17 @@ const RUNTIME: RuntimeType[] = [
   "closure",
   "u8[]",
   "u8[] bytes",
+  "i8[]",
+  "i8[] bytes",
+  "i16[]",
+  "i16[] bytes",
+  "u16[]",
+  "u16[] bytes",
+  "i32[]",
+  "i32[] numbers",
+  "i64[] numbers",
+  "string[]",
+  "string[] strings",
 ]
 
 // The shared helpers that serve every module alike.
@@ -117,12 +164,23 @@ const FIXED: FixedHelper[] = [
   { fhName: "utf8_dec", fhAsk: helpUtf8DecFn },
   { fhName: "utf8_enc", fhAsk: helpUtf8EncFn },
   { fhName: "utf8_cplen", fhAsk: helpUtf8CpLenFn },
+  { fhName: "map_probe", fhAsk: helpMapProbeFn },
+  { fhName: "map_resize", fhAsk: helpMapResizeFn },
+  {
+    fhName: "map_probe_i32",
+    fhAsk: helpMapProbeI32Fn,
+  },
+  {
+    fhName: "map_resize_i32",
+    fhAsk: helpMapResizeIntFn,
+  },
+  { fhName: "map_resync", fhAsk: helpMapResyncFn },
 ]
 
 // `s` with its length first, so that a run of them reads one way only.
-function part(s: string): string { return i32ToStr(s.length) + ":" + s }
+export function part(s: string): string { return i32ToStr(s.length) + ":" + s }
 
-function typeName(ix: i32): string {
+export function typeName(ix: i32): string {
   const own = unitTypeName(ix)
   if own != "" { return "t" + own }
   for w in RUNTIME {
@@ -140,40 +198,172 @@ function typeAsk(name: string): i32 {
   return -1
 }
 
+// The part of `s` that `part` wrote at `at`, and where it ends.
+type Part = { ptText: string, ptEnd: i32 }
+function partAt(s: string, from: i32): Part {
+  let at = from
+  let n = 0
+  while s[at] != ':' {
+    n = n * 10 + (s[at] - '0')
+    at = at + 1
+  }
+  return { ptText: s.slice(at + 1, at + 1 + n), ptEnd: at + 1 + n }
+}
+
+// Rep `r` by its content: its heap types by name, and all it holds.
+export function repName(r: i32): string {
+  const g: Graph = {
+    grReps: Map(),
+    grTypes: Map(),
+    grWhy: "",
+    grNo: -1,
+    grNamed: true,
+  }
+  const s = repText(g, r)
+  return if g.grWhy == "" { s } else { "" }
+}
+
+// The module's reps by name. Two of one name are stored alike, so either will do.
+function repsNamed(): {[string]: i32} {
+  const out: {[string]: i32} = Map()
+  for i in 0 until repCount() { out[repName(i)] = i }
+  return out
+}
+
+// The parts `a` after `head`, or "" where one is.
+function parts(head: string, a: string[]): string {
+  let out = head
+  for s in a {
+    if s == "" { return "" }
+    out = out + part(s)
+  }
+  return out
+}
+
 function helperName(ix: i32): string {
   for h in FIXED {
     if h.fhAsk() == ix { return "h" + h.fhName }
   }
   for l, i in gGrowLTy {
-    const of = part(typeName(l)) + typeName(gGrowATy[i])
-    if helpListGrowFn(l, gGrowATy[i]) == ix { return "g" + of }
-    if helpListCopyFn(l, gGrowATy[i]) == ix { return "c" + of }
+    const of = [typeName(l), typeName(gGrowATy[i])]
+    if helpListGrowFn(l, gGrowATy[i]) == ix { return parts("g", of) }
+    if helpListCopyFn(l, gGrowATy[i]) == ix { return parts("c", of) }
+  }
+  for f, i in gEqRepFn {
+    if f == ix {
+      const mode = (if gEqRepKey[i] { "k" } else { "-" })
+        + (if gEqRepMem[i] { "m" } else { "-" })
+      return parts("q", [mode, repName(gEqRepL[i]), repName(gEqRepR[i])])
+    }
+  }
+  for f, i in gKeyHelpFn {
+    if f == ix {
+      const op = gKeyHelpOp[i]
+      const arg = gKeyHelpArg[i]
+      const of = if keyOpOnKind(op) { [i32ToStr(arg)] } else if keyOpOnRep(op) { [repName(arg)] } else { [repName(repKeyAt(arg)), typeName(repKeyBack(arg))] }
+      return parts("k" + i32ToStr(op) + ".", of)
+    }
+  }
+  const at = ix - unitModule().umFuncs.length
+  if at < 0 || at >= gTailFnRows.length { return "" }
+  const row = gTailFnRows[at]
+  if row < TAIL_HELP { return parts("w", [shapeName(mapRowShape(row))]) }
+  const kind = row - TAIL_HELP
+  if kind >= HELP_MAP_OP
+    && kind < HELP_MAP_OP + (MAP_OP_VALS + 1) * MAP_OP_ROWS {
+    const op = (kind - HELP_MAP_OP) / MAP_OP_ROWS
+    return parts(
+      "m" + i32ToStr(op) + ".",
+      [shapeName(mapRowShape((kind - HELP_MAP_OP) % MAP_OP_ROWS))],
+    )
+  }
+  if kind >= HELP_MAP_COMPACT && kind < HELP_MAP_OP {
+    return parts("p", [shapeName(mapRowShape(kind - HELP_MAP_COMPACT))])
   }
   return ""
 }
 
-function helperAsk(name: string): i32 {
+// Whether map key helper `op` is over a kind of number, or over a rep; else it is over a noted key.
+function keyOpOnKind(op: i32): boolean {
+  return op != KEY_OP_PROBE && op != KEY_OP_RESIZE && !keyOpOnRep(op)
+}
+function keyOpOnRep(op: i32): boolean {
+  return op == KEY_OP_HASH || op == KEY_OP_SAME
+}
+
+// A map shape by its heap type, and the shape of the one named `name`, or -1.
+function shapeName(shape: i32): string {
+  const t = repMapAt(shape)
+  return if t == null { "" } else { typeName(t.mapTy) }
+}
+function shapeAsk(name: string): i32 {
+  let slot = 0
+  while shapeName(slot) != "" {
+    if shapeName(slot) == name { return slot }
+    slot = slot + 1
+  }
+  return -1
+}
+
+// The index of helper `name`, where the module's reps are `reps` by name (`repsNamed`), or -1.
+function helperAsk(name: string, reps: {[string]: i32}): i32 {
   for h in FIXED {
     if name == "h" + h.fhName { return h.fhAsk() }
   }
-  if name[0] != 'g' && name[0] != 'c' { return -1 }
-  // The list's name, by its length, then its backing's.
-  let at = 1
-  let n = 0
-  while name[at] != ':' {
-    n = n * 10 + (name[at] - '0')
-    at = at + 1
+  const kind = name[0]
+  if kind == 'g' || kind == 'c' {
+    const l = partAt(name, 1)
+    const wrap = typeAsk(l.ptText)
+    const back = typeAsk(partAt(name, l.ptEnd).ptText)
+    if wrap < 0 || back < 0 { return -1 }
+    return if kind == 'g' { helpListGrowFn(wrap, back) } else { helpListCopyFn(wrap, back) }
   }
-  const l = typeAsk(name.slice(at + 1, at + 1 + n))
-  const b = typeAsk(name.slice(at + 1 + n, name.length))
-  if l < 0 || b < 0 { return -1 }
-  return if name[0] == 'g' { helpListGrowFn(l, b) } else { helpListCopyFn(l, b) }
+  if kind == 'q' {
+    const mode = partAt(name, 1)
+    const l = partAt(name, mode.ptEnd)
+    const a = reps[l.ptText] ?? -1
+    const b = reps[partAt(name, l.ptEnd).ptText] ?? -1
+    if a < 0 || b < 0 { return -1 }
+    return helpEqRepFnMode(a, b, mode.ptText[0] == 'k', mode.ptText[1] == 'm')
+  }
+  if kind == 'w' || kind == 'p' {
+    const shape = shapeAsk(partAt(name, 1).ptText)
+    if shape < 0 { return -1 }
+    return if kind == 'w' { mapSetFnOf(shape) } else { helpMapCompactFn(mapShapeRow(shape)) }
+  }
+  if kind != 'k' && kind != 'm' { return -1 }
+  // An operation's one digit, then what it is over.
+  const op = name[1] - '0'
+  const of = partAt(name, 3)
+  if kind == 'm' {
+    const shape = shapeAsk(of.ptText)
+    return if shape < 0 { -1 } else { helpMapOpFn(op, mapShapeRow(shape)) }
+  }
+  if keyOpOnKind(op) { return helpKeyFn(op, partNumber(of.ptText)) }
+  if keyOpOnRep(op) {
+    const r = reps[of.ptText] ?? -1
+    return if r < 0 { -1 } else { helpKeyFn(op, r) }
+  }
+  const back = typeAsk(partAt(name, of.ptEnd).ptText)
+  for i in 0 until repKeyCount() {
+    if repName(repKeyAt(i)) == of.ptText && repKeyBack(i) == back {
+      return helpKeyFn(op, i)
+    }
+  }
+  return -1
+}
+
+function partNumber(s: string): i32 {
+  let n = 0
+  for i in 0 until s.length { n = n * 10 + (s[i] - '0') }
+  return n
 }
 
 // The globals a failing index leaves its index and length in, by which a module exports them.
 const INDEX_FAIL = ["__vl_trap_index__", "__vl_trap_length__"]
 
-// The name of the global that code asked for as the module's `i`th.
+// The name of the global that code asked for as the module's `i`th: `s` a text, `b` and `e` an append's
+// buffer and frontier, `d` the digits' scratch, `n` a type's empty block.
 function globalName(i: i32): string {
   const arg = gSynthArg[i]
   return match gSynthKind[i] {
@@ -271,9 +461,9 @@ export type UnitCallee = {
 // storage is held on.
 export type UnitNeeds = {
   unDigest: string,
-  unMapDeletes: boolean,
   unParams: i32[],
   unRet: i32,
+  unMapDeletes: boolean,
   unStorage: UnitStorage[],
   unGlobals: UnitStorage[],
   unTypes: string[],
@@ -289,6 +479,8 @@ type Graph = {
   grTypes: {[string]: boolean},
   grWhy: string,
   grNo: i32,
+  // Whether a heap type is only named.
+  grNamed: boolean,
 }
 
 // Heap type `ix` by name, and at its first mention its entry: a name comes from a declaration, and
@@ -298,7 +490,9 @@ function heapText(g: Graph, ix: i32): string {
   const name = typeName(ix)
   if name == "" { g.grWhy = "a listed storage is on a heap type with no name" }
   let s = part(name)
-  if name == "" || name[0] != 't' || g.grTypes.has(name) { return s }
+  if g.grNamed || name == "" || name[0] != 't' || g.grTypes.has(name) {
+    return s
+  }
   g.grTypes[name] = true
   const p: Piece = { pcBytes: [], pcHoles: [] }
   if !typePiece(unitTypeEntry(ix), p) {
@@ -338,7 +532,7 @@ function repText(g: Graph, r: i32): string {
     RClosure => "closure" + (if n.rcVoid { "void" } else { all([n.rcRet]) }) + all(n.rcParams)
     RNullable => "null" + i32ToStr(n.rnDisc) + all([n.rnInner])
     RUnsup => "none" + part(n.ruReason)
-    RNoValue => "never"
+    RNoValue => if n.nvNever { "never" } else { "void" }
     RRaw => "raw" + heapText(g, n.rwHeap) + (if n.rwNull { "?" } else { "" })
   })
 }
@@ -361,7 +555,13 @@ function textNo(store: UnitStore, s: string): i32 {
 // The graph of rep `at`, or of heap type `-2 - at`, numbered among all that `store` has met: two have
 // one number where they are the same.
 function graphNew(store: UnitStore, at: i32): Graph {
-  const g: Graph = { grReps: Map(), grTypes: Map(), grWhy: "", grNo: -1 }
+  const g: Graph = {
+    grReps: Map(),
+    grTypes: Map(),
+    grWhy: "",
+    grNo: -1,
+    grNamed: false,
+  }
   const s = if at < -1 { heapText(g, -2 - at) } else { repText(g, at) }
   g.grNo = textNo(store, s)
   return g
@@ -445,6 +645,9 @@ export function unitKey(store: UnitStore, n: UnitNeeds): string {
 // no rep but these and their parts.
 function notListed(f: IrFn, n: UnitNeeds): string {
   const m = unitModule()
+  if n.unMapDeletes && !m.umMapDeletes {
+    return "it says the program deletes from a map and the module that it does not"
+  }
   const known: {[i32]: boolean} = Map()
   known[noValueRep()] = true
   for x in n.unStorage { known[x.usRep] = true }
@@ -469,7 +672,7 @@ function notListed(f: IrFn, n: UnitNeeds): string {
     const r = if x is SLet { x.lRhs } else if x is SEffect { x.efRhs } else { null }
     if r is RCall {
       const as = (c: UnitCallee) => c.ulName == m.umFuncs[r.caCallee] && c.ulNever == r.caNever
-      if !n.unCallees.some(as) {
+      if r.caCallee >= m.umFuncs.length || !n.unCallees.some(as) {
         return "node " + i32ToStr(i) + " calls a function not as it is listed"
       }
     }
@@ -791,10 +994,14 @@ export function unitLinkRest(l: UnitLink): UnitRest {
       linkMiss(l, "one storage for a type: it changed after a key was made")
     }
   }
+  let reps: {[string]: i32} = Map()
   while l.ukWhy == "" && out.urHelpers.length < l.ukHelps.akOrder.length {
     const name = l.ukHelps.akOrder[out.urHelpers.length]
-    const ix = helperAsk(name)
-    const h = if ix < 0 { null } else { unitHelper(gTailFnRows[ix - unitModule().umFuncs.length] - TAIL_HELP) }
+    if reps.length == 0 && (name[0] == 'q' || name[0] == 'k') {
+      reps = repsNamed()
+    }
+    const ix = helperAsk(name, reps)
+    const h = if ix < 0 { null } else { unitHelper(gTailFnRows[ix - unitModule().umFuncs.length]) }
     const refs: WasmRef[] = []
     const sig: Piece = { pcBytes: [], pcHoles: [] }
     const code: Piece = { pcBytes: [], pcHoles: [] }
