@@ -11,7 +11,9 @@ import {
   Program,
   TypeDecl,
   UnionDecl,
+  declBoundOf,
   declGpParamsOf,
+  fnTpBoundOf,
   i32ToStr,
   nodeAt,
 } from "../ast"
@@ -47,8 +49,9 @@ import {
   Types,
   UNASKED,
 } from "./table"
-import { expr } from "./exprs"
+import { armType, expr } from "./exprs"
 import { statement, walkInstance } from "./stmts"
+import { signatureAt } from "./generics"
 import { faceOf, reuse, reuseModule } from "./reuse"
 import { checkShared } from "./overloads"
 import { answerOf, cellBinding, constantCell, keyOf, takes } from "./tops"
@@ -74,6 +77,7 @@ export function newRun(ts: Types, before: Run | null): Run {
     opens: Map(),
     statement,
     expr,
+    meet: armType,
     walk: (_i) => {},
     before,
     edition: if before == null { 0 } else { ts.editions },
@@ -231,20 +235,45 @@ function checkDefaults(run: Run, m: Module, start: Instance) {
   })
 }
 
-// Refuses a start that calls what uses a variable of `m` above its declaration.
+// Refuses a start that reads a variable which may have no value yet, or calls what does.
 function checkOrder(run: Run, m: Module, start: Instance) {
-  // The variables with no value yet, and of each whether it is not declared either.
+  // The variables above whose declaration the start still is, and by its key, each as `unset` names it.
   const late: {[string]: boolean} = Map()
-  for c in m.cells { late[c.key] = true }
+  const slots: {[string]: i32} = Map()
+  // The variables that the modules before it left with no value.
+  const left: {[string]: boolean} = Map()
+  for _key, b in run.modules {
+    for key in b.left.keys() { left[key] = true }
+  }
+  for c in m.cells {
+    late[c.key] = true
+    slots[c.key] = -2 - c.decl
+  }
   for _name, a in m.answers {
     const k = a.known
     if k != null && k.tree == null { late[keyOf(a)] = true }
   }
-  const seen: {[string]: boolean} = Map()
+  let seen: {[string]: boolean} = Map()
+  let unset: i32[] = []
   for e in start.events {
-    if e.does == "write" { late.delete(e.key) }
-    if e.does == "declare" { late[e.key] = false }
-    if e.does != "call" || late.length == 0 { continue }
+    if e.does == "write" || e.does == "declare" { late.delete(e.key) }
+    if e.does == "end" {
+      for c in m.cells {
+        if e.unset.includes(-2 - c.decl) { m.left[c.key] = true }
+      }
+    }
+    if e.does == "read" && left.has(e.key) {
+      m.faults.push(tooEarly(e.node))
+      return
+    }
+    if e.does != "call" || late.length + e.unset.length + left.length == 0 {
+      continue
+    }
+    // A value given in an arm that ends is no value after it.
+    if e.unset !== unset {
+      unset = e.unset
+      seen = Map()
+    }
     const todo = [e.key]
     while todo.length > 0 {
       const key = todo.pop() ?? ""
@@ -253,21 +282,25 @@ function checkOrder(run: Run, m: Module, start: Instance) {
       seen[key] = true
       for x in run.all.list[at].events {
         if x.does == "call" { todo.push(x.key) }
-        const early = late[x.key]
-        if early != null && (x.does == "read" || x.does == "write" && early) {
-          m.faults.push(
-            {
-              what: "unbuilt",
-              node: e.node,
-              tok: -1,
-              types: [],
-              text: "a use of a variable before its value",
-            },
-          )
+        const early = late.has(x.key)
+        if (x.does == "read" || x.does == "write") && early
+          || x.does == "read"
+            && (left.has(x.key) || unset.includes(slots[x.key] ?? 0)) {
+          m.faults.push(tooEarly(e.node))
           return
         }
       }
     }
+  }
+}
+
+function tooEarly(node: i32): Fault {
+  return {
+    what: "unbuilt",
+    node,
+    tok: -1,
+    types: [],
+    text: "a use of a variable before its value",
   }
 }
 
@@ -307,6 +340,8 @@ function declared(run: Run, s: Source): Module {
   }
   for name, d in m.names.decls {
     if m.imports.has(name) { continue }
+    // A bound with a method in it is no type.
+    if declBoundOf(d.declAt) >= 0 { continue }
     const problems: Problem[] = []
     typeOfDecl(
       run.ts,
@@ -418,10 +453,10 @@ function statementsOf(m: Module): i32[] {
 function walkRest(run: Run, m: Module): Instance[] {
   const out: Instance[] = []
   const loose = m.cells.some((c) => c.open && !isFixed(c.decl))
-  eachFunction(run, m, (sig, at, _node) => {
+  eachFunction(run, m, (sig, at, node) => {
     // What a function stores whatever it is called with counts for the variables too.
-    const whole = sig.params.every((t) => t >= 0)
-    if !whole && !loose { return }
+    const whole = isWhole(sig)
+    if !whole && (!loose || hasBound(node)) { return }
     const i = at(NEVER)
     if whole { out.push(i) }
     walkAsked(run)
@@ -444,12 +479,27 @@ function guessRest(
   called: {[i32]: boolean},
 ) {
   eachFunction(run, m, (sig, at, node) => {
-    if called.has(node) || !sig.params.some((t) => t < 0) { return }
+    // A bound says what its body may do, and none of the guesses has that.
+    if called.has(node) || isWhole(sig) || hasBound(node) { return }
     const tries = GUESSES.concat([listOf(run.ts, I32, false)]).map(at)
     guessed.push(tries)
     walkAsked(run)
     noteCalled(run, called, tries)
   })
+}
+
+// Whether the types that `sig` writes are all that a walk of its function needs.
+function isWhole(sig: Signature): boolean {
+  return sig.holes == null && sig.params.every((t) => t >= 0)
+}
+
+// Whether a type parameter of function `node` has a bound.
+function hasBound(node: i32): boolean {
+  const d = nodeAt(node)
+  return d is FuncDecl
+    && d.fnTyParams
+    .mapIndexed((_n, k) => fnTpBoundOf(node, k))
+    .some((b) => b >= 0)
 }
 
 // Notes the functions of `from`, and those that they call.
@@ -470,21 +520,23 @@ function eachFunction(
     if !(d is FuncDecl) || m.tops[d.fnName] != s { continue }
     const sig = answerOf(w, m, d.fnName).sig
     if sig == null { continue }
-    visit(
-      sig,
-      (g) => instanceOf(
+    const at = (g: i32) => {
+      const args = d.fnTyParams.map((_n) => g)
+      const own = if args.length == 0 { sig } else { signatureAt(w, answerOf(w, m, d.fnName), args, s) ?? sig }
+      return instanceOf(
         run.ts,
         run.all,
         m,
         d.fnName,
         s,
-        sig.params.map((t) => if t < 0 { g } else { t }),
-        sig.result,
+        own.params.map((t) => if t < 0 { g } else { t }),
+        args,
+        own.result,
         -1,
         false,
-      ),
-      s,
-    )
+      )
+    }
+    visit(sig, at, s)
   }
 }
 

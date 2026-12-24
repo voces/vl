@@ -4,6 +4,8 @@
 import {
   IrFn,
   IrNode,
+  MAP_OP_CLEAR,
+  MAP_OP_DELETE,
   OImm,
   OStr,
   OVar,
@@ -24,6 +26,11 @@ import {
   RListSlice,
   RMakeList,
   RMakeRec,
+  RMapEntryRead,
+  RMapHelperOp,
+  RMapNew,
+  RMapOp,
+  RMapSet,
   RNumIntr,
   RPrimOp,
   RPrint,
@@ -69,6 +76,7 @@ import {
   unitNew,
   unitOpnds,
   unitType,
+  unitTypeName,
   unitTypeSet,
   unitsOpen,
 } from "../ir_unit"
@@ -85,19 +93,23 @@ import {
   unitOffer,
   unitStoreNew,
 } from "../ir_unit_store"
-import { RLayouts, RList, RPrim, RRecord, RepNode } from "../rep_node"
-import { repStoreHeap, repStoreNote } from "../ir_rep_store"
+import { RLayouts, RList, RMap, RPrim, RRecord, RepNode } from "../rep_node"
+import { eqRepElem } from "../ir_eq"
+import { repMapSlot, repStoreHeap, repStoreNote } from "../ir_rep_store"
+import { unitMap, unitMapType } from "../ir_unit_map"
 import { putSleb, putUleb } from "../wasm_names"
 import { join as joinText, startsWith } from "std:str"
-import { indexOf, mapIndexed } from "std:array"
+import { indexOf, mapIndexed, some } from "std:array"
 import { atRep, newSteps, placeSteps } from "./retag"
 import { PartOp, Way, partFunction } from "./parts"
 import { ownOf } from "./fits"
-import { heldAt } from "./types"
+import { addReads } from "./map_steps"
+import { heldAt, listOf } from "./types"
 import { Code, Global, NO_END, TRAP_END } from "./code"
 import { INTO_TEXT } from "./std_calls"
 import { helpNumFailFn } from "../emit_state"
 import { TRAP_FLUSH } from "../trap_flush"
+import { smallRange } from "./lists"
 import { Instance } from "./record"
 import { Run, isNum, numKind } from "./values"
 import { shapeOf, structure, typeKey } from "./shapes"
@@ -108,6 +120,7 @@ import {
   I32,
   I64,
   NEVER,
+  NOTHING,
   TypeNode,
   Types,
   VOID,
@@ -158,9 +171,23 @@ type Build = {
   several: {[i32]: boolean},
   // By rep: the reps of a list's elements or a record's fields.
   kids: {[i32]: i32[]},
+  // What is still to be written of the types made so far, and the maps among them, each with the lists
+  // that its storage is of.
+  later: Entry[],
+  maps: MapLists[],
+  minting: boolean,
+  // By a map's rep: its keys' list. Whether the program deletes from a map.
+  keyLists: {[i32]: i32},
+  deletes: boolean,
   // The functions that read or write a part of one of those, in the order they are met.
   parts: {[string]: Part},
 }
+
+// A map's rep, and those of the lists of its keys and of its values, -1 for a set's.
+type MapLists = { own: i32, keys: i32, vals: i32 }
+
+// Heap type `heap`, still without its entry: a record of `parts`, or a list's array of the one part.
+type Entry = { heap: i32, parts: i32[], isArray: boolean }
 
 type Part = { rec: i32, name: string, field: i32, partOp: PartOp }
 
@@ -256,6 +283,7 @@ export function buildProgram(
   const names = imports.map((h) => HOSTS[h])
   for f in all { names.push(f.key) }
   for key, _p in parts { names.push(key) }
+  const deletes = all.some((f) => f.code.stmts.some(isDelete))
   unitsOpen(
     {
       umImports: imports.length,
@@ -263,7 +291,7 @@ export function buildProgram(
       umGlobals: kept.map((g) => g.key),
       umSlots: [],
       umIntText: intoText,
-      umMapDeletes: false,
+      umMapDeletes: deletes,
       umOptimized: false,
     },
   )
@@ -283,6 +311,11 @@ export function buildProgram(
     missing: "",
     several: Map(),
     kids: Map(),
+    later: [],
+    maps: [],
+    minting: false,
+    keyLists: Map(),
+    deletes,
     parts,
   }
   const store = unitStoreNew()
@@ -301,7 +334,7 @@ export function buildProgram(
     return ""
   }
   for key, x in parts {
-    const why = add(key, false, [], () => partOf(p, key, x))
+    const why = add(key, true, [], () => partOf(p, key, x))
     if why != "" { return { why, bytes: [] } }
   }
   for f in calleesFirst(run, all) {
@@ -320,6 +353,13 @@ export function buildProgram(
   return fileOf(p, starts, all, imports, kept, unitLinkOpen(store), units)
 }
 
+// Whether `n` deletes from a map, or empties one: a walk under way has to find its place again.
+function isDelete(n: IrNode): boolean {
+  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+  return r is RMapHelperOp
+    && (r.hoOp == MAP_OP_DELETE || r.hoOp == MAP_OP_CLEAR)
+}
+
 // ── one function ────────────────────────────────────────────────────────────
 
 function repOf(p: Build, t: i32): i32 {
@@ -335,12 +375,52 @@ function repOf(p: Build, t: i32): i32 {
 function minted(p: Build, r: i32): i32 {
   const had = p.minted[r]
   if had != null { return had }
-  const n = repAt(p.layouts, r)
+  const inner = p.minting
+  p.minting = true
+  const own = made(p, r, repAt(p.layouts, r))
+  if !inner {
+    p.minting = false
+    writeTypes(p)
+  }
+  return own
+}
+
+// Writes the types that `minted` made: a type may hold itself, so its parts are all made before.
+function writeTypes(p: Build) {
+  for m in p.maps {
+    const heap = unitMapType(m.own, m.keys, m.vals)
+    if heap < 0 { p.missing = "a map with keys or values of this type" }
+    p.wasm[m.own] = refTo(heap)
+    p.heaps[m.own] = unitTypeName(heap)
+  }
+  for x in p.later {
+    const entry: u8[] = [0x50, 0, if x.isArray { 0x5e } else { 0x5f }]
+    if !x.isArray { putUleb(entry, x.parts.length) }
+    for r in x.parts {
+      pushAll(entry, if x.isArray { p.wasm[r] ?? [] } else { given(p, r) })
+      entry.push(1)
+    }
+    unitTypeSet(x.heap, entry)
+  }
+  for m in p.maps {
+    if unitMap(m.own, m.keys, m.vals) < 0 {
+      p.missing = "a map with keys or values of this type"
+    }
+  }
+  p.maps = []
+  p.later = []
+}
+
+function made(p: Build, r: i32, n: RepNode): i32 {
   if n is RList { return mintedList(p, r, n) }
   if n is RRecord { return mintedRecord(p, r, n) }
   if n is RLayouts { return mintedLayouts(p, r, n) }
+  if n is RMap { return mintedMap(p, r) }
   const own = repMint(n)
   p.minted[r] = own
+  if n is RPrim && n.rpK == "str" {
+    repStoreNote(own, runtimeType("string"), -1)
+  }
   p.wasm[own] = wasmType(n)
   return own
 }
@@ -357,24 +437,44 @@ function opened(p: Build, r: i32, heap: i32, back: i32): i32 {
 
 // A list: its elements, then how many there are and have room.
 function mintedList(p: Build, r: i32, n: RList): i32 {
+  // One that nothing is ever put in is a list of numbers.
+  const t = typeAt(p.ts, structure(p.ts, repType(p.layouts, r)))
+  if shapeOf(p.ts, t.kids[0]) == NOTHING {
+    const own = minted(p, storageOf(p.ts, p.layouts, listOf(p.ts, I32, false)))
+    p.minted[r] = own
+    return own
+  }
   const e = repAt(p.layouts, n.rlsElem)
+  // A map's keys of these types are on the lists that the runtime has.
+  const text = e is RPrim && e.rpK == "str"
+  if text || e is RPrim && (e.rpK == "i32" || e.rpK == "bool") {
+    const own = opened(
+      p,
+      r,
+      runtimeType(if text { "string[]" } else { "i32[]" }),
+      runtimeType(
+        if text { "string[] strings" } else { "i32[] numbers" },
+      ),
+    )
+    p.runtime[own] = if text { "string[]" } else { "i32[]" }
+    const elem = minted(p, n.rlsElem)
+    p.kids[own] = [elem]
+    return filled(p, r, own, { rlsElem: elem })
+  }
   const small = if e is RPrim && e.rpK == "u8" { e.rpPacked } else { -1 }
-  // The runtime's own functions read these: small integers in the order of `rpPacked`, unsigned and
-  // signed, of 8 bits and of 16; and code points.
-  if small >= 0 || repType(p.layouts, n.rlsElem) == I32 {
+  if small >= 0 {
+    // In the order of `rpPacked`: unsigned and signed, of 8 bits and of 16.
     const name: RuntimeType = match small {
       0 => "u8[]"
       1 => "i8[]"
       2 => "u16[]"
-      3 => "i16[]"
-      _ => "i32[]"
+      _ => "i16[]"
     }
     const back: RuntimeType = match small {
       0 => "u8[] bytes"
       1 => "i8[] bytes"
       2 => "u16[] bytes"
-      3 => "i16[] bytes"
-      _ => "i32[] numbers"
+      _ => "i16[] bytes"
     }
     const own = opened(p, r, runtimeType(name), runtimeType(back))
     p.runtime[own] = name
@@ -387,10 +487,7 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
   p.heaps[own] = key
   const elem = minted(p, n.rlsElem)
   p.kids[own] = [elem]
-  const entry: u8[] = [0x50, 0, 0x5e]
-  pushAll(entry, p.wasm[elem] ?? [])
-  entry.push(1)
-  unitTypeSet(back, entry)
+  p.later.push({ heap: back, parts: [elem], isArray: true })
   const parts: u8[] = [0x50, 0, 0x5f, 3, 0x64]
   putSleb(parts, back)
   for x in [1, 0x7f, 1, 0x7f, 1] { parts.push(x) }
@@ -414,19 +511,37 @@ function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
   p.heaps[own] = key
   const fields = n.rrFields.map((f) => minted(p, f))
   p.kids[own] = fields
-  const entry: u8[] = [0x50, 0, 0x5f]
-  putUleb(entry, fields.length)
-  for f in fields {
-    pushAll(entry, given(p, f))
-    entry.push(1)
-  }
-  unitTypeSet(heap, entry)
+  p.later.push({ heap, parts: fields, isArray: false })
   const all: RepNode = {
     rrFields: fields,
     rrVariant: false,
     rrHeapKey: n.rrHeapKey,
   }
   return filled(p, r, own, all)
+}
+
+// A map or a set. A part that nothing is ever put at is a number.
+function mintedMap(p: Build, r: i32): i32 {
+  const own = repReserve()
+  p.minted[r] = own
+  const n = typeAt(p.ts, structure(p.ts, repType(p.layouts, r)))
+  const lists = n.kids.map((k) => {
+    const one = if shapeOf(p.ts, k) == NOTHING { I32 } else { k }
+    return minted(p, storageOf(p.ts, p.layouts, listOf(p.ts, one, false)))
+  })
+  const kids = lists.map((l) => eqRepElem(l))
+  const set = n.form == "set"
+  p.kids[own] = kids
+  p.keyLists[own] = lists[0]
+  const all: RepNode = {
+    rmVal: if set { repMint({ nvNever: false }) } else { kids[1] },
+    rmKey: kids[0],
+  }
+  const at = filled(p, r, own, all)
+  if at == own {
+    p.maps.push({ own, keys: lists[0], vals: if set { -1 } else { lists[1] } })
+  }
+  return at
 }
 
 // How a value of rep `r` is kept in a field. Only a variable and a place in a list
@@ -593,7 +708,7 @@ function needsOf(
   for r, _k in p.kin { storage.push({ usType: "", usRep: r }) }
   return {
     unDigest: key,
-    unMapDeletes: false,
+    unMapDeletes: p.deletes,
     unParams: ir.irParams.map((v) => ir.irVars[v].vRep),
     unRet: ir.irRetRep,
     unStorage: storage,
@@ -648,6 +763,19 @@ function irOf(p: Build, i: Instance): IrFn {
   }
   f.irBody = c.body.slice(0, c.body.length)
   if p.several.length > 0 { addSteps(p, f) }
+  if p.keyLists.length > 0 {
+    const s = newSteps(f)
+    const reps = {
+      bool: repOf(p, BOOL),
+      int: plain,
+      long: repOf(p, I64),
+      keysOf: (m: i32) => p.keyLists[m] ?? -1,
+    }
+    const vars = f.irVars.length
+    addReads(s, f.irNodes.length, reps, p.deletes)
+    for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
+    placeSteps(s)
+  }
   dropUnread(f, plain)
   return f
 }
@@ -767,7 +895,7 @@ function partRep(p: Build, f: IrFn, o: Opnd, at: i32): i32 {
 
 function kidRep(p: Build, r: i32, at: i32): i32 {
   const kids = p.kids[r]
-  return if kids == null { -1 } else { kids[at] }
+  return if kids == null || at >= kids.length { -1 } else { kids[at] }
 }
 
 function stepsIn(
@@ -813,6 +941,21 @@ function stepsIn(
         caVia: null,
       }
     }
+    RMapSet => ({
+      msLoc: r.msLoc,
+      msShape: r.msShape,
+      msKey: at(r.msKey, partRep(p, f, r.msLoc, 0)),
+      msVal: at(r.msVal, partRep(p, f, r.msLoc, 1)),
+      msPark: false,
+    })
+    RMapHelperOp => ({
+      hoOp: r.hoOp,
+      hoShape: r.hoShape,
+      hoArgs: r.hoArgs.mapIndexed(
+        (o, i) => if i == 0 { o } else { at(o, partRep(p, f, r.hoArgs[0], 0)) },
+      ),
+      hoHit: r.hoHit,
+    })
     _ => asItIs(r)
   }
 }
@@ -823,6 +966,14 @@ function asItIs(r: Rhs): Rhs { return r }
 function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
   match n {
     SLet => {
+      const r = n.lRhs
+      if r is RListNew
+        && r.lnFill.length == 0
+        && !startsAtZero(partType(p, c.vars[n.lDst].ty)) {
+        // The IR has no room for references that are not there yet.
+        const none: Rhs = { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }
+        return { lDst: n.lDst, lRhs: none }
+      }
       return { lDst: n.lDst, lRhs: rhsOf(p, f, c, n.lRhs) }
     }
     SEffect => {
@@ -1023,6 +1174,41 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
         scRow: r.scRow,
       }
     }
+    RMapNew => {
+      return r
+    }
+    RMapSet => {
+      return {
+        msLoc: opndOf(p, r.msLoc),
+        msShape: shapeAt(p, c, r.msLoc),
+        msKey: opndOf(p, r.msKey),
+        msVal: opndOf(p, r.msVal),
+        msPark: false,
+      }
+    }
+    RMapEntryRead => {
+      return {
+        meLoc: opndOf(p, r.meLoc),
+        meEntry: opndOf(p, r.meEntry),
+        meShape: shapeAt(p, c, r.meLoc),
+        meNul: r.meNul,
+      }
+    }
+    RMapOp => {
+      return {
+        mpOp: r.mpOp,
+        mpArgs: all(r.mpArgs),
+        mpShape: shapeAt(p, c, r.mpArgs[0]),
+      }
+    }
+    RMapHelperOp => {
+      return {
+        hoOp: r.hoOp,
+        hoShape: shapeAt(p, c, r.hoArgs[0]),
+        hoArgs: all(r.hoArgs),
+        hoHit: r.hoHit,
+      }
+    }
     RListCut => {
       const call = partCall(p, f, c, "cut", r.lkV, 0, [r.lkN])
       if call != null { return call }
@@ -1111,6 +1297,23 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
 }
 
 // ── the file ────────────────────────────────────────────────────────────────
+
+// The shape of the map in `o`.
+function shapeAt(p: Build, c: Code, o: Opnd): i32 {
+  if !(o is OVar) { return -1 }
+  if isSeveral(p, c, o) { p.missing = "a map of several types" }
+  return repMapSlot(repOf(p, c.vars[o.ov].ty))
+}
+
+// Whether a slot of type `t` holds a zero before anything is put there.
+function startsAtZero(t: i32): boolean {
+  return isNum(t) || t == BOOL || smallRange(t) != null
+}
+
+// What a value of list type `t` holds, by its shape.
+function partType(p: Build, t: i32): i32 {
+  return shapeOf(p.ts, typeAt(p.ts, structure(p.ts, t)).kids[0])
+}
 
 // The function types of the file: each entry once, with its index past the heap types.
 type Sigs = { first: i32, entries: u8[][], byText: {[string]: i32} }

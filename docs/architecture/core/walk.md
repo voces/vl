@@ -59,6 +59,14 @@ number written in the call ([T9.5](../../spec/functions.md#t9-5)): `Instance.use
 with each parameter, and the call tries an `i64` where some use takes one, keeping it if nothing is
 wrong in the instance and in what that calls.
 
+**Type parameters.** `compiler/core/generics.vl` holds what they add. In a signature, `T` is a type of its
+own that stands for nothing (`Signature.holes`). `boundBy` finds each one's type from the arguments at a
+call, or `writtenArgs` reads it from `f<A>(…)`, and the instance is made at the types that result, so its
+body never meets a `T`. One that no argument fixes, as in `make<T>(): T[]`, is open like the element of an
+empty list ([containers](containers.md)), and the uses of the result give it a type. `isBounded` asks
+of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `grows` refuses a function
+that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
+
 **Strings in loops.** A string that a loop indexes and does not write is read through a slice made
 before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
 
@@ -125,6 +133,7 @@ not:
 | Fact | Where it shows |
 |---|---|
 | a parameter's name, place, written type and default | which value goes where, and how it is converted |
+| its type parameters and their bounds | which instance is called, and whether it may be |
 | a constant's value and type | written into the code |
 | what the callee gives, `never` too | the type of the call, and whether what follows it is code at all |
 | how the callee uses a parameter (`Instance.uses`) | the type of a number written in the call |
@@ -148,8 +157,12 @@ refusals and which modules were walked.
 ## Gaps
 
 - A few legal rings of functions with no written types never settle and are refused as that fault.
-- No maps, unions or function values, and no cast that gives `null`. A decimal number in a string is
+- No unions or function values, and no cast that gives `null`. A decimal number in a string is
   refused, since std's function for its digits takes a union.
+- A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
+  not fixed by an argument of that type.
+- The body of a function with bounds is walked only where it is called, so a member that its bound does
+  not name is found only where the argument lacks it too.
 - A build is taken from only while the process lives: records have no file format. The code of each
   function goes to the store and is not read back.
 - A call that could use a variable before its value is refused as not built, even where the value is

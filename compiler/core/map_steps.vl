@@ -1,0 +1,147 @@
+// What a walk over a map reads of the map's own fields, written out. The walk names each read (`maps.vl:walked`),
+// since only the closed program knows a map's storage and whether anything is ever deleted from one. Where
+// nothing is, every entry is live and none moves, and the code that asks goes.
+
+import {
+  IrNode,
+  OVar,
+  Opnd,
+  RRawOp,
+  Rhs,
+  SAssign,
+  SIf,
+  SLet,
+  oiOf,
+} from "../ir"
+import {
+  MF_COUNT,
+  MF_KEYS,
+  MF_LIVE,
+  MF_SEQS,
+  repStoreBack,
+  repStoreHeap,
+} from "../ir_rep_store"
+import { refHeapOf, repMint, runtimeType, unitMapResync } from "../ir_unit"
+import { WALK_COUNT, WALK_KEY, WALK_LIVE, WALK_MARK, WALK_MOVED } from "./maps"
+import { Steps, addBefore } from "./retag"
+
+// The reps of the numbers that these reads give, and of the list of the keys of map rep `m`.
+export type MapReps = {
+  bool: i32,
+  int: i32,
+  long: i32,
+  keysOf: (m: i32) => i32,
+}
+
+// The read of a map that `r` names, or null.
+function readIn(r: Rhs): RRawOp | null {
+  return if r is RRawOp && r.rwHeap <= WALK_COUNT { r } else { null }
+}
+
+// Writes out each read of a walk in the first `count` nodes of the function of `s`. `deletes` says whether the
+// program deletes from a map.
+export function addReads(
+  s: Steps,
+  count: i32,
+  reps: MapReps,
+  deletes: boolean,
+) {
+  const f = s.f
+  const gone: {[i32]: i32} = Map()
+  for id in 0 until count {
+    const n = f.irNodes[id]
+    if n is SLet {
+      const r = readIn(n.lRhs)
+      if r == null { continue }
+      if !deletes && r.rwHeap <= WALK_LIVE {
+        gone[n.lDst] = r.rwHeap
+        s.instead[id] = []
+        f.irNodes[id] = { tpWhy: 0 }
+      } else {
+        f.irNodes[id] = {
+          lDst: n.lDst,
+          lRhs: written(s, r, id, f.irVars[n.lDst].vRep, reps),
+        }
+      }
+    }
+  }
+  if gone.length > 0 { withoutTests(s, count, gone) }
+}
+
+// Leaves out the code of the first `count` nodes that asks for a read in `gone`, by its variable.
+function withoutTests(s: Steps, count: i32, gone: {[i32]: i32}) {
+  const f = s.f
+  for id in 0 until count {
+    const n = f.irNodes[id]
+    if n is SIf && n.siCond is OVar {
+      const what = gone[n.siCond.ov]
+      if what != null {
+        s.instead[id] = if what == WALK_LIVE { n.siThen } else { [] }
+      }
+    }
+    if keeps(n, gone) { s.instead[id] = [] }
+  }
+}
+
+// Whether `n` keeps the value of a read in `gone` in a variable.
+function keeps(n: IrNode, gone: {[i32]: i32}): boolean {
+  return n is SAssign && n.asSrc is OVar && gone.has(n.asSrc.ov)
+}
+
+// The operation that gives what `r`, in node `id`, reads, at rep `to`.
+function written(s: Steps, r: RRawOp, id: i32, to: i32, reps: MapReps): Rhs {
+  const m = r.rwArgs[0]
+  const f = s.f
+  const mapRep = if m is OVar { f.irVars[m.ov].vRep } else { -1 }
+  const field = (rep: i32, at: i32): Opnd => addBefore(
+    s,
+    { rwOp: "struct.get", rwHeap: repStoreHeap(mapRep), rwArgs: [m], rwImm: at },
+    rep,
+    id,
+  )
+  const list = (heap: i32, at: i32): Opnd => field(repMint({ rwHeap: heap, rwNull: false }), at)
+  const element = (heap: i32, at: i32): Rhs => ({
+    rwOp: "array.get",
+    rwHeap: heap,
+    rwArgs: [list(heap, at), r.rwArgs[1]],
+    rwImm: 0,
+  })
+  const seqs = runtimeType("i64[] numbers")
+  if r.rwHeap == WALK_COUNT {
+    return {
+      rwOp: "struct.get",
+      rwHeap: repStoreHeap(mapRep),
+      rwArgs: [m],
+      rwImm: MF_COUNT,
+    }
+  }
+  if r.rwHeap == WALK_KEY {
+    const back = repStoreBack(reps.keysOf(mapRep))
+    const heap = refHeapOf(to)
+    const key = element(back, MF_KEYS)
+    if heap == -1 { return key }
+    // The place of an entry that is not there yet is null.
+    const o = addBefore(s, key, repMint({ rwHeap: heap, rwNull: true }), id)
+    return { rwOp: "ref.as_non_null", rwHeap: heap, rwArgs: [o], rwImm: 0 }
+  }
+  if r.rwHeap == WALK_LIVE {
+    const x = addBefore(
+      s,
+      element(runtimeType("i32[] numbers"), MF_LIVE),
+      reps.int,
+      id,
+    )
+    return { poOp: "ne", poArgs: [x, oiOf(reps.int, 0)] }
+  }
+  if r.rwHeap == WALK_MARK { return element(seqs, MF_SEQS) }
+  if r.rwHeap == WALK_MOVED {
+    const x = addBefore(s, element(seqs, MF_SEQS), reps.long, id)
+    return { poOp: "ne", poArgs: [x, r.rwArgs[2]] }
+  }
+  return {
+    rwOp: "call",
+    rwHeap: -1,
+    rwArgs: [list(seqs, MF_SEQS), field(reps.int, MF_COUNT), r.rwArgs[1]],
+    rwImm: unitMapResync(),
+  }
+}
