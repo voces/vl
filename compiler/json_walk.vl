@@ -703,7 +703,8 @@ function jwSubst(ix: i32, key: string, name: string) {
 
 // What substituting a block or statement found. `JW_FAILED`: it is not a block.
 // `JW_RAN`: it ran to its end with the place still narrowed. `JW_ENDED`: the narrowing ended in it.
-// `JW_SHADOWED`: a binding of the root's name hides the place in the whole block.
+// `JW_SHADOWED`: a binding of the root's name hides the place in the whole block, and no call in it
+// ended the narrowing.
 const JW_FAILED = 0
 const JW_RAN = 1
 const JW_ENDED = 2
@@ -719,7 +720,9 @@ const JW_NO_CUT = 2147483647
 function jwSubstScoped(blk: i32, key: string, root: string, name: string): i32 {
   const b = if blk >= 0 { nodeAt(blk) } else { null }
   if !(b is Block) { return JW_FAILED }
-  if jwDeclares(b, root) { return JW_SHADOWED }
+  if jwDeclares(b, root) {
+    return if jwRetireTok(blk, key, root) >= 0 { JW_ENDED } else { JW_SHADOWED }
+  }
   return jwSubstStmts(b.blkStmts, 0, key, root, name)
 }
 
@@ -729,6 +732,26 @@ function jwDeclares(b: Block, name: string): boolean {
     if binderNameAt(st) == name { return true }
   }
   return false
+}
+
+// The end of the first call under `ix`, outside closures, that the checker ended the place's
+// narrowing at, or -1. A call reaches the place where its name is hidden too.
+function jwRetireTok(ix: i32, key: string, root: string): i32 {
+  if ix < 0 || nodeAt(ix) is FuncDecl { return -1 }
+  let best = if jwCallRetires(ix, key, root) { nodeTokOf(ix) } else { -1 }
+  let cur = ix
+  while cur >= 0 {
+    for k in nodeValueSpineChildren(cur) {
+      best = jwMinTok(best, jwRetireTok(k, key, root))
+    }
+    cur = elseIfLink(cur)
+  }
+  return best
+}
+
+// The lesser of two tokens, where -1 is none.
+function jwMinTok(a: i32, b: i32): i32 {
+  return if a < 0 || (b >= 0 && b < a) { b } else { a }
 }
 
 // Whether block `blk` itself declares a name that place `ix` reads.
@@ -797,23 +820,17 @@ function jwSubstAtWrite(st: i32, key: string, root: string, name: string): i32 {
     const r = jwSubstScoped(st, key, root, name)
     if r == JW_SHADOWED { return JW_RAN }
     return r
-  } else if sn is ForIn {
+  } else if sn is ForIn && (sn.fiVar == root || sn.fiVar2 == root) {
     // A loop variable named after the root hides the place in the body.
-    if sn.fiVar == root || sn.fiVar2 == root {
-      jwSubstUntilCut(sn.fiIter, key, root, name)
-      return JW_RAN
-    }
-    return JW_ENDED
-  } else if sn is ForRange {
-    if sn.frVar == root {
-      jwSubstUntilCut(sn.frFrom, key, root, name)
-      jwSubstUntilCut(sn.frTo, key, root, name)
-      jwSubstUntilCut(sn.frStep, key, root, name)
-      return JW_RAN
-    }
-    return JW_ENDED
-  } else if sn is WhileStmt {
-    return JW_ENDED
+    jwSubstUntilCut(sn.fiIter, key, root, name)
+    return if jwCutTok(st, key, root) >= 0 { JW_ENDED } else { JW_RAN }
+  } else if sn is ForRange && sn.frVar == root {
+    jwSubstUntilCut(sn.frFrom, key, root, name)
+    jwSubstUntilCut(sn.frTo, key, root, name)
+    jwSubstUntilCut(sn.frStep, key, root, name)
+    return if jwCutTok(st, key, root) >= 0 { JW_ENDED } else { JW_RAN }
+  } else if sn is ForIn || sn is ForRange || sn is WhileStmt {
+    if jwCutTok(st, key, root) >= 0 { return JW_ENDED }
   }
   // A write nested in `st`, or a call the checker ended the narrowing at: the reads evaluated
   // before the first are the copy's. With neither, `st` only holds a scoped binding.
@@ -872,8 +889,8 @@ function jwArmWalk(ix: i32, key: string, root: string, ask: i32): boolean {
   } else if n is Call {
     if ask == JW_DISTURBS && jwCallRetires(ix, key, root) { return true }
     if ask == JW_DISTURBS && jwMethodWritesThrough(n, key) { return true }
-  } else if n is LetDecl {
-    if n.letName == root { return true }
+  } else if n is Block {
+    if jwDeclares(n, root) { return true }
   } else if n is ForIn {
     if n.fiVar == root { return true }
     if n.fiVar2 == root { return true }
@@ -976,9 +993,15 @@ function jwCutTok(ix: i32, key: string, root: string): i32 {
     if jwWritesThrough(n.binLeft, key) { return jwFirstTok(n.binLeft) }
   }
   let best = -1
+  if n is Block && jwDeclares(n, root) {
+    best = jwRetireTok(ix, key, root)
+  } else if n is ForIn && (n.fiVar == root || n.fiVar2 == root) {
+    best = jwRetireTok(n.fiBody, key, root)
+  } else if n is ForRange && n.frVar == root {
+    best = jwRetireTok(n.frBody, key, root)
+  }
   for c in jwScopedKids(ix, root) {
-    const t = jwCutTok(c, key, root)
-    if t >= 0 && (best < 0 || t < best) { best = t }
+    best = jwMinTok(best, jwCutTok(c, key, root))
   }
   return best
 }
@@ -1285,9 +1308,11 @@ function jwRewriteSite(siteIx: i32, k: i32): string {
     let armRan = JW_RAN
     // The narrowed binding, prepended to the arm. Only a stable place can carry one; a
     // call result has none, so the test there is a plain boolean. An arm that declares a name of
-    // the place cannot read the place.
-    if arm >= 0 && key != "" && !jwHides(arm, recvIx) {
-      const root = jwKeyRoot(key)
+    // the place cannot read the place, but may end its narrowing.
+    const root = jwKeyRoot(key)
+    if arm >= 0 && key != "" && jwHides(arm, recvIx) {
+      if jwCutTok(arm, key, root) >= 0 { armRan = JW_ENDED }
+    } else if arm >= 0 && key != "" {
       jwVarCtr = jwVarCtr + 1
       const vname = "__vljv" + i32ToStr(jwVarCtr)
       jwVarPlaceOf[vname] = key

@@ -689,10 +689,10 @@ test("rename: a pattern keeps its field, and a parenthesized constant is a use, 
   }
 });
 
-test("rename: a read before a shadowing declaration in its block is the outer binding's", { skip: ignore }, async () => {
-  const src = "type R = { a: i32 | null }\nfunction f(v: R) {\n  if v.a != null {\n    print(v.a)\n" +
-    "    const v = 3\n    print(v)\n  }\n}\nf({ a: 1 })\n";
+test("rename: a closure above a shadowing declaration in its block reads that declaration", { skip: ignore }, async () => {
+  const inner = "    const g = () => v\n    const v = 3\n    print(g() + v)\n";
+  const src = `function f(v: i32) {\n  print(v)\n  if v > 0 {\n${inner}  }\n}\nf(1)\n`;
   const got = await renamed({ "/w/main.vl": src }, "v", "n");
-  const want = src.replace("f(v: R)", "f(n: R)").replaceAll("v.a", "n.a");
+  const want = src.replace("f(v: i32)", "f(n: i32)").replace("print(v)", "print(n)").replace("if v >", "if n >");
   assert(got === want, `got ${JSON.stringify(got)}`);
 });

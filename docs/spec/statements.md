@@ -324,10 +324,17 @@ const [a, b] = [1, 2] // refused: there are no list patterns; a list's length is
 
 ## <a id="s3"></a>S3. Scope
 
-<a id="s3-1"></a>**S3.1** A block `{ … }` opens a scope. In the whole block that declares it, the name of a `const` or
-`let` means that binding, even where a scope around the block declares the same name. A function's
-body may use the name above the declaration or in its initialiser ([S3.2](#s3-2)). Any other read
-or write there is refused.
+<a id="s3-1"></a>**S3.1** A block `{ … }` opens a scope, and so does a module's top level. In the whole
+scope that declares it, the name of a `const` or `let` means that binding, even where a scope around
+it declares the same name. Above the declaration and in its own initialiser, reading or writing the
+name is refused, except:
+- **In a nested function:** the body of a function or lambda written there may use it, and runs
+  under [S3.2](#s3-2).
+- **As a method name:** the `f` of `x.f(…)` skips a block's binding declared below it
+  ([expressions.md §E11.4](expressions.md#e11-4)).
+- **A top-level constant:** a top-level `const` with no annotation initialised by a constant
+  ([expressions.md §E9.1](expressions.md#e9-1)) may be read anywhere, since every read computes its
+  value at its own use type. An annotated `const` and a local one may not.
 
 ```vl
 print(k) // refused: `k` is used before it is assigned
@@ -353,10 +360,6 @@ function main() {
 main()
 ```
 
-A top-level `const` with no annotation initialised by a constant
-([expressions.md §E9.1](expressions.md#e9-1)) may be read above its declaration: every read of it
-computes that value at its own use type. An annotated `const` and a local one may not.
-
 ```vl
 print(k) // prints 4
 const k = 4
@@ -369,9 +372,12 @@ const a = b - 1
 const b = 2 * 3
 ```
 
-> Why: With one meaning per block, declaring a name further out never changes what a block reads. A
-> top-level constant has no run-time initialisation, so no order can observe it; an annotated
-> `const` is one value of its annotation, initialised where it stands.
+> Status: partial: a parameter's default value that names a block's binding reads the module's
+> binding of that name instead.
+
+> Why: With one meaning per scope, declaring a name further out never changes what a scope that
+> declares it reads. A top-level constant has no run-time initialisation, so no order can observe
+> it; an annotated `const` is one value of its annotation, initialised where it stands.
 
 <a id="s3-2"></a>**S3.2** A function may read or write a top-level binding declared below it. Top-level code
 may run the function only where the binding is already initialised.
@@ -460,7 +466,8 @@ print(g.length)
 > so it does not make `x` a cycle.
 
 > Status: partial: a call through a field (`x.g()`) is not a run point, so some programs that would run are refused;
-> a nested block's `let` with no initialiser is confused with one of the same name around it.
+> where a nested block reuses the name of a `let` with no initialiser, assigning the inner one counts as
+> assigning the outer one, and a function reading an assigned outer one can be refused.
 
 <a id="s3-3"></a>**S3.3** Two bindings of one name in one scope are refused. A binding in an inner block or
 an inner function may reuse an outer name, and hides the outer binding in its block

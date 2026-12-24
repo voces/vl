@@ -3726,10 +3726,7 @@ let cboxCapArm: i32[] = []
 // of one, by the reading function's name; the guard reads a write stands for.
 let cboxLateCells: {[i32]: i32} = Map()
 let cboxLateReader: {[i32]: string} = Map()
-let cboxLateWritten: {[i32]: i32} = Map()
 // The guard a nested function's write to a late cell owes before its statement, and that write.
-let cboxPendingGuard = -1
-let cboxPendingWrite = -1
 // The arm each nested function's captures sit in: its block's for one a block of the frame declares.
 let cboxFnArms: {[i32]: i32} = Map()
 // The nested functions already scanned.
@@ -4705,13 +4702,6 @@ function cboxWalk(ix: i32, boxed: i32[]) {
       while i < bs.length {
         if i < bs.length - 1 { cboxBareStmt = bs[i] }
         const w = cboxWalk(bs[i], boxed)
-        // A late cell's write by a nested function first traps if the cell is still unset.
-        if cboxPendingWrite >= 0 && cboxPendingWrite == unwrapParen(w) {
-          out.push(cboxPendingGuard)
-          cboxPendingWrite = -1
-          cboxPendingGuard = -1
-          plCacheBust()
-        }
         out.push(w)
         i = i + 1
       }
@@ -4836,7 +4826,7 @@ function cboxWalkIdent(ix: i32, n: Ident, boxed: i32[]): i32 {
     }
     const cellTy = cboxCellTy[bd] ?? -1
     if cellTy >= 0 { nodeTyRecord(cell, cellTy) }
-    const rd = mkIndex(cell, mkNumTyped("0", -1, TY_I32), -1)
+    const rd = if cboxStoreTarget && cboxLateReader.has(ix) { cboxLateStore(cell, ix, bd, n.identName) } else { mkIndex(cell, mkNumTyped("0", -1, TY_I32), -1) }
     // A never-filled `let x = null` is read at the `null` type, as its `null[]` cell holds it.
     const rty0 = nodeTyIxOf(ix)
     const rty = if rty0 >= 0 && nhOpen(rty0) { TY_NULL } else { rty0 }
@@ -4857,7 +4847,7 @@ function cboxWalkIdent(ix: i32, n: Ident, boxed: i32[]): i32 {
       return cboxUnsetRead(
         rd,
         ix,
-        cboxUnsetText(bd, n.identName, ix),
+        cboxUnsetText(bd, n.identName, ix, "read"),
         tyArrayElemIx(cellTy),
         rty,
         nest,
@@ -4885,14 +4875,11 @@ export function cboxElemTyOfCell(cellTy: i32): i32 {
 // flagged as a store target under `=`, and types a boxed left at its cell's element. Returns `ix`.
 function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
   const leftDecl = cboxTypedLeftDecl(n, boxed)
+  const valTy = if leftDecl >= 0 { nodeTyIxOf(ix) } else { -1 }
   cboxStoreTarget = n.binOp == "=" && nodeAt(unwrapParen(n.binLeft)) is Ident
   const left0 = n.binLeft
   n.binLeft = cboxWalk(n.binLeft, boxed)
   cboxStoreTarget = false
-  const lw = cboxLateReader.get(unwrapParen(left0))
-  if n.binOp == "=" && leftDecl >= 0 && lw != null {
-    cboxLateWriteGuard(ix, leftDecl, boxed, lw)
-  }
   // A compound assignment's read shares its target node (`mkCompoundAssign`); one rewritten in
   // place is walked once, so its receiver is read through the cell once.
   const inner = nodeAt(n.binRight)
@@ -4926,9 +4913,16 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
           nodeTyRecord(unwrapParen(n.binLeft), nonNullTy(slotTy))
           nodeTyRecord(ix, nonNullTy(slotTy))
           const v = mkIndex(ix, mkNumTyped("0", -1, TY_I32), -1)
-          nodeTyRecord(v, tyArrayElemIx(nonNullTy(slotTy)))
+          const held = tyArrayElemIx(nonNullTy(slotTy))
+          nodeTyRecord(v, if valTy >= 0 { valTy } else { held })
           return v
         }
+      } else if ix != cboxBareStmt && valTy >= 0 && tyAt(valTy) is TyObj {
+        // A record stored into its `R | null` cell is read back as the record.
+        nodeTyRecord(ix, slotTy)
+        const co = mkBinary("??", ix, mkTrapNever("\"unset\"", -1), -1)
+        nodeTyRecord(co, valTy)
+        return co
       }
     }
     return ix
@@ -4940,9 +4934,8 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
     }
     // A write of the `null` literal into a never-filled `let x = null`'s cell yields that
     // `null`; another right side keeps the hole's type and its refusal.
-    const at = nodeTyIxOf(ix)
     const lit = nodeAt(unwrapParen(n.binRight)) is NullLit
-    if n.binOp == "=" && lit && at >= 0 && nhOpen(at) {
+    if n.binOp == "=" && lit && valTy >= 0 && nhOpen(valTy) {
       nodeTyRecord(ix, TY_NULL)
     }
   }
@@ -5074,12 +5067,16 @@ function cboxUnsetRead(
 // The trap text of a read of the unset cell of binding `bd`, named `name`: a late cell's is the
 // module guard's read-before-initializer sentence, naming the reading function; a `let` with no
 // initializer keeps its own.
-function cboxUnsetText(bd: i32, name: string, readIx: i32): string {
+function cboxUnsetText(
+  bd: i32,
+  name: string,
+  readIx: i32,
+  verb: string,
+): string {
   if (cboxLateCells[bd] ?? 0) != 1 {
     return "`" + name + "` read before it is assigned"
   }
   const t = initGuardDeclText(bd, name)
-  const verb = if (cboxLateWritten[readIx] ?? 0) == 1 { "written" } else { "read" }
   return t[0]
     + verb
     + " before its initializer ran"
@@ -5087,31 +5084,28 @@ function cboxUnsetText(bd: i32, name: string, readIx: i32): string {
     + initGuardReaderText(cboxLateReader[readIx] ?? "")
 }
 
-// The guard write `ix` by a nested function to late cell `bd` owes: a read of the cell that traps
-// naming the write while it is unset, put before the write's statement by `cboxWalk`'s block.
-function cboxLateWriteGuard(ix: i32, bd: i32, boxed: i32[], reader: string) {
-  const ld = nodeAt(bd)
-  if !(ld is LetDecl) { return 0 }
-  // The binding's own type: its annotation is the cell's list type by now.
-  const ty = nonNullTy(tyArrayElemIx(cboxCellTy[bd] ?? -1))
-  if ty < 0 { return 0 }
-  const rd = mkIdent(ld.letName, -1)
-  identFromDecl(rd, bd)
-  nodeTyRecord(rd, ty)
-  cboxLateReader[rd] = reader
-  cboxLateWritten[rd] = 1
-  const read = cboxWalk(rd, boxed)
-  const g = mkLet(
-    "const",
-    "$lg" + i32ToStr(ix),
-    synthTypeRefOfTy(ty, -1),
-    read,
-    -1,
-  )
-  nodeTyRecord(g, ty)
-  cboxPendingGuard = g
-  cboxPendingWrite = ix
-  return 0
+// The store target `c[0]` of write `ix` a nested function makes to the late cell of `bd`: its index
+// is `if c[0] == null { __trap__(…) } else { 0 }`, so the write traps naming it while the cell is
+// unset, before the stored value runs, wherever the write stands.
+function cboxLateStore(cell: i32, ix: i32, bd: i32, name: string): i32 {
+  const slotTy = tyArrayElemIx(cboxCellTy[bd] ?? -1)
+  const rc = mkIdent(cboxCellOf[bd] ?? name, -1)
+  identFrom(rc, cell)
+  nodeTyRecord(rc, cboxCellTy[bd] ?? -1)
+  const rd = mkIndex(rc, mkNumTyped("0", -1, TY_I32), -1)
+  nodeTyRecord(rd, slotTy)
+  const nul = mkNull("null", -1)
+  nodeTyRecord(nul, TY_NULL)
+  const cond = mkBinary("==", rd, nul, -1)
+  nodeTyRecord(cond, TY_BOOL)
+  const text = "\"" + cboxUnsetText(bd, name, ix, "written") + "\""
+  const trap = mkBlock([mkTrapNever(text, -1)], -1)
+  nodeTyRecord(trap, TY_I32)
+  const zero = mkBlock([mkNumTyped("0", -1, TY_I32)], -1)
+  nodeTyRecord(zero, TY_I32)
+  const at = valueIfAdd(mkIf(cond, trap, zero, -1))
+  nodeTyRecord(at, TY_I32)
+  return mkIndex(cell, at, -1)
 }
 
 // Records each read of a late cell inside a function nested in the frame at `ix`, with the name of
@@ -5292,7 +5286,6 @@ function cboxScalarLets(
 export function captureBoxRewrite(_stmts: i32[]) {
   cboxLateCells = Map()
   cboxLateReader = Map()
-  cboxLateWritten = Map()
   cboxWriteLets = Map()
   cboxAssignedMemo = Map()
   cboxCellDecls = Map()
@@ -5343,14 +5336,6 @@ export function captureBoxRewrite(_stmts: i32[]) {
           pi = pi + 1
         }
         fn.fnBody = cboxWalk(fn.fnBody, boxed)
-        if cboxPendingWrite >= 0 {
-          emitFailAt(
-            "emitProgram: a nested function's write to a binding before its initializer ran is not a statement",
-            cboxPendingWrite,
-          )
-          cboxPendingWrite = -1
-          cboxPendingGuard = -1
-        }
         let si = seeds.length - 1
         while si >= 0 {
           // A parameter the shadow respelling copied into a seed is boxed after that
@@ -6111,7 +6096,6 @@ export function phaseRelease_emit_rewrite(p: i32) {
     cboxKind = Map()
     cboxLateCells = Map()
     cboxLateReader = Map()
-    cboxLateWritten = Map()
     cboxLoopUp = []
     cboxNestCells = Map()
     cboxUnsetCells = Map()

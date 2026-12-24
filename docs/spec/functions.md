@@ -1504,11 +1504,11 @@ function f(h: Handle<string> | i32): boolean { return h is i32 } // refused: uni
 binding `x`. It exists so a second place can share a type that inference left unwritten. Its
 operand is a name, optionally followed by field steps (`typeof cfg.theme`); a call, an index, a
 `?.` step or any other expression is a parse error, naming what an operand may be. The name resolves as a read of it at that
-position would: a block's `const` or `let` in its block, and refused above its declaration outside
-a function's body ([statements.md §S3.1](statements.md#s3-1)), a module
-binding and a function everywhere in its module, an imported binding in the importing module, and
-in a function signature each parameter is visible to the annotations after it and to the return
-type. A name that resolves to a type, or to nothing, is refused.
+position would. A block's `const` or `let` is visible in its whole block, and is refused above its
+declaration except in the body of a function written in that block
+([statements.md §S3.1](statements.md#s3-1)). A module binding and a function are visible everywhere
+in their module, and an imported binding in the importing module. In a function signature, each
+parameter is visible to the annotations after it and to the return type. A name that resolves to a type, or to nothing, is refused.
 
 ```vl
 const defaults = { size: 3, scale: 1.5 }
