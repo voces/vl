@@ -26,7 +26,7 @@ print(inc(1)) // prints 2
 <a id="l2-2"></a>**L2.2** There are no block comments: VL has one comment form. `/*` is refused, with a message
 saying to start each line with `//`.
 
-> Status: partial: the refusal reads "expected an expression but found SLASH".
+> Status: partial: the refusal reads "expected an expression but found `/`".
 
 ```vl
 // diverges: see Status
@@ -189,7 +189,7 @@ The fraction needs a digit on each side of the `.`.
 
 ```vl
 print(1.5e2) // prints 150
-print(.5) // refused: expected an expression but found DOT
+print(.5) // refused: expected an expression but found `.`
 ```
 
 <a id="l5-4"></a>**L5.4** A literal's type comes from its context ([types.md §T2](types.md#t2)).
