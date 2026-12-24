@@ -1,0 +1,214 @@
+import {
+  lazyFrameBaseKeyed,
+  lazySlot,
+  mfRowFor,
+  onceRowFor,
+} from "./emit_bytes"
+import {
+  ATOMSTAGE_FRAME,
+  ListKind,
+  MFDST_FRAME,
+  MFSRC_FRAME,
+  MF_FRAME,
+  OPTRECV_FRAME,
+  SETVAL_FRAME,
+  STR_FRAME,
+  liBack,
+  liKinds,
+  liSlots,
+  listIdxScratchBase,
+} from "./gen_state"
+import { VKind } from "./value_kinds"
+
+// `gen_slots.vl` — the locals a function's code borrows for a moment: each stash is found by what
+// it holds, so uses that never overlap share one, and is reserved on first use.
+
+// The spelling of a value-atom kind — `valueAtomKind`'s inverse over the seven scalar
+// keywords it's a bijection on (codes 0-6). "" for every other code: a list code like 7
+// folds several spellings into one (`i32[]`, `boolean[]`, a litunion `K[]`), so there's
+// no single name to hand back.
+export function valueAtomNameOfKind(k: i32): string {
+  if k == 0 { return "i32" }
+  if k == 1 { return "boolean" }
+  if k == 2 { return "string" }
+  if k == 3 { return "i64" }
+  if k == 4 { return "f64" }
+  if k == 5 { return "f32" }
+  if k == 6 { return "null" }
+  return ""
+}
+
+// The number atoms and their value-atom kinds, side by side.
+export const NUM_ATOM_NAMES = ["i32", "i64", "f64", "f32"]
+
+export const NUM_ATOM_KINDS = [0, 3, 4, 5]
+
+// The local holding the `.map`/`.filter` source wrapper of receiver (kind, ref-list slot), on
+// first use.
+export function mfSrcLocalFor(kind: ListKind, slot: i32) {
+  return lazyFrameBaseKeyed(MFSRC_FRAME, mfRowFor(true, kind, slot), 1)
+}
+
+// The local holding the `.map`/`.filter` destination backing of result (kind, slot), on first use.
+export function mfDstLocalFor(kind: ListKind, slot: i32) {
+  return lazyFrameBaseKeyed(MFDST_FRAME, mfRowFor(false, kind, slot), 1)
+}
+
+// The `.map`/`.filter` and `.slice` loop counters (i, n, j), on first use.
+export function mfScr(): i32 { return lazyFrameBase(MF_FRAME, 3) }
+
+// The literal-union atom-narrow staging slot, on first use.
+export function atomStageScr(): i32 { return lazyFrameBase(ATOMSTAGE_FRAME, 1) }
+
+// The bounds-check frame kind for a scalar list element kind (`scalarListElemKind`
+// only ever yields the four scalar members of `VKind`).
+export function listIdxKindOf(ek: VKind): ListKind {
+  // The packed byte list's frame slots must carry its own heap types (`bl8`/`ba8`), not the
+  // i32 list's — the `"list"` default below would type the hoisted wrapper local
+  // `(ref null $lTypeIdx)` and store a `(ref $bl8TypeIdx)` into it.
+  match ek {
+    "u8list" => {
+      return "u8list"
+    }
+    "f64" => {
+      return "f64list"
+    }
+    "i64" => {
+      return "i64list"
+    }
+    "f32" => {
+      return "f32list"
+    }
+    "v128" => {
+      return "v128list"
+    }
+    // `i32` takes the default; no other kind is a scalar list element
+    "i32" | "struct" | "list" | "str" | "union" | "reflist" | "map" | "strlist" | "variant" | "nulvariant" | "nulstruct" | "f64list" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulreflist" | "nulclosure" | "i64list" | "f32list" | "v128list" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" => {}
+  }
+  return "list"
+}
+
+// Which columns join the `liBack` code in a stash's match: the code alone, the code and
+// `liSlots`, the code and `liKinds`, or all three. `scratchSlot` takes the code as an
+// ARGUMENT rather than each allocator copying a constant, so a new stash cannot silently
+// hand back a slot a live one already owns.
+export const SCRATCH_BY_CODE = 0
+
+export const SCRATCH_BY_KEY = 1
+
+export const SCRATCH_BY_KIND = 2
+
+export const SCRATCH_BY_BOTH = 3
+
+// The frame slot carrying `liBack` code `code`, found in the lazily grown table or reserved
+// now as the row `(kind, key, code)`. A column `by` does not key on is still WRITTEN, so a
+// row always reads back the valtype it reserved. Slot 0 of the frame is the shared i32
+// index stash, so row k is slot `listIdxScratchBase + 1 + k`.
+export function scratchSlot(code: i32, kind: ListKind, key: i32, by: i32) {
+  let k = 0
+  while k < liKinds.length {
+    if liBack[k] == code {
+      let hit = true
+      if by == SCRATCH_BY_KEY || by == SCRATCH_BY_BOTH {
+        if liSlots[k] != key { hit = false }
+      }
+      if by == SCRATCH_BY_KIND || by == SCRATCH_BY_BOTH {
+        if liKinds[k] != kind { hit = false }
+      }
+      if hit { return listIdxScratchBase + 1 + k }
+    }
+    k = k + 1
+  }
+  return lazySlot(kind, key, code)
+}
+
+// The first of `n` consecutive rows of the lazy list frame that frame `code` (1000 and up, slot j
+// at `code + j`) holds, reserved on its first ask, so a frame costs no local until a body uses it.
+export function lazyFrameBase(code: i32, n: i32): i32 {
+  return lazyFrameBaseKeyed(code, 0, n)
+}
+
+// The `?.` receiver stash (a chain base that is no re-readable place), on first use.
+export function optRecvScr(): i32 { return lazyFrameBase(OPTRECV_FRAME, 1) }
+
+// The string-op frame's first slot (`STR_FRAME`, 8 slots), reserved on first use.
+export function strScr(): i32 { return lazyFrameBase(STR_FRAME, 8) }
+
+// A mono set's value stash, on first use.
+export function setValScr(): i32 { return lazyFrameBase(SETVAL_FRAME, 1) }
+
+// The bounds-check wrapper-ref slot for list kind `kind` (`slot` = the ref-list table slot
+// for kind "ref", else 0), code 0 — the one stash keyed on both columns, since a wrapper's
+// heap type comes from the kind and its ref-list row together. Handed out during lowering:
+// first-use order is what keeps the layout deterministic.
+export function listIdxWrapSlot(kind: ListKind, slot: i32) {
+  return scratchSlot(0, kind, slot, SCRATCH_BY_BOTH)
+}
+
+// The index an arm-site read built once ahead of its tag chain is held in, code 53: an i32 the
+// chain's arms each read (`SArmSite`'s index variable).
+export function armIdxSlot() {
+  return scratchSlot(53, "list", 0, SCRATCH_BY_CODE)
+}
+
+// The shared-union-field receiver stash, code 7 — one `(ref null $uBoxIdx)` slot holding
+// the box across a per-tag dispatch whose receiver cannot be re-emitted per arm. Lazy, not
+// eagerly reserved: whether a read is "shared" depends on `is`-narrowing, which a pre-pass
+// runs before and so cannot see.
+export function sharedFieldRecvSlot() {
+  return scratchSlot(7, "list", 0, SCRATCH_BY_CODE)
+}
+
+// A value the IR lowering evaluates once and reads again from a local, code 56, of valtype `vt`
+// (its bytes, nullable for a ref). Rows are shared by valtype, so a holder writes the slot and
+// takes every read before it evaluates anything else.
+export function irOnceSlot(vt: u8[]) { return irOnceSlotAt(vt, 0) }
+
+// `irOnceSlot` for holder `tag`: a holder nested in another's evaluation takes its own tag, so the
+// two never share a local.
+export function irOnceSlotAt(vt: u8[], tag: i32) {
+  return scratchSlot(56, "list", onceRowFor(vt, tag), SCRATCH_BY_KEY)
+}
+
+// The closure stash of a function-value call lowered inside another's arguments, code 23,
+// keyed by nesting depth so siblings share a slot and an inner call never writes the outer
+// call's. `(ref null $cloStruct)`, minted on first use, so depth 0 is a slot too.
+export function callRefNestSlot(depth: i32) {
+  return scratchSlot(23, "list", depth, SCRATCH_BY_KEY)
+}
+
+// The value stash of mv slot `slot` (a scalar for an f64/f32/i64 value), minted on first use.
+export function fnMvValStashLocal(slot: i32) {
+  return scratchSlot(36, "list", slot, SCRATCH_BY_KEY)
+}
+
+// The `.map`/`.filter` callback closure, `(ref $cloStruct)`, minted on first use: a function
+// whose frame only `slice` uses declares no closure slot.
+export function mfCallbackLocal() {
+  return scratchSlot(40, "list", 0, SCRATCH_BY_CODE)
+}
+
+// The union-`as` box stash, code 30: a non-null `(ref $uBoxIdx)` (an i32 when the module
+// mints no box), `local.set` before every read. Minted on first use, so a function that never
+// lowers a union `as` declares no slot for it.
+export function unionAsBoxSlot() {
+  return scratchSlot(30, "list", 0, SCRATCH_BY_CODE)
+}
+
+// The numeric exact-or-fail `as` operand stash, code 31, keyed by source rep: 0 f64, 1 f32,
+// 2 i64. The exactness test reads the staged operand up to three times.
+export function numCastStashSlot(which: i32) {
+  return scratchSlot(31, "list", which, SCRATCH_BY_KEY)
+}
+
+// The `fromCodePoints` argument spill, code 32: a `(ref null $lTypeIdx)` holding a list
+// argument that is not a re-readable name, so its backing and length come off one evaluation.
+export function fcpSpillStashSlot() {
+  return scratchSlot(32, "list", 0, SCRATCH_BY_CODE)
+}
+
+// The integer `min` / `max` / `abs` operand stash, code 33, keyed 0 and 1 for the two i32
+// operands and 2 and 3 for the two i64 ones.
+export function intMinMaxStashSlot(which: i32) {
+  return scratchSlot(33, "list", which, SCRATCH_BY_KEY)
+}
