@@ -21,9 +21,16 @@ import {
   RDeliver,
   RGetField,
   RGlobalGet,
+  RListCount,
+  RListCut,
+  RListElem,
   RListGet,
+  RListJoin,
   RListLen,
+  RListNew,
   RListPush,
+  RListPushMany,
+  RListSlice,
   RMakeList,
   RMakeRec,
   RMapEntryRead,
@@ -417,8 +424,51 @@ function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
     RMapHelperOp => mapHelpNotBare(f, r, dst)
     RMapSet => if r.msPark { "keeps a stored value for its assignment" } else { mapNotBare(f, r.msShape, [r.msLoc, r.msKey, r.msVal], 2, [], "i32") }
     RValEq => eqNotBare(f, r, dst)
+    RListCount => rowNotBare(r.ltRow)
+    RListCut => rowNotBare(r.lkRow)
+    RListElem => elemNotBare(f, r, dst)
+    RListJoin => if r.jnSrcs.length == 0 || r.jnSrcs.some((x) => irOpndRep(f, x) != dst) { "joins lists of another rep than its result" } else { rowNotBare(r.jnRow) }
+    RListNew => newNotBare(r, dst)
+    RListPushMany => if irOpndRep(f, r.pmL) != irOpndRep(f, r.pmV) { "pushes a list of another rep" } else { rowNotBare(r.pmRow) }
+    RListSlice => if dst < 0 { "makes a list no one takes" } else if r.scRecv >= 0 || r.scArgs.length == 0 || r.scArgs.length > 2 { "slices by a syntax node or by no one or two bounds" } else { rowNotBare(r.scRow) }
     _ => "is an operation no unit can use"
   }
+}
+
+// `rhsNotBare` for a list named by ref-list row `row`.
+function rowNotBare(row: i32): string {
+  return if row < 0 { "" } else { "names a list by its row" }
+}
+
+// `rhsNotBare` for the element at an index, which reads as null where it may be out of bounds.
+function elemNotBare(f: IrFn, r: RListElem, dst: i32): string {
+  const l = repNodeAt(irOpndRep(f, r.elV))
+  if dst < 0 { return "reads an element no one takes" }
+  return if r.elNul && !(l is RList && holdsNull(dst, l.rlsElem)) { "reads null where its result holds none" } else { rowNotBare(r.elRow) }
+}
+
+// Whether rep `dst` is `rep`, or `rep` or null, kept as a reference to the same type, whose null says there is none.
+function holdsNull(dst: i32, rep: i32): boolean {
+  const n = repNodeAt(dst)
+  return n is RNullable
+    && n.rnDisc == 1
+    && (dst == rep || n.rnInner == rep)
+    && repStoreHeap(dst) != -1
+    && repStoreHeap(dst) == refHeapOf(rep)
+}
+
+// `rhsNotBare` for a list of one value repeated, or of zeros, which no reference that can't be null is.
+function newNotBare(r: RListNew, dst: i32): string {
+  const l = repNodeAt(dst)
+  if dst < 0 { return "makes a list no one takes" }
+  if r.lnFill.length > 1 { return "fills a list with more than one value" }
+  if r.lnFill.length == 0
+    && l is RList
+    && refHeapOf(l.rlsElem) != -1
+    && !holdsNull(l.rlsElem, l.rlsElem) {
+    return "leaves the references of a list empty"
+  }
+  return rowNotBare(r.lnRow)
 }
 
 // `rhsNotBare` for an operation on map `a[0]`, whose rep is the one of shape `shape`, with its key
@@ -463,10 +513,8 @@ function entryNotBare(f: IrFn, r: RMapEntryRead, dst: i32): string {
   const n = repNodeAt(irOpndRep(f, r.meLoc))
   const t = repMapAt(r.meShape)
   if !(n is RMap) || t == null || t.isSet { return "reads the value of a set" }
-  const d = repNodeAt(dst)
   // An entry that may be missing is read at a reference whose null says so.
-  const as = if r.meNul { if d is RNullable && d.rnDisc == 1 { d.rnInner } else { -1 } } else { dst }
-  return if as == n.rmVal { "" } else { "reads a value of another rep than its map's" }
+  return if (if r.meNul { holdsNull(dst, n.rmVal) } else { dst == n.rmVal }) { "" } else { "reads a value of another rep than its map's" }
 }
 
 // `rhsNotBare` for an operation of the map's helpers.
