@@ -155,10 +155,10 @@ member, a record by its fields (`isArmSetFit`) and a part or map key by the valu
 member a test names and the failing side's remainder ask it, so a member it covers only partly
 stays. `compiler/tyquery.vl:numLitByValueAmong` names the member a number literal is read at. A
 class whose members are all covered passes on its tag alone; any other is tested by content, against
-the union of its members' parts: `{kind: "a"}` and `{kind: "b"}` share a tag, so `kind` decides. A
-list may widen in its box, so its tag names its layout: `is`, `==`, search, map keys and copies take
-each tag of it (`ir_eq.vl:eqArmTags`). Lists in a box that no read tells apart (of functions, of maps
-whose keys differ, of records whose inner lists are stored apart) pass on the tag (`isTagAnswer`).
+the union of its members' parts: `{kind: "a"}` and `{kind: "b"}` share a tag, so `kind` decides. In
+a part a `new` type is its base, since no value holds the name. A list may widen in its box, so its tag
+names its layout: `is`, `==`, search, map keys and copies take each tag of it (`ir_eq.vl:eqArmTags`).
+Lists no read tells apart (of functions, maps by key, inner lists) pass on the tag (`isTagAnswer`).
 
 The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
 literal under its base is compared by value only where the two are stored alike. In a part
