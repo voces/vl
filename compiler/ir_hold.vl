@@ -1,9 +1,8 @@
 // Reads the header of a list or string once before a loop that cannot change it. Where nothing in a
 // loop may resize a list (`irBce`'s rule, `irWritesOnly`), each list or string its body indexes
 // whose variable, global or field path the loop does not write, and which reads without a trap or a cast
-// (`irReadTotal`), is copied into a new local before the
-// loop, and the reads, stores and lengths inside name that local. The local is held as its header's
-// fields (`irStrViews`), so an access costs no read of the header. It runs last, on every unit:
+// (`irReadTotal`), is copied into a new local before the loop, and the reads, stores and lengths inside
+// name that local. The local is held as its header's fields (`irStrViews`). It runs last, on every unit:
 // `irBce` and the loop copier have marked and placed the accesses by then. A walk over a list keeps
 // its own header, under the same rule (`xfHeld`).
 import {
@@ -36,6 +35,7 @@ import {
 import { irKeyReset, irKeyWritten, irListKey, irWritesOnly } from "./ir_bce"
 import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { irReadTotal } from "./ir_effect"
+import { emitFail } from "./emit_bytes"
 import { i32ListHas, i32ListIndexOf } from "./listutil"
 import { repPrim } from "./ir_reps"
 import { listStoreOf } from "./ir_eq"
@@ -101,8 +101,8 @@ function opensLoop(f: IrFn, id: i32): boolean {
   return n is SLoop || n is SForIn
 }
 
-// Holds what loop `id` may, writing the copies before it into `out`. `nv`: the variables `f` had
-// before any was held.
+// Holds what loop `id` may, writing the copies before it into `out`. `nv`: how many variables
+// `f` has that are not held copies.
 function holdLoop(
   f: IrFn,
   d: IrDu,
@@ -327,7 +327,7 @@ function heldKey(
 
 // Whether what `v` reads may be read before loop `id` though the loop might not read it: a variable set
 // by then, or a temp that reads a path to one or to a global, each step inside the loop and total
-// (`irReadTotal`). Only a unit may hold a variable nothing set.
+// (`irReadTotal`). Only a unit may read a variable or a global that nothing set.
 function readsBefore(f: IrFn, d: IrDu, v: i32, id: i32): boolean {
   let at = v
   while f.irVars[at].vKind == "temp" {
@@ -339,7 +339,7 @@ function readsBefore(f: IrFn, d: IrDu, v: i32, id: i32): boolean {
     if p != id || !(n is SLet) { return false }
     const r = n.lRhs
     if !irReadTotal(f, r, f.irVars[at].vRep) { return false }
-    if !(r is RGetField) { return true }
+    if !(r is RGetField) { return !f.irUnit }
     const o = r.gfV
     if !(o is OVar) { return false }
     at = o.ov
@@ -394,13 +394,19 @@ function readBefore(f: IrFn, d: IrDu, v: i32, out: i32[]): i32 {
 // Makes access `at` read its receiver from local `h`.
 function readHeld(f: IrFn, at: i32, h: i32) {
   const n = f.irNodes[at]
-  if n is SListSet { n.lsV = ovOf(h) }
-  if n is SBoundsCheck { n.bcV = ovOf(h) }
-  if n is SLet {
-    const r = n.lRhs
-    if r is RListGet { r.lgV = ovOf(h) }
-    if r is RListLen { r.llV = ovOf(h) }
-    if r is RStrOp { r.soArgs[0] = ovOf(h) }
+  const r = if n is SLet { n.lRhs } else { null }
+  if n is SListSet {
+    n.lsV = ovOf(h)
+  } else if n is SBoundsCheck {
+    n.bcV = ovOf(h)
+  } else if r is RListGet {
+    r.lgV = ovOf(h)
+  } else if r is RListLen {
+    r.llV = ovOf(h)
+  } else if r is RStrOp {
+    r.soArgs[0] = ovOf(h)
+  } else {
+    return emitFail("emitProgram: a held header's access has no receiver")
   }
   return 0
 }

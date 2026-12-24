@@ -24,8 +24,9 @@ that nothing but its own variable reaches (`unshared`): that list is not held, a
 A read ahead of its test. A receiver that is a temp is read again before the loop only where each step of
 its path is `compiler/ir_effect.vl:irReadTotal`: a global or a record field read at the rep the cell
 itself has. A field narrowed past `null`, or to one member of a union, is read at another rep than its
-cell's, so it is read where the source reads it, under the test. A unit's local may be read before
-anything sets it ([`ir-unit`](ir-unit.md)), so it is held only where a statement before the loop sets it.
+cell's, so it is read where the source reads it, under the test. A unit may read a local or a
+global that nothing set ([`ir-unit`](ir-unit.md)): its local is held only where a statement before the
+loop sets it, and a path from its global is not held.
 
 ## Relation to other pages
 
@@ -54,4 +55,7 @@ anything sets it ([`ir-unit`](ir-unit.md)), so it is held only where a statement
 
 - A call keeps every header of its loop read each turn, though the function may touch no list; so does
   a push onto a list something else reaches.
+- So does a statement `irWritesOnly` does not model: a list literal, a union arm's site or store, an
+  integer switch.
+- A unit's list in a global is read each turn, though the unit set it before the loop.
 - A nullable list or string is not held, tested or not.
