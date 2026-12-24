@@ -1,0 +1,614 @@
+// How `compiler/core/` stores types: a value at its own type, a slot at every layout it is given.
+
+import { expect, it } from "std:test"
+import { join as joinText } from "std:str"
+import { includes, reverse } from "std:array"
+import {
+  BOOL,
+  F64,
+  I32,
+  NEVER,
+  NULL,
+  STR,
+  Types,
+  VOID,
+  newTypes,
+  setBody,
+  sortOf,
+  typeAt,
+} from "../../../compiler/core/table"
+import {
+  baseOf,
+  membersOf,
+  same,
+  shapeMembers,
+  showType,
+  structure,
+  unionOf,
+} from "../../../compiler/core/shapes"
+import {
+  aliasOf,
+  flatOf,
+  funcOf,
+  heldAt,
+  intLit,
+  knownFunc,
+  listOf,
+  mapOf,
+  newtypeOf,
+  recordOf,
+  setOf,
+  strLit,
+  writtenUnion,
+} from "../../../compiler/core/types"
+import { readAt } from "../../../compiler/core/fits"
+import { deliver } from "../../../compiler/core/deliver"
+import { elementOf, fieldOf, join, split } from "../../../compiler/core/joins"
+import {
+  Layouts,
+  Puts,
+  brokenBy,
+  dependsOnProgram,
+  layoutsOf,
+  newPuts,
+  putInto,
+  repAt,
+  repType,
+  slotStorageOf,
+  storageOf,
+  testedAs,
+} from "../../../compiler/core/storage"
+import {
+  RBox,
+  RLayouts,
+  RList,
+  RNullable,
+  RPrim,
+  RRecord,
+} from "../../../compiler/rep_node"
+
+function rec(ts: Types, names: string[], tys: i32[]): i32 {
+  const fs = []
+  for n, i in names { fs.push({ name: n, ty: tys[i], readonly_: false }) }
+  return recordOf(ts, fs)
+}
+
+// What rep `r` is, one step deep.
+function shown(ls: Layouts, r: i32): string {
+  const n = repAt(ls, r)
+  if n is RPrim { return n.rpK }
+  if n is RNullable { return "\{shown(ls, n.rnInner)}?\{n.rnDisc}" }
+  if n is RBox { return "box\{n.rbArms.length}" }
+  if n is RLayouts { return "\{n.rlOf.length} layouts" }
+  if n is RList { return "list" }
+  return if n is RRecord { "record" } else { "other" }
+}
+
+it("a single value is itself, and a mixed one is a box", () => {
+  const ts = newTypes()
+  const ls = layoutsOf(ts, [])
+  const at = (t: i32) => shown(ls, storageOf(ts, ls, t))
+  expect(at(I32)).toEqual("i32")
+  expect(at(unionOf(ts, [intLit(ts, 1), intLit(ts, 2)]))).toEqual("i32")
+  expect(at(strLit(ts, "a"))).toEqual("str")
+  expect(at(unionOf(ts, [STR, NULL]))).toEqual("str?1")
+  expect(at(unionOf(ts, [BOOL, NULL]))).toEqual("bool?2")
+  expect(at(unionOf(ts, [I32, NULL]))).toEqual("i32?4")
+  expect(at(unionOf(ts, [I32, STR]))).toEqual("box2")
+  expect(at(NULL)).toEqual("null")
+})
+
+it("names, literals, brands and `readonly` are not stored", () => {
+  const ts = newTypes()
+  const ls = layoutsOf(ts, [])
+  const at = (t: i32) => storageOf(ts, ls, t)
+  const id = newtypeOf(ts, "m#Id", [])
+  setBody(ts, id, I32)
+  expect(at(id)).toEqual(at(I32))
+  expect(at(rec(ts, ["k"], [strLit(ts, "a")]))).toEqual(
+    at(rec(ts, ["k"], [STR])),
+  )
+  expect(at(listOf(ts, I32, true))).toEqual(at(listOf(ts, id, false)))
+  expect(at(rec(ts, ["a"], [I32])) != at(rec(ts, ["b"], [I32]))).toEqual(true)
+  const chain = (name: string, v: i32) => {
+    const t = aliasOf(ts, name, [])
+    setBody(ts, t, rec(ts, ["next", "v"], [writtenUnion(ts, [t, NULL]), v]))
+    return t
+  }
+  expect(at(chain("m#A", intLit(ts, 1)))).toEqual(at(chain("m#B", I32)))
+})
+
+it("a slot holds each layout a module puts in it", () => {
+  const ts = newTypes()
+  const animal = rec(ts, ["name"], [STR])
+  const cat = rec(ts, ["name", "z"], [STR, I32])
+  const zoo = listOf(ts, animal, false)
+  const none = layoutsOf(ts, [])
+  expect(shown(none, slotStorageOf(ts, none, animal))).toEqual("record")
+  const log = newPuts("m")
+  putInto(ts, log, cat, animal, 0)
+  const ls = layoutsOf(ts, [newPuts("m"), log])
+  expect(shown(ls, slotStorageOf(ts, ls, animal))).toEqual("2 layouts")
+  // What is read from the slot is stored as the slot is; the record itself as before.
+  expect(storageOf(ts, ls, elementOf(ts, zoo))).toEqual(
+    slotStorageOf(ts, ls, animal),
+  )
+  expect(shown(ls, storageOf(ts, ls, animal))).toEqual("record")
+  expect(storageOf(ts, ls, deliver(ts, cat, animal, false).at)).toEqual(
+    storageOf(ts, ls, cat),
+  )
+})
+
+it("what one slot is given, the slots it feeds are given too", () => {
+  const ts = newTypes()
+  const a = rec(ts, ["a"], [I32])
+  const ab = rec(ts, ["a", "b"], [I32, I32])
+  const abc = rec(ts, ["a", "b", "c"], [I32, I32, I32])
+  const feed = newPuts("m")
+  putInto(ts, feed, heldAt(ts, ab), a, 0)
+  const put = newPuts("m")
+  putInto(ts, put, abc, ab, 0)
+  const one = layoutsOf(ts, [feed, put])
+  const two = layoutsOf(ts, [put, feed])
+  expect(shown(one, slotStorageOf(ts, one, a))).toEqual("3 layouts")
+  expect(shown(two, slotStorageOf(ts, two, a))).toEqual("3 layouts")
+})
+
+it("a record brings the slots inside it", () => {
+  const ts = newTypes()
+  const a = rec(ts, ["a"], [I32])
+  const ab = rec(ts, ["a", "b"], [I32, I32])
+  const narrow = rec(ts, ["in"], [a])
+  const wide = rec(ts, ["in", "x"], [ab, I32])
+  const log = newPuts("m")
+  putInto(ts, log, wide, narrow, 0)
+  const ls = layoutsOf(ts, [log])
+  expect(shown(ls, slotStorageOf(ts, ls, a))).toEqual("2 layouts")
+  expect(shown(ls, slotStorageOf(ts, ls, narrow))).toEqual("2 layouts")
+  // Through the wide record itself, its own field is still one record.
+  const seen = fieldOf(ts, deliver(ts, wide, narrow, false).at, "in")
+  expect(shown(ls, storageOf(ts, ls, seen))).toEqual("record")
+})
+
+it("a readonly container in a slot keeps its own elements", () => {
+  const ts = newTypes()
+  const ints = listOf(ts, I32, false)
+  const floats = listOf(ts, F64, true)
+  const log = newPuts("m")
+  putInto(ts, log, ints, floats, 0)
+  const ls = layoutsOf(ts, [log])
+  expect(shown(ls, slotStorageOf(ts, ls, floats))).toEqual("2 layouts")
+})
+
+it(
+  "a known function is what it captures, and a rep names the type it stores",
+  () => {
+    const ts = newTypes()
+    const ls = layoutsOf(ts, [])
+    const f = storageOf(ts, ls, knownFunc(ts, "m#f", [I32, STR]))
+    const n = repAt(ls, f)
+    expect(if n is RRecord { n.rrFields.length } else { -1 }).toEqual(2)
+    const g = storageOf(ts, ls, knownFunc(ts, "m#g", [I32, STR]))
+    expect(f != g).toEqual(true)
+    const wide = rec(ts, ["k"], [STR])
+    expect(repType(ls, storageOf(ts, ls, rec(ts, ["k"], [strLit(ts, "a")])))).toEqual(
+      wide,
+    )
+  },
+)
+
+it("only a slot of records or views depends on the program", () => {
+  const ts = newTypes()
+  const a = rec(ts, ["a"], [I32])
+  expect(dependsOnProgram(ts, a)).toEqual(false)
+  expect(dependsOnProgram(ts, listOf(ts, I32, false))).toEqual(false)
+  expect(dependsOnProgram(ts, listOf(ts, a, false))).toEqual(true)
+  expect(dependsOnProgram(ts, heldAt(ts, a))).toEqual(true)
+  expect(dependsOnProgram(ts, mapOf(ts, STR, unionOf(ts, [a, NULL]), false))).toEqual(
+    true,
+  )
+  expect(dependsOnProgram(ts, funcOf(ts, [a], [false], I32))).toEqual(true)
+})
+
+it("functions whose results hold them end every question", () => {
+  const ts = newTypes()
+  // `lists` gives lists of itself, `turns` a list of a function that gives lists of `turns`.
+  const lists = aliasOf(ts, "m#Lists", [])
+  setBody(ts, lists, funcOf(ts, [I32], [false], listOf(ts, lists, false)))
+  const turns = aliasOf(ts, "m#Turns", [])
+  const inner = funcOf(ts, [I32], [false], listOf(ts, turns, false))
+  setBody(ts, turns, funcOf(ts, [I32], [false], listOf(ts, inner, false)))
+  expect(same(ts, lists, turns)).toEqual(true)
+  // A record beside its own method, captured by the function it holds.
+  const own = aliasOf(ts, "m#Own", [])
+  setBody(ts, own, rec(ts, ["g", "n"], [knownFunc(ts, "m#g", [own]), I32]))
+  const wide = aliasOf(ts, "m#Wide", [])
+  setBody(
+    ts,
+    wide,
+    rec(ts, ["g", "n"], [knownFunc(ts, "m#g", [wide]), unionOf(ts, [I32, STR])]),
+  )
+  const both = join(ts, [own, wide])
+  expect(deliver(ts, lists, turns, false).how).toEqual("asIs")
+  expect(showType(ts, lists)).toEqual("Lists")
+  const ls = layoutsOf(ts, [])
+  expect(storageOf(ts, ls, lists)).toEqual(storageOf(ts, ls, turns))
+  expect(shown(ls, storageOf(ts, ls, both)) != "").toEqual(true)
+})
+
+it("a nominal type is stored and read as its base, at any depth", () => {
+  const ts = newTypes()
+  const node = aliasOf(ts, "m#Node", [])
+  const id = newtypeOf(ts, "m#Id", [node])
+  setBody(ts, id, I32)
+  setBody(
+    ts,
+    node,
+    rec(ts, ["id", "next"], [id, writtenUnion(ts, [node, NULL])]),
+  )
+  const box = newtypeOf(ts, "m#Box", [node])
+  setBody(ts, box, node)
+  const one = rec(ts, ["id"], [id])
+  const maybe = rec(ts, ["id"], [unionOf(ts, [id, NULL])])
+  expect(deliver(ts, one, maybe, false).how).toEqual("refused")
+  const ls = layoutsOf(ts, [])
+  expect(shown(ls, storageOf(ts, ls, id))).toEqual("i32")
+  expect(storageOf(ts, ls, box)).toEqual(storageOf(ts, ls, node))
+  for t in [id, box, listOf(ts, box, false)] {
+    expect(storageOf(ts, ls, heldAt(ts, t))).toEqual(slotStorageOf(ts, ls, t))
+  }
+})
+
+it("a record filed under one member is stored under all it fits", () => {
+  const ts = newTypes()
+  const ab = rec(ts, ["a", "b"], [I32, STR])
+  const ac = rec(ts, ["a", "c"], [I32, F64])
+  const abcd = rec(ts, ["a", "b", "c", "d"], [I32, STR, F64, BOOL])
+  const zoo = unionOf(ts, [ab, ac])
+  const log = newPuts("m")
+  putInto(ts, log, abcd, zoo, 0)
+  const read = heldAt(ts, zoo)
+  const left: i32[] = []
+  for t in [ab, ac] {
+    const yes = split(ts, read, t).yes
+    putInto(ts, log, read, yes, 0)
+    left.push(yes)
+    const both = split(ts, yes, if t == ab { ac } else { ab }).yes
+    putInto(ts, log, yes, both, 0)
+    left.push(both)
+  }
+  const ls = layoutsOf(ts, [log])
+  const own = ls.types[storageOf(ts, ls, abcd)]
+  for t in left {
+    expect(shapeMembers(ts, repType(ls, storageOf(ts, ls, t))).includes(own)).toEqual(
+      true,
+    )
+  }
+})
+
+it(
+  "a value known at a type beside others from its slots keeps its layout",
+  () => {
+    const ts = newTypes()
+    const a = rec(ts, ["a"], [I32])
+    const ab = rec(ts, ["a", "b"], [I32, I32])
+    const log = newPuts("m")
+    const v = join(ts, [deliver(ts, ab, a, false).at, heldAt(ts, a)])
+    putInto(ts, log, v, a, 0)
+    const ls = layoutsOf(ts, [log])
+    expect(shown(ls, slotStorageOf(ts, ls, a))).toEqual("2 layouts")
+  },
+)
+
+it("a wrapped function puts its arguments and its result", () => {
+  const ts = newTypes()
+  const a = rec(ts, ["a"], [I32])
+  const ab = rec(ts, ["a", "b"], [I32, I32])
+  const abc = rec(ts, ["a", "b", "c"], [I32, I32, I32])
+  const wrap = newPuts("m")
+  putInto(
+    ts,
+    wrap,
+    funcOf(ts, [a], [false], ab),
+    funcOf(ts, [ab], [false], a),
+    0,
+  )
+  const one = layoutsOf(ts, [wrap])
+  expect(shown(one, slotStorageOf(ts, one, a))).toEqual("2 layouts")
+  // What a call gives the outer parameter goes on to the inner one.
+  const put = newPuts("m")
+  putInto(ts, put, abc, ab, 0)
+  const two = layoutsOf(ts, [wrap, put])
+  expect(shown(two, slotStorageOf(ts, two, a))).toEqual("3 layouts")
+})
+
+it("a union is a box of its members, each with the layouts it is given", () => {
+  const ts = newTypes()
+  const a = rec(ts, ["a"], [I32])
+  const ab = rec(ts, ["a", "b"], [I32, I32])
+  const z = rec(ts, ["z"], [STR])
+  const either = writtenUnion(ts, [a, z])
+  const log = newPuts("m")
+  putInto(ts, log, ab, either, 0)
+  const ls = layoutsOf(ts, [log])
+  expect(shown(ls, slotStorageOf(ts, ls, either))).toEqual("box2")
+  expect(shown(ls, slotStorageOf(ts, ls, a))).toEqual("2 layouts")
+  expect(shown(ls, slotStorageOf(ts, ls, writtenUnion(ts, [a, NULL])))).toEqual(
+    "2 layouts?1",
+  )
+  // A written union of the same records is told apart by its tag.
+  expect(shown(ls, storageOf(ts, ls, writtenUnion(ts, [a, ab])))).toEqual(
+    "box2",
+  )
+})
+
+it("a write breaks a value that hides the field at another type", () => {
+  // What a write of `a` through an `x` breaks once `u`, holding a `v`, goes on to an `x`.
+  const broken = (v: (ts: Types) => i32, route: string) => {
+    const ts = newTypes()
+    const k = rec(ts, ["b"], [I32])
+    const x = rec(ts, ["a", "b"], [I32, I32])
+    const either = writtenUnion(ts, [k, x])
+    const log = newPuts("m")
+    putInto(ts, log, v(ts), k, 7)
+    let from = heldAt(ts, k)
+    if route == "tagged" {
+      const f = (t: i32, tag: i32) => rec(ts, ["f", "t"], [t, intLit(ts, tag)])
+      from = fieldOf(ts, heldAt(ts, writtenUnion(ts, [f(k, 1), f(x, 2)])), "f")
+    }
+    if route == "result" {
+      putInto(ts, log, funcOf(ts, [], [], k), funcOf(ts, [], [], either), 0)
+      from = heldAt(ts, either)
+    }
+    if route == "argument" {
+      putInto(
+        ts,
+        log,
+        funcOf(ts, [either], [false], I32),
+        funcOf(ts, [k], [false], I32),
+        0,
+      )
+      from = heldAt(ts, either)
+    }
+    if route == "list" {
+      const to = listOf(ts, either, true)
+      putInto(ts, log, listOf(ts, k, false), to, 0)
+      from = elementOf(ts, deliver(ts, listOf(ts, k, false), to, false).at)
+    }
+    putInto(ts, log, from, either, 0)
+    const y = split(ts, from, x).yes
+    if y != NEVER { putInto(ts, log, y, x, 0) }
+    const ls = layoutsOf(ts, [log])
+    const p = brokenBy(ts, ls, x, "a", I32)
+    return if p != null { p.place.at } else { -1 }
+  }
+  const at = (a: (ts: Types) => i32, readonly_: boolean) => (ts: Types) => recordOf(
+    ts,
+    [{ name: "a", ty: a(ts), readonly_ }, { name: "b", ty: I32, readonly_: false }],
+  )
+  const few = (ts: Types) => writtenUnion(ts, [intLit(ts, 1), intLit(ts, 2)])
+  const id = (ts: Types) => {
+    const t = newtypeOf(ts, "m#Id", [])
+    setBody(ts, t, I32)
+    return t
+  }
+  for route in ["plain", "tagged", "result", "argument", "list"] {
+    expect(broken(at((_ts) => I32, false), route)).toEqual(-1)
+    expect(broken(at((_ts) => STR, false), route)).toEqual(-1)
+    expect(broken(at((_ts) => I32, true), route)).toEqual(7)
+    expect(broken(at(few, false), route)).toEqual(7)
+    expect(broken(at(id, false), route)).toEqual(7)
+  }
+})
+
+it(
+  "a write is asked of what a slot keeps, of elements, brands and met types",
+  () => {
+    const ts = newTypes()
+    const few = writtenUnion(ts, [intLit(ts, 1), intLit(ts, 2)])
+    const k = rec(ts, ["b"], [I32])
+    // Puts a `v` in a slot of `k`, which goes on to `k | x`, is tested for `x`, and is kept as one.
+    const through = (v: i32, x: i32, keep: boolean) => {
+      const log = newPuts("m")
+      const either = writtenUnion(ts, [k, x])
+      putInto(ts, log, v, k, 1)
+      putInto(ts, log, heldAt(ts, k), either, 2)
+      const y = split(ts, heldAt(ts, either), x).yes
+      testedAs(ts, log, y, 3)
+      if keep { putInto(ts, log, y, x, 4) }
+      return layoutsOf(ts, [log])
+    }
+    const at = (ls: Layouts, x: i32, f: string) => {
+      const n = typeAt(
+        ts,
+        structure(
+          ts,
+          if sortOf(ts, x) == "new" { baseOf(ts, x) } else { x },
+        ),
+      )
+      const i = if f == "" { n.kids.length - 1 } else { n.names.indexOf(f) }
+      return brokenBy(ts, ls, x, f, n.kids[i])?.place?.at ?? -1
+    }
+    const wide = rec(ts, ["a", "b"], [I32, I32])
+    const small = rec(ts, ["a", "b"], [few, I32])
+    // `v.a = 5` after a slot took `v` for a record of a `1 | 2`.
+    expect(at(through(wide, small, true), wide, "a")).toEqual(4)
+    expect(at(through(wide, small, false), wide, "a")).toEqual(-1)
+    // The same one record down.
+    const outer = (t: i32) => rec(ts, ["f", "b"], [t, I32])
+    expect(at(through(outer(wide), outer(small), true), wide, "a")).toEqual(3)
+    // `y.a.push(5)`, `y.a[k] = 5` and a set's `add`.
+    const parts = [
+      (t: i32) => listOf(ts, t, false),
+      (t: i32) => mapOf(ts, STR, t, false),
+      (t: i32) => mapOf(ts, t, STR, false),
+      (t: i32) => setOf(ts, t, false),
+    ]
+    for part in parts {
+      const ls = through(
+        rec(ts, ["a", "b"], [part(few), I32]),
+        rec(ts, ["a", "b"], [part(I32), I32]),
+        false,
+      )
+      expect(at(ls, part(I32), "") >= 0).toEqual(true)
+      expect(at(ls, part(few), "")).toEqual(-1)
+    }
+    // A nominal type is what it is made of, on both sides.
+    const brand = (name: string, base: i32) => {
+      const t = newtypeOf(ts, name, [STR])
+      setBody(ts, t, base)
+      return t
+    }
+    const n = brand("m#N", rec(ts, ["a", "b"], [I32, few]))
+    expect(at(through(n, wide, false), k, "b")).toEqual(1)
+    expect(
+      at(through(small, brand("m#W", wide), false), brand("m#W", wide), "a") >= 0,
+    ).toEqual(
+      true,
+    )
+    expect(at(through(wide, brand("m#S", small), false), wide, "a") >= 0).toEqual(
+      true,
+    )
+    // A type two tests made is written as each type it was made of.
+    const c = rec(ts, ["b", "c"], [I32, I32])
+    const log = newPuts("m")
+    putInto(ts, log, rec(ts, ["a", "b", "c"], [few, I32, I32]), k, 1)
+    const all = writtenUnion(ts, [k, wide, c])
+    putInto(ts, log, heldAt(ts, k), all, 2)
+    const y = split(ts, split(ts, heldAt(ts, all), wide).yes, c).yes
+    testedAs(ts, log, y, 3)
+    expect(at(layoutsOf(ts, [log]), readAt(ts, membersOf(ts, y)[0])[0], "a")).toEqual(
+      1,
+    )
+    // A part of what was tested can go anywhere, so it counts as kept with the test.
+    expect(at(through(outer(wide), outer(small), false), wide, "a")).toEqual(3)
+    expect(
+      at(
+        through(
+          outer(listOf(ts, wide, false)),
+          outer(listOf(ts, small, false)),
+          false,
+        ),
+        wide,
+        "a",
+      ),
+    ).toEqual(
+      3,
+    )
+    // A cast takes the values of one slot to another: a list by its nominal type, a union by its.
+    const ints = listOf(ts, I32, false)
+    const casts = [
+      {
+        from: brand("m#L", ints),
+        to: ints,
+        holds: listOf(ts, few, false),
+        part: "",
+      },
+      {
+        from: ints,
+        to: brand("m#L", ints),
+        holds: listOf(ts, few, false),
+        part: "",
+      },
+      {
+        from: brand("m#U", writtenUnion(ts, [wide, c])),
+        to: writtenUnion(ts, [wide, c]),
+        holds: small,
+        part: "a",
+      },
+    ]
+    for t in casts {
+      const own = rec(ts, ["b", "f"], [I32, t.holds])
+      const x = rec(ts, ["b", "f"], [I32, t.from])
+      const either = writtenUnion(ts, [k, x])
+      const puts = newPuts("m")
+      putInto(ts, puts, own, k, 1)
+      putInto(ts, puts, heldAt(ts, k), either, 2)
+      const seen = split(ts, heldAt(ts, either), x).yes
+      testedAs(ts, puts, seen, 3)
+      putInto(ts, puts, fieldOf(ts, seen, "f"), t.to, 4)
+      expect(
+        at(layoutsOf(ts, [puts]), if t.part == "" { t.to } else { wide }, t.part),
+      ).toEqual(
+        1,
+      )
+    }
+    // A function in a tested value takes what the test says it takes.
+    const act = (t: i32) => rec(ts, ["f", "b"], [funcOf(ts, [t], [false], VOID), I32])
+    expect(at(through(act(wide), act(small), false), wide, "a") >= 0).toEqual(
+      true,
+    )
+    const none = rec(ts, [], [])
+    const calls = through(act(none), act(wide), false)
+    expect(shown(calls, slotStorageOf(ts, calls, none))).toEqual("2 layouts")
+    // A nominal type of a flat record, cast to it.
+    const flat = flatOf(
+      ts,
+      "m#F",
+      [
+        { name: "a", ty: I32, readonly_: false },
+        { name: "b", ty: I32, readonly_: false },
+      ],
+    )
+    const either = writtenUnion(ts, [k, small])
+    const puts = newPuts("m")
+    putInto(ts, puts, brand("m#G", flat), flat, 1)
+    putInto(ts, puts, flat, k, 2)
+    putInto(ts, puts, heldAt(ts, k), either, 3)
+    putInto(ts, puts, split(ts, heldAt(ts, either), small).yes, small, 4)
+    expect(at(layoutsOf(ts, [puts]), brand("m#G", flat), "a")).toEqual(4)
+  },
+)
+
+it("a write is judged by the value it writes", () => {
+  const ts = newTypes()
+  const legs = rec(ts, ["legs"], [I32])
+  const purr = rec(ts, ["legs", "purr"], [I32, I32])
+  const pet = (t: i32) => rec(ts, ["pet"], [writtenUnion(ts, [t, NULL])])
+  const log = newPuts("m")
+  putInto(ts, log, pet(purr), pet(legs), 1)
+  const ls = layoutsOf(ts, [log])
+  expect(brokenBy(ts, ls, pet(legs), "pet", NULL) == null).toEqual(true)
+  expect(brokenBy(ts, ls, pet(legs), "pet", legs)?.place?.at).toEqual(1)
+  // The slot forgets what it is given, so the field it names no more may be of another type.
+  expect(brokenBy(ts, ls, pet(legs), "pet", purr)?.place?.at).toEqual(1)
+})
+
+it("no order of the modules shows in a rep or in what a write breaks", () => {
+  const shapes = (first: boolean, logs: (ls: Puts[]) => Puts[]) => {
+    const ts = newTypes()
+    if first { listOf(ts, STR, false) }
+    const narrow = rec(ts, ["a"], [I32])
+    const more = ["x", "b"].map((f) => rec(ts, ["a", f], [I32, STR]))
+    if first { rec(ts, ["a", "b"], [I32, STR]) }
+    const few = writtenUnion(ts, [intLit(ts, 1), intLit(ts, 2)])
+    const puts = ["n", "m"].map((name) => newPuts(name))
+    for log in puts {
+      for v in more { putInto(ts, log, v, narrow, 5) }
+      putInto(ts, log, rec(ts, ["a"], [few]), rec(ts, ["a"], [I32]), 4)
+      putInto(ts, log, rec(ts, ["a", "c"], [few, I32]), narrow, 3)
+    }
+    const ls = layoutsOf(ts, logs(puts))
+    const box = storageOf(
+      ts,
+      ls,
+      writtenUnion(
+        ts,
+        [I32, listOf(ts, I32, false), listOf(ts, STR, false)],
+      ),
+    )
+    const n = repAt(ls, box)
+    const slot = repAt(ls, slotStorageOf(ts, ls, narrow))
+    const text = (rs: i32[]) => rs.map((x) => showType(ts, repType(ls, x))).joinText(", ")
+    const b = brokenBy(ts, ls, narrow, "a", I32)
+    return [
+      if n is RBox { text(n.rbArms) } else { "" },
+      if slot is RLayouts { text(slot.rlOf) } else { "" },
+      if b != null { "\{b.place.module}\{b.place.at}" } else { "" },
+    ]
+  }
+  const one = shapes(false, (ls) => ls)
+  expect(one[2]).toEqual("m3")
+  expect(shapes(true, (ls) => ls)).toEqual(one)
+  expect(shapes(true, (ls) => ls.reverse())).toEqual(one)
+})

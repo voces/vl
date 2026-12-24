@@ -1,0 +1,279 @@
+// The table of types: one node per type as written, and a handle for each. A handle is an index
+// into its own table and means nothing in another; `typeKey` (shapes.vl) is a type's identity.
+// Types never say how a value is stored. The constructors are in types.vl.
+
+import { Interner, internIdIn, internNew } from "../intern"
+
+export type Sort = "prim" // a primitive, `null`, `void`, `never`, or an open type
+  | "strLit"
+  | "intLit"
+  | "boolLit"
+  | "numeral" // a number literal that has not met a typed value yet
+  | "list"
+  | "map"
+  | "set"
+  | "record"
+  | "union"
+  | "func" // a written function type
+  | "known" // the function a declaration makes, with the types of what it captures
+  | "new" // a nominal type
+  | "alias" // a declared name for a type
+  | "knot" // a recursive type without its names
+  | "seen" // a value of type kids[0], read at the wider type kids[1]
+  | "proved" // a container of type kids[0] whose parts a test showed to fit kids[1]
+  | "held" // what a slot written at kids[0] gives back
+
+// What a node is. `name` is a primitive's name, a literal's text, a declaration's key (`module#name`), or a knot's
+// content. `marks` holds a container's one `readonly`, a record's `readonly` per field, or a
+// function type's `?` per parameter. A function's result is its last kid; a map's kids are its key
+// and its value.
+export type TypeNode = {
+  sort: Sort,
+  name: string,
+  names: string[],
+  marks: boolean[],
+  kids: i32[],
+}
+
+// Something wrong with a written type. `at` is the spelling node it is in.
+export type Problem = { at: i32, text: string }
+
+export type Types = {
+  nodes: TypeNode[],
+  index: Interner,
+  texts: {[string]: i32},
+  // By handle: what an alias, a knot or a nominal type stands for, or -1.
+  bodies: i32[],
+  // By handle: the type without its names, or -1 until it is asked for.
+  shapes: i32[],
+  // By handle of a shape: what storage can tell of it.
+  erasures: {[i32]: i32},
+  // By handle of a shape: what a test can tell of it.
+  bares: {[i32]: i32},
+  // From a knot's body to the knot, so an unrolled spelling finds its type.
+  knots: {[i32]: i32},
+  // From a nominal type's shape to the node whose body is its base.
+  brands: {[i32]: i32},
+  // Answers by pair of handles, `pairKey`.
+  unions: {[i64]: i32},
+  // By the handles of the arms' shapes.
+  joins: {[string]: i32},
+  // From the shape of a type that tests made to the shapes it is all of.
+  met: {[i32]: i32[]},
+  fits: {[i64]: i32},
+  tests: {[i64]: i32},
+  // By handle of a name whose reading went wrong: what is wrong, at its own places.
+  faults: {[i32]: Problem[]},
+  // Whether the function a declaration makes can be called as a written function type. Only a walk
+  // of its body can say, so the walk sets this.
+  knownFits: (known: i32, func: i32) => boolean,
+}
+
+// The primitives sit at fixed handles in every table, in the order of `PRIMS`.
+const PRIMS = [
+  "never",
+  "nothing",
+  "unasked",
+  "void",
+  "null",
+  "boolean",
+  "string",
+  "i32",
+  "i64",
+  "f32",
+  "f64",
+  "v128",
+  "u8",
+  "i8",
+  "u16",
+  "i16",
+]
+export const NEVER = 0
+// The element of a container nothing is put in, or a result that is not known yet. No value has it.
+export const NOTHING = 1
+// A parameter of a function that nothing calls.
+export const UNASKED = 2
+export const VOID = 3
+export const NULL = 4
+export const BOOL = 5
+export const STR = 6
+export const I32 = 7
+export const I64 = 8
+export const F32 = 9
+export const F64 = 10
+export const V128 = 11
+export const U8 = 12
+export const I8 = 13
+export const U16 = 14
+export const I16 = 15
+
+export function newTypes(): Types {
+  const ts: Types = {
+    nodes: [],
+    index: internNew(),
+    texts: Map(),
+    bodies: [],
+    shapes: [],
+    erasures: Map(),
+    bares: Map(),
+    met: Map(),
+    knots: Map(),
+    brands: Map(),
+    unions: Map(),
+    joins: Map(),
+    fits: Map(),
+    tests: Map(),
+    faults: Map(),
+    knownFits: (_known, _func) => false,
+  }
+  for p in PRIMS { node(ts, "prim", p, [], [], []) }
+  return ts
+}
+
+export function sortRank(sort: Sort): i32 {
+  return match sort {
+    "prim" => 0
+    "boolLit" => 1
+    "intLit" => 2
+    "strLit" => 3
+    "numeral" => 4
+    "list" => 5
+    "map" => 6
+    "set" => 7
+    "record" => 8
+    "func" => 9
+    "known" => 10
+    "new" => 11
+    "union" => 12
+    "alias" => 13
+    "knot" => 14
+    "seen" => 15
+    "proved" => 16
+    "held" => 17
+  }
+}
+
+function textId(ts: Types, s: string): i32 {
+  const had = ts.texts[s]
+  if had != null { return had }
+  const id = ts.texts.length
+  ts.texts[s] = id
+  return id
+}
+
+// The handle of a node, made on first use. It takes the parts as they are; the constructors below
+// and shapes.vl decide what they are.
+export function node(
+  ts: Types,
+  sort: Sort,
+  name: string,
+  names: string[],
+  marks: boolean[],
+  kids: i32[],
+): i32 {
+  const key = [textId(ts, name), names.length, marks.length]
+  for n in names { key.push(textId(ts, n)) }
+  for m in marks { key.push(if m { 1 } else { 0 }) }
+  for c in kids { key.push(c) }
+  const at = internIdIn(ts.index, sortRank(sort), key, 0)
+  if at == ts.nodes.length {
+    ts.nodes.push({ sort, name, names, marks, kids })
+    ts.bodies.push(-1)
+    ts.shapes.push(-1)
+  }
+  return at
+}
+
+// The node of `t` as written: an alias answers as an alias.
+export function typeAt(ts: Types, t: i32): TypeNode { return ts.nodes[t] }
+
+export function sortOf(ts: Types, t: i32): Sort { return ts.nodes[t].sort }
+
+// Whether `n` is a container's node, whose one mark is its `readonly` and last kid its element.
+export function isContainer(n: TypeNode): boolean {
+  return n.sort == "list" || n.sort == "map" || n.sort == "set"
+}
+
+export function pairKey(a: i32, b: i32): i64 {
+  const hi: i64 = a
+  return hi * 4294967296 + b
+}
+
+// ── questions about recursive types ─────────────────────────────────────────
+
+// A question that asks itself again about its parts. `found` holds the answers so far: each starts
+// at the best one, `best`, and only falls.
+export type Asking = {
+  table: {[i64]: i32},
+  best: i32,
+  found: {[i64]: i32},
+  order: i64[],
+}
+
+// The answer to part `key` as far as it is known.
+export function askPart(q: Asking, key: i64): i32 {
+  const had = q.table[key] ?? q.found[key]
+  if had != null { return had }
+  q.found[key] = q.best
+  q.order.push(key)
+  return q.best
+}
+
+// The best answer to `key` that agrees with the answers to its parts. `answer` gives one question's
+// answer from its parts', and never a better one when a part's is worse. Each part's answer falls
+// at most `best` times, so this ends. All of them are kept in `table`.
+export function solve(
+  table: {[i64]: i32},
+  best: i32,
+  key: i64,
+  answer: (q: Asking, key: i64) => i32,
+): i32 {
+  const had = table[key]
+  if had != null { return had }
+  const q: Asking = { table, best, found: Map(), order: [] }
+  askPart(q, key)
+  let met = 0
+  let fell = true
+  while fell {
+    fell = false
+    const known = met
+    while met < q.order.length {
+      if falls(q, q.order[met], answer) { fell = true }
+      met = met + 1
+    }
+    // A part is met after what holds it, so the way back passes answers on fastest.
+    let i = known - 1
+    while i >= 0 {
+      if falls(q, q.order[i], answer) { fell = true }
+      i = i - 1
+    }
+    fell = fell || met < q.order.length
+  }
+  for k in q.order { table[k] = q.found[k] ?? best }
+  return table[key] ?? best
+}
+
+function falls(
+  q: Asking,
+  key: i64,
+  answer: (q: Asking, key: i64) => i32,
+): boolean {
+  const r = answer(q, key)
+  if r >= (q.found[key] ?? q.best) { return false }
+  q.found[key] = r
+  return true
+}
+
+// Nothing may ask for the shape of a type that names `t` before this.
+export function setBody(ts: Types, t: i32, body: i32) { ts.bodies[t] = body }
+
+export function bodyOf(ts: Types, t: i32): i32 { return ts.bodies[t] }
+
+// `n` in decimal digits.
+export function intText(n: i64): string {
+  if n > -10 && n < 0 { return "-" + intText(-n) }
+  const rest = n % 10
+  const at = (if rest < 0 { -rest } else { rest }) as! i32
+  return (if n / 10 == 0 { "" } else { intText(n / 10) })
+    + "0123456789".slice(at, at + 1)
+}
