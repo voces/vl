@@ -156,6 +156,50 @@ const bytes = vl.memory.u8().subarray(
 device.queue.writeBuffer(vertexBuffer, 0, bytes);
 ```
 
+To hand the host every field at once, walk the type. The offsets are the widths added up, since a
+flat type has no padding:
+
+```vl
+flat type Vertex = {
+  px: f32, py: f32, pz: f32,
+  biome: i32,
+}
+
+function widthOf<F>(): i32 {
+  return match F {
+    f32 => 4
+    i32 => 4
+    _ => refuse "no width for this field"
+  }
+}
+
+function typeOf<F>(): string {
+  return match F {
+    f32 => "f32"
+    i32 => "i32"
+    _ => refuse "no name for this field"
+  }
+}
+
+function layoutOf<T>(): string {
+  const rows: string[] = []
+  let at = 0
+  for field f: F in T {
+    rows.push("\"\{f.name}\":{\"offset\":\{at},\"type\":\"\{typeOf<F>()}\"}")
+    at += widthOf<F>()
+  }
+  return "{\"stride\":\{at},\"fields\":{" + rows.join(",") + "}}"
+}
+
+export function vertexLayout(): string { return layoutOf<Vertex>() }
+
+print(Vertex.size) // prints 16
+```
+
+`JSON.parse(vl.exports.vertexLayout())` gives the host `stride` and each field's `offset` and
+`type`, enough to build the WebGPU attributes or a WGSL struct. A field of a type `widthOf` does
+not list is refused when the program compiles.
+
 `storeF32` and the other offset functions do not check the offset, so an index past the end
 writes over whatever is there.
 
