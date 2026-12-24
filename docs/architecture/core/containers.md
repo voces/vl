@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-containers`
 
-**Status:** partial. Lists, small-integer lists and records of one module: literals, spreads, `+`, rest
+**Status:** partial. Lists, small-integer lists and records: literals, spreads, `+`, rest
 parameters, reads, writes, `push`, `pop`, `get`, `slice`, `clear` and `===`. Every other operation is
 refused by name.
 
@@ -96,8 +96,9 @@ the same program without those fields.
 
 ## Gaps
 
-- One module. `brokenBy` is asked of the whole program's logs, which is right only while it is one
-  module: with more, each is judged by its own log and those it imports.
+- A write that breaks a value put in the same slot is reported at the write, also where neither
+  module imports the other and only an importer brings the two together. That importer is the place
+  to report it.
 - A field of a slot with several layouts costs a call and one test per layout.
 - Lists of several types, equality and a value that may be null are refused.
 - Any call ends what is known of a list's length, also one that can't shorten it.
