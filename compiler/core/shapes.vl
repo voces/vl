@@ -24,7 +24,7 @@ import {
   sortRank,
   typeAt,
 } from "./table"
-import { concat, find, includes, indexOf, mapIndexed, some } from "std:array"
+import { concat, includes, indexOf, mapIndexed, some } from "std:array"
 import { join, lastIndexOf, startsWith } from "std:str"
 
 // Whether `a` and `b` are the same type.
@@ -143,43 +143,64 @@ function tied(ts: Types, s: i32): i32 {
 
 // The union of shapes: flat, each member once, none contained in another, in content order.
 export function unionShape(ts: Types, shapes: i32[]): i32 {
-  let flat: i32[] = []
-  for s in shapes { flat = flat.concat(shapeMembers(ts, s)) }
+  const flat: i32[] = []
+  for s in shapes {
+    for m in shapeMembers(ts, s) { flat.push(m) }
+  }
   const ms = absorbed(ts, flat)
   if ms.length == 0 {
     return if flat.includes(NOTHING) { NOTHING } else { NEVER }
   }
   if ms.length == 1 { return ms[0] }
-  ms.orderBy((a, b) => compareShapes(ts, a, b) < 0)
+  if !inOrder(ts, ms) { ms.orderBy((a, b) => compareShapes(ts, a, b) < 0) }
   return tied(ts, node(ts, "union", "", [], [], ms))
+}
+
+// Whether `ms` are in content order, as what a test leaves of a union is.
+function inOrder(ts: Types, ms: i32[]): boolean {
+  for i in 1 until ms.length {
+    if compareShapes(ts, ms[i - 1], ms[i]) > 0 { return false }
+  }
+  return true
 }
 
 // `flat` without repeats and without members another member contains.
 function absorbed(ts: Types, flat: i32[]): i32[] {
-  let ms: i32[] = []
+  const has: {[i32]: boolean} = Map()
+  // What a slot written at one of these types gives back is a member too.
+  const slots: {[i32]: boolean} = Map()
+  const all: i32[] = []
+  let bools = 0
   for m in flat {
-    if m != NOTHING && m != NEVER && !ms.includes(m) { ms.push(m) }
+    if m == NOTHING || m == NEVER || has.has(m) { continue }
+    has[m] = true
+    all.push(m)
+    const n = typeAt(ts, m)
+    if n.form == "held" { slots[n.kids[0]] = true }
+    if n.form == "boolLit" { bools = bools + 1 }
   }
-  const all = ms
-  const bools = all.filter((m) => sortOf(ts, m) == "boolLit").length
-  ms = all.filter((m) => !all.some((o) => o != m && containsShape(ts, o, m)))
-  if bools == 2 && !ms.includes(BOOL) {
-    ms = ms.filter((m) => sortOf(ts, m) != "boolLit")
-    ms.push(BOOL)
-  }
-  return ms
+  const ms = all.filter((m) => !contained(ts, has, slots, m))
+  if bools < 2 || has.has(BOOL) { return ms }
+  const rest = ms.filter((m) => sortOf(ts, m) != "boolLit")
+  rest.push(BOOL)
+  return rest
 }
 
-// Whether every value of member `m` is one of member `o`, told by the members alone. What a place or
-// a test says of a value is no part of the value, so a `seen` member stands beside its own type.
-function containsShape(ts: Types, o: i32, m: i32): boolean {
+// Whether every value of member `m` is one of another member, told by the members alone: `has` holds
+// them, and `slots` what the slots among them are written at. What a place or a test says of a value
+// is no part of the value, so a `seen` member stands beside its own type.
+function contained(
+  ts: Types,
+  has: {[i32]: boolean},
+  slots: {[i32]: boolean},
+  m: i32,
+): boolean {
   const n = typeAt(ts, m)
-  const x = typeAt(ts, o)
   return match n.form {
-    "strLit" | "intLit" | "boolLit" => o == literalBase(ts, m)
+    "strLit" | "intLit" | "boolLit" => has.has(literalBase(ts, m))
     "seen" => false
-    "proved" => o == n.kids[0]
-    "prim" | "numeral" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" => x.form == "held" && x.kids[0] == m
+    "proved" => has.has(n.kids[0])
+    "prim" | "numeral" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" => slots.has(m)
   }
 }
 
@@ -689,22 +710,33 @@ function unionFresh(ts: Types, members: i32[]): i32 {
   }
   const named: i32[] = []
   for m in members { namedMembers(ts, m, named) }
-  const kids = shapeMembers(ts, want).map(
-    (s) => named.find((m) => ts.shapes[m] == s) ?? s,
-  )
+  const kids = asNamed(ts, shapeMembers(ts, want), named)
   if kids.length == 1 { return kids[0] }
   const r = node(ts, "union", "", [], [], kids)
   ts.shapes[r] = want
   return r
 }
 
-// The members of `t` with the names they are written with.
+// The members of `t` with the names they are written with. The list is kept, so no caller may
+// change it.
 export function membersOf(ts: Types, t: i32): i32[] {
+  const had = ts.members[t]
+  if had != null { return had }
   const named: i32[] = []
   namedMembers(ts, t, named)
-  return shapeMembers(ts, t).map(
-    (s) => named.find((m) => ts.shapes[m] == s) ?? s,
-  )
+  const ms = asNamed(ts, shapeMembers(ts, t), named)
+  ts.members[t] = ms
+  return ms
+}
+
+// Each of `shapes` by the first of `named` that is that type, where there is one.
+function asNamed(ts: Types, shapes: i32[], named: i32[]): i32[] {
+  const first: {[i32]: i32} = Map()
+  for m in named {
+    const s = ts.shapes[m]
+    if !first.has(s) { first[s] = m }
+  }
+  return shapes.map((s) => first[s] ?? s)
 }
 
 function namedMembers(ts: Types, t: i32, out: i32[]) {

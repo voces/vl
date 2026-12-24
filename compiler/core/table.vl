@@ -35,7 +35,8 @@ export type TypeNode = {
   kids: i32[],
 }
 
-// Sorts in place, equal elements in the order they had. `less` is a strict order.
+// Sorts in place, equal elements in the order they had. It stands in for std's `sort`, which today's
+// compiler refuses in its own source. `less` is a strict order.
 export function orderBy<T>(self: T[], less: (T, T) => boolean) {
   let from = self
   let run = 1
@@ -71,6 +72,39 @@ export function orderedBy<T>(self: T[], less: (T, T) => boolean): T[] {
 // Something wrong with a written type. `at` is the spelling node it is in.
 export type Problem = { at: i32, text: string }
 
+export type How = "asIs" // the place holds the value itself
+  | "convert" // a number, converted to a wider one
+  | "wrap" // a function, called through another type
+  | "build" // a literal, built at the place's type
+  | "each" // a union, each of its members in its own way
+  | "refused"
+
+export type Refusal = "none"
+  | "kind" // no value of the one type is one of the other
+  | "lossy" // a number the destination does not hold
+  | "container" // a container both sides may write, of another element type
+  | "stored" // a part the destination stores another way
+  | "readonly" // a read-only view, where the destination may write
+  | "missing" // a field the destination needs
+  | "proved" // a type only a test shows, which a later write can end
+  | "several" // more than one member takes the value, and its type picks none
+
+// What delivering a value does. `at` is the type the value has in its place. `guarded` says that a
+// part differs in type between the value and the place, or a member of it the value fits, so no
+// name may write that part. `checked` says that the place reads fields only a test found, so
+// whether it can take the value's layout is known at run time.
+export type Delivery = {
+  how: How,
+  at: i32,
+  guarded: boolean,
+  checked: boolean,
+  why: Refusal,
+}
+
+// What a test leaves of a type: what the value is where the test holds and where it fails. `legal`
+// is false for a record no member can be known to be.
+export type Split = { yes: i32, no: i32, legal: boolean }
+
 export type Types = {
   nodes: TypeNode[],
   index: Interner,
@@ -79,6 +113,8 @@ export type Types = {
   bodies: i32[],
   // By handle: the type without its names, or -1 until it is asked for.
   shapes: i32[],
+  // By handle: the members with the names they are written with, or null until they are asked for.
+  members: (i32[] | null)[],
   // By handle of a shape: what storage can tell of it.
   erasures: {[i32]: i32},
   // By handle of a shape: what a test can tell of it.
@@ -95,10 +131,15 @@ export type Types = {
   met: {[i32]: i32[]},
   fits: {[i64]: i32},
   tests: {[i64]: i32},
+  // By the value's type, twice that and one more for a literal, and the place's.
+  deliveries: {[i64]: Delivery},
+  // By a type and what it is tested for.
+  splits: {[i64]: Split},
   // By handle of a name whose reading went wrong: what is wrong, at its own places.
   faults: {[i32]: Problem[]},
   // Whether the function a declaration makes can be called as a written function type. Only a walk
-  // of its body can say, so the walk sets this.
+  // of its body can say, so the walk sets this. It gives its final answer from the first time it is
+  // asked, since `fits`, `tests`, `deliveries` and `splits` keep what follows from it.
   knownFits: (known: i32, func: i32) => boolean,
 }
 
@@ -147,6 +188,7 @@ export function newTypes(): Types {
     texts: Map(),
     bodies: [],
     shapes: [],
+    members: [],
     erasures: Map(),
     bares: Map(),
     met: Map(),
@@ -156,6 +198,8 @@ export function newTypes(): Types {
     joins: Map(),
     fits: Map(),
     tests: Map(),
+    deliveries: Map(),
+    splits: Map(),
     faults: Map(),
     knownFits: (_known, _func) => false,
   }
@@ -213,6 +257,7 @@ export function node(
     ts.nodes.push({ form, name, names, marks, kids })
     ts.bodies.push(-1)
     ts.shapes.push(-1)
+    ts.members.push(null)
   }
   return at
 }

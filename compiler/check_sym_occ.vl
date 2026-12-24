@@ -59,6 +59,7 @@ import {
   tokKind,
   tokLine,
   tokStart,
+  tokStreamLen,
   tokText,
 } from "./ast"
 import { srcmapModOfTok } from "./srcmap"
@@ -94,6 +95,9 @@ export type SymScopeRow = {
   tok: i32,
   exact: string,
 }
+// A value and the type its place expects: `node` is the literal, or the `match` whose scrutinee
+// has type `ty`.
+export type SymDue = { node: i32, ty: i32 }
 type SymIndex = {
   occs: SymOcc[],
   // Each recorded token's row in `occs`: the dedup guard and a token's occurrence are one probe.
@@ -135,6 +139,8 @@ type SymIndex = {
   // The method calls `r.f(…)` this check typed, each once, for `symFlushMethodCalls`.
   calls: i32[],
   callSeen: {[i32]: boolean},
+  // By `duePlace` of a token of the entry file, the value there and the type its place expects.
+  due: {[i32]: SymDue},
 }
 function newSymIndex(): SymIndex {
   return {
@@ -159,6 +165,7 @@ function newSymIndex(): SymIndex {
     pend: [],
     calls: [],
     callSeen: Map(),
+    due: Map(),
   }
 }
 // This check's symbols, replaced whole by `symOccReset`.
@@ -546,6 +553,27 @@ export function symMemMethod(ix: i32) {
   }
   if !sx.memOf.has(ix) { symMemPush(ix, SYM_MEM_METHOD, tk, pl) }
   return ix
+}
+
+// Records that `ty` is expected of the entry file's `node`: of a name or a literal by its own
+// token, or of any node by the token `skip` past the last one of `after`.
+export function symDueNote(node: i32, ty: i32) {
+  const n = nodeAt(node)
+  if !(n is ObjLit || n is StrLit || n is Ident || n is NumLit) { return 0 }
+  return symDueAfter(-1, 0, node, ty)
+}
+export function symDueAfter(after: i32, skip: i32, node: i32, ty: i32) {
+  if symEnabled == 0 || ty < 0 { return 0 }
+  const tok = nodeLastTok(if after < 0 { node } else { after }) + skip
+  if tok < skip || tok >= tokStreamLen() || srcmapModOfTok(tok) != 0 {
+    return 0
+  }
+  sx.due[duePlace(tokLine(tok), tokCol(tok))] = { node: node, ty: ty }
+  return 0
+}
+function duePlace(line: i32, col: i32): i32 { return line * 65536 + col }
+export function symDueAt(line: i32, col: i32): SymDue | null {
+  return sx.due[duePlace(line, col)]
 }
 
 // Clear every row and both scope stacks, then open the module scope: a decl-scope map always, and

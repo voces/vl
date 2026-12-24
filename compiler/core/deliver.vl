@@ -2,14 +2,17 @@
 
 import { concat, every, includes, some } from "std:array"
 import {
+  Delivery,
   F32,
   F64,
+  How,
   I16,
   I32,
   I64,
   I8,
   NEVER,
   NOTHING,
+  Refusal,
   TypeNode,
   Types,
   U16,
@@ -55,34 +58,7 @@ import {
   widens,
 } from "./fits"
 
-export type How = "asIs" // the place holds the value itself
-  | "convert" // a number, converted to a wider one
-  | "wrap" // a function, called through another type
-  | "build" // a literal, built at the place's type
-  | "each" // a union, each of its members in its own way
-  | "refused"
-
-export type Refusal = "none"
-  | "kind" // no value of the one type is one of the other
-  | "lossy" // a number the destination does not hold
-  | "container" // a container both sides may write, of another element type
-  | "stored" // a part the destination stores another way
-  | "readonly" // a read-only view, where the destination may write
-  | "missing" // a field the destination needs
-  | "proved" // a type only a test shows, which a later write can end
-  | "several" // more than one member takes the value, and its type picks none
-
-// What delivering a value does. `at` is the type the value has in its place. `guarded` says that a
-// part differs in type between the value and the place, or a member of it the value fits, so no
-// name may write that part. `checked` says that the place reads fields only a test found, so
-// whether it can take the value's layout is known at run time.
-export type Delivery = {
-  how: How,
-  at: i32,
-  guarded: boolean,
-  checked: boolean,
-  why: Refusal,
-}
+export { Delivery, How, Refusal } from "./table"
 
 // Delivers a value of type `from` to a place of type `to`. `fresh` says the value is a literal
 // that nothing else holds.
@@ -92,10 +68,20 @@ export function deliver(
   to: i32,
   fresh: boolean,
 ): Delivery {
-  return deliverIn(ts, from, slotType(ts, to), fresh, [])
+  const key = deliveryKey(from, to, fresh)
+  const had = ts.deliveries[key]
+  if had != null { return had }
+  const d = deliverIn(ts, from, slotType(ts, to), fresh, [])
+  ts.deliveries[key] = d
+  return d
 }
 
-// `under` holds the deliveries of elements that picked the containers this one is inside.
+function deliveryKey(from: i32, to: i32, fresh: boolean): i64 {
+  return pairKey(from * 2 + (if fresh { 1 } else { 0 }), to)
+}
+
+// `under` holds the questions this one is a part of: elements that pick a container, and fields that
+// pick a literal's type. An answer inside one rests on it and isn't kept.
 function deliverIn(
   ts: Types,
   from: i32,
@@ -146,7 +132,16 @@ function land(
 ): Delivery {
   const known = readAt(ts, m)
   if known.every((k) => isRecord(ts, k)) {
-    return landRecord(ts, m, known, declared, to, fresh)
+    // Only what a test showed of a record rests on `declared`, which the other members are in too.
+    if sortOf(ts, m) == "proved" || under.length > 0 {
+      return landRecord(ts, m, known, declared, to, fresh, under)
+    }
+    const key = deliveryKey(m, to, fresh)
+    const had = ts.deliveries[key]
+    if had != null { return had }
+    const d = landRecord(ts, m, known, declared, to, fresh, under)
+    ts.deliveries[key] = d
+    return d
   }
   const n = typeAt(ts, m)
   if n.form == "proved" {
@@ -204,6 +199,7 @@ function landRecord(
   declared: i32[],
   to: i32,
   fresh: boolean,
+  under: i64[],
 ): Delivery {
   const own = ownOf(ts, m)
   const plain = plainOf(ts, m)
@@ -232,7 +228,7 @@ function landRecord(
   )
   if fresh && (guarded || why != "none") {
     const built = qs.filter((x) => stands(ts, own, x, "fresh") != NO)
-    if built.length > 0 { return buildRecord(ts, own, built, to) }
+    if built.length > 0 { return buildRecord(ts, own, built, to, under) }
     if why != "none" { return landNew(ts, own, qs, why) }
   }
   if why != "none" { return refused(why) }
@@ -263,7 +259,13 @@ function goesTo(
 
 // Builds a record literal of type `own` that fits each of `built`, members of `to`: every field at
 // a type those members give it, so that the record is all of them.
-function buildRecord(ts: Types, own: i32, built: i32[], to: i32): Delivery {
+function buildRecord(
+  ts: Types,
+  own: i32,
+  built: i32[],
+  to: i32,
+  under: i64[],
+): Delivery {
   const first = mostFields(ts, built)
   const y = typeAt(ts, structure(ts, first))
   if membersOf(ts, to).length == 1 || y.name != "" {
@@ -282,13 +284,14 @@ function buildRecord(ts: Types, own: i32, built: i32[], to: i32): Delivery {
           ts,
           if at < 0 { -1 } else { n.kids[at] },
           has.map((o) => o.kids[o.names.indexOf(f)]),
+          under,
         ),
         readonly_: has.some((o) => o.marks[o.names.indexOf(f)]),
       },
     )
   }
   const all = recordOf(ts, fields)
-  const d = landRecord(ts, all, [all], [], to, false)
+  const d = landRecord(ts, all, [all], [], to, false, under)
   if d.how == "refused" { return done("build", first) }
   return {
     how: "build",
@@ -299,16 +302,23 @@ function buildRecord(ts: Types, own: i32, built: i32[], to: i32): Delivery {
   }
 }
 
-// The type a literal field of type `t`, -1 where it is left out, is built at: the one of `tys` it
-// lands in.
-function fieldBuilt(ts: Types, t: i32, tys: i32[]): i32 {
+// The type a literal field of type `t`, -1 where it is left out, is built at: one of `tys` that takes
+// it as a value, else one it can be built at. `under` holds the choices this one is inside: a value of
+// a recursive type that no type takes meets its own choice again, and any of `tys` refuses it.
+function fieldBuilt(ts: Types, t: i32, tys: i32[], under: i64[]): i32 {
   if tys.length == 0 { return t }
   if t < 0 || tys.length == 1 { return tys[0] }
-  const lands = shapeOf(ts, deliver(ts, t, unionOf(ts, tys), true).at)
-  for o in tys {
+  const takes = tys.filter((o) => deliver(ts, t, o, false).how != "refused")
+  const from = if takes.length > 0 { takes } else { tys }
+  const to = unionOf(ts, from)
+  const key = pairKey(shapeOf(ts, t), shapeOf(ts, to))
+  if takes.length == 0 && under.includes(key) { return tys[0] }
+  const d = if takes.length > 0 { deliver(ts, t, to, false) } else { deliverIn(ts, t, to, true, under.concat([key])) }
+  const lands = shapeOf(ts, knownMembers(ts, d.at)[0])
+  for o in from {
     if shapeMembers(ts, o).includes(lands) { return o }
   }
-  return tys[0]
+  return from[0]
 }
 
 // Builds a literal of type `own` at the one nominal member of `qs` whose base takes it.
