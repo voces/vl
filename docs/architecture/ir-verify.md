@@ -57,7 +57,7 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   member of its class and calls each member's unit at the call's signature.
 - **Node decisions against operands.** A decision a node carries for its lowering fits its
   operand's rep under the builder's own relation: a null test's arm (`RNulTest.ntArm`) by
-  `compiler/ir.vl:nulTestArmFits`. A recovered read (`RRecover`), which the lowering writes as its
+  `compiler/ir_reps.vl:nulTestArmFits`. A recovered read (`RRecover`), which the lowering writes as its
   operand and `ref.as_non_null`, lands a reference nullable in no scalar and recovers no scalar
   sentinel (the reference/scalar axis only; a heap-type mismatch between reference reps
   passes). The lowering reads such a decision off the node and never derives it again from the
@@ -93,7 +93,7 @@ declared at one valtype and written at another is a broken rule at the unit.
 - `compiler/ir_verify_bounds.vl:irBoundsRule`: the bounds rule.
 - `compiler/ir_verify.vl:irVerifyFlips`: the storage-flip dispatch rule.
 - `compiler/ir_build.vl:verifyIce`: verdict to internal error at the unit.
-- `compiler/ir.vl:nulTestArmFits` and `compiler/ir.vl:repNulTestArm`: the null test's arm
+- `compiler/ir_reps.vl:nulTestArmFits` and `compiler/ir_reps.vl:repNulTestArm`: the null test's arm
   against its operand's rep.
 - `compiler/ir_verify.vl:recoverFits`: a recovered read's destination against its operand.
 

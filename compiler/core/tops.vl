@@ -1,0 +1,210 @@
+// The door to a module's top-level names. `answerOf` says what a name is to code that reads it, and
+// everything that one declaration learns of another goes through it.
+
+import {
+  BinExpr,
+  BoolLit,
+  CharLit,
+  FuncDecl,
+  Ident,
+  LetDecl,
+  NumLit,
+  Param,
+  Paren,
+  RetStmt,
+  StrLit,
+  Unary,
+  exprBodyOf,
+  nodeAt,
+  nodeChildren,
+} from "../ast"
+import { OImm, OStr } from "../ir"
+import { isRun, namedTree } from "./consts"
+import { Answer, AnswerKind, Known, Module, Signature, startOf } from "./record"
+import { BOOL, NEVER, STR, UNASKED, VOID } from "./table"
+import { typeOfAnnotation, typeOfResult } from "./annotations"
+import { shapeOf } from "./shapes"
+import {
+  Value,
+  Walk,
+  constant,
+  deliverTo,
+  fault,
+  isNum,
+  newWalk,
+  noValue,
+  plain,
+} from "./values"
+
+// What `name` is at the top level of `m`. The question is logged with the asking instance, the
+// answer "absent" too, and answered once: what is wrong with the declaration is the module's.
+export function answerOf(w: Walk, m: Module, name: string): Answer {
+  w.i.asks[m.key + "#" + name] = true
+  const had = m.answers[name]
+  if had != null { return had }
+  const node = m.tops[name] ?? -1
+  const d = if node < 0 { null } else { nodeAt(node) }
+  if d == null { return kept(m, name, "absent", node) }
+  if d is FuncDecl {
+    const own = newWalk(w.run, startOf(m))
+    const a = kept(m, name, "function", node)
+    a.sig = signatureOf(own, node, d)
+    for f in own.faults { m.faults.push(f) }
+    return a
+  }
+  // A `const` that leads to itself reads a variable, here.
+  const a = kept(m, name, "variable", node)
+  a.known = if d is LetDecl && d.letKw == "const" && d.letInit >= 0 { knownAt(w, m, d.letInit, d.letType) } else { null }
+  if a.known != null { a.means = "constant" }
+  return a
+}
+
+function kept(m: Module, name: string, means: AnswerKind, node: i32): Answer {
+  const a: Answer = { means, home: m, node, sig: null, known: null }
+  m.answers[name] = a
+  return a
+}
+
+// Whether expression `node` has nothing but literals, names and operators over them.
+function isPlain(node: i32): boolean {
+  const n = nodeAt(node)
+  const leaf = n is NumLit
+    || n is Ident
+    || n is BoolLit
+    || n is StrLit
+    || n is CharLit
+  const over = n is Paren
+    || n is Unary && n.unOp != "p+" && n.unOp != "p-"
+    || n is BinExpr && n.binOp != "="
+  return leaf || over && nodeChildren(node).every((k) => isPlain(k))
+}
+
+// What `node` is in the scope of `m` at annotation `ann`, or at none where that is -1, if no code
+// computes it. What is wrong with it is reported where the start of `m` reaches it.
+function knownAt(w: Walk, m: Module, node: i32, ann: i32): Known | null {
+  if !isPlain(node) { return null }
+  const own = newWalk(w.run, startOf(m))
+  return knownIn(own, node, if ann < 0 { -1 } else { typeAt(own, ann) })
+}
+
+// The same in a walk of its own, `own`, and at type `ty`.
+function knownIn(own: Walk, node: i32, ty: i32): Known | null {
+  const v = own.run.expr(own, node, ty)
+  const t = v.tree
+  if t != null && ty < 0 {
+    return if isRun(t) { null } else { { ty: v.ty, tree: namedTree(t), op: v.op } }
+  }
+  const op = if ty < 0 { v.op } else { deliverTo(own, v, ty, node) }
+  const plainly = op is OImm || op is OStr
+  if !plainly || own.b.code.stmts.length > 0 || own.faults.length > 0 {
+    return null
+  }
+  return { ty: if ty < 0 { v.ty } else { ty }, tree: null, op }
+}
+
+// The value of the default of parameter `p` of function `a`, in the scope it is declared in.
+export function defaultOf(w: Walk, a: Answer, p: i32): Known | null {
+  const s = a.sig
+  return if s == null { null } else { knownIn(newWalk(w.run, startOf(a.home)), s.defaults[p], s.params[p]) }
+}
+
+export function valueOf(k: Known): Value {
+  return if k.tree != null { constant(k.tree) } else { plain(k.ty, k.op) }
+}
+
+// The value of name `name`, which no block around it declares.
+export function topConst(w: Walk, name: string, node: i32): Value {
+  const a = answerOf(w, w.m, name)
+  if a.known != null { return valueOf(a.known) }
+  if a.means == "absent" {
+    fault(w, "undeclared", node, [], name)
+  } else {
+    fault(
+      w,
+      "unbuilt",
+      node,
+      [],
+      if a.means == "function" { "a function value" } else { "a variable that functions share" },
+    )
+  }
+  return noValue()
+}
+
+// The type written at annotation `node`.
+export function typeAt(w: Walk, node: i32): i32 {
+  return written(w, node, false)
+}
+
+function written(w: Walk, node: i32, result: boolean): i32 {
+  const problems = []
+  const scope = {
+    names: w.m.names,
+    vars: Map(),
+    problems,
+    reading: w.m.reading,
+  }
+  const t = if result { typeOfResult(w.ts, node, scope) } else { typeOfAnnotation(w.ts, node, scope) }
+  for p in problems { fault(w, "annotation", node, [], p.text) }
+  if problems.length > 0 || t == UNASKED { return NEVER }
+  if !isBuilt(shapeOf(w.ts, t)) {
+    fault(w, "unbuilt", node, [], "a value of this type")
+    return NEVER
+  }
+  return t
+}
+
+// The types that the function declared at `at` is written with, or null for one that is not built.
+function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
+  if d.fnTyParams.length > 0 {
+    fault(w, "unbuilt", at, [], "a type parameter")
+    return null
+  }
+  const params: i32[] = []
+  const names: string[] = []
+  const defaults: i32[] = []
+  for p in d.fnParams {
+    const q = nodeAt(p)
+    if !(q is Param) || q.parRest != 0 {
+      fault(w, "unbuilt", at, [], "a parameter that takes the rest")
+      return null
+    }
+    const ty = if q.parType < 0 { -1 } else { typeAt(w, q.parType) }
+    if q.parDefault < 0 {
+      if defaults.length > 0 && defaults[defaults.length - 1] >= 0 {
+        fault(w, "default last", p, [], "")
+      }
+    } else if ty < 0 {
+      fault(w, "default type", p, [], "")
+    } else {
+      const wrong = w.faults.length
+      if !isPlain(q.parDefault)
+        || knownIn(w, q.parDefault, ty) == null && w.faults.length == wrong {
+        fault(w, "default value", q.parDefault, [], "")
+      }
+    }
+    params.push(ty)
+    names.push(q.parName)
+    defaults.push(q.parDefault)
+  }
+  const nothing = exprBodyOf(at) < 0 && !returnsIn(d.fnBody)
+  return {
+    params,
+    result: if d.fnRet >= 0 { written(w, d.fnRet, true) } else if nothing { VOID } else { -1 },
+    names,
+    defaults,
+    self: names.length > 0 && names[0] == "self",
+  }
+}
+
+// Whether the walk can hold a value of shape `t`.
+function isBuilt(t: i32): boolean {
+  return isNum(t) || t == BOOL || t == STR || t == VOID || t == NEVER
+}
+
+function returnsIn(node: i32): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  if n is RetStmt { return n.retArg >= 0 }
+  if n is FuncDecl { return false }
+  return nodeChildren(node).some((k) => returnsIn(k))
+}

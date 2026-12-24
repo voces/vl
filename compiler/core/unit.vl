@@ -1,0 +1,488 @@
+// The program's file, from the records of its modules: every function gets its number, every type
+// its rep, and today's passes and lowering write each function's code.
+
+import {
+  IrFn,
+  IrNode,
+  OImm,
+  OStr,
+  OVar,
+  Opnd,
+  RCall,
+  RDeliver,
+  RListGet,
+  RListLen,
+  RNumIntr,
+  RPrimOp,
+  RPrint,
+  RStrOp,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SIf,
+  SLet,
+  SLoop,
+  SReturn,
+  STrap,
+} from "../ir"
+import { irNodeNew, irSigNote, irVarNew, oiOf, sIf } from "../ir"
+import { repMint, unitNew, unitsOpen } from "../ir_unit"
+import {
+  KeptUnit,
+  UnitLink,
+  UnitNeeds,
+  unitLink,
+  unitLinkOpen,
+  unitLinkRest,
+  unitLinkRuntime,
+  unitMake,
+  unitStoreNew,
+} from "../ir_unit_store"
+import { RPrim } from "../rep_node"
+import { putSleb, putUleb } from "../wasm_names"
+import { join as joinText } from "std:str"
+import { Code } from "./code"
+import { Instance } from "./record"
+import { Run } from "./values"
+import { typeKey } from "./shapes"
+import { BOOL, F32, F64, I32, I64, NEVER, Types, VOID } from "./table"
+import { Layouts, layoutsOf, newPuts, repAt, storageOf } from "./storage"
+
+// The host functions a program can call. The first four are imported in every file, in this order.
+const HOSTS = [
+  "__print_i32__",
+  "__print_bool__",
+  "__print_char__",
+  "__print_str_flush__",
+  "__print_i64__",
+  "__print_f64__",
+  "__print_f32__",
+]
+const HOST_TYPES = [[I32], [BOOL], [I32], [], [I64], [F64], [F32]]
+const ALWAYS = 4
+const TRAP_GLOBALS = ["__vl_trap_index__", "__vl_trap_length__"]
+
+// `why` says which function the lowering could not write, or is "".
+export type Built = { why: string, bytes: u8[] }
+
+// One build: the rep of each core type, the types the function being written uses, and the number of
+// each function by its content name.
+type Build = {
+  ts: Types,
+  layouts: Layouts,
+  reps: {[i32]: i32},
+  uses: {[i32]: i32},
+  numbers: {[string]: i32},
+  // What the walk writes and this file does not map, or "".
+  missing: string,
+}
+
+// The code that the start of each module reaches, which is all that a file holds.
+function reached(run: Run, starts: Instance[]): Instance[] {
+  const out = starts.slice(0, starts.length)
+  const seen: {[string]: boolean} = Map()
+  let at = 0
+  while at < out.length {
+    for c in out[at].code.calls {
+      const f = run.all.byKey[c.key]
+      if f == null || seen.has(c.key) { continue }
+      seen[c.key] = true
+      out.push(run.all.list[f])
+    }
+    at += 1
+  }
+  return out
+}
+
+export function buildProgram(run: Run, starts: Instance[]): Built {
+  const ts = run.ts
+  const all = reached(run, starts)
+  const numbers: {[string]: i32} = Map()
+  const imports: i32[] = []
+  const used: {[string]: boolean} = Map()
+  for f in all {
+    for c in f.code.calls {
+      if c.host { used[c.key] = true }
+    }
+  }
+  for h, i in HOSTS {
+    if i < ALWAYS || used.has(h) {
+      numbers[h] = imports.length
+      imports.push(i)
+    }
+  }
+  for f in all { numbers[f.key] = numbers.length }
+  // The host functions' names are the door's own; every other one is an instance's.
+  const names = imports.map((h) => HOSTS[h])
+  for f in all { names.push(f.key) }
+  unitsOpen(
+    {
+      umImports: imports.length,
+      umFuncs: names,
+      umGlobals: [],
+      umSlots: [],
+      umIntText: -1,
+      umMapDeletes: false,
+      umOptimized: false,
+    },
+  )
+  const p: Build = {
+    ts,
+    layouts: layoutsOf(ts, [newPuts("")]),
+    reps: Map(),
+    uses: Map(),
+    numbers,
+    missing: "",
+  }
+  const store = unitStoreNew()
+  const units: KeptUnit[] = []
+  for f in all {
+    p.uses = Map()
+    const ir = irOf(p, f)
+    const u = unitMake(store, ir, needsOf(p, f, ir))
+    const why = if p.missing != "" { p.missing } else { u.kuWhy }
+    if why != "" { return { why: f.key + ": " + why, bytes: [] } }
+    units.push(u)
+  }
+  return fileOf(p, starts, all, imports, unitLinkOpen(store), units)
+}
+
+// ── one function ────────────────────────────────────────────────────────────
+
+function repOf(p: Build, t: i32): i32 {
+  const none = t == VOID || t == NEVER
+  const had = p.reps[t]
+  const r = had
+    ?? repMint(
+    if none { { nvNever: true } } else { repAt(p.layouts, storageOf(p.ts, p.layouts, t)) },
+  )
+  p.reps[t] = r
+  if !none { p.uses[t] = r }
+  return r
+}
+
+// What the code of `i`, written down as `ir`, depends on. No code is kept from one build to the next,
+// so its digest is its name.
+function needsOf(p: Build, i: Instance, ir: IrFn): UnitNeeds {
+  const storage = []
+  for t, r in p.uses { storage.push({ usType: typeKey(p.ts, t), usRep: r }) }
+  return {
+    unDigest: i.key,
+    unMapDeletes: false,
+    unParams: ir.irParams.map((v) => ir.irVars[v].vRep),
+    unRet: ir.irRetRep,
+    unStorage: storage,
+    unGlobals: [],
+    unTypes: [],
+    unCallees: i.code.calls.map(
+      (c) => ({
+        ulName: c.key,
+        ulParams: c.params.map((t) => repOf(p, t)),
+        ulRet: repOf(p, c.result),
+        ulNever: false,
+      }),
+    ),
+    unCopied: [],
+    unFields: [],
+    unFlat: [],
+  }
+}
+
+// The IR of `f`, made afresh: the passes write in it, and the record stays as the walk left it.
+function irOf(p: Build, i: Instance): IrFn {
+  const c = i.code
+  const f = unitNew(i.key, repOf(p, c.result))
+  for v in c.vars { irVarNew(f, repOf(p, v.ty), -1, v.role, v.slot) }
+  for k in 0 until c.params { f.irParams.push(k) }
+  for k in c.calls {
+    irSigNote(
+      f,
+      p.numbers[k.key] ?? -1,
+      k.params.map((t) => repOf(p, t)),
+      repOf(p, k.result),
+    )
+  }
+  const plain = repOf(p, I32)
+  for n in c.stmts {
+    irNodeNew(
+      f,
+      nodeOf(p, c, n),
+      -1,
+      if n is SLet { f.irVars[n.lDst].vRep } else { plain },
+      -1,
+    )
+  }
+  f.irBody = c.body.slice(0, c.body.length)
+  return f
+}
+
+function opndOf(p: Build, o: Opnd): Opnd {
+  return match o {
+    OVar => o
+    OImm => oiOf(repOf(p, o.oiRep), o.oiBits)
+    OStr => { osAt: o.osAt, osRep: repOf(p, o.osRep), osText: o.osText }
+  }
+}
+
+function nodeOf(p: Build, c: Code, n: IrNode): IrNode {
+  match n {
+    SLet => {
+      return { lDst: n.lDst, lRhs: rhsOf(p, c, n.lRhs) }
+    }
+    SEffect => {
+      return { efRhs: rhsOf(p, c, n.efRhs) }
+    }
+    SAssign => {
+      return { asDst: n.asDst, asSrc: opndOf(p, n.asSrc) }
+    }
+    SIf => {
+      return sIf(
+        opndOf(p, n.siCond),
+        copied(n.siThen),
+        copied(n.siElse),
+        n.siOut,
+        n.siElseKw,
+      )
+    }
+    SBlock => {
+      return { bkLabel: n.bkLabel, bkBody: copied(n.bkBody), bkOut: n.bkOut }
+    }
+    SLoop => {
+      return { lpLabel: n.lpLabel, lpBody: copied(n.lpBody) }
+    }
+    SBr => {
+      return { brLabel: n.brLabel, brHas: n.brHas, brVal: opndOf(p, n.brVal) }
+    }
+    STrap => {
+      return { tpWhy: n.tpWhy }
+    }
+    SReturn => {
+      return { rtHas: n.rtHas, rtV: opndOf(p, n.rtV) }
+    }
+    SDrop => {
+      return { dpV: opndOf(p, n.dpV) }
+    }
+    SBoundsCheck => {
+      return { bcV: opndOf(p, n.bcV), bcIx: opndOf(p, n.bcIx) }
+    }
+    _ => {
+      p.missing = "a statement that this file does not map to the IR"
+      return n
+    }
+  }
+}
+
+function copied(ids: i32[]): i32[] { return ids.slice(0, ids.length) }
+
+function rhsOf(p: Build, c: Code, r: Rhs): Rhs {
+  const all = (xs: Opnd[]) => xs.map((o) => opndOf(p, o))
+  match r {
+    RPrimOp => {
+      return { poOp: r.poOp, poArgs: all(r.poArgs) }
+    }
+    RDeliver => {
+      return { dvV: opndOf(p, r.dvV), dvOp: r.dvOp }
+    }
+    RNumIntr => {
+      return {
+        nxArgs: all(r.nxArgs),
+        nxOp: r.nxOp,
+        nxSel: r.nxSel,
+        nxPrim: r.nxPrim,
+      }
+    }
+    RCall => {
+      return {
+        caCallee: p.numbers[c.calls[r.caCallee].key] ?? -1,
+        caArgs: all(r.caArgs),
+        caNever: r.caNever,
+        caEnv: false,
+        caCaps: [],
+        caWb: [],
+        caVia: null,
+      }
+    }
+    RStrOp => {
+      return {
+        soOp: r.soOp,
+        soArgs: all(r.soArgs),
+        soAt: r.soAt,
+        soHoles: [],
+        soGrow: r.soGrow,
+      }
+    }
+    RListGet => {
+      return {
+        lgV: opndOf(p, r.lgV),
+        lgIx: opndOf(p, r.lgIx),
+        lgAt: r.lgAt,
+        lgStored: r.lgStored,
+        lgAgain: r.lgAgain,
+        lgProven: r.lgProven,
+        lgSlots: r.lgSlots,
+      }
+    }
+    RListLen => {
+      return { llV: opndOf(p, r.llV), llAt: r.llAt }
+    }
+    RPrint => {
+      return { pnV: opndOf(p, r.pnV), pnKind: r.pnKind, pnFlush: r.pnFlush }
+    }
+    _ => {
+      p.missing = "an operation that this file does not map to the IR"
+      return r
+    }
+  }
+}
+
+// ── the file ────────────────────────────────────────────────────────────────
+
+// The function types of the file: each entry once, with its index past the heap types.
+type Sigs = { first: i32, entries: u8[][], byText: {[string]: i32} }
+
+function sigIndex(s: Sigs, entry: u8[]): i32 {
+  const key = entry.map((b) => fromCodePoint(b + 1)).joinText("")
+  const had = s.byText[key]
+  if had != null { return had }
+  const at = s.first + s.entries.length
+  s.byText[key] = at
+  s.entries.push(entry)
+  return at
+}
+
+// Adds the machine type that a value of type `t` is passed as.
+function putType(p: Build, l: UnitLink, out: u8[], t: i32) {
+  const r = repAt(p.layouts, storageOf(p.ts, p.layouts, t))
+  const kind = if r is RPrim { r.rpK } else { "null" }
+  match kind {
+    "i32" | "bool" => {
+      out.push(0x7f)
+    }
+    "i64" => {
+      out.push(0x7e)
+    }
+    "f32" => {
+      out.push(0x7d)
+    }
+    "f64" => {
+      out.push(0x7c)
+    }
+    "str" => {
+      out.push(0x64)
+      putSleb(out, unitLinkRuntime(l, "string"))
+    }
+    _ => {
+      p.missing = "a parameter of this type"
+    }
+  }
+}
+
+function sigOf(p: Build, l: UnitLink, params: i32[], result: i32): u8[] {
+  const out: u8[] = [0x60]
+  putUleb(out, params.length)
+  for t in params { putType(p, l, out, t) }
+  if result == VOID || result == NEVER {
+    out.push(0)
+  } else {
+    out.push(1)
+    putType(p, l, out, result)
+  }
+  return out
+}
+
+// One byte at a time: `push(...xs)` copies all of `out` on each call.
+function pushAll(out: u8[], xs: u8[]) {
+  for x in xs { out.push(x) }
+}
+
+function section(out: u8[], id: i32, body: u8[]) {
+  out.push(id)
+  putUleb(out, body.length)
+  pushAll(out, body)
+}
+
+// `body` after the number of its entries.
+function counted(count: i32, body: u8[]): u8[] {
+  const out: u8[] = []
+  putUleb(out, count)
+  pushAll(out, body)
+  return out
+}
+
+function listed(entries: u8[][]): u8[] {
+  const body: u8[] = []
+  for e in entries { pushAll(body, e) }
+  return counted(entries.length, body)
+}
+
+function name(out: u8[], text: string) {
+  putUleb(out, text.bytes().length)
+  pushAll(out, text.bytes())
+}
+
+function fileOf(
+  p: Build,
+  starts: Instance[],
+  all: Instance[],
+  imports: i32[],
+  l: UnitLink,
+  units: KeptUnit[],
+): Built {
+  const code: u8[][] = units.map((u) => unitLink(l, u))
+  // Before the types are counted: a parameter may be all that names one.
+  const own = all.map((f) => sigOf(p, l, f.params, f.code.result))
+  const rest = unitLinkRest(l)
+  if l.ukWhy != "" { return { why: l.ukWhy, bytes: [] } }
+  const heap = rest.urTypes.length
+  const sigs: Sigs = { first: heap, entries: [], byText: Map() }
+  const imported: u8[] = []
+  putUleb(imported, imports.length)
+  for h in imports {
+    name(imported, "imports")
+    name(imported, HOSTS[h])
+    imported.push(0)
+    putUleb(imported, sigIndex(sigs, sigOf(p, l, HOST_TYPES[h], VOID)))
+  }
+  const funcs: u8[] = []
+  for e in own { putUleb(funcs, sigIndex(sigs, e)) }
+  for h in rest.urHelpers {
+    putUleb(funcs, sigIndex(sigs, h.lhSig))
+    code.push(h.lhCode)
+  }
+  const types: u8[] = []
+  putUleb(types, sigs.entries.length + (if heap > 0 { 1 } else { 0 }))
+  if heap > 0 {
+    types.push(0x4e)
+    putUleb(types, heap)
+    for e in rest.urTypes { pushAll(types, e) }
+  }
+  for e in sigs.entries { pushAll(types, e) }
+
+  const out: u8[] = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
+  section(out, 1, types)
+  section(out, 2, imported)
+  section(out, 3, counted(code.length, funcs))
+  if rest.urGlobals.length > 0 {
+    section(out, 6, listed(rest.urGlobals.map((g) => g.lgEntry)))
+  }
+  // The host reads where an index failed in the globals that the lowering names so.
+  const shown: u8[] = []
+  let shownCount = 0
+  for g, i in rest.urGlobals {
+    if !TRAP_GLOBALS.includes(g.lgName) { continue }
+    name(shown, g.lgName)
+    shown.push(3)
+    putUleb(shown, i)
+    shownCount += 1
+  }
+  if shownCount > 0 { section(out, 7, counted(shownCount, shown)) }
+  const start: u8[] = []
+  putUleb(start, p.numbers[starts[starts.length - 1].key] ?? -1)
+  section(out, 8, start)
+  section(out, 10, listed(code))
+  return { why: "", bytes: out }
+}

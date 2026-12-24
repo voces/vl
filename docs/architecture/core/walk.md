@@ -1,0 +1,75 @@
+# The core's walk (`core-walk`)
+
+[Architecture](../README.md) › [`core`](README.md) › `core-walk`
+
+**Status:** partial. It compiles a program of one module that has numbers, booleans, strings and
+declared functions, when `VL_CORE=new` asks for it. Anything else is refused by name.
+
+**Invariant.** Each function is checked and its code written in one walk, at the types of one call.
+What it learns of another declaration comes through `answerOf` and the instance it calls, and
+nothing in what the walk leaves depends on storage, on the order of functions or on their number.
+
+## How it works
+
+1. `compiler/core/module.vl:walkModule` declares the module's names, walks its top level, and then
+   every function a call asked for. A function that nothing calls is walked at its written types. One
+   whose types are not all written is walked at each of a few types, and what is wrong at every one
+   of them is reported.
+2. A call names an **instance**: a function at the types of its parameters
+   (`compiler/core/record.vl:instanceOf`). Two calls at the same types share it.
+3. `compiler/core/exprs.vl` and `compiler/core/stmts.vl` type each expression and write its code in
+   the same step, as the IR's own statements ([`ir-unit`](../ir-unit.md)). Where the IR has a rep the
+   code holds a core type, and where it has a function's number it holds the instance's key.
+4. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
+   hands every function to today's passes and lowering.
+
+**Results.** The result of a function with no written one is found by walking its body at the call
+that asks (`compiler/core/solve.vl:settle`). Functions that call each other go in rounds: a result
+begins as `never` and only rises, and the outermost of them is walked again until nothing a caller
+reads of any of them changes. A ring that never settles is a fault of the compiler and is reported.
+
+**Numbers.** A number written in the source has no type until it is used. `compiler/core/consts.vl`
+keeps an expression over such numbers as a tree and computes it at the type its use asks for. A
+`let` that begins as one takes an `i64` where a later use needs it, and its function is walked again
+with that type (`Instance.raised`).
+
+**Arguments.** A parameter with no written type takes its argument's. The body has a say only in a
+number written in the call ([T9.5](../../spec/functions.md#t9-5)): `Instance.uses` says what it does
+with each parameter, and the call tries an `i64` where some use takes one, keeping it if nothing is
+wrong in the instance and in what that calls.
+
+**Refusals.** A fault holds facts, not words: its kind, its node or token, and the types it names.
+`compiler/core/words.vl:words` alone makes the message.
+
+## What a function's code holds of other declarations
+
+A caller that keeps a function's code has to walk it again when one of these changes, a signature or
+not:
+
+| Fact | Where it shows |
+|---|---|
+| a parameter's name, place, written type and default | which value goes where, and how it is converted |
+| a constant's value and type | written into the code |
+| what the callee gives, `never` too | the type of the call, and whether what follows it is code at all |
+| how the callee uses a parameter (`Instance.uses`) | the type of a number written in the call |
+| whether anything is wrong in the instance and in all that it calls | whether that number may be an `i64` |
+| whether a number inside gave the callee's result its type (`Instance.wide`) | whether a use may keep it an `i32` |
+
+## Prevents by construction
+
+- A body checked at one type and compiled at another.
+- A second pass that adds conversions, or solves types again, after checking.
+- Code that changes because an unrelated function was added.
+
+## How it is checked
+
+`tests/vl/core/walk.test.vl` compiles small programs and compares their output or their refusal, and
+the shape of a function's code where that is the point.
+
+## Gaps
+
+- One module, with no variables that functions share, no records, lists, maps, unions or function
+  values. A number in a string is refused.
+- `Instance.asks` has the names a body asked for and not the answers, so no build reuses another's.
+- A constant with a written type can be read above its declaration.
+- There are no warnings, and the output has no function names and no source lines.
