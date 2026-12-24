@@ -298,6 +298,7 @@ import {
   substTyDeep,
   tErr,
   tErrWant,
+  tysShareVar,
   ufcsSelfAccepts,
   widenLitTy,
 } from "./check_relate_core"
@@ -581,6 +582,7 @@ function ufcsRecvDemandErr(
 // The explicit arguments of a UFCS call, checked in the direct call's order and seed
 // (`checkCallNode`): a lambda meeting a hole goes last, so `xs.sort((a, b) => …)` types `a` as
 // `sort(xs, …)` does. Each binds into `bNames`/`bTys` and is refused at its own node.
+// Answers whether a refused one leaves the result `retTy` unknown.
 function ufcsCheckArgs(
   ix: i32,
   top: i32,
@@ -590,7 +592,9 @@ function ufcsCheckArgs(
   uDecl: i32[],
   bNames: string[],
   bTys: i32[],
-) {
+  retTy: i32,
+): boolean {
+  let lost = false
   const uOrder = lambdaLastOrder(paramsAfterFirst(params), args)
   let oi = 0
   while oi < uOrder.length {
@@ -628,10 +632,15 @@ function ufcsCheckArgs(
     if !argOk {
       // Anchored at the offending argument (or its offending return site),
       // never at the call node — see `argMismatchErr`.
+      const mark = T.diags.length
       argMismatchErr(i + 1, expected, at, args[i], declParamNameAt(uDecl, i))
+      if T.diags.length > mark && tysShareVar(params[i + 1], retTy) {
+        lost = true
+      }
     }
     oi = oi + 1
   }
+  return lost
 }
 
 // `ufcsCallTyGo` with call `ix`'s pins noted as that call's (`elabPinCallSet`), as a direct call's are.
@@ -760,7 +769,17 @@ function ufcsCallTyGo(plainName: string, recvTy: i32, n: Call, ix: i32) {
       )
     }
     ufcsCheckRecvSeam(n, callee.name, callee.decl, recvTy, params, bNames, bTys)
-    ufcsCheckArgs(ix, callee.top, adopted, params, args, uDecl, bNames, bTys)
+    const lost = ufcsCheckArgs(
+      ix,
+      callee.top,
+      adopted,
+      params,
+      args,
+      uDecl,
+      bNames,
+      bTys,
+      retTy,
+    )
     pinHeldAtCall(ix, bNames, bTys)
     // Still held: no argument bound the parameter, and the rows settle it (`settleHeldPins`).
     if !elabCapLive() && i32ListHas(ceHeldCall, ix) { rtpHeldUfcsNote(ix) }
@@ -813,6 +832,7 @@ function ufcsCallTyGo(plainName: string, recvTy: i32, n: Call, ix: i32) {
         topFnOwnerOf(callee.top),
       )
     }
+    if lost { return TY_ERR }
     return heldListRetTy(ix, retTy)
   }
   return -1
@@ -2172,7 +2192,11 @@ function memberCallStringTy(n: Call, ix: i32, prop: string, recvTy: i32): i32 {
   const sargs = n.callArgs
   if sp == "slice" {
     if sargs.length != 2 {
-      tErr("slice expects 2 arguments, got " + i32ToStr(sargs.length), ix)
+      const rest = if sargs.length == 1 { " — `s.slice(from, s.length)` keeps the rest of `s`" } else { "" }
+      tErr(
+        "slice expects 2 arguments, got " + i32ToStr(sargs.length) + rest,
+        ix,
+      )
     } else {
       const s0 = checkNodeHook(sargs[0])
       const s1 = checkNodeHook(sargs[1])

@@ -503,7 +503,8 @@ type CliOwedReturn = { path: string, line: i32, col: i32, taken: boolean }
 let cliFx: CliOwedReturn[] = []
 // The files whose report waits for such an insert, checked again once after it, by path key.
 let cliFxWait: string[] = []
-// Whether the current file's check owes another file an insert, so its report waits.
+// Whether the current file's report waits, for an insert it owes another file or for that file's
+// own fixes.
 let cliFxOwes = false
 // ── `vl test` (cliCmd == 2) ────────────────────────────────────────────────────
 // Flags.
@@ -536,6 +537,9 @@ let cliPoolPayload: string[] = []
 // diagnostic is reported once however many checked roots reach it (`cliRepDedupe`).
 let cliRepKey: string[] = []
 let cliRepSev: string[] = []
+// By rep, its key without the message, behind a "=" where the file reports on itself: the check of
+// a file by itself is the one that names a missing import from beside it.
+let cliRepAt: string[] = []
 let cliRepGate: i32[] = []
 let cliRepIx: i32[] = []
 // By rep, the key of the error the diagnostic explains (`dgCause`), or "": the report prints it just
@@ -695,6 +699,7 @@ export function cliArgReset() {
   cliJsonItems = []
   cliRepKey = []
   cliRepSev = []
+  cliRepAt = []
   cliRepGate = []
   cliRepIx = []
   cliRepLeads = []
@@ -1762,7 +1767,8 @@ function cliCheckCurFileRest() {
   }
 
   // ── report ──────────────────────────────────────────────────────────────────
-  // A file that owes another an insert is reported from its check after that one, once.
+  // A file that owes another an insert, or shows an error in one this run has yet to fix, is
+  // reported from its check after that one, once.
   const waitKey = cliPathKey(cliCurFile)
   if cliFxOwes && !strListHas(cliFxWait, waitKey) {
     cliFxOwes = false
@@ -1902,7 +1908,11 @@ function cliCaptureErrorDiags() {
   let i = 0
   while i < n {
     cliAddDriverDiag(i)
-    if cliFix != 0 && diagModule(i) == 0 { cliAskFix(i) }
+    if cliFix != 0 && diagModule(i) == 0 {
+      cliAskFix(i)
+    } else if cliFix != 0 && cliBatch == 0 && cliFixAhead(cliDiagFile(i)) {
+      cliFxOwes = true
+    }
     i = i + 1
   }
 }
@@ -2174,17 +2184,16 @@ function cliHiddenNote(text: string) {
 
 // Records shown diagnostic `d` (gating when `gates`) for `cliRepDedupe`; its index there.
 function cliRepNote(d: i32, gates: boolean): i32 {
-  cliRepKey.push(
-    cliPathKey(cliDiagFile(d))
-      + ":"
-      + i32ToStr(dgLine[d])
-      + ":"
-      + i32ToStr(dgCol[d])
-      + ":"
-      + dgSev[d]
-      + ":"
-      + dgMsg[d],
-  )
+  const at = cliPathKey(cliDiagFile(d))
+    + ":"
+    + i32ToStr(dgLine[d])
+    + ":"
+    + i32ToStr(dgCol[d])
+    + ":"
+    + dgSev[d]
+    + ":"
+  cliRepKey.push(at + dgMsg[d])
+  cliRepAt.push(if dgMod[d] <= 0 { "=" + at } else { at })
   cliRepSev.push(dgSev[d])
   cliRepGate.push(if gates { 1 } else { 0 })
   cliRepIx.push(-1)
@@ -2193,14 +2202,19 @@ function cliRepNote(d: i32, gates: boolean): i32 {
 }
 
 // Drops every repeat of a diagnostic the run already reported (an imported module's, reached
-// from several roots), its line and its counts, so the summary counts what is listed.
+// from several roots), its line and its counts, so the summary counts what is listed. Where a
+// file's own check words one differently, an importer's wording is the repeat.
 function cliRepDedupe() {
   const seen: {[string]: boolean} = Map()
+  const own: {[string]: boolean} = Map()
+  for at in cliRepAt {
+    if at[0] == '=' { own[at] = true }
+  }
   const drop: {[i32]: boolean} = Map()
   let i = 0
   while i < cliRepKey.length {
     const k = cliRepKey[i]
-    if seen.has(k) {
+    if seen.has(k) || own.has("=" + cliRepAt[i]) {
       if cliRepSev[i] == "error" { cliErrors = cliErrors - 1 }
       if cliRepSev[i] == "warning" { cliWarnings = cliWarnings - 1 }
       cliGating = cliGating - cliRepGate[i]
@@ -2607,6 +2621,7 @@ function cliPwPayload() {
   while ri < cliRepKey.length {
     cliPwStr(buf, cliRepKey[ri])
     cliPwStr(buf, cliRepSev[ri])
+    cliPwStr(buf, cliRepAt[ri])
     cliPwInt(buf, cliRepGate[ri])
     cliPwStr(buf, cliRepLeads[ri])
     // Relative to the root's first line, which the parent re-bases on its own report.
@@ -2686,6 +2701,7 @@ function cliPoolApply(f: i32) {
   while n > 0 {
     cliRepKey.push(cliPpStr())
     cliRepSev.push(cliPpStr())
+    cliRepAt.push(cliPpStr())
     cliRepGate.push(cliPpInt())
     cliRepLeads.push(cliPpStr())
     const at = cliPpInt()
@@ -4026,6 +4042,15 @@ function cliOweReturn(m: i32, ln: i32, cl: i32) {
     cliFileFromDir.push(cliFileFromDir[at])
   }
   return 0
+}
+
+// Whether the run has yet to fix the file `path`.
+function cliFixAhead(path: string): boolean {
+  const key = cliPathKey(path)
+  for f in cliFiles.slice(cliFileIdx + 1) {
+    if cliPathKey(f) == key { return true }
+  }
+  return false
 }
 
 // How many distinct files the run checked: a file checked again after an insert it waited for

@@ -18,18 +18,19 @@ front page, [README.md](../../README.md), shows how to install `vl` and run a pr
 9. [Doc comments](doc-comments.md): `///` comments and what the editor shows for them.
 10. [What the type checker guarantees](soundness.md): what a program that checks clean can and
     cannot do.
+11. [Writing tests](testing.md): `*.test.vl` files, `vl test` and the matchers of `std:test`.
 
 ## Performance and data
 
-11. [What collections cost](costs.md): the cost of each operation, and when to pick another
+12. [What collections cost](costs.md): the cost of each operation, and when to pick another
     representation.
-12. [Reading binary data](bytes.md): integers out of a `u8[]` with `std:bytes`.
-13. [Writing binary files](writing-bytes.md): building bytes and writing them to a file or a
+13. [Reading binary data](bytes.md): integers out of a `u8[]` with `std:bytes`.
+14. [Writing binary files](writing-bytes.md): building bytes and writing them to a file or a
     JavaScript host.
-14. [Numeric and GPU code](numeric-gpu.md): vector types, rounding, number buffers and vertex
+15. [Numeric and GPU code](numeric-gpu.md): vector types, rounding, number buffers and vertex
     layouts.
 
 ## Running with a host
 
-15. [Calling host functions](extern.md): `extern function`, and the types that cross.
-16. [Workers and shared memory](workers.md): one module in several workers over one memory.
+16. [Calling host functions](extern.md): `extern function`, and the types that cross.
+17. [Workers and shared memory](workers.md): one module in several workers over one memory.
