@@ -40,7 +40,6 @@ import {
 import {
   contentFitBuild,
   isFitDecides,
-  isFitEndless,
   litSetSplitBuild,
   luDecl,
   luTs,
@@ -73,6 +72,8 @@ import {
   ForIn,
   ForRange,
   FuncDecl,
+  IS_FIT_PART,
+  IS_FIT_PLAN,
   Ident,
   IfStmt,
   ImportDecl,
@@ -510,6 +511,7 @@ import {
   cnhFill,
   coalTailJoin,
   constrainEmpty,
+  contentTyOf,
   dstBindTy,
   eqKeepsWideLit,
   eqNonNullMutual,
@@ -640,7 +642,6 @@ import {
   tyPinVal,
   tySame,
   tyToStr,
-  tyToStrUser,
   tyValOf,
   tyValOpen,
 } from "./check_types"
@@ -4757,6 +4758,43 @@ function isFitMint(isObj: i32, ix: i32, objTy: i32, chkTy: i32, pos: i32): i32 {
   return recFieldFitBuild(isObj, ix, objTy, chkTy, pos)
 }
 
+// The (value type, tested type) pairs minted under the outermost check being checked, and how many
+// minted checks are open.
+const isFitPairs: i32[] = []
+let isFitDepth = 0
+
+// Whether a test of `chk` over `obj` has its check minted already under the outermost one, where it
+// mints none and `$is` answers. A union pattern still splits, on its way to a record or container.
+function isFitMinted(obj: i32, chk: i32): boolean {
+  const t = tyAt(chk)
+  if t is TyUnion || t is TyNullable { return false }
+  let k = 0
+  while k < isFitPairs.length {
+    if tyEq(isFitPairs[k], obj) && tyEq(isFitPairs[k + 1], chk) { return true }
+    k = k + 2
+  }
+  return false
+}
+
+// Whether a member of `chk` is a list or map.
+function isFitHoldsContent(chk: i32): boolean {
+  for m in tyTestMembers(chk) {
+    if contentTyOf(m) >= 0 { return true }
+  }
+  return false
+}
+
+// Check the minted content check `fit` of a test of `chk` over `obj`.
+function isFitCheck(fit: i32, obj: i32, chk: i32) {
+  isFitDepth = isFitDepth + 1
+  isFitPairs.push(obj)
+  isFitPairs.push(chk)
+  checkNodeHook(fit)
+  isFitDepth = isFitDepth - 1
+  while isFitDepth == 0 && isFitPairs.length > 0 { isFitPairs.pop() }
+  return 0
+}
+
 // Check the minted content check of `n`, and answer its operand's type.
 function isFitObjTy(n: IsExpr): i32 {
   checkNodeHook(n.isFit)
@@ -5081,17 +5119,10 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   }
   // A map tested against a narrower map is decided by its contents at runtime.
   if chkTy >= 0 && objTy >= 0 && !inferQuiet && n.isFit < 0 {
-    if isFitEndless(objTy, chkTy, []) {
-      const why = "` is not built yet: each holds its own kind, so the test would call itself; write a function that tests the fields and calls itself on the nested value"
-      const own = "a test of `" + tyToStrUser(objTy) + "` against `"
-      tErrUnsupported(own + tyToStrUser(chkTy) + why, ix)
-      return TY_BOOL
-    }
-    const mfb = isFitMint(n.isObj, ix, objTy, chkTy, n.pos)
-    if mfb >= 0 {
-      n.isFit = mfb
-      checkNodeHook(mfb)
-    }
+    const own = isFitMinted(objTy, chkTy)
+    const mfb = if own { -1 } else { isFitMint(n.isObj, ix, objTy, chkTy, n.pos) }
+    n.isFit = if mfb >= 0 { mfb } else if n.isFit != -1 { n.isFit } else if isFitDepth > 0 && isFitHoldsContent(chkTy) { IS_FIT_PART } else if isFitDecides(objTy, chkTy) { IS_FIT_PLAN } else { -1 }
+    if mfb >= 0 { isFitCheck(mfb, objTy, chkTy) }
   }
   // A test naming a member its union formed as one type with another cannot tell them apart.
   if chkTy >= 0 {
