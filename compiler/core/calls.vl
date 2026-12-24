@@ -1,5 +1,6 @@
 // Calls: which function, at which types, and what the call gives.
 
+import { Asked } from "./asked"
 import { Made, madeAt } from "./made"
 import { isOpen, resultAt, toldBy } from "./opens"
 import { kindOf, knownAs } from "./fits"
@@ -102,7 +103,7 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
     if name == "print" { return print(w, n, node) }
     if name == "Map" || name == "Set" { return newMap(w, name, n, node, want) }
     if name == "fromCodePoint" { return ofCodePoint(w, n.callArgs, node) }
-    fault(w, "undeclared", n.callFn, [], name)
+    fault(w, n.callFn, { q: "undeclared", name })
     return noValue()
   }
   if a.means != "function" { return unbuilt(w, node, "a call of a value") }
@@ -120,7 +121,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
   const x = w.run.expr(w, m.memObj, want)
   if x.ty == NEVER { return noValue() }
   if x.ty == VOID {
-    fault(w, "novalue", m.memObj, [], "")
+    fault(w, m.memObj, { q: "novalue" })
     return noValue()
   }
   const name = m.memProp
@@ -182,15 +183,15 @@ function placesOf(
   for label, i in names {
     const at = if label == "" { i + lead } else { s.names.indexOf(label) }
     if at < 0 {
-      fault(w, "label", nodes[i], [], label)
+      fault(w, nodes[i], { q: "label", name: label })
       return []
     }
     if label == "" && moved {
-      fault(w, "label order", nodes[i], [], "")
+      fault(w, nodes[i], { q: "label order" })
       return []
     }
     if at < lead || out.includes(at) {
-      fault(w, "label twice", nodes[i], [], s.names[at])
+      fault(w, nodes[i], { q: "label twice", name: s.names[at] })
       return []
     }
     if at != i + lead { moved = true }
@@ -225,19 +226,21 @@ function callTo(
   const single = if s.rest { s.params.length - 1 } else { s.params.length }
   const least = s.defaults.filter((d) => d < 0).length
     - (s.params.length - single)
-  const wanted = [
-    least - lead,
-    got - lead,
-    if s.rest { -1 } else { single - lead },
-  ]
+  const wanted: Asked = {
+    q: "arity",
+    least: least - lead,
+    most: if s.rest { -1 } else { single - lead },
+    got: got - lead,
+    name,
+  }
   const own = n.callArgs.slice(0, single - lead)
   const spread = if s.rest { own.findIndex(isSpread) } else { n.callArgs.findIndex(isSpread) }
   if spread >= 0 {
-    fault(w, "spread call", n.callArgs[spread], [], name)
+    fault(w, n.callArgs[spread], { q: "spread call", name })
     return noValue()
   }
   if got > single && !s.rest || got < least {
-    fault(w, "arity", node, wanted, name)
+    fault(w, node, wanted)
     return noValue()
   }
   const places = placesOf(
@@ -286,7 +289,7 @@ function callTo(
   for d, p in s.defaults {
     if nodes[p] >= 0 { continue }
     if d < 0 {
-      fault(w, "arity", node, wanted, name)
+      fault(w, node, wanted)
       return noValue()
     }
     const k = defaultOf(w, a, p)
@@ -299,7 +302,7 @@ function callTo(
   }
   let unknown = false
   for v, i in vs {
-    if v.ty == VOID { fault(w, "novalue", nodes[i], [], "") }
+    if v.ty == VOID { fault(w, nodes[i], { q: "novalue" }) }
     if (s.params[i] < 0 || hasHole(w.ts, s, s.params[i]))
       && (v.ty == VOID || v.ty == NEVER) {
       unknown = true
@@ -345,7 +348,7 @@ function callTo(
   }
   let i = chosen(w, ask, s.params, nodes, vs, node)
   if endless {
-    fault(w, "grows", node, [], name)
+    fault(w, node, { q: "grows", name })
     return noValue()
   }
   const args = argumentsAt(w, nodes, s.params, i.params, vs, marks)
@@ -355,7 +358,7 @@ function callTo(
   }
   const unbound = unboundIn(w, h, i, node)
   if unbound != "" {
-    fault(w, "unbound", node, [], unbound)
+    fault(w, node, { q: "unbound", name: unbound })
     return noValue()
   }
   const types = vs.map((v) => v.ty)
@@ -518,14 +521,18 @@ function isWritten(node: i32): boolean {
 
 function print(w: Walk, n: Call, node: i32): Value {
   if n.callArgs.length != 1 {
-    fault(w, "arity", node, [1, n.callArgs.length, 1], "print")
+    fault(
+      w,
+      node,
+      { q: "arity", least: 1, most: 1, got: n.callArgs.length, name: "print" },
+    )
     return noValue()
   }
   const v = w.run.expr(w, n.callArgs[0], -1)
   const t = shapeOf(w.ts, v.ty)
   if t == NEVER { return noValue() }
   if t == VOID {
-    fault(w, "novalue", n.callArgs[0], [], "")
+    fault(w, n.callArgs[0], { q: "novalue" })
     return noValue()
   }
   const o = operand(w, v, n.callArgs[0])
