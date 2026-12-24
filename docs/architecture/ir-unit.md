@@ -12,7 +12,7 @@ the size at its start.
 ## How it works
 
 `compiler/ir_unit.vl` is the one door. A producer imports it, `ir.vl`, `rep_node.vl` and
-`rep_store.vl`, and nothing of the checker or the emitter. For one module:
+`ir_rep_store.vl`, and nothing of the checker or the emitter. For one module:
 
 1. `unitsOpen(base, optimized)` starts it, through the reset every program's emit starts with
    (`compiler/emit_sections.vl:emitProgramReset`); shared helpers take function indexes from `base` up.
@@ -49,7 +49,7 @@ A new producer's output depending on a checker type, a syntax node or an earlier
 
 ## Interface
 
-- **Producer of the notes:** the caller, through `compiler/rep_store.vl:repStoreNote`.
+- **Producer of the notes:** the caller, through `compiler/ir_rep_store.vl:repStoreNote`.
 - **Readers:** `compiler/ir.vl:recHeapOf`, `compiler/ir_eq.vl` (`eqRepKind`, `listRepHeaps`), the
   lowering's local types and field, element and record writers, and the verifier's `rawAt` and
   `storedRetagFits`.

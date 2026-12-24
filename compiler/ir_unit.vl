@@ -1,7 +1,7 @@
 // The code generator's one door for a producer with no syntax tree and no checker types
 // (docs/architecture/ir-unit.md). It mints reps and heap types, hands over each function as an
 // `IrFn` built from them, and gets back its code entry and the shared helpers the code calls. What a
-// producer imports is this file, `ir.vl`, `rep_node.vl` and `rep_store.vl`.
+// producer imports is this file, `ir.vl`, `rep_node.vl` and `ir_rep_store.vl`.
 import {
   DWiden,
   IrFn,
@@ -35,75 +35,59 @@ import {
 } from "./ir"
 import { irVerify } from "./ir_verify"
 import { irUnitPasses } from "./ir_passes"
-import { irLowerUnit } from "./ir_lower"
+import { irLowerThunk } from "./ir_lower"
+import { i32ToStr } from "./ast"
+import { wTarget } from "./emit_bytes"
+import { eqRepRowOfKind } from "./ir_eq"
 import { WasmRef, wasmRefsOf } from "./wasm_refs"
-import { initChecker } from "./check_core_state"
-import {
-  TY_BOOL,
-  TY_F32,
-  TY_F64,
-  TY_I32,
-  TY_I64,
-  TY_NEVER,
-  TY_STR,
-  TY_U8,
-  TY_V128,
-} from "./check_types"
 import { cloStructTy } from "./emit_collect"
 import { fnrepDecidedReset } from "./fnrep_state"
 import { idxFailBareSet } from "./ir_index_trap"
 import {
-  TailHelper,
   emitProgramReset,
-  heapTypeEntries,
-  heapTypeName,
-  tailHelpers,
+  tailHelpFnCode,
+  tailHelpFuncType,
+  tailHelpName,
+  tsEmitEntry,
+  tsEmitted,
 } from "./emit_sections"
-import { RepNode } from "./rep_node"
-import { repNodeFill, repNodeMint, repNodeOfTy } from "./emit_rep"
+import { repMint, repScalarsOpen } from "./emit_rep"
+export { repMint, repReserve, repSet } from "./emit_rep"
 import { irRefInstall } from "./ir_build_ref"
 import {
+  HELP_BOX_ARM,
+  HELP_LIST_COPY,
+  HELP_LIST_GROW,
+  TAIL_HELP,
   TSK_HANDED,
   ba8Ty,
   bl8Ty,
   emitErr,
   emitFailed,
+  gGrowLTy,
   gMapSetFnBase,
   gOptimized,
+  gTailFnRows,
+  mAllocKind,
   mAllocSlot,
   mAllocType,
   sBackTy,
   sTy,
 } from "./emit_state"
-import { repStoreType, repStoreTypeSet } from "./rep_store"
+import { repStoreType, repStoreTypeSet } from "./ir_rep_store"
 
 // Starts a module whose first shared helper takes function index `helperBase`, after its imports and
 // its own functions, shaped for `-O` where `optimized`. Every rep and heap type of an earlier one is
 // gone.
 export function unitsOpen(helperBase: i32, optimized: boolean) {
-  initChecker()
   fnrepDecidedReset()
   emitProgramReset(-1)
+  repScalarsOpen()
   idxFailBareSet()
   irRefInstall()
   gMapSetFnBase = helperBase
   gOptimized = if optimized { 1 } else { 0 }
-  // The scalars' reps carry their checker types, which the lowering reads a number's kind from.
-  for t in [TY_BOOL, TY_I32, TY_I64, TY_F32, TY_F64, TY_V128, TY_STR, TY_U8, TY_NEVER] {
-    repNodeOfTy(t)
-  }
 }
-
-// The rep with content `n`: one id per content. A record's `rrHeapKey` tells its layout and field
-// names from every other's.
-export function repMint(n: RepNode): i32 { return repNodeMint(n) }
-
-// A rep whose content comes later (`repSet`), for one that holds itself. Its content names its own id,
-// so the producer keeps one per type: no lookup can find it again.
-export function repReserve(): i32 { return repNodeMint(null) }
-
-// Gives reserved rep `r` its content; false where another rep has it already.
-export function repSet(r: i32, n: RepNode): boolean { return repNodeFill(r, n) }
 
 // A new heap type's index in the module's recursion group, its entry still to come (`unitTypeSet`).
 export function unitType(): i32 {
@@ -132,7 +116,9 @@ export function runtimeType(k: RuntimeType): i32 {
 
 // A name for heap type `ix` that no lowering order moves: a runtime type's is its kind's, an own one's
 // counts the calls of `unitType`.
-export function unitTypeName(ix: i32): string { return heapTypeName(ix) }
+export function unitTypeName(ix: i32): string {
+  return i32ToStr(mAllocKind[ix]) + "." + i32ToStr(mAllocSlot[ix])
+}
 
 // An empty function `name`: the producer adds its parameters, variables, nodes and body.
 export function unitNew(name: string, ret: i32): IrFn {
@@ -143,15 +129,55 @@ export function unitNew(name: string, ret: i32): IrFn {
   return f
 }
 
-// Every shared helper the code so far calls, in function index order from `unitsOpen`'s base.
-export function unitHelpers(): TailHelper[] { return tailHelpers() }
+// Shared helper `kind`'s name with a list row, numbered as first asked, given as its list's type.
+function tailHelpStable(kind: i32): string {
+  if kind >= HELP_BOX_ARM
+    || kind < HELP_LIST_GROW
+    || eqRepRowOfKind(kind) >= 0 {
+    return tailHelpName(kind)
+  }
+  const copy = kind >= HELP_LIST_COPY
+  const w = gGrowLTy[kind - (if copy { HELP_LIST_COPY } else { HELP_LIST_GROW })]
+  return (if copy { "__list_copy_" } else { "__grow_" })
+    + unitTypeName(w)
+    + "__"
+}
+
+// A shared helper outside a whole-program emit (`unitHelpers`): its name, functype and code entry.
+export type TailHelper = { thName: string, thSig: u8[], thCode: u8[] }
+
+// Every shared helper the code so far calls, and those their own bodies call, in function index order
+// from `unitsOpen`'s base.
+export function unitHelpers(): TailHelper[] {
+  const out: TailHelper[] = []
+  while out.length < gTailFnRows.length {
+    const kind = gTailFnRows[out.length] - TAIL_HELP
+    const h: TailHelper = {
+      thName: tailHelpStable(kind),
+      thSig: [],
+      thCode: [],
+    }
+    if tailHelpFnCode(h.thCode, kind) < 0 { return out }
+    const prev = wTarget(h.thSig)
+    tailHelpFuncType(kind)
+    wTarget(prev)
+    out.push(h)
+  }
+  return out
+}
 
 // How many heap types the module's recursion group holds, and their entries, in index order. Asked last:
 // a helper may add a type.
 export type UnitTypes = { utCount: i32, utEntries: u8[] }
 export function unitTypes(): UnitTypes {
   const out: UnitTypes = { utCount: 0, utEntries: [] }
-  out.utCount = heapTypeEntries(out.utEntries)
+  tsEmitted = 0
+  const prev = wTarget(out.utEntries)
+  while out.utCount < mAllocKind.length {
+    tsEmitEntry(mAllocKind[out.utCount], mAllocSlot[out.utCount])
+    out.utCount = out.utCount + 1
+  }
+  wTarget(prev)
   return out
 }
 
@@ -187,9 +213,9 @@ export function unitCode(f: IrFn): UnitCode {
       return out
     }
   }
-  irUnitPasses(f, repNodeOfTy(TY_NEVER))
+  irUnitPasses(f, repMint({ nvNever: true }))
   const v = irVerify(f)
-  out.ucWhy = if v.vfRule != 0 { "rule \{v.vfRule} at node \{v.vfNode}: \{v.vfMsg}" } else { irLowerUnit(f, out.ucCode) }
+  out.ucWhy = if v.vfRule != 0 { "rule \{v.vfRule} at node \{v.vfNode}: \{v.vfMsg}" } else { irLowerThunk(f, out.ucCode) }
   // A writer that misses something only a whole program reserves says so here.
   if emitFailed && out.ucWhy == "" { out.ucWhy = emitErr }
   emitFailed = false

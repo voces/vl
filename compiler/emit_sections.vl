@@ -1,6 +1,6 @@
 import { decodeStr, strToCps } from "./strutil"
 import { mapStrNullKey } from "./ir_val_key"
-import { repStoreReset, repStoreTypeAt } from "./rep_store"
+import { repStoreReset, repStoreTypeAt } from "./ir_rep_store"
 import { convRowOfKind, isRowOfKind, isRowsReset } from "./ir_eq"
 import { FLAT_HELP_BASE, flatReset, flatRowAt, flatRowOf } from "./ir_flat_rows"
 import { flatHelpCode, flatHelpName, flatHelpType } from "./ir_flat_help"
@@ -541,7 +541,6 @@ import {
   annRlNul,
   annRlSlot,
   armPreludeBlocks,
-  armStageElemTyIx,
   arrLitCommitAnn,
   arrLitCommitName,
   asFailFiles,
@@ -830,9 +829,6 @@ import {
   uVarTyIx,
   unMemAtoms,
   unMemKinds,
-  unMemTyCount,
-  unMemTyStart,
-  unMemTys,
   variantHeap,
   variantRowOf,
   vbBoolIdx,
@@ -3258,7 +3254,7 @@ function nameHelpers() {
 }
 
 // Writes shared helper `kind`'s code entry to `out`; -1 on a refusal.
-function tailHelpFnCode(out: u8[], kind: i32): i32 {
+export function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_STR_HASH { return irStrHashFnCode(out) }
   if kind == HELP_BOX_PAYLOAD {
     return fbBoxPayloadCode(out, uBoxIdx, uBoxPIdx)
@@ -3319,7 +3315,7 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
 }
 
 // The name-section name of shared helper `kind`, a `HELP_*` row.
-function tailHelpName(kind: i32): string {
+export function tailHelpName(kind: i32): string {
   if kind == HELP_STR_HASH { return "__str_hash__" }
   if kind == HELP_BOX_PAYLOAD { return "__box_payload__" }
   if kind == HELP_BOX_NEW { return "__box_new__" }
@@ -3764,7 +3760,6 @@ function emitModule(_stmts: i32[]) {
 
   // Placed by `emitGlobalSection`, which runs before any function body is emitted.
   gHeapGlobalIdx = -1
-  synthReset()
   cloAdapterCanon = Map()
   cloDeclAt = Map()
   envCacheKids = Map()
@@ -4024,7 +4019,6 @@ function sharedHelpersReset() {
   gTailHelpTyN = 0
   gMapSetTyBase = 0
   gMapSetFnBase = 0
-  return 0
 }
 
 // `emitModule`'s shared-helper index assignment: gives each helper the program enables the next
@@ -4034,7 +4028,6 @@ function assignSharedHelperIndices(helpBase: i32) {
   // Assigns each enabled helper the next function index after the start fn and the `__log__`
   // decoder (so no other index shifts), in a fixed order keyed only on type-presence flags —
   // deterministic per program, so the self-compile fixpoint converges. An enabled-but-uncalled helper costs a few dozen bytes, never correctness.
-  sharedHelpersReset()
   let nHelpers = 0
   // The float remainder helper, last for the reason its neighbour above gives: no
   // existing helper index moves in a program without one. It is the first helper gated on
@@ -5069,15 +5062,11 @@ export function emitProgramReset(rootIx: i32) {
   // on a shared instance it names the program before this one.
   fmSeenFns = -1
   fmResumeArmed = false
-  sFieldElemTyIx = []   // a struct FIELD's element type     [collectS]
+  sFieldElemTyIx = [] // a struct FIELD's element type     [collectS]
   fcHoldFnReset()
-  armStageElemTyIx = [] // a VARIANT field's element type    [collectU]
-  unMemTyStart = []     // union MEMBER types per row        [collectU]
-  unMemTyCount = []
-  unMemTys = []
-  unMemAtoms = []       // the member-REFERENCE columns      [collectU]
+  unMemAtoms = []     // the member-REFERENCE columns      [collectU]
   unMemKinds = []
-  msPoolReset()         // the member SETS interned over those columns
+  msPoolReset()       // the member SETS interned over those columns
   // The if-expression arm blocks whose prelude locals the collect pass allocated. Arena node
   // indices, so it is the same hazard as the columns above and worse: a stale index that happens
   // to name a node in program N grants the emitter permission to lower a prelude with no allocated locals, claiming another binding's slot.
@@ -5836,7 +5825,6 @@ function rowEffK(r: i32, k: i32): i32 {
 // Sets each reservation once per heap (`vidResvSet`): the heap of an arm that reserves a lead
 // arm's fields, the lead's row, and the defaults its constructions push.
 function resvRowsBuild() {
-  vidResvReset()
   const byHeap: {[i32]: i32} = Map()
   let vi = 0
   while vi < uVarRow.length {
@@ -6025,7 +6013,6 @@ function armLeadRowOf(c: i32): i32 {
 // one by a declared-supertype edge, either way, until none changes: a sub's fields start with
 // its super's, so both carry the id or neither does.
 function buildVidHeaps() {
-  vidHeapsReset()
   valueBoxVidsSet()
   let vi = 0
   while vi < uVarRow.length {
@@ -6163,7 +6150,7 @@ function armSuperOf(c: i32, bestLen: i32): i32 {
 }
 
 // The rec-group entries `emitTypeSection` has written so far; entry k is heap type k.
-let tsEmitted = 0
+export let tsEmitted = 0
 
 // The closure-signature pool's entry offsets and lengths in `cloSigTwinsBuild`'s scratch
 // buffer, for the twin column it fills.
@@ -6585,7 +6572,7 @@ function tsMvMap(mvs: i32) {
 
 // The type-section dispatch: one entry per `mAllocType` call, in allocation order, so the
 // section cannot be written in any order other than the one the indices are handed out in.
-function tsEmitEntry(kind: i32, slot: i32) {
+export function tsEmitEntry(kind: i32, slot: i32) {
   if kind == TSK_STRUCT { return tsStruct(slot) }
   if kind == TSK_VARIANT { return tsVariant(slot) }
   if kind == TSK_UNION_BOX { return tsUnionBox(slot) }
@@ -6890,62 +6877,8 @@ function tsEmitHelperFuncTypes() {
   return 0
 }
 
-// Writes the entry of every heap type allocated so far onto `out`, in index order: how many.
-export function heapTypeEntries(out: u8[]): i32 {
-  tsEmitted = 0
-  const prev = wTarget(out)
-  let i = 0
-  while i < mAllocKind.length {
-    tsEmitEntry(mAllocKind[i], mAllocSlot[i])
-    i = i + 1
-  }
-  wTarget(prev)
-  return i
-}
-
-// A name for heap type `ix` that no lowering order moves: its family and row.
-export function heapTypeName(ix: i32): string {
-  return i32ToStr(mAllocKind[ix]) + "." + i32ToStr(mAllocSlot[ix])
-}
-
-// Shared helper `kind`'s name with a list row, numbered as first asked, given as its list's type.
-function tailHelpStable(kind: i32): string {
-  if kind >= HELP_BOX_ARM
-    || kind < HELP_LIST_GROW
-    || eqRepRowOfKind(kind) >= 0 {
-    return tailHelpName(kind)
-  }
-  const copy = kind >= HELP_LIST_COPY
-  const w = gGrowLTy[kind - (if copy { HELP_LIST_COPY } else { HELP_LIST_GROW })]
-  return (if copy { "__list_copy_" } else { "__grow_" })
-    + heapTypeName(w)
-    + "__"
-}
-
-// A shared helper outside a whole-program emit (`tailHelpers`): its name, functype and code entry.
-export type TailHelper = { thName: string, thSig: u8[], thCode: u8[] }
-
-// Every shared helper a body asked for, and those their own bodies ask for, in index order.
-export function tailHelpers(): TailHelper[] {
-  const out: TailHelper[] = []
-  while out.length < gTailFnRows.length {
-    const kind = gTailFnRows[out.length] - TAIL_HELP
-    const h: TailHelper = {
-      thName: tailHelpStable(kind),
-      thSig: [],
-      thCode: [],
-    }
-    if tailHelpFnCode(h.thCode, kind) < 0 { return out }
-    const prev = wTarget(h.thSig)
-    tailHelpFuncType(kind)
-    wTarget(prev)
-    out.push(h)
-  }
-  return out
-}
-
 // Writes shared helper `kind`'s functype.
-function tailHelpFuncType(kind: i32) {
+export function tailHelpFuncType(kind: i32) {
   if kind == HELP_STR_HASH { return helpFuncType("s", "i") }
   if kind == HELP_BOX_PAYLOAD { return fbBoxPayloadFuncType(uBoxIdx) }
   if kind == HELP_BOX_NEW { return fbBoxNewFuncType(uBoxIdx) }

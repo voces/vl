@@ -4,7 +4,7 @@
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
-import { repStoreHeap } from "./rep_store"
+import { repStoreHeap } from "./ir_rep_store"
 import { numKindOf } from "./ir_verify"
 import { flatHolds, flatMarkReads } from "./ir_flat"
 import { flatRowOf } from "./ir_flat_rows"
@@ -129,7 +129,6 @@ import {
   fbI32And,
   fbI32Bin,
   fbI32Const,
-  fbI32ConstWide,
   fbI32Eqz,
   fbI32Load,
   fbI32TruncF32S,
@@ -1994,7 +1993,7 @@ export function irLOpnd(o: Opnd) {
 
 // A string literal operand: at an atom rep its member's id, else legacy's literal writer.
 function strOpnd(o: OStr) {
-  if o.osAt < 0 { return irLMiss("string literal node") }
+  if o.osAt < 0 { return irLMiss("string operator node") }
   const n = nodeAt(o.osAt)
   if repNodeAt(o.osRep) is RAtom && n is StrLit {
     fbI32Const(internAtom(n.strText))
@@ -3985,6 +3984,7 @@ function setField(n: SSetField, at: i32) {
     irLOpnd(n.sfSrc)
     return fbStructSet(own, n.sfIx)
   }
+  if at < 0 { return irLMiss("field store node") }
   const a = nodeAt(at)
   if !(a is BinExpr) { return irLMiss("field store node") }
   const lhs = unwrapParen(a.binLeft)
@@ -8251,12 +8251,6 @@ export function irLowerThunk(f: IrFn, out: u8[]): string {
   return lowerHelperIn(f, out, true)
 }
 
-// `irLowerThunk` for a unit (`irUnit`): a temp may wait in a local, and a stack-order miss is
-// lowered again, as a claimed function's is.
-export function irLowerUnit(f: IrFn, out: u8[]): string {
-  return lowerHelperIn(f, out, true)
-}
-
 function lowerHelperIn(f: IrFn, out: u8[], ownFrame: boolean): string {
   if !f.irHelper { return "not a helper" }
   fc = fnCtxFresh(-1, -1)
@@ -8912,4 +8906,13 @@ function armSiteArmCast(m: i32): i32 {
   boxPayloadAs(heap)
   fbLocalSet(loc)
   return loc
+}
+
+// `i32.const v` with `v` (not negative, under 2^27) in five bytes, one more than it can need, so a
+// reader of the bytes finds it (`wasm_refs.vl`).
+function fbI32ConstWide(v: i32) {
+  wU8(0x41)
+  for k in 0 until 4 { wU8((v >>> (7 * k)) & 0x7f | 0x80) }
+  wU8(0)
+  return 0
 }
