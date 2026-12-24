@@ -101,5 +101,11 @@ the same program without those fields.
 - A field of a slot with several layouts costs a call and one test per layout.
 - Lists of several types, equality and a value that may be null are refused.
 - Any call ends what is known of a list's length, also one that can't shorten it.
+- `xs + b`, where `xs` starts empty and `b` is a list of small integers, is refused, and so is a use that would
+  raise the element type of an empty list inside a record of a list.
+- Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
+  parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
+- `made.vl` (`eitherType`, `settled`, `ofKind`, `keepsAll`) and `opens.vl:tell` ask for each form of type by an
+  `if`, so a new form is not found missing by the compiler.
 - An object literal in an arm of an `if` that is an argument is refused where it sets a field that the
   parameter's type does not have. As the argument itself, it is accepted.

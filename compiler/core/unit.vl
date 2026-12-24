@@ -50,6 +50,7 @@ import {
 } from "../ir"
 import { irNodeNew, irSigNote, irVarNew, oiOf, sIf } from "../ir"
 import {
+  RuntimeType,
   repMint,
   repReserve,
   repSet,
@@ -125,6 +126,8 @@ type Build = {
   // By rep: the bytes that spell its type in a heap type's entry, and its own heap type's name.
   wasm: {[i32]: u8[]},
   heaps: {[i32]: string},
+  // By rep: the type of the runtime's that it is on.
+  runtime: {[i32]: RuntimeType},
   // The types that the function being written uses, and the reps of parts of them.
   uses: {[i32]: i32},
   kin: {[i32]: boolean},
@@ -205,6 +208,7 @@ export function buildProgram(
     minted: Map(),
     wasm: Map(),
     heaps: Map(),
+    runtime: Map(),
     uses: Map(),
     kin: Map(),
     numbers,
@@ -277,14 +281,12 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
   const small = if e is RPrim && e.rpK == "u8" { e.rpPacked } else { -1 }
   if small >= 0 {
     // In the order of `rpPacked`: unsigned and signed, of 8 bits and of 16.
-    const heap = runtimeType(
-      match small {
-        0 => "u8[]"
-        1 => "i8[]"
-        2 => "u16[]"
-        _ => "i16[]"
-      },
-    )
+    const name: RuntimeType = match small {
+      0 => "u8[]"
+      1 => "i8[]"
+      2 => "u16[]"
+      _ => "i16[]"
+    }
     const back = runtimeType(
       match small {
         0 => "u8[] bytes"
@@ -293,9 +295,9 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
         _ => "i16[] bytes"
       },
     )
-    const own = opened(p, r, heap, back)
-    repSet(own, { rlsElem: minted(p, n.rlsElem) })
-    return own
+    const own = opened(p, r, runtimeType(name), back)
+    p.runtime[own] = name
+    return filled(p, r, own, { rlsElem: minted(p, n.rlsElem) })
   }
   const key = typeKey(p.ts, repType(p.layouts, r))
   const back = unitType(key + " elements")
@@ -303,7 +305,6 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
   const own = opened(p, r, list, back)
   p.heaps[own] = key
   const elem = minted(p, n.rlsElem)
-  repSet(own, { rlsElem: elem })
   p.kids[own] = [elem]
   const entry: u8[] = [0x50, 0, 0x5e]
   pushAll(entry, p.wasm[elem] ?? [])
@@ -313,7 +314,16 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
   putSleb(parts, back)
   for x in [1, 0x7f, 1, 0x7f, 1] { parts.push(x) }
   unitTypeSet(list, parts)
-  return own
+  return filled(p, r, own, { rlsElem: elem })
+}
+
+// Gives `own`, the rep of storage `r`, its content. Two storages can have one content, as those of `i32[]` and of
+// a list that nothing is put in: they are one rep, the first.
+function filled(p: Build, r: i32, own: i32, n: RepNode): i32 {
+  if repSet(own, n) { return own }
+  const first = repMint(n)
+  p.minted[r] = first
+  return first
 }
 
 function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
@@ -323,7 +333,6 @@ function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
   p.heaps[own] = key
   const fields = n.rrFields.map((f) => minted(p, f))
   p.kids[own] = fields
-  repSet(own, { rrFields: fields, rrVariant: false, rrHeapKey: n.rrHeapKey })
   const entry: u8[] = [0x50, 0, 0x5f]
   putUleb(entry, fields.length)
   for f in fields {
@@ -331,7 +340,12 @@ function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
     entry.push(1)
   }
   unitTypeSet(heap, entry)
-  return own
+  const all: RepNode = {
+    rrFields: fields,
+    rrVariant: false,
+    rrHeapKey: n.rrHeapKey,
+  }
+  return filled(p, r, own, all)
 }
 
 // How a value of rep `r` is kept in a field. Only a variable and a place in a list
@@ -349,8 +363,7 @@ const STRUCT = -21
 function mintedLayouts(p: Build, r: i32, n: RLayouts): i32 {
   const own = opened(p, r, STRUCT, -1)
   p.several[own] = true
-  repSet(own, { rlOf: n.rlOf.map((l) => minted(p, l)) })
-  return own
+  return filled(p, r, own, { rlOf: n.rlOf.map((l) => minted(p, l)) })
 }
 
 // The names of the fields of record type `t`, as `gfIx` and `sfIx` count them.
@@ -959,13 +972,12 @@ function putType(p: Build, l: UnitLink, out: u8[], t: i32) {
   }
   out.push(0x64)
   const own = p.heaps[r]
-  if own != null {
-    putSleb(out, unitLinkType(l, own))
-  } else if n is RList {
-    putSleb(out, unitLinkRuntime(l, "u8[]"))
-  } else {
-    putSleb(out, if n is RPrim { unitLinkRuntime(l, "string") } else { STRUCT })
-  }
+  const shared = p.runtime[r]
+  if own != null { putSleb(out, unitLinkType(l, own)) }
+  else if shared != null { putSleb(out, unitLinkRuntime(l, shared)) }
+  else if n is RPrim { putSleb(out, unitLinkRuntime(l, "string")) }
+  else if n is RLayouts { putSleb(out, STRUCT) }
+  else { p.missing = "a parameter or a result of this type" }
 }
 
 function sigOf(p: Build, l: UnitLink, params: i32[], result: i32): u8[] {
@@ -1027,7 +1039,8 @@ function fileOf(
     own.push(sigOf(p, l, g.params, g.result))
   }
   const rest = unitLinkRest(l)
-  if l.ukWhy != "" { return { why: l.ukWhy, bytes: [] } }
+  const why = if p.missing != "" { p.missing } else { l.ukWhy }
+  if why != "" { return { why, bytes: [] } }
   const heap = rest.urTypes.length
   const sigs: Sigs = { first: heap, entries: [], byText: Map() }
   const imported: u8[] = []
