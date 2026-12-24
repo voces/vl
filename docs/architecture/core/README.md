@@ -79,21 +79,29 @@ A test then lets it go on as any member the union declares, and nowhere else its
 into a union that names `a`, where a test finds it. No type can promise what such an `a` is, so two
 questions wait:
 
-- `brokenBy`: does a write of `a` through this type break a value? One name writes what another
-  reads at a narrower type: the value's own, or a slot's that was given it after a test. It is asked
-  once, after the last module, of the closed logs. The layout can't answer it: a `1 | 2` is stored
-  as an `i32`, and a brand as its base. It answers with the value and the place that put it there,
-  for the message. No type or layout depends on it.
+- `brokenBy`: does this write of `a` break a value? One name writes what another reads at a narrower
+  type: the value's own, or a slot's that was given it after a test. The value written decides, so a
+  `null` goes wherever the value's own field takes one. It is asked of the closed logs. The layout
+  can't answer it: a `1 | 2` is stored as an `i32`, and a brand as its base. It answers with the
+  value and the first place that put it there, by module and place, for the message. No type or
+  layout depends on it.
 - `checked`: can the place read the value's layout? The code looks when it runs, and traps with a
   message where the fields are stored another way.
 
 What the walk owes: `putInto` for every value that goes into a slot, by a cast too, and `testedAs`
-for the view a test leaves. Every write then asks `brokenBy` at each type its receiver is read at. A
-test's answer about the value ends at the next write that may reach it, so only a slot that is given
-the whole tested value says it for good. A part's type carries no sign of the test, so every part
-counts as given to such a slot, and a function inside counts as called with what its new type takes.
-Where `deliver` answers `guarded`, the types already show the write that would break the value, and
-the walk judges it there.
+for the view a test leaves. Every write then asks `brokenBy` at each type its receiver is read at,
+with the type the value has once delivered. A test's answer about the value ends at the next write
+that may reach it, so only a slot that is given the whole tested value says it for good. A part's
+type carries no sign of the test, so every part counts as given to such a slot, and a function
+inside counts as called with what its new type takes. Where `deliver` answers `guarded`, the types
+already show the write that would break the value, and the walk judges it there.
+
+A module's writes are judged by its own log and the logs of what it imports, at any depth
+([M7.1](../../spec/modules.md#m7-1)). A module it can't reach never refuses it. Where only an
+importer brings a write and a value together, the importer reports it and names both places.
+
+A literal is delivered part by part: `fresh` is true for the parts that are literals themselves, and
+false for a value that existed before, which can't be built again.
 
 **Several tests.** What tests showed is met: a record that is an `x` and a `y` has the fields of
 both, each at what both say. A type made so stands for the types it was made of, so more tests add
@@ -129,13 +137,15 @@ slot its values are read into is given too, and a record brings the slots inside
 | A module settles it | Needs every module |
 |---|---|
 | every answer of `types.vl`, `shapes.vl`, `fits.vl`, `joins.vl` and `annotations.vl` | `layoutsOf` |
-| its own log of puts | `brokenBy`, and `storageOf` and `slotStorageOf` where `dependsOnProgram` is true |
+| its own log of puts | `storageOf` and `slotStorageOf` where `dependsOnProgram` is true |
 | `dependsOnProgram`, and `storageOf` where it is false | |
+| `brokenBy`, with the logs of what it imports | |
 
 - **A log holds types.** An edited module changes the layouts only if its log changes. Where the
   closed table comes out equal, every other module's storage stands.
-- **The one verdict that isn't a module's own** is `brokenBy`. Slots are known by the shape of
-  their type, so an unrelated module that puts a value in a slot of the same shape can cause it.
+- **An importer can be refused without need.** Slots are known by the shape of their type, so two
+  lists of one shape count as one, also where they never meet.
+- **The order of modules shows nowhere.** Arms and layouts are in the order of their content.
 - **Checking can't reach the layouts.** Only `storage.vl` reads the closed table, and no other
   file of the core imports it.
 - **The key of a kept answer** is `typeKey`, which is equal for equal types in any program and
@@ -168,8 +178,9 @@ slot its values are read into is given too, and a record brings the slots inside
 - A join of a join can keep a member that one join of all the arms merges, as `1` beside `i64`. The
   code that asks gathers the arms first.
 - `checked` needs code for the look at the layout, which no walk emits.
-- `Types.knownFits`, which says whether a declared function fits a function type, has to be set
-  before the first question: answers are kept.
+- `Types.knownFits` says whether a declared function fits a function type. Its answer has to be
+  final at the first question, also for a function that asks about itself while its body is walked,
+  since every answer is kept.
 - Each test of a recursive record multiplies the types made by the members of its union: five tests
   of unions of four make about 8,000 nodes.
 - A declared function has no type of its own here, so the logs can't see what it is called with. The
