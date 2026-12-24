@@ -187,6 +187,5 @@ were generated.
   one the start could give first.
 - Functions of one name that come from two modules, each for another kind of `self`, are refused.
 - There are no warnings.
-- `places.vl` places a trap in the statement whose bytes hold it. A value that is computed inside a copied
-  function is placed at its function only, and a program's last call leaves no frame for its caller.
+- A program's last call leaves no frame for its caller in a trap's trace.
 - The places of a function taken from the build before are those of the text it was walked in.
