@@ -591,7 +591,9 @@ export class Parser {
         this.eat(",");
       }
     }
-    if (name === "Map" && args.length === 2) return { k: "map", key: args[0], val: args[1] };
+    // A program's own `type Map` hides the built-in one.
+    const own = name === "Map" && this.t.some((t, i) => t.v === "Map" && this.t[i - 1]?.v === "type");
+    if (name === "Map" && args.length === 2 && !own) return { k: "map", key: args[0], val: args[1] };
     return { k: "name", name, args };
   }
 

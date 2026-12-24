@@ -32,7 +32,7 @@ export function brokenWrites(
   const nodes: {[i32]: string} = Map()
   for i in seen {
     for w in i.writes {
-      if broken(run.ts, every, w) != null { nodes[w.node] = i.home.key }
+      if broken(run.ts, every, w, "") != null { nodes[w.node] = i.home.key }
     }
   }
   const out: Fault[] = []
@@ -59,23 +59,28 @@ export function brokenWrites(
       .keys()
       .filter((n) => !had.has(n) && under.has(nodes[n] ?? ""))
     if left.length == 0 { continue }
-    const roots: Instance[] = []
-    for x in modules {
-      if !under.has(x.key) { continue }
-      if x.start != null { roots.push(x.start) }
-      roots.push(...x.asked)
-    }
-    const known = reached(run, roots)
+    const known = reached(run, rootsOf(run, under))
     const own = logsOf(run.ts, known)
     for i in known {
       for w in i.writes {
         if !left.includes(w.node) || had.has(w.node) { continue }
-        const b = broken(run.ts, own, w)
+        const b = broken(run.ts, own, w, m.key)
         if b == null { continue }
         had[w.node] = true
-        out.push(faultIn(m, i.home, w, b, below))
+        out.push(faultIn(run, m, i, w, b, below))
       }
     }
+  }
+  return out
+}
+
+// Where the code of the modules `keys` starts, and their functions that nothing has to call.
+function rootsOf(run: Run, keys: {[string]: boolean}): Instance[] {
+  const out: Instance[] = []
+  for x in run.modules.values() {
+    if !keys.has(x.key) { continue }
+    if x.start != null { out.push(x.start) }
+    out.push(...x.asked)
   }
   return out
 }
@@ -84,24 +89,27 @@ function logsOf(ts: Types, all: Instance[]): Layouts {
   return layoutsOf(ts, all.map((i) => i.puts))
 }
 
-function broken(ts: Types, ls: Layouts, w: Write): Broken | null {
-  return brokenBy(ts, ls, w.to, w.name, w.value)
+// What write `w` breaks, one that module `near` puts before any other.
+function broken(ts: Types, ls: Layouts, w: Write, near: string): Broken | null {
+  const own = if near == "" { null } else { brokenBy(ts, ls, w.to, w.name, w.value, near) }
+  return own ?? brokenBy(ts, ls, w.to, w.name, w.value)
 }
 
-// Write `w` of module `home` breaks what `b` says, as `m` sees the two: at the write if it is `m`'s own, else at
+// Write `w` of function `i` breaks what `b` says, as `m` sees the two: at the write if it is `m`'s own, else at
 // the put, else where `m` imports what writes.
 function faultIn(
+  run: Run,
   m: Module,
-  home: Module,
+  i: Instance,
   w: Write,
   b: Broken,
   below: {[string]: {[string]: boolean}},
 ): Fault {
-  const own = home.key == m.key
+  const own = i.home.key == m.key
   const near = b.place.module == m.key
   return {
     what: if own { "breaks" } else if near { "breaks put" } else { "breaks import" },
-    node: if own { w.node } else if near { b.place.at } else { importOver(m, home.key, below) },
+    node: if own { w.node } else if near { b.place.at } else { importOver(run, m, i, below) },
     tok: -1,
     types: [
       w.value,
@@ -113,22 +121,27 @@ function faultIn(
   }
 }
 
-// The first import of `m` that brings in module `key`, or its first statement.
+// The first import of `m` whose module, or one below it, calls `i`; else the first with the module of `i`, which `m`
+// calls itself.
 function importOver(
+  run: Run,
   m: Module,
-  key: string,
+  i: Instance,
   below: {[string]: {[string]: boolean}},
 ): i32 {
   const p = nodeAt(m.root)
   if !(p is Program) { return m.root }
+  let first = -1
   for at in p.progStmts {
     const n = nodeAt(at)
     if !(n is ImportDecl) { continue }
     for l in n.impLocals {
       const x = m.imports[l]
       const under = if x == null { null } else { below[x.key] }
-      if under != null && under.has(key) { return at }
+      if under == null || !under.has(i.home.key) { continue }
+      if first < 0 { first = at }
+      if reached(run, rootsOf(run, under)).some((f) => f === i) { return at }
     }
   }
-  return if p.progStmts.length > 0 { p.progStmts[0] } else { m.root }
+  return if first >= 0 { first } else if p.progStmts.length > 0 { p.progStmts[0] } else { m.root }
 }

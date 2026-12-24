@@ -1,0 +1,274 @@
+// What a program did under one core, and whether that is right: `scripts/both-cores.vl`'s grading.
+// Kind: lib
+// Siblings: scripts/lib/directives.vl (what a case declares) and corpus-oracle.vl (today's core, by stage)
+
+import { join, split, startsWith, trim } from "std:str"
+import { includes, some, sorted } from "std:array"
+import { CaseDirectives, digitsAt, foldMsg } from "./directives"
+import { classifyRun } from "./corpus-oracle"
+
+// What says how a program should go: its directives' tier (`run`, `trap`, `reject`, `accept`,
+// `emit-reject`, `known`), `text` (it prints `Program.text`), or `compiles`.
+export type Program = {
+  name: string,
+  path: string,
+  want: string,
+  d: CaseDirectives,
+  text: string,
+}
+
+// An error as `vl run --concise` prints it, 1-based.
+export type Fault = { line: i32, col: i32, text: string }
+
+// How a program ended: "ran", "trap", "refused", "invalid" (the engine refused its module),
+// "crash" (the compiler's own trap, or the process's death), "no end", or "no host" (it compiled, and
+// calls a host function `vl run` doesn't have).
+export type Answer = {
+  end: string,
+  out: string,
+  reason: string,
+  faults: Fault[],
+}
+
+// `verdict` is one of `VERDICTS`; `causes` says why it isn't "right".
+export type Grade = { verdict: string, causes: string[] }
+
+// "other words" is a refused mistake whose errors stand where today's do and say something else;
+// "open" is a program that nothing says the right answer to.
+export const VERDICTS = [
+  "right", "not built", "refused", "other words", "other error", "wrong",
+  "accepted", "invalid", "crash", "no end", "open",
+]
+
+// The verdicts that no program may have unless scripts/both-cores/known.txt names it.
+export const NEVER = ["wrong", "accepted", "invalid", "crash", "no end"]
+
+export const UNBUILT = "not built yet: "
+
+// Whether an error is the core finding its own code broken (`entry#f(): rule 2 at node 1: …`).
+function isBroken(text: string): boolean {
+  const at = text.indexOf("#")
+  return startsWith(text, "compiler bug: ")
+    || (at > 0
+    && !text.slice(0, at).includes(" ")
+    && (text.includes(": rule ") || text.includes(": node ")))
+}
+
+const MARK = ": error ["
+
+function faultOf(l: string): Fault | null {
+  const at = l.indexOf(MARK)
+  if at < 0 { return null }
+  const a = digitsAt(l, at + MARK.length)
+  if a[1] >= l.length || l[a[1]] != ':' { return null }
+  const b = digitsAt(l, a[1] + 1)
+  if !startsWith(l.slice(b[1], l.length), "] ") { return null }
+  return { line: a[0], col: b[0], text: l.slice(b[1] + 2, l.length) }
+}
+
+function faultsOf(err: string): Fault[] {
+  const out: Fault[] = []
+  for l in split(err, "\n") {
+    const f = faultOf(l)
+    if f != null {
+      out.push(f)
+    } else if out.length > 0 && l != "" && !startsWith(l, "Found ") {
+      const last = out[out.length - 1]
+      last.text = last.text + "\n" + l
+    }
+  }
+  return out
+}
+
+// The answer of one `vl run --batch --concise` case, from its `.out` and `.err` (null when it has
+// none).
+export function answerOf(
+  reasons: Map<string, string>,
+  out: string,
+  err: string | null,
+): Answer {
+  const none: Fault[] = []
+  if err == null { return { end: "ran", out, reason: "", faults: none } }
+  if err.includes("the case ran past --case-timeout") {
+    return { end: "no end", out, reason: "", faults: none }
+  }
+  if startsWith(err, "extern ") {
+    return { end: "no host", out, reason: "", faults: none }
+  }
+  if err.includes("the compiler itself trapped") {
+    return { end: "crash", out, reason: "the compiler trapped", faults: none }
+  }
+  const faults = faultsOf(err)
+  if faults.length > 0 { return { end: "refused", out, reason: "", faults } }
+  const c = classifyRun(reasons, out, err)
+  if c.ran.kind == "trap" {
+    return { end: "trap", out, reason: c.ran.message, faults: none }
+  }
+  return {
+    end: "invalid",
+    out,
+    reason: split(trim(err), "\n")[0],
+    faults: none,
+  }
+}
+
+// `s` with each quoted part as `_`, so that one mistake about two names is one cause.
+export function causeOf(s: string): string {
+  const line = split(s, "\n")[0]
+  if startsWith(line, "undeclared identifier '__") { return "an intrinsic" }
+  if startsWith(line, "undeclared identifier '") { return line }
+  let out = ""
+  let q = 0
+  for i in 0 until line.length {
+    const c = line[i]
+    if q != 0 {
+      if c == q { q = 0 }
+      continue
+    }
+    if c == '`' || (c == '\'' && line.slice(i + 1, line.length).includes("'")) {
+      q = c
+      out = out + "_"
+      continue
+    }
+    out = out + line.slice(i, i + 1)
+  }
+  return if out.length > 90 { out.slice(0, 90) } else { out }
+}
+
+function sameLines(out: string, want: string[]): boolean {
+  return out == join(want.map((w) => w + "\n"), "")
+}
+
+function says(f: Fault, text: string): boolean {
+  return foldMsg(f.text).includes(foldMsg(text))
+}
+
+// Where the errors stand, in order and once each.
+function places(a: Answer): string {
+  const at: string[] = []
+  for f in a.faults {
+    const p = "\{f.line}:\{f.col}"
+    if !includes(at, p) { at.push(p) }
+  }
+  return join(sorted(at, (x, y) => x < y), " ")
+}
+
+function mistake(d: CaseDirectives, faults: Fault[]): Grade {
+  for w in d.errors {
+    if !some(faults, (f) => says(f, w)) {
+      return { verdict: "other error", causes: ["missing: " + causeOf(w)] }
+    }
+  }
+  for w in d.errorsAt {
+    const said = faults.filter((f) => says(f, w.text))
+    if said.length == 0 {
+      return { verdict: "other error", causes: ["missing: " + causeOf(w.text)] }
+    }
+    if !some(said, (f) => f.line == w.line + 1 && f.col == w.col + 1) {
+      return {
+        verdict: "other error",
+        causes: ["elsewhere: " + causeOf(w.text)],
+      }
+    }
+  }
+  for f in faults {
+    if !some(d.errors, (w) => says(f, w))
+      && !some(d.errorsAt, (w) => says(f, w.text)) {
+      return { verdict: "other error", causes: ["extra: " + causeOf(f.text)] }
+    }
+  }
+  return { verdict: "right", causes: [] }
+}
+
+const RIGHT: Grade = { verdict: "right", causes: [] }
+const OPEN: Grade = { verdict: "open", causes: [] }
+
+function printed(a: Answer, same: boolean): Grade {
+  if a.end == "trap" {
+    return { verdict: "wrong", causes: ["stops: " + a.reason] }
+  }
+  return if same { RIGHT } else { { verdict: "wrong", causes: ["other output"] } }
+}
+
+// The reason of a trap message, without the function's name, which a build may leave out.
+function reasonIn(message: string): string {
+  const at = message.indexOf("— ")
+  return if at < 0 { message } else { message.slice(at + 4, message.length) }
+}
+
+function stops(d: CaseDirectives, a: Answer): Grade {
+  if a.end != "trap" {
+    return { verdict: "wrong", causes: ["runs to its end"] }
+  }
+  for w in d.trap {
+    if startsWith(w, ":") || digitsAt(w, 0)[1] > 0 { continue }
+    if !foldMsg(a.reason).includes(foldMsg(reasonIn(w))) {
+      return {
+        verdict: "wrong",
+        causes: ["stops for another reason: " + a.reason],
+      }
+    }
+  }
+  if d.logs.length > 0 && !sameLines(a.out, d.logs) {
+    return { verdict: "wrong", causes: ["other output"] }
+  }
+  return RIGHT
+}
+
+// The verdict on `p`, which did `a`. `today` is what today's core did, which settles a program that
+// states no output; null when today's core is the one graded.
+export function gradeOf(p: Program, a: Answer, today: Answer | null): Grade {
+  if a.end == "refused" {
+    const unbuilt: string[] = []
+    for f in a.faults {
+      if !startsWith(f.text, UNBUILT) { continue }
+      const c = split(f.text, "\n")[0].slice(UNBUILT.length, f.text.length)
+      if !includes(unbuilt, c) { unbuilt.push(c) }
+    }
+    if unbuilt.length > 0 { return { verdict: "not built", causes: unbuilt } }
+    const broken = a.faults.filter((f) => isBroken(f.text))
+    if broken.length > 0 {
+      return { verdict: "invalid", causes: [split(broken[0].text, "\n")[0]] }
+    }
+    if p.want == "reject" {
+      const g = mistake(p.d, a.faults)
+      if g.verdict == "right" || today == null || places(a) != places(today) {
+        return g
+      }
+      return { verdict: "other words", causes: g.causes }
+    }
+    if p.want == "emit-reject" || (p.want == "known" && p.d.wants.length == 0) {
+      return OPEN
+    }
+    return { verdict: "refused", causes: [causeOf(a.faults[0].text)] }
+  }
+  if a.end == "no end"
+    && p.want == "accept"
+    && today != null
+    && today.end == "no end" {
+    return RIGHT
+  }
+  if !includes(["ran", "trap", "no host"], a.end) {
+    const causes = if a.reason == "" { [] } else { [causeOf(a.reason)] }
+    return { verdict: a.end, causes }
+  }
+  if p.want == "reject" { return { verdict: "accepted", causes: [] } }
+  if a.end == "no host" { return OPEN }
+  if p.want == "run" { return printed(a, sameLines(a.out, p.d.logs)) }
+  if p.want == "text" { return printed(a, a.out == p.text) }
+  if p.want == "trap" { return stops(p.d, a) }
+  if p.want == "compiles" { return RIGHT }
+  if p.want == "known" && p.d.wants.length > 0 {
+    return printed(a, sameLines(a.out, p.d.wants))
+  }
+  if p.want != "accept" { return OPEN }
+  if today == null { return RIGHT }
+  if today.end != a.end || reasonIn(today.reason) != reasonIn(a.reason) {
+    const of = (x: Answer) => if x.reason == "" { x.end } else { x.reason }
+    return {
+      verdict: "wrong",
+      causes: ["\{of(a)}, and today's core: \{of(today)}"],
+    }
+  }
+  return if today.out == a.out { RIGHT } else { { verdict: "wrong", causes: ["other output"] } }
+}
