@@ -6,6 +6,7 @@ import {
   OImm,
   OVar,
   Opnd,
+  OpndMap,
   RListGet,
   RPrimOp,
   Rhs,
@@ -106,7 +107,7 @@ export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
       }
     }
     const r = rhsOf(n)
-    const w = if r == null { null } else { irRhsWith(r, g) }
+    const w = if r == null { null } else { irRhsWith(r, { omAt: g }) }
     if (
       n is SLet
       && w is RPrimOp
@@ -127,14 +128,14 @@ export function copyRun(f: IrFn, cp: RunCopy, ids: i32[], out: i32[]) {
       && (cp.cpLab[n.brLabel] ?? -1) < 0
       && cp.cpAs == null
       && cp.cpK != 0 {
-      // A branch out of the copy leaves the variable at the trip it was.
+      // A branch out of the copy leaves the variable at the trip's own value.
       const a: IrNode = { asDst: cp.cpV, asSrc: g(ovOf(cp.cpV)) }
       out.push(irNodeNew(f, a, -1, e.irNodeRep[id], e.irNodeAt[id]))
     }
     // A label is the copy's only inside its own statement.
     const own = if n is SBlock { [n.bkLabel] } else if n is SLoop { [n.lpLabel] } else if n is SForIn { [n.xfBrk, n.xfCont] } else { [] }
     const was = own.map((l) => cp.cpLab[l] ?? -1)
-    const c = nodeWith(f, cp, n, w, g)
+    const c = nodeWith(f, cp, n, w, { omAt: g })
     for l, i in own { cp.cpLab[l] = was[i] }
     const to = irNodeNew(f, c, e.irNodeTy[id], e.irNodeRep[id], e.irNodeAt[id])
     cp.cpNode[id] = to
@@ -155,8 +156,9 @@ function nodeWith(
   cp: RunCopy,
   n: IrNode,
   w: Rhs | null,
-  g: (o: Opnd) => Opnd,
+  m: OpndMap,
 ): IrNode {
+  const g = m.omAt
   const dst = (v: i32): i32 => varCopy(f, cp, v, false)
   const lab = (l: i32): i32 => {
     const x = cp.cpLabNew()
@@ -169,34 +171,25 @@ function nodeWith(
     return out
   }
   const runs = (bs: i32[][]): i32[][] => bs.map((b) => run(b))
-  if n is SLet { return { lDst: dst(n.lDst), lRhs: w ?? n.lRhs } }
-  if n is SEffect { return { efRhs: w ?? n.efRhs } }
-  if n is SAssign { return { asDst: dst(n.asDst), asSrc: g(n.asSrc) } }
-  if n is SListSet {
-    return {
-      lsV: g(n.lsV),
-      lsIx: g(n.lsIx),
-      lsSrc: g(n.lsSrc),
-      lsProven: n.lsProven,
+  return match n {
+    SLet => { lDst: dst(n.lDst), lRhs: w ?? n.lRhs }
+    SEffect => { efRhs: w ?? n.efRhs }
+    SAssign => { asDst: dst(n.asDst), asSrc: g(n.asSrc) }
+    SListSet => { lsV: g(n.lsV), lsIx: g(n.lsIx), lsSrc: g(n.lsSrc), lsProven: n.lsProven }
+    SBoundsCheck => { bcV: g(n.bcV), bcIx: g(n.bcIx) }
+    SSetField => { sfV: g(n.sfV), sfIx: n.sfIx, sfSrc: g(n.sfSrc), sfPark: n.sfPark }
+    SGlobalSet => { gsSym: n.gsSym, gsSrc: g(n.gsSrc) }
+    SReturn => { rtHas: n.rtHas, rtV: g(n.rtV) }
+    SDrop => { dpV: g(n.dpV) }
+    SBr => {
+      const to = cp.cpLab[n.brLabel] ?? -1
+      return {
+        brLabel: if to >= 0 { to } else { n.brLabel },
+        brHas: n.brHas,
+        brVal: g(n.brVal),
+      }
     }
-  }
-  if n is SBoundsCheck { return { bcV: g(n.bcV), bcIx: g(n.bcIx) } }
-  if n is SSetField {
-    return { sfV: g(n.sfV), sfIx: n.sfIx, sfSrc: g(n.sfSrc), sfPark: n.sfPark }
-  }
-  if n is SGlobalSet { return { gsSym: n.gsSym, gsSrc: g(n.gsSrc) } }
-  if n is SReturn { return { rtHas: n.rtHas, rtV: g(n.rtV) } }
-  if n is SDrop { return { dpV: g(n.dpV) } }
-  if n is SBr {
-    const to = cp.cpLab[n.brLabel] ?? -1
-    return {
-      brLabel: if to >= 0 { to } else { n.brLabel },
-      brHas: n.brHas,
-      brVal: g(n.brVal),
-    }
-  }
-  if n is SIf {
-    return {
+    SIf => {
       siCond: g(n.siCond),
       siThen: run(n.siThen),
       siElse: run(n.siElse),
@@ -206,25 +199,10 @@ function nodeWith(
       siJoinNul: n.siJoinNul,
       siAtDst: n.siAtDst,
     }
-  }
-  if n is SBlock {
-    return {
-      bkLabel: lab(n.bkLabel),
-      bkBody: run(n.bkBody),
-      bkOut: dst(n.bkOut),
-    }
-  }
-  if n is SLoop { return { lpLabel: lab(n.lpLabel), lpBody: run(n.lpBody) } }
-  if n is SRawOp {
-    return {
-      srOp: n.srOp,
-      srHeap: n.srHeap,
-      srArgs: n.srArgs.map(g),
-      srImm: n.srImm,
-    }
-  }
-  if n is SIntSwitch {
-    return {
+    SBlock => { bkLabel: lab(n.bkLabel), bkBody: run(n.bkBody), bkOut: dst(n.bkOut) }
+    SLoop => { lpLabel: lab(n.lpLabel), lpBody: run(n.lpBody) }
+    SRawOp => { srOp: n.srOp, srHeap: n.srHeap, srArgs: n.srArgs.map(g), srImm: n.srImm }
+    SIntSwitch => {
       isTail: n.isTail,
       isOut: dst(n.isOut),
       isOn: g(n.isOn),
@@ -234,9 +212,7 @@ function nodeWith(
       isArms: runs(n.isArms),
       isElse: run(n.isElse),
     }
-  }
-  if n is SArmSite {
-    return {
+    SArmSite => {
       saOps: n.saOps.map(g),
       saVars: n.saVars.map(dst),
       saIdx: dst(n.saIdx),
@@ -245,17 +221,13 @@ function nodeWith(
       saArms: runs(n.saArms),
       saOut: dst(n.saOut),
     }
-  }
-  if n is SArmWrite {
-    return {
+    SArmWrite => {
       awV: g(n.awV),
       awVars: n.awVars.map(dst),
       awAt: n.awAt,
       awArms: runs(n.awArms),
     }
-  }
-  if n is SForIn {
-    return {
+    SForIn => {
       xfList: g(n.xfList),
       xfVar: n.xfVar,
       xfVar2: n.xfVar2,
@@ -274,9 +246,8 @@ function nodeWith(
       xfSlots: n.xfSlots,
       xfHoist: n.xfHoist,
     }
+    STrap => n
   }
-  const trap: STrap = n
-  return trap
 }
 
 // Variable `v` in copy `cp`: a temp has its own there, laid out alike; any other only where `own`.
@@ -305,7 +276,7 @@ export function irVarLike(f: IrFn, v: i32, g: IrFn, w: i32) {
 }
 
 // Lets `v + k` of copy `cp` for the `nth` read of `v` by original node `id`, before what builds the
-// operands after that read: the stack holds operands in the order they were made.
+// operands after that read: the stack holds operands in the order their lets stand.
 function sumNew(f: IrFn, cp: RunCopy, id: i32, nth: i32, out: i32[]): Opnd {
   const n = f.irNodes[id]
   const r = rhsOf(n)
@@ -370,7 +341,7 @@ export function copyRereads(f: IrFn, cp: RunCopy) {
   for m in [f.irReadAgain, f.irReadBoxed, f.irReadElem] {
     for k in m.keys() {
       const x = m[k]
-      const w = if x == null { null } else { irRhsWith(x, g) }
+      const w = if x == null { null } else { irRhsWith(x, { omAt: g }) }
       if w != null { m[k] = w } else { f.irLeftOut = true }
     }
   }
