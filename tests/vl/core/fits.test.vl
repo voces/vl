@@ -33,7 +33,7 @@ import {
   strLit,
   writtenUnion,
 } from "../../../compiler/core/types"
-import { holdsFunc, isKeyType } from "../../../compiler/core/fits"
+import { holdsFunc, isKeyType, plainOf } from "../../../compiler/core/fits"
 import { deliver } from "../../../compiler/core/deliver"
 import {
   commonNumber,
@@ -91,6 +91,76 @@ it("a number lands in its own member, then i64 before f64", () => {
   )
   expect(goes(ts, intLit(ts, 300), U8, true)).toEqual("refused: lossy")
 })
+
+// The type field `x` of a literal `{x: own}` is built at in `to`, a union of records.
+function builtAt(ts: Types, own: i32, to: i32): i32 {
+  const d = deliver(ts, rec(ts, ["x"], [own]), to, true)
+  return fieldOf(ts, plainOf(ts, d.at), "x")
+}
+
+it("a literal around a value is built where the value goes", () => {
+  const ts = newTypes()
+  const open = unionOf(ts, [STR, NULL])
+  const recursive = (name: string, more: string[], tys: i32[]) => {
+    const t = aliasOf(ts, name, [])
+    setBody(
+      ts,
+      t,
+      rec(ts, ["n"].concat(more), [writtenUnion(ts, [t, NULL])].concat(tys)),
+    )
+    return t
+  }
+  const pq = rec(ts, ["p", "q"], [I32, I32])
+  const p = rec(ts, ["p"], [I32])
+  const oneWay = (own: i32, good: i32, bad: i32) => {
+    const to = writtenUnion(
+      ts,
+      [
+        rec(ts, ["s", "x"], [open, good]),
+        rec(ts, ["s", "x"], [open, bad]),
+      ],
+    )
+    expect(deliver(ts, own, bad, false).how).toEqual("refused")
+    const at = builtAt(ts, own, to)
+    expect(deliver(ts, own, at, false).how).toEqual("asIs")
+  }
+  const eachWay = (own: i32, good: i32, bad: i32) => {
+    oneWay(own, good, bad)
+    for also in [NULL, STR] {
+      const or = (t: i32) => writtenUnion(ts, [t, also])
+      oneWay(or(own), or(good), or(bad))
+    }
+  }
+  eachWay(
+    rec(ts, ["l", "z"], [pq, BOOL]),
+    rec(ts, ["l", "z"], [p, BOOL]),
+    rec(ts, ["a", "l"], [open, p]),
+  )
+  eachWay(
+    recursive("m#Own", ["l", "z"], [pq, BOOL]),
+    recursive("m#Good", ["l", "z"], [p, BOOL]),
+    recursive("m#Bad", ["l", "a"], [p, open]),
+  )
+})
+
+it(
+  "a literal around a recursive value that no member takes is refused in the end",
+  () => {
+    const ts = newTypes()
+    const chain = (name: string, v: i32) => {
+      const t = aliasOf(ts, name, [])
+      setBody(ts, t, rec(ts, ["next", "v"], [writtenUnion(ts, [t, NULL]), v]))
+      return t
+    }
+    const own = chain("m#Own", I32)
+    const to = [chain("m#A", I64), chain("m#B", unionOf(ts, [I64, STR]))]
+    const lit = rec(ts, ["next", "v"], [own, I32])
+    const at = plainOf(ts, deliver(ts, lit, writtenUnion(ts, to), true).at)
+    expect(deliver(ts, own, fieldOf(ts, at, "next"), false).how).toEqual(
+      "refused",
+    )
+  },
+)
 
 it(
   "a record goes where fewer fields are wanted, and keeps its own type",
@@ -796,5 +866,24 @@ it("two tests of a list in a field meet in its elements", () => {
     const y = split(ts, split(ts, u, o[0]).yes, o[1]).yes
     expect(deliver(ts, y, p, false).how).toEqual("asIs")
     expect(deliver(ts, y, q, false).how).toEqual("asIs")
+  }
+})
+
+it("a literal that spells a recursive type is built as any other", () => {
+  const ts = newTypes()
+  const node = aliasOf(ts, "m#Node", [])
+  const next = writtenUnion(ts, [node, NULL])
+  const spelled = (v: i32) => rec(ts, ["next", "v"], [next, v])
+  setBody(ts, node, spelled(I32))
+  const wide = spelled(unionOf(ts, [I64, NULL]))
+  const to = writtenUnion(
+    ts,
+    [rec(ts, ["x"], [spelled(F64)]), rec(ts, ["x"], [wide])],
+  )
+  // `i64` comes before `f64`, whatever the literal's own type is.
+  for v in [I32, intLit(ts, 1)] {
+    expect(same(ts, plainOf(ts, builtAt(ts, spelled(v), to)), wide)).toEqual(
+      true,
+    )
   }
 })
