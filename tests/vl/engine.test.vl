@@ -11,7 +11,7 @@
 import { fail, it } from "std:test"
 import { getEnv } from "std:env"
 import { IoError, pathExists } from "std:fs"
-import { EnvOverride, ProcessOutput, runProgramWith } from "std:process"
+import { EnvOverride, runProgramWith } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
 import { dirname } from "std:path"
 import { sorted } from "std:array"
@@ -38,18 +38,18 @@ function fixture(name: string): string {
 }
 
 function run(args: string[], edits: EnvOverride[]): Ran {
+  return runCmd(env("VL_BIN"), args, edits)
+}
+
+function runCmd(cmd: string, args: string[], edits: EnvOverride[]): Ran {
   const all: EnvOverride[] = [
     set("RUST_BACKTRACE", "0"),
     set("NO_COLOR", "1"),
     set("VL_STD", env("VL_STD")),
   ]
   for e in edits { all.push(e) }
-  const r = runProgramWith(
-    env("VL_BIN"),
-    args,
-    { cwd: null, stdin: null, env: all },
-  )
-  if r is IoError { fail("could not start " + env("VL_BIN") + ": " + r.msg) }
+  const r = runProgramWith(cmd, args, { cwd: null, stdin: null, env: all })
+  if r is IoError { fail("could not start " + cmd + ": " + r.msg) }
   return {
     code: r.code,
     out: decodeUtf8Lossy(r.stdout),
@@ -155,6 +155,65 @@ it(
       const got = go(engine, [set(engineVar(engine), bin)])
       expectEq(engine + " stdout (stderr: " + got.err + ")", got.out, want.out)
       expectEq(engine + " exit code", got.code, want.code)
+    })
+  },
+)
+
+const SAME_WANT: string = "0\n0\n0\n0 4\n\n0\ntrue true\n0\n20\n20\n20\n20\n20\n"
+  + "0\n0\nmarked\n0\n0\n28\n0\nerrno 31\n0\nerrno 31\nerrno 22\n0\n"
+  + "7 early\n\ntrue\ntrue\ntrue\n0 set\n\n8\n"
+
+// The program's working directory is `work`, so it can name a path that starts with a mark.
+it(
+  "vl run --engine: names, offsets, children and variables at their edges answer as on wasmtime",
+  () => {
+    const dir = scratchDir("engine-same")
+    const go = (engine: string, args: string[], edits: EnvOverride[]): Ran => {
+      const work = "\{dir}/work-\{engine}"
+      makeDir(work)
+      writeOrFail(work + "/five", "12345")
+      // Neither file is the program's: Bun reads both unless told not to.
+      writeOrFail(work + "/.env", "toString=dotenv\n")
+      writeOrFail(work + "/bunfig.toml", "preload = [\"./pre.js\"]\n")
+      writeOrFail(work + "/pre.js", "console.log(\"preloaded\")\n")
+      const all = ["-c", "cd \"$1\" && shift && exec \"$@\"", "sh", work]
+      for w in [
+        env("VL_BIN"),
+        "run",
+        "--engine=" + engine,
+        fixture("same.vl"),
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "--",
+        work,
+      ] {
+        all.push(w)
+      }
+      for w in args { all.push(w) }
+      return runCmd("sh", all, edits)
+    }
+    // Half of a two-byte character.
+    const half = "é".slice(0, 1)
+    const bytes = set("VL_ENGINE_BYTES", "a" + half)
+    const want = go("wasmtime", [], [])
+    expectEq("wasmtime stdout (stderr: " + want.err + ")", want.out, SAME_WANT)
+    const refused = go("wasmtime", [half], [bytes])
+    expectHas("wasmtime argument", refused.out, "argument 1 is not UTF-8")
+    expectHas("wasmtime variable", refused.out, "the value is not UTF-8")
+    eachEngine("same", (engine: string, bin: string) => {
+      const at = set(engineVar(engine), bin)
+      const got = go(engine, [], [at])
+      // Deno loses what a child that leaves its input unread answered (host-floor.md, Gaps).
+      let out = want.out
+      if engine == "deno" { out = join(split(out, "7 early\n"), "errno 29") }
+      expectEq(engine + " stdout (stderr: " + got.err + ")", got.out, out)
+      expectEq(engine + " exit code", got.code, want.code)
+      const bad = go(engine, [half], [at, bytes])
+      expectEq(
+        engine + " refusals (stderr: " + bad.err + ")",
+        bad.out,
+        refused.out,
+      )
     })
   },
 )

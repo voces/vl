@@ -1,17 +1,10 @@
-// `scripts/emitter-state-audit.vl --check` on the tree is CI's own `checks` step. Here each
-// invariant's must-red control shows the detector still counts: a reset's clears ignored, or
-// one reverted in a copy of compiler/, must name the variable it leaves uncleared.
+// `scripts/emitter-state-audit.vl --check` on the tree is CI's own `checks` step. Here the detector
+// must still count: with some resets' clears ignored, and on a copy of compiler/ with one edit per
+// rule, it must name each variable left uncleared under the rule that covers it.
 
 import { fail, it } from "std:test"
-import {
-  IoError,
-  ensureDir,
-  listDir,
-  readFile,
-  writeFile,
-  writeTextFile,
-} from "std:fs"
-import { endsWith, join, replace, replaceAll } from "std:str"
+import { IoError, ensureDir, listDir, writeTextFile } from "std:fs"
+import { endsWith, join, replaceAll, split } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import { env, readOrFail, runIn, scratchDir, vlIn } from "../vl/support/harness"
 
@@ -51,28 +44,27 @@ function audit(args: string[]): Out {
   }
 }
 
-// `--check` plus `args` must exit 1 with `banner` and a row starting with each of `rows`.
-function mustRed(
-  label: string,
-  args: string[],
-  banner: string,
-  rows: string[],
-) {
+// A row `--check` must print, and the start of the count line of the rule it belongs under.
+type Want = { rule: string, row: string }
+
+// `--check` plus `args` must exit 1 with every row of `wants` under its rule.
+function mustRed(args: string[], wants: Want[]) {
   const argv = ["--check"]
   for a in args { argv.push(a) }
   const r = audit(argv)
   const missing: string[] = []
-  for n in rows {
-    if !r.out.includes("\n  " + n) { missing.push(n) }
+  for w in wants {
+    let found = false
+    for part in split(r.out, "invariant BROKEN: ") {
+      if part.indexOf(w.rule) == 0 && part.includes("\n  " + w.row) {
+        found = true
+      }
+    }
+    if !found { missing.push("\{w.row}(\{w.rule})") }
   }
-  if r.code != 1 || !r.out.includes(banner) || missing.length > 0 {
+  if r.code != 1 || missing.length > 0 {
     fail(
-      label
-        + ": want exit 1, `"
-        + banner
-        + "` and the rows "
-        + join(rows, ", ")
-        + "; got \{r.code}, missing "
+      "want exit 1 and every row; got \{r.code}, missing "
         + join(missing, ", ")
         + "\n"
         + r.out,
@@ -80,178 +72,117 @@ function mustRed(
   }
 }
 
-// A copy of compiler/*.vl in a scratch dir, with `file` edited by `edit`; the copy's path.
-function compilerWith(
-  name: string,
-  file: string,
-  edit: (string) => string,
-): string {
-  const dir = scratchDir(name) + "/compiler"
+// One edit of a compiler source: every `from` becomes `to`.
+type Edit = { file: string, from: string, to: string }
+
+const EDITS: Edit[] = [
+  // A module `const` map nothing resets.
+  { file: "check_if_value.vl", from: "\nlet lpExits", to: "\nconst lpExits" },
+  { file: "check_if_value.vl", from: "\n  lpExits = Map()\n", to: "\n" },
+  // A checker `let` without its one clear.
+  {
+    file: "check_capture_rows.vl",
+    from: "\n  crCapLossAny = false\n",
+    to: "\n",
+  },
+  // A hand reset of the scope stack beside its index.
+  {
+    file: "emit_sections.vl",
+    from: "\n  scopeStackClear()\n",
+    to: "\n  fc.scopeNames = []\n",
+  },
+  // A frame builder that keeps the last function's frame.
+  { file: "emit_sections.vl", from: "\n  fc = fnCtxFresh(-1, -1)\n", to: "\n" },
+]
+
+// A checker memo whose one clear is a length test, and an emitter table keyed by node index.
+const INNER_MEMO = "\nlet zzMemo = -1\n\nfunction zzAsk(n: i32): i32 {\n  if n > 0 { zzMemo = -1 }\n  if zzMemo < 0 { zzMemo = n * 2 }\n  return zzMemo\n}\n"
+const INNER_TABLE = "\nlet zzByNode: {[i32]: i32} = Map()\n\nfunction zzNote(n: i32) {\n  if n == 0 { zzByNode = Map() }\n  zzByNode[n] = 1\n}\n"
+
+let editedDir = ""
+
+// A copy of compiler/ with `EDITS` made and the two inner states added; its path.
+function editedCompiler(): string {
+  if editedDir != "" { return editedDir }
+  const dir = scratchDir("esa-edited") + "/compiler"
   if ensureDir(dir) is IoError { fail("could not make " + dir) }
   const from = root() + "/compiler"
   const names = listDir(from)
   if names is IoError { fail("could not list " + from) }
   for n in names {
     if !endsWith(n, ".vl") { continue }
-    const b = readFile(from + "/" + n)
-    if b is IoError { fail("could not read compiler/" + n) }
-    if writeFile(dir + "/" + n, b) is IoError { fail("could not write " + n) }
+    let src = readOrFail(from + "/" + n)
+    for e in EDITS {
+      if e.file != n { continue }
+      const was = src
+      src = replaceAll(src, e.from, e.to)
+      if src == was {
+        fail("the control's anchor moved: no edit applied to " + n)
+      }
+    }
+    if n == "check_capture_rows.vl" { src = src + INNER_MEMO }
+    if n == "emit_rewrite.vl" { src = src + INNER_TABLE }
+    if writeTextFile(dir + "/" + n, src) is IoError {
+      fail("could not write " + n)
+    }
   }
-  const src = readOrFail(dir + "/" + file)
-  const edited = edit(src)
-  if edited == src {
-    fail("the control's anchor moved: no edit applied to " + file)
-  }
-  if writeTextFile(dir + "/" + file, edited) is IoError {
-    fail("could not write " + file)
-  }
+  editedDir = dir
   return dir
 }
 
 it(
-  "emitter-state-audit: --check reds when one reset's clears are ignored",
+  "emitter-state-audit: --check reds when a phase reset's clears are ignored",
   () => {
     mustRed(
-      "--without-reset classifyStateReset",
-      ["--without-reset", "classifyStateReset"],
-      "emitter state invariant BROKEN",
-      ["gckDepth ", "irkDepth ", "bcDepth "],
+      [
+        "--without-reset",
+        "classifyStateReset,wasmEmitStateReset,sidReset,initChecker",
+      ],
+      [
+        { rule: "never-cleared module state", row: "gckDepth " },
+        { rule: "never-cleared module state", row: "irkDepth " },
+        { rule: "never-cleared module state", row: "bcDepth " },
+        // `initChecker` is the checker's per-program reset.
+        { rule: "never-cleared module state", row: "TY_I32 check_types.vl:" },
+        // An inner function clears this register too, so only the index rule can name it.
+        { rule: "unguarded inner index registers", row: "hmFn " },
+        // symbols.vl's interning tables are `const`s that only `sidReset` empties.
+        { rule: "never-cleared const containers", row: "sidMap " },
+      ],
     )
   },
 )
 
 it(
-  "emitter-state-audit: --check reds on an index register whose per-program reset is gone",
+  "emitter-state-audit: --check names each reset, scope write and frame an edit breaks",
   () => {
-    // A register an inner function also clears is no never-cleared row once the reset's clear
-    // is ignored, so only the index rule can name it.
     mustRed(
-      "--without-reset wasmEmitStateReset",
-      ["--without-reset", "wasmEmitStateReset"],
-      "unguarded inner index registers",
-      ["hmFn "],
+      ["--dir", editedCompiler()],
+      [
+        {
+          rule: "never-cleared const containers",
+          row: "lpExits check_if_value.vl:",
+        },
+        {
+          rule: "never-cleared module state",
+          row: "crCapLossAny check_capture_rows.vl:",
+        },
+        { rule: "scope-stack writers", row: "fc.scopeNames emit_sections.vl:" },
+        { rule: "frame builders that keep the last frame", row: "emitStartFnCode" },
+      ],
     )
   },
 )
-
-it(
-  "emitter-state-audit: --check reds when the const containers' clear is ignored",
-  () => {
-    // symbols.vl's interning tables are `const`s that only `sidReset` empties.
-    mustRed(
-      "--without-reset sidReset",
-      ["--without-reset", "sidReset"],
-      "never-cleared const containers",
-      ["sidMap "],
-    )
-  },
-)
-
-it(
-  "emitter-state-audit: --check names #6759's lpExits when its reset is reverted",
-  () => {
-    // The leak #6759 fixed, rebuilt in a copy of compiler/: a module `const` map nothing resets.
-    const dir = compilerWith(
-      "esa-lpexits",
-      "check_if_value.vl",
-      (src: string): string => {
-        const c = replace(src, "\nlet lpExits", "\nconst lpExits")
-        if c == src { return src }
-        return replace(c, "\n  lpExits = Map()\n", "\n")
-      },
-    )
-    mustRed(
-      "--check on the reverted tree",
-      ["--dir", dir],
-      "never-cleared",
-      ["lpExits check_if_value.vl:"],
-    )
-  },
-)
-
-it(
-  "emitter-state-audit: the let half reads the checker and reds when a checker reset is dropped",
-  () => {
-    // `initChecker` is the checker's per-program reset; ignoring it must leave its lets uncleared.
-    mustRed(
-      "--without-reset initChecker",
-      ["--without-reset", "initChecker"],
-      "never-cleared module state",
-      ["TY_I32 check_types.vl:"],
-    )
-    // A checker `let` whose one clear is in `crReset`, rebuilt in a copy of compiler/ without it.
-    const dir = compilerWith(
-      "esa-crcap",
-      "check_capture_rows.vl",
-      (src: string): string => replace(src, "\n  crCapLossAny = false\n", "\n"),
-    )
-    mustRed(
-      "--check with crCapLossAny's reset dropped",
-      ["--dir", dir],
-      "never-cleared",
-      ["crCapLossAny check_capture_rows.vl:"],
-    )
-  },
-)
-
-it("emitter-state-audit: a scope-stack write outside its owners reds", () => {
-  // A hand reset of the stack beside the index, rebuilt in a copy of compiler/.
-  const dir = compilerWith(
-    "esa-scopewr",
-    "emit_sections.vl",
-    (src: string): string => replace(src, "\n  scopeStackClear()\n", "\n  fc.scopeNames = []\n"),
-  )
-  mustRed(
-    "--check with a hand scope reset",
-    ["--dir", dir],
-    "scope-stack writers",
-    ["fc.scopeNames emit_sections.vl:"],
-  )
-})
 
 it(
   "emitter-state-audit: --tsv names checker or keyed state only an inner function clears",
   () => {
-    // A checker memo whose one clear is a length test, and an emitter table keyed by node index.
-    const dir = compilerWith(
-      "esa-inner",
-      "check_capture_rows.vl",
-      (src: string): string => src
-        + "\nlet zzMemo = -1\n\nfunction zzAsk(n: i32): i32 {\n  if n > 0 { zzMemo = -1 }\n  if zzMemo < 0 { zzMemo = n * 2 }\n  return zzMemo\n}\n",
-    )
-    const file = dir + "/emit_rewrite.vl"
-    const src = readOrFail(file)
-      + "\nlet zzByNode: {[i32]: i32} = Map()\n\nfunction zzNote(n: i32) {\n  if n == 0 { zzByNode = Map() }\n  zzByNode[n] = 1\n}\n"
-    if writeTextFile(file, src) is IoError { fail("could not write " + file) }
-    const was = audit(["--tsv"])
-    const now = audit(["--tsv", "--dir", dir])
+    const r = audit(["--tsv", "--dir", editedCompiler()])
     for name in ["zzMemo", "zzByNode"] {
       const row = "inner-state:" + name + "\t1\t"
-      if was.code != 0
-        || now.code != 0
-        || was.out.includes(row)
-        || !now.out.includes(row) {
-        fail(
-          "want the row " + row + " only on the edited tree; got \{now.code}",
-        )
+      if r.code != 0 || !r.out.includes(row) {
+        fail("want the row " + row + "; got \{r.code}\n" + r.out)
       }
     }
-  },
-)
-
-it(
-  "emitter-state-audit: a frame builder that keeps the last frame reds",
-  () => {
-    const dir = compilerWith(
-      "esa-frame",
-      "emit_sections.vl",
-      (src: string): string => replaceAll(src, "\n  fc = fnCtxFresh(-1, -1)\n", "\n"),
-    )
-    mustRed(
-      "--check with the start frame kept",
-      ["--dir", dir],
-      "frame builders that keep the last frame",
-      ["emitStartFnCode"],
-    )
   },
 )

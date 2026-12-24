@@ -27,8 +27,9 @@ local from before a later write, or a function value kept from an earlier run of
     `compiler/symbols.vl:siteDeclRecord`, the one site table:
     calls, binary and unary operators, getter reads, member calls, a template hole's renderer;
   - the body of every lambda and nested function the row creates, and every function it names, as
-    edges of the same graph; the initializer of a `const` that names or creates a function joins
-    nothing, since each later mention of the `const` does. So a cycle through one is one SCC. Touch edges join only
+    edges of the same graph; the initializer of a binding never assigned again
+    (`compiler/check_escape_parts.vl:esFixed`: a `const`, or an unexported `let` nothing else writes)
+    that names or creates a function joins nothing, since each later mention of the binding does. So a cycle through one is one SCC. Touch edges join only
     the touch sets; cost and the other facts close over call edges alone, so a cycle closed through
     a lambda or a function named as a value is no recursion. A call deferred inside such a
     component is charged when the component closes, by walking its caller once more.
@@ -40,14 +41,17 @@ local from before a later write, or a function value kept from an earlier run of
 - **Producer, the check:** the walk records each run point with the definite-assignment state
   there (`compiler/check_init_order.vl`); `compiler/check_program.vl:checkInitOrder`, after the
   effect rows close, asks that the run's touch set be assigned at each one. Run points: a call or other site reference; a function value escaping (passed,
-  returned, stored anywhere but a `const`, whose mentions are then the run
+  returned, stored anywhere but an `esFixed` binding, whose mentions are then the run
   points); and the end of the top level, which runs every entry export. A run point whose summary
   reaches an `extern` function that may call back, called or named as a value (the row's `ext`
   column), also runs every entry export (host re-entry). What any site runs is one answer,
   asked once every type is known: a name runs what `compiler/check_escape_parts.vl:esNameRuns`
-  gives (the function, lambda or `extern` its chain of `const`s ends at), and a member call what
+  gives (the function, lambda or `extern` its chain of `esFixed` bindings ends at), and a member call what
   `compiler/check_escape_parts.vl:esUfcsCallee` does (the member the checker recorded for the call).
-  The effect walk and `compiler/check_program.vl:ioRuns` both read it. A function in its own
+  The effect walk and `compiler/check_program.vl:ioRuns` both read it. A call also runs each default it leaves in place
+  (`compiler/check_program.vl:ioRunsAll`); a call through a function value passes every argument, so
+  handing a function on runs none, until such a call may leave one out
+  ([E11.1](../spec/expressions.md#e11-1)). A function in its own
   binding's literal runs only through that binding, so there the binding counts as set
   (`compiler/check_program.vl:ioOwnBinding`). A std host import never calls back
   ([STD2.7](../spec/std.md#std2-7)), so `compiler/ast.vl:externMayCallBack` leaves out every
@@ -111,7 +115,6 @@ local from before a later write, or a function value kept from an earlier run of
      list, as `{ items: xs }`, counts as reading it;
    - a `toString` that a text hole of a generic function runs is in no write set;
    - a change a host function makes to an `extern let` is in no write set;
-   - a default argument that reads a binding above its declaration is not a run point;
    - a module-level list of std counts as none, since what its functions answer never depends on what an
      earlier call left there; `std:test`'s do, so its lists count
      (`compiler/ast.vl:ufcsModBoundAdd`);

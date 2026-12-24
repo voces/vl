@@ -53,7 +53,7 @@ import {
 import { uFieldElemKeyKindAt } from "./emit_struct_order"
 import { i32ListHas, strListHas } from "./listutil"
 import { memoKeyClear, memoKeyNew, memoMoved3, uFieldReLays } from "./memo"
-import { armSetRowsOf, isArmSetKind, tyFitKind } from "./check_relate_core"
+import { armSetRowsOf, tyArmFit, tyFitsAsStored } from "./check_relate_core"
 import { fieldStorageEq } from "./check_ty_relate"
 import { flattenVariantsInto, litSetBaseTy, tyHasTyVar } from "./tyquery"
 
@@ -209,7 +209,7 @@ function variantRowsTagEqual(a: i32, b: i32): boolean {
       // Every variant row has a record type since rows are minted by type.
       emitFail(VARIANT_FIELD_UNTYPED_MSG)
       return false
-    } else if tyFitKind(fa, fb) != 1 || tyFitKind(fb, fa) != 1 {
+    } else if !tyFitsAsStored(fa, fb) || !tyFitsAsStored(fb, fa) {
       if !fieldTysRolledAlike(a, b, fa, fb) { return false }
     }
     j = j + 1
@@ -222,7 +222,7 @@ function variantRowsTagEqual(a: i32, b: i32): boolean {
 // as canon softens the unrolled spelling's tags. Arms of one union keep the strict test.
 function fieldTysRolledAlike(ra: i32, rb: i32, a: i32, b: i32): boolean {
   if rowUnionOf(ra) == rowUnionOf(rb) { return false }
-  if tyFitKind(a, b) != 1 && tyFitKind(b, a) != 1 { return false }
+  if !tyFitsAsStored(a, b) && !tyFitsAsStored(b, a) { return false }
   return tyEqSoftLits(a, b)
 }
 
@@ -334,7 +334,6 @@ export function crossTagFitRows(
   const own = armOwnAtRecv(recvIx, fnIx)
   const keys: string[] = if vi >= 0 { [variantTagKey(vi)] } else { [] }
   let holds: i32[] = []
-  let holdsRead = false
   const inSet = armSetRowsOf(xTy, uVarTyIx, uFieldStart.length)
   let c = 0
   while c + 1 < inSet.length {
@@ -344,11 +343,9 @@ export function crossTagFitRows(
     const kind = if strListHas(keys, k) { 0 } else { inSet[c + 1] }
     c = c + 2
     if kind != 0 {
-      if !holdsRead {
-        holds = recvRecordMembers(recvIx, fnIx)
-        holdsRead = true
-      }
-      if recvCanHold(holds, yTy) || i32In(own, yTy) {
+      if holds.length == 0 { holds = recvRecordMembers(recvIx, fnIx) }
+      if (recvCanHold(holds, yTy) || i32In(own, yTy))
+        && tyArmFit(yTy, holds, xTy) != 0 {
         keys.push(k)
         rows.push(j)
         kinds.push(kind)
@@ -401,7 +398,7 @@ function recvRecordMembers(ix: i32, fnIx: i32): i32[] {
 function recvCanHold(holds: i32[], yTy: i32): boolean {
   for m in holds {
     if m < 0 { return true }
-    if isArmSetKind(m, yTy) == 1 && fieldStorageEq(yTy, m) { return true }
+    if tyArmFit(yTy, [m], m) == 2 && fieldStorageEq(yTy, m) { return true }
   }
   return false
 }

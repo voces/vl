@@ -404,14 +404,13 @@ function expectStmtSep(cx: ParseCx, d0: i32, s0: i32) {
   const pk = if P.pos > 0 { kindAt(P.pos - 1) } else { "EOF" }
   if pk == "NEWLINE" || pk == "SEMI" { return 0 }
   if P.pos < 0 || P.pos >= tokStreamLen() { return 0 }
-  const line = tokLine(P.pos)
   // `cx.stmtSepIdx` is ascending, so one cursor walks it beside the diagnostics.
   let s = 0
   let i = 0
   while i < P.diags.length {
     while s < cx.stmtSepIdx.length && cx.stmtSepIdx[s] < i { s = s + 1 }
     const isSep = s < cx.stmtSepIdx.length && cx.stmtSepIdx[s] == i
-    if !isSep && (i >= d0 || parseDiagLine(i) == line) {
+    if !isSep && (i >= d0 || diagOnLineOf(i, P.pos)) {
       // A statement that lost tokens takes the rest of its line with it.
       if !dgIsLossless(i) || isCloser(k) { skipStmtRest(cx) }
       return 0
@@ -539,13 +538,16 @@ function refuseHere(msg: string, anyLine: boolean = false) {
   if !faultedBefore(P.pos, anyLine) { parseErr(msg) }
 }
 
-// The 1-based line of parse-stage diagnostic `i`: a lex diagnostic's own, else its token's.
-function parseDiagLine(i: i32): i32 {
+// Whether parse-stage diagnostic `i` lies on token `tk`'s line of `tk`'s module.
+function diagOnLineOf(i: i32, tk: i32): boolean {
+  const m = srcmapModOfTok(tk)
   const spot = diagSpotOf(i)
-  if spot != null { return spot.line }
+  if spot != null { return spot.line == tokLine(tk) && spot.mod == m }
   const at = P.diags[i].at
-  if at >= 0 && at < tokStreamLen() { return tokLine(at) }
-  return 0
+  return at >= 0
+    && at < tokStreamLen()
+    && tokLine(at) == tokLine(tk)
+    && srcmapModOfTok(at) == m
 }
 
 // The statement-boundary tokens, the panic-mode sync points: NEWLINE and SEMI end the
@@ -1972,9 +1974,9 @@ function parsePrimary(cx: ParseCx) {
   } else if (isCloser(k) || k == "ELSE") && isSyncKind(kindAt(P.pos - 1)) {
     refuseHere(strayTokMsg(P.pos), true)
   } else {
-    // docs/spec quotes the kind of these two.
-    const found = if k == "DOT" || k == "IMPORT" { kindTag(k) } else { foundDesc(peekTok()) }
-    refuseHere("expected an expression but found " + found + foundNote(k))
+    refuseHere(
+      "expected an expression but found " + foundDesc(peekTok()) + foundNote(k),
+    )
   }
   advance()
   return mkErr("expr", P.pos, p0)

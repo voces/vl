@@ -149,6 +149,8 @@ let cmtCursor = 0
 // with that token takes it, by the token's end offset (`trailerAt`), never by line.
 // `cmtDone[k]` marks one placed out of cursor order.
 const TRAIL_MARK = "\u{1}"
+// Before a line break inside a literal: the line it ends is data, so no pass trims or drops it.
+const KEEP_MARK = "\u{2}"
 let cmtDone: boolean[] = []
 
 // Per-line start offsets, indexed by 1-based line, so an offset → line lookup is
@@ -661,13 +663,35 @@ export function formatProgram(progRoot: i32) {
     flushRemaining(0)
   }
   const text = joinOut()
-  return alignComments(normalizeProgram(joinTrailers(text)))
+  return unmarkBreaks(alignComments(normalizeProgram(joinTrailers(text))))
+}
+
+// `s` with `KEEP_MARK` before each line break; one a `\` continues is not the literal's own.
+function markBreaks(s: string): string {
+  if !hasNewline(s) { return s }
+  const lines = splitLines(s)
+  for line, i in lines {
+    const n = if line.length > 0 && line[line.length - 1] == '\r' { line.length - 1 } else { line.length }
+    let k = n
+    while k > 0 && line[k - 1] == '\\' { k = k - 1 }
+    if i + 1 < lines.length && (n - k) % 2 == 0 { lines[i] = line + KEEP_MARK }
+  }
+  return joinLines(lines)
+}
+
+// `text` without the marks `markBreaks` put in.
+function unmarkBreaks(text: string): string {
+  const lines = splitLines(text)
+  for line, i in lines {
+    const n = line.length - 1
+    if n >= 0 && line[n] == '\u{2}' { lines[i] = line.slice(0, n) }
+  }
+  return joinLines(lines)
 }
 
 // Fold every `TRAIL_MARK` line onto the line before it, the line its comment trails. A marked
 // line with no code line before it (an own-line comment or a blank) stays a line of its own.
 function joinTrailers(text: string) {
-  if !hasMark(text) { return text }
   const lines = splitLines(text)
   const out: string[] = []
   for line in lines {
@@ -685,15 +709,6 @@ function joinTrailers(text: string) {
     }
   }
   return joinLines(out) + "\n"
-}
-
-function hasMark(text: string) {
-  let i = 0
-  while i < text.length {
-    if text[i] == '\u{1}' { return true }
-    i = i + 1
-  }
-  return false
 }
 
 // The `break` statement's text: the keyword, its `@label` and its value.
@@ -2342,7 +2357,7 @@ function literalSlice(ix: i32, fallback: string) {
   if commentInGap(nodePos(ix), nodeEndOf(ix)) {
     markVerbatim(nodePos(ix), nodeEndOf(ix))
   }
-  return raw
+  return markBreaks(raw)
 }
 
 // The binary-chain cluster, defined in dependency order (callee before caller) so no
