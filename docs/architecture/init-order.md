@@ -40,11 +40,12 @@ local from before a later write, or a function value kept from an earlier run of
   (M6.2), since keys are declarations.
 - **Producer, the check:** the walk records each run point with the definite-assignment state
   there (`compiler/check_init_order.vl`); `compiler/check_program.vl:checkInitOrder`, after the
-  effect rows close, asks that the run's touch set be assigned at each one. It does not build the touch set where a bound
-  on it already shows nothing late (`compiler/check_program.vl:ioGraded`): no `let` is unassigned at the
-  run point, and the function is another module's, which ran whole before
-  ([M6.1](../spec/modules.md#m6-1)), or is itself a top-level statement or binding and runs below the
-  last top-level binding any function names. Run points: a call or other site reference; a function value escaping (passed,
+  effect rows close, asks that the run's touch set be assigned at each one. It does not grade a run point where a bound
+  on the touch set already shows nothing late (`compiler/check_program.vl:ioGraded`): no `let` is
+  unassigned there, and the function is another module's, which ran whole before
+  ([M6.1](../spec/modules.md#m6-1); true while the loader refuses import cycles, so M6.2 must grade
+  runs across a cycle), or is itself a top-level statement or a top-level binding's initializer and
+  runs below the last top-level binding of its module, as written, that any function names. Run points: a call or other site reference; a function value escaping (passed,
   returned, stored anywhere but an `esFixed` binding, whose mentions are then the run
   points); and the end of the top level, which runs every entry export. A run point whose summary
   reaches an `extern` function that may call back, called or named as a value (the row's `ext`
