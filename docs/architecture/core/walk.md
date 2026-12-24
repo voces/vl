@@ -12,9 +12,8 @@ nothing in what the walk leaves depends on storage, on the order of functions or
 ## How it works
 
 1. `compiler/core/module.vl:walkModule` declares the module's names, walks its top level, and then
-   every function a call asked for. A function that nothing calls is walked at its written types. One
-   whose types are not all written is walked at each of a few types, and what is wrong at every one
-   of them is reported.
+   every function a call asked for. A function that nothing calls is walked at its written types, and
+   with nothing known (`UNKNOWN`) of those it leaves out.
 2. A call names an **instance**: a function at the types of its parameters
    (`compiler/core/record.vl:instanceOf`). Two calls at the same types share it.
 3. `compiler/core/exprs.vl` and `compiler/core/stmts.vl` type each expression and write its code in
@@ -52,6 +51,26 @@ name: a type, a count, a written name, another node. A step reports one with
 `compiler/core/values.vl:fault`, and `compiler/core/words.vl:words` alone makes the message. A new
 question is a name in its record's `q`, and `words.vl` doesn't compile until it has a sentence for it.
 
+**Two types without values.** `NEVER` is the type of what gives no value, a faulty expression too, and
+nothing after it is reported. `UNKNOWN` is the type of a value that nothing is known of: it fits every
+place, every operation on it gives another, and no fault rests on it. An instance walked with it is
+there for its faults, and no program holds its code.
+
+**Where a mistake is reported.** Each instance keeps its own faults and calls, and
+`compiler/core/place.vl:placeFaults` places them once every instance is settled:
+
+1. A fault is the function's own where its parameters are all written, where every instance has it and
+   so does a walk at `UNKNOWN`, or where the question is about the text alone (`isAlways`).
+2. Any other comes from the types of a call. `climb` goes up from the instance to its callers, as long
+   as the caller's own open parameters decide the type, and reports the fault at the first call that
+   chose it.
+3. `blamed` finds the argument by walking the function again with half of its open parameters at
+   `UNKNOWN`. These walks have a budget, the number of instances and 64 more. Past it the call is
+   reported and not the argument.
+4. One argument gets one error, which counts the other lines it breaks (`merged`).
+
+A fault that finds no call is reported in the function, so a program with one is always refused.
+
 ## What a function's code holds of other declarations
 
 A caller that keeps a function's code has to walk it again when one of these changes, a signature or
@@ -76,7 +95,8 @@ not:
 ## How it is checked
 
 `tests/vl/core/walk.test.vl` compiles small programs and compares their output or their refusal, and
-the shape of a function's code where that is the point.
+the shape of a function's code where that is the point. `tests/vl/core/place.test.vl` holds the line and
+column of each mistake.
 
 ## Gaps
 
@@ -85,6 +105,7 @@ the shape of a function's code where that is the point.
 - A constant with a written type can be read above its declaration.
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
   not fixed by an argument of that type.
-- The body of a function with bounds is walked only where it is called, so a member that its bound does
-  not name is found only where the argument lacks it too.
+- The body of a function with bounds is walked at the types of its calls, and at its bound only where
+  nothing calls it. So a member that the bound does not name is found in a called function only where
+  the argument lacks it too.
 - There are no warnings, and the output has no function names and no source lines.
