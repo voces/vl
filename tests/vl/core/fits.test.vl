@@ -1,0 +1,800 @@
+// What fits where, joins and narrowing in `compiler/core/`. Each case is one the spec decides.
+
+import { expect, it } from "std:test"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  NOTHING,
+  NULL,
+  STR,
+  Types,
+  U8,
+  VOID,
+  newTypes,
+  setBody,
+} from "../../../compiler/core/table"
+import { same, showType, unionOf } from "../../../compiler/core/shapes"
+import {
+  aliasOf,
+  flatOf,
+  funcOf,
+  heldAt,
+  intLit,
+  listOf,
+  mapOf,
+  newtypeOf,
+  numeralOf,
+  recordOf,
+  setOf,
+  strLit,
+  writtenUnion,
+} from "../../../compiler/core/types"
+import { holdsFunc, isKeyType } from "../../../compiler/core/fits"
+import { deliver } from "../../../compiler/core/deliver"
+import {
+  commonNumber,
+  elementOf,
+  fieldOf,
+  join,
+  openLiteral,
+  settle,
+  split,
+  splitByField,
+  twinsIn,
+} from "../../../compiler/core/joins"
+
+function rec(ts: Types, names: string[], tys: i32[]): i32 {
+  const fs = []
+  for n, i in names { fs.push({ name: n, ty: tys[i], readonly_: false }) }
+  return recordOf(ts, fs)
+}
+
+// What `deliver` answers, in one line.
+function goes(ts: Types, a: i32, b: i32, fresh: boolean): string {
+  const d = deliver(ts, a, b, fresh)
+  if d.how == "refused" { return "refused: \{d.why}" }
+  return d.how
+    + " "
+    + showType(ts, d.at)
+    + (if d.guarded { ", guarded" } else { "" })
+}
+
+it("numbers widen only where nothing is lost", () => {
+  const ts = newTypes()
+  expect(goes(ts, I32, F64, false)).toEqual("convert f64")
+  expect(goes(ts, F32, F64, false)).toEqual("convert f64")
+  expect(goes(ts, I64, F64, false)).toEqual("refused: lossy")
+  expect(goes(ts, I32, F32, false)).toEqual("refused: lossy")
+  expect(goes(ts, unionOf(ts, [I32, F64]), F64, false)).toEqual("each f64")
+  expect(goes(ts, unionOf(ts, [I64, F64]), F64, false)).toEqual(
+    "refused: lossy",
+  )
+})
+
+it("a number lands in its own member, then i64 before f64", () => {
+  const ts = newTypes()
+  expect(goes(ts, I32, unionOf(ts, [I64, F64]), false)).toEqual("convert i64")
+  const one = intLit(ts, 1)
+  const lits = unionOf(ts, [one, intLit(ts, 2), F64])
+  expect(goes(ts, one, lits, true)).toEqual("asIs 1")
+  expect(goes(ts, intLit(ts, 3), lits, true)).toEqual("build f64")
+  expect(goes(ts, I32, lits, false)).toEqual("convert f64")
+  expect(goes(ts, intLit(ts, 2147483648), unionOf(ts, [F32, F64]), true)).toEqual(
+    "build f64",
+  )
+  expect(goes(ts, intLit(ts, 9007199254740993), unionOf(ts, [F32, F64]), true)).toEqual(
+    "refused: lossy",
+  )
+  expect(goes(ts, intLit(ts, 300), U8, true)).toEqual("refused: lossy")
+})
+
+it(
+  "a record goes where fewer fields are wanted, and keeps its own type",
+  () => {
+    const ts = newTypes()
+    const animal = rec(ts, ["name"], [STR])
+    const cat = rec(ts, ["name", "z"], [STR, I32])
+    expect(goes(ts, cat, animal, false)).toEqual("asIs {name: string}")
+    expect(goes(ts, animal, cat, false)).toEqual("refused: missing")
+    expect(fieldOf(ts, deliver(ts, cat, animal, false).at, "name")).toEqual(STR)
+    expect(goes(ts, cat, unionOf(ts, [animal, NULL]), false)).toEqual(
+      "asIs {name: string}",
+    )
+  },
+)
+
+it(
+  "a field that is stored another way refuses a held record and builds a literal",
+  () => {
+    const ts = newTypes()
+    const n = rec(ts, ["x"], [I32])
+    const w = rec(ts, ["x"], [F64])
+    expect(goes(ts, n, w, false)).toEqual("refused: stored")
+    expect(goes(ts, n, w, true)).toEqual("build {x: f64}")
+    expect(goes(ts, n, rec(ts, ["x"], [unionOf(ts, [I32, NULL])]), false)).toEqual(
+      "refused: stored",
+    )
+  },
+)
+
+it("a field stored alike may widen while nothing writes it", () => {
+  const ts = newTypes()
+  const l = rec(ts, ["k"], [unionOf(ts, [intLit(ts, 1), intLit(ts, 2)])])
+  const b = rec(ts, ["k"], [I32])
+  expect(goes(ts, l, b, false)).toEqual("asIs {k: i32}, guarded")
+  expect(goes(ts, b, l, false)).toEqual("refused: stored")
+  const s = rec(ts, ["k"], [STR])
+  expect(goes(ts, s, rec(ts, ["k"], [unionOf(ts, [STR, NULL])]), false)).toEqual(
+    "refused: stored",
+  )
+  const names = rec(ts, ["k"], [listOf(ts, STR, false)])
+  const kept = [
+    {
+      name: "k",
+      ty: unionOf(ts, [listOf(ts, STR, false), NULL]),
+      readonly_: true,
+    },
+  ]
+  expect(goes(ts, names, recordOf(ts, kept), false)).toEqual(
+    "asIs {readonly k: string[] | null}",
+  )
+})
+
+it("a flat type takes only its own values", () => {
+  const ts = newTypes()
+  const f = [{ name: "x", ty: I32, readonly_: false }]
+  const p = flatOf(ts, "m#P", f)
+  const q = flatOf(ts, "m#Q", f)
+  const plain = recordOf(ts, f)
+  expect(deliver(ts, q, p, false).how).toEqual("refused")
+  expect(deliver(ts, plain, p, false).how).toEqual("refused")
+  expect(deliver(ts, plain, p, true).how).toEqual("build")
+  expect(deliver(ts, p, plain, false).how).toEqual("asIs")
+})
+
+it(
+  "a mutable container never widens, and a readonly one reads in place",
+  () => {
+    const ts = newTypes()
+    const list = (e: i32) => listOf(ts, e, false)
+    const ro = (e: i32) => listOf(ts, e, true)
+    const strOrNull = unionOf(ts, [STR, NULL])
+    expect(goes(ts, list(STR), list(strOrNull), false)).toEqual(
+      "refused: container",
+    )
+    expect(goes(ts, list(STR), ro(strOrNull), false)).toEqual(
+      "asIs readonly (string | null)[]",
+    )
+    expect(goes(ts, list(I32), ro(F64), false)).toEqual("asIs readonly f64[]")
+    expect(goes(ts, list(I32), ro(unionOf(ts, [I32, NULL])), false)).toEqual(
+      "refused: stored",
+    )
+    expect(goes(ts, list(STR), ro(unionOf(ts, [STR, I32])), false)).toEqual(
+      "refused: stored",
+    )
+    expect(goes(ts, ro(I32), list(I32), false)).toEqual("refused: readonly")
+    expect(goes(ts, list(list(STR)), ro(unionOf(ts, [STR, list(STR)])), false)).toEqual(
+      "refused: stored",
+    )
+    const m = (v: i32, r: boolean) => mapOf(ts, STR, v, r)
+    expect(goes(ts, m(STR, false), m(strOrNull, false), false)).toEqual(
+      "refused: container",
+    )
+    expect(goes(ts, m(STR, false), m(strOrNull, true), false)).toEqual(
+      "asIs readonly {[string]: string | null}",
+    )
+    expect(goes(ts, setOf(ts, STR, false), setOf(ts, strOrNull, false), false)).toEqual(
+      "refused: container",
+    )
+  },
+)
+
+it("a list of records is a list of narrower records, guarded", () => {
+  const ts = newTypes()
+  const animal = rec(ts, ["a"], [STR])
+  const cat = rec(ts, ["a", "z"], [STR, I32])
+  const other = rec(ts, ["s"], [I32])
+  expect(goes(ts, listOf(ts, cat, false), listOf(ts, animal, false), false)).toEqual(
+    "asIs {a: string}[], guarded",
+  )
+  expect(
+    goes(
+      ts,
+      listOf(ts, cat, false),
+      listOf(ts, unionOf(ts, [animal, other]), false),
+      false,
+    ),
+  ).toEqual(
+    "refused: container",
+  )
+  expect(
+    goes(
+      ts,
+      listOf(ts, cat, false),
+      listOf(ts, unionOf(ts, [animal, other]), true),
+      false,
+    ),
+  ).toEqual(
+    "asIs readonly ({a: string} | {s: i32})[]",
+  )
+})
+
+it("a list lands in its own member, then where its elements would", () => {
+  const ts = newTypes()
+  const ro = (e: i32) => listOf(ts, e, true)
+  const xs = listOf(ts, I32, false)
+  expect(goes(ts, xs, unionOf(ts, [ro(F64), ro(I64)]), false)).toEqual(
+    "asIs readonly i64[]",
+  )
+  expect(goes(ts, xs, unionOf(ts, [ro(F64), ro(I32)]), false)).toEqual(
+    "asIs readonly i32[]",
+  )
+  const none = listOf(ts, NOTHING, false)
+  expect(goes(ts, none, unionOf(ts, [xs, STR]), true)).toEqual("build i32[]")
+  expect(goes(ts, none, unionOf(ts, [xs, listOf(ts, STR, false)]), true)).toEqual(
+    "refused: several",
+  )
+})
+
+it("a function goes where its calls convert", () => {
+  const ts = newTypes()
+  const f = funcOf(ts, [unionOf(ts, [I32, NULL])], [false], I32)
+  expect(
+    deliver(ts, f, funcOf(ts, [I32], [false], unionOf(ts, [I32, NULL])), false).how,
+  ).toEqual(
+    "wrap",
+  )
+  expect(deliver(ts, f, funcOf(ts, [STR], [false], I32), false).how).toEqual(
+    "refused",
+  )
+  expect(deliver(ts, f, funcOf(ts, [I32], [false], VOID), false).how).toEqual(
+    "wrap",
+  )
+  expect(deliver(ts, f, funcOf(ts, [I32, I32], [false, false], I32), false).how).toEqual(
+    "refused",
+  )
+  const opt = funcOf(ts, [I32, I32], [false, true], I32)
+  expect(deliver(ts, opt, funcOf(ts, [I32], [false], I32), false).how).toEqual(
+    "wrap",
+  )
+})
+
+it("a function lands in the member of its own parameters", () => {
+  const ts = newTypes()
+  const f = (p: i32, r: i32) => funcOf(ts, [p], [false], r)
+  const some_ = unionOf(ts, [I32, NULL])
+  const arms = [f(F64, I32), f(F64, some_), f(I32, F64)]
+  const j = join(ts, arms)
+  for a in arms { expect(deliver(ts, a, j, false).why).toEqual("none") }
+  expect(goes(ts, f(F64, I32), unionOf(ts, [f(I32, F64), f(I32, I32)]), false)).toEqual(
+    "refused: several",
+  )
+})
+
+it("a nominal type is only itself", () => {
+  const ts = newTypes()
+  const m = newtypeOf(ts, "m#Meters", [])
+  setBody(ts, m, F64)
+  expect(deliver(ts, m, F64, false).how).toEqual("refused")
+  expect(deliver(ts, F64, m, false).how).toEqual("refused")
+  expect(deliver(ts, m, unionOf(ts, [m, NULL]), false).how).toEqual("asIs")
+})
+
+it("a recursive type is compared to the end", () => {
+  const ts = newTypes()
+  const chain = (name: string, extra: string[], ty: i32) => {
+    const t = aliasOf(ts, name, [])
+    const next = writtenUnion(ts, [t, NULL])
+    setBody(
+      ts,
+      t,
+      if extra.length == 0 { rec(ts, ["next", "v"], [next, ty]) } else { rec(ts, ["next", "v", extra[0]], [next, ty, I32]) },
+    )
+    return t
+  }
+  const a = chain("m#A", [], STR)
+  const wide = chain("m#W", ["z"], STR)
+  const odd = chain("m#O", [], I32)
+  expect(deliver(ts, wide, a, false).how).toEqual("asIs")
+  expect(deliver(ts, a, wide, false).how).toEqual("refused")
+  expect(deliver(ts, odd, a, false).how).toEqual("refused")
+  expect(same(ts, join(ts, [a, wide]), a)).toEqual(true)
+})
+
+it("keys are what `==` compares", () => {
+  const ts = newTypes()
+  expect(isKeyType(ts, STR)).toEqual(true)
+  expect(isKeyType(ts, listOf(ts, U8, false))).toEqual(true)
+  expect(isKeyType(ts, U8)).toEqual(false)
+  expect(isKeyType(ts, rec(ts, ["f"], [funcOf(ts, [], [], I32)]))).toEqual(
+    false,
+  )
+})
+
+it("numbers that meet: the spec's table", () => {
+  const ts = newTypes()
+  const met = (arms: i32[]) => showType(ts, settle(ts, join(ts, arms)))
+  const whole = (n: i64) => openLiteral(ts, intLit(ts, n))
+  const half = numeralOf(ts, F64, true, true)
+  const huge = numeralOf(ts, F64, false, true)
+  expect(met([I32, F64])).toEqual("i32 | f64")
+  expect(met([F32, whole(5)])).toEqual("f32")
+  expect(met([F32, half])).toEqual("f32")
+  expect(met([I32, half])).toEqual("f64")
+  expect(met([I32, whole(3000000000)])).toEqual("i64")
+  expect(met([I64, half])).toEqual("i64 | f64")
+  expect(met([F32, whole(9000000001)])).toEqual("i64 | f32")
+  expect(met([F32, huge])).toEqual("f64")
+  expect(met([whole(3), half])).toEqual("f64")
+  expect(met([whole(3), NULL])).toEqual("i32 | null")
+  expect(met([listOf(ts, whole(1), false), listOf(ts, F64, false)])).toEqual(
+    "f64[]",
+  )
+  expect(met([listOf(ts, NOTHING, false), listOf(ts, STR, false)])).toEqual(
+    "string[]",
+  )
+  expect(met([listOf(ts, I32, false), listOf(ts, F64, false)])).toEqual(
+    "i32[] | f64[]",
+  )
+})
+
+it("records that meet are the one the other can be", () => {
+  const ts = newTypes()
+  const f = (t: i32) => rec(ts, ["f"], [t])
+  expect(showType(ts, join(ts, [f(I32), f(F64)]))).toEqual("{f: f64}")
+  expect(showType(ts, join(ts, [f(I64), f(F64)]))).toEqual("{f: i64 | f64}")
+  expect(showType(ts, join(ts, [rec(ts, ["f", "g"], [I32, I32]), f(I32)]))).toEqual(
+    "{f: i32}",
+  )
+  const tag = (s: string, g: string) => rec(ts, ["k", g], [strLit(ts, s), I32])
+  expect(showType(ts, join(ts, [tag("a", "x"), tag("b", "y")]))).toEqual(
+    "{k: \"a\", x: i32} | {k: \"b\", y: i32}",
+  )
+  expect(showType(ts, join(ts, [f(I32), rec(ts, ["g"], [I32])]))).toEqual(
+    "{f: i32} | {g: i32}",
+  )
+})
+
+it("functions that meet share their parameters", () => {
+  const ts = newTypes()
+  const f = (r: i32) => funcOf(ts, [I32], [false], r)
+  expect(showType(ts, join(ts, [f(I32), f(STR)]))).toEqual(
+    "(i32) => string | i32",
+  )
+})
+
+it("a test leaves the members that fit and the ones that don't", () => {
+  const ts = newTypes()
+  const both = (t: i32, x: i32) => {
+    const s = split(ts, t, x)
+    return showType(ts, s.yes) + " / " + showType(ts, s.no)
+  }
+  const one = intLit(ts, 1)
+  expect(both(unionOf(ts, [STR, I32, NULL]), NULL)).toEqual(
+    "null / string | i32",
+  )
+  expect(both(unionOf(ts, [STR, I32]), I32)).toEqual("i32 / string")
+  expect(both(STR, strLit(ts, "a"))).toEqual("\"a\" / string")
+  expect(both(unionOf(ts, [strLit(ts, "a"), strLit(ts, "b")]), strLit(ts, "a"))).toEqual(
+    "\"a\" / \"b\"",
+  )
+  // A number literal picks the member of its own kind.
+  expect(both(unionOf(ts, [I32, F64]), one)).toEqual("1 / i32 | f64")
+  expect(both(unionOf(ts, [I64, NULL]), one)).toEqual("i64 / i64 | null")
+  expect(both(F64, one)).toEqual("f64 / f64")
+  expect(both(unionOf(ts, [F32, F64]), one)).toEqual("f64 / f32 | f64")
+  const list = listOf(ts, I32, false)
+  expect(both(list, listOf(ts, one, false))).toEqual("1[] / i32[]")
+  expect(both(list, listOf(ts, STR, false))).toEqual("never / i32[]")
+})
+
+it("a record is tested by its fields", () => {
+  const ts = newTypes()
+  const a = rec(ts, ["x"], [I32])
+  const b = rec(ts, ["x", "y"], [I32, I32])
+  const u = unionOf(ts, [a, b])
+  const s = split(ts, u, a)
+  expect(s.no).toEqual(NEVER)
+  // A slot written at the narrow type may hold the wider record.
+  const h = split(ts, heldAt(ts, u), b)
+  expect(same(ts, h.no, heldAt(ts, a))).toEqual(true)
+  expect(split(ts, a, b).legal).toEqual(false)
+  expect(split(ts, u, b).legal).toEqual(true)
+  const n = rec(ts, ["n"], [unionOf(ts, [I32, STR])])
+  const p = split(ts, n, rec(ts, ["n"], [STR]))
+  expect(showType(ts, fieldOf(ts, p.yes, "n"))).toEqual("string")
+  expect(p.no).toEqual(n)
+})
+
+it("a literal field picks the members of a union", () => {
+  const ts = newTypes()
+  const m = rec(ts, ["kind", "x"], [strLit(ts, "m"), I32])
+  const q = rec(ts, ["kind"], [unionOf(ts, [strLit(ts, "q"), strLit(ts, "r")])])
+  const s = splitByField(ts, unionOf(ts, [m, q]), "kind", strLit(ts, "m"))
+  expect(s.yes).toEqual(m)
+  expect(s.no).toEqual(q)
+  expect(splitByField(ts, unionOf(ts, [m, q]), "kind", strLit(ts, "q")).no).toEqual(
+    unionOf(ts, [m, q]),
+  )
+})
+
+it("a slot gives back what may have been put in it", () => {
+  const ts = newTypes()
+  const a = rec(ts, ["x"], [BOOL])
+  expect(elementOf(ts, listOf(ts, a, false))).toEqual(heldAt(ts, a))
+  expect(elementOf(ts, listOf(ts, STR, false))).toEqual(STR)
+  expect(showType(ts, elementOf(ts, listOf(ts, a, false)))).toEqual(
+    "{x: boolean}",
+  )
+})
+
+it("a mutable list takes only lists of what its elements are", () => {
+  const ts = newTypes()
+  const cat = rec(ts, ["name", "lives"], [STR, I32])
+  const animal = rec(ts, ["name"], [STR])
+  const maybe = rec(ts, ["name"], [unionOf(ts, [STR, NULL])])
+  const list = (t: i32) => listOf(ts, t, false)
+  expect(goes(ts, list(animal), list(maybe), false)).toEqual(
+    "refused: container",
+  )
+  expect(goes(ts, list(cat), list(maybe), false)).toEqual("refused: container")
+  expect(goes(ts, list(cat), list(animal), false)).toEqual(
+    "asIs {name: string}[], guarded",
+  )
+  expect(
+    goes(
+      ts,
+      list(rec(ts, ["pet"], [cat])),
+      list(rec(ts, ["pet"], [animal])),
+      false,
+    ),
+  ).toEqual(
+    "asIs {pet: {name: string}}[], guarded",
+  )
+})
+
+it("a container lands in the member its elements fit", () => {
+  const ts = newTypes()
+  const from = mapOf(ts, STR, listOf(ts, STR, false), false)
+  const other = mapOf(ts, STR, listOf(ts, I32, true), true)
+  const nullable = mapOf(
+    ts,
+    STR,
+    unionOf(ts, [listOf(ts, STR, false), NULL]),
+    true,
+  )
+  const to = unionOf(ts, [other, nullable, I32])
+  expect(deliver(ts, from, to, false).how).toEqual("asIs")
+  expect(deliver(ts, from, unionOf(ts, [other, I32]), false).how).toEqual(
+    "refused",
+  )
+})
+
+it("two operands meet at the wider number, else at their join", () => {
+  const ts = newTypes()
+  expect(commonNumber(ts, I32, F64)).toEqual(F64)
+  expect(commonNumber(ts, intLit(ts, 1), I64)).toEqual(I64)
+  expect(same(ts, commonNumber(ts, I64, F64), unionOf(ts, [I64, F64]))).toEqual(
+    true,
+  )
+  expect(same(ts, commonNumber(ts, I32, STR), unionOf(ts, [I32, STR]))).toEqual(
+    true,
+  )
+})
+
+it("a function is found at any depth", () => {
+  const ts = newTypes()
+  const f = funcOf(ts, [I32], [false], VOID)
+  const node = aliasOf(ts, "m#Node", [])
+  setBody(
+    ts,
+    node,
+    rec(
+      ts,
+      ["next", "on"],
+      [writtenUnion(ts, [node, NULL]), listOf(ts, f, false)],
+    ),
+  )
+  expect(holdsFunc(ts, node)).toEqual(true)
+  expect(holdsFunc(ts, rec(ts, ["xs"], [listOf(ts, I32, false)]))).toEqual(
+    false,
+  )
+})
+
+it("N2.2: a record that fits several members is each of them", () => {
+  const ts = newTypes()
+  const ab = rec(ts, ["a", "b"], [I32, STR])
+  const ac = rec(ts, ["a", "c"], [I32, F64])
+  const abc = rec(ts, ["a", "b", "c"], [I32, STR, F64])
+  for to in [[ab, ac], [ac, ab]] {
+    const u = unionOf(ts, to)
+    expect(deliver(ts, abc, u, false).how).toEqual("asIs")
+    const v = deliver(ts, abc, u, false).at
+    for t in to { expect(split(ts, v, t).no).toEqual(NEVER) }
+    expect(fieldOf(ts, split(ts, v, ac).yes, "c")).toEqual(F64)
+    expect(fieldOf(ts, split(ts, v, ab).yes, "b")).toEqual(STR)
+    // Both tests in a row keep the fields of both.
+    for x in [v, elementOf(ts, listOf(ts, u, false))] {
+      const both = split(ts, split(ts, x, ac).yes, ab).yes
+      expect(fieldOf(ts, both, "b")).toEqual(STR)
+      expect(fieldOf(ts, both, "c")).toEqual(F64)
+    }
+  }
+})
+
+it("a guard inside a function's parameter or result is the function's", () => {
+  const ts = newTypes()
+  const lit = rec(ts, ["k"], [unionOf(ts, [intLit(ts, 1), intLit(ts, 2)])])
+  const int = rec(ts, ["k"], [I32])
+  const takes = (t: i32) => funcOf(ts, [t], [false], VOID)
+  const gives = (t: i32) => funcOf(ts, [], [], t)
+  expect(deliver(ts, takes(int), takes(lit), false).guarded).toEqual(true)
+  expect(deliver(ts, gives(lit), gives(int), false).guarded).toEqual(true)
+  expect(deliver(ts, gives(gives(lit)), gives(gives(int)), false).guarded).toEqual(
+    true,
+  )
+  expect(deliver(ts, gives(int), gives(int), false).guarded).toEqual(false)
+})
+
+it("what only a test shows of a container goes nowhere else", () => {
+  const ts = newTypes()
+  const mixed = listOf(ts, unionOf(ts, [I32, STR]), false)
+  const ints = listOf(ts, I32, false)
+  const shown = split(ts, mixed, ints).yes
+  expect(goes(ts, shown, ints, false)).toEqual("refused: proved")
+  expect(goes(ts, shown, listOf(ts, I32, true), false)).toEqual(
+    "refused: proved",
+  )
+  expect(deliver(ts, shown, mixed, false).how).toEqual("asIs")
+  expect(elementOf(ts, shown)).toEqual(I32)
+})
+
+it("a test on recursive types takes them as far as they agree", () => {
+  const ts = newTypes()
+  const chain = (name: string, v: i32) => {
+    const t = aliasOf(ts, name, [])
+    setBody(ts, t, rec(ts, ["next", "v"], [writtenUnion(ts, [t, NULL]), v]))
+    return t
+  }
+  const ints = chain("m#A", I32)
+  const wide = chain("m#B", unionOf(ts, [I32, STR]))
+  const texts = chain("m#C", STR)
+  expect(split(ts, ints, wide).no).toEqual(NEVER)
+  expect(split(ts, wide, ints).yes != NEVER).toEqual(true)
+  expect(split(ts, ints, texts).yes).toEqual(NEVER)
+})
+
+it("a literal is built at a nominal type's base, a value is not", () => {
+  const ts = newTypes()
+  const metres = newtypeOf(ts, "m#Metres", [])
+  setBody(ts, metres, F64)
+  const feet = newtypeOf(ts, "m#Feet", [])
+  setBody(ts, feet, F64)
+  const one = intLit(ts, 1)
+  expect(goes(ts, one, metres, true)).toEqual("build Metres")
+  expect(goes(ts, rec(ts, ["m"], [one]), rec(ts, ["m"], [metres]), true)).toEqual(
+    "build {m: Metres}",
+  )
+  expect(goes(ts, one, unionOf(ts, [metres, feet]), true)).toEqual(
+    "refused: several",
+  )
+  expect(goes(ts, F64, metres, false)).toEqual("refused: kind")
+  expect(goes(ts, metres, feet, true)).toEqual("refused: kind")
+})
+
+it("a storage width takes the integers it holds and reads as `i32`", () => {
+  const ts = newTypes()
+  const bytes = listOf(ts, U8, false)
+  expect(elementOf(ts, bytes)).toEqual(I32)
+  expect(deliver(ts, intLit(ts, 255), U8, false).how).toEqual("convert")
+  expect(goes(ts, intLit(ts, 256), U8, false)).toEqual("refused: lossy")
+  expect(
+    goes(
+      ts,
+      listOf(ts, unionOf(ts, [intLit(ts, 1), intLit(ts, 2)]), false),
+      listOf(ts, F64, true),
+      false,
+    ),
+  ).toEqual(
+    "asIs readonly f64[]",
+  )
+  expect(goes(ts, listOf(ts, NOTHING, false), bytes, true)).toEqual(
+    "build u8[]",
+  )
+})
+
+it("a dense family of records is compared and joined at once", () => {
+  const ts = newTypes()
+  const count = 10
+  const family = (tag: string, last: i32) => {
+    const names: i32[] = []
+    for i in 0 until count { names.push(aliasOf(ts, "m#\{tag}\{i}", [])) }
+    for t, i in names {
+      const fs = [
+        {
+          name: "id",
+          ty: if i == 0 { last } else { I32 },
+          readonly_: true,
+        },
+      ]
+      for o, j in names {
+        fs.push(
+          { name: "f\{j}", ty: writtenUnion(ts, [o, NULL]), readonly_: true },
+        )
+      }
+      setBody(ts, t, recordOf(ts, fs))
+    }
+    return names
+  }
+  const a = family("A", STR)
+  const b = family("B", unionOf(ts, [STR, NULL]))
+  expect(deliver(ts, a[1], b[1], false).how).toEqual("asIs")
+  expect(deliver(ts, b[1], a[1], false).how).toEqual("refused")
+  expect(split(ts, a[1], b[1]).no).toEqual(NEVER)
+  expect(deliver(ts, a[1], join(ts, [a[1], b[1]]), false).how).toEqual("asIs")
+})
+
+it("N1.2: a part of what a test showed reads as the test said", () => {
+  const ts = newTypes()
+  const k = rec(ts, ["b"], [I32])
+  const open = unionOf(ts, [STR, k])
+  const list = (t: i32) => listOf(ts, t, false)
+  const part = split(
+    ts,
+    rec(ts, ["f"], [list(open)]),
+    rec(ts, ["f"], [list(k)]),
+  )
+  expect(showType(ts, elementOf(ts, fieldOf(ts, part.yes, "f")))).toEqual(
+    "{b: i32}",
+  )
+  const deep = split(ts, list(list(open)), list(list(k)))
+  expect(showType(ts, elementOf(ts, elementOf(ts, deep.yes)))).toEqual(
+    "{b: i32}",
+  )
+  const g = split(
+    ts,
+    list(rec(ts, ["g"], [unionOf(ts, [I32, STR])])),
+    list(rec(ts, ["g"], [I32])),
+  )
+  expect(fieldOf(ts, elementOf(ts, g.yes), "g")).toEqual(I32)
+})
+
+it("N2.2: a list of small integers is tested by its width", () => {
+  const ts = newTypes()
+  const bytes = listOf(ts, U8, false)
+  const either = unionOf(ts, [STR, bytes])
+  expect(split(ts, either, listOf(ts, U8, true)).no).toEqual(STR)
+  expect(split(ts, either, listOf(ts, I32, false)).yes).toEqual(NEVER)
+  expect(split(ts, unionOf(ts, [STR, listOf(ts, I32, false)]), bytes).yes).toEqual(
+    NEVER,
+  )
+})
+
+it("T10.2: members that differ only in brands are twins", () => {
+  const ts = newTypes()
+  const id = newtypeOf(ts, "m#Id", [])
+  setBody(ts, id, I32)
+  const list = (t: i32) => listOf(ts, t, false)
+  const twins = (a: i32, b: i32) => twinsIn(ts, unionOf(ts, [a, b])) != null
+  expect(twins(id, I32)).toEqual(true)
+  expect(twins(list(id), list(I32))).toEqual(true)
+  expect(twins(rec(ts, ["k"], [id]), rec(ts, ["k"], [I32]))).toEqual(true)
+  expect(twins(list(id), list(STR))).toEqual(false)
+  expect(twins(list(strLit(ts, "a")), list(STR))).toEqual(false)
+})
+
+it("N2.2: which member a record is stored under shows nowhere", () => {
+  const ts = newTypes()
+  const lit = unionOf(ts, [intLit(ts, 1), intLit(ts, 2)])
+  const ab = rec(ts, ["a", "b"], [I32, STR])
+  const ak = rec(ts, ["a", "k"], [I32, I32])
+  const abk = rec(ts, ["a", "b", "k"], [I32, STR, lit])
+  for u in [unionOf(ts, [ab, ak]), unionOf(ts, [ak, ab])] {
+    const d = deliver(ts, abk, u, false)
+    // `ak` would let `k` be written as any integer, whatever else the union has.
+    expect(d.guarded).toEqual(true)
+    expect(fieldOf(ts, d.at, "a")).toEqual(I32)
+    for f, i in ["b", "k"] {
+      expect(fieldOf(ts, d.at, f)).toEqual(-1)
+      const s = split(ts, d.at, [ab, ak][i])
+      expect(s.legal).toEqual(true)
+      expect(deliver(ts, s.yes, [ab, ak][i], false).how).toEqual("asIs")
+    }
+    expect(goes(ts, d.at, ab, false)).toEqual("refused: missing")
+    expect(deliver(ts, split(ts, d.at, ak).yes, ak, false).guarded).toEqual(
+      true,
+    )
+  }
+  // Built from a literal, the record is both and nothing is widened.
+  const fresh = deliver(
+    ts,
+    rec(ts, ["a", "b", "k"], [I32, STR, intLit(ts, 1)]),
+    unionOf(ts, [ab, ak]),
+    true,
+  )
+  expect(fresh.how + (if fresh.guarded { " guarded" } else { "" })).toEqual(
+    "build",
+  )
+  expect(deliver(ts, split(ts, fresh.at, ak).yes, ak, false).guarded).toEqual(
+    false,
+  )
+})
+
+it("N1.2: a tested record goes on only as a member of its union", () => {
+  const ts = newTypes()
+  const c = rec(ts, ["r"], [I32])
+  const s = rec(ts, ["r", "w"], [I32, I32])
+  const x = split(ts, heldAt(ts, unionOf(ts, [c, s])), s)
+  // Its slot may hide any layout with a `w`, so the one it has is looked at where it lands.
+  const d = deliver(ts, x.yes, s, false)
+  expect([d.how == "asIs", d.checked, d.guarded]).toEqual([true, true, false])
+  const open = rec(ts, ["n"], [unionOf(ts, [I32, STR])])
+  const text = rec(ts, ["n"], [STR])
+  expect(goes(ts, split(ts, open, text).yes, text, false)).toEqual(
+    "refused: proved",
+  )
+  // The other member would read a field that may be `null` where the value stores a number.
+  const maybe = rec(ts, ["a", "b"], [unionOf(ts, [I32, NULL]), I32])
+  const at = deliver(
+    ts,
+    rec(ts, ["a", "b"], [I32, I32]),
+    unionOf(ts, [rec(ts, ["b"], [I32]), maybe]),
+    false,
+  )
+  expect(at.guarded).toEqual(true)
+  expect(deliver(ts, split(ts, at.at, maybe).yes, maybe, false).guarded).toEqual(
+    true,
+  )
+})
+
+it("tests of a recursive record add up without unrolling it", () => {
+  const ts = newTypes()
+  const names: i32[] = []
+  for i in 0 until 6 { names.push(aliasOf(ts, "m#R\{i}", [])) }
+  for self, i in names {
+    const next = writtenUnion(ts, [self, names[(i + 1) % 6], NULL])
+    setBody(
+      ts,
+      self,
+      recordOf(
+        ts,
+        [
+          { name: "l", ty: next, readonly_: false },
+          { name: "x\{i}", ty: I32, readonly_: false },
+        ],
+      ),
+    )
+  }
+  let y = heldAt(ts, writtenUnion(ts, names))
+  for r in names { y = split(ts, y, r).yes }
+  for r, i in names {
+    expect(deliver(ts, y, r, false).how).toEqual("asIs")
+    expect(fieldOf(ts, y, "x\{i}")).toEqual(I32)
+  }
+  expect(ts.nodes.length < 2000).toEqual(true)
+})
+
+it("two tests of a list in a field meet in its elements", () => {
+  const ts = newTypes()
+  const few = writtenUnion(ts, [intLit(ts, 1), intLit(ts, 2)])
+  const wide = recordOf(
+    ts,
+    [
+      { name: "w", ty: I32, readonly_: false },
+      { name: "z", ty: I32, readonly_: false },
+    ],
+  )
+  const c = (elem: i32) => recordOf(ts, [{ name: "c", ty: listOf(ts, elem, true), readonly_: false }])
+  const p = c(wide)
+  const q = c(recordOf(ts, [{ name: "z", ty: few, readonly_: false }]))
+  const u = heldAt(ts, writtenUnion(ts, [p, q]))
+  for o in [[p, q], [q, p]] {
+    const y = split(ts, split(ts, u, o[0]).yes, o[1]).yes
+    expect(deliver(ts, y, p, false).how).toEqual("asIs")
+    expect(deliver(ts, y, q, false).how).toEqual("asIs")
+  }
+})

@@ -1,0 +1,180 @@
+# The core's types and storage (`core`)
+
+[Architecture](../README.md) › `core`
+
+**Status:** partial. `compiler/core/` decides types and storage; nothing in it walks a program
+yet, and no compile reads it.
+
+**Invariant.** What a type is, what fits where and what a join gives are functions of the types
+alone; only the table closed after the last module says how a slot is stored. A module's answers
+don't change when another module does.
+
+## Prevents by construction
+
+- A module whose check changes because an unrelated module stores a record somewhere.
+- Two spellings of one type that are told apart, or two answers to "does this fit".
+- A type question on recursive types that never ends.
+
+## Interface
+
+| File | Question | Answered by |
+|---|---|---|
+| `table.vl` | the nodes a program's types are made of | `compiler/core/table.vl:newTypes` |
+| `types.vl` | one constructor for each kind of type | `compiler/core/types.vl:recordOf` and its siblings |
+| `shapes.vl` | same type, union, content, text | `compiler/core/shapes.vl:same`, `compiler/core/shapes.vl:unionOf`, `compiler/core/shapes.vl:typeKey`, `compiler/core/shapes.vl:showType` |
+| `fits.vl` | does one type stand in for another, which test may pass, what a slot is to the machine | `compiler/core/fits.vl:heldAlike`, `compiler/core/fits.vl:tests`, `compiler/core/fits.vl:slotKind` |
+| `deliver.vl` | how a value gets to a place | `compiler/core/deliver.vl:deliver` |
+| `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
+| `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation` |
+| `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:brokenBy` |
+
+One function answers each question. A caller that combines two of them to decide a third is asking
+a question that belongs in one of these files.
+
+The core has no module-level mutable state. A function takes the table it works on as its first
+argument. It imports the syntax tree, `rep_node.vl`, `intern.vl`, `strutil.vl` and
+`const_exact.vl`, and nothing of `check_*`, `emit_*`, `elab_*` or `inst_*`.
+
+## How it works
+
+**Types.** A type is a handle into one `Types` table, and a node is made once. A handle is no
+identity between two tables; `typeKey` is, because it spells a type's content and its declaring
+module. A written name is an alias node, kept for messages. `shapeOf` gives a type without its
+names, and two types are the same when their shapes are one handle. A nominal type stands for
+itself; `baseOf` is the one way to what it is made of, and storage, reads and tests all ask it.
+
+**Recursive types.** A type's nodes form a graph. The nodes that contain each other are taken as
+one group and split by what tells them apart until nothing does, which is how a minimal automaton
+is found. What is left equal is one type, however far each spelling is unrolled, and each class
+that contains itself becomes one `knot`. The work grows with the square of the group at most.
+
+**Views.** Three nodes hold what a value is known to be beside what its place says:
+
+| Node | A value | Made by |
+|---|---|---|
+| `held(K)` | read from a slot written at `K`: a `K`, or any narrower value put there | `elementOf`, `fieldOf` |
+| `seen(own, known)` | of type `own`, that its place knows as `known`: a union where it is several members | `deliver` |
+| `proved(own, known)` | of type `own`, that only a test found to be `known` | `split` |
+
+`held(K)` names no layout. The parts of a container are always written types, so a view stays
+with the value it describes and never enters a slot's type. A test shows more than a delivery
+allows: the value is read as `known`, and `deliver` alone decides where it goes from there. So a
+view keeps three things apart at every depth: what the value is, what its place says, and what
+tests showed. A part of a view is a view of the part, and one test more meets what is shown.
+
+**What fits.** `deliver` says how a value gets to a place: as it is, converted to a wider number,
+member by member, built there from a literal, or refused with a reason. `guarded` marks a place
+that may not write a part whose type it widens ([T4.5](../../spec/records.md#t4-5)), and a function
+is guarded where one of its arguments or its result is. A recursive pair of types asks its question
+again inside itself. `solve` starts every pair at the best answer and lowers it until nothing
+changes, in sweeps over the pairs met. There are finitely many pairs
+of parts, so the question ends with no limit on steps. Tests are answered the same way.
+
+**Several members.** A record that fits several members of a union is each of them
+([N2.2](../../spec/narrowing.md#n2-2)). `deliver` judges it against every one: its place knows it
+as all of them, and it is `guarded` where a write through one would break what it is as another.
+A test then lets it go on as any member the union declares, and nowhere else its type doesn't go.
+
+**Hidden fields.** A slot of `{b}` may hold an `{a, b}`, and its type doesn't say so. It can go on
+into a union that names `a`, where a test finds it. No type can promise what such an `a` is, so two
+questions wait:
+
+- `brokenBy`: does a write of `a` through this type break a value? One name writes what another
+  reads at a narrower type: the value's own, or a slot's that was given it after a test. It is asked
+  once, after the last module, of the closed logs. The layout can't answer it: a `1 | 2` is stored
+  as an `i32`, and a brand as its base. It answers with the value and the place that put it there,
+  for the message. No type or layout depends on it.
+- `checked`: can the place read the value's layout? The code looks when it runs, and traps with a
+  message where the fields are stored another way.
+
+What the walk owes: `putInto` for every value that goes into a slot, by a cast too, and `testedAs`
+for the view a test leaves. Every write then asks `brokenBy` at each type its receiver is read at. A
+test's answer about the value ends at the next write that may reach it, so only a slot that is given
+the whole tested value says it for good. A part's type carries no sign of the test, so every part
+counts as given to such a slot, and a function inside counts as called with what its new type takes.
+Where `deliver` answers `guarded`, the types already show the write that would break the value, and
+the walk judges it there.
+
+**Several tests.** What tests showed is met: a record that is an `x` and a `y` has the fields of
+both, each at what both say. A type made so stands for the types it was made of, so more tests add
+to a set of the program's own types, and a recursive type is never unrolled by them.
+
+**Fits in place.** A list or a map is shared, never copied, so it goes to a `readonly` place of a
+wider element only where a slot of the one can be read as a slot of the other
+([T6.2](../../spec/records.md#t6-2)). `slotKind` answers that from the type: one machine number, a
+reference that may be null, or a box. What the program puts in a slot never changes its kind.
+
+**Joins.** `join` keeps the members of its arms, merges records of one field set
+([T4.10](../../spec/records.md#t4-10)), and leaves number literals open until `settle` gives them a
+type ([T3.6](../../spec/types.md#t3-6)). A join on recursive records meets its own arms again, so
+each set of arms has a name before its type is built, and a queue builds each set once.
+
+**Written types.** A declaration's node exists before its body is read, so a body can name it. A
+step that needs a body not read yet waits, and a check that needs a finished type waits until no
+declaration is open. A generic declaration whose instances grow without end is found by following
+its type parameters from declaration to declaration. `typeOfDecl` reads a declaration for its own
+sake and reports its problems at its own place, so a problem doesn't move with the first use.
+
+**Storage.** A value at its own type is stored as that type says. A slot written at one type `K`
+that is given several layouts is one plain reference, told apart by heap type (`RLayouts`). A
+written union is a box, with a tag for each member, and each member has the layouts it is given. Two
+members may share a rep, so an arm is found by its place and not by its rep. `putInto` logs, per
+module, that a value of one type goes into a slot written at another, and `testedAs` what a test
+leaves a value known as. `layoutsOf` closes the logs of all modules: what a slot is given, every
+slot its values are read into is given too, and a record brings the slots inside it. A rep is a
+`RepNode`, the vocabulary of today's IR ([`rep`](../rep/README.md)).
+
+## One module or the whole program
+
+| A module settles it | Needs every module |
+|---|---|
+| every answer of `types.vl`, `shapes.vl`, `fits.vl`, `joins.vl` and `annotations.vl` | `layoutsOf` |
+| its own log of puts | `brokenBy`, and `storageOf` and `slotStorageOf` where `dependsOnProgram` is true |
+| `dependsOnProgram`, and `storageOf` where it is false | |
+
+- **A log holds types.** An edited module changes the layouts only if its log changes. Where the
+  closed table comes out equal, every other module's storage stands.
+- **The one verdict that isn't a module's own** is `brokenBy`. Slots are known by the shape of
+  their type, so an unrelated module that puts a value in a slot of the same shape can cause it.
+- **Checking can't reach the layouts.** Only `storage.vl` reads the closed table, and no other
+  file of the core imports it.
+- **The key of a kept answer** is `typeKey`, which is equal for equal types in any program and
+  whatever order the files are read in.
+
+## How it is checked
+
+- `tests/vl/core/` has a test for each rule, with the spec's own examples.
+- `tests/vl/core/laws.test.vl` holds these laws on random types, recursive ones included: one type
+  spelled two ways has one key in two tables; what goes in two steps goes in one; a join takes each
+  arm, in any order; a test leaves each member on a side; a value delivered in place keeps its
+  storage, with random layouts put in the table; `slotKind` agrees with the rep, whatever the table
+  holds; a record is each member of a union it fits, in any order; tests of one value add up, in any
+  order; `brokenBy` finds every write that breaks a value a test found, by either name, and in the
+  records, containers and functions inside; and storage that doesn't depend on the program is the
+  same with any table.
+- `scripts/lint-self.sh` lints the folder, and `scripts/dead-exports.vl` counts a test as a user of
+  an export.
+
+## Gaps
+
+- Nothing walks a program with these answers.
+- `storedApart` refuses the shared records that today's emitter stores in two ways, which
+  [T4.5](../../spec/records.md#t4-5) allows.
+- The sets of arms a join of large recursive families meets are finite, but nothing bounds their
+  number closely.
+- `twinsIn` finds the members of one union that are one type at run time, a nominal type beside its
+  base at any depth ([T10.2](../../spec/functions.md#t10-2)). A written union is checked; a join
+  has to be by the code that asks for it.
+- A join of a join can keep a member that one join of all the arms merges, as `1` beside `i64`. The
+  code that asks gathers the arms first.
+- `checked` needs code for the look at the layout, which no walk emits.
+- `Types.knownFits`, which says whether a declared function fits a function type, has to be set
+  before the first question: answers are kept.
+- Each test of a recursive record multiplies the types made by the members of its union: five tests
+  of unions of four make about 8,000 nodes.
+- A declared function has no type of its own here, so the logs can't see what it is called with. The
+  walk of its body owes the puts of its arguments and its result, for each function type the closed
+  logs give the slots it is in, a tested record's fields included.
+- An `i32[]` read through a `readonly f64[]` is tested by its own elements where the type still
+  names them, and as an `f64[]` once a slot gives it back. The same holds for a field `a: i32` read
+  through a `readonly a: f64`.
