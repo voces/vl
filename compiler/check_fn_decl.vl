@@ -384,7 +384,7 @@ import {
   nodePruned,
   pruneBodyRead,
 } from "./symbols"
-import { isNeverTy, isVoidTy, tyHasTyVar } from "./tyquery"
+import { isNeverTy, isVoidTy, tyHasNullMember, tyHasTyVar } from "./tyquery"
 
 // Declaration-side validation of parameter defaults (`paramTys` aligns 1:1 with `params`).
 // Defaults are direct-call-site sugar, substituted into an omitting call before emit, enforced
@@ -444,7 +444,9 @@ function checkParamDefaults(n: FuncDecl, params: i32[], paramTys: i32[]) {
           tErr(
             "a default value must be a literal, a module-level `const`, or `__callsite__` — `"
               + p.parName
-              + "`'s default is substituted at each call site, so it cannot name a parameter, a local, or a call",
+              + (if nodeAt(dIx) is ArrayLit | ObjLit { "` takes a list or a record: declare it `"
+              + tyToStr(pt)
+              + " | null = null`, and put its value in the body with `??`" } else { "`'s default is substituted at each call site, so it cannot name a parameter, a local, or a call" }),
             dIx,
           )
         } else {
@@ -2261,11 +2263,15 @@ function blockTailRefuse(
   }
   const at = stmtStartTok(tok)
   let msg = ""
+  let data = ""
   if valueRet(ret) {
-    msg = fnWhoOf(fnIx, "`")
-      + " returns "
-      + tyToStr(ret)
-      + ", but a block body returns a value only through `return`: write `return` before its last expression"
+    let how = ", but a block body returns a value only through `return`: write `return` before its last expression"
+    if isVoidTy(stTy) {
+      data = "after"
+      how = ", and its last statement has no value: write a `return` after it"
+      if tyHasNullMember(ret) { how = how + ", such as `return null`" }
+    }
+    msg = fnWhoOf(fnIx, "`") + " returns " + tyToStr(ret) + how
   } else if (
     ret < 0
     && stTy >= 0
@@ -2281,7 +2287,7 @@ function blockTailRefuse(
   }
   if msg != "" {
     if at >= 0 && at < tokStreamLen() {
-      tErrPushTok(msg, tl, at, CODE_MISSING_RETURN, "")
+      tErrPushTok(msg, tl, at, CODE_MISSING_RETURN, data)
     } else {
       tErr(msg, tl)
     }
