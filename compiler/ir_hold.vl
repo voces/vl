@@ -32,8 +32,8 @@ import {
   irVarNew,
   ovOf,
 } from "./ir"
-import { irKeyReset, irKeyWritten, irListKey, irWritesOnly } from "./ir_bce"
-import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
+import { irKeyWritten, irListKey, irWritesOnly } from "./ir_bce"
+import { IrDu, irDuDefs, irDuParent, irDuUses } from "./ir_defuse"
 import { irReadTotal } from "./ir_effect"
 import { emitFail } from "./emit_bytes"
 import { i32ListHas, i32ListIndexOf } from "./listutil"
@@ -51,8 +51,9 @@ type Held = { hdKey: i32, hdV: Opnd, hdIndexed: boolean, hdVar: i32 }
 // each string an append grows in place, -1 a global's.
 type LoopWrites = { lwKeys: {[i32]: boolean}, lwStore: boolean, lwGrown: i32[] }
 
-// Holds the headers of `f`'s loops; `noValue` is the rep of a statement with no value.
-export function irHoldHeaders(f: IrFn, noValue: i32) {
+// Holds the headers of `f`'s loops, right after `irBce`, whose list keys and uses `d` it reads;
+// `noValue` is the rep of a statement with no value.
+export function irHoldHeaders(f: IrFn, d: IrDu, noValue: i32) {
   let loops = false
   for n in f.irNodes {
     if n is SLoop || n is SForIn {
@@ -61,29 +62,56 @@ export function irHoldHeaders(f: IrFn, noValue: i32) {
     }
   }
   if !loops { return 0 }
-  const d = irDuOf(f)
-  irKeyReset(f)
   const nv = f.irVars.length
+  const under: i32[] = []
+  for _n in f.irNodes { under.push(0) }
+  for n, id in f.irNodes {
+    if irDuParent(d, id) != -2 && recvOf(n) != null {
+      countUnder(d, under, id, 1)
+    }
+  }
   const bodies: i32[][] = [f.irBody]
   const pos: i32[] = [0]
   while bodies.length > 0 {
     const b = bodies[bodies.length - 1]
     bodies.pop()
-    const out: i32[] = []
-    let grew = false
-    for id in b {
-      if opensLoop(f, id) {
-        const at = out.length
-        holdLoop(f, d, nv, id, noValue, out)
-        grew = grew || out.length > at
+    // What goes before the statements of `b`, each run of copies at its loop's place.
+    const adds: i32[] = []
+    const ats: i32[] = []
+    for id, i in b {
+      if (under[id] > 0 || f.irNodes[id] is SForIn) && opensLoop(f, id) {
+        holdLoop(f, d, nv, id, noValue, under, adds)
+        while ats.length < adds.length { ats.push(i) }
       }
-      out.push(id)
       irPushBodies(f, id, bodies, pos)
     }
-    if grew {
-      for id, i in out {
-        if i < b.length { b[i] = id } else { b.push(id) }
-      }
+    insertAll(b, ats, adds)
+  }
+  return 0
+}
+
+// Adds `by` to the count of accesses (`recvOf`) that statement `id` and each around it holds: those no
+// loop has held yet, so a loop inside one that held them all is not looked at.
+function countUnder(d: IrDu, under: i32[], id: i32, by: i32) {
+  let t = id
+  while t >= 0 {
+    under[t] = under[t] + by
+    t = irDuParent(d, t)
+  }
+  return 0
+}
+
+// Puts statement `adds[k]` before what stands at `ats[k]` of `b`, in order.
+function insertAll(b: i32[], ats: i32[], adds: i32[]) {
+  let k = adds.length
+  let i = b.length
+  for id in adds { b.push(id) }
+  while k > 0 {
+    i = i - 1
+    b[i + k] = b[i]
+    while k > 0 && ats[k - 1] == i {
+      k = k - 1
+      b[i + k] = adds[k]
     }
   }
   return 0
@@ -101,7 +129,7 @@ function opensLoop(f: IrFn, id: i32): boolean {
   return n is SLoop || n is SForIn
 }
 
-// Holds what loop `id` may, writing the copies before it into `out`. `nv`: how many variables
+// Holds what loop `id` may, writing the copies before it into `out` and keeping `under`. `nv`: how many variables
 // `f` has that are not held copies.
 function holdLoop(
   f: IrFn,
@@ -109,6 +137,7 @@ function holdLoop(
   nv: i32,
   id: i32,
   noValue: i32,
+  under: i32[],
   out: i32[],
 ) {
   const n = f.irNodes[id]
@@ -150,6 +179,7 @@ function holdLoop(
     if h == null || !h.hdIndexed { continue }
     if h.hdVar < 0 { h.hdVar = holdBefore(f, d, h.hdV, noValue, out) }
     readHeld(f, a, h.hdVar)
+    countUnder(d, under, a, -1)
     if f.irVars[o.ov].vKind != "temp" { continue }
     const m = (moved[o.ov] ?? 0) + 1
     moved[o.ov] = m
