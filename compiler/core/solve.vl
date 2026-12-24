@@ -15,14 +15,26 @@ export type Solve = {
   waiting: Instance[],
   round: i32,
   rounds: i32,
+  // The value of `rounds` that the outermost ring being walked may not pass.
+  most: i32,
   changed: boolean,
 }
+
+const MOST_ROUNDS = 5000
 
 // No open instance: past every place in the stack.
 const NONE = 2147483647
 
 export function newSolve(ts: Types): Solve {
-  return { ts, stack: [], waiting: [], round: 0, rounds: 0, changed: false }
+  return {
+    ts,
+    stack: [],
+    waiting: [],
+    round: 0,
+    rounds: 0,
+    most: 0,
+    changed: false,
+  }
 }
 
 // Walks `i` with `walk` unless its result stands already, and tells the instance around it, `by`,
@@ -33,6 +45,7 @@ export function settle(
   by: Instance | null,
   walk: (i: Instance) => void,
 ) {
+  if i.at == NEW { i.by = if by == null { "" } else { by.key } }
   if i.at == NEW || i.at == WAITS && i.round != s.round { rounds(s, i, walk) }
   if by == null || i.at == SETTLED { return }
   by.low = min(by.low, if i.at >= 0 { i.at } else { i.low })
@@ -45,8 +58,9 @@ function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
   const at = s.stack.length
   i.at = at
   s.stack.push(i)
+  // One limit for a ring and those inside it, whose rounds multiply.
+  if at == 0 { s.most = s.rounds + MOST_ROUNDS }
   let any = false
-  let round = 0
   while true {
     s.changed = false
     i.low = NONE
@@ -56,8 +70,7 @@ function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
     if !same(s.ts, i.result, before) || saysOf(i) != says { s.changed = true }
     any = any || s.changed
     if i.low < at || i.low == NONE || !s.changed { break }
-    round += 1
-    if round > 100 + 20 * (s.waiting.length - from) {
+    if s.rounds >= s.most {
       i.faults.push(unsettled(i))
       break
     }
@@ -72,6 +85,7 @@ function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
     s.changed = changed || any
   } else {
     i.at = SETTLED
+    i.ring = i.key
     if i.low == at { checkEnds(i) }
     // One that the last round did not walk is asked for by nothing.
     while s.waiting.length > from {
@@ -79,6 +93,7 @@ function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
       s.waiting.pop()
       if w.at != WAITS { continue }
       w.at = if w.round == s.round { SETTLED } else { NEW }
+      w.ring = i.key
       if w.at == SETTLED { checkEnds(w) }
     }
     s.changed = changed

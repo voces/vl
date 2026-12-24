@@ -1,0 +1,173 @@
+// The number functions of `vl:intrinsics`, which `std:math` gives their plain names: each is one
+// instruction, or a choice between two whole numbers.
+
+import { Call } from "../ast"
+import { NumIntrSel } from "../ir"
+import { let_ } from "./code"
+import { shapeOf } from "./shapes"
+import { BOOL, F32, F64, I32, I64, NEVER, VOID } from "./table"
+import {
+  Value,
+  Walk,
+  argumentsAt,
+  fault,
+  isNum,
+  meeting,
+  narrowed,
+  noValue,
+  plain,
+  unbuilt,
+} from "./values"
+
+// The type a function works at: the one its arguments meet at, only a whole one of those, only a
+// float one, or the one it is written for.
+type At = "any" | "whole" | "float" | "f32" | "f64" | "i32" | "i64"
+
+// How many arguments it takes, where it works, what it gives where that is another type, and its
+// instruction over an `i32`, an `i64`, an `f32` and an `f64`: 0 for a choice.
+type NumberOp = { takes: i32, works: At, gives: i32, ops: i32[] }
+
+function opOf(name: string): NumberOp | null {
+  const of = (takes: i32, works: At, gives: i32, ops: i32[]): NumberOp => ({ takes, works, gives, ops })
+  return match name {
+    "abs" => of(1, "any", -1, [0, 0, 0x8b, 0x99])
+    "min" => of(2, "any", -1, [0, 0, 0x96, 0xa4])
+    "max" => of(2, "any", -1, [0, 0, 0x97, 0xa5])
+    "ceil" => of(1, "float", -1, [0, 0, 0x8d, 0x9b])
+    "floor" => of(1, "float", -1, [0, 0, 0x8e, 0x9c])
+    "trunc" => of(1, "float", -1, [0, 0, 0x8f, 0x9d])
+    "nearest" => of(1, "float", -1, [0, 0, 0x90, 0x9e])
+    "sqrt" => of(1, "float", -1, [0, 0, 0x91, 0x9f])
+    "copysign" => of(2, "float", -1, [0, 0, 0x98, 0xa6])
+    "clz" => of(1, "whole", -1, [0x67, 0x79])
+    "ctz" => of(1, "whole", -1, [0x68, 0x7a])
+    "popcnt" => of(1, "whole", -1, [0x69, 0x7b])
+    "divU" => of(2, "whole", -1, [0x6e, 0x80])
+    "remU" => of(2, "whole", -1, [0x70, 0x82])
+    "rotl" => of(2, "whole", -1, [0x77, 0x89])
+    "rotr" => of(2, "whole", -1, [0x78, 0x8a])
+    "ltU" => of(2, "whole", BOOL, [0x49, 0x54])
+    "gtU" => of(2, "whole", BOOL, [0x4b, 0x56])
+    "leU" => of(2, "whole", BOOL, [0x4d, 0x58])
+    "geU" => of(2, "whole", BOOL, [0x4f, 0x5a])
+    "f32bits" => of(1, "f32", I32, [0, 0, 0xbc, 0])
+    "f64bits" => of(1, "f64", I64, [0, 0, 0, 0xbd])
+    "f32fromBits" => of(1, "i32", F32, [0xbe])
+    "f64fromBits" => of(1, "i64", F64, [0, 0xbf])
+    _ => null
+  }
+}
+
+export function isNumberOp(name: string): boolean { return opOf(name) != null }
+
+// Function `name` over the arguments of `n`, after `first`, its receiver at `firstAt`, where it has
+// one.
+export function numberOp(
+  w: Walk,
+  name: string,
+  n: Call,
+  first: Value | null,
+  firstAt: i32,
+  node: i32,
+): Value {
+  const op = opOf(name)
+  if op == null {
+    return unbuilt(w, node, "the machine function `" + name + "`")
+  }
+  const vs: Value[] = []
+  const nodes: i32[] = []
+  const marks: i32[] = []
+  const lead = if first == null { 0 } else { 1 }
+  if first != null {
+    vs.push(first)
+    nodes.push(firstAt)
+    marks.push(w.b.at.length)
+  }
+  if n.callArgs.length + lead != op.takes {
+    fault(
+      w,
+      node,
+      {
+        q: "arity",
+        least: op.takes - lead,
+        most: op.takes - lead,
+        got: n.callArgs.length,
+        name,
+      },
+    )
+    return noValue()
+  }
+  for label, i in n.callArgNames {
+    if label != "" {
+      fault(w, n.callArgs[i], { q: "label", name: label })
+      return noValue()
+    }
+  }
+  for a in n.callArgs {
+    vs.push(w.run.expr(w, a, -1))
+    nodes.push(a)
+    marks.push(w.b.at.length)
+  }
+  const wrong = w.faults.length
+  for v, i in vs {
+    const other = if op.works == "whole" { I32 } else { F64 }
+    if v.ty == VOID { fault(w, nodes[i], { q: "novalue" }) }
+    if v.ty != VOID && v.ty != NEVER && !isNum(shapeOf(w.ts, v.ty)) {
+      fault(w, nodes[i], { q: "expected", to: other, from: v.ty, name: "" })
+    }
+  }
+  if w.faults.length > wrong || vs.some((v) => v.ty == NEVER) {
+    return noValue()
+  }
+  const met = if vs.length == 1 { shapeOf(w.ts, vs[0].ty) } else { meeting(w, vs[0], vs[1]) }
+  if met == NEVER {
+    if !narrowed(w, vs[0]) && !narrowed(w, vs[1]) {
+      fault(w, node, { q: "mixed", left: vs[0].ty, right: vs[1].ty, op: name })
+    }
+    return noValue()
+  }
+  const at = widthOf(op.works, met)
+  const to = vs.map((_v) => at)
+  // Where they meet at a type, each is an operand and says nothing of what a `let` holds (T9.5).
+  const args = argumentsAt(
+    w,
+    nodes,
+    if at == met && op.takes > 1 { to.map((_t) => -1) } else { to },
+    to,
+    vs,
+    marks,
+  )
+  const code = op.ops[NUMBERS.indexOf(at)]
+  const sel: NumIntrSel = if code != 0 { "op" } else if name == "abs" { "abs" } else if name == "min" { "min" } else { "max" }
+  const ty = if op.gives < 0 { at } else { op.gives }
+  return plain(
+    ty,
+    let_(
+      w.b,
+      ty,
+      {
+        nxArgs: args,
+        nxOp: code,
+        nxSel: sel,
+        nxPrim: PRIMS[NUMBERS.indexOf(at)],
+      },
+    ),
+  )
+}
+
+const NUMBERS = [I32, I64, F32, F64]
+const PRIMS = ["i32", "i64", "f32", "f64"]
+
+// The type that a function for `at` works at over arguments that meet at `met`.
+function widthOf(at: At, met: i32): i32 {
+  const float = met == F32 || met == F64
+  return match at {
+    "any" => met
+    "whole" => if float { I32 } else { met }
+    "float" => if float { met } else { F64 }
+    "f32" => F32
+    "f64" => F64
+    "i32" => I32
+    "i64" => I64
+  }
+}

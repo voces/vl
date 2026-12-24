@@ -23,8 +23,9 @@ import { BOOL } from "./table"
 
 export type CodeVar = { ty: i32, role: VarKind, slot: i32 }
 
-// `calls` are the functions called: an `RCall`'s callee is an index into it. `ats` gives each
-// statement the token it comes from.
+// `calls` are the functions called: an `RCall`'s callee is an index into it. `globals` are the
+// variables of modules, and a read's or a write's `Sym` is one into that. `ats` gives each statement
+// the token it comes from.
 export type Code = {
   stmts: IrNode[],
   ats: i32[],
@@ -34,7 +35,11 @@ export type Code = {
   result: i32,
   body: i32[],
   calls: Callee[],
+  globals: Global[],
 }
+
+// A module's variable as code names it, by the key of its cell.
+export type Global = { key: string, ty: i32 }
 
 // A function as a call names it: `key` is an instance's name, or a host function's with `host`.
 export type Callee = {
@@ -54,6 +59,7 @@ export function newCode(result: i32): Code {
     result,
     body: [],
     calls: [],
+    globals: [],
   }
 }
 
@@ -158,6 +164,7 @@ export function let_(b: Builder, ty: i32, r: Rhs): Opnd {
 // Copies `o` into a variable at place `k` of the body, before the statements there.
 export function stageAt(b: Builder, ty: i32, o: Opnd, k: i32): Opnd {
   const t = joinVar(b, ty)
+  if b.ended != null { return ovOf(t) }
   b.code.stmts.push({ asDst: t, asSrc: o })
   b.code.ats.push(b.tok)
   const id = b.code.stmts.length - 1
@@ -253,6 +260,26 @@ function returning(b: Builder, body: i32[], out: i32): i32[] {
   b.at = body.slice(0, body.length - 1)
   giveValue(b, o)
   return closeBody(b, outer)
+}
+
+function globalAt(b: Builder, key: string, ty: i32): i32 {
+  for g, i in b.code.globals {
+    if g.key == key { return i }
+  }
+  b.code.globals.push({ key, ty })
+  return b.code.globals.length - 1
+}
+
+export function readGlobal(b: Builder, key: string, ty: i32): Opnd {
+  return let_(
+    b,
+    ty,
+    { ggSym: globalAt(b, key, ty), ggNonNull: false, ggNn: -1 },
+  )
+}
+
+export function writeGlobal(b: Builder, key: string, ty: i32, o: Opnd) {
+  stmt(b, { gsSym: globalAt(b, key, ty), gsSrc: o })
 }
 
 export function branch(b: Builder, label: i32) {

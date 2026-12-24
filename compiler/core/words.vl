@@ -8,6 +8,7 @@ import {
   AskedBreak,
   AskedCount,
   AskedFit,
+  AskedGrant,
   AskedName,
   AskedPair,
   AskedPart,
@@ -15,7 +16,7 @@ import {
   AskedType,
 } from "./asked"
 import { tokOf } from "./record"
-import { Types, intText } from "./table"
+import { F32, F64, I32, I64, Types, intText } from "./table"
 import { showType } from "./shapes"
 
 export function words(ts: Types, a: Asked): string {
@@ -29,6 +30,7 @@ export function words(ts: Types, a: Asked): string {
   }
   if a is AskedCount { return ofCount(a) }
   if a is AskedBound { return ofBound(ts, a) }
+  if a is AskedGrant { return ofGrant(a) }
   return ofBreak(ts, a)
 }
 
@@ -58,7 +60,7 @@ function ofName(a: AskedName): string {
     "operator name" => "operator `"
       + a.name
       + "` can never dispatch: it needs an object on its left and a declaration at the top level"
-    "annotation" => a.name
+    "annotation" | "cast" => a.name
     "unsettled" => "compiler bug: the types of '" + a.name + "' do not settle"
     "endless" => "cannot infer a return type for '" + a.name + "' — annotate a return type"
   }
@@ -145,17 +147,31 @@ function ofPart(a: AskedPart, on: string): string {
 
 function ofFit(a: AskedFit, to: string, from: string): string {
   return match a.q {
-    "expected" => (if a.name == "" { "" } else { a.name + ": " })
+    "expected" | "closed" => (if a.name == "" { "" } else { a.name + ": " })
       + "expected "
       + to
       + ", got "
       + from
+      + castHint(a.to, a.from)
     "narrow" => "this writes a value of type "
       + from
       + (if a.name == "" { " to an element, and the list itself holds " } else { " to `" + a.name + "`, and the record itself holds " })
       + to
       + " there"
   }
+}
+
+// The cast that a refused number needs, where the wanted type holds fewer numbers.
+function castHint(to: i32, from: i32): string {
+  const loses = from == F64 && (to == F32 || to == I32 || to == I64)
+    || from == F32 && (to == I32 || to == I64)
+    || from == I64 && to == I32
+  if !loses { return "" }
+  if to == F32 { return " — the conversion loses digits, so write `… as f32`" }
+  const name = if to == I32 { "i32" } else { "i64" }
+  return " — not every value fits, so write `… as! "
+    + name
+    + "`, which stops the program where one does not"
 }
 
 function ofPair(a: AskedPair, left: string, right: string): string {
@@ -203,15 +219,48 @@ function ofBound(ts: Types, a: AskedBound): string {
   return showType(ts, a.on) + " does not satisfy its bound: " + lacks
 }
 
+function ofGrant(a: AskedGrant): string {
+  const all = a.grants.map(
+    (g) => "`" + g.name + (if g.method { "()`" } else { "`" }),
+  )
+  return "no `"
+    + a.name
+    + "` on `"
+    + a.param
+    + "` — its bound grants "
+    + (if all.length == 0 { "nothing" } else { all.join(", ") })
+}
+
 function ofBreak(ts: Types, a: AskedBreak): string {
-  return "a "
-    + showType(ts, a.slot)
-    + " held here may be the "
-    + showType(ts, a.own)
-    + " that line "
-    + intText(tokLine(tokOf(a.by)))
-    + " puts in one, and a value of type "
-    + showType(ts, a.from)
-    + " would break "
-    + (if a.name == "" { "its elements" } else { "its `" + a.name + "`" })
+  const from = "a value of type " + showType(ts, a.from)
+  const slot = showType(ts, a.slot)
+  const own = showType(ts, a.own)
+  const part = if a.name == "" { "its elements" } else { "its `" + a.name + "`" }
+  return match a.q {
+    "breaks" => "a "
+      + slot
+      + " held here may be the "
+      + own
+      + (if a.by < 0 { " that an import" } else { " that line " + intText(tokLine(tokOf(a.by))) })
+      + " puts in one, and "
+      + from
+      + " would break "
+      + part
+    "breaks put" => "an import writes "
+      + from
+      + " to a "
+      + slot
+      + ", which may be this "
+      + own
+      + ", and would break "
+      + part
+    "breaks import" => from
+      + " that this import writes to a "
+      + slot
+      + " would break "
+      + part
+      + " where that is the "
+      + own
+      + " that another import puts in one"
+  }
 }

@@ -2,8 +2,8 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-containers`
 
-**Status:** partial. Lists, small-integer lists, records, maps and sets of one module: literals, spreads,
-`+`, rest parameters, reads, writes, walks, `===` and the methods of each. Every other operation is
+**Status:** partial. Lists, small-integer lists, records, maps and sets: literals, spreads, `+`, rest
+parameters, reads, writes, walks, `===` and the methods of each. Every other operation is
 refused by name.
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type:
@@ -44,7 +44,9 @@ a slot of `K` gives" once two meet (`compiler/core/values.vl:oneOf`).
   at a narrower type takes only a value of that very type.
 - Where the receiver came out of a slot, other values may be in slots of that type. The walk logs the
   write (`Instance.writes`), and `compiler/core/writes.vl:brokenWrites` asks `brokenBy` about each once
-  all logs are closed.
+  all logs are closed. Each module is judged by its own logs and those of its imports, so an unrelated
+  module changes nothing. The fault is at the write, or at the put where an import writes, or at the
+  import where one import writes what another puts.
 
 **Several layouts.** A slot that is given records of several types is one plain reference. After the
 walk, `compiler/core/unit.vl` finds every read, write, index, length and `push` on such a value and
@@ -116,8 +118,8 @@ the same program without those fields.
 
 ## Gaps
 
-- One module. `brokenBy` is asked of the whole program's logs, which is right only while it is one
-  module: with more, each is judged by its own log and those it imports.
+- Slots are told apart by their type's shape, so a write in one list counts for the records of every list of
+  that shape that the module or its imports fill.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
 - A map whose keys are records of several layouts is refused, and so is `m[k] += v`.
 - Lists of several types, equality and a value that may be null are refused.

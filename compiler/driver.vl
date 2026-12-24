@@ -231,7 +231,7 @@ import {
   abiResultKind,
   abiScalarKeys,
 } from "./emit_abi_kind"
-import { cpsToUtf8 } from "./emit_base"
+import { cpsToUtf8 } from "./strutil"
 import { topLetScalarOf } from "./check_nj_join"
 import {
   elabErrorCount,
@@ -261,8 +261,6 @@ import {
   wULEB,
 } from "./emit_bytes"
 import {
-  W,
-  emitErr,
   emitErrAt,
   emitErrCursorAt,
   emitFnSpanEnd,
@@ -272,35 +270,38 @@ import {
   emitFnSpanStart,
   emitFnSpanTag,
   fnDispNames,
-  fnStmts,
-  gEmitNames,
-  gEmitSrcMap,
-  globalStmts,
   isATy,
-  isLTy,
   isMapTy,
   isMkArrTy,
-  isMkListTy,
-  isSBackTy,
   isSTy,
   memUsed,
-  pkRowOfBack,
-  pkRowOfWrap,
   reExpName,
   reExpTarget,
-  rlBackIdx,
   rlElemName,
-  rlWrapIdx,
   sDeclared,
-  sHeapIdx,
   sIsRefRow,
   sNames,
-  uBoxIdx,
-  uDeclared,
   uVarRow,
   uVariants,
   variantHeap,
 } from "./emit_state"
+import { W } from "./gen_state"
+import { gEmitNames, gEmitSrcMap } from "./gen_state"
+import {
+  emitErr,
+  fnStmts,
+  globalStmts,
+  isLTy,
+  isMkListTy,
+  isSBackTy,
+  pkRowOfBack,
+  pkRowOfWrap,
+  rlBackIdx,
+  rlWrapIdx,
+  sHeapIdx,
+  uBoxIdx,
+  uDeclared,
+} from "./gen_state"
 import { monoOrigNodeOfSlot } from "./mono_orig"
 import { typeOrderOldOf } from "./emit_type_order"
 
@@ -761,8 +762,8 @@ function modCacheLookup(key: string, src: string): ModFile | null {
   return null
 }
 
-// Lexes the entry for another pipeline: a program's first module, or the one source.
-export function vcLoadEntry() {
+// Lexes the entry: a program's first module, or the one source.
+function vcLoadEntry() {
   vcLoadToksEntry(if modKeys.length > 0 { modSrcs[0] } else { vcSource() })
 }
 
@@ -1261,6 +1262,54 @@ export function setOptimized(on: i32): i32 {
 type OtherBuild = (emit: boolean) => i32
 let otherBuild: OtherBuild | null = null
 export function setOtherBuild(build: OtherBuild) { otherBuild = build }
+
+// A parsed module: its `Program`, and by the module that declares it each name it imports or exports.
+export type Declared = { local: string, key: string, name: string }
+export type ParsedModule = {
+  key: string,
+  root: i32,
+  imports: Declared[],
+  exports: Declared[],
+}
+
+// The program's modules, each after those it imports: none where the graph is wrong, which leaves its
+// diagnostics.
+export function parsedModules(): ParsedModule[] {
+  if modKeys.length == 0 {
+    vcLoadEntry()
+    return [{ key: "entry", root: parseProgram(), imports: [], exports: [] }]
+  }
+  homeOn = true
+  for r in imps {
+    if !impWritten(r) && modIndexOfKey(r.key) < 0 { homeOn = false }
+  }
+  if modOrderGraph() != 0 { return [] }
+  const roots = modParseAll()
+  const out: ParsedModule[] = []
+  for root, o in roots {
+    const m = modOrder[o]
+    if modKeys[m] == INTR_KEY { continue }
+    const named = (local: string, d: i32, name: string): Declared => {
+      const from = modExportOrigin(d, name)
+      return { local, key: modKeys[from.oMod], name: from.oName }
+    }
+    const imports: Declared[] = []
+    for r in imps {
+      if r.mod == m && r.name != "" && impWritten(r) {
+        imports.push(named(r.local, modIndexOfKey(r.key), r.name))
+      }
+    }
+    const exports: Declared[] = []
+    for x in exps {
+      if x.mod == m { exports.push(named(x.name, m, x.name)) }
+    }
+    for x in reExps {
+      if x.mod == m { exports.push(named(x.name, m, x.name)) }
+    }
+    out.push({ key: modKeys[m], root, imports, exports })
+  }
+  return out
+}
 
 // Reports a type error of the other build's: at token `tok`, or at `node` where it names none.
 export function reportWrong(text: string, node: i32, tok: i32) {

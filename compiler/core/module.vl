@@ -1,8 +1,11 @@
-// The walk of one module: its declarations, its top level, and each function that a call asked for.
+// The walk of a program: each module's declarations and top level, and each function that a call
+// asked for.
 
-import { Fault, faultAt } from "./asked"
+import { Fault, Spot, faultAt } from "./asked"
+import { newKeptCode } from "./kept"
 import {
   FuncDecl,
+  ImportDecl,
   LetDecl,
   Node,
   P,
@@ -12,19 +15,28 @@ import {
   declBoundOf,
   declGpParamsOf,
   fnTpBoundOf,
+  i32ToStr,
   nodeAt,
 } from "../ast"
-import { parseProgram } from "../parser"
 import {
+  Import,
   Instance,
   Instances,
   Module,
+  SETTLED,
+  Signature,
+  Source,
+  again,
+  calledFrom,
   faultsOf,
+  forget,
+  holdNames,
   instanceOf,
   newModule,
   startOf,
 } from "./record"
-import { newSolve, settle } from "./solve"
+import { startsWith } from "std:str"
+import { newSolve, settle, unsettled } from "./solve"
 import {
   BOOL,
   F32,
@@ -39,42 +51,288 @@ import {
 } from "./table"
 import { armType, expr } from "./exprs"
 import { statement, walkInstance } from "./stmts"
-import { answerOf } from "./tops"
 import { signatureAt } from "./generics"
+import { faceOf, reuse, reuseModule } from "./reuse"
+import { answerOf, cellBinding, constantCell, keyOf, takes } from "./tops"
 import { listOf } from "./types"
 import { typeOfDecl } from "./annotations"
 import { Run, newWalk } from "./values"
 
-// A module, the instance that is its top level, and every fault in it.
-export type Walked = { m: Module, start: Instance, faults: Fault[] }
+// The instances that are the modules' top levels, in the order they run, and every fault.
+export type Walked = { starts: Instance[], faults: Fault[] }
 
-export function newRun(ts: Types): Run {
+// A build that may take what stands of `before`, whose table of types it then shares.
+export function newRun(ts: Types, before: Run | null): Run {
+  if before != null { ts.editions += 1 }
   const all: Instances = { list: [], byKey: Map(), walked: 0 }
   const run: Run = {
     ts,
     all,
+    modules: Map(),
+    cells: Map(),
+    open: "",
+    stale: false,
     solve: newSolve(ts),
     opens: Map(),
     statement,
     expr,
     meet: armType,
     walk: (_i) => {},
+    before,
+    kept: if before == null { newKeptCode() } else { before.kept },
+    edition: if before == null { 0 } else { ts.editions },
+    walked: Map(),
   }
-  run.walk = (i) => { walkInstance(run, i) }
+  run.walk = (i) => {
+    // Once, before its first round: a later round goes on from what the first one learned.
+    if !i.tried {
+      i.tried = true
+      if reuse(run, i) { return }
+    }
+    // One that is new is the work of the module that asked for it.
+    if run.open != "" && !run.walked.has(i.home.key) {
+      run.walked[run.open] = true
+    }
+    walkInstance(run, i)
+  }
   return run
 }
 
-// Walks the module whose tokens the parser holds: its top level, then each function that a call
-// asked for.
-export function walkModule(run: Run, key: string): Walked {
-  const root = parseProgram()
-  const m = newModule(key, root)
-  const start = startOf(m)
-  if root < 0 || root >= P.nodes.length { return { m, start, faults: [] } }
-  const p = nodeAt(root)
-  if P.diags.length > 0 || !(p is Program) { return { m, start, faults: [] } }
-  for s in p.progStmts { declareTop(m, s) }
-  for _name, d in m.names.decls {
+// Walks the modules of a program, each after those it imports. What gives a variable its type is in
+// its own module, so the types of a module's variables are settled before the next one.
+export function walkProgram(run: Run, sources: Source[]): Walked {
+  const modules = sources.map((s) => declared(run, s))
+  for m in modules { holdValues(m) }
+  const starts: {[string]: Instance} = Map()
+  const asked: Instance[] = []
+  const guessed: Instance[][] = []
+  const ungranted: Fault[] = []
+  for m in modules {
+    const start = startOf(m)
+    const own = settleModule(run, m, start)
+    if !isStd(m) || runs(m) { starts[m.key] = start }
+    for i in own { asked.push(i) }
+  }
+  // One of std's that only declares starts where something uses its variables.
+  for k in modules.length - 1 to 0 step -1 {
+    const m = modules[k]
+    if starts.has(m.key) || m.cells.length == 0 { continue }
+    const start = startOf(m)
+    m.start = start
+    run.walk(start)
+    start.at = SETTLED
+    walkAsked(run)
+    starts[m.key] = start
+  }
+  // After every module, since a later one may call a function that its own doesn't.
+  const called: {[i32]: boolean} = Map()
+  noteCalled(
+    run,
+    called,
+    modules.map((m) => m.start ?? startOf(m)).concat(asked),
+  )
+  for m in modules {
+    if !isStd(m) { guessRest(run, m, guessed, called, ungranted) }
+  }
+  const inOrder: Instance[] = []
+  for m in modules {
+    const i = starts[m.key]
+    if i != null { inOrder.push(i) }
+  }
+  return {
+    starts: inOrder,
+    faults: faultsOf(run.ts, run.all, modules, inOrder.concat(asked), guessed).concat(
+      ungranted,
+    ),
+  }
+}
+
+// Walks `start`, the top level of `m`, and what `m` calls, again until its variables keep their types.
+// Gives the functions of `m` that are walked though nothing calls them.
+function settleModule(run: Run, m: Module, start: Instance): Instance[] {
+  if isStd(m) && !runs(m) { return [] }
+  const before = run.all.list.length
+  run.open = m.key
+  m.start = start
+  const kept = reuseModule(run, m, start, before)
+  if kept != null {
+    walkAsked(run)
+    madeBy(run, m, before, kept)
+    return kept
+  }
+  run.walked[m.key] = true
+  let rounds = 0
+  let own: Instance[] = []
+  while true {
+    run.stale = false
+    for c in m.cells { again(c) }
+    walkInstance(run, start)
+    walkAsked(run)
+    own = if isStd(m) { [] } else { walkRest(run, m) }
+    if !run.stale { break }
+    rounds += 1
+    // Each round gives a variable another type, and none takes more than four.
+    if rounds > 4 * m.cells.length + 4 {
+      start.faults.push(unsettled(start))
+      break
+    }
+    keepAsks(run, m, start, before)
+    forget(run.all, before)
+  }
+  madeBy(run, m, before, own)
+  return own
+}
+
+// Notes for `start` what the functions of `m` since the first `count` instances asked of other
+// modules: the types that this round gave the variables rest on it.
+function keepAsks(run: Run, m: Module, start: Instance, count: i32) {
+  for k in count until run.all.list.length {
+    const i = run.all.list[k]
+    if i.home.key != m.key { continue }
+    for key, q in i.asks {
+      if start.asks[key] == null { start.asks[key] = q }
+    }
+  }
+}
+
+// Closes `m`: its variables keep their types, and every instance made of it after the first
+// `count` is its own.
+function madeBy(run: Run, m: Module, count: i32, asked: Instance[]) {
+  run.open = ""
+  const start = m.start
+  if start == null { return }
+  start.at = SETTLED
+  m.asked = asked
+  for k in count until run.all.list.length {
+    const i = run.all.list[k]
+    if i.home.key == m.key { m.made.push(i) }
+  }
+  checkOrder(run, m, start)
+  checkDefaults(run, m, start)
+}
+
+// Refuses a default of a function of `m` that is a `const` of another type, known only when the
+// program runs.
+function checkDefaults(run: Run, m: Module, start: Instance) {
+  const w = newWalk(run, start)
+  eachFunction(run, m, (sig, _at, _node) => {
+    for d, p in sig.defaults {
+      const c = if d < 0 { null } else { constantCell(w, m, d) }
+      const cell = if c == null { null } else { c.cell }
+      if c == null || cell == null { continue }
+      cellBinding(w, c, cell)
+      if takes(w, cell, sig.params[p]) { continue }
+      m.faults.push(
+        {
+          asked: { q: "expected", to: sig.params[p], from: cell.result, name: "" },
+          at: { node: d, tok: -1 },
+        },
+      )
+    }
+  })
+}
+
+// Refuses a start that reads a variable which may have no value yet, or calls what does.
+function checkOrder(run: Run, m: Module, start: Instance) {
+  // The variables above whose declaration the start still is, and by its key, each as `unset` names it.
+  const late: {[string]: boolean} = Map()
+  const slots: {[string]: i32} = Map()
+  // The variables that the modules before it left with no value.
+  const left: {[string]: boolean} = Map()
+  for _key, b in run.modules {
+    for key in b.left.keys() { left[key] = true }
+  }
+  for c in m.cells {
+    late[c.key] = true
+    slots[c.key] = -2 - c.decl
+  }
+  for _name, a in m.answers {
+    const k = a.known
+    if k != null && k.tree == null { late[keyOf(a)] = true }
+  }
+  let seen: {[string]: boolean} = Map()
+  let unset: i32[] = []
+  for e in start.events {
+    if e.does == "write" || e.does == "declare" { late.delete(e.key) }
+    if e.does == "end" {
+      for c in m.cells {
+        if e.unset.includes(-2 - c.decl) { m.left[c.key] = true }
+      }
+    }
+    if e.does == "read" && (left.has(e.key) || late.has(e.key)) {
+      m.faults.push(tooEarly(e.node))
+      return
+    }
+    if e.does != "call" || late.length + e.unset.length + left.length == 0 {
+      continue
+    }
+    // A value given in an arm that ends is no value after it.
+    if e.unset !== unset {
+      unset = e.unset
+      seen = Map()
+    }
+    const todo = [e.key]
+    while todo.length > 0 {
+      const key = todo.pop() ?? ""
+      const at = run.all.byKey[key]
+      if at == null || seen.has(key) { continue }
+      seen[key] = true
+      for x in run.all.list[at].events {
+        if x.does == "call" { todo.push(x.key) }
+        const early = late.has(x.key)
+        if (x.does == "read" || x.does == "write") && early
+          || x.does == "read"
+            && (left.has(x.key) || unset.includes(slots[x.key] ?? 0)) {
+          m.faults.push(tooEarly(e.node))
+          return
+        }
+      }
+    }
+  }
+}
+
+function tooEarly(node: i32): Fault {
+  return faultAt(
+    node,
+    { q: "unbuilt", name: "a use of a variable before its value" },
+  )
+}
+
+// Whether `m` is one of std's, which a program compiles only what it uses of.
+function isStd(m: Module): boolean { return startsWith(m.key, "std:") }
+
+// Whether the top level of `m` does more than declare.
+function runs(m: Module): boolean {
+  return statementsOf(m).some((s) => {
+    const n = nodeAt(s)
+    return !(n is LetDecl || n is ImportDecl) && declaredName(n) == ""
+  })
+}
+
+// Module `s` with its names declared and its types read.
+function declared(run: Run, s: Source): Module {
+  const m = newModule(s)
+  run.modules[s.key] = m
+  for x in s.imports {
+    const home = run.modules[x.key]
+    const d = if home == null { null } else { home.names.decls[x.name] }
+    if d != null { m.names.decls[x.local] = d }
+  }
+  checkImports(run, m, s)
+  m.face = faceOf(run, m)
+  const had = if run.before == null { null } else { run.before.modules[s.key] }
+  if had != null && had.face == m.face { m.edition = had.edition }
+  else if run.edition > 0 { m.edition = "@" + i32ToStr(run.edition) }
+  // What another module may read is held whether one does or not: a record rests on no importer.
+  for x in s.exports {
+    if x.key == s.key { m.held[x.name] = true }
+  }
+  for at in statementsOf(m) {
+    declareTop(m, at)
+    holdNames(m, at, false)
+  }
+  for name, d in m.names.decls {
+    if m.imports.has(name) { continue }
     // A bound with a method in it is no type.
     if declBoundOf(d.declAt) >= 0 { continue }
     const problems: Problem[] = []
@@ -88,48 +346,197 @@ export function walkModule(run: Run, key: string): Walked {
       m.faults.push(faultAt(d.declAt, { q: "annotation", name: w.text }))
     }
   }
-  walkInstance(run, start)
-  walkAsked(run)
-  // A function that nothing calls is checked at the types it is written with, and at each of
-  // `GUESSES` for those it leaves out.
-  const asked: Instance[] = []
-  const guessed: Instance[][] = []
+  return m
+}
+
+// Refuses a name that `s` imports twice, from two declarations, one that its module declares several
+// functions of, and one kept for the compiler.
+function checkImports(run: Run, m: Module, s: Source) {
+  const first: {[string]: Import} = Map()
+  if !isStd(m) {
+    for x in s.imports.concat(s.exports) {
+      const home = run.modules[x.key]
+      const found = home == null
+        || home === m
+        || home.tops.has(x.name)
+        || home.names.decls.has(x.name)
+      const what = if isReserved(x.local) { RESERVED } else if found { "" } else { "a name that several functions of a module share" }
+      if what == "" { continue }
+      const at = importOf(m, x.local)
+      m.faults.push(
+        {
+          asked: { q: "unbuilt", name: what },
+          at: { node: if at.node < 0 { m.root } else { at.node }, tok: at.tok },
+        },
+      )
+      return
+    }
+  }
+  for x in s.imports {
+    const had = first[x.local]
+    first[x.local] = x
+    if had == null || had.key == x.key && had.name == x.name { continue }
+    const both = isFunction(run, had) && isFunction(run, x)
+    const at = importOf(m, x.local)
+    m.faults.push(
+      {
+        asked: if both { { q: "unbuilt", name: "functions of one name from two modules" } } else { { q: "redeclared", name: x.local } },
+        at,
+      },
+    )
+  }
+}
+
+const RESERVED = "a name kept for the compiler"
+
+// Whether `name` is spelled as the compiler's own functions are.
+function isReserved(name: string): boolean {
+  return name.length > 4
+    && startsWith(name, "__")
+    && name.slice(name.length - 2, name.length) == "__"
+}
+
+function isFunction(run: Run, x: Import): boolean {
+  const home = run.modules[x.key]
+  const d = if home == null { null } else { home.tops[x.name] }
+  return d != null && nodeAt(d) is FuncDecl
+}
+
+// The last import of `m` that names `local`, and the name's token.
+function importOf(m: Module, local: string): Spot {
+  const out = { node: -1, tok: -1 }
+  for at in statementsOf(m) {
+    const n = nodeAt(at)
+    if !(n is ImportDecl) { continue }
+    const k = n.impLocals.indexOf(local)
+    if k >= 0 {
+      out.node = at
+      out.tok = n.impNameToks[k]
+    }
+  }
+  return out
+}
+
+// Holds each name in the value of a held variable, whose cell reads it.
+function holdValues(m: Module) {
+  const todo = m.held.keys()
+  let k = 0
+  while k < todo.length {
+    const d = if m.tops.has(todo[k]) { nodeAt(m.tops[todo[k]] ?? 0) } else { null }
+    k += 1
+    if !(d is LetDecl) || d.letInit < 0 { continue }
+    const before = m.held.length
+    holdNames(m, d.letInit, true)
+    const now = m.held.keys()
+    for i in before until now.length { todo.push(now[i]) }
+  }
+}
+
+function statementsOf(m: Module): i32[] {
+  if m.root < 0 || m.root >= P.nodes.length { return [] }
+  const p = nodeAt(m.root)
+  return if p is Program { p.progStmts } else { [] }
+}
+
+// Walks the functions of `m` whose parameters' types are all written, and gives them.
+function walkRest(run: Run, m: Module): Instance[] {
+  const out: Instance[] = []
+  const loose = m.cells.some((c) => c.open && !isFixed(c.decl))
+  eachFunction(run, m, (sig, at, node) => {
+    // What a function stores whatever it is called with counts for the variables too.
+    const whole = isWhole(sig)
+    if !whole && (!loose || hasBound(node)) { return }
+    const i = at(NEVER)
+    if whole { out.push(i) }
+    walkAsked(run)
+  })
+  return out
+}
+
+function isFixed(decl: i32): boolean {
+  const d = nodeAt(decl)
+  return d is LetDecl && d.letKw == "const"
+}
+
+// Walks each function of `m` that nothing calls, and whose parameters' types are not all written, at
+// each of `GUESSES` for those, into `guessed`. The module's variables have their types by then, so a
+// guess gives none. A function with a bound is walked at its own type parameters, whose values have what the
+// bounds name: what else it reads of them goes into `ungranted`.
+function guessRest(
+  run: Run,
+  m: Module,
+  guessed: Instance[][],
+  called: {[i32]: boolean},
+  ungranted: Fault[],
+) {
+  eachFunction(run, m, (sig, at, node) => {
+    if hasBound(node) {
+      const i = at(UNASKED)
+      walkAsked(run)
+      ungranted.push(...i.faults.filter((f) => f.asked.q == "not granted"))
+      return
+    }
+    if called.has(node) || isWhole(sig) { return }
+    const tries = GUESSES.concat([listOf(run.ts, I32, false)]).map(at)
+    guessed.push(tries)
+    walkAsked(run)
+    noteCalled(run, called, tries)
+  })
+}
+
+// Whether the types that `sig` writes are all that a walk of its function needs.
+function isWhole(sig: Signature): boolean {
+  return sig.holes == null && sig.params.every((t) => t >= 0)
+}
+
+// Whether a type parameter of function `node` has a bound.
+function hasBound(node: i32): boolean {
+  const d = nodeAt(node)
+  return d is FuncDecl
+    && d.fnTyParams
+    .mapIndexed((_n, k) => fnTpBoundOf(node, k))
+    .some((b) => b >= 0)
+}
+
+// Notes the functions of `from`, and those that they call.
+function noteCalled(run: Run, called: {[i32]: boolean}, from: Instance[]) {
+  for i in calledFrom(run.all, from) { called[i.decl] = true }
+}
+
+// Calls `visit` with each function that `m` declares: its written types, what asks for it with another
+// type in place of each unwritten one, and its node. At `UNASKED` its type parameters stand for themselves.
+function eachFunction(
+  run: Run,
+  m: Module,
+  visit: (sig: Signature, at: (g: i32) => Instance, node: i32) => void,
+) {
   const w = newWalk(run, startOf(m))
-  for s in p.progStmts {
+  for s in statementsOf(m) {
     const d = nodeAt(s)
     if !(d is FuncDecl) || m.tops[d.fnName] != s { continue }
     const sig = answerOf(w, m, d.fnName).sig
     if sig == null { continue }
-    const holes = sig.params.some((t) => t < 0) || sig.holes != null
-    if holes && run.all.list.some((i) => i.decl == s) { continue }
-    // A bound says what its body may do, and none of the guesses has that.
-    if d.fnTyParams.some((n) => fnTpBoundOf(s, d.fnTyParams.indexOf(n)) >= 0) {
-      continue
-    }
     const at = (g: i32) => {
-      const args = d.fnTyParams.map((_n) => g)
-      const own = if args.length == 0 { sig } else { signatureAt(w, answerOf(w, m, d.fnName), args, s) ?? sig }
+      const h = if g == UNASKED { sig.holes } else { null }
+      const args = if h == null { d.fnTyParams.map((_n) => g) } else { h.types }
+      const own = if args.length == 0 || h != null { sig } else { signatureAt(w, answerOf(w, m, d.fnName), args, s) ?? sig }
       return instanceOf(
         run.ts,
         run.all,
         m,
         d.fnName,
         s,
-        own.params.map((t) => if t < 0 { g } else { t }),
+        own.params.map(
+          (t) => if t >= 0 { t } else if g == UNASKED { NEVER } else { g },
+        ),
         args,
         own.result,
         -1,
         false,
       )
     }
-    if holes {
-      guessed.push(GUESSES.concat([listOf(run.ts, I32, false)]).map(at))
-    } else {
-      asked.push(at(NEVER))
-    }
-    walkAsked(run)
+    visit(sig, at, s)
   }
-  return { m, start, faults: faultsOf(run.all, m, start, asked, guessed) }
 }
 
 // Every operator and every number type refuses one of these, beside a list.
@@ -153,15 +560,19 @@ function declareTop(m: Module, node: i32) {
   if isType {
     const params = declGpParamsOf(node)
     if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
+    if m.imports.has(name) {
+      m.faults.push(faultAt(node, { q: "redeclared", name }))
+      return
+    }
     m.names.decls[name] = {
-      key: m.key + "#" + name,
+      key: m.key + m.edition + "#" + name,
       declAt: node,
       params,
       names: m.names,
     }
     return
   }
-  const again = n is FuncDecl && m.tops.has(name)
+  const again = m.imports.has(name) || n is FuncDecl && m.tops.has(name)
   if again {
     m.faults.push(faultAt(node, { q: "redeclared", name }))
     return

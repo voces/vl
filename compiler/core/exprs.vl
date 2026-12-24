@@ -45,12 +45,13 @@ import {
   UnionDecl,
   WhileStmt,
   nodeAt,
+  nodeChildren,
   nodeTokOf,
 } from "../ast"
+import { grantOf } from "./generics"
 import { OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
   Tree,
-  aloneType,
   constAt,
   countTree,
   isRun,
@@ -73,8 +74,8 @@ import {
   VOID,
   intText,
 } from "./table"
-import { commonNumber, split } from "./joins"
-import { shapeOf } from "./shapes"
+import { split } from "./joins"
+import { same, shapeOf } from "./shapes"
 import {
   Binding,
   Maybe,
@@ -85,17 +86,21 @@ import {
   badConstant,
   bare,
   bindingOf,
+  canChange,
   constant,
   deliverTo,
   dropped,
+  event,
   fault,
   found,
   held,
+  holderOf,
   isBool,
   isNum,
   isTemp,
   lasting,
   mayBeNull,
+  meeting,
   meets,
   narrowed,
   noValue,
@@ -104,14 +109,18 @@ import {
   operand,
   placed,
   plain,
+  raise,
+  readOf,
   replaced,
   rise,
   scoped,
   shifted,
+  storeShared,
   unbuilt,
   widen,
+  widerOf,
 } from "./values"
-import { answerOf, topConst } from "./tops"
+import { answerOf, cellBinding, isAbove, topConst } from "./tops"
 import {
   isKeyed,
   listField,
@@ -140,6 +149,7 @@ import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { callOf } from "./calls"
+import { castOf } from "./casts"
 import {
   character,
   compared,
@@ -174,7 +184,7 @@ export function expr(w: Walk, node: i32, want: i32): Value {
     ArrayLit => listLiteral(w, n, node, want, armType)
     Spread => unbuilt(w, node, "a spread")
     IsExpr | MatchExpr => unbuilt(w, node, "a type test")
-    AsExpr => unbuilt(w, node, "a cast")
+    AsExpr => castOf(w, n, node)
     FuncDecl => unbuilt(w, node, "a function value")
     WhileStmt | Block => unbuilt(w, node, "a block's value")
     ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | ShapeForm | UnionDecl => unbuilt(w, node, "this construct")
@@ -184,12 +194,10 @@ export function expr(w: Walk, node: i32, want: i32): Value {
 // The operand of an expression that must be a `boolean`; `what` names its place in a message.
 export function condition(w: Walk, node: i32, what: string): Opnd {
   const v = expr(w, node, BOOL)
-  const o = operand(w, v, node)
-  if v.ty == NEVER { return imm(BOOL, 0) }
-  if !isBool(w, v.ty) {
+  if v.ty != NEVER && !isBool(w, v.ty) {
     fault(w, node, { q: "condition", on: v.ty, name: what })
   }
-  return o
+  return if isBool(w, v.ty) { operand(w, v, node) } else { imm(BOOL, 0) }
 }
 
 // ── names ───────────────────────────────────────────────────────────────────
@@ -197,62 +205,59 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
 function readName(w: Walk, n: Ident, node: i32): Value {
   const b = bindingOf(w, n.identName)
   if b == null { return topConst(w, n.identName, node) }
+  if b.ahead {
+    fault(w, node, { q: "unassigned", name: n.identName })
+    return noValue()
+  }
   if b.tree != null { return constant(b.tree) }
   if w.unset.includes(b.slot) {
     fault(w, node, { q: "unassigned", name: n.identName })
   }
   const known = knownOf(w, b)
-  return if known < 0 { readOf(b) } else { readKnown(w, b, known) }
+  return if known < 0 { readOf(w, b, node) } else { readKnown(w, b, known) }
 }
 
-function readOf(b: Binding): Value {
-  return {
-    ty: b.ty,
-    op: ovOf(b.slot),
-    tree: null,
-    read: b,
-    writes: b.writes,
-    end: -1,
-    wide: b.wide,
-    beside: null,
-    join: null,
-    made: b.made,
-    open: b.open,
-  }
-}
-
-// Stores `v` in binding `b`; the value of the assignment.
-function store(w: Walk, b: Binding, v: Value, node: i32): Value {
+// Stores `v`, the value of `node`, in binding `b`; the value of the assignment where it is `used`.
+function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
   let o: Opnd = ovOf(-1)
-  if b.width >= 0 && v.ty == F64 && b.ty == F32 && v.tree == null {
-    // An `f32` has been tried, and it stays an `f64`.
-    w.i.raised[b.width] = F64
-    w.again = true
-  } else if b.width >= 0 && (v.tree == null || !v.tree.float) {
-    if v.ty == I64 && b.ty != F64 && v.wide != b.width {
-      w.i.narrow[b.width] = false
-      if w.i.raised[b.width] != I64 {
-        w.i.raised[b.width] = I64
-        w.again = true
+  const h = holderOf(w, b.width)
+  if b.width >= 0 && canChange(w, h) {
+    if v.ty == F64 && b.ty == F32 && v.tree == null {
+      // An `f32` has been tried, and it stays an `f64`.
+      raise(w, h, b.width, F64)
+    } else if v.tree == null || !v.tree.float {
+      if v.ty == I64 && b.ty != F64 && v.wide != b.width {
+        h.narrow[b.width] = false
+        raise(w, h, b.width, I64)
+      } else {
+        widen(w, b, if v.beside === b { F32 } else { v.ty })
       }
-    } else {
-      widen(w, b, if v.beside === b { F32 } else { v.ty })
     }
   }
   const known = knownAs(w.ts, b.ty)
   if varies(w.ts, known) { rise(w, b, placed(w, v, known)) }
-  if w.i.raised[b.width] == null || w.i.raised[b.width] == b.ty {
+  if b.width >= 0 && !canChange(w, h) && b.ty == I32 && v.ty == I64 {
+    fault(w, node, { q: "closed", to: b.ty, from: v.ty, name: "" })
+  } else if h.raised[b.width] == null || h.raised[b.width] == b.ty {
     if b.written { asked(w, v, b.ty) }
     o = deliverTo(w, v, b.ty, node)
   }
   growsIn(w, b, v)
   replaced(w, v)
+  w.unset = w.unset.filter((u) => u != b.slot)
+  if b.cell != "" {
+    event(w, "write", b.cell, node)
+    const own = storeShared(w, b, o, used)
+    if !used { return plain(VOID, ovOf(-1)) }
+    const u = plain(b.ty, own)
+    u.wide = b.wide
+    return u
+  }
   assign(w.b, b.slot, o)
   b.writes += 1
   nowHolds(w, b, v.ty)
-  w.unset = w.unset.filter((u) => u != b.slot)
-  return readOf(b)
+  return readOf(w, b, node)
 }
 
 // Whether `node` is an assignment written for what it does, which it then does.
@@ -288,12 +293,10 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
   }
   if t is Member { return writeField(w, n, t, node, used, joinWith) }
   if !(t is Ident) { return unbuilt(w, at, "a write to a part of a value") }
-  const b = bindingOf(w, t.identName)
-  if b == null {
-    if answerOf(w, w.m, t.identName).means != "absent" {
-      return unbuilt(w, at, "a variable that functions share")
-    }
-    fault(w, at, { q: "undeclared", name: t.identName })
+  const b = bindingOf(w, t.identName) ?? topBinding(w, t.identName, node)
+  if b == null { return noValue() }
+  if b.ahead {
+    fault(w, at, { q: "unassigned", name: t.identName })
     return noValue()
   }
   const v = expr(w, n.binRight, b.ty)
@@ -302,7 +305,31 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
     return noValue()
   }
   if b.ty == NEVER || v.ty == NEVER { return noValue() }
-  return store(w, b, v, n.binRight)
+  const stored = store(w, b, v, n.binRight, used)
+  // A constant stays one, for the place that takes the assignment's value.
+  return if v.tree != null && !isRun(v.tree) { constant(v.tree) } else { stored }
+}
+
+// The top-level variable `name` that assignment `node` stores in, or null after a fault.
+function topBinding(w: Walk, name: string, node: i32): Binding | null {
+  const a = answerOf(w, w.m, name)
+  const at = nodeChildren(node)[0]
+  if a.cell != null && !isAbove(w, a) { return cellBinding(w, a, a.cell) }
+  match a.means {
+    "absent" => {
+      fault(w, at, { q: "undeclared", name })
+    }
+    "constant" => {
+      fault(w, node, { q: "const", name })
+    }
+    "variable" => {
+      fault(w, at, { q: "unassigned", name })
+    }
+    _ => {
+      unbuilt(w, at, "a write to a function")
+    }
+  }
+  return null
 }
 
 // ── parts of a value ────────────────────────────────────────────────────────
@@ -321,6 +348,8 @@ function part(w: Walk, n: Member, node: i32): Value {
 function partOf(w: Walk, v: Value, name: string, of: i32, node: i32): Value {
   if v.open >= 0 { fault(w, of, { q: "unknown" }) }
   if v.ty == NEVER { return noValue() }
+  const g = grantOf(w, v.ty, name, node)
+  if g != null { return g }
   if v.ty == VOID { fault(w, of, { q: "novalue" }) }
   else if isStr(w, v.ty) && name == "length" { return lengthOf(w, v) }
   else if listNode(w, v.ty) != null { return listField(w, v, name, node) }
@@ -551,29 +580,6 @@ function isShift(op: string): boolean {
   return op == "<<" || op == ">>" || op == ">>>"
 }
 
-// The number type that operands `l` and `r` compute at, or `NEVER` where there is none.
-function meeting(w: Walk, l: Value, r: Value): i32 {
-  const a = shapeOf(w.ts, l.ty)
-  const b = shapeOf(w.ts, r.ty)
-  if !isNum(a) || !isNum(b) { return NEVER }
-  if l.tree != null && r.tree == null { return beside(l.tree, b) }
-  if r.tree != null && l.tree == null { return beside(r.tree, a) }
-  const t = commonNumber(w.ts, a, b)
-  return if isNum(t) { t } else { NEVER }
-}
-
-// The type a constant takes beside an operand of number type `t`: that one, or a wider one that
-// the operand also reaches.
-export function beside(c: Tree, t: i32): i32 {
-  if c.open && !c.float && (t == F32 || t == F64) {
-    // It is a whole number that no constant says.
-    return if t == F64 && aloneType(c) == I32 { t } else { NEVER }
-  }
-  if t == I32 && c.float { return F64 }
-  if t == I64 && c.float { return NEVER }
-  return if t == I32 && aloneType(c) == I64 && constAt(c, I32).amiss == "range" { I64 } else { t }
-}
-
 function noMeeting(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
   if !isNum(shapeOf(w.ts, l.ty)) || !isNum(shapeOf(w.ts, r.ty)) {
     return wrongOperands(w, op, l, r, node)
@@ -625,7 +631,7 @@ function arithmetic(
   const a = numberAt(w, l, t, lAt)
   const v = plain(t, let_(w.b, t, { poOp: p, poArgs: [a, b] }))
   v.wide = if l.wide >= 0 { l.wide } else { r.wide }
-  if t == F64 && l.ty != r.ty {
+  if t == F64 && !same(w.ts, l.ty, r.ty) {
     v.beside = if r.ty == F32 { l.read } else if l.ty == F32 { r.read } else { null }
   }
   return v
@@ -668,7 +674,7 @@ function shift(
   if l.tree != null && !l.tree.float {
     return constant(opTree(op, [l.tree, countTree(lasting(w, count), from)]))
   }
-  return madeOf(l, t, shifted(w, op, numberAt(w, l, t, lAt), t, count, from))
+  return madeOf(l, t, shifted(w, p, numberAt(w, l, t, lAt), t, count, from))
 }
 
 function ordering(
@@ -1024,6 +1030,8 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   if t != NEVER { return t }
   const made = metMade(w.ts, a.made, a.ty, b.made, b.ty)
   if made != NEVER { return made }
+  const wide = widerOf(w.ts, a.ty, b.ty)
+  if wide != NEVER { return wide }
   if a.tree != null && b.tree != null {
     return if a.tree.float || b.tree.float { F64 } else { I64 }
   }
