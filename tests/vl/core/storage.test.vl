@@ -181,20 +181,87 @@ it("a readonly container in a slot keeps its own elements", () => {
   expect(shown(ls, slotStorageOf(ts, ls, floats))).toEqual("2 layouts")
 })
 
+it("a function is one object, whatever its type and wherever it is", () => {
+  const ts = newTypes()
+  ts.knownFits = (_k, _f) => true
+  const f = knownFunc(ts, "m#f", [I32, STR])
+  const g = knownFunc(ts, "m#g", [])
+  const toInt = funcOf(ts, [I32], [false], I32)
+  const toText = funcOf(ts, [I32], [false], STR)
+  const log = newPuts("m")
+  putInto(ts, log, f, unionOf(ts, [f, g]), 0)
+  putInto(ts, log, rec(ts, ["f"], [f]), rec(ts, ["f"], [toInt]), 1)
+  const ls = layoutsOf(ts, [log])
+  const object = storageOf(ts, ls, f)
+  const n = repAt(ls, object)
+  expect(if n is RRecord { n.rrFields.length } else { -1 }).toEqual(1)
+  for t in [g, toInt, toText, unionOf(ts, [f, g])] {
+    expect(storageOf(ts, ls, t)).toEqual(object)
+    expect(slotStorageOf(ts, ls, t)).toEqual(object)
+  }
+  for t in [f, g, toText, unionOf(ts, [f, g])] {
+    const inList = listOf(ts, t, false)
+    const inField = rec(ts, ["f"], [t])
+    expect(storageOf(ts, ls, inList)).toEqual(
+      storageOf(ts, ls, listOf(ts, toInt, false)),
+    )
+    expect(storageOf(ts, ls, inField)).toEqual(
+      storageOf(ts, ls, rec(ts, ["f"], [toInt])),
+    )
+  }
+  // Two written types need a box to say which one a value has, inside records too.
+  expect(shown(ls, slotStorageOf(ts, ls, writtenUnion(ts, [toInt, toText])))).toEqual(
+    "box2",
+  )
+  const a = rec(ts, ["f"], [toInt])
+  const b = rec(ts, ["f"], [toText])
+  expect(shown(ls, slotStorageOf(ts, ls, writtenUnion(ts, [a, b])))).toEqual(
+    "box2",
+  )
+  // A known function beside a value of a written type is told from it.
+  expect(shown(ls, slotStorageOf(ts, ls, unionOf(ts, [f, toInt])))).toEqual(
+    "box2",
+  )
+})
+
 it(
-  "a known function is what it captures, and a rep names the type it stores",
+  "known functions stand at a written type in place, and none leaves a wider one",
   () => {
     const ts = newTypes()
-    const ls = layoutsOf(ts, [])
-    const f = storageOf(ts, ls, knownFunc(ts, "m#f", [I32, STR]))
-    const n = repAt(ls, f)
-    expect(if n is RRecord { n.rrFields.length } else { -1 }).toEqual(2)
-    const g = storageOf(ts, ls, knownFunc(ts, "m#g", [I32, STR]))
-    expect(f != g).toEqual(true)
-    const wide = rec(ts, ["k"], [STR])
-    expect(repType(ls, storageOf(ts, ls, rec(ts, ["k"], [strLit(ts, "a")])))).toEqual(
-      wide,
+    ts.knownFits = (_k, _f) => true
+    const f = knownFunc(ts, "m#f", [])
+    const g = knownFunc(ts, "m#g", [])
+    const both = unionOf(ts, [f, g])
+    const toInt = funcOf(ts, [I32], [false], I32)
+    const own = rec(ts, ["f"], [both])
+    const d = deliver(ts, own, rec(ts, ["f"], [toInt]), false)
+    expect(d.how).toEqual("asIs")
+    expect(same(ts, fieldOf(ts, d.at, "f"), toInt)).toEqual(true)
+    const list = deliver(
+      ts,
+      listOf(ts, both, false),
+      listOf(ts, toInt, false),
+      false,
     )
+    expect(list.how).toEqual("asIs")
+    expect(same(ts, elementOf(ts, list.at), toInt)).toEqual(true)
+    expect(
+      deliver(ts, listOf(ts, toInt, false), listOf(ts, both, false), false).how,
+    ).toEqual(
+      "refused",
+    )
+    expect(deliver(ts, toInt, both, false).how).toEqual("refused")
+    // Through the written type a function of the set may be written, any other breaks the value.
+    const log = newPuts("m")
+    putInto(ts, log, own, rec(ts, ["f"], [toInt]), 7)
+    const ls = layoutsOf(ts, [log])
+    const at = rec(ts, ["f"], [toInt])
+    expect(brokenBy(ts, ls, at, "f", f) == null).toEqual(true)
+    expect(brokenBy(ts, ls, at, "f", both) == null).toEqual(true)
+    expect(brokenBy(ts, ls, at, "f", knownFunc(ts, "m#h", []))?.place?.at).toEqual(
+      7,
+    )
+    expect(brokenBy(ts, ls, at, "f", toInt)?.place?.at).toEqual(7)
   },
 )
 
@@ -208,7 +275,7 @@ it("only a slot of records or views depends on the program", () => {
   expect(dependsOnProgram(ts, mapOf(ts, STR, unionOf(ts, [a, NULL]), false))).toEqual(
     true,
   )
-  expect(dependsOnProgram(ts, funcOf(ts, [a], [false], I32))).toEqual(true)
+  expect(dependsOnProgram(ts, funcOf(ts, [a], [false], I32))).toEqual(false)
 })
 
 it("functions whose results hold them end every question", () => {

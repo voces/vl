@@ -113,6 +113,15 @@ that the part holds breaks nothing, whatever the slot says of it. A record is fi
 member that takes its own type unguarded where there is one, or a test looks at the value whatever
 member it is filed under.
 
+**Function values.** Every function value is one object that holds the number of its declaration, so
+its layout never depends on a function type, and a call branches on the number. A slot that nobody
+typed holds the set of `known` functions put there. A value of a written function type stays that
+type beside them. A known function, or a container of them, stands at a written type `F` as it is,
+and reads through that name give an `F`. It is `guarded`: `brokenBy` lets a function of the set be
+written through that name, and nothing wider. A value of one written type at another is wrapped.
+`erased` drops function types from every layout. Members of a union that only those types tell apart
+become numbered arms, so the box still says which one it holds.
+
 A module's writes are judged by its own log and the logs of what it imports, at any depth
 ([M7.1](../../spec/modules.md#m7-1)). A module it can't reach never refuses it. Where only an
 importer brings a write and a value together, the importer reports it and names both places.

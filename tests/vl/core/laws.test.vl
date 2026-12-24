@@ -16,6 +16,7 @@ import {
   isContainer,
   newTypes,
   setBody,
+  sortOf,
   typeAt,
 } from "../../../compiler/core/table"
 import {
@@ -25,6 +26,7 @@ import {
   showType,
   structure,
   typeKey,
+  unionOf,
 } from "../../../compiler/core/shapes"
 import {
   Field,
@@ -33,6 +35,7 @@ import {
   funcOf,
   heldAt,
   intLit,
+  knownFunc,
   listOf,
   mapOf,
   newtypeOf,
@@ -45,11 +48,13 @@ import { concat, mapIndexed, reverse, some } from "std:array"
 import { join as joinText } from "std:str"
 import {
   NEVER_FITS,
+  NO,
   heldAlike,
   isNumber,
   isRecord,
   plainOf,
   slotKind,
+  stands,
   tests,
 } from "../../../compiler/core/fits"
 import { Delivery, deliver } from "../../../compiler/core/deliver"
@@ -112,6 +117,28 @@ function plan(r: Rng, depth: i32, open: i32): Plan {
 
 const FIELDS = ["a", "b", "c", "d", "e", "f"]
 
+// Two known functions of one parameter of any type: the first returns an `i32`, the second an
+// `{a: i32}`.
+function known(ts: Types, which: i32): i32 {
+  return knownFunc(ts, "m#k\{which}", [])
+}
+
+function table(): Types {
+  const ts = newTypes()
+  const results = [
+    I32,
+    recordOf(ts, [{ name: "a", ty: I32, readonly_: false }]),
+  ]
+  ts.knownFits = (k, func) => {
+    const n = typeAt(ts, structure(ts, func))
+    const own = results[if typeAt(ts, k).name == "m#k0" { 0 } else { 1 }]
+    const to = n.kids[n.marks.length]
+    return n.marks.length == 1
+      && (to == VOID || stands(ts, own, to, "value") != NO)
+  }
+  return ts
+}
+
 // Writes `p` into `ts`. `flip` spells it another way: union members turned round, names put on parts
 // and recursive names opened once.
 function write(
@@ -157,7 +184,7 @@ function writeNode(
   if p.op == 1 {
     return if p.n < 3 { intLit(ts, 1 + p.n) } else { strLit(ts, FIELDS[p.n]) }
   }
-  if p.op == 2 { return if p.n < 3 { NULL } else { STR } }
+  if p.op == 2 { return if p.n < 3 { NULL } else { known(ts, p.n % 2) } }
   if p.op == 3 { return listOf(ts, kid(0), p.n < 3) }
   if p.op == 4 { return funcOf(ts, [kid(0)], [false], kid(1)) }
   if p.op == 5 {
@@ -263,7 +290,7 @@ function layoutText(ls: Layouts, r: i32, open: i32[]): string {
 }
 
 // What a slot of rep `r` is to the machine, in the words of `slotKind`.
-function repKind(ls: Layouts, r: i32): string {
+function repKind(ts: Types, ls: Layouts, r: i32): string {
   const n = repAt(ls, r)
   return match n {
     RPrim => match n.rpK {
@@ -273,9 +300,10 @@ function repKind(ls: Layouts, r: i32): string {
       "null" => "ref"
       "i32" | "i64" | "f32" | "f64" | "v128" => n.rpK
     }
-    RNullable => if n.rnDisc == 4 { "box" } else { repKind(ls, n.rnInner) }
+    RNullable => if n.rnDisc == 4 { "box" } else { repKind(ts, ls, n.rnInner) }
     RBox => "box"
-    RList | RMap | RRecord | RClosure | RLayouts => "ref"
+    RRecord => if n.rrFields.length == 1 && sortOf(ts, n.rrHeapKey) == "known" { "func" } else { "ref" }
+    RList | RMap | RClosure | RLayouts => "ref"
     RNoValue => "none"
     RAtom | RUnsup | RRaw => "other"
   }
@@ -289,8 +317,8 @@ it("one type spelled two ways is one type, in one table and in two", () => {
   for seed in 0 until ROUNDS * 5 {
     const r = Rng(seed)
     const p = plan(r, 4, 0)
-    const ts = newTypes()
-    const other = newTypes()
+    const ts = table()
+    const other = table()
     const _met_before = types(r, other, 4)
     const a = write(ts, p, [], false, "x")
     const b = write(ts, p, [], true, "x")
@@ -309,7 +337,7 @@ it("one type spelled two ways is one type, in one table and in two", () => {
 it("a type goes where it goes in one step or in two", () => {
   for seed in 0 until ROUNDS {
     const r = Rng(seed + 1000)
-    const ts = newTypes()
+    const ts = table()
     const all = types(r, ts, 14)
     for a in all {
       holds(
@@ -334,7 +362,7 @@ it("a type goes where it goes in one step or in two", () => {
 it("a join takes each arm, in any order", () => {
   for seed in 0 until ROUNDS {
     const r = Rng(seed + 2000)
-    const ts = newTypes()
+    const ts = table()
     const all = types(r, ts, 12)
     for i in 2 until all.length {
       const arms = [all[i - 2], all[i - 1], all[i]]
@@ -352,7 +380,7 @@ it("a join takes each arm, in any order", () => {
 it("a test leaves each member on a side", () => {
   for seed in 0 until ROUNDS {
     const r = Rng(seed + 3000)
-    const ts = newTypes()
+    const ts = table()
     const all = types(r, ts, 12)
     for t in all {
       for x in all {
@@ -382,7 +410,7 @@ it(
   () => {
     for seed in 0 until ROUNDS {
       const r = Rng(seed + 4000)
-      const ts = newTypes()
+      const ts = table()
       const all = types(r, ts, 14)
       for k in 0 until 3 {
         const ls = layoutsOf(
@@ -423,7 +451,7 @@ it(
   () => {
     for seed in 0 until ROUNDS {
       const r = Rng(seed + 5000)
-      const ts = newTypes()
+      const ts = table()
       const all = types(r, ts, 14)
       const one = layoutsOf(ts, [])
       const two = layoutsOf(ts, [randomLog(r, ts, all)])
@@ -458,6 +486,13 @@ function overlapping(r: Rng, ts: Types): i32 {
     funcOf(ts, [z(I32, [])], [false], VOID),
     funcOf(ts, [z(few, [])], [false], VOID),
     funcOf(ts, [], [], z(I32, [])),
+    funcOf(ts, [I32], [false], I32),
+    funcOf(ts, [I32], [false], VOID),
+    known(ts, 0),
+    known(ts, 1),
+    unionOf(ts, [known(ts, 0), known(ts, 1)]),
+    listOf(ts, known(ts, 0), false),
+    listOf(ts, funcOf(ts, [I32], [false], I32), false),
     funcOf(ts, [], [], z(few, [])),
     flatOf(ts, "m#Flat", [{ name: "z", ty: I32, readonly_: false }]),
   ]
@@ -500,7 +535,7 @@ function eachPut(
 ) {
   for seed in 0 until ROUNDS * 20 {
     const r = Rng(seed + offset)
-    const ts = newTypes()
+    const ts = table()
     const v = overlapping(r, ts)
     const ms = [overlapping(r, ts), overlapping(r, ts), overlapping(r, ts)]
     const slot = overlapping(r, ts)
@@ -674,7 +709,7 @@ it(
   () => {
     for seed in 0 until ROUNDS * 2 {
       const r = Rng(seed + 7000)
-      const ts = newTypes()
+      const ts = table()
       const all = types(r, ts, 10)
       for _i in 0 until 6 {
         const a = overlapping(r, ts)
@@ -685,7 +720,7 @@ it(
       }
       for ls in [layoutsOf(ts, []), layoutsOf(ts, [randomLog(r, ts, all)])] {
         for t in all {
-          const kind = repKind(ls, slotStorageOf(ts, ls, t))
+          const kind = repKind(ts, ls, slotStorageOf(ts, ls, t))
           holds(
             kind == slotKind(ts, t),
             "seed \{seed}: \{showType(ts, t)} is \{kind}, not \{slotKind(ts, t)}",
@@ -699,7 +734,7 @@ it(
 it("a record from a slot joins as the record the slot is written at", () => {
   for seed in 0 until ROUNDS * 20 {
     const r = Rng(seed + 11000)
-    const ts = newTypes()
+    const ts = table()
     const a = overlapping(r, ts)
     const b = overlapping(r, ts)
     const all = join(ts, [a, b])
@@ -717,7 +752,7 @@ it("a record from a slot joins as the record the slot is written at", () => {
 it("no answer depends on what was asked or put in a slot before it", () => {
   for seed in 0 until ROUNDS {
     // The same types in two tables, one asked in order and one from the end.
-    const tables = [newTypes(), newTypes()]
+    const tables = [table(), table()]
     const alls = tables.map((ts) => {
       const r = Rng(seed + 10000)
       const all = types(r, ts, 10)
@@ -762,7 +797,7 @@ it(
   () => {
     for seed in 0 until ROUNDS * 5 {
       const r = Rng(seed + 12000)
-      const ts = newTypes()
+      const ts = table()
       const all = types(r, ts, 12)
       for i in 0 until 6 {
         all.push(

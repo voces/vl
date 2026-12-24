@@ -30,6 +30,9 @@ import {
   typeAt,
 } from "./table"
 import {
+  armName,
+  armOf,
+  armType,
   baseOf,
   erased,
   literalBase,
@@ -105,8 +108,8 @@ export function readAt(ts: Types, m: i32): i32[] {
 
 // ── how a slot is read ──────────────────────────────────────────────────────
 
-// What reading a slot of a type in place takes: one machine number, a reference that may be null,
-// or a box that says which member it holds. It is a fact of the type alone. Which record layouts
+// What reading a slot of a type in place takes: one machine number, a reference that may be null, a
+// function's object, or a box that says which member it holds. It is a fact of the type alone. Which record layouts
 // a slot is given never changes it.
 export type SlotKind = "none"
   | "i32"
@@ -117,6 +120,7 @@ export type SlotKind = "none"
   | "boolean"
   | "string"
   | "ref"
+  | "func"
   | "box"
 
 export function slotKind(ts: Types, t: i32): SlotKind {
@@ -125,10 +129,14 @@ export function slotKind(ts: Types, t: i32): SlotKind {
   // Members that differ only in what storage cannot tell are one.
   const met: i32[] = []
   for e in shapeMembers(ts, erased(ts, t)) {
-    const own = typeAt(ts, e)
-    const m = ownLayout(
+    const own = typeAt(ts, armType(ts, e))
+    const m = armOf(
       ts,
-      if own.form == "held" { shapeOf(ts, own.kids[0]) } else { e },
+      armName(ts, e),
+      ownLayout(
+        ts,
+        if own.form == "held" { shapeOf(ts, own.kids[0]) } else { armType(ts, e) },
+      ),
     )
     if met.includes(m) { continue }
     met.push(m)
@@ -136,7 +144,7 @@ export function slotKind(ts: Types, t: i32): SlotKind {
       nullable = true
       continue
     }
-    const k = memberSlot(ts, m)
+    const k = memberSlot(ts, armType(ts, m))
     if k == "none" { continue }
     if kind != "none" { return "box" }
     kind = k
@@ -144,7 +152,7 @@ export function slotKind(ts: Types, t: i32): SlotKind {
   if !nullable { return kind }
   return match kind {
     "none" => "ref"
-    "string" | "boolean" | "ref" => kind
+    "string" | "boolean" | "ref" | "func" => kind
     "i32" | "i64" | "f32" | "f64" | "v128" | "box" => "box"
   }
 }
@@ -157,7 +165,8 @@ function memberSlot(ts: Types, m: i32): SlotKind {
     "new" => slotKind(ts, baseOf(ts, b))
     "numeral" => primSlot(numeralAlone(n))
     "seen" | "proved" | "held" => memberSlot(ts, n.kids[0])
-    "list" | "map" | "set" | "record" | "func" | "known" | "knot" => "ref"
+    "list" | "map" | "set" | "record" | "knot" => "ref"
+    "func" | "known" => "func"
     "union" | "alias" | "strLit" | "intLit" | "boolLit" => "box"
   }
 }
@@ -284,9 +293,16 @@ function standsFresh(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
   }
 }
 
-// A container that both names write has elements of one type, or records with more fields than the
-// place names, whose own layout the write check keeps.
-function standsInSlot(ts: Types, q: Asking, from: i32[], to: i32[]): i32 {
+// A container that both names write has elements of one type, records with more fields than the
+// place names, whose own layout the write check keeps, or known functions that the place knows by
+// one written type.
+function standsInSlot(ts: Types, q: Asking, from0: i32[], to0: i32[]): i32 {
+  const both = from0.includes(NULL) && to0.includes(NULL)
+  const from = if both { from0.filter((m) => m != NULL) } else { from0 }
+  const to = if both { to0.filter((m) => m != NULL) } else { to0 }
+  if from.every((m) => isKnown(ts, m)) && to.length == 1 {
+    return least(GUARDED, eachMember(ts, q, from, to, "slot"))
+  }
   if from.length != 1 || to.length != 1 { return NO }
   if !isRecord(ts, from[0]) || !isRecord(ts, to[0]) { return NO }
   return least(GUARDED, member(ts, q, from[0], to[0], "slot"))
@@ -363,6 +379,11 @@ export function isRecord(ts: Types, t: i32): boolean {
   return sortOf(ts, structure(ts, t)) == "record"
 }
 
+// Whether `t` is the function some declaration makes.
+export function isKnown(ts: Types, t: i32): boolean {
+  return sortOf(ts, structure(ts, t)) == "known"
+}
+
 // How one member stands in for another.
 function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
   if a == b { return YES }
@@ -387,7 +408,7 @@ function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
     return if place != "field" && widens(base, b) { YES } else { NO }
   }
   if x.form == "known" && y.form == "func" {
-    return if place != "field" && ts.knownFits(a, b) { YES } else { NO }
+    return if ts.knownFits(a, b) { YES } else { NO }
   }
   if x.form != y.form { return NO }
   return match x.form {
@@ -446,15 +467,15 @@ function storedApart(ts: Types, a: i32, b: i32): boolean {
   return x.length != y.length || x.some((f) => !y.includes(f))
 }
 
-// What today's emitter tells apart in a field of type `t`: the kinds of its members, and whether
-// its strings are all known.
+// What today's emitter tells apart in a field of type `t`: the kinds of its members, functions as one,
+// and whether its strings are all known.
 function fieldForm(ts: Types, t: i32): string[] {
   const out: string[] = []
   const ms = shapeMembers(ts, t)
   const open = ms.includes(STR)
   for m in ms {
     const n = typeAt(ts, structure(ts, literalBase(ts, m)))
-    const form = if n.name == "string" && !open { "atom " + typeAt(ts, m).name } else if n.form == "prim" { n.name } else { n.form }
+    const form = if n.name == "string" && !open { "atom " + typeAt(ts, m).name } else if n.form == "prim" { n.name } else if n.form == "known" { "func" } else { n.form }
     if form == "record" || !out.includes(form) { out.push(form) }
   }
   return out

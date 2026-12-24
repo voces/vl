@@ -36,6 +36,9 @@ import {
   typeAt,
 } from "./table"
 import {
+  armName,
+  armOf,
+  armType,
   bare,
   baseOf,
   compareShapes,
@@ -45,6 +48,7 @@ import {
   shapeMembers,
   shapeOf,
   structure,
+  unionOf,
   unionShape,
 } from "./shapes"
 import { Field, heldAt, slotType, varies } from "./types"
@@ -52,6 +56,7 @@ import { deliver } from "./deliver"
 import {
   YES,
   hides,
+  isKnown,
   isOneOf,
   mayFit,
   plainOf,
@@ -407,7 +412,7 @@ export function brokenBy(
     // A map's key keeps the type of the slot.
     if to.length > 0 {
       const last = to[to.length - 1]
-      last.ty = deliver(ts, value, last.ty, false).at
+      last.ty = writtenAs(ts, value, last.ty)
     }
     for h in heldIn(ts, ls, one, name) {
       if least != null && !before(h.by.place, least.by.place) { break }
@@ -420,6 +425,20 @@ export function brokenBy(
     }
   }
   return least?.by ?? null
+}
+
+// What a write of a `value` leaves in a part of type `to`. A known function is still that one there,
+// so a set of functions that holds it takes the write through a written type.
+function writtenAs(ts: Types, value: i32, to: i32): i32 {
+  const at = deliver(ts, value, to, false).at
+  const ms = membersOf(ts, value)
+  if !ms.some((m) => isKnown(ts, m)) { return at }
+  return unionOf(
+    ts,
+    ms.map(
+      (m) => if isKnown(ts, m) { m } else { deliver(ts, m, to, false).at },
+    ),
+  )
 }
 
 // A type that part `part` of a write through a slot has in some value there, or that a slot says a
@@ -499,13 +518,15 @@ type Arm = { at: i32, layouts: i32[] }
 // The rep of a value of type `t`.
 export function storageOf(ts: Types, ls: Layouts, t: i32): i32 {
   const arms: Arm[] = []
-  for m in shapeMembers(ts, erased(ts, t)) {
+  for e in shapeMembers(ts, erased(ts, t)) {
+    const name = armName(ts, e)
+    const m = armType(ts, e)
     if sortOf(ts, m) == "held" {
       for k in shapeMembers(ts, typeAt(ts, m).kids[0]) {
-        slotArm(ts, ls, k, arms)
+        slotArm(ts, ls, name, k, arms)
       }
     } else {
-      addArm(arms, ownLayout(ts, m), [])
+      addArm(ts, arms, name, ownLayout(ts, m), [])
     }
   }
   return repOf(ts, ls, arms)
@@ -515,20 +536,21 @@ export function storageOf(ts: Types, ls: Layouts, t: i32): i32 {
 export function slotStorageOf(ts: Types, ls: Layouts, t: i32): i32 {
   const arms: Arm[] = []
   for m in shapeMembers(ts, erased(ts, slotType(ts, t))) {
-    slotArm(ts, ls, m, arms)
+    slotArm(ts, ls, armName(ts, m), armType(ts, m), arms)
   }
   return repOf(ts, ls, arms)
 }
 
-function slotArm(ts: Types, ls: Layouts, t: i32, arms: Arm[]) {
+function slotArm(ts: Types, ls: Layouts, name: string, t: i32, arms: Arm[]) {
   const s = shapeOf(ts, t)
-  addArm(arms, ownLayout(ts, s), ls.given[s] ?? [])
+  addArm(ts, arms, name, ownLayout(ts, s), ls.given[s] ?? [])
 }
 
-function addArm(arms: Arm[], at: i32, given: i32[]) {
+function addArm(ts: Types, arms: Arm[], name: string, own: i32, given: i32[]) {
+  const at = armOf(ts, name, own)
   let arm = arms.find((a) => a.at == at)
   if arm == null {
-    arm = { at, layouts: [at] }
+    arm = { at, layouts: [own] }
     arms.push(arm)
   }
   for g in given {
@@ -591,7 +613,7 @@ function layoutRep(ts: Types, ls: Layouts, m: i32): i32 {
 }
 
 function armNode(ts: Types, ls: Layouts, a: Arm): RepNode {
-  if a.layouts.length == 1 { return nodeOf(ts, ls, a.at) }
+  if a.layouts.length == 1 { return nodeOf(ts, ls, a.layouts[0]) }
   return { rlOf: a.layouts.map((m) => layoutRep(ts, ls, m)) }
 }
 
@@ -611,22 +633,12 @@ function nodeOf(ts: Types, ls: Layouts, m: i32): RepNode {
   if n.form == "record" {
     return { rrFields: n.kids.map(slot), rrVariant: false, rrHeapKey: m }
   }
-  // The function a declaration makes is a record of what it captures.
+  // A function's object holds the number that a call branches on.
   if n.form == "known" {
     return {
-      rrFields: n.kids.map((c) => storageOf(ts, ls, c)),
+      rrFields: [layoutRep(ts, ls, I32)],
       rrVariant: false,
       rrHeapKey: m,
-    }
-  }
-  if n.form == "func" {
-    const last = n.kids.length - 1
-    const ps: i32[] = []
-    for i in 0 until last { ps.push(slot(n.kids[i])) }
-    return {
-      rcParams: ps,
-      rcRet: slot(n.kids[last]),
-      rcVoid: n.kids[last] == VOID,
     }
   }
   return primNode(m)
@@ -660,11 +672,12 @@ export function dependsOnProgram(ts: Types, t: i32): boolean {
 }
 
 function depends(ts: Types, s: i32, slot: boolean, done: i32[]): boolean {
-  return shapeMembers(ts, s).some((m) => {
+  return shapeMembers(ts, s).some((e) => {
+    const m = armType(ts, e)
     const n = typeAt(ts, structure(ts, m))
     if n.form == "held" || slot && varies(ts, m) { return true }
     if done.includes(m) { return false }
     done.push(m)
-    return n.kids.some((c) => depends(ts, c, n.form != "known", done))
+    return n.kids.some((c) => depends(ts, c, true, done))
   })
 }
