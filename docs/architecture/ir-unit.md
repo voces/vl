@@ -14,7 +14,7 @@ the size at its start.
 `compiler/ir_unit.vl` is the one door. A producer imports it, `ir.vl`, `rep_node.vl` and
 `rep_store.vl`, and nothing of the checker or the emitter. For one module:
 
-1. `unitsOpen(base)` starts it, through the reset every program's emit starts with
+1. `unitsOpen(base, optimized)` starts it, through the reset every program's emit starts with
    (`compiler/emit_sections.vl:emitProgramReset`); shared helpers take function indexes from `base` up.
 2. `repMint` gives a rep's id from its content. A rep that holds itself is asked for first
    (`repReserve`) and filled later (`repSet`), which fails where the content already has an id. Its
