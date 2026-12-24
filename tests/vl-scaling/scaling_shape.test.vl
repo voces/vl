@@ -127,12 +127,13 @@ function lineCount(text: string, prefix: string): f64 {
   return 0.0
 }
 
-// `vl <argv>` with the scaling env plus `extra`; its cost. Fails the test on a nonzero exit.
+// `vl <argv>` with the scaling env plus `extra`; its cost. Fails the test unless it exits `want`.
 function spawn(
   what: string,
   argv: string[],
   fuel: boolean,
   extra: EnvOverride[],
+  want: i32 = 0,
 ): Cost {
   const edits: EnvOverride[] = [
     { name: "RUST_BACKTRACE", value: "0" },
@@ -150,7 +151,7 @@ function spawn(
   if r is IoError { fail("could not start vl " + what + ": " + r.msg) }
   const wall = ((monotonicNanos() - t0) as! f64) / 1000000000.0
   const err = decodeUtf8Lossy(r.stderr)
-  if r.code != 0 {
+  if r.code != want {
     const n = minI(err.length, 400)
     fail("vl " + what + " failed: " + err.slice(0, n))
   }
@@ -3809,6 +3810,67 @@ axis(
     genInFunction(600, writingClosure),
     genInFunction(150, writingClosure),
   ),
+)
+
+// MISTAKES: `n` functions, each called, and last `bad` copies of `mistake`, its `#` a number. An
+// error's suggestion looks through every name in scope, so a slow look is mistakes x names.
+function genMistakes(n: i32, bad: i32, mistake: string): string {
+  const o: string[] = []
+  for i in 0 until n {
+    o.push("function step\{i}(a: i32): i32 { return a * \{i % 9} + 1 }")
+  }
+  for i in 0 until n { o.push("print(step\{i}(\{i}))") }
+  for i in 0 until bad { o.push(join(split(mistake, "#"), "\{i}")) }
+  return join(o, "\n") + "\n"
+}
+
+function checkProg(src: string, want: i32): Cost {
+  return spawn(
+    "check on " + src,
+    ["check", src, "--compiler", compiler()],
+    true,
+    [],
+    want,
+  )
+}
+
+// `vl check` on a program with mistakes against the same one without, graded on fuel. Each stands
+// in a folder of its own: the check of a missing name reads the files beside it.
+function mistakeAxis(name: string, bad: i32, mistake: string) {
+  shardTest("scaling shape: " + name, () => {
+    const dir = scratch(name)
+    mkdirOrFail(dir + "/bad")
+    mkdirOrFail(dir + "/clean")
+    writeOrFail(dir + "/bad/p.vl", genMistakes(1500, bad, mistake))
+    writeOrFail(dir + "/clean/p.vl", genMistakes(1500, 0, mistake))
+    const m = checkProg(dir + "/bad/p.vl", 1)
+    const o = checkProg(dir + "/clean/p.vl", 0)
+    removeTree(dir)
+    const why = gradeFuel(
+      name,
+      MISTAKE_BAR,
+      "Look at what an error's suggestion walks (`undeclaredNearNote`, compiler/check_node_rules.vl) and at a second check of the program (`cliSibReadNext`, compiler/cli.vl).",
+      m,
+      o,
+    )
+    if why != "" { fail(why) }
+  })
+}
+const MISTAKE_BAR = 1.25
+mistakeAxis(
+  "a name nothing declares",
+  1,
+  "function bad#(a: i32): i32 { return a + missing# }",
+)
+mistakeAxis(
+  "a type nothing declares",
+  1,
+  "function bad#(a: Missing#): i32 { return 1 }",
+)
+mistakeAxis(
+  "ten names nothing declares",
+  10,
+  "function bad#(a: i32): i32 { return a + missing# }",
 )
 
 // THE FUEL AND ALLOCATION GRADERS' CONTROL. The same program at 20x the statements against 1x:
