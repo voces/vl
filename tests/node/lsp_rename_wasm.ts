@@ -599,6 +599,23 @@ test("rename: every spelling of a binding is renamed, where the checker answers 
   }
 });
 
+test("rename: a type is renamed wherever it is used, and nothing else of its name", { skip: ignore }, async () => {
+  const lib = "export type T = { a: i32, T: i32 }\nexport type L = T[] | null\n";
+  const own = "function g<T>(v: T): T { return v }\n";
+  const main = 'import { T } from "./lib"\nconst x: T = { a: 1, T: 2 }\nfunction f(v: T | string): i32 {\n' +
+    "  if v is T { return v.a + v.T }\n  return match v { T => 1, _ => 2 }\n}\nprint(f(x))\n";
+  const fresh = (text: string) => text.replace(/\bT\b(?!: \d|: i32)(?<!\.T)/g, "Fresh");
+  const got = await renamed({ "/w/lib.vl": lib + own, "/w/main.vl": main }, "T", "Fresh", 1);
+  assert(got === [fresh(lib) + own, fresh(main)].join("---\n"), `imported: got ${got}`);
+  const alone = main.replace('import { T } from "./lib"\n', "type T = { a: i32, T: i32 }\n");
+  for (const nth of [0, 2]) {
+    const here = await renamed({ "/w/main.vl": alone }, "T", "Fresh", nth);
+    assert(here === fresh(alone), `declared here, from place ${nth}: got ${here}`);
+  }
+  const field = await renamed({ "/w/main.vl": alone }, "T", "Fresh", 1);
+  assert(field === "nothing to rename", `a field of the name: got ${field}`);
+});
+
 test("rename: a rename that would change the program is refused", { skip: ignore }, async () => {
   const rows: [string, Record<string, string>, string, string, RegExp][] = [
     ["self", { "/w/main.vl": "function m(self: i32) { return self }\nprint(1.m())\n" }, "self", "me", /cannot rename `self`/],
@@ -610,11 +627,18 @@ test("rename: a rename that would change the program is refused", { skip: ignore
       /already names something else|would not compile/,
     ],
     [
-      "an imported type",
-      { "/w/lib.vl": "export type T = { a: i32 }\n", "/w/main.vl": 'import { T } from "./lib"\nconst x: T = { a: 1 }\nprint(x.a)\n' },
+      "a type whose new name is a type parameter where it is used",
+      { "/w/main.vl": "type T = { a: i32 }\nfunction f<U>(x: T, y: U): i32 { return x.a }\nprint(f({ a: 1 }, 2))\n" },
       "T",
       "U",
-      /cannot be tracked/,
+      /already names something else|would not compile/,
+    ],
+    [
+      "a type whose new name another type has",
+      { "/w/main.vl": "type T = { a: i32 }\ntype U = i32\nconst x: T = { a: 1 }\nprint(x.a)\n" },
+      "T",
+      "U",
+      /would not compile/,
     ],
     [
       "a parameter another file names",

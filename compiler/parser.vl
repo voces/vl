@@ -496,6 +496,13 @@ function foundNote(k: TokKind): string {
   if k == "LBRACK" && kindAt(P.pos - 1) == "COLON" {
     return " — a list type is `T[]`, and a record such as `{ key: string, n: i32 }` does a tuple's work"
   }
+  if (k == "RETURN" || k == "BREAK" || k == "CONTINUE")
+    && kindAt(P.pos - 2) == "EQUAL"
+    && kindAt(P.pos - 1) == "GT" {
+    return " — a statement after `=>` needs braces: `=> { "
+      + textAt(P.pos)
+      + " … }`"
+  }
   return if k == "PIPE" { " — a lambda is written `(x) => …`" } else if k == "AMPERSAND" { " — VL has no references; records and lists are shared as they are" } else { "" }
 }
 
@@ -1992,6 +1999,10 @@ function parsePrimary(cx: ParseCx) {
     )
   }
   advance()
+  // A `return` where a value stands takes its own value with it.
+  if k == "RETURN" && !isSyncKind(peekKind()) && peekKind() != "COMMA" {
+    return parseExpr(cx)
+  }
   return mkErr("expr", P.pos, p0)
 }
 
@@ -2216,7 +2227,11 @@ function parseObjLit(cx: ParseCx) {
     } else {
       // A friendlier message than the generic `expect("IDENT")` ("expected IDENT
       // but found COMMA") — name what's wanted and show the offending lexeme.
-      parseErr("expected a field name but found " + foundDesc(peekTok()))
+      parseErr(
+        "expected a field name but found "
+          + foundDesc(peekTok())
+          + (if peekKind() == "ELLIPSIS" { " — a record literal takes no spread: name each field, `{ x: 1, y: r.y }`" } else { "" }),
+      )
       advance()
       badKey = true
     }
@@ -5903,7 +5918,7 @@ function getterFollowsAt(i: i32): boolean {
   return kindAt(i) == "IDENT"
     && tokText(i) == "get"
     && kindAt(i + 1) == "IDENT"
-    && kindAt(i + 2) == "LPAREN"
+    && (kindAt(i + 2) == "LPAREN" || kindAt(i + 2) == "LT")
 }
 
 // `get NAME "(" self: T ")" ":" R body` — a read-only property of the nominal type `T`
@@ -5916,6 +5931,12 @@ function parseGetter(cx: ParseCx, exported: boolean) {
   advance() // "get"
   const nameTok = P.pos
   const prop = advance().text
+  if peekKind() == "LT" {
+    parseErr(
+      "a getter takes no type parameters — write a method: `function` in place of `get`, called with `()`",
+    )
+    while peekKind() != "LPAREN" && !isSyncKind(peekKind()) { advance() }
+  }
   const params = parseParamList(cx)
   let recv = ""
   if params.length == 1 {
