@@ -1,7 +1,7 @@
 // What the answer to each question says. This is the one file that makes the sentences of the walk's
 // faults.
 
-import { tokLine } from "../ast"
+import { FuncDecl, LetDecl, Param, nodeAt, tokCol, tokLine } from "../ast"
 import { radixLitTooWideMsg } from "../check_diag_text"
 import {
   Asked,
@@ -10,15 +10,18 @@ import {
   AskedCount,
   AskedExport,
   AskedFit,
+  AskedLabel,
   AskedName,
+  AskedNoMethod,
   AskedPair,
   AskedPart,
   AskedPlace,
   AskedType,
 } from "./asked"
 import { tokOf } from "./record"
-import { F32, F64, I32, I64, Types, intText } from "./table"
+import { BOOL, F32, F64, I32, I64, Types, U8, intText } from "./table"
 import { showType } from "./shapes"
+import { endsWith, startsWith } from "std:str"
 
 export function words(ts: Types, a: Asked): string {
   if a is AskedName { return ofName(a) }
@@ -30,6 +33,8 @@ export function words(ts: Types, a: Asked): string {
     return ofPair(a, showType(ts, a.left), showType(ts, a.right))
   }
   if a is AskedCount { return ofCount(a) }
+  if a is AskedLabel { return ofLabel(a) }
+  if a is AskedNoMethod { return ofNoMethod(a) }
   if a is AskedExport { return ofExport(ts, a) }
   if a is AskedBound { return ofBound(ts, a) }
   return ofBreak(ts, a)
@@ -55,7 +60,7 @@ function ofName(a: AskedName): string {
       + a.name
       + "` binds one of its types to a type built from itself, so every level of the recursion needs a new instance; recurse at the same types"
     "label" => "no parameter named '" + a.name + "'"
-    "label twice" => "parameter `" + a.name + "` is given twice"
+    "label twice" => "`" + a.name + "` is already given by an argument before this one; give it once"
     "falls" => "not all code paths return a value in '" + a.name + "'"
     "outside loop" => "`break` and `continue` need a loop around them"
       + (if a.name == "" { "" } else { " labelled " + a.name })
@@ -71,11 +76,10 @@ function ofName(a: AskedName): string {
 function ofPlace(a: AskedPlace): string {
   return match a.q {
     "set index" => "a Set has no index — test membership with `.has(x)` and insert with `.add(x)`"
-    "label order" => "an argument with no label can't follow one that is out of its place"
     "default type" => "a default value needs a type annotation"
     "default last" => "defaults must be the last parameters"
     "default value" => "a default value must be a literal, a module-level `const`, or `__callsite__`"
-    "immutable" => "index assignment on a string: strings are immutable"
+    "immutable" => "index assignment on a string: strings are immutable — build a new one with `slice` and `+`"
     "unknown" => "the element type of a container that is never written is unknown here; annotate it"
     "return" => "`return` is only valid inside a function"
     "range step" => "this range never runs"
@@ -129,15 +133,15 @@ function ofPart(a: AskedPart, on: string): string {
       + "` has none — use `"
       + a.name
       + "`"
-    "entry" => "no field '"
+    "entry" => if isLength(a.name) { noLength(a.name, on) } else { "no field '"
       + a.name
       + "' on map "
       + on
       + " — an entry is read by its key, `m[\""
       + a.name
-      + "\"]`"
-    "view" => a.name + " writes a value that is `readonly` here: " + on
-    "field" => "no field '" + a.name + "' on " + on
+      + "\"]`" }
+    "view" => ofView(a.name, on)
+    "field" => if isLength(a.name) && hasLength(on) { noLength(a.name, on) } else { "no field '" + a.name + "' on " + on }
     "property" => "unknown property `" + a.name + "` on " + on
     "extra" => "this object literal sets `" + a.name + "`, which " + on + " does not declare"
     "missing" => "this object literal leaves out `" + a.name + "`, which " + on + " has"
@@ -158,7 +162,7 @@ function ofFit(a: AskedFit, to: string, from: string): string {
       + to
       + ", got "
       + from
-      + castHint(a.to, a.from)
+      + castNote(a.to, a.from)
     "narrow" => "this writes a value of type "
       + from
       + (if a.name == "" { " to an element, and the list itself holds " } else { " to `" + a.name + "`, and the record itself holds " })
@@ -167,29 +171,53 @@ function ofFit(a: AskedFit, to: string, from: string): string {
   }
 }
 
-// The cast that a refused number needs, where the wanted type holds fewer numbers.
-function castHint(to: i32, from: i32): string {
-  const loses = from == F64 && (to == F32 || to == I32 || to == I64)
-    || from == F32 && (to == I32 || to == I64)
-    || from == I64 && to == I32
-  if !loses { return "" }
-  if to == F32 { return " — the conversion loses digits, so write `… as f32`" }
-  const name = if to == I32 { "i32" } else { "i64" }
-  return " — not every value fits, so write `… as! "
+// How a number, or a `boolean`, that is refused becomes the one that is wanted.
+export function castNote(to: i32, from: i32): string {
+  const name = match to {
+    I32 => "i32"
+    I64 => "i64"
+    F32 => "f32"
+    F64 => "f64"
+    _ => ""
+  }
+  if name == "" { return "" }
+  if from == BOOL {
+    return " — a `boolean` is not a number; convert it with `b as " + name + "`"
+  }
+  if from != I32 && from != I64 && from != F32 && from != F64 { return "" }
+  const lossy = " — the conversion is lossy and must be made explicit with `as` (write `x as"
+  if to == F32 || to == F64 { return lossy + " " + name + "`)" }
+  return lossy
+    + "! "
     + name
-    + "`, which stops the program where one does not"
+    + "` to trap when it does not fit"
+    + (if from == I64 { ", " } else { ", or " })
+    + "`x as? "
+    + name
+    + "` for an `"
+    + name
+    + " | null`"
+    + (if from == I64 { ", or `x as% " + name + "` to keep its low bits)" } else { ")" })
 }
 
 function ofPair(a: AskedPair, left: string, right: string): string {
   return match a.q {
     "mixed" => "operator '" + a.op + "' mixes " + left + " and " + right
-    "operator" => "operator '" + a.op + "' is not defined for " + left + " and " + right
+    "operator" => "operator '"
+      + a.op
+      + (if BIT_OPS.includes(a.op) && isNumber(a.left) && isNumber(a.right) { "' is integer-only, got " } else { "' is not defined for " })
+      + left
+      + " and "
+      + right
     "equality" => "`"
       + a.op
       + "` compares numbers of one type, and this compares "
       + left
       + " with "
       + right
+      + " — convert one side with `as` (`x as "
+      + (if a.left == F32 || a.right == F32 { "f64" } else if a.left == F64 || a.right == F64 { "f64" } else { "i64" })
+      + "`)"
     "disjoint" => "cannot compare " + left + " with " + right
   }
 }
@@ -205,6 +233,10 @@ function ofCount(a: AskedCount): string {
       + (if a.least == 1 { " type argument" } else { " type arguments" })
       + ", but the call gives "
       + got
+  }
+  if a.q == "arity of" {
+    const wanted = if a.most == 0 { "no arguments" } else if a.most == a.least { least + (if a.least == 1 { " argument" } else { " arguments" }) } else if a.most < 0 { least + " or more arguments" } else { least + " to " + intText(a.most) + " arguments" }
+    return a.name + " expects " + wanted + ", got " + got
   }
   return "wrong number of arguments: expected "
     + least
@@ -246,6 +278,46 @@ function ofExport(ts: Types, a: AskedExport): string {
     + ")`"
 }
 
+function ofLabel(a: AskedLabel): string {
+  return "`"
+    + a.name
+    + "` is parameter "
+    + intText(a.its)
+    + " but is written in position "
+    + intText(a.at)
+    + ", which is `"
+    + a.there
+    + "`'s; name the arguments after it, or move it"
+}
+
+function ofNoMethod(a: AskedNoMethod): string {
+  const n = nodeAt(a.by)
+  if n is FuncDecl {
+    const p = if n.fnParams.length == 0 { null } else { nodeAt(n.fnParams[0]) }
+    if !(p is Param) {
+      return "'"
+        + a.name
+        + "' is not a method — it has no parameters, and a method's first is named `self`"
+    }
+    return "'"
+      + a.name
+      + "' is not a method — its first parameter is named `"
+      + p.parName
+      + "`, not `self`, and a UFCS call `x."
+      + a.name
+      + "(…)` dispatches only to a `self` first parameter; rename it to `self`, or call `"
+      + a.name
+      + "(…)` directly"
+  }
+  const t = tokOf(a.by)
+  return "`"
+    + a.name
+    + "` here names a "
+    + (if n is LetDecl { n.letKw } else { "parameter" })
+    + (if t < 0 { "" } else { " at " + intText(tokLine(t)) + ":" + intText(tokCol(t) + 1) })
+    + ", not a function with a `self` parameter"
+}
+
 function ofBound(ts: Types, a: AskedBound): string {
   const name = a.lacks.name
   const ty = showType(ts, a.lacks.ty)
@@ -269,4 +341,54 @@ function ofBreak(ts: Types, a: AskedBreak): string {
     + showType(ts, a.from)
     + " would break "
     + (if a.name == "" { "its elements" } else { "its `" + a.name + "`" })
+}
+
+const BIT_OPS = ["&", "|", "^", "<<", ">>", ">>>"]
+
+function isNumber(t: i32): boolean {
+  return t == I32 || t == I64 || t == F32 || t == F64
+}
+
+// Whether `name` is what other languages call a length.
+function isLength(name: string): boolean {
+  return ["size", "count", "len"].includes(name)
+}
+
+// Whether a value of the type shown as `on` has a length.
+function hasLength(on: string): boolean {
+  return on == "string" || kindShown(on) != ""
+}
+
+function noLength(name: string, on: string): string {
+  const kind = kindShown(on)
+  return "no field '"
+    + name
+    + "' on "
+    + (if kind == "" { "" } else if kind == "list" { "array " } else { kind + " " })
+    + on
+    + "; did you mean '.length'?"
+}
+
+// "list", "map" or "set" for a type that is shown as one, else "".
+function kindShown(on: string): string {
+  const t = if startsWith(on, "readonly ") { on.slice(9, on.length) } else { on }
+  return if endsWith(t, "[]") { "list" } else if startsWith(t, "Map<") { "map" } else if startsWith(t, "Set<") { "set" } else { "" }
+}
+
+function ofView(what: string, on: string): string {
+  const kind = kindShown(on)
+  if kind == "" {
+    return what + " writes a value that is `readonly` here: " + on
+  }
+  const open = if startsWith(on, "readonly ") { on.slice(9, on.length) } else { on }
+  return what
+    + " writes the "
+    + kind
+    + ", and "
+    + on
+    + " is a read-only view — it may be read and its elements' own fields written, never the "
+    + kind
+    + " itself. Declare the handle "
+    + open
+    + " if it must be written through."
 }

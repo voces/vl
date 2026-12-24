@@ -1,0 +1,255 @@
+// What the program says around a mistake, read from its text: the place that a value goes to, and a
+// value as it is written.
+
+import {
+  ArrayLit,
+  BinExpr,
+  BoolLit,
+  Call,
+  CharLit,
+  FieldInit,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  Index,
+  LetDecl,
+  Member,
+  NumLit,
+  ObjLit,
+  P,
+  Param,
+  Paren,
+  RetStmt,
+  StrLit,
+  TypeRef,
+  Unary,
+  WhileStmt,
+  nodeAt,
+  nodeChildren,
+  tokText,
+} from "../ast"
+import { nodeLastTok, nodeStartTok } from "../fmt_util"
+import { Asked, AskedFit, AskedPart, AskedPlace } from "./asked"
+import { showType } from "./shapes"
+import { BOOL, F32, F64, I32, I64, STR, Types, intText } from "./table"
+import { castNote, words } from "./words"
+
+// The node that holds each node, or -1.
+export type Around = { up: i32[] }
+
+export function aroundAll(): Around {
+  const up = P.nodes.map((_n) => -1)
+  for ix in 0 until P.nodes.length {
+    for k in nodeChildren(ix) {
+      if k >= 0 && k < up.length { up[k] = ix }
+    }
+  }
+  return { up }
+}
+
+// The node that holds `ix`, parentheses aside, or -1.
+export function holderOf(a: Around, ix: i32): i32 {
+  let h = if ix < 0 || ix >= a.up.length { -1 } else { a.up[ix] }
+  while h >= 0 && nodeAt(h) is Paren { h = a.up[h] }
+  return h
+}
+
+// What the value at `ix` is for: "`x`" for what a variable or a part is given, "argument 2", "return",
+// or "" where the text gives it no name. A part of a list or a record written out is for what that
+// is for.
+export function placeOf(a: Around, ix: i32): string {
+  const h = holderOf(a, ix)
+  if h < 0 { return "" }
+  const n = nodeAt(h)
+  if n is FieldInit { return "field `" + n.fiName + "`" }
+  if n is ArrayLit || n is ObjLit { return placeOf(a, h) }
+  if n is LetDecl { return "`" + n.letName + "`" }
+  if n is Param { return "parameter `" + n.parName + "` default" }
+  if n is RetStmt || n is FuncDecl { return "return" }
+  if n is BinExpr && n.binOp == "=" && isWithin(a, ix, n.binRight) {
+    const to = written(n.binLeft)
+    return if to == "" { "" } else { "`" + to + "`" }
+  }
+  if n is Call {
+    const k = n.callArgs.findIndex((x) => isWithin(a, ix, x))
+    if k < 0 { return "" }
+    const f = nodeAt(n.callFn)
+    if f is Member && ["push", "set", "add"].includes(f.memProp) {
+      return f.memProp
+    }
+    return if f is Ident && f.identName == "print" { "print" } else { "argument " + intText(k + 1) }
+  }
+  return ""
+}
+
+// Whether `ix` is `top` or stands in its parentheses.
+function isWithin(a: Around, ix: i32, top: i32): boolean {
+  let at = ix
+  while at >= 0 && at != top {
+    at = a.up[at]
+    if at >= 0 && at != top && !(nodeAt(at) is Paren) { return false }
+  }
+  return at == top
+}
+
+// A name, a field or an element as it is written, or "" for any other value.
+export function written(ix: i32): string {
+  const n = if ix < 0 || ix >= P.nodes.length { null } else { nodeAt(ix) }
+  if n is Ident { return n.identName }
+  if n is Paren { return written(n.parInner) }
+  if n is Member {
+    const o = written(n.memObj)
+    return if o == "" { "" } else { o + "." + n.memProp }
+  }
+  if n is Index {
+    const o = written(n.idxArr)
+    const k = literalText(n.idxIndex)
+    const at = if k == "" { written(n.idxIndex) } else { k }
+    return if o == "" || at == "" { "" } else { o + "[" + at + "]" }
+  }
+  return ""
+}
+
+// A literal as it is written, or "" for any other value.
+export function literalText(ix: i32): string {
+  const n = if ix < 0 || ix >= P.nodes.length { null } else { nodeAt(ix) }
+  if n is Paren { return literalText(n.parInner) }
+  if n is NumLit { return n.numText }
+  if n is BoolLit { return if n.boolVal == 1 { "true" } else { "false" } }
+  if n is Unary && n.unOp == "-" {
+    const of = nodeAt(n.unArg)
+    return if of is NumLit { "-" + of.numText } else { "" }
+  }
+  if n is StrLit || n is CharLit {
+    const t = nodeStartTok(ix)
+    return if t < 0 || t != nodeLastTok(ix) { "" } else { tokText(t) }
+  }
+  return ""
+}
+
+// The operator that `ix` is an operand of, or "".
+export function operatorOver(a: Around, ix: i32): string {
+  const h = holderOf(a, ix)
+  const n = if h < 0 { null } else { nodeAt(h) }
+  if n is BinExpr {
+    return if n.binCompound != "" { n.binCompound } else { n.binOp }
+  }
+  return if n is Unary { n.unOp } else { "" }
+}
+
+// Whether `ix` is what an `if` or a loop asks.
+export function isAsked(a: Around, ix: i32): boolean {
+  const h = holderOf(a, ix)
+  const n = if h < 0 { null } else { nodeAt(h) }
+  return n is IfStmt && isWithin(a, ix, n.ifCond)
+    || n is WhileStmt && isWithin(a, ix, n.whileCond)
+}
+
+// ── the sentences that say it ───────────────────────────────────────────────
+
+// What `asked` says at node `ix`: words.vl's sentence, or a longer one where the text around it says
+// more.
+export function wordsAt(ts: Types, asked: Asked, ix: i32, a: Around): string {
+  const plain = words(ts, asked)
+  if ix < 0 || ix >= P.nodes.length { return plain }
+  if asked is AskedFit && asked.name == "" && asked.q != "narrow" {
+    return fitWords(ts, asked, ix, a)
+  }
+  if asked is AskedPlace {
+    if asked.q == "novalue" { return noValueWords(ix, a) }
+    if asked.q == "default value" { return plain + defaultNote(ix, a) }
+    return plain
+  }
+  if asked is AskedPart {
+    if asked.q == "condition" { return conditionWords(ts, asked, ix) }
+    if asked.q == "count" { return countWords(asked, operatorOver(a, ix)) }
+  }
+  return plain
+}
+
+function fitWords(ts: Types, f: AskedFit, ix: i32, a: Around): string {
+  const place = placeOf(a, ix)
+  const lit = literalText(ix)
+  return (if place == "" { "" } else { place + ": " })
+    + "expected "
+    + showType(ts, f.to)
+    + ", got "
+    + (if lit == "" { showType(ts, f.from) } else { lit })
+    + castNote(f.to, f.from)
+    + (if f.to == STR && lit != "" && lit[0] == '\'' { " — a char literal is its i32 code point; use double quotes for a string: \""
+    + lit.slice(1, lit.length - 1)
+    + "\"" } else { "" })
+}
+
+function noValueWords(ix: i32, a: Around): string {
+  const place = placeOf(a, ix)
+  const n = nodeAt(ix)
+  const f = if n is Call { written(n.callFn) } else { "" }
+  const up = holderOf(a, ix)
+  if up >= 0 && nodeAt(up) is LetDecl && f != "" {
+    return "`"
+      + f
+      + "(…)` returns no value (`void`), so it cannot initialize "
+      + place
+  }
+  if place == "" { return "this call gives no value" }
+  return place
+    + (if place == "print" { " expects a value, got void" } else { ": expected a value, got void" })
+}
+
+// What a refused default at `ix` should be in its place.
+function defaultNote(ix: i32, a: Around): string {
+  const h = holderOf(a, ix)
+  const p = if h < 0 { null } else { nodeAt(h) }
+  const n = nodeAt(ix)
+  if !(p is Param) { return "" }
+  if !(n is ArrayLit || n is ObjLit) {
+    return " — `"
+      + p.parName
+      + "`'s default is substituted at each call site, so it cannot name a parameter, a local, or a call"
+  }
+  const t = if p.parType < 0 { null } else { nodeAt(p.parType) }
+  return " — `"
+    + p.parName
+    + "` takes a list or a record: declare it `"
+    + (if t is TypeRef { t.tyName } else { "T" })
+    + " | null = null`, and put its value in the body with `??`"
+}
+
+function conditionWords(ts: Types, c: AskedPart, ix: i32): string {
+  const lit = literalText(ix)
+  const name = written(ix)
+  const place = if c.name == "if" || c.name == "while" { c.name + "-condition" } else { "operator '" + c.name + "' operand" }
+  const than = if c.on == STR { "\"\"" } else if [I32, I64, F32, F64].includes(c.on) { "0" } else { "" }
+  return place
+    + ": expected boolean, got "
+    + (if lit == "" { showType(ts, c.on) } else { lit })
+    + (if name == "" || than == "" { "" } else { " — test it: `"
+    + name
+    + (if c.name == "!" { " == " } else { " != " })
+    + than
+    + "`" })
+}
+
+function countWords(c: AskedPart, op: string): string {
+  const width = if c.on == I64 { "64" } else { "32" }
+  const wide = c.on != I64
+    && c.name.length < 3
+    && c.name[0] != '-'
+    && (c.name.length < 2 || c.name < "64")
+  return "shift count "
+    + c.name
+    + " is out of range for an i"
+    + width
+    + " operand (0 to "
+    + (if c.on == I64 { "63" } else { "31" })
+    + ") — `"
+    + op
+    + "` would take it modulo "
+    + width
+    + (if wide { "; widen the operand (`(x as i64) "
+    + op
+    + " "
+    + c.name
+    + "`) or give it an i64 destination" } else { "" })
+}
