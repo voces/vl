@@ -3,9 +3,10 @@
 
 import { expect, it } from "std:test"
 import { toString } from "std:fmt"
-import { tokCol, tokLine } from "../../../compiler/ast"
+import { Ident, NumLit, nodeAt, tokCol, tokLine } from "../../../compiler/ast"
 import { nodeStartTok } from "../../../compiler/fmt_util"
-import { compiled } from "../support/core_programs"
+import { compiled, compiledAll } from "../support/core_programs"
+import { Text, use } from "../support/core_program"
 
 // What is wrong in the program of the lines `src`, each with the line and column it is reported at.
 function placed(src: string[]): string[] {
@@ -88,7 +89,7 @@ it(
         ],
       ),
     ).toEqual(
-      ["3:40 argument 1: no field 'q' on {z: i32} (in `a`, at 1:26)"],
+      ["3:40 argument 1: no field 'q' on {z: i32} (in `a`, at 1:24)"],
     )
   },
 )
@@ -174,5 +175,54 @@ it("says what a return without a value leaves out", () => {
     [
       "1:27 this function gives i32, so `return` needs a value; annotate its result `: void` if it gives none",
     ],
+  )
+})
+
+// What is wrong in the program of `texts`, each with the number or the name it is reported at.
+function blamed(texts: Text[]): string[] {
+  return compiledAll(texts).wrong.map((w) => {
+    const n = nodeAt(w.node)
+    const at = if n is NumLit { n.numText } else if n is Ident { n.identName } else { "?" }
+    return at
+      + ": "
+      + (if w.text.includes(" (in ") { w.text.slice(0, w.text.indexOf(" (in ")) } else { "" })
+  })
+}
+
+const LOW: Text = {
+  key: "low",
+  src: "export function len(x) { return x.size }",
+  uses: [],
+}
+
+const MID: Text = {
+  key: "mid",
+  src: "export function pick(c, a) { return if c { len(a) } else { 0 } }",
+  uses: [use("len", "low")],
+}
+
+it("goes up through as many modules as it takes", () => {
+  const main = {
+    key: "main",
+    src: "print(pick(true, { size: 1 }))\nprint(pick(true, 77))",
+    uses: [use("pick", "mid")],
+  }
+  expect(blamed([LOW, MID, main])).toEqual(
+    ["77: argument 2: no field 'size' on i32"],
+  )
+})
+
+it("keeps a module's own mistakes whatever another module calls", () => {
+  const lib = {
+    key: "lib",
+    src: "export function f(x) { return x + nope }\nexport function g(x) { return x.size }",
+    uses: [],
+  }
+  const calls = (src: string): Text => ({ key: "main", src, uses: [use("f", "lib"), use("g", "lib")] })
+  const own = "nope: "
+  expect(blamed([lib, calls("print(1)")])).toEqual([own])
+  expect(blamed([lib, calls("print(f(1))")])).toEqual([own])
+  expect(blamed([lib, calls("print(f(1.5))\nprint(g(88))")])).toEqual(
+    [own, "88: argument 1: no field 'size' on i32"],
   )
 })

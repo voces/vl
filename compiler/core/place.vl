@@ -30,7 +30,8 @@ type Work = {
   ups: {[string]: Up[]},
   // By declaration: the instances reached that its own module made.
   mine: {[i32]: Instance[]},
-  out: Fault[],
+  // By module: the faults placed in it.
+  out: {[string]: Fault[]},
   // The faults that are placed: those of a function, by place and question.
   own: {[string]: boolean},
   // The faults that are reported at a call.
@@ -45,7 +46,7 @@ type Work = {
 // A part of a call that nothing written fixes: a parameter without a type, or a type parameter.
 type Slot = { param: i32, hole: i32 }
 
-// Every fault of `modules` in the order of the text, each where it is to be put right. `from` are
+// Every fault of `modules`, module by module and in the order of the text, each where it is to be put right. `from` are
 // their top levels and the functions that they walk though nothing calls them. The walks that this asks
 // for are forgotten again: no later build takes one.
 export function placeFaults(
@@ -59,7 +60,7 @@ export function placeFaults(
     live: [],
     ups: Map(),
     mine: Map(),
-    out: [],
+    out: Map(),
     own: Map(),
     told: Map(),
     seen: Map(),
@@ -67,9 +68,7 @@ export function placeFaults(
     left: 0,
   }
   for i in from { w.roots[i.key] = true }
-  for m in modules {
-    for f in m.faults { w.out.push(f) }
-  }
+  for m in modules { w.out[m.key] = m.faults.slice(0, m.faults.length) }
   reach(w, from)
   const live: {[string]: boolean} = Map()
   for i in w.live { live[i.key] = true }
@@ -90,11 +89,15 @@ export function placeFaults(
       const key = questionOf(f)
       if w.own.has(key) || w.told.has(key) { continue }
       w.own[key] = true
-      w.out.push(f)
+      put(w, i.home, f)
     }
   }
   forget(run.all, count)
-  return merged(w.out)
+  const out: Fault[] = []
+  for m in modules {
+    for f in merged(w.out[m.key] ?? []) { out.push(f) }
+  }
+  return out
 }
 
 // The instances in `from`, and those that they call.
@@ -133,6 +136,11 @@ function reach(w: Work, from: Instance[]) {
   }
 }
 
+function put(w: Work, m: Module, f: Fault) {
+  const had = w.out[m.key]
+  if had == null { w.out[m.key] = [f] } else { had.push(f) }
+}
+
 // ── a function's own mistakes ───────────────────────────────────────────────
 
 function place(w: Work, i: Instance, f: Fault) {
@@ -148,7 +156,7 @@ function place(w: Work, i: Instance, f: Fault) {
       return
     }
     w.own[key] = true
-    w.out.push(f)
+    put(w, i.home, f)
     return
   }
   climb(
@@ -340,13 +348,16 @@ function report(
   const node = if k < 0 { -1 } else { up.at.args[k] }
   const argument = if n is Call { n.callArgs.indexOf(node) } else { -1 }
   w.told[questionOf(f)] = true
-  w.out.push(
+  put(
+    w,
+    up.by.home,
     {
       asked: f.asked,
       at: { node: if argument < 0 { up.at.node } else { node }, tok: -1 },
       by: {
         argument,
         name: if d == null { "" } else { d.fnName },
+        module: if home.home === up.by.home { "" } else { home.home.key },
         node: f.at.node,
         more: 0,
       },
