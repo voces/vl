@@ -1,0 +1,342 @@
+// Random modules for `ir_unit_plan.test.vl`: functions that make, copy, write, compare, hand over and
+// give back records, by every way a unit has.
+
+import { Case, PRINTED, R, none, startOf } from "./ir_unit_plan"
+import {
+  add,
+  body,
+  call,
+  done,
+  each,
+  field,
+  global,
+  k,
+  let_,
+  local,
+  param,
+  prim,
+  raw,
+  rec,
+  ret,
+  set,
+  setGlobal,
+  start,
+  stmt,
+} from "./ir_unit_build"
+import { IrFn, Opnd, ovOf, sIf } from "../../../compiler/ir"
+import { runtimeType } from "../../../compiler/ir_unit"
+
+export function putLe32(out: u8[], n: i32) {
+  out.push(n as% u8, (n >> 8) as% u8, (n >> 16) as% u8, (n >> 24) as% u8)
+}
+
+let seed: i64 = 1
+export function seedAt(n: i32) { seed = (n as i64) * 7919 + 20261224 }
+function rnd(n: i32): i32 {
+  seed = (seed * 1103515245 + 12345) % 2147483648
+  return ((seed / 65536) % n) as! i32
+}
+
+// What a parameter or a result is: an `i32`, or a record of one of three types.
+type Kind = "i" | "pair" | "child" | "flags"
+const KINDS: Kind[] = ["i", "pair", "pair", "pair", "child", "flags"]
+function repOf(d: Kind): i32 {
+  return match d {
+    "i" => R.i
+    "pair" => R.pair
+    "child" => R.child
+    "flags" => R.flags
+  }
+}
+type Sig = { params: Kind[], result: Kind }
+
+let sigs: Sig[] = []
+let first = 0
+let hosted = false
+// What the module does at all: a write, a compare or a way to the host switches the plan off for its type.
+let may: boolean[] = []
+const WRITE = 0
+const RAW_WRITE = 1
+const COMPARE = 2
+const SAME = 3
+const KEEP = 4
+const GLOBAL = 5
+const UP = 6
+const UNSET = 7
+const RAW_SAME = 8
+
+// The variables of the function being built, by kind.
+type Var = { v: i32, of: Kind }
+let vars: Var[] = []
+// How many functions it may call: those before it.
+let below = 0
+// How many calls the one being made is an argument of.
+let nested = 0
+
+function kept(r: i32, x: Opnd): i32 {
+  const v = local(r)
+  set(v, x)
+  return v
+}
+function some(of: Kind): i32 {
+  const all = vars.filter((x) => x.of == of)
+  return if all.length == 0 { -1 } else { all[rnd(all.length)].v }
+}
+function number(): Opnd {
+  const v = some("i")
+  return if v < 0 || rnd(3) == 0 { k(rnd(9)) } else { ovOf(v) }
+}
+function literal(of: Kind): Opnd {
+  if of == "i" { return number() }
+  const x = number()
+  const y = if of == "flags" { prim(R.b, "gt", number(), k(3)) } else { number() }
+  return rec(repOf(of), x, y)
+}
+// A value of kind `of`, in a variable.
+function value(of: Kind): i32 {
+  const had = some(of)
+  if had >= 0 && rnd(3) > 0 { return had }
+  const r = repOf(of)
+  const callees: i32[] = []
+  for i in 0 until below {
+    if sigs[i].result == of { callees.push(i) }
+  }
+  if callees.length > 0 && nested < 2 && rnd(4) > 0 {
+    nested = nested + 1
+    const x = called(callees[rnd(callees.length)])
+    nested = nested - 1
+    return kept(r, x)
+  }
+  if of == "pair" && may[UP] && rnd(3) == 0 {
+    const c = value("child")
+    return kept(r, raw(r, "ref.cast", R.pairTy, [ovOf(c)]))
+  }
+  if of == "pair" && may[GLOBAL] && rnd(3) == 0 {
+    const g = kept(R.pairN, global(rnd(2), R.pairN))
+    return kept(r, raw(r, "ref.as_non_null", R.pairTy, [ovOf(g)]))
+  }
+  return kept(r, literal(of))
+}
+function held(vs: i32[]): Opnd[] {
+  const out: Opnd[] = []
+  for v in vs { out.push(ovOf(v)) }
+  return out
+}
+function called(i: i32): Opnd {
+  const s = sigs[i]
+  // Now and then one record twice.
+  const args = s.params.map((p) => value(p))
+  const reps = s.params.map(repOf)
+  return call(repOf(s.result), first + i, reps, held(args))
+}
+function record(): Var {
+  const of = KINDS[2 + rnd(4)]
+  return { v: value(of), of }
+}
+// An `i32` or a boolean as an `i32`.
+function told(x: Opnd): i32 {
+  const b = kept(R.b, x)
+  const v = kept(R.i, k(0))
+  stmt(sIf(ovOf(b), body(() => set(v, k(1))), [], -1, false))
+  return v
+}
+
+// A body of one statement, whose variables end with it.
+function arm(depth: i32, had: i32): i32[] {
+  return body(() => {
+    step(depth - 1)
+    vars = vars.slice(0, had)
+  })
+}
+
+// One statement; what it makes is a variable to those after it in its body.
+function step(depth: i32) {
+  const what = rnd(13)
+  const sum = vars[0].v
+  const more = (x: Opnd) => {
+    const y = kept(R.i, x)
+    set(sum, add(prim(R.i, "mul", ovOf(sum), k(3)), ovOf(y)))
+  }
+  if what < 3 {
+    const r = record()
+    more(field(R.i, ovOf(r.v), 0))
+    vars.push(r)
+  } else if what == 3 && depth > 0 {
+    const had = vars.length
+    const c = prim(R.b, "gt", number(), k(rnd(6)))
+    const yes = arm(depth, had)
+    stmt(sIf(c, yes, arm(depth, had), -1, false))
+  } else if what == 4 {
+    // A second name for a record, set again.
+    const a = record()
+    const b = value(a.of)
+    const v = kept(repOf(a.of), ovOf(a.v))
+    if rnd(2) == 0 {
+      stmt(
+        sIf(
+          prim(R.b, "gt", number(), k(4)),
+          body(() => set(v, ovOf(b))),
+          [],
+          -1,
+          false,
+        ),
+      )
+    }
+    vars.push({ v, of: a.of })
+  } else if what == 5 && may[WRITE] {
+    const a = record()
+    const x = number()
+    stmt({ sfV: ovOf(a.v), sfIx: 0, sfSrc: x, sfPark: false })
+  } else if what == 6 && may[RAW_WRITE] {
+    const a = record()
+    const x = kept(R.raw, raw(R.raw, "ref.cast", R.pairTy, [ovOf(a.v)]))
+    stmt(
+      {
+        srOp: "struct.set",
+        srHeap: R.pairTy,
+        srArgs: [ovOf(x), number()],
+        srImm: 0,
+      },
+    )
+  } else if what == 7 && may[COMPARE] {
+    const a = record()
+    const b = value(a.of)
+    more(ovOf(told(raw(R.b, "ref.eq", -1, [ovOf(a.v), ovOf(b)]))))
+  } else if what == 8 && hosted && may[SAME] {
+    const a = value("pair")
+    const b = value("pair")
+    more(call(R.i, PRINTED, [R.pair, R.pair], [ovOf(a), ovOf(b)]))
+  } else if what == 8 && hosted && may[RAW_SAME] {
+    const a = record()
+    const b = value(a.of)
+    const x = kept(R.raw, raw(R.raw, "ref.cast", R.pairTy, [ovOf(a.v)]))
+    const y = kept(R.raw, raw(R.raw, "ref.cast", R.pairTy, [ovOf(b)]))
+    more(call(R.i, PRINTED + 2, [R.raw, R.raw], [ovOf(x), ovOf(y)]))
+  } else if what == 9 && hosted && may[KEEP] {
+    const a = value("pair")
+    const env = raw(R.any, "ref.null", -21, [])
+    const slot = let_(R.i, { rlVal: 0, rlSlot: true })
+    const g = kept(
+      R.fn,
+      raw(R.fn, "struct.new", runtimeType("closure"), [env, slot, k(5)]),
+    )
+    more(
+      let_(
+        R.i,
+        {
+          crFn: ovOf(g),
+          crSig: R.sig,
+          crArgs: [ovOf(a)],
+          crVoid: false,
+          crDrop: false,
+          crNever: false,
+          crHead: false,
+          crPlan: -1,
+        },
+      ),
+    )
+  } else if what == 10 && may[GLOBAL] {
+    setGlobal(rnd(2), R.pairN, ovOf(value("pair")))
+  } else if what == 11 && may[UNSET] {
+    // Set on one path, and mostly read on that path alone.
+    const v = local(R.pair)
+    const c = kept(R.b, prim(R.b, "gt", number(), k(2)))
+    stmt(sIf(ovOf(c), body(() => set(v, literal("pair"))), [], -1, false))
+    if rnd(4) == 0 {
+      more(field(R.i, ovOf(v), 1))
+    } else {
+      stmt(
+        sIf(ovOf(c), body(() => more(field(R.i, ovOf(v), 1))), [], -1, false),
+      )
+    }
+  } else if what == 12 && depth > 0 {
+    // A loop whose record is set again each turn.
+    const v = kept(R.pair, literal("pair"))
+    const i = local(R.i)
+    const had = vars.length
+    const n = vars[1].v
+    if vars[1].of == "i" && n == 0 {
+      each(
+        i,
+        -1,
+        body(() => {
+          const x = field(R.i, ovOf(v), 1)
+          const y = kept(R.i, add(x, k(1)))
+          set(v, rec(R.pair, field(R.i, ovOf(v), 0), ovOf(y)))
+          vars = vars.slice(0, had)
+        }),
+      )
+    }
+    vars.push({ v, of: "pair" })
+  } else {
+    vars.push({ v: kept(R.i, number()), of: "i" })
+  }
+}
+
+function built(i: i32): IrFn {
+  start("f\{i}", repOf(sigs[i].result))
+  const ps = sigs[i].params.map((p): Var => ({ v: param(repOf(p)), of: p }))
+  vars = [{ v: kept(R.i, k(i)), of: "i" }, ...ps]
+  below = i
+  const steps = 1 + rnd(6)
+  for _s in 0 until steps { step(2) }
+  if sigs[i].result == "i" { ret(ovOf(vars[0].v)) }
+  else if rnd(3) == 0 { ret(literal(sigs[i].result)) }
+  else { ret(ovOf(value(sigs[i].result))) }
+  return done()
+}
+
+// A random module; one with a host of its own runs on Node alone. It builds the same functions each time.
+export function randomCase(host: boolean): Case {
+  const count = 3 + rnd(4)
+  const own: Sig[] = []
+  for i in 0 until count {
+    // The first parameter counts loops.
+    const params: Kind[] = ["i"]
+    for _ in 0 until 1 + rnd(3) { params.push(KINDS[rnd(KINDS.length)]) }
+    own.push(
+      {
+        params,
+        result: if i == count - 1 { "i" } else { KINDS[rnd(KINDS.length)] },
+      },
+    )
+  }
+  const with: boolean[] = []
+  for _ in 0 until 9 { with.push(rnd(6) == 0) }
+  const from = seed
+  const names: string[] = []
+  for i in 0 until count { names.push("f\{i}") }
+  const c = none([...names, "start"], () => {
+    seed = from
+    sigs = own
+    may = with
+    hosted = host
+    first = PRINTED + (if host { 3 } else { 0 })
+    const fs: IrFn[] = []
+    for i in 0 until count { fs.push(built(i)) }
+    // The last function, called with a few numbers and with records.
+    const calls = [0, 3, 5].map(
+      (n) => () => {
+        vars = [{ v: kept(R.i, k(n)), of: "i" }]
+        below = count - 1
+        const s = sigs[count - 1]
+        const args = s.params.map(
+          (p) => if p == "i" { vars[0].v } else { value(p) },
+        )
+        return call(R.i, first + count - 1, s.params.map(repOf), held(args))
+      },
+    )
+    return [...fs, startOf(calls)]
+  })
+  if with[GLOBAL] { c.globals = 2 }
+  if host {
+    c.hosts = [
+      { name: "same", sig: () => [R.i, R.pair, R.pair] },
+      { name: "keep", sig: () => [R.i, R.any, R.pair] },
+      { name: "same raw", sig: () => [R.i, R.raw, R.raw] },
+    ]
+    if with[KEEP] { c.slots = ["keep"] }
+    if with[GLOBAL] && rnd(2) == 0 { c.shown = [0, 1] }
+  }
+  return c
+}

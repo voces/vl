@@ -70,8 +70,11 @@ that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
 **Strings in loops.** A string that a loop indexes and does not write is read through a slice made
 before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
 
-**Refusals.** A fault holds facts, not words: its kind, its node or token, and the types it names.
-`compiler/core/words.vl:words` alone makes the message.
+**Refusals.** A fault is a question the program answers badly, at a place
+(`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
+name: a type, a count, a written name, another node. A step reports one with
+`compiler/core/values.vl:fault`, and `compiler/core/words.vl:words` alone makes the message. A new
+question is a name in its record's `q`, and `words.vl` doesn't compile until it has a sentence for it.
 
 ## Taking a module from the build before
 
