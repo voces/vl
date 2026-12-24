@@ -1041,7 +1041,7 @@ The name it binds:
   function or of one enclosing it, an `infer` name an enclosing arm binds, or a declared type)
   until the arm ends, as [statements.md §S3.3](statements.md#s3-3) hides any outer name.
 - **Once:** a pattern binds each `infer` name once. Written anywhere else in the pattern, before or
-  after its `infer`, it names that binding, so `{[infer K]: K}` fits a map whose values have its
+  after its `infer`, it names that binding, so `Map<infer K, K>` fits a map whose values have its
   keys' type.
 - **Written types:** in the map pattern, the key or the value may instead be a written type: one
   that names no `infer` name, or the `infer` name the pattern binds itself.
@@ -1076,7 +1076,7 @@ print(pick(a, 1)) // prints a
 ```vl
 function twice<T>(_x: T): string {
   return match T {
-    {[infer K]: infer K} => "map" // refused: `K` is bound twice in this pattern; give each `infer` its own name
+    Map<infer K, infer K> => "map" // refused: `K` is bound twice in this pattern; give each `infer` its own name
     _ => "other"
   }
 }
@@ -1085,11 +1085,11 @@ function twice<T>(_x: T): string {
 ```vl
 function same<T>(_x: T): string {
   return match T {
-    {[K]: infer K} => "same" // `K` before its `infer` names the same binding
+    Map<K, infer K> => "same" // `K` before its `infer` names the same binding
     _ => "other"
   }
 }
-const m: {[string]: string} = Map()
+const m = Map<string, string>()
 print(same(m)) // prints same
 ```
 

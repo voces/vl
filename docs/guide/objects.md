@@ -78,9 +78,9 @@ const o = {} // refused: `{}` has no record type here to complete — give its d
 ```
 
 `{}` is never a map or a set. An empty map is `Map()` and an empty set is `Set()`. A map's
-type is spelled `Map<K, V>`. A set's type is `Set<T>`,
-which is not a map, so a `Set()` does not fit `Map<T, boolean>`. A constructor can name its own
-types: `Map<string, i32>()` is an empty map that needs no annotation.
+type is spelled `Map<K, V>`. A set's type is `Set<T>`, which is not a map, so a `Set()` does not fit
+`Map<T, boolean>`. A constructor can name its own types: `Map<string, i32>()` is an empty map that
+needs no annotation.
 [Lists, maps and sets](collections.md) has the details.
 
 ## There is no empty nested block

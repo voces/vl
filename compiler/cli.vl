@@ -1943,10 +1943,9 @@ function cliAddReportStreams() {
     k = k + 1
   }
   // `--fix` declined an edit here (an `info`): applying it stopped the file building,
-  // so the diagnostic that offered it is wrong about this site. No diagnostic offers a map
-  // type's spelling. Reported per site: a count cannot be worked on.
+  // so the diagnostic that offered it is wrong about this site. Reported per site and
+  // not as a count, because a count cannot be worked on.
   for d in cliFixDecl {
-    if d.what == "map type" { continue }
     cliAddDiag(
       "info",
       "fix",
@@ -3654,7 +3653,8 @@ function cliCollectFixes(src: string) {
   }
   // An edit already asked for over a map type goes first; the next round respells the type. An error
   // may stand on what an annotation says, so annotations move only where there is none.
-  for m in mapTypeEdits(src, cliFixPassRc == 0) {
+  const maps = if cliFixPassRc == 1 { [] } else { mapTypeEdits(src, cliFixPassRc == 0) }
+  for m in maps {
     const end = m.pos + m.len
     if !cliFixEdits.some((e) => e.pos < end && e.pos + e.len > m.pos) {
       cliPushFixRepl(m.pos, m.len, m.txt, "map type", starts)
@@ -3693,9 +3693,9 @@ function cliLineOfOff(starts: i32[], off: i32) {
   return i + 1
 }
 
-// An `import { … } from "<spec>"` that opens its line, up to `end`, just past that line: its braces
-// at `lb` and `rb`, its path at `at`, and its specifiers. One with a comment in the clause or more
-// code on its line is left out, so no edit guesses at it.
+// An `import { … } from "<spec>"` that opens its line, up to `end`, just past that line (-1 when a
+// comment ends it): its braces at `lb` and `rb`, its path at `at`, and its specifiers. One with a
+// comment in the clause or more code on its line is left out, so no edit guesses at it.
 type CliSpan = { at: i32, end: i32 }
 type CliClause = {
   lb: i32,
@@ -3735,7 +3735,9 @@ function cliClauses(src: string): CliClause[] {
     if toks[e].kind == "SEMI" { e = e + 1 }
     if path.kind != "STRING" || path.line != toks[j].line { continue }
     if toks[e].kind != "NEWLINE" && toks[e].kind != "EOF" { continue }
-    const end = if e + 1 < toks.length { toks[e].start + toks[e].text.length } else { src.length }
+    const past = if e + 1 < toks.length { toks[e].start } else { src.length }
+    const kept = src.slice(path.start + path.text.length, past).includes("/")
+    const end = if kept { -1 } else { past + toks[e].text.length }
     const spec = path.text.slice(1, path.text.length - 1)
     out.push({ lb, rb, at: path.start + 1, spec, end, names })
   }
@@ -3764,7 +3766,7 @@ function cliImportFixEdits(
   const unused = specs.map((sp) => offs.some((o) => o >= sp.at && o <= sp.end))
   const lastKept = unused.lastIndexOf(false)
   if lastKept < 0 {
-    if c.spec.slice(0, 4) != "std:" { return 0 }
+    if c.spec.slice(0, 4) != "std:" || c.end < 0 { return 0 }
     const st = starts[cliLineOfOff(starts, c.lb) - 1]
     cliPushFixEdit(st, c.end - st, what, starts)
     return 0
@@ -4303,7 +4305,8 @@ function cliFixCommit() {
     if e.on {
       cliFixCount = cliFixCount + 1
       cliFixTally(e.what)
-    } else {
+    } else if e.what != "map type" {
+      // No diagnostic offers a map type's spelling, so none is wrong about it.
       cliFixDecl.push(e)
     }
   }

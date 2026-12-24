@@ -37,7 +37,7 @@ An empty `[]` takes its element type from how you use it.
 
 ## Maps
 
-`{[K]: V}` is another spelling of `Map<K, V>`. A key can be any type `==` compares by
+`Map<K, V>` is a map's type; `{[K]: V}` is another spelling of it. A key can be any type `==` compares by
 value, such as a string, a number, a record or a list ([spec T7.3](../spec/records.md#t7-3)).
 
 ```vl
