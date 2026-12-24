@@ -2,6 +2,7 @@
 // asked for.
 
 import { Fault, Spot, faultAt } from "./asked"
+import { newKeptCode } from "./kept"
 import {
   FuncDecl,
   ImportDecl,
@@ -85,6 +86,7 @@ export function newRun(ts: Types, before: Run | null): Run {
     meet: armType,
     walk: (_i) => {},
     before,
+    kept: if before == null { newKeptCode() } else { before.kept },
     edition: if before == null { 0 } else { ts.editions },
     walked: Map(),
   }
@@ -111,6 +113,7 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
   const starts: {[string]: Instance} = Map()
   const asked: Instance[] = []
   const guessed: Instance[][] = []
+  const ungranted: Fault[] = []
   for m in modules {
     const start = startOf(m)
     const own = settleModule(run, m, start)
@@ -136,7 +139,7 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     modules.map((m) => m.start ?? startOf(m)).concat(asked),
   )
   for m in modules {
-    if !isStd(m) && !m.dep { guessRest(run, m, guessed, called) }
+    if !isStd(m) && !m.dep { guessRest(run, m, guessed, called, ungranted) }
   }
   if modules.length > 0 { checkExports(run, modules) }
   const inOrder: Instance[] = []
@@ -146,7 +149,9 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
   }
   return {
     starts: inOrder,
-    faults: faultsOf(run.ts, run.all, modules, inOrder.concat(asked), guessed),
+    faults: faultsOf(run.ts, run.all, modules, inOrder.concat(asked), guessed).concat(
+      ungranted,
+    ),
     called,
   }
 }
@@ -464,16 +469,23 @@ function isFixed(decl: i32): boolean {
 
 // Walks each function of `m` that nothing calls, and whose parameters' types are not all written, at
 // each of `GUESSES` for those, into `guessed`. The module's variables have their types by then, so a
-// guess gives none.
+// guess gives none. A function with a bound is walked at its own type parameters, whose values have what the
+// bounds name: what else it reads of them goes into `ungranted`.
 function guessRest(
   run: Run,
   m: Module,
   guessed: Instance[][],
   called: {[i32]: boolean},
+  ungranted: Fault[],
 ) {
   eachFunction(run, m, (sig, at, node) => {
-    // A bound says what its body may do, and none of the guesses has that.
-    if called.has(node) || isWhole(sig) || hasBound(node) { return }
+    if hasBound(node) {
+      const i = at(UNASKED)
+      walkAsked(run)
+      ungranted.push(...i.faults.filter((f) => f.asked.q == "not granted"))
+      return
+    }
+    if called.has(node) || isWhole(sig) { return }
     const tries = GUESSES.concat([listOf(run.ts, I32, false)]).map(at)
     guessed.push(tries)
     walkAsked(run)
@@ -609,7 +621,7 @@ function noteCalled(run: Run, called: {[i32]: boolean}, from: Instance[]) {
 }
 
 // Calls `visit` with each function that `m` declares: its written types, what asks for it with another
-// type in place of each unwritten one, and its node.
+// type in place of each unwritten one, and its node. At `UNASKED` its type parameters stand for themselves.
 function eachFunction(
   run: Run,
   m: Module,
@@ -622,15 +634,18 @@ function eachFunction(
     const sig = answerOf(w, m, d.fnName).sig
     if sig == null { continue }
     const at = (g: i32) => {
-      const args = d.fnTyParams.map((_n) => g)
-      const own = if args.length == 0 { sig } else { signatureAt(w, answerOf(w, m, d.fnName), args, s) ?? sig }
+      const h = if g == UNASKED { sig.holes } else { null }
+      const args = if h == null { d.fnTyParams.map((_n) => g) } else { h.types }
+      const own = if args.length == 0 || h != null { sig } else { signatureAt(w, answerOf(w, m, d.fnName), args, s) ?? sig }
       return instanceOf(
         run.ts,
         run.all,
         m,
         d.fnName,
         s,
-        own.params.map((t) => if t < 0 { g } else { t }),
+        own.params.map(
+          (t) => if t >= 0 { t } else if g == UNASKED { NEVER } else { g },
+        ),
         args,
         own.result,
         -1,

@@ -1,0 +1,238 @@
+// Code kept from one build to the next (`compiler/core/kept.vl`): an edit generates the functions it
+// reaches and no other, and the file is the one a build from nothing gives.
+
+import { P } from "../../../compiler/ast"
+import { compileCore } from "../../../compiler/core/program"
+import { Run } from "../../../compiler/core/values"
+import { expect, it } from "std:test"
+import { codeOf } from "../../../compiler/core/kept"
+import { repMint, unitNew } from "../../../compiler/ir_unit"
+import { irVarNew } from "../../../compiler/ir"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
+
+// Builds `src` after `before`, and says which functions it generated.
+function built(src: string, before: Run | null): { run: Run, made: string } {
+  const texts: Text[] = [{ key: "m", src, uses: [] }]
+  const s = sourcesOf(texts)
+  const had = if before == null { [] } else { before.kept.store.usKept.values() }
+  const a = compileCore(s, before, true)
+  expect(P.diags.map((d) => d.msg).join("; ")).toEqual("")
+  expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+  expect(a.bytes == compileCore(s, null, false).bytes).toEqual(true)
+  const made: string[] = []
+  for name, u in a.run.kept.store.usKept {
+    if !had.some((x) => x === u) {
+      made.push(name.split("(")[0].split("#")[1] ?? name)
+    }
+  }
+  expect(made.length).toEqual(a.run.kept.made)
+  made.sort((a, b) => a < b)
+  return { run: a.run, made: made.join(" ") }
+}
+
+// The functions that the edit from `one` to `two` generates.
+function after(one: string, two: string): string {
+  forgetTexts()
+  return built(two, built(one, null).run).made
+}
+
+const LOOPS = "function far(n: i32): i32 {
+  let t = 0
+  let i = 0
+  while i < n {
+    if i % 2 == 0 { t += i * 3 } else { t -= 1 }
+    i += 1
+  }
+  return t
+}
+function text(s: string, n: i64): string {
+  let r = s
+  let k = n
+  while k > 0 {
+    r = r + \"a\"
+    k -= 1
+  }
+  return r + \"end\"
+}
+"
+
+it("generates nothing after an edit that changes no code", () => {
+  const src = LOOPS + "print(far(9))\nprint(text(\"x\", 3))"
+  expect(after(src, src)).toEqual("")
+  expect(after(src, "// a comment\n\n" + src)).toEqual("")
+  expect(after(src, "function idle(x: i32): i32 { return x }\n" + src)).toEqual(
+    "",
+  )
+})
+it("generates the function whose body changed", () => {
+  const src = LOOPS + "print(far(9))\nprint(text(\"x\", 3))"
+  expect(after(src, src.replaceAll("i * 3", "i * 4"))).toEqual("far")
+  expect(after(src, src.replaceAll("\"end\"", "\"END\""))).toEqual("text")
+})
+it("generates a function that holds a copy of one that changed", () => {
+  const src = "function small(x: i32): i32 { return x + 1 }\n"
+    + LOOPS
+    + "function uses(n: i32): i32 {\n  let t = far(n)\n  while t > 9 { t -= small(n) }\n  return t\n}\nprint(uses(5))"
+  expect(after(src, src.replaceAll("x + 1", "x + 2"))).toEqual("small uses")
+})
+it("generates nothing for an edit taken back, but what it changed", () => {
+  const src = LOOPS + "print(far(9))\nprint(text(\"x\", 3))"
+  forgetTexts()
+  const a = built(src, null)
+  const b = built(src.replaceAll("i * 3", "i * 4"), a.run)
+  expect(built(src, b.run).made).toEqual("far")
+})
+
+const POINTS = "type P = { x: i32, y: i32 }
+function sum(ps: P[]): i32 {
+  let t = 0
+  for p in ps { t += p.x + p.y }
+  return t
+}
+function grow(n: i32): i32[] {
+  const out: i32[] = []
+  for i in 0 until n { out.push(i * 2) }
+  return out
+}
+print(sum([{ x: 1, y: 2 }]))
+print(grow(4).length)
+"
+
+it("generates what uses a type whose fields changed", () => {
+  const wide = POINTS
+    .replaceAll("y: i32", "y: i32, z: string")
+    .replaceAll("y: 2", "y: 2, z: \"\"")
+  expect(after(POINTS, wide)).toEqual(" sum")
+})
+it("generates nothing for a type that is only declared again", () => {
+  expect(after(POINTS, "type Q = { x: i32 }\n" + POINTS)).toEqual("")
+  expect(
+    after(
+      POINTS,
+      POINTS.replaceAll("P[]", "Pt[]").replaceAll("type P ", "type Pt "),
+    ),
+  ).toEqual(
+    "",
+  )
+})
+it("generates what reads a slot that gets a second layout", () => {
+  const src = "type K = { a: i32 }
+function get(k: K): i32 {
+  let t = k.a
+  while t > 100 { t -= k.a }
+  return t
+}
+function other(n: i32): i32 {
+  let t = n
+  while t > 10 { t = t / 2 }
+  return t
+}
+print(get({ a: 1 }))
+print(other(99))
+"
+  expect(
+    after(src, src + "const w = { a: 1, b: \"\" }\nprint(get(w))\n").includes(
+      "other",
+    ),
+  ).toEqual(
+    false,
+  )
+  expect(
+    after(src, src + "const w = { a: 1, b: \"\" }\nprint(get(w))\n").includes(
+      "get",
+    ),
+  ).toEqual(
+    true,
+  )
+})
+
+const LISTS = "type K = { p: readonly i64[] }
+const ks: K[] = [{ p: [5000000000] }]
+function kp(i: i32): i64 {
+  const xs = ks[i].p
+  if xs.length == 0 { return 7 }
+  return xs[0]
+}
+const w = { p: e }
+ks.push(w)
+print(kp(0))
+print(kp(1))
+type J = { q: readonly i32[] }
+const js: J[] = [{ q: [1] }]
+print(js[0].q[0])
+"
+
+it("reads a list of another module that an edit leaves empty", () => {
+  forgetTexts()
+  let before: Run | null = null
+  for e in ["[5]", "[]", "[5]"] {
+    const s = sourcesOf(
+      [
+        { key: "a", src: "export const e = " + e, uses: [] },
+        { key: "m", src: LISTS, uses: [use("e", "a")] },
+      ],
+    )
+    const a = compileCore(s, before, true)
+    const b = compileCore(s, null, false)
+    expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+    expect(b.wrong.map((w) => w.text).join("; ")).toEqual("")
+    expect(a.bytes).toEqual(b.bytes)
+    before = a.run
+  }
+})
+it("copies a kept function again after its code was refused once", () => {
+  const src = "function low(x: i32): i32 { return x * 2 }\nfunction top(x: i32): i32 {\n  let t = low(x)\n  while t > 9 { t -= low(t) }\n  return t\n}\nprint(top(3))\n"
+  forgetTexts()
+  const a = built(src, null).run
+  const key = a.kept.bodies.keys().filter((k) => k.includes("low"))[0]
+  const int = repMint({ rpK: "i32", rpPacked: 0 })
+  const f = unitNew(key, int)
+  irVarNew(f, int, -1, "param", 0)
+  const refused = codeOf(
+    a.kept,
+    f,
+    {
+      unDigest: key,
+      unMapDeletes: false,
+      unParams: [],
+      unRet: int,
+      unStorage: [],
+      unGlobals: [],
+      unTypes: [],
+      unCallees: [],
+      unFields: [],
+      unFlat: [],
+    },
+  )
+  expect(refused.kuWhy == "").toEqual(false)
+  expect(built(src, a).made).toEqual("")
+})
+
+const MAPS = "function total(m: Map<string, i32>): i32 {
+  let t = 0
+  for _k, v in m { t += v }
+  return t
+}
+function plain(n: i32): i32 {
+  let t = n
+  while t > 10 { t = t / 2 }
+  return t
+}
+const m = Map<string, i32>()
+m[\"a\"] = 4
+print(total(m))
+print(plain(50))
+"
+
+it("generates what walks a map when the program first deletes from one", () => {
+  const made = after(MAPS, MAPS + "m.delete(\"a\")\n")
+  expect(made.includes("total")).toEqual(true)
+  expect(made.includes("plain")).toEqual(false)
+  expect(after(MAPS, "// c\n" + MAPS)).toEqual("")
+})
+it("generates no other function when a program gets its first map", () => {
+  const src = LOOPS + "print(far(9))\nprint(text(\"x\", 3))\n"
+  const two = src
+    + "const m = Map<i32, i32>()\nm[1] = 2\nfor k, v in m { print(k + v) }\n"
+  expect(after(src, two)).toEqual("")
+})

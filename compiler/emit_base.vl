@@ -1,3 +1,10 @@
+import { cpsToUtf8 } from "./strutil"
+import {
+  ALLOC_LIT_CHUNK,
+  isRecvStagedNonNull,
+  isRecvStagedSlot,
+} from "./gen_state"
+import { NEW_FIXED_MAX } from "./gen_state"
 import { ikOwnBindings } from "./check_write_scan"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { mapSetShapeOfKey } from "./map_shapes"
@@ -1609,9 +1616,6 @@ export function isTestsNull(ix: i32): boolean {
 // : its arena index, -1 when none is staged, the local, and whether a re-read
 // recovers a non-null ref. Every read of the node is then a `local.get`.
 export let isRecvStagedIx = -1
-export let isRecvStagedSlot = 0
-export let isRecvStagedNonNull = false
-
 // Unstages any receiver at compile start, so an earlier compile's node index is never read.
 export function isRecvStageReset() {
   isRecvStagedIx = -1
@@ -1851,36 +1855,6 @@ function litPieceFlush(piece: i32[], out: { b: u8[] }[]) {
   }
   return 0
 }
-// UTF-8-encodes a code-point vector into the byte vector a Stage 2c string literal is built
-// from — the inverse of `strToCps` plus the decode `for cp in s` lowers to. A code point
-// outside [0, 0x10FFFF] or inside the UTF-16 surrogate range D800..DFFF has no UTF-8 encoding
-// and is replaced by U+FFFD rather than trapping; `irUtf8EncFnCode` is this function transliterated into wasm and must stay in step with it.
-export function cpsToUtf8(cps: i32[]) {
-  const out: i32[] = []
-  let i = 0
-  while i < cps.length {
-    let cp = cps[i]
-    if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) { cp = 65533 }
-    if cp < 128 {
-      out.push(cp)
-    } else if cp < 2048 {
-      out.push(192 | (cp >> 6))
-      out.push(128 | (cp & 63))
-    } else if cp < 65536 {
-      out.push(224 | (cp >> 12))
-      out.push(128 | ((cp >> 6) & 63))
-      out.push(128 | (cp & 63))
-    } else {
-      out.push(240 | (cp >> 18))
-      out.push(128 | ((cp >> 12) & 63))
-      out.push(128 | ((cp >> 6) & 63))
-      out.push(128 | (cp & 63))
-    }
-    i = i + 1
-  }
-  return out
-}
-
 // The call `?.` call guard `ifIx` holds, `if r != null { call } else { null }` with its test maybe
 // already folded to `true`; -1 for any other node.
 export function optGuardCall(ifIx: i32): i32 {
@@ -2075,17 +2049,6 @@ export function nameIsClosureArrayTy(tyIx: i32) {
   if tyIsNulClosureArrayNode(tyIx) { return 1 }
   return 0
 }
-// The `array.new_fixed` operand cap engines enforce (V8/binaryen/wasmtime reject more than
-// 10,000 operands). A literal longer than this cannot lower as one `array.new_fixed`: it
-// fills a backing in a function body (`longList`), so a global initializer holding one runs in the
-// start function, a constant expression having no locals to fill through.
-export const NEW_FIXED_MAX = 10000
-
-// A string or ref literal longer than this fills its backing one store at a time: an engine
-// compiles one `array.new_fixed` over n operands that allocate in time and memory super-linear in
-// n, and a global's constant initializer is such a function too, so it moves to the start function.
-export const ALLOC_LIT_CHUNK = 256
-
 // Whether the array literal at `ix` builds a plain scalar backing: every element a number or
 // boolean literal, and the checker's element type a bare primitive.
 function arrLitBuildsScalar(ix: i32): boolean {
