@@ -136,8 +136,9 @@ the key: a store lives in one compiler's memory.
 
 Copies need no row. For each listed callee offered by then, the key holds the number of that callee's
 own key, which stands for its body, its storage and what it copied in turn. It is read off the `IrFn` the
-inliner would copy (`IrFn.irUnder`). Every unit of a module goes through one store: a unit that calls a
-function another store offered is neither kept nor made.
+inliner would copy (`IrFn.irUnder`). A unit that calls a function another store offered is
+neither kept, made nor offered. The producer links a module through the store that answered for its units:
+`unitLinkRest` looks for changed notes in that one alone.
 
 `unitMake` refuses a unit whose signature, variables, nodes, operands, globals, calls or named heap types
 the needs don't cover, and `unitCode` one that calls a function of the module by a raw operation, which
@@ -234,4 +235,6 @@ must be caught using old code.
 - Only plain builds should keep code: at `-O` the whole-module steps run over every function anyway.
 - A store is in memory. Nothing in today's compile passes one.
 - A map whose values hold the map itself can't be made: `unitMap` reads its lists' storage first.
+- Maps on the same lists share the value storage of the first one made (`repMapFind`), which no key holds: a
+  unit must not read or write such a map at a wider value type. The random check has no map.
 - Only a unit of the same module is offered, and the whole-program passes of `-O` skip units.
