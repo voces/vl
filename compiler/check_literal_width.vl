@@ -1,0 +1,309 @@
+// Which integer literal arguments take an `i64` (functions.md T9.5a), kept across the compiles of
+// one program. Each binds its callee's parameter hole at an `i64`; where the program is refused,
+// the driver compiles it again from its parse with some of those holes out, at an `i32`.
+
+import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
+
+// A literal argument node → the parameter hole it may take an `i64` for, "" for a `const` read
+// there: a fact of one parse.
+let lwHoleOf: {[i32]: string} = Map()
+// A hole → the function whose parameter it is.
+let lwDeclOf: {[string]: i32} = Map()
+// The holes out.
+let lwOut: {[string]: boolean} = Map()
+// Whether a hole out is bound at an `i64 | null` the body delivers it to, as a name's is.
+let lwNull = false
+
+// The search for the holes that must stay out. `lwHoles` are the ones not yet judged.
+const LW_START = 0 // every hole is in
+const LW_ALL = 1 // every hole is out
+const LW_POOL = 2 // the holes of one pool of `lwSet` are in
+const LW_REST = 3 // the holes found are out, the rest in
+const LW_PROVE = 4 // `lwTrial` is put back, and the other holes out stay out
+const LW_DONE = 5
+let lwStep = LW_START
+let lwHoles: string[] = []
+// The refusals with every hole not yet judged in, and with every hole out. A guess rests on the
+// former alone, since two holes that must agree are refused where one is out; the latter are no
+// hole's doing.
+let lwFirst: string[] = []
+let lwBase: string[] = []
+// The holes whose place among the `i64`s ends one of `lwBase`, and whether the last search gave one.
+let lwKept: {[string]: boolean} = Map()
+let lwKeeps = false
+// The holes pooled, the parts of `lwHoles` to pool after them, the count of parts, and
+// whether one has given a hole.
+let lwSet: string[] = []
+let lwParts: string[][] = []
+let lwSplit = 1
+let lwByDecl = false
+let lwFound = false
+// Each hole pooled has a word, a set of `lwPools` pools all of one odd size, which the holes of one
+// function share where `lwByDecl`. A refusal in exactly the pools of a word is most likely that
+// hole's, wherever it stands: a guess. It says only where the proof starts, except for holes that
+// can only change together, which it decides.
+let lwPools = 0
+let lwPool = 0
+let lwWords: i32[] = []
+let lwSeen: {[string]: i32} = Map()
+// The proof: the holes out not yet put back in this pass, the one put back, and whether the pass has
+// left one in. A hole stays out only where the accepted program is refused with it alone put back.
+let lwToTry: string[] = []
+let lwTrial = ""
+let lwBack = false
+// Starts a program, and a compile whose parse is another.
+export function widthsReset() {
+  lwHoleOf = Map()
+  lwDeclOf = Map()
+  lwOut = Map()
+  lwNull = false
+  lwStep = LW_START
+  lwHoles = []
+  lwFirst = []
+  lwBase = []
+  lwKept = Map()
+  lwKeeps = false
+  lwSet = []
+  lwParts = []
+  lwSplit = 1
+  lwByDecl = false
+  lwFound = false
+  lwPools = 0
+  lwPool = 0
+  lwWords = []
+  lwSeen = Map()
+  lwToTry = []
+  lwTrial = ""
+  lwBack = false
+}
+
+export function litWideNote(a: i32, hole: string, decl: i32) {
+  lwDeclOf[hole] = decl
+  return lwHoleOf[a] = hole
+}
+export function litWideNoted(a: i32): boolean { return lwHoleOf.has(a) }
+
+// Whether a use somewhere keeps a literal argument an `i32`.
+export function litWideAnyOut(): boolean { return lwOut.length > 0 }
+
+// Whether literal argument `a` binds `hole` at an `i64`.
+export function litWideAt(a: i32, hole: string): boolean {
+  return lwHoleOf[a] == hole && !lwOut.has(hole)
+}
+
+// Whether literal argument `a` leaves `hole` unbound at an `i64 | null` destination.
+export function litNullSkips(a: i32, hole: string): boolean {
+  return !lwNull && lwHoleOf[a] == hole
+}
+
+// Whether the program, with the refusals `bad`, is compiled again with other holes out; asked
+// after the check, and after the elaboration, which is `last`.
+export function widthsOwed(bad: string[], last: boolean): boolean {
+  if lwStep == LW_DONE || bad.length == 0 && !last { return false }
+  const again = widthsNext(bad)
+  if again { lwHoleOf = Map() }
+  return again
+}
+
+// Moves the search on by one compile's answer, true when it needs another.
+function widthsNext(bad: string[]): boolean {
+  const fits = bad.length == 0
+  if lwStep == LW_START {
+    if fits { return false }
+    lwFirst = bad
+  }
+  if lwStep == LW_START || lwStep == LW_ALL {
+    if !fits {
+      // The holes a compile finds later are out too.
+      const wide: string[] = []
+      for a in lwHoleOf.keys() {
+        const h = lwHoleOf[a] ?? ""
+        if h != "" && !lwOut.has(h) && !lwKept.has(h) && !strListHas(wide, h) {
+          wide.push(h)
+        }
+      }
+      if !lwNull { lwBase = bad }
+      if wide.length > 0 || !lwNull && lwHoles.length > 0 {
+        lwStep = LW_ALL
+        lwNull = wide.length == 0
+        lwHoles = [...lwHoles, ...wide]
+        return widthsOut(lwHoles)
+      }
+      lwNull = false
+    } else {
+      lwBase = []
+    }
+    if fits && lwHoles.length < 2 { return widthsProve() }
+    if lwHoles.length == 0 { return false }
+    return if widthsBased(lwFirst) { widthsLast() } else { widthsSplit(1, true) }
+  }
+  if lwStep == LW_POOL {
+    for r in bad { lwSeen[r] = (lwSeen[r] ?? 0) | 1 << lwPool }
+    lwPool = lwPool + 1
+    return if lwPool < lwPools { widthsPoolIn() } else { widthsRead() }
+  }
+  if lwStep == LW_REST {
+    if fits { return widthsProve() }
+    if lwHoles.length == 0 || widthsBased(bad) { return false }
+    lwFirst = bad
+    if !lwKeeps { return widthsSplit(1, true) }
+    // What every other hole out leaves is asked again, with those kept in.
+    lwKeeps = false
+    lwStep = LW_ALL
+    return widthsOut(lwHoles)
+  }
+  if fits { lwBack = true } else { lwOut[lwTrial] = true }
+  if lwToTry.length > 0 { return widthsTry() }
+  if lwBack { return widthsProve() || !fits }
+  lwStep = LW_DONE
+  return true
+}
+
+// Puts each hole out back alone, in an accepted program, in passes until one leaves none in. The
+// last one out needs no trial: with every hole in, the program is refused.
+function widthsProve(): boolean {
+  if lwOut.length < 2 { return false }
+  lwStep = LW_PROVE
+  lwToTry = lwOut.keys()
+  lwBack = false
+  return widthsTry()
+}
+
+function widthsTry(): boolean {
+  lwTrial = lwToTry.pop() ?? ""
+  lwOut.delete(lwTrial)
+  return true
+}
+
+function widthsBased(bad: string[]): boolean {
+  for r in bad {
+    if !strListHas(lwBase, r) { return false }
+  }
+  return true
+}
+
+// Reports the program as it is refused with the holes not judged left in.
+function widthsLast(): boolean {
+  lwStep = LW_DONE
+  for h in lwHoles { lwOut.delete(h) }
+  return true
+}
+
+function widthsOut(holes: string[]): boolean {
+  for h in holes { lwOut[h] = true }
+  return true
+}
+
+// Pools the holes in `n` parts, each with the others out. With `byDecl`, the holes of one function
+// share a word.
+function widthsSplit(n: i32, byDecl: boolean): boolean {
+  lwByDecl = byDecl
+  lwSplit = n
+  lwFound = false
+  lwParts = []
+  for p in 0 until n {
+    const part: string[] = []
+    for h, i in lwHoles {
+      if i % n == p { part.push(h) }
+    }
+    lwParts.push(part)
+  }
+  widthsOut(lwHoles)
+  return widthsPools()
+}
+
+// Gives the holes of the next part their words, of the fewest pools that have enough, and tries the
+// first pool.
+function widthsPools(): boolean {
+  lwStep = LW_POOL
+  lwSet = lwParts.pop() ?? []
+  lwPool = 0
+  lwPools = 0
+  lwSeen = Map()
+  lwWords = []
+  const decls: i32[] = []
+  if lwByDecl {
+    for h in lwSet {
+      const d = lwDeclOf[h] ?? -1
+      if !i32ListHas(decls, d) { decls.push(d) }
+    }
+  }
+  const need = if lwByDecl { decls.length } else { lwSet.length }
+  let all: i32[] = []
+  while all.length < need {
+    lwPools = lwPools + 1
+    all = []
+    for w in 0 until 1 << lwPools {
+      let size = 0
+      for b in 0 until lwPools { size = size + (w >> b & 1) }
+      if size == (lwPools / 2 | 1) { all.push(w) }
+    }
+  }
+  for h, i in lwSet {
+    lwWords.push(
+      all[if lwByDecl { i32ListIndexOf(decls, lwDeclOf[h] ?? -1) } else { i }],
+    )
+  }
+  return widthsPoolIn()
+}
+
+function widthsPoolIn(): boolean {
+  for h, i in lwSet {
+    if (lwWords[i] >> lwPool & 1) == 1 {
+      lwOut.delete(h)
+    } else {
+      lwOut[h] = true
+    }
+  }
+  return true
+}
+
+// Leaves out the holes whose words the pools' refusals spell, and keeps in those whose words a
+// refusal of `lwBase` is missing from. A search that gives neither is made hole by hole, then in
+// more parts, and then leaves every hole out.
+function widthsRead(): boolean {
+  const words: i32[] = []
+  const ends: i32[] = []
+  for r in lwSeen.keys() {
+    if strListHas(lwFirst, r) && !strListHas(lwBase, r) {
+      words.push(lwSeen[r] ?? 0)
+    }
+  }
+  for r in lwBase { ends.push((1 << lwPools) - 1 - (lwSeen[r] ?? 0)) }
+  widthsOut(lwSet)
+  const judged: string[] = []
+  for h, i in lwSet {
+    const out = i32ListHas(words, lwWords[i])
+    const keep = i32ListHas(ends, lwWords[i])
+    // A function with a hole of each kind is read hole by hole.
+    if (out || keep) && !(out && keep && lwByDecl) {
+      judged.push(h)
+      lwFound = true
+      if !out {
+        lwKept[h] = true
+        lwKeeps = true
+        lwOut.delete(h)
+      }
+    }
+  }
+  const left: string[] = []
+  for h in lwHoles {
+    if !strListHas(judged, h) { left.push(h) }
+  }
+  lwHoles = left
+  if lwParts.length > 0 { return widthsPools() }
+  if lwFound {
+    lwStep = LW_REST
+    for h in lwHoles { lwOut.delete(h) }
+    return true
+  }
+  if lwByDecl { return widthsSplit(1, false) }
+  if lwSplit < 4 && lwSplit < lwHoles.length {
+    return widthsSplit(lwSplit * 2, false)
+  }
+  if lwBase.length > 0 { return widthsLast() }
+  lwStep = LW_REST
+  widthsOut(lwHoles)
+  lwHoles = []
+  return true
+}

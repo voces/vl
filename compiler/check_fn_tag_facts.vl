@@ -22,6 +22,7 @@ import {
   tyHasInferHole,
   tyKeyOf,
   tyValOf,
+  tyWalkEnter,
 } from "./check_types"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 import { i32ToStr } from "./ast"
@@ -89,7 +90,7 @@ export function fnTagUnionHoldsFn(t: i32): boolean {
 // a tagged set's its member's i32 id and an untagged one's a closure a call keys at its own
 // signature. A storage reader takes `fnTagStoredTyOf`, which leaves the untagged one open.
 export function tyClosedGivenTags(t: i32): boolean {
-  return tyClosedGo(t, true)
+  return tyClosedGo(t, true, [])
 }
 
 // `tyClosedGivenTags(t)` as a substitution reader asks it: for parameter `i` of instance `k` at path
@@ -101,16 +102,17 @@ export function tyClosedGivenTagsAt(
   deep: i32,
   ix: i32,
 ): boolean {
-  const c = tyClosedGo(t, true)
-  if c && !tyClosedGo(t, false) {
+  const c = tyClosedGo(t, true, [])
+  if c && !tyClosedGo(t, false, []) {
     const site = if ix >= 0 { "tpl" } else { "delivered" }
     substTagNote({ site: site, k: k, i: i, deep: deep, ty: t, ix: ix })
   }
   return c
 }
 
-// `tyClosedGivenTags`, reading a tagged set's value as closed only where `tags`.
-function tyClosedGo(t: i32, tags: boolean): boolean {
+// `tyClosedGivenTags`, reading a tagged set's value as closed only where `tags`; a record met again
+// adds nothing.
+function tyClosedGo(t: i32, tags: boolean, seen: i32[]): boolean {
   if t < 0 || t >= T.tys.length { return false }
   if tags && fnTagTyIsTagged(t) || !tyHasTyVar(t) && !tyHasInferHole(t) {
     return true
@@ -122,16 +124,17 @@ function tyClosedGo(t: i32, tags: boolean): boolean {
   }
   match o {
     TyObj => {
+      if !tyWalkEnter(t, seen) { return true }
       for ft in o.objFieldTypes {
-        if !tyClosedGo(ft, tags) { return false }
+        if !tyClosedGo(ft, tags, seen) { return false }
       }
       return true
     }
     TyArray => {
-      return tyClosedGo(tyElemOf(o), tags)
+      return tyClosedGo(tyElemOf(o), tags, seen)
     }
     TyNullable => {
-      return tyClosedGo(o.nInner, tags)
+      return tyClosedGo(o.nInner, tags, seen)
     }
     // An untagged open function, union, map or variable is open whatever the tags decide.
     TyPrim | TyErr | TyFunc | TyUnion | TyMap | TyVar | TyLit | TyNeg => {

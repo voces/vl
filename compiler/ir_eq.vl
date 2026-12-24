@@ -47,6 +47,7 @@ import {
   nullBoxTag,
   numStoreTy,
   repAtomNode,
+  repCanonId,
   repHoldsMap,
   repNodeAt,
   repNodeOfNullUnit,
@@ -1052,23 +1053,18 @@ function eqRecTags(r: i32, x: i32): i32[] {
 
 // The box tags a value of member `x` of box rep `r` rides, or none: a record's (`eqRecTags`), or
 // that of each of the program's list types stored at `x`, since a list may widen in its box, first
-// its own. With `m`, its type, where the elements do not show all of it, of those within one another.
+// its own, and that alone for an `m`, its type, whose elements do not show a function or a map's key.
 export function eqArmTags(r: i32, x: i32, m: i32): i32[] {
   if eqArmKind(x) == 8 { return eqRecTags(r, x) }
   const own = unionArmOf(r, x)
   if own == null { return [] }
   const out = [if m >= 0 { tagOfTy(m) } else { own.uaTag }]
-  const hid = m >= 0 && (repRowHoldsFn(m) || repHoldsMap(x, []))
+  if m >= 0 && (repRowHoldsFn(m) || repHoldsMap(x, [])) { return out }
   for n, ty in rtByTy {
-    if n != x || tyRefArrElemOf(ty) < 0 { continue }
-    if hid && !isWithin(ty, m) && !isWithin(m, ty) { continue }
-    if tagOfTy(ty) >= 0 { pushNew(out, [tagOfTy(ty)]) }
+    if n != x || tyRefArrElemOf(ty) < 0 || tagOfTy(ty) < 0 { continue }
+    pushNew(out, [tagOfTy(ty)])
   }
   return out
-}
-
-function isWithin(a: i32, b: i32): boolean {
-  return typeTest([a], [a], [b], true).ttFit[0] == IS_ALWAYS
 }
 
 // Whether member `x` of side `r`, which some pair meets, is of a kind a union `$eq` reads and, in a
@@ -1422,7 +1418,7 @@ function isWiderElem(a: i32, b: i32): boolean {
   const x = isKidRep(a)
   const y = isKidRep(b)
   if x < 0 || y < 0 { return false }
-  if repNodeAt(x) is RNullable { return !(repNodeAt(y) is RNullable) }
+  if repNodeAt(x) is RNullable { return isInnerRep(x) == y }
   return isWiderElem(x, y)
 }
 
@@ -1483,11 +1479,21 @@ function isAnswer(c: IsClass, ms: i32[], ts: i32[], mode: i32) {
     all = all && fit == IS_ALWAYS
     i = i + 1
   }
-  if all { c.icAns = IS_ALWAYS }
-  else if c.icTs.length == 0 { c.icAns = IS_NEVER }
+  const un = isUntold(c)
+  const ids = ts.map(repCanonId)
+  const own = un && c.icMs.some((m) => i32ListHas(ids, repCanonId(m)))
+  if all || own { c.icAns = IS_ALWAYS }
+  else if c.icTs.length == 0 || un { c.icAns = IS_NEVER }
   else if c.icTag == -3 { c.icAns = isNoPlan(c.icMs, ts) }
   else { c.icAns = isContentsPlan(c) }
   return 0
+}
+
+// Whether class `c` holds lists no read tells apart, of functions or stored apart, so its tag decides.
+function isUntold(c: IsClass): boolean {
+  if c.icMs.length < 2 || !(repNodeAt(c.icRep) is RList) { return false }
+  const apart = (r) => r != c.icRep && !isWiderElem(c.icRep, r)
+  return c.icMs.some((m) => repRowHoldsFn(m) || apart(repNodeOfTy(m)))
 }
 
 // The plan of class `c`'s content against its tested members, one of which passes it.
@@ -1729,8 +1735,8 @@ export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
     }
     return all
   }
-  // A closure carries no signature to test, so it passes as the member it may be.
-  return if n is RClosure { IS_ALWAYS } else { isNoPlan(ms, [t]) }
+  // A closure carries no signature to test.
+  return if n is RClosure { IS_NEVER } else { isNoPlan(ms, [t]) }
 }
 
 // Whether maps `ms`, which share a rep, are some of `t`'s kind and key and some not: a stored map

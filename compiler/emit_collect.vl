@@ -5106,7 +5106,7 @@ export function registerReachRows(stmts: i32[]): i32 {
       if nun != "" { registerNulScalarBox(60, nun, t) }
       // An annotation's record a pin minted (`{ v: V | M }` at `V := string`) has no row
       // `collectS` saw, so it takes one of its own.
-      if tt is TyObj && nodeAt(c) is TypeRef { ownRecordRows(t) }
+      if tt is TyObj && nodeAt(c) is TypeRef { ownRecordRows(t, []) }
     }
     c = c + 1
   }
@@ -5117,7 +5117,7 @@ export function registerReachRows(stmts: i32[]): i32 {
     for t in instPinTysAt(ci) {
       if t >= 0 && t < T.tys.length && !tyHasTyVar(t) {
         if collectTyReachRegister(stmts, t, false) < 0 { return -1 }
-        if tyAt(t) is TyObj { ownRecordRows(t) }
+        if tyAt(t) is TyObj { ownRecordRows(t, []) }
       }
     }
     ci = ci + 1
@@ -5384,11 +5384,12 @@ function twinRow(tt: TyObj, fs: i32[]): i32 {
 
 // Gives closed record `t` and each record field it nests, innermost first, a row of its own where
 // it has none: a record a pin minted has no row `collectS` saw.
-function ownRecordRows(t: i32) {
+function ownRecordRows(t: i32, seen: i32[]) {
   const tt = tyAt(t)
-  if !(tt is TyObj) || tyHasTyVar(t) { return 0 }
+  if !(tt is TyObj) || tyHasTyVar(t) || i32ListHas(seen, t) { return 0 }
+  seen.push(t)
   for ft in tt.objFieldTypes {
-    if ft >= 0 && ft < T.tys.length && tyAt(ft) is TyObj { ownRecordRows(ft) }
+    if ft >= 0 { ownRecordRows(ft, seen) }
   }
   if structNameOfTy(t) == "" && repRowOfTyStruct(t, sScanLim()) < 0 {
     internOwnShapeOfTy(t)
@@ -5428,9 +5429,8 @@ function rlListOfRowMinted(r: i32): i32 {
   return if s >= 0 && s < rlElemName.length { s } else { -1 }
 }
 
-// The ref-list row of element type `et0`, keyed as `rlTagOpenKeyTy` keys it, minted on a miss; a
-// record spelled by shape mints its declared twin's row, which it shares, and `null | 1` its base's.
-// -1 for -1, an open key, or, but for a union's `arm`, a type whose row a tagged set's ids decide.
+// The ref-list row of element type `et0`, keyed as `rlTagOpenKeyTy` keys it, minted on a miss (at its
+// declared twin, or its numbers' base). -1 for none: an open key, or, but for `arm`, one ids decide.
 function rlRowMinted(et0: i32, arm: boolean): i32 {
   const et = if refListElemKindOfTy(et0) < 0 { numStoreTy(et0) } else { et0 }
   const s = rlSlotOfTy(et)
@@ -5438,7 +5438,6 @@ function rlRowMinted(et0: i32, arm: boolean): i32 {
   if s >= 0 || k < 0 || k >= T.tys.length || tyHasTyVar(k) { return s }
   const byFn = tyMayHoldFn(k) && !tyIsFuncOrNulFunc(k)
   if !arm && byFn && fnTagHoldsTy(k) { return -1 }
-  // A record alike another but for a function's type shares its row, found by layout.
   if arm && byFn && structRowOfValueTy(k) < 0 { internShapeDeepTy(k) }
   const tw = rlDeclTwinTy(k)
   rlInternOfTy(if tw >= 0 { tw } else { k })
@@ -8342,7 +8341,7 @@ function funcRetUnrepresentable(retIx: i32): boolean {
       if tyHoldsHole(retIx) || objLeadsWithIndexOp(t.objFieldNames) {
         return false
       }
-      return !funcTypeShapeLowerable(retIx)
+      return !funcTypeShapeLowerable(retIx, [])
     }
     TyUnion => {
       const members = t.uMembers

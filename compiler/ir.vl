@@ -481,8 +481,7 @@ export const LE_FIT_OPEN = -2
 // emptiness, or'd: a bool. `lfFit` is `RListEmpty`'s `leFit`, the shadow stored first, or -1.
 export type RListEmptyArms = { lfV: Opnd, lfAt: i32, lfFit: i32 }
 // `laV is L` for list type `L` over a box of list arms at `is` test `laAt`, along
-// `listIsAcrossRepsPlan`: the box once into the shared receiver slot, then each arm's test. With
-// `laArm`, a list stored apart from `L` never passes where the arm reads the value at `L`.
+// `listIsAcrossRepsPlan`: the box once, then each arm's test; with `laArm`, none stored apart passes.
 export type RListIsAcross = { laV: Opnd, laAt: i32, laArm: boolean }
 // `lsV is L` for list type `L` over a list whose elements are wider than `L` at `is` test `lsAt`,
 // along `listFitPlanOf`: each element, at every depth, a member of `L`: a bool.
@@ -2585,7 +2584,7 @@ export function listRetagHole(f: IrFn, src: i32, dst: i32): boolean {
   const a = repNodeAt(src)
   const d = repNodeAt(dst)
   if !(a is RList) || !(d is RList) { return false }
-  return repFillsHole(f, a.rlsElem, d.rlsElem, false)
+  return repFillsHole(f, a.rlsElem, d.rlsElem, false, [])
 }
 
 // Whether a closure at rep `src`, or a list, map or record holding one, is the value at `dst` as it
@@ -2599,34 +2598,46 @@ export function cloHoleRetag(f: IrFn, src: i32, dst: i32): boolean {
   if a is RMap && d is RMap {
     return a.rmVal != d.rmVal && cloHoleRetag(f, a.rmVal, d.rmVal)
   }
-  return repFillsHole(f, src, dst, false) || repFillsHole(f, dst, src, false)
+  return repFillsHole(f, src, dst, false, [])
+    || repFillsHole(f, dst, src, false, [])
 }
 
 // Notes, for each record of hole rep `dst` that has no heap, the heap of the record of `src` that
 // fills it, walking both alike: a record with an open field has no row of its own, so the value
 // stands on its filler's. A second filler on another heap leaves it with none (`irRecHeapNoteOne`).
 export function recHoleHeapsNote(f: IrFn, src: i32, dst: i32) {
-  return holeHeapsNoteIn(f, src, dst, false)
+  return holeHeapsNoteIn(f, src, dst, false, [])
 }
 
-// `recHoleHeapsNote` under a closure (`inClo`), where a field may be left unknown.
-function holeHeapsNoteIn(f: IrFn, src: i32, dst: i32, inClo: boolean) {
+// `recHoleHeapsNote` under a closure (`inClo`), where a field may be left unknown; a closure pair
+// in `seen` is met again through itself.
+function holeHeapsNoteIn(
+  f: IrFn,
+  src: i32,
+  dst: i32,
+  inClo: boolean,
+  seen: i32[],
+) {
   const a = repNodeAt(src)
   const d = repNodeAt(dst)
   if src == dst || a == null || d == null { return 0 }
   match d {
-    RList => if a is RList { holeHeapsNoteIn(f, a.rlsElem, d.rlsElem, inClo) }
-    RNullable => if a is RNullable { holeHeapsNoteIn(f, a.rnInner, d.rnInner, inClo) }
-    RMap => if a is RMap { holeHeapsNoteIn(f, a.rmVal, d.rmVal, inClo) }
-    RClosure => if a is RClosure && a.rcParams.length == d.rcParams.length {
+    RList => if a is RList { holeHeapsNoteIn(f, a.rlsElem, d.rlsElem, inClo, seen) }
+    RNullable => if a is RNullable { holeHeapsNoteIn(f, a.rnInner, d.rnInner, inClo, seen) }
+    RMap => if a is RMap { holeHeapsNoteIn(f, a.rmVal, d.rmVal, inClo, seen) }
+    RClosure => if a is RClosure
+      && a.rcParams.length == d.rcParams.length
+      && !i32PairsHas(seen, src, dst) {
+      seen.push(src)
+      seen.push(dst)
       let i = 0
       while i < d.rcParams.length {
-        holeHeapsNoteIn(f, a.rcParams[i], d.rcParams[i], true)
+        holeHeapsNoteIn(f, a.rcParams[i], d.rcParams[i], true, seen)
         i = i + 1
       }
-      holeHeapsNoteIn(f, a.rcRet, d.rcRet, true)
+      holeHeapsNoteIn(f, a.rcRet, d.rcRet, true, seen)
     }
-    RRecord => if a is RRecord && recHoleFilledBy(f, src, dst, inClo) { irRecHeapNoteOne(f, dst, irRecHeapOf(f, src)) }
+    RRecord => if a is RRecord && recHoleFilledBy(f, src, dst, inClo, seen) { irRecHeapNoteOne(f, dst, irRecHeapOf(f, src)) }
     RAtom |
       RBox |
       RLayouts |
@@ -2640,7 +2651,13 @@ function holeHeapsNoteIn(f: IrFn, src: i32, dst: i32, inClo: boolean) {
 
 // Whether record `src`, on a noted heap, fills record hole `dst`, which has none: one variant flag,
 // the same field names, and each field filling its hole, records among them noted first.
-function recHoleFilledBy(f: IrFn, src: i32, dst: i32, inClo: boolean): boolean {
+function recHoleFilledBy(
+  f: IrFn,
+  src: i32,
+  dst: i32,
+  inClo: boolean,
+  seen: i32[],
+): boolean {
   const a = repNodeAt(src)
   const d = repNodeAt(dst)
   if !(a is RRecord) || !(d is RRecord) || a.rrVariant != d.rrVariant {
@@ -2661,35 +2678,47 @@ function recHoleFilledBy(f: IrFn, src: i32, dst: i32, inClo: boolean): boolean {
   let i = 0
   while i < nd.length && i < d.rrFields.length {
     if na[i] != nd[i] { return false }
-    holeHeapsNoteIn(f, a.rrFields[i], d.rrFields[i], inClo)
-    if !repFillsHole(f, a.rrFields[i], d.rrFields[i], inClo) { return false }
+    holeHeapsNoteIn(f, a.rrFields[i], d.rrFields[i], inClo, seen)
+    if !repFillsHole(f, a.rrFields[i], d.rrFields[i], inClo, []) {
+      return false
+    }
     i = i + 1
   }
   return true
 }
 
-// Whether rep `src` is `dst`, or `dst` with parts of a closure (`inClo`) left unknown.
-function repFillsHole(f: IrFn, src: i32, dst: i32, inClo: boolean): boolean {
-  if src == dst { return true }
+// Whether rep `src` is `dst`, or `dst` with parts of a closure (`inClo`) left unknown; a closure
+// pair in `seen` is met again through itself, and is as the rest decides.
+function repFillsHole(
+  f: IrFn,
+  src: i32,
+  dst: i32,
+  inClo: boolean,
+  seen: i32[],
+): boolean {
+  if src == dst || i32PairsHas(seen, src, dst) { return true }
   const a = repNodeAt(src)
   const d = repNodeAt(dst)
   if a == null || d == null { return false }
   return match d {
     RUnsup => inClo
-    RList => a is RList && repFillsHole(f, a.rlsElem, d.rlsElem, inClo)
+    RList => a is RList && repFillsHole(f, a.rlsElem, d.rlsElem, inClo, seen)
     RNullable => a is RNullable
       && a.rnDisc == d.rnDisc
-      && repFillsHole(f, a.rnInner, d.rnInner, inClo)
+      && repFillsHole(f, a.rnInner, d.rnInner, inClo, seen)
     // A record is the value at its heap whatever its fields' reps, and a recursive record's fields
     // lead back to it, so two records are one value exactly where one noted heap stores both.
     RRecord => a is RRecord
       && a.rrVariant == d.rrVariant
       && irRecHeapOf(f, src) >= 0
       && irRecHeapOf(f, src) == irRecHeapOf(f, dst)
-    RClosure => a is RClosure
-      && a.rcVoid == d.rcVoid
-      && repsFillHoles(f, a.rcParams, d.rcParams, true)
-      && repFillsHole(f, a.rcRet, d.rcRet, true)
+    RClosure => {
+      if !(a is RClosure) || a.rcVoid != d.rcVoid { return false }
+      seen.push(src)
+      seen.push(dst)
+      repsFillHoles(f, a.rcParams, d.rcParams, true, seen)
+        && repFillsHole(f, a.rcRet, d.rcRet, true, seen)
+    }
     // Every union lowers to the one box, its tags program-global, so two unions of one member set
     // in either order are one value.
     RBox => a is RBox && sameArmSet(a.rbArms, d.rbArms)
@@ -2720,11 +2749,12 @@ function repsFillHoles(
   src: i32[],
   dst: i32[],
   inClo: boolean,
+  seen: i32[],
 ): boolean {
   if src.length != dst.length { return false }
   let i = 0
   while i < src.length {
-    if !repFillsHole(f, src[i], dst[i], inClo) { return false }
+    if !repFillsHole(f, src[i], dst[i], inClo, seen) { return false }
     i = i + 1
   }
   return true

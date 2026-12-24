@@ -374,6 +374,8 @@ default of [T2.1](#t2-1) or [T2.2](#t2-2). A use whose type cannot hold the exac
 keeps the kind of its spelling: one spelled as a float, or built by arithmetic with one, never
 reaches an integer type implicitly, even when its value is whole. Write the integer, or convert
 with `as`. The operators that build a constant are in [expressions.md](expressions.md) [§E9](expressions.md#e9).
+A parameter with no annotation asks for no type, so a constant passed to one by name has its default
+type; the literal itself may take an `i64` ([functions.md §T9.5a](functions.md#t9-5a)).
 For `typeof` of an exact constant, see [T11.2](functions.md#t11-2).
 
 ```vl
