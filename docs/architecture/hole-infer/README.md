@@ -161,11 +161,11 @@ of its holes.
    does.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group settles by a fixpoint: each member settles, tentative answers a cycle
-   break left are reset, and it settles again until no fewer remain. A member whose round holds the
-   result its own call read is closed on itself once (`compiler/check_self_held.vl:tyKnot`) at the
-   record, union or function that holds it, the three a walk stops at when met again. It is refused
-   where none holds it, where a round moves it again, or where its rounds nest more layers than they
-   build places (`builtPlaces`). A join term evaluated at a binding
+   break left are reset, and it settles again until no fewer remain. A member whose rounds
+   nest over twice as many new layers as they build places (`builtPlaces`) is closed on itself once
+   (`compiler/check_self_held.vl:tyKnot`), at the record, union or function that holds the result its
+   own call read, the three a walk stops at when met again. It is refused where none holds it, or
+   where a round moves it again. A join term evaluated at a binding
    (`compiler/check_relate_core.vl:joinTermAt`) is cut where it meets the same term again under its
    own leaves, keyed by the term's row, and no memo keeps an answer the cut was under.
 4. **At each call.** The solver instantiates the scheme with fresh variables, unifies each
