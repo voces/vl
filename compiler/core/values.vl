@@ -16,7 +16,7 @@ import {
 } from "./code"
 import { Fault, FaultKind, Instance, Instances, Module } from "./record"
 import { Solve } from "./solve"
-import { BOOL, F32, F64, I32, I64, NEVER, Types } from "./table"
+import { BOOL, F32, F64, I32, I64, NEVER, STR, Types, VOID } from "./table"
 import { deliver } from "./deliver"
 import { same, shapeOf } from "./shapes"
 
@@ -52,7 +52,12 @@ export type Value = {
   wide: i32,
   // The `let` that made it an `f64` beside an `f32`, or null.
   beside: Binding | null,
+  // The strings it is a join of, or null.
+  join: Join | null,
 }
+
+// The statement that joined strings `args`, and the variables read in place among them.
+export type Join = { node: i32, args: Opnd[], reads: Value[] }
 
 // A loop around a statement: the labels that leave it and start its next turn (-1 for a labelled
 // block), what is unset at each `break`, and how many `continue`s go to it.
@@ -143,10 +148,9 @@ export function noValue(): Value { return plain(NEVER, NO_OPERAND) }
 
 // What stands for a value of type `ty` in code that nothing reaches.
 export function nothing(w: Walk, ty: i32): Value {
-  return plain(
-    ty,
-    if isNum(shapeOf(w.ts, ty)) || isBool(w, ty) { imm(shapeOf(w.ts, ty), 0) } else { NO_OPERAND },
-  )
+  const t = shapeOf(w.ts, ty)
+  const none: Opnd = if t == STR { { osAt: -1, osRep: STR, osText: "" } } else if t == VOID { NO_OPERAND } else { imm(t, 0) }
+  return plain(ty, none)
 }
 
 export function unbuilt(w: Walk, node: i32, what: string): Value {
@@ -164,6 +168,7 @@ export function plain(ty: i32, op: Opnd): Value {
     end: -1,
     wide: -1,
     beside: null,
+    join: null,
   }
 }
 
@@ -177,6 +182,7 @@ export function constant(t: Tree): Value {
     end: -1,
     wide: -1,
     beside: null,
+    join: null,
   }
 }
 
@@ -288,6 +294,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     end: if kept { mark } else { mark + 1 },
     wide: v.wide,
     beside: v.beside,
+    join: v.join,
   }
 }
 
@@ -419,4 +426,29 @@ export function scoped(w: Walk, build: () => void) {
   build()
   while w.names.length > names { w.names.pop() }
   w.block = block
+}
+
+// The arguments in order at `types`, each as it was when it was computed.
+export function argumentsAt(
+  w: Walk,
+  nodes: i32[],
+  params: i32[],
+  types: i32[],
+  vs: Value[],
+  marks: i32[],
+): Opnd[] {
+  const out: Opnd[] = nodes.map((_n): Opnd => ovOf(-1))
+  // From the last back, so that no earlier mark moves.
+  let i = nodes.length - 1
+  while i >= 0 {
+    const v = held(w, vs[i], marks[i])
+    if params[i] >= 0 {
+      asked(w, vs[i], types[i])
+      out[i] = deliverTo(w, v, types[i], nodes[i])
+    } else {
+      out[i] = if isNum(types[i]) { numberAt(w, v, types[i], nodes[i]) } else { operand(w, v, nodes[i]) }
+    }
+    i -= 1
+  }
+  return out
 }

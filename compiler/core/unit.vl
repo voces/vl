@@ -5,14 +5,21 @@ import {
   IrFn,
   IrNode,
   OImm,
+  OStr,
+  OVar,
   Opnd,
   RCall,
   RDeliver,
+  RListGet,
+  RListLen,
   RNumIntr,
   RPrimOp,
+  RPrint,
+  RStrOp,
   Rhs,
   SAssign,
   SBlock,
+  SBoundsCheck,
   SBr,
   SDrop,
   SEffect,
@@ -25,6 +32,7 @@ import {
 import { irNodeNew, irSigNote, irVarNew, oiOf, sIf } from "../ir"
 import {
   repMint,
+  runtimeType,
   unitCode,
   unitGlobals,
   unitHelpers,
@@ -32,7 +40,8 @@ import {
   unitTypes,
   unitsOpen,
 } from "../ir_unit"
-import { putUleb } from "../wasm_names"
+import { RPrim } from "../rep_node"
+import { putSleb, putUleb } from "../wasm_names"
 import { join as joinText } from "std:str"
 import { Code } from "./code"
 import { Instance } from "./record"
@@ -52,6 +61,7 @@ const HOSTS = [
 ]
 const HOST_TYPES = [[I32], [BOOL], [I32], [], [I64], [F64], [F32]]
 const ALWAYS = 4
+const TRAP_GLOBALS = ["__vl_trap_index__", "__vl_trap_length__"]
 
 // `why` says which function the lowering could not write, or is "".
 export type Built = { why: string, bytes: u8[] }
@@ -63,6 +73,8 @@ type Program = {
   layouts: Layouts,
   reps: {[i32]: i32},
   numbers: {[string]: i32},
+  // What the walk writes and this file does not map, or "".
+  missing: string,
 }
 
 // The code that the start of each module reaches, which is all that a file holds.
@@ -111,11 +123,13 @@ export function buildProgram(run: Run, starts: Instance[]): Built {
     layouts: layoutsOf(ts, [newPuts("")]),
     reps: Map(),
     numbers,
+    missing: "",
   }
   const bodies: u8[][] = []
   for f in all {
     const c = unitCode(irOf(p, f))
-    if c.ucWhy != "" { return { why: f.key + ": " + c.ucWhy, bytes: [] } }
+    const why = if p.missing != "" { p.missing } else { c.ucWhy }
+    if why != "" { return { why: f.key + ": " + why, bytes: [] } }
     bodies.push(c.ucCode)
   }
   return { why: "", bytes: fileOf(p, starts, all, imports, bodies) }
@@ -160,7 +174,11 @@ function irOf(p: Program, i: Instance): IrFn {
 }
 
 function opndOf(p: Program, o: Opnd): Opnd {
-  return if o is OImm { oiOf(repOf(p, o.oiRep), o.oiBits) } else { o }
+  return match o {
+    OVar => o
+    OImm => oiOf(repOf(p, o.oiRep), o.oiBits)
+    OStr => { osAt: o.osAt, osRep: repOf(p, o.osRep), osText: o.osText }
+  }
 }
 
 function nodeOf(p: Program, c: Code, n: IrNode): IrNode {
@@ -201,7 +219,11 @@ function nodeOf(p: Program, c: Code, n: IrNode): IrNode {
     SDrop => {
       return { dpV: opndOf(p, n.dpV) }
     }
+    SBoundsCheck => {
+      return { bcV: opndOf(p, n.bcV), bcIx: opndOf(p, n.bcIx) }
+    }
     _ => {
+      p.missing = "a statement"
       return n
     }
   }
@@ -237,7 +259,34 @@ function rhsOf(p: Program, c: Code, r: Rhs): Rhs {
         caVia: null,
       }
     }
+    RStrOp => {
+      return {
+        soOp: r.soOp,
+        soArgs: all(r.soArgs),
+        soAt: r.soAt,
+        soHoles: [],
+        soGrow: r.soGrow,
+      }
+    }
+    RListGet => {
+      return {
+        lgV: opndOf(p, r.lgV),
+        lgIx: opndOf(p, r.lgIx),
+        lgAt: r.lgAt,
+        lgStored: r.lgStored,
+        lgAgain: r.lgAgain,
+        lgProven: r.lgProven,
+        lgSlots: r.lgSlots,
+      }
+    }
+    RListLen => {
+      return { llV: opndOf(p, r.llV), llAt: r.llAt }
+    }
+    RPrint => {
+      return { pnV: opndOf(p, r.pnV), pnKind: r.pnKind, pnFlush: r.pnFlush }
+    }
     _ => {
+      p.missing = "an operation"
       return r
     }
   }
@@ -258,20 +307,43 @@ function sigIndex(s: Sigs, entry: u8[]): i32 {
   return at
 }
 
-function valueType(t: i32): i32 {
-  return match t {
-    I64 => 0x7e
-    F32 => 0x7d
-    F64 => 0x7c
-    _ => 0x7f
+// Adds the machine type that a value of type `t` is passed as.
+function putType(p: Program, out: u8[], t: i32) {
+  const r = repAt(p.layouts, storageOf(p.ts, p.layouts, t))
+  const kind = if r is RPrim { r.rpK } else { "null" }
+  match kind {
+    "i32" | "bool" => {
+      out.push(0x7f)
+    }
+    "i64" => {
+      out.push(0x7e)
+    }
+    "f32" => {
+      out.push(0x7d)
+    }
+    "f64" => {
+      out.push(0x7c)
+    }
+    "str" => {
+      out.push(0x64)
+      putSleb(out, runtimeType("string"))
+    }
+    _ => {
+      p.missing = "a parameter of this type"
+    }
   }
 }
 
-function sigOf(params: i32[], result: i32): u8[] {
+function sigOf(p: Program, params: i32[], result: i32): u8[] {
   const out: u8[] = [0x60]
   putUleb(out, params.length)
-  for t in params { out.push(valueType(t)) }
-  if result == VOID { out.push(0) } else { out.push(1, valueType(result)) }
+  for t in params { putType(p, out, t) }
+  if result == VOID || result == NEVER {
+    out.push(0)
+  } else {
+    out.push(1)
+    putType(p, out, result)
+  }
   return out
 }
 
@@ -304,6 +376,8 @@ function fileOf(
   const reads = unitGlobals()
   putUleb(globals, reads.length)
   for g in reads { pushAll(globals, g.ugEntry) }
+  // Before the types are counted: a parameter may be all that names one.
+  const own = all.map((f) => sigOf(p, f.params, f.code.result))
   const heap = unitTypes()
   const sigs: Sigs = { first: heap.utCount, entries: [], byText: Map() }
   const imported: u8[] = []
@@ -312,14 +386,12 @@ function fileOf(
     name(imported, "imports")
     name(imported, HOSTS[h])
     imported.push(0)
-    putUleb(imported, sigIndex(sigs, sigOf(HOST_TYPES[h], VOID)))
+    putUleb(imported, sigIndex(sigs, sigOf(p, HOST_TYPES[h], VOID)))
   }
   const count = bodies.length + helpers.length
   const funcs: u8[] = []
   putUleb(funcs, count)
-  for f in all {
-    putUleb(funcs, sigIndex(sigs, sigOf(f.params, f.code.result)))
-  }
+  for e in own { putUleb(funcs, sigIndex(sigs, e)) }
   for h in helpers { putUleb(funcs, sigIndex(sigs, h.thSig)) }
   const code: u8[] = []
   putUleb(code, count)
@@ -340,6 +412,22 @@ function fileOf(
   section(out, 2, imported)
   section(out, 3, funcs)
   if reads.length > 0 { section(out, 6, globals) }
+  // The host reads where an index failed in the globals that the lowering names so.
+  const shown: u8[] = []
+  let shownCount = 0
+  for g, i in reads {
+    if !TRAP_GLOBALS.includes(g.ugName) { continue }
+    name(shown, g.ugName)
+    shown.push(3)
+    putUleb(shown, i)
+    shownCount += 1
+  }
+  if shownCount > 0 {
+    const exports: u8[] = []
+    putUleb(exports, shownCount)
+    pushAll(exports, shown)
+    section(out, 7, exports)
+  }
   const start: u8[] = []
   putUleb(start, p.numbers[starts[starts.length - 1].key] ?? -1)
   section(out, 8, start)

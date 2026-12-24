@@ -96,6 +96,16 @@ import {
 } from "./values"
 import { answerOf, topConst } from "./tops"
 import { callOf } from "./calls"
+import {
+  byteAt,
+  character,
+  compared,
+  growsIn,
+  isStr,
+  joined,
+  lengthOf,
+  literalText,
+} from "./strings"
 
 // The value of expression `node`. `want` is the type of the place it goes to, or -1: only a join
 // reads it, for its arms.
@@ -111,11 +121,14 @@ export function expr(w: Walk, node: i32, want: i32): Value {
     BinExpr => binary(w, n, node)
     Call => callOf(w, n, node)
     IfStmt => ifValue(w, n, node, want)
-    StrLit | CharLit => unbuilt(w, node, "a string")
+    StrLit => literalText(n.strText)
+    CharLit => character(n)
     NullLit => unbuilt(w, node, "null")
-    Member | OptMember => unbuilt(w, node, "a field or a method")
+    Member => part(w, n, node)
+    Index => element(w, n, node)
+    OptMember => unbuilt(w, node, "null")
     ObjLit => unbuilt(w, node, "a record")
-    ArrayLit | Index | Spread => unbuilt(w, node, "a list")
+    ArrayLit | Spread => unbuilt(w, node, "a list")
     IsExpr | MatchExpr => unbuilt(w, node, "a type test")
     AsExpr => unbuilt(w, node, "a cast")
     FuncDecl => unbuilt(w, node, "a function value")
@@ -153,6 +166,7 @@ function readOf(b: Binding): Value {
     end: -1,
     wide: b.wide,
     beside: null,
+    join: null,
   }
 }
 
@@ -179,6 +193,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32): Value {
     if b.written { asked(w, v, b.ty) }
     o = deliverTo(w, v, b.ty, node)
   }
+  growsIn(w, b, v)
   assign(w.b, b.slot, o)
   b.writes += 1
   w.unset = w.unset.filter((u) => u != b.slot)
@@ -188,6 +203,10 @@ function store(w: Walk, b: Binding, v: Value, node: i32): Value {
 function assignment(w: Walk, n: BinExpr, node: i32): Value {
   let at = n.binLeft
   let t = nodeAt(at)
+  if t is Index && isStr(w, expr(w, t.idxArr, -1).ty) {
+    fault(w, "immutable", node, [], "")
+    return noValue()
+  }
   if !(t is Ident) { return unbuilt(w, at, "a write to a part of a value") }
   const b = bindingOf(w, t.identName)
   if b == null {
@@ -204,6 +223,26 @@ function assignment(w: Walk, n: BinExpr, node: i32): Value {
   }
   if b.ty == NEVER || v.ty == NEVER { return noValue() }
   return store(w, b, v, n.binRight)
+}
+
+// ── parts of a value ────────────────────────────────────────────────────────
+
+function part(w: Walk, n: Member, node: i32): Value {
+  const v = expr(w, n.memObj, -1)
+  if v.ty == NEVER { return v }
+  if v.ty == VOID { fault(w, "novalue", n.memObj, [], "") }
+  else if isStr(w, v.ty) && n.memProp == "length" { return lengthOf(w, v) }
+  else { fault(w, "member", node, [v.ty], n.memProp) }
+  return noValue()
+}
+
+function element(w: Walk, n: Index, node: i32): Value {
+  const v = expr(w, n.idxArr, -1)
+  const mark = w.b.at.length
+  const ix = expr(w, n.idxIndex, I32)
+  if v.ty == NEVER || ix.ty == NEVER { return noValue() }
+  if !isStr(w, v.ty) { return unbuilt(w, node, "a list") }
+  return byteAt(w, v, ix, mark, n.idxIndex)
 }
 
 // ── operators ───────────────────────────────────────────────────────────────
@@ -290,7 +329,7 @@ function binary(w: Walk, n: BinExpr, node: i32): Value {
   return match op {
     "==" | "!=" => equality(w, op, l, r, node, n)
     "<" | "<=" | ">" | ">=" => ordering(w, op, l, r, node, n)
-    _ => arithmetic(w, op, l, r, node, n.binLeft, n.binRight)
+    _ => if op == "+" && isStr(w, l.ty) && isStr(w, r.ty) { joined(w, l, r, n.binRight) } else { arithmetic(w, op, l, r, node, n.binLeft, n.binRight) }
   }
 }
 
@@ -456,6 +495,7 @@ function ordering(
   node: i32,
   n: BinExpr,
 ): Value {
+  if isStr(w, l.ty) && isStr(w, r.ty) { return compared(w, op, l.op, r.op) }
   const p = binPrimOp(op, false)
   const t = meeting(w, l, r)
   if t == NEVER || p == null { return noMeeting(w, op, l, r, node) }
@@ -476,6 +516,7 @@ function equality(
   if isBool(w, l.ty) && isBool(w, r.ty) {
     return plain(BOOL, let_(w.b, BOOL, { poOp: p, poArgs: [l.op, r.op] }))
   }
+  if isStr(w, l.ty) && isStr(w, r.ty) { return compared(w, op, l.op, r.op) }
   const a = shapeOf(w.ts, l.ty)
   const b = shapeOf(w.ts, r.ty)
   if !isNum(a) || !isNum(b) {
@@ -602,11 +643,11 @@ function repeatable(w: Walk, t: Tree): Tree {
   return withParts(t, at, t.kids.map((k) => repeatable(w, k)))
 }
 
-// `o` as a later statement reads it, whatever is written before that.
+// `o` as a later statement reads it, whatever is written or computed before that.
 function lasting(w: Walk, o: Opnd): Opnd {
   if !(o is OVar)
-    || w.b.code.vars[o.ov].kind == "temp"
-    || w.names.every((b) => b.slot != o.ov || b.fixed) {
+    || w.b.code.vars[o.ov].kind != "temp"
+      && w.names.every((b) => b.slot != o.ov || b.fixed) {
     return o
   }
   return stageAt(w.b, w.b.code.vars[o.ov].ty, o, w.b.at.length)

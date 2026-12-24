@@ -4,33 +4,40 @@ import {
   BinExpr,
   Call,
   Ident,
+  Member,
   NumLit,
   Paren,
+  TPL_RENDER_LOCAL,
   Unary,
   callHasTyArgs,
   nodeAt,
 } from "../ast"
-import { Opnd, ovOf } from "../ir"
-import { Callee, call, let_, stmt } from "./code"
+import { ovOf } from "../ir"
+import { Callee, assign, call, joinVar, let_, stmt } from "./code"
 import { constAt } from "./consts"
 import { deliver } from "./deliver"
-import { Instance, SETTLED, instanceOf, tokOf } from "./record"
+import {
+  Answer,
+  Instance,
+  SETTLED,
+  Signature,
+  instanceOf,
+  tokOf,
+} from "./record"
 import { shapeOf } from "./shapes"
 import { settle } from "./solve"
-import { BOOL, F32, F64, I32, I64, NEVER, VOID } from "./table"
-import { answerOf } from "./tops"
+import { hasMethod, isStr, method, ofCodePoint, rendered } from "./strings"
+import { BOOL, F32, F64, I32, I64, NEVER, STR, VOID } from "./table"
+import { answerOf, defaultOf, valueOf } from "./tops"
 import {
   Value,
   Walk,
-  asked,
+  argumentsAt,
   bindingOf,
-  deliverTo,
   fault,
-  held,
   isNum,
   noValue,
   nothing,
-  numberAt,
   operand,
   plain,
   unbuilt,
@@ -38,35 +45,144 @@ import {
 
 export function callOf(w: Walk, n: Call, node: i32): Value {
   const f = nodeAt(n.callFn)
-  if !(f is Ident) { return unbuilt(w, node, "a method or a call of a value") }
+  if f is Member { return methodOf(w, n, f, node) }
+  if !(f is Ident) { return unbuilt(w, node, "a call of a value") }
   const name = f.identName
+  if name == TPL_RENDER_LOCAL {
+    return rendered(w, w.run.expr(w, n.callArgs[0], -1), n.callArgs[0])
+  }
   if bindingOf(w, name) != null { return unbuilt(w, node, "a call of a value") }
   const a = answerOf(w, w.m, name)
   if a.kind == "absent" {
     if name == "print" { return print(w, n, node) }
+    if name == "fromCodePoint" { return ofCodePoint(w, n.callArgs, node) }
     fault(w, "undeclared", n.callFn, [], name)
     return noValue()
   }
   if a.kind != "function" { return unbuilt(w, node, "a call of a value") }
-  if n.callArgNames.some((a) => a != "") {
-    return unbuilt(w, node, "a named argument")
-  }
-  if callHasTyArgs(node) { return unbuilt(w, node, "a type argument") }
-  const s = a.sig
-  if s == null { return noValue() }
-  if n.callArgs.length != s.params.length {
-    fault(w, "arity", node, [s.params.length, n.callArgs.length], name)
+  return callTo(w, a, name, n, null, -1, node)
+}
+
+// `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
+function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
+  const x = w.run.expr(w, m.memObj, -1)
+  if x.ty == NEVER { return noValue() }
+  if x.ty == VOID {
+    fault(w, "novalue", m.memObj, [], "")
     return noValue()
   }
-  const vs: Value[] = []
-  const marks: i32[] = []
+  const name = m.memProp
+  if bindingOf(w, name) == null {
+    const a = answerOf(w, w.m, name)
+    if a.sig != null && a.sig.self && admits(w, a.sig.params[0], x.ty) {
+      return callTo(w, a, name, n, x, m.memObj, node)
+    }
+  }
+  if isStr(w, x.ty) && hasMethod(name) {
+    return method(w, x, name, n.callArgs, m.memObj, node)
+  }
+  return unbuilt(w, node, "a method of std")
+}
+
+// Whether a `self` written at type `self`, or at none, is of the kind of a value of type `t`.
+function admits(w: Walk, self: i32, t: i32): boolean {
+  if self < 0 { return true }
+  const a = shapeOf(w.ts, self)
+  const b = shapeOf(w.ts, t)
+  return a == b || isNum(a) && isNum(b)
+}
+
+// Which parameter each argument written with one of `names` fills, `lead` places after the
+// receiver (E11.2), or [] after a fault.
+function placesOf(
+  w: Walk,
+  s: Signature,
+  names: string[],
+  lead: i32,
+  nodes: i32[],
+): i32[] {
+  const out: i32[] = []
+  let moved = false
+  for label, i in names {
+    const at = if label == "" { i + lead } else { s.names.indexOf(label) }
+    if at < 0 {
+      fault(w, "label", nodes[i], [], label)
+      return []
+    }
+    if label == "" && moved {
+      fault(w, "label order", nodes[i], [], "")
+      return []
+    }
+    if at < lead || out.includes(at) {
+      fault(w, "label twice", nodes[i], [], s.names[at])
+      return []
+    }
+    if at != i + lead { moved = true }
+    out.push(at)
+  }
+  return out
+}
+
+// The call of function `name` that `n` writes, `first` its receiver at `firstAt` where it has one.
+function callTo(
+  w: Walk,
+  a: Answer,
+  name: string,
+  n: Call,
+  first: Value | null,
+  firstAt: i32,
+  node: i32,
+): Value {
+  const s = a.sig
+  if s == null { return noValue() }
+  if callHasTyArgs(node) { return unbuilt(w, node, "a type argument") }
+  const lead = if first == null { 0 } else { 1 }
+  const got = lead + n.callArgs.length
+  const least = s.defaults.filter((d) => d < 0).length
+  const most = s.params.length
+  if got > most || got < least {
+    fault(w, "arity", node, [least - lead, got - lead, most - lead], name)
+    return noValue()
+  }
+  const places = placesOf(w, s, n.callArgNames, lead, n.callArgs)
+  if places.length != n.callArgs.length { return noValue() }
+  // An argument out of its place is kept in a variable, since a call takes them in order.
+  let moved = false
+  for p, i in places {
+    if p != i + lead { moved = true }
+  }
+  const nodes = s.params.map((_p) => -1)
+  const vs: Value[] = s.params.map((_p) => noValue())
+  const marks = s.params.map((_p) => 0)
+  if first != null {
+    nodes[0] = firstAt
+    vs[0] = first
+    marks[0] = w.b.at.length
+  }
   for arg, i in n.callArgs {
-    vs.push(w.run.expr(w, arg, s.params[i]))
-    marks.push(w.b.at.length)
+    const p = places[i]
+    const v = w.run.expr(w, arg, s.params[p])
+    nodes[p] = arg
+    vs[p] = if moved { inVariable(w, v) } else { v }
+    marks[p] = w.b.at.length
+  }
+  for d, p in s.defaults {
+    if nodes[p] >= 0 { continue }
+    if d < 0 {
+      fault(w, "arity", node, [least - lead, got - lead, most - lead], name)
+      return noValue()
+    }
+    const k = defaultOf(w, a, p)
+    if k == null { return noValue() }
+    nodes[p] = d
+    vs[p] = valueOf(k)
+  }
+  if moved {
+    for _m, p in marks { marks[p] = w.b.at.length }
   }
   let unknown = false
   for v, i in vs {
-    if v.ty == VOID { fault(w, "novalue", n.callArgs[i], [], "") }
+    if v.ty == VOID { fault(w, "novalue", nodes[i], [], "") }
     if s.params[i] < 0 && (v.ty == VOID || v.ty == NEVER) { unknown = true }
   }
   if unknown { return noValue() }
@@ -75,9 +191,9 @@ export function callOf(w: Walk, n: Call, node: i32): Value {
     return if s.result < 0 { noValue() } else { nothing(w, s.result) }
   }
   const small = s.result < 0 && w.i.narrow.has(node)
-  const ask = (types: i32[]) => instanceOf(w.ts, w.run.all, w.m, name, a.node, types, s.result, small)
-  const i = chosen(w, ask, s.params, n.callArgs, vs, node)
-  const args = argumentsAt(w, n.callArgs, s.params, i.params, vs, marks)
+  const ask = (types: i32[]) => instanceOf(w.ts, w.run.all, a.home, name, a.node, types, s.result, small)
+  const i = chosen(w, ask, s.params, nodes, vs, node)
+  const args = argumentsAt(w, nodes, s.params, i.params, vs, marks)
   w.b.tok = tokOf(node)
   if i.open { settle(w.run.solve, i, w.i, w.run.walk) }
   const r = call(
@@ -195,34 +311,9 @@ function isWritten(node: i32): boolean {
   }
 }
 
-// The arguments in order at `types`, each as it was when it was computed.
-function argumentsAt(
-  w: Walk,
-  nodes: i32[],
-  params: i32[],
-  types: i32[],
-  vs: Value[],
-  marks: i32[],
-): Opnd[] {
-  const out: Opnd[] = nodes.map((_n): Opnd => ovOf(-1))
-  // From the last back, so that no earlier mark moves.
-  let i = nodes.length - 1
-  while i >= 0 {
-    const v = held(w, vs[i], marks[i])
-    if params[i] >= 0 {
-      asked(w, vs[i], types[i])
-      out[i] = deliverTo(w, v, types[i], nodes[i])
-    } else {
-      out[i] = if isNum(types[i]) { numberAt(w, v, types[i], nodes[i]) } else { operand(w, v, nodes[i]) }
-    }
-    i -= 1
-  }
-  return out
-}
-
 function print(w: Walk, n: Call, node: i32): Value {
   if n.callArgs.length != 1 {
-    fault(w, "arity", node, [1, n.callArgs.length], "print")
+    fault(w, "arity", node, [1, n.callArgs.length, 1], "print")
     return noValue()
   }
   const v = w.run.expr(w, n.callArgs[0], -1)
@@ -241,9 +332,24 @@ function print(w: Walk, n: Call, node: i32): Value {
     F64 => "__print_f64__"
     _ => ""
   }
+  if t == STR {
+    w.b.tok = tokOf(node)
+    stmt(w.b, { efRhs: { pnV: o, pnKind: 2, pnFlush: 3 } })
+    return plain(VOID, ovOf(-1))
+  }
   if host == "" { return unbuilt(w, node, "a print of this type") }
   w.b.tok = tokOf(node)
   const f: Callee = { key: host, host: true, params: [t], result: VOID }
   stmt(w.b, { efRhs: call(w.b, f, [o]) })
   return plain(VOID, ovOf(-1))
+}
+
+// `v` where a later argument's code doesn't come between it and the call.
+function inVariable(w: Walk, v: Value): Value {
+  if v.tree != null || v.ty == VOID || v.ty == NEVER { return v }
+  const out = joinVar(w.b, v.ty)
+  assign(w.b, out, v.op)
+  const r = plain(v.ty, ovOf(out))
+  r.wide = v.wide
+  return r
 }

@@ -1,0 +1,247 @@
+// Strings: literals, joins, comparisons, bytes, and the methods and parts every string has.
+
+import { CharLit } from "../ast"
+import { OVar, Opnd, Rhs, SLet, StrOp, ovOf, sIf } from "../ir"
+import { decodeStr, strToCps } from "../strutil"
+import { assign, closeBody, joinVar, let_, openBody, stmt } from "./code"
+import { literalTree } from "./consts"
+import { shapeOf } from "./shapes"
+import { BOOL, I32, NEVER, STR, intText } from "./table"
+import {
+  Binding,
+  Value,
+  Walk,
+  argumentsAt,
+  constant,
+  deliverTo,
+  fault,
+  held,
+  noValue,
+  operand,
+  plain,
+  unbuilt,
+} from "./values"
+
+export function isStr(w: Walk, t: i32): boolean {
+  return shapeOf(w.ts, t) == STR
+}
+
+// The string that quoted literal `lexeme` spells.
+export function literalText(lexeme: string): Value {
+  return plain(
+    STR,
+    {
+      osAt: -1,
+      osRep: STR,
+      osText: fromCodePoints(decodeStr(strToCps(lexeme))),
+    },
+  )
+}
+
+// A character is the number of its code point.
+export function character(n: CharLit): Value {
+  const cps = decodeStr(strToCps(n.charText))
+  return constant(literalTree(intText(if cps.length > 0 { cps[0] } else { 0 })))
+}
+
+function operation(op: StrOp, args: Opnd[]): Rhs {
+  return { soOp: op, soArgs: args, soAt: -1, soHoles: [], soGrow: null }
+}
+
+// `l + r`. A chain is one join of all its parts: `l`'s own is taken back where its parts are still
+// what they were.
+export function joined(w: Walk, l: Value, r: Value, rAt: i32): Value {
+  const b = operand(w, r, rAt)
+  const had = l.join
+  const args: Opnd[] = []
+  const reads: Value[] = []
+  if had != null && takeBack(w, had.node, had.reads) {
+    for a in had.args { args.push(a) }
+    for v in had.reads { reads.push(v) }
+  } else {
+    args.push(l.op)
+    if l.read != null { reads.push(l) }
+  }
+  args.push(b)
+  if r.read != null { reads.push(r) }
+  const v = plain(STR, let_(w.b, STR, operation("concat", args)))
+  v.join = { node: w.b.at[w.b.at.length - 1], args, reads }
+  return v
+}
+
+// Drops statement `node` from the open body, unless a variable in `reads` was written since.
+function takeBack(w: Walk, node: i32, reads: Value[]): boolean {
+  for v in reads {
+    const r = v.read
+    if r != null && r.writes != v.writes { return false }
+  }
+  let i = w.b.at.length - 1
+  while i >= 0 && w.b.at[i] != node { i -= 1 }
+  if i < 0 { return false }
+  while i + 1 < w.b.at.length {
+    w.b.at[i] = w.b.at[i + 1]
+    i += 1
+  }
+  w.b.at.pop()
+  return true
+}
+
+// Where `v`, stored in `b` next, is `b`'s own string with more at one end, it grows in place.
+export function growsIn(w: Walk, b: Binding, v: Value) {
+  const j = v.join
+  if j == null { return }
+  const isOwn = (o: Opnd) => o is OVar && o.ov == b.slot
+  const last = j.args.length - 1
+  const first = isOwn(j.args[0])
+  const n = w.b.code.nodes[j.node]
+  if !first && !isOwn(j.args[last]) || !(n is SLet) { return }
+  w.b.code.nodes[j.node] = {
+    lDst: n.lDst,
+    lRhs: {
+      soOp: "site",
+      soArgs: j.args,
+      soAt: -1,
+      soHoles: [],
+      soGrow: {
+        sgName: w.i.key + " " + intText(j.node),
+        sgMode: if first { 1 } else { 2 },
+        sgShared: w.loops.length == 0,
+      },
+    },
+  }
+}
+
+// `l op r`, a comparison of two strings.
+export function compared(w: Walk, op: string, l: Opnd, r: Opnd): Value {
+  const o: StrOp = match op {
+    "<" => "lt"
+    ">" => "gt"
+    "<=" => "le"
+    ">=" => "ge"
+    _ => "eq"
+  }
+  const same = let_(w.b, BOOL, operation(o, [l, r]))
+  return plain(
+    BOOL,
+    if op == "!=" { let_(w.b, BOOL, { poOp: "not", poArgs: [same] }) } else { same },
+  )
+}
+
+// The text of `v` in a string's hole.
+export function rendered(w: Walk, v: Value, node: i32): Value {
+  const t = shapeOf(w.ts, v.ty)
+  if t == STR || t == NEVER { return v }
+  if t != BOOL { return unbuilt(w, node, "a number in a string") }
+  const out = joinVar(w.b, STR)
+  const outer = openBody(w.b)
+  assign(w.b, out, { osAt: -1, osRep: STR, osText: "true" })
+  const yes = closeBody(w.b, outer)
+  w.b.at = []
+  assign(w.b, out, { osAt: -1, osRep: STR, osText: "false" })
+  const no = closeBody(w.b, outer)
+  stmt(w.b, sIf(v.op, yes, no, out, true))
+  return plain(STR, ovOf(out))
+}
+
+// The byte of string `s` at `ix`, whose code starts at `mark`.
+export function byteAt(
+  w: Walk,
+  s: Value,
+  ix: Value,
+  mark: i32,
+  node: i32,
+): Value {
+  const i = deliverTo(w, ix, I32, node)
+  const v = held(w, s, mark).op
+  stmt(w.b, { bcV: v, bcIx: i })
+  return plain(
+    I32,
+    let_(
+      w.b,
+      I32,
+      {
+        lgV: v,
+        lgIx: i,
+        lgAt: -1,
+        lgStored: false,
+        lgAgain: false,
+        lgProven: false,
+        lgSlots: -1,
+      },
+    ),
+  )
+}
+
+export function lengthOf(w: Walk, s: Value): Value {
+  return plain(I32, let_(w.b, I32, { llV: s.op, llAt: -1 }))
+}
+
+// What a string's method takes after the string, and gives.
+type Method = { op: StrOp, takes: i32[], gives: i32 }
+
+function methodNamed(name: string): Method | null {
+  return match name {
+    "slice" => { op: "slice", takes: [I32, I32], gives: STR }
+    "indexOf" => { op: "indexof", takes: [STR], gives: I32 }
+    "includes" => { op: "includes", takes: [STR], gives: BOOL }
+    "charCodeAt" => { op: "charcode", takes: [I32], gives: I32 }
+    "cpAt" => { op: "cpat", takes: [I32], gives: I32 }
+    "isCharBoundary" => { op: "charbound", takes: [I32], gives: BOOL }
+    "cpLen" => { op: "cplen", takes: [], gives: I32 }
+    "bytes" => { op: "bytes", takes: [], gives: NEVER }
+    _ => null
+  }
+}
+
+// Whether every string has method `name`.
+export function hasMethod(name: string): boolean {
+  return methodNamed(name) != null
+}
+
+// `s.name(nodes)`, a method that every string has.
+export function method(
+  w: Walk,
+  s: Value,
+  name: string,
+  nodes: i32[],
+  self: i32,
+  node: i32,
+): Value {
+  const m = methodNamed(name)
+  if m == null { return noValue() }
+  if m.takes.length != nodes.length {
+    fault(
+      w,
+      "arity",
+      node,
+      [m.takes.length, nodes.length, m.takes.length],
+      name,
+    )
+    return noValue()
+  }
+  if m.gives == NEVER { return unbuilt(w, node, "a list") }
+  const vs = [s]
+  const marks = [w.b.at.length]
+  for a, i in nodes {
+    vs.push(w.run.expr(w, a, m.takes[i]))
+    marks.push(w.b.at.length)
+  }
+  if vs.some((v) => v.ty == NEVER) { return noValue() }
+  const types = [STR].concat(m.takes)
+  const args = argumentsAt(w, [self].concat(nodes), types, types, vs, marks)
+  return plain(m.gives, let_(w.b, m.gives, operation(m.op, args)))
+}
+
+// `fromCodePoint(c)`: the string of that one character.
+export function ofCodePoint(w: Walk, nodes: i32[], node: i32): Value {
+  if nodes.length != 1 {
+    fault(w, "arity", node, [1, nodes.length, 1], "fromCodePoint")
+    return noValue()
+  }
+  const c = w.run.expr(w, nodes[0], I32)
+  if c.ty == NEVER { return c }
+  return plain(
+    STR,
+    let_(w.b, STR, operation("fromcp", [deliverTo(w, c, I32, nodes[0])])),
+  )
+}

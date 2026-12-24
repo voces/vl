@@ -3,6 +3,8 @@
 
 import {
   BinExpr,
+  BoolLit,
+  CharLit,
   FuncDecl,
   Ident,
   LetDecl,
@@ -10,28 +12,23 @@ import {
   Param,
   Paren,
   RetStmt,
+  StrLit,
   Unary,
   exprBodyOf,
   nodeAt,
   nodeChildren,
 } from "../ast"
-import { constAt, isRun, namedTree } from "./consts"
-import { imm } from "./code"
-import {
-  Answer,
-  AnswerKind,
-  Module,
-  Signature,
-  newInstance,
-  startOf,
-} from "./record"
-import { BOOL, NEVER, UNASKED, VOID } from "./table"
+import { OImm, OStr } from "../ir"
+import { isRun, namedTree } from "./consts"
+import { Answer, AnswerKind, Known, Module, Signature, startOf } from "./record"
+import { BOOL, NEVER, STR, UNASKED, VOID } from "./table"
 import { typeOfAnnotation, typeOfResult } from "./annotations"
 import { shapeOf } from "./shapes"
 import {
   Value,
   Walk,
   constant,
+  deliverTo,
   fault,
   isNum,
   newWalk,
@@ -57,64 +54,68 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
   }
   // A `const` that leads to itself reads a variable, here.
   const a = kept(m, name, "variable", node)
-  if d is LetDecl
-    && d.letKw == "const"
-    && d.letInit >= 0
-    && isNumbers(d.letInit) {
-    numberIn(w, m, d, a)
+  if d is LetDecl && d.letKw == "const" && d.letInit >= 0 {
+    a.known = knownAt(w, m, d.letInit, d.letType)
+    if a.known != null { a.kind = "constant" }
   }
   return a
 }
 
 function kept(m: Module, name: string, kind: AnswerKind, node: i32): Answer {
-  const a: Answer = { kind, node, sig: null, tree: null, ty: -1, bits: 0 }
+  const a: Answer = { kind, home: m, node, sig: null, known: null }
   m.answers[name] = a
   return a
 }
 
-// Whether expression `node` has nothing but numbers, names and operators over them.
-function isNumbers(node: i32): boolean {
+// Whether expression `node` has nothing but literals, names and operators over them.
+function isPlain(node: i32): boolean {
   const n = nodeAt(node)
   return match n {
-    NumLit | Ident => true
-    Paren => isNumbers(n.parInner)
-    Unary => n.unOp != "p+" && n.unOp != "p-" && isNumbers(n.unArg)
-    BinExpr => n.binOp != "=" && isNumbers(n.binLeft) && isNumbers(n.binRight)
+    NumLit | Ident | BoolLit | StrLit | CharLit => true
+    Paren => isPlain(n.parInner)
+    Unary => n.unOp != "p+" && n.unOp != "p-" && isPlain(n.unArg)
+    BinExpr => n.binOp != "=" && isPlain(n.binLeft) && isPlain(n.binRight)
     _ => false
   }
 }
 
-// Makes `a` the number that `const` `d` of `m` is, where it is one. What is wrong with it is
-// reported where the start of `m` reaches it.
-function numberIn(w: Walk, m: Module, d: LetDecl, a: Answer) {
-  const own = newWalk(
-    w.run,
-    newInstance(m.key + "#" + d.letName, m, -1, [], VOID),
-  )
-  const v = own.run.expr(own, d.letInit, -1)
+// What `node` is in the scope of `m` at annotation `ann`, or at none where that is -1, if no code
+// computes it. What is wrong with it is reported where the start of `m` reaches it.
+function knownAt(w: Walk, m: Module, node: i32, ann: i32): Known | null {
+  if !isPlain(node) { return null }
+  const own = newWalk(w.run, startOf(m))
+  return knownIn(own, node, if ann < 0 { -1 } else { typeAt(own, ann) })
+}
+
+// The same in a walk of its own, `own`, and at type `ty`.
+function knownIn(own: Walk, node: i32, ty: i32): Known | null {
+  const v = own.run.expr(own, node, ty)
   const t = v.tree
-  if t == null || isRun(t) { return }
-  if d.letType < 0 {
-    a.kind = "constant"
-    a.tree = namedTree(t)
-    return
+  if t != null && ty < 0 {
+    return if isRun(t) { null } else { { ty: v.ty, tree: namedTree(t), op: v.op } }
   }
-  const ty = typeAt(own, d.letType)
-  const s = shapeOf(w.ts, ty)
-  const c = if isNum(s) { constAt(t, s) } else { null }
-  if c != null && c.why == "none" && !c.run {
-    a.kind = "constant"
-    a.ty = ty
-    a.bits = c.bits
+  const op = if ty < 0 { v.op } else { deliverTo(own, v, ty, node) }
+  const plainly = op is OImm || op is OStr
+  if !plainly || own.b.code.nodes.length > 0 || own.faults.length > 0 {
+    return null
   }
+  return { ty: if ty < 0 { v.ty } else { ty }, tree: null, op }
+}
+
+// The value of the default of parameter `p` of function `a`, in the scope it is declared in.
+export function defaultOf(w: Walk, a: Answer, p: i32): Known | null {
+  const s = a.sig
+  return if s == null { null } else { knownIn(newWalk(w.run, startOf(a.home)), s.defaults[p], s.params[p]) }
+}
+
+export function valueOf(k: Known): Value {
+  return if k.tree != null { constant(k.tree) } else { plain(k.ty, k.op) }
 }
 
 // The value of name `name`, which no block around it declares.
 export function topConst(w: Walk, name: string, node: i32): Value {
   const a = answerOf(w, w.m, name)
-  if a.kind == "constant" {
-    return if a.tree != null { constant(a.tree) } else { plain(a.ty, imm(shapeOf(w.ts, a.ty), a.bits)) }
-  }
+  if a.known != null { return valueOf(a.known) }
   if a.kind == "absent" {
     fault(w, "undeclared", node, [], name)
   } else {
@@ -159,25 +160,45 @@ function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
     return null
   }
   const params: i32[] = []
+  const names: string[] = []
+  const defaults: i32[] = []
   for p in d.fnParams {
     const q = nodeAt(p)
-    if !(q is Param) || q.parDefault >= 0 || q.parRest != 0 {
-      fault(w, "unbuilt", at, [], "a parameter that a call may leave out")
+    if !(q is Param) || q.parRest != 0 {
+      fault(w, "unbuilt", at, [], "a parameter that takes the rest")
       return null
     }
-    params.push(if q.parType < 0 { -1 } else { typeAt(w, q.parType) })
+    const ty = if q.parType < 0 { -1 } else { typeAt(w, q.parType) }
+    if q.parDefault < 0 {
+      if defaults.length > 0 && defaults[defaults.length - 1] >= 0 {
+        fault(w, "default last", p, [], "")
+      }
+    } else if ty < 0 {
+      fault(w, "default type", p, [], "")
+    } else {
+      const wrong = w.faults.length
+      if !isPlain(q.parDefault)
+        || knownIn(w, q.parDefault, ty) == null && w.faults.length == wrong {
+        fault(w, "default value", q.parDefault, [], "")
+      }
+    }
+    params.push(ty)
+    names.push(q.parName)
+    defaults.push(q.parDefault)
   }
   const nothing = exprBodyOf(at) < 0 && !returnsIn(d.fnBody)
-  const s: Signature = {
+  return {
     params,
     result: if d.fnRet >= 0 { written(w, d.fnRet, true) } else if nothing { VOID } else { -1 },
+    names,
+    defaults,
+    self: names.length > 0 && names[0] == "self",
   }
-  return s
 }
 
 // Whether the walk can hold a value of shape `t`.
 function isBuilt(t: i32): boolean {
-  return isNum(t) || t == BOOL || t == VOID || t == NEVER
+  return isNum(t) || t == BOOL || t == STR || t == VOID || t == NEVER
 }
 
 function returnsIn(node: i32): boolean {
