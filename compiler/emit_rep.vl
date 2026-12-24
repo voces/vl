@@ -2122,10 +2122,9 @@ export function listLitMark(ty: i32): i32 {
   if ty < 0 { return 0 }
   const u = tyAt(nonNullTy(ty))
   if u is TyArray { return listLitMark(tyElemOf(u)) }
-  if u is TyPrim && u.primName == "boolean" && nonNullTy(ty) != ty {
-    return 8 << 20
+  if !(u is TyUnion) {
+    return if u is TyPrim && u.primName == "boolean" && nonNullTy(ty) != ty { 8 << 20 } else { 0 }
   }
-  if !(u is TyUnion) { return 0 }
   const ms: i32[] = []
   hcUnionFlatInto(u.uMembers, ms)
   let mark = 0
@@ -3977,14 +3976,12 @@ export function listStoreTy(ty: i32): i32 {
   return if b >= 0 { repMkArrayTy(b) } else { ty }
 }
 
-// Type `t`, a union of one type as that type, with the number literals its innermost elements name at
+// Type `t`, a union of one member as that member, with the number literals its innermost elements name at
 // their base, as its row may be keyed.
 export function numStoreTy(t: i32): i32 {
   if t < 0 { return t }
   const l = tyAt(t)
-  if l is TyUnion && unionRepClassOfTy(t) == URC_SAME {
-    return numStoreTy(l.uMembers[0])
-  }
+  if l is TyUnion && l.uMembers.length == 1 { return numStoreTy(l.uMembers[0]) }
   const e = if l is TyArray { tyElemOf(l) } else { nonNullTy(t) }
   const n = if e == t { numLitUnionBaseTy(t) } else { numStoreTy(e) }
   if n < 0 || n == e { return t }
@@ -5236,8 +5233,8 @@ export function repPackedRow(r: i32): i32 {
 }
 export type RAtom = { raAtom: i32 }
 export type RList = { rlsElem: i32 }
-// `rmKey` is a set's element node, -1 for a map: sets of two elements stored alike are one struct
-// but two nodes, so a delivery between them is one the converters see.
+// `rmKey` is a set's element node: sets of two elements stored alike are one struct but two nodes, so
+// a delivery between them is one the converters see. A map's is -2 less its key kind, whose struct it is.
 export type RMap = { rmVal: i32, rmKey: i32 }
 export type RBox = { rbArms: i32[] }
 export type RClosure = { rcParams: i32[], rcRet: i32, rcVoid: boolean }
@@ -6186,7 +6183,10 @@ function rtNulByInnerPut(inner: i32, ix: i32) {
 function rtOfMap(ty: i32, mVal: i32, mKey: i32, mSet: i32): i32 {
   // Every key kind stores in the same `$mapStruct` family; the key list is the slot's.
   if mSet != 1 && mVal < 0 { return rtUnsup("map:val-hole", ty) }
-  const mn: RMap = { rmVal: -1, rmKey: -1 }
+  const mn: RMap = {
+    rmVal: -1,
+    rmKey: if mSet == 1 { -1 } else { -2 - mapKeyKindOfTy(mKey) },
+  }
   const ix = rtAlloc(mn, ty)
   rtByTyPut(ty, ix)
   if mSet == 1 && mKey >= 0 { mn.rmKey = rtGo(mKey) }

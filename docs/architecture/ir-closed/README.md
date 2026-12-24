@@ -144,7 +144,7 @@ two halves. `compiler/check_type_test.vl:typeTest` reads types alone: for each m
 whether its values always, never or by their content belong to `T`, and the fields, elements or
 values a content test visits. `compiler/ir_eq.vl:isPlan` maps those answers onto tags and reads:
 never, always, or a run-time test. The type says what may be there and the rep says how to read it:
-a map's rep does not hold its key type, closures of every signature share one rep, and narrowing
+a map's rep holds its key's kind alone, closures of every signature share one rep, and narrowing
 removes members from the type while the box keeps its arms.
 
 The plan groups `V`'s members by storage class: a box tag, or the one rep of an unboxed value. A
@@ -157,9 +157,9 @@ member a test names and the failing side's remainder ask it, so a member it cove
 stays. `compiler/tyquery.vl:numLitByValueAmong` names the member a number literal is read at. A
 class whose members are all covered passes on its tag alone. A class with a member that is not
 covered is tested by content, against the union of its members' fields, elements or values:
-`{kind: "a"}` and `{kind: "b"}` share a tag, so `kind` decides. A list may widen in its box, so its tag
-names its layout alone: `is`, `==`, search, map keys and copies take every tag of it
-(`ir_eq.vl:eqArmTags`), and a test reads the elements. A walk or element access tests its arm's tag.
+`{kind: "a"}` and `{kind: "b"}` share a tag, so `kind` decides. A list may widen in its box, so its
+tag names its layout alone: `is`, `==`, search, map keys and copies take every tag of it, a walk its
+arm's (`ir_eq.vl:eqArmTags`). A test reads the elements, a function passing as any type it may be.
 
 The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
 literal under its base is compared by value only where the two are stored alike. In a field,
