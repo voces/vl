@@ -1,0 +1,184 @@
+// The identity of types in `compiler/core/`: names, member order and unrolling don't matter.
+
+import { expect, it } from "std:test"
+import {
+  BOOL,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  NULL,
+  STR,
+  Types,
+  newTypes,
+  setBody,
+} from "../../../compiler/core/table"
+import { same, showType, typeKey, unionOf } from "../../../compiler/core/shapes"
+import {
+  aliasOf,
+  boolLit,
+  flatOf,
+  funcOf,
+  intLit,
+  listOf,
+  newtypeOf,
+  recordOf,
+  strLit,
+  writtenUnion,
+} from "../../../compiler/core/types"
+
+function rec(ts: Types, names: string[], tys: i32[]): i32 {
+  const fs = []
+  for n, i in names { fs.push({ name: n, ty: tys[i], readonly_: false }) }
+  return recordOf(ts, fs)
+}
+
+// The recursive type `name = body(name)`.
+function recursive(ts: Types, name: string, body: (self: i32) => i32): i32 {
+  const t = aliasOf(ts, name, [])
+  setBody(ts, t, body(t))
+  return t
+}
+
+it("a record is its fields, in any order and under any name", () => {
+  const ts = newTypes()
+  const a = rec(ts, ["x", "y"], [I32, STR])
+  const b = aliasOf(ts, "m#B", [])
+  setBody(ts, b, rec(ts, ["y", "x"], [STR, I32]))
+  expect(same(ts, a, b)).toEqual(true)
+  expect(!same(ts, a, rec(ts, ["x", "y"], [I32, I32]))).toEqual(true)
+  expect(showType(ts, b)).toEqual("B")
+  expect(showType(ts, a)).toEqual("{x: i32, y: string}")
+})
+
+it("a flat type and a nominal type are their declarations", () => {
+  const ts = newTypes()
+  const f = [{ name: "x", ty: I32, readonly_: false }]
+  expect(!same(ts, flatOf(ts, "m#F", f), flatOf(ts, "m#G", f))).toEqual(true)
+  expect(!same(ts, flatOf(ts, "m#F", f), recordOf(ts, f))).toEqual(true)
+  const n = newtypeOf(ts, "m#Id", [STR])
+  const o = newtypeOf(ts, "m#Id", [I32])
+  setBody(ts, n, I32)
+  setBody(ts, o, I32)
+  expect(!same(ts, n, o)).toEqual(true)
+  expect(!same(ts, n, I32)).toEqual(true)
+  expect(showType(ts, n)).toEqual("Id<string>")
+})
+
+it("a union is a set", () => {
+  const ts = newTypes()
+  const a = unionOf(ts, [I32, STR, unionOf(ts, [NULL, I32])])
+  expect(same(ts, a, writtenUnion(ts, [NULL, STR, I32]))).toEqual(true)
+  expect(unionOf(ts, [strLit(ts, "a"), STR])).toEqual(STR)
+  expect(unionOf(ts, [intLit(ts, 3), I32])).toEqual(I32)
+  expect(unionOf(ts, [intLit(ts, 3000000000), I32]) != I32).toEqual(true)
+  expect(unionOf(ts, [boolLit(ts, true), boolLit(ts, false)])).toEqual(BOOL)
+  expect(unionOf(ts, [NEVER, F64])).toEqual(F64)
+  expect(showType(ts, a)).toEqual("string | i32 | null")
+})
+
+it(
+  "a recursive type is one type at every unrolling and under every name",
+  () => {
+    const ts = newTypes()
+    const orNull = (t: i32) => writtenUnion(ts, [t, NULL])
+    const tree = recursive(
+      ts,
+      "m#Tree",
+      (t) => rec(ts, ["v", "l", "r"], [I32, orNull(t), orNull(t)]),
+    )
+    const again = rec(
+      ts,
+      ["v", "l", "r"],
+      [I32, orNull(tree), unionOf(ts, [NULL, tree])],
+    )
+    expect(same(ts, tree, again)).toEqual(true)
+    // Two names that go round through each other.
+    const a = aliasOf(ts, "m#A", [])
+    const b = aliasOf(ts, "m#B", [])
+    setBody(ts, a, rec(ts, ["v", "l", "r"], [I32, orNull(b), orNull(a)]))
+    setBody(ts, b, rec(ts, ["r", "l", "v"], [orNull(a), orNull(b), I32]))
+    expect(same(ts, a, tree)).toEqual(true)
+    expect(same(ts, b, tree)).toEqual(true)
+    expect(same(ts, listOf(ts, a, false), listOf(ts, again, false))).toEqual(
+      true,
+    )
+    const other = recursive(
+      ts,
+      "m#O",
+      (t) => rec(ts, ["v", "l", "r"], [I64, orNull(t), orNull(t)]),
+    )
+    expect(!same(ts, other, tree)).toEqual(true)
+  },
+)
+
+it("a part of a recursive type is a type of its own", () => {
+  const ts = newTypes()
+  const json = recursive(
+    ts,
+    "m#J",
+    (t) => writtenUnion(ts, [NULL, STR, listOf(ts, t, false)]),
+  )
+  const items = recursive(
+    ts,
+    "m#K",
+    (t) => listOf(ts, writtenUnion(ts, [t, STR, NULL]), false),
+  )
+  expect(same(ts, listOf(ts, json, false), items)).toEqual(true)
+  expect(same(ts, unionOf(ts, [items, NULL, STR]), json)).toEqual(true)
+})
+
+it("members that turn out equal collapse inside a recursive type", () => {
+  const ts = newTypes()
+  const a = aliasOf(ts, "m#A", [])
+  const b = aliasOf(ts, "m#B", [])
+  setBody(ts, a, rec(ts, ["n"], [writtenUnion(ts, [a, b])]))
+  setBody(ts, b, rec(ts, ["n"], [writtenUnion(ts, [b, a])]))
+  expect(same(ts, a, recursive(ts, "m#C", (t) => rec(ts, ["n"], [t])))).toEqual(
+    true,
+  )
+})
+
+it("a name that stands only for itself has no value", () => {
+  const ts = newTypes()
+  expect(same(ts, recursive(ts, "m#X", (t) => t), NEVER)).toEqual(true)
+  expect(
+    same(
+      ts,
+      recursive(ts, "m#Y", (t) => writtenUnion(ts, [t, STR, I32])),
+      unionOf(ts, [I32, STR]),
+    ),
+  ).toEqual(
+    true,
+  )
+})
+
+it("a type's key is its content, whatever was met before it", () => {
+  const build = (ts: Types, name: string, flip: boolean) => {
+    const t = aliasOf(ts, name, [])
+    const l = listOf(ts, t, false)
+    const f = funcOf(ts, [STR], [false], t)
+    setBody(
+      ts,
+      t,
+      rec(
+        ts,
+        ["a", "b"],
+        [
+          if flip { writtenUnion(ts, [f, l, NULL]) } else { writtenUnion(ts, [NULL, l, f]) },
+          I32,
+        ],
+      ),
+    )
+    return listOf(ts, t, true)
+  }
+  const one = newTypes()
+  const two = newTypes()
+  const _first = typeKey(two, build(two, "n#Before", true))
+  const extra = rec(two, ["z"], [I64])
+  const key = typeKey(two, listOf(two, extra, false))
+  expect(typeKey(one, build(one, "m#T", false))).toEqual(
+    typeKey(two, build(two, "o#U", true)),
+  )
+  expect(key != typeKey(two, extra)).toEqual(true)
+})

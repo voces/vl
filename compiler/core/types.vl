@@ -1,0 +1,198 @@
+// The constructors: one per kind of type, each keeping its kind in one form, and the types that
+// know more about a value than its place does.
+
+import { concat, includes, some } from "std:array"
+import { Types, intText, node } from "./table"
+import { baseOf, shapeOf, structure, unionOf } from "./shapes"
+
+// A slot remembers the type it is written at, not which value came in: the record a value is stays
+// with the value, and storage.vl keeps what each written type is given.
+export function slotType(ts: Types, t: i32): i32 {
+  const n = ts.nodes[t]
+  return match n.sort {
+    "seen" => slotType(ts, n.kids[1])
+    "proved" | "held" => slotType(ts, n.kids[0])
+    "union" => if n.kids.some((m) => isView(ts, m)) { unionOf(ts, n.kids.map((m) => slotType(ts, m))) } else { t }
+    "prim" | "boolLit" | "intLit" | "strLit" | "numeral" | "list" | "map" | "set" | "record" | "func" | "known" | "new" | "alias" | "knot" => t
+  }
+}
+
+// Whether `t` says more about a value than the type its place is written at.
+export function isView(ts: Types, t: i32): boolean {
+  const sort = ts.nodes[t].sort
+  return sort == "seen" || sort == "proved" || sort == "held"
+}
+
+export function listOf(ts: Types, elem: i32, readonly_: boolean): i32 {
+  return node(ts, "list", "", [], [readonly_], [slotType(ts, elem)])
+}
+
+export function mapOf(
+  ts: Types,
+  key: i32,
+  value: i32,
+  readonly_: boolean,
+): i32 {
+  return node(
+    ts,
+    "map",
+    "",
+    [],
+    [readonly_],
+    [slotType(ts, key), slotType(ts, value)],
+  )
+}
+
+export function setOf(ts: Types, elem: i32, readonly_: boolean): i32 {
+  return node(ts, "set", "", [], [readonly_], [slotType(ts, elem)])
+}
+
+export type Field = { name: string, ty: i32, readonly_: boolean }
+
+// A record type, its fields in name order whatever order they are written in.
+export function recordOf(ts: Types, fields: Field[]): i32 {
+  const sorted: Field[] = []
+  for f in fields {
+    let at = sorted.length
+    while at > 0 && f.name < sorted[at - 1].name { at = at - 1 }
+    sorted.push(f)
+    let i = sorted.length - 1
+    while i > at {
+      sorted[i] = sorted[i - 1]
+      i = i - 1
+    }
+    sorted[at] = f
+  }
+  return fieldsNode(ts, "", sorted)
+}
+
+// A flat record type: its declaration `decl` is part of its identity, and its fields keep the order
+// they are laid out in.
+export function flatOf(ts: Types, decl: string, fields: Field[]): i32 {
+  return fieldsNode(ts, decl, fields)
+}
+
+function fieldsNode(ts: Types, decl: string, fields: Field[]): i32 {
+  return node(
+    ts,
+    "record",
+    decl,
+    fields.map((f) => f.name),
+    fields.map((f) => f.readonly_),
+    fields.map((f) => slotType(ts, f.ty)),
+  )
+}
+
+// A written function type. `optional` marks the parameters a call may leave out.
+export function funcOf(
+  ts: Types,
+  params: i32[],
+  optional: boolean[],
+  result: i32,
+): i32 {
+  const kids = params.map((p) => slotType(ts, p))
+  kids.push(slotType(ts, result))
+  return node(ts, "func", "", [], optional, kids)
+}
+
+// The function that declaration `decl` makes. `decl` names it by its module and its place inside
+// it; `captures` are the types of the variables it holds.
+export function knownFunc(ts: Types, decl: string, captures: i32[]): i32 {
+  return node(ts, "known", decl, [], [], captures)
+}
+
+export function strLit(ts: Types, text: string): i32 {
+  return node(ts, "strLit", text, [], [], [])
+}
+
+export function intLit(ts: Types, value: i64): i32 {
+  return node(ts, "intLit", intText(value), [], [], [])
+}
+
+export function boolLit(ts: Types, value: boolean): i32 {
+  return node(ts, "boolLit", if value { "true" } else { "false" }, [], [], [])
+}
+
+// The type a number literal has alone, and whether `f32` and `f64` hold it: all that a join asks
+// about it.
+export function numeralOf(
+  ts: Types,
+  alone: i32,
+  inF32: boolean,
+  inF64: boolean,
+): i32 {
+  return node(ts, "numeral", ts.nodes[alone].name, [], [inF32, inF64], [])
+}
+
+// The nominal type of declaration `decl` at `args`. Its base is set by `setBody`, since it may
+// name the type itself.
+export function newtypeOf(ts: Types, decl: string, args: i32[]): i32 {
+  return node(ts, "new", decl, [], [], args)
+}
+
+// The name `decl` at `args`. What it stands for is set by `setBody`, once its text is read.
+export function aliasOf(ts: Types, decl: string, args: i32[]): i32 {
+  return node(ts, "alias", decl, [], [], args)
+}
+
+// A union as a declaration spells it. Its members may be names whose bodies are not read yet, so
+// it stays as written; `shapeOf` gives the set it is.
+export function writtenUnion(ts: Types, members: i32[]): i32 {
+  return if members.length == 1 { members[0] } else { node(ts, "union", "", [], [], members) }
+}
+
+// A value of type `own` that its place knows as `known`.
+export function seenAs(ts: Types, own: i32, known: i32): i32 {
+  const n = ts.nodes[own]
+  if n.sort == "seen" || n.sort == "proved" {
+    return seenAs(ts, n.kids[0], known)
+  }
+  const as_ = slotType(ts, known)
+  if shapeOf(ts, slotType(ts, own)) == shapeOf(ts, as_) {
+    return if n.sort == "held" { heldAt(ts, as_) } else { as_ }
+  }
+  return node(ts, "seen", "", [], [], [own, as_])
+}
+
+// A container of type `own` whose parts fit `known`, by a test.
+export function provedAs(ts: Types, own: i32, known: i32): i32 {
+  const n = ts.nodes[own]
+  if n.sort == "proved" { return provedAs(ts, n.kids[0], known) }
+  if shapeOf(ts, own) == shapeOf(ts, known) { return own }
+  return node(ts, "proved", "", [], [], [own, known])
+}
+
+// What reading a slot written at `t` gives: `t`, or any narrower value put there.
+export function heldAt(ts: Types, t: i32): i32 {
+  const n = ts.nodes[t]
+  if n.sort == "held" { return t }
+  if n.sort == "union" { return unionOf(ts, n.kids.map((m) => heldAt(ts, m))) }
+  const s = structure(ts, t)
+  if ts.nodes[s].sort == "union" {
+    const ms = ts.nodes[s].kids
+    return if ms.some((m) => varies(ts, m)) { unionOf(ts, ms.map((m) => heldAt(ts, m))) } else { t }
+  }
+  return if varies(ts, t) { node(ts, "held", "", [], [], [t]) } else { t }
+}
+
+// Whether a place of type `t` can be given a value of another type that stays what it is: a record
+// with more fields, or a container a `readonly` one views, also behind a nominal type. A container
+// met inside itself adds nothing: a type can recur only through a record, which varies, or through
+// containers alone, which hold no record.
+export function varies(ts: Types, t: i32): boolean {
+  return variesIn(ts, t, [])
+}
+
+function variesIn(ts: Types, t: i32, open: i32[]): boolean {
+  const s = structure(ts, t)
+  const n = ts.nodes[s]
+  if open.includes(s) { return false }
+  const inner = open.concat([s])
+  return match n.sort {
+    "record" => n.name == ""
+    "new" => variesIn(ts, baseOf(ts, s), inner)
+    "union" => n.kids.some((c) => variesIn(ts, c, open))
+    "list" | "map" | "set" => n.marks[0] || n.kids.some((c) => variesIn(ts, c, inner))
+    "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "func" | "known" | "alias" | "knot" | "seen" | "proved" | "held" => false
+  }
+}

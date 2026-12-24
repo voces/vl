@@ -1,0 +1,1003 @@
+// Written types: the tree the parser keeps of an annotation or a type declaration, read as a type.
+//
+// A declaration's type exists before its body is read, so a body may name it. Until then nothing
+// may ask for a shape that reaches it, and a step that has to see what an unread name stands for
+// waits in `later` until the outermost declaration is read.
+
+import { every, includes, indexOf, mapIndexed, some, sort } from "std:array"
+import { lastIndexOf, startsWith } from "std:str"
+import {
+  FieldDef,
+  RO_MARK,
+  TS_APP,
+  TS_ARR,
+  TS_FUNC,
+  TS_INFER,
+  TS_ISECT,
+  TS_LITNUM,
+  TS_LITSTR,
+  TS_MAP,
+  TS_METHOD,
+  TS_NAME,
+  TS_NEG,
+  TS_NULL,
+  TS_OBJ,
+  TS_PAREN,
+  TS_TYPEOF,
+  TS_UNION,
+  TypeDecl,
+  UnionDecl,
+  annTsOf,
+  declBoundOf,
+  nodeAt,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
+  tsTextAt,
+  typeofOpOfName,
+  udTsRootAt,
+} from "../ast"
+import { cexOfLexeme } from "../const_exact"
+import { decodeStr, strToCps } from "../strutil"
+import {
+  BOOL,
+  F32,
+  F64,
+  I16,
+  I32,
+  I64,
+  I8,
+  NEVER,
+  NULL,
+  Problem,
+  STR,
+  Sort,
+  Types,
+  U16,
+  U8,
+  UNASKED,
+  V128,
+  VOID,
+  bodyOf,
+  intText,
+  isContainer,
+  node,
+  setBody,
+  typeAt,
+} from "./table"
+import { literalBase, same, shapeOf, showType } from "./shapes"
+import {
+  Field,
+  aliasOf,
+  flatOf,
+  funcOf,
+  intLit,
+  listOf,
+  mapOf,
+  newtypeOf,
+  recordOf,
+  setOf,
+  strLit,
+  writtenUnion,
+} from "./types"
+import { isKeyType } from "./fits"
+import { twinsIn } from "./joins"
+
+// The names one place sees: its types, and the type of the value a `typeof` operand names, at type
+// arguments where it takes some; -1 where the callee reported that it has none.
+export type Names = {
+  decls: {[string]: Decl},
+  valueType: (operand: i32, args: i32[]) => i32,
+}
+
+// A type declaration: its key `module#name`, its syntax node, its type parameters, and the names
+// its body sees.
+export type Decl = { key: string, node: i32, params: string[], names: Names }
+
+export type Scope = {
+  names: Names,
+  // The type parameters in force.
+  vars: {[string]: i32},
+  // Where what is wrong is reported.
+  problems: Problem[],
+  reading: Reading,
+}
+
+// What is wrong with the type `from` names is wrong where `to` reports, at `at`, or at its own
+// places where that is -1.
+type Fault = { from: i32, to: Problem[], at: i32 }
+
+// What every scope of one reading shares.
+export type Reading = {
+  // The declarations being read, outermost first.
+  open: i32[],
+  // Steps that wait for a name to be read, and then checks that need every shape.
+  later: (() => void)[],
+  checks: (() => void)[],
+  faults: Fault[],
+  // By declaration key: whether its instances go on forever.
+  endless: {[string]: boolean},
+}
+
+export function newReading(): Reading {
+  return { open: [], later: [], checks: [], faults: [], endless: Map() }
+}
+
+// The type of annotation node `node`. A part that has no type is reported and reads as `UNASKED`.
+export function typeOfAnnotation(ts: Types, node: i32, scope: Scope): i32 {
+  const t = placeType(ts, annTsOf(node), scope)
+  settleLater(ts, scope)
+  return t
+}
+
+// The type `decl` declares, at `args`, and what is wrong with it, at its own places. The module
+// that has a declaration asks this of it. A place that names it reports only what its type
+// arguments make wrong, so no module's problems depend on what another has read.
+export function typeOfDecl(
+  ts: Types,
+  decl: Decl,
+  args: i32[],
+  scope: Scope,
+): i32 {
+  const t = declared(ts, decl, args, -1, scope)
+  settleLater(ts, scope)
+  return t
+}
+
+function settleLater(ts: Types, scope: Scope) {
+  const r = scope.reading
+  if r.open.length > 0 { return }
+  while r.later.length > 0 {
+    const step = r.later.pop()
+    step()
+  }
+  while r.checks.length > 0 {
+    const check = r.checks.pop()
+    check()
+  }
+  // A type in fault can be part of another in fault, in a circle too.
+  let more = true
+  while more {
+    more = false
+    for f in r.faults {
+      for p in faultsOf(ts, f.from) {
+        if report(f.to, { at: if f.at < 0 { p.at } else { f.at }, text: p.text }) {
+          more = true
+        }
+      }
+    }
+  }
+  r.faults = []
+}
+
+// Adds `p` to `to` once. True when `to` lacks it.
+function report(to: Problem[], p: Problem): boolean {
+  if to.some((o) => o.at == p.at && o.text == p.text) { return false }
+  to.push(p)
+  return true
+}
+
+function faultsOf(ts: Types, t: i32): Problem[] {
+  const had = ts.faults[t]
+  if had != null { return had }
+  const none: Problem[] = []
+  ts.faults[t] = none
+  return none
+}
+
+function problem(scope: Scope, at: i32, text: string): i32 {
+  report(scope.problems, { at, text })
+  return UNASKED
+}
+
+// `scope` for reading what the name `t` stands for, whose problems stay with it.
+function within(ts: Types, t: i32, scope: Scope): Scope {
+  return {
+    names: scope.names,
+    vars: scope.vars,
+    problems: faultsOf(ts, t),
+    reading: scope.reading,
+  }
+}
+
+function selfMember(scope: Scope, at: i32): i32 {
+  return problem(
+    scope,
+    at,
+    "this type is a member of itself: a type can name itself only inside a list, a map, a field or a function",
+  )
+}
+
+// ── one spelling ────────────────────────────────────────────────────────────
+
+// The primitive called `name`, or -1.
+function primitive(name: string): i32 {
+  return match name {
+    "boolean" => BOOL
+    "string" => STR
+    "i32" => I32
+    "i64" => I64
+    "f32" => F32
+    "f64" => F64
+    "v128" => V128
+    "void" => VOID
+    "never" => NEVER
+    _ => storedOnly(name)
+  }
+}
+
+function storedOnly(name: string): i32 {
+  const at = ["u8", "i8", "u16", "i16"].indexOf(name)
+  return if at < 0 { -1 } else { [U8, I8, U16, I16][at] }
+}
+
+// The type of a place that holds values: not `void`, `never` or a width only storage has.
+function placeType(ts: Types, at: i32, scope: Scope): i32 {
+  const t = read(ts, at, scope)
+  if t == VOID { return problem(scope, at, "`void` has no value") }
+  if t == NEVER {
+    return problem(
+      scope,
+      at,
+      "`never` has no values, so only a function's result can be `never`",
+    )
+  }
+  if t >= U8 && t <= I16 {
+    return problem(
+      scope,
+      at,
+      "`"
+        + showType(ts, t)
+        + "` is a storage type: only a list element or a `flat` record's field can have it",
+    )
+  }
+  return t
+}
+
+// The type of a list element or a flat field, which may have a width of its own.
+function storedType(ts: Types, at: i32, scope: Scope): i32 {
+  const bare = unwrapped(at)
+  if bare >= 0 && tsKindAt(bare) == TS_NAME {
+    const name = tsTextAt(bare)
+    const s = storedOnly(name)
+    if s >= 0 && !scope.vars.has(name) && !scope.names.decls.has(name) {
+      return s
+    }
+  }
+  return placeType(ts, at, scope)
+}
+
+function kidsOf(at: i32): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < tsKidN(at) {
+    out.push(tsKidAt(at, i))
+    i = i + 1
+  }
+  return out
+}
+
+// `at` without the parentheses around it.
+function unwrapped(at: i32): i32 {
+  let i = at
+  while i >= 0 && tsKindAt(i) == TS_PAREN && tsKidN(i) == 1 {
+    i = tsKidAt(i, 0)
+  }
+  return i
+}
+
+function read(ts: Types, at: i32, scope: Scope): i32 {
+  // The parser reported what is wrong here.
+  if at < 0 { return UNASKED }
+  const kind = tsKindAt(at)
+  const text = tsTextAt(at)
+  const kids = kidsOf(at)
+  if kind == TS_NAME { return named(ts, text, [], at, scope) }
+  if kind == TS_NULL { return NULL }
+  if kind == TS_LITSTR { return strLit(ts, unquoted(text)) }
+  if kind == TS_LITNUM { return wholeLiteral(ts, text, at, scope) }
+  if kind == TS_ARR {
+    return listOf(ts, storedType(ts, kids[0], scope), text == "readonly")
+  }
+  if kind == TS_MAP {
+    const key = named(ts, text, [], at, scope)
+    return keyed(ts, key, placeType(ts, kids[0], scope), at, scope)
+  }
+  if kind == TS_OBJ { return objectType(ts, at, scope) }
+  if kind == TS_FUNC {
+    const last = kids.length - 1
+    const params = kids.slice(0, last).map((k) => placeType(ts, k, scope))
+    const optional = params.map((_p) => false)
+    return funcOf(ts, params, optional, read(ts, kids[last], scope))
+  }
+  if kind == TS_UNION { return union(ts, kids, at, scope) }
+  if kind == TS_ISECT { return intersection(ts, at, scope) }
+  if kind == TS_NEG {
+    return problem(
+      scope,
+      at,
+      "`!T` says what a value is not: write it after `!is`, or with `&` beside the type it narrows",
+    )
+  }
+  if kind == TS_PAREN {
+    if kids.length == 1 { return read(ts, kids[0], scope) }
+    return problem(scope, at, "a list of types in parentheses is not a type")
+  }
+  if kind == TS_TYPEOF { return typeofValue(ts, text, [], at, scope) }
+  if kind == TS_INFER {
+    return scope.vars[text]
+      ?? problem(
+      scope,
+      at,
+      "`infer` binds only in the pattern of a type match or a type test",
+    )
+  }
+  if kind == TS_APP {
+    if text == RO_MARK {
+      return readonlyOf(ts, read(ts, kids[0], scope), at, scope)
+    }
+    const args = kids.map((k) => placeType(ts, k, scope))
+    if text.startsWith("typeof#") {
+      return typeofValue(ts, text, args, at, scope)
+    }
+    return named(ts, text, args, at, scope)
+  }
+  return UNASKED // `TS_ERR`
+}
+
+// The union of the types at `trees`. `at` is where its problems are reported.
+function union(ts: Types, trees: i32[], at: i32, scope: Scope): i32 {
+  const t = writtenUnion(ts, trees.map((k) => placeType(ts, k, scope)))
+  if trees.length > 1 { twinsLater(ts, t, at, scope) }
+  return t
+}
+
+// Reports members of union `t` that are one type at run time, once every name in it is read.
+function twinsLater(ts: Types, t: i32, at: i32, scope: Scope) {
+  scope.reading.checks.push(() => {
+    const twins = twinsIn(ts, t)
+    if twins != null {
+      problem(
+        scope,
+        at,
+        "`"
+          + showType(ts, twins.a)
+          + "` and `"
+          + showType(ts, twins.b)
+          + "` are the same at run time, so no test can tell them apart in one union",
+      )
+    }
+  })
+}
+
+// Adds a field to a record type being read.
+function addField(
+  scope: Scope,
+  at: i32,
+  fields: Field[],
+  name: string,
+  ty: i32,
+) {
+  if fields.some((f) => f.name == name) {
+    problem(
+      scope,
+      at,
+      "field `" + name + "` is declared twice in this record type",
+    )
+  } else {
+    fields.push({ name, ty, readonly_: false })
+  }
+}
+
+function objectType(ts: Types, at: i32, scope: Scope): i32 {
+  const fields: Field[] = []
+  for f in kidsOf(at) {
+    if tsKindAt(f) == TS_METHOD {
+      return onlyBound(scope, at, "a type with methods")
+    }
+    const ty = placeType(ts, tsKidAt(f, 0), scope)
+    addField(scope, f, fields, tsTextAt(f), ty)
+  }
+  return recordOf(ts, fields)
+}
+
+function onlyBound(scope: Scope, at: i32, what: string): i32 {
+  return problem(
+    scope,
+    at,
+    what
+      + " constrains a type parameter and has no values, so no place can have it",
+  )
+}
+
+function named(
+  ts: Types,
+  name: string,
+  args: i32[],
+  at: i32,
+  scope: Scope,
+): i32 {
+  const v = scope.vars[name]
+  const decl = scope.names.decls[name]
+  if v == null && decl != null { return declared(ts, decl, args, at, scope) }
+  if v == null && name == "Map" {
+    if args.length != 2 { return counted(name, 2, args, at, scope) }
+    return keyed(ts, args[0], args[1], at, scope)
+  }
+  if v == null && name == "Set" {
+    if args.length != 1 { return counted(name, 1, args, at, scope) }
+    keyLater(ts, args[0], at, scope)
+    return setOf(ts, args[0], false)
+  }
+  const t = v ?? primitive(name)
+  if t < 0 { return problem(scope, at, "unknown type `" + name + "`") }
+  if args.length > 0 { return counted(name, 0, args, at, scope) }
+  return t
+}
+
+function counted(
+  name: string,
+  takes: i32,
+  args: i32[],
+  at: i32,
+  scope: Scope,
+): i32 {
+  return problem(
+    scope,
+    at,
+    "`"
+      + name
+      + "` takes "
+      + intText(takes)
+      + " type arguments, and here it has "
+      + intText(args.length),
+  )
+}
+
+function keyed(ts: Types, key: i32, value: i32, at: i32, scope: Scope): i32 {
+  keyLater(ts, key, at, scope)
+  return mapOf(ts, key, value, false)
+}
+
+// Reports a key type without an equality of its own, once every name in it is read.
+function keyLater(ts: Types, key: i32, at: i32, scope: Scope) {
+  if key == UNASKED { return }
+  scope.reading.checks.push(() => {
+    if !isKeyType(ts, key) {
+      problem(
+        scope,
+        at,
+        "`"
+          + showType(ts, key)
+          + "` cannot be the key of a map or an element of a set",
+      )
+    }
+  })
+}
+
+function typeofValue(
+  ts: Types,
+  text: string,
+  args: i32[],
+  at: i32,
+  scope: Scope,
+): i32 {
+  const ask = scope.names.valueType
+  const t = ask(typeofOpOfName(text), args)
+  if t < 0 { return UNASKED }
+  return if text.startsWith("readonly ") { readonlyOf(ts, t, at, scope) } else { t }
+}
+
+// The text a quoted string literal denotes.
+function unquoted(lexeme: string): string {
+  return fromCodePoints(decodeStr(strToCps(lexeme)))
+}
+
+function wholeLiteral(ts: Types, lexeme: string, at: i32, scope: Scope): i32 {
+  const c = cexOfLexeme(lexeme)
+  if c.cxFloat {
+    return problem(
+      scope,
+      at,
+      "a float literal is not a type, because floats that print alike can differ: write `f64`",
+    )
+  }
+  const limbs = c.cxNum
+  if c.cxNo || limbs.length > 4 || (limbs.length == 4 && limbs[3] > 32767) {
+    return problem(scope, at, "`" + lexeme + "` does not fit an `i64`")
+  }
+  let v: i64 = 0
+  let i = limbs.length - 1
+  while i >= 0 {
+    v = v * 65536 + limbs[i]
+    i = i - 1
+  }
+  return intLit(ts, v)
+}
+
+// ── declarations ────────────────────────────────────────────────────────────
+
+// The type of `decl` at `args`, its body read on first use.
+function declared(
+  ts: Types,
+  decl: Decl,
+  args: i32[],
+  at: i32,
+  scope: Scope,
+): i32 {
+  const name = decl.key.slice(decl.key.lastIndexOf("#") + 1, decl.key.length)
+  if args.length != decl.params.length {
+    return counted(name, decl.params.length, args, at, scope)
+  }
+  const n = nodeAt(decl.node)
+  let nominal = false
+  if n is TypeDecl {
+    if declBoundOf(decl.node) >= 0 {
+      return onlyBound(scope, at, "`" + name + "`")
+    }
+    // A declaration without a body, which the parser reported.
+    if n.tdFields.length == 1 && n.tdFields[0] < 0 { return UNASKED }
+    nominal = n.tdNew == 1
+  }
+  if n is UnionDecl { nominal = n.udNew == 1 }
+  if endless(decl, scope) {
+    return if at >= 0 { UNASKED } else { problem(
+      scope,
+      placeOf(decl),
+      "each instance of `" + name + "` needs a larger one, so they never end",
+    ) }
+  }
+  const t = if nominal { newtypeOf(ts, decl.key, args) } else { aliasOf(ts, decl.key, args) }
+  const r = scope.reading
+  if at < 0 || args.length > 0 {
+    r.faults.push({ from: t, to: scope.problems, at })
+  }
+  if bodyOf(ts, t) >= 0 || r.open.includes(t) { return t }
+  const vars: {[string]: i32} = Map()
+  for p, i in decl.params { vars[p] = args[i] }
+  const inner: Scope = {
+    names: decl.names,
+    vars,
+    problems: faultsOf(ts, t),
+    reading: r,
+  }
+  r.open.push(t)
+  const body = bodyType(ts, decl, inner)
+  r.open.pop()
+  setBody(
+    ts,
+    t,
+    if standsFor(ts, body, t) { selfMember(inner, placeOf(decl)) } else { body },
+  )
+  return t
+}
+
+// The spelling node that stands for all of `decl`: its first member or field.
+function placeOf(decl: Decl): i32 {
+  const n = nodeAt(decl.node)
+  if n is TypeDecl && n.tdFields.length > 0 {
+    const d = nodeAt(n.tdFields[0])
+    return if d is FieldDef { annTsOf(d.fdType) } else { -1 }
+  }
+  const trees = variantsOf(decl.node)
+  return if trees.length > 0 { trees[0] } else { -1 }
+}
+
+function bodyType(ts: Types, decl: Decl, scope: Scope): i32 {
+  const n = nodeAt(decl.node)
+  if n is TypeDecl {
+    const flat = n.tdFlat == 1
+    const fields: Field[] = []
+    for f in n.tdFields {
+      const d = nodeAt(f)
+      if d is FieldDef {
+        const tree = annTsOf(d.fdType)
+        const ty = if flat { flatFieldType(ts, tree, scope) } else { placeType(ts, tree, scope) }
+        if flat && d.fdName == "size" {
+          problem(scope, tree, "a `flat` record has no field `size`")
+        }
+        addField(scope, tree, fields, d.fdName, ty)
+      }
+    }
+    return if flat { flatOf(ts, decl.key, fields) } else { recordOf(ts, fields) }
+  }
+  const trees = variantsOf(decl.node)
+  return union(ts, trees, trees[0], scope)
+}
+
+// The written members of the union that declaration `at` names.
+function variantsOf(at: i32): i32[] {
+  const n = nodeAt(at)
+  return if n is UnionDecl { n.udVariants.mapIndexed((_v, i) => udTsRootAt(at, i)) } else { [] }
+}
+
+function flatFieldType(ts: Types, tree: i32, scope: Scope): i32 {
+  const ty = storedType(ts, tree, scope)
+  scope.reading.checks.push(() => {
+    if !hasWidth(ts, ty) {
+      problem(
+        scope,
+        tree,
+        "`"
+          + showType(ts, ty)
+          + "` has no width in bytes, so a `flat` record cannot have it in a field",
+      )
+    }
+  })
+  return ty
+}
+
+// Whether a flat record can lay `t` out: a number, a nominal type over one, or a flat record.
+function hasWidth(ts: Types, t: i32): boolean {
+  const h = headOf(ts, t)
+  if h == UNASKED { return true }
+  const n = typeAt(ts, h)
+  if n.sort == "new" { return hasWidth(ts, bodyOf(ts, h)) }
+  return n.sort == "record" && n.name != ""
+    || h >= I32 && h <= F64
+    || h >= U8 && h <= I16
+}
+
+// Whether `t` stands for `self` without a list, a map, a field or a function between them.
+function standsFor(ts: Types, t: i32, self: i32): boolean {
+  if t == self { return true }
+  const n = typeAt(ts, t)
+  if n.sort == "union" { return n.kids.some((m) => standsFor(ts, m, self)) }
+  if n.sort != "alias" && n.sort != "new" { return false }
+  const b = bodyOf(ts, t)
+  return b >= 0 && standsFor(ts, b, self)
+}
+
+// Parameter `param` of `decl`, and whether a type is built around it on the way.
+type Step = { decl: Decl, param: i32, grew: boolean }
+
+// Whether the instances of `decl` go on forever: following its type parameters from declaration to
+// declaration, one comes back to its start inside a larger type.
+function endless(decl: Decl, scope: Scope): boolean {
+  const memo = scope.reading.endless
+  const had = memo[decl.key]
+  if had != null { return had }
+  let found = false
+  for _p, i in decl.params {
+    const seen: {[string]: boolean} = Map()
+    const work: Step[] = [{ decl, param: i, grew: false }]
+    while work.length > 0 && !found {
+      const s = work.pop()!
+      const key = s.decl.key
+        + " "
+        + intText(s.param)
+        + " "
+        + (if s.grew { "+" } else { "" })
+      if seen.has(key) { continue }
+      seen[key] = true
+      for to in stepsFrom(s) {
+        if to.grew && to.param == i && to.decl.key == decl.key { found = true }
+        work.push(to)
+      }
+    }
+  }
+  memo[decl.key] = found
+  return found
+}
+
+function stepsFrom(s: Step): Step[] {
+  const out: Step[] = []
+  const n = nodeAt(s.decl.node)
+  if n is TypeDecl {
+    for f in n.tdFields {
+      if f < 0 { continue }
+      const d = nodeAt(f)
+      if d is FieldDef { stepsIn(annTsOf(d.fdType), s, out) }
+    }
+  }
+  for at in variantsOf(s.decl.node) { stepsIn(at, s, out) }
+  return out
+}
+
+function stepsIn(at: i32, s: Step, out: Step[]) {
+  if at < 0 { return }
+  const name = tsTextAt(at)
+  const applies = tsKindAt(at) == TS_APP && !s.decl.params.includes(name)
+  const to = if applies { s.decl.names.decls[name] } else { null }
+  const p = s.decl.params[s.param]
+  for kid, i in kidsOf(at) {
+    if to != null && i < to.params.length && mentions(kid, p) {
+      const grew = s.grew || tsKindAt(unwrapped(kid)) != TS_NAME
+      out.push({ decl: to, param: i, grew })
+    }
+    stepsIn(kid, s, out)
+  }
+}
+
+function mentions(at: i32, name: string): boolean {
+  const kind = tsKindAt(at)
+  if (kind == TS_NAME || kind == TS_MAP) && tsTextAt(at) == name { return true }
+  return kidsOf(at).some((k) => mentions(k, name))
+}
+
+// ── `readonly` and `&` ──────────────────────────────────────────────────────
+
+// What `t` stands for with its names opened, or -1 where one is not read yet.
+function headOf(ts: Types, t: i32): i32 {
+  let h = t
+  while h >= 0 && typeAt(ts, h).sort == "alias" { h = bodyOf(ts, h) }
+  return h
+}
+
+// The members of `t` as far as its names say, none of them a union, or null where a name is not
+// read yet.
+function headsOf(ts: Types, t: i32): i32[] | null {
+  const h = headOf(ts, t)
+  if h < 0 { return null }
+  const n = typeAt(ts, h)
+  if n.sort != "union" { return [t] }
+  const out: i32[] = []
+  for m in n.kids {
+    const ms = headsOf(ts, m)
+    if ms == null { return null }
+    for x in ms {
+      if !out.includes(x) { out.push(x) }
+    }
+  }
+  return out
+}
+
+// The type `make` gives once the names that `kids` start with are read: at once if they are, else
+// a name `op` that stands for it.
+function whenRead(
+  ts: Types,
+  op: string,
+  kids: i32[],
+  at: i32,
+  scope: Scope,
+  make: (scope: Scope) => i32,
+): i32 {
+  if kids.every((k) => headsOf(ts, k) != null) { return make(scope) }
+  const t = aliasOf(ts, op, kids)
+  scope.reading.faults.push({ from: t, to: scope.problems, at })
+  scope.reading.later.push(() => {
+    if bodyOf(ts, t) < 0 {
+      const inner = within(ts, t, scope)
+      const ready = kids.every((k) => headsOf(ts, k) != null)
+      setBody(ts, t, if ready { make(inner) } else { selfMember(inner, at) })
+    }
+  })
+  return t
+}
+
+function readonlyOf(ts: Types, t: i32, at: i32, scope: Scope): i32 {
+  return whenRead(ts, "readonly", [t], at, scope, (in_) => {
+    const h = headOf(ts, t)
+    if h == UNASKED { return h }
+    const n = typeAt(ts, h)
+    if isContainer(n) { return node(ts, n.sort, "", [], [true], n.kids) }
+    if n.sort == "record" {
+      return node(
+        ts,
+        "record",
+        n.name,
+        n.names,
+        n.names.map((_f) => true),
+        n.kids,
+      )
+    }
+    return problem(
+      in_,
+      at,
+      "`readonly "
+        + showType(ts, t)
+        + "`: `readonly` describes a list, a map, a set or a record",
+    )
+  })
+}
+
+const NO_VALUE = "no value has all of these types"
+
+// `A & B & !C`: what every operand holds, less what a negated one names.
+function intersection(ts: Types, at: i32, scope: Scope): i32 {
+  const not = []
+  const ops: i32[] = []
+  for k in kidsOf(at) {
+    const kid = unwrapped(k)
+    if tsKindAt(kid) == TS_NEG {
+      not.push(placeType(ts, tsKidAt(kid, 0), scope))
+    } else {
+      ops.push(placeType(ts, kid, scope))
+    }
+  }
+  if ops.length == 0 {
+    return problem(
+      scope,
+      at,
+      "`!T` says what a value is not, so it needs a type beside it to narrow",
+    )
+  }
+  let all = meet(ts, ops, at, scope, [])
+  for n in not {
+    const from = all
+    all = whenRead(
+      ts,
+      "without",
+      [from, n],
+      at,
+      scope,
+      (in_) => without(ts, from, n, at, in_),
+    )
+  }
+  if all == NEVER { return problem(scope, at, NO_VALUE) }
+  if bodyOf(ts, all) < 0 && typeAt(ts, all).sort == "alias" {
+    scope.reading.checks.push(() => {
+      if shapeOf(ts, all) == NEVER { problem(scope, at, NO_VALUE) }
+    })
+  }
+  return all
+}
+
+// The type of a value that is every one of `types`. `&` is a set of operands, so `(A & B) & B` is
+// `A & B` and a recursive type meets another in finitely many ways. `open` holds the sets being met:
+// one met inside itself is the type it is becoming.
+function meet(
+  ts: Types,
+  types: i32[],
+  at: i32,
+  scope: Scope,
+  open: i32[],
+): i32 {
+  const ops: i32[] = []
+  for t in types { operandsOf(ts, t, ops) }
+  if ops.length == 1 { return ops[0] }
+  ops.sort((a, b) => a < b)
+  return whenRead(ts, "&", ops, at, scope, (in_) => {
+    const self = aliasOf(ts, "&", ops)
+    if open.includes(self) { return self }
+    in_.reading.faults.push({ from: self, to: in_.problems, at })
+    const had = bodyOf(ts, self)
+    if had >= 0 { return had }
+    const inner = open.concat([self])
+    let choices: i32[][] = [[]]
+    for t in ops {
+      const ms = headsOf(ts, t) ?? []
+      const longer: i32[][] = []
+      for c in choices {
+        for m in ms { longer.push(c.concat([m])) }
+      }
+      choices = longer
+    }
+    const out: i32[] = []
+    for c in choices {
+      out.push(meetOne(ts, c, at, within(ts, self, in_), inner))
+    }
+    const met = anyOf(ts, out)
+    setBody(ts, self, met)
+    return met
+  })
+}
+
+function operandsOf(ts: Types, t: i32, out: i32[]) {
+  const n = typeAt(ts, t)
+  if n.sort == "alias" && n.name == "&" {
+    for k in n.kids { operandsOf(ts, k, out) }
+  } else if !out.includes(t) {
+    out.push(t)
+  }
+}
+
+function anyOf(ts: Types, ms: i32[]): i32 {
+  const out: i32[] = []
+  for m in ms {
+    if m != NEVER && !out.includes(m) { out.push(m) }
+  }
+  return if out.length == 0 { NEVER } else { writtenUnion(ts, out) }
+}
+
+// `meet` of types that are not unions.
+function meetOne(
+  ts: Types,
+  ms: i32[],
+  at: i32,
+  scope: Scope,
+  open: i32[],
+): i32 {
+  const records = ms.map((m) => typeAt(ts, headOf(ts, m)))
+  if !records.every((n) => n.sort == "record" && n.name == "") {
+    let met = ms[0]
+    for m in ms { met = meetTwo(ts, met, m, at, scope) }
+    return met
+  }
+  const names: string[] = []
+  const tys: i32[][] = []
+  const marks = []
+  for r in records {
+    for name, i in r.names {
+      const k = names.indexOf(name)
+      if k < 0 {
+        names.push(name)
+        tys.push([r.kids[i]])
+        marks.push(r.marks[i])
+      } else {
+        tys[k].push(r.kids[i])
+        // One of them may write the field, so a value that is all of them can be written.
+        marks[k] = marks[k] && r.marks[i]
+      }
+    }
+  }
+  const fields: Field[] = []
+  for name, i in names {
+    const ty = meet(ts, tys[i], at, scope, open)
+    if ty == NEVER { return NEVER }
+    fields.push({ name, ty, readonly_: marks[i] })
+  }
+  return recordOf(ts, fields)
+}
+
+// `meetOne` of two types that are not both plain records.
+function meetTwo(ts: Types, a: i32, b: i32, at: i32, scope: Scope): i32 {
+  const ha = headOf(ts, a)
+  const hb = headOf(ts, b)
+  if ha == hb || hb == UNASKED { return a }
+  if ha == UNASKED || ha == NEVER { return ha }
+  const x = typeAt(ts, ha)
+  const y = typeAt(ts, hb)
+  if isLiteral(x.sort) {
+    return if literalBase(ts, ha) == hb { a } else { NEVER }
+  }
+  if isLiteral(y.sort) {
+    return if literalBase(ts, hb) == ha { b } else { NEVER }
+  }
+  if x.sort != y.sort { return NEVER }
+  if isContainer(x) {
+    for c, i in x.kids {
+      const d = y.kids[i]
+      if c == d { continue }
+      if !isRead(ts, c, []) || !isRead(ts, d, []) {
+        return problem(
+          scope,
+          at,
+          "`&` of two containers cannot be read inside the declaration of a type they name",
+        )
+      }
+      if !same(ts, c, d) { return NEVER }
+    }
+    return if x.marks[0] { b } else { a }
+  }
+  return if isRead(ts, a, []) && isRead(ts, b, []) && same(ts, a, b) { a } else { NEVER }
+}
+
+function isLiteral(sort: Sort): boolean {
+  return sort == "strLit" || sort == "intLit" || sort == "boolLit"
+}
+
+// Whether every name under `t` is read, so that it has a shape.
+function isRead(ts: Types, t: i32, seen: i32[]): boolean {
+  if seen.includes(t) { return true }
+  seen.push(t)
+  const n = typeAt(ts, t)
+  if n.sort == "alias" || n.sort == "new" {
+    const b = bodyOf(ts, t)
+    if b < 0 || !isRead(ts, b, seen) { return false }
+  }
+  return n.kids.every((c) => isRead(ts, c, seen))
+}
+
+// `t` without the values of type `n`. Whole members leave it, since no type says "a string but not
+// this one".
+function without(ts: Types, t: i32, n: i32, at: i32, scope: Scope): i32 {
+  const kept: i32[] = []
+  for m in headsOf(ts, t) ?? [] {
+    const both = meet(ts, [m, n], at, scope, [])
+    if both == NEVER {
+      kept.push(m)
+    } else if headOf(ts, both) != headOf(ts, m) {
+      return problem(
+        scope,
+        at,
+        "`"
+          + showType(ts, m)
+          + "` without `"
+          + showType(ts, n)
+          + "` is not a type that can be written",
+      )
+    }
+  }
+  return anyOf(ts, kept)
+}
