@@ -1,3 +1,4 @@
+import { asgRadixWidths } from "./check_num_adopt"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { mkTrapNever } from "./trap_build"
 import { recConsKindAt } from "./check_rec_cons"
@@ -9,7 +10,7 @@ import { emitFail } from "./emit_bytes"
 // (`captureBoxRewrite`). Consults the classifiers (`emit_classify.vl`); writes no bytes.
 
 import { aliasRootParamOwner, aliasedParamName } from "./check_call_resolve"
-import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
+import { tyCanonFoldKey, tyEqSealed, tySameSealed } from "./emit_ty_seal"
 import { monoPinSpellNoAnon } from "./pin_spell"
 import { cwDeclAssigned, cwFieldNameWritten } from "./check_write_scan"
 import {
@@ -39,6 +40,7 @@ import {
   loopValAny,
   memSharedCalls,
   nodeCtxTyDeliver,
+  nodeCtxTyIxOf,
   optCallCalleeOf,
   optReadParts,
 } from "./check_core_state"
@@ -46,7 +48,6 @@ import {
   forInBindTy,
   lvTyBool,
   lvTyNever,
-  lvTyNull,
   optCallRestamp,
   recordNodeTyFrom,
 } from "./check_leaf_steps"
@@ -55,6 +56,7 @@ import {
   numCastStamp,
   numDeliverStamp,
   numSlotStamp,
+  recordOwnTyAdopt,
   recordRepTyAdopt,
 } from "./check_fit_rules"
 import {
@@ -80,7 +82,6 @@ import {
   loopValTailOf,
   loopValTyOf,
 } from "./check_null_holes"
-import { isIdentNamed } from "./check_call_retire"
 import { refViewCarry } from "./check_ref_list_view"
 import {
   T,
@@ -88,7 +89,6 @@ import {
   TY_I32,
   TY_I64,
   TY_NULL,
-  TY_STR,
   TY_VOID,
   TyArray,
   TyFunc,
@@ -361,11 +361,9 @@ export function loopValueRewrite(rootIx: i32) {
       }
       const inList = n is Block || n is Program
       const kids = nodeChildren(ix)
-      let i = 0
-      while i < kids.length {
-        todo.push(kids[i])
+      for x in kids {
+        todo.push(x)
         todoStmt.push(inList)
-        i = i + 1
       }
     }
   }
@@ -462,7 +460,7 @@ function lvRewriteAt(x: i32, ty: i32, atStmt: boolean): i32 {
   let seeded = false
   if nullable {
     init = mkNull("null", pos)
-    nodeTyRecord(init, lvTyNull())
+    nodeTyRecord(init, TY_NULL)
     recordRepTyAdopt(init, ty)
   } else {
     // A wide scalar binding declares with a zero; the frame's value overwrites it before any read.
@@ -664,12 +662,9 @@ function lvChoiceOf(
   let acc = fns[k]
   while k > 0 {
     k = k - 1
-    const rd = mkIdent(name, pos)
-    identFromDecl(rd, decl)
-    nodeTyRecord(rd, TY_I32)
+    const rd = readOfDecl(name, decl, TY_I32, pos)
     const num = mkNumTyped(i32ToStr(k), pos, TY_I32)
-    const cond = mkBinary("==", rd, num, pos)
-    nodeTyRecord(cond, lvTyBool())
+    const cond = typed(mkBinary("==", rd, num, pos), lvTyBool())
     let els = acc
     if !(nodeAt(acc) is IfStmt) { els = lvChoiceArm(x, acc, ty, pos) }
     const w = mkIf(cond, lvChoiceArm(x, fns[k], ty, pos), els, pos)
@@ -767,9 +762,10 @@ function lvTailFrom(
   }
   // An arm that exits ends in the `__trap__` `exitArmsEndNever` appended after its `break`.
   const tl = nodeAt(st[k - 1])
+  const callee = if tl is Call && tl.callFn >= 0 { nodeAt(tl.callFn) } else { null }
   const trapped = k - from > 1
-    && tl is Call
-    && isIdentNamed(tl.callFn, "__trap__")
+    && callee is Ident
+    && callee.identName == "__trap__"
     && nodeAt(st[k - 2]) is BreakStmt
   if trapped { k = k - 1 }
   const last = nodeAt(st[k - 1])
@@ -800,14 +796,12 @@ function lvIfAt(x: i32, thenB: i32, ty: i32, atStmt: boolean) {
   lvValueTy(x, thenB, ty)
   const trapFn = mkIdent("__trap__", pos)
   identFromDecl(trapFn, IDENT_BUILTIN)
-  const trap = mkCall(trapFn, [], pos)
-  nodeTyRecord(trap, lvTyNever())
+  const trap = typed(mkCall(trapFn, [], pos), lvTyNever())
   markCallNever(trap)
   const elseSt: i32[] = []
   elseSt.push(trap)
   const elseB = mkBlock(elseSt, pos)
-  const cond = mkBool(1, -1)
-  nodeTyRecord(cond, lvTyBool())
+  const cond = typed(mkBool(1, -1), lvTyBool())
   const w: Node = { ifCond: cond, ifThen: thenB, ifElse: elseB, pos: pos }
   arenaSetNode(x, w)
   lvValueTy(x, x, ty)
@@ -848,8 +842,7 @@ function exitArmsEndNever() {
     if b is Block {
       const trapFn = mkIdent("__trap__", b.pos)
       identFromDecl(trapFn, IDENT_BUILTIN)
-      const trap = mkCall(trapFn, [], b.pos)
-      nodeTyRecord(trap, lvTyNever())
+      const trap = typed(mkCall(trapFn, [], b.pos), lvTyNever())
       markCallNever(trap)
       b.blkStmts.push(trap)
     }
@@ -906,9 +899,7 @@ function lvAssign(name: string, decl: i32, v0: i32, ty: i32): i32 {
   // An inner loop value rewritten as a statement is a value from here on, so the collect pass
   // must walk its arms for their locals.
   if v >= 0 && nodeAt(v) is IfStmt { valueIfAdd(v) }
-  const t = mkIdent(name, -1)
-  identFromDecl(t, decl)
-  nodeTyRecord(t, ty)
+  const t = readOfDecl(name, decl, ty, -1)
   const a = mkBinary("=", t, v, -1)
   nodeTyCarry(a, v)
   return a
@@ -1271,34 +1262,26 @@ function nssRewrite(
   const np = "$np" + i32ToStr(b.blkStmts[at])
   const nv = "$nv" + i32ToStr(b.blkStmts[at])
   const tb = lvTyBool()
-  const init = mkBool(1, pos)
-  nodeTyRecord(init, tb)
-  const npDecl = mkLet("let", np, synthTypeRefTy("boolean", pos, tb), init, pos)
-  nodeTyRecord(npDecl, tb)
-  const npT = mkIdent(np, pos)
-  identFromDecl(npT, npDecl)
-  nodeTyRecord(npT, tb)
-  const clr = mkBool(0, pos)
-  nodeTyRecord(clr, tb)
+  const init = typed(mkBool(1, pos), tb)
+  const npDecl = typed(
+    mkLet("let", np, synthTypeRefTy("boolean", pos, tb), init, pos),
+    tb,
+  )
+  const npT = readOfDecl(np, npDecl, tb, pos)
+  const clr = typed(mkBool(0, pos), tb)
   const asg = mkBinary("=", npT, clr, pos)
   nodeTyCarry(asg, clr)
   const missSt: i32[] = [asg, nssZero(s, pos)]
-  const miss = mkBlock(missSt, pos)
-  nodeTyRecord(miss, s)
+  const miss = typed(mkBlock(missSt, pos), s)
   const otherSt: i32[] = [nssZero(s, pos)]
-  const other = mkBlock(otherSt, pos)
-  nodeTyRecord(other, s)
-  const cond = mkBool(1, -1)
-  nodeTyRecord(cond, tb)
-  const def = mkIf(cond, miss, other, pos)
-  nodeTyRecord(def, s)
+  const other = typed(mkBlock(otherSt, pos), s)
+  const cond = typed(mkBool(1, -1), tb)
+  const def = typed(mkIf(cond, miss, other, pos), s)
   valueIfAdd(def)
-  const co = mkBinary("??", d.letInit, def, pos)
-  nodeTyRecord(co, s)
+  const co = typed(mkBinary("??", d.letInit, def, pos), s)
   // Each value the rewrite mints is delivered at `S`, the binding's own width.
   for v in [missSt[1], otherSt[0], def, co] { numDeliverStamp(v, s, s) }
-  const nvDecl = mkLet("const", nv, synthTypeRefOfTy(s, pos), co, pos)
-  nodeTyRecord(nvDecl, s)
+  const nvDecl = typed(mkLet("const", nv, synthTypeRefOfTy(s, pos), co, pos), s)
   const old = b.blkStmts
   const st: i32[] = []
   let i = 0
@@ -1314,9 +1297,7 @@ function nssRewrite(
   b.blkStmts = st
   for ix in pres { nssSetName(ix, np, tb, npDecl) }
   for ix in abs {
-    const id = mkIdent(np, -1)
-    identFromDecl(id, npDecl)
-    nodeTyRecord(id, tb)
+    const id = readOfDecl(np, npDecl, tb, -1)
     const un: Node = { unOp: "!", unArg: id, pos: nodeAt(ix).pos }
     arenaSetNode(ix, un)
     nodeTyRecord(ix, tb)
@@ -1326,19 +1307,13 @@ function nssRewrite(
     const c = nodeAt(ix)
     if c is BinExpr {
       const ty = nodeTyIxOf(ix)
-      const cp = mkIdent(np, -1)
-      identFromDecl(cp, npDecl)
-      nodeTyRecord(cp, tb)
-      const cv = mkIdent(nv, -1)
-      identFromDecl(cv, nvDecl)
-      nodeTyRecord(cv, s)
+      const cp = readOfDecl(np, npDecl, tb, -1)
+      const cv = readOfDecl(nv, nvDecl, s, -1)
       numDeliverStamp(cv, s, ty)
       const thenSt: i32[] = [cv]
-      const thenB = mkBlock(thenSt, -1)
-      nodeTyRecord(thenB, ty)
+      const thenB = typed(mkBlock(thenSt, -1), ty)
       const elseSt: i32[] = [c.binRight]
-      const elseB = mkBlock(elseSt, -1)
-      nodeTyRecord(elseB, ty)
+      const elseB = typed(mkBlock(elseSt, -1), ty)
       const w: Node = { ifCond: cp, ifThen: thenB, ifElse: elseB, pos: c.pos }
       arenaSetNode(ix, w)
       nodeTyRecord(ix, ty)
@@ -1372,11 +1347,7 @@ function isMemSharedIf(ix: i32): boolean {
   const s = nodeAt(ix)
   if s is IfStmt {
     if s.ifElse >= 0 { return false }
-    let i = 0
-    while i < memSharedCalls.length {
-      if memSharedCalls[i] == s.ifCond { return true }
-      i = i + 1
-    }
+    if i32ListHas(memSharedCalls, s.ifCond) { return true }
   }
   return false
 }
@@ -1516,20 +1487,16 @@ export function drwFillDefaults(ix: i32, ctx: i32) {
           // A named call may skip a middle parameter (`f(1, c: 3)`), found by binding
           // names to slots; the name list is dropped once arguments are in param order.
           const pNames: string[] = []
-          let pn = 0
-          while pn < ps.length {
-            const pnode = nodeAt(ps[pn])
+          for x in ps {
+            const pnode = nodeAt(x)
             if pnode is Param { pNames.push(pnode.parName) }
-            pn = pn + 1
           }
           if pNames.length != ps.length { return 0 }
           const ordered = orderArgsByParamNames(pNames, args, n.callArgNames)
           if ordered.length != ps.length { return 0 }
           let gap = false
-          let gi = 0
-          while gi < ordered.length {
-            if ordered[gi] < 0 { gap = true }
-            gi = gi + 1
+          for x in ordered {
+            if x < 0 { gap = true }
           }
           // No gap: leave the call unchanged, so every working named call keeps
           // taking the emitter's own reorder path.
@@ -1708,8 +1675,7 @@ function drwOptGuard(
   if drwRecvOnlyNull(recvIx) && drwPureRecv(recvIx) {
     capMemoNoteEdit()
     if atStmt { return mkBlock([], pos) }
-    const nl = mkNull("null", pos)
-    nodeTyRecord(nl, TY_NULL)
+    const nl = typed(mkNull("null", pos), TY_NULL)
     return nl
   }
   const cTy = nodeTyIxOf(ix)
@@ -1909,8 +1875,7 @@ function drwRecvFieldIsFn(recv: i32, name: string): boolean {
 
 // The callee `recv.name` of an operator call through a closure field, typed at that field's type.
 function drwFieldCallee(recv: i32, name: string): i32 {
-  const m = mkMember(recv, name, -1)
-  nodeTyRecord(m, tyFieldTyOf(nodeTyIxOf(recv), name))
+  const m = typed(mkMember(recv, name, -1), tyFieldTyOf(nodeTyIxOf(recv), name))
   return m
 }
 
@@ -2061,11 +2026,9 @@ function drwWalk(ix: i32, ctx: i32) {
     }
     ObjLit => {
       const fs = n.objFields
-      let i4 = 0
-      while i4 < fs.length {
-        const f = nodeAt(fs[i4])
+      for x in fs {
+        const f = nodeAt(x)
         if f is FieldInit { f.fiValue = drwWalk(f.fiValue, ctx) }
-        i4 = i4 + 1
       }
       return ix
     }
@@ -2707,11 +2670,7 @@ function spillTail(blockIx: i32) {
     // The tail now yields `val` where it yielded the write's value, so the write's facts answer.
     nodeSrcNote(val, last)
     b.blkStmts.pop()
-    let k = 0
-    while k < out.length {
-      b.blkStmts.push(out[k])
-      k = k + 1
-    }
+    for x in out { b.blkStmts.push(x) }
     b.blkStmts.push(last)
     b.blkStmts.push(val)
     capMemoNoteEdit()
@@ -2805,10 +2764,9 @@ function spillWrite(asgIx: i32, out: i32[]): i32 {
     const rd = spillRead(val)
     // A literal built at the record the assignment yields is read as that record.
     const held = spillHeldTy(rv)
-    if held >= 0 && tySameSealed(held, nodeTyIxOf(asgIx)) {
-      nodeTyRecord(rd, held)
-    }
-    return cboxYieldAs(rd, nodeTyIxOf(rd), nodeTyIxOf(asgIx))
+    const own = nodeTyIxOf(asgIx)
+    if held >= 0 && tySameSealed(held, own) { nodeTyRecord(rd, held) }
+    return cboxYieldAs(rd, nodeTyIxOf(rd), own)
   }
   return -1
 }
@@ -2859,7 +2817,7 @@ function drwCompoundValueSpill(ix: i32, ctx: i32): i32 {
   // The else arm never runs, and the emitter lowers a literal-`true` value `if`'s else as dead,
   // so a type with no zero to spell takes `null` there, typed as the write.
   let z = mkNull("null", pos)
-  if ty == TY_STR {
+  if prim == "string" {
     z = mkStr("", pos)
   } else if prim == "i32" || prim == "i64" || prim == "f32" || prim == "f64" {
     z = nssZero(ty, pos)
@@ -2868,15 +2826,11 @@ function drwCompoundValueSpill(ix: i32, ctx: i32): i32 {
   const st: i32[] = []
   spillCompoundPlace(ix, st, ctx)
   st.push(ix)
-  const thenB = mkBlock(st, pos)
-  nodeTyRecord(thenB, ty)
+  const thenB = typed(mkBlock(st, pos), ty)
   const elseSt: i32[] = [z]
-  const elseB = mkBlock(elseSt, pos)
-  nodeTyRecord(elseB, ty)
-  const cond = mkBool(1, -1)
-  nodeTyRecord(cond, lvTyBool())
-  const w = mkIf(cond, thenB, elseB, pos)
-  nodeTyRecord(w, ty)
+  const elseB = typed(mkBlock(elseSt, pos), ty)
+  const cond = typed(mkBool(1, -1), lvTyBool())
+  const w = typed(mkIf(cond, thenB, elseB, pos), ty)
   valueIfAdd(w)
   return w
 }
@@ -3512,11 +3466,7 @@ function asvList(stmts: i32[], top: boolean) {
       out.push(stmts[i])
       res.push(blk)
     } else {
-      let k = 0
-      while k < out.length {
-        res.push(out[k])
-        k = k + 1
-      }
+      for x in out { res.push(x) }
       res.push(stmts[i])
     }
     i = i + 1
@@ -3571,11 +3521,7 @@ function asvTail(blockIx: i32) {
   const v = asvWalk(tx, out, true)
   if out.length == 0 { return 0 }
   st.pop()
-  let k = 0
-  while k < out.length {
-    st.push(out[k])
-    k = k + 1
-  }
+  for o in out { st.push(o) }
   st.push(v)
   plCacheBust()
   return 0
@@ -3721,10 +3667,6 @@ let cboxCapArm: i32[] = []
 // of one, by the reading function's name; the guard reads a write stands for.
 let cboxLateCells: {[i32]: i32} = Map()
 let cboxLateReader: {[i32]: string} = Map()
-let cboxLateWritten: {[i32]: i32} = Map()
-// The guard a nested function's write to a late cell owes before its statement, and that write.
-let cboxPendingGuard = -1
-let cboxPendingWrite = -1
 // The arm each nested function's captures sit in: its block's for one a block of the frame declares.
 let cboxFnArms: {[i32]: i32} = Map()
 // The nested functions already scanned.
@@ -4098,11 +4040,7 @@ function cboxScan(ix: i32, inFn: i32, dlets: i32[], alam: i32[]) {
         cboxArgFloor = cboxOrd
       }
       const args = n.callArgs
-      let ci = 0
-      while ci < args.length {
-        cboxScan(args[ci], inFn, dlets, alam)
-        ci = ci + 1
-      }
+      for x in args { cboxScan(x, inFn, dlets, alam) }
       cboxArgFloor = savedFloor
       return 0
     }
@@ -4112,20 +4050,14 @@ function cboxScan(ix: i32, inFn: i32, dlets: i32[], alam: i32[]) {
     }
     ArrayLit => {
       const es = n.arrElems
-      let ei = 0
-      while ei < es.length {
-        cboxScan(es[ei], inFn, dlets, alam)
-        ei = ei + 1
-      }
+      for x in es { cboxScan(x, inFn, dlets, alam) }
       return 0
     }
     ObjLit => {
       const fs = n.objFields
-      let fi = 0
-      while fi < fs.length {
-        const f = nodeAt(fs[fi])
+      for x in fs {
+        const f = nodeAt(x)
         if f is FieldInit { cboxScan(f.fiValue, inFn, dlets, alam) }
-        fi = fi + 1
       }
       return 0
     }
@@ -4257,11 +4189,7 @@ function cboxYieldTail(blockIx: i32, boxed: i32[]) {
   if tn is IfStmt {
     if tn.ifElse < 0 { return 0 }
     cboxYieldTail(tn.ifThen, boxed)
-    if nodeAt(tn.ifElse) is IfStmt {
-      const eb: i32[] = []
-      eb.push(tn.ifElse)
-      tn.ifElse = mkBlock(eb, -1)
-    }
+    if nodeAt(tn.ifElse) is IfStmt { tn.ifElse = mkBlock([tn.ifElse], -1) }
     return cboxYieldTail(tn.ifElse, boxed)
   }
   const out = cboxYieldWrite(tx, boxed)
@@ -4285,11 +4213,8 @@ function cboxYieldRets(ix: i32, boxed: i32[]) {
       const r = nodeAt(s)
       const out = if r is RetStmt && r.retArg >= 0 { cboxYieldWrite(r.retArg, boxed) } else { [] }
       if r is RetStmt && out.length > 0 {
-        let k = 0
-        while k < out.length - 1 {
-          st.push(out[k])
-          k = k + 1
-        }
+        for o in out { st.push(o) }
+        st.pop()
         r.retArg = out[out.length - 1]
         edited = true
       } else {
@@ -4326,7 +4251,9 @@ function cboxYieldWrite(tx: i32, boxed: i32[]): i32[] {
   if !(tn is BinExpr) { return [] }
   const bd = cboxTypedLeftDecl(tn, boxed)
   if bd < 0 || tn.binOp != "=" { return [] }
-  if nodeAt(unwrapParen(tn.binRight)) is NullLit { return [] }
+  if if cboxFnWrites(tn, bd) { cboxWritesNull(tn.binRight) } else { nodeAt(unwrapParen(tn.binRight)) is NullLit } {
+    return []
+  }
   const elemTy = tyArrayElemIx(cboxCellTy[bd] ?? -1)
   const valTy = nodeTyIxOf(tx)
   if elemTy < 0 || valTy < 0 || tySameSealed(elemTy, valTy) { return [] }
@@ -4339,6 +4266,13 @@ function cboxYieldWrite(tx: i32, boxed: i32[]): i32[] {
     return []
   }
   if tyIsLitUnionOrLit(elemTy) { return [] }
+  return cboxSplitWrite(tx, tn, bd, valTy)
+}
+
+// Write `tx` of type `valTy` to the cell of `bd` of element type `elemTy`, split: a copy of its
+// literal after it, or `const t = e`, the write of `t` and `t` read at the write's type.
+function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
+  const held = elabValueHeldTy(tn.binRight)
   const lit = cboxLitCopy(tn.binRight)
   if lit >= 0 {
     nodeTyRecord(lit, valTy)
@@ -4347,43 +4281,145 @@ function cboxYieldWrite(tx: i32, boxed: i32[]): i32[] {
   }
   const tname = "__cbv" + i32ToStr(cboxYieldCtr)
   cboxYieldCtr = cboxYieldCtr + 1
-  const tlet = mkLet("const", tname, -1, tn.binRight, tn.pos)
+  // The temp holds the value as written, which a literal adapts to the cell (`0xfffffffe` into `i64`).
+  const fnWrite = cboxFnWrites(tn, bd)
+  const cell = cboxHeldTy(bd)
+  const initTy = if fnWrite { cboxLateTempTy(tn.binRight, held, cell) } else { held }
+  const dst = nodeCtxTyIxOf(tx)
+  const read = if dst >= 0 { dst } else { valTy }
+  const branch = fnWrite && nodeAt(unwrapParen(tn.binRight)) is IfStmt
+  // An `if` the temp cannot be read from at the cell's type is held as itself, and the store converts
+  // it or is refused.
+  const own = branch
+    && held >= 0
+    && (nonNullTy(read) == read
+    && nonNullTy(held) == held
+    && held != initTy
+    && tySameSealed(held, nonNullTy(initTy))
+    && !(tyAt(held) is TyUnion)
+    || !cboxReadsAs(read, initTy) && !cboxReadsAs(valTy, initTy))
+  if own
+    && tyAt(nonNullTy(read)) is TyUnion
+    && !tyIsLitUnionOrLit(nonNullTy(read)) {
+    emitFailAt(
+      "emitProgram: the value of a write is a union stored differently from its binding's type",
+      tx,
+    )
+  }
+  const late = fnWrite && !own
+  const heldTy = if own { held } else if initTy >= 0 { initTy } else { valTy }
+  const ann = if branch && late { synthTypeRefOfTy(heldTy, -1) } else { -1 }
+  const tlet = mkLet("const", tname, ann, tn.binRight, tn.pos)
   cboxWriteLets[tlet] = 1
   cboxWriteCells[tlet] = bd
-  // The temp holds the value as written, which a literal adapts to the cell (`0xfffffffe` into `i64`).
-  const initTy = held
-  const heldTy = if initTy >= 0 { initTy } else { valTy }
   nodeTyRecord(tlet, heldTy)
-  const store = mkIdent(tname, -1)
-  identFromDecl(store, tlet)
-  nodeTyRecord(store, heldTy)
-  numDeliverStamp(store, heldTy, elemTy)
+  const store = readOfDecl(tname, tlet, heldTy, -1)
+  if late {
+    recordRepTyAdopt(store, cell)
+  } else {
+    numDeliverStamp(store, heldTy, tyArrayElemIx(cboxCellTy[bd] ?? -1))
+  }
   tn.binRight = store
-  const yielded = mkIdent(tname, -1)
-  identFromDecl(yielded, tlet)
-  nodeTyRecord(yielded, heldTy)
+  const yielded = readOfDecl(tname, tlet, heldTy, -1)
   numDeliverStamp(yielded, heldTy, valTy)
   return [tlet, tx, cboxYieldAs(yielded, heldTy, valTy)]
 }
 
+// `asgRadixWidths` of the write at `ix` of `v` to a cell of type `cell`, refused at two widths.
+function cboxRadixWidths(v: i32, cell: i32, place: i32, ix: i32): i32 {
+  const k = asgRadixWidths(v, cell, place)
+  if k == 2 { emitFailAt("emitProgram: a two-width radix literal", ix) }
+  return k
+}
+
+// Whether a value held at type `held` is read at `read` as it is stored. The read of the temp casts a
+// number, a union keeps each member at the member's own type, and a list of unions holds boxes.
+function cboxReadsAs(read: i32, held: i32): boolean {
+  const r = nonNullTy(read)
+  const h = nonNullTy(held)
+  if r < 0 || h < 0 { return false }
+  if tyAt(h) is TyUnion && !(tyAt(r) is TyUnion) { return false }
+  if tyPrimNameOf(r) != null { return true }
+  if tyCanonFoldKey(r) == tyCanonFoldKey(h) { return true }
+  if tyIsLitUnionOrLit(r) { return false }
+  const rt = tyAt(r)
+  if rt is TyUnion {
+    for m in rt.uMembers {
+      if !cboxReadsInto(m, h) { return false }
+    }
+    return true
+  }
+  const re = nonNullTy(tyArrayElemIx(r))
+  const he = nonNullTy(tyArrayElemIx(h))
+  if re < 0 || he < 0 { return false }
+  if tyArrayElemIx(re) >= 0 && tyArrayElemIx(he) >= 0 {
+    return cboxReadsAs(re, he)
+  }
+  const flat = tyPrimNameOf(re) ?? "string"
+  return (tyAt(re) is TyUnion && !tyIsLitUnionOrLit(re))
+    || flat == "string" && tyCanonFoldKey(re) == tyCanonFoldKey(he)
+}
+
+// Whether member `m` of a union read is read from a value held at `h`, as it is stored.
+function cboxReadsInto(m: i32, h: i32): boolean {
+  if tyIsLitUnionOrLit(m) { return true }
+  const ht = tyAt(h)
+  if ht is TyUnion {
+    for k in ht.uMembers {
+      if cboxReadsAs(m, k) { return true }
+    }
+    return false
+  }
+  return cboxReadsAs(m, h)
+}
+
+// Whether the value `v` a write stores is `null` alone, which is read as another `null`.
+function cboxWritesNull(v: i32): boolean {
+  return nodeAt(unwrapParen(v)) is NullLit || elabValueHeldTy(v) == TY_NULL
+}
+
+// Whether `n` is a function's write to the binding `bd` its block declares below it, of a type whose
+// written value is not the cell's own: a string-literal set's is its atom, stored or read.
+function cboxFnWrites(n: BinExpr, bd: i32): boolean {
+  return (cboxUnsetCells[bd] ?? 0) == 1
+    && cboxLateReader.has(unwrapParen(n.binLeft))
+    && !tyIsLitUnionOrLit(nonNullTy(cboxHeldTy(bd)))
+}
+
+// The type the temp of a function's write of `v`, held at `held`, to a later `let` of type `cell`
+// takes, `v` delivered at it: a number the cell's width, which `cboxYieldAs` narrows, a nullable
+// number its own, an `if` the cell's type, and any other value its own.
+function cboxLateTempTy(v: i32, held: i32, cell: i32): i32 {
+  const wide = tyPrimNameOf(nonNullTy(cell))
+  const n = nodeAt(unwrapParen(v))
+  if cboxRadixWidths(v, cell, -1, v) == 1
+    && tyPrimNameOf(held) == "i32"
+    && (wide == "i64" || wide == "f64" || wide == "f32") {
+    if !(n is IfStmt) { recordRepTyAdopt(v, nonNullTy(cell)) }
+    return nonNullTy(cell)
+  }
+  const branch = n is IfStmt && tyPrimNameOf(nonNullTy(held)) != null
+  const chain = n is BinExpr && n.binOp == "=" && held != TY_NULL
+  const own = held >= 0 && (branch || chain) && recordOwnTyAdopt(v, held)
+  return if n is IfStmt && !own { cell } else { held }
+}
+
 // The tail read `rd` of a temp held at `heldTy` as the write's value `valTy`: a radix literal its
-// place built at `i64` or `f64` yields its 32-bit pattern where the write is typed `i32`.
-// An `f64` holds the literal exactly, so it goes through `i64` first.
+// place built at `i64` or a float yields its 32-bit pattern where the write is typed `i32`.
+// A float holds the literal exactly, so it goes through `i64` first.
 function cboxYieldAs(rd: i32, heldTy: i32, valTy: i32): i32 {
   if tyPrimNameOf(valTy) != "i32" { return rd }
   const held = tyPrimNameOf(heldTy)
   let wide = rd
-  if held == "f64" {
+  if held == "f64" || held == "f32" {
     wide = mkAsExpr(rd, "i64", "trap", -1)
     nodeTyRecord(wide, TY_I64)
     numCastStamp(rd, TY_I64, false, false)
   } else if held != "i64" {
     return rd
   }
-  const w = mkAsExpr(wide, "i32", "wrap", -1)
-  nodeTyRecord(w, valTy)
   numCastStamp(wide, valTy, true, false)
-  return w
+  return typed(mkAsExpr(wide, "i32", "wrap", -1), valTy)
 }
 
 // Records the identity numeric pair of minted node `ix` at its own recorded type, where that is a
@@ -4592,11 +4628,9 @@ function cboxInsert(blk: i32, after: i32, stmt: i32) {
   if b is Block {
     const out: i32[] = []
     if after < 0 { out.push(stmt) }
-    let i = 0
-    while i < b.blkStmts.length {
-      out.push(b.blkStmts[i])
-      if b.blkStmts[i] == after { out.push(stmt) }
-      i = i + 1
+    for x in b.blkStmts {
+      out.push(x)
+      if x == after { out.push(stmt) }
     }
     b.blkStmts = out
     plCacheBust()
@@ -4613,7 +4647,7 @@ function cboxStoreBack(name: string, decl: i32) {
   if cellTy >= 0 { nodeTyRecord(cell, cellTy) }
   const tgt = mkIdent(name, -1)
   identFromDecl(tgt, decl)
-  return mkBinary("=", tgt, mkIndex(cell, mkNumTyped("0", -1, TY_I32), -1), -1)
+  return mkBinary("=", tgt, cellRead(cell), -1)
 }
 
 // Puts `name = cell[0]` before each `continue` under `ix` that targets the range loop `decl`
@@ -4655,11 +4689,7 @@ function cboxContStoreBack(
     let inner = nest
     if n is WhileStmt || n is ForRange || n is ForIn { inner = nest + 1 }
     const kids = nodeValueSpineChildren(cur)
-    let k = 0
-    while k < kids.length {
-      cboxContStoreBack(kids[k], name, decl, label, inner)
-      k = k + 1
-    }
+    for x in kids { cboxContStoreBack(x, name, decl, label, inner) }
     cur = elseIfLink(cur)
   }
   return 0
@@ -4699,15 +4729,7 @@ function cboxWalk(ix: i32, boxed: i32[]) {
       let i = 0
       while i < bs.length {
         if i < bs.length - 1 { cboxBareStmt = bs[i] }
-        const w = cboxWalk(bs[i], boxed)
-        // A late cell's write by a nested function first traps if the cell is still unset.
-        if cboxPendingWrite >= 0 && cboxPendingWrite == unwrapParen(w) {
-          out.push(cboxPendingGuard)
-          cboxPendingWrite = -1
-          cboxPendingGuard = -1
-          plCacheBust()
-        }
-        out.push(w)
+        out.push(cboxWalk(bs[i], boxed))
         i = i + 1
       }
       n.blkStmts = out
@@ -4802,11 +4824,9 @@ function cboxWalk(ix: i32, boxed: i32[]) {
     }
     ObjLit => {
       const fs = n.objFields
-      let fi = 0
-      while fi < fs.length {
-        const f = nodeAt(fs[fi])
+      for x in fs {
+        const f = nodeAt(x)
         if f is FieldInit { f.fiValue = cboxWalk(f.fiValue, boxed) }
-        fi = fi + 1
       }
       return ix
     }
@@ -4829,7 +4849,7 @@ function cboxWalkIdent(ix: i32, n: Ident, boxed: i32[]): i32 {
     if cd >= 0 { identFromDecl(cell, cd) } else { identFrom(cell, ix) }
     const cellTy = cboxCellTy[bd] ?? -1
     if cellTy >= 0 { nodeTyRecord(cell, cellTy) }
-    const rd = mkIndex(cell, mkNumTyped("0", -1, TY_I32), -1)
+    const rd = if cboxStoreTarget && cboxLateReader.has(ix) { cboxLateStore(cell, ix, bd, n.identName) } else { cellRead(cell) }
     // A never-filled `let x = null` is read at the `null` type, as its `null[]` cell holds it.
     const rty0 = nodeTyIxOf(ix)
     const rty = if rty0 >= 0 && nhOpen(rty0) { TY_NULL } else { rty0 }
@@ -4850,7 +4870,7 @@ function cboxWalkIdent(ix: i32, n: Ident, boxed: i32[]): i32 {
       return cboxUnsetRead(
         rd,
         ix,
-        cboxUnsetText(bd, n.identName, ix),
+        cboxUnsetText(bd, n.identName, ix, "read"),
         tyArrayElemIx(cellTy),
         rty,
         nest,
@@ -4874,18 +4894,70 @@ export function cboxElemTyOfCell(cellTy: i32): i32 {
   return if cellTy >= 0 { tyArrayElemIx(cellTy) } else { -1 }
 }
 
+// A read of the binding `decl`, spelled `name`, at type `t`.
+function readOfDecl(name: string, decl: i32, t: i32, pos: i32): i32 {
+  const rd = mkIdent(name, pos)
+  identFromDecl(rd, decl)
+  return typed(rd, t)
+}
+
+// Node `ix`, recorded at type `t`.
+function typed(ix: i32, t: i32): i32 {
+  nodeTyRecord(ix, t)
+  return ix
+}
+
+// The read `c[0]` of the cell at `cell`.
+function cellRead(cell: i32): i32 {
+  return mkIndex(cell, mkNumTyped("0", -1, TY_I32), -1)
+}
+
+// The type the unset cell of `bd` holds a value at: its element's, or a nested cell's list's.
+function cboxHeldTy(bd: i32): i32 {
+  const slot = nonNullTy(tyArrayElemIx(cboxCellTy[bd] ?? -1))
+  return if (cboxNestCells[bd] ?? 0) == 1 { tyArrayElemIx(slot) } else { slot }
+}
+
+// A function's write `ix`, of type `valTy`, to the late cell of `bd`, whose value is read: an `if`
+// whose taken arm splits it, so the value never passes through the cell's type, delivered where the
+// write is.
+function cboxValueWrite(ix: i32, n: BinExpr, bd: i32, valTy: i32): i32 {
+  const dst = nodeCtxTyIxOf(ix)
+  const right = nodeAt(unwrapParen(n.binRight))
+  const nul = cboxWritesNull(n.binRight)
+  const read = if dst >= 0 { dst } else { TY_I32 }
+  const widths = cboxRadixWidths(n.binRight, cboxHeldTy(bd), read, ix)
+  // A number literal is built at the width it is delivered at.
+  const prim = if dst >= 0 { tyPrimNameOf(nonNullTy(dst)) } else { null }
+  const wide = (right is NumLit || right is IfStmt && widths == 1)
+    && (prim == "i64" || prim == "f64" || prim == "f32")
+  const at = if wide { nonNullTy(dst) } else if nul && dst >= 0 { dst } else { valTy }
+  const parts = if nul { [ix, typed(mkNull("null", -1), at)] } else { cboxSplitWrite(ix, n, bd, at) }
+  const ty = if right is IfStmt { nodeTyIxOf(parts[parts.length - 1]) } else { at }
+  const arm = typed(mkBlock(parts, -1), ty)
+  const never = typed(mkBlock([mkTrapNever("\"unset\"", -1)], -1), ty)
+  const w = mkIf(typed(mkBool(1, -1), TY_BOOL), arm, never, -1)
+  if dst >= 0 && !nul { recordRepTyAdopt(w, dst) }
+  return typed(valueIfAdd(w), ty)
+}
+
 // `cboxWalk`'s binary operator: renames its join rows, walks both operands with the left
 // flagged as a store target under `=`, and types a boxed left at its cell's element. Returns `ix`.
 function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
   const leftDecl = cboxTypedLeftDecl(n, boxed)
+  const valTy = if leftDecl >= 0 { nodeTyIxOf(ix) } else { -1 }
+  const unset = leftDecl >= 0 && (cboxUnsetCells[leftDecl] ?? 0) == 1
+  const fromFn = unset && n.binOp == "=" && cboxFnWrites(n, leftDecl)
+  if fromFn && ix == cboxBareStmt {
+    cboxRadixWidths(n.binRight, cboxHeldTy(leftDecl), -1, ix)
+  }
+  if fromFn && ix != cboxBareStmt && valTy >= 0 {
+    return cboxWalk(cboxValueWrite(ix, n, leftDecl, valTy), boxed)
+  }
   cboxStoreTarget = n.binOp == "=" && nodeAt(unwrapParen(n.binLeft)) is Ident
   const left0 = n.binLeft
   n.binLeft = cboxWalk(n.binLeft, boxed)
   cboxStoreTarget = false
-  const lw = cboxLateReader.get(unwrapParen(left0))
-  if n.binOp == "=" && leftDecl >= 0 && lw != null {
-    cboxLateWriteGuard(ix, leftDecl, boxed, lw)
-  }
   // A compound assignment's read shares its target node (`mkCompoundAssign`); one rewritten in
   // place is walked once, so its receiver is read through the cell once.
   const inner = nodeAt(n.binRight)
@@ -4903,24 +4975,24 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
   // from its operand's type (a closure may have written the cell since any narrowing), and
   // an assignment re-reads its target as its value only where that type is the value's.
   // A literal-union cell stays untyped: its re-read is the atom whatever the member.
-  if leftDecl >= 0 && (cboxUnsetCells[leftDecl] ?? 0) == 1 {
+  if unset {
     // A read is already typed at the binding's type; a store into a nested cell wraps its value.
     if n.binOp == "=" {
       const slotTy = tyArrayElemIx(cboxCellTy[leftDecl] ?? -1)
+      const nest = (cboxNestCells[leftDecl] ?? 0) == 1
+      const held = cboxHeldTy(leftDecl)
+      if fromFn
+        && held >= 0
+        && (tyAt(nonNullTy(held)) is TyUnion || tyHasTyVar(held)) {
+        recordRepTyAdopt(ix, held)
+      }
       nodeTyRecord(unwrapParen(n.binLeft), slotTy)
-      if (cboxNestCells[leftDecl] ?? 0) == 1 {
-        const els: i32[] = []
-        els.push(n.binRight)
-        const wrap = mkArrayLit(els, -1)
-        nodeTyRecord(wrap, nonNullTy(slotTy))
-        n.binRight = wrap
+      if nest {
+        n.binRight = typed(mkArrayLit([n.binRight], -1), nonNullTy(slotTy))
         // A store whose value is read yields the list it stored, so the read takes its element.
         if ix != cboxBareStmt {
           nodeTyRecord(unwrapParen(n.binLeft), nonNullTy(slotTy))
-          nodeTyRecord(ix, nonNullTy(slotTy))
-          const v = mkIndex(ix, mkNumTyped("0", -1, TY_I32), -1)
-          nodeTyRecord(v, tyArrayElemIx(nonNullTy(slotTy)))
-          return v
+          return typed(cellRead(typed(ix, nonNullTy(slotTy))), held)
         }
       }
     }
@@ -4933,9 +5005,8 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
     }
     // A write of the `null` literal into a never-filled `let x = null`'s cell yields that
     // `null`; another right side keeps the hole's type and its refusal.
-    const at = nodeTyIxOf(ix)
     const lit = nodeAt(unwrapParen(n.binRight)) is NullLit
-    if n.binOp == "=" && lit && at >= 0 && nhOpen(at) {
+    if n.binOp == "=" && lit && valTy >= 0 && nhOpen(valTy) {
       nodeTyRecord(ix, TY_NULL)
     }
   }
@@ -5018,11 +5089,9 @@ function cboxUnsetInit(d: i32, letType: i32): i32 {
   cboxUnsetCells[d] = 1
   if tyBearsNull(ty) {
     cboxNestCells[d] = 1
-    nodeTyRecord(nl, mkNullableTy(mkArrayTy(ty)))
-    return nl
+    return typed(nl, mkNullableTy(mkArrayTy(ty)))
   }
-  nodeTyRecord(nl, mkNullableTy(ty))
-  return nl
+  return typed(nl, mkNullableTy(ty))
 }
 
 // Whether a read typed `rty` of the `T | null` cell typed `cellTy` is narrowed below `T`: the
@@ -5043,17 +5112,13 @@ function cboxUnsetRead(
   rty: i32,
   nest: boolean,
 ): i32 {
-  nodeTyRecord(rd, elemTy)
   // A literal's text is its raw spelling, quotes included.
   const trap = mkTrapNever("\"" + text + "\"", -1)
-  const co = mkBinary("??", rd, trap, -1)
+  const co = mkBinary("??", typed(rd, elemTy), trap, -1)
   if nest {
     nodeTyRecord(co, nonNullTy(elemTy))
-    const v = mkIndex(co, mkNumTyped("0", -1, TY_I32), -1)
-    nodeTyRecord(
-      v,
-      if rty >= 0 { rty } else { tyArrayElemIx(nonNullTy(elemTy)) },
-    )
+    const own = tyArrayElemIx(nonNullTy(elemTy))
+    const v = typed(cellRead(co), if rty >= 0 { rty } else { own })
     narrowedFromTyCopy(ix, v)
     nodeSrcNote(v, ix)
     return v
@@ -5067,12 +5132,16 @@ function cboxUnsetRead(
 // The trap text of a read of the unset cell of binding `bd`, named `name`: a late cell's is the
 // module guard's read-before-initializer sentence, naming the reading function; a `let` with no
 // initializer keeps its own.
-function cboxUnsetText(bd: i32, name: string, readIx: i32): string {
+function cboxUnsetText(
+  bd: i32,
+  name: string,
+  readIx: i32,
+  verb: string,
+): string {
   if (cboxLateCells[bd] ?? 0) != 1 {
     return "`" + name + "` read before it is assigned"
   }
   const t = initGuardDeclText(bd, name)
-  const verb = if (cboxLateWritten[readIx] ?? 0) == 1 { "written" } else { "read" }
   return t[0]
     + verb
     + " before its initializer ran"
@@ -5080,31 +5149,20 @@ function cboxUnsetText(bd: i32, name: string, readIx: i32): string {
     + initGuardReaderText(cboxLateReader[readIx] ?? "")
 }
 
-// The guard write `ix` by a nested function to late cell `bd` owes: a read of the cell that traps
-// naming the write while it is unset, put before the write's statement by `cboxWalk`'s block.
-function cboxLateWriteGuard(ix: i32, bd: i32, boxed: i32[], reader: string) {
-  const ld = nodeAt(bd)
-  if !(ld is LetDecl) { return 0 }
-  // The binding's own type: its annotation is the cell's list type by now.
-  const ty = nonNullTy(tyArrayElemIx(cboxCellTy[bd] ?? -1))
-  if ty < 0 { return 0 }
-  const rd = mkIdent(ld.letName, -1)
-  identFromDecl(rd, bd)
-  nodeTyRecord(rd, ty)
-  cboxLateReader[rd] = reader
-  cboxLateWritten[rd] = 1
-  const read = cboxWalk(rd, boxed)
-  const g = mkLet(
-    "const",
-    "$lg" + i32ToStr(ix),
-    synthTypeRefOfTy(ty, -1),
-    read,
-    -1,
-  )
-  nodeTyRecord(g, ty)
-  cboxPendingGuard = g
-  cboxPendingWrite = ix
-  return 0
+// The store target `c[0]` of write `ix` a nested function makes to the late cell of `bd`: its index
+// is `if c[0] == null { __trap__(…) } else { 0 }`, so the write traps naming it while the cell is
+// unset. A write whose value is read runs that value first (`cboxValueWrite`).
+function cboxLateStore(cell: i32, ix: i32, bd: i32, name: string): i32 {
+  const cellTy = cboxCellTy[bd] ?? -1
+  const rc = typed(mkIdent(cboxCellOf[bd] ?? name, -1), cellTy)
+  identFrom(rc, cell)
+  const rd = typed(cellRead(rc), tyArrayElemIx(cellTy))
+  const unset = mkBinary("==", rd, typed(mkNull("null", -1), TY_NULL), -1)
+  const text = "\"" + cboxUnsetText(bd, name, ix, "written") + "\""
+  const trap = typed(mkBlock([mkTrapNever(text, -1)], -1), TY_I32)
+  const zero = typed(mkBlock([mkNumTyped("0", -1, TY_I32)], -1), TY_I32)
+  const at = valueIfAdd(mkIf(typed(unset, TY_BOOL), trap, zero, -1))
+  return mkIndex(cell, typed(at, TY_I32), -1)
 }
 
 // Records each read of a late cell inside a function nested in the frame at `ix`, with the name of
@@ -5162,9 +5220,7 @@ function cboxSplitLate(body: i32, d: i32): boolean {
   if !(b is Block) { return false }
   let asg = -1
   if ld.letInit >= 0 {
-    const tgt = mkIdent(ld.letName, -1)
-    identFromDecl(tgt, d)
-    nodeTyRecord(tgt, ty)
+    const tgt = readOfDecl(ld.letName, d, ty, -1)
     asg = mkBinary("=", tgt, ld.letInit, -1)
     nodeTyRecord(asg, ty)
     nodeSrcNote(asg, d)
@@ -5285,7 +5341,6 @@ function cboxScalarLets(
 export function captureBoxRewrite(_stmts: i32[]) {
   cboxLateCells = Map()
   cboxLateReader = Map()
-  cboxLateWritten = Map()
   cboxWriteLets = Map()
   cboxAssignedMemo = Map()
   cboxCellDecls = Map()
@@ -5301,11 +5356,9 @@ export function captureBoxRewrite(_stmts: i32[]) {
       const dlets: i32[] = []
       const alam: i32[] = []
       const ps = fn.fnParams
-      let pi = 0
-      while pi < ps.length {
-        const p = nodeAt(ps[pi])
-        if p is Param { cboxDeclare(CBOX_PARAM, ps[pi], dlets) }
-        pi = pi + 1
+      for x in ps {
+        const p = nodeAt(x)
+        if p is Param { cboxDeclare(CBOX_PARAM, x, dlets) }
       }
       cboxScan(fn.fnBody, -1, dlets, alam)
       cboxSplitLates(fn.fnBody, dlets, alam)
@@ -5323,27 +5376,13 @@ export function captureBoxRewrite(_stmts: i32[]) {
       if boxed.length > 0 {
         // A parameter's cell is seeded at the top of the body, from the argument.
         const seeds: i32[] = []
-        pi = 0
-        while pi < ps.length {
-          const p = nodeAt(ps[pi])
-          if p is Param {
-            if i32ListHas(boxed, ps[pi]) {
-              seeds.push(
-                cboxSeedLet(p.parName, ps[pi], p.parType, nodeTyIxOf(ps[pi])),
-              )
-            }
+        for x in ps {
+          const p = nodeAt(x)
+          if p is Param && i32ListHas(boxed, x) {
+            seeds.push(cboxSeedLet(p.parName, x, p.parType, nodeTyIxOf(x)))
           }
-          pi = pi + 1
         }
         fn.fnBody = cboxWalk(fn.fnBody, boxed)
-        if cboxPendingWrite >= 0 {
-          emitFailAt(
-            "emitProgram: a nested function's write to a binding before its initializer ran is not a statement",
-            cboxPendingWrite,
-          )
-          cboxPendingWrite = -1
-          cboxPendingGuard = -1
-        }
         let si = seeds.length - 1
         while si >= 0 {
           // A parameter the shadow respelling copied into a seed is boxed after that
@@ -5711,11 +5750,7 @@ export function synthExternValues() {
   while extValFe.length < externCount() { extValFe.push(-1) }
   const root = nodeAt(emitRootIx)
   if root is Program {
-    let s = 0
-    while s < root.progStmts.length {
-      extvRespellIn(root.progStmts[s], -1)
-      s = s + 1
-    }
+    for x in root.progStmts { extvRespellIn(x, -1) }
   }
   const nFns = fnStmts.length
   let fe = 0
@@ -5753,10 +5788,8 @@ function extvRespellIn(ix: i32, fnIx: i32) {
       if nodeAt(unwrapParen(n.callFn)) is Ident { skip = n.callFn }
     }
     const kids = nodeSpineChildren(cur)
-    let k = 0
-    while k < kids.length {
-      if kids[k] != skip { extvRespellIn(kids[k], fnIx) }
-      k = k + 1
+    for x in kids {
+      if x != skip { extvRespellIn(x, fnIx) }
     }
     cur = elseIfLink(cur)
   }
@@ -6070,8 +6103,7 @@ function icraFieldValue(ol: ObjLit, name: string): i32 {
 // The desugared null test `l != null` at `pos`, typed `boolean` as the checker types a comparison:
 // the rewrite's node has no check of its own to record it.
 export function mkNullTestNe(l: i32, pos: i32): i32 {
-  const t = mkBinary("!=", l, mkNull("null", pos), pos)
-  nodeTyRecord(t, TY_BOOL)
+  const t = typed(mkBinary("!=", l, mkNull("null", pos), pos), TY_BOOL)
   return t
 }
 
@@ -6104,7 +6136,6 @@ export function phaseRelease_emit_rewrite(p: i32) {
     cboxKind = Map()
     cboxLateCells = Map()
     cboxLateReader = Map()
-    cboxLateWritten = Map()
     cboxLoopUp = []
     cboxNestCells = Map()
     cboxUnsetCells = Map()

@@ -1,7 +1,7 @@
 // The lexical binder: one walk before checking that resolves every `Ident` to the declaration
 // it names, into `identDeclOf`. Name resolution is its own phase, so no checker step depends
 // on the scope stack to say which binding a name means. The rules are the language's: a block
-// binding is visible from its declaration on, a function's name from before its body, the
+// binding is in scope throughout its block, a function's name from before its body, the
 // module frame from everywhere, and a parameter default reads the module frame.
 import {
   ArrayLit,
@@ -58,6 +58,7 @@ import {
   typeofSigFnSet,
   udTsRootAt,
   ufcsSpellingAt,
+  unwrapParen,
   walkLoopVarsOf,
 } from "./ast"
 import {
@@ -80,13 +81,22 @@ let bdMod: i32[] = []
 let bdLogSid: i32[] = []
 let bdLogPrev: i32[] = []
 let bdKids: i32[] = []
-// Function bodies entered, and the reads inside one no binding reached yet: a block resolves
-// those against its own later declarations when it closes (`bdLateClose`).
+// Function bodies entered. Until a block's walk reaches a `let` of its own, `bdCur` holds it as
+// `-2 - decl`; `bdPendDepth` gives the function depth of its block and `bdPendOuter` the
+// declaration its name has around the block, or -1.
 let bdFnDepth = 0
-let bdLateIx: i32[] = []
-let bdLateSid: i32[] = []
-let bdLateDepth: i32[] = []
-let bdLateDecl: {[i32]: i32} = Map()
+let bdPendDepth: {[i32]: i32} = Map()
+let bdPendOuter: {[i32]: i32} = Map()
+// Each read a block makes above its own declaration of the name, with the outer declaration or -1.
+let bdEarly: {[i32]: i32} = Map()
+
+// Empties the tables keyed by this program's nodes.
+export function binderReset() {
+  bdPendDepth = Map()
+  bdPendOuter = Map()
+  bdEarly = Map()
+  return 0
+}
 
 // Binds every identifier under the program `rootIx`.
 export function bindProgram(rootIx: i32) {
@@ -96,10 +106,7 @@ export function bindProgram(rootIx: i32) {
   bdLogPrev = []
   bdKids = []
   bdFnDepth = 0
-  bdLateIx = []
-  bdLateSid = []
-  bdLateDepth = []
-  bdLateDecl = Map()
+  binderReset()
   if rootIx < 0 || rootIx >= P.nodes.length { return 0 }
   const r = nodeAt(rootIx)
   if r is Program {
@@ -122,9 +129,7 @@ export function bindLint(rootIx: i32) {
 }
 
 // The declaration `Ident` `ix` of the last `bindLint` names, `IDENT_BUILTIN`, or -1.
-export function lintDeclOf(ix: i32): i32 {
-  return bdLateDecl[ix] ?? i32ListAt(bdLintDecl, ix)
-}
+export function lintDeclOf(ix: i32): i32 { return i32ListAt(bdLintDecl, ix) }
 
 function bdSet(ix: i32, d: i32) {
   if !bdLinting { return identSet(ix, d) }
@@ -166,8 +171,14 @@ function bdDeclare(decl: i32) {
   bdLogSid.push(sid)
   bdLogPrev.push(prev)
   bdPut(bdCur, sid, decl)
-  if !bdLinting { bdShadowNote(decl, prev, sid) }
+  if !bdLinting { bdShadowNote(decl, bdBound(prev), sid) }
   return 0
+}
+
+// The declaration `bdCur` entry `d` binds where the walk stands: for a `let` it has not reached,
+// the one around its block.
+function bdBound(d: i32): i32 {
+  return if d <= -2 { bdPendOuter[-2 - d] ?? -1 } else { d }
 }
 
 // Records what `decl` hides: the binding its name had where it stands, else the module frame's.
@@ -194,10 +205,20 @@ function bdResolve(sid: i32, moduleOnly: boolean) {
   if !moduleOnly {
     const d = i32ListAt(bdCur, sid)
     if d >= 0 { return d }
+    if d <= -2 { return -2 - d }
   }
   const m = i32ListAt(bdMod, sid)
   if m >= 0 { return m }
   return IDENT_BUILTIN
+}
+
+// Records read `ix` of `sid` where its own block, in the same function, declares the name below it.
+function bdEarlyNote(ix: i32, sid: i32) {
+  const at = i32ListAt(bdCur, sid)
+  if at > -2 || bdLinting || bdPendDepth[-2 - at] != bdFnDepth { return 0 }
+  const o = bdBound(at)
+  bdEarly[ix] = if o >= 0 { o } else { i32ListAt(bdMod, sid) }
+  return 0
 }
 
 // Each kind that holds an identifier walks its slots directly; a declaration kind binds.
@@ -212,11 +233,7 @@ function bdWalk(ix: i32) {
     Ident => {
       const sid = sidOfNode(ix)
       const d = bdResolve(sid, false)
-      if d == IDENT_BUILTIN && bdFnDepth > 0 && sid >= 0 {
-        bdLateIx.push(ix)
-        bdLateSid.push(sid)
-        bdLateDepth.push(bdFnDepth)
-      }
+      bdEarlyNote(ix, sid)
       return bdSet(ix, d)
     }
     TypeRef => {
@@ -307,13 +324,10 @@ function bdWalk(ix: i32) {
     }
     Block => {
       const mark = bdLogSid.length
-      const late = bdLateIx.length
-      const depth = bdFnDepth
       // A lowered field walk's block declares its `f.name` and `f.index` (T9.12).
       for lv in bdWalkVars(blockWalkOf(n)) { bdDeclare(lv) }
-      for s in n.blkStmts { bdFnHoist(s) }
+      for s in n.blkStmts { bdHoist(s) }
       for s in n.blkStmts { bdWalk(s) }
-      bdLateClose(late, depth)
       return bdClose(mark)
     }
     LetDecl => {
@@ -376,7 +390,8 @@ function bdSigWalk(ann: i32, f: i32) {
 }
 
 // A method call `r.f(…)` or `r?.f(…)` names, by `f`'s spelling at the call, the declaration
-// lexical scope gives that spelling there, exactly as a plain call `f(r, …)` would.
+// lexical scope gives that spelling there, as a plain call `f(r, …)` would, but for a `let` below
+// it: a value is no method, so the name still means the function (`const size = xs.size()`).
 function bdMemberCallee(callIx: i32, fx: i32) {
   if fx < 0 || fx >= P.nodes.length { return 0 }
   const f = nodeAt(fx)
@@ -384,10 +399,9 @@ function bdMemberCallee(callIx: i32, fx: i32) {
   if f is Member { prop = f.memProp }
   if f is OptMember { prop = f.omProp }
   if prop == "" || bdLinting { return 0 }
-  return memberDeclSet(
-    callIx,
-    bdResolve(sidOf(ufcsSpellingAt(callIx, prop)), false),
-  )
+  const sid = sidOf(ufcsSpellingAt(callIx, prop))
+  const at = bdBound(i32ListAt(bdCur, sid))
+  return memberDeclSet(callIx, if at >= 0 { at } else { bdResolve(sid, true) })
 }
 
 // An `else if` chain, walked link by link rather than recursed, so its depth costs no stack.
@@ -416,34 +430,25 @@ function bdKidsWalk(ix: i32) {
   return 0
 }
 
-// A function-body read no binding reached may name a declaration its block makes later, since the
-// body runs when called. Recorded beside the read, not resolved: a builtin of the name still
-// answers above the declaration, so only a read the checker finds undeclared takes it.
-// The block's own straight-line reads are not re-asked.
-function bdLateClose(from: i32, depth: i32) {
-  let q = from
-  while q < bdLateIx.length {
-    if bdLateIx[q] >= 0 && bdLateDepth[q] > depth {
-      const d = i32ListAt(bdCur, bdLateSid[q])
-      if d >= 0 {
-        bdLateDecl[bdLateIx[q]] = d
-        bdLateIx[q] = -1
-      }
-    }
-    q = q + 1
-  }
-  return 0
-}
-
-// The declaration a block makes after function-body read `ix` that the read may name, or -1.
-export function bindLateDeclOf(ix: i32): i32 { return bdLateDecl[ix] ?? -1 }
+// The declaration around the block that read `ix` would name but for one its block makes below it,
+// -1 where there is none, or null for any other read.
+export function bindEarlyOf(ix: i32): i32 | null { return bdEarly[ix] }
 
 // A named function statement of a block binds before any statement of the block, as a
-// top-level one does in the module frame.
-function bdFnHoist(s: i32) {
+// top-level one does in the module frame. A `let` has its name from there too, with no value yet.
+function bdHoist(s: i32) {
   if s < 0 || s >= P.nodes.length { return 0 }
   const n = nodeAt(s)
   if n is FuncDecl && n.fnName != "" { bdDeclare(s) }
+  const sid = if n is LetDecl { sidOfNode(s) } else { -1 }
+  if sid >= 0 {
+    const prev = i32ListAt(bdCur, sid)
+    bdPendDepth[s] = bdFnDepth
+    bdPendOuter[s] = bdBound(prev)
+    bdLogSid.push(sid)
+    bdLogPrev.push(prev)
+    bdPut(bdCur, sid, -2 - s)
+  }
   return 0
 }
 
@@ -467,13 +472,11 @@ function bdParam(p: i32, f: i32) {
   if p < 0 || p >= P.nodes.length { return 0 }
   const pn = nodeAt(p)
   if pn is Param {
-    if pn.parDefault >= 0 && pn.parDefault < P.nodes.length {
-      const d = nodeAt(pn.parDefault)
-      if d is Ident {
-        bdSet(pn.parDefault, bdResolve(sidOfNode(pn.parDefault), true))
-      } else {
-        bdWalk(pn.parDefault)
-      }
+    const at = unwrapParen(pn.parDefault)
+    if at >= 0 && nodeAt(at) is Ident {
+      bdSet(at, bdResolve(sidOfNode(at), true))
+    } else {
+      bdWalk(at)
     }
     bdSigWalk(pn.parType, f)
     bdDeclare(p)
@@ -488,7 +491,9 @@ function bdPatName(p: i32) {
   const pn = nodeAt(p)
   if pn is IsExpr {
     if pn.isVariant == "null" { return 0 }
-    const d = bdResolve(sidOf(matchPatValueName(p, pn.isVariant)), false)
+    const sid = sidOf(matchPatValueName(p, pn.isVariant))
+    const d = bdResolve(sid, false)
+    bdEarlyNote(p, sid)
     if d != IDENT_BUILTIN { bdSet(p, d) }
   }
   return 0

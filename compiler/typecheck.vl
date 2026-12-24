@@ -16,6 +16,7 @@ import { setPinApply } from "./check_elab_cap"
 import { identReadFnOfWrite, identTyOf, narTyAtDepth } from "./check_nar_store"
 import { cwFrameReset } from "./check_write_scan"
 import {
+  declareDecl,
   identDepthOf,
   identFnDeclOf,
   rewroteReadIs,
@@ -144,6 +145,7 @@ import {
   numInnerJoinsStamp,
   recordJoinLeafCtxTy,
 } from "./check_fit_rules"
+import { earlyReadWhy } from "./check_getter_effects"
 import { checkFuncDeclNode, lateLetTy } from "./check_fn_decl"
 import { noteExitFirstLet } from "./check_if_value"
 import {
@@ -322,6 +324,11 @@ function keyedPlainNote(name: string, ix: i32): string {
 // moved or unimported name, before the generic message. Always answers `TY_ERR`.
 function checkIdentUndeclared(n: Ident, ix: i32): i32 {
   if refuseOpenElemLoop(n, ix) { return TY_ERR }
+  const early = earlyReadWhy(ix, n.identName)
+  if early != "" {
+    tErr(early, ix)
+    return TY_ERR
+  }
   const noValue = intrinsicNoValueMsg(n.identName)
   if noValue != "" {
     tErr(noValue, ix)
@@ -504,7 +511,13 @@ function checkIdentNode(n: Ident, ix: i32): i32 {
       if externLinkOf(n.identName) >= 0 { extValueSeenSet(true) }
     }
   }
-  if ty < 0 { ty = lateLetTy(ix) }
+  if ty < 0 {
+    ty = lateLetTy(ix)
+    const ld = if ty >= 0 { identDeclOf(ix) } else { -1 }
+    const ln = if ld >= 0 { nodeAt(ld) } else { null }
+    // Bound for the rest of the frame, so a test of the name narrows its reads as any other's.
+    if ln is LetDecl && ln.letType >= 0 { declareDecl(ld, n.identName, ty) }
+  }
   if ty < 0 { return checkIdentUndeclared(n, ix) }
   // A function read as a value is its own instance, at its own copy of each allocation.
   if ix != ckCalleeIx && ix != daWriteTarget {

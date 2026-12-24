@@ -1,3 +1,4 @@
+import { binderReset } from "./bind"
 import { widthsOwed, widthsReset } from "./check_literal_width"
 import { symScopeRows } from "./check_sym_occ"
 import { initMovesApply } from "./check_init_order"
@@ -197,6 +198,7 @@ import {
   ufcsPlainsOfInto,
   ufcsScopeAdd,
   ufcsSiteAdd,
+  unwrapParen,
 } from "./ast"
 import {
   dfeByRef,
@@ -675,6 +677,9 @@ let modShadow: string[] = []
 // Parallel to `modShadow`: the name the binding is renamed to, or "" when it keeps its own.
 // Only a binding named like an ambient function is renamed (`modShadowBind`).
 let modShadowTo: string[] = []
+// Parallel to `modShadow`: whether the binding stands below what is being rewritten. It hides the
+// name from every plain read, and from no method call, which a value's name never answers.
+let modShadowBelow: boolean[] = []
 // The module whose suffix a renamed ambient-named binding takes.
 let modAmbMod = 0
 // The module whose statements `modRwStmt` is rewriting, -1 outside the rewrite.
@@ -952,6 +957,7 @@ function ambientRenameSingle(root: i32): i32 {
   modOvSingle = ovSets
   modShadow = []
   modShadowTo = []
+  modShadowBelow = []
   modTyShadow = []
   modRwMod = -1
   if ovSets { modRwMod = 0 }
@@ -1074,6 +1080,7 @@ function noteDropped() {
 function pipelineReset(): i32 {
   checkDropped = false
   parseStateReset()
+  binderReset()
   checkStateReset()
   paramDefaultTablesReset()
   ropeReset(W)
@@ -4824,6 +4831,7 @@ function modRewriteAll(roots: i32[]) {
     modNoteOverloads(modOrder[o2])
     modShadow = []
     modShadowTo = []
+    modShadowBelow = []
     modTyShadow = []
     modRwMod = modOrder[o2]
     modAmbMod = modOrder[o2]
@@ -5530,6 +5538,7 @@ function modCollectSelfFns(roots: i32[]): i32 {
     modRenameKeep(o)
     modShadow = []
     modShadowTo = []
+    modShadowBelow = []
     const r = nodeAt(roots[o])
     if r is Program {
       const ss = r.progStmts
@@ -5717,7 +5726,7 @@ function modOvMemberSite(ix: i32, prop: string): boolean {
   // A local binding of `prop` shadows the set, as it does a plain call.
   if ovSetRows().length == 0 || modRwMod < 0 { return false }
   const row = ovSetOf(modRwMod, prop)
-  if row < 0 || strListHas(modShadow, prop) { return false }
+  if row < 0 || modShadowAt(prop, true) >= 0 { return false }
   const selfs: string[] = []
   for c in ovSetRows()[row].cands {
     if modSelfFnDeclared(c) { selfs.push(c) }
@@ -6317,21 +6326,30 @@ function modOvDupDiag(
   P.diags.push({ msg: msg, at: at })
   return 0
 }
+// The innermost local binding of `name`, or -1; with `method`, the innermost a method call sees.
+function modShadowAt(name: string, method: boolean): i32 {
+  let i = modShadow.length - 1
+  while i >= 0 && (modShadow[i] != name || (method && modShadowBelow[i])) {
+    i = i - 1
+  }
+  return i
+}
 // A value reference: shadowed locals win, then the rename map, else unchanged. The
 // map is consulted first even though the shadow wins, since a name absent from the
 // map renames to itself either way — and it is the cheap order, since most calls on
 // a self-compile are locals with no map row, paying one `sidLookup` instead of a walk.
-function modRenamed(name: string): string {
+function modRenamed(name: string): string { return modRenamedAs(name, false) }
+// `modRenamed`, for a method call's name with `method`.
+function modRenamedAs(name: string, method: boolean): string {
   const row = sidArrGet(modRenameFirstBySid, sidLookup(name))
   if row < 0 && !modNameRenamedApart(name) { return name }
-  let i = modShadow.length - 1
-  while i >= 0 {
-    if modShadow[i] == name {
-      if modShadowTo[i] != "" { return modShadowTo[i] }
-      return name
-    }
-    i = i - 1
-  }
+  const i = modShadowAt(name, method)
+  if i >= 0 { return if modShadowTo[i] != "" { modShadowTo[i] } else { name } }
+  return modRenamedTop(name)
+}
+// The name the module's own binding of `name` takes, past every local one.
+function modRenamedTop(name: string): string {
+  const row = sidArrGet(modRenameFirstBySid, sidLookup(name))
   if row < 0 { return name }
   const to = modRenameTo[row]
   if strListHas(modAmbTyTargets, to) && !strListHas(modAmbValTargets, to) {
@@ -6373,6 +6391,7 @@ function modShadowBind(name: string): string {
   if modNameRenamedApart(name) { to = name + modSuffixOf(modAmbMod) }
   modShadow.push(name)
   modShadowTo.push(to)
+  modShadowBelow.push(false)
   if to == "" { return name }
   return to
 }
@@ -6433,8 +6452,11 @@ function modTrimTo(stack: string[], saved: i32): string[] {
   return keep
 }
 function modShadowTrim(saved: i32): i32 {
-  modShadow = modTrimTo(modShadow, saved)
-  modShadowTo = modTrimTo(modShadowTo, saved)
+  while modShadow.length > saved {
+    modShadow.pop()
+    modShadowTo.pop()
+    modShadowBelow.pop()
+  }
   return 0
 }
 function modRwFunc(ix: i32): i32 {
@@ -6470,11 +6492,17 @@ function modRwFunc(ix: i32): i32 {
           sidNoteNodeName(n.fnParams[pi], n.fnParams[pi])
         }
         modRwType(p.parType)
-        // A parameter default is an expression of the declaring module, so a
-        // module-scope `const` default renames exactly like any other reference
-        // to that const (`K` → `K$mN`) — this is what keeps a default's names
-        // resolved in the declaration's scope rather than the caller's, across the merge.
-        if p.parDefault >= 0 { modRwExpr(p.parDefault) }
+        // A default is an expression of the declaring module, so its names rename as any other
+        // reference there does (`K` → `K$mN`). A bare name reads the module's binding whatever a
+        // block around the function declares.
+        const dIx = unwrapParen(p.parDefault)
+        const pd = if dIx >= 0 { nodeAt(dIx) } else { null }
+        if pd is Ident {
+          modOvNoteUse(dIx, -1, pd.identName)
+          modRwIdentAs(dIx, pd, modRenamedTop(pd.identName))
+        } else if dIx >= 0 {
+          modRwExpr(dIx)
+        }
       }
       pi = pi + 1
     }
@@ -6519,13 +6547,20 @@ function modShadowMatchBinds(n: MatchExpr, k: i32): i32 {
 function modRwBlock(ix: i32): i32 {
   const n = nodeAt(ix)
   if n is Block {
-    // A block-local `let` or `const` shadows a same-named top-level binding from its declaration
-    // on, so a read above it still reaches the module's binding. A block-local `function`
-    // shadows it throughout its block, as the checker resolves it.
+    // A block-local binding shadows a same-named top-level one throughout its block, as the
+    // checker resolves it.
     const saved = modShadow.length
     for b in n.blkStmts {
       const fs = nodeAt(b)
       if fs is FuncDecl && fs.fnName != "" { modShadowBind(fs.fnName) }
+    }
+    let below = modShadow.length
+    for b in n.blkStmts {
+      const ls = nodeAt(b)
+      if ls is LetDecl {
+        modShadowBind(ls.letName)
+        modShadowBelow[modShadow.length - 1] = true
+      }
     }
     let i = 0
     while i < n.blkStmts.length {
@@ -6533,7 +6568,9 @@ function modRwBlock(ix: i32): i32 {
       if st is LetDecl {
         if st.letInit >= 0 { modRwExpr(st.letInit) }
         modRwType(st.letType)
-        st.letName = modShadowBind(st.letName)
+        modShadowBelow[below] = false
+        below = below + 1
+        st.letName = modRenamed(st.letName)
         sidNoteNodeName(n.blkStmts[i], n.blkStmts[i])
       } else {
         modRwStmt(n.blkStmts[i])
@@ -6713,19 +6750,22 @@ function modRwIsType(ix: i32): i32 {
   return 0
 }
 
+// Names `Ident` `n` at `ix` as `to`.
+function modRwIdentAs(ix: i32, n: Ident, to: string): i32 {
+  n.identName = if to == n.identName { modIntrUnboundRenamed(to) } else { to }
+  // R4: the in-place name write the self-compile exercises hardest — the merge
+  // renames every colliding top-level reference in every compiler module. The checker,
+  // which runs after the merge, resolves the read.
+  sidNoteNodeName(ix, -1)
+  return 0
+}
 function modRwExpr(ix: i32): i32 {
   if ix < 0 { return 0 }
   const n = nodeAt(ix)
   match n {
     Ident => {
       if modRwCalleeIx != ix { modOvNoteUse(ix, -1, n.identName) }
-      const to = modRenamed(n.identName)
-      n.identName = if to == n.identName { modIntrUnboundRenamed(to) } else { to }
-      // R4: the in-place name write the self-compile exercises hardest — the merge
-      // renames every colliding top-level reference in every compiler module. The checker,
-      // which runs after the merge, resolves the read.
-      sidNoteNodeName(ix, -1)
-      return 0
+      return modRwIdentAs(ix, n, modRenamed(n.identName))
     }
     Call => {
       // A member call `recv.prop(args)` keeps its property plain, since a callable field of
@@ -6737,7 +6777,7 @@ function modRwExpr(ix: i32): i32 {
         if cf is Member { mp = cf.memProp }
         if cf is OptMember { mp = cf.omProp }
         if mp != "" && !modOvMemberSite(ix, mp) {
-          const target = modRenamed(mp)
+          const target = modRenamedAs(mp, true)
           if target != mp { ufcsSiteAdd(ix, target) }
         }
         if cf is Ident {

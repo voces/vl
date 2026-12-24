@@ -89,7 +89,13 @@ local from before a later write, or a function value kept from an earlier run of
   loop's turn (`compiler/ir_build.vl:envDrops`). A local written after that point is a cell the
   function shares (`compiler/emit_rewrite.vl:cboxByRef`). One declared after it is a cell from its
   block's entry (`compiler/emit_rewrite.vl:cboxSplitLates`), so the function reads what the
-  declaration sets. A block inside a top-level binding's initializer follows the same rule.
+  declaration sets. The function's write of that cell traps in the store's index while the cell is
+  unset (`compiler/emit_rewrite.vl:cboxLateStore`), so no write is lost to the initialiser, and where the
+  write's value is read, that value is a copy of the literal stored, or a temporary the store reads
+  too (`compiler/emit_rewrite.vl:cboxValueWrite`). A function's write of a later `let` of `null` alone
+  or of a nullable set of number literals is refused at check, since the cell cannot hold those
+  types (`compiler/check_operators.vl:lateWriteWhy`). A block inside a top-level binding's initializer
+  follows the same rule.
 - **Readers:** `compiler/check_init_order.vl:initMovesApply` puts each planned statement list
   in run order as check's last step before the elaboration (`compiler/driver.vl`), in place,
   so that every statement-list reader gets the run order with no second carrier; the start order (`compiler/emit_state.vl:startStmtOrd`,
@@ -129,13 +135,14 @@ local from before a later write, or a function value kept from an earlier run of
      itself only through one is typed as if it did not;
    - a record's lambda that calls a function above the record that reads it, neither with its
      result written, checks clean and is refused at emit;
-   - a local function that reads a name its own block declares below it, and that an outer scope also
-     declares, reads the outer binding;
    - in start code each mention of a function a block declares makes a function value, so `===`
      between two mentions is false (`compiler/emit_sections.vl:envCacheOpen`);
    - emit cannot lower a callback inlined by `map` or `filter` that reads a late local, a call
      through a late record whose result rests on an un-annotated parameter, nor a push from above
      to a late record's empty list;
+   - emit cannot lower the value of a write to a late `let` of a string-literal set where an `if`
+     chooses what is written or the write is an arm of a `match`, nor the read of a later `let` of a
+     nullable set of number literals, or of a nullable union with a list arm after a type test;
    - the effect walk resolves a getter read's callee by function name, and a member call the binder
      recorded no declaration for falls back to one (`compiler/check_callee.vl:memberCalleeFn`).
 3. **The move plan (built).** A program's bytes change only when a move fires.
@@ -151,3 +158,14 @@ in the importer's time.
 
 - Whether a host that re-enters an export from inside an import called during start needs more
   than "a run reaching an `extern` runs every export".
+- How a cell unset at its block's entry holds `null` alone, or a nullable set of number literals.
+  Until it does, a function's write of a later `let` of those types is refused, and its read of one
+  can fail to build.
+- How the value of a function's write to a later `let` is read where it is not the cell's own. The
+  emitter refuses a postfix step, a radix literal past `i32` that a chain or an `if` branch reads at
+  two widths, and an `if` whose value is stored differently from the `let`'s type and which the
+  store does not convert. It also refuses such a value where it becomes an element of a list of
+  nullable lists, an `if` of literal-union and number arms read at a wider union, and a returned
+  list whose elements are nullable. A list literal that mixes a record with other types, written to
+  a list of a union, traps when such an element is read, and so does `null` returned on one path
+  beside a narrower number on another, wherever the `let` stands.
