@@ -144,19 +144,46 @@ not:
 | whether anything is wrong in the instance and in all that it calls | whether that number may be an `i64` |
 | whether a number inside gave the callee's result its type (`Instance.wide`) | whether a use may keep it an `i32` |
 
+## Keeping the code of a function
+
+`compiler/core/kept.vl` holds the code of the last build's functions, on `Run`, for the next build that
+takes from it. `unit.vl:buildProgram` writes down every function's IR, and generates code only where the
+[code store](../ir-unit.md) has none under the function's key. The key holds:
+
+| What the code follows from | Where the key has it |
+|---|---|
+| the body the walk wrote: its statements, constants, texts and the names it calls | a number, the same one for two bodies that `same.vl:sameBody` finds equal |
+| how each type is stored, with the layouts the program puts in its slots | the storage graph of each type the function uses |
+| what it calls, and the body of a small function that is copied into it | the callees' rows |
+| for a function that `partOf` writes, the layouts it tests and how it converts each part | the layouts' storage, and the part's place in each. `partOf` asks a type for nothing else |
+| whether the program deletes from a map, for a function that uses a map or a set | a mark of its own, `unMapDeletes` |
+| the numbers of functions, variables and heap types | nothing: the code names them, and the link fills them in |
+
+`sameBody` compares types without their names, so a type that is only declared again keeps the code that
+uses it. **It goes through every field of every statement, and a kind of statement or field it doesn't
+know counts as a difference**, so a new one costs reuse until `same.vl` has it and never gives old code.
+**A new field of `Code` itself, or of its variables, callees and globals, has to be added to `sameBody` by
+hand.**
+A `new` type of a module whose text changed is another type, so what uses one is generated again.
+
+The code is kept in memory only. On disk it would need the compiler's identity in the key, and content in place of the
+two kinds of number that count what one process has met: a body's, and the store's for a storage graph.
+
 ## Prevents by construction
 
 - A body checked at one type and compiled at another.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A module refused, or typed differently, because of one it does not import.
+- Code kept from a build whose storage or callees were different.
 
 ## How it is checked
 
 `tests/vl/core/walk.test.vl` compiles small programs and compares their output or their refusal, and
 the shape of a function's code where that is the point. `tests/vl/core/reuse.test.vl` edits programs
 and compares each build that takes from the one before with a build from nothing: the bytes, the
-refusals and which modules were walked.
+refusals and which modules were walked. `tests/vl/core/kept.test.vl` does the same for the functions that
+were generated.
 
 ## Gaps
 
@@ -167,10 +194,13 @@ refusals and which modules were walked.
   not fixed by an argument of that type.
 - The body of a function with bounds is walked only where it is called, so a member that its bound does
   not name is found only where the argument lacks it too.
-- A build is taken from only while the process lives: records have no file format. The code of each
-  function goes to the store and is not read back.
+- A build is taken from only while the process lives: records have no file format.
+- The code store never forgets the texts it numbered: about two for each edit of a function.
 - A call that could use a variable before its value is refused as not built, even where the value is
   one the start could give first.
-- Two functions of one name declared in one module, each for another kind of `self`, are refused.
+- A method that a bound asks for is the caller's, and the body finds it by name in its own module. A
+  call is refused as not built where the two differ (`generics.vl:hasToo`).
+- A receiver whose type is not written, or is a type parameter, has no named type, so no method of
+  that type's module is found through it.
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings, and the output has no function names and no source lines.
