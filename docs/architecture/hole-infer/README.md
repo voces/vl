@@ -167,37 +167,35 @@ of its holes.
    tags each build at one. It is refused where none holds it or a round moves it again. A join term
    evaluated at a binding (`compiler/check_relate_core.vl:joinTermAt`) is cut where it meets itself
    under its own leaves, keyed by the term's row, and no memo keeps that answer.
-4. **At each call.** The solver instantiates the scheme with fresh variables, unifies each
-   parameter with its argument's type, and solves the bounds in body order (rows by width
-   subtyping, arrows against the argument's function type or each member of its set at the call
-   shape, operators by the operator table, narrowings by subtraction). A failed bound is reported
-   against the call (where: see Open questions). The solved instantiation is a vector of `TyId`s,
-   which is the instance key the [`inst`](../inst/README.md) mechanism builds from. Every pin a
-   call owes its callee's rows (an open list's first write, a hole lambda argument's parameters)
-   is an arm of its row's rule in this one walk (`compiler/check_demands.vl:elemPinArm`,
+4. **At each call.** The solver instantiates the scheme with fresh variables, unifies each parameter
+   with its argument's type, and solves the bounds in body order (rows by width subtyping, arrows
+   against the argument's function type or each member of its set at the call shape, operators by
+   the operator table, narrowings by subtraction). A failed bound is reported against the call
+   (where: see Open questions). The solved instantiation is a vector of `TyId`s, which is the
+   instance key the [`inst`](../inst/README.md) mechanism builds from. Every pin a call owes its
+   callee's rows (an open list's first write, a hole lambda argument's parameters) is an arm of its
+   row's rule in this one walk (`compiler/check_demands.vl:elemPinArm`,
    `compiler/check_assignable.vl:lamPinArm`), so a pin is in force from its row on, and a row
-   earlier in body order reads the element open and re-defers; no other pass over a callee's
-   rows decides a type in body order. A pin, like every rule, runs under the call's strict
-   context, so an owner-less row is not pinned in an instance re-check. The method spelling
-   (`ufcsRevalidatePins`) applies the element pins but not the lambda pins. The walk's head
+   earlier in body order reads the element open and re-defers; no other pass over a callee's rows
+   decides a type in body order. A pin, like every rule, runs under the call's strict context, so an
+   owner-less row is not pinned in an instance re-check. The method spelling (`ufcsRevalidatePins`)
+   applies the element pins but not the lambda pins. The walk's head
    (`compiler/check_assignable.vl:solveHeadAt`) runs before the notes and every rule step: it
    rebinds the call's binding by each literal argument a hole call takes, from the callee's
    hole-call `BND_ARG` rows grouped by hole. Its group step
    (`compiler/check_calls.vl:holeCallSteps`) then judges and pins each function value a hole is
-   bound to at the instances the calls through that hole ask. It finds those calls from the
-   callee's use rows (`compiler/check_relate_core.vl:holeUseCalls`): a body's own check records,
-   on the declaration whose variable it is, a `BND_ARG` row for each call through a type
-   variable (`ACF_HOLE_CALL`) and for each hand-on of one, as another call's argument
-   (`ACF_HANDON`, followed into what that call runs) or inside a literal argument
-   (`ACF_HANDON_LIT`, open) (`compiler/check_calls.vl:noteCallHoleUses`), and each name read of
-   an un-annotated parameter (`ACF_HOLE_READ`), from which a literal hand-on's follow counts the
-   receiver's other reads (`holeBindLitForward`). The group runs ahead of the rows because its
-   pins feed the call's binding notes and `cstrPinBinding`, which builds the walk's own binding.
-   The
-   instance-allocation, elaboration and binding notes, the declared bounds
-   (`checkBoundsAtCall`), record-delivery validation (`validateRcwPins`), the coalesce bank
-   (`bankCoalHoles`) and the return chain run around the walk by design: they record the call
-   or produce its result, and judge no row.
+   bound to at the instances the calls through that hole ask. It finds those calls from the callee's
+   use rows (`compiler/check_relate_core.vl:holeUseCalls`): a body's own check records, on the
+   declaration whose variable it is, a `BND_ARG` row for each call through a type variable
+   (`ACF_HOLE_CALL`) and for each hand-on of one, as another call's argument (`ACF_HANDON`, followed
+   into what that call runs) or inside a literal argument (`ACF_HANDON_LIT`, open)
+   (`compiler/check_calls.vl:noteCallHoleUses`), and each name read of an un-annotated parameter
+   (`ACF_HOLE_READ`), from which a literal hand-on's follow counts the receiver's other reads
+   (`holeBindLitForward`). The group runs ahead of the rows because its pins feed the call's binding
+   notes and `cstrPinBinding`, which builds the walk's own binding. The instance-allocation,
+   elaboration and binding notes, the declared bounds (`checkBoundsAtCall`), record-delivery
+   validation (`validateRcwPins`), the coalesce bank (`bankCoalHoles`) and the return chain run
+   around the walk by design: they record the call or produce its result, and judge no row.
 5. **Uncalled holes.** A hole function no call reaches has no instance. An argument made only of
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
 6. **Containers a call fills.** `compiler/check_narrow_flow.vl:calleeWritePinRead` settles an open list
@@ -249,6 +247,13 @@ of its holes.
    A record field holding one stays `TY_OPEN` (`_` in a message), so a walk over a record's field
    types tests each before it reads its row. A declared nullable field the record flows into
    supplies the type; a read of the field, or a declared field of another type, is refused.
+12. **An integer literal's width.** An integer literal argument binds its hole at `i64` where a
+   callee's row is an `i64` or `i64 | null` ([§T9.5a](../../spec/functions.md#t9-5a)). No row
+   records a use that needs an `i32`: a refused program is compiled again from its parse with fewer
+   such holes (`compiler/check_literal_width.vl:widthsOwed`). Compiles with all out, then with each
+   function's or each alone in, guess which holes the refusals follow. One stays out only where the
+   accepted program is refused with it alone put back; where holes only change together, the guess
+   decides.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
@@ -257,7 +262,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
 ## Interface
 
 - **Producers** (write the fact):
-  - `compiler/check_iface.vl:bndPush`: records one deferred demand on its owner's interface.
+  - `compiler/check_iface.vl:bndPush`: the one writer of a bound, a deferred demand on its owner.
   - `compiler/check_coal.vl:mkDerivedHole`: a derived hole and its derivation, answered at a pin
     by `compiler/check_relate_core.vl:substHoleTyReal`.
   - `compiler/check_hole_rows.vl:holeDemandTy`: a hole's demanded shape from its body's uses.
@@ -269,14 +274,11 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     result through a hole the binding answers with a function type.
   - `compiler/check_value_join.vl:valueJoinEnd`: a join over a parameter, the join term its forms'
     exit mints, answered at each pin by `armJoinAt`.
-  - `compiler/check_cstr_rows.vl:noteDstRow`: a hole parameter delivered to a closed destination in
-    its function's own body check, one `BND_DST` row per site.
+  - `compiler/check_cstr_rows.vl:noteDstRow`: one `BND_DST` row per delivery of a hole parameter.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls bind
     a hole to a type built from itself ([functions.md §T9.8](../../spec/functions.md#t9-8)).
   - `compiler/check_open_join.vl:openJoinFix`: the join row a body's own text fixes (item 7).
 - **Readers** (consume it):
-  - `compiler/check_assignable.vl:ifaceSolveAt`: the call-site solver, which walks the callee's
-    bounds in body order.
   - `compiler/check_relate_core.vl:dstPreBind` and `dstRowsHold`: a hole parameter bound at the first
     destination row that binds, ahead of its argument, unless `dstArgOwnHolds`: the argument
     is a name annotated with a type that meets it, or the destination is a number type the
@@ -297,9 +299,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
 - `compiler/check_infer_groups.vl:inferCycleMembers`: the un-annotated recursion groups.
 - `compiler/check_fn_decl.vl:inferGroupFixpoint`: settles a recursion group's inferred returns.
 - `compiler/check_fn_decl.vl:checkFuncDeclNode`: checks a body once, recording its bounds.
-- `compiler/check_iface.vl:bndPush`: the one writer of a bound.
-- `compiler/check_assignable.vl:ifaceSolveAt`: solves a callee's bounds at a call.
-- `compiler/elab_stub.vl:elabStubArgsPrime`: keys uncalled hole-function arguments at the stub.
+- `compiler/check_assignable.vl:ifaceSolveAt`: solves a callee's bounds, in body order, at a call.
 
 ## How it is checked
 
@@ -330,9 +330,8 @@ result over a hole operand, beside a hole, a literal or a concrete operand, comp
 another width than the direct spelling computes it at those operands. A join of arms over a
 parameter, in any join form, typed at an instance otherwise than the concrete join of its arms'
 types at that pin. An empty list a body's text joins, fixed by the types one call gives that body.
-
 An un-annotated binding no write can reach typed otherwise than its annotated `null` twin, by the
-spelling of its `null`.
+spelling of its `null`. A check that refuses a program for the `i64` a literal argument takes.
 
 ## Status
 
@@ -340,8 +339,9 @@ Partial. Other deciders than the one solver walk answer part of a hole's type. S
 `if` whose arms repeat arithmetic, in a group of three, costs a multiple per arm; so does each
 lambda a group rotates. A part read off another member's pending result stays an error. A result
 holding itself in a part only, or moved once closed, is refused though a finite type may exist; one
-whose branches rotate two or more fields, or test a record tag, can take minutes.
-Known cases: `grep -rl "^// Mechanism: hole-infer$" tests/cases/known`.
+whose branches rotate two or more fields, or test a record tag, can take minutes. Step 12 may leave
+out holes whose types must agree, and keeps a width emit cannot lower. Known cases: `grep -rl "^//
+Mechanism: hole-infer$" tests/cases/known`.
 
 ## Open questions
 
