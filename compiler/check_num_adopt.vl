@@ -135,6 +135,7 @@ import {
   tyJoinMarked,
   tyMapMinted,
   tyNumScalarBaseName,
+  tyPrimNameOf,
   tySame,
   tyWideUnionMinted,
 } from "./check_types"
@@ -577,6 +578,68 @@ export function litTreeI64ReadAt(ix: i32, dstTy: i32): boolean {
   return radixOpTree(ix)
     || litTreeValueAt(ix, dstTy) != null
     || radixFloatAt(dstTy) >= 0 && litTreeWideTy(ix, dstTy) == TY_I64
+}
+
+// Whether assignment `ix`, stored in a `cell` and read at `place` (-1 for none), chains to a radix
+// pattern past `i32`'s signed range that one of them reads at another width than the chain's `i32`.
+function asgChainsWideRadix(ix: i32, cell: i32, place: i32): boolean {
+  const at = tyPrimNameOf(nonNullTy(place))
+  if tyPrimNameOf(nonNullTy(cell)) != null && (at == null || at == "i32") {
+    return false
+  }
+  const v = asgChainEnd(ix)
+  if v == parenPeelIx(ix) || !cexRadixTree(v) { return false }
+  const x = radixTreeExact(v, 32)
+  return x != null && !cexFitsSigned(x, 32)
+}
+
+// How many widths the radix literal written as `ix` to a cell of type `cell` and read at `place`
+// (-1 for unread) has: 0 where `ix` is no such literal.
+export function asgRadixWidths(ix: i32, cell: i32, place: i32): i32 {
+  if place >= 0 && asgChainsWideRadix(ix, cell, place) { return 2 }
+  if asgBranchesWideRadix(ix, cell) { return 2 }
+  const n = nodeAt(parenPeelIx(ix))
+  if n is BinExpr && n.binOp == "??" { return 0 }
+  return if cexRadixTree(ix) { 1 } else { 0 }
+}
+
+// Whether the write of `ix` to a cell of type `cell` that holds a number wider than `i32` has a
+// radix literal past `i32` in an `if` or `match` branch that is read at two widths: through a chain,
+// or beside a branch that is no literal in a nullable or union cell.
+function asgBranchesWideRadix(ix: i32, cell: i32): boolean {
+  const ms: i32[] = []
+  flattenVariantsInto(nonNullTy(cell), ms)
+  if ms.length == 0 { ms.push(nonNullTy(cell)) }
+  let holds = false
+  for m in ms {
+    if isNumericPrimTy(m) && tyPrimNameOf(m) != "i32" { holds = true }
+  }
+  const v = asgChainEnd(ix)
+  if !holds || valueJoinAt(v) < 0 { return false }
+  let chain = v != parenPeelIx(ix)
+  let wide = false
+  let mixed = false
+  for l in valueTailLeaves(v) {
+    const x = asgChainEnd(l)
+    const e = radixTreeExact(x, 32)
+    if e == null { mixed = true }
+    if e != null && cexRadixTree(x) && !cexFitsSigned(e, 32) {
+      wide = true
+      if x != parenPeelIx(l) { chain = true }
+    }
+  }
+  return wide && (chain || mixed && tyPrimNameOf(cell) == null)
+}
+
+// The value a chain of writes `a = b = v` at `ix` stores, past parentheses.
+function asgChainEnd(ix: i32): i32 {
+  let v = parenPeelIx(ix)
+  let n = if v >= 0 { nodeAt(v) } else { null }
+  while v >= 0 && n is BinExpr && n.binOp == "=" {
+    v = parenPeelIx(n.binRight)
+    n = if v >= 0 { nodeAt(v) } else { null }
+  }
+  return v
 }
 
 function radixTreeExact(ix: i32, bits: i32): Cex | null {

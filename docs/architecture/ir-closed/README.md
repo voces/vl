@@ -35,16 +35,16 @@ constant cell, a runtime helper) it reads:
 **Pipeline.** `compiler/emit_sections.vl:buildCodePayload` drives every unit through the same
 order:
 1. **Build** (`compiler/emit_sections.vl:prebuildFns` → `compiler/ir_build.vl:irPrebuildFn`):
-   the checked AST of one unit becomes an `IrFn`. A loop's shape is decided here, once, by
-   `compiler/ir_unroll.vl:irLoopShape`, which both loop builders read: a block copy
-   (`compiler/ir_loop_copy.vl:irCopyFact`), else a partial unroll
+   the checked AST of one unit becomes an `IrFn`. Both loop builders hand each loop, built rolled, to
+   `compiler/ir_loops.vl:irLoopWrite`, which decides its shape from the IR alone: its known trips
+   written out, else a block copy (`compiler/ir_loop_copy.vl:irCopyFact`), else a partial unroll
    (`compiler/ir_unroll.vl:irUnrollFact`), else rolled. A construct the builder has no case for
    is a named miss for that unit (`compiler/ir_build.vl:irBMiss`); legacy lowering never takes it
    over.
 
    A loop whose every trip moves one element of a list into a list of the same rep, at indices
    that step by one with its induction under a `<` or `>` test against a bound held in a variable
-   or constant, is a block copy. Before the rolled loop the builder writes
+   or constant, is a block copy. Before the rolled loop goes
    one checked `RListCopy`, whose list-shape helper (`compiler/ir_helper.vl:irListCopyFnCode`)
    copies only when the loop would write the same elements without trapping: both ranges in
    bounds by an unsigned test, so a wrapped count or start fails it, and over one backing an order
@@ -57,28 +57,29 @@ order:
    it runs no trip; one whose copy declines at run time runs rolled.
 
    Partial unroll is decided by the induction the IR proves, not by the loop's spelling, so a
-   `while` with the same induction unrolls alike and a loop no copy would prove stays rolled. A
-   cheap step-1 loop runs four copies per trip because, once the list is scalarised, its cost is
-   per-trip overhead that V8 does not remove; four copies get most of eight's gain at half the code.
-   Copy `k` reads `v + k` as an expression rather than a chained increment, so binaryen's
-   `local-cse` can merge repeated reads of the same element. A constant range loop of 1 to 16 trips
-   within a 640-node budget is fully unrolled, so each copy reads the loop variable as a constant
-   and index arithmetic folds to fixed addresses. It stays rolled when the body writes the variable,
-   holds a closure (per-iteration capture), or makes a call: a call outweighs the saved test and
-   step, and unrolling a call in run-once code would make the callee run-once and stop it being
-   inlined. A walk over a module `const` list of 1 to 16 `i32` constants, with no index name, is
-   unrolled the same way (`compiler/const_walk.vl:forInConstList`) within a 160-node budget, since
-   such walks sit in ordinary code. Each trip's value is the literal's because nothing writes the
-   list (`compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`): each use is a walk, an index
-   read, a `length`, or an argument whose parameter is used only so. An argument is followed into
-   the declared function its call names, through every arena call that holds it; a call that picks
-   its function at run time, one in a generic body, or one that names no declared function keeps the
-   walk rolled. So does another unroll's copy around it, which keeps the two budgets from
-   multiplying. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
+   `while` with the same induction unrolls alike and a loop no copy would prove stays rolled. What
+   writes its bound is `compiler/ir_defuse.vl`'s answer, calls included. A cheap step-1 loop runs
+   four copies per trip because, once the list is scalarised, its cost is per-trip overhead V8
+   keeps; four copies get most of eight's gain at half the code. Copy `k` reads `v + k` as an
+   expression rather than a chained increment, so `local-cse` can merge reads of one element. One
+   copier (`compiler/ir_copy.vl:copyRun`) writes loop copies and inlined bodies. A constant range
+   loop of at most 16 trips whose copies hold at most 256 statements is fully unrolled, so each copy
+   reads the variable as a constant and index arithmetic folds to fixed addresses. It stays rolled
+   when the body writes the variable, holds an operation no copy takes (`irRhsWith`: a closure, a
+   slice), or calls: a call outweighs the test and step, and unrolling a call in run-once code would
+   make the callee run-once and stop it being inlined. In a getter, or a function one reaches, it is
+   written out at any size, calls included, since the getter's step budget counts its trips. A walk
+   over a module `const` list of 1 to 16 `i32` constants, with no index name, is unrolled the same
+   way (`compiler/const_walk.vl:constListVals`) within 128 statements, since such walks sit in
+   ordinary code. Nothing writes the list (`compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`):
+   each use is a walk, an index read, a `length`, or an argument whose parameter is used only so. An
+   argument is followed into the declared function its call names, through every call that holds it;
+   a call that picks its function at run time, one in a generic body, or one that names no declared
+   function keeps the walk rolled. A loop around a written-out one counts its copies, so the limits
+   don't multiply. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
    bottom-tested form makes the back-edge conditional, which costs Cranelift a register shuffle and
-   a spill per edge (up to 2.4x slower under wasmtime) and is neutral on V8, so emitting it would
-   move that penalty into the default build. A constant range bound is written as an immediate in
-   the test.
+   a spill per edge (up to 2.4x slower under wasmtime) and is neutral on V8, so it would slow the
+   default build. A constant range bound is written as an immediate in the test.
 2. **Optimise**, IR to IR, in a fixed order: inlining of callees whose body holds at most a fixed
    statement budget, from the caller's module or as another module's unfolding (below)
    (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
@@ -332,12 +333,11 @@ an un-annotated binding, an `if` joined before its delivery, a record stored int
 string or list read into a wider union, until the solve types the read from the map's values.
 
 Whether a range loop's end is a constant has two producers:
-`compiler/check_range_var.vl:constRangeParts` decides the full unroll, and
+`compiler/check_range_var.vl:constRangeParts` gives the ends of a loop written out, and
 `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ on a
-local `const` and on one naming another `const`, until the rolled loop reads the first. A vector lane's
+local `const`, on one naming another `const`, and on the literal `-2147483648`, until the rolled loop reads the first. A vector lane's
 immediate and a constant list's elements (`compiler/const_walk.vl:constListVals`) read `rangeConstIs`
-too. That module's shape and size tests (`globalLetOfRead`, `stmtAssignsName`, `unrollCost`) are the
-legacy emitters', until the builder owns them.
+too. Whose list a walk reads (`globalLetOfRead`) is the legacy emitters' test, until the builder owns it.
 
 A constant list's unroll reads the bodies the list is handed to in any module, so it is the one emit
 that depends on another module's body, until the emit interface records which parameters are only read.

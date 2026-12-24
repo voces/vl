@@ -525,23 +525,6 @@ function optBelow(e: Expr): boolean {
     else return false;
   }
 }
-// The scope a function created in `env` closes over: a name a local further down will bind, but
-// that names a function now, stays the function inside it.
-function fnFirstEnv(env: Env, below: ((n: string) => boolean) | null = null): Env {
-  let w: Env | null = null;
-  for (let e: Env | null = env; e; e = e.parent) {
-    for (const n of e.pending.keys()) {
-      if (e.vars.has(n) || (e === env && below && !below(n))) continue;
-      let nearer = false;
-      for (let x: Env | null = env; x !== e && x; x = x.parent) if (x.vars.has(n)) { nearer = true; break; }
-      if (nearer) continue;
-      const outer = e.parent?.lookup(n);
-      if (outer) (w ??= new Env(env)).vars.set(n, outer);
-      else if (env.lookupFns(n)) ((w ??= new Env(env)).fnFirst ??= new Set()).add(n);
-    }
-  }
-  return w ?? env;
-}
 function pendingIn(env: Env | null, name: string): boolean {
   for (let e = env; e; e = e.parent) if (e.pending.has(name)) return true;
   return false;
@@ -549,7 +532,6 @@ function pendingIn(env: Env | null, name: string): boolean {
 // Whether the scope that declares `name` nearest declares it as a binding, not a function.
 function nearerVar(env: Env | null, name: string): boolean {
   for (let e = env; e; e = e.parent) {
-    if (e.fnFirst?.has(name)) return false;
     if (e.vars.has(name)) return true;
     if (e.fns.has(name)) return false;
   }
@@ -578,18 +560,19 @@ export class Env {
   pendingFns = new Set<string>();
   // Places a matched deep `is` rebinds in this scope, by spelling (S1).
   places = new Map<string, Val>();
-  // Names a function created here resolves to the function, though a local below takes them.
-  fnFirst: Set<string> | null = null;
   lookupPlace(k: string): Val | undefined {
     return this.places.has(k) ? this.places.get(k) : this.parent?.lookupPlace(k);
   }
   parent: Env | null;
   constructor(parent: Env | null) { this.parent = parent; }
+  // S3.1: a name this scope's body declares further down is that declaration's here too, so it
+  // hides an outer one. A method call never names a binding, so it looks past one not yet run.
   lookup(n: string): Box | null {
-    return this.vars.get(n) ?? this.parent?.lookup(n) ?? null;
+    return this.vars.get(n) ?? (this.pending.has(n) ? null : this.parent?.lookup(n)) ?? null;
   }
-  lookupFns(n: string): Fn[] | null {
-    return (this.pendingFns.has(n) ? undefined : this.fns.get(n)) ?? this.parent?.lookupFns(n) ?? null;
+  lookupFns(n: string, method = false): Fn[] | null {
+    const own = this.pendingFns.has(n) ? undefined : this.fns.get(n);
+    return own ?? (this.pending.has(n) && !method ? null : this.parent?.lookupFns(n, method)) ?? null;
   }
   lookupTy(n: string): TyDef | "param" | null {
     return this.types.get(n) ?? this.parent?.lookupTy(n) ?? null;
@@ -2216,7 +2199,7 @@ export class Interp {
         // A call `f(..)`, or a method-style call `x.f(..)` of a function taking `self`.
         const name = e.f.k === "id" ? e.f.name : e.f.k === "member" ? e.f.name : null;
         if (name === null) return null;
-        const fns = env.lookupFns(name)?.filter((f) => e.f.k === "id" || f.decl.params[0]?.name === "self");
+        const fns = env.lookupFns(name, e.f.k !== "id")?.filter((f) => e.f.k === "id" || f.decl.params[0]?.name === "self");
         const box = e.f.k === "id" ? env.lookup(name) : null;
         const fn = fns && fns.length === 1 ? fns[0] : box && box.v instanceof Fn ? box.v : null;
         if (!fn || fn.decl.tparams.length || !fn.decl.ret) return null;
@@ -2636,20 +2619,18 @@ export class Interp {
       // A body whose answer read a hole argument's run-time type is read again at the next call.
       if (!r.dynamic) { t25Done.add(body); t25Stats.cached++; } else t25Stats.dynamic++;
     }
-    const letAt = new Map<string, number>();
-    body.forEach((s, i) => { if (s.k === "let") { env.pending.set(s.name, s); letAt.set(s.name, i); } });
-    body.forEach((s, i) => {
+    for (const s of body) if (s.k === "let") env.pending.set(s.name, s);
+    for (const s of body) {
       if (s.k === "type") env.types.set(s.name, { params: s.params, ty: s.ty, nominal: s.nominal });
       // A block-local function is in scope throughout its block, above its declaration too.
-      // A hoisted function sees as later only the locals written below it.
-      if (s.k === "fn") this.declareFn(s.fn, env, false, (n) => (letAt.get(n) ?? -1) > i);
+      if (s.k === "fn") this.declareFn(s.fn, env, false);
       if (s.k === "import") this.importStd(s, env);
-    });
+    }
   }
 
-  declareFn(d: Extract<Stmt, { k: "fn" }>["fn"], env: Env, pending: boolean, below: ((n: string) => boolean) | null = null) {
+  declareFn(d: Extract<Stmt, { k: "fn" }>["fn"], env: Env, pending: boolean) {
     const prev = env.fns.get(d.name) ?? [];
-    prev.push(new Fn(d, fnFirstEnv(env, below)));
+    prev.push(new Fn(d, env));
     env.fns.set(d.name, prev);
     if (pending) env.pendingFns.add(d.name);
   }
@@ -3225,7 +3206,12 @@ export class Interp {
           } else if (p.def && p.def.k === "id" && p.def.name === "__callsite__") {
             if (!site) throw new Unsupported("intrinsic __callsite__");
             v = new Rec(new Map<string, Val>([["file", site.file], ["line", site.line], ["col", site.col]]));
-          } else if (p.def) v = this.eval(p.def, fn.env, p.ty);
+          } else if (p.def) {
+            // E11.3: a bare name is the module's `const`, whatever a scope around the function declares.
+            let at = fn.env;
+            if (p.def.k === "id") while (at.parent?.parent) at = at.parent;
+            v = this.eval(p.def, at, p.ty);
+          }
           else if (p.opt) v = null;
           else throw new TypeFault(`missing argument '${p.name}' to ${d.name}`);
           if (!p.ty && v instanceof Lit) holeLits.push([p.name, v]);
@@ -3640,7 +3626,7 @@ export class Interp {
         return e.neg ? !r : r;
       }
       case "lambda": {
-        const f = new Fn(e.fn, fnFirstEnv(env));
+        const f = new Fn(e.fn, env);
         if (!capturesLocal(e.fn, env)) { const one = lambdaOne.get(e.fn); if (one) fnOrigin.set(f, one); else lambdaOne.set(e.fn, f); }
         this.instSite("lambda", e.fn.line, e.fn.col, f); return f; }
       case "if": {
@@ -4698,13 +4684,13 @@ export class Interp {
       if (recv instanceof StreamV && IO_FNS[name]) return IO_FNS[name]([recv, ...this.evalArgs(e.args, env)], this);
       // E11.6: a `self`-function in scope whose declared class takes the receiver's comes before
       // the receiver's built-in method of that name (the storage operations).
-      if (builtinMethod(recv, name) && !(env.lookupFns(name) ?? []).some((f) => selfClassTakes(f.decl, recv))) {
+      if (builtinMethod(recv, name) && !(env.lookupFns(name, true) ?? []).some((f) => selfClassTakes(f.decl, recv))) {
         // A pushed generic call delivers at the list's element type.
         const el = name === "push" && Array.isArray(recv) && e.args.some((a) => a.e.k === "call") ? this.slotTy(null, recv, env) : null;
         if (el && !e.args.some((a) => a.name || a.e.k === "spread")) return this.method(recv, name, e.args.map((a) => this.eval(a.e, env, el)));
         return this.method(recv, name, this.evalArgs(e.args, env));
       }
-      const fns = env.lookupFns(name);
+      const fns = env.lookupFns(name, true);
       const box = env.lookup(name);
       // A binding nearer than the function shadows it, and a function value there dispatches.
       if (box && box.v instanceof Fn && nearerVar(env, name)) {

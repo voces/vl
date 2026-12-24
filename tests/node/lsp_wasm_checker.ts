@@ -1447,8 +1447,9 @@ test("wasm-checker: shadowed-function warns on a local hiding a function it call
   const src = "function over(x: i32) { return x + 1 }\n" +
     "export function f(k: i32) {\n" +
     "  let a = over(k)\n" +
-    "  const over = 3\n" +
-    "  a + over\n" +
+    "  { const over = 3\n" +
+    "    a += over }\n" +
+    "  a\n" +
     "}\n";
   const diags = checker.lint(src).filter((x) => x.code === "shadowed-function");
   if (diags.length !== 1) {
@@ -1457,7 +1458,7 @@ test("wasm-checker: shadowed-function warns on a local hiding a function it call
   const d = diags[0];
   const want =
     "`over` shadows the function `over` declared at 1:10, which this function calls " +
-    "above it; below it the name means the binding, so rename one";
+    "above it; in its block the name means the binding, so rename one";
   if (d.severity !== "warning" || d.message !== want) {
     throw new Error(
       `want a warning ${JSON.stringify(want)}, got ${d.severity} ${

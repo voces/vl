@@ -325,17 +325,41 @@ const [a, b] = [1, 2] // refused: there are no list patterns; a list's length is
 
 ## <a id="s3"></a>S3. Scope
 
-<a id="s3-1"></a>**S3.1** A block `{ … }` opens a scope. A binding is visible from its declaration to the end
-of the block that holds it. A read above the declaration is refused.
+<a id="s3-1"></a>**S3.1** A block `{ … }` opens a scope, and so does a module's top level. In the whole
+scope that declares it, the name of a `const` or `let` means that binding, even where a scope around
+it declares the same name. Above the declaration and in its own initialiser, reading or writing the
+name is refused, except:
+- **In a nested function:** the body of a function or lambda written there may use it, and runs
+  under [S3.2](#s3-2).
+- **As a method name:** the `f` of `x.f(…)` skips a block's binding declared below it
+  ([expressions.md §E11.4](expressions.md#e11-4)).
+- **A top-level constant:** a top-level `const` with no annotation initialised by a constant
+  ([expressions.md §E9.1](expressions.md#e9-1)) may be read anywhere, since every read computes its
+  value at its own use type. An annotated `const` and a local one may not.
 
 ```vl
 print(k) // refused: `k` is used before it is assigned
 const k: i32 = 4
 ```
 
-A top-level `const` with no annotation initialised by a constant
-([expressions.md §E9.1](expressions.md#e9-1)) is the exception: every read of it computes that value at its own use type ([E9.1](expressions.md#e9-1)), so it may be read above its
-declaration.
+```vl
+const n = 7
+function main() {
+  function f() { return n }
+  const n = 1
+  print(f())
+}
+main() // prints 1
+```
+
+```vl
+const n = 7
+function main() {
+  const n = n * 2 // refused: `n` declared at 3:9 is used before its declaration
+  print(n)
+}
+main()
+```
 
 ```vl
 print(k) // prints 4
@@ -349,9 +373,12 @@ const a = b - 1
 const b = 2 * 3
 ```
 
-> Why: such a `const` has no run-time initialisation, so no order can observe it. An annotated
-> `const` is one value of its annotation rather than a literal typed at each read ([E9.1](expressions.md#e9-1)), so it is
-> initialised where it stands, not order-free. A local `const` keeps source order.
+> Status: partial: a parameter's default value that names a block's binding reads the module's
+> binding of that name instead.
+
+> Why: With one meaning per scope, declaring a name further out never changes what a scope that
+> declares it reads. A top-level constant has no run-time initialisation, so no order can observe
+> it; an annotated `const` is one value of its annotation, initialised where it stands.
 
 <a id="s3-2"></a>**S3.2** A function may read or write a top-level binding declared below it. Top-level code
 may run the function only where the binding is already initialised.
@@ -380,8 +407,8 @@ may run the function only where the binding is already initialised.
   ([std.md STD2.7](std.md#std2-7)), so `const t0 = nowMillis()` is not such a run point. An
   `extern` naming a host import that a std module declares is that std function, whoever declares
   it; any other `extern` a program declares counts.
-- Inside a function body, the rule applies the same way to a binding of that body that a local
-  function or closure reads: a `let` with no initialiser ([S2.3](#s2-3)), or a binding declared
+- Inside a block or a function body, the rule applies the same way to a binding declared there that a
+  local function or closure reads or writes: a `let` with no initialiser ([S2.3](#s2-3)), or a binding declared
   below the local function ([S9.1](#s9-1)).
 
 ```vl
@@ -439,10 +466,15 @@ print(g.length)
 > bug the check exists to prevent. A function stored only in `x` can run only after `x` exists,
 > so it does not make `x` a cycle.
 
-> Status: partial: a call through a field (`x.g()`) is not a run point, so some programs that would run are refused.
+> Status: partial: a call through a field (`x.g()`) is not a run point, so some programs that would run are refused;
+> where a nested block reuses the name of a `let` with no initialiser, giving the inner one a value counts as
+> assigning the outer one, so a read of the unassigned outer one is accepted, and traps, reads a zero or fails
+> to build; a function that reads the outer one can be refused although it is assigned; a function's write to a
+> `let` declared below it in its block is refused for some types that admit `null`.
 
 <a id="s3-3"></a>**S3.3** Two bindings of one name in one scope are refused. A binding in an inner block or
-an inner function may reuse an outer name, and hides the outer binding until its block ends.
+an inner function may reuse an outer name, and hides the outer binding in its block
+([S3.1](#s3-1)).
 The parameters of a function and the bindings directly in its body are one scope.
 
 ```vl
@@ -538,9 +570,9 @@ A call of a function value counts as an effect and as changing all of these, unl
 is known: one bound to a name that is never assigned again, or one handed to a built-in method such as
 `map`.
 
-Inside a function body the same rule moves a local declaration that a local function reads
-([S9.1](#s9-1)), within that body. Moved declarations run in the order their initialisers need,
-and otherwise in source order. A program [S3.2](#s3-2) accepts as written runs as written.
+Inside a block or a function body the same rule moves a declaration there that a local function
+reads ([S9.1](#s9-1)), within that block or body. Moved declarations run in the order their
+initialisers need, and otherwise in source order. A program [S3.2](#s3-2) accepts as written runs as written.
 Nothing else moves: not a statement, not a declaration with no initialiser, and not one in
 another module ([modules.md §M6.1](modules.md#m6-1) already runs those first). A write before the
 declaration is never rescued. A move is silent. An initialiser that can trap, or does not end,

@@ -58,7 +58,9 @@ annotation resolves through its spelling tree alone, the operand moves to a spel
    literal solve has chosen its width (the solve's own test, `lbiInitLit`): the spelling an
    earlier pass pinned for the operand, and before any pin `TY_ERR`. A function-local binding read
    before its statement binds it is refused where the binder places the operand in a named nested
-   function's signature, which binds before its block's statements; any other such read is a
+   function's signature, which binds before its block's statements. A function's body that names a
+   `let` its block declares below it takes the type a value read there takes
+   (`compiler/check_fn_decl.vl:lateLetTy`); any other such read is a
    checker lookahead resolving the place ahead of the operand's own initialiser, answered
    `TY_ERR` quietly and read again in place.
 

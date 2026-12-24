@@ -1,5 +1,5 @@
 // The copy-loop fact: a rolled loop whose every trip moves one element from a list to a list of
-// the same rep, at indices that step with the loop, is a block copy. The builder writes a guarded
+// the same rep, at indices that step with the loop, is a block copy. `copyPrologue` writes a guarded
 // `RListCopy` before the loop (`irListCopyFnCode` checks the ranges and the order); when it
 // copies, the inductions jump to their end and the loop's first test leaves it, and when it does
 // not, the loop runs unchanged, trapping where it would have. Chosen in
@@ -10,6 +10,7 @@ import {
   OStr,
   OVar,
   Opnd,
+  PrimOp,
   RListGet,
   RPrimOp,
   Rhs,
@@ -19,11 +20,10 @@ import {
   SIf,
   SLet,
   SListSet,
+  oiOf,
   repPrim,
   repSubWord,
 } from "./ir"
-import { irRhsEffect } from "./ir_effect"
-import { irTyI32 } from "./ir_helper"
 import { listRepHeaps } from "./ir_eq"
 import { repNodeAt } from "./emit_rep"
 import { RList } from "./rep_node"
@@ -48,38 +48,77 @@ export type CopyFact = {
   cfSteps: i32[],
 }
 
-// The copy fact of the rolled loop body `body` of loop label `top`, or null. `body` is the exit
-// test (pure lets, then `if c {} else { br }`), the body, and the back edge.
-export function irCopyFact(f: IrFn, body: i32[], top: i32): CopyFact | null {
-  let at = 0
-  while at < body.length && f.irNodes[body[at]] is SLet {
-    const l = f.irNodes[body[at]]
-    if l is SLet {
-      // A let before the test runs every trip but only once on the copy path, so it must not
-      // trap, call or write.
-      const e = irRhsEffect(l.lRhs)
-      if !(l.lRhs is RPrimOp) || e.rxCall || e.rxWrite || e.rxTrap {
-        return null
-      }
-    }
-    at = at + 1
-  }
-  const n = body.length
-  if at >= n || n - at - 2 > COPY_MAX_NODES { return null }
-  const ex = f.irNodes[body[at]]
-  if !(ex is SIf) || ex.siThen.length != 0 || ex.siElse.length != 1 {
+// How a counting loop's body begins and ends, the one reading of it every loop writer shares: the
+// let of `v op bound` over an `i32` local and a bound that is a constant or an `i32` local or
+// parameter, `if test {} else { br out }`, and last the branch to `top`.
+export type LoopTest = { ltVar: i32, ltOp: PrimOp, ltBound: Opnd }
+
+export function irLoopTest(
+  f: IrFn,
+  body: i32[],
+  top: i32,
+  out: i32,
+): LoopTest | null {
+  if body.length < 5 { return null }
+  const l = f.irNodes[body[0]]
+  const ex = f.irNodes[body[1]]
+  const back = f.irNodes[body[body.length - 1]]
+  if !(l is SLet) || !(ex is SIf) || !(back is SBr) || back.brLabel != top {
     return null
   }
-  if !(f.irNodes[ex.siElse[0]] is SBr) { return null }
-  const back = f.irNodes[body[n - 1]]
-  if !(back is SBr) || back.brLabel != top { return null }
-  const test = letRhs(f, body, at, ex.siCond)
-  if !(test is RPrimOp) || test.poArgs.length != 2 { return null }
-  if test.poOp != "lt" && test.poOp != "gt" { return null }
-  const down = test.poOp == "gt"
-  const ivo = test.poArgs[0]
-  const bound = test.poArgs[1]
-  if !(ivo is OVar) || !intLocal(f, ivo.ov) { return null }
+  if ex.siThen.length != 0 || ex.siElse.length != 1 { return null }
+  const go = f.irNodes[ex.siElse[0]]
+  const c = ex.siCond
+  const r = l.lRhs
+  if !(go is SBr) || go.brLabel != out || !(c is OVar) || c.ov != l.lDst {
+    return null
+  }
+  if !(r is RPrimOp) || r.poArgs.length != 2 { return null }
+  const v = r.poArgs[0]
+  const bound = r.poArgs[1]
+  if !(v is OVar) || !intLocal(f, v.ov) { return null }
+  // An immediate is read as the wasm constant it is written as, modulo 2^32.
+  const by: Opnd | null = match bound {
+    OVar => if bound.ov >= 0
+      && f.irVars[bound.ov].vKind != "temp"
+      && repPrim(f.irVars[bound.ov].vRep) == "i32" { bound } else { null }
+    OImm => oiOf(bound.oiRep, bound.oiBits as% i32 as i64)
+    OStr => null
+  }
+  return if by == null { null } else { { ltVar: v.ov, ltOp: r.poOp, ltBound: by } }
+}
+
+// The constant `k` of the step `t = v + k`, `v = t` right before the last statement of `body`, or null.
+export function irLoopStep(f: IrFn, body: i32[], v: i32): i32 | null {
+  const l = f.irNodes[body[body.length - 3]]
+  const set = f.irNodes[body[body.length - 2]]
+  if !(l is SLet) || !(set is SAssign) || set.asDst != v { return null }
+  const r = l.lRhs
+  if !(set.asSrc is OVar)
+    || set.asSrc.ov != l.lDst
+    || !(r is RPrimOp)
+    || r.poOp != "add" {
+    return null
+  }
+  const x = r.poArgs[0]
+  const k = r.poArgs[1]
+  return if x is OVar && x.ov == v && k is OImm { k.oiBits as% i32 } else { null }
+}
+
+// The copy fact of the rolled loop body `body` of loop label `top`, or null
+// (`irLoopTest`).
+export function irCopyFact(
+  f: IrFn,
+  body: i32[],
+  top: i32,
+  out: i32,
+): CopyFact | null {
+  const t = irLoopTest(f, body, top, out)
+  const n = body.length
+  if t == null || n - 3 > COPY_MAX_NODES { return null }
+  if t.ltOp != "lt" && t.ltOp != "gt" { return null }
+  const down = t.ltOp == "gt"
+  const bound = t.ltBound
   // Each index let `t = x ± k`, by its temp; each step `x = x ± 1`, by its variable.
   const idxBase: {[i32]: i32} = Map()
   const idxK: {[i32]: i64} = Map()
@@ -87,7 +126,7 @@ export function irCopyFact(f: IrFn, body: i32[], top: i32): CopyFact | null {
   let get = -1
   let set = -1
   let checks = 0
-  let k = at + 1
+  let k = 2
   while k < n - 1 {
     const node = f.irNodes[body[k]]
     if node is SLet {
@@ -112,17 +151,17 @@ export function irCopyFact(f: IrFn, body: i32[], top: i32): CopyFact | null {
     } else if node is SAssign {
       // A step, after both accesses: the variable gets its own `x ± 1` and nothing else.
       if set < 0 || i32ListHas(steps, node.asDst) { return null }
-      const t = node.asSrc
-      if !(t is OVar) || (idxBase[t.ov] ?? -1) != node.asDst { return null }
+      const by = node.asSrc
+      if !(by is OVar) || (idxBase[by.ov] ?? -1) != node.asDst { return null }
       const want: i64 = if down { -1 } else { 1 }
-      if (idxK[t.ov] ?? 0) != want || !intLocal(f, node.asDst) { return null }
+      if (idxK[by.ov] ?? 0) != want || !intLocal(f, node.asDst) { return null }
       steps.push(node.asDst)
     } else {
       return null
     }
     k = k + 1
   }
-  if get < 0 || set < 0 || checks > 2 || !i32ListHas(steps, ivo.ov) {
+  if get < 0 || set < 0 || checks > 2 || !i32ListHas(steps, t.ltVar) {
     return null
   }
   const gl = f.irNodes[body[get]]
@@ -153,7 +192,7 @@ export function irCopyFact(f: IrFn, body: i32[], top: i32): CopyFact | null {
     || (repSubWord(ln.rlsElem) && repPrim(gr) == "i32")
   if !exact || listRepHeaps(lr).length != 2 { return null }
   // Each bounds check guards one of the two accesses, at its own list and index.
-  let j = at + 1
+  let j = 2
   while j < n - 1 {
     const node = f.irNodes[body[j]]
     if node is SBoundsCheck {
@@ -166,14 +205,7 @@ export function irCopyFact(f: IrFn, body: i32[], top: i32): CopyFact | null {
   const si = indexOf(g.lgIx, idxBase, idxK, steps)
   const di = indexOf(sl.lsIx, idxBase, idxK, steps)
   if si == null || di == null { return null }
-  if bound is OVar {
-    if bound.ov < 0 || f.irVars[bound.ov].vKind == "temp" { return null }
-    if i32ListHas(steps, bound.ov) || f.irVars[bound.ov].vTy != irTyI32() {
-      return null
-    }
-  } else if !(bound is OImm) {
-    return null
-  }
+  if bound is OVar && i32ListHas(steps, bound.ov) { return null }
   return {
     cfSrc: src.ov,
     cfDst: dst.ov,
@@ -181,7 +213,7 @@ export function irCopyFact(f: IrFn, body: i32[], top: i32): CopyFact | null {
     cfSK: si.lnK,
     cfDBase: di.lnVar,
     cfDK: di.lnK,
-    cfIv: ivo.ov,
+    cfIv: t.ltVar,
     cfBound: bound,
     cfDown: down,
     cfSteps: steps,
@@ -236,7 +268,7 @@ function intLocal(f: IrFn, v: i32): boolean {
   return v >= 0
     && v < f.irVars.length
     && f.irVars[v].vKind == "local"
-    && f.irVars[v].vTy == irTyI32()
+    && repPrim(f.irVars[v].vRep) == "i32"
 }
 
 function namedList(f: IrFn, v: i32): boolean {
@@ -258,14 +290,14 @@ function sameOpnd(a: Opnd, b: Opnd): boolean {
   }
 }
 
-// The right side of the let among `body[0..at)` that defines temp `c`, or null.
-function letRhs(f: IrFn, body: i32[], at: i32, c: Opnd): Rhs | null {
-  if !(c is OVar) { return null }
-  let k = 0
-  while k < at {
-    const l = f.irNodes[body[k]]
-    if l is SLet && l.lDst == c.ov { return l.lRhs }
-    k = k + 1
+// The right side of the last let among `b[0..at)` that defines temp `t`, or null.
+export function letRhsIn(f: IrFn, b: i32[], at: i32, t: Opnd): Rhs | null {
+  if !(t is OVar) { return null }
+  let j = at - 1
+  while j >= 0 {
+    const l = f.irNodes[b[j]]
+    if l is SLet && l.lDst == t.ov { return l.lRhs }
+    j = j - 1
   }
   return null
 }
