@@ -62,7 +62,7 @@ map-only rule beside a list rule would be two producers of one fact.
    bounds-checked (verifier rule 8) unless a pass proves it in range. A copy loop's block copy
    (`irListCopyFnCode`) checks its whole range against both lengths and, out of range, copies
    nothing and answers 0, so the loop's own checks run. A failing check first stores its index and
-   the list's length through `__index_fail__`, and a check emitted in a module that reserved no
+   the length of the list or string through `__index_fail__`, and a check emitted in a module that reserved no
    helper is refused. A view getter stores them too, or nothing in a module that indexes no list,
    where only a walk calls it, with an index in range. The hosts read the
    two exported globals after the trap ([D6.5](../../spec/diagnostics.md#d6-5)).

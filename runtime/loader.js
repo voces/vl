@@ -585,13 +585,13 @@ export async function load(source, options = {}) {
     }
     dv.setInt32(base, 0, true);
   };
-  // After a failed call: a list index that failed (diagnostics.md D6.5) is the trap's reason. The
-  // module leaves the index and the list's length in two globals; a length of -1 is none.
+  // After a failed call: an index that failed (diagnostics.md D6.5) is the trap's reason. The
+  // module leaves the index and the length it missed in two globals; a length of -1 is none.
   const failedIndex = () => {
     const at = rawExports?.__vl_trap_index__;
     const len = rawExports?.__vl_trap_length__;
     if (!(at instanceof WebAssembly.Global && len instanceof WebAssembly.Global) || len.value < 0) return;
-    const reason = `index ${at.value} is outside a list of length ${len.value}`;
+    const reason = `index ${at.value} is out of range for length ${len.value}`;
     trapWith(reason);
   };
   /** @type {MemoryView | null} */

@@ -20,7 +20,7 @@ vl.memory?.u8(); // the current byte view of the module's memory, re-made after 
 
 - `print` receives each printed line.
 - `trap` receives the reason a failed runtime check traps with (`as!`, `__trap__(msg)`, a std
-  precondition, a list index out of range), just before `load` or the call rejects.
+  precondition, a list or string index out of range), just before `load` or the call rejects.
 - `externs` supplies the module's `extern function`s and, as `WebAssembly.Global`s, its
   `extern let`/`extern const` globals. `nowMillis`, `monotonicNanos` and `entropyU64` have
   defaults. A missing extern is refused by name before the module loads. Pass a function
