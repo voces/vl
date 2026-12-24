@@ -1,0 +1,99 @@
+// What the new core says about names: the ones it does not know, the ones bound twice, and the ones
+// read above their declaration.
+
+import { expect, it } from "std:test"
+import { toString } from "std:fmt"
+import { P, tokCol, tokLine } from "../../../compiler/ast"
+import { Import } from "../../../compiler/core/record"
+import { compileCore } from "../../../compiler/core/program"
+import { forgetTexts, sourcesOf, use } from "../support/core_program"
+
+// What is wrong in `src`, each with the text of its token where it names one.
+function said(src: string): string { return saidWith(src, []) }
+
+function saidWith(src: string, uses: Import[]): string {
+  forgetTexts()
+  const texts = [
+    { key: "a", src: "export const limit = 3\nexport function area(w: i32): i32 { return w }", uses: [] },
+    { key: "m", src, uses },
+  ]
+  const r = compileCore(sourcesOf(texts), null, false)
+  expect(P.diags.length).toEqual(0)
+  return r.wrong.map((w) => at(w.tok) + w.text).join("\n")
+}
+
+function at(tok: i32): string {
+  return if tok < 0 { "" } else { "\{toString(tokLine(tok))}:\{toString(tokCol(tok))} " }
+}
+
+it("refuses a name that nothing declares, called or not", () => {
+  expect(said("function f(x) { return x + missing }")).toEqual(
+    "undeclared identifier 'missing'",
+  )
+  expect(said("if false { absent() }")).toEqual("undeclared identifier 'absent'")
+  expect(said("absent = 1")).toEqual("undeclared identifier 'absent'")
+  expect(saidWith("print(area(limit))", [use("area", "a"), use("limit", "a")])).toEqual("")
+})
+
+it("offers the name that was meant", () => {
+  expect(said("function f(count: i32): i32 { return cuont }")).toEqual(
+    "undeclared identifier 'cuont'; did you mean 'count'?",
+  )
+  expect(said("const total = 1\nprint(totl)")).toEqual(
+    "undeclared identifier 'totl'; did you mean 'total'?",
+  )
+  expect(said("print(hypot(3.0, 4.0))")).toEqual(
+    "undeclared identifier 'hypot' — `hypot` is exported by \"std:math\"; add `import { hypot } from \"std:math\"`",
+  )
+  expect(said("let x: i32 | null = undefined")).toEqual(
+    "undeclared identifier 'undefined' — the absent value is `null`",
+  )
+  expect(said("type Shape = { a: i32 }\nprint(Shape)")).toEqual(
+    "undeclared identifier 'Shape' — `Shape` names a type, not a value",
+  )
+  expect(said("function f(a: i32, size: i32): i32 { return a + size }\nprint(f(1, size = 2))")).toEqual(
+    "undeclared identifier 'size'; `size` is a parameter of `f`, and a named argument is written `size: …`",
+  )
+})
+
+it("refuses an unknown type wherever it is written, once", () => {
+  expect(said("function g(): Foo { return 1 }")).toEqual("unknown type 'Foo'")
+  expect(said("let x: Map<string, bool> = Map()")).toEqual(
+    "1:19 unknown type 'bool'; did you mean 'boolean'?",
+  )
+  expect(said("let xs: Array<i32> = []")).toEqual(
+    "unknown type 'Array'; a list of `T` is written `T[]`",
+  )
+  expect(said("type Circle = { r: i32 }\nfunction f(c: Cricle) { }")).toEqual(
+    "unknown type 'Cricle'; did you mean 'Circle'?",
+  )
+  expect(said("function f<T>(x: T): T { return x }").includes("unknown")).toEqual(false)
+})
+
+it("refuses a name that its scope binds twice", () => {
+  expect(said("function f() { const v = 1\n const v = 2 }")).toEqual(
+    "2:7 `v` declared at 1:22 is declared again in the same block; rename one",
+  )
+  expect(said("function f(a: i32) { let a = 1 }")).toEqual(
+    "1:25 `a` declared at 1:12 is declared again in the same block; rename one",
+  )
+  expect(said("function f(a: i32) { if true { let a = 1 } }")).toEqual("")
+  expect(said("const p = { x: 1, x: 2 }")).toEqual(
+    "key `x` is given twice in this object literal",
+  )
+  expect(said("type P = { x: i32, x: i32 }")).toEqual(
+    "1:19 field `x` is declared twice in this type",
+  )
+})
+
+it("refuses a read of a name above its declaration in a block (S3.2)", () => {
+  expect(said("const n = 1\nfunction f(): i32 { const n = n * 2\n return n }")).toEqual(
+    "`n` declared at 2:27 is used before its declaration; it hides the `n` declared at 1:7 in this whole block — rename one of them",
+  )
+})
+
+it("keeps the compiler's own names for it (M5.3)", () => {
+  expect(said("function __mine__() { }")).toEqual(
+    "1:9 '__mine__' is a reserved spelling: a name that begins and ends with `__` belongs to the compiler — rename it",
+  )
+})

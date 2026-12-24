@@ -8,6 +8,10 @@ import { Types, newTypes } from "./table"
 import { words } from "./words"
 import { buildProgram, reached } from "./unit"
 import { layoutsOf } from "./storage"
+import { externDecls } from "../ast"
+import { mimpModOf } from "../missing_import"
+import { namesOf } from "./names"
+import { nameWords } from "./name_words"
 import { brokenWrites } from "./writes"
 import { Fault } from "./record"
 
@@ -19,6 +23,26 @@ export type Answer = { wrong: Wrong[], bytes: u8[], run: Run }
 
 function said(ts: Types, faults: Fault[]): Wrong[] {
   return faults.map((f) => ({ node: f.node, tok: f.tok, text: words(ts, f) }))
+}
+
+// What is wrong with the names of `sources`, whether anything calls the code they are in or not.
+function wrongNames(sources: Source[]): Wrong[] {
+  const out: Wrong[] = []
+  const uses: i32[] = []
+  for s in sources {
+    let from = 0
+    for o in sources {
+      if o.root < s.root && o.root >= from { from = o.root + 1 }
+    }
+    const mod = mimpModOf(s.key)
+    const own = externDecls().filter((d) => d.mod == mod || mod < 0).map((d) => d.vl)
+    const linked = s.imports.concat(s.exports).map((x) => x.local)
+    const names = namesOf(from, s.root, own.concat(linked), uses)
+    for f in names.faults {
+      out.push({ node: f.at, tok: f.tok, text: nameWords(names, s.key, s.root, f) })
+    }
+  }
+  return out
 }
 
 // Compiles the program of `sources`, each after those it imports. What `before` walked and still
@@ -33,8 +57,14 @@ export function compileCore(
   const done = walkProgram(run, sources)
   if keep { keepAnswers(run) }
   run.before = null
-  const faults = done.faults
-  if faults.length > 0 { return { wrong: said(ts, faults), bytes: [], run } }
+  const names = wrongNames(sources)
+  // What isn't built yet is no fault of a program that has another, and a wrong name is told once.
+  const told: {[i32]: boolean} = Map()
+  for x in names { told[x.node] = true }
+  const faults = if names.length == 0 { done.faults } else { done.faults.filter((f) => f.what != "unbuilt" && !told.has(f.node)) }
+  if names.length + faults.length > 0 {
+    return { wrong: names.concat(said(ts, faults)), bytes: [], run }
+  }
   const all = reached(run, done.starts)
   const layouts = layoutsOf(ts, all.map((i) => i.puts))
   const broken = brokenWrites(ts, layouts, all)

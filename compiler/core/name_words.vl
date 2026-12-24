@@ -1,0 +1,204 @@
+// What an error about a name says, and the name that was probably meant.
+
+import {
+  BinExpr,
+  Block,
+  Call,
+  ForIn,
+  FuncDecl,
+  Ident,
+  LetDecl,
+  Node,
+  P,
+  Param,
+  declNameTokOf,
+  nodeAt,
+  nodeChildren,
+  tokCol,
+  tokLine,
+} from "../ast"
+import {
+  builtinTyNames,
+  tyEditUnder,
+  tyFoldedEq,
+  tySameInitial,
+  tySpellFrom,
+  tySpellTo,
+  tySuggestBudget,
+} from "../check_suggest"
+import { foreignNameNote, typeNotValueText } from "../foreign_names"
+import {
+  mimpExportNames,
+  mimpExportedByNote,
+  mimpModOf,
+  mimpSpecsFor,
+  mimpStemNote,
+} from "../missing_import"
+import { AMBIENT, ModuleNames, NameFault, Repeated } from "./names"
+import { intText } from "./table"
+
+// The sentence for `f`, which `namesOf` found in the module at `key` whose parse is `root`.
+export function nameWords(
+  all: ModuleNames,
+  key: string,
+  root: i32,
+  f: NameFault,
+): string {
+  const asked = f.asked
+  return match asked.q {
+    "undeclared" => "undeclared identifier '"
+      + asked.name
+      + "'"
+      + meantValue(all, mimpModOf(key), root, f.at, asked.name)
+    "unknown type" => "unknown type '" + asked.name + "'" + meantType(all, asked.name)
+    "early" => early(asked.name, asked.first, if asked.hides >= 0 { asked.hides } else { all.values[asked.name] ?? -1 })
+    "repeated" => repeated(asked.what, asked.name, asked.first)
+    "reserved" => "'"
+      + asked.name
+      + "' is a reserved spelling: a name that begins and ends with `__` belongs to the compiler — rename it"
+  }
+}
+
+function early(name: string, own: i32, hidden: i32): string {
+  const fix = if hidden >= 0 { "it hides the `" + name + "`" + declaredAt(hidden) + " in this whole block — rename one of them" } else { "move this below it, or rename that one if this means another `" + name + "`" }
+  return "`" + name + "`" + declaredAt(own) + " is used before its declaration; " + fix
+}
+
+function repeated(what: Repeated, name: string, first: i32): string {
+  return match what {
+    "name" | "function" => "`" + name + "`" + declaredAt(first) + " is declared again in the same block; rename one"
+    "overload" => "`"
+      + name
+      + "`"
+      + declaredAt(first)
+      + " is declared again: functions of one name need receivers of different kinds, and one value could be the `self` of both"
+    "key" => "key `" + name + "` is given twice in this object literal"
+    "field" => "field `" + name + "` is declared twice in this type"
+    "payload" => "duplicate payload binding `" + name + "`"
+    "arm" => "payload binding `" + name + "` is redeclared in the arm body — rename one"
+  }
+}
+
+function declaredAt(node: i32): string {
+  const t = if node < 0 { -1 } else { declNameTokOf(node) }
+  return if t < 0 { "" } else { " declared at " + intText(tokLine(t)) + ":" + intText(tokCol(t) + 1) }
+}
+
+// ── the name that was meant ─────────────────────────────────────────────────
+
+// What follows the error for the undeclared `name` at `at`: the import it lacks, what VL calls it, or
+// the closest name in scope or in another module. "" for none.
+function meantValue(
+  all: ModuleNames,
+  from: i32,
+  root: i32,
+  at: i32,
+  name: string,
+): string {
+  const around: Node[] = []
+  pathTo(root, at, around)
+  const labelled = labelNote(all, around, name)
+  if labelled != "" { return labelled }
+  const specs = mimpSpecsFor(name, from, -1)
+  if specs.length > 0 { return mimpExportedByNote(name, specs, from) }
+  const known = mimpStemNote(name, from) + foreignNameNote(name)
+  if known != "" { return known }
+  if all.types.has(name) { return " — " + typeNotValueText(name) }
+  if name == "Array" {
+    return " — VL has no `Array` constructor: `n` copies of `v` is `filled(n, v)` (`import { filled } from \"std:array\"`), and an empty list is `[]`"
+  }
+  const near = nearest(name, namesIn(around).concat(all.values.keys()).concat(AMBIENT))
+  if near != "" { return "; did you mean '" + near + "'?" }
+  // A name to import is a longer reach than one in scope, so it must be a closer spelling.
+  const far = nearest(name, mimpExportNames(from).filter((c) => tySameInitial(name, c)))
+  if far == "" || 4 * tyEditUnder(name, far, name.length) > name.length { return "" }
+  const its = mimpSpecsFor(far, from, -1)
+  return if its.length == 0 { "" } else { "; did you mean '" + far + "'?" + mimpExportedByNote(far, its, from) }
+}
+
+function meantType(all: ModuleNames, name: string): string {
+  if name == "Array" { return "; a list of `T` is written `T[]`" }
+  if name == "Record" { return "; a map from `K` to `V` is written `Map<K, V>`" }
+  for from, i in tySpellFrom {
+    if tyFoldedEq(name, from) { return "; did you mean '" + tySpellTo[i] + "'?" }
+  }
+  const near = nearest(name, all.types.keys().concat(builtinTyNames))
+  return if near == "" { "" } else { "; did you mean '" + near + "'?" }
+}
+
+// The closest of `names` to `name` in spelling, or "" when none is close.
+function nearest(name: string, names: string[]): string {
+  if name.length < 2 { return "" }
+  let best = ""
+  let least = tySuggestBudget(name.length) + 1
+  for c in names {
+    if c == name || c.length < 2 || c.slice(0, 2) == "__" || c.includes("$") || c.includes("@") {
+      continue
+    }
+    // From another first letter only one edit counts, and then both end alike.
+    const alike = tySameInitial(name, c)
+    if !alike && c.length > 2 && name[name.length - 1] != c[c.length - 1] { continue }
+    const max = if alike || least < 2 { least } else { 2 }
+    const d = tyEditUnder(name, c, max)
+    if d < max {
+      least = d
+      best = c
+    }
+  }
+  return best
+}
+
+// For the `c` of `f(1, c = 9)`, a parameter of `f`: how an argument is given by name.
+function labelNote(all: ModuleNames, around: Node[], name: string): string {
+  const k = around.length - 3
+  if k < 0 { return "" }
+  const set = around[k + 1]
+  const call = around[k]
+  const read = if set is BinExpr && set.binOp == "=" { nodeAt(set.binLeft) } else { null }
+  if !(call is Call) || !(read is Ident) || read.identName != name { return "" }
+  const f = nodeAt(call.callFn)
+  const d = if f is Ident { all.values[f.identName] } else { null }
+  const callee = if d == null { null } else { nodeAt(d) }
+  if !(f is Ident) || !(callee is FuncDecl) { return "" }
+  if !callee.fnParams.some((p) => paramName(p) == name) { return "" }
+  return "; `"
+    + name
+    + "` is a parameter of `"
+    + f.identName
+    + "`, and a named argument is written `"
+    + name
+    + ": …`"
+}
+
+function paramName(at: i32): string {
+  const p = nodeAt(at)
+  return if p is Param { p.parName } else { "" }
+}
+
+// Fills `out` with the nodes from `ix` down to node `at`, both included, and says whether `at` is
+// below `ix`.
+function pathTo(ix: i32, at: i32, out: Node[]): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  out.push(nodeAt(ix))
+  if ix == at || nodeChildren(ix).some((k) => pathTo(k, at, out)) { return true }
+  out.pop()
+  return false
+}
+
+// The names that the functions, blocks and loops of `around` declare, the innermost first.
+function namesIn(around: Node[]): string[] {
+  const out: string[] = []
+  for k in around.length - 1 to 0 step -1 {
+    const n = around[k]
+    if n is ForIn { out.push(n.fiVar, n.fiVar2) }
+    if n is FuncDecl { for p in n.fnParams { out.push(paramName(p)) } }
+    if n is Block {
+      for s in n.blkStmts {
+        const d = nodeAt(s)
+        if d is LetDecl { out.push(d.letName) }
+        if d is FuncDecl { out.push(d.fnName) }
+      }
+    }
+  }
+  return out
+}

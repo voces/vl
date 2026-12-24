@@ -64,7 +64,7 @@ import { IDENT_BUILTIN } from "../symbols"
 
 // What is wrong with a name. `first` is the declaration that it meets, a node, or -1.
 export type NameAsk = { q: "undeclared", name: string }
-  | { q: "unknown type", name: string, root: i32 }
+  | { q: "unknown type", name: string }
   | { q: "early", name: string, first: i32, hides: i32 }
   | { q: "repeated", what: Repeated, name: string, first: i32 }
   | { q: "reserved", name: string }
@@ -84,8 +84,8 @@ export type ModuleNames = {
   faults: NameFault[],
 }
 
-const AMBIENT = ["print", "fromCodePoint", "fromCodePoints", "Map", "Set"]
-const AMBIENT_TYPES = [
+export const AMBIENT = ["print", "fromCodePoint", "fromCodePoints", "Map", "Set"]
+export const AMBIENT_TYPES = [
   "i32", "i64", "f32", "f64", "boolean", "string", "void", "null", "never", "u8",
   "i8", "u16", "i16", "v128", "Map", "Set", "record", "function",
 ]
@@ -120,12 +120,12 @@ export function namesOf(
     if shapeKindAt(r) == SHAPE_INFER && within(shapeNodeAt(r), from, root) { infers = true }
   }
   const l: Look = { uses, all, vars: [], fields: [], infers }
-  for name in also {
-    all.values[name] = root
-    all.types[name] = root
-  }
   for s in p.progStmts { declare(all, s) }
   bodyTypes(all, root)
+  for name in also {
+    if !all.values.has(name) { all.values[name] = root }
+    if !all.types.has(name) { all.types[name] = root }
+  }
   once(l, p.progStmts, [])
   for s in p.progStmts {
     reserved(l, s)
@@ -134,8 +134,11 @@ export function namesOf(
   const twice = recDupList()
   for at, i in twice {
     if i % 2 == 0 && within(at, from, root) {
-      const name = tokText(nodeTokOf(at))
-      tell(l, at, { q: "repeated", what: "field", name, first: twice[i + 1] })
+      const tok = nodeTokOf(at)
+      const name = tokText(tok)
+      all.faults.push(
+        { at, tok, asked: { q: "repeated", what: "field", name, first: twice[i + 1] } },
+      )
     }
   }
   return all
@@ -503,14 +506,8 @@ function types(l: Look, ts: i32, root: i32, at: i32) {
   const kind = tsKindAt(ts)
   const name = tsTextAt(ts)
   if (kind == TS_NAME || kind == TS_APP || kind == TS_MAP) && !isType(l, name) {
-    const part = ts != root
-    l.all.faults.push(
-      {
-        at,
-        tok: if part { tokenOf(at, name) } else { -1 },
-        asked: { q: "unknown type", name, root: if part { root } else { -1 } },
-      },
-    )
+    const tok = if ts != root { tokenOf(at, name) } else { -1 }
+    l.all.faults.push({ at, tok, asked: { q: "unknown type", name } })
   }
   for k in 0 until tsKidN(ts) { types(l, tsKidAt(ts, k), root, at) }
 }
