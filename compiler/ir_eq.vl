@@ -19,6 +19,14 @@ import {
   listIsArmTag,
   unionArmRowsOfTy,
 } from "./emit_plan_union"
+import {
+  CYCLE_ALL,
+  CYCLE_NONE,
+  CYCLE_SOME,
+  cycleEnter,
+  cycleLeave,
+  cycleMemoNew,
+} from "./type_cycle"
 import { i32ListHas } from "./listutil"
 import { rlWidenTagOf } from "./emit_ref_list_kinds"
 import { rvPairOf } from "./emit_collect"
@@ -1084,9 +1092,9 @@ function eqElemsReadAlike(a: i32, b: i32): boolean {
 
 // What a type test answers: never, always, or by a run-time test; -1 where the plan has no answer.
 // `typeTest` answers a member with the same three.
-export const IS_NEVER = 0
-export const IS_ALWAYS = 1
-export const IS_TEST = 2
+export const IS_NEVER = CYCLE_NONE
+export const IS_TEST = CYCLE_SOME
+export const IS_ALWAYS = CYCLE_ALL
 
 // Where the tested value stands: a field or element, the operand of the test, or an operand that is
 // then read as the one tested type, which a value stored apart from it never fits.
@@ -1123,11 +1131,11 @@ export let gIsTs: i32[][] = []
 export let gIsMode: i32[] = []
 let gIsFn: i32[] = []
 
-// The plans final for the program, by `isKey`; the keys being planned, outermost first; and per
-// key the outermost of those its plan rests on so far.
-let isMemo: Map<string, i32> = Map()
-let isOpen: string[] = []
-let isLow: i32[] = []
+// The keys planned so far (`isKey`), each with its number; the plans final for the program, by that
+// number (-2 for none yet); and the keys being planned.
+let isKeys: Map<string, i32> = Map()
+let isPlans: i32[] = []
+const isCycle = cycleMemoNew()
 
 // Forgets the rows and plans, with the tail rows they index into.
 export function isRowsReset() {
@@ -1143,9 +1151,10 @@ export function isRowsReset() {
   gConvArm = []
   gConvList = []
   gConvFn = []
-  isMemo = Map()
-  isOpen = []
-  isLow = []
+  isKeys = Map()
+  isPlans = []
+  isCycle.open = []
+  isCycle.held = []
   isSame = []
   return 0
 }
@@ -1203,19 +1212,14 @@ function isKey(ms: i32[], r: i32, ts: i32[], mode: i32): string {
 // itself is assumed to pass, and an answer resting on that is kept only once its pair closes.
 export function isPlan(ms: i32[], r: i32, ts: i32[], mode: i32): i32 {
   const key = isKey(ms, r, ts, mode)
-  const hit = isMemo.get(key)
-  if hit != null { return hit }
-  const at = isOpen.length
-  let k = 0
-  while k < at && at <= isLow.length {
-    if isOpen[k] == key {
-      if k < isLow[at - 1] { isLow[at - 1] = k }
-      return IS_ALWAYS
-    }
-    k = k + 1
+  const id = isKeys.get(key) ?? isPlans.length
+  if id == isPlans.length {
+    isKeys.set(key, id)
+    isPlans.push(-2)
   }
-  isOpen.push(key)
-  isLow.push(at)
+  if isPlans[id] != -2 { return isPlans[id] }
+  const known = cycleEnter(isCycle, id, 0, 0)
+  if known >= 0 { return known }
   let yes = false
   let no = false
   let test = false
@@ -1226,11 +1230,14 @@ export function isPlan(ms: i32[], r: i32, ts: i32[], mode: i32): i32 {
     if c.icAns == IS_TEST { test = true }
     if c.icAns < 0 { bad = true }
   }
-  isOpen.pop()
-  const low = isLow.pop() ?? at
   const p = if bad { -1 } else if test || yes && no { IS_TEST } else if yes { IS_ALWAYS } else { IS_NEVER }
-  if low >= at || p == IS_NEVER { isMemo.set(key, p) }
-  if at > 0 && low < isLow[at - 1] { isLow[at - 1] = low }
+  if cycleLeave(isCycle, p, false) { isPlans[id] = p }
+  const rows = isCycle.done
+  let k = 0
+  while k + 3 < rows.length {
+    isPlans[rows[k]] = rows[k + 3]
+    k = k + 4
+  }
   return p
 }
 

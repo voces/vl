@@ -2912,8 +2912,8 @@ fn record_field<'a>(record: &'a str, key: &str) -> Option<&'a str> {
 /// Arms a compile by its parsed command line (`record`, a `<key> <value>` line per field) and the
 /// environment: `vl run` and `vl build` through `arm_build`, and a `vl check --codegen` whose
 /// module they reuse with an empty record. The host reads only flags and numbers, which hold none
-/// of the record's escapes. Returns whether the rep shadow was armed, to report after.
-fn arm_compile(g: &mut Guest, record: &str) -> Result<bool> {
+/// of the record's escapes.
+fn arm_compile(g: &mut Guest, record: &str) -> Result<()> {
     let has = |key| record_field(record, key).is_some();
     let num = |key| record_field(record, key).and_then(|v| v.parse::<i32>().ok());
     arm_check(g)?;
@@ -2924,7 +2924,6 @@ fn arm_compile(g: &mut Guest, record: &str) -> Result<bool> {
         ("setOptimized", has("opt"), ""),
         ("setImportMemory", has("import-memory"), "--import-memory"),
         ("setTestEmitRefusal", has("test-emit-refusal"), "--test-emit-refusal"),
-        ("setFnrepShadow", knob_on("VL_FNREP_SHADOW"), ""),
         ("setRequireClaim", require, "$VL_IR_REQUIRE_CLAIM"),
     ] {
         if on {
@@ -2962,31 +2961,26 @@ fn arm_compile(g: &mut Guest, record: &str) -> Result<bool> {
             bail!("the compiler refused --low-memory-unused={bytes}");
         }
     }
-    Ok(std::env::var_os("VL_REP_SHADOW").is_some())
+    Ok(())
 }
 
 /// `arm_compile` for a module that is kept, by an instance that compiles once.
-fn arm_build(g: &mut Guest, record: &str) -> Result<bool> {
-    let rep_shadow = arm_compile(g, record)?;
+fn arm_build(g: &mut Guest, record: &str) -> Result<()> {
+    arm_compile(g, record)?;
     // Optional: a refresh's first rung compiles with the previous seed.
     if knob_on("VL_NO_HOST_IMPORTS") {
         g.switch("setNoHostImports", 1, "")?;
     }
     g.switch("setOneShot", 1, "")?;
-    Ok(rep_shadow)
+    Ok(())
 }
 
 /// Arms the instruments every compiler instance's reports read, a compile's or a check's: the
-/// classifier census, the rep shadow, and `$VL_TEST_FAULT`'s test-only faults, whose spec
+/// classifier census and `$VL_TEST_FAULT`'s test-only faults, whose spec
 /// goes over a byte at a time, then 0 (`compiler/test_fault.vl`).
 fn arm_check(g: &mut Guest) -> Result<()> {
-    for (name, on) in [
-        ("setClsCensus", knob_on("VL_CLS_CENSUS")),
-        ("setRepShadow", std::env::var_os("VL_REP_SHADOW").is_some()),
-    ] {
-        if on {
-            g.switch(name, 1, "")?;
-        }
+    if knob_on("VL_CLS_CENSUS") {
+        g.switch("setClsCensus", 1, "")?;
     }
     if let Ok(spec) = std::env::var("VL_TEST_FAULT") {
         for b in spec.bytes().filter(|b| *b != 0).chain([0]) {
@@ -3055,27 +3049,6 @@ fn report_compile(g: &mut Guest, path: &str) {
         });
         print_rows("ir", path, numbered);
     }
-}
-
-/// Print the compile's rep-shadow report (`$VL_REP_SHADOW`) to stderr: `rep-shadow[<path>]` lines
-/// of type counts, structural-identity tallies (pairs compared, two spellings with one id, one
-/// spelling with two ids, rendered-length mismatches), unsupported reasons and disagreements.
-fn report_rep_shadow(g: &mut Guest, path: &str) -> Result<()> {
-    if !g.has("repShadowStat") {
-        return Ok(());
-    }
-    let stats = (0..6).map(|i| g.call("repShadowStat", i)).collect::<Result<Vec<i32>>>()?;
-    let [total, real, checked, merge, split, len] = stats[..] else { return Ok(()) };
-    eprintln!("rep-shadow[{path}]: types={total} real={real}");
-    eprintln!("rep-shadow[{path}]: hc checked={checked} merge={merge} split={split} len={len}");
-    let reasons = g.rows("repShadowReasonCount", "repShadowReason").unwrap_or_default();
-    for (i, name) in (0..).zip(reasons) {
-        eprintln!("rep-shadow[{path}]: unsup {name} x{}", g.call("repShadowReasonN", i)?);
-    }
-    for msg in g.rows("repShadowCount", "repShadowMsg").unwrap_or_default() {
-        eprintln!("rep-shadow[{path}]: DISAGREE {msg}");
-    }
-    Ok(())
 }
 
 /// The shortest round-tripping decimal for `v` in `{:e}` layout, as ECMA-262 `Number::toString`
@@ -6672,7 +6645,6 @@ fn pump_session(
         g.switch("cliCheckPoolStage", (1, -1), "")?;
     }
 
-    let mut rep_shadow = false;
     let mut test_files: Vec<TestFile> = Vec::new();
     let mut test_queue: Vec<String> = Vec::new();
     let mut collected: Option<(Engine, Vec<TestedFile>)> = None;
@@ -6734,7 +6706,7 @@ fn pump_session(
                     entry_read = true;
                     note_compile_collector(data.as_ref().map_or(0, String::len));
                     let record = g.text("cliCmdData")?;
-                    rep_shadow = arm_build(&mut g, &record)?;
+                    arm_build(&mut g, &record)?;
                 }
                 g.reply_read(&path, data.as_deref(), args)?;
             }
@@ -7046,9 +7018,6 @@ fn pump_session(
                 report_guest_fuel(&g.store);
                 report_guest_alloc(resident0);
                 report_compile(&mut g, &path);
-                if compiled && rep_shadow {
-                    report_rep_shadow(&mut g, &path)?;
-                }
                 if gc_stats_on() {
                     compile_end_live(&mut g.store);
                 }
@@ -7072,7 +7041,7 @@ fn pump_session(
                 *COMPILING.lock().unwrap() = Some("source.vl".to_string());
                 note_compile_collector(g.text("cliCmdPath")?.parse().unwrap_or(0));
                 let record = g.text("cliCmdData")?;
-                rep_shadow = arm_build(&mut g, &record)?;
+                arm_build(&mut g, &record)?;
             }
             CMD_RUN_BATCH => {
                 // The cases are cached one by one.

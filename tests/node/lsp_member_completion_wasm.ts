@@ -81,10 +81,6 @@ test("wasm-member-completion: kinds + detail (field vs method)", { skip: ignore 
 
 test("wasm-member-completion: a string receiver's builtin methods", { skip: ignore }, async () => {
   const names = await memberNames('let s = "hi"\ns\nprint(1)\n', 1, 0);
-  // Stage 2c added the four UTF-8 methods the byte-indexed surface needs: `cpAt`,
-  // `cpLen`, `isCharBoundary` and `bytes`. They are listed here as well as typed in
-  // `typecheck.vl` because this table is the sibling ladder that has silently lagged
-  // before — `.length` is typed on a string and STILL not offered.
   assertEquals(
     names.sort(),
     [
@@ -95,15 +91,16 @@ test("wasm-member-completion: a string receiver's builtin methods", { skip: igno
       "includes",
       "indexOf",
       "isCharBoundary",
+      "length",
       "slice",
     ],
     "string builtin methods",
   );
 });
 
-test("wasm-member-completion: an array receiver offers no members (TS parity)", { skip: ignore }, async () => {
+test("wasm-member-completion: a list receiver offers its built-ins", { skip: ignore }, async () => {
   const names = await memberNames("let xs = [1, 2]\nxs\nprint(1)\n", 1, 0);
-  assertEquals(names, [], "arrays expose no member completions, like the TS path");
+  assertEquals(names.sort(), ["clear", "filter", "get", "length", "map", "pop", "push", "slice"], "list built-ins");
 });
 
 test("wasm-member-completion: cursor off any binding yields nothing", { skip: ignore }, async () => {

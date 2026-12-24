@@ -1,5 +1,6 @@
 import { litMemberWriteTy } from "./check_narrow_flow"
 import { preferMatchJudge } from "./check_match"
+import { matchTakeAt } from "./check_match_heads"
 import { inferCycleShared } from "./check_infer_groups"
 import { valueAtDstTy } from "./check_value_join"
 import { valueTailLeaves } from "./check_num_adopt"
@@ -340,11 +341,11 @@ import {
   loopExitOpen,
   loopRegionClose,
   lpPopResult,
+  matchTakeNarrows,
+  narAskDeclared,
   narConvListDelivery,
   narIpUndoArm,
   narKeysNowTys,
-  narListUntypedDelivery,
-  narRecFitDeclTy,
   narrowFreshBinding,
   narrowedPathTy,
   pinIterKey,
@@ -1126,6 +1127,7 @@ export function checkLetDeclNodeIn(n: LetDecl, ix: i32) {
   }
   const keptJoin = if annot < 0 { letKeptJoinAtPin(n.letInit) } else { -1 }
   const initD0 = T.diags.length
+  if annot < 0 { narAskDeclared(n.letInit) }
   if n.letInit >= 0 { initTy = checkNodeHook(n.letInit) }
   if keptJoin >= 0 && initTy >= 0 { initTy = keptJoin }
   if annot < 0 && T.frames.length == 1 && (moduleGlobals[n.letName] ?? false) {
@@ -1150,19 +1152,7 @@ export function checkLetDeclNodeIn(n: LetDecl, ix: i32) {
   } else if initTy >= 0 {
     // A binding keeps what it is initialised with, so a list read only an empty list's value fit
     // narrowed is refused here as at any other delivery.
-    const conv = narConvListDelivery(n.letInit, initTy, initTy)
-    // A copy of a record narrowed by its fields reads it at its declared type.
-    const fitDecl = narRecFitDeclTy(n.letInit)
-    if fitDecl >= 0 {
-      initTy = fitDecl
-      nodeTySetGrow(parenPeelIx(n.letInit), fitDecl)
-    }
-    // So does a copy of a list narrowed by `is K[]`, the narrowing never handed on.
-    const listDecl = if fitDecl < 0 && conv == 0 { narListUntypedDelivery(n.letInit) } else { -1 }
-    if listDecl >= 0 {
-      initTy = listDecl
-      nodeTySetGrow(parenPeelIx(n.letInit), listDecl)
-    }
+    narConvListDelivery(n.letInit, initTy, initTy)
     bound = elabFnLetTy(ix, letDeclInferredBound(n, ix, initTy))
     // A literal's own binding only: an alias reads its source's writes without their order. Inside
     // a generic the signature is the instance's, which one node cannot record.
@@ -1736,11 +1726,13 @@ function ifCheckCondNarrows(
   const thenMark = deadElseMark()
   const neverMark = neverIsSeenMark()
   collectThenNarrows(n.ifCond, tnPlaces, tnTys)
+  matchArmFacts(n.ifCond, n.ifThen, tnPlaces, tnTys)
   neverIsSeenSince(neverMark, n.ifThen)
   const vacThen = deadElseVacSince(thenMark)
   const whyThen = deadElseSince(thenMark)
   const deadMark = deadElseMark()
   collectElseNarrows(n.ifCond, enPlaces, enTys)
+  matchArmFacts(n.ifCond, n.ifElse, enPlaces, enTys)
   // A test the operand's closed type always passes leaves the `else` arm dead (the `then` arm under
   // `!`): a warning, and the operand reads as `never` there. An instance's dead arm is
   // the elaboration's, and a check whose types do not stand records none. A pass only through a
@@ -1785,6 +1777,18 @@ function ifCheckCondNarrows(
     }
   }
   return 0
+}
+
+// The facts of the lowered `match` arm `block`, whose chain's test `cond` reads the scrutinee; none
+// for any other block.
+function matchArmFacts(cond: i32, block: i32, places: i32[], tys: i32[]) {
+  if block < 0 || cond < 0 { return 0 }
+  const c = nodeAt(cond)
+  if c is BinExpr && c.binOp == "||" {
+    return matchArmFacts(c.binLeft, block, places, tys)
+  }
+  const scrut = if c is BinExpr { c.binLeft } else if c is IsExpr { c.isObj } else { -1 }
+  return matchTakeNarrows(scrut, matchTakeAt(block), places, tys)
 }
 
 // Enters the then arm of one link: its narrows `tnPlaces`/`tnTys` in a fresh scope and the
@@ -2693,13 +2697,9 @@ export function checkRetStmtNode(n: RetStmt, ix: i32) {
     inRetArgSet(true)
     noteRetBareLambda(n.retArg)
     const cbArg = cycleBreakCount
-    let rArgTy = checkNodeHook(n.retArg)
+    narAskDeclared(n.retArg)
+    const rArgTy = checkNodeHook(n.retArg)
     inRetArgSet(savedInRetArg)
-    const retDecl = narListUntypedDelivery(n.retArg)
-    if retDecl >= 0 {
-      rArgTy = retDecl
-      nodeTySetGrow(parenPeelIx(n.retArg), retDecl)
-    }
     // A value read from an undecided element decides the return no more than a binding's type:
     // refused, and noted as an error so the function infers no `void` from it.
     if refuseOpenElemRet(n.retArg, rArgTy, ix) {
