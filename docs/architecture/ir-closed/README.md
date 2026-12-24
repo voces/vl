@@ -158,9 +158,8 @@ member a test names and the failing side's remainder ask it, so a member it cove
 members are all covered passes on its tag alone. A class with a member that is not covered is tested
 by content, against the union of its members' fields, elements or values: `{kind: "a"}` and
 `{kind: "b"}` share a tag, so `kind` decides.
-A list may widen in its box, or be held as any of several types, so its tag tells its layout alone:
-every list type of the layout has one tag (`refArrSlotTag`), each reader takes all of them
-(`compiler/ir_eq.vl:eqArmTags`), and a type test reads the elements.
+A list may widen in its box, or be held as any of several types, so its tag names its layout alone:
+each reader takes every tag of it (`ir_eq.vl:eqArmTags`), and a type test reads the elements.
 
 The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
 literal under its base is compared by value only where the two are stored alike. In a field,
