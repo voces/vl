@@ -1,5 +1,5 @@
 import { adoptedTyAt } from "./check_core_state"
-import { phaseProbeArm } from "./phase_life"
+
 import { numNearestOf } from "./check_ty_relate"
 
 // `emit_rep.vl` — `repOf`: the unified wasm-rep descriptor, derived structurally from
@@ -11,23 +11,21 @@ import { numNearestOf } from "./check_ty_relate"
 //
 // A descriptor with a `null` kind is the answer for no value: no node, `never`, or a template's
 // open type, which has no rep until an instance binds it. Recursive types are real arena
-// cycles: the canonical structural key (`repCanonKey`) terminates them with a de-Bruijn back-edge.
+// cycles: the canonical structural id (`repCanonId`) terminates them with a de-Bruijn back-edge.
 
 import { mapFixedShapeKeyKind } from "./map_shapes"
 import { canonRepDirty, canonRepUnready, tySameSealed } from "./emit_ty_seal"
 import {
   Interner,
-  internArg,
   internId,
   internIdIn,
   internLen,
   internNew,
   internReset,
   internResetIn,
-  internTag,
 } from "./intern"
 import { i32ListHas } from "./listutil"
-import { fieldNameOrder } from "./check_obj_shape"
+
 import {
   nominalStructNameOfTy,
   nominalStructSoleOfTy,
@@ -99,7 +97,6 @@ import {
   armStageElemName,
   armStageElemTyIx,
   emitCurStmtIx,
-  emitPhase,
   emitPhaseReached,
   emitSoftFail,
   fc,
@@ -541,17 +538,6 @@ export function repAtomMk(nul: i32): RepDesc {
   return d
 }
 
-// Canonical structural key (cycle-terminating): walked in full so `{a:i32}` and
-// `{a:i32,b:i32}` differ. A recursive cycle terminates via a visited stack: re-entering
-// a type emits a relative back-edge `#<k>` (a de Bruijn index), so two isomorphic
-// cyclic types render the same key. An unnarrowed leaf keys by arena index (`@N`): distinct, never a false merge.
-const repKeyStack: i32[] = []
-
-// The `repCanonKey` memo (generation-stamped), since the full recursive build made
-// this the hottest compile path. Per arena index (`""` = unfilled), stamped with the
-// checker's `tyEmitEpoch`; any arena mutation advances the epoch and drops the whole
-// memo. Consulted only at top-level calls, since an interior key's back-edge is not a self-contained string.
-let repKeyMemo: string[] = []
 // A plain stamp rather than a `MemoKey`, as are `repSlotRepEpoch` and `rtEpoch`: each sync runs
 // on every ask, where a key's array read is a measurable share of the compile.
 let repKeyMemoEpoch = -1
@@ -559,9 +545,6 @@ let repKeyMemoEpoch = -1
 function repKeyMemoSync() {
   if repKeyMemoEpoch != tyEmitEpoch {
     repKeyMemoEpoch = tyEmitEpoch
-    repKeyMemo = []
-    // The identity twin's memo shares this generation exactly — one sync, two columns,
-    // so the two can never disagree about which generation they are in.
     hcCanonMemo = []
     hcRowMemo = []
     hcStoreMemo = []
@@ -569,8 +552,7 @@ function repKeyMemoSync() {
   return 0
 }
 
-// The numeric-literal-union soften for a struct field, applied on both
-// canon-key walks so the id and string stay one answer: `type N = 1 | 2` and `i32`
+// The numeric-literal-union soften for a struct field under the canon key: `type N = 1 | 2` and `i32`
 // are one emitted field, since canon rewrites an inline annotation but not a
 // declared type's stored entry. Field position only, and string bases are excluded (double-gated by `structFieldCodesEq`).
 function repCanonFieldTy(ty: i32): i32 {
@@ -598,7 +580,7 @@ function repFieldLitAsSet(ty: i32): i32[] {
   return out
 }
 
-// Which equivalence a rep key renders: `canon` structural; `elem` the ref-list element key; `mv`
+// Which equivalence a rep id keys: `canon` structural; `elem` the ref-list element key; `mv`
 // the map-value key; `row` a struct row's identity, a closure keyed as one cell; `store` is
 // `canon` but keyed by storage. Every key but `canon` keys a tagged set's function as its stored
 // `i32` id (`repKeyStoresTaggedFn`), so storage keys agree at every depth.
@@ -653,8 +635,6 @@ function repKeyStoresTaggedFn(mode: RepKeyMode): boolean {
     }
   }
 }
-
-export function repCanonKey(ty: i32): string { return repKeyOf(ty, "canon") }
 
 // The back-edge depth at which a walk with `stack` folds `ty`, or 0: the nearest entry that is
 // `ty` or that `ty` unrolls, so a recursive type and each unrolling of it key as one tree.
@@ -771,81 +751,6 @@ function rcKids(ty: i32): i32 {
   return r
 }
 
-// The one entry every key render recurses through. Each mode owns its cycle stack, and
-// `canon` and `elem` a depth-0 memo: a back-edge is a function of the caller's depth, so only
-// a top-of-recursion answer is banked. A render past any sane size collapses to a sentinel
-// naming its structural id, so two arena copies of one deep type still share a key.
-function repKeyOf(ty: i32, mode: RepKeyMode): string {
-  if ty < 0 { return "!" }
-  const stack = repKeyStackOf(mode)
-  const fd = repFoldDepth(stack, ty)
-  if fd > 0 { return "#" + i32ToStr(fd) }
-  const top = stack.length == 0
-  if top {
-    const hit = repKeyMemoGet(ty, mode)
-    if hit != "" { return hit }
-  }
-  stack.push(ty)
-  let s = repKeyGo(ty, mode)
-  stack.pop()
-  if s.length > 262144 { s = "@big:" + i32ToStr(hcBigInner(repIdOf(ty, mode))) }
-  // The walk only reads the arena and the slot cache, so the generation the read synced
-  // still holds and the write cannot stamp a stale key.
-  if top { repKeyMemoPut(ty, mode, s) }
-  return s
-}
-
-function repKeyStackOf(mode: RepKeyMode): i32[] {
-  match mode {
-    "canon" | "store" => {
-      return repKeyStack
-    }
-    "elem" => {
-      return repElemKeyStack
-    }
-    "mv" => {
-      return repMvKeyStack
-    }
-    "row" => {
-      return repRowKeyStack
-    }
-  }
-}
-
-// The depth-0 memo's key for `ty` under `mode`, `""` for a miss; `mv` keeps no memo.
-function repKeyMemoGet(ty: i32, mode: RepKeyMode): string {
-  match mode {
-    "canon" => {
-      repKeyMemoSync()
-      if ty < repKeyMemo.length { return repKeyMemo[ty] }
-      return ""
-    }
-    "elem" => {
-      repElemMemoSync()
-      if ty < repElemMemo.length { return repElemMemo[ty] }
-      return ""
-    }
-    "mv" | "row" | "store" => {
-      return ""
-    }
-  }
-}
-
-function repKeyMemoPut(ty: i32, mode: RepKeyMode, s: string) {
-  match mode {
-    "canon" => {
-      while repKeyMemo.length <= ty { repKeyMemo.push("") }
-      repKeyMemo[ty] = s
-    }
-    "elem" => {
-      while repElemMemo.length <= ty { repElemMemo.push("") }
-      repElemMemo[ty] = s
-    }
-    "mv" | "row" | "store" => {}
-  }
-  return 0
-}
-
 // The base of a union every member of which is an integer literal of that one base, else -1.
 // Such a union is stored as its base, so a field of it shares the base's element row.
 // The type a map's value keys by: under the canon key a union of one base's integer literals is
@@ -879,100 +784,6 @@ function oneIntLitBaseOf(ms: i32[]): i32 {
     b = mb
   }
   return b
-}
-
-function repKeyGo(ty: i32, mode: RepKeyMode): string {
-  const t = tyAt(ty)
-  // Exhaustive over `Ty` and deliberately `_`-less: a 12th arena variant breaks the
-  // self-compile here instead of silently taking the index sentinel, which never
-  // merges and so never dedups two spellings of one type. Deliberate leaves are spelled as empty arms carrying their reason.
-  match t {
-    TyPrim => {
-      return t.primName
-    }
-    TyObj => {
-      // `canon` and `mv` expand every struct, since same-shape records are one type; the
-      // elem key names a declared struct by its slot (`structural-twin-reflist-dedup.vl`).
-      const canon = repKeyIsCanon(mode)
-      if !canon && mode != "mv" {
-        const ds = repSlotOfElemTy(ty, mode)
-        if ds >= 0 { return "S" + i32ToStr(ds) }
-      }
-      // The row key spells the fields in layout order (`fieldNameOrder`), and a nullable record
-      // field as its record, since both store a `ref null` to one row.
-      const ord = if mode == "row" { fieldNameOrder(t.objFieldNames) } else { repIdentityOrder(t.objFieldNames.length) }
-      let s = "{"
-      let i = 0
-      while i < ord.length {
-        const fk = repObjFieldKey(t.objFieldTypes[ord[i]], mode)
-        s = s + t.objFieldNames[ord[i]] + ":" + fk + ","
-        i = i + 1
-      }
-      return s + "}"
-    }
-    TyArray => {
-      if repKeyFoldsLeafList(mode) {
-        // A top-level i32-backed leaf array (`i32[]`, `boolean[]`, litunion `K[]`, `(boolean
-        // | null)[]`) shares the i32-list wrapper, and a string-backed one (`string[]`,
-        // `(string | null)[]`) the string-list wrapper. A top-level-nullable list carries its
-        // `| null` outside and is not this arm.
-        if tyIsI32LeafElem(tyElemOf(t)) { return "$rlI32L" }
-        if tyIsStrLeafElem(tyElemOf(t)) { return "$rlStrL" }
-      }
-      return repKeyOf(tyElemOf(t), mode) + "[]"
-    }
-    TyNullable => {
-      return repKeyOf(t.nInner, mode) + "?"
-    }
-    TyUnion => {
-      const lb = if mode == "elem" || mode == "mv" { oneIntLitBaseOf(t.uMembers) } else { -1 }
-      if lb >= 0 { return repKeyOf(lb, mode) }
-      return repKeyUnion(t.uMembers, mode)
-    }
-    TyFunc => {
-      if mode == "row" { return "=>" }
-      let s = "("
-      let i = 0
-      while i < t.fnParamTypes.length {
-        if i > 0 { s = s + "," }
-        s = s + repKeyOf(t.fnParamTypes[i], mode)
-        i = i + 1
-      }
-      return s + ")=>" + repKeyOf(t.fnRet, mode)
-    }
-    TyMap => {
-      let s = "M"
-      // Under the canon and mv keys a Set is its `{[K]: boolean}` map: both name the Set by that
-      // map, so a row or slot typed from the name must find the rep of the Set it holds.
-      if t.mSet == 1 && !repKeyFoldsSet(mode) { s = "Se" }
-      return s
-        + "["
-        + repKeyOf(tyKeyOf(t), mode)
-        + ":"
-        + repKeyOf(repMapValTy(tyValOf(t), mode), mode)
-        + "]"
-    }
-    TyNeg => {
-      return "!" + repKeyOf(t.negTy, mode)
-    }
-    TyVar => {
-      // A generic type PARAMETER: no structural render exists before the
-      // monomorphizer substitutes it, so it takes the index sentinel below.
-    }
-    TyLit => {
-      // Under `canon` a bare literal type keys as its base scalar, the rep the field
-      // actually emits (guarded by `structFieldCodesEq`). The slot keys give it no row of its
-      // own: the softening applies only to a litunion MEMBER.
-      if repKeyIsCanon(mode) { return repKeyOf(litBaseTy(t), mode) }
-    }
-    TyErr => {
-      // The error/unknown hole — assignable both ways, so any structural render
-      // would claim an equivalence it does not have; the index sentinel below.
-    }
-  }
-  // The empty arms land here: keyed by arena index, unique per index, so this can only
-  // decline a merge (the loud direction), never invent one.
-  return "@" + i32ToStr(ty)
 }
 
 // Whether union member `m` is a literal: a litunion, or a bare `TyLit`.
@@ -1038,103 +849,23 @@ function repUnionIsOneType(mems: i32[]): boolean {
   return !(tyAt(mems[0]) is TyLit)
 }
 
-// The union arm: without the mix-widening a declared and an inline spelling of one union
-// keyed differently and mismatched at the call boundary. A pure litunion keeps its atom-i32
-// render, guarded by `structFieldCodesEq`.
-function repKeyUnion(mems: i32[], mode: RepKeyMode): string {
-  if repUnionIsOneType(mems) { return repKeyOf(mems[0], mode) }
-  const mixed = repUnionIsMixed(mems)
-  const parts: string[] = []
-  let s = "("
-  let emitted = 0
-  let sawWideStr = false
-  let i = 0
-  while i < mems.length {
-    let r = repKeyOf(mems[i], repUnionMemberMode(mems[i], mode))
-    let skip = false
-    if mixed {
-      if repMemberIsLit(mems[i]) { r = "string" }
-      if r == "string" {
-        if sawWideStr { skip = true }
-        sawWideStr = true
-      }
-    }
-    if !skip { parts.push(r) }
-    i = i + 1
-  }
-  // The row key names a member set in one order: a union field is a box whatever its spelling
-  // lists first.
-  const ord = if mode == "row" { fieldNameOrder(parts) } else { repIdentityOrder(parts.length) }
-  for k in ord {
-    if emitted > 0 { s = s + "|" }
-    s = s + parts[k]
-    emitted = emitted + 1
-  }
-  return s + ")"
-}
+// The identity a struct row keys its field of type `ft` by.
+export function repRowFieldId(ft: i32): i32 { return hcFieldId(ft, "row") }
 
-// The key a record spells its field of type `ft` with under `mode`.
-function repObjFieldKey(ft0: i32, mode: RepKeyMode): string {
-  const canon = repKeyIsCanon(mode)
-  let ft = ft0
-  if canon { ft = repCanonFieldTy(ft) }
-  if mode == "row" { ft = repRowRecordOf(ft) }
+// The identity a record keys its field of type `ft0` by under `mode`.
+function hcFieldId(ft0: i32, mode: RepKeyMode): i32 {
+  const ft = hcRowFieldTy(repCanonFieldTy(ft0), mode)
   const asSet = repFieldLitAsSet(ft)
-  if canon && asSet.length > 0 { return repKeyUnion(asSet, mode) }
-  return repKeyOf(ft, mode)
+  const fm = hcRowFieldMode(ft, mode)
+  return if asSet.length > 0 { hcUnionId(asSet, fm) } else { repIdOf(ft, fm) }
 }
 
-// The row key of a record field of type `ft`, as the row key spells it inside its record.
-export function repRowFieldKey(ft: i32): string {
-  return repObjFieldKey(ft, "row")
-}
-
-// The positions `0..n` in order.
-function repIdentityOrder(n: i32): i32[] {
-  const out: i32[] = []
-  let i = 0
-  while i < n {
-    out.push(i)
-    i = i + 1
-  }
-  return out
-}
-
-// A nullable record type's record, else `ty` itself.
-function repRowRecordOf(ty: i32): i32 {
-  if ty < 0 || ty >= T.tys.length { return ty }
-  const t = tyAt(ty)
-  if t is TyNullable {
-    if t.nInner >= 0 && t.nInner < T.tys.length && tyAt(t.nInner) is TyObj {
-      return t.nInner
-    }
-  }
-  return ty
-}
-
-// repElemKey — the ref-list element rep key (destringify D2): a canonical key for an
-// element's representation (its WasmGC wrapper-equivalence class), not its type —
-// equal iff two elements ride one wrapper heap type. Unlike `repCanonKey`, it folds
-// `i32[]`/`boolean[]`/litunion `K[]` to one token (they share a backing) and keeps a declared struct nominal, expanding only an inline shape.
-export function repElemKey(ty: i32): string { return repKeyOf(ty, "elem") }
-
-// Cycle guard (de Bruijn back-edges), mirroring `repKeyStack` — a recursive type
-// reaches `repElemKey` through a declared struct (keyed nominally, which already
-// bottoms out) or, defensively, a union/map that could self-refer.
-const repElemKeyStack: i32[] = []
-
-// The `repElemKey` memo, `repKeyMemo`'s twin with one more generation to compare:
-// this key's `TyObj` arm also asks `repSlotOfTyDecl`, so it syncs on the triple
-// `repSlotCacheSync` compares (`tyEmitEpoch`, `cUserTypesVer`, `sNames.length`). Top of
-// recursion only: a de Bruijn back-edge is a function of the caller's depth, not of `ty`, so an inner answer is never banked.
-let repElemMemo: string[] = []
 const repElemGenKey = memoKeyNew(3)
 
 function repElemMemoSync() {
   if memoMoved3(repElemGenKey, tyEmitEpoch, cUserTypesVer, sNames.length) {
-    repElemMemo = []
-    hcElemMemo = [] // the identity twin's memo, on the same generation
-    hcMvMemo = [] // the map-value twin's, on that same generation for the same reason
+    hcElemMemo = []
+    hcMvMemo = []
   }
   return 0
 }
@@ -1213,16 +944,6 @@ export function repElemTyOfName(name: string): i32 {
   return resolveAnnot(name, repNoTyparams)
 }
 
-// repMvValKey — the map-value slot rep key: canonical for a `{[string]: V}` value
-// type's mv-table slot identity, equal iff two spellings intern one `mvValName` row.
-// Unlike `repElemKey` it does not fold shared-wrapper leaf lists (each interns its
-// own row); unlike `repCanonKey` it keeps a declared struct nominal, not expanded. A finer key only declines a resolve, never hands back another row's.
-export function repMvValKey(ty: i32): string { return repKeyOf(ty, "mv") }
-
-// Cycle guard (de Bruijn back-edges), mirroring `repElemKeyStack`.
-const repMvKeyStack: i32[] = []
-const repRowKeyStack: i32[] = []
-
 // Record `ty`, the arena type of the map value name just pushed onto `mvValName`, padded
 // with -1 so a site that skips this self-heals to uncovered.
 export function recordMvValTyIx(ty: i32) {
@@ -1259,10 +980,7 @@ export function mapShapeKeyInt(sh: i32): boolean {
 // declared union arm and one over its exact layout twin never merge. `MV_ARM_NOHINT` matches any parity, -1 only a non-arm slot, `>= 0` only that arm's.
 export function mvSlotOfTyKArm(ty: i32, keyK: i32, armHint: i32): i32 {
   if ty < 0 { return -1 }
-  // The interned id, not a rebuilt spelling: comparing arena indices as raw ints
-  // avoids re-rendering a full structural string and re-running `repMvValKey` for
-  // every occupied row on every query. The id form is the same move `repCanonKey` ->
-  // `repCanonId` made; a repeat is now an i32 compare, riding `repElemMemo`'s depth-0 generation triple.
+  // The interned id, never a spelling: a repeat is one i32 compare off the depth-0 memo.
   const k = repMvValId(ty)
   let i = 0
   while i < mvValTyIx.length {
@@ -1411,7 +1129,7 @@ function repSlotCacheSync() {
     }
     si = si + 1
   }
-  // Recorded after the build: `repKeyGo`'s walk only reads the arena, so the
+  // Recorded after the build: the identity walk only reads the arena, so the
   // generations compared at entry still hold for everything just recorded.
   memoMoved3(repSlotCacheGenKey, tyEmitEpoch, cUserTypesVer, sNames.length)
   return 0
@@ -1489,10 +1207,8 @@ export function repSlotOfTy(ty: i32): i32 {
   return fst
 }
 
-// Structural identity, hash-consed — the rep key without a spelling. `repCanonKey`/
-// `repElemKey` render a string used only for equality; these intern `(tag, args...)`
-// directly and return an index, so two structurally-equal types get the same i32
-// with no spelling composed. The recursion mirrors the string builders arm for arm, since the partition must be identical, not merely similar.
+// Structural identity, hash-consed: each type interns as `(tag, args...)`, so two
+// structurally-equal types get the same i32 with no spelling composed.
 const HC_ERRTY = 0 // the `ty < 0` key, `"!"`
 const HC_PRIM = 1
 const HC_OBJ = 2
@@ -1540,12 +1256,6 @@ function hcDigits(n: i32): i32 {
   return 1 + hcDigits(n / 10)
 }
 
-// The structural id an `HC_BIG` id caps, or `i` itself for any other id.
-function hcBigInner(i: i32): i32 {
-  if internTag(i) != HC_BIG { return i }
-  return internArg(i, 0)
-}
-
 const hcNoArgs: i32[] = []
 
 // The `"name:<nm>"` key — a NAME-derived identity, not a structural one, minted where a
@@ -1572,10 +1282,9 @@ function hcPrimId(name: string): i32 {
   return internId(HC_PRIM, a, name.length)
 }
 
-// The identity twins of the three rep keys: one interned id per key, each mode with its own
-// cycle stack and depth-0 memo, exactly as `repKeyOf` keeps them. `canon`'s memo rides
-// `repKeyMemo`'s generation; `elem`'s and `mv`'s ride `repElemMemo`'s triple, since both walks
-// read `repSlotOfTyDecl`, which is sid-keyed and reset inside the module-parse loop.
+// One interned id per type and mode, each mode with its own cycle stack and depth-0 memo.
+// `canon`'s, `row`'s and `store`'s memos ride `repKeyMemoSync`'s generation; `elem`'s and `mv`'s
+// ride `repElemMemoSync`'s triple, since both walks read `repSlotOfTyDecl`, which is sid-keyed and reset inside the module-parse loop.
 let hcCanonMemo: i32[] = []
 const hcCanonStack: i32[] = []
 let hcElemMemo: i32[] = []
@@ -1665,12 +1374,6 @@ function repSoleMemberOf(ty: i32): i32 {
 // its answer is banked for interior asks too, which keeps a shared inner type to one walk.
 let hcImpure = 0
 
-// A memo cell's id whatever its purity: `-2 - id` banks a top-level-only answer, -1 a miss.
-function hcMemoIdOf(v: i32): i32 {
-  if v < -1 { return -2 - v }
-  return v
-}
-
 function hcStackOf(mode: RepKeyMode): i32[] {
   match mode {
     "canon" => {
@@ -1749,9 +1452,8 @@ function hcMemoPut(ty: i32, mode: RepKeyMode, r: i32) {
   return 0
 }
 
-// The identity walk, arm for arm the id of `repKeyGo`'s string, with two deliberate
-// differences: a union's members, and under `canon` an object's fields, are sorted; and
-// a storage key folds a tagged set's function to `i32`, which the string does not.
+// The identity walk. A union's members, and under `canon` an object's fields, are sorted, and a
+// storage key folds a tagged set's function to `i32`.
 function repIdGo(ty: i32, mode: RepKeyMode): i32 {
   const t = tyAt(ty)
   match t {
@@ -1849,7 +1551,7 @@ function repIdGo(ty: i32, mode: RepKeyMode): i32 {
       a.push(vc)
       let head = 1
       let tag = HC_MAP
-      // The canon and mv ids keep a Set with its boolean-valued map twin, as `repKeyGo` does.
+      // The canon and mv ids keep a Set with its boolean-valued map twin.
       if t.mSet == 1 && !repKeyFoldsSet(mode) {
         head = 2
         tag = HC_SET
@@ -1864,7 +1566,7 @@ function repIdGo(ty: i32, mode: RepKeyMode): i32 {
     }
     TyVar => {}
     TyLit => {
-      // `repKeyGo`'s literal arm: under `canon` a bare literal keys as its base scalar.
+      // Under `canon` a bare literal keys as its base scalar.
       if repKeyIsCanon(mode) { return repIdOf(litBaseTy(t), mode) }
     }
     TyErr => {}
@@ -1932,11 +1634,8 @@ function hcCanonObjIdWith(
   let i = 0
   while i < sortedIx.length {
     const fx = sortedIx[i]
-    const ft = hcRowFieldTy(repCanonFieldTy(t.objFieldTypes[fx]), mode)
-    const asSet = repFieldLitAsSet(ft)
-    const fm = hcRowFieldMode(ft, mode)
     const o = ovr[t.objFieldNames[fx]] ?? ""
-    const c = if o == "string" { hcPrimId("string") } else if o != "" { hcNameId(o) } else if asSet.length > 0 { hcUnionId(asSet, fm) } else { repIdOf(ft, fm) }
+    const c = if o == "string" { hcPrimId("string") } else if o != "" { hcNameId(o) } else { hcFieldId(t.objFieldTypes[fx], mode) }
     a.push(sortedSid[i])
     a.push(c)
     len = len + t.objFieldNames[fx].length + 1 + internLen(c) + 1
@@ -2031,7 +1730,7 @@ function hcRowFieldMode(ft: i32, mode: RepKeyMode): RepKeyMode {
   return mode
 }
 
-// The union arm of the identity walk: `repKeyUnion`'s mix-widening, over ids. A member that
+// The union arm of the identity walk, a mixed union's literals widened to `string`. A member that
 // is itself a non-literal union contributes its members and a nullable one its inner and a
 // `null`, so a union holding an alias union keys as its flat member set does, and a set
 // holding `null` keys as the nullable of the rest, as the nullable arm does.
@@ -2119,7 +1818,7 @@ function hcUnionFlatInto(mems: i32[], out: i32[]): boolean {
 // Structural heap-type dedup (roadmap Next#1, slot layer): the canonical structural
 // key for struct slot `si`, or "" when it does not participate. A declared struct
 // keys on its memoized arena index; an inline-shape slot resolves its annotation
-// spelling through the checker's grammar. Keys via `repCanonKey`: identical slots render the same key, distinct ones never collide, and anything else stays "" and unmerged.
+// spelling through the checker's grammar. Keys via `repCanonId`: identical slots have one id, distinct ones never collide, and anything else stays "" and unmerged.
 const repNoTyparams: string[] = []
 
 // The arena type index a struct-row name denotes, or -1 — the resolution
@@ -3289,11 +2988,6 @@ export function fieldCodeOfRep(d: RepDesc): i32 {
   }
 }
 
-// Whether row type `ty` is minted at a hole or a type variable, whose rep does not see the instance.
-export function repRowAtTyVar(ty: i32): boolean {
-  return ty >= 0 && tyHasTyVar(ty)
-}
-
 // Whether row type `ty` may hold a function at any depth, whose storage its rep does not see.
 export function repRowHoldsFn(ty: i32): boolean { return fcMayHoldFn(ty) }
 
@@ -3836,7 +3530,6 @@ export function buildStructTwins() {
           rep = j
           j = i // stop at the first (smallest) twin
         } else {
-          structHeapKeyDeclined(j, i)
           j = next[j]
         }
       }
@@ -3844,36 +3537,6 @@ export function buildStructTwins() {
     sTwin.push(rep)
     i = i + 1
   }
-}
-
-// Under the rep shadow, fails on struct rows `a` and `b` that share a heap key but store
-// different layouts outside the kept classes: a function field's storage, or a hole or generic
-// instance. Such a pair would be one rep-keyed heap type of two layouts.
-function structHeapKeyDeclined(a: i32, b: i32) {
-  if !repShadowOn { return 0 }
-  if repRowsFnFieldDiffer(a, b) { return 0 }
-  const ta = if a >= 0 && a < sTyIx.length { sTyIx[a] } else { -1 }
-  const tb = if b >= 0 && b < sTyIx.length { sTyIx[b] } else { -1 }
-  if repRowAtTyVar(ta) || repRowAtTyVar(tb) { return 0 }
-  if repRowHoldsFn(ta) || repRowHoldsFn(tb) { return 0 }
-  return emitFail(
-    "emitProgram: two struct rows of one heap key store different layouts outside the kept classes",
-  )
-}
-
-// Whether struct rows `a` and `b` differ at a field one of them stores as a closure.
-export function repRowsFnFieldDiffer(a: i32, b: i32): boolean {
-  if sFieldCount[a] != sFieldCount[b] { return false }
-  let fi = 0
-  while fi < sFieldCount[a] {
-    const ca = fieldCodeIn(sFieldStoreTy, sFieldStart[a] + fi, "fnFieldDiffer")
-    const cb = fieldCodeIn(sFieldStoreTy, sFieldStart[b] + fi, "fnFieldDiffer")
-    const fa = ca == FC_CLOSURE || ca == FC_NUL_CLOSURE
-    const fb = cb == FC_CLOSURE || cb == FC_NUL_CLOSURE
-    if ca != cb && (fa || fb) { return true }
-    fi = fi + 1
-  }
-  return false
 }
 
 // `buildStructTwins`' answer for one row `i` minted after it ran: the smallest earlier row with
@@ -4541,21 +4204,7 @@ function repNulObjKind(objTy: i32): VKind {
 // declared struct with its own row, match by index alone.
 export function repTyIsVariant(ty: i32): boolean {
   if tyIxIsVariantMember(ty) { return true }
-  const v = repVariantShapeHas(ty, 5)
-  if repShadowOn { repArmSourceNote(ty, v) }
-  return v
-}
-
-// The arm-source probe, armed with the shadow: each record type the emitter's variant rows hold
-// as an arm (bit 2) that no checker or elaboration fact does.
-let repArmNoted: {[i32]: boolean} = Map()
-
-function repArmSourceNote(ty: i32, v: boolean) {
-  if repArmNoted[ty] ?? false { return 0 }
-  repArmNoted[ty] = true
-  if v { return rtCountAdd("arm/checker", 1) }
-  if repVariantShapeHas(ty, 2) { rtCountAdd("arm/emitOnly", 1) }
-  return 0
+  return repVariantShapeHas(ty, 5)
 }
 
 // Whether record type `ty` has the shape of an arm the variant table holds, and no declared
@@ -4663,7 +4312,7 @@ export function repDeclRowsPending(tys: i32[]) {
   rvsDeclPending = Map()
   for t in tys { rvsDeclPending[t] = true }
   rvsAnsGen = rvsAnsGen + 1
-  return if rtDeclMoved() { repTreeDrop("declRows") }
+  return if rtDeclMoved() { repTreeDrop() }
 }
 
 // Canonical shape id → source bits of the registered variant members, extended in place as
@@ -4734,7 +4383,7 @@ function rvsSync() {
     // The tree reads bits 1 and 4 alone; only the checker's member list shrinking removes one.
     if memberShrank {
       rvsTreeBits = Map()
-      repTreeDrop("variants")
+      repTreeDrop()
     }
   }
   while rvsChkUpTo < cVariantMemberTyIxs.length {
@@ -4771,7 +4420,7 @@ function rvsAdd(ty: i32, bit: i32): i32 {
     const tb = rvsTreeBits[c] ?? 0
     if (tb | bit) != tb {
       rvsTreeBits[c] = tb | bit
-      repTreeDrop("variantBit" + i32ToStr(bit))
+      repTreeDrop()
     }
   }
   return c
@@ -5048,7 +4697,6 @@ export function repReset() {
   rfIdxReset()
   rfIdxEpoch = -1
   canonRepUnready()
-  rtCountReset()
   rofMemo = Map()
   rofGen = -1
   rvsTreeBits = Map()
@@ -5062,7 +4710,6 @@ export function repReset() {
   // The canonical-key memo + slot cache (above) are also arena-index-keyed —
   // drop them per program too. (Their generation stamps already catch this via
   // `initChecker`'s epoch advance; this keeps the reset story in one place.)
-  repKeyMemo = []
   repKeyMemoEpoch = -1
   repSlotRepEpoch = -1
   rcMemo = []
@@ -5073,7 +4720,7 @@ export function repReset() {
   memoKeyClear(repSlotCacheGenKey)
   // The recursive rep TREE (below) is arena-index-keyed too — force its next
   // `rtSync` to rebuild from scratch.
-  repTreeDrop("reset")
+  repTreeDrop()
   return 0
 }
 
@@ -5259,99 +4906,17 @@ let rtByKey: i32[] = []
 // Ids for the strings a key holds: field names and `unsup` reasons.
 let rtStrIds: {[string]: i32} = Map()
 let rtStrN = 0
-let rtWalkGen: i32[] = [] // per-node visit stamps (`repTreeUnsupReason`)
-let rtWalkN = 0
-// The generations `rtSync` last built at; plain stamps, as `repKeyMemo`'s comment says.
+// The generations `rtSync` last built at; plain stamps, as `repKeyMemoEpoch` is.
 let rtEpoch = -1
 let rtGen = 0
 let rtUserVer = -1
 
-// Invalidate the tree, naming why for the rebuild counter: the next `rtSync` rebuilds.
-function repTreeDrop(cause: string) {
+// Invalidate the tree: the next `rtSync` rebuilds.
+function repTreeDrop() {
   rtDeclSeen = Map()
   rtEpoch = -1
   rtUserVer = -1
-  rtDropCause = cause
   return 0
-}
-
-// The rebuild counter, armed with the shadow: per (emit phase, cause) bucket, the count of
-// whole-tree rebuilds and the nodes they allocate. A cause is the first axis that moved since
-// the previous build (`tyEmitEpoch`, then `cUserTypesVer`), else the drop's own.
-let rtDropCause = "first"
-let rtBuiltAny = false
-let rtBuiltEpoch = -1
-let rtBuiltUserVer = -1
-let rtCountKeys: string[] = []
-let rtCountN: i32[] = []
-let rtCountIx: {[string]: i32} = Map()
-let rtNodesKey = ""
-let rtNodesCur = 0
-
-function rtCountAdd(k: string, n: i32) {
-  if n <= 0 { return 0 }
-  const i = rtCountIx[k] ?? -1
-  if i >= 0 {
-    rtCountN[i] = rtCountN[i] + n
-    return 0
-  }
-  rtCountIx[k] = rtCountKeys.length
-  rtCountKeys.push(k)
-  rtCountN.push(n)
-  return 0
-}
-
-// Closes the running build's node tally under its own bucket.
-function rtNodesClose() {
-  if rtNodesKey != "" { rtCountAdd("rtNodes/" + rtNodesKey, rtNodesCur) }
-  rtNodesCur = 0
-  return 0
-}
-
-// Records one whole-tree rebuild, called by `rtSync` just before it clears the columns.
-function rtRebuildNote() {
-  let cause = rtDropCause
-  if !rtBuiltAny { cause = "first" }
-  else if tyEmitEpoch != rtBuiltEpoch { cause = "tyEmitEpoch" }
-  else if cUserTypesVer != rtBuiltUserVer { cause = "cUserTypesVer" }
-  rtNodesClose()
-  rtNodesKey = emitPhase + "/" + cause
-  rtCountAdd("rtRebuild/" + rtNodesKey, 1)
-  rtBuiltAny = true
-  rtBuiltEpoch = tyEmitEpoch
-  rtBuiltUserVer = cUserTypesVer
-  return 0
-}
-
-// Forgets the previous build, at the start of each program's emit.
-function rtCountReset() {
-  repArmNoted = Map()
-  rtDropCause = "first"
-  rtBuiltAny = false
-  rtBuiltEpoch = -1
-  rtBuiltUserVer = -1
-  rtCountClear()
-}
-
-// Empties the counter, discarding what it holds.
-function rtCountClear() {
-  rtCountKeys = []
-  rtCountN = []
-  rtCountIx = Map()
-  rtNodesKey = ""
-  rtNodesCur = 0
-  return 0
-}
-
-// Moves the counter into the shadow's reason buckets, after `repShadowSweep` reset them.
-function rtCountFlush() {
-  rtNodesClose()
-  let i = 0
-  while i < rtCountKeys.length {
-    repShadowAddReason(rtCountKeys[i], rtCountN[i])
-    i = i + 1
-  }
-  rtCountClear()
 }
 
 // Lifetime: generation-stamped on the checker axes of the flat layer's memos
@@ -5368,7 +4933,6 @@ function rtSync() {
     return 0
   }
   rtUnRows = unMemTyStart.length
-  if repShadowOn { rtRebuildNote() }
   canonRepDirty()
   rtNode = []
   rtTy = []
@@ -5384,8 +4948,6 @@ function rtSync() {
   rtDeclSeen = Map()
   rtStrIds = Map()
   rtStrN = 0
-  rtWalkGen = []
-  rtWalkN = 0
   rtEpoch = tyEmitEpoch
   rtUserVer = cUserTypesVer
   rtGen = rtGen + 1
@@ -5406,7 +4968,6 @@ export function repNodeGen(): i32 {
 // built, so a cycle through it re-enters at its index; `rtComplete` then interns it.
 function rtAlloc(n: RepNode, ty: i32): i32 {
   const ix = rtNode.length
-  if repShadowOn { rtNodesCur = rtNodesCur + 1 }
   rtNode.push(n)
   rtTy.push(ty)
   rtShared.push(ty < 0)
@@ -6026,7 +5587,7 @@ export function rowFieldAsksReset() {
 // while no lowered code reads a node.
 export function rowFieldReLaid() {
   rowFieldAskClear()
-  return repTreeDrop("relay")
+  return repTreeDrop()
 }
 
 function rowFieldAskClear() {
@@ -6179,9 +5740,7 @@ function rtMapValTy(v: i32): i32 {
   return askRecordRowTy(v)
 }
 
-// The tree's projection onto the flat `VKind` vocabulary — the fact the
-// differential harness compares against `rdKind`, and the shim Stage B consumers
-// migrate through. `null` means the tree has no flat spelling (an `unsup` node,
+// The tree's projection onto the flat `VKind` vocabulary. `null` means the tree has no flat spelling (an `unsup` node,
 // or a composition the flat alphabet cannot name yet), which `repOfTy` reports as the `null` kind.
 function repTreeVKind(ix: i32): VKind | null {
   if ix < 0 { return null }
@@ -6657,321 +6216,6 @@ function rtIsRecordJoin(ix: i32): boolean {
   const t = tyAt(ty)
   return t is TyUnion && repAllMembersObj(t.uMembers)
 }
-
-// Whether `root`'s tree contains an `unsup` node anywhere, and which policy gap,
-// as the first reason-code reached (breadth-order, deterministic). `""` means the
-// whole tree is real — the totality metric the coverage report buckets. Cycle-safe via a generation stamp per node.
-function repTreeUnsupReason(root: i32): string {
-  if root < 0 { return "hole" }
-  rtWalkN = rtWalkN + 1
-  while rtWalkGen.length < rtNode.length { rtWalkGen.push(0) }
-  const work: i32[] = []
-  work.push(root)
-  let wp = 0
-  while wp < work.length {
-    const ix = work[wp]
-    wp = wp + 1
-    if ix >= 0 && rtWalkGen[ix] != rtWalkN {
-      rtWalkGen[ix] = rtWalkN
-      const n = rtNode[ix]
-      if n is RUnsup { return n.ruReason }
-      for k in repNodeKids(ix) { work.push(k) }
-    }
-  }
-  return ""
-}
-
-// The differential shadow harness: a debug-only sweep asserting the flat arms
-// agree with the tree on every fact both can express wherever the flat side
-// claims coverage — top kind, null discipline, list-element vocabulary, `$fnsig`
-// token, struct-slot identity. The tree is the authority; a disagreement means one side is wrong. Off by default (`setRepShadow`, `$VL_REP_SHADOW`); an unarmed compile pays one boolean test.
-export let repShadowOn = false
-
-export function setRepShadow(v: i32) {
-  phaseProbeArm()
-  repShadowOn = v != 0
-  return 0
-}
-
-// Banked memo entries that do not reproduce when recomputed — see `repMemoCheck`.
-let hcMemoBad = 0
-let repShadowMsgs: string[] = []
-let repShadowTys = 0
-let repShadowReal = 0
-let repShadowReasonNames: string[] = []
-let repShadowReasonCounts: i32[] = []
-let repShadowReasonIx: {[string]: i32} = Map()
-
-// The identity↔spelling equivalence tallies. Two directions, because a partition
-// agreement needs BOTH: no two distinct spellings may share an id (a false MERGE, the
-// dangerous direction — it would fuse two layouts), and no spelling may reach two ids (a
-// false SPLIT, which only declines a merge but still means the recursions disagree).
-let hcSeenStrId: {[string]: i32} = Map()
-// Per vocabulary, since the two key builders share one hash-cons table and an id
-// reached from both is correct — `i32` is `i32` under either rendering, and the
-// arms where they genuinely differ (`HC_SLOT`, `HC_RLI32`, `HC_RLSTR`) carry their
-// own tags. Only same-vocabulary agreement is required, so only that is asserted.
-let hcSeenIdStrC: string[] = []
-let hcSeenIdStrE: string[] = []
-let hcChecked = 0
-let hcMergeBad = 0
-let hcSplitBad = 0
-let hcLenBad = 0
-
-// The memo's own oracle: every banked depth-0 answer recomputed from scratch and
-// compared, run before the sweep touches anything (the first `repElemKey` call
-// clears both id memos if the generation moved, so checking after would validate
-// a memo just rebuilt). Recomputation swaps the memo column out rather than clearing it, so a disagreement is reported and the banked column is restored either way.
-function repMemoCheck() {
-  const bankedMv = hcMvMemo
-  const bankedElem = hcElemMemo
-  hcMvMemo = []
-  hcElemMemo = []
-  let i = 0
-  while i < bankedMv.length {
-    if bankedMv[i] != -1 {
-      if repMvValId(i) != hcMemoIdOf(bankedMv[i]) {
-        hcMemoBad = hcMemoBad + 1
-        repShadowNoteRaw("hc-memo mv ty=" + i32ToStr(i))
-      }
-    }
-    i = i + 1
-  }
-  hcMvMemo = []
-  let j = 0
-  while j < bankedElem.length {
-    if bankedElem[j] != -1 {
-      if repElemId(j) != hcMemoIdOf(bankedElem[j]) {
-        hcMemoBad = hcMemoBad + 1
-        repShadowNoteRaw("hc-memo elem ty=" + i32ToStr(j))
-      }
-    }
-    j = j + 1
-  }
-  hcMvMemo = bankedMv
-  hcElemMemo = bankedElem
-  return 0
-}
-
-// The sweep — called once per program from `emitProgram` AFTER the module bytes are
-// final (the arena is complete then; monomorphization and the collect passes have
-// minted every late type). Restarts its tallies each run, so an instance that compiles
-// more than one program reports the last sweep.
-export function repShadowSweep() {
-  if !repShadowOn { return 0 }
-  // Force a fresh tree: the normal-compile tree deliberately survives slot
-  // interning (`sNames` growth is not an invalidation axis, see lifetime), so
-  // nodes built mid-emit may carry slot claims from before the table finished. The
-  // sweep's slot assertions must run over a tree built against the final table.
-  repTreeDrop("sweep")
-  repShadowMsgs = []
-  repShadowTys = 0
-  repShadowReal = 0
-  repShadowReasonNames = []
-  repShadowReasonCounts = []
-  repShadowReasonIx = Map()
-  hcSeenStrId = Map()
-  hcSeenIdStrC = []
-  hcSeenIdStrE = []
-  hcChecked = 0
-  hcMergeBad = 0
-  hcSplitBad = 0
-  hcLenBad = 0
-  hcMemoBad = 0
-  rtCountFlush()
-  // Run after the message/tally reset above (or it would discard what this reports)
-  // and before the loop below, whose first `repElemKey` call runs `repElemMemoSync`
-  // and clears both id memos if the generation moved during emit — checking after that would validate a memo just rebuilt, a tautology, not a test.
-  repMemoCheck()
-  // `T.tys.length` is re-read each pass: a slot query inside the sweep can
-  // itself memoize a new annotation spelling (`resolveAnnot`), growing the
-  // arena — those late types are swept too, and the growth terminates because
-  // the checker memoizes.
-  let ty = 0
-  while ty < T.tys.length {
-    repShadowCheckTy(ty)
-    ty = ty + 1
-  }
-  // The sweep's own rebuild is not the compile's.
-  return rtCountClear()
-}
-
-// Add `n` to a bucket in one step. `repShadowBumpReason` counts an EVENT; a probe that
-// accumulates during emit has to report a TOTAL after `repShadowSweep` has reset the table,
-// and bumping once per event would then be O(events) work at report time.
-export function repShadowAddReason(r: string, n: i32) {
-  if n <= 0 { return 0 }
-  const i = repShadowReasonIx[r] ?? -1
-  if i >= 0 {
-    repShadowReasonCounts[i] = repShadowReasonCounts[i] + n
-    return 0
-  }
-  repShadowReasonIx[r] = repShadowReasonNames.length
-  repShadowReasonNames.push(r)
-  repShadowReasonCounts.push(n)
-  return 0
-}
-
-export function repShadowBumpReason(r: string) {
-  const i = repShadowReasonIx[r] ?? -1
-  if i >= 0 {
-    repShadowReasonCounts[i] = repShadowReasonCounts[i] + 1
-    return 0
-  }
-  repShadowReasonIx[r] = repShadowReasonNames.length
-  repShadowReasonNames.push(r)
-  repShadowReasonCounts.push(1)
-  return 0
-}
-
-// The identity equivalence check: one spelling, one id, one length. `which`
-// distinguishes the two key vocabularies so a canon key and an elem key that
-// happen to render the same text are not asked to share an id — different
-// functions, and only same-vocabulary agreement is required.
-function hcCheckKey(which: string, key: string, id: i32) {
-  hcChecked = hcChecked + 1
-  // The "" sentinel below means "unset", and no key builder can answer "" — every arm
-  // emits at least one character. Stated because the sentinel would silently skip it.
-  if key == "" { return 0 }
-  if internLen(id) != key.length {
-    hcLenBad = hcLenBad + 1
-    repShadowNoteRaw(
-      "hc-len "
-        + which
-        + " key="
-        + key
-        + " len="
-        + i32ToStr(key.length)
-        + " hcLen="
-        + i32ToStr(internLen(id)),
-    )
-  }
-  const tagged = which + "|" + key
-  const prev = hcSeenStrId[tagged] ?? -1
-  if prev < 0 {
-    hcSeenStrId[tagged] = id
-  } else if prev != id {
-    // One spelling, two ids — a false SPLIT.
-    hcSplitBad = hcSplitBad + 1
-    repShadowNoteRaw("hc-split " + which + " key=" + key)
-  }
-  if which == "canon" {
-    while hcSeenIdStrC.length <= id { hcSeenIdStrC.push("") }
-    if hcSeenIdStrC[id] == "" {
-      hcSeenIdStrC[id] = key
-    } else if hcSeenIdStrC[id] != key {
-      // Two spellings, one id — a false MERGE, the direction that fuses layouts.
-      hcMergeBad = hcMergeBad + 1
-      repShadowNoteRaw(
-        "hc-merge canon id="
-          + i32ToStr(id)
-          + " a="
-          + hcSeenIdStrC[id]
-          + " b="
-          + key,
-      )
-    }
-    return 0
-  }
-  while hcSeenIdStrE.length <= id { hcSeenIdStrE.push("") }
-  if hcSeenIdStrE[id] == "" {
-    hcSeenIdStrE[id] = key
-  } else if hcSeenIdStrE[id] != key {
-    hcMergeBad = hcMergeBad + 1
-    repShadowNoteRaw(
-      "hc-merge "
-        + which
-        + " id="
-        + i32ToStr(id)
-        + " a="
-        + hcSeenIdStrE[id]
-        + " b="
-        + key,
-    )
-    // `which`, not a hardcoded "elem": an mv false merge is the one direction that fuses
-    // two map-value slots into one — the invalid wasm this layer exists to prevent — and
-    // must not report as an elem merge, which would send the reader into the wrong walk.
-
-  }
-  return 0
-}
-
-function repShadowNoteRaw(msg: string) {
-  if repShadowMsgs.length < 200 { repShadowMsgs.push(msg) }
-  return 0
-}
-
-function repShadowCheckTy(ty: i32) {
-  hcCheckKey("canon", repCanonKey(ty), repCanonId(ty))
-  hcCheckKey("elem", repElemKey(ty), repElemId(ty))
-  // The map-value leg: `repMvValKey` has no functional caller now (`mvSlotOfTyKArm`
-  // compares ids), so this is where it earns its keep, as the shadow of the id that
-  // now does the real work. Leaving mv out would make it the one key with no oracle
-  // the moment it stops being load-bearing, which is exactly when drift stops being visible.
-  hcCheckKey("mv", repMvValKey(ty), repMvValId(ty))
-  const tix = repTreeOfTy(ty)
-  repShadowCheckValueBox(ty, tix)
-  repShadowTys = repShadowTys + 1
-  const reason = repTreeUnsupReason(tix)
-  if reason == "" {
-    repShadowReal = repShadowReal + 1
-  } else {
-    repShadowBumpReason(reason)
-  }
-  return 0
-}
-
-// `valueBoxOfTy`'s box decision against the tree built for `ty`: a union or nullable the tree
-// lowers as a `box` or a boxed `nul` must be the one `repBoxesTy` names, and no other.
-function repShadowCheckValueBox(ty: i32, tix: i32) {
-  const t = tyAt(ty)
-  if !(t is TyUnion) && !(t is TyNullable) { return 0 }
-  if tix < 0 { return 0 }
-  const treeBox = rtNode[tix] is RBox || rtNulDisc(tix) == 4
-  repShadowBumpReason("valueBox/checked")
-  if treeBox != repBoxesTy(ty) {
-    repShadowBumpReason("valueBox/disagree")
-    repShadowNoteRaw("value-box ty=" + i32ToStr(ty))
-  }
-  return 0
-}
-
-// The host-readable report surface (the `diagCount`/`diagMsgLen`/`diagMsgAt`
-// accessor pattern — the compiler module is instantiated with no imports, so
-// strings cross the boundary one code point at a time).
-export function repShadowCount() { return repShadowMsgs.length }
-
-export function repShadowMsgLen(i: i32) { return repShadowMsgs[i].length }
-
-export function repShadowMsgAt(i: i32, j: i32) { return repShadowMsgs[i][j] }
-
-// Coverage tallies: 0 = arena types swept · 1 = fully-real trees (no `unsup`
-// node anywhere). The difference is bucketed by `repShadowReason*` below.
-export function repShadowStat(k: i32): i32 {
-  if k == 0 { return repShadowTys }
-  if k == 1 { return repShadowReal }
-  // The identity↔spelling equivalence tallies (the rep-column rewrite's proof).
-  if k == 2 { return hcChecked }
-  if k == 3 { return hcMergeBad }
-  if k == 4 { return hcSplitBad }
-  if k == 5 { return hcLenBad }
-  // The MEMO's tally, distinct from the three walk tallies above it: those compare a walk
-  // against its string twin, this one compares a BANKED answer against a recomputation.
-  if k == 6 { return hcMemoBad }
-  return 0
-}
-
-export function repShadowReasonCount() { return repShadowReasonNames.length }
-
-export function repShadowReasonLen(i: i32) {
-  return repShadowReasonNames[i].length
-}
-
-export function repShadowReasonAt(i: i32, j: i32) {
-  return repShadowReasonNames[i][j]
-}
-
-export function repShadowReasonN(i: i32) { return repShadowReasonCounts[i] }
 
 // Whether a union member other than a function still holds a type parameter: such a union has
 // no box tag until it is bound, while a function member is the closure whatever its parameter.
