@@ -1,0 +1,105 @@
+# Lists and records in the core (`core-containers`)
+
+[Architecture](../README.md) › [`core`](README.md) › `core-containers`
+
+**Status:** partial. Lists, small-integer lists and records of one module: literals, spreads, `+`, rest
+parameters, reads, writes, `push`, `pop`, `get`, `slice`, `clear` and `===`. Every other operation is
+refused by name.
+
+**Invariant.** Every element or field that a program puts a value in is logged with the value's type:
+a value by `intoSlot`, and a list copied whole by one write of its element type. The walk never sees
+how anything is stored, and no refusal depends on it.
+
+## Interface
+
+- `compiler/core/lists.vl`: `intoSlot` and `intoPart` put a value in a slot. `slotOf`, `readOf`,
+  `elementAt` and `inside` answer what is stored and what a read gives. `builtAt` names the type that a
+  literal is built at.
+- `compiler/core/build_lists.vl`: `listLiteral`, `partsOf` and `builtOf` make lists;
+  `compiler/core/list_methods.vl:listMethod` is a method call on one.
+- `compiler/core/records.vl:recordLiteral` makes a record.
+- `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
+- `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
+- `compiler/core/values.vl:Maybe` is a read that may find nothing.
+
+## How it works
+
+**Into a slot.** `compiler/core/lists.vl:intoSlot` takes each value that a literal, an assignment or
+a `push` puts in a list or a record. It delivers the value, which is where a mistake is reported, at
+the value's own node, and logs the put (`compiler/core/storage.vl:putInto`). What a list stores
+(`slotOf`) and what reading it gives (`readOf`) are two questions: a `u8[]` stores a byte and gives
+an `i32`, and a `K[]` stores a `K` and gives "a `K`, or any narrower value put there".
+
+**What a place knows, and what a value is.** After `const k: K = w`, `k.x` reads the record `w`
+itself, whose type may have more fields than `K`. The view keeps both types: the one its place knows
+says which fields the text may name, and its own says where they are. A `let`, a written result or a
+parameter that is assigned has the one record's type while it only ever holds that record, and "what
+a slot of `K` gives" once two meet (`compiler/core/values.vl:oneOf`).
+
+**Writes.** `compiler/core/lists.vl:intoPart` judges a write to a part.
+
+- Where the receiver is known to be one record or list, its own type decides: a part that it stores
+  at a narrower type takes only a value of that very type.
+- Where the receiver came out of a slot, other values may be in slots of that type. The walk logs the
+  write (`Instance.writes`), and `compiler/core/writes.vl:brokenWrites` asks `brokenBy` about each once
+  all logs are closed.
+
+**Several layouts.** A slot that is given records of several types is one plain reference. After the
+walk, `compiler/core/unit.vl` finds every read, write, index, length and `push` on such a value and
+turns it into a call of a function made for that type and that part (`compiler/core/parts.vl`). The
+function tests which layout it was given. A new layout changes these functions, and the code that
+calls them stays as it is. Where a record goes from its own storage to such a slot, the same
+reference changes its rep, and `compiler/core/retag.vl` writes that step out.
+
+**Order.** A literal's fields are computed as written and stored in the type's order, so values that a
+later field could change wait in variables. `xs[i] = e` computes `xs`, `i` and `e`, then checks the
+index and stores. `xs[i] op= e` computes the place once.
+
+**Lists that start empty.** The element type of `[]` is a name of its own that stands for nothing yet
+(`compiler/core/opens.vl`), and it goes wherever the list goes. A use gives the name a type
+(`compiler/core/opens.vl:rise`), and the function is walked again with it, so every error comes from the
+last walk alone. A type only rises, in this order: what a `readonly` place says, a number written out,
+another value written to it, a place that the whole list goes to. Two names that meet are one from
+then on. A call tells its caller what it did with the names in its arguments
+(`compiler/core/opens.vl:toldBy`).
+
+**Literals at a wider type.** A value that only the expression at hand holds carries `Made`
+(`compiler/core/made.vl`): the literals and calls that made it, and its type with every number written
+out still open. Where a place refuses the value as it is, `madeAt` answers the type it can be made at,
+and the next walk makes it so. A call whose result is new asks for another instance, which makes it at
+the type asked for.
+
+**Lists out of lists.** `compiler/core/build_lists.vl` evaluates every part first and puts the list
+together after. A list stored as the new one is copied whole; any other is read element by element, and
+each element goes into its slot like any value. So is a list that came out of a slot, whose layout only
+the running program knows.
+
+**Reads that may find nothing.** `xs.pop() ?? d`, `xs.get(i) == null` and a `pop()` as a statement say
+what happens then, so the read hands them its test and the code that takes the value
+(`compiler/core/values.vl:Maybe`), and no value that may be null is made. `compiler/core/nonempty.vl` holds
+which lists are known to hold something ([N3.5](../../spec/narrowing.md#n3-5)). Only a test in a condition
+and a `push` that is a statement of its own show it, and `compiler/core/code.vl:stmt` counts, for every
+statement it writes, whether the fact may have ended.
+
+## Prevents by construction
+
+- A value that is put in a slot and that the program's layouts don't know of.
+- A record type that one module's code tests for and another module's edit makes incomplete.
+- An error that comes or goes with how a type is stored.
+
+## How it is checked
+
+`tests/vl/core/containers.test.vl` compiles small programs and compares their refusal, and
+`tests/vl/core/storage.test.vl` asks `brokenBy` directly. Random programs with lists and records are
+compared with today's compiler: programs with more fields than their slots name are compared with
+the same program without those fields.
+
+## Gaps
+
+- One module. `brokenBy` is asked of the whole program's logs, which is right only while it is one
+  module: with more, each is judged by its own log and those it imports.
+- A field of a slot with several layouts costs a call and one test per layout.
+- Lists of several types, equality and a value that may be null are refused.
+- Any call ends what is known of a list's length, also one that can't shorten it.
+- An object literal in an arm of an `if` that is an argument is refused where it sets a field that the
+  parameter's type does not have. As the argument itself, it is accepted.

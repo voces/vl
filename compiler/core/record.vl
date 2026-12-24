@@ -8,6 +8,8 @@ import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
 import { NEVER, Types, VOID } from "./table"
 import { typeKey } from "./shapes"
+import { Puts, newPuts } from "./storage"
+import { varies } from "./types"
 
 // What is wrong at a node, as facts: `types` and `text` are what its words name (words.vl).
 export type FaultKind = "unbuilt" // a construct the core does not compile
@@ -23,10 +25,16 @@ export type FaultKind = "unbuilt" // a construct the core does not compile
   | "operator" // an operator over types it does not take
   | "equality" // an equality of two number types
   | "identity" // `===` of values that have none
+  | "index" // an index of a value that has no elements
+  | "spread" // a spread of what is no list
+  | "spread call" // a spread among arguments that no rest parameter takes
+  | "small" // small integers beside other elements, in a list whose place has no type
+  | "view" // a write to a `readonly` value
+  | "field" // a field that a type does not have
   | "disjoint" // an equality of types with no value in common
   | "const" // a write to a `const`
   | "unassigned" // a read before any write
-  | "arity" // `types` are the fewest arguments, those given and the most
+  | "arity" // `types` are the fewest arguments, those given and the most, or -1
   | "label" // an argument's label that names no parameter
   | "label twice"
   | "label order" // an argument without a label after one out of its place
@@ -34,6 +42,13 @@ export type FaultKind = "unbuilt" // a construct the core does not compile
   | "default last" // a parameter that a call can't leave out after one it can
   | "default value" // a default that is no literal and no constant
   | "immutable" // a write to a byte of a string
+  | "twice" // a field that a literal gives again
+  | "extra" // a field that a literal's place does not have
+  | "missing" // a field that a literal leaves out
+  | "breaks" // a write that a value put in the same slot can't take: `types` are the written one, the
+  // slot's, the value's and the line that puts it there
+  | "narrow" // a write to a field that the record itself has at another type
+  | "unknown" // a part of an element of a list that nothing ever gives a type
   | "member" // a part that no value of the type has
   | "condition"
   | "return" // a `return` outside a function
@@ -55,6 +70,18 @@ export type Fault = {
   types: i32[],
   text: string,
 }
+
+// A value of type `value`, node `node`, goes to field `name`, or to an element for "", of what a slot
+// written at `to` holds.
+export type Write = { to: i32, name: string, value: i32, node: i32 }
+
+// Where an open part got its type: from a `readonly` place that takes other lists too, a number
+// written out, another value written to it, or a place that the whole list goes to.
+export type OpenBy = "view" | "number" | "write" | "place"
+
+// A part of a list that started empty. `name` stands for it in types, and `ty` is what uses gave it so
+// far, or -1. A parameter's is not the instance's `own`: its caller reads it.
+export type OpenType = { name: i32, ty: i32, by: OpenBy, own: boolean }
 
 // What a body does with a parameter that has no written type: the first number type it delivers it
 // to (-1 for none), and whether an `i64` is one of them.
@@ -79,6 +106,8 @@ export type Instance = {
   params: i32[],
   result: i32,
   open: boolean,
+  // The type written for its result where a value of more than one own type goes there, or -1.
+  bound: i32,
   // Whether a caller needs an `i32` that a literal inside could make an `i64`.
   small: boolean,
   // Whether a literal that a call inside took as an `i64` gave the result its type.
@@ -86,13 +115,22 @@ export type Instance = {
   // Whether a `return` waits for a call that gives nothing yet.
   stuck: boolean,
   uses: Use[],
-  // The types that uses gave the `let`s a literal began, by declaration.
+  // The type of a new list or record that each call gets (`Made`), or -1.
+  gives: i32,
+  // The parameter that it hands back as its result, or -1.
+  hands: i32,
+  // The types that uses gave the `let`s a literal began, by declaration, and new lists and records, by
+  // the literal or call that made them.
   raised: {[i32]: i32},
   // The calls, arguments and `let`s whose literals stay `i32`s, since a use of what they give needs
   // one; false for a `let` that a store makes an `i64`. Neither this nor `raised` is taken back.
   narrow: {[i32]: boolean},
+  // By the node of a list that starts empty, or by where one came in: what its uses made of it.
+  opens: {[string]: OpenType},
   asks: {[string]: boolean},
   code: Code,
+  puts: Puts,
+  writes: Write[],
   faults: Fault[],
   proof: Proof,
   at: i32,
@@ -110,6 +148,8 @@ export type Signature = {
   names: string[],
   // The value that a call may leave each to, as a node, or -1.
   defaults: i32[],
+  // Whether its last parameter takes every argument from there on as one list (T8.2).
+  rest: boolean,
   // Whether its first parameter is named `self`.
   self: boolean,
 }
@@ -181,14 +221,20 @@ export function newInstance(
     params,
     result: if result < 0 { NEVER } else { result },
     open: result < 0,
+    bound: -1,
     small: false,
     wide: false,
     stuck: false,
     uses: params.map((_p): Use => ({ first: -1, wide: false })),
+    gives: -1,
+    hands: -1,
     raised: Map(),
     narrow: Map(),
+    opens: Map(),
     asks: Map(),
     code: newCode(NEVER),
+    puts: newPuts(home.key),
+    writes: [],
     faults: [],
     proof: "unknown",
     at: NEW,
@@ -207,14 +253,19 @@ export function instanceOf(
   decl: i32,
   params: i32[],
   result: i32,
+  asked: i32,
   small: boolean,
 ): Instance {
   let key = home.key + "#" + name + "("
   for p in params { key = key + typeKey(ts, p) + ";" }
   if small { key = key + "i32" }
+  if asked >= 0 { key = key + "=" + typeKey(ts, asked) }
   const had = all.byKey[key]
   if had != null { return all.list[had] }
-  const f = newInstance(key, home, decl, params, result)
+  const to = if asked >= 0 { asked } else { result }
+  const varying = to >= 0 && varies(ts, to)
+  const f = newInstance(key, home, decl, params, if varying { -1 } else { to })
+  if varying { f.bound = to }
   f.small = small
   all.byKey[key] = all.list.length
   all.list.push(f)

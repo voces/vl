@@ -1,0 +1,272 @@
+// Records: literals, field reads and field writes. A value's type says which record it is and at which
+// type its place knows it; only the second decides which fields the text may name.
+
+import { BinExpr, FieldInit, Member, ObjLit, nodeAt } from "../ast"
+import { Opnd, ovOf } from "../ir"
+import { mapIndexed } from "std:array"
+import { let_, mayResize, stmt } from "./code"
+import { fieldOf } from "./joins"
+import { builtAt, inOrder, intoPart, intoSlot, named, partMade } from "./lists"
+import { tokOf } from "./record"
+import { membersOf, shapeOf } from "./shapes"
+import { kindOf, ownOf } from "./fits"
+import { NEVER, TypeNode, VOID } from "./table"
+import { recordOf } from "./types"
+import {
+  Value,
+  Walk,
+  fault,
+  held,
+  inVariable,
+  isNum,
+  lasting,
+  noValue,
+  numberAt,
+  plain,
+  replaced,
+  unbuilt,
+} from "./values"
+
+// The node of record type `t`, as its place knows a value of it, or null for any other type.
+export function recordNode(w: Walk, t: i32): TypeNode | null {
+  if t < 0 { return null }
+  const n = kindOf(w.ts, t)
+  return if n.form == "record" { n } else { null }
+}
+
+// The record that literal `n` makes, for a place of type `want` or -1.
+export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
+  const to = builtAt(w, w.i.raised[node] ?? want, "record")
+  const goal = recordNode(w, to)
+  const names: string[] = []
+  const nodes: i32[] = []
+  const vs: Value[] = []
+  const marks: i32[] = []
+  let known = true
+  const moved = isMoved(n, goal)
+  for f in n.objFields {
+    const init = nodeAt(f)
+    if !(init is FieldInit) { return unbuilt(w, f, "a spread") }
+    const name = init.fiName
+    if names.includes(name) {
+      fault(w, "twice", f, [], name)
+      known = false
+      continue
+    }
+    const at = if goal == null { -1 } else { goal.names.indexOf(name) }
+    if goal != null && at < 0 && !w.argument {
+      fault(w, "extra", node, [to], name)
+      known = false
+    }
+    const v = w.run.expr(
+      w,
+      init.fiValue,
+      if goal == null || at < 0 { -1 } else { goal.kids[at] },
+    )
+    if v.ty == VOID { fault(w, "novalue", init.fiValue, [], "") }
+    if v.ty == VOID || v.ty == NEVER { known = false }
+    names.push(name)
+    nodes.push(init.fiValue)
+    vs.push(if moved && v.read == null { inVariable(w, v) } else { v })
+    marks.push(w.b.at.length)
+  }
+  if goal != null {
+    for name in goal.names {
+      if !names.includes(name) {
+        fault(w, "missing", node, [to], name)
+        known = false
+      }
+    }
+  }
+  if !known { return noValue() }
+  // An argument may set more fields than its parameter declares, and keeps them.
+  const extra = goal != null && names.some((name) => !goal.names.includes(name))
+  const ty = if goal != null && !extra { to } else { recordOf(
+    w.ts,
+    names.mapIndexed(
+      (name, i) => ({ name, ty: declaredAt(goal, name) ?? vs[i].ty, readonly_: false }),
+    ),
+  ) }
+  const own = recordNode(w, ty)
+  if own == null { return noValue() }
+  const give = (v: Value, k: i32) => intoSlot(w, v, own.kids[own.names.indexOf(names[k])], nodes[k])
+  const taken = if moved { anyOrder(w, vs, marks, give) } else { inOrder(w, vs, marks, give) }
+  const fields = own.names.map((name) => taken[names.indexOf(name)])
+  w.b.tok = tokOf(node)
+  const v = plain(
+    ty,
+    let_(
+      w.b,
+      ty,
+      {
+        mrFields: fields,
+        mrLayout: own.names.mapIndexed((_n, i) => i),
+        mrSrc: [],
+        mrAt: -1,
+        mrRow: -1,
+        mrVariant: false,
+        mrBuiltRow: -1,
+        mrSet: false,
+      },
+    ),
+  )
+  v.made = {
+    at: [node],
+    list: null,
+    ty: recordOf(
+      w.ts,
+      names.mapIndexed(
+        (name, i) => ({ name, ty: partMade(w, vs[i]), readonly_: false }),
+      ),
+    ),
+  }
+  return v
+}
+
+function declaredAt(n: TypeNode | null, name: string): i32 | null {
+  const at = if n == null { -1 } else { n.names.indexOf(name) }
+  return if n == null || at < 0 { null } else { n.kids[at] }
+}
+
+// Whether the text of `n` gives its fields in another order than its type does: that of `goal`, or
+// that of their names.
+function isMoved(n: ObjLit, goal: TypeNode | null): boolean {
+  let last = ""
+  for f, i in n.objFields {
+    const init = nodeAt(f)
+    const name = if init is FieldInit { init.fiName } else { "" }
+    if i > 0
+      && (if goal == null { name < last } else { goal.names.indexOf(name) < goal.names.indexOf(last) }) {
+      return true
+    }
+    last = name
+  }
+  return false
+}
+
+// `inOrder` for operands that are taken in another order than the code makes them in: each is a constant
+// or in a variable.
+function anyOrder(
+  w: Walk,
+  vs: Value[],
+  marks: i32[],
+  give: (v: Value, k: i32) => Opnd,
+): Opnd[] {
+  const out: Opnd[] = vs.map((_v): Opnd => ovOf(-1))
+  // From the last back, so that no earlier mark moves.
+  let i = vs.length - 1
+  while i >= 0 {
+    const v = held(w, vs[i], marks[i])
+    v.end = -1
+    out[i] = lasting(w, give(v, i))
+    i -= 1
+  }
+  return out
+}
+
+// Where a field is: its place in the record's own type, the type it has there, and the type that
+// the text sees.
+type Part = { at: i32, own: i32, seen: i32 }
+
+// Field `name` of a value of type `t`, or null after a fault at `node`.
+function partOf(w: Walk, t: i32, name: string, node: i32): Part | null {
+  const known = recordNode(w, t)
+  if known == null || !known.names.includes(name) {
+    if membersOf(w.ts, t).length > 1 {
+      unbuilt(w, node, "a field of a value of several types")
+    } else {
+      fault(w, "member", node, [t], name)
+    }
+    return null
+  }
+  const o = ownOf(w.ts, t)
+  const own = recordNode(w, o)
+  const at = if own == null { -1 } else { own.names.indexOf(name) }
+  if at < 0 {
+    unbuilt(w, node, "a field that a test found")
+    return null
+  }
+  return { at, own: fieldOf(w.ts, o, name), seen: fieldOf(w.ts, t, name) }
+}
+
+export function readField(w: Walk, v: Value, name: string, node: i32): Value {
+  const p = partOf(w, v.ty, name, node)
+  return if p == null { noValue() } else { partAt(w, p, v.op, node) }
+}
+
+// What field `p` of record `o` holds.
+function partAt(w: Walk, p: Part, o: Opnd, node: i32): Value {
+  w.b.tok = tokOf(node)
+  const x = plain(
+    p.own,
+    let_(
+      w.b,
+      p.own,
+      {
+        gfV: o,
+        gfIx: p.at,
+        gfAt: -1,
+        gfStored: false,
+        gfStr: false,
+        gfShared: false,
+      },
+    ),
+  )
+  const to = shapeOf(w.ts, p.seen)
+  // The place may know a number at a wider type.
+  if shapeOf(w.ts, p.own) != to && isNum(to) {
+    return plain(p.seen, numberAt(w, x, to, node))
+  }
+  return plain(p.seen, x.op)
+}
+
+// `x.f = e`, or `x.f op= e` where `n` joins what the field holds with `join`. `used` says that
+// something reads the value of the assignment.
+export function writeField(
+  w: Walk,
+  n: BinExpr,
+  to: Member,
+  node: i32,
+  used: boolean,
+  join: (l: Value, r: Value, at: BinExpr) => Value,
+): Value {
+  const inner = nodeAt(n.binRight)
+  const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
+  const o = w.run.expr(w, to.memObj, -1)
+  if o.ty == VOID { fault(w, "novalue", to.memObj, [], "") }
+  const p = if o.ty == VOID || o.ty == NEVER { null } else { partOf(w, o.ty, to.memProp, n.binLeft) }
+  if p == null {
+    w.run.expr(w, if both == null { n.binRight } else { both.binRight }, -1)
+    return noValue()
+  }
+  const x = if both == null { o } else { named(w, o) }
+  const mark = w.b.at.length
+  const from = w.b.code.stmts.length
+  let v = noValue()
+  if both == null {
+    v = w.run.expr(w, n.binRight, p.seen)
+  } else {
+    const now = partAt(w, p, x.op, n.binLeft)
+    const r = w.run.expr(w, both.binRight, -1)
+    if r.ty == NEVER { return noValue() }
+    v = join(now, r, both)
+  }
+  if v.ty == VOID { fault(w, "novalue", n.binRight, [], "") }
+  if v.ty == NEVER || v.ty == VOID { return noValue() }
+  const known = recordNode(w, o.ty)
+  if known != null && known.marks[known.names.indexOf(to.memProp)] {
+    fault(w, "view", n.binLeft, [o.ty], "field assignment")
+    return noValue()
+  }
+  const own = recordNode(w, ownOf(w.ts, o.ty))
+  if own == null || known == null { return noValue() }
+  const slot = known.kids[known.names.indexOf(to.memProp)]
+  const s = intoPart(w, v, o.ty, slot, own.kids[p.at], to.memProp, n.binRight)
+  if s == null { return noValue() }
+  const y = if used || mayResize(w.b, from) { named(w, plain(p.seen, s)).op } else { s }
+  const rec = held(w, x, mark).op
+  w.b.tok = tokOf(node)
+  replaced(w, v)
+  stmt(w.b, { sfV: rec, sfIx: p.at, sfSrc: y, sfPark: false })
+  return plain(p.seen, y)
+}
