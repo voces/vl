@@ -153,6 +153,19 @@ token once more, as each instance that a call made of it, with a listener (`comp
 - **Names that no walk meets.** What a function's first line or an import names is answered at its
   declaration, and a type's name from the declarations of its module, with the fields as they are written.
 
+**What it offers while a name is typed** (`compiler/core/offers.vl`). The text holds some name at the
+place, the part already typed or one that the editor puts there.
+
+- **`membersAt`, after a dot**: the fields and methods of what stands before it, then every function of the
+  program whose `self` takes that. In a function made at several types, only what each of them has.
+- **`namesAt`, elsewhere**: the variables that the walk could read there (`hearNear` notes them when the walk
+  comes to the name), then the top-level names of the module and its imports.
+- **A statement that is being typed is walked alone.** `takeEdit` puts it in the place of the checked one,
+  in a copy of the module. A function is walked at the types that its callers gave it, matched by
+  parameter name, and everything it calls answers from the check. So the cost is one walk of the
+  statement, whatever the size of the module. What the walk adds to the program, such as instances
+  for new calls, is taken out again (`withoutTrace`).
+
 ## Keeping the code of a function
 
 `compiler/core/kept.vl` holds the code of the last build's functions, on `Run`, for the next build that
@@ -206,7 +219,9 @@ were generated.
 - A build is taken from only while the process lives: records have no file format.
 - The code store never forgets the texts it numbered: about two for each edit of a function.
 - Functions of one name that come from two modules, each for another kind of `self`, are refused.
-- `saidAt` knows nothing of the name after `typeof`, of a built-in function such as `print`, and of the
-  body of an uncalled function whose type parameter has a bound with a method.
+- `saidAt` knows nothing of the name after `typeof` and of a built-in function such as `print`.
+- In a statement that is being typed, a list that starts empty has the type its own text gives it: uses
+  in other functions don't count until the next check.
+- A type that a read takes out of a record or a list is shown by its fields, not by the name it was given.
 - A top level is walked as one function, so the first question there costs as much as all of its code.
 - There are no warnings, and the output has no function names and no source lines.

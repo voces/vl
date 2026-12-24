@@ -1,0 +1,265 @@
+// What an editor offers where a name is being typed: after a dot, what the value before it has, and
+// elsewhere the variables and functions in scope.
+//
+// The text holds some name at the place, the part already typed or one that the editor puts there.
+
+import { declNameTokOf, tokText } from "../ast"
+import { find, some } from "std:array"
+import { join, split } from "std:str"
+import { admits } from "./calls"
+import { deliver } from "./deliver"
+import {
+  Editor,
+  around,
+  functionText,
+  nearAt,
+  ownersAt,
+  saidAt,
+  writtenField,
+} from "./editor"
+import { kindOf } from "./fits"
+import { hasHole } from "./generics"
+import { nameTokOf } from "./hear"
+import { fieldOf } from "./joins"
+import { Answer, Module, asideOf } from "./record"
+import { membersOf, shapeOf, showType } from "./shapes"
+import { BOOL, I32, NULL, STR, U8, VOID } from "./table"
+import { answerOf } from "./tops"
+import { listOf, writtenUnion } from "./types"
+import { Walk, newWalk } from "./values"
+
+export type OfferKind = "field"
+  | "method" // of every value of the type
+  | "function" // after a dot: one whose first parameter is `self`
+  | "variable"
+
+// A name to offer with its type as a person reads it, the token of its declaration, or -1, and the
+// module that declares it, or "".
+export type Offer = {
+  name: string,
+  kind: OfferKind,
+  ty: string,
+  at: i32,
+  home: string,
+}
+
+// What can follow the dot before the name at token `tok`: the fields that every member of the type has
+// and its methods, then the functions of any module of the program that take it as `self`. Where the
+// instances of the function around it have several types there, what each of those has.
+export function membersAt(q: Editor, tok: i32): Offer[] {
+  const p = around(q, tok)
+  if p == null { return [] }
+  const w = newWalk(q.run, asideOf(p.home))
+  let out: Offer[] = []
+  for t, k in ownersAt(q, tok) {
+    const own = membersOfType(q, w, p.home, t)
+    out = if k == 0 { own } else { inBoth(out, own) }
+  }
+  return out
+}
+
+function membersOfType(q: Editor, w: Walk, home: Module, t: i32): Offer[] {
+  const own = fieldsOf(q, w, t).concat(methodsOf(w, t))
+  const out: Offer[] = []
+  for _key, other in q.run.modules {
+    const mine = other.key == home.key
+    const m = if mine { home } else { other }
+    for name in m.tops.keys() {
+      if !mine && !m.exports.has(name) || !isWord(name) { continue }
+      const a = answerOf(w, m, name)
+      if takesSelf(w, a, t) {
+        out.push(
+          {
+            name: wordOf(name),
+            kind: "function",
+            ty: functionText(q, a.home, a.node, 1),
+            at: declNameTokOf(a.node),
+            home: m.key,
+          },
+        )
+      }
+    }
+  }
+  // A function of that name comes before the type's own method (E11.6).
+  return own
+    .filter(
+      (o) => o.kind == "field" || !out.some((f) => f.name == o.name && f.home == home.key),
+    )
+    .concat(out)
+}
+
+// The offers of `a` that `b` has too, each with the types of both.
+function inBoth(a: Offer[], b: Offer[]): Offer[] {
+  const out: Offer[] = []
+  for x in a {
+    const y = b.find(
+      (o) => o.name == x.name && (o.home == x.home || o.home == "" || x.home == ""),
+    )
+    if y == null { continue }
+    const has = x.ty == y.ty || x.ty.split(" | ").includes(y.ty)
+    out.push(
+      {
+        name: x.name,
+        kind: if x.kind == y.kind { x.kind } else { "method" },
+        ty: if has { x.ty } else { x.ty + " | " + y.ty },
+        at: if x.at == y.at { x.at } else { -1 },
+        home: if x.home == y.home { x.home } else { "" },
+      },
+    )
+  }
+  return out
+}
+
+// The variables and functions that the name at token `tok` could be: those declared around it, then the
+// module's own and what it imports.
+export function namesAt(q: Editor, tok: i32): Offer[] {
+  const p = around(q, tok)
+  if p == null { return [] }
+  const out: Offer[] = []
+  const met: {[string]: boolean} = Map()
+  for n in nearAt(q, tok) {
+    met[n.name] = true
+    out.push(
+      { name: n.name, kind: "variable", ty: n.ty, at: n.at, home: p.home.key },
+    )
+  }
+  const w = newWalk(q.run, asideOf(p.home))
+  for name in p.home.tops.keys().concat(p.home.imports.keys()) {
+    const word = wordOf(name)
+    if met.has(word) || !isWord(name) { continue }
+    const a = answerOf(w, p.home, name)
+    if a.node < 0 { continue }
+    const at = nameTokOf(a.node, a.name)
+    // The parser names what a pattern takes apart.
+    if tokText(at) != wordOf(a.name) { continue }
+    met[word] = true
+    out.push(
+      {
+        name: word,
+        kind: if a.means == "function" { "function" } else { "variable" },
+        ty: topText(q, a, at),
+        at,
+        home: a.home.key,
+      },
+    )
+  }
+  return out
+}
+
+// The type of top-level `a`, declared at token `at`. One that the check knows without a walk needs none.
+function topText(q: Editor, a: Answer, at: i32): string {
+  const known = a.known
+  if known != null && known.tree == null { return showType(q.run.ts, known.ty) }
+  const said = saidAt(q, at)
+  return if said == null { "" } else { said.ty }
+}
+
+// The name that a program calls function `name` by: one of several for different receivers is kept
+// with its receiver's type.
+function wordOf(name: string): string { return name.split("@")[0] }
+
+// Whether `name` can be written after a dot, as an operator's can't.
+function isWord(name: string): boolean {
+  const c = if name.length == 0 { 48 } else { name.charCodeAt(0) }
+  return c >= 97 && c <= 122 || c >= 65 && c <= 90 || c == 95 || c > 127
+}
+
+function fieldsOf(q: Editor, w: Walk, t: i32): Offer[] {
+  const ms = membersOf(w.ts, t)
+  const first = if ms.length == 0 { kindOf(w.ts, t) } else { kindOf(w.ts, ms[0]) }
+  const out: Offer[] = []
+  if first.form != "record" { return out }
+  for name in first.names {
+    const f = fieldOf(w.ts, t, name)
+    if f < 0 || !isWord(name) { continue }
+    const said = writtenField(q, t, name)
+    out.push(
+      {
+        name,
+        kind: "field",
+        ty: if said == null { showType(w.ts, f) } else { said.ty },
+        at: if said == null { -1 } else { said.at },
+        home: "",
+      },
+    )
+  }
+  return out
+}
+
+// The methods that every list, map, set or string has, as text: what each takes, and gives.
+function methodsOf(w: Walk, t: i32): Offer[] {
+  const ts = w.ts
+  const n = kindOf(ts, t)
+  const out: Offer[] = []
+  const add = (name: string, takes: i32[], gives: i32) => {
+    out.push(
+      { name, kind: "method", ty: funcText(w, takes, gives), at: -1, home: "" },
+    )
+  }
+  const text = shapeOf(ts, t) == STR
+  const holds = n.form == "list" || n.form == "map" || n.form == "set"
+  if !text && !holds { return out }
+  out.push({ name: "length", kind: "field", ty: "i32", at: -1, home: "" })
+  if text {
+    add("slice", [I32, I32], STR)
+    add("indexOf", [STR], I32)
+    add("includes", [STR], BOOL)
+    add("charCodeAt", [I32], I32)
+    add("cpAt", [I32], I32)
+    add("isCharBoundary", [I32], BOOL)
+    add("cpLen", [], I32)
+    add("bytes", [], listOf(ts, U8, false))
+    return out
+  }
+  const view = n.marks[0]
+  const e = n.kids[n.kids.length - 1]
+  const orNull = writtenUnion(ts, [e, NULL])
+  if n.form == "list" {
+    add("slice", [I32, I32], listOf(ts, e, view))
+    add("get", [I32], orNull)
+    const one = showType(ts, e)
+    const many = showType(ts, listOf(ts, e, false))
+    const over = (name: string, ty: string) => {
+      out.push({ name, kind: "method", ty, at: -1, home: "" })
+    }
+    over("map", "((" + one + ") => U) => U[]")
+    over("filter", "((" + one + ") => boolean) => " + many)
+    if !view {
+      add("push", [e], I32)
+      add("pop", [], orNull)
+    }
+  } else {
+    const k = n.kids[0]
+    add("has", [k], BOOL)
+    add("keys", [], listOf(ts, k, false))
+    add("values", [], listOf(ts, e, false))
+    if n.form == "map" { add("get", [k], orNull) }
+    if !view {
+      if n.form == "map" {
+        add("set", [k, e], VOID)
+      } else {
+        add("add", [k], VOID)
+      }
+      add("delete", [k], BOOL)
+    }
+  }
+  if !view { add("clear", [], VOID) }
+  return out
+}
+
+function funcText(w: Walk, takes: i32[], gives: i32): string {
+  return "("
+    + takes.map((t) => showType(w.ts, t)).join(", ")
+    + ") => "
+    + showType(w.ts, gives)
+}
+
+// Whether a call `x.f()` of an `x` of type `t` reaches function `a` and may be right.
+function takesSelf(w: Walk, a: Answer, t: i32): boolean {
+  const s = a.sig
+  if s == null || !s.self || !admits(w, s, t) { return false }
+  const self = s.params[0]
+  return self < 0
+    || hasHole(w.ts, s, self)
+    || deliver(w.ts, t, self, false).how != "refused"
+}
