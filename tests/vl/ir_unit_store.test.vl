@@ -13,13 +13,16 @@ import {
   elem,
   empty,
   field,
+  grow,
   k,
   len,
   let_,
   local,
   own,
   param,
+  pooled,
   prim,
+  print_,
   push,
   raw,
   rec,
@@ -32,9 +35,11 @@ import {
   stmt,
   str,
   text,
+  widen,
 } from "./support/ir_unit_build"
 import { IrFn, Opnd, oiOf, ovOf, sIf } from "../../compiler/ir"
 import {
+  PRINTS,
   UnitModule,
   repMint,
   repReserve,
@@ -114,7 +119,7 @@ function rnd(n: i32): i32 {
 const LEAVES = ["k", "x", "a", "b"]
 const BRANCHES = [
   "add", "sub", "mul", "xor", "if", "wide", "call", "copy", "list", "walk",
-  "text", "null", "twin", "rec",
+  "text", "null", "twin", "rec", "join", "grow", "at", "rem",
 ]
 function random(depth: i32): Ex {
   if depth == 0 || rnd(5) == 0 {
@@ -144,10 +149,20 @@ function edited(e: Ex): Ex {
 // ── the producer ──
 
 type Reps = {
-  i: i32, b: i32, s: i32, l: i32, n: i32,
+  i: i32, b: i32, s: i32, l: i32, n: i32, d: i32,
   p: i32, ps: i32, flat: i32,
 }
-let R: Reps = { i: -1, b: -1, s: -1, l: -1, n: -1, p: -1, ps: -1, flat: -1 }
+let R: Reps = {
+  i: -1,
+  b: -1,
+  s: -1,
+  l: -1,
+  n: -1,
+  d: -1,
+  p: -1,
+  ps: -1,
+  flat: -1,
+}
 // `T`, `U` and `O | null`; `Node`, `M`, and either or null.
 type More = {
   t: i32, u: i32, o: i32,
@@ -155,6 +170,8 @@ type More = {
 }
 let Q: More = { t: -1, u: -1, o: -1, node: -1, nodeN: -1, m: -1, mN: -1 }
 const CALLEES = ["g", "h", "j"]
+// The functions a unit may call on its own: the host's prints, and `std:fmt`'s for an integer.
+const GIVEN = 8
 // Where callee `i` stands among them.
 function place(w: Program, i: i32): i32 { return (i + w.order) % 3 }
 
@@ -162,7 +179,7 @@ function place(w: Program, i: i32): i32 { return (i + w.order) % 3 }
 function index(ix: i32): string { return "\{ix & 127 | 128} \{ix >> 7}" }
 
 function open(w: Program) {
-  const funcs: string[] = []
+  const funcs = [...PRINTS, "digits"]
   const globals: string[] = []
   for i in 0 until w.others {
     funcs.push("other\{i}")
@@ -170,10 +187,11 @@ function open(w: Program) {
   }
   unitsOpen(
     {
-      umImports: w.others + 3,
+      umImports: GIVEN + w.others + 3,
       umFuncs: [...funcs, ...[0, 1, 2].map((at) => CALLEES[(at + 3 - w.order % 3) % 3]), "f"],
       umGlobals: [...globals, "ab"],
       umSlots: [],
+      umIntText: GIVEN - 1,
       umOptimized: w.optimized,
     },
   )
@@ -209,6 +227,7 @@ function open(w: Program) {
       s,
       l,
       n,
+      d: repMint({ rpK: "f64", rpPacked: 0 }),
       p,
       ps: list("P[]", p, "99 \{index(pTy)}"),
       flat: list("i32[]", i, "127"),
@@ -297,7 +316,7 @@ function kept(x: Opnd): Opnd {
 // The length of "ab" doubled `x` times.
 function doubled(): Opnd {
   const s = local(R.s)
-  set(s, text(W.others))
+  set(s, pooled(W.others))
   const more = () => str(R.s, "concat", [ovOf(s), ovOf(s)])
   each(local(R.i), -1, body(() => set(s, more())))
   return len(s)
@@ -378,6 +397,44 @@ function around(x: Opnd): Opnd {
   return pick(more, () => k(1), () => x)
 }
 
+// What asks the module for a global or a helper: an integer joined between two texts and printed, a
+// string grown at a place of its own, a byte read at an index that may fail, a remainder.
+function asked(e: Ex, x: Opnd): Opnd {
+  const s = local(R.s)
+  if e.op == "join" {
+    const parts = [text("n\{e.n}"), widen(R.l, 1, 3, x), text(",")]
+    set(
+      s,
+      let_(
+        R.s,
+        {
+          soOp: "concat",
+          soArgs: parts,
+          soAt: -1,
+          soHoles: [false, true, false],
+          soGrow: null,
+        },
+      ),
+    )
+    print_(2, ovOf(s))
+    return len(s)
+  }
+  if e.op == "grow" {
+    set(s, text(""))
+    const more = () => grow("f\{e.n}", e.n == 1, e.n != 2, [ovOf(s), ovOf(s)], [])
+    each(local(R.i), -1, body(() => set(s, more())))
+    return add(len(s), x)
+  }
+  if e.op == "at" {
+    set(s, text("hello"))
+    return elem(R.i, s, x)
+  }
+  const three = oiOf(R.d, 4613937818241073152 as i64)
+  const rem = prim(R.d, "rem", widen(R.d, 1, 4, x), three)
+  print_(4, rem)
+  return x
+}
+
 function value(e: Ex): Opnd {
   const x = if e.xs.length > 0 && e.op != "if" { kept(value(e.xs[0])) } else { k(0) }
   const y = if e.xs.length > 1 && e.op != "if" { kept(value(e.xs[1])) } else { k(0) }
@@ -403,13 +460,14 @@ function value(e: Ex): Opnd {
   }
   if e.op == "call" {
     const r = if W.wideCalls[e.n] { R.l } else { R.i }
-    const got = call(r, W.others + place(W, e.n), [r], [wider(r, x)])
+    const got = call(r, GIVEN + W.others + place(W, e.n), [r], [wider(r, x)])
     return pick(prim(R.b, "gt", got, wider(r, k(e.n))), () => k(1), () => x)
   }
   if e.op == "copy" { return add(x, k(W.bodies[e.n])) }
   if e.op == "null" { return behindNull(x) }
   if e.op == "twin" { return copied(x) }
   if e.op == "rec" { return around(x) }
+  if ["join", "grow", "at", "rem"].includes(e.op) { return asked(e, x) }
   return if e.op == "text" { add(x, doubled()) } else { total(e, x, y) }
 }
 
@@ -438,6 +496,7 @@ function needs(e: Ex): UnitNeeds {
     { usType: "P[]", usRep: R.ps },
     { usType: "flat P[]", usRep: R.flat },
   ]
+  if uses(e, "rem", -1) { storage.push({ usType: "f64", usRep: R.d }) }
   if uses(e, "wide", -1) { storage.push({ usType: "N", usRep: R.n }) }
   if uses(e, "null", -1) { storage.push({ usType: "O | null", usRep: Q.o }) }
   if uses(e, "twin", -1) {
@@ -533,6 +592,7 @@ function linked(u: KeptUnit): string {
   const all = [unitLink(l, u)]
   const rest = unitLinkRest(l)
   all.push(...rest.urTypes)
+  for g in rest.urGlobals { all.push(g.lgName.bytes(), g.lgEntry) }
   for h in rest.urHelpers { all.push(h.lhSig, h.lhCode) }
   return l.ukWhy + all.map((b) => b.map((x) => "\{x}").join(" ")).join("\n")
 }
@@ -641,13 +701,13 @@ it("keeps nothing whose needs are not all listed", () => {
     "the storage of variable",
   )
   expect(refused((n) => { n.unCallees.pop() })).toEqual(
-    "callee 1 is not listed as it is called",
+    "callee 9 is not listed as it is called",
   )
   expect(refused((n) => { n.unCallees[0].ulParams = [R.l] })).toEqual(
-    "callee 1 is not listed as it is called",
+    "callee 9 is not listed as it is called",
   )
   expect(refused((n) => { n.unCallees[0].ulRet = R.l })).toEqual(
-    "callee 1 is not listed as it is called",
+    "callee 9 is not listed as it is called",
   )
 })
 
@@ -657,6 +717,7 @@ function bare(funcs: string[]): UnitModule {
     umFuncs: funcs,
     umGlobals: ["g"],
     umSlots: ["f"],
+    umIntText: -1,
     umOptimized: false,
   }
 }
@@ -913,6 +974,7 @@ it("stops a module where two things have one name", () => {
         umFuncs: funcs,
         umGlobals: globals,
         umSlots: slots,
+        umIntText: -1,
         umOptimized: false,
       },
     )

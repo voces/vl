@@ -1,3 +1,5 @@
+import { strBuildTail, strBytesOf } from "./emit_str_parts"
+
 // The IR lowering (ir-design-2026-11.md §1.6): a claimed function's IR is lowered to a code
 // entry, beside its statement spans. A temp goes back onto the stack at its one use, which holds
 // only when the temps are consumed in their definition order; the lowering checks that, and any
@@ -475,7 +477,6 @@ export {
   refListHoistOf,
   saAccGet,
   scalarListHoistOf,
-  strEqLitHead,
   strListHoistOf,
   strSliceTail,
   svSyncRecv,
@@ -871,7 +872,6 @@ import {
   gConstExprEmit,
   gHeapGlobalIdx,
   gHelpAsFail,
-  gHelpF64Rem,
   gHelpSvGet,
   gHelpSvLen,
   gHelpSvSync,
@@ -883,6 +883,7 @@ import {
   gTestClaimRefusal,
   globalStmts,
   helpBoxPayloadFn,
+  helpF64RemFn,
   helpListCopyFn,
   helpUtf8DecFn,
   ia64Ty,
@@ -897,6 +898,7 @@ import {
   sHeapIdx,
   sTy,
   synthConstRefIdx,
+  synthStrIdx,
   uBoxIdx,
   uDeclared,
   uFieldStart,
@@ -2016,13 +2018,24 @@ export function irLOpnd(o: Opnd) {
 
 // A string literal operand: at an atom rep its member's id, else legacy's literal writer.
 function strOpnd(o: OStr) {
-  if o.osAt < 0 { return irLMiss("string literal node") }
+  if o.osAt < 0 {
+    if !lw.irUnit || repPrim(o.osRep) != "str" {
+      return irLMiss("string literal node")
+    }
+    return strTextTail(o.osText)
+  }
   const n = nodeAt(o.osAt)
   if repNodeAt(o.osRep) is RAtom && n is StrLit {
     fbI32Const(internAtom(n.strText))
     return 0
   }
   return emitStrLitAt(o.osAt, lw.irAt)
+}
+
+// A unit's literal `text`: the global that holds it, or one too long for a constant built in place.
+function strTextTail(text: string) {
+  if text.length <= NEW_FIXED_MAX { return fbGlobalGet(synthStrIdx(text)) }
+  return strBuildTail(strBytesOf(text))
 }
 
 // The bytes written since the top live value ended are stack-neutral, as a value set into a local
@@ -2164,7 +2177,7 @@ function primOp(r: RPrimOp) {
 }
 
 function floatRem(a: Opnd[], atF32: boolean) {
-  if gHelpF64Rem < 0 || a.length != 2 { return irLMiss("float rem helper") }
+  if helpF64RemFn() < 0 || a.length != 2 { return irLMiss("float rem helper") }
   // With a value staged on the stack, as `makeRec` reads it, the operands are taken before the
   // left is widened, so the left is widened under the right through a slot (`spillTop`).
   if atF32 && stagedLive() {
@@ -6325,7 +6338,14 @@ function callReturns(b: i32[], i: i32): boolean {
   if r is RCallRef { return r.crVoid && !r.crNever }
   return r is RCall
     && !r.caNever
-    && (voidTailCallee(r.caCallee) && r.caWb.length == 0 || wbIsRet(r))
+    && (voidCallTail(r) && r.caWb.length == 0 || wbIsRet(r))
+}
+
+// Whether call `c` returns nothing, so a void function's last call can take its tail form.
+function voidCallTail(c: RCall): boolean {
+  if !lw.irUnit { return voidTailCallee(c.caCallee) }
+  const si = irSigOf(lw, c.caCallee)
+  return si >= 0 && repIsNoValue(lw.irSigRet[si])
 }
 
 // Whether what call `c` hands back is exactly what this function returns after it, so the call can take
@@ -6533,7 +6553,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       const r = n.efRhs
       if r is RCall {
         const t = tail
-          && (if lw.irUnit { repIsNoValue(lw.irSigRet[irSigOf(lw, r.caCallee)]) } else { lw.irThunk || voidTailCallee(r.caCallee) || wbIsRet(r) })
+          && (voidCallTail(r) || !lw.irUnit && (lw.irThunk || wbIsRet(r)))
           && !irNoTailEffHas(lw, id)
         call(r, t)
         irLSettle(pending)

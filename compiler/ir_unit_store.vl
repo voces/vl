@@ -3,30 +3,48 @@
 // together from kept code alone, so its bytes don't show which units it lowered itself.
 import { i32ToStr } from "./ast"
 import {
+  SYNTH_EMPTY_BACKING,
+  SYNTH_FMT_SCRATCH,
+  SYNTH_SITE_BUF,
+  SYNTH_SITE_EDGE,
+  SYNTH_STR,
   TAIL_HELP,
   gGrowATy,
   gGrowLTy,
+  gSynthArg,
+  gSynthKind,
   gTailFnRows,
+  helpF64RemFn,
   helpListCopyFn,
   helpListGrowFn,
   helpStrBytesFn,
   helpStrConcatFn,
   helpStrEqFn,
+  helpStrFromBytesFn,
   helpStrHashFn,
   helpStrIndexOfFn,
   helpStrOrderFn,
   helpUtf8CpLenFn,
   helpUtf8DecFn,
   helpUtf8EncFn,
+  synthFmtScratchIdx,
+  synthGlobalIdx,
+  synthNameKey,
+  synthNames,
+  synthSitePairIdx,
+  synthStrIdx,
 } from "./emit_state"
 import { repNodeAt } from "./emit_rep"
-import { IrFn, OImm } from "./ir"
+import { IrFn, OImm, OStr } from "./ir"
+import { SYNTH_IDX_FAIL, idxFailFn } from "./ir_index_trap"
 import { strViewEqFn } from "./ir_str_view_bytes"
 import { repStoreBack, repStoreHeap } from "./ir_rep_store"
 import {
+  PRINTS,
   RuntimeType,
   runtimeType,
   unitCode,
+  unitGlobalEntry,
   unitHelper,
   unitModule,
   unitModuleWhy,
@@ -50,14 +68,22 @@ import {
   RRecord,
   RUnsup,
 } from "./rep_node"
-import { WasmRef, WasmRefKind, wasmRefsOf, wasmTypeRefsOf } from "./wasm_refs"
+import {
+  WasmRef,
+  WasmRefKind,
+  wasmGlobalRefsOf,
+  wasmRefsOf,
+  wasmTypeRefsOf,
+} from "./wasm_refs"
 
 // ── names ───────────────────────────────────────────────────────────────────
 
 // An index's name means the same in another module: it is found by asking for each thing by name until
 // one has that index, so it can be asked for again. Asking may mint a helper or a runtime type; one no
 // code names is left out of the module. The first letter says what it names: `f` an own function, `h` a
-// shared helper, `g` one that grows a list, `c` one that copies its block, `t` an own type, `r` a runtime's.
+// shared helper, `g` one that grows a list, `c` one that copies its block, `t` an own type, `r` a runtime's,
+// `o` an own global; of the globals that code asks for, `s` a text, `b` and `e` the buffer and the frontier
+// of an append, `d` the digits' scratch and `n` a type's empty block.
 
 const RUNTIME: RuntimeType[] = [
   "string",
@@ -77,6 +103,12 @@ const FIXED: FixedHelper[] = [
   { fhName: "str_index_of", fhAsk: helpStrIndexOfFn },
   { fhName: "str_concat", fhAsk: helpStrConcatFn },
   { fhName: "str_bytes", fhAsk: helpStrBytesFn },
+  {
+    fhName: "str_from_bytes",
+    fhAsk: helpStrFromBytesFn,
+  },
+  { fhName: "f64_rem", fhAsk: helpF64RemFn },
+  { fhName: "index_fail", fhAsk: idxFailFn },
   { fhName: "utf8_dec", fhAsk: helpUtf8DecFn },
   { fhName: "utf8_enc", fhAsk: helpUtf8EncFn },
   { fhName: "utf8_cplen", fhAsk: helpUtf8CpLenFn },
@@ -133,13 +165,44 @@ function helperAsk(name: string): i32 {
   return if name[0] == 'g' { helpListGrowFn(l, b) } else { helpListCopyFn(l, b) }
 }
 
+// The globals a failing index leaves its index and length in, by which a module exports them.
+const INDEX_FAIL = ["__vl_trap_index__", "__vl_trap_length__"]
+
+// The name of the global that code asked for as the module's `i`th.
+function globalName(i: i32): string {
+  const arg = gSynthArg[i]
+  return match gSynthKind[i] {
+    SYNTH_STR => "s" + synthNames[arg]
+    SYNTH_SITE_BUF => "b" + synthNames[arg]
+    SYNTH_SITE_EDGE => "e" + synthNames[arg]
+    SYNTH_FMT_SCRATCH => "d"
+    SYNTH_EMPTY_BACKING => if typeName(arg) == "" { "" } else { "n" + typeName(arg) }
+    SYNTH_IDX_FAIL => INDEX_FAIL[arg]
+    _ => ""
+  }
+}
+
+// Where the global of name `name` stands among them, asked for, or -1.
+function globalAsk(name: string): i32 {
+  const of = name.slice(1, name.length)
+  if name[0] == 's' { synthStrIdx(of) }
+  if name[0] == 'b' || name[0] == 'e' { synthSitePairIdx(synthNameKey(of)) }
+  if name[0] == 'd' { synthFmtScratchIdx(0) }
+  if name[0] == 'n' { synthGlobalIdx(SYNTH_EMPTY_BACKING, typeAsk(of)) }
+  if name[0] == '_' { idxFailFn() }
+  for i in 0 until gSynthKind.length {
+    if globalName(i) == name { return i }
+  }
+  return -1
+}
+
 // The name of index `ix` of kind `k`, or "" where another module couldn't find what it is.
 function nameOf(k: WasmRefKind, ix: i32): string {
   const m = unitModule()
   return match k {
     "type" | "heap" => typeName(ix)
     "func" => if ix < m.umFuncs.length { "f" + m.umFuncs[ix] } else { helperName(ix) }
-    "global" => if ix < m.umGlobals.length { m.umGlobals[ix] } else { "" }
+    "global" => if ix < m.umGlobals.length { "o" + m.umGlobals[ix] } else { globalName(ix - m.umGlobals.length) }
     "slot" => if ix < m.umSlots.length { m.umSlots[ix] } else { "" }
     "data" => ""
   }
@@ -361,7 +424,9 @@ function notListed(f: IrFn, n: UnitNeeds): string {
   for x, i in f.irNodes {
     let ok = known.has(f.irNodeRep[i])
     for o in unitOpnds(x) {
-      if o is OImm && !known.has(o.oiRep) { ok = false }
+      if o is OImm && !known.has(o.oiRep) || o is OStr && !known.has(o.osRep) {
+        ok = false
+      }
     }
     if !ok { return "the storage of node " + i32ToStr(i) + " is not listed" }
   }
@@ -448,11 +513,17 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   if c.ucWhy == "" && !codePiece(c.ucCode, c.ucRefs, p) {
     k.kuWhy = "an index in the code has no name"
   }
+  // The functions the lowering calls by itself, each always of one signature.
+  const m = unitModule()
+  const given = [...PRINTS]
+  if m.umIntText >= 0 { given.push(m.umFuncs[m.umIntText]) }
   for h in p.pcHoles {
     if k.kuWhy != "" { break }
     const own = h.hoName[0]
     const listed = match h.hoKind {
-      "func" => own != 'f' || n.unCallees.some((x) => h.hoName == "f" + x.ulName)
+      "func" => own != 'f'
+        || n.unCallees.some((x) => h.hoName == "f" + x.ulName)
+        || given.some((x) => h.hoName == "f" + x)
       "type" | "heap" => own != 't' || t.ktGraphs.some((x) => x.grTypes.has(h.hoName))
       _ => true
     }
@@ -464,8 +535,11 @@ export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
 
 // ── the module ──────────────────────────────────────────────────────────────
 
-// A module being put together. Heap types and shared helpers are numbered as its code first names
-// them, a type after the types it extends.
+// What code asks for, numbered from `akBase` as it is first named.
+type Asked = { akBase: i32, akAt: {[string]: i32}, akOrder: string[] }
+
+// A module being put together. Its heap types too are numbered as its code first names them, a type
+// after the types it extends.
 export type UnitLink = {
   ukWhy: string,
   ukStore: UnitStore,
@@ -474,8 +548,8 @@ export type UnitLink = {
   ukSlots: {[string]: i32},
   ukTypes: {[string]: i32},
   ukTypeOrder: string[],
-  ukHelps: {[string]: i32},
-  ukHelpOrder: string[],
+  ukHelps: Asked,
+  ukAsked: Asked,
   // The index of the function whose code comes next.
   ukNext: i32,
 }
@@ -484,6 +558,18 @@ function byName(names: string[]): {[string]: i32} {
   const out: {[string]: i32} = Map()
   for n, i in names { out[n] = i }
   return out
+}
+
+function askedNew(base: i32): Asked {
+  return { akBase: base, akAt: Map(), akOrder: [] }
+}
+function askedAt(a: Asked, name: string): i32 {
+  const had = a.akAt[name]
+  if had != null { return had }
+  const at = a.akBase + a.akOrder.length
+  a.akAt[name] = at
+  a.akOrder.push(name)
+  return at
 }
 
 export function unitLinkOpen(store: UnitStore): UnitLink {
@@ -496,8 +582,8 @@ export function unitLinkOpen(store: UnitStore): UnitLink {
     ukSlots: byName(m.umSlots),
     ukTypes: Map(),
     ukTypeOrder: [],
-    ukHelps: Map(),
-    ukHelpOrder: [],
+    ukHelps: askedNew(m.umFuncs.length),
+    ukAsked: askedNew(m.umGlobals.length),
     ukNext: m.umImports,
   }
 }
@@ -536,22 +622,14 @@ export function unitLinkRuntime(l: UnitLink, k: RuntimeType): i32 {
 
 function linkIndex(l: UnitLink, h: Hole): i32 {
   const name = h.hoName
+  const own = name.slice(1, name.length)
   return match h.hoKind {
     "type" | "heap" => linkType(l, name)
-    "global" => l.ukGlobals[name] ?? linkMiss(l, "global " + name)
+    "global" => if name[0] == 'o' { l.ukGlobals[own] ?? linkMiss(l, "global " + own) } else { askedAt(l.ukAsked, name) }
     "slot" => l.ukSlots[name] ?? linkMiss(l, "table slot for " + name)
     "data" => linkMiss(l, "data segment " + name)
-    "func" => if name[0] == 'f' { l.ukFuncs[name.slice(1, name.length)] ?? linkMiss(l, "function " + name) } else { linkHelper(l, name) }
+    "func" => if name[0] == 'f' { l.ukFuncs[own] ?? linkMiss(l, "function " + own) } else { askedAt(l.ukHelps, name) }
   }
-}
-
-function linkHelper(l: UnitLink, name: string): i32 {
-  const base = unitModule().umFuncs.length
-  const had = l.ukHelps[name]
-  if had != null { return base + had }
-  l.ukHelps[name] = l.ukHelpOrder.length
-  l.ukHelpOrder.push(name)
-  return base + l.ukHelpOrder.length - 1
 }
 
 // How many bytes index `n` takes: a table slot has five, by which `wasmRefsOf` tells it from a number.
@@ -618,14 +696,20 @@ export function unitLink(l: UnitLink, k: KeptUnit): u8[] {
 }
 
 // What the module holds beside its own functions: each shared helper's function type and code entry, in
-// index order after them, and the heap types' entries.
-export type UnitRest = { urHelpers: LinkedHelper[], urTypes: u8[][] }
+// index order after them; each global that code asked for, in index order after its own; and the heap
+// types' entries. The globals named `__vl_trap_index__` and `__vl_trap_length__` are exported.
+export type UnitRest = {
+  urHelpers: LinkedHelper[],
+  urGlobals: LinkedGlobal[],
+  urTypes: u8[][],
+}
+export type LinkedGlobal = { lgName: string, lgEntry: u8[] }
 export type LinkedHelper = { lhName: string, lhSig: u8[], lhCode: u8[] }
 
 // Asked last: a helper's code may call another, and a type may name another. `ukWhy` then says why the
 // module can't be built, or "".
 export function unitLinkRest(l: UnitLink): UnitRest {
-  const out: UnitRest = { urHelpers: [], urTypes: [] }
+  const out: UnitRest = { urHelpers: [], urGlobals: [], urTypes: [] }
   if l.ukNext != unitModule().umFuncs.length {
     linkMiss(l, "code for function " + i32ToStr(l.ukNext))
   }
@@ -636,8 +720,8 @@ export function unitLinkRest(l: UnitLink): UnitRest {
       linkMiss(l, "one storage for a type: it changed after a key was made")
     }
   }
-  while l.ukWhy == "" && out.urHelpers.length < l.ukHelpOrder.length {
-    const name = l.ukHelpOrder[out.urHelpers.length]
+  while l.ukWhy == "" && out.urHelpers.length < l.ukHelps.akOrder.length {
+    const name = l.ukHelps.akOrder[out.urHelpers.length]
     const ix = helperAsk(name)
     const h = if ix < 0 { null } else { unitHelper(gTailFnRows[ix - unitModule().umFuncs.length] - TAIL_HELP) }
     const refs: WasmRef[] = []
@@ -656,6 +740,19 @@ export function unitLinkRest(l: UnitLink): UnitRest {
         lhSig: linkPiece(l, sig.pcBytes, sig.pcHoles, false),
         lhCode: linkPiece(l, code.pcBytes, code.pcHoles, true),
       },
+    )
+  }
+  for name in l.ukAsked.akOrder {
+    const at = globalAsk(name)
+    const entry = if at < 0 { [] } else { unitGlobalEntry(at) }
+    const refs: WasmRef[] = []
+    const p: Piece = { pcBytes: [], pcHoles: [] }
+    if !wasmGlobalRefsOf(entry, refs) || !pieceOf(entry, 0, refs, p) {
+      linkMiss(l, "global " + name)
+      return out
+    }
+    out.urGlobals.push(
+      { lgName: name, lgEntry: linkPiece(l, p.pcBytes, p.pcHoles, false) },
     )
   }
   while l.ukWhy == "" && out.urTypes.length < l.ukTypeOrder.length {

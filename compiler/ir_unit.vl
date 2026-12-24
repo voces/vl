@@ -21,6 +21,7 @@ import {
   RMemAccess,
   RNumIntr,
   RPrimOp,
+  RPrint,
   RRawOp,
   RRel,
   RSimd,
@@ -45,8 +46,11 @@ import {
   SReturn,
   SSetField,
   STrap,
+  StrOp,
   irFnNew,
+  irOpndRep,
   irRhsOpnds,
+  repPrim,
 } from "./ir"
 import { irVerify } from "./ir_verify"
 import { irUnitPasses } from "./ir_passes"
@@ -57,9 +61,10 @@ import { listRepHeaps } from "./ir_eq"
 import { WasmRef, wasmRefsOf } from "./wasm_refs"
 import { cloStructTy } from "./emit_collect"
 import { fnrepDecidedReset } from "./fnrep_state"
-import { idxFailBareSet } from "./ir_index_trap"
+import { HOLE_BYTES, tplIntoFn, tplIntoGive } from "./emit_str_parts"
 import {
   emitProgramReset,
+  synthGlobalDecl,
   tailHelpFnCode,
   tailHelpFuncType,
   tsEmitEntry,
@@ -74,13 +79,23 @@ import {
   bl8Ty,
   emitErr,
   emitFailed,
+  fmtScratchLen,
+  gF32PrintIdx,
+  gF64PrintIdx,
+  gHelpsOnAsk,
+  gImports,
   gMapSetFnBase,
+  gNeedsF32Print,
+  gNeedsF64Print,
+  gNeedsI64Print,
   gOptimized,
+  gSynthBase,
   mAllocKind,
   mAllocSlot,
   mAllocType,
   sBackTy,
   sTy,
+  synthNames,
 } from "./emit_state"
 import {
   RAtom,
@@ -95,18 +110,22 @@ import {
   RRaw,
   RRecord,
   RUnsup,
+  RpPrim,
 } from "./rep_node"
 import { repStoreHeap, repStoreType, repStoreTypeSet } from "./ir_rep_store"
 
 // What the producer numbers itself, each by a name made from its content (its module and its
 // declaration), which an edit elsewhere leaves alone: functions (the imports first), globals, and the
 // function in each table slot. The first `umImports` functions are imports; `umOptimized` shapes the
-// code for `-O`.
+// code for `-O`. `umIntText` is the index of `std:fmt`'s `toStringI64Into`, or -1: one function, under one
+// name in every module. A module that prints imports the print family first, in `PRINTS`' order: the first
+// four, then each other one it uses.
 export type UnitModule = {
   umImports: i32,
   umFuncs: string[],
   umGlobals: string[],
   umSlots: string[],
+  umIntText: i32,
   umOptimized: boolean,
 }
 let uModule: UnitModule = {
@@ -114,8 +133,19 @@ let uModule: UnitModule = {
   umFuncs: [],
   umGlobals: [],
   umSlots: [],
+  umIntText: -1,
   umOptimized: false,
 }
+export const PRINTS = [
+  "__print_i32__",
+  "__print_bool__",
+  "__print_char__",
+  "__print_str_flush__",
+  "__print_i64__",
+  "__print_f64__",
+  "__print_f32__",
+]
+
 // The own heap types' names, by row, and each name's index.
 let uTypeNames: string[] = []
 let uTypeAt: {[string]: i32} = Map()
@@ -131,7 +161,6 @@ export function unitModuleWhy(): string { return uWhy }
 export function unitsOpen(m: UnitModule) {
   fnrepDecidedReset()
   repScalarsOpen(() => { emitProgramReset(-1) })
-  idxFailBareSet()
   irRefInstall()
   uModule = m
   unitSession = unitSession + 1
@@ -149,6 +178,17 @@ export function unitsOpen(m: UnitModule) {
   }
   gMapSetFnBase = m.umFuncs.length
   gOptimized = if m.umOptimized { 1 } else { 0 }
+  gHelpsOnAsk = true
+  fmtScratchLen = UNIT_HOLES * HOLE_BYTES
+  gSynthBase = m.umGlobals.length
+  tplIntoGive(m.umIntText)
+  const at = PRINTS.map((p) => m.umFuncs.indexOf(p))
+  gImports = if at[0] == 0 && at[1] == 1 && at[2] == 2 && at[3] == 3 { 4 } else { 0 }
+  gNeedsI64Print = at[4] == 4
+  gNeedsF64Print = at[5] >= 0
+  gF64PrintIdx = at[5]
+  gNeedsF32Print = at[6] >= 0
+  gF32PrintIdx = at[6]
 }
 
 // The index of a new heap type called `name`, its entry still to come (`unitTypeSet`). Two types of one
@@ -209,6 +249,15 @@ export function unitHelper(kind: i32): UnitHelper | null {
   return h
 }
 
+// The global section entry of the global that code asked for as the module's `i`th (`gSynthKind`).
+export function unitGlobalEntry(i: i32): u8[] {
+  const out: u8[] = []
+  const prev = wTarget(out)
+  synthGlobalDecl(i)
+  wTarget(prev)
+  return out
+}
+
 // The type section entry of heap type `ix`.
 export function unitTypeEntry(ix: i32): u8[] {
   const out: u8[] = []
@@ -227,22 +276,88 @@ function rawCallNotBare(i: i32): string {
   return if i < uModule.umFuncs.length { "calls the module's own function by a raw call" } else { "" }
 }
 
-// Why the lowering can't write operation `r` with no syntax tree and no checker types, or "".
-function rhsNotBare(r: Rhs): string {
+// Why the lowering can't write operation `r` of `f` with no syntax tree and no checker types, or "".
+function rhsNotBare(f: IrFn, r: Rhs): string {
   return match r {
     RAtomic | RCall | RCallRef | RGetField | RGlobalGet | RListGet | RListLen | RListPush | RMakeList | RMakeRec | RMemAccess | RNumIntr | RPrimOp | RRel | RSimd => ""
     RDeliver => if r.dvOp == "retag" || r.dvOp is DWiden { "" } else { "is a conversion no unit can use" }
     RRawOp => if r.rwOp == "call" { rawCallNotBare(r.rwImm) } else { "" }
-    RStrOp => if r.soHoles.length == 0 { "" } else { "joins an integer to a string, which no unit can" }
+    RPrint => printNotBare(f, r)
+    RStrOp => strNotBare(r)
     _ => "is an operation no unit can use"
   }
 }
 
+// `rhsNotBare` for a print.
+function printNotBare(f: IrFn, r: RPrint): string {
+  const k = r.pnKind
+  if gImports < 4 {
+    return "prints in a module that does not import the print family"
+  }
+  if k == 3 && !gNeedsI64Print
+    || k == 4 && !gNeedsF64Print
+    || k == 5 && !gNeedsF32Print {
+    return "prints a number whose print the module does not import"
+  }
+  if k == 6 { return "" }
+  const kinds: RpPrim[] = ["i32", "bool", "str", "i64", "f64", "f32"]
+  const fits = k >= 0
+    && k < kinds.length
+    && repPrim(irOpndRep(f, r.pnV)) == kinds[k]
+  return if fits { "" } else { "prints a value as a kind it is not" }
+}
+
+// The integers one join may hold: the scratch their digits go to has one size, so that what a unit
+// asks for doesn't depend on another.
+const UNIT_HOLES = 32
+
+// How many operands string operation `op` takes; 0 for a join, which takes any number from one up.
+function strOperands(op: StrOp): i32 {
+  return match op {
+    "concat" | "site" | "acc" => 0
+    "len" | "cplen" | "fromcp" | "fromcps" | "bytes" => 1
+    "at" | "eq" | "lt" | "gt" | "le" | "ge" | "indexof" | "includes" | "charcode" | "cpat" | "charbound" => 2
+    "slice" | "frombytes" => 3
+  }
+}
+
+// `rhsNotBare` for a string operation.
+function strNotBare(r: RStrOp): string {
+  const n = r.soArgs.length
+  const want = strOperands(r.soOp)
+  if if want == 0 { n == 0 } else { n != want } {
+    return "is a string operation with the wrong number of operands"
+  }
+  const g = r.soGrow
+  // The part that is the string grown.
+  let grown = -1
+  if r.soOp == "site" {
+    if g == null || g.sgMode != 1 && g.sgMode != 2 {
+      return "grows a string without saying how"
+    }
+    grown = if g.sgMode == 1 { 0 } else { n - 1 }
+  }
+  let holes = 0
+  for h, i in r.soHoles {
+    if h {
+      if want != 0 || i == grown || i >= n {
+        return "has an integer where a string is read"
+      }
+      holes = holes + 1
+    }
+  }
+  if holes == 0 { return "" }
+  if tplIntoFn() < 0 {
+    return "joins an integer to a string without `toStringI64Into`"
+  }
+  return if holes <= UNIT_HOLES { "" } else { "joins more integers to a string than one join can" }
+}
+
 // `rhsNotBare` for a statement.
-function nodeNotBare(n: IrNode): string {
+function nodeNotBare(f: IrFn, n: IrNode): string {
   return match n {
-    SLet => rhsNotBare(n.lRhs)
-    SEffect => rhsNotBare(n.efRhs)
+    SLet => rhsNotBare(f, n.lRhs)
+    SEffect => rhsNotBare(f, n.efRhs)
     SRawOp => if n.srOp == "call" { rawCallNotBare(n.srImm) } else { "" }
     SArmSite | SArmWrite | SForIn | SIntSwitch => "is an operation no unit can use"
     SAssign | SBlock | SBoundsCheck | SBr | SDrop | SGlobalSet | SIf | SListSet | SLoop | SReturn | SSetField | STrap => ""
@@ -292,7 +407,7 @@ export function unitCode(f: IrFn): UnitCode {
     }
   }
   for n, i in f.irNodes {
-    const why = nodeNotBare(n)
+    const why = nodeNotBare(f, n)
     if why != "" {
       out.ucWhy = "node " + i32ToStr(i) + " " + why
       return out

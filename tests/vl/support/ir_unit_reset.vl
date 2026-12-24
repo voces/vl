@@ -5,6 +5,7 @@
 import { compileSrc, srcPush, srcReset } from "../../../compiler/driver"
 import {
   IrNode,
+  Opnd,
   Rhs,
   irNodeNew,
   irVarNew,
@@ -39,14 +40,16 @@ function held(name: string, r: i32, back: i32, entry: i32[]): i32 {
 }
 
 // The module of one function that keeps a record on the first heap type, appends to an `f64[]` and
-// reads it, and joins two strings and takes the length.
+// reads it, takes a remainder, grows a string by a literal and an integer, reads a byte of it, and joins
+// two strings and takes the length.
 function unit(): string {
   unitsOpen(
     {
-      umImports: 0,
-      umFuncs: ["join"],
+      umImports: 1,
+      umFuncs: ["digits", "join"],
       umGlobals: [],
       umSlots: [],
+      umIntText: 0,
       umOptimized: false,
     },
   )
@@ -97,7 +100,37 @@ function unit(): string {
       ),
     },
   )
-  const h = irVarNew(f, rec, -1, "local", 4)
+  const three = oiOf(d, 4613937818241073152 as i64)
+  run({ dpV: put(d, { poOp: "rem", poArgs: [ovOf(2), three] }) })
+  const lit: Opnd = { osAt: -1, osRep: s, osText: "n=" }
+  const w = irVarNew(f, s, -1, "local", 4)
+  run(
+    {
+      asDst: w,
+      asSrc: put(
+        s,
+        {
+          soOp: "site",
+          soArgs: [ovOf(0), lit, oiOf(repMint({ rpK: "i64", rpPacked: 0 }), 7)],
+          soAt: -1,
+          soHoles: [false, false, true],
+          soGrow: { sgName: "w", sgMode: 1, sgShared: true },
+        },
+      ),
+    },
+  )
+  const byte = put(
+    i,
+    {
+      soOp: "charcode",
+      soArgs: [ovOf(w), zero],
+      soAt: -1,
+      soHoles: [],
+      soGrow: null,
+    },
+  )
+  run({ dpV: byte })
+  const h = irVarNew(f, rec, -1, "local", 5)
   run(
     {
       asDst: h,
@@ -129,12 +162,13 @@ function unit(): string {
       soArgs: [ovOf(0), ovOf(1)],
       soAt: -1,
       soHoles: [],
+      soGrow: null,
     },
   )
   const n = put(i, { llV: j, llAt: -1 })
   run({ rtHas: true, rtV: n })
   const storage: UnitStorage[] = []
-  for x, at in [i, s, d, rec, ds] {
+  for x, at in [i, s, d, rec, ds, repMint({ rpK: "i64", rpPacked: 0 })] {
     storage.push({ usType: "\{at}", usRep: x })
   }
   const link = unitLinkOpen(unitStoreNew())
@@ -162,6 +196,7 @@ function unit(): string {
     return link.ukWhy
   }
   all.push(...rest.urTypes)
+  for g in rest.urGlobals { all.push(g.lgName.bytes(), g.lgEntry) }
   for x in rest.urHelpers { all.push(x.lhSig, x.lhCode) }
   return all.map((b) => b.map((x) => "\{x}").join(" ")).join("\n")
 }
@@ -184,6 +219,15 @@ function probe(): string {
   if compile(wide) != 0 { return "the widening program was refused" }
   if unit() != fresh || vbHeapIdxOfKind(3) != -1 {
     return "differs after a list read at a wider number"
+  }
+  // One that reserves the helpers and globals a unit is given on asking.
+  const asks = "function f(a: f64, xs: i32[], i: i32) { print(a % 3.0)\nprint(xs[i]) }\n"
+    + "let s = \"\"\nfor _ in 0 until 3 { s = s + \"n=\" }\nprint(s[1])\nf(5.5, [1, 2], 1)\n"
+  if compile(asks) != 0 {
+    return "the program that asks for helpers was refused"
+  }
+  if unit() != fresh {
+    return "differs after a program with the unit's helpers"
   }
   // One that stops at a type error leaves the last one's functions over an empty syntax tree.
   compile(maker)
