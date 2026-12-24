@@ -578,12 +578,15 @@ print(r) // prints -2147483648
 
 > Status: partial: a delivery from an arm of an `if`, `match` or `??` does not count. A call above
 > the declaration, of a function with a declared result or through an alias, misses a destination
-> the body assigns to; above a nested function's declaration, it misses every destination. A literal
-> passed in a recursive call, direct or through another function, stays an `i32`. Where one call
-> needs the `i32`, every call of the function keeps it, and so may another literal whose type must
-> agree with that one's. A width that check accepts and the build cannot yet lower is not taken
-> back. Each parameter kept at an `i32` costs some more checks of the whole program, so many of them
-> make a check slow.
+> the body assigns to; above a nested function's declaration, it misses every destination. A
+> literal passed in a recursive call, direct or through another function, stays an `i32`. Where
+> one call needs the `i32`, every call of the function keeps it, and so may another literal whose
+> type must agree with that one's. A width that check accepts and the build cannot yet lower is
+> not taken back. Each parameter kept at an `i32` costs some more checks of the whole program, so
+> many of them make a check slow. Where the program is refused with every such literal at an
+> `i32`, for one that needs the `i64` or for an unrelated error, all stay `i32`s: a literal that
+> needs the `i64` is refused beside one that needs the `i32`, and an unrelated error may bring
+> another refusal with it.
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or
