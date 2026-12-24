@@ -386,26 +386,25 @@ function funcTypeFieldCodeSafe(c: i32): boolean {
 // True if `ty` is a list whose element lowers as a closure-result field: a declared plain struct
 // (not a union variant, whose list rides the variant machinery) or an inline shape passing
 // `funcTypeShapeLowerable`. A nullable-struct element admits too, as the kind-1 struct niche.
-function structElemArrayLowerable(ty: i32): boolean {
+function structElemArrayLowerable(ty: i32, on: i32[]): boolean {
   const eTy = tyPeelNul(tyStepElem(ty))
   if eTy < 0 || !(tyAt(eTy) is TyObj) { return false }
   if exactArmRowOfTy(eTy) >= 0 { return false }
   if structNameOfTy(eTy) != "" { return true }
-  return funcTypeShapeLowerable(eTy)
+  return funcTypeShapeLowerable(eTy, on)
 }
 
 // Whether record type `ty` lowers as a closure result or param with no unsupported composite
 // field, read off its fields' types. A map, value-union, distinct-backing-nullable-list or
 // closure field makes it un-lowerable, so the shape is left un-interned and the closure stays a
-// clean reject, never invalid wasm.
-export function funcTypeShapeLowerable(ty: i32): boolean {
-  if ty < 0 { return false }
+// clean reject, never invalid wasm. So does a record met again inside itself (`on`).
+export function funcTypeShapeLowerable(ty: i32, on: i32[]): boolean {
+  if ty < 0 || i32ListHas(on, ty) { return false }
   const t = tyAt(ty)
   if !(t is TyObj) { return false }
+  on.push(ty)
   let okAll = true
-  let fi = 0
-  while fi < t.objFieldNames.length && fi < t.objFieldTypes.length {
-    const fTy = t.objFieldTypes[fi]
+  for fTy in t.objFieldTypes {
     const fc = nameFieldCodeTy(fTy)
     if fc < 0 {
       // The descriptor codes every closed record, so an uncoded field is one both it and
@@ -419,7 +418,7 @@ export function funcTypeShapeLowerable(ty: i32): boolean {
       if (
         !(fc == FC_REF_LIST
           && (tyIsNestedScalarLeafArray(fTy)
-          || structElemArrayLowerable(fTy)
+          || structElemArrayLowerable(fTy, on)
           || tyIsFuncArena(tyStepElem(fTy))))
         && !(fc == FC_MAP && fieldMapLowerable(fTy))
         && !(fc == FC_UNION && isUNameKeyAB(67, fTy))
@@ -428,8 +427,8 @@ export function funcTypeShapeLowerable(ty: i32): boolean {
         okAll = false
       }
     }
-    fi = fi + 1
   }
+  on.pop()
   return okAll && t.objFieldNames.length > 0
 }
 
@@ -533,6 +532,12 @@ function internFuncTypeShapesTyGo(keyed: boolean, nom: boolean, ty: i32): i32 {
   }
   match t {
     TyFunc => {
+      // This walk and `internShapeDeepTy` each hold `ty` once; one held again is met through itself.
+      let held = 0
+      for b in shapeWalkStack {
+        if b == ty || b == -1 - ty { held = held + 1 }
+      }
+      if held > 2 { return 0 }
       for p in t.fnParamTypes { internFuncTypeShapesTy(p) }
       internFuncTypeShapesTy(t.fnRet)
     }
@@ -554,7 +559,7 @@ function internFuncTypeShapesTyGo(keyed: boolean, nom: boolean, ty: i32): i32 {
     }
     TyObj => {
       if !tyIsDeclaredNominal(ty) {
-        if funcTypeShapeLowerable(ty) {
+        if funcTypeShapeLowerable(ty, []) {
           internShapeWalkLeafTy(keyed, nom, ty)
         } else {
           // The outer shape stays un-interned, but its nested shapes and closure fields'

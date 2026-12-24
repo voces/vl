@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { wrapStdReader } from "../lsp/src/editorText.ts";
 import { createWasmChecker, type Exports } from "../lsp/src/wasmChecker.ts";
 import {
   cacheControl,
@@ -48,7 +49,7 @@ const loadSeedChecker = () => {
     {},
   );
   const exports = instance.exports as unknown as Exports;
-  return createWasmChecker(() => exports);
+  return createWasmChecker(() => exports, wrapStdReader);
 };
 
 // Bundle one DOM-free entry with the real build's settings and return its JS text.
