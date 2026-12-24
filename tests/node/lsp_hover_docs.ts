@@ -16,6 +16,7 @@ import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { docMarkdown } from "../../lsp/src/typeFeatures.ts";
+import { hoverAt } from "../../lsp/src/features.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -240,4 +241,31 @@ test("hover docs: a documented hover is the prose, a blank line, then the fence"
   const md = docMarkdown("greet: (who: string) => string", "vl", "Greets a person.");
   const want = "Greets a person.\n\n```vl\ngreet: (who: string) => string\n```";
   if (md !== want) throw new Error(`want ${JSON.stringify(want)}, got ${JSON.stringify(md)}`);
+});
+
+test("hover: a name in an import or a re-export shows what its module says of it", { skip: ignore }, async () => {
+  const files: Record<string, string> = {
+    "std:math": "/// The long side.\nexport function hypot(a: f64, b: f64): f64 { return a + b }\n",
+    "/w/lib.vl": "/// Doubles.\nexport function dbl(n: i32): i32 { return n + n }\nexport type P = { x: i32 }\n",
+    "/w/mid.vl": 'export { dbl } from "./lib"\n',
+  };
+  const main = 'import { dbl as twice, P } from "./lib"\nimport { hypot } from "std:math"\nconst p: P = { x: twice(1) }\nprint(p.x)\n';
+  const ctx = {
+    checker: loadWasmChecker(SEED, () => {})!,
+    entryKey: "/w/main.vl",
+    reader: (key: string) => files[key],
+    log: () => {},
+  };
+  const at = (character: number, line = 0) => hoverAt(main, { line, character }, ctx);
+  const own = await hoverAt(files["/w/lib.vl"], { line: 1, character: 17 }, { ...ctx, entryKey: "/w/lib.vl" });
+  if (!own?.includes("Doubles.")) throw new Error(`the declaration: got ${own}`);
+  const passed = await hoverAt(files["/w/mid.vl"], { line: 0, character: 10 }, { ...ctx, entryKey: "/w/mid.vl" });
+  for (const [what, got] of [["the name", await at(10)], ["its alias", await at(17)], ["a re-export", passed]]) {
+    if (got !== own) throw new Error(`${what}: want ${own}, got ${got}`);
+  }
+  const type = await at(23);
+  if (!type?.includes("x: i32")) throw new Error(`a type: got ${type}`);
+  const std = await at(10, 1);
+  if (!std?.includes("The long side.")) throw new Error(`a std name: got ${std}`);
+  if (await at(1) !== null || await at(33) !== null) throw new Error("only the names answer");
 });

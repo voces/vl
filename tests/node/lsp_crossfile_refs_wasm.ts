@@ -114,7 +114,6 @@ for (const [what, program] of Object.entries(PROGRAMS)) {
     const lens = await codeLensLocationsAt({ uri: workspace.uri, ...decl.pos }, files[decl.key], ctx, workspace);
     eq("lens", spots(lens), all.filter((s) => s !== spot(decl.key, decl.pos)));
     const answer = await renameAt(files[decl.key], decl.pos, "fresh", ctx, workspace, () => false);
-    if (what === "a type") return eq("a type is not renamed", answer !== null && "error" in answer, true);
     if (answer === null || "error" in answer) throw new Error(`rename: ${answer?.error}`);
     // Every place spelled with the export's own name, and no other.
     const word = files[decl.key].split("\n")[decl.pos.line].slice(decl.pos.character).match(/^\w+/)![0];
