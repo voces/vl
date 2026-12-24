@@ -1,5 +1,4 @@
-import { cexRadixTree } from "./check_num_lit_state"
-import { asgBranchesWideRadix, asgChainsWideRadix } from "./check_num_adopt"
+import { asgRadixWidths } from "./check_num_adopt"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { mkTrapNever } from "./trap_build"
 import { recConsKindAt } from "./check_rec_cons"
@@ -4289,7 +4288,6 @@ function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
   const dst = nodeCtxTyIxOf(tx)
   const read = if dst >= 0 { dst } else { valTy }
   const branch = fnWrite && nodeAt(unwrapParen(tn.binRight)) is IfStmt
-  cboxRadixRefuse(fnWrite && asgBranchesWideRadix(tn.binRight, cell), tx)
   // An `if` the temp cannot be read from at the cell's type is held as itself, and the store converts
   // it or is refused.
   const own = branch
@@ -4327,9 +4325,11 @@ function cboxSplitWrite(tx: i32, tn: BinExpr, bd: i32, valTy: i32): i32[] {
   return [tlet, tx, cboxYieldAs(yielded, heldTy, valTy)]
 }
 
-// Refuses the write at `ix` when a radix literal in its value has `two` widths.
-function cboxRadixRefuse(two: boolean, ix: i32) {
-  if two { emitFailAt("emitProgram: a radix literal at two widths", ix) }
+// `asgRadixWidths` of the write at `ix` of `v` to a cell of type `cell`, refused at two widths.
+function cboxRadixWidths(v: i32, cell: i32, place: i32, ix: i32): i32 {
+  const k = asgRadixWidths(v, cell, place)
+  if k == 2 { emitFailAt("emitProgram: a two-width radix literal", ix) }
+  return k
 }
 
 // Whether a value held at type `held` is read at `read` as it is stored. The read of the temp casts a
@@ -4392,9 +4392,8 @@ function cboxFnWrites(n: BinExpr, bd: i32): boolean {
 function cboxLateTempTy(v: i32, held: i32, cell: i32): i32 {
   const wide = tyPrimNameOf(nonNullTy(cell))
   const n = nodeAt(unwrapParen(v))
-  if tyPrimNameOf(held) == "i32"
-    && cexRadixTree(v)
-    && !(n is BinExpr && n.binOp == "??")
+  if cboxRadixWidths(v, cell, -1, v) == 1
+    && tyPrimNameOf(held) == "i32"
     && (wide == "i64" || wide == "f64" || wide == "f32") {
     if !(n is IfStmt) { recordRepTyAdopt(v, nonNullTy(cell)) }
     return nonNullTy(cell)
@@ -4419,9 +4418,8 @@ function cboxYieldAs(rd: i32, heldTy: i32, valTy: i32): i32 {
   } else if held != "i64" {
     return rd
   }
-  const w = typed(mkAsExpr(wide, "i32", "wrap", -1), valTy)
   numCastStamp(wide, valTy, true, false)
-  return w
+  return typed(mkAsExpr(wide, "i32", "wrap", -1), valTy)
 }
 
 // Records the identity numeric pair of minted node `ix` at its own recorded type, where that is a
@@ -4927,11 +4925,12 @@ function cboxValueWrite(ix: i32, n: BinExpr, bd: i32, valTy: i32): i32 {
   const dst = nodeCtxTyIxOf(ix)
   const right = nodeAt(unwrapParen(n.binRight))
   const nul = cboxWritesNull(n.binRight)
+  const read = if dst >= 0 { dst } else { TY_I32 }
+  const widths = cboxRadixWidths(n.binRight, cboxHeldTy(bd), read, ix)
   // A number literal is built at the width it is delivered at.
   const prim = if dst >= 0 { tyPrimNameOf(nonNullTy(dst)) } else { null }
-  const wide = (right is NumLit || right is IfStmt && cexRadixTree(n.binRight))
+  const wide = (right is NumLit || right is IfStmt && widths == 1)
     && (prim == "i64" || prim == "f64" || prim == "f32")
-  cboxRadixRefuse(asgChainsWideRadix(n.binRight, cboxHeldTy(bd), dst), ix)
   const at = if wide { nonNullTy(dst) } else if nul && dst >= 0 { dst } else { valTy }
   const parts = if nul { [ix, typed(mkNull("null", -1), at)] } else { cboxSplitWrite(ix, n, bd, at) }
   const ty = if right is IfStmt { nodeTyIxOf(parts[parts.length - 1]) } else { at }
@@ -4950,7 +4949,7 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
   const unset = leftDecl >= 0 && (cboxUnsetCells[leftDecl] ?? 0) == 1
   const fromFn = unset && n.binOp == "=" && cboxFnWrites(n, leftDecl)
   if fromFn && ix == cboxBareStmt {
-    cboxRadixRefuse(asgBranchesWideRadix(n.binRight, cboxHeldTy(leftDecl)), ix)
+    cboxRadixWidths(n.binRight, cboxHeldTy(leftDecl), -1, ix)
   }
   if fromFn && ix != cboxBareStmt && valTy >= 0 {
     return cboxWalk(cboxValueWrite(ix, n, leftDecl, valTy), boxed)
