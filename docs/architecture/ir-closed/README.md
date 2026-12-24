@@ -156,8 +156,8 @@ a box may hold a wider record under its own tag. The relation
 member a test names and the failing side's remainder ask it, so a member it covers only partly
 stays. `compiler/tyquery.vl:numLitByValueAmong` names the member a number literal is read at. A
 class whose members are all covered passes on its tag alone. A class with a member that is not
-covered is tested by content, against the union of its members' fields, elements or values: `{kind:
-"a"}` and `{kind: "b"}` share a tag, so `kind` decides. A list may widen in its box, so its tag
+covered is tested by content, against the union of its members' fields, elements or values:
+`{kind: "a"}` and `{kind: "b"}` share a tag, so `kind` decides. A list may widen in its box, so its tag
 names its layout alone: `is`, `==`, search, map keys and copies take every tag of it
 (`ir_eq.vl:eqArmTags`), and a type test reads the elements. A walk or an element access tests the
 one tag its delivery wrote.
@@ -194,18 +194,17 @@ missing index. A streamer is the `print` node `trapMessage` builds, or the `as!`
 helper; the map-probe helper, an internal-invariant trap, streams a reason only when the import is
 already reserved and reserves nothing itself. `compiler/srcmap.vl:srcmapPlaceOfTok` spells the place.
 
-**Module constants.** A value the program would rebuild identically at every evaluation, which
-no reader can tell from a shared one, is built once as a synthetic global
+**Module constants.** A value the program would rebuild identically at every evaluation, which no
+reader can tell from a shared one, is built once as a synthetic global
 (`compiler/emit_state.vl:synthConstRefIdx`, keyed by its initializer's bytes, so two of the same
 bytes are one global): a list literal only a `for` reads, and a union box of constants
-(`compiler/ir_lower.vl:constBoxOp`, for a `DBox` whose payload is an immediate, a string
-literal or the plan's literal). Sharing is sound because the value has no identity (spec
+(`compiler/ir_lower.vl:constBoxOp`, for a `DBox` whose payload is an immediate, a string literal or
+the plan's literal). Sharing is sound because the value has no identity (spec
 [E3.4](../../spec/expressions.md#e3-4): a union is not an operand of `===`) and its heap is
-immutable. The lowering writes the value's bytes aside and confirms they are a constant
-initializer (`compiler/const_init.vl:constBoxInitHeap`, `isOneConstIns`) before it reads the
-global; bytes that are not are written where they stand. Synthetic globals trail every other
-global, so an initializer may read a pooled string, and their section is framed after the bodies,
-so a body may add one.
+immutable. The lowering writes the value's bytes aside and confirms they are a constant initializer
+(`compiler/const_init.vl:constBoxInitHeap`, `isOneConstIns`) before it reads the global; bytes that
+are not are written where they stand. Synthetic globals trail every other global, so an initializer
+may read a pooled string, and their section is framed after the bodies, so a body may add one.
 
 ## Interface
 
@@ -348,5 +347,5 @@ The checker's signature of a vector, atomic or truncation intrinsic
 (`compiler/check_decl_scan.vl:simdRowTy`, `atomicRowTy`, `declareTruncSatIntrinsics`) is a second
 producer of its prims, until it is built from `intrinsicOf`'s row.
 
-The open defects are the known cases that name this mechanism:
-`grep -rl "^// Mechanism: ir-closed$" tests/cases/known`.
+The open defects are the known cases that name this mechanism: `grep -rl "^// Mechanism: ir-closed$"
+tests/cases/known`.
