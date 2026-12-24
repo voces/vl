@@ -1,0 +1,540 @@
+// What the text of one module says about its names: which declaration each use means, and which
+// names are unknown, bound twice or read too early. It runs on the syntax tree, before any type is
+// known, so it answers for code that nothing calls too.
+
+import {
+  AsExpr,
+  Block,
+  Call,
+  FieldInit,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  ImportDecl,
+  IsExpr,
+  LetDecl,
+  MatchExpr,
+  Member,
+  Node,
+  ObjLit,
+  P,
+  Param,
+  Program,
+  SHAPE_INFER,
+  SHAPE_REC,
+  SHAPE_WALK,
+  ShapeForm,
+  TS_APP,
+  TS_ARR,
+  TS_FUNC,
+  TS_MAP,
+  TS_NAME,
+  TS_PAREN,
+  TS_UNION,
+  TypeDecl,
+  TypeRef,
+  UnionDecl,
+  annTsWrittenOf,
+  callTyArgsOf,
+  declBoundOf,
+  declGpBaseOf,
+  declGpParamsOf,
+  declNameTokOf,
+  fnTpBoundOf,
+  nodeAt,
+  nodeChildren,
+  nodeTokOf,
+  recDupList,
+  shapeKindAt,
+  shapeNodeAt,
+  shapeRowN,
+  shapeTyAt,
+  tokKind,
+  tokStart,
+  tokText,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
+  tsTextAt,
+  tsTypeofOps,
+  udTsRootAt,
+} from "../ast"
+import { bindEarlyOf, bindInto } from "../bind"
+import { IDENT_BUILTIN } from "../symbols"
+
+// What is wrong with a name. `first` is the declaration that it meets, a node, or -1.
+export type NameAsk = { q: "undeclared", name: string }
+  | { q: "unknown type", name: string, root: i32 }
+  | { q: "early", name: string, first: i32, hides: i32 }
+  | { q: "repeated", what: Repeated, name: string, first: i32 }
+  | { q: "reserved", name: string }
+
+export type Repeated = "name" | "function" | "overload" | "key" | "field" | "payload" | "arm"
+
+// The same, at node `at`, or at its token `tok` where that is not -1.
+export type NameFault = { at: i32, tok: i32, asked: NameAsk }
+
+// The declarations of a module by name, and what is wrong with its names. Which declaration a use
+// means is in the `uses` that `namesOf` fills, by node: `IDENT_BUILTIN` for none in the module.
+export type ModuleNames = {
+  // Its values and functions, imports among them.
+  values: {[string]: i32},
+  // Its types, imports among them. One declared in a body has a name that no other type has.
+  types: {[string]: i32},
+  faults: NameFault[],
+}
+
+const AMBIENT = ["print", "fromCodePoint", "fromCodePoints", "Map", "Set"]
+const AMBIENT_TYPES = [
+  "i32", "i64", "f32", "f64", "boolean", "string", "void", "null", "never", "u8",
+  "i8", "u16", "i16", "v128", "Map", "Set", "record", "function",
+]
+const NUMBERS = ["i32", "i64", "f32", "f64"]
+
+type Look = {
+  uses: i32[],
+  all: ModuleNames,
+  // The type parameters in force.
+  vars: string[],
+  // The names of the field walks around the place.
+  fields: string[],
+  // Whether the parse holds an `infer`.
+  infers: boolean,
+}
+
+// The names of the module whose parse made the nodes from `from` to `root`, with what each use in it
+// means written to `uses`. `also` are the names it binds with no node of their own: those it
+// re-exports, and its `extern` functions.
+export function namesOf(
+  from: i32,
+  root: i32,
+  also: string[],
+  uses: i32[],
+): ModuleNames {
+  const all: ModuleNames = { values: Map(), types: Map(), faults: [] }
+  const p = if root < 0 || root >= P.nodes.length { null } else { nodeAt(root) }
+  if !(p is Program) { return all }
+  bindInto(root, uses)
+  let infers = false
+  for r in 0 until shapeRowN() {
+    if shapeKindAt(r) == SHAPE_INFER && within(shapeNodeAt(r), from, root) { infers = true }
+  }
+  const l: Look = { uses, all, vars: [], fields: [], infers }
+  for name in also {
+    all.values[name] = root
+    all.types[name] = root
+  }
+  for s in p.progStmts { declare(all, s) }
+  bodyTypes(all, root)
+  once(l, p.progStmts, [])
+  for s in p.progStmts {
+    reserved(l, s)
+    look(l, s)
+  }
+  const twice = recDupList()
+  for at, i in twice {
+    if i % 2 == 0 && within(at, from, root) {
+      const name = tokText(nodeTokOf(at))
+      tell(l, at, { q: "repeated", what: "field", name, first: twice[i + 1] })
+    }
+  }
+  return all
+}
+
+function within(ix: i32, from: i32, to: i32): boolean { return ix >= from && ix <= to }
+
+function tell(l: Look, at: i32, asked: NameAsk) {
+  l.all.faults.push({ at, tok: declNameTokOf(at), asked })
+}
+
+// ── declarations ────────────────────────────────────────────────────────────
+
+function declare(all: ModuleNames, s: i32) {
+  const n = nodeAt(s)
+  if n is ImportDecl {
+    for name in n.impLocals {
+      all.values[name] = s
+      all.types[name] = s
+    }
+    return
+  }
+  const name = valueName(n)
+  if name != "" && !all.values.has(name) { all.values[name] = s }
+}
+
+// The types that `ix` and all below it declare. One in a body has a spelling of its own already.
+function bodyTypes(all: ModuleNames, ix: i32) {
+  const n = nodeAt(ix)
+  const name = typeName(n, ix)
+  if name != "" {
+    all.types[name] = ix
+    return
+  }
+  for k in nodeChildren(ix) {
+    if k >= 0 { bodyTypes(all, k) }
+  }
+}
+
+function typeName(n: Node, ix: i32): string {
+  const name = if n is TypeDecl { n.tdName } else if n is UnionDecl { n.udName } else { "" }
+  if name == "" { return "" }
+  const base = declGpBaseOf(ix)
+  return if base == "" { name } else { base }
+}
+
+// The name of a `let` or a function as its uses spell it: `f` for one spelled `f@T`.
+function valueName(n: Node): string {
+  if n is LetDecl { return n.letName }
+  if !(n is FuncDecl) { return "" }
+  const at = n.fnName.indexOf("@")
+  return if at > 0 && isWord(n.fnName[0]) { n.fnName.slice(0, at) } else { n.fnName }
+}
+
+function isWord(c: i32): boolean {
+  return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+}
+
+// A name that begins and ends with `__` belongs to the compiler (M5.3).
+function reserved(l: Look, s: i32) {
+  const n = nodeAt(s)
+  const name = valueName(n) + typeName(n, s)
+  if isReserved(name) { tell(l, s, { q: "reserved", name }) }
+  if n is ImportDecl && n.impPath != "vl:intrinsics" {
+    for local, i in n.impLocals {
+      if !isReserved(local) { continue }
+      const tok = n.impNameToks[i]
+      l.all.faults.push({ at: s, tok, asked: { q: "reserved", name: local } })
+    }
+  }
+}
+
+function isReserved(name: string): boolean {
+  return name.length > 4
+    && name.slice(0, 2) == "__"
+    && name.slice(name.length - 2, name.length) == "__"
+}
+
+// Reports each name that the statements of one scope bind again (S3.3). `params` are the
+// parameters of the function whose body the scope is.
+function once(l: Look, stmts: i32[], params: i32[]) {
+  const seen: {[string]: i32[]} = Map()
+  for p in params {
+    const n = nodeAt(p)
+    if n is Param { bound(l, seen, n.parName, p) }
+  }
+  for s in stmts {
+    if s < 0 { continue }
+    const name = valueName(nodeAt(s))
+    if name != "" { bound(l, seen, name, s) }
+  }
+}
+
+function bound(l: Look, seen: {[string]: i32[]}, name: string, at: i32) {
+  const had = seen[name]
+  if had == null {
+    seen[name] = [at]
+    return
+  }
+  for first in had {
+    const both = kindsOf(l, at) != null && kindsOf(l, first) != null
+    if both && !meet(kindsOf(l, at) ?? [], kindsOf(l, first) ?? []) { continue }
+    const what: Repeated = if both { "overload" } else if nodeAt(at) is FuncDecl { "function" } else { "name" }
+    tell(l, at, { q: "repeated", what, name, first })
+    return
+  }
+  had.push(at)
+}
+
+// The kinds of receiver that a function with a `self` takes (M5.1), "" for any; null for what is no
+// such function.
+function kindsOf(l: Look, at: i32): string[] | null {
+  const f = nodeAt(at)
+  if !(f is FuncDecl) || f.fnParams.length == 0 { return null }
+  const p = nodeAt(f.fnParams[0])
+  if !(p is Param) || p.parName != "self" { return null }
+  if p.parType < 0 { return [""] }
+  const out: string[] = []
+  kindsIn(l, annTsWrittenOf(p.parType), f.fnTyParams, out, 0)
+  return out
+}
+
+function kindsIn(l: Look, ts: i32, vars: string[], out: string[], depth: i32) {
+  if ts < 0 || depth > 20 {
+    out.push("")
+    return
+  }
+  const kind = tsKindAt(ts)
+  const name = tsTextAt(ts)
+  if kind == TS_UNION {
+    for k in 0 until tsKidN(ts) {
+      kindsIn(l, tsKidAt(ts, k), vars, out, depth + 1)
+    }
+  } else if kind == TS_PAREN && tsKidN(ts) == 1 {
+    kindsIn(l, tsKidAt(ts, 0), vars, out, depth + 1)
+  } else if kind == TS_ARR {
+    out.push("[]")
+  } else if kind == TS_MAP {
+    out.push("Map")
+  } else if kind == TS_FUNC {
+    out.push("=>")
+  } else if kind != TS_NAME && kind != TS_APP || vars.includes(name) {
+    out.push("")
+  } else if NUMBERS.includes(name) {
+    out.push("number")
+  } else {
+    // An alias of one other type has that type's kind.
+    const d = l.all.types[name] ?? -1
+    const u = if d < 0 { null } else { nodeAt(d) }
+    if u is UnionDecl && u.udNew == 0 && declBoundOf(d) < 0 {
+      for _v, k in u.udVariants {
+        kindsIn(l, udTsRootAt(d, k), declGpParamsOf(d), out, depth + 1)
+      }
+    } else {
+      out.push(name)
+    }
+  }
+}
+
+function meet(a: string[], b: string[]): boolean {
+  return a.some((k) => k == "" || b.includes(k)) || b.includes("")
+}
+
+// ── uses ────────────────────────────────────────────────────────────────────
+
+function look(l: Look, ix: i32) {
+  if ix < 0 || ix >= P.nodes.length { return }
+  const n = nodeAt(ix)
+  if n is Ident {
+    use(l, n.identName, ix)
+    // A function named at types, `f<T>` with no call.
+    for t in callTyArgsOf(ix) { look(l, t) }
+    return
+  }
+  if n is IfStmt {
+    links(l, ix)
+    return
+  }
+  if n is FuncDecl {
+    inFunction(l, n, ix)
+    return
+  }
+  if n is TypeDecl || n is UnionDecl {
+    inType(l, n, ix)
+    return
+  }
+  if n is ShapeForm {
+    inWalk(l, n)
+    return
+  }
+  if n is Block { once(l, n.blkStmts, []) }
+  if n is TypeRef || n is IsExpr || n is AsExpr {
+    written(l, annTsWrittenOf(ix), ix)
+  }
+  if n is Call {
+    for t in callTyArgsOf(ix) { look(l, t) }
+  }
+  if n is ObjLit { keys(l, n) }
+  if n is MatchExpr { patterns(l, n) }
+  for k in nodeChildren(ix) {
+    if !namesType(l, n, k) { look(l, k) }
+  }
+}
+
+// Whether child `k` of `n` stands where a type may be named: what a type test or a type match looks
+// at (T9.11), and what `.size` or a field's place is read of.
+function namesType(l: Look, n: Node, k: i32): boolean {
+  const it = if k < 0 { null } else { nodeAt(k) }
+  if !(it is Ident) || (l.uses.get(k) ?? -1) >= 0 { return false }
+  const tested = (n is IsExpr || n is MatchExpr) && l.vars.includes(it.identName)
+  return tested || n is Member && isType(l, it.identName)
+}
+
+// `for field f: F in T { … }` and its kin: `f` and `F` are names of the walk's body (T9.12).
+function inWalk(l: Look, n: ShapeForm) {
+  const outer = l.vars
+  if n.shKind == SHAPE_WALK || n.shKind == SHAPE_REC {
+    l.vars = outer.concat([n.shName, n.shTy])
+    l.fields.push(n.shName)
+    look(l, n.shB)
+    l.fields.pop()
+  } else {
+    look(l, n.shA)
+    look(l, n.shB)
+  }
+  l.vars = outer
+}
+
+// An `if` and each `else if` after it.
+function links(l: Look, ix: i32) {
+  let at = ix
+  while at >= 0 {
+    const n = nodeAt(at)
+    if !(n is IfStmt) {
+      look(l, at)
+      return
+    }
+    look(l, n.ifCond)
+    look(l, n.ifThen)
+    at = n.ifElse
+  }
+}
+
+function use(l: Look, name: string, ix: i32) {
+  const d = l.uses.get(ix) ?? -1
+  const hides = bindEarlyOf(ix)
+  if hides != null {
+    tell(l, ix, { q: "early", name, first: d, hides })
+    return
+  }
+  if d != IDENT_BUILTIN && d != -1 { return }
+  // The compiler's own names: what the parser writes, and the intrinsics.
+  if name == "" || name[0] == '$' || name.length > 4 && name.slice(0, 2) == "__" { return }
+  if !l.all.values.has(name)
+    && !AMBIENT.includes(name)
+    && !l.fields.includes(name) {
+    tell(l, ix, { q: "undeclared", name })
+  }
+}
+
+function inFunction(l: Look, n: FuncDecl, ix: i32) {
+  const outer = l.vars
+  l.vars = outer.concat(n.fnTyParams)
+  if l.infers { inferred(l, ix) }
+  for _t, k in n.fnTyParams { look(l, fnTpBoundOf(ix, k)) }
+  for p in n.fnParams { look(l, p) }
+  look(l, n.fnRet)
+  const b = if n.fnBody < 0 { null } else { nodeAt(n.fnBody) }
+  if b is Block {
+    once(l, b.blkStmts, n.fnParams)
+    for s in b.blkStmts { look(l, s) }
+  } else {
+    look(l, n.fnBody)
+  }
+  l.vars = outer
+}
+
+// The names that an `infer` below `ix` binds hold in the whole function.
+function inferred(l: Look, ix: i32) {
+  if ix < 0 { return }
+  for r in 0 until shapeRowN() {
+    if shapeKindAt(r) == SHAPE_INFER && shapeNodeAt(r) == ix {
+      l.vars = l.vars.concat([shapeTyAt(r)])
+    }
+  }
+  const n = nodeAt(ix)
+  if n is MatchExpr { for p in n.matchPats { inferred(l, p) } }
+  for k in nodeChildren(ix) { inferred(l, k) }
+}
+
+function inType(l: Look, n: Node, ix: i32) {
+  const outer = l.vars
+  l.vars = outer.concat(declGpParamsOf(ix))
+  if n is UnionDecl {
+    for _v, k in n.udVariants {
+      written(l, udTsRootAt(ix, k), ix)
+    }
+  }
+  for k in nodeChildren(ix) { look(l, k) }
+  l.vars = outer
+}
+
+function patterns(l: Look, n: MatchExpr) {
+  const arms: i32[] = []
+  for a, k in n.matchArmCount { for _i in 0 until a { arms.push(k) } }
+  for p, i in n.matchPats {
+    const q = nodeAt(p)
+    const d = l.uses.get(p) ?? -1
+    // A constant's name is a read (S7.4), and `_` is no name.
+    if q is IsExpr && d >= 0 {
+      use(l, q.isVariant, p)
+    } else if !(q is Ident) || q.identName != "_" {
+      look(l, p)
+    }
+    const b = if i < n.matchBinds.length { n.matchBinds[i] } else { -1 }
+    const names = if b < 0 { null } else { nodeAt(b) }
+    if !(names is Block) { continue }
+    const seen: {[string]: i32} = Map()
+    for s in names.blkStmts {
+      const d = nodeAt(s)
+      if !(d is LetDecl) { continue }
+      const first = seen[d.letName]
+      if first != null {
+        tell(l, s, { q: "repeated", what: "payload", name: d.letName, first })
+      }
+      seen[d.letName] = s
+      look(l, d.letInit)
+    }
+    const body = nodeAt(n.matchBodies[arms[i]])
+    if !(body is Block) { continue }
+    for s in body.blkStmts {
+      const name = valueName(nodeAt(s))
+      const at = seen[name]
+      if at != null { tell(l, at, { q: "repeated", what: "arm", name, first: s }) }
+    }
+  }
+}
+
+function keys(l: Look, n: ObjLit) {
+  const seen: {[string]: i32} = Map()
+  for f in n.objFields {
+    const q = nodeAt(f)
+    if !(q is FieldInit) { continue }
+    const first = seen[q.fiName]
+    if first == null {
+      seen[q.fiName] = f
+    } else {
+      tell(l, f, { q: "repeated", what: "key", name: q.fiName, first })
+    }
+  }
+}
+
+// ── written types ───────────────────────────────────────────────────────────
+
+function written(l: Look, ts: i32, at: i32) {
+  types(l, ts, ts, at)
+  const operands: i32[] = []
+  tsTypeofOps(ts, operands)
+  for o in operands { look(l, o) }
+}
+
+// Reports each name in spelling `ts` that is no type, at `at`; `root` is the whole spelling.
+function types(l: Look, ts: i32, root: i32, at: i32) {
+  if ts < 0 { return }
+  const kind = tsKindAt(ts)
+  const name = tsTextAt(ts)
+  if (kind == TS_NAME || kind == TS_APP || kind == TS_MAP) && !isType(l, name) {
+    const part = ts != root
+    l.all.faults.push(
+      {
+        at,
+        tok: if part { tokenOf(at, name) } else { -1 },
+        asked: { q: "unknown type", name, root: if part { root } else { -1 } },
+      },
+    )
+  }
+  for k in 0 until tsKidN(ts) { types(l, tsKidAt(ts, k), root, at) }
+}
+
+// The token of annotation `at` that spells type `name`, and not a field's name; -1 for none.
+function tokenOf(at: i32, name: string): i32 {
+  if !(nodeAt(at) is TypeRef) { return -1 }
+  const from = nodeAt(at).pos
+  let found = -1
+  let t = nodeTokOf(at)
+  while t >= 0 && tokStart(t) >= from {
+    if tokText(t) == name && tokKind(t + 1) != "COLON" { found = t }
+    if tokStart(t) == from { return found }
+    t -= 1
+  }
+  return -1
+}
+
+function isType(l: Look, name: string): boolean {
+  return AMBIENT_TYPES.includes(name)
+    || l.vars.includes(name)
+    || l.all.types.has(name)
+    || name == ""
+    || name.startsWith("readonly ")
+    || name.startsWith("infer ")
+    || name.startsWith("typeof#")
+}
