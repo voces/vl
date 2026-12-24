@@ -2,10 +2,17 @@
 // (docs/architecture/ir-unit.md). It mints reps and heap types, hands over each function as an
 // `IrFn` built from them, and gets back its code entry and the shared helpers the code calls. What a
 // producer imports is this file, `ir.vl`, `rep_node.vl` and `ir_rep_store.vl`.
+import { irMapSetFnCode, irMapSetFuncType, mapCompactTysOf } from "./ir_helper"
+import { mapRowShape } from "./map_shapes"
 import {
   DWiden,
   IrFn,
   IrNode,
+  MAP_OP_CLEAR,
+  MAP_OP_DELETE,
+  MAP_OP_FIND,
+  MAP_OP_KEYS,
+  MAP_OP_VALS,
   OStr,
   Opnd,
   RAtomic,
@@ -19,6 +26,11 @@ import {
   RListPush,
   RMakeList,
   RMakeRec,
+  RMapEntryRead,
+  RMapHelperOp,
+  RMapNew,
+  RMapOp,
+  RMapSet,
   RMemAccess,
   RNumIntr,
   RPrimOp,
@@ -27,6 +39,7 @@ import {
   RRel,
   RSimd,
   RStrOp,
+  RValEq,
   Rhs,
   SArmSite,
   SArmWrite,
@@ -61,7 +74,12 @@ import { labelsPast, unitSite } from "./ir_loops"
 import { irLowerThunk } from "./ir_lower"
 import { i32ToStr } from "./ast"
 import { wTarget } from "./emit_bytes"
-import { listRepHeaps } from "./ir_eq"
+import {
+  eqRepClaimed,
+  eqRepIsStr,
+  eqRepValClaimed,
+  listRepHeaps,
+} from "./ir_eq"
 import { WasmRef, wasmRefsOf } from "./wasm_refs"
 import { cloStructTy } from "./emit_collect"
 import { fnrepDecidedReset } from "./fnrep_state"
@@ -78,7 +96,12 @@ import { repMint, repNodeAt, repScalarsOpen } from "./emit_rep"
 export { repMint, repReserve, repSet } from "./emit_rep"
 import { irRefInstall } from "./ir_build_ref"
 import {
+  PK_I16,
+  PK_I8,
+  PK_U16,
+  TAIL_HELP,
   TSK_HANDED,
+  aTy,
   ba8Ty,
   bl8Ty,
   emitErr,
@@ -88,15 +111,25 @@ import {
   gF64PrintIdx,
   gHelpsOnAsk,
   gImports,
+  gMapDeletes,
   gMapSetFnBase,
   gNeedsF32Print,
   gNeedsF64Print,
   gNeedsI64Print,
   gOptimized,
   gSynthBase,
+  helpMapResyncFn,
+  ia64Ty,
+  lTy,
   mAllocKind,
   mAllocSlot,
   mAllocType,
+  mapDeleteMerge,
+  mapDeleteNote,
+  mkArrTy,
+  mkListTy,
+  pkBackTy,
+  pkWrapTy,
   sBackTy,
   sTy,
 } from "./emit_state"
@@ -115,7 +148,15 @@ import {
   RUnsup,
   RpPrim,
 } from "./rep_node"
-import { repStoreHeap, repStoreType, repStoreTypeSet } from "./ir_rep_store"
+import {
+  repMapAt,
+  repMapSlot,
+  repMapVal,
+  repStoreBack,
+  repStoreHeap,
+  repStoreType,
+  repStoreTypeSet,
+} from "./ir_rep_store"
 
 // What the producer numbers itself, each by a name made from its content (its module and its
 // declaration), which an edit elsewhere leaves alone: functions, the first `umImports` of them imports;
@@ -127,6 +168,8 @@ export type UnitModule = {
   umGlobals: string[],
   umSlots: string[],
   umIntText: i32,
+  // Whether the program deletes from a map, which gives every map two more fields.
+  umMapDeletes: boolean,
   umOptimized: boolean,
 }
 let uModule: UnitModule = {
@@ -135,6 +178,7 @@ let uModule: UnitModule = {
   umGlobals: [],
   umSlots: [],
   umIntText: -1,
+  umMapDeletes: false,
   umOptimized: false,
 }
 // The host's prints. A module that prints imports them before all else, in this order: the first four,
@@ -198,6 +242,8 @@ export function unitsOpen(m: UnitModule) {
   gMapSetFnBase = m.umFuncs.length // name: a helper's number
   gSynthBase = m.umGlobals.length // name: an asked global's number
   gOptimized = if m.umOptimized { 1 } else { 0 } // key
+  if m.umMapDeletes { mapDeleteNote(-1) }
+  mapDeleteMerge() // name: a map type's, whose entry shows it
   gHelpsOnAsk = true // fixed: here
   fmtScratchLen = UNIT_HOLES * HOLE_BYTES // fixed: here, and `strNotBare` keeps to it
   tplIntoGive(m.umIntText) // name: `i`
@@ -237,6 +283,17 @@ export type RuntimeType = "string"
   | "closure"
   | "u8[]"
   | "u8[] bytes"
+  | "i8[]"
+  | "i8[] bytes"
+  | "i16[]"
+  | "i16[] bytes"
+  | "u16[]"
+  | "u16[] bytes"
+  | "i32[]"
+  | "i32[] numbers"
+  | "i64[] numbers"
+  | "string[]"
+  | "string[] strings"
 export function runtimeType(k: RuntimeType): i32 {
   return match k {
     "string" => sTy()
@@ -244,6 +301,40 @@ export function runtimeType(k: RuntimeType): i32 {
     "closure" => cloStructTy()
     "u8[]" => bl8Ty()
     "u8[] bytes" => ba8Ty()
+    "i8[]" => pkWrapTy(PK_I8)
+    "i8[] bytes" => pkBackTy(PK_I8)
+    "i16[]" => pkWrapTy(PK_I16)
+    "i16[] bytes" => pkBackTy(PK_I16)
+    "u16[]" => pkWrapTy(PK_U16)
+    "u16[] bytes" => pkBackTy(PK_U16)
+    "i32[]" => lTy()
+    "i32[] numbers" => aTy()
+    "i64[] numbers" => ia64Ty()
+    "string[]" => mkListTy()
+    "string[] strings" => mkArrTy()
+  }
+}
+
+// The heap type a value of rep `r` is a reference to, or -1.
+export function refHeapOf(r: i32): i32 {
+  return if eqRepIsStr(r) { sTy() } else { repStoreHeap(r) }
+}
+
+// Whether every list and record a compare of two values of rep `r` can reach has its storage noted, so
+// that nothing asks a checker type for it; `seen` holds the reps being asked about. What can be compared
+// is `eqPairPlan`'s answer.
+export function repStored(r: i32, seen: i32[]): boolean {
+  if seen.includes(r) || eqRepIsStr(r) { return true }
+  const n = repNodeAt(r)
+  if n == null { return false }
+  seen.push(r)
+  return match n {
+    RPrim => true
+    RNullable => n.rnDisc == 2
+      || n.rnDisc == 1 && repStoreHeap(r) != -1 && repStored(n.rnInner, seen)
+    RList => repStoreHeap(r) >= 0 && repStoreBack(r) >= 0 && repStored(n.rlsElem, seen)
+    RRecord => repStoreHeap(r) >= 0 && n.rrFields.every((x) => repStored(x, seen))
+    RAtom | RMap | RBox | RClosure | RUnsup | RNoValue | RLayouts | RRaw => false
   }
 }
 
@@ -256,15 +347,31 @@ export function unitNew(name: string, ret: i32): IrFn {
   return f
 }
 
-// Shared helper `kind`'s function type and code entry, or null where it can't be written.
+// The function type and code entry of the shared helper of row `row` (`gTailFnRows`), or null where it
+// can't be written.
 export type UnitHelper = { uhSig: u8[], uhCode: u8[] }
-export function unitHelper(kind: i32): UnitHelper | null {
+export function unitHelper(row: i32): UnitHelper | null {
   const h: UnitHelper = { uhSig: [], uhCode: [] }
-  if tailHelpFnCode(h.uhCode, kind) < 0 { return null }
+  const shape = if row < TAIL_HELP { mapRowShape(row) } else { -1 }
+  const done = if row < TAIL_HELP { irMapSetFnCode(h.uhCode, row) } else { tailHelpFnCode(h.uhCode, row - TAIL_HELP) }
+  const failed = done < 0 || emitFailed
+  emitFailed = false
+  emitErr = ""
+  if failed { return null }
   const prev = wTarget(h.uhSig)
-  tailHelpFuncType(kind)
+  if row < TAIL_HELP {
+    irMapSetFuncType(mapCompactTysOf(shape), repMapVal(shape))
+  } else {
+    tailHelpFuncType(row - TAIL_HELP)
+  }
   wTarget(prev)
   return h
+}
+
+// The function index of the step a walk takes after an entry it may have deleted (`irMapResyncFnCode`),
+// or -1 in a module that never deletes.
+export function unitMapResync(): i32 {
+  return if gMapDeletes { helpMapResyncFn() } else { -1 }
 }
 
 // The global section entry of the global that code asked for as the module's `i`th (`gSynthKind`).
@@ -294,8 +401,9 @@ function rawCallNotBare(i: i32): string {
   return if i < uModule.umFuncs.length { "calls the module's own function by a raw call" } else { "" }
 }
 
-// Why the lowering can't write operation `r` of `f` with no syntax tree and no checker types, or "".
-function rhsNotBare(f: IrFn, r: Rhs): string {
+// Why the lowering can't write operation `r` of `f`, its result at rep `dst` (-1 for none), with no
+// syntax tree and no checker types, or "".
+function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
   return match r {
     RCall => if r.caEnv || r.caCaps.length + r.caWb.length > 0 || r.caVia != null { "hands over captures, which no unit can" } else { "" }
     RAtomic | RCallRef | RGetField | RGlobalGet | RListGet | RListLen | RListPush | RMakeList | RMakeRec | RMemAccess | RNumIntr | RPrimOp | RRel | RSimd => ""
@@ -303,8 +411,113 @@ function rhsNotBare(f: IrFn, r: Rhs): string {
     RRawOp => if r.rwOp == "call" { rawCallNotBare(r.rwImm) } else { "" }
     RPrint => printNotBare(f, r)
     RStrOp => strNotBare(r)
+    RMapNew => if r.mnAt < 0 { "" } else { "builds a map from a syntax node" }
+    RMapOp => mapNotBare(f, r.mpShape, r.mpArgs, 0, [dst], "i32")
+    RMapEntryRead => entryNotBare(f, r, dst)
+    RMapHelperOp => mapHelpNotBare(f, r, dst)
+    RMapSet => if r.msPark { "keeps a stored value for its assignment" } else { mapNotBare(f, r.msShape, [r.msLoc, r.msKey, r.msVal], 2, [], "i32") }
+    RValEq => eqNotBare(f, r, dst)
     _ => "is an operation no unit can use"
   }
+}
+
+// `rhsNotBare` for an operation on map `a[0]`, whose rep is the one of shape `shape`, with its key
+// and then its value after it, `more` of them, and each rep in `num` the plain `prim`.
+function mapNotBare(
+  f: IrFn,
+  shape: i32,
+  a: Opnd[],
+  more: i32,
+  num: i32[],
+  prim: RpPrim,
+): string {
+  if a.length != more + 1 { return "has the wrong number of operands" }
+  const m = irOpndRep(f, a[0])
+  const n = repNodeAt(m)
+  if !(n is RMap) || shape < 0 || repMapSlot(m) != shape {
+    return "names a shape that is not its map's"
+  }
+  if more > 0 && irOpndRep(f, a[1]) != n.rmKey {
+    return "has a key of another rep than its map's"
+  }
+  // A set stores an `i32` in a value's place and reads none.
+  const set = repNodeAt(n.rmVal) is RNoValue
+  const val = if more > 1 { irOpndRep(f, a[2]) } else { -1 }
+  if more > 1 && (if set { repPrim(val) != "i32" } else { val != n.rmVal }) {
+    return "has a value of another rep than its map's"
+  }
+  return if num.every((r) => repPrim(r) == prim) { "" } else { "has a number or a result of another rep than it reads" }
+}
+
+// `rhsNotBare` for the value read at an entry.
+function entryNotBare(f: IrFn, r: RMapEntryRead, dst: i32): string {
+  const why = mapNotBare(
+    f,
+    r.meShape,
+    [r.meLoc],
+    0,
+    [irOpndRep(f, r.meEntry)],
+    "i32",
+  )
+  if why != "" { return why }
+  const n = repNodeAt(irOpndRep(f, r.meLoc))
+  const t = repMapAt(r.meShape)
+  if !(n is RMap) || t == null || t.isSet { return "reads the value of a set" }
+  const d = repNodeAt(dst)
+  // An entry that may be missing is read at a reference whose null says so.
+  const as = if r.meNul { if d is RNullable && d.rnDisc == 1 { d.rnInner } else { -1 } } else { dst }
+  return if as == n.rmVal { "" } else { "reads a value of another rep than its map's" }
+}
+
+// `rhsNotBare` for an operation of the map's helpers.
+function mapHelpNotBare(f: IrFn, r: RMapHelperOp, dst: i32): string {
+  const op = r.hoOp
+  if op == MAP_OP_DELETE && !gMapDeletes {
+    return "deletes in a module that says it never does"
+  }
+  const hit = r.hoHit || op == MAP_OP_DELETE
+  const keyed = op == MAP_OP_DELETE || op == MAP_OP_FIND
+  if op < MAP_OP_DELETE || op > MAP_OP_VALS || r.hoHit && !keyed {
+    return "is an operation no map has"
+  }
+  // No one has to read whether there is an entry.
+  const num = if keyed && dst >= 0 { [dst] } else { [] }
+  const why = mapNotBare(
+    f,
+    r.hoShape,
+    r.hoArgs,
+    if keyed { 1 } else { 0 },
+    num,
+    if hit { "bool" } else { "i32" },
+  )
+  const t = repMapAt(r.hoShape)
+  if why != "" || t == null || keyed { return why }
+  if op == MAP_OP_CLEAR { return if dst < 0 { "" } else { "has no result" } }
+  const n = repNodeAt(irOpndRep(f, r.hoArgs[0]))
+  const l = repNodeAt(dst)
+  if !(n is RMap) || !(l is RList) || op == MAP_OP_VALS && t.isSet {
+    return "answers no such list"
+  }
+  const keys = op == MAP_OP_KEYS
+  const fits = l.rlsElem == (if keys { n.rmKey } else { n.rmVal })
+    && repStoreHeap(dst) == (if keys { t.keysWrap } else { t.valsWrap })
+    && repStoreBack(dst) == (if keys { t.keysBack } else { t.valsBack })
+  return if fits { "" } else { "answers a list of another rep than its map's" }
+}
+
+// `rhsNotBare` for an `==`, which the planner of the compare helpers has to take.
+function eqNotBare(f: IrFn, r: RValEq, dst: i32): string {
+  const l = irOpndRep(f, r.veL)
+  if repNodeAt(l) is RPrim {
+    return "compares plain values, which `RPrimOp` and `RStrOp` do"
+  }
+  if r.veAt >= 0
+    || irOpndRep(f, r.veR) != l
+    || !repStored(l, [])
+    || !eqRepValClaimed(l, l) && !eqRepClaimed(l, l) {
+    return "compares values no unit can"
+  }
+  return if repPrim(dst) == "bool" { "" } else { "has a result that is no boolean" }
 }
 
 // `rhsNotBare` for a print.
@@ -375,8 +588,8 @@ function strNotBare(r: RStrOp): string {
 // `rhsNotBare` for a statement.
 function nodeNotBare(f: IrFn, n: IrNode): string {
   return match n {
-    SLet => rhsNotBare(f, n.lRhs)
-    SEffect => rhsNotBare(f, n.efRhs)
+    SLet => rhsNotBare(f, n.lRhs, irOpndRep(f, { ov: n.lDst }))
+    SEffect => rhsNotBare(f, n.efRhs, -1)
     SRawOp => if n.srOp == "call" { rawCallNotBare(n.srImm) } else { "" }
     SArmSite | SArmWrite | SForIn | SIntSwitch => "is an operation no unit can use"
     SAssign | SBlock | SBoundsCheck | SBr | SDrop | SGlobalSet | SIf | SListSet | SLoop | SReturn | SSetField | STrap => ""

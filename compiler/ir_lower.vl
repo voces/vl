@@ -7,7 +7,19 @@ import { strBuildTail, strBytesOf } from "./emit_str_parts"
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
-import { repStoreHeap } from "./ir_rep_store"
+import {
+  MF_COUNT,
+  MF_INDEX,
+  MF_KEYS,
+  MF_LIVE,
+  MF_NEXT,
+  MF_SEQS,
+  MF_SIZE,
+  MF_VALS,
+  repMapAt,
+  repMapSlot,
+  repStoreHeap,
+} from "./ir_rep_store"
 import { numKindOf } from "./ir_verify"
 import { flatHolds, flatMarkReads } from "./ir_flat"
 import { flatRowOf } from "./ir_flat_rows"
@@ -267,6 +279,7 @@ import {
   IrFn,
   IrNode,
   LE_FIT_OPEN,
+  MAP_OP_CLEAR,
   OImm,
   OStr,
   OVar,
@@ -826,15 +839,6 @@ import {
   LBK_V128_LIST,
   LIST_OPEN_CAP,
   ListKind,
-  MAP_OP_CLEAR,
-  MF_COUNT,
-  MF_INDEX,
-  MF_KEYS,
-  MF_LIVE,
-  MF_NEXT,
-  MF_SEQS,
-  MF_SIZE,
-  MF_VALS,
   PK_I16,
   PK_U16,
   SYNTH_FIELD,
@@ -2537,7 +2541,9 @@ function rhs(r: Rhs, tail: boolean) {
     RListJoin => listJoin(r)
     RMapNew => {
       leaf()
-      emitMapNew(mapNewShapeOf(r.mnAt, lw.irAt))
+      emitMapNew(
+        if r.mnAt < 0 { repMapSlot(lw.irVars[lwDst()].vRep) } else { mapNewShapeOf(r.mnAt, lw.irAt) },
+      )
     }
     RRawOp => rawOp(r)
     RRel => {
@@ -8766,7 +8772,8 @@ function emitMapNew(slot: i32) {
   // (a `Map()` is not reached through `emitMapRecvKey`).
   const savedCm = cmSlot
   cmSlot = slot
-  fbBacking(cmKeysBack(), 0) // MF_KEYS, in the key's own rep
+  const own = repMapAt(slot)
+  fbBacking(if own != null { own.keysBack } else { cmKeysBack() }, 0) // MF_KEYS, in the key's own rep
   cmSlot = savedCm
   fbBacking(mvValsBackOf(slot), 0) // MF_VALS
   // live: in a module that deletes it grows in lockstep with the keys backing.

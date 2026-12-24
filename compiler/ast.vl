@@ -3249,6 +3249,16 @@ export function ufcsAliasAtSite(callIx: i32, name: string) {
   return ufcsAliasInScope(at, name)
 }
 
+// Whether binary operator `op` compares.
+export function isCompareOp(op: string): boolean {
+  return op == "=="
+    || op == "!="
+    || op == "<"
+    || op == "<="
+    || op == ">"
+    || op == ">="
+}
+
 // Receiver overloading: a module
 // may bind one plain name to several functions whose first parameters' head classes are
 // pairwise disjoint. One set per (module, name), the local declaration first; a member call
@@ -3284,6 +3294,11 @@ type OvTables = {
   // The plain name of every top-level `self`-function the merge registered, in any module: a
   // member call on a type parameter by another name cannot reach the type-bound rung.
   selfFnPlain: {[string]: boolean},
+  insts: OvInst[],
+  // The function declarations whose body holds a per-instance pick (a type-bound member call on a
+  // type parameter, a hole over one): the elaboration keys their instances by the pins' declared
+  // names, so two records of one shape take their own picks.
+  pickFns: {[i32]: boolean},
 }
 
 function newOvTables(): OvTables {
@@ -3296,6 +3311,8 @@ function newOvTables(): OvTables {
     homeBad: Map(),
     nonHome: [],
     selfFnPlain: Map(),
+    insts: [],
+    pickFns: Map(),
   }
 }
 
@@ -3312,12 +3329,6 @@ export type OvInst = {
   pickDecl: i32,
 }
 
-let ovInsts: OvInst[] = []
-// The function declarations whose body holds a per-instance pick (a type-bound member call on a
-// type parameter, a hole over one): the elaboration keys their instances by the pins' declared
-// names, so two records of one shape take their own picks.
-let ovPickFns: {[i32]: boolean} = Map()
-
 // The picking functions closed over names and enclosers (`ov_pick.vl` builds it), and how many
 // picking functions it covers.
 export type OvPickClosure = { covers: i32, fns: {[i32]: boolean} }
@@ -3325,8 +3336,6 @@ let pickClosure: OvPickClosure = { covers: 0, fns: Map() }
 
 export function ovReset() {
   ovt = newOvTables()
-  ovInsts = []
-  ovPickFns = Map()
   pickClosure = { covers: 0, fns: Map() }
   return 0
 }
@@ -3379,10 +3388,10 @@ export function tplNonHomeAt(ty: string, ix: i32): i32 {
 }
 
 export function ovPickFnAdd(declIx: i32) {
-  ovPickFns[declIx] = true
+  ovt.pickFns[declIx] = true
   return 0
 }
-export function ovPickFnList(): i32[] { return ovPickFns.keys() }
+export function ovPickFnList(): i32[] { return ovt.pickFns.keys() }
 export function ovPickClosure(): OvPickClosure { return pickClosure }
 export function ovPickClosureSet(c: OvPickClosure) {
   pickClosure = c
@@ -3392,7 +3401,7 @@ export function ovPickClosureSet(c: OvPickClosure) {
 // The row of member call `site` at receiver type `recvTy`, or null.
 function ovInstOf(site: i32, recvTy: i32): OvInst | null {
   const at = ufcsSiteRoot(site)
-  for r in ovInsts {
+  for r in ovt.insts {
     if r.site == at && r.recvTy == recvTy { return r }
   }
   return null
@@ -3407,7 +3416,7 @@ export function ovInstAdd(
   pickDecl: i32,
 ): boolean {
   if ovInstOf(site, recvTy) != null { return false }
-  ovInsts.push(
+  ovt.insts.push(
     { site: ufcsSiteRoot(site), recvTy: recvTy, pick: pick, pickDecl: pickDecl },
   )
   return true
@@ -3423,7 +3432,7 @@ export function ovInstChainSet(site: i32, recvTy: i32, chain: i32) {
 // The picks member call `site` took over every instance.
 export function ovInstPicks(site: i32): string[] {
   const out: string[] = []
-  for r in ovInsts {
+  for r in ovt.insts {
     if r.site == site { out.push(r.pick) }
   }
   return out
