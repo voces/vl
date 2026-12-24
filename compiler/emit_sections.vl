@@ -2,7 +2,7 @@ import { VKind } from "./value_kinds"
 import { strBuildTail, strBytesOf, tplIntoGive } from "./emit_str_parts"
 import { decodeStr, strToCps } from "./strutil"
 import { mapStrNullKey } from "./ir_val_key"
-import { repStoreReset, repStoreTypeAt } from "./ir_rep_store"
+import { MapCompactTys, repStoreReset, repStoreTypeAt } from "./ir_rep_store"
 import { convRowOfKind, isRowOfKind, isRowsReset } from "./ir_eq"
 import { FLAT_HELP_BASE, flatReset, flatRowAt, flatRowOf } from "./ir_flat_rows"
 import { flatHelpCode, flatHelpName, flatHelpType } from "./ir_flat_help"
@@ -53,7 +53,7 @@ import {
 import { elabKeyBodyRefused, elabSlotRefusedKey } from "./emit_elab"
 import { refusedInstBody } from "./trap_build"
 import { fpkReset } from "./fn_param_key"
-import { mapRowShape, mapShapeIsSet } from "./map_shapes"
+import { mapRowShape } from "./map_shapes"
 import { nameSubsection, nameUserGlobals } from "./name_section"
 import {
   cloBundleType,
@@ -185,7 +185,6 @@ import {
   startPosOf,
 } from "./ir_fnrep"
 import {
-  MapCompactTys,
   ReboxLeaf,
   ViewList,
   ViewRow,
@@ -214,7 +213,6 @@ import {
   irMapResyncFnCode,
   irMapSetFnCode,
   irMapSetFuncType,
-  irMapSetValRep,
   irMemLogFnCode,
   irStrBytesFnCode,
   irStrConcatFnCode,
@@ -233,6 +231,8 @@ import {
   irViewLenFnCode,
   irViewRootFnCode,
   irViewSyncFnCode,
+  mapCompactTysOf,
+  mapSetValRepOf,
   mapValKeyListOf,
 } from "./ir_helper"
 import {
@@ -336,7 +336,6 @@ import {
   boxTagOfTy,
   fcHoldFnReset,
   hcReset,
-  mapShapeKeyKind,
   msPoolReset,
   nullBoxTag,
   recordHeapAllFn,
@@ -771,10 +770,8 @@ import {
   mkArrTy,
   mkListTy,
   monoArenaMarkSet,
-  mvClassIsScalar,
   mvKeyKind,
   mvMapTypeIdx,
-  mvValClassOf,
   mvValName,
   mvValTyIx,
   nestedNameBySid,
@@ -852,7 +849,6 @@ import {
   mapValTy,
   valKeyCodesFreeze,
   valKeyEmitReset,
-  valKeyRefHeap,
 } from "./ir_val_key"
 import {
   LazyRows,
@@ -900,12 +896,7 @@ import {
   fbUnionBoxRootType,
   fbValtype,
   fbVidFieldDecl,
-  mapKeysBackTyOfKey,
-  mapKeysWrapTyOfKey,
   mapTypeIdxOf,
-  mvValElemHeapOf,
-  mvValsBackOf,
-  mvValsWrapOf,
   packedFieldsReset,
   packedStorageOf,
   pkBackAt,
@@ -1113,12 +1104,7 @@ import {
   irShadowNote,
 } from "./ir_build"
 import { instTemplateNote, instTemplateOf } from "./symbols"
-import {
-  fnPosIndexDrop,
-  helpMapCompactFn,
-  monoLamCloneTmpl,
-  mvValKindAt,
-} from "./emit_state"
+import { fnPosIndexDrop, monoLamCloneTmpl } from "./emit_state"
 import { phaseEnter } from "./phase_release"
 import { phaseProbeIsArmed } from "./phase_life"
 import {
@@ -2350,7 +2336,7 @@ function mapResyncFuncType() {
 // The map struct body over keys backing `keysBack` and values backing `valsBack`: the one
 // writer of the layout the `MF_*` fields name. Only the backings differ between key kinds and
 // value slots, which is why the probes, resizes and compaction are shared.
-function tsMapStructBody(keysBack: i32, valsBack: i32) {
+export function tsMapStructBody(keysBack: i32, valsBack: i32) {
   wU8(95)            // 0x5f struct (map)
   wU8(mapFieldCount())
   tsMutRef(keysBack) // MF_KEYS
@@ -2411,43 +2397,11 @@ function listCopyFuncType(row: i32) {
   return 0
 }
 
-// `__map_compact__`'s type indices for map shape `sh`, as `MapCompactTys` names them.
-// The rep a map store over shape `sh` takes its value at: an mv slot's kind, else i32.
-function mapSetValRepOf(sh: i32): i32 {
-  const vk = if sh < 0 { "" } else { mvValKindAt(sh) ?? "" }
-  return irMapSetValRep(vk, if sh < 0 { -1 } else { mvValElemHeapOf(sh) })
-}
-
 // A map operation helper kind's `MAP_OP_*`, and the `mapCompactTysOf` of its map row.
 function mapOpOf(kind: i32): i32 { return (kind - HELP_MAP_OP) / MAP_OP_ROWS }
 function mapOpTys(kind: i32): MapCompactTys {
   const row = (kind - HELP_MAP_OP) % MAP_OP_ROWS
   return mapCompactTysOf(mapRowShape(row))
-}
-
-function mapCompactTysOf(sh: i32): MapCompactTys {
-  const mapTy = mapTypeIdxOf(sh)
-  const keyK = mapShapeKeyKind(sh)
-  const keysBack = mapKeysBackTyOfKey(keyK)
-  let valsBack = aTy()
-  let valNull = -1
-  if sh >= 0 {
-    valsBack = mvValsBackOf(sh)
-    const vk = mvValClassOf(sh)
-    if !mvClassIsScalar(vk) { valNull = mvValElemHeapOf(sh) }
-  }
-  const t: MapCompactTys = {
-    mapTy: mapTy,
-    keyKind: keyK,
-    keyNull: valKeyRefHeap(keyK),
-    keysBack: keysBack,
-    keysWrap: mapKeysWrapTyOfKey(keyK),
-    valsBack: valsBack,
-    valsWrap: mvValsWrapOf(sh),
-    valNull: valNull,
-    isSet: mapShapeIsSet(sh),
-  }
-  return t
 }
 
 // —— scalar list views ——
@@ -8388,12 +8342,7 @@ function buildCodePayload(
       cloCopyOpen(-1)
       placeCodeEntry(codePayload, entry, rows, fnStmts[cf], cf, 0, "")
     } else {
-      const sh = mapRowShape(row)
-      const cmp = if gMapDeletes { helpMapCompactFn(row) } else { -1 }
-      if irMapSetFnCode(entry, mapCompactTysOf(sh), mapSetValRepOf(sh), cmp)
-        < 0 {
-        return -1
-      }
+      if irMapSetFnCode(entry, row) < 0 { return -1 }
       placeCodeEntry(codePayload, entry, rows, -1, -1, 3, mapSetFnName(row))
     }
     tfi = tfi + 1

@@ -48,6 +48,30 @@ append is a `site` operation, which says how the string grows (`StrGrow`). Each 
 its own; two that share one share a buffer and copy more often. A loop over a string takes a
 slice of the whole string before it: the slice is held as three locals, and no object is made.
 
+**Lists of small integers.** A `u8[]`, `i8[]`, `i16[]` or `u16[]` is on the runtime's own types
+(`runtimeType`), and its element's rep is `RPrim` `u8` with the width's row in `rpPacked` (`PK_U8` to
+`PK_I16`). Its elements are plain `i32`s in a variable: a store keeps the low bits, a read
+extends them.
+
+**Maps.** `compiler/ir_unit_map.vl:unitMap` makes a map rep hold the elements of one list rep as keys
+and of another as values, stored as those lists store them, and answers its shape. The operations name that shape:
+`RMapNew` with `mnAt` -1 (an empty map, of its destination's rep), `RMapSet` (a write, a set's of a
+value it ignores), `RMapEntryRead` (the value at an entry), `RMapOp` and `RMapHelperOp` (size, find, delete,
+clear, the keys and values as lists). A find answers the entry counted from 1, or 0. Maps
+stored alike share a shape, so a rep has to name the key and the value both, a set's
+value being void. String, `i32` and
+boolean keys are on the runtime's own lists; any other key a value `==` compares, numbers with `NaN`
+equal to itself. `umMapDeletes` says whether the program deletes from a map: only then does each
+map number its entries and mark the live ones. A walk reads the fields `MF_*` of
+`compiler/ir_rep_store.vl` with raw operations; in a module that deletes it skips an entry whose
+`MF_LIVE` is 0 and, where the entry at its place has another number after the body, goes on from the
+answer of a raw `call` of `unitMapResync()`.
+
+**Equality.** `RValEq` with `veAt` -1 compares two lists or records of one rep, or two values of a
+rep that is one of those, a string or null, wherever the compare helpers' own planner
+(`compiler/ir_eq.vl:eqPairPlan`) takes the pair. Two numbers or booleans are an `RPrimOp` and two
+strings an `RStrOp`. Values stored differently are converted first.
+
 **Loops.** A counting loop is an `SBlock` of one `SLoop` whose body is the let of its test, `if test
 {} else { br out }`, the source body, and last `t = v + k`, `v = t` and the branch back. `v` is a
 local, set right before the block, and a bound that is not a constant is a local or a parameter. A
@@ -69,8 +93,10 @@ is a signed number (kind `heap`), so index 64 takes two bytes there and one else
 hole with a kind and a name. `nameOf` names an index by asking for each thing there is by name until one
 has that index, so a name that a unit holds can always be asked for in a later module. A global that code asked for is
 named by its text, by its append's place and end, by the type of an empty block, or as the digits' scratch
-or one of a failing index's two. The module's `toStringI64Into` is named by that part (`i`), so kept code
-calls the one this module has, and a module with none stops; where a unit also calls that function itself,
+or one of a failing index's two. A map's heap type is named by its kind of key and its lists,
+and a map's helper by that type. A helper that compares or hashes is named by the content of the rep it works on,
+with heap types by name: reps of one content are stored alike, and one's helper serves the other. The module's
+`toStringI64Into` is named by that part (`i`), so kept code calls the one this module has, and a module with none stops; where a unit also calls that function itself,
 the key says so. An index with no name refuses the unit.
 
 **The key.** `unitKey` turns a `UnitNeeds` into one text; `unitKept` answers kept code only where the
@@ -87,7 +113,7 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 | `unCopied` | each function whose body was copied in, with a digest of the body |
 | `unFields` | which parameters and results are handed over as their fields |
 | `unFlat` | which lists are stored flat |
-| `unMapDeletes` | whether the program deletes from a map |
+| `unMapDeletes` | whether the program deletes from a map, for a unit that walks one: a map's own operations have the answer in its heap type's entry |
 
 `-O` comes from the module. For each listed rep the key holds its storage graph: every rep it reaches, once
 and then by number, with its heap types by name and each of the producer's heap types' entries (a name
@@ -136,8 +162,10 @@ its functions were kept from an earlier module.
 
 ## Interface
 
-- **Producer of the notes:** the caller, through `compiler/ir_rep_store.vl:repStoreNote`.
+- **Producer of the notes:** the caller, through `compiler/ir_rep_store.vl:repStoreNote` and
+  `compiler/ir_unit_map.vl:unitMap`.
 - **Readers:** `compiler/ir_reps.vl:recHeapOf`, `compiler/ir_eq.vl` (`eqRepKind`, `listRepHeaps`), the
+  map tables (`compiler/ir_helper.vl:mapCompactTysOf`, `compiler/emit_bytes.vl:mapTypeIdxOf`), the
   lowering's local types and field, element and record writers, and the verifier's `rawAt` and
   `storedRetagFits`.
 - **Producer of a unit's needs:** the caller. `compiler/ir_unit_store.vl:unitKey` is their one reader for the
@@ -152,8 +180,8 @@ its functions were kept from an earlier module.
 ## How it is checked
 
 `tests/vl/ir_unit.test.vl` builds a module by hand and runs it: loops, records, lists, strings
-joined, grown and compared, numbers, prints, failing indexes, a record that holds itself, tests and
-casts, a million tail calls, calls through a function value, and each loop shape. It compares that
+joined, grown and compared, small integers, maps walked, searched and deleted from, `==`, numbers,
+prints, failing indexes, a record that holds itself, tests and casts, a million tail calls, calls through a function value, and each loop shape. It compares that
 module's bytes with those of the same module with some or all of its functions kept, and runs
 `support/ir_unit_reset.vl`, which compiles programs first and compares the unit after them with a fresh
 one.
@@ -168,12 +196,12 @@ must be caught using old code.
 ## Status and gaps
 
 - The lowering's own files still import the checker and the emitter, so both stay linked in.
-- `rhsNotBare` refuses every map, closure and `==` operation. A producer writes them as raw operations,
-  or widens the list with a test.
+- `rhsNotBare` refuses the operations that make a closure, and `==` on a map, a function or a union. A
+  producer writes them as raw operations, or widens the list with a test.
+- A walk over a map is raw operations: `SForIn` reads the loop's syntax.
 - One join takes at most 32 integers.
 - A string literal over 10,000 bytes is built each time it is read, with no data segment.
-- A `u8[]` is held on the runtime's own types (`runtimeType`). `unitCode` refuses a function
-  with a variable that is a list of `i8`, `i16`, `u16`, atoms or `boolean | null`.
+- `unitCode` refuses a function with a variable that is a list of atoms or `boolean | null`.
 - A record field is read and written at its full width: a producer's `struct` entry must not pack one.
 - What a function's `IrFn` holds because of another declaration (a value known not to be null after a call,
   say) is not checked, save the callee's row: the digest must hold each such decision of the producer.
@@ -184,4 +212,5 @@ must be caught using old code.
 - A data segment has no name, so a unit that uses one is refused.
 - Only plain builds should keep code: at `-O` the whole-module steps run over every function anyway.
 - A store is in memory. Nothing in today's compile passes one.
+- A map whose values hold the map itself can't be made: `unitMap` reads its lists' storage first.
 - No unit is inlined into another, and the whole-program passes of `-O` skip units.

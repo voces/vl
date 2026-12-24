@@ -28,7 +28,7 @@ import {
   cycleLeave,
   cycleMemoNew,
 } from "./type_cycle"
-import { i32ListEq, i32ListHas } from "./listutil"
+import { i32ListEq, i32ListHas, strListIndexOf } from "./listutil"
 import { rlWidenTagOf } from "./emit_ref_list_kinds"
 import { rvPairOf } from "./emit_collect"
 import { refViewMay, svDstOfKind } from "./emit_plan_union"
@@ -87,7 +87,6 @@ import {
   LBK_STR_LIST,
   LBK_U8_LIST,
   LBK_V128_LIST,
-  ba8Ty,
   cloStructIdx,
   gHelpSvMk,
   gHelpSvSync,
@@ -95,6 +94,7 @@ import {
   helpMapResizeIntFn,
   nvDsts,
   nvPairs,
+  pkRowOfBack,
   rlElemHeap,
   rlTwin,
   rvSrcSlot,
@@ -137,7 +137,7 @@ export let gEqRepL: i32[] = []
 export let gEqRepR: i32[] = []
 export let gEqRepKey: boolean[] = []
 export let gEqRepMem: boolean[] = []
-let gEqRepFn: i32[] = []
+export let gEqRepFn: i32[] = []
 
 // A map key helper's tail row, `KEY_HELP_BASE + <row>`, above every `$eq` row, by op over its
 // argument: a key rep's hash (`KEY_OP_HASH`) or key-mode compare (`KEY_OP_SAME`), a number kind's
@@ -155,7 +155,7 @@ export const KEY_OP_HASH_NUM = 5
 export const KEY_OP_IDENT = 6
 export let gKeyHelpOp: i32[] = []
 export let gKeyHelpArg: i32[] = []
-let gKeyHelpFn: i32[] = []
+export let gKeyHelpFn: i32[] = []
 
 // Forgets the rep pair rows, with the tail rows they index into.
 export function eqRepRowsReset() {
@@ -348,16 +348,19 @@ export function eqRepKind(l: i32): i32 {
 // element names its heap.
 function storedListKind(l: i32): i32 {
   const n = repNodeAt(l)
+  const row = if n is RList { repPackedRow(n.rlsElem) } else { -1 }
+  // Only the runtime's own list of the width reads as packed (`pkRowOfBack`).
+  if row >= 0 {
+    return if pkRowOfBack(repStoreBack(l)) == row { LBK_U8_LIST } else { -1 }
+  }
   return match if n is RList { repPrim(n.rlsElem) } else { null } {
     "i32" | "bool" => LBK_I32_LIST
     "i64" => LBK_I64_LIST
     "f32" => LBK_F32_LIST
     "f64" => LBK_F64_LIST
     "v128" => LBK_V128_LIST
-    // Only the runtime's own `u8[]` reads as packed (`pkRowOfBack`).
-    "u8" => if repStoreBack(l) == ba8Ty() { LBK_U8_LIST } else { -1 }
     "str" => LBK_REF
-    "null" | null => if n is RList && repStoreHeap(n.rlsElem) != -1 { LBK_REF } else { -1 }
+    "u8" | "null" | null => if n is RList && repStoreHeap(n.rlsElem) != -1 { LBK_REF } else { -1 }
   }
 }
 
@@ -365,7 +368,7 @@ function storedListKind(l: i32): i32 {
 // for a list of another kind.
 export function eqRepSlot(l: i32): i32 {
   if eqRepKind(l) == LBK_U8_LIST { return repPackedRow(eqRepElem(l)) }
-  if eqRepKind(l) != LBK_REF { return 0 }
+  if eqRepKind(l) != LBK_REF || repStoreBack(l) >= 0 { return 0 }
   const e = tyRefArrElemOf(repTyOf(l))
   const s = rlSlotOfTyOrTwin(e)
   const n = if s >= 0 { s } else { rlSlotOfTyOrTwin(numStoreTy(e)) }
@@ -531,7 +534,7 @@ function eqListPlan(la: i32, lb: i32, at: i32, sl: i32[], sr: i32[]): i32 {
 // holds the reference its pair's `$eq` takes (`eqParamRep`).
 function eqListHeld(l: i32): boolean {
   const k = eqRepKind(l)
-  if k < 0 { return false }
+  if k < 0 || repStoreBack(l) >= 0 { return k >= 0 }
   const e = eqRepElem(l)
   const n = eqRepNumKind(e)
   if n >= 0 { return k == eqNumListKind(e, n) }
@@ -554,7 +557,7 @@ export function eqParamHeap(r: i32): i32 {
 // concrete shape (`eqShapeSame`), so each concrete record one side may be (`eqRecCands`) meets at
 // most the other side's record of its shape, judged field by field.
 function eqRecPlan(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
-  if eqRecRow(a) < 0 || eqRecRow(b) < 0 { return -1 }
+  if !eqRecHeld(a) || !eqRecHeld(b) { return -1 }
   const ca = eqRecCands(a)
   const cb = eqRecCands(b)
   let p = 0
@@ -648,6 +651,17 @@ export function eqRecRow(r: i32): i32 {
   }
   const back = eqRowRepFn(row)
   return if back == r || back >= 0 && eqFieldsSame(back, r) { row } else { -1 }
+}
+
+// Whether record rep `r` has a storage its fields are read at: its row's, or its producer's own.
+function eqRecHeld(r: i32): boolean {
+  return repStoreHeap(r) >= 0 || eqRecRow(r) >= 0
+}
+
+// The struct field record rep `r` keeps field `nm` at: its producer's fields are in rep order.
+export function eqRecSlot(r: i32, nm: string): i32 {
+  if repStoreHeap(r) >= 0 { return strListIndexOf(repRecordFieldNames(r), nm) }
+  return sFieldIndex(eqRecRow(r), nm)
 }
 
 // The rep record rep `r` is stored at: its row's own where that row, on `r`'s heap and of its names,
@@ -784,7 +798,14 @@ export function eqRepNullSentinel(e: i32): i32 {
 
 // The wrapper heap type list rep `l` is stored at.
 export function eqRepWrapIdx(l: i32): i32 {
+  if repStoreBack(l) >= 0 { return repStoreHeap(l) }
   return catWrapIdxOf(eqRepKind(l), eqRepSlot(l))
+}
+
+// The backing heap type list rep `l` is stored at.
+export function eqRepBackIdx(l: i32): i32 {
+  if repStoreBack(l) >= 0 { return repStoreBack(l) }
+  return catBackIdxOf(eqRepKind(l), eqRepSlot(l))
 }
 
 // The wrapper and backing heap types list rep `l` is stored at, as `[wrapper, backing]`, or empty

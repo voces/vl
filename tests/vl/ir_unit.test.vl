@@ -34,6 +34,7 @@ import {
   prim,
   print_,
   push,
+  put,
   quit,
   raw,
   rec,
@@ -51,6 +52,8 @@ import {
 } from "./support/ir_unit_build"
 import {
   IrFn,
+  OImm,
+  OStr,
   Opnd,
   RCall,
   Rhs,
@@ -59,7 +62,12 @@ import {
   ovOf,
   sIf,
 } from "../../compiler/ir"
-import { repMint, repReserve, repSet } from "../../compiler/ir_unit"
+import {
+  RuntimeType,
+  repMint,
+  repReserve,
+  repSet,
+} from "../../compiler/ir_unit"
 import { runtimeType, unitCode } from "../../compiler/ir_unit"
 import { unitType, unitTypeSet, unitsOpen } from "../../compiler/ir_unit"
 import {
@@ -76,11 +84,30 @@ import {
   unitMake,
   unitStoreNew,
 } from "../../compiler/ir_unit_store"
-import { repStoreNote } from "../../compiler/ir_rep_store"
+import { unitMapResync, unitOpnds } from "../../compiler/ir_unit"
+import { unitMap } from "../../compiler/ir_unit_map"
+import {
+  MF_COUNT,
+  MF_KEYS,
+  MF_LIVE,
+  MF_SEQS,
+} from "../../compiler/ir_rep_store"
+import {
+  repStoreBack,
+  repStoreHeap,
+  repStoreNote,
+} from "../../compiler/ir_rep_store"
+import {
+  MAP_OP_CLEAR,
+  MAP_OP_DELETE,
+  MAP_OP_FIND,
+  MAP_OP_KEYS,
+  MAP_OP_VALS,
+} from "../../compiler/ir"
 
 // ── the reps, and their heap types: every index is below 64, one byte ──
 
-// The host's functions, then this file's: the first twenty of these are exported, each from an i32 to an
+// The host's functions, then this file's: the first 23 of these are exported, each from an i32 to an
 // i32. The last three are `twice`, called through a table; `digits`, `std:fmt`'s place for an integer's
 // text; and `down`, which returns nothing.
 const HOST = [
@@ -102,6 +129,9 @@ const NAMES = [
   "numbers",
   "fails",
   "says",
+  "small",
+  "maps",
+  "keyed",
   "few",
   "wraps",
   "turns",
@@ -117,15 +147,22 @@ const NAMES = [
   "digits",
   "down",
 ]
-const EXPORTS = 20
+const EXPORTS = 23
 const FUNCS = [...HOST, ...NAMES]
+// A map type: its rep, its shape, and the reps of its keys' list, a key and a value.
+type Shape = { rep: i32, shape: i32, keys: i32, key: i32, val: i32 }
 type Reps = {
   i: i32, b: i32, s: i32, env: i32, fn: i32,
-  pair: i32, pairs: i32, pairTy: i32,
+  pair: i32, pairs: i32, pairsN: i32, pairTy: i32,
   node: i32, nodeN: i32, nodeTy: i32,
-  either: i32, sigTy: i32, ints: i32,
+  either: i32, sigTy: i32,
   l: i32, d: i32, f: i32, u8: i32, bytes: i32, none: i32,
+  i8s: i32, u16s: i32, strs: i32, ints: i32, own: i32, ownN: i32,
+  byName: Shape, byNumber: Shape, byPair: Shape, seen: Shape, counts: Shape,
 }
+
+// Whether the module's maps lose entries.
+let DEL = false
 
 // Starts a module whose first `pad` heap types are nobody's.
 function open(pad: i32): Reps {
@@ -136,6 +173,7 @@ function open(pad: i32): Reps {
       umGlobals: [],
       umSlots: ["none", "twice"],
       umIntText: FUNCS.indexOf("digits"),
+      umMapDeletes: DEL,
       umOptimized: false,
     },
   )
@@ -143,6 +181,7 @@ function open(pad: i32): Reps {
   scalars()
   const i = repMint({ rpK: "i32", rpPacked: 0 })
   const s = repMint({ rpK: "str", rpPacked: 0 })
+  repStoreNote(s, runtimeType("string"), -1)
   // `{ a: i32, b: i32 }`, and a list of them.
   const pair = repMint({ rrFields: [i, i], rrVariant: false, rrHeapKey: 1 })
   const pairTy = own("pair", pair, "80 0 95 2 127 1 127 1")
@@ -150,13 +189,8 @@ function open(pad: i32): Reps {
   const back = own("pairs back", pairs, "80 0 94 99 \{pairTy} 1")
   const wrap = own("pairs", pairs, "80 0 95 3 100 \{back} 1 127 1 127 1")
   repStoreNote(pairs, wrap, back)
-  const ints = repMint({ rlsElem: i })
-  const intsBack = own("ints back", ints, "80 0 94 127 1")
-  repStoreNote(
-    ints,
-    own("ints", ints, "80 0 95 3 100 \{intsBack} 1 127 1 127 1"),
-    intsBack,
-  )
+  const pairsN = repMint({ rnInner: pairs, rnDisc: 1 })
+  if pad != 3 { repStoreNote(pairsN, wrap, -1) }
   // `{ v: i32, next: itself | null }`, whose rep is asked for before its fields are known.
   const node = repReserve()
   const nodeN = repMint({ rnInner: node, rnDisc: 1 })
@@ -179,7 +213,67 @@ function open(pad: i32): Reps {
   const u8 = repMint({ rpK: "u8", rpPacked: 0 })
   const byteList = repMint({ rlsElem: u8 })
   repStoreNote(byteList, runtimeType("u8[]"), runtimeType("u8[] bytes"))
+  const list = (elem: i32, wrap: RuntimeType, back: RuntimeType) => {
+    const r = repMint({ rlsElem: elem })
+    repStoreNote(r, runtimeType(wrap), runtimeType(back))
+    return r
+  }
+  const strs = list(s, "string[]", "string[] strings")
+  const ints = list(i, "i32[]", "i32[] numbers")
+  // Its own list type, and a map to and from lists of pairs.
+  const f64s = repMint({ rlsElem: repMint({ rpK: "f64", rpPacked: 0 }) })
+  const f64sBack = own("f64s back", f64s, "80 0 94 124 1")
+  repStoreNote(
+    f64s,
+    own("f64s", f64s, "80 0 95 3 100 \{f64sBack} 1 127 1 127 1"),
+    f64sBack,
+  )
+  // A map from the elements `key` of `keys` to those, `val`, of `vals`; a set where `vals` is -1.
+  const map = (keys: i32, key: i32, vals: i32, val: i32): Shape => {
+    const rep = repMint({ rmVal: val, rmKey: key })
+    const shape = unitMap(rep, keys, vals)
+    expect(shape >= 0).toBeTrue()
+    return { rep, shape, keys, key, val }
+  }
+  // What no function uses: records stored as `pair` is, a list and a map of them, and a set that is on
+  // the lists of `seen`.
+  if pad == 3 {
+    const like = repMint({ rrFields: [i, i], rrVariant: false, rrHeapKey: 7 })
+    repStoreNote(like, pairTy, -1)
+    const likes = repMint({ rlsElem: like })
+    repStoreNote(likes, wrap, back)
+    map(likes, like, strs, s)
+    const truths = repMint({ rlsElem: repMint({ rpK: "bool", rpPacked: 0 }) })
+    repStoreNote(truths, runtimeType("i32[]"), runtimeType("i32[] numbers"))
+    map(
+      truths,
+      repMint({ rpK: "bool", rpPacked: 0 }),
+      -1,
+      repMint({ nvNever: false }),
+    )
+  }
+  // A list of itself.
+  const ownList = repReserve()
+  const ownN = repMint({ rnInner: ownList, rnDisc: 1 })
+  expect(repSet(ownList, { rlsElem: ownN })).toBeTrue()
+  const ownBack = unitType("own back")
+  const ownWrap = unitType("own")
+  unitTypeSet(ownBack, bytes("80 0 94 99 \{ownWrap} 1"))
+  unitTypeSet(ownWrap, bytes("80 0 95 3 100 \{ownBack} 1 127 1 127 1"))
+  repStoreNote(ownList, ownWrap, ownBack)
+  repStoreNote(ownN, ownWrap, -1)
   return {
+    i8s: list(repMint({ rpK: "u8", rpPacked: 1 }), "i8[]", "i8[] bytes"),
+    u16s: list(repMint({ rpK: "u8", rpPacked: 2 }), "u16[]", "u16[] bytes"),
+    strs,
+    ints,
+    byName: map(strs, s, ints, i),
+    byNumber: map(f64s, repMint({ rpK: "f64", rpPacked: 0 }), pairs, pair),
+    byPair: map(pairs, pair, strs, s),
+    seen: map(ints, i, -1, repMint({ nvNever: false })),
+    counts: map(ints, i, ints, i),
+    own: ownList,
+    ownN,
     i,
     l: repMint({ rpK: "i64", rpPacked: 0 }),
     d: repMint({ rpK: "f64", rpPacked: 0 }),
@@ -193,13 +287,13 @@ function open(pad: i32): Reps {
     fn,
     pair,
     pairs,
+    pairsN,
     pairTy,
     node,
     nodeN,
     nodeTy,
     either,
     sigTy,
-    ints,
   }
 }
 let R = open(0)
@@ -207,6 +301,126 @@ let R = open(0)
 // Function `name`, called with `a`.
 function call(r: i32, name: string, params: i32[], a: Opnd[]): Rhs {
   return callOf(r, FUNCS.indexOf(name), params, a)
+}
+
+// ── maps ──
+
+function mapOp(r: i32, m: Shape, op: i32, a: Opnd[]): Opnd {
+  return let_(r, { hoOp: op, hoShape: m.shape, hoArgs: a, hoHit: false })
+}
+function mapNew(m: Shape): i32 {
+  const v = local(m.rep)
+  set(v, let_(m.rep, { mnAt: -1 }))
+  return v
+}
+function mapPut(m: Shape, v: i32, key: Opnd, x: Opnd) {
+  stmt(
+    {
+      efRhs: { msLoc: ovOf(v), msShape: m.shape, msKey: key, msVal: x, msPark: false },
+    },
+  )
+}
+// The value at entry `e`, counted from 1.
+function mapAt(m: Shape, v: i32, e: i32): Opnd {
+  return let_(
+    m.val,
+    { meLoc: ovOf(v), meEntry: ovOf(e), meShape: m.shape, meNul: false },
+  )
+}
+// Adds to `sum` what `use` makes of the value at `key`, or nothing where there is none.
+function mapFind(
+  m: Shape,
+  v: i32,
+  key: Opnd,
+  sum: i32,
+  use: (x: Opnd) => Opnd,
+) {
+  const e = local(R.i)
+  set(e, mapOp(R.i, m, MAP_OP_FIND, [ovOf(v), key]))
+  const hit = body(() => set(sum, add(ovOf(sum), use(mapAt(m, v, e)))))
+  stmt(sIf(prim(R.b, "ne", ovOf(e), k(0)), hit, [], -1, false))
+}
+// `for key in m { step(key) }`, `m` of string keys, over the map's own fields. A map that deletes also
+// holds each entry's number and whether it is live, and a walk whose entry has moved goes to the next.
+function mapWalk(m: Shape, v: i32, step: (key: Opnd) => void) {
+  const heap = repStoreHeap(m.rep)
+  const own = (r: i32, i: i32) => let_(r, { rwOp: "struct.get", rwHeap: heap, rwArgs: [ovOf(v)], rwImm: i })
+  const at = (r: i32, list: RuntimeType, i: i32, e: i32) => {
+    const h = runtimeType(list)
+    return raw(
+      r,
+      "array.get",
+      h,
+      [own(repMint({ rwHeap: h, rwNull: false }), i), ovOf(e)],
+    )
+  }
+  const e = local(R.i)
+  const seq = if DEL { local(R.l) } else { -1 }
+  set(e, k(0))
+  loop(
+    body(() => {
+      quit(prim(R.b, "ge", ovOf(e), own(R.i, MF_COUNT)))
+      const visit = body(() => {
+        if DEL { set(seq, at(R.l, "i64[] numbers", MF_SEQS, e)) }
+        const back = repStoreBack(m.keys)
+        const list = own(repMint({ rwHeap: back, rwNull: false }), MF_KEYS)
+        const text = repMint({ rwHeap: runtimeType("string"), rwNull: true })
+        const key = raw(text, "array.get", back, [list, ovOf(e)])
+        step(raw(R.s, "ref.as_non_null", runtimeType("string"), [key]))
+        if DEL {
+          const moved = body(() => {
+            const seqs = repMint(
+              { rwHeap: runtimeType("i64[] numbers"), rwNull: false },
+            )
+            const args = [own(seqs, MF_SEQS), own(R.i, MF_COUNT), ovOf(seq)]
+            set(
+              e,
+              let_(
+                R.i,
+                { rwOp: "call", rwHeap: -1, rwArgs: args, rwImm: unitMapResync() },
+              ),
+            )
+          })
+          stmt(
+            sIf(
+              prim(R.b, "ne", at(R.l, "i64[] numbers", MF_SEQS, e), ovOf(seq)),
+              moved,
+              [],
+              -1,
+              false,
+            ),
+          )
+        }
+      })
+      if DEL {
+        stmt(
+          sIf(
+            prim(R.b, "ne", at(R.i, "i32[] numbers", MF_LIVE, e), k(0)),
+            visit,
+            [],
+            -1,
+            false,
+          ),
+        )
+      } else {
+        for n in visit { put(n) }
+      }
+      set(e, add(ovOf(e), k(1)))
+    }),
+  )
+}
+function mapSize(m: Shape, v: i32): Opnd {
+  return let_(R.i, { mpOp: "size", mpArgs: [ovOf(v)], mpShape: m.shape })
+}
+function same(x: Opnd, y: Opnd): Opnd {
+  return let_(R.b, { veL: x, veR: y, veAt: -1 })
+}
+// Adds `points` to `sum` where `x`.
+function score(sum: i32, points: i32, x: Opnd) {
+  stmt(sIf(x, body(() => set(sum, add(ovOf(sum), k(points)))), [], -1, false))
+}
+function list(r: i32, a: Opnd[]): Opnd {
+  return let_(r, { mlElems: a, mlRow: -1, mlAt: -1, mlIter: false })
 }
 
 // The bits of 0.5, 3.0 and 10.0.
@@ -497,6 +711,112 @@ function build(name: string): IrFn {
     const s = local(R.s)
     set(s, text("hello"))
     ret(elem(R.i, s, N))
+  } else if name == "small" {
+    // Each width keeps its own bits and sign: 200 is -56 in an `i8`, 70000 is 4464 in a `u16`.
+    const a = local(R.i8s)
+    const c = local(R.u16s)
+    set(a, list(R.i8s, [N, k(-3)]))
+    set(c, list(R.u16s, [k(1), N]))
+    stmt({ efRhs: { lpV: ovOf(a), lpX: k(200), lpRow: -1, lpAt: -1 } })
+    stmt({ bcV: ovOf(c), bcIx: k(0) })
+    stmt({ lsV: ovOf(c), lsIx: k(0), lsSrc: k(70000), lsProven: false })
+    set(sum, add(elem(R.i, a, k(2)), elem(R.i, c, k(0))))
+    score(sum, 10000, same(ovOf(a), list(R.i8s, [N, k(-3), k(200)])))
+    score(sum, 100000, same(ovOf(c), list(R.u16s, [k(4464), k(10)])))
+    ret(ovOf(sum))
+  } else if name == "maps" {
+    // `{[string]: i32}` of `"k" + i`, past the size a map keeps an index from, a set of `i / 2`, and
+    // the last `i` of each.
+    const m = mapNew(R.byName)
+    const seen = mapNew(R.seen)
+    const last = mapNew(R.counts)
+    const key = (x: Opnd) => let_(
+      R.s,
+      {
+        soOp: "concat",
+        soArgs: [text("k"), widen(R.l, 1, 3, x)],
+        soAt: -1,
+        soHoles: [false, true],
+        soGrow: null,
+      },
+    )
+    each(
+      i,
+      -1,
+      body(() => {
+        mapPut(R.byName, m, key(ovOf(i)), prim(R.i, "mul", ovOf(i), k(7)))
+        const half = () => prim(R.i, "div", ovOf(i), k(2))
+        mapPut(R.seen, seen, half(), oiOf(R.i, 1))
+        mapPut(R.counts, last, half(), ovOf(i))
+      }),
+    )
+    if DEL {
+      stmt({ dpV: mapOp(R.b, R.byName, MAP_OP_DELETE, [ovOf(m), text("k3")]) })
+      mapFind(R.byName, m, text("k3"), sum, (_) => k(1000000))
+    }
+    mapFind(R.byName, m, text("k9"), sum, (x) => x)
+    mapFind(R.counts, last, k(4), sum, (x) => x)
+    mapFind(R.byName, m, text("k10"), sum, (_) => k(1000000))
+    // The length of every key, each deleted as it is passed.
+    mapWalk(R.byName, m, (key) => {
+      set(sum, add(ovOf(sum), k(10000)))
+      if DEL {
+        stmt({ dpV: mapOp(R.b, R.byName, MAP_OP_DELETE, [ovOf(m), key]) })
+      }
+    })
+    if DEL { set(sum, add(ovOf(sum), mapSize(R.byName, m))) }
+    const keys = local(R.strs)
+    set(keys, mapOp(R.strs, R.byName, MAP_OP_KEYS, [ovOf(m)]))
+    set(sum, add(ovOf(sum), prim(R.i, "mul", len(keys), k(1000))))
+    set(sum, add(ovOf(sum), prim(R.i, "mul", mapSize(R.seen, seen), k(100))))
+    stmt(
+      {
+        efRhs: {
+          hoOp: MAP_OP_CLEAR,
+          hoShape: R.byName.shape,
+          hoArgs: [ovOf(m)],
+          hoHit: false,
+        },
+      },
+    )
+    ret(add(ovOf(sum), mapSize(R.byName, m)))
+  } else if name == "keyed" {
+    // Keys compared by what they hold: a number, where `NaN` is itself, and a record.
+    const m = mapNew(R.byNumber)
+    const p = mapNew(R.byPair)
+    const nan = () => prim(R.d, "div", oiOf(R.d, 0), oiOf(R.d, 0))
+    each(
+      i,
+      -1,
+      body(() => {
+        const x = widen(R.d, 1, 4, prim(R.i, "rem", ovOf(i), k(5)))
+        mapPut(R.byNumber, m, x, rec(R.pair, ovOf(i), k(1)))
+        const y = rec(R.pair, prim(R.i, "rem", ovOf(i), k(3)), k(2))
+        mapPut(R.byPair, p, y, text("p"))
+      }),
+    )
+    mapPut(R.byNumber, m, nan(), rec(R.pair, k(40), k(1)))
+    mapPut(R.byNumber, m, nan(), rec(R.pair, k(50), k(1)))
+    mapFind(R.byNumber, m, nan(), sum, (x) => field(R.i, x, 0))
+    mapFind(R.byNumber, m, oiOf(R.d, F64_THREE), sum, (x) => field(R.i, x, 0))
+    set(sum, add(ovOf(sum), prim(R.i, "mul", mapSize(R.byNumber, m), k(100))))
+    set(sum, add(ovOf(sum), prim(R.i, "mul", mapSize(R.byPair, p), k(1000))))
+    const two = () => list(R.pairs, [rec(R.pair, N, k(1)), rec(R.pair, k(2), k(3))])
+    score(sum, 10000, same(two(), two()))
+    score(sum, 100000, same(two(), list(R.pairs, [rec(R.pair, N, k(1))])))
+    const may = () => retag(R.pairsN, two())
+    score(sum, 1000000, same(may(), may()))
+    const inner = () => list(R.own, [retag(R.ownN, list(R.own, []))])
+    score(sum, 2000000, same(inner(), inner()))
+    score(sum, 200000, same(rec(R.pair, N, k(1)), rec(R.pair, k(10), k(1))))
+    // On the heap type of `pair`, with another field.
+    const twin = repMint(
+      { rrFields: [R.i, R.b], rrVariant: false, rrHeapKey: 1 },
+    )
+    repStoreNote(twin, R.pairTy, -1)
+    const yes = () => rec(twin, N, oiOf(R.b, 1))
+    score(sum, 4000000, same(yes(), yes()))
+    ret(ovOf(sum))
   } else if name == "says" {
     print_(0, N)
     print_(1, prim(R.b, "gt", N, k(5)))
@@ -561,6 +881,12 @@ function needs(g: IrFn): UnitNeeds {
   for r in g.irNodeRep {
     if !reps.includes(r) { reps.push(r) }
   }
+  for x in g.irNodes {
+    for o in unitOpnds(x) {
+      const r = if o is OImm { o.oiRep } else if o is OStr { o.osRep } else { R.i }
+      if !reps.includes(r) { reps.push(r) }
+    }
+  }
   const callees: UnitCallee[] = []
   for at, i in g.irSigFn {
     callees.push(
@@ -574,7 +900,7 @@ function needs(g: IrFn): UnitNeeds {
   }
   return {
     unDigest: g.irName,
-    unMapDeletes: false,
+    unMapDeletes: DEL,
     unStorage: reps.map((r) => { usType: "rep\{r}", usRep: r }),
     unParams: g.irParams.map((p) => g.irVars[p].vRep),
     unRet: g.irRetRep,
@@ -591,7 +917,9 @@ function needs(g: IrFn): UnitNeeds {
 function made(store: UnitStore, name: string): KeptUnit {
   const g = build(name)
   const n = needs(g)
-  return unitKept(store, name, n) ?? unitMake(store, g, n)
+  const u = unitKept(store, name, n) ?? unitMake(store, g, n)
+  expect("\{name}: \{u.kuWhy}").toEqual(name + ": ")
+  return u
 }
 
 // The bytes of the module of `units`, one per name.
@@ -636,7 +964,9 @@ function module(store: UnitStore, units: KeptUnit[]): u8[] {
   }
   const m = bytes("0 97 115 109 1 0 0 0")
   const section = (id: i32, b: u8[]) => {
-    m.push(...bytes("\{id} \{b.length & 127 | 128} \{b.length >> 7}"), ...b)
+    const n = b.length
+    const size = bytes("\{n & 127 | 128} \{n >> 7 & 127 | 128} \{n >> 14}")
+    m.push(id as% u8, ...size, ...b)
   }
   section(1, types)
   section(2, imports)
@@ -686,6 +1016,7 @@ it("runs functions built by hand", () => {
   // The second module starts afresh: its helpers and types are its own.
   let store = unitStoreNew()
   for pad in [0, 2] {
+    DEL = pad > 0
     R = open(pad)
     store = unitStoreNew()
     const m = module(store, NAMES.map((n) => made(store, n)))
@@ -695,7 +1026,8 @@ it("runs functions built by hand", () => {
         + "joins -1 111\nnumbers 1005 1715\nfails 0 of 0 10 of 5\n"
         + "  0\n  false\n  hé \"x\"\n  0\n  0.5\n  null\n  hi\n  <deabc\n"
         + "  10\n  true\n  hé \"x\"\n  100000000000\n  10.5\n  null\n  hi\n  <deabc\n"
-        + "says 0 10\n"
+        + "says 0 10\nsmall 14408 114408\n"
+        + "maps 0 \{if DEL { 90572 } else { 110572 }}\nkeyed 7010150 7213658\n"
         + "few 8 608\nwraps 2147483647 2147483647\nturns 0 14757\ncopies 0 135\nwalk 4 84\ncalls 632 632\nearly 2004 2004\nonce 501 501\nnested 902 902\nleast 0 10\ngrown 1 1\n",
     )
   }
@@ -730,6 +1062,7 @@ it("runs functions built by hand", () => {
 })
 
 it("gives a module the same bytes whichever functions were kept", () => {
+  DEL = true
   R = open(0)
   const store = unitStoreNew()
   const first = module(store, NAMES.map((n) => made(store, n)))
@@ -743,10 +1076,16 @@ it("gives a module the same bytes whichever functions were kept", () => {
       if n != lowered && u != null { some.usKept[n] = u }
     }
     const units: {[string]: KeptUnit} = Map()
+    // `small`, which has compares, comes before a storage that `keyed` compares is known.
+    const order = ["small"]
     for i in 0 until NAMES.length {
       const n = NAMES[NAMES.length - 1 - i]
+      if n != "small" { order.push(n) }
+    }
+    for n in order {
       expect(some.usKept.has(n)).toEqual(n != lowered)
       units[n] = made(some, n)
+      if n == "small" { repStoreNote(R.pairsN, repStoreHeap(R.pairs), -1) }
     }
     expect(module(some, NAMES.map((n) => units[n]!))).toEqual(first)
   }
@@ -777,6 +1116,7 @@ function whyStr(o: StrOp, a: Opnd[], holes: boolean[]): string {
 
 // Why a function returning `v()` is refused.
 function why(v: () => Opnd): string {
+  DEL = false
   R = open(0)
   fn("broken")
   ret(v())
@@ -790,7 +1130,25 @@ it("says why a function is broken", () => {
   expect(why(() => field(R.i, none(), 0))).toEqual("rule 10")
   const any = () => retag(R.either, rec(R.pair, N, N))
   expect(why(() => field(R.i, retag(R.pair, any()), 0))).toEqual("rule 2")
-  expect(why(() => let_(R.i, { mnAt: -1 }))).toEqual(
+  expect(why(() => let_(R.i, { mnAt: 0 }))).toEqual(
+    "node 0 builds a map from a syntax node",
+  )
+  expect(why(() => let_(R.i, { mnAt: -1 }))).toEqual("rule 2")
+  const other = why(
+    () => mapOp(R.i, R.byName, MAP_OP_FIND, [ovOf(mapNew(R.seen)), text("a")]),
+  )
+  expect(other).toEqual("node 2 names a shape that is not its map's")
+  const gone = why(
+    () => mapOp(R.b, R.seen, MAP_OP_DELETE, [ovOf(mapNew(R.seen)), N]),
+  )
+  expect(gone).toEqual("node 2 deletes in a module that says it never does")
+  expect(why(() => same(ovOf(mapNew(R.seen)), ovOf(mapNew(R.seen))))).toEqual(
+    "node 4 compares values no unit can",
+  )
+  expect(why(() => same(ovOf(local(R.u16s)), ovOf(local(R.ints))))).toEqual(
+    "node 0 compares values no unit can",
+  )
+  expect(why(() => let_(R.i, { asAt: 0 }))).toEqual(
     "node 0 is an operation no unit can use",
   )
   const env = () => {
@@ -820,6 +1178,71 @@ it("says why a function is broken", () => {
   ).toEqual(
     "node 0 prints a value as a kind it is not",
   )
+  // `==` is for lists and records, and a map takes and gives what its lists hold.
+  const plain = "node 0 compares plain values, which `RPrimOp` and `RStrOp` do"
+  expect(why(() => same(N, k(1)))).toEqual(plain)
+  expect(why(() => same(text("a"), text("a")))).toEqual(plain)
+  // Why operation `o` of the map `m()` gives, and `keys` numbers, is refused.
+  const op = (m: () => Shape, o: i32, keys: i32, r: () => i32) => why(() => {
+    const all: Opnd[] = [ovOf(mapNew(m()))]
+    if keys > 0 { all.push(k(1)) }
+    return mapOp(r(), m(), o, all)
+  })
+  const byName = () => R.byName
+  expect(op(byName, MAP_OP_FIND, 1, () => R.i)).toEqual(
+    "node 2 has a key of another rep than its map's",
+  )
+  expect(op(byName, MAP_OP_FIND, 0, () => R.i)).toEqual(
+    "node 2 has the wrong number of operands",
+  )
+  expect(op(byName, MAP_OP_KEYS, 0, () => R.ints)).toEqual(
+    "node 2 answers a list of another rep than its map's",
+  )
+  expect(op(() => R.seen, MAP_OP_VALS, 0, () => R.ints)).toEqual(
+    "node 2 answers no such list",
+  )
+  // Only a find or a delete can answer whether there was an entry.
+  const helped = (o: i32) => why(() => {
+    const a: Opnd[] = [ovOf(mapNew(R.byName))]
+    return let_(
+      R.strs,
+      { hoOp: o, hoShape: R.byName.shape, hoArgs: a, hoHit: true },
+    )
+  })
+  expect(helped(MAP_OP_KEYS)).toEqual("node 2 is an operation no map has")
+  expect(helped(99)).toEqual("node 2 is an operation no map has")
+  // The value of an entry that may be missing is one that can be null.
+  const missing = (nullable: boolean) => why(() => {
+    const none = repMint({ rnInner: R.byName.val, rnDisc: 1 })
+    repStoreNote(none, repStoreHeap(R.byName.val), -1)
+    const at: Rhs = {
+      meLoc: ovOf(mapNew(R.byName)),
+      meEntry: N,
+      meShape: R.byName.shape,
+      meNul: true,
+    }
+    stmt({ dpV: let_(if nullable { none } else { R.byName.val }, at) })
+    return k(1)
+  })
+  expect(missing(true)).toEqual("")
+  expect(missing(false)).toEqual(
+    "node 2 reads a value of another rep than its map's",
+  )
+  const put = why(() => {
+    mapPut(R.byName, mapNew(R.byName), text("a"), text("b"))
+    return k(1)
+  })
+  expect(put).toEqual("node 2 has a value of another rep than its map's")
+  // No map is on a list of small integers, or on two kinds of list.
+  R = open(0)
+  expect(unitMap(repMint({ rmVal: R.u8, rmKey: R.i }), R.ints, R.bytes)).toEqual(
+    -1,
+  )
+  expect(unitMap(repMint({ rmVal: R.i, rmKey: R.i }), R.strs, R.ints)).toEqual(
+    -1,
+  )
+  expect(unitMap(R.byName.rep, R.strs, R.strs)).toEqual(-1)
+  expect(unitMap(R.byName.rep, R.strs, R.ints)).toEqual(R.byName.shape)
   // Nothing reads a packed element.
   const bytes = () => {
     const packed = repMint({ rlsElem: repMint({ rpK: "u8", rpPacked: 1 }) })
