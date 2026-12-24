@@ -1,0 +1,254 @@
+// @run
+// @log sin -9219494487296810644 -6802826766352310938
+// @log cos 2832443000702035443 -5858797451916540650
+// @log sin near k*pi/2 2044438286908312966 -5897628762168394781
+// @log cos near k*pi/2 -4989006813626901475 -7066985698933936428
+// @log sinPi 6226461638177310170 -4327028359301743400
+// @log cosPi 3742959095873332542 2156476777675719336
+// @log exp 794026874360602608 9218977255583509150
+// @log log 3707422930987399927 -1638933895539683730
+// @log atan 1764627381911739977 5175589926783767535
+// @log asin 7003989758819909146 5006071572223883760
+// @log acos -6005018644714967721 -4047880194001197557
+// @log pow -6309182390081478341 -8969872257971568574
+// @log atan2 -193108652441747794 407502234373250184
+// @log hypot -4097702322333355689 3437190029042870215
+// Each function's exact result bits, folded over edge values and 2,000 arguments from each range
+// its accuracy depends on. A changed line means some result moved: check that the new results are
+// within 1 ulp of the exact value, as std:math documents, before pinning them.
+import {
+  INFINITY,
+  NAN,
+  acos,
+  asin,
+  atan,
+  atan2,
+  cos,
+  cosPi,
+  exp,
+  f32bits,
+  f32fromBits,
+  f64bits,
+  f64fromBits,
+  hypot,
+  log,
+  nearest,
+  pow,
+  sin,
+  sinPi,
+} from "std:math"
+
+let seed = 0x2545F4914F6CDD1D
+function next(): i64 {
+  seed = seed * 6364136223846793005 + 1442695040888963407
+  return seed
+}
+function between(a: f64, b: f64): f64 {
+  return a + (b - a) * ((next() >>> 11) as f64) * 1.1102230246251565e-16
+}
+
+// A NaN counts as one value: its payload is the engine's choice.
+function fold(h: i64, bits: i64): i64 {
+  const m = (h ^ bits) * 0x100000001B3
+  return m ^ (m >>> 29)
+}
+function add64(h: i64, r: f64): i64 {
+  return fold(h, if r == r { f64bits(r) } else { 1 })
+}
+function add32(h: i64, r: f32): i64 {
+  return fold(h, if r == r { f32bits(r) as i64 } else { 1 })
+}
+
+const N = 2000
+
+// 0x7506AC5B262CA1FF is the double closest to a multiple of pi/2.
+const EDGES = [
+  f64fromBits(0x7506AC5B262CA1FF),
+  0.0,
+  -0.0,
+  1.0,
+  -1.0,
+  0.5,
+  -0.5,
+  2.0,
+  -2.0,
+  3.0,
+  1.5,
+  1e300,
+  -1e300,
+  5e-324,
+  -5e-324,
+  2.2250738585072014e-308,
+  1.7976931348623157e308,
+  -1.7976931348623157e308,
+  9007199254740991.0,
+  0.7853981633974483,
+  0.7853981633974484,
+  1.4901161193847654e-8,
+  709.782712893384,
+  709.7827128933841,
+  -745.1332191019411,
+  -745.1332191019412,
+  88.72283935546875,
+  88.72284,
+  -103.97207708,
+  0.9999999999999999,
+  1.0000000000000002,
+  INFINITY,
+  -INFINITY,
+  NAN,
+]
+
+// `f` and `g` are one function at the two widths, over `ranges` and arguments of any bit pattern.
+function one(name: string, f: (f64) => f64, g: (f32) => f32, ranges: f64[][]) {
+  let a: i64 = 1
+  let b: i64 = 1
+  for x in EDGES {
+    a = add64(a, f(x))
+    b = add32(b, g(x as f32))
+  }
+  let i = 0
+  while i < N {
+    for r in ranges {
+      const x = between(r[0], r[1])
+      a = add64(a, f(x))
+      b = add32(b, g(x as f32))
+    }
+    const bits = next()
+    a = add64(a, f(f64fromBits(bits)))
+    b = add32(b, g(f32fromBits((bits >>> 32) as% i32)))
+    i = i + 1
+  }
+  print("\{name} \{a} \{b}")
+}
+
+function two(
+  name: string,
+  f: (f64, f64) => f64,
+  g: (f32, f32) => f32,
+  pairs: () => f64[],
+) {
+  let a: i64 = 1
+  let b: i64 = 1
+  for x in EDGES {
+    for y in EDGES {
+      a = add64(a, f(x, y))
+      b = add32(b, g(x as f32, y as f32))
+    }
+  }
+  let i = 0
+  while i < N {
+    const p = pairs()
+    let k = 0
+    while k < p.length {
+      a = add64(a, f(p[k], p[k + 1]))
+      b = add32(b, g(p[k] as f32, p[k + 1] as f32))
+      k = k + 2
+    }
+    i = i + 1
+  }
+  print("\{name} \{a} \{b}")
+}
+
+const HALF_PI = 1.5707963267948966
+// Whole numbers of quarter turns, where the reduction loses the most digits: every one below 2^20,
+// which the short reduction serves, and a point a little past it, then larger ones.
+function nearHalfPi(f: (f64) => f64, g: (f32) => f32): string {
+  let a: i64 = 1
+  let b: i64 = 1
+  let off = 0.01
+  let i = 1
+  while i < 1048576 {
+    const x = i as f64 * HALF_PI
+    a = add64(a, f(x))
+    a = add64(a, f(x + off))
+    off = if off < 1e-12 { 0.01 } else { off * 0.7 }
+    i = i + 1
+  }
+  i = 0
+  while i < 10 * N {
+    a = add64(a, f(nearest(between(0.0, 1125899906842624.0)) * HALF_PI))
+    b = add32(b, g((i as f64 * HALF_PI) as f32))
+    b = add32(b, g((nearest(between(0.0, 268435456.0)) * HALF_PI) as f32))
+    i = i + 1
+  }
+  return "\{a} \{b}"
+}
+
+const turns = [[-1.0, 1.0], [-1e6, 1e6], [-1e-6, 1e-6]]
+one("sin", (x: f64) => sin(x), (x: f32) => sin(x), turns)
+one("cos", (x: f64) => cos(x), (x: f32) => cos(x), turns)
+print("sin near k*pi/2 \{nearHalfPi((x: f64) => sin(x), (x: f32) => sin(x))}")
+print("cos near k*pi/2 \{nearHalfPi((x: f64) => cos(x), (x: f32) => cos(x))}")
+one("sinPi", (x: f64) => sinPi(x), (x: f32) => sinPi(x), turns)
+one("cosPi", (x: f64) => cosPi(x), (x: f32) => cosPi(x), turns)
+one(
+  "exp",
+  (x: f64) => exp(x),
+  (x: f32) => exp(x),
+  [[-745.2, 709.8], [-1.0, 1.0], [-1e-6, 1e-6], [-745.2, -700.0], [-104.0, 88.8]],
+)
+one(
+  "log",
+  (x: f64) => log(x),
+  (x: f32) => log(x),
+  [[0.5, 2.0], [0.999999, 1.000001], [1e-300, 1e-290], [0.0, 1e300]],
+)
+one(
+  "atan",
+  (x: f64) => atan(x),
+  (x: f32) => atan(x),
+  [[-2.0, 2.0], [-4.0, 4.0]],
+)
+const unit = [[-1.0, 1.0], [0.999999, 1.0], [-1e-6, 1e-6]]
+one("asin", (x: f64) => asin(x), (x: f32) => asin(x), unit)
+one("acos", (x: f64) => acos(x), (x: f32) => acos(x), unit)
+
+function powPairs(): f64[] {
+  const x = between(1e-3, 1e3)
+  return [
+    between(0.0, 4.0),
+    between(-50.0, 50.0),
+    1.0 + between(-1e-9, 1e-9),
+    between(-1e12, 1e12),
+    1.0 + between(-1e-4, 1e-4),
+    between(-1e5, 1e5),
+    between(-10.0, 10.0),
+    nearest(between(-60.0, 60.0)),
+    x,
+    between(-745.0, -708.0) / log(x),
+    f64fromBits(next()),
+    between(-2.0, 2.0),
+  ]
+}
+two(
+  "pow",
+  (x: f64, y: f64) => pow(x, y),
+  (x: f32, y: f32) => pow(x, y),
+  powPairs,
+)
+
+function planePairs(): f64[] {
+  return [
+    between(-10.0, 10.0),
+    between(-10.0, 10.0),
+    between(-1.0, 1.0) * pow(10.0, between(-300.0, 300.0)),
+    between(-1.0, 1.0),
+    between(-1e-310, 1e-310),
+    between(-1e-310, 1e-310),
+    f64fromBits(next()),
+    f64fromBits(next()),
+  ]
+}
+two(
+  "atan2",
+  (y: f64, x: f64) => atan2(y, x),
+  (y: f32, x: f32) => atan2(y, x),
+  planePairs,
+)
+two(
+  "hypot",
+  (y: f64, x: f64) => hypot(y, x),
+  (y: f32, x: f32) => hypot(y, x),
+  planePairs,
+)
