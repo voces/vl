@@ -582,7 +582,9 @@ print(r) // prints -2147483648
 > literal passed in a recursive call, direct or through another function, stays an `i32`. Where
 > one call needs the `i32`, every call of the function keeps it, and so may another literal whose
 > type must agree with that one's. A width that check accepts and the build cannot yet lower is
-> not taken back.
+> not taken back. Where one literal must be an `i64` and another an `i32`, the program may be
+> refused. Each parameter that needs an `i32` is one more check of the program, so many of them
+> make a check slow.
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or

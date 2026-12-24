@@ -18,7 +18,8 @@ const LW_ALL = 1 // every hole is out
 const LW_POOL = 2 // the holes of one pool of `lwSet` are in
 const LW_REST = 3 // the holes found are out, the rest in
 const LW_HALF = 4 // the first `lwTook` are out
-const LW_DONE = 5
+const LW_PROVE = 5 // the hole `lwTrial` is in, and the rest as the search left them
+const LW_DONE = 6
 let lwStep = LW_START
 let lwHoles: string[] = []
 // The refusals with every hole in, and with every hole out: the latter are no hole's doing.
@@ -33,13 +34,15 @@ let lwSet: string[] = []
 let lwParts: string[][] = []
 let lwSplit = 1
 let lwFound = false
-// Each hole pooled has a word, a set of `lwPools` pools all of one odd size: none holds another, and
-// none is the pools that hold one of two holes. A refusal in exactly the pools of a hole's word is
-// that hole's alone, wherever it stands.
+// Each hole pooled has a word, a set of `lwPools` pools all of one odd size. A refusal in exactly the
+// pools of a hole's word is most likely that hole's, wherever it stands, so the hole is a suspect:
+// it stays out only where the program is refused with it alone put back.
 let lwPools = 0
 let lwPool = 0
 let lwWords: i32[] = []
 let lwSeen: {[string]: i32} = Map()
+let lwSuspects: string[] = []
+let lwTrial = ""
 // Where no word fits, a binary search: the program is refused with `lwLow` holes out, or not yet
 // known to be at -1, and accepted with `lwHigh`.
 let lwTook = 0
@@ -65,6 +68,8 @@ export function widthsReset() {
   lwPool = 0
   lwWords = []
   lwSeen = Map()
+  lwSuspects = []
+  lwTrial = ""
   lwTook = 0
   lwLow = 0
   lwHigh = 0
@@ -120,7 +125,11 @@ function widthsNext(bad: string[]): boolean {
     } else {
       lwBase = []
     }
-    if lwHoles.length == 0 || fits && lwHoles.length == 1 { return false }
+    if fits && lwHoles.length < 2 {
+      lwSuspects.push(...lwHoles)
+      return widthsProve()
+    }
+    if lwHoles.length == 0 { return false }
     return if widthsBased(lwFirst) { widthsLast() } else { widthsSplit(1) }
   }
   if lwStep == LW_POOL {
@@ -129,7 +138,8 @@ function widthsNext(bad: string[]): boolean {
     return if lwPool < lwPools { widthsPoolIn() } else { widthsRead() }
   }
   if lwStep == LW_REST {
-    if fits || lwHoles.length == 0 || widthsBased(bad) { return false }
+    if fits { return widthsProve() }
+    if lwHoles.length == 0 || widthsBased(bad) { return false }
     if !lwKeeps { return widthsSplit(1) }
     // What every other hole out leaves is asked again, with those kept in.
     lwKeeps = false
@@ -137,8 +147,15 @@ function widthsNext(bad: string[]): boolean {
     lwStep = LW_ALL
     return widthsOut(lwHoles)
   }
+  if lwStep == LW_PROVE {
+    if !fits { lwOut[lwTrial] = true }
+    if lwSuspects.length > 0 { return widthsTry() }
+    lwStep = LW_DONE
+    return !fits
+  }
   if fits { lwHigh = lwTook } else { lwLow = lwTook }
-  if lwLow >= lwHigh || lwHigh == 0 { return false }
+  if lwHigh == 0 { return widthsProve() }
+  if lwLow >= lwHigh { return false }
   if lwHigh - lwLow > 1 { return widthsTake((lwLow + lwHigh) / 2) }
   // The last hole of the accepted ones is needed: it stays out, and the rest are searched.
   lwHigh = lwHigh - 1
@@ -147,7 +164,21 @@ function widthsNext(bad: string[]): boolean {
   lwLow = -1
   widthsTake(0)
   lwOut[need] = true
-  if lwHigh == 0 { lwStep = LW_DONE }
+  if lwHigh == 0 { lwStep = LW_REST }
+  return true
+}
+
+// Puts the suspects back one at a time, in an accepted program. A lone one needs no trial: with
+// every hole in, the program was refused.
+function widthsProve(): boolean {
+  if lwSuspects.length < 2 { return false }
+  lwStep = LW_PROVE
+  return widthsTry()
+}
+
+function widthsTry(): boolean {
+  lwTrial = lwSuspects.pop() ?? ""
+  lwOut.delete(lwTrial)
   return true
 }
 
@@ -225,7 +256,7 @@ function widthsPoolIn(): boolean {
   return true
 }
 
-// Leaves out the holes whose words the pools' refusals spell, and keeps in those whose words a
+// Leaves out, as suspects, the holes whose words the pools' refusals spell, and keeps in those whose words a
 // refusal of `lwBase` is missing from. A search that gives neither is made in more parts, then by
 // halves.
 function widthsRead(): boolean {
@@ -241,7 +272,9 @@ function widthsRead(): boolean {
     if out || i32ListHas(ends, lwWords[i]) {
       lwHoles = lwHoles.filter((o) => o != h)
       lwFound = true
-      if !out {
+      if out {
+        lwSuspects.push(h)
+      } else {
         lwKept[h] = true
         lwKeeps = true
         lwOut.delete(h)
