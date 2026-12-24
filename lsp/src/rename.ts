@@ -75,6 +75,9 @@ const matchingSpecs = (specs: KeyedSpec[], target: WasmExportTarget): KeyedSpec[
 
 const SELF_REFUSAL = "cannot rename `self`: the name makes the function a method, a getter or an operator";
 
+const BROKEN_REFUSAL =
+  "cannot rename: this file does not parse, so the uses in its broken part cannot be found; correct the error first";
+
 const MIXED_IMPORT_REFUSAL =
   "cannot rename: this export is imported more than once in one file (e.g. " +
   "plainly and under an alias), so its occurrences cannot be attributed to " +
@@ -98,6 +101,7 @@ export const planRenameAt = async (
   if (at === undefined || VL_HARD_KEYWORDS.includes(at.word)) return undefined;
   const { word, range } = at;
   if (word === "self") return { kind: "refused", reason: SELF_REFUSAL };
+  if (!checker.parses(source)) return { kind: "refused", reason: BROKEN_REFUSAL };
   const specs = moduleSpecs(source, entryKey, checker);
   const spec = specs.find((s) => [s.name, s.alias].some((t) => t !== undefined && touches(t, { line, character })));
   if (spec?.key === "") {

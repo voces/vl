@@ -45,7 +45,7 @@ export const REQUIRED_EXPORTS: readonly string[] = (
   "lintSrc memberColAt memberCount memberIsGetterAt memberIsMethodAt memberLenAt memberLineAt " +
   "memberScanAt memberScanDocCharAt memberScanDocLen memberScanIsFn memberScanIsGetter " +
   "memberScanNameCharAt memberScanNameLen memberScanTypeCharAt memberScanTypeLen " +
-  "modCommit modCommitCached modKeyAtCharAt modKeyAtLen " +
+  "mendBroken modCommit modCommitCached modKeyAtCharAt modKeyAtLen " +
   "modKeyCount modKeyPush modPendingAt modPendingCount modPendingLen modReset modRootCommit " +
   "modRootDirPush modRootKeyPush modSrcPush rbyteAt rbyteLen rcoalCodeByte rcoalCodeLen " +
   "rcoalColAt rcoalCount rcoalEndAt rcoalLineAt rcoalModuleAt rcoalMsgByte rcoalMsgLen " +
@@ -500,6 +500,9 @@ export const createWasmChecker = (
     read: ModuleReader;
     generation: number;
     checked: boolean;
+    // The modules of the text as written, where a damaged part names some: one that changes
+    // may set the file right.
+    led: string[];
   };
   let staged: Staged | undefined;
   let readerGeneration = 0;
@@ -534,6 +537,7 @@ export const createWasmChecker = (
       read,
       generation: readerGeneration,
       checked: false,
+      led: [],
     };
     if (epoch === stagingEpoch) staged = fresh;
     return fresh;
@@ -544,7 +548,7 @@ export const createWasmChecker = (
    * for one graph check. A check that threw throws again at once for the same staging: a text the
    * compiler stops on takes seconds to fail, and every question about it would.
    */
-  let threw: { over: Omit<Staged, "exp" | "checked">; err: unknown } | undefined;
+  let threw: { over: Omit<Staged, "exp" | "checked" | "led">; err: unknown } | undefined;
   const ensurePrepared = async (
     exp: Exports,
     source: string,
@@ -556,11 +560,22 @@ export const createWasmChecker = (
       was !== undefined && was.source === source && was.entryKey === entryKey && was.read === read &&
       was.generation === readerGeneration
     ) throw threw!.err;
-    const s = await ensureStaged(exp, source, entryKey, read);
+    let s = await ensureStaged(exp, source, entryKey, read);
     if (s.checked) return;
     graphChecks++;
     try {
       exp.checkSrcSym();
+      // Where a file does not parse, the seed sets the damaged declarations aside and takes the
+      // rest for the file's text at the next staging: for the parse, for the files that parse then
+      // brings in, for an import that leads nowhere, and for a name declared twice.
+      for (let round = 0; round < 5 && exp.mendBroken() !== 0; round++) {
+        const led = [...s.led, ...graphOf(exp)];
+        if (staged === s) staged = undefined;
+        s = await ensureStaged(exp, source, entryKey, read);
+        s.led = led;
+        if (s.checked) return;
+        exp.checkSrcSym();
+      }
     } catch (err) {
       threw = { over: { source, entryKey, read, generation: s.generation }, err };
       throw err;
@@ -1070,7 +1085,7 @@ export const createWasmChecker = (
   /** The module keys of the program the last check staged, entry first. */
   const lastGraph = (): string[] => {
     const exp = usable();
-    return exp === undefined || staged?.exp !== exp ? [] : graphOf(exp);
+    return exp === undefined || staged?.exp !== exp ? [] : [...new Set([...graphOf(exp), ...staged.led])];
   };
 
   /**

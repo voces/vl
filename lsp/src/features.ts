@@ -615,7 +615,7 @@ export const codeActionsAt = <D extends FixableDiagnostic>(
   contextDiagnostics: D[],
   cached: () => D[],
   only: string[] | undefined,
-  checker: Pick<WasmChecker, "lint" | "formatSrc" | "tokens"> | undefined,
+  checker: Pick<WasmChecker, "lint" | "formatSrc" | "tokens" | "parses"> | undefined,
 ): FeatureCodeAction<D>[] => {
   if (checker === undefined) return [];
   const file = sourceTextOf(text, checker);
@@ -640,7 +640,8 @@ export const codeActionsAt = <D extends FixableDiagnostic>(
       }
     }
   }
-  if (kindMatchesOnly(ORGANIZE_IMPORTS, only)) {
+  // Where the file does not parse, a use may stand in the part that was not read.
+  if (kindMatchesOnly(ORGANIZE_IMPORTS, only) && checker.parses(text)) {
     const redundant = checker.lint(text)
       .filter((d) => d.code === "unused-import" || d.code === "duplicate-import")
       .map((d) => d.range);
