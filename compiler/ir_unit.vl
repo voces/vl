@@ -73,7 +73,7 @@ import {
   irOpndRep,
   irRhsOpnds,
 } from "./ir"
-import { irVerify } from "./ir_verify"
+import { heapUnder, irVerify } from "./ir_verify"
 import { irUnitPasses } from "./ir_passes"
 import { UNROLL_MAX_TRIPS, WALK_MAX_NODES } from "./ir_loops"
 import { irUnitLoops, irWriteOut } from "./ir_loops"
@@ -89,7 +89,7 @@ import {
   eqRepValClaimed,
   listRepHeaps,
 } from "./ir_eq"
-import { WasmRef, wasmRefsOf } from "./wasm_refs"
+import { WasmRef, wasmRefsOf, wasmTypeRefsOf } from "./wasm_refs"
 import { cloStructTy } from "./emit_collect"
 import { fnrepDecidedReset } from "./fnrep_state"
 import { HOLE_BYTES, tplIntoFn, tplIntoGive } from "./emit_str_parts"
@@ -324,6 +324,15 @@ export function runtimeType(k: RuntimeType): i32 {
   }
 }
 
+// Whether a reference to heap type `a` is one to `b`: the same, one that `a` extends, or an abstract one.
+export function heapIsA(a: i32, b: i32): boolean {
+  const refs: WasmRef[] = []
+  return heapUnder(a, b)
+    || a >= 0
+    && wasmTypeRefsOf(unitTypeEntry(a), refs)
+    && refs.some((r) => r.wrKind == "type" && heapIsA(r.wrIndex, b))
+}
+
 // The heap type a value of rep `r` is a reference to, or -1.
 export function refHeapOf(r: i32): i32 {
   return if eqRepIsStr(r) { sTy() } else { repStoreHeap(r) }
@@ -499,6 +508,13 @@ function mapNotBare(
   const val = if more > 1 { irOpndRep(f, a[2]) } else { -1 }
   if more > 1 && (if set { repPrim(val) != "i32" } else { val != n.rmVal }) {
     return "has a value of another rep than its map's"
+  }
+  const t = repMapAt(shape)
+  const held = (r: i32, at: i32) => at == -1 || heapIsA(refHeapOf(r), at)
+  if more > 1
+    && t != null
+    && !(held(n.rmKey, t.keyNull) && held(n.rmVal, t.valNull)) {
+    return "stores what its map's lists can't hold"
   }
   return if num.every((r) => repPrim(r) == prim) { "" } else { "has a number or a result of another rep than it reads" }
 }
