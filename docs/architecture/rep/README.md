@@ -127,8 +127,7 @@ local's type is its rep's.
 Two answers stand beside `vkHeap`: `compiler/emit_bytes.vl:fieldCodeKind` repeats the list codes of
 `compiler/emit_list_rep.vl:listRepOfFieldCode`, and `compiler/wasmEmit.vl:optChainLeafRefHeap`
 names the list heaps of a `?.` leaf until it retires with that file.
-Two equal parts of a type that recurs through no record or union, such as
-`type F = (F[], F[]) => i32`, can be two nodes, as can two first built while a record of theirs
-picks its union arm (`repNarrowArmOf`).
+A type met again while its own parts are built is not split a second time, so two equal parts first
+built there can be two nodes.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: rep$" tests/cases/known`.
