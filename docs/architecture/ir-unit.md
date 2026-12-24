@@ -4,10 +4,10 @@
 
 **Status:** partial
 
-**Invariant.** A unit's code is a function of its `IrFn`, the content of its reps, the heap types
-noted for them and whether the build is `-O`: it reads no checker type and no syntax tree. What was
-compiled or lowered before it changes only the indexes in it, each of which the caller is told, and
-the size at its start. Where `unitKept` answers a kept unit, lowering that function afresh in this
+**Invariant.** A unit's code is a function of its `IrFn`, the units offered before it that it calls, the
+content of its reps, the heap types noted for them and whether the build is `-O`: it reads no checker
+type and no syntax tree. What was compiled or lowered before it changes only the indexes in it, each of
+which the caller is told, and the size at its start. Where `unitKept` answers a kept unit, lowering that function afresh in this
 module gives the same code with the same names.
 
 ## How it works
@@ -26,13 +26,25 @@ module gives the same code with the same names.
    on and, for a list, its backing array type. Each reader that would go from a rep through its
    checker type to a heap asks this table first; it is empty in every other compile.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes, with no type (`vTy` -1)
-   and no syntax node (-1).
+   and no syntax node (-1). A temp is read or dropped once, and the temps waiting to be read are read in
+   the order they were made. A unit that breaks this is invalid, and `unitCode` refuses it where the
+   lowering meets the break. A unit that may read a local before setting it reads zero there. It is
+   never copied, and neither is one whose first write of a local does not come before every read, such
+   as a local set in both arms of an `if`.
 5. `unitCode` refuses a unit with an operation the lowering can't write without a syntax node
    (`rhsNotBare`, `nodeNotBare`). It then writes the loops as any function's are
-   (`compiler/ir_loops.vl:irUnitLoops`), and runs the passes every function gets
-   (`compiler/ir_passes.vl:irUnitPasses`), the verifier ([`ir-verify`](ir-verify.md)) and the
-   lowering, and answers the code entry and the indexes in it, or why the unit is broken.
-6. `compiler/ir_unit_store.vl` keeps the code and puts the module together from it (below). The
+   (`compiler/ir_loops.vl:irUnitLoops`), copies in the offered functions it calls, and runs the passes
+   every function gets (`compiler/ir_passes.vl:irUnitPasses`), the verifier
+   ([`ir-verify`](ir-verify.md)) and the lowering, and answers the code entry and the indexes in it, or
+   why the unit is broken.
+6. `compiler/ir_unit_store.vl:unitOffer` offers a unit to the ones kept or made after it, and forgets an
+   earlier offer of it. Where it answers true, a plain build may copy the unit's body where it is
+   called (`compiler/ir_inline.vl:irInlineCalls`). A unit that still calls anything is never copied, so
+   units that call each other in a ring stay calls. The offer takes the `IrFn` and the needs, also of a
+   unit whose code was kept, right after `unitKept` or `unitMake` has answered for it. It answers false
+   where the body is not the one its key is of: a function the unit calls was offered in between, or the
+   `IrFn` was finished under another key. An `IrFn` from an earlier module is refused.
+7. `ir_unit_store.vl` keeps the code and puts the module together from it (below). The
    producer writes the sections, the imports, the table, the exports and the start code.
 
 **Names of things in a unit.** `RCall.caCallee` is a wasm function index, and `RGlobalGet.ggSym` and
@@ -117,7 +129,6 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 | `unGlobals` | the storage of each global it uses |
 | `unTypes` | the heap types its code names that no listed storage is held on, such as a function type |
 | `unCallees` | each called function's parameter and result storage, and whether it never returns |
-| `unCopied` | each function whose body was copied in, with a digest of the body |
 | `unFields` | which parameters and results are handed over as their fields |
 | `unFlat` | which lists are stored flat |
 | `unMapDeletes` | whether the program deletes from a map, for a unit that walks one: a map's own operations have the answer in its heap type's entry |
@@ -129,6 +140,12 @@ are the same, whichever part of them a pass reads or compares and in whatever or
 store keeps a number per text (`usTexts`), and the key holds the numbers. The price is that an edit to a
 type also gives up the code of each function that lists a type reaching it. The compiler itself is not in
 the key: a store lives in one compiler's memory.
+
+Copies need no row. For each listed callee offered by then, the key holds the number of that callee's
+own key, which stands for its body, its storage and what it copied in turn. It is read off the `IrFn` the
+inliner would copy (`IrFn.irUnder`). A unit that calls a function another store offered is
+neither kept, made nor offered. The producer links a module through the store that answered for its units:
+`unitLinkRest` looks for changed notes in that one alone.
 
 `unitMake` refuses a unit whose signature, variables, nodes, operands, globals, calls or named heap types
 the needs don't cover, and `unitCode` one that calls a function of the module by a raw operation, which
@@ -150,7 +167,8 @@ each module, or is fixed:
 | the hooks (`irBoundsRuleHook` and the like) | fixed: `irRefInstall` sets each to its one function |
 | the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
 | the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit's own types and nodes are -1, and the scalars' types are made alike at every start |
-| the host's choices beside `-O`: function names, source positions, the memory's kind, the low-memory promise | fixed: they shape other sections, and the random check varies the first two |
+| the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and the random check varies the first two |
+| the low-memory promise | no unit's code reads it: `ir_inline.vl` skips it for units, and the random check varies it |
 
 The rows come from a recording of every module variable that is read inside `unitCode` and the helpers' and
 entries' writers before that call writes it.
@@ -180,6 +198,8 @@ its functions were kept from an earlier module.
   key, and `notListed` holds them against the `IrFn`.
 - **Names of asked-for globals:** `compiler/ir_unit_store.vl:globalName` is their one producer; `globalAsk`
   and `linkIndex` read them.
+- **State:** the offers (`compiler/ir_inline.vl`), forgotten by every module's and program's reset
+  (`irInlineReset`). `IrFn.irReady` says a unit's loops, copies and passes are done.
 - **`IrFn.irUnit`** marks a unit, and `gHelpsOnAsk` a module of them, whose helpers and globals are
   given where first asked for.
 - **Facts on the operation**, given by the producer where today's builder gives a syntax node:
@@ -189,16 +209,18 @@ its functions were kept from an earlier module.
 
 `tests/vl/ir_unit.test.vl` builds a module by hand and runs it: loops, records, lists, strings
 joined, grown and compared, small integers, maps walked, searched and deleted from, `==`, numbers,
-prints, failing indexes, a record that holds itself, tests and casts, a million tail calls, calls through a function value, and each loop shape. It compares that
-module's bytes with those of the same module with some or all of its functions kept, and runs
-`support/ir_unit_reset.vl`, which compiles programs first and compares the unit after them with a fresh
-one.
+prints, failing indexes, a record that holds itself, tests and casts, a million tail calls, calls through a
+function value, each loop shape and copied calls. It compares that module's bytes with those of the same
+module with some or all of its functions kept, and with an edit to a copied function and to a called one. It
+runs `support/ir_unit_reset.vl`, which compiles programs first, compares the unit after them with a fresh
+one, and checks that no earlier offer reaches it.
 
 `tests/vl/ir_unit_store.test.vl` lowers random functions, each in two programs. The second has one thing
 changed that the function depends on, and everything its key is meant to leave out: other type, function
 and global numbers, another order of types and functions, other storage for what it doesn't use, another
-function lowered before it, other prints, another function in the part of `toStringI64Into`. Wherever the key is the same, kept code is compared with fresh code; where only
-the second kind changed, the key must be the same. For each row of the key, and `-O`, a key blind to it
+function lowered before it, other prints, another function in the part of `toStringI64Into`, another promise about low memory. Three functions are
+offered to it, one of which copies another. Wherever the key is the same, kept code is compared with fresh code; where only
+the second kind changed, the key must be the same. For each row of the key, the offers and `-O`, a key blind to it
 must be caught using old code.
 
 ## Status and gaps
@@ -221,4 +243,6 @@ must be caught using old code.
 - Only plain builds should keep code: at `-O` the whole-module steps run over every function anyway.
 - A store is in memory. Nothing in today's compile passes one.
 - A map whose values hold the map itself can't be made: `unitMap` reads its lists' storage first.
-- No unit is inlined into another, and the whole-program passes of `-O` skip units.
+- Maps on the same lists share the value storage of the first one made (`repMapFind`), which no key holds: a
+  unit must not read or write such a map at a wider value type. The random check has no map.
+- Only a unit of the same module is offered, and the whole-program passes of `-O` skip units.
