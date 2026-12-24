@@ -23,6 +23,10 @@ widening decides what a literal may become, so a key that drops it merges two ty
 differently, and two equality relations that disagree about one pair would be a second producer of
 "same type".
 
+**A type renders two ways** (`check_types.vl`). `tyToStr` is for people and names a map `Map<K, V>`,
+which a program's own `Map` can shadow. Text the compiler parses back or keys by comes from `tyToSrc`
+or `tyToStructStr`, whose braces always mean the built-in map.
+
 **Interned ids are identity.** In the emitter, a type's identity is an interned `i32`:
 
 - `intern.vl` is the structural intern table: `(tag, argument ids)` to one id, compared
