@@ -729,6 +729,29 @@ export function membersOf(ts: Types, t: i32): i32[] {
   return ms
 }
 
+// The members of `t` as its declaration writes them, each once, also those that `membersOf` leaves
+// out because another member takes all their values.
+export function writtenMembers(ts: Types, t: i32): i32[] {
+  const out: i32[] = []
+  addWritten(ts, t, [], out)
+  return out
+}
+
+function addWritten(ts: Types, t: i32, open: i32[], out: i32[]) {
+  if open.includes(t) { return }
+  let at = t
+  const names: i32[] = []
+  while sortOf(ts, at) == "alias" && !names.includes(at) {
+    names.push(at)
+    at = ts.bodies[at]
+  }
+  if sortOf(ts, at) == "union" {
+    for m in typeAt(ts, at).kids { addWritten(ts, m, open.concat([t]), out) }
+  } else if !out.includes(t) {
+    out.push(t)
+  }
+}
+
 // Each of `shapes` by the first of `named` that is that type, where there is one.
 function asNamed(ts: Types, shapes: i32[], named: i32[]): i32[] {
   const first: {[i32]: i32} = Map()
@@ -825,11 +848,18 @@ function declName(key: string): string {
 
 // ── erasure ─────────────────────────────────────────────────────────────────
 
-// `t` as far as a slot of it can tell: a literal is its base, a nominal type its base's, and a value
-// known at another type is what it is. A `readonly` container keeps its mark, since a slot of it
-// takes views that a slot of the plain one does not.
+// `t` as far as a slot of it can tell: a literal is its base, a nominal type its base's, a value
+// known at another type what it is, and any function one object. A `readonly` container keeps its
+// mark, since its slot takes views that the plain one's does not. Members of a union that only
+// function types tell apart are numbered arms: a layout says how many, never which types.
 export function erased(ts: Types, t: i32): i32 {
-  return rewrite(ts, ts.erasures, "erased", t, (s) => eraseOne(ts, s))
+  return rewrite(ts, ts.erasures, "erased", told(ts, t), (s) => eraseOne(ts, s))
+}
+
+// `t` erased but for its function types. `erased` then makes the arms, and leaves a type that it
+// made as it is.
+function told(ts: Types, t: i32): i32 {
+  return rewrite(ts, ts.told, "told", t, (s) => tellOne(ts, s))
 }
 
 // The layout of a value whose own type is erased shape `s`: the mark says who may write it, not
@@ -845,14 +875,292 @@ export function ownLayout(ts: Types, s: i32): i32 {
   )
 }
 
-function eraseOne(ts: Types, s: i32): i32 {
+// A written function type is named by its content and has no parts, and the known functions are one
+// type, since the object says which it is. A literal stays, for `apart`.
+function tellOne(ts: Types, s: i32): i32 {
   const n = typeAt(ts, s)
   return match n.form {
-    "strLit" | "intLit" | "boolLit" => literalBase(ts, s)
-    "new" => eraseOne(ts, structure(ts, baseOf(ts, s)))
-    "seen" | "proved" => eraseOne(ts, structure(ts, n.kids[0]))
-    "prim" | "numeral" | "list" | "map" | "set" | "record" | "held" | "union" | "func" | "known" | "alias" | "knot" => s
+    "strLit" | "intLit" | "boolLit" => s
+    "new" => tellOne(ts, structure(ts, baseOf(ts, s)))
+    "seen" | "proved" => tellOne(ts, structure(ts, n.kids[0]))
+    "func" => node(ts, "known", "is " + typeKey(ts, s), [], [], [])
+    "known" => if isErasure(n.name) { s } else { functionObject(ts) }
+    "prim" | "numeral" | "list" | "map" | "set" | "record" | "held" | "union" | "alias" | "knot" => s
   }
+}
+
+// Whether a `known` node of this name is made by erasure, and is no function of the program.
+function isErasure(name: string): boolean {
+  return name == "" || name.startsWith("is ") || name.startsWith("arm ")
+}
+
+// The erased type of every function.
+export function functionObject(ts: Types): i32 {
+  return node(ts, "known", "", [], [], [])
+}
+
+function eraseOne(ts: Types, s: i32): i32 {
+  const n = typeAt(ts, s)
+  if n.form == "known" && n.name.startsWith("is ") { return functionObject(ts) }
+  if n.form == "strLit" || n.form == "intLit" || n.form == "boolLit" {
+    return literalBase(ts, s)
+  }
+  if n.form != "union" || n.kids.some((m) => armName(ts, m) != "") { return s }
+  const groups = groupsOf(ts, s)
+  return node(
+    ts,
+    "union",
+    "",
+    [],
+    [],
+    toldMembers(ts, s).map((m) => {
+      const own = layoutOf(ts, m)
+      const alike = groups[own] ?? []
+      return if alike.length == 1 { m } else { armOf(ts, armLabel(alike.indexOf(plain(ts, own))), m) }
+    }),
+  )
+}
+
+// For each member of told type `s`, the layouts a look can't tell it from, in content order: those
+// of the members stored as it is that a value of it may also be. A place that reads a value where
+// it is stored agrees with it on each group that needs arms.
+function groupsOf(ts: Types, s: i32): {[i32]: i32[]} {
+  const had = ts.armGroups[s]
+  if had != null { return had }
+  const stored: {[i32]: i32[]} = Map()
+  for m in toldMembers(ts, s) {
+    const own = layoutOf(ts, m)
+    const l = storedAs(ts, own)
+    const g = stored[l]
+    if g == null { stored[l] = [own] } else if !g.includes(own) { g.push(own) }
+  }
+  const groups: {[i32]: i32[]} = Map()
+  for l in stored { groupInto(ts, stored[l] ?? [], groups) }
+  ts.armGroups[s] = groups
+  return groups
+}
+
+// The groups of `alike`, members stored alike: two are in one group unless every chain of members
+// between them, each a type of some value its neighbour also is a type of, is broken.
+function groupInto(ts: Types, alike: i32[], groups: {[i32]: i32[]}) {
+  const at: i32[] = []
+  for own, i in alike {
+    at.push(i)
+    for j in 0 until i {
+      if at[j] == at[i] || apart(ts, own, alike[j], 8) { continue }
+      const from = at[i]
+      for k in 0 to i {
+        if at[k] == from { at[k] = at[j] }
+      }
+    }
+  }
+  for own, i in alike {
+    const g: i32[] = []
+    for other, j in alike {
+      const p = plain(ts, other)
+      if at[j] == at[i] && !g.includes(p) { g.push(p) }
+    }
+    g.orderBy((a, b) => compareShapes(ts, a, b) < 0)
+    groups[own] = g
+  }
+}
+
+// Whether no value is of both told layouts: at a field reached through records alone, each is a
+// set of literals, and they share none.
+function apart(ts: Types, a: i32, b: i32, deep: i32): boolean {
+  const la = literalsOf(ts, a)
+  const lb = literalsOf(ts, b)
+  if la.length > 0 && lb.length > 0 { return !la.some((l) => lb.includes(l)) }
+  const x = typeAt(ts, structure(ts, a))
+  const y = typeAt(ts, structure(ts, b))
+  if deep == 0
+    || x.form != "record"
+    || y.form != "record"
+    || x.kids.length != y.kids.length {
+    return false
+  }
+  for k, i in x.kids {
+    if x.names[i] == y.names[i] && apart(ts, k, y.kids[i], deep - 1) {
+      return true
+    }
+  }
+  return false
+}
+
+// The literals that `t` is a set of, or none where it holds anything else.
+function literalsOf(ts: Types, t: i32): i32[] {
+  const s = structure(ts, t)
+  if literalBase(ts, s) != s { return [s] }
+  const n = typeAt(ts, s)
+  if n.form != "union" { return [] }
+  const kids = n.kids.map((k) => structure(ts, k))
+  return if kids.every((k) => literalBase(ts, k) != k) { kids } else { [] }
+}
+
+// What told layout `own` is stored as: each literal its base, and every function one type.
+function storedAs(ts: Types, own: i32): i32 { return loose(ts, plain(ts, own)) }
+
+// Told type `m` with each literal its base: what a layout holds of it, function types included.
+function plain(ts: Types, m: i32): i32 {
+  return rewrite(ts, ts.plains, "plain", m, (s) => literalBase(ts, s))
+}
+
+// The members of told type `s`. A value read from a slot of a union is one read from a slot of a
+// member, so that it has the arms the slot has.
+function toldMembers(ts: Types, s: i32): i32[] {
+  const n = typeAt(ts, s)
+  if n.form != "union" { return [s] }
+  const out: i32[] = []
+  for m in n.kids {
+    const h = typeAt(ts, m)
+    const inner = if h.form == "held" { typeAt(ts, structure(ts, h.kids[0])) } else { h }
+    if h.form == "held" && inner.form == "union" {
+      for k in inner.kids { out.push(node(ts, "held", "", [], [], [k])) }
+    } else {
+      out.push(m)
+    }
+  }
+  return out
+}
+
+// Whether the arms say which of `m` and `x` a value is, where a value of type `a` is read as a `b`
+// where it is stored: the members of `b` stored as `m` is are the ones `a` has, `x` among them, so
+// that a number means one type on both sides.
+export function armsTell(ts: Types, a: i32, m: i32, b: i32, x: i32): boolean {
+  const own = toldLayout(ts, m)
+  const from = groupOf(ts, a, own)
+  const to = groupOf(ts, b, own)
+  if from.length != to.length || !to.includes(plain(ts, toldLayout(ts, x))) {
+    return false
+  }
+  for g, i in from {
+    if to[i] != g { return false }
+  }
+  return true
+}
+
+// Whether member `m` of `t` is one of several that only function types tell apart.
+export function isArmed(ts: Types, t: i32, m: i32): boolean {
+  return groupOf(ts, t, toldLayout(ts, m)).length > 1
+}
+
+// Whether `m` and `x` are one type to storage, function types included.
+export function toldAlike(ts: Types, m: i32, x: i32): boolean {
+  return plain(ts, toldLayout(ts, m)) == plain(ts, toldLayout(ts, x))
+}
+
+// `m` with every function one type, written or known: what a look at a value can tell of it. It is
+// `m` itself where `m` holds no function.
+export function blind(ts: Types, m: i32): i32 {
+  const all = told(ts, m)
+  const none = rewrite(
+    ts,
+    ts.funcless,
+    "funcless",
+    all,
+    (s) => if sortOf(ts, s) == "known" { NEVER } else { s },
+  )
+  if none == all { return shapeOf(ts, m) }
+  return rewrite(ts, ts.blinds, "blind", m, (s) => blindOne(ts, s))
+}
+
+function blindOne(ts: Types, s: i32): i32 {
+  const form = sortOf(ts, s)
+  if form == "new" { return blindOne(ts, structure(ts, baseOf(ts, s))) }
+  return if form == "func" || form == "known" { functionObject(ts) } else { s }
+}
+
+// The number of the arm that member `m` of `t` is stored in, or -1: its type alone tells it, or it is
+// no member.
+export function armNumber(ts: Types, t: i32, m: i32): i32 {
+  const own = toldLayout(ts, m)
+  const alike = groupOf(ts, t, own)
+  return if alike.length < 2 { -1 } else { alike.indexOf(plain(ts, own)) }
+}
+
+// Whether `m` is stored as a member of `t` is, function types included.
+export function isStoredIn(ts: Types, t: i32, m: i32): boolean {
+  const own = toldLayout(ts, m)
+  return groupOf(ts, t, own).includes(plain(ts, own))
+}
+
+function toldLayout(ts: Types, m: i32): i32 {
+  return layoutOf(ts, structure(ts, told(ts, m)))
+}
+
+// The group of `t` that a value of told layout `own` is in, or none: no member is stored as it is,
+// or its values are in several groups.
+function groupOf(ts: Types, t: i32, own: i32): i32[] {
+  const s = structure(ts, told(ts, t))
+  const n = typeAt(ts, s)
+  const all = if n.form == "held" { structure(ts, n.kids[0]) } else { s }
+  const groups = groupsOf(ts, all)
+  const mine = groups[own]
+  if mine != null { return mine }
+  const as_ = storedAs(ts, own)
+  let found: i32[] = []
+  for m in toldMembers(ts, all) {
+    const other = layoutOf(ts, m)
+    if storedAs(ts, other) != as_ || apart(ts, own, other, 8) { continue }
+    const g = groups[other] ?? []
+    if found.length > 0 && found != g { return [] }
+    found = g
+  }
+  return found
+}
+
+// The name of arm `k`, which orders as its number does.
+export function armLabel(k: i32): string {
+  let digits = intText(k)
+  while digits.length < 6 { digits = "0" + digits }
+  return "arm " + digits
+}
+
+// What storage tells of told member `m`, or of what a slot of that type gives back: a mark says who
+// may write, at any depth, and is in no layout.
+function layoutOf(ts: Types, m: i32): i32 {
+  const n = typeAt(ts, m)
+  return rewrite(
+    ts,
+    ts.unmarked,
+    "unmarked",
+    if n.form == "held" { n.kids[0] } else { m },
+    (s) => unmarkOne(ts, s),
+  )
+}
+
+function unmarkOne(ts: Types, s: i32): i32 {
+  const n = typeAt(ts, s)
+  if n.form == "func" || n.form == "numeral" || !n.marks.includes(true) {
+    return s
+  }
+  return node(ts, n.form, n.name, n.names, n.marks.map((_m) => false), n.kids)
+}
+
+// Told type `m` with every function one type.
+function loose(ts: Types, m: i32): i32 {
+  return rewrite(ts, ts.looses, "loose", m, (p) => looseOne(ts, p))
+}
+
+function looseOne(ts: Types, s: i32): i32 {
+  const n = typeAt(ts, s)
+  return if n.form == "known" && n.name.startsWith("is ") { functionObject(ts) } else { s }
+}
+
+// Member `m` of an erased union as arm `name`, or `m` alone for "".
+export function armOf(ts: Types, name: string, m: i32): i32 {
+  return if name == "" { m } else { node(ts, "known", name, [], [], [m]) }
+}
+
+// The name of arm `m` of an erased union, or "" where its type alone tells it apart.
+export function armName(ts: Types, m: i32): string {
+  const n = typeAt(ts, m)
+  return if n.form == "known" && n.name.startsWith("arm ") { n.name } else { "" }
+}
+
+// What arm `m` of an erased union holds.
+export function armType(ts: Types, m: i32): i32 {
+  return if armName(ts, m) == "" { m } else { typeAt(ts, m).kids[0] }
 }
 
 // `t` as far as a test can tell: a nominal type is its base, and a flat record its fields.
