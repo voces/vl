@@ -24,8 +24,9 @@ differently, and two equality relations that disagree about one pair would be a 
 "same type".
 
 **A type renders two ways** (`check_types.vl`). `tyToStr` is for people and names a map `Map<K, V>`,
-which a program's own `Map` can shadow. Text the compiler parses back or keys by comes from `tyToSrc`
-or `tyToStructStr`, whose braces always mean the built-in map.
+which a program's own `Map` can shadow. Text the compiler parses back comes from `tyToSrc` or
+`tyToStructStr`, whose braces always mean the built-in map. `Set<K>` has one spelling, so a program's
+own `Set` shadows it in both.
 
 **Interned ids are identity.** In the emitter, a type's identity is an interned `i32`:
 
@@ -104,5 +105,7 @@ not an identity.
   the string sees two keys for one type.
 - Legacy: a tagged function set rides on the type index and neither `tySame` nor `repCanonId`
   compares it, so a row decision must compare the sets beside the id; removed by FNREP R4.
+- Some checker tables still key by `tyToStr` text (`check_program.vl`, `check_call_bounds.vl`,
+  `check_width_slot.vl`), which tells a program's own `Map` from the built-in one by a space alone.
 - A few emitter sites still parse a rendered spelling back, each a carried floor where no closed
   type exists to read.
