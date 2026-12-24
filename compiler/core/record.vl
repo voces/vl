@@ -37,12 +37,22 @@ export type FaultKind = "unbuilt" // a construct the core does not compile
   | "spread" // a spread of what is no list
   | "spread call" // a spread among arguments that no rest parameter takes
   | "small" // small integers beside other elements, in a list whose place has no type
+  | "key" // a type that no map has for its keys
+  | "stored only" // a type that only a list's elements have, where a map's keys or values are named
+  | "set index" // an index of a set
+  | "entry" // a field of a map, whose entries are read by key
   | "view" // a write to a `readonly` value
   | "field" // a field that a type does not have
+  | "property" // a method that a map or a set does not have
   | "disjoint" // an equality of types with no value in common
   | "const" // a write to a `const`
   | "unassigned" // a read before any write
   | "arity" // `types` are the fewest arguments, those given and the most, or -1
+  | "type arguments" // `types` are the number it takes and the number given
+  | "not generic" // type arguments for a function without type parameters
+  | "bound" // a type argument that its bound does not admit
+  | "unbound" // a type parameter that nothing outside the function gives a type
+  | "grows" // a function that calls itself at types built from its own
   | "label" // an argument's label that names no parameter
   | "label twice"
   | "label order" // an argument without a label after one out of its place
@@ -132,6 +142,8 @@ export type Place = {
   home: string,
   name: string,
   params: i32[],
+  // The types of its type parameters.
+  args: i32[],
   // The type that a caller asked for in place of the one written or found, or -1.
   asked: i32,
   small: boolean,
@@ -154,6 +166,11 @@ export type Instance = {
   home: Module,
   decl: i32,
   params: i32[],
+  // The types that the call gives its type parameters, and what their names mean in its body.
+  args: i32[],
+  types: {[string]: i32},
+  // The instance that first called it, by its place among all, or -1.
+  asker: i32,
   result: i32,
   open: boolean,
   // Whether a literal gave a variable its type, for the instance that is its cell.
@@ -213,7 +230,12 @@ export type Signature = {
   rest: boolean,
   // Whether its first parameter is named `self`.
   self: boolean,
+  // Its type parameters, or null for a function without any.
+  holes: Holes | null,
 }
+
+// The type parameters of a function, and the types that stand for them in its signature.
+export type Holes = { names: string[], types: i32[] }
 
 // A value known wherever it is read: a tree of constants, or an operand of type `ty`.
 export type Known = { ty: i32, tree: Tree | null, op: Opnd }
@@ -319,6 +341,7 @@ export function placeOf(i: Instance): Place {
     home: i.home.key,
     name,
     params: i.params,
+    args: i.args,
     asked: i.asked,
     small: i.small,
   }
@@ -397,6 +420,9 @@ export function newInstance(
     home,
     decl,
     params,
+    args: [],
+    types: Map(),
+    asker: -1,
     result: if result < 0 { NEVER } else { result },
     open: result < 0,
     born: false,
@@ -436,12 +462,14 @@ export function instanceOf(
   name: string,
   decl: i32,
   params: i32[],
+  args: i32[],
   result: i32,
   asked: i32,
   small: boolean,
 ): Instance {
   let key = home.key + "#" + name + "("
   for p in params { key = key + typeKey(ts, p) + ";" }
+  for t in args { key = key + "<" + typeKey(ts, t) }
   if small { key = key + "i32" }
   if asked >= 0 { key = key + "=" + typeKey(ts, asked) }
   const had = all.byKey[key]
@@ -451,6 +479,7 @@ export function instanceOf(
   const f = newInstance(key, home, decl, params, if varying { -1 } else { to })
   if varying { f.bound = to }
   f.small = small
+  f.args = args
   f.asked = asked
   addInstance(all, f)
   return f
@@ -463,7 +492,7 @@ export function addInstance(all: Instances, i: Instance) {
 
 // Every fault of the program in the order of its text, one for each place and kind: those of its
 // `modules`' declarations and of what `asked` calls. `guessed` has, for each function that nothing calls and whose types
-// are not all written, an instance per type tried: what is wrong at each of them is wrong at any.
+// are not all written, an instance per type tried: what is wrong at each of them is wrong at any. A guess that never settles says nothing.
 export function faultsOf(
   ts: Types,
   all: Instances,
@@ -479,7 +508,10 @@ export function faultsOf(
     for t in tries {
       const own: Fault[] = []
       for i in calledFrom(all, [t]) {
-        addFaults(own, i.faults.filter((f) => f.what != "closed"))
+        addFaults(
+          own,
+          i.faults.filter((f) => f.what != "closed" && f.what != "unsettled"),
+        )
       }
       left = if left == null { own } else { left.filter(
         (f) => own.some((g) => g.node == f.node && g.what == f.what && !isGuessed(ts, f, g)),

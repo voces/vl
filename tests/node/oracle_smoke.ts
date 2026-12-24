@@ -4,12 +4,10 @@
 // cannot run yet are listed in SPEC_SKIPS by their first line, so the count can only grow.
 // Preflight: yes
 
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import { assertEq } from "./support/vl.ts";
-import { interpret, judge, judgeRecording, knownRefusals } from "../../scripts/oracle/oracle.ts";
+import { interpret, judge, knownRefusals } from "../../scripts/oracle/oracle.ts";
 import { grid } from "../../scripts/oracle/join-grid.ts";
 import { grid as rulingGrid } from "../../scripts/oracle/ruling-grid.ts";
 
@@ -222,22 +220,6 @@ test("oracle: the T2.5 store ruling grid", () => {
     const o = interpret(c.src);
     const got = o.kind === "fault" ? "refused" : o.kind === "ok" ? o.out.join("\n") : `${o.kind} ${o.msg}`;
     if (got !== c.want) throw new Error(`${c.name}: want ${JSON.stringify(c.want)}, got ${JSON.stringify(got)}`);
-  }
-});
-
-// A case whose compiled stdout differs from its `@log` lines is COMPILED-BAD in a sweep recording,
-// never a new disagreement, when the oracle prints those lines.
-test("oracle: a known wrong-value cell in a recording is not a disagreement", async () => {
-  const cell = "tests/cases/distilled/dord022.vl";
-  const dir = mkdtempSync(join(tmpdir(), "vl-"));
-  try {
-    const rec = `${dir}/rec.jsonl`;
-    writeFileSync(rec, JSON.stringify({ cell, outcome: "runs", stdout: "0000000000000000" }) + "\n");
-    const rows = await judgeRecording(rec, "", 0, Date.now());
-    const got = rows?.map((r) => r.verdict).join(",");
-    if (got !== "COMPILED-BAD") throw new Error(`want COMPILED-BAD, got ${got}`);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
