@@ -157,6 +157,36 @@ export const letToConstFix = (
   };
 };
 
+/** `dollar-brace-hole`: the `$` the diagnostic starts on becomes a `\`. */
+export const dollarHoleFix = ({ start }: LspRange): QuickFix => ({
+  title: "Print the value: write `\\{…}`",
+  kind: "quickfix",
+  isPreferred: true,
+  edits: [{ range: { start, end: { ...start, character: start.character + 1 } }, newText: "\\" }],
+});
+
+/**
+ * A type error that names the spelling to use in place of another: `did you mean 'f64'?`, or
+ * `==` for `===`. The refused spelling is replaced where it stands once in the range.
+ */
+export const spellingFix = (file: SourceText, { message = "", range }: FixableDiagnostic): QuickFix | null => {
+  const m = /'\.?(\w+)'.*; did you mean '\.?(\w+)'\?$/.exec(message) ?? /^`([!=]==)` .* use `([!=]=)`$/.exec(message);
+  const { start, end } = range;
+  if (m === null || start.line !== end.line) return null;
+  const at = lineAt(file.source, start.line).slice(start.character, end.character).split(new RegExp(/\w/.test(m[1]) ? `\\b${m[1]}\\b` : m[1]));
+  if (at.length !== 2) return null;
+  const character = start.character + at[0].length;
+  return {
+    title: `Change \`${m[1]}\` to \`${m[2]}\``,
+    kind: "quickfix",
+    isPreferred: true,
+    edits: [{
+      range: { start: { line: start.line, character }, end: { line: start.line, character: character + m[1].length } },
+      newText: m[2],
+    }],
+  };
+};
+
 /** The fields code-action discovery reads; editor-supplied and cached diagnostics both fit. */
 export type FixableDiagnostic = {
   code?: string | number;
@@ -324,8 +354,9 @@ export const emptyContainerFix = (data: unknown): QuickFix | null => {
 /** Every quick-fix for one lint diagnostic, by `code`; unknown codes get none. */
 export const quickFixesForDiagnostic = (
   file: SourceText,
-  { code, range, data }: FixableDiagnostic,
+  diag: FixableDiagnostic,
 ): QuickFix[] => {
+  const { code, range, data } = diag;
   const fixesOf = (): (QuickFix | null)[] => {
     switch (code) {
       case "empty-container-contradicted":
@@ -339,10 +370,12 @@ export const quickFixesForDiagnostic = (
         return [removeImportFix(file, range)];
       case "prefer-const":
         return [letToConstFix(file.source, range)];
+      case "dollar-brace-hole":
+        return [dollarHoleFix(range)];
       case "unused-pure-expression":
         return [removeStatementFix(file, range, "Remove this expression")];
       default:
-        return [];
+        return [spellingFix(file, diag)];
     }
   };
   return fixesOf().filter((f) => f !== null);
