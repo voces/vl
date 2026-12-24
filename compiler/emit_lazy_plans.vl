@@ -1,0 +1,139 @@
+// The planners' rows of a function's lazy frame: list-test stand-ins, hoisted list headers, counted
+// list builds and string parts. A kept IR's slots name them; `emit_bytes.vl` resets and hands them on.
+import { ListKind } from "./emit_state"
+
+// The empty `K[]` an `is K[]` over an empty list of another element hands its arm: the receiver's
+// name, `K[]`'s type, the local holding it, the receiver's local, and `K[]`'s ref-list row, or -1
+// for a list of primitives.
+export type FitShape = {
+  name: string,
+  ty: i32,
+  local: i32,
+  recv: i32,
+  slot: i32,
+}
+// A receiver an `is K[]` arm pushes onto: its name, `K[]`'s type, and the local that holds `K[]`
+// once the test fits.
+export type FitGrow = { name: string, ty: i32, local: i32 }
+// One binding's list header (backing ref, `len`) cached in locals of the lazy list frame, so a loop
+// that cannot reallocate the list reads them with `local.get`. Keyed on the binding's declaration
+// `root`, the field `prop` ("" for the binding itself), `listKind` and `slot`; `start` is a raw string
+// row's local and -1 on every list row, and `live` scopes a header.
+export type ListHoist = {
+  root: i32,
+  prop: string,
+  listKind: ListKind,
+  slot: i32,
+  back: i32,
+  len: i32,
+  start: i32,
+  live: i32,
+}
+// A receiver (a declaration and a field, "" for the binding itself) the loop body being considered
+// indexes, with one representative `Index` node, the one the rep classifiers are asked about.
+export type HoistScan = { root: i32, prop: string, rep: i32 }
+// A list build region: a fresh reserved list whose next uses are only `push`es keeps its count in
+// local `cnt` and appends into local `back` while under `cap`; `end` is the region's last
+// statement, -1 once its length is written back.
+export type ListBuild = {
+  list: i32,
+  end: i32,
+  back: i32,
+  cnt: i32,
+  cap: i32,
+  wrap: i32,
+  backTy: i32,
+}
+
+// The planners' rows of a function's lazy frame, which name its slots.
+export type LazyPlans = {
+  fits: FitShape[],
+  // Filled once function `growFn` is scanned.
+  growFn: i32,
+  grows: FitGrow[],
+  // The n-ary string-concat part pool (`liBack` code 18): slot `i` holds part `i` of the chain
+  // being fused, reused for the rest of the function. One pool serves every nesting depth, since a
+  // nested chain finishes before the outer one writes its first slot (`emit_str_parts.vl:strCatN`).
+  strCat: i32[],
+  hoists: ListHoist[],
+  // The rows each open loop activated, innermost last: `loopHoistClose` pops the count its own
+  // `loopHoistOpen` returned.
+  open: i32[],
+  scans: HoistScan[],
+  builds: ListBuild[],
+  // Each counted push node and its region.
+  pushes: { node: i32, build: i32 }[],
+}
+
+export function lazyPlansFresh(): LazyPlans {
+  return {
+    fits: [],
+    growFn: -1,
+    grows: [],
+    strCat: [],
+    hoists: [],
+    open: [],
+    scans: [],
+    builds: [],
+    pushes: [],
+  }
+}
+
+// The planners' rows of the lazy frame open now.
+export let lzp: LazyPlans = lazyPlansFresh()
+
+// `p`, or null when every table is empty. A `growFn` that found no row is
+// not kept: its scan opens nothing when the lowering asks again.
+export function lazyPlansTake(p: LazyPlans): LazyPlans | null {
+  const rows = p.fits.length
+    + p.grows.length
+    + p.strCat.length
+    + p.hoists.length
+    + p.scans.length
+    + p.builds.length
+  return if rows == 0 { null } else { p }
+}
+
+// `p` in rows of its own, for a lowering to grow and mark.
+export function lazyPlansCopy(p: LazyPlans): LazyPlans {
+  const hoists: ListHoist[] = []
+  for h in p.hoists {
+    hoists.push(
+      {
+        root: h.root,
+        prop: h.prop,
+        listKind: h.listKind,
+        slot: h.slot,
+        back: h.back,
+        len: h.len,
+        start: h.start,
+        live: h.live,
+      },
+    )
+  }
+  const builds: ListBuild[] = []
+  for b in p.builds {
+    builds.push(
+      {
+        list: b.list,
+        end: b.end,
+        back: b.back,
+        cnt: b.cnt,
+        cap: b.cap,
+        wrap: b.wrap,
+        backTy: b.backTy,
+      },
+    )
+  }
+  return {
+    growFn: p.growFn,
+    fits: [...p.fits],
+    grows: [...p.grows],
+    strCat: [...p.strCat],
+    hoists: hoists,
+    open: [...p.open],
+    scans: [...p.scans],
+    builds: builds,
+    pushes: [...p.pushes],
+  }
+}

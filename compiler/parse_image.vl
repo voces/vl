@@ -1,8 +1,7 @@
-// A module's parse image: its slice of the shared parse arena — tokens, nodes, spelling
-// trees, diagnostics and the side tables the parser writes — printed with every index rebased
-// on the module's own start. Two parses of one source agree on the image whatever modules
-// parse ahead of it, which is what a per-module parse cache needs. Armed only by a test or a
-// probe; the build never reads it.
+// A module's parse image: its tokens and the rows the parse bank would keep of it (nodes, spelling
+// trees, side tables, parse flags), every index relative to the module's own start. Two parses of
+// one source give one image whatever modules parse ahead of it, which is what the bank needs to
+// replay one; like the bank, it takes no module with a parse diagnostic. Armed only by a test or a probe; the build never reads it.
 import {
   piBeginFn,
   piCloseFn,
@@ -12,544 +11,105 @@ import {
   piOpenFn,
 } from "./parse_image_hook"
 import {
-  ArrayLit,
-  AsExpr,
-  BinExpr,
-  Block,
-  BoolLit,
-  BreakStmt,
-  Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
-  ForIn,
-  ForRange,
-  FuncDecl,
-  Ident,
-  IfStmt,
-  ImportDecl,
-  Index,
-  IsExpr,
-  LetDecl,
-  LoopVar,
-  MatchExpr,
-  Member,
-  NullLit,
-  NumLit,
-  ObjLit,
-  OptMember,
-  P,
-  Param,
-  Paren,
-  Program,
-  RetStmt,
-  ShapeForm,
-  Spread,
-  StrLit,
-  TypeDecl,
-  TypeRef,
-  Unary,
-  UnionDecl,
-  WhileStmt,
-  declNameTokOf,
-  externDecls,
-  externGlobalDecls,
   i32ToStr,
-  nodeAt,
-  nodeTokOf,
   parseFlagsNow,
-  parseImageTables,
-  piIx,
-  piIxs,
-  piStr,
+  pbSideOpen,
   tokCol,
   tokKind,
   tokLine,
   tokStart,
   tokStreamLen,
   tokText,
-  tsCount,
-  tsKidList,
-  tsKidN,
-  tsKidStartOf,
-  tsKindAt,
-  tsTextAt,
 } from "./ast"
+import { ParseRows, parseRowsOf } from "./parse_bank"
 
-// 0 off, 1 relative images, 2 absolute ones (the arena as stored, the control).
-let piMode = 0
-let piKeys: string[] = []
-let piTexts: string[] = []
+// `at` is where the module's nodes and tokens began in the arenas, `toks` one line per token.
+type Image = {
+  key: string,
+  at: i32[],
+  toks: string[],
+  rows: ParseRows,
+  flags: i32,
+}
 
-// Arm image capture for later compiles: `mode` 1 rebases every index, 2 prints them raw.
-export function parseImageArm(mode: i32): i32 {
-  piMode = mode
-  piKeys = []
-  piTexts = []
+let piImages: Image[] = []
+// The first image taken of each module since the last arming.
+let piFirst: {[string]: Image} = Map()
+
+// Takes the images of later compiles (`on` 1), or none (0).
+export function parseImageArm(on: i32): i32 {
+  piFirst = Map()
   // Reset, then installed while armed. Assigned, not handed to a setter: a parameter of function
   // type would make the default build hold a higher-order function, which turns on
   // monomorphization for the whole program.
   piBeginFn = piNoBegin
   piOpenFn = piNoOpen
   piCloseFn = piNoClose
-  if mode != 0 {
+  if on != 0 {
     piBeginFn = parseImageBegin
-    piOpenFn = parseImageOpen
+    piOpenFn = pbSideOpen
     piCloseFn = parseImageClose
   }
-  return 0
+  return parseImageBegin()
 }
 
 // Drop the previous compile's images; the driver calls it before its parse loop.
 export function parseImageBegin(): i32 {
-  piKeys = []
-  piTexts = []
+  piImages = []
   return 0
 }
 
-// The start of every arena a module parse appends to, taken before its tokens load.
-export function parseImageOpen(): i32[] {
-  const sp = [
-    P.nodes.length,
-    0,
-    tokStreamLen(),
-    0,
-    tsCount(),
-    0,
-    tsKidList().length,
-    0,
-    P.diags.length,
-    0,
-    externDecls().length,
-    0,
-    externGlobalDecls().length,
-    0,
-  ]
-  return sp
-}
-
-// Close the ranges `parseImageOpen` began and bank the image of module `key`.
-export function parseImageClose(sp: i32[], key: string): i32 {
-  sp[1] = P.nodes.length
-  sp[3] = tokStreamLen()
-  sp[5] = tsCount()
-  sp[7] = tsKidList().length
-  sp[9] = P.diags.length
-  sp[11] = externDecls().length
-  sp[13] = externGlobalDecls().length
-  const rel = piMode == 1
-  const out: string[] = []
-  let t = sp[2]
-  while t < sp[3] {
-    const k = t
-    out.push(
-      "tok "
-        + piIx(t, sp, 1, rel)
-        + " "
-        + piStr(tokKind(k))
-        + " "
-        + piStr(tokText(k))
-        + " "
-        + i32ToStr(tokStart(k))
-        + " "
-        + i32ToStr(tokLine(k))
-        + " "
-        + i32ToStr(tokCol(k)),
-    )
-    t = t + 1
+// Banks the image of module `key`, whose parse from `o` answered `root`.
+export function parseImageClose(o: i32[], key: string, root: i32): i32 {
+  const toks: string[] = []
+  for t in o[1] until tokStreamLen() {
+    const at = i32ToStr(tokStart(t))
+      + " "
+      + i32ToStr(tokLine(t))
+      + " "
+      + i32ToStr(tokCol(t))
+    toks.push(at + " " + tokKind(t) + " " + tokText(t))
   }
-  let i = sp[0]
-  while i < sp[1] {
-    const nt = nodeTokOf(i)
-    const dt = declNameTokOf(i)
-    out.push(
-      "n"
-        + piIx(i, sp, 0, rel)
-        + " "
-        + piNode(i, sp, rel)
-        + " t="
-        + piIx(nt, sp, 1, rel)
-        + " d="
-        + piIx(dt, sp, 1, rel),
-    )
-    i = i + 1
+  const im: Image = {
+    key: key,
+    at: [o[0], o[1]],
+    toks: toks,
+    rows: parseRowsOf(o, root),
+    flags: parseFlagsNow(),
   }
-  let s = sp[4]
-  while s < sp[5] {
-    // A leaf's kid start is wherever the kid table ended, which no reader looks at.
-    let kidAt = "_"
-    if tsKidN(s) > 0 { kidAt = piIx(tsKidStartOf(s), sp, 3, rel) }
-    out.push(
-      "ts"
-        + piIx(s, sp, 2, rel)
-        + " "
-        + i32ToStr(tsKindAt(s))
-        + " "
-        + piStr(tsTextAt(s))
-        + " "
-        + kidAt
-        + " "
-        + i32ToStr(tsKidN(s)),
-    )
-    s = s + 1
-  }
-  const kids: i32[] = []
-  let q = sp[6]
-  while q < sp[7] {
-    kids.push(tsKidList()[q])
-    q = q + 1
-  }
-  out.push("kids " + piIxs(kids, sp, 2, rel))
-  let d = sp[8]
-  while d < sp[9] {
-    out.push(
-      "dg " + piStr(P.diags[d].msg) + " " + piIx(P.diags[d].at, sp, 1, rel),
-    )
-    d = d + 1
-  }
-  // The driver clears the parse flags before each module's parse, so these are this module's.
-  out.push("flags " + i32ToStr(parseFlagsNow()))
-  parseImageTables(sp, rel, out)
-  let text = ""
-  let j = 0
-  while j < out.length {
-    text = text + out[j] + "\n"
-    j = j + 1
-  }
-  piKeys.push(key)
-  piTexts.push(text)
+  piImages.push(im)
+  if !piFirst.has(key) { piFirst[key] = im }
   return 0
 }
 
-function piStrs(xs: string[]): string {
-  let out = "["
-  let i = 0
-  while i < xs.length {
-    if i > 0 { out = out + "," }
-    out = out + piStr(xs[i])
-    i = i + 1
+export function parseImageCount(): i32 { return piImages.length }
+export function parseImageKeyLen(i: i32): i32 { return piImages[i].key.length }
+export function parseImageKeyAt(i: i32, j: i32): i32 {
+  return piImages[i].key[j]
+}
+export function parseImageFlags(i: i32): i32 { return piImages[i].flags }
+export function parseImageExterns(i: i32): i32 {
+  const s = piImages[i].rows.side
+  return if s.egs.length == 0 { 0 } else { s.exs.length }
+}
+// Where image `i`'s module began in the arena: its first node (`which` 0) or token (1).
+export function parseImageStart(i: i32, which: i32): i32 {
+  return piImages[i].at[which]
+}
+
+// Where image `i` leaves the first one taken of its module: -1 nowhere, -2 not
+// comparable (a parse diagnostic, or an index outside the module), -3 the flags or root, -4 the tokens, -5 a side table, else the node.
+export function parseImageDiff(i: i32): i32 {
+  const im = piImages[i]
+  const a = im.rows
+  const w = piFirst[im.key] ?? im
+  const b = w.rows
+  if !a.ok || !b.ok { return -2 }
+  if im.flags != w.flags || a.root != b.root { return -3 }
+  if im.toks != w.toks { return -4 }
+  for n, k in a.nodes {
+    if k >= b.nodes.length || n != b.nodes[k] { return k }
   }
-  return out + "]"
+  if a.nodes.length != b.nodes.length { return a.nodes.length }
+  return if a.side == b.side { -1 } else { -5 }
 }
-
-function piBit(b: boolean): string {
-  if b { return "1" }
-  return "0"
-}
-
-// Node `ix` printed field by field, child indices through `piIx`. Exhaustive over `Node`,
-// so a new kind cannot reach an image unprinted.
-function piNode(ix: i32, sp: i32[], rel: boolean): string {
-  const n = nodeAt(ix)
-  return match n {
-    NumLit => "NumLit " + piStr(n.numText) + " " + i32ToStr(n.pos)
-    StrLit => "StrLit " + piStr(n.strText) + " " + i32ToStr(n.pos)
-    CharLit => "CharLit " + piStr(n.charText) + " " + i32ToStr(n.pos)
-    BoolLit => "BoolLit " + i32ToStr(n.boolVal) + " " + i32ToStr(n.pos)
-    NullLit => "NullLit " + piStr(n.nullKw) + " " + i32ToStr(n.pos)
-    Ident => "Ident " + piStr(n.identName) + " " + i32ToStr(n.pos)
-    Unary => "Unary "
-      + piStr(n.unOp)
-      + " "
-      + piIx(n.unArg, sp, 0, rel)
-      + " "
-      + i32ToStr(n.pos)
-    BinExpr => piBinExpr(n, sp, rel)
-    Call => "Call "
-      + piIx(n.callFn, sp, 0, rel)
-      + " "
-      + piIxs(n.callArgs, sp, 0, rel)
-      + " "
-      + piStrs(n.callArgNames)
-      + " "
-      + i32ToStr(n.pos)
-    Member => "Member "
-      + piIx(n.memObj, sp, 0, rel)
-      + " "
-      + piStr(n.memProp)
-      + " "
-      + i32ToStr(n.pos)
-    OptMember => "OptMember "
-      + piIx(n.omObj, sp, 0, rel)
-      + " "
-      + piStr(n.omProp)
-      + " "
-      + piBit(n.omDot)
-      + " "
-      + i32ToStr(n.pos)
-    Paren => "Paren " + piIx(n.parInner, sp, 0, rel) + " " + i32ToStr(n.pos)
-    ErrExpr => "ErrExpr "
-      + piStr(n.errWhat)
-      + " "
-      + piIx(n.errAt, sp, 1, rel)
-      + " "
-      + i32ToStr(n.pos)
-    LetDecl => "LetDecl "
-      + piStr(n.letKw)
-      + " "
-      + piStr(n.letName)
-      + " "
-      + piIx(n.letType, sp, 0, rel)
-      + " "
-      + piIx(n.letInit, sp, 0, rel)
-      + " "
-      + i32ToStr(n.pos)
-    Param => piParam(n, sp, rel)
-    TypeRef => "TypeRef " + piStr(n.tyName) + " " + i32ToStr(n.pos)
-    FuncDecl => piFuncDecl(n, sp, rel)
-    IfStmt => "IfStmt "
-      + piIx(n.ifCond, sp, 0, rel)
-      + " "
-      + piIx(n.ifThen, sp, 0, rel)
-      + " "
-      + piIx(n.ifElse, sp, 0, rel)
-      + " "
-      + i32ToStr(n.pos)
-    WhileStmt => piWhileStmt(n, sp, rel)
-    BreakStmt => "BreakStmt "
-      + piStr(n.brkKw)
-      + " "
-      + piStr(n.brkLabel)
-      + " "
-      + i32ToStr(n.pos)
-      + " "
-      + i32ToStr(n.brkHasVal)
-    ContinueStmt => "ContinueStmt "
-      + piStr(n.contKw)
-      + " "
-      + piStr(n.contLabel)
-      + " "
-      + i32ToStr(n.pos)
-    RetStmt => "RetStmt " + piIx(n.retArg, sp, 0, rel) + " " + i32ToStr(n.pos)
-    Block => "Block " + piIxs(n.blkStmts, sp, 0, rel) + " " + i32ToStr(n.pos)
-    Program => "Program " + piIxs(n.progStmts, sp, 0, rel) + " " + i32ToStr(n.pos)
-    FieldDef => "FieldDef "
-      + piStr(n.fdName)
-      + " "
-      + piIx(n.fdType, sp, 0, rel)
-      + " "
-      + i32ToStr(n.pos)
-    TypeDecl => "TypeDecl "
-      + piStr(n.tdName)
-      + " "
-      + piIxs(n.tdFields, sp, 0, rel)
-      + " "
-      + i32ToStr(n.pos)
-      + " "
-      + i32ToStr(n.tdNew)
-      + " "
-      + i32ToStr(n.tdFlat)
-    FieldInit => "FieldInit "
-      + piStr(n.fiName)
-      + " "
-      + piIx(n.fiValue, sp, 0, rel)
-      + " "
-      + i32ToStr(n.pos)
-    ObjLit => "ObjLit " + piIxs(n.objFields, sp, 0, rel) + " " + i32ToStr(n.pos)
-    ArrayLit => "ArrayLit " + piIxs(n.arrElems, sp, 0, rel) + " " + i32ToStr(n.pos)
-    Index => "Index "
-      + piIx(n.idxArr, sp, 0, rel)
-      + " "
-      + piIx(n.idxIndex, sp, 0, rel)
-      + " "
-      + i32ToStr(n.pos)
-    UnionDecl => "UnionDecl "
-      + piStr(n.udName)
-      + " "
-      + piStrs(n.udVariants)
-      + " "
-      + i32ToStr(n.pos)
-      + " "
-      + i32ToStr(n.udNew)
-    IsExpr => "IsExpr "
-      + piIx(n.isObj, sp, 0, rel)
-      + " "
-      + piStr(n.isVariant)
-      + " "
-      + i32ToStr(n.pos)
-      + " "
-      + i32ToStr(n.isNeg)
-    AsExpr => "AsExpr "
-      + piIx(n.asObj, sp, 0, rel)
-      + " "
-      + piStr(n.asTy)
-      + " "
-      + piStr(n.asMode)
-      + " "
-      + i32ToStr(n.pos)
-    ForRange => piForRange(n, sp, rel)
-    ForIn => piForIn(n, sp, rel)
-    MatchExpr => piMatchExpr(n, sp, rel)
-    ImportDecl => "ImportDecl "
-      + piStr(n.impPath)
-      + " "
-      + piStrs(n.impNames)
-      + " "
-      + piStrs(n.impLocals)
-      + " "
-      + piIxs(n.impNameToks, sp, 1, rel)
-      + " "
-      + i32ToStr(n.pos)
-    Spread => "Spread " + piIx(n.spdArg, sp, 0, rel) + " " + i32ToStr(n.pos)
-    LoopVar => "LoopVar "
-      + piIx(n.lvLoop, sp, 0, rel)
-      + " "
-      + i32ToStr(n.lvSlot)
-      + " "
-      + i32ToStr(n.pos)
-    ShapeForm => "ShapeForm "
-      + i32ToStr(n.shKind)
-      + " "
-      + piIx(n.shA, sp, 0, rel)
-      + " "
-      + piIx(n.shB, sp, 0, rel)
-      + " "
-      + piStr(n.shName)
-      + " "
-      + piStr(n.shTy)
-      + " "
-      + i32ToStr(n.pos)
-  }
-}
-
-// A `BinExpr` node: its operator, operands, and the compound, template and identity marks.
-function piBinExpr(n: BinExpr, sp: i32[], rel: boolean): string {
-  return "BinExpr "
-    + piStr(n.binOp)
-    + " "
-    + piIx(n.binLeft, sp, 0, rel)
-    + " "
-    + piIx(n.binRight, sp, 0, rel)
-    + " "
-    + i32ToStr(n.pos)
-    + " "
-    + piStr(n.binCompound)
-    + " "
-    + i32ToStr(n.binTpl)
-    + " "
-    + i32ToStr(n.binIdent)
-}
-
-// A `Param` node: its name, type, default, and the rest mark.
-function piParam(n: Param, sp: i32[], rel: boolean): string {
-  return "Param "
-    + piStr(n.parName)
-    + " "
-    + piIx(n.parType, sp, 0, rel)
-    + " "
-    + piIx(n.parDefault, sp, 0, rel)
-    + " "
-    + i32ToStr(n.parRest)
-    + " "
-    + i32ToStr(n.pos)
-}
-
-// A `FuncDecl` node: its name, type parameters, parameters, return and body.
-function piFuncDecl(n: FuncDecl, sp: i32[], rel: boolean): string {
-  return "FuncDecl "
-    + piStr(n.fnName)
-    + " "
-    + piStrs(n.fnTyParams)
-    + " "
-    + piIxs(n.fnParams, sp, 0, rel)
-    + " "
-    + piIx(n.fnRet, sp, 0, rel)
-    + " "
-    + piIx(n.fnBody, sp, 0, rel)
-    + " "
-    + i32ToStr(n.pos)
-}
-
-// A `WhileStmt` node: its condition, body, label, and the block and label-value marks.
-function piWhileStmt(n: WhileStmt, sp: i32[], rel: boolean): string {
-  return "WhileStmt "
-    + piIx(n.whileCond, sp, 0, rel)
-    + " "
-    + piIx(n.whileBody, sp, 0, rel)
-    + " "
-    + piStr(n.whileLabel)
-    + " "
-    + i32ToStr(n.pos)
-    + " "
-    + i32ToStr(n.whileBlk)
-    + " "
-    + piIx(n.whileLv, sp, 0, rel)
-}
-
-// A `ForRange` node: its variable, bounds, step, exclusivity, body and label.
-function piForRange(n: ForRange, sp: i32[], rel: boolean): string {
-  return "ForRange "
-    + piStr(n.frVar)
-    + " "
-    + piIx(n.frFrom, sp, 0, rel)
-    + " "
-    + piIx(n.frTo, sp, 0, rel)
-    + " "
-    + piIx(n.frStep, sp, 0, rel)
-    + " "
-    + piBit(n.frExcl)
-    + " "
-    + piIx(n.frBody, sp, 0, rel)
-    + " "
-    + piStr(n.frLabel)
-    + " "
-    + i32ToStr(n.pos)
-}
-
-// A `ForIn` node: its one or two variables, the iterable, body and label.
-function piForIn(n: ForIn, sp: i32[], rel: boolean): string {
-  return "ForIn "
-    + piStr(n.fiVar)
-    + " "
-    + piStr(n.fiVar2)
-    + " "
-    + piIx(n.fiDecl1, sp, 0, rel)
-    + " "
-    + piIx(n.fiDecl2, sp, 0, rel)
-    + " "
-    + piIx(n.fiIter, sp, 0, rel)
-    + " "
-    + piIx(n.fiBody, sp, 0, rel)
-    + " "
-    + piStr(n.fiLabel)
-    + " "
-    + i32ToStr(n.pos)
-}
-
-// A `MatchExpr` node: its scrutinee, patterns, bindings, arm offsets and bodies.
-function piMatchExpr(n: MatchExpr, sp: i32[], rel: boolean): string {
-  return "MatchExpr "
-    + piIx(n.matchScrut, sp, 0, rel)
-    + " "
-    + piIxs(n.matchPats, sp, 0, rel)
-    + " "
-    + piIxs(n.matchBinds, sp, 0, rel)
-    + " "
-    + piInts(n.matchArmStart)
-    + " "
-    + piInts(n.matchArmCount)
-    + " "
-    + piIxs(n.matchBodies, sp, 0, rel)
-    + " "
-    + i32ToStr(n.pos)
-}
-
-// Plain integers (arm offsets into a node's own lists), never rebased.
-function piInts(xs: i32[]): string {
-  let out = "["
-  let i = 0
-  while i < xs.length {
-    if i > 0 { out = out + "," }
-    out = out + i32ToStr(xs[i])
-    i = i + 1
-  }
-  return out + "]"
-}
-
-export function parseImageCount(): i32 { return piKeys.length }
-export function parseImageKeyLen(i: i32): i32 { return piKeys[i].length }
-export function parseImageKeyAt(i: i32, j: i32): i32 { return piKeys[i][j] }
-export function parseImageLen(i: i32): i32 { return piTexts[i].length }
-export function parseImageAt(i: i32, j: i32): i32 { return piTexts[i][j] }

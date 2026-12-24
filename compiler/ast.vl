@@ -666,17 +666,17 @@ export function synBrkVal() {
 const SYN_SLOT = "syn"
 
 // How many faithful records the parse holds, the `i`-th, and the slot its placeholder sits in.
-export function synCount(): i32 { return pt.synRecs.length }
-export function synRecAt(i: i32): Syn { return pt.synRecs[i] }
-export function synSlotAt(i: i32): i32 { return pt.synSlots[i] }
+export function synCount(): i32 { return pw.synRecs.length }
+export function synRecAt(i: i32): Syn { return pw.synRecs[i] }
+export function synSlotAt(i: i32): i32 { return pw.synSlots[i] }
 
 // Push `s` in its written shape: `synReserveOf(s)` placeholder slots for its lowering's children,
 // then its own placeholder, whose `errAt` is its index in `synRecs`; returns that slot.
 export function synPush(s: Syn, pos: i32): i32 {
   synReserve(synReserveOf(s), pos)
-  const ix = addNode({ errWhat: SYN_SLOT, errAt: pt.synRecs.length, pos: pos })
-  pt.synRecs.push(s)
-  pt.synSlots.push(ix)
+  const ix = addNode({ errWhat: SYN_SLOT, errAt: pw.synRecs.length, pos: pos })
+  pw.synRecs.push(s)
+  pw.synSlots.push(ix)
   return ix
 }
 
@@ -750,7 +750,7 @@ export function synAt(ix: i32): Syn | null {
 
 function synOf(n: ErrExpr): Syn | null {
   if n.errWhat != SYN_SLOT || n.errAt < 0 { return null }
-  return pt.synRecs[n.errAt]
+  return pw.synRecs[n.errAt]
 }
 
 // The `Param` an `OptParam` at slot `ix` lowers to.
@@ -781,11 +781,11 @@ export function synFill(ix: i32, n: Node) {
 
 // Each binding a record pattern (statements.md S2.6) lowered to, which `prefer-const` skips.
 export function patGeneratedNote(letIx: i32) {
-  pt.patGenerated[letIx] = true
+  pw.patGenerated[letIx] = true
   return 0
 }
 export function patGeneratedAt(letIx: i32): boolean {
-  return pt.patGenerated[letIx] ?? false
+  return pw.patGenerated[letIx] ?? false
 }
 
 // Record `tok` as the declaring-identifier token of `nodeIx`. Grows the parallel
@@ -998,10 +998,6 @@ export function tsKidAt(ix: i32, i: i32): i32 {
 // How many spelling nodes the arena holds.
 export function tsCount(): i32 { return pt.tsKind.length }
 
-// Every node's children back to back, and where node `ix`'s start in it.
-export function tsKidList(): i32[] { return pt.tsKids }
-export function tsKidStartOf(ix: i32): i32 { return pt.tsKidStart[ix] }
-
 // The stack mark a producer takes before parsing its children.
 export function tsMark() { return pt.tsStack.length }
 
@@ -1163,10 +1159,6 @@ type ParseTables = {
   // The getter declarations, and whether each is spelled `export get`.
   getDeclNodes: i32[],
   getDeclExps: boolean[],
-  // The `export function`/`let`/`const` declarations: a caller in another module or the host may
-  // consume what one returns. The order list gives a bank its module's rows without a probe of
-  // every node.
-  exportDeclNodes: {[i32]: boolean},
   exportDeclOrder: i32[],
   // The `if` and `match` nodes in expression position, the only places an if-expression sits
   // outside a statement list. A `match` is recorded at the node its desugar replaces.
@@ -1196,13 +1188,7 @@ type ParseTables = {
   shapeRowKind: i32[],
   shapeRowTy: string[],
   shapeRowSubj: string[],
-  // The first row of each (node, kind), keyed `node * 16 + kind`, over the first
-  // `shapeRowIdxLen` rows; rebuilt when the row count differs from it.
-  shapeRowIdx: {[i32]: i32},
   shapeRowIdxLen: i32,
-  // One-member alias name to its written spelling root, first declaration wins, over the first
-  // `aliasRootLen` member rows; rebuilt when that push-only table has grown.
-  aliasRootMap: {[string]: i32},
   aliasRootLen: i32,
   // The `P.diags` indices whose diagnostic came from a recovery that provably preserved the
   // program the author wrote: no token dropped, none invented. The checker runs past parse
@@ -1226,11 +1212,6 @@ type ParseTables = {
   // Parallel to `P.nodes`, grown lazily: the declaring identifier's token of a declaration, else
   // `-1`. The node's own anchor is its last token, the wrong span for go-to-definition.
   declNameTok: i32[],
-  // `Parsed`'s faithful records and the slot each one's placeholder sits in (`lower.md`).
-  synRecs: Syn[],
-  synSlots: i32[],
-  // The `let`s record patterns lowered to (`patGeneratedNote`).
-  patGenerated: {[i32]: boolean},
 }
 
 function newParseTables(): ParseTables {
@@ -1267,7 +1248,6 @@ function newParseTables(): ParseTables {
     declBoundAnn: [],
     getDeclNodes: [],
     getDeclExps: [],
-    exportDeclNodes: Map(),
     exportDeclOrder: [],
     valueIfNodes: [],
     funcDeclNodes: [],
@@ -1280,9 +1260,7 @@ function newParseTables(): ParseTables {
     shapeRowKind: [],
     shapeRowTy: [],
     shapeRowSubj: [],
-    shapeRowIdx: Map(),
     shapeRowIdxLen: -1,
-    aliasRootMap: Map(),
     aliasRootLen: -1,
     dgLossless: [],
     dgDrop: false,
@@ -1293,14 +1271,43 @@ function newParseTables(): ParseTables {
     lblBlkSeen: false,
     nodeToks: [],
     declNameTok: [],
-    synRecs: [],
-    synSlots: [],
-    patGenerated: Map(),
   }
 }
 
 // This compile's tables, replaced whole by `tsReset`.
 let pt: ParseTables = newParseTables()
+
+// What the parse works with apart from `ParseTables`' columns, which a bank keeps and an image
+// compares.
+type ParseWork = {
+  // The `export function`/`let`/`const` declarations: a caller in another module or the host may
+  // consume what one returns. The order list gives a bank its module's rows without a probe of
+  // every node.
+  exportDeclNodes: {[i32]: boolean},
+  // The first row of each (node, kind), keyed `node * 16 + kind`, over the first
+  // `shapeRowIdxLen` rows; rebuilt when the row count differs from it.
+  shapeRowIdx: {[i32]: i32},
+  // One-member alias name to its written spelling root, first declaration wins, over the first
+  // `aliasRootLen` member rows; rebuilt when that push-only table has grown.
+  aliasRootMap: {[string]: i32},
+  // `Parsed`'s faithful records and the slot each one's placeholder sits in (`lower.md`).
+  synRecs: Syn[],
+  synSlots: i32[],
+  // The `let`s record patterns lowered to (`patGeneratedNote`).
+  patGenerated: {[i32]: boolean},
+}
+
+function newParseWork(): ParseWork {
+  return {
+    exportDeclNodes: Map(),
+    shapeRowIdx: Map(),
+    aliasRootMap: Map(),
+    synRecs: [],
+    synSlots: [],
+    patGenerated: Map(),
+  }
+}
+let pw: ParseWork = newParseWork()
 
 // What the passes after the parse record about a node, by its index.
 type NodeNotes = {
@@ -2081,19 +2088,19 @@ function annTsRowOf(nodeIx: i32) {
 // declares none. Asked per checked binding, so it reads the name map, never the table.
 function aliasTsRootOf(name: string) {
   if pt.aliasRootLen != pt.udTsNode.length { aliasRootBuild() }
-  return pt.aliasRootMap[name] ?? -1
+  return pw.aliasRootMap[name] ?? -1
 }
 
 function aliasRootBuild() {
-  pt.aliasRootMap = Map()
+  pw.aliasRootMap = Map()
   let r = 0
   while r < pt.udTsNode.length {
     const n = pt.udTsNode[r]
     if n >= 0 && n < P.nodes.length {
       const nd = nodeAt(n)
       if nd is UnionDecl {
-        if nd.udVariants.length == 1 && !pt.aliasRootMap.has(nd.udName) {
-          pt.aliasRootMap[nd.udName] = pt.udTsWritten[r]
+        if nd.udVariants.length == 1 && !pw.aliasRootMap.has(nd.udName) {
+          pw.aliasRootMap[nd.udName] = pt.udTsWritten[r]
         }
       }
     }
@@ -2187,6 +2194,7 @@ export function clearAnnTs(nodeIx: i32) {
 // arena and means nothing against the next one's.
 export function tsReset() {
   pt = newParseTables()
+  pw = newParseWork()
   nn = newNodeNotes()
   // The plain→mangled UFCS alias table belongs to one program too. A single-file
   // compile following a module compile on the same instance would otherwise inherit the
@@ -2703,15 +2711,15 @@ export function walkRowOf(ix: i32): i32 {
 export function shapeRowOf(ix: i32, kind: i32): i32 {
   if shapeRowN() == 0 { return -1 }
   if pt.shapeRowIdxLen != shapeRowN() {
-    pt.shapeRowIdx = Map()
+    pw.shapeRowIdx = Map()
     let r = shapeRowN() - 1
     while r >= 0 {
-      pt.shapeRowIdx[shapeNodeAt(r) * 16 + shapeKindAt(r)] = r
+      pw.shapeRowIdx[shapeNodeAt(r) * 16 + shapeKindAt(r)] = r
       r = r - 1
     }
     pt.shapeRowIdxLen = shapeRowN()
   }
-  return pt.shapeRowIdx[ix * 16 + kind] ?? -1
+  return pw.shapeRowIdx[ix * 16 + kind] ?? -1
 }
 
 // The rows of the names pattern `pat` binds with `infer`, in source order.
@@ -3242,6 +3250,16 @@ export function ufcsAliasAtSite(callIx: i32, name: string) {
   return ufcsAliasInScope(at, name)
 }
 
+// Whether binary operator `op` compares.
+export function isCompareOp(op: string): boolean {
+  return op == "=="
+    || op == "!="
+    || op == "<"
+    || op == "<="
+    || op == ">"
+    || op == ">="
+}
+
 // Receiver overloading: a module
 // may bind one plain name to several functions whose first parameters' head classes are
 // pairwise disjoint. One set per (module, name), the local declaration first; a member call
@@ -3277,6 +3295,11 @@ type OvTables = {
   // The plain name of every top-level `self`-function the merge registered, in any module: a
   // member call on a type parameter by another name cannot reach the type-bound rung.
   selfFnPlain: {[string]: boolean},
+  insts: OvInst[],
+  // The function declarations whose body holds a per-instance pick (a type-bound member call on a
+  // type parameter, a hole over one): the elaboration keys their instances by the pins' declared
+  // names, so two records of one shape take their own picks.
+  pickFns: {[i32]: boolean},
 }
 
 function newOvTables(): OvTables {
@@ -3289,6 +3312,8 @@ function newOvTables(): OvTables {
     homeBad: Map(),
     nonHome: [],
     selfFnPlain: Map(),
+    insts: [],
+    pickFns: Map(),
   }
 }
 
@@ -3305,12 +3330,6 @@ export type OvInst = {
   pickDecl: i32,
 }
 
-let ovInsts: OvInst[] = []
-// The function declarations whose body holds a per-instance pick (a type-bound member call on a
-// type parameter, a hole over one): the elaboration keys their instances by the pins' declared
-// names, so two records of one shape take their own picks.
-let ovPickFns: {[i32]: boolean} = Map()
-
 // The picking functions closed over names and enclosers (`ov_pick.vl` builds it), and how many
 // picking functions it covers.
 export type OvPickClosure = { covers: i32, fns: {[i32]: boolean} }
@@ -3318,8 +3337,6 @@ let pickClosure: OvPickClosure = { covers: 0, fns: Map() }
 
 export function ovReset() {
   ovt = newOvTables()
-  ovInsts = []
-  ovPickFns = Map()
   pickClosure = { covers: 0, fns: Map() }
   return 0
 }
@@ -3372,10 +3389,10 @@ export function tplNonHomeAt(ty: string, ix: i32): i32 {
 }
 
 export function ovPickFnAdd(declIx: i32) {
-  ovPickFns[declIx] = true
+  ovt.pickFns[declIx] = true
   return 0
 }
-export function ovPickFnList(): i32[] { return ovPickFns.keys() }
+export function ovPickFnList(): i32[] { return ovt.pickFns.keys() }
 export function ovPickClosure(): OvPickClosure { return pickClosure }
 export function ovPickClosureSet(c: OvPickClosure) {
   pickClosure = c
@@ -3385,7 +3402,7 @@ export function ovPickClosureSet(c: OvPickClosure) {
 // The row of member call `site` at receiver type `recvTy`, or null.
 function ovInstOf(site: i32, recvTy: i32): OvInst | null {
   const at = ufcsSiteRoot(site)
-  for r in ovInsts {
+  for r in ovt.insts {
     if r.site == at && r.recvTy == recvTy { return r }
   }
   return null
@@ -3400,7 +3417,7 @@ export function ovInstAdd(
   pickDecl: i32,
 ): boolean {
   if ovInstOf(site, recvTy) != null { return false }
-  ovInsts.push(
+  ovt.insts.push(
     { site: ufcsSiteRoot(site), recvTy: recvTy, pick: pick, pickDecl: pickDecl },
   )
   return true
@@ -3416,7 +3433,7 @@ export function ovInstChainSet(site: i32, recvTy: i32, chain: i32) {
 // The picks member call `site` took over every instance.
 export function ovInstPicks(site: i32): string[] {
   const out: string[] = []
-  for r in ovInsts {
+  for r in ovt.insts {
     if r.site == site { out.push(r.pick) }
   }
   return out
@@ -3863,13 +3880,13 @@ export function getDeclExported(fnIx: i32): boolean {
 }
 
 export function exportDeclAdd(ix: i32) {
-  pt.exportDeclNodes[ix] = true
+  pw.exportDeclNodes[ix] = true
   pt.exportDeclOrder.push(ix)
   return ix
 }
 
 export function declExported(ix: i32): boolean {
-  return pt.exportDeclNodes[ix] ?? false
+  return pw.exportDeclNodes[ix] ?? false
 }
 
 export function valueIfAdd(ix: i32) {
@@ -5188,270 +5205,6 @@ export function nodeValueChildren(ix: i32): i32[] {
 export function nodeValueSpineChildren(ix: i32): i32[] {
   if elseIfLink(ix) >= 0 { return nodeSpineChildren(ix) }
   return nodeValueChildren(ix)
-}
-
-// ── per-module parse images ──────────────────────────────────────────────────
-
-// Index `x` of arena `k` printed for a parse image: `sp[2k]..sp[2k+1]` is the module's range
-// in that arena (nodes, tokens, spelling nodes, spelling kids, diagnostics, extern rows,
-// extern-global rows). `rel` rebases on the range's start; a negative sentinel prints as
-// itself and an index outside the module's range as `!<absolute>`.
-export function piIx(x: i32, sp: i32[], k: i32, rel: boolean): string {
-  if x < 0 { return i32ToStr(x) }
-  const b = sp[2 * k]
-  if x < b || x >= sp[2 * k + 1] { return "!" + i32ToStr(x) }
-  if rel { return i32ToStr(x - b) }
-  return i32ToStr(x)
-}
-
-// True when `x` lies in arena `k`'s range of `sp`.
-function piIn(x: i32, sp: i32[], k: i32): boolean {
-  return x >= sp[2 * k] && x < sp[2 * k + 1]
-}
-
-// A string field of a parse image, length-prefixed so no payload can forge a separator.
-export function piStr(s: string): string { return i32ToStr(s.length) + ":" + s }
-
-// `xs` as a bracketed list of arena-`k` indices.
-export function piIxs(xs: i32[], sp: i32[], k: i32, rel: boolean): string {
-  let out = "["
-  let i = 0
-  while i < xs.length {
-    if i > 0 { out = out + "," }
-    out = out + piIx(xs[i], sp, k, rel)
-    i = i + 1
-  }
-  return out + "]"
-}
-
-// The members of `xs` inside arena `k`'s range, printed in table order.
-function piIxsIn(xs: i32[], sp: i32[], k: i32, rel: boolean): string {
-  const kept: i32[] = []
-  let i = 0
-  while i < xs.length {
-    if piIn(xs[i], sp, k) { kept.push(xs[i]) }
-    i = i + 1
-  }
-  return piIxs(kept, sp, k, rel)
-}
-
-// One module's rows of the side tables the parser writes, for `parse_image.vl`: each row is
-// keyed by a node, diagnostic or extern row inside the module's range of `sp`, in table order.
-// An extern row names its link by import name, since link rows are shared across modules.
-export function parseImageTables(sp: i32[], rel: boolean, out: string[]) {
-  piAnnRows(sp, rel, out)
-  piDeclRows(sp, rel, out)
-  out.push("btd " + piIxsIn(pt.bodyTyDeclNode, sp, 0, rel))
-  out.push("vif " + piIxsIn(pt.valueIfNodes, sp, 0, rel))
-  out.push("fns " + piIxsIn(pt.funcDeclNodes, sp, 0, rel))
-  out.push("sbr " + piIxsIn(pt.stmtBraceNodes, sp, 0, rel))
-  out.push("sbt " + piIxsIn(pt.stmtBraceTails, sp, 0, rel))
-  out.push("bns " + piIxsIn(pt.braceNameStmts, sp, 0, rel))
-  const exps: i32[] = []
-  const holes: i32[] = []
-  let i = sp[0]
-  while i < sp[1] {
-    if pt.exportDeclNodes[i] ?? false { exps.push(i) }
-    if i < pt.tplHole.length && pt.tplHole[i] == 1 { holes.push(i) }
-    i = i + 1
-  }
-  out.push("exp " + piIxs(exps, sp, 0, rel))
-  out.push("tpl " + piIxs(holes, sp, 0, rel))
-  let r = 0
-  while r + 1 < pt.recDupField.length {
-    if piIn(pt.recDupField[r], sp, 0) {
-      out.push(
-        "rdf "
-          + piIx(pt.recDupField[r], sp, 0, rel)
-          + " "
-          + piIx(pt.recDupField[r + 1], sp, 0, rel),
-      )
-    }
-    r = r + 2
-  }
-  r = 0
-  while r < shapeRowN() {
-    if piIn(shapeNodeAt(r), sp, 0) {
-      out.push(
-        "shp "
-          + piIx(shapeNodeAt(r), sp, 0, rel)
-          + " "
-          + i32ToStr(shapeKindAt(r))
-          + " "
-          + piStr(shapeTyAt(r))
-          + " "
-          + piStr(shapeSubjAt(r)),
-      )
-    }
-    r = r + 1
-  }
-  piDiagRows(sp, rel, out)
-  piExternRows(sp, rel, out)
-  return 0
-}
-
-// The spelling-root and explicit type-argument rows of `parseImageTables`.
-function piAnnRows(sp: i32[], rel: boolean, out: string[]) {
-  let r = 0
-  while r < pt.annTsNode.length {
-    if piIn(pt.annTsNode[r], sp, 0) {
-      out.push(
-        "ann "
-          + piIx(pt.annTsNode[r], sp, 0, rel)
-          + " "
-          + piIx(pt.annTsWritten[r], sp, 2, rel),
-      )
-    }
-    r = r + 1
-  }
-  r = 0
-  while r < pt.udTsNode.length {
-    if piIn(pt.udTsNode[r], sp, 0) {
-      out.push(
-        "ud "
-          + piIx(pt.udTsNode[r], sp, 0, rel)
-          + " "
-          + piIx(pt.udTsWritten[r], sp, 2, rel),
-      )
-    }
-    r = r + 1
-  }
-  r = 0
-  while r < pt.callTaCall.length {
-    if piIn(pt.callTaCall[r], sp, 0) {
-      let row = "cta " + piIx(pt.callTaCall[r], sp, 0, rel)
-      let j = pt.callTaStart[r]
-      while j < pt.callTaStart[r] + pt.callTaCount[r] {
-        row = row
-          + " "
-          + piIx(pt.callTaNodes[j], sp, 0, rel)
-          + "@"
-          + i32ToStr(pt.callTaEnds[j])
-        j = j + 1
-      }
-      out.push(row)
-    }
-    r = r + 1
-  }
-  return 0
-}
-
-// The generic-parameter, bound and getter rows of `parseImageTables`.
-function piDeclRows(sp: i32[], rel: boolean, out: string[]) {
-  let r = 0
-  while r < pt.declGpNode.length {
-    if piIn(pt.declGpNode[r], sp, 0) {
-      let row = "gp "
-        + piIx(pt.declGpNode[r], sp, 0, rel)
-        + " "
-        + piStr(pt.declGpBase[r])
-      let j = pt.declGpStart[r]
-      while j < pt.declGpStart[r] + pt.declGpCount[r] {
-        row = row + " " + piStr(pt.declGpName[j])
-        j = j + 1
-      }
-      out.push(row)
-    }
-    r = r + 1
-  }
-  r = 0
-  while r < pt.fnTpBoundFn.length {
-    if piIn(pt.fnTpBoundFn[r], sp, 0) {
-      out.push(
-        "tpb "
-          + piIx(pt.fnTpBoundFn[r], sp, 0, rel)
-          + " "
-          + i32ToStr(pt.fnTpBoundIx[r])
-          + " "
-          + piIx(pt.fnTpBoundAnn[r], sp, 0, rel),
-      )
-    }
-    r = r + 1
-  }
-  r = 0
-  while r < pt.declBoundNode.length {
-    if piIn(pt.declBoundNode[r], sp, 0) {
-      out.push(
-        "dbd "
-          + piIx(pt.declBoundNode[r], sp, 0, rel)
-          + " "
-          + piIx(pt.declBoundAnn[r], sp, 0, rel),
-      )
-    }
-    r = r + 1
-  }
-  r = 0
-  while r < pt.getDeclNodes.length {
-    if piIn(pt.getDeclNodes[r], sp, 0) {
-      let e = "0"
-      if pt.getDeclExps[r] { e = "1" }
-      out.push("get " + piIx(pt.getDeclNodes[r], sp, 0, rel) + " " + e)
-    }
-    r = r + 1
-  }
-  return 0
-}
-
-// The diagnostic-keyed rows of `parseImageTables`.
-function piDiagRows(sp: i32[], rel: boolean, out: string[]) {
-  out.push("dgl " + piIxsIn(pt.dgLossless, sp, 4, rel))
-  let r = 0
-  while r < pt.dgSpanIdx.length {
-    if piIn(pt.dgSpanIdx[r], sp, 4) {
-      out.push(
-        "dgs "
-          + piIx(pt.dgSpanIdx[r], sp, 4, rel)
-          + " "
-          + piIx(pt.dgSpanTok[r], sp, 1, rel),
-      )
-    }
-    r = r + 1
-  }
-  return 0
-}
-
-// The module's extern declaration rows. The link row is named, never indexed, and the module
-// is implicit; `rel` false prints both indices as the shared tables hold them.
-function piExternRows(sp: i32[], rel: boolean, out: string[]) {
-  let r = sp[10]
-  while r < sp[11] {
-    const d = xt.decls[r]
-    let at = ""
-    if !rel { at = " link=" + i32ToStr(d.link) + " mod=" + i32ToStr(d.mod) }
-    out.push(
-      "ext "
-        + piStr(d.vl)
-        + " "
-        + piStr(d.imp)
-        + " "
-        + piStr(d.sig)
-        + " "
-        + piIx(d.tokIx, sp, 1, rel)
-        + at,
-    )
-    r = r + 1
-  }
-  r = sp[12]
-  while r < sp[13] {
-    const d = xt.gDecls[r]
-    let at = ""
-    if !rel { at = " link=" + i32ToStr(d.link) }
-    out.push(
-      "extg "
-        + piIx(d.declIx, sp, 0, rel)
-        + " "
-        + piStr(d.imp)
-        + " "
-        + piStr(d.ty)
-        + " "
-        + i32ToStr(d.isMut)
-        + " "
-        + piIx(d.tokIx, sp, 1, rel)
-        + at,
-    )
-    r = r + 1
-  }
-  return 0
 }
 
 // ── the parse bank's side tables ─────────────────────────────────────────────

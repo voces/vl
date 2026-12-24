@@ -3,6 +3,7 @@
 // lowering consume the same answer, so the two cannot disagree.
 // It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
 
+import { lzp } from "./emit_lazy_plans"
 import { VKind } from "./value_kinds"
 import { fnrepDecidedTyAt } from "./fnrep_decided"
 import {
@@ -65,6 +66,7 @@ import { numLexFitsI32, numLexIsFloat, parseI32 } from "./emit_bignum"
 import {
   emitFail,
   emitFailAt,
+  lazySlot,
   pkBackAt,
   pkWrapAt,
   spreadBackIdx,
@@ -161,10 +163,6 @@ import {
   fa128Ty,
   fa32Ty,
   fa64Ty,
-  fitGrowFn,
-  fitGrowLocal,
-  fitGrowName,
-  fitGrowTy,
   fl128Ty,
   fl32Ty,
   fl64Ty,
@@ -173,10 +171,6 @@ import {
   ia64Ty,
   il64Ty,
   lTy,
-  liBack,
-  liKinds,
-  liSlots,
-  listIdxScratchBase,
   mkArrTy,
   mkListTy,
   pkRowOfPrim,
@@ -1117,16 +1111,16 @@ export function listFitElemKind(elemTy: i32, out: i32[]): ListKind | null {
   return kind
 }
 
-// The `fitGrow*` row of an `is K[]` arm in `fnIx` that pushes onto the receiver `Ident` `rIx`
+// The `FitGrow` row of an `is K[]` arm in `fnIx` that pushes onto the receiver `Ident` `rIx`
 // reads (any `K[]` when `kTy` is -1), or -1. Its local holds `K[]` from the first test that fits on, so
 // that list is the receiver's place: a later test fits it and a `.length` reads it.
 export function listFitGrowRow(rIx: i32, kTy: i32, fnIx: i32): i32 {
   if !listIsTestedIdent(rIx) { return -1 }
   const name = identNameAt(rIx)
-  if fitGrowFn != fnIx { listFitGrowScan(fnIx) }
+  if lzp.growFn != fnIx { listFitGrowScan(fnIx) }
   let i = 0
-  while i < fitGrowName.length {
-    if fitGrowName[i] == name && (kTy < 0 || tySame(fitGrowTy[i], kTy)) {
+  while i < lzp.grows.length {
+    if lzp.grows[i].name == name && (kTy < 0 || tySame(lzp.grows[i].ty, kTy)) {
       return i
     }
     i = i + 1
@@ -1134,15 +1128,13 @@ export function listFitGrowRow(rIx: i32, kTy: i32, fnIx: i32): i32 {
   return -1
 }
 
-// Fills the `fitGrow*` rows for `fnIx`: each `is K[]` over a local list whose elements can never
+// Fills the `FitGrow` rows for `fnIx`: each `is K[]` over a local list whose elements can never
 // be `K`, whose arm pushes onto the receiver, and where every other use of the receiver is one
 // `listFitGrowUsesOk` admits. Any other use would read the receiver's own list, which the
 // pushed `K[]` has replaced, so such an arm keeps `LIST_FIT_PUSH_MSG`.
 function listFitGrowScan(fnIx: i32) {
-  fitGrowFn = fnIx
-  fitGrowName = []
-  fitGrowTy = []
-  fitGrowLocal = []
+  lzp.growFn = fnIx
+  lzp.grows = []
   if fnIx < 0 { return 0 }
   const fn = nodeAt(fnIx)
   if !(fn is FuncDecl) { return 0 }
@@ -1176,9 +1168,9 @@ function listFitGrowScan(fnIx: i32) {
           && kind != null
           && listFitGrowUsesOk(fn.fnBody, -1, r.identName, kTy, false, fnIx)
         ) {
-          fitGrowName.push(r.identName)
-          fitGrowTy.push(kTy)
-          fitGrowLocal.push(listFitSlot(kind, heaps[0], 11))
+          lzp.grows.push(
+            { name: r.identName, ty: kTy, local: listFitSlot(kind, heaps[0], 11) },
+          )
         }
       }
     }
@@ -1195,8 +1187,10 @@ function listFitGrowEligible(
   fnIx: i32,
 ): boolean {
   let i = 0
-  while i < fitGrowName.length {
-    if fitGrowName[i] == name && tySame(fitGrowTy[i], kTy) { return false }
+  while i < lzp.grows.length {
+    if lzp.grows[i].name == name && tySame(lzp.grows[i].ty, kTy) {
+      return false
+    }
     i = i + 1
   }
   if localIndexOf(fnIx, unwrapParen(nd.isObj)) < 0 { return false }
@@ -1273,10 +1267,7 @@ function listFitGrowUsesOk(
 // A fresh lazy-frame slot of `liBack` code `code` for frame kind `kind` (ref-list row `slot`):
 // never shared, so a nested fit loop keeps its own.
 export function listFitSlot(kind: ListKind, slot: i32, code: i32): i32 {
-  liKinds.push(kind)
-  liSlots.push(slot)
-  liBack.push(code)
-  return listIdxScratchBase + liKinds.length
+  return lazySlot(kind, slot, code)
 }
 
 // The ref-list row spread source `src` is read at: the row of the list its delivery copies it

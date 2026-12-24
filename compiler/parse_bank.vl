@@ -3,6 +3,7 @@
 // its nodes, spelling trees, side-table rows, extern rows and parse flags appended with every
 // index moved onto the current arena ends. Only a
 // parse that raised no diagnostic is kept, and a host that compiles once never banks.
+import { i32ListEq } from "./listutil"
 import {
   ArrayLit,
   AsExpr,
@@ -86,14 +87,6 @@ const PB_SLOTS_MAX = 256
 
 let pbSlots: PbSlot[] = []
 
-function sameInts(a: i32[], b: i32[]): boolean {
-  if a.length != b.length { return false }
-  for x, i in a {
-    if x != b[i] { return false }
-  }
-  return true
-}
-
 let pbOn = 1
 let pbHits = 0
 let pbKept = 0
@@ -153,7 +146,7 @@ export function parseBankServe(
   const s = pbSlots[si]
   const tb = o[1]
   if s.src != src
-    || !sameInts(s.cut, cut)
+    || !i32ListEq(s.cut, cut)
     || s.toks != tokStreamLen() - tb
     || !pbSideFits() {
     return -1
@@ -181,16 +174,12 @@ export function parseBankServe(
   return nb + s.root
 }
 
-// Bank the parse that just ran from `o` and answered `root`, when it raised no diagnostic
-// and every index it wrote stayed inside its own module; a slot for `key` is replaced.
-export function parseBankKeep(
-  key: string,
-  src: string,
-  cut: i32[],
-  o: i32[],
-  root: i32,
-): i32 {
-  if o.length == 0 || P.diags.length != o[4] { return 0 }
+// The nodes, side-table rows and root one parse wrote, each index relative to its module's own
+// range; `ok` is false when some index left that range.
+export type ParseRows = { nodes: Node[], side: PbSide, root: i32, ok: boolean }
+
+// The rows of the parse that just ran from `o` and answered `root`.
+export function parseRowsOf(o: i32[], root: i32): ParseRows {
   const nb = o[0]
   const ne = P.nodes.length
   const tb = o[1]
@@ -201,8 +190,28 @@ export function parseBankKeep(
     nodes.push(pbNode(nodeAt(i), nb, ne, -nb, tb, tokStreamLen(), -tb))
     i = i + 1
   }
-  const rootRel = pbMv(root, nb, ne, -nb)
-  if pbBadTake() || !side.ok || rootRel < 0 {
+  const rel = pbMv(root, nb, ne, -nb)
+  return {
+    nodes: nodes,
+    side: side,
+    root: rel,
+    ok: !pbBadTake() && side.ok && rel >= 0,
+  }
+}
+
+// Bank the parse that just ran from `o` and answered `root`, when it raised no diagnostic
+// and every index it wrote stayed inside its own module; a slot for `key` is replaced.
+export function parseBankKeep(
+  key: string,
+  src: string,
+  cut: i32[],
+  o: i32[],
+  root: i32,
+): i32 {
+  if o.length == 0 || P.diags.length != o[4] { return 0 }
+  const tb = o[1]
+  const rows = parseRowsOf(o, root)
+  if !rows.ok {
     pbRefused = pbRefused + 1
     return 0
   }
@@ -210,11 +219,11 @@ export function parseBankKeep(
     key: key,
     src: src,
     cut: cut,
-    nodes: nodes,
-    side: side,
+    nodes: rows.nodes,
+    side: rows.side,
     toks: tokStreamLen() - tb,
     posRel: P.pos - tb,
-    root: rootRel,
+    root: rows.root,
     flags: parseFlagsNow(),
   }
   const si = pbSlotOf(key)
