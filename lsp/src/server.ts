@@ -609,6 +609,7 @@ const completionKind: Record<CompletionKind, CompletionItemKind> = {
   keyword: CompletionItemKind.Keyword,
   snippet: CompletionItemKind.Snippet,
   property: CompletionItemKind.Property,
+  value: CompletionItemKind.EnumMember,
 };
 
 // `completionPresentation` (shared with the playground) puts the type inline and in the
@@ -625,6 +626,8 @@ const toCompletionItem = (c: Completion): CompletionItem => {
     item.insertText = c.insertText;
     item.insertTextFormat = InsertTextFormat.Snippet;
   }
+  if (c.range !== undefined) item.textEdit = TextEdit.replace(c.range, c.insertText ?? c.name);
+  if (c.sortText !== undefined) item.sortText = c.sortText;
   // Auto-import items show their module and add the import on accept. They are not demoted by
   // `sortText`, which would lose to the editor's word suggestion for names already in the buffer.
   if (c.description !== undefined) {
@@ -830,8 +833,9 @@ connection.onInitialize((params) => {
       },
       completionProvider: {
         // `.` re-triggers completion so member suggestions appear right after a
-        // property access; ordinary identifier completion fires on typing too.
-        triggerCharacters: ["."],
+        // property access, and an opening quote asks for the literals that fit there; ordinary
+        // identifier completion fires on typing too.
+        triggerCharacters: [".", '"'],
       },
       definitionProvider: true,
       referencesProvider: true,
