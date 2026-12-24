@@ -182,7 +182,6 @@ import {
   irTyCount,
   listElemDecide,
   memberUnitAtTy,
-  repHoldsMap,
   slotOwnTy,
   startPosOf,
 } from "./ir_fnrep"
@@ -913,6 +912,7 @@ import {
   repClosureOfReps,
   repDescRet,
   repDescTy,
+  repHoldsMap,
   repNodeAt,
   repNodeGen,
   repNodeKids,
@@ -1462,6 +1462,7 @@ let irPrebuildDone = false
 
 export function irPrebuildReset() {
   irPrebuildDone = false
+  declUnit = -1
   genericAliasReset()
   ibRc = Map()
   ibRcN = 0
@@ -2414,7 +2415,8 @@ function isRung(b: i32[], n: IsExpr, ix: i32, rep: i32, arm: IsArm): Opnd {
         isArmOf(ix, ibFnIx, isArmRank(arm) + 1, false),
       )
     }
-    if p < 0 { return irBMiss("is record fit refused") }
+    // A type with no spelling mints no check, so the plan answers.
+    if p < 0 { return isListAcross(b, n, ix, rep) }
     if p == 2 { return stagePlanFault("is record fit staged") }
     if rep != ibBool { return irBMiss("is result rep") }
     const v = irBExpr(b, n.isObj)
@@ -11462,7 +11464,7 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     }
     env = cloEnvOf(b, cbFe, cb)
     if ibMiss != "" { return missRhs(ibMiss) }
-    if b.length != at { return missRhs("map callback env read") }
+    if stmtWrittenFrom(b, at) { return missRhs("map callback env read") }
   }
   const isMap = m.memProp == "map"
   // Each element's delivery to the callback, and a map's result's to the destination, by
@@ -11671,7 +11673,7 @@ function listSliceRhs(b: i32[], c: Call, m: Member): Rhs {
   if ibMiss != "" { return missRhsKept() }
   if !(repNodeAt(irBOpRep(v)) is RList) { return missRhs("slice receiver rep") }
   const ops = [v]
-  if (!stagedOperands(b, ops, starts, [m.memObj], c.callArgs)) {
+  if (!stagedOperands(b, ops, starts, [m.memObj], c.callArgs, false)) {
     return missRhs(ibMiss)
   }
   const args = ops.slice(1)
@@ -11689,18 +11691,20 @@ function listSliceRhs(b: i32[], c: Call, m: Member): Rhs {
 
 // Builds the operands `ixs` after `ops` (built from `starts`, for nodes `opIxs`), each earlier
 // operand staged below a later one that holds a valued `if`, a `??`, a store or a stash, as a
-// call's arguments are (`irBStageLeads`). False, with the build's miss, when one cannot be.
+// call's arguments are (`irBStageLeads`), and each built as string text where `str`. False, with the
+// build's miss, when one cannot be.
 function stagedOperands(
   b: i32[],
   ops: Opnd[],
   starts: i32[],
   opIxs: i32[],
   ixs: i32[],
+  str: boolean,
 ): boolean {
   for a in ixs {
     const at = b.length
     starts.push(at)
-    const o = irBExpr(b, a)
+    const o = if str { strPartAt(b, a) } else { irBExpr(b, a) }
     if ibMiss != "" { return false }
     if !irBStageLeads(b, at, starts, ops, opIxs) { return false }
     ops.push(o)
@@ -11783,14 +11787,15 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   } else if !exprIsStrMethod(ix, ibFnIx, "slice") {
     return nonBuiltinMethodRhs(b, c, m, ix)
   }
+  // The receiver is a string, a needle a string, and every other argument an i32.
+  const needle = op == "indexof" || op == "includes"
+  const argPrim = if needle { "str" } else { "i32" }
   const starts = [b.length]
   const args: Opnd[] = [strPartAt(b, m.memObj)]
   if ibMiss != "" { return missRhsKept() }
-  if (!stagedOperands(b, args, starts, [m.memObj], c.callArgs)) {
+  if (!stagedOperands(b, args, starts, [m.memObj], c.callArgs, needle)) {
     return missRhs(ibMiss)
   }
-  // The receiver is a string, a needle a string, and every other argument an i32.
-  const argPrim = if op == "indexof" || op == "includes" { "str" } else { "i32" }
   let i = 0
   while i < args.length {
     const p = repPrim(irBOpRep(args[i]))
@@ -14323,7 +14328,7 @@ function listTagStray(op: DeliverOp, src: i32, dst: i32): boolean {
     }
     return true
   }
-  const tags = eqArmTags(dst, src)
+  const tags = eqArmTags(dst, src, -1)
   const tag = listOpTag(op)
   return tags.length > 0 && tag >= 0 && !i32ListHas(tags, tag)
 }
@@ -14788,9 +14793,8 @@ function listMoved(b: i32[], v: Opnd, ix: i32, dst: i32, ty: i32): Opnd | null {
   const src = irBOpRep(v)
   const lit = ix >= 0 && nodeAt(unwrapParen(ix)) is ArrayLit
   // A list literal's type is the member it is built at.
-  const st = heldTy(
-    if lit && v is OVar && v.ov >= 0 { ib.irVars[v.ov].vTy } else { exprTyOf(ix) },
-  )
+  const own = if lit && v is OVar && v.ov >= 0 { ib.irVars[v.ov].vTy } else { exprTyOf(ix) }
+  const st = heldTy(own)
   if !heldAsBox(dst) || st < 0 { return null }
   const list = convNonNull(src)
   const bare = repNodeAt(list) is RList

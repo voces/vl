@@ -11,7 +11,9 @@ share it, and a union value delivered at another union type is retagged by a fun
 types alone, since one box rep serves every union; a box of numbers delivered at a number is
 converted at the member it holds, by a function of its type past its null test and the
 destination's. A written value is stored at the member `writeMemberTy` names for it, and a read
-after the write is narrowed to that member or wider.
+after the write is narrowed to that member or wider. An arm of a `match` over literals narrows its
+scrutinee by what its own test proves; the arm with no test, by what the other arms took, subtracted
+from the scrutinee's type in the check that reads it.
 
 ## How it works
 
@@ -136,6 +138,8 @@ member, and the union then never holds a value.
   `compiler/check_call_brands.vl:brandKeyMark`; a minted union a node binds or tests,
   `compiler/check_call_brands.vl:joinBrandUnionsJudge` from `compiler/check_pins.vl:checkProgram`,
   which reports only a clash no other site reported.
+- A literal `match` arm's take: `compiler/check_match.vl:matchLower` writes it and
+  `compiler/check_statements.vl:matchArmFacts` reads it at every later check.
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/ir_union.vl:unionArmOf` (one member's tag, payload rep and payload read, a record
   member's through `injectRecArm`, for a compare's `$eq`), `compiler/ir_eq.vl:eqRecTags`
@@ -262,5 +266,6 @@ a widened type, or by a reader's own ranking.
 
 Partial. The layout is a function of the type; member choice is recomputed by its readers over the
 delivered type rather than read from a record, and some conversions between disciplines are
-refused. The open defects are the known cases that name this mechanism:
+refused. A later check at a wider type does not repeat a `match`'s exhaustiveness check. The open
+defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: union-arms$" tests/cases/known`.

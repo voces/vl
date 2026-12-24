@@ -1,8 +1,8 @@
 // One `WebAssembly.Instance` compiling many programs, graded against a fresh instance per program.
 //
 // Emitter state that one compile sets and the next does not reset makes the emitted bytes depend
-// on what the instance compiled before. `vl` compiles once per process, so only a long-lived
-// instance shows it: the editor's server and the playground. The invariant names no particular
+// on what the instance compiled before: the editor's server, the playground, and an `-O` build
+// whose first module the emitter refuses. The invariant names no particular
 // state: a program compiles to the same bytes after any other program as on a fresh instance.
 // Every fresh module is run on V8 once; a shared-instance module with equal bytes needs no run.
 // The audit of the emitter's module-scope state is docs/internals/emitter-module-state.md.
@@ -91,6 +91,8 @@ const MINTERS: [string, string][] = [
   // The first banks its generics' annotations by node; the second's check reads the bank.
   ["cgpFieldNodes", "generics/capturing-hole-lambda-called-then-delivered-as-value.vl"],
   ["tyParamBareOnly via cgpFieldNodes", "generics/capturing-hole-to-two-params-of-one-type.vl"],
+  // Its own walk reads the written sets before the pass clears them.
+  ["psSet", "closures/record-field-written-through-hole-beside-unwritten-layout.vl"],
 ];
 
 // Programs that mint nothing of those families: a flag left set by the program before adds a heap
@@ -175,6 +177,7 @@ test("instance-leak oracle: every program compiles and runs on V8", { skip }, as
 const ORDERS: [string, Program[]][] = [
   ["listed order", [...minters, ...plain]],
   ["reverse order", [...minters, ...plain].reverse()],
+  ["each program twice", [...minters, ...plain].flatMap((p) => [p, p])],
   ["each minter before each plain program", minters.flatMap((m) => plain.flatMap((p) => [m, p]))],
 ];
 for (const [order, steps] of ORDERS) {
@@ -192,6 +195,14 @@ for (const [order, steps] of ORDERS) {
     }
   });
 }
+
+test("instance-leak: a refused program is refused with the same message again", { skip }, () => {
+  const src = caseText("known/D18639-two-unions-record-arms-differ-literal.vl");
+  const e = seedExports();
+  const first = compile(e, src);
+  if (typeof first !== "string") throw new Error("the program compiles: pick another refused one");
+  assertEq(compile(e, src), first, "second compile");
+});
 
 // `vl build`'s mode packs the token stream and drops the token banks before it emits.
 test("instance-leak: a one-shot build leaves nothing the next compile or check reads", { skip }, () => {
