@@ -203,7 +203,7 @@ const merge = (units: Uint8Array[]): Promise<Uint8Array> =>
       writeFileSync(join(tmp, `u${i}.wasm`), u);
       args.push(join(tmp, `u${i}.wasm`), `unit${i}`);
     });
-    mustExec(WASM_MERGE!, [...args, ...MERGE_FEATURES, "-o", join(tmp, "merged.wasm")]);
+    mustExec(WASM_MERGE!, [...args, "--rename-export-conflicts", ...MERGE_FEATURES, "-o", join(tmp, "merged.wasm")]);
     const merged = new Uint8Array(readFileSync(join(tmp, "merged.wasm")));
     eq(
       WebAssembly.Module.imports(new WebAssembly.Module(merged as BufferSource))

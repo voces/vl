@@ -377,12 +377,25 @@ export type Node = NumLit |
 // exceptions, so errors accumulate rather than throw.
 export type Diag = { msg: string, at: i32 }
 
+// A packed token stream (`tokStreamPack`), one column per `Tok` field.
+type TokCols = {
+  kind: TokKind[],
+  text: string[],
+  start: i32[],
+  line: i32[],
+  col: i32[],
+}
+function noTokCols(): TokCols {
+  return { kind: [], text: [], start: [], line: [], col: [] }
+}
+
 // The whole parser state as one struct: the token stream, the node arena, the diagnostics
 // and the cursor, with the constructors pushing straight onto the arena and diagnostics
 // fields. It is reached through the module global `P`, which keeps every call site free of
 // a state argument.
 export type Parser = {
   toks: Tok[],
+  cols: TokCols,
   nodes: Node[],
   diags: Diag[],
   pos: i32,
@@ -390,16 +403,63 @@ export type Parser = {
 
 // The single parser instance. The harness fills `P.toks`, runs the parser, and
 // reads `P.nodes` / `P.diags` back out.
-export let P: Parser = { toks: [], nodes: [], diags: [], pos: 0 }
+export let P: Parser = {
+  toks: [],
+  cols: noTokCols(),
+  nodes: [],
+  diags: [],
+  pos: 0,
+}
 
-// Token reads by stream index. The stream is `P.toks`; callers name a token by its index, so the
-// storage behind these is one place.
-export function tokStreamLen(): i32 { return P.toks.length }
-export function tokKind(i: i32): TokKind { return P.toks[i].kind }
-export function tokText(i: i32): string { return P.toks[i].text }
-export function tokStart(i: i32): i32 { return P.toks[i].start }
-export function tokLine(i: i32): i32 { return P.toks[i].line }
-export function tokCol(i: i32): i32 { return P.toks[i].col }
+// Moves the stream to columns, a third of its records' size, for a compile past its last parse.
+export function tokStreamPack() {
+  const ts = P.toks
+  const n = ts.length
+  const eof: TokKind = "EOF"
+  const c: TokCols = {
+    kind: __array_new__(n, eof),
+    text: __array_new__(n, ""),
+    start: __array_new__(n, 0),
+    line: __array_new__(n, 0),
+    col: __array_new__(n, 0),
+  }
+  for t, i in ts {
+    c.kind[i] = t.kind
+    c.text[i] = t.text
+    c.start[i] = t.start
+    c.line[i] = t.line
+    c.col[i] = t.col
+  }
+  P.cols = c
+  P.toks = []
+}
+// Drops the stream, for the next parse.
+export function tokStreamReset() {
+  P.toks = []
+  P.cols = noTokCols()
+}
+
+// Token reads by stream index: callers name a token by its index, so the storage behind these is
+// one place, `P.toks` or, once packed, `P.cols`. At most one of the two holds tokens: a load needs
+// both empty (`tokStreamReset`).
+export function tokStreamLen(): i32 {
+  return P.toks.length + P.cols.start.length
+}
+export function tokKind(i: i32): TokKind {
+  return if i < P.toks.length { P.toks[i].kind } else { P.cols.kind[i] }
+}
+export function tokText(i: i32): string {
+  return if i < P.toks.length { P.toks[i].text } else { P.cols.text[i] }
+}
+export function tokStart(i: i32): i32 {
+  return if i < P.toks.length { P.toks[i].start } else { P.cols.start[i] }
+}
+export function tokLine(i: i32): i32 {
+  return if i < P.toks.length { P.toks[i].line } else { P.cols.line[i] }
+}
+export function tokCol(i: i32): i32 {
+  return if i < P.toks.length { P.toks[i].col } else { P.cols.col[i] }
+}
 export function setTokText(i: i32, text: string) { P.toks[i].text = text }
 
 // The arena node at `ix`; one body holds the bounds check that an inline `P.nodes[ix]`
@@ -760,7 +820,7 @@ export function declHasExportKw(ix: i32) {
   const t = declNameTokOf(ix)
   if t < 2 { return false }
   const kw = t - 2
-  if kw >= 0 && kw < P.toks.length { return P.toks[kw].kind == "EXPORT" }
+  if kw >= 0 && kw < tokStreamLen() { return tokKind(kw) == "EXPORT" }
   return false
 }
 
@@ -841,9 +901,8 @@ export function paramDefaultIsCallsite(dIx: i32) {
 // `nodeToks` entry or the resolved token is out of range, the "no span" a `pos < 0` gives.
 export function nodeEndOf(nodeIx: i32) {
   const tk = nodeTokOf(nodeIx)
-  if tk < 0 || tk >= P.toks.length { return -1 }
-  const t = P.toks[tk]
-  return t.start + t.text.length
+  if tk < 0 || tk >= tokStreamLen() { return -1 }
+  return tokStart(tk) + tokText(tk).length
 }
 
 // The type-spelling side arena: `parseTypeName` returns a string every later pass takes

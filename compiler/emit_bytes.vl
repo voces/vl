@@ -1745,7 +1745,7 @@ export function fbArrayGet(heapIdx: i32) {
   if flatCall(heapIdx, "get", -1) { return 0 }
   return arrayGetRaw(heapIdx)
 }
-function arrayGetRaw(heapIdx: i32) {
+export function arrayGetRaw(heapIdx: i32) {
   const row = pkRowOfBack(heapIdx)
   if row >= 0 || isSBackTy(heapIdx) {
     wU8(GC_PREFIX)
@@ -3244,47 +3244,6 @@ export function idxGuardTake(): boolean {
   return true
 }
 
-// Lower the `len`-bounds guard of a list `xs[i]` read/write: stack holds [wrapper,
-// index] on entry, leaves [backing, i]. One unsigned compare covers negative and past-len, and
-// a failing one traps (`emitListIdxTrapOf`) instead of reading the zero-init slack `.push` leaves
-// past `len`. A list whose backing this module never typed keeps the older `select` to -1.
-export function emitListIdxGuard(wrapSlot: i32, lTy: i32) {
-  const back = listBackOfWrap(lTy)
-  const ix = listIdxStash(wrapSlot)
-  if back >= 0 && idxGuardTake() {
-    fbLocalSet(wrapSlot)
-    fbLocalGet(wrapSlot)
-    fbStructGet(lTy, 0) // field 0: backing
-    fbLocalGet(ix)
-    return 0
-  }
-  if back >= 0 {
-    fbLocalSet(wrapSlot)
-    fbLocalGet(ix)
-    fbLocalGet(wrapSlot)
-    fbStructGet(lTy, 1) // field 1: len
-    fbI32Bin(79) // 0x4f i32.ge_u
-    fbIf(64)
-    emitListIdxTrapOf(back, wrapSlot, lTy, -1)
-    fbEnd()
-    fbLocalGet(wrapSlot)
-    fbStructGet(lTy, 0) // field 0: backing
-    fbLocalGet(ix)
-    return 0
-  }
-  fbLocalSet(wrapSlot) // 0x21 local.set — stash the wrapper ref
-  fbLocalGet(wrapSlot)
-  fbStructGet(lTy, 0)  // field 0: backing
-  fbLocalGet(ix)
-  fbI32Const(-1)       // the out-of-range replacement index
-  fbLocalGet(ix)
-  fbLocalGet(wrapSlot)
-  fbStructGet(lTy, 1)  // field 1: len
-  fbI32Bin(73)         // 0x49 i32.lt_u
-  fbSelect()           // → i if in-bounds else -1
-  return 0
-}
-
 // The local an index guard reads the index from, taking it off the stack: the local an index
 // just read with `local.get` came from, since the guard writes no local but `writes` (-1 for
 // none), else the index stash.
@@ -3310,29 +3269,6 @@ export function listBackOfWrap(w: i32): i32 {
   if isMkListTy(w) { return mkArrTy() }
   if isLTy(w) { return aTy() }
   return -1
-}
-
-// A guard's failing arm over backing `back` (local `backSlot`, else wrapper `wrapSlot`'s field 0): the
-// engine's own bounds trap. A plain build reads index 0 of the module's empty array of that type,
-// which reloads no backing; `-O` reads the backing raw at -1. The closing `unreachable` lets
-// binaryen drop a later check of the same index and share one trap block.
-export function emitListIdxTrapOf(
-  back: i32,
-  wrapSlot: i32,
-  lTy: i32,
-  backSlot: i32,
-) {
-  const g = if gOptimized == 0 { synthGlobalIdx(SYNTH_EMPTY_BACKING, back) } else { -1 }
-  if g >= 0 {
-    fbGlobalGet(g)
-  } else {
-    fbLocalGet(if backSlot >= 0 { backSlot } else { wrapSlot })
-    if backSlot < 0 { fbStructGet(lTy, 0) }
-  }
-  fbI32Const(if g >= 0 { 0 } else { -1 })
-  arrayGetRaw(back)
-  if g < 0 { fbDrop() }
-  return fbUnreachable()
 }
 
 // The indexed-store value stash slot for list kind `kind` (`slot` the ref-list table slot
