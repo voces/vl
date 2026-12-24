@@ -164,8 +164,8 @@ of its holes.
    break left are reset, and it settles again until no fewer remain. A member whose round holds the
    result its own call read is closed on itself once (`compiler/check_self_held.vl:tyKnot`) at the
    record, union or function that holds it, the three a walk stops at when met again. It is refused
-   where none holds it, where a round moves it again, or where it nests deeper than the places its
-   rounds build in (`builtPlaces`). A join term's evaluation at a binding
+   where none holds it, where a round moves it again, or where its rounds nest more layers than they
+   build places (`builtPlaces`). A join term evaluated at a binding
    (`compiler/check_relate_core.vl:joinTermAt`) is cut where it meets the same term again under its
    own leaves, keyed by the term's row, and no memo keeps an answer the cut was under.
 4. **At each call.** The solver instantiates the scheme with fresh variables, unifies each
@@ -339,9 +339,9 @@ spelling of its `null`.
 
 Partial. The scheme, the callee-first order and the one solver walk exist, and other deciders answer
 part of a hole's type. Step 10 has gaps: an `if` whose arms repeat arithmetic, in a group of three,
-costs a multiple per arm; so does each lambda a group rotates beside its other parameters. In a
-group, a part read off another member's pending result stays an error. The other open defects are
-the known cases naming this mechanism: `grep -rl "^// Mechanism: hole-infer$" tests/cases/known`.
+costs a multiple per arm; so does each lambda a group rotates. A part read off another member's
+pending result stays an error. A result holding itself only in a part, or moved once closed, is
+refused though a finite type may exist. The rest: `grep -rl "hole-infer$" tests/cases/known`.
 
 ## Open questions
 

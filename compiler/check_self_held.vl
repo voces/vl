@@ -53,7 +53,10 @@ export function resultSame(a: i32, b: i32): boolean {
 }
 
 function holdsErr(t: i32): boolean {
-  return rowsBelow(t).some((x) => tyAt(x) is TyErr)
+  for x in rowsBelow(t) {
+    if tyAt(x) is TyErr { return true }
+  }
+  return false
 }
 
 // The join of the returned `tys` (each a literal where `lits`) that hold no part still pending, or
@@ -99,7 +102,10 @@ function rowsBelow(t: i32): i32[] {
 }
 
 function hasSame(ts: i32[], t: i32): boolean {
-  return ts.some((x) => tySame(x, t))
+  for x in ts {
+    if tySame(x, t) { return true }
+  }
+  return false
 }
 
 // Whether `a` and `b` are one type, an unwritten element in one being an unwritten one in the
@@ -144,7 +150,19 @@ function unwritten(t: i32): boolean {
 }
 
 function hasRead(ts: i32[], t: i32): boolean {
-  return ts.some((x) => sameRead(x, t))
+  for x in ts {
+    if sameRead(x, t) { return true }
+  }
+  return false
+}
+
+// The rows of `ts` that are none of `of`.
+function lacking(ts: i32[], of: i32[]): i32[] {
+  const out: i32[] = []
+  for t in ts {
+    if !hasRead(of, t) { out.push(t) }
+  }
+  return out
 }
 
 // The members of `t`, `null` among them; `t` alone where it is no union.
@@ -178,11 +196,10 @@ export type Knot = {
 export function knotOf(now: i32, read: i32): Knot {
   const ns = membersOf(now)
   const rs = membersOf(read)
-  const gone = rs.filter((r) => tyIsCompound(r) && !hasRead(ns, r))
   return {
     now: ns,
     read: rs,
-    gone: gone,
+    gone: lacking(rs, ns),
     rows: [],
     of: [],
     joins: [],
@@ -202,7 +219,7 @@ function tyIsCompound(t: i32): boolean {
 function isRead(t: i32, k: Knot): boolean {
   const ms = membersOf(t)
   for g in k.gone {
-    if hasRead(ms, g) { return true }
+    if tyIsCompound(g) && hasRead(ms, g) { return true }
   }
   for r in k.read {
     if !hasRead(ms, r) { return false }
@@ -263,7 +280,7 @@ const KNOT_NONE = -9
 function partMembers(t: i32, k: Knot): i32[] {
   const ms = membersOf(t)
   if !isRead(t, k) { return ms }
-  const cut = k.read.filter((r) => !hasRead(ms, r))
+  const cut = lacking(k.read, ms)
   const out: i32[] = []
   for m in ms {
     const put = if hasRead(k.read, m) { k.now } else { [m] }
@@ -281,7 +298,7 @@ function knotCopy(t: i32, k: Knot): i32 {
 
 // The row of a value of any of `ms`, a union's filled once every row it needs is made.
 function knotRow(ms: i32[], k: Knot): i32 {
-  const vs = ms.filter((m) => m != TY_NULL)
+  const vs = lacking(ms, [TY_NULL])
   let row = -1
   if vs.length == 1 {
     row = knotMember(vs[0], k)
@@ -333,26 +350,27 @@ function knotMember(t: i32, k: Knot): i32 {
 }
 
 // How many records, lists, maps and functions nest on the deepest path through `t`, one met again
-// inside itself adding none (`memo`).
-export function tyDepth(t: i32, memo: Map<i32, i32>): i32 {
-  if t < 0 { return 0 }
-  const had = memo.get(t)
+// inside itself adding none (`memo`), nor one made before row `from`.
+export function tyDepth(t: i32, from: i32, memo: Map<i32, i32>): i32 {
+  if t < from { return 0 }
+  const had = memo[t]
   if had != null { return had }
-  memo.set(t, 0)
+  memo[t] = 0
   const cs: i32[] = []
   tyChildrenOf(t, cs)
   let most = 0
   for c in cs {
-    const n = tyDepth(c, memo)
+    const n = tyDepth(c, from, memo)
     if n > most { most = n }
   }
   if tyIsCompound(t) { most = most + 1 }
-  memo.set(t, most)
+  memo[t] = most
   return most
 }
 
 // Adds to `out` each place in `t`, a path of fields and parts, holding a part `last` does not hold:
-// one its round built. A result that builds no part inside itself has at most one layer for each.
+// one its round built. In a finite result a place builds inside itself only where a test told the
+// layers apart, by a type the program has besides them.
 export function builtPlaces(t: i32, last: i32, out: string[]) {
   placesBelow(t, "", [last, ...rowsBelow(last)], [], out)
 }
@@ -369,7 +387,7 @@ function placesBelow(
   for m in membersOf(t) {
     if !tyIsCompound(m) || i32ListHas(seen, m) || hasRead(had, m) { continue }
     const x = tyAt(m)
-    if x is TyObj || x is TyFunc { seen.push(m) }
+    if x is TyObj || x is TyFunc || tyReachesCycle(m) { seen.push(m) }
     const here = if x is TyObj { path + i32ToStr(objNameSetOfRow(x)) } else { path }
     if !strListHas(out, here) { out.push(here) }
     const cs: i32[] = []
@@ -382,7 +400,9 @@ function placesBelow(
 // end. Its fix is a record: no annotation of the list or map itself describes it.
 export function selfCallHeldErr(name: string, fnIx: i32) {
   tErr(
-    "cannot infer a return type for '\{name}': its result is its own result wrapped in one more layer, so the type inferred for it never ends — return the layers in a named record instead, such as `type T = { items: T[] }`",
+    "cannot infer a return type for '"
+      + name
+      + "': its result is its own result wrapped in one more layer, so the type inferred for it never ends — return the layers in a named record instead, such as `type T = { items: T[] }`",
     fnIx,
   )
   return 0
