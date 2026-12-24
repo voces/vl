@@ -249,6 +249,8 @@ function known(bits: i64): ConstAt {
   return { amiss: "none", bits, run: false, text: "" }
 }
 
+const IN_CODE: ConstAt = { amiss: "none", bits: 0, run: true, text: "" }
+
 function wrong(amiss: ConstWhy, text: string): ConstAt {
   return { amiss, bits: 0, run: false, text }
 }
@@ -396,20 +398,17 @@ export function constAt(t: Tree, ty: i32): ConstAt {
     if !cexOk(v) { return wrong("zero", zeroDivision(t, wraps)) }
     if !cexFitsSigned(v, width) { return wrong("range", signed(v)) }
     if t.long && ty == I32 { return wrong("count", longCount(t)) }
+    if wraps != 0 && overflowsAt(t, wraps) { return IN_CODE }
     return known(wholeBits(v))
   }
   if ty == F32 { cexAtF32(true) }
   const v = valueOf(t, 0, if ty == F32 { AS_F32 } else { 0 })
   cexAtF32(false)
   if !cexOk(v) {
-    if t.op != "" {
-      const n = floatAt(t, ty)
-      // The sign of a computed NaN depends on the machine, and a constant one has none.
-      if n != n {
-        return known(if ty == F32 { 0x7fc00000 } else { 0x7ff8000000000000 })
-      }
-      return { amiss: "none", bits: 0, run: true, text: "" }
+    if t.op == "/" && isZero(t.kids[0]) && isZero(t.kids[1]) {
+      return known(if ty == F32 { 0x7fc00000 } else { 0x7ff8000000000000 })
     }
+    if t.op != "" { return IN_CODE }
     // A literal too small to hold exactly is near zero, and one too large is refused.
     const over = if ty == F32 { f32LitOverflows(t.text) } else { f64LitOverflows(t.text) }
     return if over { wrong("range", t.text) } else { known(floatBits(t.text, false, ty)) }
@@ -419,26 +418,20 @@ export function constAt(t: Tree, ty: i32): ConstAt {
   return known(floatBits(cexLexeme(v), v.cxNeg, ty))
 }
 
-// The value of constant tree `t` with each step rounded to float type `ty`.
-function floatAt(t: Tree, ty: i32): f64 {
-  const c = if t.op == "" || !t.float { constAt(t, ty) } else { null }
-  if c != null {
-    if c.run || c.amiss != "none" { return 0.0 }
-    return if ty == F32 { f32fromBits(c.bits as% i32) as f64 } else { f64fromBits(c.bits) }
-  }
-  const a = floatAt(t.kids[0], ty)
-  if t.op == "float" { return a }
-  if t.op == "neg" { return -a }
-  const b = floatAt(t.kids[1], ty)
-  const v = match t.op {
-    "+" => a + b
-    "-" => a - b
-    "*" => a * b
-    "/" => a / b
-    "%" => a % b
-    _ => 0.0
-  }
-  return if ty == F32 { (v as f32) as f64 } else { v }
+// Whether a division in radix tree `t` gives what `width` bits do not hold, which stops the program.
+function overflowsAt(t: Tree, width: i32): boolean {
+  if t.kids.some((k) => overflowsAt(k, width)) { return true }
+  if t.op != "/" { return false }
+  const v = cexDiv(
+    valueOf(t.kids[0], width, width),
+    valueOf(t.kids[1], width, width),
+  )
+  return cexOk(v) && !cexFitsSigned(v, width)
+}
+
+function isZero(t: Tree): boolean {
+  const v = exact(t)
+  return cexOk(v) && v.cxNum.every((n) => n == 0)
 }
 
 // The operator of the first division in whole tree `t` whose divisor is zero at `width`, or "".
@@ -494,7 +487,7 @@ function runAt(t: Tree, ty: i32): ConstAt {
   }
   const count = badCount(t, if ty == I32 { 32 } else { 64 })
   if count.amiss != "none" { return count }
-  return { amiss: "none", bits: 0, run: true, text: "" }
+  return IN_CODE
 }
 
 // The type that the operand of a cast to number type `to` is computed at: a tree with a radix literal
@@ -509,9 +502,7 @@ export function castFrom(t: Tree, to: i32): i32 {
 // where `t` is another tree.
 export function radixAt(t: Tree, ty: i32): ConstAt {
   const leaf = if t.op == "neg" { t.kids[0] } else { t }
-  if !t.bits || leaf.op != "" {
-    return { amiss: "none", bits: 0, run: true, text: "" }
-  }
+  if !t.bits || leaf.op != "" { return IN_CODE }
   const bad = badPart(leaf, 64)
   if bad.amiss != "none" { return bad }
   const v = exact(t)
@@ -522,7 +513,7 @@ export function radixAt(t: Tree, ty: i32): ConstAt {
 export function wholeFloat(t: Tree): ConstAt {
   const v = exact(t)
   if !cexOk(v) || !cexIntExactAt(v, 53, 1024) && cexIsWhole(v) {
-    return { amiss: "none", bits: 0, run: true, text: "" }
+    return IN_CODE
   }
   if !cexIsWhole(v) { return wrong("float", spelled(t)) }
   return if cexFitsSigned(v, 64) { known(wholeBits(v)) } else { wrong("range", spelled(t)) }
@@ -530,7 +521,7 @@ export function wholeFloat(t: Tree): ConstAt {
 
 // Whole tree `t`, exact but for a `>>>`, cut to the low `width` bits, 32 or 64, as a signed number.
 export function wrappedAt(t: Tree, width: i32): ConstAt {
-  if isRun(t) { return { amiss: "none", bits: 0, run: true, text: "" } }
+  if isRun(t) { return IN_CODE }
   const bad = badPart(t, 64)
   if bad.amiss != "none" { return bad }
   const v = valueOf(t, 0, if width == 64 { CUT_64 } else { CUT_32 })
