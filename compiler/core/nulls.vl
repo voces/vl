@@ -1,0 +1,297 @@
+// Values that may be null (N1): the test against `null`, what it shows of a variable, and how long
+// that holds. A fact names a variable and ends with the next write to it; a loop that writes the
+// variable ends it before its first turn, since a later turn comes after the write.
+
+import {
+  BinExpr,
+  Ident,
+  NullLit,
+  Paren,
+  Unary,
+  nodeAt,
+  nodeChildren,
+} from "../ast"
+import { Opnd, sIf } from "../ir"
+import { assign, closeBody, imm, joinVar, let_, openBody, stmt } from "./code"
+import { join, split } from "./joins"
+import { BOOL, NEVER, NULL, UNKNOWN, VOID } from "./table"
+import {
+  Binding,
+  Fact,
+  Value,
+  Walk,
+  bindingOf,
+  fault,
+  goneBy,
+  heldAs,
+  isGone,
+  isTemp,
+  lasting,
+  mayBeNull,
+  noValue,
+  operand,
+  plain,
+  readOf,
+} from "./values"
+import { aloneType } from "./consts"
+import { same, shapeMembers, shapeOf } from "./shapes"
+
+// The value of `null`.
+export function nullValue(): Value { return plain(NULL, imm(NULL, 0)) }
+
+// `v == null`, or with `!=` whether it is something.
+export function nullTest(w: Walk, op: string, v: Value, node: i32): Value {
+  const s = split(w.ts, v.ty, NULL)
+  if isGone(v.ty) { return goneBy([v.ty]) }
+  if s.yes == NEVER || s.no == NEVER {
+    const o = operand(w, v, node)
+    if isTemp(w, o) { stmt(w.b, { dpV: o }) }
+    return plain(
+      BOOL,
+      imm(BOOL, if (s.no == NEVER) == (op == "==") { 1 } else { 0 }),
+    )
+  }
+  const none = isNull(w, operand(w, v, node))
+  return plain(
+    BOOL,
+    if op == "==" { none } else { let_(w.b, BOOL, { poOp: "not", poArgs: [none] }) },
+  )
+}
+
+// Whether `o`, which may be null, is.
+export function isNull(w: Walk, o: Opnd): Opnd {
+  return let_(
+    w.b,
+    BOOL,
+    { rwOp: "ref.is_null", rwHeap: -1, rwArgs: [o], rwImm: 0 },
+  )
+}
+
+// `o`, of type `ty`, where it is known not to be null.
+export function present(w: Walk, o: Opnd, ty: i32): Value {
+  const to = split(w.ts, ty, NULL).no
+  return plain(to, heldAs(w, o, ty, to))
+}
+
+// The type of a value that is `a` or `b`, one of which may be null or is, or `NEVER`: the other's
+// type with null.
+export function withNull(w: Walk, a: Value, b: Value): i32 {
+  const ts = w.ts
+  const null_ = (v: Value) => shapeOf(ts, v.ty) == NULL || mayBeNull(ts, v.ty)
+  if isGone(a.ty) || isGone(b.ty) || !null_(a) && !null_(b) { return NEVER }
+  const own = (v: Value) => if v.tree == null { v.ty } else { aloneType(v.tree) }
+  const t = join(ts, [own(a), own(b)])
+  if !mayBeNull(ts, t) || shapeMembers(ts, shapeOf(ts, t)).length != 2 {
+    return NEVER
+  }
+  // The name that one of them came with stays.
+  for v in [a, b] {
+    if v.tree == null && same(ts, t, v.ty) { return v.ty }
+  }
+  return t
+}
+
+// What a read that may find nothing gives where nothing around it says what happens then: the
+// value, or null.
+export function orNull(
+  w: Walk,
+  has: Opnd,
+  take: () => Value,
+  node: i32,
+): Value {
+  const c = lasting(w, has)
+  const outer = openBody(w.b)
+  const v = take()
+  if v.ty == UNKNOWN {
+    w.b.at = outer
+    return goneBy([v.ty])
+  }
+  if v.ty == NEVER || v.ty == VOID {
+    w.b.at = outer
+    fault(w, node, { q: "unbuilt", name: "null" })
+    return noValue()
+  }
+  const ty = join(w.ts, [v.ty, NULL])
+  const out = joinVar(w.b, ty)
+  assign(w.b, out, heldAs(w, operand(w, v, node), v.ty, ty))
+  const some_ = closeBody(w.b, outer)
+  w.b.at = []
+  assign(w.b, out, heldAs(w, imm(NULL, 0), NULL, ty))
+  const none = closeBody(w.b, outer)
+  stmt(w.b, sIf(c, some_, none, out, true))
+  return plain(ty, { ov: out })
+}
+
+// What variable `b` is known to be here, or -1 where its type says all.
+export function knownOf(w: Walk, b: Binding): i32 {
+  // Any call may write a variable that functions share.
+  if b.cell != "" && !b.fixed { return -1 }
+  for k in 0 until w.known.length {
+    const f = w.known[w.known.length - 1 - k]
+    if f.slot == b.slot { return if f.writes == b.writes { f.ty } else { -1 } }
+  }
+  return -1
+}
+
+// What is known here of each variable, the newest fact of each.
+export function heldNow(w: Walk): Fact[] {
+  const out: Fact[] = []
+  let k = w.known.length - 1
+  while k >= 0 {
+    const f = w.known[k]
+    if !out.some((o) => o.slot == f.slot) { out.push(f) }
+    k -= 1
+  }
+  return out.filter((f) => writesOf(w, f.slot) == f.writes)
+}
+
+function writesOf(w: Walk, slot: i32): i32 {
+  let i = w.names.length - 1
+  while i >= 0 {
+    if w.names[i].slot == slot { return w.names[i].writes }
+    i -= 1
+  }
+  return -1
+}
+
+// Has what both `a` and `b` say hold from here, where two paths that knew them meet.
+export function knowBoth(w: Walk, a: Fact[], b: Fact[]) {
+  for f in a {
+    for g in b {
+      if g.slot != f.slot { continue }
+      const ty = if f.ty == g.ty { f.ty } else { join(w.ts, [f.ty, g.ty]) }
+      knowNow(w, { slot: f.slot, ty, writes: writesOf(w, f.slot) })
+    }
+  }
+}
+
+// Has `facts`, each true of its variable as it is now, hold from here.
+export function knowAll(w: Walk, facts: Fact[]) {
+  for f in facts {
+    knowNow(w, { slot: f.slot, ty: f.ty, writes: writesOf(w, f.slot) })
+  }
+}
+
+function knowNow(w: Walk, f: Fact) {
+  for k in 0 until w.known.length {
+    const had = w.known[w.known.length - 1 - k]
+    if had.slot != f.slot { continue }
+    if had.writes == f.writes && had.ty == f.ty { return }
+    break
+  }
+  w.known.push(f)
+}
+
+// The read of variable `b` at what it is known to be, `ty`.
+export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
+  if ty == NULL { return nullValue() }
+  // No value gets here: the test that guards this place is never true.
+  if isGone(ty) { return goneBy([ty]) }
+  const v = plain(ty, heldAs(w, readOf(w, b, node).op, b.ty, ty))
+  v.made = b.made
+  return v
+}
+
+// Notes that `b` holds a value of type `ty`, which a write just put there.
+export function nowHolds(w: Walk, b: Binding, ty: i32) {
+  if isGone(ty)
+    || b.cell != ""
+    || !mayBeNull(w.ts, b.ty)
+    || mayBeNull(w.ts, ty) {
+    return
+  }
+  const s = split(w.ts, b.ty, NULL)
+  w.known.push(
+    { slot: b.slot, ty: if ty == NULL { s.yes } else { s.no }, writes: b.writes },
+  )
+}
+
+// What holds of variables where test `node` gives `yes`, as the variables stand now.
+export function shownBy(w: Walk, node: i32, yes: boolean): Fact[] {
+  const out: Fact[] = []
+  show(w, node, yes, out)
+  return out
+}
+
+function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
+  const n = nodeAt(node)
+  if n is Paren {
+    show(w, n.parInner, yes, out)
+  } else if n is Unary && n.unOp == "!" {
+    show(w, n.unArg, !yes, out)
+  } else if n is BinExpr && n.binOp == (if yes { "&&" } else { "||" }) {
+    show(w, n.binLeft, yes, out)
+    show(w, n.binRight, yes, out)
+  } else if n is BinExpr
+    && (n.binOp == "==" || n.binOp == "!=")
+    && n.binIdent == 0 {
+    const l = nodeAt(n.binLeft) is NullLit
+    if l || nodeAt(n.binRight) is NullLit {
+      showNull(
+        w,
+        if l { n.binRight } else { n.binLeft },
+        (n.binOp == "==") == yes,
+        out,
+      )
+    }
+  }
+}
+
+function showNull(w: Walk, node: i32, none: boolean, out: Fact[]) {
+  const n = nodeAt(node)
+  if n is Paren { showNull(w, n.parInner, none, out) }
+  if !(n is Ident) { return }
+  const b = bindingOf(w, n.identName)
+  if b == null || b.tree != null || b.cell != "" && !b.fixed { return }
+  // A write since the test, as one in the condition itself, leaves nothing shown.
+  if w.tested[node] != b.writes { return }
+  const had = knownOf(w, b)
+  const s = split(w.ts, if had < 0 { b.ty } else { had }, NULL)
+  out.push(
+    { slot: b.slot, ty: if none { s.yes } else { s.no }, writes: b.writes },
+  )
+}
+
+// Notes that a test against null reads the name at `node` now.
+export function sawTest(w: Walk, node: i32) {
+  const n = nodeAt(node)
+  if !(n is Ident) { return }
+  const b = bindingOf(w, n.identName)
+  if b != null { w.tested[node] = b.writes }
+}
+
+// Whether `facts` say that no value gets here: a test that they come from is never true.
+export function rulesOut(facts: Fact[]): boolean {
+  return facts.some((f) => f.ty == NEVER)
+}
+
+// Has `facts` hold from here.
+export function know(w: Walk, facts: Fact[]) {
+  for f in facts { w.known.push(f) }
+}
+
+// Ends what is known since `mark`, a length of `Walk.known`.
+export function forget(w: Walk, mark: i32) {
+  while w.known.length > mark { w.known.pop() }
+}
+
+// Ends what is known of each variable that loop `node` writes.
+export function forgetWritten(w: Walk, node: i32) {
+  if w.known.length == 0 { return }
+  const names: string[] = []
+  written(node, names)
+  const slots = []
+  for name in names {
+    const b = bindingOf(w, name)
+    if b != null { slots.push(b.slot) }
+  }
+  w.known = w.known.filter((f) => !slots.includes(f.slot))
+}
+
+function written(node: i32, names: string[]) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  const to = if n is BinExpr && n.binOp == "=" { nodeAt(n.binLeft) } else { null }
+  if to is Ident { names.push(to.identName) }
+  for k in nodeChildren(node) { written(k, names) }
+}

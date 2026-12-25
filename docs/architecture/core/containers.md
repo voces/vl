@@ -79,6 +79,8 @@ gets another, what gave each decides:
 
 A slot counts only where it would refuse the list as it is (`lists.vl:intoSlot`).
 
+A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]` until any of these does.
+
 "Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
 that type and becomes what gave it.
 

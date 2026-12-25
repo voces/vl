@@ -3,7 +3,7 @@
 import { Asked } from "./asked"
 import { Made, madeAt } from "./made"
 import { anyOpen, isOpen, namedAs, resultAt, toldBy } from "./opens"
-import { kindOf, knownAs } from "./fits"
+import { isUnsaid, kindOf, knownAs } from "./fits"
 import {
   ArrayLit,
   BinExpr,
@@ -19,13 +19,24 @@ import {
   Unary,
   callHasTyArgs,
   callTyArgsOf,
+  hostMayCallBack,
   nodeAt,
   nodeChildren,
 } from "../ast"
-import { ovOf } from "../ir"
-import { Callee, LINE_END, call, end, let_, stmt } from "./code"
+import { ovOf, sIf } from "../ir"
+import {
+  Callee,
+  LINE_END,
+  call,
+  closeBody,
+  end,
+  let_,
+  openBody,
+  stmt,
+} from "./code"
 import { constAt } from "./consts"
 import { deliver } from "./deliver"
+import { externCall, hostKey } from "./hosts"
 import {
   Answer,
   Instance,
@@ -41,7 +52,7 @@ import { nameTokOf } from "./hear"
 import { isKeyed, listNode } from "./lists"
 import { mapMethod, newMap } from "./maps"
 import { recordNode } from "./records"
-import { same, shapeOf } from "./shapes"
+import { rootOf, same, shapeOf } from "./shapes"
 import { settle } from "./solve"
 import { floorCall } from "./floor"
 import { hole } from "./std_calls"
@@ -49,7 +60,6 @@ import {
   byTypeName,
   homeOf,
   meaningsOf,
-  operatorsBeside,
   publicsOf,
 } from "./overloads"
 import {
@@ -58,11 +68,18 @@ import {
   grantOf,
   grows,
   hasHole,
+  hasPart,
   signatureAt,
   unboundIn,
   writtenArgs,
 } from "./generics"
-import { hasMethod, isStr, method, ofCodePoint, ofCodePoints } from "./strings"
+import {
+  hasMethod,
+  literalText,
+  method,
+  ofCodePoint,
+  ofCodePoints,
+} from "./strings"
 import {
   BOOL,
   F32,
@@ -70,6 +87,7 @@ import {
   I32,
   I64,
   NEVER,
+  NULL,
   STR,
   VOID,
   intText,
@@ -78,6 +96,7 @@ import {
 import { isNumberOp, numberOp } from "./numbers"
 import { answerOf, defaultOf } from "./tops"
 import {
+  OWN,
   Value,
   Walk,
   argumentsAt,
@@ -90,6 +109,9 @@ import {
   inVariable,
   isGone,
   isNum,
+  isTemp,
+  lasting,
+  mayBeNull,
   noValue,
   noteRises,
   nothing,
@@ -99,6 +121,7 @@ import {
   raisedTo,
   unbuilt,
 } from "./values"
+import { isNull, present } from "./nulls"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   // What a literal inside it may set is up to its own place.
@@ -135,7 +158,9 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
     return noValue()
   }
   if a.means == "machine" { return numberOp(w, a.name, n, null, -1, node) }
-  if a.means != "function" { return unbuilt(w, node, "a call of a value") }
+  if a.means != "function" && a.means != "extern" {
+    return unbuilt(w, node, "a call of a value")
+  }
   return callTo(w, a, n, null, -1, [], node, want)
 }
 
@@ -171,7 +196,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
       return callTo(w, near, n, x, m.memObj, [], node, want)
     }
   }
-  if isStr(w, x.ty) && hasMethod(name) {
+  if rootOf(w.ts, x.ty) == STR && hasMethod(name) {
     return method(w, x, name, n.callArgs, m.memObj, node)
   }
   if listNode(w, x.ty) != null && isListMethod(name) {
@@ -207,19 +232,19 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
 
 // The declared function that operator `op` calls where `x` is on its left, or null (E17.1).
 export function operatorOf(w: Walk, op: string, x: Value): Answer | null {
-  const t = shapeOf(w.ts, x.ty)
+  if isGone(x.ty) { return null }
+  const t = rootOf(w.ts, x.ty)
   const own = isNum(t)
     || t == BOOL
     || t == VOID
-    || isGone(x.ty)
-    || isStr(w, x.ty)
+    || t == STR
     || listNode(w, x.ty) != null
     || isKeyed(w, x.ty)
   if own { return null }
   for a in meaningsOf(w, op) {
     if takesSelf(w, a, x) { return a }
   }
-  for a in operatorsBeside(w, x.ty, op) {
+  for a in byTypeName(w, x.ty, op) {
     if takesSelf(w, a, x) { return a }
   }
   return null
@@ -271,7 +296,8 @@ function selfFor(w: Walk, all: Answer[], node: i32): i32 {
 // Whether a method call on `x` calls function `a`.
 function takesSelf(w: Walk, a: Answer, x: Value): boolean {
   const s = a.sig
-  return s != null && s.self && admits(w, s, x.ty)
+  // A parameter that has no type yet takes the method's.
+  return s != null && s.self && (isUnsaid(w.ts, x.ty) || admits(w, s, x.ty))
 }
 
 // Walks argument `a` of a call of something unknown.
@@ -461,15 +487,28 @@ function callTo(
   if unknown { return noValue() }
   // Code that nothing reaches asks for no instance. The call counts for the start's order all the same.
   if !w.live {
-    event(w, "unreached", a.home.key + "#" + a.name, node)
+    if a.means != "extern" {
+      event(w, "unreached", a.home.key + "#" + a.name, node)
+    } else if hostMayCallBack(a.name) {
+      event(w, "back", hostKey(a.name), node)
+    }
     return if s.result < 0 { noValue() } else { nothing(w, s.result) }
   }
+  if a.means == "extern" {
+    const given = argumentsAt(w, nodes, s.params, s.params, vs, marks)
+    return externCall(w, a.name, s, given, node)
+  }
   const h = s.holes
+  const bare = s.params.map((_p) => false)
   if h != null {
+    const parts = s.params.map((p) => hasPart(w.ts, p, h.types))
     const bound = boundBy(w, a, h, s, vs, node, want)
     if bound == null { return noValue() }
     s = signatureAt(w, a, bound, node)
     if s == null { return noValue() }
+    for p, k in s.params {
+      bare[k] = types_.length == 0 && parts[k] && same(w.ts, p, vs[k].ty)
+    }
     types_ = bound
   }
   const small = s.result < 0 && w.i.narrow.has(node)
@@ -509,7 +548,14 @@ function callTo(
     fault(w, node, { q: "grows", name: a.name })
     return noValue()
   }
-  const args = argumentsAt(w, nodes, s.params, i.params, vs, marks)
+  const args = argumentsAt(
+    w,
+    nodes,
+    s.params.mapIndexed((p, k) => if bare[k] { OWN } else { p }),
+    i.params,
+    vs,
+    marks,
+  )
   w.b.node = node
   if i.open || i.params.some((p) => isOpen(w.opens, p)) {
     settle(w.run.solve, i, w.i, w.run.walk)
@@ -544,7 +590,13 @@ function callTo(
   if told != null { told.calls[n.callFn] = i.key }
   const r = call(
     w.b,
-    { key: i.key, host: false, params: i.params, result: i.result },
+    {
+      key: i.key,
+      host: false,
+      back: false,
+      params: i.params,
+      result: i.result,
+    },
     args,
   )
   if i.result == VOID || i.result == NEVER {
@@ -596,7 +648,7 @@ function chosen(
   if !told.some((t) => t) { return own }
   noteAsk(w.i, "uses", own.home.key, own.key, own)
   settle(w.run.solve, own, w.i, w.run.walk)
-  const wide: i32[] = []
+  const wide = []
   for t, k in told {
     const u = own.uses[k]
     const tree = vs[k].tree
@@ -634,7 +686,7 @@ function chosen(
 export function isRight(w: Walk, i: Instance): boolean {
   noteAsk(w.i, "right", i.home.key, i.key, i)
   const reached = [i]
-  const seen: {[string]: boolean} = Map()
+  const seen = Map()
   seen[i.key] = true
   let right = true
   let k = 0
@@ -686,13 +738,34 @@ function print(w: Walk, n: Call, node: i32): Value {
     return noValue()
   }
   const v = w.run.expr(w, n.callArgs[0], -1)
-  const t = shapeOf(w.ts, v.ty)
-  if isGone(t) { return goneBy([t]) }
-  if t == VOID {
+  if shapeOf(w.ts, v.ty) == VOID {
     fault(w, n.callArgs[0], { q: "novalue" })
     return noValue()
   }
-  const o = operand(w, v, n.callArgs[0])
+  return printed(w, v, node, n.callArgs[0])
+}
+
+// Prints `v`, the value of `arg`, for the `print` at `node`.
+function printed(w: Walk, v: Value, node: i32, arg: i32): Value {
+  const t = rootOf(w.ts, v.ty)
+  if isGone(t) { return goneBy([t]) }
+  if t == NULL {
+    const o = operand(w, v, arg)
+    if isTemp(w, o) { stmt(w.b, { dpV: o }) }
+    return printed(w, literalText("\"null\""), node, arg)
+  }
+  if mayBeNull(w.ts, v.ty) {
+    const held = lasting(w, operand(w, v, arg))
+    const none = isNull(w, held)
+    const outer = openBody(w.b)
+    printed(w, literalText("\"null\""), node, arg)
+    const null_ = closeBody(w.b, outer)
+    w.b.at = []
+    printed(w, present(w, held, v.ty), node, arg)
+    stmt(w.b, sIf(none, null_, closeBody(w.b, outer), -1, false))
+    return plain(VOID, ovOf(-1))
+  }
+  const o = operand(w, v, arg)
   const host = match t {
     BOOL => "__print_bool__"
     I32 => "__print_i32__"
@@ -709,7 +782,13 @@ function print(w: Walk, n: Call, node: i32): Value {
   }
   if host == "" { return unbuilt(w, node, "a print of this type") }
   w.b.node = node
-  const f: Callee = { key: host, host: true, params: [t], result: VOID }
+  const f: Callee = {
+    key: host,
+    host: true,
+    back: false,
+    params: [t],
+    result: VOID,
+  }
   stmt(w.b, { efRhs: call(w.b, f, [o]) })
   return plain(VOID, ovOf(-1))
 }
