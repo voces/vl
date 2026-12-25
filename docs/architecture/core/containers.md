@@ -113,7 +113,8 @@ and keeps one of the two.
 **Filling a list.** An empty list inside a function, with a range loop as the next statement, is made with
 room for what that loop pushes (`compiler/core/stmts.vl:pushesOf`). Where all of it is sure to come and
 nothing else in the loop names the list, the list has its length from the start: each `push` stores at a
-counter, with a bounds check (`countStored`), and no one can see the elements that are still missing. A
+counter that no turn takes past that length, so with no bounds check (`countStored`), and no one can see
+the elements that are still missing. A
 `break`, a write to a loop's variable, or a function of the block that names the list leaves plain pushes.
 
 **Reads that may find nothing.** `xs.pop() ?? d`, `xs.get(i) == null` and a `pop()` as a statement say
