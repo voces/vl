@@ -262,13 +262,12 @@ two kinds of number that count what one process has met: a body's, and the store
 
 ## How it is checked
 
-`tests/vl/core/walk.test.vl` compiles small programs and compares their output or their refusal, and
-the shape of a function's code where that is the point. `tests/vl/core/names.test.vl` holds the
-sentences for names. `tests/vl/core/reuse.test.vl` edits programs
-and compares each build that takes from the one before with a build from nothing: the bytes, the
-refusals and which modules were walked. `tests/vl/core/kept.test.vl` does the same for the functions that
-were generated. `tests/vl/core/optimized.test.vl` compiles for `-O`, and `scripts/both-cores.vl -- --opt`
-runs every program that is right once more, built with `-O`.
+`tests/vl/core/linked/` holds the tests that compile. `walk.vl` compiles small programs and compares
+their output or their refusal, and the shape of a function's code where that is the point. `names.vl`
+holds the sentences for names. `reuse.vl` edits programs and compares each build that takes from the
+one before with a build from nothing: the bytes, the refusals and which modules were walked. `kept.vl`
+does the same for the functions that were generated. `optimized.vl` compiles for `-O`, and
+`scripts/both-cores.vl -- --opt` runs every program that is right once more, built with `-O`.
 
 ## Gaps
 

@@ -220,6 +220,10 @@ slot its values are read into is given too, and a record brings the slots inside
 - `scripts/both-cores.vl` runs every program of the repository on the core and grades it by what the
   program declares. The gate row `both cores` holds `scripts/both-cores/right.txt`.
 - `tests/vl/core/` has a test for each rule, with the spec's own examples.
+- A test that compiles a program links nearly the whole compiler, which takes more than a minute, so those
+  tests are modules of one file, `tests/vl/core/linked.test.vl`: put a new one in `tests/vl/core/linked/` as
+  `<name>.vl`, import it there, and it costs seconds. A test that asks about types alone compiles in
+  seconds and is a `.test.vl` of its own.
 - `tests/vl/core/laws.test.vl` holds these laws on random types, recursive ones included: one type
   spelled two ways has one key in two tables; what goes in two steps goes in one; a join takes each
   arm, in any order; a record from a slot joins as the record the slot is written at; a test leaves
