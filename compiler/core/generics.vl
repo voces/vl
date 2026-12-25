@@ -34,7 +34,16 @@ import {
   signatureOf,
   typeAt as writtenAt,
 } from "./tops"
-import { Value, Walk, fault, isNum, meets, newWalk, plain } from "./values"
+import {
+  Value,
+  Walk,
+  fault,
+  isNum,
+  meets,
+  newWalk,
+  noValue,
+  plain,
+} from "./values"
 
 // Whether `t` has one of the type parameters of `s` in it.
 export function hasHole(ts: Types, s: Signature, t: i32): boolean {
@@ -261,6 +270,77 @@ function missingIn(
   return if b == NEVER || deliver(w.ts, t, b, false).how != "refused" { null } else { { part: "itself", name: "", ty: b } }
 }
 
+// Part `name` of a value of type `t` where that is a type parameter of the instance being walked: what its bound
+// says it is, or no value after a fault. Null for any other type.
+export function grantOf(
+  w: Walk,
+  t: i32,
+  name: string,
+  node: i32,
+): Value | null {
+  const k = w.i.args.indexOf(t)
+  const d = if k < 0 { null } else { nodeAt(w.i.decl) }
+  if !(d is FuncDecl) { return null }
+  const s = answerOf(w, w.i.home, d.fnName).sig
+  const h = if s == null { null } else { s.holes }
+  const at = fnTpBoundOf(w.i.decl, k)
+  if h == null || h.types[k] != t || at < 0 { return null }
+  const parts: Granted[] = []
+  addGranted(w, annTsOf(at), parts)
+  for p in parts {
+    if p.name == name {
+      return if p.ty == NEVER || p.ty == VOID { noValue() } else { plain(p.ty, ovOf(-1)) }
+    }
+  }
+  fault(
+    w,
+    node,
+    {
+      q: "not granted",
+      name,
+      param: d.fnTyParams[k],
+      grants: parts.map((p) => ({ name: p.name, method: p.method })),
+    },
+  )
+  return noValue()
+}
+
+type Granted = { name: string, ty: i32, method: boolean }
+
+// Adds what the bound spelled at `at` names, with what a read of the field or a call of the method gives.
+function addGranted(w: Walk, at: i32, out: Granted[]) {
+  if at < 0 { return }
+  const kind = tsKindAt(at)
+  if kind == TS_NAME {
+    const d = w.m.names.decls[tsTextAt(at)]
+    const b = if d == null { -1 } else { declBoundOf(d.declAt) }
+    if b >= 0 {
+      addGranted(w, annTsOf(b), out)
+      return
+    }
+  }
+  if kind == TS_OBJ || kind == TS_ISECT {
+    for k in 0 until tsKidN(at) {
+      const kid = tsKidAt(at, k)
+      if kind == TS_ISECT {
+        addGranted(w, kid, out)
+        continue
+      }
+      const method = tsKindAt(kid) == TS_METHOD
+      const ty = partAt(
+        w,
+        w.i.decl,
+        tsKidAt(kid, if method { tsKidN(kid) - 1 } else { 0 }),
+      )
+      out.push({ name: tsTextAt(kid), ty, method })
+    }
+    return
+  }
+  const n = kindOf(w.ts, partAt(w, w.i.decl, at))
+  if n.form != "record" { return }
+  for name, i in n.names { out.push({ name, ty: n.kids[i], method: false }) }
+}
+
 // The bounds of the type parameters of `a`, in what they ask for.
 export function boundsText(w: Walk, a: Answer): string {
   const h = if a.sig == null { null } else { a.sig.holes }
@@ -333,16 +413,6 @@ function methodIn(w: Walk, own: Walk, decl: i32, t: i32, at: i32): Lack | null {
     || hasHole(w.ts, s, s.result)
     || same(w.ts, s.result, to))
   return if right { null } else { { part: "method", name: tsTextAt(at), ty: to } }
-}
-
-// What is known of type parameter `k` of function `decl` where no call says: that it has the fields its
-// bound names, or nothing.
-export function knownBy(w: Walk, decl: i32, k: i32): i32 {
-  const at = fnTpBoundOf(decl, k)
-  if at < 0 { return UNKNOWN }
-  const own = newWalk(w.run, asideOf(w.m))
-  const t = partAt(own, decl, annTsOf(at))
-  return if own.faults.length == 0 && kindOf(w.ts, t).form == "record" { t } else { UNKNOWN }
 }
 
 // Gives the names of the type parameters of `d` their types in the body of `w`, an instance whose

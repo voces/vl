@@ -16,7 +16,7 @@ import {
 import { settle } from "./solve"
 import { UNKNOWN, intText, orderedBy } from "./table"
 import { answerOf } from "./tops"
-import { hasPart, knownBy, signatureAt } from "./generics"
+import { hasPart, signatureAt } from "./generics"
 import { Run, newWalk } from "./values"
 
 // The call `at` in the body of `by`.
@@ -34,6 +34,8 @@ type Work = {
   out: {[string]: Fault[]},
   // The faults that are placed: those of a function, by place and question.
   own: {[string]: boolean},
+  // The nodes that read what no bound grants, where nothing else is said.
+  refused: {[i32]: boolean},
   // The faults that are reported at a call.
   told: {[string]: boolean},
   // The instances that a fault went up from, by both.
@@ -62,13 +64,19 @@ export function placeFaults(
     mine: Map(),
     out: Map(),
     own: Map(),
+    refused: Map(),
     told: Map(),
     seen: Map(),
     roots: Map(),
     left: 0,
   }
   for i in from { w.roots[i.key] = true }
-  for m in modules { w.out[m.key] = m.faults.slice(0, m.faults.length) }
+  for m in modules {
+    w.out[m.key] = m.faults.slice(0, m.faults.length)
+    for f in m.faults {
+      if f.asked.q == "not granted" { w.refused[f.at.node] = true }
+    }
+  }
   reach(w, from)
   const live: {[string]: boolean} = Map()
   for i in w.live { live[i.key] = true }
@@ -87,7 +95,9 @@ export function placeFaults(
   for i in w.live {
     for f in i.faults {
       const key = questionOf(f)
-      if w.own.has(key) || w.told.has(key) { continue }
+      if w.own.has(key) || w.told.has(key) || w.refused.has(f.at.node) {
+        continue
+      }
       w.own[key] = true
       put(w, i.home, f)
     }
@@ -145,7 +155,7 @@ function put(w: Work, m: Module, f: Fault) {
 
 function place(w: Work, i: Instance, f: Fault) {
   const key = questionOf(f)
-  if w.own.has(key) { return }
+  if w.own.has(key) || w.refused.has(f.at.node) { return }
   const open = openIn(i)
   if open.length == 0
     || isAlways(f.asked)
@@ -214,7 +224,7 @@ function unknownAt(w: Work, i: Instance, slots: Slot[]): Instance {
     if s.param >= 0 {
       params[s.param] = UNKNOWN
     } else {
-      args[s.hole] = knownBy(newWalk(w.run, asideOf(i.home)), i.decl, s.hole)
+      args[s.hole] = UNKNOWN
     }
   }
   return walkedAt(w.run, i.home, i.decl, d.fnName, params, args)
