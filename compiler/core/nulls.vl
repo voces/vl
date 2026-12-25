@@ -4,14 +4,12 @@
 
 import {
   BinExpr,
-  Call,
   Ident,
   Index,
   IsExpr,
   Member,
   NullLit,
   NumLit,
-  P,
   Paren,
   StrLit,
   Unary,
@@ -34,7 +32,7 @@ import { ownOf, plainOf, readAt } from "./fits"
 import { isOpen } from "./opens"
 import { fieldOf, join, split, splitByField } from "./joins"
 import { testedAt, writtenType } from "./tests"
-import { isPrint, sharedNamed } from "./tops"
+import { sharedNamed } from "./tops"
 import {
   BOOL,
   NEVER,
@@ -54,6 +52,7 @@ import {
   Binding,
   COMMON,
   Fact,
+  Rests,
   Value,
   Walk,
   bare,
@@ -168,7 +167,9 @@ export function knownOf(w: Walk, b: Binding): i32 { return knownAt(w, b, "") }
 // What part `path` of variable `b` is known to be here, or -1.
 export function knownAt(w: Walk, b: Binding, path: string): i32 {
   const f = factOf(w, b, path)
-  return if f == null { -1 } else { f.ty }
+  if f == null { return -1 }
+  if restsOnAll(w, f) && !w.trusts.has(f.ty) { w.trusts[f.ty] = w.b.node }
+  return f.ty
 }
 
 function factOf(w: Walk, b: Binding, path: string): Fact | null {
@@ -211,15 +212,25 @@ export function isPut(w: Walk, at: i32): boolean {
   return f != null && f.wrote
 }
 
-// Whether no call and no write to a field on its way came after fact `f`.
+// Whether no call and no write to a field on its way came after fact `f`. A call of something unknown ends
+// none about a variable of the walk's own: `Instance.trusts` has the program asked what it writes.
 function stands(w: Walk, f: Fact): boolean {
   if !f.ends { return true }
   taken(w)
-  const last = (name: string) => {
-    const t = w.ended[name]
-    return if t == null { -1 } else { t }
-  }
-  return last("()") <= f.at && f.steps.every((s) => last(s) <= f.at)
+  const last = (name: string) => w.ended[name] ?? -1
+  return (f.rests != "no" || last("()") <= f.at)
+    && f.steps.every((s) => last(s) <= f.at)
+}
+
+// Whether fact `f`, which stands, does so only if no function writes what its test looked at.
+function restsOnAll(w: Walk, f: Fact): boolean {
+  return f.rests == "yes" || f.rests == "may" && (w.ended["()"] ?? -1) > f.at
+}
+
+// Whether what a test shows of variable `b` by looking at the fields `looked` can rest on what the whole
+// program writes to them. Writes of elements are not told apart by type.
+export function mayRest(b: Binding, looked: string[]): Rests {
+  return if looked.length > 0 && !looked.includes("[]") && !shared(b) { "may" } else { "no" }
 }
 
 // Counts the statements written since the last look that may write into a list or a map, as one write
@@ -320,9 +331,9 @@ function spotOf(w: Walk, node: i32): Spot | null {
   return if b == null || b.tree != null { null } else { { b, path: "", steps: stepsTo(b) } }
 }
 
-// What a call that writes `b` itself says that it writes, where that is more than "()".
+// What a call that writes `b` itself says that it writes.
 function stepsTo(b: Binding): string[] {
-  return if b.common >= 0 { [commonAt(b)] } else { [] }
+  return if isApart(b) { [apartName(b)] } else { [] }
 }
 
 // Whether a call can write variable `b` or what it holds.
@@ -338,13 +349,14 @@ function writesNow(w: Walk, b: Binding): i32 {
 // Notes a write of this walk to `b`, a variable that functions share.
 export function wroteShared(w: Walk, b: Binding) {
   w.cellWrites[b.slot] = writesNow(w, b) + 1
-  // What functions inside one share has a name of its own, and what a module shares goes by any call.
-  const name = if b.common >= 0 { commonAt(b) } else { "()" }
+  const name = apartName(b)
   if !w.wrote.includes(name) { w.wrote.push(name) }
 }
 
-// How `Walk.wrote` names a write of `b`, a variable of common_vars.vl. No field is called that.
-function commonAt(b: Binding): string { return COMMON + intText(b.node) }
+// How `Walk.wrote` names a write of `b`, a variable that functions share. No field is called that.
+function apartName(b: Binding): string {
+  return if b.common >= 0 { COMMON + intText(b.node) } else { b.cell }
+}
 
 // Notes a write to `b` that is yet to come, as a later turn of a loop has it behind it.
 function writes(w: Walk, b: Binding) {
@@ -529,6 +541,7 @@ function again(w: Walk, f: Fact, ty: i32, wrote: boolean): Fact {
     ends: f.ends,
     at: w.tick,
     wrote,
+    rests: if restsOnAll(w, f) { "yes" } else { f.rests },
   }
 }
 
@@ -577,22 +590,25 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       ends: shared(b),
       at: w.tick,
       wrote: true,
+      rests: "no",
     },
   )
 }
 
 // Notes that parameter `b` came as a `ty`, by a test in the caller that a write or a call can undo.
 export function cameKnown(w: Walk, b: Binding, ty: i32) {
+  const looked = looksIn(w.ts, ty)
   w.known.push(
     {
       slot: b.slot,
       ty,
       writes: writesNow(w, b),
       path: "",
-      steps: looksIn(w.ts, ty),
+      steps: looked,
       ends: true,
       at: w.tick,
       wrote: false,
+      rests: mayRest(b, looked),
     },
   )
 }
@@ -662,6 +678,7 @@ export function partHolds(
       ends: true,
       at: w.tick,
       wrote: true,
+      rests: "no",
     },
   )
 }
@@ -736,6 +753,7 @@ export function showSplit(
       ends: of.path != "" || shared(of.b) || looked.length > 0,
       at,
       wrote: false,
+      rests: if of.path == "" { mayRest(of.b, looked) } else { "no" },
     }
     if stands(w, f) { out.push(f) }
   }
@@ -763,6 +781,18 @@ export function showSplit(
 // a list or a map. A write to one of them may make the answer another.
 export function looksIn(ts: Types, t: i32): string[] {
   const out: string[] = []
+  for l in looksOf(ts, t) {
+    if !out.includes(l.name) { out.push(l.name) }
+  }
+  return out
+}
+
+// A field that a test looked at, and the type that it found there: -1 for the elements of a list or a map.
+type Looked = { name: string, ty: i32 }
+
+// What the tests that show a value to be a `t` looked at.
+export function looksOf(ts: Types, t: i32): Looked[] {
+  const out: Looked[] = []
   for m in membersOf(ts, t) {
     const n = typeNode(ts, m)
     if n.form == "proved" { looksBetween(ts, n.kids[0], n.kids[1], out, []) }
@@ -774,7 +804,7 @@ function looksBetween(
   ts: Types,
   own: i32,
   known: i32,
-  out: string[],
+  out: Looked[],
   open: i32[],
 ) {
   // What a slot gives has the fields of the type that the slot is written at, and another value those of its own.
@@ -792,11 +822,11 @@ function looksBetween(
           (q) => literalBase(ts, shapeOf(ts, q)) != shapeOf(ts, q),
         ) } else { shapeOf(ts, a.kids[j]) != shapeOf(ts, b.kids[i]) }
         if !looked { continue }
-        if !out.includes(name) { out.push(name) }
+        out.push({ name, ty: b.kids[i] })
         if j >= 0 { looksBetween(ts, a.kids[j], b.kids[i], out, open) }
       }
     } else if b.kids.length > 0 {
-      if !out.includes("[]") { out.push("[]") }
+      out.push({ name: "[]", ty: -1 })
       if a.form == b.form {
         looksBetween(
           ts,
@@ -857,10 +887,11 @@ export function forget(w: Walk, mark: i32) {
   while w.known.length > mark { w.known.pop() }
 }
 
-// Ends what is known of each variable and field that loop `node` writes, by a write counted ahead. Its answer
-// is what `callsUnseen` is given once the loop is walked.
-export function forgetWritten(w: Walk, node: i32): i32 {
-  if w.known.length == 0 { return -1 }
+// Ends what is known of each variable and field that loop `node` writes, by a write counted ahead: what its
+// text writes, and what an earlier walk found that its calls write. Its answer is the facts that are taken to
+// hold in every turn, for `turned`.
+export function forgetWritten(w: Walk, node: i32): Fact[] {
+  if w.known.length == 0 { return [] }
   const names: string[] = []
   const fields: string[] = []
   written(w, node, names, fields)
@@ -870,25 +901,33 @@ export function forgetWritten(w: Walk, node: i32): i32 {
     if b != null { writes(w, b) }
   }
   for f in fields { ahead(w, f) }
+  for f in w.i.turns[node] ?? [] { ahead(w, f) }
   // No element at an index is followed into a loop.
   ahead(w, "[at]")
-  return if fields.includes("()") || !w.known.some((f) => f.ends && stands(w, f)) { -1 } else { w.tick }
+  return w.known.filter((f) => f.ends && stands(w, f))
 }
 
-// Whether the loop walked since `forgetWritten` answered `from` calls a function where its text shows no call,
-// as a declared operator does. A turn may then end what the walk took to hold in it.
-export function callsUnseen(w: Walk, from: i32, node: i32): boolean {
-  if from < 0 { return false }
-  const names: string[] = []
-  const fields: string[] = []
-  written(w, node, names, fields)
-  for name, at in w.ended {
-    if at > from && name != "[at]" && !fields.includes(name) { return true }
+// Has the function walked again where a turn of loop `node` ended one of `taken_`, the facts that
+// `forgetWritten` took to hold in it: the next walk knows what the calls in the loop write.
+export function turned(w: Walk, node: i32, taken_: Fact[]) {
+  taken(w)
+  const names = w.i.turns[node] ?? []
+  const before = names.length
+  for f in taken_ {
+    for name in f.steps.concat(["()"]) {
+      if (w.ended[name] ?? -1) > f.at
+        && !names.includes(name)
+        && name != "[at]" {
+        names.push(name)
+      }
+    }
   }
-  return false
+  if names.length == before { return }
+  w.i.turns[node] = names
+  w.again = true
 }
 
-// The variables that the code at `node` assigns, and the fields that it writes, "()" where it calls.
+// The variables that the code at `node` assigns, and the fields that it writes.
 function written(w: Walk, node: i32, names: string[], fields: string[]) {
   if node < 0 { return }
   const n = nodeAt(node)
@@ -896,9 +935,5 @@ function written(w: Walk, node: i32, names: string[], fields: string[]) {
   if to is Ident { names.push(to.identName) }
   if to is Member { fields.push(to.memProp) }
   if to is Index { fields.push("[]") }
-  if n is Call {
-    const f = if n.callFn < 0 || n.callFn >= P.nodes.length { null } else { nodeAt(n.callFn) }
-    if !(f is Ident && isPrint(w, f.identName)) { fields.push("()") }
-  }
   for k in nodeChildren(node) { written(w, k, names, fields) }
 }

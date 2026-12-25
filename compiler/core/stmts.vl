@@ -97,7 +97,6 @@ import { asStatement, inTurns, tested } from "./nonempty"
 import { branchFor, typeTestAt, within } from "./kinds"
 import { matchStatement } from "./matches"
 import {
-  callsUnseen,
   cameKnown,
   endsOf,
   forget,
@@ -107,9 +106,11 @@ import {
   knowAll,
   knowBoth,
   nowHolds,
+  nullValue,
   rulesOut,
   shownBy,
   shownInside,
+  turned,
 } from "./nulls"
 import { unproved } from "./types"
 import {
@@ -769,13 +770,18 @@ function giveBack(w: Walk, arg: i32, node: i32) {
 // A `return` in a function whose body gives its result: at the type that the last round found, or
 // at the value's own.
 function giveOpen(w: Walk, arg: i32, node: i32) {
-  const known = w.i.result
   const live = w.live
   const v = if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, -1) }
   findsVoid(w, v.ty, node)
   // A value that never comes says nothing.
   if v.ty == NEVER && live { w.i.stuck = true }
   if v.ty == NEVER || !w.live { return }
+  giveNow(w, v, arg, node)
+}
+
+// Has the function at hand give `v`, the value of `arg`, or nothing where `arg` is -1.
+function giveNow(w: Walk, v: Value, arg: i32, node: i32) {
+  const known = w.i.result
   if w.i.small && narrowed(w, v) { return }
   const tree = v.tree
   const made = v.made
@@ -1002,12 +1008,10 @@ function loopOf(w: Walk, node: i32, label: string, next: i32): Loop {
 // Runs `walk`, the walk of loop `node`. What is known of a variable that the loop writes does not
 // hold in it, and nothing that a turn shows holds after it.
 function turning(w: Walk, node: i32, walk: () => void) {
-  const from = forgetWritten(w, node)
+  const taken = forgetWritten(w, node)
   const mark = w.known.length
   walk()
-  if callsUnseen(w, from, node) {
-    unbuilt(w, node, "a declared operator in a loop below a test against null")
-  }
+  turned(w, node, taken)
   forget(w, mark)
 }
 
@@ -1444,8 +1448,10 @@ export function walkInstance(run: Run, i: Instance) {
 
 function walkRounds(run: Run, i: Instance) {
   let rounds = 0
-  // Each round changes the type of a `let` or a literal, or raises the result.
-  while rounds < 20 + 4 * (i.raised.length + i.narrow.length + i.opens.length) {
+  // Each round changes the type of a `let` or a literal, raises the result, or learns what a loop writes.
+  while rounds
+    < 20
+      + 4 * (i.raised.length + i.narrow.length + i.opens.length + i.turns.length) {
     rounds += 1
     const w = newWalk(run, i)
     run.now = w
@@ -1497,6 +1503,8 @@ function walkRounds(run: Run, i: Instance) {
     i.code.result = i.result
     i.puts = w.puts
     i.writes = w.writes
+    i.stores = w.stores
+    i.trusts = w.trusts
     i.faults = w.faults
     i.said = w.said
     i.calls = w.calls
@@ -1667,11 +1675,11 @@ function functionBody(w: Walk, i: Instance) {
   if w.live && w.doubt {
     w.live = false
   } else if w.live && w.i.open && w.i.bound < 0 {
-    fault(
-      w,
-      d.fnBody,
-      { q: "unbuilt", name: "a function that may end with no value" },
-    )
+    // The end of a body that gives a value elsewhere gives null.
+    if w.given.length == 0 || w.given.some((g) => g.value.ty != VOID) {
+      giveNow(w, nullValue(), d.fnBody, d.fnBody)
+      w.live = false
+    }
   } else if w.live && result != VOID && result != NEVER {
     const tail = tailOf(d.fnBody)
     if tail < 0 {
