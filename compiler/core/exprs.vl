@@ -4,7 +4,9 @@ import { every } from "std:array"
 import { deliver } from "./deliver"
 import { join, settle } from "./joins"
 import { eitherMade, metMade, numeralIn } from "./made"
-import { isTest } from "./unions"
+import { Arm, matchValue } from "./matches"
+import { based, equalSeveral, isTest, writtenOf } from "./tests"
+import { isNull, present } from "./unions"
 import { NO, knownAs, mayFit, stands } from "./fits"
 import {
   ArrayLit,
@@ -66,11 +68,23 @@ import {
 import { nameTokOf } from "./hear"
 import { assign, closeBody, imm, joinVar, let_, openBody, stmt } from "./code"
 import { tokOf } from "./record"
-import { BOOL, F32, F64, I32, I64, NEVER, VOID, intText } from "./table"
-import { same, shapeOf } from "./shapes"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  NULL,
+  STR,
+  VOID,
+  intText,
+} from "./table"
+import { split } from "./joins"
+import { isBox, same, shapeOf } from "./shapes"
 import {
   Binding,
-  Unset,
+  Maybe,
   Value,
   Walk,
   asked,
@@ -89,7 +103,9 @@ import {
   holderOf,
   isBool,
   isNum,
+  isTemp,
   lasting,
+  mayBeNull,
   meeting,
   meets,
   narrowed,
@@ -122,8 +138,20 @@ import {
 } from "./lists"
 import { mapField, putEntry, readEntry } from "./maps"
 import { tested } from "./nonempty"
+import {
+  forget,
+  know,
+  knownOf,
+  nowHolds,
+  nullTest,
+  nullValue,
+  readKnown,
+  rulesOut,
+  shownBy,
+  withNull,
+} from "./nulls"
 import { bothLists, listLiteral } from "./build_lists"
-import { varies } from "./types"
+import { heldAt, varies } from "./types"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { callOf } from "./calls"
 import { castOf } from "./casts"
@@ -149,6 +177,9 @@ export function expr(w: Walk, node: i32, want: i32): Value {
 function valued(w: Walk, node: i32, want: i32): Value {
   const n = nodeAt(node)
   w.b.tok = tokOf(node)
+  for m in w.matched {
+    if m.node == node { return named(w, m.b, node) }
+  }
   return match n {
     NumLit => constant(literalTree(n.numText))
     BoolLit => plain(BOOL, imm(BOOL, n.boolVal))
@@ -160,15 +191,21 @@ function valued(w: Walk, node: i32, want: i32): Value {
     IfStmt => ifValue(w, n, node, want)
     StrLit => literalText(n.strText)
     CharLit => character(n)
-    NullLit => unbuilt(w, node, "null")
+    NullLit => nullValue()
     Member => part(w, n, node)
     Index => element(w, n, node)
-    OptMember => unbuilt(w, node, "null")
+    OptMember => optional(w, node)
     ObjLit => recordLiteral(w, n, node, want)
     ArrayLit => listLiteral(w, n, node, want, armType)
     Spread => unbuilt(w, node, "a spread")
     IsExpr => isTest(w, n, node)
-    MatchExpr => unbuilt(w, node, "a type test")
+    MatchExpr => matchValue(
+      w,
+      n,
+      node,
+      want,
+      { of: armOf, given: armWith, choice },
+    )
     AsExpr => castOf(w, n, node)
     FuncDecl => unbuilt(w, node, "a function value")
     WhileStmt | Block => unbuilt(w, node, "a block's value")
@@ -199,7 +236,13 @@ function readName(w: Walk, n: Ident, node: i32): Value {
   if w.unset.includes(b.slot) {
     fault(w, node, { q: "unassigned", name: n.identName })
   }
-  return readOf(w, b, node)
+  return named(w, b, node)
+}
+
+// The read of variable `b` at what is known of it.
+function named(w: Walk, b: Binding, node: i32): Value {
+  const known = knownOf(w, b)
+  return if known < 0 { readOf(w, b, node) } else { readKnown(w, b, known, node) }
 }
 
 // Tells the listener that `node` is the name of `b`.
@@ -229,6 +272,11 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     }
   }
   const known = knownAs(w.ts, b.ty)
+  const all = if b.written && b.width < 0 { wholeType(w, b, v) } else { NEVER }
+  if all != NEVER {
+    raise(w, holderOf(w, b.node), b.node, all)
+    return plain(all, o)
+  }
   if varies(w.ts, known) { rise(w, b, placed(w, v, known)) }
   if b.width >= 0 && !canChange(w, h) && b.ty == I32 && v.ty == I64 {
     fault(w, node, { q: "closed", to: b.ty, from: v.ty, name: "" })
@@ -249,7 +297,20 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   }
   assign(w.b, b.slot, o)
   b.writes += 1
+  nowHolds(w, b, v.ty)
   return readOf(w, b, node)
+}
+
+// The type that variable `b` is declared at, as its slot holds it, where its first value gave it a narrower one
+// that does not take `v`; else `NEVER`.
+function wholeType(w: Walk, b: Binding, v: Value): i32 {
+  const d = writtenOf(w, b)
+  if d < 0 || !isBox(w.ts, d) && !mayBeNull(w.ts, d) || !canChange(w, holderOf(w, b.node)) {
+    return NEVER
+  }
+  const all = heldAt(w.ts, d)
+  const takes = deliver(w.ts, if v.tree == null { v.ty } else { numeralIn(w.ts, v.tree) }, b.ty, true).how != "refused"
+  return if same(w.ts, all, b.ty) || takes && !varies(w.ts, d) || v.ty == NEVER { NEVER } else { all }
 }
 
 // Whether `node` is an assignment written for what it does, which it then does.
@@ -292,7 +353,9 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
     return noValue()
   }
   names(w, at, b)
-  const v = expr(w, n.binRight, b.ty)
+  // Its first value may have given it a narrower type than the written one.
+  const to = if b.written { writtenOf(w, b) } else { -1 }
+  const v = expr(w, n.binRight, if to < 0 { b.ty } else { to })
   if b.fixed {
     fault(w, node, { q: "const", name: t.identName })
     return noValue()
@@ -334,16 +397,20 @@ function element(w: Walk, n: Index, node: i32): Value {
 }
 
 function part(w: Walk, n: Member, node: i32): Value {
-  const v = expr(w, n.memObj, -1)
-  if v.open >= 0 { fault(w, n.memObj, { q: "unknown" }) }
+  return partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node)
+}
+
+// Part `name` of `v`, the value of `of`.
+function partOf(w: Walk, v: Value, name: string, of: i32, node: i32): Value {
+  if v.open >= 0 { fault(w, of, { q: "unknown" }) }
   if v.ty == NEVER { return noValue() }
-  const g = grantOf(w, v.ty, n.memProp, node)
+  const g = grantOf(w, v.ty, name, node)
   if g != null { return g }
-  if v.ty == VOID { fault(w, n.memObj, { q: "novalue" }) }
-  else if isStr(w, v.ty) && n.memProp == "length" { return lengthOf(w, v) }
-  else if listNode(w, v.ty) != null { return listField(w, v, n.memProp, node) }
-  else if isKeyed(w, v.ty) { return mapField(w, v, n.memProp, node) }
-  else { return readField(w, v, n.memProp, node) }
+  if v.ty == VOID { fault(w, of, { q: "novalue" }) }
+  else if isStr(w, v.ty) && name == "length" { return lengthOf(w, v) }
+  else if listNode(w, v.ty) != null { return listField(w, v, name, node) }
+  else if isKeyed(w, v.ty) { return mapField(w, v, name, node) }
+  else { return readField(w, v, name, node) }
   return noValue()
 }
 
@@ -354,7 +421,8 @@ function unary(w: Walk, n: Unary, node: i32): Value {
     const c = condition(w, n.unArg, "!")
     return plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [c] }))
   }
-  const v = expr(w, n.unArg, -1)
+  if n.unOp == "p!" { return asserted(w, n.unArg) }
+  const v = based(w, expr(w, n.unArg, -1))
   if v.ty == NEVER { return v }
   if n.unOp == "p+" || n.unOp == "p-" {
     // The operand is `x = x ± 1`, and the value is what `x` held.
@@ -437,8 +505,10 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     )
     return noValue()
   }
+  if op == "==" || op == "!=" { return equal(w, op, l, r, node, n) }
+  based(w, l)
+  based(w, r)
   return match op {
-    "==" | "!=" => equality(w, op, l, r, node, n)
     "<" | "<=" | ">" | ">=" => ordering(w, op, l, r, node, n)
     _ => combined(w, op, l, r, node, n.binLeft, n.binRight)
   }
@@ -470,7 +540,16 @@ function shortcut(w: Walk, n: BinExpr): Value {
   const out = joinVar(w.b, BOOL)
   const outer = openBody(w.b)
   const before = w.unset
-  assign(w.b, out, condition(w, n.binRight, n.binOp))
+  const mark = w.known.length
+  const shown = shownBy(w, n.binLeft, and)
+  know(w, shown)
+  // The right side is not walked where the types rule it out.
+  assign(
+    w.b,
+    out,
+    if rulesOut(shown) { imm(BOOL, 0) } else { condition(w, n.binRight, n.binOp) },
+  )
+  forget(w, mark)
   const rest = closeBody(w.b, outer)
   w.unset = before
   w.b.at = []
@@ -487,6 +566,68 @@ function shortcut(w: Walk, n: BinExpr): Value {
     ),
   )
   return plain(BOOL, ovOf(out))
+}
+
+// `at!`: what `at` gives, which is not null, or the program stops (E8.8).
+function asserted(w: Walk, at: i32): Value {
+  w.asks = bare(at)
+  const v = expr(w, at, -1)
+  const m = v.maybe
+  if m != null {
+    const has = lasting(w, m.has)
+    const outer = openBody(w.b)
+    stmt(w.b, { tpWhy: 0 })
+    stmt(w.b, sIf(has, [], closeBody(w.b, outer), -1, false))
+    return m.take()
+  }
+  if v.ty == NULL {
+    fault(w, at, { q: "always null" })
+    return noValue()
+  }
+  return if mayBeNull(w.ts, v.ty) { present(w, operand(w, v, at), v.ty) } else { v }
+}
+
+// `a?.b`, with what plain `.`s read after it: null where `a` is, and nothing after it is read (E6.4).
+function optional(w: Walk, node: i32): Value {
+  // The links, the last one first.
+  const links = []
+  let head = node
+  let first = nodeAt(head)
+  while first is OptMember {
+    links.push(head)
+    if !first.omDot { break }
+    head = first.omObj
+    first = nodeAt(head)
+  }
+  if !(first is OptMember) { return unbuilt(w, node, "this `?.`") }
+  const of = first.omObj
+  const read = (from: Value) => {
+    let v = from
+    for k in 0 until links.length {
+      const at = links[links.length - 1 - k]
+      const n = nodeAt(at)
+      if n is OptMember && v.ty != NEVER { v = partOf(w, v, n.omProp, of, at) }
+    }
+    return v
+  }
+  w.asks = bare(of)
+  const v = expr(w, of, -1)
+  const m = v.maybe
+  if m == null && v.ty == NULL { return v }
+  if m == null && !mayBeNull(w.ts, v.ty) { return read(v) }
+  const held = if m == null { lasting(w, operand(w, v, of)) } else { v.op }
+  const has = lasting(
+    w,
+    if m == null { let_(w.b, BOOL, { poOp: "not", poArgs: [isNull(w, held, v.ty)] }) } else { m.has },
+  )
+  const outer = w.b.at
+  const a = armWith(
+    w,
+    node,
+    () => read(if m == null { present(w, held, v.ty) } else { m.take() }),
+  )
+  const b = armWith(w, node, () => nullValue())
+  return choice(w, has, a, b, node, -1, outer)
 }
 
 function isBitwise(op: string): boolean {
@@ -643,6 +784,28 @@ function mayMeet(w: Walk, a: i32, b: i32): boolean {
   return x == null && y == null && (mayFit(w.ts, a, b) || mayFit(w.ts, b, a))
 }
 
+function equal(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+): Value {
+  const e = equalSeveral(
+    w,
+    l,
+    r,
+    n.binLeft,
+    n.binRight,
+    node,
+    op,
+    (a, b) => equality(w, "==", a, b, node, n),
+  )
+  if e == null { return equality(w, op, l, r, node, n) }
+  return if op == "==" || e.ty == NEVER { e } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [e.op] })) }
+}
+
 function equality(
   w: Walk,
   op: string,
@@ -664,6 +827,21 @@ function equality(
   if isKeyed(w, a) && isKeyed(w, b) {
     return unbuilt(w, node, "an equality of maps")
   }
+  const nullable = withNull(w, l, r)
+  if nullable != NEVER {
+    const some_ = shapeOf(w.ts, split(w.ts, nullable, NULL).no)
+    if !isNum(some_) && some_ != BOOL && some_ != STR {
+      return unbuilt(w, node, "an equality of values that may be null")
+    }
+    // Both at the one type, where null is equal to null alone.
+    const y = deliverTo(w, r, nullable, n.binRight)
+    const x = deliverTo(w, l, nullable, n.binLeft)
+    const eq = let_(w.b, BOOL, { veL: x, veR: y, veAt: -1 })
+    return plain(
+      BOOL,
+      if op == "==" { eq } else { let_(w.b, BOOL, { poOp: "not", poArgs: [eq] }) },
+    )
+  }
   if !isNum(a) || !isNum(b) {
     fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
     return noValue()
@@ -679,15 +857,6 @@ function equality(
 }
 
 // ── joins ───────────────────────────────────────────────────────────────────
-
-// One arm of a value `if`: its statements, still open for its value to be stored, and that value.
-type Arm = {
-  body: i32[],
-  value: Value,
-  node: i32,
-  live: boolean,
-  unset: Unset,
-}
 
 function armOf(w: Walk, node: i32, want: i32): Arm {
   const arm: Arm = { body: [], value: noValue(), node, live: true, unset: [] }
@@ -732,11 +901,18 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   const outer = w.b.at
   const unset = w.unset
   const full = w.full.length
+  const mark = w.known.length
+  const no = shownBy(w, n.ifCond, false)
+  const yes = shownBy(w, n.ifCond, true)
+  know(w, yes)
   tested(w, n.ifCond)
-  const a = armOf(w, n.ifThen, want)
+  const a = if rulesOut(yes) { noArm(n.ifThen) } else { armOf(w, n.ifThen, want) }
   while w.full.length > full { w.full.pop() }
+  forget(w, mark)
   w.unset = unset
-  const b = armOf(w, n.ifElse, want)
+  know(w, no)
+  const b = if rulesOut(no) { noArm(n.ifElse) } else { armOf(w, n.ifElse, want) }
+  forget(w, mark)
   return choice(w, c, a, b, node, want, outer)
 }
 
@@ -767,20 +943,21 @@ function firstOf(w: Walk, ways: i32[], node: i32, want: i32): Value {
   w.asks = bare(at)
   const l = expr(w, at, -1)
   const m = l.maybe
-  if m == null {
-    return if l.ty == NEVER { l } else { unbuilt(w, node, "null") }
+  if m == null && l.ty == NULL {
+    // Null alone is never the answer.
+    const o = operand(w, l, at)
+    if isTemp(w, o) { stmt(w.b, { dpV: o }) }
+    return firstOf(w, ways.slice(0, ways.length - 1), node, want)
   }
-  const has = lasting(w, m.has)
+  if m == null && !mayBeNull(w.ts, l.ty) { return l }
+  const held = if m == null { lasting(w, operand(w, l, at)) } else { l.op }
+  const has = lasting(
+    w,
+    if m == null { let_(w.b, BOOL, { poOp: "not", poArgs: [isNull(w, held, l.ty)] }) } else { m.has },
+  )
   const outer = w.b.at
-  const f = found(w, m)
-  const v = f.value
-  const a: Arm = {
-    body: f.body,
-    value: v,
-    node: at,
-    live: true,
-    unset: w.unset,
-  }
+  const a = if m == null { armWith(w, at, () => present(w, held, l.ty)) } else { foundArm(w, m, at) }
+  const v = a.value
   const to = if want >= 0 || v.ty == NEVER { want } else { v.ty }
   const b = armWith(
     w,
@@ -791,6 +968,16 @@ function firstOf(w: Walk, ways: i32[], node: i32, want: i32): Value {
     meets(w, v.open, b.value.ty, "view", node)
   }
   return choice(w, has, a, b, node, want, outer)
+}
+
+// An arm that the types rule out, which is not walked.
+function noArm(node: i32): Arm {
+  return { body: [], value: noValue(), node, live: false, unset: [] }
+}
+
+function foundArm(w: Walk, m: Maybe, at: i32): Arm {
+  const f = found(w, m)
+  return { body: f.body, value: f.value, node: at, live: true, unset: w.unset }
 }
 
 // An arm of the one expression that `give` walks.
@@ -816,7 +1003,7 @@ function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
   const v = expr(w, at, -1)
   const m = v.maybe
   if m == null {
-    return if v.ty == NEVER { v } else { unbuilt(w, node, "null") }
+    return if v.ty == NEVER { v } else { nullTest(w, op, v, node) }
   }
   const has = lasting(w, m.has)
   dropped(w, has, m)
@@ -908,6 +1095,8 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
     if a.made == null && b.made == null { "place" } else { "number" },
     -1,
   )
+  const nullable = withNull(w, a, b)
+  if nullable != NEVER { return nullable }
   const t = oneOf(w.ts, a.ty, b.ty)
   if t != NEVER { return t }
   const made = metMade(w.ts, a.made, a.ty, b.made, b.ty)

@@ -18,6 +18,7 @@ import {
   IfStmt,
   ImportDecl,
   LetDecl,
+  MatchExpr,
   Member,
   Node,
   NumLit,
@@ -59,6 +60,18 @@ import { deliver } from "./deliver"
 import { armType, assigned, condition, expr } from "./exprs"
 import { bindTypes, meetsResult } from "./generics"
 import { asStatement, inTurns, tested } from "./nonempty"
+import { matchStatement } from "./matches"
+import {
+  forget,
+  forgetWritten,
+  heldNow,
+  know,
+  knowAll,
+  knowBoth,
+  nowHolds,
+  rulesOut,
+  shownBy,
+} from "./nulls"
 import {
   elementAt,
   isKeyed,
@@ -82,6 +95,7 @@ import { unsettled } from "./solve"
 import { overViews } from "./strings"
 import { answerOf, cellBinding, keyOf, typeAt } from "./tops"
 import {
+  Fact,
   Binding,
   Loop,
   Run,
@@ -204,15 +218,22 @@ export function statement(w: Walk, node: i32) {
     IfStmt => {
       ifStatement(w, n)
     }
+    MatchExpr => {
+      matchStatement(w, n, node, statementArms)
+    }
     WhileStmt => {
-      if n.whileBlk != 0 {
-        whileLoop(w, n)
-      } else {
-        overViews(w, [n.whileCond, n.whileBody], () => { whileLoop(w, n) })
-      }
+      turning(w, node, () => {
+        if n.whileBlk != 0 {
+          whileLoop(w, n)
+        } else {
+          overViews(w, [n.whileCond, n.whileBody], () => { whileLoop(w, n) })
+        }
+      })
     }
     ForRange => {
-      overViews(w, [n.frFrom, n.frTo, n.frStep, n.frBody], () => { rangeLoop(w, n, node) })
+      turning(w, node, () => {
+        overViews(w, [n.frFrom, n.frTo, n.frStep, n.frBody], () => { rangeLoop(w, n, node) })
+      })
     }
     BreakStmt => {
       if n.brkHasVal != 0 { unbuilt(w, node, "a block's value") }
@@ -245,7 +266,7 @@ export function statement(w: Walk, node: i32) {
       if !w.top { unbuilt(w, node, "a type inside a function") }
     }
     ForIn => {
-      listLoop(w, n, node)
+      turning(w, node, () => { listLoop(w, n, node) })
     }
     _ => {
       if assigned(w, node) { return }
@@ -338,7 +359,9 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     if born { node } else { -1 },
   )
   b.written = written >= 0
-  if written < 0 {
+  if written >= 0 {
+    nowHolds(w, b, v.ty)
+  } else {
     b.open = v.open
     const r = v.read
     b.from = if r == null { -1 } else { r.from }
@@ -394,18 +417,60 @@ function either(a: Unset, b: Unset): Unset {
 
 function ifStatement(w: Walk, n: IfStmt) {
   const c = condition(w, n.ifCond, "if")
+  const yes = shownBy(w, n.ifCond, true)
+  const no = shownBy(w, n.ifCond, false)
+  statementArms(
+    w,
+    c,
+    yes,
+    no,
+    () => {
+      tested(w, n.ifCond)
+      scoped(w, () => { inBlock(w, n.ifThen) })
+    },
+    () => {
+      if n.ifElse >= 0 { scoped(w, () => { inBlock(w, n.ifElse) }) }
+    },
+  )
+}
+
+// Runs `then` where `c` is true, which shows `yes`, and `other` where it is false, which shows `no`. An arm
+// that the types rule out is not walked.
+function statementArms(
+  w: Walk,
+  c: Opnd,
+  yes: Fact[],
+  no: Fact[],
+  then: () => void,
+  other: () => void,
+) {
   const live = w.live
   const unset = w.unset
   const full = w.full.length
-  tested(w, n.ifCond)
-  const then = bodyOf(w, n.ifThen)
+  const mark = w.known.length
+  know(w, yes)
+  const outer = openBody(w.b)
+  if rulesOut(yes) { w.live = false } else { then() }
+  const a = closeBody(w.b, outer)
   while w.full.length > full { w.full.pop() }
+  const thenKnown = heldNow(w)
+  forget(w, mark)
   const thenLive = w.live
   const thenUnset = w.unset
   w.live = live
   w.unset = unset
-  const else_ = if n.ifElse < 0 { [] } else { bodyOf(w, n.ifElse) }
-  stmt(w.b, sIf(c, then, else_, -1, false))
+  // The other arm's writes did not run on this path.
+  knowAll(w, no)
+  w.b.at = []
+  if rulesOut(no) { w.live = false } else { other() }
+  const b = closeBody(w.b, outer)
+  const elseKnown = heldNow(w)
+  forget(w, mark)
+  // Past an arm that never ends, what the other one knows still holds.
+  if !thenLive { knowAll(w, elseKnown) }
+  else if !w.live { knowAll(w, thenKnown) }
+  else { knowBoth(w, thenKnown, elseKnown) }
+  stmt(w.b, sIf(c, a, b, -1, false))
   if thenLive {
     w.unset = if w.live { either(thenUnset, w.unset) } else { thenUnset }
   }
@@ -487,7 +552,7 @@ function giveBound(w: Walk, arg: i32, node: i32) {
   if v.ty == NEVER || !w.live { return }
   const at = placed(w, v, bound)
   const all = if w.i.result == NEVER { at } else { oneOf(w.ts, w.i.result, at) }
-  const ty = if all == w.i.result { all } else { at }
+  const ty = if all != NEVER && same(w.ts, all, w.i.result) { w.i.result } else { at }
   const o = deliverTo(w, v, ty, arg)
   const back = plain(at, ovOf(-1))
   back.made = v.made
@@ -560,6 +625,15 @@ function loopOf(label: string, out: i32, next: i32): Loop {
   return { label, out, next, left: [], nexts: 0 }
 }
 
+// Runs `walk`, the walk of loop `node`. What is known of a variable that the loop writes does not
+// hold in it, and nothing that a turn shows holds after it.
+function turning(w: Walk, node: i32, walk: () => void) {
+  forgetWritten(w, node)
+  const mark = w.known.length
+  walk()
+  forget(w, mark)
+}
+
 // Control after loop `l`, which it reached where `was`: from its test, with `unset`, where `tested`,
 // and from each `break`.
 function afterLoop(
@@ -600,9 +674,11 @@ function whileLoop(w: Walk, n: WhileStmt) {
   w.loops.push(l)
   const full = w.full.length
   let body: i32[] = []
+  const shown = if forever { [] } else { shownBy(w, n.whileCond, true) }
+  know(w, shown)
   inTurns(w, () => {
     tested(w, n.whileCond)
-    body = bodyOf(w, n.whileBody)
+    if !rulesOut(shown) { body = bodyOf(w, n.whileBody) }
   })
   while w.full.length > full { w.full.pop() }
   w.loops.pop()
@@ -1039,6 +1115,7 @@ function functionBody(w: Walk, i: Instance) {
     w.result = i.result
   }
   const own: Binding[] = []
+  const given_: i32[] = []
   for p, k in d.fnParams {
     const q = nodeAt(p)
     if q is Param {
@@ -1047,10 +1124,11 @@ function functionBody(w: Walk, i: Instance) {
       b.from = if q.parType < 0 { k } else { -1 }
       b.written = true
       own.push(b)
+      given_.push(ty)
     }
   }
   bindTypes(w, d, own.map((b) => b.ty))
-  for b in own {
+  for b, k in own {
     // A write in the body gives it another type than the call did.
     const to = i.raised[b.node]
     if to != null {
@@ -1060,6 +1138,7 @@ function functionBody(w: Walk, i: Instance) {
       assign(w.b, b.slot, o)
     }
     bind(w, b)
+    if to != null { nowHolds(w, b, given_[k]) }
   }
   const given = exprBodyOf(i.decl)
   if given >= 0 { giveBack(w, given, given) } else { inBlock(w, d.fnBody) }

@@ -1,0 +1,257 @@
+// Tests of what a value is: `x is T`, and `==` where a value is of several types or is a literal of some. The
+// types answer what they can (`joins.vl:split`), and the program looks at the value for the rest. `shownBy` in
+// `nulls.vl` holds what a test shows of a variable.
+
+import {
+  BoolLit,
+  CharLit,
+  Ident,
+  Index,
+  IsExpr,
+  LetDecl,
+  Member,
+  NumLit,
+  Param,
+  Paren,
+  StrLit,
+  Unary,
+  nodeAt,
+} from "../ast"
+import { Opnd, ovOf } from "../ir"
+import { assign, imm, joinVar, let_ } from "./code"
+import { literalTree, opTree } from "./consts"
+import { split } from "./joins"
+import {
+  isBox,
+  isSeveral,
+  literalBase,
+  membersOf,
+  shapeMembers,
+  shapeOf,
+} from "./shapes"
+import { literalText } from "./strings"
+import { BOOL, NEVER, NULL, Types, typeAt as typeNode } from "./table"
+import { answerOf, typeAt, valueOf } from "./tops"
+import { BOX_LOOK, eachWay, isNull, literalOf, present, step } from "./unions"
+import {
+  Binding,
+  Value,
+  Walk,
+  bindingOf,
+  choice,
+  constant,
+  fault,
+  lasting,
+  mayBeNull,
+  noValue,
+  operand,
+  plain,
+} from "./values"
+
+// ── `is` ────────────────────────────────────────────────────────────────────
+
+// Whether value `o` of type `t`, in a variable, is an `x`.
+export function testOf(w: Walk, o: Opnd, t: i32, x: i32): Opnd {
+  const s = split(w.ts, t, x)
+  if s.yes == NEVER { return imm(BOOL, 0) }
+  if s.no == NEVER { return imm(BOOL, 1) }
+  if isBox(w.ts, t) || !mayBeNull(w.ts, t) {
+    return if x == NULL { isNull(w, o, t) } else { step(w, BOOL, BOX_LOOK, o, x) }
+  }
+  const none = isNull(w, o, t)
+  if x == NULL { return none }
+  const some_ = split(w.ts, t, NULL).no
+  const known = split(w.ts, some_, x)
+  const takesNull = shapeMembers(w.ts, shapeOf(w.ts, x)).includes(NULL)
+  if known.no == NEVER && !takesNull {
+    return let_(w.b, BOOL, { poOp: "not", poArgs: [none] })
+  }
+  if known.yes == NEVER && takesNull { return none }
+  return choice(
+    w,
+    BOOL,
+    none,
+    () => imm(BOOL, if takesNull { 1 } else { 0 }),
+    () => testOf(w, lasting(w, present(w, o, t).op), some_, x),
+  )
+}
+
+// The type that test `node` names, or `NEVER` after a fault.
+export function testedAt(w: Walk, node: i32): i32 {
+  const faults = w.faults.length
+  const t = typeAt(w, node)
+  // What is wrong with it is said where the test is walked.
+  while w.faults.length > faults { w.faults.pop() }
+  return t
+}
+
+export function isTest(w: Walk, n: IsExpr, node: i32): Value {
+  const v = w.run.expr(w, n.isObj, -1)
+  const x = typeAt(w, node)
+  if v.ty == NEVER || x == NEVER { return noValue() }
+  const own = literalOf(w.ts, v)
+  const t = if own < 0 { v.ty } else { own }
+  if split(w.ts, t, x).yes == NEVER && !mayBe(w, n.isObj, t, x) {
+    fault(w, node, { q: "never is", on: t, name: n.isVariant })
+    return noValue()
+  }
+  const o = lasting(w, operand(w, v, n.isObj))
+  return plain(BOOL, testOf(w, o, t, x))
+}
+
+// Whether a value of the type that `node` is written at may be an `x`. One whose type the caller or a test gave
+// may have been any.
+function mayBe(w: Walk, node: i32, t: i32, x: i32): boolean {
+  const d = declaredAt(w, node)
+  return d == UNSAID || split(w.ts, if d < 0 { t } else { d }, x).yes != NEVER
+}
+
+export const UNSAID = -2
+
+// The type that variable `node` is declared at, -1 for what is no variable, or `UNSAID` where its value alone
+// says its type.
+export function declaredAt(w: Walk, node: i32): i32 {
+  const n = nodeAt(node)
+  if n is Paren { return declaredAt(w, n.parInner) }
+  if n is Member { return if declaredAt(w, n.memObj) == -1 { -1 } else { UNSAID } }
+  if n is Index { return if declaredAt(w, n.idxArr) == -1 { -1 } else { UNSAID } }
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  return if b == null { -1 } else { writtenOf(w, b) }
+}
+
+// The type written for variable `b`, or `UNSAID`.
+export function writtenOf(w: Walk, b: Binding): i32 {
+  const d = if b.node < 0 { null } else { nodeAt(b.node) }
+  const at = if d is LetDecl { d.letType } else if d is Param { d.parType } else { -1 }
+  return if at < 0 { UNSAID } else { typeAt(w, at) }
+}
+
+// ── literals ────────────────────────────────────────────────────────────────
+
+// The type of the literal that `node` is, or -1.
+export function writtenType(w: Walk, node: i32): i32 {
+  const v = literalAt(w, node)
+  if v == null { return -1 }
+  const t = literalOf(w.ts, v)
+  const lit = t >= 0 && typeNode(w.ts, t).form != "numeral"
+  return if lit { t } else { -1 }
+}
+
+// The value of `node` where it is a literal or the name of one, or null.
+function literalAt(w: Walk, node: i32): Value | null {
+  const n = nodeAt(node)
+  if n is Paren { return literalAt(w, n.parInner) }
+  if n is StrLit { return literalText(n.strText) }
+  if n is NumLit { return constant(literalTree(n.numText)) }
+  if n is BoolLit { return plain(BOOL, imm(BOOL, n.boolVal)) }
+  if n is Unary && n.unOp == "-" {
+    const v = literalAt(w, n.unArg)
+    const t = if v == null { null } else { v.tree }
+    return if t == null { null } else { constant(opTree("neg", [t])) }
+  }
+  if n is CharLit { return w.run.expr(w, node, -1) }
+  return if n is Ident { constantNamed(w, n.identName) } else { null }
+}
+
+export function constantNamed(w: Walk, name: string): Value | null {
+  const b = bindingOf(w, name)
+  if b != null { return if b.tree == null { null } else { constant(b.tree) } }
+  const k = answerOf(w, w.m, name).known
+  return if k == null { null } else { valueOf(k) }
+}
+
+// `v` as a value of the one type that all the literals of its type are of, where it is one of several.
+export function based(w: Walk, v: Value): Value {
+  if typeNode(w.ts, v.ty).form == "prim" || !isSeveral(w.ts, v.ty) { return v }
+  const b = baseIn(w.ts, v.ty)
+  if b != NEVER { v.ty = b }
+  return v
+}
+
+// The type that every member of `t` is a literal of, or `NEVER`.
+function baseIn(ts: Types, t: i32): i32 {
+  let all = NEVER
+  for m in shapeMembers(ts, shapeOf(ts, t)) {
+    const b = literalBase(ts, m)
+    if typeNode(ts, b).form != "prim" || all != NEVER && b != all { return NEVER }
+    all = b
+  }
+  return all
+}
+
+// ── `==` ────────────────────────────────────────────────────────────────────
+
+// Whether `l`, the value of `lAt`, equals `r`, the value of `rAt`, where one is of several types or of literals;
+// null where neither is. `same` compares two values of one type each.
+export function equalSeveral(
+  w: Walk,
+  l: Value,
+  r: Value,
+  lAt: i32,
+  rAt: i32,
+  node: i32,
+  op: string,
+  same: (l: Value, r: Value) => Value,
+): Value | null {
+  if !isSeveral(w.ts, l.ty) && !isSeveral(w.ts, r.ty) { return null }
+  const x = literalOf(w.ts, l)
+  const y = literalOf(w.ts, r)
+  const a = if x < 0 { l.ty } else { x }
+  const b = if y < 0 { r.ty } else { y }
+  if !overlap(w.ts, a, b) {
+    const c = declaredAt(w, lAt)
+    const d = declaredAt(w, rAt)
+    if c != UNSAID
+      && d != UNSAID
+      && !overlap(w.ts, if c < 0 { a } else { c }, if d < 0 { b } else { d }) {
+      fault(w, node, { q: "disjoint", left: a, right: b, op })
+      return noValue()
+    }
+    return plain(BOOL, imm(BOOL, 0))
+  }
+  if y >= 0 && x < 0 && typeNode(w.ts, y).form != "numeral" { return plain(BOOL, testOf(w, lasting(w, l.op), l.ty, y)) }
+  if x >= 0 && y < 0 && typeNode(w.ts, x).form != "numeral" { return plain(BOOL, testOf(w, lasting(w, r.op), r.ty, x)) }
+  return pair(w, l, r, same)
+}
+
+// Whether a value may be both an `a` and a `b`, by their members' kinds.
+function overlap(ts: Types, a: i32, b: i32): boolean {
+  for x in membersOf(ts, a) {
+    const p = shapeOf(ts, x)
+    for y in membersOf(ts, b) {
+      const q = shapeOf(ts, y)
+      if p == q || literalBase(ts, p) == q || literalBase(ts, q) == p { return true }
+      const n = typeNode(ts, p).form
+      const m = typeNode(ts, q).form
+      if n == "numeral" || m == "numeral" { return split(ts, if n == "numeral" { b } else { a }, if n == "numeral" { a } else { b }).yes != NEVER || true }
+      if n == m && n != "prim" && n != "strLit" && n != "intLit" && n != "boolLit" { return true }
+    }
+  }
+  return false
+}
+
+// Whether `l` equals `r`, each member of the one beside each of the other.
+function pair(
+  w: Walk,
+  l: Value,
+  r: Value,
+  same: (l: Value, r: Value) => Value,
+): Value {
+  const many = (v: Value) => isBox(w.ts, v.ty) || mayBeNull(w.ts, v.ty)
+  if many(l) || many(r) {
+    const out = joinVar(w.b, BOOL)
+    const x = if many(l) { l } else { r }
+    const y = plain(if many(l) { r.ty } else { l.ty }, lasting(w, if many(l) { r.op } else { l.op }))
+    y.tree = if many(l) { r.tree } else { l.tree }
+    eachWay(w, x, out, (k) => assign(w.b, out, pair(w, k, y, same).op))
+    return plain(BOOL, ovOf(out))
+  }
+  const a = based(w, l)
+  const b = based(w, r)
+  const p = shapeOf(w.ts, a.ty)
+  const q = shapeOf(w.ts, b.ty)
+  if p == NULL && q == NULL { return plain(BOOL, imm(BOOL, 1)) }
+  const alone = typeNode(w.ts, p).form == "prim" || typeNode(w.ts, q).form == "prim"
+  if alone && p != q && a.tree == null && b.tree == null { return plain(BOOL, imm(BOOL, 0)) }
+  return same(a, b)
+}

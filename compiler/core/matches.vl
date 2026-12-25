@@ -1,0 +1,329 @@
+// `match`: the arms in order, each on what the arms before it left of the value.
+
+import { Block, Ident, IsExpr, MatchExpr, NumLit, StrLit, nodeAt } from "../ast"
+import { concat } from "std:array"
+import { Opnd } from "../ir"
+import { assign, imm, joinVar, let_ } from "./code"
+import { split } from "./joins"
+import { forget, know, knownOf, readKnown, showSplit } from "./nulls"
+import { unionOf } from "./shapes"
+import { BOOL, NEVER } from "./table"
+import {
+  UNSAID,
+  constantNamed,
+  declaredAt,
+  testOf,
+  writtenOf,
+  writtenType,
+} from "./tests"
+import { answerOf, typeAt } from "./tops"
+import { literalOf } from "./unions"
+import {
+  Binding,
+  Fact,
+  Unset,
+  Value,
+  Walk,
+  binding,
+  bindingOf,
+  bringIn,
+  fault,
+  lasting,
+  noValue,
+  operand,
+  readOf,
+  scoped,
+} from "./values"
+
+// One arm of a value of several arms: its statements, still open for its value to be stored, and that value.
+export type Arm = {
+  body: i32[],
+  value: Value,
+  node: i32,
+  live: boolean,
+  unset: Unset,
+}
+
+// How the arms of a value are walked and meet, and those of a statement, as `exprs.vl` and `stmts.vl` do it.
+export type ValueArms = {
+  of: (w: Walk, node: i32, want: i32) => Arm,
+  given: (w: Walk, node: i32, give: () => Value) => Arm,
+  choice: (w: Walk, c: Opnd, a: Arm, b: Arm, node: i32, want: i32, outer: i32[]) => Value,
+}
+
+export type StatementArms = (
+  w: Walk,
+  c: Opnd,
+  yes: Fact[],
+  no: Fact[],
+  then: () => void,
+  other: () => void,
+) => void
+
+// What a `match` tests: the variable that holds it, and what the arms so far left.
+type Subject = { b: Binding, left: i32, declared: i32 }
+
+// `match` as a value.
+export function matchValue(
+  w: Walk,
+  n: MatchExpr,
+  node: i32,
+  want: i32,
+  how: ValueArms,
+): Value {
+  let v = noValue()
+  over(w, n, (s) => { v = armsFrom(w, n, 0, s, node, want, how) })
+  return v
+}
+
+// `match` as a statement.
+export function matchStatement(
+  w: Walk,
+  n: MatchExpr,
+  node: i32,
+  arms: StatementArms,
+) {
+  over(w, n, (s) => { runFrom(w, n, 0, s, node, arms) })
+}
+
+// Runs `build` with what `n` tests in a variable. An arm that names it, and what the arm takes of its fields,
+// read that variable.
+function over(w: Walk, n: MatchExpr, build: (s: Subject) => void) {
+  const at = nodeAt(n.matchScrut)
+  const own = if at is Ident { bindingOf(w, at.identName) } else { null }
+  if own != null && own.tree == null && own.ty != NEVER && (own.cell == "" || own.fixed) {
+    const known = knownOf(w, own)
+    const d = writtenOf(w, own)
+    build({ b: own, left: if known < 0 { own.ty } else { known }, declared: d })
+    return
+  }
+  const v = w.run.expr(w, n.matchScrut, -1)
+  if v.ty == NEVER { return }
+  scoped(w, () => {
+    const slot = joinVar(w.b, v.ty)
+    assign(w.b, slot, operand(w, v, n.matchScrut))
+    const b = binding("match", n.matchScrut, v.ty, slot, true, -1)
+    bringIn(w, b)
+    w.matched.push({ node: n.matchScrut, b })
+    build({ b, left: v.ty, declared: if declaredAt(w, n.matchScrut) == -1 { v.ty } else { UNSAID } })
+    w.matched.pop()
+  })
+}
+
+// What the patterns of an arm ask together: whether one holds, the type of the value where one does, and where none.
+type Asked = { is_: Opnd, yes: i32, no: i32, shown: Fact[], after: Fact[] }
+
+function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
+  let is_: Opnd = imm(BOOL, 0)
+  let left = s.left
+  const yes: i32[] = []
+  // What the patterns show of the record that the value is a field of.
+  const mark = w.known.length
+  let shown: Fact[] = []
+  let after: Fact[] = []
+  for j in n.matchArmStart[k] until n.matchArmStart[k] + n.matchArmCount[k] {
+    const p = n.matchPats[j]
+    const x = patternType(w, p, s)
+    if x == NEVER || left == NEVER { continue }
+    if x == ANY {
+      yes.push(left)
+      left = NEVER
+      is_ = imm(BOOL, 1)
+      continue
+    }
+    const parts = split(w.ts, left, x)
+    if parts.yes == NEVER { continue }
+    if parts.no == NEVER {
+      is_ = imm(BOOL, 1)
+    } else {
+      const v = readAt(w, s.b, left, p)
+      const t = testOf(w, lasting(w, v.op), left, x)
+      is_ = if yes.length == 0 { t } else { let_(w.b, BOOL, { poOp: "or", poArgs: [is_, t] }) }
+    }
+    yes.push(parts.yes)
+    left = parts.no
+    const at: Fact[] = []
+    showSplit(w, n.matchScrut, x, true, at)
+    after = []
+    showSplit(w, n.matchScrut, x, false, after)
+    shown = if yes.length == 1 { at } else { eitherFact(w, shown, at) }
+    know(w, after)
+  }
+  forget(w, mark)
+  return { is_, yes: if yes.length == 0 { NEVER } else { unionOf(w.ts, yes) }, no: left, shown, after }
+}
+
+// What is known where either `a` or `b` is, each what one test shows of the same record.
+function eitherFact(w: Walk, a: Fact[], b: Fact[]): Fact[] {
+  if a.length == 0 || b.length == 0 { return [] }
+  return [{ slot: a[0].slot, ty: unionOf(w.ts, [a[0].ty, b[0].ty]), writes: a[0].writes }]
+}
+
+function readAt(w: Walk, b: Binding, ty: i32, node: i32): Value {
+  return if ty == b.ty { readOf(w, b, node) } else { readKnown(w, b, ty, node) }
+}
+
+// The type of `_`, which every value has.
+const ANY = -3
+
+// The type whose values pattern `p` takes, `ANY`, or `NEVER` after a fault.
+function patternType(w: Walk, p: i32, s: Subject): i32 {
+  const n = nodeAt(p)
+  if n is Ident && n.identName == "_" { return ANY }
+  let x = NEVER
+  let label = ""
+  if n is IsExpr {
+    label = n.isVariant
+    const c = if isTypeName(w, n.isVariant) { null } else { constantNamed(w, n.isVariant) }
+    x = if c == null { typeAt(w, p) } else { literalOf(w.ts, c) }
+  } else {
+    x = writtenType(w, p)
+    if n is StrLit { label = n.strText }
+    if n is NumLit { label = n.numText }
+  }
+  if x < 0 || x == NEVER {
+    if n is IsExpr { return NEVER }
+    fault(w, p, { q: "unbuilt", name: "this pattern" })
+    return NEVER
+  }
+  const from = if s.declared < 0 { s.left } else { s.declared }
+  if s.declared != UNSAID && split(w.ts, from, x).yes == NEVER {
+    fault(w, p, { q: "never matches", on: from, name: label })
+    return NEVER
+  }
+  return x
+}
+
+// Whether `name` is a type here. A type hides no constant, as the two are never declared alike.
+function isTypeName(w: Walk, name: string): boolean {
+  return w.m.names.decls.has(name) || w.i.types.has(name) || bindingOf(w, name) == null && answerOf(w, w.m, name).means == "absent"
+}
+
+// The faults of a `match` whose arms leave values of type `left`.
+function uncovered(w: Walk, left: i32, node: i32) {
+  fault(w, node, { q: "uncovered", on: left })
+}
+
+// The value of the arms from the `k`th on.
+function armsFrom(
+  w: Walk,
+  n: MatchExpr,
+  k: i32,
+  s: Subject,
+  node: i32,
+  want: i32,
+  how: ValueArms,
+): Value {
+  if k == n.matchBodies.length {
+    uncovered(w, s.left, node)
+    return noValue()
+  }
+  const a = askArm(w, n, k, s)
+  if a.yes == NEVER {
+    if a.no == NEVER { return noValue() }
+    return armsFrom(w, n, k + 1, s, node, want, how)
+  }
+  const unset = w.unset
+  if a.no == NEVER {
+    // The arms after it take nothing.
+    const only = bodyValue(w, n, k, s, a, want, how)
+    checkRest(w, n, k + 1, s)
+    for x in only.body { w.b.at.push(x) }
+    w.unset = only.unset
+    w.live = w.live && only.live
+    return only.value
+  }
+  const is_ = lasting(w, a.is_)
+  const outer = w.b.at
+  const x = bodyValue(w, n, k, s, a, want, how)
+  w.unset = unset
+  const mark = w.known.length
+  know(w, factsOf(s, a.no, a.after))
+  const y = how.given(
+    w,
+    node,
+    () => armsFrom(w, n, k + 1, { b: s.b, left: a.no, declared: s.declared }, node, want, how),
+  )
+  forget(w, mark)
+  return how.choice(w, is_, x, y, node, want, outer)
+}
+
+// Reports what is wrong with the patterns from the `k`th arm on, which no value reaches.
+function checkRest(w: Walk, n: MatchExpr, k: i32, s: Subject) {
+  for j in k until n.matchBodies.length {
+    for i in n.matchArmStart[j] until n.matchArmStart[j] + n.matchArmCount[j] {
+      patternType(w, n.matchPats[i], s)
+    }
+  }
+}
+
+function bodyValue(
+  w: Walk,
+  n: MatchExpr,
+  k: i32,
+  s: Subject,
+  a: Asked,
+  want: i32,
+  how: ValueArms,
+): Arm {
+  const mark = w.known.length
+  know(w, factsOf(s, a.yes, a.shown))
+  const binds = n.matchBinds[n.matchArmStart[k]]
+  // The names that the pattern takes of the value's fields stand around the body.
+  const outer = w.b.at
+  w.b.at = []
+  let arm: Arm = { body: [], value: noValue(), node: n.matchBodies[k], live: false, unset: [] }
+  scoped(w, () => {
+    if binds >= 0 { bindFields(w, binds) }
+    const taken = w.b.at
+    arm = how.of(w, n.matchBodies[k], want)
+    arm.body = taken.concat(arm.body)
+  })
+  w.b.at = outer
+  forget(w, mark)
+  return arm
+}
+
+// The value is a `ty`, and what that says of the record it is a field of.
+function factsOf(s: Subject, ty: i32, more: Fact[]): Fact[] {
+  const own: Fact = { slot: s.b.slot, ty, writes: s.b.writes }
+  return if more.length > 0 && more[0].slot != own.slot { [own, more[0]] } else { [own] }
+}
+
+function bindFields(w: Walk, binds: i32) {
+  const b = nodeAt(binds)
+  if b is Block {
+    for d in b.blkStmts { w.run.statement(w, d) }
+  }
+}
+
+// Runs the arms from the `k`th on.
+function runFrom(
+  w: Walk,
+  n: MatchExpr,
+  k: i32,
+  s: Subject,
+  node: i32,
+  arms: StatementArms,
+) {
+  if k == n.matchBodies.length { return uncovered(w, s.left, node) }
+  const a = askArm(w, n, k, s)
+  if a.yes == NEVER {
+    if a.no != NEVER { runFrom(w, n, k + 1, s, node, arms) }
+    return
+  }
+  const run = () => {
+    const binds = n.matchBinds[n.matchArmStart[k]]
+    if binds >= 0 { bindFields(w, binds) }
+    w.run.statement(w, n.matchBodies[k])
+  }
+  if a.no == NEVER { checkRest(w, n, k + 1, s) }
+  arms(
+    w,
+    a.is_,
+    factsOf(s, a.yes, a.shown),
+    factsOf(s, a.no, a.after),
+    () => { scoped(w, run) },
+    () => { runFrom(w, n, k + 1, { b: s.b, left: a.no, declared: s.declared }, node, arms) },
+  )
+}

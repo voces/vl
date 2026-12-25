@@ -7,10 +7,10 @@
 import { RepNode, RPrim } from "../rep_node"
 import { IrFn, OVar, Opnd, RRawOp, Rhs, SLet, irVarNew, oiOf, ovOf, sIf } from "../ir"
 import { refHeapOf, repMint, unitNew, unitType, unitTypeSet } from "../ir_unit"
-import { repStoreHeap } from "../ir_rep_store"
+import { repStoreHeap, repStoreUnder } from "../ir_rep_store"
 import { putSleb, putUleb } from "../wasm_names"
 import { Code } from "./code"
-import { constAt, literalTree } from "./consts"
+import { Tree, constAt, literalTree, opTree } from "./consts"
 import { Ask, Look, PartAsk, isPlainLook } from "./looks"
 import { Making, let_, param, raw, stmt } from "./parts"
 import { Steps, addBefore, keptBefore } from "./retag"
@@ -26,6 +26,11 @@ export type BoxHeaps = { any: i32, i32: i32, i64: i32, f32: i32, f64: i32, ref: 
 // WebAssembly's type of every struct.
 export const STRUCT = -21
 
+// What the heap types are called.
+export function boxNames(): string[] {
+  return ["box", "box i32", "box i64", "box f32", "box f64", "box reference"]
+}
+
 export function boxHeaps(): BoxHeaps {
   const any = unitType("box")
   unitTypeSet(any, [0x50, 0, 0x5f, 1, 0x7f, 0])
@@ -37,6 +42,7 @@ export function boxHeaps(): BoxHeaps {
     for b in value { entry.push(b) }
     entry.push(0)
     unitTypeSet(heap, entry)
+    repStoreUnder(heap, any)
     return heap
   }
   const struct: u8[] = [0x63]
@@ -89,7 +95,7 @@ export function addBoxes(b: Boxing, s: Steps, c: Code) {
     f.irNodes[id] = {
       lDst: n.lDst,
       lRhs: match r.rwHeap {
-        BOX_PUT => putIn(b, w, o, r.rwImm)
+        BOX_PUT => putIn(b, o, r.rwImm)
         BOX_TAKE => takenOut(b, w, o, b.storage(r.rwImm), to)
         BOX_IS => isTag(b, tagOf(b, w, o), r.rwImm)
         _ => looked(b, f, w, o, { t: typeOf(c, o), x: r.rwImm })
@@ -136,20 +142,16 @@ function heapFor(b: Boxing, n: RepNode): i32 {
 }
 
 // `o` in a new box, as the member written at layout `at`.
-function putIn(b: Boxing, w: Writer, o: Opnd, at: i32): Rhs {
+function putIn(b: Boxing, o: Opnd, at: i32): Rhs {
   const n = repAt(b.ls, b.storage(at))
   const heap = heapFor(b, n)
   const tag = oiOf(b.repOf(I32), b.tag(at))
-  const x = w.let_(
-    asRef(heap),
-    {
-      rwOp: "struct.new",
-      rwHeap: heap,
-      rwArgs: if heap == b.heaps().any { [tag] } else { [tag, o] },
-      rwImm: 0,
-    },
-  )
-  return { dvV: x, dvOp: "retag" }
+  return {
+    rwOp: "struct.new",
+    rwHeap: heap,
+    rwArgs: if heap == b.heaps().any { [tag] } else { [tag, o] },
+    rwImm: 0,
+  }
 }
 
 // The value of box `o`, stored at `r`, for a place of rep `to`.
@@ -216,8 +218,12 @@ function isLiteral(b: Boxing, x: Opnd, lit: i32, t: i32): Rhs {
     const text: Opnd = { osAt: -1, osRep: b.repOf(STR), osText: n.name }
     return { soOp: "eq", soArgs: [x, text], soAt: -1, soHoles: [], soGrow: null }
   }
-  const bits = if n.form == "boolLit" { if n.name == "true" { 1 as i64 } else { 0 } } else { constAt(literalTree(n.name), t).bits }
+  const bits = if n.form == "boolLit" { if n.name == "true" { 1 as i64 } else { 0 } } else { constAt(wholeTree(n.name), t).bits }
   return { poOp: "eq", poArgs: [x, oiOf(b.repOf(t), bits)] }
+}
+
+function wholeTree(text: string): Tree {
+  return if text.startsWith("-") { opTree("neg", [literalTree(text.slice(1, text.length))]) } else { literalTree(text) }
 }
 
 // The function `name` that answers `l` about a value of type `t`.

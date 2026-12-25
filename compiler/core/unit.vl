@@ -12,6 +12,7 @@ import {
   OVar,
   Opnd,
   RCall,
+  RDeliver,
   RGetField,
   RGlobalGet,
   RListCut,
@@ -81,9 +82,23 @@ import {
   unitLinkRuntime,
   unitLinkType,
 } from "../ir_unit_store"
-import { RBox, RLayouts, RList, RMap, RPrim, RRecord, RepNode } from "../rep_node"
+import {
+  RBox,
+  RLayouts,
+  RList,
+  RMap,
+  RNullable,
+  RPrim,
+  RRecord,
+  RepNode,
+} from "../rep_node"
 import { eqRepElem } from "../ir_eq"
-import { repMapSlot, repStoreHeap, repStoreNote } from "../ir_rep_store"
+import {
+  repMapSlot,
+  repStoreBack,
+  repStoreHeap,
+  repStoreNote,
+} from "../ir_rep_store"
 import { unitMap, unitMapType } from "../ir_unit_map"
 import { putSleb, putUleb } from "../wasm_names"
 import { join as joinText } from "std:str"
@@ -91,7 +106,7 @@ import { indexOf, mapIndexed, some } from "std:array"
 import { atRep, newSteps, placeSteps } from "./retag"
 import { PartOp, Way, partFunction } from "./parts"
 import { ownOf } from "./fits"
-import { BoxHeaps, Boxing, STRUCT, addBoxes, boxHeaps, lookFunction, typeOf } from "./boxes"
+import { BoxHeaps, Boxing, STRUCT, addBoxes, boxHeaps, boxNames, lookFunction, typeOf } from "./boxes"
 import { Ask, Look, askKey, asksIn, isPlainLook, lookOf, lookText } from "./looks"
 import { BOX_LOOK } from "./unions"
 import { addReads } from "./map_steps"
@@ -108,6 +123,8 @@ import {
   I64,
   NEVER,
   NOTHING,
+  NULL,
+  STR,
   TypeNode,
   Types,
   VOID,
@@ -154,8 +171,13 @@ type Build = {
   names: string[],
   // What the walk writes and this file does not map, or "".
   missing: string,
+  // By the rep of a value that may be null: the heap type of the object a number or a boolean is in,
+  // or -1 for a reference, which is null itself.
+  nullable: {[i32]: i32},
   // The reps of slots that hold records of several layouts.
   several: {[i32]: boolean},
+  // The reps whose values are on any struct type.
+  structs: {[i32]: boolean},
   // By rep: the reps of a list's elements or a record's fields.
   kids: {[i32]: i32[]},
   // What is still to be written of the types made so far, and the maps among them, each with the lists
@@ -169,6 +191,8 @@ type Build = {
   // The functions that read or write a part of one of those, in the order they are met.
   parts: {[string]: Part},
   // The heap types of boxes, once there is one, and the number of each member by its layout.
+  // Whether the function being written names a box's heap type.
+  boxed: boolean,
   boxes: BoxHeaps | null,
   tags: {[i32]: i32},
   members: {[i32]: string},
@@ -307,6 +331,8 @@ export function buildProgram(
     globals,
     names,
     missing: "",
+    nullable: Map(),
+    structs: Map(),
     several: Map(),
     kids: Map(),
     later: [],
@@ -315,6 +341,7 @@ export function buildProgram(
     keyLists: Map(),
     deletes,
     parts,
+    boxed: false,
     boxes: null,
     tags: Map(),
     members: Map(),
@@ -328,6 +355,7 @@ export function buildProgram(
   const add = (key: string, own: Code | null, make: () => IrFn): string => {
     p.uses = Map()
     p.kin = Map()
+    p.boxed = false
     p.places = ""
     const ir = make()
     const digest = (if own == null { key } else { digestOf(ts, k, key, own) }) + p.places
@@ -345,7 +373,9 @@ export function buildProgram(
   for key, a in asks {
     const why = add(key, null, () => {
       const l = lookAt(p, a)
-      return lookFunction(boxing(p), key, a.t, l)
+      const f = lookFunction(boxing(p), key, a.t, l)
+      for v in f.irVars { p.kin[v.vRep] = true }
+      return f
     })
     if why != "" { return { why, bytes: [] } }
   }
@@ -434,6 +464,13 @@ function made(p: Build, r: i32, n: RepNode): i32 {
   if n is RLayouts { return mintedLayouts(p, r, n) }
   if n is RMap { return mintedMap(p, r) }
   if n is RBox { return mintedBox(p, r, n) }
+  if n is RNullable { return mintedNullable(p, r, n) }
+  if n is RPrim && n.rpK == "null" {
+    // Null alone is a number that nothing reads.
+    const zero = minted(p, storageOf(p.ts, p.layouts, I32))
+    p.minted[r] = zero
+    return zero
+  }
   const own = repMint(n)
   p.minted[r] = own
   if n is RPrim && n.rpK == "str" {
@@ -564,12 +601,12 @@ function mintedMap(p: Build, r: i32): i32 {
   return at
 }
 
-// How a value of rep `r` is kept in a field. Only a variable and a place in a list
-// that nothing is in yet are null.
+// How a value of rep `r` is kept in a field. Only a variable, a place in a list that nothing is in
+// yet and a value that may be null are null.
 function given(p: Build, r: i32): u8[] {
   const out: u8[] = []
   pushAll(out, p.wasm[r] ?? [])
-  if out.length > 1 { out[0] = 0x64 }
+  if out.length > 1 && !p.nullable.has(r) { out[0] = 0x64 }
   return out
 }
 
@@ -584,6 +621,7 @@ function mintedBox(p: Build, r: i32, n: RBox): i32 {
 function boxesOf(p: Build): BoxHeaps {
   const h = p.boxes ?? boxHeaps()
   p.boxes = h
+  p.boxed = true
   return h
 }
 
@@ -663,6 +701,89 @@ function asksOf(
   }
   return out
 }
+// What tells the object a number is in from a record of one field.
+const BOX_KEY = -7
+
+// A value that may be null. A reference is null itself; a number or a boolean is in an object of its
+// own, and the reference to that is.
+function mintedNullable(p: Build, r: i32, n: RNullable): i32 {
+  const inner = minted(p, n.rnInner)
+  const bytes = p.wasm[inner] ?? []
+  if bytes.length > 1 {
+    const own = repMint({ rnInner: inner, rnDisc: 1 })
+    p.minted[r] = own
+    repStoreNote(own, repStoreHeap(inner), repStoreBack(inner))
+    p.wasm[own] = bytes
+    p.nullable[own] = -1
+    const heap = p.heaps[inner]
+    const shared = p.runtime[inner]
+    const e = repAt(p.layouts, n.rnInner)
+    if e is RPrim && e.rpK == "str" { p.runtime[own] = "string" }
+    if heap != null { p.heaps[own] = heap }
+    if shared != null { p.runtime[own] = shared }
+    if p.several.has(inner) { p.structs[own] = true }
+    const kids = p.kids[inner]
+    if kids != null { p.kids[own] = kids }
+    return own
+  }
+  const key = "null or " + typeKey(p.ts, repType(p.layouts, n.rnInner))
+  const heap = unitType(key)
+  const box = repReserve()
+  repStoreNote(box, heap, -1)
+  p.later.push({ heap, parts: [inner], isArray: false })
+  const node: RepNode = {
+    rrFields: [inner],
+    rrVariant: false,
+    rrHeapKey: BOX_KEY,
+  }
+  const own = repMint(
+    {
+      rnInner: if repSet(box, node) { box } else { repMint(node) },
+      rnDisc: 1,
+    },
+  )
+  p.minted[r] = own
+  repStoreNote(own, heap, -1)
+  p.wasm[own] = refTo(heap)
+  p.heaps[own] = key
+  p.nullable[own] = heap
+  return own
+}
+
+// `o` at type `to`, which is its own type with or without null: the same value as its new place
+// stores it.
+function restored(p: Build, c: Code, o: Opnd, to: i32): Rhs {
+  const from = match o {
+    OVar => c.vars[o.ov].ty
+    OImm => o.oiRep
+    OStr => STR
+  }
+  const a = repOf(p, from)
+  const b = repOf(p, to)
+  const x = opndOf(p, o)
+  const box = p.nullable[b] ?? -1
+  const boxed = p.nullable[a] ?? -1
+  if a == b { return { dvV: x, dvOp: "retag" } }
+  if shapeOf(p.ts, from) == NULL {
+    return { rwOp: "ref.null", rwHeap: repStoreHeap(b), rwArgs: [], rwImm: 0 }
+  }
+  if box >= 0 {
+    return { rwOp: "struct.new", rwHeap: box, rwArgs: [x], rwImm: 0 }
+  }
+  if boxed >= 0 {
+    return { rwOp: "struct.get", rwHeap: boxed, rwArgs: [x], rwImm: 0 }
+  }
+  if p.nullable.has(a) && !p.nullable.has(b) {
+    return {
+      rwOp: "ref.as_non_null",
+      rwHeap: repStoreHeap(b),
+      rwArgs: [x],
+      rwImm: 0,
+    }
+  }
+  return { dvV: x, dvOp: "retag" }
+}
+
 
 function mintedLayouts(p: Build, r: i32, n: RLayouts): i32 {
   const own = opened(p, r, STRUCT, -1)
@@ -833,7 +954,7 @@ function needsOf(
     unRet: ir.irRetRep,
     unStorage: storage,
     unGlobals: globals.map((g) => ({ usType: g.key, usRep: repOf(p, g.ty) })),
-    unTypes: [],
+    unTypes: if p.boxed { boxNames() } else { [] },
     unCallees: ir.irSigFn.mapIndexed(
       (at, k) => ({
         ulName: p.names[at],
@@ -1060,6 +1181,9 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
         const none: Rhs = { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }
         return { lDst: n.lDst, lRhs: none }
       }
+      if r is RDeliver && r.dvOp == "retag" {
+        return { lDst: n.lDst, lRhs: restored(p, c, r.dvV, c.vars[n.lDst].ty) }
+      }
       return { lDst: n.lDst, lRhs: rhsOf(p, f, c, n.lRhs) }
     }
     SEffect => {
@@ -1243,13 +1367,13 @@ function putType(p: Build, l: UnitLink, out: u8[], t: i32) {
     pushAll(out, p.wasm[r] ?? [])
     return
   }
-  out.push(0x64)
+  out.push(if p.nullable.has(r) { 0x63 } else { 0x64 })
   const own = p.heaps[r]
   const shared = p.runtime[r]
   if own != null { putSleb(out, unitLinkType(l, own)) }
   else if shared != null { putSleb(out, unitLinkRuntime(l, shared)) }
   else if n is RPrim { putSleb(out, unitLinkRuntime(l, "string")) }
-  else if n is RLayouts { putSleb(out, STRUCT) }
+  else if n is RLayouts || p.structs.has(r) { putSleb(out, STRUCT) }
   else { p.missing = "a parameter or a result of this type" }
 }
 
