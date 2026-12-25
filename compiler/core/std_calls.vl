@@ -1,0 +1,68 @@
+// What the language itself takes from std: the text of a number in a string's hole.
+
+import { Opnd } from "../ir"
+import { call, let_, uses } from "./code"
+import { Instance, instanceOf, noteAsk } from "./record"
+import { shapeOf } from "./shapes"
+import { settle } from "./solve"
+import { rendered, wholeHole } from "./strings"
+import { F32, F64, I32, I64, STR } from "./table"
+import { answerOf } from "./tops"
+import { Value, Walk, event, noValue, operand, plain, unbuilt } from "./values"
+
+// The function that writes a whole number into a string being joined, which the lowering calls.
+export const INTO_TEXT = "std:fmt#toStringI64Into("
+
+// Function `name` of module `key` of std, whose types are all written, or null where the program
+// doesn't hold it.
+function stdFunction(
+  w: Walk,
+  key: string,
+  name: string,
+  node: i32,
+): Instance | null {
+  const m = w.run.modules[key]
+  const a = if m == null { null } else { answerOf(w, m, name) }
+  const s = if a == null { null } else { a.sig }
+  if a == null || s == null { return null }
+  const i = instanceOf(
+    w.ts,
+    w.run.all,
+    a.home,
+    a.name,
+    a.node,
+    s.params,
+    [],
+    s.result,
+    -1,
+    false,
+  )
+  noteAsk(w.i, "call", a.home.key, i.key, i)
+  if i.open { settle(w.run.solve, i, w.i, w.run.walk) }
+  event(w, "call", i.key, node)
+  return i
+}
+
+// The text of `v` in a string's hole.
+export function hole(w: Walk, v: Value, node: i32): Value {
+  const t = shapeOf(w.ts, v.ty)
+  const whole = t == I32 || t == I64
+  if !whole && t != F32 && t != F64 { return rendered(w, v, node) }
+  const name = if whole { "toStringI64Into" } else if t == F32 { "renderF32" } else { "renderF64" }
+  const i = stdFunction(w, "std:fmt", name, node)
+  if i == null { return unbuilt(w, node, "a number in a string") }
+  if i.faults.length > 0 { return noValue() }
+  const f = {
+    key: i.key,
+    host: false,
+    back: false,
+    params: i.params,
+    result: i.result,
+  }
+  if whole {
+    uses(w.b, f)
+    return wholeHole(w, v, node)
+  }
+  const o: Opnd = operand(w, v, node)
+  return plain(STR, let_(w.b, STR, call(w.b, f, [o])))
+}

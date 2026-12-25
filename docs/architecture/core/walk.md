@@ -16,9 +16,8 @@ refusals in the same order.
 
 1. `compiler/core/module.vl:walkProgram` takes the modules in order, each after those it imports. It
    walks a module's top level, every function a call asked for, and the module's functions whose types
-   are all written. A function that nothing in the program calls and whose types are not all written
-   is walked at each of a few types, and what is wrong at every one of them is reported, except that a
-   place for a record or a list refuses each of them.
+   are all written. A function that its own module never calls and whose types are not all written is
+   walked with nothing known (`UNKNOWN`) of those it leaves out.
 2. A call names an **instance**: a function at the types of its parameters
    (`compiler/core/record.vl:instanceOf`). Two calls at the same types share it,
    from whichever modules they come.
@@ -108,12 +107,48 @@ opens an `N` for a literal of a list, a map or a record.
 
 **Strings in loops.** A string that a loop indexes and does not write is read through a slice made
 before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
+**What std is written with.** `floor.vl:floorCall` builds the calls of `vl:intrinsics` that work on lists,
+strings and traps; `numbers.vl:numberOp` builds those on numbers from today's table of them. A name in
+neither is undeclared. A cast that can fail (`casts.vl:checked`) takes the nearest value that its
+type has and compares it with the number: where they differ, the program traps with the cast's place
+and the number as its reason. A whole number in a string is a hole of the join around it
+(`strings.vl:wholeHole`), which writes its digits in place with std's own function.
+
+**One name for several functions.** `overloads.vl:meaningsOf` lists what a name means in a module: its
+own functions and those it imports, whose first parameters are of kinds that share no value
+([M5.1](../../spec/modules.md#m5-1)). The parser names each of several in one module `name@Self`, and
+`Module.shared` lists them under the plain name. A name with both public and private ones is not
+built. A method call takes the one whose `self` takes the receiver. Next it asks the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the
+methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
+receiver to go by and is refused.
 
 **Refusals.** A fault is a question the program answers badly, at a place
 (`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
 name: a type, a count, a written name, another node. A step reports one with
 `compiler/core/values.vl:fault`, and `compiler/core/words.vl:words` alone makes the message. A new
 question is a name in its record's `q`, and `words.vl` doesn't compile until it has a sentence for it.
+
+**Two types without values.** `NEVER` is the type of what gives no value, a faulty expression too, and
+nothing after it is reported. `UNKNOWN` is the type of a value that nothing is known of: it fits every
+place, every operation on it gives another, and no fault rests on it. An instance walked with it is
+there for its faults, and no program holds its code.
+
+**Where a mistake is reported.** Each instance keeps its own faults and calls, and
+`compiler/core/place.vl:placeFaults` places them once every instance is settled:
+
+1. A fault is the function's own where its parameters are all written, where every instance that its
+   own module made has it and so does a walk at `UNKNOWN`, or where the question is about the text alone
+   (`isAlways`). No call of another module decides this.
+2. Any other comes from the types of a call. `climb` goes up from the instance to its callers, as long
+   as the caller's own open parameters decide the type, and reports the fault at the first call that
+   chose it, in whichever module. A call in `std` is not it: that goes on to the call that reached `std`.
+3. `blamed` finds the argument by walking the function again with half of its open parameters at
+   `UNKNOWN`. These walks have a budget, the number of instances and 64 more. Past it the call is
+   reported and not the argument.
+4. One argument gets one error, which counts the other lines it breaks (`merged`).
+
+A fault that finds no call is reported in the function, so a program with one is always refused. The
+walks at `UNKNOWN` that placing asks for are forgotten after it, so no build takes one from another.
 
 ## Taking a module from the build before
 
@@ -199,10 +234,24 @@ token once more, as each instance that a call made of it, with a listener (`comp
 - **A type parameter keeps its name** in the function that has it: the copy is walked with a name for each
   type that the call gives. The call shows what they stand for.
 - **More than one instance.** A parameter with no type shows the union of what the calls give it, and a
-  call shows the instance it runs. In a function that nothing calls, a type is shown only where the walks
-  at every guess agree.
+  call shows the instance it runs. In a function that nothing calls, a type is shown only where it
+  doesn't rest on what no call says.
 - **Names that no walk meets.** What a function's first line or an import names is answered at its
   declaration, and a type's name from the declarations of its module, with the fields as they are written.
+
+**What it offers while a name is typed** (`compiler/core/offers.vl`). The text holds some name at the
+place, the part already typed or one that the editor puts there.
+
+- **`membersAt`, after a dot**: the fields and methods of what stands before it, then every function of the
+  program whose `self` takes that. In a function made at several types, only what each of them has.
+- **`namesAt`, elsewhere**: the variables that the walk could read there (`hearNear` notes them when the walk
+  comes to the name), then the top-level names of the module and its imports.
+- **A statement that is being typed is walked alone.** `takeEdit` puts it in the place of the checked one,
+  in a copy of the module. A function is walked at the types that its callers gave it, matched by
+  parameter name, and everything it calls answers from the check. A variable that no function read has
+  the type that a walk of the start gives it. So the cost is one walk of the statement, and once one of
+  the start, whatever the size of the module. What the walk adds to the program, such as instances
+  for new calls, is taken out again (`withoutTrace`).
 
 ## Keeping the code of a function
 
@@ -239,33 +288,36 @@ two kinds of number that count what one process has met: a body's, and the store
 
 ## How it is checked
 
-`tests/vl/core/walk.test.vl` compiles small programs and compares their output or their refusal, and
-the shape of a function's code where that is the point. `tests/vl/core/names.test.vl` holds the
-sentences for names. `tests/vl/core/reuse.test.vl` edits programs
-and compares each build that takes from the one before with a build from nothing: the bytes, the
-refusals and which modules were walked. `tests/vl/core/kept.test.vl` does the same for the functions that
-were generated. `tests/vl/core/optimized.test.vl` compiles for `-O`, and `scripts/both-cores.vl -- --opt`
-runs every program that is right once more, built with `-O`.
+`tests/vl/core/linked/` holds the tests that compile. `walk.vl` compiles small programs and compares
+their output or their refusal, and the shape of a function's code where that is the point. `names.vl`
+holds the sentences for names. `reuse.vl` edits programs and compares each build that takes from the
+one before with a build from nothing: the bytes, the refusals and which modules were walked. `kept.vl`
+does the same for the functions that were generated. `optimized.vl` compiles for `-O`, and
+`scripts/both-cores.vl -- --opt` runs every program that is right once more, built with `-O`.
 
 ## Gaps
 
-- A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias, and a
-  name kept for the compiler is not refused in a re-export.
+- A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
-- No unions or function values, and no casts that can fail. A
-  number in a string is refused.
+- No unions or function values, and no cast that gives `null`. A decimal number in a string is
+  refused, since std's function for its digits takes a union.
 - Operators declared for a nominal type, getters, `flat` types, `__callsite__`, a cast of a record to a
   nominal type and a value of one in a string are refused.
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
   not fixed by an argument of that type.
-- The body of a function with bounds is walked only where it is called, so a member that its bound does
-  not name is found only where the argument lacks it too.
+- A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A build is taken from only while the process lives: records have no file format.
 - The code store never forgets the texts it numbered: about two for each edit of a function.
-- Functions of one name that come from two modules, each for another kind of `self`, are refused.
+- A method that a bound asks for is the caller's, and the body finds it by name in its own module. A
+  call is refused as not built where the two differ (`generics.vl:hasToo`).
+- A receiver whose type is not written, or is a type parameter, has no named type, so no method of
+  that type's module is found through it.
+- `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
 - The places of a function taken from the build before are those of the text it was walked in.
-- `saidAt` knows nothing of the name after `typeof`, of a built-in function such as `print`, and of the
-  body of an uncalled function whose type parameter has a bound with a method.
+- `saidAt` knows nothing of the name after `typeof` and of a built-in function such as `print`.
+- In a statement that is being typed, a list that starts empty has the type its own text gives it: uses
+  in other functions don't count until the next check.
+- A type that a read takes out of a record or a list is shown by its fields, not by the name it was given.
 - A top level is walked as one function, so the first question there costs as much as all of its code.

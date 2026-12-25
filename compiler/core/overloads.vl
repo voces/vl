@@ -1,0 +1,124 @@
+// The functions that one name may mean in a method call: those of the module and of its imports whose
+// first parameters are of kinds with no value in common (M5.1), and those that come with the
+// receiver's type (E11.4).
+
+import { includes, some } from "std:array"
+import { lastIndexOf } from "std:str"
+import { kindOf, knownAs } from "./fits"
+import { Answer, Module, Signature, startOf } from "./record"
+import { membersOf, shapeOf } from "./shapes"
+import { BOOL, NEVER, STR, Types, intText, typeAt } from "./table"
+import { answerOf, passedOn, publicOf } from "./tops"
+import { Run, Walk, isNum, newWalk } from "./values"
+
+// Everything that `name` is at the top level of the module of `w`: what a plain call of it means, then
+// what only a method call reaches.
+export function meaningsOf(w: Walk, name: string): Answer[] {
+  return meaningsIn(w, w.m, name)
+}
+
+// The same at the top level of module `m`.
+export function meaningsIn(w: Walk, m: Module, name: string): Answer[] {
+  const own = answerOf(w, m, name)
+  const shared = m.shared[name]
+  if shared == null { return [own] }
+  const rest: Answer[] = []
+  for x in shared { rest.push(passedOn(w, m, name, x)) }
+  if own.means == "several" { return rest }
+  const out: Answer[] = [own]
+  for a in rest { out.push(a) }
+  return out
+}
+
+// The public functions of module `key` that `name` means there.
+export function publicsOf(w: Walk, key: string, name: string): Answer[] {
+  const a = publicOf(w, key, name)
+  if a == null { return [] }
+  if a.means != "several" { return [a] }
+  const out: Answer[] = []
+  for x in a.home.shared[a.name] ?? [] {
+    if x.key == a.home.key { out.push(answerOf(w, a.home, x.name)) }
+  }
+  return out
+}
+
+// What a receiver of type `t` brings for method `name` by the name of its type: the public functions of
+// the module that declares it.
+export function byTypeName(w: Walk, t: i32, name: string): Answer[] {
+  const n = typeAt(w.ts, knownAs(w.ts, t))
+  if n.form != "alias" && n.form != "new" { return [] }
+  const at = n.name.lastIndexOf("#")
+  if at < 0 { return [] }
+  const full = n.name.slice(0, at)
+  const edition = full.lastIndexOf("@")
+  const key = if w.run.modules.has(full) || edition < 0 { full } else { full.slice(0, edition) }
+  return if key == w.m.key { [] } else { publicsOf(w, key, name) }
+}
+
+// The module of std that every value of type `t` has its methods from, or "".
+export function homeOf(w: Walk, t: i32): string {
+  if shapeOf(w.ts, t) == STR { return "std:str" }
+  return if kindOf(w.ts, t).form == "list" { "std:array" } else { "" }
+}
+
+// The kinds of what the first parameter of `s` takes, "any" where it says none.
+function kindsOf(ts: Types, s: Signature): string[] {
+  if s.params.length == 0 { return ["none"] }
+  const h = s.holes
+  if s.params[0] < 0 || h != null && h.types.includes(s.params[0]) {
+    return ["any"]
+  }
+  return membersOf(ts, s.params[0]).map((m) => kindNamed(ts, m))
+}
+
+function kindNamed(ts: Types, m: i32): string {
+  const t = shapeOf(ts, m)
+  const n = kindOf(ts, m)
+  const name = typeAt(ts, knownAs(ts, m))
+  if name.form == "new" { return "type " + name.name }
+  if isNum(t) || n.form == "intLit" { return "number" }
+  if t == STR || n.form == "strLit" { return "string" }
+  if t == BOOL || n.form == "boolLit" { return "boolean" }
+  // Two declared records of one shape are one type (T10.1).
+  if n.form == "record" && name.form == "alias" {
+    return "record " + intText(t)
+  }
+  // Values of these are told apart by their form alone.
+  const apart = ["list", "map", "set", "func"]
+  return if apart.includes(n.form) { n.form } else { "any" }
+}
+
+function overlap(a: string[], b: string[]): boolean {
+  return a.includes("any") || b.includes("any") || a.some((k) => b.includes(k))
+}
+
+// Refuses each name of `m` that has two functions a value could reach both of.
+export function checkShared(
+  run: Run,
+  m: Module,
+  importOf: (local: string) => { node: i32, tok: i32 },
+) {
+  const w = newWalk(run, startOf(m))
+  for name, _x in m.shared {
+    // Two of `m` itself are the names' own fault (names.vl).
+    const owns: string[][] = []
+    const others: string[][] = []
+    let clash = false
+    for a in meaningsOf(w, name) {
+      const s = a.sig
+      // One that is not built says so itself.
+      if s == null || s.params.length > 0 && s.params[0] == NEVER { continue }
+      const own = kindsOf(run.ts, s)
+      const isOwn = a.home === m
+      const beside = if isOwn { others } else { others.concat(owns) }
+      if beside.some((k) => overlap(k, own)) { clash = true }
+      if isOwn { owns.push(own) } else { others.push(own) }
+    }
+    if !clash { continue }
+    // The last function of `m` itself is the one that is too many, or else the import.
+    let node = m.tops[name] ?? -1
+    for x in m.shared[name] ?? [] { node = m.tops[x.name] ?? node }
+    const at = if node < 0 { importOf(name) } else { { node, tok: -1 } }
+    m.faults.push({ asked: { q: "redeclared", name }, at })
+  }
+}

@@ -84,7 +84,7 @@ need not name. An arm site's frame has a type with no row, so its rep names it.
 - `tests/vl-opt/release_multivalue.test.vl` holds what the fixture programs print at `-O` and
   `-O3`, and how many allocations are left. The `start-closure` ones have a closure at top level,
   whose types each build of the start body mints again.
-- `tests/vl/ir_unit_plan.test.vl` runs random modules of units both ways, and one module for each way a
+- `tests/vl/ir_unit/plan.vl` runs random modules of units both ways, and one module for each way a
   program or a host can tell a record from a copy.
 - `tests/node/addr2line.ts` holds the line of a trap in a function that returns fields.
 

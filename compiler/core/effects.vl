@@ -170,6 +170,8 @@ export type Effects = {
   asked: {[string]: i32},
   names: string[],
   spilt: {[i32]: boolean},
+  // The functions that a host function may call back.
+  exports: Instance[],
 }
 
 // The variables asked about whose objects `e` itself, and not only what it calls, may change.
@@ -185,8 +187,12 @@ export function changedBy(fx: Effects, e: Effect): string[] {
   return out.keys()
 }
 
-export function newEffects(ts: Types, all: Instances): Effects {
-  return { ts, all, of: Map(), asked: Map(), names: [], spilt: Map() }
+export function newEffects(
+  ts: Types,
+  all: Instances,
+  exports: Instance[],
+): Effects {
+  return { ts, all, of: Map(), asked: Map(), names: [], spilt: Map(), exports }
 }
 
 // Asks about the variable `key` too. To come before the first function's effects.
@@ -576,14 +582,24 @@ function called(r: Reading, h: RCall, id: i32): Places {
     const prints = startsWith(f.key, "__print_")
     r.out.host = if prints { "print" } else { f.key }
     if !prints { r.out.stores = true }
-    // An export may do anything.
-    if f.back { r.out.any = true }
+    if f.back {
+      const any: Places = Map()
+      any[ELSEWHERE] = true
+      // What an export gives is the host's.
+      for x in r.fx.exports {
+        spill(r, does(r, x.key, x.params.map((_t) => any), id))
+      }
+    }
     return Map()
   }
-  const e = r.fx.of[f.key]
+  return does(r, f.key, h.caArgs.map((o) => at(r, o)), id)
+}
+
+// Notes what a run of function `key` over `args` does at statement `id`, and gives what it returns.
+function does(r: Reading, key: string, args: Places[], id: i32): Places {
+  const e = r.fx.of[key]
   // A callee that is not read yet: its caller is read again after it.
   if e == null { return Map() }
-  const args = h.caArgs.map((o) => at(r, o))
   const from = (ps: Places): Places => {
     const out: Places = Map()
     for p, _t in ps {
@@ -649,6 +665,19 @@ function instanceAt(fx: Effects, key: string): Instance | null {
   return if k == null { null } else { fx.all.list[k] }
 }
 
+// The functions that `code` calls, itself or through the host.
+function calleesOf(fx: Effects, code: Code): string[] {
+  const out: string[] = []
+  let back = false
+  for c in code.calls {
+    if !c.host { out.push(c.key) } else if c.back { back = true }
+  }
+  if back {
+    for x in fx.exports { out.push(x.key) }
+  }
+  return out
+}
+
 // Works out what the functions `keys` do, and all that they call, callees first.
 export function ensure(fx: Effects, keys: string[]) {
   const order: Instance[] = []
@@ -669,17 +698,15 @@ export function ensure(fx: Effects, keys: string[]) {
     if i == null { continue }
     todo.push(key)
     todo.push("")
-    for c in i.code.calls {
-      if !c.host { todo.push(c.key) }
-    }
+    for c in calleesOf(fx, i.code) { todo.push(c) }
   }
   // The callers among them of each: one is read again when a function that it calls turns out to
   // do more.
   const callers: {[string]: i32[]} = Map()
   for i, k in order {
-    for c in i.code.calls {
-      const had = callers[c.key]
-      if had == null { callers[c.key] = [k] } else { had.push(k) }
+    for c in calleesOf(fx, i.code) {
+      const had = callers[c]
+      if had == null { callers[c] = [k] } else { had.push(k) }
     }
   }
   const waits = order.map((_i) => true)

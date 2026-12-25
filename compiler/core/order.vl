@@ -23,6 +23,8 @@ import {
 import { Event, Instance, Module } from "./record"
 import { walkInstance } from "./stmts"
 import { Run } from "./values"
+import { Export } from "./exports"
+import { hostKey } from "./hosts"
 import { AskedEarly, Fault, Why, WhyKind, faultAt } from "./asked"
 
 // A variable that has no value where the start begins, and the event that declares it, in step `step`.
@@ -75,18 +77,24 @@ type Names = { reads: {[string]: boolean}, writes: {[string]: boolean} }
 // How many of the first steps change an object that they didn't make, write memory, and may do anything.
 type Sums = { objects: i32[], bytes: i32[], any: i32[] }
 
+// A variable of another module that has no value here, and its declaration where that gives it one when
+// its module runs, or -1.
+type Left = { key: string, node: i32 }
+
 // One order of the start and what is asked of it. `base` is the number of the first instance that may
 // use a variable that is late.
 type Asking = {
   run: Run,
-  // The variables of other modules that never get a value.
-  left: string[],
+  // The variables of other modules that have no value anywhere in the start.
+  left: Left[],
   start: Instance,
   base: i32,
   // The functions that the host may call back wherever it is called, and, where `ends`, once the start
   // has run.
   exports: i32[],
   ends: boolean,
+  // The variables that the host may assign wherever it is called.
+  open: {[string]: boolean},
   late: {[string]: Late},
   // The last event before which each function uses a variable that may have no value, or -1: of those
   // whose declaration gives them one, and of the others.
@@ -100,22 +108,25 @@ type Asking = {
 }
 
 // Puts the start of `m` in an order that it can run in, or says why there is none. `base` is the number
-// of the first instance of `m`, and `exports` are the functions that the host may call. `later` is null
-// for the module that has them. For one below, it has the starts that run after, whose variables have
+// of the first instance of `m`, and `exports` are the program's. `later` is null for the module that has them. For one below, it has the starts that run after, whose variables have
 // no value yet.
 export function orderStart(
   run: Run,
   m: Module,
   start: Instance,
   base: i32,
-  exports: Instance[],
+  exports: Export[],
   later: Instance[] | null,
 ): Fault | null {
   const seen: {[string]: boolean} = Map()
-  const left = leftBelow(run, m)
+  const left: Left[] = leftBelow(run, m).map((key) => ({ key, node: -1 }))
   for s in later ?? [] {
     for e in s.events {
-      if declares(e) { left.push(e.key) }
+      if declares(e) {
+        left.push(
+          { key: e.key, node: if e.does == "write" { e.node } else { -1 } },
+        )
+      }
     }
   }
   while true {
@@ -163,13 +174,22 @@ export function callsBack(run: Run): boolean {
 function asking(
   run: Run,
   start: Instance,
-  left: string[],
+  left: Left[],
   base: i32,
-  exports: Instance[],
+  exports: Export[],
   ends: boolean,
 ): Asking {
   const at: i32[] = []
-  for i in exports {
+  const codes: Instance[] = []
+  const open: {[string]: boolean} = Map()
+  for _k, h in run.hosts {
+    if h.kind == "let" { open[hostKey(h.name)] = true }
+  }
+  for x in exports {
+    if x.open { open[x.cell] = true }
+    const i = x.code
+    if i == null { continue }
+    codes.push(i)
     const k = run.all.byKey[i.key]
     if k != null && k >= base { at.push(k) }
   }
@@ -180,13 +200,14 @@ function asking(
     base,
     exports: at,
     ends,
+    open,
     late: Map(),
     far: [],
     bare: [],
     looked: Map(),
     named: Map(),
     mv: {
-      fx: newEffects(run.ts, run.all),
+      fx: newEffects(run.ts, run.all, codes),
       effects: Map(),
       needs: Map(),
       stuck: Map(),
@@ -215,17 +236,17 @@ function ask(a: Asking): Found {
   const events = a.start.events
   let first = -1
   let step = 0
-  for key in a.left {
-    a.late[key] = {
-      key,
-      node: -1,
+  for x in a.left {
+    a.late[x.key] = {
+      key: x.key,
+      node: x.node,
       at: -1,
       step: -1,
       last: events.length,
-      bare: true,
+      bare: x.node < 0,
     }
   }
-  let bares = a.left.length > 0
+  let bares = a.left.some((x) => x.node < 0)
   for e, k in events {
     while a.start.steps[step].events <= k { step += 1 }
     if declares(e) {
@@ -329,7 +350,7 @@ function unwalked(a: Asking, x: Event, e: Event, k: i32): Fault | null {
 function lastUnset(a: Asking) {
   const by: {[i32]: Late} = Map()
   for _key, l in a.late {
-    if l.bare { by[-2 - l.node] = l }
+    if l.bare && l.at >= 0 { by[-2 - l.node] = l }
   }
   for e, k in a.start.events {
     if !counts(e) { continue }
@@ -389,7 +410,7 @@ function callersOf(run: Run, base: i32, more: i32[][]): Callers {
 // calls one that may call back, and of each export by the host.
 function throughHost(a: Asking, base: i32): i32[][] {
   const out: i32[][] = []
-  if a.exports.length == 0 || !callsBack(a.run) { return out }
+  if !callsBack(a.run) { return out }
   const list = a.run.all.list
   const host = list.length - base
   for k in base until list.length {
@@ -565,6 +586,9 @@ function early(
 
 // The name in the key of a variable or an instance.
 function nameOf(key: string): string {
+  if startsWith(key, hostKey("")) {
+    return key.slice(hostKey("").length, key.length)
+  }
   const name = key.slice(key.indexOf("#") + 1, key.length)
   const end = name.indexOf("(")
   return if end < 0 { name } else { name.slice(0, end) }
@@ -575,6 +599,8 @@ function nameOf(key: string): string {
 // Whether the declaration that is step `d` can run just before step `s`, which holds event `e`, the
 // `k`th, with those that it needs.
 function canMove(a: Asking, d: i32, e: Event, k: i32, s: i32): boolean {
+  // One of a module that starts later.
+  if d < 0 { return false }
   if a.mv.needs.has(d) { return true }
   if a.mv.stuck.has(d) { return false }
   // Before the first effect, which tells their objects apart.
@@ -722,7 +748,12 @@ function eventsOf(a: Asking, t: i32): Event[] {
 function effectAt(a: Asking, t: i32): Effect {
   const had = a.mv.effects[t]
   if had != null { return had }
-  ensure(a.mv.fx, eventsOf(a, t).filter(runs).map((x) => x.key))
+  const own = eventsOf(a, t)
+  const keys = own.filter(runs).map((x) => x.key)
+  if own.some((x) => x.does == "back") {
+    for i in a.mv.fx.exports { keys.push(i.key) }
+  }
+  ensure(a.mv.fx, keys)
   const steps = a.start.steps
   const from = if t == 0 { 0 } else { steps[t - 1].code }
   const x = effectOf(
@@ -794,7 +825,8 @@ function writersOf(a: Asking, key: string): i32[] {
       noteWrites(w.steps, eventsOf(a, t), t)
     }
   }
-  const fns = w.fns[key]
+  // The host is numbered after the last function.
+  const fns = if a.open.has(key) { (w.fns[key] ?? []).concat([a.run.all.list.length]) } else { w.fns[key] }
   const own = w.steps[key] ?? []
   const out = if fns == null { own } else { stepsRunning(a, reaching(a, fns)).concat(own) }
   a.mv.writers[key] = out

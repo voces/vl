@@ -1,17 +1,10 @@
 // What the entry module gives its host: its public functions, each an instance at its written types,
 // and its public variables. The host may call one whenever it runs.
 
-import { FuncDecl, nodeAt } from "../ast"
+import { reachedFrom } from "./place"
+import { FuncDecl, LetDecl, nodeAt } from "../ast"
 import { every, findIndex, mapIndexed } from "std:array"
-import {
-  Answer,
-  Instance,
-  Known,
-  Module,
-  calledFrom,
-  instanceOf,
-  startOf,
-} from "./record"
+import { Answer, Instance, Known, Module, instanceOf, startOf } from "./record"
 import { signatureAt } from "./generics"
 import { settle } from "./solve"
 import { holdsUnsaid, unsaidOf } from "./fits"
@@ -23,12 +16,13 @@ import { Run, Walk, isNum, newWalk } from "./values"
 import { faultAt } from "./asked"
 
 // The public name `name`: the function `code`, or a number or a boolean of type `ty`, which is the
-// variable of key `cell` or the constant `known`.
+// variable of key `cell` or the constant `known`. The host may assign one that is `open`.
 export type Export = {
   name: string,
   code: Instance | null,
   ty: i32,
   cell: string,
+  open: boolean,
   known: Known | null,
 }
 
@@ -43,7 +37,7 @@ export function exportsOf(run: Run, m: Module, roots: Instance[]): Export[] {
     if a.means == "function" {
       const code = exportedAt(run, w, m, name, roots)
       if code != null {
-        out.push({ name, code, ty: -1, cell: "", known: null })
+        out.push({ name, code, ty: -1, cell: "", open: false, known: null })
       }
       continue
     }
@@ -51,12 +45,14 @@ export function exportsOf(run: Run, m: Module, roots: Instance[]): Export[] {
     const cell = a.cell
     const ty = if known != null { known.ty } else if cell != null { cell.result } else { -1 }
     if ty < 0 || !isScalar(shapeOf(run.ts, ty)) { continue }
+    const d = if a.node < 0 { null } else { nodeAt(a.node) }
     out.push(
       {
         name,
         code: null,
         ty,
         cell: if cell == null { "" } else { cell.key },
+        open: d is LetDecl && d.letKw == "let",
         known,
       },
     )
@@ -93,7 +89,7 @@ function toldByBody(run: Run, a: Answer, params: i32[], result: i32): i32[] {
   while reached.length > known {
     known = reached.length
     for x in reached { settle(run.solve, x, null, run.walk) }
-    reached = calledFrom(run.all, [i])
+    reached = reachedFrom(run, [i])
   }
   const again = reached.find((x) => x.decl == a.node && x !== i)
   return if again == null || again.params.some((t) => holdsUnsaid(run.ts, t)) { [] } else { again.params }
@@ -114,7 +110,7 @@ function exportedAt(
   let params = s.params
   let args: i32[] = []
   if s.holes != null || params.some((t) => t < 0) {
-    const first = calledFrom(run.all, roots).find((i) => i.decl == a.node)
+    const first = reachedFrom(run, roots).find((i) => i.decl == a.node)
     const told = if first == null && s.holes == null { toldByBody(run, a, params, s.result) } else { [] }
     if first == null && told.length == 0 {
       const d = if a.node < 0 { null } else { nodeAt(a.node) }
