@@ -4,7 +4,7 @@
 // branches to them on the number of the function called.
 
 import { every, mapIndexed, some } from "std:array"
-import { FuncDecl } from "../ast"
+import { FuncDecl, exprBodyOf } from "../ast"
 import { ovOf } from "../ir"
 import {
   Callee,
@@ -24,7 +24,7 @@ import {
 import { functionOf, isTaken } from "./known_funcs"
 import { functionsIn, namesFunc, ownOf } from "./fits"
 import { intoSlot } from "./lists"
-import { Instance, NEW, instanceOf, noteAsk } from "./record"
+import { Answer, Instance, NEW, instanceOf, noteAsk } from "./record"
 import { blind, membersOf, same, structure, typeKey } from "./shapes"
 import { settle } from "./solve"
 import { BOOL, NEVER, TypeNode, Types, VOID, typeAt } from "./table"
@@ -170,6 +170,16 @@ function partsOf(w: Walk, t: i32): i32[] {
   return if f == null { [] } else { f.kids }
 }
 
+// Whether `a` is a function with a block for a body and no written result.
+function isBlock(a: Answer | null): boolean {
+  const d = if a == null || a.node < 0 { null } else { nodeAt(a.node) }
+  return a != null
+    && a.sig != null
+    && (a.sig.result < 0 || a.sig.result == VOID)
+    && !(d is FuncDecl && d.fnRet >= 0)
+    && exprBodyOf(a.node) < 0
+}
+
 // What of a function of type `from` can't be built yet as one of written type `func`, or "" where that is not
 // what refuses it.
 export function lackedAt(w: Walk, from: i32, func: i32): string {
@@ -180,6 +190,13 @@ export function lackedAt(w: Walk, from: i32, func: i32): string {
       const q = f.asked
       if q.q == "unbuilt" { return q.name }
     }
+  }
+  // Whether a body that says no result ever comes back is not asked yet.
+  const f = funcAt(w.ts, func)
+  if f != null
+    && f.kids[f.kids.length - 1] == NEVER
+    && functionsIn(w.ts, from).some((m) => isBlock(functionOf(w, m))) {
+    return "a function with a block for a body where one that gives `never` goes"
   }
   // A place that knows the functions in it by name takes no other one yet.
   return if namesFunc(w.ts, func) && blind(w.ts, from) == blind(w.ts, func) { BY_NAME } else { "" }
@@ -233,7 +250,7 @@ export function stood(w: Walk, from: i32, to: i32, node: i32, kept: boolean) {
   const via = funcAt(w.ts, from)
   const f = funcAt(w.ts, to)
   if f == null || via != null && same(w.ts, ownOf(w.ts, from), to) { return }
-  if via != null && !sameParameters(w.ts, via, f) {
+  if via != null && !passesOn(w, own, via, f) {
     unbuilt(
       w,
       node,
@@ -273,10 +290,22 @@ function bodyOf(lambda: i32): i32 {
   return if d is FuncDecl { d.fnBody } else { -1 }
 }
 
-function sameParameters(ts: Types, a: TypeNode, b: TypeNode): boolean {
-  if a.kids.length != b.kids.length || a.marks != b.marks { return false }
-  for k in 0 until a.kids.length - 1 {
-    if !same(ts, a.kids[k], b.kids[k]) { return false }
+// Whether a call through `to` of function `own`, known as a `from`, gives it what a call through `from` would: each
+// argument is a `from`'s as it is, and where the types differ the function has its own parameter written.
+function passesOn(w: Walk, own: i32, from: TypeNode, to: TypeNode): boolean {
+  if from.kids.length != to.kids.length || from.marks != to.marks {
+    return false
+  }
+  const a = functionOf(w, own)
+  const s = if a == null { null } else { a.sig }
+  for k in 0 until to.kids.length - 1 {
+    if same(w.ts, from.kids[k], to.kids[k]) { continue }
+    if s == null || k >= s.params.length || s.params[k] < 0 { return false }
+    const all = membersOf(w.ts, from.kids[k])
+    const isPart = membersOf(w.ts, to.kids[k]).every(
+      (m) => all.some((o) => same(w.ts, o, m)),
+    )
+    if !isPart { return false }
   }
   return true
 }

@@ -67,13 +67,18 @@ the store is the last thing the write does, so what the value written stored els
 matter.
 
 An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
-last steps have the names "[]", which a write of an element or an entry counts, and "[at]". That
-last name is counted once for all statements since the last look that
-may write into a list or a map (`code.vl:changing`, `taken`): a statement that stores, or a
-right-hand side that writes anything, by what the code's own effect table says of it
-(`irRhsEffect`). A call is no such statement: it counts as its function's writes, which hold "[at]"
-where the function wrote into a list or a map. So such a fact holds until the next of those,
-whatever list or map it writes, and none is followed into a loop.
+last steps have two names. The first is the place: "[#" and the key by its value (`keyAt`: what
+`consts.vl:constAt` gives for a number at f32, the narrowest type a key may have, the decoded text for a string), so every spelling of one
+key has one name.
+A store at a written key counts under that name alone (`storedAt`), whatever list or map it
+writes, so it ends what is known at that key and leaves every other key. The second name,
+"[at]", is counted once for all other statements since the last look that may write into a list
+or a map (`code.vl:changing`, `taken`): a store at any other index, a statement that takes an
+element out or moves elements, or a right-hand side that writes anything, by what the code's own
+effect table says of it (`irRhsEffect`). A push is none: it writes no place that the list has
+already. A call is no such statement: it counts as its function's writes, and a store at a written key
+in the function is "[at]" to its caller (`endsOf`), which knows no index of a callee apart. No
+element is followed into a loop.
 
 Some ends are more than the language asks: the count of storing statements ("[at]"), a call whose
 function the walk reads later (one with a type parameter and a written result), and the walk of a
@@ -111,7 +116,8 @@ record that is there is made again.
 - Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
-  of "[at]" by `taken` wherever the count is read or a fact is stamped.
+  of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
+  written key under the key's own name.
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
   read by `values.vl:fault`; `Walk.parted` by every end, with the type of the parts it may reach.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
@@ -143,15 +149,18 @@ print, or their refusal.
   assigns the part before a call of it.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. A write to an entry of a map starts
-  no fact, nor one to an element of a list that is itself an element or an entry, and a write to
-  one element ends what is known of every other. No element is followed into a loop.
+  no fact, nor one to an element of a list that is itself an element or an entry. A store at a
+  written key ends what is known at that key in every list and map, of any type and at any depth
+  (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
+  statement ends what is known of every element. No element is followed into a loop.
 - A write to a field of a record that is one of several types starts no fact.
 - No test after a loop's end or a `break` shows anything.
 - A mistake in an arm that what is known rules out is not reported where it is in a read of the part
   that rules the arm out, where the arm is one of a `match`, or where the fact is of the record
   that holds the tested field.
-- A fact about an element ends at every write into any list or map, and also at a `print`, at a new
-  list, and at a call of a function that does one of these: the effect table has one class for all
+- A fact about an element ends at every write into any list or map but a store at another written
+  key and a push, and also at a `print`, at a new
+  list (`code.vl:changing` leaves a push out by its kind), and at a call of a function that does one of these: the effect table has one class for all
   writes. A class there for writes into a list or a map that exists already removes the last three.
 - A call in a loop ends what is known of every field and shared variable before the loop, whatever
   its function writes. A call of a function that writes a shared variable ends everything, and so
