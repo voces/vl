@@ -135,7 +135,7 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
       }
       walkAsked(run)
     }
-    if m.start != null { madeBy(run, m, before, own, given) }
+    if m.start != null { madeBy(run, m, before, own, exports) }
     if !isStd(m) || runs(m) { starts[m.key] = start }
     for i in own { asked.push(i) }
   }
@@ -163,18 +163,18 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     const i = starts[m.key]
     if i != null { inOrder.push(i) }
   }
-  if given.length > 0
-    && callsBack(run)
-    && inOrder.every((i) => i.home.faults.length == 0 && i.faults.length == 0) {
+  // Where the host may call the program back, what runs is known once every module is walked.
+  if callsBack(run) {
     for i, k in inOrder {
-      if k == inOrder.length - 1 { continue }
+      const last = k == inOrder.length - 1
+      if !isSound(i.home, i) { continue }
       const early = orderStart(
         run,
         i.home,
         i,
         0,
-        given,
-        inOrder.slice(k + 1, inOrder.length),
+        exports,
+        if last { null } else { inOrder.slice(k + 1, inOrder.length) },
       )
       if early != null { i.home.faults.push(early) }
     }
@@ -255,7 +255,7 @@ function madeBy(
   m: Module,
   count: i32,
   asked: Instance[],
-  exports: Instance[],
+  exports: Export[],
 ) {
   const start = m.start
   if start == null { return }
@@ -266,15 +266,15 @@ function madeBy(
     if i.home.key == m.key { m.made.push(i) }
   }
   // One taken from the build before runs what it ran there.
-  const calm = m.calm
-    && leftBelow(run, m).length == 0
-    && (exports.length == 0 || !callsBack(run))
-  const sound = !calm
-    && start.faults.length == 0
-    && m.made.every((i) => i.faults.length == 0)
-  const e = if sound { orderStart(run, m, start, count, exports, null) } else { null }
+  const calm = m.calm && leftBelow(run, m).length == 0
+  const e = if calm || callsBack(run) || !isSound(m, start) { null } else { orderStart(run, m, start, count, exports, null) }
   if e != null { m.faults.push(e) }
   checkDefaults(run, m, start)
+}
+
+// Whether nothing is wrong in what `start`, the top level of `m`, and the instances of `m` do.
+function isSound(m: Module, start: Instance): boolean {
+  return start.faults.length == 0 && m.made.every((i) => i.faults.length == 0)
 }
 
 // Refuses a default of a function of `m` that is a `const` of another type, known only when the
@@ -507,10 +507,9 @@ function isFixed(decl: i32): boolean {
 }
 
 // Walks each function of `m` that `m` itself never calls with nothing known of the types it leaves out,
-// and gives those walks. `own` are the instances that `m` walks whether anything calls them or not. The
-// module's variables have their types by then, so such a walk gives none. A function with a bound is
-// walked at its own type parameters too, whose values have what the bounds name: what else it reads of them is
-// wrong whatever calls it.
+// and gives those walks. `own` are the instances that `m` walks whether anything calls them or not. A
+// function with a bound is walked at its own type parameters too, whose values have what the bounds
+// name: what else it reads of them is wrong whatever calls it.
 function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
   const called: {[i32]: boolean} = Map()
   noteCalled(run, called, own)

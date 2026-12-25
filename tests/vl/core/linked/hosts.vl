@@ -168,24 +168,63 @@ it(
   },
 )
 
+it("has a call of the host do what the exports do", () => {
+  const asked = (own: string, init: string) => wrong(
+    "extern function go(): void\nextern let h: i32\nconst xs = [1]\nexport let c = 0\n"
+      + own
+      + "\nfunction f(): i32 { return n }\nprint(f())\ngo()\nconst n = "
+      + init,
+  )
+  const stays = (r: string, why: string) => {
+    expect(r.endsWith(why)).toEqual(true)
+  }
+  expect(asked("export function g(): i32 { return 1 }", "xs.length")).toEqual(
+    "",
+  )
+  expect(asked("export function g() { c += 1 }", "xs.length")).toEqual("")
+  stays(
+    asked("export function g() { xs.push(2) }", "xs.length"),
+    "changes a list, map or object, which may be what its initializer reads",
+  )
+  stays(
+    asked("export function g() { go()\nxs.push(2) }", "xs.length"),
+    "changes a list, map or object, which may be what its initializer reads",
+  )
+  stays(asked("", "c + 1"), "writes `c`, which its initializer reads")
+  stays(asked("", "h + 1"), "writes `h`, which its initializer reads")
+})
+
 it(
-  "refuses a module's call of the host that an export above can't answer yet",
+  "refuses a module's call of the host that the exports above are too early for",
   () => {
-    const r = program(
-      [
-        {
-          key: "low",
-          src: "extern function go(): void\ngo()\nexport function one(): i32 { return 1 }",
-          uses: [],
-        },
-        {
-          key: "m",
-          src: "import { one } from \"./low\"\nexport function get(): i32 { return n }\nlet n = one()\nn += 1",
-          uses: [use("one", "low")],
-        },
-      ],
+    const above = (own: string) => {
+      const r = program(
+        [
+          {
+            key: "low",
+            src: "extern function go(): void\ngo()\nexport function one(): i32 { return 1 }",
+            uses: [],
+          },
+          {
+            key: "m",
+            src: "import { one } from \"./low\"\n" + own,
+            uses: [use("one", "low")],
+          },
+        ],
+      )
+      return r.w.faults.map((f) => words(r.ts, f.asked)).join("; ")
+    }
+    expect(
+      above("export function get(): i32 { return n }\nlet n = one()\nn += 1"),
+    ).toEqual(
+      "`n` may be read before its initializer runs: the host may call the export `get` back from here, and it is initialised at line 3",
     )
-    expect(r.w.faults.length).toEqual(1)
+    expect(above("export function set() { n = 5 }\nlet n: i32 = one()")).toEqual(
+      "`n` may be written before its initializer runs: the host may call the export `set` back from here, and it is initialised at line 3",
+    )
+    expect(above("export function set() { n = 5 }\nlet n: i32\nn = one()")).toEqual(
+      "",
+    )
   },
 )
 

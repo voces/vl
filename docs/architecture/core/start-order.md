@@ -37,8 +37,9 @@ can only keep a declaration where it is.
 
 **The end of a start is a run point** for the functions that the program's first file exports, since the
 host may call them from there on. **So is each call of a host function that may call back**, itself or
-through functions (`throughHost`). In a module below, such a call is looked at once every module is
-walked, when the variables of the modules above are all late.
+through functions (`throughHost`): it counts as a call of every export, and as a write of each
+exported `let` and each `extern let`, which the host may assign. A program with such a function is asked about once every
+module is walked, and in a module below the variables of the modules above are all late.
 
 **Building again.** A module that was walked keeps its order (`Instance.order`). `Module.calm` says that
 no call reached a late variable. Such a module is not asked again while its start and its functions are
