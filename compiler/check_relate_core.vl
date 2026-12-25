@@ -1522,8 +1522,51 @@ function ceHeldPin(row: i32, el: i32, depth: i32) {
   return tyPinElem(r, el)
 }
 
+// The arena rows with no open hole at or below them, each stamped with the `tyMutEpoch` that holds at.
+const ceShutAt: i32[] = []
+
+// Whether `ty` reaches a hole a delivery can pin: an open list, map or set, or an open null hole.
+// `seen` takes each row the walk enters; when none is open, all of them are shut.
+function ceReachesOpen(ty: i32, seen: i32[]): boolean {
+  if ty < 0 { return false }
+  while ceShutAt.length <= ty { ceShutAt.push(-1) }
+  // A row the walk is inside, or left with no open hole, is not walked again.
+  if ceShutAt[ty] == tyMutEpoch { return false }
+  ceShutAt[ty] = tyMutEpoch
+  seen.push(ty)
+  const t = tyAt(ty)
+  return match t {
+    TyArray => tyElemOpen(t) || ceReachesOpen(tyElemOf(t), seen)
+    TyMap => tyKeyOpen(t)
+      || tyValOpen(t)
+      || ceReachesOpen(tyKeyOf(t), seen)
+      || ceReachesOpen(tyValOf(t), seen)
+    TyNullable => nhInnerOpen(t.nInner) || ceReachesOpen(t.nInner, seen)
+    TyFunc => ceReachesOpen(t.fnRet, seen)
+    TyObj => ceAnyOpen(t.objFieldTypes, seen)
+    TyUnion => ceAnyOpen(t.uMembers, seen)
+    TyPrim | TyErr | TyVar | TyLit | TyNeg => false
+  }
+}
+
+function ceAnyOpen(ts: i32[], seen: i32[]): boolean {
+  for t in ts {
+    if ceReachesOpen(t, seen) { return true }
+  }
+  return false
+}
+
+// Whether a delivery of `ty` has nothing to pin.
+function ceShut(ty: i32): boolean {
+  const seen: i32[] = []
+  if !ceReachesOpen(ty, seen) { return true }
+  for r in seen { ceShutAt[r] = -1 }
+  return false
+}
+
 function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32, amb: i32[]) {
   if srcTy < 0 || dstTy < 0 || depth <= 0 { return 0 }
+  if ceCopyWatch.length == 0 && ceShut(srcTy) { return 0 }
   const s = tyAt(srcTy)
   const d = tyAt(dstTy)
   match d {
@@ -17415,6 +17458,7 @@ export function checkRelateCoreStateReset() {
   joinPinTys = []
   joinPinRow = -1
   lookInFrom = 0
+  ceShutAt.clear()
   ceCopyWatch = Map()
   ceCopyClash = []
   holeBindHeld = []
