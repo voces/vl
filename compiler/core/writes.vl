@@ -10,13 +10,14 @@
 import { concat, includes } from "std:array"
 import { Fault, faultAt } from "./asked"
 import { Instance, Module, Write } from "./record"
-import { Types, sortOf } from "./table"
-import { holdsFunc } from "./fits"
+import { NEVER, Types, sortOf } from "./table"
+import { holdsFunc, isOneOf } from "./fits"
 import { blind } from "./shapes"
 import { slotType } from "./types"
 import { Broken, Layouts, brokenBy, layoutsOf } from "./storage"
 import { ImportDecl, P, Program, nodeAt } from "../ast"
-import { BY_NAME, Run } from "./values"
+import { BY_NAME, PAST_TEST, Run } from "./values"
+import { looksOf } from "./looked"
 import { reached } from "./unit"
 
 // The faults of the program whose modules, each after those it imports, start at `starts`. `all` and `ls` are
@@ -29,10 +30,7 @@ export function brokenWrites(
   ls: Layouts,
 ): Fault[] {
   const modules = run.modules.values()
-  // A function that nothing calls is no part of the file, and is judged all the same.
-  const asked: Instance[] = []
-  for m in modules { asked.push(...m.asked) }
-  const seen = if asked.length == 0 { all } else { reached(run, starts.concat(shown).concat(asked)) }
+  const seen = judged(run, starts, shown, all)
   const every = if seen.length == all.length { ls } else { logsOf(run.ts, seen) }
   const nodes: Map<i32, string> = Map()
   for i in seen {
@@ -76,6 +74,55 @@ export function brokenWrites(
         had[w.node] = true
         out.push(faultIn(run, m, i, w, b, below))
       }
+    }
+  }
+  return out
+}
+
+// The functions whose logs are asked: one that nothing calls is no part of the file, and is judged all the same.
+function judged(
+  run: Run,
+  starts: Instance[],
+  shown: Instance[],
+  all: Instance[],
+): Instance[] {
+  const asked: Instance[] = []
+  for m in run.modules.values() { asked.push(...m.asked) }
+  return if asked.length == 0 { all } else { reached(run, starts.concat(shown).concat(asked)) }
+}
+
+// The reads that take a test to hold past a call of something unknown (`Instance.trusts`), where a function
+// of the program may write a field that the test looked at so that the test fails.
+export function brokenTrusts(
+  run: Run,
+  starts: Instance[],
+  shown: Instance[],
+  all: Instance[],
+): Fault[] {
+  const ts = run.ts
+  const seen = judged(run, starts, shown, all)
+  const out: Fault[] = []
+  if seen.every((i) => i.trusts.length == 0) { return out }
+  const stores: Map<string, i32[]> = Map()
+  for i in seen {
+    for s in i.stores {
+      const had = stores[s.name] ?? []
+      if !had.includes(s.value) { had.push(s.value) }
+      stores[s.name] = had
+    }
+  }
+  const holds: Map<i32, boolean> = Map()
+  const told: Map<i32, boolean> = Map()
+  for i in seen {
+    for ty, at in i.trusts {
+      const known = holds[ty]
+        ?? looksOf(ts, ty).every(
+        (l) => (stores[l.name] ?? []).every((v) => v != NEVER && isOneOf(ts, v, l.ty)),
+      )
+      holds[ty] = known
+      if known || told.has(at) { continue }
+      told[at] = true
+      out.push(faultAt(at, { q: "unbuilt", name: PAST_TEST }))
     }
   }
   return out

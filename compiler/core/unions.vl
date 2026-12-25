@@ -18,7 +18,7 @@ import {
   openBody,
   stmt,
 } from "./code"
-import { agrees, deliver } from "./deliver"
+import { agrees, arrive, deliver } from "./deliver"
 import {
   NO,
   isRecord,
@@ -32,6 +32,7 @@ import {
 import {
   armNumber,
   armType,
+  hasArms,
   isBox,
   isNew,
   layoutsIn,
@@ -154,17 +155,21 @@ function waysIn(ts: Types, t: i32): Way[] {
 // the value tells which of the two it is.
 function partedBy(ts: Types, from: i32, to: i32): i32 {
   const ms = membersOf(ts, from)
-  for a in ms {
-    for b in ms {
-      if a == b
-        || isRecord(ts, a)
-        || placesIn(ts, from, a) != placesIn(ts, from, b) {
-        continue
-      }
-      const places = [a, b].map(
-        (m) => layoutOf(ts, deliver(ts, m, to, false).at, to),
-      )
-      if places[0] != places[1] && split(ts, b, a).no != NEVER { return a }
+  const places: Map<i32, i32> = Map()
+  const place = (m: i32): i32 => {
+    const had = places[m]
+    if had != null { return had }
+    const at = layoutOf(ts, arrive(ts, m, to).at, to)
+    places[m] = at
+    return at
+  }
+  const held = ms.map((m) => placesIn(ts, from, m))
+  for a, i in ms {
+    if isRecord(ts, a) { continue }
+    const own = held[i]
+    for b, j in ms {
+      if a == b || held[j] != own { continue }
+      if place(a) != place(b) && split(ts, b, a).no != NEVER { return a }
     }
   }
   return NEVER
@@ -172,9 +177,7 @@ function partedBy(ts: Types, from: i32, to: i32): i32 {
 
 // Where `to` holds a value that is an `at` in its place: a layout, or a numbered arm of one.
 function layoutOf(ts: Types, at: i32, to: i32): i32 {
-  if !membersOf(ts, to).some((x) => armNumber(ts, to, x) >= 0) {
-    return plainLayoutOf(ts, at, to)
-  }
+  if !hasArms(ts, to) { return plainLayoutOf(ts, at, to) }
   let out = -1
   for m in membersOf(ts, at) {
     const own = ownOf(ts, m)
@@ -192,12 +195,13 @@ function layoutOf(ts: Types, at: i32, to: i32): i32 {
 function plainLayoutOf(ts: Types, at: i32, to: i32): i32 {
   const all = layoutsIn(ts, to)
   const ms = membersOf(ts, at)
+  const known: Map<i32, boolean> = Map()
+  for m in ms {
+    for k in readAt(ts, m) { known[shapeOf(ts, k)] = true }
+  }
   // A list or a map goes to the member that it is known as.
   for x in membersOf(ts, to) {
-    if isRecord(ts, x)
-      || !ms.some((m) => readAt(ts, m).some((k) => same(ts, k, x))) {
-      continue
-    }
+    if isRecord(ts, x) || !known.has(shapeOf(ts, x)) { continue }
     const ls = layoutsIn(ts, x)
     for m in ms {
       const l = layoutsIn(ts, ownOf(ts, m)).find((k) => ls.includes(k))
@@ -248,7 +252,7 @@ function written(ts: Types, t: i32): i32 {
 function waysTo(ts: Types, from: i32, to: i32): Way[] {
   const out = waysIn(ts, from)
   for x in out {
-    const at = deliver(ts, x.ty, to, false).at
+    const at = arrive(ts, x.ty, to).at
     x.num = numberOf(ts, x.ty)
     x.as_ = if x.num < 0 { -1 } else { numberOf(ts, at) }
     x.to = if x.from == NEVER { NEVER } else { layoutOf(ts, at, to) }
@@ -459,6 +463,14 @@ function oneOfThese(w: Walk, x: Value, ks: i32[], to: i32): Opnd {
 // The fields that a value of type `t` is known to have whichever member it is, as a record type, where its own
 // lacks one of them; else `NEVER`.
 function viewOf(ts: Types, t: i32): i32 {
+  const had = ts.views[t]
+  if had != null { return had }
+  const to = freshView(ts, t)
+  ts.views[t] = to
+  return to
+}
+
+function freshView(ts: Types, t: i32): i32 {
   const ms = membersOf(ts, t)
   const all: i32[] = []
   for m in ms { all.push(...readAt(ts, m)) }

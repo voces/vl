@@ -4,7 +4,16 @@ import { callOneOf } from "./sets"
 import { callThrough, funcAt } from "./stands"
 import { Asked } from "./asked"
 import { Made, madeAt } from "./made"
-import { Opens, anyOpen, isOpen, namedAs, resultAt, toldBy } from "./opens"
+import {
+  Opens,
+  anyOpen,
+  given,
+  isOpen,
+  namedAs,
+  openSets,
+  resultAt,
+  toldBy,
+} from "./opens"
 import { functionsIn, isUnsaid, kindOf } from "./fits"
 import {
   ArrayLit,
@@ -14,6 +23,7 @@ import {
   Member,
   NumLit,
   ObjLit,
+  OptMember,
   P,
   Paren,
   Spread,
@@ -134,7 +144,7 @@ import {
 } from "./values"
 import { asPlain } from "./tests"
 import { eachWay, literalOf } from "./unions"
-import { bump, bumpCall, handedKnown, hasParts, mayWrite } from "./nulls"
+import { asKnown, bumpCall, handedKnown, hasParts, mayWrite } from "./nulls"
 import { elementOf } from "./joins"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
@@ -149,7 +159,8 @@ export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
 function called(w: Walk, n: Call, node: i32, want: i32): Value {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return noValue() }
   const f = nodeAt(n.callFn)
-  if f is Member { return methodOf(w, n, f, node, want) }
+  if f is Member { return methodOf(w, n, f.memObj, f.memProp, node, want) }
+  if f is OptMember { return methodOf(w, n, f.omObj, f.omProp, node, want) }
   if !(f is Ident) { return ofValue(w, n, node, want) }
   const name = f.identName
   hearNear(w, n.callFn)
@@ -222,6 +233,11 @@ function texted(
   return unbuilt(w, arg, "a `toString` that gives no string")
 }
 
+// The forms of types that hold no function.
+const NO_FUNCTIONS = [
+  "prim", "strLit", "intLit", "boolLit", "list", "map", "set", "record",
+]
+
 // The call of the value that `n` writes as its callee.
 function ofValue(w: Walk, n: Call, node: i32, want: i32): Value {
   return callValueOf(w, n, w.run.expr(w, n.callFn, -1), node, want)
@@ -237,7 +253,13 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   const via = funcAt(w.ts, f.ty)
   const all = functionsIn(w.ts, f.ty)
   if a == null && via == null && all.length == 0 {
-    return unbuilt(w, node, "a call of a value")
+    const form = kindOf(w.ts, f.ty).form
+    if !mayBeNull(w.ts, f.ty) && !NO_FUNCTIONS.includes(form) {
+      return unbuilt(w, node, "a call of a value")
+    }
+    fault(w, node, { q: "no function", on: f.ty })
+    for arg in n.callArgs { valueIn(w, arg) }
+    return noValue()
   }
   if n.callArgNames.some((name) => name != "") {
     fault(w, node, { q: "label value" })
@@ -263,7 +285,7 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   }
   if via != null {
     const v = callThrough(w, g, f.ty, n.callArgs, vs, marks, node)
-    bump(w, "()")
+    bumpCall(w, null, true)
     return v
   }
   const b = f.read
@@ -272,20 +294,26 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
 }
 
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
-function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
-  const name = m.memProp
+function methodOf(
+  w: Walk,
+  n: Call,
+  of: i32,
+  name: string,
+  node: i32,
+  want: i32,
+): Value {
   const own = bindingOf(w, name)
   const inner = if own == null || own.func == null { null } else { calledLocal(w, own, node) }
   const all = if inner != null { [inner] } else if own == null || own.ahead { meaningsOf(w, name) } else { [] }
-  const x = w.run.expr(w, m.memObj, selfFor(w, all, m.memObj))
-  if x.open >= 0 { fault(w, m.memObj, { q: "unknown" }) }
+  const x = w.run.expr(w, of, selfFor(w, all, of))
+  if x.open >= 0 { fault(w, of, { q: "unknown" }) }
   const g = if isGone(x.ty) { goneBy([x.ty]) } else { grantOf(w, x.ty, name, n.callFn) }
   if g != null {
     for arg in n.callArgs { valueIn(w, arg) }
     return g
   }
   if x.ty == VOID {
-    fault(w, m.memObj, { q: "novalue" })
+    fault(w, of, { q: "novalue" })
     return noValue()
   }
   // A field is called before any function that takes `x` (E11.6).
@@ -294,7 +322,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
     return rec != null && rec.names.includes(name)
   }
   if !isGone(x.ty) && membersOf(w.ts, x.ty).every(has) {
-    const held = readField(w, x, name, n.callFn)
+    const held = asKnown(w, readField(w, x, name, n.callFn), n.callFn)
     const told = heard(w)
     if told != null { told.types[n.callFn] = held.ty }
     return callValueOf(w, n, held, node, want)
@@ -302,15 +330,13 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
   const number = isNum(shapeOf(w.ts, x.ty))
   for a in all {
     if a.means == "machine" && number {
-      return numberOp(w, a.name, n, x, m.memObj, node)
+      return numberOp(w, a.name, n, x, of, node)
     }
-    if takesSelf(w, a, x) {
-      return callTo(w, a, n, x, m.memObj, node, null, want)
-    }
+    if takesSelf(w, a, x) { return callTo(w, a, n, x, of, node, null, want) }
   }
   for near in byTypeName(w, x.ty, name) {
     if takesSelf(w, near, x) {
-      return callTo(w, near, n, x, m.memObj, node, null, want)
+      return callTo(w, near, n, x, of, node, null, want)
     }
   }
   // `boundBy` lets through only a method that this module has too.
@@ -318,27 +344,25 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
     return unbuilt(w, node, "a method that a bound asks for")
   }
   if rootOf(w.ts, x.ty) == STR && hasMethod(name) {
-    return method(w, x, name, n.callArgs, m.memObj, node)
+    return method(w, x, name, n.callArgs, of, node)
   }
   if listNode(w, x.ty) != null && isListCall(name) {
     return listCall(w, x, name, n, node, want)
   }
   if listNode(w, x.ty) != null && isListMethod(name) {
     mayWrite(w, elementOf(w.ts, x.ty))
-    return listMethod(w, x, m.memObj, name, n, node)
+    return listMethod(w, x, of, name, n, node)
   }
   if isKeyed(w, x.ty) {
     // An entry that is taken out reads as null, whatever the map holds.
     mayWrite(w, -1)
     return mapMethod(w, x, name, n, node)
   }
-  if number && isNumberOp(name) {
-    return numberOp(w, name, n, x, m.memObj, node)
-  }
+  if number && isNumberOp(name) { return numberOp(w, name, n, x, of, node) }
   const home = homeOf(w, x.ty)
   for std in if home == "" { [] } else { publicsOf(w, home, name) } {
     if takesSelf(w, std, x) {
-      return callTo(w, std, n, x, m.memObj, node, null, want)
+      return callTo(w, std, n, x, of, node, null, want)
     }
     if std.means == "function" && std.sig == null {
       return unbuilt(w, node, "this function of std")
@@ -432,7 +456,7 @@ function placesOf(
 // The name that call `n` is written with.
 function spelled(n: Call): string {
   const f = if n.callFn < 0 || n.callFn >= P.nodes.length { null } else { nodeAt(n.callFn) }
-  return if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
+  return if f is Ident { f.identName } else if f is Member { f.memProp } else if f is OptMember { f.omProp } else { "" }
 }
 
 // The call of function `a` that `n` writes, `first` its receiver at `firstAt` where it has one, for a
@@ -598,7 +622,7 @@ export function callValue(
       vs.map((_v) => w.b.at.length),
       node,
     )
-    bump(w, "()")
+    bumpCall(w, null, true)
     return v
   }
   const all = functionsIn(w.ts, f.ty)
@@ -796,10 +820,16 @@ function run(
   // The callee's names for what is still open mean nothing here.
   const gives = if isOpen(w.opens, i.gives) { ty } else { i.gives }
   const made: Made | null = if gives >= 0 { { at: [factAt(w, node)], ty: gives, list: null, held: [], parts: null } } else if i.hands >= 0 && vs[i.hands].read == null { vs[i.hands].made } else { null }
-  if i.gives >= 0 { ty = raisedTo(w, node) ?? ty }
+  if i.gives >= 0 {
+    ty = openSets(
+      w.opens,
+      raisedTo(w, node) ?? ty,
+      "sets " + placeName(w, node),
+    )
+  }
   // What the uses of a new list or record out of the call made of it, the callee is told: another
   // instance makes it at that type.
-  if ty != i.result && !same(w.ts, ty, i.result) {
+  if ty != i.result && !same(w.ts, given(w.opens, ty), i.result) {
     i = askAt(i.params, ty) ?? i
     settle(w.run.solve, i, w.i, w.run.walk)
     walked = true
@@ -833,9 +863,11 @@ function run(
     if i.result == NEVER {
       // One that gives nothing yet, in a ring of calls, may still come back, and so would one that is
       // wrong.
-      const over = (!i.open || i.at == SETTLED) && !i.wrong
+      // What is wrong in the function being walked does not make its own call come back.
+      const own = i.decl == w.i.decl && i.key == w.i.key
+      const over = (!i.open || i.at == SETTLED) && (!i.wrong || own)
       if over { w.live = false }
-      if i.wrong { w.doubt = true }
+      if i.wrong && !own { w.doubt = true }
       stmt(w.b, { tpWhy: 0 })
       if over { end(w.b) }
     }
