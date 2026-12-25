@@ -2,7 +2,7 @@
 // the answers they had, is taken from the build before and not walked.
 
 import { boundsText, signatureAt } from "./generics"
-import { LetDecl, i32ToStr, nodeAt } from "../ast"
+import { LetDecl, i32ToStr, nodeAt, paramDefaultIsCallsite } from "../ast"
 import { OImm, OStr, Opnd } from "../ir"
 import { typeOfDecl } from "./annotations"
 import { isRight } from "./calls"
@@ -22,7 +22,7 @@ import {
   instanceOf,
   placeOf,
 } from "./record"
-import { readModule, savedModule } from "./saved"
+import { isTellable, readModule, savedModule } from "./saved"
 import { noteSlots, openAgain, openText } from "./opens"
 import { shapeOf, showType, sized, typeKey } from "./shapes"
 import { settle } from "./solve"
@@ -44,7 +44,9 @@ function before(run: Run, m: Module): Module | null {
 // Fills `i` from the build before, if it still stands. One of the module whose variables may still
 // change their types is only taken with its module.
 export function reuse(run: Run, i: Instance): boolean {
-  if i.home.key == run.open { return false }
+  if i.home.key == run.open || i.around.length > 0 || i.stands != null {
+    return false
+  }
   const had = before(run, i.home)
   if had == null { return false }
   const old = if i.decl < 0 { had.start } else { instanceOfBefore(run, had, placeOf(i)) }
@@ -100,7 +102,8 @@ export function savedWalks(run: Run): {[string]: u8[]} {
   }
   for i in run.all.list {
     const own = of[i.home.key]
-    if own != null { own.all.push(i) }
+    // What rests on a function inside another is walked by each build.
+    if own != null && isTellable(run.ts, i) { own.all.push(i) }
   }
   const said: {[string]: string} = Map()
   const keep = (i: Instance) => {
@@ -166,6 +169,10 @@ function take(
   while k < olds.length {
     for _key, q in olds[k].asks {
       const at = q.whom
+      if at != null && at.name.includes("/") {
+        // The instance around a function inside another is walked again, and that one with it.
+        return false
+      }
       if q.about == "right" || q.about == "code" { continue }
       if at != null && at.home == m.key {
         if whole || inside.has(at.key) { continue }
@@ -406,6 +413,7 @@ function textOf(run: Run, a: Answer): string {
 
 function defaultText(run: Run, a: Answer, p: i32): string {
   const s = a.sig
+  if s != null && paramDefaultIsCallsite(s.defaults[p]) { return "callsite" }
   const w = newWalk(run, asideOf(a.home))
   const c = if s == null { null } else { constantCell(w, a.home, s.defaults[p]) }
   if c != null { return keyOf(c) }

@@ -37,6 +37,7 @@ import {
   getText,
   getType,
   getTypes,
+  isInner,
   newOut,
   opened,
   putBool,
@@ -64,6 +65,7 @@ import {
   newModule,
 } from "./record"
 import { Place as PutPlace } from "./storage"
+import { Types } from "./table"
 import { Run } from "./values"
 import { encodeUtf8 } from "std:utf8"
 
@@ -315,11 +317,34 @@ function getUnset(r: In, run: Run, m: Module): i32[] {
   return out
 }
 
+// Whether `i` can be told to another build: it is no function inside another nor a call through a function
+// type, and rests on none. Only the walk around such a function knows what it reaches.
+export function isTellable(ts: Types, i: Instance): boolean {
+  if i.name.includes("/")
+    || !holdsNoInner(ts, i.params.concat(i.args).concat([i.result])) {
+    return false
+  }
+  for _key, q in i.asks {
+    const p = q.whom
+    if p != null
+      && (p.name.includes("/") || !holdsNoInner(ts, p.params.concat(p.args))) {
+      return false
+    }
+  }
+  return true
+}
+
+function holdsNoInner(ts: Types, all: i32[]): boolean {
+  return !all.some((t) => t >= 0 && isInner(ts, t))
+}
+
 function putInstance(o: Out, run: Run, i: Instance) {
   const m = i.home
   const b = o.b
   const node = (at: i32) => { putPlace(o, run, m, at, false) }
+  if !isTellable(run.ts, i) { o.why = "a function inside another" }
   putText(o, i.key)
+  putText(o, i.name)
   putBool(b, i.decl == -2)
   node(i.decl)
   putTypes(o, i.params)
@@ -442,6 +467,8 @@ function putInstance(o: Out, run: Run, i: Instance) {
     putBool(b, x.host)
     putBool(b, x.back)
   }
+  putCount(b, c.checks.length)
+  for x in c.checks { putText(o, x) }
   const body = bodyBytes(run.ts, c)
   if body.why != "" { o.why = body.why }
   putBytes(b, body.bytes)
@@ -464,10 +491,12 @@ function putInstance(o: Out, run: Run, i: Instance) {
 function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
   const node = () => getPlace(r, run, m, false)
   const key = getText(r)
+  const name = getText(r)
   const aside = getBool(r)
   const at = node()
   const params = getTypes(r)
   const i = newInstance(key, home, if aside { -2 } else { at }, params, 0)
+  i.name = name
   i.args = getTypes(r)
   i.result = getType(r)
   i.bound = getType(r)
@@ -587,6 +616,7 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
       },
     )
   }
+  for _k in 0 until getCount(r) { i.code.checks.push(getText(r)) }
   i.code.rest = getBytes(r)
   for _k in 0 until getCount(r) { i.code.ats.push(node()) }
   i.moved = getBool(r)

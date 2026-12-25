@@ -1,0 +1,245 @@
+// Functions declared inside others, and lambdas that a `const` names. A call by name runs an instance of
+// the function that takes the variables it reads around it as parameters after its own.
+
+import { findIndex, includes, some } from "std:array"
+import {
+  BinExpr,
+  Block,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  Ident,
+  LetDecl,
+  Param,
+  nodeAt,
+  nodeChildren,
+} from "../ast"
+import { param } from "./code"
+import { adopted, isOpen } from "./opens"
+import { Answer, Instance } from "./record"
+import { signatureOf } from "./tops"
+import {
+  Binding,
+  Local,
+  Walk,
+  bare,
+  binding,
+  bringIn,
+  fault,
+  funcAt,
+  newWalk,
+  placeName,
+  unbuilt,
+} from "./values"
+import { NEVER, intText } from "./table"
+
+// Lambda `decl`, which is walked where it is written, as an answer. Null after a fault.
+export function lambdaHere(w: Walk, decl: i32): Answer | null {
+  return calledLocal(w, localFunction(w, "", decl), decl)
+}
+
+// Makes `name` mean function `decl` in the block being walked.
+export function localFunction(w: Walk, name: string, decl: i32): Binding {
+  const b = binding(name, decl, NEVER, -1, true, -1)
+  b.func = {
+    key: w.i.name + "/" + name + "@" + placeName(w, decl),
+    decl,
+    depth: w.depth,
+    held: null,
+    sig: null,
+    called: false,
+  }
+  return b
+}
+
+// ── the names that a function reads around it ───────────────────────────────
+
+// The names that function `decl` uses and doesn't declare, each once, in the order of its text.
+function freeNames(decl: i32): string[] {
+  const out: string[] = []
+  addFree(decl, [], out)
+  return out
+}
+
+function addFree(node: i32, own: string[], out: string[]) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is Ident {
+    if !own.includes(n.identName) && !out.includes(n.identName) {
+      out.push(n.identName)
+    }
+    return
+  }
+  const inner = own.slice(0, own.length)
+  if n is FuncDecl {
+    for p in n.fnParams {
+      const q = nodeAt(p)
+      if q is Param { inner.push(q.parName) }
+    }
+  } else if n is Block {
+    // A name means what its block declares in all of the block.
+    for s in n.blkStmts {
+      const d = nodeAt(s)
+      if d is LetDecl { inner.push(d.letName) }
+      if d is FuncDecl { inner.push(d.fnName) }
+    }
+  } else if n is ForRange {
+    for k in [n.frFrom, n.frTo, n.frStep] { addFree(k, own, out) }
+    inner.push(n.frVar)
+    return addFree(n.frBody, inner, out)
+  } else if n is ForIn {
+    addFree(n.fiIter, own, out)
+    inner.push(n.fiVar)
+    inner.push(n.fiVar2)
+    return addFree(n.fiBody, inner, out)
+  }
+  for k in nodeChildren(node) { addFree(k, inner, out) }
+}
+
+// Whether a function under `node` assigns to a variable `name` that it doesn't declare.
+export function assignsIn(node: i32, name: string): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  if n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(bare(n.binLeft))
+    if to is Ident && to.identName == name { return true }
+  }
+  return nodeChildren(node).some((k) => assignsIn(k, name))
+}
+
+// What `name` means where `f` is declared, or null for a name of the module.
+function meantAt(w: Walk, f: Local, name: string): Binding | null {
+  let at = w.latest[name] ?? -1
+  while at >= 0 && w.names[at].depth > f.depth { at = w.names[at].hides }
+  // Every function reaches the variables that a module shares.
+  return if at < 0 || w.names[at].cell != "" { null } else { w.names[at] }
+}
+
+// The variables and functions around `f` that its body reaches, by itself or by a function that it calls.
+function reachedBy(w: Walk, f: Local): Binding[] {
+  if f.held != null { return f.held }
+  const out: Binding[] = []
+  const todo = [f]
+  while todo.length > 0 {
+    const g = todo[todo.length - 1]
+    todo.pop()
+    // What a call handed over is known, and a name nearer may hide it here.
+    for b in g.held ?? freeNames(g.decl).map((name) => meantAt(w, g, name)) {
+      if b == null || out.some((o) => o === b) { continue }
+      out.push(b)
+      if b.func != null && b.func !== f { todo.push(b.func) }
+    }
+  }
+  return out
+}
+
+// ── calls ───────────────────────────────────────────────────────────────────
+
+// What a call of `b`, which means a function, runs: the function as an answer, with the variables around it
+// that the call passes on. Null after a fault.
+export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
+  const f = b.func
+  const d = if f == null { null } else { funcAt(f.decl) }
+  if f == null || d == null { return null }
+  if d.fnTyParams.length > 0 {
+    unbuilt(w, node, "type parameters of a function inside another")
+    return null
+  }
+  if w.i.args.some((t) => isOpen(w.opens, t)) {
+    unbuilt(w, node, "a function inside one with an open type parameter")
+    return null
+  }
+  if d.fnParams.some((p) => {
+      const q = nodeAt(p)
+      return q is Param && q.parDefault >= 0
+    }) {
+    unbuilt(w, node, "a default in a function inside another")
+    return null
+  }
+  if f.sig == null {
+    const own = newWalk(w.run, w.i)
+    f.sig = signatureOf(own, f.decl, d)
+    for x in own.faults { w.faults.push(x) }
+  }
+  if w.live { f.called = true }
+  const around = reachedBy(w, f)
+  for x in around {
+    if x.func != null {
+      x.func.called = true
+      continue
+    }
+    if x.ahead || w.unset.includes(x.slot) {
+      fault(w, node, { q: "unassigned", name: x.name })
+      return null
+    }
+    // A write there would have to reach the variable itself.
+    if !x.fixed
+      && around
+        .concat([b])
+        .some((g) => g.func != null && assignsIn(g.func.decl, x.name)) {
+      unbuilt(w, node, "a variable that a function inside another changes")
+      return null
+    }
+  }
+  return {
+    means: "function",
+    home: w.m,
+    name: f.key,
+    node: f.decl,
+    sig: f.sig,
+    known: null,
+    cell: null,
+    around,
+    // What a function here reaches is a part of what this one does.
+    reach: around.map(
+      (x) => if x.func == null { [] } else { reachedBy(w, x.func).map((y) => around.findIndex((z) => z === y)) },
+    ),
+    within: w.i,
+  }
+}
+
+// The variables among `around`, which a call passes on.
+export function passedTo(around: Binding[]): Binding[] {
+  return around.filter((b) => b.func == null && b.tree == null)
+}
+
+// Brings what a call gives instance `i` from around its function into its walk `w`. `first` is how many
+// parameters are its own.
+export function bringAround(w: Walk, i: Instance, first: i32) {
+  if i.around.length == 0 { return }
+  const own: Binding[] = []
+  let k = first
+  for b in i.around {
+    let c = binding(b.name, b.node, b.ty, -1, true, -1)
+    if b.tree != null {
+      c.tree = b.tree
+    } else if b.func == null {
+      const ty = adopted(w.opens, i.params[k], "in " + intText(k), "caller")
+      c = binding(b.name, b.node, ty, param(w.b, ty), true, -1)
+      c.written = true
+      k += 1
+    }
+    own.push(c)
+  }
+  for b, at in i.around {
+    const f = b.func
+    if f == null { continue }
+    own[at].func = {
+      key: f.key,
+      decl: f.decl,
+      depth: 0,
+      held: i.reach[at].map((k) => own[k]),
+      sig: f.sig,
+      called: true,
+    }
+  }
+  // What it only hands on to a function that it calls has no name here: a nearer variable may have the
+  // same one. What it reads itself comes first in `around`.
+  const read = freeNames(i.decl)
+  const brought: string[] = []
+  for c in own {
+    if !read.includes(c.name) || brought.includes(c.name) { continue }
+    brought.push(c.name)
+    bringIn(w, c)
+  }
+}

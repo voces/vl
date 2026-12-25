@@ -1,0 +1,85 @@
+// The function that calls through one function type: it branches on the number of the function called, to
+// the instance that calls that one as the type says.
+
+import {
+  IrFn,
+  Opnd,
+  RCall,
+  Rhs,
+  irNodeNew,
+  irSigNote,
+  irVarNew,
+  ovOf,
+  sIf,
+} from "../ir"
+import { mapIndexed } from "std:array"
+import { unitNew } from "../ir_unit"
+
+// A function that stands at the type: its number's place among the module's, and the instance to call.
+export type Branch = { slot: i32, callee: i32 }
+
+// The reps of the function's parameters, the last of them the function called, and of what it gives: `none`
+// where that is nothing.
+export type Through = {
+  params: i32[],
+  result: i32,
+  none: i32,
+  int: i32,
+  bool: i32,
+}
+
+export function dispatchFunction(name: string, t: Through, to: Branch[]): IrFn {
+  const f = unitNew(name, t.result)
+  let at: i32[] = []
+  const give = (rep: i32, r: Rhs): Opnd => {
+    const v = irVarNew(f, rep, -1, "temp", -1)
+    at.push(irNodeNew(f, { lDst: v, lRhs: r }, -1, rep, -1))
+    return ovOf(v)
+  }
+  for r, i in t.params {
+    f.irParams.push(i)
+    irVarNew(f, r, -1, "param", i)
+  }
+  const args = t.params.mapIndexed((_r, i): Opnd => ovOf(i))
+  const own = irVarNew(f, t.int, -1, "local", -1)
+  const read = give(
+    t.int,
+    {
+      gfV: args[args.length - 1],
+      gfIx: 0,
+      gfAt: -1,
+      gfStored: false,
+      gfStr: false,
+      gfShared: false,
+    },
+  )
+  at.push(irNodeNew(f, { asDst: own, asSrc: read }, -1, t.bool, -1))
+  const body = at
+  for b in to {
+    irSigNote(f, b.callee, t.params, t.result)
+    at = body
+    const number = give(t.int, { rlVal: b.slot, rlSlot: true })
+    const same = give(t.bool, { poOp: "eq", poArgs: [ovOf(own), number] })
+    at = []
+    const c: RCall = {
+      caCallee: b.callee,
+      caArgs: args,
+      caNever: false,
+      caEnv: false,
+      caCaps: [],
+      caWb: [],
+      caVia: null,
+    }
+    if t.result == t.none {
+      at.push(irNodeNew(f, { efRhs: c }, -1, t.bool, -1))
+      at.push(irNodeNew(f, { rtHas: false, rtV: ovOf(own) }, -1, t.bool, -1))
+    } else {
+      const o = give(t.result, c)
+      at.push(irNodeNew(f, { rtHas: true, rtV: o }, -1, t.bool, -1))
+    }
+    body.push(irNodeNew(f, sIf(same, at, [], -1, false), -1, t.bool, -1))
+  }
+  body.push(irNodeNew(f, { tpWhy: 0 }, -1, t.bool, -1))
+  f.irBody = body
+  return f
+}

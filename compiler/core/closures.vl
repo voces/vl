@@ -1,0 +1,139 @@
+// A function as a value. Its type says which function it is, so a call of one that nothing hides is a
+// call by name. The value is an object with the function's number, and after that the variables that it
+// captured: a function that captures none is one object, made once.
+
+import { join, lastIndexOf } from "std:str"
+import { mapIndexed } from "std:array"
+import { ovOf } from "../ir"
+import { assign, let_, local, numberOf, readGlobal } from "./code"
+import { ownOf } from "./fits"
+import { fieldOf } from "./joins"
+import { intoSlot } from "./lists"
+import { assignsIn, passedTo } from "./functions"
+import { Answer } from "./record"
+import { structure, typeKey } from "./shapes"
+import { I32, intText, node as typeNode, typeAt } from "./table"
+import { answerOf, keyOf } from "./tops"
+import { knownFunc, slotType } from "./types"
+import { Value, Walk, event, funcAt, plain, readOf, unbuilt } from "./values"
+
+// The name that a type has for function `a`: the same one for each time its declaration is run.
+function nameOf(w: Walk, a: Answer): string {
+  const i = a.within
+  return keyOf(a)
+    + (if i == null { "" } else { i.args.map((t) => "<" + typeKey(w.ts, t)).join("") })
+}
+
+// Function `a` as a value, made here.
+export function functionValue(w: Walk, a: Answer, node: i32): Value {
+  const name = nameOf(w, a)
+  w.run.funcs[name] = a
+  const around = passedTo(a.around)
+  for b in around {
+    if !b.fixed
+      && (assignsIn(w.i.decl, b.name)
+        || w.i.decl < 0 && assignsIn(w.m.root, b.name)) {
+      return unbuilt(
+        w,
+        node,
+        "a function value that captures a variable which changes",
+      )
+    }
+  }
+  if isLambda(a) { event(w, "read", keyOf(a), node) }
+  const vs = around.map((b) => readOf(w, b, node))
+  const ty = knownFunc(w.ts, name, vs.map((v) => slotType(w.ts, v.ty)))
+  if vs.length == 0 { return plain(ty, readGlobal(w.b, name, ty)) }
+  const rec = closureOf(w, ty)
+  const kids = typeAt(w.ts, rec).kids
+  const fields = [numberOf(w.b, name)]
+  for v, k in vs { fields.push(intoSlot(w, v, kids[k + 1], node)) }
+  w.b.node = node
+  const made = let_(
+    w.b,
+    rec,
+    {
+      mrFields: fields,
+      mrLayout: fields.mapIndexed((_f, k) => k),
+      mrSrc: [],
+      mrAt: -1,
+      mrRow: -1,
+      mrVariant: false,
+      mrBuiltRow: -1,
+      mrSet: false,
+    },
+  )
+  return plain(ty, let_(w.b, ty, { dvV: made, dvOp: "retag" }))
+}
+
+// Whether function `a` of a module is a lambda, which a `const` names.
+export function isLambda(a: Answer): boolean {
+  const d = funcAt(a.node)
+  return a.within == null && d != null && d.fnName == ""
+}
+
+// The record that holds the number and the variables of a function of type `ty`. No type of a program
+// has its name.
+function closureOf(w: Walk, ty: i32): i32 {
+  const n = typeAt(w.ts, ty)
+  const kids = [I32].concat(n.kids)
+  return typeNode(
+    w.ts,
+    "record",
+    CLOSURE + n.name,
+    kids.mapIndexed((_t, k) => intText(k)),
+    kids.map((_t) => false),
+    kids,
+  )
+}
+
+// How the name of such a record begins.
+export const CLOSURE = "fn "
+
+// The function that a value of type `t` is, or null where its type does not say.
+export function functionOf(w: Walk, t: i32): Answer | null {
+  const n = typeAt(w.ts, structure(w.ts, ownOf(w.ts, t)))
+  if n.form != "known" { return null }
+  const had = w.run.funcs[n.name]
+  if had != null && had.within != null { return had }
+  // A walk that names it may be one of the build before.
+  const at = n.name.lastIndexOf("#")
+  const m = w.run.modules[n.name.slice(0, at)]
+  const a = if m == null { null } else { answerOf(w, m, n.name.slice(at + 1, n.name.length)) }
+  return if a != null && a.means == "function" { a } else { null }
+}
+
+// What function value `f` captured.
+export function capturedBy(w: Walk, f: Value, node: i32): Value[] {
+  const ty = structure(w.ts, ownOf(w.ts, f.ty))
+  const n = typeAt(w.ts, ty)
+  if n.kids.length == 0 { return [] }
+  const rec = closureOf(w, ty)
+  w.b.node = node
+  const own = let_(
+    w.b,
+    rec,
+    { rwOp: "ref.cast", rwHeap: rec, rwArgs: [f.op], rwImm: 0 },
+  )
+  // Each is read out of a variable, since one operand is read once.
+  const at = local(w.b, rec)
+  assign(w.b, at, own)
+  return n.kids.mapIndexed((_t, k) => {
+    const t = fieldOf(w.ts, rec, intText(k + 1))
+    return plain(
+      t,
+      let_(
+        w.b,
+        t,
+        {
+          gfV: ovOf(at),
+          gfIx: k + 1,
+          gfAt: -1,
+          gfStored: false,
+          gfStr: false,
+          gfShared: false,
+        },
+      ),
+    )
+  })
+}

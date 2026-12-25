@@ -41,6 +41,11 @@ export type Code = {
   rest: u8[] | null,
   // What `bodyDigest` said of it, or "".
   digest: string,
+  // The functions whose numbers it stores, by the name that a function's type has: an `RRel`'s value is
+  // an index into it.
+  numbers: string[],
+  // The instances that have to be right though it calls none of them, by key.
+  checks: string[],
 }
 
 // A module's variable as code names it, by the key of its cell.
@@ -69,6 +74,8 @@ export function newCode(result: i32): Code {
     globals: [],
     rest: null,
     digest: "",
+    numbers: [],
+    checks: [],
   }
 }
 
@@ -242,6 +249,8 @@ export function mayResize(b: Builder, from: i32): boolean {
 }
 
 export function assign(b: Builder, v: i32, o: Opnd) {
+  // A value that never comes to be has no operand.
+  if o is OVar && o.ov < 0 { return }
   stmt(b, { asDst: v, asSrc: o })
 }
 
@@ -309,6 +318,19 @@ export function readGlobal(b: Builder, key: string, ty: i32): Opnd {
   )
 }
 
+// What the names of the variables start with that say whether a list of their type is stored as a new one
+// is. The file writer knows, once it has every module's layouts.
+export const ALIKE = "stored as written: "
+
+// Whether a list of type `ty`, whose content is `key`, is stored as a new one is.
+export function storedAsNew(b: Builder, key: string, ty: i32): Opnd {
+  return let_(
+    b,
+    BOOL,
+    { ggSym: globalAt(b, ALIKE + key, ty), ggNonNull: false, ggNn: -1 },
+  )
+}
+
 export function writeGlobal(b: Builder, key: string, ty: i32, o: Opnd) {
   stmt(b, { gsSym: globalAt(b, key, ty), gsSrc: o })
 }
@@ -319,6 +341,16 @@ export function branch(b: Builder, label: i32) {
 
 export function imm(ty: i32, bits: i64): Opnd { return oiOf(ty, bits) }
 
+// The number of the function that a type names `name`.
+export function numberOf(b: Builder, name: string): Opnd {
+  let at = b.code.numbers.indexOf(name)
+  if at < 0 {
+    at = b.code.numbers.length
+    b.code.numbers.push(name)
+  }
+  return let_(b, I32, { rlVal: at, rlSlot: true })
+}
+
 // The place of `f` among the functions that the code uses.
 export function uses(b: Builder, f: Callee): i32 {
   const k = b.calls[f.key] ?? b.code.calls.length
@@ -327,6 +359,10 @@ export function uses(b: Builder, f: Callee): i32 {
     b.calls[f.key] = k
   }
   return k
+}
+
+export function noteCheck(b: Builder, key: string) {
+  if !b.code.checks.includes(key) { b.code.checks.push(key) }
 }
 
 // What an `RPrint` has for its flush here: `print`'s own, a trap's, or none since the text goes on.
