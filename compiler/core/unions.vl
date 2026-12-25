@@ -6,13 +6,14 @@ import { find, includes } from "std:array"
 import { OImm, OStr, Opnd, ovOf, sIf } from "../ir"
 import { assign, closeBody, imm, joinVar, let_, openBody, stmt } from "./code"
 import { deliver } from "./deliver"
-import { knownMembers, ownOf } from "./fits"
-import { isBox, layoutsIn, literalBase, membersOf, shapeOf, unionOf } from "./shapes"
+import { knownMembers, ownOf, readAt } from "./fits"
+import { isBox, layoutsIn, literalBase, membersOf, same, shapeOf, structure, unionOf } from "./shapes"
 import { numeralIn } from "./made"
 import { Tree, aloneType, constAt, isRun } from "./consts"
-import { BOOL, I64, NEVER, NULL, STR, Types } from "./table"
+import { BOOL, I64, NEVER, NULL, STR, Types, VOID, typeAt } from "./table"
 import { split } from "./joins"
-import { boolLit, intLit, strLit } from "./types"
+import { testedAs } from "./storage"
+import { boolLit, heldAt, intLit, slotType, strLit } from "./types"
 import {
   Value,
   Walk,
@@ -38,6 +39,8 @@ export const BOX_PUT = -20
 export const BOX_TAKE = -21
 export const BOX_IS = -22
 export const BOX_LOOK = -23
+// A record read as another type that it was found to be.
+export const BOX_VIEW = -24
 
 export function step(w: Walk, ty: i32, what: i32, o: Opnd, t: i32): Opnd {
   return let_(
@@ -125,19 +128,16 @@ export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   const moves = ways.filter((x) => !boxes || !boxed || x.num != x.as_ || x.from != x.to)
   if moves.length == 0 { return let_(w.b, to, { dvV: o, dvOp: "retag" }) }
   const box = lasting(w, o)
-  const out = joinVar(w.b, to)
-  const same = moves.length < ways.length
-  const other = () => assign(w.b, out, let_(w.b, to, { dvV: box, dvOp: "retag" }))
-  oneOfWays(
+  const other = () => let_(w.b, to, { dvV: box, dvOp: "retag" })
+  return oneOfWays(
     w,
     box,
     from,
     moves,
-    if same { other } else { null },
-    out,
-    (x) => assign(w.b, out, put(w, take(w, box, from, x), x, to)),
+    if moves.length < ways.length { other } else { null },
+    to,
+    (x) => put(w, take(w, box, from, x), x, to),
   )
-  return ovOf(out)
 }
 
 // Value `o` of type `from`, which is known to be a `to`, some of the members of `from`.
@@ -149,56 +149,86 @@ export function narrowedTo(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   const ways = waysIn(ts, to)
   if ways.length == 1 { return take(w, o, from, { ty: to, from: ways[0].from, to: -1, num: -1, as_: -1 }) }
   const box = lasting(w, o)
-  const out = joinVar(w.b, to)
-  oneOfWays(w, box, from, ways, null, out, (x) => assign(w.b, out, put(w, take(w, box, from, x), x, to)))
-  return ovOf(out)
+  return oneOfWays(w, box, from, ways, null, to, (x) => put(w, take(w, box, from, x), x, to))
 }
 
-// Runs `build` on what `v`, of a type with several members, is by each way it may be stored, in an arm of
-// its own, which gives variable `out` a value where that is not -1.
+// `v`, a record that a test found to be a `K` where its place says something else, as slots of `K` hold it:
+// its fields are then read as those of any `K`. `v` as it is where no one type says what it was found to be.
+export function viewed(w: Walk, v: Value, node: i32): Value {
+  const ts = w.ts
+  const ms = membersOf(ts, v.ty)
+  let k = -1
+  for m in ms {
+    const known = readAt(ts, m)
+    if known.length != 1 || typeAt(ts, structure(ts, known[0])).form != "record" { return v }
+    if k >= 0 && !same(ts, k, known[0]) { return v }
+    k = known[0]
+  }
+  if k < 0 || ms.every((m) => hasAll(ts, ownOf(ts, m), k)) { return v }
+  const to = heldAt(ts, k)
+  testedAs(ts, w.puts, v.ty, node)
+  const view = (x: Value) => if same(ts, ownOf(ts, x.ty), to) { x.op } else { step(w, to, BOX_VIEW, x.op, to) }
+  if !isBox(ts, v.ty) { return plain(to, view(v)) }
+  return plain(to, eachWay(w, v, to, view))
+}
+
+// Whether records of type `own` say that they have each field of a `k`.
+function hasAll(ts: Types, own: i32, k: i32): boolean {
+  const n = typeAt(ts, structure(ts, slotType(ts, own)))
+  for f in typeAt(ts, structure(ts, k)).names {
+    if !n.names.includes(f) { return false }
+  }
+  return true
+}
+
+// What `build` gives, of type `ty`, for what `v`, of a type with several members, is by each way it may be
+// stored, each in an arm of its own. Where `ty` is `VOID` it gives nothing.
 export function eachWay(
   w: Walk,
   v: Value,
-  out: i32,
-  build: (x: Value) => void,
-) {
+  ty: i32,
+  build: (x: Value) => Opnd,
+): Opnd {
   const o = lasting(w, v.op)
-  oneOfWays(
+  return oneOfWays(
     w,
     o,
     v.ty,
     waysIn(w.ts, v.ty),
     null,
-    out,
+    ty,
     (x) => build(plain(x.ty, take(w, o, v.ty, x))),
   )
 }
 
-// Runs `build` where value `o` of type `from` is one of `ways`, and `other` where it is none of them. The
-// last way needs no test where there is no other.
+// What `build` gives, of type `ty`, where value `o` of type `from` is one of `ways`, and `other` where it is
+// none of them. The last way needs no test where there is no other.
 function oneOfWays(
   w: Walk,
   o: Opnd,
   from: i32,
   ways: Way[],
-  other: (() => void) | null,
-  out: i32,
-  build: (x: Way) => void,
-) {
+  other: (() => Opnd) | null,
+  ty: i32,
+  build: (x: Way) => Opnd,
+): Opnd {
   const x = ways[0]
   if ways.length == 1 && other == null { return build(x) }
   const is_ = if isBox(w.ts, from) { step(w, BOOL, BOX_IS, o, x.from) } else { isNull(w, o, from) }
+  const out = if ty == VOID { -1 } else { joinVar(w.b, ty) }
+  const give = (v: Opnd) => { if out >= 0 { assign(w.b, out, v) } }
   const outer = openBody(w.b)
-  build(x)
+  give(build(x))
   const then = closeBody(w.b, outer)
   w.b.at = []
   if ways.length > 1 {
-    oneOfWays(w, o, from, ways.slice(1, ways.length), other, out, build)
+    give(oneOfWays(w, o, from, ways.slice(1, ways.length), other, ty, build))
   } else if other != null {
-    other()
+    give(other())
   }
   const rest = closeBody(w.b, outer)
   stmt(w.b, sIf(is_, then, rest, out, out >= 0))
+  return ovOf(out)
 }
 
 // What value `o` of type `from` is by way `x`.

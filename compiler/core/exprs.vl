@@ -78,7 +78,7 @@ import {
   VOID,
   intText,
 } from "./table"
-import { isBox, same, shapeOf } from "./shapes"
+import { isBox, isSeveral, same, shapeOf } from "./shapes"
 import {
   Binding,
   Maybe,
@@ -98,6 +98,7 @@ import {
   heard,
   held,
   holderOf,
+  inVariable,
   isBool,
   isNum,
   isTemp,
@@ -359,7 +360,10 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
     return noValue()
   }
   if b.ty == NEVER || v.ty == NEVER { return noValue() }
-  const stored = store(w, b, v, n.binRight, used)
+  const own = if used && !isNum(shapeOf(w.ts, v.ty)) { inVariable(w, v) } else { v }
+  const stored = store(w, b, own, n.binRight, used)
+  // Its value is what was assigned, whatever the variable knows of it.
+  if own !== v && own.made == null { return own }
   // A constant stays one, for the place that takes the assignment's value.
   return if v.tree != null && !isRun(v.tree) { constant(v.tree) } else { stored }
 }
@@ -923,12 +927,12 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   const yes = shownBy(w, n.ifCond, true)
   know(w, yes)
   tested(w, n.ifCond)
-  const a = if rulesOut(yes) { noArm(n.ifThen) } else { armOf(w, n.ifThen, want) }
+  const a = if rulesOut(yes) { noArm(w, n.ifThen) } else { armOf(w, n.ifThen, want) }
   while w.full.length > full { w.full.pop() }
   forget(w, mark)
   w.unset = unset
   know(w, no)
-  const b = if rulesOut(no) { noArm(n.ifElse) } else { armOf(w, n.ifElse, want) }
+  const b = if rulesOut(no) { noArm(w, n.ifElse) } else { armOf(w, n.ifElse, want) }
   forget(w, mark)
   return choice(w, c, a, b, node, want, outer)
 }
@@ -988,8 +992,10 @@ function firstOf(w: Walk, ways: i32[], node: i32, want: i32): Value {
 }
 
 // An arm that the types rule out, which is not walked.
-function noArm(node: i32): Arm {
-  return { body: [], value: noValue(), node, live: false, unset: [] }
+function noArm(w: Walk, node: i32): Arm {
+  const outer = openBody(w.b)
+  stmt(w.b, { tpWhy: 0 })
+  return { body: closeBody(w.b, outer), value: noValue(), node, live: false, unset: [] }
 }
 
 function foundArm(w: Walk, m: Maybe, at: i32): Arm {
@@ -1112,6 +1118,9 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
     if a.made == null && b.made == null { "place" } else { "number" },
     -1,
   )
+  // A constant goes where the other side's type has a place for it.
+  if takesConstant(w, a, b) { return a.ty }
+  if takesConstant(w, b, a) { return b.ty }
   const nullable = withNull(w, a, b)
   if nullable != NEVER { return nullable }
   const t = oneOf(w.ts, a.ty, b.ty)
@@ -1128,10 +1137,19 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   return severalOf(w, a, b)
 }
 
+// Whether `v`, of several types, one of which may be `null`, has one for constant `c`.
+function takesConstant(w: Walk, v: Value, c: Value): boolean {
+  const t = c.tree
+  return t != null
+    && v.tree == null
+    && (isSeveral(w.ts, v.ty) || mayBeNull(w.ts, v.ty))
+    && deliver(w.ts, numeralIn(w.ts, t), v.ty, true).how != "refused"
+}
+
 // The type of several that values `a` and `b` meet at, or `NEVER` where one of them does not go there as it is.
 function severalOf(w: Walk, a: Value, b: Value): i32 {
   const own = (v: Value) => if v.tree == null { v.ty } else { numeralIn(w.ts, v.tree) }
   const t = settle(w.ts, join(w.ts, [own(a), own(b)]))
   const goes = (v: Value) => v.tree != null || deliver(w.ts, v.ty, t, false).how != "refused"
-  return if goes(a) && goes(b) { t } else { NEVER }
+  return if !goes(a) || !goes(b) { NEVER } else if isBox(w.ts, t) { heldAt(w.ts, t) } else { t }
 }

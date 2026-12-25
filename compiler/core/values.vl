@@ -333,7 +333,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
 // Stores `o` in variable `b` that functions share, and gives what it holds then where that is `used`.
 export function storeShared(w: Walk, b: Binding, o: Opnd, used: boolean): Opnd {
   // A slot for records of several layouts takes one of them by way of a variable.
-  const from = if used || typeAt(w.ts, b.ty).form == "held" { stageAt(w.b, b.ty, o, w.b.at.length) } else { o }
+  const from = if used || typeAt(w.ts, b.ty).form == "held" || isBox(w.ts, b.ty) { stageAt(w.b, b.ty, o, w.b.at.length) } else { o }
   writeGlobal(w.b, b.cell, b.ty, from)
   return from
 }
@@ -840,6 +840,11 @@ export function heldAs(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
 // Logs that `v` is written to part `name` of a value of type `to`, "" for an element. Where the value
 // is known to be of its own type, no slot has another to break.
 export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
+  // One that nothing was written to before is what a test found it to be from here.
+  for m in membersOf(w.ts, to) {
+    const own = ownOf(w.ts, m)
+    if own != m && isOpen(w.opens, own) { meets(w, own, knownAs(w.ts, m), "write", node) }
+  }
   for m in membersOf(w.ts, ownOf(w.ts, to)) {
     if typeAt(w.ts, m).form == "held" {
       w.writes.push({ to: slotType(w.ts, m), name, value: v.ty, node })
@@ -851,17 +856,19 @@ export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
 function isAt(ts: Types, at: i32, to: i32): boolean {
   if at == to
     || at == NULL
-    || !varies(ts, to) && !isView(ts, to)
     || same(ts, at, to) {
     return true
   }
   const places = membersOf(ts, to)
-  for m in membersOf(ts, at) {
-    if !varies(ts, m) && !isView(ts, m) { continue }
+  if places.every((m) => !varies(ts, m) && !isView(ts, m)) { return true }
+  for k in membersOf(ts, at) {
+    // What is known of it beside its own type is not how it is stored.
+    const m = ownOf(ts, k)
+    if !varies(ts, slotType(ts, m)) && !isView(ts, m) { continue }
     let held = false
     for x in places {
       const n = typeAt(ts, x)
-      held = held || same(ts, m, x) || n.form == "held" && same(ts, m, n.kids[0])
+      held = held || same(ts, m, x) || n.form == "held" && same(ts, slotType(ts, m), n.kids[0])
     }
     if !held { return false }
   }
@@ -903,6 +910,7 @@ export function rise(w: Walk, b: Binding, t: i32) {
 // The type that a name written at type `to` has when `v` is all that it ever holds.
 export function placed(w: Walk, v: Value, to: i32): i32 {
   if !varies(w.ts, to) { return to }
+  if isBox(w.ts, to) { return heldAt(w.ts, to) }
   const d = deliver(w.ts, v.ty, to, false)
   if d.how == "refused" || d.at == NEVER { return to }
   if !mayBeNull(w.ts, to) { return d.at }
@@ -954,6 +962,7 @@ export function inVariable(w: Walk, v: Value): Value {
   assign(w.b, out, v.op)
   const r = plain(v.ty, ovOf(out))
   r.wide = v.wide
+  r.made = v.made
   return r
 }
 

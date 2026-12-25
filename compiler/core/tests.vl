@@ -5,6 +5,7 @@
 import {
   BoolLit,
   CharLit,
+  FuncDecl,
   Ident,
   Index,
   IsExpr,
@@ -17,9 +18,11 @@ import {
   Unary,
   nodeAt,
 } from "../ast"
-import { Opnd, ovOf } from "../ir"
-import { assign, imm, joinVar, let_ } from "./code"
+import { Opnd } from "../ir"
+import { imm, let_ } from "./code"
+import { namesOne } from "./annotations"
 import { literalTree, opTree } from "./consts"
+import { kindOf, knownAs } from "./fits"
 import { split } from "./joins"
 import {
   isBox,
@@ -41,6 +44,7 @@ import {
   choice,
   constant,
   fault,
+  isNum,
   lasting,
   mayBeNull,
   noValue,
@@ -116,14 +120,27 @@ export function declaredAt(w: Walk, node: i32): i32 {
   if n is Member { return if declaredAt(w, n.memObj) == -1 { -1 } else { UNSAID } }
   if n is Index { return if declaredAt(w, n.idxArr) == -1 { -1 } else { UNSAID } }
   const b = if n is Ident { bindingOf(w, n.identName) } else { null }
-  return if b == null { -1 } else { writtenOf(w, b) }
+  if b == null { return if isVaried(w) { UNSAID } else { -1 } }
+  return writtenOf(w, b)
 }
 
 // The type written for variable `b`, or `UNSAID`.
 export function writtenOf(w: Walk, b: Binding): i32 {
   const d = if b.node < 0 { null } else { nodeAt(b.node) }
   const at = if d is LetDecl { d.letType } else if d is Param { d.parType } else { -1 }
-  return if at < 0 { UNSAID } else { typeAt(w, at) }
+  return if at < 0 || w.i.types.length > 0 && namesOne(at, w.i.types.keys()) { UNSAID } else { typeAt(w, at) }
+}
+
+// Whether a type in the body that `w` walks may be another one in another call of its function.
+function isVaried(w: Walk): boolean {
+  if w.i.types.length > 0 { return true }
+  const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
+  if !(d is FuncDecl) { return false }
+  for p in d.fnParams {
+    const q = nodeAt(p)
+    if q is Param && q.parType < 0 { return true }
+  }
+  return false
 }
 
 // ── literals ────────────────────────────────────────────────────────────────
@@ -193,7 +210,7 @@ export function equalSeveral(
   op: string,
   same: (l: Value, r: Value) => Value,
 ): Value | null {
-  const several = (v: Value) => isSeveral(w.ts, v.ty) || mayBeNull(w.ts, v.ty)
+  const several = (v: Value) => v.ty == NULL || isSeveral(w.ts, v.ty) || mayBeNull(w.ts, v.ty)
   if !several(l) && !several(r) { return null }
   const x = literalOf(w.ts, l)
   const y = literalOf(w.ts, r)
@@ -218,17 +235,24 @@ export function equalSeveral(
 // Whether a value may be both an `a` and a `b`, by their members' kinds.
 function overlap(ts: Types, a: i32, b: i32): boolean {
   for x in membersOf(ts, a) {
-    const p = shapeOf(ts, x)
+    const p = shapeOf(ts, knownAs(ts, x))
+    const n = kindOf(ts, x).form
     for y in membersOf(ts, b) {
-      const q = shapeOf(ts, y)
+      const q = shapeOf(ts, knownAs(ts, y))
+      const m = kindOf(ts, y).form
       if p == q || literalBase(ts, p) == q || literalBase(ts, q) == p { return true }
-      const n = typeNode(ts, p).form
-      const m = typeNode(ts, q).form
-      if n == "numeral" || m == "numeral" { return split(ts, if n == "numeral" { b } else { a }, if n == "numeral" { a } else { b }).yes != NEVER || true }
-      if n == m && n != "prim" && n != "strLit" && n != "intLit" && n != "boolLit" { return true }
+      if n == "numeral" && isNum(literalBase(ts, q)) || m == "numeral" && isNum(literalBase(ts, p)) {
+        return true
+      }
+      if n == m && isMade(n) { return true }
     }
   }
   return false
+}
+
+// Whether two types of kind `form` may have a value in common though they are written apart.
+function isMade(form: string): boolean {
+  return form == "record" || form == "list" || form == "map" || form == "set" || form == "new" || form == "func"
 }
 
 // Whether `l` equals `r`, each member of the one beside each of the other.
@@ -240,12 +264,10 @@ function pair(
 ): Value {
   const many = (v: Value) => isBox(w.ts, v.ty) || mayBeNull(w.ts, v.ty)
   if many(l) || many(r) {
-    const out = joinVar(w.b, BOOL)
     const x = if many(l) { l } else { r }
     const y = plain(if many(l) { r.ty } else { l.ty }, lasting(w, if many(l) { r.op } else { l.op }))
     y.tree = if many(l) { r.tree } else { l.tree }
-    eachWay(w, x, out, (k) => assign(w.b, out, pair(w, k, y, same).op))
-    return plain(BOOL, ovOf(out))
+    return plain(BOOL, eachWay(w, x, BOOL, (k) => pair(w, k, y, same).op))
   }
   const a = based(w, l)
   const b = based(w, r)

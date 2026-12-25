@@ -4,7 +4,8 @@
 //
 // The walk names each step on a box by types (`unions.vl`), and `unit.vl` has them written out here.
 
-import { RepNode, RPrim } from "../rep_node"
+import { includes } from "std:array"
+import { RBox, RLayouts, RepNode, RPrim } from "../rep_node"
 import { IrFn, OVar, Opnd, RRawOp, Rhs, SLet, irVarNew, oiOf, ovOf, sIf } from "../ir"
 import { refHeapOf, repMint, unitNew, unitType, unitTypeSet } from "../ir_unit"
 import { repStoreHeap, repStoreUnder } from "../ir_rep_store"
@@ -16,7 +17,7 @@ import { Making, let_, param, raw, stmt } from "./parts"
 import { Steps, addBefore, keptBefore } from "./retag"
 import { Layouts, repAt, repType } from "./storage"
 import { BOOL, I32, NEVER, STR, Types, typeAt } from "./table"
-import { BOX_IS, BOX_LOOK, BOX_PUT, BOX_TAKE } from "./unions"
+import { BOX_IS, BOX_PUT, BOX_TAKE, BOX_VIEW } from "./unions"
 
 // ── heap types ──────────────────────────────────────────────────────────────
 
@@ -85,7 +86,7 @@ export function addBoxes(b: Boxing, s: Steps, c: Code) {
     const n = f.irNodes[id]
     if !(n is SLet) { continue }
     const r = n.lRhs
-    if !(r is RRawOp) || r.rwHeap > BOX_PUT || r.rwHeap < BOX_LOOK { continue }
+    if !(r is RRawOp) || r.rwHeap > BOX_PUT || r.rwHeap < BOX_VIEW { continue }
     const w: Writer = {
       let_: (rep, x) => addBefore(s, x, rep, id),
       keep: (rep, o) => keptBefore(s, o, rep, id),
@@ -97,7 +98,8 @@ export function addBoxes(b: Boxing, s: Steps, c: Code) {
       lRhs: match r.rwHeap {
         BOX_PUT => putIn(b, o, r.rwImm)
         BOX_TAKE => takenOut(b, w, o, b.storage(r.rwImm), to)
-        BOX_IS => isTag(b, tagOf(b, w, o), r.rwImm)
+        BOX_IS => isOneOf(b, w, tagOf(b, w, o), tagsAt(b, b.storage(typeOf(c, o)), r.rwImm))
+        BOX_VIEW => asHeap(o, refHeapOf(to))
         _ => looked(b, f, w, o, { t: typeOf(c, o), x: r.rwImm })
       },
     }
@@ -165,8 +167,12 @@ function takenOut(b: Boxing, w: Writer, o: Opnd, r: i32, to: i32): Rhs {
   const get: Rhs = { rwOp: "struct.get", rwHeap: heap, rwArgs: [box], rwImm: 1 }
   if boxOf(n) != "ref" { return get }
   const x = w.let_(repMint({ rwHeap: STRUCT, rwNull: true }), get)
-  const own = refHeapOf(to)
-  return { rwOp: if own == STRUCT { "ref.as_non_null" } else { "ref.cast" }, rwHeap: own, rwArgs: [x], rwImm: 0 }
+  return asHeap(x, refHeapOf(to))
+}
+
+// Reference `o` as one on heap type `heap`.
+function asHeap(o: Opnd, heap: i32): Rhs {
+  return { rwOp: if heap == STRUCT { "ref.as_non_null" } else { "ref.cast" }, rwHeap: heap, rwArgs: [o], rwImm: 0 }
 }
 
 function tagOf(b: Boxing, w: Writer, o: Opnd): Opnd {
@@ -176,8 +182,41 @@ function tagOf(b: Boxing, w: Writer, o: Opnd): Opnd {
   )
 }
 
-function isTag(b: Boxing, tag: Opnd, at: i32): Rhs {
-  return { poOp: "eq", poArgs: [tag, oiOf(b.repOf(I32), b.tag(at))] }
+// The numbers that a box stored at `r` may have where it holds the member written at layout `at`. One that was
+// put in a narrower slot, and is read through a `readonly` view of that, has the number of its own layout.
+function tagsAt(b: Boxing, r: i32, at: i32): i32[] {
+  const own = b.tag(at)
+  const out = [own]
+  const n = repAt(b.ls, r)
+  if !(n is RBox) { return out }
+  const others = b.ls.arms[r].map((a) => b.tag(a.at))
+  for a, i in b.ls.arms[r] {
+    const held = repAt(b.ls, n.rbArms[i])
+    if b.tag(a.at) != own || !(held is RLayouts) { continue }
+    for l in held.rlOf {
+      const t = b.tag(repType(b.ls, l))
+      if !others.includes(t) && !out.includes(t) { out.push(t) }
+    }
+  }
+  return out
+}
+
+// Whether `tag` is one of `tags`.
+function isOneOf(b: Boxing, w: Writer, tag: Opnd, tags: i32[]): Rhs {
+  const int = b.repOf(I32)
+  const x = if tags.length == 1 { tag } else { w.keep(int, tag) }
+  return anyOf(b, w, tags.map((t): Rhs => ({ poOp: "eq", poArgs: [x, oiOf(int, t)] })))
+}
+
+// Whether one of `ways` holds.
+function anyOf(b: Boxing, w: Writer, ways: Rhs[]): Rhs {
+  const bool = b.repOf(BOOL)
+  let all = ways[0]
+  for i in 1 until ways.length {
+    const had = w.let_(bool, all)
+    all = { poOp: "or", poArgs: [had, w.let_(bool, ways[i])] }
+  }
+  return all
 }
 
 function looked(b: Boxing, f: IrFn, w: Writer, o: Opnd, a: Ask): Rhs {
@@ -192,8 +231,11 @@ function plainLook(b: Boxing, w: Writer, l: Look, o: Opnd, r: i32): Rhs {
   const ways: Rhs[] = []
   if l.how == "arms" {
     const read = tagOf(b, w, o)
-    const tag = if l.arms.length == 1 { read } else { w.keep(b.repOf(I32), read) }
-    for a in l.arms { ways.push(isTag(b, tag, a.at)) }
+    const tags: i32[] = []
+    for a in l.arms {
+      for t in tagsAt(b, r, a.at) { tags.push(t) }
+    }
+    return isOneOf(b, w, read, tags)
   } else if l.how == "one" {
     const x = if l.literals.length == 1 { o } else { w.keep(b.rep(r), o) }
     for t in l.literals { ways.push(isLiteral(b, x, t, repType(b.ls, r))) }
@@ -203,12 +245,7 @@ function plainLook(b: Boxing, w: Writer, l: Look, o: Opnd, r: i32): Rhs {
     const known = oiOf(bool, if l.how == "yes" { 1 } else { 0 })
     return { poOp: "eq", poArgs: [known, oiOf(bool, 1)] }
   }
-  let all = ways[0]
-  for i in 1 until ways.length {
-    const had = w.let_(bool, all)
-    all = { poOp: "or", poArgs: [had, w.let_(bool, ways[i])] }
-  }
-  return all
+  return anyOf(b, w, ways)
 }
 
 // Whether `x`, of type `t`, is literal `lit`.
@@ -285,7 +322,7 @@ function asksOf(q: Asking, l: Look, o: Opnd, r: i32) {
   if l.how == "arms" {
     const tag = inVar(q.m, q.m.plain.int, tagOf(b, q.w, o))
     for a in l.arms {
-      const is_ = let_(q.m, q.m.plain.bool, isTag(b, tag, a.at))
+      const is_ = let_(q.m, q.m.plain.bool, isOneOf(b, q.w, tag, tagsAt(b, r, a.at)))
       const outer = startIf(q)
       if a.then.how == "yes" {
         answer(q, 1)
