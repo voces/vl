@@ -23,8 +23,16 @@ import { every, mapIndexed, some } from "std:array"
 import { constAt } from "./consts"
 import { ovOf } from "../ir"
 import { deliver } from "./deliver"
-import { kindOf, knownAs, widens } from "./fits"
-import { commonNumber, fieldOf } from "./joins"
+import {
+  functionsIn,
+  holdsFunc,
+  isKnown,
+  kindOf,
+  knownAs,
+  widens,
+} from "./fits"
+import { functionOf } from "./known_funcs"
+import { commonNumber, fieldOf, join } from "./joins"
 import { looksAt } from "./kind_forms"
 import { listNode, madeElement, readOf } from "./lists"
 import { isOpen, openAt } from "./opens"
@@ -49,7 +57,16 @@ import {
   unionOf,
   unnamed,
 } from "./shapes"
-import { NEVER, NULL, Types, UNKNOWN, VOID, pairKey, typeAt } from "./table"
+import {
+  NEVER,
+  NULL,
+  TypeNode,
+  Types,
+  UNKNOWN,
+  VOID,
+  pairKey,
+  typeAt,
+} from "./table"
 import {
   answerOf,
   partAt,
@@ -174,7 +191,13 @@ export function boundBy(
     for last in [false, true] {
       for p, i in s.params {
         if p >= 0 && takesBoth(w.ts, p, hole) == last {
-          addMet(w, p, { v: vs[i], made: vs[i].made?.ty ?? -1 }, hole, found)
+          addMet(
+            w,
+            p,
+            { v: vs[i], made: vs[i].made?.ty ?? -1, inner: false, told: false },
+            hole,
+            found,
+          )
         }
       }
     }
@@ -201,7 +224,7 @@ export function boundBy(
   // What a function gives rests on what it takes, and so on the types that the other arguments bind.
   const funcs: i32[] = []
   for p, i in s.params {
-    if p >= 0 && kindOf(w.ts, p).form == "func" && hasPart(w.ts, p, h.types) {
+    if p >= 0 && hasPart(w.ts, p, h.types) && holdsFunc(w.ts, p) {
       funcs.push(i)
     }
   }
@@ -221,14 +244,16 @@ export function boundBy(
       if out[k] < 0 { left.push(hole) }
     }
     for i in funcs {
-      const n = kindOf(w.ts, s.params[i])
-      const last = n.kids.length - 1
-      if n.kids.slice(0, last).some((k) => hasPart(w.ts, k, left)) { continue }
-      for m in membersOf(w.ts, vs[i].ty) {
-        const r = w.run.gives(w, plain(m, vs[i].op), at.params[i], node)
-        if r == null { continue }
+      const n = s.params[i]
+      for g in givenIn(w, n, at.params[i], vs[i].ty, left, node, []) {
         for hole, k in h.types {
-          addMet(w, n.kids[last], { v: r, made: -1 }, hole, now[k])
+          addMet(
+            w,
+            g.at,
+            { v: g.v, made: -1, inner: false, told: false },
+            hole,
+            now[k],
+          )
         }
       }
     }
@@ -250,7 +275,7 @@ export function boundBy(
       addMet(
         w,
         s.result,
-        { v: plain(want, ovOf(-1)), made: -1 },
+        { v: plain(want, ovOf(-1)), made: -1, inner: false, told: false },
         h.types[k],
         found,
       )
@@ -265,6 +290,62 @@ export function boundBy(
   return if isBounded(w, a, h, out, node) { out } else { null }
 }
 
+// What the functions of an argument give where its parameter is written: the type there, with the type
+// parameters, and what all of those functions give (T9.14).
+type Given = { at: i32, v: Value }
+
+// What the functions in a value of type `has` give, one for each function type in `p`, the type of its
+// parameter, whose own parameters have none of `left`. `at` is `p` at the types bound so far, and `seen` has the types around it.
+function givenIn(
+  w: Walk,
+  p: i32,
+  at: i32,
+  has: i32,
+  left: i32[],
+  node: i32,
+  seen: i32[],
+): Given[] {
+  if seen.includes(p) { return [] }
+  const open = seen.concat([p])
+  if membersOf(w.ts, p).length > 1 {
+    // Beside null, or what no function is.
+    const func = (t: i32) => membersOf(w.ts, t).filter((m) => kindOf(w.ts, m).form == "func")
+    const from = func(p)
+    const into = func(at)
+    return if from.length != 1 || into.length != 1 { [] } else { givenIn(w, from[0], into[0], has, left, node, open) }
+  }
+  const n = kindOf(w.ts, p)
+  const to = kindOf(w.ts, at)
+  if to.form != n.form || to.kids.length != n.kids.length { return [] }
+  if n.form == "func" {
+    const last = n.kids.length - 1
+    if n.kids.slice(0, last).some((k) => hasPart(w.ts, k, left)) { return [] }
+    const all: Value[] = []
+    for m in membersOf(w.ts, has) {
+      if !isKnown(w.ts, m) { continue }
+      const r = w.run.gives(w, plain(m, ovOf(-1)), at, node)
+      if r != null { all.push(r) }
+    }
+    if all.length == 0 { return [] }
+    const v = if all.length == 1 { all[0] } else { plain(join(w.ts, all.map((r) => r.ty)), ovOf(-1)) }
+    return [{ at: n.kids[last], v }].concat(
+      givenIn(w, n.kids[last], to.kids[last], v.ty, left, node, open),
+    )
+  }
+  if n.form == "list" {
+    return if listNode(w, has) == null { [] } else { givenIn(w, n.kids[0], to.kids[0], readOf(w, has), left, node, open) }
+  }
+  if n.form != "record" { return [] }
+  const out: Given[] = []
+  for name, i in n.names {
+    const t = fieldOf(w.ts, has, name)
+    if t >= 0 {
+      out.push(...givenIn(w, n.kids[i], to.kids[i], t, left, node, open))
+    }
+  }
+  return out
+}
+
 // Whether a parameter of type `p` takes a value of type parameter `hole` and something that holds one.
 function takesBoth(ts: Types, p: i32, hole: i32): boolean {
   const ms = membersOf(ts, p)
@@ -273,8 +354,9 @@ function takesBoth(ts: Types, p: i32, hole: i32): boolean {
 }
 
 // An argument, or a part of one, that a type parameter stands for. For a part of a new list or record,
-// `made` is its type with the numbers written in it still open, else -1.
-type Met = { v: Value, made: i32 }
+// `made` is its type with the numbers written in it still open, else -1. `inner` says that it is what a list, a
+// map or a record holds, whose type can't change, and `told` that a function only takes or gives it.
+type Met = { v: Value, made: i32, inner: boolean, told: boolean }
 
 // Adds what `m`, an argument for a parameter written at type `p`, has where `p` has `hole`.
 function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
@@ -307,7 +389,12 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
         addIn(
           w,
           k,
-          { v: plain(from.kids[i], ovOf(-1)), made: -1 },
+          {
+            v: plain(from.kids[i], ovOf(-1)),
+            made: -1,
+            inner: true,
+            told: m.told,
+          },
           hole,
           met,
           open,
@@ -332,7 +419,12 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
     const rest = all.filter(
       (t) => !free.some((x) => deliver(w.ts, t, x, false).how != "refused"),
     )
-    const one: Met = if rest.length == all.length { m } else { { v: plain(unionOf(w.ts, rest), ovOf(-1)), made: m.made } }
+    const one: Met = if rest.length == all.length { m } else { {
+      v: plain(unionOf(w.ts, rest), ovOf(-1)),
+      made: m.made,
+      inner: m.inner,
+      told: m.told,
+    } }
     // Where nothing else says which, `T | T[]` takes a list as a `T`.
     const whole = met.length == 0 && ms.includes(hole)
     if whole { addIn(w, hole, one, hole, met, under) }
@@ -353,14 +445,22 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
     w.ts,
     structure(w.ts, if m.made < 0 { NEVER } else { m.made }),
   )
+  // A list with a name has its type, whatever is written in it.
+  const named = m.inner || v.read != null
   if n.form == "func" {
+    for f in functionsIn(w.ts, v.ty) { addWritten(w, n, f, hole, met, under) }
     const own = kindOf(w.ts, v.ty)
     if own.form != "func" || own.kids.length != n.kids.length { return }
     for k, i in n.kids {
       addIn(
         w,
         k,
-        { v: plain(own.kids[i], ovOf(-1)), made: -1 },
+        {
+          v: plain(own.kids[i], ovOf(-1)),
+          made: -1,
+          inner: m.inner,
+          told: m.told,
+        },
         hole,
         met,
         under,
@@ -373,7 +473,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
       addIn(
         w,
         k,
-        { v: plain(own.kids[i], ovOf(-1)), made: -1 },
+        { v: plain(own.kids[i], ovOf(-1)), made: -1, inner: true, told: m.told },
         hole,
         met,
         under,
@@ -384,7 +484,19 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
     const one = plain(readOf(w, v.ty), ovOf(-1))
     one.made = madeElement(w, v, one)
     const part = if made.form == "list" { made.kids[0] } else { -1 }
-    addIn(w, n.kids[0], { v: one, made: part }, hole, met, under)
+    addIn(
+      w,
+      n.kids[0],
+      {
+        v: one,
+        made: part,
+        inner: named || part < 0 || same(w.ts, part, one.ty),
+        told: m.told,
+      },
+      hole,
+      met,
+      under,
+    )
   } else if n.form == "record" {
     for name, i in n.names {
       const t = fieldOf(w.ts, v.ty, name)
@@ -393,7 +505,12 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
         addIn(
           w,
           n.kids[i],
-          { v: plain(t, ovOf(-1)), made: part },
+          {
+            v: plain(t, ovOf(-1)),
+            made: part,
+            inner: named || part < 0 || same(w.ts, part, t),
+            told: m.told,
+          },
           hole,
           met,
           under,
@@ -403,12 +520,46 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
   }
 }
 
+// Adds what function type `n` has of `hole` where the function of type `known` has a type written. One with type
+// parameters of its own says nothing.
+function addWritten(
+  w: Walk,
+  n: TypeNode,
+  known: i32,
+  hole: i32,
+  met: Met[],
+  open: i64[],
+) {
+  const a = functionOf(w, known)
+  const s = if a == null { null } else { a.sig }
+  if s == null || s.holes != null || s.params.length != n.kids.length - 1 {
+    return
+  }
+  for t, i in s.params.concat([s.result]) {
+    if t < 0 { continue }
+    addIn(
+      w,
+      n.kids[i],
+      { v: plain(t, ovOf(-1)), made: -1, inner: false, told: true },
+      hole,
+      met,
+      open,
+    )
+  }
+}
+
 // What a place of type `want` gives type parameter `hole` in the result of `s`, where null is among its
 // arguments `met` and says no type: a type that all of them go to, or NEVER.
 function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
   if want < 0 || !met.some((m) => m.v.ty == NULL) { return NEVER }
   const asked: Met[] = []
-  addMet(w, s.result, { v: plain(want, ovOf(-1)), made: -1 }, hole, asked)
+  addMet(
+    w,
+    s.result,
+    { v: plain(want, ovOf(-1)), made: -1, inner: false, told: false },
+    hole,
+    asked,
+  )
   if asked.length != 1 { return NEVER }
   const t = asked[0].v.ty
   const fits = met.every((m) => {
@@ -424,11 +575,14 @@ function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
 }
 
 // The type that the values `met` have in common, or that of the first where they have none; -1 for none
-// but open ones. The numbers written out come last, as each takes a type beside the others.
+// but open ones. The numbers written out come last, as each takes a type beside the others. What a list holds
+// goes before what a function takes, which takes a narrower value too.
 function typeOf(w: Walk, met: Met[]): i32 {
   let all: Value | null = null
+  const held = met.some((m) => m.inner && !m.told && !isOpen(w.opens, m.v.ty))
   for constants in [false, true] {
     for m in met {
+      if held && m.told { continue }
       const v = m.v
       const gives = v.tree != null || m.made >= 0 && !same(w.ts, m.made, v.ty)
       if gives != constants || isOpen(w.opens, v.ty) { continue }
@@ -770,7 +924,7 @@ export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
         addMet(
           w,
           p,
-          { v: plain(params[j], ovOf(-1)), made: -1 },
+          { v: plain(params[j], ovOf(-1)), made: -1, inner: false, told: false },
           h.types[k],
           met,
         )

@@ -19,7 +19,16 @@ import {
   stmt,
 } from "./code"
 import { agrees, deliver } from "./deliver"
-import { isRecord, kindOf, ownOf, plainOf, readAt } from "./fits"
+import {
+  NO,
+  isRecord,
+  kindOf,
+  knownMembers,
+  ownOf,
+  plainOf,
+  readAt,
+  stands,
+} from "./fits"
 import {
   armNumber,
   armType,
@@ -58,7 +67,15 @@ import {
 } from "./table"
 import { mixes, split, works } from "./joins"
 import { testedAs } from "./storage"
-import { boolLit, heldAt, intLit, recordOf, slotType, strLit } from "./types"
+import {
+  boolLit,
+  heldAt,
+  intLit,
+  provedAs,
+  recordOf,
+  slotType,
+  strLit,
+} from "./types"
 import {
   Value,
   Walk,
@@ -336,9 +353,13 @@ export function narrowedTo(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
 // `v`, a record that a test found to be a `K` where its place says something else, as slots of `K` hold it:
 // its fields are then read as those of any `K`. `v` as it is where no one type says what a test finds in it.
 export function viewed(w: Walk, v: Value, node: i32): Value {
+  const to = viewOf(w.ts, v.ty)
+  return if to == NEVER { viewedApart(w, v, node) } else { viewedAs(w, v, to, node) }
+}
+
+// `v`, a record that a test found, as slots of record type `to` hold it.
+function viewedAs(w: Walk, v: Value, to: i32, node: i32): Value {
   const ts = w.ts
-  const to = viewOf(ts, v.ty)
-  if to == NEVER { return viewedApart(w, v, node) }
   testedAs(ts, w.puts, v.ty, node)
   for m in membersOf(ts, v.ty) {
     if !readAt(ts, m).every((k) => same(ts, heldAt(ts, k), to)) {
@@ -348,6 +369,28 @@ export function viewed(w: Walk, v: Value, node: i32): Value {
   const view = (x: Value) => if same(ts, ownOf(ts, x.ty), to) { x.op } else { step(w, to, BOX_VIEW, x.op, to) }
   if !isBox(ts, v.ty) { return plain(to, view(v)) }
   return plain(to, eachWay(w, v, to, view))
+}
+
+// `v`, which a cast found to be an `x`, as the one record type that its operand is known to be of and that has an
+// `x` within it (E8.6). `v` as it is where that says no more.
+export function atArm(w: Walk, v: Value, x: i32, node: i32): Value {
+  const ts = w.ts
+  if !isRecord(ts, x) { return v }
+  const arms: i32[] = []
+  let apart = false
+  for m in membersOf(ts, v.ty) {
+    if sortOf(ts, m) != "proved" { return v }
+    const ks = knownMembers(ts, m).filter(
+      (k) => stands(ts, x, k, "value") != NO,
+    )
+    if ks.length == 0 { apart = true }
+    for k in ks {
+      if !arms.includes(k) { arms.push(k) }
+    }
+  }
+  if !apart || arms.length != 1 { return v }
+  const to = heldAt(ts, arms[0])
+  return plain(provedAs(ts, to, x), viewedAs(w, v, to, node).op)
 }
 
 // Whether member `m` is a record that a test found to have a field that its own type doesn't name.

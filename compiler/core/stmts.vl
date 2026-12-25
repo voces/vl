@@ -39,6 +39,7 @@ import {
   RetStmt,
   StrLit,
   TypeDecl,
+  TypeRef,
   Unary,
   UnionDecl,
   WhileStmt,
@@ -50,6 +51,7 @@ import {
 } from "../ast"
 import { findsChain } from "./chains"
 import { findsReads } from "./lint_facts"
+import { findsWritten, gotAlone, gotShared, isDropped } from "./redundant"
 import { findsArms } from "./dead_tests"
 import { findsTail, findsVoid } from "./ends"
 import { OImm, OStr, OVar, Opnd, PrimOp, SReturn, ovOf, sIf } from "../ir"
@@ -152,6 +154,7 @@ import {
   Unset,
   Value,
   Walk,
+  asDeclared,
   asked,
   badConstant,
   bare,
@@ -490,7 +493,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     bind(w, b)
     return
   }
-  const written = if n.letType < 0 { -1 } else { typeAt(w, n.letType) }
+  const written = if n.letType < 0 || isDropped(w, node) { -1 } else { typeAt(w, n.letType) }
   const common = !fixed && isCommon(w, n.letName)
   if n.letInit < 0 {
     const kind = if common && written >= 0 { shapeOf(w.ts, written) } else { NEVER }
@@ -524,7 +527,9 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     return
   }
   const v = expr(w, n.letInit, written)
+  if !common { findsWritten(w, n, node, written) }
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
+  if written < 0 { asDeclared(w, v) }
   const tree = v.tree
   if written < 0 && fixed && tree != null && !isRun(tree) {
     // Each read takes it at its own type, so whether a whole number fits is judged there.
@@ -542,6 +547,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     )
     b.tree = if b.ty == NEVER { null } else { namedTree(tree) }
     bind(w, b)
+    gotAlone(w, node, v, b.ty)
     return
   }
   const text = v.op
@@ -572,6 +578,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   )
   b.written = written >= 0
   if written < 0 {
+    gotAlone(w, node, v, ty)
     b.open = v.open
     const r = v.read
     b.from = if r == null { -1 } else { r.from }
@@ -640,12 +647,16 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
     return
   }
   // A literal that a use gave a wider type is made at it.
+  const dropped = isDropped(w, node)
   const wider = w.run.cells[node]?.raised.has(node) ?? false
   const v = expr(
     w,
     n.letInit,
-    if b.written || wider && b.made != null { b.ty } else { -1 },
+    if b.written && !dropped || wider && b.made != null { b.ty } else { -1 },
   )
+  if b.written { findsWritten(w, n, node, b.ty) }
+  if !b.written || dropped { asDeclared(w, v) }
+  if dropped { gotShared(w, node, v) }
   bind(w, b)
   event(w, "write", b.cell, node)
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
@@ -663,6 +674,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
 function cellBody(w: Walk, i: Instance, n: LetDecl) {
   if !i.open || n.letInit < 0 { return }
   const v = expr(w, n.letInit, i.raised[i.decl] ?? -1)
+  if n.letType < 0 { asDeclared(w, v) }
   i.born = v.tree != null && !isRun(v.tree)
   i.generic = n.letKw == "let" && n.letType < 0 && isGeneric(w, v.ty)
   const m = v.made
@@ -764,6 +776,12 @@ function statementArms(
   w.live = w.live || thenLive
 }
 
+// Whether the result written for `d` is `never` itself.
+function saysNever(d: FuncDecl): boolean {
+  const r = if d.fnRet < 0 { null } else { nodeAt(d.fnRet) }
+  return r is TypeRef && r.tyName == "never"
+}
+
 // Whether the result type that `d` is written with may be null whatever its type parameters stand for.
 function namesNull(w: Walk, d: FuncDecl): boolean {
   if d.fnRet < 0 { return false }
@@ -814,6 +832,7 @@ function giveOpen(w: Walk, arg: i32, node: i32) {
   const known = w.i.result
   const live = w.live
   const v = if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, -1) }
+  asDeclared(w, v)
   findsVoid(w, v.ty, node)
   // A value that never comes says nothing.
   if v.ty == NEVER && live { w.i.stuck = true }
@@ -1744,6 +1763,8 @@ function functionBody(w: Walk, i: Instance) {
     } else {
       fault(w, tail, { q: "tail", on: result, name: d.fnName })
     }
+  } else if w.live && result == NEVER && saysNever(d) {
+    fault(w, d.fnBody, { q: "ends", name: d.fnName })
   } else if w.live && result == VOID && given < 0 {
     findsTail(w, d.fnBody)
   }

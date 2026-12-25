@@ -17,6 +17,7 @@ import {
   ovOf,
 } from "../ir"
 import { copied } from "./build_lists"
+import { deliver } from "./deliver"
 import { assign, imm, let_, local, stmt } from "./code"
 import { holdsEntries, holdsFunc, isKeyType, ownOf } from "./fits"
 import { elementOf } from "./joins"
@@ -37,7 +38,7 @@ import {
   smallRange,
 } from "./lists"
 import { maybe, takes } from "./list_methods"
-import { isOpen, openAt } from "./opens"
+import { given, isOpen, openAt } from "./opens"
 import { shapeOf } from "./shapes"
 import { BOOL, I32, NEVER, NOTHING, TypeNode, VOID } from "./table"
 import { listOf, mapOf, setOf } from "./types"
@@ -176,6 +177,14 @@ export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
     return null
   }
   if !isBuilt(w, p.at.ty, p.node) { return null }
+  const n = mapNode(w, p.list.ty)
+  if n != null
+    && n.marks[0]
+    && deliver(w.ts, p.at.ty, ownSlot(w, p.list.ty, 0), false).how == "refused"
+    && deliver(w.ts, p.at.ty, n.kids[0], false).how != "refused" {
+    unbuilt(w, p.node, "a key that a view has and what it reads can't hold")
+    return null
+  }
   const wrong = w.faults.length
   const k = keyOperand(w, p.at, p.list.ty, p.node)
   if w.faults.length > wrong { return null }
@@ -288,11 +297,15 @@ export function putEntry(
   const key = keyIn(w, p, false)
   const v = w.run.expr(w, n.binRight, elementOf(w.ts, p.list.ty))
   if key != null { return writeEntry(w, p, key, v, node, n.binRight, used) }
-  // While the type of the keys is open, the value still says what the map holds. One written out here
-  // waits, since a function that reads the map may name its type first.
-  const says = v.made == null || holdsFunc(w.ts, v.ty)
-  if v.ty != NEVER && v.ty != VOID && says { entryValue(w, p, v, n.binRight) }
+  saysValue(w, p, v, n.binRight)
   return noValue()
+}
+
+// Tells map `p.list` of `v`, a value for a key whose type is still open. One written out here waits, since a
+// function that reads the map may name its type first.
+function saysValue(w: Walk, p: Place, v: Value, node: i32) {
+  const says = v.made == null || holdsFunc(w.ts, given(w.opens, v.ty))
+  if v.ty != NEVER && v.ty != VOID && says { entryValue(w, p, v, node) }
 }
 
 // ── methods and fields ──────────────────────────────────────────────────────
@@ -373,7 +386,11 @@ export function mapMethod(
   const key = keyIn(w, p, many == 1)
   if name == "set" {
     const x = w.run.expr(w, n.callArgs[1], elementOf(w.ts, v.ty))
-    if key != null { writeEntry(w, p, key, x, node, n.callArgs[1], false) }
+    if key != null {
+      writeEntry(w, p, key, x, node, n.callArgs[1], false)
+    } else {
+      saysValue(w, p, x, n.callArgs[1])
+    }
     return plain(VOID, ovOf(-1))
   }
   if key == null { return noValue() }

@@ -16,8 +16,12 @@ print(f(5)) // prints 5
 ## <a id="n1"></a>N1. Places
 
 <a id="n1-1"></a>**N1.1** A narrowing is a fact about a place. A place is a binding's name, a field path
-built on one (`o.v`, `a.b.c`), or a list element at a literal index (`xs[0]`). An element
-at a computed index, `xs[i]`, is not a place and does not narrow.
+built on one (`o.v`, `a.b.c`), or a list element at a constant index (`xs[0]`). A constant index
+is a literal, a constant expression, or a `const` whose value is known. An element at any other
+index is not a place and does not narrow.
+
+A write that may change the tested element ends the fact, through any name of the list. `xs[1] = null`
+cannot change `xs[0]`, so the fact holds. `xs.pop()` may, because the length of a list is not tracked.
 
 ```vl
 type O = { v: i32 | null }
@@ -35,14 +39,30 @@ function f(xs: (i32 | null)[], i: i32): i32 {
 }
 ```
 
-**[planned]** A computed index narrows too, as part of the IR narrowing work: when the index is a
-`const` or a `let` not reassigned between the test and the read. The narrowing ends at
-any write to the container at any index, at a rebinding of the container, and at a call that may
-write it; `m[k]` on a map follows the same rule.
+```vl
+const xs: (i32 | null)[] = [1, 2]
+if xs[0] != null {
+  xs[1] = null
+  print(xs[0] + 1) // prints 2
+}
+```
+
+```vl
+const xs: (i32 | null)[] = [1, 2]
+if xs[0] != null {
+  xs.pop()
+  print(xs[0] + 1) // refused: operator '+' is not defined for i32 | null and i32
+}
+```
+
+**[planned]** An index that is not constant narrows too, as part of the IR narrowing work: when it
+is a `const` or a `let` not reassigned between the test and the read. That narrowing ends at any
+write to the container at any index, at a rebinding of the container, and at a call that may write
+it; `m[k]` on a map follows the same rule.
 
 > Why: An element is a place only because every write that can change it ends its fact: a write
-> to the container at any index, a rebinding of the container, and a call that may write it.
-> Narrowing an element without all three would let a checked program read a stale value.
+> to the container at an index that may be the same, a rebinding of the container, and a call that
+> may write it. Narrowing an element without all three would let a checked program read a stale value.
 
 > Status: planned.
 
