@@ -61,10 +61,11 @@ the value written wrote the variable, a field on the way to the part, or anythin
 lead to another object then.
 
 An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
-last step has the name "[]". That name is counted once for all statements since the last look that
+last steps have the names "[]", which a write of an element or an entry counts, and "[at]". That
+last name is counted once for all statements since the last look that
 may write into a list or a map (`code.vl:changing`, `taken`): a statement that stores, or a
 right-hand side that writes anything, by what the code's own effect table says of it
-(`irRhsEffect`). A call is no such statement: it counts as its function's writes, which hold "[]"
+(`irRhsEffect`). A call is no such statement: it counts as its function's writes, which hold "[at]"
 where the function wrote into a list or a map. So such a fact holds until the next of those,
 whatever list or map it writes, and none is followed into a loop.
 
@@ -88,7 +89,7 @@ record that is there is made again.
 - Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
-  of "[]" by `taken` wherever the count is read or a fact is stamped.
+  of "[at]" by `taken` wherever the count is read or a fact is stamped.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
   shared variable, `heldNow` where arms meet. Each asks `stands` and the count of writes, and nothing
   else.
