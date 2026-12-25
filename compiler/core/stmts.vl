@@ -54,12 +54,13 @@ import {
   stmt,
 } from "./code"
 import { constAt, isRun, namedTree } from "./consts"
-import { Instance, Step, tokOf } from "./record"
+import { Instance, Step } from "./record"
 import { BOOL, F64, I32, I64, NEVER, STR, Types, VOID, intText } from "./table"
-import { same, shapeOf } from "./shapes"
+import { membersOf, same, shapeOf } from "./shapes"
 import { deliver } from "./deliver"
 import { armType, assigned, condition, expr } from "./exprs"
 import { bindTypes, meetsResult } from "./generics"
+import { faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
 import { matchStatement } from "./matches"
 import {
@@ -211,7 +212,7 @@ function inBlock(w: Walk, node: i32) {
 
 export function statement(w: Walk, node: i32) {
   const n = nodeAt(node)
-  w.b.tok = tokOf(node)
+  w.b.node = node
   match n {
     LetDecl => {
       declare(w, n, node)
@@ -293,10 +294,6 @@ function bind(w: Walk, b: Binding) {
   hearName(w, b)
   const at = w.latest[b.name] ?? -1
   if at < w.block { return bringIn(w, b) }
-  if !w.names[at].ahead {
-    fault(w, b.node, { q: "redeclared", name: b.name })
-    return
-  }
   b.hides = w.names[at].hides
   w.names[at] = b
 }
@@ -352,7 +349,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   if written >= 0 { asked(w, v, ty) }
   const o = deliverTo(w, v, ty, n.letInit)
   const slot = local(w.b, ty)
-  w.b.tok = tokOf(node)
+  w.b.node = node
   assign(w.b, slot, o)
   const b = binding(
     n.letName,
@@ -397,7 +394,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
     return
   }
   const o = deliverTo(w, v, b.ty, n.letInit)
-  w.b.tok = tokOf(node)
+  w.b.node = node
   storeShared(w, b, o, false)
 }
 
@@ -499,7 +496,7 @@ function giveBack(w: Walk, arg: i32, node: i32) {
     const v = expr(w, arg, w.result)
     asked(w, v, w.result)
     const o = deliverTo(w, v, w.result, arg)
-    w.b.tok = tokOf(node)
+    w.b.node = node
     if w.result == VOID {
       stmt(w.b, { rtHas: false, rtV: none })
     } else {
@@ -530,7 +527,7 @@ function giveOpen(w: Walk, arg: i32, node: i32) {
   w.given.push(
     { value: v, ty, node: if v.ty == VOID { node } else { arg }, bare: arg < 0 },
   )
-  w.b.tok = tokOf(node)
+  w.b.node = node
   if ty == VOID {
     stmt(w.b, { rtHas: false, rtV: imm(BOOL, 0) })
   } else {
@@ -558,7 +555,7 @@ function giveBound(w: Walk, arg: i32, node: i32) {
   back.made = v.made
   back.read = v.read
   w.given.push({ value: back, ty, node: arg, bare: false })
-  w.b.tok = tokOf(node)
+  w.b.node = node
   giveValue(w.b, o)
 }
 
@@ -1024,9 +1021,23 @@ export function walkInstance(run: Run, i: Instance) {
       return
     }
     if i.decl < 0 { topLevel(w) } else { functionBody(w, i) }
+    const t = if i.open { resultOf(w) } else { -1 }
+    if i.open {
+      if t >= 0
+        && i.result >= 0
+        && run.ts.nodes[i.result].kids.length > 0
+        && !same(run.ts, t, i.result)
+        && wraps(run.ts, t, i.result) {
+        // Each round would wrap the result of the one before.
+        w.faults.push(
+          faultAt(i.decl, { q: "unbuilt", name: "a result that holds itself" }),
+        )
+        i.faults = w.faults
+        return
+      }
+    }
     if w.again { continue }
     if i.open {
-      const t = resultOf(w)
       if t >= 0 { meetsResult(w, i.decl, t) }
       if w.again { continue }
       if t >= 0 {
@@ -1048,6 +1059,25 @@ export function walkInstance(run: Run, i: Instance) {
     return
   }
   i.faults.push(unsettled(i))
+}
+
+// Whether a part of type `t`, at any depth, is one of `parts`.
+function holdsType(ts: Types, t: i32, parts: i32[], seen: i32[]): boolean {
+  if seen.includes(t) { return false }
+  seen.push(t)
+  for k in ts.nodes[t].kids {
+    if parts.includes(k) || k >= 0 && holdsType(ts, k, parts, seen) {
+      return true
+    }
+  }
+  return false
+}
+
+// Whether a member of `t` has `had`, or a member of it that has parts, among its own parts.
+function wraps(ts: Types, t: i32, had: i32): boolean {
+  const parts = membersOf(ts, had).filter((m) => ts.nodes[m].kids.length > 0)
+  parts.push(had)
+  return membersOf(ts, t).some((m) => holdsType(ts, m, parts, []))
 }
 
 // The type of what each of `vs` is where all of them are new lists or records (`Made`), or -1.

@@ -11,6 +11,8 @@
 // so a program runs again only when it, the compiler, the host or std changed.
 //
 //   --both            run and grade every program on today's core as well
+//   --opt             build each program that is right with `-O` too: any that then answers in another
+//                     way, or is refused, is printed, and fails a run with --check
 //   --whole           compile the whole compiler too, which takes minutes
 //   --check           exit 1 when a program of right.txt isn't right, or one that known.txt
 //                     doesn't name is wrong, accepted, invalid, crashing or endless, or when
@@ -296,19 +298,38 @@ function runAll(
   }
 }
 
+// Where `p`'s file built with `-O` goes.
+function builtPath(dir: string, p: Program): string {
+  return dir + "/w/" + replaceAll(p.path, "/", "__") + ".wasm"
+}
+
+// Builds `ps` with `-O`. A build that fails leaves only its `.log`.
+function buildAll(dir: string, core: string, wasm: string, ps: Program[]) {
+  writeText(
+    dir + "/builds",
+    join(ps.map((p) => "\{p.path}\n\{builtPath(dir, p)}"), "\n") + "\n",
+  )
+  const one = "rm -f \"$2\"; VL_CORE=\{core} \{VL} build -O --compiler \{wasm} \"$1\" -o \"$2\" > \"$2.log\" 2>&1 || rm -f \"$2\""
+  shell(
+    "mkdir -p \{dir}/w && xargs -P \{spawnJobs()} -n 2 sh -c '\{one}' sh < \{dir}/builds",
+  )
+}
+
 // What each of `ps` did on `wasm`'s core, from `build/both-cores/` where nothing it rests on changed.
 function answers(
   core: string,
   wasm: string,
   ps: Program[],
   hash: Map<string, string>,
+  opt: boolean = false,
 ): Answer[] {
   const key = shell(
     "{ sha256sum < \{wasm}; sha256sum < \{VL}; find std -name '*.vl' | LC_ALL=C sort | xargs sha256sum; echo \{SHORT}; } | sha256sum | cut -c1-16",
   )
-  const dir = "\{KEPT}/\{core}-\{key}"
+  const kind = if opt { core + ".O" } else { core }
+  const dir = "\{KEPT}/\{kind}-\{key}"
   shell(
-    "mkdir -p \{dir}/out && touch \{dir} && ls -dt \{KEPT}/\{core}-* | tail -n +4 | xargs rm -rf",
+    "mkdir -p \{dir}/out && touch \{dir} && ls -dt \{KEPT}/\{kind}-* | tail -n +4 | xargs rm -rf",
   )
   const index = Map()
   for l in split(rawText(dir + "/index.tsv"), "\n") {
@@ -322,24 +343,34 @@ function answers(
     keys[p.name] = k
     if index[p.name] != k { stale.push(p) }
   }
+  // The file that is run: at `-O` the built one.
+  const run = (p: Program): Program => {
+    const path = if opt { builtPath(dir, p) } else { p.path }
+    return { name: p.name, path, want: p.want, d: p.d, text: p.text }
+  }
   if stale.length > 0 {
-    print("running \{stale.length} programs on \{core}'s core")
-    const at: string[] = stale.map((p) => answerPath(dir, p))
+    print(
+      "running \{stale.length} programs on \{core}'s core"
+        + (if opt { " with -O" } else { "" }),
+    )
+    const at: string[] = stale.map((p) => answerPath(dir, run(p)))
     writeText(
       dir + "/stale",
       join(at.map((a) => "\{a}.out\n\{a}.err\n\{a}.died"), "\n") + "\n",
     )
     shell("xargs rm -f < \{dir}/stale")
     const long = (p: Program) => p.want == "text" || p.want == "compiles"
-    runAll(dir, core, wasm, stale.filter((p) => !long(p)), SHORT)
-    runAll(dir, core, wasm, stale.filter(long), LONG)
+    if opt { buildAll(dir, core, wasm, stale) }
+    const built = stale.filter((p) => !opt || exists(builtPath(dir, p)))
+    runAll(dir, core, wasm, built.filter((p) => !long(p)).map(run), SHORT)
+    runAll(dir, core, wasm, built.filter(long).map(run), LONG)
     for p in stale {
       const k = keys[p.name]
       // A busy machine can end a program too: ask again what didn't end by itself.
-      const byItself = !exists(answerPath(dir, p) + ".died")
-        && !rawText(answerPath(dir, p) + ".err").includes(
-        "--case-timeout",
-      )
+      const a = answerPath(dir, run(p))
+      const byItself = !exists(a + ".died")
+        && !(exists(a + ".err")
+        && rawText(a + ".err").includes("--case-timeout"))
       if k != null { index[p.name] = if byItself { k } else { "" } }
     }
     let text = ""
@@ -348,7 +379,11 @@ function answers(
   }
   const reasons = trapReasons(".")
   return ps.map((p) => {
-    const a = answerPath(dir, p)
+    const a = answerPath(dir, run(p))
+    if opt && !exists(builtPath(dir, p)) {
+      const reason = trim(rawText(builtPath(dir, p) + ".log"))
+      return { end: "refused", out: "", reason, faults: [] }
+    }
     if exists(a + ".died") {
       return { end: "crash", out: "", reason: "the process died", faults: [] }
     }
@@ -498,6 +533,27 @@ function moved(rows: Row[], file: string) {
       )
     }
   }
+}
+
+// The programs that are right and do something else when built with `-O`.
+function apart(rows: Row[], wasm: string, hash: Map<string, string>): string[] {
+  const right = rows.filter(
+    (r) => r.now.verdict == "right" && r.p.want != "compiles" && r.did.end != "refused",
+  )
+  const opt = answers("new", wasm, right.map((r) => r.p), hash, true)
+  const out: string[] = []
+  for r, i in right {
+    const o = opt[i]
+    if o.end != r.did.end || o.out != r.did.out || o.reason != r.did.reason {
+      out.push(
+        "other with -O: \{r.p.name}: \{o.end}: \{split(o.reason, "\n")[0]}",
+      )
+    }
+  }
+  print(
+    "with -O: \{right.length - out.length} of \{right.length} right programs do the same",
+  )
+  return out
 }
 
 function linesOf(file: string): string[] {
@@ -685,7 +741,10 @@ function main(argv: string[]) {
     if includes(withValue, argv[i]) {
       i = i + 1
     } else if !includes(
-        ["--check", "--accept", "--both", "--if-touched", "--whole", "--warnings"],
+        [
+          "--check", "--opt", "--accept", "--both", "--if-touched", "--whole",
+          "--warnings",
+        ],
         argv[i],
       ) {
       die("both-cores: unknown argument \{argv[i]}", 2)
@@ -763,6 +822,8 @@ function main(argv: string[]) {
       ),
     )
   }
+  const other = if includes(argv, "--opt") { apart(rows, wasm, hash) } else { [] }
+  for l in other { print(l) }
   if includes(argv, "--warnings") { warnings(rows, wasm, today) }
   if includes(argv, "--accept") { accept(rows) }
   if includes(argv, "--check") {
@@ -773,7 +834,7 @@ function main(argv: string[]) {
     if now > held {
       print("\{now - held} programs are newly right: `--accept` holds them")
     }
-    const bad = broken(rows).concat(refusedByCheck(rows, wasm))
+    const bad = [...broken(rows), ...other, ...refusedByCheck(rows, wasm)]
     for b in bad { print(b) }
     if bad.length > 0 {
       print("\{bad.length} programs break the rule; `--why NAME` shows one")

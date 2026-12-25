@@ -27,6 +27,18 @@ refusals in the same order.
    code holds a core type, and where it has a function's number it holds the instance's key.
 4. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
    hands every function to today's passes and lowering.
+   `compiler/core/places.vl` says which function and which statement built each run of the file's bytes, for
+   the names and lines of a trap.
+
+**Names.** What is wrong with a name needs no type, so it is found on each module's syntax tree
+(`compiler/core/names.vl:namesOf`): a value or a type that nothing declares, a name that its scope
+binds twice, a read above the declaration in its own block, and a name that belongs to the compiler.
+Code that nothing calls is covered, and each mistake is told once however often its function is
+walked. `namesOf` is the only one that reports these. The walk gives a wrong name no type and goes
+on, and `compiler/core/program.vl` drops what the walk says at the same place, along with what is
+not built yet, which is no fault of a program that has another. `uses` gives the declaration that
+each use means, by node. `compiler/core/name_words.vl` finds the name that was probably meant, and
+runs only for an error.
 
 **Results.** The result of a function with no written one is found by walking its body at the call
 that asks (`compiler/core/solve.vl:settle`). Functions that call each other go in rounds: a result
@@ -67,24 +79,7 @@ empty list ([containers](containers.md)), and the uses of the result give it a t
 of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `grows` refuses a function
 that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
 
-**Null.** `compiler/core/nulls.vl` holds what a value that may be null adds. Such a value is stored
-another way than what it is when it isn't, so the walk writes a step wherever one becomes the other
-(`values.vl:heldAs`): at a delivery, and at a read that a test allows. `unit.vl:restored` writes the
-step for the storage at hand. A reference is null itself. A number or a boolean is in an object of
-its own, and the reference to that is null.
-
-A test against `null` shows what a variable is (`shownBy`), through `!`, `&&` and `||`. The fact holds
-in the arm that the test guards, and after an `if` whose other arm never ends. It names the variable
-and how often it had been written, so the next write ends it, and the write starts another: the
-variable holds what was written. A loop that writes the variable ends the fact before its first turn,
-since a later turn comes after the write (`forgetWritten`), and nothing that a turn shows holds after
-the loop. Where a fact leaves no type at all, the arm it guards is not walked (`rulesOut`): an
-instance is walked at the types of its call, and `if r != null` has no arm for a call that hands
-over `null`.
-
-`??`, `?.`, `x!`, `== null` and `print` read such a value by one test, `isNull`. A read that may find
-nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
-the value or null (`orNull`).
+**Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
 
 **Strings in loops.** A string that a loop indexes and does not write is read through a slice made
 before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
@@ -132,6 +127,18 @@ instance did with them (`opens.vl:openText`).
 
 **A new kind of question needs a kind of its own in `About`, a `noteAsk` before the answer, and a line
 in `answerNow`.** A walk that reads another declaration without one gives a stale build.
+
+## Compiling for `-O`
+
+`compiler/core/unit.vl:buildProgram` builds every function first, plans them together
+([units](../ir-unit.md)), and only then writes code: a small record goes between functions as its
+fields, so a function's code depends on all of its callers. That is why nothing is offered to a caller,
+kept or taken from the build before at `-O`. A function's type comes from its planned code
+(`unitSig`), never from its signature in the source.
+
+A record that the host may hold is never taken apart. The host sees what the export section names, and
+the plan has to know each of those functions and variables (`umExports`, `umHostGlobals`). `fileOf` writes
+the section from one list, and a name in it that the plan was not told of stops the build.
 
 ## What a function's code holds of other declarations
 
@@ -200,8 +207,6 @@ two kinds of number that count what one process has met: a body's, and the store
 ## Prevents by construction
 
 - A body checked at one type and compiled at another.
-- A read at a type that a write since the test has made wrong: the fact is void by the count of
-  writes, with no list of places that end it.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A module refused, or typed differently, because of one it does not import.
@@ -210,22 +215,20 @@ two kinds of number that count what one process has met: a body's, and the store
 ## How it is checked
 
 `tests/vl/core/walk.test.vl` compiles small programs and compares their output or their refusal, and
-the shape of a function's code where that is the point. `tests/vl/core/reuse.test.vl` edits programs
+the shape of a function's code where that is the point. `tests/vl/core/names.test.vl` holds the
+sentences for names. `tests/vl/core/reuse.test.vl` edits programs
 and compares each build that takes from the one before with a build from nothing: the bytes, the
 refusals and which modules were walked. `tests/vl/core/kept.test.vl` does the same for the functions that
-were generated. `tests/vl/core/nulls.test.vl` compiles programs with values that may be null.
+were generated. `tests/vl/core/optimized.test.vl` compiles for `-O`, and `scripts/both-cores.vl -- --opt`
+runs every program that is right once more, built with `-O`.
 
 ## Gaps
 
+- A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias, and a
+  name kept for the compiler is not refused in a re-export.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No function values, no union but a type with `null`, and no casts that can fail. A number in a
   string is refused.
-- A fact is about a variable that no other function reads or writes. A test of a field or an element
-  shows nothing, and no test after a loop's end or a `break` does.
-- A boolean that may be null is in an object, as a number is, where the storage tables give it a
-  third value.
-- A set's elements and a map's keys may not be null, and `==` of two values that may be null takes
-  numbers, booleans and strings only.
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
   not fixed by an argument of that type.
 - The body of a function with bounds is walked only where it is called, so a member that its bound does
@@ -233,7 +236,9 @@ were generated. `tests/vl/core/nulls.test.vl` compiles programs with values that
 - A build is taken from only while the process lives: records have no file format.
 - The code store never forgets the texts it numbered: about two for each edit of a function.
 - Functions of one name that come from two modules, each for another kind of `self`, are refused.
+- There are no warnings.
+- A program's last call leaves no frame for its caller in a trap's trace.
+- The places of a function taken from the build before are those of the text it was walked in.
 - `saidAt` knows nothing of the name after `typeof`, of a built-in function such as `print`, and of the
   body of an uncalled function whose type parameter has a bound with a method.
 - A top level is walked as one function, so the first question there costs as much as all of its code.
-- There are no warnings, and the output has no function names and no source lines.
