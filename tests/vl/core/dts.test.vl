@@ -1,0 +1,63 @@
+// The new core's `vl build --dts`: what a file's host sees.
+
+import { expect, it } from "std:test"
+import { boundaryOf } from "../../../compiler/core/boundary"
+import { compileCore } from "../../../compiler/core/program"
+import { dtsAt, dtsBuild, dtsLen } from "../../../compiler/emit_dts"
+import { forgetTexts, sourcesOf } from "../support/core_program"
+
+function dtsOf(src: string): string {
+  forgetTexts()
+  const r = compileCore(sourcesOf([{ key: "m", src, uses: [] }]), null, false)
+  expect(r.wrong.map((w) => w.text).join("; ")).toEqual("")
+  const side = r.side
+  dtsBuild(if side == null { null } else { boundaryOf(r.run.ts, side) })
+  const b: u8[] = []
+  for i in 0 until dtsLen() { b.push(dtsAt(i)) }
+  return __str_from_bytes__(b, 0, b.length)
+}
+
+// The lines of interface `name`.
+function part(text: string, name: string): string {
+  const from = text.indexOf("export interface " + name)
+  const rest = text.slice(from, text.length)
+  return rest.slice(rest.indexOf("\n") + 1, rest.indexOf("\n}"))
+}
+
+it("each exported function and variable has its own types and names", () => {
+  const text = dtsOf(
+    "export let score: i32 = 0\nexport function step(dt: f32, frame: i64, visible: boolean): boolean { return visible && frame > 0 && dt > 0 }\nexport function label(n: i32, default: string): string { return default }\nexport function bump() { score += 1 }\n",
+  )
+  expect(part(text, "VlApi")).toEqual(
+    "  step(dt: number, frame: bigint, visible: boolean): boolean;\n  label(n: number, default_: string): string;\n  bump(): void;\n  readonly score: number;",
+  )
+  const raw = part(text, "VlExports")
+  expect(
+    raw.includes(
+      "  /** `visible` and the result are VL booleans: the raw ABI passes 0 or 1. */\n  step(dt: number, frame: bigint, visible: number): number;\n",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(raw.includes("  label(n: number, default_: unknown): unknown;\n")).toEqual(
+    true,
+  )
+  expect(raw.includes("  __vl_str_of_u8__(list: unknown): unknown;\n")).toEqual(
+    true,
+  )
+})
+
+it("a file that asks its host for nothing imports nothing", () => {
+  expect(
+    part(dtsOf("export function f(a: i32): i32 { return a }\n"), "VlImports"),
+  ).toEqual(
+    "",
+  )
+  expect(
+    part(dtsOf("print(1.5)\n"), "VlImports").includes(
+      "__print_f64__(value: number): void;",
+    ),
+  ).toEqual(
+    true,
+  )
+})
