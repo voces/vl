@@ -3,14 +3,14 @@
 // can't succeed. A nominal type over a number or a vector is entered and left by one, at its base (T10.2).
 
 import { AsExpr, tokCol, tokLine } from "../ast"
-import { Opnd, ovOf, sIf } from "../ir"
+import { OVar, Opnd, PrimOp, RNumIntr, SLet, ovOf, sIf } from "../ir"
 import { srcmapPlaceOfTok } from "../srcmap"
 import { TRAP_FLUSH } from "../trap_flush"
 import {
-  NO_END,
   assign,
   closeBody,
   imm,
+  lastStmt,
   let_,
   local,
   openBody,
@@ -83,6 +83,9 @@ export function castOf(w: Walk, n: AsExpr, node: i32): Value {
   if root == V128 && rootOf(w.ts, v.ty) == V128 { return plain(own, v.op) }
   const to = if root < 0 { targetOf(n.asTy) } else { numberOf(root) }
   if to == null { return unbuilt(w, node, "a cast to this type") }
+  if v.bits && to.ty != I32 {
+    return unbuilt(w, node, "a cast of a choice between radix constants")
+  }
   const r = numberCast(w, n, v, to, node)
   return if own < 0 || r.ty == NEVER { r } else { plain(own, r.op) }
 }
@@ -127,7 +130,9 @@ function numberCast(
     || (to.bits == 64 || to.bits == 32 && from == I32)
     && (from == I32 || from == I64)
   if !sure {
-    return plain(to.ty, checked(w, named(w, v).op, from, to, n, node))
+    const how = rounding(w, v.op)
+    const x = if how == "cut" { plain(v.ty, uncut(w, v.op)) } else { v }
+    return plain(to.ty, checked(w, named(w, x).op, from, to, how, n, node))
   }
   return plain(to.ty, turned(w, v.op, from, to.ty))
 }
@@ -155,7 +160,7 @@ function constantTo(w: Walk, t: Tree, to: Target, n: AsExpr, node: i32): Opnd {
   if c.run {
     if from == to.ty && to.bits > 8 { return numberAt(w, v, from, n.asObj) }
     const o = numberAt(w, v, from, n.asObj)
-    return checked(w, named(w, plain(from, o)).op, from, to, n, node)
+    return checked(w, named(w, plain(from, o)).op, from, to, "none", n, node)
   }
   const fits = to.bits == 64
     || c.bits < (1 as i64) << (if to.bits == 8 { 8 } else { 31 })
@@ -201,12 +206,13 @@ function taken(w: Walk, c: ConstAt, to: Target, node: i32): Opnd {
 // ── casts that can fail ─────────────────────────────────────────────────────
 
 // Number `v` of type `from`, which any number of statements may read, as one of whole type `to`, after a
-// check that `to` holds it.
+// check that `to` holds it. `how` says what of a fraction `v` may have.
 function checked(
   w: Walk,
   v: Opnd,
   from: i32,
   to: Target,
+  how: Rounding,
   n: AsExpr,
   node: i32,
 ): Opnd {
@@ -217,13 +223,18 @@ function checked(
   const float = from == F32 || from == F64
   // An `f64` holds every `f32`.
   const x = if from == F32 { inSlot(w, F64, turned(w, v, F32, F64)) } else { v }
-  const at = if float { F64 } else { from }
-  const small = to.bits == 8
-  // The nearest value that `to` has, or a whole number's low bits.
-  const near = inSlot(
+  // A whole number's low bits, which are the number where `to` holds it.
+  const low = if float { null } else { inSlot(w, to.ty, turned(w, x, from, to.ty)) }
+  const fits = if low == null { floatFits(w, x, to, how) } else { wholeFits(w, x, from, low, to) }
+  const outer = openBody(w.b)
+  const said = if how == "cut" { cutOff(w, x) } else { x }
+  failed(w, said, if float { F64 } else { from }, from == F32, n, node)
+  stmt(w.b, sIf(fits, [], closeBody(w.b, outer), -1, true))
+  return low
+    ?? inSlot(
     w,
     to.ty,
-    if !float { turned(w, x, from, to.ty) } else { let_(
+    let_(
       w.b,
       to.ty,
       {
@@ -232,32 +243,73 @@ function checked(
         nxSel: "op",
         nxPrim: "f64",
       },
-    ) },
+    ),
   )
-  const same = () => let_(w.b, BOOL, { poOp: "eq", poArgs: [turned(w, near, to.ty, at), x] })
+}
+
+// Whether whole number `x` of type `from`, whose low bits are `low`, is one of `to`.
+function wholeFits(w: Walk, x: Opnd, from: i32, low: Opnd, to: Target): Opnd {
+  const same = () => let_(w.b, BOOL, { poOp: "eq", poArgs: [turned(w, low, to.ty, from), x] })
   const inByte = () => let_(
     w.b,
     BOOL,
-    { nxArgs: [near, imm(I32, 255)], nxOp: 0x4d, nxSel: "op", nxPrim: "i32" },
+    { nxArgs: [low, imm(I32, 255)], nxOp: 0x4d, nxSel: "op", nxPrim: "i32" },
   )
-  const below = () => let_(w.b, BOOL, { poOp: "lt", poArgs: [x, imm(F64, TWO_63)] })
-  const fits = if small && from == I32 { inByte() } else if small { both(w, same, inByte) } else if to.ty == I64 { both(w, same, below) } else { same() }
-  const outer = openBody(w.b)
-  failed(w, x, at, from == F32, n, node)
-  stmt(w.b, sIf(fits, [], closeBody(w.b, outer), -1, true))
-  return near
+  if to.bits != 8 { return same() }
+  return if from == I32 { inByte() } else { choice(w, BOOL, same(), inByte, () => imm(BOOL, 0)) }
 }
 
-// The bits of 2^63, the least `f64` past every `i64`: the nearest `i64` rounds to it.
-const TWO_63 = 0x43e0000000000000
+// Whether `to` holds `f64` `x`, by its bounds, and by cutting off its fraction where it may have one that
+// counts. Converting it and back takes V8 twice as long. NaN is within no bounds.
+function floatFits(w: Walk, x: Opnd, to: Target, how: Rounding): Opnd {
+  const test = (op: PrimOp, l: Opnd, r: Opnd) => let_(w.b, BOOL, { poOp: op, poArgs: [l, r] })
+  const past = if to.bits == 8 { TWO_8 } else if to.bits == 32 { TWO_31 } else { TWO_63 }
+  // The greatest whole number below the type, or for an `i64`, which has none as an `f64`, the least in it.
+  const above = if to.bits == 64 { test("ge", x, imm(F64, LOW_63)) } else { test("gt", x, imm(F64, if to.bits == 8 { UNDER_0 } else { UNDER_31 })) }
+  const within = test("and", above, test("lt", x, imm(F64, past)))
+  return if how == "none" { test("and", within, test("eq", cutOff(w, x), x)) } else { within }
+}
+
+// `f64` `x` without its fraction.
+function cutOff(w: Walk, x: Opnd): Opnd {
+  return let_(w.b, F64, { nxArgs: [x], nxOp: 0x9d, nxSel: "op", nxPrim: "f64" })
+}
+
+// What a float went through right before its cast: a `trunc`, whose work the cast does anyway, another
+// operation that leaves no fraction, or neither.
+type Rounding = "cut" | "whole" | "none"
+
+function rounding(w: Walk, o: Opnd): Rounding {
+  const n = lastStmt(w.b)
+  if !(n is SLet) || !(o is OVar) || n.lDst != o.ov { return "none" }
+  const r = n.lRhs
+  if !(r is RNumIntr) || r.nxSel != "op" { return "none" }
+  return match r.nxOp {
+    0x8f | 0x9d => "cut"
+    0x8d | 0x8e | 0x90 | 0x9b | 0x9c | 0x9e => "whole"
+    _ => "none"
+  }
+}
+
+// What the last statement, a `trunc` that gives `o`, takes. The statement goes.
+function uncut(w: Walk, o: Opnd): Opnd {
+  const n = lastStmt(w.b)
+  if !(n is SLet) || !(n.lRhs is RNumIntr) { return o }
+  w.b.at.pop()
+  return n.lRhs.nxArgs[0]
+}
+
+// The bits of 2^8, 2^31, 2^63, -1, -2^31 - 1 and -2^63 as an `f64`.
+const TWO_8: i64 = 0x4070000000000000
+const TWO_31: i64 = 0x41e0000000000000
+const TWO_63: i64 = 0x43e0000000000000
+const UNDER_0: i64 = -0x4010000000000000
+const UNDER_31: i64 = -0x3e1fffffffe00000
+const LOW_63: i64 = -0x3c20000000000000
 
 // `i32.trunc_sat_f64_s` and `i64.trunc_sat_f64_s`.
 const SAT_I32 = 0xfc02
 const SAT_I64 = 0xfc06
-
-function both(w: Walk, a: () => Opnd, b: () => Opnd): Opnd {
-  return choice(w, BOOL, a(), b, () => imm(BOOL, 0))
-}
 
 function inSlot(w: Walk, ty: i32, o: Opnd): Opnd {
   const v = local(w.b, ty)
@@ -289,7 +341,6 @@ function failed(
     osRep: STR,
     osText: "as! " + n.asTy + " at " + place + ": ",
   }
-  stmt(w.b, { efRhs: { pnV: text, pnKind: 2, pnFlush: NO_END } })
   const float = at == F64
   const bits = if float { let_(w.b, I64, { nxArgs: [x], nxOp: 0xbd, nxSel: "op", nxPrim: "f64" }) } else { turned(w, x, at, I64) }
   const kind = imm(I32, if single { 2 } else { 1 })
@@ -298,7 +349,7 @@ function failed(
     {
       srOp: "call",
       srHeap: -1,
-      srArgs: if float { [bits, kind] } else { [bits] },
+      srArgs: if float { [text, bits, kind] } else { [text, bits] },
       srImm: if float { 1 } else { 0 },
     },
   )

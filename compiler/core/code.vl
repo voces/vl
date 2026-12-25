@@ -38,6 +38,11 @@ export type Code = {
   body: i32[],
   calls: Callee[],
   globals: Global[],
+  // The body as the build before saved it, while nothing has asked for more than whom it calls, or null.
+  // Until then `ats` has each syntax node once, and the body which of them made a statement.
+  rest: u8[] | null,
+  // What `bodyDigest` said of it, or "".
+  digest: string,
   // The functions whose numbers it stores, by the name that a function's type has: an `RRel`'s value is
   // an index into it.
   numbers: string[],
@@ -69,6 +74,8 @@ export function newCode(result: i32): Code {
     body: [],
     calls: [],
     globals: [],
+    rest: null,
+    digest: "",
     numbers: [],
     checks: [],
   }
@@ -216,17 +223,21 @@ export function stageAt(b: Builder, ty: i32, o: Opnd, k: i32): Opnd {
   return ovOf(t)
 }
 
+// The last statement of the open body, or null.
+export function lastStmt(b: Builder): IrNode | null {
+  return if b.at.length == 0 { null } else { b.code.stmts[b.at[b.at.length - 1]] }
+}
+
 // Takes back the value of the last statement, where `o` is that value and only a push gives it.
 export function pushOnly(b: Builder, o: Opnd): boolean {
-  const id = if b.at.length == 0 { -1 } else { b.at[b.at.length - 1] }
-  const n = if id < 0 { null } else { b.code.stmts[id] }
+  const n = lastStmt(b)
   if !(n is SLet)
     || !(o is OVar)
     || n.lDst != o.ov
     || !(n.lRhs is RListPush || n.lRhs is RListPushMany) {
     return false
   }
-  b.code.stmts[id] = { efRhs: n.lRhs }
+  b.code.stmts[b.at[b.at.length - 1]] = { efRhs: n.lRhs }
   return true
 }
 
@@ -367,10 +378,9 @@ export function noteCheck(b: Builder, key: string) {
   if !b.code.checks.includes(key) { b.code.checks.push(key) }
 }
 
-// What an `RPrint` has for its flush here: `print`'s own, a trap's, or none since the text goes on.
+// What an `RPrint` has for its flush here: `print`'s own, or a trap's.
 export const LINE_END = 3
 export const TRAP_END = -1
-export const NO_END = -2
 
 export function call(b: Builder, f: Callee, args: Opnd[]): Rhs {
   return {
@@ -383,3 +393,13 @@ export function call(b: Builder, f: Callee, args: Opnd[]): Rhs {
     caVia: null,
   }
 }
+
+// A step on a value of several types, whose operand and result have types in the walk and storage only
+// in the closed program (`boxes.vl`). Each is an operation with the type that it names beside it: a value
+// put in a box as that member, that member taken out, whether a box holds it, and whether any value is one.
+export const BOX_PUT = -20
+export const BOX_TAKE = -21
+export const BOX_IS = -22
+export const BOX_LOOK = -23
+// A record read as another type that a test finds it to be.
+export const BOX_VIEW = -24

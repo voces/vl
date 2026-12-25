@@ -2318,10 +2318,16 @@ function readTypeVerdictGo(rx: i32, fnIx: i32): i32 {
   return k
 }
 
+// The memos below of one answer per node keep `MEMO_SLOTS` rows: node `ix` has row
+// `memoSlotOf(ix)`, which a later node may take, so a column holds the node each row is for.
+const MEMO_SLOTS = 8192
+function memoSlotOf(ix: i32): i32 { return ix & (MEMO_SLOTS - 1) }
+
 // `readTypeVerdictGo` remembered per resolver-bound, non-generic read, for the function asking
 // and the raw types of the read and its declaration; every classifier rung asks it of one read.
 const rtvGen = memoGenNew(0)
 const rtvKey = memoKeyNew(4)
+const rtvNode: i32[] = []
 const rtvStamp: i32[] = []
 const rtvFn: i32[] = []
 const rtvRaw: i32[] = []
@@ -2344,29 +2350,32 @@ function readTypeVerdict(rx: i32, fnIx: i32): i32 {
   if raw < 0 || draw < 0 || tyHasTyVar(raw) || tyHasTyVar(draw) {
     return readTypeVerdictGo(rx, fnIx)
   }
-  if rx < rtvStamp.length {
-    if (
-      rtvStamp[rx] == rtvGen.at
-      && rtvFn[rx] == fnIx
-      && rtvRaw[rx] == raw
-      && rtvDeclRaw[rx] == draw
-    ) {
-      return rtvVal[rx]
-    }
+  const at = memoSlotOf(rx)
+  if (
+    at < rtvNode.length
+    && rtvNode[at] == rx
+    && rtvStamp[at] == rtvGen.at
+    && rtvFn[at] == fnIx
+    && rtvRaw[at] == raw
+    && rtvDeclRaw[at] == draw
+  ) {
+    return rtvVal[at]
   }
   const v = readTypeVerdictGo(rx, fnIx)
-  while rtvStamp.length <= rx {
+  while rtvNode.length <= at {
+    rtvNode.push(-1)
     rtvStamp.push(-1)
     rtvFn.push(-1)
     rtvRaw.push(-1)
     rtvDeclRaw.push(-1)
     rtvVal.push(-1)
   }
-  rtvStamp[rx] = rtvGen.at
-  rtvFn[rx] = fnIx
-  rtvRaw[rx] = raw
-  rtvDeclRaw[rx] = draw
-  rtvVal[rx] = v
+  rtvNode[at] = rx
+  rtvStamp[at] = rtvGen.at
+  rtvFn[at] = fnIx
+  rtvRaw[at] = raw
+  rtvDeclRaw[at] = draw
+  rtvVal[at] = v
   return v
 }
 
@@ -9169,6 +9178,7 @@ export function exprVariantIndex(exprIx: i32, fnIx: i32) {
 // exponential; a read of any other type answers -1 before the memo.
 const mvrGen = memoGenNew(0)
 const mvrKey = memoKeyNew(5)
+const mvrNode: i32[] = []
 const mvrStamp: i32[] = []
 const mvrFn: i32[] = []
 const mvrVal: i32[] = []
@@ -9181,22 +9191,26 @@ function memberVariantRow(memIx: i32, fnIx: i32): i32 {
   moved = memoMoved(mvrKey, 3, sFieldCount.length) || moved
   moved = memoMoved(mvrKey, 4, ekDecl.length) || moved
   if moved { memoGenAdvance(mvrGen) }
+  const at = memoSlotOf(memIx)
   if (
-    memIx < mvrStamp.length
-    && mvrStamp[memIx] == mvrGen.at
-    && mvrFn[memIx] == fnIx
+    at < mvrNode.length
+    && mvrNode[at] == memIx
+    && mvrStamp[at] == mvrGen.at
+    && mvrFn[at] == fnIx
   ) {
-    return mvrVal[memIx]
+    return mvrVal[at]
   }
   const v = memberVariantRowGo(memIx, fnIx)
-  while mvrStamp.length <= memIx {
+  while mvrNode.length <= at {
+    mvrNode.push(-1)
     mvrStamp.push(-1)
     mvrFn.push(-1)
     mvrVal.push(-1)
   }
-  mvrStamp[memIx] = mvrGen.at
-  mvrFn[memIx] = fnIx
-  mvrVal[memIx] = v
+  mvrNode[at] = memIx
+  mvrStamp[at] = mvrGen.at
+  mvrFn[at] = fnIx
+  mvrVal[at] = v
   return v
 }
 
@@ -12511,15 +12525,14 @@ export function letInitUnionListTy(letIx: i32, fnIx: i32): i32 {
 export function objLitBindDestRow(objIx: i32, own: i32): i32 {
   if own < 0 || objIx < 0 || !emitPhaseReached("arenaFinal") { return -1 }
   if rsRecVer != sNames.length {
-    rsRecRowClear()
+    rsRecRow = sparseNew(-2)
     rsRecVer = sNames.length
   }
-  if objIx < rsRecRow.length {
-    if rsRecRow[objIx] != -2 { return rsRecRow[objIx] }
-  }
+  const have = sparseGet(rsRecRow, objIx)
+  if have != -2 { return have }
   let r = recBuildRowOf(objIx)
   if r >= 0 && rsSameRow(r, own) { r = -1 }
-  rsRecRowPut(objIx, r)
+  sparseSet(rsRecRow, objIx, r)
   return r
 }
 
@@ -12574,34 +12587,13 @@ export function recBuildRowOf(objIx: i32): i32 {
   return structIdxOfElemTy(t)
 }
 
-function rsRecRowPut(objIx: i32, r: i32) {
-  while rsRecRow.length <= objIx { rsRecRow.push(-2) }
-  rsRecRow[objIx] = r
-  rsRecTouched.push(objIx)
-  return 0
-}
-
-// Empty `rsRecRow` at the entries written since the last emptying: a table replaced and
-// regrown to the literal's node index costs the arena's size each time.
-function rsRecRowClear() {
-  let i = 0
-  while i < rsRecTouched.length {
-    const x = rsRecTouched[i]
-    if x >= 0 && x < rsRecRow.length { rsRecRow[x] = -2 }
-    i = i + 1
-  }
-  rsRecTouched = []
-  return 0
-}
-
 // The parent index `rsUp` reads, built once per final arena like `dsgReady`'s: each node's first
 // parent from the root.
 let rsIxRoot: i32 = -1
 let rsIxLen: i32 = -1
 let rsIxEpoch: i32 = -1
 let rsPar: i32[] = []
-let rsRecRow: i32[] = []
-let rsRecTouched: i32[] = []
+let rsRecRow: SparseTable = sparseNew(-2)
 let rsRecVer: i32 = -1
 // Drops the parent index, beside the global-destination index it mirrors.
 export function rsResetUseIx() {
@@ -12609,8 +12601,7 @@ export function rsResetUseIx() {
   rsIxLen = -1
   rsIxEpoch = -1
   rsPar = []
-  rsRecRow = []
-  rsRecTouched = []
+  rsRecRow = sparseNew(-2)
   rsRecVer = -1
   return 0
 }
@@ -12658,7 +12649,7 @@ function rsIxReady(): boolean {
 // reaches leads to an appended one except a late annotation pin, which no query starts at or
 // climbs through. The memoised build rows are dropped as a rebuild drops them.
 function rsIxGrow(): boolean {
-  rsRecRowClear()
+  rsRecRow = sparseNew(-2)
   rsRecVer = -1
   const n = P.nodes.length
   let k = rsIxLen
@@ -14543,6 +14534,7 @@ type ReadRep = {
 // does not name.
 const rrGen = memoGenNew(0)
 const rrKey = memoKeyNew(11)
+const rrNode: i32[] = []
 const rrStamp: i32[] = []
 const rrFn: i32[] = []
 const rrVal: ReadRep[] = []
@@ -14564,18 +14556,24 @@ function readRepOf(ix: i32, fnIx: i32): ReadRep {
   // A call's result storage reads per-function banks a pass fills in place, outside the key.
   if nodeAt(rx) is Call { return readRepGo(ix, fnIx) }
   readRepGen()
-  if rx < rrStamp.length && rrStamp[rx] == rrGen.at && rrFn[rx] == fnIx {
-    return rrVal[rx]
+  const at = memoSlotOf(rx)
+  if at < rrNode.length
+    && rrNode[at] == rx
+    && rrStamp[at] == rrGen.at
+    && rrFn[at] == fnIx {
+    return rrVal[at]
   }
   const v = readRepGo(ix, fnIx)
-  while rrStamp.length <= rx {
+  while rrNode.length <= at {
+    rrNode.push(-1)
     rrStamp.push(-1)
     rrFn.push(-1)
     rrVal.push(v)
   }
-  rrStamp[rx] = rrGen.at
-  rrFn[rx] = fnIx
-  rrVal[rx] = v
+  rrNode[at] = rx
+  rrStamp[at] = rrGen.at
+  rrFn[at] = fnIx
+  rrVal[at] = v
   return v
 }
 
