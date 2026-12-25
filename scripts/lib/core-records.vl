@@ -1,0 +1,188 @@
+// What the new core keeps of a build in the cache folder, checked through the command line: every
+// build after another, each in its own process, has to say and write what one from nothing does.
+
+import { join, replaceAll, split, trim } from "std:str"
+import { die } from "./common"
+import { spawn, writeText } from "./corpus"
+
+const LIB = "export function at(xs: i32[], i: i32): i32 {
+  let s = 0
+  s += xs[i]
+  return s
+}
+export function next(n: i32): i32 { return n + 1 }
+export function whole(x: f64): i32 { return x as! i32 }
+"
+const MAIN = "import { at, next, whole } from \"./lib\"
+function go(i: i32) {
+  print(next(i))
+  print(at([1, 2], i))
+}
+go(1)
+print(whole(3.0))
+go(7)
+"
+
+// Each step changes `from` to `to` in `file`, runs `shell` on the records, and names the modules that
+// the build after it may walk.
+type Step = {
+  what: string,
+  file: string,
+  from: string,
+  to: string,
+  shell: string,
+  walks: string,
+}
+
+function edit(
+  what: string,
+  file: string,
+  from: string,
+  to: string,
+  walks: string,
+): Step {
+  return { what, file, from, to, shell: "", walks }
+}
+
+function harm(what: string, shell: string, walks: string): Step {
+  return { what, file: "", from: "", to: "", shell, walks }
+}
+
+const BOTH = "lib.vl main.vl"
+const EACH = "for f in c/records/*.rec; do "
+const STEPS: Step[] = [
+  harm("a first build", "", BOTH),
+  harm("the same again", "", ""),
+  edit("another body", "lib.vl", "n + 1", "n + 2", "lib.vl"),
+  edit(
+    "a line above",
+    "lib.vl",
+    "export function at",
+    "\n\nexport function at",
+    "lib.vl",
+  ),
+  edit(
+    "another result",
+    "lib.vl",
+    "next(n: i32): i32",
+    "next(n: i32): i64",
+    BOTH,
+  ),
+  edit(
+    "a mistake",
+    "main.vl",
+    "go(1)",
+    "go(\"1\")",
+    "main.vl",
+  ),
+  harm("the mistake again", "", ""),
+  edit(
+    "the mistake gone",
+    "main.vl",
+    "go(\"1\")",
+    "go(1)",
+    "",
+  ),
+  harm(
+    "a byte changed in each file",
+    EACH
+      + "printf '\\377' | dd of=$f bs=1 seek=70 conv=notrunc 2>/dev/null; done",
+    BOTH,
+  ),
+  harm("the files as new", "", ""),
+  harm(
+    "each file cut short",
+    EACH + "truncate -s 60 $f; done",
+    BOTH,
+  ),
+  harm("empty files", EACH + ": > $f; done", BOTH),
+  harm(
+    "each file with another's text",
+    "set -- c/records/*.rec; first=$1; for f; do cp $f x; cp $first $f; first=x; mv x y; first=y; done",
+    BOTH,
+  ),
+  harm(
+    "the records gone while others build",
+    "rm -f c/records/*.rec; for i in 1 2 3; do (\"$VL_RUN\" build main.vl -o o$i.wasm > /dev/null 2>&1) & done; wait",
+    "",
+  ),
+]
+
+// What went wrong of the steps, on tooling compiler `wasm` run by `vl`, in the empty folder `dir`.
+export function brokenRecords(vl: string, wasm: string, dir: string): string[] {
+  const out: string[] = []
+  const sh = (cmd: string): string => {
+    const r = spawn(
+      "sh",
+      [
+        "-c",
+        "cd \{dir} && export VL_CORE=new VL_COMPILE_CACHE=1 VL_COMPILER_WASM=\{wasm} VL_RUN=\{vl} VL_CACHE_DIR=$PWD/c && unset VL_NO_CACHE; \{cmd}",
+      ],
+    )
+    if r.code != 0 { die("core-records: `\{cmd}` failed: \{r.err}", 2) }
+    return r.out
+  }
+  // The answers of `vl check`, `vl run` and `vl build --names`, and the sum of the file.
+  const answers = (env: string): string => sh(
+    "rm -f o.wasm; for c in check run 'build --names -o o.wasm'; do env \{env} \"$VL_RUN\" $c main.vl 2>&1; echo \"exit $?\"; done; cat o.wasm 2>/dev/null | cksum",
+  )
+  sh("mkdir -p in/deep")
+  const text: {[string]: string} = Map()
+  text["lib.vl"] = LIB
+  text["main.vl"] = MAIN
+  for s in STEPS {
+    if s.file != "" {
+      const was = text[s.file] ?? ""
+      const now = replaceAll(was, s.from, s.to)
+      if now == was { die("core-records: \{s.what} changes nothing", 2) }
+      text[s.file] = now
+    }
+    for name, t in text { writeText("\{dir}/\{name}", t) }
+    if s.shell != "" { sh(s.shell) }
+    // The log has what the first of the three commands walked.
+    sh("VL_WALK_LOG=log \"$VL_RUN\" check main.vl > /dev/null 2>&1; true")
+    const walked = join(
+      split(trim(sh("LC_ALL=C sort log")), "\n").filter(
+        (l) => l != "",
+      ),
+      " ",
+    )
+    if walked != s.walks {
+      out.push("\{s.what}: walked `\{walked}`, not `\{s.walks}`")
+    }
+    const before = sh("ls -l c/records | cksum")
+    const fresh = answers("VL_NO_CACHE=1")
+    if sh("ls -l c/records | cksum") != before {
+      out.push("\{s.what}: a build with VL_NO_CACHE=1 changed the records")
+    }
+    const kept = answers("VL_WALK_LOG=other")
+    if kept != fresh {
+      out.push("\{s.what}: from the records\n\{kept}\nfrom nothing\n\{fresh}")
+    }
+  }
+  // The files' names in what they say follow from the folder that a command runs in, and from the
+  // entry's (E8.2).
+  writeText(
+    "\{dir}/in/top.vl",
+    "import { whole } from \"./deep/lib\"\nprint(whole(0.5))\n",
+  )
+  writeText("\{dir}/in/deep/lib.vl", LIB)
+  writeText(
+    "\{dir}/in/deep/main.vl",
+    "import { whole } from \"./lib\"\nprint(whole(0.5))\n",
+  )
+  const places = [
+    "in top.vl", "in deep/main.vl", "in/deep main.vl", ". in/top.vl",
+  ]
+  for at in [...places, ...places] {
+    const one = (env: string): string => sh("set -- \{at}; cd $1; env \{env} \"$VL_RUN\" run $2 2>&1; echo \"exit $?\"")
+    const fresh = one("VL_NO_CACHE=1")
+    const kept = one("VL_WALK_LOG=/dev/null")
+    if kept != fresh {
+      out.push(
+        "run as `\{at}`: from the records\n\{kept}\nfrom nothing\n\{fresh}",
+      )
+    }
+  }
+  return out
+}

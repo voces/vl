@@ -2,17 +2,99 @@
 // (docs/architecture/core/README.md). Only the tooling compiler holds it.
 
 import { P, declNameTokOf, i32ToStr, nodeTokOf, tokLine } from "./ast"
+import { textDigest } from "./core/identity"
+import { CodeEntry } from "./core/places"
 import { compileCore } from "./core/program"
+import { Saved, nothingSaved } from "./core/record"
 import {
   emitSrcNodes,
   parsedModules,
   reportWrong,
   setOtherBuild,
 } from "./driver"
-import { CodeEntry } from "./core/places"
 import { ropePush, wBytes, wName, wSection, wTarget, wULEB } from "./emit_bytes"
 import { W, gEmitNames, gEmitSrcMap } from "./gen_state"
-import { srcmapFileOfTok } from "./srcmap"
+import { u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
+import { srcmapFileOfTok, srcmapPlaceOfTok } from "./srcmap"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { encodeUtf8 } from "std:utf8"
+
+// The host's records of modules between builds (`scripts/vl-host/src/records.rs`): it gives a module's
+// with its text, and takes what a build left once the command that built is done.
+const WALK = 1
+const CODE = 2
+const WALKED = 3
+type Record = { kind: i32, key: string, bytes: u8[] }
+let had: Saved | null = null
+const left: Record[] = []
+// Whether a host takes what is left.
+let taken = false
+let recordKey: u8[] = []
+let record: u8[] = []
+
+// Puts each of `now` that `was` has otherwise in it, and leaves it for the host.
+function offer(was: {[string]: u8[]}, now: {[string]: u8[]}, kind: i32) {
+  for key in now.keys() {
+    const bytes = now[key]
+    if bytes != null && was[key] != bytes {
+      was[key] = bytes
+      left.push({ kind, key, bytes })
+    }
+  }
+}
+
+export function recordsKeep(on: i32): i32 {
+  had = if on != 0 { nothingSaved() } else { null }
+  left.clear()
+  taken = true
+  return 0
+}
+
+export function recordKeyReset() {
+  recordKey = []
+  return 0
+}
+export function recordKeyLoad(count: i32) {
+  u8ListLoadStaged(recordKey, count)
+  return 0
+}
+export function recordReset() {
+  record = []
+  return 0
+}
+export function recordLoad(count: i32) {
+  u8ListLoadStaged(record, count)
+  return 0
+}
+
+function keyText(): string {
+  return decodeUtf8Unchecked(recordKey, 0, recordKey.length)
+}
+
+// Takes the staged bytes as the staged module's record of `kind`.
+export function recordGive(kind: i32): i32 {
+  if had == null { return 0 }
+  const to = if kind == WALK { had.modules } else { had.units }
+  to[keyText()] = record
+  return 0
+}
+
+// Stages the next record that is left, and answers its kind, or 0 for none.
+export function recordTake(): i32 {
+  const r = left.pop()
+  if r == null { return 0 }
+  recordKey = encodeUtf8(r.key)
+  record = r.bytes
+  return r.kind
+}
+export function recordKeyLen(): i32 { return recordKey.length }
+export function recordKeyStore(off: i32, count: i32): i32 {
+  return u8ListStoreStaged(recordKey, off, count)
+}
+export function recordLen(): i32 { return record.length }
+export function recordStore(off: i32, count: i32): i32 {
+  return u8ListStoreStaged(record, off, count)
+}
 
 // Where function `e` is declared, as its name in a trace says it.
 function declared(e: CodeEntry): string {
@@ -62,7 +144,26 @@ function srcSection(entries: CodeEntry[]) {
 function build(emit: boolean, optimized: boolean): i32 {
   const modules = parsedModules()
   if P.diags.length > 0 { return 1 }
-  const r = compileCore(modules, null, false, emit, optimized)
+  const sources = modules.map(
+    (m) => ({
+      key: m.key,
+      root: m.root,
+      // Its code can say where it stands (E8.2).
+      text: textDigest(srcmapPlaceOfTok(m.span.tok) + m.src, m.cuts),
+      span: m.span,
+      imports: m.imports,
+      exports: m.exports,
+    }),
+  )
+  const r = compileCore(sources, had, had != null, emit, optimized)
+  if had != null {
+    offer(had.modules, r.saved.modules, WALK)
+    offer(had.units, r.saved.units, CODE)
+  }
+  if taken {
+    const walked = r.run.walked.keys().map((k) => k + "\n").join("")
+    left.push({ kind: WALKED, key: "", bytes: encodeUtf8(walked) })
+  }
   for w in r.wrong { reportWrong(w.text, w.node, w.tok) }
   if r.wrong.length > 0 { return 2 }
   ropePush(W, r.bytes)

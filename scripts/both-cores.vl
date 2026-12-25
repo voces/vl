@@ -17,6 +17,8 @@
 //   --check           exit 1 when a program of right.txt isn't right, or one that known.txt
 //                     doesn't name is wrong, accepted, invalid, crashing or endless, or when
 //                     `vl check` refuses a program that is right
+//   --records         only build a program again and again from what the build before left in the cache
+//                     folder (`scripts/lib/core-records.vl`), as --check does as well
 //   --if-touched      with --check: do nothing when the branch changes nothing the new core uses
 //   --accept          write right.txt again from this run
 //   --only P          the programs whose name starts with P
@@ -57,6 +59,7 @@ import {
   answerOf,
   gradeOf,
 } from "./lib/core-grade"
+import { brokenRecords } from "./lib/core-records"
 import { spawn, strField, writeText } from "./lib/corpus"
 import {
   EXPECTED_DIVERGENCES,
@@ -743,6 +746,17 @@ function warnings(rows: Row[], wasm: string, today: string) {
   }
 }
 
+function records(wasm: string): string[] {
+  const dir = shell(
+    "rm -rf \{KEPT}/records && mkdir -p \{KEPT}/records && realpath \{KEPT}/records",
+  )
+  return brokenRecords(
+    shell("command -v \{VL}"),
+    shell("realpath \{wasm}"),
+    dir,
+  )
+}
+
 function flag(argv: string[], name: string): string {
   for i in 0 until argv.length - 1 {
     if argv[i] == name { return argv[i + 1] }
@@ -762,7 +776,7 @@ function main(argv: string[]) {
     } else if !includes(
         [
           "--check", "--opt", "--accept", "--both", "--if-touched", "--whole",
-          "--warnings",
+          "--warnings", "--records",
         ],
         argv[i],
       ) {
@@ -779,6 +793,13 @@ function main(argv: string[]) {
   const only = if why != "" { why } else { flag(argv, "--only") }
   const today = if flag(argv, "--today") != "" { flag(argv, "--today") } else { "build/vl-compiler.wasm" }
   const wasm = if flag(argv, "--new") != "" { flag(argv, "--new") } else { tooling(today) }
+  if includes(argv, "--records") {
+    const bad = records(wasm)
+    for b in bad { print(b) }
+    if bad.length > 0 { exit(1) }
+    print("a build from the one before is the one from nothing")
+    return
+  }
   const hash = hashes()
   const ps = programs(only, includes(argv, "--whole"))
   if ps.length == 0 {
@@ -853,7 +874,12 @@ function main(argv: string[]) {
     if now > held {
       print("\{now - held} programs are newly right: `--accept` holds them")
     }
-    const bad = [...broken(rows), ...other, ...refusedByCheck(rows, wasm)]
+    const bad = [
+      ...broken(rows),
+      ...other,
+      ...refusedByCheck(rows, wasm),
+      ...records(wasm),
+    ]
     for b in bad { print(b) }
     if bad.length > 0 {
       print("\{bad.length} programs break the rule; `--why NAME` shows one")

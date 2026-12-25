@@ -4,7 +4,7 @@
 
 **Status:** partial. It compiles programs of numbers, booleans, strings, [lists and
 records](containers.md), declared functions and module variables, of any number of modules, when `VL_CORE=new` asks for it. Anything else is refused
-by name. Taking a module from the build before works within one process; no command does it yet.
+by name.
 
 **Invariant.** Each function is checked and its code written in one walk, at the types of one call.
 What it learns of another declaration comes through `answerOf` and the instance it calls, and
@@ -130,9 +130,9 @@ when two things hold:
 2. Every question it asked of another declaration has the answer it had.
 
 `record.vl:noteAsk` logs each question on the instance that asks, before the answer is known, so an
-"absent" is a question like any other. `keepAnswers` writes the answers as text once a build is done.
-Text is compared, never a type's number: two builds share one table, and a declared type's key has
-the edition of its module's face.
+"absent" is a question like any other. `savedWalks` writes the answers as text once a build is done.
+Text is compared, never a type's number, and a declared type is told by its module and a digest of the
+module's text.
 
 | Question | Its answer |
 |---|---|
@@ -158,6 +158,34 @@ instance did with them (`opens.vl:openText`).
 
 **A new kind of question needs a kind of its own in `About`, a `noteAsk` before the answer, and a line
 in `answerNow`.** A walk that reads another declaration without one gives a stale build.
+
+## What the cache folder keeps
+
+Every `vl check` and `vl build` takes from the last build of each module and leaves what the next may
+take, both as bytes. A build that takes nothing decodes nothing, and one in the same process goes
+through the same bytes (`record.vl:Saved`).
+
+| File of a module | What it holds | What its name follows from |
+|---|---|---|
+| walks (`saved.vl`) | the instances of the module: what each gives, asks, does and writes, and its body | the compiler, the module's path and its text. The module's face has its name as this build spells it, which messages and code repeat |
+| code (`kept.vl:savedUnits`) | the code of the module's functions, each under its key | the compiler and the path, so that an edit finds the code of the functions it left alone |
+
+- **Nothing in a file counts what one process has met.** A type is written by its shape and its
+  declaration, a node or a token by its place in its module, a text once and then by its place
+  (`bytes_io.vl`). Two builds of one program write the same bytes.
+- **What can't be said is not saved.** A kind of statement, fact or place that the writer doesn't list sets
+  `Out.why`, and the module has no file. **A new number in a statement that stands for a type, as in
+  `ref.test`, needs an arm of its own in `saved_code.vl`**: it would be written as a number.
+- **A body stays bytes until something reads it** (`Code.rest`, `saved_code.vl:fill`). A check reads the
+  bodies that the order of a start rests on, and a build all of them.
+- **A module that was taken whole keeps its file**, so two programs that share a module, each with
+  instances of its own, walk only what the other's file lacks.
+- **The host owns the files** (`scripts/vl-host/src/records.rs`). It gives a module's with its text, and
+  takes what the build left once the command that built is done (`core_build.vl`). A file has a digest of its name and its bytes: one
+  that is cut, damaged or of another kind counts as missing. It is written beside its place and renamed, so two
+  builds at once each leave a whole one. The folder's size limit and `VL_NO_CACHE` are those of the
+  [caches](../../cli.md#caches).
+- `VL_WALK_LOG=file` lists the modules that a command walked, one a line.
 
 ## Compiling for `-O`
 
@@ -226,28 +254,23 @@ place, the part already typed or one that the editor puts there.
 
 ## Keeping the code of a function
 
-`compiler/core/kept.vl` holds the code of the last build's functions, on `Run`, for the next build that
-takes from it. `unit.vl:buildProgram` writes down every function's IR, and generates code only where the
+`compiler/core/kept.vl` holds the code of the last build's functions, on `Run`. `unit.vl:buildProgram` writes down every function's IR, and generates code only where the
 [code store](../ir-unit.md) has none under the function's key. The key holds:
 
 | What the code follows from | Where the key has it |
 |---|---|
-| the body the walk wrote: its statements, constants, texts and the names it calls | a number, the same one for two bodies that `same.vl:sameBody` finds equal |
+| the body the walk wrote: its statements, constants, texts and the names it calls | a digest of the body's bytes (`saved_code.vl:bodyBytes`), with which statements one syntax node made |
 | how each type is stored, with the layouts the program puts in its slots | the storage graph of each type the function uses |
 | what it calls, and the body of a small function that is copied into it | the callees' rows |
 | for a function that `partOf` writes, the layouts it tests and how it converts each part | the layouts' storage, and the part's place in each. `partOf` asks a type for nothing else |
 | whether the program deletes from a map, for a function that uses a map or a set | a mark of its own, `unMapDeletes` |
 | the numbers of functions, variables and heap types | nothing: the code names them, and the link fills them in |
 
-`sameBody` compares types without their names, so a type that is only declared again keeps the code that
-uses it. **It goes through every field of every statement, and a kind of statement or field it doesn't
-know counts as a difference**, so a new one costs reuse until `same.vl` has it and never gives old code.
-**A new field of `Code` itself, or of its variables, callees and globals, has to be added to `sameBody` by
-hand.**
+`bodyBytes` says types without their names, so a type that is only declared again keeps the code that
+uses it. **It writes every field of every statement, and a function with a kind that it doesn't know is
+generated on each build.** **A new field of `Code` itself, or of its variables, callees and globals, has
+to be added to `bodyBytes` and `fill` by hand.**
 A `new` type of a module whose text changed is another type, so what uses one is generated again.
-
-The code is kept in memory only. On disk it would need the compiler's identity in the key, and content in place of the
-two kinds of number that count what one process has met: a body's, and the store's for a storage graph.
 
 ## Prevents by construction
 
@@ -264,7 +287,8 @@ their output or their refusal, and the shape of a function's code where that is 
 holds the sentences for names. `reuse.vl` edits programs and compares each build that takes from the
 one before with a build from nothing: the bytes, the refusals and which modules were walked. `kept.vl`
 does the same for the functions that were generated. `optimized.vl` compiles for `-O`, and
-`scripts/both-cores.vl -- --opt` runs every program that is right once more, built with `-O`.
+`scripts/both-cores.vl -- --opt` runs every program that is right once more, built with `-O`. `-- --records`, a part of
+`--check`, builds one program again and again in processes of their own, and harms the files between two builds.
 
 ## Gaps
 
@@ -275,8 +299,6 @@ does the same for the functions that were generated. `optimized.vl` compiles for
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
   not fixed by an argument of that type.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
-- A build is taken from only while the process lives: records have no file format.
-- The code store never forgets the texts it numbered: about two for each edit of a function.
 - A method that a bound asks for is the caller's, and the body finds it by name in its own module. A
   call is refused as not built where the two differ (`generics.vl:hasToo`).
 - A receiver whose type is not written, or is a type parameter, has no named type, so no method of
@@ -284,7 +306,7 @@ does the same for the functions that were generated. `optimized.vl` compiles for
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
-- The places of a function taken from the build before are those of the text it was walked in.
+- A check that takes everything still reads and lints every file.
 - `saidAt` knows nothing of the name after `typeof` and of a built-in function such as `print`.
 - In a statement that is being typed, a list that starts empty has the type its own text gives it: uses
   in other functions don't count until the next check.

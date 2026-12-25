@@ -22,6 +22,7 @@ import {
   instanceOf,
   placeOf,
 } from "./record"
+import { readModule, savedModule } from "./saved"
 import { noteSlots, openAgain, openText } from "./opens"
 import { shapeOf, showType, sized, typeKey } from "./shapes"
 import { settle } from "./solve"
@@ -29,12 +30,22 @@ import { BOOL, NEVER, STR, Types } from "./table"
 import { answerOf, constantCell, keyOf, knownDefault, publicOf } from "./tops"
 import { Run, isNum, newWalk } from "./values"
 
+// Module `m` as the build before left it, or null where its text or its imports are others.
+function before(run: Run, m: Module): Module | null {
+  const b = run.before
+  if b == null { return null }
+  if b.modules.has(m.key) { return b.modules[m.key] ?? null }
+  const bytes = b.saved.modules[m.key]
+  const had = if bytes == null { null } else { readModule(run, m, bytes, b.all) }
+  b.modules[m.key] = had
+  return had
+}
+
 // Fills `i` from the build before, if it still stands. One of the module whose variables may still
 // change their types is only taken with its module.
 export function reuse(run: Run, i: Instance): boolean {
-  const before = run.before
-  if before == null || i.home.key == run.open { return false }
-  const had = before.modules[i.home.key]
+  if i.home.key == run.open { return false }
+  const had = before(run, i.home)
   if had == null { return false }
   const old = if i.decl < 0 { had.start } else { instanceOfBefore(run, had, placeOf(i)) }
   return old != null
@@ -51,8 +62,7 @@ export function reuseModule(
   start: Instance,
   count: i32,
 ): Instance[] | null {
-  const before = run.before
-  const had = if before == null { null } else { before.modules[m.key] }
+  const had = before(run, m)
   if had == null || had.start == null { return null }
   const all = [had.start].concat(had.cells).concat(had.made)
   const taken = take(run, had, m, all, start, true)
@@ -77,8 +87,21 @@ export function reuseModule(
   return out
 }
 
-// Writes down the answers to every question of the build, for the next one.
-export function keepAnswers(run: Run) {
+type Own = { all: Instance[] }
+
+// What the next build may take of this one's walks. A module that this build took all it needed of
+// keeps the bytes it had.
+export function savedWalks(run: Run): {[string]: u8[]} {
+  const of: {[string]: Own} = Map()
+  for key, m in run.modules {
+    of[key] = {
+      all: if m.start == null { [] } else { [m.start].concat(m.cells) },
+    }
+  }
+  for i in run.all.list {
+    const own = of[i.home.key]
+    if own != null { own.all.push(i) }
+  }
   const said: {[string]: string} = Map()
   const keep = (i: Instance) => {
     for key, q in i.asks {
@@ -88,11 +111,37 @@ export function keepAnswers(run: Run) {
       q.says = says
     }
   }
-  for i in run.all.list { keep(i) }
-  for _key, m in run.modules {
-    if m.start != null { keep(m.start) }
-    for c in m.cells { keep(c) }
+  const out: {[string]: u8[]} = Map()
+  const changed: Module[] = []
+  for key, m in run.modules {
+    const b = run.before
+    const bytes = if b == null || b.modules[key] == null { null } else { b.saved.modules[key] }
+    const has = of[key]
+    const own = if has == null { [] } else { has.all }
+    if bytes != null && own.every((i) => i.taken || i.at != SETTLED) {
+      out[key] = bytes
+    } else if own.length > 0 {
+      changed.push(m)
+      for i in own { keep(i) }
+    }
   }
+  for m in changed {
+    const made: {[string]: boolean} = Map()
+    for i in m.made { made[i.key] = true }
+    const has = of[m.key]
+    const bytes = savedModule(
+      run,
+      m,
+      (if has == null { [] } else { has.all }).filter(
+        (i) => i.at == SETTLED
+          && i.decl >= 0
+          && !made.has(i.key)
+          && !m.cells.some((c) => c === i),
+      ),
+    )
+    if bytes != null { out[m.key] = bytes }
+  }
+  return out
 }
 
 // Fills the instances of `olds`, all of module `had`, into those of `m`, the first into `first`, if
@@ -107,7 +156,6 @@ function take(
   first: Instance,
   whole: boolean,
 ): boolean {
-  if had.face != m.face { return false }
   const inside: {[string]: boolean} = Map()
   for o in olds { inside[o.key] = true }
   let k = 0
@@ -177,9 +225,9 @@ function instanceOfBefore(run: Run, had: Module, p: Place): Instance | null {
   for c in had.cells {
     if c.key == p.key { return c }
   }
-  const before = run.before
-  const at = if before == null { null } else { before.all.byKey[p.key] }
-  return if before == null || at == null { null } else { before.all.list[at] }
+  const b = run.before
+  const at = if b == null { null } else { b.all.byKey[p.key] }
+  return if b == null || at == null { null } else { b.all.list[at] }
 }
 
 function fill(i: Instance, o: Instance, settled: boolean) {
@@ -205,6 +253,7 @@ function fill(i: Instance, o: Instance, settled: boolean) {
   i.faults = o.faults
   i.wrong = o.wrong
   i.proof = "unknown"
+  i.taken = true
   i.ring = o.ring
   if settled {
     i.at = o.at
@@ -218,11 +267,12 @@ function empty(i: Instance, settled: boolean) {
   own.uses = i.params.map((_p) => ({ first: -1, wide: false }))
   own.at = NEW
   fill(i, own, settled)
+  i.taken = false
 }
 
-// The text and the imports of `m`, with what the types it imports stand for.
+// The name, the text and the imports of `m`, with what the types it imports stand for.
 export function faceOf(run: Run, m: Module): string {
-  let s = i32ToStr(m.root)
+  let s = m.key + "\n" + m.text
   for _n, x in m.exports { s = s + ";" + x.local + "=" + x.key + "#" + x.name }
   for _n, all in m.shared {
     for x in all { s = s + "," + x.local + "&" + x.key + "#" + x.name }

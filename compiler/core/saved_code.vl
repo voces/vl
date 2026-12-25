@@ -1,0 +1,596 @@
+// A function's body as bytes: the IR's statements, its variables and what it calls, each type as the
+// code generator reads it. Equal bodies have equal bytes in every build.
+
+import {
+  DWiden,
+  DeliverOp,
+  IrNode,
+  OImm,
+  OStr,
+  OVar,
+  Opnd,
+  RCall,
+  RDeliver,
+  RGetField,
+  RGlobalGet,
+  RListCount,
+  RListCut,
+  RListElem,
+  RListGet,
+  RListJoin,
+  RListLen,
+  RListNew,
+  RListPush,
+  RListPushMany,
+  RListSlice,
+  RMakeList,
+  RMakeRec,
+  RMapEntryRead,
+  RMapHelperOp,
+  RMapNew,
+  RMapOp,
+  RMapSet,
+  RNumIntr,
+  RPrimOp,
+  RPrint,
+  RRawOp,
+  RStrOp,
+  RValEq,
+  RawOp,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SGlobalSet,
+  SIf,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  StrGrow,
+  StrOp,
+  VarKind,
+  ovOf,
+} from "../ir"
+import { RefJoin } from "../value_kinds"
+import {
+  In,
+  Out,
+  closed,
+  getBool,
+  getCount,
+  getLong,
+  getNumber,
+  getText,
+  getType,
+  getTypes,
+  newOut,
+  opened,
+  putBool,
+  putCount,
+  putLong,
+  putNumber,
+  putText,
+  putType,
+  putTypes,
+} from "./bytes_io"
+import { Code } from "./code"
+import { digestOf } from "./digest"
+import { Types } from "./table"
+
+function putOpnd(o: Out, x: Opnd) {
+  match x {
+    OVar => {
+      putCount(o.b, 0)
+      putNumber(o.b, x.ov)
+    }
+    OImm => {
+      putCount(o.b, 1)
+      putType(o, x.oiRep)
+      putLong(o.b, x.oiBits)
+    }
+    OStr => {
+      if x.osAt >= 0 { o.why = "a text named by its node" }
+      putCount(o.b, 2)
+      putType(o, x.osRep)
+      putText(o, x.osText)
+    }
+  }
+}
+
+function getOpnd(r: In): Opnd {
+  const kind = getCount(r)
+  if kind == 0 { return ovOf(getNumber(r)) }
+  if kind == 1 {
+    const t = getType(r)
+    return { oiRep: t, oiBits: getLong(r) }
+  }
+  const t = getType(r)
+  return { osAt: -1, osRep: t, osText: getText(r) }
+}
+
+function putGrow(o: Out, g: StrGrow | null) {
+  putBool(o.b, g != null)
+  if g != null {
+    putText(o, g.sgName)
+    putNumber(o.b, g.sgMode)
+    putBool(o.b, g.sgShared)
+  }
+}
+
+function getGrow(r: In): StrGrow | null {
+  if !getBool(r) { return null }
+  const sgName = getText(r)
+  const sgMode = getNumber(r)
+  return { sgName, sgMode, sgShared: getBool(r) }
+}
+
+// A part of a statement. Every number but an operand's type means the same in any build.
+function put<T>(o: Out, x: T) {
+  match T {
+    i32 => {
+      putNumber(o.b, x)
+    }
+    boolean => {
+      putBool(o.b, x)
+    }
+    Opnd => {
+      putOpnd(o, x)
+    }
+    Rhs => {
+      putRhs(o, x)
+    }
+    DeliverOp => {
+      if x is DWiden {
+        putBool(o.b, true)
+        putParts<DWiden>(o, x)
+      } else {
+        putBool(o.b, false)
+        if x != "retag" { o.why = "a delivery that is not listed" }
+      }
+    }
+    RefJoin => {
+      if x.rjKind != null { o.why = "a join of a listed kind" }
+      putNumber(o.b, x.rjSlot)
+    }
+    (infer U) | null => {
+      putBool(o.b, x != null)
+      if x != null { put<U>(o, x) }
+    }
+    (infer E)[] => {
+      putAll<E>(o, x)
+    }
+    record => {
+      putParts<T>(o, x)
+    }
+    _ => {
+      if x is string {
+        putText(o, x)
+      } else {
+        o.why = "a part of no known kind"
+      }
+    }
+  }
+}
+
+function putParts<T>(o: Out, x: T) {
+  for field f: F in T { put<F>(o, x.[f]) }
+}
+
+function putAll<E>(o: Out, xs: E[]) {
+  putCount(o.b, xs.length)
+  for x in xs { put<E>(o, x) }
+}
+
+function get<T>(r: In): T {
+  return match T {
+    i32 => getNumber(r)
+    boolean => getBool(r)
+    Opnd => getOpnd(r)
+    Rhs => getRhs(r)
+    DeliverOp => if getBool(r) { getParts<DWiden>(r) } else { "retag" }
+    RefJoin => ({ rjKind: null, rjSlot: getNumber(r) })
+    (infer U) | null => if getBool(r) { get<U>(r) } else { null }
+    (infer E)[] => getAll<E>(r)
+    record => getParts<T>(r)
+    _ => getWord<T>(r)
+  }
+}
+
+function getParts<T>(r: In): T { return { for field f: F in T: get<F>(r) } }
+
+function getAll<E>(r: In): E[] {
+  const out: E[] = []
+  for _k in 0 until getCount(r) { out.push(get<E>(r)) }
+  return out
+}
+
+// A text, or one of the literals of `T`. No other is ever written.
+function getWord<T>(r: In): T {
+  const s = getText(r)
+  if s is T { return s }
+  __trap__()
+}
+
+function putStrOp(o: Out, n: RStrOp) {
+  put<StrOp>(o, n.soOp)
+  putAll<Opnd>(o, n.soArgs)
+  putNumber(o.b, n.soAt)
+  putAll<boolean>(o, n.soHoles)
+  putGrow(o, n.soGrow)
+}
+
+function getStrOp(r: In): RStrOp {
+  const soOp = get<StrOp>(r)
+  const soArgs = getAll<Opnd>(r)
+  const soAt = getNumber(r)
+  const soHoles = getAll<boolean>(r)
+  return { soOp, soArgs, soAt, soHoles, soGrow: getGrow(r) }
+}
+
+function getMapOp(r: In): RMapOp {
+  if getText(r) != "size" { r.bad = true }
+  const mpArgs = getAll<Opnd>(r)
+  return { mpOp: "size", mpArgs, mpShape: getNumber(r) }
+}
+
+// A test for a layout or a cast to it names the layout by a type that has it.
+function namesType(op: string): boolean {
+  return op == "ref.test" || op == "ref.cast"
+}
+
+function putRawOp(o: Out, n: RRawOp) {
+  put<RawOp>(o, n.rwOp)
+  if namesType(n.rwOp) {
+    putType(o, n.rwHeap)
+  } else {
+    putNumber(o.b, n.rwHeap)
+  }
+  putAll<Opnd>(o, n.rwArgs)
+  putNumber(o.b, n.rwImm)
+}
+
+function getRawOp(r: In): RRawOp {
+  const rwOp = get<RawOp>(r)
+  const rwHeap = if namesType(rwOp) { getType(r) } else { getNumber(r) }
+  return { rwOp, rwHeap, rwArgs: getAll<Opnd>(r), rwImm: getNumber(r) }
+}
+
+function unlisted(o: Out, _n: IrNode | Rhs) {
+  o.why = "a statement that is not listed"
+}
+
+function putNode(o: Out, n: IrNode) {
+  const as = (kind: i32) => { putCount(o.b, kind) }
+  match n {
+    SLet => {
+      as(0)
+      putParts<SLet>(o, n)
+    }
+    SEffect => {
+      as(1)
+      putParts<SEffect>(o, n)
+    }
+    SAssign => {
+      as(2)
+      putParts<SAssign>(o, n)
+    }
+    SGlobalSet => {
+      as(3)
+      putParts<SGlobalSet>(o, n)
+    }
+    SIf => {
+      as(4)
+      putParts<SIf>(o, n)
+    }
+    SBlock => {
+      as(5)
+      putParts<SBlock>(o, n)
+    }
+    SLoop => {
+      as(6)
+      putParts<SLoop>(o, n)
+    }
+    SBr => {
+      as(7)
+      putParts<SBr>(o, n)
+    }
+    STrap => {
+      as(8)
+      putParts<STrap>(o, n)
+    }
+    SReturn => {
+      as(9)
+      putParts<SReturn>(o, n)
+    }
+    SDrop => {
+      as(10)
+      putParts<SDrop>(o, n)
+    }
+    SBoundsCheck => {
+      as(11)
+      putParts<SBoundsCheck>(o, n)
+    }
+    SListSet => {
+      as(12)
+      putParts<SListSet>(o, n)
+    }
+    SSetField => {
+      as(13)
+      putParts<SSetField>(o, n)
+    }
+    SRawOp => {
+      as(14)
+      putParts<SRawOp>(o, n)
+    }
+    _ => {
+      unlisted(o, n)
+    }
+  }
+}
+
+function getNode(r: In): IrNode {
+  return match getCount(r) {
+    0 => getParts<SLet>(r)
+    1 => getParts<SEffect>(r)
+    2 => getParts<SAssign>(r)
+    3 => getParts<SGlobalSet>(r)
+    4 => getParts<SIf>(r)
+    5 => getParts<SBlock>(r)
+    6 => getParts<SLoop>(r)
+    7 => getParts<SBr>(r)
+    8 => getParts<STrap>(r)
+    9 => getParts<SReturn>(r)
+    10 => getParts<SDrop>(r)
+    11 => getParts<SBoundsCheck>(r)
+    12 => getParts<SListSet>(r)
+    13 => getParts<SSetField>(r)
+    _ => getParts<SRawOp>(r)
+  }
+}
+
+function putRhs(o: Out, n: Rhs) {
+  const as = (kind: i32) => { putCount(o.b, kind) }
+  match n {
+    RPrimOp => {
+      as(0)
+      putParts<RPrimOp>(o, n)
+    }
+    RDeliver => {
+      as(1)
+      putParts<RDeliver>(o, n)
+    }
+    RNumIntr => {
+      as(2)
+      putParts<RNumIntr>(o, n)
+    }
+    RListGet => {
+      as(3)
+      putParts<RListGet>(o, n)
+    }
+    RListLen => {
+      as(4)
+      putParts<RListLen>(o, n)
+    }
+    RGlobalGet => {
+      as(5)
+      putParts<RGlobalGet>(o, n)
+    }
+    RCall => {
+      as(6)
+      putParts<RCall>(o, n)
+    }
+    RStrOp => {
+      as(7)
+      putStrOp(o, n)
+    }
+    RPrint => {
+      as(8)
+      putParts<RPrint>(o, n)
+    }
+    RGetField => {
+      as(9)
+      putParts<RGetField>(o, n)
+    }
+    RMakeRec => {
+      as(10)
+      putParts<RMakeRec>(o, n)
+    }
+    RMakeList => {
+      as(11)
+      putParts<RMakeList>(o, n)
+    }
+    RListCount => {
+      as(12)
+      putParts<RListCount>(o, n)
+    }
+    RListCut => {
+      as(13)
+      putParts<RListCut>(o, n)
+    }
+    RListElem => {
+      as(14)
+      putParts<RListElem>(o, n)
+    }
+    RListJoin => {
+      as(15)
+      putParts<RListJoin>(o, n)
+    }
+    RListPush => {
+      as(16)
+      putParts<RListPush>(o, n)
+    }
+    RListPushMany => {
+      as(17)
+      putParts<RListPushMany>(o, n)
+    }
+    RListSlice => {
+      as(18)
+      putParts<RListSlice>(o, n)
+    }
+    RMapEntryRead => {
+      as(19)
+      putParts<RMapEntryRead>(o, n)
+    }
+    RMapHelperOp => {
+      as(20)
+      putParts<RMapHelperOp>(o, n)
+    }
+    RMapNew => {
+      as(21)
+      putParts<RMapNew>(o, n)
+    }
+    RMapOp => {
+      as(22)
+      putParts<RMapOp>(o, n)
+    }
+    RMapSet => {
+      as(23)
+      putParts<RMapSet>(o, n)
+    }
+    RListNew => {
+      as(24)
+      putParts<RListNew>(o, n)
+    }
+    RRawOp => {
+      as(25)
+      putRawOp(o, n)
+    }
+    RValEq => {
+      as(26)
+      putParts<RValEq>(o, n)
+    }
+    _ => {
+      unlisted(o, n)
+    }
+  }
+}
+
+function getRhs(r: In): Rhs {
+  return match getCount(r) {
+    0 => getParts<RPrimOp>(r)
+    1 => getParts<RDeliver>(r)
+    2 => getParts<RNumIntr>(r)
+    3 => getParts<RListGet>(r)
+    4 => getParts<RListLen>(r)
+    5 => getParts<RGlobalGet>(r)
+    6 => getParts<RCall>(r)
+    7 => getStrOp(r)
+    8 => getParts<RPrint>(r)
+    9 => getParts<RGetField>(r)
+    10 => getParts<RMakeRec>(r)
+    11 => getParts<RMakeList>(r)
+    12 => getParts<RListCount>(r)
+    13 => getParts<RListCut>(r)
+    14 => getParts<RListElem>(r)
+    15 => getParts<RListJoin>(r)
+    16 => getParts<RListPush>(r)
+    17 => getParts<RListPushMany>(r)
+    18 => getParts<RListSlice>(r)
+    19 => getParts<RMapEntryRead>(r)
+    20 => getParts<RMapHelperOp>(r)
+    21 => getParts<RMapNew>(r)
+    22 => getMapOp(r)
+    23 => getParts<RMapSet>(r)
+    24 => getParts<RListNew>(r)
+    25 => getRawOp(r)
+    _ => getParts<RValEq>(r)
+  }
+}
+
+// The place in `nodesOf` of each statement's syntax node: which statements one node made leaves a trace in
+// the code (`places.vl`), and which node that is leaves none.
+function groupsOf(c: Code): i32[] {
+  const at: {[i32]: i32} = Map()
+  return c.ats.map((x) => {
+    const had = at[x]
+    if had != null { return had }
+    const k = at.length
+    at[x] = k
+    return k
+  })
+}
+
+// The syntax nodes that made the statements of `c`, each once.
+export function nodesOf(c: Code): i32[] {
+  if c.rest != null { return c.ats }
+  const seen: {[i32]: boolean} = Map()
+  for x in c.ats { seen[x] = true }
+  return seen.keys()
+}
+
+// `c` as bytes, or why it can't be said to another build.
+export function bodyBytes(ts: Types, c: Code): { bytes: u8[], why: string } {
+  if c.rest != null { return { bytes: c.rest, why: "" } }
+  const o = newOut(ts, true)
+  putCount(o.b, c.slots)
+  putCount(o.b, c.params)
+  putType(o, c.result)
+  putAll<i32>(o, c.body)
+  putCount(o.b, c.vars.length)
+  for v in c.vars {
+    putType(o, v.ty)
+    putText(o, v.role)
+    putNumber(o.b, v.slot)
+  }
+  putCount(o.b, c.calls.length)
+  for x in c.calls {
+    putText(o, x.key)
+    putBool(o.b, x.host)
+    putTypes(o, x.params)
+    putType(o, x.result)
+  }
+  putCount(o.b, c.globals.length)
+  for g in c.globals {
+    putText(o, g.key)
+    putType(o, g.ty)
+  }
+  putCount(o.b, c.stmts.length)
+  for n in c.stmts { putNode(o, n) }
+  for k in groupsOf(c) { putCount(o.b, k) }
+  const bytes = closed(o)
+  return { bytes, why: o.why }
+}
+
+// Reads the body of `c` where it is still bytes.
+export function fill(ts: Types, c: Code) {
+  if c.rest == null { return }
+  c.digest = digestOf(c.rest)
+  const r = opened(ts, c.rest)
+  c.rest = null
+  c.slots = getCount(r)
+  c.params = getCount(r)
+  c.result = getType(r)
+  c.body = getAll<i32>(r)
+  c.vars = []
+  for _k in 0 until getCount(r) {
+    c.vars.push(
+      { ty: getType(r), role: getWord<VarKind>(r), slot: getNumber(r) },
+    )
+  }
+  c.calls = []
+  for _k in 0 until getCount(r) {
+    c.calls.push(
+      {
+        key: getText(r),
+        host: getBool(r),
+        params: getTypes(r),
+        result: getType(r),
+      },
+    )
+  }
+  c.globals = []
+  for _k in 0 until getCount(r) {
+    c.globals.push({ key: getText(r), ty: getType(r) })
+  }
+  c.stmts = []
+  for _k in 0 until getCount(r) { c.stmts.push(getNode(r)) }
+  const nodes = c.ats
+  c.ats = c.stmts.map((_n) => nodes[getCount(r)])
+}

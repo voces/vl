@@ -2,7 +2,7 @@
 // its rep, and today's passes and lowering write each function's code.
 
 import { ovDeclPlain } from "../ast"
-import { codeOf, digestOf, forgetOthers, newKeptCode } from "./kept"
+import { bodyDigest, codeOf, newKeptCode } from "./kept"
 import {
   IrFn,
   IrNode,
@@ -144,7 +144,12 @@ const ALWAYS = 4
 const TRAP_GLOBALS = ["__vl_trap_index__", "__vl_trap_length__"]
 
 // `why` says which function the lowering could not write, or is "".
-export type Built = { why: string, bytes: u8[], entries: CodeEntry[] }
+export type Built = {
+  why: string,
+  bytes: u8[],
+  entries: CodeEntry[],
+  units: KeptUnit[],
+}
 
 // One build: the rep of each core type and of each storage that `layouts` numbers, what the function
 // being written uses, and the number and the name of each function.
@@ -326,7 +331,7 @@ export function buildProgram(
   }
   // `-O` neither takes code from the build before nor keeps any.
   const k = if optimized { newKeptCode() } else { run.kept }
-  k.made = 0
+  k.made = []
   const made: {[string]: KeptUnit} = Map()
   // The functions as the code generator got them, and at `-O` those whose code waits for all the others.
   const irs: {[string]: IrFn} = Map()
@@ -335,7 +340,7 @@ export function buildProgram(
     p.uses = Map()
     p.kin = Map()
     const ir = make()
-    const digest = if own == null { key + p.places } else { digestOf(ts, k, key, own) }
+    const digest = if own == null { key + p.places } else { bodyDigest(ts, k, key, own) }
     const needs = needsOf(
       p,
       ir,
@@ -355,20 +360,20 @@ export function buildProgram(
   }
   for key, x in parts {
     const why = add(key, null, () => partOf(p, key, x))
-    if why != "" { return { why, bytes: [], entries: [] } }
+    if why != "" { return { why, bytes: [], entries: [], units: [] } }
   }
   for f in calleesFirst(run, all) {
     const why = add(f.key, f.code, () => irOf(p, f))
-    if why != "" { return { why, bytes: [], entries: [] } }
+    if why != "" { return { why, bytes: [], entries: [], units: [] } }
   }
   if optimized {
     const why = unitsPlan(k.store, waiting)
-    if why != "" { return { why, bytes: [], entries: [] } }
+    if why != "" { return { why, bytes: [], entries: [], units: [] } }
     for x in waiting {
       const u = unitMake(k.store, x.puFn, x.puNeeds)
       const name = x.puFn.irName
       if u.kuWhy != "" {
-        return { why: name + ": " + u.kuWhy, bytes: [], entries: [] }
+        return { why: name + ": " + u.kuWhy, bytes: [], entries: [], units: [] }
       }
       made[name] = u
     }
@@ -382,7 +387,6 @@ export function buildProgram(
     const u = made[key]
     if u != null { units.push(u) }
   }
-  forgetOthers(k, units)
   return fileOf(
     p,
     starts,
@@ -1367,7 +1371,7 @@ function fileOf(
   const cells = globals.map((g) => globalEntry(p, l, g.ty))
   const rest = unitLinkRest(l)
   const why = if p.missing != "" { p.missing } else { l.ukWhy }
-  if why != "" { return { why, bytes: [], entries: [] } }
+  if why != "" { return { why, bytes: [], entries: [], units: [] } }
   const heap = rest.urTypes.length
   const sigs: Sigs = { first: heap, entries: [], byText: Map() }
   const imported: u8[] = []
@@ -1416,6 +1420,7 @@ function fileOf(
         why: "`-O` was not told that the host sees `" + x.name + "`",
         bytes: [],
         entries: [],
+        units: [],
       }
     }
   }
@@ -1441,5 +1446,5 @@ function fileOf(
     )
     at += e.length
   }
-  return { why: "", bytes: out, entries }
+  return { why: "", bytes: out, entries, units }
 }

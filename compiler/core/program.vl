@@ -1,12 +1,14 @@
 // The new core's door: the modules of a program in, its file or what is wrong with it out.
 
-import { keepAnswers } from "./reuse"
+import { savedWalks } from "./reuse"
 import { Run } from "./values"
 import { newRun, walkProgram } from "./module"
-import { Source } from "./record"
+import { Saved, Source, nothingSaved } from "./record"
 import { Types, newTypes } from "./table"
 import { sentence } from "./words"
 import { buildProgram, reached } from "./unit"
+import { fill } from "./saved_code"
+import { readUnits, savedUnits } from "./kept"
 import { CodeEntry } from "./places"
 import { layoutsOf } from "./storage"
 import { withEquals } from "./equals"
@@ -20,11 +22,12 @@ import { Fault } from "./asked"
 // What is wrong, at node `node`, or at its token `tok` where that is not -1.
 export type Wrong = { node: i32, tok: i32, text: string }
 
-// `run` is what the next build may take from.
+// `saved` is what the next build may take, and `run` what this one made of the program.
 export type Answer = {
   wrong: Wrong[],
   bytes: u8[],
   entries: CodeEntry[],
+  saved: Saved,
   run: Run,
 }
 
@@ -59,23 +62,28 @@ function wrongNames(sources: Source[]): Wrong[] {
 }
 
 // Compiles the program of `sources`, each after those it imports. What `before` walked and still
-// stands is not walked again; for the next build to take from this one, `keep` is set. Without
-// `emit` the program is checked and no bytes come out. `-O` goes on with an `optimized` file.
+// stands is not walked again; with `keep`, `saved` has what the next build may take of this one. Without
+// `emit` the program is checked and no bytes come out. `-O` goes on with an `optimized` file, whose code
+// no build takes.
 export function compileCore(
   sources: Source[],
-  before: Run | null,
+  before: Saved | null,
   keep: boolean,
   emit: boolean = true,
   optimized: boolean = false,
 ): Answer {
-  const ts = if before == null { newTypes() } else { before.ts }
+  const ts = newTypes()
   const run = newRun(ts, before)
   const done = walkProgram(run, sources)
-  if keep { keepAnswers(run) }
+  const saved = nothingSaved()
+  if keep {
+    saved.modules = savedWalks(run)
+    if before != null { saved.units = before.units }
+  }
   run.before = null
   const names = wrongNames(sources)
   // What isn't built yet is no fault of a program that has another, and a wrong name is told once.
-  const told = Map()
+  const told: {[i32]: boolean} = Map()
   for x in names { told[x.node] = true }
   const faults = if names.length == 0 { done.faults } else { done.faults.filter((f) => f.asked.q != "unbuilt" && !told.has(f.at.node)) }
   if names.length + faults.length > 0 {
@@ -83,6 +91,7 @@ export function compileCore(
       wrong: names.concat(said(ts, faults)),
       bytes: [],
       entries: [],
+      saved,
       run,
     }
   }
@@ -90,9 +99,13 @@ export function compileCore(
   const layouts = layoutsOf(ts, all.map((i) => i.puts))
   const broken = brokenWrites(run, done.starts, all, layouts)
   if broken.length > 0 {
-    return { wrong: said(ts, broken), bytes: [], entries: [], run }
+    return { wrong: said(ts, broken), bytes: [], entries: [], saved, run }
   }
-  if !emit { return { wrong: [], bytes: [], entries: [], run } }
+  if !emit { return { wrong: [], bytes: [], entries: [], saved, run } }
+  for i in all { fill(ts, i.code) }
+  if before != null && !optimized {
+    for file in before.units.values() { readUnits(ts, run.kept, file) }
+  }
   const b = buildProgram(
     run,
     done.starts,
@@ -105,8 +118,26 @@ export function compileCore(
       wrong: [{ node: -1, tok: -1, text: b.why }],
       bytes: [],
       entries: [],
+      saved,
       run,
     }
   }
-  return { wrong: [], bytes: b.bytes, entries: b.entries, run }
+  if keep && !optimized {
+    saved.units = savedUnits(
+      ts,
+      run.kept,
+      b.units,
+      (name) => homeOf(run, name, sources[sources.length - 1].key),
+    )
+  }
+  return { wrong: [], bytes: b.bytes, entries: b.entries, saved, run }
+}
+
+// The module whose file has the code of function `name`: `last` for one that serves the whole program.
+function homeOf(run: Run, name: string, last: string): string {
+  // The top level of module `m` is `m#`.
+  const m = name.slice(0, if name == "" { 0 } else { name.length - 1 })
+  if run.modules.has(m) && name == m + "#" { return m }
+  const at = run.all.byKey[name]
+  return if at == null { last } else { run.all.list[at].home.key }
 }

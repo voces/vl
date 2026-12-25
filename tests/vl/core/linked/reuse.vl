@@ -3,8 +3,13 @@
 
 import { expect, it } from "std:test"
 import { Answer, compileCore } from "../../../../compiler/core/program"
-import { Module, Source, noteAsk } from "../../../../compiler/core/record"
-import { Run } from "../../../../compiler/core/values"
+import {
+  Module,
+  Saved,
+  Source,
+  noteAsk,
+} from "../../../../compiler/core/record"
+import { savedModule } from "../../../../compiler/core/saved"
 import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
 
 // The modules that build `taken` of `s` walked, once it is seen to equal a build from nothing.
@@ -24,12 +29,12 @@ function asFresh(s: Source[], taken: Answer): string {
 function edits(as: string[], rest: Text[], key: string = "a"): string {
   forgetTexts()
   const out: string[] = []
-  let before: Run | null = null
+  let before: Saved | null = null
   for a in as {
     const s = sourcesOf([{ key, src: a, uses: [] }, ...rest])
     const taken = compileCore(s, before, true)
     out.push(asFresh(s, taken))
-    before = taken.run
+    before = taken.saved
   }
   return out.join(", ")
 }
@@ -240,16 +245,22 @@ it("walks nothing for an answer that only written code rests on", () => {
   const m: Module | null = first.modules["a"]
   const start = if m == null { null } else { m.start }
   expect(start == null).toEqual(false)
+  // The modules walked by a build after `first`, as it now stands.
+  const next = () => {
+    const bytes = if m == null { null } else { savedModule(first, m, []) }
+    const saved: Saved = { modules: Map(), units: Map() }
+    if bytes != null { saved.modules["a"] = bytes }
+    return compileCore(s, saved, true).run.walked.keys().join("")
+  }
   if start != null {
     noteAsk(start, "code", "a", "gone", null)
     for _key, q in start.asks {
       if q.about == "code" { q.says = "another" }
     }
-    expect(compileCore(s, first, true).run.walked.length).toEqual(0)
+    expect(next()).toEqual("")
     for _key, q in start.asks { q.says = "another" }
     noteAsk(start, "name", "a", "gone", null)
-    first.before = null
-    expect(compileCore(s, first, true).run.walked.keys()).toEqual(["a"])
+    expect(next()).toEqual("a")
   }
 })
 
@@ -262,7 +273,7 @@ function before(b: string, names: string[], as: string[]): string {
 function after(a: string, names: string[], bs: string[]): string {
   forgetTexts()
   const out: string[] = []
-  let last: Run | null = null
+  let last: Saved | null = null
   for src in bs {
     const uses = names.map((n) => use(n, "a"))
     const s = sourcesOf(
@@ -270,7 +281,7 @@ function after(a: string, names: string[], bs: string[]): string {
     )
     const taken = compileCore(s, last, true)
     out.push(asFresh(s, taken))
-    last = taken.run
+    last = taken.saved
   }
   return out.join(", ")
 }
@@ -319,12 +330,12 @@ it(
       },
     ]
     forgetTexts()
-    let last: Run | null = null
+    let last: Saved | null = null
     for r in ["x + 5000000000", "x", "x + 5000000000", "x + 1"] {
       const s = sourcesOf(texts(r))
       const taken = compileCore(s, last, true)
       asFresh(s, taken)
-      last = taken.run
+      last = taken.saved
     }
   },
 )
@@ -350,7 +361,7 @@ it(
     forgetTexts()
     const num = "export type Num = i32"
     const d = "function k(c: boolean) {\n  const z: Num = 1\n  if c { return z }\n  return h(2)\n}\nprint(k(true))"
-    let last: Run | null = null
+    let last: Saved | null = null
     for t in [[num, d], [num + "\nprint(1)", d], [num + "\nprint(1)", d + "\nprint(2)"]] {
       const s = sourcesOf(
         [
@@ -366,7 +377,7 @@ it(
       const taken = compileCore(s, last, true)
       expect(taken.wrong.length).toEqual(0)
       asFresh(s, taken)
-      last = taken.run
+      last = taken.saved
     }
   },
 )
@@ -383,7 +394,7 @@ it("takes two builds from one", () => {
       },
     ],
   )
-  const first = compileCore(of("i32"), null, true).run
+  const first = compileCore(of("i32"), null, true).saved
   asFresh(of("f64"), compileCore(of("f64"), first, true))
   asFresh(of("i64"), compileCore(of("i64"), first, true))
 })
@@ -521,7 +532,7 @@ it(
   () => {
     const a = "export let xs = []\nexport function f(v) {\n  xs.push(v)\n  return v\n}\nf([])"
     const b = "export function g(v) { return f(v) }"
-    let before: Run | null = null
+    let before: Saved | null = null
     for c in ["print(1)", "print(g([]).length)"] {
       const s = sourcesOf(
         [
@@ -532,7 +543,7 @@ it(
       )
       const r = compileCore(s, before, true)
       expect(r.wrong.map((w) => w.text)).toEqual([])
-      before = r.run
+      before = r.saved
     }
   },
 )
@@ -565,7 +576,7 @@ it(
       },
     ]
     forgetTexts()
-    let before: Run | null = null
+    let before: Saved | null = null
     const out: string[] = []
     for src in [
       "function h(x) { return g(x) }\nprint(h({ size: 1 }))",
@@ -576,7 +587,7 @@ it(
       const s = sourcesOf([...rest, { key: "a", src, uses: [use("g", "b")] }])
       const taken = compileCore(s, before, true)
       out.push(asFresh(s, taken))
-      before = taken.run
+      before = taken.saved
     }
     expect(out.join(", ")).toEqual("ba, a refused, a refused, a")
   },

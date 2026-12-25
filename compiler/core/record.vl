@@ -149,8 +149,9 @@ export type Instance = {
   // Whether something is wrong in it or in what it calls, as far as its walk knew.
   wrong: boolean,
   proof: Proof,
-  // Whether the build before has had its turn to give it.
+  // Whether the build before has had its turn to give it, and whether it did.
   tried: boolean,
+  taken: boolean,
   // The instance whose call settled it: the one its ring is entered by, or itself where
   // it is in no ring. `by` is what first asks for it, or "".
   ring: string,
@@ -229,11 +230,18 @@ export type Step = { node: i32, events: i32, code: i32, vars: i32 }
 // there.
 export type Import = { local: string, key: string, name: string }
 
+// The nodes and the tokens of one module's text among the program's: from the first up to, and without,
+// the last.
+export type Span = { node: i32, nodeEnd: i32, tok: i32, tokEnd: i32 }
+
 // A module as it is read: its syntax tree, and what its imports stand for.
 // `exports` are its public names, those it passes on too.
 export type Source = {
   key: string,
   root: i32,
+  // A digest of the text of its tree.
+  text: string,
+  span: Span,
   imports: Import[],
   exports: Import[],
 }
@@ -242,10 +250,10 @@ export type Source = {
 export type Module = {
   key: string,
   root: i32,
-  // Its text and imports, and what tells its types from those of its other texts in one table:
-  // builds after each other share one (reuse.vl).
+  text: string,
+  span: Span,
+  // Its text and imports.
   face: string,
-  edition: string,
   imports: {[string]: Import},
   exports: {[string]: Import},
   // The functions of each name that means several, its own and those it imports (overloads.vl).
@@ -271,12 +279,36 @@ export type Module = {
   left: {[string]: boolean},
 }
 
+// What a build leaves for the next: by module, the bytes of its walk (saved.vl) and of the code of its
+// functions (kept.vl).
+export type Saved = { modules: {[string]: u8[]}, units: {[string]: u8[]} }
+
+export function nothingSaved(): Saved {
+  return { modules: Map(), units: Map() }
+}
+
+// The build before as this one reads it: each module once something asks for it, null where nothing of it
+// stands, and the instances of those that do.
+export type Before = {
+  saved: Saved,
+  modules: {[string]: Module | null},
+  all: Instances,
+}
+
 // Every instance of the program, in the order of the first question for each. The first `walked`
 // are walked for certain.
 export type Instances = {
   list: Instance[],
   byKey: {[string]: i32},
   walked: i32,
+}
+
+export function noInstances(): Instances {
+  return { list: [], byKey: Map(), walked: 0 }
+}
+
+export function beforeOf(saved: Saved): Before {
+  return { saved, modules: Map(), all: noInstances() }
 }
 
 // Notes that `i` asks this, before the answer is known.
@@ -340,8 +372,9 @@ export function newModule(s: Source): Module {
   return {
     key: s.key,
     root: s.root,
+    text: s.text,
+    span: s.span,
     face: "",
-    edition: "",
     imports,
     exports,
     shared: Map(),
@@ -415,6 +448,7 @@ export function newInstance(
     wrong: false,
     proof: "unknown",
     tried: false,
+    taken: false,
     ring: key,
     by: "",
     at: NEW,
