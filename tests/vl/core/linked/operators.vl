@@ -1,0 +1,185 @@
+// Operators declared for a type (`compiler/core/calls.vl:operatorOf`): which one a use finds, what a store
+// evaluates and in which order, and which declarations are refused.
+
+import { expect, it } from "std:test"
+import { compileCore } from "../../../../compiler/core/program"
+import { Text, sourcesOf, use } from "../../support/core_program"
+import { compiledAll, prints, wrong } from "../../support/core_programs"
+
+it(
+  "runs a declared operator for a record and the language's own for a number",
+  () => {
+    expect(
+      prints(
+        "operators",
+        [
+          "type V = { x: i32 }",
+          "function \"-\"(self: V, o: V): V { return { x: self.x - o.x } }",
+          "function \"<\"(self: V, o: V): boolean { return self.x < o.x }",
+          "const a: V = { x: 5 }",
+          "print((a - { x: 2 }).x)",
+          "print(({ x: 9 } - a).x)",
+          "const l = [a]",
+          "l[0] -= { x: 1 }",
+          "print(l[0].x + a.x)",
+          "function low<T>(p: T, q: T): T { return if p < q { p } else { q } }",
+          "print(low(a, { x: 3 }).x)",
+          "print(low(4, 2))",
+          "print(low(\"b\", \"a\"))",
+          "function less(p, q) { return p - q }",
+          "print(less(a, a).x)",
+          "print(less(1.5, 1))",
+        ],
+      ),
+    ).toEqual(
+      "3 4 9 3 2 a 0 0.5",
+    )
+  },
+)
+
+it("evaluates the parts of a store once, from left to right", () => {
+  expect(
+    prints(
+      "operator-stores",
+      [
+        "type M = { d: f64[], w: i32 }",
+        "function \"[]\"(self: M, i: i32): f64 { print(\"read\"); return self.d[i] }",
+        "function \"[]=\"(self: M, i: i32, v: f64) { print(\"write\"); self.d[i] = v }",
+        "const m: M = { d: [1.5, 2.5], w: 1 }",
+        "function on(): M { print(\"on\"); return m }",
+        "function at(i: i32): i32 { print(i); return i }",
+        "on()[at(1)] = 4",
+        "on()[at(0)] += m.d[1]",
+        "print((m[1] = 3) / 2)",
+        "for e in m.d { print(e) }",
+      ],
+    ),
+  ).toEqual(
+    "on 1 write on 0 read write write 1.5 5.5 3",
+  )
+})
+
+const R: Text = {
+  key: "r",
+  src: "export type R = { x: i32 }\nexport function \"+\"(self: R, o: R): i32 { return 1 }\nexport function r(): R { return { x: 1 } }",
+  uses: [],
+}
+const S: Text = {
+  key: "s",
+  src: "export type S = { x: i32 }\nexport function \"+\"(self: S, o: S): i32 { return 2 }\nexport function s(): S { return { x: 1 } }",
+  uses: [],
+}
+
+function wrongWith(texts: Text[]): string {
+  return compiledAll(texts).wrong.map((w) => w.text).join("; ")
+}
+
+it("finds the operator beside the type that a value is written through", () => {
+  const uses = [use("r", "r"), use("s", "s")]
+  const both: Text = {
+    key: "main",
+    src: "export const a = r() + r()\nexport const b = s() + s()",
+    uses,
+  }
+  const w = compiledAll([R, S, both])
+  expect(w.wrong.length).toEqual(0)
+  const plain: Text = {
+    key: "main",
+    src: "const p = { x: 1 }\nprint(p + p)",
+    uses,
+  }
+  expect(wrongWith([R, S, plain])).toEqual(
+    "operator '+' is not defined for {x: i32} and {x: i32}",
+  )
+  const hidden: Text = {
+    key: "r",
+    src: R.src.replaceAll("export function \"", "function \""),
+    uses: [],
+  }
+  const one: Text = {
+    key: "main",
+    src: "print(r() + r())",
+    uses: [use("r", "r")],
+  }
+  expect(wrongWith([hidden, one])).toEqual(
+    "operator '+' is not defined for R and R",
+  )
+})
+
+it(
+  "notices that a module of the build before declares an operator now, or none",
+  () => {
+    const without: Text = {
+      key: "r",
+      src: "export type R = { x: i32 }\nexport function r(): R { return { x: 1 } }",
+      uses: [],
+    }
+    const main: Text = {
+      key: "main",
+      src: "print(r() + r())",
+      uses: [use("r", "r")],
+    }
+    const first = compiledAll([without, main])
+    expect(first.wrong.length).toEqual(1)
+    const second = compileCore(sourcesOf([R, main]), first.run, true)
+    expect(second.wrong.length).toEqual(0)
+    const third = compileCore(sourcesOf([without, main]), second.run, true)
+    expect(third.wrong.map((w) => w.text)).toEqual(
+      first.wrong.map((w) => w.text),
+    )
+  },
+)
+
+it("refuses an operator that nothing could call", () => {
+  const no = "operator `+` can never dispatch: it needs an object on its left and a declaration at the top level"
+  expect(wrong("function \"+\"(self: i32, o: i32): i32 { return o }")).toEqual(
+    no,
+  )
+  expect(
+    wrong("type L = new i32[]\nfunction \"+\"(self: L, o: L): L { return o }"),
+  ).toEqual(
+    no,
+  )
+  expect(
+    wrong(
+      "type V = { x: i32 }\nfunction f() { function \"+\"(self: V, o: V): V { return o } }\nf()",
+    ),
+  ).toEqual(
+    no,
+  )
+  expect(
+    wrong(
+      "type V = { x: i32 }\nfunction \"[]\"(self: V, i: i32, j: i32): i32 { return i }",
+    ),
+  ).toEqual(
+    "operator \"[]\" for V takes 2 parameters (self, index), got 3",
+  )
+  expect(
+    wrong(
+      "type V = { x: i32 }\nfunction \"[]=\"(self: V, i: i32, v: i32) {}\nconst v: V = { x: 1 }\nv[0] = 1",
+    ),
+  ).toEqual(
+    "operator \"[]=\" for V needs a matching \"[]\" operator",
+  )
+})
+
+it("refuses two functions for one record under two names", () => {
+  const two = "type P = { x: i32 }\ntype Q = { x: i32 }\n"
+  const text = "functions of one name need receivers of different kinds, and one value could be the `self` of both"
+  expect(
+    wrong(
+      two
+        + "function \"+\"(self: P, o: P): i32 { return 1 }\nfunction \"+\"(self: Q, o: Q): i32 { return 2 }",
+    ),
+  ).toEqual(
+    "redeclared +: " + text,
+  )
+  expect(
+    wrong(
+      two
+        + "function f(self: P): i32 { return 1 }\nfunction f(self: Q): i32 { return 2 }",
+    ),
+  ).toEqual(
+    "redeclared f: " + text,
+  )
+})

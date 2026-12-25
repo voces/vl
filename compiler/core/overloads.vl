@@ -106,25 +106,40 @@ export function checkShared(
 ) {
   const w = newWalk(run, startOf(m))
   for name, _x in m.shared {
-    // Two of `m` itself are the names' own fault (names.vl).
-    const owns: string[][] = []
+    const owns: { kinds: string[], self: i32 }[] = []
     const others: string[][] = []
     let clash = false
+    let twice = false
     for a in meaningsOf(w, name) {
       const s = a.sig
       // One that is not built says so itself.
       if s == null || s.params.length > 0 && s.params[0] == NEVER { continue }
       const own = kindsOf(run.ts, s)
-      const isOwn = a.home === m
-      const beside = if isOwn { others } else { others.concat(owns) }
-      if beside.some((k) => overlap(k, own)) { clash = true }
-      if isOwn { owns.push(own) } else { others.push(own) }
+      if others.some((k) => overlap(k, own)) { clash = true }
+      if a.home !== m {
+        if owns.some((x) => overlap(x.kinds, own)) { clash = true }
+        others.push(own)
+        continue
+      }
+      // Two spellings of one record: names.vl tells the kinds that a type's name shows.
+      const self = if s.params.length == 0 { -1 } else { s.params[0] }
+      const declared = own.filter(
+        (k) => k.startsWith("record ") || k.startsWith("type "),
+      )
+      if owns.some(
+          (x) => x.self != self && x.kinds.some((k) => declared.includes(k)),
+        ) {
+        twice = true
+      }
+      owns.push({ kinds: own, self })
     }
-    if !clash { continue }
+    if !clash && !twice { continue }
     // The last function of `m` itself is the one that is too many, or else the import.
     let node = m.tops[name] ?? -1
     for x in m.shared[name] ?? [] { node = m.tops[x.name] ?? node }
     const at = if node < 0 { importOf(name) } else { { node, tok: -1 } }
-    m.faults.push({ asked: { q: "redeclared", name }, at })
+    m.faults.push(
+      { asked: { q: if clash { "redeclared" } else { "overlap" }, name }, at },
+    )
   }
 }

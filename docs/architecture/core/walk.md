@@ -301,7 +301,7 @@ does the same for the functions that were generated. `optimized.vl` compiles for
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No function values, no union but a type with `null`, and no cast that gives `null`. A decimal number
   in a string is refused, since std's function for its digits takes a union.
-- Operators declared for a nominal type, getters, `flat` types, `__callsite__`, a cast of a record to a
+- Getters, `flat` types, `__callsite__`, a cast of a record to a
   nominal type and a value of one in a string are refused.
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
   not fixed by an argument of that type.
