@@ -1,10 +1,13 @@
 // The editor's questions about a name in a checked program (`compiler/core/editor.vl`): what type it is
 // told to have, and where it is declared.
 
-import { expect, it } from "std:test"
+import { expect, fail, it } from "std:test"
 import { join } from "std:str"
 import {
+  FuncDecl,
   P,
+  Program,
+  nodeAt,
   tokCol,
   tokKind,
   tokLine,
@@ -15,8 +18,13 @@ import {
   Editor,
   editorOf,
   saidAt,
+  takeEdit,
   walkedAgain,
 } from "../../../compiler/core/editor"
+import { membersAt, namesAt } from "../../../compiler/core/offers"
+import { nodeLastTok, nodeStartTok } from "../../../compiler/fmt_util"
+import { parseProgram } from "../../../compiler/parser"
+import { vcLoadToks } from "../../../compiler/tok_load"
 import { newRun, walkProgram } from "../../../compiler/core/module"
 import { keepAnswers } from "../../../compiler/core/reuse"
 import { layoutsOf } from "../../../compiler/core/storage"
@@ -171,7 +179,7 @@ function bytesOf(texts: Text[], again: boolean): u8[] {
   const all = reached(q.run, q.w.starts)
   if again {
     for i in all {
-      const own = walkedAgain(q.run, i).of
+      const own = walkedAgain(q.run, i, -1).of
       i.code = own.code
       i.puts = own.puts
       i.writes = own.writes
@@ -247,4 +255,156 @@ it("takes no field of a written type for a variable of that name", () => {
   const texts: Text[] = [{ key: "a", src: one, uses: [] }]
   expect(said(texts, "x")).toEqual("string@1:7, -, {n: i32}, -")
   expect(said(texts, "n")).toEqual("f64@2:7, -, f64@2:7, -, -, i32, -, i32")
+})
+
+// ── completion ──────────────────────────────────────────────────────────────
+
+const HALF: Text[] = [
+  {
+    key: "a",
+    src: "type Box = { size: i32, tag: string }\nexport function twice(self: string) { return self + self }\nexport function half(self: i32): i32 { return self / 2 }\nfunction own(self: string) { return self }\nexport const LIMIT = 3",
+    uses: [],
+  },
+  {
+    key: "b",
+    src: "type Leaf = { size: i32 }\ntype Tree = { kids: Leaf[], name: string }\nfunction size(t: Tree, by) {\n  const n = t.kids.length\n  let sum = n\n  for k in t.kids { sum = sum + k.size * by }\n  return sum\n}\nfunction first(xs) { return xs[0] }\nfunction get(self: Map<string, i32>, k: string) { return self[k] ?? LIMIT }\nconst leaf: Tree = { kids: [], name: \"leaf\" }\nprint(size(leaf, 2))\nprint(first([1]))\nprint(first([\"a\"]))\nprint(Map<string, i32>().get(\"a\"))",
+    uses: [use("LIMIT", "a")],
+  },
+]
+
+// Statement `was` of module `b` as text `now` has it, and the offers at the name `zq` in that.
+function typed(was: string, now: string): string {
+  const q = asked(HALF)
+  const before = stateOf(q)
+  const at = tokStreamLen()
+  P.pos = at
+  vcLoadToks(now)
+  const p = nodeAt(parseProgram())
+  const m = q.run.modules["b"]
+  if !(p is Program) || m == null { return "no program" }
+  takeEdit(q, m, m.tops[was] ?? -1, p.progStmts[0])
+  let tok = at
+  while tokText(tok) != "zq" { tok += 1 }
+  const dot = tokKind(tok - 1) == "DOT"
+  const all = if dot { membersAt(q, tok) } else { namesAt(q, tok) }
+  expect(stateOf(q)).toEqual(before)
+  return all
+    .filter((o) => o.standing != "method")
+    .map((o) => o.name + ": " + o.ty)
+    .join("; ")
+}
+
+it("offers what a value has, in a function that is being typed", () => {
+  expect(
+    typed(
+      "size",
+      "function size(t: Tree, by) {\n  const n = t.kids.length\n  t.zq\n  return n }",
+    ),
+  ).toEqual(
+    "kids: Leaf[]; name: string",
+  )
+  // What another module exports comes too, and what it keeps to itself does not.
+  expect(
+    typed("size", "function size(t: Tree, by) {\n  t.name.zq\n  return 1 }"),
+  ).toEqual(
+    "length: i32; twice: () => string",
+  )
+  // The callers' type of a parameter with none written, by its name.
+  expect(typed("size", "function size(by) { by.zq }")).toEqual(
+    "half: () => i32",
+  )
+  expect(typed("size", "function size(other) { other.zq }")).toEqual("")
+  expect(typed("", "function more(t: Tree) { t.kids[0].zq }")).toEqual(
+    "size: i32",
+  )
+})
+
+it("offers what the values of every call have", () => {
+  expect(typed("first", "function first(xs) { xs.zq }")).toEqual("length: i32")
+  expect(typed("first", "function first(xs) { xs[0].zq }")).toEqual("")
+})
+
+it("offers a function in place of the method that it hides", () => {
+  expect(typed("", "const v = Map<string, i32>().zq")).toEqual(
+    "length: i32; get: (k: string) => i32",
+  )
+})
+
+it("offers what a variable has that no function read before", () => {
+  expect(typed("", "function more() { leaf.zq }")).toEqual(
+    "kids: Leaf[]; name: string",
+  )
+  expect(
+    typed("size", "function size(t: Tree, by) { for k in leaf.kids { k.zq } }"),
+  ).toEqual(
+    "size: i32",
+  )
+})
+
+it("answers in a function that is given type parameters", () => {
+  expect(typed("", "function more<T>(a: T, b: T[]) { b.zq }")).toEqual(
+    "length: i32",
+  )
+  expect(typed("size", "function size<T>(t: Tree, by: T) { t.kids[0].zq }")).toEqual(
+    "size: i32",
+  )
+  // Nothing is known of what the callers of a new function give it.
+  expect(typed("", "function more<T>(a: T, b) { b.zq }")).toEqual("")
+})
+
+it(
+  "keeps what a line being typed says apart from what the program says",
+  () => {
+    const q = asked(HALF)
+    const at = tokStreamLen()
+    P.pos = at
+    vcLoadToks("print(leaf.zq)")
+    const p = nodeAt(parseProgram())
+    const m = q.run.modules["b"]
+    if !(p is Program) || m == null { fail("no program") }
+    takeEdit(q, m, -1, p.progStmts[0])
+    // A name of the top level outside of the line is asked first.
+    for t in 0 until at { saidAt(q, t) }
+    let tok = at
+    while tokText(tok) != "zq" { tok += 1 }
+    expect(membersAt(q, tok).map((o) => o.name).join(", ")).toEqual(
+      "kids, name",
+    )
+  },
+)
+
+it("offers the names that can be read at a place", () => {
+  expect(
+    typed(
+      "size",
+      "function size(t: Tree, by) {\n  if by > 1 { const no = 1 }\n  for k in t.kids { const n = t.name\n    zq }\n  const later = 2\n  return 1 }",
+    ),
+  ).toEqual(
+    "n: string; k: {size: i32}; by: i32; t: Tree; first: (xs: string[] | i32[]) => string | i32; get: (self: Map<string, i32>, k: string) => i32; leaf: Tree; size: (t: Tree, by: i32) => i32; LIMIT: i32",
+  )
+})
+
+it("answers in an edited function what it answers in the checked one", () => {
+  const src = "type P = { a: i32 }\nconst ps: P[] = []\nfunction add(p, by) {\n  const q = p.a * by\n  ps.push({ a: q })\n  return q\n}\nprint(add({ a: 1 }, 2) + add({ a: 3 }, 4))"
+  const q = asked([{ key: "a", src, uses: [] }])
+  const at = tokStreamLen()
+  const was: string[] = []
+  for t in 0 until at {
+    const s = saidAt(q, t)
+    was.push(if s == null { "-" } else { s.ty })
+  }
+  P.pos = at
+  vcLoadToks(src)
+  const p = nodeAt(parseProgram())
+  const m = q.run.modules["a"]
+  if !(p is Program) || m == null { fail("no program") }
+  for s in p.progStmts {
+    const d = nodeAt(s)
+    if !(d is FuncDecl) { continue }
+    takeEdit(q, m, m.tops[d.fnName] ?? -1, s)
+    for t in nodeStartTok(s) to nodeLastTok(s) {
+      const said = saidAt(q, t)
+      expect(if said == null { "-" } else { said.ty }).toEqual(was[t - at])
+    }
+  }
 })
