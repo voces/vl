@@ -1,0 +1,92 @@
+# Values of several types (`core-unions`)
+
+[Architecture](../README.md) › [`core`](README.md) › `core-unions`
+
+**Status:** partial. A union is a value of the new core: it is made, stored, joined, tested by `is`,
+`match` and `==`, and read. A cast from one is refused.
+
+**Invariant.** What a value of several types is, is asked in one way by every construct: the types answer
+what they can (`joins.vl:split`), and one look at the value answers the rest (`looks.vl:lookOf`).
+
+## Interface
+
+| Asks | Of | Read by |
+|---|---|---|
+| what a test leaves of a type on either side | `compiler/core/joins.vl:split` | `is`, `match`, `==`, `??` and the facts of `nulls.vl` |
+| what to look at in the value | `compiler/core/looks.vl:lookOf` | `unit.vl`, which has `boxes.vl` write it |
+| whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
+| how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
+| the member a number written out goes to | `compiler/core/unions.vl:landsAs` | deliveries and `==` |
+| whether a write can undo what a test found | `compiler/core/nulls.vl:looksIn` | the facts of `is` and `match` |
+| the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
+
+## How it works
+
+**The box.** A value of one of several types is a box where storage tells its members apart
+(`compiler/core/boxes.vl`): a number, and the value. The number is made of the content of the member's
+layout (`unit.vl:tagOf`), not of its place in a union. A member has one number in every union, so a box
+goes from a union to a wider one as it is, and two modules agree without asking each other. Two layouts
+that make one number refuse the program. A union whose members storage does not tell apart, as
+`{ k: "a" } | { k: "b" }`, is stored as one of them is, with no box, and a union of texts is a text.
+
+**From one type to another.** `unions.vl:restored` writes every step between two stored forms: into a
+box, out of one, or from one member's form to another's. A place written at several types holds
+what the type says, with the layouts that its slots were given. A test accepts each of those layouts as the
+member (`boxes.vl:tagsAt`), and a list read through a `readonly` view has the number of its own layout.
+
+**A test.** `split(ts, t, target)` gives what is left of `t` where a test for `target` holds and where it
+does not. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the
+box's number, the slot's layout, a literal, a field, or each element of a list. `is` on a record that fits
+several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). A test that no value of the declared
+type passes is refused, also where a slot holds a record with more fields than its type says; where the
+type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
+
+**`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so
+the last arm of a full `match` has no test. A pattern that is a name is a type or a constant.
+
+**What a test shows.** A variable is known as `split`'s answer in the arm the test guards, by the facts
+that a test against `null` uses ([nulls](nulls.md)). A record known by a test as a type whose fields its
+place lacks is read at that type, or, where it may be several, by the fields that each is known to have
+(`unions.vl:viewOf`). A container keeps its own type beside what the test showed
+(`types.vl:provedAs`), and a `readonly` one stays so. A tested record goes to a place of the type the test
+found where its own type takes no more in the fields both name; else it is only read there, since who holds it
+by its own type may write to it (`deliver.vl:agrees`). What a test found in its fields or elements ends at a call
+and at a write to a field of that name or to an element (`nulls.vl:looksIn`), whatever object the write went to. A field that the value's own type doesn't
+name is one no write there is seen to reach, so a write that would put another type in such a field of any
+record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
+
+**Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
+one order: typed values, then new lists and records, then constants. A constant takes the type that
+the typed ones give it, and a radix constant beside an `i64` is the number it spells
+(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A new record goes to its place as the place's type.
+
+A choice inside another is made first; the arms of a `match` all meet at once.
+
+**Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two
+types are never equal, and lists of them only where both are empty. A number written out is of the one member that it
+would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
+
+## Prevents by construction
+
+- A test that says yes where a read of the same value goes to another member: `split` gives both.
+- Two unions with different numbers for one member: the number comes from the layout alone.
+
+## How it is checked
+
+`tests/vl/core/linked/unions.vl` compiles programs and compares what they print, or their refusal.
+`vl run scripts/both-cores.vl` compares every program of `tests/cases` with its recorded output.
+
+## Gaps
+
+- Casts from a union, and generics whose type parameter is part of one, are refused as not built.
+- A test between two function types is refused, and so is a value in a union that only function types tell
+  apart (`shapes.vl:isNumbered`): storage numbers its members, and nothing here writes or reads that number.
+- A test for a list is refused where the value may be a `readonly` list of the same elements, which has the
+  same number (`tests.vl:tellsViews`).
+- A cast is refused where its operand is a choice that holds a radix constant's bits in place of the number
+  it spells (`joints.vl:holdsBits`).
+- An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
+  ([S7.7](../../spec/statements.md#s7-7)).
+- A list that nothing is put in goes to no place of another list type.
+- `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is
+  refused.

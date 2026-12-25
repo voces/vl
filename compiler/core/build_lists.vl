@@ -41,29 +41,19 @@ import {
   smallRange,
 } from "./lists"
 import { Made, eitherMade, eitherType } from "./made"
+import { addNumbers, addWide, armValue, besideNumbers } from "./joints"
 import { isOpen, openAt } from "./opens"
 import { same, shapeOf, typeKey } from "./shapes"
-import {
-  BOOL,
-  F32,
-  F64,
-  I32,
-  NEVER,
-  NOTHING,
-  NULL,
-  VOID,
-  intText,
-  typeAt,
-} from "./table"
+import { BOOL, F64, I32, NEVER, NOTHING, NULL, VOID, typeAt } from "./table"
 import { listOf } from "./types"
 import {
   Value,
   Walk,
-  deliverTo,
   fault,
   inVariable,
   meets,
   noValue,
+  placeName,
   plain,
   raisedTo,
 } from "./values"
@@ -98,8 +88,8 @@ export function listLiteral(
     if ty < 0 { return noValue() }
     w.b.node = node
     const slot = slotOf(w, ty)
-    const single = isSingle(w, p.vs)
-    const give = (v: Value, at: i32) => intoNew(w, v, slot, at, single)
+    const others = numbersOf(w, p.vs)
+    const give = (v: Value, at: i32) => intoSlot(w, besideNumbers(w, v, others(v), slot, at), slot, at)
     const v = plain(ty, builtOf(w, p, ty, true, give))
     v.made = listMade(w, p.vs, node, slotOf(w, ty))
     return v
@@ -109,7 +99,7 @@ export function listLiteral(
   const marks: i32[] = []
   let known = true
   for e in n.arrElems {
-    const v = w.run.expr(w, e, read)
+    const v = armValue(w, e, read)
     if v.ty == VOID { fault(w, e, { q: "novalue" }) }
     if v.ty == VOID || v.ty == NEVER { known = false }
     vs.push(v)
@@ -120,15 +110,20 @@ export function listLiteral(
     fault(w, node, { q: "null only" })
     return noValue()
   }
-  const ty = if to >= 0 { to } else if vs.length == 0 { listOf(w.ts, openAt(w.opens, intText(node), "walk"), false) } else { typeOfAll(w, vs, n.arrElems, meet) }
+  const ty = if to >= 0 { to } else if vs.length == 0 { listOf(w.ts, openAt(w.opens, placeName(w, node), "walk"), false) } else { typeOfAll(w, vs, n.arrElems, meet) }
   if ty < 0 { return noValue() }
   const slot = slotOf(w, ty)
-  const single = to >= 0 && isSingle(w, vs)
+  const others = numbersOf(w, if to >= 0 { vs } else { [] })
   const elems = inOrder(
     w,
     vs,
     marks,
-    (v, k) => intoNew(w, v, slot, n.arrElems[k], single),
+    (v, k) => intoSlot(
+      w,
+      besideNumbers(w, v, others(v), slot, n.arrElems[k]),
+      slot,
+      n.arrElems[k],
+    ),
   )
   w.b.node = node
   const v = plain(
@@ -139,24 +134,17 @@ export function listLiteral(
   return v
 }
 
-// Whether the values of a literal meet at `f32`. They meet before their place has a say, unless every
-// one of them is a constant: beside an `f32`, a literal is rounded to one.
-function isSingle(w: Walk, vs: Value[]): boolean {
-  return vs.some((v) => v.tree == null)
-    && vs.every((v) => v.tree != null || shapeOf(w.ts, v.ty) == F32)
-}
-
-function intoNew(
-  w: Walk,
-  v: Value,
-  slot: i32,
-  node: i32,
-  single: boolean,
-): Opnd {
-  if !single || v.tree == null { return intoSlot(w, v, slot, node) }
-  const x = plain(F32, deliverTo(w, v, F32, node))
-  x.end = v.end
-  return intoSlot(w, x, slot, node)
+// The number types that the values of a literal have beside its constants, for each value. A radix constant hears of
+// the constants past an `i32` as well (T2.3).
+function numbersOf(w: Walk, vs: Value[]): (v: Value) => i32[] {
+  const all: i32[] = []
+  for v in vs { addNumbers(w.ts, v, all) }
+  const wide = all.concat([])
+  for v in vs { addWide(v, wide) }
+  return (v) => {
+    const t = v.tree
+    return if t != null && t.bits { wide } else { all }
+  }
 }
 
 // A list with nothing in it, which takes `room` elements before it grows.
@@ -448,7 +436,7 @@ export function restOf(
 ): Value | null {
   const p = partsOf(w, nodes, want)
   if p == null { return null }
-  const ty = if want >= 0 { want } else if nodes.length == 0 { listOf(w.ts, openAt(w.opens, "rest " + intText(node), "walk"), false) } else { typeOfParts(w, p, w.run.meet) }
+  const ty = if want >= 0 { want } else if nodes.length == 0 { listOf(w.ts, openAt(w.opens, "rest " + placeName(w, node), "walk"), false) } else { typeOfParts(w, p, w.run.meet) }
   if ty < 0 { return null }
   w.b.node = node
   const v = plain(

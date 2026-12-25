@@ -70,7 +70,7 @@ import {
   typeOfPart,
   typeOfResult,
 } from "./annotations"
-import { fieldOf, split } from "./joins"
+import { fieldOf, split, twinsIn } from "./joins"
 import { baseOf, shapeOf, structure, unnamed } from "./shapes"
 import { newtypeOf } from "./types"
 import {
@@ -343,11 +343,19 @@ export function topConst(w: Walk, name: string, node: i32): Value {
   return noValue()
 }
 
+// The variable that `name` is here, or null: one of the function's own, or a `const` of a module, which nothing writes.
+export function variableAt(w: Walk, name: string): Binding | null {
+  const b = bindingOf(w, name)
+  if b != null { return b }
+  const c = if answerOf(w, w.m, name).means == "variable" { sharedNamed(w, name) } else { null }
+  return if c != null && c.fixed { c } else { null }
+}
+
 // The variable of the module that `name` means to walk `w`, or null where it means none to read.
 export function sharedNamed(w: Walk, name: string): Binding | null {
   const a = answerOf(w, w.m, name)
   const cell = a.cell
-  return if cell == null || isAbove(w, a) { null } else { cellBinding(w, a, cell) }
+  return if a.known != null || cell == null || isAbove(w, a) { null } else { cellBinding(w, a, cell) }
 }
 
 // Whether `name` means the `print` of the language to walk `w`: no declaration takes the name.
@@ -548,19 +556,18 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
     return true
   }
   const n = typeNode(ts, structure(ts, t))
+  if n.form == "strLit" || n.form == "intLit" || n.form == "boolLit" {
+    return true
+  }
   if n.form == "new" {
     return isBuilt(ts, shapeOf(ts, baseOf(ts, t)), open.concat([t]))
   }
   if n.form == "union" {
-    // What may be null, and is one type where it isn't.
-    if n.kids.length != 2 || !n.kids.includes(NULL) { return false }
     for k in n.kids {
-      if sortOf(ts, structure(ts, k)) == "union"
-        || !isBuilt(ts, shapeOf(ts, k), open) {
-        return false
-      }
+      const m = shapeOf(ts, k)
+      if !isBuilt(ts, m, open) { return false }
     }
-    return true
+    return twinsIn(ts, t) == null
   }
   if n.form != "list"
     && n.form != "record"

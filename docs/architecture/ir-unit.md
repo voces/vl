@@ -123,8 +123,8 @@ header of a list or string a loop indexes is read once, before it, on the same c
 **Prints and failures.** `RPrint` calls the host's print family, imported first and in one order
 (`PRINTS`). A failing list or string index leaves the index and the length in the two globals named
 `__vl_trap_index__` and `__vl_trap_length__`, which the producer exports. A cast whose number does
-not fit prints its place with `pnFlush` -1, which ends no line, then calls the shared helper `int_fail`
-for a whole number or `num_fail` for any. The helper prints the number and why, then calls the import
+not fit calls the shared helper `int_fail` for a whole number or `num_fail` for any, with the text that
+says where. The helper prints that text, the number and why, then calls the import
 `TRAP_FLUSH` (`compiler/trap_flush.vl`), which a module that uses either must import.
 
 **Text of code points.** `RStrOp` `fromcps` encodes a list whose backing array holds mutable `i32`s.
@@ -160,12 +160,14 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 For each listed rep the key holds its storage graph: every rep it reaches, once
 and then by number, with its heap types by name and each of the producer's heap types' entries (a name
 comes from a declaration, so it stays when the type's shape changes). Two graphs have one text where they
-are the same, whichever part of them a pass reads or compares and in whatever order the reps were made. A
-store keeps a number per text (`usTexts`), and the key holds the numbers. The price is that an edit to a
+are the same, whichever part of them a pass reads or compares and in whatever order the reps were made. The
+key holds a digest of each graph's text, and is itself a digest (`compiler/core/digest.vl`), so it means the
+same in every process. The price is that an edit to a
 type also gives up the code of each function that lists a type reaching it. The compiler itself is not in
-the key: a store lives in one compiler's memory.
+the key: who keeps units beyond one process names the compiler
+([`core-walk`](core/walk.md#what-the-cache-folder-keeps)).
 
-Copies need no row. For each listed callee offered by then, the key holds the number of that callee's
+Copies need no row. For each listed callee offered by then, the key holds that callee's
 own key, which stands for its body, its storage and what it copied in turn. It is read off the `IrFn` the
 inliner would copy (`IrFn.irUnder`). A unit that calls a function another store offered is
 neither kept, made nor offered. The producer links a module through the store that answered for its units:

@@ -24,6 +24,7 @@ import {
   IfStmt,
   ImportDecl,
   LetDecl,
+  MatchExpr,
   Member,
   Node,
   NumLit,
@@ -42,6 +43,7 @@ import {
   nodeAt,
   nodeTokOf,
 } from "../ast"
+import { findsTail, findsVoid } from "./ends"
 import { OImm, OVar, Opnd, PrimOp, SReturn, ovOf, sIf } from "../ir"
 import { numbersOf, shareNumbers } from "./fixed_lists"
 import {
@@ -84,25 +86,30 @@ import { bringAround, localFunction } from "./functions"
 import { bindTypes, meetsResult } from "./generics"
 import { faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
+import { matchStatement } from "./matches"
 import {
   callsUnseen,
+  cameKnown,
+  endsOf,
   forget,
   forgetWritten,
   heldNow,
   know,
   knowAll,
   knowBoth,
+  nowHolds,
   rulesOut,
   shownBy,
 } from "./nulls"
+import { unproved } from "./types"
 import {
-  elementAt,
+  checkedAt,
   isKeyed,
+  isLists,
   isSet,
-  lengthOf,
   listNode,
-  load,
   madeElement,
+  sizeAt,
 } from "./lists"
 import {
   WALK_COUNT,
@@ -119,6 +126,8 @@ import { codePointAt, isStr, lengthOf as textLength } from "./strings"
 import { answerOf, cellBinding, keyOf, typeAt } from "./tops"
 import {
   Binding,
+  Fact,
+  Given,
   Loop,
   Run,
   Unset,
@@ -255,6 +264,9 @@ export function statement(w: Walk, node: i32) {
     }
     IfStmt => {
       ifStatement(w, n)
+    }
+    MatchExpr => {
+      matchStatement(w, n, node, statementArms)
     }
     WhileStmt => {
       turning(w, node, () => { whileLoop(w, n, node) })
@@ -480,18 +492,42 @@ function either(a: Unset, b: Unset): Unset {
 
 function ifStatement(w: Walk, n: IfStmt) {
   const c = condition(w, n.ifCond, "if")
+  const yes = shownBy(w, n.ifCond, true)
+  const no = shownBy(w, n.ifCond, false)
+  statementArms(
+    w,
+    c,
+    yes,
+    no,
+    () => {
+      tested(w, n.ifCond)
+      scoped(w, () => { inBlock(w, n.ifThen) })
+    },
+    () => {
+      if n.ifElse >= 0 { scoped(w, () => { inBlock(w, n.ifElse) }) }
+    },
+  )
+}
+
+// Runs `then` where `c` is true, which shows `yes`, and `other` where it is false, which shows `no`. An arm
+// that the types rule out is not walked.
+function statementArms(
+  w: Walk,
+  c: Opnd,
+  yes: Fact[],
+  no: Fact[],
+  then: () => void,
+  other: () => void,
+) {
   const live = w.live
   const unset = w.unset
   const full = w.full.length
   const mark = w.known.length
   const held = heldNow(w)
-  const yes = shownBy(w, n.ifCond, true)
-  const no = shownBy(w, n.ifCond, false)
   know(w, yes)
-  tested(w, n.ifCond)
-  // An arm that the types rule out is not walked.
-  if rulesOut(yes) { w.live = false }
-  const then = if rulesOut(yes) { [] } else { bodyOf(w, n.ifThen) }
+  const outer = openBody(w.b)
+  if rulesOut(yes) { w.live = false } else { then() }
+  const a = closeBody(w.b, outer)
   while w.full.length > full { w.full.pop() }
   const thenKnown = heldNow(w)
   forget(w, mark)
@@ -502,15 +538,16 @@ function ifStatement(w: Walk, n: IfStmt) {
   // The other arm's writes did not run on this path.
   knowAll(w, held)
   knowAll(w, no)
-  if rulesOut(no) { w.live = false }
-  const else_ = if n.ifElse < 0 || rulesOut(no) { [] } else { bodyOf(w, n.ifElse) }
+  w.b.at = []
+  if rulesOut(no) { w.live = false } else { other() }
+  const b = closeBody(w.b, outer)
   const elseKnown = heldNow(w)
   forget(w, mark)
   // Past an arm that never ends, what the other one knows still holds.
   if !thenLive { knowAll(w, elseKnown) }
   else if !w.live { knowAll(w, thenKnown) }
   else { knowBoth(w, thenKnown, elseKnown) }
-  stmt(w.b, sIf(c, then, else_, -1, false))
+  stmt(w.b, sIf(c, a, b, -1, false))
   if thenLive {
     w.unset = if w.live { either(thenUnset, w.unset) } else { thenUnset }
   }
@@ -537,6 +574,7 @@ function giveBack(w: Walk, arg: i32, node: i32) {
     stmt(w.b, { rtHas: false, rtV: none })
   } else {
     const v = expr(w, arg, w.result)
+    findsVoid(w, v.ty, node)
     asked(w, v, w.result)
     const o = deliverTo(w, v, w.result, arg)
     w.b.node = node
@@ -555,6 +593,7 @@ function giveOpen(w: Walk, arg: i32, node: i32) {
   const known = w.i.result
   const live = w.live
   const v = if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, -1) }
+  findsVoid(w, v.ty, node)
   // A value that never comes says nothing.
   if v.ty == NEVER && live { w.i.stuck = true }
   if v.ty == NEVER || !w.live { return }
@@ -588,6 +627,7 @@ function giveBound(w: Walk, arg: i32, node: i32) {
   }
   const live = w.live
   const v = expr(w, arg, bound)
+  findsVoid(w, v.ty, node)
   if v.ty == NEVER && live { w.i.stuck = true }
   if v.ty == NEVER || !w.live { return }
   const at = placed(w, v, bound)
@@ -602,16 +642,30 @@ function giveBound(w: Walk, arg: i32, node: i32) {
   giveValue(w.b, o)
 }
 
+function inOrderOfSay(given: Given[]): Given[] {
+  const out: Given[] = []
+  for turn in 0 until 3 {
+    for g in given {
+      const v = g.value
+      const at = if v.tree != null { 2 } else if v.made != null { 1 } else { 0 }
+      if at == turn { out.push(g) }
+    }
+  }
+  return out
+}
+
 // The type that all of `given` have, or -1 after a fault.
 function resultOf(w: Walk): i32 {
   if w.given.length == 0 { return NEVER }
-  let all = w.given[0].value
-  for g in w.given.slice(1, w.given.length) {
+  // What has its own type comes before what takes the others': new lists and records, then constants.
+  const given = inOrderOfSay(w.given)
+  let all = given[0].value
+  for g in given.slice(1, given.length) {
     const v = g.value
     if (v.ty == VOID) != (all.ty == VOID) {
       // A bare `return` says that the function gives nothing, and `return` of a call does not.
-      const none = if v.ty == VOID { g } else { w.given[0] }
-      const some = if v.ty == VOID { w.given[0] } else { g }
+      const none = if v.ty == VOID { g } else { given[0] }
+      const some = if v.ty == VOID { given[0] } else { g }
       const ty = some.value.ty
       fault(
         w,
@@ -671,7 +725,7 @@ function turning(w: Walk, node: i32, walk: () => void) {
   const from = forgetWritten(w, node)
   const mark = w.known.length
   walk()
-  if callsUnseen(w, from) {
+  if callsUnseen(w, from, node) {
     unbuilt(w, node, "a declared operator in a loop below a test against null")
   }
   forget(w, mark)
@@ -843,7 +897,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
     textLoop(w, n, v, node)
     return
   }
-  if listNode(w, v.ty) == null {
+  if !isLists(w, v.ty) && listNode(w, v.ty) == null {
     unbuilt(w, node, "a loop over a value of this type")
     return
   }
@@ -866,8 +920,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
   w.loops.push(l)
   const outer = openBody(w.b)
   scoped(w, () => {
-    stmt(w.b, { bcV: list, bcIx: ovOf(k) })
-    const e = elementAt(w, v.ty, load(list, ovOf(k)))
+    const e = checkedAt(w, v.ty, list, ovOf(k))
     const x = local(w.b, e.ty)
     if e.ty != NEVER { assign(w.b, x, e.op) }
     const b = binding(n.fiVar, node, e.ty, x, false, -1)
@@ -885,9 +938,9 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
   w.loops.pop()
   const moves = all.length == 0 && mayResize(w.b, from)
   assign(w.b, k, imm(I32, 0))
-  if !moves { assign(w.b, most, lengthOf(w, list)) }
+  if !moves { assign(w.b, most, sizeAt(w, v.ty, list)) }
   const o = openBody(w.b)
-  const end = if moves { lengthOf(w, list) } else { ovOf(most) }
+  const end = if moves { sizeAt(w, v.ty, list) } else { ovOf(most) }
   const go = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(k), end] })
   leaveUnless(w.b, go, l.out)
   runTurn(w, l, body)
@@ -1167,6 +1220,7 @@ function walkRounds(run: Run, i: Instance) {
       i.gives = newIn(w, back)
       i.hands = sameParameter(back)
     }
+    i.ends = endsOf(w, i.ends)
     i.code = w.b.code
     i.code.result = i.result
     i.puts = w.puts
@@ -1290,19 +1344,22 @@ function functionBody(w: Walk, i: Instance) {
     w.result = i.result
   }
   const own: Binding[] = []
+  const given_: i32[] = []
   for p, k in d.fnParams {
     const q = nodeAt(p)
     if q is Param {
       const ty = adopted(w.opens, i.params[k], "in " + intText(k), "caller")
-      const b = binding(q.parName, p, ty, param(w.b, ty), false, -1)
+      const at = unproved(w.ts, ty)
+      const b = binding(q.parName, p, at, param(w.b, at), false, -1)
       b.from = if q.parType < 0 { k } else { -1 }
       b.written = true
       own.push(b)
+      given_.push(ty)
     }
   }
   bindTypes(w, d, own.map((b) => b.ty))
   bringAround(w, i, d.fnParams.length)
-  for b in own {
+  for b, k in own {
     // A write in the body gives it another type than the call did.
     const to = i.raised[b.node]
     if to != null {
@@ -1312,6 +1369,8 @@ function functionBody(w: Walk, i: Instance) {
       assign(w.b, b.slot, o)
     }
     bind(w, b)
+    if to != null { nowHolds(w, b, given_[k]) }
+    else if b.ty != given_[k] { cameKnown(w, b, given_[k]) }
   }
   const given = exprBodyOf(i.decl)
   if given >= 0 { giveBack(w, given, given) } else { inBlock(w, d.fnBody) }
@@ -1331,6 +1390,8 @@ function functionBody(w: Walk, i: Instance) {
     } else {
       fault(w, tail, { q: "tail", on: result, name: d.fnName })
     }
+  } else if w.live && result == VOID && given < 0 {
+    findsTail(w, d.fnBody)
   }
   // Every path has returned, which the code's own validation cannot see through a branch.
   const at = w.b.at

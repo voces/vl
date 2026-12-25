@@ -2,19 +2,27 @@
 // stores (`slotOf`) and what a read of it gives (`readOf`) are two questions, since an element of a
 // small integer type is an `i32` once it is read.
 
-import { Held, Made, numeralIn } from "./made"
+import { Held, Made, madeOpen, numeralAs } from "./made"
 import { given, givenSoFar, isOpen } from "./opens"
 import { deliver } from "./deliver"
 import { BinExpr, Ident, Index, nodeAt } from "../ast"
 import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
 import { assign, end, imm, let_, local, mayResize, stageAt, stmt } from "./code"
+import { bump } from "./nulls"
 import { Tree, constAt, isRun } from "./consts"
 import { elementOf, keyOf } from "./joins"
 import { areOneEach, isGeneric } from "./known_funcs"
 import { putInto } from "./storage"
 import { byteAt, isStr } from "./strings"
-
-import { membersOf, rootOf, same, shapeOf, structure, unionOf } from "./shapes"
+import {
+  isBox,
+  membersOf,
+  rootOf,
+  same,
+  shapeOf,
+  structure,
+  unionOf,
+} from "./shapes"
 import {
   functionsIn,
   holdsFunc,
@@ -44,12 +52,12 @@ import {
   asked,
   bare,
   constant,
-  convert,
   deliverTo,
   delivered,
   fault,
   goneBy,
   held,
+  inVariable,
   isGone,
   isNum,
   isShared,
@@ -61,6 +69,7 @@ import {
   unbuilt,
   wrote,
 } from "./values"
+import { asSeen, eachWay, landsAs, literalOf } from "./unions"
 
 // ── what a list holds ───────────────────────────────────────────────────────
 
@@ -121,7 +130,7 @@ export function intoSlot(w: Walk, v: Value, slot: i32, node: i32): Opnd {
   meets(
     w,
     slot,
-    if m == null { v.ty } else { m.ty },
+    if m == null { v.ty } else { madeOpen(w.ts, m.ty) },
     if v.tree == null { "write" } else { "number" },
     node,
   )
@@ -167,14 +176,44 @@ export function intoPart(
   let o = v.op
   if shapeOf(w.ts, own) == shapeOf(w.ts, slot) {
     o = intoSlot(w, v, slot, node)
-    wrote(w, to, name, v, node)
+    wrote(w, to, name, plain(landsAs(w.ts, v, slot), v.op), node)
   } else if v.tree == null && isOneOf(w.ts, v.ty, own) {
     const t = unionOf(w.ts, membersOf(w.ts, v.ty).map((m) => ownOf(w.ts, m)))
     o = intoSlot(w, plain(t, v.op), own, node)
   } else {
-    fault(w, node, { q: "narrow", to: own, from: v.ty, name })
+    // What the place itself refuses is said as at any other place.
+    o = intoSlot(w, v, slot, node)
+    if w.faults.length == wrong {
+      if v.tree != null && deliver(w.ts, slot, own, false).how != "refused" {
+        o = intoSlot(w, v, own, node)
+      } else {
+        fault(w, node, { q: "narrow", to: own, from: v.ty, name })
+      }
+    }
   }
   return if w.faults.length > wrong { null } else { o }
+}
+
+// `o`, which `intoPart` gave for a part read as a `seen`, in a variable where the write is `used` or `later`
+// than other code. A part that stores another type than its place knows is held at that type.
+export function writtenPart(
+  w: Walk,
+  o: Opnd,
+  seen: i32,
+  slot: i32,
+  own: i32,
+  used: boolean,
+  later: boolean,
+  node: i32,
+): Opnd {
+  if !used && !later { return o }
+  if shapeOf(w.ts, own) == shapeOf(w.ts, slot) {
+    return named(w, plain(seen, o)).op
+  }
+  if used {
+    unbuilt(w, node, "the value of a write to a part that a test found")
+  }
+  return named(w, plain(own, o)).op
 }
 
 // Whether `t` is a map or a set.
@@ -212,11 +251,40 @@ function outside(t: Tree, least: i64, most: i64): i64 | null {
 
 // ── parts of a new value ────────────────────────────────────────────────────
 
+// Writes `v` to element `p` of one of several lists.
+function writeInto(w: Walk, p: Place, v: Value, at: i32, node: i32): Value {
+  const x = inVariable(w, v)
+  const wrong = w.faults.length
+  const os = operandsOf(w, p)
+  const i = lasting(w, os[1])
+  eachWay(w, plain(p.list.ty, os[0]), VOID, (l) => {
+    const o = intoPart(w, x, l.ty, slotOf(w, l.ty), ownSlot(w, l.ty), "", at)
+    if o == null { return ovOf(-1) }
+    w.b.node = node
+    stmt(w.b, { bcV: l.op, bcIx: i })
+    stmt(w.b, { lsV: l.op, lsIx: i, lsSrc: o, lsProven: false })
+    return ovOf(-1)
+  })
+  replaced(w, v)
+  return if w.faults.length > wrong { noValue() } else { x }
+}
+
 // The type that a new list or record has for its part `v` (`Made`).
 export function partMade(w: Walk, v: Value): i32 {
   const m = v.made
   const t = v.tree
-  return if t != null { numeralIn(w.ts, t) } else if m != null { m.ty } else { v.ty }
+  if t != null {
+    const own = literalOf(w.ts, v)
+    const n = if own < 0 { null } else { typeAt(w.ts, own) }
+    return numeralAs(
+      w.ts,
+      t,
+      if n != null && n.form == "intLit" { n.name } else { "" },
+    )
+  }
+  if m != null { return m.ty }
+  const own = literalOf(w.ts, v)
+  return if own < 0 { v.ty } else { own }
 }
 
 // The parts of a new list or record that a variable shared by functions holds: it is made of `vs`, and
@@ -345,6 +413,7 @@ export function placeOf(
   if o.open >= 0 { fault(w, n.idxArr, { q: "unknown" }) }
   if o.ty == NEVER || i.ty == NEVER { return null }
   if o.ty != UNKNOWN
+    && !isLists(w, o.ty)
     && listNode(w, o.ty) == null
     && !isStr(w, o.ty)
     && !isKeyed(w, o.ty) {
@@ -353,6 +422,13 @@ export function placeOf(
   }
   const at = if again { named(w, i) } else { i }
   return { list, at, marks: [from, w.b.at.length], node: n.idxIndex }
+}
+
+// Whether `t` is several types of list, which a box tells apart.
+export function isLists(w: Walk, t: i32): boolean {
+  return t >= 0
+    && isBox(w.ts, t)
+    && membersOf(w.ts, t).every((m) => listNode(w, m) != null)
 }
 
 // The operands of `p`, with the values they have where `p` is evaluated.
@@ -373,10 +449,26 @@ export function readElement(w: Walk, p: Place, node: i32): Value {
 function readAt(w: Walk, p: Place, node: i32): Value {
   const os = operandsOf(w, p)
   w.b.node = node
-  stmt(w.b, { bcV: os[0], bcIx: os[1] })
-  const v = elementAt(w, p.list.ty, load(os[0], os[1]))
+  const v = checkedAt(w, p.list.ty, os[0], os[1])
   v.made = madeElement(w, p.list, v)
   return v
+}
+
+// Element `at` of `list`, of type `ty`, once its index is checked.
+export function checkedAt(w: Walk, ty: i32, list: Opnd, at: Opnd): Value {
+  if !isLists(w, ty) {
+    stmt(w.b, { bcV: list, bcIx: at })
+    return elementAt(w, ty, load(list, at))
+  }
+  const seen = readOf(w, ty)
+  const i = lasting(w, at)
+  return plain(
+    seen,
+    eachWay(w, plain(ty, list), seen, (x) => {
+      const v = checkedAt(w, x.ty, x.op, i)
+      return w.run.restored(w, v.op, v.ty, seen)
+    }),
+  )
 }
 
 // The element that `read` gives of a list of type `ty`, where its index is known to be in the list, or
@@ -384,11 +476,9 @@ function readAt(w: Walk, p: Place, node: i32): Value {
 export function elementAt(w: Walk, ty: i32, read: Rhs): Value {
   const t = readOf(w, ty)
   if shapeOf(w.ts, t) == NOTHING { return neverAt(w, t, read) }
-  // A `readonly` list of decimals may be one of whole numbers.
-  const own = shapeOf(w.ts, elementOf(w.ts, ownOf(w.ts, ty)))
-  const to = shapeOf(w.ts, t)
-  if own != to && isNum(own) && isNum(to) {
-    return plain(t, convert(w, let_(w.b, own, read), own, to))
+  const own = elementOf(w.ts, ownOf(w.ts, ty))
+  if shapeOf(w.ts, own) != NOTHING && shapeOf(w.ts, own) != shapeOf(w.ts, t) {
+    return plain(t, asSeen(w, let_(w.b, own, read), own, t))
   }
   return plain(t, let_(w.b, t, read))
 }
@@ -466,6 +556,11 @@ export function lengthOf(w: Walk, list: Opnd): Opnd {
   return let_(w.b, I32, { llV: list, llAt: -1 })
 }
 
+// The length of `list` of type `ty`, which may be one of several.
+export function sizeAt(w: Walk, ty: i32, list: Opnd): Opnd {
+  return if isLists(w, ty) { eachWay(w, plain(ty, list), I32, (x) => lengthOf(w, x.op)) } else { lengthOf(w, list) }
+}
+
 // Whether list type `t` may be written, after a fault at `node` where it may not.
 export function writable(w: Walk, t: i32, node: i32, what: string): boolean {
   const n = listNode(w, t)
@@ -509,21 +604,19 @@ export function writeElement(
   if v.ty == VOID { fault(w, n.binRight, { q: "novalue" }) }
   if v.ty == NEVER || v.ty == VOID { return noValue() }
   if !writable(w, p.list.ty, n.binLeft, "index assignment") { return noValue() }
+  if isLists(w, p.list.ty) {
+    bump(w, "[]")
+    return writeInto(w, p, v, n.binRight, node)
+  }
   v = rightSide(w, v, t, n.binRight, used)
-  const o = intoPart(
-    w,
-    v,
-    p.list.ty,
-    slot,
-    ownSlot(w, p.list.ty),
-    "",
-    n.binRight,
-  )
+  const own = ownSlot(w, p.list.ty)
+  const o = intoPart(w, v, p.list.ty, slot, own, "", n.binRight)
   if o == null { return noValue() }
   replaced(w, v)
   // A call or a push in `e` may move the elements, so it has to be over before the store finds them.
-  const x = if used || mayResize(w.b, from) { named(w, plain(t, o)).op } else { o }
+  const x = writtenPart(w, o, t, slot, own, used, mayResize(w.b, from), node)
   const os = operandsOf(w, p)
+  bump(w, "[]")
   w.b.node = node
   stmt(w.b, { bcV: os[0], bcIx: os[1] })
   stmt(w.b, { lsV: os[0], lsIx: os[1], lsSrc: x, lsProven: false })
@@ -534,7 +627,7 @@ export function writeElement(
 
 // Field `name` of list `v`.
 export function listField(w: Walk, v: Value, name: string, node: i32): Value {
-  if name == "length" { return plain(I32, lengthOf(w, v.op)) }
+  if name == "length" { return plain(I32, sizeAt(w, v.ty, v.op)) }
   fault(w, node, { q: "field", on: v.ty, name })
   return noValue()
 }

@@ -1,9 +1,11 @@
 // The code generated for functions, kept from one build to the next. A function's code follows from
-// its body as the walk left it and from the storage and the callees that the store's key lists. Two
-// builds that share a table of types write one body the same way, so equal bodies share a number.
+// its body as the walk left it, told by a digest of its bytes, and from the storage and the callees
+// that the store's key lists.
 
 import { IrFn } from "../ir"
+import { EntryRow } from "../ir_lower"
 import {
+  Hole,
   KeptUnit,
   UnitNeeds,
   UnitStore,
@@ -12,51 +14,59 @@ import {
   unitOffer,
   unitStoreNew,
 } from "../ir_unit_store"
-import { i32ToStr } from "../ast"
+import { WasmRefKind } from "../wasm_refs"
+import {
+  closed,
+  getBytes,
+  getCount,
+  getText,
+  newOut,
+  opened,
+  putBytes,
+  putCount,
+  putText,
+} from "./bytes_io"
 import { Code } from "./code"
-import { sameBody } from "./same"
+import { digestOf } from "./digest"
+import { bodyBytes } from "./saved_code"
 import { Types } from "./table"
 
-// The body a function had and its number.
-type Body = { code: Code, no: i32 }
-
-// `large` has the key at which a function is too large to be copied into others. `made` counts the
-// functions that the last build to get so far generated.
+// `large` has the key at which a function is too large to be copied into others. `made` names the
+// functions that the last build generated, and `unsaid` are those with a body that no digest tells.
 export type KeptCode = {
   store: UnitStore,
-  bodies: {[string]: Body},
   large: {[string]: string},
-  numbers: i32,
-  made: i32,
+  unsaid: {[string]: boolean},
+  made: string[],
 }
 
 export function newKeptCode(): KeptCode {
-  return {
-    store: unitStoreNew(),
-    bodies: Map(),
-    large: Map(),
-    numbers: 0,
-    made: 0,
-  }
+  return { store: unitStoreNew(), large: Map(), unsaid: Map(), made: [] }
 }
 
 // What says that function `key` has body `c`.
-export function digestOf(ts: Types, k: KeptCode, key: string, c: Code): string {
-  const had = k.bodies[key]
-  if had != null && sameBody(ts, had.code, c) {
-    had.code = c
-    return key + " " + i32ToStr(had.no)
+export function bodyDigest(
+  ts: Types,
+  k: KeptCode,
+  key: string,
+  c: Code,
+): string {
+  if c.digest == "" {
+    const b = bodyBytes(ts, c)
+    if b.why != "" {
+      k.unsaid[key] = true
+      return key + " ?"
+    }
+    c.digest = digestOf(b.bytes)
   }
-  k.numbers += 1
-  k.bodies[key] = { code: c, no: k.numbers }
-  return key + " " + i32ToStr(k.numbers)
+  return key + " " + c.digest
 }
 
 // The code of `f`, which has needs `n`: the kept one where it still holds. `f` is offered to the
 // functions after it, which copy a small one.
 export function codeOf(k: KeptCode, f: IrFn, n: UnitNeeds): KeptUnit {
-  const had = unitKept(k.store, f.irName, n)
-  if had == null { k.made += 1 }
+  const had = if k.unsaid.has(f.irName) { null } else { unitKept(k.store, f.irName, n) }
+  if had == null { k.made.push(f.irName) }
   const u = had ?? unitMake(k.store, f, n)
   if u.kuWhy == ""
     && k.large[f.irName] != u.kuKey
@@ -66,19 +76,87 @@ export function codeOf(k: KeptCode, f: IrFn, n: UnitNeeds): KeptUnit {
   return u
 }
 
-// Forgets the code of every function but those of `units`, which are a whole program.
-export function forgetOthers(k: KeptCode, units: KeptUnit[]) {
-  const bodies: {[string]: Body} = Map()
-  const large: {[string]: string} = Map()
-  const kept: {[string]: KeptUnit} = Map()
+// The code of `units` as bytes, by the module whose file each goes to. Those that no digest tells, or
+// that rest on the code of one, are left out.
+export function savedUnits(
+  ts: Types,
+  k: KeptCode,
+  units: KeptUnit[],
+  home: (name: string) => string,
+): {[string]: u8[]} {
+  const of: {[string]: KeptUnit[]} = Map()
+  const out: {[string]: u8[]} = Map()
+  if k.unsaid.length > 0 { return out }
   for u in units {
-    const b = k.bodies[u.kuName]
-    const l = k.large[u.kuName]
-    if b != null { bodies[u.kuName] = b }
-    if l != null { large[u.kuName] = l }
-    kept[u.kuName] = u
+    const h = home(u.kuName)
+    const had = of[h]
+    if had == null { of[h] = [u] } else { had.push(u) }
   }
-  k.bodies = bodies
-  k.large = large
-  k.store.usKept = kept
+  for h, us in of {
+    const o = newOut(ts, true)
+    putCount(o.b, us.length)
+    for u in us {
+      putText(o, u.kuName)
+      putText(o, u.kuKey)
+      o.b.push(if k.large[u.kuName] == u.kuKey { 1 } else { 0 })
+      putBytes(o.b, u.kuBytes)
+      putCount(o.b, u.kuHoles.length)
+      let at = 0
+      for x in u.kuHoles {
+        putCount(o.b, x.hoAt - at)
+        putText(o, x.hoKind)
+        putText(o, x.hoName)
+        at = x.hoAt
+      }
+      putCount(o.b, u.kuRows.length)
+      for x in u.kuRows {
+        putCount(o.b, x.rwAst)
+        putCount(o.b, x.rwFrom)
+        putCount(o.b, x.rwTo)
+      }
+    }
+    out[h] = closed(o)
+  }
+  return out
+}
+
+const KINDS: WasmRefKind[] = ["type", "heap", "func", "global", "slot", "data"]
+
+// Adds to `k` the code that `savedUnits` wrote as `b`.
+export function readUnits(ts: Types, k: KeptCode, b: u8[]) {
+  const r = opened(ts, b)
+  for _i in 0 until getCount(r) {
+    const name = getText(r)
+    const key = getText(r)
+    if getCount(r) == 1 { k.large[name] = key }
+    const bytes = getBytes(r)
+    const holes: Hole[] = []
+    let at = 0
+    for _j in 0 until getCount(r) {
+      at += getCount(r)
+      const kind = getText(r)
+      holes.push(
+        {
+          hoAt: at,
+          hoKind: KINDS.find((x) => x == kind) ?? "type",
+          hoName: getText(r),
+        },
+      )
+    }
+    const kuRows: EntryRow[] = []
+    for _j in 0 until getCount(r) {
+      kuRows.push(
+        { rwAst: getCount(r), rwFrom: getCount(r), rwTo: getCount(r) },
+      )
+    }
+    k.store.usKept[name] = {
+      kuName: name,
+      kuWhy: "",
+      kuKey: key,
+      kuBytes: bytes,
+      kuHoles: holes,
+      kuRows,
+      kuIn: -1,
+    }
+  }
 }
