@@ -27,6 +27,8 @@ refusals in the same order.
    code holds a core type, and where it has a function's number it holds the instance's key.
 4. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
    hands every function to today's passes and lowering.
+   `compiler/core/places.vl` says which function and which statement built each run of the file's bytes, for
+   the names and lines of a trap.
 
 **Results.** The result of a function with no written one is found by walking its body at the call
 that asks (`compiler/core/solve.vl:settle`). Functions that call each other go in rounds: a result
@@ -234,7 +236,9 @@ were generated.
 - A build is taken from only while the process lives: records have no file format.
 - The code store never forgets the texts it numbered: about two for each edit of a function.
 - Functions of one name that come from two modules, each for another kind of `self`, are refused.
+- There are no warnings.
+- A program's last call leaves no frame for its caller in a trap's trace.
+- The places of a function taken from the build before are those of the text it was walked in.
 - `saidAt` knows nothing of the name after `typeof`, of a built-in function such as `print`, and of the
   body of an uncalled function whose type parameter has a bound with a method.
 - A top level is walked as one function, so the first question there costs as much as all of its code.
-- There are no warnings, and the output has no function names and no source lines.
