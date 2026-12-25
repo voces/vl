@@ -144,16 +144,48 @@ it("refuses an argument that a host function does not take", () => {
   )
 })
 
+const GO = "extern function go(): void\nexport function get(): i32 { return n }\n"
+
+it("moves a declaration above a call that the host may answer", () => {
+  expect(wrong(GO + "go()\nconst n = [1].length")).toEqual("")
+  expect(wrong(GO + "function f() { go() }\nf()\nconst n = [1].length")).toEqual(
+    "",
+  )
+})
+
 it(
   "refuses a variable that the host may read through an export before its value",
   () => {
-    expect(
-      wrong(
-        "extern function go(): void\nexport function get(): i32 { return n }\ngo()\nlet n = 1",
-      ),
-    ).toEqual(
-      "not built yet: a variable that an export may use before its value",
+    const late = (by: string) => "`n` may be read before it is assigned: "
+      + by
+      + ", and no top-level code assigns it on every path before this point"
+    expect(wrong(GO + "go()\nlet n: i32\nn = 1")).toEqual(
+      late("the host may call the export `get` back from here"),
     )
+    expect(wrong(GO + "function f() { go() }\nf()\nlet n: i32\nn = 1")).toEqual(
+      late("running `f` here reaches it, through `get`"),
+    )
+  },
+)
+
+it(
+  "refuses a module's call of the host that an export above can't answer yet",
+  () => {
+    const r = program(
+      [
+        {
+          key: "low",
+          src: "extern function go(): void\ngo()\nexport function one(): i32 { return 1 }",
+          uses: [],
+        },
+        {
+          key: "m",
+          src: "import { one } from \"./low\"\nexport function get(): i32 { return n }\nlet n = one()\nn += 1",
+          uses: [use("one", "low")],
+        },
+      ],
+    )
+    expect(r.w.faults.length).toEqual(1)
   },
 )
 

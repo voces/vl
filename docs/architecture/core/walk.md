@@ -46,8 +46,8 @@ takes its type from the uses in its own module, and one whose slots can hold rec
 is a slot of its written type.
 
 **Order of the start.** `Instance.events` lists what a body declares, reads, writes and calls, in
-order. `module.vl` follows the calls of a module's start through them, and refuses one that could
-read a variable before its value.
+order. Whether a call comes too early, and which declaration moves up for it, is [a question of its
+own](start-order.md).
 
 **Numbers.** A number written in the source has no type until it is used. `compiler/core/consts.vl`
 keeps an expression over such numbers as a tree and computes it at the type its use asks for. A
@@ -72,8 +72,8 @@ into a variable whose value is there from the start. Two modules that declare on
 entry module's public functions, each as an instance at its written types, and its public numbers and
 booleans; any other variable is not exported. A parameter with no written type takes the type of the
 program's first call of the function, then the first typed place that the body puts it in, and else the
-export is refused. An `extern` function may run every export, so `checkCallbacks` refuses a program
-where that could use a variable before its value: at a call that leads to an `extern`, or once the start is over.
+export is refused. An `extern` function may run every export, which the
+[order of the start](start-order.md) takes into account.
 
 **The machine's functions.** A `__name__` that `std` calls is found by
 `compiler/core/machine.vl:machineCall` in the tables of `check_intrinsics.vl`: linear memory, atomics,
@@ -155,6 +155,30 @@ not:
 | whether anything is wrong in the instance and in all that it calls | whether that number may be an `i64` |
 | whether a number inside gave the callee's result its type (`Instance.wide`) | whether a use may keep it an `i32` |
 
+## What the editor asks
+
+`compiler/core/editor.vl:saidAt` answers what the name at a token is: its type as text, and the token of
+its declaration. A build keeps neither, so the answer comes from walking the function around the
+token once more, as each instance that a call made of it, with a listener (`compiler/core/hear.vl`).
+
+- **The walk speaks, the listener notes.** `expr` tells it the type of each expression, `bind` that of
+  each name it declares, and the places that look up a name tell it which declaration they found and
+  which instance a call runs. `heard` is null unless someone listens to the very instance being
+  walked, so a build pays one test for each.
+- **A copy is walked.** Every callee has settled and every module is closed, so the walk finds the
+  types that the check found. `walkedAgain` gives the copy maps of its own, and the record of the
+  instance, the instances of the program and the open lists stay as they are. The second walk makes
+  the same code.
+- **A constant has no type of its own**, so its name is told the type it takes where nothing asks for
+  another.
+- **A type parameter keeps its name** in the function that has it: the copy is walked with a name for each
+  type that the call gives. The call shows what they stand for.
+- **More than one instance.** A parameter with no type shows the union of what the calls give it, and a
+  call shows the instance it runs. In a function that nothing calls, a type is shown only where the walks
+  at every guess agree.
+- **Names that no walk meets.** What a function's first line or an import names is answered at its
+  declaration, and a type's name from the declarations of its module, with the fields as they are written.
+
 ## Keeping the code of a function
 
 `compiler/core/kept.vl` holds the code of the last build's functions, on `Run`, for the next build that
@@ -203,14 +227,14 @@ were generated.
   number in a string is refused.
 - Operators declared for a nominal type, getters, `flat` types, `__callsite__`, a cast of a record to a
   nominal type and a value of one in a string are refused.
-- An export that may use a variable before its value is refused even where the host would call it later.
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
   not fixed by an argument of that type.
 - The body of a function with bounds is walked only where it is called, so a member that its bound does
   not name is found only where the argument lacks it too.
 - A build is taken from only while the process lives: records have no file format.
 - The code store never forgets the texts it numbered: about two for each edit of a function.
-- A call that could use a variable before its value is refused as not built, even where the value is
-  one the start could give first.
 - Functions of one name that come from two modules, each for another kind of `self`, are refused.
+- `saidAt` knows nothing of the name after `typeof`, of a built-in function such as `print`, and of the
+  body of an uncalled function whose type parameter has a bound with a method.
+- A top level is walked as one function, so the first question there costs as much as all of its code.
 - There are no warnings, and the output has no function names and no source lines.
