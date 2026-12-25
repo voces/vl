@@ -1429,6 +1429,7 @@ export function reportFound(text: string, node: i32, code: string) {
 // Reports for the other build that the annotation of the binding at `node` says what its value says alone, type
 // `ty`. The fix deletes from the `:` to the `=`.
 export function reportRedundant(node: i32, ty: string) {
+  readBodies(node)
   const n = nodeAt(node)
   const tok = declNameTokOf(node)
   if !(n is LetDecl) || tok < 0 || n.letInit < 0 { return }
@@ -3769,9 +3770,13 @@ function vcLoadToksMod(m: i32, skim: boolean = false): i32 {
   const skip = if m < depSkip.length { depSkip[m] } else { [] }
   let file = modCacheLookup(modKeys[m], modSrcs[m])
   if file == null && skip.length > 0 { file = modScan(modKeys[m], modSrcs[m]) }
-  const cached = if file != null { file.toks } else { null }
-  if file == null || cached == null || !skim && file.known != null {
-    return vcLoadToks(modSrcs[m], m)
+  let cached = if file != null { file.toks } else { null }
+  if file == null || cached == null { return vcLoadToks(modSrcs[m], m) }
+  let docs = file.docs
+  if !skim && file.known != null {
+    const r = tokenize(modSrcs[m])
+    cached = r.tokens
+    docs = docLinesIn(r.comments)
   }
   const dst = P.toks
   const n = cached.length
@@ -3786,7 +3791,7 @@ function vcLoadToksMod(m: i32, skim: boolean = false): i32 {
       ti = ti + 1
     }
   }
-  docLinesSet(m, file.docs)
+  docLinesSet(m, docs)
   return tokStreamLen()
 }
 export function modPendingCount(): i32 { return modPending.length }
@@ -5372,7 +5377,8 @@ function modSkim(m: i32): i32 {
   const flags = parseFlagsTake()
   const file = modCacheLookup(modKeys[m], modSrcs[m])
   const known = if file == null || file.toks == null { null } else { file.known }
-  if known != null {
+  const cuts = if m < depSkip.length { depSkip[m] } else { [] }
+  if known != null && i32ListEq(cuts, known.cuts) {
     vcLoadToksMod(m, true)
     bodiesSkip(known.gaps, open[1])
     const root = parseProgram()
@@ -5404,7 +5410,7 @@ function modSkim(m: i32): i32 {
     {
       open,
       known: null,
-      made: if clean { { gaps, sizes: sizesFrom(open), flags: own, homes } } else { null },
+      made: if clean { { gaps, cuts, sizes: sizesFrom(open), flags: own, homes } } else { null },
     },
   )
   return root

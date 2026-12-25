@@ -110,12 +110,17 @@ linter's findings also rest on what the types answered at its sites, so those ar
 
 A parse of a text that a build knows **leaves out the function bodies** (`Outline`). The lexer steps over
 each, and the parser holds its place with as many nodes, tokens and spellings as it makes, so every number is
-that of a whole parse. The core reads the tree through `tree.vl`: the first look into a body that is left out
+that of a whole parse, and so is every name that the parser makes up: `Gap.pats` counts on for those of record
+patterns (`patTempName`). The core reads the tree through `tree.vl`: the first look into a body that is left out
 parses its module whole, in place (`driver.vl:readBodiesOf`).
 
 - **What the core reads of a node or a token comes through `tree.vl`.** An import from `ast.vl` in its place
   meets the node that stands for a body.
-- A body that declares a type is always parsed, since such a type is the module's.
+- **State of the parser that outlives a body needs a count in `Gap`**, or the body is always parsed, as one that
+  declares a type is: such a type is the module's (`ParseCx.btSeq`).
+- What the core still takes from `ast.vl` asks about a declaration that is always parsed (`declBoundOf`,
+  `declHasExportKw`, `exprBodyOf`), or reads a table once `bindInto` has read the module whole (`recDupList`,
+  `shapeRowN`).
 - An editor's builds, today's compiler, the formatter and the linter parse everything.
 
 ## Keeping the code of a function
@@ -141,6 +146,7 @@ A `new` type whose declaration changed is another type, so what uses one is gene
 ## Prevents by construction
 
 - Code kept from a build whose storage or callees were different.
+- A tree read with a body missing from it.
 - A module's record that differs with the program it was built in.
 
 ## How it is checked
