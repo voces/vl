@@ -1,0 +1,195 @@
+// The order of a module's start (`compiler/core/order.vl`): what runs before a variable has its
+// value is refused, or the declaration moves up.
+
+import { expect, it } from "std:test"
+import { LetDecl, P, nodeAt } from "../../../compiler/ast"
+import { newRun, walkProgram } from "../../../compiler/core/module"
+import { newTypes } from "../../../compiler/core/table"
+import { words } from "../../../compiler/core/words"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
+
+// What is wrong with the program of `texts`, or the variables that the last of them declares, in the
+// order they get their values.
+function startOf(texts: Text[]): string {
+  forgetTexts()
+  const ts = newTypes()
+  const w = walkProgram(newRun(ts, null), sourcesOf(texts))
+  expect(P.diags.length).toEqual(0)
+  if w.faults.length > 0 {
+    return w.faults.map((f) => words(ts, f.asked)).join("; ")
+  }
+  const names: string[] = []
+  for s in w.starts[w.starts.length - 1].order {
+    const d = nodeAt(s)
+    if d is LetDecl { names.push(d.letName) }
+  }
+  return names.join(" ")
+}
+
+function start(src: string): string {
+  return startOf([{ key: "m", src, uses: [] }])
+}
+
+const GET = "function get(): i32 { return n }\n"
+const EARLY = "`n` may be read before its initializer runs: running `get` here reaches it, and it is initialised at line "
+
+it("leaves a start alone that reaches nothing too early", () => {
+  expect(start(GET + "const a = 1 + 1\nlet n = a\nconst b = get()")).toEqual(
+    "a n b",
+  )
+})
+
+it("moves a declaration above the call that needs it", () => {
+  expect(start(GET + "const xs = [1]\nconst a = get()\nconst n = xs.length")).toEqual(
+    "xs n a",
+  )
+})
+
+it(
+  "moves what a declaration needs before it, and the rest in the order written",
+  () => {
+    const src = "function get(): i32 { return p + n }\nfunction one(): i32 { return q }\nconst a = get()\nconst n = one() + 1\nconst q = [1].length\nconst p = [2].length"
+    expect(start(src)).toEqual("q n p a")
+  },
+)
+
+it("moves a declaration past what does not touch it", () => {
+  expect(
+    start(
+      GET
+        + "const xs = [1]\nlet t = 1\nconst a = get()\nxs.push(2)\nt = 2\nprint(t)\nconst n = [a, 3].length",
+    ),
+  ).toEqual(
+    EARLY
+      + "8, and it cannot move above here: its initializer needs `a`, which cannot move either: its initializer reads it",
+  )
+  expect(
+    start(
+      GET
+        + "const xs = [1]\nlet t = 1\nconst a = get()\nxs.push(2)\nt = 2\nprint(t)\nconst n = [4, 3].length",
+    ),
+  ).toEqual(
+    "xs t n a",
+  )
+})
+
+it("says what keeps a declaration where it is", () => {
+  const stuck = EARLY + "5, and it cannot move above here: "
+  const at = (above: string, between: string, value: string): string => start(GET + above + "\nconst a = get()\n" + between + "\nconst n = " + value)
+  expect(at("const xs = [1]", "xs.push(2)", "xs.length")).toEqual(
+    stuck
+      + "what runs at line 4 changes a list, map or object, which may be what its initializer reads",
+  )
+  expect(at("let t = [1].length", "t = 2", "t + 1")).toEqual(
+    stuck + "what runs at line 4 writes `t`, which its initializer reads",
+  )
+  expect(
+    at("let t = [1].length", "bump()", "t + 1\nfunction bump() { t = t + 1 }"),
+  ).toEqual(
+    stuck + "what runs at line 4 writes `t`, which its initializer reads",
+  )
+  expect(at("", "", "loud()\nfunction loud(): i32 { print(1); return 2 }")).toEqual(
+    stuck + "its initializer calls the host function `print`",
+  )
+  expect(
+    at(
+      "const xs = [1]",
+      "",
+      "more(xs)\nfunction more(to: i32[]): i32 { to.push(1); return 2 }",
+    ),
+  ).toEqual(
+    stuck + "its initializer writes something that it did not create",
+  )
+  expect(at("", "", "get()")).toEqual(stuck + "its initializer reads it")
+})
+
+it("lets a value change what it makes itself", () => {
+  expect(
+    start(
+      GET
+        + "const a = get()\nconst n = made().length\nfunction made(): i32[] {\n  const xs = [1]\n  xs.push(2)\n  return xs\n}",
+    ),
+  ).toEqual(
+    "n a",
+  )
+})
+
+it(
+  "refuses a write above the declaration, of a variable or of its list",
+  () => {
+    expect(start("function set() { n = 2 }\nset()\nlet n = 1")).toEqual(
+      "`n` may be written before its initializer runs: running `set` here reaches it, and it is initialised at line 3",
+    )
+    expect(
+      start(
+        "function set() { more(n) }\nfunction more(to: i32[]) { to.push(1) }\nset()\nconst n = [1]",
+      ),
+    ).toEqual(
+      "`n` may be written before its initializer runs: running `set` here reaches it, and it is initialised at line 4",
+    )
+  },
+)
+
+it("refuses a variable that is declared with no value and has none yet", () => {
+  const none = "`n` may be read before it is assigned: running `via` here reaches it, through `get`, and no top-level code assigns it on every path before this point"
+  const via = GET
+    + "function via(): i32 { return get() }\nfunction set() { n = 1 }\nlet n: i32\n"
+  expect(start(via + "print(via())\nn = 1")).toEqual(none)
+  // What a function assigns does not count.
+  expect(start(via + "set()\nprint(via())")).toEqual(none)
+  expect(start(via + "if via() > 0 { n = 1 } else { n = 2 }")).toEqual(none)
+  expect(start(via + "if 1 > 0 { n = 1 } else { n = 2 }\nprint(via())")).toEqual(
+    "n",
+  )
+})
+
+it("holds an exported function to the end of the start", () => {
+  expect(start("export function get(): i32 { return n }\nlet n: i32")).toEqual(
+    "`n` may be read before it is assigned: the host may call the export `get` after the top level, and no top-level code assigns it on every path before this point",
+  )
+})
+
+it("refuses a use of another module's variable that never gets a value", () => {
+  const lib = {
+    key: "a",
+    src: "export let n: i32\nexport function get(): i32 { return n }",
+    uses: [],
+  }
+  const none = "no top-level code assigns it on every path before this point"
+  expect(
+    startOf([lib, { key: "b", src: "print(get())", uses: [use("get", "a")] }]),
+  ).toEqual(
+    "`n` may be read before it is assigned: running `get` here reaches it, and "
+      + none,
+  )
+  expect(startOf([lib, { key: "b", src: "print(n)", uses: [use("n", "a")] }])).toEqual(
+    "`n` may be read before it is assigned: " + none,
+  )
+  expect(
+    startOf(
+      [lib, { key: "b", src: "const x = 1 + 1\nprint(x)", uses: [use("get", "a")] }],
+    ),
+  ).toEqual(
+    "x",
+  )
+})
+
+it("counts a call in code that nothing reaches", () => {
+  const dead = (last: string) => {
+    return start(
+      "const xs = [1]\nfunction f(): i32 { return n }\nfunction g(): i32 {\n  return 1\n  f()\n}\nprint(g())\n"
+        + last
+        + "const n = xs.length",
+    )
+  }
+  expect(dead("")).toEqual("xs n")
+  expect(dead("xs.push(2)\n")).toEqual(
+    "`n` may be read before its initializer runs: running `g` here reaches it, through `f`, and it is initialised at line 9, and it cannot move above here: what runs at line 8 changes a list, map or object, which may be what its initializer reads",
+  )
+  // Nothing walks `f` before this is asked.
+  const loose = "function f(x) { return x + n }\nfunction g(): i32 {\n  return 1\n  f(2)\n}\n"
+  expect(start(loose + "print(g())\nconst n = [1].length")).toEqual(
+    "not built yet: a call, before a variable has its value, that reaches a function which only unreached code calls",
+  )
+  expect(start(loose + "const n = [1].length\nprint(g())")).toEqual("n")
+})
