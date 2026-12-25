@@ -310,12 +310,10 @@ export function viewed(w: Walk, v: Value, node: i32): Value {
   return plain(to, eachWay(w, v, to, view))
 }
 
-// Whether member `m` is a record that a test found to be one of several, of which some have a field that its own
-// type doesn't name.
+// Whether member `m` is a record that a test found to have a field that its own type doesn't name.
 function isHidden(ts: Types, m: i32): boolean {
   const ks = readAt(ts, m)
   return sortOf(ts, m) == "proved"
-    && ks.length > 1
     && ks.every((k) => isRecord(ts, k))
     && ks.some((k) => !hasAll(ts, ownOf(ts, m), k))
 }
@@ -339,19 +337,31 @@ function viewedApart(w: Walk, v: Value, node: i32): Value {
     }
   }
   const to = unionOf(ts, all)
-  const each = (x: Value) => if isHidden(ts, x.ty) { oneOfThese(w, x, readAt(ts, x.ty), to) } else { w.run.restored(w, x.op, x.ty, to) }
+  // What a test finds in one record is several members, which are stored alike.
+  const each = (x: Value) => {
+    const xs = membersOf(ts, x.ty)
+    const found = xs.filter((m) => isHidden(ts, m))
+    if found.length == 0 { return w.run.restored(w, x.op, x.ty, to) }
+    const ks: i32[] = []
+    for m in found.concat(xs.filter((m) => !isHidden(ts, m))) {
+      ks.push(...readAt(ts, m))
+    }
+    return oneOfThese(w, plain(x.ty, lasting(w, x.op)), ks, to)
+  }
   return plain(
     to,
-    if isBox(ts, v.ty) { eachWay(w, v, to, each) } else { each(plain(v.ty, lasting(w, v.op))) },
+    if isBox(ts, v.ty) { eachWay(w, v, to, each) } else { each(v) },
   )
 }
 
 // Record `x` in a value of type `to`, as the first of `ks` that it is. It is one of them.
 function oneOfThese(w: Walk, x: Value, ks: i32[], to: i32): Opnd {
   const at = heldAt(w.ts, ks[0])
-  const first = () => w.run.restored(w, step(w, at, BOX_VIEW, x.op, at), at, to)
+  const own = unionOf(w.ts, membersOf(w.ts, x.ty).map((m) => ownOf(w.ts, m)))
+  const view = () => if same(w.ts, own, at) { x.op } else { step(w, at, BOX_VIEW, x.op, at) }
+  const first = () => w.run.restored(w, view(), at, to)
   if ks.length == 1 { return first() }
-  const has = lasting(w, w.run.isOne(w, x.op, ownOf(w.ts, x.ty), ks[0]))
+  const has = lasting(w, w.run.isOne(w, x.op, own, ks[0]))
   const out = joinVar(w.b, to)
   const outer = openBody(w.b)
   assign(w.b, out, first())
