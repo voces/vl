@@ -4,6 +4,7 @@
 
 import {
   IrNode,
+  OStr,
   OVar,
   Opnd,
   RCall,
@@ -11,19 +12,30 @@ import {
   RListElem,
   RListPush,
   RListPushMany,
+  RStrOp,
   Rhs,
+  SArmSite,
   SArmWrite,
   SAssign,
+  SBlock,
+  SBoundsCheck,
   SBr,
+  SDrop,
   SEffect,
+  SForIn,
+  SGlobalSet,
   SIf,
+  SIntSwitch,
   SLet,
   SListSet,
+  SLoop,
   SRawOp,
   SReturn,
+  SSetField,
+  STrap,
   VarKind,
 } from "../ir"
-import { irNodeEndsPath, oiOf, ovOf, sIf } from "../ir"
+import { irNodeEndsPath, irRhsWrites, oiOf, ovOf, sIf } from "../ir"
 import { irRhsEffect } from "../ir_effect"
 import { BOOL, I32 } from "./table"
 
@@ -410,6 +422,61 @@ export function call(b: Builder, f: Callee, args: Opnd[]): Rhs {
     caCaps: [],
     caWb: [],
     caVia: null,
+  }
+}
+
+// The variable that statement `n` appends to where it stands, or -1.
+function appendsTo(n: IrNode): i32 {
+  if !(n is SLet) { return -1 }
+  const r = n.lRhs
+  if !(r is RStrOp) || r.soGrow == null || r.soGrow.sgMode == 2 { return -1 }
+  const s = r.soArgs[0]
+  return if s is OVar { s.ov } else { -1 }
+}
+
+// Lets an append to a variable of `c` skip asking whose buffer the string is in, where each write of
+// the variable is a literal, which leaves no room behind it, or an append to it just before. What it
+// holds is then the last string that goes on in its buffer.
+export function ownBuffers(c: Code) {
+  const at = c.stmts.map(appendsTo)
+  if !at.some((v) => v >= 0) { return }
+  const shared = c.vars.map((v) => v.role == "param")
+  for n, i in c.stmts {
+    match n {
+      SAssign => {
+        const s = n.asSrc
+        const d = if i == 0 { null } else { c.stmts[i - 1] }
+        const own = s is OStr
+          || s is OVar
+          && d is SLet
+          && d.lDst == s.ov
+          && at[i - 1] == n.asDst
+        if !own { shared[n.asDst] = true }
+      }
+      SLet => {
+        shared[n.lDst] = true
+        for v in irRhsWrites(n.lRhs) { shared[v] = true }
+      }
+      SEffect => {
+        for v in irRhsWrites(n.efRhs) { shared[v] = true }
+      }
+      SBlock => {
+        if n.bkOut >= 0 { shared[n.bkOut] = true }
+      }
+      SIf => {
+        if n.siOut >= 0 { shared[n.siOut] = true }
+      }
+      SIntSwitch => {
+        if n.isOut >= 0 { shared[n.isOut] = true }
+      }
+      // these write no variable, or no unit has them
+      SArmSite | SArmWrite | SBoundsCheck | SBr | SDrop | SForIn | SGlobalSet | SListSet | SLoop | SRawOp | SReturn | SSetField | STrap => {}
+    }
+  }
+  for n, i in c.stmts {
+    if at[i] < 0 || shared[at[i]] || !(n is SLet) { continue }
+    const r = n.lRhs
+    if r is RStrOp && r.soGrow != null { r.soGrow.sgMode = 3 }
   }
 }
 

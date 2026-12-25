@@ -71,7 +71,8 @@ need not name. An arm site's frame has a type with no row, so its rep names it.
 - **Tail calls.** A function that returns fields hands over a record made in it, a parameter's, or
   what another such function returns, so a chain of tail calls that comes back to a function stays
   one.
-- **A module variable** is up to 8 numbers of any width: one global per field.
+- **A module variable** is up to 8 numbers of any width: one global per field. In a module of units it is
+  one that the producer names in `UnitModule.umCells`: code sets it before any code reads it.
 - **Cost.** The plan starts from every candidate and rules out until nothing changes. A parameter
   no caller makes a record for stays whole, and so does one of more than 4 fields that some caller
   reads out of a whole record for a callee that may not read them all. A result stays whole when no
@@ -98,6 +99,5 @@ need not name. An arm site's frame has a type with no row, so its rep names it.
   round of the plan crosses one call where the functions are declared in no order. 3,000 such
   functions take 6 times as long as with whole records.
 - An assignment between two module variables held as fields copies every field.
-- A module variable of a module of units stays whole.
 - A record handed back through a closure call or a union stays whole, and so does a module variable
   whose type extends another.
