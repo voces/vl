@@ -46,8 +46,8 @@ takes its type from the uses in its own module, and one whose slots can hold rec
 is a slot of its written type.
 
 **Order of the start.** `Instance.events` lists what a body declares, reads, writes and calls, in
-order. `module.vl` follows the calls of a module's start through them, and refuses one that could
-read a variable before its value.
+order. Whether a call comes too early, and which declaration moves up for it, is [a question of its
+own](start-order.md).
 
 **Numbers.** A number written in the source has no type until it is used. `compiler/core/consts.vl`
 keeps an expression over such numbers as a tree and computes it at the type its use asks for. A
@@ -220,8 +220,6 @@ were generated.
   not name is found only where the argument lacks it too.
 - A build is taken from only while the process lives: records have no file format.
 - The code store never forgets the texts it numbered: about two for each edit of a function.
-- A call that could use a variable before its value is refused as not built, even where the value is
-  one the start could give first.
 - A method that a bound asks for is the caller's, and the body finds it by name in its own module. A
   call is refused as not built where the two differ (`generics.vl:hasToo`).
 - A receiver whose type is not written, or is a type parameter, has no named type, so no method of
