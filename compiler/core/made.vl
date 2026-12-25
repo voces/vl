@@ -6,7 +6,7 @@ import { Call, nodeAt } from "../ast"
 import { Tree, aloneType, constAt } from "./consts"
 import { deliver } from "./deliver"
 import { join, settle } from "./joins"
-import { YES, isApart, numeralAlone, numeralFits } from "./fits"
+import { YES, isApart, numeralAlone, numeralFits, ownOf } from "./fits"
 import {
   isNew,
   literalBase,
@@ -38,8 +38,8 @@ import { Field, listOf, numeralOf, recordOf, slotType } from "./types"
 export type Made = {
   at: i32[],
   ty: i32,
-  // For an element of a list, or a value of a map, that only the expression at hand holds: that one and its type.
-  list: { made: Made, ty: i32 } | null,
+  // The lists and maps that it is an element or a value of, which only the expression at hand holds, and their types.
+  lists: { made: Made, ty: i32 }[],
   held: Held[],
   // The parts that come from elsewhere, or null where nothing says which they are.
   parts: Held[] | null,
@@ -80,14 +80,14 @@ export function eitherMade(
   a: Made | null,
   b: Made | null,
 ): Made | null {
-  if a == null || b == null || a.list != null || b.list != null { return null }
+  if a == null || b == null { return null }
   const ty = eitherType(ts, a.ty, b.ty)
   if ty < 0 { return null }
   const parts = if a.parts == null || b.parts == null { null } else { a.parts.concat(b.parts) }
   return {
     at: a.at.concat(b.at),
     ty,
-    list: null,
+    lists: a.lists.concat(b.lists),
     held: a.held.concat(b.held),
     parts,
     exact: eitherExact(ts, a.exact, b.exact),
@@ -159,12 +159,12 @@ export function eitherType(ts: Types, a: i32, b: i32): i32 {
 
 // The container that `n` is, with parts of types `kids`.
 function holding(ts: Types, n: TypeNode, kids: i32[]): i32 {
-  return node(ts, n.form, "", [], n.marks, kids)
+  return node(ts, n.form, "", [], n.marks, kids.map((k) => slotType(ts, k)))
 }
 
 // Container type `t` with elements, or values, of type `e`.
 export function withElement(ts: Types, t: i32, e: i32): i32 {
-  const n = typeAt(ts, structure(ts, t))
+  const n = typeAt(ts, structure(ts, slotType(ts, t)))
   const last = n.kids.length - 1
   return holding(ts, n, n.kids.mapIndexed((k, i) => if i == last { e } else { k }))
 }
@@ -266,7 +266,7 @@ export function metMade(
 
 // `m` once a variable holds it: a list of whole numbers never becomes one of decimals (T2.5).
 export function namedMade(ts: Types, m: Made): Made {
-  return { at: m.at, ty: ofKind(ts, m.ty), list: m.list, held: m.held, parts: null, exact: m.exact, empty: m.empty }
+  return { at: m.at, ty: ofKind(ts, m.ty), lists: m.lists, held: m.held, parts: null, exact: m.exact, empty: m.empty }
 }
 
 function ofKind(ts: Types, t: i32): i32 {
@@ -289,7 +289,7 @@ function meetsNew(ts: Types, t: i32, to: i32): boolean {
   if !isContainer(n) && n.form != "record" { return false }
   const y = typeAt(ts, structure(ts, to))
   if y.form != n.form { return false }
-  if isContainer(n) { return meetsNew(ts, held(n), held(y)) }
+  if isContainer(n) { return meetsNew(ts, inner(n), inner(y)) }
   for name, i in n.names {
     const at = y.names.indexOf(name)
     if at >= 0 && meetsNew(ts, n.kids[i], y.kids[at]) { return true }
@@ -298,14 +298,14 @@ function meetsNew(ts: Types, t: i32, to: i32): boolean {
 }
 
 // The type of what container `n` holds: its elements, or its values.
-export function held(n: TypeNode): i32 { return n.kids[n.kids.length - 1] }
+export function inner(n: TypeNode): i32 { return n.kids[n.kids.length - 1] }
 
 // Whether a record in a literal of type `t` lacks a field that a `to` has there.
 export function leavesOut(ts: Types, t: i32, to: i32): boolean {
   const n = typeAt(ts, structure(ts, t))
   const y = typeAt(ts, structure(ts, slotType(ts, to)))
   if n.form != y.form { return false }
-  if isContainer(n) { return leavesOut(ts, held(n), held(y)) }
+  if isContainer(n) { return leavesOut(ts, inner(n), inner(y)) }
   if n.form != "record" { return false }
   for name, i in y.names {
     const at = n.names.indexOf(name)
@@ -323,8 +323,8 @@ function withRest(ts: Types, t: i32, to: i32): i32 {
   const y = typeAt(ts, structure(ts, to))
   if y.form != n.form { return to }
   if isContainer(n) {
-    const e = withRest(ts, held(n), held(y))
-    return if e == held(y) { to } else { withElement(ts, to, e) }
+    const e = withRest(ts, inner(n), inner(y))
+    return if e == inner(y) { to } else { withElement(ts, to, e) }
   }
   const fields: Field[] = []
   let rest = n.names.length > y.names.length
@@ -345,7 +345,8 @@ export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   const wide = deliver(ts, m.ty, want, true)
   const d = if wide.how == "refused" && m.exact != null { deliver(ts, m.exact, want, true) } else { wide }
   if d.how == "refused" { return -1 }
-  const at = slotType(ts, d.at)
+  // A record that several members of its place take has a type of its own, which is all of them.
+  const at = slotType(ts, if d.how == "build" { ownOf(ts, d.at) } else { d.at })
   if meetsNew(ts, m.ty, at) { return -1 }
   const to = withRest(ts, m.ty, at)
   if same(ts, to, have)

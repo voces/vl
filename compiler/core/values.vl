@@ -77,7 +77,7 @@ import {
 import { deliver } from "./deliver"
 import { Listener, nameTokOf } from "./hear"
 import { nodeLastTok } from "../fmt_util"
-import { Made, eitherExact, held, leavesOut, madeAt, withElement } from "./made"
+import { Made, eitherExact, inner, leavesOut, madeAt, withElement } from "./made"
 import {
   functionsIn,
   holdsAny,
@@ -1001,7 +1001,7 @@ export function holderOf(w: Walk, node: i32): Instance {
 
 // Whether a variable that functions share holds `m`: only a use of its own name may make it anew.
 export function isShared(w: Walk, m: Made): boolean {
-  return m.at.some((k) => w.run.cells[k] != null)
+  return m.at.some((k) => w.run.cells[k] != null) || m.lists.some((l) => isShared(w, l.made))
 }
 
 // Whether a use may give a variable that `h` keeps another type.
@@ -1044,16 +1044,36 @@ function remade(w: Walk, v: Value, to: i32): boolean {
     && madeAgain(w, m, v.ty, to)
 }
 
+// What `v` is where something other than its name gives it, as a call that it goes to does. One with a name gets no more fields (T4.4).
+export function handedBack(v: Value): Made | null {
+  const m = v.made
+  if m == null || v.read == null { return m }
+  return {
+    at: m.at,
+    ty: m.ty,
+    lists: m.lists,
+    held: m.held.concat([{ path: [], ty: m.ty, short: true }]),
+    parts: m.parts,
+    exact: m.exact,
+    empty: m.empty,
+  }
+}
+
+// `t`, and null beside it where `beside` may be null and `t` can't.
+export function besideNull(ts: Types, t: i32, beside: i32): i32 {
+  return if mayBeNull(ts, beside) && !mayBeNull(ts, t) { unionOf(ts, [t, NULL]) } else { t }
+}
+
 // `m` with what was put in it since it was made.
 export function exactly(w: Walk, m: Made): Made {
   const put = if m.at.length == 1 { w.within[m.at[0]] } else { null }
   if put == null { return m }
-  const first = if m.exact == null { put } else { eitherExact(w.ts, held(typeAt(w.ts, m.exact)), put) }
-  const known = put >= 0 && first != null && (m.exact != null || m.empty)
+  const first = if put < 0 { null } else if m.exact == null { put } else { eitherExact(w.ts, inner(typeAt(w.ts, m.exact)), put) }
+  const known = first != null && (m.exact != null || m.empty)
   return {
     at: m.at,
     ty: m.ty,
-    list: m.list,
+    lists: m.lists,
     held: m.held,
     parts: m.parts,
     exact: if known { withElement(w.ts, m.ty, first ?? -1) } else { null },
@@ -1062,28 +1082,14 @@ export function exactly(w: Walk, m: Made): Made {
 }
 
 function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
-  const t = madeAt(w.ts, exactly(w, m), have, to)
-  const l = m.list
-  if t >= 0 && l != null {
-    return madeAgain(w, l.made, l.ty, withElement(w.ts, l.ty, t))
-  }
-  // The type that an earlier round gave it stays unless this one takes it too.
-  if t < 0
-    || m.at.some((k) => {
-      const h = holderOf(w, k)
-      const had = h.raised[k]
-      return !canChange(w, h)
-        || had != null
-        && (had == t || deliver(w.ts, had, t, true).how == "refused")
-    }) {
-    return false
-  }
-  for k in m.at {
-    const h = holderOf(w, k)
-    h.raised[k] = t
+  const all: { at: i32, ty: i32 }[] = []
+  if !findMade(w, m, have, to, all) { return false }
+  for x in all {
+    const h = holderOf(w, x.at)
+    h.raised[x.at] = x.ty
     changed(w, h)
   }
-  if m.at.some((k) => holderOf(w, k) === w.i) {
+  if all.some((x) => holderOf(w, x.at) === w.i) {
     // What open lists took from the type it had is found anew.
     for _k, o in w.i.opens {
       o.ty = -1
@@ -1091,6 +1097,38 @@ function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
     }
   }
   return true
+}
+
+// Adds to `all` what has to be made at which type for `m`, a `have` so far, to go to a place of type `to`: false where
+// something in it can't be.
+function findMade(
+  w: Walk,
+  m: Made,
+  have: i32,
+  to: i32,
+  all: { at: i32, ty: i32 }[],
+): boolean {
+  const t = madeAt(w.ts, exactly(w, m), have, to)
+  // A map that functions are put in later takes each as it is.
+  if t < 0 || m.empty && kindOf(w.ts, t).form == "map" && holdsFunc(w.ts, t) { return false }
+  for k in m.at {
+    // The type that an earlier round gave it stays unless this one takes it too.
+    const h = holderOf(w, k)
+    const had = h.raised[k]
+    if !canChange(w, h)
+      || had != null
+      && (had == t || deliver(w.ts, had, t, true).how == "refused") {
+      return false
+    }
+    all.push({ at: k, ty: t })
+  }
+  for l in m.lists {
+    const n = typeAt(w.ts, structure(w.ts, slotType(w.ts, l.ty)))
+    const in_ = withElement(w.ts, l.ty, besideNull(w.ts, t, inner(n)))
+    // One that has the type by now stays as it is.
+    if !same(w.ts, in_, l.ty) && !findMade(w, l.made, l.ty, in_, all) { return false }
+  }
+  return all.length > 0
 }
 
 // Asks for another round where a use gave an open part a type.
