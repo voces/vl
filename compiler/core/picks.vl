@@ -1,0 +1,166 @@
+// Casts that ask what a value is: one from a union to some of its members, or to literals (E8.6). Each asks
+// what `is` asks (`tests.vl:testOf`), and its suffix says what a value that is something else does (E8.2).
+
+import { every } from "std:array"
+import { AsExpr, Ident, nodeAt, tokCol, tokLine } from "../ast"
+import { Opnd, sIf } from "../ir"
+import { srcmapPlaceOfTok } from "../srcmap"
+import { TRAP_FLUSH } from "../trap_flush"
+import { TRAP_END, closeBody, imm, openBody, stmt, uses } from "./code"
+import { split } from "./joins"
+import { nullValue, orNull } from "./nulls"
+import { tokOf } from "./record"
+import {
+  literalBase,
+  membersOf,
+  shapeMembers,
+  shapeOf,
+  showType,
+  unionOf,
+} from "./shapes"
+import { NEVER, NULL, STR, Types, VOID, intText } from "./table"
+import { UNSAID, declaredAt, isVaried, testOf, untold } from "./tests"
+import { narrowedTo, seenAsKnown } from "./unions"
+import {
+  Value,
+  Walk,
+  bare,
+  fault,
+  heldAs,
+  isNum,
+  lasting,
+  mayBeNull,
+  noValue,
+  operand,
+  plain,
+  unbuilt,
+} from "./values"
+
+// Whether a cast to an `x` picks a value for what it is. Where `counts`, both are numbers, and it converts
+// unless `x` is literals.
+export function picks(ts: Types, x: i32, counts: boolean): boolean {
+  return !counts || isLiteral(ts, x)
+}
+
+// Whether each member of `t` but `null` is a literal.
+function isLiteral(ts: Types, t: i32): boolean {
+  const ms = shapeMembers(ts, shapeOf(ts, t)).filter((m) => m != NULL)
+  return ms.length > 0 && ms.every((m) => literalBase(ts, m) != m)
+}
+
+// `v` as the `x` that the cast at `node` picks out of it.
+export function picked(w: Walk, v: Value, n: AsExpr, x: i32, node: i32): Value {
+  const ts = w.ts
+  const t = v.ty
+  const s = split(ts, t, x)
+  const said = declaredAt(w, n.asObj) == UNSAID
+  const varied = isVaried(w) && said
+  if !varied && s.yes == NEVER || !isLiteralOf(ts, s.yes, x) {
+    return wrong(
+      w,
+      node,
+      if isSeveral(w, t) { "`as " + n.asTy + "` names a type that is not a member of " + showType(ts, t) } else { "`as` supports numeric conversions only" },
+    )
+  }
+  if s.no == NEVER && !varied && !isSeveral(w, t) {
+    return wrong(w, node, doesNothing(w, t, n, x))
+  }
+  const why = untold(ts, t, x)
+  if why != "" { return unbuilt(w, node, why) }
+  const o = lasting(w, operand(w, v, n.asObj))
+  const got = () => if s.yes == NEVER { unreached(w, x) } else { seenAsKnown(w, plain(s.yes, narrowedTo(w, o, t, s.yes)), node) }
+  const has = lasting(w, testOf(w, o, t, x))
+  if n.asMode == "null" {
+    if s.yes != NEVER { return orNull(w, has, got, node) }
+    const ty = unionOf(ts, [x, NULL])
+    return plain(ty, heldAs(w, imm(NULL, 0), NULL, ty))
+  }
+  if s.no == NEVER { return got() }
+  const outer = openBody(w.b)
+  if n.asMode == "trap" {
+    stops(w, n, "not of that type", node)
+  } else {
+    // What is no number, in a call of a function that casts any value to one, misses as a number does.
+    const rest = if isNum(x) && !isSeveral(w, t) { nullValue() } else { plain(s.no, narrowedTo(w, o, t, s.no)) }
+    w.run.giveBack(w, rest, n, node, false)
+  }
+  stmt(w.b, sIf(has, [], closeBody(w.b, outer), -1, false))
+  return got()
+}
+
+// Whether literals of the type of those in `x` are what the members `yes` are known as, where `x` has some: an
+// `i64` may hold the value of an `i32` literal, and is no such literal.
+function isLiteralOf(ts: Types, yes: i32, x: i32): boolean {
+  if yes == NEVER || !isLiteral(ts, x) { return true }
+  const bases = shapeMembers(ts, shapeOf(ts, x)).map((m) => literalBase(ts, m))
+  return shapeMembers(ts, shapeOf(ts, yes)).every(
+    (m) => m == NULL || bases.includes(literalBase(ts, m)),
+  )
+}
+
+// An `x` in code that nothing reaches.
+function unreached(w: Walk, x: i32): Value {
+  const ty = unionOf(w.ts, [x, NULL])
+  const none = heldAs(w, imm(NULL, 0), NULL, ty)
+  return plain(
+    x,
+    if mayBeNull(w.ts, x) { none } else { narrowedTo(w, none, ty, x) },
+  )
+}
+
+function isSeveral(w: Walk, t: i32): boolean {
+  return membersOf(w.ts, t).length > 1 || mayBeNull(w.ts, t)
+}
+
+function wrong(w: Walk, node: i32, text: string): Value {
+  fault(w, node, { q: "cast", name: text })
+  return noValue()
+}
+
+// The words for cast `n` of a value of type `t` that is an `x` already (E8.7).
+function doesNothing(w: Walk, t: i32, n: AsExpr, x: i32): string {
+  const at = nodeAt(bare(n.asObj))
+  const what = if at is Ident { "`" + at.identName + "`" } else { "this value" }
+  const same = shapeOf(w.ts, t) == shapeOf(w.ts, x)
+  const to = showType(w.ts, x)
+  return what
+    + (if same { " is already `" } else { " already fits `" })
+    + to
+    + "` here, so the `"
+    + spelling(n)
+    + "` cast does nothing — "
+    + (if same { "drop it" } else { "deliver it where `" + to + "` is wanted and drop the cast" })
+}
+
+export function spelling(n: AsExpr): string {
+  return match n.asMode {
+    "trap" => "as!"
+    "null" => "as?"
+    "wrap" => "as%"
+    "prop" => "as"
+  }
+}
+
+// The start of what a program says that stops at cast `n`.
+export function stopsAt(w: Walk, n: AsExpr, node: i32): string {
+  const tok = tokOf(node)
+  w.b.node = node
+  uses(
+    w.b,
+    { key: TRAP_FLUSH, host: true, back: false, params: [], result: VOID },
+  )
+  return "as! "
+    + n.asTy
+    + " at "
+    + srcmapPlaceOfTok(tok)
+    + intText(tokLine(tok))
+    + ":"
+    + intText(tokCol(tok) + 1)
+    + ": "
+}
+
+function stops(w: Walk, n: AsExpr, why: string, node: i32) {
+  const text: Opnd = { osAt: -1, osRep: STR, osText: stopsAt(w, n, node) + why }
+  stmt(w.b, { efRhs: { pnV: text, pnKind: 2, pnFlush: TRAP_END } })
+  stmt(w.b, { tpWhy: 0 })
+}

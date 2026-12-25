@@ -2,6 +2,7 @@
 // faults.
 
 import { overlapText } from "./name_words"
+import { usedAs } from "./export_uses"
 import {
   BinExpr,
   FuncDecl,
@@ -63,6 +64,7 @@ import {
   intText,
 } from "./table"
 import { membersOf, showType } from "./shapes"
+import { mixes } from "./joins"
 import { endsWith, replaceAll, split, startsWith } from "std:str"
 import { bare } from "./values"
 
@@ -91,7 +93,7 @@ export function words(ts: Types, a: Asked): string {
   if a is AskedPart { return ofPart(a, showType(ts, a.on)) }
   if a is AskedFit { return ofFit(a, showType(ts, a.to), showType(ts, a.from)) }
   if a is AskedPair {
-    return ofPair(a, showType(ts, a.left), showType(ts, a.right))
+    return ofPair(ts, a, showType(ts, a.left), showType(ts, a.right))
   }
   if a is AskedCount { return ofCount(a) }
   if a is AskedLabel { return ofLabel(a) }
@@ -163,7 +165,7 @@ function ofName(a: AskedName): string {
     "outside loop" => "`break` and `continue` need a loop around them"
       + (if a.name == "" { "" } else { " labelled " + a.name })
     "operator name" => "operator " + a.name
-    "annotation" | "cast" | "host" | "exported" => a.name
+    "annotation" | "cast" | "refuse" | "host" | "exported" => a.name
     "unsettled" => "compiler bug: the types of '" + a.name + "' do not settle"
     "endless" => "cannot infer a return type for '" + a.name + "' — annotate a return type"
   }
@@ -222,6 +224,7 @@ function ofType(a: AskedType, on: string): string {
       STR => "a string `match` needs a `_` arm"
       _ => "missing " + on + " (add the arm or a `_`)"
     })
+    "walked" => "`for field` walks a record, and `" + on + "` is not one"
     "bare return" => "this function gives "
       + on
       + ", so `return` needs a value; annotate its result `: void` if it gives none"
@@ -270,6 +273,9 @@ function ofPart(a: AskedPart, on: string): string {
       + "` has none — use `"
       + a.name
       + "`"
+    "walked function" => "`x.[f]` at field `"
+      + a.name
+      + "` reads a function value, which a walk does not carry yet; a walk that reads only `f.name` or `f.index` is accepted"
     "entry" => if isLength(a.name) { noLength(a.name, on) } else { "no field '"
       + a.name
       + "' on map "
@@ -362,9 +368,31 @@ export function castNote(to: i32, from: i32): string {
     + (if from == I64 { ", or `x as% " + name + "` to keep its low bits)" } else { ")" })
 }
 
-function ofPair(a: AskedPair, left: string, right: string): string {
+// Two number types that operator `a` does not mix: those of its operands, or a member of each.
+function mixed(ts: Types, a: AskedPair, left: string, right: string): string {
+  const rs = membersOf(ts, a.right)
+  for x in membersOf(ts, a.left) {
+    const y = rs.find((t) => !mixes(ts, a.op, x, t))
+    if y != null && (x != a.left || y != a.right) {
+      return "operator '"
+        + a.op
+        + "' over "
+        + left
+        + " and "
+        + right
+        + " mixes the members "
+        + showType(ts, x)
+        + " and "
+        + showType(ts, y)
+        + "; narrow with `is` or convert with `as` first"
+    }
+  }
+  return "operator '" + a.op + "' mixes " + left + " and " + right
+}
+
+function ofPair(ts: Types, a: AskedPair, left: string, right: string): string {
   return match a.q {
-    "mixed" => "operator '" + a.op + "' mixes " + left + " and " + right
+    "mixed" => mixed(ts, a, left, right)
     "operator" => if a.op == "~" { "operator '~' operand: expected an integer, got " + left } else { "operator '"
       + a.op
       + (if BIT_OPS.includes(a.op) && isNumber(a.left) && isNumber(a.right) { "' is integer-only, got " } else { "' is not defined for " })
@@ -749,6 +777,34 @@ export function ofFinding(ts: Types, a: Finding): string {
       + " here, so this comparison is always "
       + (if a.narrowed { "true" } else { "false" })
     "cannot tell" => "`is " + a.name + "` also matches `" + ty + "`; this test can't tell them apart"
+    "contained" => "`"
+      + a.name
+      + "` is contained in `"
+      + ty
+      + "`, so `is "
+      + a.name
+      + "` tests the value"
+    "collapsed" => name
+      + " is `"
+      + ty
+      + "` — `is "
+      + a.name
+      + "` is a value test (`==`) and cannot tell a failure from data; give the failure a distinguishable arm (`| null` or a struct)"
+    "prefer-match" => "these "
+      + intText(a.count)
+      + " `if` arms each compare `"
+      + a.name
+      + "` with a constant; `match "
+      + a.name
+      + " { … }` names it once and checks that no constant repeats"
+    "inferred-export-param" => "`"
+      + a.name
+      + "` inferred as "
+      + ty
+      + " from "
+      + usedAs(a.of, a.name)
+      + "; annotate to freeze the export"
+    "joins text" | "reads byte" | "reads scalar" => ""
     "same-type-members" => a.name
       + " ("
       + ty

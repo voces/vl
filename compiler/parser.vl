@@ -18,6 +18,12 @@ import { srcmapModOfTok } from "./srcmap"
 import { TokKind, foreignWordNote, keywordKind, tplPartStrLex } from "./lexer"
 import { diagSpotOf } from "./tok_load"
 import { strListHas } from "./listutil"
+import {
+  BRACE_MAP_MSG,
+  BRACE_OWN_MAP_MSG,
+  mapSpelling,
+  ownsMapType,
+} from "./map_respell"
 import { lowerSyntax } from "./lower_syntax"
 import {
   AsMode,
@@ -254,6 +260,14 @@ type ParseCx = {
   arrowBody: boolean,
   // The `{` of the first block whose `}` sits left of its opening line, or -1.
   misnested: i32,
+  // The tokens of each `{[K]: V}` type since `refuseBraceMaps`, and how many are open.
+  braceMaps: { at: i32, last: i32 }[],
+  braceMapDepth: i32,
+  // Whether the text is the compiler's own.
+  ownText: boolean,
+  // The first token of the module, and whether it has a `Map` type of its own, -1 until asked.
+  firstTok: i32,
+  ownMap: i32,
 }
 
 function newParseCx(): ParseCx {
@@ -290,6 +304,11 @@ function newParseCx(): ParseCx {
     arrowNext: false,
     arrowBody: false,
     misnested: -1,
+    braceMaps: [],
+    braceMapDepth: 0,
+    ownText: false,
+    firstTok: P.pos,
+    ownMap: -1,
   }
 }
 
@@ -1592,32 +1611,83 @@ function parseParenTypeAtom(cx: ParseCx, tm: i32): string {
   return name
 }
 
-// A `{`-led type atom, from the `{` through the `}`: an index-signature map `{[K]: V}` or an
-// inline object type whose members may be methods. Returns the synthetic name; `tm` is the
-// atom's spelling mark, closed here as one `TS_MAP` or `TS_OBJ` node.
+// The kind of the first token from `i` on that is no line break.
+function kindPastLines(i: i32): TokKind {
+  let k = i
+  while kindAt(k) == "NEWLINE" { k = k + 1 }
+  return kindAt(k)
+}
+
+// Raises the refusal of each `{[K]: V}` read since the last call. They wait for the end of their
+// statement, so that a parse tried over one (`f<{[K]: V}>(x)`) sees no error in it.
+function refuseBraceMaps(cx: ParseCx) {
+  for m in cx.braceMaps {
+    const toks: Tok[] = []
+    for i in m.at to m.last {
+      if tokKind(i) != "NEWLINE" { toks.push(P.toks[i]) }
+    }
+    dgMarkLossless(P.diags.length)
+    dgMarkSpanEnd(P.diags.length, m.last)
+    parseErr(
+      if ownMapType(cx) { BRACE_OWN_MAP_MSG } else { BRACE_MAP_MSG + mapSpelling(toks) + "`" },
+      m.at,
+    )
+  }
+  cx.braceMaps = []
+}
+
+// Whether the module being parsed has a `Map` type of its own.
+function ownMapType(cx: ParseCx): boolean {
+  if cx.ownMap < 0 {
+    const toks: Tok[] = []
+    let i = cx.firstTok
+    while kindAt(i) != "EOF" {
+      if tokKind(i) != "NEWLINE" { toks.push(P.toks[i]) }
+      i = i + 1
+    }
+    cx.ownMap = if ownsMapType(toks) { 1 } else { 0 }
+  }
+  return cx.ownMap == 1
+}
+
+// A `{`-led type atom, from the `{` through the `}`: an inline object type whose members may be
+// methods, or the refused `{[K]: V}`. Returns the synthetic name; `tm` is the atom's spelling
+// mark, closed here as one `TS_OBJ`, `TS_MAP` or `TS_APP` node.
 function parseBraceTypeAtom(cx: ParseCx, tm: i32): string {
   let name = ""
   advance() // "{"
-  if peekKind() == "LBRACK" {
-    // An index-signature map type `{ [K]: V }` (e.g. `{[string]: i32}`). Encoded
-    // as the synthetic name `"{[K]:V}"` — the emitter discriminates a map
-    // annotation by that brace/bracket shape, mirroring how `i32[]` carries its
-    // `[]` suffix, so no separate annotation node is needed.
-    advance()                         // "["
-    let keyName = ""
-    const inferKey = atInfer()
-    if inferKey { keyName = parseInferAtom(cx, tsMark()) }
-    else if peekKind() == "IDENT" { keyName = advance().text }
-    else { expect("IDENT") }
-    expectClose("RBRACK")             // "]"
-    expect("COLON")                   // ":"
-    const valName = parseTypeName(cx) // the value type's name (recurses for nesting)
-    expectClose("RBRACE")             // "}"
-    name = "{[" + keyName + "]:" + valName + "}"
-    // The key is a bare identifier token, not a parsed type, so it stays text
-    // on the node; the one kid is the value spelling. An `infer` key spells
-    // `Map<infer K, V>`, whose kids are the key's `TS_INFER` and the value.
-    if inferKey { tsMk(TS_APP, "Map", tm) } else { tsMk(TS_MAP, keyName, tm) }
+  if kindPastLines(P.pos) == "LBRACK" {
+    // `{[K]: V}` is refused, unless the compiler wrote it, and read as the built-in map. Where the
+    // module may have its own `Map`, a one-word key keeps the braces, which name the built-in one.
+    // TypeScript's `{[key: K]: V;}` is refused alike.
+    const at = P.pos - 1
+    skipNewlines()
+    const d0 = P.diags.length
+    cx.braceMapDepth = cx.braceMapDepth + 1
+    advance() // "["
+    if peekKind() == "IDENT" && peek2Kind() == "COLON" { P.pos = P.pos + 2 }
+    const bareKey = peekKind() == "IDENT"
+      && peek2Kind() == "RBRACK"
+      && (cx.ownText || ownMapType(cx))
+    const keyName = if bareKey { advance().text } else { parseTypeName(cx) }
+    expectClose("RBRACK") // "]"
+    expect("COLON")       // ":"
+    const valName = parseTypeName(cx)
+    if peekKind() == "COMMA" { advance() }
+    skipNewlines()
+    expectClose("RBRACE") // "}"
+    if bareKey {
+      name = "{[" + keyName + "]:" + valName + "}"
+      tsMk(TS_MAP, keyName, tm)
+    } else {
+      name = "Map<" + keyName + "," + valName + ">"
+      tsMk(TS_APP, "Map", tm)
+    }
+    cx.braceMapDepth = cx.braceMapDepth - 1
+    // The outermost one's message spells the ones inside it too.
+    if cx.braceMapDepth == 0 && !cx.ownText && P.diags.length == d0 {
+      cx.braceMaps.push({ at, last: P.pos - 1 })
+    }
   } else {
     // An inline object type `{ x: i32, y: string }`, encoded as the synthetic name
     // `"{x:i32,y:string}"` which the checker splits back into a `TyObj`. A member may also
@@ -1747,7 +1817,7 @@ function parseNamedTypeAtom(cx: ParseCx, inAs: boolean, tm: i32): string {
   return name
 }
 
-// One type atom: a map `{[K]:V}`, the `null` type, a literal type (`"a"`, `0`, `1.5`), a
+// One type atom: the `null` type, a literal type (`"a"`, `0`, `1.5`), a
 // parenthesized group `(A | B)`, a prefix negation `!A`, or a bare name — each with any
 // number of trailing `[]` suffixes. The union and intersection chains belong to the callers.
 // A string literal keeps its quoted lexeme, so the depth-aware name scanners skip it.
@@ -1759,7 +1829,7 @@ function parseTypeAtom(cx: ParseCx) {
   let name = ""
   const inAs = cx.asTargetCtx
   cx.asTargetCtx = false
-  // `readonly T[]`, `readonly {[K]: V}` — the read-only view. A CONTEXTUAL keyword: only an identifier
+  // `readonly T[]`, `readonly Map<K, V>` — the read-only view. A CONTEXTUAL keyword: only an identifier
   // spelled `readonly` and followed by a token a type can start with reads as the marker,
   // so a declared type named `readonly` still resolves.
   let ro = false
@@ -2420,6 +2490,7 @@ function tryCallTyArgs(cx: ParseCx, instOk: boolean, inType: boolean): i32[] {
   const saveToks = P.toks
   const saveDiags = P.diags.length
   const saveGt = cx.pendingGt
+  const saveMaps = cx.braceMaps.length
   const mark = tsMark()
   const names: string[] = []
   const starts: i32[] = []
@@ -2476,6 +2547,7 @@ function tryCallTyArgs(cx: ParseCx, instOk: boolean, inType: boolean): i32[] {
     P.toks = saveToks
     while P.diags.length > saveDiags { P.diags.pop() }
     cx.pendingGt = saveGt
+    while cx.braceMaps.length > saveMaps { cx.braceMaps.pop() }
     while tsMark() > mark { tsPop() }
     return none
   }
@@ -3468,10 +3540,10 @@ function parseTypeDecl(cx: ParseCx, flatAt: i32) {
   }
   // `type N = A | B | C` — a discriminated-union alias, parsed as `member (PIPE member)*`
   // into a `UnionDecl`; a single bare name is a one-member union. A `{`-leading right side is
-  // the struct body below, except an index-signature map (`{[K]: V}`), whose `{` opens a map.
+  // the struct body below, except the refused map type `{[K]: V}`.
   // The lookahead is exactly `parseTypeAtom`'s, so the two grammars cannot disagree.
   const afterEq = peekKind()
-  if afterEq != "LBRACE" || peek2Kind() == "LBRACK" {
+  if afterEq != "LBRACE" || kindPastLines(P.pos + 1) == "LBRACK" {
     const variants: string[] = []
     // Each member's spelling root, in member order — banked on
     // the `UnionDecl` node below, once it exists.
@@ -6494,11 +6566,14 @@ function skipReexport() {
 // Parse a whole program in its written shape (`Parsed`): `vl fmt`'s entry. Answers the root and
 // the parse diagnostics it fixes, so it formats a file holding only those: where statements miss a
 // separator, which it inserts, and how many imports sit below the code, which it hoists.
-export function parseProgramFaithful(): { root: i32, sepAt: i32[], lateImports: i32 } {
+export function parseProgramFaithful(
+  ownText: boolean = false,
+): { root: i32, sepAt: i32[], lateImports: i32 } {
   // A fresh tree retires `driver.vl`'s parse bank: its row counts index the arena this
   // call is about to fill, and the entry's own re-parse is the case that would coincide.
   arenaEpochBump()
   const cx = newParseCx()
+  cx.ownText = ownText
   const p0 = peekTok().start // the first token of the source
   const stmts: i32[] = []
   // Whether a statement or declaration has been parsed: an import after one is refused, since
@@ -6506,6 +6581,7 @@ export function parseProgramFaithful(): { root: i32, sepAt: i32[], lateImports: 
   let seenCode = false
   let going = true
   while going {
+    refuseBraceMaps(cx)
     const k = peekKind()
     if k == "EOF" {
       going = false
@@ -6570,10 +6646,11 @@ export function parseProgramFaithful(): { root: i32, sepAt: i32[], lateImports: 
 }
 
 // Parse a whole program and lower it: the entry every compile reads. Returns the root node index.
-export function parseProgram() {
+// `ownText` says the compiler wrote the text.
+export function parseProgram(ownText: boolean = false) {
   const s0 = synCount()
   const n0 = P.nodes.length
-  const root = parseProgramFaithful().root
+  const root = parseProgramFaithful(ownText).root
   lowerSyntax(s0, n0)
   return root
 }

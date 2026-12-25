@@ -1,5 +1,7 @@
 // Statements, and the walk of a whole body.
 
+import { findIndex } from "std:array"
+import { leaveBare, leaveWith } from "./loop_values"
 import { functionsIn, holdsFunc, kindOf, ownOf } from "./fits"
 import { commonName, commonOf, commonRaised, isCommon } from "./common_vars"
 import { isGeneric } from "./known_funcs"
@@ -12,6 +14,7 @@ import { eitherMade, madeAt, namedMade } from "./made"
 import { adopted } from "./opens"
 import {
   ArrayLit,
+  AsExpr,
   BinExpr,
   Block,
   BoolLit,
@@ -45,6 +48,8 @@ import {
   nodeChildren,
   nodeTokOf,
 } from "../ast"
+import { findsChain } from "./chains"
+import { findsReads } from "./lint_facts"
 import { findsArms } from "./dead_tests"
 import { findsTail, findsVoid } from "./ends"
 import { OImm, OVar, Opnd, PrimOp, SReturn, ovOf, sIf } from "../ir"
@@ -84,13 +89,14 @@ import {
   VOID,
   intText,
 } from "./table"
-import { membersOf, same, shapeOf, unnamed } from "./shapes"
+import { membersOf, same, shapeOf, showType, unnamed } from "./shapes"
 import { deliver } from "./deliver"
 import { armType, assigned, condition, expr } from "./exprs"
 import { bringAround, localFunction, walkAlone, writtenHere } from "./functions"
 import { bindTypes, meetsResult } from "./generics"
 import { faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
+import { branchFor, typeTestAt, within } from "./kinds"
 import { matchStatement } from "./matches"
 import {
   callsUnseen,
@@ -154,6 +160,7 @@ import {
   deliverTo,
   dropped,
   event,
+  factAt,
   fault,
   hearName,
   heard,
@@ -198,6 +205,7 @@ function stmts(w: Walk, nodes: i32[]) {
     const next = if i + 1 < nodes.length { nodeAt(nodes[i + 1]) } else { null }
     const d = nodeAt(s)
     if next is ForRange { giveRoom(w, d, next, nodes) }
+    if left(w, s, i, nodes) { break }
     statement(w, s)
     if filling >= 0 { w.stored[filling] = -1 }
     filling = if d is LetDecl { countStored(w, d) } else { -1 }
@@ -210,6 +218,24 @@ function stmts(w: Walk, nodes: i32[]) {
       walkAlone(w, b, s)
     }
   }
+}
+
+// Leaves a loop with the value of statement `s`, the `i`th of `nodes`, where it is one that a `break` after it
+// takes or the last of a labelled block, and says whether it did.
+export function left(w: Walk, s: i32, i: i32, nodes: i32[]): boolean {
+  if w.loops.length == 0 { return false }
+  const inner = w.loops[w.loops.length - 1]
+  if inner.gives != null && inner.gives.tail == s {
+    leaveWith(w, inner, inner.gives, s)
+    return true
+  }
+  if i + 1 >= nodes.length { return false }
+  const n = nodeAt(nodes[i + 1])
+  if !(n is BreakStmt) || n.brkHasVal == 0 { return false }
+  const l = loopFor(w, n.brkLabel, nodes[i + 1])
+  if l == null || l.gives == null { return false }
+  leaveWith(w, l, l.gives, s)
+  return true
 }
 
 // Lets the loop after `d` store by number in the list that `d` declares, which then keeps its first
@@ -362,7 +388,7 @@ export function statement(w: Walk, node: i32) {
       declare(w, n, node)
     }
     IfStmt => {
-      ifStatement(w, n)
+      ifStatement(w, n, node)
     }
     MatchExpr => {
       matchStatement(w, n, node, statementArms)
@@ -374,11 +400,10 @@ export function statement(w: Walk, node: i32) {
       turning(w, node, () => { rangeLoop(w, n, node) })
     }
     BreakStmt => {
-      if n.brkHasVal != 0 { unbuilt(w, node, "a block's value") }
-      jump(w, n.brkLabel, node, true)
+      jump(w, n.brkLabel, node, true, n.brkHasVal != 0)
     }
     ContinueStmt => {
-      jump(w, n.contLabel, node, false)
+      jump(w, n.contLabel, node, false, false)
     }
     RetStmt => {
       giveBack(w, n.retArg, node)
@@ -408,6 +433,7 @@ export function statement(w: Walk, node: i32) {
     }
     _ => {
       if assigned(w, node) { return }
+      findsReads(w, bare(node))
       w.asks = bare(node)
       const v = asStatement(w, bare(node), () => expr(w, node, -1))
       const m = v.maybe
@@ -516,7 +542,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     return
   }
   const born = written < 0 && tree != null && !isRun(tree)
-  const ty = if w.i.raised.has(node) && !born { heldBy(w, raisedTo(w, node), v.ty) } else if written >= 0 { if fixed || kindOf(w.ts, written).form != "func" { placed(w, v, written) } else { written } } else if v.ty == VOID { NEVER } else if born { w.i.raised[node] ?? v.ty } else { v.ty }
+  const ty = if w.i.raised.has(factAt(w, node)) && !born { heldBy(w, raisedTo(w, node), v.ty) } else if written >= 0 { if fixed || kindOf(w.ts, written).form != "func" { placed(w, v, written) } else { written } } else if v.ty == VOID { NEVER } else if born { w.i.raised[factAt(w, node)] ?? v.ty } else { v.ty }
   if written >= 0 { asked(w, v, ty) }
   const o = deliverTo(w, v, ty, n.letInit)
   const slot = local(w.b, ty)
@@ -528,7 +554,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     ty,
     slot,
     fixed,
-    if born { node } else { -1 },
+    if born { factAt(w, node) } else { -1 },
   )
   b.written = written >= 0
   if written < 0 {
@@ -538,7 +564,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     b.generic = namesGeneric(w, n.letInit) && isGeneric(w, v.ty)
     const m = v.made
     if m != null { b.made = namedMade(w.ts, m) }
-    b.wide = if born && ty == I64 && v.ty == I32 { node } else { v.wide }
+    b.wide = if born && ty == I64 && v.ty == I32 { factAt(w, node) } else { v.wide }
   }
   bind(w, b)
 }
@@ -638,11 +664,19 @@ function either(a: Unset, b: Unset): Unset {
   return if b.length == 0 { a } else { a.concat(b.filter((u) => !a.includes(u))) }
 }
 
-function ifStatement(w: Walk, n: IfStmt) {
+function ifStatement(w: Walk, n: IfStmt, node: i32) {
+  if typeTestAt(n.ifCond) >= 0 {
+    const t = branchFor(w, n)
+    if t != null && t.body >= 0 {
+      within(w, t, () => { scoped(w, () => { inBlock(w, t.body) }) })
+    }
+    return
+  }
   const c = condition(w, n.ifCond, "if")
   const yes = shownBy(w, n.ifCond, true)
   const no = shownBy(w, n.ifCond, false)
   findsArms(w, n)
+  findsChain(w, node)
   statementArms(
     w,
     c,
@@ -779,6 +813,12 @@ function giveBound(w: Walk, arg: i32, node: i32) {
   findsVoid(w, v.ty, node)
   if v.ty == NEVER && live { w.i.stuck = true }
   if v.ty == NEVER || !w.live { return }
+  boundValue(w, v, arg, node)
+}
+
+// `giveBound` for value `v` of node `arg`.
+function boundValue(w: Walk, v: Value, arg: i32, node: i32) {
+  const bound = w.i.bound
   const at = placed(w, v, bound)
   const all = if w.i.result == NEVER { at } else { oneOf(w.ts, w.i.result, at) }
   const ty = if all != NEVER && same(w.ts, all, w.i.result) { w.i.result } else { at }
@@ -789,6 +829,69 @@ function giveBound(w: Walk, arg: i32, node: i32) {
   w.given.push({ value: back, ty, node: arg, bare: false })
   w.b.node = node
   giveValue(w.b, o)
+}
+
+// Returns `v`, what cast `n` at `node` did not take, from the function around it, whose result type is written
+// and takes it (E8.2). `whole` says that the cast is of a whole number.
+export function missed(
+  w: Walk,
+  v: Value,
+  n: AsExpr,
+  node: i32,
+  whole: boolean,
+) {
+  const to = if !w.i.open { w.result } else { w.i.bound }
+  const says = "`as " + n.asTy + "` propagates " + showType(w.ts, v.ty)
+  const cut = if whole && ["i32", "u8"].includes(n.asTy) { ", or `as%` to keep its low bits" } else { "" }
+  const instead = "use `as!` to trap instead, or `as?` to take the null here"
+    + cut
+  if w.top {
+    fault(
+      w,
+      node,
+      {
+        q: "cast",
+        name: says
+          + " out of the enclosing function, and there is none here — at module scope, use `as!` to trap or `as?` to take a nullable"
+          + cut,
+      },
+    )
+    return
+  }
+  if to < 0 {
+    fault(
+      w,
+      node,
+      {
+        q: "cast",
+        name: says
+          + " — "
+          + instead
+          + "; to propagate it, annotate the enclosing function's return type",
+      },
+    )
+    return
+  }
+  if to == VOID || deliver(w.ts, v.ty, to, false).how == "refused" {
+    fault(
+      w,
+      node,
+      {
+        q: "cast",
+        name: says
+          + ", which the enclosing function cannot return (it returns "
+          + showType(w.ts, to)
+          + ") — "
+          + instead,
+      },
+    )
+    return
+  }
+  if w.i.open {
+    boundValue(w, v, node, node)
+  } else {
+    giveValue(w.b, deliverTo(w, v, to, node))
+  }
 }
 
 function inOrderOfSay(given: Given[]): Given[] {
@@ -842,23 +945,36 @@ function resultOf(w: Walk): i32 {
 
 // ── loops ───────────────────────────────────────────────────────────────────
 
-// A `break` or `continue` to the loop that `label` names, or to the innermost.
-function jump(w: Walk, label: string, node: i32, out: boolean) {
+// The loop that `label` names, or the innermost, for the `break` or `continue` at `node`, or null after a fault.
+function loopFor(w: Walk, label: string, node: i32): Loop | null {
   let i = w.loops.length - 1
   while i >= 0
     && (if label == "" { w.loops[i].next < 0 } else { w.loops[i].label != label }) {
     i -= 1
   }
-  if i < 0 {
-    fault(w, node, { q: "outside loop", name: label })
+  if i >= 0 { return w.loops[i] }
+  fault(w, node, { q: "outside loop", name: label })
+  return null
+}
+
+// A `break` or `continue` to the loop that `label` names, or to the innermost. `gives` says that a value stands
+// before it.
+function jump(w: Walk, label: string, node: i32, out: boolean, gives: boolean) {
+  const l = loopFor(w, label, node)
+  if l == null { return }
+  if out && l.gives != null {
+    if gives {
+      unbuilt(w, node, "a `break` with a value here")
+      return
+    }
+    leaveBare(w, l, l.gives, node)
     return
   }
-  const l = w.loops[i]
   if out {
     if w.live { l.left.push(w.unset) }
     branch(w.b, l.out)
   } else {
-    turnsAgain(w, i)
+    turnsAgain(w, w.loops.findIndex((x) => x === l))
     l.nexts += 1
     branch(w.b, l.next)
   }
@@ -875,8 +991,16 @@ function eachTurn(w: Walk, turn: () => void) {
   })
 }
 
-function loopOf(w: Walk, label: string, out: i32, next: i32): Loop {
-  return { label, out, next, left: [], nexts: 0, began: w.b.code.stmts.length }
+function loopOf(w: Walk, node: i32, label: string, next: i32): Loop {
+  return {
+    label,
+    out: newLabel(w.b),
+    next,
+    left: [],
+    began: w.b.code.stmts.length,
+    nexts: 0,
+    gives: w.leaving[node],
+  }
 }
 
 // Runs `walk`, the walk of loop `node`. What is known of a variable that the loop writes does not
@@ -923,12 +1047,7 @@ function isTrue(node: i32): boolean {
 function whileLoop(w: Walk, n: WhileStmt, node: i32) {
   const once = n.whileBlk != 0
   const was = w.live
-  const l = loopOf(
-    w,
-    n.whileLabel,
-    newLabel(w.b),
-    if once { -1 } else { newLabel(w.b) },
-  )
+  const l = loopOf(w, node, n.whileLabel, if once { -1 } else { newLabel(w.b) })
   const outer = openBody(w.b)
   const forever = isTrue(n.whileCond)
   if !forever {
@@ -1014,7 +1133,7 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
   const was = w.live
   const v = local(w.b, I32)
   assign(w.b, v, from)
-  const l = loopOf(w, n.frLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(w, node, n.frLabel, newLabel(w.b))
   const again = newLabel(w.b)
   const outer = openBody(w.b)
   const go = goesOn(w, ovOf(v), to, by, n.frExcl)
@@ -1074,7 +1193,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
   const was = w.live
   const k = local(w.b, I32)
   const most = local(w.b, I32)
-  const l = loopOf(w, n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(w, node, n.fiLabel, newLabel(w.b))
   const again = newLabel(w.b)
   const from = w.b.code.stmts.length
   const unset = w.unset
@@ -1126,7 +1245,7 @@ function numbersIn(w: Walk, node: i32, v: Value): Opnd[] {
 
 // A loop over something unknown: what is wrong in its body whatever each turn has.
 function unknownLoop(w: Walk, n: ForIn, node: i32) {
-  const l = loopOf(w, n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(w, node, n.fiLabel, newLabel(w.b))
   const was = w.live
   const unset = w.unset
   w.loops.push(l)
@@ -1149,7 +1268,7 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const at = local(w.b, I32)
   const count = local(w.b, I32)
   const c = local(w.b, I32)
-  const l = loopOf(w, n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(w, node, n.fiLabel, newLabel(w.b))
   const again = newLabel(w.b)
   const unset = w.unset
   assign(w.b, at, imm(I32, 0))
@@ -1204,7 +1323,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const at = local(w.b, I32)
   const mark = local(w.b, I64)
   const turns = if set && n.fiVar2 != "" { local(w.b, I32) } else { -1 }
-  const l = loopOf(w, n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(w, node, n.fiLabel, newLabel(w.b))
   const again = newLabel(w.b)
   const unset = w.unset
   w.loops.push(l)

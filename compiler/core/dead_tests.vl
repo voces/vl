@@ -13,14 +13,22 @@ import {
   nodeAt,
 } from "../ast"
 import { FindingQ } from "./asked"
+import { FITS, mayFit, tests } from "./fits"
 import { split } from "./joins"
-import { literalBase, shapeOf, showType, writtenMembers } from "./shapes"
+import {
+  literalBase,
+  shapeOf,
+  showType,
+  structure,
+  writtenMembers,
+} from "./shapes"
 import { NEVER, NULL, Split, Types, UNKNOWN, typeAt as typeNode } from "./table"
+import { slotType } from "./types"
 import { placeText } from "./words"
 import { Walk, bare, finds } from "./values"
 
 // Whether type `t` has a part that nothing is known of, as where a caller chooses it.
-function isOpen(ts: Types, t: i32): boolean {
+export function isOpen(ts: Types, t: i32): boolean {
   return t >= 0
     && (shapeOf(ts, t) == UNKNOWN
     || typeNode(ts, t).kids.some((k) => isOpen(ts, k)))
@@ -44,7 +52,7 @@ export function answersEqual(
 }
 
 // What to find in `is` test `n` at `node`, of a value of type `ty` whose place has type `at`. It tests
-// for type `x`, and `s` is what it leaves.
+// for type `x`, and `s` is what it leaves. `given` says that a caller chose the type.
 export function findsTest(
   w: Walk,
   n: IsExpr,
@@ -53,6 +61,7 @@ export function findsTest(
   at: i32,
   x: i32,
   s: Split,
+  given: boolean,
 ) {
   if isOpen(w.ts, ty) || isOpen(w.ts, x) { return }
   const never = s.yes == NEVER
@@ -60,6 +69,10 @@ export function findsTest(
   if never || s.no == NEVER { answers(w, node, !never, n.isObj, ty) }
   note(w, node, never, "never is", ty, node, n.isVariant)
   findsTwin(w, node, n.isVariant, at)
+  if s.yes != NEVER {
+    findsContained(w, node, x, at)
+    if !given { findsCollapsed(w, n, node, x, at) }
+  }
 }
 
 // Notes what is known of a comparison with `null` at `node`, whose other side, at `of`, has type `ty`.
@@ -77,7 +90,7 @@ function note(
   of: i32,
   name: string,
 ) {
-  finds(w, node, holds, { q, on, of, name, narrowed: false, nul: -1 })
+  finds(w, node, holds, { q, on, of, name, narrowed: false, nul: -1, count: 0 })
 }
 
 // Notes that a test for type `name` at `node` also holds for another record type of `t`, the type of the
@@ -91,6 +104,44 @@ export function findsTwin(w: Walk, node: i32, name: string, t: i32) {
   const twin = all.find((m) => m != own && shapeOf(w.ts, m) == shape)
   if twin == null { return }
   note(w, node, true, "cannot tell", twin, node, name)
+}
+
+// Notes that a test at `node` for `x` looks at the value: it passes for one record type, all of whose values are
+// also of another record type of `t`.
+function findsContained(w: Walk, node: i32, x: i32, t: i32) {
+  const all = writtenMembers(w.ts, t)
+    .map((m) => slotType(w.ts, m))
+    .filter((m) => shapeOf(w.ts, m) != NULL)
+  const asked = writtenMembers(w.ts, x).filter(
+    (k) => all.some((m) => mayFit(w.ts, m, k)),
+  )
+  if asked.length != 1 || all.length < 2 || !isRecordType(w.ts, asked[0]) {
+    return
+  }
+  const k = asked[0]
+  const wide = all.find(
+    (m) => isRecordType(w.ts, m) && tests(w.ts, k, m) == FITS && tests(w.ts, m, k) != FITS,
+  )
+  if wide != null {
+    note(w, node, true, "contained", wide, node, showType(w.ts, k))
+  }
+}
+
+function isRecordType(ts: Types, t: i32): boolean {
+  return typeNode(ts, structure(ts, t)).form == "record"
+}
+
+// Notes that literal `x`, which test `n` at `node` names, is written as a member of `t` beside the type of
+// all such literals.
+function findsCollapsed(w: Walk, n: IsExpr, node: i32, x: i32, t: i32) {
+  const all = writtenMembers(w.ts, t).map((m) => shapeOf(w.ts, m))
+  const own = shapeOf(w.ts, x)
+  const base = literalBase(w.ts, own)
+  if base == own || !all.includes(own) || !all.includes(base) { return }
+  if !(nodeAt(bare(n.isObj)) is Ident) || showType(w.ts, own) != n.isVariant {
+    return
+  }
+  note(w, node, true, "collapsed", base, n.isObj, n.isVariant)
 }
 
 // Notes whether `op` at `node` compares values of types `l` and `r` that have none in common there.
@@ -111,7 +162,15 @@ export function findsApart(
     w,
     node,
     holds,
-    { q: "never equal", on: l, of: node, name, narrowed: op == "!=", nul: -1 },
+    {
+      q: "never equal",
+      on: l,
+      of: node,
+      name,
+      narrowed: op == "!=",
+      nul: -1,
+      count: 0,
+    },
   )
 }
 
@@ -134,7 +193,15 @@ function arm(w: Walk, at: i32, by: i32, isElse: boolean) {
     w,
     at,
     true,
-    { q: "never runs", on: a.ty, of: a.of, name: why, narrowed: isElse, nul: -1 },
+    {
+      q: "never runs",
+      on: a.ty,
+      of: a.of,
+      name: why,
+      narrowed: isElse,
+      nul: -1,
+      count: 0,
+    },
   )
 }
 
@@ -181,7 +248,7 @@ export function findsPattern(
     w,
     p,
     !takes,
-    { q, on: from, of: p, name: label, narrowed: lone, nul: -1 },
+    { q, on: from, of: p, name: label, narrowed: lone, nul: -1, count: 0 },
   )
   // Two walks for which it takes nothing for two reasons agree on neither.
   const reasons: FindingQ[] = ["covered", "never matches"]

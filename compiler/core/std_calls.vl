@@ -3,12 +3,24 @@
 import { Opnd } from "../ir"
 import { call, let_, uses } from "./code"
 import { Instance, instanceOf, noteAsk } from "./record"
-import { shapeOf } from "./shapes"
+import { isBox, isNew, shapeOf } from "./shapes"
 import { settle } from "./solve"
+import { holdsRendered } from "./overloads"
 import { rendered, wholeHole } from "./strings"
 import { F32, F64, I32, I64, STR } from "./table"
+import { asPlain } from "./tests"
 import { answerOf } from "./tops"
-import { Value, Walk, event, noValue, operand, plain, unbuilt } from "./values"
+import { eachWay } from "./unions"
+import {
+  Value,
+  Walk,
+  event,
+  mayBeNull,
+  noValue,
+  operand,
+  plain,
+  unbuilt,
+} from "./values"
 
 // The function that writes a whole number into a string being joined, which the lowering calls.
 export const INTO_TEXT = "std:fmt#toStringI64Into("
@@ -43,9 +55,33 @@ function stdFunction(
   return i
 }
 
-// The text of `v` in a string's hole.
-export function hole(w: Walk, v: Value, node: i32): Value {
+// The text of `of` in a string's hole: what `render` makes of it, where its type has a `toString` of its own.
+export function hole(
+  w: Walk,
+  of: Value,
+  node: i32,
+  render: (v: Value) => Value | null,
+): Value {
+  const own = render(of)
+  if own != null { return own }
+  if holdsRendered(w, of.ty) {
+    return unbuilt(
+      w,
+      node,
+      "a union with one of its own `toString` in a string",
+    )
+  }
+  const v = if isNew(w.ts, of.ty) { of } else { asPlain(w, of) }
   const t = shapeOf(w.ts, v.ty)
+  if isBox(w.ts, t) && !mayBeNull(w.ts, t) {
+    const texts = eachWay(
+      w,
+      plain(v.ty, operand(w, v, node)),
+      STR,
+      (x) => operand(w, hole(w, x, node, render), node),
+    )
+    return plain(STR, texts)
+  }
   const whole = t == I32 || t == I64
   if !whole && t != F32 && t != F64 { return rendered(w, v, node) }
   const name = if whole { "toStringI64Into" } else if t == F32 { "renderF32" } else { "renderF64" }
