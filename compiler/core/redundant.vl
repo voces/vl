@@ -1,0 +1,219 @@
+// The hint that a binding's annotation says what its value and its uses say without it (diagnostics.md
+// D3.3): the body is walked once more without its annotations, and an annotation is redundant where
+// the binding has the same type then.
+
+import {
+  ArrayLit,
+  Call,
+  Ident,
+  LetDecl,
+  ObjLit,
+  StrLit,
+  annTsWrittenOf,
+  declExported,
+  nodeAt,
+  tsTypeofOps,
+  tsWritesParamNames,
+} from "../ast"
+import { aloneType } from "./consts"
+import { plainly } from "./costs"
+import { isKnown, ownOf } from "./fits"
+import { functionOf } from "./known_funcs"
+import { given } from "./opens"
+import { openIn, unknownAt, walkedAt } from "./place"
+import { Instance, asideOf, newInstance } from "./record"
+import { namesKey, shapeOf } from "./shapes"
+import { settle } from "./solve"
+import { funcOf, slotType } from "./types"
+import {
+  Binding,
+  Run,
+  Value,
+  Walk,
+  bare,
+  finds,
+  holderOf,
+  isGone,
+  newWalk,
+} from "./values"
+
+// How often a body is walked again: with every annotation dropped, and after a mistake with those alone whose
+// binding kept its type.
+const TURNS = 3
+
+// Notes that `n` at `node` is written at type `written`, where its annotation may be told redundant.
+export function findsWritten(w: Walk, n: LetDecl, node: i32, written: i32) {
+  if written < 0 || isGone(written) || declExported(node) { return }
+  // A literal keeps its own type in a `const`.
+  if n.letKw == "const" && nodeAt(bare(n.letInit)) is StrLit { return }
+  const ops: i32[] = []
+  tsTypeofOps(annTsWrittenOf(n.letType), ops)
+  if ops.length > 0 || tsWritesParamNames(annTsWrittenOf(n.letType), 0) {
+    return
+  }
+  // The name of a record type is no part of a record written out.
+  if nodeAt(bare(n.letInit)) is ObjLit && namesKey(w.ts, written) != "" {
+    return
+  }
+  finds(w, node, true, plainly("written", written, node, n.letName))
+}
+
+// Notes that variable `b` gives a parameter with no written type, which `v` reads, its type.
+export function findsGiver(w: Walk, b: Binding, v: Value) {
+  if v.read == null || v.read.from < 0 { return }
+  const n = if b.node < 0 { null } else { nodeAt(b.node) }
+  if n is LetDecl {
+    finds(w, b.node, false, plainly("redundant-type", b.ty, b.node, n.letName))
+  }
+}
+
+// Whether this walk leaves out the annotation of the binding at `node`.
+export function isDropped(w: Walk, node: i32): boolean {
+  const p = w.run.plain
+  return p != null && p.of === w.i && p.drops.has(node)
+}
+
+// Whether something besides value `v` may have given the binding at `node` its type: a use of the parameter
+// with no written type, or of the shared variable, that it reads, or a use of what is made here. An empty
+// list, map or set has its type of its uses.
+function isLent(w: Walk, node: i32, v: Value): boolean {
+  const r = v.read
+  if r != null && (r.from >= 0 || !r.written && isRaised(w, r.node)) {
+    return true
+  }
+  const m = v.made
+  return !startsEmpty(node)
+    && (isRaised(w, node) || m != null && m.at.some((k) => isRaised(w, k)))
+}
+
+function isRaised(w: Walk, node: i32): boolean {
+  return holderOf(w, node).raised.has(node)
+}
+
+// Whether the `let` at `node` begins with `[]`, `Map()` or `Set()`.
+function startsEmpty(node: i32): boolean {
+  const d = nodeAt(node)
+  const v = if d is LetDecl && d.letInit >= 0 { nodeAt(bare(d.letInit)) } else { null }
+  if v is ArrayLit { return v.arrElems.length == 0 }
+  if !(v is Call) || v.callFn < 0 || v.callArgs.length > 0 { return false }
+  const f = nodeAt(v.callFn)
+  return f is Ident && (f.identName == "Map" || f.identName == "Set")
+}
+
+// `gotAlone` for a variable that functions share. Uses that this walk doesn't see may give an empty one its
+// type.
+export function gotShared(w: Walk, node: i32, v: Value) {
+  if !startsEmpty(node) { gotAlone(w, node, v, v.ty) }
+}
+
+// Notes the type `ty` that the binding at `node`, of value `v`, has without its annotation.
+export function gotAlone(w: Walk, node: i32, v: Value, ty: i32) {
+  const p = w.run.plain
+  if p == null || p.of !== w.i || isLent(w, node, v) { return }
+  const tree = v.tree
+  p.got[node] = if tree != null && ty == v.ty { aloneType(tree) } else { slotType(w.ts, given(w.opens, ty)) }
+}
+
+// Settles which annotations noted in the walk of `i` are redundant, for the module that the program starts
+// with: nobody is told of those in another. `known` has the answers for the
+// functions whose types a caller chooses, which are walked with nothing known of those.
+export function judgeWritten(
+  run: Run,
+  i: Instance,
+  known: Map<i32, Map<i32, boolean>>,
+) {
+  if !i.said.some((s) => s.what.q == "written") { return }
+  const open = openIn(i)
+  const had = if open.length == 0 { null } else { known[i.decl] }
+  const kept = had
+    ?? keptIn(
+    run,
+    if open.length == 0 { i } else { unknownAt(run, i, open) },
+  )
+  if open.length > 0 { known[i.decl] = kept }
+  for s, k in i.said {
+    if s.what.q != "written" { continue }
+    const f = s.what
+    i.said[k] = {
+      node: s.node,
+      what: plainly("redundant-type", f.on, f.of, f.name),
+      holds: kept.has(s.node),
+    }
+  }
+}
+
+// The bindings of `i` that keep their types without their annotations.
+function keptIn(run: Run, i: Instance): Map<i32, boolean> {
+  const at: Map<i32, i32> = Map()
+  for s in i.said {
+    if s.what.q == "written" { at[s.node] = s.what.on }
+  }
+  let drops: Map<i32, boolean> = Map()
+  for node in at.keys() { drops[node] = true }
+  for turn in 0 until TURNS {
+    if drops.length == 0 { return drops }
+    const of = againOf(i, turn)
+    const got: Map<i32, i32> = Map()
+    run.plain = { of, drops, got }
+    settle(run.solve, of, null, run.walk)
+    run.plain = null
+    const same: Map<i32, boolean> = Map()
+    for node in drops.keys() {
+      const t = calledAs(run, i, got[node] ?? -1)
+      if t >= 0 && !isGone(t) && isSaid(run, t, at[node] ?? -1) {
+        same[node] = true
+      }
+    }
+    if of.faults.length <= i.faults.length { return same }
+    if same.length == drops.length { return Map() }
+    drops = same
+  }
+  return Map()
+}
+
+// Whether type `t` is `written`, by the same names.
+function isSaid(run: Run, t: i32, written: i32): boolean {
+  return shapeOf(run.ts, t) == shapeOf(run.ts, written)
+    && namesKey(run.ts, t) == namesKey(run.ts, written)
+}
+
+// Type `t`, got in `i`, or the type of a function that it names, where that takes one type alone.
+function calledAs(run: Run, i: Instance, t: i32): i32 {
+  if t < 0 || !isKnown(run.ts, ownOf(run.ts, t)) { return t }
+  const a = functionOf(newWalk(run, asideOf(i.home)), t)
+  const s = if a == null { null } else { a.sig }
+  if a == null || s == null || s.holes != null || s.rest { return -1 }
+  if s.params.some((p) => p < 0) || s.defaults.some((d) => d >= 0) { return -1 }
+  let result = s.result
+  if result < 0 {
+    if a.within != null || a.around.length > 0 || a.name.includes("/") {
+      return -1
+    }
+    result = walkedAt(run, a.home, a.node, a.name, s.params, []).result
+  }
+  return if isGone(result) { -1 } else { funcOf(run.ts, s.params, s.params.map((_p) => false), slotType(run.ts, result)) }
+}
+
+// `i`, still to be walked, under a name that no call asks for.
+function againOf(i: Instance, turn: i32): Instance {
+  const of = newInstance(
+    i.key
+      + "~"
+      + (if turn == 0 { "" } else if turn == 1 { "~" } else { "~~" }),
+    i.home,
+    i.decl,
+    i.params,
+    if i.open { -1 } else { i.result },
+  )
+  of.name = i.name
+  of.around = i.around
+  of.reach = i.reach
+  of.stands = i.stands
+  of.args = i.args
+  of.types = i.types
+  of.bound = i.bound
+  of.asked = i.asked
+  of.small = i.small
+  of.order = i.order
+  return of
+}
