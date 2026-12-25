@@ -16,7 +16,8 @@
 //   --whole           compile the whole compiler too, which takes minutes
 //   --check           exit 1 when a program of right.txt isn't right, or one that known.txt
 //                     doesn't name is wrong, accepted, invalid, crashing or endless, or when
-//                     `vl check` refuses a program that is right
+//                     `vl check` refuses a program that is right, or the editor's answers
+//                     (tests/node/lsp_core.ts) are wrong
 //   --if-touched      with --check: do nothing when the branch changes nothing the new core uses
 //   --accept          write right.txt again from this run
 //   --only P          the programs whose name starts with P
@@ -204,9 +205,22 @@ function touched(): boolean {
   const base = spawn("git", ["merge-base", "HEAD", "origin/master"])
   if base.code != 0 { return true }
   const files = shell(
-    "{ git diff --name-only \{trim(base.out)}; git ls-files --others --exclude-standard; } | grep -E '^(compiler|std|scripts/vl-host)/|^scripts/(both-cores|lib/core-grade)' | grep -vE '^compiler/(check|elab|fnrep|inst|mono|typecheck)' | head -1",
+    "{ git diff --name-only \{trim(base.out)}; git ls-files --others --exclude-standard; } | grep -E '^(compiler|std|scripts/vl-host|lsp/src)/|^scripts/(both-cores|lib/core-grade)|^tests/node/lsp_core' | grep -vE '^compiler/(check|elab|fnrep|inst|mono|typecheck)' | head -1",
   )
   return files != ""
+}
+
+// What fails of the editor's questions to the core of compiler `wasm`.
+function editorFails(wasm: string): string[] {
+  const r = spawn(
+    "sh",
+    [
+      "-c",
+      "VL_TOOLING_COMPILER=\{wasm} node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test --test-reporter=tap tests/node/lsp_core.ts 2>&1",
+    ],
+  )
+  if r.code == 0 { return [] }
+  return ["tests/node/lsp_core.ts fails:\n\{r.out}"]
 }
 
 const ALL = "every file"
@@ -853,7 +867,12 @@ function main(argv: string[]) {
     if now > held {
       print("\{now - held} programs are newly right: `--accept` holds them")
     }
-    const bad = [...broken(rows), ...other, ...refusedByCheck(rows, wasm)]
+    const bad = [
+      ...broken(rows),
+      ...other,
+      ...refusedByCheck(rows, wasm),
+      ...editorFails(wasm),
+    ]
     for b in bad { print(b) }
     if bad.length > 0 {
       print("\{bad.length} programs break the rule; `--why NAME` shows one")

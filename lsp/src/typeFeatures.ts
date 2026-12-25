@@ -810,7 +810,12 @@ export const importInsertionEdit = (
     return { range: { start: last.end, end: last.end }, newText: "\n" + stmt };
   }
   const at = { line: last === undefined ? 0 : last.end.line + 1, character: 0 };
-  const below = (source.split("\n")[at.line] ?? "").trim();
+  const eol = (from: number): number => {
+    const i = source.indexOf("\n", from);
+    return i < 0 ? source.length : i;
+  };
+  const from = last === undefined ? 0 : eol(last.to) + 1;
+  const below = source.slice(from, eol(from)).trim();
   const blank = below !== "" && !/^(import\b|export\s*\{)/.test(below);
   return { range: { start: at, end: at }, newText: stmt + (blank ? "\n\n" : "\n") };
 };

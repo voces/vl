@@ -331,7 +331,9 @@ const importsMoved = (uris: string[], typed: boolean): void => {
 
 documents.onDidChangeContent(({ document: { uri } }) => {
   connection.console.log(`[Server(${process.pid}) ${workspaceFolder}] Document changed: ${uri}`);
-  checks.schedule(uri);
+  // The new core answers a key without a check, so one that takes long waits for as long a pause.
+  const took = wasmChecker?.asksCore() ? checkedByUri.get(uri)?.took ?? 0 : 0;
+  checks.schedule(uri, Math.min(CHECK_DEBOUNCE_MS + took, 1000));
   importsMoved([uri], true);
 });
 
@@ -826,7 +828,7 @@ connection.onInitialize((params) => {
       positionEncoding: "utf-16",
       textDocumentSync: {
         openClose: true,
-        change: TextDocumentSyncKind.Full,
+        change: TextDocumentSyncKind.Incremental,
         // Enable save notifications so the server can trigger the
         // project-wide unused-export workspace pass on document save.
         save: true,
