@@ -2,7 +2,7 @@
 
 import { every } from "std:array"
 import { eitherMade, metMade } from "./made"
-import { NO, knownAs, mayFit, stands } from "./fits"
+import { NO, functionsIn, knownAs, mayFit, ownOf, stands } from "./fits"
 import {
   ArrayLit,
   AsExpr,
@@ -101,6 +101,7 @@ import {
   held,
   holderOf,
   isBool,
+  isFunction,
   isGone,
   isNum,
   isTemp,
@@ -158,7 +159,7 @@ import {
 } from "./nulls"
 import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
-import { functionValue } from "./closures"
+import { areOneEach, functionValue } from "./closures"
 import { calledLocal, lambdaHere } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { callOf } from "./calls"
@@ -283,7 +284,8 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     }
   }
   const known = knownAs(w.ts, b.ty)
-  if varies(w.ts, known) { rise(w, b, placed(w, v, known)) }
+  if functionsIn(w.ts, b.ty).length > 0 { rise(w, b, ownOf(w.ts, v.ty)) }
+  else if varies(w.ts, known) { rise(w, b, placed(w, v, known)) }
   if b.width >= 0 && !canChange(w, h) && b.ty == I32 && v.ty == I64 {
     fault(w, node, { q: "closed", to: b.ty, from: v.ty, name: "" })
   } else if h.raised[b.width] == null || h.raised[b.width] == b.ty {
@@ -503,7 +505,11 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     const both = [l, r].every(
       (v) => listNode(w, v.ty) != null || recordNode(w, v.ty) != null || isKeyed(w, v.ty),
     )
-    if both { return identity(w, op, l, r, node) }
+    const functions = isFunction(w.ts, l.ty) && isFunction(w.ts, r.ty)
+    if functions && !areOneEach(w, l.ty) && !areOneEach(w, r.ty) {
+      return unbuilt(w, node, "`===` of functions made inside another")
+    }
+    if both || functions { return identity(w, op, l, r, node) }
     w.faults.push(
       {
         asked: { q: "identity", on: l.ty, name: op },
@@ -806,7 +812,7 @@ function ordering(
   return plain(BOOL, let_(w.b, BOOL, { poOp: p, poArgs: [a, b] }))
 }
 
-// Whether `l` and `r`, lists or records, are one object (E3.4). A `readonly` view is its list.
+// Whether `l` and `r`, lists, records or functions, are one object (E3.4). A `readonly` view is its list.
 function identity(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
   // Two places may know one object as one type and each say another thing of what it is.
   if !mayMeet(w, l.ty, r.ty)
@@ -827,6 +833,7 @@ function identity(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
 
 // Whether one object can be both an `a` and a `b`.
 function mayMeet(w: Walk, a: i32, b: i32): boolean {
+  if isFunction(w.ts, a) && isFunction(w.ts, b) { return true }
   const x = listNode(w, a)
   const y = listNode(w, b)
   if x != null && y != null {
@@ -1142,6 +1149,46 @@ function armWith(w: Walk, node: i32, give: () => Value): Arm {
   }
   w.live = live
   return arm
+}
+
+// What `a` gives where `test` holds, and `b` where it doesn't: nothing where one of them gives nothing, and
+// a number at the type that both reach. `seeded` says that the first use of the function called says whether
+// its calls give something (T9.15).
+export function choose(
+  w: Walk,
+  test: Opnd,
+  a: () => Value,
+  b: () => Value,
+  seeded: boolean,
+  node: i32,
+): Value {
+  const outer = w.b.at
+  const unset = w.unset
+  const x = armWith(w, node, a)
+  w.unset = unset
+  const y = armWith(w, node, b)
+  const none = x.value.ty == VOID && x.live || y.value.ty == VOID && y.live
+  if none && (x.value.ty != y.value.ty) && x.live && y.live && seeded {
+    return unbuilt(
+      w,
+      node,
+      "a variable of functions of which only some give a value",
+    )
+  }
+  if isNum(x.value.ty)
+    && isNum(y.value.ty)
+    && x.value.ty != y.value.ty
+    && x.live
+    && y.live {
+    return unbuilt(w, node, "a call that gives numbers of several types")
+  }
+  if none {
+    w.b.at = outer
+    w.live = w.live && (x.live || y.live)
+    stmt(w.b, sIf(test, x.body, y.body, -1, false))
+    return plain(VOID, ovOf(-1))
+  }
+  return choice(w, test, x, y, node, meeting(w, x.value, y.value), outer)
 }
 
 // `at == null` or `at != null`, for a read that may find nothing.
