@@ -78,9 +78,6 @@ empty list ([containers](containers.md)), and the uses of the result give it a t
 of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `grows` refuses a function
 that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
 
-**Strings in loops.** A string that a loop indexes and does not write is read through a slice made
-before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
-
 **What std is written with.** `floor.vl:floorCall` builds the calls of `vl:intrinsics` that work on lists,
 strings and traps; `numbers.vl:numberOp` builds those on numbers from today's table of them. A name in
 neither is undeclared. A cast that can fail (`casts.vl:checked`) takes the nearest value that its
