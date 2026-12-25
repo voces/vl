@@ -124,7 +124,7 @@ import {
 } from "./values"
 import { asPlain } from "./tests"
 import { eachWay } from "./unions"
-import { bump, bumpCall, handedKnown, mayWrite } from "./nulls"
+import { bump, bumpCall, handedKnown, hasParts, mayWrite } from "./nulls"
 import { elementOf } from "./joins"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
@@ -406,12 +406,13 @@ export function callTo(
   from: Value | null,
   want: i32,
 ): Value {
-  const ended: Ended = { names: null, unread: false }
+  const ended: Ended = { names: null, unread: false, handed: [] }
   const v = ran(w, a, n, first, firstAt, node, from, want, ended)
   bumpCall(w, ended.names, ended.unread)
-  // A method that is read later may write the elements of the list that it is called on.
-  if ended.unread && first != null && listNode(w, first.ty) != null {
-    mayWrite(w, elementOf(w.ts, first.ty))
+  // A function that is read later may write the parts of whatever it is handed.
+  for t in ended.handed {
+    if listNode(w, t) != null { mayWrite(w, elementOf(w.ts, t)) }
+    else if hasParts(w, t) { mayWrite(w, -1) }
   }
   return v
 }
@@ -583,7 +584,7 @@ export function callValue(
     -1,
     f,
     -1,
-    { names: null, unread: false },
+    { names: null, unread: false, handed: [] },
   )
   bump(w, "()")
   return v
@@ -593,7 +594,7 @@ export function callValue(
 type Given = { nodes: i32[], vs: Value[], marks: i32[] }
 
 // What a call writes: the names of its function (`Instance.ends`), or null where nothing says.
-type Ended = { names: string[] | null, unread: boolean }
+type Ended = { names: string[] | null, unread: boolean, handed: i32[] }
 
 // Whether a call of `i` reads what its walk finds.
 export function isRead(opens: Opens, i: Instance): boolean {
@@ -772,7 +773,12 @@ function run(
   noteRises(w)
   w.calls.push({ node, key: i.key, args: nodes })
   event(w, "call", i.key, node)
-  if walked { ended.names = i.ends } else { ended.unread = true }
+  if walked {
+    ended.names = i.ends
+  } else {
+    ended.unread = true
+    ended.handed = types
+  }
   if told != null && callee >= 0 { told.calls[callee] = i.key }
   const r = call(
     w.b,
