@@ -14,7 +14,7 @@ import {
   StrLit,
   nodeAt,
 } from "../ast"
-import { OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
+import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join } from "./joins"
 import { ConstWhy, Tree, aloneType, constAt } from "./consts"
 import {
@@ -57,6 +57,7 @@ import {
   I32,
   I64,
   NEVER,
+  NOTHING,
   NULL,
   STR,
   Types,
@@ -72,7 +73,6 @@ import { nodeLastTok } from "../fmt_util"
 import { Made, madeAt } from "./made"
 import {
   functionsIn,
-  hides,
   holdsFunc,
   holdsUnsaid,
   isKnown,
@@ -84,6 +84,11 @@ import {
 } from "./fits"
 import { Opens, given, isOpen, meetOpens } from "./opens"
 import {
+  isBox,
+  isNumbered,
+  isSeveral,
+  layoutsIn,
+  literalBase,
   membersOf,
   rootOf,
   same,
@@ -150,6 +155,10 @@ export type Value = {
   open: i32,
   // For a read that the code around it asked for, and that may find nothing: what it finds, or null.
   maybe: Maybe | null,
+  // The choice at whose place it is held already, as a node, or -1.
+  joint: i32,
+  // Whether it is chosen from constants, and holds the bits of a radix one that spells another number.
+  bits: boolean,
 }
 
 // Whether a read found something, and what writes the code that gives it where it did.
@@ -250,8 +259,12 @@ export type Walk = {
   cellWrites: {[i32]: i32},
   // The last `push` of a value on a list, as a node.
   pushed: i32,
+  // The `match`es being walked over a value that no name has, each with the variable that holds it.
+  matched: { node: i32, b: Binding }[],
   // How many elements the empty list written at a node is made with room for.
   room: Map<i32, i32>,
+  // The choices being walked that are made before the place of the value has a say, as nodes.
+  nested: i32[],
   // The value of each expression that is evaluated already, for a call that takes its node.
   ready: Map<i32, Value>,
 }
@@ -291,6 +304,9 @@ export type Run = {
   hears: Listener | null,
   // The type of a value that is one of two, where its place asks for none.
   meet: (w: Walk, a: Value, b: Value) => i32,
+  // An operand of one type as a place of another holds it, and a literal in a place of a type, or null.
+  restored: (w: Walk, o: Opnd, from: i32, to: i32) => Opnd,
+  literalInto: (w: Walk, v: Value, to: i32, node: i32) => Opnd | null,
   // The build whose walks this one may take, and the modules that have a walked instance.
   before: Before | null,
   // The code of the functions of that build and this.
@@ -336,6 +352,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     asks: -1,
     full: [],
     known: [],
+    matched: [],
     tested: Map(),
     tick: 0,
     ended: Map(),
@@ -345,6 +362,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     cellWrites: Map(),
     pushed: -1,
     room: Map(),
+    nested: [],
     ready: Map(),
     opens: {
       ts: run.ts,
@@ -385,13 +403,15 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     made: b.made,
     open: b.open,
     maybe: null,
+    joint: -1,
+    bits: false,
   }
 }
 
 // Stores `o` in variable `b` that functions share, and gives what it holds then where that is `used`.
 export function storeShared(w: Walk, b: Binding, o: Opnd, used: boolean): Opnd {
   // A slot for records of several layouts takes one of them by way of a variable.
-  const from = if used || typeAt(w.ts, b.ty).form == "held" { stageAt(w.b, b.ty, o, w.b.at.length) } else { o }
+  const from = if used || typeAt(w.ts, b.ty).form == "held" || isBox(w.ts, b.ty) { stageAt(w.b, b.ty, o, w.b.at.length) } else { o }
   writeGlobal(w.b, b.cell, b.ty, from)
   return from
 }
@@ -442,6 +462,8 @@ export function ownType(tree: Tree | null, ty: i32): i32 {
 
 const NO_OPERAND: Opnd = ovOf(-1)
 
+const MORE_FIELDS = "a value with more fields than its place says"
+
 export function fault(w: Walk, node: i32, asked: Asked) {
   w.faults.push(faultAt(node, asked))
 }
@@ -488,6 +510,8 @@ export function plain(ty: i32, op: Opnd): Value {
     made: null,
     open: -1,
     maybe: null,
+    joint: -1,
+    bits: false,
   }
 }
 
@@ -505,6 +529,8 @@ export function constant(t: Tree): Value {
     made: null,
     open: -1,
     maybe: null,
+    joint: -1,
+    bits: false,
   }
 }
 
@@ -519,6 +545,27 @@ export function badConstant(
   if why == "none" { return false }
   fault(w, node, { q: why, on: ty, name: text })
   return true
+}
+
+// The same for the members of `t` other than null.
+export function numberIn(ts: Types, t: i32): i32 {
+  return numberOf(ts, if mayBeNull(ts, t) { split(ts, t, NULL).no } else { t })
+}
+
+// The number type that every value of type `t` has, or -1.
+export function numberOf(ts: Types, t: i32): i32 {
+  let all = -1
+  for m in membersOf(ts, t) {
+    const n = literalBase(ts, shapeOf(ts, m))
+    if !isNum(n) || all >= 0 && all != n { return -1 }
+    all = n
+  }
+  return all
+}
+
+function numberFrom(ts: Types, t: i32): i32 {
+  const n = numberOf(ts, t)
+  return if n < 0 { shapeOf(ts, t) } else { n }
 }
 
 // The operand of tree `t` at number type `ty`.
@@ -640,12 +687,14 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     made: v.made,
     open: v.open,
     maybe: v.maybe,
+    joint: v.joint,
+    bits: v.bits,
   }
 }
 
 // What `build` gives, its statements where the code of `v` ends: a stack holds the operands in
 // the order they are taken in.
-export function atEnd(w: Walk, v: Value, build: () => Opnd): Opnd {
+export function atEnd<T>(w: Walk, v: Value, build: () => T): T {
   const from = w.b.at.length
   const o = build()
   const added = w.b.at.slice(from, w.b.at.length)
@@ -664,7 +713,7 @@ export function numberAt(w: Walk, v: Value, ty: i32, node: i32): Opnd {
   return atEnd(
     w,
     v,
-    () => if v.tree != null { constOperand(w, v.tree, ty, node) } else { convert(w, v.op, shapeOf(w.ts, v.ty), ty) },
+    () => if v.tree != null { constOperand(w, v.tree, ty, node) } else { convert(w, v.op, numberFrom(w.ts, v.ty), ty) },
   )
 }
 
@@ -839,6 +888,9 @@ export function delivered(
   if v.tree == null && isLiteralAt(v, node) && rootOf(w.ts, to) == v.ty {
     return v.op
   }
+  const written = v.tree != null || v.op is OStr || v.op is OImm
+  const lit = if written && isSeveral(w.ts, to) { atEnd(w, v, () => w.run.literalInto(w, v, to, node)) } else { null }
+  if lit != null { return lit }
   const seen = typeAt(w.ts, to)
   if seen.form == "seen" && isKnown(w.ts, seen.kids[0]) {
     if !same(w.ts, ownOf(w.ts, v.ty), seen.kids[0]) {
@@ -871,27 +923,31 @@ export function delivered(
     fault(w, node, { q: "expected", to: to, from: from, name: "" })
     return v.op
   }
+  if holdsFunc(w.ts, to)
+    && holdsFunc(w.ts, from)
+    && !same(w.ts, ownOf(w.ts, from), to)
+    && !(isFunction(w.ts, to) && isOneOf(w.ts, from, to))
+    && !functionsGo(w, from, to, node) {
+    return v.op
+  }
+  if isBox(w.ts, to) || isBox(w.ts, from) {
+    if !slot && !isAt(w.ts, d.at, to) {
+      if !isHeld(w.ts, to) {
+        fault(w, node, { q: "unbuilt", name: MORE_FIELDS })
+        return v.op
+      }
+      putInto(w.ts, w.puts, v.ty, slotType(w.ts, to), node)
+    }
+    return into(w, v, from, if slot { heldAt(w.ts, to) } else { to }, node)
+  }
   const nullable = mayBeNull(w.ts, to)
+  if v.tree == null {
+    const n = numberIn(w.ts, from)
+    if n >= 0 && n != numberIn(w.ts, d.at) { return into(w, v, from, to, node) }
+  }
   if d.how == "convert" || v.tree != null && nullable {
     const at = if nullable { d.at } else { to }
     return heldAs(w, numberAt(w, v, at, node), at, to)
-  }
-  if holdsFunc(w.ts, to)
-    && holdsFunc(w.ts, from)
-    && !same(w.ts, ownOf(w.ts, from), to) {
-    if isFunction(w.ts, to) && isOneOf(w.ts, from, to) {
-      return operand(w, v, node)
-    }
-    if kindOf(w.ts, to).form != "func" {
-      unbuilt(
-        w,
-        node,
-        "a value whose functions are of other types than its place says",
-      )
-      return v.op
-    }
-    w.run.stood(w, from, to, node, false)
-    return operand(w, v, node)
   }
   if !slot && !isAt(w.ts, d.at, to) {
     const n = typeAt(w.ts, to)
@@ -907,12 +963,11 @@ export function delivered(
       )
       return v.op
     }
-    fault(
-      w,
-      node,
-      { q: "unbuilt", name: "a value with more fields than its place says" },
-    )
-    return v.op
+    if !isHeld(w.ts, to) || mayBeNull(w.ts, v.ty) {
+      fault(w, node, { q: "unbuilt", name: MORE_FIELDS })
+      return v.op
+    }
+    putInto(w.ts, w.puts, v.ty, slotType(w.ts, to), node)
   }
   if mayBeNull(w.ts, v.ty) && nullable && !same(w.ts, v.ty, to) {
     const some_ = split(w.ts, to, NULL).no
@@ -933,27 +988,56 @@ export function delivered(
       return v.op
     }
   }
+  const o = operand(w, v, node)
+  if isEmptyList(w.ts, ownOf(w.ts, v.ty)) && !isEmptyList(w.ts, inner) {
+    fault(
+      w,
+      node,
+      { q: "unbuilt", name: "a list that nothing was put in, at another type" },
+    )
+    return o
+  }
   if nullable
     && v.ty != NULL
     && !mayBeNull(w.ts, v.ty)
     && !same(w.ts, v.ty, inner) {
-    // One of another shape is read in place, unless it is new and its place names all it has.
-    if !same(w.ts, shapeOf(w.ts, v.ty), shapeOf(w.ts, inner))
-      && (v.made == null
-        || deliver(w.ts, v.ty, inner, false).how == "asIs"
-        && !same(w.ts, ownOf(w.ts, v.ty), ownOf(w.ts, inner))
-        && hides(w.ts, inner, v.ty)) {
-      fault(
+    // Two steps, since each changes how it is stored.
+    const some_ = if slot { heldAt(w.ts, inner) } else { inner }
+    const x = joinVar(w.b, some_)
+    assign(w.b, x, o)
+    return heldAs(w, ovOf(x), some_, if slot { heldAt(w.ts, to) } else { to })
+  }
+  return heldAs(w, o, v.ty, to)
+}
+
+// The member of `to` that a value of type `m` goes to: for a function, a function type that it stands at.
+function memberFor(ts: Types, m: i32, to: i32): i32 {
+  if membersOf(ts, to).length < 2 { return to }
+  const isFunction = (t: i32) => ["func", "known"].includes(kindOf(ts, t).form)
+  const at = if isFunction(m) { membersOf(ts, to).find(
+    (t) => isFunction(t) && deliver(ts, m, t, false).how != "refused",
+  ) } else { null }
+  return at ?? deliver(ts, m, to, false).at
+}
+
+// Has each function that a `from` may be stand at the member of `to` that it goes to. False after a fault.
+function functionsGo(w: Walk, from: i32, to: i32, node: i32): boolean {
+  // One value keeps the function that is known beside its type.
+  for m in if isSeveral(w.ts, from) { membersOf(w.ts, from) } else { [from] } {
+    if !holdsFunc(w.ts, m) { continue }
+    const at = memberFor(w.ts, m, to)
+    if same(w.ts, ownOf(w.ts, m), at) { continue }
+    if kindOf(w.ts, at).form != "func" {
+      unbuilt(
         w,
         node,
-        { q: "unbuilt", name: "a value read as another type where null may be" },
+        "a value whose functions are of other types than its place says",
       )
-      return v.op
+      return false
     }
-    // Stored as the type that is there beside null, it goes to that first, by the rules of any place.
-    return heldAs(w, delivered(w, v, inner, node, slot), inner, to)
+    w.run.stood(w, m, at, node, false)
   }
-  return heldAs(w, operand(w, v, node), v.ty, to)
+  return true
 }
 
 // Whether the step from a `from` to a `to`, one of which may be null, would read a record as one
@@ -1015,6 +1099,26 @@ function widerOrNull(
   return { ov: out }
 }
 
+function isEmptyList(ts: Types, t: i32): boolean {
+  const n = typeAt(ts, structure(ts, shapeOf(ts, t)))
+  return n.form == "list" && shapeOf(ts, n.kids[0]) == NOTHING
+}
+
+// The operand of `v`, which is a `from`, as a place of type `to` holds it.
+function into(w: Walk, v: Value, from: i32, to: i32, node: i32): Opnd {
+  return atEnd(w, v, () => {
+    const o = if v.tree == null { v.op } else { constOperand(w, v.tree, v.ty, node) }
+    return w.run.restored(w, o, from, to)
+  })
+}
+
+// Whether each member of `t` that varies is what a slot gives back.
+function isHeld(ts: Types, t: i32): boolean {
+  return membersOf(ts, t).every(
+    (m) => typeAt(ts, m).form == "held" || !varies(ts, m) && !isView(ts, m),
+  )
+}
+
 // Whether a value of type `t` may be null and may be something else.
 export function mayBeNull(ts: Types, t: i32): boolean {
   const ms = shapeMembers(ts, shapeOf(ts, t))
@@ -1025,9 +1129,17 @@ export function mayBeNull(ts: Types, t: i32): boolean {
 // be null is stored another way than what it is when it isn't.
 export function heldAs(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   const ts = w.ts
-  if from == NEVER
-    || same(ts, from, to)
-    || !mayBeNull(ts, to) && !mayBeNull(ts, from) {
+  if from == NEVER { return o }
+  if isBox(ts, from) || isBox(ts, to) { return w.run.restored(w, o, from, to) }
+  if isNumbered(ts, from) != isNumbered(ts, to) {
+    unbuilt(
+      w,
+      w.b.node,
+      "a value in a union that only function types tell apart",
+    )
+    return nothing(w, to).op
+  }
+  if same(ts, from, to) || !mayBeNull(ts, to) && !mayBeNull(ts, from) {
     return o
   }
   if otherOrNull(w, from, to) {
@@ -1052,6 +1164,13 @@ export function heldAs(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
 // Logs that `v` is written to part `name` of a value of type `to`, "" for an element. Where the value
 // is known to be of its own type, no slot has another to break.
 export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
+  // One with no write before this holds what a test finds in it from here.
+  for m in membersOf(w.ts, to) {
+    const own = ownOf(w.ts, m)
+    if own != m && isOpen(w.opens, own) {
+      meets(w, own, knownAs(w.ts, m), "write", node)
+    }
+  }
   for m in membersOf(w.ts, ownOf(w.ts, to)) {
     if typeAt(w.ts, m).form == "held" {
       w.writes.push({ to: slotType(w.ts, m), name, value: v.ty, node })
@@ -1061,16 +1180,29 @@ export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
 
 // Whether a value that is an `at` in its place is stored as a value of type `to` is.
 function isAt(ts: Types, at: i32, to: i32): boolean {
-  if at == to
-    || at == NULL
-    || !varies(ts, to) && !isView(ts, to)
-    || same(ts, at, to) {
-    return true
+  if at == to || at == NULL || same(ts, at, to) { return true }
+  const places = membersOf(ts, to)
+  if places.every((m) => !varies(ts, m) && !isView(ts, m)) { return true }
+  for k in membersOf(ts, at) {
+    // What is known of it beside its own type is not how it is stored.
+    const m = ownOf(ts, k)
+    const all = layoutsIn(ts, to)
+    if !varies(ts, slotType(ts, m))
+      && !isView(ts, m)
+      && layoutsIn(ts, m).every((l) => all.includes(l)) {
+      continue
+    }
+    let held = false
+    for x in places {
+      const n = typeAt(ts, x)
+      held = held
+        || same(ts, k, x)
+        || same(ts, m, x)
+        || n.form == "held" && same(ts, slotType(ts, m), n.kids[0])
+    }
+    if !held { return false }
   }
-  const full = shapeMembers(ts, shapeOf(ts, to)).filter((m) => m != NULL)
-  if full.length == 1 && mayBeNull(ts, to) { return isAt(ts, at, full[0]) }
-  const n = typeAt(ts, to)
-  return n.form == "held" && same(ts, at, n.kids[0])
+  return true
 }
 
 // The type of a place that holds values of types `a` and `b`, which their places know at one type, or
@@ -1086,8 +1218,9 @@ export function oneOf(ts: Types, a: i32, b: i32): i32 {
   }
   const k = knownAs(ts, a)
   if !varies(ts, k) { return if same(ts, a, b) { a } else { NEVER } }
-  if isAt(ts, a, b) { return b }
-  if isAt(ts, b, a) { return a }
+  const goes = (x: i32, to: i32) => deliver(ts, x, to, false).how != "refused" && isAt(ts, x, to)
+  if goes(a, b) { return b }
+  if goes(b, a) { return a }
   return if same(ts, k, knownAs(ts, b)) { heldAt(ts, k) } else { NEVER }
 }
 
@@ -1126,15 +1259,17 @@ export function rise(w: Walk, b: Binding, t: i32) {
 export function placed(w: Walk, v: Value, to: i32): i32 {
   if isKnownAt(w, v.ty, to) { return seenAs(w.ts, ownOf(w.ts, v.ty), to) }
   if v.ty == UNKNOWN || !varies(w.ts, to) { return to }
+  const full = shapeMembers(w.ts, shapeOf(w.ts, to)).filter((m) => m != NULL)
+  if full.length > 1 { return heldAt(w.ts, to) }
   const d = deliver(w.ts, v.ty, to, false)
   if d.how == "refused" || d.at == NEVER { return to }
   if !mayBeNull(w.ts, to) { return d.at }
   // What may be null stays so: the value is one of its members.
-  const full = shapeMembers(w.ts, shapeOf(w.ts, to)).filter((m) => m != NULL)
-  const one = d.at == NULL || full.length == 1 && same(w.ts, d.at, full[0])
-  if one || same(w.ts, d.at, to) { return to }
-  const all = unionOf(w.ts, [d.at, NULL])
-  return if same(w.ts, all, to) { to } else { all }
+  const own = ownOf(w.ts, d.at)
+  if d.at == NULL || same(w.ts, own, full[0]) || same(w.ts, own, to) {
+    return to
+  }
+  return unionOf(w.ts, [d.at, NULL])
 }
 
 // Whether a value of type `from` is a function that its type names, and `to` a function type that it can be
@@ -1179,11 +1314,13 @@ export function replaced(w: Walk, v: Value) {
 
 // `v` where a later operand's code doesn't come between it and the call.
 export function inVariable(w: Walk, v: Value): Value {
-  if v.tree != null || v.ty == VOID || isGone(v.ty) { return v }
+  const same = v.tree != null || v.op is OStr || v.op is OImm
+  if same || v.ty == VOID || isGone(v.ty) { return v }
   const out = joinVar(w.b, v.ty)
   assign(w.b, out, v.op)
   const r = plain(v.ty, ovOf(out))
   r.wide = v.wide
+  r.made = v.made
   return r
 }
 
@@ -1202,7 +1339,17 @@ export function widen(w: Walk, r: Binding, to: i32) {
 }
 
 export function isBool(w: Walk, t: i32): boolean {
-  return t == BOOL || same(w.ts, t, BOOL)
+  return t == BOOL || isAll(w.ts, t, BOOL)
+}
+
+// Whether every value of type `t` is a `base`, such as each of `"a" | "b"` is a `string`.
+export function isAll(ts: Types, t: i32, base: i32): boolean {
+  const s = shapeOf(ts, t)
+  if s == base { return true }
+  for m in shapeMembers(ts, s) {
+    if literalBase(ts, m) != base { return false }
+  }
+  return s != NEVER
 }
 
 export function bindingOf(w: Walk, name: string): Binding | null {

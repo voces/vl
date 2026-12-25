@@ -12,7 +12,7 @@ import {
   tokLine,
 } from "../ast"
 import { srcmapSingle } from "../srcmap"
-import { Opnd, RMakeRec } from "../ir"
+import { Opnd, RMakeRec, ovOf } from "../ir"
 import { mapIndexed } from "std:array"
 import { imm, let_, mayResize, stmt } from "./code"
 import { fieldOf } from "./joins"
@@ -29,7 +29,8 @@ import {
   partMade,
   rightSide,
 } from "./lists"
-import { membersOf, shapeOf } from "./shapes"
+import { isBox, membersOf, shapeOf, unionOf } from "./shapes"
+import { asSeen, eachWay, viewed } from "./unions"
 import { ownOf } from "./fits"
 import { I32, NEVER, STR, TypeNode, UNKNOWN, VOID } from "./table"
 import { isPlace } from "./tops"
@@ -214,13 +215,11 @@ type Part = { at: i32, own: i32, seen: i32 }
 
 // Field `name` of a value of type `t`, or null after a fault at `node`.
 function partOf(w: Walk, t: i32, name: string, node: i32): Part | null {
+  const ms = membersOf(w.ts, t)
+  if ms.length > 1 { return partOfAll(w, t, ms, name, node) }
   const known = recordNode(w, t)
   if known == null || !known.names.includes(name) {
-    if membersOf(w.ts, t).length > 1 {
-      unbuilt(w, node, "a field of a value of several types")
-    } else {
-      fault(w, node, { q: "member", on: t, name })
-    }
+    fault(w, node, { q: "member", on: t, name })
     return null
   }
   const o = ownOf(w.ts, t)
@@ -233,7 +232,48 @@ function partOf(w: Walk, t: i32, name: string, node: i32): Part | null {
   return { at, own: fieldOf(w.ts, o, name), seen: fieldOf(w.ts, t, name) }
 }
 
-export function readField(w: Walk, v: Value, name: string, node: i32): Value {
+// The same for a value of several types that are all stored alike.
+function partOfAll(
+  w: Walk,
+  t: i32,
+  ms: i32[],
+  name: string,
+  node: i32,
+): Part | null {
+  let all: Part | null = null
+  const own: i32[] = []
+  for m in ms {
+    const p = partOf(w, m, name, node)
+    if p == null { return null }
+    if all == null { all = p }
+    own.push(p.own)
+  }
+  if all == null { return null }
+  return { at: all.at, own: unionOf(w.ts, own), seen: fieldOf(w.ts, t, name) }
+}
+
+// Field `name` of `v`, which is in a box, read from each type that it may hold.
+function readInBox(w: Walk, v: Value, name: string, node: i32): Value {
+  const seen = fieldOf(w.ts, v.ty, name)
+  if seen < 0 {
+    fault(w, node, { q: "member", on: v.ty, name })
+    return noValue()
+  }
+  const o = eachWay(w, v, seen, (x) => {
+    const f = readField(w, x, name, node)
+    return if f.ty == NEVER { f.op } else { w.run.restored(w, f.op, f.ty, seen) }
+  })
+  return plain(seen, o)
+}
+
+export function readField(
+  w: Walk,
+  from: Value,
+  name: string,
+  node: i32,
+): Value {
+  const v = viewed(w, from, node)
+  if isBox(w.ts, v.ty) { return readInBox(w, v, name, node) }
   const p = partOf(w, v.ty, name, node)
   return if p == null { noValue() } else { partAt(w, p, v.op, node) }
 }
@@ -256,12 +296,53 @@ function partAt(w: Walk, p: Part, o: Opnd, node: i32): Value {
       },
     ),
   )
-  const to = shapeOf(w.ts, p.seen)
-  // The place may know a number at a wider type.
-  if shapeOf(w.ts, p.own) != to && isNum(to) {
-    return plain(p.seen, numberAt(w, x, to, node))
+  return plain(p.seen, asSeen(w, x.op, p.own, p.seen))
+}
+
+// Writes `v` to field `name` of `o`, which is one of several records: it goes to that field of every one
+// that `o` may be. Gives the value of the assignment, read at `seen`.
+function writeEach(
+  w: Walk,
+  o: Value,
+  v: Value,
+  seen: i32,
+  name: string,
+  n: BinExpr,
+  node: i32,
+): Value {
+  const x = inVariable(w, v)
+  x.made = null
+  const put = (r: Value): Opnd => {
+    let at = -1
+    let src: Opnd = ovOf(-1)
+    for m in membersOf(w.ts, r.ty) {
+      const known = recordNode(w, m)
+      const own = recordNode(w, ownOf(w.ts, m))
+      const k = if known == null { -1 } else { known.names.indexOf(name) }
+      const i = if own == null { -1 } else { own.names.indexOf(name) }
+      if known == null || own == null || k < 0 || i < 0 {
+        unbuilt(w, node, "a write to a field that a test found")
+        return src
+      }
+      if known.marks[k] {
+        fault(w, n.binLeft, { q: "view", on: o.ty, name: "field assignment" })
+        return src
+      }
+      const s = intoPart(w, x, m, known.kids[k], own.kids[i], name, n.binRight)
+      if s == null { return src }
+      if at < 0 { src = s }
+      at = i
+    }
+    w.b.node = node
+    stmt(w.b, { sfV: r.op, sfIx: at, sfSrc: src, sfPark: false })
+    return ovOf(-1)
   }
-  return plain(p.seen, x.op)
+  const wrong = w.faults.length
+  const all = plain(o.ty, lasting(w, o.op))
+  if isBox(w.ts, o.ty) { eachWay(w, all, VOID, put) } else { put(all) }
+  if w.faults.length > wrong { return noValue() }
+  replaced(w, v)
+  return if x.tree != null && isNum(shapeOf(w.ts, seen)) { plain(seen, numberAt(w, x, shapeOf(w.ts, seen), node)) } else { x }
 }
 
 // `x.f = e`, or `x.f op= e` where `n` joins what the field holds with `join`. `used` says that
@@ -281,7 +362,7 @@ export function writeField(
   if b != null && !b.ahead && w.unset.includes(b.slot) {
     return unbuilt(w, node, "a record that gets its fields one by one")
   }
-  const o = w.run.expr(w, to.memObj, -1)
+  const o = viewed(w, w.run.expr(w, to.memObj, -1), node)
   if o.ty == VOID { fault(w, to.memObj, { q: "novalue" }) }
   const p = if o.ty == VOID || isGone(o.ty) { null } else { partOf(w, o.ty, to.memProp, n.binLeft) }
   if p == null {
@@ -295,7 +376,7 @@ export function writeField(
   if both == null {
     v = w.run.expr(w, n.binRight, p.seen)
   } else {
-    const now = partAt(w, p, x.op, n.binLeft)
+    const now = if isBox(w.ts, x.ty) { readInBox(w, x, to.memProp, n.binLeft) } else { partAt(w, p, x.op, n.binLeft) }
     const r = w.run.expr(w, both.binRight, -1)
     if r.ty == NEVER { return noValue() }
     v = join(now, r, both)
@@ -304,6 +385,9 @@ export function writeField(
   if v.ty == NEVER || v.ty == VOID { return noValue() }
   const h = heard(w)
   if h != null { h.types[n.binLeft] = p.seen }
+  if membersOf(w.ts, o.ty).length > 1 {
+    return writeEach(w, held(w, x, mark), v, p.seen, to.memProp, n, node)
+  }
   const known = recordNode(w, o.ty)
   if known != null && known.marks[known.names.indexOf(to.memProp)] {
     fault(w, n.binLeft, { q: "view", on: o.ty, name: "field assignment" })

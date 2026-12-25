@@ -43,6 +43,7 @@ import {
   literalBase,
   membersOf,
   ownLayout,
+  rootOf,
   same,
   shapeMembers,
   shapeOf,
@@ -461,7 +462,9 @@ function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
     && (x.form == "numeral" || literalBase(ts, a) != a) {
     return ask(ts, q, a, baseOf(ts, b), "fresh")
   }
-  if x.form == "numeral" { return numeralFits(x, b) }
+  if x.form == "numeral" {
+    return if y.form == "intLit" && x.names.includes(y.name) { YES } else { numeralFits(x, b) }
+  }
   const base = literalBase(ts, a)
   if base != a && base == b { return YES }
   if isNumber(base) && isNumber(b) {
@@ -714,19 +717,66 @@ function partsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
   return r
 }
 
+// The members of `t`, with those of its base for each nominal one: in a part of a value, only what the base
+// says is left to test (T10.2).
+export function unnamed(ts: Types, t: i32): i32[] {
+  const out: i32[] = []
+  for m in shapeMembers(ts, t) {
+    const r = rootOf(ts, m)
+    for k in if r == m { [m] } else { unnamed(ts, r) } {
+      if !out.includes(k) { out.push(k) }
+    }
+  }
+  return out
+}
+
 // Whether every value a slot written at `a` holds fits some member of `b`.
 function unionTest(ts: Types, q: Asking, a: i32, b: i32): i32 {
   let all = FITS
   let any = NEVER_FITS
-  for m in shapeMembers(ts, a) {
+  const ms = unnamed(ts, a)
+  for m in ms {
     let r = NEVER_FITS
-    for x in shapeMembers(ts, b) {
-      r = most(r, testPart(ts, q, heldAt(ts, m), x))
+    for x in unnamed(ts, b) {
+      const lit = literalAt(ts, ms, m, x)
+      r = most(
+        r,
+        if lit == -1 { testPart(ts, q, heldAt(ts, m), x) } else if lit < 0 { NEVER_FITS } else { MAY_FIT },
+      )
     }
     all = least(all, r)
     any = most(any, r)
   }
   return if all == FITS { FITS } else if any == NEVER_FITS { NEVER_FITS } else { MAY_FIT }
+}
+
+// What a test of number member `m`, one of `ms`, for integer literal `x` narrows `m` to: -1 where
+// the test is no such one, -2 where it never holds. The literal is compared with the member of its
+// own type if there is one, else with the other integer, else with the float a delivery lands it
+// in. Only the first narrows to the literal.
+export function literalAt(ts: Types, ms: i32[], m: i32, x: i32): i32 {
+  const lit = shapeOf(ts, x)
+  const own = storageBase(shapeOf(ts, m))
+  if typeAt(ts, lit).form != "intLit" || !isNumber(own) { return -1 }
+  // Another literal member holds no `x`.
+  const other = (o: i32) => typeAt(ts, shapeOf(ts, o)).form == "intLit" && shapeOf(ts, o) != lit
+  if other(m) { return -2 }
+  const has = ms
+    .filter((o) => !other(o))
+    .map((o) => storageBase(shapeOf(ts, o)))
+  const base = literalBase(ts, lit)
+  if has.some((o) => literalBase(ts, o) == base) {
+    return if own == base { x } else { -2 }
+  }
+  for t in [I32, I64, F64, F32] {
+    if has.includes(t) { return if own == t { m } else { -2 } }
+  }
+  return -2
+}
+
+// An element of a storage width reads as an `i32`.
+export function storageBase(t: i32): i32 {
+  return if t >= U8 && t <= I16 { I32 } else { t }
 }
 
 // ── comparing and hashing ───────────────────────────────────────────────────

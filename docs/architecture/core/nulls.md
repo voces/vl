@@ -2,8 +2,8 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-nulls`
 
-**Status:** partial. `T | null` is a value of the new core, and a test against `null` shows what a
-variable is, or a field of one at any depth.
+**Status:** partial. `T | null` is a value of the new core, and a test shows what a variable is, or a
+field of one at any depth.
 
 **Invariant.** A value that may be null is read by one test, whatever it is stored as, and a read
 at what a test showed is void as soon as the variable is written again, and for a field or a
@@ -17,7 +17,8 @@ another way than what it is when it isn't, so the walk writes a step wherever on
 step for the storage at hand. A reference is null itself. A number or a boolean is in an object of
 its own, and the reference to that is null.
 
-A test against `null` shows what a variable is (`shownBy`), through `!`, `&&` and `||`. The fact holds
+A test against `null` or a type shows what a variable is (`shownBy`), through `!`, `&&` and `||`; a test of a
+field also shows which types of a union the record that has it can be (`showSplit`). The fact holds
 in the arm that the test guards. After an `if`, a variable is known as what both arms know of it
 (`knowBoth`), or as what the one arm that comes out knows. It names the variable
 and how often it had been written, so the next write ends it, and the write starts another: the
