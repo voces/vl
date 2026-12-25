@@ -1,0 +1,105 @@
+// What a program takes from its host: the functions and variables that its modules declare `extern`,
+// and the calls of them. The host functions behind std are in machine.vl.
+
+import { ExternDecl, ExternGlobalDecl, hostMayCallBack } from "../ast"
+import { Opnd, ovOf } from "../ir"
+import { call, let_, stmt } from "./code"
+import { Host, Module, Signature } from "./record"
+import { BOOL, F32, F64, I32, I64, NEVER, VOID } from "./table"
+import { Value, Walk, event, plain } from "./values"
+
+// What code calls the host's function or variable `name`.
+export function hostKey(name: string): string { return "extern " + name }
+
+function typeNamed(name: string): i32 {
+  const at = ["i32", "i64", "f32", "f64", "boolean"].indexOf(name)
+  return if at < 0 { NEVER } else { [I32, I64, F32, F64, BOOL][at] }
+}
+
+// Adds the imports that `m` declares to `all`, in the order they are first declared.
+export function declareHosts(
+  m: Module,
+  all: {[string]: Host},
+  functions: ExternDecl[],
+  variables: ExternGlobalDecl[],
+) {
+  // syntax.vl refuses a second one that differs.
+  const add = (h: Host) => {
+    if !all.has(h.name) { all[h.name] = h }
+  }
+  for d in functions {
+    m.hosts[d.vl] = {
+      params: d.parTys.map(typeNamed),
+      result: if d.ret == "void" || d.ret == "" { VOID } else { typeNamed(d.ret) },
+      names: d.parNms,
+      defaults: d.parTys.map((_t) => -1),
+      rest: false,
+      self: false,
+    }
+    add(
+      {
+        name: d.imp,
+        kind: "function",
+        params: d.parTys.map(typeNamed),
+        result: if d.ret == "void" || d.ret == "" { VOID } else { typeNamed(d.ret) },
+        text: d.sig,
+      },
+    )
+  }
+  for d in variables {
+    m.hostVars[d.declIx] = d.imp
+    add(
+      {
+        name: d.imp,
+        kind: if d.isMut == 1 { "let" } else { "const" },
+        params: [],
+        result: typeNamed(d.ty),
+        text: (if d.isMut == 1 { "let " } else { "const " }) + d.ty,
+      },
+    )
+  }
+}
+
+// The call of the host's function `key` over `args`, at types `params`. One that may call the program
+// `back` can do whatever its exports do.
+export function hostCall(
+  w: Walk,
+  key: string,
+  back: boolean,
+  params: i32[],
+  result: i32,
+  args: Opnd[],
+  node: i32,
+): Value {
+  w.b.node = node
+  event(w, if back { "back" } else { "host" }, key, node)
+  const r = call(w.b, { key, host: true, back, params, result }, args)
+  if result != VOID && result != NEVER {
+    return plain(result, let_(w.b, result, r))
+  }
+  stmt(w.b, { efRhs: r })
+  if result == NEVER {
+    w.live = false
+    stmt(w.b, { tpWhy: 0 })
+  }
+  return plain(result, ovOf(-1))
+}
+
+// `hostCall` for the function `name` that a module declares.
+export function externCall(
+  w: Walk,
+  name: string,
+  s: Signature,
+  args: Opnd[],
+  node: i32,
+): Value {
+  return hostCall(
+    w,
+    hostKey(name),
+    hostMayCallBack(name),
+    s.params,
+    s.result,
+    args,
+    node,
+  )
+}

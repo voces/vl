@@ -34,13 +34,14 @@ import { instDeliveredBank } from "./inst_delivered"
 import { fnrepEarlyDecideWithSlots } from "./fnrep_early_slots"
 import {
   ioIntrinsicScan,
+  memFactsHere,
   memLayoutExportCount,
   memLayoutGlobalCount,
   memLayoutPlace,
   memLayoutReset,
-  memMinPages,
   writeMemLayoutExports,
   writeMemLayoutGlobals,
+  writeMemLimits,
 } from "./mem_layout"
 import {
   trapFlushAssign,
@@ -1048,7 +1049,10 @@ export function heapWindowRead(): i32 {
 
 // Whether this module takes its memory as the `env.memory` import rather than defining it.
 // A module that touches no linear memory has none to import, so the opt-in changes nothing.
-export function memImported(): boolean { return memUsed && gImportMemory != 0 }
+export function memImported(): boolean { return memUsed && memGiven() }
+
+// Whether the host gives a module that needs a memory one of its own.
+export function memGiven(): boolean { return gImportMemory != 0 }
 
 // ── module header ────────────────────────────────────────────────────────────
 function emitHeader() {
@@ -3504,13 +3508,13 @@ function printFnTypeCount() {
   return nPrintTypes
 }
 
-// The memory section (id 5): one module-defined memory, its limits from `emitMemoryLimits`.
+// The memory section (id 5): one module-defined memory, its limits from `mem_layout.vl:writeMemLimits`.
 // Emitted only when a memory intrinsic is used and the host does not import the memory.
 function emitMemorySection() {
   const memPayload: u8[] = []
   const memPrev = wTarget(memPayload)
   wULEB(1) // 1 memory
-  emitMemoryLimits()
+  writeMemLimits(memFactsHere())
   wTarget(memPrev)
   wSection(5, memPayload)
 }
@@ -6334,33 +6338,12 @@ function emitGlobalImportEntries() {
 }
 
 // One import entry: `(import "env" "memory" (memory 1))` — the limits the defined memory would
-// carry (`emitMemoryLimits`), so the two shapes differ only in who supplies it.
+// carry (`mem_layout.vl:writeMemLimits`), so the two shapes differ only in who supplies it.
 function emitMemoryImportEntry() {
   wName("env")
   wName("memory")
   wU8(2) // import kind: memory
-  emitMemoryLimits()
-  return 0
-}
-
-// The one memory's limits: min `gInitialMemPages` (1 by default) and no max (flag 0x00), a max
-// (flag 0x01) under `--max-memory`, or, under `--shared-memory`, shared with that max (flag
-// 0x03). A shared memory must declare a max.
-function emitMemoryLimits() {
-  if gSharedMemPages > 0 {
-    wU8(3) // limits flag 0x03: shared, min and max
-    wULEB(gInitialMemPages)
-    wULEB(gSharedMemPages)
-    return 0
-  }
-  if gMaxMemPages > 0 {
-    wU8(1) // limits flag 0x01: min and max
-    wULEB(memMinPages())
-    wULEB(gMaxMemPages)
-    return 0
-  }
-  wU8(0) // limits flag 0x00: min only
-  wULEB(memMinPages())
+  writeMemLimits(memFactsHere())
   return 0
 }
 

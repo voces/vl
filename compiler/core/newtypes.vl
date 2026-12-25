@@ -1,0 +1,49 @@
+// Nominal types, `type N = new B` (T10.2): a value of one is stored as its base is. A literal goes to
+// one as it stands, and an operator works at the base and gives the nominal type back.
+
+import { isNew, rootOf, same } from "./shapes"
+import { STR } from "./table"
+import { Value, Walk, fault, held, isLiteralAt, noValue, plain } from "./values"
+
+// `v` as a value of what its nominal type is made of, else `v`.
+export function based(w: Walk, v: Value): Value {
+  if !isNew(w.ts, v.ty) { return v }
+  const b = held(w, v, v.end)
+  b.ty = rootOf(w.ts, v.ty)
+  b.end = v.end
+  return b
+}
+
+// `v` as a string where its nominal type is made of one, else `v`. A list and a record of a nominal
+// type are read and written as their base's without that.
+export function asString(w: Walk, v: Value): Value {
+  return if rootOf(w.ts, v.ty) == STR { based(w, v) } else { v }
+}
+
+// What `go` gives for operands `l` and `r`, each at its base. Two nominal types don't mix, and one
+// mixes with its base only in a literal. Where `keeps`, a result at the base is of the nominal type.
+export function atBase(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  nodes: i32[],
+  keeps: boolean,
+  go: (l: Value, r: Value) => Value,
+): Value {
+  const a = isNew(w.ts, l.ty)
+  const b = isNew(w.ts, r.ty)
+  if !a && !b { return go(l, r) }
+  const mixed = if a && b { !same(w.ts, l.ty, r.ty) } else if a { !isLiteralAt(r, nodes[2]) } else { !isLiteralAt(l, nodes[1]) }
+  if mixed {
+    if keeps {
+      fault(w, nodes[0], { q: "operator", left: l.ty, right: r.ty, op })
+    } else {
+      fault(w, nodes[0], { q: "equality", left: l.ty, right: r.ty, op })
+    }
+    return noValue()
+  }
+  const v = go(based(w, l), based(w, r))
+  const own = if a { l.ty } else { r.ty }
+  return if keeps && v.tree == null && same(w.ts, v.ty, rootOf(w.ts, own)) { plain(own, v.op) } else { v }
+}

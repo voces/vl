@@ -19,7 +19,7 @@ import {
   Unary,
   annTsOf,
   exprBodyOf,
-  externGlobalLinkOfNode,
+  getDeclPropOf,
   nodeAt,
   nodeChildren,
   tsKidAt,
@@ -47,24 +47,28 @@ import {
   I16,
   I32,
   NEVER,
+  NULL,
   Problem,
   STR,
   Types,
   U8,
   UNKNOWN,
+  V128,
   VOID,
   setBody,
+  sortOf,
   typeAt as typeNode,
 } from "./table"
 import { nameTokOf } from "./hear"
 import {
   Scope,
   typeOfAnnotation,
+  typeOfDecl,
   typeOfPart,
   typeOfResult,
 } from "./annotations"
 import { fieldOf } from "./joins"
-import { shapeOf, structure } from "./shapes"
+import { baseOf, shapeOf, structure } from "./shapes"
 import { newtypeOf } from "./types"
 import {
   Binding,
@@ -84,6 +88,7 @@ import {
   readOf,
   unbuilt,
 } from "./values"
+import { hostKey } from "./hosts"
 import { settle } from "./solve"
 import { heldAt, varies } from "./types"
 
@@ -95,6 +100,12 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
   if had != null { return had }
   const from = m.imports[name]
   if from != null { return passedOn(w, m, name, from) }
+  const host = m.hosts[name]
+  if host != null {
+    const a = kept(m, name, "extern", -1)
+    a.sig = host
+    return a
+  }
   const node = m.tops[name] ?? -1
   const d = if node < 0 { null } else { nodeAt(node) }
   if d == null {
@@ -122,11 +133,19 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
   a.known = if d is LetDecl && d.letKw == "const" && d.letInit >= 0 { knownAt(w, m, d.letInit, d.letType) } else { null }
   if a.known != null {
     a.means = "constant"
-  } else if d is LetDecl && m.held.has(name) {
+  } else if d is LetDecl && (m.held.has(name) || m.hostVars.has(node)) {
     const ann = if d.letType < 0 { -1 } else { typeAt(newWalk(w.run, asideOf(m)), d.letType) }
     // What each place puts there keeps its own type.
     const written = if ann >= 0 && varies(w.ts, ann) { heldAt(w.ts, ann) } else { ann }
-    const cell = newInstance(keyOf(a), m, node, [], written)
+    // Every module that declares a variable of the host's reads the same one.
+    const own = m.hostVars[node]
+    const cell = newInstance(
+      if own == null { keyOf(a) } else { hostKey(own) },
+      m,
+      node,
+      [],
+      written,
+    )
     a.cell = cell
     m.cells.push(cell)
     w.run.cells[node] = cell
@@ -270,9 +289,6 @@ export function topConst(w: Walk, name: string, node: i32): Value {
     if k.tree == null { event(w, "read", keyOf(a), node) }
     return valueOf(k)
   }
-  if a.node >= 0 && externGlobalLinkOfNode(a.node) >= 0 {
-    return unbuilt(w, node, "an `extern` variable")
-  }
   if a.means == "absent" { return unbuilt(w, node, "the name '" + name + "'") }
   if k == null && a.means != "variable" {
     unbuilt(w, node, "a function value")
@@ -318,6 +334,17 @@ export function cellBinding(w: Walk, a: Answer, cell: Instance): Binding {
 // The type written at annotation `node`.
 export function typeAt(w: Walk, node: i32): i32 {
   return written(w, node, false)
+}
+
+// The type named `name` where `w` is, or -1 where it has none that is built.
+export function typeNamed(w: Walk, name: string): i32 {
+  const own = w.i.types[name]
+  if own != null { return own }
+  const d = w.m.names.decls[name]
+  if d == null || d.params.length > 0 { return -1 }
+  // What is wrong with a declaration is reported at it.
+  const t = typeOfDecl(w.ts, d, [], scopeOf(w, []))
+  return if t == UNKNOWN || !isBuilt(w.ts, shapeOf(w.ts, t), []) { -1 } else { t }
 }
 
 // The type of spelling node `at`, a part of the bound of function `decl`, or `NEVER` after a fault.
@@ -383,6 +410,10 @@ function written(w: Walk, node: i32, result: boolean): i32 {
 
 // The types that the function declared at `at` is written with, or null for one that is not built.
 export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
+  if getDeclPropOf(d.fnName) != "" {
+    fault(w, at, { q: "unbuilt", name: "a getter" })
+    return null
+  }
   const params: i32[] = []
   const names: string[] = []
   const defaults: i32[] = []
@@ -431,16 +462,39 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
   if isNum(t)
     || t == BOOL
     || t == STR
+    || t == V128
     || t == VOID
     || t == NEVER
+    || t == NULL
     || open.includes(t) {
     return true
   }
   const n = typeNode(ts, structure(ts, t))
+  if n.form == "new" {
+    return isBuilt(ts, shapeOf(ts, baseOf(ts, t)), open.concat([t]))
+  }
+  if n.form == "union" {
+    // What may be null, and is one type where it isn't.
+    if n.kids.length != 2 || !n.kids.includes(NULL) { return false }
+    for k in n.kids {
+      if sortOf(ts, structure(ts, k)) == "union"
+        || !isBuilt(ts, shapeOf(ts, k), open) {
+        return false
+      }
+    }
+    return true
+  }
   if n.form != "list"
     && n.form != "record"
     && n.form != "map"
     && n.form != "set" {
+    return false
+  }
+  // A key is hashed, and null has no hash here.
+  const keyed = n.form == "map" || n.form == "set"
+  if keyed
+    && (shapeOf(ts, n.kids[0]) == NULL
+      || sortOf(ts, structure(ts, n.kids[0])) == "union") {
     return false
   }
   const inner = open.concat([t])
