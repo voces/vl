@@ -69,6 +69,19 @@ right-hand side that writes anything, by what the code's own effect table says o
 where the function wrote into a list or a map. So such a fact holds until the next of those,
 whatever list or map it writes, and none is followed into a loop.
 
+Some ends are more than the language asks: the count of storing statements ("[at]"), a call whose
+function the walk reads later (one with a type parameter and a written result), and the walk of a
+function made under the test, which follows no test from outside. A mistake found at a read of a
+part whose fact ended at those alone is the core's, and is said by name ("not built yet"), not as
+a mistake of the program. Every end says the type of the parts it may reach (`bump`, `ahead`:
+`Walk.parted`), any type by default; the ends above say none (`NO_PART`), and a write of an element
+or an entry with no parts of its own says its own type (`bumpElement`). A method of a list or a map
+says its elements' type before its statements are counted (`mayWrite`). `asKnown` notes the read
+(`lapsedAt`, `Walk.lapsed`) where a test showed the part, nothing wrote the variable since, and no
+end since reaches a part of the read's type. `shownInside` notes the reads in a function made under
+the test (`Run.shown`). `values.vl:fault` then says the name for a mistake at such a read or at the
+expression it is an operand of.
+
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
@@ -90,6 +103,8 @@ record that is there is made again.
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped.
+- Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
+  read by `values.vl:fault`; `Walk.parted` by every end, with the type of the parts it may reach.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
   shared variable, `heldNow` where arms meet. Each asks `stands` and the count of writes, and nothing
   else.
@@ -112,6 +127,10 @@ print, or their refusal.
 
 ## Gaps
 
+- A refusal is named as the core's for any mistake at the read or the expression around it, also one
+  that the test's fact would not have put right (`const s: string = xs[0]`), and for a call that the
+  walk reads later whose function does write the part. Inside a function made under a test, the
+  name is kept for every instance of the function around it.
 - A test of an element at an index that is not written out shows nothing, and a write to an element
   starts no fact; an index that is a variable needs that variable's count of writes in the fact.
   No test after a loop's end or a `break` shows anything.

@@ -25,6 +25,8 @@ import { bare } from "./values"
 // What the casts of one program are judged by.
 type Look = {
   modules: Map<string, Module>,
+  // The module that has each name, by the name's node.
+  homes: Map<i32, Module>,
   // The declaration that each name means, by the name's node.
   uses: i32[],
   // The values that assignments give each variable, by its declaration's node.
@@ -43,13 +45,18 @@ export function quotientsOnly(
 ): Said[] {
   const isCast = (s: Said) => s.what.q == "fraction-exact-cast"
   if !all.some(isCast) { return all }
-  const l: Look = { modules, uses, writes: Map(), may: Map(), fixed: Map() }
-  const decls: i32[] = []
-  for k in 0 until P.nodes.length {
-    note(l, k)
-    const n = nodeAt(k)
-    if n is LetDecl || n is Param { decls.push(k) }
+  const l: Look = {
+    modules,
+    homes: Map(),
+    uses,
+    writes: Map(),
+    may: Map(),
+    fixed: Map(),
   }
+  // The table of nodes also has trees that are no part of this program.
+  for _key, m in modules { settleNames(l, m, m.root) }
+  const decls: i32[] = []
+  for _key, m in modules { note(l, m.root, decls) }
   // One variable may be written from another that comes later, or from itself.
   let more = true
   while more {
@@ -75,8 +82,20 @@ function given(l: Look, d: i32): boolean {
   return true
 }
 
-function note(l: Look, at: i32) {
+function settleNames(l: Look, m: Module, at: i32) {
+  if nodeAt(at) is Ident { l.homes[at] = m }
+  for k in nodeChildren(at) {
+    if k >= 0 { settleNames(l, m, k) }
+  }
+}
+
+// Notes what the tree at `at` declares and assigns.
+function note(l: Look, at: i32, decls: i32[]) {
   const n = nodeAt(at)
+  if n is LetDecl || n is Param { decls.push(at) }
+  for k in nodeChildren(at) {
+    if k >= 0 { note(l, k, decls) }
+  }
   if !(n is BinExpr) || n.binOp != "=" { return }
   const d = meant(l, bare(n.binLeft))
   if d < 0 { return }
@@ -90,11 +109,7 @@ function meant(l: Look, at: i32): i32 {
   if !(n is Ident) { return -1 }
   const d = l.uses.get(at) ?? -1
   if d >= 0 { return d }
-  // A module's nodes come before its root, and after the module before it.
-  let home: Module | null = null
-  for _key, m in l.modules {
-    if m.root >= at && (home == null || m.root < home.root) { home = m }
-  }
+  let home: Module | null = l.homes[at]
   let name = n.identName
   // A module may pass on what it imports.
   const seen: string[] = []

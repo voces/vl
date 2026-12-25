@@ -34,7 +34,9 @@ module, and none is kept.
    the order they were made. A unit that breaks this is invalid, and `unitCode` refuses it where the
    lowering meets the break. A unit that may read a local before setting it reads zero there. It is
    never copied, and neither is one whose first write of a local does not come before every read, such
-   as a local set in both arms of an `if`.
+   as a local set in both arms of an `if`. A local of a reference is read with no null check where an
+   assignment comes before every read, in the read's own body or one around it
+   (`compiler/ir_defuse.vl:irDuHeld`).
 5. `unitCode` refuses a unit with an operation the lowering can't write without a syntax node
    (`rhsNotBare`, `nodeNotBare`). It then writes the loops as any function's are
    (`compiler/ir_loops.vl:irUnitLoops`), copies in the offered functions it calls, and runs the passes

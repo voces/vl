@@ -1122,6 +1122,7 @@ function ownedSlot(v: i32): i32 {
     ?? repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
   if vt.length == 0 { return -1 }
   if ownedNonNull(v) { vt[0] = 0x63 }
+  if heldLocal(lw, v) { ownType(vt, varRepOf(v)) }
   const s = irOnceSlotAt(vt, v + 1)
   while lwOwnedSlots.length <= v { lwOwnedSlots.push(-1) }
   lwOwnedSlots[v] = s
@@ -1346,12 +1347,24 @@ function rowlessRecLocal(v: i32): boolean {
   return repNodeAt(r) is RRecord && rowlessRecHeap(r) >= 0
 }
 
-// Whether variable `v` is a local of a unit built without types, whose rep is a reference never null:
-// every such local is declared nullable, since a loop may be its first write.
+// Whether variable `v` is a local of a unit built without types, whose rep is a reference never null
+// and which is declared nullable, since a read may stand where no write is known to be before it.
 function unitNonNull(v: i32): boolean {
   return lw.irUnit
     && lw.irVars[v].vKind != "param"
+    && !heldLocal(lw, v)
     && repHeldNonNull(varRepOf(v))
+}
+
+// Drops the null from valtype `vt` of rep `r` where a value of the rep is a reference never null.
+function ownType(vt: u8[], r: i32) {
+  if vt.length > 1 && vt[0] == 0x63 && repHeldNonNull(r) { vt[0] = 0x64 }
+  return 0
+}
+
+// Whether local `v` of unit `f` is declared at its value's own type (`irHeld`).
+function heldLocal(f: IrFn, v: i32): boolean {
+  return (f.irHeld[v] ?? false) && !(f.irStrViews[v] ?? false)
 }
 
 function boxNulLocal(v: i32): boolean {
@@ -8217,18 +8230,22 @@ export function irLowerThunk(f: IrFn, out: u8[]): string {
 function lowerHelperIn(f: IrFn, out: u8[], ownFrame: boolean): string {
   if !f.irHelper { return "not a helper" }
   fc = fnCtxFresh(-1, -1)
+  // By run of locals declared alike: how many, their rep, and 1 for ones that need no default.
   const runs: i32[] = []
   let slot = f.irParams.length
   let slotsOk = true
-  for v in f.irVars {
+  for v, at in f.irVars {
     if v.vKind == "local" && v.vSlot >= 0 {
       if v.vSlot != slot { slotsOk = false }
       slot = slot + 1
-      if runs.length > 0 && runs[runs.length - 1] == v.vRep {
-        runs[runs.length - 2] = runs[runs.length - 2] + 1
+      const own = if heldLocal(f, at) { 1 } else { 0 }
+      const last = runs.length - 3
+      if last >= 0 && runs[last + 1] == v.vRep && runs[last + 2] == own {
+        runs[last] = runs[last] + 1
       } else {
         runs.push(1)
         runs.push(v.vRep)
+        runs.push(own)
       }
     }
   }
@@ -8259,12 +8276,12 @@ function lowerHelperIn(f: IrFn, out: u8[], ownFrame: boolean): string {
   const prev = wTarget(locals)
   // The scratch vector's leading count is its runs', added to this one's.
   const sc = if ownFrame { lebAt(scratch, 0) } else { [0, 0] }
-  wULEB(runs.length / 2 + sc[0])
+  wULEB(runs.length / 3 + sc[0])
   let i = 0
   while i < runs.length {
     wULEB(runs[i])
-    helperValtype(runs[i + 1])
-    i = i + 2
+    helperValtype(runs[i + 1], runs[i + 2] == 1)
+    i = i + 3
   }
   let k = sc[1]
   while k < scratch.length {
@@ -8310,7 +8327,7 @@ function lebAt(b: u8[], at: i32): i32[] {
 
 // Writes rep `r`'s valtype: a raw reference at its heap type, else the valtype a local of the rep
 // is declared at (`repLocalValtype`), at its value's nullness.
-function helperValtype(r: i32) {
+function helperValtype(r: i32, own: boolean) {
   const n = repNodeAt(r)
   if n is RRaw {
     wU8(if n.rwNull { 0x63 } else { 0x64 })
@@ -8319,8 +8336,9 @@ function helperValtype(r: i32) {
   const t = valtypeOf(r)
   if t >= 0 { return wU8(t) }
   // A helper sets its one local before any read on a straight line, so it is declared at the
-  // rep's value valtype; a unit's may be set in a loop first (`unitNonNull`).
+  // rep's value valtype; so is a unit's local `own` that every read finds set (`irHeld`).
   const b = if lw.irUnit { repLocalValtype(r, -1) } else { repValueValtype(r, -1) }
+  if own { ownType(b, r) }
   if b.length == 0 { return irLMiss("helper local rep") }
   return wBytes(b)
 }

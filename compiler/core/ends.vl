@@ -43,13 +43,18 @@ import {
   WhileStmt,
   nodeAt,
 } from "../ast"
+import { some } from "std:array"
 import { plainly } from "./costs"
-import { VOID } from "./table"
-import { Walk, bare, finds } from "./values"
+import { Binding } from "./record"
+import { shapeOf } from "./shapes"
+import { VOID, typeAt } from "./table"
+import { Walk, bare, bindingOf, finds } from "./values"
 
 // Notes that a function with no result ends its body `at` in a value that only a `return` would give.
 export function findsTail(w: Walk, at: i32) {
-  const last = lastOf(at)
+  let last = lastOf(at)
+  // A block that ends the body ends in what it ends in itself.
+  while last >= 0 && nodeAt(last) is Block { last = lastOf(last) }
   if last < 0 || endsIn(last) != "value" { return }
   finds(w, last, true, plainly("discarded-tail-value", VOID, last, ""))
 }
@@ -60,7 +65,42 @@ export function findsVoid(w: Walk, ty: i32, node: i32) {
   const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
   if !(r is RetStmt) || r.retArg < 0 || !(d is FuncDecl) { return }
   if lastOf(d.fnBody) != node { return }
-  finds(w, node, ty == VOID, plainly("return-void-value", VOID, node, ""))
+  const holds = ty == VOID && !isChosen(w, r.retArg)
+  finds(w, node, holds, plainly("return-void-value", VOID, node, ""))
+}
+
+// Whether the value at `at` rests on what a caller gives a parameter with no written type: it is a call
+// of one, or hands a call one that is a function. A function inside another has no walk with nothing
+// known, so what its callers agree on is read off here.
+function isChosen(w: Walk, at: i32): boolean {
+  if w.i.around.length == 0 && !w.i.name.includes("/") { return false }
+  const n = nodeAt(bare(at))
+  if !(n is Call) { return false }
+  if givenAt(w, n.callFn) != null { return true }
+  for a in n.callArgs {
+    const b = givenAt(w, a)
+    if b == null { continue }
+    const form = typeAt(w.ts, shapeOf(w.ts, b.ty)).form
+    if form == "func" || form == "known" { return true }
+  }
+  return false
+}
+
+// The variable named at `at` where it holds what a parameter with no written type is given, its own
+// function's or one around it. A variable that only another name fills may.
+function givenAt(w: Walk, at: i32): Binding | null {
+  const n = nodeAt(bare(at))
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  if b == null { return null }
+  const d = if b.node < 0 { null } else { nodeAt(b.node) }
+  const given = b.from >= 0
+    || d is Param && d.parType < 0
+    || d is LetDecl
+    && d.letType < 0
+    && d.letInit >= 0
+    && nodeAt(bare(d.letInit)) is Ident
+    || w.i.around.some((x) => x.node == b.node && x.from >= 0)
+  return if given { b } else { null }
 }
 
 // The last statement of block `at`, or -1.
