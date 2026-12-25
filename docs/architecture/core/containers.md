@@ -95,13 +95,25 @@ After null alone, the first other value `T` gives the name `T | null`.
 that type and becomes what gave it.
 
 **Literals at a wider type.** A value that only the expression at hand holds carries `Made`
-(`compiler/core/made.vl`): the literals and calls that made it, and its type with every number written
-out still open. Where a place refuses the value as it is, `madeAt` answers the type it can be made at,
+(`compiler/core/made.vl`): the literals, `Map()`s and calls that made it, and its type with every number
+written out still open. Where a place refuses the value as it is, `madeAt` answers the type it can be made at,
 and the next walk makes it so. A call whose result is new asks for another instance, which makes it at
 the type asked for.
 
+What a value is made of goes where the value goes. An element, or a map's value, names the container it came
+out of (`Made.lists`), so a place that gives the element a type gives it to the container
+(`compiler/core/values.vl:findMade`). A choice is made of both its arms, and a null arm adds nothing. A call
+that gives an argument back is made of that argument, and so is one whose result and one parameter are
+written as the same type parameter (`compiler/core/calls.vl:onlyFrom`). One with a name takes no more fields
+(`handedBack`, [T4.4](../../spec/records.md#t4-4)).
+
+`Made.ty` joins the literals of a list to one type, so `["a", "b"]` is a `string[]`. `Made.exact` keeps them
+apart, for a place that takes only some, and `exactly` adds what was put in since (`Walk.within`). It is asked
+only where `ty` is refused, since a list that no place gives a type is of the joined one.
+
 A variable that functions share is made at a wider type by a use of its own name
-(`compiler/core/record.vl:Instance.raised`). A new list or record that holds such a variable's value
+(`compiler/core/record.vl:Instance.raised`), and one that a function only reads by a use inside it
+(`compiler/core/functions.vl:bringAround`). A new list or record that holds a shared variable's value
 lists it (`Made.held`), and is never made at a type which that value does not have.
 
 **Loops over strings.** `for c, i in s` gives each code point and its number
