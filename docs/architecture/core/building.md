@@ -1,5 +1,7 @@
 # Records under construction in the core (`core-building`)
 
+[Architecture](../README.md) › [`core`](README.md) › `core-building`
+
 A `let` of a record type with no value may get its fields one by one (S2.3): `let p: P`, `p.y = 2`,
 `p.x = 1`. `compiler/core/building.vl` says what may be done with such a record, and
 `compiler/core/build_records.vl` writes its code.
