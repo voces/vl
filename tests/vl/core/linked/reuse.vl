@@ -257,7 +257,7 @@ it("walks nothing for an answer that only written code rests on", () => {
   expect(start == null).toEqual(false)
   // The modules walked by a build after `first`, as it now stands.
   const next = () => {
-    const bytes = if m == null { null } else { savedModule(first, m, []) }
+    const bytes = if m == null { null } else { savedModule(first, m, [], Map()) }
     const saved: Saved = { modules: Map(), units: Map() }
     if bytes != null { saved.modules["a"] = bytes }
     return compileCore(s, saved, true).run.walked.keys().join("")
@@ -749,4 +749,86 @@ it("finds a function that another module gives", () => {
     },
   ]
   expect(edits([f("1"), f("1"), f("2")], rest)).toEqual("abc, ab, ab")
+})
+
+// The modules walked after each text of module `b`, which imports `f` of `a`.
+function editsAbove(a: string, bs: string[]): string {
+  forgetTexts()
+  const out: string[] = []
+  let before: Saved | null = null
+  for src in bs {
+    const s = sourcesOf(
+      [
+        { key: "a", src: a, uses: [] },
+        { key: "b", src, uses: [use("f", "a")] },
+      ],
+    )
+    const taken = compileCore(s, before, true)
+    out.push(asFresh(s, taken))
+    before = taken.saved
+  }
+  return out.join(", ")
+}
+
+it("walks again a ring that goes through two modules", () => {
+  const count = "function count(n) {\n  if n == 0 { return 0 }\n  const below = f(count, n - 1)\n  return below + 1\n}\nprint(f(count, 4))"
+  expect(
+    editsAbove(
+      "export function f(g, n) { return g(n) }",
+      [count, "// 1\n" + count, "// 2\n" + count],
+    ),
+  ).toEqual(
+    "ab, b, b",
+  )
+  // A method that the type's own module has.
+  const go = "export type T = new { a: i32 }\nexport function go(self: T, n: i32) {\n  if n == 0 { return 0 }\n  const below = f(self, n - 1)\n  return below + 1\n}\nconst t: T = { a: 1 }\nprint(f(t, 4))"
+  expect(
+    editsAbove(
+      "export function f(x, n) { return x.go(n) }",
+      [go, "// 1\n" + go, "// 2\n" + go],
+    ),
+  ).toEqual(
+    "ab, b, b",
+  )
+})
+
+it("finds a mistake again in a ring that goes through two modules", () => {
+  const g = "function g(n) { return f(g, n) }\nprint(f(g, 5))"
+  expect(
+    editsAbove(
+      "export function f(g, n) { return g([n]) }",
+      [g, "// 1\n" + g, "// 2\n" + g],
+    ),
+  ).toEqual(
+    "ab refused, b refused, b refused",
+  )
+})
+
+it("misses one of two getters of a name that is public no more", () => {
+  const a = "export type N = new { n: i32 }\nexport type M = new { m: i32 }\nexport function n(): N { return { n: 1 } }\nexport function m(): M { return { m: 2 } }\nexport get x(self: N): i32 { return self.n }\n"
+  const x = "get x(self: M): i32 { return self.m }"
+  const rest: Text[] = [
+    {
+      key: "b",
+      src: "print(n().x)\nprint(m().x)",
+      uses: [use("n", "a"), use("m", "a")],
+    },
+  ]
+  expect(edits([a + "export " + x, a + x, a + "export " + x], rest)).toEqual(
+    "ab, ab refused, ab",
+  )
+})
+
+it("tells a lambda that a `const` names from a function", () => {
+  const h = "\nexport function h(): i32 { return 5 }"
+  const f = "export function f(x: i32): i32 { return x + 1 }" + h
+  const l = "export const f = (x: i32): i32 => x + 1" + h
+  expect(edits([f, l, f], TWO)).toEqual("abc, ab, ab")
+})
+
+it("says a getter's breach in the same words of a body that it reads", () => {
+  const a = "export type P = { x: i32, y: i32 }\nexport type Box = new { a: P, b: P }\nfunction eq(p: P, q: P): boolean { return p == q }\nexport get same(self: Box): boolean { return eq(self.a, self.b) }\nexport function f(): Box { return { a: { x: 1, y: 2 }, b: { x: 1, y: 2 } } }"
+  expect(editsAbove(a, ["print(f().same)", "// 1\nprint(f().same)"])).toEqual(
+    "ab refused, b refused",
+  )
 })

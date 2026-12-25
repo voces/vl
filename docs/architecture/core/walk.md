@@ -215,8 +215,14 @@ through the same bytes (`record.vl:Saved`).
 - **What can't be said is not saved.** A kind of statement, fact or place that the writer doesn't list sets
   `Out.why`, and the module has no file. **A new number in a statement that stands for a type, as in
   `ref.test`, needs an arm of its own in `saved_code.vl`**: it would be written as a number.
+- **What is saved rests on its own module and those below.** An instance that asks a module above, through a
+  function or a type it was handed, can be part of a ring through both, whose answers rest on where it was
+  entered (`reuse.vl:askingUp`). Nor is anything taken that rests on what is still being walked.
+- **What a reader sees of another module's declaration is in the answer's text** (`reuse.vl:textOf`): that it is
+  a lambda, or that a getter is public.
 - **A body stays bytes until something reads it** (`Code.rest`, `saved_code.vl:fill`). A check reads the
-  bodies that the order of a start rests on, and a build all of them.
+  bodies that the order of a start rests on, and a build all of them. A body's types have no names, so no
+  message shows one by its name.
 - **A module that was taken whole keeps its file**, so two programs that share a module, each with
   instances of its own, walk only what the other's file lacks.
 - **A program of one file has its records under its path**, and a module of std that only declares has
@@ -320,7 +326,8 @@ that with a build from nothing; `--again` takes all of them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
 - A module with a function inside another, or one that hands a function on as a value, is walked by each build
-  (`saved.vl:isTellable`): only the walk around such a function knows what it reaches. Its code is still kept.
+  (`saved.vl:isTellable`): only the walk around such a function knows what it reaches. So is one that hands
+  a module below a function or a type that brings it back up. Its code is still kept.
 - A check that takes everything still reads and lints every file.
 - `saidAt` knows nothing of the name after `typeof` and of a built-in function such as `print`.
 - In a statement that is being typed, a list that starts empty has the type its own text gives it: uses

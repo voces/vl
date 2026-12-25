@@ -6,6 +6,7 @@ import { LetDecl, i32ToStr, nodeAt, paramDefaultIsCallsite } from "../ast"
 import { OImm, OStr, Opnd } from "../ir"
 import { typeOfDecl } from "./annotations"
 import { isRight } from "./calls"
+import { isLambda } from "./closures"
 import { Tree } from "./consts"
 import {
   Answer,
@@ -24,6 +25,7 @@ import {
 } from "./record"
 import { isTellable, readModule, savedModule } from "./saved"
 import { noteSlots, openAgain, openText } from "./opens"
+import { isShown } from "./overloads"
 import { shapeOf, showType, sized, typeKey } from "./shapes"
 import { settle } from "./solve"
 import { BOOL, NEVER, STR, Types } from "./table"
@@ -96,9 +98,28 @@ function isCellOf(m: Module, i: Instance): boolean {
   return m.cells.some((c) => c === i)
 }
 
+// The instances that ask something of a module above their own: one hands them a function or a type of
+// its own.
+function askingUp(run: Run): {[string]: boolean} {
+  const at: {[string]: i32} = Map()
+  for key, _m in run.modules { at[key] = at.length }
+  const out: {[string]: boolean} = Map()
+  for i in run.all.list {
+    const own = at[i.home.key] ?? 0
+    for _key, q in i.asks {
+      const p = q.whom
+      if (at[if p == null { q.module } else { p.home }] ?? 0) > own {
+        out[i.key] = true
+      }
+    }
+  }
+  return out
+}
+
 // What the next build may take of this one's walks. A module that this build took all it needed of
 // keeps the bytes it had.
 export function savedWalks(run: Run): {[string]: u8[]} {
+  const up = askingUp(run)
   const of: {[string]: Own} = Map()
   for key, m in run.modules {
     of[key] = {
@@ -108,7 +129,7 @@ export function savedWalks(run: Run): {[string]: u8[]} {
   for i in run.all.list {
     const own = of[i.home.key]
     // What rests on a function inside another is walked by each build.
-    if own != null && isTellable(run.ts, i) { own.all.push(i) }
+    if own != null && isTellable(run.ts, i, up) { own.all.push(i) }
   }
   const said: {[string]: string} = Map()
   const keep = (i: Instance) => {
@@ -143,6 +164,7 @@ export function savedWalks(run: Run): {[string]: u8[]} {
       (if has == null { [] } else { has.all }).filter(
         (i) => i.at == SETTLED && i.decl >= 0 && !made.has(i.key) && !isCellOf(m, i),
       ),
+      up,
     )
     if bytes != null { out[m.key] = bytes }
   }
@@ -188,7 +210,7 @@ function take(
         }
         if now != null && now.at != SETTLED { return false }
       }
-      if answerNow(run, q) != q.says { return false }
+      if answerNow(run, q) != q.says || !isOver(run, q) { return false }
     }
     k += 1
   }
@@ -219,6 +241,12 @@ function take(
     for i, n in news { empty(i, n > 0) }
   }
   return stands
+}
+
+// Whether nothing that `q` asks about is still being walked: what it gives then may change.
+function isOver(run: Run, q: Ask): boolean {
+  const i = if q.whom == null { null } else { instanceNow(run, q.whom) }
+  return i == null || i.at == SETTLED || i.at == NEW
 }
 
 // Whether a walk of `olds` from the first on would come to the ring that `o` is in as the build before
@@ -397,8 +425,16 @@ function usesText(ts: Types, i: Instance): string {
 function textOf(run: Run, a: Answer): string {
   let s = a.means + " " + a.home.key + "#" + a.name
   if a.means == "several" {
-    for x in a.home.shared[a.name] ?? [] { s = s + "&" + x.key + "#" + x.name }
+    for x in a.home.shared[a.name] ?? [] {
+      s = s
+        + "&"
+        + x.key
+        + "#"
+        + x.name
+        + (if x.key == a.home.key && isShown(a.home, x) { " shown" } else { "" })
+    }
   }
+  if isLambda(a) { s = s + " lambda" }
   const g = a.sig
   if g != null {
     s = s + boundsText(newWalk(run, asideOf(a.home)), a)

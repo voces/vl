@@ -318,16 +318,25 @@ function getUnset(r: In, run: Run, m: Module): i32[] {
 }
 
 // Whether `i` can be told to another build: it is no function inside another nor a call through a function
-// type, and rests on none. Only the walk around such a function knows what it reaches.
-export function isTellable(ts: Types, i: Instance): boolean {
+// type, and rests on none. Only the walk around such a function knows what it reaches. Nor is it one of
+// `up`, which ask a module above their own, or rests on one: a ring through two modules is walked from
+// where the program enters it.
+export function isTellable(
+  ts: Types,
+  i: Instance,
+  up: {[string]: boolean},
+): boolean {
   if i.name.includes("/")
+    || up.has(i.key)
     || !holdsNoInner(ts, i.params.concat(i.args).concat([i.result])) {
     return false
   }
   for _key, q in i.asks {
     const p = q.whom
     if p != null
-      && (p.name.includes("/") || !holdsNoInner(ts, p.params.concat(p.args))) {
+      && (p.name.includes("/")
+        || up.has(p.key)
+        || !holdsNoInner(ts, p.params.concat(p.args))) {
       return false
     }
   }
@@ -338,11 +347,11 @@ function holdsNoInner(ts: Types, all: i32[]): boolean {
   return !all.some((t) => t >= 0 && isInner(ts, t))
 }
 
-function putInstance(o: Out, run: Run, i: Instance) {
+function putInstance(o: Out, run: Run, i: Instance, up: {[string]: boolean}) {
   const m = i.home
   const b = o.b
   const node = (at: i32) => { putPlace(o, run, m, at, false) }
-  if !isTellable(run.ts, i) { o.why = "a function inside another" }
+  if !isTellable(run.ts, i, up) { o.why = "a function inside another" }
   putText(o, i.key)
   putText(o, i.name)
   putBool(b, i.decl == -2)
@@ -650,21 +659,23 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
 // ── modules ─────────────────────────────────────────────────────────────────
 
 // Module `m` of `run`, whose walk is over, or null where something in it can't be said to another build.
-// `others` are the instances of it that other modules asked for once it had closed.
+// `others` are the instances of it that other modules asked for once it had closed, and `up` those that
+// ask a module above their own.
 export function savedModule(
   run: Run,
   m: Module,
   others: Instance[],
+  up: {[string]: boolean},
 ): u8[] | null {
   const o = newOut(run.ts, false)
   const some = (xs: Instance[]) => {
     putCount(o.b, xs.length)
-    for i in xs { putInstance(o, run, i) }
+    for i in xs { putInstance(o, run, i, up) }
   }
   putBool(o.b, m.calm)
   // One of std's that only declares has no start.
   putBool(o.b, m.start != null)
-  if m.start != null { putInstance(o, run, m.start) }
+  if m.start != null { putInstance(o, run, m.start, up) }
   some(m.cells)
   some(m.made.slice(0, m.own))
   some(others)
