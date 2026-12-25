@@ -48,7 +48,15 @@ import { nameTokOf } from "./hear"
 import { isKeyed, listNode } from "./lists"
 import { mapMethod, newMap } from "./maps"
 import { callSite, readField, recordNode } from "./records"
-import { isBox, literalBase, membersOf, rootOf, same, shapeOf } from "./shapes"
+import {
+  isBox,
+  literalBase,
+  membersOf,
+  rootOf,
+  same,
+  settledName,
+  shapeOf,
+} from "./shapes"
 import { settle } from "./solve"
 import { floorCall } from "./floor"
 import { hole } from "./std_calls"
@@ -401,6 +409,10 @@ export function callTo(
   const ended: Ended = { names: null, unread: false }
   const v = ran(w, a, n, first, firstAt, node, from, want, ended)
   bumpCall(w, ended.names, ended.unread)
+  // A method that is read later may write the elements of the list that it is called on.
+  if ended.unread && first != null && listNode(w, first.ty) != null {
+    mayWrite(w, elementOf(w.ts, first.ty))
+  }
   return v
 }
 
@@ -649,15 +661,26 @@ function run(
   const bare = s.params.map((_p) => false)
   if h != null {
     const parts = s.params.map((p) => hasPart(w.ts, p, h.types))
-    const bound = boundBy(w, a, h, s, vs, node, want)
-    if bound == null { return noValue() }
+    const met = boundBy(w, a, h, s, vs, node, want)
+    if met == null { return noValue() }
+    const bound = met.map((t) => settledName(w.ts, t))
     const at = signatureAt(w, a, bound, node)
     if at == null { return noValue() }
-    s = at
+    s = withMore(at, nodes.length - at.params.length)
     for p, k in s.params {
-      bare[k] = types_.length == 0 && parts[k] && same(w.ts, p, vs[k].ty)
+      bare[k] = args.length == 0 && parts[k] && same(w.ts, p, vs[k].ty)
     }
     types_ = bound
+    if within != null {
+      if bound.some((t) => isOpen(w.opens, t)) {
+        return unbuilt(
+          w,
+          node,
+          "a function inside another with an open type parameter",
+        )
+      }
+      types_ = within.args.concat(bound)
+    }
   }
   const small = s.result < 0 && w.i.narrow.has(node)
   const result = s.result
@@ -694,7 +717,7 @@ function run(
     if within != null && i.at == NEW {
       i.around = a.around
       i.reach = a.reach
-      i.types = within.types
+      for name, t in within.types { i.types[name] = t }
     }
     noteAsk(w.i, "call", a.home.key, i.key, i)
     return i
