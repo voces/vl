@@ -42,7 +42,8 @@ field of a name on its way came after it (`stands`), whatever object the write w
 may hold one object. A call counts where the function is decided (`calls.vl:callTo`), so what the
 language does itself, as `print` where no declaration takes the name, ends nothing. A name means
 the variable that a read of it means (`tops.vl:sharedNamed`). The read of the part takes the fact
-(`asKnown`).
+(`asKnown`). A write to a field starts a fact as a write to a variable does (`partHolds`):
+it counts first, so the fact is the one thing known of fields of that name.
 
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
@@ -56,7 +57,8 @@ record that is there is made again.
 
 ## Interface
 
-- Shows a fact: `sawTest` at the read of a test, `shownBy` for the arms, `nowHolds` at a write.
+- Shows a fact: `sawTest` at the read of a test, `shownBy` for the arms, `nowHolds` at a write to a
+  variable, `partHolds` at a write to a field.
 - Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `bump` at a call and at a
   field write, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
