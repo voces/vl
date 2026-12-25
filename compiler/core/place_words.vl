@@ -35,13 +35,16 @@ import {
   Asked,
   AskedCount,
   AskedFit,
+  AskedPair,
   AskedPart,
   AskedPlace,
   AskedRange,
 } from "./asked"
 import { rangeNeverRunsMsg } from "../check_diag_text"
+import { mimpSpecsFor } from "../missing_import"
+import { startsWith } from "std:str"
 import { showType } from "./shapes"
-import { BOOL, F32, F64, I32, I64, STR, Types, VOID, intText } from "./table"
+import { F32, F64, I32, I64, STR, Types, VOID, intText } from "./table"
 import { castNote, kindShown, widenNote, words } from "./words"
 
 // The node that holds each node, or -1.
@@ -179,6 +182,9 @@ export function wordsAt(ts: Types, asked: Asked, ix: i32, a: Around): string {
   if asked is AskedFit && asked.name == "" && asked.q != "narrow" {
     return fitWords(ts, asked, ix, a)
   }
+  if asked is AskedPair && asked.q == "disjoint" {
+    return plain + characterNote(asked, ix)
+  }
   if asked is AskedRange { return neverRuns(asked, ix) }
   if asked is AskedCount { return plain + countNote(asked, ix) }
   if asked is AskedPlace {
@@ -190,6 +196,9 @@ export function wordsAt(ts: Types, asked: Asked, ix: i32, a: Around): string {
     if asked.q == "condition" { return conditionWords(ts, asked, ix) }
     if asked.q == "count" { return countWords(asked, operatorOver(a, ix)) }
     const n = nodeAt(ix)
+    if ["property", "member"].includes(asked.q) {
+      return plain + methodNote(asked.name, ix, a)
+    }
     if n is Member && n.memProp == "length" && isWritten(a, ix) {
       return lengthWords(showType(ts, asked.on), written(n.memObj))
     }
@@ -231,6 +240,37 @@ function noValueWords(ix: i32, a: Around): string {
   if place == "" { return "this call gives no value" }
   return place
     + (if place == "print" { " expects a value, got void" } else { ": expected a value, got void" })
+}
+
+// Where std exports what is called as method `name`: a call finds only names in scope.
+function methodNote(name: string, ix: i32, a: Around): string {
+  const h = holderOf(a, ix)
+  const n = if h < 0 { null } else { nodeAt(h) }
+  if !(n is Call) || n.callFn != ix { return "" }
+  const std = mimpSpecsFor(name, -1, -1).filter((s) => startsWith(s, "std:"))
+  if std.length != 1 { return "" }
+  return " — `"
+    + name
+    + "` is exported by \""
+    + std[0]
+    + "\", and a method call finds only names in scope: add `import { "
+    + name
+    + " } from \""
+    + std[0]
+    + "\"`"
+}
+
+// Where a number is compared with a string of one character: how the character is written.
+function characterNote(p: AskedPair, ix: i32): string {
+  const n = nodeAt(ix)
+  if !(n is BinExpr) || p.left != I32 && p.right != I32 { return "" }
+  const lit = literalText(if p.left == STR { n.binLeft } else { n.binRight })
+  if lit.length < 3 || lit[0] != '"' { return "" }
+  const inner = lit.slice(1, lit.length - 1)
+  if inner.length != (if inner[0] == '\\' { 2 } else { 1 }) { return "" }
+  return " — a character of a string is its code, a number: write `'"
+    + inner
+    + "'`"
 }
 
 // Whether `ix` is what an assignment writes.

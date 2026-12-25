@@ -183,8 +183,10 @@ were generated.
 
 ## Gaps
 
-- A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias, and a
-  name kept for the compiler is not refused in a re-export.
+- A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
+- An exported function that nothing calls is refused where its body takes more than one of seven types
+  for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is
+  accepted.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No unions or function values, and no casts that can fail. A
   number in a string is refused.
