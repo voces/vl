@@ -93,6 +93,8 @@ built. A method call takes the one whose `self` takes the receiver. Next it asks
 methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
 receiver to go by and is refused.
 
+**Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
+
 **Refusals.** A fault is a question the program answers badly, at a place
 (`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
 name: a type, a count, a written name, another node. A step reports one with
@@ -270,8 +272,8 @@ does the same for the functions that were generated. `optimized.vl` compiles for
 
 - A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
-- No unions or function values, and no cast that gives `null`. A decimal number in a string is
-  refused, since std's function for its digits takes a union.
+- No function values, no union but a type with `null`, and no cast that gives `null`. A decimal number
+  in a string is refused, since std's function for its digits takes a union.
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
   not fixed by an argument of that type.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.

@@ -65,15 +65,27 @@ import {
   I64,
   NEVER,
   STR,
+  Types,
   UNKNOWN,
   VOID,
   intText,
 } from "./table"
-import { same, shapeOf } from "./shapes"
+import { membersOf, same, shapeOf } from "./shapes"
 import { deliver } from "./deliver"
 import { armType, assigned, condition, expr } from "./exprs"
 import { bindTypes, meetsResult } from "./generics"
+import { faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
+import {
+  forget,
+  forgetWritten,
+  heldNow,
+  know,
+  knowAll,
+  knowBoth,
+  rulesOut,
+  shownBy,
+} from "./nulls"
 import {
   elementAt,
   isKeyed,
@@ -222,10 +234,10 @@ export function statement(w: Walk, node: i32) {
       ifStatement(w, n)
     }
     WhileStmt => {
-      whileLoop(w, n)
+      turning(w, node, () => { whileLoop(w, n) })
     }
     ForRange => {
-      rangeLoop(w, n, node)
+      turning(w, node, () => { rangeLoop(w, n, node) })
     }
     BreakStmt => {
       if n.brkHasVal != 0 { unbuilt(w, node, "a block's value") }
@@ -258,7 +270,7 @@ export function statement(w: Walk, node: i32) {
       if !w.top { unbuilt(w, node, "a type inside a function") }
     }
     ForIn => {
-      listLoop(w, n, node)
+      turning(w, node, () => { listLoop(w, n, node) })
     }
     _ => {
       if assigned(w, node) { return }
@@ -413,14 +425,33 @@ function ifStatement(w: Walk, n: IfStmt) {
   const live = w.live
   const unset = w.unset
   const full = w.full.length
+  const mark = w.known.length
+  const held = heldNow(w)
+  const yes = shownBy(w, n.ifCond, true)
+  const no = shownBy(w, n.ifCond, false)
+  know(w, yes)
   tested(w, n.ifCond)
-  const then = bodyOf(w, n.ifThen)
+  // An arm that the types rule out is not walked.
+  if rulesOut(yes) { w.live = false }
+  const then = if rulesOut(yes) { [] } else { bodyOf(w, n.ifThen) }
   while w.full.length > full { w.full.pop() }
+  const thenKnown = heldNow(w)
+  forget(w, mark)
   const thenLive = w.live
   const thenUnset = w.unset
   w.live = live
   w.unset = unset
-  const else_ = if n.ifElse < 0 { [] } else { bodyOf(w, n.ifElse) }
+  // The other arm's writes did not run on this path.
+  knowAll(w, held)
+  knowAll(w, no)
+  if rulesOut(no) { w.live = false }
+  const else_ = if n.ifElse < 0 || rulesOut(no) { [] } else { bodyOf(w, n.ifElse) }
+  const elseKnown = heldNow(w)
+  forget(w, mark)
+  // Past an arm that never ends, what the other one knows still holds.
+  if !thenLive { knowAll(w, elseKnown) }
+  else if !w.live { knowAll(w, thenKnown) }
+  else { knowBoth(w, thenKnown, elseKnown) }
   stmt(w.b, sIf(c, then, else_, -1, false))
   if thenLive {
     w.unset = if w.live { either(thenUnset, w.unset) } else { thenUnset }
@@ -503,7 +534,7 @@ function giveBound(w: Walk, arg: i32, node: i32) {
   if v.ty == NEVER || !w.live { return }
   const at = placed(w, v, bound)
   const all = if w.i.result == NEVER { at } else { oneOf(w.ts, w.i.result, at) }
-  const ty = if all == w.i.result { all } else { at }
+  const ty = if all != NEVER && same(w.ts, all, w.i.result) { w.i.result } else { at }
   const o = deliverTo(w, v, ty, arg)
   const back = plain(at, ovOf(-1))
   back.made = v.made
@@ -576,6 +607,15 @@ function loopOf(label: string, out: i32, next: i32): Loop {
   return { label, out, next, left: [], nexts: 0 }
 }
 
+// Runs `walk`, the walk of loop `node`. What is known of a variable that the loop writes does not
+// hold in it, and nothing that a turn shows holds after it.
+function turning(w: Walk, node: i32, walk: () => void) {
+  forgetWritten(w, node)
+  const mark = w.known.length
+  walk()
+  forget(w, mark)
+}
+
 // Control after loop `l`, which it reached where `was`: from its test, with `unset`, where `tested`,
 // and from each `break`.
 function afterLoop(
@@ -623,9 +663,11 @@ function whileLoop(w: Walk, n: WhileStmt) {
   w.loops.push(l)
   const full = w.full.length
   let body: i32[] = []
+  const shown = if forever { [] } else { shownBy(w, n.whileCond, true) }
+  know(w, shown)
   inTurns(w, () => {
     tested(w, n.whileCond)
-    body = bodyOf(w, n.whileBody)
+    if !rulesOut(shown) { body = bodyOf(w, n.whileBody) }
   })
   while w.full.length > full { w.full.pop() }
   w.loops.pop()
@@ -1021,9 +1063,23 @@ export function walkInstance(run: Run, i: Instance) {
       return
     }
     if i.decl < 0 { topLevel(w) } else { functionBody(w, i) }
+    const t = if i.open { resultOf(w) } else { -1 }
+    if i.open {
+      if t >= 0
+        && i.result >= 0
+        && run.ts.nodes[i.result].kids.length > 0
+        && !same(run.ts, t, i.result)
+        && wraps(run.ts, t, i.result) {
+        // Each round would wrap the result of the one before.
+        w.faults.push(
+          faultAt(i.decl, { q: "unbuilt", name: "a result that holds itself" }),
+        )
+        i.faults = w.faults
+        return
+      }
+    }
     if w.again { continue }
     if i.open {
-      const t = resultOf(w)
       if t >= 0 { meetsResult(w, i.decl, t) }
       if w.again { continue }
       if t >= 0 {
@@ -1051,6 +1107,25 @@ export function walkInstance(run: Run, i: Instance) {
     return
   }
   i.faults.push(unsettled(i))
+}
+
+// Whether a part of type `t`, at any depth, is one of `parts`.
+function holdsType(ts: Types, t: i32, parts: i32[], seen: i32[]): boolean {
+  if seen.includes(t) { return false }
+  seen.push(t)
+  for k in ts.nodes[t].kids {
+    if parts.includes(k) || k >= 0 && holdsType(ts, k, parts, seen) {
+      return true
+    }
+  }
+  return false
+}
+
+// Whether a member of `t` has `had`, or a member of it that has parts, among its own parts.
+function wraps(ts: Types, t: i32, had: i32): boolean {
+  const parts = membersOf(ts, had).filter((m) => ts.nodes[m].kids.length > 0)
+  parts.push(had)
+  return membersOf(ts, t).some((m) => holdsType(ts, m, parts, []))
 }
 
 // The type of what each of `vs` is where all of them are new lists or records (`Made`), or -1. One that
