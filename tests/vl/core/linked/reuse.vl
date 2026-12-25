@@ -258,7 +258,7 @@ it("walks nothing for an answer that only written code rests on", () => {
   expect(start == null).toEqual(false)
   // The modules walked by a build after `first`, as it now stands.
   const next = () => {
-    const bytes = if m == null { null } else { savedModule(first, m, [], Map()) }
+    const bytes = if m == null { null } else { savedModule(first, m, Map(), []) }
     const saved: Saved = { modules: Map(), units: Map() }
     if bytes != null { saved.modules["a"] = bytes }
     return compileCore(s, saved, true).run.walked.keys().join("")
@@ -697,6 +697,126 @@ it("no longer reports a number that an edit corrects", () => {
   expect(edits([wrong, right, wrong], rest)).toEqual("ab refused, a, a refused")
 })
 
+// The modules walked after each program of modules `a` and `b` in turn. `b` imports `names` of `a`.
+function pairs(all: { a: string, b: string }[], names: string[]): string {
+  forgetTexts()
+  const out: string[] = []
+  let before: Saved | null = null
+  for x in all {
+    const s = sourcesOf(
+      [
+        { key: "a", src: x.a, uses: [] },
+        { key: "b", src: x.b, uses: names.map((n) => use(n, "a")) },
+      ],
+    )
+    const taken = compileCore(s, before, true)
+    out.push(asFresh(s, taken))
+    before = taken.saved
+  }
+  return out.join(", ")
+}
+
+const EACH = "export function each(xs: i32[], f) {\n  const out = [f(xs[0])]\n  for k in 1 until xs.length { out.push(f(xs[k])) }\n  return out\n}"
+
+it("takes a module with a function that it hands to one below", () => {
+  const b = "function go(n: i32): i32 {\n  const r = each([1, n], (x) => x + n)\n  return r[1]\n}\nprint(go(4))"
+  // Another body below, or an edit of its own, walks it again.
+  expect(
+    pairs(
+      [
+        { a: EACH, b },
+        { a: EACH, b: b + "\nprint(1)" },
+        { a: EACH, b: b + "\nprint(1)" },
+        { a: EACH.slice(0, EACH.length - 1) + "  // 1\n}", b: b + "\nprint(1)" },
+      ],
+      ["each"],
+    ),
+  ).toEqual(
+    "ab, b, , ab",
+  )
+  // One whose variables take their types from it.
+  const t = "let t = []\nfunction go() { t.push(each([1], (x) => x + 1)[0]) }\ngo()\nprint(t.length)"
+  expect(pairs([{ a: EACH, b: t }, { a: EACH, b: t }], ["each"])).toEqual(
+    "ab, ",
+  )
+  // One that is wrong.
+  const wrong = "print(each([1], (x) => x + true)[0])"
+  expect(
+    pairs(
+      [{ a: EACH, b: wrong }, { a: EACH, b: wrong }, { a: EACH, b: "print(1)" }],
+      ["each"],
+    ),
+  ).toEqual(
+    "ab refused,  refused, b",
+  )
+})
+
+it("takes a module with functions inside others beside an edit", () => {
+  const b = "function f(n: i32) {\n  const g = (x: i32) => x * n\n  return g(n) + ap((x) => x + n, 1)\n}\nprint(f(2))"
+  const a = "export function ap(f: (x: i32) => i32, v: i32): i32 { return f(v) }\nexport function v(): i32 { return 1 }"
+  expect(
+    pairs(
+      [{ a, b }, { a, b: b + "\nprint(v())" }, { a, b: b + "\nprint(v())" }],
+      ["ap", "v"],
+    ),
+  ).toEqual(
+    "ab, b, ",
+  )
+  // `b` has what a function inside another of `a` does.
+  const adder = (does: string) => "export function adder(n: i32) { return (x: i32) => \{does} }"
+  const uses = "print(adder(3)(4))"
+  expect(
+    pairs(
+      [
+        { a: adder("x + n"), b: uses },
+        { a: adder("x * n"), b: uses },
+        { a: adder("1.5"), b: uses },
+        { a: adder("1.5"), b: uses + "\nprint(1)" },
+      ],
+      ["adder"],
+    ),
+  ).toEqual(
+    "ab, ab, ab, ab",
+  )
+})
+
+it("starts again where a taken module would have to make a function", () => {
+  const a = "export function adder(n: i32) { return (x: i32) => x + n }\nprint(adder(1)(2))"
+  const bs = [
+    "print(1)", "print(adder(3)(4))", "print(adder(3)(4))", "print(1)",
+    "print(2)",
+  ]
+  expect(pairs(bs.map((b) => ({ a, b })), ["adder"])).toEqual(
+    "ab, ab, ab, ab, b",
+  )
+})
+
+const RUN = "export function each(xs: i32[], f) { for x in xs { f(x) } }\nexport function v(): i32 { return 1 }"
+
+it("takes a module whose lambda changes a variable around it", () => {
+  const each = RUN
+  const sum = (rest: string) => "function s(): i32 {\n  let t = 0\n  each([1, 2], (x) => { t = t + x })\n  return t\n}\nprint(s())"
+    + rest
+  const bs = [sum(""), sum(""), sum("\nprint(v())"), sum("\nprint(v())")]
+  expect(pairs(bs.map((b) => ({ a: each, b })), ["each", "v"])).toEqual(
+    "ab, , b, ",
+  )
+  // The variable's type comes from the lambda.
+  const open = (v: string) => "let far = null\neach([1], (x) => { far = " + v + " })\nprint(far)"
+  const them = [open("x"), open("x"), open("\"s\""), open("\"s\"")]
+  expect(pairs(them.map((b) => ({ a: each, b })), ["each"])).toEqual(
+    "ab, , b, ",
+  )
+})
+
+it("takes a start that runs out of order beside a lambda", () => {
+  const each = RUN
+  const b = "print(late())\nconst z = v()\nfunction late(): i32 {\n  let t = 0\n  each([1], (x) => { t = t + x + z })\n  return t\n}"
+  expect(pairs([{ a: each, b }, { a: each, b }, { a: each, b }], ["each", "v"])).toEqual(
+    "ab, b, b",
+  )
+})
+
 // `b` hands a function to `a`.
 it("walks again what hands a function inside another on", () => {
   const over = "export function over(f: (x: i32) => i32, v: i32): i32 { return f(v) + "
@@ -709,7 +829,7 @@ it("walks again what hands a function inside another on", () => {
     { key: "c", src: "print(g(3))", uses: [use("g", "b")] },
   ]
   expect(edits([over + "1 }", over + "1 }", over + "2 }"], rest)).toEqual(
-    "abc, b, ab",
+    "abc, , ab",
   )
 })
 
@@ -747,7 +867,7 @@ it("walks again what hands a function of a module on", () => {
     },
     { key: "c", src: "print(3)", uses: [] },
   ]
-  expect(edits([f("1"), f("1"), f("2")], rest)).toEqual("abc, b, ab")
+  expect(edits([f("1"), f("1"), f("2")], rest)).toEqual("abc, , ab")
   expect(
     edits([f("1"), "export function f(x: i64): i64 { return x }", f("2")], rest),
   ).toEqual(
@@ -773,7 +893,7 @@ it("finds a function that another module gives", () => {
       uses: [use("plain", "a")],
     },
   ]
-  expect(edits([f("1"), f("1"), f("2")], rest)).toEqual("abc, ab, ab")
+  expect(edits([f("1"), f("1"), f("2")], rest)).toEqual("abc, a, ab")
 })
 
 // The modules walked after each text of module `b`, which imports `f` of `a`.
@@ -855,7 +975,7 @@ it("walks such a ring again however many calls are between", () => {
       [count, count, "// 1\n" + count],
     ),
   ).toEqual(
-    "ab, b, b",
+    "ab, , b",
   )
 })
 

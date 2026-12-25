@@ -190,7 +190,8 @@ declaration and of the types that it reaches (`identity.vl`).
 | `cell` | the type of a module's variable |
 | `code` | nothing that a walk rests on: it is asked while code is written |
 
-A module's own instances stand or fall together, since its variables' types rest on all of them.
+A module's own instances stand or fall together, since its variables' types rest on all of them, and so do the
+instances of modules below that only its file can hold (its guests, below).
 Such a module is asked nothing of itself, only what it asked of others, and that includes what its
 functions asked in rounds that were thrown away (`keepAsks`): those gave its variables their types. An
 instance made later, for another module's call, stands on its own, with the functions of its module
@@ -214,7 +215,7 @@ through the same bytes (`record.vl:Saved`).
 
 | File of a module | What it holds | What its name follows from |
 |---|---|---|
-| walks (`saved.vl`) | the instances of the module: what each gives, asks, does and writes, and its body | the compiler, the module's path and its text. The module's face has its name as this build spells it, which messages and code repeat |
+| walks (`saved.vl`) | the instances of the module and its guests: what each gives, asks, does and writes, and its body | the compiler, the module's path and its text. The module's face has its name as this build spells it, which messages and code repeat |
 | code (`kept.vl:savedUnits`) | the code of the module's functions, each under its key | the compiler and the path, so that an edit finds the code of the functions it left alone |
 
 - **Nothing in a file counts what one process has met.** A type is written by its shape and its
@@ -223,15 +224,25 @@ through the same bytes (`record.vl:Saved`).
 - **What can't be said is not saved.** A kind of statement, fact or place that the writer doesn't list sets
   `Out.why`, and the module has no file. **A new number in a statement that stands for a type, as in
   `ref.test`, needs an arm of its own in `saved_code.vl`**: it would be written as a number.
-- **No instance that can come back to its module through another is saved**, however many calls are between
-  (`reuse.vl:comingBack`). A module below was handed a function or a type of it, and what such a ring gives
-  can rest on where it was entered. Nor is anything taken that rests on what is still being walked, and
-  what is taken asks its questions in the order that a walk comes to them (`stillSays`).
-- **Whether types grow without end (T9.8) rests on who called whom first** (`growth.vl:grows`), which only a walk of
-  everything finds. So a build in which a function comes to itself at types that hold its own (`noteGrowing`) takes
-  nothing and saves nothing: if it took something before that shows, it starts again (`reuse.vl:tookWrongly`).
+- **What a module's walk made stands or falls together** (`reuse.vl:groupOf`): its own instances, those of the
+  functions inside others among them, and its **guests**. A guest is an instance of a module below that was made
+  while the module was walked and that no file of its own module can hold: it can come back to the module
+  through another (`reuse.vl:comingBack`), however many calls are between, or it knows a function inside another.
+  What such a ring gives can rest on where it was entered, so the module that entered it has it in its file,
+  beside a digest of the face of each module below that the guests are of (`Module.below`).
+- **An instance that is saved alone knows no function inside another and doesn't come back** (`isTellable`). Nor is
+  anything taken that rests on what is still being walked, and what is taken asks its questions in the order
+  that a walk comes to them (`stillSays`).
+- **How a function inside another was made is in no file.** Where a walk asks for it in a module that was taken
+  (`known_funcs.vl:functionOf`), the build starts again from nothing (`Run.lost`, `reuse.vl:tookWrongly`). So a module
+  has no file when another asks that after it closed (`Run.sought`). An editor asks about bodies, so its builds walk
+  a module with such functions again (`Before.whole`), and so does one whose start runs out of order.
+- **Whether types grow without end (T9.8) shows only in a walk of everything** (`growth.vl:grows`). So a build in
+  which a function comes to itself at types that hold its own (`noteGrowing`) takes nothing and saves nothing: if
+  it took something before that shows, it starts again.
 - **What a round that is gone asked is kept apart** (`Module.thrown`). It has to be answered as before, since it gave
-  the variables their types, and the instances made to answer it are forgotten.
+  the variables their types, and the instances made to answer it are forgotten. What it asked of a guest is left out:
+  the guest's own questions are kept in its place (`module.vl:keepAsks`).
 - **What a reader sees of another module's declaration is in the answer's text** (`reuse.vl:textOf`): that it is
   a lambda, or that a getter is public.
 - **A body stays bytes until something reads it** (`Code.rest`, `saved_code.vl:fill`). A check reads the

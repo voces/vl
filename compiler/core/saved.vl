@@ -48,6 +48,7 @@ import {
   putType,
   putTypes,
 } from "./bytes_io"
+import { digestOfText } from "./digest"
 import { bodyBytes, nodesOf } from "./saved_code"
 import {
   About,
@@ -60,6 +61,7 @@ import {
   OpenOf,
   OpenType,
   Place,
+  Standing,
   addInstance,
   newInstance,
   newModule,
@@ -382,13 +384,50 @@ function holdsOwn(ts: Types, t: i32, key: string): boolean {
     || ts.nodes[t].kids.some((k) => holdsOwn(ts, k, key)))
 }
 
-function putInstance(o: Out, run: Run, i: Instance, back: {[string]: boolean}) {
+// Whether `i`, made while module `key` was walked, knows a function or a type of it, or is a function inside
+// another: only that module's file can say what it is.
+export function isGuest(ts: Types, i: Instance, key: string): boolean {
+  return i.name.includes("/")
+    || i.params
+    .concat(i.args)
+    .concat([i.result])
+    .some((t) => holdsOwn(ts, t, key))
+}
+
+// Whether something that `asks` are about can be found only in the build that asked: a function inside
+// another, or an instance that knows one, unless it is one of `group`, which are saved together.
+function isLone(
+  ts: Types,
+  asks: {[string]: Ask},
+  group: {[string]: Instance},
+): boolean {
+  for _key, q in asks {
+    const p = q.whom
+    if p != null
+      && !group.has(p.key)
+      && (p.name.includes("/") || !holdsNoInner(ts, p.params.concat(p.args))) {
+      return true
+    }
+  }
+  return false
+}
+
+// Writes `i`, one of `group` or one that can be told alone.
+function putInstance(
+  o: Out,
+  run: Run,
+  i: Instance,
+  group: {[string]: Instance},
+) {
   const m = i.home
   const b = o.b
   const node = (at: i32) => { putPlace(o, run, m, at, false) }
-  if !isTellable(run.ts, i, back) { o.why = "a function inside another" }
+  if isLone(run.ts, i.asks, group) { o.why = "a function inside another" }
   putText(o, i.key)
   putText(o, i.name)
+  const at = i.stands
+  putBool(b, at != null)
+  if at != null { putTypes(o, [at.known, at.func]) }
   putBool(b, i.decl == -2)
   node(i.decl)
   putTypes(o, i.params)
@@ -533,16 +572,22 @@ function putInstance(o: Out, run: Run, i: Instance, back: {[string]: boolean}) {
   }
 }
 
+function standingOf(two: i32[]): Standing {
+  return { known: two[0], func: two[1] }
+}
+
 // The instance that `putInstance` wrote, of module `m` of this build and as part of `home`.
 function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
   const node = () => getPlace(r, run, m, false)
   const key = getText(r)
   const name = getText(r)
+  const stands: Standing | null = if getBool(r) { standingOf(getTypes(r)) } else { null }
   const aside = getBool(r)
   const at = node()
   const params = getTypes(r)
   const i = newInstance(key, home, if aside { -2 } else { at }, params, 0)
   i.name = name
+  i.stands = stands
   i.args = getTypes(r)
   i.result = getType(r)
   i.bound = getType(r)
@@ -676,42 +721,67 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
 
 // ── modules ─────────────────────────────────────────────────────────────────
 
-// Whether a round of `m` that is gone handed a function or a type of `m` to a module below: nothing tells
-// any more whether that came back.
-function handsDown(ts: Types, m: Module): boolean {
-  for _key, q in m.thrown {
+// What says that a module has the same text, imports and types of others in two builds.
+function markOf(m: Module | null): string {
+  return if m == null { "" } else { digestOfText(m.face) }
+}
+
+// The questions of the rounds of `m` that are gone, without those about what those rounds made and found: the
+// answers follow from the others and from the text of `m` and of the modules in `below`.
+function thrownOf(m: Module): {[string]: Ask} {
+  const out: {[string]: Ask} = Map()
+  for key, q in m.thrown {
     const p = q.whom
-    if p != null
-      && p.params.concat(p.args).some((t) => holdsOwn(ts, t, m.key)) {
-      return true
-    }
+    const own = if p == null { q.about == "common" } else { p.home == m.key || m.gone.has(p.key) }
+    if !own { out[key] = q }
   }
-  return false
+  return out
 }
 
 // Module `m` of `run`, whose walk is over, or null where something in it can't be said to another build.
-// `others` are the instances of it that other modules asked for once it had closed, and `back` those
-// that come back to their module through another.
+// `group` are the instances that its walk made, which stand together, and `others` those of it that other
+// modules asked for once it had closed.
 export function savedModule(
   run: Run,
   m: Module,
+  group: {[string]: Instance},
   others: Instance[],
-  back: {[string]: boolean},
 ): u8[] | null {
-  const o = newOut(run.ts, false)
+  const o = newOut(run.ts, false, m.key)
+  const inner = group.values().some((i) => i.name.includes("/"))
   const some = (xs: Instance[]) => {
     putCount(o.b, xs.length)
-    for i in xs { putInstance(o, run, i, back) }
+    for i in xs { putInstance(o, run, i, group) }
+  }
+  // Such a start is walked again (`module.vl:keptOf`), and makes its functions anew.
+  if inner && m.start != null && m.start.moved {
+    o.why = "a start out of order"
+  }
+  const guests = m.guests.filter((g) => group.has(g.key))
+  const below: {[string]: boolean} = Map()
+  for key, _x in m.below { below[key] = true }
+  for g in guests { below[g.home.key] = true }
+  putBool(o.b, inner)
+  putCount(o.b, below.length)
+  for key, _x in below {
+    putText(o, key)
+    putText(o, markOf(run.modules[key]))
   }
   putBool(o.b, m.calm)
   // One of std's that only declares has no start.
   putBool(o.b, m.start != null)
-  if m.start != null { putInstance(o, run, m.start, back) }
+  if m.start != null { putInstance(o, run, m.start, group) }
   some(m.cells)
   some(m.made.slice(0, m.own))
+  putCount(o.b, guests.length)
+  for g in guests {
+    putText(o, g.home.key)
+    putInstance(o, run, g, group)
+  }
   some(others)
-  if handsDown(run.ts, m) { o.why = "a function or a type handed down" }
-  putAsks(o, m.thrown)
+  const thrown = thrownOf(m)
+  if isLone(run.ts, thrown, Map()) { o.why = "a function handed down" }
+  putAsks(o, thrown)
   putCount(o.b, m.asked.length)
   for a in m.asked { putText(o, a.key) }
   const rest = closed(o)
@@ -723,12 +793,14 @@ export function savedModule(
 }
 
 // What `savedModule` wrote, as a module of the build before `run`, whose module of its name is `m`:
-// null where that has another face. Its functions go into `all`.
+// null where that has another face, and where it has functions inside others and the build asks for the
+// `whole` of each. Its functions that others may take go into `all`.
 export function readModule(
   run: Run,
   m: Module,
   b: u8[],
   all: Instances,
+  whole: boolean,
 ): Module | null {
   const head: In = { ts: run.ts, b, at: 0, texts: [], types: [], bad: false }
   if getBytes(head) != encodeUtf8(m.face) { return null }
@@ -747,12 +819,23 @@ export function readModule(
     },
   )
   home.face = m.face
+  if getBool(r) && whole { return null }
+  for _k in 0 until getCount(r) {
+    const key = getText(r)
+    if getText(r) != markOf(run.modules[key]) { return null }
+    home.below[key] = true
+  }
   const one = () => getInstance(r, run, m, home)
   home.calm = getBool(r)
   if getBool(r) { home.start = one() }
   // Each list is filled where it stands: one list for two fields has today's compiler check twice.
   for _k in 0 until getCount(r) { home.cells.push(one()) }
   for _k in 0 until getCount(r) { home.made.push(one()) }
+  for _k in 0 until getCount(r) {
+    const x = run.modules[getText(r)]
+    if x == null { return null }
+    home.guests.push(getInstance(r, run, x, x))
+  }
   const others: Instance[] = []
   for _k in 0 until getCount(r) { others.push(one()) }
   getAsks(r, home.thrown)
@@ -760,7 +843,9 @@ export function readModule(
   for _k in 0 until getCount(r) { asked[getText(r)] = true }
   home.asked = home.made.filter((i) => asked.has(i.key))
   if r.bad { return null }
-  for i in home.made { addInstance(all, i) }
+  for i in home.made {
+    if !i.name.includes("/") { addInstance(all, i) }
+  }
   for i in others { addInstance(all, i) }
   return home
 }

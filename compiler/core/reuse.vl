@@ -23,6 +23,7 @@ import {
   asideOf,
   forget,
   instanceOf,
+  newInstance,
   placeOf,
 } from "./record"
 import { isTellable, readModule, savedModule } from "./saved"
@@ -30,6 +31,7 @@ import { noteSlots, openAgain, openText } from "./opens"
 import { isShown } from "./overloads"
 import { shapeOf, showType, sized, typeKey } from "./shapes"
 import { settle } from "./solve"
+import { standingKey } from "./stands"
 import { BOOL, NEVER, STR, Types } from "./table"
 import { answerOf, constantCell, keyOf, knownDefault, publicOf } from "./tops"
 import { Run, isNum, newWalk } from "./values"
@@ -40,7 +42,7 @@ function before(run: Run, m: Module): Module | null {
   if b == null { return null }
   if b.modules.has(m.key) { return b.modules[m.key] ?? null }
   const bytes = b.saved.modules[m.key]
-  const had = if bytes == null { null } else { readModule(run, m, bytes, b.all) }
+  const had = if bytes == null { null } else { readModule(run, m, bytes, b.all, b.whole) }
   b.modules[m.key] = had
   return had
 }
@@ -70,7 +72,7 @@ export function reuseModule(
 ): Instance[] | null {
   const had = before(run, m)
   if had == null || had.start == null { return null }
-  const all = [had.start].concat(had.cells).concat(had.made)
+  const all = [had.start].concat(had.cells).concat(had.made).concat(had.guests)
   const taken = take(run, had, m, all, start, true)
   // An answer walks `m` itself at types that may not stand.
   const kept: {[string]: boolean} = Map()
@@ -162,11 +164,29 @@ function comingBack(run: Run): {[string]: boolean} {
   return out
 }
 
-// Whether `run` took anything of the build before that it may not: whether types grow without end
-// (T9.8) rests on who called whom first, which only a walk of everything finds.
+// Whether `run` took anything of the build before that it may not: where types grow without end
+// (T9.8), which only a walk of everything finds, or where something asked how a function inside another of
+// a taken module was made.
 export function tookWrongly(run: Run): boolean {
   const b = run.before
-  return run.grew && b != null && b.modules.values().some((m) => m != null)
+  return (run.grew || run.lost)
+    && b != null
+    && b.modules.values().some((m) => m != null)
+}
+
+// The instances that the walk of `m` made and that stand together, by key: its own, and those of modules
+// below that come back to it, or that know a function inside another of it.
+function groupOf(
+  run: Run,
+  m: Module,
+  back: {[string]: boolean},
+): {[string]: Instance} {
+  const out: {[string]: Instance} = Map()
+  for i in m.made.slice(0, m.own) { out[i.key] = i }
+  for i in m.guests {
+    if i.at == SETTLED && !isTellable(run.ts, i, back) { out[i.key] = i }
+  }
+  return out
 }
 
 // What the next build may take of this one's walks: nothing where types grow. A module that this build took all it needed of
@@ -186,8 +206,14 @@ export function savedWalks(run: Run): {[string]: u8[]} {
     if own != null && isTellable(run.ts, i, back) { own.all.push(i) }
   }
   const said: {[string]: string} = Map()
-  const keep = (asks: {[string]: Ask}) => {
+  // The answers to `asks`, but for those about one of `group`, or of a round of `m` that is gone.
+  const keep = (asks: {[string]: Ask}, m: Module, group: {[string]: Instance}) => {
     for key, q in asks {
+      const p = q.whom
+      if q.about == "common"
+        || p != null && (group.has(p.key) || m.gone.has(p.key)) {
+        continue
+      }
       const had = said[key]
       const says = had ?? answerNow(run, q)
       if had == null { said[key] = says }
@@ -205,21 +231,31 @@ export function savedWalks(run: Run): {[string]: u8[]} {
       out[key] = bytes
     } else if own.length > 0 {
       changed.push(m)
-      for i in own { keep(i.asks) }
-      keep(m.thrown)
     }
   }
   for m in changed {
     const made: {[string]: boolean} = Map()
     for i in m.made.slice(0, m.own) { made[i.key] = true }
+    const group = groupOf(run, m, back)
+    // Something outside asks how a function inside another of it was made.
+    if run.sought.length > 0
+      && (group.keys().some((k) => run.sought.has(k))
+        || m.cells.some((c) => run.sought.has(c.key))
+        || m.start != null && run.sought.has(m.start.key)) {
+      continue
+    }
     const has = of[m.key]
+    const own = if has == null { [] } else { has.all }
+    for i in own { keep(i.asks, m, group) }
+    for _k, i in group { keep(i.asks, m, group) }
+    keep(m.thrown, m, group)
     const bytes = savedModule(
       run,
       m,
-      (if has == null { [] } else { has.all }).filter(
+      group,
+      own.filter(
         (i) => i.at == SETTLED && i.decl >= 0 && !made.has(i.key) && !isCellOf(m, i),
       ),
-      back,
     )
     if bytes != null { out[m.key] = bytes }
   }
@@ -246,6 +282,15 @@ function stillSays(t: Taking, o: Instance): boolean {
   const run = t.run
   for _key, q in o.asks {
     const at = q.whom
+    // What functions share in it follows from the rest.
+    if t.whole && q.about == "common" { continue }
+    if t.whole && at != null {
+      const own = t.inside[at.key]
+      if own != null {
+        if !stillSays(t, own) { return false }
+        continue
+      }
+    }
     // The instance around a function inside another is walked again, and that one with it.
     if at != null && at.name.includes("/") { return false }
     if q.about == "right" || q.about == "code" { continue }
@@ -322,7 +367,7 @@ function take(
   const news: Instance[] = [first]
   for o, n in olds {
     if n == 0 { continue }
-    const i = instanceNow(run, placeOf(o))
+    const i = if whole && (o.home.key != m.key || o.name.includes("/")) { placed(run, o) } else { instanceNow(run, placeOf(o)) }
     if i == null { return false }
     news.push(i)
   }
@@ -334,7 +379,9 @@ function take(
   const stands = olds.every((o) => {
     let same = true
     for _key, q in o.asks {
-      const own = whole && q.whom != null && q.whom.home == m.key
+      const own = whole
+        && q.whom != null
+        && (q.whom.home == m.key || t.inside.has(q.whom.key))
       if q.about == "right" && !own && answerNow(run, q) != q.says {
         same = false
       }
@@ -345,6 +392,29 @@ function take(
     for i, n in news { empty(i, n > 0) }
   }
   return stands
+}
+
+// The instance of this build that `o` becomes, which a taken module made and only its walk can name.
+function placed(run: Run, o: Instance): Instance | null {
+  const m = run.modules[o.home.key]
+  if m == null { return null }
+  for t in o.params.concat(o.args).concat([o.asked]) {
+    if t >= 0 { noteSlots(run.ts, run.opens, t) }
+  }
+  const had = run.all.byKey[o.key]
+  const i = if had != null { run.all.list[had] } else { newInstance(o.key, m, o.decl, o.params, if o.open { -1 } else { o.result }) }
+  if had == null {
+    i.name = o.name
+    i.args = o.args
+    i.asked = o.asked
+    i.small = o.small
+    i.bound = o.bound
+    i.stands = o.stands
+    addInstance(run.all, i)
+  }
+  const s = i.stands
+  if s != null { run.standing[standingKey(run.ts, s.known, s.func)] = i }
+  return i
 }
 
 // Whether nothing that `q` asks about is still being walked: what it gives then may change.
@@ -495,11 +565,6 @@ function answerNow(run: Run, q: Ask): string {
   }
   const m = run.modules[q.module]
   if m == null { return "none" }
-  if q.about == "common" {
-    const h = run.commons[q.name]
-    if h == null { return "" }
-    return h.raised.values().map((t) => typeText(run.ts, t)).join(" ")
-  }
   const w = newWalk(run, asideOf(m))
   const a = if q.about == "public" { publicOf(w, q.module, q.name) } else { answerOf(w, m, q.name) }
   return if a == null { "none" } else { textOf(run, a) }

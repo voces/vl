@@ -1,14 +1,15 @@
 // Numbers, texts and types as bytes, for a file that another build reads (docs/architecture/core/walk.md).
 // A type is written by its content, so a reader's table gives it a handle of its own.
 
-import { Sort, Types, intText, node, sortRank } from "./table"
+import { COMMON, Sort, Types, intText, node, sortRank } from "./table"
 import { shapeOf } from "./shapes"
 import { decodeUtf8Unchecked } from "std:bytes"
 import { startsWith } from "std:str"
 import { encodeUtf8 } from "std:utf8"
 
 // `texts` and `types` are what `b` refers to, each once. With `shapes` a type is written without its
-// names, so that equal ones have equal bytes. `why` says what can't be written, or "".
+// names, so that equal ones have equal bytes. `home` is the module whose functions inside others may be
+// named. `why` says what can't be written, or "".
 export type Out = {
   ts: Types,
   b: u8[],
@@ -16,11 +17,21 @@ export type Out = {
   types: {[i32]: i32},
   order: i32[],
   shapes: boolean,
+  home: string,
   why: string,
 }
 
-export function newOut(ts: Types, shapes: boolean): Out {
-  return { ts, b: [], texts: Map(), types: Map(), order: [], shapes, why: "" }
+export function newOut(ts: Types, shapes: boolean, home: string = ""): Out {
+  return {
+    ts,
+    b: [],
+    texts: Map(),
+    types: Map(),
+    order: [],
+    shapes,
+    home,
+    why: "",
+  }
 }
 
 // `n`, 0 or more, in as few bytes as it takes.
@@ -104,7 +115,7 @@ export function isInner(ts: Types, t: i32): boolean {
     || n.kids.some((k) => k >= 0 && isInner(ts, k))
 }
 
-function isInnerName(name: string): boolean {
+export function isInnerName(name: string): boolean {
   return name.slice(name.indexOf("#") + 1, name.length).includes("/")
 }
 
@@ -121,8 +132,17 @@ export function closed(o: Out): u8[] {
     k += 1
     const n = o.ts.nodes[t]
     const own = n.form == "alias" && isOwnName(n.name)
-    if n.form == "known" && !o.shapes && isInnerName(n.name) {
-      o.why = "a function inside another"
+    if !o.shapes {
+      if n.form == "known"
+        && isInnerName(n.name)
+        && !startsWith(n.name, o.home + "#") {
+        o.why = "a function inside one of another module"
+      }
+      if n.form == "record"
+        && startsWith(n.name, COMMON)
+        && !startsWith(n.name, COMMON + o.home + "#") {
+        o.why = "a variable that functions of another module share"
+      }
     }
     rows.push(((sortRank(n.form) << 1) + (if own { 1 } else { 0 })) as% u8)
     putText(o, if own { n.name.slice(0, n.name.indexOf(" ")) } else { n.name })
