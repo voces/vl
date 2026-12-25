@@ -22,16 +22,16 @@ import { holdsFunc, isKeyType, ownOf } from "./fits"
 import { elementOf } from "./joins"
 import {
   Place,
+  assignedValue,
   builtAt,
   elementAt,
-  givenBy,
   intoPart,
   intoSlot,
   isSet,
-  kept,
   keyRead,
   madeAs,
   named,
+  rightSide,
   smallRange,
 } from "./lists"
 import { maybe, takes } from "./list_methods"
@@ -191,7 +191,14 @@ export function valueAt(w: Walk, ty: i32, m: Opnd, at: Opnd): Value {
   return elementAt(w, ty, r)
 }
 
-// `m[k] = e`, where `p` is `m[k]`, `key` its operand and `given` the value: the value of the assignment, where it is
+// `v` as the map that `p` names stores it, or null after a fault.
+function entryValue(w: Walk, p: Place, v: Value, at: i32): Opnd | null {
+  const n = mapNode(w, p.list.ty)
+  const slot = if n == null { NEVER } else { n.kids[1] }
+  return intoPart(w, v, p.list.ty, slot, ownSlot(w, p.list.ty, 1), "", at)
+}
+
+// `m[k] = e`, where `p` is `m[k]`, `key` its operand and `v` the value: the value of the assignment, where it is
 // `used`.
 export function writeEntry(
   w: Walk,
@@ -206,10 +213,8 @@ export function writeEntry(
   if given.ty == VOID { fault(w, at, { q: "novalue" }) }
   if given.ty == NEVER || given.ty == VOID { return noValue() }
   const t = elementOf(w.ts, ty)
-  const v = kept(w, given, t, used)
-  const n = mapNode(w, ty)
-  const slot = if n == null { NEVER } else { n.kids[1] }
-  const o = intoPart(w, v, ty, slot, ownSlot(w, ty, 1), "", at)
+  const v = rightSide(w, given, t, used)
+  const o = entryValue(w, p, v, at)
   if o == null { return noValue() }
   replaced(w, v)
   const x = if used { named(w, plain(t, o)).op } else { o }
@@ -220,7 +225,7 @@ export function writeEntry(
     w.b,
     { efRhs: { msLoc: m, msShape: -1, msKey: key, msVal: x, msPark: false } },
   )
-  return givenBy(v, plain(t, x))
+  return if used { assignedValue(w, v, plain(t, x)) } else { plain(t, x) }
 }
 
 // `m[k] = e`, where `p` is `m[k]` and `n` the assignment.
@@ -239,7 +244,10 @@ export function putEntry(
   if n.binCompound != "" { return unbuilt(w, node, "null") }
   const key = keyIn(w, p, false)
   const v = w.run.expr(w, n.binRight, elementOf(w.ts, p.list.ty))
-  return if key == null { noValue() } else { writeEntry(w, p, key, v, node, n.binRight, used) }
+  if key != null { return writeEntry(w, p, key, v, node, n.binRight, used) }
+  // While the type of the keys is open, the value still says what the map holds.
+  if v.ty != NEVER && v.ty != VOID { entryValue(w, p, v, n.binRight) }
+  return noValue()
 }
 
 // ── methods and fields ──────────────────────────────────────────────────────

@@ -21,17 +21,21 @@ import { OVar, Opnd, ovOf } from "../ir"
 import { assign, imm, let_, local } from "./code"
 import { namesOne } from "./annotations"
 import { literalTree, opTree } from "./consts"
-import { kindOf, knownAs } from "./fits"
+import { NO, kindOf, knownAs, stands } from "./fits"
 import { split } from "./joins"
 import {
   isBox,
+  isReadonlyList,
   isSeveral,
   literalBase,
   membersOf,
+  same,
   shapeMembers,
   shapeOf,
+  structure,
   unionOf,
 } from "./shapes"
+import { slotType } from "./types"
 import { literalText } from "./strings"
 import { BOOL, NEVER, NULL, Types, typeAt as typeNode } from "./table"
 import { answerOf, typeAt, valueOf, variableAt } from "./tops"
@@ -105,9 +109,30 @@ export function testedAt(w: Walk, node: i32): i32 {
   return t
 }
 
-// Whether a test of a value of type `t` for an `x` asks which of two function types it or a part of it has. A
-// function has one storage whatever its type, so nothing in the value says it.
-export function tellsFunctions(ts: Types, t: i32, x: i32): boolean {
+// What a test of a value of type `t` for an `x` asks that nothing in the value says, or "": which of two function
+// types it has, or whether a list came in as a `readonly` one, which has the storage of the list that it views.
+export function untold(ts: Types, t: i32, x: i32): string {
+  if tellsFunctions(ts, t, x) { return "a test between two function types" }
+  return if tellsViews(ts, t, x) { "a test for a list that may be seen by a `readonly` one" } else { "" }
+}
+
+function tellsViews(ts: Types, t: i32, x: i32): boolean {
+  const all = membersOf(ts, t)
+  const isList = (m: i32) => typeNode(ts, structure(ts, m)).form == "list"
+  const views = all.filter(
+    (m) => isReadonlyList(ts, structure(ts, slotType(ts, m))),
+  )
+  return views.length > 0
+    && membersOf(ts, x).some(
+    (k) => isList(k)
+      && !isReadonlyList(ts, structure(ts, k))
+      && all.some((m) => isList(m) && same(ts, slotType(ts, m), k))
+      && views.some((m) => stands(ts, k, slotType(ts, m), "value") != NO),
+  )
+}
+
+// A function has one storage whatever its type.
+function tellsFunctions(ts: Types, t: i32, x: i32): boolean {
   const s = split(ts, t, x)
   const no = membersOf(ts, s.no)
   return no.length > 0

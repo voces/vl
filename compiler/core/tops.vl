@@ -11,6 +11,7 @@ import {
   Ident,
   LetDecl,
   Member,
+  NullLit,
   NumLit,
   Param,
   Paren,
@@ -31,6 +32,7 @@ import {
 import { replaceAll } from "std:str"
 import { OImm, OStr } from "../ir"
 import { isRun, namedTree } from "./consts"
+import { isFixedList, numbersOf } from "./fixed_lists"
 import {
   Answer,
   AnswerKind,
@@ -68,8 +70,8 @@ import {
   typeOfPart,
   typeOfResult,
 } from "./annotations"
-import { fieldOf, twinsIn } from "./joins"
-import { baseOf, shapeOf, structure } from "./shapes"
+import { fieldOf, split, twinsIn } from "./joins"
+import { baseOf, shapeOf, structure, unnamed } from "./shapes"
 import { newtypeOf } from "./types"
 import {
   Binding,
@@ -84,6 +86,7 @@ import {
   heard,
   isNum,
   lambdaAt,
+  mayBeNull,
   newWalk,
   noValue,
   plain,
@@ -161,6 +164,11 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
     a.cell = cell
     m.cells.push(cell)
     w.run.cells[node] = cell
+    if isFixedList(m, d) {
+      const aside = newWalk(w.run, asideOf(m))
+      const v = aside.run.expr(aside, d.letInit, written)
+      if aside.faults.length == 0 { a.list = numbersOf(aside.b, v.op) }
+    }
   }
   return a
 }
@@ -195,6 +203,7 @@ function kept(m: Module, name: string, means: AnswerKind, node: i32): Answer {
     node,
     sig: null,
     known: null,
+    list: [],
     cell: null,
     around: [],
     reach: [],
@@ -276,7 +285,21 @@ export function constantCell(w: Walk, m: Module, node: i32): Answer | null {
 
 export function knownDefault(w: Walk, a: Answer, p: i32): Known | null {
   const s = a.sig
-  return if s == null { null } else { knownIn(newWalk(w.run, asideOf(a.home)), s.defaults[p], s.params[p]) }
+  return if s == null { null } else { defaultIn(newWalk(w.run, asideOf(a.home)), s.defaults[p], s.params[p]) }
+}
+
+// The value of default `node` of a parameter of type `ty`. One that may be null is null, or a value of
+// what it is otherwise.
+function defaultIn(own: Walk, node: i32, ty: i32): Known | null {
+  const none = nodeAt(node) is NullLit
+  const to = if ty < 0 || !mayBeNull(own.ts, ty) { ty } else if none { NULL } else { split(own.ts, ty, NULL).no }
+  const k = knownIn(own, node, to)
+  if k != null || own.faults.length > 0 { return k }
+  // A constant of a narrower number type is converted by each call.
+  const held = knownIn(newWalk(own.run, asideOf(own.m)), node, -1)
+  return if held != null
+    && held.tree == null
+    && deliver(own.ts, held.ty, to, false).how != "refused" { held } else { null }
 }
 
 export function valueOf(k: Known): Value {
@@ -366,6 +389,7 @@ export function cellBinding(w: Walk, a: Answer, cell: Instance): Binding {
   b.cell = cell.key
   b.written = d is LetDecl && d.letType >= 0
   b.wide = if cell.wide { a.node } else { -1 }
+  b.generic = cell.generic
   if cell.gives >= 0 {
     b.made = { at: [a.node], ty: cell.gives, list: null, held: [] }
   }
@@ -454,7 +478,8 @@ function written(w: Walk, node: i32, result: boolean): i32 {
     fault(w, node, { q: "unbuilt", name: "a value of this type" })
     return NEVER
   }
-  return t
+  // A type parameter keeps its name, for the editor.
+  return if w.i.types.values().includes(t) { t } else { unnamed(w.ts, t) }
 }
 
 // The types that the function declared at `at` is written with, or null for one that is not built.
@@ -484,8 +509,8 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
       const own = newWalk(w.run, asideOf(w.m))
       if ty != NEVER
         && constantCell(w, w.m, q.parDefault) == null
-        && (!isPlain(q.parDefault)
-          || knownIn(own, q.parDefault, ty) == null && own.faults.length == 0) {
+        && (!isPlain(q.parDefault) && !(nodeAt(q.parDefault) is NullLit)
+          || defaultIn(own, q.parDefault, ty) == null && own.faults.length == 0) {
         fault(w, q.parDefault, { q: "default value" })
       }
       w.faults.push(...own.faults)

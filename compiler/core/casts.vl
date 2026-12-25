@@ -2,7 +2,21 @@
 // with a check that the type holds the value. One of a constant is computed here, and refused where it
 // can't succeed. A nominal type over a number or a vector is entered and left by one, at its base (T10.2).
 
-import { AsExpr, tokCol, tokLine } from "../ast"
+import { some } from "std:array"
+import { startsWith } from "std:str"
+import {
+  AsExpr,
+  BinExpr,
+  Call,
+  FuncDecl,
+  IfStmt,
+  MatchExpr,
+  NumLit,
+  nodeAt,
+  nodeChildren,
+  tokCol,
+  tokLine,
+} from "../ast"
 import { Opnd, ovOf, sIf } from "../ir"
 import { srcmapPlaceOfTok } from "../srcmap"
 import { TRAP_FLUSH } from "../trap_flush"
@@ -17,6 +31,7 @@ import {
   stmt,
   uses,
 } from "./code"
+import { plainly } from "./costs"
 import { named } from "./lists"
 import { tokOf } from "./record"
 import {
@@ -24,6 +39,7 @@ import {
   Tree,
   castFrom,
   constAt,
+  literalTree,
   radixAt,
   spelled,
   wholeFloat,
@@ -49,6 +65,7 @@ import {
   choice,
   constant,
   fault,
+  finds,
   isGone,
   isNum,
   noValue,
@@ -81,8 +98,29 @@ export function castOf(w: Walk, n: AsExpr, node: i32): Value {
   if root == V128 && rootOf(w.ts, v.ty) == V128 { return plain(own, v.op) }
   const to = if root < 0 { targetOf(n.asTy) } else { numberOf(root) }
   if to == null { return unbuilt(w, node, "a cast to this type") }
+  if v.tree == null && to.ty != I32 && choosesRadix(n.asObj, false) {
+    return unbuilt(w, node, "a cast of a choice between radix constants")
+  }
   const r = numberCast(w, n, v, to, node)
   return if own < 0 || r.ty == NEVER { r } else { plain(own, r.op) }
+}
+
+// Whether `node` is a choice, or is in one where `within`, that gives a radix constant past an `i32`: it is the
+// number that it spells at the type of a cast (T2.3), and its bits alone.
+function choosesRadix(node: i32, within: boolean): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  if n is NumLit {
+    return within
+      && n.numText.startsWith("0")
+      && constAt(literalTree(n.numText), I64).bits > 0x7FFFFFFF
+  }
+  if n is Call || n is FuncDecl { return false }
+  const in_ = within
+    || n is IfStmt
+    || n is MatchExpr
+    || n is BinExpr && n.binOp == "??"
+  return nodeChildren(node).some((c) => choosesRadix(c, in_))
 }
 
 // Number or `boolean` `v` as a `to`.
@@ -118,6 +156,9 @@ function numberCast(
     return refused(w, node, "`as` supports numeric conversions only")
   }
   if v.tree != null { return plain(to.ty, constantTo(w, v.tree, to, n, node)) }
+  if n.asMode == "trap" && (from == F32 || from == F64) && to.bits > 0 {
+    finds(w, node, true, plainly("fraction-exact-cast", v.ty, n.asObj, n.asTy))
+  }
   const sure = to.bits == 0
     || (to.bits == 64 || to.bits == 32 && from == I32)
     && (from == I32 || from == I64)

@@ -57,6 +57,12 @@ function tests which layout it was given. A new layout changes these functions, 
 calls them stays as it is. Where a record goes from its own storage to such a slot, the same
 reference changes its rep, and `compiler/core/retag.vl` writes that step out.
 
+**A loop over constants.** `compiler/core/fixed_lists.vl` knows a list of numbers that nothing can change: a
+literal that only its loop names, or a short `const` of the module that its text only walks and reads by
+index or `length`, and that it does not export. Such a loop reads one list that the program holds
+once, and `compiler/ir_loops.vl` writes a short one out, turn by turn, with the numbers in place
+(`compiler/ir_const_list.vl`).
+
 **Order.** A literal's fields are computed as written and stored in the type's order, so values that a
 later field could change wait in variables. `xs[i] = e` computes `xs`, `i` and `e`, then checks the
 index and stores. `xs[i] op= e` computes the place once.
@@ -68,13 +74,16 @@ last walk alone. A type only rises. Two names that meet are one from then on. A 
 what it did with the names in its arguments (`compiler/core/opens.vl:toldBy`). Where a name with a type
 gets another, what gave each decides:
 
-| has its type from | a `readonly` place | a number written out | another value written | a place the whole list goes to |
-|---|---|---|---|---|
-| a list of zeros that no use types | changes | changes | changes | changes |
-| a `readonly` place | stays | changes | changes | changes |
-| a number written out | stays | widens, `i64` to `f64` too | widens, or another number type | changes |
-| another value written | stays | widens, a number only | widens | changes |
-| a place the whole list goes to | stays | stays | stays | stays |
+| has its type from | a `readonly` place | a number written out | another value written | a slot of a settled type | a place the whole list goes to |
+|---|---|---|---|---|---|
+| a list of zeros that no use types | changes | changes | changes | changes | changes |
+| a `readonly` place | stays | changes | changes | changes | changes |
+| a number written out | stays | widens, `i64` to `f64` too | widens, or another number type | changes | changes |
+| another value written | stays | widens, a number only | widens | changes | changes |
+| a slot of a settled type | stays | stays | stays | stays | changes |
+| a place the whole list goes to | stays | stays | stays | stays | stays |
+
+A slot counts only where it would refuse the list as it is (`lists.vl:intoSlot`).
 
 A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]` until any of these does.
 
