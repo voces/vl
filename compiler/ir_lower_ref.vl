@@ -61,7 +61,7 @@ import {
   strIndexOfTail,
   svTestView,
 } from "./emit_bytes"
-import { repStoreHeap } from "./ir_rep_store"
+import { repStoreBack, repStoreHeap } from "./ir_rep_store"
 import { RList, RNullable } from "./rep_node"
 import {
   fcpSpillStashSlot,
@@ -329,22 +329,7 @@ function lowerGet(r: RListGet): i32 {
     const wrap = if kept { rlWrapIdx[rslot] } else { -1 }
     if fr >= 0 && (held != null || !refViewMay(rslot)) {
       const wL = if held != null { -1 } else { listIdxWrapSlot("reflist", rslot) }
-      const ix = listIdxStash(wL)
-      fbLocalGet(ix)
-      if held != null {
-        emitListIdxGuardHeld(held)
-      } else {
-        emitListIdxGuard(wL, wrap)
-      }
-      // the guard's backing and index, which each load pushes for itself
-      fbDrop()
-      fbDrop()
-      const back = () => {
-        if held != null { return fbLocalGet(held.lhBack) }
-        fbLocalGet(wL)
-        return fbStructGet(wrap, 0)
-      }
-      return flatReadAt(fr, r.lgSlots, back, ix, 0)
+      return flatGet(r, fr, wrap, wL, held)
     }
     return refListGetTail(nd, r.lgAt, fnIx, rslot, held)
   }
@@ -353,6 +338,33 @@ function lowerGet(r: RListGet): i32 {
   listOpnds(r, nd, held)
   provenArm(r)
   return repListGetTail(r.lgV, ek, held)
+}
+
+// Read `r` of flat row `fr` after its receiver, unless header `held` has it, and its index: the guard,
+// then the lanes. `wL` holds a receiver at list heap `wrap`.
+function flatGet(
+  r: RListGet,
+  fr: i32,
+  wrap: i32,
+  wL: i32,
+  held: ListHeld | null,
+) {
+  const ix = listIdxStash(wL)
+  fbLocalGet(ix)
+  if held != null {
+    emitListIdxGuardHeld(held)
+  } else {
+    emitListIdxGuard(wL, wrap)
+  }
+  // the guard's backing and index, which each load pushes for itself
+  fbDrop()
+  fbDrop()
+  const back = () => {
+    if held != null { return fbLocalGet(held.lhBack) }
+    fbLocalGet(wL)
+    return fbStructGet(wrap, 0)
+  }
+  return flatReadAt(fr, r.lgSlots, back, ix, 0)
 }
 
 // The receiver of list read `r` at node `nd`, unless its header is held, and its index.
@@ -390,6 +402,12 @@ function getFree(r: RListGet): i32 {
   if held == null { irLOpnd(r.lgV) }
   irLOpnd(r.lgIx)
   provenArm(r)
+  const l = listRepOf(r.lgV)
+  const fr = flatRowOf(repStoreBack(l))
+  if fr >= 0 {
+    const wL = if held != null { -1 } else { listWrapLocal(null, l) }
+    return flatGet(r, fr, repStoreHeap(l), wL, held)
+  }
   if repListGetTail(r.lgV, listNumKind(r.lgV), held) < 0 { return -1 }
   // A backing holds a reference nullable, for its default; one never null is read as itself.
   if n is RList && repHeldNonNull(n.rlsElem) { fbRefAsNonNull() }

@@ -7,8 +7,9 @@ import { recHeapOf } from "./ir_reps"
 import { Member, nodeAt } from "./ast"
 import { vidHeapIs } from "./emit_bytes"
 import { repNodeOfTy, rlElemKindAt } from "./emit_rep"
-import { repNodeAt, repNodeKids } from "./rep_table"
-import { RList, RNullable, RPrim, RRecord } from "./rep_node"
+import { repCount, repNodeAt, repNodeKids } from "./rep_table"
+import { repMapAt, repStoreBack } from "./ir_rep_store"
+import { RList, RNullable, RPrim, RRaw, RRecord } from "./rep_node"
 import { RLK_STRUCT, rlElemNullable } from "./emit_state"
 import {
   gOptimized,
@@ -17,7 +18,8 @@ import {
   rlElemHeap,
   sHeapIdx,
 } from "./gen_state"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, i32ListIndexOf } from "./listutil"
+import { bodyHolding, stepAt } from "./ir_hold"
 import { recHasKin, recTouched } from "./ir_rec_writes"
 import { rlElemTyIxAt, sFieldIndex } from "./emit_struct_order"
 import {
@@ -143,7 +145,7 @@ import {
   STrap,
   irOpndRep,
 } from "./ir"
-import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
+import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { hiddenVars } from "./ir_rec_sroa"
 import { mValKeyHasBack } from "./ir_val_key"
 
@@ -254,6 +256,39 @@ function slotsOf(h: i32, name: string): i32 {
   return m
 }
 
+// Whether each use of variable `v` reads what one statement put there. An unrolled loop sets a variable
+// of its body once a copy, so in a unit each use may have a definition of its own.
+function setOnce(u: Unit, v: i32): boolean {
+  const defs = irDuDefs(u.fuDu, v)
+  if defs.length == 1 { return true }
+  if !u.fuFn.irUnit { return false }
+  for d in defs {
+    if d < 0 { return false }
+  }
+  for at in irDuUses(u.fuDu, v) {
+    if at < 0 || !hasOwnDef(u, defs, at) { return false }
+  }
+  return true
+}
+
+// Whether the last of `defs` in a body around use `at`, before it there, is the only one that reaches it.
+function hasOwnDef(u: Unit, defs: i32[], at: i32): boolean {
+  for d in defs {
+    const home = irDuParent(u.fuDu, d)
+    const b = bodyHolding(u.fuFn, home, d)
+    const from = i32ListIndexOf(b, d)
+    const to = i32ListIndexOf(b, stepAt(u.fuDu, at, home))
+    if to <= from { continue }
+    let own = true
+    for e in defs {
+      const k = if e == d { -1 } else { i32ListIndexOf(b, stepAt(u.fuDu, e, home)) }
+      if k > from && k <= to { own = false }
+    }
+    if own { return true }
+  }
+  return false
+}
+
 // The slots variable `v`'s record is read at, where every use reads a field of it or of a copy set
 // once; -1 where some use takes the record itself. `seen`: the variables this walk has reached.
 function slotsRead(u: Unit, v: i32, seen: i32[]): i32 {
@@ -268,7 +303,7 @@ function slotsRead(u: Unit, v: i32, seen: i32[]): i32 {
       s = fieldSlots(u, r)
     } else if r is RCopy && n is SLet {
       s = slotsRead(u, n.lDst, seen)
-    } else if n is SAssign && irDuDefs(u.fuDu, n.asDst).length == 1 {
+    } else if n is SAssign && setOnce(u, n.asDst) {
       s = slotsRead(u, n.asDst, seen)
     }
     if s < 0 { return -1 }
@@ -278,6 +313,10 @@ function slotsRead(u: Unit, v: i32, seen: i32[]): i32 {
 }
 
 function fieldSlots(u: Unit, r: RGetField): i32 {
+  // A unit's record type lists its fields once, so a field's position is its slot.
+  if u.fuFn.irUnit {
+    return if r.gfIx < 0 || r.gfIx >= MAX_LANES { -1 } else { 1 << r.gfIx }
+  }
   const m = nodeAt(r.gfAt)
   const h = recHeapOf(nonNull(irOpndRep(u.fuFn, r.gfV)))
   // A shared template's node reads the field its instance's record has there.
@@ -313,10 +352,7 @@ function byField(sc: Scan, u: Unit, v: i32, seen: i32[]): boolean {
   for at in irDuUses(u.fuDu, v) {
     const n = if at >= 0 { u.fuFn.irNodes[at] } else { null }
     if n is SAssign {
-      if irDuDefs(u.fuDu, n.asDst).length != 1
-        || !byField(sc, u, n.asDst, seen) {
-        return false
-      }
+      if !setOnce(u, n.asDst) || !byField(sc, u, n.asDst, seen) { return false }
       continue
     }
     const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
@@ -570,6 +606,66 @@ export function flatDecide(
     }
   }
   return flatDecided(rows)
+}
+
+// Decides the flat lists of a module of units, whose functions are `of` by index, after `recWritesNote`
+// has seen them. A list and its record are found by their reps here, since a unit has no list row;
+// `unitLinkRest` gives each flat backing its type.
+export function flatDecideUnits(of: {[i32]: IrFn}) {
+  const rows: FlatRow[] = []
+  const sc: Scan = { scFacts: Map(), scByField: Map() }
+  for pos, f in of { noteParams(sc, pos, f) }
+  for _pos, f in of { scan(sc, f) }
+  const boxed = boxedBacks(of)
+  for l in 0 until repCount() {
+    const n = repNodeAt(l)
+    const back = repStoreBack(l)
+    const s = if n is RList && back >= 0 { shapeOf(n.rlsElem) } else { -1 }
+    if s < 0 || !(n is RList) || hasBack(rows, back) { continue }
+    const h = recHeapOf(n.rlsElem)
+    const own = factsAt(sc, h)
+    if (
+      h >= 0
+      && !recTouched(h)
+      && !recHasKin(h)
+      && !staysBoxed(own)
+      && own.ffReads <= READS_PER_STORE * own.ffStores
+      && !(boxed[back] ?? false)
+    ) {
+      rows.push({ frBack: back, frRec: h, frNum: s / 16, frLanes: s % 16 })
+    }
+  }
+  return flatDecided(rows)
+}
+
+// The backings that a module of units names some other way than as a list of one record type: in a map,
+// by a raw reference or operation, or as the backing of a list of anything else.
+function boxedBacks(of: {[i32]: IrFn}): {[i32]: boolean} {
+  const out: {[i32]: boolean} = Map()
+  for slot in 0 until repCount() {
+    const t = repMapAt(slot)
+    if t == null { break }
+    out[t.keysBack] = true
+    out[t.valsBack] = true
+  }
+  const first: {[i32]: i32} = Map()
+  for r in 0 until repCount() {
+    const n = repNodeAt(r)
+    if n is RRaw { out[n.rwHeap] = true }
+    const back = repStoreBack(r)
+    if back < 0 { continue }
+    const e = if n is RList && shapeOf(n.rlsElem) >= 0 { recHeapOf(n.rlsElem) } else { -1 }
+    if e < 0 || (first[back] ?? e) != e { out[back] = true }
+    first[back] = e
+  }
+  for _pos, f in of {
+    for n in f.irNodes {
+      const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+      if r is RRawOp { out[r.rwHeap] = true }
+      if n is SRawOp { out[n.srHeap] = true }
+    }
+  }
+  return out
 }
 
 // Whether a value of rep `r` is a record stored flat somewhere, so it has no identity.
