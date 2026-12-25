@@ -28,7 +28,7 @@ looks at such a type parameter binds it from the type of its place (`generics.vl
 
 **An arm that every path leaves** ends the code: what follows it is never reached (`matches.vl:theArm`).
 
-**A walk over fields.** The body is walked once for each field of the type, in declaration order, with the
+**A walk over fields.** The body is walked once for each field of the type, in the order of their names, with the
 field's name and type for the walk's variable and its type name. What an instance keeps about a syntax node
 (what a literal was raised to, what a choice met) would be shared by those copies. `values.vl:factAt` therefore
 gives a node in a copy a number of its own, and every such table is read and written through it.
