@@ -224,7 +224,7 @@ function isBounded(
   for t, k in args {
     const at = fnTpBoundOf(a.node, k)
     if at < 0 { continue }
-    const lacks = missingIn(w, own, a.node, t, annTsOf(at), node)
+    const lacks = missingIn(w, own, a.node, t, annTsOf(at), node, false)
     if own.faults.length > 0 {
       for f in own.faults { w.faults.push(f) }
       return false
@@ -238,7 +238,8 @@ function isBounded(
 }
 
 // The first member that `t` does not have of the bound of function `decl` spelled at `at`, in the call at
-// `node`, or null.
+// `node`, or null. `named` is whether a type declaration spells the bound: names.vl leaves a name in it that
+// is no type to each function that uses it.
 function missingIn(
   w: Walk,
   own: Walk,
@@ -246,6 +247,7 @@ function missingIn(
   t: i32,
   at: i32,
   node: i32,
+  named: boolean,
 ): Lack | null {
   if at < 0 || t == UNKNOWN { return null }
   const kids: i32[] = []
@@ -253,11 +255,15 @@ function missingIn(
   if tsKindAt(at) == TS_NAME {
     const d = own.m.names.decls[tsTextAt(at)]
     const b = if d == null { -1 } else { declBoundOf(d.declAt) }
-    if b >= 0 { return missingIn(w, own, decl, t, annTsOf(b), node) }
+    if b >= 0 { return missingIn(w, own, decl, t, annTsOf(b), node, true) }
   }
   if tsKindAt(at) == TS_OBJ || tsKindAt(at) == TS_ISECT {
     for k in kids {
-      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, decl, t, k, node) } else if tsKindAt(k) == TS_METHOD { methodIn(w, own, decl, t, k, node) } else { fieldIn(w, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0))) }
+      if tsKindAt(at) != TS_ISECT && hasUnknown(own, decl, k) {
+        if named { return { part: "type", name: tsTextAt(k), ty: NEVER } }
+        continue
+      }
+      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, decl, t, k, node, named) } else if tsKindAt(k) == TS_METHOD { methodIn(w, own, decl, t, k, node) } else { fieldIn(w, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0))) }
       if lacks != null { return lacks }
     }
     return null
@@ -272,6 +278,14 @@ function missingIn(
     return null
   }
   return if b == NEVER || deliver(w.ts, t, b, false).how != "refused" { null } else { { part: "itself", name: "", ty: b } }
+}
+
+// Whether a type that member `at` of a bound names is not known.
+function hasUnknown(own: Walk, decl: i32, at: i32): boolean {
+  for k in 0 until tsKidN(at) {
+    if partAt(own, decl, tsKidAt(at, k)) == NEVER { return true }
+  }
+  return false
 }
 
 // Part `name` of a value of type `t` where that is a type parameter of the instance being walked: what its bound
@@ -452,8 +466,6 @@ function methodBy(
   let takes = true
   for k in 0 until tsKidN(at) - 1 {
     const given = partAt(own, decl, tsKidAt(at, k))
-    // A name that is no type here: names.vl leaves one in a named bound to each function that uses it.
-    if given == NEVER { return { part: "type", name: tsTextAt(at), ty: to } }
     const p = if s != null && k + 1 < s.params.length { s.params[k + 1] } else { -1 }
     if s != null
       && p >= 0
