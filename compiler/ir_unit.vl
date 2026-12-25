@@ -28,6 +28,7 @@ import {
   RDeliver,
   RGetField,
   RGlobalGet,
+  RListCopy,
   RListCount,
   RListCut,
   RListElem,
@@ -185,6 +186,9 @@ export type UnitModule = {
   // exports, and each global it imports. The table is not exported.
   umExports: i32[],
   umHostGlobals: i32[],
+  // The globals, none of them the host's, that code sets before any code reads them: their entries say
+  // nothing, and `-O` may hold a record in one as its fields.
+  umCells: i32[],
   umIntText: i32,
   // Whether the program deletes from a map, which gives every map two more fields.
   umMapDeletes: boolean,
@@ -197,6 +201,7 @@ let uModule: UnitModule = {
   umSlots: [],
   umExports: [],
   umHostGlobals: [],
+  umCells: [],
   umIntText: -1,
   umMapDeletes: false,
   umOptimized: false,
@@ -498,6 +503,7 @@ function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
     RMapSet => if r.msPark { "keeps a stored value for its assignment" } else { mapNotBare(f, r.msShape, [r.msLoc, r.msKey, r.msVal], 2, [], "i32") }
     RValEq => eqNotBare(f, r, dst)
     RMakeList => if r.mlAt >= 0 { "builds a list from a syntax node" } else if r.mlIter && r.mlElems.some((e) => e is OVar) { "shares a list of values it works out" } else { "" }
+    RListCopy => if r.lcAt < 0 { "is a copy loop's own check" } else { "" }
     RListCount => rowNotBare(r.ltRow)
     RListCut => rowNotBare(r.lkRow)
     RListElem => elemNotBare(f, r, dst)
@@ -537,6 +543,7 @@ function newNotBare(r: RListNew, dst: i32): string {
   if dst < 0 { return "makes a list no one takes" }
   if r.lnFill.length > 1 { return "fills a list with more than one value" }
   if r.lnFill.length == 0
+    && !r.lnOpen
     && l is RList
     && refHeapOf(l.rlsElem) != -1
     && !holdsNull(l.rlsElem, l.rlsElem) {
@@ -693,10 +700,10 @@ function strNotBare(r: RStrOp): string {
   // The part that is the string grown.
   let grown = -1
   if r.soOp == "site" {
-    if g == null || g.sgMode != 1 && g.sgMode != 2 {
+    if g == null || g.sgMode < 1 || g.sgMode > 3 {
       return "grows a string without saying how"
     }
-    grown = if g.sgMode == 1 { 0 } else { n - 1 }
+    grown = if g.sgMode == 2 { n - 1 } else { 0 }
   }
   let holes = 0
   for h, i in r.soHoles {

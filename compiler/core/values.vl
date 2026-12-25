@@ -70,7 +70,7 @@ import {
 import { deliver } from "./deliver"
 import { Listener, nameTokOf } from "./hear"
 import { nodeLastTok } from "../fmt_util"
-import { Made, madeAt } from "./made"
+import { Made, leavesOut, madeAt } from "./made"
 import {
   functionsIn,
   holdsFunc,
@@ -161,8 +161,8 @@ export type Value = {
   bits: boolean,
 }
 
-// Whether a read found something, and what writes the code that gives it where it did.
-export type Maybe = { has: Opnd, take: () => Value }
+// Whether a read found something, what writes the code that gives it where it did, and its type there.
+export type Maybe = { has: Opnd, take: () => Value, ty: i32 }
 
 // What a test, or a write where `wrote`, showed of the variable in `slot`: it is a `ty`, as long as it
 // has been written `writes` times. `path` names the part that the fact is about, "" for the variable
@@ -192,6 +192,11 @@ export type Loop = {
   left: Unset[],
   nexts: i32,
 }
+
+// The elements that the loop after an empty list pushes on it: at most `most`, or all of those, with
+// nothing else that names the list before the loop ends, where `whole`. `cut` is the statement that
+// makes the list empty.
+export type Room = { most: i32, whole: boolean, cut: i32 }
 
 // The slots of the variables with no value yet on one path.
 export type Unset = i32[]
@@ -250,6 +255,8 @@ export type Walk = {
   // "()" for a call.
   tick: i32,
   ended: {[string]: i32},
+  // The value of `Builder.changes` that the count has taken in, as a write to "[at]".
+  changed: i32,
   // The field names that this walk wrote, "()" for all that a call of something unknown may write.
   wrote: string[],
   // For each part that a test read, the count then and the type it read.
@@ -261,10 +268,12 @@ export type Walk = {
   cellWrites: {[i32]: i32},
   // The last `push` of a value on a list, as a node.
   pushed: i32,
+  // What the empty list written at a node is made with room for.
+  room: Map<i32, Room>,
+  // The variable that counts the elements stored so far in the list in a slot, or -1.
+  stored: Map<i32, i32>,
   // The `match`es being walked over a value that no name has, each with the variable that holds it.
   matched: { node: i32, b: Binding }[],
-  // How many elements the empty list written at a node is made with room for.
-  room: Map<i32, i32>,
   // The choices being walked that are made before the place of the value has a say, as nodes.
   nested: i32[],
   // The value of each expression that is evaluated already, for a call that takes its node.
@@ -311,6 +320,8 @@ export type Run = {
   literalInto: (w: Walk, v: Value, to: i32, node: i32) => Opnd | null,
   // The build whose walks this one may take, and the modules that have a walked instance.
   before: Before | null,
+  // Whether a function comes to itself at types that hold its own.
+  grew: boolean,
   // The code of the functions of that build and this.
   kept: KeptCode,
   // By the name that its type has: each function that is a value somewhere.
@@ -358,6 +369,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     tested: Map(),
     tick: 0,
     ended: Map(),
+    changed: 0,
     wrote: [],
     testedAt: Map(),
     testedTy: Map(),
@@ -365,6 +377,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     cellWrites: Map(),
     pushed: -1,
     room: Map(),
+    stored: Map(),
     nested: [],
     ready: Map(),
     opens: {
@@ -699,15 +712,20 @@ export function held(w: Walk, v: Value, mark: i32): Value {
 // the order they are taken in.
 export function atEnd<T>(w: Walk, v: Value, build: () => T): T {
   const from = w.b.at.length
+  const end = v.end
+  // Inside `build` the end is wherever the next statement goes.
+  v.end = -1
   const o = build()
+  v.end = end
   const added = w.b.at.slice(from, w.b.at.length)
-  if v.end < 0 || v.end == from || added.length == 0 { return o }
+  if end < 0 || end == from || added.length == 0 { return o }
   let i = w.b.at.length - 1
-  while i >= v.end + added.length {
+  while i >= end + added.length {
     w.b.at[i] = w.b.at[i - added.length]
     i -= 1
   }
-  for n, k in added { w.b.at[v.end + k] = n }
+  for n, k in added { w.b.at[end + k] = n }
+  v.end = end + added.length
   return o
 }
 
@@ -813,7 +831,10 @@ export function raisedTo(w: Walk, node: i32): i32 | null {
 // makes it so.
 function remade(w: Walk, v: Value, to: i32): boolean {
   const m = v.made
-  return m != null && madeAgain(w, m, v.ty, to)
+  // Only a literal where it is written may leave a field out (T4.4).
+  return m != null
+    && !(v.read != null && leavesOut(w.ts, m.ty, split(w.ts, to, NULL).no))
+    && madeAgain(w, m, v.ty, to)
 }
 
 function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
@@ -878,6 +899,16 @@ export function delivered(
   node: i32,
   slot: boolean,
 ): Opnd {
+  return atEnd(w, v, () => deliveredNow(w, v, to, node, slot))
+}
+
+function deliveredNow(
+  w: Walk,
+  v: Value,
+  to: i32,
+  node: i32,
+  slot: boolean,
+): Opnd {
   if v.open >= 0 { meets(w, v.open, to, "place", node) }
   if isGone(v.ty) || isGone(to) { return v.op }
   if v.tree != null {
@@ -892,7 +923,7 @@ export function delivered(
     return v.op
   }
   const written = v.tree != null || v.op is OStr || v.op is OImm
-  const lit = if written && isSeveral(w.ts, to) { atEnd(w, v, () => w.run.literalInto(w, v, to, node)) } else { null }
+  const lit = if written && isSeveral(w.ts, to) { w.run.literalInto(w, v, to, node) } else { null }
   if lit != null { return lit }
   const seen = typeAt(w.ts, to)
   if seen.form == "seen" && isKnown(w.ts, seen.kids[0]) {
@@ -1010,7 +1041,8 @@ export function delivered(
     assign(w.b, x, o)
     return heldAs(w, ovOf(x), some_, if slot { heldAt(w.ts, to) } else { to })
   }
-  return heldAs(w, o, v.ty, to)
+  const as_ = if slot && nullable && !same(w.ts, v.ty, to) { heldAt(w.ts, to) } else { to }
+  return heldAs(w, o, v.ty, as_)
 }
 
 // The member of `to` that a value of type `m` goes to: for a function, a function type that it stands at.

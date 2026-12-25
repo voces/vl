@@ -1,6 +1,6 @@
 // The methods of lists: `push`, `pop`, `get`, `slice` and `clear`.
 
-import { Call } from "../ast"
+import { Call, Ident, Member, nodeAt } from "../ast"
 import { Opnd, RListPush, ovOf } from "../ir"
 import { every } from "std:array"
 import {
@@ -11,13 +11,16 @@ import {
   likeNew,
   partsOf,
 } from "./build_lists"
-import { assign, imm, let_, local, stmt } from "./code"
+import { assign, imm, let_, local, mayResize, stepOn, stmt } from "./code"
 import {
   cutTo,
+  inOrder,
   inside,
   intoPart,
   intoSlot,
   lengthOf,
+  listNode,
+  madeElement,
   named,
   ownSlot,
   readOf,
@@ -26,11 +29,22 @@ import {
 } from "./lists"
 import { isFilled } from "./nonempty"
 import { shapeOf } from "./shapes"
-import { BOOL, I32, NEVER, NOTHING, NULL, VOID } from "./table"
+import {
+  BOOL,
+  I32,
+  NEVER,
+  NOTHING,
+  NULL,
+  UNKNOWN,
+  VOID,
+  intText,
+} from "./table"
+import { valuesOf } from "./machine"
 import { listOf } from "./types"
 import {
   Value,
   Walk,
+  bindingOf,
   deliverTo,
   fault,
   held,
@@ -40,6 +54,7 @@ import {
   mayBeNull,
   noValue,
   plain,
+  replaced,
   unbuilt,
   wrote,
 } from "./values"
@@ -121,7 +136,7 @@ export function maybe(
     return orNull(w, has, take, node)
   }
   const v = plain(NEVER, ovOf(-1))
-  v.maybe = { has, take }
+  v.maybe = { has, take, ty: e }
   return v
 }
 
@@ -219,7 +234,23 @@ function push(w: Walk, v: Value, n: Call, node: i32): Value {
   if o == null { return noValue() }
   const to = held(w, list, mark).op
   w.b.node = node
+  const k = countOf(w, n)
+  if k >= 0 {
+    stmt(w.b, { bcV: to, bcIx: ovOf(k) })
+    stmt(w.b, { lsV: to, lsIx: ovOf(k), lsSrc: o, lsProven: false })
+    stepOn(w.b, k, imm(I32, 1))
+    return plain(I32, ovOf(k))
+  }
   return plain(I32, let_(w.b, I32, { lpV: to, lpX: o, lpRow: -1, lpAt: -1 }))
+}
+
+// The variable that counts what is stored in the list that `n`, a push, names, or -1 where none does.
+function countOf(w: Walk, n: Call): i32 {
+  if n.callFn < 0 { return -1 }
+  const f = nodeAt(n.callFn)
+  const x = if f is Member { nodeAt(f.memObj) } else { null }
+  const b = if x is Ident { bindingOf(w, x.identName) } else { null }
+  return if b == null { -1 } else { w.stored[b.slot] ?? -1 }
 }
 
 // The push of the values `nodes`, spreads among them, on list `v`.
@@ -274,4 +305,69 @@ function pushAll(w: Walk, v: Value, nodes: i32[], node: i32): Value {
     }
   }
   return if w.faults.length > wrong { noValue() } else { plain(I32, new_) }
+}
+
+// `__array_copy__(to, at, from, start, count)`: elements of the list `from` over those of `to`, each
+// as a store of it would leave it.
+export function copyElements(w: Walk, n: Call, node: i32): Value {
+  const start = w.b.code.stmts.length
+  const a = valuesOf(
+    w,
+    "__array_copy__",
+    n,
+    n.callArgs,
+    [-1, I32, -1, I32, I32],
+    node,
+  )
+  if a == null { return noValue() }
+  for i in [0, 2] {
+    if a.vs[i].ty == UNKNOWN { return noValue() }
+    if listNode(w, a.vs[i].ty) == null {
+      const name = "argument " + intText(i + 1)
+      fault(w, node, { q: "no list", on: a.vs[i].ty, name })
+      return noValue()
+    }
+  }
+  const to = a.vs[0]
+  const from = a.vs[2]
+  if !writable(w, to.ty, node, "`__array_copy__`") { return noValue() }
+  const wrong = w.faults.length
+  const os = inOrder(
+    w,
+    a.vs,
+    a.marks,
+    (v, k) => if k == 0 || k == 2 { v.op } else { deliverTo(w, v, I32, n.callArgs[k]) },
+  )
+  const own = ownSlot(w, to.ty)
+  if mayResize(w.b, start) || !isLike(w, from.ty, own) {
+    // The code reads what holds a list's elements between the operands, and a push may move it. A
+    // conversion of the elements comes between the operands and the copy.
+    for o, k in os { os[k] = lasting(w, o) }
+  }
+  const slot = slotOf(w, to.ty)
+  const at = n.callArgs[2]
+  const one = plain(readOf(w, from.ty), ovOf(-1))
+  one.made = madeElement(w, from, one)
+  wrote(w, to.ty, "", one, at)
+  const ty = listOf(w.ts, own, false)
+  const all = builtOf(
+    w,
+    { nodes: [at], vs: [one], lists: [plain(from.ty, os[2])] },
+    ty,
+    false,
+    (e, k) => intoPart(w, e, to.ty, slot, own, "", k) ?? ovOf(-1),
+  )
+  if w.faults.length > wrong { return noValue() }
+  if !isLike(w, to.ty, own) {
+    fault(
+      w,
+      node,
+      { q: "unbuilt", name: "a copy into a list with elements of several types" },
+    )
+    return noValue()
+  }
+  replaced(w, one)
+  w.b.node = node
+  stmt(w.b, { efRhs: { lcArgs: [os[0], os[1], all, os[3], os[4]], lcAt: 0 } })
+  return plain(VOID, ovOf(-1))
 }

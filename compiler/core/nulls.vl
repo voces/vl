@@ -10,8 +10,10 @@ import {
   IsExpr,
   Member,
   NullLit,
+  NumLit,
   P,
   Paren,
+  StrLit,
   Unary,
   nodeAt,
   nodeChildren,
@@ -66,8 +68,7 @@ import {
   plain,
   readOf,
 } from "./values"
-import { aloneType } from "./consts"
-import { slotType } from "./types"
+import { aloneType, constAt } from "./consts"
 import {
   isBox,
   literalBase,
@@ -106,8 +107,16 @@ export function withNull(w: Walk, a: Value, b: Value): i32 {
   const ts = w.ts
   const null_ = (v: Value) => shapeOf(ts, v.ty) == NULL || mayBeNull(ts, v.ty)
   if isGone(a.ty) || isGone(b.ty) || !null_(a) && !null_(b) { return NEVER }
-  const own = (v: Value) => if v.tree == null { v.ty } else { aloneType(v.tree) }
-  const t = if a.ty == NULL || b.ty == NULL { unionOf(ts, [own(a), own(b)]) } else { join(ts, [own(a), own(b)]) }
+  // A literal takes the other's number type where that holds it (T3.6).
+  const own = (v: Value, other: Value) => {
+    const c = v.tree
+    if c == null { return v.ty }
+    const t = if other.tree == null { shapeOf(ts, split(ts, other.ty, NULL).no) } else { NEVER }
+    return if isNum(t) && constAt(c, t).amiss == "none" { t } else { aloneType(c) }
+  }
+  const x = own(a, b)
+  const y = own(b, a)
+  const t = if a.ty == NULL || b.ty == NULL { unionOf(ts, [x, y]) } else { join(ts, [x, y]) }
   if !mayBeNull(ts, t) || isBox(ts, t) { return NEVER }
   // The name that one of them came with stays.
   for v in [a, b] {
@@ -136,6 +145,7 @@ export function orNull(
     fault(w, node, { q: "unbuilt", name: "null" })
     return noValue()
   }
+  // `unionOf` keeps the part of `v` that has no type yet as its own.
   const ty = unionOf(w.ts, [v.ty, NULL])
   const out = joinVar(w.b, ty)
   assign(w.b, out, heldAs(w, operand(w, v, node), v.ty, ty))
@@ -192,11 +202,20 @@ export function findsNull(
 // Whether no call and no write to a field on its way came after fact `f`.
 function stands(w: Walk, f: Fact): boolean {
   if !f.ends { return true }
+  taken(w)
   const last = (name: string) => {
     const t = w.ended[name]
     return if t == null { -1 } else { t }
   }
   return last("()") <= f.at && f.steps.every((s) => last(s) <= f.at)
+}
+
+// Counts the statements written since the last look that may write into a list or a map, as one write
+// to "[at]", the name of every element and entry at a written index.
+function taken(w: Walk) {
+  if w.b.changes == w.changed { return }
+  w.changed = w.b.changes
+  bump(w, "[at]")
 }
 
 // Notes a write to field `name`, or with "()" a call that may write anything: what is known of such a
@@ -223,6 +242,7 @@ export function bumpCall(w: Walk, names: string[] | null) {
 
 // What this walk wrote, with `had`, what an earlier walk of the same function did.
 export function endsOf(w: Walk, had: string[]): string[] {
+  taken(w)
   const out = had.slice(0, had.length)
   for name in w.wrote {
     if !out.includes(name) { out.push(name) }
@@ -243,6 +263,18 @@ function spotOf(w: Walk, node: i32): Spot | null {
     const steps = of.steps.slice(0, of.steps.length)
     steps.push(n.memProp)
     return { b: of.b, path: of.path + "." + n.memProp, steps }
+  }
+  // An element or an entry at a written number or string. One that an operator gives is no part.
+  if n is Index {
+    const at = nodeAt(bare(n.idxIndex))
+    const key = if at is NumLit { at.numText } else if at is StrLit { "\"" + at.strText + "\"" } else { "" }
+    if key == "" || w.gotten.has(bare(node)) { return null }
+    const of = spotOf(w, n.idxArr)
+    if of == null { return null }
+    const steps = of.steps.slice(0, of.steps.length)
+    steps.push("[]")
+    steps.push("[at]")
+    return { b: of.b, path: of.path + "[" + key + "]", steps }
   }
   // Any other expression is no part of a variable.
   const name = if n is Ident { n.identName } else { "" }
@@ -354,6 +386,7 @@ export function knowAll(w: Walk, facts: Fact[]) {
 
 // Fact `f` at type `ty`, true of its part as it is now.
 function again(w: Walk, f: Fact, ty: i32, wrote: boolean): Fact {
+  taken(w)
   return {
     slot: f.slot,
     ty,
@@ -459,6 +492,7 @@ function heldBy(ts: Types, t: i32, ty: i32): i32 {
 // Where the walk stands before a write to the field at `node`: its count of calls and field writes,
 // and of writes to the variable the field is a part of.
 export function beforePart(w: Walk, node: i32): i32[] {
+  taken(w)
   const p = spotOf(w, node)
   return [w.tick, if p == null { -1 } else { writesNow(w, p.b) }]
 }
@@ -473,6 +507,7 @@ export function partHolds(
   ty: i32,
   before: i32[],
 ) {
+  taken(w)
   if isGone(ty)
     || isGone(field)
     || !mayBeNull(w.ts, field)
@@ -609,8 +644,8 @@ function looksBetween(
   out: string[],
   open: i32[],
 ) {
-  // What a slot gives has the fields of the type that the slot is written at.
-  const at = slotType(ts, own)
+  // What a slot gives has the fields of the type that the slot is written at, and another value those of its own.
+  const at = plainOf(ts, own)
   if open.includes(known) || shapeOf(ts, at) == shapeOf(ts, known) { return }
   open.push(known)
   const a = typeNode(ts, structure(ts, at))
@@ -668,6 +703,7 @@ function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
 export function sawTest(w: Walk, node: i32, ty: i32) {
   const p = spotOf(w, node)
   if p == null { return }
+  taken(w)
   w.tested[node] = writesNow(w, p.b)
   w.testedAt[node] = w.tick
   w.testedTy[node] = ty
@@ -701,6 +737,8 @@ export function forgetWritten(w: Walk, node: i32): i32 {
     if b != null { writes(w, b) }
   }
   for f in fields { ahead(w, f) }
+  // No element at an index is followed into a loop.
+  ahead(w, "[at]")
   return if fields.includes("()") || !w.known.some((f) => f.ends && stands(w, f)) { -1 } else { w.tick }
 }
 
@@ -712,7 +750,7 @@ export function callsUnseen(w: Walk, from: i32, node: i32): boolean {
   const fields: string[] = []
   written(w, node, names, fields)
   for name, at in w.ended {
-    if at > from && !fields.includes(name) { return true }
+    if at > from && name != "[at]" && !fields.includes(name) { return true }
   }
   return false
 }

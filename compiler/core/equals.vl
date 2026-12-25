@@ -40,8 +40,10 @@ import { Instance, newInstance } from "./record"
 import { shapeOf, structure, typeKey } from "./shapes"
 import { RLayouts } from "../rep_node"
 import { Layouts, repAt, repType, storageOf } from "./storage"
+import { isNull, present } from "./unions"
+import { split } from "./joins"
 import { compared } from "./strings"
-import { BOOL, I32, NOTHING, NULL, STR, Types, typeAt } from "./table"
+import { BOOL, I32, NEVER, NOTHING, NULL, STR, Types, typeAt } from "./table"
 import {
   Run,
   Value,
@@ -49,6 +51,7 @@ import {
   convert,
   isNum,
   lasting,
+  mayBeNull,
   newWalk,
   plain,
 } from "./values"
@@ -75,6 +78,19 @@ function overlapIn(
   const t = shapeOf(ts, knownAs(ts, b))
   const said = (how: "some" | "none" | "apart" | "numbers" | "unbuilt"): Overlap => ({ how, a: s, b: t })
   if s == NOTHING || t == NOTHING { return said("some") }
+  const p = somethingOf(ts, s)
+  const q = somethingOf(ts, t)
+  if p != s || q != t {
+    const both = (p != s || s == NULL) && (q != t || t == NULL)
+    if p == NEVER || q == NEVER {
+      return if both { said("some") } else { said("apart") }
+    }
+    const o = overlapIn(ts, p, q, open)
+    return if both && o.how != "numbers" && o.how != "unbuilt" { said("some") } else { o }
+  }
+  if s == NULL || t == NULL {
+    return if s == t { said("some") } else { said("apart") }
+  }
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
   const known = (form: string) => ["prim", "list", "map", "set", "record"].includes(form)
@@ -109,6 +125,11 @@ function overlapIn(
   }
   if !isRecord { return said("some") }
   return if worst.how == "some" && !isOneShape(ts, s, t, []) { said("none") } else { worst }
+}
+
+// The type of a `t` that is not null: `t` where it never is, `NEVER` where it always is.
+function somethingOf(ts: Types, t: i32): i32 {
+  return if t == NULL { NEVER } else if mayBeNull(ts, t) { shapeOf(ts, split(ts, t, NULL).no) } else { t }
 }
 
 // Whether `a` and `b` are one type but for what may be written.
@@ -248,8 +269,11 @@ function need(w: Walk, o: Opnd) {
 }
 
 // Whether `a` and `b`, two parts, are equal. Where they are numbers, `a` is of the wider type.
-function bothAre(w: Walk, a: Value, b: Value): Opnd {
+export function bothAre(w: Walk, a: Value, b: Value): Opnd {
   if !canMeet(w, a.ty, b.ty) { return imm(BOOL, 0) }
+  if mayBeNull(w.ts, a.ty) || mayBeNull(w.ts, b.ty) {
+    return bothOrNeither(w, a, b)
+  }
   const s = shapeOf(w.ts, a.ty)
   if s == NULL { return imm(BOOL, 1) }
   if s == STR { return compared(w, "==", a.op, b.op).op }
@@ -258,6 +282,31 @@ function bothAre(w: Walk, a: Value, b: Value): Opnd {
     return let_(w.b, BOOL, { poOp: "eq", poArgs: [a.op, o] })
   }
   return let_(w.b, BOOL, { veL: a.op, veR: b.op, veAt: -1 })
+}
+
+// `bothAre` where one of them may be null, which is equal to null alone.
+function bothOrNeither(w: Walk, a: Value, b: Value): Opnd {
+  const out = local(w.b, BOOL)
+  assign(w.b, out, imm(BOOL, 0))
+  const x = lasting(w, a.op)
+  const y = lasting(w, b.op)
+  const none = (o: Opnd, t: i32) => if mayBeNull(w.ts, t) { lasting(w, isNull(w, o, t)) } else { imm(BOOL, if shapeOf(w.ts, t) == NULL { 1 } else { 0 }) }
+  const p = none(x, a.ty)
+  const q = none(y, b.ty)
+  const outer = openBody(w.b)
+  const some_ = (o: Opnd, t: i32) => if mayBeNull(w.ts, t) { present(w, o, t) } else { plain(t, o) }
+  if shapeOf(w.ts, a.ty) != NULL && shapeOf(w.ts, b.ty) != NULL {
+    assign(w.b, out, bothAre(w, some_(x, a.ty), some_(y, b.ty)))
+  }
+  const neither = closeBody(w.b, outer)
+  w.b.at = []
+  assign(w.b, out, q)
+  const one = closeBody(w.b, outer)
+  const inner = openBody(w.b)
+  stmt(w.b, sIf(q, [], neither, -1, true))
+  const has = closeBody(w.b, inner)
+  stmt(w.b, sIf(p, one, has, -1, true))
+  return ovOf(out)
 }
 
 // Whether values of type `a` and of type `b`, as parts of two lists or maps, can be equal.
