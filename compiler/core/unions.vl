@@ -63,6 +63,7 @@ import {
   Types,
   VOID,
   node,
+  pairKey,
   sortOf,
   typeAt,
 } from "./table"
@@ -365,11 +366,13 @@ export function viewed(w: Walk, v: Value, node: i32): Value {
 function viewedAs(w: Walk, v: Value, to: i32, node: i32): Value {
   const ts = w.ts
   testedAs(ts, w.puts, v.ty, node)
-  for m in membersOf(ts, v.ty) {
-    if !readAt(ts, m).every((k) => same(ts, heldAt(ts, k), to)) {
-      puts(w, m, to, node)
-    }
-  }
+  const key = pairKey(v.ty, to)
+  const had = ts.going[key]
+  const into = if had == null { membersOf(ts, v.ty).filter(
+    (m) => !readAt(ts, m).every((k) => same(ts, heldAt(ts, k), to)),
+  ) } else { had }
+  if had == null { ts.going[key] = into }
+  for m in into { puts(w, m, to, node) }
   const view = (x: Value) => if same(ts, ownOf(ts, x.ty), to) { x.op } else { step(w, to, BOX_VIEW, x.op, to) }
   if !isBox(ts, v.ty) { return plain(to, view(v)) }
   return plain(to, eachWay(w, v, to, view))
@@ -735,19 +738,27 @@ function put(w: Walk, o: Opnd, x: Way, to: i32): Opnd {
 // does not go where it is asked for (N1.2).
 export function seenAsKnown(w: Walk, v: Value, node: i32): Value {
   const ts = w.ts
-  const to = viewOf(ts, v.ty)
+  const had = ts.asShown[v.ty]
+  const right = if had == null { isShown(ts, v.ty) } else { had }
+  ts.asShown[v.ty] = right
+  return if right { viewed(w, v, node) } else { v }
+}
+
+// Whether a value of type `t` is read as what its tests showed.
+function isShown(ts: Types, t: i32): boolean {
+  const to = viewOf(ts, t)
+  const ms = membersOf(ts, t)
   if to == NEVER {
-    const right = membersOf(ts, v.ty).every(
+    return ms.every(
       (m) => !isHidden(ts, m)
         || readAt(ts, m).every((k) => agrees(ts, plainOf(ts, m), k, "value", [])),
     )
-    return if right { viewedApart(w, v, node) } else { v }
   }
   const k = slotType(ts, to)
-  const ms = membersOf(ts, v.ty)
-  if ms.some((m) => !agrees(ts, plainOf(ts, m), k, "value", [])) { return v }
-  const own = ms.filter((m) => hasAll(ts, ownOf(ts, m), k))
-  return if own.some((m) => deliver(ts, m, to, false).how == "refused") { v } else { viewed(w, v, node) }
+  return ms.every((m) => agrees(ts, plainOf(ts, m), k, "value", []))
+    && !ms.some(
+    (m) => hasAll(ts, ownOf(ts, m), k) && deliver(ts, m, to, false).how == "refused",
+  )
 }
 
 // A part stored at type `own` in a value whose place knows it, or whose test showed it, to be a `seen`.
