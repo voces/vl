@@ -75,8 +75,8 @@ writes, so it ends what is known at that key and leaves every other key. The sec
 "[at]", is counted once for all other statements since the last look that may write into a list
 or a map (`code.vl:changing`, `taken`): a store at any other index, a statement that takes an
 element out or moves elements, or a right-hand side that writes anything, by what the code's own
-effect table says of it (`irRhsEffect`). A push is none: it writes no place that was there before
-it. A call is no such statement: it counts as its function's writes, and a store at a written key
+effect table says of it (`irRhsEffect`). A push is none: it writes no place that the list has
+already. A call is no such statement: it counts as its function's writes, and a store at a written key
 in the function is "[at]" to its caller (`endsOf`), which knows no index of a callee apart. No
 element is followed into a loop.
 
