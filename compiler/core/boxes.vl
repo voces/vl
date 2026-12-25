@@ -4,8 +4,8 @@
 //
 // The walk names each step on a box by types (`unions.vl`), and `unit.vl` has them written out here.
 
-import { includes } from "std:array"
-import { RBox, RLayouts, RepNode, RPrim } from "../rep_node"
+import { findIndex, includes, some } from "std:array"
+import { RBox, RLayouts, RNullable, RepNode, RPrim } from "../rep_node"
 import { IrFn, OVar, Opnd, RRawOp, Rhs, SLet, irVarNew, oiOf, ovOf, sIf } from "../ir"
 import { refHeapOf, repMint, unitNew, unitType, unitTypeSet } from "../ir_unit"
 import { repStoreHeap, repStoreUnder } from "../ir_rep_store"
@@ -16,7 +16,8 @@ import { Ask, Look, PartAsk, isPlainLook } from "./looks"
 import { Making, let_, param, raw, stmt } from "./parts"
 import { Steps, addBefore, keptBefore } from "./retag"
 import { Layouts, repAt, repType } from "./storage"
-import { BOOL, I32, NEVER, STR, Types, typeAt } from "./table"
+import { BOOL, F32, F64, I32, I64, NEVER, NULL, STR, Types, typeAt } from "./table"
+import { numKind } from "./values"
 import { BOX_IS, BOX_PUT, BOX_TAKE, BOX_VIEW } from "./unions"
 
 // ── heap types ──────────────────────────────────────────────────────────────
@@ -72,6 +73,8 @@ export type Boxing = {
   tag: (t: i32) => i32,
   look: (a: Ask) => Look,
   ask: (f: IrFn, a: Ask, o: Opnd) => Rhs,
+  // A value of one rep at another, which is that of the same type with or without null.
+  slid: (o: Opnd, from: i32, to: i32) => Rhs,
   missing: (what: string) => void,
 }
 
@@ -224,6 +227,98 @@ function looked(b: Boxing, f: IrFn, w: Writer, o: Opnd, a: Ask): Rhs {
   return if isPlainLook(l) { plainLook(b, w, l, o, b.storage(a.t)) } else { b.ask(f, a, o) }
 }
 
+// ── parts ───────────────────────────────────────────────────────────────────
+
+// `x`, stored at `from`, as a place stored at `to` holds it, or null where that holds no such value.
+export function crossed(b: Boxing, m: Making, x: Opnd, from: i32, to: i32): Opnd | null {
+  const a = repAt(b.ls, from)
+  const z = repAt(b.ls, to)
+  const rep = b.rep(to)
+  if a is RBox && z is RBox { return let_(m, rep, { dvV: x, dvOp: "retag" }) }
+  const v = inVar(m, b.rep(from), x)
+  const w = writerOf(m)
+  if !holdsNull(b, from) { return present(b, m, v, from, to) }
+  const isNull = let_(
+    m,
+    m.plain.bool,
+    if a is RBox { isOneOf(b, w, tagOf(b, w, v), tagsAt(b, from, NULL)) } else { { rwOp: "ref.is_null", rwHeap: -1, rwArgs: [v], rwImm: 0 } },
+  )
+  const out = irVarNew(m.f, rep, -1, "local", -1)
+  const outer = m.at
+  m.at = []
+  if z is RBox {
+    stmt(m, { asDst: out, asSrc: let_(m, rep, putIn(b, v, NULL)) })
+  } else if z is RNullable {
+    stmt(m, { asDst: out, asSrc: let_(m, rep, { rwOp: "ref.null", rwHeap: repStoreHeap(rep), rwArgs: [], rwImm: 0 }) })
+  } else {
+    stmt(m, { tpWhy: 0 })
+  }
+  const then = m.at
+  m.at = []
+  const y = present(b, m, v, from, to)
+  if y != null { stmt(m, { asDst: out, asSrc: y }) }
+  const rest = m.at
+  m.at = outer
+  if y == null { return null }
+  stmt(m, sIf(isNull, then, rest, -1, false))
+  return ovOf(out)
+}
+
+// The same for `v`, a variable that is known not to be null.
+function present(b: Boxing, m: Making, v: Opnd, from: i32, to: i32): Opnd | null {
+  const a = repAt(b.ls, from)
+  const z = repAt(b.ls, to)
+  const inner = if z is RNullable { z.rnInner } else { to }
+  let at = from
+  let x = v
+  if a is RBox {
+    at = if boxOf(repAt(b.ls, inner)) == "ref" || a.rbArms.includes(inner) { inner } else { theNumber(b, a.rbArms) }
+    if at < 0 { return null }
+    x = let_(m, b.rep(at), takenOut(b, writerOf(m), v, at, b.rep(at)))
+  } else if a is RNullable {
+    at = a.rnInner
+    x = let_(m, b.rep(at), b.slid(v, b.rep(from), b.rep(at)))
+  }
+  if z is RBox {
+    const i = z.rbArms.findIndex((r) => {
+      const n = repAt(b.ls, r)
+      return r == at || n is RLayouts && n.rlOf.includes(at)
+    })
+    return if i < 0 { null } else { let_(m, b.rep(to), putIn(b, x, b.ls.arms[to][i].at)) }
+  }
+  const kinds = widening(repAt(b.ls, at), repAt(b.ls, inner))
+  if kinds.length == 2 {
+    x = let_(m, b.rep(inner), { dvV: x, dvOp: { dwSrc: kinds[0], dwDst: kinds[1], dwBack: false } })
+  } else if at != inner {
+    if boxOf(repAt(b.ls, at)) != "ref" || boxOf(repAt(b.ls, inner)) != "ref" { return null }
+    x = let_(m, b.rep(inner), asHeap(x, refHeapOf(b.rep(inner))))
+  }
+  return if inner == to { x } else { let_(m, b.rep(to), b.slid(x, b.rep(inner), b.rep(to))) }
+}
+
+function holdsNull(b: Boxing, r: i32): boolean {
+  return repAt(b.ls, r) is RNullable || b.ls.arms[r].some((a) => a.at == NULL)
+}
+
+// The one of `arms` that is a number, or -1.
+function theNumber(b: Boxing, arms: i32[]): i32 {
+  const all = arms.filter((r) => numberIn(repAt(b.ls, r)) >= 0)
+  return if all.length == 1 { all[0] } else { -1 }
+}
+
+// The kinds of number that a part stored as `from` is and one read as `to` has to be, where they differ.
+// It asks the storage and no type, since that is what the key of the function's code holds.
+export function widening(from: RepNode, to: RepNode): i32[] {
+  const a = numberIn(from)
+  const b = numberIn(to)
+  return if a < 0 || b < 0 || a == b { [] } else { [numKind(a), numKind(b)] }
+}
+
+function numberIn(n: RepNode): i32 {
+  const at = if n is RPrim { ["i32", "i64", "f32", "f64"].indexOf(n.rpK) } else { -1 }
+  return if at < 0 { -1 } else { [I32, I64, F32, F64][at] }
+}
+
 // ── tests ───────────────────────────────────────────────────────────────────
 
 // The answer of `l`, a plain look, about `o`, which is stored at `r`.
@@ -269,11 +364,7 @@ export function lookFunction(b: Boxing, name: string, t: i32, l: Look): IrFn {
   const f = unitNew(name, bool)
   const m: Making = { f, at: [], plain: { none: bool, int: b.repOf(I32), bool } }
   const v = param(m, b.repOf(t))
-  const w: Writer = {
-    let_: (rep, r) => let_(m, rep, r),
-    keep: (rep, o) => inVar(m, rep, o),
-  }
-  const q: Asking = { b, m, w, labels: 0 }
+  const q: Asking = { b, m, w: writerOf(m), labels: 0 }
   asksOf(q, l, v, b.storage(t))
   answer(q, 0)
   f.irBody = m.at
@@ -281,6 +372,13 @@ export function lookFunction(b: Boxing, name: string, t: i32, l: Look): IrFn {
 }
 
 type Asking = { b: Boxing, m: Making, w: Writer, labels: i32 }
+
+function writerOf(m: Making): Writer {
+  return {
+    let_: (rep, r) => let_(m, rep, r),
+    keep: (rep, o) => inVar(m, rep, o),
+  }
+}
 
 function inVar(m: Making, rep: i32, o: Opnd): Opnd {
   const x = irVarNew(m.f, rep, -1, "local", -1)

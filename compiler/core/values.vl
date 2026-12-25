@@ -438,6 +438,11 @@ export function badConstant(
   return true
 }
 
+// The same for the members of `t` other than null.
+export function numberIn(ts: Types, t: i32): i32 {
+  return numberOf(ts, if mayBeNull(ts, t) { split(ts, t, NULL).no } else { t })
+}
+
 // The number type that every value of type `t` has, or -1.
 export function numberOf(ts: Types, t: i32): i32 {
   let all = -1
@@ -774,9 +779,13 @@ export function delivered(
       }
       putInto(w.ts, w.puts, v.ty, slotType(w.ts, to), node)
     }
-    return into(w, v, from, to, node)
+    return into(w, v, from, if slot { heldAt(w.ts, to) } else { to }, node)
   }
   const nullable = mayBeNull(w.ts, to)
+  if v.tree == null {
+    const n = numberIn(w.ts, from)
+    if n >= 0 && n != numberIn(w.ts, d.at) { return into(w, v, from, to, node) }
+  }
   if d.how == "convert" || v.tree != null && nullable {
     const at = if nullable { d.at } else { to }
     return heldAs(w, numberAt(w, v, at, node), at, to)
@@ -812,12 +821,10 @@ export function delivered(
     && v.ty != NULL
     && !mayBeNull(w.ts, v.ty)
     && !same(w.ts, v.ty, inner) {
-    fault(
-      w,
-      node,
-      { q: "unbuilt", name: "a value read as another type where null may be" },
-    )
-    return o
+    // Two steps, since each changes how it is stored.
+    const x = joinVar(w.b, inner)
+    assign(w.b, x, o)
+    return heldAs(w, ovOf(x), inner, to)
   }
   return heldAs(w, o, v.ty, to)
 }
@@ -941,12 +948,12 @@ export function rise(w: Walk, b: Binding, t: i32) {
 // The type that a name written at type `to` has when `v` is all that it ever holds.
 export function placed(w: Walk, v: Value, to: i32): i32 {
   if !varies(w.ts, to) { return to }
-  if isBox(w.ts, to) { return heldAt(w.ts, to) }
+  const full = shapeMembers(w.ts, shapeOf(w.ts, to)).filter((m) => m != NULL)
+  if full.length > 1 { return heldAt(w.ts, to) }
   const d = deliver(w.ts, v.ty, to, false)
   if d.how == "refused" || d.at == NEVER { return to }
   if !mayBeNull(w.ts, to) { return d.at }
   // What may be null stays so: the value is one of its members.
-  const full = shapeMembers(w.ts, shapeOf(w.ts, to)).filter((m) => m != NULL)
   const one = d.at == NULL || full.length == 1 && same(w.ts, d.at, full[0])
   if one || same(w.ts, d.at, to) { return to }
   const all = unionOf(w.ts, [d.at, NULL])

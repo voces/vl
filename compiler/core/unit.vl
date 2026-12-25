@@ -113,7 +113,7 @@ import { indexOf, mapIndexed, some } from "std:array"
 import { atRep, newSteps, placeSteps } from "./retag"
 import { PartOp, Way, partFunction } from "./parts"
 import { ownOf } from "./fits"
-import { BoxHeaps, Boxing, STRUCT, addBoxes, boxHeaps, boxNames, lookFunction, typeOf } from "./boxes"
+import { BoxHeaps, Boxing, STRUCT, addBoxes, boxHeaps, boxNames, crossed, lookFunction, typeOf, widening } from "./boxes"
 import { Ask, Look, askKey, asksIn, isPlainLook, lookOf, lookText } from "./looks"
 import { BOX_LOOK } from "./unions"
 import { addReads } from "./map_steps"
@@ -122,8 +122,8 @@ import { heldAt, listOf } from "./types"
 import { Code, Global } from "./code"
 import { Instance } from "./record"
 import { equalKey } from "./equals"
-import { Run, isNum, numKind } from "./values"
-import { shapeOf, structure, typeKey } from "./shapes"
+import { Run, isNum } from "./values"
+import { literalBase, shapeOf, structure, typeKey } from "./shapes"
 import {
   BOOL,
   F32,
@@ -708,6 +708,7 @@ function boxing(p: Build): Boxing {
       irSigNote(f, k, [repOf(p, a.t)], repOf(p, BOOL))
       return callOf(k, [o])
     },
+    slid: (o, a, z) => slid(p, o, a, z),
     missing: (what) => { p.missing = what },
   }
 }
@@ -809,13 +810,17 @@ function restored(p: Build, c: Code, o: Opnd, to: i32): Rhs {
   }
   const a = repOf(p, from)
   const b = repOf(p, to)
-  const x = opndOf(p, o)
+  if a != b && shapeOf(p.ts, from) == NULL {
+    return { rwOp: "ref.null", rwHeap: repStoreHeap(b), rwArgs: [], rwImm: 0 }
+  }
+  return slid(p, opndOf(p, o), a, b)
+}
+
+// `x`, of rep `a`, at rep `b`, which is that of the same type with or without null.
+function slid(p: Build, x: Opnd, a: i32, b: i32): Rhs {
   const box = p.nullable[b] ?? -1
   const boxed = p.nullable[a] ?? -1
   if a == b { return { dvV: x, dvOp: "retag" } }
-  if shapeOf(p.ts, from) == NULL {
-    return { rwOp: "ref.null", rwHeap: repStoreHeap(b), rwArgs: [], rwImm: 0 }
-  }
   if box >= 0 {
     return { rwOp: "struct.new", rwHeap: box, rwArgs: [x], rwImm: 0 }
   }
@@ -919,7 +924,10 @@ function partSig(x: Part): { params: i32[], result: i32 } {
 function partOf(p: Build, key: string, x: Part): IrFn {
   const r = repAt(p.layouts, storageOf(p.ts, p.layouts, x.rec))
   const part = repOf(p, x.field)
-  const to = repAt(p.layouts, storageOf(p.ts, p.layouts, x.field))
+  const stored = storageOf(p.ts, p.layouts, x.field)
+  const to = repAt(p.layouts, stored)
+  const crosses = (n: RepNode) => n is RBox || n is RNullable
+  const boxes = boxing(p)
   const ways: Way[] = []
   if r is RLayouts {
     for l in r.rlOf {
@@ -932,43 +940,35 @@ function partOf(p: Build, key: string, x: Part): IrFn {
         continue
       }
       const rep = minted(p, l)
-      const stored = minted(p, has)
+      const its = minted(p, has)
       p.kin[rep] = true
-      p.kin[stored] = true
+      p.kin[its] = true
       p.places = p.places + " " + intText(at)
       ways.push(
         {
           rep,
           heap: repStoreHeap(rep),
           at,
-          part: stored,
-          partHeap: if repAt(p.layouts, has) is RPrim { -1 } else { repStoreHeap(stored) },
+          part: its,
+          partHeap: if repAt(p.layouts, has) is RPrim { -1 } else { repStoreHeap(its) },
           widen: widening(repAt(p.layouts, has), to),
+          boxed: if has != stored && (crosses(to) || crosses(repAt(p.layouts, has))) { has } else { -1 },
         },
       )
     }
   }
-  return partFunction(
+  const f = partFunction(
     key,
     x.partOp,
     repOf(p, x.rec),
     part,
     ways,
     { none: repOf(p, VOID), int: repOf(p, I32), bool: repOf(p, BOOL) },
+    stored,
+    (m, o, from, to_) => crossed(boxes, m, o, from, to_),
   )
-}
-
-// The kinds of number that a part stored as `from` is and one read as `to` has to be, where they differ.
-// It asks the storage and no type, since that is what the key of the function's code holds.
-function widening(from: RepNode, to: RepNode): i32[] {
-  const a = numberIn(from)
-  const b = numberIn(to)
-  return if a < 0 || b < 0 || a == b { [] } else { [numKind(a), numKind(b)] }
-}
-
-function numberIn(n: RepNode): i32 {
-  const at = if n is RPrim { ["i32", "i64", "f32", "f64"].indexOf(n.rpK) } else { -1 }
-  return if at < 0 { -1 } else { [I32, I64, F32, F64][at] }
+  for v in f.irVars { p.kin[v.vRep] = true }
+  return f
 }
 
 // How WebAssembly spells the type of a value of rep `n`, a number or a string.
@@ -1235,7 +1235,7 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
   match n {
     SLet => {
       const r = n.lRhs
-      if r is RListNew && !isNum(partType(p, c.vars[n.lDst].ty)) {
+      if r is RListNew && !isNum(literalBase(p.ts, partType(p, c.vars[n.lDst].ty))) {
         // The IR has no room for references that are not there yet.
         const none: Rhs = { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }
         return { lDst: n.lDst, lRhs: none }
@@ -1391,13 +1391,10 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
   if call != null { return call }
   if r is RGlobalGet {
     const g = c.globals[r.ggSym]
-    const t = shapeOf(p.ts, g.ty)
+    const rep = repOf(p, g.ty)
     return {
       ggSym: globalOf(p, g),
-      ggNonNull: !isNum(t)
-        && t != BOOL
-        && t != NULL
-        && !p.nullable.has(repOf(p, g.ty)),
+      ggNonNull: shapeOf(p.ts, g.ty) != NULL && (p.wasm[rep] ?? []).length > 1 && !p.nullable.has(rep),
       ggNn: -1,
     }
   }

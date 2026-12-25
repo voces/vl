@@ -25,7 +25,8 @@ export type PartOp = "read"
   | "cut"
 
 // One layout: its rep and heap type, where the field is in it, the rep of the field or an element
-// there, that rep's heap type or -1, and the numbers it is converted between, or [] where it is not.
+// there, that rep's heap type or -1, the numbers it is converted between, or [] where it is not, and its
+// storage where the function has it in or out of a box, or else -1.
 export type Way = {
   rep: i32,
   heap: i32,
@@ -33,7 +34,12 @@ export type Way = {
   part: i32,
   partHeap: i32,
   widen: i32[],
+  boxed: i32,
 }
+
+// Writes out `x`, stored at `from`, as a place stored at `to` holds it, or gives null where that holds no such
+// value.
+export type Cross = (m: Making, x: Opnd, from: i32, to: i32) => Opnd | null
 
 // The reps of no result, a number and a test.
 export type Plain = { none: i32, int: i32, bool: i32 }
@@ -62,7 +68,8 @@ export function param(m: Making, rep: i32): Opnd {
 }
 
 // A part of rep `w.part`, as the function gives it, at rep `to`.
-function given(m: Making, w: Way, to: i32, x: Opnd): Opnd {
+function given(m: Making, w: Way, to: i32, x: Opnd, field: i32, cross: Cross): Opnd {
+  if w.boxed >= 0 { return cross(m, x, w.boxed, field) ?? x }
   if w.widen.length == 2 {
     return let_(
       m,
@@ -78,13 +85,14 @@ function given(m: Making, w: Way, to: i32, x: Opnd): Opnd {
 
 // Parameter `x`, of rep `from`, as this layout stores it. The write of a value that it can't take is
 // refused before any code is written.
-function taken(m: Making, w: Way, from: i32, x: Opnd): Opnd | null {
+function taken(m: Making, w: Way, from: i32, x: Opnd, field: i32, cross: Cross): Opnd | null {
+  if w.boxed >= 0 { return cross(m, x, field, w.boxed) }
   if w.part == from { return x }
   return if w.partHeap == -1 { null } else { raw(m, "ref.cast", w.part, w.partHeap, x) }
 }
 
 // The function `name` that does `op` with a value of rep `rec` that has one of `ways`, whose part is
-// taken and given at rep `part`.
+// taken and given at rep `part`, for storage `stored`.
 export function partFunction(
   name: string,
   op: PartOp,
@@ -92,6 +100,8 @@ export function partFunction(
   part: i32,
   ways: Way[],
   plain: Plain,
+  stored: i32,
+  cross: Cross,
 ): IrFn {
   const result = match op {
     "read" | "at" => part
@@ -132,7 +142,7 @@ export function partFunction(
           gfShared: false,
         },
       )
-      stmt(m, { asDst: field, asSrc: given(m, w, part, x) })
+      stmt(m, { asDst: field, asSrc: given(m, w, part, x, stored, cross) })
     } else if op == "at" {
       stmt(m, { bcV: own, bcIx: ix })
       const x = let_(
@@ -148,14 +158,14 @@ export function partFunction(
           lgSlots: -1,
         },
       )
-      back(given(m, w, part, x))
+      back(given(m, w, part, x, stored, cross))
     } else if op == "size" {
       back(let_(m, plain.int, { llV: own, llAt: -1 }))
     } else if op == "cut" {
       stmt(m, { efRhs: { lkV: own, lkN: ix, lkRow: -1 } })
       stmt(m, { rtHas: false, rtV: v })
     } else {
-      const x = taken(m, w, part, to)
+      const x = taken(m, w, part, to, stored, cross)
       if x == null {
         stmt(m, { tpWhy: 0 })
       } else if op == "append" {
