@@ -153,7 +153,17 @@ export type Maybe = { has: Opnd, take: () => Value }
 
 // What a test or a write showed of the variable in `slot`: it is a `ty`, as long as it has been
 // written `writes` times.
-export type Fact = { slot: i32, ty: i32, writes: i32 }
+// `path` names the part of the variable that the fact is about, "" for the variable itself, and `steps` the
+// fields on the way. A fact that `ends` at calls and at writes of those fields holds while none came after `at`.
+export type Fact = {
+  slot: i32,
+  ty: i32,
+  writes: i32,
+  path: string,
+  steps: string[],
+  ends: boolean,
+  at: i32,
+}
 
 // The statement that joined strings `args`, the variables read in place among them, and which of them
 // are whole numbers, whose text it writes.
@@ -221,6 +231,16 @@ export type Walk = {
   known: Fact[],
   // For each name that a test read, how often its variable had been written then.
   tested: {[i32]: i32},
+  // A count of the calls and the writes to fields so far, and the count at the last write of each field name,
+  // "()" for a call.
+  tick: i32,
+  ended: {[string]: i32},
+  // For each part that a test read, the count then and the type it read.
+  testedAt: {[i32]: i32},
+  testedTy: {[i32]: i32},
+  // The variables that functions share, as this walk last read or wrote each, and how often it wrote each.
+  cells: {[string]: Binding},
+  cellWrites: {[i32]: i32},
   // The last `push` of a value on a list, as a node.
   pushed: i32,
   // How many elements the empty list written at a node is made with room for.
@@ -290,6 +310,12 @@ export function newWalk(run: Run, i: Instance): Walk {
     full: [],
     known: [],
     tested: Map(),
+    tick: 0,
+    ended: Map(),
+    testedAt: Map(),
+    testedTy: Map(),
+    cells: Map(),
+    cellWrites: Map(),
     pushed: -1,
     room: Map(),
     opens: {
@@ -810,19 +836,24 @@ export function delivered(
       return v.op
     }
   }
-  const o = operand(w, v, node)
   if nullable
     && v.ty != NULL
     && !mayBeNull(w.ts, v.ty)
     && !same(w.ts, v.ty, inner) {
-    fault(
-      w,
-      node,
-      { q: "unbuilt", name: "a value read as another type where null may be" },
-    )
-    return o
+    // One of another shape is read in place, unless it is new and made as its place says.
+    if v.made == null
+      && !same(w.ts, shapeOf(w.ts, v.ty), shapeOf(w.ts, inner)) {
+      fault(
+        w,
+        node,
+        { q: "unbuilt", name: "a value read as another type where null may be" },
+      )
+      return v.op
+    }
+    // Stored as the type that is there beside null, it goes to that first, by the rules of any place.
+    return heldAs(w, delivered(w, v, inner, node, slot), inner, to)
   }
-  return heldAs(w, o, v.ty, to)
+  return heldAs(w, operand(w, v, node), v.ty, to)
 }
 
 // Whether a value of type `t` may be null and may be something else.
