@@ -5,8 +5,8 @@
 // Scalars map to their JS marshalling (`i64` is a `bigint`); a WasmGC value is `unknown`.
 // `VlApi` is the same exports as the JS loader gives them, typed by `vl-abi` crossing kind.
 import { VKind } from "./value_kinds"
-import { idxFailDts } from "./ir_index_trap"
-import { trapFlushDts } from "./trap_flush"
+import { idxFailUsed } from "./ir_index_trap"
+import { trapFlushUsed } from "./trap_flush"
 import {
   FuncDecl,
   Param,
@@ -59,6 +59,30 @@ import {
   hostHelperIdx,
 } from "./emit_abi_kind"
 
+// How one value crosses: the TS type of the raw wasm value, and its `vl-abi` kind.
+export type DtsValue = { name: string, raw: string, abi: i32 }
+
+export type DtsFn = { name: string, params: DtsValue[], result: DtsValue }
+
+// An exported module variable, and its type as VL spells it.
+export type DtsVar = { name: string, ty: string, abi: i32 }
+
+// What a built file has at its host's side, beside the program's own `extern`s.
+export type Boundary = {
+  // What the file imports from the std host floor, in the import section's order.
+  floor: string[],
+  fns: DtsFn[],
+  vars: DtsVar[],
+  // Whether it exports the helpers that make and read a `u8[]`, and those of a `string`.
+  bytes: boolean,
+  text: boolean,
+  // Its linear memory: its own, which it exports, or the host's.
+  ownMemory: boolean,
+  givenMemory: boolean,
+  // Whether it exports where an index failed.
+  traps: boolean,
+}
+
 let dtsText = ""
 
 // The TS type of a WasmGC reference, which a JS host can neither build nor read.
@@ -76,7 +100,8 @@ function dtsOfSpelling(t: string): string {
 
 // The TS type a wasm valtype kind crosses as: a scalar's JS marshalling; every other kind is a
 // reference.
-function dtsOfKind(k: VKind): string {
+function dtsOfKind(k: VKind | null): string {
+  if k == null { return "void" }
   if k == "i32" || k == "f32" || k == "f64" { return "number" }
   if k == "i64" { return "bigint" }
   return dtsOfReference()
@@ -159,24 +184,32 @@ function dtsFsMember(name: string, vlSig: string): string {
     + ";\n"
 }
 
+// What the floor's own functions take, by name; every other member is a std:fs intrinsic.
+function dtsFloorTakes(name: string): string | null {
+  return match name {
+    "__print_i32__" | "__print_bool__" | "__print_char__" => "value: number"
+    "__print_f64__" | "__print_f32__" => "value: number"
+    "__print_i64__" => "value: bigint"
+    "__print_str_flush__" | "__trap_flush__" => ""
+    _ => null
+  }
+}
+
 // The `imports` member: std's host floor, which `print` and `std:fs` lower to.
-function dtsImportsFloor(): string {
-  if gImports == 0 { return "" }
+function dtsImportsFloor(floor: string[]): string {
+  if floor.length == 0 { return "" }
   let out = "  /** The std host floor: `print` and `std:fs` lower to these. */\n  imports: {\n"
-  out = out + "    __print_i32__(value: number): void;\n"
-  out = out + "    __print_bool__(value: number): void;\n"
-  out = out + "    __print_char__(value: number): void;\n"
-  out = out + "    __print_str_flush__(): void;\n"
-  if gNeedsI64Print { out = out + "    __print_i64__(value: bigint): void;\n" }
-  if gNeedsF64Print { out = out + "    __print_f64__(value: number): void;\n" }
-  if gNeedsF32Print { out = out + "    __print_f32__(value: number): void;\n" }
-  out = out + trapFlushDts()
-  let k = 0
-  while k < fsIntrinsicCount() {
-    if fsUsedAt(k) {
-      out = out + dtsFsMember(fsIntrinsicNameAt(k), fsIntrinsicSig(k))
+  for name in floor {
+    const takes = dtsFloorTakes(name)
+    if takes != null {
+      out = out + "    " + name + "(" + takes + "): void;\n"
+      continue
     }
-    k = k + 1
+    for k in 0 until fsIntrinsicCount() {
+      if fsIntrinsicNameAt(k) == name {
+        out = out + dtsFsMember(name, fsIntrinsicSig(k))
+      }
+    }
   }
   return out + "  };\n"
 }
@@ -242,79 +275,44 @@ function dtsOfAbiKind(k: i32): string {
   return dtsOfReference()
 }
 
-// One exported function as a raw wasm export (`api` false: typed by the valtype kinds
-// `emitOneFuncType` writes) or as the loader's `VlApi` member (`api` true: typed by crossing kind).
-function dtsExportFn(name: string, ti: i32, api: boolean): string {
-  if ti < 0 || ti >= fnStmts.length { return "" }
-  const fn = nodeAt(fnStmts[ti])
-  if fn is FuncDecl {
-    const kinds = abiParamKinds(ti)
-    let sig = ""
-    const boolPs: string[] = []
-    let i = 0
-    while i < fn.fnParams.length {
-      const pix = fn.fnParams[i]
-      let nm = ""
-      const p = nodeAt(pix)
-      if p is Param { nm = p.parName }
-      nm = dtsParamName(nm, i)
-      const k = if i < kinds.length { kinds[i] } else { ABI_REF }
-      const ty = if api { dtsOfAbiKind(k) } else { dtsOfKind(fnOwnParamKind(ti, i)) }
-      if !api && k == ABI_BOOL { boolPs.push(nm) }
-      if i > 0 { sig = sig + ", " }
-      sig = sig + nm + ": " + ty
-      i = i + 1
-    }
-    const rk = fnOwnResultKind(ti)
-    const ak = abiResultKind(ti, rk)
-    let ret = "void"
-    if rk != null { ret = if api { dtsOfAbiKind(ak) } else { dtsOfKind(rk) } }
-    const note = if api { "" } else { dtsBoolNote(boolPs, ak == ABI_BOOL, "  ") }
-    return note + "  " + name + "(" + sig + "): " + ret + ";\n"
+// One exported function as a raw wasm export (`api` false: typed as the wasm value) or as the
+// loader's `VlApi` member (`api` true: typed by crossing kind).
+function dtsExportFn(f: DtsFn, api: boolean): string {
+  let sig = ""
+  const boolPs: string[] = []
+  for p, i in f.params {
+    const nm = dtsParamName(p.name, i)
+    if !api && p.abi == ABI_BOOL { boolPs.push(nm) }
+    if i > 0 { sig = sig + ", " }
+    sig = sig + nm + ": " + (if api { dtsOfAbiKind(p.abi) } else { p.raw })
   }
-  return ""
+  const ret = if api { dtsOfAbiKind(f.result.abi) } else { f.result.raw }
+  const note = if api { "" } else { dtsBoolNote(boolPs, f.result.abi == ABI_BOOL, "  ") }
+  return note + "  " + f.name + "(" + sig + "): " + ret + ";\n"
 }
 
 // The `VlApi` members: what `load` from the JS loader gives for each exported function and global.
-function dtsApi(): string {
-  const names = exportPublicNames()
-  const slots = exportTargetSlots()
+function dtsApi(b: Boundary): string {
   let out = ""
-  let k = 0
-  while k < names.length && k < slots.length {
-    out = out + dtsExportFn(names[k], slots[k], true)
-    k = k + 1
-  }
-  for row in exportGlobalShownRows(names, memUsed && !memImported()) {
-    out = out
-      + "  readonly "
-      + reExpName[row]
-      + ": "
-      + dtsOfAbiKind(abiKindOfDeclared(topLetScalarOf(reExpTarget[row])))
-      + ";\n"
+  for f in b.fns { out = out + dtsExportFn(f, true) }
+  for v in b.vars {
+    out = out + "  readonly " + v.name + ": " + dtsOfAbiKind(v.abi) + ";\n"
   }
   return out
 }
 
-function dtsExports(): string {
-  const names = exportPublicNames()
-  const slots = exportTargetSlots()
-  const memExported = memUsed && !memImported()
+function dtsExports(b: Boundary): string {
   let out = ""
-  let k = 0
-  while k < names.length && k < slots.length {
-    out = out + dtsExportFn(names[k], slots[k], false)
-    k = k + 1
-  }
-  for row in exportGlobalShownRows(names, memExported) {
+  for f in b.fns { out = out + dtsExportFn(f, false) }
+  for v in b.vars {
     out = out
       + "  /** The module binding's `"
-      + topLetScalarOf(reExpTarget[row])
+      + v.ty
       + "` cell. */\n  "
-      + reExpName[row]
+      + v.name
       + ": WebAssembly.Global;\n"
   }
-  if hostHelperIdx("__vl_u8_new__") >= 0 {
+  if b.bytes {
     out = out
       + "  /** Builds and reads a `u8[]` the host crosses; called by a host, not by a program. */\n"
       + "  __vl_u8_new__(length: number): unknown;\n"
@@ -323,31 +321,99 @@ function dtsExports(): string {
       + "  __vl_u8_len__(list: unknown): number;\n"
       + "  __vl_u8_get__(list: unknown, index: number): number;\n"
   }
-  if hostHelperIdx("__vl_str_of_u8__") >= 0 {
+  if b.text {
     out = out
       + "  /** The string conversions the VL loader crosses a `string` through. */\n"
       + "  __vl_str_of_u8__(list: unknown): unknown;\n"
       + "  __vl_u8_of_str__(s: unknown): unknown;\n"
   }
-  if memExported { out = out + "  memory: WebAssembly.Memory;\n" }
-  return out + idxFailDts()
+  if b.ownMemory { out = out + "  memory: WebAssembly.Memory;\n" }
+  if !b.traps { return out }
+  return out
+    + "  /** After a call traps on an index: that index, and the length it was checked against, else -1. */\n"
+    + "  __vl_trap_index__: WebAssembly.Global;\n  __vl_trap_length__: WebAssembly.Global;\n"
 }
 
-// Builds the declaration from the tables the last compile left, and returns its length.
-export function dtsBuild(): i32 {
+// The exported function of slot `ti` under public name `name`, or null for a slot that holds none.
+function boundaryFn(name: string, ti: i32): DtsFn | null {
+  if ti < 0 || ti >= fnStmts.length { return null }
+  const fn = nodeAt(fnStmts[ti])
+  if !(fn is FuncDecl) { return null }
+  const kinds = abiParamKinds(ti)
+  const params: DtsValue[] = []
+  for pix, i in fn.fnParams {
+    const p = nodeAt(pix)
+    params.push(
+      {
+        name: if p is Param { p.parName } else { "" },
+        raw: dtsOfKind(fnOwnParamKind(ti, i)),
+        abi: if i < kinds.length { kinds[i] } else { ABI_REF },
+      },
+    )
+  }
+  const rk = fnOwnResultKind(ti)
+  const abi = if rk == null { ABI_VOID } else { abiResultKind(ti, rk) }
+  return { name, params, result: { name: "", raw: dtsOfKind(rk), abi } }
+}
+
+// The boundary of the file that the tables of the last compile wrote.
+function boundaryHere(): Boundary {
+  const floor: string[] = []
+  if gImports != 0 {
+    floor.push("__print_i32__")
+    floor.push("__print_bool__")
+    floor.push("__print_char__")
+    floor.push("__print_str_flush__")
+    if gNeedsI64Print { floor.push("__print_i64__") }
+    if gNeedsF64Print { floor.push("__print_f64__") }
+    if gNeedsF32Print { floor.push("__print_f32__") }
+    if trapFlushUsed() { floor.push("__trap_flush__") }
+    for k in 0 until fsIntrinsicCount() {
+      if fsUsedAt(k) { floor.push(fsIntrinsicNameAt(k)) }
+    }
+  }
+  const names = exportPublicNames()
+  const slots = exportTargetSlots()
+  const fns: DtsFn[] = []
+  for name, k in names {
+    const f = if k < slots.length { boundaryFn(name, slots[k]) } else { null }
+    if f != null { fns.push(f) }
+  }
+  const ownMemory = memUsed && !memImported()
+  const vars: DtsVar[] = []
+  for row in exportGlobalShownRows(names, ownMemory) {
+    const ty = topLetScalarOf(reExpTarget[row])
+    vars.push({ name: reExpName[row], ty, abi: abiKindOfDeclared(ty) })
+  }
+  return {
+    floor,
+    fns,
+    vars,
+    bytes: hostHelperIdx("__vl_u8_new__") >= 0,
+    text: hostHelperIdx("__vl_str_of_u8__") >= 0,
+    ownMemory,
+    givenMemory: memImported(),
+    traps: idxFailUsed(),
+  }
+}
+
+// Builds the declaration of the last compile, whose boundary is `other` or else what its tables hold, and
+// returns its length.
+export function dtsBuild(other: Boundary | null): i32 {
+  const b = other ?? boundaryHere()
   let out = "// Generated by `vl build --dts` from the module's import and export sections; do not edit.\n\n"
   out = out
     + "export interface VlImports {\n"
-    + dtsImportsFloor()
+    + dtsImportsFloor(b.floor)
     + dtsExternMember()
-  if memImported() {
+  if b.givenMemory {
     out = out + "  env: {\n    memory: WebAssembly.Memory;\n  };\n"
   }
-  out = out + "}\n\nexport interface VlExports {\n" + dtsExports() + "}\n"
+  out = out + "}\n\nexport interface VlExports {\n" + dtsExports(b) + "}\n"
   out = out
     + "\n/** The exports as `load` from the VL loader gives them (`vl-abi` crossing kinds). */\n"
     + "export interface VlApi {\n"
-    + dtsApi()
+    + dtsApi(b)
     + "}\n"
   dtsText = out
   return dtsText.length

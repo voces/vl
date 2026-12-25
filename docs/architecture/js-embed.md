@@ -213,7 +213,7 @@ vl.instance;               // the raw instance
 - **Producer:** `compiler/emit_abi_kind.vl:abiKindOf`, which `compiler/driver.vl:emitAbiSection`
   reads. The same module plans the helpers
   (`hostHelpersPlan`). `compiler/emit_dts.vl` writes `VlApi`, the loader's view
-  of the module, written from the same rows as `VlExports`.
+  of the module, written from the same rows as `VlExports`: its `Boundary`, which the new core fills too.
 - **Readers:**
   - `runtime/loader.js`, and through it the playground (`playground/src/runtime.ts`),
     `engine_shim.mjs` and `tests/node/*`;

@@ -76,6 +76,8 @@ gets another, what gave each decides:
 | another value written | stays | widens, a number only | widens | changes |
 | a place the whole list goes to | stays | stays | stays | stays |
 
+A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]` until any of these does.
+
 "Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
 that type and becomes what gave it.
 
