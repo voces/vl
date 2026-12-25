@@ -181,36 +181,34 @@ function stands(w: Walk, f: Fact): boolean {
   return last("()") <= f.at && f.steps.every((s) => last(s) <= f.at)
 }
 
-// Notes a call, or a write to field `name`: what is known of such a part ends.
+// Notes a write to field `name`, or with "()" a call that may write anything: what is known of such a
+// part ends, and the walk has written it.
 export function bump(w: Walk, name: string) {
+  ahead(w, name)
+  if !w.wrote.includes(name) { w.wrote.push(name) }
+}
+
+// Ends what is known of fields named `name` without a write here, as for one that a loop comes to.
+function ahead(w: Walk, name: string) {
   w.tick += 1
   w.ended[name] = w.tick
 }
 
-// Notes the call that just ran: it ends what its function writes, and everything where nothing says
-// what that is.
-export function bumpCall(w: Walk) {
-  const ends = w.callEnds
-  w.callEnds = null
-  if ends == null {
+// Notes a call that ran: it writes `names`, what its function does, or anything where nothing says.
+export function bumpCall(w: Walk, names: string[] | null) {
+  if names == null {
     bump(w, "()")
     return
   }
-  for name in ends { bump(w, name) }
-}
-
-// Whether something is known that a call may end.
-export function callMayEnd(w: Walk): boolean {
-  return w.known.some((f) => f.ends && stands(w, f))
+  for name in names { bump(w, name) }
 }
 
 // What this walk wrote, with `had`, what an earlier walk of the same function did.
 export function endsOf(w: Walk, had: string[]): string[] {
   const out = had.slice(0, had.length)
-  for name, _at in w.ended {
+  for name in w.wrote {
     if !out.includes(name) { out.push(name) }
   }
-  if w.cellWrites.length > 0 && !out.includes("()") { out.push("()") }
   return out
 }
 
@@ -248,11 +246,16 @@ function writesNow(w: Walk, b: Binding): i32 {
 // Notes a write of this walk to `b`, a variable that functions share.
 export function wroteShared(w: Walk, b: Binding) {
   w.cellWrites[b.slot] = writesNow(w, b) + 1
+  if !w.wrote.includes("()") { w.wrote.push("()") }
 }
 
 // Notes a write to `b` that is yet to come, as a later turn of a loop has it behind it.
 function writes(w: Walk, b: Binding) {
-  if b.cell == "" { b.writes += 1 } else { wroteShared(w, b) }
+  if b.cell == "" {
+    b.writes += 1
+  } else {
+    w.cellWrites[b.slot] = writesNow(w, b) + 1
+  }
 }
 
 // `v`, the value read at `node`, as what a test showed that part to be.
@@ -378,8 +381,8 @@ export function beforePart(w: Walk, node: i32): i32[] {
 }
 
 // Notes that the field at `node`, of type `field`, holds a value of type `ty`, which a write just put
-// there. `before` is `beforePart` of the write: what ran since may have put another object where the
-// name leads, unless the name is a field of a variable that nothing writes.
+// there. `before` is `beforePart` of the write: the object written is the one that the name leads to
+// now where nothing since wrote the variable, a field on the way, or anything.
 export function partHolds(
   w: Walk,
   node: i32,
@@ -395,7 +398,8 @@ export function partHolds(
   }
   const p = spotOf(w, node)
   if p == null || p.path == "" || writesNow(w, p.b) != before[1] { return }
-  if w.tick != before[0] + 1 && !(p.b.fixed && p.steps.length == 1) { return }
+  const since = (name: string) => (w.ended[name] ?? -1) > before[0]
+  if since("()") || p.steps.slice(0, p.steps.length - 1).some(since) { return }
   const s = split(w.ts, field, NULL)
   w.known.push(
     {
@@ -500,7 +504,7 @@ export function forgetWritten(w: Walk, node: i32): i32 {
     const b = if own == null { sharedNamed(w, name) } else { own }
     if b != null { writes(w, b) }
   }
-  for f in fields { bump(w, f) }
+  for f in fields { ahead(w, f) }
   return if fields.includes("()") || !w.known.some((f) => f.ends && stands(w, f)) { -1 } else { w.tick }
 }
 

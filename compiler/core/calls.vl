@@ -123,7 +123,7 @@ import {
   readOf,
   unbuilt,
 } from "./values"
-import { bump, bumpCall, callMayEnd, isNull, present } from "./nulls"
+import { bump, bumpCall, isNull, present } from "./nulls"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   // What a literal inside it may set is up to its own place.
@@ -408,9 +408,9 @@ export function callTo(
   from: Value | null,
   want: i32,
 ): Value {
-  w.callEnds = null
-  const v = ran(w, a, n, first, firstAt, node, from, want)
-  bumpCall(w)
+  const ended: Ended = { names: null }
+  const v = ran(w, a, n, first, firstAt, node, from, want, ended)
+  bumpCall(w, ended.names)
   return v
 }
 
@@ -423,6 +423,7 @@ function ran(
   node: i32,
   from: Value | null,
   want: i32,
+  ended: Ended,
 ): Value {
   const told = heard(w)
   if told != null { told.means[n.callFn] = nameTokOf(a.node, a.name) }
@@ -524,7 +525,18 @@ function ran(
   if moved {
     for _m, p in marks { marks[p] = w.b.at.length }
   }
-  return run(w, a, s, types_, { nodes, vs, marks }, node, n.callFn, from, want)
+  return run(
+    w,
+    a,
+    s,
+    types_,
+    { nodes, vs, marks },
+    node,
+    n.callFn,
+    from,
+    want,
+    ended,
+  )
 }
 
 // Calls function value `f`, in a variable, with `vs`, each out of the node in `nodes`.
@@ -556,7 +568,18 @@ export function callValue(
     return unbuilt(w, node, "a function here with other parameters")
   }
   const marks = vs.map((_v) => w.b.at.length)
-  const v = run(w, a, s, [], { nodes, vs, marks }, node, -1, f, -1)
+  const v = run(
+    w,
+    a,
+    s,
+    [],
+    { nodes, vs, marks },
+    node,
+    -1,
+    f,
+    -1,
+    { names: null },
+  )
   bump(w, "()")
   return v
 }
@@ -564,7 +587,11 @@ export function callValue(
 // The arguments of a call by parameter: the node of each, its value, and where in the open body its code ends.
 type Given = { nodes: i32[], vs: Value[], marks: i32[] }
 
-// The call of `a`, of signature `sig`, at `node`, whose callee is written at `callee`.
+// What a call writes: the names of its function (`Instance.ends`), or null where nothing says.
+type Ended = { names: string[] | null }
+
+// The call of `a`, of signature `sig`, at `node`, whose callee is written at `callee`. `ended` is told
+// what the call writes.
 function run(
   w: Walk,
   a: Answer,
@@ -575,6 +602,7 @@ function run(
   callee: i32,
   from: Value | null,
   want: i32,
+  ended: Ended,
 ): Value {
   const nodes = g.nodes.slice(0, g.nodes.length)
   const vs = g.vs.slice(0, g.vs.length)
@@ -685,10 +713,9 @@ function run(
     marks,
   )
   w.b.node = node
-  // What the callee writes is read of one that is walked, as its result is.
-  let walked = i.open
-    || i.params.some((p) => isOpen(w.opens, p))
-    || callMayEnd(w)
+  // The callee is walked first where its result is read of it, and so is one without type
+  // parameters, of which the call reads what it writes.
+  let walked = i.open || i.params.some((p) => isOpen(w.opens, p)) || h == null
   if walked { settle(w.run.solve, i, w.i, w.run.walk) }
   const unbound = unboundIn(w, h, i, node)
   if unbound != "" {
@@ -718,7 +745,7 @@ function run(
   noteRises(w)
   w.calls.push({ node, key: i.key, args: nodes })
   event(w, "call", i.key, node)
-  w.callEnds = if walked { i.ends } else { null }
+  if walked { ended.names = i.ends }
   if told != null && callee >= 0 { told.calls[callee] = i.key }
   const r = call(
     w.b,
