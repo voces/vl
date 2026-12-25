@@ -15,6 +15,7 @@ import {
   Index,
   LetDecl,
   Member,
+  Node,
   NumLit,
   ObjLit,
   P,
@@ -67,33 +68,43 @@ export function holderOf(a: Around, ix: i32): i32 {
   return h
 }
 
+// The node at `ix`, or null where there is none.
+function nodeOr(ix: i32): Node | null {
+  return if ix < 0 || ix >= P.nodes.length { null } else { nodeAt(ix) }
+}
+
 // What the value at `ix` is for: "`x`" for what a variable or a part is given, "argument 2", "return",
 // or "" where the text gives it no name. A part of a list or a record written out is for what that
 // is for.
 export function placeOf(a: Around, ix: i32): string {
   const h = holderOf(a, ix)
-  if h < 0 { return "" }
-  const n = nodeAt(h)
-  if n is FieldInit { return "field `" + n.fiName + "`" }
-  if n is ArrayLit || n is ObjLit { return placeOf(a, h) }
-  if n is LetDecl { return "`" + n.letName + "`" }
-  if n is Param { return "parameter `" + n.parName + "` default" }
-  if n is RetStmt || n is FuncDecl { return "return" }
-  if n is Index && isWithin(a, ix, n.idxIndex) { return "index" }
-  if n is BinExpr && n.binOp == "=" && isWithin(a, ix, n.binRight) {
-    const to = written(n.binLeft)
-    return if to == "" { "" } else { "`" + to + "`" }
+  const n = nodeOr(h)
+  const text = match n {
+    FieldInit => "field `" + n.fiName + "`"
+    ArrayLit | ObjLit => placeOf(a, h)
+    LetDecl => "`" + n.letName + "`"
+    Param => "parameter `" + n.parName + "` default"
+    RetStmt | FuncDecl => "return"
+    Index => if isWithin(a, ix, n.idxIndex) { "index" } else { "" }
+    BinExpr => if n.binOp == "=" && isWithin(a, ix, n.binRight) { quoted(written(n.binLeft)) } else { "" }
+    Call => argumentName(n.callFn, n.callArgs.findIndex((x) => isWithin(a, ix, x)))
+    _ => ""
   }
-  if n is Call {
-    const k = n.callArgs.findIndex((x) => isWithin(a, ix, x))
-    if k < 0 { return "" }
-    const f = nodeAt(n.callFn)
-    if f is Member && ["push", "set", "add"].includes(f.memProp) {
-      return f.memProp
-    }
-    return if f is Ident && f.identName == "print" { "print" } else { "argument " + intText(k + 1) }
+  return text
+}
+
+function quoted(name: string): string {
+  return if name == "" { "" } else { "`" + name + "`" }
+}
+
+// What argument `k` of a call of `callee` is called, or "" for none.
+function argumentName(callee: i32, k: i32): string {
+  if k < 0 { return "" }
+  const f = nodeOr(callee)
+  if f is Member && ["push", "set", "add"].includes(f.memProp) {
+    return f.memProp
   }
-  return ""
+  return if f is Ident && f.identName == "print" { "print" } else { "argument " + intText(k + 1) }
 }
 
 // Whether `ix` is `top` or stands in its parentheses.
@@ -106,39 +117,43 @@ function isWithin(a: Around, ix: i32, top: i32): boolean {
   return at == top
 }
 
-// A name, a field or an element as it is written, or "" for any other value.
+// A name, a field, an element or a literal as it is written, or "" for any other value.
 export function written(ix: i32): string {
-  const n = if ix < 0 || ix >= P.nodes.length { null } else { nodeAt(ix) }
-  if n is Ident { return n.identName }
-  if n is Paren { return written(n.parInner) }
-  if n is Member {
-    const o = written(n.memObj)
-    return if o == "" { "" } else { o + "." + n.memProp }
+  const n = nodeOr(ix)
+  return match n {
+    Ident => n.identName
+    Paren => written(n.parInner)
+    Member => after(written(n.memObj), "." + n.memProp)
+    Index => {
+      const at = written(n.idxIndex)
+      if at == "" { "" } else { after(written(n.idxArr), "[" + at + "]") }
+    }
+    _ => literalText(ix)
   }
-  if n is Index {
-    const o = written(n.idxArr)
-    const k = literalText(n.idxIndex)
-    const at = if k == "" { written(n.idxIndex) } else { k }
-    return if o == "" || at == "" { "" } else { o + "[" + at + "]" }
-  }
-  return ""
+}
+
+function after(of: string, part: string): string {
+  return if of == "" { "" } else { of + part }
 }
 
 // A literal as it is written, or "" for any other value.
 export function literalText(ix: i32): string {
-  const n = if ix < 0 || ix >= P.nodes.length { null } else { nodeAt(ix) }
-  if n is Paren { return literalText(n.parInner) }
-  if n is NumLit { return n.numText }
-  if n is BoolLit { return if n.boolVal == 1 { "true" } else { "false" } }
-  if n is Unary && n.unOp == "-" {
-    const of = nodeAt(n.unArg)
-    return if of is NumLit { "-" + of.numText } else { "" }
+  const n = nodeOr(ix)
+  const text = match n {
+    Paren => literalText(n.parInner)
+    NumLit => n.numText
+    BoolLit => if n.boolVal == 1 { "true" } else { "false" }
+    Unary => {
+      const of = nodeOr(n.unArg)
+      if n.unOp == "-" && of is NumLit { "-" + of.numText } else { "" }
+    }
+    StrLit | CharLit => {
+      const t = nodeStartTok(ix)
+      if t < 0 || t != nodeLastTok(ix) { "" } else { tokText(t) }
+    }
+    _ => ""
   }
-  if n is StrLit || n is CharLit {
-    const t = nodeStartTok(ix)
-    return if t < 0 || t != nodeLastTok(ix) { "" } else { tokText(t) }
-  }
-  return ""
+  return text
 }
 
 // The text of `ix`, on one line, with a space wherever the program has any between two tokens.
@@ -156,19 +171,20 @@ function textOf(ix: i32): string {
 
 // The operator that `ix` is an operand of, or "".
 export function operatorOver(a: Around, ix: i32): string {
-  const own = nodeAt(ix)
-  const h = holderOf(a, ix)
-  const n = if own is BinExpr { own } else if h < 0 { null } else { nodeAt(h) }
-  if n is BinExpr {
-    return if n.binCompound != "" { n.binCompound } else { n.binOp }
+  const own = nodeOr(ix)
+  const n: Node | null = if own is BinExpr { own } else { nodeOr(holderOf(a, ix)) }
+  const text = match n {
+    BinExpr => if n.binCompound != "" { n.binCompound } else { n.binOp }
+    Unary => n.unOp
+    _ => ""
   }
-  return if n is Unary { n.unOp } else { "" }
+  return text
 }
 
 // Whether `ix` is what an `if` or a loop asks.
 export function isAsked(a: Around, ix: i32): boolean {
   const h = holderOf(a, ix)
-  const n = if h < 0 { null } else { nodeAt(h) }
+  const n = nodeOr(h)
   return n is IfStmt && isWithin(a, ix, n.ifCond)
     || n is WhileStmt && isWithin(a, ix, n.whileCond)
 }
@@ -180,31 +196,31 @@ export function isAsked(a: Around, ix: i32): boolean {
 export function wordsAt(ts: Types, asked: Asked, ix: i32, a: Around): string {
   const plain = words(ts, asked)
   if ix < 0 || ix >= P.nodes.length { return plain }
-  if asked is AskedFit && asked.name == "" && asked.q != "narrow" {
-    return fitWords(ts, asked, ix, a)
+  return match asked {
+    AskedFit => if asked.name == "" && asked.q != "narrow" { fitWords(ts, asked, ix, a) } else { plain }
+    AskedPair => if asked.q == "disjoint" { plain + characterNote(asked, ix) } else { plain }
+    AskedRange => neverRuns(asked, ix)
+    AskedCount => plain + countNote(asked, ix)
+    AskedPlace => if asked.q == "novalue" { noValueWords(ix, a) } else if asked.q == "default value" { plain + defaultNote(ix, a) } else { plain }
+    AskedPart => partWords(ts, asked, plain, ix, a)
+    _ => words(ts, asked)
   }
-  if asked is AskedPair && asked.q == "disjoint" {
-    return plain + characterNote(asked, ix)
+}
+
+function partWords(
+  ts: Types,
+  asked: AskedPart,
+  plain: string,
+  ix: i32,
+  a: Around,
+): string {
+  if asked.q == "condition" { return conditionWords(ts, asked, ix) }
+  if asked.q == "count" { return countWords(asked, operatorOver(a, ix)) }
+  const n = nodeOr(ix)
+  if n is Member && n.memProp == "length" && isWritten(a, ix) {
+    return lengthWords(showType(ts, asked.on), written(n.memObj))
   }
-  if asked is AskedRange { return neverRuns(asked, ix) }
-  if asked is AskedCount { return plain + countNote(asked, ix) }
-  if asked is AskedPlace {
-    if asked.q == "novalue" { return noValueWords(ix, a) }
-    if asked.q == "default value" { return plain + defaultNote(ix, a) }
-    return plain
-  }
-  if asked is AskedPart {
-    if asked.q == "condition" { return conditionWords(ts, asked, ix) }
-    if asked.q == "count" { return countWords(asked, operatorOver(a, ix)) }
-    const n = nodeAt(ix)
-    if n is Member && n.memProp == "length" && isWritten(a, ix) {
-      return lengthWords(showType(ts, asked.on), written(n.memObj))
-    }
-    if ["property", "member"].includes(asked.q) {
-      return plain + methodNote(asked.name, ix, a)
-    }
-  }
-  return plain
+  return if ["property", "member"].includes(asked.q) { plain + methodNote(asked.name, ix, a) } else { plain }
 }
 
 function fitWords(ts: Types, f: AskedFit, ix: i32, a: Around): string {
@@ -230,8 +246,8 @@ function fitWords(ts: Types, f: AskedFit, ix: i32, a: Around): string {
 function noValueWords(ix: i32, a: Around): string {
   const d = nodeAt(ix)
   if d is LetDecl {
-    const n = nodeAt(d.letInit)
-    const f = if n is Call { nodeAt(n.callFn) } else { null }
+    const n = nodeOr(d.letInit)
+    const f = if n is Call { nodeOr(n.callFn) } else { null }
     const name = if f is Member { "." + f.memProp } else if n is Call { written(n.callFn) } else { "" }
     return (if name == "" { "this call returns" } else { "`" + name + "(…)` returns" })
       + " no value (`void`), so it cannot initialize `"
@@ -247,7 +263,7 @@ function noValueWords(ix: i32, a: Around): string {
 // Where std exports what is called as method `name`: a call finds only names in scope.
 function methodNote(name: string, ix: i32, a: Around): string {
   const h = holderOf(a, ix)
-  const n = if h < 0 { null } else { nodeAt(h) }
+  const n = nodeOr(h)
   if !(n is Call) || n.callFn != ix { return "" }
   const std = mimpSpecsFor(name, -1, -1).filter((s) => startsWith(s, "std:"))
   if std.length != 1 { return "" }
@@ -278,7 +294,7 @@ function characterNote(p: AskedPair, ix: i32): string {
 // Whether `ix` is what an assignment writes.
 function isWritten(a: Around, ix: i32): boolean {
   const h = holderOf(a, ix)
-  const n = if h < 0 { null } else { nodeAt(h) }
+  const n = nodeOr(h)
   return n is BinExpr && n.binOp == "=" && isWithin(a, ix, n.binLeft)
 }
 
@@ -307,7 +323,7 @@ function countNote(c: AskedCount, ix: i32): string {
     const parts = n.callArgs.map((x) => "\\{" + textOf(x) + "}")
     return " — print one string, `\"" + parts.join(" ") + "\"`"
   }
-  const f = nodeAt(n.callFn)
+  const f = nodeOr(n.callFn)
   const s = if f is Member { written(f.memObj) } else { "" }
   return if c.name == "slice" && c.got == 1 && s != "" { " — `" + s + ".slice(from, " + s + ".length)` keeps the rest of `" + s + "`" } else { "" }
 }
@@ -327,7 +343,7 @@ function neverRuns(r: AskedRange, ix: i32): string {
 // What a refused default at `ix` should be in its place.
 function defaultNote(ix: i32, a: Around): string {
   const h = holderOf(a, ix)
-  const p = if h < 0 { null } else { nodeAt(h) }
+  const p = nodeOr(h)
   const n = nodeAt(ix)
   if !(p is Param) { return "" }
   if !(n is ArrayLit || n is ObjLit) {
@@ -335,7 +351,7 @@ function defaultNote(ix: i32, a: Around): string {
       + p.parName
       + "`'s default is substituted at each call site, so it cannot name a parameter, a local, or a call"
   }
-  const t = if p.parType < 0 { null } else { nodeAt(p.parType) }
+  const t = nodeOr(p.parType)
   return " — `"
     + p.parName
     + "` takes a list or a record: declare it `"
