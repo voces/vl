@@ -185,3 +185,6 @@ answer is known from how they were made.
   `if`, so a new form is not found missing by the compiler.
 - An object literal in an arm of an `if` that is an argument is refused where it sets a field that the
   parameter's type does not have. As the argument itself, it is accepted.
+- A write that would break a record names the first place that puts a record of that type in a slot. That is an
+  import's where the module and an import both put one.
+- `function f(p) { return p.length.nosuch }` is accepted while nothing calls it: no type is known for `p.length`.
