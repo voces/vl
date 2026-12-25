@@ -12,7 +12,7 @@ import { showType } from "../../../../compiler/core/shapes"
 import { Types, newTypes } from "../../../../compiler/core/table"
 import { words } from "../../../../compiler/core/words"
 import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
-import { prints } from "../../support/core_programs"
+import { compiledAll, prints } from "../../support/core_programs"
 
 type Read = { ts: Types, w: Walked, all: Instance[] }
 
@@ -644,6 +644,86 @@ it(
   },
 )
 
+it("refuses types that grow where the call is given a new list", () => {
+  const src = "function relay(g, xs) { return xs.map(g) }\nfunction g(n) { return relay(g, [[n]]) }\nfunction h(n) { return relay(g, [n]) }\n"
+  expect(startsWith(wrong(src + "print(h(3).length)"), "this call to `g`")).toEqual(
+    true,
+  )
+  expect(startsWith(wrong(src + "print(g(3).length)"), "this call to `relay`")).toEqual(
+    true,
+  )
+})
+
+it("refuses types that grow without end, whichever call comes first", () => {
+  const says = "this call to `depth` binds one of its types to a type built from itself"
+  const depth = "function depth(x) {\n  if x is i32[][][][] { return 0 }\n  return depth([x])\n}\n"
+  expect(startsWith(wrong(depth + "print(depth(2))"), says)).toEqual(true)
+  expect(
+    startsWith(wrong(depth + "print(depth([[2]]))\nprint(depth(2))"), says),
+  ).toEqual(
+    true,
+  )
+  // A record whose field grows, and a function that holds the one before.
+  const pair = "function f(r, n: i32) {\n  if n == 0 { return 0 }\n  return f({ v: [r.v] }, n - 1)\n}\nprint(f({ v: 1 }, 2))"
+  expect(startsWith(wrong(pair), "this call to `f`")).toEqual(true)
+  const held = "function f(g, n: i32) {\n  if n == 0 { return g(1) }\n  return f((x: i32) => g(x) + 1, n - 1)\n}\nprint(f((x: i32) => x, 2))"
+  expect(startsWith(wrong(held), "this call to `f`")).toEqual(true)
+})
+
+it(
+  "takes a function that calls itself at types written out, or at a few that end",
+  () => {
+    const steps = [
+      "type S0 = new { a: i32 }",
+      "type S1 = new { b: i32 }",
+      "type S2 = new { c: i32 }",
+      "type S3 = new { d: i32 }",
+      "function step(self: S0, x) {",
+      "  const s: S1 = { b: self.a }",
+      "  return a([x], s)",
+      "}",
+      "function step(self: S1, x) {",
+      "  const s: S2 = { c: self.b }",
+      "  return a([x], s)",
+      "}",
+      "function step(self: S2, x) {",
+      "  const s: S3 = { d: self.c }",
+      "  return a([x], s)",
+      "}",
+      "function step(self: S3, x) { return x.length + self.d }",
+      "function a(x, k) { return k.step(x) }",
+      "const s: S0 = { a: 1 }",
+      "const t: S1 = { b: 1 }",
+    ]
+    expect(
+      prints("walk-steps-1", steps.concat(["print(a([5], t))", "print(a(5, s))"])),
+    ).toEqual(
+      "2 2",
+    )
+    expect(
+      prints("walk-steps-2", steps.concat(["print(a(5, s))", "print(a([5], t))"])),
+    ).toEqual(
+      "2 2",
+    )
+    expect(
+      prints(
+        "walk-written",
+        [
+          "function size(x, n: i32) {",
+          "  if n == 0 { return 0 }",
+          "  return size([1], n - 1) + size([[2]], n - 1) + size([[[2]]], n - 1) + 1",
+          "}",
+          "print(size(2, 2))",
+          "function twice(x, f) { return f(x) }",
+          "print(twice(1, (a) => twice([a], (b) => twice([b], (c) => twice([c], (d) => d.length)))))",
+        ],
+      ),
+    ).toEqual(
+      "4 1",
+    )
+  },
+)
+
 it("lets the types of a function that nothing calls grow", () => {
   expect(
     prints(
@@ -660,3 +740,34 @@ it("lets the types of a function that nothing calls grow", () => {
     "1",
   )
 })
+
+it(
+  "takes an exported function of open types that nothing in its module calls",
+  () => {
+    const a = "export type K = { n: i32, t: string, in: { a: i32 } }\nexport function mix(p) {\n  let s = { n: 1, t: p.t }\n  if p.n > 1 { return { n: p.n, t: \"x\" } }\n  return s\n}\nexport function sum(p) { return [p, 7] + [2] + [p] }\nfunction keep(p) {\n  let s = { n: 3 }\n  if p.n > 9 { s = p }\n  return s\n}\nexport function put(p) { return keep({ n: p }).n }\nfunction one(): K { return { n: 1, t: \"a\", in: { a: 2 } } }\nexport function show(p) {\n  if p > 3 { return { n: 2, t: \"b\", in: { a: p } } }\n  return one()\n}"
+    const names = ["mix", "sum", "put", "show"]
+    const m = "const k = { n: 26, t: \"w\" }\nprint(mix(k).n)\nprint(sum(4).length)\nprint(put(12))\nprint(show(4).in.a)"
+    const texts: Text[] = [
+      { key: "a", src: a, uses: [] },
+      {
+        key: "m",
+        src: m,
+        uses: names.map((n) => use(n, "a")),
+      },
+    ]
+    expect(compiledAll(texts).wrong.map((w) => w.text)).toEqual([])
+  },
+)
+
+it(
+  "says what a bound's own part lacks where nothing calls the function",
+  () => {
+    expect(
+      wrong(
+        "type N = { n: i32 }\nfunction f<T: N>(p: T): i32 { return p.n.nosuch }",
+      ),
+    ).toEqual(
+      "no field 'nosuch' on i32",
+    )
+  },
+)

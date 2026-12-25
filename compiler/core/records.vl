@@ -5,7 +5,6 @@ import { openFunctions } from "./opens"
 import {
   BinExpr,
   FieldInit,
-  Ident,
   Member,
   ObjLit,
   nodeAt,
@@ -33,7 +32,8 @@ import {
   writtenPart,
 } from "./lists"
 import { isBox, membersOf, shapeOf, unionOf } from "./shapes"
-import { asSeen, eachWay, viewed } from "./unions"
+import { asSeen, eachWay, landsAs, narrowedTo, viewed } from "./unions"
+import { isRun } from "./consts"
 import { ownOf } from "./fits"
 import { I32, NEVER, STR, TypeNode, UNKNOWN, VOID } from "./table"
 import { isPlace } from "./tops"
@@ -42,7 +42,6 @@ import { recordOf } from "./types"
 import {
   Value,
   Walk,
-  bindingOf,
   fault,
   goneBy,
   heard,
@@ -70,7 +69,7 @@ export function recordNode(w: Walk, t: i32): TypeNode | null {
 }
 
 // A new record that holds `fields`, in the order of its type.
-function newRecord(fields: Opnd[]): RMakeRec {
+export function newRecord(fields: Opnd[]): RMakeRec {
   return {
     mrFields: fields,
     mrLayout: fields.mapIndexed((_f, i) => i),
@@ -318,6 +317,12 @@ function partAt(w: Walk, p: Part, o: Opnd, node: i32): Value {
   return plain(p.seen, asSeen(w, x.op, p.own, p.seen))
 }
 
+// What field `name` of record `v` holds.
+export function fieldAt(w: Walk, v: Value, name: string, node: i32): Opnd {
+  const p = partOf(w, v.ty, name, node)
+  return if p == null { ovOf(-1) } else { partAt(w, p, v.op, node).op }
+}
+
 // Writes `v` to field `name` of `o`, which is one of several records: it goes to that field of every one
 // that `o` may be. Gives the value of the assignment, read at `seen`.
 function writeEach(
@@ -377,11 +382,6 @@ export function writeField(
 ): Value {
   const inner = nodeAt(n.binRight)
   const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
-  const at = nodeAt(to.memObj)
-  const b = if at is Ident { bindingOf(w, at.identName) } else { null }
-  if b != null && !b.ahead && w.unset.includes(b.slot) {
-    return unbuilt(w, node, "a record that gets its fields one by one")
-  }
   const o = viewed(w, w.run.expr(w, to.memObj, -1), node)
   if o.ty == VOID { fault(w, to.memObj, { q: "novalue" }) }
   const p = if o.ty == VOID || isGone(o.ty) { null } else { partOf(w, o.ty, to.memProp, n.binLeft) }
@@ -434,5 +434,13 @@ export function writeField(
   replaced(w, v)
   stmt(w.b, { sfV: rec, sfIx: p.at, sfSrc: y, sfPark: false })
   put(p.seen, v.ty)
-  return if used { assignedValue(w, v, plain(p.seen, y), n.binRight) } else { plain(p.seen, y) }
+  if !used { return plain(p.seen, y) }
+  // A choice of numbers reads as the one that it stored.
+  const at = if v.tree != null && isRun(v.tree) { landsAs(w.ts, v, p.seen) } else { p.seen }
+  return assignedValue(
+    w,
+    v,
+    plain(at, narrowedTo(w, y, p.seen, at)),
+    n.binRight,
+  )
 }

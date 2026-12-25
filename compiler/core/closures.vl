@@ -12,24 +12,24 @@ import { fieldOf } from "./joins"
 import { intoSlot } from "./lists"
 import { assignsIn, passedTo } from "./functions"
 import { nameTokOf } from "./hear"
-import { Answer } from "./record"
-import { structure, typeKey } from "./shapes"
+import { Answer, givenKey } from "./record"
+import { namesKey, same, structure, typeKey } from "./shapes"
 import { I32, intText, node as typeNode, typeAt } from "./table"
 import { keyOf } from "./tops"
 import { knownFunc, slotType } from "./types"
 import { Value, Walk, event, funcAt, handed, plain, unbuilt } from "./values"
 
-// The name that a type has for function `a`: the same one for each time its declaration is run.
-function nameOf(w: Walk, a: Answer): string {
+// The name that a type has for function `a` that captured values of the types `held`: the same one for each
+// time its declaration is run at them.
+function nameOf(w: Walk, a: Answer, held: i32[]): string {
   const i = a.within
   return keyOf(a)
-    + (if i == null { "" } else { i.args.map((t) => "<" + typeKey(w.ts, t)).join("") })
+    + (if i == null { "" } else { i.args.map((t) => "<" + givenKey(w.ts, t)).join("") })
+    + held.map((t) => namesKey(w.ts, t)).join("")
 }
 
 // Function `a` as a value, made here.
 export function functionValue(w: Walk, a: Answer, node: i32): Value {
-  const name = nameOf(w, a)
-  w.run.funcs[name] = a
   const around = passedTo(a.around)
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
   for b in around {
@@ -47,8 +47,12 @@ export function functionValue(w: Walk, a: Answer, node: i32): Value {
   }
   if isLambda(a) { event(w, "read", keyOf(a), node) }
   const vs = around.map((b) => handed(w, b, node))
-  const ty = knownFunc(w.ts, name, vs.map((v) => slotType(w.ts, v.ty)))
+  const held = vs.map((v) => slotType(w.ts, v.ty))
+  const name = nameOf(w, a, held)
+  w.run.funcs[name] = a
+  const ty = knownFunc(w.ts, name, held)
   if vs.length == 0 { return plain(ty, readGlobal(w.b, name, ty)) }
+  w.run.held[typeKey(w.ts, ty)] = held
   const rec = closureOf(w, ty)
   const kids = typeAt(w.ts, rec).kids
   const fields = [numberOf(w.b, typeKey(w.ts, ty))]
@@ -116,10 +120,12 @@ export function capturedBy(w: Walk, f: Value, node: i32): Value[] {
   // Each is read out of a variable, since one operand is read once.
   const at = local(w.b, rec)
   assign(w.b, at, own)
+  // The type of a value of several functions has the shapes alone.
+  const held = w.run.held[typeKey(w.ts, ty)] ?? n.kids
   return n.kids.mapIndexed((_t, k) => {
     const t = fieldOf(w.ts, rec, intText(k + 1))
     return plain(
-      t,
+      if same(w.ts, t, held[k]) { held[k] } else { t },
       let_(
         w.b,
         t,
