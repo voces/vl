@@ -1130,6 +1130,7 @@ function equal(
     },
   )
   if e == null { return equalAtBase(w, op, l, r, node, n) }
+  if e.ty != NEVER { findsNullBeside(w, op, l, r, node, n) }
   return if op == "==" || e.ty == NEVER { e } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [e.op] })) }
 }
 
@@ -1226,6 +1227,31 @@ function equalAtBase(
   )
 }
 
+// Notes a comparison of a side that is null alone with one that never is.
+function findsNullBeside(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+) {
+  if l.ty != NULL && r.ty != NULL { return }
+  const other = if l.ty == NULL { r } else { l }
+  const at = if l.ty == NULL { n.binRight } else { n.binLeft }
+  const nul = if l.ty == NULL { n.binLeft } else { n.binRight }
+  findsNull(
+    w,
+    node,
+    isSome(w, other),
+    "dead-null-test",
+    ownType(other.tree, other.ty),
+    at,
+    op,
+    nul,
+  )
+}
+
 function equality(
   w: Walk,
   op: string,
@@ -1241,21 +1267,7 @@ function equality(
   if isStr(w, l.ty) && isStr(w, r.ty) { return compared(w, op, l.op, r.op) }
   const a = shapeOf(w.ts, l.ty)
   const b = shapeOf(w.ts, r.ty)
-  if l.ty == NULL || r.ty == NULL {
-    const other = if l.ty == NULL { r } else { l }
-    const at = if l.ty == NULL { n.binRight } else { n.binLeft }
-    const nul = if l.ty == NULL { n.binLeft } else { n.binRight }
-    findsNull(
-      w,
-      node,
-      isSome(w, other),
-      "dead-null-test",
-      ownType(other.tree, other.ty),
-      at,
-      op,
-      nul,
-    )
-  }
+  findsNullBeside(w, op, l, r, node, n)
   if !isNum(a) || !isNum(b) { return partsEqual(w, op, l, r, node, n) }
   const t = meeting(w, l, r)
   if t == NEVER || l.tree == null && r.tree == null && a != b {
@@ -1711,7 +1723,8 @@ function chosen(
     && (x != null || a.value.bits)
     && (y != null || b.value.bits)
     && (holdsBits(a.value) || holdsBits(b.value))
-  v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else { eitherMade(w.ts, a.value.made, b.value.made) }
+  // A choice of several types leaves each arm at its own.
+  v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else if isBox(w.ts, ty) { null } else { eitherMade(w.ts, a.value.made, b.value.made) }
   return v
 }
 
@@ -1756,8 +1769,12 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   if nullable != NEVER { return nullable }
   const t = oneOf(w.ts, a.ty, b.ty)
   if t != NEVER { return t }
-  // A list that has a name stays what it is beside another.
-  const new_ = (v: Value) => if v.read == null || listNode(w, v.ty) == null { v.made } else { null }
+  // A list that has a name, or that a call gives, stays what it is beside another (T6.2).
+  const new_ = (v: Value) => {
+    const m = v.made
+    if m == null || listNode(w, v.ty) == null { return m }
+    return if v.read == null && !m.at.some((k) => nodeAt(k) is Call) { m } else { null }
+  }
   const made = metMade(w.ts, new_(a), a.ty, new_(b), b.ty)
   if made != NEVER { return made }
   const wide = widerOf(w.ts, a.ty, b.ty)
