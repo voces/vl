@@ -20,7 +20,8 @@ module, and none is kept.
    starts with too (`compiler/gen_open.vl:genOpen`). Where a checked program was compiled in the same
    instance, `genStateLeft` first clears what it left in the rest. `unitsOpen` takes the names of the functions, globals and
    table slots the producer gives out itself, in index order, what the host reaches (`umExports`,
-   `umHostGlobals`; the table must not be exported), and whether the build is `-O`. A name is made from content (the
+   `umHostGlobals`; the table must not be exported), which globals code sets before it reads them (`umCells`),
+   and whether the build is `-O`. A name is made from content (the
    module and the declaration), so an edit elsewhere leaves it alone.
 2. `repMint` gives a rep's id from its content. A rep that holds itself is asked for first
    (`repReserve`) and filled later (`repSet`), which fails where the content already has an id. Its
@@ -59,9 +60,11 @@ table slot, called with `RCallRef`; the slot is an `RRel` with `rlSlot`.
 `RStrOp` `concat` joins any number of parts into one object; a part marked in `soHoles` is an `i64`
 whose digits are written in place by `std:fmt`'s `toStringI64Into`, which the producer includes
 (`umIntText`). A float in a template is a string part the producer makes by calling `toString`. An
-append is a `site` operation, which says how the string grows (`StrGrow`). Each place has a name of
-its own; two that share one share a buffer and copy more often. A loop over a string takes a
-slice of the whole string before it: the slice is held as three locals, and no object is made.
+append is a `site` operation, which says how the string grows (`StrGrow`). Each place has a name of its
+own; two that share one share a buffer and copy more often. Where the producer knows that nothing else
+goes on in the string's buffer (`StrGrow` 3; `compiler/core/code.vl:ownBuffers`), the append asks only
+for room. A loop over a string takes a slice of the whole string before it: the slice is held as three
+locals, and no object is made.
 
 **Lists of small integers.** A `u8[]`, `i8[]`, `i16[]` or `u16[]` is on the runtime's own types
 (`runtimeType`), and its element's rep is `RPrim` `u8` with the width's row in `rpPacked` (`PK_U8` to
