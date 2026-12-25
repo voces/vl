@@ -1,3 +1,5 @@
+import { RpPrim } from "./rep_node"
+import { VKind } from "./value_kinds"
 import { Interner, internIdIn, internNew, internResetIn } from "./intern"
 import {
   RAtom,
@@ -155,10 +157,12 @@ export function rtKeyPut(k: i32, ix: i32) {
 // share: an atom carries no set of its own.
 export function repAtomNode(): i32 { return rtIntern({ raAtom: 0 }, -1) }
 
-// The rep of a string.
-export function repStrNode(): i32 {
-  return rtIntern({ rpK: "str", rpPacked: 0 }, -1)
+// The rep of a scalar or a string, and of an expression that never ends.
+export function repScalar(k: RpPrim): i32 {
+  return rtIntern({ rpK: k, rpPacked: 0 }, -1)
 }
+export function repStrNode(): i32 { return repScalar("str") }
+export function repNever(): i32 { return rtIntern({ nvNever: true }, -1) }
 
 // No field names.
 export const rtNoNames: string[] = []
@@ -167,7 +171,11 @@ export const rtNoNames: string[] = []
 export function rtIntern(n: RepNode, ty: i32): i32 {
   const k = rtKeyOf(n, rtNoNames)
   const hit = rtNodeOfKey(k)
-  if hit >= 0 { return hit }
+  if hit >= 0 {
+    // A scalar can be asked for by its content before its type is met.
+    if ty >= 0 && rtTy[hit] < 0 && n is RPrim { rtTy[hit] = ty }
+    return hit
+  }
   const ix = rtAlloc(n, ty)
   rtKeyPut(k, ix)
   return ix
@@ -275,6 +283,9 @@ export const MAP_KEY_VAL = 2
 // The value key types `mapKeyKindOfTy` has coded, by index; one compilation's.
 let mapValKeyTys: i32[] = []
 
+// Whether each is a `string | null`, whose map is in the string-keyed layout.
+let mapValKeyStr: boolean[] = []
+
 // The key type value key code `code` stands for, or -1 for one of the four scalar codes.
 export function mapValKeyTyOf(code: i32): i32 {
   const i = code - MAP_KEY_VAL
@@ -282,9 +293,10 @@ export function mapValKeyTyOf(code: i32): i32 {
   return mapValKeyTys[i]
 }
 
-// The code of value key type `ty`, new to the table.
-export function mapValKeyAdd(ty: i32): i32 {
+// The code of value key type `ty`, new to the table; `isStr` where it is a `string | null`.
+export function mapValKeyAdd(ty: i32, isStr: boolean): i32 {
   mapValKeyTys.push(ty)
+  mapValKeyStr.push(isStr)
   return MAP_KEY_VAL + mapValKeyTys.length - 1
 }
 
@@ -292,4 +304,234 @@ export function mapValKeyAdd(ty: i32): i32 {
 export function mapValKeyCount(): i32 { return mapValKeyTys.length }
 
 // Empties the value key codes with the type arena they index.
-export function mapValKeyReset() { mapValKeyTys = [] }
+export function mapValKeyReset() {
+  mapValKeyTys = []
+  mapValKeyStr = []
+}
+
+// The tree's projection onto the flat `VKind` vocabulary. `null` means the tree has no flat spelling (an `unsup` node,
+// or a composition the flat alphabet cannot name yet), which `repOfTy` reports as the `null` kind.
+export function repKindOf(ix: i32): VKind | null {
+  if ix < 0 { return null }
+  const n = rtNode[ix]
+  match n {
+    RPrim => {
+      return rtPrimVKind(n.rpK)
+    }
+    RAtom => {
+      return "i32"
+    }
+    RClosure => {
+      return "closure"
+    }
+    RBox => {
+      return "union"
+    }
+    RMap => {
+      return "map"
+    }
+    RRecord => {
+      if n.rrVariant { return "variant" }
+      return "struct"
+    }
+    RList => {
+      return rtListVKind(n.rlsElem)
+    }
+    RNullable => {
+      return rtNulVKind(ix)
+    }
+    RUnsup | RNoValue | RLayouts | RRaw => {
+      return null
+    }
+  }
+}
+
+// A scalar leaf's flat kind. A `u8` outside a list is read as the i32 it widens to.
+function rtPrimVKind(k: RpPrim): VKind | null {
+  return match k {
+    "i32" | "bool" | "u8" => "i32"
+    "i64" => "i64"
+    "f64" => "f64"
+    "f32" => "f32"
+    "str" => "str"
+    "null" => "nulnone"
+    "v128" => "v128"
+  }
+}
+
+export function rtListVKind(elem: i32): VKind | null {
+  if elem < 0 { return null }
+  const n = rtNode[elem]
+  // A list element is never a raw value box unless a registry row makes it a reference, so a
+  // new element kind decides its list vocabulary here.
+  match n {
+    RUnsup | RNoValue | RLayouts | RRaw => {
+      return null
+    }
+    // Atom elements share the i32-list backing (interned i32 ids).
+    RAtom => {
+      return "list"
+    }
+    RPrim => {
+      return rtPrimListVKind(n.rpK)
+    }
+    RRecord | RClosure | RMap | RList => {
+      return "reflist"
+    }
+    RNullable => {
+      return rtNulElemListVKind(elem)
+    }
+    RBox => {
+      return "reflist"
+    }
+  }
+}
+
+// The list kind over scalar element `k`. Boolean elements share the i32 backing, as does
+// `null[]`, whose every element is the sentinel 2.
+function rtPrimListVKind(k: RpPrim): VKind | null {
+  return match k {
+    "i32" | "bool" | "null" => "list"
+    "i64" => "i64list"
+    "f64" => "f64list"
+    "f32" => "f32list"
+    "u8" => "u8list"
+    "str" => "strlist"
+    "v128" => "v128list"
+  }
+}
+
+// The discipline of nullable node `ix`, or 0 when `ix` is no nullable.
+export function rtNulDisc(ix: i32): i32 {
+  if ix < 0 { return 0 }
+  const n = rtNode[ix]
+  if n is RNullable { return n.rnDisc }
+  return 0
+}
+
+// The inner node of nullable node `ix`, or -1 when `ix` is no nullable.
+export function rtNulInner(ix: i32): i32 {
+  if ix < 0 { return -1 }
+  const n = rtNode[ix]
+  if n is RNullable { return n.rnInner }
+  return -1
+}
+
+// `(E | null)[]`'s list kind by the element's null discipline: a sentinel element rides the i32
+// list, a niche string the string list, a niche reference and a registered box the ref list.
+function rtNulElemListVKind(elem: i32): VKind | null {
+  const d = rtNulDisc(elem)
+  if d == 2 || d == 3 { return "list" }
+  if d == 4 { return "reflist" }
+  const nm = rtNulNicheElemName(elem)
+  if nm == "" { return null }
+  if nm == "string" { return "strlist" }
+  return "reflist"
+}
+
+// The element name of a niche nullable `elem` by its inner's kind, or "" for any other
+// discipline and for an inner no niche list holds.
+export function rtNulNicheElemName(elem: i32): string {
+  const nin = rtNulInner(elem)
+  if rtNulDisc(elem) != 1 || nin < 0 { return "" }
+  const n = rtNode[nin]
+  return match n {
+    RPrim => if n.rpK == "str" { "string" } else { "" }
+    RRecord => "struct"
+    RClosure => "closure"
+    RMap => "map"
+    RList => "list"
+    // A box inner takes a box, never a niche.
+    RAtom | RBox | RNullable | RUnsup | RNoValue | RLayouts | RRaw => ""
+  }
+}
+
+// The nullable niche of list kind `k`, which every list has; null for a kind that is no list.
+export function rtNulListOf(k: VKind | null): VKind | null {
+  match k {
+    "list" => {
+      return "nullist"
+    }
+    "strlist" => {
+      return "nulstrlist"
+    }
+    "f64list" => {
+      return "nulf64list"
+    }
+    "i64list" => {
+      return "nuli64list"
+    }
+    "f32list" => {
+      return "nulf32list"
+    }
+    "v128list" => {
+      return "nulv128list"
+    }
+    "u8list" => {
+      return "nulu8list"
+    }
+    "reflist" => {
+      return "nulreflist"
+    }
+    "i32" | "struct" | "str" | "union" | "map" | "variant" | "nulvariant" | "nulstruct" | "i64" | "f64" | "f32" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulreflist" | "nulclosure" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" | "v128" | null => {
+      return null
+    }
+  }
+}
+
+function rtNulVKind(ix: i32): VKind | null {
+  const d = rtNulDisc(ix)
+  // `boolean | null` is its own kind over an i32 valtype; a litunion `K | null` keeps the plain
+  // i32 atom; the boxed discipline is the value-union box itself.
+  if d == 2 { return "nulbool" }
+  if d == 3 { return "i32" }
+  if d == 4 { return "union" }
+  if d != 1 { return null }
+  const inner = rtNulInner(ix)
+  if inner < 0 { return null }
+  const n = rtNode[inner]
+  match n {
+    RPrim => {
+      if n.rpK == "str" { return "nulstr" }
+      return null
+    }
+    RClosure => {
+      return "nulclosure"
+    }
+    RRecord => {
+      if n.rrVariant { return "nulvariant" }
+      return "nulstruct"
+    }
+    RMap => {
+      return "nulmap"
+    }
+    RList => {
+      return rtNulListOf(rtListVKind(n.rlsElem))
+    }
+    // A box, nested nullable or unsup inner has no nullable kind of its own.
+    RAtom | RBox | RNullable | RUnsup | RNoValue | RLayouts | RRaw => {
+      return null
+    }
+  }
+}
+
+// The tree's `rdNul` projection: the null discipline of the TOP node.
+export function repNulOf(ix: i32): i32 {
+  if ix < 0 { return 0 }
+  const n = rtNode[ix]
+  return match n {
+    RNullable => n.rnDisc
+    // `null` itself is the null of the niche discipline.
+    RPrim => if n.rpK == "null" { 1 } else { 0 }
+    RAtom | RList | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RLayouts | RRaw => 0
+  }
+}
+
+// Whether maps keyed by key code `code` hold their keys in the string-keyed layout: a `string`
+// key's, and a `string | null` key's beside it.
+export function mapKeyIsStr(code: i32): boolean {
+  return code == MAP_KEY_STR
+    || code >= MAP_KEY_VAL
+    && code - MAP_KEY_VAL < mapValKeyStr.length
+    && mapValKeyStr[code - MAP_KEY_VAL]
+}

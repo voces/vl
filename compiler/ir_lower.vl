@@ -525,14 +525,12 @@ import {
 import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 
 import {
-  RepDesc,
   atomArmBuilt,
   boxTagOfTy,
   castTestedTyAt,
   nullBoxTag,
   nullValKind,
   repNodeOfTy,
-  repOfTy,
   repSigKindOfTy,
   sFieldElemTyIxAt,
   scalarSelfBoxed,
@@ -545,8 +543,10 @@ import {
 import {
   nodeIsBoxShaped,
   repIsBoxShaped,
+  repKindOf,
   repNodeAt,
   repNodeKids,
+  repNulOf,
   repPackedRow,
   repTyOf,
 } from "./rep_table"
@@ -803,7 +803,8 @@ import {
   globalCellIsImmutable,
   globalIsNonConst,
 } from "./emit_query"
-import { ifJoinPlanOf, ifRefJoinOf, noRefJoin } from "./emit_plan_if_join"
+import { ifJoinPlanOf, ifRefJoinOf } from "./emit_plan_if_join"
+import { noRefJoin } from "./gen_ops"
 import { ifLinkYieldsNull } from "./emit_plan_if_tail"
 import {
   AS_FAIL_DOMS,
@@ -1225,9 +1226,7 @@ function fnOwnResultNamed(ti: i32): boolean {
 // entry does not meet.
 export function repValueValtype(r: i32, ty: i32): u8[] {
   const out = repLocalValtype(r, ty)
-  const d = heldDescOf(r, ty)
-  const rn = repNodeAt(r)
-  const refNull = d.rdNul == 1 || rn is RNullable && rn.rnDisc == 1
+  const refNull = repNulOf(r) == 1
   if !refNull && out.length > 1 && out[0] == 99 { out[0] = 100 }
   return out
 }
@@ -1245,23 +1244,23 @@ export function repLocalValtype(r: i32, ty: i32): u8[] {
   }
   // An atom rep is the atom's `i32` id, whatever string type (a lone literal) it is typed at.
   if repNodeAt(r) is RAtom { return [127] }
-  const d = heldDescOf(r, ty)
-  const k = d.rdKind
+  const k = repKindOf(r)
+  const nul = repNulOf(r)
   // An i32-sentinel (discipline 2) or atom (3) nullable is its i32 cell, null a value of it.
-  if k != null && (d.rdNul == 2 || d.rdNul == 3) {
+  if k != null && (nul == 2 || nul == 3) {
     const p0 = wTarget(out)
     fbValtype("i32", -1)
     wTarget(p0)
     return out
   }
   // A boxed nullable (discipline 4) is its union box's nullable ref, as legacy declares it.
-  const boxNul = d.rdNul == 4 && k == "union"
-  if k == null || d.rdNul != 0 && d.rdNul != 1 && !boxNul { return out }
+  const boxNul = nul == 4 && k == "union"
+  if k == null || nul != 0 && nul != 1 && !boxNul { return out }
   if k == "reflist" || k == "closure" || k == "nulreflist" {
-    if d.rdNul == 0 { return refRepValtypeAt(r, ty) }
+    if nul == 0 { return refRepValtypeAt(r, ty) }
     // A nullable one is its inner's valtype, nullable (`(ref $h)` becomes `(ref null $h)`).
     const rn = repNodeAt(r)
-    if d.rdNul != 1 || !(rn is RNullable) { return out }
+    if nul != 1 || !(rn is RNullable) { return out }
     const inner = refRepValtypeAt(rn.rnInner, ty)
     if inner.length == 0 || inner[0] != 100 { return out }
     inner[0] = 99
@@ -1269,7 +1268,7 @@ export function repLocalValtype(r: i32, ty: i32): u8[] {
   }
   // A nullable record whose type names no interned row (a lambda's record result) is held at its
   // rep's own struct heap (`recHeapOf`, as the lowering notes it), nullable.
-  const h = rowlessRecHeap(r, ty)
+  const h = rowlessRecHeap(r)
   if h >= 0 {
     // Nullable even for a record that is never null: a join's out is set inside its arms, which
     // wasm's set-before-get rule refuses for a non-null local; its reads recover it (`irLOpnd`).
@@ -1287,21 +1286,16 @@ export function repLocalValtype(r: i32, ty: i32): u8[] {
   if (k == "map" || k == "nulmap") && ms == -3 { return out }
   // A packed list is held at its element width's row, which its rep names (`packedRowOfRep`).
   const pr = if k == "u8list" || k == "nulu8list" { packedRowOfRep(r) } else { -1 }
-  const slot = if ms != -3 { ms } else if pr >= 0 { pr } else { d.rdSlot }
+  const slot = if ms != -3 { ms } else { pr }
   // A nullable reference (its null the bottom ref) is held at its nullable valtype.
   const prev = wTarget(out)
-  if d.rdNul == 1 || boxNul {
+  if nul == 1 || boxNul {
     fbValtypeNullable(k, slot)
   } else {
     fbValtype(k, slot)
   }
   wTarget(prev)
   return out
-}
-
-// The heap type of struct row `si`, or -1 for none.
-export function structHeapOf(si: i32): i32 {
-  return if si >= 0 && si < sHeapIdx.length { sHeapIdx[si] } else { -1 }
 }
 
 // Whether rep `r`, plain or nullable, is a record's or a list's: the reps a row reader lays out.
@@ -1311,35 +1305,22 @@ function lwRowRep(r: i32): boolean {
   return k is RRecord || k is RList
 }
 
-// The heap type a value of kind `k` at table slot `slot` is held at, where a row reader chooses
-// it: a struct's or variant's row, or a ref list's wrapper; -1 for every other kind, whose heap
-// no row check compares.
-function lwKindHeap(k: VKind, slot: i32): i32 {
-  return match k {
-    "struct" | "nulstruct" => structHeapOf(slot)
-    "variant" | "nulvariant" => if slot >= 0 { variantHeap(slot) } else { -1 }
-    "reflist" | "nulreflist" => i32At(rlWrapIdx, slot)
-    "i32" | "list" | "str" | "union" | "map" | "strlist" | "i64" | "f64" | "f64list" | "f32" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulclosure" | "i64list" | "f32list" | "v128list" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" | "u8list" | "v128" => -1
-  }
-}
-
 // The heap type `repLocalValtype` declares a record or ref list of rep `r` (typed `ty` where
 // given) at, read without writing it; -1 for any other rep.
 function lwRepHeap(r: i32, ty: i32): i32 {
   if !lwRowRep(r) { return -1 }
   const rn = repNodeAt(r)
-  const d = heldDescOf(r, ty)
-  const k = d.rdKind
-  if k == null || d.rdNul == 2 || d.rdNul == 3 { return -1 }
-  const h = rowlessRecHeap(r, ty)
+  const k = repKindOf(r)
+  const nul = repNulOf(r)
+  if k == null || nul == 2 || nul == 3 { return -1 }
+  const h = rowlessRecHeap(r)
   if h >= 0 { return h }
   if k == "reflist" || k == "nulreflist" {
     // A nullable ref list is its inner's heap; a list's type keys its wrapper by its element.
     if rn is RNullable { return lwRepHeap(rn.rnInner, ty) }
-    const slot = if d.rdSlot < 0 { rlSlotKeyed(r, ty) } else { d.rdSlot }
-    return i32At(rlWrapIdx, slot)
+    return i32At(rlWrapIdx, rlSlotKeyed(r, ty))
   }
-  return lwKindHeap(k, d.rdSlot)
+  return -1
 }
 
 // List `xs`'s element `i`, or -1 off its ends.
@@ -1347,32 +1328,13 @@ function i32At(xs: i32[], i: i32): i32 {
   return if i >= 0 && i < xs.length { xs[i] } else { -1 }
 }
 
-// The descriptor a value of rep `r` typed `ty` (-1 for none) is held at. A type naming no kind (a
-// `never` read in a dead arm, held at its place's rep) or no record row reads the rep's own type,
-// which may: a binding's type is the checker's, its rep the row it is built at.
-function heldDescOf(r: i32, ty: i32): RepDesc {
-  const d = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
-  return if ty >= 0 && (d.rdKind == null || recSlotMissing(d)) { repOfTy(repTyOf(r)) } else { d }
-}
-
-// Whether descriptor `d` is a record's: `repOfTy` names no row for one, so its rep is asked.
-function recSlotMissing(d: RepDesc): boolean {
-  const k = d.rdKind
-  return k == "struct"
-    || k == "nulstruct"
-    || k == "variant"
-    || k == "nulvariant"
-}
-
 // The struct heap a record rep `r`, plain or nullable, is held on where its type `ty` names no
 // interned row (a lambda's or a hole's record), from the rep (`recHeapOf`); else -1.
-function rowlessRecHeap(r: i32, ty: i32): i32 {
-  const d = heldDescOf(r, ty)
-  const k = d.rdKind
+function rowlessRecHeap(r: i32): i32 {
+  const k = repKindOf(r)
   if k != "struct" && k != "nulstruct" && k != "variant" && k != "nulvariant" {
     return -1
   }
-  if d.rdSlot >= 0 && d.rdSlot < sHeapIdx.length { return -1 }
   const rn = repNodeAt(r)
   const rec = if rn is RNullable { rn.rnInner } else { r }
   if !(repNodeAt(rec) is RRecord) { return -1 }
@@ -1381,13 +1343,17 @@ function rowlessRecHeap(r: i32, ty: i32): i32 {
 
 // Whether variable `v` is a plain record local held nullable at its rep's heap (`rowlessRecHeap`).
 function rowlessRecLocal(v: i32): boolean {
-  if v < 0 || v >= lw.irVars.length || lw.irVars[v].vKind == "param" {
+  // `unitNonNull` answers for a unit's.
+  if lw.irUnit
+    || v < 0
+    || v >= lw.irVars.length
+    || lw.irVars[v].vKind == "param" {
     return false
   }
   // A declared slot is the local legacy declares at its row; only one the IR mints is held so.
   if lw.irVars[v].vSlot >= 0 { return false }
   const r = lw.irVars[v].vRep
-  return repNodeAt(r) is RRecord && rowlessRecHeap(r, lw.irVars[v].vTy) >= 0
+  return repNodeAt(r) is RRecord && rowlessRecHeap(r) >= 0
 }
 
 // Whether variable `v` is a local of a unit built without types, whose rep is a reference never null:
@@ -1528,12 +1494,11 @@ function tempsRetry(): boolean {
 // holds (the null unit, a shapeless struct).
 function tempNulOf(v: i32): i32 {
   const r = lw.irVars[v].vRep
-  const ty = lw.irVars[v].vTy
   if repStoreHeap(r) != -1 {
     return if repNodeAt(r) is RNullable { 1 } else { 0 }
   }
-  const d = heldDescOf(r, ty)
-  const k = d.rdKind
+  const k = repKindOf(r)
+  const nul = repNulOf(r)
   if k == null { return -1 }
   // The null unit's value is an i32 or a null ref by its consumer, which no one local holds.
   if k == "nulnone" { return 6 }
@@ -1542,8 +1507,8 @@ function tempNulOf(v: i32): i32 {
     || k == "nulstruct"
     || k == "variant"
     || k == "nulvariant"
-  if shaped && d.rdSlot < 0 && rowlessRecHeap(r, ty) < 0 { return 6 }
-  return if d.rdNul == 0 && !vkIsNonNullRef(k) { 5 } else { d.rdNul }
+  if shaped && rowlessRecHeap(r) < 0 { return 6 }
+  return if nul == 0 && !vkIsNonNullRef(k) { 5 } else { nul }
 }
 
 // Whether temp `v`'s value is a non-null ref, which its local, declared nullable, reads back as: a
@@ -4663,8 +4628,10 @@ function makeList(r: RMakeList) {
   if n > listLitCap(w == 0) { return longList(r, h, w) }
   for e in r.mlElems { irLOpnd(e) }
   fbBacking(h[1], n)
-  fbI32Const(n)                                             // len
-  fbI32Const(if n == 0 { arrLitMarkOf(r.mlAt) } else { n }) // cap
+  fbI32Const(n) // len
+  fbI32Const(
+    if n > 0 { n } else if r.mlAt >= 0 { arrLitMarkOf(r.mlAt) } else { LIST_OPEN_CAP },
+  ) // cap
   fbStructNew(h[0])
   return 0
 }
@@ -5428,7 +5395,7 @@ function entryVal(r: RMapEntryRead | RListElem, nonNull: boolean) {
   irLOpnd(r.elIx)
   fbArrayGet(h[1])
   if nonNull && flatRowOf(h[1]) < 0 { fbRefAsNonNull() }
-  return if nonNull && popUnionBoxElem(r.elRow) { emitStaleBoxRetag(r.elRow) } else { 0 }
+  return if nonNull && r.elRow >= 0 && popUnionBoxElem(r.elRow) { emitStaleBoxRetag(r.elRow) } else { 0 }
 }
 
 // List `v` of row `row` cut to length `n` (`RListCut`).
