@@ -184,7 +184,8 @@ type name: see the gap below.
 **Under `-O`.** `unitsPlan` takes every function of the module with its needs, once, before any `unitMake`
 and when each heap type has its entry. It decides which records cross calls as their fields
 ([`record-fields`](record-fields.md)) and rewrites the units; `unitSig` answers the signature a function
-then has, for its entry in the type and function sections. `unitMake` refuses a unit the plan has not
+then has, for its entry in the type and function sections. Then it decides which lists are flat
+([`flat-lists`](flat-lists.md)); `unitLinkRest` gives their arrays the type that holds numbers. `unitMake` refuses a unit the plan has not
 seen, or one whose needs changed since. `unitKept` answers nothing, since an edit to any function may
 change what another hands over.
 
@@ -284,5 +285,4 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
   for, the fields it reads through a raw reference among them.
 - A data segment has no name, so a unit that uses one is refused.
 - A store is in memory. Nothing in today's compile passes one.
-- Only a unit of the same module is offered. Of the whole-program passes of `-O`, only the one for records
-  runs over units: lists of records stay unflattened.
+- Only a unit of the same module is offered.

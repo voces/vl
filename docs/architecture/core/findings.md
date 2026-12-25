@@ -1,0 +1,39 @@
+# What the walk finds that is no mistake (`core-findings`)
+
+[Architecture](../README.md) › [`core`](README.md) › `core-findings`
+
+**Status:** partial. Five findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
+`dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain` and
+`dead-non-null-assertion`.
+
+**Invariant.** A finding is given only where every walk that got to the place says yes, and never where
+the type it rests on is a caller's choice.
+
+## How it works
+
+A function's body is walked once for each set of types it is called with. A mistake counts when one
+walk makes it; a finding is the other way round, since code that does nothing for one caller may be what
+another needs. So each walk notes a yes or a no at the place (`values.vl:finds`, kept in
+`Instance.said`), and `findings.vl:agreed` joins them once the program has settled.
+
+Where a caller chooses a type of the body, by a parameter with no type or a type parameter, the walk with
+nothing known of those (`UNKNOWN`) has to say yes too. It is made only for a function where all the
+calls agree on something, and is forgotten again. So `k ?? 1` is found for a `k: i32` in a generic
+function, and `x ?? 1` is not for an `x` that every call so far hands an `i32`.
+
+`words.vl:ofFinding` makes the sentence. `core_build.vl` adds each to the table of findings that
+`vl check` prints today's from. std's own code is left out.
+
+A test against null of what a write just put in a variable is not found: a reader keeps it as a check
+(`Fact.wrote`).
+
+## How it is checked
+
+`tests/vl/core/linked/findings.vl` has programs with and without each finding.
+`vl run scripts/both-cores.vl -- --warnings` compares them with today's over every program that is right.
+
+## Gaps
+
+- An assignment's value has the type of its variable, so nothing is found in `(n = null) ?? 1`.
+- A test of a field or an element shows nothing ([nulls](nulls.md)), so none is found behind one.
+- `dead-test`, `redundant-type` and the other findings that need types.

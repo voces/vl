@@ -8,15 +8,22 @@ import {
   AskedBound,
   AskedBreak,
   AskedCount,
+  AskedDefault,
   AskedEarly,
+  AskedExport,
   AskedFit,
   AskedGrant,
+  AskedLabel,
   AskedName,
+  AskedNoMethod,
   AskedPair,
   AskedPart,
   AskedPlace,
+  AskedRange,
   AskedType,
   Fault,
+  Finding,
+  FindingQ,
   Lack,
 } from "./asked"
 import {
@@ -149,7 +156,7 @@ function getWord<T>(r: In): T {
   __trap__()
 }
 
-function putAsked(o: Out, a: Asked) {
+function putAsked(o: Out, a: Asked, node: (at: i32) => void) {
   const as = (kind: i32) => { putCount(o.b, kind) }
   match a {
     AskedName => {
@@ -194,8 +201,29 @@ function putAsked(o: Out, a: Asked) {
         putBool(o.b, g.method)
       }
     }
+    AskedRange => {
+      as(9)
+      putNumber(o.b, a.step)
+    }
+    AskedLabel => {
+      as(10)
+      putText(o, a.name)
+      putNumber(o.b, a.its)
+      putNumber(o.b, a.at)
+      putText(o, a.there)
+    }
+    AskedNoMethod => {
+      as(11)
+      putText(o, a.name)
+      node(a.by)
+    }
+    AskedDefault => {
+      as(12)
+      putText(o, a.name)
+      putText(o, a.param)
+    }
     // These are asked once the module is walked, and no walk leaves one.
-    AskedBreak | AskedEarly => {
+    AskedBreak | AskedEarly | AskedExport => {
       o.why = "a question of a whole module"
     }
   }
@@ -203,10 +231,11 @@ function putAsked(o: Out, a: Asked) {
 
 // Fields are written in the order of their names.
 function getBound(r: In): AskedBound {
+  const bound = getText(r)
   const lacks = getFact<Lack>(r, "")
   const on = getType(r)
   getText(r) // `q` has one value
-  return { q: "bound", on, lacks }
+  return { q: "bound", on, bound, lacks }
 }
 
 function getGrant(r: In): AskedGrant {
@@ -219,7 +248,7 @@ function getGrant(r: In): AskedGrant {
   return { q: "not granted", name, param, grants }
 }
 
-function getAsked(r: In): Asked {
+function getAsked(r: In, node: () => i32): Asked {
   return match getCount(r) {
     0 => getFact<AskedName>(r, "")
     1 => getFact<AskedPlace>(r, "")
@@ -229,7 +258,17 @@ function getAsked(r: In): Asked {
     5 => getFact<AskedPair>(r, "")
     6 => getFact<AskedCount>(r, "")
     7 => getBound(r)
-    _ => getGrant(r)
+    8 => getGrant(r)
+    9 => { q: "never runs", step: getNumber(r) }
+    10 => {
+      q: "label order",
+      name: getText(r),
+      its: getNumber(r),
+      at: getNumber(r),
+      there: getText(r),
+    }
+    11 => { q: "not a method", name: getText(r), by: node() }
+    _ => { q: "generic default", name: getText(r), param: getText(r) }
   }
 }
 
@@ -378,11 +417,23 @@ function putInstance(o: Out, run: Run, i: Instance) {
   putBool(b, i.wrong)
   putCount(b, i.faults.length)
   for f in i.faults {
-    putAsked(o, f.asked)
+    putAsked(o, f.asked, node)
     // Whose types cause it is asked of the whole program.
     if f.by != null { o.why = "a mistake with a cause" }
     node(f.at.node)
     putPlace(o, run, m, f.at.tok, true)
+  }
+  putCount(b, i.said.length)
+  for s in i.said {
+    const f = s.what
+    node(s.node)
+    putBool(b, s.holds)
+    putText(o, f.q)
+    putType(o, f.on)
+    node(f.of)
+    putText(o, f.name)
+    putBool(b, f.narrowed)
+    node(f.nul)
   }
   const c = i.code
   putCount(b, c.calls.length)
@@ -504,13 +555,26 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
   }
   i.wrong = getBool(r)
   for _k in 0 until getCount(r) {
-    const asked = getAsked(r)
+    const asked = getAsked(r, node)
     const f: Fault = {
       asked,
       at: { node: node(), tok: getPlace(r, run, m, true) },
       by: null,
     }
     i.faults.push(f)
+  }
+  for _k in 0 until getCount(r) {
+    const at = node()
+    const holds = getBool(r)
+    const what: Finding = {
+      q: getWord<FindingQ>(r),
+      on: getType(r),
+      of: node(),
+      name: getText(r),
+      narrowed: getBool(r),
+      nul: node(),
+    }
+    i.said.push({ node: at, what, holds })
   }
   for _k in 0 until getCount(r) {
     i.code.calls.push(
@@ -583,6 +647,7 @@ export function readModule(
       root: m.root,
       text: m.text,
       span: m.span,
+      dep: m.dep,
       imports: [],
       exports: [],
       hosts: [],
