@@ -17,8 +17,8 @@ import { OStr, Opnd } from "../ir"
 import { Fault, Said } from "./asked"
 import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
-import { NEVER, Types, VOID, typeAt } from "./table"
-import { namesKey, typeKey } from "./shapes"
+import { NEVER, Types, VOID } from "./table"
+import { hasPart, namesKey, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
 import { Made } from "./made"
@@ -29,6 +29,9 @@ export type Wrong = { node: i32, tok: i32, text: string }
 // A value of type `value`, node `node`, goes to field `name`, or to an element for "", of what a slot
 // written at `to` holds. Where that is no slot's, it is the value's own type.
 export type Write = { to: i32, name: string, value: i32, node: i32 }
+
+// A value of type `value` goes to field `name` of some record, or one of a type not told, `NEVER`.
+export type Store = { name: string, value: i32 }
 
 // Where an open part got its type: from a `readonly` place that takes other lists too, a number written
 // out, another value written to it, a slot of a settled type that it is put in, or a place that it goes to.
@@ -153,14 +156,18 @@ export type Instance = {
   // The type of a new list or record that each call gets (`Made`), or that a `const` which functions
   // share begins with, or -1.
   gives: i32,
+  // The same with each literal in it kept (`Made.exact`), or -1.
+  exact: i32,
   // The parameter that it hands back as its result, or -1.
   hands: i32,
-  // The field names that it writes, what it calls included, and "()" where it may write any field or a
-  // variable that functions share. It only grows.
+  // The names of the fields and of the variables shared by functions that it writes, what it calls included,
+  // and "()" where it may write any. It only grows.
   ends: string[],
   // The copies that its walks over fields made (T9.12), one per field: what the uses in a copy say of
   // node `n` stands below under `n + COPY * (k + 1)`, for the k-th of them.
   copies: string[],
+  // By loop, as a node, what the calls in it write of what is known before it. It only grows.
+  turns: Map<i32, string[]>,
   // The types that uses gave the `let`s a literal began, by declaration, and new lists and records, by
   // the literal or call that made them.
   raised: Map<i32, i32>,
@@ -183,6 +190,10 @@ export type Instance = {
   calls: Called[],
   puts: Puts,
   writes: Write[],
+  // What it assigns to fields. And the types that its tests found of variables, each with a node that reads one
+  // past a call of something unknown: that holds while no store puts another type in a field looked at.
+  stores: Store[],
+  trusts: Map<i32, i32>,
   faults: Fault[],
   said: Said[],
   // Whether something is wrong in it or in what it calls, as far as its walk knew.
@@ -254,6 +265,8 @@ export type Binding = {
   writes: i32,
   // The parameter with no written type that it holds the value of, or -1.
   from: i32,
+  // The parameter that brings it from the function around this one, or -1.
+  brought: i32,
   wide: i32,
   // Whether its type is written.
   written: boolean,
@@ -606,9 +619,11 @@ export function newInstance(
     stuck: false,
     uses: params.map((_p): Use => ({ first: -1, wide: false })),
     gives: -1,
+    exact: -1,
     hands: -1,
     ends: [],
     copies: [],
+    turns: Map(),
     raised: Map(),
     joins: Map(),
     narrow: Map(),
@@ -622,6 +637,8 @@ export function newInstance(
     calls: [],
     puts: newPuts(home.key),
     writes: [],
+    stores: [],
+    trusts: Map(),
     faults: [],
     said: [],
     wrong: false,
@@ -683,12 +700,6 @@ function isWritten(params: i32[], k: i32): boolean {
 export function hasHole(ts: Types, s: Signature, t: i32): boolean {
   const h = s.holes
   return h != null && hasPart(ts, t, h.types)
-}
-
-export function hasPart(ts: Types, t: i32, parts: i32[]): boolean {
-  return t >= 0
-    && (parts.includes(t)
-    || typeAt(ts, t).kids.some((k) => hasPart(ts, k, parts)))
 }
 
 // A type as the key of an instance has it. The names in it choose the methods that its body finds (E11.6).

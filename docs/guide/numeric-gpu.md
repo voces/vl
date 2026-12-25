@@ -38,7 +38,7 @@ print(a.dot(b)) // prints 15
 print(a.normalized().z) // prints 0.8
 ```
 
-`std:math` has the scalar functions: `sin`, `cos`, `atan2`, `hypot`, `pow`, `clamp`, `mix`,
+`std:math` has the scalar functions: `sin`, `cos`, `atan2`, `hypot`, `cbrt`, `pow`, `clamp`, `mix`,
 `smoothstep`, `PI` and the rest. `sqrt`, `floor`, `abs`, `min` and `max` are also methods of a
 number, with no import: `x.sqrt()`.
 

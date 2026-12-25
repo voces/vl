@@ -1075,6 +1075,29 @@ it("compares a `const` of the module at the type written for it", () => {
   )
 })
 
+it(
+  "counts a return in an arm that what is known rules out toward a result that is not written",
+  () => {
+    for src in [
+      "function f(x0: i32 | null) {\n  let x = x0\n  x = 7\n  if x == null { return \"s\" }\n  return x\n}\nlet q = f(null)\nq = \"t\"\nprint(q)",
+      "function f(x0: i32 | null) {\n  let x = x0\n  x = 7\n  const r = if x == null { return \"s\" } else { x }\n  return r\n}\nlet q = f(null)\nq = \"t\"\nprint(q)",
+    ] {
+      expect(prints("returns", [src])).toEqual("t")
+    }
+    // An arm that the types of the call rule out says nothing.
+    expect(
+      prints(
+        "returns",
+        [
+          "function w(h, x) {\n  if h == null { return 1 }\n  return h(x)\n}\nlet q = w(null, 4)\nq = 2\nprint(q)",
+        ],
+      ),
+    ).toEqual(
+      "2",
+    )
+  },
+)
+
 it("refuses a function of result `never` whose end is reached", () => {
   for src in [
     "function f(k: i32): never { if k != 0 { print(1) } }\nf(1)",
@@ -1087,6 +1110,23 @@ it("refuses a function of result `never` whose end is reached", () => {
   expect(wrong("const f = (k: i32): never => { print(k) }\nprint(2)")).toEqual(
     "this function is declared `never` but can return — end every path in a call that never returns, such as `panic(msg)` from \"std:panic\"",
   )
+  // One error where the function calls itself on another path.
+  expect(
+    wrong(
+      "function f(c: boolean): never {\n  if c { return f(false) }\n}\nprint(1)",
+    ),
+  ).toEqual(
+    "`f` is declared `never` but can return — end every path in a call that never returns, such as `panic(msg)` from \"std:panic\"",
+  )
+  // One error in a ring of two, called or not.
+  for src in [
+    "function a(c: boolean): never { return b(c) }\nfunction b(c: boolean): never { if c { return a(false) } }\nprint(1)",
+    "function a(c: boolean): never { return b(c) }\nfunction b(c: boolean): never { if c { return a(false) } }\nfunction use(n: i32): i32 {\n  if n > 0 { return n }\n  a(false)\n}\nprint(use(1))",
+  ] {
+    expect(wrong(src)).toEqual(
+      "`b` is declared `never` but can return — end every path in a call that never returns, such as `panic(msg)` from \"std:panic\"",
+    )
+  }
   // One that calls itself for ever, or loops, ends nowhere.
   expect(
     wrong(
@@ -1257,5 +1297,213 @@ it("leaves a mistake as it is where the test does not help the read", () => {
     ),
   ).toEqual(
     "operator '+' is not defined for i32 | null and i32",
+  )
+})
+
+it("keeps a test over calls and loops that write something else", () => {
+  const types = [
+    "type A = { k: \"p\" | \"h\", n: string }",
+    "type B = { m: i32 }",
+    "let c = 0",
+    "function id(k: i32): i32 {\n  c = c + 1\n  return k\n}",
+  ]
+  expect(
+    prints(
+      "nulls-kept-over-calls",
+      types.concat(
+        [
+          "function f(u: A | B): i32 {",
+          "  if !(u is A) { return 0 }",
+          "  let t = id(1) + u.n.length",
+          "  for i in 0 until 3 { t += id(u.n.charCodeAt(0)) }",
+          "  while t < 1000 && u.n.charCodeAt(0) > id(3) { t += u.n.length + 500 }",
+          "  return t",
+          "}",
+          "print(f({ k: \"p\", n: \"A\" }))",
+          "let v: i32 | null = 1",
+          "function g(): i32 {",
+          "  let t = 0",
+          "  if v != null {",
+          "    for i in 0 until 3 { for j in 0 until 2 { t += v + id(c) } }",
+          "  }",
+          "  return t",
+          "}",
+          "print(g())",
+          "type O = { v: i32 | null, w: i32 }",
+          "function set(o: O) { o.w = 4 }",
+          "function h(o: O): i32 {",
+          "  let t = 0",
+          "  if o.v != null {",
+          "    for i in 0 until 3 {",
+          "      set(o)",
+          "      t += o.v",
+          "    }",
+          "  }",
+          "  return t",
+          "}",
+          "print(h({ v: 2, w: 1 }))",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "1199 57 6",
+  )
+  // A function that a loop calls writes the variable, at any depth, or the field that told the type.
+  const v = "let v: i32 | null = 1\nfunction clr() { v = null }\n"
+  const no = "operator '+' is not defined for i32 and i32 | null"
+  for src in [
+    v
+      + "function deep(k: i32) { if k > 0 { deep(k - 1) } else { clr() } }\nfunction f(): i32 {\n  let t = 0\n  if v != null {\n    for i in 0 until 3 {\n      for j in 0 until 2 { t += v }\n      deep(2)\n    }\n  }\n  return t\n}\nprint(f())",
+    v
+      + "function f(g: () => void): i32 {\n  let t = 0\n  if v != null {\n    for i in 0 until 3 {\n      t += v\n      g()\n    }\n  }\n  return t\n}\nprint(f(() => { v = null }))",
+    "type O = { v: i32 | null }\nfunction clr(o: O) { o.v = null }\nfunction f(o: O): i32 {\n  let t = 0\n  if o.v != null {\n    for i in 0 until 3 {\n      t += o.v\n      clr(o)\n    }\n  }\n  return t\n}\nprint(f({ v: 2 }))",
+  ] {
+    expect(wrong(src)).toEqual(no)
+  }
+  expect(
+    wrong(
+      types.join("\n")
+        + "\ntype S = { m: i32, k: string, n: string }\nconst s: S = { m: 1, k: \"p\", n: \"x\" }\nfunction wr() { s.k = \"zzz\" }\nfunction f(u: A | B): string {\n  let t = \"\"\n  if u is A {\n    for i in 0 until 3 {\n      const q: \"p\" | \"h\" = u.k\n      t = t + q\n      wr()\n    }\n  }\n  return t\n}\nprint(f(s))",
+    ),
+  ).toEqual(
+    "no field 'k' on B | A",
+  )
+})
+
+it("gives null at the end of a function that gives a value elsewhere", () => {
+  expect(
+    prints(
+      "nulls-at-the-end",
+      [
+        "let n = 0",
+        "function add(k: i32) { n += k }",
+        "function f(c: i32) {",
+        "  if c == 0 { return }",
+        "  if c == 1 { return add(5) }",
+        "  add(1)",
+        "}",
+        "f(0)",
+        "f(1)",
+        "f(2)",
+        "print(n)",
+        "function s(k: i32) { if k > 9 { return \"big\" } }",
+        "print(s(10))",
+        "print(s(1))",
+        "function a(x) { if x is string { return x } }",
+        "print(a(\"s\"))",
+        "print(a(4))",
+        "function l(k: i32) { if k > 0 { return [k] } }",
+        "print(l(0) == null)",
+        "const some_ = l(2)",
+        "if some_ != null { print(some_[0]) }",
+      ],
+    ),
+  ).toEqual(
+    "6 big null s null true 2",
+  )
+})
+
+it("keeps what a test looked at in fields over a call through a value", () => {
+  const types = "type A = { k: \"a\", n: i32 }\ntype B = { k: \"b\", s: string }\nlet hook: () => void = () => {}\n"
+  expect(
+    prints(
+      "nulls-rests-on-stores",
+      [
+        types,
+        "function f(u: A | B): i32 {",
+        "  if u is A {",
+        "    hook()",
+        "    return u.n",
+        "  }",
+        "  hook()",
+        "  return u.s.length + 10",
+        "}",
+        "print(f({ k: \"a\", n: 1 }))",
+        "print(f({ k: \"b\", s: \"xy\" }))",
+        "function g(u: A | B): i32 {",
+        "  let t = 0",
+        "  if !(u is A) { return 0 }",
+        "  for _i in 0 until 3 {",
+        "    t += u.n",
+        "    hook()",
+        "  }",
+        "  return t",
+        "}",
+        "const a: A = { k: \"a\", n: 2 }",
+        "hook = () => { a.k = \"a\" }",
+        "print(g(a))",
+      ],
+    ),
+  ).toEqual(
+    "1 12 6",
+  )
+  // Some function stores another type in a field of that name.
+  const r = "type A = { k: \"a\", n: i32 }\ntype R = { k: \"a\" | \"b\", n: i32 }\nconst r: R = { k: \"a\", n: 1 }\nlet hook: () => void = () => {}\nhook = () => { r.k = \"b\" }\n"
+  for body in [
+    "  if u is A {\n    hook()\n    const s: \"a\" = u.k\n    return s\n  }\n  return \"no\"\n",
+    "  if !(u is A) { return \"no\" }\n  let t = \"\"\n  for _i in 0 until 2 {\n    const s: \"a\" = u.k\n    t = t + s\n    hook()\n  }\n  return t\n",
+  ] {
+    expect(wrong(r + "function f(u: R): string {\n" + body + "}\nprint(f(r))")).toEqual(
+      "not built yet: what a test showed of a part, past this code",
+    )
+  }
+})
+
+it("knows a module's record by a field of it that a test compared", () => {
+  expect(
+    prints(
+      "nulls-shared-field",
+      [
+        "type S = { kind: \"c\", r: i32 } | { kind: \"q\", w: i32, h: i32 }",
+        "type O = { in: S }",
+        "function area(s: S): i32 {",
+        "  if s.kind == \"q\" { return s.w * s.h }",
+        "  return s.r",
+        "}",
+        "function deep(): i32 { return if o.in.kind == \"q\" { o.in.w } else { -1 } }",
+        "const s: S = { kind: \"q\", w: 2, h: 3 }",
+        "const o: O = { in: s }",
+        "print(area(s))",
+        "if s.kind == \"q\" { print(s.w) } else { print(s.r) }",
+        "print(deep())",
+      ],
+    ),
+  ).toEqual(
+    "6 2 2",
+  )
+})
+
+it(
+  "refuses a body that ends in a value beside a `return` of one, or in tests that miss a member",
+  () => {
+    const tail = "but a block body returns a value only through `return`: write `return` before its last expression"
+    for body in [
+      "  h(k)\n", "  if k > 5 { h(k) }\n",
+      "  match k {\n    7 => {\n      20\n    }\n    _ => {}\n  }\n",
+    ] {
+      const said = wrong(
+        "function h(x: i32): i32 { return x + 7 }\nfunction f(k: i32) {\n  if k < 3 { return k }\n"
+          + body
+          + "}\nprint(f(9))",
+      )
+      expect(said.endsWith(tail)).toEqual(true)
+    }
+    expect(
+      wrong(
+        "type A = { a: i32 }\ntype B = { b: i32 }\ntype C = { c: i32 }\nfunction f(x: A | B | C) {\n  if x is A { return x.a }\n  else if x is B { return x.b }\n}\nconst r = f({ c: 1 })",
+      ),
+    ).toEqual(
+      "not all code paths return a value in 'f'",
+    )
+  },
+)
+
+it("keeps what a test looked at out of a new name", () => {
+  expect(
+    wrong(
+      "type A = { x: i32 }\ntype B = { x: 1 | 2 }\nfunction f(base: A) {\n  const a: A | B = base\n  if a is B {\n    const c = a\n    base.x = 7\n    const y: 1 | 2 = c.x\n    print(y)\n  }\n}\nf({ x: 1 })",
+    ),
+  ).toEqual(
+    "`y`: expected 1 | 2, got i32",
   )
 })

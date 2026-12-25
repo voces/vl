@@ -17,26 +17,28 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs` | deliveries and `==` |
-| whether a write can undo what a test found | `compiler/core/nulls.vl:looksIn` | the facts of `is` and `match` |
+| whether a write can undo what a test found | `compiler/core/looked.vl:looksIn` | the facts of `is` and `match` |
 | the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
 
 ## How it works
 
-**The box.** A value of one of several types is a box where storage tells its members apart
-(`compiler/core/boxes.vl`): a number, and the value. The number is made of the content of the member's
-layout (`unit.vl:tagOf`), not of its place in a union. A member has one number in every union, so a box
-goes from a union to a wider one as it is, and two modules agree without asking each other. Two layouts
-that make one number refuse the program. A union whose members storage does not tell apart, as
+**How a member is told.** Where storage tells the members of a type apart, a value says by its heap type which
+one it is (`compiler/core/boxes.vl`). A record or a text is stored as itself, on the type it has everywhere.
+Any other member is in a box whose heap type is that member's own, named by the content of its layout
+(`unit.vl:memberKey`) and not by its place in a union. So a value goes from a union to a wider one as it is, two
+modules agree without asking each other, and a test is one compare of types. The boxes of lists, maps and
+functions extend one type, at which code reads a member that may be on several. A record that only function types
+tell from another member is in such a box too, one for each ([functions](functions.md)). A union whose members storage does not tell apart, as
 `{ k: "a" } | { k: "b" }`, is stored as one of them is, with no box, and a union of texts is a text.
 
 **From one type to another.** `unions.vl:restored` writes every step between two stored forms: into a
 box, out of one, or from one member's form to another's. A place written at several types holds
 what the type says, with the layouts that its slots were given. A test accepts each of those layouts as the
-member (`boxes.vl:tagsAt`), and a list read through a `readonly` view has the number of its own layout.
+member (`boxes.vl:heapsAt`), and a list read through a `readonly` view is in the box of its own layout.
 
 **A test.** `split(ts, t, target)` gives what is left of `t` where a test for `target` holds and where it
 does not. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the
-box's number, the slot's layout, a literal, a field, or each element of a list. `is` on a record that fits
+heap type, the slot's layout, a literal, a field, or each element of a list. `is` on a record that fits
 several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). A test that no value of the declared
 type passes is false, with a warning ([findings](findings.md)). It is refused where that rests on how a wider
 place stores a number, a record or a map, and where the tested record has a field that no member declares.
@@ -52,7 +54,7 @@ place lacks is read at that type, or, where it may be several, by the fields tha
 (`types.vl:provedAs`), and a `readonly` one stays so. A tested record goes to a place of the type the test
 found where its own type takes no more in the fields both name; else it is only read there, since who holds it
 by its own type may write to it (`deliver.vl:agrees`). What a test found in its fields or elements ends at a call
-and at a write to a field of that name or to an element (`nulls.vl:looksIn`), whatever object the write went to. A field that the value's own type doesn't
+and at a write to a field of that name or to an element (`looked.vl:looksIn`), whatever object the write went to. A field that the value's own type doesn't
 name is one no write there is seen to reach, so a write that would put another type in such a field of any
 record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
 Where a record of one type fails a test by one field alone, that field is known to have none of what the test
@@ -116,9 +118,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 ## Gaps
 
 - A union of which one member is a union with its own `toString` is refused in a string.
-- A test between two function types is refused where the value's box has no arm for each.
-- A test for a list is refused where the value may be a `readonly` list of the same elements, which has the
-  same number (`tests.vl:tellsViews`).
+- A test between two function types is refused where the value's union has no arm for each.
+- A test for a list is refused where the value may be a `readonly` list of the same elements, which is in
+  the same box (`tests.vl:tellsViews`).
 - A cast is refused where its operand is a choice that holds a radix constant's bits in place of the number
   it spells (`joints.vl:holdsBits`).
 - An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet

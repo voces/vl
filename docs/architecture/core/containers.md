@@ -94,18 +94,39 @@ After null alone, the first other value `T` gives the name `T | null`.
 "Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
 that type and becomes what gave it.
 
-**Literals at a wider type.** A value that only the expression at hand holds carries `Made`
-(`compiler/core/made.vl`): the literals and calls that made it, and its type with every number written
-out still open. Where a place refuses the value as it is, `madeAt` answers the type it can be made at,
+**Literals at a wider type.** A new value takes the type of the first place that refuses it, everywhere that
+holds it, or the program is refused: it is never made at a type that one of its holders does not have. A value
+that only the expression at hand holds carries `Made` (`compiler/core/made.vl`): the literals, `Map()`s and
+calls that made it, and its type with every number written out still open. Where a place refuses the value as it is, `madeAt` answers the type it can be made at,
 and the next walk makes it so. A call whose result is new asks for another instance, which makes it at
 the type asked for.
 
+What a value is made of goes where the value goes. An element, or a map's value, names the container it came
+out of (`Made.lists`), so a place that gives the element a type gives it to the container
+(`compiler/core/values.vl:findMade`). A choice is made of both its arms, and a null arm adds nothing. A call
+that gives an argument back is made of that argument, and so is one whose result and one parameter are
+written as the same type parameter (`compiler/core/calls.vl:onlyFrom`). One with a name, or in a container,
+takes no more fields (`handedBack`, `madeElement`, [T4.4](../../spec/records.md#t4-4)). A container that began
+empty takes its type from the place instead ([T6.1](../../spec/records.md#t6-1)), and the literals put in it are
+written at that type. A map of functions is never made again (`keepsFunctions`): its type names each function put in it, and those keep their own types.
+
+`Made.ty` joins the literals of a list to one type, so `["a", "b"]` is a `string[]`. `Made.exact` keeps them
+apart, up to 32 in one place, for a place that takes only some, and `exactly` adds what was put in since
+(`Walk.within`). A part whose literal is not known makes the whole not known, and a container that is still
+empty adds nothing to the rest. `exact` is asked only where `ty` is refused, since a list that no place gives
+a type is of the joined one.
+
+A `const` of one text is that text (`Binding.text`), as one of a number is that number (`Binding.tree`). They
+are two fields because a tree is arithmetic, which adapts to a number type, and a text has only its literal
+type and `string`. A name for a text goes to no nominal type (`Value.called`, [T10.2](../../spec/functions.md#t10-2)).
+
 A variable that functions share is made at a wider type by a use of its own name
-(`compiler/core/record.vl:Instance.raised`). A new list or record that holds such a variable's value
+(`compiler/core/record.vl:Instance.raised`), and one that a function only reads by a use inside it
+(`compiler/core/functions.vl:bringAround`). A new list or record that holds a shared variable's value
 lists it (`Made.held`), and is never made at a type which that value does not have.
 
 **Loops over strings.** `for c, i in s` gives each code point and its number
-(`compiler/core/stmts.vl:textLoop`).
+(`compiler/core/stmts.vl:textLoop`). It reads one that is a single byte as it is, and has any other decoded.
 
 **Lists out of lists.** `compiler/core/build_lists.vl` evaluates every part first and puts the list
 together after. A list stored as the new one is copied whole; any other is read element by element, and
@@ -129,7 +150,9 @@ and a `push` that is a statement of its own show it, and `compiler/core/code.vl:
 statement it writes, whether the fact may have ended.
 
 **Maps.** A map keeps its keys as a list of its keys' type is kept, and its values likewise; a set has the
-keys alone (`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). So what a map stores is
+keys alone (`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). Booleans are
+the exception: a `boolean[]` is on the type of a `u8[]`, one byte each (`compiler/core/unit.vl:mintedList`),
+and a map has them as `i32`s, which `keys()` and `values()` copy into bytes. So what a map stores is
 answered by the rules of lists, and a value goes into one through `intoSlot`. A read finds the entry, which
 is its test, and then takes the value (`compiler/core/maps.vl:readEntry`).
 
@@ -165,6 +188,7 @@ into them.
 - A value that is put in a slot and that the program's layouts don't know of.
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored.
+- A new value that one holder has at one type and another holder at a second.
 
 ## How it is checked
 
@@ -186,6 +210,9 @@ answer is known from how they were made.
 - `typeof` in a declared type is refused, and so is `typeof` of anything but a variable or a field.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
+- Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a
+  wider type further on, though the literal itself would fit. One is a record that a second name holds and a
+  lambda of the module's own code uses.
 - `made.vl` (`eitherType`, `settled`, `ofKind`, `withRest`) and `opens.vl:tell` ask for each form of type by an
   `if`, so a new form is not found missing by the compiler.
 - An object literal in an arm of an `if` that is an argument is refused where it sets a field that the

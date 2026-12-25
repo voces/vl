@@ -93,8 +93,9 @@ One that several functions meet at stands for each of them. A variable typed by 
 (`generics.vl:isAnother`).
 
 **A union of function types.** Members that only their function types tell apart have the one
-storage, so a box holds the number of its member (`shapes.vl:placesIn`), and `is` and `match` read it. A
-number belongs to one union: a value that goes to another is given the number it has there. The
+storage, so each has a numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a
+record too, and `is` and `match` read which box it is. An
+arm belongs to one union: a value that goes to another is put in the box it has there. The
 function that goes to `F | G` is put at the one it fits. Where it fits both, it takes the one whose
 parameters it is written with, then the one whose result it has (`stands.vl:pickedBy`), and with a parameter of no written
 type it is refused ([T8.3](../../spec/functions.md#t8-3)). A test asks whether the member fits the

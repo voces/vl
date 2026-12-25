@@ -4,9 +4,9 @@ import { given, isOpen, underOneName } from "./opens"
 import { findsGiver } from "./redundant"
 import { layoutPart } from "./flat"
 import { every } from "std:array"
-import { deliver } from "./deliver"
+import { arrive, deliver } from "./deliver"
 import { join, settle, split } from "./joins"
-import { eitherMade, isGiven, madeBeside, metMade, numeralIn } from "./made"
+import { becomes, isGiven, madeBeside, metMade, numeralIn } from "./made"
 import { unquoted } from "./annotations"
 import { branchFor, refuse, typeTestAt, within } from "./kinds"
 import {
@@ -108,7 +108,7 @@ import { findsChain } from "./chains"
 import { findsDeep, findsZero, plainly } from "./costs"
 import { answersNull, findsArms } from "./dead_tests"
 import { grantOf } from "./generics"
-import { Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
+import { OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
   aloneType,
   constAt,
@@ -171,13 +171,16 @@ import {
   constant,
   deliverTo,
   dropped,
+  eitherNow,
   event,
+  exactly,
   factAt,
   factIn,
   fault,
   finds,
   found,
   goneBy,
+  handedBack,
   hearDue,
   hearNear,
   heard,
@@ -190,7 +193,9 @@ import {
   isNum,
   isTemp,
   keeperOf,
+  keepsFunctions,
   lasting,
+  logStore,
   mayBeNull,
   meeting,
   meets,
@@ -381,7 +386,7 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     const a = answerOf(w, w.m, n.identName)
     const h = heard(w)
     if h != null && a.means == "function" { h.means[node] = calledTok(a) }
-    return if a.means == "function" { functionValue(w, a, node, null) } else { asKnown(w, topConst(w, n.identName, node), node) }
+    return if a.means == "function" { functionValue(w, a, node, null) } else { asKnown(w, nameOf(topConst(w, n.identName, node)), node) }
   }
   names(w, node, b)
   if b.ahead {
@@ -389,7 +394,7 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     return noValue()
   }
   if b.tree != null { return constant(b.tree) }
-  if b.text != null { return plain(STR, b.text) }
+  if b.text != null { return nameOf(plain(b.ty, b.text)) }
   if b.func != null {
     const own = b.func.object
     const a = calledLocal(w, b, node)
@@ -401,6 +406,12 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     if b.parts != null { return noValue() }
   }
   return readNamed(w, b, node)
+}
+
+// `v`, which a name stands for.
+function nameOf(v: Value): Value {
+  v.called = v.op is OStr
+  return v
 }
 
 // The read of variable `b` at what is known of it.
@@ -607,6 +618,7 @@ function put(
     const b = underWay(w, field.memObj)
     const wrote = if b != null { givePart(w, b, n, field, used, note) } else { writeField(w, n, field, node, used, joinWith, note) }
     bump(w, field.memProp)
+    logStore(w, field.memProp, put[1])
     partHolds(w, at, put[0], put[1], before)
     return wrote
   }
@@ -1679,6 +1691,7 @@ function firstOf(
   )
   const outer = w.b.at
   const a = if m == null { armWith(w, at, () => present(w, held, l.ty)) } else { foundArm(w, m, at) }
+  if m == null { a.value.made = handedBack(l) }
   const v = a.value
   const to = if want >= 0 || isGone(v.ty) { want } else { v.ty }
   const b = armWith(
@@ -1990,7 +2003,7 @@ function chosen(
     && (y != null || b.value.bits)
     && (holdsBits(a.value) || holdsBits(b.value))
   // A choice of several types leaves each arm at its own.
-  v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else if isBox(w.ts, ty) { null } else { eitherMade(w.ts, a.value.made, b.value.made) }
+  v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else if a.value.ty == NULL { b.value.made } else if b.value.ty == NULL { a.value.made } else if isBox(w.ts, ty) { null } else { eitherNow(w, a.value.made, b.value.made) }
   return v
 }
 
@@ -2038,8 +2051,8 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
     return if met == other { met } else { heldAt(w.ts, slotType(w.ts, met)) }
   }
   // A constant goes where the other side's type has a place for it.
-  if takesConstant(w, a, b) { return a.ty }
-  if takesConstant(w, b, a) { return b.ty }
+  if a.tree == null && takesConstant(w, a.ty, b) { return a.ty }
+  if b.tree == null && takesConstant(w, b.ty, a) { return b.ty }
   const nullable = withNull(w, a, b)
   if nullable != NEVER { return nullable }
   const t = oneOf(w.ts, given(w.opens, a.ty), given(w.opens, b.ty))
@@ -2047,11 +2060,21 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   // A list that has a name, or that a call gave, stays what it is beside another (T6.2).
   const own = (v: Value) => (v.read != null || isGiven(v.made))
     && membersOf(w.ts, v.ty).some((m) => listNode(w, m) != null)
-  const new_ = (v: Value) => if own(v) { null } else { v.made }
-  const made = metMade(w.ts, new_(a), a.ty, new_(b), b.ty)
+  const new_ = (v: Value) => {
+    const m = v.made
+    return if m == null || own(v) || keepsFunctions(w, v.ty) { null } else { exactly(w, m) }
+  }
+  const x = new_(a)
+  const y = new_(b)
+  const made = metMade(w.ts, x, a.ty, y, b.ty)
   if made != NEVER { return made }
   const wide = widerOf(w.ts, a.ty, b.ty)
   if wide != NEVER { return wide }
+  // Two new ones, one of which has the type that a place gave it.
+  const at = becomes(w.ts, y, b.ty, a.ty)
+  if at != NEVER { return at }
+  const there = becomes(w.ts, x, a.ty, b.ty)
+  if there != NEVER { return there }
   if a.tree != null && b.tree != null {
     if isApart(aloneType(a.tree), aloneType(b.tree)) { return NEVER }
     return if a.tree.float || b.tree.float { F64 } else { I64 }
@@ -2063,19 +2086,18 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   return severalOf(w, a, b)
 }
 
-// Whether `v`, of several types, one of which may be `null`, has one for constant `c`.
-function takesConstant(w: Walk, v: Value, c: Value): boolean {
+// Whether `ty`, of several types, one of which may be `null`, has one for constant `c`.
+export function takesConstant(w: Walk, ty: i32, c: Value): boolean {
   const t = if c.tree != null { numeralIn(w.ts, c.tree) } else { literalOf(w.ts, c) }
   return t >= 0
-    && v.tree == null
-    && (isSeveral(w.ts, v.ty) || mayBeNull(w.ts, v.ty))
-    && deliver(w.ts, t, v.ty, true).how != "refused"
+    && (isSeveral(w.ts, ty) || mayBeNull(w.ts, ty))
+    && deliver(w.ts, t, ty, true).how != "refused"
 }
 
 // The type of several that values `a` and `b` meet at, or `NEVER` where one of them does not go there as it is.
 function severalOf(w: Walk, a: Value, b: Value): i32 {
   const own = (v: Value) => if v.tree == null { v.ty } else { numeralIn(w.ts, v.tree) }
   const t = settle(w.ts, join(w.ts, [own(a), own(b)]))
-  const goes = (v: Value) => v.tree != null || deliver(w.ts, v.ty, t, false).how != "refused"
+  const goes = (v: Value) => v.tree != null || arrive(w.ts, v.ty, t).how != "refused"
   return if !goes(a) || !goes(b) { NEVER } else if isBox(w.ts, t) { heldAt(w.ts, t) } else { t }
 }

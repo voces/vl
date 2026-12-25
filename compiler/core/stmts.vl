@@ -12,7 +12,7 @@ import { isLiteral } from "./calls"
 import { hearAgain } from "./hear"
 import { operatorDeclared } from "./operators"
 import { getterDeclared } from "./getters"
-import { eitherMade, madeAt, namedMade } from "./made"
+import { Made, eitherMade, madeAt, namedMade } from "./made"
 import { adopted, given, keptBy } from "./opens"
 import {
   ArrayLit,
@@ -55,7 +55,7 @@ import { findsChain } from "./chains"
 import { findsReads } from "./lint_facts"
 import { findsWritten, gotAlone, gotShared, isDropped } from "./redundant"
 import { findsArms } from "./dead_tests"
-import { findsTail, findsVoid } from "./ends"
+import { findsTail, findsVoid, lastIn, leavesValue, testsOnly } from "./ends"
 import { OImm, OStr, OVar, Opnd, PrimOp, SReturn, ovOf, sIf } from "../ir"
 import { numbersOf, shareNumbers } from "./fixed_lists"
 import {
@@ -86,6 +86,7 @@ import {
   I32,
   I64,
   NEVER,
+  NOTHING,
   NULL,
   STR,
   Types,
@@ -93,9 +94,9 @@ import {
   VOID,
   intText,
 } from "./table"
-import { membersOf, same, shapeOf, showType, unnamed } from "./shapes"
+import { hasPart, membersOf, same, shapeOf, showType, unnamed } from "./shapes"
 import { deliver } from "./deliver"
-import { armType, assigned, condition, expr } from "./exprs"
+import { armType, assigned, condition, expr, takesConstant } from "./exprs"
 import {
   bringAround,
   localFunction,
@@ -109,7 +110,6 @@ import { asStatement, inTurns, tested } from "./nonempty"
 import { branchFor, typeTestAt, within } from "./kinds"
 import { matchStatement } from "./matches"
 import {
-  callsUnseen,
   cameKnown,
   endsOf,
   forget,
@@ -124,10 +124,12 @@ import {
   rulesOut,
   shownBy,
   shownInside,
+  turned,
 } from "./nulls"
 import { unproved } from "./types"
 import {
   checkedAt,
+  isHeld,
   isKeyed,
   isLists,
   isSet,
@@ -149,7 +151,13 @@ import { heldAt } from "./types"
 import { mayBuild } from "./build_records"
 import { turnsAgain } from "./building"
 import { unsettled } from "./solve"
-import { codePointAt, isStr, lengthOf as textLength, takeBack } from "./strings"
+import {
+  codePointAt,
+  isStr,
+  lengthOf as textLength,
+  takeBack,
+  unitAt,
+} from "./strings"
 import { byTypeName, meaningsOf } from "./overloads"
 import { answerOf, cellBinding, keyOf, resultAtNode, typeAt } from "./tops"
 import {
@@ -173,9 +181,12 @@ import {
   constant,
   deliverTo,
   dropped,
+  eitherNow,
   event,
+  exactly,
   factAt,
   fault,
+  givenBy,
   hearName,
   heard,
   heldAs,
@@ -457,6 +468,7 @@ export function statement(w: Walk, node: i32) {
       w.asks = bare(node)
       const v = asStatement(w, bare(node), () => expr(w, node, -1))
       const m = v.maybe
+      if m != null || v.ty != VOID && v.ty != NEVER { w.valued.add(bare(node)) }
       if m != null {
         dropped(w, m.has, m)
       } else if v.ty != VOID
@@ -569,6 +581,13 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     gotAlone(w, node, v, b.ty)
     return
   }
+  const text = v.op
+  if written < 0 && fixed && v.read == null && text is OStr {
+    const b = binding(n.letName, node, v.ty, -1, true, -1)
+    b.text = text
+    bind(w, b)
+    return
+  }
   if common && !isGone(v.ty) && v.ty != VOID {
     bind(w, commonDeclared(w, n, node, v, written))
     return
@@ -601,11 +620,11 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     b.open = v.open
     const r = v.read
     b.from = if r == null { -1 } else { r.from }
+    b.brought = if r == null { -1 } else { r.brought }
     b.generic = namesGeneric(w, n.letInit) && isGeneric(w, v.ty)
     const m = v.made
     if m != null { b.made = namedMade(w.ts, m) }
     b.wide = if born && ty == I64 && v.ty == I32 { factAt(w, node) } else { v.wide }
-    if fixed && ty == STR && v.op is OStr { b.text = v.op }
   }
   bind(w, b)
 }
@@ -736,11 +755,17 @@ function cellBody(w: Walk, i: Instance, n: LetDecl) {
   i.born = v.tree != null && !isRun(v.tree)
   i.generic = n.letKw == "let" && n.letType < 0 && isGeneric(w, v.ty)
   const m = v.made
-  i.gives = if m != null && n.letKw == "const" && isLiteral(n.letInit) { namedMade(w.ts, m).ty } else { -1 }
-  const varied = i.born || functionsIn(w.ts, v.ty).length > 0
+  const isNewHere = m != null && n.letKw == "const" && isLiteral(n.letInit)
+  i.gives = if m != null && isNewHere { namedMade(w.ts, m).ty } else { -1 }
+  i.exact = if m != null && isNewHere { literalsOf(w.ts, m) } else { -1 }
+  // A record that a store brings may have more fields than the first.
+  const raised = i.raised[i.decl]
+  const varied = i.born
+    || functionsIn(w.ts, v.ty).length > 0
+    || raised != null && isHeld(w, raised)
   // A `let` that begins as `null` is what a store gave it beside null.
   const filled = n.letType < 0 && shapeOf(w.ts, v.ty) == NULL
-  const ty = if filled { i.raised[i.decl] ?? v.ty } else if varied { heldBy(w, i.raised[i.decl], v.ty) } else { v.ty }
+  const ty = if filled { raised ?? v.ty } else if varied { heldBy(w, raised, v.ty) } else { v.ty }
   i.wide = i.born && ty == I64 && v.ty == I32
   if ty != VOID { i.result = ty }
 }
@@ -885,22 +910,29 @@ function giveBack(w: Walk, arg: i32, node: i32) {
 // A `return` in a function whose body gives its result: at the type that the last round found, or
 // at the value's own.
 function giveOpen(w: Walk, arg: i32, node: i32) {
-  const known = w.i.result
   const live = w.live
   const v = if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, -1) }
   asDeclared(w, v)
   findsVoid(w, v.ty, node)
   // A value that never comes says nothing.
   if v.ty == NEVER && live { w.i.stuck = true }
-  if v.ty == NEVER || !w.live { return }
+  // A `return` in an arm that what is known rules out still says what the function may give.
+  if v.ty == NEVER || !w.live && !w.ruled { return }
+  giveNow(w, v, arg, node)
+}
+
+// Has the function at hand give `v`, the value of `arg`, or nothing where `arg` is -1.
+function giveNow(w: Walk, v: Value, arg: i32, node: i32) {
+  const known = w.i.result
   if w.i.small && narrowed(w, v) { return }
   const tree = v.tree
   const made = v.made
   const own = known == NEVER
     || known == VOID
     || v.ty == VOID
-    || (if tree != null && isNum(unnamed(w.ts, known)) { beside(tree, unnamed(w.ts, known)) != unnamed(w.ts, known) } else { deliver(w.ts, v.ty, known, false).how == "refused"
-    && (made == null || madeAt(w.ts, made, v.ty, known) < 0) })
+    || !takesConstant(w, known, v)
+    && (if tree != null && isNum(unnamed(w.ts, known)) { beside(tree, unnamed(w.ts, known)) != unnamed(w.ts, known) } else { deliver(w.ts, v.ty, known, false).how == "refused"
+    && (made == null || madeAt(w.ts, exactly(w, made), v.ty, known) < 0) })
   const ty = if own { v.ty } else { known }
   w.given.push(
     { value: v, ty, node: if v.ty == VOID { node } else { arg }, bare: arg < 0 },
@@ -925,13 +957,15 @@ function giveBound(w: Walk, arg: i32, node: i32) {
   const v = expr(w, arg, bound)
   findsVoid(w, v.ty, node)
   if v.ty == NEVER && live { w.i.stuck = true }
-  if v.ty == NEVER || !w.live { return }
+  // A `return` in an arm that what is known rules out still says what the function may give.
+  if v.ty == NEVER || !w.live && !w.ruled { return }
   boundValue(w, v, arg, node)
 }
 
 // `giveBound` for value `v` of node `arg`.
 function boundValue(w: Walk, v: Value, arg: i32, node: i32) {
   const bound = w.i.bound
+  asked(w, v, bound)
   const at = placed(w, v, bound)
   const all = if w.i.result == NEVER { at } else { oneOf(w.ts, w.i.result, at) }
   const ty = if all != NEVER && same(w.ts, all, w.i.result) { w.i.result } else { at }
@@ -1049,7 +1083,7 @@ function resultOf(w: Walk): i32 {
       fault(w, g.node, { q: "unbuilt", name: "a value of several types" })
       return -1
     }
-    const made = eitherMade(w.ts, all.made, v.made)
+    const made = eitherNow(w, all.made, v.made)
     all = if all.tree != null && v.tree != null { if v.ty == t { v } else { all } } else { plain(t, ovOf(-1)) }
     if all.tree == null { all.made = made }
   }
@@ -1119,12 +1153,10 @@ function loopOf(w: Walk, node: i32, label: string, next: i32): Loop {
 // Runs `walk`, the walk of loop `node`. What is known of a variable that the loop writes does not
 // hold in it, and nothing that a turn shows holds after it.
 function turning(w: Walk, node: i32, walk: () => void) {
-  const from = forgetWritten(w, node)
+  const taken = forgetWritten(w, node)
   const mark = w.known.length
   walk()
-  if callsUnseen(w, from, node) {
-    unbuilt(w, node, "a declared operator in a loop below a test against null")
-  }
+  turned(w, node, taken)
   forget(w, mark)
 }
 
@@ -1377,7 +1409,8 @@ function unknownLoop(w: Walk, n: ForIn, node: i32) {
   afterLoop(w, l, was, true, unset)
 }
 
-// `for c, i in s`: each code point of string `s`, and how many came before it.
+// `for c, i in s`: each code point of string `s`, and how many came before it. One that is a single byte is
+// read as it is.
 function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const s = lasting(w, v.op)
   const was = w.live
@@ -1399,6 +1432,12 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const o = openBody(w.b)
   branch(w.b, l.out)
   stmt(w.b, sIf(go, [], closeBody(w.b, o), -1, true))
+  assign(w.b, c, unitAt(w, s, ovOf(at)))
+  const one = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(c), imm(I32, 128)] })
+  const short = openBody(w.b)
+  add(at, 1)
+  const then = closeBody(w.b, short)
+  const long = openBody(w.b)
   const got = local(w.b, I32)
   assign(w.b, got, codePointAt(w, s, ovOf(at)))
   const part = (op: PrimOp, by: i32) => let_(w.b, I32, { poOp: op, poArgs: [ovOf(got), imm(I32, by)] })
@@ -1408,6 +1447,7 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
     at,
     let_(w.b, I32, { poOp: "add", poArgs: [ovOf(at), part("shru", 24)] }),
   )
+  stmt(w.b, sIf(one, then, closeBody(w.b, long), -1, true))
   w.loops.push(l)
   const inner = openBody(w.b)
   scoped(w, () => {
@@ -1564,8 +1604,10 @@ export function walkInstance(run: Run, i: Instance) {
 
 function walkRounds(run: Run, i: Instance) {
   let rounds = 0
-  // Each round changes the type of a `let` or a literal, or raises the result.
-  while rounds < 20 + 4 * (i.raised.length + i.narrow.length + i.opens.length) {
+  // Each round changes the type of a `let` or a literal, raises the result, or learns what a loop writes.
+  while rounds
+    < 20
+      + 4 * (i.raised.length + i.narrow.length + i.opens.length + i.turns.length) {
     rounds += 1
     const w = newWalk(run, i)
     run.now = w
@@ -1608,7 +1650,9 @@ function walkRounds(run: Run, i: Instance) {
       i.wide = w.given.some((g) => g.value.wide >= 0)
       const back = w.given.map((g) => g.value)
       // A written result is of its own type, whatever numbers are in it.
-      i.gives = if i.bound < 0 { newIn(w, back) } else { -1 }
+      const made = if i.bound < 0 { newIn(w, back) } else { null }
+      i.gives = if made == null { -1 } else { made.ty }
+      i.exact = if made == null { -1 } else { literalsOf(w.ts, made) }
       i.hands = sameParameter(back)
     }
     ownBuffers(w.b.code)
@@ -1617,6 +1661,8 @@ function walkRounds(run: Run, i: Instance) {
     i.code.result = i.result
     i.puts = w.puts
     i.writes = w.writes
+    i.stores = w.stores
+    i.trusts = w.trusts
     i.faults = w.faults
     i.said = w.said
     i.calls = w.calls
@@ -1650,13 +1696,34 @@ function wraps(ts: Types, t: i32, had: i32): boolean {
   return membersOf(ts, t).some((m) => holdsType(ts, m, parts, []))
 }
 
-// The type of what each of `vs` is where all of them are new lists or records (`Made`), or -1. One that
+// The type of what each of `vs` is where all of them are new lists or records (`Made`), or null. One that
 // a variable of the module holds is not new to a caller.
-function newIn(w: Walk, vs: Value[]): i32 {
-  if vs.length == 0 { return -1 }
-  let all = vs[0].made
-  for v in vs { all = eitherMade(w.ts, all, v.made) }
-  return if all == null || all.held.length > 0 || isShared(w, all) { -1 } else { all.ty }
+function newIn(w: Walk, vs: Value[]): Made | null {
+  // A null beside them takes nothing from what they are.
+  const some_ = vs.filter((v) => v.ty != NULL)
+  if some_.length == 0 { return null }
+  let all: Made | null = null
+  for v, k in some_ {
+    if v.made == null || isShared(w, v.made) { return null }
+    const m = exactly(w, v.made)
+    // Only the caller holds an element that comes back without its list.
+    const one: Made = {
+      at: m.at,
+      ty: m.ty,
+      lists: [],
+      held: m.held,
+      parts: m.parts,
+      exact: m.exact,
+      empty: false,
+    }
+    all = if k == 0 { one } else { eitherMade(w.ts, all, one) }
+  }
+  return if all == null || all.held.some((h) => !(h.short ?? false)) { null } else { all }
+}
+
+// `Made.exact` of `m` as others are told of it, or -1: one with an empty list in it is for them to fill.
+function literalsOf(ts: Types, m: Made): i32 {
+  return if m.exact == null || hasPart(ts, m.exact, [NOTHING]) { -1 } else { m.exact }
 }
 
 // The parameter that each of `vs` is, or -1.
@@ -1664,7 +1731,7 @@ function sameParameter(vs: Value[]): i32 {
   let all = -1
   for v, i in vs {
     const r = v.read
-    const from = if r == null || r.writes > 0 { -1 } else { r.from }
+    const from = if r == null || r.writes > 0 { -1 } else { givenBy(r) }
     if from < 0 || i > 0 && from != all { return -1 }
     all = from
   }
@@ -1787,11 +1854,18 @@ function functionBody(w: Walk, i: Instance) {
   if w.live && w.doubt {
     w.live = false
   } else if w.live && w.i.open && w.i.bound < 0 {
-    fault(
-      w,
-      d.fnBody,
-      { q: "unbuilt", name: "a function that may end with no value" },
-    )
+    // The end of a body that gives a value elsewhere gives null.
+    const some_ = w.given.find((g) => g.value.ty != VOID)
+    const last = lastIn(d.fnBody)
+    if some_ != null && leavesValue(w, last) {
+      fault(w, last, { q: "tail", on: some_.value.ty, name: d.fnName })
+    } else if some_ != null && testsOnly(last) {
+      // Its author took the chain for whole (N3.4).
+      fault(w, d.fnBody, { q: "falls", name: d.fnName })
+    } else if w.given.length == 0 || some_ != null {
+      giveNow(w, nullValue(), d.fnBody, d.fnBody)
+      w.live = false
+    }
   } else if w.live && result != VOID && result != NEVER {
     const tail = tailOf(d.fnBody)
     if tail < 0 && !w.i.open && namesNull(w, d) {
