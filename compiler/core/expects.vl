@@ -1,0 +1,88 @@
+// What an editor offers of the type that a place expects: the literals it takes, and the fields of each
+// record it takes.
+
+import {
+  BoolLit,
+  FieldInit,
+  NumLit,
+  ObjLit,
+  StrLit,
+  nodeAt,
+  tokText,
+} from "../ast"
+import { nodeStartTok } from "../fmt_util"
+import { some } from "std:array"
+import { startsWith } from "std:str"
+import { Editor, callAt, declaredLike, dueAt, writtenField } from "./editor"
+import { kindOf, knownAs } from "./fits"
+import { showType, structure, writtenMembers } from "./shapes"
+import { BOOL, STR, Types } from "./table"
+import { isNum, mayBeNull } from "./values"
+
+// The rows of what is expected of the value or `match` whose own token is `tok`, or of argument `arg` of the
+// function named there. For each member of the type `s` and the text of a string literal, or `v` and any
+// other. For each record `r` and its name, then for each field `1` if it has to be there or `0`, its name,
+// its type and that type's rows. `x` and a field's name says that the record doesn't take its literal.
+export function expectedRows(q: Editor, tok: i32, arg: i32): string[][] {
+  const call = if arg < 0 { null } else { callAt(q, tok) }
+  const due = if arg < 0 { dueAt(q, tok) } else if call != null && arg < call.asks.length { { node: -1, ty: call.asks[arg].ty } } else { null }
+  if due == null || due.ty < 0 { return [] }
+  const ts = q.run.ts
+  const out = literals(ts, due.ty)
+  for w in writtenMembers(ts, due.ty) {
+    const m = declaredLike(q, tok, knownAs(ts, w))
+    const n = kindOf(ts, m)
+    if n.form != "record" { continue }
+    out.push(["r", showType(ts, m)])
+    // As the declaration has them, where there is one.
+    const fields: { name: string, k: i32, at: i32, ty: string }[] = []
+    for name, k in n.names {
+      const said = writtenField(q, m, name)
+      const at = if said == null { k } else { said.at }
+      const ty = if said == null { showType(ts, n.kids[k]) } else { said.ty }
+      fields.push({ name, k, at, ty })
+      for i in fields.length - 1 to 1 step -1 {
+        if fields[i - 1].at <= at { break }
+        fields[i] = fields[i - 1]
+        fields[i - 1] = { name, k, at, ty }
+      }
+    }
+    for f in fields {
+      out.push(
+        [if mayBeNull(ts, n.kids[f.k]) { "0" } else { "1" }, f.name, f.ty],
+      )
+      for row in literals(ts, n.kids[f.k]) { out.push(row) }
+    }
+    const lit = if due.node < 0 { null } else { nodeAt(due.node) }
+    for f in if lit is ObjLit { lit.objFields } else { [] } {
+      const init = nodeAt(f)
+      const k = if init is FieldInit { n.names.indexOf(init.fiName) } else { -1 }
+      if init is FieldInit && k >= 0 && !takes(ts, n.kids[k], init.fiValue) {
+        out.push(["x", init.fiName])
+      }
+    }
+  }
+  return out
+}
+
+function literals(ts: Types, t: i32): string[][] {
+  const others = writtenMembers(ts, t).filter(
+    (m) => kindOf(ts, m).form != "record",
+  )
+  return others.map((m) => {
+    const text = showType(ts, m)
+    return if startsWith(text, "\"") { ["s", text.slice(1, text.length - 1)] } else { ["v", text] }
+  })
+}
+
+// Whether a place of type `t` takes the value of `node`, as far as a literal tells.
+function takes(ts: Types, t: i32, node: i32): boolean {
+  const n = nodeAt(node)
+  const text = if n is StrLit { n.strText } else if n is NumLit { n.numText } else if n is BoolLit { tokText(nodeStartTok(node)) } else { "" }
+  if text == "" { return true }
+  return writtenMembers(ts, t).some((m) => {
+    const s = structure(ts, m)
+    return (if n is StrLit { s == STR } else if n is NumLit { isNum(s) } else { s == BOOL })
+      || showType(ts, m) == text
+  })
+}

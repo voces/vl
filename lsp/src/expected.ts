@@ -36,10 +36,19 @@ export const stringAt = (toks: readonly Token[], pos: Pos): Token | undefined =>
  * `text`, which does not parse, with what the place at `pos` lacks when it parses with that: a
  * value, a pattern's arm, or a condition's block. Everything before the cursor stays where it is.
  */
-export const filledAt = (text: string, pos: Pos, held: Token | undefined, parses: (s: string) => boolean): string => {
+export const filledAt = async (
+  text: string,
+  pos: Pos,
+  held: Token | undefined,
+  parses: (s: string) => boolean | Promise<boolean>,
+): Promise<string> => {
   const at = held?.to ?? lineStarts(text)[pos.line] + pos.character;
   const fills = held === undefined ? ['""', '"" => {}', '"" {}'] : [" => {}", " {}"];
-  return fills.map((f) => text.slice(0, at) + f + text.slice(at)).find(parses) ?? text;
+  for (const f of fills) {
+    const filled = text.slice(0, at) + f + text.slice(at);
+    if (await parses(filled)) return filled;
+  }
+  return text;
 };
 
 const OPENERS = ["{", "(", "["];
