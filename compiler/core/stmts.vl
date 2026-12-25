@@ -53,10 +53,11 @@ import {
 import { constAt, isRun, namedTree } from "./consts"
 import { Instance, tokOf } from "./record"
 import { BOOL, F64, I32, I64, NEVER, STR, Types, VOID, intText } from "./table"
-import { same, shapeOf } from "./shapes"
+import { membersOf, same, shapeOf } from "./shapes"
 import { deliver } from "./deliver"
 import { armType, assigned, condition, expr } from "./exprs"
 import { bindTypes, meetsResult } from "./generics"
+import { faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
 import {
   forget,
@@ -983,9 +984,23 @@ export function walkInstance(run: Run, i: Instance) {
       return
     }
     if i.decl < 0 { topLevel(w) } else { functionBody(w, i) }
+    const t = if i.open { resultOf(w) } else { -1 }
+    if i.open {
+      if t >= 0
+        && i.result >= 0
+        && run.ts.nodes[i.result].kids.length > 0
+        && !same(run.ts, t, i.result)
+        && wraps(run.ts, t, i.result) {
+        // Each round would wrap the result of the one before.
+        w.faults.push(
+          faultAt(i.decl, { q: "unbuilt", name: "a result that holds itself" }),
+        )
+        i.faults = w.faults
+        return
+      }
+    }
     if w.again { continue }
     if i.open {
-      const t = resultOf(w)
       if t >= 0 { meetsResult(w, i.decl, t) }
       if w.again { continue }
       if t >= 0 {
@@ -1007,6 +1022,25 @@ export function walkInstance(run: Run, i: Instance) {
     return
   }
   i.faults.push(unsettled(i))
+}
+
+// Whether a part of type `t`, at any depth, is one of `parts`.
+function holdsType(ts: Types, t: i32, parts: i32[], seen: i32[]): boolean {
+  if seen.includes(t) { return false }
+  seen.push(t)
+  for k in ts.nodes[t].kids {
+    if parts.includes(k) || k >= 0 && holdsType(ts, k, parts, seen) {
+      return true
+    }
+  }
+  return false
+}
+
+// Whether a member of `t` has `had`, or a member of it that has parts, among its own parts.
+function wraps(ts: Types, t: i32, had: i32): boolean {
+  const parts = membersOf(ts, had).filter((m) => ts.nodes[m].kids.length > 0)
+  parts.push(had)
+  return membersOf(ts, t).some((m) => holdsType(ts, m, parts, []))
 }
 
 // The type of what each of `vs` is where all of them are new lists or records (`Made`), or -1.
