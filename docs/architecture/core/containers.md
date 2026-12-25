@@ -76,7 +76,7 @@ and the next walk makes it so. A call whose result is new asks for another insta
 the type asked for.
 
 A variable that functions share is made at a wider type by a use of its own name
-(`compiler/core/record.vl:Cell.raised`). A new list or record that holds such a variable's value
+(`compiler/core/record.vl:Instance.raised`). A new list or record that holds such a variable's value
 lists it (`Made.held`), and is never made at a type which that value does not have.
 
 **Loops over strings.** `for c, i in s` gives each code point and its number

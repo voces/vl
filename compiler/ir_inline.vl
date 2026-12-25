@@ -56,6 +56,7 @@ import {
   irPushBodies,
   irRhsOpnds,
   irRhsWith,
+  irSpanMove,
   irVarNew,
 } from "./ir"
 
@@ -361,9 +362,10 @@ export function irInlineCalls(f: IrFn): i32 {
   // Whether the general rule may copy into each body: no value an arm yields, at any depth.
   const open: boolean[] = [true]
   const pos: i32[] = []
+  const moves: SpanMoves = { opens: Map(), closes: Map() }
   let k = 0
   while k < bodies.length {
-    n = n + inlineBody(f, bodies[k], open[k])
+    n = n + inlineBody(f, bodies[k], open[k], moves)
     for id in bodies[k] {
       irPushBodies(f, id, bodies, pos)
       while open.length < bodies.length {
@@ -372,6 +374,7 @@ export function irInlineCalls(f: IrFn): i32 {
     }
     k = k + 1
   }
+  respan(f, moves)
   return n
 }
 
@@ -423,8 +426,8 @@ function bodyOf(f: IrFn, b: i32[]): IlBody {
 }
 
 // Copies the leaf calls of body `b` of `f` in place; answers how many. `open`: the general rule
-// may copy here.
-function inlineBody(f: IrFn, b: i32[], open: boolean): i32 {
+// may copy here. `moves` takes what stands in place of each call.
+function inlineBody(f: IrFn, b: i32[], open: boolean, moves: SpanMoves): i32 {
   // The body is indexed at its first call of a leaf, and never when it holds none.
   let bd: IlBody | null = null
   let n = 0
@@ -452,13 +455,44 @@ function inlineBody(f: IrFn, b: i32[], open: boolean): i32 {
   let j = 0
   const before = bd.ibBefore
   while j <= b.length {
+    const at = out.length
     for id in before[j] ?? [] { out.push(id) }
-    if j < b.length && !(bd.ibGone[j] ?? false) { out.push(b[j]) }
+    const gone = bd.ibGone[j] ?? false
+    if j < b.length && !gone { out.push(b[j]) }
+    if j < b.length && (gone || out.length > at + 1) {
+      moves.opens[b[j]] = if out.length > at { out[at] } else { -1 }
+      if gone {
+        moves.closes[b[j]] = if out.length > 0 { out[out.length - 1] } else { -1 }
+      }
+    }
     j = j + 1
   }
   while b.length > 0 { b.pop() }
   for id in out { b.push(id) }
   return n
+}
+
+// Where the spans of a rewritten function open and close, by the call they opened or closed at: -1
+// for a call that left no statement.
+type SpanMoves = { opens: {[i32]: i32}, closes: {[i32]: i32} }
+
+// Moves the spans of `f` that open or close at a call onto what stands in its place.
+function respan(f: IrFn, m: SpanMoves) {
+  if m.opens.length == 0 { return }
+  for k in 0 until f.irSpanFirst.length {
+    const a = f.irSpanFirst[k]
+    const z = f.irSpanLast[k]
+    const first = m.opens[a] ?? a
+    const last = m.closes[z] ?? z
+    if first == a && last == z { continue }
+    const kept = first >= 0 && last >= 0
+    irSpanMove(
+      f,
+      k,
+      if kept { first } else { -1 },
+      if kept { last } else { -1 },
+    )
+  }
 }
 
 // Whether the callee claimed at slot `pos` may stand below a held value: its body is lets, sets of its
