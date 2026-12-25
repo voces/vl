@@ -17,7 +17,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs` | deliveries and `==` |
-| whether a write can undo what a test found | `compiler/core/nulls.vl:looksIn` | the facts of `is` and `match` |
+| whether a write can undo what a test found | `compiler/core/looked.vl:looksIn` | the facts of `is` and `match` |
 | the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
 
 ## How it works
@@ -54,7 +54,7 @@ place lacks is read at that type, or, where it may be several, by the fields tha
 (`types.vl:provedAs`), and a `readonly` one stays so. A tested record goes to a place of the type the test
 found where its own type takes no more in the fields both name; else it is only read there, since who holds it
 by its own type may write to it (`deliver.vl:agrees`). What a test found in its fields or elements ends at a call
-and at a write to a field of that name or to an element (`nulls.vl:looksIn`), whatever object the write went to. A field that the value's own type doesn't
+and at a write to a field of that name or to an element (`looked.vl:looksIn`), whatever object the write went to. A field that the value's own type doesn't
 name is one no write there is seen to reach, so a write that would put another type in such a field of any
 record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
 Where a record of one type fails a test by one field alone, that field is known to have none of what the test

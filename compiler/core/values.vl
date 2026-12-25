@@ -54,6 +54,7 @@ import {
   OpenBy,
   OpenType,
   SETTLED,
+  Store,
   Write,
   newInstance,
   tokOf,
@@ -81,7 +82,8 @@ import {
   sortOf,
   typeAt,
 } from "./table"
-import { deliver } from "./deliver"
+import { arrive, deliver } from "./deliver"
+import { looksOf } from "./looked"
 import { Listener, nameTokOf } from "./hear"
 import { nodeLastTok } from "../fmt_util"
 import { Made, leavesOut, madeAt } from "./made"
@@ -202,9 +204,14 @@ export type Fact = {
   ends: boolean,
   at: i32,
   wrote: boolean,
+  rests: Rests,
   // Whether `ty` is NEVER only by a standing fact: the part's whole type passes the test.
   byKnown: boolean,
 }
+
+// Whether a fact stands only as long as no function of the program writes, at another type, a field that its
+// test looked at: "may" from the next call of something unknown on.
+export type Rests = "free" | "may" | "rests"
 
 // The statement that joined strings `args`, the variables read in place among them, and which of them
 // are whole numbers, whose text it writes.
@@ -285,6 +292,9 @@ export type Walk = {
   puts: Puts,
   // What is written through slots.
   writes: Write[],
+  // As in `Instance`.
+  stores: Store[],
+  trusts: Map<i32, i32>,
   opens: Opens,
   // Whether the expression at hand is an argument, or a part of one that is written out.
   argument: boolean,
@@ -303,7 +313,7 @@ export type Walk = {
   // The value of `Builder.changes` that the count has taken in, as a write to "[at]".
   changed: i32,
   // The field names that this walk wrote, "()" for all that a call of something unknown may write.
-  wrote: string[],
+  wrote: Map<string, boolean>,
   // For each part that a test read, the count then and the type it read.
   testedAt: Map<i32, i32>,
   testedTy: Map<i32, i32>,
@@ -311,6 +321,8 @@ export type Walk = {
   raw: Map<i32, i32>,
   // The parts that a getter gave, as nodes.
   gotten: Map<i32, boolean>,
+  // The expression statements whose value nothing took.
+  valued: Set<i32>,
   // The count at each end that the language asks for, with the type of the parts it may reach, or -1 for
   // any type.
   parted: i32[][],
@@ -474,6 +486,8 @@ export function newWalk(run: Run, i: Instance): Walk {
     given: [],
     puts: newPuts(i.home.key),
     writes: [],
+    stores: [],
+    trusts: Map(),
     argument: false,
     asks: -1,
     full: [],
@@ -484,11 +498,12 @@ export function newWalk(run: Run, i: Instance): Walk {
     tick: 0,
     ended: Map(),
     changed: 0,
-    wrote: [],
+    wrote: Map(),
     testedAt: Map(),
     testedTy: Map(),
     raw: Map(),
     gotten: Map(),
+    valued: Set(),
     parted: [],
     lapsed: Map(),
     cellWrites: Map(),
@@ -628,15 +643,15 @@ function moreFields(w: Walk, types: i32[], node: i32) {
 // A write of a function through a written type, where other names of the list or record name its functions.
 export const BY_NAME = "a function written through its type where others know the functions by name"
 
+// What isn't built where a test's answer is lost sight of.
+export const PAST_TEST = "what a test showed of a part, past this code"
+
 export function fault(w: Walk, node: i32, asked: Asked) {
   const lost = asked.q != "unbuilt"
     && (w.lapsed.length > 0 || w.run.shown.length > 0)
     && lapsedIn(w, node, 1)
   w.faults.push(
-    faultAt(
-      node,
-      if lost { { q: "unbuilt", name: "what a test showed of a part, past this code" } } else { asked },
-    ),
+    faultAt(node, if lost { { q: "unbuilt", name: PAST_TEST } } else { asked }),
   )
 }
 
@@ -1220,7 +1235,7 @@ function deliveredNow(
     v,
     if isNum(unnamed(w.ts, inner)) { inner } else { to },
   )
-  const d = deliver(w.ts, from, to, false)
+  const d = arrive(w.ts, from, to)
   if d.how == "refused" {
     if isFunction(w.ts, from) && functionsIn(w.ts, to).length > 0 {
       unbuilt(w, node, "a variable that holds one of several functions")
@@ -1561,6 +1576,14 @@ export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
   }
 }
 
+// Logs that a value of type `ty` went to field `name` of a record, `NEVER` where that isn't told.
+export function logStore(w: Walk, name: string, ty: i32) {
+  const value = given(w.opens, ty)
+  if !w.stores.some((s) => s.name == name && s.value == value) {
+    w.stores.push({ name, value })
+  }
+}
+
 // Whether a value that is an `at` in its place is stored as a value of type `to` is.
 function isAt(ts: Types, at: i32, to: i32): boolean {
   if at == to || at == NULL || same(ts, at, to) { return true }
@@ -1581,6 +1604,7 @@ function isAt(ts: Types, at: i32, to: i32): boolean {
       held = held
         || same(ts, k, x)
         || same(ts, m, x)
+        || same(ts, m, ownOf(ts, x)) && looksOf(ts, x).length == 0
         || n.form == "held" && same(ts, slotType(ts, m), n.kids[0])
     }
     if !held { return false }
