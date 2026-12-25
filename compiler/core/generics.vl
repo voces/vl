@@ -27,9 +27,26 @@ import { kindOf, knownAs, widens } from "./fits"
 import { commonNumber, fieldOf } from "./joins"
 import { listNode, madeElement, readOf } from "./lists"
 import { isOpen, openAt } from "./opens"
-import { meaningsIn } from "./overloads"
-import { Answer, Holes, Instance, Signature, asideOf } from "./record"
-import { baseOf, membersOf, same, showType, structure, unionOf } from "./shapes"
+import { admits, broughtTo, meaningsIn } from "./overloads"
+import {
+  Answer,
+  Holes,
+  Instance,
+  Module,
+  Signature,
+  asideOf,
+  hasHole,
+  hasPart,
+} from "./record"
+import {
+  baseOf,
+  membersOf,
+  same,
+  shapeOf,
+  showType,
+  structure,
+  unionOf,
+} from "./shapes"
 import { NEVER, NULL, Types, UNKNOWN, VOID, pairKey, typeAt } from "./table"
 import {
   answerOf,
@@ -50,18 +67,6 @@ import {
   plain,
   unbuilt,
 } from "./values"
-
-// Whether `t` has one of the type parameters of `s` in it.
-export function hasHole(ts: Types, s: Signature, t: i32): boolean {
-  const h = s.holes
-  return h != null && hasPart(ts, t, h.types)
-}
-
-export function hasPart(ts: Types, t: i32, parts: i32[]): boolean {
-  return t >= 0
-    && (parts.includes(t)
-    || typeAt(ts, t).kids.some((k) => hasPart(ts, k, parts)))
-}
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
 // out. Its result is too, unless a type parameter in it is still open.
@@ -612,35 +617,36 @@ function methodIn(
   at: i32,
   node: i32,
 ): Lack | null {
-  let lacks: Lack | null = null
-  for a in meaningsIn(w, w.m, tsTextAt(at)) {
-    lacks = methodBy(w, own, decl, t, at, a.sig)
-    if lacks == null {
-      // The body looks the method up in its own module, which has to give the caller's.
-      if own.m.key != w.m.key
-        && (isOpen(w.opens, t) || !hasToo(w, own, decl, t, at, a)) {
-        unbuilt(w, node, "a method that a bound asks for")
-      }
-      return null
+  const a = foundIn(w, w.m, t, tsTextAt(at))
+  const lacks = methodBy(
+    w,
+    own,
+    decl,
+    t,
+    at,
+    if a == null { null } else { a.sig },
+  )
+  if lacks != null || a == null { return lacks }
+  // The body looks the method up from its own module, which has to give the caller's.
+  if own.m.key != w.m.key {
+    const b = if isOpen(w.opens, t) { null } else { foundIn(w, own.m, t, tsTextAt(at)) }
+    if b == null || b.home.key != a.home.key || b.name != a.name {
+      unbuilt(w, node, "a method that a bound asks for")
     }
   }
-  return lacks
+  return null
 }
 
-// Whether method `at` of a `t` is function `a` in the module of `own` as well.
-function hasToo(
-  w: Walk,
-  own: Walk,
-  decl: i32,
-  t: i32,
-  at: i32,
-  a: Answer,
-): boolean {
-  return meaningsIn(w, own.m, tsTextAt(at)).some(
-    (b) => b.home.key == a.home.key
-      && b.name == a.name
-      && methodBy(w, own, decl, t, at, b.sig) == null,
-  )
+// The function that a method call `name` on a `t` finds from module `m`: one in scope there, or else one
+// beside the type that `t` is named by (E11.6).
+function foundIn(w: Walk, m: Module, t: i32, name: string): Answer | null {
+  for all in [meaningsIn(w, m, name), broughtTo(w, m, t, name)] {
+    for a in all {
+      const s = a.sig
+      if s != null && s.self && admits(w, s, t) { return a }
+    }
+  }
+  return null
 }
 
 // The same for the function that `s` declares.
