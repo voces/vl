@@ -5,7 +5,7 @@
 **Status:** partial. `compiler/core/` decides types and storage, and [its walk](walk.md) reads them
 for programs of numbers, strings, functions, and [lists and records](containers.md). Only the tooling compiler
 (`compiler/entry_tooling.vl`, through `compiler/core_build.vl`) holds it, and a check or a compile uses it only
-when `VL_CORE=new` asks for it.
+when `VL_CORE=new` asks for it. It answers [what the editor asks](editor.md) too.
 
 **Invariant.** What a type is, what fits where and what a join gives are functions of the types
 alone; only the table closed after the last module says how a slot is stored. A module's answers
@@ -32,6 +32,8 @@ don't change when another module does.
 | `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
 | `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation`, `compiler/core/annotations.vl:typeOfResult` |
 | `names.vl` | which declaration a name means, and what is wrong with a name | `compiler/core/names.vl:namesOf`, `compiler/core/name_words.vl:nameWords` |
+| `syntax.vl` | what is wrong with a number or an `extern` whatever its type | `compiler/core/syntax.vl:wrongNumbers`, `compiler/core/syntax.vl:wrongExterns` |
+| `words.vl`, `place_words.vl` | the sentence of a fault, from its facts and from the text around it | `compiler/core/words.vl:words`, `compiler/core/place_words.vl:wordsAt` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 
 One function answers each question. A caller that combines two of them to decide a third is asking

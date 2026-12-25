@@ -4,7 +4,7 @@
 import { wrapStdReader } from "../../lsp/src/editorText.ts";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createWasmChecker, type Exports, REQUIRED_EXPORTS, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
+import { CORE_EXPORTS, createWasmChecker, type Exports, REQUIRED_EXPORTS, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
 import * as lsp from "../../playground/src/lspAdapter.ts";
 import { runProgram } from "../../playground/src/playground.ts";
@@ -226,8 +226,8 @@ test("lsp-abi: REQUIRED_EXPORTS names every export the checker calls", () => {
   // `rowText` and `textQuery` build their export names from a column's.
   for (const [, name] of src.matchAll(/\browText\(exp, "(\w+)"/g)) called.add(`${name}Len`);
   for (const [, name] of src.matchAll(/\btextQuery\("(\w+)"/g)) called.add(`${name}At`).add(`${name}CharAt`);
-  const missing = [...called].filter((n) => n !== "hostAbi" && !REQUIRED_EXPORTS.includes(n));
-  assertEq(missing, [], "add to REQUIRED_EXPORTS");
+  const missing = [...called].filter((n) => n !== "hostAbi" && !REQUIRED_EXPORTS.includes(n) && !CORE_EXPORTS.includes(n));
+  assertEq(missing, [], "add to REQUIRED_EXPORTS, or to CORE_EXPORTS");
 });
 
 // ── a compiler that stops ───────────────────────────────────────────────────

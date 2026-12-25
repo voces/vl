@@ -15,6 +15,7 @@ import {
   cexMul,
   cexNeg,
   cexNot,
+  cexNotConst,
   cexOfLexeme,
   cexOk,
   cexPatFits,
@@ -230,6 +231,8 @@ export function namedTree(t: Tree): Tree {
 export type ConstWhy = "none"
   | "float" // a float where an integer is wanted
   | "range" // past the integer type
+  | "pattern" // the same, of a literal that spells the bits
+  | "literal" // a whole literal past every integer type
   | "inexact" // a whole number that the float type does not hold
   | "zero" // an integer division by zero
   | "count" // a shift count past the width
@@ -387,12 +390,16 @@ export function constAt(t: Tree, ty: i32): ConstAt {
   if bad.amiss != "none" { return bad }
   if whole {
     if t.float { return wrong("float", spelled(t)) }
-    if t.bits && t.wide && ty == I32 { return wrong("range", signed(exact(t))) }
+    if t.bits && t.wide && ty == I32 {
+      return if t.op == "" { wrong("pattern", t.text) } else { wrong("range", signed(exact(t))) }
+    }
     const wraps = if t.bits { width } else { 0 }
     const v = valueOf(t, wraps, if t.long { 64 } else { width })
     // The divisor of a radix tree may be zero only once it wraps.
     if !cexOk(v) { return wrong("zero", zeroDivision(t, wraps)) }
-    if !cexFitsSigned(v, width) { return wrong("range", signed(v)) }
+    if !cexFitsSigned(v, width) {
+      return if t.op == "" && !cexFitsSigned(v, 64) { wrong("literal", t.text) } else { wrong("range", signed(v)) }
+    }
     if t.long && ty == I32 { return wrong("count", longCount(t)) }
     if wraps != 0 && overflowsAt(t, wraps) { return IN_CODE }
     return known(wholeBits(v))
@@ -528,6 +535,19 @@ export function spelled(t: Tree): string {
   if t.op == "" { return t.text }
   const v = exact(t)
   return if cexOk(v) { signed(v) } else { t.text }
+}
+
+// What an editor shows of constant `t`, one on a line: its kind (`int`, `float` or `pattern`), its value, a
+// radix literal's as it is written, and the number that a radix literal spells. "" where it has no exact
+// value, or one that rests on the width it is read at.
+export function toldOf(t: Tree): string {
+  const v = if isRun(t) { cexNotConst() } else { exact(t) }
+  if !cexOk(v) { return "" }
+  if v.cxFloat { return "float\n" + signed(v) + "\n" }
+  if !t.bits { return "int\n" + signed(v) + "\n" }
+  const l = if t.op == "neg" { t.kids[0] } else { t }
+  const sign = if t.op == "neg" { "-" } else { "" }
+  return if l.op == "" { "pattern\n" + sign + l.text + "\n" + signed(v) } else { "" }
 }
 
 // A whole number that 64 bits hold, limb by limb.

@@ -16,6 +16,7 @@ import {
 } from "../ast"
 import { Opnd, sIf } from "../ir"
 import { assign, closeBody, imm, joinVar, let_, openBody, stmt } from "./code"
+import { FindingQ } from "./asked"
 import { join, split } from "./joins"
 import { BOOL, NEVER, NULL, UNKNOWN, VOID } from "./table"
 import {
@@ -26,6 +27,7 @@ import {
   bare,
   bindingOf,
   fault,
+  finds,
   goneBy,
   heldAs,
   isGone,
@@ -109,7 +111,7 @@ export function orNull(
   const v = take()
   if v.ty == UNKNOWN {
     w.b.at = outer
-    return goneBy([v.ty])
+    return goneBy([UNKNOWN])
   }
   if v.ty == NEVER || v.ty == VOID {
     w.b.at = outer
@@ -132,13 +134,41 @@ export function knownOf(w: Walk, b: Binding): i32 { return knownAt(w, b, "") }
 
 // What part `path` of variable `b` is known to be here, or -1.
 export function knownAt(w: Walk, b: Binding, path: string): i32 {
+  const f = factOf(w, b, path)
+  return if f == null { -1 } else { f.ty }
+}
+
+function factOf(w: Walk, b: Binding, path: string): Fact | null {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
     if f.slot == b.slot && f.path == path {
-      return if f.writes == writesNow(w, b) && stands(w, f) { f.ty } else { -1 }
+      return if f.writes == writesNow(w, b) && stands(w, f) { f } else { null }
     }
   }
-  return -1
+  return null
+}
+
+// Notes whether finding `q` about operand `of`, of type `ty`, holds at `node`. `name` is the operator.
+export function findsNull(
+  w: Walk,
+  node: i32,
+  holds: boolean,
+  q: FindingQ,
+  ty: i32,
+  of: i32,
+  name: string,
+  nul: i32 = -1,
+) {
+  const p = spotOf(w, of)
+  const f = if p == null { null } else { factOf(w, p.b, p.path) }
+  // A test of what a write just put there is a check that readers keep.
+  const kept = q == "dead-null-test" && f != null && f.wrote
+  finds(
+    w,
+    node,
+    holds && !kept,
+    { q, on: ty, of, name, narrowed: f != null, nul },
+  )
 }
 
 // Whether no call and no write to a field on its way came after fact `f`.
@@ -249,18 +279,18 @@ export function knowBoth(w: Walk, a: Fact[], b: Fact[]) {
     for g in b {
       if g.slot != f.slot || g.path != f.path { continue }
       const ty = if f.ty == g.ty { f.ty } else { join(w.ts, [f.ty, g.ty]) }
-      knowNow(w, again(w, f, ty))
+      knowNow(w, again(w, f, ty, f.wrote || g.wrote))
     }
   }
 }
 
 // Has `facts`, each true of its variable as it is now, hold from here.
 export function knowAll(w: Walk, facts: Fact[]) {
-  for f in facts { knowNow(w, again(w, f, f.ty)) }
+  for f in facts { knowNow(w, again(w, f, f.ty, f.wrote)) }
 }
 
 // Fact `f` at type `ty`, true of its part as it is now.
-function again(w: Walk, f: Fact, ty: i32): Fact {
+function again(w: Walk, f: Fact, ty: i32, wrote: boolean): Fact {
   return {
     slot: f.slot,
     ty,
@@ -269,6 +299,7 @@ function again(w: Walk, f: Fact, ty: i32): Fact {
     steps: f.steps,
     ends: f.ends,
     at: w.tick,
+    wrote,
   }
 }
 
@@ -305,6 +336,7 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       steps: [],
       ends: shared(b),
       at: w.tick,
+      wrote: true,
     },
   )
 }
@@ -357,6 +389,7 @@ function showNull(w: Walk, node: i32, none: boolean, out: Fact[]) {
     steps: p.steps,
     ends: p.path != "" || shared(b),
     at,
+    wrote: false,
   }
   if stands(w, f) { out.push(f) }
 }
