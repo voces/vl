@@ -69,6 +69,7 @@ import {
   VOID,
   intText,
   isContainer,
+  pairKey,
   typeAt,
 } from "./table"
 import { deliver } from "./deliver"
@@ -86,6 +87,7 @@ import {
   kindOf,
   knownAs,
   ownOf,
+  readAt,
 } from "./fits"
 import { Opens, given, isOpen, meetOpens } from "./opens"
 import {
@@ -536,6 +538,9 @@ function moreFields(w: Walk, types: i32[], node: i32) {
     { q: "unbuilt", name: "a value with more fields than its place says" },
   )
 }
+
+// A write of a function through a written type, where other names of the list or record name its functions.
+export const BY_NAME = "a function written through its type where others know the functions by name"
 
 export function fault(w: Walk, node: i32, asked: Asked) {
   const lost = asked.q != "unbuilt"
@@ -1096,7 +1101,7 @@ function deliveredNow(
         moreFields(w, [v.ty, to], node)
         return v.op
       }
-      putInto(w.ts, w.puts, v.ty, slotType(w.ts, to), node)
+      puts(w, v.ty, slotType(w.ts, to), node)
     }
     return into(w, v, from, if slot { heldAt(w.ts, to) } else { to }, node)
   }
@@ -1112,7 +1117,7 @@ function deliveredNow(
   if !slot && !isAt(w.ts, d.at, to) {
     const n = typeAt(w.ts, to)
     if n.form == "held" && !otherOrNull(w, v.ty, to) {
-      putInto(w.ts, w.puts, v.ty, n.kids[0], node)
+      puts(w, v.ty, n.kids[0], node)
       return heldAs(w, v.op, v.ty, to)
     }
     if n.form == "held" {
@@ -1127,7 +1132,7 @@ function deliveredNow(
       moreFields(w, [v.ty, to], node)
       return v.op
     }
-    putInto(w.ts, w.puts, v.ty, slotType(w.ts, to), node)
+    puts(w, v.ty, slotType(w.ts, to), node)
   }
   if mayBeNull(w.ts, v.ty) && nullable && !same(w.ts, v.ty, to) {
     const some_ = split(w.ts, to, NULL).no
@@ -1181,14 +1186,35 @@ function memberFor(ts: Types, m: i32, to: i32): i32 {
   return at ?? deliver(ts, m, to, false).at
 }
 
-// Has each function that a `from` may be stand at the member of `to` that it goes to. False after a fault.
+// Has each function that a `from` may be, or holds at any depth, stand at the type that `to` has for it. False after a
+// fault.
 function functionsGo(w: Walk, from: i32, to: i32, node: i32): boolean {
+  return functionsInside(w, from, to, node, Map())
+}
+
+function functionsInside(
+  w: Walk,
+  from: i32,
+  to: i32,
+  node: i32,
+  seen: {[i64]: boolean},
+): boolean {
+  const key = pairKey(from, to)
+  if seen.has(key) { return true }
+  seen[key] = true
   // One value keeps the function that is known beside its type.
   for m in if isSeveral(w.ts, from) { membersOf(w.ts, from) } else { [from] } {
     if !holdsFunc(w.ts, m) { continue }
     const at = memberFor(w.ts, m, to)
-    if same(w.ts, ownOf(w.ts, m), at) { continue }
-    if kindOf(w.ts, at).form != "func" {
+    const own = ownOf(w.ts, m)
+    if same(w.ts, own, at) { continue }
+    if kindOf(w.ts, at).form == "func" {
+      w.run.stood(w, m, at, node, false)
+      continue
+    }
+    const a = kindOf(w.ts, own)
+    const b = kindOf(w.ts, readAt(w.ts, at)[0])
+    if a.form != b.form || !["list", "map", "record"].includes(a.form) {
       unbuilt(
         w,
         node,
@@ -1196,7 +1222,13 @@ function functionsGo(w: Walk, from: i32, to: i32, node: i32): boolean {
       )
       return false
     }
-    w.run.stood(w, m, at, node, false)
+    for k, i in b.kids {
+      const j = if a.form == "record" { a.names.indexOf(b.names[i]) } else { i }
+      if j >= 0
+        && !functionsInside(w, given(w.opens, a.kids[j]), k, node, seen) {
+        return false
+      }
+    }
   }
   return true
 }
@@ -1322,6 +1354,11 @@ export function heldAs(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   return ovOf(out)
 }
 
+// Logs that a value of type `value` goes into a slot written at `slot`. An open part goes there as what uses gave it.
+export function puts(w: Walk, value: i32, slot: i32, node: i32) {
+  putInto(w.ts, w.puts, given(w.opens, value), given(w.opens, slot), node)
+}
+
 // Logs that `v` is written to part `name` of a value of type `to`, "" for an element. Where the value
 // is known to be of its own type, no slot has another to break.
 export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
@@ -1333,7 +1370,9 @@ export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
     }
   }
   for m in membersOf(w.ts, ownOf(w.ts, to)) {
-    w.writes.push({ to: m, name, value: v.ty, node })
+    w.writes.push(
+      { to: given(w.opens, m), name, value: given(w.opens, v.ty), node },
+    )
   }
 }
 
