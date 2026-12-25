@@ -61,7 +61,9 @@ table slot, called with `RCallRef`; the slot is an `RRel` with `rlSlot`.
 whose digits are written in place by `std:fmt`'s `toStringI64Into`, which the producer includes
 (`umIntText`). A float in a template is a string part the producer makes by calling `toString`. An
 append is a `site` operation, which says how the string grows (`StrGrow`). Each place has a name of
-its own; two that share one share a buffer and copy more often. A loop over a string takes a
+its own; two that share one share a buffer and copy more often. Where the producer knows that nothing else
+goes on in the string's buffer (`StrGrow` 3; `compiler/core/code.vl:ownBuffers`), the append asks
+only for room. A loop over a string takes a
 slice of the whole string before it: the slice is held as three locals, and no object is made.
 
 **Lists of small integers.** A `u8[]`, `i8[]`, `i16[]` or `u16[]` is on the runtime's own types
