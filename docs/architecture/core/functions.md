@@ -23,7 +23,7 @@ un-annotated parameter call what they are given.
 its type, a union of known functions ([T9.14](../../spec/functions.md#t9-14)). A write adds to the set
 (`exprs.vl:store`), and the next round walks each call at the whole set, so a call counts the writes after
 it. The call (`sets.vl:callOneOf`) branches on the number and runs each function at the types of its own
-arguments, and gives what the results have in common. A set at a written type stands there function by
+arguments, and gives each result at its own type (`exprs.vl:choose`). A set at a written type stands there function by
 function. A `let` that begins with a generic function which the program names there takes only generic ones
 (`Binding.generic`, [T9.3](../../spec/functions.md#t9-3)).
 
@@ -92,7 +92,6 @@ that hands one over names both, and changes with neither the numbers nor the oth
 Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which other names know by its own functions.
-- A call of one of several functions whose results have no type in common but a union.
 - A variable that functions inside another share and that begins with no value, unless its type is a
   number type or `boolean`.
 - A function inside another with a default, or with a bound on a type parameter of its own, and one that
