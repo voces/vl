@@ -41,8 +41,10 @@ import {
   assign,
   branch,
   closeBody,
+  closeLoop,
   giveValue,
   imm,
+  leaveUnless,
   let_,
   local,
   mayResize,
@@ -50,6 +52,7 @@ import {
   openBody,
   param,
   pushOnly,
+  stepOn,
   stmt,
 } from "./code"
 import { constAt, isRun, namedTree } from "./consts"
@@ -578,6 +581,15 @@ function afterLoop(
   w.unset = u
 }
 
+// Runs a turn's own code `body`, whose end each `continue` to `l` goes to.
+function runTurn(w: Walk, l: Loop, body: i32[]) {
+  if l.nexts > 0 {
+    stmt(w.b, { bkLabel: l.next, bkBody: body, bkOut: -1 })
+  } else {
+    for s in body { w.b.at.push(s) }
+  }
+}
+
 function isTrue(node: i32): boolean {
   const n = nodeAt(node)
   return n is BoolLit && n.boolVal == 1
@@ -595,9 +607,7 @@ function whileLoop(w: Walk, n: WhileStmt) {
   const forever = isTrue(n.whileCond)
   if !forever {
     const c = condition(w, n.whileCond, "while")
-    const o = openBody(w.b)
-    branch(w.b, l.out)
-    stmt(w.b, sIf(c, [], closeBody(w.b, o), -1, true))
+    leaveUnless(w.b, c, l.out)
   }
   const unset = w.unset
   w.loops.push(l)
@@ -619,11 +629,7 @@ function whileLoop(w: Walk, n: WhileStmt) {
     return
   }
   if w.live { branch(w.b, l.next) }
-  const turn = closeBody(w.b, outer)
-  const o2 = openBody(w.b)
-  stmt(w.b, { lpLabel: l.next, lpBody: turn })
-  const run = closeBody(w.b, o2)
-  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
+  closeLoop(w.b, outer, l.next, l.out)
   afterLoop(w, l, was, !forever, unset)
 }
 
@@ -683,9 +689,7 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
   const again = newLabel(w.b)
   const outer = openBody(w.b)
   const go = goesOn(w, ovOf(v), to, by, n.frExcl)
-  const o = openBody(w.b)
-  branch(w.b, l.out)
-  stmt(w.b, sIf(go, [], closeBody(w.b, o), -1, true))
+  leaveUnless(w.b, go, l.out)
   const unset = w.unset
   w.loops.push(l)
   const inner = openBody(w.b)
@@ -697,22 +701,13 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
   })
   const body = closeBody(w.b, inner)
   w.loops.pop()
-  if l.nexts > 0 {
-    stmt(w.b, { bkLabel: l.next, bkBody: body, bkOut: -1 })
-  } else {
-    for x in body { w.b.at.push(x) }
-  }
+  runTurn(w, l, body)
   if w.live || l.nexts > 0 {
     leaveBeforeWrap(w, ovOf(v), to, by, n.frExcl, each.writes > 0, l.out)
-    const t = let_(w.b, I32, { poOp: "add", poArgs: [ovOf(v), by] })
-    assign(w.b, v, t)
+    stepOn(w.b, v, by)
     branch(w.b, again)
   }
-  const turn = closeBody(w.b, outer)
-  const o2 = openBody(w.b)
-  stmt(w.b, { lpLabel: again, lpBody: turn })
-  const run = closeBody(w.b, o2)
-  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
+  closeLoop(w.b, outer, again, l.out)
   afterLoop(w, l, was, true, unset)
 }
 
@@ -773,27 +768,13 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
   const o = openBody(w.b)
   const end = if moves { lengthOf(w, list) } else { ovOf(most) }
   const go = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(k), end] })
-  const o2 = openBody(w.b)
-  branch(w.b, l.out)
-  stmt(w.b, sIf(go, [], closeBody(w.b, o2), -1, true))
-  if l.nexts > 0 {
-    stmt(w.b, { bkLabel: l.next, bkBody: body, bkOut: -1 })
-  } else {
-    for s in body { w.b.at.push(s) }
-  }
+  leaveUnless(w.b, go, l.out)
+  runTurn(w, l, body)
   if w.live || l.nexts > 0 {
-    assign(
-      w.b,
-      k,
-      let_(w.b, I32, { poOp: "add", poArgs: [ovOf(k), imm(I32, 1)] }),
-    )
+    stepOn(w.b, k, imm(I32, 1))
     branch(w.b, again)
   }
-  const turn = closeBody(w.b, o)
-  const o3 = openBody(w.b)
-  stmt(w.b, { lpLabel: again, lpBody: turn })
-  const run = closeBody(w.b, o3)
-  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
+  closeLoop(w.b, o, again, l.out)
   afterLoop(w, l, was, true, unset)
 }
 
@@ -829,7 +810,6 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const again = newLabel(w.b)
   const unset = w.unset
   w.loops.push(l)
-  const next = (k: i32) => assign(w.b, k, let_(w.b, I32, { poOp: "add", poArgs: [ovOf(k), imm(I32, 1)] }))
   const outer = openBody(w.b)
   scoped(w, () => {
     const bound = (name: string, e: Value) => {
@@ -842,7 +822,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
     bound(n.fiVar, keyAt(w, v.ty, m, ovOf(at)))
     if turns >= 0 {
       bound(n.fiVar2, plain(I32, ovOf(turns)))
-      next(turns)
+      stepOn(w.b, turns, imm(I32, 1))
     } else if n.fiVar2 != "" {
       const entry = local(w.b, I32)
       assign(
@@ -867,17 +847,11 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
       poArgs: [ovOf(at), walked(w, I32, WALK_COUNT, m, [])],
     },
   )
-  const o2 = openBody(w.b)
-  branch(w.b, l.out)
-  stmt(w.b, sIf(go, [], closeBody(w.b, o2), -1, true))
+  leaveUnless(w.b, go, l.out)
   const live = walked(w, BOOL, WALK_LIVE, m, [ovOf(at)])
   const visit = openBody(w.b)
   assign(w.b, mark, walked(w, I64, WALK_MARK, m, [ovOf(at)]))
-  if l.nexts > 0 {
-    stmt(w.b, { bkLabel: l.next, bkBody: body, bkOut: -1 })
-  } else {
-    for s in body { w.b.at.push(s) }
-  }
+  runTurn(w, l, body)
   if w.live || l.nexts > 0 {
     const moved = walked(w, BOOL, WALK_MOVED, m, [ovOf(at), ovOf(mark)])
     const find = openBody(w.b)
@@ -885,13 +859,9 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
     stmt(w.b, sIf(moved, closeBody(w.b, find), [], -1, false))
   }
   stmt(w.b, sIf(live, closeBody(w.b, visit), [], -1, false))
-  next(at)
+  stepOn(w.b, at, imm(I32, 1))
   branch(w.b, again)
-  const turn = closeBody(w.b, o)
-  const o3 = openBody(w.b)
-  stmt(w.b, { lpLabel: again, lpBody: turn })
-  const run = closeBody(w.b, o3)
-  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
+  closeLoop(w.b, o, again, l.out)
   afterLoop(w, l, was, true, unset)
 }
 
