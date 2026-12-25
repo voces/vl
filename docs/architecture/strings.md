@@ -22,8 +22,8 @@ byte-indexed; code points come from iteration, as the strings design fixes.
 **Split views.** A view nobody holds as a value is not built. `irStrViewSplit` marks a string
 local defined once by a `.slice`, every use after that definition, at least one of them a read the
 view's fields answer: an index read, a code unit read, `.length`, a slice of it, a compare's
-first operand, an accumulator part, a bounds fact. Its slice writes the
-backing, start and len into three locals (`strViewSlots`) instead of a header. Every such read
+first operand, an accumulator part, a part of a unit's join (`strJoinsViews`), a bounds fact. Its
+slice writes the backing, start and len into three locals (`strViewSlots`) instead of a header. Every such read
 goes through the one view reader, `irLViewOf`, which answers a split local's locals, or writes a
 slice temp read once by that consumer into fresh locals, and answers nothing for any other
 operand, which the consumer then reads as a header ref. Any other read takes the view as a value:

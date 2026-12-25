@@ -7,9 +7,19 @@ import { given, givenSoFar, isOpen } from "./opens"
 import { deliver } from "./deliver"
 import { BinExpr, Ident, Index, nodeAt } from "../ast"
 import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
-import { assign, end, imm, let_, local, mayResize, stageAt, stmt } from "./code"
-import { bump } from "./nulls"
-import { Tree, aloneType, constAt, isRun } from "./consts"
+import {
+  assign,
+  end,
+  imm,
+  joinVar,
+  let_,
+  local,
+  mayResize,
+  stageAt,
+  stmt,
+} from "./code"
+import { Tree, aloneType, constAt, isRun, withParts } from "./consts"
+import { bump, bumpElement } from "./nulls"
 import { elementOf, keyOf } from "./joins"
 import { areOneEach, isGeneric } from "./known_funcs"
 import { putInto } from "./storage"
@@ -33,6 +43,7 @@ import {
   widens,
 } from "./fits"
 import {
+  BOOL,
   I16,
   I32,
   I8,
@@ -59,6 +70,7 @@ import {
   goneBy,
   held,
   inVariable,
+  isApart,
   isGone,
   isNum,
   isShared,
@@ -350,7 +362,7 @@ export function inOrder(
 // read into a value first.
 export function isNamed(v: Value): boolean {
   const b = v.read
-  return b != null && b.cell == ""
+  return b != null && !isApart(b)
 }
 
 // `v` in a variable that any number of statements may read. An operand that is no variable of the
@@ -360,8 +372,17 @@ export function named(w: Walk, v: Value): Value {
   return plain(v.ty, stageAt(w.b, v.ty, v.op, w.b.at.length))
 }
 
-// `v`, the value of `node`, for an assignment to a place that reads as a `t`: where the assignment's value is `used` and is
-// another type, it is kept beside what the place stores.
+// `t` with each operand it reads in a variable, since a choice that `t` goes into repeats it.
+export function repeatable(w: Walk, t: Tree): Tree {
+  if !isRun(t) { return t }
+  const read = t.op == "pick" || t.op == "count"
+  const at = if read { ovOf(joinVar(w.b, if t.op == "pick" { BOOL } else { t.atTy })) } else { t.at }
+  if at is OVar && read { assign(w.b, at.ov, t.at) }
+  return withParts(t, at, t.kids.map((k) => repeatable(w, k)))
+}
+
+// `v`, the value of `node`, for an assignment to a place that reads as a `t`: where the assignment's value is
+// `used` and is another type, it is kept beside what the place stores.
 export function rightSide(
   w: Walk,
   v: Value,
@@ -369,6 +390,7 @@ export function rightSide(
   node: i32,
   used: boolean,
 ): Value {
+  if used && v.tree != null { return constant(repeatable(w, v.tree)) }
   if !used || !isBeside(w, v, t, node) { return v }
   if holdsFunc(w.ts, v.ty) && !areOneEach(w, v.ty) {
     return unbuilt(w, node, "the value of an assignment of this function")
@@ -643,7 +665,7 @@ export function writeElement(
   // A call or a push in `e` may move the elements, so it has to be over before the store finds them.
   const x = writtenPart(w, o, t, slot, own, used, mayResize(w.b, from), node)
   const os = operandsOf(w, p)
-  bump(w, "[]")
+  bumpElement(w, t)
   w.b.node = node
   stmt(w.b, { bcV: os[0], bcIx: os[1] })
   stmt(w.b, { lsV: os[0], lsIx: os[1], lsSrc: x, lsProven: false })

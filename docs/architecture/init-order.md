@@ -109,7 +109,8 @@ local from before a later write, or a function value kept from an earlier run of
 
 1. **The touch set (built).** The columns `touchRd` and
    `touchWr` of `compiler/check_effect_rows.vl`, filled by the effect walk with the edges above;
-   `VL_TOUCH_SET=1` dumps them.
+   `VL_TOUCH_SET=1 vl check --codegen` dumps them; `vl build` and `vl run` drop them when emission
+   begins (`compiler/check_pins.vl:checkedDrop`).
 2. **The check (partial).** Run points come from the one site table: the listener
    (`siteRunSet`) records each name and site→declaration reference top-level code makes; a member
    call, which the binder records before the walk, is recorded again from its record

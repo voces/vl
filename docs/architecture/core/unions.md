@@ -38,8 +38,9 @@ member (`boxes.vl:tagsAt`), and a list read through a `readonly` view has the nu
 does not. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the
 box's number, the slot's layout, a literal, a field, or each element of a list. `is` on a record that fits
 several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). A test that no value of the declared
-type passes is refused, also where a slot holds a record with more fields than its type says; where the
-type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
+type passes is false, with a warning ([findings](findings.md)). It is refused where that rests on how a wider
+place stores a number, a record or a map, and where the tested record has a field that no member declares.
+Where the type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
 
 **`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so
 the last arm of a full `match` has no test. A pattern that is a name is a type or a constant.

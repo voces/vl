@@ -21,6 +21,7 @@ import { OVar, Opnd, ovOf } from "../ir"
 import { assign, imm, let_, local } from "./code"
 import { namesOne } from "./annotations"
 import { literalTree, opTree } from "./consts"
+import { answersEqual, findsApart } from "./dead_tests"
 import { deliver } from "./deliver"
 import { kindOf, knownAs } from "./fits"
 import { split } from "./joins"
@@ -38,7 +39,15 @@ import {
 } from "./shapes"
 import { slotType } from "./types"
 import { literalText } from "./strings"
-import { BOOL, NEVER, NULL, Types, typeAt as typeNode } from "./table"
+import {
+  BOOL,
+  NEVER,
+  NULL,
+  Sort,
+  Split,
+  Types,
+  typeAt as typeNode,
+} from "./table"
 import { answerOf, typeAt, valueOf, variableAt } from "./tops"
 import {
   eachWay,
@@ -172,21 +181,57 @@ function differByFunctions(ts: Types, a: i32, b: i32, open: i32[]): boolean {
 }
 
 // Whether `node`, a value of type `t`, may be tested for an `x`. One whose type the caller gave may have been any.
+// A test that no value passes is false where the kinds of the values alone say so. Where that rests on what the
+// core makes of a number, a record or a map in a wider place, it is refused.
 export function mayBe(w: Walk, node: i32, t: i32, x: i32): boolean {
   const d = declaredAt(w, node)
   return d == UNSAID
     || mayPass(w.ts, if d < 0 { t } else { unionOf(w.ts, [d, t]) }, x)
+    || areApart(w.ts, if d < 0 { t } else { unionOf(w.ts, [d, t]) }, x)
+}
+
+// Whether the kinds of values that `t` and `x` have alone say that none is both.
+function areApart(ts: Types, t: i32, x: i32): boolean {
+  const ms = membersOf(ts, t).filter((m) => m != NULL)
+  const kinds = (of: i32) => literalBase(ts, structure(ts, knownAs(ts, of)))
+  return ms.every(
+    (m) => membersOf(ts, x).every(
+      (q) => areKindsApart(ts, kinds(m), kinds(q), ms.length > 1),
+    ),
+  )
+}
+
+// Whether no value is an `a` and a `b`, which are no names. A number in a union of several may be of
+// another width than its member says.
+function areKindsApart(ts: Types, a: i32, b: i32, among: boolean): boolean {
+  if isNum(a) && isNum(b) { return a != b && !among }
+  const f = valuesOf(typeNode(ts, a).form)
+  const g = valuesOf(typeNode(ts, b).form)
+  if f == "" || g == "" { return false }
+  return if f == "prim" || g == "prim" { a != b } else { f != g }
+}
+
+// The kind of value that types of `form` have, or "" for one that the form alone doesn't say.
+function valuesOf(form: Sort): string {
+  return match form {
+    "prim" | "strLit" | "intLit" | "boolLit" | "numeral" => "prim"
+    // Text read as JSON is a map where a record may be asked for.
+    "record" | "map" => "record"
+    "list" | "set" => form
+    "func" | "known" => "func"
+    "new" | "union" | "alias" | "knot" | "seen" | "proved" | "held" => ""
+  }
 }
 
 // Whether a value of type `t` may be an `x` by what its place says: a slot may hold more than that, as a
 // record with more fields, and no test can ask for it (N2.2).
 export function mayPass(ts: Types, t: i32, x: i32): boolean {
-  const s = split(
-    ts,
-    unionOf(ts, membersOf(ts, t).map((m) => knownAs(ts, m))),
-    x,
-  )
+  const s = splitKnown(ts, t, x)
   return s.yes != NEVER && s.legal
+}
+
+function splitKnown(ts: Types, t: i32, x: i32): Split {
+  return split(ts, unionOf(ts, membersOf(ts, t).map((m) => knownAs(ts, m))), x)
 }
 
 export const UNSAID = -2
@@ -341,13 +386,17 @@ export function equalSeveral(
       fault(w, node, { q: "disjoint", left: a, right: b, op })
       return noValue()
     }
+    findsApart(w, node, op, true, a, b, x >= 0 || y >= 0)
     return plain(BOOL, imm(BOOL, 0))
   }
+  findsApart(w, node, op, false, a, b, false)
   const told = (lit: i32) => lit >= 0 && typeNode(w.ts, lit).form != "numeral"
   if told(y) && x < 0 {
+    answersEqual(w, node, op, lAt, l.ty, y)
     return plain(BOOL, testOf(w, lasting(w, l.op), l.ty, y))
   }
   if told(x) && y < 0 {
+    answersEqual(w, node, op, rAt, r.ty, x)
     return plain(BOOL, testOf(w, lasting(w, r.op), r.ty, x))
   }
   // A number written out is of the one member that it would be put in as (E3.1).

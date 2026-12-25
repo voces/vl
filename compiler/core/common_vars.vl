@@ -1,0 +1,162 @@
+// A variable that functions inside another share with it, where one of them runs after a write of it: a
+// lambda counts up what its maker reads. The variable lives in a record of one field, and each function
+// that uses it holds that record.
+
+import { join } from "std:str"
+import { includes } from "std:array"
+import {
+  BinExpr,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  Ident,
+  WhileStmt,
+  nodeAt,
+  nodeChildren,
+} from "../ast"
+import { assign, let_, local } from "./code"
+import { assignsIn, freeNames } from "./functions"
+import { given } from "./opens"
+import { noteAsk } from "./record"
+import { typeKey } from "./shapes"
+import { intText, node as typeNode, typeAt } from "./table"
+import { heldAt, slotType } from "./types"
+import {
+  Binding,
+  COMMON,
+  Value,
+  Walk,
+  bare,
+  binding,
+  commonHolder,
+  deliverTo,
+  factAt,
+  isCommonRecord,
+  toSlot,
+} from "./values"
+import { isKnown } from "./fits"
+
+// Whether functions inside the one being walked share its variable `name`, and something may write it once
+// one of them is made. It goes by the name alone, so another variable of the name counts too.
+export function isCommon(w: Walk, name: string): boolean {
+  const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
+  const had = w.run.commonIn[root]
+  if had != null { return had.includes(name) }
+  const reads: string[] = []
+  const written: string[] = []
+  for k in nodeChildren(root) { collect(k, reads, written) }
+  const all = reads.filter((x) => written.includes(x) && !isDoneBefore(root, x))
+  w.run.commonIn[root] = all
+  return all.includes(name)
+}
+
+// Whether each write under `root` of its variable `name` is over before a lambda that uses it is made, which
+// then holds the value itself. A declared function may be used above its text, so one that uses it says no.
+export function isDoneBefore(root: i32, name: string): boolean {
+  const at = { made: false, late: false }
+  for k in nodeChildren(root) { inTurn(k, name, at) }
+  return !at.late
+}
+
+// Goes over `node` in the order that it runs: `made` says whether that is past a lambda which uses
+// `name`, and `late` whether a write may follow one.
+function inTurn(node: i32, name: string, at: { made: boolean, late: boolean }) {
+  if node < 0 || at.late { return }
+  const n = nodeAt(node)
+  if n is FuncDecl {
+    if freeNames(node).includes(name) {
+      at.made = true
+      at.late = n.fnName != "" || assignsIn(node, name)
+    }
+    return
+  }
+  for k in nodeChildren(node) { inTurn(k, name, at) }
+  if n is WhileStmt || n is ForRange || n is ForIn {
+    // The next turn runs after this one.
+    for k in nodeChildren(node) { inTurn(k, name, at) }
+  }
+  if at.made && n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(bare(n.binLeft))
+    if to is Ident && to.identName == name { at.late = true }
+  }
+}
+
+// Adds the names that the functions under `node` read around them, and those that something there writes.
+function collect(node: i32, reads: string[], written: string[]) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is FuncDecl {
+    for x in freeNames(node) { reads.push(x) }
+  } else if n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(bare(n.binLeft))
+    if to is Ident { written.push(to.identName) }
+  }
+  for k in nodeChildren(node) { collect(k, reads, written) }
+}
+
+// The name of the variable that `node` declares here with a first value of type `ty`, for what its uses
+// give it. The types that the function is called at are in it, as each gives the variable a type of its own.
+export function commonName(w: Walk, node: i32, ty: i32): string {
+  const own = (ts: i32[]) => ts.map((t) => shownIn(w, t)).join(";")
+  return intText(factAt(w, node))
+    + "("
+    + own(w.i.params)
+    + "<"
+    + own(w.i.args)
+    + "="
+    + shownIn(w, ty)
+}
+
+// Type `t` in such a name. A shared variable that a function captured shows by what it holds: its name would
+// hold the types of the call that made it, and a call in itself would have another one each time.
+function shownIn(w: Walk, t: i32): string {
+  const n = typeAt(w.ts, t)
+  if isCommonRecord(w.ts, t) { return "[" + shownIn(w, n.kids[0]) + "]" }
+  if !isKnown(w.ts, t) || n.form != "known" { return typeKey(w.ts, t) }
+  return n.name + "{" + n.kids.map((k) => shownIn(w, k)).join(",") + "}"
+}
+
+// The type that uses gave the variable of `name`, or null.
+export function commonRaised(w: Walk, name: string, node: i32): i32 | null {
+  noteAsk(w.i, "common", w.m.key, name, null)
+  const t = commonHolder(w, name).raised[node]
+  return if t == null { null } else { given(w.opens, t) }
+}
+
+// Declares variable `x` of type `ty` in a record of its own, which holds `v`. `node` declares it, and `at`
+// is the value's.
+export function commonOf(
+  w: Walk,
+  x: string,
+  name: string,
+  node: i32,
+  ty: i32,
+  v: Value,
+  at: i32,
+  width: i32,
+): Binding {
+  const slotted = slotType(w.ts, ty)
+  const held = heldAt(w.ts, slotted)
+  const rec = typeNode(w.ts, "record", COMMON + name, ["0"], [false], [slotted])
+  const slot = local(w.b, rec)
+  const o = toSlot(w, held, deliverTo(w, v, held, at))
+  w.b.node = node
+  const made = let_(
+    w.b,
+    rec,
+    {
+      mrFields: [o],
+      mrLayout: [0],
+      mrSrc: [],
+      mrAt: -1,
+      mrRow: -1,
+      mrVariant: false,
+      mrBuiltRow: -1,
+      mrSet: false,
+    },
+  )
+  assign(w.b, slot, made)
+  const b = binding(x, node, held, slot, false, width)
+  b.common = rec
+  return b
+}
