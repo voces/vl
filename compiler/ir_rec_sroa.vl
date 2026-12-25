@@ -82,8 +82,8 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
   // its own tree, moves a field temp's one use, and puts new nodes after old ones of the same body.
   // Each key of `after` is a literal or the `let` of a temp one literal alone uses, so none repeats.
   const order = walkOrder(f)
-  const after: {[i32]: i32[]} = Map()
-  const gone: {[i32]: boolean} = Map()
+  const after: Map<i32, i32[]> = Map()
+  const gone: Map<i32, boolean> = Map()
   let v = 0
   const nv = f.irVars.length
   while v < nv {
@@ -167,7 +167,7 @@ function recTree(
   root: i32,
   extra: i32[],
   parent: i32,
-  hidden: {[i32]: boolean},
+  hidden: Map<i32, boolean>,
   tree: RecNode[],
 ): i32 {
   const mk = recordRoot(f, d, root)
@@ -229,8 +229,8 @@ function holdsRecord(f: IrFn): boolean {
 
 // The variables no class may hold: the temps a side table consumes without an operand naming
 // them (as `irDce` reads them), and every out-variable.
-export function hiddenVars(f: IrFn): {[i32]: boolean} {
-  const h: {[i32]: boolean} = Map()
+export function hiddenVars(f: IrFn): Map<i32, boolean> {
+  const h: Map<i32, boolean> = Map()
   for k in f.irSkipBase.keys() {
     h[k] = true
     h[f.irSkipBase[k] ?? -1] = true
@@ -303,7 +303,7 @@ function aliasClass(
   root: i32,
   extra: i32[],
   parent: i32,
-  hidden: {[i32]: boolean},
+  hidden: Map<i32, boolean>,
   kids: i32[],
   nested: i32[][],
 ): i32[] {
@@ -432,7 +432,7 @@ function treeSettable(
   d: IrDu,
   order: WalkOrder,
   tree: RecNode[],
-  hidden: {[i32]: boolean},
+  hidden: Map<i32, boolean>,
 ): boolean {
   for t in tree {
     if !fieldsSettable(f, d, t.rnMk, hidden) {
@@ -452,7 +452,7 @@ function fieldsSettable(
   f: IrFn,
   d: IrDu,
   u: i32,
-  hidden: {[i32]: boolean},
+  hidden: Map<i32, boolean>,
 ): boolean {
   const n = f.irNodes[u]
   const r = if n is SLet { n.lRhs } else { null }
@@ -486,8 +486,8 @@ function splitTree(
   d: IrDu,
   tree: RecNode[],
   noValue: i32,
-  after: {[i32]: i32[]},
-  gone: {[i32]: boolean},
+  after: Map<i32, i32[]>,
+  gone: Map<i32, boolean>,
 ): boolean {
   const locals: i32[][] = []
   let any = -1
@@ -516,7 +516,7 @@ function splitTree(
   while ti < tree.length {
     const t = tree[ti]
     const ls = locals[ti]
-    const seen: {[i32]: boolean} = Map()
+    const seen: Map<i32, boolean> = Map()
     for m in t.rnCls {
       for u in irDuUses(d, m) {
         if !(seen[u] ?? false) {
@@ -541,7 +541,7 @@ function splitTree(
 
 // Drops every re-read (`irReadVar`) of a variable in `gone`. Test fault `sroa-reread` leaves the
 // entries, which verifier rule 4 must refuse.
-function dropRereads(f: IrFn, gone: {[i32]: boolean}) {
+function dropRereads(f: IrFn, gone: Map<i32, boolean>) {
   for k in f.irReadVar.keys() {
     if (gone[f.irReadVar[k] ?? -1] ?? false) && testFault("sroa-reread") == 0 {
       f.irReadVar.delete(k)
@@ -676,12 +676,12 @@ function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
 function splitWebs(
   f: IrFn,
   d: IrDu,
-  hidden: {[i32]: boolean},
+  hidden: Map<i32, boolean>,
   noValue: i32,
   rows: string[],
 ): boolean {
   // Each member's field locals; a member whose copy partner is not one goes out until none does.
-  const web: {[i32]: i32[]} = Map()
+  const web: Map<i32, i32[]> = Map()
   let v = 0
   while v < f.irVars.length {
     // A unit may read a local that nothing set, which a record traps at.
@@ -699,8 +699,8 @@ function splitWebs(
     }
   }
   if n == 0 { return false }
-  const gone: {[i32]: boolean} = Map()
-  const owns: {[i32]: boolean} = Map()
+  const gone: Map<i32, boolean> = Map()
+  const owns: Map<i32, boolean> = Map()
   for m in web.keys() {
     gone[m] = true
     const o = webOwner(f, d, m)
@@ -725,7 +725,7 @@ function splitWebs(
     }
   }
   // The copies last, as the loop above tells one by the member it reads.
-  const after: {[i32]: i32[]} = Map()
+  const after: Map<i32, i32[]> = Map()
   for m in web.keys() {
     const ls = web[m] ?? []
     const drop: IrNode = { dpV: oiOf(f.irVars[ls[0]].vRep, 0) }
@@ -759,7 +759,7 @@ function defineBy(
   sets: IrNode[],
   drop: IrNode,
   noValue: i32,
-  after: {[i32]: i32[]},
+  after: Map<i32, i32[]>,
 ) {
   f.irNodes[u] = if sets.length > 0 { sets[0] } else { drop }
   f.irNodeTy[u] = -1
@@ -778,7 +778,7 @@ function defineBy(
 }
 
 // Puts the statements `after` names by node just after that node, in every body.
-function placeAfter(f: IrFn, after: {[i32]: i32[]}) {
+function placeAfter(f: IrFn, after: Map<i32, i32[]>) {
   const bodies: i32[][] = [f.irBody]
   const pos: i32[] = [0]
   while bodies.length > 0 {
@@ -815,7 +815,7 @@ function literalSets(
   u: i32,
   ls: i32[],
   noValue: i32,
-  after: {[i32]: i32[]},
+  after: Map<i32, i32[]>,
 ): IrNode[] {
   const out: IrNode[] = []
   const n = f.irNodes[u]
@@ -845,7 +845,7 @@ function copiedVar(n: IrNode): i32 {
 // Whether `v` may join a web, its copies aside (`webClosed`): a record of numbers, not a parameter;
 // each definition a copy or a literal whose field temps its own body defines for it alone; each use
 // a copy or a field read.
-function webVar(f: IrFn, d: IrDu, v: i32, hidden: {[i32]: boolean}): boolean {
+function webVar(f: IrFn, d: IrDu, v: i32, hidden: Map<i32, boolean>): boolean {
   if f.irVars[v].vKind == "param" || (hidden[v] ?? false) { return false }
   if !(repNodeAt(f.irVars[v].vRep) is RRecord) { return false }
   const kids = repNodeKids(f.irVars[v].vRep)
@@ -872,7 +872,7 @@ function webVar(f: IrFn, d: IrDu, v: i32, hidden: {[i32]: boolean}): boolean {
 }
 
 // Whether every copy into or out of `m` is between members at one rep.
-function webClosed(f: IrFn, d: IrDu, m: i32, web: {[i32]: i32[]}): boolean {
+function webClosed(f: IrFn, d: IrDu, m: i32, web: Map<i32, i32[]>): boolean {
   const rep = f.irVars[m].vRep
   for u in irDuDefs(d, m) {
     const s = copiedVar(f.irNodes[u])

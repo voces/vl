@@ -137,7 +137,7 @@ test("oracle: pinned regressions", () => {
     // ruling 4.4: `is` on an empty container reads the type it was built at
     ["const e: Set<i32> = Set()\nconst u: Set<i32> | Set<string> = e\nprint(u is Set<string>)", "false"],
     ["type L = i32[] | f64[]\nconst xs: L[] = [[]]\nprint(xs[0] is f64[])", "false"],
-    ["const m: {[string]: string | i32} = Map()\nconst w: {[string]: string | i32} | string = m\nprint(w is {[string]: i32 | string})", "true"],
+    ["const m: Map<string, string | i32> = Map()\nconst w: Map<string, string | i32> | string = m\nprint(w is Map<string, i32 | string>)", "true"],
     // ruling A: a radix tree computes at its use's width, which an i64 peer fixes after it ran
     ["print((0xFFFF0000 | 0xFF) + 3000000000)", "7294902015"],
     ["const t: i64 = 3000000000\nprint(min((0xFFFFFFFF / (-1)), t))", "-4294967295"],
@@ -152,8 +152,8 @@ test("oracle: pinned regressions", () => {
     ["const a: i32 = 1\nprint(a + 0x1FFFFFFFF)", "8589934592"],
     ["const a: i32 = 1\nprint(a - (0x1FFFFFFFF & 0xF))", "-14"],
     // a store delivers to the element type a declared container was built at
-    ["const m: {[string]: i64} = Map()\nm[\"a\"] = 0xFFFFFFFF\nprint(m[\"a\"] ?? 0)", "4294967295"],
-    ["const m: {[string]: f32} = Map()\nm[\"a\"] = 0.1\nprint(m[\"a\"] ?? 0)", "0.1"],
+    ["const m: Map<string, i64> = Map()\nm[\"a\"] = 0xFFFFFFFF\nprint(m[\"a\"] ?? 0)", "4294967295"],
+    ["const m: Map<string, f32> = Map()\nm[\"a\"] = 0.1\nprint(m[\"a\"] ?? 0)", "0.1"],
     // Q8: a constant count of 32 to 63 makes a constant left i64, `~` and joins included
     ["print((~9) >>> 34)", "1073741823"],
     ["let c = true\nprint((if c { 0xFFFFFFFF } else { 0xFFFFFFFF }) >>> 57)", "0"],
