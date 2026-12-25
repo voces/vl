@@ -1,0 +1,700 @@
+// What running some code may do to anything that it didn't make itself, read off the code that the
+// walk wrote for it. Nothing is noted for this on the way. An operation that this file has no rule for
+// may do anything, so that a new one can only keep a declaration where it is.
+
+import {
+  MAP_OP_KEYS,
+  OVar,
+  Opnd,
+  RAtomic,
+  RCall,
+  RCopy,
+  RDeliver,
+  RGetField,
+  RGlobalGet,
+  RIdentityEq,
+  RListCut,
+  RListElem,
+  RListGet,
+  RListJoin,
+  RListLen,
+  RListNew,
+  RListPush,
+  RListPushMany,
+  RListSlice,
+  RMakeList,
+  RMakeRec,
+  RMapEntryRead,
+  RMapHelperOp,
+  RMapNew,
+  RMapOp,
+  RMapSet,
+  RMemAccess,
+  RMemOp,
+  RNumCast,
+  RNumIntr,
+  RPrimOp,
+  RPrint,
+  RRawOp,
+  RRel,
+  RSimd,
+  RStrOp,
+  RValEq,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SGlobalSet,
+  SIf,
+  SLet,
+  SListSet,
+  SLoop,
+  SReturn,
+  SSetField,
+  STrap,
+  irRhsOpnds,
+  irRhsWrites,
+} from "../ir"
+import { irRhsEffect } from "../ir_effect"
+import { startsWith } from "std:str"
+import { Code } from "./code"
+import { ownOf } from "./fits"
+import { WALK_COUNT } from "./maps"
+import { Instance, Instances } from "./record"
+import { shapeOf, structure } from "./shapes"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  STR,
+  Types,
+  VOID,
+  typeAt,
+} from "./table"
+
+// Where an object is found: what parameter `n` holds at first, what statement `n` made, what the variable of
+// number `n` that is `asked` about holds, or anywhere else.
+// With `INSIDE`, any object that can be reached from there.
+type Place = i32
+const ELSEWHERE: Place = 0
+const INSIDE = 1
+const PARAM = 1
+const MADE = 2
+// What a function made and gives back, as its caller sees it.
+const NEW: Place = 6
+const ASKED = 4
+
+type Places = {[i32]: boolean}
+
+function place(kind: i32, n: i32): Place { return n * 16 + kind * 2 }
+function kindOf(p: Place): i32 { return (p / 2) % 8 }
+
+function add(to: Places, p: Place): boolean {
+  if to.has(p) { return false }
+  to[p] = true
+  return true
+}
+
+function addAll(to: Places, from: Places): boolean {
+  let any = false
+  for p, _t in from {
+    if add(to, p) { any = true }
+  }
+  return any
+}
+
+// What a function or a stretch of statements does, what it calls included, except to the
+// variables of modules, which the events of the walk have.
+export type Effect = {
+  // The objects it changes, and those whose content it reads.
+  changes: Places,
+  looks: Places,
+  // What it returns, what the new objects among that hold, and what it leaves in the objects of each
+  // place.
+  gives: Places,
+  within: Places,
+  puts: {[i32]: Places},
+  // Whether it reads bytes of memory, or may write some.
+  loads: boolean,
+  stores: boolean,
+  // A host function that it calls, or "", and whether something in it may do anything at all.
+  host: string,
+  any: boolean,
+  // The code variables from before the stretch that it reads and writes.
+  uses: {[i32]: boolean},
+  sets: {[i32]: boolean},
+}
+
+function none(): Effect {
+  return {
+    changes: Map(),
+    looks: Map(),
+    gives: Map(),
+    within: Map(),
+    puts: Map(),
+    loads: false,
+    stores: false,
+    host: "",
+    any: false,
+    uses: Map(),
+    sets: Map(),
+  }
+}
+
+function size(e: Effect): i32 {
+  let n = e.changes.length + e.looks.length + e.gives.length + e.within.length
+  for _p, ps in e.puts { n += ps.length }
+  for b in [e.loads, e.stores, e.host != "", e.any] {
+    if b { n += 1 }
+  }
+  return n
+}
+
+// Whether it changes an object that it doesn't make itself, and whether it reads what is in one.
+export function changesOld(e: Effect): boolean { return e.changes.length > 0 }
+export function looksAtOld(e: Effect): boolean { return e.looks.length > 0 }
+
+// The effects of a program's functions, each worked out when it is first asked for. `asked` numbers the
+// variables of modules whose objects are told from others, and `spilt` has those whose object a function
+// puts into one that it doesn't make.
+export type Effects = {
+  ts: Types,
+  all: Instances,
+  of: {[string]: Effect},
+  asked: {[string]: i32},
+  names: string[],
+  spilt: {[i32]: boolean},
+}
+
+// The variables asked about whose objects `e` itself, and not only what it calls, may change.
+export function changedBy(fx: Effects, e: Effect): string[] {
+  if e.changes.length == 0 || fx.asked.length == 0 { return [] }
+  const out: {[string]: boolean} = Map()
+  for p, _t in e.changes {
+    if kindOf(p) == ASKED { out[fx.names[p / 16]] = true }
+  }
+  if e.changes.has(ELSEWHERE) {
+    for n, _t in fx.spilt { out[fx.names[n]] = true }
+  }
+  return out.keys()
+}
+
+export function newEffects(ts: Types, all: Instances): Effects {
+  return { ts, all, of: Map(), asked: Map(), names: [], spilt: Map() }
+}
+
+// Asks about the variable `key` too. To come before the first function's effects.
+export function askAbout(fx: Effects, key: string) {
+  fx.asked[key] = fx.names.length
+  fx.names.push(key)
+}
+
+// Whether `key` is a variable of a std module that nothing outside it can tell the state of.
+export function isOwnOfStd(key: string): boolean {
+  return startsWith(key, "std:") && !startsWith(key, "std:test#")
+}
+
+// Whether a value of type `t` can be, or hold, an object that code changes.
+function holds(ts: Types, t: i32): boolean {
+  const s = shapeOf(ts, t)
+  return !(s == I32
+    || s == I64
+    || s == F32
+    || s == F64
+    || s == BOOL
+    || s == STR
+    || s == VOID
+    || s == NEVER)
+}
+
+// Reading a stretch of code. `held` is what each variable may hold and `parts` what is in the objects
+// of each place, by field, "" for an element or any part. Both only grow, so the statements are gone
+// over until neither does.
+type Reading = {
+  fx: Effects,
+  code: Code,
+  // The first variable that the stretch itself makes.
+  own: i32,
+  held: {[i32]: Places},
+  parts: {[i32]: {[string]: Places}},
+  out: Effect,
+  grew: boolean,
+}
+
+// What statements `body` of `code` do, whose variables from `own` on are theirs.
+export function effectOf(
+  fx: Effects,
+  code: Code,
+  body: i32[],
+  own: i32,
+): Effect {
+  const r: Reading = {
+    fx,
+    code,
+    own,
+    held: Map(),
+    parts: Map(),
+    out: none(),
+    grew: true,
+  }
+  const ids: i32[] = []
+  flat(r, body, ids)
+  while r.grew {
+    r.grew = false
+    for id in ids { step(r, id) }
+  }
+  if r.out.any {
+    add(r.out.changes, ELSEWHERE)
+    add(r.out.looks, ELSEWHERE)
+    add(r.out.gives, ELSEWHERE)
+    r.out.loads = true
+    r.out.stores = true
+  }
+  finish(r)
+  return r.out
+}
+
+// The statements of `body` and those in them, into `out`, with the code variables that they name.
+function flat(r: Reading, body: i32[], out: i32[]) {
+  for id in body {
+    const n = r.code.stmts[id]
+    out.push(id)
+    if n is SBlock {
+      flat(r, n.bkBody, out)
+    } else if n is SLoop {
+      flat(r, n.lpBody, out)
+    } else if n is SIf {
+      use(r, [n.siCond])
+      flat(r, n.siThen, out)
+      flat(r, n.siElse, out)
+    } else if n is SLet {
+      use(r, irRhsOpnds(n.lRhs))
+      writesIn(r, n.lRhs)
+    } else if n is SEffect {
+      use(r, irRhsOpnds(n.efRhs))
+      writesIn(r, n.efRhs)
+    } else if n is SAssign {
+      if n.asDst < r.own { r.out.sets[n.asDst] = true }
+      use(r, [n.asSrc])
+    } else if n is SGlobalSet {
+      use(r, [n.gsSrc])
+    } else if n is SSetField {
+      use(r, [n.sfV, n.sfSrc])
+    } else if n is SListSet {
+      use(r, [n.lsV, n.lsIx, n.lsSrc])
+    } else if n is SBoundsCheck {
+      use(r, [n.bcV, n.bcIx])
+    } else if n is SReturn {
+      if n.rtHas { use(r, [n.rtV]) }
+    } else if n is SDrop {
+      use(r, [n.dpV])
+    } else if !(n is STrap || n is SBr && !n.brHas) {
+      r.out.any = true
+    }
+  }
+}
+
+function use(r: Reading, os: Opnd[]) {
+  for o in os {
+    if o is OVar && o.ov >= 0 && o.ov < r.own { r.out.uses[o.ov] = true }
+  }
+}
+
+function writesIn(r: Reading, h: Rhs) {
+  if irRhsWrites(h).length > 0 { r.out.any = true }
+}
+
+// What operand `o` may be.
+function at(r: Reading, o: Opnd): Places {
+  if !(o is OVar) || o.ov < 0 { return Map() }
+  const had = r.held[o.ov]
+  if had != null { return had }
+  const v = r.code.vars[o.ov]
+  const ps: Places = Map()
+  if holds(r.fx.ts, v.ty) {
+    if v.role == "param" { add(ps, place(PARAM, v.slot)) }
+    else if o.ov < r.own { add(ps, ELSEWHERE) }
+  }
+  r.held[o.ov] = ps
+  return ps
+}
+
+function leave(r: Reading, v: i32, ps: Places) {
+  if ps.length > 0
+    && holds(r.fx.ts, r.code.vars[v].ty)
+    && addAll(at(r, { ov: v }), ps) {
+    r.grew = true
+  }
+}
+
+// What part `name` of the objects `ps` is.
+function part(r: Reading, ps: Places, name: string): Places {
+  const out: Places = Map()
+  for p, _t in ps {
+    if kindOf(p) != MADE { add(out, p | INSIDE) }
+    const own = r.parts[p & -2]
+    if own == null { continue }
+    for n, qs in own {
+      if n == "" || name == "" || n == name { addAll(out, qs) }
+    }
+  }
+  return out
+}
+
+// `ps` and all that can be reached from them.
+function reach(r: Reading, ps: Places): Places {
+  const out: Places = Map()
+  const todo = ps.keys()
+  while todo.length > 0 {
+    const p = todo.pop()
+    if !add(out, p) { continue }
+    const one: Places = Map()
+    one[p] = true
+    for q, _t in part(r, one, "") {
+      if !out.has(q) { todo.push(q) }
+    }
+  }
+  return out
+}
+
+function put(r: Reading, to: Places, name: string, what: Places) {
+  if what.length == 0 { return }
+  for p, _t in to {
+    if p < 2 || kindOf(p) == ASKED { spill(r, what) }
+    let own = r.parts[p & -2]
+    if own == null {
+      own = Map()
+      r.parts[p & -2] = own
+    }
+    // What is reached through a parameter or a variable may be any part of what it holds.
+    const k = if kindOf(p) == MADE { name } else { "" }
+    let had = own[k]
+    if had == null {
+      had = Map()
+      own[k] = had
+    }
+    if addAll(had, what) { r.grew = true }
+  }
+}
+
+function spill(r: Reading, what: Places) {
+  if r.fx.asked.length == 0 { return }
+  for p, _t in what {
+    if kindOf(p) == ASKED { r.fx.spilt[p / 16] = true }
+  }
+}
+
+// Notes what of `ps` the code around this stretch can see.
+function note(to: Places, ps: Places) {
+  for p, _t in ps {
+    if kindOf(p) != MADE { add(to, p) }
+  }
+}
+
+function change(r: Reading, ps: Places) { note(r.out.changes, ps) }
+function look(r: Reading, ps: Places) { note(r.out.looks, ps) }
+
+function fieldName(r: Reading, o: Opnd, ix: i32): string {
+  const ts = r.fx.ts
+  if !(o is OVar) { return "" }
+  const n = typeAt(
+    ts,
+    structure(ts, shapeOf(ts, ownOf(ts, r.code.vars[o.ov].ty))),
+  )
+  return if n.form == "record" && ix < n.names.length { n.names[ix] } else { "" }
+}
+
+function step(r: Reading, id: i32) {
+  const n = r.code.stmts[id]
+  if n is SLet {
+    leave(r, n.lDst, valueOf(r, n.lRhs, id))
+  } else if n is SEffect {
+    valueOf(r, n.efRhs, id)
+  } else if n is SAssign {
+    leave(r, n.asDst, at(r, n.asSrc))
+  } else if n is SGlobalSet {
+    spill(r, at(r, n.gsSrc))
+  } else if n is SSetField {
+    change(r, at(r, n.sfV))
+    put(r, at(r, n.sfV), fieldName(r, n.sfV, n.sfIx), at(r, n.sfSrc))
+  } else if n is SListSet {
+    change(r, at(r, n.lsV))
+    put(r, at(r, n.lsV), "", at(r, n.lsSrc))
+  } else if n is SBoundsCheck {
+    look(r, at(r, n.bcV))
+  } else if n is SReturn && n.rtHas {
+    addAll(r.out.gives, at(r, n.rtV))
+  }
+}
+
+function made(id: i32): Places {
+  const ps: Places = Map()
+  ps[place(MADE, id)] = true
+  return ps
+}
+
+// What right-hand side `h` of statement `id` gives.
+function valueOf(r: Reading, h: Rhs, id: i32): Places {
+  if h is RCall { return called(r, h, id) }
+  if h is RGlobalGet {
+    const ps: Places = Map()
+    const key = r.code.globals[h.ggSym].key
+    const n = r.fx.asked[key]
+    if n != null { ps[place(ASKED, n)] = true }
+    else if !isOwnOfStd(key) { ps[ELSEWHERE] = true }
+    return ps
+  }
+  if h is RPrint {
+    r.out.host = "print"
+    return Map()
+  }
+  if h is RMakeRec {
+    const new = made(id)
+    const to = r.code.stmts[id]
+    if to is SLet {
+      for f, i in h.mrFields {
+        put(r, new, fieldName(r, { ov: to.lDst }, i), at(r, f))
+      }
+    }
+    return new
+  }
+  if h is RMakeList || h is RListNew {
+    const new = made(id)
+    for o in irRhsOpnds(h) { put(r, new, "", at(r, o)) }
+    return new
+  }
+  if h is RListJoin || h is RListSlice {
+    const new = made(id)
+    for o in irRhsOpnds(h) {
+      look(r, at(r, o))
+      put(r, new, "", part(r, at(r, o), ""))
+    }
+    return new
+  }
+  if h is RGetField {
+    look(r, at(r, h.gfV))
+    return part(r, at(r, h.gfV), fieldName(r, h.gfV, h.gfIx))
+  }
+  if h is RListGet {
+    look(r, at(r, h.lgV))
+    return part(r, at(r, h.lgV), "")
+  }
+  if h is RListLen {
+    look(r, at(r, h.llV))
+    return Map()
+  }
+  if h is RListElem {
+    look(r, at(r, h.elV))
+    if h.elTake { change(r, at(r, h.elV)) }
+    return part(r, at(r, h.elV), "")
+  }
+  if h is RListCut {
+    change(r, at(r, h.lkV))
+    return Map()
+  }
+  if h is RMapHelperOp && h.hoOp >= MAP_OP_KEYS {
+    const new = made(id)
+    for o in h.hoArgs {
+      look(r, at(r, o))
+      put(r, new, "", part(r, at(r, o), ""))
+    }
+    return new
+  }
+  if h is RListPush {
+    // It gives the new length.
+    look(r, at(r, h.lpV))
+    change(r, at(r, h.lpV))
+    put(r, at(r, h.lpV), "", at(r, h.lpX))
+    return Map()
+  }
+  if h is RListPushMany {
+    look(r, at(r, h.pmL))
+    look(r, at(r, h.pmV))
+    change(r, at(r, h.pmV))
+    put(r, at(r, h.pmV), "", part(r, at(r, h.pmL), ""))
+    return Map()
+  }
+  if h is RMapSet {
+    look(r, at(r, h.msLoc))
+    change(r, at(r, h.msLoc))
+    put(r, at(r, h.msLoc), "", at(r, h.msKey))
+    put(r, at(r, h.msLoc), "", at(r, h.msVal))
+    return Map()
+  }
+  if h is RMapNew { return made(id) }
+  if h is RMemAccess {
+    if h.mmArgs.length == 2 { r.out.stores = true } else { r.out.loads = true }
+    return Map()
+  }
+  if h is RMemOp || h is RSimd || h is RAtomic {
+    r.out.loads = true
+    r.out.stores = true
+    return Map()
+  }
+  // Whatever these read or write is in their operands.
+  const familiar = h is RPrimOp
+    || h is RNumCast
+    || h is RNumIntr
+    || h is RStrOp
+    || h is RCopy
+    || h is RRel
+    || h is RDeliver
+    || h is RRawOp
+    || h is RValEq
+    || h is RIdentityEq
+    || h is RMapOp
+    || h is RMapHelperOp
+    || h is RMapEntryRead
+  if !familiar { r.out.any = true }
+  const all: Places = Map()
+  for o in irRhsOpnds(h) { addAll(all, reach(r, at(r, o))) }
+  look(r, all)
+  // A walk over a map changes nothing in it.
+  const walks = h is RRawOp && h.rwHeap <= WALK_COUNT
+  if irRhsEffect(h).rxWrite && !walks {
+    change(r, all)
+    put(r, all, "", all)
+  }
+  return all
+}
+
+function unnamed(ps: Places): Places {
+  const out: Places = Map()
+  for p, _t in ps { add(out, if kindOf(p) == ASKED { ELSEWHERE } else { p }) }
+  return out
+}
+
+function called(r: Reading, h: RCall, id: i32): Places {
+  const f = r.code.calls[h.caCallee]
+  if f.host {
+    const prints = startsWith(f.key, "__print_")
+    r.out.host = if prints { "print" } else { f.key }
+    if !prints { r.out.stores = true }
+    return Map()
+  }
+  const e = r.fx.of[f.key]
+  // A callee that is not read yet: its caller is read again after it.
+  if e == null { return Map() }
+  const args = h.caArgs.map((o) => at(r, o))
+  const from = (ps: Places): Places => {
+    const out: Places = Map()
+    for p, _t in ps {
+      const n = p / 16
+      if (p & -2) == NEW {
+        const new = made(id)
+        addAll(out, if p == NEW { new } else { reach(r, new) })
+      } else if kindOf(p) != PARAM {
+        add(out, p)
+      } else if n < args.length {
+        addAll(
+          out,
+          if (p & INSIDE) == 0 { args[n] } else { reach(r, part(r, args[n], "")) },
+        )
+      }
+    }
+    return out
+  }
+  // What it does to the variables asked about is its own.
+  change(r, from(unnamed(e.changes)))
+  look(r, from(unnamed(e.looks)))
+  if e.loads { r.out.loads = true }
+  if e.stores { r.out.stores = true }
+  if e.host != "" { r.out.host = e.host }
+  if e.any { r.out.any = true }
+  for p, ps in e.puts {
+    const one: Places = Map()
+    one[p] = true
+    put(r, from(one), "", from(ps))
+  }
+  const got = from(e.gives)
+  if e.within.length > 0 { put(r, made(id), "", from(e.within)) }
+  return got
+}
+
+// Names what the stretch made as its caller sees it, and drops what stays in it.
+function finish(r: Reading) {
+  const seen = (ps: Places): Places => {
+    const out: Places = Map()
+    for p, _t in ps { add(out, if kindOf(p) == MADE { NEW } else { p }) }
+    return out
+  }
+  const news: Places = Map()
+  for p, _t in r.out.gives {
+    if kindOf(p) == MADE { news[p] = true }
+  }
+  for p, own in r.parts {
+    if kindOf(p) != PARAM { continue }
+    const all: Places = Map()
+    for _n, ps in own { addAll(all, reach(r, ps)) }
+    r.out.puts[p] = seen(all)
+  }
+  const in_ = reach(r, news)
+  for p, _t in news { in_.delete(p) }
+  r.out.within = seen(in_)
+  r.out.gives = seen(r.out.gives)
+}
+
+// ── functions ───────────────────────────────────────────────────────────────
+
+function instanceAt(fx: Effects, key: string): Instance | null {
+  const k = fx.all.byKey[key]
+  return if k == null { null } else { fx.all.list[k] }
+}
+
+// Works out what the functions `keys` do, and all that they call, callees first.
+export function ensure(fx: Effects, keys: string[]) {
+  const order: Instance[] = []
+  const seen: {[string]: boolean} = Map()
+  // A chain of calls may be longer than the stack is deep. "" says that the one below it is done.
+  const todo: string[] = []
+  for k in keys { todo.push(k) }
+  while todo.length > 0 {
+    const key = todo.pop()
+    if key == "" {
+      const i = instanceAt(fx, todo.pop() ?? "")
+      if i != null { order.push(i) }
+      continue
+    }
+    if seen.has(key) || fx.of.has(key) { continue }
+    seen[key] = true
+    const i = instanceAt(fx, key)
+    if i == null { continue }
+    todo.push(key)
+    todo.push("")
+    for c in i.code.calls {
+      if !c.host { todo.push(c.key) }
+    }
+  }
+  // The callers among them of each: one is read again when a function that it calls turns out to
+  // do more.
+  const callers: {[string]: i32[]} = Map()
+  for i, k in order {
+    for c in i.code.calls {
+      const had = callers[c.key]
+      if had == null { callers[c.key] = [k] } else { had.push(k) }
+    }
+  }
+  const waits = order.map((_i) => true)
+  let more = true
+  while more {
+    more = false
+    for i, k in order {
+      if !waits[k] { continue }
+      waits[k] = false
+      const had = fx.of[i.key]
+      const e = effectOf(fx, i.code, i.code.body, 0)
+      fx.of[i.key] = e
+      if had != null && size(had) == size(e) { continue }
+      for c in callers[i.key] ?? [] {
+        waits[c] = true
+        if c <= k { more = true }
+      }
+    }
+  }
+}
