@@ -1,0 +1,188 @@
+// The name of a type, in the core: the methods that come with it are found wherever a value of it goes,
+// and those of another type of the same shape are not.
+
+import { IoError, writeFile } from "std:fs"
+import { expect, fail, it } from "std:test"
+import { P } from "../../../../compiler/ast"
+import { Answer, compileCore } from "../../../../compiler/core/program"
+import { vlRun } from "../../support/fmtcli"
+import { scratchDir } from "../../support/harness"
+import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
+
+const LIB = [
+  "export type Bo = i32[]",
+  "export function includes(self: Bo, v: i32): boolean { return false }",
+  "export function make(): Bo {",
+  "  const v: Bo = [5, 6]",
+  "  return v",
+  "}",
+  "export type P = { x: i32 }",
+  "export function show(self: P): string { return \"P\" }",
+  "export function point(): P { return { x: 1 } }",
+].join(
+  "\n",
+)
+
+// Another name for the same shape, with a method of the same name.
+const OTHER = [
+  "export type Co = i32[]",
+  "export function includes(self: Co, v: i32): boolean { return true }",
+  "export function other(): Co {",
+  "  const v: Co = [5]",
+  "  return v",
+  "}",
+].join(
+  "\n",
+)
+
+function compiled(names: string[], src: string[]): Answer {
+  forgetTexts()
+  const texts: Text[] = [
+    { key: "lib", src: LIB, uses: [] },
+    { key: "lib2", src: OTHER, uses: [] },
+    {
+      key: "main",
+      src: [
+        "import { " + names.join(", ") + " } from \"./lib\"",
+        "import { other } from \"./lib2\"",
+      ]
+        .concat(src)
+        .join("\n"),
+      uses: names
+        .map((n) => use(n, "lib"))
+        .concat([use("other", "lib2")]),
+    },
+  ]
+  const sources = sourcesOf(texts)
+  expect(P.diags.map((d) => d.msg).join("; ")).toEqual("")
+  return compileCore(sources, null, false)
+}
+
+function prints(name: string, names: string[], src: string[]): string {
+  const a = compiled(names, src)
+  expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+  const f = scratchDir("core-type-names-" + name) + "/m.wasm"
+  if writeFile(f, a.bytes) is IoError { fail("cannot write " + f) }
+  const r = vlRun(["run", f], null, [])
+  return (r.out + r.err).trim().replaceAll("\n", " ")
+}
+
+it("goes into a function whose parameter has no written type", () => {
+  const uses = ["g(other())", "g(make())"]
+  for head in ["function g(x)", "function g<T>(x: T)"] {
+    const g = head + " { print(x.includes(5)) }"
+    expect(prints("first", ["make"], [g, uses[0], uses[1]])).toEqual(
+      "true false",
+    )
+    expect(prints("last", ["make"], [g, uses[1], uses[0]])).toEqual(
+      "false true",
+    )
+  }
+})
+
+it("stays with the parts of a type", () => {
+  expect(
+    prints(
+      "parts",
+      ["Bo", "make"],
+      [
+        "type R = { a: Bo }",
+        "const r: R = { a: make() }",
+        "print(r.a.includes(5))",
+        "function g(x) { print(x.a.includes(5)) }",
+        "g(r)",
+        "g({ a: other() })",
+        "function each(xs) { for x in xs { print(x.includes(5)) } }",
+        "each([make()])",
+        "each([other()])",
+      ],
+    ),
+  ).toEqual(
+    "false false true false true",
+  )
+})
+
+it("goes with what a function captures", () => {
+  expect(
+    prints(
+      "captured",
+      ["make"],
+      [
+        "function has(x) {",
+        "  const f = () => x.includes(5)",
+        "  return f",
+        "}",
+        "const p = has(other())",
+        "const q = has(make())",
+        "print(p())",
+        "print(q())",
+        "const fs: (() => boolean)[] = [q, p]",
+        "for f in fs { print(f()) }",
+      ],
+    ),
+  ).toEqual(
+    "true false false true",
+  )
+})
+
+it("ends a recursion that asks for the same types again", () => {
+  expect(
+    prints(
+      "again",
+      ["make"],
+      [
+        "type S = string",
+        "function nul<T>(u: T | null, n: i32): i32 {",
+        "  return if n == 0 { 0 } else { nul<T | null>(u, n - 1) + 1 }",
+        "}",
+        "print(nul<S>(\"a\", 3))",
+      ],
+    ),
+  ).toEqual(
+    "3",
+  )
+})
+
+it("refuses a recursion whose named types hold more and more", () => {
+  for box in ["type Box<T> = { v: T }", "type Box<T> = new { v: T }"] {
+    const src = [
+      box,
+      "function f<T>(u: T, n: i32): i32 {",
+      "  return if n == 0 { 0 } else { f<Box<T>>({ v: u } as Box<T>, n - 1) + 1 }",
+      "}",
+      "print(f(1, 3))",
+    ]
+    const a = compiled(["make"], src)
+    expect(a.wrong.length).toEqual(1)
+    expect(a.wrong[0].text.includes("a type built from itself")).toEqual(true)
+  }
+})
+
+it("meets a bound with a method beside the type", () => {
+  expect(
+    prints(
+      "bound",
+      ["point"],
+      [
+        "function d<T: { show(): string }>(x: T): string { return x.show() }",
+        "print(d(point()))",
+      ],
+    ),
+  ).toEqual(
+    "P",
+  )
+})
+
+it("keeps a declared record from another record's method", () => {
+  const src = [
+    "type Q = { x: i32, y: i32 }",
+    "function show2(self: P): string { return \"P\" }",
+    "function g(v) { return v.show2() }",
+    "const q: Q = { x: 1, y: 2 }",
+    "print(g(q))",
+  ]
+  const a = compiled(["P"], src)
+  expect(a.wrong.map((w) => w.text).join("; ")).toEqual(
+    "argument 1: no field 'show2' on Q (in `g`, at 5:24)",
+  )
+})

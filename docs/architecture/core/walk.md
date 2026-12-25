@@ -123,6 +123,11 @@ built. A method call takes the one whose `self` takes the receiver. Next it asks
 methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
 receiver to go by and is refused.
 
+**A type's name goes with it.** The same types under other names can find other methods, so the declared
+names in a call's types are part of the instance's key (`record.vl:givenKey`), at any depth. A function whose
+parameter has no written type, or a type parameter, then finds what the call's own types bring
+([E11.6](../../spec/expressions.md#e11-6)), whichever call comes first.
+
 **Functions as values.** Lambdas, functions inside others and function types are on
 [their own page](functions.md).
 
@@ -189,8 +194,7 @@ that it forms a ring with, if the ring is entered where it was: what its functio
 which of them was asked for first (`Instance.ring`). An instance is asked for in the build before
 once, before its first round. No record rests on an importer, and a module's holds only the instances it has
 whatever program it is in (`Module.own`), not those that the host's exports asked for: a fact that depends on one, such as
-whether a function is called at all, is found for the whole program on each build. For the same reason
-an instance's parameters have the names of types that are written on them, never those of a call. An
+whether a function is called at all, is found for the whole program on each build. An
 argument's open parts are named by their places (`opens.vl:anyOpen`), and an open part of an instance by
 the instance and the node, so the next build finds the same names. The answer to `call` says what the
 instance did with them (`opens.vl:openText`).
@@ -324,10 +328,8 @@ that with a build from nothing; `--again` takes all of them.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No cast that gives `null`.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
-- A method that a bound asks for is the caller's, and the body finds it by name in its own module. A
-  call is refused as not built where the two differ (`generics.vl:hasToo`).
-- A receiver whose type is not written, or is a type parameter, has no named type, so no method of
-  that type's module is found through it.
+- A method that a bound asks for is the caller's, and the body looks it up from its own module. A
+  call is refused as not built where the two differ (`generics.vl:foundIn`).
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
