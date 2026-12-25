@@ -64,6 +64,7 @@ import { findsTail, findsVoid, lastIn, leavesValue, testsOnly } from "./ends"
 import { OImm, OStr, OVar, Opnd, PrimOp, SReturn, ovOf, sIf } from "../ir"
 import { numbersOf, shareNumbers } from "./fixed_lists"
 import {
+  UNREACHED,
   assign,
   branch,
   closeBody,
@@ -101,6 +102,7 @@ import {
 import { membersOf, same, shapeOf, showType, unnamed } from "./shapes"
 import { deliver } from "./deliver"
 import { armType, assigned, condition, expr, takesConstant } from "./exprs"
+import { readsCall } from "./unused"
 import { bringAround, localFunction, walkAlone, writtenHere } from "./functions"
 import { bindTypes, meetsResult } from "./generics"
 import { faultAt } from "./asked"
@@ -455,6 +457,9 @@ export function statement(w: Walk, node: i32) {
       if assigned(w, node) { return }
       findsReads(w, bare(node))
       w.asks = bare(node)
+      const from = w.b.code.stmts.length
+      const vars = w.b.code.vars.length
+      const faults = w.faults.length
       const v = asStatement(w, bare(node), () => expr(w, node, -1))
       const m = v.maybe
       if m != null || v.ty != VOID && v.ty != NEVER { w.valued.add(bare(node)) }
@@ -468,6 +473,12 @@ export function statement(w: Walk, node: i32) {
         && w.live
         && !pushOnly(w.b, v.op) {
         stmt(w.b, { dpV: v.op })
+      }
+      if w.live
+        && w.faults.length == faults
+        && (m != null || v.ty != VOID && !isGone(v.ty))
+        && readsCall(bare(node)) {
+        w.drops.push({ node, from, to: w.b.code.stmts.length, vars })
       }
     }
   }
@@ -1585,6 +1596,7 @@ function walkRounds(run: Run, i: Instance) {
     i.trusts = w.trusts
     i.faults = w.faults
     i.said = w.said
+    i.drops = w.drops
     i.calls = w.calls
     i.wrong = w.faults.length > 0
     for c in w.calls {
@@ -1786,6 +1798,6 @@ function functionBody(w: Walk, i: Instance) {
   const at = w.b.at
   const last = if at.length == 0 { null } else { w.b.code.stmts[at[at.length - 1]] }
   if !w.live && w.result != VOID && !(last is SReturn) {
-    stmt(w.b, { tpWhy: 0 })
+    stmt(w.b, { tpWhy: UNREACHED })
   }
 }
