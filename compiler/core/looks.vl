@@ -6,8 +6,10 @@
 import { every, find, includes, indexOf, some } from "std:array"
 import {
   FITS,
+  MAY_FIT,
   NEVER_FITS,
   NO,
+  holdsFunc,
   kindOf,
   literalAt,
   stands,
@@ -21,13 +23,15 @@ import {
   layoutsIn,
   membersOf,
   rootOf,
+  same,
   shapeOf,
   structure,
   typeKey,
   unionOf,
 } from "./shapes"
 import { Layouts, repAt, repType, storageOf } from "./storage"
-import { NULL, Types, intText, typeAt } from "./table"
+import { NULL, TypeNode, Types, intText, typeAt } from "./table"
+import { elementOf, fieldOf } from "./joins"
 import { heldAt, seenAs, slotType } from "./types"
 import { RBox, RLayouts, RNullable } from "../rep_node"
 
@@ -96,6 +100,35 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
   return if all { { how: "yes" } } else { { how: "arms", arms } }
 }
 
+const TWO_FUNCTIONS: Look = {
+  how: "unbuilt",
+  what: "a test between two function types",
+}
+
+// Whether a value of type `m` may be an `x`, whose type is `y`, by all in it but functions.
+function mayHold(ts: Types, m: i32, y: TypeNode): boolean {
+  const n = typeAt(ts, structure(ts, slotType(ts, m)))
+  if n.form != y.form { return false }
+  if y.form != "record" { return true }
+  return y.names.every((f) => {
+    const part = y.kids[y.names.indexOf(f)]
+    const at = n.names.indexOf(f)
+    if at < 0 { return false }
+    const xs = membersOf(ts, part)
+    const ks = membersOf(ts, n.kids[at])
+    return holdsFunc(ts, part)
+      || ks.some((k) => answer(ts, ks, k, xs) != NEVER_FITS)
+  })
+}
+
+// The type of the part that `read` gives of a value of one of types `from`, which its layout has at `own`, or -1
+// where they differ. `from` is empty where no function is asked for.
+function partAt(ts: Types, from: i32[], own: i32, read: (m: i32) => i32): i32 {
+  if from.length == 0 { return heldAt(ts, own) }
+  const all = from.map(read)
+  return if all.every((t) => t >= 0 && same(ts, t, all[0])) { heldAt(ts, all[0]) } else { -1 }
+}
+
 // Whether `t` is a type of functions, which have one storage whatever their types.
 function isFunction(ts: Types, t: i32): boolean {
   return ["func", "known"].includes(kindOf(ts, t).form)
@@ -132,14 +165,14 @@ function lookIn(
   if !some_ { return { how: "no" } }
   if sure { return { how: "yes" } }
   if ms.length > 1 && ms.every((m) => isFunction(ts, m)) {
-    return { how: "unbuilt", what: "a test between two function types" }
+    return TWO_FUNCTIONS
   }
   const n = repAt(ls, r)
-  if !(n is RLayouts) { return layoutLook(ts, ls, r, all, xs) }
+  if !(n is RLayouts) { return layoutLook(ts, ls, r, all, ms, xs) }
   const ways: Way[] = []
   let every_ = true
   for l in n.rlOf {
-    const then = layoutLook(ts, ls, l, all, xs)
+    const then = layoutLook(ts, ls, l, all, ms, xs)
     if then.how != "yes" { every_ = false }
     if then.how != "no" { ways.push({ at: -1, rep: l, then }) }
   }
@@ -147,12 +180,14 @@ function lookIn(
   return if every_ { { how: "yes" } } else { { how: "layouts", ways } }
 }
 
-// `lookOf` for a value of layout `l`, which is told by what is in it.
+// `lookOf` for a value of layout `l` and one of types `ms`, which is told by what is in it. A layout leaves out
+// function types, so where `x` has one the types of the place say what a part is.
 function layoutLook(
   ts: Types,
   ls: Layouts,
   l: i32,
   all: i32[],
+  ms: i32[],
   xs: i32[],
 ): Look {
   const own = repType(ls, l)
@@ -162,19 +197,25 @@ function layoutLook(
   const asks: Ask[] = []
   for t in xs {
     const x = rootOf(ts, t)
-    const v = answer(ts, if n.form == "prim" { all } else { [own] }, own, [x])
+    const y = typeAt(ts, structure(ts, x))
+    // The types that a value which may be an `x` has here.
+    const from = if holdsFunc(ts, x) { ms.filter((m) => mayHold(ts, m, y)) } else { [] }
+    const v = if from.length > 0 && y.form == n.form { if mayHold(ts, own, y) { MAY_FIT } else { NEVER_FITS } } else { answer(ts, if n.form == "prim" { all } else { [own] }, own, [x]) }
     if v == NEVER_FITS { continue }
     if v == FITS { return { how: "yes" } }
     if n.form == "prim" {
       literals.push(shapeOf(ts, x))
       continue
     }
-    const y = typeAt(ts, structure(ts, x))
     if n.form == "list" {
-      const ask = {
-        t: heldAt(ts, storageBase(n.kids[0])),
-        x: unionOf(ts, unnamed(ts, y.kids[0])),
-      }
+      const at = partAt(
+        ts,
+        from,
+        storageBase(n.kids[0]),
+        (m) => elementOf(ts, m),
+      )
+      if at < 0 { return TWO_FUNCTIONS }
+      const ask = { t: at, x: unionOf(ts, unnamed(ts, y.kids[0])) }
       if fits(ts, ask) { return { how: "yes" } }
       // A list whose elements can none of them pass is no such list when it is empty either.
       if !membersOf(ts, ask.t).some(
@@ -188,10 +229,9 @@ function layoutLook(
       const parts: PartAsk[] = []
       for f, i in y.names {
         const at = n.names.indexOf(f)
-        const ask = {
-          t: heldAt(ts, n.kids[at]),
-          x: unionOf(ts, unnamed(ts, y.kids[i])),
-        }
+        const t = if holdsFunc(ts, y.kids[i]) { partAt(ts, from, n.kids[at], (m) => fieldOf(ts, m, f)) } else { heldAt(ts, n.kids[at]) }
+        if t < 0 { return TWO_FUNCTIONS }
+        const ask = { t, x: unionOf(ts, unnamed(ts, y.kids[i])) }
         if !fits(ts, ask) { parts.push({ at, ask }) }
       }
       sets.push(parts)
