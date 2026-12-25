@@ -258,10 +258,20 @@ export const signatureHelpAt = async (
   const { line, character } = site.callee;
   const signature = (source: string) =>
     ask(ctx, checker.signatureAt(source, entryKey, reader, line, character), undefined);
-  let sig = await signature(text);
-  if (sig === undefined) {
-    const repaired = repairedSource(text, pos.line, pos.character, site);
-    if (repaired !== undefined) sig = await signature(repaired);
+  const repaired = repairedSource(text, pos.line, pos.character, site);
+  let sig: Awaited<ReturnType<typeof signature>>;
+  if (checker.asksCore()) {
+    // The new core reads the statement alone: the first of these that parses, a quote being open in the third.
+    const tries = [text, repaired, repairedSource(text, pos.line, pos.character, { ...site, missingClosers: `"${site.missingClosers}` })];
+    let read = repaired ?? text;
+    for (const one of [...tries, closeLineAt(text, pos.line, pos.character, checker)]) {
+      if (one === undefined || !await checker.reads(one, entryKey, reader)) continue;
+      read = one;
+      break;
+    }
+    sig = await signature(read);
+  } else {
+    sig = await signature(text) ?? (repaired === undefined ? undefined : await signature(repaired));
   }
   if (sig === undefined) return null;
   const { label, parameters } = signatureLabel(site.name, sig);
@@ -505,7 +515,8 @@ export const completionsAt = async (
   const asWritten = dotted || (held === undefined && wordAt(text, pos) !== undefined);
   const unread = !asWritten &&
     await ask(ctx, checker.expectedAt(text, entryKey, reader, 0, 0), undefined) === null;
-  const source = unread ? filledAt(text, pos, held, checker.parses) : text;
+  const parses = checker.asksCore() ? (s: string) => checker.reads(s, entryKey, reader) : checker.parses;
+  const source = unread ? await filledAt(text, pos, held, parses) : text;
   const expected = dotted ? [] : await expectedCompletions(
     source === text ? file.tokens : checker.tokens(source),
     pos,

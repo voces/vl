@@ -3,13 +3,15 @@
 // captured: a function that captures none is one object, made once.
 
 import { join, lastIndexOf } from "std:str"
-import { mapIndexed } from "std:array"
+import { every, mapIndexed } from "std:array"
 import { ovOf } from "../ir"
 import { assign, let_, local, numberOf, readGlobal } from "./code"
-import { ownOf } from "./fits"
+import { functionsIn, ownOf } from "./fits"
 import { fieldOf } from "./joins"
 import { intoSlot } from "./lists"
+import { Param, nodeAt } from "../ast"
 import { assignsIn, passedTo } from "./functions"
+import { nameTokOf } from "./hear"
 import { Answer } from "./record"
 import { structure, typeKey } from "./shapes"
 import { I32, intText, node as typeNode, typeAt } from "./table"
@@ -46,7 +48,7 @@ export function functionValue(w: Walk, a: Answer, node: i32): Value {
   if vs.length == 0 { return plain(ty, readGlobal(w.b, name, ty)) }
   const rec = closureOf(w, ty)
   const kids = typeAt(w.ts, rec).kids
-  const fields = [numberOf(w.b, name)]
+  const fields = [numberOf(w.b, typeKey(w.ts, ty))]
   for v, k in vs { fields.push(intoSlot(w, v, kids[k + 1], node)) }
   w.b.node = node
   const made = let_(
@@ -70,6 +72,44 @@ export function functionValue(w: Walk, a: Answer, node: i32): Value {
 export function isLambda(a: Answer): boolean {
   const d = funcAt(a.node)
   return a.within == null && d != null && d.fnName == ""
+}
+
+// Whether every function that type `t` names is generic: it has a type parameter, or a parameter with no
+// type written (T9.5).
+export function isGeneric(w: Walk, t: i32): boolean {
+  const all = functionsIn(w.ts, t)
+  return all.length > 0
+    && all.every((m) => {
+    const a = functionOf(w, m)
+    const d = if a == null { null } else { funcAt(a.node) }
+    if d == null { return false }
+    return d.fnTyParams.length > 0
+      || d.fnParams.some((p) => {
+      const q = nodeAt(p)
+      return q is Param && q.parType < 0
+    })
+  })
+}
+
+// Whether each function that type `t` names is one object however often it is read. One that uses names
+// around it is made at each read of its own name; one that has no name, where it is written, unless all
+// that it uses are constants.
+export function areOneEach(w: Walk, t: i32): boolean {
+  const all = functionsIn(w.ts, t)
+  return all.length > 0
+    && all.every((m) => {
+    const a = functionOf(w, m)
+    return a != null
+      && (a.within == null
+      || a.around.length == 0
+      || a.name.includes("/@") && passedTo(a.around).length > 0)
+  })
+}
+
+// The token of the name that a program knows function `a` by.
+export function calledTok(a: Answer): i32 {
+  const at = if isLambda(a) { a.home.tops[a.name] ?? a.node } else { a.node }
+  return nameTokOf(at, a.name)
 }
 
 // The record that holds the number and the variables of a function of type `ty`. No type of a program

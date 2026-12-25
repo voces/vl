@@ -3,7 +3,7 @@
 [Architecture](../README.md) › [`core`](README.md) › the editor
 
 **Status:** partial. With `VL_CORE=new` and a compiler built from `compiler/entry_tooling.vl`, the editor's
-server takes its diagnostics, hover, definitions and completion from the core. What it still lacks is listed
+server takes its diagnostics, hover, definitions, completion and signatures from the core. What it still lacks is listed
 [below](#not-answered-yet).
 
 ## In the core
@@ -27,6 +27,9 @@ token once more, as each instance that a call made of it, with a listener (`comp
 - **More than one instance.** A parameter with no type shows the union of what the calls give it, and a
   call shows the instance it runs. In a function that nothing calls, a type is shown only where it
   doesn't rest on what no call says.
+- **A function held in a variable** shows the function's own parameters and result, and its definition is
+  the variable. Tokens inside a lambda or a local function are answered by walking that one, as each call
+  made it (`Editor.inner`).
 - **Names that no walk meets.** What a function's first line or an import names is answered at its
   declaration, and a type's name from the declarations of its module, with the fields as they are written.
 
@@ -44,10 +47,19 @@ place, the part already typed or one that the editor puts there.
   the start, whatever the size of the module. What the walk adds to the program, such as instances
   for new calls, is taken out again (`withoutTrace`).
 
+**What a place expects** (`compiler/core/expects.vl`). `expr` tells the listener the type that is wanted of each
+name and literal it walks (`hearDue`), `==` and `!=` that of their other side, and `is` and `match` the
+type of the value they test. From that type come the literals that fit and, for each record in it, its
+fields as the declaration orders them. The server takes out what the text has already.
+
+**What a call takes** (`callAt`): of a function that a module declares, the names, written types and default
+values of its parameters, without the one that stands before the dot. A parameter with no type shows what
+the calls give it. A type that the core builds no value of yet is read from the annotation.
+
 ## From the server to the core
 
 `compiler/core_ask.vl` holds the exported questions: `coreHoverAt`, `coreDefAt`, `coreMembersAt`, `coreNamesAt`,
-`coreTypesAt` and `coreExportsAt`. Each answers with one text of rows, which the host reads through `coreTextAt`.
+`coreTypesAt`, `coreExportsAt`, `coreDueAt` and `coreCallAt`. Each answers with one text of rows, which the host reads through `coreTextAt`.
 `lsp/src/wasmChecker.ts` puts them behind the queries that the server's features ask of today's checker, so
 the features are the same for both.
 
@@ -74,12 +86,16 @@ the features are the same for both.
 
 | Question | What it needs |
 |---|---|
-| what a place expects, a signature while a call is typed | the walk's own expectation at a place, told to the listener |
+| what a place of a union or of literal types expects (literals, `match` cases, fields of either record) | values of such types in the core: the walk stops at the annotation. An argument directly after `(` or `,` answers, from the function's own annotation |
+| the fields of a record that a generic function takes at `T` | the type that the other arguments give `T`, as `Listener.dues` of an open type |
+| the signature of a method that a bound asks for | the bound's own member, told at the call |
+| the parameters of a function inside a union, a list or a result, which reads `function` | `showType` of a type that names its function |
+| names inside a lambda or a local function of the statement being typed | the instances that the walk of that statement makes, kept for `around` |
 | references, highlights, rename, lenses | the uses of each declaration: `Listener.means` has them for one function, so every function of the file is asked, and an exported name in each file that imports it |
 | inlay hints | the type of each declared name of a file (`Listener.names`) and the parameter names of each call |
 | a name's color by what it stands for | the same as references, for one file |
 | the line on what a function writes, reads and costs | the core's own effects, which it has for the start order alone |
 | the type of a constant of a std module that the program doesn't use | a walk of that module's top level |
 | the type that a constant takes where it is used | the walk's word on the place that asked |
-| a name inside `typeof`, in a function literal that stands alone, or in a function that nothing calls where its type rests on the call | a walk of those places |
+| a name inside `typeof`, or in a function that nothing calls where its type rests on the call | a walk of those places |
 | a hover on the very statement that doesn't parse, without a check | what `mend.vl` leaves of that statement, read by `coreEdit` |

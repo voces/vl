@@ -67,7 +67,7 @@ export const REQUIRED_EXPORTS: readonly string[] = (
 
 /** Those that it calls beside them where the new core answers (`compiler/core_ask.vl`). */
 export const CORE_EXPORTS: readonly string[] = (
-  "coreDefAt coreEdit coreExportsAt coreHoverAt coreMembersAt coreNamesAt coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt setCoreNew"
+  "coreCallAt coreDefAt coreDueAt coreEdit coreExportsAt coreHoverAt coreMembersAt coreNamesAt coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt setCoreNew"
 ).split(" ");
 
 /** An LSP source span (0-based line, 0-based UTF-16 character — the LSP convention). */
@@ -771,6 +771,8 @@ export const createWasmChecker = (
     entryKey: string,
     read: ModuleReader,
     ask: (exp: Exports) => number,
+    // Whether only the statement being typed can answer, so that no check helps where it doesn't parse.
+    here = false,
   ): Promise<CoreRows> => {
     for (let round = 0; round < 4; round++) {
       const exp = usable();
@@ -779,7 +781,7 @@ export const createWasmChecker = (
       if (round === 0 && await editOf(exp, source, entryKey, read) === -1) {
         pushSource(exp, source);
         const rows = exp.coreEdit() === -1 ? rowsOf(exp, ask(exp)) : [];
-        if (rows.length > 0) return { rows, exp, source, entryKey };
+        if (here || rows.length > 0) return { rows, exp, source, entryKey };
       }
       await ensurePrepared(exp, source, entryKey, read);
       if (checkedLast?.exp !== exp || checkedLast.entryKey !== entryKey) continue;
@@ -789,9 +791,9 @@ export const createWasmChecker = (
     return { rows: [], exp: {}, source, entryKey };
   };
   /** The question `name` at a 0-based position. */
-  const coreRows = (name: string) =>
+  const coreRows = (name: string, here = false) =>
   (source: string, entryKey: string, read: ModuleReader, line: number, character: number): Promise<CoreRows> =>
-    askCore(source, entryKey, read, (exp) => exp[name](line + 1, seedCol(source, line, character)));
+    askCore(source, entryKey, read, (exp) => exp[name](line + 1, seedCol(source, line, character)), here);
   const rowsOf = (exp: Exports, len: number): string[][] =>
     len <= 0 ? [] : readString(len, (j) => exp.coreTextAt(j)).split(ROW).map((r) => r.split(FIELD));
   const bindingsOf = (rows: string[][]): WasmScopeBinding[] =>
@@ -805,9 +807,25 @@ export const createWasmChecker = (
   const coreDef = coreRows("coreDefAt");
   const coreMembers = coreRows("coreMembersAt");
   const coreNames = coreRows("coreNamesAt");
-  const coreTypes = coreRows("coreTypesAt");
+  const coreTypes = coreRows("coreTypesAt"), coreCall = coreRows("coreCallAt", true);
 
   /** The queries that the new core answers in place of today's checker. */
+  /** What rows of `s`, `v`, `r`, `0`, `1` and `x` say (`check_query.vl:symDueRowsAt`), undefined for none. */
+  const expectedOf = (rows: string[][]): WasmExpected | undefined => {
+    const none = (): WasmExpected => ({ strings: [], others: [], records: [] });
+    const all = none();
+    let into = all;
+    for (const [kind, name, type] of rows) {
+      const record = all.records.at(-1);
+      if (kind === "r") all.records.push({ name, fields: [], clashes: [] });
+      else if (kind === "x") record?.clashes.push(name);
+      else if (kind === "s") into.strings.push(name);
+      else if (kind === "v") into.others.push(name);
+      else record?.fields.push({ name, type, required: kind === "1", expected: into = none() });
+    }
+    return rows.length > 0 ? all : undefined;
+  };
+
   const coreQueries = {
     definitionSiteAt: async (...at: At): Promise<WasmDefinitionSite | undefined> => {
       const { rows: [row], exp, source, entryKey } = await coreDef(...at);
@@ -825,7 +843,22 @@ export const createWasmChecker = (
       if (value === undefined || (role !== "decl" && role !== "use")) return undefined;
       return { ...value, role, type: role === "use" ? type : "" };
     },
-    expectedAt: async (): Promise<WasmExpected | undefined | null> => undefined,
+    signatureAt: async (...at: At): Promise<WasmSignature | undefined> => {
+      const [gives, ...params] = (await coreCall(...at)).rows;
+      return gives && { params: params.map(([name, type, dflt]) => ({ name, type, dflt })), ret: gives[0] };
+    },
+    expectedAt: async (
+      source: string,
+      entryKey: string,
+      read: ModuleReader,
+      line: number,
+      character: number,
+      arg = -1,
+    ): Promise<WasmExpected | undefined | null> => {
+      if (!await reads(source, entryKey, read)) return null;
+      const ask = (exp: Exports) => exp.coreDueAt(line + 1, seedCol(source, line, character), arg);
+      return expectedOf((await askCore(source, entryKey, read, ask, true)).rows);
+    },
     exportsAt: async (source: string, entryKey: string, read: ModuleReader, key: string): Promise<WasmScopeBinding[]> =>
       bindingsOf((await askCore(source, entryKey, read, (exp) => exp.coreExportsAt(graphOf(exp).indexOf(key)))).rows),
     typeNamesAt: async (source: string, entryKey: string, read: ModuleReader): Promise<WasmTypeName[]> =>
@@ -876,19 +909,7 @@ export const createWasmChecker = (
     const query = atQuery(() => "", (exp, l, c) => readString(exp.dueAt(l, c, arg), (j) => exp.dueCharAt(j)));
     const text = await query(source, entryKey, read, line, character);
     if (text.startsWith("u")) return null;
-    const rows = text.split("\n").slice(0, -1);
-    const none = (): WasmExpected => ({ strings: [], others: [], records: [] });
-    const all = none();
-    let into = all;
-    for (const [kind, name, type] of rows.map((r) => r.split("\t"))) {
-      const record = all.records.at(-1);
-      if (kind === "r") all.records.push({ name, fields: [], clashes: [] });
-      else if (kind === "x") record?.clashes.push(name);
-      else if (kind === "s") into.strings.push(name);
-      else if (kind === "v") into.others.push(name);
-      else record?.fields.push({ name, type, required: kind === "1", expected: into = none() });
-    }
-    return rows.length > 0 ? all : undefined;
+    return expectedOf(text.split("\n").slice(0, -1).map((r) => r.split("\t")));
   };
 
   /** Every occurrence of the binding at the cursor, each marked when it is the declaration. */
