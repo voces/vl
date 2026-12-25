@@ -2,22 +2,56 @@
 // call by name. The value is an object with the function's number, and after that the variables that it
 // captured: a function that captures none is one object, made once.
 
+import { given, keptBy } from "./opens"
 import { isDoneBefore } from "./common_vars"
 import { join } from "std:str"
-import { mapIndexed } from "std:array"
-import { ovOf } from "../ir"
-import { assign, let_, local, numberOf, readGlobal } from "./code"
+import { every, mapIndexed } from "std:array"
+import { ovOf, sIf } from "../ir"
+import {
+  assign,
+  closeBody,
+  imm,
+  let_,
+  local,
+  numberOf,
+  openBody,
+  readGlobal,
+  stmt,
+} from "./code"
 import { ownOf } from "./fits"
 import { fieldOf } from "./joins"
 import { intoSlot } from "./lists"
 import { assignsIn, passedTo } from "./functions"
 import { nameTokOf } from "./hear"
-import { Answer, givenKey } from "./record"
+import { Answer, Binding, givenKey } from "./record"
 import { namesKey, same, structure, typeKey } from "./shapes"
-import { CLOSURE, I32, intText, node as typeNode, typeAt } from "./table"
+import {
+  BOOL,
+  CLOSURE,
+  I32,
+  NEVER,
+  NULL,
+  intText,
+  node as typeNode,
+  typeAt,
+} from "./table"
 import { keyOf } from "./tops"
 import { heldAt, knownFunc, slotType } from "./types"
-import { Value, Walk, event, funcAt, handed, plain, unbuilt } from "./values"
+import {
+  Value,
+  Walk,
+  commonPlace,
+  event,
+  funcAt,
+  handed,
+  heldAs,
+  isGone,
+  keeperOf,
+  plain,
+  raise,
+  readOf,
+  unbuilt,
+} from "./values"
 
 // The name that a type has for function `a` that captured values of the types `held`: the same one for each
 // time its declaration is run at them.
@@ -52,8 +86,56 @@ function nestedIn(w: Walk, t: i32, decl: i32, seen: Map<i32, i32>): i32 {
   return most
 }
 
-// Function `a` as a value, made here.
-export function functionValue(w: Walk, a: Answer, node: i32): Value {
+// Function `a` as a value: the object that `own` holds, which the first read of its name makes (T8.4), or a new one.
+export function functionValue(
+  w: Walk,
+  a: Answer,
+  node: i32,
+  own: Binding | null,
+): Value {
+  if own == null || a.around.every((b) => b.func != null) {
+    return newFunction(w, a, node)
+  }
+  const outer = openBody(w.b)
+  const v = newFunction(w, a, node)
+  if isGone(v.ty)
+    || own.ty == NEVER
+    || !same(w.ts, own.ty, given(w.opens, v.ty)) {
+    if !isGone(v.ty) {
+      const h = keeperOf(w, own, own.node)
+      raise(w, h, own.node, keptBy(w.opens, h, v.ty))
+    }
+    closeBody(w.b, outer)
+    return plain(v.ty, imm(NULL, 0))
+  }
+  const { ix, whole } = commonPlace(w, own)
+  const from = heldAs(w, v.op, v.ty, whole)
+  w.b.node = node
+  stmt(w.b, { sfV: ovOf(own.slot), sfIx: ix, sfSrc: from, sfPark: false })
+  const make = closeBody(w.b, outer)
+  const had = let_(
+    w.b,
+    whole,
+    {
+      gfV: ovOf(own.slot),
+      gfIx: ix,
+      gfAt: -1,
+      gfStored: false,
+      gfStr: false,
+      gfShared: false,
+    },
+  )
+  const none = let_(
+    w.b,
+    BOOL,
+    { rwOp: "ref.is_null", rwHeap: -1, rwArgs: [had], rwImm: 0 },
+  )
+  stmt(w.b, sIf(none, make, [], -1, false))
+  return plain(own.ty, readOf(w, own, node).op)
+}
+
+// A new object of function `a`, or the only one of a function that uses no variable around it.
+function newFunction(w: Walk, a: Answer, node: i32): Value {
   const around = passedTo(a.around)
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
   for b in around {
@@ -83,7 +165,9 @@ export function functionValue(w: Walk, a: Answer, node: i32): Value {
   w.run.funcs[name] = a
   if !w.run.makers.has(name) { w.run.makers[name] = w.run.open }
   const ty = knownFunc(w.ts, name, held)
-  if vs.length == 0 { return plain(ty, readGlobal(w.b, name, ty)) }
+  if a.around.every((b) => b.func != null) {
+    return plain(ty, readGlobal(w.b, name, ty))
+  }
   w.run.held[typeKey(w.ts, ty)] = held
   const rec = closureOf(w, ty)
   const kids = typeAt(w.ts, rec).kids
