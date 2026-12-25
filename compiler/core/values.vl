@@ -38,6 +38,7 @@ import {
   I32,
   I64,
   NEVER,
+  NOTHING,
   NULL,
   STR,
   Types,
@@ -59,6 +60,7 @@ import {
   layoutsIn,
   shapeMembers,
   shapeOf,
+  structure,
   unionOf,
 } from "./shapes"
 import { split } from "./joins"
@@ -817,16 +819,26 @@ export function delivered(
     }
   }
   const o = operand(w, v, node)
+  if nullable && isEmptyList(w.ts, ownOf(w.ts, v.ty)) && !isEmptyList(w.ts, inner) {
+    fault(w, node, { q: "unbuilt", name: "a list that nothing was put in, where null may be" })
+    return o
+  }
   if nullable
     && v.ty != NULL
     && !mayBeNull(w.ts, v.ty)
     && !same(w.ts, v.ty, inner) {
     // Two steps, since each changes how it is stored.
-    const x = joinVar(w.b, inner)
+    const some_ = if slot { heldAt(w.ts, inner) } else { inner }
+    const x = joinVar(w.b, some_)
     assign(w.b, x, o)
-    return heldAs(w, ovOf(x), inner, to)
+    return heldAs(w, ovOf(x), some_, if slot { heldAt(w.ts, to) } else { to })
   }
   return heldAs(w, o, v.ty, to)
+}
+
+function isEmptyList(ts: Types, t: i32): boolean {
+  const n = typeAt(ts, structure(ts, shapeOf(ts, t)))
+  return n.form == "list" && shapeOf(ts, n.kids[0]) == NOTHING
 }
 
 // The operand of `v`, which is a `from`, as a place of type `to` holds it.
@@ -905,7 +917,7 @@ function isAt(ts: Types, at: i32, to: i32): boolean {
     let held = false
     for x in places {
       const n = typeAt(ts, x)
-      held = held || same(ts, m, x) || n.form == "held" && same(ts, slotType(ts, m), n.kids[0])
+      held = held || k == x || same(ts, m, x) || n.form == "held" && same(ts, slotType(ts, m), n.kids[0])
     }
     if !held { return false }
   }
@@ -954,10 +966,9 @@ export function placed(w: Walk, v: Value, to: i32): i32 {
   if d.how == "refused" || d.at == NEVER { return to }
   if !mayBeNull(w.ts, to) { return d.at }
   // What may be null stays so: the value is one of its members.
-  const one = d.at == NULL || full.length == 1 && same(w.ts, d.at, full[0])
-  if one || same(w.ts, d.at, to) { return to }
-  const all = unionOf(w.ts, [d.at, NULL])
-  return if same(w.ts, all, to) { to } else { all }
+  const own = ownOf(w.ts, d.at)
+  if d.at == NULL || same(w.ts, own, full[0]) || same(w.ts, own, to) { return to }
+  return unionOf(w.ts, [d.at, NULL])
 }
 
 // The type `v` has once it goes to a place of type `to`: a `let` that a literal began takes
