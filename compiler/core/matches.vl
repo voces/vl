@@ -5,8 +5,16 @@ import { concat } from "std:array"
 import { Opnd, ovOf } from "../ir"
 import { assign, imm, joinVar, let_ } from "./code"
 import { split } from "./joins"
-import { forget, know, knownOf, readKnown, sawTest, showSplit } from "./nulls"
-import { unionOf } from "./shapes"
+import {
+  forget,
+  know,
+  knownOf,
+  looksIn,
+  readKnown,
+  sawTest,
+  showSplit,
+} from "./nulls"
+import { isBox, unionOf } from "./shapes"
 import { BOOL, NEVER, UNKNOWN, typeAt as typeNode } from "./table"
 import {
   UNSAID,
@@ -14,6 +22,7 @@ import {
   declaredAt,
   mayBe,
   mayPass,
+  tellsFunctions,
   testOf,
   writtenOf,
   writtenType,
@@ -30,14 +39,17 @@ import {
   binding,
   bindingOf,
   bringIn,
+  choice,
   fault,
   isGone,
   lasting,
+  mayBeNull,
   noValue,
   operand,
   plain,
   readOf,
   scoped,
+  unbuilt,
 } from "./values"
 
 // One arm of a value of several arms: its statements, still open for its value to be stored, and that value.
@@ -91,6 +103,9 @@ export function matchStatement(
   over(w, n, (s) => { runFrom(w, n, 0, s, node, arms) })
 }
 
+// What is not built where a test asks which function type a value has.
+const FUNCTIONS = "a test between two function types"
+
 // Whether the value of `n` passes its test.
 export function isTest(w: Walk, n: IsExpr, node: i32): Value {
   const v = w.run.expr(w, n.isObj, -1)
@@ -106,6 +121,7 @@ export function isTest(w: Walk, n: IsExpr, node: i32): Value {
     fault(w, node, { q: "never is", on: t, name: n.isVariant })
     return noValue()
   }
+  if tellsFunctions(w.ts, t, x) { return unbuilt(w, node, FUNCTIONS) }
   const o = lasting(w, operand(w, v, n.isObj))
   return plain(BOOL, testOf(w, o, t, x))
 }
@@ -172,12 +188,17 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
     }
     const parts = split(w.ts, left, x)
     if parts.yes == NEVER { continue }
+    if tellsFunctions(w.ts, left, x) {
+      unbuilt(w, p, FUNCTIONS)
+      continue
+    }
     if parts.no == NEVER {
       is_ = imm(BOOL, 1)
     } else {
-      const v = readAt(w, s.b, left, p)
-      const t = testOf(w, lasting(w, v.op), left, x)
-      is_ = if yes.length == 0 { t } else { let_(w.b, BOOL, { poOp: "or", poArgs: [is_, t] }) }
+      const test = () => testOf(w, lasting(w, readAt(w, s.b, left, p).op), left, x)
+      // A value read at what a pattern before this one left is that only where it did not hold.
+      const reads = mayBeNull(w.ts, s.b.ty) || isBox(w.ts, s.b.ty)
+      is_ = if yes.length == 0 { test() } else if reads { choice(w, BOOL, is_, () => imm(BOOL, 1), test) } else { let_(w.b, BOOL, { poOp: "or", poArgs: [is_, test()] }) }
     }
     yes.push(parts.yes)
     left = parts.no
@@ -364,13 +385,14 @@ function bodyValue(
 
 // The value is a `ty`, and `more`, what that says of the record it is a field of.
 function factsOf(w: Walk, s: Subject, ty: i32, more: Fact[]): Fact[] {
+  const looked = looksIn(w.ts, ty)
   const own: Fact = {
     slot: s.b.slot,
     ty,
     writes: s.b.writes,
     path: "",
-    steps: [],
-    ends: false,
+    steps: looked,
+    ends: looked.length > 0,
     at: w.tick,
     wrote: false,
   }

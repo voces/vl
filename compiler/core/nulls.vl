@@ -6,6 +6,7 @@ import {
   BinExpr,
   Call,
   Ident,
+  Index,
   IsExpr,
   Member,
   NullLit,
@@ -32,7 +33,16 @@ import { isOpen } from "./opens"
 import { fieldOf, join, split, splitByField } from "./joins"
 import { testedAt, writtenType } from "./tests"
 import { isPrint, sharedNamed } from "./tops"
-import { BOOL, NEVER, NULL, Split, Types, UNKNOWN, VOID } from "./table"
+import {
+  BOOL,
+  NEVER,
+  NULL,
+  Split,
+  Types,
+  UNKNOWN,
+  VOID,
+  typeAt as typeNode,
+} from "./table"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
 import {
@@ -57,7 +67,15 @@ import {
   readOf,
 } from "./values"
 import { aloneType } from "./consts"
-import { isBox, literalBase, membersOf, same, shapeOf, unionOf } from "./shapes"
+import {
+  isBox,
+  literalBase,
+  membersOf,
+  same,
+  shapeOf,
+  structure,
+  unionOf,
+} from "./shapes"
 
 // The value of `null`.
 export function nullValue(): Value { return plain(NULL, imm(NULL, 0)) }
@@ -448,13 +466,15 @@ export function showSplit(
   // A write since the test, as one in the condition itself, leaves nothing shown.
   if w.tested[bare(node)] != writesNow(w, p.b) { return }
   const add = (of: Spot, s: Split) => {
+    const ty = if yes { s.yes } else { s.no }
+    const looked = looksIn(w.ts, ty)
     const f: Fact = {
       slot: of.b.slot,
-      ty: if yes { s.yes } else { s.no },
+      ty,
       writes: writesNow(w, of.b),
       path: of.path,
-      steps: of.steps,
-      ends: of.path != "" || shared(of.b),
+      steps: of.steps.concat(looked),
+      ends: of.path != "" || shared(of.b) || looked.length > 0,
       at,
       wrote: false,
     }
@@ -477,6 +497,53 @@ export function showSplit(
   const o = typeOf(w, of)
   if o >= 0 && membersOf(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
     add(of, splitByField(w.ts, o, name, x))
+  }
+}
+
+// The names of the fields whose values a test looked at to know a value of type `t`, "[]" for the elements of
+// a list or a map. A write to one of them may make the answer another.
+export function looksIn(ts: Types, t: i32): string[] {
+  const out: string[] = []
+  for m in membersOf(ts, t) {
+    const n = typeNode(ts, m)
+    if n.form == "proved" { looksBetween(ts, n.kids[0], n.kids[1], out, []) }
+  }
+  return out
+}
+
+function looksBetween(
+  ts: Types,
+  own: i32,
+  known: i32,
+  out: string[],
+  open: i32[],
+) {
+  if open.includes(known) || shapeOf(ts, own) == shapeOf(ts, known) { return }
+  open.push(known)
+  const a = typeNode(ts, structure(ts, own))
+  for k in membersOf(ts, known) {
+    const b = typeNode(ts, structure(ts, k))
+    if b.form == "record" {
+      for name, i in b.names {
+        const j = if a.form == "record" { a.names.indexOf(name) } else { -1 }
+        if j >= 0 && shapeOf(ts, a.kids[j]) == shapeOf(ts, b.kids[i]) {
+          continue
+        }
+        if !out.includes(name) { out.push(name) }
+        if j >= 0 { looksBetween(ts, a.kids[j], b.kids[i], out, open) }
+      }
+    } else if b.kids.length > 0 {
+      if !out.includes("[]") { out.push("[]") }
+      if a.form == b.form {
+        looksBetween(
+          ts,
+          a.kids[a.kids.length - 1],
+          b.kids[b.kids.length - 1],
+          out,
+          open,
+        )
+      }
+    }
   }
 }
 
@@ -555,6 +622,7 @@ function written(w: Walk, node: i32, names: string[], fields: string[]) {
   const to = if n is BinExpr && n.binOp == "=" { nodeAt(n.binLeft) } else { null }
   if to is Ident { names.push(to.identName) }
   if to is Member { fields.push(to.memProp) }
+  if to is Index { fields.push("[]") }
   if n is Call {
     const f = if n.callFn < 0 || n.callFn >= P.nodes.length { null } else { nodeAt(n.callFn) }
     if !(f is Ident && isPrint(w, f.identName)) { fields.push("()") }

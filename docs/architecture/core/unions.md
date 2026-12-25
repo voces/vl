@@ -17,6 +17,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs` | deliveries and `==` |
+| whether a write can undo what a test found | `compiler/core/nulls.vl:looksIn` | the facts of `is` and `match` |
 | the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
 
 ## How it works
@@ -46,7 +47,8 @@ the last arm of a full `match` has no test. A pattern that is a name is a type o
 **What a test shows.** A variable is known as `split`'s answer in the arm the test guards, by the facts
 that a test against `null` uses ([nulls](nulls.md)). A record known by a test as a type whose fields its
 place lacks is read at that type. A container keeps its own type beside what the test showed
-(`types.vl:provedAs`), and a `readonly` one stays so.
+(`types.vl:provedAs`), and a `readonly` one stays so. What a test found in its fields or elements ends at a call
+and at a write to a field of that name or to an element (`nulls.vl:looksIn`), whatever object the write went to.
 
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
 one order: typed values, then new lists and records, then constants. A constant takes the type that
@@ -72,7 +74,8 @@ would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
 ## Gaps
 
 - Casts from a union, and generics whose type parameter is part of one, are refused as not built.
-- What a test shows of a list's elements does not end at a write through another name.
+- A union of two function types is made and called, but a test between them is refused: a function has one
+  storage whatever its type.
 - An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
   ([S7.7](../../spec/statements.md#s7-7)).
 - A list that nothing is put in goes to no place of another list type.
