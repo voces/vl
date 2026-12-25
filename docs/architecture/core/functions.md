@@ -33,6 +33,19 @@ calls, and `bringAround` gives them their names back in the instance. A name nea
 function's declaration doesn't hide them (`meantAt`). A function value captures the same variables,
 and a call reads them out of the object (`capturedBy`).
 
+**A shared variable that changes** (`common_vars.vl`). A `let` or a parameter that a function inside reads, and
+that something writes, lives in a record of one field. Its maker and each function that shares it hold
+that record, so a write by one is seen by all, and each run of the declaration makes a new one. The
+record's type is named after the declaration and the types that the function around it is called at. What the
+functions write there is kept outside any one instance (`Run.commons`), and a walk that read it is
+repeated when it grows (`settleModule`, and `askStill` for a function that nothing calls). A call may write the
+variable, so a call that may write it ends what a test showed of it (`nulls.vl`).
+A variable that nothing writes once a lambda which uses it is made (`isDoneBefore`) is captured by its value,
+and a function called by name is handed what tests showed of it.
+
+A function that a call gives belongs to the instance that made it, so a module where a function inside another
+gets out, or shares a variable that changes, is walked anew in each build (`saved.vl:isTellable`).
+
 **A written function type** `F` ([T8.3](../../spec/functions.md#t8-3)). A name written at `F` that only
 ever holds one function keeps that function known beside `F` (`seenAs`). Anywhere else a value is
 known as `F` alone, and a call goes to one function per type (`callThrough`), which branches on the
@@ -51,6 +64,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A function stored one way and called another: every function value has the one storage.
 - A call through `F` that reaches a function nobody checked at `F`: the branches are the instances
   that the check walked.
+- A write to a copy: whoever can write a shared variable holds the record, never its value.
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 
 ## How it is checked
@@ -64,10 +78,12 @@ Each of these is refused by name.
 
 - A function written later into a list, a map or a field that holds known functions.
 - A call of one of several functions whose results have no type in common but a union.
-- A variable that a function inside another changes, and a function value that captures a variable
-  which changes.
+- A variable that functions inside another share and that begins with no value, unless its type is a
+  number type or `boolean`.
 - A function inside another that nothing calls, one with a default or type parameters of its own,
   and any function inside one with an open type parameter.
 - A container of functions at a type that other functions than its own fit, and a function of type
   `F` where a type with other parameters is written.
+- A function at a type whose result is a record that holds a function, or a list of small integers written
+  out in it.
 - An optional parameter in a function type, and type arguments of a function that is not called.

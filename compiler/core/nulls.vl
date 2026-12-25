@@ -41,12 +41,14 @@ import {
   Types,
   UNKNOWN,
   VOID,
+  intText,
   typeAt as typeNode,
 } from "./table"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
 import {
   Binding,
+  COMMON,
   Fact,
   Value,
   Walk,
@@ -56,6 +58,7 @@ import {
   finds,
   goneBy,
   heldAs,
+  isApart,
   isGone,
   isNum,
   isTemp,
@@ -248,15 +251,20 @@ function spotOf(w: Walk, node: i32): Spot | null {
   const name = if n is Ident { n.identName } else { "" }
   const own = bindingOf(w, name)
   const b = if own == null && name != "" { sharedNamed(w, name) } else { own }
-  return if b == null || b.tree != null { null } else { { b, path: "", steps: [] } }
+  return if b == null || b.tree != null { null } else { { b, path: "", steps: stepsTo(b) } }
+}
+
+// What a call that writes `b` itself says that it writes, where that is more than "()".
+function stepsTo(b: Binding): string[] {
+  return if b.common >= 0 { [commonAt(b)] } else { [] }
 }
 
 // Whether a call can write variable `b` or what it holds.
-function shared(b: Binding): boolean { return b.cell != "" && !b.fixed }
+function shared(b: Binding): boolean { return isApart(b) && !b.fixed }
 
 // How often this walk has written variable `b`.
 function writesNow(w: Walk, b: Binding): i32 {
-  if b.cell == "" { return b.writes }
+  if !isApart(b) { return b.writes }
   const n = w.cellWrites[b.slot]
   return if n == null { 0 } else { n }
 }
@@ -264,12 +272,17 @@ function writesNow(w: Walk, b: Binding): i32 {
 // Notes a write of this walk to `b`, a variable that functions share.
 export function wroteShared(w: Walk, b: Binding) {
   w.cellWrites[b.slot] = writesNow(w, b) + 1
-  if !w.wrote.includes("()") { w.wrote.push("()") }
+  // What functions inside one share has a name of its own, and what a module shares goes by any call.
+  const name = if b.common >= 0 { commonAt(b) } else { "()" }
+  if !w.wrote.includes(name) { w.wrote.push(name) }
 }
+
+// How `Walk.wrote` names a write of `b`, a variable of common_vars.vl. No field is called that.
+function commonAt(b: Binding): string { return COMMON + intText(b.node) }
 
 // Notes a write to `b` that is yet to come, as a later turn of a loop has it behind it.
 function writes(w: Walk, b: Binding) {
-  if b.cell == "" {
+  if !isApart(b) {
     b.writes += 1
   } else {
     w.cellWrites[b.slot] = writesNow(w, b) + 1
@@ -278,6 +291,18 @@ function writes(w: Walk, b: Binding) {
 
 // `v`, the value read at `node`, as what a test showed that part to be.
 export function asKnown(w: Walk, v: Value, node: i32): Value {
+  const s = if w.known.length == 0 { null } else { spotOf(w, node) }
+  return if s == null || s.path == "" && !isApart(s.b) { v } else { atSpot(w, v, s.b, s.path, node) }
+}
+
+// `v`, the value that `b` holds, as what a test showed it to be: what a function called at `node` is handed of
+// a variable around it.
+export function handedKnown(w: Walk, v: Value, b: Binding, node: i32): Value {
+  const ty = if isApart(b) { -1 } else { knownAt(w, b, "") }
+  return if ty < 0 || shapeOf(w.ts, ty) == NULL { v } else { atSpot(w, v, b, "", node) }
+}
+
+function atSpot(w: Walk, v: Value, b: Binding, path: string, node: i32): Value {
   if w.known.length == 0
     || isGone(v.ty)
     || v.maybe != null
@@ -285,9 +310,7 @@ export function asKnown(w: Walk, v: Value, node: i32): Value {
     || v.tree != null {
     return v
   }
-  const s = spotOf(w, node)
-  if s == null || s.path == "" && s.b.cell == "" { return v }
-  const ty = knownAt(w, s.b, s.path)
+  const ty = knownAt(w, b, path)
   if ty < 0 || same(w.ts, ty, v.ty) { return v }
   if isGone(ty) { return goneBy([ty]) }
   const to = amongst(w, v.ty, ty)
@@ -330,7 +353,7 @@ function writesOf(w: Walk, slot: i32): i32 {
   }
   let i = w.names.length - 1
   while i >= 0 {
-    if w.names[i].slot == slot { return w.names[i].writes }
+    if w.names[i].slot == slot { return writesNow(w, w.names[i]) }
     i -= 1
   }
   return -1
@@ -407,7 +430,7 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       ty: held,
       writes: writesNow(w, b),
       path: "",
-      steps: [],
+      steps: stepsTo(b),
       ends: shared(b),
       at: w.tick,
       wrote: true,
