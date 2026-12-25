@@ -108,7 +108,7 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
   through `compiler/driver.vl:modResolveSpecifier`; `vl std` and `vl --version` through
   `scripts/vl-host/src/main.rs:resolved_std_modules`; the missing-import hint's receiver fit,
   `compiler/check_demands.vl:stdRecvFits`, over the generated table's spelling (builtin leaves,
-  type parameters, `[]`, `{[K]:V}`, a leading `readonly`, `|`).
+  type parameters, `[]`, `{[K]:V}` for a map, a leading `readonly`, `|`).
 
 ## Entry points
 
