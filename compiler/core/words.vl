@@ -1,6 +1,7 @@
 // What the answer to each question says. This is the one file that makes the sentences of the walk's
 // faults.
 
+import { overlapText } from "./name_words"
 import {
   BinExpr,
   FuncDecl,
@@ -21,6 +22,7 @@ import {
 } from "../ast"
 import { nodeStartTok } from "../fmt_util"
 import { radixLitTooWideMsg } from "../check_diag_text"
+import { cexOfLexeme, cexPatternHex } from "../const_exact"
 import {
   intrinsicNameRefusal,
   reservedSpellingRefusal,
@@ -61,7 +63,7 @@ import {
   intText,
 } from "./table"
 import { showType } from "./shapes"
-import { endsWith, replaceAll, split, startsWith } from "std:str"
+import { endsWith, replaceAll, startsWith } from "std:str"
 import { bare } from "./values"
 
 // What `f` says at its place.
@@ -115,6 +117,7 @@ function ofName(a: AskedName): string {
     "redeclared" => "Duplicate binding \""
       + a.name
       + "\": this module imports it twice, or imports and declares it — rename one (`as` on the import)"
+    "overlap" => overlapText(a.name)
     "reserved" => {
       const known = intrinsicNameRefusal(a.name)
       if known == "" { reservedSpellingRefusal(a.name) } else { known }
@@ -144,9 +147,7 @@ function ofName(a: AskedName): string {
       + (if a.name == "" { "" } else { " in '" + a.name + "'" })
     "outside loop" => "`break` and `continue` need a loop around them"
       + (if a.name == "" { "" } else { " labelled " + a.name })
-    "operator name" => "operator `"
-      + a.name.split("@")[0]
-      + "` can never dispatch: it needs an object on its left and a declaration at the top level"
+    "operator name" => "operator " + a.name
     "annotation" | "cast" | "host" | "exported" => a.name
     "unsettled" => "compiler bug: the types of '" + a.name + "' do not settle"
     "endless" => "cannot infer a return type for '" + a.name + "' — annotate a return type"
@@ -156,6 +157,7 @@ function ofName(a: AskedName): string {
 function ofPlace(a: AskedPlace): string {
   return match a.q {
     "set index" => "a Set has no index — test membership with `.has(x)` and insert with `.add(x)`"
+    "label value" => "a call of a function value takes no argument by name"
     "default type" => "a default value needs a type annotation"
     "default last" => "defaults must be the last parameters"
     "default value" => "a default value must be a literal, a module-level `const`, or `__callsite__`"
@@ -164,6 +166,7 @@ function ofPlace(a: AskedPlace): string {
     "return" => "`return` is only valid inside a function"
     "range step" => "a range with `step 0` never advances"
     "novalue" => "this call gives no value"
+    "callsite" => "`__callsite__` is legal only as a parameter default value — write `caller: { file: string, line: i32, col: i32 } = __callsite__`"
     "always null" => "this value is always `null` here, so `!` traps on every run"
     "null only" => "a list of only `null` has no element type; annotate it, e.g. `const e: (i32 | null)[] = [null]`"
   }
@@ -172,6 +175,9 @@ function ofPlace(a: AskedPlace): string {
 function ofType(a: AskedType, on: string): string {
   return match a.q {
     "index" => "cannot index " + on
+    "write only" => "operator \"[]=\" for "
+      + on
+      + " needs a matching \"[]\" operator: an index that cannot be read cannot be written either"
     "spread" => "`...` spreads a list, and this is " + on + spreadNote(on)
     "no default" => "__array_new_default__ fills every slot with the element's default value, and "
       + on
@@ -204,7 +210,7 @@ function ofPart(a: AskedPart, on: string): string {
       + " overflows i64 and reaches no float here; write "
       + a.name
       + ".0 to make it a float"
-    "range" => "constant " + a.name + " overflows " + on
+    "range" => "constant " + a.name + " overflows " + on + patternNote(a.name, a.on)
     "small range" => "the literal "
       + a.name
       + " does not fit a `"
@@ -237,11 +243,22 @@ function ofPart(a: AskedPart, on: string): string {
       + a.name
       + "\"]`" }
     "view" => ofView(a.name, on)
+    "hidden" => "`"
+      + a.name
+      + "` is already a field of "
+      + on
+      + ", so `x."
+      + a.name
+      + "(…)` would never call this function — rename it"
     "field" => if isLength(a.name) && hasLength(on) { noLength(a.name, on) } else { "no field '" + a.name + "' on " + on }
     "property" => "unknown property `" + a.name + "` on " + on
     "extra" => "this object literal sets `" + a.name + "`, which " + on + " does not declare"
     "missing" => "this object literal leaves out `" + a.name + "`, which " + on + " has"
     "member" => "no field '" + a.name + "' on " + on
+    "callsite type" => "parameter `"
+      + a.name
+      + "` is `__callsite__`, so its type must be `{ file: string, line: i32, col: i32 }` — got "
+      + on
     "condition" => a.name + "-condition: expected boolean, got " + on
     "tail" => "`"
       + a.name
@@ -418,6 +435,14 @@ function ofNoMethod(a: AskedNoMethod): string {
     + ", not a function with a `self` parameter"
 }
 
+// How to write the bits of whole constant `text`, which number type `ty` only holds as a pattern.
+function patternNote(text: string, ty: i32): string {
+  const bits = if ty == I32 { 32 } else if ty == I64 { 64 } else { 0 }
+  if bits == 0 || startsWith(text, "-") { return "" }
+  const p = cexPatternHex(cexOfLexeme(text), bits)
+  return if p == "" { "" } else { " — write " + p + " for its bit pattern" }
+}
+
 function ofBound(ts: Types, a: AskedBound): string {
   const name = a.lacks.name
   const on = showType(ts, a.on)
@@ -429,7 +454,16 @@ function ofBound(ts: Types, a: AskedBound): string {
     + a.bound
     + "`: "
     + (match a.lacks.part {
-    "field" => "no field `" + field + "` — a field bound is satisfied only by a stored field"
+    "field" => "no field `"
+      + field
+      + "` — a field bound is satisfied only by a stored field"
+      + (if field.includes("=>") { "; to take a function `"
+      + name
+      + "(self: "
+      + on
+      + ", …)` too, write it as a method: `{ "
+      + name
+      + "(…): … }`" } else { "" })
     "method" => "no `"
       + method
       + "` — the bound needs a `"

@@ -24,9 +24,10 @@ and how often it had been written, so the next write ends it, and the write star
 variable holds what was written. A test counts when it reads the variable (`sawTest`), so a write
 later in the same condition leaves nothing shown. Each arm of an `if` starts from what held before
 it, since the other arm's writes are not on its path. What the right side of `??` or the
-links after `?.` come to know ends with them (`exprs.vl:armWith`), since they run only sometimes. A loop that writes the variable ends the fact before its first turn,
-since a later turn comes after the write (`forgetWritten`), and nothing that a turn shows holds after
-the loop. Where a fact leaves no type at all, the arm it guards is not walked (`rulesOut`): an
+links after `?.` come to know ends with them (`exprs.vl:armWith`), since they run only sometimes. A
+loop counts its writes before its first turn (`forgetWritten`), since a later turn comes after
+them: a variable that it assigns counts as written, a field that it writes and a call that it makes
+as done. Nothing that a turn shows holds after the loop. Where a fact leaves no type at all, the arm it guards is not walked (`rulesOut`): an
 instance is walked at the types of its call, and `if r != null` has no arm for a call that hands
 over `null`.
 
@@ -38,14 +39,27 @@ A fact about a field (`o.k.j`), or about a variable that functions share, holds 
 walk counts each call and each write to a field (`bump`), and remembers the count at the last
 write of each field name and at the last call. Such a fact stands while no call and no write to a
 field of a name on its way came after it (`stands`), whatever object the write went to: two names
-may hold one object. `print` is the one call that ends nothing. A loop that calls, or that writes
-such a field, ends the fact before its first turn. The read of the part takes the fact
+may hold one object. A call counts where the function is decided (`calls.vl:callTo`), so what the
+language does itself, as `print` where no declaration takes the name, ends nothing. A name means
+the variable that a read of it means (`tops.vl:sharedNamed`). The read of the part takes the fact
 (`asKnown`).
+
+## Interface
+
+- Shows a fact: `sawTest` at the read of a test, `shownBy` for the arms, `nowHolds` at a write.
+- Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `bump` at a call and at a
+  field write, `forgetWritten` before a loop. `forget` takes back what a part that runs only
+  sometimes came to know.
+- Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field or a shared
+  variable, `heldNow` where arms meet. Each asks `stands` and the count of writes, and nothing
+  else.
 
 ## Prevents by construction
 
 - A read at a type that a write since the test has made wrong: the fact is void by the count of
   writes, with no list of places that end it.
+- A read of a field or a shared variable at a type that a call or a write through another name
+  has made wrong: the fact is void by the count of calls and of writes to a field of that name.
 - Two ways to ask whether a value is null: every construct calls `isNull`.
 
 ## How it is checked
@@ -56,9 +70,9 @@ print, or their refusal.
 ## Gaps
 
 - A test of an element shows nothing, and no test after a loop's end or a `break` does. Every call
-  ends what is known of a field or a shared variable, also one that writes neither.
-- A number that may be null, in a new record whose field takes a wider number, gives code that is
-  not valid.
+  ends what is known of a field or a shared variable, also one that writes neither; what a
+  function writes is in `effects.vl`, and a call that asks it there ends only that.
+- `o.k += 1` and `o.k++` read the field at its own type, not at what a test showed.
 - A function with no written result type whose result holds its own result is refused.
 - A read that may find nothing, in a list or a map that nothing is put in, is refused: the value is
   null alone there.

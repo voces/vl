@@ -1,27 +1,39 @@
 // Records: literals, field reads and field writes. A value's type says which record it is and at which
 // type its place knows it; only the second decides which fields the text may name.
 
-import { BinExpr, FieldInit, Ident, Member, ObjLit, nodeAt } from "../ast"
-import { Opnd } from "../ir"
+import {
+  BinExpr,
+  FieldInit,
+  Ident,
+  Member,
+  ObjLit,
+  nodeAt,
+  tokCol,
+  tokLine,
+} from "../ast"
+import { srcmapSingle } from "../srcmap"
+import { Opnd, RMakeRec } from "../ir"
 import { mapIndexed } from "std:array"
-import { let_, mayResize, stmt } from "./code"
+import { imm, let_, mayResize, stmt } from "./code"
 import { fieldOf } from "./joins"
 import {
+  assignedValue,
   builtAt,
-  givenBy,
   heldIn,
   inOrder,
   intoPart,
   intoSlot,
   isNamed,
-  kept,
   madeAs,
   named,
   partMade,
+  rightSide,
 } from "./lists"
 import { membersOf, shapeOf } from "./shapes"
 import { ownOf } from "./fits"
-import { NEVER, TypeNode, UNKNOWN, VOID } from "./table"
+import { I32, NEVER, STR, TypeNode, UNKNOWN, VOID } from "./table"
+import { isPlace } from "./tops"
+import { tokOf } from "./record"
 import { recordOf } from "./types"
 import {
   Value,
@@ -48,6 +60,44 @@ export function recordNode(w: Walk, t: i32): TypeNode | null {
   if t < 0 { return null }
   const n = madeAs(w, t)
   return if n.form == "record" { n } else { null }
+}
+
+// A new record that holds `fields`, in the order of its type.
+function newRecord(fields: Opnd[]): RMakeRec {
+  return {
+    mrFields: fields,
+    mrLayout: fields.mapIndexed((_f, i) => i),
+    mrSrc: [],
+    mrAt: -1,
+    mrRow: -1,
+    mrVariant: false,
+    mrBuiltRow: -1,
+    mrSet: false,
+  }
+}
+
+// What `__callsite__` is for the call `node` of `callee`, as a value of type `ty` (E11.3): where the name
+// that is called stands.
+export function callSite(w: Walk, ty: i32, node: i32, callee: i32): Value {
+  const n = recordNode(w, ty)
+  if n == null || !isPlace(w.ts, ty) { return noValue() }
+  const own = tokOf(callee)
+  const tok = if own < 0 { tokOf(node) } else { own }
+  // A program of one file has no name for it.
+  const file: Opnd = {
+    osAt: -1,
+    osRep: STR,
+    osText: if srcmapSingle() { "" } else { w.m.key },
+  }
+  const fields = n.names.map(
+    (f): Opnd => match f {
+      "file" => file
+      "line" => imm(I32, tokLine(tok))
+      _ => imm(I32, tokCol(tok) + 1)
+    },
+  )
+  w.b.node = node
+  return plain(ty, let_(w.b, ty, newRecord(fields)))
 }
 
 // The record that literal `n` makes, for a place of type `want` or -1.
@@ -108,23 +158,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   const taken = if moved { anyOrder(w, vs, marks, give) } else { inOrder(w, vs, marks, give) }
   const fields = own.names.map((name) => taken[names.indexOf(name)])
   w.b.node = node
-  const v = plain(
-    ty,
-    let_(
-      w.b,
-      ty,
-      {
-        mrFields: fields,
-        mrLayout: own.names.mapIndexed((_n, i) => i),
-        mrSrc: [],
-        mrAt: -1,
-        mrRow: -1,
-        mrVariant: false,
-        mrBuiltRow: -1,
-        mrSet: false,
-      },
-    ),
-  )
+  const v = plain(ty, let_(w.b, ty, newRecord(fields)))
   v.made = {
     at: [node],
     list: null,
@@ -278,7 +312,7 @@ export function writeField(
   const own = recordNode(w, ownOf(w.ts, o.ty))
   if own == null || known == null { return noValue() }
   const slot = known.kids[known.names.indexOf(to.memProp)]
-  v = kept(w, v, p.seen, used)
+  v = rightSide(w, v, p.seen, used)
   const s = intoPart(w, v, o.ty, slot, own.kids[p.at], to.memProp, n.binRight)
   if s == null { return noValue() }
   const y = if used || mayResize(w.b, from) { named(w, plain(p.seen, s)).op } else { s }
@@ -286,5 +320,5 @@ export function writeField(
   w.b.node = node
   replaced(w, v)
   stmt(w.b, { sfV: rec, sfIx: p.at, sfSrc: y, sfPark: false })
-  return givenBy(v, plain(p.seen, y))
+  return if used { assignedValue(w, v, plain(p.seen, y)) } else { plain(p.seen, y) }
 }

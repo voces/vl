@@ -1,0 +1,145 @@
+// The byte layout of a `flat` record: each field stands right after the one before it, and `T.size` and
+// `T.f`, the size and a field's place, are constants (`docs/spec/types.md`).
+
+import { FuncDecl, Ident, Member, nodeAt } from "../ast"
+import { typeNotValueText } from "../check_diag_text"
+import { literalTree } from "./consts"
+import { rootOf, showType, structure } from "./shapes"
+import {
+  F32,
+  F64,
+  I16,
+  I32,
+  I64,
+  I8,
+  TypeNode,
+  Types,
+  U16,
+  U8,
+  intText,
+  typeAt,
+} from "./table"
+import { answerOf, typeWritten } from "./tops"
+import {
+  Value,
+  Walk,
+  bindingOf,
+  constant,
+  fault,
+  goneBy,
+  isGone,
+  noValue,
+  nothing,
+} from "./values"
+
+// The flat record that `t` is, or null.
+function flatAt(ts: Types, t: i32): TypeNode | null {
+  const n = typeAt(ts, structure(ts, t))
+  return if n.form == "record" && n.name != "" { n } else { null }
+}
+
+// The bytes that a value of type `t` takes in a flat record, or -1 for one that has no size. `around` are
+// the records that it is in.
+function widthOf(ts: Types, t: i32, around: string[]): i32 {
+  const s = structure(ts, rootOf(ts, t))
+  const n = typeAt(ts, s)
+  if n.form == "record" {
+    if n.name == "" || around.includes(n.name) { return -1 }
+    return placeIn(ts, n, "", around.concat([n.name]))
+  }
+  return match s {
+    I64 | F64 => 8
+    I32 | F32 => 4
+    U16 | I16 => 2
+    U8 | I8 => 1
+    _ => -1
+  }
+}
+
+// Where field `name` of flat record `n` starts, its size for "", or -1 where one before it has no size.
+function placeIn(ts: Types, n: TypeNode, name: string, around: string[]): i32 {
+  let at = 0
+  for f, i in n.names {
+    if f == name { return at }
+    const w = widthOf(ts, n.kids[i], around)
+    if w < 0 { return -1 }
+    at += w
+  }
+  return at
+}
+
+// What `n` is where it reads the layout of a type (`T.size`, `T.f`), or null where a value has its name.
+export function layoutPart(w: Walk, n: Member, node: i32): Value | null {
+  const o = nodeAt(n.memObj)
+  if !(o is Ident) || bindingOf(w, o.identName) != null { return null }
+  const name = o.identName
+  const bound = w.i.types[name]
+  if bound == null
+    && (answerOf(w, w.m, name).means != "absent" || !w.m.names.decls.has(name)) {
+    return null
+  }
+  const t = bound ?? typeWritten(w, name)
+  if t >= 0 && isGone(t) { return goneBy([t]) }
+  if bound != null && isOwnParameter(w, t) { return nothing(w, I32) }
+  const wrong = (text: string): Value => {
+    fault(w, node, { q: "annotation", name: text })
+    return noValue()
+  }
+  const f = if t < 0 { null } else { flatAt(w.ts, t) }
+  const prop = n.memProp
+  if f == null {
+    if bound != null {
+      return wrong(
+        "`"
+          + name
+          + "` is bound to `"
+          + showType(w.ts, t)
+          + "`, which is not a `flat` type, so it has no byte layout for `"
+          + name
+          + "."
+          + prop
+          + "`",
+      )
+    }
+    const r = if t < 0 { null } else { typeAt(w.ts, structure(w.ts, t)) }
+    if r != null
+      && prop != "size"
+      && !(r.form == "record" && r.names.includes(prop)) {
+      return wrong(
+        typeNotValueText(name)
+          + ", so `"
+          + name
+          + "."
+          + prop
+          + "` reads nothing",
+      )
+    }
+    return wrong(
+      "`"
+        + name
+        + "` is not a `flat` type, so it has no byte layout — only a `flat type "
+        + name
+        + " = { … }` has `.size` and per-field offsets",
+    )
+  }
+  if prop != "size" && !f.names.includes(prop) {
+    return wrong(
+      (if bound == null { "`flat type " + name + "` has" } else { "`" + name + "` is bound to `flat type " + showType(w.ts, t) + "`, which has" })
+        + " no field '"
+        + prop
+        + "' — its layout members are `.size` and one offset per declared field",
+    )
+  }
+  const at = placeIn(w.ts, f, if prop == "size" { "" } else { prop }, [f.name])
+  // What has no size is told at its declaration.
+  return if at < 0 { noValue() } else { constant(literalTree(intText(at))) }
+}
+
+// Whether `t` is a type parameter of the function that `w` walks, which nothing binds there.
+function isOwnParameter(w: Walk, t: i32): boolean {
+  const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
+  if !(d is FuncDecl) { return false }
+  const s = answerOf(w, w.i.home, d.fnName).sig
+  const h = if s == null { null } else { s.holes }
+  return h != null && h.types.includes(t)
+}

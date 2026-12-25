@@ -68,13 +68,16 @@ last walk alone. A type only rises. Two names that meet are one from then on. A 
 what it did with the names in its arguments (`compiler/core/opens.vl:toldBy`). Where a name with a type
 gets another, what gave each decides:
 
-| has its type from | a `readonly` place | a number written out | another value written | a place the whole list goes to |
-|---|---|---|---|---|
-| a list of zeros that no use types | changes | changes | changes | changes |
-| a `readonly` place | stays | changes | changes | changes |
-| a number written out | stays | widens, `i64` to `f64` too | widens, or another number type | changes |
-| another value written | stays | widens, a number only | widens | changes |
-| a place the whole list goes to | stays | stays | stays | stays |
+| has its type from | a `readonly` place | a number written out | another value written | a slot of a settled type | a place the whole list goes to |
+|---|---|---|---|---|---|
+| a list of zeros that no use types | changes | changes | changes | changes | changes |
+| a `readonly` place | stays | changes | changes | changes | changes |
+| a number written out | stays | widens, `i64` to `f64` too | widens, or another number type | changes | changes |
+| another value written | stays | widens, a number only | widens | changes | changes |
+| a slot of a settled type | stays | stays | stays | stays | changes |
+| a place the whole list goes to | stays | stays | stays | stays | stays |
+
+A slot counts only where it would refuse the list as it is (`lists.vl:intoSlot`).
 
 A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]` until any of these does.
 
@@ -96,8 +99,10 @@ lists it (`Made.held`), and is never made at a type which that value does not ha
 
 **Lists out of lists.** `compiler/core/build_lists.vl` evaluates every part first and puts the list
 together after. A list stored as the new one is copied whole; any other is read element by element, and
-each element goes into its slot like any value. So is a list that came out of a slot, whose layout only
-the running program knows.
+each element goes into its slot like any value. A list that came out of a slot may be stored either way, and
+the walk cannot know. `likeNew` writes both, behind a read of a variable that says whether that slot's lists
+are stored as a new one is (`ALIKE`). `compiler/core/unit.vl:factOf` answers it from the program's layouts
+and keeps one of the two.
 
 **Reads that may find nothing.** `xs.pop() ?? d`, `xs.get(i) == null` and a `pop()` as a statement say
 what happens then, so the read hands them its test and the code that takes the value

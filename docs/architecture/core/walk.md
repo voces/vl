@@ -104,6 +104,7 @@ the code touches it. `compiler/core/boundary.vl:boundaryOf` gives
 stands, and any other value needs a cast. `compiler/core/newtypes.vl:atBase` runs an operator at the base and gives an
 `N` back where the result has the base's type; two nominal types don't meet in one. `lists.vl:madeAs`
 opens an `N` for a literal of a list, a map or a record.
+Operators, getters and `flat` layouts have [their own page](declared.md).
 
 **What std is written with.** `floor.vl:floorCall` builds the calls of `vl:intrinsics` that work on lists,
 strings and traps; `numbers.vl:numberOp` builds those on numbers from today's table of them. A name in
@@ -119,6 +120,9 @@ own functions and those it imports, whose first parameters are of kinds that sha
 built. A method call takes the one whose `self` takes the receiver. Next it asks the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the
 methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
 receiver to go by and is refused.
+
+**Functions as values.** Lambdas, functions inside others and function types are on
+[their own page](functions.md).
 
 **Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
 
@@ -272,12 +276,8 @@ does the same for the functions that were generated. `optimized.vl` compiles for
   for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is
   accepted.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
-- No function values, no union but a type with `null`, and no cast that gives `null`. A decimal number
+- No union but a type with `null`, and no cast that gives `null`. A decimal number
   in a string is refused, since std's function for its digits takes a union.
-- Operators declared for a nominal type, getters, `flat` types, `__callsite__`, a cast of a record to a
-  nominal type and a value of one in a string are refused.
-- A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
-  not fixed by an argument of that type.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A build is taken from only while the process lives: records have no file format.
 - The code store never forgets the texts it numbered: about two for each edit of a function.

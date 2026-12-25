@@ -1,0 +1,162 @@
+// Operators that a program declares for a type (E17.1): the declaration, and which one a use calls.
+
+import {
+  BinExpr,
+  Call,
+  FuncDecl,
+  ObjLit,
+  nodeAt,
+  nodeChildren,
+  opDeclLabel,
+  opDeclOpOf,
+} from "../ast"
+import { faultAt } from "./asked"
+import { callTo, selfFor, takesSelf } from "./calls"
+import { isKeyed, listNode } from "./lists"
+import { byTypeName, meaningsOf } from "./overloads"
+import { reachedFrom } from "./place"
+import { Answer, Instance, Module } from "./record"
+import { rootOf, showType } from "./shapes"
+import { BOOL, NEVER, STR, VOID, intText } from "./table"
+import { answerOf } from "./tops"
+import { Run, Value, Walk, fault, isGone, isNum } from "./values"
+
+// Whether the operators on type `t` are the language's own.
+export function isOwn(w: Walk, t: i32): boolean {
+  const r = rootOf(w.ts, t)
+  return isNum(r)
+    || r == BOOL
+    || r == STR
+    || r == VOID
+    || listNode(w, t) != null
+    || isKeyed(w, t)
+}
+
+// The function that declares `op`, an operator or, with a dot in front, a getter, for the type of `x`
+// (E17.1), or null. What the language does itself is no one's to declare.
+export function operatorOf(w: Walk, op: string, x: Value): Answer | null {
+  if isGone(x.ty) || isOwn(w, x.ty) { return null }
+  for a in meaningsOf(w, op) {
+    if takesSelf(w, a, x) { return a }
+  }
+  for a in byTypeName(w, x.ty, op) {
+    if takesSelf(w, a, x) { return a }
+  }
+  return null
+}
+
+// The type that a record written out on the left of `op` is built at, or -1.
+export function leftFor(w: Walk, op: string, node: i32): i32 {
+  return if nodeAt(node) is ObjLit { selfFor(w, meaningsOf(w, op), node) } else { -1 }
+}
+
+// The call of `a`, which `operatorOf` gave for `x`, over the expressions `args`, for a place of type `want`
+// or -1.
+export function callOwn(
+  w: Walk,
+  a: Answer,
+  x: Value,
+  at: i32,
+  args: i32[],
+  node: i32,
+  want: i32,
+): Value {
+  const n: Call = {
+    callFn: node,
+    callArgs: args,
+    callArgNames: args.map((_a) => ""),
+    pos: -1,
+  }
+  return callTo(w, a, n, x, at, node, null, want)
+}
+
+// What is wrong with the declaration of an operator (E17.1).
+export function operatorDeclared(w: Walk, n: FuncDecl, node: i32) {
+  const spelled = opDeclLabel(n.fnName)
+  if !w.top || w.depth > 0 {
+    const name = spelled
+      + " can never dispatch: it must be declared at the top level"
+    fault(w, node, { q: "operator name", name })
+    return
+  }
+  const s = answerOf(w, w.m, n.fnName).sig
+  if s == null || s.params.length == 0 { return }
+  // One for a type that has no name has only the operator's.
+  const named = opDeclOpOf(n.fnName)
+  const op = if named == "" { n.fnName } else { named }
+  const most = if op == "[]=" { 3 } else { 2 }
+  if s.params.length != most {
+    const takes = if op == "[]" { " (self, index)" } else if op == "[]=" { " (self, index, value)" } else { "" }
+    const name = spelled
+      + " takes "
+      + intText(most)
+      + " parameters"
+      + takes
+      + ", got "
+      + intText(s.params.length)
+    fault(w, node, { q: "operator name", name })
+    return
+  }
+  const self = s.params[0]
+  const h = s.holes
+  // One for a type parameter is judged by its uses (`idleOperators`).
+  if self == NEVER || h != null && h.types.includes(self) { return }
+  if isOwn(w, self) {
+    const does = if op[0] == '[' { "indexing " } else { "`" + op + "` on " }
+    const name = spelled
+      + " can never dispatch: "
+      + does
+      + showType(w.ts, self)
+      + " is the language's own, never a user operator's"
+    fault(w, node, { q: "operator name", name })
+  }
+}
+
+// Refuses each binary operator for a type parameter that nothing calls, of the functions reached from
+// `from`, where a use of the operator in its module is the language's own.
+export function idleOperators(run: Run, modules: Module[], from: Instance[]) {
+  let called: Map<i32, boolean> | null = null
+  for m in modules {
+    for name, node in m.tops {
+      const s = m.answers[name]
+      const sig = if s == null { null } else { s.sig }
+      const h = if sig == null { null } else { sig.holes }
+      const named = opDeclOpOf(name)
+      const op = if named == "" { name } else { named }
+      if sig == null
+        || h == null
+        || !BINARY.includes(op)
+        || !h.types.includes(sig.params[0]) {
+        continue
+      }
+      const all: Map<i32, boolean> = called ?? Map()
+      if called == null {
+        for i in reachedFrom(run, from) { all[i.decl] = true }
+        called = all
+      }
+      if all.has(node) || !uses(m.root, op) { continue }
+      const why = "`"
+        + op
+        + "` never dispatches: `self` is a type parameter, so whether it fires is decided at each use, and every `"
+        + op
+        + "` here is the language's own. Annotate `self` with the object type the operator is for, or remove the declaration"
+      m.faults.push(faultAt(node, { q: "operator name", name: why }))
+    }
+  }
+}
+
+const BINARY = ["+", "-", "*", "/", "%", "^", "<", "<=", ">", ">="]
+
+// Whether operator `op` is used in the syntax below `root`.
+function uses(root: i32, op: string): boolean {
+  const todo = [root]
+  while todo.length > 0 {
+    const at = todo.pop()
+    const n = nodeAt(at)
+    if n is BinExpr && n.binOp == op { return true }
+    for k in nodeChildren(at) {
+      if k >= 0 { todo.push(k) }
+    }
+  }
+  return false
+}

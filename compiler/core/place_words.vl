@@ -44,7 +44,9 @@ import {
 import { rangeNeverRunsMsg } from "../check_diag_text"
 import { mimpSpecsFor } from "../missing_import"
 import { startsWith } from "std:str"
-import { showType } from "./shapes"
+import { deliver } from "./deliver"
+import { kindOf, widens } from "./fits"
+import { shapeOf, showType } from "./shapes"
 import { F32, F64, I32, I64, STR, Types, VOID, intText } from "./table"
 import { castNote, kindShown, widenNote, words } from "./words"
 
@@ -238,6 +240,7 @@ function fitWords(ts: Types, f: AskedFit, ix: i32, a: Around): string {
     + castNote(f.to, f.from)
     + widenNote(ts, f.to, f.from)
     + mapNote(ts, f.to, ix)
+    + recordNote(ts, f.to, f.from)
     + (if f.to == STR && lit != "" && lit[0] == '\'' { " — a char literal is its i32 code point; use double quotes for a string: \""
     + lit.slice(1, lit.length - 1)
     + "\"" } else { "" })
@@ -306,6 +309,61 @@ function lengthWords(on: string, name: string): string {
     "map" | "set" => "; to empty a map or set use `" + x + ".clear()`"
     _ => ""
   })
+}
+
+// The first field that keeps a record of type `from` out of record type `to`.
+function recordNote(ts: Types, to: i32, from: i32): string {
+  return if to < 0 || from < 0 { "" } else { fieldNote(ts, to, from, "", []) }
+}
+
+// The same for the field `path` of both, where `seen` are the types it stands in.
+function fieldNote(
+  ts: Types,
+  to: i32,
+  from: i32,
+  path: string,
+  seen: i32[],
+): string {
+  const a = kindOf(ts, from)
+  const b = kindOf(ts, to)
+  if a.form != "record" || b.form != "record" || seen.includes(to) { return "" }
+  for name, k in b.names {
+    const at = a.names.indexOf(name)
+    if at < 0 { return " — missing field `" + path + name + "`" }
+    const has = shapeOf(ts, a.kids[at])
+    const wants = shapeOf(ts, b.kids[k])
+    if widens(has, wants) {
+      return " — they store field `"
+        + path
+        + name
+        + "` differently (`"
+        + showType(ts, has)
+        + "` into `"
+        + showType(ts, wants)
+        + "`), and a record is shared, not copied: build a new one with a literal"
+    }
+    const both = kindOf(ts, has).form == "record"
+      && kindOf(ts, wants).form == "record"
+    if both {
+      const inner = fieldNote(
+        ts,
+        wants,
+        has,
+        path + name + ".",
+        seen.concat([to]),
+      )
+      if inner != "" { return inner }
+    } else if has != wants && deliver(ts, has, wants, false).how == "refused" {
+      return " — field `"
+        + path
+        + name
+        + "`: expected "
+        + showType(ts, wants)
+        + ", got "
+        + showType(ts, has)
+    }
+  }
+  return ""
 }
 
 function mapNote(ts: Types, to: i32, ix: i32): string {
