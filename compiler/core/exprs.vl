@@ -73,7 +73,16 @@ import {
   withParts,
 } from "./consts"
 import { nameTokOf } from "./hear"
-import { assign, closeBody, imm, joinVar, let_, openBody, stmt } from "./code"
+import {
+  assign,
+  closeBody,
+  endsLeaving,
+  imm,
+  joinVar,
+  let_,
+  openBody,
+  stmt,
+} from "./code"
 import {
   BOOL,
   F32,
@@ -86,8 +95,8 @@ import {
   VOID,
   intText,
 } from "./table"
-import { split } from "./joins"
-import { isNew, same, shapeOf } from "./shapes"
+import { isNew, rootOf, same, shapeOf } from "./shapes"
+import { join, split } from "./joins"
 import {
   Binding,
   Maybe,
@@ -313,6 +322,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   const known = knownAs(w.ts, b.ty)
   if functionsIn(w.ts, b.ty).length > 0 { rise(w, b, ownOf(w.ts, v.ty)) }
   else if varies(w.ts, known) { rise(w, b, placed(w, v, known)) }
+  fills(w, b, v)
   if b.width >= 0 && !canChange(w, h) && b.ty == I32 && v.ty == I64 {
     fault(w, node, { q: "closed", to: b.ty, from: v.ty, name: "" })
   } else if h.raised[b.width] == null || h.raised[b.width] == b.ty {
@@ -337,6 +347,18 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   nowHolds(w, b, v.ty)
   const now = knownOf(w, b)
   return if now < 0 || !used { readOf(w, b, node) } else { readKnown(w, b, now, node) }
+}
+
+// Where `v` is the first value beside null that is stored in `b`, a `let` that begins as `null` with
+// no type written, the `let` is that value's type or null from the next round on. This round still
+// refuses the value, so a round that is not walked again leaves no store out.
+function fills(w: Walk, b: Binding, v: Value) {
+  if b.written || b.fixed || shapeOf(w.ts, b.ty) != NULL { return }
+  if isGone(v.ty) || v.ty == VOID || shapeOf(w.ts, v.ty) == NULL { return }
+  const h = holderOf(w, b.node)
+  if !canChange(w, h) || h.raised[b.node] != null { return }
+  const own = if v.tree == null { v.ty } else { aloneType(v.tree) }
+  raise(w, h, b.node, join(w.ts, [own, NULL]))
 }
 
 // Whether `node` is an assignment written for what it does, which it then does.
@@ -1439,7 +1461,7 @@ function choice(
     && v.ty != VOID { plain(placed(w, v, want), v.op) } else { v }
   // The arms meet before their place has a say, unless every one of them is a constant.
   const met = if x != null && y != null && isNum(want) { want } else if a.value.ty == NEVER { oneArm(b.value, want) } else if b.value.ty == NEVER { oneArm(a.value, want) } else { armType(w, goes(a.value), goes(b.value)) }
-  const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && isNum(want) { want } else { met }
+  const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && numbersAt(w, a.value, b.value, want) { want } else { met }
   const out = joinVar(w.b, ty)
   if ty == NEVER
     && (a.live && b.live)
@@ -1453,6 +1475,12 @@ function choice(
       w.b.at = arm.body
       assign(w.b, out, nothing(w, ty).op)
       continue
+    }
+    if !arm.live && arm.body.length > 0 && !endsLeaving(w.b, arm.body) {
+      // An arm that every path leaves may end in a choice of its own: a stop that nothing reaches
+      // says that it writes no value.
+      w.b.at = arm.body
+      stmt(w.b, { tpWhy: 0 })
     }
     if !arm.live || ty == NEVER || arm.value.ty == NEVER { continue }
     if arm.value.ty == VOID {
@@ -1469,6 +1497,14 @@ function choice(
   v.wide = if a.value.wide >= 0 { a.value.wide } else { b.value.wide }
   v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else { eitherMade(w.ts, a.value.made, b.value.made) }
   return v
+}
+
+// Whether the arms `a` and `b`, which meet at no type of their own, are numbers of the place's type
+// `want`: a literal, or a value of that type, also where it is a type of its own over a number.
+function numbersAt(w: Walk, a: Value, b: Value, want: i32): boolean {
+  if want < 0 || !isNum(rootOf(w.ts, want)) { return false }
+  if isNum(want) { return true }
+  return [a, b].every((v) => v.tree != null || same(w.ts, v.ty, want))
 }
 
 // The type of a choice whose other arm gives nothing: it is wrong, or its call has no result yet.

@@ -84,6 +84,7 @@ import {
   same,
   shapeMembers,
   shapeOf,
+  structure,
   unionOf,
 } from "./shapes"
 import { split } from "./joins"
@@ -830,8 +831,14 @@ export function delivered(
   if !slot { meets(w, v.ty, to, "place", node) }
   // A number that goes where null may be too takes the width of the number there.
   const inner = if mayBeNull(w.ts, to) { split(w.ts, to, NULL).no } else { to }
-  if v.tree != null && inner != to && isNum(inner) {
-    return heldAs(w, numberAt(w, v, inner, node), inner, to)
+  if v.tree != null && inner != to {
+    const at = rootOf(w.ts, inner)
+    const named = at != shapeOf(w.ts, inner)
+      && node >= 0
+      && nodeAt(bare(node)) is Ident
+    if isNum(at) && !named {
+      return heldAs(w, numberAt(w, v, at, node), inner, to)
+    }
   }
   const from = widened(w, v, if isNum(inner) { inner } else { to })
   const d = deliver(w.ts, from, to, false)
@@ -868,9 +875,17 @@ export function delivered(
   }
   if !slot && !isAt(w.ts, d.at, to) {
     const n = typeAt(w.ts, to)
-    if n.form == "held" {
+    if n.form == "held" && !otherOrNull(w, v.ty, to) {
       putInto(w.ts, w.puts, v.ty, n.kids[0], node)
       return heldAs(w, v.op, v.ty, to)
+    }
+    if n.form == "held" {
+      fault(
+        w,
+        node,
+        { q: "unbuilt", name: "a value that may be null at another type" },
+      )
+      return v.op
     }
     fault(
       w,
@@ -887,8 +902,9 @@ export function delivered(
       && !same(w.ts, own, some_) {
       return widerOrNull(w, v, own, some_, to, node)
     }
+    const there = typeAt(w.ts, shapeOf(w.ts, some_))
     if !same(w.ts, own, some_)
-      && isContainer(typeAt(w.ts, shapeOf(w.ts, some_))) {
+      && (isContainer(there) || otherOrNull(w, v.ty, to)) {
       fault(
         w,
         node,
@@ -918,6 +934,38 @@ export function delivered(
     return heldAs(w, delivered(w, v, inner, node, slot), inner, to)
   }
   return heldAs(w, operand(w, v, node), v.ty, to)
+}
+
+// Whether the step from a `from` to a `to`, one of which may be null, would read a record as one
+// that its leading fields do not make: only a record that is there is made again at another type.
+function otherOrNull(w: Walk, from: i32, to: i32): boolean {
+  const ts = w.ts
+  if from == NULL || !mayBeNull(ts, from) && !mayBeNull(ts, to) { return false }
+  const a = fieldsOf(
+    ts,
+    if mayBeNull(ts, from) { split(ts, from, NULL).no } else { from },
+  )
+  const b = fieldsOf(
+    ts,
+    if mayBeNull(ts, to) { split(ts, to, NULL).no } else { to },
+  )
+  if a == null || b == null || b.length > a.length {
+    return a != null && b != null
+  }
+  for k in 0 until b.length {
+    if a[k] != b[k] { return true }
+  }
+  return false
+}
+
+// The field names of record `t`, or of the record that a place of type `t` holds, in stored order.
+function fieldsOf(ts: Types, t: i32): string[] | null {
+  const n = typeAt(ts, t)
+  const r = typeAt(
+    ts,
+    structure(ts, if n.form == "held" { n.kids[0] } else { t }),
+  )
+  return if r.form == "record" { r.names } else { null }
 }
 
 // `v`, a number of type `own` or null, as the wider number `wide` or null at type `to`.
@@ -960,6 +1008,14 @@ export function heldAs(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   if from == NEVER
     || same(ts, from, to)
     || !mayBeNull(ts, to) && !mayBeNull(ts, from) {
+    return o
+  }
+  if otherOrNull(w, from, to) {
+    fault(
+      w,
+      w.b.node,
+      { q: "unbuilt", name: "a value that may be null at another type" },
+    )
     return o
   }
   // A variable, since the values of a call or a literal are not made in the order they are read.
