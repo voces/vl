@@ -1,7 +1,7 @@
 // Statements, and the walk of a whole body.
 
 import { leaveBare, leaveWith } from "./loop_values"
-import { functionsIn, kindOf, ownOf } from "./fits"
+import { functionsIn, holdsFunc, kindOf, ownOf } from "./fits"
 import { commonName, commonOf, commonRaised, isCommon } from "./common_vars"
 import { isGeneric } from "./known_funcs"
 import { standingBody } from "./stands"
@@ -89,7 +89,7 @@ import {
 import { membersOf, same, shapeOf, showType } from "./shapes"
 import { deliver } from "./deliver"
 import { armType, assigned, condition, expr } from "./exprs"
-import { bringAround, localFunction } from "./functions"
+import { bringAround, localFunction, writtenHere } from "./functions"
 import { bindTypes, meetsResult } from "./generics"
 import { faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
@@ -130,6 +130,9 @@ import {
   valueAt,
   walked,
 } from "./maps"
+import { heldAt } from "./types"
+import { mayBuild } from "./build_records"
+import { turnsAgain } from "./building"
 import { unsettled } from "./solve"
 import { codePointAt, isStr, lengthOf as textLength, takeBack } from "./strings"
 import { byTypeName, meaningsOf } from "./overloads"
@@ -410,6 +413,7 @@ export function statement(w: Walk, node: i32) {
         operatorDeclared(w, n, node)
         return
       }
+      writtenHere(w, bindingOf(w, n.fnName))
       if w.top && w.depth == 0 && getDeclPropOf(n.fnName) != "" {
         getterDeclared(w, n, node)
         return
@@ -471,6 +475,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     b.node = node
     // Nothing calls a function that nothing reaches.
     if !w.live && b.func != null { b.func.called = true }
+    writtenHere(w, b)
     bind(w, b)
     return
   }
@@ -497,11 +502,13 @@ function declare(w: Walk, n: LetDecl, node: i32) {
       unbuilt(w, node, "a variable with no type and no value")
       return
     }
-    const ty = raisedTo(w, node) ?? written
+    // It takes any value that a slot of its type takes: none is there yet to say which.
+    const ty = if holdsFunc(w.ts, written) { written } else { heldAt(w.ts, written) }
     const b = binding(n.letName, node, ty, local(w.b, ty), fixed, -1)
     b.written = true
     bind(w, b)
     w.unset = w.unset.concat([b.slot])
+    mayBuild(w, b)
     return
   }
   const v = expr(w, n.letInit, written)
@@ -609,6 +616,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
       unbuilt(w, node, "a variable with no type and no value")
     }
     w.unset = w.unset.concat([b.slot])
+    mayBuild(w, b)
     return
   }
   // A literal that a use gave a wider type is made at it.
@@ -960,10 +968,21 @@ function jump(w: Walk, label: string, node: i32, out: boolean, gives: boolean) {
     if w.live { l.left.push(w.unset) }
     branch(w.b, l.out)
   } else {
+    turnsAgain(w, w.loops.findIndex((x) => x === l))
     l.nexts += 1
     branch(w.b, l.next)
   }
   w.live = false
+}
+
+// Runs `turn`, the walk of the innermost loop's body.
+function eachTurn(w: Walk, turn: () => void) {
+  inTurns(w, () => {
+    turn()
+    if w.loops[w.loops.length - 1].next >= 0 {
+      turnsAgain(w, w.loops.length - 1)
+    }
+  })
 }
 
 function loopOf(w: Walk, node: i32, label: string, next: i32): Loop {
@@ -972,6 +991,7 @@ function loopOf(w: Walk, node: i32, label: string, next: i32): Loop {
     out: newLabel(w.b),
     next,
     left: [],
+    began: w.b.code.stmts.length,
     nexts: 0,
     gives: w.leaving[node],
   }
@@ -1034,7 +1054,7 @@ function whileLoop(w: Walk, n: WhileStmt, node: i32) {
   let body: i32[] = []
   const shown = if forever { [] } else { shownBy(w, n.whileCond, true) }
   know(w, shown)
-  inTurns(w, () => {
+  eachTurn(w, () => {
     tested(w, n.whileCond)
     if !rulesOut(shown) { body = bodyOf(w, n.whileBody) }
   })
@@ -1119,7 +1139,7 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
   scoped(w, () => {
     bringIn(w, each)
     hearName(w, each)
-    inTurns(w, () => scoped(w, () => { inBlock(w, n.frBody) }))
+    eachTurn(w, () => scoped(w, () => { inBlock(w, n.frBody) }))
   })
   const body = closeBody(w.b, inner)
   w.loops.pop()
@@ -1186,7 +1206,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
       assign(w.b, i, ovOf(k))
       bind(w, binding(n.fiVar2, node, I32, i, false, -1))
     }
-    inTurns(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+    eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
   })
   const body = closeBody(w.b, outer)
   w.loops.pop()
@@ -1229,7 +1249,7 @@ function unknownLoop(w: Walk, n: ForIn, node: i32) {
         bind(w, binding(name, node, UNKNOWN, local(w.b, UNKNOWN), false, -1))
       }
     }
-    inTurns(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+    eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
   })
   w.loops.pop()
   afterLoop(w, l, was, true, unset)
@@ -1276,7 +1296,7 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
       add(count, 1)
       bind(w, binding(n.fiVar2, node, I32, i, false, -1))
     }
-    inTurns(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+    eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
   })
   const body = closeBody(w.b, inner)
   w.loops.pop()
@@ -1323,7 +1343,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
       )
       bound(n.fiVar2, valueAt(w, v.ty, m, ovOf(entry)))
     }
-    inTurns(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+    eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
   })
   const body = closeBody(w.b, outer)
   w.loops.pop()

@@ -32,7 +32,9 @@ looks at such a type parameter binds it from the type of its place (`generics.vl
 field's name and type for the walk's variable and its type name. What an instance keeps about a syntax node
 (what a literal was raised to, what a choice met) would be shared by those copies. `values.vl:factAt` therefore
 gives a node in a copy a number of its own, and every such table is read and written through it.
-`Instance.copies` numbers the copies the same way in every round.
+`Instance.copies` numbers the copies the same way in every round. `r.[f] = v` and
+`r.[f]` name the field of the copy (`walkedPlace`), so a record under construction ([its page](building.md))
+gets one field from each copy.
 
 **Reads only.** What fits a pattern may be `readonly`, or hold narrower values than the pattern says, so a
 write through a value of a type parameter that its function looks at is refused by its text (T9.11e).
@@ -50,6 +52,5 @@ refusal.
 ## Gaps
 
 - A function value of a function that looks at a type that nothing has given it yet is refused.
-- `r.[f] = v`, by which a walk gives a record its fields one by one (S2.3), is refused as not built.
 - An instance walks at most 500 copies.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12).
