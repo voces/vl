@@ -66,6 +66,7 @@ import {
   ufcsSiteRoot,
 } from "./ast"
 import { i32ListHas } from "./listutil"
+import { PagedTable, pagedGet, pagedNew, pagedSet } from "./sparse_table"
 
 // ── the table ────────────────────────────────────────────────────────────────
 // `sidMap` is the only place a name→id decision is made, and it probes before it
@@ -140,7 +141,7 @@ let declShadowIx: {[i32]: i32} = Map()
 let declMoved: {[i32]: i32} = Map()
 // `declRootIx[d]`: the outermost declaration `d`'s chain of hidden ones reaches, or -2 before it
 // is asked; dropped whenever the chain is written.
-let declRootIx: i32[] = []
+let declRootIx: PagedTable = pagedNew(-2)
 
 // The list tests a join row's unwritten member or a returned empty literal reaches
 // (`check_open_join.vl`, `listTestReturnOpen`): each answers `true` for a list carrying the open
@@ -173,7 +174,7 @@ export function identColReset() {
   declOrig = Map()
   declShadowIx = Map()
   declMoved = Map()
-  declRootIx = []
+  declRootIx = pagedNew(-2)
   return 0
 }
 
@@ -189,7 +190,7 @@ export function identDeclOf(ix: i32) {
 // the lazy check holds state for never is. A minted node answers for the node it copies.
 const PRUNE_DECL = -2
 const PRUNE_ASKS = -1
-let astPruned: i32[] = []
+let astPruned: PagedTable = pagedNew(0)
 let astPrunedLen = 0
 let astPrunedAny = false
 // The functions whose bodies the driver pruned, in order, and those of them whose body a check
@@ -222,7 +223,6 @@ export function prunableOf(d: i32): i32 {
 // Marks every node of the body or initialiser (`prunableOf`) of each declaration in `decls` pruned.
 export function nodesPrune(decls: i32[]) {
   if astPrunedLen < P.nodes.length { astPrunedLen = P.nodes.length }
-  while astPruned.length < astPrunedLen { astPruned.push(0) }
   const todo: i32[] = []
   for d in decls {
     const body = prunableOf(d)
@@ -232,8 +232,8 @@ export function nodesPrune(decls: i32[]) {
       todo.push(body)
       while todo.length > 0 {
         const at = todo.pop()
-        if at >= 0 && at < astPruned.length && astPruned[at] == 0 {
-          astPruned[at] = d + 1
+        if at >= 0 && at < astPrunedLen && pagedGet(astPruned, at) == 0 {
+          pagedSet(astPruned, at, d + 1)
           nodeChildrenPush(at, todo)
         }
       }
@@ -246,7 +246,9 @@ export function nodesPrune(decls: i32[]) {
 
 // Marks declaration node `d`, unmarked and outside every pruned body, `v`.
 function maskDeclMark(d: i32, v: i32) {
-  if d >= 0 && d < astPruned.length && astPruned[d] == 0 { astPruned[d] = v }
+  if d >= 0 && d < astPrunedLen && pagedGet(astPruned, d) == 0 {
+    pagedSet(astPruned, d, v)
+  }
   return 0
 }
 
@@ -273,12 +275,12 @@ function maskOrigin(ix: i32): i32 {
 
 // The mask's answer for node `ix`: 1 plus the function whose pruned body holds it, else 0 or less.
 function maskAt(ix: i32): i32 {
-  if ix < astPrunedLen { return if ix >= 0 { astPruned[ix] } else { 0 } }
+  if ix < astPrunedLen { return pagedGet(astPruned, ix) }
   const k = ix - astPrunedLen
   while astMintMask.length <= k { astMintMask.push(MASK_UNSET) }
   if astMintMask[k] == MASK_UNSET {
     const o = maskOrigin(ix)
-    astMintMask[k] = if o >= 0 { astPruned[o] } else { 0 }
+    astMintMask[k] = pagedGet(astPruned, o)
   }
   return astMintMask[k]
 }
@@ -287,7 +289,7 @@ function maskAt(ix: i32): i32 {
 export function nodePrunedOwner(ix: i32): i32 {
   if !astPrunedAny || ix < 0 { return -1 }
   const at = if ix < astPrunedLen { ix } else { maskOrigin(ix) }
-  const m = if at >= 0 { astPruned[at] } else { 0 }
+  const m = pagedGet(astPruned, at)
   return if m > 0 { m - 1 } else { -1 }
 }
 
@@ -319,7 +321,7 @@ export function pruneUseLetIsLet(d: i32): boolean {
 export function nodePruneReset() {
   astHeld = Map()
   astHeldKept = []
-  astPruned = []
+  astPruned = pagedNew(0)
   astPrunedLen = 0
   astPrunedAny = false
   astPrunedDecls = []
@@ -359,7 +361,7 @@ export function nodePruned(ix: i32): boolean { return nodePrunedOwner(ix) >= 0 }
 export function liveNodeNext(ix: i32): i32 {
   let at = if ix < 0 { 0 } else { ix }
   if !astPrunedAny { return at }
-  if at < astPrunedLen && astPruned[at] <= 0 { return at }
+  if at < astPrunedLen && pagedGet(astPruned, at) <= 0 { return at }
   const n = P.nodes.length
   while at < n && maskAt(at) > 0 { at = at + 1 }
   return at
@@ -376,7 +378,7 @@ let liveLateDemand = -1
 // body answers from its own mark.
 export function declBodyPruned(d: i32): boolean {
   if !astPrunedAny { return false }
-  const m = if d >= 0 && d < astPrunedLen { astPruned[d] } else { 1 }
+  const m = if d >= 0 && d < astPrunedLen { pagedGet(astPruned, d) } else { 1 }
   if m <= 0 { return m == PRUNE_DECL }
   const b = prunableOf(d)
   return b >= 0 && nodePruned(b)
@@ -388,15 +390,19 @@ export function nodeUnprune(d: i32) {
   const body = prunableOf(d)
   if body < 0 { return 0 }
   if liveFrozen && liveLateDemand < 0 { liveLateDemand = d }
-  if d >= 0 && d < astPrunedLen && astPruned[d] == PRUNE_DECL {
-    astPruned[d] = PRUNE_ASKS
+  if d >= 0 && d < astPrunedLen && pagedGet(astPruned, d) == PRUNE_DECL {
+    pagedSet(astPruned, d, PRUNE_ASKS)
   }
   const todo: i32[] = [body]
   while todo.length > 0 {
     const at = todo.pop()
-    if at >= 0 && at < astPruned.length && astPruned[at] > 0 {
+    if at >= 0 && at < astPrunedLen && pagedGet(astPruned, at) > 0 {
       // A function nested in the body stays one a demand may read.
-      astPruned[at] = if nodeAt(at) is FuncDecl { PRUNE_ASKS } else { 0 }
+      pagedSet(
+        astPruned,
+        at,
+        if nodeAt(at) is FuncDecl { PRUNE_ASKS } else { 0 },
+      )
       nodeChildrenPush(at, todo)
     }
   }
@@ -436,7 +442,7 @@ export function siteDeclRecord(site: i32, decl: i32) {
   if astPrunedAny
     && site >= 0
     && decl >= 0
-    && (decl >= astPrunedLen || astPruned[decl] != 0) {
+    && (decl >= astPrunedLen || pagedGet(astPruned, decl) != 0) {
     siteDemandFn(site, decl)
   }
   siteRunFn(site, decl)
@@ -463,7 +469,7 @@ export function identSet(ix: i32, declIx: i32) {
 export function declShadowSet(d: i32, o: i32) {
   if d < 0 || o < 0 && !declShadowIx.has(d) { return 0 }
   if o < 0 { declShadowIx.delete(d) } else { declShadowIx[d] = o }
-  declRootIx = []
+  declRootIx = pagedNew(-2)
   return 0
 }
 
@@ -478,7 +484,8 @@ export function declShadowOf(d: i32) {
 // itself when it hides none, and any negative slot unchanged. Walked once per declaration.
 export function declOutermostOf(d: i32): i32 {
   if d < 0 { return d }
-  if d < declRootIx.length && declRootIx[d] != -2 { return declRootIx[d] }
+  const have = pagedGet(declRootIx, d)
+  if have != -2 { return have }
   let k = d
   let o = declShadowOf(k)
   let hops = 0
@@ -487,14 +494,7 @@ export function declOutermostOf(d: i32): i32 {
     o = declShadowOf(k)
     hops = hops + 1
   }
-  if d >= declRootIx.length {
-    let n = P.nodes.length
-    if n <= d { n = d + 1 }
-    const t: i32[] = __array_new__(n, -2)
-    __array_copy__(t, 0, declRootIx, 0, declRootIx.length)
-    declRootIx = t
-  }
-  declRootIx[d] = k
+  pagedSet(declRootIx, d, k)
   return k
 }
 

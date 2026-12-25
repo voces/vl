@@ -3,16 +3,21 @@
 import { IoError, writeFile } from "std:fs"
 import { expect, fail, it } from "std:test"
 import { compileCore } from "../../../../compiler/core/program"
-import { forgetTexts, sourcesOf } from "../../support/core_program"
+import { Import } from "../../../../compiler/core/record"
+import { forgetTexts, sourcesOf, use } from "../../support/core_program"
 import { vlRun } from "../../support/fmtcli"
 import { scratchDir } from "../../support/harness"
 
 const DIR = scratchDir("core-optimized")
 
 // The file of the program `src`, plain or for `-O`, and what it prints.
-function made(src: string, optimized: boolean): { bytes: u8[], out: string } {
+function made(
+  src: string,
+  optimized: boolean,
+  uses: Import[] | null = null,
+): { bytes: u8[], out: string } {
   forgetTexts()
-  const texts = [{ key: "m", src, uses: [] }]
+  const texts = [{ key: "m", src, uses: uses ?? [] }]
   const a = compileCore(sourcesOf(texts), null, false, true, optimized)
   expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
   const f = DIR + (if optimized { "/o.wasm" } else { "/p.wasm" })
@@ -228,4 +233,71 @@ it("writes each type of a record or list as one that no other extends", () => {
     }
   }
   expect(open).toEqual(0)
+})
+
+it(
+  "a cast of a float to a whole type takes just the whole numbers that the type holds",
+  () => {
+    const head = "function i(x: f64): i32 { return x as! i32 }\n"
+      + "function l(x: f64): i64 { return x as! i64 }\n"
+      + "function b(x: f64): i32 { return x as! u8 }\n"
+      + "function s(x: f32): i32 { return x as! i32 }\n"
+      + "function t(x: f64): i32 { return __trunc__(x) as! i32 }\n"
+      + "function tb(x: f64): i32 { return __trunc__(x) as! u8 }\n"
+      + "function tl(x: f64): i64 { return __trunc__(x) as! i64 }\n"
+      + "function up(x: f32): i32 { return __ceil__(x) as! i32 }\n"
+    const good = "print(i(-2147483648.0) as i64 + i(2147483647.0))\n"
+      + "print(i(-0.0))\n"
+      + "print(l(-9223372036854775808.0))\n"
+      + "print(l(9223372036854774784.0))\n"
+      + "print(b(255.0) + b(0.0) + s(16777216.0))\n"
+      + "print(t(-2147483648.9) as i64 + t(2147483647.9))\n"
+      + "print(tb(255.9) + tb(-0.9) + up(1.5))\n"
+      + "print(tl(-2.5) + tl(1e15))\n"
+    const bad = [
+      { call: "i(2147483648.0)", why: "2147483648 is out of range" },
+      { call: "i(-2147483649.0)", why: "-2147483649 is out of range" },
+      {
+        call: "i(-2147483648.5)",
+        why: "-2147483648.5 is not a whole number",
+      },
+      { call: "i(0.0 / 0.0)", why: "NaN is not a whole number" },
+      {
+        call: "l(9223372036854775808.0)",
+        why: "9223372036854775808 is out of range",
+      },
+      { call: "b(256.0)", why: "256 is out of range" },
+      { call: "b(-0.5)", why: "-0.5 is not a whole number" },
+      { call: "s(2147483648.0)", why: "2147483648 is out of range" },
+      { call: "t(2147483648.5)", why: "2147483648 is out of range" },
+      { call: "t(-2147483649.5)", why: "-2147483649 is out of range" },
+      { call: "tb(-1.5)", why: "-1 is out of range" },
+      {
+        call: "tl(9.3e18)",
+        why: "9300000000000000000 is out of range",
+      },
+      { call: "up(-0.5 / 0.0)", why: "-Infinity is out of range" },
+      { call: "t(0.0 / 0.0)", why: "NaN is not a whole number" },
+    ]
+    const uses = ["__ceil__", "__trunc__"].map((n) => use(n, "vl:intrinsics"))
+    for optimized in [false, true] {
+      expect(made(head + good, optimized, uses).out).toEqual(
+        "-1 0 -9223372036854775808 9223372036854774784 16777471 -1 257 999999999999998",
+      )
+      for x in bad {
+        const out = made(head + "print(" + x.call + ")\n", optimized, uses).out
+        expect(out.includes(x.why)).toEqual(true)
+      }
+    }
+  },
+)
+
+it("the casts of a file share the code that reports a failed one", () => {
+  const cell = (k: i32) => "export function c\{k}(x: f64): i32 { return x as! i32 }\n"
+  const one = made(cell(0), false).bytes.length
+  const nine = made(
+    [0, 1, 2, 3, 4, 5, 6, 7, 8].map((k) => cell(k)).join(""),
+    false,
+  ).bytes.length
+  expect(nine - one < 8 * 140).toEqual(true)
 })

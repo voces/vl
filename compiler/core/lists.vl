@@ -181,9 +181,39 @@ export function intoPart(
     const t = unionOf(w.ts, membersOf(w.ts, v.ty).map((m) => ownOf(w.ts, m)))
     o = intoSlot(w, plain(t, v.op), own, node)
   } else {
-    fault(w, node, { q: "narrow", to: own, from: v.ty, name })
+    // What the place itself refuses is said as at any other place.
+    o = intoSlot(w, v, slot, node)
+    if w.faults.length == wrong {
+      if v.tree != null && deliver(w.ts, slot, own, false).how != "refused" {
+        o = intoSlot(w, v, own, node)
+      } else {
+        fault(w, node, { q: "narrow", to: own, from: v.ty, name })
+      }
+    }
   }
   return if w.faults.length > wrong { null } else { o }
+}
+
+// `o`, which `intoPart` gave for a part read as a `seen`, in a variable where the write is `used` or `later`
+// than other code. A part that stores another type than its place knows is held at that type.
+export function writtenPart(
+  w: Walk,
+  o: Opnd,
+  seen: i32,
+  slot: i32,
+  own: i32,
+  used: boolean,
+  later: boolean,
+  node: i32,
+): Opnd {
+  if !used && !later { return o }
+  if shapeOf(w.ts, own) == shapeOf(w.ts, slot) {
+    return named(w, plain(seen, o)).op
+  }
+  if used {
+    unbuilt(w, node, "the value of a write to a part that a test found")
+  }
+  return named(w, plain(own, o)).op
 }
 
 // Whether `t` is a map or a set.
@@ -579,19 +609,12 @@ export function writeElement(
     return writeInto(w, p, v, n.binRight, node)
   }
   v = rightSide(w, v, t, n.binRight, used)
-  const o = intoPart(
-    w,
-    v,
-    p.list.ty,
-    slot,
-    ownSlot(w, p.list.ty),
-    "",
-    n.binRight,
-  )
+  const own = ownSlot(w, p.list.ty)
+  const o = intoPart(w, v, p.list.ty, slot, own, "", n.binRight)
   if o == null { return noValue() }
   replaced(w, v)
   // A call or a push in `e` may move the elements, so it has to be over before the store finds them.
-  const x = if used || mayResize(w.b, from) { named(w, plain(t, o)).op } else { o }
+  const x = writtenPart(w, o, t, slot, own, used, mayResize(w.b, from), node)
   const os = operandsOf(w, p)
   bump(w, "[]")
   w.b.node = node

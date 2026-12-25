@@ -1,0 +1,276 @@
+// Numbers, texts and types as bytes, for a file that another build reads (docs/architecture/core/walk.md).
+// A type is written by its content, so a reader's table gives it a handle of its own.
+
+import { Sort, Types, intText, node, sortRank } from "./table"
+import { shapeOf } from "./shapes"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { startsWith } from "std:str"
+import { encodeUtf8 } from "std:utf8"
+
+// `texts` and `types` are what `b` refers to, each once. With `shapes` a type is written without its
+// names, so that equal ones have equal bytes. `why` says what can't be written, or "".
+export type Out = {
+  ts: Types,
+  b: u8[],
+  texts: {[string]: i32},
+  types: {[i32]: i32},
+  order: i32[],
+  shapes: boolean,
+  why: string,
+}
+
+export function newOut(ts: Types, shapes: boolean): Out {
+  return { ts, b: [], texts: Map(), types: Map(), order: [], shapes, why: "" }
+}
+
+// `n`, 0 or more, in as few bytes as it takes.
+export function putCount(b: u8[], n: i32) {
+  let v = n
+  while v > 127 {
+    b.push((v & 127 | 128) as% u8)
+    v = v >> 7
+  }
+  b.push(v as% u8)
+}
+
+// Any number: the sign goes to the lowest bit.
+export function putNumber(b: u8[], n: i32) { putLong(b, n) }
+
+export function putLong(b: u8[], n: i64) {
+  let v = (n << 1) ^ (n >> 63)
+  while (v >>> 7) != 0 {
+    b.push(((v as% i32) & 127 | 128) as% u8)
+    v = v >>> 7
+  }
+  b.push(v as% u8)
+}
+
+export function putBool(b: u8[], x: boolean) { b.push(if x { 1 } else { 0 }) }
+
+export function putBytes(b: u8[], from: u8[]) {
+  putCount(b, from.length)
+  for x in from { b.push(x) }
+}
+
+export function putText(o: Out, s: string) {
+  let at = o.texts[s] ?? -1
+  if at < 0 {
+    at = o.texts.length
+    o.texts[s] = at
+  }
+  putCount(o.b, at)
+}
+
+// Primitives have one handle in every table.
+const PRIMS = 16
+
+// Type `t`, or -1 for none.
+export function putType(o: Out, t: i32) {
+  if t < 0 {
+    putCount(o.b, 0)
+    return
+  }
+  putCount(o.b, typeNo(o, if o.shapes { shapeOf(o.ts, t) } else { t }))
+}
+
+export function putTypes(o: Out, ts: i32[]) {
+  putCount(o.b, ts.length)
+  for t in ts { putType(o, t) }
+}
+
+function typeNo(o: Out, t: i32): i32 {
+  if t < PRIMS { return t + 1 }
+  const had = o.types[t]
+  if had != null { return PRIMS + 1 + had }
+  // A type refers to its parts by number, and a name's own type comes after all of them, so the parts
+  // of one that isn't written yet are.
+  for k in o.ts.nodes[t].kids { typeNo(o, k) }
+  const no = o.order.length
+  o.types[t] = no
+  o.order.push(t)
+  return PRIMS + 1 + no
+}
+
+// An alias that the table made for a type of its own has a handle in its name. Another table's needs
+// another name.
+function isOwnName(name: string): boolean {
+  return name.includes(" ") && !name.includes("#") && !startsWith(name, "open ")
+}
+
+// Whether type `t` has a part that is a function declared inside another (`functions.vl:localFunction`).
+export function isInner(ts: Types, t: i32): boolean {
+  const n = ts.nodes[t]
+  return n.form == "known" && isInnerName(n.name)
+    || n.kids.some((k) => k >= 0 && isInner(ts, k))
+}
+
+function isInnerName(name: string): boolean {
+  return name.slice(name.indexOf("#") + 1, name.length).includes("/")
+}
+
+// The whole: the texts, the types, and all that stands in `b`.
+export function closed(o: Out): u8[] {
+  const main = o.b
+  const rows: u8[] = []
+  o.b = rows
+  // Writing a name's own type can add more.
+  let k = 0
+  const bodies: i32[] = []
+  while k < o.order.length {
+    const t = o.order[k]
+    k += 1
+    const n = o.ts.nodes[t]
+    const own = n.form == "alias" && isOwnName(n.name)
+    if n.form == "known" && !o.shapes && isInnerName(n.name) {
+      o.why = "a function inside another"
+    }
+    rows.push(((sortRank(n.form) << 1) + (if own { 1 } else { 0 })) as% u8)
+    putText(o, if own { n.name.slice(0, n.name.indexOf(" ")) } else { n.name })
+    putCount(rows, n.names.length)
+    for x in n.names { putText(o, x) }
+    putCount(rows, n.marks.length)
+    for m in n.marks { putBool(rows, m) }
+    putCount(rows, n.kids.length)
+    for c in n.kids { putCount(rows, typeNo(o, c)) }
+    if n.form == "alias" || n.form == "knot" || n.form == "new" {
+      const faults = o.ts.faults[t]
+      if faults != null && faults.length > 0 { o.why = "a type that is wrong" }
+      const body = o.ts.bodies[o.ts.brands[t] ?? t]
+      if body < 0 { o.why = "a name with no type" }
+      bodies.push(k - 1)
+      bodies.push(if body < 0 { 0 } else { typeNo(o, body) })
+    }
+  }
+  const out: u8[] = []
+  putCount(out, o.texts.length)
+  for s in o.texts.keys() { putBytes(out, encodeUtf8(s)) }
+  putCount(out, k)
+  for x in rows { out.push(x) }
+  putCount(out, bodies.length)
+  for x in bodies { putCount(out, x) }
+  for x in main { out.push(x) }
+  return out
+}
+
+// A file being read. `bad` says that it means nothing in this build.
+export type In = {
+  ts: Types,
+  b: u8[],
+  at: i32,
+  texts: string[],
+  types: i32[],
+  bad: boolean,
+}
+
+export function getCount(r: In): i32 {
+  let v = 0
+  let shift = 0
+  while true {
+    const x: i32 = r.b[r.at]
+    r.at += 1
+    v = v | (x & 127) << shift
+    if x < 128 { return v }
+    shift += 7
+  }
+}
+
+export function getNumber(r: In): i32 { return getLong(r) as% i32 }
+
+export function getLong(r: In): i64 {
+  let v: i64 = 0
+  let shift: i64 = 0
+  while true {
+    const x: i64 = r.b[r.at]
+    r.at += 1
+    v = v | (x & 127) << shift
+    if x < 128 { return (v >>> 1) ^ -(v & 1) }
+    shift += 7
+  }
+}
+
+export function getBool(r: In): boolean {
+  r.at += 1
+  return r.b[r.at - 1] != 0
+}
+
+export function getBytes(r: In): u8[] {
+  const n = getCount(r)
+  r.at += n
+  return r.b.slice(r.at - n, r.at)
+}
+
+export function getText(r: In): string { return r.texts[getCount(r)] }
+
+export function getType(r: In): i32 { return typeOf(r, getCount(r)) }
+
+export function getTypes(r: In): i32[] {
+  const out: i32[] = []
+  for _k in 0 until getCount(r) { out.push(getType(r)) }
+  return out
+}
+
+function typeOf(r: In, no: i32): i32 {
+  return if no <= PRIMS { no - 1 } else { r.types[no - PRIMS - 1] }
+}
+
+const SORTS: Sort[] = [
+  "prim",
+  "boolLit",
+  "intLit",
+  "strLit",
+  "numeral",
+  "list",
+  "map",
+  "set",
+  "record",
+  "func",
+  "known",
+  "new",
+  "union",
+  "alias",
+  "knot",
+  "seen",
+  "proved",
+  "held",
+]
+
+// Opens `b`, which `closed` gave, past its texts and types.
+export function opened(ts: Types, b: u8[]): In {
+  const r: In = { ts, b, at: 0, texts: [], types: [], bad: false }
+  for _k in 0 until getCount(r) {
+    const n = getCount(r)
+    r.texts.push(decodeUtf8Unchecked(b, r.at, n))
+    r.at += n
+  }
+  const forward: i32[] = []
+  for _k in 0 until getCount(r) {
+    const head: i32 = b[r.at]
+    r.at += 1
+    const form = SORTS[head >> 1]
+    // A handle is new to this table while no node has it.
+    const name = getText(r)
+      + (if (head & 1) == 1 { " read " + freshNo(ts) } else { "" })
+    const names: string[] = []
+    for _i in 0 until getCount(r) { names.push(getText(r)) }
+    const marks: boolean[] = []
+    for _i in 0 until getCount(r) { marks.push(getBool(r)) }
+    const kids = getTypes(r)
+    const t = node(ts, form, name, names, marks, kids)
+    if form == "knot" { ts.shapes[t] = t }
+    r.types.push(t)
+  }
+  for _k in 0 until getCount(r) { forward.push(getCount(r)) }
+  for k in 0 until forward.length step 2 {
+    const t = r.types[forward[k]]
+    if ts.bodies[t] >= 0 || forward[k + 1] == 0 { continue }
+    const body = typeOf(r, forward[k + 1])
+    ts.bodies[t] = body
+    if ts.nodes[t].form == "knot" {
+      ts.knots[body] = t
+      ts.shapes[body] = t
+    }
+  }
+  return r
+}
+
+function freshNo(ts: Types): string { return intText(ts.nodes.length) }

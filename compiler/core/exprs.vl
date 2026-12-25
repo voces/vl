@@ -196,6 +196,7 @@ import { Overlap, overlap } from "./equals"
 import { tested } from "./nonempty"
 import {
   asKnown,
+  beforePart,
   bump,
   findsNull,
   forget,
@@ -206,6 +207,7 @@ import {
   nowHolds,
   nullTest,
   nullValue,
+  partHolds,
   readKnown,
   rulesOut,
   sawTest,
@@ -466,8 +468,15 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
     return writeElement(w, p, n, node, used, joinWith)
   }
   if t is Member {
-    const wrote = writeField(w, n, t, node, used, joinWith)
+    // The field's type and the type of what the write puts there.
+    const put = [NEVER, NEVER]
+    const before = beforePart(w, at)
+    const wrote = writeField(w, n, t, node, used, joinWith, (field, value) => {
+      put[0] = field
+      put[1] = value
+    })
     bump(w, t.memProp)
+    partHolds(w, at, put[0], put[1], before)
     return wrote
   }
   if !(t is Ident) { return unbuilt(w, at, "a write to a part of a value") }
@@ -707,6 +716,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   if isGone(left.ty) || isGone(r.ty) {
     const v = goneBy([left.ty, r.ty])
     if op == "/" || op == "%" { findsZero(w, left, r, n.binRight) }
+    if op == "==" || op == "!=" { findsDeep(w, left.ty, r.ty, node) }
     // No arithmetic takes a boolean, whatever its other operand is.
     if v.ty != NEVER
       && ["-", "*", "/", "%"].includes(op)
@@ -1115,6 +1125,7 @@ function equal(
     },
   )
   if e == null { return equalAtBase(w, op, l, r, node, n) }
+  if e.ty != NEVER { findsNullBeside(w, op, l, r, node, n) }
   return if op == "==" || e.ty == NEVER { e } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [e.op] })) }
 }
 
@@ -1200,6 +1211,31 @@ function equalAtBase(
   )
 }
 
+// Notes a comparison of a side that is null alone with one that never is.
+function findsNullBeside(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+) {
+  if l.ty != NULL && r.ty != NULL { return }
+  const other = if l.ty == NULL { r } else { l }
+  const at = if l.ty == NULL { n.binRight } else { n.binLeft }
+  const nul = if l.ty == NULL { n.binLeft } else { n.binRight }
+  findsNull(
+    w,
+    node,
+    isSome(w, other),
+    "dead-null-test",
+    ownType(other.tree, other.ty),
+    at,
+    op,
+    nul,
+  )
+}
+
 function equality(
   w: Walk,
   op: string,
@@ -1215,21 +1251,7 @@ function equality(
   if isStr(w, l.ty) && isStr(w, r.ty) { return compared(w, op, l.op, r.op) }
   const a = shapeOf(w.ts, l.ty)
   const b = shapeOf(w.ts, r.ty)
-  if l.ty == NULL || r.ty == NULL {
-    const other = if l.ty == NULL { r } else { l }
-    const at = if l.ty == NULL { n.binRight } else { n.binLeft }
-    const nul = if l.ty == NULL { n.binLeft } else { n.binRight }
-    findsNull(
-      w,
-      node,
-      isSome(w, other),
-      "dead-null-test",
-      ownType(other.tree, other.ty),
-      at,
-      op,
-      nul,
-    )
-  }
+  findsNullBeside(w, op, l, r, node, n)
   if !isNum(a) || !isNum(b) { return partsEqual(w, op, l, r, node, n) }
   const t = meeting(w, l, r)
   if t == NEVER || l.tree == null && r.tree == null && a != b {
@@ -1684,7 +1706,8 @@ function chosen(
     && (x != null || a.value.bits)
     && (y != null || b.value.bits)
     && (holdsBits(a.value) || holdsBits(b.value))
-  v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else { eitherMade(w.ts, a.value.made, b.value.made) }
+  // A choice of several types leaves each arm at its own.
+  v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else if isBox(w.ts, ty) { null } else { eitherMade(w.ts, a.value.made, b.value.made) }
   return v
 }
 

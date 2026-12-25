@@ -175,10 +175,12 @@ test("lsp-core: a record literal is offered the fields it lacks", { skip }, asyn
 
 test("lsp-core: a place of literals is offered them, or nothing where the core holds no such value yet", { skip }, async () => {
   const wrong: string[] = [];
+  // What a test left of a type is in the core's own order.
+  const sorted = (names: string) => names.split(" ").sort().join(" ");
   const places = LITERAL_PLACES.concat(MATCH_ARMS.map(([arms, want]) => [`function f(d: D) { match d {\n${arms}\n} }`, want]));
   for (const [code, want] of places) {
     const got = await expected(TYPES + code + "\n");
-    if (got !== want && got !== "") wrong.push(`${code}: want ${want}, got ${got}`);
+    if (sorted(got) !== sorted(want) && got !== "") wrong.push(`${code}: want ${want}, got ${got}`);
   }
   assertEq(wrong, [], "places");
   assertEq(await expected(TYPES + "go(1, ‸)\n"), '"north" "south" "east-ish"', "an argument");
