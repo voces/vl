@@ -37,9 +37,18 @@ import { inside, lengthOf, readOf } from "./lists"
 import { WALK_COUNT, WALK_LIVE, keyAt, sizeOf, valueAt, walked } from "./maps"
 import { readField } from "./records"
 import { Instance, newInstance } from "./record"
-import { shapeOf, structure, typeKey } from "./shapes"
+import {
+  isBox,
+  isSeveral,
+  literalBase,
+  shapeMembers,
+  shapeOf,
+  structure,
+  typeKey,
+} from "./shapes"
 import { RLayouts } from "../rep_node"
 import { Layouts, repAt, repType, storageOf } from "./storage"
+import { asPlain, pair } from "./tests"
 import { isNull, present } from "./unions"
 import { split } from "./joins"
 import { compared } from "./strings"
@@ -91,6 +100,17 @@ function overlapIn(
   if s == NULL || t == NULL {
     return if s == t { said("some") } else { said("apart") }
   }
+  const ms = shapeMembers(ts, s)
+  const ks = shapeMembers(ts, t)
+  if ms.length > 1 || ks.length > 1 {
+    return overlapOf(ts, ms, ks, open, said("apart"))
+  }
+  const l = literalBase(ts, s)
+  const r = literalBase(ts, t)
+  if l != s || r != t {
+    // Two literals are one value or have none in common, and a literal is one of its type's.
+    return if l == r && l != s && r != t && s != t { said("apart") } else { overlapIn(ts, l, r, open) }
+  }
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
   const known = (form: string) => ["prim", "list", "map", "set", "record"].includes(form)
@@ -127,6 +147,31 @@ function overlapIn(
   return if worst.how == "some" && !isOneShape(ts, s, t, []) { said("none") } else { worst }
 }
 
+// The same for members `ms` and `ks` of two unions, each beside each: numbers of two types there are no fault, and
+// have no value in common. `apart` is the answer where no two of them have one.
+function overlapOf(
+  ts: Types,
+  ms: i32[],
+  ks: i32[],
+  open: Map<string, boolean>,
+  apart: Overlap,
+): Overlap {
+  let best = apart
+  for m in ms {
+    for k in ks {
+      const o = overlapIn(ts, m, k, open)
+      if o.how == "unbuilt" { return o }
+      if o.how == "numbers" {
+        // Lists of them are equal where both are empty, which no compare of parts asks.
+        if !isNum(literalBase(ts, m)) { return { how: "unbuilt", a: m, b: k } }
+        continue
+      }
+      if o.how == "some" || o.how == "none" && best.how == "apart" { best = o }
+    }
+  }
+  return best
+}
+
 // The type of a `t` that is not null: `t` where it never is, `NEVER` where it always is.
 function somethingOf(ts: Types, t: i32): i32 {
   return if t == NULL { NEVER } else if mayBeNull(ts, t) { shapeOf(ts, split(ts, t, NULL).no) } else { t }
@@ -139,7 +184,10 @@ function isOneShape(ts: Types, a: i32, b: i32, open: string[]): boolean {
   if s == t || s == NOTHING || t == NOTHING { return true }
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
-  if x.form != y.form || x.kids.length != y.kids.length || x.form == "prim" {
+  const parts = x.kids.length
+  if x.form != y.form
+    || parts != y.kids.length
+    || parts == 0 && x.form != "record" {
     return false
   }
   const key = typeKey(ts, s) + "," + typeKey(ts, t)
@@ -274,6 +322,21 @@ export function bothAre(w: Walk, a: Value, b: Value): Opnd {
   if mayBeNull(w.ts, a.ty) || mayBeNull(w.ts, b.ty) {
     return bothOrNeither(w, a, b)
   }
+  if isBox(w.ts, a.ty) || isBox(w.ts, b.ty) {
+    return pair(w, a, b, -1, (x, y) => {
+      const n = shapeOf(w.ts, x.ty)
+      // Numbers of two types are never equal here.
+      const same = !isNum(n) || n == shapeOf(w.ts, y.ty)
+      return plain(BOOL, if same { bothAre(w, x, y) } else { imm(BOOL, 0) })
+    }).op
+  }
+  if isSeveral(w.ts, a.ty) || isSeveral(w.ts, b.ty) {
+    return bothAre(
+      w,
+      asPlain(w, plain(a.ty, a.op)),
+      asPlain(w, plain(b.ty, b.op)),
+    )
+  }
   const s = shapeOf(w.ts, a.ty)
   if s == NULL { return imm(BOOL, 1) }
   if s == STR { return compared(w, "==", a.op, b.op).op }
@@ -364,7 +427,8 @@ function sameParts(w: Walk, x: Value, y: Value) {
   if isList {
     forEach(w, x, "never", (e, k) => {
       const from = shapeOf(w.ts, e.ty)
-      const t = if isNum(from) { commonNumber(w.ts, from, readOf(w, y.ty)) } else { from }
+      const of = shapeOf(w.ts, readOf(w, y.ty))
+      const t = if isNum(from) && isNum(of) { commonNumber(w.ts, from, of) } else { from }
       const one = if from != t { plain(t, lasting(w, convert(w, e.op, from, t))) } else { e }
       need(w, bothAre(w, one, inside(w, y.ty, y.op, k, false)))
     })
