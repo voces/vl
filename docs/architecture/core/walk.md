@@ -105,8 +105,6 @@ stands, and any other value needs a cast. `compiler/core/newtypes.vl:atBase` run
 `N` back where the result has the base's type; two nominal types don't meet in one. `lists.vl:madeAs`
 opens an `N` for a literal of a list, a map or a record.
 
-**Strings in loops.** A string that a loop indexes and does not write is read through a slice made
-before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
 **What std is written with.** `floor.vl:floorCall` builds the calls of `vl:intrinsics` that work on lists,
 strings and traps; `numbers.vl:numberOp` builds those on numbers from today's table of them. A name in
 neither is undeclared. A cast that can fail (`casts.vl:checked`) takes the nearest value that its
