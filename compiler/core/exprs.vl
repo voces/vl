@@ -76,7 +76,7 @@ import {
   intText,
 } from "./table"
 import { split } from "./joins"
-import { same, shapeOf } from "./shapes"
+import { isNew, same, shapeOf } from "./shapes"
 import {
   Binding,
   Maybe,
@@ -159,6 +159,7 @@ import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { callOf } from "./calls"
+import { asString, atBase, based } from "./newtypes"
 import { castOf } from "./casts"
 import {
   character,
@@ -375,8 +376,9 @@ function part(w: Walk, n: Member, node: i32): Value {
   return partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node)
 }
 
-// Part `name` of `v`, the value of `of`.
-function partOf(w: Walk, v: Value, name: string, of: i32, node: i32): Value {
+// Part `name` of `x`, the value of `of`.
+function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
+  const v = asString(w, x)
   if v.open >= 0 { fault(w, of, { q: "unknown" }) }
   if isGone(v.ty) { return goneBy([v.ty]) }
   const g = grantOf(w, v.ty, name, node)
@@ -399,6 +401,13 @@ function unary(w: Walk, n: Unary, node: i32): Value {
   if n.unOp == "p!" { return asserted(w, n.unArg) }
   const v = expr(w, n.unArg, -1)
   if isGone(v.ty) { return v }
+  if !isNew(w.ts, v.ty) { return ofOne(w, n, v, node) }
+  const r = ofOne(w, n, based(w, v), node)
+  return if isGone(r.ty) { r } else { plain(v.ty, r.op) }
+}
+
+// Operator `n` of the number `v`.
+function ofOne(w: Walk, n: Unary, v: Value, node: i32): Value {
   if n.unOp == "p+" || n.unOp == "p-" {
     // The operand is `x = x ± 1`, and the value is what `x` held.
     const one = constant(literalTree("1"))
@@ -486,8 +495,24 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     return noValue()
   }
   return match op {
-    "==" | "!=" => equality(w, op, l, r, node, n)
-    "<" | "<=" | ">" | ">=" => ordering(w, op, l, r, node, n)
+    "==" | "!=" => atBase(
+      w,
+      op,
+      l,
+      r,
+      [node, n.binLeft, n.binRight],
+      false,
+      (a, b) => equality(w, op, a, b, node, n),
+    )
+    "<" | "<=" | ">" | ">=" => atBase(
+      w,
+      op,
+      l,
+      r,
+      [node, n.binLeft, n.binRight],
+      false,
+      (a, b) => ordering(w, op, a, b, node, n),
+    )
     _ => combined(w, op, l, r, node, n.binLeft, n.binRight)
   }
 }
@@ -507,6 +532,26 @@ function combined(
   rAt: i32,
 ): Value {
   if isGone(l.ty) || isGone(r.ty) { return goneBy([l.ty, r.ty]) }
+  return atBase(
+    w,
+    op,
+    l,
+    r,
+    [node, lAt, rAt],
+    true,
+    (a, b) => computed(w, op, a, b, node, lAt, rAt),
+  )
+}
+
+function computed(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  lAt: i32,
+  rAt: i32,
+): Value {
   if op == "+" && isStr(w, l.ty) && isStr(w, r.ty) {
     return joined(w, l, r, rAt)
   }
