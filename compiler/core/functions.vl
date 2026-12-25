@@ -17,7 +17,17 @@ import {
 } from "../ast"
 import { closeBody, openBody, param } from "./code"
 import { adopted, anyOpen, isOpen } from "./opens"
-import { Answer, Instance, NEW, asideOf, instanceOf, noteAsk } from "./record"
+import { holdsHole } from "./fits"
+import {
+  Answer,
+  Instance,
+  NEW,
+  asideOf,
+  hasPart,
+  instanceOf,
+  noteAsk,
+} from "./record"
+import { membersOf, structure, typeKey } from "./shapes"
 import { settle } from "./solve"
 import { captures, halfBuilt, isFinished } from "./building"
 import { signatureOf } from "./tops"
@@ -36,13 +46,40 @@ import {
   placeName,
   unbuilt,
 } from "./values"
-import { I32, NEVER, intText, setBody, typeAt } from "./table"
-
+import { I32, NEVER, UNKNOWN, VOID, intText, setBody, typeAt } from "./table"
 import { heldAt, newtypeOf } from "./types"
 
-// Lambda `decl`, which is walked where it is written, as an answer. Null after a fault.
-export function lambdaHere(w: Walk, decl: i32): Answer | null {
-  return calledLocal(w, localFunction(w, "", decl), decl)
+// Lambda `decl`, which is walked where it is written, as an answer. Null after a fault. At a place of type
+// `want` it gives what a function there does, as if that were written as its result (T8.3).
+export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
+  const b = localFunction(w, "", decl)
+  const gives = resultFor(w, decl, want)
+  if b.func != null && gives >= 0 {
+    b.func.gives = gives
+    b.func.key += "=" + typeKey(w.ts, gives)
+  }
+  return calledLocal(w, b, decl)
+}
+
+// The result that a place of type `want` asks of lambda `decl`, or -1 where it is written, or where the place
+// has no one function type with as many parameters.
+function resultFor(w: Walk, decl: i32, want: i32): i32 {
+  const d = funcAt(decl)
+  if d == null || d.fnRet >= 0 || want < 0 { return -1 }
+  const found: i32[] = []
+  for m in membersOf(w.ts, want) {
+    const n = typeAt(w.ts, structure(w.ts, m))
+    if n.form == "func" && n.kids.length == d.fnParams.length + 1 {
+      found.push(n.kids[n.kids.length - 1])
+    }
+  }
+  if found.length != 1 { return -1 }
+  const t = found[0]
+  const said = t != VOID
+    && !isOpen(w.opens, t)
+    && !hasPart(w.ts, t, [UNKNOWN, NEVER])
+    && !holdsHole(w.ts, t)
+  return if said { t } else { -1 }
 }
 
 // Makes `name` mean function `decl` in the block being walked.
@@ -56,6 +93,7 @@ export function localFunction(w: Walk, name: string, decl: i32): Binding {
     depth: w.depth,
     within: { args: w.i.args, types: w.i.types },
     held: null,
+    gives: -1,
     sig: null,
     called: false,
   }
@@ -187,6 +225,9 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
       own.i.types[p] = t
     }
     f.sig = signatureOf(own, f.decl, d)
+    if f.sig != null && f.gives >= 0 && f.sig.result < 0 {
+      f.sig.result = f.gives
+    }
     for x in own.faults { w.faults.push(x) }
   }
   if w.live { f.called = true }
@@ -330,6 +371,7 @@ export function bringAround(w: Walk, i: Instance, first: i32) {
       depth: 0,
       within: f.within,
       held: i.reach[at].map((k) => own[k]),
+      gives: f.gives,
       sig: f.sig,
       called: true,
     }
