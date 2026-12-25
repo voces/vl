@@ -95,6 +95,8 @@ receiver to go by and is refused.
 
 **Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
 
+**Findings.** Code that does nothing, as a test that is always true, is on [its own page](findings.md).
+
 **Refusals.** A fault is a question the program answers badly, at a place
 (`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
 name: a type, a count, a written name, another node. A step reports one with

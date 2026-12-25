@@ -1,7 +1,19 @@
 // What the answer to each question says. This is the one file that makes the sentences of the walk's
 // faults.
 
-import { nodeTokOf, tokCol, tokLine, tokStreamLen } from "../ast"
+import {
+  Ident,
+  Index,
+  Member,
+  NumLit,
+  OptMember,
+  StrLit,
+  nodeAt,
+  nodeTokOf,
+  tokCol,
+  tokLine,
+  tokStreamLen,
+} from "../ast"
 import { nodeStartTok } from "../fmt_util"
 import {
   intrinsicNameRefusal,
@@ -21,11 +33,13 @@ import {
   AskedPlace,
   AskedType,
   Fault,
+  Finding,
   Why,
 } from "./asked"
 import { tokOf } from "./record"
 import { F32, F64, I32, I64, Types, UNKNOWN, intText } from "./table"
 import { showType } from "./shapes"
+import { bare } from "./values"
 
 // What `f` says at its place.
 export function sentence(ts: Types, f: Fault): string {
@@ -358,4 +372,78 @@ function whyWords(w: Why): string {
 function lineOf(node: i32): string {
   const tok = if node < 0 { -1 } else { nodeTokOf(node) }
   return if tok < 0 || tok >= tokStreamLen() { "" } else { " at line " + intText(tokLine(tok)) }
+}
+
+// ── findings ────────────────────────────────────────────────────────────────
+
+export function ofFinding(ts: Types, a: Finding): string {
+  const ty = showType(ts, a.on)
+  const at = placeText(a.of)
+  const name = if at == "" { "" } else { "`" + at + "`" }
+  return match a.q {
+    "dead-coalesce-default" => {
+      const place = name != "" && (a.narrowed || !(nodeAt(bare(a.of)) is Ident))
+      const why = if !place { "`" + ty + "` is never null" } else { name
+        + " is never null here, where "
+        + (if a.narrowed { "flow narrows it to" } else { "it is" })
+        + " `"
+        + ty
+        + "`" }
+      const fix = if nodeAt(bare(a.of)) is Index { ", and a read past the end of a list stops the program — write `.get(…) ?? …` for a default there" } else { " — drop the `??` and its default" }
+      "this `??` default is never used: " + why + fix
+    }
+    "dead-coalesce-left" => "this `??` always takes its default: "
+      + (if name == "" { "its left operand" } else { name })
+      + " is only ever `null` here — use the default directly"
+    "dead-optional-chain" => "`?."
+      + a.name
+      + "` here is always null: "
+      + (if name == "" { "its receiver" } else { name })
+      + " is only ever `null` here"
+    "dead-null-test" => if a.nul >= 0 {
+      const nul = placeText(a.nul)
+      (if nul == "" { "one side" } else { "`" + nul + "`" })
+        + " is `null` here and the other side is "
+        + ty
+        + ", so this `"
+        + a.name
+        + "` is always "
+        + (if a.name == "!=" { "true" } else { "false" })
+    } else {
+      const what = if at == "" { "the value" } else { at }
+      "`"
+        + what
+        + " "
+        + a.name
+        + " null` is always "
+        + (if a.name == "!=" { "true" } else { "false" })
+        + " here ("
+        + what
+        + " is "
+        + ty
+        + ")"
+    }
+    "dead-non-null-assertion" => if a.narrowed { name
+      + " is already narrowed to "
+      + ty
+      + " here, so `!` asserts nothing — drop it" } else { (if name == "" { "the operand" } else { name })
+      + " is "
+      + ty
+      + ", which has no `null` member, so `!` asserts nothing — drop it" }
+  }
+}
+
+// The variable, or the field or element of one, that `node` reads, as it is written, or "".
+function placeText(node: i32): string {
+  const n = nodeAt(bare(node))
+  if n is Ident { return n.identName }
+  const of = if n is Member { placeText(n.memObj) } else if n is OptMember { placeText(n.omObj) } else if n is Index { placeText(n.idxArr) } else { "" }
+  if of == "" { return "" }
+  if n is Index {
+    const k = nodeAt(n.idxIndex)
+    return if k is NumLit { of + "[" + k.numText + "]" } else if k is StrLit { of + "[\"" + k.strText + "\"]" } else { "" }
+  }
+  return of
+    + "."
+    + (if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" })
 }
