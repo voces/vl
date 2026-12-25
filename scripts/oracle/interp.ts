@@ -5509,7 +5509,7 @@ function homeReExport(home: string, name: string): string | undefined {
   return homeReExports.get(home)!.get(name);
 }
 
-const STD_METHOD = new Set(["reverse", "concat", "insert", "indexOf", "includes", "lastIndexOf", "toString", "filled"]);
+const STD_METHOD = new Set(["reverse", "reversed", "concat", "insert", "indexOf", "includes", "lastIndexOf", "toString", "filled"]);
 
 function mentionsParam(t: Ty, env: Env): boolean {
   switch (t.k) {
@@ -5838,7 +5838,8 @@ const IO_FNS: Record<string, (a: Val[], c: Interp) => Val> = {
 const STD: Record<string, Record<string, (a: Val[], c: Interp) => Val>> = {
   "std:io": IO_FNS,
   "std:array": {
-    reverse: (a) => [...(a[0] as Val[])].reverse(),
+    reverse: (a) => { (a[0] as Val[]).reverse(); return VOID; },
+    reversed: (a) => [...(a[0] as Val[])].reverse(),
     concat: (a) => [...(a[0] as Val[]), ...(a[1] as Val[])],
     insert: (a, c) => {
       const xs = a[0] as Val[];
