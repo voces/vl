@@ -26,6 +26,7 @@ import {
   isKnown,
   kindOf,
   knownAs,
+  ownOf,
   widens,
 } from "./fits"
 import { functionOf } from "./known_funcs"
@@ -125,6 +126,36 @@ export function signatureAt(
   at.holes = null
   if hasOpen(w, s, s.result, args) { at.result = -1 }
   return at
+}
+
+// Whether `t` and `u` each name one function, not the same, and the two have one signature with every type
+// written, but for the names of their type parameters.
+export function isAnother(w: Walk, t: i32, u: i32, node: i32): boolean {
+  const a = functionOf(w, t)
+  const b = functionOf(w, u)
+  const s = if a == null { null } else { a.sig }
+  const r = if b == null { null } else { b.sig }
+  if a == null
+    || s == null
+    || r == null
+    || same(w.ts, ownOf(w.ts, t), ownOf(w.ts, u)) {
+    return false
+  }
+  const holes = if r.holes == null { [] } else { r.holes.types }
+  const own = if s.holes == null { [] } else { s.holes.types }
+  if own.length != holes.length { return false }
+  const at = if holes.length == 0 { s } else { signatureAt(w, a, holes, node) }
+  return at != null
+    && at.result >= 0
+    && r.result >= 0
+    && at.rest == r.rest
+    && at.params.length == r.params.length
+    && at.params
+    .mapIndexed(
+      (p, k) => p >= 0 && r.params[k] >= 0 && same(w.ts, p, r.params[k]),
+    )
+    .every((alike) => alike)
+    && same(w.ts, at.result, r.result)
 }
 
 function hasOpen(w: Walk, s: Signature, t: i32, args: i32[]): boolean {
@@ -589,6 +620,11 @@ function typeOf(w: Walk, met: Met[]): i32 {
         && deliver(w.ts, m.made, all.ty, true).how != "refused" {
         continue
       }
+      // A type parameter that several functions of the program meet at stands for each of them (T9.14).
+      if areKnown(w, all.ty) && areKnown(w, v.ty) {
+        all.ty = unionOf(w.ts, [all.ty, ownOf(w.ts, v.ty)])
+        continue
+      }
       const wide = all.tree == null
         && v.tree == null
         && isNum(shapeOf(w.ts, all.ty))
@@ -602,6 +638,12 @@ function typeOf(w: Walk, met: Met[]): i32 {
   if all != null { return all.ty }
   for m in met { meets(w, met[0].v.ty, m.v.ty, "place", -1) }
   return if met.length == 0 { -1 } else { met[0].v.ty }
+}
+
+// Whether a value of type `t` is always a function of the program.
+function areKnown(w: Walk, t: i32): boolean {
+  return t >= 0
+    && membersOf(w.ts, ownOf(w.ts, t)).every((m) => isKnown(w.ts, m))
 }
 
 // Whether each of `args` is what the bound of its type parameter asks for (T9.2).

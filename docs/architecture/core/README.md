@@ -138,10 +138,11 @@ reached through records alone, each type is a set of literals and they share non
 and `{t: "b", f: G}` form no group and are one layout with no box; `{t: "a" | "b", f: F}` and
 `{t: "b", f: G}` are two arms, as are tags that are `string`, nullable or lists. Members joined by a
 chain of shared values are one group. The
-box keeps the order of its arms, and `armAt` reads a member's place from it; it has none for a box
-that is a member, or for a type that is stored as no member is. The number written in the
-box (`unit.vl:tagOf`) is the arm's, and arms belong to one union: a box that goes to a union with other
-arms is made anew there (`unions.vl:waysIn`). A test that the arms can't answer is refused (`tests.vl:untold`).
+union keeps the order of its arms, and `armAt` reads a member's place from it; it has none for a box
+that is a member, or for a type that is stored as no member is. The heap type of a value names the arm
+too (`unit.vl:memberKey`), and arms belong to one union: a value that goes to a union with other arms is
+put anew in the box it has there (`unions.vl:waysIn`). A test that the arms can't answer is refused
+(`tests.vl:untold`).
 
 **Read where it is stored.** A reader knows a value by its layout, its literals and its arm, and by
 nothing else. So where a value stays stored as it is (`fits.vl:inPlace`, for each pair of members
@@ -193,7 +194,7 @@ sake and reports its problems at its own place, so a problem doesn't move with t
 
 **Storage.** A value at its own type is stored as that type says. A slot written at one type `K`
 that is given several layouts is one plain reference, told apart by heap type (`RLayouts`). A
-written union is a box, with a tag for each member, and each member has the layouts it is given. Two
+written union is told apart the same way, its members that are no record or text in boxes, and each member has the layouts it is given. Two
 members may share a rep, so an arm is found by its place and not by its rep. `putInto` logs, per
 module, that a value of one type goes into a slot written at another, and `testedAs` what a test
 leaves a value known as. `layoutsOf` closes the logs of all modules: what a slot is given, every

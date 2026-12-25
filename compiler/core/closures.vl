@@ -28,6 +28,30 @@ function nameOf(w: Walk, a: Answer, held: i32[]): string {
     + held.map((t) => namesKey(w.ts, t)).join("")
 }
 
+// How many functions of one declaration may hold each other. One that captures the variable which it is then
+// written to holds one more in each round (`f = (x) => g(f(x))` in a loop).
+const MOST_NESTED = 8
+
+// How many functions of declaration `decl` a value of type `t` has inside each other. `seen` has what is
+// known of the types met.
+function nestedIn(w: Walk, t: i32, decl: i32, seen: Map<i32, i32>): i32 {
+  const had = seen[t]
+  if had != null { return had }
+  seen[t] = 0
+  const n = typeAt(w.ts, structure(w.ts, t))
+  let most = 0
+  for k in n.kids {
+    const own = nestedIn(w, k, decl, seen)
+    if own > most { most = own }
+  }
+  if n.form == "known" {
+    const f = w.run.funcs[n.name]
+    if f != null && f.node == decl { most += 1 }
+  }
+  seen[t] = most
+  return most
+}
+
 // Function `a` as a value, made here.
 export function functionValue(w: Walk, a: Answer, node: i32): Value {
   const around = passedTo(a.around)
@@ -48,6 +72,13 @@ export function functionValue(w: Walk, a: Answer, node: i32): Value {
   if isLambda(a) { event(w, "read", keyOf(a), node) }
   const vs = around.map((b) => handed(w, b, node))
   const held = vs.map((v) => slotType(w.ts, v.ty))
+  if held.some((t) => nestedIn(w, t, a.node, Map()) >= MOST_NESTED) {
+    return unbuilt(
+      w,
+      node,
+      "a function value that captures one made in its place, without end",
+    )
+  }
   const name = nameOf(w, a, held)
   w.run.funcs[name] = a
   if !w.run.makers.has(name) { w.run.makers[name] = w.run.open }

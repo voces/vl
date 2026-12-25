@@ -105,7 +105,7 @@ A variable that functions share is made at a wider type by a use of its own name
 lists it (`Made.held`), and is never made at a type which that value does not have.
 
 **Loops over strings.** `for c, i in s` gives each code point and its number
-(`compiler/core/stmts.vl:textLoop`).
+(`compiler/core/stmts.vl:textLoop`). It reads one that is a single byte as it is, and has any other decoded.
 
 **Lists out of lists.** `compiler/core/build_lists.vl` evaluates every part first and puts the list
 together after. A list stored as the new one is copied whole; any other is read element by element, and

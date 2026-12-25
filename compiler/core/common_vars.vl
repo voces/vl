@@ -5,21 +5,25 @@
 import { join } from "std:str"
 import { includes } from "std:array"
 import { BinExpr, ForIn, ForRange, FuncDecl, Ident, WhileStmt } from "../ast"
-import { assign, let_, local } from "./code"
+import { assign, imm, let_, local } from "./code"
 import { assignsIn, freeNames } from "./functions"
 import { given } from "./opens"
 import { noteAsk } from "./record"
-import { typeKey } from "./shapes"
-import { COMMON, node as typeNode, typeAt } from "./table"
+import { same, typeKey, unionOf } from "./shapes"
+import { Opnd } from "../ir"
+import { COMMON, NULL, node as typeNode, typeAt } from "./table"
 import { heldAt, slotType } from "./types"
 import {
   Binding,
+  LATE,
   Value,
   Walk,
   bare,
   binding,
   commonHolder,
+  commonType,
   deliverTo,
+  heldAs,
   isCommonRecord,
   placeName,
   toSlot,
@@ -117,6 +121,28 @@ export function commonRaised(w: Walk, name: string, node: i32): i32 | null {
   return if t == null { null } else { given(w.opens, t) }
 }
 
+// Declares variable `x` of type `ty`, which has no value yet, in a record of its own.
+export function commonLate(
+  w: Walk,
+  x: string,
+  name: string,
+  node: i32,
+  ty: i32,
+): Binding {
+  const whole = unionOf(w.ts, [slotType(w.ts, ty), NULL])
+  const field = if same(w.ts, whole, ty) { "0" } else { LATE }
+  const rec = typeNode(w.ts, "record", COMMON + name, [field], [false], [whole])
+  const b = madeCommon(
+    w,
+    x,
+    node,
+    rec,
+    heldAs(w, imm(NULL, 0), NULL, heldAt(w.ts, whole)),
+  )
+  b.written = true
+  return b
+}
+
 // Declares variable `x` of type `ty` in a record of its own, which holds `v`. `node` declares it, and `at`
 // is the value's.
 export function commonOf(
@@ -132,8 +158,20 @@ export function commonOf(
   const slotted = slotType(w.ts, ty)
   const held = heldAt(w.ts, slotted)
   const rec = typeNode(w.ts, "record", COMMON + name, ["0"], [false], [slotted])
+  const b = madeCommon(
+    w,
+    x,
+    node,
+    rec,
+    toSlot(w, held, deliverTo(w, v, held, at)),
+  )
+  b.width = width
+  return b
+}
+
+// Variable `x` in a new record of type `rec` that holds `o`.
+function madeCommon(w: Walk, x: string, node: i32, rec: i32, o: Opnd): Binding {
   const slot = local(w.b, rec)
-  const o = toSlot(w, held, deliverTo(w, v, held, at))
   w.b.node = node
   const made = let_(
     w.b,
@@ -150,7 +188,7 @@ export function commonOf(
     },
   )
   assign(w.b, slot, made)
-  const b = binding(x, node, held, slot, false, width)
+  const b = binding(x, node, commonType(w.ts, rec), slot, false, -1)
   b.common = rec
   return b
 }

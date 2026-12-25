@@ -56,7 +56,7 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
   const had = x.i.opens[key]
   if had != null { return if had.ty < 0 { had.name } else { given(x, had.ty) } }
   // One build's name for it is the next one's.
-  const name = aliasOf(x.ts, "open " + ownerOf(x.i) + " " + key, [])
+  const name = aliasOf(x.ts, NAMED + ownerOf(x.i) + " " + key, [])
   setBody(x.ts, name, NOTHING)
   const mine = reader == "walk" && typeIsShared(x.i)
   const o: OpenType = {
@@ -81,6 +81,28 @@ export function openFunctions(x: Opens, key: string, t: i32): i32 {
   if o == null { return together(x, had, t) }
   o.by = "functions"
   return had
+}
+
+// `t`, the type of a new value that a call at `key` gives, with the functions that each of its fields and elements
+// holds as what its uses here can add to.
+export function openSets(x: Opens, t: i32, key: string): i32 {
+  const n = typeAt(x.ts, t)
+  const part = (k: i32) => {
+    const inner = openSets(x, n.kids[k], key + "." + intText(k))
+    if inner != n.kids[k] || x.all.has(inner) { return inner }
+    const to = openFunctions(x, key + ":" + intText(k), inner)
+    if x.all.has(to) { rise(x, to, inner, "write") }
+    return to
+  }
+  return match n.form {
+    "list" => listOf(x.ts, part(0), n.marks[0])
+    "map" => mapOf(x.ts, n.kids[0], part(1), n.marks[0])
+    "record" => if n.name != "" { t } else { recordOf(
+      x.ts,
+      n.names.mapIndexed((name, k) => ({ name, ty: part(k), readonly_: n.marks[k] })),
+    ) }
+    "set" | "union" | "held" | "seen" | "proved" | "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "func" | "known" | "new" | "alias" | "knot" => t
+  }
 }
 
 // Whether a function of the program is among the values of type `t`.
@@ -163,12 +185,30 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
 // Whether `t` has a part that no use gave a type yet.
 export function isOpen(x: Opens, t: i32): boolean {
   if t < 0 || x.all.length == 0 { return false }
-  if x.all.has(t) { return true }
-  const n = typeAt(x.ts, t)
-  return n.form != "alias"
-    && n.form != "new"
-    && n.form != "knot"
-    && n.kids.some((k) => isOpen(x, k))
+  return namesOf(x.ts, t).some((name) => x.all.has(name))
+}
+
+const NAMED = "open "
+
+// The names of open parts in `t`, each once, whether a use has given them a type or not. A type may hold
+// another by many ways, so each is looked through once.
+function namesOf(ts: Types, t: i32): i32[] {
+  const had = ts.openNames[t]
+  if had != null { return had }
+  const n = typeAt(ts, t)
+  const out: i32[] = []
+  if n.form == "alias" {
+    if startsWith(n.name, NAMED) { out.push(t) }
+  } else if n.form != "new" && n.form != "knot" {
+    for k in n.kids {
+      if k < 0 { continue }
+      for name in namesOf(ts, k) {
+        if !out.includes(name) { out.push(name) }
+      }
+    }
+  }
+  ts.openNames[t] = out
+  return out
 }
 
 // The open parts of `t`, in the order of its parts.
