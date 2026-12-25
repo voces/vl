@@ -112,6 +112,12 @@ the walk cannot know. `likeNew` writes both, behind a read of a variable that sa
 are stored as a new one is (`ALIKE`). `compiler/core/unit.vl:factOf` answers it from the program's layouts
 and keeps one of the two.
 
+**Filling a list.** An empty list inside a function, with a range loop as the next statement, is made with
+room for what that loop pushes (`compiler/core/stmts.vl:pushesOf`). Where all of it is sure to come and
+nothing else in the loop names the list, the list has its length from the start: each `push` stores at a
+counter, with a bounds check (`countStored`), and no one can see the elements that are still missing. A
+`break`, a write to a loop's variable, or a function of the block that names the list leaves plain pushes.
+
 **Reads that may find nothing.** `xs.pop() ?? d`, `xs.get(i) == null` and a `pop()` as a statement say
 what happens then, so the read hands them its test and the code that takes the value
 (`compiler/core/values.vl:Maybe`), and no value that may be null is made. `compiler/core/nonempty.vl` holds
