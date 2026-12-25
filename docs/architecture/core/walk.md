@@ -135,8 +135,8 @@ parameter has no written type, or a type parameter, then finds what the call's o
 [their own page](functions.md).
 
 **Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
-A value of several types, `is` and `match` are on [another](unions.md), and so are
-[records that get their fields one by one](building.md).
+A value of several types, `is` and `match` are on [another](unions.md), `match T` and walks over the fields
+of a type on [a third](kinds.md), and records that get their fields one by one on [a fourth](building.md).
 
 **Findings.** Code that does nothing, as a test that is always true, is on [its own page](findings.md).
 
