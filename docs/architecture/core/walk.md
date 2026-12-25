@@ -122,6 +122,8 @@ receiver to go by and is refused.
 
 **Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
 
+**Findings.** Code that does nothing, as a test that is always true, is on [its own page](findings.md).
+
 **Refusals.** A fault is a question the program answers badly, at a place
 (`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
 name: a type, a count, a written name, another node. A step reports one with
@@ -194,7 +196,8 @@ in `answerNow`.** A walk that reads another declaration without one gives a stal
 ([units](../ir-unit.md)), and only then writes code: a small record goes between functions as its
 fields, so a function's code depends on all of its callers. That is why nothing is offered to a caller,
 kept or taken from the build before at `-O`. A function's type comes from its planned code
-(`unitSig`), never from its signature in the source.
+(`unitSig`), never from its signature in the source. The same plan stores a list of small records with their
+fields side by side ([`flat-lists`](../flat-lists.md)); the core's list operations do not change for it.
 
 A record that the host may hold is never taken apart. The host sees what the export section names, and
 the plan has to know each of those functions and variables (`umExports`, `umHostGlobals`). `fileOf` writes
@@ -298,6 +301,9 @@ does the same for the functions that were generated. `optimized.vl` compiles for
 ## Gaps
 
 - A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
+- An exported function that nothing calls is refused where its body takes more than one of seven types
+  for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is
+  accepted.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No function values, no union but a type with `null`, and no cast that gives `null`. A decimal number
   in a string is refused, since std's function for its digits takes a union.
