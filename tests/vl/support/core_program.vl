@@ -1,6 +1,15 @@
 // Programs for the new core's tests, each read from its modules' texts.
 
-import { P, tokStreamLen, tsReset } from "../../../compiler/ast"
+import {
+  ExternDecl,
+  ExternGlobalDecl,
+  P,
+  externDecls,
+  externGlobalDecls,
+  externReset,
+  tokStreamLen,
+  tsReset,
+} from "../../../compiler/ast"
 import { sidReset } from "../../../compiler/symbols"
 import { Tok } from "../../../compiler/lexer"
 import { vcLoadToks } from "../../../compiler/tok_load"
@@ -11,9 +20,16 @@ import { Import, Source, Span } from "../../../compiler/core/record"
 // A module's text, and each name it imports with the module that declares it.
 export type Text = { key: string, src: string, uses: Import[] }
 
-// The syntax trees of the texts read since the last `forgetTexts`: the same one for the same text.
-type Tree = { root: i32, span: Span }
-const TREES: {[string]: Tree} = Map()
+// A text's syntax tree, and what it declares of its host.
+type Parsed = {
+  root: i32,
+  span: Span,
+  hosts: ExternDecl[],
+  hostVars: ExternGlobalDecl[],
+}
+
+// The texts read since the last `forgetTexts`: one tree for one text.
+const PARSED: {[string]: Parsed} = Map()
 
 export function forgetTexts() {
   const none: Tok[] = []
@@ -21,22 +37,37 @@ export function forgetTexts() {
   P.nodes = []
   P.diags = []
   tsReset()
+  externReset()
   sidReset()
-  TREES.clear()
+  PARSED.clear()
 }
 
-export function treeOf(src: string): Tree {
-  const had = TREES[src]
+export function treeOf(src: string): Parsed {
+  const had = PARSED[src]
   if had != null { return had }
   const node = P.nodes.length
   const tok = tokStreamLen()
   P.pos = tok
   vcLoadToks(src)
+  const functions = externDecls().length
+  const variables = externGlobalDecls().length
   const root = parseProgram()
-  const span = { node, nodeEnd: P.nodes.length, tok, tokEnd: tokStreamLen() }
-  const t: Tree = { root, span }
-  TREES[src] = t
-  return t
+  const own: Parsed = {
+    root,
+    span: {
+      node,
+      nodeEnd: P.nodes.length,
+      tok,
+      tokEnd: tokStreamLen(),
+    },
+    hosts: externDecls().slice(functions, externDecls().length),
+    hostVars: externGlobalDecls().slice(
+      variables,
+      externGlobalDecls().length,
+    ),
+  }
+  PARSED[src] = own
+  return own
 }
 
 // The modules of `texts`, each after those it imports. A line that starts with `export` exports.
@@ -49,14 +80,16 @@ export function sourcesOf(texts: Text[]): Source[] {
       const name = words[2].split("(")[0].split("<")[0].split(":")[0]
       exports.push({ local: name, key: t.key, name })
     }
-    const tree = treeOf(t.src)
+    const p = treeOf(t.src)
     return {
       key: t.key,
-      root: tree.root,
+      root: p.root,
       text: textDigest(t.src, []),
-      span: tree.span,
+      span: p.span,
       imports: t.uses,
       exports,
+      hosts: p.hosts,
+      hostVars: p.hostVars,
     }
   })
 }

@@ -60,6 +60,8 @@ import {
   CharLit,
   ContinueStmt,
   ErrExpr,
+  ExternDecl,
+  ExternGlobalDecl,
   FieldDef,
   FieldInit,
   ForIn,
@@ -117,7 +119,6 @@ import {
   declBoundOf,
   declGpBaseOf,
   declGpParamsOf,
-  declIsExportedFn,
   declNameTokOf,
   dgAtEnd,
   dgDropped,
@@ -128,6 +129,7 @@ import {
   externArityAt,
   externCount,
   externDecls,
+  externGlobalDecls,
   externGlobalLinkOfName,
   externGlobals,
   externLinkOf,
@@ -1277,6 +1279,18 @@ export type ParsedModule = {
   span: { node: i32, nodeEnd: i32, tok: i32, tokEnd: i32 },
   imports: Declared[],
   exports: Declared[],
+  hosts: ExternDecl[],
+  hostVars: ExternGlobalDecl[],
+}
+
+// The host's functions and variables that module `m`, a tree at `root`, declares.
+function parsedHosts(m: i32): ExternDecl[] {
+  return externDecls().filter((d) => d.mod == m)
+}
+function parsedHostVars(root: i32): ExternGlobalDecl[] {
+  const p = nodeAt(root)
+  if !(p is Program) { return [] }
+  return externGlobalDecls().filter((d) => p.progStmts.includes(d.declIx))
 }
 
 // The program's modules, each after those it imports: none where the graph is wrong, which leaves its
@@ -1287,14 +1301,7 @@ export function parsedModules(): ParsedModule[] {
     const tok = tokStreamLen()
     vcLoadEntry()
     const root = parseProgram()
-    const p = if root < 0 { null } else { nodeAt(root) }
-    const exports: Declared[] = []
-    for s in if p is Program { p.progStmts } else { [] } {
-      const f = nodeAt(s)
-      if f is FuncDecl && declIsExportedFn(s) {
-        exports.push({ local: f.fnName, key: "entry", name: f.fnName })
-      }
-    }
+    const own = modExportNamesOf(vcSource()) ?? []
     return [
       {
         key: "entry",
@@ -1303,7 +1310,9 @@ export function parsedModules(): ParsedModule[] {
         cuts: [],
         span: { node, nodeEnd: P.nodes.length, tok, tokEnd: tokStreamLen() },
         imports: [],
-        exports,
+        exports: own.map((name): Declared => ({ local: name, key: "entry", name })),
+        hosts: parsedHosts(0),
+        hostVars: parsedHostVars(root),
       },
     ]
   }
@@ -1321,10 +1330,10 @@ export function parsedModules(): ParsedModule[] {
       const from = modExportOrigin(d, name)
       return { local, key: modKeys[from.oMod], name: from.oName }
     }
-    const imports: Declared[] = []
+    const rows: Declared[] = []
     for r in imps {
       if r.mod == m && r.name != "" && impWritten(r) {
-        imports.push(named(r.local, modIndexOfKey(r.key), r.name))
+        rows.push(named(r.local, modIndexOfKey(r.key), r.name))
       }
     }
     const exports: Declared[] = []
@@ -1347,8 +1356,10 @@ export function parsedModules(): ParsedModule[] {
           tok: modLoadStart[o],
           tokEnd: if last { tokStreamLen() } else { modLoadStart[o + 1] },
         },
-        imports,
+        imports: rows,
         exports,
+        hosts: parsedHosts(m),
+        hostVars: parsedHostVars(root),
       },
     )
   }

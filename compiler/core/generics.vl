@@ -26,7 +26,7 @@ import { listNode, madeElement, readOf } from "./lists"
 import { isOpen, openAt } from "./opens"
 import { meaningsIn } from "./overloads"
 import { Answer, Holes, Instance, Signature, asideOf } from "./record"
-import { membersOf, same, showType } from "./shapes"
+import { membersOf, same, showType, structure } from "./shapes"
 import { NEVER, Types, UNKNOWN, VOID, typeAt } from "./table"
 import {
   answerOf,
@@ -51,12 +51,13 @@ import {
 // Whether `t` has one of the type parameters of `s` in it.
 export function hasHole(ts: Types, s: Signature, t: i32): boolean {
   const h = s.holes
-  return t >= 0 && h != null && hasPart(ts, t, h.types)
+  return h != null && hasPart(ts, t, h.types)
 }
 
 export function hasPart(ts: Types, t: i32, parts: i32[]): boolean {
-  return parts.includes(t)
-    || typeAt(ts, t).kids.some((k) => hasPart(ts, k, parts))
+  return t >= 0
+    && (parts.includes(t)
+    || typeAt(ts, t).kids.some((k) => hasPart(ts, k, parts)))
 }
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
@@ -135,9 +136,11 @@ export function boundBy(
 ): i32[] | null {
   const out: i32[] = []
   for hole, k in h.types {
-    const met: Value[] = []
+    const met: Met[] = []
     for p, i in params {
-      if p >= 0 { addMet(w, p, vs[i], hole, met) }
+      if p >= 0 {
+        addMet(w, p, { v: vs[i], made: vs[i].made?.ty ?? -1 }, hole, met)
+      }
     }
     const t = typeOf(w, met)
     out.push(
@@ -147,11 +150,16 @@ export function boundBy(
   return if isBounded(w, a, h, out, node) { out } else { null }
 }
 
-// Adds what `v`, an argument for a parameter written at type `p`, has where `p` has `hole`.
-function addMet(w: Walk, p: i32, v: Value, hole: i32, met: Value[]) {
+// An argument, or a part of one, that a type parameter stands for. For a part of a new list or record,
+// `made` is its type with the numbers written in it still open, else -1.
+type Met = { v: Value, made: i32 }
+
+// Adds what `m`, an argument for a parameter written at type `p`, has where `p` has `hole`.
+function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
+  const v = m.v
   if v.ty == NEVER || v.ty == VOID { return }
   if p == hole {
-    met.push(v)
+    met.push(m)
     return
   }
   if !hasPart(w.ts, p, [hole]) { return }
@@ -162,38 +170,56 @@ function addMet(w: Walk, p: i32, v: Value, hole: i32, met: Value[]) {
       (m) => !hasPart(w.ts, m, [hole]) && deliver(w.ts, v.ty, m, false).how != "refused",
     )
     if fits { return }
-    for m in ms { addMet(w, m, v, hole, met) }
+    for x in ms { addMet(w, x, m, hole, met) }
     return
   }
   const n = kindOf(w.ts, p)
+  const made = typeAt(
+    w.ts,
+    structure(w.ts, if m.made < 0 { NEVER } else { m.made }),
+  )
   if n.form == "map" || n.form == "set" {
     const own = kindOf(w.ts, v.ty)
     if own.form != n.form { return }
-    for k, i in n.kids { addMet(w, k, plain(own.kids[i], ovOf(-1)), hole, met) }
+    for k, i in n.kids {
+      addMet(w, k, { v: plain(own.kids[i], ovOf(-1)), made: -1 }, hole, met)
+    }
   } else if n.form == "list" {
     if listNode(w, v.ty) == null { return }
     const one = plain(readOf(w, v.ty), ovOf(-1))
     one.made = madeElement(w, v, one)
-    addMet(w, n.kids[0], one, hole, met)
+    const part = if made.form == "list" { made.kids[0] } else { -1 }
+    addMet(w, n.kids[0], { v: one, made: part }, hole, met)
   } else if n.form == "record" {
     for name, i in n.names {
       const t = fieldOf(w.ts, v.ty, name)
-      if t >= 0 { addMet(w, n.kids[i], plain(t, ovOf(-1)), hole, met) }
+      const part = if made.form == "record" { fieldOf(w.ts, m.made, name) } else { -1 }
+      if t >= 0 {
+        addMet(w, n.kids[i], { v: plain(t, ovOf(-1)), made: part }, hole, met)
+      }
     }
   }
 }
 
 // The type that the values `met` have in common, or that of the first where they have none; -1 for none
 // but open ones. The numbers written out come last, as each takes a type beside the others.
-function typeOf(w: Walk, met: Value[]): i32 {
+function typeOf(w: Walk, met: Met[]): i32 {
   let all: Value | null = null
   for constants in [false, true] {
-    for v in met {
-      if (v.tree != null) != constants || isOpen(w.opens, v.ty) { continue }
+    for m in met {
+      const v = m.v
+      const gives = v.tree != null || m.made >= 0 && m.made != v.ty
+      if gives != constants || isOpen(w.opens, v.ty) { continue }
       if all == null {
         all = plain(knownAs(w.ts, v.ty), ovOf(-1))
         all.tree = v.tree
         all.made = v.made
+        continue
+      }
+      if v.tree == null
+        && gives
+        && all.tree == null
+        && deliver(w.ts, m.made, all.ty, true).how != "refused" {
         continue
       }
       const wide = all.tree == null
@@ -207,8 +233,8 @@ function typeOf(w: Walk, met: Value[]): i32 {
     }
   }
   if all != null { return all.ty }
-  for v in met { meets(w, met[0].ty, v.ty, "place", -1) }
-  return if met.length == 0 { -1 } else { met[0].ty }
+  for m in met { meets(w, met[0].v.ty, m.v.ty, "place", -1) }
+  return if met.length == 0 { -1 } else { met[0].v.ty }
 }
 
 // Whether each of `args` is what the bound of its type parameter asks for (T9.2).
@@ -506,11 +532,19 @@ export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
     const own = openAt(w.opens, "type " + name, "walk")
     i.types[name] = own
     if s == null || h == null { continue }
-    const met: Value[] = []
+    const met: Met[] = []
     for p, j in s.params {
-      if p >= 0 { addMet(w, p, plain(params[j], ovOf(-1)), h.types[k], met) }
+      if p >= 0 {
+        addMet(
+          w,
+          p,
+          { v: plain(params[j], ovOf(-1)), made: -1 },
+          h.types[k],
+          met,
+        )
+      }
     }
-    for v in met { meets(w, v.ty, own, "place", -1) }
+    for m in met { meets(w, m.v.ty, own, "place", -1) }
   }
 }
 

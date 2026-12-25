@@ -1,5 +1,5 @@
-// The linear-memory layout's globals: `std:buffer`'s heap window (base, limit) and the IO window
-// (`io`), placed together after the module's cells, with the IO window's export, its intrinsics' lowering and the memory's initial pages. The IO window is
+// The linear-memory layout, from the facts a build states (`MemFacts`), and its globals:
+// `std:buffer`'s heap window (base, limit) and the IO window (`io`), placed together after the module's cells, with the IO window's export, its intrinsics' lowering and the memory's initial pages. The IO window is
 // reserved below the heap only where the build holds it; elsewhere `std:io` takes it from
 // `Buffer` and records it through `__io_window_set__`.
 
@@ -11,6 +11,7 @@ import {
   fbGlobalSet,
   fbI32Const,
   wName,
+  wTarget,
   wU8,
   wULEB,
   wValI32,
@@ -25,6 +26,32 @@ import {
   gSharedMemPages,
 } from "./emit_state"
 
+// What a module's memory is laid out from: the heap window, the pages it starts with, its limit
+// and that of a shared one (0 for none), and whether the module uses the IO window.
+export type MemFacts = {
+  mfBase: i32,
+  mfLimit: i32,
+  mfInitial: i32,
+  mfMax: i32,
+  mfShared: i32,
+  mfIo: boolean,
+}
+
+// The facts of the module being emitted.
+export function memFactsHere(): MemFacts { return memFactsOf(gIoUsed) }
+
+// The facts of this build, for a module that uses the IO window where `io` is true.
+export function memFactsOf(io: boolean): MemFacts {
+  return {
+    mfBase: gHeapBase,
+    mfLimit: gHeapLimit,
+    mfInitial: gInitialMemPages,
+    mfMax: gMaxMemPages,
+    mfShared: gSharedMemPages,
+    mfIo: io,
+  }
+}
+
 // Whether a module uses the IO window, and its global's index (-1 until placed).
 export let gIoUsed = false
 export let gIoGlobalIdx = -1
@@ -37,17 +64,23 @@ export const IO_WINDOW_BYTES = 49160
 export type IoArm = "ioWindowSet" | "ioWindow" | "ioWindowBytes"
 
 // The pages that hold the window at the heap base.
-function ioWindowPages(): i32 {
-  return (gHeapBase + IO_WINDOW_BYTES + 65535) / 65536
+function ioWindowPages(m: MemFacts): i32 {
+  return (m.mfBase + IO_WINDOW_BYTES + 65535) / 65536
 }
 
-// Whether the window is reserved at the heap base, below `std:buffer`'s arena: IO in use, in an
-// unshared memory whose heap limit and max hold it.
-function ioWindowReserved(): boolean {
-  return gIoUsed
-    && gSharedMemPages == 0
-    && gHeapBase + IO_WINDOW_BYTES <= gHeapLimit
-    && (gMaxMemPages == 0 || ioWindowPages() <= gMaxMemPages)
+// The address of the window reserved at the heap base, below `std:buffer`'s arena: IO in use, in an
+// unshared memory whose heap limit and max hold it. Else 0.
+export function ioWindowAt(m: MemFacts): i32 {
+  const held = m.mfIo
+    && m.mfShared == 0
+    && m.mfBase + IO_WINDOW_BYTES <= m.mfLimit
+    && (m.mfMax == 0 || ioWindowPages(m) <= m.mfMax)
+  return if held { m.mfBase } else { 0 }
+}
+
+// Where `std:buffer`'s arena begins: past a reserved window.
+export function heapStart(m: MemFacts): i32 {
+  return if ioWindowAt(m) != 0 { m.mfBase + IO_WINDOW_BYTES } else { m.mfBase }
 }
 
 // A new module: no IO window used or placed.
@@ -80,7 +113,7 @@ export function ioArmOf(name: string): IoArm | null {
 export function buildTimeValue(arm: string): i32 {
   return match arm {
     "shared" => if gSharedMemPages > 0 { 1 } else { 0 }
-    "ioWindow" => if ioWindowReserved() { gHeapBase } else { 0 }
+    "ioWindow" => ioWindowAt(memFactsHere())
     "ioWindowBytes" => IO_WINDOW_BYTES
     // Read at run time (`size`), an effect, or a global not yet folded (the heap pair).
     "size" | "grow" | "fill" | "copy" | "heapBase" | "heapLimit" | "ioWindowSet" => -1
@@ -115,15 +148,10 @@ export function memLayoutPlace(at: i32): i32 {
 // when none is reserved, so a host that reads 0 skips its drain.
 export function writeMemLayoutGlobals() {
   if gHeapUsed {
-    i32Global(
-      GLOBAL_CONST,
-      if ioWindowReserved() { gHeapBase + IO_WINDOW_BYTES } else { gHeapBase },
-    )
+    i32Global(GLOBAL_CONST, heapStart(memFactsHere()))
     i32Global(GLOBAL_CONST, gHeapLimit)
   }
-  if gIoUsed {
-    i32Global(GLOBAL_MUT, if ioWindowReserved() { gHeapBase } else { 0 })
-  }
+  if gIoUsed { i32Global(GLOBAL_MUT, ioWindowAt(memFactsHere())) }
 }
 
 // One `i32` global entry of mutability `mut` starting at `v`.
@@ -147,9 +175,25 @@ export function writeMemLayoutExports() {
 }
 
 // The memory's initial pages: the host's choice, raised to hold a reserved IO window.
-export function memMinPages(): i32 {
-  if !ioWindowReserved() || ioWindowPages() <= gInitialMemPages {
-    return gInitialMemPages
-  }
-  return ioWindowPages()
+function memMinPages(m: MemFacts): i32 {
+  const pages = if ioWindowAt(m) != 0 { ioWindowPages(m) } else { 0 }
+  return if pages > m.mfInitial { pages } else { m.mfInitial }
+}
+
+// The memory's limits: its initial pages and no max (flag 0x00), a max (0x01), or shared, which
+// must declare one (0x03).
+export function writeMemLimits(m: MemFacts) {
+  const most = if m.mfShared > 0 { m.mfShared } else { m.mfMax }
+  wU8(if m.mfShared > 0 { 3 } else if m.mfMax > 0 { 1 } else { 0 })
+  wULEB(memMinPages(m))
+  if most > 0 { wULEB(most) }
+}
+
+// `writeMemLimits` as bytes of their own.
+export function memLimits(m: MemFacts): u8[] {
+  const out: u8[] = []
+  const prev = wTarget(out)
+  writeMemLimits(m)
+  wTarget(prev)
+  return out
 }

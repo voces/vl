@@ -5,6 +5,8 @@ import { P } from "../../../../compiler/ast"
 import { compileCore } from "../../../../compiler/core/program"
 import { Saved } from "../../../../compiler/core/record"
 import { expect, it } from "std:test"
+import { gHeapBase, gHeapLimit } from "../../../../compiler/emit_state"
+import { setHeapWindow } from "../../../../compiler/emit_sections"
 import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
 
 // Builds `src` after `before`, and says which functions it generated.
@@ -201,3 +203,36 @@ it("generates no other function when a program gets its first map", () => {
     + "const m = Map<i32, i32>()\nm[1] = 2\nfor k, v in m { print(k + v) }\n"
   expect(after(src, two)).toEqual("")
 })
+it(
+  "generates what reads the heap's bounds where a build moves them, and no other use of memory",
+  () => {
+    const src = "function start(n: i32): i32 {
+  let t = __heap_base__()
+  let i = 0
+  while i < n { i += 1 t += i }
+  return t
+}
+function store(n: i32): i32 {
+  let i = 0
+  while i < n {
+    __store_i32__(i * 4, i)
+    i += 1
+  }
+  return __load_i32__(4)
+}
+print(start(3))
+print(store(3))".replaceAll(
+      "1 t",
+      "1\n t",
+    )
+    const base = gHeapBase
+    const limit = gHeapLimit
+    forgetTexts()
+    const a = built(src, null)
+    expect(built(src, a.saved).made).toEqual("")
+    setHeapWindow(base + 64, limit)
+    const b = built(src, a.saved)
+    setHeapWindow(base, limit)
+    expect(b.made).toEqual("start")
+  },
+)
