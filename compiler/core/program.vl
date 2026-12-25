@@ -3,10 +3,11 @@
 import { keepAnswers } from "./reuse"
 import { Run } from "./values"
 import { newRun, walkProgram } from "./module"
-import { Source } from "./record"
+import { Instance, Source } from "./record"
 import { Types, newTypes } from "./table"
 import { ofFinding, sentence } from "./words"
 import { buildProgram, reached } from "./unit"
+import { HostSide } from "./abi"
 import { CodeEntry } from "./places"
 import { layoutsOf } from "./storage"
 import { withEquals } from "./equals"
@@ -30,7 +31,12 @@ export type Answer = {
   findings: Told[],
   bytes: u8[],
   entries: CodeEntry[],
+  side: HostSide | null,
   run: Run,
+}
+
+function noFile(wrong: Wrong[], findings: Told[], run: Run): Answer {
+  return { wrong, findings, bytes: [], entries: [], side: null, run }
 }
 
 function said(ts: Types, faults: Fault[]): Wrong[] {
@@ -87,36 +93,33 @@ export function compileCore(
   for x in names { told[x.node] = true }
   const faults = if names.length == 0 { done.faults } else { done.faults.filter((f) => f.asked.q != "unbuilt" && !told.has(f.at.node)) }
   if names.length + faults.length > 0 {
-    return {
-      wrong: names.concat(said(ts, faults)),
-      findings,
-      bytes: [],
-      entries: [],
-      run,
-    }
+    return noFile(names.concat(said(ts, faults)), findings, run)
   }
-  const all = reached(run, done.starts)
+  const shown: Instance[] = []
+  for x in done.exports {
+    if x.code != null { shown.push(x.code) }
+  }
+  const all = reached(run, done.starts.concat(shown))
   const layouts = layoutsOf(ts, all.map((i) => i.puts))
-  const broken = brokenWrites(run, done.starts, all, layouts)
-  if broken.length > 0 {
-    return { wrong: said(ts, broken), findings, bytes: [], entries: [], run }
-  }
-  if !emit { return { wrong: [], findings, bytes: [], entries: [], run } }
+  const broken = brokenWrites(run, done.starts, shown, all, layouts)
+  if broken.length > 0 { return noFile(said(ts, broken), findings, run) }
+  if !emit { return noFile([], findings, run) }
   const b = buildProgram(
     run,
-    done.starts,
+    done,
     withEquals(run, all, layouts),
     layouts,
     optimized,
   )
   if b.why != "" {
-    return {
-      wrong: [{ node: -1, tok: -1, text: b.why }],
-      findings,
-      bytes: [],
-      entries: [],
-      run,
-    }
+    return noFile([{ node: -1, tok: -1, text: b.why }], findings, run)
   }
-  return { wrong: [], findings, bytes: b.bytes, entries: b.entries, run }
+  return {
+    wrong: [],
+    findings,
+    bytes: b.bytes,
+    entries: b.entries,
+    side: b.side,
+    run,
+  }
 }

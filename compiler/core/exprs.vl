@@ -76,7 +76,7 @@ import {
   intText,
 } from "./table"
 import { split } from "./joins"
-import { same, shapeOf } from "./shapes"
+import { isNew, same, shapeOf } from "./shapes"
 import {
   Binding,
   Maybe,
@@ -160,6 +160,7 @@ import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { callOf } from "./calls"
+import { asString, atBase, based } from "./newtypes"
 import { castOf } from "./casts"
 import {
   character,
@@ -376,8 +377,9 @@ function part(w: Walk, n: Member, node: i32): Value {
   return partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node)
 }
 
-// Part `name` of `v`, the value of `of`.
-function partOf(w: Walk, v: Value, name: string, of: i32, node: i32): Value {
+// Part `name` of `x`, the value of `of`.
+function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
+  const v = asString(w, x)
   if v.open >= 0 { fault(w, of, { q: "unknown" }) }
   if isGone(v.ty) { return goneBy([v.ty]) }
   const g = grantOf(w, v.ty, name, node)
@@ -400,6 +402,13 @@ function unary(w: Walk, n: Unary, node: i32): Value {
   if n.unOp == "p!" { return asserted(w, n.unArg, node) }
   const v = expr(w, n.unArg, -1)
   if isGone(v.ty) { return v }
+  if !isNew(w.ts, v.ty) { return ofOne(w, n, v, node) }
+  const r = ofOne(w, n, based(w, v), node)
+  return if isGone(r.ty) { r } else { plain(v.ty, r.op) }
+}
+
+// Operator `n` of the number `v`.
+function ofOne(w: Walk, n: Unary, v: Value, node: i32): Value {
   if n.unOp == "p+" || n.unOp == "p-" {
     // The operand is `x = x ± 1`, and the value is what `x` held.
     const one = constant(literalTree("1"))
@@ -493,8 +502,24 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     return noValue()
   }
   return match op {
-    "==" | "!=" => equality(w, op, l, r, node, n)
-    "<" | "<=" | ">" | ">=" => ordering(w, op, l, r, node, n)
+    "==" | "!=" => atBase(
+      w,
+      op,
+      l,
+      r,
+      [node, n.binLeft, n.binRight],
+      false,
+      (a, b) => equality(w, op, a, b, node, n),
+    )
+    "<" | "<=" | ">" | ">=" => atBase(
+      w,
+      op,
+      l,
+      r,
+      [node, n.binLeft, n.binRight],
+      false,
+      (a, b) => ordering(w, op, a, b, node, n),
+    )
     _ => combined(w, op, l, r, node, n.binLeft, n.binRight)
   }
 }
@@ -514,6 +539,26 @@ function combined(
   rAt: i32,
 ): Value {
   if isGone(l.ty) || isGone(r.ty) { return goneBy([l.ty, r.ty]) }
+  return atBase(
+    w,
+    op,
+    l,
+    r,
+    [node, lAt, rAt],
+    true,
+    (a, b) => computed(w, op, a, b, node, lAt, rAt),
+  )
+}
+
+function computed(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  lAt: i32,
+  rAt: i32,
+): Value {
   if op == "+" && isStr(w, l.ty) && isStr(w, r.ty) {
     return joined(w, l, r, rAt)
   }
@@ -571,7 +616,7 @@ function asserted(w: Walk, at: i32, node: i32): Value {
     stmt(w.b, sIf(has, [], closeBody(w.b, outer), -1, false))
     return m.take()
   }
-  if isNone(w, v) {
+  if shapeOf(w.ts, v.ty) == NULL {
     fault(w, at, { q: "always null" })
     return noValue()
   }
@@ -619,14 +664,14 @@ function optional(w: Walk, node: i32): Value {
     findsNull(
       w,
       head,
-      m == null && isNone(w, v),
+      m == null && shapeOf(w.ts, v.ty) == NULL,
       "dead-optional-chain",
       v.ty,
       of,
       if n is OptMember { n.omProp } else { "" },
     )
   }
-  if m == null && isNone(w, v) { return v }
+  if m == null && shapeOf(w.ts, v.ty) == NULL { return v }
   if m == null && !mayBeNull(w.ts, v.ty) { return read(v) }
   const held = if m == null { lasting(w, operand(w, v, of)) } else { v.op }
   const has = lasting(
@@ -810,9 +855,11 @@ function partsEqual(
   let x = l
   let y = r
   let o = overlap(w.ts, l.ty, r.ty)
-  if o.how == "numbers" && (l.made != null || r.made != null) {
-    // What is written out there takes the other side's numbers.
-    const t = armType(w, l, r)
+  const isNew = (v: Value) => v.made != null && v.read == null
+  if o.how == "numbers" && (isNew(l) || isNew(r)) {
+    // What is written out there takes the other side's numbers. One with a name keeps its own.
+    const lone = (v: Value) => if isNew(v) { v } else { plain(v.ty, v.op) }
+    const t = armType(w, lone(l), lone(r))
     if t != NEVER {
       y = plain(t, deliverTo(w, r, t, n.binRight))
       x = plain(t, deliverTo(w, l, t, n.binLeft))
@@ -854,12 +901,13 @@ function equality(
   }
   if isStr(w, l.ty) && isStr(w, r.ty) { return compared(w, op, l.op, r.op) }
   // A side that is null alone asks whether the other is null.
-  if l.ty == NULL && (r.ty == NULL || mayBeNull(w.ts, r.ty)) {
+  if shapeOf(w.ts, l.ty) == NULL
+    && (shapeOf(w.ts, r.ty) == NULL || mayBeNull(w.ts, r.ty)) {
     const lo = operand(w, l, node)
     if isTemp(w, lo) { stmt(w.b, { dpV: lo }) }
     return nullTest(w, op, r, node)
   }
-  if r.ty == NULL && mayBeNull(w.ts, l.ty) {
+  if shapeOf(w.ts, r.ty) == NULL && mayBeNull(w.ts, l.ty) {
     const ro = operand(w, r, node)
     if isTemp(w, ro) { stmt(w.b, { dpV: ro }) }
     return nullTest(w, op, l, node)
@@ -1034,11 +1082,6 @@ function coalesceOf(node: i32, left: i32): i32 {
   return if n is Paren { coalesceOf(n.parInner, left) } else if left > 2 && n is BinExpr { coalesceOf(n.binLeft, left - 1) } else { node }
 }
 
-// Whether a value of `v`'s type is only null.
-function isNone(w: Walk, v: Value): boolean {
-  return !isGone(v.ty) && split(w.ts, v.ty, NULL).no == NEVER
-}
-
 // Whether a value of `v`'s type is never null.
 function isSome(w: Walk, v: Value): boolean {
   return split(w.ts, v.ty, NULL).yes == NEVER
@@ -1056,7 +1099,7 @@ function firstOf(w: Walk, ways: i32[], node: i32, want: i32): Value {
     return l
   }
   const whole = coalesceOf(node, ways.length)
-  const none = m == null && isNone(w, l)
+  const none = m == null && shapeOf(w.ts, l.ty) == NULL
   findsNull(w, whole, none, "dead-coalesce-left", l.ty, at, "??")
   findsNull(
     w,

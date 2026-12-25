@@ -2,6 +2,8 @@
 // (docs/architecture/core/README.md). Only the tooling compiler holds it.
 
 import { P, declNameTokOf, i32ToStr, nodeTokOf, tokLine } from "./ast"
+import { boundaryOf } from "./core/boundary"
+import { Boundary } from "./emit_dts"
 import { compileCore } from "./core/program"
 import {
   emitSrcNodes,
@@ -9,7 +11,7 @@ import {
   reportWrong,
   setOtherBuild,
 } from "./driver"
-import { findingAdd, warnNewTok, warnRows } from "./check_findings"
+import { recordTestWarning } from "./check_side_rows"
 import { CodeEntry } from "./core/places"
 import { ropePush, wBytes, wName, wSection, wTarget, wULEB } from "./emit_bytes"
 import { W, gEmitNames, gEmitSrcMap } from "./gen_state"
@@ -60,17 +62,20 @@ function srcSection(entries: CodeEntry[]) {
   emitSrcNodes(from, to, nodes)
 }
 
+// The host's side of the last file.
+let boundary: Boundary | null = null
+
 function build(emit: boolean, optimized: boolean): i32 {
+  boundary = null
   const modules = parsedModules()
   if P.diags.length > 0 { return 1 }
   const r = compileCore(modules, null, false, emit, optimized)
   for w in r.wrong { reportWrong(w.text, w.node, w.tok) }
-  for f in r.findings {
-    const tok = warnNewTok(f.node)
-    if tok >= 0 { findingAdd(warnRows(), f.node, tok, f.code, f.text) }
-  }
+  for f in r.findings { recordTestWarning(f.node, f.code, f.text) }
   if r.wrong.length > 0 { return 2 }
   ropePush(W, r.bytes)
+  const side = r.side
+  if side != null { boundary = boundaryOf(r.run.ts, side) }
   if gEmitNames != 0 {
     nameSection(r.entries)
     if gEmitSrcMap != 0 { srcSection(r.entries) }
@@ -80,6 +85,6 @@ function build(emit: boolean, optimized: boolean): i32 {
 
 // The host's opt-in, for the core's tests.
 export function setCoreNew(on: i32): i32 {
-  if on != 0 { setOtherBuild(build) }
+  if on != 0 { setOtherBuild({ build, boundary: () => boundary }) }
   return 0
 }
