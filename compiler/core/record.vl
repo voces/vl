@@ -2,6 +2,8 @@
 // in it. A build reads a module only through its record.
 
 import {
+  ExternDecl,
+  ExternGlobalDecl,
   FuncDecl,
   Ident,
   LetDecl,
@@ -9,24 +11,25 @@ import {
   nodeChildren,
   nodeTokOf,
 } from "../ast"
+import { startsWith } from "std:str"
 import { Code, newCode } from "./code"
 import { Opnd } from "../ir"
-import { AskedFit, AskedPart, Fault, sameFault } from "./asked"
+import { Fault } from "./asked"
 import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
-import { NEVER, Types, VOID, typeAt } from "./table"
-import { structure, typeKey } from "./shapes"
+import { NEVER, Types, VOID } from "./table"
+import { typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
-import { same } from "./shapes"
 
 // A value of type `value`, node `node`, goes to field `name`, or to an element for "", of what a slot
 // written at `to` holds.
 export type Write = { to: i32, name: string, value: i32, node: i32 }
 
 // Where an open part got its type: from a `readonly` place that takes other lists too, a number
-// written out, another value written to it, or a place that the whole list goes to.
-export type OpenBy = "view" | "number" | "write" | "place"
+// written out, another value written to it, or a place that the whole list goes to. "zero" is a list of
+// zeros that no use gives a type.
+export type OpenBy = "zero" | "view" | "number" | "write" | "place"
 
 // A part of a list that started empty. `name` stands for it in types, and `ty` is what uses gave it so
 // far, or -1. `reader` says who reads what it became: the instance itself, the caller of one that came in as
@@ -86,6 +89,9 @@ export const NEW = -1
 export const WAITS = -2
 export const SETTLED = -3
 
+// The call at `node` of the instance `key`. `args` has the node of each argument, by parameter.
+export type Called = { node: i32, key: string, args: i32[] }
+
 // One function at the parameter types of its calls, with what its body asked of other declarations
 // (`asks`). `key` names it in every module, and `home` is where its names are
 // looked up.
@@ -117,7 +123,8 @@ export type Instance = {
   // Whether a `return` waits for a call that gives nothing yet.
   stuck: boolean,
   uses: Use[],
-  // The type of a new list or record that each call gets (`Made`), or -1.
+  // The type of a new list or record that each call gets (`Made`), or that a `const` which functions
+  // share begins with, or -1.
   gives: i32,
   // The parameter that it hands back as its result, or -1.
   hands: i32,
@@ -139,9 +146,13 @@ export type Instance = {
   moved: boolean,
   steps: Step[],
   code: Code,
+  // The calls of functions of the program, in the order of the text.
+  calls: Called[],
   puts: Puts,
   writes: Write[],
   faults: Fault[],
+  // Whether something is wrong in it or in what it calls, as far as its walk knew.
+  wrong: boolean,
   proof: Proof,
   // Whether the build before has had its turn to give it.
   tried: boolean,
@@ -182,6 +193,8 @@ export type Known = { ty: i32, tree: Tree | null, op: Opnd }
 export type AnswerKind = "absent"
   | "function" // `sig` is null for one that is not built
   | "machine" // a function of `vl:intrinsics`
+  | "extern" // a function of the host's, called by its `name`
+  | "several" // functions of other modules, of which a method call picks one
   | "constant" // `known` is its value
   | "variable"
 export type Answer = {
@@ -196,15 +209,16 @@ export type Answer = {
   cell: Instance | null,
 }
 
-// What a walk does that the order of the program's start rests on: it declares, reads or writes the
-// variable `key`, or calls the function or host function of that key, at `node`. `unset` are its own
-// variables with no value there. A start's "end" is where the host may call what the program exports.
-// "unreached" is a call in code that nothing reaches; its key is the function's without its types.
+// What a walk does at `node` that the order of a start rests on. `key` is the variable or the function,
+// and `unset` are its own variables with no value there. The host may run the exports at a start's
+// "end", and in a call "back" of a host function. "unreached" is a call in code that nothing reaches,
+// its key without types.
 export type Deed = "declare"
   | "read"
   | "write"
   | "call"
   | "host"
+  | "back"
   | "end"
   | "unreached"
 export type Event = {
@@ -214,6 +228,15 @@ export type Event = {
   unset: i32[],
 }
 
+// An import of the program: a function's parameters and result, or a variable's type as `result`.
+// `text` is its declaration, which every module that declares it has to agree on.
+export type Host = {
+  name: string,
+  kind: "function" | "let" | "const",
+  params: i32[],
+  result: i32,
+  text: string,
+}
 // What the walk of a start had when it left statement `node`: how many events, statements of code and
 // code variables. One that adds none of them has no step.
 export type Step = { node: i32, events: i32, code: i32, vars: i32 }
@@ -223,12 +246,15 @@ export type Step = { node: i32, events: i32, code: i32, vars: i32 }
 export type Import = { local: string, key: string, name: string }
 
 // A module as it is read: its syntax tree, and what its imports stand for.
-// `exports` are its public names, those it passes on too.
+// `exports` are its public names, those it passes on too. `hosts` and `hostVars` are the functions and
+// variables that it declares `extern`.
 export type Source = {
   key: string,
   root: i32,
   imports: Import[],
   exports: Import[],
+  hosts: ExternDecl[],
+  hostVars: ExternGlobalDecl[],
 }
 
 // A module: its key, its top-level names, and what is wrong with their declarations.
@@ -241,7 +267,13 @@ export type Module = {
   edition: string,
   imports: {[string]: Import},
   exports: {[string]: Import},
+  // The functions of each name that means several, its own and those it imports (overloads.vl).
+  shared: {[string]: Import[]},
   tops: {[string]: i32},
+  // Its functions of the host's by name, and the name that the host has for each of its variables that
+  // are the host's, by declaration.
+  hosts: {[string]: Signature},
+  hostVars: {[i32]: string},
   names: Names,
   reading: Reading,
   answers: {[string]: Answer},
@@ -335,7 +367,10 @@ export function newModule(s: Source): Module {
     edition: "",
     imports,
     exports,
+    shared: Map(),
     tops: Map(),
+    hosts: Map(),
+    hostVars: Map(),
     names: { decls: Map(), valueType: (_operand, _args) => -1 },
     reading: newReading(),
     answers: Map(),
@@ -349,6 +384,9 @@ export function newModule(s: Source): Module {
     faults: [],
   }
 }
+
+// Whether `m` is one of std's, which a program compiles only what it uses of.
+export function isStd(m: Module): boolean { return startsWith(m.key, "std:") }
 
 // The instance whose body is the top level of `m`.
 export function startOf(m: Module): Instance {
@@ -396,9 +434,11 @@ export function newInstance(
     moved: false,
     steps: [],
     code: newCode(NEVER),
+    calls: [],
     puts: newPuts(home.key),
     writes: [],
     faults: [],
+    wrong: false,
     proof: "unknown",
     tried: false,
     ring: key,
@@ -444,93 +484,6 @@ export function instanceOf(
 export function addInstance(all: Instances, i: Instance) {
   all.byKey[i.key] = all.list.length
   all.list.push(i)
-}
-
-// Every fault of the program in the order of its text, one for each place and kind: those of its
-// `modules`' declarations and of what `asked` calls. `guessed` has, for each function that nothing calls and whose types
-// are not all written, an instance per type tried: what is wrong at each of them is wrong at any. A guess that never settles says nothing.
-export function faultsOf(
-  ts: Types,
-  all: Instances,
-  modules: Module[],
-  asked: Instance[],
-  guessed: Instance[][],
-): Fault[] {
-  const out: Fault[] = []
-  for m in modules { addFaults(out, m.faults) }
-  for i in calledFrom(all, asked) { addFaults(out, i.faults) }
-  for tries in guessed {
-    let left: Fault[] | null = null
-    for t in tries {
-      const own: Fault[] = []
-      for i in calledFrom(all, [t]) {
-        addFaults(
-          own,
-          i.faults.filter(
-            (f) => f.asked.q != "closed" && f.asked.q != "unsettled",
-          ),
-        )
-      }
-      left = if left == null { own } else { left.filter((f) => own.some((g) => sameFault(g, f) && !isGuessed(ts, f, g))) }
-    }
-    if left != null { addFaults(out, left) }
-  }
-  return out
-}
-
-// Whether `f` and `g`, one place's refusal of two guesses, only say that neither guess is a list or a
-// record, or that neither has a member of some name: no list of guesses holds the one that the place takes.
-function isGuessed(ts: Types, f: Fault, g: Fault): boolean {
-  const a = f.asked
-  const b = g.asked
-  if a is AskedPart && b is AskedPart {
-    return ["member", "property", "entry"].includes(a.q)
-      && !same(ts, a.on, b.on)
-      && typeAt(ts, structure(ts, a.on)).form == "prim"
-  }
-  return a is AskedFit
-    && b is AskedFit
-    && a.q == "expected"
-    && !same(ts, a.from, b.from)
-    && typeAt(ts, structure(ts, a.to)).form != "prim"
-}
-
-// The instances in `from`, and those that they call.
-export function calledFrom(all: Instances, from: Instance[]): Instance[] {
-  const seen: {[string]: boolean} = Map()
-  const out: Instance[] = []
-  const add = (i: Instance) => {
-    if seen.has(i.key) { return }
-    seen[i.key] = true
-    out.push(i)
-  }
-  for i in from { add(i) }
-  let k = 0
-  while k < out.length {
-    for c in out[k].code.calls {
-      const at = all.byKey[c.key]
-      if at != null { add(all.list[at]) }
-    }
-    k += 1
-  }
-  return out
-}
-
-function addFaults(out: Fault[], more: Fault[]) {
-  for f in more {
-    if out.some((o) => sameFault(o, f)) { continue }
-    let i = out.length
-    out.push(f)
-    while i > 0 && posOf(out[i - 1].at.node) > posOf(f.at.node) {
-      out[i] = out[i - 1]
-      i -= 1
-    }
-    out[i] = f
-  }
-}
-
-function posOf(node: i32): i32 {
-  return if node < 0 { 0 } else { nodeAt(node).pos }
 }
 
 export function tokOf(node: i32): i32 {

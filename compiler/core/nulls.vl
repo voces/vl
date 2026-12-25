@@ -20,7 +20,7 @@ import { ownOf, plainOf, readAt } from "./fits"
 import { isOpen } from "./opens"
 import { fieldOf, join, split, splitByField } from "./joins"
 import { testedAt, writtenType } from "./tests"
-import { BOOL, NEVER, NULL, Types, VOID } from "./table"
+import { BOOL, NEVER, NULL, Types, UNKNOWN, VOID } from "./table"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import {
   Binding,
@@ -31,7 +31,9 @@ import {
   isNum,
   bindingOf,
   fault,
+  goneBy,
   heldAs,
+  isGone,
   isTemp,
   lasting,
   mayBeNull,
@@ -49,6 +51,7 @@ export function nullValue(): Value { return plain(NULL, imm(NULL, 0)) }
 // `v == null`, or with `!=` whether it is something.
 export function nullTest(w: Walk, op: string, v: Value, node: i32): Value {
   const s = split(w.ts, v.ty, NULL)
+  if isGone(v.ty) { return goneBy([v.ty]) }
   if s.yes == NEVER || s.no == NEVER {
     const o = operand(w, v, node)
     if isTemp(w, o) { stmt(w.b, { dpV: o }) }
@@ -68,8 +71,8 @@ export function nullTest(w: Walk, op: string, v: Value, node: i32): Value {
 // type with null.
 export function withNull(w: Walk, a: Value, b: Value): i32 {
   const ts = w.ts
-  const null_ = (v: Value) => v.ty == NULL || mayBeNull(ts, v.ty)
-  if !null_(a) && !null_(b) { return NEVER }
+  const null_ = (v: Value) => shapeOf(ts, v.ty) == NULL || mayBeNull(ts, v.ty)
+  if isGone(a.ty) || isGone(b.ty) || !null_(a) && !null_(b) { return NEVER }
   const own = (v: Value) => if v.tree == null { v.ty } else { aloneType(v.tree) }
   const t = if a.ty == NULL || b.ty == NULL { unionOf(ts, [own(a), own(b)]) } else { join(ts, [own(a), own(b)]) }
   if !mayBeNull(ts, t) || isBox(ts, t) {
@@ -93,6 +96,10 @@ export function orNull(
   const c = lasting(w, has)
   const outer = openBody(w.b)
   const v = take()
+  if v.ty == UNKNOWN {
+    w.b.at = outer
+    return goneBy([v.ty])
+  }
   if v.ty == NEVER || v.ty == VOID {
     w.b.at = outer
     fault(w, node, { q: "unbuilt", name: "null" })
@@ -173,6 +180,7 @@ function knowNow(w: Walk, f: Fact) {
 export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
   if ty == NULL { return nullValue() }
   // No value gets here: the test that guards this place is never true.
+  if ty == UNKNOWN { return goneBy([ty]) }
   if ty == NEVER {
     stmt(w.b, { tpWhy: 0 })
     end(w.b)
@@ -186,7 +194,7 @@ export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
 
 // Notes that `b` holds a value of type `ty`, which a write just put there.
 export function nowHolds(w: Walk, b: Binding, ty: i32) {
-  if ty == NEVER || b.cell != "" || !mayBeNull(w.ts, b.ty) && !isBox(w.ts, b.ty) { return }
+  if isGone(ty) || b.cell != "" || !mayBeNull(w.ts, b.ty) && !isBox(w.ts, b.ty) { return }
   const held = heldBy(w.ts, b.ty, ty)
   if held == NEVER || same(w.ts, held, b.ty) { return }
   w.known.push({ slot: b.slot, ty: held, writes: b.writes })

@@ -19,12 +19,14 @@ import {
   Types,
   U16,
   U8,
-  UNASKED,
+  UNKNOWN,
   V128,
   VOID,
   askPart,
+  bodyOf,
   isContainer,
   pairKey,
+  setBody,
   solve,
   sortOf,
   typeAt,
@@ -35,6 +37,7 @@ import {
   armType,
   armsTell,
   baseOf,
+  rootOf,
   blind,
   erased,
   isArmed,
@@ -48,7 +51,7 @@ import {
   toldAlike,
   unionOf,
 } from "./shapes"
-import { heldAt, slotType } from "./types"
+import { heldAt, newtypeOf, slotType } from "./types"
 
 // The places a value of one type can be asked to stand in for another.
 export type Place = "value" // a delivery: a variable, an argument, a result
@@ -268,7 +271,7 @@ function isLiteral(ts: Types, t: i32): boolean {
 }
 
 function standsAlone(a: i32, b: i32): boolean {
-  return a == b || a == NEVER || a == NOTHING || a == UNASKED
+  return a == b || a == NEVER || a == NOTHING || a == UNKNOWN || b == UNKNOWN
 }
 
 function standsKey(a: i32, b: i32, place: Place): i64 {
@@ -707,14 +710,28 @@ function partsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
   return r
 }
 
+// The members of `t`, with those of its base for each nominal one: in a part of a value, only what the base
+// says is left to test (T10.2).
+export function unnamed(ts: Types, t: i32): i32[] {
+  const out: i32[] = []
+  for m in shapeMembers(ts, t) {
+    const r = rootOf(ts, m)
+    for k in if r == m { [m] } else { unnamed(ts, r) } {
+      if !out.includes(k) { out.push(k) }
+    }
+  }
+  return out
+}
+
 // Whether every value a slot written at `a` holds fits some member of `b`.
 function unionTest(ts: Types, q: Asking, a: i32, b: i32): i32 {
   let all = FITS
   let any = NEVER_FITS
-  for m in shapeMembers(ts, a) {
+  const ms = unnamed(ts, a)
+  for m in ms {
     let r = NEVER_FITS
-    for x in shapeMembers(ts, b) {
-      const lit = literalAt(ts, shapeMembers(ts, a), m, x)
+    for x in unnamed(ts, b) {
+      const lit = literalAt(ts, ms, m, x)
       r = most(r, if lit == -1 { testPart(ts, q, heldAt(ts, m), x) } else if lit < 0 { NEVER_FITS } else { MAY_FIT })
     }
     all = least(all, r)
@@ -753,6 +770,28 @@ export function storageBase(t: i32): i32 {
 // compared with `==`.
 export function holdsFunc(ts: Types, t: i32): boolean {
   return holdsPart(ts, t, [], (n) => n.form == "func" || n.form == "known")
+}
+
+// The name of `unsaidOf`, which no program can write.
+const UNSAID = "a type nothing says"
+
+// A type for a parameter that has none yet, to see what its function's body asks of it. No place of a
+// program is of this type but by what the parameter is put in.
+export function unsaidOf(ts: Types): i32 {
+  const t = newtypeOf(ts, UNSAID, [])
+  if bodyOf(ts, t) < 0 { setBody(ts, t, STR) }
+  return t
+}
+
+// Whether `t` is that type.
+export function isUnsaid(ts: Types, t: i32): boolean {
+  const n = typeAt(ts, structure(ts, t))
+  return n.form == "new" && n.name == UNSAID
+}
+
+// Whether `t` is that type or holds it at any depth.
+export function holdsUnsaid(ts: Types, t: i32): boolean {
+  return holdsPart(ts, t, [], (n) => n.form == "new" && n.name == UNSAID)
 }
 
 // Whether `t` can be a map's key or a set's element: a type `==` compares, and not a storage width,

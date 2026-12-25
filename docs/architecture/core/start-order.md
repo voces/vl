@@ -36,7 +36,10 @@ becomes a change to what its caller passed. An operation without a rule may do a
 can only keep a declaration where it is.
 
 **The end of a start is a run point** for the functions that the program's first file exports, since the
-host may call them from there on.
+host may call them from there on. **So is each call of a host function that may call back**, itself or
+through functions (`throughHost`): it counts as a call of every export, and as a write of each
+exported `let` and each `extern let`, which the host may assign. A program with such a function is asked about once every
+module is walked, and in a module below the variables of the modules above are all late.
 
 **Building again.** A module that was walked keeps its order (`Instance.order`). `Module.calm` says that
 no call reached a late variable. Such a module is not asked again while its start and its functions are
@@ -50,10 +53,9 @@ taken from the build before.
 
 ## How it is checked
 
-`tests/vl/core/order.test.vl` has the rules one by one, and `tests/vl/core/reuse.test.vl` edits a
+`tests/vl/core/linked/order.vl` has the rules one by one, and `tests/vl/core/linked/reuse.vl` edits a
 program whose declaration moves.
 
 ## Gaps
 
 - A chain of some 2,000 declarations that each need the next is deeper than the stack.
-- A host function that calls an export back while the start runs is not a run point of that export.

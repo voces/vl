@@ -5,7 +5,7 @@ import { deliver } from "./deliver"
 import { join, settle } from "./joins"
 import { eitherMade, metMade, numeralIn } from "./made"
 import { Arm, matchValue } from "./matches"
-import { based, equalSeveral, isTest, sawTest, writtenOf } from "./tests"
+import { asPlain, equalSeveral, isTest, sawTest, writtenOf } from "./tests"
 import { addNumbers, addWide, armValue, besideNumbers, isNumeric, takesNumbers } from "./joints"
 import { isNull, landsAs, present } from "./unions"
 import { NO, knownAs, mayFit, stands } from "./fits"
@@ -76,10 +76,11 @@ import {
   I64,
   NEVER,
   NULL,
+  UNKNOWN,
   VOID,
   intText,
 } from "./table"
-import { isBox, isSeveral, same, shapeOf, unionOf } from "./shapes"
+import { isBox, isNew, isSeveral, same, shapeOf, unionOf } from "./shapes"
 import {
   Binding,
   Maybe,
@@ -96,11 +97,14 @@ import {
   event,
   fault,
   found,
+  goneBy,
+  hearNear,
   heard,
   held,
   holderOf,
   inVariable,
   isBool,
+  isGone,
   isNum,
   isTemp,
   lasting,
@@ -157,6 +161,7 @@ import { bothLists, listLiteral } from "./build_lists"
 import { heldAt, varies } from "./types"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { callOf } from "./calls"
+import { asString, atBase, based } from "./newtypes"
 import { castOf } from "./casts"
 import {
   character,
@@ -219,7 +224,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
 // The operand of an expression that must be a `boolean`; `what` names its place in a message.
 export function condition(w: Walk, node: i32, what: string): Opnd {
   const v = expr(w, node, BOOL)
-  if v.ty != NEVER && !isBool(w, v.ty) {
+  if !isGone(v.ty) && !isBool(w, v.ty) {
     fault(w, node, { q: "condition", on: v.ty, name: what })
   }
   return if isBool(w, v.ty) { operand(w, v, node) } else { imm(BOOL, 0) }
@@ -228,6 +233,7 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
 // ── names ───────────────────────────────────────────────────────────────────
 
 function readName(w: Walk, n: Ident, node: i32): Value {
+  hearNear(w, node)
   const b = bindingOf(w, n.identName)
   if b == null { return topConst(w, n.identName, node) }
   names(w, node, b)
@@ -350,6 +356,7 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
   }
   if t is Member { return writeField(w, n, t, node, used, joinWith) }
   if !(t is Ident) { return unbuilt(w, at, "a write to a part of a value") }
+  hearNear(w, at)
   const b = bindingOf(w, t.identName) ?? topBinding(w, t.identName, node)
   if b == null { return noValue() }
   if b.ahead {
@@ -400,6 +407,7 @@ function topBinding(w: Walk, name: string, node: i32): Binding | null {
 function element(w: Walk, n: Index, node: i32): Value {
   const p = placeOf(w, n, false)
   if p == null { return noValue() }
+  if p.list.ty == UNKNOWN { return goneBy([UNKNOWN]) }
   return if isKeyed(w, p.list.ty) { readEntry(w, p, node) } else { readElement(w, p, node) }
 }
 
@@ -407,10 +415,11 @@ function part(w: Walk, n: Member, node: i32): Value {
   return partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node)
 }
 
-// Part `name` of `v`, the value of `of`.
-function partOf(w: Walk, v: Value, name: string, of: i32, node: i32): Value {
+// Part `name` of `x`, the value of `of`.
+function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
+  const v = asString(w, x)
   if v.open >= 0 { fault(w, of, { q: "unknown" }) }
-  if v.ty == NEVER { return noValue() }
+  if isGone(v.ty) { return goneBy([v.ty]) }
   const g = grantOf(w, v.ty, name, node)
   if g != null { return g }
   if v.ty == VOID { fault(w, of, { q: "novalue" }) }
@@ -429,8 +438,15 @@ function unary(w: Walk, n: Unary, node: i32): Value {
     return plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [c] }))
   }
   if n.unOp == "p!" { return asserted(w, n.unArg) }
-  const v = based(w, expr(w, n.unArg, -1))
-  if v.ty == NEVER { return v }
+  const v = asPlain(w, expr(w, n.unArg, -1))
+  if isGone(v.ty) { return v }
+  if !isNew(w.ts, v.ty) { return ofOne(w, n, v, node) }
+  const r = ofOne(w, n, based(w, v), node)
+  return if isGone(r.ty) { r } else { plain(v.ty, r.op) }
+}
+
+// Operator `n` of the number `v`.
+function ofOne(w: Walk, n: Unary, v: Value, node: i32): Value {
   if n.unOp == "p+" || n.unOp == "p-" {
     // The operand is `x = x ± 1`, and the value is what `x` held.
     const one = constant(literalTree("1"))
@@ -499,7 +515,11 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const mark = w.b.at.length
   const r = expr(w, n.binRight, -1)
   if compares { sawTest(w, n.binRight) }
-  if left.ty == NEVER || r.ty == NEVER { return noValue() }
+  if isGone(left.ty) || isGone(r.ty) {
+    const v = goneBy([left.ty, r.ty])
+    // What a comparison gives doesn't rest on what it compares.
+    return if v.ty == NEVER || !isComparison(op) { v } else { plain(BOOL, ovOf(joinVar(w.b, BOOL))) }
+  }
   const l = held(w, left, mark)
   w.b.node = node
   if n.binIdent != 0 {
@@ -511,21 +531,55 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
       {
         asked: { q: "identity", on: l.ty, name: op },
         at: { node, tok: nodeTokOf(n.binLeft) + 1 },
+        by: null,
       },
     )
     return noValue()
   }
   if compares { return equal(w, op, l, r, node, n) }
-  based(w, l)
-  based(w, r)
+  asPlain(w, l)
+  asPlain(w, r)
   return match op {
-    "<" | "<=" | ">" | ">=" => ordering(w, op, l, r, node, n)
+    "<" | "<=" | ">" | ">=" => atBase(
+      w,
+      op,
+      l,
+      r,
+      [node, n.binLeft, n.binRight],
+      false,
+      (a, b) => ordering(w, op, a, b, node, n),
+    )
     _ => combined(w, op, l, r, node, n.binLeft, n.binRight)
   }
 }
 
+function isComparison(op: string): boolean {
+  return ["==", "!=", "<", "<=", ">", ">="].includes(op)
+}
+
 // `l op r` for an operator that gives a value of its operands' kind.
 function combined(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  lAt: i32,
+  rAt: i32,
+): Value {
+  if isGone(l.ty) || isGone(r.ty) { return goneBy([l.ty, r.ty]) }
+  return atBase(
+    w,
+    op,
+    l,
+    r,
+    [node, lAt, rAt],
+    true,
+    (a, b) => computed(w, op, a, b, node, lAt, rAt),
+  )
+}
+
+function computed(
   w: Walk,
   op: string,
   l: Value,
@@ -590,7 +644,7 @@ function asserted(w: Walk, at: i32): Value {
     stmt(w.b, sIf(has, [], closeBody(w.b, outer), -1, false))
     return m.take()
   }
-  if v.ty == NULL {
+  if shapeOf(w.ts, v.ty) == NULL {
     fault(w, at, { q: "always null" })
     return noValue()
   }
@@ -630,7 +684,7 @@ function optional(w: Walk, node: i32): Value {
   w.asks = bare(of)
   const v = expr(w, of, -1)
   const m = v.maybe
-  if m == null && v.ty == NULL { return v }
+  if m == null && shapeOf(w.ts, v.ty) == NULL { return v }
   if m == null && !mayBeNull(w.ts, v.ty) { return read(v) }
   const held = if m == null { lasting(w, operand(w, v, of)) } else { v.op }
   const has = lasting(
@@ -817,9 +871,9 @@ function equal(
     n.binRight,
     node,
     op,
-    (a, b) => equality(w, "==", a, b, node, n),
+    (a, b) => equalAtBase(w, "==", a, b, node, n),
   )
-  if e == null { return equality(w, op, l, r, node, n) }
+  if e == null { return equalAtBase(w, op, l, r, node, n) }
   return if op == "==" || e.ty == NEVER { e } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [e.op] })) }
 }
 
@@ -836,9 +890,11 @@ function partsEqual(
   let x = l
   let y = r
   let o = overlap(w.ts, l.ty, r.ty)
-  if o.how == "numbers" && (l.made != null || r.made != null) {
-    // What is written out there takes the other side's numbers.
-    const t = armType(w, l, r)
+  const isNew = (v: Value) => v.made != null && v.read == null
+  if o.how == "numbers" && (isNew(l) || isNew(r)) {
+    // What is written out there takes the other side's numbers. One with a name keeps its own.
+    const lone = (v: Value) => if isNew(v) { v } else { plain(v.ty, v.op) }
+    const t = armType(w, lone(l), lone(r))
     if t != NEVER {
       y = plain(t, deliverTo(w, r, t, n.binRight))
       x = plain(t, deliverTo(w, l, t, n.binLeft))
@@ -863,6 +919,18 @@ function partsEqual(
   return plain(
     BOOL,
     if op == "==" { same } else { let_(w.b, BOOL, { poOp: "not", poArgs: [same] }) },
+  )
+}
+
+function equalAtBase(w: Walk, op: string, l: Value, r: Value, node: i32, n: BinExpr): Value {
+  return atBase(
+    w,
+    op,
+    l,
+    r,
+    [node, n.binLeft, n.binRight],
+    false,
+    (a, b) => equality(w, op, a, b, node, n),
   )
 }
 
@@ -982,7 +1050,11 @@ function firstOf(w: Walk, ways: i32[], node: i32, want: i32): Value {
   w.asks = bare(at)
   const l = expr(w, at, -1)
   const m = l.maybe
-  if m == null && l.ty == NULL {
+  if m == null && isGone(l.ty) {
+    if l.ty == UNKNOWN { eachWay(w, ways, want) }
+    return l
+  }
+  if m == null && shapeOf(w.ts, l.ty) == NULL {
     // Null alone is never the answer.
     const o = operand(w, l, at)
     if isTemp(w, o) { stmt(w.b, { dpV: o }) }
@@ -997,16 +1069,23 @@ function firstOf(w: Walk, ways: i32[], node: i32, want: i32): Value {
   const outer = w.b.at
   const a = if m == null { armWith(w, at, () => present(w, held, l.ty)) } else { foundArm(w, m, at) }
   const v = a.value
-  const to = if want >= 0 || v.ty == NEVER { want } else { v.ty }
+  const to = if want >= 0 || isGone(v.ty) { want } else { v.ty }
   const b = armWith(
     w,
     ways[0],
     () => firstOf(w, ways.slice(0, ways.length - 1), node, to),
   )
-  if v.open >= 0 && b.value.ty != NEVER {
+  if v.open >= 0 && !isGone(b.value.ty) {
     meets(w, v.open, b.value.ty, "view", node)
   }
   return choice(w, has, a, b, node, want, outer)
+}
+
+// Walks each of `ways` but the last, which nothing says the need of.
+function eachWay(w: Walk, ways: i32[], want: i32) {
+  for k in 0 until ways.length - 1 {
+    armWith(w, ways[k], () => expr(w, ways[k], want))
+  }
 }
 
 // An arm that the types rule out, which is not walked.
@@ -1048,7 +1127,7 @@ function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
   const v = expr(w, at, -1)
   const m = v.maybe
   if m == null {
-    return if v.ty == NEVER { v } else { nullTest(w, op, v, node) }
+    return if isGone(v.ty) { v } else { nullTest(w, op, v, node) }
   }
   const has = lasting(w, m.has)
   dropped(w, has, m)
@@ -1085,7 +1164,10 @@ function choice(
   }
   w.i.joins[node] = others
   if alone { return alongside(w, c, a, b, node, others, outer) }
-  if others.length == 0 { return chosen(w, c, a, b, node, want, outer) }
+  const constants = a.value.tree != null && b.value.tree != null
+  if others.length == 0 && (!constants || a.body.length + b.body.length == 0) {
+    return chosen(w, c, a, b, node, want, outer)
+  }
   w.unset = a.unset.concat(b.unset.filter((u) => !a.unset.includes(u)))
   const ty = heldAt(w.ts, want)
   const out = joinVar(w.b, ty)
@@ -1151,7 +1233,7 @@ function chosen(
   const goes = (v: Value) => if want >= 0
     && v.tree == null
     && varies(w.ts, want)
-    && v.ty != NEVER
+    && !isGone(v.ty)
     && v.ty != VOID { plain(placed(w, v, want), v.op) } else { v }
   // The arms meet before their place has a say, unless every one of them is a constant.
   const met = if x != null && y != null && isNum(want) { want } else if a.value.ty == NEVER { oneArm(b.value, want) } else if b.value.ty == NEVER { oneArm(a.value, want) } else { armType(w, goes(a.value), goes(b.value)) }
@@ -1197,7 +1279,7 @@ function repeatable(w: Walk, t: Tree): Tree {
 
 // The type of a value that is one of two arms', where its place asks for none.
 export function armType(w: Walk, a: Value, b: Value): i32 {
-  if a.ty == NEVER || b.ty == NEVER { return NEVER }
+  if isGone(a.ty) || isGone(b.ty) { return goneBy([a.ty, b.ty]).ty }
   // A list written out here says no more of an open one than its numbers would.
   meets(
     w,
@@ -1214,7 +1296,9 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   if nullable != NEVER { return nullable }
   const t = oneOf(w.ts, a.ty, b.ty)
   if t != NEVER { return t }
-  const made = metMade(w.ts, a.made, a.ty, b.made, b.ty)
+  // A list or a record that has a name stays what it is beside another.
+  const new_ = (v: Value) => if v.read == null { v.made } else { null }
+  const made = metMade(w.ts, new_(a), a.ty, new_(b), b.ty)
   if made != NEVER { return made }
   const wide = widerOf(w.ts, a.ty, b.ty)
   if wide != NEVER { return wide }

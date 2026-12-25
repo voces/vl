@@ -1,15 +1,7 @@
 import { ListHeld, lzp } from "./emit_lazy_plans"
 import { VKind } from "./value_kinds"
-import {
-  atomNullable,
-  irRecvRow,
-  recHeapOf,
-  repBoolNiche,
-  repHeldAsI32,
-  repIsNoValue,
-  repPrim,
-  repSubWord,
-} from "./ir_reps"
+import { atomNullable, irRecvRow, recHeapOf, repHeldAsI32 } from "./ir_reps"
+import { repBoolNiche, repIsNoValue, repPrim, repSubWord } from "./rep_table"
 import { strBuildTail, strBytesOf } from "./emit_str_parts"
 
 // The IR lowering (ir-design-2026-11.md §1.6): a claimed function's IR is lowered to a code
@@ -41,11 +33,11 @@ import {
   atomConvOp,
   boxHeapUnboxTail,
   emitStaleBoxRetag,
-  heapStashSlot,
   litSegOf,
   mapSeqSaveSlot,
   strToAtomTail,
 } from "./wasmEmit"
+import { heapStashSlot } from "./gen_slots"
 import { emitClampIdx, emitNumOpOf } from "./gen_ops"
 import {
   IS_ALWAYS,
@@ -419,6 +411,7 @@ import {
   irSpanEndsOf,
   irSpansAtCount,
   lexOpcode,
+  memOpIsVoid,
   oiOf,
   ovOf,
   primOpcode,
@@ -610,8 +603,6 @@ import {
   mapRecvShapeOf,
   mapSetValStashLocal,
   memObjVariantIndex,
-  memOpIsVoid,
-  memOpPlanOf,
   memReadBoxNarrowTy,
   memberBoxReadEnter,
   memberBoxReadLeave,
@@ -698,7 +689,8 @@ import {
   tokCol,
   tokLine,
 } from "./ast"
-import { LIT_PART, isRecvStagedIx, quoteLex, unwrapParen } from "./emit_base"
+import { LIT_PART, isRecvStagedIx, quoteLex } from "./emit_base"
+import { unwrapParen } from "./ast"
 import {
   ALLOC_LIT_CHUNK,
   isRecvStagedNonNull,
@@ -739,7 +731,6 @@ import {
   SHARED_NULL_REF,
   SRT_NARROW,
   SRT_NULSTR,
-  V128_ATOM_KIND,
   armHeapOf,
   armSiteUName,
   armWrapLocal,
@@ -783,17 +774,16 @@ import {
   unionMemberTags,
   variantFieldPlain,
 } from "./emit_plan_union"
+import { V128_ATOM_KIND } from "./gen_state"
 import { idxRowsOn, listFitShadowHolds } from "./gen_ops"
+import { NullRet, nulStrReadRecovers, nullRetPlanOf } from "./emit_plan_null"
 import {
   NULL_OWN_ATOM,
   NULL_OWN_BOOL,
   NULL_OWN_BOX,
   NULL_OWN_NONE,
   NULL_OWN_STR,
-  NullRet,
-  nulStrReadRecovers,
-  nullRetPlanOf,
-} from "./emit_plan_null"
+} from "./gen_state"
 import { idxStorePlanOf, listFitElemKind } from "./emit_plan_list"
 import { listLitCap } from "./gen_ops"
 import { repSlotOfKind } from "./emit_rep_slot"
@@ -4501,22 +4491,18 @@ function listNew(r: RListNew): i32 {
 // `RMemOp`: legacy's memory-management arm in `emitCallCoreMemOp`'s order.
 // Answers 1 for the bulk pair, which leaves nothing, else 0.
 function memOp(r: RMemOp): i32 {
-  const c = nodeAt(r.moAt)
-  if !(c is Call) { return irLMiss("memory op node") }
-  const pl = memOpPlanOf(c)
-  if pl.moFail != "" { return irLMiss("memory op plan") }
   for o in r.moArgs { irLOpnd(o) }
-  match pl.moArm {
+  match r.moArm {
     "size" => fbMemorySize()
     "grow" => fbMemoryGrow()
     "fill" => fbMemBulk(MISC_MEMORY_FILL, 1)
     "copy" => fbMemBulk(MISC_MEMORY_COPY, 2)
     "heapBase" => fbGlobalGet(gHeapGlobalIdx)
     "heapLimit" => fbGlobalGet(gHeapGlobalIdx + 1)
-    "shared" => fbI32Const(buildTimeValue(pl.moArm))
-    "ioWindowSet" | "ioWindow" | "ioWindowBytes" => ioArmTail(pl.moArm)
+    "shared" => fbI32Const(buildTimeValue(r.moArm))
+    "ioWindowSet" | "ioWindow" | "ioWindowBytes" => ioArmTail(r.moArm)
   }
-  return if memOpIsVoid(pl.moArm) { 1 } else { 0 }
+  return if memOpIsVoid(r.moArm) { 1 } else { 0 }
 }
 
 // `RNumIntr`: its operands, then its instruction or integer select.

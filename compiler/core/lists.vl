@@ -2,7 +2,7 @@
 // stores (`slotOf`) and what a read of it gives (`readOf`) are two questions, since an element of a
 // small integer type is an `i32` once it is read.
 
-import { Made, madeOpen, numeralAs } from "./made"
+import { Held, Made, madeOpen, numeralAs } from "./made"
 import { givenSoFar, isOpen } from "./opens"
 import { BinExpr, Index, nodeAt } from "../ast"
 import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
@@ -11,7 +11,8 @@ import { Tree, constAt } from "./consts"
 import { elementOf, keyOf } from "./joins"
 import { putInto } from "./storage"
 import { byteAt, isStr } from "./strings"
-import { isBox, membersOf, shapeOf, structure, unionOf } from "./shapes"
+import { asString } from "./newtypes"
+import { isBox, membersOf, rootOf, shapeOf, structure, unionOf } from "./shapes"
 import { isOneOf, kindOf, knownAs, ownOf } from "./fits"
 import {
   I16,
@@ -22,6 +23,7 @@ import {
   TypeNode,
   U16,
   U8,
+  UNKNOWN,
   VOID,
   intText,
   typeAt,
@@ -33,24 +35,33 @@ import {
   deliverTo,
   delivered,
   fault,
+  goneBy,
   held,
   inVariable,
+  isGone,
   isNum,
   lasting,
+  isShared,
   meets,
   noValue,
   plain,
   replaced,
   wrote,
 } from "./values"
-import { asSeen, eachWay, literalOf } from "./unions"
+import { asSeen, eachWay, landsAs, literalOf } from "./unions"
 
 // ── what a list holds ───────────────────────────────────────────────────────
+
+// The node that says what a value of type `t` is made of: a nominal type's is its base's.
+export function madeAs(w: Walk, t: i32): TypeNode {
+  const n = kindOf(w.ts, t)
+  return if n.form == "new" { kindOf(w.ts, rootOf(w.ts, knownAs(w.ts, t))) } else { n }
+}
 
 // The node of list type `t`, or null for any other type.
 export function listNode(w: Walk, t: i32): TypeNode | null {
   if t < 0 { return null }
-  const n = kindOf(w.ts, t)
+  const n = madeAs(w, t)
   return if n.form == "list" { n } else { null }
 }
 
@@ -67,7 +78,9 @@ export function builtAt(
   form: "list" | "record" | "map" | "set",
 ): i32 {
   if want < 0 { return -1 }
-  const ms = membersOf(w.ts, want).filter((m) => kindOf(w.ts, m).form == form)
+  const ms = membersOf(w.ts, want).filter((m) => {
+    return madeAs(w, m).form == form
+  })
   return if ms.length == 1 { knownAs(w.ts, ms[0]) } else { -1 }
 }
 
@@ -137,7 +150,7 @@ export function intoPart(
   let o = v.op
   if shapeOf(w.ts, own) == shapeOf(w.ts, slot) {
     o = intoSlot(w, v, slot, node)
-    wrote(w, to, name, v, node)
+    wrote(w, to, name, plain(landsAs(w.ts, v, slot), v.op), node)
   } else if v.tree == null && isOneOf(w.ts, v.ty, own) {
     const t = unionOf(w.ts, membersOf(w.ts, v.ty).map((m) => ownOf(w.ts, m)))
     o = intoSlot(w, plain(t, v.op), own, node)
@@ -149,12 +162,12 @@ export function intoPart(
 
 // Whether `t` is a map or a set.
 export function isKeyed(w: Walk, t: i32): boolean {
-  const n = kindOf(w.ts, t)
+  const n = madeAs(w, t)
   return n.form == "map" || n.form == "set"
 }
 
 export function isSet(w: Walk, t: i32): boolean {
-  return kindOf(w.ts, t).form == "set"
+  return madeAs(w, t).form == "set"
 }
 
 // The type that reading a key of map or set `t` gives.
@@ -214,6 +227,23 @@ export function partMade(w: Walk, v: Value): i32 {
   return if own < 0 { v.ty } else { own }
 }
 
+// The parts of a new list or record that a variable shared by functions holds: it is made of `vs`, and
+// `names` are its fields, or empty for a list.
+export function heldIn(w: Walk, vs: Value[], names: string[]): Held[] {
+  const all: Held[] = []
+  for v, i in vs {
+    const m = v.made
+    if m == null { continue }
+    const name = if i < names.length { names[i] } else { "" }
+    if isShared(w, m) {
+      all.push({ path: [name], ty: v.ty })
+    } else {
+      for h in m.held { all.push({ path: [name].concat(h.path), ty: h.ty }) }
+    }
+  }
+  return all
+}
+
 // The operands that `give` makes of `vs`, each value as it is where its code ends: `marks` are
 // where in the open body each one's code ends.
 export function inOrder(
@@ -254,14 +284,18 @@ export type Place = { list: Value, at: Value, marks: i32[], node: i32 }
 // The place that `n` names, in a list, a string or a map, or null after a fault. `again` says that it is both
 // read and written.
 export function placeOf(w: Walk, n: Index, again: boolean): Place | null {
-  const o = w.run.expr(w, n.idxArr, -1)
-  const list = if o.ty == NEVER { o } else { named(w, o) }
+  const o = asString(w, w.run.expr(w, n.idxArr, -1))
+  const list = if isGone(o.ty) { o } else { named(w, o) }
   const from = w.b.at.length
-  const key = if o.ty == NEVER || !isKeyed(w, o.ty) { I32 } else { keyRead(w, o.ty) }
+  const key = if isGone(o.ty) || !isKeyed(w, o.ty) { I32 } else { keyRead(w, o.ty) }
   const i = w.run.expr(w, n.idxIndex, key)
   if o.open >= 0 { fault(w, n.idxArr, { q: "unknown" }) }
   if o.ty == NEVER || i.ty == NEVER { return null }
-  if !isLists(w, o.ty) && listNode(w, o.ty) == null && !isStr(w, o.ty) && !isKeyed(w, o.ty) {
+  if o.ty != UNKNOWN
+    && !isLists(w, o.ty)
+    && listNode(w, o.ty) == null
+    && !isStr(w, o.ty)
+    && !isKeyed(w, o.ty) {
     fault(w, n.idxArr, { q: "index", on: o.ty })
     return null
   }
@@ -326,9 +360,9 @@ export function elementAt(w: Walk, ty: i32, read: Rhs): Value {
 // What element `v` of `list` is where nothing else holds the list: it is made anew with its list.
 export function madeElement(w: Walk, list: Value, v: Value): Made | null {
   const m = list.made
-  if m == null || isNum(v.ty) || v.ty == NEVER { return null }
+  if m == null || isNum(v.ty) || isGone(v.ty) { return null }
   const n = typeAt(w.ts, structure(w.ts, m.ty))
-  return if n.form == "list" { { at: [], ty: n.kids[0], list: { made: m, ty: list.ty } } } else { null }
+  return if n.form == "list" { { at: [], ty: n.kids[0], list: { made: m, ty: list.ty }, held: [] } } else { null }
 }
 
 // Element `at` of `list`, of type `ty`, which is known to be in it. `last` says that it is the last one, and
@@ -421,9 +455,9 @@ export function writeElement(
 ): Value {
   const inner = nodeAt(n.binRight)
   const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
-  if p == null {
+  if p == null || p.list.ty == UNKNOWN {
     w.run.expr(w, if both == null { n.binRight } else { both.binRight }, -1)
-    return noValue()
+    return if p == null { noValue() } else { goneBy([UNKNOWN]) }
   }
   if isStr(w, p.list.ty) {
     fault(w, node, { q: "immutable" })

@@ -122,7 +122,12 @@ header of a list or string a loop indexes is read once, before it, on the same c
 
 **Prints and failures.** `RPrint` calls the host's print family, imported first and in one order
 (`PRINTS`). A failing list or string index leaves the index and the length in the two globals named
-`__vl_trap_index__` and `__vl_trap_length__`, which the producer exports.
+`__vl_trap_index__` and `__vl_trap_length__`, which the producer exports. A cast whose number does
+not fit prints its place with `pnFlush` -1, which ends no line, then calls the shared helper `int_fail`
+for a whole number or `num_fail` for any. The helper prints the number and why, then calls the import
+`TRAP_FLUSH` (`compiler/trap_flush.vl`), which a module that uses either must import.
+
+**Text of code points.** `RStrOp` `fromcps` encodes a list whose backing array holds mutable `i32`s.
 
 **Indexes in the code.** `compiler/wasm_refs.vl:wasmRefsOf` reads them back from the finished bytes:
 types, functions, globals, data segments and table slots. A slot is an `i32.const` under 2^27 padded
@@ -234,7 +239,7 @@ its functions were kept from an earlier module.
 
 ## How it is checked
 
-`tests/vl/ir_unit.test.vl` builds a module by hand and runs it: loops, records, lists, strings
+`tests/vl/ir_unit/unit.vl` builds a module by hand and runs it: loops, records, lists, strings
 joined, grown and compared, small integers, maps walked, searched and deleted from, `==`, numbers,
 prints, failing indexes, a record that holds itself, tests and casts, a million tail calls, calls through a
 function value, each loop shape and copied calls. It compares that module's bytes with those of the same
@@ -242,10 +247,10 @@ module with some or all of its functions kept, and with an edit to a copied func
 runs `support/ir_unit_reset.vl`, which compiles programs first, compares the unit after them with a fresh
 one, and checks that no earlier offer reaches it.
 
-`tests/vl/ir_unit_const.test.vl` builds random pairs of modules whose functions share constant lists, in two
+`tests/vl/ir_unit/const.vl` builds random pairs of modules whose functions share constant lists, in two
 orders, compares kept code with fresh code, and runs each module on Node against a model.
 
-`tests/vl/ir_unit_store.test.vl` lowers random functions, each in two programs. The second has one thing
+`tests/vl/ir_unit/store.vl` lowers random functions, each in two programs. The second has one thing
 changed that the function depends on, and everything its key is meant to leave out: other type, function
 and global numbers, another order of types and functions, other storage for what it doesn't use, another
 function lowered before it, other prints, another function in the part of `toStringI64Into`, another promise about low memory. Three functions are
@@ -253,7 +258,7 @@ offered to it, one of which copies another. Wherever the key is the same, kept c
 the second kind changed, the key must be the same. For each row of the key and the offers, a key blind to it
 must be caught using old code.
 
-`tests/vl/ir_unit_plan.test.vl` runs modules that pass records on Node, fixed and random ones, each as a
+`tests/vl/ir_unit/plan.vl` runs modules that pass records on Node, fixed and random ones, each as a
 plain build writes it and as the `-O` plan leaves it, and compares what they print.
 
 ## Status and gaps

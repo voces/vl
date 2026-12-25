@@ -3,23 +3,26 @@
 // a list that a later part grows is copied grown.
 
 import { ArrayLit, NumLit, Spread, nodeAt } from "../ast"
-import { Opnd, ovOf, sIf } from "../ir"
+import { Opnd, ovOf } from "../ir"
 import { every, some } from "std:array"
 import {
   assign,
   branch,
-  closeBody,
+  closeLoop,
   imm,
+  leaveUnless,
   let_,
   local,
   newLabel,
   openBody,
+  stepOn,
   stmt,
 } from "./code"
 import { ownOf } from "./fits"
 import {
   builtAt,
   cutTo,
+  heldIn,
   inOrder,
   inside,
   intoSlot,
@@ -93,7 +96,7 @@ export function listLiteral(
     const others = numbersOf(w, p.vs)
     const give = (v: Value, at: i32) => intoSlot(w, besideNumbers(w, v, others, slot, at), slot, at)
     const v = plain(ty, builtOf(w, p, ty, true, give))
-    v.made = madeOf(w, p.vs, node, slotOf(w, ty))
+    v.made = listMade(w, p.vs, node, slotOf(w, ty))
     return v
   }
   const read = if to < 0 { -1 } else { readOf(w, to) }
@@ -127,7 +130,7 @@ export function listLiteral(
     ty,
     if elems.length == 0 { emptyList(w, ty, w.room[node] ?? 0) } else { made(w, ty, elems) },
   )
-  v.made = madeOf(w, vs, node, slot)
+  v.made = listMade(w, vs, node, slot)
   return v
 }
 
@@ -156,7 +159,7 @@ function made(w: Walk, ty: i32, elems: Opnd[]): Opnd {
 }
 
 // The new list of `vs` that literal `node` makes, whose elements are stored at `slot`.
-function madeOf(w: Walk, vs: Value[], node: i32, slot: i32): Made {
+export function listMade(w: Walk, vs: Value[], node: i32, slot: i32): Made {
   let elem = if vs.length == 0 { slot } else { partMade(w, vs[0]) }
   for v in vs {
     if elem >= 0 { elem = eitherType(w.ts, elem, partMade(w, v)) }
@@ -164,6 +167,7 @@ function madeOf(w: Walk, vs: Value[], node: i32, slot: i32): Made {
   return {
     at: [node],
     list: null,
+    held: heldIn(w, vs, []),
     ty: listOf(w.ts, if elem < 0 { slot } else { elem }, false),
   }
 }
@@ -356,21 +360,13 @@ export function forEach(
   assign(w.b, most, lengthOf(w, list.op))
   const out = newLabel(w.b)
   const again = newLabel(w.b)
-  const around = openBody(w.b)
-  const turn = openBody(w.b)
+  const outer = openBody(w.b)
   const go = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(k), ovOf(most)] })
-  const leave = openBody(w.b)
-  branch(w.b, out)
-  stmt(w.b, sIf(go, [], closeBody(w.b, leave), -1, true))
+  leaveUnless(w.b, go, out)
   each(inside(w, list.ty, list.op, ovOf(k), false), ovOf(k))
-  assign(
-    w.b,
-    k,
-    let_(w.b, I32, { poOp: "add", poArgs: [ovOf(k), imm(I32, 1)] }),
-  )
+  stepOn(w.b, k, imm(I32, 1))
   branch(w.b, again)
-  stmt(w.b, { lpLabel: again, lpBody: closeBody(w.b, turn) })
-  stmt(w.b, { bkLabel: out, bkBody: closeBody(w.b, around), bkOut: -1 })
+  closeLoop(w.b, outer, again, out)
 }
 
 // The list that a rest parameter of type `ty` takes for the arguments `nodes` of the call at `node`, or
@@ -396,7 +392,7 @@ export function restOf(
       (v, at) => intoSlot(w, v, slotOf(w, ty), at),
     ),
   )
-  if want < 0 { v.made = madeOf(w, p.vs, node, slotOf(w, ty)) }
+  if want < 0 { v.made = listMade(w, p.vs, node, slotOf(w, ty)) }
   return v
 }
 

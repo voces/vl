@@ -1,7 +1,12 @@
 // What the answer to each question says. This is the one file that makes the sentences of the walk's
 // faults.
 
-import { nodeTokOf, tokLine, tokStreamLen } from "../ast"
+import { nodeTokOf, tokCol, tokLine, tokStreamLen } from "../ast"
+import { nodeStartTok } from "../fmt_util"
+import {
+  intrinsicNameRefusal,
+  reservedSpellingRefusal,
+} from "../check_intrinsics"
 import {
   Asked,
   AskedBound,
@@ -15,11 +20,30 @@ import {
   AskedPart,
   AskedPlace,
   AskedType,
+  Fault,
   Why,
 } from "./asked"
 import { tokOf } from "./record"
 import { F32, F64, I32, I64, STR, Types, intText } from "./table"
 import { showType } from "./shapes"
+
+// What `f` says at its place.
+export function sentence(ts: Types, f: Fault): string {
+  const by = f.by
+  const what = words(ts, f.asked)
+  if by == null { return what }
+  const t = nodeStartTok(by.node)
+  const at = if t < 0 { "" } else { ", at " + intText(tokLine(t)) + ":" + intText(tokCol(t) + 1) }
+  return (if by.argument < 0 { "" } else { "argument " + intText(by.argument + 1) + ": " })
+    + what
+    + " (in `"
+    + by.name
+    + "`"
+    + (if by.module == "" { "" } else { " of " + by.module })
+    + at
+    + (if by.more == 0 { "" } else { ", and " + intText(by.more) + " more there" })
+    + ")"
+}
 
 export function words(ts: Types, a: Asked): string {
   if a is AskedName { return ofName(a) }
@@ -43,6 +67,15 @@ function ofName(a: AskedName): string {
     "redeclared" => "Duplicate binding \""
       + a.name
       + "\": this module imports it twice, or imports and declares it — rename one (`as` on the import)"
+    "reserved" => {
+      const known = intrinsicNameRefusal(a.name)
+      if known == "" { reservedSpellingRefusal(a.name) } else { known }
+    }
+    "which" => "several functions are named `"
+      + a.name
+      + "`, and only a method call says which, by its receiver: `x."
+      + a.name
+      + "(…)`"
     "spread call" => "`...` unpacks a list into a rest parameter, and `" + a.name + "` has none here"
     "const" => "cannot reassign `const` " + a.name
     "unassigned" => "`" + a.name + "` is used before it is assigned"
@@ -57,13 +90,16 @@ function ofName(a: AskedName): string {
       + "` binds one of its types to a type built from itself, so every level of the recursion needs a new instance; recurse at the same types"
     "label" => "no parameter named '" + a.name + "'"
     "label twice" => "parameter `" + a.name + "` is given twice"
+    "default open" => "a parameter can't have a default where its type names a type parameter of `"
+      + a.name
+      + "`, which a call that leaves it out says nothing of"
     "falls" => "not all code paths return a value in '" + a.name + "'"
     "outside loop" => "`break` and `continue` need a loop around them"
       + (if a.name == "" { "" } else { " labelled " + a.name })
     "operator name" => "operator `"
       + a.name
       + "` can never dispatch: it needs an object on its left and a declaration at the top level"
-    "annotation" | "cast" => a.name
+    "annotation" | "cast" | "host" => a.name
     "unsettled" => "compiler bug: the types of '" + a.name + "' do not settle"
     "endless" => "cannot infer a return type for '" + a.name + "' — annotate a return type"
   }
@@ -89,6 +125,9 @@ function ofPlace(a: AskedPlace): string {
 function ofType(a: AskedType, on: string): string {
   return match a.q {
     "index" => "cannot index " + on
+    "no default" => "__array_new_default__ fills every slot with the element's default value, and "
+      + on
+      + " has none — use __array_new__(n, fill)"
     "spread" => "`...` spreads a list, and this is " + on
     "small" => "a list literal mixing a `"
       + on
@@ -103,6 +142,9 @@ function ofType(a: AskedType, on: string): string {
       STR => "a string `match` needs a `_` arm"
       _ => "missing " + on + " (add the arm or a `_`)"
     })
+    "bare return" => "this function gives "
+      + on
+      + ", so `return` needs a value; annotate its result `: void` if it gives none"
     "stored only" => "`"
       + on
       + "` is a storage type, not a value type — it may be a list element (`"
@@ -279,7 +321,10 @@ function ofEarly(e: AskedEarly): string {
   const names = e.by.map((f) => "`" + f + "`")
   const rest = names.slice(1, names.length).join(" and ")
   const through = if rest == "" { ", and " } else { ", through " + rest + ", and " }
-  const how = if names.length == 0 { "" } else if e.after { "the host may call the export " + names[0] + " after the top level" + through } else { "running " + names[0] + " here reaches it" + through }
+  const how = if names.length == 0 { "" } else if e.run != "here" { "the host may call the export "
+    + names[0]
+    + (if e.run == "back" { " back from here" } else { " after the top level" })
+    + through } else { "running " + names[0] + " here reaches it" + through }
   const what = if e.bare { "no top-level code assigns it on every path before this point" } else { "it is initialised" + lineOf(e.decl) }
   const why = if e.why == null { "" } else { ", and it cannot move above here: " + whyWords(e.why) }
   return "`"

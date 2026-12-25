@@ -41,7 +41,7 @@ the value or null (`orNull`).
 
 ## How it is checked
 
-`tests/vl/core/nulls.test.vl` compiles programs with values that may be null and compares what they
+`tests/vl/core/linked/nulls.vl` compiles programs with values that may be null and compares what they
 print, or their refusal.
 
 ## Gaps
@@ -50,6 +50,8 @@ print, or their refusal.
   from another module. A test of a field or an element shows nothing, and no test after a loop's end
   or a `break` does.
 - A function with no written result type whose result holds its own result is refused.
+- A read that may find nothing, in a list or a map that nothing is put in, is refused: the value is
+  null alone there.
 - `x!` on null stops by a test and a stop that the walk writes, the same with and without `-O`; the
   stop does not say that it is a null assertion or where.
 - A boolean that may be null is in an object, as a number is, where the storage tables give it a

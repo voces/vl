@@ -1,0 +1,178 @@
+// The functions that std is written on and that no program needs to import: new lists of a length, a
+// string from bytes, a trap with its reason, the truncations that never fail, and those of the machine
+// and its host (machine.vl).
+
+import { truncSatFromF64, truncSatIsI64, truncSatOp } from "../check_intrinsics"
+import { TRAP_FLUSH } from "../trap_flush"
+import { Call } from "../ast"
+import { ovOf } from "../ir"
+import { TRAP_END, end, let_, stmt, uses } from "./code"
+import { listMade } from "./build_lists"
+import { builtAt, inOrder, intoSlot, readOf, slotOf, smallRange } from "./lists"
+import { openAt, rise } from "./opens"
+import { shapeOf } from "./shapes"
+import { operation } from "./strings"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  NOTHING,
+  STR,
+  U8,
+  VOID,
+  intText,
+} from "./table"
+import { argumentsOf, machineCall, valuesOf } from "./machine"
+import { listOf } from "./types"
+import {
+  Value,
+  Walk,
+  deliverTo,
+  fault,
+  isNum,
+  noValue,
+  noteRises,
+  plain,
+  raisedTo,
+} from "./values"
+
+// What call `n` of function `name` gives, for a place of type `want` or -1, or null where it is none of these.
+export function floorCall(
+  w: Walk,
+  name: string,
+  n: Call,
+  node: i32,
+  want: i32,
+): Value | null {
+  const sat = truncSatOp(name)
+  if sat >= 0 { return truncated(w, sat, name, n, node) }
+  return match name {
+    "__array_new__" => newList(w, n, node, want)
+    "__array_new_default__" => newZeros(w, n, node, want)
+    "__str_from_bytes__" => fromBytes(w, n, node)
+    "__trap__" => trap(w, n, node)
+    _ => machineCall(w, name, n, node)
+  }
+}
+
+// `__array_new__(length, fill)`.
+function newList(w: Walk, n: Call, node: i32, want: i32): Value {
+  const to = builtAt(w, raisedTo(w, node) ?? want, "list")
+  const a = valuesOf(
+    w,
+    "__array_new__",
+    n,
+    n.callArgs,
+    [I32, if to < 0 { -1 } else { readOf(w, to) }],
+    node,
+  )
+  if a == null { return noValue() }
+  const fill = a.vs[1]
+  const ty = if to >= 0 { to } else { listOf(w.ts, fill.ty, false) }
+  const slot = slotOf(w, ty)
+  const os = inOrder(
+    w,
+    a.vs,
+    a.marks,
+    (v, k) => if k == 0 { deliverTo(w, v, I32, n.callArgs[0]) } else { intoSlot(w, v, slot, n.callArgs[1]) },
+  )
+  const v = plain(
+    ty,
+    let_(w.b, ty, { lnLen: os[0], lnFill: [os[1]], lnRow: -1 }),
+  )
+  v.made = listMade(w, [fill], node, slot)
+  return v
+}
+
+// `__array_new_default__(length)`, whose elements are of the type that the uses of the list ask for.
+function newZeros(w: Walk, n: Call, node: i32, want: i32): Value {
+  const os = argumentsOf(w, "__array_new_default__", n, n.callArgs, [I32], node)
+  if os == null { return noValue() }
+  const to = builtAt(w, raisedTo(w, node) ?? want, "list")
+  const open = if to >= 0 { -1 } else { openAt(w.opens, intText(node), "walk") }
+  if open >= 0 {
+    rise(w.opens, open, I32, "zero")
+    noteRises(w)
+  }
+  const ty = if to >= 0 { to } else { listOf(w.ts, open, false) }
+  const slot = slotOf(w, ty)
+  const s = shapeOf(w.ts, slot)
+  if s != NOTHING && s != BOOL && !isNum(s) && smallRange(s) == null {
+    fault(w, node, { q: "no default", on: slot })
+    return noValue()
+  }
+  const v = plain(ty, let_(w.b, ty, { lnLen: os[0], lnFill: [], lnRow: -1 }))
+  if to < 0 { v.made = listMade(w, [], node, slot) }
+  return v
+}
+
+// `__str_from_bytes__(bytes, from, count)`.
+function fromBytes(w: Walk, n: Call, node: i32): Value {
+  const os = argumentsOf(
+    w,
+    "__str_from_bytes__",
+    n,
+    n.callArgs,
+    [listOf(w.ts, U8, false), I32, I32],
+    node,
+  )
+  return if os == null { noValue() } else { plain(STR, let_(w.b, STR, operation("frombytes", os))) }
+}
+
+// `__trap__()` or `__trap__(reason)`.
+function trap(w: Walk, n: Call, node: i32): Value {
+  const got = n.callArgs.length
+  if got > 1 {
+    fault(
+      w,
+      node,
+      { q: "arity", least: 0, most: 1, got: got, name: "__trap__" },
+    )
+    return noValue()
+  }
+  if got == 1 {
+    const os = argumentsOf(w, "__trap__", n, n.callArgs, [STR], node)
+    if os == null { return noValue() }
+    // Named among the calls, so that the file imports it.
+    uses(
+      w.b,
+      { key: TRAP_FLUSH, host: true, back: false, params: [], result: VOID },
+    )
+    stmt(w.b, { efRhs: { pnV: os[0], pnKind: 2, pnFlush: TRAP_END } })
+  }
+  stmt(w.b, { tpWhy: 0 })
+  end(w.b)
+  w.live = false
+  return plain(NEVER, ovOf(-1))
+}
+
+// Truncation `op` of `check_intrinsics`' table.
+function truncated(w: Walk, op: i32, name: string, n: Call, node: i32): Value {
+  const double = truncSatFromF64(op)
+  const os = argumentsOf(
+    w,
+    name,
+    n,
+    n.callArgs,
+    [if double { F64 } else { F32 }],
+    node,
+  )
+  if os == null { return noValue() }
+  const ty = if truncSatIsI64(op) { I64 } else { I32 }
+  return plain(
+    ty,
+    let_(
+      w.b,
+      ty,
+      {
+        nxArgs: os,
+        nxOp: 0xfc00 | op,
+        nxSel: "op",
+        nxPrim: if double { "f64" } else { "f32" },
+      },
+    ),
+  )
+}
