@@ -423,13 +423,15 @@ present only when the diagnostic's span ends on a later line. Lines and columns 
 1. `stage` is one of `read`, `import`, `parse`, `type`, `emit`, `validate`, `lint` and
 `fix`.
 
-<a id="d4-5"></a>**D4.5** `vl check --fix` applies the edits that findings offer, and respells map types,
-which no finding reports. It compiles the file before keeping each edit, and declines an edit that
+<a id="d4-5"></a>**D4.5** `vl check --fix` applies the edits that findings offer, and the ones for map
+types below. It compiles the file before keeping each edit, and declines an edit that
 would stop the file building.
 
-- **Map types.** `{[K]: V}` becomes `Map<K, V>`. In a file without errors, `const x: Map<K, V> = Map()`
-  becomes `const x = Map<K, V>()`, and `let` and `Set` do the same. A file that does not parse, or
-  that uses `Map` or `Set` as a name of its own, keeps its map types as written.
+- **Map types.** The refused `{[K]: V}` becomes `Map<K, V>` ([records.md §T7.1](records.md#t7-1)). In a
+  file without errors, `const x: Map<K, V> = Map()` becomes `const x = Map<K, V>()`, and `let` and
+  `Set` do the same. A file with another syntax error, or one that uses `Map` as a name of its own,
+  keeps its map types as written; one with its own `Set` keeps its sets. A brace type with a comment
+  beside its brackets stays too.
 - **Imports.** It removes an unused import (a whole import only from a `std:` module,
   [modules.md §M6.1](modules.md#m6-1)) and adds the import an error names. When several modules
   export the name, it adds the one whose export accepts the receiver's type, so `xs.lastIndexOf(1)`

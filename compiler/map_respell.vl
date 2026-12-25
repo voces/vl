@@ -1,6 +1,15 @@
 // The edits that spell map types `Map<K, V>`, for `vl check --fix` (spec D4.5).
 
 import { Tok, tokenize } from "./lexer"
+import { strContains } from "./strutil"
+
+// What refuses `{[K]: V}`, before its `Map<K, V>` and a closing quote.
+export const BRACE_MAP_MSG = "a map type has no `{[K]: V}` form: write `"
+
+// The map type `toks` spells in braces, as `Map<K, V>` on one line.
+export function mapSpelling(toks: Tok[]): string {
+  return respelled("", toks, 0, toks.length - 1)
+}
 
 type MapEdit = { pos: i32, len: i32, txt: string }
 
@@ -16,25 +25,31 @@ export function codeToks(src: string): Tok[] {
 // The edits over `src`, in order and apart: each outermost `{[K]: V}` as `Map<K, V>`, and
 // with `move`, `const x: Map<K, V> = Map()` or its `Set` twin as `const x = Map<K, V>()`. A
 // declaration that needs both takes one a round, so its type is respelled even where moving it
-// doesn't check. None where the file names a `Map` or `Set` of its own.
+// doesn't check. None for a `Map` or `Set` that the file names its own.
 export function mapTypeEdits(src: string, move: boolean): MapEdit[] {
   const out: MapEdit[] = []
   const toks = codeToks(src)
-  if ownsCtorName(toks) { return out }
+  const ownMap = ownsName(toks, "Map")
+  const ownSet = ownsName(toks, "Set")
   let i = 0
   while i < toks.length {
     const t = toks[i]
-    if braceKeyEnd(toks, i) > 0 {
+    if !ownMap && braceKeyEnd(toks, i) > 0 {
       const end = closer(toks, i)
       if end > 0 {
         const after = toks[end + 1]
         // `>=` would lex as one token.
         const gap = if after.start == tokEnd(toks[end]) && after.kind == "EQUAL" { " " } else { "" }
-        const txt = respelled(src, toks, i, end) + gap
-        out.push({ pos: t.start, len: tokEnd(toks[end]) - t.start, txt })
+        const txt = respelled(src, toks, i, end)
+        if txt != "" {
+          out.push(
+            { pos: t.start, len: tokEnd(toks[end]) - t.start, txt: txt + gap },
+          )
+        }
         i = end
       }
-    } else if move && (t.text == "Map" || t.text == "Set") {
+    } else if move
+      && (!ownMap && t.text == "Map" || !ownSet && t.text == "Set") {
       const end = closer(toks, i + 1)
       if end > 0 && bareCtorTyped(toks, i, end) {
         const pos = tokEnd(toks[i - 2])
@@ -48,11 +63,10 @@ export function mapTypeEdits(src: string, move: boolean): MapEdit[] {
   return out
 }
 
-// Whether the program `toks` names a `Map` or `Set` of its own.
-function ownsCtorName(toks: Tok[]): boolean {
+// Whether the program `toks` has a `name`, `Map` or `Set`, of its own.
+function ownsName(toks: Tok[], name: string): boolean {
   for i in 0 until toks.length {
-    const t = toks[i].text
-    if t != "Map" && t != "Set" { continue }
+    if toks[i].text != name { continue }
     const prev = if i > 0 { toks[i - 1].kind } else { "EOF" }
     const next = toks[i + 1].kind
     if prev == "TYPE" || prev == "FUNCTION" { return true }
@@ -63,13 +77,12 @@ function ownsCtorName(toks: Tok[]): boolean {
 
 function tokEnd(t: Tok): i32 { return t.start + t.text.length }
 
-// The index of the `]` in the `{[K]:` or `{[infer K]:` opening at token `i`, which only a map type
-// writes; -1 for anything else.
+// The index of the `]` in the `{[K]:` opening at token `i`, which only a map type writes; -1 for
+// anything else.
 function braceKeyEnd(toks: Tok[], i: i32): i32 {
   if toks[i].kind != "LBRACE" || toks[i + 1].kind != "LBRACK" { return -1 }
-  const k = if toks[i + 2].text == "infer" { i + 3 } else { i + 2 }
-  if k + 2 >= toks.length || toks[k].kind != "IDENT" { return -1 }
-  return if toks[k + 1].kind == "RBRACK" && toks[k + 2].kind == "COLON" { k + 1 } else { -1 }
+  const end = closer(toks, i + 1)
+  return if end > i + 2 && toks[end + 1].kind == "COLON" { end } else { -1 }
 }
 
 // The index of the token closing the type bracket at token `i`; -1 when `i` opens none or no
@@ -105,7 +118,8 @@ function closer(toks: Tok[], i: i32): i32 {
 }
 
 // Tokens `from` to `to` of `src`, with each `{[K]: V}` among them as `Map<K, V>`. The blanks beside
-// a replaced bracket go with it.
+// a replaced bracket go with it. What else stands between two tokens stays, as one blank where
+// `src` is empty. "" where a comment stands beside a replaced bracket.
 function respelled(src: string, toks: Tok[], from: i32, to: i32): string {
   const spelt = Map<i32, string>()
   let out = ""
@@ -119,14 +133,16 @@ function respelled(src: string, toks: Tok[], from: i32, to: i32): string {
       spelt[closer(toks, j)] = ">"
     }
     out = out + (spelt[j] ?? toks[j].text)
+    if j == to { break }
+    const own = spelt[j] ?? "."
     const next = spelt[j + 1] ?? "."
-    if j < to
-      && spelt[j] != "Map<"
-      && spelt[j] != ""
-      && next != ""
-      && next != ">" {
-      out = out + src.slice(tokEnd(toks[j]), toks[j + 1].start)
+    const gap = if src != "" { src.slice(tokEnd(toks[j]), toks[j + 1].start) } else if tokEnd(toks[j]) < toks[j + 1].start || own == "," { " " } else { "" }
+    if own == "." && next != "" && next != ">"
+      || own == ","
+      || own == ">" && next == "." {
+      out = out + gap
     }
+    if (own != "." || next != ".") && strContains(gap, "//") { return "" }
   }
   return out
 }
