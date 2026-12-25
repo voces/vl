@@ -29,11 +29,13 @@ export type Made = {
   // For an element of a list that only the expression at hand holds: that list and its type.
   list: { made: Made, ty: i32 } | null,
   held: Held[],
+  // The parts that come from elsewhere, or null where nothing says which they are.
+  parts: Held[] | null,
 }
 
 // A part of a new list or record that functions share, so that it stays a `ty`. `path` leads there by field
-// names, "" for an element.
-export type Held = { path: string[], ty: i32 }
+// names, "" for an element. A `short` part is new itself but has a name, so that it gets no more fields.
+export type Held = { path: string[], ty: i32, short: boolean | null }
 
 // The numeral for constant `t`.
 export function numeralIn(ts: Types, t: Tree): i32 {
@@ -59,7 +61,15 @@ export function eitherMade(
 ): Made | null {
   if a == null || b == null || a.list != null || b.list != null { return null }
   const ty = eitherType(ts, a.ty, b.ty)
-  return if ty < 0 { null } else { { at: a.at.concat(b.at), ty, list: null, held: a.held.concat(b.held) } }
+  if ty < 0 { return null }
+  const parts = if a.parts == null || b.parts == null { null } else { a.parts.concat(b.parts) }
+  return {
+    at: a.at.concat(b.at),
+    ty,
+    list: null,
+    held: a.held.concat(b.held),
+    parts,
+  }
 }
 
 // The type that stands for both `a` and `b`, or -1.
@@ -210,6 +220,20 @@ function meetsNew(ts: Types, t: i32, to: i32): boolean {
   return false
 }
 
+// Whether a record in a literal of type `t` lacks a field that a `to` has there.
+export function leavesOut(ts: Types, t: i32, to: i32): boolean {
+  const n = typeAt(ts, structure(ts, t))
+  const y = typeAt(ts, structure(ts, slotType(ts, to)))
+  if n.form != y.form { return false }
+  if n.form == "list" { return leavesOut(ts, n.kids[0], y.kids[0]) }
+  if n.form != "record" { return false }
+  for name, i in y.names {
+    const at = n.names.indexOf(name)
+    if at < 0 || leavesOut(ts, n.kids[at], y.kids[i]) { return true }
+  }
+  return false
+}
+
 // The type that a literal of type `t` is made at for a place of type `to`: the place's, and beside it
 // the fields that only the literal has, which the record keeps (T4.6).
 function withRest(ts: Types, t: i32, to: i32): i32 {
@@ -251,6 +275,16 @@ export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   return to
 }
 
+// Whether `m`, a `have` so far, can be made at `want` where it is compared with one, and has every field of a
+// `want`. One that can't is not equal to it.
+export function madeBeside(ts: Types, m: Made, have: i32, want: i32): boolean {
+  const t = madeAt(ts, m, have, want)
+  return t >= 0
+    && same(ts, t, want)
+    && !leavesOut(ts, want, m.ty)
+    && (m.parts?.every((h) => staysAt(ts, h, want)) ?? false)
+}
+
 // Whether a `t` takes `h` as it is.
 function staysAt(ts: Types, h: Held, t: i32): boolean {
   let at = t
@@ -260,5 +294,5 @@ function staysAt(ts: Types, h: Held, t: i32): boolean {
     if i < 0 || i >= n.kids.length { return true }
     at = n.kids[i]
   }
-  return deliver(ts, h.ty, at, false).how != "refused"
+  return if h.short ?? false { !leavesOut(ts, h.ty, at) } else { deliver(ts, h.ty, at, false).how != "refused" }
 }
