@@ -102,7 +102,6 @@ import {
 import { Opens, given, isOpen, meetOpens } from "./opens"
 import {
   isBox,
-  isNew,
   isSeveral,
   layoutsIn,
   literalBase,
@@ -117,7 +116,7 @@ import {
 } from "./shapes"
 import { split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
-import { heldAt, isView, listOf, seenAs, slotType, varies } from "./types"
+import { heldAt, isView, seenAs, slotType, varies } from "./types"
 
 export function binding(
   name: string,
@@ -181,6 +180,8 @@ export type Value = {
   joint: i32,
   // Whether it is chosen from constants, and holds the bits of a radix one that spells another number.
   bits: boolean,
+  // Whether it is a text that a name stands for, which goes to no nominal type (T10.2).
+  called: boolean,
   // The least `n` for which what wrote it says that it is a whole number from 0 to below 2^n, or -1.
   room: i32,
 }
@@ -545,6 +546,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    called: false,
     room: -1,
   }
 }
@@ -685,6 +687,7 @@ export function plain(ty: i32, op: Opnd): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    called: false,
     room: -1,
   }
 }
@@ -705,6 +708,7 @@ export function constant(t: Tree): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    called: false,
     room: -1,
   }
 }
@@ -865,6 +869,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     maybe: v.maybe,
     joint: v.joint,
     bits: v.bits,
+    called: v.called,
     room: v.room,
   }
 }
@@ -1096,16 +1101,26 @@ export function eitherNow(
   return eitherMade(w.ts, exactly(w, a), exactly(w, b))
 }
 
+// Whether `m`, which began empty, may be taken to hold only what this walk saw go in. What other functions put in one
+// that they share is not known, once it gave the elements a type.
+function holdsNothing(w: Walk, m: Made): boolean {
+  return !isShared(w, m)
+    || shapeOf(w.ts, inner(typeAt(w.ts, structure(w.ts, m.ty)))) == NOTHING
+}
+
 // `m` with what was put in it since it was made.
 export function exactly(w: Walk, m: Made): Made {
-  const began = m.exact == null && m.empty && m.at.length == 1
+  const began = m.exact == null
+    && m.empty
+    && m.at.length == 1
+    && holdsNothing(w, m)
   const puts: i32[] = []
   for k in m.at {
     const put = w.within[k]
     if put != null { puts.push(put) }
   }
   if puts.length == 0 && !began { return m }
-  let all: i32 | null = if m.exact != null { inner(typeAt(w.ts, m.exact)) } else if began { NEVER } else { null }
+  let all: i32 | null = if m.exact != null { inner(typeAt(w.ts, m.exact)) } else if began { NOTHING } else { null }
   for put in puts {
     all = if put < 0 { null } else { eitherExact(w.ts, all, put) }
   }
@@ -1232,12 +1247,7 @@ function deliveredNow(
     return v.op
   }
   const written = v.tree != null || v.op is OStr || v.op is OImm
-  // Nor is a name for a text, which goes to no nominal type.
-  const word = v.op is OStr
-    && node >= 0
-    && nodeAt(bare(node)) is Ident
-    && membersOf(w.ts, to).some((m) => isNew(w.ts, m))
-  const lit = if written && !word && isSeveral(w.ts, to) { w.run.literalInto(w, v, to, node) } else { null }
+  const lit = if written && isSeveral(w.ts, to) { w.run.literalInto(w, v, to, node) } else { null }
   if lit != null { return lit }
   const seen = typeAt(w.ts, to)
   if seen.form == "seen" && isKnown(w.ts, seen.kids[0]) {

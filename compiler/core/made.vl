@@ -8,6 +8,7 @@ import { deliver } from "./deliver"
 import { join, settle } from "./joins"
 import { YES, isApart, numeralAlone, numeralFits, ownOf } from "./fits"
 import {
+  hasPart,
   isNew,
   literalBase,
   same,
@@ -107,9 +108,9 @@ export function eitherExact(
   b: i32 | null,
 ): i32 | null {
   if a == null || b == null { return null }
-  // `never` is what a list or a map with nothing in it holds.
-  if a == b || b == NEVER { return a }
-  if a == NEVER { return b }
+  // A list or a map with nothing in it holds `NOTHING`.
+  if a == b || b == NOTHING { return a }
+  if a == NOTHING { return b }
   const x = typeAt(ts, a)
   const y = typeAt(ts, b)
   const isRecord = x.form == "record" && x.name == ""
@@ -277,6 +278,12 @@ function alone(ts: Types, t: i32, numbers: boolean, texts: boolean): i32 {
   return recordOf(ts, fields)
 }
 
+// The type that `m`, an `own`, has where it is made as a `to` with no more fields, or NEVER.
+export function becomes(ts: Types, m: Made | null, own: i32, to: i32): i32 {
+  const at = if m == null { -1 } else { madeAt(ts, m, own, to) }
+  return if at >= 0 && same(ts, at, slotType(ts, to)) { at } else { NEVER }
+}
+
 // The type that `a`, made as `x`, and `b`, made as `y`, meet at where neither takes the other: a new
 // one is made at the other's type, and two new ones where their parts meet. NEVER if there is none.
 export function metMade(
@@ -288,7 +295,13 @@ export function metMade(
 ): i32 {
   if x != null && y != null {
     const t = eitherType(ts, x.ty, y.ty)
-    return if t < 0 { NEVER } else { madeAlone(ts, t) }
+    if t < 0 { return NEVER }
+    // One that a place gave a type keeps it, and the other is made at that.
+    const placed = (m: Made, own: i32) => deliver(ts, madeAlone(ts, m.ty), own, false).how == "refused"
+    const at = if placed(x, a) { becomes(ts, y, b, a) } else { NEVER }
+    if at != NEVER { return at }
+    const there = if placed(y, b) { becomes(ts, x, a, b) } else { NEVER }
+    return if there != NEVER { there } else { madeAlone(ts, t) }
   }
   if x != null && madeAt(ts, x, a, b) >= 0 { return b }
   return if y != null && madeAt(ts, y, b, a) >= 0 { a } else { NEVER }
@@ -405,7 +418,9 @@ export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   const ty = if shapeOf(ts, m.ty) == NOTHING { have } else { m.ty }
   if shapeOf(ts, ty) == NOTHING { return -1 }
   const wide = deliver(ts, ty, want, true)
-  const d = if wide.how == "refused" && m.exact != null { deliver(ts, m.exact, want, true) } else { wide }
+  // Something empty in it goes where its type does.
+  const exact = if m.exact == null || hasPart(ts, m.exact, [NOTHING]) { ty } else { m.exact }
+  const d = if wide.how == "refused" && exact != ty { deliver(ts, exact, want, true) } else { wide }
   if d.how == "refused" { return -1 }
   // One that several members of `want` take is built as what they say of it together.
   const at = if d.how == "build" && sortOf(ts, d.at) == "seen" { ownOf(ts, d.at) } else { slotType(ts, d.at) }
