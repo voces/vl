@@ -14,6 +14,7 @@ import {
   ObjLit,
   P,
   Paren,
+  Spread,
   TPL_RENDER_LOCAL,
   Unary,
   callHasTyArgs,
@@ -73,9 +74,11 @@ import {
   bindingOf,
   event,
   fault,
+  goneBy,
   hearNear,
   heard,
   inVariable,
+  isGone,
   isNum,
   noValue,
   noteRises,
@@ -132,10 +135,9 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
     && !hasHole(w.ts, sig, sig.params[0]) { sig.params[0] } else { -1 }
   const x = w.run.expr(w, m.memObj, want)
   if x.open >= 0 { fault(w, m.memObj, { q: "unknown" }) }
-  if x.ty == NEVER { return noValue() }
-  const g = grantOf(w, x.ty, name, n.callFn)
+  const g = if isGone(x.ty) { goneBy([x.ty]) } else { grantOf(w, x.ty, name, n.callFn) }
   if g != null {
-    for arg in n.callArgs { w.run.expr(w, arg, -1) }
+    for arg in n.callArgs { valueIn(w, arg) }
     return g
   }
   if x.ty == VOID {
@@ -175,6 +177,12 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
     return callTo(w, std, n, x, m.memObj, node)
   }
   return unbuilt(w, node, "a method of std")
+}
+
+// Walks argument `a` of a call of something unknown.
+function valueIn(w: Walk, a: i32) {
+  const n = nodeAt(a)
+  w.run.expr(w, if n is Spread { n.spdArg } else { a }, -1)
 }
 
 // Whether the `self` of `s` is of the kind of a value of type `t`.
@@ -433,6 +441,7 @@ function callTo(
     ty = namedAs(w.opens, i.result, ty)
   }
   noteRises(w)
+  w.calls.push({ node, key: i.key, args: nodes })
   event(w, "call", i.key, node)
   if told != null { told.calls[n.callFn] = i.key }
   const r = call(
@@ -443,8 +452,10 @@ function callTo(
   if i.result == VOID || i.result == NEVER {
     stmt(w.b, { efRhs: r })
     if i.result == NEVER {
-      // One that gives nothing yet, in a ring of calls, may still come back.
-      if !i.open || i.at == SETTLED { w.live = false }
+      // One that gives nothing yet, in a ring of calls, may still come back, and so would one that is
+      // wrong.
+      if (!i.open || i.at == SETTLED) && !i.wrong { w.live = false }
+      if i.wrong { w.doubt = true }
       stmt(w.b, { tpWhy: 0 })
     }
     return plain(i.result, ovOf(-1))
@@ -576,7 +587,7 @@ function print(w: Walk, n: Call, node: i32): Value {
   }
   const v = w.run.expr(w, n.callArgs[0], -1)
   const t = shapeOf(w.ts, v.ty)
-  if t == NEVER { return noValue() }
+  if isGone(t) { return goneBy([t]) }
   if t == VOID {
     fault(w, n.callArgs[0], { q: "novalue" })
     return noValue()

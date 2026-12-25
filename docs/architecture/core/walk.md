@@ -16,9 +16,8 @@ refusals in the same order.
 
 1. `compiler/core/module.vl:walkProgram` takes the modules in order, each after those it imports. It
    walks a module's top level, every function a call asked for, and the module's functions whose types
-   are all written. A function that nothing in the program calls and whose types are not all written
-   is walked at each of a few types, and what is wrong at every one of them is reported, except that a
-   place for a record or a list refuses each of them.
+   are all written. A function that its own module never calls and whose types are not all written is
+   walked with nothing known (`UNKNOWN`) of those it leaves out.
 2. A call names an **instance**: a function at the types of its parameters
    (`compiler/core/record.vl:instanceOf`). Two calls at the same types share it,
    from whichever modules they come.
@@ -87,6 +86,28 @@ before the first turn (`strings.vl:overViews`), so its place and length are not 
 name: a type, a count, a written name, another node. A step reports one with
 `compiler/core/values.vl:fault`, and `compiler/core/words.vl:words` alone makes the message. A new
 question is a name in its record's `q`, and `words.vl` doesn't compile until it has a sentence for it.
+
+**Two types without values.** `NEVER` is the type of what gives no value, a faulty expression too, and
+nothing after it is reported. `UNKNOWN` is the type of a value that nothing is known of: it fits every
+place, every operation on it gives another, and no fault rests on it. An instance walked with it is
+there for its faults, and no program holds its code.
+
+**Where a mistake is reported.** Each instance keeps its own faults and calls, and
+`compiler/core/place.vl:placeFaults` places them once every instance is settled:
+
+1. A fault is the function's own where its parameters are all written, where every instance that its
+   own module made has it and so does a walk at `UNKNOWN`, or where the question is about the text alone
+   (`isAlways`). No call of another module decides this.
+2. Any other comes from the types of a call. `climb` goes up from the instance to its callers, as long
+   as the caller's own open parameters decide the type, and reports the fault at the first call that
+   chose it, in whichever module. A call in `std` is not it: that goes on to the call that reached `std`.
+3. `blamed` finds the argument by walking the function again with half of its open parameters at
+   `UNKNOWN`. These walks have a budget, the number of instances and 64 more. Past it the call is
+   reported and not the argument.
+4. One argument gets one error, which counts the other lines it breaks (`merged`).
+
+A fault that finds no call is reported in the function, so a program with one is always refused. The
+walks at `UNKNOWN` that placing asks for are forgotten after it, so no build takes one from another.
 
 ## Taking a module from the build before
 
@@ -172,8 +193,8 @@ token once more, as each instance that a call made of it, with a listener (`comp
 - **A type parameter keeps its name** in the function that has it: the copy is walked with a name for each
   type that the call gives. The call shows what they stand for.
 - **More than one instance.** A parameter with no type shows the union of what the calls give it, and a
-  call shows the instance it runs. In a function that nothing calls, a type is shown only where the walks
-  at every guess agree.
+  call shows the instance it runs. In a function that nothing calls, a type is shown only where it
+  doesn't rest on what no call says.
 - **Names that no walk meets.** What a function's first line or an import names is answered at its
   declaration, and a type's name from the declarations of its module, with the fields as they are written.
 
@@ -243,8 +264,7 @@ runs every program that is right once more, built with `-O`.
   number in a string is refused.
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
   not fixed by an argument of that type.
-- The body of a function with bounds is walked only where it is called, so a member that its bound does
-  not name is found only where the argument lacks it too.
+- A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A build is taken from only while the process lives: records have no file format.
 - The code store never forgets the texts it numbered: about two for each edit of a function.
 - Functions of one name that come from two modules, each for another kind of `self`, are refused.

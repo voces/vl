@@ -9,16 +9,16 @@ import {
   nodeChildren,
   nodeTokOf,
 } from "../ast"
+import { startsWith } from "std:str"
 import { Code, newCode } from "./code"
 import { Opnd } from "../ir"
-import { AskedFit, AskedPart, Fault, sameFault } from "./asked"
+import { Fault } from "./asked"
 import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
-import { NEVER, Types, VOID, typeAt } from "./table"
-import { structure, typeKey } from "./shapes"
+import { NEVER, Types, VOID } from "./table"
+import { typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
-import { same } from "./shapes"
 
 // A value of type `value`, node `node`, goes to field `name`, or to an element for "", of what a slot
 // written at `to` holds.
@@ -86,6 +86,9 @@ export const NEW = -1
 export const WAITS = -2
 export const SETTLED = -3
 
+// The call at `node` of the instance `key`. `args` has the node of each argument, by parameter.
+export type Called = { node: i32, key: string, args: i32[] }
+
 // One function at the parameter types of its calls, with what its body asked of other declarations
 // (`asks`). `key` names it in every module, and `home` is where its names are
 // looked up.
@@ -137,9 +140,13 @@ export type Instance = {
   moved: boolean,
   steps: Step[],
   code: Code,
+  // The calls of functions of the program, in the order of the text.
+  calls: Called[],
   puts: Puts,
   writes: Write[],
   faults: Fault[],
+  // Whether something is wrong in it or in what it calls, as far as its walk knew.
+  wrong: boolean,
   proof: Proof,
   // Whether the build before has had its turn to give it.
   tried: boolean,
@@ -348,6 +355,9 @@ export function newModule(s: Source): Module {
   }
 }
 
+// Whether `m` is one of std's, which a program compiles only what it uses of.
+export function isStd(m: Module): boolean { return startsWith(m.key, "std:") }
+
 // The instance whose body is the top level of `m`.
 export function startOf(m: Module): Instance {
   return newInstance(m.key + "#", m, -1, [], VOID)
@@ -393,9 +403,11 @@ export function newInstance(
     moved: false,
     steps: [],
     code: newCode(NEVER),
+    calls: [],
     puts: newPuts(home.key),
     writes: [],
     faults: [],
+    wrong: false,
     proof: "unknown",
     tried: false,
     ring: key,
@@ -441,93 +453,6 @@ export function instanceOf(
 export function addInstance(all: Instances, i: Instance) {
   all.byKey[i.key] = all.list.length
   all.list.push(i)
-}
-
-// Every fault of the program in the order of its text, one for each place and kind: those of its
-// `modules`' declarations and of what `asked` calls. `guessed` has, for each function that nothing calls and whose types
-// are not all written, an instance per type tried: what is wrong at each of them is wrong at any. A guess that never settles says nothing.
-export function faultsOf(
-  ts: Types,
-  all: Instances,
-  modules: Module[],
-  asked: Instance[],
-  guessed: Instance[][],
-): Fault[] {
-  const out: Fault[] = []
-  for m in modules { addFaults(out, m.faults) }
-  for i in calledFrom(all, asked) { addFaults(out, i.faults) }
-  for tries in guessed {
-    let left: Fault[] | null = null
-    for t in tries {
-      const own: Fault[] = []
-      for i in calledFrom(all, [t]) {
-        addFaults(
-          own,
-          i.faults.filter(
-            (f) => f.asked.q != "closed" && f.asked.q != "unsettled",
-          ),
-        )
-      }
-      left = if left == null { own } else { left.filter((f) => own.some((g) => sameFault(g, f) && !isGuessed(ts, f, g))) }
-    }
-    if left != null { addFaults(out, left) }
-  }
-  return out
-}
-
-// Whether `f` and `g`, one place's refusal of two guesses, only say that neither guess is a list or a
-// record, or that neither has a member of some name: no list of guesses holds the one that the place takes.
-function isGuessed(ts: Types, f: Fault, g: Fault): boolean {
-  const a = f.asked
-  const b = g.asked
-  if a is AskedPart && b is AskedPart {
-    return ["member", "property", "entry"].includes(a.q)
-      && !same(ts, a.on, b.on)
-      && typeAt(ts, structure(ts, a.on)).form == "prim"
-  }
-  return a is AskedFit
-    && b is AskedFit
-    && a.q == "expected"
-    && !same(ts, a.from, b.from)
-    && typeAt(ts, structure(ts, a.to)).form != "prim"
-}
-
-// The instances in `from`, and those that they call.
-export function calledFrom(all: Instances, from: Instance[]): Instance[] {
-  const seen: {[string]: boolean} = Map()
-  const out: Instance[] = []
-  const add = (i: Instance) => {
-    if seen.has(i.key) { return }
-    seen[i.key] = true
-    out.push(i)
-  }
-  for i in from { add(i) }
-  let k = 0
-  while k < out.length {
-    for c in out[k].code.calls {
-      const at = all.byKey[c.key]
-      if at != null { add(all.list[at]) }
-    }
-    k += 1
-  }
-  return out
-}
-
-function addFaults(out: Fault[], more: Fault[]) {
-  for f in more {
-    if out.some((o) => sameFault(o, f)) { continue }
-    let i = out.length
-    out.push(f)
-    while i > 0 && posOf(out[i - 1].at.node) > posOf(f.at.node) {
-      out[i] = out[i - 1]
-      i -= 1
-    }
-    out[i] = f
-  }
-}
-
-function posOf(node: i32): i32 {
-  return if node < 0 { 0 } else { nodeAt(node).pos }
 }
 
 export function tokOf(node: i32): i32 {

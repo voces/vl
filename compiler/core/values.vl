@@ -21,6 +21,7 @@ import {
   writeGlobal,
 } from "./code"
 import {
+  Called,
   Deed,
   Event,
   Instance,
@@ -42,6 +43,7 @@ import {
   NULL,
   STR,
   Types,
+  UNKNOWN,
   VOID,
   typeAt,
 } from "./table"
@@ -181,9 +183,12 @@ export type Walk = {
   loops: Loop[],
   // Whether control reaches the next statement.
   live: boolean,
+  // Whether it may not after all: a call before it gives nothing because something is wrong in it.
+  doubt: boolean,
   unset: Unset,
   again: boolean,
   faults: Fault[],
+  calls: Called[],
   // The instance whose body this is.
   i: Instance,
   events: Event[],
@@ -252,9 +257,11 @@ export function newWalk(run: Run, i: Instance): Walk {
     top: i.decl == -1,
     loops: [],
     live: true,
+    doubt: false,
     unset: [],
     again: false,
     faults: [],
+    calls: [],
     i,
     events: [],
     given: [],
@@ -353,6 +360,14 @@ export function fault(w: Walk, node: i32, asked: Asked) {
 
 // The value of an expression that is wrong, which every use takes.
 export function noValue(): Value { return plain(NEVER, NO_OPERAND) }
+
+// Whether a value of type `t` is none, or one that nothing is known of. Either has no more wrong with it.
+export function isGone(t: i32): boolean { return t == NEVER || t == UNKNOWN }
+
+// What an operation makes of values of types `ts`, one of which `isGone`.
+export function goneBy(ts: i32[]): Value {
+  return plain(if ts.includes(NEVER) { NEVER } else { UNKNOWN }, NO_OPERAND)
+}
 
 // What stands for a value of type `ty` in code that nothing reaches.
 export function nothing(w: Walk, ty: i32): Value {
@@ -706,7 +721,7 @@ export function delivered(
   slot: boolean,
 ): Opnd {
   if v.open >= 0 { meets(w, v.open, to, "place", node) }
-  if v.ty == NEVER || to == NEVER { return v.op }
+  if isGone(v.ty) || isGone(to) { return v.op }
   if v.tree != null && isNum(to) { return numberAt(w, v, to, node) }
   if !slot { meets(w, v.ty, to, "place", node) }
   const from = widened(w, v, to)
@@ -756,6 +771,7 @@ function isAt(ts: Types, at: i32, to: i32): boolean {
 // `NEVER`: what a slot of that type gives, where they are stored apart.
 export function oneOf(ts: Types, a: i32, b: i32): i32 {
   if a == b { return a }
+  if a == UNKNOWN || b == UNKNOWN { return UNKNOWN }
   const k = knownAs(ts, a)
   if !varies(ts, k) { return if same(ts, a, b) { a } else { NEVER } }
   if isAt(ts, a, b) { return b }
@@ -780,13 +796,13 @@ export function widerOf(ts: Types, a: i32, b: i32): i32 {
 export function rise(w: Walk, b: Binding, t: i32) {
   const to = oneOf(w.ts, b.ty, t)
   const h = holderOf(w, b.node)
-  if to == NEVER || to == b.ty || !canChange(w, h) { return }
+  if isGone(to) || to == b.ty || !canChange(w, h) { return }
   raise(w, h, b.node, to)
 }
 
 // The type that a name written at type `to` has when `v` is all that it ever holds.
 export function placed(w: Walk, v: Value, to: i32): i32 {
-  if !varies(w.ts, to) { return to }
+  if v.ty == UNKNOWN || !varies(w.ts, to) { return to }
   const d = deliver(w.ts, v.ty, to, false)
   return if d.how == "refused" || d.at == NEVER { to } else { d.at }
 }
@@ -819,7 +835,7 @@ export function replaced(w: Walk, v: Value) {
 
 // `v` where a later operand's code doesn't come between it and the call.
 export function inVariable(w: Walk, v: Value): Value {
-  if v.tree != null || v.ty == VOID || v.ty == NEVER { return v }
+  if v.tree != null || v.ty == VOID || isGone(v.ty) { return v }
   const out = joinVar(w.b, v.ty)
   assign(w.b, out, v.op)
   const r = plain(v.ty, ovOf(out))

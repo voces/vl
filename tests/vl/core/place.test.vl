@@ -1,0 +1,228 @@
+// Where a mistake is reported (`compiler/core/place.vl`): in the function that makes it, or at the call
+// that gave the function its types.
+
+import { expect, it } from "std:test"
+import { toString } from "std:fmt"
+import { Ident, NumLit, nodeAt, tokCol, tokLine } from "../../../compiler/ast"
+import { nodeStartTok } from "../../../compiler/fmt_util"
+import { compiled, compiledAll } from "../support/core_programs"
+import { Text, use } from "../support/core_program"
+
+// What is wrong in the program of the lines `src`, each with the line and column it is reported at.
+function placed(src: string[]): string[] {
+  return compiled(src.join("\n")).wrong.map((w) => {
+    const t = nodeStartTok(w.node)
+    return toString(tokLine(t)) + ":" + toString(tokCol(t) + 1) + " " + w.text
+  })
+}
+
+it("reports what is wrong at every type once, in the function", () => {
+  expect(
+    placed(
+      [
+        "function f(x) { return x + nope }",
+        "print(f(1))",
+        "print(f(2.5))",
+        "print(f(\"a\"))",
+      ],
+    ),
+  ).toEqual(
+    ["1:28 undeclared identifier 'nope'"],
+  )
+})
+
+it("reports a type the body can't use at the argument that has it", () => {
+  expect(
+    placed(
+      [
+        "function len0(a, b) { return a.size + b }",
+        "print(len0({ size: 1 }, 2))",
+        "print(len0({ wide: 1 }, 2))",
+      ],
+    ),
+  ).toEqual(
+    ["3:12 argument 1: no field 'size' on {wide: i32} (in `len0`, at 1:30)"],
+  )
+})
+
+it("goes up through a function that hands its own parameter on", () => {
+  expect(
+    placed(
+      [
+        "function inner(a) { return a.size }",
+        "function outer(b) { return inner(b) }",
+        "print(outer({ size: 1 }))",
+        "print(outer({ wide: 1 }))",
+      ],
+    ),
+  ).toEqual(
+    ["4:13 argument 1: no field 'size' on {wide: i32} (in `inner`, at 1:28)"],
+  )
+})
+
+it("stops at the call that chose the type, whoever calls it", () => {
+  expect(
+    placed(
+      [
+        "function inner(a) { return a.size }",
+        "function outer(b) { return inner({ wide: 1 }) + b }",
+        "print(inner({ size: 1 }))",
+        "print(outer(1))",
+        "print(outer(2.5))",
+      ],
+    ),
+  ).toEqual(
+    ["2:34 argument 1: no field 'size' on {wide: i32} (in `inner`, at 1:28)"],
+  )
+})
+
+it(
+  "stops at a call that builds the wrong type around what it was given",
+  () => {
+    expect(
+      placed(
+        [
+          "function a(x) { return x.q }",
+          "function b(x) { return a(x) }",
+          "function c(x) { return b({ q: x }) + b({ z: x }) }",
+          "print(c(1))",
+        ],
+      ),
+    ).toEqual(
+      ["3:40 argument 1: no field 'q' on {z: i32} (in `a`, at 1:24)"],
+    )
+  },
+)
+
+it("says one error for an argument that breaks several lines", () => {
+  expect(
+    placed(
+      [
+        "function f(a) {",
+        "  const x = a.one",
+        "  const y = a.two",
+        "  return x + y",
+        "}",
+        "print(f({ one: 1, two: 2 }))",
+        "print(f({ three: 3 }))",
+      ],
+    ),
+  ).toEqual(
+    [
+      "7:9 argument 1: no field 'one' on {three: i32} (in `f`, at 2:13, and 1 more there)",
+    ],
+  )
+})
+
+it(
+  "checks a function that nothing calls, with nothing known of its open parameters",
+  () => {
+    expect(placed(["function f(x) { return x.a + nope }"])).toEqual(
+      ["1:30 undeclared identifier 'nope'"],
+    )
+    expect(placed(["function f(x) { return x.a + x.b(1) }"])).toEqual([])
+  },
+)
+
+it("knows the fields a bound names in a function that nothing calls", () => {
+  expect(placed(["function f<T: { a: i32 }>(x: T): i32 { return x.b }"]).length).toEqual(
+    1,
+  )
+  expect(placed(["function f<T: { a: i32 }>(x: T): i32 { return x.a }"])).toEqual(
+    [],
+  )
+})
+
+it("never loses a fault: a program with one is refused", () => {
+  for arg in ["true", "[1]", "{ b: 1 }", "\"s\""] {
+    expect(
+      placed(
+        [
+          "function f(x, n: i32): i32 {",
+          "  if n > 0 { return g(x, n - 1) }",
+          "  return x.a",
+          "}",
+          "function g(x, n: i32): i32 { return f(x, n) }",
+          "print(f(" + arg + ", 3))",
+        ],
+      ).length,
+    ).toEqual(
+      1,
+    )
+  }
+})
+
+it(
+  "says which type of a bound is unknown, and not that the argument misses it",
+  () => {
+    expect(
+      placed(
+        [
+          "function n<T: { n: Nope }>(x: T): i32 { return 1 }",
+          "print(n({ n: 1 }))",
+        ],
+      ).map(
+        (t) => t.includes("Nope") && !t.includes("bound"),
+      ),
+    ).toEqual(
+      [true],
+    )
+  },
+)
+
+it("says what a return without a value leaves out", () => {
+  expect(placed(["function h(a: i32): i32 { return }", "print(h(1))"])).toEqual(
+    [
+      "1:27 this function gives i32, so `return` needs a value; annotate its result `: void` if it gives none",
+    ],
+  )
+})
+
+// What is wrong in the program of `texts`, each with the number or the name it is reported at.
+function blamed(texts: Text[]): string[] {
+  return compiledAll(texts).wrong.map((w) => {
+    const n = nodeAt(w.node)
+    const at = if n is NumLit { n.numText } else if n is Ident { n.identName } else { "?" }
+    return at
+      + ": "
+      + (if w.text.includes(" (in ") { w.text.slice(0, w.text.indexOf(" (in ")) } else { "" })
+  })
+}
+
+const LOW: Text = {
+  key: "low",
+  src: "export function len(x) { return x.size }",
+  uses: [],
+}
+
+const MID: Text = {
+  key: "mid",
+  src: "export function pick(c, a) { return if c { len(a) } else { 0 } }",
+  uses: [use("len", "low")],
+}
+
+it("goes up through as many modules as it takes", () => {
+  const main = {
+    key: "main",
+    src: "print(pick(true, { size: 1 }))\nprint(pick(true, 77))",
+    uses: [use("pick", "mid")],
+  }
+  expect(blamed([LOW, MID, main])).toEqual(
+    ["77: argument 2: no field 'size' on i32"],
+  )
+})
+
+it("keeps a module's own mistakes whatever another module calls", () => {
+  const lib = {
+    key: "lib",
+    src: "export function f(x) { return x + nope }\nexport function g(x) { return x.size }",
+    uses: [],
+  }
+  const calls = (src: string): Text => ({ key: "main", src, uses: [use("f", "lib"), use("g", "lib")] })
+  const own = "nope: "
+  expect(blamed([lib, calls("print(1)")])).toEqual([own])
+  expect(blamed([lib, calls("print(f(1))")])).toEqual([own])
+  expect(blamed([lib, calls("print(f(1.5))\nprint(g(88))")])).toEqual(
+    [own, "88: argument 1: no field 'size' on i32"],
+  )
+})

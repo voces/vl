@@ -38,15 +38,15 @@ import {
   SETTLED,
   Signature,
   asideOf,
-  calledFrom,
   forget,
   instanceOf,
   newInstance,
   newModule,
 } from "./record"
+import { reachedFrom } from "./place"
 import { baseOf, same, showType, structure, typeKey, unionOf } from "./shapes"
 import { walkInstance } from "./stmts"
-import { NEVER, NOTHING, UNASKED, intText, setBody, typeAt } from "./table"
+import { NEVER, NOTHING, UNKNOWN, intText, setBody, typeAt } from "./table"
 import { answerOf, keyOf, typeAt as writtenAt } from "./tops"
 import { aliasOf } from "./types"
 import { Run, newWalk } from "./values"
@@ -83,8 +83,8 @@ export type Editor = {
   w: Walked,
   // The instances that a call or a written type asked for, by `placeKey`.
   made: {[string]: Instance[]},
-  // The same for what only a guess at a function that nothing calls asked for.
-  guessed: {[string]: Instance[]},
+  // The same for what only a function that its own module never calls asked for.
+  alone: {[string]: Instance[]},
   opens: Opens,
   heard: {[string]: Heard},
   edit: Edit | null,
@@ -94,12 +94,8 @@ export type Editor = {
 type Around = { home: Module, decl: i32 }
 
 export function editorOf(run: Run, w: Walked): Editor {
-  const made = byPlace(calledFrom(run.all, w.starts.concat(w.asked)))
-  const tries: Instance[] = []
-  for g in w.guessed {
-    for i in g { tries.push(i) }
-  }
-  const guessed = byPlace(calledFrom(run.all, tries))
+  const made = byPlace(reachedFrom(run, w.starts.concat(w.asked)))
+  const alone = byPlace(reachedFrom(run, w.alone))
   const none = asideOf(
     newModule({ key: "", root: -1, imports: [], exports: [] }),
   )
@@ -107,7 +103,7 @@ export function editorOf(run: Run, w: Walked): Editor {
     run,
     w,
     made,
-    guessed,
+    alone,
     opens: newWalk(run, none).opens,
     heard: Map(),
     edit: null,
@@ -443,6 +439,7 @@ function functionAt(q: Editor, tok: i32): Around | null {
 }
 
 // The one type that a reader is shown for `types`, those of a name in each instance, or "" for none.
+// Where no call made the instances, and they are not `sure`, only what all of them agree on is known.
 function shown(q: Editor, types: i32[], sure: boolean): string {
   const t = joined(q, types, sure)
   return if t < 0 { "" } else { showType(q.run.ts, t) }
@@ -458,7 +455,7 @@ function joined(q: Editor, types: i32[], sure: boolean): i32 {
   const known: i32[] = []
   for own in types {
     const t = asRead(q.opens, own)
-    if t == NEVER || t == NOTHING || t == UNASKED { continue }
+    if t == NEVER || t == NOTHING || t == UNKNOWN { continue }
     if !known.some((k) => same(ts, k, t)) { known.push(t) }
   }
   if known.length == 0 { return -1 }
@@ -650,7 +647,7 @@ export function ownersAt(q: Editor, tok: i32): i32[] {
     const t = heardOf(q, i).owners[tok]
     // A branch that this instance has no use for isn't walked.
     if t == null { continue }
-    if t == NEVER || t == NOTHING || t == UNASKED { return [] }
+    if t == NEVER || t == NOTHING || t == UNKNOWN { return [] }
     if !out.includes(t) { out.push(t) }
   }
   return out
@@ -662,12 +659,12 @@ function instancesOf(q: Editor, p: Around): { all: Instance[], sure: boolean } {
   if e != null && p.home === e.home { return { all: e.made, sure: e.sure } }
   const key = placeKey(p.home, p.decl)
   const made = q.made[key]
-  const had = made ?? q.guessed[key]
+  const had = made ?? q.alone[key]
   if had != null { return { all: had, sure: made != null } }
   const d = if p.decl < 0 { null } else { nodeAt(p.decl) }
   const sig = if d is FuncDecl { answerOf(newWalk(q.run, asideOf(p.home)), p.home, d.fnName).sig } else { null }
   const one = if d is FuncDecl && sig != null { [unasked(q, p.home, p.decl, d.fnName, sig)] } else { [] }
-  q.guessed[key] = one
+  q.alone[key] = one
   return { all: one, sure: false }
 }
 
