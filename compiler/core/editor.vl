@@ -9,6 +9,7 @@ import {
   FuncDecl,
   Ident,
   ImportDecl,
+  LetDecl,
   Member,
   Param,
   Program,
@@ -26,7 +27,7 @@ import { nodeLastTok, nodeStartTok } from "../fmt_util"
 import { some } from "std:array"
 import { join } from "std:str"
 import { Decl, Names, Scope, typeOfAnnotation, typeOfDecl } from "./annotations"
-import { hasHole } from "./generics"
+import { signatureAt } from "./generics"
 import { Listener, Near, nameTokOf, newListener } from "./hear"
 import { Walked, declaredName } from "./module"
 import { Opens, asRead, isOpen } from "./opens"
@@ -34,6 +35,7 @@ import {
   Instance,
   Instances,
   Module,
+  SETTLED,
   Signature,
   asideOf,
   calledFrom,
@@ -45,7 +47,7 @@ import {
 import { baseOf, same, showType, structure, typeKey, unionOf } from "./shapes"
 import { walkInstance } from "./stmts"
 import { NEVER, NOTHING, UNASKED, intText, setBody, typeAt } from "./table"
-import { answerOf, typeAt as writtenAt } from "./tops"
+import { answerOf, keyOf, typeAt as writtenAt } from "./tops"
 import { aliasOf } from "./types"
 import { Run, newWalk } from "./values"
 
@@ -65,8 +67,15 @@ type Heard = {
 
 // A statement of a top level in the text as it is now, where the checked program has another: `now`
 // reads it, in module `home`, which is the checked one but for this. `made` are the instances to
-// walk it as, and `sure` tells whether calls made them.
-type Edit = { now: i32, home: Module, made: Instance[], sure: boolean }
+// walk it as, and `sure` tells whether calls made them. What those walks said is in `heard`: they have the
+// keys of the program's own instances.
+type Edit = {
+  now: i32,
+  home: Module,
+  made: Instance[],
+  sure: boolean,
+  heard: {[string]: Heard},
+}
 
 // A checked program and what was asked of it so far.
 export type Editor = {
@@ -111,48 +120,72 @@ export function editorOf(run: Run, w: Walked): Editor {
 export function takeEdit(q: Editor, m: Module, was: i32, now: i32) {
   const home = editedModule(m, was, now)
   const d = nodeAt(now)
-  const had = instancesOf(
-    q,
-    { home: m, decl: if d is FuncDecl { was } else { -1 } },
-  )
-  const made: Instance[] = []
-  const w = newWalk(q.run, asideOf(home))
-  const sig = if d is FuncDecl { answerOf(w, home, d.fnName).sig } else { null }
-  const old = if was < 0 { null } else { nodeAt(was) }
   if !(d is FuncDecl) {
-    for i in had.all { made.push(copyOf(q.run, i, home, -1)) }
-  } else if sig != null {
+    const had = instancesOf(q, { home: m, decl: -1 })
+    const made = had.all.map((i) => copyOf(q.run, i, home, -1))
+    q.edit = { now, home, made, sure: had.sure, heard: Map() }
+    return
+  }
+  withoutTrace(q, () => giveCells(q, m, home, now))
+  const w = newWalk(q.run, asideOf(home))
+  const a = answerOf(w, home, d.fnName)
+  const sig = a.sig
+  const old = if was < 0 { null } else { nodeAt(was) }
+  const before = if old is FuncDecl { instancesOf(q, { home: m, decl: was }) } else { { all: [], sure: false } }
+  const made: Instance[] = []
+  if sig != null {
     const names: string[] = []
     for p in if old is FuncDecl { old.fnParams } else { [] } {
       const n = nodeAt(p)
       names.push(if n is Param { n.parName } else { "" })
     }
-    const sameHoles = old is FuncDecl
-      && old.fnTyParams.length == d.fnTyParams.length
-    for i in had.all {
-      const params: i32[] = []
-      for t, k in sig.params {
+    const holes = if sig.holes == null { [] } else { sig.holes.types }
+    const sameHoles = old is FuncDecl && old.fnTyParams.length == holes.length
+    for i in before.all {
+      const args = if sameHoles { i.args } else { holes }
+      const own = if args.length == 0 { sig } else { signatureAt(w, a, args, now) ?? sig }
+      const params = own.params.mapIndexed((t, k) => {
         const at = names.indexOf(sig.names[k])
-        params.push(
-          if t >= 0 && !hasHole(q.run.ts, sig, t) { t } else if at >= 0 { i.params[at] } else { NEVER },
-        )
-      }
-      made.push(
-        alone(
-          q.run,
-          home,
-          now,
-          d.fnName,
-          params,
-          if sameHoles { i.args } else { [] },
-          sig.result,
-        ),
-      )
+        return if t >= 0 { t } else if at >= 0 { i.params[at] } else { NEVER }
+      })
+      made.push(alone(q.run, home, now, d.fnName, params, args, own.result))
     }
     if made.length == 0 { made.push(unasked(q, home, now, d.fnName, sig)) }
   }
-  q.edit = { now, home, made, sure: had.sure }
-  for i in made { q.heard.delete(i.key) }
+  q.edit = { now, home, made, sure: before.sure, heard: Map() }
+}
+
+// Gives each variable of `m` that function `now` of `home` may read the type it has in the checked start,
+// where the check gave it no cell because no function read it.
+function giveCells(q: Editor, m: Module, home: Module, now: i32) {
+  for t in nodeStartTok(now) to nodeLastTok(now) {
+    const name = tokText(t)
+    const node = home.tops[name] ?? -1
+    if tokKind(t) != "IDENT" || node < 0 || !(nodeAt(node) is LetDecl) {
+      continue
+    }
+    const a = answerOf(newWalk(q.run, asideOf(home)), home, name)
+    if a.means != "variable" || a.cell != null { continue }
+    const types: i32[] = []
+    const start = instancesOf(q, { home: m, decl: -1 })
+    for i in start.all {
+      const ty = heardOf(q, i).types[nameTokOf(node, name)]
+      if ty != null { types.push(ty) }
+    }
+    const ty = joined(q, types, start.sure)
+    if ty < 0 { continue }
+    const cell = newInstance(keyOf(a), home, node, [], ty)
+    cell.at = SETTLED
+    home.answers[name] = {
+      means: a.means,
+      home: a.home,
+      name,
+      node,
+      sig: null,
+      known: null,
+      cell,
+    }
+  }
 }
 
 // An instance of function `name`, which the program's own don't hold.
@@ -466,9 +499,9 @@ function signature(
     const name = if n is Param { n.parName } else { "" }
     const types: i32[] = []
     for i in made { types.push(i.params[k]) }
-    ps.push(
-      name + ": " + writtenOr(q, if own { -1 } else { s.params[k] }, types, sure),
-    )
+    // One of an unknown type has no type to show.
+    const written = if own || s.params[k] == NEVER { -1 } else { s.params[k] }
+    ps.push(name + ": " + writtenOr(q, written, types, sure))
   }
   const types: i32[] = []
   // What a caller asked for in its place is not what the function gives by itself.
@@ -496,14 +529,16 @@ function writtenOr(q: Editor, t: i32, own: i32[], sure: boolean): string {
 }
 
 function heardOf(q: Editor, i: Instance): Heard {
-  const had = q.heard[i.key]
+  const e = q.edit
+  const all = if e != null && i.home === e.home { e.heard } else { q.heard }
+  const had = all[i.key]
   if had != null { return had }
   let h = newHeard()
   withoutTrace(q, () => {
     const l = walkedAgain(q.run, i, -1)
     h = heardIn(q, l)
   })
-  q.heard[i.key] = h
+  all[i.key] = h
   return h
 }
 

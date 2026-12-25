@@ -162,8 +162,9 @@ place, the part already typed or one that the editor puts there.
   comes to the name), then the top-level names of the module and its imports.
 - **A statement that is being typed is walked alone.** `takeEdit` puts it in the place of the checked one,
   in a copy of the module. A function is walked at the types that its callers gave it, matched by
-  parameter name, and everything it calls answers from the check. So the cost is one walk of the
-  statement, whatever the size of the module. What the walk adds to the program, such as instances
+  parameter name, and everything it calls answers from the check. A variable that no function read has
+  the type that a walk of the start gives it. So the cost is one walk of the statement, and once one of
+  the start, whatever the size of the module. What the walk adds to the program, such as instances
   for new calls, is taken out again (`withoutTrace`).
 
 ## Keeping the code of a function
