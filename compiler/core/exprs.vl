@@ -62,7 +62,6 @@ import {
 } from "./consts"
 import { nameTokOf } from "./hear"
 import { assign, closeBody, imm, joinVar, let_, openBody, stmt } from "./code"
-import { tokOf } from "./record"
 import { BOOL, F32, F64, I32, I64, NEVER, VOID, intText } from "./table"
 import { same, shapeOf } from "./shapes"
 import {
@@ -119,6 +118,7 @@ import {
   writeElement,
 } from "./lists"
 import { mapField, putEntry, readEntry } from "./maps"
+import { overlap } from "./equals"
 import { tested } from "./nonempty"
 import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
@@ -146,7 +146,7 @@ export function expr(w: Walk, node: i32, want: i32): Value {
 
 function valued(w: Walk, node: i32, want: i32): Value {
   const n = nodeAt(node)
-  w.b.tok = tokOf(node)
+  w.b.node = node
   return match n {
     NumLit => constant(literalTree(n.numText))
     BoolLit => plain(BOOL, imm(BOOL, n.boolVal))
@@ -309,7 +309,7 @@ function topBinding(w: Walk, name: string, node: i32): Binding | null {
   if a.cell != null && !isAbove(w, a) { return cellBinding(w, a, a.cell) }
   match a.means {
     "absent" => {
-      fault(w, at, { q: "undeclared", name })
+      unbuilt(w, at, "the name '" + name + "'")
     }
     "constant" => {
       fault(w, node, { q: "const", name })
@@ -422,7 +422,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const r = expr(w, n.binRight, -1)
   if left.ty == NEVER || r.ty == NEVER { return noValue() }
   const l = held(w, left, mark)
-  w.b.tok = tokOf(node)
+  w.b.node = node
   if n.binIdent != 0 {
     const both = [l, r].every(
       (v) => listNode(w, v.ty) != null || recordNode(w, v.ty) != null || isKeyed(w, v.ty),
@@ -642,6 +642,49 @@ function mayMeet(w: Walk, a: i32, b: i32): boolean {
   return x == null && y == null && (mayFit(w.ts, a, b) || mayFit(w.ts, b, a))
 }
 
+// `l == r` where not both are numbers, nor strings, nor booleans.
+function partsEqual(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+): Value {
+  meets(w, l.ty, r.ty, "place", node)
+  let x = l
+  let y = r
+  let o = overlap(w.ts, l.ty, r.ty)
+  if o.how == "numbers" && (l.made != null || r.made != null) {
+    // What is written out there takes the other side's numbers.
+    const t = armType(w, l, r)
+    if t != NEVER {
+      y = plain(t, deliverTo(w, r, t, n.binRight))
+      x = plain(t, deliverTo(w, l, t, n.binLeft))
+      o = overlap(w.ts, t, t)
+    }
+  }
+  if o.how == "unbuilt" {
+    return unbuilt(w, node, "an equality of these types")
+  }
+  if o.how == "apart" {
+    fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
+    return noValue()
+  }
+  if o.how == "numbers" {
+    fault(w, node, { q: "equality", left: o.a, right: o.b, op })
+    return noValue()
+  }
+  if o.how == "none" {
+    return plain(BOOL, imm(BOOL, if op == "==" { 0 } else { 1 }))
+  }
+  const same = let_(w.b, BOOL, { veL: x.op, veR: y.op, veAt: -1 })
+  return plain(
+    BOOL,
+    if op == "==" { same } else { let_(w.b, BOOL, { poOp: "not", poArgs: [same] }) },
+  )
+}
+
 function equality(
   w: Walk,
   op: string,
@@ -657,16 +700,7 @@ function equality(
   if isStr(w, l.ty) && isStr(w, r.ty) { return compared(w, op, l.op, r.op) }
   const a = shapeOf(w.ts, l.ty)
   const b = shapeOf(w.ts, r.ty)
-  if listNode(w, a) != null && listNode(w, b) != null {
-    return unbuilt(w, node, "an equality of lists")
-  }
-  if isKeyed(w, a) && isKeyed(w, b) {
-    return unbuilt(w, node, "an equality of maps")
-  }
-  if !isNum(a) || !isNum(b) {
-    fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
-    return noValue()
-  }
+  if !isNum(a) || !isNum(b) { return partsEqual(w, op, l, r, node, n) }
   const t = meeting(w, l, r)
   if t == NEVER || l.tree == null && r.tree == null && a != b {
     fault(w, node, { q: "equality", left: l.ty, right: r.ty, op })

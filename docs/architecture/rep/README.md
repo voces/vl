@@ -122,8 +122,6 @@ A cell's declared type, its null and its field storage naming different heaps fo
 
 Partial. The rep tree is the one producer for the IR; a record rep names its heap except in the
 function-storage class, a box rep does not, and several paths turn a value into a valtype.
-`compiler/ir_lower.vl:heldDescOf` reads a value's checked type before its rep's own, until every
-local's type is its rep's.
 Two answers stand beside `vkHeap`: `compiler/emit_bytes.vl:fieldCodeKind` repeats the list codes of
 `compiler/emit_list_rep.vl:listRepOfFieldCode`, and `compiler/wasmEmit.vl:optChainLeafRefHeap`
 names the list heaps of a `?.` leaf until it retires with that file.
