@@ -8,12 +8,17 @@ import {
   BoolLit,
   FuncDecl,
   Ident,
+  Index,
+  LetDecl,
+  Member,
   NumLit,
   ObjLit,
+  OptMember,
   P,
   Param,
   Paren,
   StrLit,
+  Unary,
   nodeAt,
   nodeChildren,
 } from "../ast"
@@ -73,6 +78,7 @@ import {
   intText,
   isContainer,
   pairKey,
+  sortOf,
   typeAt,
 } from "./table"
 import { arrive, deliver } from "./deliver"
@@ -81,17 +87,21 @@ import { Listener, nameTokOf } from "./hear"
 import { nodeLastTok } from "../fmt_util"
 import { Made, leavesOut, madeAt } from "./made"
 import {
+  NO,
   functionsIn,
   holdsAny,
   holdsFunc,
   holdsUnsaid,
   isKnown,
   isOneOf,
+  isRecord,
   isUnsaid,
   kindOf,
   knownAs,
+  knownMembers,
   ownOf,
   readAt,
+  stands,
 } from "./fits"
 import { Opens, given, isOpen, meetOpens } from "./opens"
 import {
@@ -126,6 +136,7 @@ export function binding(
     ty,
     slot,
     tree: null,
+    text: null,
     fixed,
     width,
     writes: 0,
@@ -358,7 +369,16 @@ export function factAt(w: Walk, node: i32): i32 {
 
 // What every walk of a program shares: its types, its instances, and the walks of a statement, an
 // expression and an instance, which other files give.
+// A walk of `of` that leaves out the annotations of `drops`, and the types that bindings `got` there.
+export type Plain = {
+  of: Instance,
+  drops: Map<i32, boolean>,
+  got: Map<i32, i32>,
+}
+
 export type Run = {
+  // The walk that asks which annotations are redundant (redundant.vl), or null.
+  plain: Plain | null,
   ts: Types,
   all: Instances,
   // Every module read so far, by its key.
@@ -931,6 +951,13 @@ export function isNum(t: i32): boolean {
 export function asked(w: Walk, v: Value, at: i32) {
   const to = unnamed(w.ts, at)
   const r = v.read
+  if r != null
+    && r.written
+    && isNum(to)
+    && isNum(unnamed(w.ts, r.ty))
+    && to != unnamed(w.ts, r.ty) {
+    notesNeeded(w, r)
+  }
   if r == null || r.from < 0 || r.writes != v.writes { return }
   const among = isAmong(w, to)
   if !isNum(to) && !among && (isNum(shapeOf(w.ts, r.ty)) || !isClosed(w, to)) {
@@ -940,6 +967,29 @@ export function asked(w: Walk, v: Value, at: i32) {
   const u = w.i.uses[r.from]
   if u.first < 0 { u.first = to }
   if to == I64 { u.wide = true }
+}
+
+// Notes that the annotation of `b`, which a number literal begins, keeps it from the type of a use.
+function notesNeeded(w: Walk, b: Binding) {
+  const n = if b.node < 0 { null } else { nodeAt(b.node) }
+  if !(n is LetDecl) || n.letInit < 0 { return }
+  const v = nodeAt(bare(n.letInit))
+  if v is NumLit || v is Unary && nodeAt(bare(v.unArg)) is NumLit {
+    finds(
+      w,
+      b.node,
+      false,
+      {
+        q: "redundant-type",
+        on: b.ty,
+        of: b.node,
+        name: b.name,
+        narrowed: false,
+        nul: -1,
+        count: 0,
+      },
+    )
+  }
 }
 
 // Whether type `t` is a union of literals, or one literal, beside `null` or not.
@@ -1189,6 +1239,13 @@ function deliveredNow(
       unbuilt(w, node, lacks)
       return v.op
     }
+    const name = placeText(node)
+    if d.why == "proved"
+      && name != ""
+      && membersOf(w.ts, from).every((m) => sortOf(w.ts, m) == "proved") {
+      fault(w, node, { q: "shown", to, from, name })
+      return v.op
+    }
     if d.why == "proved" {
       unbuilt(
         w,
@@ -1240,6 +1297,12 @@ function deliveredNow(
       )
       return v.op
     }
+    if mayBeNull(w.ts, v.ty)
+      && nullable
+      && v.tree == null
+      && !isBox(w.ts, v.ty) {
+      return eachOrNull(w, v, to, node, slot)
+    }
     if !isHeld(w.ts, to) || mayBeNull(w.ts, v.ty) {
       moreFields(w, [v.ty, to], node)
       return v.op
@@ -1252,7 +1315,7 @@ function deliveredNow(
     if isNum(shapeOf(w.ts, own))
       && isNum(shapeOf(w.ts, some_))
       && !same(w.ts, own, some_) {
-      return widerOrNull(w, v, own, some_, to, node)
+      return eachOrNull(w, v, to, node, slot)
     }
     const there = typeAt(w.ts, shapeOf(w.ts, some_))
     if !same(w.ts, own, some_)
@@ -1392,15 +1455,16 @@ function fieldsOf(ts: Types, t: i32): string[] | null {
   return if r.form == "record" { r.names } else { null }
 }
 
-// `v`, a number of type `own` or null, as the wider number `wide` or null at type `to`.
-function widerOrNull(
+// `v`, which may be null, in a place of type `to`, which may be too: null, or what it is there where it is something.
+function eachOrNull(
   w: Walk,
   v: Value,
-  own: i32,
-  wide: i32,
   to: i32,
   node: i32,
+  slot: boolean,
 ): Opnd {
+  const own = split(w.ts, v.ty, NULL).no
+  const wide = split(w.ts, to, NULL).no
   const o = lasting(w, operand(w, v, node))
   const none = let_(
     w.b,
@@ -1412,8 +1476,13 @@ function widerOrNull(
   assign(w.b, out, heldAs(w, imm(NULL, 0), NULL, to))
   const null_ = closeBody(w.b, outer)
   w.b.at = []
-  const n = convert(w, heldAs(w, o, v.ty, own), shapeOf(w.ts, own), wide)
-  assign(w.b, out, heldAs(w, n, wide, to))
+  const x = heldAs(w, o, v.ty, own)
+  if isNum(shapeOf(w.ts, own)) {
+    const n = convert(w, x, shapeOf(w.ts, own), wide)
+    assign(w.b, out, heldAs(w, n, wide, to))
+  } else {
+    assign(w.b, out, deliveredNow(w, plain(own, x), to, node, slot))
+  }
   const some_ = closeBody(w.b, outer)
   stmt(w.b, sIf(none, null_, some_, out, true))
   return { ov: out }
@@ -1565,6 +1634,11 @@ export function isFunction(ts: Types, t: i32): boolean {
 // What a slot gives of the one record type that values of record types `a` and `b` both go to where they
 // meet (T4.10), or `NEVER`.
 export function widerOf(ts: Types, a: i32, b: i32): i32 {
+  if a != NULL && b != NULL && (mayBeNull(ts, a) || mayBeNull(ts, b)) {
+    const some_ = (t: i32) => if mayBeNull(ts, t) { split(ts, t, NULL).no } else { t }
+    const t = widerOf(ts, some_(a), some_(b))
+    return if t == NEVER { NEVER } else { unionOf(ts, [t, NULL]) }
+  }
   const x = knownAs(ts, a)
   const y = knownAs(ts, b)
   if kindOf(ts, x).form != "record" || kindOf(ts, y).form != "record" {
@@ -1702,6 +1776,47 @@ export function bringIn(w: Walk, b: Binding) {
 export function bare(node: i32): i32 {
   const n = nodeAt(node)
   return if n is Paren { bare(n.parInner) } else { node }
+}
+
+// The variable, or the field or element of one, that `node` reads, as it is written, or "".
+export function placeText(node: i32): string {
+  const n = nodeAt(bare(node))
+  const under = (of: i32, part: string): string => {
+    const s = if part == "" { "" } else { placeText(of) }
+    return if s == "" { "" } else { s + part }
+  }
+  if n is Ident { return n.identName }
+  if n is Member { return under(n.memObj, "." + n.memProp) }
+  if n is OptMember { return under(n.omObj, "." + n.omProp) }
+  return if n is Index { under(n.idxArr, keyText(n.idxIndex)) } else { "" }
+}
+
+// The constant index `node` in its brackets, or "" for another.
+function keyText(node: i32): string {
+  const k = nodeAt(node)
+  return if k is NumLit { "[" + k.numText + "]" } else if k is StrLit { "[\"" + k.strText + "\"]" } else { "" }
+}
+
+// Gives `v`, which goes to a place with no type of its own, the type that its declaration says: what a test shows
+// of a record, a list or a map is for reading it alone (N1.2). Of several types it has those that the test's is
+// within (E8.6).
+export function asDeclared(w: Walk, v: Value) {
+  const ms = membersOf(w.ts, v.ty)
+  if !ms.some((m) => sortOf(w.ts, m) == "proved") { return }
+  v.ty = unionOf(w.ts, ms.map((m) => armsOf(w, m)))
+}
+
+function armsOf(w: Walk, m: i32): i32 {
+  const ts = w.ts
+  const n = typeAt(ts, m)
+  if n.form != "proved" { return m }
+  const all = knownMembers(ts, m)
+  const some_ = all.filter((k) => stands(ts, n.kids[1], k, "read") != NO)
+  if !isRecord(ts, n.kids[1]) {
+    // A list that is one of several types, or that nothing has given one yet, has what the test says.
+    return if all.length > 1 || some_.length == 0 || isOpen(w.opens, n.kids[0]) { m } else { n.kids[0] }
+  }
+  return if some_.length == 0 || some_.length == all.length { n.kids[0] } else { seenAs(ts, ownOf(ts, m), unionOf(ts, some_)) }
 }
 
 // The function declared at `node`, or null.

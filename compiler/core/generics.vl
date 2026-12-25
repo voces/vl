@@ -23,8 +23,16 @@ import { every, mapIndexed, some } from "std:array"
 import { constAt } from "./consts"
 import { ovOf } from "../ir"
 import { deliver } from "./deliver"
-import { kindOf, knownAs, widens } from "./fits"
-import { commonNumber, fieldOf } from "./joins"
+import {
+  functionsIn,
+  holdsFunc,
+  isKnown,
+  kindOf,
+  knownAs,
+  widens,
+} from "./fits"
+import { functionOf } from "./known_funcs"
+import { commonNumber, fieldOf, join } from "./joins"
 import { looksAt } from "./kind_forms"
 import { listNode, madeElement, readOf } from "./lists"
 import { isOpen, openAt } from "./opens"
@@ -49,7 +57,16 @@ import {
   unionOf,
   unnamed,
 } from "./shapes"
-import { NEVER, NULL, Types, UNKNOWN, VOID, pairKey, typeAt } from "./table"
+import {
+  NEVER,
+  NULL,
+  TypeNode,
+  Types,
+  UNKNOWN,
+  VOID,
+  pairKey,
+  typeAt,
+} from "./table"
 import {
   answerOf,
   partAt,
@@ -201,7 +218,7 @@ export function boundBy(
   // What a function gives rests on what it takes, and so on the types that the other arguments bind.
   const funcs: i32[] = []
   for p, i in s.params {
-    if p >= 0 && kindOf(w.ts, p).form == "func" && hasPart(w.ts, p, h.types) {
+    if p >= 0 && hasPart(w.ts, p, h.types) && holdsFunc(w.ts, p) {
       funcs.push(i)
     }
   }
@@ -221,14 +238,10 @@ export function boundBy(
       if out[k] < 0 { left.push(hole) }
     }
     for i in funcs {
-      const n = kindOf(w.ts, s.params[i])
-      const last = n.kids.length - 1
-      if n.kids.slice(0, last).some((k) => hasPart(w.ts, k, left)) { continue }
-      for m in membersOf(w.ts, vs[i].ty) {
-        const r = w.run.gives(w, plain(m, vs[i].op), at.params[i], node)
-        if r == null { continue }
+      const n = s.params[i]
+      for g in givenIn(w, n, at.params[i], vs[i].ty, left, node, []) {
         for hole, k in h.types {
-          addMet(w, n.kids[last], { v: r, made: -1 }, hole, now[k])
+          addMet(w, g.at, { v: g.v, made: -1 }, hole, now[k])
         }
       }
     }
@@ -263,6 +276,62 @@ export function boundBy(
     )
   })
   return if isBounded(w, a, h, out, node) { out } else { null }
+}
+
+// What the functions of an argument give where its parameter is written: the type there, with the type
+// parameters, and what all of those functions give (T9.14).
+type Given = { at: i32, v: Value }
+
+// What the functions in a value of type `has` give, one for each function type in `p`, the type of its
+// parameter, whose own parameters have none of `left`. `at` is `p` at the types bound so far, and `seen` has the types around it.
+function givenIn(
+  w: Walk,
+  p: i32,
+  at: i32,
+  has: i32,
+  left: i32[],
+  node: i32,
+  seen: i32[],
+): Given[] {
+  if seen.includes(p) { return [] }
+  const open = seen.concat([p])
+  if membersOf(w.ts, p).length > 1 {
+    // Beside null, or what no function is.
+    const func = (t: i32) => membersOf(w.ts, t).filter((m) => kindOf(w.ts, m).form == "func")
+    const from = func(p)
+    const into = func(at)
+    return if from.length != 1 || into.length != 1 { [] } else { givenIn(w, from[0], into[0], has, left, node, open) }
+  }
+  const n = kindOf(w.ts, p)
+  const to = kindOf(w.ts, at)
+  if to.form != n.form || to.kids.length != n.kids.length { return [] }
+  if n.form == "func" {
+    const last = n.kids.length - 1
+    if n.kids.slice(0, last).some((k) => hasPart(w.ts, k, left)) { return [] }
+    const all: Value[] = []
+    for m in membersOf(w.ts, has) {
+      if !isKnown(w.ts, m) { continue }
+      const r = w.run.gives(w, plain(m, ovOf(-1)), at, node)
+      if r != null { all.push(r) }
+    }
+    if all.length == 0 { return [] }
+    const v = if all.length == 1 { all[0] } else { plain(join(w.ts, all.map((r) => r.ty)), ovOf(-1)) }
+    return [{ at: n.kids[last], v }].concat(
+      givenIn(w, n.kids[last], to.kids[last], v.ty, left, node, open),
+    )
+  }
+  if n.form == "list" {
+    return if listNode(w, has) == null { [] } else { givenIn(w, n.kids[0], to.kids[0], readOf(w, has), left, node, open) }
+  }
+  if n.form != "record" { return [] }
+  const out: Given[] = []
+  for name, i in n.names {
+    const t = fieldOf(w.ts, has, name)
+    if t >= 0 {
+      out.push(...givenIn(w, n.kids[i], to.kids[i], t, left, node, open))
+    }
+  }
+  return out
 }
 
 // Whether a parameter of type `p` takes a value of type parameter `hole` and something that holds one.
@@ -347,6 +416,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
     structure(w.ts, if m.made < 0 { NEVER } else { m.made }),
   )
   if n.form == "func" {
+    for f in functionsIn(w.ts, v.ty) { addWritten(w, n, f, hole, met, under) }
     const own = kindOf(w.ts, v.ty)
     if own.form != "func" || own.kids.length != n.kids.length { return }
     for k, i in n.kids {
@@ -393,6 +463,27 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
         )
       }
     }
+  }
+}
+
+// Adds what function type `n` has of `hole` where the function of type `known` has a type written. One with type
+// parameters of its own says nothing.
+function addWritten(
+  w: Walk,
+  n: TypeNode,
+  known: i32,
+  hole: i32,
+  met: Met[],
+  open: i64[],
+) {
+  const a = functionOf(w, known)
+  const s = if a == null { null } else { a.sig }
+  if s == null || s.holes != null || s.params.length != n.kids.length - 1 {
+    return
+  }
+  for t, i in s.params.concat([s.result]) {
+    if t < 0 { continue }
+    addIn(w, n.kids[i], { v: plain(t, ovOf(-1)), made: -1 }, hole, met, open)
   }
 }
 
