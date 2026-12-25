@@ -1,5 +1,6 @@
 // Statements, and the walk of a whole body.
 
+import { hearAgain } from "./hear"
 import { eitherMade, madeAt, namedMade } from "./made"
 import { adopted } from "./opens"
 import {
@@ -31,6 +32,7 @@ import {
   UnionDecl,
   WhileStmt,
   exprBodyOf,
+  externGlobalLinkOfNode,
   nodeAt,
   nodeTokOf,
 } from "../ast"
@@ -51,7 +53,7 @@ import {
   stmt,
 } from "./code"
 import { constAt, isRun, namedTree } from "./consts"
-import { Instance, tokOf } from "./record"
+import { Instance, Step, tokOf } from "./record"
 import { BOOL, F64, I32, I64, NEVER, STR, Types, VOID, intText } from "./table"
 import { same, shapeOf } from "./shapes"
 import { deliver } from "./deliver"
@@ -92,10 +94,13 @@ import {
   bare,
   beside,
   binding,
+  bringIn,
   deliverTo,
   dropped,
   event,
   fault,
+  hearName,
+  heard,
   isNum,
   lasting,
   narrowed,
@@ -118,14 +123,10 @@ function stmts(w: Walk, nodes: i32[]) {
   for s in nodes {
     const n = nodeAt(s)
     if !(n is LetDecl) { continue }
-    let has = false
-    for i in w.block until w.names.length {
-      if w.names[i].name == n.letName { has = true }
-    }
-    if has { continue }
+    if (w.latest[n.letName] ?? -1) >= w.block { continue }
     const b = binding(n.letName, s, NEVER, -1, false, -1)
     b.ahead = true
-    w.names.push(b)
+    bringIn(w, b)
   }
   for s, i in nodes {
     const next = if i + 1 < nodes.length { nodeAt(nodes[i + 1]) } else { null }
@@ -268,24 +269,23 @@ export function statement(w: Walk, node: i32) {
 }
 
 function bind(w: Walk, b: Binding) {
-  let i = w.block
-  while i < w.names.length {
-    if w.names[i].name == b.name {
-      if w.names[i].ahead {
-        w.names[i] = b
-        return
-      }
-      fault(w, b.node, { q: "redeclared", name: b.name })
-      return
-    }
-    i += 1
+  hearName(w, b)
+  const at = w.latest[b.name] ?? -1
+  if at < w.block { return bringIn(w, b) }
+  if !w.names[at].ahead {
+    fault(w, b.node, { q: "redeclared", name: b.name })
+    return
   }
-  w.names.push(b)
+  b.hides = w.names[at].hides
+  w.names[at] = b
 }
 
 function declare(w: Walk, n: LetDecl, node: i32) {
   const fixed = n.letKw == "const"
   if w.top && w.depth == 0 {
+    if n.letInit < 0 && externGlobalLinkOfNode(node) >= 0 {
+      unbuilt(w, node, "a variable that the host gives")
+    }
     const a = answerOf(w, w.m, n.letName)
     if a.cell != null {
       declareShared(w, n, node, cellBinding(w, a, a.cell))
@@ -366,19 +366,15 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   }
   const v = expr(w, n.letInit, if b.written { b.ty } else { -1 })
   bind(w, b)
+  event(w, "write", b.cell, node)
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
-  if v.ty == NEVER {
-    // What is wrong is said at the value.
-    event(w, "write", b.cell, node)
-    return
-  }
+  if v.ty == NEVER { return }
   if b.ty == NEVER {
     unbuilt(w, node, "a variable whose type its value alone does not say")
     return
   }
   const o = deliverTo(w, v, b.ty, n.letInit)
   w.b.tok = tokOf(node)
-  event(w, "write", b.cell, node)
   storeShared(w, b, o, false)
 }
 
@@ -691,7 +687,8 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
   const inner = openBody(w.b)
   const each = binding(n.frVar, node, I32, v, false, -1)
   scoped(w, () => {
-    w.names.push(each)
+    bringIn(w, each)
+    hearName(w, each)
     inTurns(w, () => scoped(w, () => { inBlock(w, n.frBody) }))
   })
   const body = closeBody(w.b, inner)
@@ -941,6 +938,8 @@ export function walkInstance(run: Run, i: Instance) {
   while rounds < 20 + 4 * (i.raised.length + i.narrow.length + i.opens.length) {
     rounds += 1
     const w = newWalk(run, i)
+    const h = heard(w)
+    if h != null { hearAgain(h) }
     i.stuck = false
     const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
     if d is LetDecl {
@@ -998,9 +997,29 @@ function sameParameter(vs: Value[]): i32 {
 function topLevel(w: Walk) {
   const p = nodeAt(w.m.root)
   if p is Program {
-    for s in p.progStmts { statement(w, s) }
+    const i = w.i
+    if i.order.length == 0 { i.order = p.progStmts }
+    i.steps = []
+    let last: Step = { node: -1, events: 0, code: 0, vars: 0 }
+    for s in i.order {
+      statement(w, s)
+      const now: Step = {
+        node: s,
+        events: w.events.length,
+        code: w.b.code.body.length,
+        vars: w.b.code.vars.length,
+      }
+      if now.events > last.events
+        || now.code > last.code
+        || now.vars > last.vars {
+        i.steps.push(now)
+        last = now
+      }
+    }
+    event(w, "end", "", w.m.root)
+    if i.steps.length == 0 { i.steps.push(last) }
+    last.events += 1
   }
-  event(w, "end", "", w.m.root)
 }
 
 function isOperator(name: string): boolean {
