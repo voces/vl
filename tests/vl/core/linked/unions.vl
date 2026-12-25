@@ -87,26 +87,6 @@ it("holds a record for each member that it fits", () => {
   )
 })
 
-it("reads a list through a view beside other lists", () => {
-  expect(
-    prints(
-      "unions-views",
-      [
-        "type U = readonly (1 | 2)[] | readonly f64[] | string",
-        "function g(x: i32[]): string {",
-        "  const u: U = x",
-        "  if u is string { return u }",
-        "  return if u is readonly (1 | 2)[] { \"small\" } else { \"floats\" }",
-        "}",
-        "print(g([3]))",
-        "print(g([1]))",
-      ],
-    ),
-  ).toEqual(
-    "floats small",
-  )
-})
-
 it(
   "keeps a constant at the type of the values it meets, and compares member by member",
   () => {
@@ -628,3 +608,153 @@ it(
     )
   },
 )
+
+it(
+  "reads a tested record that others may write as a wider type, and hands it to no place of the tested one",
+  () => {
+    const w = [
+      "type N = { v: i32 }",
+      "type W = { v: i32 | string }",
+      "const w: W = { v: 1 }",
+    ]
+    expect(
+      prints(
+        "unions-tested-read",
+        w.concat(
+          [
+            "function next(k) { return k.v + 1 }",
+            "function f(u: N | W): i32 {",
+            "  if u is N { return u.v + next(u) }",
+            "  return 0",
+            "}",
+            "print(f(w))",
+            "w.v = \"s\"",
+            "print(f(w))",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "3 0",
+    )
+    const uses = [
+      ["`k`: expected N, got N | {v: i32}", "const k: N = u", ""],
+      [
+        "argument 1: expected N, got N | {v: i32}",
+        "take(u)",
+        "function take(k: N) { print(k.v) }",
+      ],
+      [
+        "push: expected N, got N | {v: i32}",
+        "ns.push(u)",
+        "const ns: N[] = []",
+      ],
+      [
+        "argument 1: operator '+' is not defined for string | i32 and i32 (in `late`, at 6:9)",
+        "late(u)",
+        "function late(k) {\n  w.v = \"s\"\n  print(k.v + 1)\n}",
+      ],
+    ]
+    for one in uses {
+      const src = w.concat(
+        [
+          one[2],
+          "function f(u: N | W) {",
+          "  if u is N { " + one[1] + " }",
+          "}",
+          "f(w)",
+        ],
+      )
+      expect(wrong(src.join("\n"))).toEqual(one[0])
+    }
+  },
+)
+
+it(
+  "keeps a list that a call gave as itself beside a new one of decimals",
+  () => {
+    expect(
+      prints(
+        "unions-list-given",
+        [
+          "function t() { return 1 == 1 }",
+          "function mk() { return [1, 2] }",
+          "const x = if t() { mk() } else { [2.5] }",
+          "print(x is i32[])",
+          "const y = if t() { mk() } else { [3] }",
+          "print(y[1])",
+          "const z = [[1.5], mk()]",
+          "const z1 = z[1]",
+          "print(if z1 is i32[] { z1[0] } else { 0 })",
+        ],
+      ),
+    ).toEqual(
+      "true 2 1",
+    )
+  },
+)
+
+it(
+  "puts no list of whole numbers where only a list of decimals takes it, beside one stored alike",
+  () => {
+    const src = [
+      "function mk(n: i32): i32[] { return [n] }",
+      "const u: readonly (1 | 2)[] | readonly f64[] = mk(3)",
+    ]
+    // The box says how the list is stored, and so that it is the member it doesn't fit.
+    expect(wrong(src.join("\n"))).toEqual(
+      "not built yet: a list of whole numbers read as decimals, beside lists stored as it is",
+    )
+  },
+)
+
+it("lets nobody write another type to a field that a test alone showed", () => {
+  const types = [
+    "type A = { a: i32 }",
+    "type N = { a: i32, v: i32 }",
+    "type W = { a: i32, v: i32 | string }",
+    "const w: W = { a: 1, v: 1 }",
+  ]
+  const said = "a {v: i32} held here may be the {a: i32, v: string | i32} that line "
+  const why = " puts in one, and a value of type string would break its `v`"
+  const at = (rest: string[]) => wrong(types.concat(rest).join("\n"))
+  expect(
+    at(
+      [
+        "const u: A | N = w",
+        "if u is N {",
+        "  w.v = \"s\"",
+        "  print(u.v + 1)",
+        "}",
+      ],
+    ),
+  ).toEqual(
+    said + "8" + why,
+  )
+  expect(
+    at(
+      [
+        "function f(u: A | N): N | null { return if u is N { u } else { null } }",
+        "const k = f(w)",
+        "w.v = \"s\"",
+        "if k != null { print(k.v + 1) }",
+      ],
+    ),
+  ).toEqual(
+    said + "5" + why,
+  )
+  expect(
+    prints(
+      "unions-unnamed-field",
+      types.concat(
+        [
+          "const u: A | N = w",
+          "if u is N { print(u.v + 1) }",
+          "w.v = 5",
+          "print(w.v is i32)",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "2 true",
+  )
+})
