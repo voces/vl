@@ -235,6 +235,109 @@ it("writes each type of a record or list as one that no other extends", () => {
   expect(open).toEqual(0)
 })
 
+it("holds a record of a module variable as its fields at `-O`", () => {
+  const src = "type P = { a: i32, b: i32 }\n"
+    + "function of(n: i32): P { return { a: n, b: n + 1 } }\n"
+    + "const v = of(4)\nlet w = of(7)\n"
+    + "function next(): i32 {\n  w = of(w.b)\n  return v.a * 100 + w.a\n}\n"
+    + "print(next() + next())\n"
+  const best = made(src, true)
+  expect(best.out).toEqual("817")
+  expect(objects(best.bytes)).toEqual(0)
+})
+
+it("keeps the number of a function in a variable at `-O`", () => {
+  const src = "let f: (i32) => i32 = (x: i32) => x + 1\n"
+    + "print(f(4))\nf = (x: i32) => x * 10\nprint(f(4))\n"
+  expect(made(src, true).out).toEqual(made(src, false).out)
+})
+
+it("makes a list with room for what loops of known length push on it", () => {
+  const src = (more: string) => "function of(): i32[] {\n  const xs: i32[] = []\n"
+    + "  for a in 0 until 5 {\n    for b in 0 to 6 { xs.push(a * b) }\n"
+    + more
+    + "    xs.push(9)\n  }\n  return xs\n}\n"
+    + "const xs = of()\nprint(xs.length * 100 + xs[xs.length - 2])\n"
+  // `i32.const 40`, `local.tee`, the list's `array.new_default`.
+  const room = (b: u8[]) => {
+    for i in 5 until b.length {
+      if b[i] == 7
+        && b[i - 1] == 0xfb
+        && b[i - 3] == 0x22
+        && b[i - 4] == 40
+        && b[i - 5] == 0x41 {
+        return true
+      }
+    }
+    return false
+  }
+  const all = made(src(""), false)
+  expect(all.out).toEqual("4024")
+  expect(room(all.bytes)).toEqual(true)
+  expect(made(src("    if a == 3 { break }\n"), false).out).toEqual("3115")
+  // Turns that nothing says the number of.
+  const some = made(src("    for c in 0 until a { xs.push(c) }\n"), false)
+  expect(room(some.bytes)).toEqual(true)
+})
+
+it(
+  "asks whose buffer a string is in only where another may go on in it",
+  () => {
+    const src = (other: string) => "function of(n: i32): string {\n  let s = \"ab\"\n  const held: string[] = []\n"
+      + "  for i in 0 until n {\n    held.push(s)\n    s = s + \"-\"\n    if i == 2 { s = s + s }\n"
+      + other
+      + "    if i == 4 { s = \"z\" }\n  }\n  let all = \"\"\n  for h in held { all = all + h + \",\" }\n  return all + s\n}\nprint(of(6))\n"
+    // `ref.eq`, then `local.get`.
+    const asks = (b: u8[]) => {
+      let n = 0
+      for i in 1 until b.length {
+        if b[i - 1] == 0xd3 && b[i] == 0x20 { n = n + 1 }
+      }
+      return n
+    }
+    const own = made(src(""), false)
+    expect(own.out).toEqual("ab,ab-,ab--,ab---ab---,ab---ab----,z,z-")
+    const shared = made(src("    if i == 3 { s = held[1] }\n"), false)
+    expect(shared.out).toEqual("ab,ab-,ab--,ab---ab---,ab-,z,z-")
+    expect(asks(own.bytes) < asks(shared.bytes)).toEqual(true)
+  },
+)
+
+it(
+  "stores the elements that a loop of known length pushes at their numbers",
+  () => {
+    const src = (more: string) => more
+      + "const N = 3\nfunction twice(n: i32): i32 { return n * 2 }\n"
+      + "function of(): i32 {\n  const xs: i32[] = []\n"
+      + "  for a in 0 until N {\n    xs.push(twice(a))\n    for b in 0 to 1 { xs.push(b) }\n  }\n"
+      + "  xs.push(5)\n  let t = xs.length\n  for x in xs { t = t * 3 + x }\n  return t\n}\nprint(of())\n"
+    expect(made(src(""), false).out).toEqual("594332")
+    expect(made(src(""), true).out).toEqual("594332")
+    // The program's own `push` comes before a list's.
+    expect(
+      made(
+        src(
+          "function push(self: i32[], x: i32) { if self.length > x + 99 { self.clear() } }\n",
+        ),
+        false,
+      ).out,
+    ).toEqual(
+      "0",
+    )
+    const outs = (body: string) => made(
+      "function of(): i32 {\n  const xs: i32[] = []\n  for a in 0 until 5 {\n"
+        + body
+        + "  }\n  return xs.length\n}\nprint(of())\n",
+      false,
+    ).out
+    expect(outs("    a = a + 1\n    xs.push(a)\n")).toEqual("3")
+    expect(outs("    if a == 2 { continue }\n    xs.push(a)\n")).toEqual("4")
+    expect(outs("    xs.push(xs.length)\n    if xs[a] != a { return -1 }\n")).toEqual(
+      "5",
+    )
+  },
+)
+
 it(
   "a cast of a float to a whole type takes just the whole numbers that the type holds",
   () => {

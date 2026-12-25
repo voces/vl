@@ -54,6 +54,5 @@ A test against null of what a write just put in a variable is not found: a reade
 ## Gaps
 
 - An assignment's value has the type of its variable, so nothing is found in `(n = null) ?? 1`.
-- A test of a field or an element shows nothing ([nulls](nulls.md)), so none is found behind one.
 - A pattern is judged by the variable's declared type where only its first value is narrower.
 - `redundant-type` and the other findings that need types.
