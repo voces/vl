@@ -320,13 +320,14 @@ function getUnset(r: In, run: Run, m: Module): i32[] {
 // Whether `i` can be told to another build: it is no function inside another nor a call through a function
 // type, and rests on none. Only the walk around such a function knows what it reaches. Nor is it one of
 // `back`, which come back to their module through another (`reuse.vl:comingBack`): what they give can
-// rest on where the program enters that ring.
+// rest on where the program enters that ring. What is refused for types that grow rests on its callers.
 export function isTellable(
   ts: Types,
   i: Instance,
   back: {[string]: boolean},
 ): boolean {
   if i.name.includes("/")
+    || i.grown
     || back.has(i.key)
     || !holdsNoInner(ts, i.params.concat(i.args).concat([i.result])) {
     return false
@@ -343,6 +344,41 @@ export function isTellable(
 
 function holdsNoInner(ts: Types, all: i32[]): boolean {
   return !all.some((t) => t >= 0 && isInner(ts, t))
+}
+
+function putAsks(o: Out, asks: {[string]: Ask}) {
+  putCount(o.b, asks.length)
+  for key, q in asks {
+    putText(o, key)
+    putText(o, q.about)
+    putText(o, q.module)
+    putText(o, q.name)
+    putText(o, q.says)
+    putBool(o.b, q.whom != null)
+    if q.whom != null { putWhom(o, q.whom) }
+  }
+}
+
+function getAsks(r: In, to: {[string]: Ask}) {
+  for _k in 0 until getCount(r) {
+    const k = getText(r)
+    const q: Ask = {
+      about: getWord<About>(r),
+      module: getText(r),
+      name: getText(r),
+      says: getText(r),
+      whom: if getBool(r) { getWhom(r) } else { null },
+    }
+    to[k] = q
+  }
+}
+
+// Whether type `t` has a part that module `key` declares, or a function inside another.
+function holdsOwn(ts: Types, t: i32, key: string): boolean {
+  return t >= 0
+    && (isInner(ts, t)
+    || ts.nodes[t].name.startsWith(key + "#")
+    || ts.nodes[t].kids.some((k) => holdsOwn(ts, k, key)))
 }
 
 function putInstance(o: Out, run: Run, i: Instance, back: {[string]: boolean}) {
@@ -392,16 +428,7 @@ function putInstance(o: Out, run: Run, i: Instance, back: {[string]: boolean}) {
     putText(o, x.home)
     putText(o, x.owner)
   }
-  putCount(b, i.asks.length)
-  for key, q in i.asks {
-    putText(o, key)
-    putText(o, q.about)
-    putText(o, q.module)
-    putText(o, q.name)
-    putText(o, q.says)
-    putBool(b, q.whom != null)
-    if q.whom != null { putWhom(o, q.whom) }
-  }
+  putAsks(o, i.asks)
   putCount(b, i.events.length)
   let unset: i32[] | null = null
   for e in i.events {
@@ -545,17 +572,7 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
     }
     i.opens[k] = x
   }
-  for _k in 0 until getCount(r) {
-    const k = getText(r)
-    const q: Ask = {
-      about: getWord<About>(r),
-      module: getText(r),
-      name: getText(r),
-      says: getText(r),
-      whom: if getBool(r) { getWhom(r) } else { null },
-    }
-    i.asks[k] = q
-  }
+  getAsks(r, i.asks)
   let unset: i32[] = []
   for _k in 0 until getCount(r) {
     const does = getWord<Deed>(r)
@@ -641,6 +658,19 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
 
 // ── modules ─────────────────────────────────────────────────────────────────
 
+// Whether a round of `m` that is gone handed a function or a type of `m` to a module below: nothing tells
+// any more whether that came back.
+function handsDown(ts: Types, m: Module): boolean {
+  for _key, q in m.thrown {
+    const p = q.whom
+    if p != null
+      && p.params.concat(p.args).some((t) => holdsOwn(ts, t, m.key)) {
+      return true
+    }
+  }
+  return false
+}
+
 // Module `m` of `run`, whose walk is over, or null where something in it can't be said to another build.
 // `others` are the instances of it that other modules asked for once it had closed, and `back` those
 // that come back to their module through another.
@@ -662,6 +692,8 @@ export function savedModule(
   some(m.cells)
   some(m.made.slice(0, m.own))
   some(others)
+  if handsDown(run.ts, m) { o.why = "a function or a type handed down" }
+  putAsks(o, m.thrown)
   putCount(o.b, m.asked.length)
   for a in m.asked { putText(o, a.key) }
   const rest = closed(o)
@@ -705,6 +737,7 @@ export function readModule(
   for _k in 0 until getCount(r) { home.made.push(one()) }
   const others: Instance[] = []
   for _k in 0 until getCount(r) { others.push(one()) }
+  getAsks(r, home.thrown)
   const asked: {[string]: boolean} = Map()
   for _k in 0 until getCount(r) { asked[getText(r)] = true }
   home.asked = home.made.filter((i) => asked.has(i.key))

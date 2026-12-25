@@ -2,7 +2,7 @@
 // the answers they had, is taken from the build before and not walked.
 
 import { max } from "std:math"
-import { boundsText, signatureAt } from "./generics"
+import { boundsText, grows, signatureAt } from "./generics"
 import { LetDecl, i32ToStr, nodeAt, paramDefaultIsCallsite } from "../ast"
 import { OImm, OStr, Opnd } from "../ir"
 import { typeOfDecl } from "./annotations"
@@ -119,7 +119,7 @@ function climb(far: i32[], on: i32[][]) {
 }
 
 // The instances that come back to their own module, or to one above it, through another, however many
-// calls are between: a module below was handed a function or a type of theirs.
+// calls are between: they hand a module below a function or a type of theirs.
 function comingBack(run: Run): {[string]: boolean} {
   const at: {[string]: i32} = Map()
   for key, _m in run.modules { at[key] = at.length }
@@ -176,8 +176,8 @@ export function savedWalks(run: Run): {[string]: u8[]} {
     if own != null && isTellable(run.ts, i, back) { own.all.push(i) }
   }
   const said: {[string]: string} = Map()
-  const keep = (i: Instance) => {
-    for key, q in i.asks {
+  const keep = (asks: {[string]: Ask}) => {
+    for key, q in asks {
       const had = said[key]
       const says = had ?? answerNow(run, q)
       if had == null { said[key] = says }
@@ -195,7 +195,8 @@ export function savedWalks(run: Run): {[string]: u8[]} {
       out[key] = bytes
     } else if own.length > 0 {
       changed.push(m)
-      for i in own { keep(i) }
+      for i in own { keep(i.asks) }
+      keep(m.thrown)
     }
   }
   for m in changed {
@@ -241,6 +242,7 @@ function stillSays(t: Taking, o: Instance): boolean {
     if at != null && at.home == t.m.key {
       const mine = t.inside[at.key]
       if mine != null {
+        if q.about != "cell" && !calledBy(t, o, mine) { return false }
         if !stillSays(t, mine) { return false }
         continue
       }
@@ -250,15 +252,45 @@ function stillSays(t: Taking, o: Instance): boolean {
         const old = instanceOfBefore(run, t.had, at)
         if old == null { return false }
         t.inside[at.key] = old
+        if !calledBy(t, o, old) { return false }
         t.olds.push(old)
         if !stillSays(t, old) { return false }
         continue
       }
       if now != null && now.at != SETTLED { return false }
     }
+    const i = if at == null || q.about == "cell" { null } else { instanceNow(run, at) }
+    if i != null && !calledBy(t, o, i) { return false }
     if answerNow(run, q) != q.says || !isOver(run, q) { return false }
   }
   return true
+}
+
+// Notes that `o` calls `i`, if nothing did before. False where the types of such calls grow (T9.8), which
+// rests on all the callers above.
+function calledBy(t: Taking, o: Instance, i: Instance): boolean {
+  if i.asked < 0 && grows(t.run.ts, o, i.decl, i.params.concat(i.args)) {
+    return false
+  }
+  if i.at == NEW || t.inside.has(i.key) {
+    if i.asker == null && i !== t.olds[0] { i.asker = o }
+  }
+  return true
+}
+
+// Whether what gave the variables of `m` their types has its old answers. The instances made to tell are
+// forgotten: a walk that ends at those types has none of them.
+function stillCame(run: Run, had: Module, m: Module): boolean {
+  const count = run.all.list.length
+  let same = true
+  for _key, q in had.thrown {
+    const at = q.whom
+    if same && q.about != "code" && (at == null || at.home != m.key) {
+      same = answerNow(run, q) == q.says
+    }
+  }
+  forget(run.all, count)
+  return same
 }
 
 // Fills the instances of `from`, all of module `had`, into those of `m`, the first into `first`, if
@@ -282,6 +314,7 @@ function take(
     inside: Map(),
     asked: Map(),
   }
+  from[0].asker = first.asker
   for o in from {
     t.olds.push(o)
     t.inside[o.key] = o
@@ -289,6 +322,7 @@ function take(
   for o in from {
     if !stillSays(t, o) { return false }
   }
+  if whole && !stillCame(run, had, m) { return false }
   const olds = t.olds
   if !whole && !olds.every((o) => entersAlike(o, olds)) { return false }
   const news: Instance[] = [first]
@@ -296,6 +330,7 @@ function take(
     if n == 0 { continue }
     const i = instanceNow(run, placeOf(o))
     if i == null { return false }
+    if i.asker == null { i.asker = o.asker }
     news.push(i)
   }
   for o, n in olds {
