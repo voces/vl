@@ -69,6 +69,16 @@ import {
   unbuilt,
 } from "./values"
 
+// A walk of no code that reads the types written in the declaration of `a`, also by the names of the type
+// parameters around it.
+function asideFor(w: Walk, a: Answer): Walk {
+  const own = newWalk(w.run, asideOf(a.home))
+  if a.within != null {
+    for name, t in a.within.types { own.i.types[name] = t }
+  }
+  return own
+}
+
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
 // out. Its result is too, unless a type parameter in it is still open.
 export function signatureAt(
@@ -81,7 +91,7 @@ export function signatureAt(
   if s == null || a.node < 0 { return null }
   const d = nodeAt(a.node)
   if !(d is FuncDecl) { return null }
-  const own = newWalk(w.run, asideOf(a.home))
+  const own = asideFor(w, a)
   for name, k in d.fnTyParams { own.i.types[name] = args[k] }
   const at = signatureOf(own, a.node, d)
   // What is wrong at any types is told at the declaration.
@@ -413,7 +423,7 @@ function isBounded(
   node: i32,
 ): boolean {
   let right = true
-  const own = newWalk(w.run, asideOf(a.home))
+  const own = asideFor(w, a)
   for name, k in h.names { own.i.types[name] = args[k] }
   for t, k in args {
     const at = fnTpBoundOf(a.node, k)
@@ -492,7 +502,8 @@ export function grantOf(
   name: string,
   node: i32,
 ): Value | null {
-  const k = w.i.args.indexOf(t)
+  // A function inside another has no bounds of its own.
+  const k = if w.i.name.includes("/") { -1 } else { w.i.args.indexOf(t) }
   const d = if k < 0 { null } else { nodeAt(w.i.decl) }
   if !(d is FuncDecl) { return null }
   const s = answerOf(w, w.i.home, d.fnName).sig
@@ -574,7 +585,7 @@ export function boundsText(w: Walk, a: Answer): string {
 
 // Whether a bound of the function that `w` walks asks for method `name`.
 export function asksFor(w: Walk, name: string): boolean {
-  if w.i.args.length == 0 { return false }
+  if w.i.args.length == 0 || w.i.name.includes("/") { return false }
   const d = nodeAt(w.i.decl)
   if !(d is FuncDecl) { return false }
   const s = boundsText(w, answerOf(w, w.i.home, d.fnName))
@@ -691,6 +702,12 @@ function methodBy(
 export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
   const i = w.i
   if d.fnTyParams.length == 0 { return }
+  if i.name.includes("/") {
+    // Those of the function around it come first, and a call leaves none of its own open.
+    const first = i.args.length - d.fnTyParams.length
+    for name, k in d.fnTyParams { i.types[name] = i.args[first + k] }
+    return
+  }
   const s = answerOf(w, i.home, d.fnName).sig
   const h = if s == null { null } else { s.holes }
   for name, k in d.fnTyParams {
