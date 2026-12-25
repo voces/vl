@@ -157,6 +157,9 @@ print, or their refusal.
   statement ends what is known of every element. No element is followed into a loop.
 - A write to a field of a record that is one of several types starts no fact.
 - No test after a loop's end or a `break` shows anything.
+- A `return` counts toward a result that is not written where it is in an arm that what is known
+  rules out (`Walk.ruled`), not where it follows such an `if`, another `return` or a call that never
+  returns.
 - A mistake in an arm that what is known rules out is not reported where it is in a read of the part
   that rules the arm out, where the arm is one of a `match`, or where the fact is of the record
   that holds the tested field.
