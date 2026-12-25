@@ -2,10 +2,10 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-findings`
 
-**Status:** partial. Ten findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
+**Status:** partial. Eleven findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
 `dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `divide-by-zero`, `deep-record-compare`, `fraction-exact-cast`,
-`discarded-tail-value` and `return-void-value`.
+`discarded-tail-value`, `return-void-value` and `same-type-members`.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
 the type it rests on is a caller's choice.
@@ -32,6 +32,9 @@ walk is done, by what each name means (`quotients.vl`), in the module that decla
 
 Two are about how a function's body ends (`ends.vl`): in a value that nothing takes, where the function gives
 none, or in a `return` of a call that gives none.
+
+`same-type-members` rests on no walk: `same_members.vl` reads every union that a module writes once its
+types are declared, and compares the shapes of its members. A member that is a type parameter is left out.
 
 A test against null of what a write just put in a variable is not found: a reader keeps it as a check
 (`Fact.wrote`).

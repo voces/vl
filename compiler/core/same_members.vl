@@ -1,0 +1,102 @@
+// Findings about a written union that names one record type twice, which it holds as one member.
+
+import {
+  Call,
+  FuncDecl,
+  TS_NAME,
+  TS_UNION,
+  TypeDecl,
+  TypeRef,
+  UnionDecl,
+  annTsOf,
+  callTyArgsOf,
+  declGpParamsOf,
+  nodeAt,
+  nodeChildren,
+  tsKindAt,
+  tsTextAt,
+  tsToName,
+  udTsRootAt,
+} from "../ast"
+import { Scope, kidsOf, typeOfPart } from "./annotations"
+import { Finding, Said } from "./asked"
+import { shapeOf } from "./shapes"
+import { NULL, Types, UNKNOWN, typeAt } from "./table"
+
+type Member = { name: string, shape: i32 }
+
+// What to find in the types written in the module of syntax tree `root`, whose names `scope` has.
+export function sameMembers(ts: Types, root: i32, scope: Scope): Said[] {
+  const out: Finding[] = []
+  // What is wrong is reported where a type is read for its place.
+  const s: Scope = {
+    names: scope.names,
+    vars: Map(),
+    problems: [],
+    reading: scope.reading,
+  }
+  under(ts, root, s, out)
+  return out.map((what): Said => ({ node: what.of, what, holds: true }))
+}
+
+function under(ts: Types, at: i32, scope: Scope, out: Finding[]) {
+  if at < 0 { return }
+  const n = nodeAt(at)
+  const params = if n is FuncDecl { n.fnTyParams } else if n is TypeDecl || n is UnionDecl { declGpParamsOf(at) } else { [] }
+  const own = params.filter((p) => !scope.vars.has(p))
+  for p in own { scope.vars[p] = UNKNOWN }
+  if n is TypeRef { look(ts, annTsOf(at), scope, at, out) }
+  if n is Call {
+    for t in callTyArgsOf(at) { under(ts, t, scope, out) }
+  }
+  if n is UnionDecl {
+    const trees: i32[] = []
+    for _v, k in n.udVariants { trees.push(udTsRootAt(at, k)) }
+    among(ts, trees, scope, at, out)
+    for t in trees { look(ts, t, scope, at, out) }
+  }
+  for k in nodeChildren(at) { under(ts, k, scope, out) }
+  for p in own { scope.vars.delete(p) }
+}
+
+function look(ts: Types, tree: i32, scope: Scope, at: i32, out: Finding[]) {
+  if tree < 0 { return }
+  const kids = kidsOf(tree)
+  if tsKindAt(tree) == TS_UNION { among(ts, kids, scope, at, out) }
+  for k in kids { look(ts, k, scope, at, out) }
+}
+
+// The members written at `trees` that are a record type which another of them names.
+function among(ts: Types, trees: i32[], scope: Scope, at: i32, out: Finding[]) {
+  const kept: Member[] = []
+  const twins: { shape: i32, says: string }[] = []
+  for k in trees {
+    // A type parameter is whatever a caller makes it.
+    if k < 0 || tsKindAt(k) == TS_NAME && scope.vars.has(tsTextAt(k)) {
+      continue
+    }
+    const name = tsToName(k)
+    const shape = shapeOf(ts, typeOfPart(ts, k, scope))
+    if shape == NULL || shape == UNKNOWN { continue }
+    const had = kept.find((m) => m.shape == shape)
+    if had == null {
+      kept.push({ name, shape })
+    } else if had.name != name && typeAt(ts, shape).form == "record" {
+      twins.push(
+        { shape, says: "`" + name + "` is the same type as `" + had.name + "`" },
+      )
+    }
+  }
+  for t in twins {
+    out.push(
+      {
+        q: "same-type-members",
+        on: t.shape,
+        of: at,
+        name: t.says,
+        narrowed: kept.length == 1,
+        nul: -1,
+      },
+    )
+  }
+}
