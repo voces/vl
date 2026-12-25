@@ -1723,16 +1723,28 @@ export function elabTyClosed(t: i32): boolean {
     etcN = 0
   }
   etcEpoch = tyMutEpoch
-  return elabTyClosedOwn(t, [])
+  const hit = etcMemo[t]
+  if hit != null { return hit }
+  etcSeen = Map()
+  const closed = etcGo(t, []) != ETC_NO
+  // Nothing below a closed type is open, so the cycles its walk cut are closed too.
+  if closed {
+    for k in etcSeen.keys() { etcMemo[k] = true }
+    etcN = etcN + etcSeen.length
+  }
+  etcSeen = Map()
+  return closed
 }
 
 // The answers of `elabTyClosed` walks with no owning declaration, keyed by type, so a type is
 // walked once; kept while no type is mutated in place (`tyMutEpoch`, which a hole solve and a
-// restart's new arena bump, so a restart drops it). An answer that met a cycle (`ETC_CUT`) is not
-// kept.
+// restart's new arena bump, so a restart drops it). An answer that met a cycle (`ETC_CUT`) is kept
+// when the whole walk ends closed.
 let etcMemo: Map<i32, boolean> = Map()
 let etcN = 0
 let etcEpoch = -1
+// The types this walk has entered with no owning declaration: one met again answers `ETC_CUT`.
+let etcSeen: Map<i32, boolean> = Map()
 
 // Whether type variable `name` is a type parameter or a hole of a declaration in `own`.
 function elabOwnedBy(own: i32[], name: string): boolean {
@@ -1763,11 +1775,6 @@ export function elabHoleRootName(t: i32): string {
   return ""
 }
 
-// `elabTyClosed`, where a type variable of a declaration in `own` counts as closed.
-function elabTyClosedOwn(t: i32, own: i32[]): boolean {
-  return etcGo(t, own) != ETC_NO
-}
-
 // The types being walked with the size of their `own`, outermost first: one met again is a
 // cycle, which answers closed as far as it goes (`ETC_CUT`).
 let etcPathT: i32[] = []
@@ -1781,6 +1788,8 @@ function etcGo(t: i32, own: i32[]): i32 {
   if own.length == 0 {
     const hit = etcMemo[t]
     if hit != null { return if hit { ETC_YES } else { ETC_NO } }
+    if etcSeen.has(t) { return ETC_CUT }
+    etcSeen[t] = true
   }
   let i = 0
   while i < etcPathT.length {
@@ -1810,7 +1819,7 @@ function etcAll(ts: i32[], own: i32[]): i32 {
   return r
 }
 
-// One step of `elabTyClosedOwn` at `t`, which is in the arena and at most 16 deep.
+// One step of `etcGo` at `t`, which is in the arena and at most 16 deep.
 function elabTyClosedWalk(t: i32, own: i32[]): i32 {
   const x = tyAt(t)
   match x {
@@ -7885,6 +7894,7 @@ export function checkElabCapStateReset() {
   elabWideRowT = []
   etcPathO = []
   etcPathT = []
+  etcSeen = Map()
   fnChoiceMisfit = Map()
   fnChoiceVeto = []
   fnChoiceWide = []
