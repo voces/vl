@@ -1,8 +1,25 @@
 // What the answer to each question says. This is the one file that makes the sentences of the walk's
 // faults.
 
-import { nodeTokOf, tokCol, tokLine, tokStreamLen } from "../ast"
+import {
+  FuncDecl,
+  Ident,
+  Index,
+  LetDecl,
+  Member,
+  NumLit,
+  OptMember,
+  P,
+  Param,
+  StrLit,
+  nodeAt,
+  nodeTokOf,
+  tokCol,
+  tokLine,
+  tokStreamLen,
+} from "../ast"
 import { nodeStartTok } from "../fmt_util"
+import { radixLitTooWideMsg } from "../check_diag_text"
 import {
   intrinsicNameRefusal,
   reservedSpellingRefusal,
@@ -12,20 +29,39 @@ import {
   AskedBound,
   AskedBreak,
   AskedCount,
+  AskedDefault,
   AskedEarly,
+  AskedExport,
   AskedFit,
   AskedGrant,
+  AskedLabel,
   AskedName,
+  AskedNoMethod,
   AskedPair,
   AskedPart,
   AskedPlace,
+  AskedRange,
   AskedType,
   Fault,
+  Finding,
   Why,
 } from "./asked"
 import { tokOf } from "./record"
-import { F32, F64, I32, I64, Types, intText } from "./table"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  STR,
+  Types,
+  U8,
+  UNKNOWN,
+  intText,
+} from "./table"
 import { showType } from "./shapes"
+import { endsWith, replaceAll, split, startsWith } from "std:str"
+import { bare } from "./values"
 
 // What `f` says at its place.
 export function sentence(ts: Types, f: Fault): string {
@@ -55,6 +91,17 @@ export function words(ts: Types, a: Asked): string {
     return ofPair(a, showType(ts, a.left), showType(ts, a.right))
   }
   if a is AskedCount { return ofCount(a) }
+  if a is AskedLabel { return ofLabel(a) }
+  if a is AskedRange { return "this range never runs" }
+  if a is AskedNoMethod { return ofNoMethod(a) }
+  if a is AskedDefault {
+    return "parameter `"
+      + a.param
+      + "` cannot have a default: its type names a type parameter of `"
+      + a.name
+      + "`, which an omitted argument would leave unbound"
+  }
+  if a is AskedExport { return ofExport(ts, a) }
   if a is AskedBound { return ofBound(ts, a) }
   if a is AskedEarly { return ofEarly(a) }
   if a is AskedGrant { return ofGrant(a) }
@@ -78,6 +125,7 @@ function ofName(a: AskedName): string {
       + "(…)`"
     "spread call" => "`...` unpacks a list into a rest parameter, and `" + a.name + "` has none here"
     "const" => "cannot reassign `const` " + a.name
+    "early write" => "`" + a.name + "` is written before its declaration"
     "unassigned" => "`" + a.name + "` is used before it is assigned"
     "not generic" => "`"
       + a.name
@@ -89,15 +137,14 @@ function ofName(a: AskedName): string {
       + a.name
       + "` binds one of its types to a type built from itself, so every level of the recursion needs a new instance; recurse at the same types"
     "label" => "no parameter named '" + a.name + "'"
-    "label twice" => "parameter `" + a.name + "` is given twice"
-    "default open" => "a parameter can't have a default where its type names a type parameter of `"
-      + a.name
-      + "`, which a call that leaves it out says nothing of"
-    "falls" => "not all code paths return a value in '" + a.name + "'"
+    "label twice" => "`" + a.name + "` is already given by an argument before this one; give it once"
+    "label rest" => "a named argument binds one parameter and a rest parameter is many, so a call that reaches a rest parameter is positional"
+    "falls" => "not all code paths return a value"
+      + (if a.name == "" { "" } else { " in '" + a.name + "'" })
     "outside loop" => "`break` and `continue` need a loop around them"
       + (if a.name == "" { "" } else { " labelled " + a.name })
     "operator name" => "operator `"
-      + a.name
+      + a.name.split("@")[0]
       + "` can never dispatch: it needs an object on its left and a declaration at the top level"
     "annotation" | "cast" | "host" | "exported" => a.name
     "unsettled" => "compiler bug: the types of '" + a.name + "' do not settle"
@@ -108,14 +155,13 @@ function ofName(a: AskedName): string {
 function ofPlace(a: AskedPlace): string {
   return match a.q {
     "set index" => "a Set has no index — test membership with `.has(x)` and insert with `.add(x)`"
-    "label order" => "an argument with no label can't follow one that is out of its place"
     "default type" => "a default value needs a type annotation"
     "default last" => "defaults must be the last parameters"
     "default value" => "a default value must be a literal, a module-level `const`, or `__callsite__`"
-    "immutable" => "index assignment on a string: strings are immutable"
+    "immutable" => "index assignment on a string: strings are immutable — build a new one with `slice` and `+`"
     "unknown" => "the element type of a container that is never written is unknown here; annotate it"
     "return" => "`return` is only valid inside a function"
-    "range step" => "this range never runs"
+    "range step" => "a range with `step 0` never advances"
     "novalue" => "this call gives no value"
     "always null" => "this value is always `null` here, so `!` traps on every run"
     "null only" => "a list of only `null` has no element type; annotate it, e.g. `const e: (i32 | null)[] = [null]`"
@@ -125,10 +171,10 @@ function ofPlace(a: AskedPlace): string {
 function ofType(a: AskedType, on: string): string {
   return match a.q {
     "index" => "cannot index " + on
+    "spread" => "`...` spreads a list, and this is " + on + spreadNote(on)
     "no default" => "__array_new_default__ fills every slot with the element's default value, and "
       + on
       + " has none — use __array_new__(n, fill)"
-    "spread" => "`...` spreads a list, and this is " + on
     "small" => "a list literal mixing a `"
       + on
       + "[]` spread with other elements has no element type, since `"
@@ -151,7 +197,20 @@ function ofType(a: AskedType, on: string): string {
 function ofPart(a: AskedPart, on: string): string {
   return match a.q {
     "float" => "constant " + a.name + " is a float, so " + on + " cannot hold it"
+    "pattern" => radixLitTooWideMsg(a.name, if a.on == I32 { 32 } else { 64 })
+    "literal" => "integer literal "
+      + a.name
+      + " overflows i64 and reaches no float here; write "
+      + a.name
+      + ".0 to make it a float"
     "range" => "constant " + a.name + " overflows " + on
+    "small range" => "the literal "
+      + a.name
+      + " does not fit a `"
+      + on
+      + "` element ("
+      + (if a.on == U8 { "0..255" } else { "its range" })
+      + ") — a computed value keeps its low bits, but a literal like this is a mistake that the compiler can see"
     "inexact" => "constant "
       + a.name
       + " is not exact at "
@@ -160,6 +219,7 @@ function ofPart(a: AskedPart, on: string): string {
     "zero" => "integer division by zero: the divisor of `"
       + a.name
       + "` is a constant equal to 0"
+    "narrow count" => "shift count " + a.name + " is negative"
     "count" => "shift count " + a.name + " is out of range for an " + on + " operand"
     "identity" => "`"
       + a.name
@@ -168,15 +228,15 @@ function ofPart(a: AskedPart, on: string): string {
       + "` has none — use `"
       + a.name
       + "`"
-    "entry" => "no field '"
+    "entry" => if isLength(a.name) { noLength(a.name, on) } else { "no field '"
       + a.name
       + "' on map "
       + on
       + " — an entry is read by its key, `m[\""
       + a.name
-      + "\"]`"
-    "view" => a.name + " writes a value that is `readonly` here: " + on
-    "field" => "no field '" + a.name + "' on " + on
+      + "\"]`" }
+    "view" => ofView(a.name, on)
+    "field" => if isLength(a.name) && hasLength(on) { noLength(a.name, on) } else { "no field '" + a.name + "' on " + on }
     "property" => "unknown property `" + a.name + "` on " + on
     "extra" => "this object literal sets `" + a.name + "`, which " + on + " does not declare"
     "missing" => "this object literal leaves out `" + a.name + "`, which " + on + " has"
@@ -197,7 +257,7 @@ function ofFit(a: AskedFit, to: string, from: string): string {
       + to
       + ", got "
       + from
-      + castHint(a.to, a.from)
+      + castNote(a.to, a.from)
     "narrow" => "this writes a value of type "
       + from
       + (if a.name == "" { " to an element, and the list itself holds " } else { " to `" + a.name + "`, and the record itself holds " })
@@ -206,31 +266,60 @@ function ofFit(a: AskedFit, to: string, from: string): string {
   }
 }
 
-// The cast that a refused number needs, where the wanted type holds fewer numbers.
-function castHint(to: i32, from: i32): string {
-  const loses = from == F64 && (to == F32 || to == I32 || to == I64)
-    || from == F32 && (to == I32 || to == I64)
-    || from == I64 && to == I32
-  if !loses { return "" }
-  if to == F32 { return " — the conversion loses digits, so write `… as f32`" }
-  const name = if to == I32 { "i32" } else { "i64" }
-  return " — not every value fits, so write `… as! "
+// How a number, or a `boolean`, that is refused becomes the one that is wanted.
+export function castNote(to: i32, from: i32): string {
+  const name = match to {
+    I32 => "i32"
+    I64 => "i64"
+    F32 => "f32"
+    F64 => "f64"
+    _ => ""
+  }
+  if name == "" { return "" }
+  if from == BOOL {
+    return " — a `boolean` is not a number; convert it with `b as " + name + "`"
+  }
+  if from != I32 && from != I64 && from != F32 && from != F64 { return "" }
+  const lossy = " — the conversion is lossy and must be made explicit with `as` (write `x as"
+  if to == F32 || to == F64 { return lossy + " " + name + "`)" }
+  return lossy
+    + "! "
     + name
-    + "`, which stops the program where one does not"
+    + "` to trap when it does not fit"
+    + (if from == I64 { ", " } else { ", or " })
+    + "`x as? "
+    + name
+    + "` for an `"
+    + name
+    + " | null`"
+    + (if from == I64 { ", or `x as% " + name + "` to keep its low bits)" } else { ")" })
 }
 
 function ofPair(a: AskedPair, left: string, right: string): string {
   return match a.q {
     "mixed" => "operator '" + a.op + "' mixes " + left + " and " + right
-    "operator" => "operator '" + a.op + "' is not defined for " + left + " and " + right
-    "equality" => "`"
+    "operator" => if a.op == "~" { "operator '~' operand: expected an integer, got " + left } else { "operator '"
       + a.op
-      + "` compares numbers of one type, and this compares "
-      + left
-      + " with "
-      + right
+      + (if BIT_OPS.includes(a.op) && isNumber(a.left) && isNumber(a.right) { "' is integer-only, got " } else { "' is not defined for " })
+      + (if a.right == UNKNOWN { left } else if a.left == UNKNOWN { right } else { left + " and " + right })
+      + (if a.op == "+"
+      && (a.left == STR && isNumber(a.right) || a.right == STR && isNumber(a.left)) { " — write the number as a string, `\"\\{…}\"`" } else { "" }) }
+    "equality" => numbersApart(a.op, left, right)
+      + " — convert one side with `as` (`x as "
+      + (if [a.left, a.right].some((t) => t == F32 || t == F64) { "f64" } else { "i64" })
+      + "`)"
+    "part equality" => numbersApart(a.op, left, right)
     "disjoint" => "cannot compare " + left + " with " + right
   }
+}
+
+function numbersApart(op: string, left: string, right: string): string {
+  return "`"
+    + op
+    + "` compares numbers of one type, and this compares "
+    + left
+    + " with "
+    + right
 }
 
 function ofCount(a: AskedCount): string {
@@ -245,6 +334,10 @@ function ofCount(a: AskedCount): string {
       + ", but the call gives "
       + got
   }
+  if a.q == "arity of" {
+    const wanted = if a.most == 0 { "no arguments" } else if a.most == a.least { least + (if a.least == 1 { " argument" } else { " arguments" }) } else if a.most < 0 { least + " or more arguments" } else { least + " to " + intText(a.most) + " arguments" }
+    return a.name + " expects " + wanted + ", got " + got
+  }
   return "wrong number of arguments: expected "
     + least
     + (if a.most < 0 { " or more" } else if a.most == a.least { "" } else { " to " + intText(a.most) })
@@ -252,16 +345,100 @@ function ofCount(a: AskedCount): string {
     + got
 }
 
+function ofExport(ts: Types, a: AskedExport): string {
+  const uncalled = "nothing in the program calls "
+    + (if a.q == "generic export" { "it" } else { "`" + a.name + "`" })
+    + "; the host calls it, so its signature must be explicit"
+  if a.q == "generic export" {
+    return "exported function `"
+      + a.name
+      + "` is generic over `"
+      + a.param
+      + "` and "
+      + uncalled
+      + ". Give its parameters concrete types, or export a concrete wrapper"
+  }
+  const fits = a.fits.map((t) => showType(ts, t))
+  const could = if fits.length == 0 { "any type" } else { fits.join(", ") + ", …" }
+  const one = if fits.length == 0 { "T" } else if a.fits.includes(F64) { "f64" } else { fits[0] }
+  return "exported function `"
+    + a.name
+    + "`: parameter `"
+    + a.param
+    + "` has no type and "
+    + uncalled
+    + (if a.q == "export apart" { ". Its uses disagree: they want " + fits.join(" and ") + ". Annotate" } else { ". The body fits more than one type (" + could + "). Annotate" })
+    + " it: `export function "
+    + a.name
+    + "("
+    + a.param
+    + ": "
+    + one
+    + ")`"
+}
+
+function ofLabel(a: AskedLabel): string {
+  return "`"
+    + a.name
+    + "` is parameter "
+    + intText(a.its)
+    + " but is written in position "
+    + intText(a.at)
+    + ", which is `"
+    + a.there
+    + "`'s; name the arguments after it, or move it"
+}
+
+function ofNoMethod(a: AskedNoMethod): string {
+  const n = if a.by < 0 || a.by >= P.nodes.length { null } else { nodeAt(a.by) }
+  if n is FuncDecl {
+    const p = if n.fnParams.length == 0 { null } else { nodeAt(n.fnParams[0]) }
+    if !(p is Param) {
+      return "'"
+        + a.name
+        + "' is not a method — it has no parameters, and a method's first is named `self`"
+    }
+    return "'"
+      + a.name
+      + "' is not a method — its first parameter is named `"
+      + p.parName
+      + "`, not `self`, and a UFCS call `x."
+      + a.name
+      + "(…)` dispatches only to a `self` first parameter; rename it to `self`, or call `"
+      + a.name
+      + "(…)` directly"
+  }
+  const t = tokOf(a.by)
+  return "`"
+    + a.name
+    + "` here names a "
+    + (if n is LetDecl { n.letKw } else { "parameter" })
+    + (if t < 0 { "" } else { " at " + intText(tokLine(t)) + ":" + intText(tokCol(t) + 1) })
+    + ", not a function with a `self` parameter"
+}
+
 function ofBound(ts: Types, a: AskedBound): string {
   const name = a.lacks.name
-  const ty = showType(ts, a.lacks.ty)
-  const lacks = match a.lacks.part {
-    "field" => "no field `" + name + ": " + ty + "`"
-    "method" => "no method `" + name + "` that gives " + ty
-    "itself" => "it is no `" + ty + "`"
-    "type" => "its bound's `" + name + "` names a type that is not known here"
-  }
-  return showType(ts, a.on) + " does not satisfy its bound: " + lacks
+  const on = showType(ts, a.on)
+  const field = name + ": " + showType(ts, a.lacks.ty)
+  const method = replaceAll(name, "):", "): ")
+  const short = name.slice(0, name.indexOf("("))
+  return on
+    + " does not satisfy `"
+    + a.bound
+    + "`: "
+    + (match a.lacks.part {
+    "field" => "no field `" + field + "` — a field bound is satisfied only by a stored field"
+    "method" => "no `"
+      + method
+      + "` — the bound needs a `"
+      + short
+      + "(self: "
+      + on
+      + ", …)` function in scope at this call"
+    "itself" => "it is no `" + showType(ts, a.lacks.ty) + "`"
+    "type" => "`" + name + "` there names a type that is not known here"
+  })
 }
 
 function ofGrant(a: AskedGrant): string {
@@ -308,6 +485,86 @@ function ofBreak(ts: Types, a: AskedBreak): string {
       + own
       + " that another import puts in one"
   }
+}
+
+const BIT_OPS = ["&", "|", "^", "<<", ">>", ">>>"]
+
+function isNumber(t: i32): boolean {
+  return t == I32 || t == I64 || t == F32 || t == F64
+}
+
+// Whether `name` is what other languages call a length.
+function isLength(name: string): boolean {
+  return ["size", "count", "len"].includes(name)
+}
+
+// Whether a value of the type shown as `on` has a length.
+function hasLength(on: string): boolean {
+  return on == "string" || kindShown(on) != ""
+}
+
+function noLength(name: string, on: string): string {
+  const kind = kindShown(on)
+  return "no field '"
+    + name
+    + "' on "
+    + (if kind == "" { "" } else if kind == "list" { "array " } else { kind + " " })
+    + on
+    + "; did you mean '.length'?"
+}
+
+// "list", "map" or "set" for a type that is shown as one, else "".
+export function kindShown(on: string): string {
+  const t = if startsWith(on, "readonly ") { on.slice(9, on.length) } else { on }
+  return if endsWith(t, "[]") { "list" } else if startsWith(t, "Map<") { "map" } else if startsWith(t, "Set<") { "set" } else { "" }
+}
+
+// How to spread the elements of a value shown as `on`.
+function spreadNote(on: string): string {
+  if on == "string" {
+    return " — a string's characters are `s.split(\"\")`, with `split` from `std:str`"
+  }
+  return if ["map", "set"].includes(kindShown(on)) { " — a set's or a map's values are `.values()`" } else { "" }
+}
+
+// What to do with a list or a map of numbers that would have to widen.
+export function widenNote(ts: Types, to: i32, from: i32): string {
+  const want = showType(ts, to)
+  const has = showType(ts, from)
+  if kindShown(want) != "list" || kindShown(has) != "list" { return "" }
+  const a = elementShown(want)
+  const b = elementShown(has)
+  if !(b == "i32" && (a == "i64" || a == "f64") || b == "f32" && a == "f64") {
+    return ""
+  }
+  return " — a list never widens: copy it with `.map((x) => x as "
+    + a
+    + ")`, or, to only read it, declare the place `readonly "
+    + a
+    + "[]`"
+}
+
+function elementShown(on: string): string {
+  const t = if startsWith(on, "readonly ") { on.slice(9, on.length) } else { on }
+  return t.slice(0, t.length - 2)
+}
+
+function ofView(what: string, on: string): string {
+  const kind = kindShown(on)
+  if kind == "" {
+    return what + " writes a value that is `readonly` here: " + on
+  }
+  const open = if startsWith(on, "readonly ") { on.slice(9, on.length) } else { on }
+  return what
+    + " writes the "
+    + kind
+    + ", and "
+    + on
+    + " is a read-only view — it may be read and its elements' own fields written, never the "
+    + kind
+    + " itself. Declare the handle "
+    + open
+    + " if it must be written through."
 }
 
 function ofEarly(e: AskedEarly): string {
@@ -361,4 +618,82 @@ function whyWords(w: Why): string {
 function lineOf(node: i32): string {
   const tok = if node < 0 { -1 } else { nodeTokOf(node) }
   return if tok < 0 || tok >= tokStreamLen() { "" } else { " at line " + intText(tokLine(tok)) }
+}
+
+// ── findings ────────────────────────────────────────────────────────────────
+
+export function ofFinding(ts: Types, a: Finding): string {
+  const ty = showType(ts, a.on)
+  const at = placeText(a.of)
+  const name = if at == "" { "" } else { "`" + at + "`" }
+  return match a.q {
+    "dead-coalesce-default" => {
+      const place = name != "" && (a.narrowed || !(nodeAt(bare(a.of)) is Ident))
+      const why = if !place { "`" + ty + "` is never null" } else { name
+        + " is never null here, where "
+        + (if a.narrowed { "flow narrows it to" } else { "it is" })
+        + " `"
+        + ty
+        + "`" }
+      const fix = if nodeAt(bare(a.of)) is Index { ", and a read past the end of a list stops the program — write `.get(…) ?? …` for a default there" } else { " — drop the `??` and its default" }
+      "this `??` default is never used: " + why + fix
+    }
+    "dead-coalesce-left" => "this `??` always takes its default: "
+      + (if name == "" { "its left operand" } else { name })
+      + " is only ever `null` here — use the default directly"
+    "dead-optional-chain" => "`?."
+      + a.name
+      + "` here is always null: "
+      + (if name == "" { "its receiver" } else { name })
+      + " is only ever `null` here"
+    "dead-null-test" => if a.nul >= 0 {
+      const nul = placeText(a.nul)
+      (if nul == "" { "one side" } else { "`" + nul + "`" })
+        + " is `null` here and the other side is "
+        + ty
+        + ", so this `"
+        + a.name
+        + "` is always "
+        + (if a.name == "!=" { "true" } else { "false" })
+    } else {
+      const what = if at == "" { "the value" } else { at }
+      "`"
+        + what
+        + " "
+        + a.name
+        + " null` is always "
+        + (if a.name == "!=" { "true" } else { "false" })
+        + " here ("
+        + what
+        + " is "
+        + ty
+        + ")"
+    }
+    "dead-non-null-assertion" => if a.narrowed { name
+      + " is already narrowed to "
+      + ty
+      + " here, so `!` asserts nothing — drop it" } else { (if name == "" { "the operand" } else { name })
+      + " is "
+      + ty
+      + ", which has no `null` member, so `!` asserts nothing — drop it" }
+  }
+}
+
+// The variable, or the field or element of one, that `node` reads, as it is written, or "".
+function placeText(node: i32): string {
+  const n = nodeAt(bare(node))
+  const under = (of: i32, part: string): string => {
+    const s = if part == "" { "" } else { placeText(of) }
+    return if s == "" { "" } else { s + part }
+  }
+  if n is Ident { return n.identName }
+  if n is Member { return under(n.memObj, "." + n.memProp) }
+  if n is OptMember { return under(n.omObj, "." + n.omProp) }
+  return if n is Index { under(n.idxArr, keyText(n.idxIndex)) } else { "" }
+}
+
+// The constant index `node` in its brackets, or "" for another.
+function keyText(node: i32): string {
+  const k = nodeAt(node)
+  return if k is NumLit { "[" + k.numText + "]" } else if k is StrLit { "[\"" + k.strText + "\"]" } else { "" }
 }
