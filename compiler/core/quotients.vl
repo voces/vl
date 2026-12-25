@@ -7,7 +7,6 @@ import {
   Block,
   Ident,
   IfStmt,
-  ImportDecl,
   LetDecl,
   MatchExpr,
   NumLit,
@@ -20,10 +19,12 @@ import {
   tsTextAt,
 } from "../ast"
 import { Said } from "./asked"
+import { Import, Module } from "./record"
 import { bare } from "./values"
 
 // What the casts of one program are judged by.
 type Look = {
+  modules: {[string]: Module},
   // The declaration that each name means, by the name's node.
   uses: i32[],
   // The values that assignments give each variable, by its declaration's node.
@@ -35,10 +36,14 @@ type Look = {
 }
 
 // `all` without the casts of a float that is no quotient. `uses` gives the declaration each name means.
-export function quotientsOnly(all: Said[], uses: i32[]): Said[] {
+export function quotientsOnly(
+  all: Said[],
+  uses: i32[],
+  modules: {[string]: Module},
+): Said[] {
   const isCast = (s: Said) => s.what.q == "fraction-exact-cast"
   if !all.some(isCast) { return all }
-  const l: Look = { uses, writes: Map(), may: Map(), fixed: Map() }
+  const l: Look = { modules, uses, writes: Map(), may: Map(), fixed: Map() }
   const decls: i32[] = []
   for k in 0 until P.nodes.length {
     note(l, k)
@@ -79,10 +84,31 @@ function note(l: Look, at: i32) {
   if had == null { l.writes[d] = [n.binRight] } else { had.push(n.binRight) }
 }
 
-// The declaration that the name at `at` means, or -1.
+// The declaration that the name at `at` means, in the module that has it, or -1.
 function meant(l: Look, at: i32): i32 {
-  if at < 0 || at >= P.nodes.length || !(nodeAt(at) is Ident) { return -1 }
-  return l.uses.get(at) ?? -1
+  const n = if at < 0 || at >= P.nodes.length { null } else { nodeAt(at) }
+  if !(n is Ident) { return -1 }
+  const d = l.uses.get(at) ?? -1
+  if d >= 0 { return d }
+  // A module's nodes come before its root, and after the module before it.
+  let home: Module | null = null
+  for _key, m in l.modules {
+    if m.root >= at && (home == null || m.root < home.root) { home = m }
+  }
+  let name = n.identName
+  // A module may pass on what it imports.
+  const seen: string[] = []
+  while home != null && !seen.includes(home.key) {
+    seen.push(home.key)
+    const own = home.tops[name]
+    if own != null { return own }
+    const from: Import | null = home.exports[name]
+    const to: Import | null = if from != null && from.key != home.key { from } else { home.imports[name] }
+    if to == null { return -1 }
+    name = to.name
+    home = l.modules[to.key]
+  }
+  return -1
 }
 
 // Whether a `/` or `%` that is no constant may give the float at `at`.
@@ -103,8 +129,8 @@ function divides(l: Look, at: i32): boolean {
   return n is Ident && l.may.has(meant(l, ix))
 }
 
-// Whether the number at `at` is a constant, whose value a cast of it is judged by. What another module
-// declares counts as one, since its code is not read here.
+// Whether the number at `at` is a constant, whose value a cast of it is judged by. What is not
+// found counts as one.
 function isConstant(l: Look, at: i32): boolean {
   const ix = if at < 0 { -1 } else { bare(at) }
   if ix < 0 || ix >= P.nodes.length { return false }
@@ -118,15 +144,15 @@ function isConstant(l: Look, at: i32): boolean {
   if n is Block {
     return n.blkStmts.length == 1 && isConstant(l, n.blkStmts[0])
   }
+  if !(n is Ident) { return false }
   const d = meant(l, ix)
-  if d < 0 { return false }
+  if d < 0 { return true }
   const had = l.fixed[d]
   if had != null { return had }
   const v = nodeAt(d)
   // One that reads itself is none.
   l.fixed[d] = false
-  const fixed = v is ImportDecl
-    || v is LetDecl
+  const fixed = v is LetDecl
     && v.letKw == "const"
     && !isF32(v.letType)
     && !picks(v.letInit)

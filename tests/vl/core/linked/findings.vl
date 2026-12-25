@@ -4,7 +4,7 @@
 import { expect, it } from "std:test"
 import { tokLine } from "../../../../compiler/ast"
 import { nodeStartTok } from "../../../../compiler/fmt_util"
-import { compiled } from "../../support/core_programs"
+import { compiled, compiledAll } from "../../support/core_programs"
 
 // The findings of the program of the lines `src`, each as its line and code.
 function found(src: string[]): string[] {
@@ -240,4 +240,94 @@ it("follows variables that are written from each other", () => {
   src.push("}")
   src.push("print(f(4.0, true))")
   expect(found(src)).toEqual(["\{n + n + 6} fraction-exact-cast"])
+})
+
+it("finds a value that a body ends in, and a `return` of nothing", () => {
+  expect(
+    found(
+      [
+        "function a(n: i32) {",
+        "  const x = n + 1",
+        "  (x)",
+        "}",
+        "function b(n: i32) {",
+        "  if n > 1 { n + 1 } else { return }",
+        "}",
+        "function c(n: i32) {",
+        "  if n > 1 { return a(n) }",
+        "  return b(n)",
+        "}",
+        "function d(n: i32) { c(n) }",
+        "function e(n: i32) {",
+        "  if n > 1 { n } else { c(n) }",
+        "}",
+        "d(1)",
+        "e(2)",
+        "function f() { if true { 1 + 1 } }",
+        "f()",
+      ],
+    ),
+  ).toEqual(
+    ["10 return-void-value", "6 discarded-tail-value", "3 discarded-tail-value"],
+  )
+})
+
+it("finds an equality that walks a list where a parameter has no type", () => {
+  expect(
+    found(
+      [
+        "type L = { xs: i32[] }",
+        "function eq(a: L, b) { return a == b }",
+        "const p: L = { xs: [1] }",
+        "print(eq(p, p))",
+      ],
+    ),
+  ).toEqual(
+    ["2 deep-record-compare"],
+  )
+})
+
+it(
+  "finds a cast of what may be a quotient in the module that a name comes from",
+  () => {
+    const link = (local: string, key: string, name: string) => ({ local, key, name })
+    const a = compiledAll(
+      [
+        {
+          key: "a",
+          src: "export let w = 7.0\nexport let r = w / 2.0\nexport let same = w",
+          uses: [],
+        },
+        {
+          key: "m",
+          src: "print(q as! i32)\nprint(same as! i32)\nprint((w / 7.0) as! i32)",
+          uses: [
+            link("q", "a", "r"),
+            link("same", "a", "same"),
+            link("w", "a", "w"),
+          ],
+        },
+      ],
+    )
+    expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+    expect(a.findings.map((f) => "\{tokLine(nodeStartTok(f.node))} \{f.code}")).toEqual(
+      ["1 fraction-exact-cast", "3 fraction-exact-cast"],
+    )
+  },
+)
+
+it("says nothing of an end that a caller chooses", () => {
+  expect(
+    found(
+      [
+        "function none() { print(1) }",
+        "function f(g) { return g() }",
+        "f(none)",
+        "function h(n: i32) { n.toString() }",
+        "h(1)",
+      ],
+    ),
+  ).toEqual(
+    [],
+  )
 })

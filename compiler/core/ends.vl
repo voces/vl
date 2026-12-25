@@ -1,0 +1,89 @@
+// Findings about how a function's body ends: in a value that nothing takes, or in a `return` of nothing.
+
+import {
+  ArrayLit,
+  BinExpr,
+  Block,
+  BoolLit,
+  BreakStmt,
+  CharLit,
+  ContinueStmt,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  Index,
+  MatchExpr,
+  Member,
+  NullLit,
+  NumLit,
+  ObjLit,
+  RetStmt,
+  StrLit,
+  Unary,
+  nodeAt,
+} from "../ast"
+import { plainly } from "./costs"
+import { VOID } from "./table"
+import { Walk, bare, finds } from "./values"
+
+// Notes that a function with no result ends its body `at` in a value that only a `return` would give.
+export function findsTail(w: Walk, at: i32) {
+  const last = lastOf(at)
+  if last < 0 || endsIn(last) != "value" { return }
+  finds(w, last, true, plainly("discarded-tail-value", VOID, last, ""))
+}
+
+// Notes whether `return` statement `node`, of a value of type `ty`, is a body's last and gives nothing.
+export function findsVoid(w: Walk, ty: i32, node: i32) {
+  const r = nodeAt(node)
+  const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
+  if !(r is RetStmt) || r.retArg < 0 || !(d is FuncDecl) { return }
+  if lastOf(d.fnBody) != node { return }
+  finds(w, node, ty == VOID, plainly("return-void-value", VOID, node, ""))
+}
+
+// The last statement of block `at`, or -1.
+function lastOf(at: i32): i32 {
+  const n = if at < 0 { null } else { nodeAt(at) }
+  if !(n is Block) { return -1 }
+  return n.blkStmts.get(n.blkStmts.length - 1) ?? -1
+}
+
+type End = "value" // it gives a value and does nothing else
+  | "leaves" // it leaves the function or the loop
+  | "other"
+
+function endsIn(at: i32): End {
+  if at < 0 { return "other" }
+  const n = nodeAt(bare(at))
+  if n is Block { return endsIn(lastOf(at)) }
+  if n is IfStmt { return either([n.ifThen, n.ifElse]) }
+  if n is MatchExpr { return either(n.matchBodies) }
+  if n is RetStmt || n is BreakStmt || n is ContinueStmt { return "leaves" }
+  const says = n is Ident
+    || n is NumLit
+    || n is StrLit
+    || n is CharLit
+    || n is BoolLit
+    || n is NullLit
+    || n is Member
+    || n is Index
+    || n is ObjLit
+    || n is ArrayLit
+    || n is Unary
+    || n is BinExpr && n.binOp != "="
+  return if says { "value" } else { "other" }
+}
+
+// The end of a choice of `arms`: a value where every arm that stays gives one.
+function either(arms: i32[]): End {
+  let all: End = "leaves"
+  for a in arms {
+    // An `if` with no `else`.
+    if a < 0 { continue }
+    const e = endsIn(a)
+    if e == "other" { return "other" }
+    if e == "value" { all = "value" }
+  }
+  return all
+}
