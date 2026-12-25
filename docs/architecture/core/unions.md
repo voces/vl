@@ -46,7 +46,8 @@ the last arm of a full `match` has no test. A pattern that is a name is a type o
 
 **What a test shows.** A variable is known as `split`'s answer in the arm the test guards, by the facts
 that a test against `null` uses ([nulls](nulls.md)). A record known by a test as a type whose fields its
-place lacks is read at that type. A container keeps its own type beside what the test showed
+place lacks is read at that type, or, where it may be several, by the fields that each is known to have
+(`unions.vl:viewOf`). A container keeps its own type beside what the test showed
 (`types.vl:provedAs`), and a `readonly` one stays so. What a test found in its fields or elements ends at a call
 and at a write to a field of that name or to an element (`nulls.vl:looksIn`), whatever object the write went to.
 
@@ -74,8 +75,12 @@ would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
 ## Gaps
 
 - Casts from a union, and generics whose type parameter is part of one, are refused as not built.
-- A union of two function types is made and called, but a test between them is refused: a function has one
-  storage whatever its type.
+- A test between two function types is refused, and so is a value in a union that only function types tell
+  apart (`shapes.vl:isNumbered`): storage numbers its members, and nothing here writes or reads that number.
+- A test for a list is refused where the value may be a `readonly` list of the same elements, which has the
+  same number (`tests.vl:tellsViews`).
+- A cast is refused where its operand is a choice that holds a radix constant's bits in place of the number
+  it spells (`joints.vl:holdsBits`).
 - An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
   ([S7.7](../../spec/statements.md#s7-7)).
 - A list that nothing is put in goes to no place of another list type.

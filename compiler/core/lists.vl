@@ -5,12 +5,13 @@
 import { Held, Made, madeOpen, numeralAs } from "./made"
 import { given, givenSoFar, isOpen } from "./opens"
 import { deliver } from "./deliver"
-import { BinExpr, Index, nodeAt } from "../ast"
+import { BinExpr, Ident, Index, nodeAt } from "../ast"
 import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
 import { assign, end, imm, let_, local, mayResize, stageAt, stmt } from "./code"
 import { bump } from "./nulls"
 import { Tree, constAt, isRun } from "./consts"
 import { elementOf, keyOf } from "./joins"
+import { areOneEach, isGeneric } from "./known_funcs"
 import { putInto } from "./storage"
 import { byteAt, isStr } from "./strings"
 import {
@@ -22,7 +23,15 @@ import {
   structure,
   unionOf,
 } from "./shapes"
-import { holdsFunc, isOneOf, kindOf, knownAs, ownOf, widens } from "./fits"
+import {
+  functionsIn,
+  holdsFunc,
+  isOneOf,
+  kindOf,
+  knownAs,
+  ownOf,
+  widens,
+} from "./fits"
 import {
   I16,
   I32,
@@ -41,6 +50,7 @@ import {
   Value,
   Walk,
   asked,
+  bare,
   constant,
   deliverTo,
   delivered,
@@ -56,6 +66,7 @@ import {
   noValue,
   plain,
   replaced,
+  unbuilt,
   wrote,
 } from "./values"
 import { asSeen, eachWay, landsAs, literalOf } from "./unions"
@@ -297,10 +308,19 @@ export function named(w: Walk, v: Value): Value {
   return plain(v.ty, stageAt(w.b, v.ty, v.op, w.b.at.length))
 }
 
-// `v` for an assignment to a place that reads as a `t`: where the assignment's value is `used` and is
+// `v`, the value of `node`, for an assignment to a place that reads as a `t`: where the assignment's value is `used` and is
 // another type, it is kept beside what the place stores.
-export function rightSide(w: Walk, v: Value, t: i32, used: boolean): Value {
-  if !used || !isBeside(w, v, t) { return v }
+export function rightSide(
+  w: Walk,
+  v: Value,
+  t: i32,
+  node: i32,
+  used: boolean,
+): Value {
+  if !used || !isBeside(w, v, t, node) { return v }
+  if holdsFunc(w.ts, v.ty) && !areOneEach(w, v.ty) {
+    return unbuilt(w, node, "the value of an assignment of this function")
+  }
   const x = named(w, v)
   x.made = v.made
   x.wide = v.wide
@@ -308,27 +328,41 @@ export function rightSide(w: Walk, v: Value, t: i32, used: boolean): Value {
   return x
 }
 
-// The value of an assignment of `v`, a `rightSide`, where `stored` is what its place reads as: the right
+// The value of an assignment of `v`, the `rightSide` of `node`, where `stored` is what its place reads as: the right
 // side at its own type (E7.1).
-export function assignedValue(w: Walk, v: Value, stored: Value): Value {
+export function assignedValue(
+  w: Walk,
+  v: Value,
+  stored: Value,
+  node: i32,
+): Value {
   if v.tree != null {
     return if isRun(v.tree) { stored } else { constant(v.tree) }
   }
-  if !isBeside(w, v, stored.ty) { return stored }
+  if !isBeside(w, v, stored.ty, node) { return stored }
   const x = plain(v.ty, lasting(w, v.op))
   x.wide = v.wide
   x.beside = v.beside
   return x
 }
 
-// Whether `v`, which is no constant, goes to a place that reads as another type `t`. A number that its
-// place refuses doesn't, nor does a function, which is made for the types of its place.
-function isBeside(w: Walk, v: Value, t: i32): boolean {
+// Whether `v`, the value of `node` and no constant, goes to a place that reads as another type `t`. A number
+// that its place refuses doesn't, nor does a function that is made for the types of its place.
+function isBeside(w: Walk, v: Value, t: i32, node: i32): boolean {
   if v.tree != null || same(w.ts, v.ty, t) { return false }
   const a = shapeOf(w.ts, v.ty)
   const b = shapeOf(w.ts, t)
-  if holdsFunc(w.ts, v.ty) { return false }
+  if holdsFunc(w.ts, v.ty) { return staysItself(w, v.ty, node) }
   return !isNum(a) || !isNum(b) || widens(a, b)
+}
+
+// Whether a function of type `t`, the value of `node`, is called at the types of each call wherever it goes:
+// it has all its types, or it is read by its name.
+function staysItself(w: Walk, t: i32, node: i32): boolean {
+  const all = functionsIn(w.ts, t)
+  if all.length == 0 { return false }
+  const generic = all.some((m) => isGeneric(w, m))
+  return if generic { nodeAt(bare(node)) is Ident } else { areOneEach(w, t) }
 }
 
 // Element `at` of list `list`, both evaluated, and where the code of each ends.
@@ -544,7 +578,7 @@ export function writeElement(
     bump(w, "[]")
     return writeInto(w, p, v, n.binRight, node)
   }
-  v = rightSide(w, v, t, used)
+  v = rightSide(w, v, t, n.binRight, used)
   const o = intoPart(
     w,
     v,
@@ -563,7 +597,7 @@ export function writeElement(
   w.b.node = node
   stmt(w.b, { bcV: os[0], bcIx: os[1] })
   stmt(w.b, { lsV: os[0], lsIx: os[1], lsSrc: x, lsProven: false })
-  return if used { assignedValue(w, v, plain(t, x)) } else { plain(t, x) }
+  return if used { assignedValue(w, v, plain(t, x), n.binRight) } else { plain(t, x) }
 }
 
 // ── methods and fields ──────────────────────────────────────────────────────
