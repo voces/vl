@@ -58,8 +58,10 @@ calls them stays as it is. Where a record goes from its own storage to such a sl
 reference changes its rep, and `compiler/core/retag.vl` writes that step out.
 
 **A loop over constants.** `compiler/core/fixed_lists.vl` knows a list of numbers that nothing can change: a
-literal that only its loop names, or a short `const` of the module that its text only walks and reads by
-index or `length`, and that it does not export. Such a loop reads one list that the program holds
+literal that only its loop names, or a short one that a module's variable holds for good. For a variable the
+question is put when the file is built, of the whole program's code: one statement sets it, and from each
+place that reads it the list is followed through variables and calls, where any use but a read of an
+element or of the length counts as a change. Such a loop reads one list that the program holds
 once, and `compiler/ir_loops.vl` writes a short one out, turn by turn, with the numbers in place
 (`compiler/ir_const_list.vl`).
 
@@ -137,12 +139,14 @@ operation. Once every storage is known, `withEquals` writes one function for eac
 met. It compares lists by length and element, records field by field, and maps and sets by looking up each
 key of one in the other. Records are equal only at one type
 ([T4.3](../../spec/records.md#t4-3)), so a side that may have several layouts is first told apart by its
-layout, and fields that its place does not name count. A list or record written out beside a value
+layout, and fields that its place does not name count. A part of several types is compared member by member
+(`tests.vl:pair`), where numbers of two types are never equal. A list or record written out beside a value
 is made at that value's type before the compare, as at any typed place.
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a
 key's floats follow another rule ([T7.3](../../spec/records.md#t7-3)). They read a key of several layouts
-as a union whose member is told by its heap type (`compiler/ir_eq.vl:eqUnionSide`).
+as a union whose member is told by its heap type (`compiler/ir_eq.vl:eqUnionSide`). They don't read the
+core's boxes, so a key of several types is one of literals of one type, or one that may be null.
 
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and
 after its body whether the entries have moved. The questions are written by name, and
@@ -176,7 +180,7 @@ answer is known from how they were made.
 - Slots are told apart by their type's shape, so a write in one list counts for the records of every list of
   that shape that the module or its imports fill.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
-- A map whose keys are maps or sets is refused, and so is `m[k] += v`.
+- A map whose keys are maps, sets or values in a box is refused, and so is `m[k] += v`.
 - Lists of several types are refused.
 - Any call ends what is known of a list's length, also one that can't shorten it.
 - `typeof` in a declared type is refused, and so is `typeof` of anything but a variable or a field.

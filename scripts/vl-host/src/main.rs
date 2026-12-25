@@ -695,7 +695,8 @@ const COPYING_COMPILE_HEAP_INITIAL: u64 = 256 << 20;
 
 /// The resident GC heap a compile aims to stay near: past it, the collector runs sooner and gives
 /// pages back. A program vl runs has no such limit, since the extra collections cost it time.
-const COMPILE_HEAP_BUDGET: u32 = 2560 << 20;
+/// `$VL_COMPILE_GC_BUDGET` overrides it.
+const COMPILE_HEAP_BUDGET: u64 = 2560 << 20;
 
 fn compile_collector() -> Result<Collector> {
     match std::env::var("VL_COMPILE_GC").ok().as_deref() {
@@ -1204,7 +1205,8 @@ fn instantiate_compiler(
     arm_seed_store(&mut store);
     arm_guest_fuel(&mut store)?;
     let inst = from_compiler(Linker::new(engine).instantiate(&mut store, module))?;
-    store.set_gc_heap_budget(COMPILE_HEAP_BUDGET);
+    let budget = heap_size("VL_COMPILE_GC_BUDGET", COMPILE_HEAP_BUDGET)?;
+    store.set_gc_heap_budget(u32::try_from(budget).unwrap_or(u32::MAX));
     let mut g = Guest { store, inst, records: None };
     if core_new() {
         g.records = Some(records::Records::new(compiler_hash(source)));

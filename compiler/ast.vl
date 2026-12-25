@@ -379,17 +379,22 @@ export type Node = NumLit |
 // exceptions, so errors accumulate rather than throw.
 export type Diag = { msg: string, at: i32 }
 
-// A packed token stream (`tokStreamPack`), one column per `Tok` field.
+// A packed token stream (`tokStreamPack`). A token's kind is its place in `kinds`. Its line and column
+// share a word of `at`, or, where either is too large for that, are the two at `-at` in `far`.
 type TokCols = {
-  kind: TokKind[],
+  kinds: TokKind[],
+  kind: u8[],
   text: string[],
   start: i32[],
-  line: i32[],
-  col: i32[],
+  at: i32[],
+  far: i32[],
 }
 function noTokCols(): TokCols {
-  return { kind: [], text: [], start: [], line: [], col: [] }
+  return { kinds: [], kind: [], text: [], start: [], at: [], far: [] }
 }
+const COL_BITS = 11
+const COLS = 1 << COL_BITS
+const LINES = 1 << (31 - COL_BITS)
 
 // The whole parser state as one struct: the token stream, the node arena, the diagnostics
 // and the cursor, with the constructors pushing straight onto the arena and diagnostics
@@ -413,25 +418,37 @@ export let P: Parser = {
   pos: 0,
 }
 
-// Moves the stream to columns, a third of its records' size, for a compile past its last parse; the
+// Moves the stream to columns, a quarter of its records' size, for a compile past its last parse; the
 // next compile starts from a fresh one (`tokStreamReset`).
 export function tokStreamPack() {
   const ts = P.toks
   const n = ts.length
-  const eof: TokKind = "EOF"
   const c: TokCols = {
-    kind: __array_new__(n, eof),
+    kinds: [],
+    kind: [],
     text: __array_new__(n, ""),
     start: __array_new__(n, 0),
-    line: __array_new__(n, 0),
-    col: __array_new__(n, 0),
+    at: __array_new__(n, 0),
+    far: [0],
   }
+  const placeOf: Map<TokKind, i32> = Map()
   for t, i in ts {
-    c.kind[i] = t.kind
+    let k = placeOf[t.kind] ?? -1
+    if k < 0 {
+      k = c.kinds.length
+      c.kinds.push(t.kind)
+      placeOf[t.kind] = k
+    }
+    c.kind.push(k)
     c.text[i] = t.text
     c.start[i] = t.start
-    c.line[i] = t.line
-    c.col[i] = t.col
+    if t.line >= 0 && t.line < LINES && t.col >= 0 && t.col < COLS {
+      c.at[i] = t.line << COL_BITS | t.col
+    } else {
+      c.at[i] = -c.far.length
+      c.far.push(t.line)
+      c.far.push(t.col)
+    }
   }
   P.cols = c
   P.toks = []
@@ -449,7 +466,7 @@ export function tokStreamLen(): i32 {
   return P.toks.length + P.cols.start.length
 }
 export function tokKind(i: i32): TokKind {
-  return if i < P.toks.length { P.toks[i].kind } else { P.cols.kind[i] }
+  return if i < P.toks.length { P.toks[i].kind } else { P.cols.kinds[P.cols.kind[i]] }
 }
 export function tokText(i: i32): string {
   return if i < P.toks.length { P.toks[i].text } else { P.cols.text[i] }
@@ -458,10 +475,14 @@ export function tokStart(i: i32): i32 {
   return if i < P.toks.length { P.toks[i].start } else { P.cols.start[i] }
 }
 export function tokLine(i: i32): i32 {
-  return if i < P.toks.length { P.toks[i].line } else { P.cols.line[i] }
+  if i < P.toks.length { return P.toks[i].line }
+  const at = P.cols.at[i]
+  return if at >= 0 { at >> COL_BITS } else { P.cols.far[-at] }
 }
 export function tokCol(i: i32): i32 {
-  return if i < P.toks.length { P.toks[i].col } else { P.cols.col[i] }
+  if i < P.toks.length { return P.toks[i].col }
+  const at = P.cols.at[i]
+  return if at >= 0 { at & (COLS - 1) } else { P.cols.far[1 - at] }
 }
 export function setTokText(i: i32, text: string) { P.toks[i].text = text }
 

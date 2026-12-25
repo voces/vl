@@ -109,6 +109,8 @@ import {
   knowAll,
   knowBoth,
   nowHolds,
+  nullValue,
+  ruledOut,
   rulesOut,
   shownBy,
   shownInside,
@@ -139,7 +141,7 @@ import { turnsAgain } from "./building"
 import { unsettled } from "./solve"
 import { codePointAt, isStr, lengthOf as textLength, takeBack } from "./strings"
 import { byTypeName, meaningsOf } from "./overloads"
-import { answerOf, cellBinding, keyOf, typeAt } from "./tops"
+import { answerOf, cellBinding, keyOf, resultAtNode, typeAt } from "./tops"
 import {
   Binding,
   Fact,
@@ -169,6 +171,7 @@ import {
   isShared,
   lambdaAt,
   lasting,
+  mayBeNull,
   narrowed,
   newWalk,
   oneOf,
@@ -709,7 +712,12 @@ function statementArms(
   const held = heldNow(w)
   know(w, yes)
   const outer = openBody(w.b)
-  if rulesOut(yes) { w.live = false } else { then() }
+  if rulesOut(yes) {
+    ruledOut(w, yes, then)
+    w.live = false
+  } else {
+    then()
+  }
   const a = closeBody(w.b, outer)
   while w.full.length > full { w.full.pop() }
   const thenKnown = heldNow(w)
@@ -722,7 +730,12 @@ function statementArms(
   knowAll(w, held)
   knowAll(w, no)
   w.b.at = []
-  if rulesOut(no) { w.live = false } else { other() }
+  if rulesOut(no) {
+    ruledOut(w, no, other)
+    w.live = false
+  } else {
+    other()
+  }
   const b = closeBody(w.b, outer)
   const elseKnown = heldNow(w)
   forget(w, mark)
@@ -735,6 +748,17 @@ function statementArms(
     w.unset = if w.live { either(thenUnset, w.unset) } else { thenUnset }
   }
   w.live = w.live || thenLive
+}
+
+// Whether the result type that `d` is written with may be null whatever its type parameters stand for.
+function namesNull(w: Walk, d: FuncDecl): boolean {
+  if d.fnRet < 0 { return false }
+  const had = d.fnTyParams.map((p) => w.i.types[p])
+  if had.some((t) => t == null) { return false }
+  for p in d.fnTyParams { w.i.types[p] = I32 }
+  const t = resultAtNode(w, d.fnRet)
+  for p, k in d.fnTyParams { w.i.types[p] = had[k] ?? I32 }
+  return mayBeNull(w.ts, t)
 }
 
 function giveBack(w: Walk, arg: i32, node: i32) {
@@ -1062,7 +1086,11 @@ function whileLoop(w: Walk, n: WhileStmt, node: i32) {
   know(w, shown)
   eachTurn(w, () => {
     tested(w, n.whileCond)
-    if !rulesOut(shown) { body = bodyOf(w, n.whileBody) }
+    if rulesOut(shown) {
+      ruledOut(w, shown, () => { bodyOf(w, n.whileBody) })
+    } else {
+      body = bodyOf(w, n.whileBody)
+    }
   })
   while w.full.length > full { w.full.pop() }
   w.loops.pop()
@@ -1182,7 +1210,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
     return
   }
   const b = v.read
-  const all = numbersIn(w, n.fiIter, v)
+  const all = if nodeAt(n.fiIter) is ArrayLit { numbersOf(w.b, v.op) } else { [] }
   if all.length > 0 { shareNumbers(w.b, v.op, all) }
   let list = v.op
   if b == null || !b.fixed || b.cell != "" {
@@ -1231,16 +1259,6 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
   w.b.node = node
   closeLoop(w.b, o, again, l.out)
   afterLoop(w, l, was, true, unset)
-}
-
-// The numbers of the list `v` that a loop walks, `node`, where nothing can change it, or none.
-function numbersIn(w: Walk, node: i32, v: Value): Opnd[] {
-  if nodeAt(node) is ArrayLit { return numbersOf(w.b, v.op) }
-  const n = nodeAt(node)
-  const b = v.read
-  if !(n is Ident) || b == null || b.cell == "" { return [] }
-  const a = w.m.answers[n.identName]
-  return if a == null || a.node != b.node || a.home !== w.m { [] } else { a.list }
 }
 
 // A loop over something unknown: what is wrong in its body whatever each turn has.
@@ -1678,7 +1696,12 @@ function functionBody(w: Walk, i: Instance) {
     )
   } else if w.live && result != VOID && result != NEVER {
     const tail = tailOf(d.fnBody)
-    if tail < 0 {
+    if tail < 0 && !w.i.open && namesNull(w, d) {
+      // A body that ends with no `return` gives null where the result may be null.
+      const o = deliverTo(w, nullValue(), result, d.fnBody)
+      w.b.node = d.fnBody
+      giveValue(w.b, o)
+    } else if tail < 0 {
       fault(w, d.fnBody, { q: "falls", name: d.fnName })
     } else {
       fault(w, tail, { q: "tail", on: result, name: d.fnName })

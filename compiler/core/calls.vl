@@ -56,6 +56,7 @@ import {
   same,
   settledName,
   shapeOf,
+  unnamed,
 } from "./shapes"
 import { settle } from "./solve"
 import { floorCall } from "./floor"
@@ -117,6 +118,7 @@ import {
   heard,
   inVariable,
   isGone,
+  isLiteralAt,
   isNum,
   isTemp,
   mayBeNull,
@@ -131,7 +133,7 @@ import {
   unbuilt,
 } from "./values"
 import { asPlain } from "./tests"
-import { eachWay } from "./unions"
+import { eachWay, literalOf } from "./unions"
 import { bump, bumpCall, handedKnown, hasParts, mayWrite } from "./nulls"
 import { elementOf } from "./joins"
 
@@ -608,19 +610,9 @@ export function callValue(
     return unbuilt(w, node, "a function here with other parameters")
   }
   const marks = vs.map((_v) => w.b.at.length)
-  const v = run(
-    w,
-    a,
-    s,
-    [],
-    { nodes, vs, marks },
-    node,
-    -1,
-    f,
-    -1,
-    { names: null, unread: false, handed: [] },
-  )
-  bump(w, "()")
+  const ended: Ended = { names: null, unread: false, handed: [] }
+  const v = run(w, a, s, [], { nodes, vs, marks }, node, -1, f, -1, ended)
+  callEnded(w, ended)
   return v
 }
 
@@ -696,7 +688,8 @@ function run(
     } else if hostMayCallBack(a.name) {
       event(w, "back", hostKey(a.name), node)
     }
-    return if s.result < 0 { noValue() } else { nothing(w, s.result) }
+    // A result with a type parameter in it has no type where no instance is asked for.
+    return if s.result < 0 || hasHole(w.ts, s, s.result) { noValue() } else { nothing(w, s.result) }
   }
   if a.means == "extern" {
     const given = argumentsAt(w, nodes, s.params, s.params, vs, marks)
@@ -898,7 +891,10 @@ function chosen(
   for p, k in params {
     types.push(if p < 0 { vs[k].ty } else { placed(w, vs[k], p) })
     told.push(
-      p < 0 && (vs[k].made != null || vs[k].tree != null && isWritten(nodes[k])),
+      p < 0
+        && (vs[k].made != null
+        || vs[k].tree != null && isWritten(nodes[k])
+        || isLiteralAt(vs[k], nodes[k])),
     )
   }
   const own = ask(types)
@@ -914,7 +910,17 @@ function chosen(
       const to = if deliver(w.ts, types[k], u.first, false).how == "refused" { madeAt(w.ts, m, types[k], u.first) } else { -1 }
       if to >= 0 { types[k] = to }
     }
-    if !t || tree == null { continue }
+    if !t { continue }
+    // A literal lands at a union of literals that it is one of.
+    const lit = if u.first >= 0 { literalOf(w.ts, vs[k]) } else { -1 }
+    if lit >= 0
+      && !isNum(unnamed(w.ts, u.first))
+      && deliver(w.ts, types[k], u.first, false).how == "refused"
+      && deliver(w.ts, lit, u.first, false).how != "refused" {
+      types[k] = u.first
+      continue
+    }
+    if tree == null { continue }
     if u.first >= 0
       && deliver(w.ts, types[k], u.first, false).how == "refused"
       && constAt(tree, u.first).amiss == "none" {
