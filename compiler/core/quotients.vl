@@ -14,7 +14,10 @@ import {
   P,
   Param,
   Unary,
+  annTsWrittenOf,
   nodeAt,
+  nodeChildren,
+  tsTextAt,
 } from "../ast"
 import { Said } from "./asked"
 import { bare } from "./values"
@@ -25,20 +28,46 @@ type Look = {
   uses: i32[],
   // The values that assignments give each variable, by its declaration's node.
   writes: {[i32]: i32[]},
-  // What is settled of a declaration: whether it may hold a quotient, and whether it is a constant.
+  // The declarations that may hold a quotient.
   may: {[i32]: boolean},
+  // Whether a declaration is a constant, once that is asked.
   fixed: {[i32]: boolean},
-  // How often a read led back to a variable that is being followed.
-  cuts: i32,
 }
 
 // `all` without the casts of a float that is no quotient. `uses` gives the declaration each name means.
 export function quotientsOnly(all: Said[], uses: i32[]): Said[] {
   const isCast = (s: Said) => s.what.q == "fraction-exact-cast"
   if !all.some(isCast) { return all }
-  const l: Look = { uses, writes: Map(), may: Map(), fixed: Map(), cuts: 0 }
-  for k in 0 until P.nodes.length { note(l, k) }
-  return all.filter((s) => !isCast(s) || divides(l, s.what.of, []))
+  const l: Look = { uses, writes: Map(), may: Map(), fixed: Map() }
+  const decls: i32[] = []
+  for k in 0 until P.nodes.length {
+    note(l, k)
+    const n = nodeAt(k)
+    if n is LetDecl || n is Param { decls.push(k) }
+  }
+  // One variable may be written from another that comes later, or from itself.
+  let more = true
+  while more {
+    more = false
+    for d in decls {
+      if l.may.has(d) || !given(l, d) { continue }
+      l.may[d] = true
+      more = true
+    }
+  }
+  return all.filter((s) => !isCast(s) || divides(l, s.what.of))
+}
+
+// Whether every value that the variable of declaration `d` is given may be a quotient, by what is
+// known so far.
+function given(l: Look, d: i32): boolean {
+  const v = nodeAt(d)
+  const first = if v is LetDecl { v.letInit } else { -1 }
+  if first < 0 && !(v is Param) { return false }
+  for k in l.writes[d] ?? [first] {
+    if !divides(l, k) { return false }
+  }
+  return true
 }
 
 function note(l: Look, at: i32) {
@@ -56,13 +85,12 @@ function meant(l: Look, at: i32): i32 {
   return l.uses.get(at) ?? -1
 }
 
-// Whether a `/` or `%` that is no constant may give the float at `at`. `within` are the variables it is
-// read through.
-function divides(l: Look, at: i32, within: i32[]): boolean {
+// Whether a `/` or `%` that is no constant may give the float at `at`.
+function divides(l: Look, at: i32): boolean {
   const ix = if at < 0 { -1 } else { bare(at) }
   if ix < 0 || ix >= P.nodes.length { return false }
   const n = nodeAt(ix)
-  const goes = (k: i32) => divides(l, k, within)
+  const goes = (k: i32) => divides(l, k)
   if n is BinExpr {
     if n.binOp == "/" || n.binOp == "%" { return !isConstant(l, ix) }
     return ["+", "-", "*"].includes(n.binOp)
@@ -72,28 +100,7 @@ function divides(l: Look, at: i32, within: i32[]): boolean {
   if n is IfStmt { return goes(n.ifThen) || goes(n.ifElse) }
   if n is Block { return goes(n.blkStmts.get(n.blkStmts.length - 1) ?? -1) }
   if n is MatchExpr { return n.matchBodies.some(goes) }
-  return n is Ident && holds(l, meant(l, ix), within)
-}
-
-// Whether every value that the variable of declaration `d` is given may be a quotient.
-function holds(l: Look, d: i32, within: i32[]): boolean {
-  if d < 0 { return false }
-  const had = l.may[d]
-  if had != null { return had }
-  if within.includes(d) {
-    l.cuts += 1
-    return false
-  }
-  const v = nodeAt(d)
-  const first = if v is LetDecl { v.letInit } else { -1 }
-  if first < 0 && !(v is Param) { return false }
-  const cuts = l.cuts
-  const inner = within.concat([d])
-  let all = true
-  for k in l.writes[d] ?? [first] { all = all && divides(l, k, inner) }
-  // A `false` that rests on a cut stands only for the way that led here.
-  if all || l.cuts == cuts { l.may[d] = all }
-  return all
+  return n is Ident && l.may.has(meant(l, ix))
 }
 
 // Whether the number at `at` is a constant, whose value a cast of it is judged by. What another module
@@ -119,7 +126,23 @@ function isConstant(l: Look, at: i32): boolean {
   // One that reads itself is none.
   l.fixed[d] = false
   const fixed = v is ImportDecl
-    || v is LetDecl && v.letKw == "const" && isConstant(l, v.letInit)
+    || v is LetDecl
+    && v.letKw == "const"
+    && !isF32(v.letType)
+    && !picks(v.letInit)
+    && isConstant(l, v.letInit)
   l.fixed[d] = fixed
   return fixed
+}
+
+// Whether the written type at `at` is `f32`, which rounds what it is given.
+function isF32(at: i32): boolean {
+  const t = if at < 0 { -1 } else { annTsWrittenOf(at) }
+  return t >= 0 && tsTextAt(t) == "f32"
+}
+
+// Whether an `if` chooses the value at `at`: a variable that holds it is no constant.
+function picks(at: i32): boolean {
+  if at < 0 || at >= P.nodes.length { return false }
+  return nodeAt(at) is IfStmt || nodeChildren(at).some(picks)
 }
