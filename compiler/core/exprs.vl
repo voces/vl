@@ -71,7 +71,6 @@ import {
   I64,
   NEVER,
   NULL,
-  STR,
   UNKNOWN,
   VOID,
   intText,
@@ -110,6 +109,7 @@ import {
   meets,
   narrowed,
   noValue,
+  nothing,
   numberAt,
   oneOf,
   operand,
@@ -142,6 +142,8 @@ import { mapField, putEntry, readEntry } from "./maps"
 import { overlap } from "./equals"
 import { tested } from "./nonempty"
 import {
+  asKnown,
+  bump,
   findsNull,
   forget,
   heldNow,
@@ -158,6 +160,7 @@ import {
   sawTest,
   shownBy,
   withNull,
+  wroteShared,
 } from "./nulls"
 import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
@@ -227,7 +230,7 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
 function readName(w: Walk, n: Ident, node: i32): Value {
   hearNear(w, node)
   const b = bindingOf(w, n.identName)
-  if b == null { return topConst(w, n.identName, node) }
+  if b == null { return asKnown(w, topConst(w, n.identName, node), node) }
   names(w, node, b)
   if b.ahead {
     fault(w, node, { q: "unassigned", name: n.identName })
@@ -281,6 +284,8 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if b.cell != "" {
     event(w, "write", b.cell, node)
     const own = storeShared(w, b, o, used)
+    wroteShared(w, b)
+    nowHolds(w, b, v.ty)
     if !used { return plain(VOID, ovOf(-1)) }
     const u = plain(b.ty, own)
     u.wide = b.wide
@@ -324,7 +329,11 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
     }
     return writeElement(w, p, n, node, used, joinWith)
   }
-  if t is Member { return writeField(w, n, t, node, used, joinWith) }
+  if t is Member {
+    const wrote = writeField(w, n, t, node, used, joinWith)
+    bump(w, t.memProp)
+    return wrote
+  }
   if !(t is Ident) { return unbuilt(w, at, "a write to a part of a value") }
   hearNear(w, at)
   const b = bindingOf(w, t.identName) ?? topBinding(w, t.identName, node)
@@ -377,7 +386,11 @@ function element(w: Walk, n: Index, node: i32): Value {
 }
 
 function part(w: Walk, n: Member, node: i32): Value {
-  return partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node)
+  return asKnown(
+    w,
+    partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node),
+    node,
+  )
 }
 
 // Part `name` of `x`, the value of `of`.
@@ -945,10 +958,6 @@ function equality(
         nul,
       )
     }
-    const some_ = shapeOf(w.ts, split(w.ts, nullable, NULL).no)
-    if !isNum(some_) && some_ != BOOL && some_ != STR {
-      return unbuilt(w, node, "an equality of values that may be null")
-    }
     // Both at the one type, where null is equal to null alone.
     const y = lasting(w, deliverTo(w, r, nullable, n.binRight))
     const x = lasting(w, deliverTo(w, l, nullable, n.binLeft))
@@ -1199,7 +1208,6 @@ function armWith(w: Walk, node: i32, give: () => Value): Arm {
 // `at == null` or `at != null`, for a read that may find nothing.
 function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
   w.asks = bare(at)
-  sawTest(w, bare(at))
   const v = expr(w, at, -1)
   const m = v.maybe
   if !isGone(v.ty) || m != null {
@@ -1214,6 +1222,7 @@ function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
     )
   }
   if m == null {
+    sawTest(w, bare(at), v.ty)
     return if isGone(v.ty) { v } else { nullTest(w, op, v, node) }
   }
   const has = lasting(w, m.has)
@@ -1264,6 +1273,12 @@ function choice(
     fault(w, node, { q: "unbuilt", name: "a value of several types" })
   }
   for arm in [a, b] {
+    if !arm.live && arm.body.length == 0 && !isGone(ty) && ty != VOID {
+      // An arm that the types rule out has no code, and the choice still writes its variable.
+      w.b.at = arm.body
+      assign(w.b, out, nothing(w, ty).op)
+      continue
+    }
     if !arm.live || ty == NEVER || arm.value.ty == NEVER { continue }
     if arm.value.ty == VOID {
       fault(w, node, { q: "expected", to: ty, from: VOID, name: "" })
