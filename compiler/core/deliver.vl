@@ -1,6 +1,6 @@
 // How a value gets to a place: `deliver` turns what the types allow into what happens to the value.
 
-import { concat, every, includes, some } from "std:array"
+import { concat, every, includes, mapIndexed, some } from "std:array"
 import {
   Delivery,
   F32,
@@ -39,6 +39,7 @@ import {
   FITS,
   GUARDED,
   NO,
+  Place,
   STORED_ONLY,
   YES,
   hides,
@@ -226,7 +227,7 @@ function landRecord(
   for k in known {
     const itself = landsAt[shapeOf(ts, k)]
     if itself == null || hides(ts, plain, itself) {
-      const fits = qs.filter((x) => goesTo(ts, k, x, shown, from))
+      const fits = qs.filter((x) => goesTo(ts, plain, k, x, shown, from))
       if fits.length == 0 {
         why = if qs.some((x) => stands(ts, k, x, "value") != NO) { "proved" } else { whyNot(ts, k, qs) }
       }
@@ -236,7 +237,7 @@ function landRecord(
     const value = seenAs(ts, own, k)
     for x in qs {
       if at.includes(x) { continue }
-      if goesTo(ts, k, x, shown, from)
+      if goesTo(ts, plain, k, x, shown, from)
         || isRecord(ts, x) && mayFit(ts, value, x) {
         at.push(x)
       }
@@ -261,10 +262,12 @@ function landRecord(
   }
 }
 
-// Whether a record read as a `k` goes to an `x`: one a test showed to be a `k` does where it is also
-// one of `from` that does.
+// Whether a record of type `own` read as a `k` goes to an `x`: one a test showed to be a `k` does where
+// it is also one of `from` that does, and where nobody who holds it as an `own` may write what an `x`
+// can't have.
 function goesTo(
   ts: Types,
+  own: i32,
   k: i32,
   x: i32,
   shown: boolean,
@@ -274,6 +277,44 @@ function goesTo(
   return tests(ts, k, x) == FITS
     && from.some(
     (d) => tests(ts, k, d) == FITS && stands(ts, d, x, "value") != NO,
+  )
+    && agrees(ts, own, x, "value", [])
+}
+
+// Whether what `a` and `x` both name of a value takes no more in an `a` than in an `x`: what `a` doesn't
+// name is asked of the whole program. `open` holds the questions this one is a part of.
+export function agrees(
+  ts: Types,
+  a: i32,
+  x: i32,
+  place: Place,
+  open: i64[],
+): boolean {
+  if stands(ts, a, x, place) != NO { return true }
+  const key = pairKey(shapeOf(ts, a), shapeOf(ts, x))
+  if open.includes(key) { return true }
+  const inner = open.concat([key])
+  const ks = membersOf(ts, x)
+  return membersOf(ts, a).every(
+    (m) => ks.some((k) => {
+      if stands(ts, m, k, place) != NO { return true }
+      if !isRecord(ts, m) || !isRecord(ts, k) { return false }
+      const n = typeAt(ts, structure(ts, m))
+      const y = typeAt(ts, structure(ts, k))
+      return y.names
+        .mapIndexed((f, i) => {
+          const at = n.names.indexOf(f)
+          return at < 0
+            || agrees(
+            ts,
+            n.kids[at],
+            y.kids[i],
+            if y.marks[i] { "read" } else { "field" },
+            inner,
+          )
+        })
+        .every((ok) => ok)
+    }),
   )
 }
 

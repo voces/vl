@@ -2,11 +2,11 @@
 // one type is where not, as one of `{ k: "a" } | { k: "b" }` is. Where a value goes from one type to
 // another, `restored` writes what that takes.
 
-import { find, includes } from "std:array"
+import { every, find, includes, some } from "std:array"
 import { OImm, OStr, Opnd, ovOf, sIf } from "../ir"
 import { assign, closeBody, imm, joinVar, let_, openBody, stmt } from "./code"
-import { deliver } from "./deliver"
-import { isRecord, ownOf, readAt } from "./fits"
+import { agrees, deliver } from "./deliver"
+import { isRecord, kindOf, ownOf, plainOf, readAt } from "./fits"
 import {
   isBox,
   layoutsIn,
@@ -26,7 +26,18 @@ import {
   narrowTree,
   valueTree,
 } from "./consts"
-import { BOOL, I32, I64, NEVER, NULL, STR, Types, VOID, typeAt } from "./table"
+import {
+  BOOL,
+  I32,
+  I64,
+  NEVER,
+  NULL,
+  STR,
+  Types,
+  VOID,
+  node,
+  typeAt,
+} from "./table"
 import { split } from "./joins"
 import { putInto, testedAs } from "./storage"
 import { boolLit, heldAt, intLit, recordOf, slotType, strLit } from "./types"
@@ -43,10 +54,12 @@ import {
   isTemp,
   lasting,
   mayBeNull,
+  nothing,
   numberAt,
   numberIn,
   numberOf,
   plain,
+  unbuilt,
 } from "./values"
 
 // ── steps ───────────────────────────────────────────────────────────────────
@@ -152,6 +165,23 @@ function layoutOf(ts: Types, at: i32, to: i32): i32 {
   return -1
 }
 
+// Whether a list or map `m` goes to a member of `to` that is stored another way, while one that is stored as `m`
+// doesn't take it: its box then says that it is that one.
+function looksOther(ts: Types, m: i32, to: i32): boolean {
+  const own = writtenAs(ts, ownOf(ts, m))
+  if own.length == 0 { return false }
+  const takes = membersOf(ts, deliver(ts, m, to, false).at)
+  const alike = (x: i32) => writtenAs(ts, x).some((l) => own.includes(l))
+  return !takes.some(alike) && membersOf(ts, to).some(alike)
+}
+
+// The layouts of a list or map of type `t` that is not read through a `readonly` view, or none for another type.
+function writtenAs(ts: Types, t: i32): i32[] {
+  const n = kindOf(ts, t)
+  if !["list", "map", "set"].includes(n.form) { return [] }
+  return layoutsIn(ts, node(ts, n.form, "", [], [false], n.kids))
+}
+
 function waysTo(ts: Types, from: i32, to: i32): Way[] {
   const out = waysIn(ts, from)
   for x in out {
@@ -169,6 +199,14 @@ export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   if shapeOf(ts, from) == shapeOf(ts, to) { return o }
   const boxed = isBox(ts, from)
   const boxes = isBox(ts, to)
+  if boxes && membersOf(ts, from).some((m) => looksOther(ts, m, to)) {
+    unbuilt(
+      w,
+      w.b.node,
+      "a list of whole numbers read as decimals, beside lists stored as it is",
+    )
+    return nothing(w, to).op
+  }
   if !boxed && !boxes {
     const a = numberIn(ts, from)
     const b = numberIn(ts, to)
@@ -216,6 +254,7 @@ export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
 export function narrowedTo(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   const ts = w.ts
   if to == NEVER || shapeOf(ts, from) == shapeOf(ts, to) { return o }
+  if to == NULL { return imm(NULL, 0) }
   if !isBox(ts, from) { return heldAs(w, o, from, to) }
   if isBox(ts, to) { return let_(w.b, to, { dvV: o, dvOp: "retag" }) }
   const ways = waysIn(ts, to)
@@ -387,15 +426,17 @@ function put(w: Walk, o: Opnd, x: Way, to: i32): Opnd {
   return step(w, to, BOX_PUT, if none { imm(NULL, 0) } else { v }, x.to)
 }
 
-// `v`, whose type a test showed, as what reads it is given it: as the one record it is known to be, unless a
-// member that has every field of that one does not go where it is asked for (N1.2).
+// `v`, whose type a test showed, as what reads it is given it: as the one record it is known to be, unless who
+// holds a member by its own type may write what that one can't have, or a member that has every field of it
+// does not go where it is asked for (N1.2).
 export function seenAsKnown(w: Walk, v: Value, node: i32): Value {
   const ts = w.ts
   const to = viewOf(ts, v.ty)
   if to == NEVER { return v }
-  const own = membersOf(ts, v.ty).filter(
-    (m) => hasAll(ts, ownOf(ts, m), slotType(ts, to)),
-  )
+  const k = slotType(ts, to)
+  const ms = membersOf(ts, v.ty)
+  if ms.some((m) => !agrees(ts, plainOf(ts, m), k, "value", [])) { return v }
+  const own = ms.filter((m) => hasAll(ts, ownOf(ts, m), k))
   return if own.some((m) => deliver(ts, m, to, false).how == "refused") { v } else { viewed(w, v, node) }
 }
 
