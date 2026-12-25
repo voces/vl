@@ -95,8 +95,9 @@ After null alone, the first other value `T` gives the name `T | null`.
 that type and becomes what gave it.
 
 **Literals at a wider type.** A new value takes the type of the first place that refuses it, everywhere that
-holds it, or the program is refused: it is never made at a type that one of its holders does not have. A value
-that only the expression at hand holds carries `Made` (`compiler/core/made.vl`): the literals, `Map()`s and calls that made it, and its type with every number
+holds it, or the program is refused. So none is refused because it went through a container, a call or a
+choice on its way there. A value that only the expression at hand holds carries `Made`
+(`compiler/core/made.vl`): the literals, `Map()`s and calls that made it, and its type with every number
 written out still open. Where a place refuses the value as it is, `madeAt` answers the type it can be made at,
 and the next walk makes it so. A call whose result is new asks for another instance, which makes it at
 the type asked for.
@@ -185,7 +186,6 @@ into them.
 - A value that is put in a slot and that the program's layouts don't know of.
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored.
-- A new value that one holder has at one type and another holder at a second.
 
 ## How it is checked
 
@@ -207,9 +207,6 @@ answer is known from how they were made.
 - `typeof` in a declared type is refused, and so is `typeof` of anything but a variable or a field.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
-- Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a
-  wider type further on, though the literal itself would fit. One is a record that a second name holds and a
-  lambda of the module's own code uses.
 - `made.vl` (`eitherType`, `settled`, `ofKind`, `withRest`) and `opens.vl:tell` ask for each form of type by an
   `if`, so a new form is not found missing by the compiler.
 - An object literal in an arm of an `if` that is an argument is refused where it sets a field that the
