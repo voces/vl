@@ -45,5 +45,5 @@ field gets its value alone: a `p` that only gets whole records may be captured b
 
 ## Gaps
 
-- `finish` of a record of the module that a function uses is refused as not built, and so is `r.[f] = v`.
+- `finish` of a record of the module that a function uses is refused as not built.
 - A record type declared with `new` gets no fields one by one.

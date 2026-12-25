@@ -1,0 +1,223 @@
+// Walks over the fields of a type in the core (`compiler/core/walks.vl`), T9.12.
+
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+it(
+  "walks the fields of a record in order, each with its own type, name and place",
+  () => {
+    expect(
+      prints(
+        "walk-fields",
+        [
+          "function upd<T>(x: T): i32 {",
+          "  let n = 0",
+          "  while n < 100 {",
+          "    for field f: F in T {",
+          "      if f.index == 1 { continue }",
+          "      n = n + 7",
+          "      if n > 30 { break }",
+          "    }",
+          "  }",
+          "  for field f: F in T {",
+          "    for field g: G in T {",
+          "      if f.name == g.name { n = n + 1 }",
+          "      const r = { v: x.[f], w: x.[g] }",
+          "      if r.v is string && r.w is string { n = n + 1000 }",
+          "    }",
+          "  }",
+          "  return n",
+          "}",
+          "print(upd({ a: 1, b: \"s\" }))",
+          "function order<T>(_x: T): string {",
+          "  let s = \"\"",
+          "  for field f: F in T { s = s + f.name + \"\\{f.index}\" }",
+          "  return s",
+          "}",
+          "print(order({ b: 1, B: 2, a: 3 }))",
+        ],
+      ),
+    ).toEqual(
+      "1037 B0a1b2",
+    )
+  },
+)
+
+it(
+  "keeps what each copy of a walk's body found of its numbers, lists and choices",
+  () => {
+    expect(
+      prints(
+        "walk-copies",
+        [
+          "function each<T>(x: T): string {",
+          "  let out = \"\"",
+          "  for field f: F in T {",
+          "    const l = [x.[f]]",
+          "    const v: F = if f.index == 0 { x.[f] } else { l[0] }",
+          "    const some_: F[] = []",
+          "    some_.push(v)",
+          "    let last: F | null = null",
+          "    if f.index > 0 { last = v }",
+          "    out = out + \"\\{v}/\\{some_.length}\\{last == null};\"",
+          "  }",
+          "  return out",
+          "}",
+          "const big: i64 = 5000000000000",
+          "print(each({ a: big, b: 2.5, c: true, d: \"s\", e: 7 }))",
+        ],
+      ),
+    ).toEqual(
+      "5000000000000/1true;2.5/1false;true/1false;s/1false;7/1false;",
+    )
+  },
+)
+
+it(
+  "walks a type that holds itself through calls at the types of its fields",
+  () => {
+    expect(
+      prints(
+        "walk-recursive",
+        [
+          "function json<T>(x: T): string {",
+          "  return match T {",
+          "    string => \"'\" + x + \"'\"",
+          "    i32 | f64 | boolean => \"\\{x}\"",
+          "    (infer E)[] => {",
+          "      let out = \"[\"",
+          "      for e, i in x { out = out + (if i > 0 { \",\" } else { \"\" }) + json<E>(e) }",
+          "      out + \"]\"",
+          "    }",
+          "    (infer U) | null => if x == null { \"null\" } else { json<U>(x) }",
+          "    record => {",
+          "      let out = \"{\"",
+          "      for field f: F in T {",
+          "        if f.index > 0 { out = out + \",\" }",
+          "        out = out + f.name + \":\" + json<F>(x.[f])",
+          "      }",
+          "      out + \"}\"",
+          "    }",
+          "    _ => refuse \"json takes data\"",
+          "  }",
+          "}",
+          "type P = { x: i32, y: string }",
+          "const p: P = { x: 1, y: \"a\" }",
+          "print(json(p))",
+          "print(json([p, { x: 2, y: \"b\" }]))",
+          "const q: { k: P | null, l: boolean[] } = { k: null, l: [true] }",
+          "print(json(q))",
+          "type Tree = { v: i32, kids: Tree[] }",
+          "const t: Tree = { v: 1, kids: [{ v: 2, kids: [] }] }",
+          "print(json(t))",
+        ],
+      ),
+    ).toEqual(
+      "{x:1,y:'a'} [{x:1,y:'a'},{x:2,y:'b'}] {k:null,l:[true]} {kids:[{kids:[],v:2}],v:1}",
+    )
+  },
+)
+
+it("builds a record of a walked type from a value for each field", () => {
+  expect(
+    prints(
+      "walk-builds",
+      [
+        "type P = { b: i32, a: string, c: { d: f64 } }",
+        "function zero<T>(): T {",
+        "  return match T {",
+        "    i32 => 0",
+        "    f64 => 0.5",
+        "    string => \"z\"",
+        "    record => { for field f: F in T: zero<F>() }",
+        "    _ => refuse \"zero\"",
+        "  }",
+        "}",
+        "const p: P = zero()",
+        "print(\"\\{p.b} \\{p.a} \\{p.c.d}\")",
+        "function say(s: string): string {",
+        "  print(s)",
+        "  return s",
+        "}",
+        "function names<T>(_x: T): T {",
+        "  return { for field f: F in T: match F { string => say(f.name), _ => refuse \"text\" } }",
+        "}",
+        "const r = names({ b: \"\", a: \"\", B: \"\" })",
+        "print(r.B + r.a + r.b)",
+        "function copy<T>(x: T): T { return { for field f: F in T: x.[f] } }",
+        "const c = copy(p)",
+        "c.b = 9",
+        "print(\"\\{p.b} \\{c.b} \\{c === p}\")",
+      ],
+    ),
+  ).toEqual(
+    "0 z 0.5 B a b Bab 0 9 false",
+  )
+})
+
+it("gives a record under construction one field from each copy", () => {
+  expect(
+    prints(
+      "walk-building",
+      [
+        "function copy<T>(x: T): T {",
+        "  let r: T",
+        "  for field f: F in T {",
+        "    r.[f] = x.[f]",
+        "    const back = r.[f]",
+        "    r.[f] = back",
+        "  }",
+        "  return (finish r ?? x)",
+        "}",
+        "const p = { b: 1, a: \"q\" }",
+        "const c = copy(p)",
+        "c.b = 5",
+        "print(c.a)",
+        "print(c.b + p.b)",
+        "function some<T>(x: T, last: i32): T | null {",
+        "  let r: T",
+        "  for field f: F in T { if f.index <= last { r.[f] = x.[f] } }",
+        "  return finish r",
+        "}",
+        "print(some(p, 0) == null)",
+        "print(some(p, 1) == null)",
+      ],
+    ),
+  ).toEqual(
+    "q 6 true false",
+  )
+})
+
+it("refuses what a walk can't be or do", () => {
+  const forms = [
+    [
+      "`for field` walks a type parameter or an `infer` name, and `P` is not one",
+      "type P = { x: i32 }\nfunction f<T>(x: T): i32 { for field f: F in P { print(f.name) }; return 0 }\nprint(f({ x: 1 }))",
+    ],
+    [
+      "`f` is a field walk's variable, used only as `f.name`, `f.index` or `x.[f]`",
+      "function f<T>(x: T): i32 {\n  for field f: F in T { print(f) }\n  return 0\n}\nprint(f({ x: 1 }))",
+    ],
+    [
+      "a field walk's body holds no lambda or nested function",
+      "function f<T>(x: T): i32 {\n  for field f: F in T { const g = () => f.name }\n  return 0\n}\nprint(f({ x: 1 }))",
+    ],
+    [
+      "`x.[f]` on a value only reads; assign the fields of a record under construction (`let r: T`), or build a `T` with `{ for field f: F in T: … }`",
+      "function f<T>(x: T): i32 {\n  for field f: F in T { x.[f] = x.[f] }\n  return 0\n}\nprint(f({ x: 1 }))",
+    ],
+    [
+      "argument 1: `for field` walks a record, and `i32` is not one (in `f`, at 2:3)",
+      "function f<T>(x: T): i32 {\n  for field f: F in T { const v = x.[f] }\n  return 0\n}\nprint(f(3))",
+    ],
+    [
+      "argument 1: `x.[f]` at field `g` reads a function value, which a walk does not carry yet; a walk that reads only `f.name` or `f.index` is accepted (in `f`, at 2:35)",
+      "function f<T>(x: T): i32 {\n  for field f: F in T { const v = x.[f] }\n  return 0\n}\nprint(f({ g: () => 1 }))",
+    ],
+    [
+      "`f` matches on `T`, which allows reads only, and `.push()` writes a value of it",
+      "function f<T>(x: T): i32 {\n  return match T {\n    (infer E)[] => {\n      x.push(x[0])\n      0\n    }\n    _ => 1\n  }\n}\nprint(f([1]))",
+    ],
+  ]
+  for one in forms { expect(wrong(one[1])).toEqual(one[0]) }
+})

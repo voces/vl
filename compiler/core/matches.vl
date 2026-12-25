@@ -4,9 +4,10 @@ import { Block, Ident, IsExpr, MatchExpr, NumLit, StrLit, nodeAt } from "../ast"
 import { concat } from "std:array"
 import { nodeLastTok } from "../fmt_util"
 import { Opnd, ovOf } from "../ir"
-import { assign, imm, joinVar, let_ } from "./code"
+import { assign, end, endsLeaving, imm, joinVar, let_, stmt } from "./code"
 import { findsPattern, findsTest, findsTwin } from "./dead_tests"
 import { split } from "./joins"
+import { armFor, matchesType, within } from "./kinds"
 import {
   forget,
   know,
@@ -94,8 +95,28 @@ export function matchValue(
   how: ValueArms,
 ): Value {
   let v = noValue()
+  if matchesType(node) {
+    const t = armFor(w, n, node)
+    if t != null {
+      within(w, t, () => { v = theArm(w, how.of(w, t.body, want), w.b.at) })
+    }
+    return v
+  }
   over(w, n, node, (s) => { v = armsFrom(w, n, 0, s, node, want, how) })
   return v
+}
+
+// The value of `a`, the one arm of a choice that can run, whose code goes at the end of `outer`.
+export function theArm(w: Walk, a: Arm, outer: i32[]): Value {
+  w.unset = a.unset
+  w.live = w.live && a.live
+  w.b.at = outer
+  for s in a.body { w.b.at.push(s) }
+  if a.live { return a.value }
+  // Nothing reaches what reads the value of an arm that every path leaves.
+  if !endsLeaving(w.b, a.body) { stmt(w.b, { tpWhy: 0 }) }
+  end(w.b)
+  return a.value
 }
 
 // Tells who hears the walk that what stands `past` tokens after `value`, in test `node` of it, is asked for a type
@@ -114,6 +135,13 @@ export function matchStatement(
   node: i32,
   arms: StatementArms,
 ) {
+  if matchesType(node) {
+    const t = armFor(w, n, node)
+    if t != null {
+      within(w, t, () => { scoped(w, () => { w.run.statement(w, t.body) }) })
+    }
+    return
+  }
   over(w, n, node, (s) => { runFrom(w, n, 0, s, node, arms) })
 }
 
