@@ -20,12 +20,14 @@ import { ownOf } from "./fits"
 import {
   builtAt,
   cutTo,
+  elementAt,
   inOrder,
   inside,
   intoSlot,
   isHeld,
   lengthOf,
   listNode,
+  load,
   madeElement,
   named,
   partMade,
@@ -347,15 +349,21 @@ export function copied(
   give: (e: Value) => Opnd,
 ): Opnd {
   const out = kept(w, ty, made(w, ty, []))
-  forEach(w, list, (e) => {
+  forEach(w, list, "never", (e) => {
     const o = give(e)
     stmt(w.b, { efRhs: { lpV: out, lpX: o, lpRow: -1, lpAt: -1 } })
   })
   return out
 }
 
-// Does `each` with every element that `list`, in a variable, has now.
-export function forEach(w: Walk, list: Value, each: (e: Value) => void) {
+// Does `each` with every element that `list`, in a variable, has now. `cut` says what becomes of an index
+// that `each` cuts off the list: it is skipped, it stops the program, or `each` never does that.
+export function forEach(
+  w: Walk,
+  list: Value,
+  cut: "never" | "skip" | "trap",
+  each: (e: Value) => void,
+) {
   const k = local(w.b, I32)
   const most = local(w.b, I32)
   assign(w.b, k, imm(I32, 0))
@@ -368,7 +376,23 @@ export function forEach(w: Walk, list: Value, each: (e: Value) => void) {
   const leave = openBody(w.b)
   branch(w.b, out)
   stmt(w.b, sIf(go, [], closeBody(w.b, leave), -1, true))
-  each(inside(w, list.ty, list.op, ovOf(k), false))
+  if cut == "skip" {
+    const rest = let_(
+      w.b,
+      BOOL,
+      { poOp: "lt", poArgs: [ovOf(k), lengthOf(w, list.op)] },
+    )
+    const one = openBody(w.b)
+    each(inside(w, list.ty, list.op, ovOf(k), false))
+    stmt(w.b, sIf(rest, closeBody(w.b, one), [], -1, false))
+  } else {
+    if cut == "trap" && !isHeld(w, list.ty) {
+      stmt(w.b, { bcV: list.op, bcIx: ovOf(k) })
+    }
+    each(
+      if cut == "trap" && !isHeld(w, list.ty) { elementAt(w, list.ty, load(list.op, ovOf(k))) } else { inside(w, list.ty, list.op, ovOf(k), false) },
+    )
+  }
   assign(
     w.b,
     k,

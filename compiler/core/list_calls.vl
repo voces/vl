@@ -1,0 +1,120 @@
+// The methods of a list that call a function with each element: `map` and `filter`.
+
+import { Call } from "../ast"
+import { OVar, ovOf, sIf } from "../ir"
+import { assign, closeBody, local, openBody, stmt } from "./code"
+import { builtOf, forEach } from "./build_lists"
+import { builtAt, intoSlot, partMade, readOf, slotOf } from "./lists"
+import { takes } from "./list_methods"
+import { tokOf } from "./record"
+import { BOOL, NEVER, NOTHING, VOID } from "./table"
+import { shapeOf } from "./shapes"
+import { listOf } from "./types"
+import {
+  Value,
+  Walk,
+  fault,
+  inVariable,
+  isBool,
+  noValue,
+  operand,
+  plain,
+  raisedTo,
+  unbuilt,
+} from "./values"
+
+export function isListCall(name: string): boolean {
+  return name == "map" || name == "filter"
+}
+
+// `v.map(f)` and `v.filter(f)`. Both take the elements that the list has when they begin (E11.6).
+export function listCall(
+  w: Walk,
+  v: Value,
+  name: string,
+  n: Call,
+  node: i32,
+  want: i32,
+): Value {
+  if !takes(w, n, node, name, 1, 1) { return noValue() }
+  const list = inVariable(w, v)
+  const at = n.callArgs[0]
+  const g = w.run.expr(w, at, -1)
+  if g.ty == VOID { fault(w, at, { q: "novalue" }) }
+  if g.ty == NEVER || g.ty == VOID { return noValue() }
+  const f = inVariable(w, g)
+  if shapeOf(w.ts, readOf(w, v.ty)) == NOTHING {
+    return unbuilt(
+      w,
+      node,
+      "`.map()` or `.filter()` of a list that nothing is in yet",
+    )
+  }
+  w.b.tok = tokOf(node)
+  return if name == "map" { mapped(w, list, f, at, node, want) } else { filtered(w, list, f, at, node) }
+}
+
+function mapped(
+  w: Walk,
+  list: Value,
+  f: Value,
+  at: i32,
+  node: i32,
+  want: i32,
+): Value {
+  const to = builtAt(w, raisedTo(w, node) ?? want, "list")
+  // The type of what `f` gives is known once it is called.
+  const none = listOf(w.ts, BOOL, false)
+  const new_ = builtOf(
+    w,
+    { nodes: [], vs: [], lists: [] },
+    none,
+    true,
+    (e, _at) => e.op,
+  )
+  const out = local(w.b, none)
+  assign(w.b, out, new_)
+  let ty = NEVER
+  let part = NEVER
+  forEach(w, list, "trap", (e) => {
+    const r = w.run.call(w, f, [at], [e], node)
+    if r.ty == VOID { fault(w, at, { q: "novalue" }) }
+    if r.ty == NEVER || r.ty == VOID { return }
+    ty = if to >= 0 { to } else { listOf(w.ts, r.ty, false) }
+    part = partMade(w, r)
+    const o = intoSlot(w, r, slotOf(w, ty), at)
+    stmt(w.b, { efRhs: { lpV: ovOf(out), lpX: o, lpRow: -1, lpAt: -1 } })
+  })
+  if ty == NEVER { return noValue() }
+  w.b.code.vars[out].ty = ty
+  if new_ is OVar { w.b.code.vars[new_.ov].ty = ty }
+  const v = plain(ty, ovOf(out))
+  v.made = { at: [node], ty: listOf(w.ts, part, false), list: null }
+  return v
+}
+
+function filtered(w: Walk, list: Value, f: Value, at: i32, node: i32): Value {
+  const ty = listOf(w.ts, slotOf(w, list.ty), false)
+  const out = local(w.b, ty)
+  assign(
+    w.b,
+    out,
+    builtOf(w, { nodes: [], vs: [], lists: [] }, ty, true, (e, _at) => e.op),
+  )
+  let known = false
+  forEach(w, list, "skip", (e) => {
+    const x = inVariable(w, e)
+    const r = w.run.call(w, f, [at], [x], node)
+    if r.ty == NEVER { return }
+    if !isBool(w, r.ty) {
+      fault(w, at, { q: "expected", to: BOOL, from: r.ty, name: "" })
+      return
+    }
+    known = true
+    const outer = openBody(w.b)
+    const o = intoSlot(w, x, slotOf(w, ty), at)
+    stmt(w.b, { efRhs: { lpV: ovOf(out), lpX: o, lpRow: -1, lpAt: -1 } })
+    stmt(w.b, sIf(operand(w, r, at), closeBody(w.b, outer), [], -1, false))
+  })
+  return if known { plain(ty, ovOf(out)) } else { noValue() }
+}

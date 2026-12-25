@@ -68,6 +68,7 @@ import {
 import { isNumberOp, numberOp } from "./numbers"
 import { answerOf, defaultOf, keyOf, publicOf } from "./tops"
 import { calledLocal, passedTo } from "./functions"
+import { isListCall, listCall } from "./list_calls"
 import { capturedBy, functionOf, isLambda } from "./closures"
 import {
   Value,
@@ -102,7 +103,7 @@ export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
 function called(w: Walk, n: Call, node: i32, want: i32): Value {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return noValue() }
   const f = nodeAt(n.callFn)
-  if f is Member { return methodOf(w, n, f, node) }
+  if f is Member { return methodOf(w, n, f, node, want) }
   if !(f is Ident) { return ofValue(w, n, node) }
   const name = f.identName
   if name == TPL_RENDER_LOCAL {
@@ -132,22 +133,27 @@ function ofValue(w: Walk, n: Call, node: i32): Value {
   const f = w.run.expr(w, n.callFn, -1)
   if f.ty == NEVER { return noValue() }
   const a = functionOf(w, f.ty)
+  if a == null { return unbuilt(w, node, "a call of a value") }
+  if n.callArgNames.some((name) => name != "") {
+    fault(w, node, { q: "label value" })
+    return noValue()
+  }
   // The arguments may put another value where this one is read.
-  return if a == null { unbuilt(w, node, "a call of a value") } else { callTo(w, a, n, null, -1, node, inVariable(w, f)) }
+  return callTo(w, a, n, null, -1, node, inVariable(w, f))
 }
 
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
-function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
+function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
   const name = m.memProp
   const own = bindingOf(w, name)
   const a = if own != null && own.func != null { calledLocal(w, own, node) } else if own == null || own.ahead { answerOf(w, w.m, name) } else { null }
   const sig = if a == null { null } else { a.sig }
   // A record written out is built at the type of the `self` that takes it.
-  const want = if nodeAt(m.memObj) is ObjLit
+  const self = if nodeAt(m.memObj) is ObjLit
     && sig != null
     && sig.self
     && !hasHole(w.ts, sig, sig.params[0]) { sig.params[0] } else { -1 }
-  const x = w.run.expr(w, m.memObj, want)
+  const x = w.run.expr(w, m.memObj, self)
   if x.open >= 0 { fault(w, m.memObj, { q: "unknown" }) }
   if x.ty == NEVER { return noValue() }
   const g = grantOf(w, x.ty, name, n.callFn)
@@ -167,6 +173,9 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
   }
   if isStr(w, x.ty) && hasMethod(name) {
     return method(w, x, name, n.callArgs, m.memObj, node)
+  }
+  if listNode(w, x.ty) != null && isListCall(name) {
+    return listCall(w, x, name, n, node, want)
   }
   if listNode(w, x.ty) != null && isListMethod(name) {
     return listMethod(w, x, m.memObj, name, n, node)
@@ -285,7 +294,9 @@ function callTo(
   const got = lead + n.callArgs.length
   // The parameters that take one argument each.
   const single = if s.rest { s.params.length - 1 } else { s.params.length }
-  const least = s.defaults.filter((d) => d < 0).length
+  // A call of a value gives all its arguments (E11.3).
+  const defaults = if from == null { s.defaults } else { s.defaults.map((_d) => -1) }
+  const least = defaults.filter((d) => d < 0).length
     - (s.params.length - single)
   const wanted: Asked = {
     q: "arity",
@@ -347,7 +358,7 @@ function callTo(
     vs[single] = all
     marks[single] = w.b.at.length
   }
-  for d, p in s.defaults {
+  for d, p in defaults {
     if nodes[p] >= 0 { continue }
     if d < 0 {
       fault(w, node, wanted)
@@ -365,23 +376,22 @@ function callTo(
   return run(w, a, s, types_, { nodes, vs, marks }, node, n.callFn, from)
 }
 
-// Calls function `a` with the values `vs`, each out of the node in `nodes`. `from` is the function value where the
-// call goes through one.
-export function callWith(
+// Calls function value `f`, in a variable, with `vs`, each out of the node in `nodes`.
+export function callValue(
   w: Walk,
-  a: Answer,
+  f: Value,
   nodes: i32[],
   vs: Value[],
   node: i32,
-  from: Value,
 ): Value {
-  const s = a.sig
-  if s == null { return noValue() }
+  const a = functionOf(w, f.ty)
+  const s = if a == null { null } else { a.sig }
+  if a == null || s == null { return unbuilt(w, node, "a call of a value") }
   if s.rest || s.params.length != vs.length {
     return unbuilt(w, node, "a function here with other parameters")
   }
   const marks = vs.map((_v) => w.b.at.length)
-  return run(w, a, s, [], { nodes, vs, marks }, node, -1, from)
+  return run(w, a, s, [], { nodes, vs, marks }, node, -1, f)
 }
 
 // The arguments of a call by parameter: the node of each, its value, and where in the open body its code ends.
