@@ -27,11 +27,16 @@ type Up = { by: Instance, at: Called }
 type Work = {
   run: Run,
   live: Instance[],
-  ups: {[string]: Up[]},
+  // By instance: the calls that made it, and the place of each instance in that.
+  ups: Up[][],
+  upsAt: {[string]: i32},
   // By declaration: the instances reached that its own module made.
-  mine: {[i32]: Instance[]},
-  // By module: the faults placed in it.
-  out: {[string]: Fault[]},
+  mine: Instance[][],
+  // The place in that of each declaration.
+  mineAt: {[i32]: i32},
+  // The place of each module in the program, and by that the faults placed in it.
+  modules: {[string]: i32},
+  out: Fault[][],
   // The faults that are placed: those of a function, by place and question.
   own: {[string]: boolean},
   // The nodes that read what no bound grants, where nothing else is said.
@@ -60,9 +65,12 @@ export function placeFaults(
   const w: Work = {
     run,
     live: [],
-    ups: Map(),
-    mine: Map(),
-    out: Map(),
+    ups: [],
+    upsAt: Map(),
+    mine: [],
+    mineAt: Map(),
+    modules: Map(),
+    out: [],
     own: Map(),
     refused: Map(),
     told: Map(),
@@ -71,8 +79,9 @@ export function placeFaults(
     left: 0,
   }
   for i in from { w.roots[i.key] = true }
-  for m in modules {
-    w.out[m.key] = m.faults.slice(0, m.faults.length)
+  for m, k in modules {
+    w.modules[m.key] = k
+    w.out.push(m.faults.slice(0, m.faults.length))
     for f in m.faults {
       if f.asked.q == "not granted" { w.refused[f.at.node] = true }
     }
@@ -83,8 +92,12 @@ export function placeFaults(
   for m in modules {
     for i in m.made {
       if !live.has(i.key) { continue }
-      const had = w.mine[i.decl]
-      if had == null { w.mine[i.decl] = [i] } else { had.push(i) }
+      const k = w.mineAt[i.decl] ?? w.mine.length
+      if k == w.mine.length {
+        w.mineAt[i.decl] = k
+        w.mine.push([])
+      }
+      w.mine[k].push(i)
     }
   }
   w.left = w.live.length + 64
@@ -104,8 +117,8 @@ export function placeFaults(
   }
   forget(run.all, count)
   const out: Fault[] = []
-  for m in modules {
-    for f in merged(w.out[m.key] ?? []) { out.push(f) }
+  for own in w.out {
+    for f in merged(own) { out.push(f) }
   }
   return out
 }
@@ -136,19 +149,18 @@ function reach(w: Work, from: Instance[]) {
   w.live = reachedFrom(w.run, from)
   for by in w.live {
     for at in by.calls {
-      const had = w.ups[at.key]
-      if had == null {
-        w.ups[at.key] = [{ by, at }]
-      } else {
-        had.push({ by, at })
+      const k = w.upsAt[at.key] ?? w.ups.length
+      if k == w.ups.length {
+        w.upsAt[at.key] = k
+        w.ups.push([])
       }
+      w.ups[k].push({ by, at })
     }
   }
 }
 
 function put(w: Work, m: Module, f: Fault) {
-  const had = w.out[m.key]
-  if had == null { w.out[m.key] = [f] } else { had.push(f) }
+  w.out[w.modules[m.key] ?? 0].push(f)
 }
 
 // ── a function's own mistakes ───────────────────────────────────────────────
@@ -161,7 +173,7 @@ function place(w: Work, i: Instance, f: Fault) {
     || isAlways(f.asked)
     || w.roots.has(i.key)
     || isOwn(w, i, f, open) {
-    if isStd(i.home) && !isAlways(f.asked) && w.ups.has(i.key) {
+    if isStd(i.home) && !isAlways(f.asked) && w.upsAt.has(i.key) {
       climb(w, i, f, [], i, [])
       return
     }
@@ -192,8 +204,8 @@ function isAlways(a: Asked): boolean {
 // Whether `f` is wrong at the types of every call in the function's own module, and where nothing is
 // known of them. No call of another module makes it the function's, or not.
 function isOwn(w: Work, i: Instance, f: Fault, open: Slot[]): boolean {
-  const own = w.mine[i.decl]
-  return (own == null || own.every((x) => has(x, f)))
+  const k = w.mineAt[i.decl] ?? -1
+  return (k < 0 || w.mine[k].every((x) => has(x, f)))
     && has(unknownAt(w, i, open), f)
 }
 
@@ -298,7 +310,7 @@ function climb(
   const key = i.key + " " + questionOf(f)
   if w.seen.has(key) { return }
   w.seen[key] = true
-  for up in w.ups[i.key] ?? [] {
+  for up in upsOf(w, i) {
     const open = if w.roots.has(up.by.key) || bad.length == 0 || w.left < 1 { [] } else { openIn(up.by) }
     if open.length > 0 {
       w.left -= 1
@@ -309,12 +321,17 @@ function climb(
       }
     }
     // std is never to blame: what it was called with is.
-    if isStd(up.by.home) && w.ups.has(up.by.key) {
+    if isStd(up.by.home) && w.upsAt.has(up.by.key) {
       climb(w, up.by, f, [], home, path)
       continue
     }
     report(w, up, i, f, bad, home)
   }
+}
+
+function upsOf(w: Work, i: Instance): Up[] {
+  const k = w.upsAt[i.key] ?? -1
+  return if k < 0 { [] } else { w.ups[k] }
 }
 
 // Whether the call at `node` in `by` still comes to `f`. `path` has the declarations between, from the
