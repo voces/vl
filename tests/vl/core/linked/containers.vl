@@ -38,6 +38,108 @@ it("refuses a literal that leaves out a field, or gives one too many", () => {
   )
 })
 
+it("reads null where a literal leaves out a field that may be null", () => {
+  const P = "type P = { a: i32, b: string | null }\n"
+  expect(
+    prints(
+      "left-out",
+      [
+        P + "function f(p: P): string { return p.b ?? \"none\" }",
+        "print(f({ a: 1 }))",
+        "const ps: P[] = [{ a: 1 }]",
+        "ps.push({ a: 2 })",
+        "print(ps[1].b ?? \"x\")",
+        "const n: { b: i32 | null } = {}",
+        "print(n.b ?? 3)",
+        "type R = { v: i32, l: R | null, r: R | null }",
+        "const t: R = { v: 1, r: { v: 2 } }",
+        "print(t.r?.v ?? 0)",
+        "print(t.l == null)",
+      ],
+    ),
+  ).toEqual(
+    "none x 3 2 true",
+  )
+  // Under a name, the record has the fields that it was written with.
+  expect(wrong(P + "const l = { a: 1 }\nconst p: P = l")).toEqual(
+    "`p`: expected P, got {a: i32} — missing field `b`",
+  )
+})
+
+it(
+  "gives each empty list in a map its own type, also where a read may be null",
+  () => {
+    expect(
+      prints(
+        "open-in-maps",
+        [
+          "const m = Map()",
+          "m[\"k\"] = []",
+          "const x = m[\"k\"]",
+          "if x != null { print(x.length) }",
+          "const n = Map()",
+          "n[\"k\"] = []",
+          "const y = n[\"k\"]",
+          "if y != null {",
+          "  y.push(2.5)",
+          "  print(y[0])",
+          "}",
+        ],
+      ),
+    ).toEqual(
+      "0 2.5",
+    )
+  },
+)
+
+it("lets the first value after null say what a list or map holds", () => {
+  expect(
+    prints(
+      "null-first",
+      [
+        "const xs = []",
+        "xs.push(null)",
+        "xs.push(4)",
+        "print(xs[1] ?? -1)",
+        "print(xs[0] ?? -1)",
+        "const m = Map()",
+        "m.set(\"a\", null)",
+        "m.set(\"b\", \"x\")",
+        "print(m.get(\"b\") ?? \"none\")",
+        "print(m.get(\"a\") ?? \"none\")",
+      ],
+    ),
+  ).toEqual(
+    "4 -1 x none",
+  )
+  expect(wrong("const xs = []\nxs.push(null)\nxs.push(4)\nxs.push(\"a\")")).toEqual(
+    "push: expected i32 | null, got \"a\"",
+  )
+})
+
+it("joins a list of whole numbers and one of floats", () => {
+  expect(
+    prints(
+      "joined-wider",
+      [
+        "const fs: f64[] = [0.5]",
+        "const ns: i32[] = [1]",
+        "print((fs + ns)[1] / 2)",
+        "print((ns + fs)[0] / 2)",
+      ],
+    ),
+  ).toEqual(
+    "0.5 0.5",
+  )
+  expect(
+    wrong(
+      "const fs: f64[] = [0.5]\nconst ns: i64[] = [1]\nprint((fs + ns).length)",
+    ),
+  ).toEqual(
+    "operator '+' is not defined for f64[] and i64[]",
+  )
+})
+
 it("takes records with more fields than their slot says", () => {
   expect(
     wrong(
@@ -440,6 +542,67 @@ it(
       ),
     ).toEqual(
       "0.5 0",
+    )
+  },
+)
+
+it("binds a type parameter beside null to what else the argument is", () => {
+  expect(
+    prints(
+      "generic-null",
+      [
+        "function id<T>(x: T | null): T { return x! }",
+        "const a: i32 | null = 4",
+        "print(id(a) + 1)",
+        "function first<T>(xs: T[] | null): T | null {",
+        "  if xs == null { return null }",
+        "  return xs[0]",
+        "}",
+        "const ls: i64[] | null = [5000000000]",
+        "print(first(ls) ?? 0)",
+        "type Tree<A> = { v: A, kids: Tree<A>[] } | null",
+        "function count<A>(t: Tree<A>): i32 {",
+        "  if t == null { return 0 }",
+        "  let n = 1",
+        "  for k in t.kids { n += count(k) }",
+        "  return n",
+        "}",
+        "const tr: Tree<string> = { v: \"a\", kids: [{ v: \"b\", kids: [] }, null] }",
+        "print(count(tr))",
+      ],
+    ),
+  ).toEqual(
+    "5 5000000000 2",
+  )
+})
+
+it(
+  "binds a type parameter that is given null by the place of the result",
+  () => {
+    expect(
+      prints(
+        "generic-null-place",
+        [
+          "type Item = { n: i32 }",
+          "function mk<T>(x: T): T[] { return [x] }",
+          "function pair<T>(a: T, b: T): T[] { return [a, b] }",
+          "const xs: (Item | null)[] = mk(null)",
+          "xs[0] = { n: 7 }",
+          "print(xs[0]?.n ?? 0)",
+          "const ps: (Item | null)[] = pair(null, { n: 2 })",
+          "print(ps[1]?.n ?? 0)",
+          "print(mk(null).length)",
+        ],
+      ),
+    ).toEqual(
+      "7 2 1",
+    )
+    expect(
+      wrong(
+        "function mk<T>(x: T): T[] { return [x] }\nconst xs: string[] = mk(null)",
+      ),
+    ).toEqual(
+      "`xs`: expected string[], got null[]",
     )
   },
 )

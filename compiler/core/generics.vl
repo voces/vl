@@ -29,8 +29,17 @@ import { listNode, madeElement, readOf } from "./lists"
 import { isOpen, openAt } from "./opens"
 import { meaningsIn } from "./overloads"
 import { Answer, Holes, Instance, Signature, asideOf } from "./record"
-import { baseOf, membersOf, same, showType, structure } from "./shapes"
-import { NEVER, Types, UNKNOWN, VOID, intText, typeAt } from "./table"
+import { baseOf, membersOf, same, showType, structure, unionOf } from "./shapes"
+import {
+  NEVER,
+  NULL,
+  Types,
+  UNKNOWN,
+  VOID,
+  intText,
+  pairKey,
+  typeAt,
+} from "./table"
 import {
   answerOf,
   partAt,
@@ -157,6 +166,8 @@ export function boundBy(
   // Numbers written out take the type of the place of a result that is one of them, where their own has
   // no way there (T9.6).
   const bound = (found: Met[], k: i32) => {
+    const place = placeOf(w, s, found, h.types[k], want)
+    if place != NEVER { return place }
     const own = typeOf(w, found)
     const free = s.result == h.types[k]
       && isNum(want)
@@ -224,6 +235,11 @@ type Met = { v: Value, made: i32 }
 
 // Adds what `m`, an argument for a parameter written at type `p`, has where `p` has `hole`.
 function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
+  addIn(w, p, m, hole, met, [])
+}
+
+// `addMet` inside the pairs of recursive types `open`.
+function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
   const v = m.v
   if v.ty == NEVER || v.ty == VOID { return }
   if p == hole {
@@ -243,11 +259,21 @@ function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
     )
     if to.form == "new" || !hasPart(w.ts, body, [hole]) {
       for k, i in to.kids {
-        addMet(w, k, { v: plain(from.kids[i], ovOf(-1)), made: -1 }, hole, met)
+        addIn(
+          w,
+          k,
+          { v: plain(from.kids[i], ovOf(-1)), made: -1 },
+          hole,
+          met,
+          open,
+        )
       }
       return
     }
   }
+  const pair = pairKey(p, v.ty)
+  if open.includes(pair) { return }
+  const under = open.concat([pair])
   const ms = membersOf(w.ts, p)
   if ms.length > 1 {
     // A member without the type parameter takes the values that it can.
@@ -255,7 +281,14 @@ function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
       (m) => !hasPart(w.ts, m, [hole]) && deliver(w.ts, v.ty, m, false).how != "refused",
     )
     if fits { return }
-    for x in ms { addMet(w, x, m, hole, met) }
+    // Of an argument of several types, only what no other member takes is the type parameter's.
+    const free = ms.filter((x) => !hasPart(w.ts, x, [hole]))
+    const all = membersOf(w.ts, v.ty)
+    const rest = all.filter(
+      (t) => !free.some((x) => deliver(w.ts, t, x, false).how != "refused"),
+    )
+    const one: Met = if rest.length == all.length { m } else { { v: plain(unionOf(w.ts, rest), ovOf(-1)), made: m.made } }
+    for x in ms { addIn(w, x, one, hole, met, under) }
     return
   }
   const n = kindOf(w.ts, p)
@@ -267,29 +300,70 @@ function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
     const own = kindOf(w.ts, v.ty)
     if own.form != "func" || own.kids.length != n.kids.length { return }
     for k, i in n.kids {
-      addMet(w, k, { v: plain(own.kids[i], ovOf(-1)), made: -1 }, hole, met)
+      addIn(
+        w,
+        k,
+        { v: plain(own.kids[i], ovOf(-1)), made: -1 },
+        hole,
+        met,
+        under,
+      )
     }
   } else if n.form == "map" || n.form == "set" {
     const own = kindOf(w.ts, v.ty)
     if own.form != n.form { return }
     for k, i in n.kids {
-      addMet(w, k, { v: plain(own.kids[i], ovOf(-1)), made: -1 }, hole, met)
+      addIn(
+        w,
+        k,
+        { v: plain(own.kids[i], ovOf(-1)), made: -1 },
+        hole,
+        met,
+        under,
+      )
     }
   } else if n.form == "list" {
     if listNode(w, v.ty) == null { return }
     const one = plain(readOf(w, v.ty), ovOf(-1))
     one.made = madeElement(w, v, one)
     const part = if made.form == "list" { made.kids[0] } else { -1 }
-    addMet(w, n.kids[0], { v: one, made: part }, hole, met)
+    addIn(w, n.kids[0], { v: one, made: part }, hole, met, under)
   } else if n.form == "record" {
     for name, i in n.names {
       const t = fieldOf(w.ts, v.ty, name)
       const part = if made.form == "record" { fieldOf(w.ts, m.made, name) } else { -1 }
       if t >= 0 {
-        addMet(w, n.kids[i], { v: plain(t, ovOf(-1)), made: part }, hole, met)
+        addIn(
+          w,
+          n.kids[i],
+          { v: plain(t, ovOf(-1)), made: part },
+          hole,
+          met,
+          under,
+        )
       }
     }
   }
+}
+
+// What a place of type `want` gives type parameter `hole` in the result of `s`, where null is among its
+// arguments `met` and says no type: a type that all of them go to, or NEVER.
+function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
+  if want < 0 || !met.some((m) => m.v.ty == NULL) { return NEVER }
+  const asked: Met[] = []
+  addMet(w, s.result, { v: plain(want, ovOf(-1)), made: -1 }, hole, asked)
+  if asked.length != 1 { return NEVER }
+  const t = asked[0].v.ty
+  const fits = met.every((m) => {
+    return deliver(
+      w.ts,
+      if m.made < 0 { m.v.ty } else { m.made },
+      t,
+      m.v.made != null,
+    ).how
+      != "refused"
+  })
+  return if fits { t } else { NEVER }
 }
 
 // The type that the values `met` have in common, or that of the first where they have none; -1 for none
