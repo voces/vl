@@ -16,7 +16,7 @@ print(len("abc")) // prints 3
 ## What can be narrowed
 
 A narrowing is a fact about a **place**. A place is a name (`x`), a field path built on one
-(`o.v`, `a.b.c`), or a list element at a literal index (`xs[0]`):
+(`o.v`, `a.b.c`), or a list element at a constant index (`xs[0]`):
 
 ```vl
 type O = { v: i32 | null }
@@ -27,8 +27,8 @@ function f(o: O): i32 {
 print(f({ v: 4 })) // prints 5
 ```
 
-An element at a computed index, `xs[i]`, is not a place, so a test on it narrows nothing. Copy
-it into a `const` and test that:
+An element at an index that isn't constant, `xs[i]`, is not a place, so a test on it narrows
+nothing. Copy it into a `const` and test that:
 
 ```vl
 function f(xs: (i32 | null)[], i: i32): i32 {

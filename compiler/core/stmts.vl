@@ -3,7 +3,14 @@
 import { findIndex } from "std:array"
 import { leaveBare, leaveWith } from "./loop_values"
 import { functionsIn, holdsFunc, kindOf, ownOf } from "./fits"
-import { commonName, commonOf, commonRaised, isCommon } from "./common_vars"
+import {
+  commonLate,
+  commonName,
+  commonOf,
+  commonRaised,
+  isCommon,
+} from "./common_vars"
+import { isAnother } from "./generics"
 import { isGeneric } from "./known_funcs"
 import { standingBody } from "./stands"
 import { isLiteral } from "./calls"
@@ -142,7 +149,13 @@ import { heldAt } from "./types"
 import { mayBuild } from "./build_records"
 import { turnsAgain } from "./building"
 import { unsettled } from "./solve"
-import { codePointAt, isStr, lengthOf as textLength, takeBack } from "./strings"
+import {
+  codePointAt,
+  isStr,
+  lengthOf as textLength,
+  takeBack,
+  unitAt,
+} from "./strings"
 import { byTypeName, meaningsOf } from "./overloads"
 import { answerOf, cellBinding, keyOf, resultAtNode, typeAt } from "./tops"
 import {
@@ -491,17 +504,21 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     bind(w, b)
     return
   }
-  const written = if n.letType < 0 || isDropped(w, node) { -1 } else { typeAt(w, n.letType) }
+  let written = if n.letType < 0 || isDropped(w, node) { -1 } else { typeAt(w, n.letType) }
   const common = !fixed && isCommon(w, n.letName)
   if n.letInit < 0 {
     const kind = if common && written >= 0 { shapeOf(w.ts, written) } else { NEVER }
     const zero = if isNum(kind) { constant(literalTree("0")) } else if kind == BOOL { plain(BOOL, imm(BOOL, 0)) } else { null }
     if common && zero == null && written >= 0 {
-      unbuilt(
+      const b = commonLate(
         w,
+        n.letName,
+        commonName(w, node, written),
         node,
-        "a variable with no value yet that a function inside another shares",
+        written,
       )
+      bind(w, b)
+      w.unset = w.unset.concat([b.slot])
       return
     }
     if zero != null {
@@ -527,6 +544,9 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   const v = expr(w, n.letInit, written)
   if !common { findsWritten(w, n, node, written) }
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
+  // A type parameter that stands for a function is its signature here, and the variable holds the function that
+  // is written to it (T9.10).
+  if written >= 0 && isAnother(w, v.ty, written, n.letInit) { written = -1 }
   if written < 0 { asDeclared(w, v) }
   const tree = v.tree
   if written < 0 && fixed && tree != null && !isRun(tree) {
@@ -828,7 +848,8 @@ function giveOpen(w: Walk, arg: i32, node: i32) {
   findsVoid(w, v.ty, node)
   // A value that never comes says nothing.
   if v.ty == NEVER && live { w.i.stuck = true }
-  if v.ty == NEVER || !w.live { return }
+  // A `return` in an arm that what is known rules out still says what the function may give.
+  if v.ty == NEVER || !w.live && !w.ruled { return }
   giveNow(w, v, arg, node)
 }
 
@@ -868,7 +889,8 @@ function giveBound(w: Walk, arg: i32, node: i32) {
   const v = expr(w, arg, bound)
   findsVoid(w, v.ty, node)
   if v.ty == NEVER && live { w.i.stuck = true }
-  if v.ty == NEVER || !w.live { return }
+  // A `return` in an arm that what is known rules out still says what the function may give.
+  if v.ty == NEVER || !w.live && !w.ruled { return }
   boundValue(w, v, arg, node)
 }
 
@@ -1309,7 +1331,8 @@ function unknownLoop(w: Walk, n: ForIn, node: i32) {
   afterLoop(w, l, was, true, unset)
 }
 
-// `for c, i in s`: each code point of string `s`, and how many came before it.
+// `for c, i in s`: each code point of string `s`, and how many came before it. One that is a single byte is
+// read as it is.
 function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const s = lasting(w, v.op)
   const was = w.live
@@ -1331,6 +1354,12 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const o = openBody(w.b)
   branch(w.b, l.out)
   stmt(w.b, sIf(go, [], closeBody(w.b, o), -1, true))
+  assign(w.b, c, unitAt(w, s, ovOf(at)))
+  const one = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(c), imm(I32, 128)] })
+  const short = openBody(w.b)
+  add(at, 1)
+  const then = closeBody(w.b, short)
+  const long = openBody(w.b)
   const got = local(w.b, I32)
   assign(w.b, got, codePointAt(w, s, ovOf(at)))
   const part = (op: PrimOp, by: i32) => let_(w.b, I32, { poOp: op, poArgs: [ovOf(got), imm(I32, by)] })
@@ -1340,6 +1369,7 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
     at,
     let_(w.b, I32, { poOp: "add", poArgs: [ovOf(at), part("shru", 24)] }),
   )
+  stmt(w.b, sIf(one, then, closeBody(w.b, long), -1, true))
   w.loops.push(l)
   const inner = openBody(w.b)
   scoped(w, () => {
