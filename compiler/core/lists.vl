@@ -7,9 +7,19 @@ import { given, givenSoFar, isOpen } from "./opens"
 import { deliver } from "./deliver"
 import { BinExpr, Ident, Index, nodeAt } from "../ast"
 import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
-import { assign, end, imm, let_, local, mayResize, stageAt, stmt } from "./code"
+import {
+  assign,
+  end,
+  imm,
+  joinVar,
+  let_,
+  local,
+  mayResize,
+  stageAt,
+  stmt,
+} from "./code"
+import { Tree, constAt, isRun, withParts } from "./consts"
 import { bump, bumpElement } from "./nulls"
-import { Tree, constAt, isRun } from "./consts"
 import { elementOf, keyOf } from "./joins"
 import { areOneEach, isGeneric } from "./known_funcs"
 import { putInto } from "./storage"
@@ -33,6 +43,7 @@ import {
   widens,
 } from "./fits"
 import {
+  BOOL,
   I16,
   I32,
   I8,
@@ -58,6 +69,7 @@ import {
   goneBy,
   held,
   inVariable,
+  isApart,
   isGone,
   isNum,
   isShared,
@@ -304,6 +316,27 @@ export function heldIn(w: Walk, vs: Value[], names: string[]): Held[] {
   return all
 }
 
+// The parts of a new list or record of `vs` that come from elsewhere (`Made.parts`), as for `heldIn`.
+export function partsIn(vs: Value[], names: string[]): Held[] | null {
+  const all: Held[] = []
+  for v, i in vs {
+    if v.tree != null { continue }
+    const m = v.made
+    const name = if i < names.length { names[i] } else { "" }
+    if m == null {
+      all.push({ path: [name], ty: v.ty })
+      continue
+    }
+    const parts = m.parts
+    if parts == null { return null }
+    if v.read != null { all.push({ path: [name], ty: m.ty, short: true }) }
+    for h in parts {
+      all.push({ path: [name].concat(h.path), ty: h.ty, short: h.short })
+    }
+  }
+  return all
+}
+
 // The operands that `give` makes of `vs`, each value as it is where its code ends: `marks` are
 // where in the open body each one's code ends.
 export function inOrder(
@@ -328,7 +361,7 @@ export function inOrder(
 // read into a value first.
 export function isNamed(v: Value): boolean {
   const b = v.read
-  return b != null && b.cell == ""
+  return b != null && !isApart(b)
 }
 
 // `v` in a variable that any number of statements may read. An operand that is no variable of the
@@ -338,8 +371,17 @@ export function named(w: Walk, v: Value): Value {
   return plain(v.ty, stageAt(w.b, v.ty, v.op, w.b.at.length))
 }
 
-// `v`, the value of `node`, for an assignment to a place that reads as a `t`: where the assignment's value is `used` and is
-// another type, it is kept beside what the place stores.
+// `t` with each operand it reads in a variable, since a choice that `t` goes into repeats it.
+export function repeatable(w: Walk, t: Tree): Tree {
+  if !isRun(t) { return t }
+  const read = t.op == "pick" || t.op == "count"
+  const at = if read { ovOf(joinVar(w.b, if t.op == "pick" { BOOL } else { t.atTy })) } else { t.at }
+  if at is OVar && read { assign(w.b, at.ov, t.at) }
+  return withParts(t, at, t.kids.map((k) => repeatable(w, k)))
+}
+
+// `v`, the value of `node`, for an assignment to a place that reads as a `t`: where the assignment's value is
+// `used` and is another type, it is kept beside what the place stores.
 export function rightSide(
   w: Walk,
   v: Value,
@@ -347,6 +389,7 @@ export function rightSide(
   node: i32,
   used: boolean,
 ): Value {
+  if used && v.tree != null { return constant(repeatable(w, v.tree)) }
   if !used || !isBeside(w, v, t, node) { return v }
   if holdsFunc(w.ts, v.ty) && !areOneEach(w, v.ty) {
     return unbuilt(w, node, "the value of an assignment of this function")
@@ -366,9 +409,7 @@ export function assignedValue(
   stored: Value,
   node: i32,
 ): Value {
-  if v.tree != null {
-    return if isRun(v.tree) { stored } else { constant(v.tree) }
-  }
+  if v.tree != null { return constant(v.tree) }
   if !isBeside(w, v, stored.ty, node) { return stored }
   const x = plain(v.ty, lasting(w, v.op))
   x.wide = v.wide

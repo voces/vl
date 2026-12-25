@@ -293,6 +293,23 @@ export function crossed(
   if a is RBox && z is RBox { return let_(m, rep, { dvV: x, dvOp: "retag" }) }
   const v = inVar(m, b.rep(from), x)
   const w = writerOf(m)
+  const onlyNull = (n: RepNode) => n is RPrim && n.rpK == "null"
+  const nothing = (): Rhs | null => {
+    if z is RBox { return putIn(b, v, NULL) }
+    if z is RNullable {
+      return {
+        rwOp: "ref.null",
+        rwHeap: repStoreHeap(rep),
+        rwArgs: [],
+        rwImm: 0,
+      }
+    }
+    return if onlyNull(z) { { dvV: oiOf(rep, 0), dvOp: "retag" } } else { null }
+  }
+  if onlyNull(a) {
+    const r = nothing()
+    return if r == null { null } else { let_(m, rep, r) }
+  }
   if !holdsNull(b, from) { return present(b, m, v, from, to) }
   const isNull = let_(
     m,
@@ -302,30 +319,19 @@ export function crossed(
   const out = irVarNew(m.f, rep, -1, "local", -1)
   const outer = m.at
   m.at = []
-  if z is RBox {
-    stmt(m, { asDst: out, asSrc: let_(m, rep, putIn(b, v, NULL)) })
-  } else if z is RNullable {
-    stmt(
-      m,
-      {
-        asDst: out,
-        asSrc: let_(
-          m,
-          rep,
-          { rwOp: "ref.null", rwHeap: repStoreHeap(rep), rwArgs: [], rwImm: 0 },
-        ),
-      },
-    )
-  } else {
-    stmt(m, { tpWhy: 0 })
-  }
+  const r = nothing()
+  stmt(
+    m,
+    if r == null { { tpWhy: 0 } } else { { asDst: out, asSrc: let_(m, rep, r) } },
+  )
   const then = m.at
   m.at = []
-  const y = present(b, m, v, from, to)
-  if y != null { stmt(m, { asDst: out, asSrc: y }) }
+  const y = if onlyNull(z) { null } else { present(b, m, v, from, to) }
+  // Null alone has no other value: a write of one is refused before any code is written.
+  stmt(m, if y == null { { tpWhy: 0 } } else { { asDst: out, asSrc: y } })
   const rest = m.at
   m.at = outer
-  if y == null { return null }
+  if y == null && !onlyNull(z) { return null }
   stmt(m, sIf(isNull, then, rest, -1, false))
   return ovOf(out)
 }
