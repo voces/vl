@@ -164,10 +164,10 @@ two kinds of number that count what one process has met: a body's, and the store
 
 ## How it is checked
 
-`tests/vl/core/walk.test.vl` compiles small programs and compares their output or their refusal, and
-the shape of a function's code where that is the point. `tests/vl/core/reuse.test.vl` edits programs
+`tests/vl/core/linked/walk.vl` compiles small programs and compares their output or their refusal, and
+the shape of a function's code where that is the point. `tests/vl/core/linked/reuse.vl` edits programs
 and compares each build that takes from the one before with a build from nothing: the bytes, the
-refusals and which modules were walked. `tests/vl/core/kept.test.vl` does the same for the functions that
+refusals and which modules were walked. `tests/vl/core/linked/kept.vl` does the same for the functions that
 were generated.
 
 ## Gaps

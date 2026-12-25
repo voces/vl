@@ -110,7 +110,7 @@ into them.
 
 ## How it is checked
 
-`tests/vl/core/containers.test.vl` and `tests/vl/core/maps.test.vl` compile small programs, load what comes
+`tests/vl/core/linked/containers.vl` and `tests/vl/core/linked/maps.vl` compile small programs, load what comes
 out and compare their output or their refusal, and
 `tests/vl/core/storage.test.vl` asks `brokenBy` directly. Random programs with lists and records are
 compared with today's compiler: programs with more fields than their slots name are compared with
