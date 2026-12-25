@@ -64,9 +64,29 @@ type Row = {
 // The part of the chunks one run builds: of every `of`, those from `from` to `to`, counted from 1.
 type Shard = { from: i32, to: i32, of: i32 }
 
+// The files that a file of `tests/vl` among `files` imports.
+function imported(files: string[]): Set<string> {
+  const out = Set<string>()
+  for f in files {
+    if !f.includes("tests/vl/") { continue }
+    const text = readTextFile(f)
+    if !(text is string) { continue }
+    for part in split(text, " from \"").slice(1) {
+      const at = split(f, "/")
+      at.pop()
+      for step in split(split(part, "\"")[0], "/") {
+        if step == ".." { at.pop() } else if step != "." { at.push(step) }
+      }
+      out.add(join(at, "/") + ".vl")
+    }
+  }
+  return out
+}
+
 // The text `vl check --codegen` prints under `$VL_LATE_DEMANDS=1` for `paths`: the `.vl` files
 // under them in chunks of 50, run `$JOBS` (default 4) at a time, which print per file, so the
-// split changes no row. The last paths go first: `tests/vl` holds the suites that import the
+// split changes no row. A module that a file of `tests/vl` imports is built there and not by itself, since
+// some link the whole compiler. The last paths go first: `tests/vl` holds the suites that import the
 // compiler, one of which takes longer than every other chunk.
 function checkText(paths: string[], seed: string, shard: Shard): string {
   const fargs = [
@@ -77,7 +97,9 @@ function checkText(paths: string[], seed: string, shard: Shard): string {
   for p in paths { fargs.push(p) }
   const find = runProgram("sh", fargs)
   if find is IoError { die("late-demands: cannot run find (\{find.msg})", 1) }
-  const files = split(decodeUtf8Lossy(find.stdout), "\n")
+  const found = split(decodeUtf8Lossy(find.stdout), "\n")
+  const inside = imported(found)
+  const files = found.filter((f) => !inside.has(f))
   const mk = runProgram("mktemp", ["-d"])
   if mk is IoError { die("late-demands: mktemp -d failed (\{mk.msg})", 1) }
   const root = trim(decodeUtf8Lossy(mk.stdout))

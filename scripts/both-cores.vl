@@ -82,8 +82,9 @@ const KNOWN = "scripts/both-cores/known.txt"
 // Seconds a program may take, compile and run: a case, and a benchmark or a compiler module.
 const SHORT = "10"
 const LONG = "300"
-// Programs one process runs.
+// Programs one process runs: short ones, and long ones.
 const BATCH = 200
+const FEW = 5
 
 // The compiler's modules that stand for its source, smallest first.
 const MODULES = [
@@ -245,13 +246,14 @@ function runAll(
   wasm: string,
   ps: Program[],
   limit: string,
+  batch: i32,
 ) {
   let left = ps
   while left.length > 0 {
     const waves: Wave[] = []
     const groups = roundRobin(
       left.map((p) => p.path),
-      (left.length + BATCH - 1) / BATCH,
+      (left.length + batch - 1) / batch,
     )
     for g in groups {
       waves.push(
@@ -362,8 +364,15 @@ function answers(
     const long = (p: Program) => p.want == "text" || p.want == "compiles"
     if opt { buildAll(dir, core, wasm, stale) }
     const built = stale.filter((p) => !opt || exists(builtPath(dir, p)))
-    runAll(dir, core, wasm, built.filter((p) => !long(p)).map(run), SHORT)
-    runAll(dir, core, wasm, built.filter(long).map(run), LONG)
+    runAll(
+      dir,
+      core,
+      wasm,
+      built.filter((p) => !long(p)).map(run),
+      SHORT,
+      BATCH,
+    )
+    runAll(dir, core, wasm, built.filter(long).map(run), LONG, FEW)
     for p in stale {
       const k = keys[p.name]
       // A busy machine can end a program too: ask again what didn't end by itself.
@@ -535,6 +544,14 @@ function moved(rows: Row[], file: string) {
   }
 }
 
+// `reason` without the function that a trap names: a file built with `-O` holds no function names.
+function unnamed(reason: string): string {
+  const head = "runtime error"
+  const to = reason.indexOf(" — ")
+  if !startsWith(reason, head + " in ") || to < 0 { return reason }
+  return head + reason.slice(to, reason.length)
+}
+
 // The programs that are right and do something else when built with `-O`.
 function apart(rows: Row[], wasm: string, hash: Map<string, string>): string[] {
   const right = rows.filter(
@@ -544,7 +561,9 @@ function apart(rows: Row[], wasm: string, hash: Map<string, string>): string[] {
   const out: string[] = []
   for r, i in right {
     const o = opt[i]
-    if o.end != r.did.end || o.out != r.did.out || o.reason != r.did.reason {
+    if o.end != r.did.end
+      || o.out != r.did.out
+      || unnamed(o.reason) != unnamed(r.did.reason) {
       out.push(
         "other with -O: \{r.p.name}: \{o.end}: \{split(o.reason, "\n")[0]}",
       )

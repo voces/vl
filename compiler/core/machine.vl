@@ -66,7 +66,7 @@ export function machineCall(
   node: i32,
 ): Value | null {
   const slot = fsIntrinsicSlot(name)
-  if slot >= 0 { return floorCall(w, name, slot, n, node) }
+  if slot >= 0 { return ofHost(w, name, slot, n, node) }
   const fact = factOf(name)
   if fact != "" {
     if fact == FACTS.shared && !startsWith(w.m.key, "std:") {
@@ -137,8 +137,52 @@ function done(w: Walk, r: Rhs, ty: i32, node: i32): Value {
   return plain(VOID, ovOf(-1))
 }
 
-// Arguments `nodes` of `n` at `params`, or null where they are wrong or one never comes.
-function argumentsOf(
+// The arguments of a call, and where the code of each ends.
+type Args = { vs: Value[], marks: i32[] }
+
+// Arguments `nodes` of `n`, each for a place of its type in `wants`, or null where they are wrong or one
+// never comes.
+export function valuesOf(
+  w: Walk,
+  name: string,
+  n: Call,
+  nodes: i32[],
+  wants: i32[],
+  node: i32,
+): Args | null {
+  for label, i in n.callArgNames {
+    if label != "" {
+      fault(w, n.callArgs[i], { q: "label", name: label })
+      return null
+    }
+  }
+  if nodes.length != wants.length {
+    fault(
+      w,
+      node,
+      {
+        q: "arity",
+        least: wants.length,
+        most: wants.length,
+        got: nodes.length,
+        name,
+      },
+    )
+    return null
+  }
+  const out: Args = { vs: [], marks: [] }
+  for a, i in nodes {
+    const v = w.run.expr(w, a, wants[i])
+    if v.ty == VOID { fault(w, a, { q: "novalue" }) }
+    out.vs.push(v)
+    out.marks.push(w.b.at.length)
+  }
+  w.b.node = node
+  return if out.vs.some((v) => v.ty == VOID || v.ty == NEVER) { null } else { out }
+}
+
+// The same, delivered to places of types `params`.
+export function argumentsOf(
   w: Walk,
   name: string,
   n: Call,
@@ -146,37 +190,10 @@ function argumentsOf(
   params: i32[],
   node: i32,
 ): Opnd[] | null {
-  for label, i in n.callArgNames {
-    if label != "" {
-      fault(w, n.callArgs[i], { q: "label", name: label })
-      return null
-    }
-  }
-  if nodes.length != params.length {
-    fault(
-      w,
-      node,
-      {
-        q: "arity",
-        least: params.length,
-        most: params.length,
-        got: nodes.length,
-        name,
-      },
-    )
-    return null
-  }
-  const vs: Value[] = []
-  const marks: i32[] = []
-  for a, i in nodes {
-    const v = w.run.expr(w, a, params[i])
-    if v.ty == VOID { fault(w, a, { q: "novalue" }) }
-    vs.push(v)
-    marks.push(w.b.at.length)
-  }
-  if vs.some((v) => v.ty == VOID || v.ty == NEVER) { return null }
+  const a = valuesOf(w, name, n, nodes, params, node)
+  if a == null { return null }
   const wrong = w.faults.length
-  const out = argumentsAt(w, nodes, params, params, vs, marks)
+  const out = argumentsAt(w, nodes, params, params, a.vs, a.marks)
   return if w.faults.length > wrong { null } else { out }
 }
 
@@ -329,13 +346,8 @@ export function floorSig(w: Walk, slot: i32): { params: i32[], result: i32 } {
   return { params, result: if r == VOID { NEVER } else { r } }
 }
 
-function floorCall(
-  w: Walk,
-  name: string,
-  slot: i32,
-  n: Call,
-  node: i32,
-): Value {
+// The call `n` of row `slot` of the host's functions.
+function ofHost(w: Walk, name: string, slot: i32, n: Call, node: i32): Value {
   const s = floorSig(w, slot)
   const args = argumentsOf(w, name, n, n.callArgs, s.params, node)
   if args == null { return noValue() }

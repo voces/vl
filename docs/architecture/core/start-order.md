@@ -52,7 +52,7 @@ taken from the build before.
 
 ## How it is checked
 
-`tests/vl/core/order.test.vl` has the rules one by one, and `tests/vl/core/reuse.test.vl` edits a
+`tests/vl/core/linked/order.vl` has the rules one by one, and `tests/vl/core/linked/reuse.vl` edits a
 program whose declaration moves.
 
 ## Gaps
