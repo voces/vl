@@ -148,10 +148,10 @@ export type Value = {
 // Whether a read found something, and what writes the code that gives it where it did.
 export type Maybe = { has: Opnd, take: () => Value }
 
-// What a test or a write showed of the variable in `slot`: it is a `ty` until its next write after `writes`.
-// `path` names the part of the variable that the fact is about, "" for the variable itself, and `steps` the
-// fields on the way. A fact that `ends` at calls and at writes of those fields holds while none came after `at`.
-// `wrote` is whether it is a write that says so.
+// What a test, or a write where `wrote`, showed of the variable in `slot`: it is a `ty`, as long as it
+// has been written `writes` times. `path` names the part that the fact is about, "" for the variable
+// itself, and `steps` the fields on the way. A fact that `ends` at calls and at writes of those
+// fields holds while none came after `at`.
 export type Fact = {
   slot: i32,
   ty: i32,
@@ -237,13 +237,16 @@ export type Walk = {
   // For each part that a test read, the count then and the type it read.
   testedAt: {[i32]: i32},
   testedTy: {[i32]: i32},
+  // The parts that a getter gave, as nodes.
+  gotten: Map<i32, boolean>,
   // The variables that functions share, as this walk last read or wrote each, and how often it wrote each.
-  cells: {[string]: Binding},
   cellWrites: {[i32]: i32},
   // The last `push` of a value on a list, as a node.
   pushed: i32,
   // How many elements the empty list written at a node is made with room for.
   room: Map<i32, i32>,
+  // The value of each expression that is evaluated already, for a call that takes its node.
+  ready: Map<i32, Value>,
 }
 
 // What every walk of a program shares: its types, its instances, and the walks of a statement, an
@@ -326,10 +329,11 @@ export function newWalk(run: Run, i: Instance): Walk {
     ended: Map(),
     testedAt: Map(),
     testedTy: Map(),
-    cells: Map(),
+    gotten: Map(),
     cellWrites: Map(),
     pushed: -1,
     room: Map(),
+    ready: Map(),
     opens: {
       ts: run.ts,
       i,
@@ -877,6 +881,11 @@ export function delivered(
   if mayBeNull(w.ts, v.ty) && nullable && !same(w.ts, v.ty, to) {
     const some_ = split(w.ts, to, NULL).no
     const own = split(w.ts, v.ty, NULL).no
+    if isNum(shapeOf(w.ts, own))
+      && isNum(shapeOf(w.ts, some_))
+      && !same(w.ts, own, some_) {
+      return widerOrNull(w, v, own, some_, to, node)
+    }
     if !same(w.ts, own, some_)
       && isContainer(typeAt(w.ts, shapeOf(w.ts, some_))) {
       fault(
@@ -905,6 +914,33 @@ export function delivered(
     return heldAs(w, delivered(w, v, inner, node, slot), inner, to)
   }
   return heldAs(w, operand(w, v, node), v.ty, to)
+}
+
+// `v`, a number of type `own` or null, as the wider number `wide` or null at type `to`.
+function widerOrNull(
+  w: Walk,
+  v: Value,
+  own: i32,
+  wide: i32,
+  to: i32,
+  node: i32,
+): Opnd {
+  const o = lasting(w, operand(w, v, node))
+  const none = let_(
+    w.b,
+    BOOL,
+    { rwOp: "ref.is_null", rwHeap: -1, rwArgs: [o], rwImm: 0 },
+  )
+  const out = joinVar(w.b, to)
+  const outer = openBody(w.b)
+  assign(w.b, out, heldAs(w, imm(NULL, 0), NULL, to))
+  const null_ = closeBody(w.b, outer)
+  w.b.at = []
+  const n = convert(w, heldAs(w, o, v.ty, own), shapeOf(w.ts, own), wide)
+  assign(w.b, out, heldAs(w, n, wide, to))
+  const some_ = closeBody(w.b, outer)
+  stmt(w.b, sIf(none, null_, some_, out, true))
+  return { ov: out }
 }
 
 // Whether a value of type `t` may be null and may be something else.

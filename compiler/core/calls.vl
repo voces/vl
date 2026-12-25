@@ -24,6 +24,7 @@ import {
   hostMayCallBack,
   nodeAt,
   nodeChildren,
+  paramDefaultIsCallsite,
 } from "../ast"
 import { ovOf, sIf } from "../ir"
 import {
@@ -53,7 +54,7 @@ import { isListMethod, listMethod } from "./list_methods"
 import { nameTokOf } from "./hear"
 import { isKeyed, listNode } from "./lists"
 import { mapMethod, newMap } from "./maps"
-import { readField, recordNode } from "./records"
+import { callSite, readField, recordNode } from "./records"
 import { rootOf, same, shapeOf } from "./shapes"
 import { settle } from "./solve"
 import { floorCall } from "./floor"
@@ -92,7 +93,7 @@ import {
   typeAt,
 } from "./table"
 import { isNumberOp, numberOp } from "./numbers"
-import { answerOf, defaultOf, keyOf } from "./tops"
+import { answerOf, defaultOf, isPrint, keyOf } from "./tops"
 import { calledLocal, passedTo } from "./functions"
 import { isListCall, listCall } from "./list_calls"
 import { capturedBy, functionOf, isLambda } from "./closures"
@@ -131,11 +132,6 @@ export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   w.argument = false
   const v = called(w, n, node, want)
   w.argument = around
-  // A function may write any field and any variable that functions share.
-  const f = nodeAt(n.callFn)
-  if !(f is Ident && (f.identName == "print" || f.identName == TPL_RENDER_LOCAL)) {
-    bump(w, "()")
-  }
   return v
 }
 
@@ -143,7 +139,7 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return noValue() }
   const f = nodeAt(n.callFn)
   if f is Member { return methodOf(w, n, f, node, want) }
-  if !(f is Ident) { return ofValue(w, n, node) }
+  if !(f is Ident) { return ofValue(w, n, node, want) }
   const name = f.identName
   hearNear(w, n.callFn)
   if name == TPL_RENDER_LOCAL {
@@ -151,9 +147,9 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
   }
   const own = bindingOf(w, name)
   if own != null {
-    if own.func == null { return ofValue(w, n, node) }
+    if own.func == null { return ofValue(w, n, node, want) }
     const local = calledLocal(w, own, node)
-    return if local == null { noValue() } else { callTo(w, local, n, null, -1, node, null) }
+    return if local == null { noValue() } else { callTo(w, local, n, null, -1, node, null, want) }
   }
   if w.m.twice.has(name) {
     for arg in n.callArgs { valueIn(w, arg) }
@@ -161,7 +157,7 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
   }
   const a = answerOf(w, w.m, name)
   if a.means == "absent" {
-    if name == "print" { return print(w, n, node) }
+    if isPrint(w, name) { return print(w, n, node) }
     if name == "Map" || name == "Set" { return newMap(w, name, n, node, want) }
     if name == "fromCodePoint" { return ofCodePoint(w, n.callArgs, node) }
     if name == "fromCodePoints" { return ofCodePoints(w, n.callArgs, node) }
@@ -174,17 +170,19 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
     return noValue()
   }
   if a.means == "machine" { return numberOp(w, a.name, n, null, -1, node) }
-  if a.means != "function" && a.means != "extern" { return ofValue(w, n, node) }
-  return callTo(w, a, n, null, -1, node, null)
+  if a.means != "function" && a.means != "extern" {
+    return ofValue(w, n, node, want)
+  }
+  return callTo(w, a, n, null, -1, node, null, want)
 }
 
 // The call of the value that `n` writes as its callee.
-function ofValue(w: Walk, n: Call, node: i32): Value {
-  return callValueOf(w, n, w.run.expr(w, n.callFn, -1), node)
+function ofValue(w: Walk, n: Call, node: i32, want: i32): Value {
+  return callValueOf(w, n, w.run.expr(w, n.callFn, -1), node, want)
 }
 
 // The call `n` of `f`, what its callee gives.
-function callValueOf(w: Walk, n: Call, f: Value, node: i32): Value {
+function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   if isGone(f.ty) {
     for arg in n.callArgs { valueIn(w, arg) }
     return goneBy([f.ty])
@@ -201,7 +199,9 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32): Value {
   }
   // The arguments may put another value where this one is read.
   const g = inVariable(w, f)
-  if a != null && via == null { return callTo(w, a, n, null, -1, node, g) }
+  if a != null && via == null {
+    return callTo(w, a, n, null, -1, node, g, want)
+  }
   if n.callArgs.some(isSpread) {
     return unbuilt(w, node, "a spread in a call of a value")
   }
@@ -210,12 +210,16 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32): Value {
   for arg, i in n.callArgs {
     const around = w.argument
     w.argument = isLiteral(arg)
-    const want = if via != null && i < via.kids.length - 1 { via.kids[i] } else { -1 }
-    vs.push(w.run.expr(w, arg, want))
+    const at = if via != null && i < via.kids.length - 1 { via.kids[i] } else { -1 }
+    vs.push(w.run.expr(w, arg, at))
     w.argument = around
     marks.push(w.b.at.length)
   }
-  if via != null { return callThrough(w, g, f.ty, n.callArgs, vs, marks, node) }
+  if via != null {
+    const v = callThrough(w, g, f.ty, n.callArgs, vs, marks, node)
+    bump(w, "()")
+    return v
+  }
   const b = f.read
   g.read = b
   return callOneOf(w, g, all, n.callArgs, vs, node)
@@ -241,14 +245,16 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
   // A field is called before any function that takes `x` (E11.6).
   const rec = recordNode(w, x.ty)
   if rec != null && rec.names.includes(name) {
-    return callValueOf(w, n, readField(w, x, name, n.callFn), node)
+    return callValueOf(w, n, readField(w, x, name, n.callFn), node, want)
   }
   const number = isNum(shapeOf(w.ts, x.ty))
   for a in all {
     if a.means == "machine" && number {
       return numberOp(w, a.name, n, x, m.memObj, node)
     }
-    if takesSelf(w, a, x) { return callTo(w, a, n, x, m.memObj, node, null) }
+    if takesSelf(w, a, x) {
+      return callTo(w, a, n, x, m.memObj, node, null, want)
+    }
   }
   // `boundBy` lets through only a method that this module has too.
   if asksFor(w, name) {
@@ -256,7 +262,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
   }
   for near in byTypeName(w, x.ty, name) {
     if takesSelf(w, near, x) {
-      return callTo(w, near, n, x, m.memObj, node, null)
+      return callTo(w, near, n, x, m.memObj, node, null, want)
     }
   }
   if rootOf(w.ts, x.ty) == STR && hasMethod(name) {
@@ -275,7 +281,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
   const home = homeOf(w, x.ty)
   for std in if home == "" { [] } else { publicsOf(w, home, name) } {
     if takesSelf(w, std, x) {
-      return callTo(w, std, n, x, m.memObj, node, null)
+      return callTo(w, std, n, x, m.memObj, node, null, want)
     }
     if std.means == "function" && std.sig == null {
       return unbuilt(w, node, "this function of std")
@@ -297,7 +303,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
 }
 
 // The type that a record written out as the receiver is built at: that of the `self` that takes it, or -1.
-function selfFor(w: Walk, all: Answer[], node: i32): i32 {
+export function selfFor(w: Walk, all: Answer[], node: i32): i32 {
   if !(nodeAt(node) is ObjLit) { return -1 }
   for a in all {
     const s = a.sig
@@ -313,7 +319,7 @@ function selfFor(w: Walk, all: Answer[], node: i32): i32 {
 }
 
 // Whether a method call on `x` calls function `a`.
-function takesSelf(w: Walk, a: Answer, x: Value): boolean {
+export function takesSelf(w: Walk, a: Answer, x: Value): boolean {
   const s = a.sig
   // A parameter that has no type yet takes the method's.
   return s != null && s.self && (isUnsaid(w.ts, x.ty) || admits(w, s, x.ty))
@@ -400,8 +406,9 @@ function spelled(n: Call): string {
   return if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
 }
 
-// The call of function `a` that `n` writes, `first` its receiver at `firstAt` where it has one.
-function callTo(
+// The call of function `a` that `n` writes, `first` its receiver at `firstAt` where it has one, for a
+// place of type `want`, or -1.
+export function callTo(
   w: Walk,
   a: Answer,
   n: Call,
@@ -409,6 +416,23 @@ function callTo(
   firstAt: i32,
   node: i32,
   from: Value | null,
+  want: i32,
+): Value {
+  const v = ran(w, a, n, first, firstAt, node, from, want)
+  // A function may write any field and any variable that functions share.
+  bump(w, "()")
+  return v
+}
+
+function ran(
+  w: Walk,
+  a: Answer,
+  n: Call,
+  first: Value | null,
+  firstAt: i32,
+  node: i32,
+  from: Value | null,
+  want: i32,
 ): Value {
   const told = heard(w)
   if told != null { told.means[n.callFn] = nameTokOf(a.node, a.name) }
@@ -488,8 +512,8 @@ function callTo(
     marks[p] = w.b.at.length
   }
   if s.rest {
-    const want = if hasHole(w.ts, s, s.params[single]) { -1 } else { s.params[single] }
-    const all = restOf(w, n.callArgs.slice(own.length), want, node)
+    const each = if hasHole(w.ts, s, s.params[single]) { -1 } else { s.params[single] }
+    const all = restOf(w, n.callArgs.slice(own.length), each, node)
     if all == null { return noValue() }
     nodes[single] = node
     vs[single] = all
@@ -501,7 +525,7 @@ function callTo(
       fault(w, node, wanted)
       return noValue()
     }
-    const v = defaultOf(w, a, p, node)
+    const v = if paramDefaultIsCallsite(d) { callSite(w, s.params[p], node, n.callFn) } else { defaultOf(w, a, p, node) }
     if v == null { return noValue() }
     nodes[p] = node
     vs[p] = v
@@ -510,7 +534,7 @@ function callTo(
   if moved {
     for _m, p in marks { marks[p] = w.b.at.length }
   }
-  return run(w, a, s, types_, { nodes, vs, marks }, node, n.callFn, from)
+  return run(w, a, s, types_, { nodes, vs, marks }, node, n.callFn, from, want)
 }
 
 // Calls function value `f`, in a variable, with `vs`, each out of the node in `nodes`.
@@ -523,7 +547,7 @@ export function callValue(
 ): Value {
   const via = funcAt(w.ts, f.ty)
   if via != null {
-    return callThrough(
+    const v = callThrough(
       w,
       f,
       f.ty,
@@ -532,6 +556,8 @@ export function callValue(
       vs.map((_v) => w.b.at.length),
       node,
     )
+    bump(w, "()")
+    return v
   }
   const all = functionsIn(w.ts, f.ty)
   if all.length > 1 { return callOneOf(w, f, all, nodes, vs, node) }
@@ -542,7 +568,9 @@ export function callValue(
     return unbuilt(w, node, "a function here with other parameters")
   }
   const marks = vs.map((_v) => w.b.at.length)
-  return run(w, a, s, [], { nodes, vs, marks }, node, -1, f)
+  const v = run(w, a, s, [], { nodes, vs, marks }, node, -1, f, -1)
+  bump(w, "()")
+  return v
 }
 
 // The arguments of a call by parameter: the node of each, its value, and where in the open body its code ends.
@@ -558,6 +586,7 @@ function run(
   node: i32,
   callee: i32,
   from: Value | null,
+  want: i32,
 ): Value {
   const nodes = g.nodes.slice(0, g.nodes.length)
   const vs = g.vs.slice(0, g.vs.length)
@@ -603,7 +632,7 @@ function run(
   const bare = s.params.map((_p) => false)
   if h != null {
     const parts = s.params.map((p) => hasPart(w.ts, p, h.types))
-    const bound = boundBy(w, a, h, s.params, vs, node)
+    const bound = boundBy(w, a, h, s, vs, node, want)
     if bound == null { return noValue() }
     const at = signatureAt(w, a, bound, node)
     if at == null { return noValue() }

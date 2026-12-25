@@ -144,8 +144,8 @@ import { PartOp, Way, partFunction } from "./parts"
 import { ownOf } from "./fits"
 import { addReads } from "./map_steps"
 import { CodeEntry, noteStretches, stretchesOf } from "./places"
-import { heldAt, listOf } from "./types"
-import { Callee, Code, Global, NO_END, TRAP_END } from "./code"
+import { heldAt, listOf, slotType } from "./types"
+import { ALIKE, Callee, Code, Global, NO_END, TRAP_END } from "./code"
 import { constAt } from "./consts"
 import { INTO_TEXT } from "./std_calls"
 import { helpNumFailFn } from "../gen_state"
@@ -660,6 +660,14 @@ function isFact(key: string): boolean {
     || key == FACTS.shared
     || key == FACTS.window
     || key == FACTS.windowBytes
+    || startsWith(key, ALIKE)
+}
+
+// The value of `g`, or null for one that is no fact.
+function factOf(p: Build, g: Global): i64 | null {
+  if !startsWith(g.key, ALIKE) { return p.facts[g.key] }
+  const new_ = listOf(p.ts, partType(p, slotType(p.ts, g.ty)), false)
+  return if repOf(p, g.ty) == repOf(p, new_) { 1 } else { 0 }
 }
 
 function factsOf(m: MemFacts): {[string]: i64} {
@@ -1196,7 +1204,7 @@ function needsOf(
   for r, _k in p.kin { storage.push({ usType: "", usRep: r }) }
   let said = digest
   for g in globals {
-    const v = p.facts[g.key]
+    const v = factOf(p, g)
     if v != null { said = said + ";" + g.key + "=" + intText(v as% i32) }
   }
   return {
@@ -1257,7 +1265,7 @@ function irOf(p: Build, i: Instance): IrFn {
   p.known = Map()
   for n in c.stmts {
     const r = if n is SLet { n.lRhs } else { null }
-    const v = if r is RGlobalGet { p.facts[c.globals[r.ggSym].key] } else { null }
+    const v = if r is RGlobalGet { factOf(p, c.globals[r.ggSym]) } else { null }
     if n is SLet && v != null {
       p.known[n.lDst] = oiOf(repOf(p, c.vars[n.lDst].ty), v)
     }
@@ -1647,6 +1655,20 @@ function copied(ids: i32[]): i32[] { return ids.slice(0, ids.length) }
 
 // Operation `r` over the file's reps and function numbers, in a record of its own.
 function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
+  if r is RMemOp {
+    return { moArgs: r.moArgs.map((o) => opndOf(p, o)), moArm: r.moArm }
+  }
+  if r is RAtomic {
+    return {
+      amArgs: r.amArgs.map((o) => opndOf(p, o)),
+      amOp: r.amOp,
+      amAlign: r.amAlign,
+      amPrims: r.amPrims,
+      amResPrim: r.amResPrim,
+      amSlot: r.amSlot,
+      amOff: r.amOff,
+    }
+  }
   const call = match r {
     RGetField => partCall(p, f, c, "read", r.gfV, r.gfIx, [])
     RListGet => partCall(p, f, c, "at", r.lgV, 0, [r.lgIx])

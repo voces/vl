@@ -18,6 +18,7 @@ import {
   openBody,
   stepOn,
   stmt,
+  storedAsNew,
 } from "./code"
 import { ownOf } from "./fits"
 import {
@@ -41,7 +42,7 @@ import {
 } from "./lists"
 import { Made, eitherMade, eitherType } from "./made"
 import { isOpen, openAt } from "./opens"
-import { same, shapeOf } from "./shapes"
+import { same, shapeOf, typeKey } from "./shapes"
 import {
   BOOL,
   F32,
@@ -331,8 +332,9 @@ export function builtOf(
       meets(w, v.ty, slot, "view", p.nodes[k])
     } else {
       const one = v.made
+      shared = shared || mayBeLike(w, l.ty, slot)
       lists.push(
-        copied(w, l, ty, (e) => {
+        likeNew(w, l, ty, (e) => {
           e.made = one
           return give(e, p.nodes[k])
         }),
@@ -348,6 +350,36 @@ function kept(w: Walk, ty: i32, o: Opnd): Opnd {
   const v = local(w.b, ty)
   assign(w.b, v, o)
   return ovOf(v)
+}
+
+// Whether a list of type `t` came out of a slot written as lists of `slot` are. Lists of narrower records
+// may be there too, stored another way.
+function mayBeLike(w: Walk, t: i32, slot: i32): boolean {
+  return isHeld(w, t)
+    && !isOpen(w.opens, slot)
+    && same(w.ts, slotOf(w, ownOf(w.ts, t)), slot)
+}
+
+// A list of type `ty` with what `give` makes of each element of `list`, which is in a variable: `list`
+// itself where the program stores it as a new one is, else a copy.
+export function likeNew(
+  w: Walk,
+  list: Value,
+  ty: i32,
+  give: (e: Value) => Opnd,
+): Opnd {
+  if !mayBeLike(w, list.ty, slotOf(w, ty)) { return copied(w, list, ty, give) }
+  const own = ownOf(w.ts, list.ty)
+  const alike = storedAsNew(w.b, typeKey(w.ts, own), own)
+  const out = local(w.b, ty)
+  const outer = openBody(w.b)
+  assign(w.b, out, list.op)
+  const itself = closeBody(w.b, outer)
+  w.b.at = []
+  assign(w.b, out, copied(w, list, ty, give))
+  const copy = closeBody(w.b, outer)
+  stmt(w.b, sIf(alike, itself, copy, -1, true))
+  return ovOf(out)
 }
 
 // A new list of type `ty` of what `give` makes of each element of `list`, which is in a variable.

@@ -20,6 +20,7 @@ import {
   tsToName,
 } from "../ast"
 import { every, mapIndexed, some } from "std:array"
+import { constAt } from "./consts"
 import { ovOf } from "../ir"
 import { deliver } from "./deliver"
 import { kindOf, knownAs } from "./fits"
@@ -28,7 +29,7 @@ import { listNode, madeElement, readOf } from "./lists"
 import { isOpen, openAt } from "./opens"
 import { meaningsIn } from "./overloads"
 import { Answer, Holes, Instance, Signature, asideOf } from "./record"
-import { membersOf, same, showType, structure } from "./shapes"
+import { baseOf, membersOf, same, showType, structure } from "./shapes"
 import { NEVER, Types, UNKNOWN, VOID, intText, typeAt } from "./table"
 import {
   answerOf,
@@ -139,23 +140,34 @@ export function boundBy(
   w: Walk,
   a: Answer,
   h: Holes,
-  params: i32[],
+  s: Signature,
   vs: Value[],
   node: i32,
+  want: i32,
 ): i32[] | null {
   const met: Met[][] = h.types.map((hole) => {
     const found: Met[] = []
-    for p, i in params {
+    for p, i in s.params {
       if p >= 0 {
         addMet(w, p, { v: vs[i], made: vs[i].made?.ty ?? -1 }, hole, found)
       }
     }
     return found
   })
-  let out = met.map((found) => typeOf(w, found))
+  // Numbers written out leave the type to the place of a result that is one of them (T9.6).
+  const bound = (found: Met[], k: i32) => {
+    const free = s.result == h.types[k]
+      && isNum(want)
+      && found.length > 0
+      && found.every(
+      (m) => m.v.tree != null && constAt(m.v.tree, want).amiss == "none",
+    )
+    return if free { want } else { typeOf(w, found) }
+  }
+  let out = met.mapIndexed(bound)
   // What a function gives rests on what it takes, and so on the types that the other arguments bind.
   const funcs: i32[] = []
-  for p, i in params {
+  for p, i in s.params {
     if p >= 0 && kindOf(w.ts, p).form == "func" && hasPart(w.ts, p, h.types) {
       funcs.push(i)
     }
@@ -176,7 +188,7 @@ export function boundBy(
       if out[k] < 0 { left.push(hole) }
     }
     for i in funcs {
-      const n = kindOf(w.ts, params[i])
+      const n = kindOf(w.ts, s.params[i])
       const last = n.kids.length - 1
       if n.kids.slice(0, last).some((k) => hasPart(w.ts, k, left)) { continue }
       for m in membersOf(w.ts, vs[i].ty) {
@@ -189,7 +201,7 @@ export function boundBy(
     }
     const before = out
     out = now.mapIndexed((found, k) => {
-      const t = typeOf(w, found)
+      const t = bound(found, k)
       return if t >= 0 { t } else { before[k] }
     })
     if out.mapIndexed((t, k) => t == before[k]).every((d) => d) { break }
@@ -214,6 +226,23 @@ function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
     return
   }
   if !hasPart(w.ts, p, [hole]) { return }
+  // One that the body of the named type has nowhere is told by the name of the argument's type.
+  const to = typeAt(w.ts, knownAs(w.ts, p))
+  const from = typeAt(w.ts, knownAs(w.ts, v.ty))
+  if (to.form == "alias" || to.form == "new")
+    && to.form == from.form
+    && to.name == from.name {
+    const body = structure(
+      w.ts,
+      if to.form == "new" { baseOf(w.ts, p) } else { p },
+    )
+    if to.form == "new" || !hasPart(w.ts, body, [hole]) {
+      for k, i in to.kids {
+        addMet(w, k, { v: plain(from.kids[i], ovOf(-1)), made: -1 }, hole, met)
+      }
+      return
+    }
+  }
   const ms = membersOf(w.ts, p)
   if ms.length > 1 {
     // A member without the type parameter takes the values that it can.

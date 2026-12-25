@@ -1,0 +1,311 @@
+// What a program declares for a type beside its methods: operators (`compiler/core/operators.vl`),
+// getters (`getters.vl`, `contract.vl`) and `flat` layouts (`flat.vl`), and `__callsite__` defaults.
+
+import { expect, it } from "std:test"
+import { compileCore } from "../../../../compiler/core/program"
+import { Run } from "../../../../compiler/core/values"
+import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
+
+// What is wrong with each program that `texts` are in turn, each build taken from the one before and
+// seen to equal a build from nothing.
+function turns(all: Text[][]): string[] {
+  forgetTexts()
+  const out: string[] = []
+  let before: Run | null = null
+  for texts in all {
+    const s = sourcesOf(texts)
+    const taken = compileCore(s, before, true)
+    const fresh = compileCore(s, null, false)
+    const said = taken.wrong.map((w) => w.text).join("; ")
+    expect(said).toEqual(fresh.wrong.map((w) => w.text).join("; "))
+    expect(taken.bytes).toEqual(fresh.bytes)
+    out.push(said)
+    before = taken.run
+  }
+  return out
+}
+
+function wrong(src: string): string {
+  return turns([[{ key: "m", src, uses: [] }]])[0]
+}
+
+// Module "a" at each of `as`, with `b`, which imports `names` of it.
+function edits(as: string[], b: string, names: string[]): string[] {
+  return turns(
+    as.map(
+      (src): Text[] => [
+        { key: "a", src, uses: [] },
+        { key: "b", src: b, uses: names.map((n) => use(n, "a")) },
+      ],
+    ),
+  )
+}
+
+const V = "type V = new { x: i32 }\nconst v: V = { x: 1 }\n"
+
+it("calls the operator that the left operand's type has", () => {
+  expect(
+    wrong(
+      V
+        + "function \"+\"(self: V, o: i32): string { return \"s\" }\nconst n: i32 = v + 1",
+    ),
+  ).toEqual(
+    "`n`: expected i32, got string",
+  )
+  expect(wrong(V + "print((v + v).x)")).toEqual(
+    "operator '+' is not defined for V and V",
+  )
+})
+
+it("refuses an operator that no use can reach", () => {
+  const plus = (self: string) => wrong("function \"+\"(self: " + self + ", o: i32): i32 { return 1 }")
+  expect(plus("i32")).toEqual(
+    "operator \"+\" for i32 can never dispatch: `+` on i32 is the language's own, never a user operator's",
+  )
+  expect(plus("string[]")).toEqual(
+    "operator \"+\" for string[] can never dispatch: `+` on string[] is the language's own, never a user operator's",
+  )
+  expect(
+    wrong(
+      "function \"+\"<T>(self: T, o: T): i32 { return 1 }\nconst n = 1\nprint(n + n)",
+    ),
+  ).toEqual(
+    "operator `+` never dispatches: `self` is a type parameter, so whether it fires is decided at each use, and every `+` here is the language's own. Annotate `self` with the object type the operator is for, or remove the declaration",
+  )
+  expect(wrong("function \"+\"<T>(self: T, o: T): i32 { return 1 }")).toEqual(
+    "",
+  )
+})
+
+it("asks for the parameters of an index operator", () => {
+  expect(wrong(V + "function \"[]=\"(self: V, i: i32) {}")).toEqual(
+    "operator \"[]=\" for V takes 3 parameters (self, index, value), got 2",
+  )
+  expect(wrong(V + "function \"[]=\"(self: V, i: i32, x: i32) {}\nv[0] = 1")).toEqual(
+    "operator \"[]=\" for V needs a matching \"[]\" operator: an index that cannot be read cannot be written either",
+  )
+})
+
+it("finds an operator beside its type, as an edit leaves it", () => {
+  const type_ = "export type V = new { x: i32 }\nexport function v(): V { return { x: 1 } }"
+  const plus = "function \"+\"(self: V, o: V): i32 { return self.x + o.x }"
+  expect(
+    edits(
+      [
+        type_ + "\nexport " + plus,
+        type_ + "\n" + plus,
+        type_ + "\nexport " + plus.split("i32").join("i64"),
+        type_,
+      ],
+      "const n: i32 = v() + v()\nprint(n)",
+      ["v"],
+    ),
+  ).toEqual(
+    [
+      "",
+      "operator '+' is not defined for V and V",
+      "`n`: expected i32, got i64 — the conversion is lossy and must be made explicit with `as` (write `x as! i32` to trap when it does not fit, `x as? i32` for an `i32 | null`, or `x as% i32` to keep its low bits)",
+      "operator '+' is not defined for V and V",
+    ],
+  )
+})
+
+it("reads a getter where its module shows it", () => {
+  const type_ = "export type V = new { n: i32 }\nexport function v(): V { return { n: 1 } }\n"
+  expect(
+    edits(
+      [
+        type_ + "export get x(self: V): i32 { return self.n }",
+        type_ + "get x(self: V): i32 { return self.n }",
+        type_ + "export get x(self: V): string { return \"s\" }",
+      ],
+      "const n: i32 = v().x\nprint(n)",
+      ["v"],
+    ),
+  ).toEqual(
+    ["", "no field 'x' on V", "`n`: expected i32, got string"],
+  )
+})
+
+it("judges a getter again when what it calls changes", () => {
+  const f = (body: string) => "export function f(n: i32): i32 { " + body + " }"
+  const says = edits(
+    [
+      f("return n"),
+      f("print(n); return n".split("; ").join("\n")),
+      f("return n + 1"),
+    ],
+    V + "get y(self: V): i32 { return f(self.x) }\nprint(v.y)",
+    ["f"],
+  )
+  expect(says[0]).toEqual("")
+  expect(says[1]).toEqual(
+    "the getter `y` on V calls `f`, which calls the host function `print`, and a getter must not have side effects — make it a method: `function y(self: V): i32`, called as `.y()`",
+  )
+  expect(says[2]).toEqual("")
+})
+
+it(
+  "lets a getter load an atomic, and compare a string with a literal only by `==`",
+  () => {
+    const y = (type_: string, body: string) => wrong(V + "get y(self: V): " + type_ + " { return " + body + " }\nprint(v.y)")
+    expect(y("i32", "__atomic_load_i32__(self.x)")).toEqual("")
+    expect(y("i32", "__atomic_rmw_add_i32__(self.x, 1)").length > 0).toEqual(
+      true,
+    )
+    const text = "const s = \"a\"\n"
+    expect(wrong(text + V + "get y(self: V): boolean { return s == \"zz\" }")).toEqual(
+      "",
+    )
+    expect(
+      wrong(text + V + "get y(self: V): boolean { return s < \"zz\" }").startsWith(
+        "the getter `y` on V compares",
+      ),
+    ).toEqual(
+      true,
+    )
+  },
+)
+
+it("counts the steps of a getter", () => {
+  const range = (to: i32) => wrong(
+    V
+      + "get y(self: V): i32 {\nlet s = 0\nfor i in 0 until \{to} { s = s + i }\nreturn s\n}",
+  )
+  expect(range(16)).toEqual("")
+  expect(range(17)).toEqual(
+    "the getter `y` on V costs 17 steps, and a getter must cost at most 16 steps — make it a method: `function y(self: V): i32`, called as `.y()`",
+  )
+})
+
+it("refuses a getter that is no property of a type of its module", () => {
+  expect(wrong("type P = { a: i32 }\nget y(self: P): i32 { return 1 }")).toEqual(
+    "the getter `y` on P needs a nominal receiver: `P` is a structural type, and a getter never becomes part of one — declare the receiver with `type N = new …`",
+  )
+  expect(wrong(V + "get x(self: V): i32 { return 1 }")).toEqual(
+    "the getter `x` on V can never be read: `V` already has a member `x`, which wins",
+  )
+  expect(
+    edits(
+      ["export type V = new { n: i32 }"],
+      "get y(self: V): i32 { return 1 }",
+      ["V"],
+    )[0],
+  ).toEqual(
+    "the getter `y` on V must be declared in the module that declares `V` — a getter belongs to its receiver type",
+  )
+})
+
+it("folds the layout of a flat type as an edit leaves it", () => {
+  const reads = "const at: i32 = R.b\nconst all: i32 = R.size\nprint(at + all)"
+  expect(
+    edits(
+      [
+        "export flat type R = { a: i32, b: i32 }",
+        "export flat type R = { a: i64, b: i32 }",
+        "export flat type R = { a: i64, c: i32 }",
+        "export flat type R = { a: i64, b: string }",
+      ],
+      reads,
+      ["R"],
+    ).map(
+      (s) => if s == "" { "right" } else { "wrong" },
+    ),
+  ).toEqual(
+    ["right", "right", "wrong", "wrong"],
+  )
+})
+
+it("takes `__callsite__` only as a parameter's default", () => {
+  expect(wrong("print(__callsite__)").length > 0).toEqual(true)
+  expect(
+    wrong(
+      "function f(at: { file: string, line: i32, col: i32 } = __callsite__): i32 { return at.line }\nprint(f())",
+    ),
+  ).toEqual(
+    "",
+  )
+})
+
+it("reads a getter only through a parameter whose type is written", () => {
+  const f = (read: string) => wrong(
+    V
+      + "get y(self: V): i32 { return self.x }\nconst o: V | null = if v.x > 1 { v } else { null }\nfunction f(a) { "
+      + read
+      + " }\nprint(f(o))",
+  )
+  const says = "`y` on V is a getter, which a parameter without a written type has no reads of; annotate the parameter as `V`"
+  expect(f("return a!.y")).toEqual(says)
+  expect(f("return if a != null { a.y } else { 0 }")).toEqual(says)
+  expect(
+    wrong(
+      V
+        + "get y(self: V): i32 { return self.x }\nfunction f(a: V | null) { return a?.y ?? 0 }\nprint(f(v) + f(null))",
+    ),
+  ).toEqual(
+    "",
+  )
+})
+
+it("shows nothing of what a getter gives by a test against null", () => {
+  const types = "type Q = { n: i32 | null }\ntype P = new { a: Q, b: Q | null }\nget v(self: P): Q { return self.a }\nget o(self: P): Q | null { return self.b }\n"
+  expect(
+    wrong(
+      types
+        + "function f(p: P, q: Q): i32 {\n  if p.v.n != null {\n    p.a = q\n    return p.v.n\n  }\n  return 0\n}\nconst q: Q = { n: null }\nconst p: P = { a: { n: 1 }, b: null }\nprint(f(p, q))",
+    )
+      == "",
+  ).toEqual(
+    false,
+  )
+  expect(
+    wrong(
+      types
+        + "function f(p: P): i32 | null {\n  if p.o != null {\n    p.b = null\n    return p.o.n\n  }\n  return 0\n}\nconst p: P = { a: { n: 1 }, b: { n: 1 } }\nprint(f(p))",
+    )
+      == "",
+  ).toEqual(
+    false,
+  )
+})
+
+it(
+  "ends what a test against null showed at an operator, also in a loop",
+  () => {
+    const types = "type V = new { v: i32 | null }\nfunction \"+\"(self: V, o: V): i32 {\n  o.v = null\n  return 1\n}\nconst a: V = { v: 1 }\nconst b: V = { v: 2 }\n"
+    expect(
+      wrong(
+        types
+          + "function f(x: V, y: V): i32 {\n  if y.v != null {\n    const n = x + y\n    return n + y.v\n  }\n  return 0\n}\nprint(f(a, b))",
+      ),
+    ).toEqual(
+      "operator '+' is not defined for i32 and i32 | null",
+    )
+    expect(
+      wrong(
+        types
+          + "function f(x: V, y: V): i32 {\n  let n = 0\n  if y.v != null {\n    for i in 0 until 2 {\n      n = n + y.v\n      n = n + (x + y)\n    }\n  }\n  return n\n}\nprint(f(a, b))",
+      ),
+    ).toEqual(
+      "not built yet: a declared operator in a loop below a test against null",
+    )
+  },
+)
+
+it("ends what a test against null showed at a call of a value", () => {
+  const types = "type O = { v: i32 | null }\nconst o: O = { v: 1 }\n"
+  for call in ["const g = () => k(1)\n    g()", "[1].map(k)", "h(1)"] {
+    expect(
+      wrong(
+        types
+          + "function clear(n: i32): i32 {\n  o.v = null\n  return n\n}\nfunction f(k: (n: i32) => i32, h): i32 {\n  if o.v != null {\n    "
+          + call
+          + "\n    return o.v\n  }\n  return 0\n}\nprint(f(clear, (n) => clear(n)))",
+      ).includes(
+        "expected i32, got i32 | null",
+      ),
+    ).toEqual(
+      true,
+    )
+  }
+})

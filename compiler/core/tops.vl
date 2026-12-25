@@ -5,11 +5,13 @@ import { deliver } from "./deliver"
 import {
   BinExpr,
   BoolLit,
+  CALLSITE_NAME,
   CharLit,
   FuncDecl,
   Ident,
   LetDecl,
   Member,
+  NullLit,
   NumLit,
   Param,
   Paren,
@@ -19,9 +21,9 @@ import {
   Unary,
   annTsOf,
   exprBodyOf,
-  getDeclPropOf,
   nodeAt,
   nodeChildren,
+  paramDefaultIsCallsite,
   tsKidAt,
   tsKidN,
   tsKindAt,
@@ -67,8 +69,8 @@ import {
   typeOfPart,
   typeOfResult,
 } from "./annotations"
-import { fieldOf } from "./joins"
-import { baseOf, shapeOf, structure } from "./shapes"
+import { fieldOf, split } from "./joins"
+import { baseOf, shapeOf, structure, unnamed } from "./shapes"
 import { newtypeOf } from "./types"
 import {
   Binding,
@@ -83,6 +85,7 @@ import {
   heard,
   isNum,
   lambdaAt,
+  mayBeNull,
   newWalk,
   noValue,
   plain,
@@ -275,7 +278,21 @@ export function constantCell(w: Walk, m: Module, node: i32): Answer | null {
 
 export function knownDefault(w: Walk, a: Answer, p: i32): Known | null {
   const s = a.sig
-  return if s == null { null } else { knownIn(newWalk(w.run, asideOf(a.home)), s.defaults[p], s.params[p]) }
+  return if s == null { null } else { defaultIn(newWalk(w.run, asideOf(a.home)), s.defaults[p], s.params[p]) }
+}
+
+// The value of default `node` of a parameter of type `ty`. One that may be null is null, or a value of
+// what it is otherwise.
+function defaultIn(own: Walk, node: i32, ty: i32): Known | null {
+  const none = nodeAt(node) is NullLit
+  const to = if ty < 0 || !mayBeNull(own.ts, ty) { ty } else if none { NULL } else { split(own.ts, ty, NULL).no }
+  const k = knownIn(own, node, to)
+  if k != null || own.faults.length > 0 { return k }
+  // A constant of a narrower number type is converted by each call.
+  const held = knownIn(newWalk(own.run, asideOf(own.m)), node, -1)
+  return if held != null
+    && held.tree == null
+    && deliver(own.ts, held.ty, to, false).how != "refused" { held } else { null }
 }
 
 export function valueOf(k: Known): Value {
@@ -303,6 +320,10 @@ export function topConst(w: Walk, name: string, node: i32): Value {
     if k.tree == null { event(w, "read", keyOf(a), node) }
     return valueOf(k)
   }
+  if name == CALLSITE_NAME {
+    fault(w, node, { q: "callsite" })
+    return noValue()
+  }
   if a.means == "absent" { return unbuilt(w, node, "the name '" + name + "'") }
   if k == null && a.means != "variable" {
     unbuilt(w, node, "a function value")
@@ -313,6 +334,20 @@ export function topConst(w: Walk, name: string, node: i32): Value {
     return readOf(w, cellBinding(w, a, a.cell), node)
   }
   return noValue()
+}
+
+// The variable of the module that `name` means to walk `w`, or null where it means none to read.
+export function sharedNamed(w: Walk, name: string): Binding | null {
+  const a = answerOf(w, w.m, name)
+  const cell = a.cell
+  return if cell == null || isAbove(w, a) { null } else { cellBinding(w, a, cell) }
+}
+
+// Whether `name` means the `print` of the language to walk `w`: no declaration takes the name.
+export function isPrint(w: Walk, name: string): boolean {
+  return name == "print"
+    && bindingOf(w, name) == null
+    && answerOf(w, w.m, name).means == "absent"
 }
 
 // Whether `w` is the walk of a start that has not declared its own variable `a`.
@@ -343,7 +378,6 @@ export function cellBinding(w: Walk, a: Answer, cell: Instance): Binding {
   if cell.gives >= 0 {
     b.made = { at: [a.node], ty: cell.gives, list: null, held: [] }
   }
-  w.cells[a.name] = b
   return b
 }
 
@@ -352,15 +386,19 @@ export function typeAt(w: Walk, node: i32): i32 {
   return written(w, node, false)
 }
 
+// What the declaration of type `name` in the module of `w`, one without parameters, stands for, or -1.
+// What is wrong with it is reported at it.
+export function typeWritten(w: Walk, name: string): i32 {
+  const d = w.m.names.decls[name]
+  return if d == null || d.params.length > 0 { -1 } else { typeOfDecl(w.ts, d, [], scopeOf(w, [])) }
+}
+
 // The type named `name` where `w` is, or -1 where it has none that is built.
 export function typeNamed(w: Walk, name: string): i32 {
   const own = w.i.types[name]
   if own != null { return own }
-  const d = w.m.names.decls[name]
-  if d == null || d.params.length > 0 { return -1 }
-  // What is wrong with a declaration is reported at it.
-  const t = typeOfDecl(w.ts, d, [], scopeOf(w, []))
-  return if t == UNKNOWN || !isBuilt(w.ts, shapeOf(w.ts, t), []) { -1 } else { t }
+  const t = typeWritten(w, name)
+  return if t < 0 || t == UNKNOWN || !isBuilt(w.ts, shapeOf(w.ts, t), []) { -1 } else { t }
 }
 
 // The type of spelling node `at`, a part of the bound of function `decl`, or `NEVER` after a fault.
@@ -425,15 +463,12 @@ function written(w: Walk, node: i32, result: boolean): i32 {
     fault(w, node, { q: "unbuilt", name: "a value of this type" })
     return NEVER
   }
-  return t
+  // A type parameter keeps its name, for the editor.
+  return if w.i.types.values().includes(t) { t } else { unnamed(w.ts, t) }
 }
 
 // The types that the function declared at `at` is written with, or null for one that is not built.
 export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
-  if getDeclPropOf(d.fnName) != "" {
-    fault(w, at, { q: "unbuilt", name: "a getter" })
-    return null
-  }
   const params: i32[] = []
   const names: string[] = []
   const defaults: i32[] = []
@@ -449,14 +484,18 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
       }
     } else if ty < 0 {
       fault(w, p, { q: "default type" })
+    } else if paramDefaultIsCallsite(q.parDefault) {
+      if !isPlace(w.ts, ty) {
+        fault(w, q.parDefault, { q: "callsite type", on: ty, name: q.parName })
+      }
     } else if spells(annTsOf(q.parType), d.fnTyParams) {
       fault(w, p, { q: "generic default", name: d.fnName, param: q.parName })
     } else {
       const own = newWalk(w.run, asideOf(w.m))
       if ty != NEVER
         && constantCell(w, w.m, q.parDefault) == null
-        && (!isPlain(q.parDefault)
-          || knownIn(own, q.parDefault, ty) == null && own.faults.length == 0) {
+        && (!isPlain(q.parDefault) && !(nodeAt(q.parDefault) is NullLit)
+          || defaultIn(own, q.parDefault, ty) == null && own.faults.length == 0) {
         fault(w, q.parDefault, { q: "default value" })
       }
       w.faults.push(...own.faults)
@@ -475,6 +514,18 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
     self: names.length > 0 && names[0] == "self",
     holes: if d.fnTyParams.length == 0 { null } else { { names: d.fnTyParams, types: d.fnTyParams.map((n) => w.i.types[n] ?? NEVER) } },
   }
+}
+
+// Whether `t` is the type of `__callsite__`: `{ file: string, line: i32, col: i32 }`.
+export function isPlace(ts: Types, t: i32): boolean {
+  const n = typeNode(ts, structure(ts, t))
+  return n.form == "record"
+    && n.names.length == 3
+    && ["file", "line", "col"].every((f) => {
+    const k = n.names.indexOf(f)
+    return k >= 0
+      && shapeOf(ts, n.kids[k]) == (if f == "file" { STR } else { I32 })
+  })
 }
 
 // Whether the walk can hold a value of shape `t`, a part of each of `open`.

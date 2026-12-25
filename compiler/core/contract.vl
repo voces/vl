@@ -1,0 +1,506 @@
+// What a getter's body may do (E11.5): a read of `v.x` costs about what a field's does. The body and
+// every function that it calls are judged by the code that the walk wrote for them, at the types of
+// each instance.
+
+import {
+  ArrayLit,
+  BinExpr,
+  Call,
+  ForRange,
+  FuncDecl,
+  Ident,
+  LetDecl,
+  ObjLit,
+  WhileStmt,
+  getDeclPropOf,
+  nodeAt,
+  opDeclLabelBin,
+} from "../ast"
+import {
+  OImm,
+  OStr,
+  OVar,
+  Opnd,
+  RAtomic,
+  RCall,
+  RCopy,
+  RDeliver,
+  RGetField,
+  RGlobalGet,
+  RIdentityEq,
+  RListGet,
+  RListJoin,
+  RListLen,
+  RListNew,
+  RListPush,
+  RListPushMany,
+  RListSlice,
+  RMakeList,
+  RMakeRec,
+  RMapEntryRead,
+  RMapHelperOp,
+  RMapNew,
+  RMapOp,
+  RMapSet,
+  RMemAccess,
+  RNumCast,
+  RNumIntr,
+  RPrimOp,
+  RPrint,
+  RRel,
+  RSimd,
+  RStrOp,
+  RTest,
+  RValEq,
+  Rhs,
+  SAssign,
+  SBlock,
+  SEffect,
+  SGlobalSet,
+  SIf,
+  SLet,
+  SListSet,
+  SLoop,
+  SSetField,
+} from "../ir"
+import { faultAt } from "./asked"
+import { Code } from "./code"
+import { max, min } from "std:math"
+import { Instance, Module, isStd } from "./record"
+import { membersOf, shapeOf, showType } from "./shapes"
+import { F32, F64, UNKNOWN, intText, typeAt } from "./table"
+import { reachedFrom } from "./place"
+import { Run, isNum } from "./values"
+
+// The steps that a getter may cost, and where the count stops.
+const BUDGET = 16
+const MANY = 1000000000
+
+const NO_ALLOCATION = "a getter must not allocate"
+const NO_EFFECT = "a getter must not have side effects"
+const NO_STATE = "a getter must not read mutable state"
+const NO_RECURSION = "a getter must not recurse"
+const NO_LOOP = "a getter may loop only over a constant range"
+const FEW_CALLS = "a getter may call only other getters, the single-instruction numeric, load and SIMD intrinsics, and functions that write, allocate and print nothing within the step budget"
+
+// Something that no getter may do: what it is, after the name of the function that does it, the rule
+// that it breaks, and its syntax node.
+type Breach = { does: string, rule: string, node: i32 }
+
+// What one run of a function comes to: its steps, the getters among what it calls, and its breaches.
+type Sum = { steps: i32, reads: string[], breaches: Breach[] }
+
+type Judge = {
+  run: Run,
+  sums: Map<string, Sum>,
+  // The functions being summed up.
+  open: Map<string, boolean>,
+  // The variables of modules that are assigned, by the key of the cell.
+  lets: Map<string, string>,
+}
+
+// Notes for its module each thing wrong with a getter that is reached from `from`.
+export function judgeGetters(run: Run, modules: Module[], from: Instance[]) {
+  const getters = reachedFrom(run, from).filter(
+    (i) => propOf(i) != ""
+      && !isStd(i.home)
+      && i.faults.length == 0
+      && !i.params.includes(UNKNOWN),
+  )
+  if getters.length == 0 { return }
+  const j: Judge = { run, sums: Map(), open: Map(), lets: Map() }
+  for m in modules {
+    for c in m.cells {
+      const d = if c.decl < 0 { null } else { nodeAt(c.decl) }
+      if d is LetDecl && d.letKw == "let" { j.lets[c.key] = d.letName }
+    }
+  }
+  // One that a dear getter reads is dear on its account.
+  const read: Map<string, boolean> = Map()
+  for i in getters {
+    const s = sumOf(j, i)
+    if s.steps > BUDGET {
+      for k in s.reads { read[k] = true }
+    }
+  }
+  const told: Map<string, boolean> = Map()
+  for i in getters {
+    const s = sumOf(j, i)
+    const all = s.breaches.slice(0, s.breaches.length)
+    if returnsTo(run, i) {
+      all.push(
+        {
+          does: "reads itself through a chain of getters",
+          rule: NO_RECURSION,
+          node: i.decl,
+        },
+      )
+    } else if s.steps > BUDGET && !read.has(i.key) {
+      const costs = if s.steps >= MANY { "over " + intText(MANY) } else { intText(s.steps) }
+      all.push(
+        {
+          does: "costs " + costs + " steps",
+          rule: "a getter must cost at most " + intText(BUDGET) + " steps",
+          node: i.decl,
+        },
+      )
+    }
+    const prop = propOf(i)
+    const self = showType(run.ts, i.params[0])
+    for b in all {
+      const at = intText(b.node) + b.rule
+      if told.has(at) { continue }
+      told[at] = true
+      const name = "the getter `"
+        + prop
+        + "` on "
+        + self
+        + " "
+        + b.does
+        + ", and "
+        + b.rule
+        + " — make it a method: `function "
+        + prop
+        + "(self: "
+        + self
+        + "): "
+        + showType(run.ts, i.result)
+        + "`, called as `."
+        + prop
+        + "()`"
+      i.home.faults.push(faultAt(b.node, { q: "annotation", name }))
+    }
+  }
+}
+
+function propOf(i: Instance): string {
+  const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
+  return if d is FuncDecl { getDeclPropOf(d.fnName) } else { "" }
+}
+
+// Whether what `i` calls may call `i`.
+function returnsTo(run: Run, i: Instance): boolean {
+  const own: Instance[] = []
+  for c in i.calls {
+    const k = run.all.byKey[c.key]
+    if k != null { own.push(run.all.list[k]) }
+  }
+  return reachedFrom(run, own).some((x) => x.key == i.key)
+}
+
+function sumOf(j: Judge, i: Instance): Sum {
+  const had = j.sums[i.key]
+  if had != null { return had }
+  const s: Sum = { steps: 0, reads: [], breaches: [] }
+  if j.open.has(i.key) { return s }
+  j.open[i.key] = true
+  const c = i.code
+  for v in c.vars {
+    if isBoxed(j, v.ty) {
+      const t = "has a value of type `"
+        + showType(j.run.ts, v.ty)
+        + "`, which is allocated"
+      breach(s, t, NO_ALLOCATION, i.decl)
+      break
+    }
+  }
+  s.steps = stepsOf(j, s, c, c.body)
+  j.open.delete(i.key)
+  j.sums[i.key] = s
+  return s
+}
+
+// Whether a value of type `t` is kept in an object of its own: a number beside other things.
+function isBoxed(j: Judge, t: i32): boolean {
+  if t < 0 { return false }
+  const all = membersOf(j.run.ts, t)
+  return all.length > 1
+    && all.some(
+    (m) => isNum(shapeOf(j.run.ts, m)) && !typeAt(j.run.ts, m).form.endsWith("Lit"),
+  )
+}
+
+function breach(s: Sum, does: string, rule: string, node: i32) {
+  // A function that is called three times is one mistake.
+  const calls = does.startsWith("calls ")
+  const met = s.breaches.some(
+    (b) => b.rule == rule && (b.node == node || calls && b.does == does),
+  )
+  if met { return }
+  s.breaches.push({ does, rule, node })
+}
+
+function plus(a: i32, b: i32): i32 { return min(a + b, MANY) }
+
+function times(a: i32, b: i32): i32 {
+  return if a > 0 && b > MANY / a { MANY } else { a * b }
+}
+
+// The steps of one run of statements `body` of `c`: an `if` counts as the dearer of its ways.
+function stepsOf(j: Judge, s: Sum, c: Code, body: i32[]): i32 {
+  let all = 0
+  for id, k in body {
+    const n = c.stmts[id]
+    const node = c.ats[id]
+    if n is SIf {
+      const a = stepsOf(j, s, c, n.siThen)
+      all = plus(all, max(a, stepsOf(j, s, c, n.siElse)))
+    } else if n is SBlock {
+      // A loop's block holds nothing else, and what starts its variable is right in front.
+      const inner = if n.bkBody.length == 1 { c.stmts[n.bkBody[0]] } else { null }
+      if inner is SLoop {
+        const turn = stepsOf(j, s, c, inner.lpBody)
+        const start = if k == 0 { null } else { c.stmts[body[k - 1]] }
+        const at = c.ats[n.bkBody[0]]
+        const ranges = at >= 0 && nodeAt(at) is ForRange
+        const turns = if ranges && start is SAssign { turnsOf(c, inner, start) } else { -1 }
+        if turns < 0 { loops(s, at) }
+        all = plus(all, times(max(turns, 0), max(turn, 1)))
+      } else {
+        all = plus(all, stepsOf(j, s, c, n.bkBody))
+      }
+    } else if n is SLoop {
+      loops(s, node)
+    } else if n is SLet {
+      all = plus(all, valueSteps(j, s, c, n.lRhs, node))
+    } else if n is SEffect {
+      all = plus(all, valueSteps(j, s, c, n.efRhs, node))
+    } else if n is SGlobalSet {
+      const name = j.lets[c.globals[n.gsSym].key]
+      breach(
+        s,
+        "writes the module `let` `" + (name ?? "") + "`",
+        NO_EFFECT,
+        node,
+      )
+    } else if n is SSetField || n is SListSet {
+      breach(
+        s,
+        "writes a place that is not one of its own locals",
+        NO_EFFECT,
+        node,
+      )
+    }
+  }
+  return all
+}
+
+function loops(s: Sum, node: i32) {
+  const n = if node < 0 { null } else { nodeAt(node) }
+  breach(
+    s,
+    if n is WhileStmt { "contains a `while` loop" } else if n is ForRange { "loops over a range whose ends or step are not literals or `const`s, or whose variable is written" } else { "loops over a collection with `for … in`" },
+    NO_LOOP,
+    node,
+  )
+}
+
+// How many turns `l` takes, whose variable `start` sets, or -1 where that is not known before it runs. The
+// test is the first thing in it, and the step to the next value the last.
+function turnsOf(c: Code, l: SLoop, start: SAssign): i32 {
+  if l.lpBody.length < 2 { return -1 }
+  const v = start.asDst
+  const from = numberIn(start.asSrc)
+  const head = c.stmts[l.lpBody[0]]
+  const test = if head is SLet { head.lRhs } else { null }
+  if from == null || !(test is RPrimOp) || !isVar(test.poArgs[0], v) {
+    return -1
+  }
+  const to = numberIn(test.poArgs[1])
+  let by: i64 | null = null
+  const writes = within(c, l.lpBody)
+    .filter((id) => {
+      const n = c.stmts[id]
+      return n is SAssign && n.asDst == v
+    })
+    .length
+  for id in within(c, l.lpBody) {
+    const n = c.stmts[id]
+    if n is SLet {
+      const r = n.lRhs
+      if r is RPrimOp && r.poOp == "add" && isVar(r.poArgs[0], v) {
+        const next = id
+        const after = l.lpBody.indexOf(next) + 1
+        const put = if after == 0 || after >= l.lpBody.length { null } else { c.stmts[l.lpBody[after]] }
+        if put is SAssign && put.asDst == v { by = numberIn(r.poArgs[1]) }
+      }
+    }
+  }
+  if to == null || by == null || by == 0 || writes != 1 { return -1 }
+  const far = if by > 0 { to - from } else { from - to }
+  const step = if by > 0 { by } else { -by }
+  const open = test.poOp == "lt" || test.poOp == "gt"
+  const turns = if far < 0 { 0 } else if open { (far + step - 1) / step } else { far / step + 1 }
+  return if turns > MANY { MANY } else { turns as% i32 }
+}
+
+function numberIn(o: Opnd): i64 | null {
+  return if o is OImm { o.oiBits } else { null }
+}
+function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
+
+// The statements of `body` and those inside them.
+function within(c: Code, body: i32[]): i32[] {
+  const out = body.slice(0, body.length)
+  let k = 0
+  while k < out.length {
+    const n = c.stmts[out[k]]
+    const own = if n is SIf { n.siThen.concat(n.siElse) } else if n is SBlock { n.bkBody } else if n is SLoop { n.lpBody } else { [] }
+    for x in own { out.push(x) }
+    k += 1
+  }
+  return out
+}
+
+// The steps of `r`, which stands at syntax node `node`.
+function valueSteps(j: Judge, s: Sum, c: Code, r: Rhs, node: i32): i32 {
+  if r is RCall { return callSteps(j, s, c, r, node) }
+  if r is RStrOp { return textSteps(j, s, c, r, node) }
+  if r is RValEq {
+    comparison(j, s, c, [r.veL, r.veR], node)
+  } else if r is RPrimOp {
+    if r.poOp == "rem" && isFloat(c, r.poArgs[0]) {
+      breach(
+        s,
+        "takes a float remainder with `%`, which loops as many times as the operands' exponents differ",
+        NO_LOOP,
+        node,
+      )
+    }
+  } else if r is RPrint {
+    breach(s, "calls the host function `print`", NO_EFFECT, node)
+  } else if r is RGlobalGet {
+    const g = c.globals[r.ggSym].key
+    const name = j.lets[g]
+    if name != null {
+      breach(s, "reads the mutable module `let` `" + name + "`", NO_STATE, node)
+    }
+  } else if r is RMapEntryRead || r is RMapHelperOp {
+    breach(
+      s,
+      "looks up a key in a map, which hashes and probes in a loop",
+      NO_LOOP,
+      node,
+    )
+  } else if r is RListPush || r is RListPushMany || r is RMapSet {
+    breach(
+      s,
+      "writes a place that is not one of its own locals",
+      NO_EFFECT,
+      node,
+    )
+  } else if (
+    r is RMakeRec
+    || r is RMakeList
+    || r is RListNew
+    || r is RListJoin
+    || r is RListSlice
+    || r is RMapNew
+  ) {
+    breach(s, makes(node, r is RListJoin), NO_ALLOCATION, node)
+  } else {
+    const plain = r is RCopy
+      || r is RGetField
+      || r is RRel
+      || r is RNumCast
+      || r is RNumIntr
+      || r is RIdentityEq
+      || r is RTest
+      || r is RDeliver
+      || r is RListLen
+      || r is RListGet
+      || r is RMapOp
+      || r is RMemAccess && r.mmArgs.length == 1
+      || r is RAtomic && r.amArgs.length == 1 && r.amResPrim != ""
+      || r is RSimd && r.sdResPrim != ""
+    if !plain { breach(s, calls(node), FEW_CALLS, node) }
+  }
+  return 0
+}
+
+// The call at `node` of something that no getter may call.
+function calls(node: i32): string {
+  const n = if node < 0 { null } else { nodeAt(node) }
+  const f = if n is Call && n.callFn >= 0 { nodeAt(n.callFn) } else { null }
+  return if f is Ident { "calls `" + f.identName + "`" } else { "does what no field read does" }
+}
+
+function makes(node: i32, joins: boolean): string {
+  const n = if node < 0 { null } else { nodeAt(node) }
+  return if n is ObjLit { "constructs a struct" } else if joins || n is BinExpr { "concatenates lists with `+`" } else if n is ArrayLit { "constructs a list" } else { "makes a new value" }
+}
+
+function isFloat(c: Code, o: Opnd): boolean {
+  const t = if o is OVar { c.vars[o.ov].ty } else if o is OImm { o.oiRep } else { -1 }
+  return t == F64 || t == F32
+}
+
+// A comparison of `args` by what they hold.
+function comparison(j: Judge, s: Sum, c: Code, args: Opnd[], node: i32) {
+  let of = ""
+  for o in args {
+    if o is OVar && of == "" {
+      of = "`" + showType(j.run.ts, c.vars[o.ov].ty) + "` "
+    }
+  }
+  const n = if node < 0 { null } else { nodeAt(node) }
+  const op = if n is BinExpr { " with `" + n.binOp + "`" } else { "" }
+  breach(
+    s,
+    "compares " + of + "values" + op + ", which loops over their contents",
+    NO_LOOP,
+    node,
+  )
+}
+
+// A string operation: `==` with a literal takes as many steps as that is long.
+function textSteps(j: Judge, s: Sum, c: Code, r: RStrOp, node: i32): i32 {
+  const op = r.soOp
+  if op == "len" || op == "at" || op == "charcode" { return 0 }
+  if op == "eq" || op == "lt" || op == "gt" || op == "le" || op == "ge" {
+    if op == "eq" {
+      for o in r.soArgs {
+        if o is OStr { return o.osText.length }
+      }
+    }
+    comparison(j, s, c, r.soArgs, node)
+    return 0
+  }
+  const n = if node < 0 { null } else { nodeAt(node) }
+  breach(
+    s,
+    if op != "concat" && op != "site" { "makes a new string" } else if n is BinExpr { "concatenates strings" } else { "uses string interpolation" },
+    NO_ALLOCATION,
+    node,
+  )
+  return 0
+}
+
+function callSteps(j: Judge, s: Sum, c: Code, r: RCall, node: i32): i32 {
+  const f = c.calls[r.caCallee]
+  if f.host {
+    const own = if f.key.startsWith("extern ") { f.key.slice(7, f.key.length) } else { f.key }
+    const name = if f.key.startsWith("__print_") { "print" } else { own }
+    breach(s, "calls the host function `" + name + "`", NO_EFFECT, node)
+    return 0
+  }
+  const k = j.run.all.byKey[f.key]
+  if k == null { return 1 }
+  const i = j.run.all.list[k]
+  const own = sumOf(j, i)
+  if propOf(i) != "" {
+    s.reads.push(i.key)
+    for x in own.reads { s.reads.push(x) }
+    return plus(1, own.steps)
+  }
+  const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
+  const called = if d is FuncDecl { "calls `" + opDeclLabelBin(d.fnName) + "`, which " } else { "" }
+  if returnsTo(j.run, i) {
+    breach(s, called + "recurses", NO_RECURSION, node)
+  } else if own.breaches.length > 0 {
+    const b = own.breaches[0]
+    breach(s, called + b.does, b.rule, node)
+  }
+  for x in own.reads { s.reads.push(x) }
+  return plus(1, own.steps)
+}
