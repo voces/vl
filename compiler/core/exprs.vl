@@ -1,5 +1,7 @@
 // Expressions: each is typed and its code written in one step.
 
+import { given } from "./opens"
+import { putInto } from "./storage"
 import { layoutPart } from "./flat"
 import { every } from "std:array"
 import { deliver } from "./deliver"
@@ -79,9 +81,8 @@ import {
 } from "../ast"
 import { findsDeep, findsZero } from "./costs"
 import { grantOf } from "./generics"
-import { OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
+import { Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
-  Tree,
   aloneType,
   constAt,
   countTree,
@@ -89,7 +90,6 @@ import {
   literalTree,
   opTree,
   pickTree,
-  withParts,
 } from "./consts"
 import { nameTokOf } from "./hear"
 import {
@@ -100,6 +100,7 @@ import {
   joinVar,
   let_,
   openBody,
+  stageAt,
   stmt,
 } from "./code"
 import {
@@ -146,13 +147,13 @@ import {
   hearNear,
   heard,
   held,
-  holderOf,
   inVariable,
   isBool,
   isFunction,
   isGone,
   isNum,
   isTemp,
+  keeperOf,
   lasting,
   mayBeNull,
   meeting,
@@ -173,6 +174,7 @@ import {
   scoped,
   shifted,
   storeShared,
+  toSlot,
   unbuilt,
   widen,
   widerOf,
@@ -185,8 +187,10 @@ import {
   isLists,
   listField,
   listNode,
+  named,
   placeOf,
   readElement,
+  repeatable,
   rightSide,
   smallRange,
   writeElement,
@@ -254,7 +258,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
   const n = nodeAt(node)
   w.b.node = node
   for m in w.matched {
-    if m.node == node { return named(w, m.b, node) }
+    if m.node == node { return readNamed(w, m.b, node) }
   }
   return match n {
     NumLit => constant(literalTree(n.numText))
@@ -325,11 +329,11 @@ function readName(w: Walk, n: Ident, node: i32): Value {
   if w.unset.includes(b.slot) {
     fault(w, node, { q: "unassigned", name: n.identName })
   }
-  return named(w, b, node)
+  return readNamed(w, b, node)
 }
 
 // The read of variable `b` at what is known of it.
-function named(w: Walk, b: Binding, node: i32): Value {
+function readNamed(w: Walk, b: Binding, node: i32): Value {
   const known = knownOf(w, b)
   return if known < 0 { readOf(w, b, node) } else { readKnown(w, b, known, node) }
 }
@@ -346,7 +350,7 @@ function names(w: Walk, node: i32, b: Binding) {
 function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
   let o: Opnd = ovOf(-1)
-  const h = holderOf(w, b.width)
+  const h = keeperOf(w, b, b.width)
   if b.width >= 0 && canChange(w, h) {
     if v.ty == F64 && b.ty == F32 && v.tree == null {
       // An `f32` has been tried, and it stays an `f64`.
@@ -367,7 +371,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   const known = knownAs(w.ts, b.ty)
   const all = if b.written && b.width < 0 { wholeType(w, b, v) } else { NEVER }
   if all != NEVER {
-    raise(w, holderOf(w, b.node), b.node, all)
+    raise(w, keeperOf(w, b, b.node), b.node, all)
     return plain(all, o)
   }
   if functionsIn(w.ts, b.ty).length > 0 {
@@ -395,6 +399,15 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     u.wide = b.wide
     return u
   }
+  if b.common >= 0 {
+    const from = if used { stageAt(w.b, b.ty, o, w.b.at.length) } else { toSlot(w, b.ty, o) }
+    if v.tree == null { putInto(w.ts, w.puts, v.ty, b.ty, node) }
+    w.b.node = node
+    stmt(w.b, { sfV: ovOf(b.slot), sfIx: 0, sfSrc: from, sfPark: false })
+    wroteShared(w, b)
+    nowHolds(w, b, v.ty)
+    return if used { plain(b.ty, from) } else { plain(VOID, ovOf(-1)) }
+  }
   assign(w.b, b.slot, o)
   b.writes += 1
   nowHolds(w, b, landsAs(w.ts, v, b.ty))
@@ -408,7 +421,7 @@ function wholeType(w: Walk, b: Binding, v: Value): i32 {
   const d = writtenOf(w, b)
   if d < 0
     || !isBox(w.ts, d) && !mayBeNull(w.ts, d)
-    || !canChange(w, holderOf(w, b.node)) {
+    || !canChange(w, keeperOf(w, b, b.node)) {
     return NEVER
   }
   const all = heldAt(w.ts, d)
@@ -428,7 +441,7 @@ function wholeType(w: Walk, b: Binding, v: Value): i32 {
 function fills(w: Walk, b: Binding, v: Value) {
   if b.written || b.fixed || shapeOf(w.ts, b.ty) != NULL { return }
   if isGone(v.ty) || v.ty == VOID || shapeOf(w.ts, v.ty) == NULL { return }
-  const h = holderOf(w, b.node)
+  const h = keeperOf(w, b, b.node)
   if !canChange(w, h) || h.raised[b.node] != null { return }
   const own = if v.tree == null { v.ty } else { aloneType(v.tree) }
   raise(w, h, b.node, unionOf(w.ts, [own, NULL]))
@@ -441,23 +454,40 @@ export function assigned(w: Walk, node: i32): boolean {
   const at = if n is Unary && (n.unOp == "p+" || n.unOp == "p-") { n.unArg } else { node }
   const a = nodeAt(at)
   if !(a is BinExpr) || a.binOp != "=" { return false }
-  assignment(w, a, at, false)
+  assignment(w, a, at, false, null)
   return true
 }
 
-// `used` says that something reads the value of the assignment.
-function assignment(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
+// `used` says that something reads the value of the assignment. A step adds what its field or element held to
+// `held`.
+function assignment(
+  w: Walk,
+  n: BinExpr,
+  node: i32,
+  used: boolean,
+  held: Value[] | null,
+): Value {
   const around = w.argument
   w.argument = false
-  const v = put(w, n, node, used)
+  const v = put(w, n, node, used, held)
   w.argument = around
   return v
 }
 
-function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
+function put(
+  w: Walk,
+  n: BinExpr,
+  node: i32,
+  used: boolean,
+  held: Value[] | null,
+): Value {
   const at = n.binLeft
   const t = nodeAt(at)
-  const joinWith = (l: Value, r: Value, b: BinExpr) => combined(w, b.binOp, l, r, node, b.binLeft, b.binRight)
+  const joinWith = (l: Value, r: Value, b: BinExpr) => {
+    const x = if held == null { l } else { named(w, l) }
+    if held != null { held.push(x) }
+    return combined(w, b.binOp, x, r, node, b.binLeft, b.binRight)
+  }
   if t is Index {
     const o = asString(w, expr(w, t.idxArr, -1))
     const own = operatorOf(w, "[]=", o)
@@ -636,6 +666,7 @@ function unary(w: Walk, n: Unary, node: i32): Value {
     return plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [c] }))
   }
   if n.unOp == "p!" { return asserted(w, n.unArg, node) }
+  if n.unOp == "p+" || n.unOp == "p-" { return stepped(w, n.unArg, node) }
   const v = asPlain(w, expr(w, n.unArg, -1))
   if isGone(v.ty) { return v }
   if !isNew(w.ts, v.ty) { return ofOne(w, n, v, node) }
@@ -643,21 +674,34 @@ function unary(w: Walk, n: Unary, node: i32): Value {
   return if isGone(r.ty) { r } else { plain(v.ty, r.op) }
 }
 
+// The value of `x++` or `x--`, which is what `x` held: `at` is the assignment `x = x + 1`.
+function stepped(w: Walk, at: i32, node: i32): Value {
+  const a = nodeAt(at)
+  if !(a is BinExpr) { return noValue() }
+  const held: Value[] = []
+  if nodeAt(a.binLeft) is Ident {
+    const old = expr(w, a.binLeft, -1)
+    if isGone(old.ty) { return old }
+    held.push(kept(w, old))
+  }
+  const now = assignment(w, a, at, held.length == 0, held)
+  if held.length == 0 {
+    return if isGone(now.ty) { now } else { unbuilt(w, node, "the value of a step") }
+  }
+  return held[0]
+}
+
+// `v` as it is now, whatever is written later.
+function kept(w: Walk, v: Value): Value {
+  if v.tree != null { return v }
+  const x = plain(v.ty, lasting(w, v.op))
+  x.wide = v.wide
+  x.beside = v.beside
+  return x
+}
+
 // Operator `n` of the number `v`.
 function ofOne(w: Walk, n: Unary, v: Value, node: i32): Value {
-  if n.unOp == "p+" || n.unOp == "p-" {
-    // The operand is `x = x ± 1`, and the value is what `x` held.
-    const one = constant(literalTree("1"))
-    return arithmetic(
-      w,
-      if n.unOp == "p+" { "-" } else { "+" },
-      v,
-      one,
-      node,
-      n.unArg,
-      n.unArg,
-    )
-  }
   if v.tree != null {
     const t = opTree(if n.unOp == "-" { "neg" } else { "~" }, [v.tree])
     return if n.unOp == "~" && t.float { wrongOperands(w, "~", v, v, node) } else { constant(t) }
@@ -696,7 +740,7 @@ function wrongOperands(
 
 function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const op = n.binOp
-  if op == "=" { return assignment(w, n, node, true) }
+  if op == "=" { return assignment(w, n, node, true, null) }
   if op == "&&" || op == "||" { return shortcut(w, n) }
   if op == "??" { return otherwise(w, n, node, want) }
   if (op == "==" || op == "!=") && n.binIdent == 0 {
@@ -1750,15 +1794,6 @@ function oneArm(v: Value, want: i32): i32 {
   return if v.tree != null && isNum(want) { want } else { v.ty }
 }
 
-// `t` with each operand it reads in a variable, since a choice that `t` goes into repeats it.
-function repeatable(w: Walk, t: Tree): Tree {
-  if !isRun(t) { return t }
-  const read = t.op == "pick" || t.op == "count"
-  const at = if read { ovOf(joinVar(w.b, if t.op == "pick" { BOOL } else { t.atTy })) } else { t.at }
-  if at is OVar && read { assign(w.b, at.ov, t.at) }
-  return withParts(t, at, t.kids.map((k) => repeatable(w, k)))
-}
-
 // The type of a value that is one of two arms', where its place asks for none.
 export function armType(w: Walk, a: Value, b: Value): i32 {
   if isGone(a.ty) || isGone(b.ty) { return goneBy([a.ty, b.ty]).ty }
@@ -1776,7 +1811,7 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   if takesConstant(w, b, a) { return b.ty }
   const nullable = withNull(w, a, b)
   if nullable != NEVER { return nullable }
-  const t = oneOf(w.ts, a.ty, b.ty)
+  const t = oneOf(w.ts, given(w.opens, a.ty), given(w.opens, b.ty))
   if t != NEVER { return t }
   // A list that has a name, or that a call gave, stays what it is beside another (T6.2).
   const own = (v: Value) => (v.read != null || isGiven(v.made))
