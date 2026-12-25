@@ -75,8 +75,11 @@ own that stands for nothing (`Signature.holes`). `boundBy` finds each one's type
 call, or `writtenArgs` reads it from `f<A>(…)`, and the instance is made at the types that result, so its
 body never meets a `T`. One that no argument fixes, as in `make<T>(): T[]`, is open like the element of an
 empty list ([containers](containers.md)), and the uses of the result give it a type. `isBounded` asks
-of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `grows` refuses a function
-that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
+of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `growth.vl` refuses types
+that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each
+time at types that hold those of the time before. `grows` finds it by the chain of first callers, which ends the
+walk, and `refuseGrowing` among all calls once the walk is over, so it doesn't matter which call comes first. A
+call that hands on a type written out asks for the same instance from everywhere and doesn't grow.
 
 **The host.** `compiler/core/hosts.vl:declareHosts` turns each `extern` declaration into a signature, or
 into a variable whose value is there from the start. Two modules that declare one name have to agree on it. `compiler/core/exports.vl:exportsOf` gives the
@@ -219,7 +222,7 @@ through the same bytes (`record.vl:Saved`).
   (`reuse.vl:comingBack`). A module below was handed a function or a type of it, and what such a ring gives
   can rest on where it was entered. Nor is anything taken that rests on what is still being walked, and
   what is taken asks its questions in the order that a walk comes to them (`stillSays`).
-- **Whether types grow without end (T9.8) rests on who called whom first** (`generics.vl:grows`), which only a walk of
+- **Whether types grow without end (T9.8) rests on who called whom first** (`growth.vl:grows`), which only a walk of
   everything finds. So a build in which a function comes to itself at types that hold its own (`noteGrowing`) takes
   nothing and saves nothing: if it took something before that shows, it starts again (`reuse.vl:tookWrongly`).
 - **What a round that is gone asked is kept apart** (`Module.thrown`). It has to be answered as before, since it gave
