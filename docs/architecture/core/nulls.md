@@ -67,8 +67,9 @@ the store is the last thing the write does, so what the value written stored els
 matter.
 
 An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
-last steps have two names. The first is the place: "[#" and the key in its one spelling
-(`keyAt`: a whole number in digits, a text with no escape; any other index is not written out).
+last steps have two names. The first is the place: "[#" and the key by its value (`keyAt`: what
+`consts.vl:constAt` gives for a number, the decoded text for a string), so every spelling of one
+key has one name.
 A store at a written key counts under that name alone (`storedAt`), whatever list or map it
 writes, so it ends what is known at that key and leaves every other key. The second name,
 "[at]", is counted once for all other statements since the last look that may write into a list
@@ -150,19 +151,16 @@ print, or their refusal.
   variable needs that variable's count of writes in the fact. A write to an entry of a map starts
   no fact, nor one to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth
-  (`xs[0][1]` ends at `ys[0] = 1`); one in an index whose number is not in plain digits, or whose
-  text has an escape, and one whose value is read ends what is known of every element. No element
-  is followed into a loop.
+  (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
+  statement ends what is known of every element. No element is followed into a loop.
 - A write to a field of a record that is one of several types starts no fact.
 - No test after a loop's end or a `break` shows anything.
-- A function whose written result is a record type or null, in an instance whose result is still
-  open, is refused where its body ends with no `return`.
 - A mistake in an arm that what is known rules out is not reported where it is in a read of the part
   that rules the arm out, where the arm is one of a `match`, or where the fact is of the record
   that holds the tested field.
 - A fact about an element ends at every write into any list or map but a store at another written
   key and a push, and also at a `print`, at a new
-  list, and at a call of a function that does one of these: the effect table has one class for all
+  list (`code.vl:changing` leaves a push out by its kind), and at a call of a function that does one of these: the effect table has one class for all
   writes. A class there for writes into a list or a map that exists already removes the last three.
 - A call in a loop ends what is known of every field and shared variable before the loop, whatever
   its function writes. A call of a function that writes a shared variable ends everything, and so
