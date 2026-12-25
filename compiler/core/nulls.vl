@@ -4,12 +4,14 @@
 
 import {
   BinExpr,
+  Call,
   Ident,
   Index,
   IsExpr,
   Member,
   NullLit,
   NumLit,
+  P,
   Paren,
   StrLit,
   Unary,
@@ -32,7 +34,7 @@ import { ownOf, plainOf, readAt } from "./fits"
 import { isOpen } from "./opens"
 import { fieldOf, join, split, splitByField } from "./joins"
 import { testedAt, writtenType } from "./tests"
-import { sharedNamed } from "./tops"
+import { isPrint, sharedNamed } from "./tops"
 import {
   BOOL,
   NEVER,
@@ -246,7 +248,7 @@ function taken(w: Walk) {
 // any, `NO_PART` where the count ends more than the language asks.
 export function bump(w: Walk, name: string, ty: i32 = -1) {
   ahead(w, name, ty)
-  if !w.wrote.includes(name) { w.wrote.push(name) }
+  w.wrote[name] = true
 }
 
 // The type of the parts reached by a count that ends what the language lets stand.
@@ -296,11 +298,9 @@ export function bumpCall(
 // What this walk wrote, with `had`, what an earlier walk of the same function did.
 export function endsOf(w: Walk, had: string[]): string[] {
   taken(w)
-  const out = had.slice(0, had.length)
-  for name in w.wrote {
-    if !out.includes(name) { out.push(name) }
-  }
-  return out
+  const known: Map<string, boolean> = Map()
+  for name in had { known[name] = true }
+  return had.concat(w.wrote.keys().filter((name) => !known.has(name)))
 }
 
 // A variable or a field of one, at any depth, that a fact can be about.
@@ -355,7 +355,7 @@ function writesNow(w: Walk, b: Binding): i32 {
 export function wroteShared(w: Walk, b: Binding) {
   w.cellWrites[b.slot] = writesNow(w, b) + 1
   const name = apartName(b)
-  if !w.wrote.includes(name) { w.wrote.push(name) }
+  w.wrote[name] = true
 }
 
 // How `Walk.wrote` names a write of `b`, a variable that functions share. No field is called that.
@@ -523,29 +523,48 @@ export function knowBoth(w: Walk, a: Fact[], b: Fact[]) {
   for f in a {
     for g in b {
       if g.slot != f.slot || g.path != f.path { continue }
-      const ty = if f.ty == g.ty { f.ty } else { unionOf(w.ts, [f.ty, g.ty]) }
-      knowNow(w, again(w, f, ty, f.wrote || g.wrote))
+      const both = inEither(w, again(w, f), again(w, g))
+      if both != null { knowNow(w, both) }
     }
+  }
+}
+
+// What two facts of one part, `f` and `g`, say where either holds: it ends at what ends one of them. Null where
+// one stands past a call that ends the other.
+export function inEither(w: Walk, f: Fact, g: Fact): Fact | null {
+  const strict = f.ends && f.rests == "no" || g.ends && g.rests == "no"
+  const past = f.rests == "yes" || g.rests == "yes"
+  if strict && past { return null }
+  return {
+    slot: f.slot,
+    ty: if f.ty == g.ty { f.ty } else { unionOf(w.ts, [f.ty, g.ty]) },
+    writes: f.writes,
+    path: f.path,
+    steps: f.steps.concat(g.steps.filter((s) => !f.steps.includes(s))),
+    ends: f.ends || g.ends,
+    at: if f.at < g.at { f.at } else { g.at },
+    wrote: f.wrote || g.wrote,
+    rests: if past { "yes" } else if strict || !f.ends && !g.ends { "no" } else { "may" },
   }
 }
 
 // Has `facts`, each true of its variable as it is now, hold from here.
 export function knowAll(w: Walk, facts: Fact[]) {
-  for f in facts { knowNow(w, again(w, f, f.ty, f.wrote)) }
+  for f in facts { knowNow(w, again(w, f)) }
 }
 
-// Fact `f` at type `ty`, true of its part as it is now.
-function again(w: Walk, f: Fact, ty: i32, wrote: boolean): Fact {
+// Fact `f`, true of its part as it is now.
+function again(w: Walk, f: Fact): Fact {
   taken(w)
   return {
     slot: f.slot,
-    ty,
+    ty: f.ty,
     writes: writesOf(w, f.slot),
     path: f.path,
     steps: f.steps,
     ends: f.ends,
     at: w.tick,
-    wrote,
+    wrote: f.wrote,
     rests: if restsOnAll(w, f) { "yes" } else { f.rests },
   }
 }
@@ -910,17 +929,14 @@ export function forgetWritten(w: Walk, node: i32): Fact[] {
     if b != null { writes(w, b) }
   }
   for f in fields { ahead(w, f) }
-<<<<<<< HEAD
   for f in w.i.turns[node] ?? [] { ahead(w, f) }
-  // No element at an index is followed into a loop.
-  ahead(w, "[at]")
-  return w.known.filter((f) => f.ends && stands(w, f))
-=======
   // No element at an index is followed into a loop, also one that stores nothing and calls nothing.
-  const stores = fields.includes("[]") || fields.includes("()")
-  ahead(w, "[at]", if stores { -1 } else { NO_PART })
-  return if fields.includes("()") || !w.known.some((f) => f.ends && stands(w, f)) { -1 } else { w.tick }
->>>>>>> a460a92810f27c5ff8f4ca0f7fb9d7d0d85005ba
+  ahead(
+    w,
+    "[at]",
+    if fields.includes("[]") || callsIn(w, node) { -1 } else { NO_PART },
+  )
+  return w.known.filter((f) => f.ends && stands(w, f))
 }
 
 // Has the function walked again where a turn of loop `node` ended one of `taken_`, the facts that
@@ -941,6 +957,17 @@ export function turned(w: Walk, node: i32, taken_: Fact[]) {
   if names.length == before { return }
   w.i.turns[node] = names
   w.again = true
+}
+
+// Whether the code at `node` calls a function other than `print`.
+function callsIn(w: Walk, node: i32): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  if n is Call {
+    const f = if n.callFn < 0 || n.callFn >= P.nodes.length { null } else { nodeAt(n.callFn) }
+    if !(f is Ident && isPrint(w, f.identName)) { return true }
+  }
+  return nodeChildren(node).some((k) => callsIn(w, k))
 }
 
 // The variables that the code at `node` assigns, and the fields that it writes.

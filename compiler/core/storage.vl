@@ -20,6 +20,7 @@ import {
   NEVER,
   NOTHING,
   NULL,
+  Pair,
   STR,
   TypeNode,
   Types,
@@ -82,11 +83,17 @@ type Trace = { place: Place, kept: Place | null, parts: Place | null }
 export type Put = { slot: i32, own: i32, trace: Trace }
 
 // One module's log. Its entries are types, so a module that did not change logs the same ones
-// whatever the others do.
-export type Puts = { module: string, puts: Put[], seen: Map<i64, boolean> }
+// whatever the others do. `asked` holds what a value and a slot had logged,
+// each by its type, and for -1 what a test did.
+export type Puts = {
+  module: string,
+  puts: Put[],
+  seen: Map<i64, boolean>,
+  asked: Map<i64, boolean>,
+}
 
 export function newPuts(module: string): Puts {
-  return { module, puts: [], seen: Map() }
+  return { module, puts: [], seen: Map(), asked: Map() }
 }
 
 // Logs that a value of type `value` goes into a slot written at `slot`, also by a cast.
@@ -118,6 +125,9 @@ export function putInto(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
 // field that the value's own type doesn't name ends no test, so the test stays right only while nobody writes
 // another type there.
 export function testedAs(ts: Types, log: Puts, view: i32, at: i32) {
+  const all = pairKey(-1, view)
+  if log.asked.has(all) { return }
+  log.asked[all] = true
   const place: Place = { module: log.module, at }
   for m in membersOf(ts, view) {
     for k in readAt(ts, m) {
@@ -146,6 +156,10 @@ function unnamedIn(ts: Types, a: i32, k: i32): i32 {
 }
 
 function logPuts(ts: Types, log: Puts, value: i32, slot: i32, trace: Trace) {
+  const how = if trace.kept != null { 1 } else if trace.parts != null { 2 } else { 0 }
+  const all = pairKey(slot * 4 + how, value)
+  if log.asked.has(all) { return }
+  log.asked[all] = true
   for p in putsOf(ts, value, slotType(ts, slot), trace) {
     const word = if p.trace.kept != null { 1 } else if p.trace.parts != null { 2 } else { 0 }
     const key = pairKey(p.slot * 4 + word, p.own)
@@ -155,10 +169,26 @@ function logPuts(ts: Types, log: Puts, value: i32, slot: i32, trace: Trace) {
   }
 }
 
-// The puts of a value of type `value` into a slot written at `slot`. A record is every member of
-// the slot's type that it fits, and a test may ask for any of them, so each of them is given it.
+// The puts of a value of type `value` into a slot written at `slot`.
 function putsOf(ts: Types, value: i32, slot: i32, trace: Trace): Put[] {
-  const out: Put[] = []
+  // Not even the layout is looked at where a test makes a value a nominal type.
+  const tested: Trace = {
+    place: trace.place,
+    kept: trace.place,
+    parts: trace.parts,
+  }
+  return pairsOf(ts, value, slot).map(
+    (p) => ({ slot: p.slot, own: p.own, trace: if p.byTest { tested } else { trace } }),
+  )
+}
+
+// The slots that a value of type `value` is in once it is in one written at `slot`. A record is every member of
+// the slot's type that it fits, and a test may ask for any of them, so each of them is given it.
+function pairsOf(ts: Types, value: i32, slot: i32): Pair[] {
+  const key = pairKey(value, slot)
+  const had = ts.pairs[key]
+  if had != null { return had }
+  const out: Pair[] = []
   // What is asked of the slot's members is the same for every member of the value.
   const slots = shapeMembers(ts, slot).map(
     (k) => ({
@@ -167,12 +197,7 @@ function putsOf(ts: Types, value: i32, slot: i32, trace: Trace): Put[] {
       opened: opened(ts, k)
         .filter((x) => shared(ts, x))
         .map((x) => ({ x, held: shapeOf(ts, heldAt(ts, x)) })),
-      // Only a test makes another value a nominal type, and not even the layout is looked at.
-      by: {
-        place: trace.place,
-        kept: if sortOf(ts, k) == "new" { trace.place } else { trace.kept },
-        parts: trace.parts,
-      },
+      byTest: sortOf(ts, k) == "new",
     }),
   )
   for m in membersOf(ts, value) {
@@ -186,12 +211,13 @@ function putsOf(ts: Types, value: i32, slot: i32, trace: Trace): Put[] {
       for x in s.opened {
         for o in owns {
           if o != x.x && o != x.held && canHold(ts, x.x, o) {
-            out.push({ slot: x.x, own: o, trace: s.by })
+            out.push({ slot: x.x, own: o, byTest: s.byTest })
           }
         }
       }
     }
   }
+  ts.pairs[key] = out
   return out
 }
 
