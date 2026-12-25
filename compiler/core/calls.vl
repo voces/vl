@@ -45,7 +45,13 @@ import { same, shapeOf } from "./shapes"
 import { settle } from "./solve"
 import { floorCall } from "./floor"
 import { hole } from "./std_calls"
-import { byTypeName, homeOf, meaningsOf, publicsOf } from "./overloads"
+import {
+  byTypeName,
+  homeOf,
+  meaningsOf,
+  operatorsBeside,
+  publicsOf,
+} from "./overloads"
 import {
   asksFor,
   boundBy,
@@ -130,7 +136,7 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
   }
   if a.means == "machine" { return numberOp(w, a.name, n, null, -1, node) }
   if a.means != "function" { return unbuilt(w, node, "a call of a value") }
-  return callTo(w, a, n, null, -1, node, want)
+  return callTo(w, a, n, null, -1, [], node, want)
 }
 
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
@@ -154,7 +160,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
     if a.means == "machine" && number {
       return numberOp(w, a.name, n, x, m.memObj, node)
     }
-    if takesSelf(w, a, x) { return callTo(w, a, n, x, m.memObj, node, want) }
+    if takesSelf(w, a, x) { return callTo(w, a, n, x, m.memObj, [], node, want) }
   }
   // `boundBy` lets through only a method that this module has too.
   if asksFor(w, name) {
@@ -162,7 +168,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
   }
   for near in byTypeName(w, x.ty, name) {
     if takesSelf(w, near, x) {
-      return callTo(w, near, n, x, m.memObj, node, want)
+      return callTo(w, near, n, x, m.memObj, [], node, want)
     }
   }
   if isStr(w, x.ty) && hasMethod(name) {
@@ -181,7 +187,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
   const home = homeOf(w, x.ty)
   for std in if home == "" { [] } else { publicsOf(w, home, name) } {
     if takesSelf(w, std, x) {
-      return callTo(w, std, n, x, m.memObj, node, want)
+      return callTo(w, std, n, x, m.memObj, [], node, want)
     }
     if std.means == "function" && std.sig == null {
       return unbuilt(w, node, "this function of std")
@@ -195,6 +201,55 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
   }
   fault(w, n.callFn, { q: "member", on: x.ty, name })
   return noValue()
+}
+
+// ── operators ───────────────────────────────────────────────────────────────
+
+// The declared function that operator `op` calls where `x` is on its left, or null (E17.1).
+export function operatorOf(w: Walk, op: string, x: Value): Answer | null {
+  const t = shapeOf(w.ts, x.ty)
+  const own = isNum(t)
+    || t == BOOL
+    || t == VOID
+    || isGone(x.ty)
+    || isStr(w, x.ty)
+    || listNode(w, x.ty) != null
+    || isKeyed(w, x.ty)
+  if own { return null }
+  for a in meaningsOf(w, op) {
+    if takesSelf(w, a, x) { return a }
+  }
+  for a in operatorsBeside(w, x.ty, op) {
+    if takesSelf(w, a, x) { return a }
+  }
+  return null
+}
+
+// The type that a record written out on the left of `op` is built at, or -1.
+export function leftFor(w: Walk, op: string, node: i32): i32 {
+  return if nodeAt(node) is ObjLit { selfFor(w, meaningsOf(w, op), node) } else { -1 }
+}
+
+// The call of operator `a` on `x`, the value of `xAt`, with `args`. `known` are the first of these
+// where they are walked already.
+export function operatorCall(
+  w: Walk,
+  a: Answer,
+  x: Value,
+  xAt: i32,
+  args: i32[],
+  known: Value[],
+  node: i32,
+  want: i32,
+): Value {
+  const n: Call = { callFn: node, callArgs: args, callArgNames: args.map((_a) => ""), pos: 0 }
+  return callTo(w, a, n, x, xAt, known, node, want)
+}
+
+// The type that operator `a` takes as argument `k` after its receiver, or -1.
+export function operandType(w: Walk, a: Answer, k: i32): i32 {
+  const s = a.sig
+  return if s == null || k >= s.params.length || hasHole(w.ts, s, s.params[k]) { -1 } else { s.params[k] }
 }
 
 // The type that a record written out as the receiver is built at: that of the `self` that takes it, or -1.
@@ -291,18 +346,19 @@ function spelled(n: Call): string {
 }
 
 // The call of function `a` that `n` writes, `first` its receiver at `firstAt` where it has one, for a
-// place of type `want`, or -1.
+// place of type `want`, or -1. `known` are the first arguments where they are walked already.
 function callTo(
   w: Walk,
   a: Answer,
   n: Call,
   first: Value | null,
   firstAt: i32,
+  known: Value[],
   node: i32,
   want: i32,
 ): Value {
   const told = heard(w)
-  if told != null { told.means[n.callFn] = nameTokOf(a.node, a.name) }
+  if told != null && n.callFn != node { told.means[n.callFn] = nameTokOf(a.node, a.name) }
   let s = a.sig
   if s == null { return noValue() }
   let types_: i32[] = []
@@ -361,11 +417,11 @@ function callTo(
     const p = places[i]
     const around = w.argument
     w.argument = isLiteral(arg)
-    const v = w.run.expr(
+    const v = if i < known.length { known[i] } else { w.run.expr(
       w,
       arg,
       if hasHole(w.ts, s, s.params[p]) { -1 } else { s.params[p] },
-    )
+    ) }
     w.argument = around
     nodes[p] = arg
     vs[p] = if moved { inVariable(w, v) } else { v }

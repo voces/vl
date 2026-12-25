@@ -2,6 +2,7 @@
 
 import { every } from "std:array"
 import { eitherMade, metMade } from "./made"
+import { Answer } from "./record"
 import { NO, knownAs, mayFit, stands } from "./fits"
 import {
   ArrayLit,
@@ -95,6 +96,7 @@ import {
   heard,
   held,
   holderOf,
+  inVariable,
   isBool,
   isGone,
   isNum,
@@ -137,7 +139,13 @@ import { tested } from "./nonempty"
 import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
-import { callOf } from "./calls"
+import {
+  callOf,
+  leftFor,
+  operandType,
+  operatorCall,
+  operatorOf,
+} from "./calls"
 import { castOf } from "./casts"
 import {
   character,
@@ -287,9 +295,15 @@ function assignment(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
 function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
   const at = n.binLeft
   const t = nodeAt(at)
-  const joinWith = (l: Value, r: Value, b: BinExpr) => combined(w, b.binOp, l, r, node, b.binLeft, b.binRight)
+  const joinWith = (l: Value, r: Value, b: BinExpr) => {
+    const own = operatorOf(w, b.binOp, l)
+    return if own == null { combined(w, b.binOp, l, r, node, b.binLeft, b.binRight) } else { operatorCall(w, own, l, b.binLeft, [b.binRight], [r], node, -1) }
+  }
   if t is Index {
-    const p = placeOf(w, t, n.binCompound != "")
+    const o = expr(w, t.idxArr, -1)
+    const set = operatorOf(w, "[]=", o)
+    if set != null { return putWith(w, set, t, o, n, node, used, joinWith) }
+    const p = placeOf(w, t, o, n.binCompound != "")
     if p != null && isKeyed(w, p.list.ty) {
       return putEntry(w, p, n, node, used)
     }
@@ -314,6 +328,48 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
   const right = rightSide(w, v, b.ty, used)
   const stored = store(w, b, right, n.binRight, used)
   return if used { assignedValue(w, right, stored) } else { stored }
+}
+
+// `t[i] = e` and `t[i] op= e`, assignment `n`, where declared operator `set` stores into `o`, the value of
+// `t`'s receiver.
+function putWith(
+  w: Walk,
+  set: Answer,
+  t: Index,
+  o: Value,
+  n: BinExpr,
+  node: i32,
+  used: boolean,
+  join: (l: Value, r: Value, at: BinExpr) => Value,
+): Value {
+  const args = [t.idxIndex, n.binRight]
+  if n.binCompound == "" && !used {
+    return operatorCall(w, set, o, t.idxArr, args, [], node, -1)
+  }
+  const x = inVariable(w, o)
+  const inner = nodeAt(n.binRight)
+  const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
+  const get = if both == null { null } else { operatorOf(w, "[]", x) }
+  const at = inVariable(
+    w,
+    expr(w, t.idxIndex, operandType(w, get ?? set, 1)),
+  )
+  let v = noValue()
+  if both == null {
+    v = inVariable(w, expr(w, n.binRight, operandType(w, set, 2)))
+  } else if get == null {
+    fault(w, t.idxArr, { q: "index", on: x.ty })
+  } else {
+    const now = inVariable(
+      w,
+      operatorCall(w, get, x, t.idxArr, [t.idxIndex], [at], n.binLeft, -1),
+    )
+    const r = inVariable(w, expr(w, both.binRight, -1))
+    if !isGone(now.ty) && !isGone(r.ty) { v = inVariable(w, join(now, r, both)) }
+  }
+  if isGone(at.ty) || isGone(v.ty) { return noValue() }
+  operatorCall(w, set, x, t.idxArr, args, [at, v], node, -1)
+  return if v.tree == null { plain(v.ty, v.op) } else { v }
 }
 
 // The top-level variable `name` that assignment `node` stores in, or null after a fault.
@@ -341,7 +397,12 @@ function topBinding(w: Walk, name: string, node: i32): Binding | null {
 // ── parts of a value ────────────────────────────────────────────────────────
 
 function element(w: Walk, n: Index, node: i32): Value {
-  const p = placeOf(w, n, false)
+  const o = expr(w, n.idxArr, -1)
+  const own = operatorOf(w, "[]", o)
+  if own != null {
+    return operatorCall(w, own, o, n.idxArr, [n.idxIndex], [], node, -1)
+  }
+  const p = placeOf(w, n, o, false)
   if p == null { return noValue() }
   if p.list.ty == UNKNOWN { return goneBy([UNKNOWN]) }
   return if isKeyed(w, p.list.ty) { readEntry(w, p, node) } else { readElement(w, p, node) }
@@ -432,7 +493,11 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
       return isNothing(w, op, n.binRight, node)
     }
   }
-  const left = expr(w, n.binLeft, -1)
+  const left = expr(w, n.binLeft, leftFor(w, op, n.binLeft))
+  const own = if op == "==" || op == "!=" { null } else { operatorOf(w, op, left) }
+  if own != null {
+    return operatorCall(w, own, left, n.binLeft, [n.binRight], [], node, want)
+  }
   const mark = w.b.at.length
   const r = expr(w, n.binRight, -1)
   if isGone(left.ty) || isGone(r.ty) {
