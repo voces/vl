@@ -1,0 +1,69 @@
+// What a test looked at to know a value of its type: the fields whose values said so. A write to one of
+// them may make the answer another.
+
+import { plainOf } from "./fits"
+import { literalBase, membersOf, shapeOf, structure } from "./shapes"
+import { Types, typeAt as typeNode } from "./table"
+
+// The names of the fields whose values a test looked at to know a value of type `t`, "[]" for the elements of
+// a list or a map. A write to one of them may make the answer another.
+export function looksIn(ts: Types, t: i32): string[] {
+  const out: string[] = []
+  for l in looksOf(ts, t) {
+    if !out.includes(l.name) { out.push(l.name) }
+  }
+  return out
+}
+
+// A field that a test looked at, and the type that it found there: -1 for the elements of a list or a map.
+type Looked = { name: string, ty: i32 }
+
+// What the tests that show a value to be a `t` looked at.
+export function looksOf(ts: Types, t: i32): Looked[] {
+  const out: Looked[] = []
+  for m in membersOf(ts, t) {
+    const n = typeNode(ts, m)
+    if n.form == "proved" { looksBetween(ts, n.kids[0], n.kids[1], out, []) }
+  }
+  return out
+}
+
+function looksBetween(
+  ts: Types,
+  own: i32,
+  known: i32,
+  out: Looked[],
+  open: i32[],
+) {
+  // What a slot gives has the fields of the type that the slot is written at, and another value those of its own.
+  const at = plainOf(ts, own)
+  if open.includes(known) || shapeOf(ts, at) == shapeOf(ts, known) { return }
+  open.push(known)
+  const a = typeNode(ts, structure(ts, at))
+  for k in membersOf(ts, known) {
+    const b = typeNode(ts, structure(ts, k))
+    if b.form == "record" {
+      for name, i in b.names {
+        const j = if a.form == "record" { a.names.indexOf(name) } else { -1 }
+        // A field that the type lacks is told by how the record is laid out, unless it is tested for literals.
+        const looked = if j < 0 { membersOf(ts, b.kids[i]).some(
+          (q) => literalBase(ts, shapeOf(ts, q)) != shapeOf(ts, q),
+        ) } else { shapeOf(ts, a.kids[j]) != shapeOf(ts, b.kids[i]) }
+        if !looked { continue }
+        out.push({ name, ty: b.kids[i] })
+        if j >= 0 { looksBetween(ts, a.kids[j], b.kids[i], out, open) }
+      }
+    } else if b.kids.length > 0 {
+      out.push({ name: "[]", ty: -1 })
+      if a.form == b.form {
+        looksBetween(
+          ts,
+          a.kids[a.kids.length - 1],
+          b.kids[b.kids.length - 1],
+          out,
+          open,
+        )
+      }
+    }
+  }
+}
