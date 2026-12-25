@@ -24,8 +24,17 @@ import {
   nodeChildren,
   paramDefaultIsCallsite,
 } from "../ast"
-import { ovOf } from "../ir"
-import { Callee, LINE_END, call, end, let_, stmt } from "./code"
+import { ovOf, sIf } from "../ir"
+import {
+  Callee,
+  LINE_END,
+  call,
+  closeBody,
+  end,
+  let_,
+  openBody,
+  stmt,
+} from "./code"
 import { constAt } from "./consts"
 import { deliver } from "./deliver"
 import { externCall, hostKey } from "./hosts"
@@ -60,7 +69,13 @@ import {
   unboundIn,
   writtenArgs,
 } from "./generics"
-import { hasMethod, method, ofCodePoint, ofCodePoints } from "./strings"
+import {
+  hasMethod,
+  literalText,
+  method,
+  ofCodePoint,
+  ofCodePoints,
+} from "./strings"
 import {
   BOOL,
   F32,
@@ -68,6 +83,7 @@ import {
   I32,
   I64,
   NEVER,
+  NULL,
   STR,
   VOID,
   intText,
@@ -89,6 +105,9 @@ import {
   inVariable,
   isGone,
   isNum,
+  isTemp,
+  lasting,
+  mayBeNull,
   noValue,
   noteRises,
   nothing,
@@ -98,6 +117,7 @@ import {
   raisedTo,
   unbuilt,
 } from "./values"
+import { isNull, present } from "./nulls"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   // What a literal inside it may set is up to its own place.
@@ -494,7 +514,7 @@ export function callTo(
   )
   // The callee's names for what is still open mean nothing here.
   const gives = if isOpen(w.opens, i.gives) { ty } else { i.gives }
-  const made: Made | null = if gives >= 0 { { at: [node], ty: gives, list: null } } else if i.hands >= 0 && vs[i.hands].read == null { vs[i.hands].made } else { null }
+  const made: Made | null = if gives >= 0 { { at: [node], ty: gives, list: null, held: [] } } else if i.hands >= 0 && vs[i.hands].read == null { vs[i.hands].made } else { null }
   if i.gives >= 0 { ty = raisedTo(w, node) ?? ty }
   // What the uses of a new list or record out of the call made of it, the callee is told: another
   // instance makes it at that type.
@@ -541,7 +561,7 @@ export function callTo(
   return v
 }
 
-function isLiteral(node: i32): boolean {
+export function isLiteral(node: i32): boolean {
   const n = nodeAt(node)
   return n is ObjLit || n is ArrayLit || n is Paren && isLiteral(n.parInner)
 }
@@ -568,7 +588,7 @@ function chosen(
   if !told.some((t) => t) { return own }
   noteAsk(w.i, "uses", own.home.key, own.key, own)
   settle(w.run.solve, own, w.i, w.run.walk)
-  const wide: i32[] = []
+  const wide = []
   for t, k in told {
     const u = own.uses[k]
     const tree = vs[k].tree
@@ -606,7 +626,7 @@ function chosen(
 export function isRight(w: Walk, i: Instance): boolean {
   noteAsk(w.i, "right", i.home.key, i.key, i)
   const reached = [i]
-  const seen: {[string]: boolean} = Map()
+  const seen = Map()
   seen[i.key] = true
   let right = true
   let k = 0
@@ -658,13 +678,34 @@ function print(w: Walk, n: Call, node: i32): Value {
     return noValue()
   }
   const v = w.run.expr(w, n.callArgs[0], -1)
-  const t = rootOf(w.ts, v.ty)
-  if isGone(t) { return goneBy([t]) }
-  if t == VOID {
+  if shapeOf(w.ts, v.ty) == VOID {
     fault(w, n.callArgs[0], { q: "novalue" })
     return noValue()
   }
-  const o = operand(w, v, n.callArgs[0])
+  return printed(w, v, node, n.callArgs[0])
+}
+
+// Prints `v`, the value of `arg`, for the `print` at `node`.
+function printed(w: Walk, v: Value, node: i32, arg: i32): Value {
+  const t = rootOf(w.ts, v.ty)
+  if isGone(t) { return goneBy([t]) }
+  if t == NULL {
+    const o = operand(w, v, arg)
+    if isTemp(w, o) { stmt(w.b, { dpV: o }) }
+    return printed(w, literalText("\"null\""), node, arg)
+  }
+  if mayBeNull(w.ts, v.ty) {
+    const held = lasting(w, operand(w, v, arg))
+    const none = isNull(w, held)
+    const outer = openBody(w.b)
+    printed(w, literalText("\"null\""), node, arg)
+    const null_ = closeBody(w.b, outer)
+    w.b.at = []
+    printed(w, present(w, held, v.ty), node, arg)
+    stmt(w.b, sIf(none, null_, closeBody(w.b, outer), -1, false))
+    return plain(VOID, ovOf(-1))
+  }
+  const o = operand(w, v, arg)
   const host = match t {
     BOOL => "__print_bool__"
     I32 => "__print_i32__"

@@ -46,6 +46,7 @@ import {
   Types,
   UNKNOWN,
   VOID,
+  isContainer,
   typeAt,
 } from "./table"
 import { deliver } from "./deliver"
@@ -53,7 +54,15 @@ import { Listener, nameTokOf } from "./hear"
 import { Made, madeAt } from "./made"
 import { holdsUnsaid, isUnsaid, kindOf, knownAs, ownOf } from "./fits"
 import { Opens, given, isOpen, meetOpens } from "./opens"
-import { membersOf, rootOf, same, shapeMembers, shapeOf } from "./shapes"
+import {
+  membersOf,
+  rootOf,
+  same,
+  shapeMembers,
+  shapeOf,
+  unionOf,
+} from "./shapes"
+import { split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
 import { heldAt, isView, listOf, slotType, varies } from "./types"
 
@@ -142,6 +151,10 @@ export type Value = {
 // Whether a read found something, and what writes the code that gives it where it did.
 export type Maybe = { has: Opnd, take: () => Value }
 
+// What a test or a write showed of the variable in `slot`: it is a `ty`, as long as it has been
+// written `writes` times.
+export type Fact = { slot: i32, ty: i32, writes: i32 }
+
 // The statement that joined strings `args`, the variables read in place among them, and which of them
 // are whole numbers, whose text it writes.
 export type Join = { node: i32, args: Opnd[], reads: Value[], holes: boolean[] }
@@ -204,12 +217,16 @@ export type Walk = {
   asks: i32,
   // The lists known to hold something, each with what `Builder.cuts` is where that holds.
   full: { at: string, cuts: i32 }[],
+  // What is known of variables where the walk stands, the newest last.
+  known: Fact[],
+  // For each name that a test read, how often its variable had been written then.
+  tested: {[i32]: i32},
   // The last `push` of a value on a list, as a node.
   pushed: i32,
   // How many elements the empty list written at a node is made with room for.
-  room: {[i32]: i32},
+  room: Map<i32, i32>,
   // The value of each expression that is evaluated already, for a call that takes its node.
-  ready: {[i32]: Value},
+  ready: Map<i32, Value>,
 }
 
 // What every walk of a program shares: its types, its instances, and the walks of a statement, an
@@ -229,7 +246,7 @@ export type Run = {
   stale: boolean,
   solve: Solve,
   // By name: every open part of the program.
-  opens: {[i32]: OpenType},
+  opens: Map<i32, OpenType>,
   statement: (w: Walk, node: i32) => void,
   expr: (w: Walk, node: i32, want: i32) => Value,
   walk: (i: Instance) => void,
@@ -273,6 +290,8 @@ export function newWalk(run: Run, i: Instance): Walk {
     argument: false,
     asks: -1,
     full: [],
+    known: [],
+    tested: Map(),
     pushed: -1,
     room: Map(),
     ready: Map(),
@@ -640,6 +659,11 @@ export function holderOf(w: Walk, node: i32): Instance {
   return w.run.cells[node] ?? w.i
 }
 
+// Whether a variable that functions share holds `m`: only a use of its own name may make it anew.
+export function isShared(w: Walk, m: Made): boolean {
+  return m.at.some((k) => w.run.cells[k] != null)
+}
+
 // Whether a use may give a variable that `h` keeps another type.
 export function canChange(w: Walk, h: Instance): boolean {
   return h === w.i || h.home.key == w.run.open
@@ -679,19 +703,26 @@ function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
   // The type that an earlier round gave it stays unless this one takes it too.
   if t < 0
     || m.at.some((k) => {
-      const had = w.i.raised[k]
-      return had != null
+      const h = holderOf(w, k)
+      const had = h.raised[k]
+      return !canChange(w, h)
+        || had != null
         && (had == t || deliver(w.ts, had, t, true).how == "refused")
     }) {
     return false
   }
-  for k in m.at { w.i.raised[k] = t }
-  // What open lists took from the type it had is found anew.
-  for _k, o in w.i.opens {
-    o.ty = -1
-    o.by = "view"
+  for k in m.at {
+    const h = holderOf(w, k)
+    h.raised[k] = t
+    changed(w, h)
   }
-  w.again = true
+  if m.at.some((k) => holderOf(w, k) === w.i) {
+    // What open lists took from the type it had is found anew.
+    for _k, o in w.i.opens {
+      o.ty = -1
+      o.by = "view"
+    }
+  }
   return true
 }
 
@@ -739,19 +770,28 @@ export function delivered(
     return v.op
   }
   if !slot { meets(w, v.ty, to, "place", node) }
-  const from = widened(w, v, to)
+  // A number that goes where null may be too takes the width of the number there.
+  const inner = if mayBeNull(w.ts, to) { split(w.ts, to, NULL).no } else { to }
+  if v.tree != null && inner != to && isNum(inner) {
+    return heldAs(w, numberAt(w, v, inner, node), inner, to)
+  }
+  const from = widened(w, v, if isNum(inner) { inner } else { to })
   const d = deliver(w.ts, from, to, false)
   if d.how == "refused" {
     if narrowed(w, v) || remade(w, v, to) { return v.op }
     fault(w, node, { q: "expected", to: to, from: from, name: "" })
     return v.op
   }
-  if d.how == "convert" { return numberAt(w, v, to, node) }
+  const nullable = mayBeNull(w.ts, to)
+  if d.how == "convert" || v.tree != null && nullable {
+    const at = if nullable { d.at } else { to }
+    return heldAs(w, numberAt(w, v, at, node), at, to)
+  }
   if !slot && !isAt(w.ts, d.at, to) {
     const n = typeAt(w.ts, to)
     if n.form == "held" {
       putInto(w.ts, w.puts, v.ty, n.kids[0], node)
-      return v.op
+      return heldAs(w, v.op, v.ty, to)
     }
     fault(
       w,
@@ -760,7 +800,58 @@ export function delivered(
     )
     return v.op
   }
-  return operand(w, v, node)
+  if mayBeNull(w.ts, v.ty) && nullable && !same(w.ts, v.ty, to) {
+    const some_ = split(w.ts, to, NULL).no
+    const own = split(w.ts, v.ty, NULL).no
+    if !same(w.ts, own, some_)
+      && isContainer(typeAt(w.ts, shapeOf(w.ts, some_))) {
+      fault(
+        w,
+        node,
+        { q: "unbuilt", name: "a value that may be null at another type" },
+      )
+      return v.op
+    }
+  }
+  const o = operand(w, v, node)
+  if nullable
+    && v.ty != NULL
+    && !mayBeNull(w.ts, v.ty)
+    && !same(w.ts, v.ty, inner) {
+    fault(
+      w,
+      node,
+      { q: "unbuilt", name: "a value read as another type where null may be" },
+    )
+    return o
+  }
+  return heldAs(w, o, v.ty, to)
+}
+
+// Whether a value of type `t` may be null and may be something else.
+export function mayBeNull(ts: Types, t: i32): boolean {
+  const ms = shapeMembers(ts, shapeOf(ts, t))
+  return ms.length > 1 && ms.includes(NULL)
+}
+
+// `o`, a value of type `from`, as a place of type `to` holds it, or the other way round: one that may
+// be null is stored another way than what it is when it isn't.
+export function heldAs(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+  const ts = w.ts
+  if from == NEVER
+    || same(ts, from, to)
+    || !mayBeNull(ts, to) && !mayBeNull(ts, from) {
+    return o
+  }
+  // A variable, since the values of a call or a literal are not made in the order they are read.
+  const out = joinVar(w.b, to)
+  let of = o
+  if from == NULL && isTemp(w, o) {
+    stmt(w.b, { dpV: o })
+    of = imm(NULL, 0)
+  }
+  assign(w.b, out, let_(w.b, to, { dvV: of, dvOp: "retag" }))
+  return ovOf(out)
 }
 
 // Logs that `v` is written to part `name` of a value of type `to`, "" for an element. Where the value
@@ -775,9 +866,14 @@ export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
 
 // Whether a value that is an `at` in its place is stored as a value of type `to` is.
 function isAt(ts: Types, at: i32, to: i32): boolean {
-  if at == to || !varies(ts, to) && !isView(ts, to) || same(ts, at, to) {
+  if at == to
+    || at == NULL
+    || !varies(ts, to) && !isView(ts, to)
+    || same(ts, at, to) {
     return true
   }
+  const full = shapeMembers(ts, shapeOf(ts, to)).filter((m) => m != NULL)
+  if full.length == 1 && mayBeNull(ts, to) { return isAt(ts, at, full[0]) }
   const n = typeAt(ts, to)
   return n.form == "held" && same(ts, at, n.kids[0])
 }
@@ -819,7 +915,14 @@ export function rise(w: Walk, b: Binding, t: i32) {
 export function placed(w: Walk, v: Value, to: i32): i32 {
   if v.ty == UNKNOWN || !varies(w.ts, to) { return to }
   const d = deliver(w.ts, v.ty, to, false)
-  return if d.how == "refused" || d.at == NEVER { to } else { d.at }
+  if d.how == "refused" || d.at == NEVER { return to }
+  if !mayBeNull(w.ts, to) { return d.at }
+  // What may be null stays so: the value is one of its members.
+  const full = shapeMembers(w.ts, shapeOf(w.ts, to)).filter((m) => m != NULL)
+  const one = d.at == NULL || full.length == 1 && same(w.ts, d.at, full[0])
+  if one || same(w.ts, d.at, to) { return to }
+  const all = unionOf(w.ts, [d.at, NULL])
+  return if same(w.ts, all, to) { to } else { all }
 }
 
 // The type `v` has once it goes to a place of type `to`: a `let` that a literal began takes
@@ -830,9 +933,15 @@ function widened(w: Walk, v: Value, to: i32): i32 {
   return v.ty
 }
 
+// Whether `o` is a value that only the next reader sees.
+export function isTemp(w: Walk, o: Opnd): boolean {
+  return o is OVar && o.ov >= 0 && w.b.code.vars[o.ov].role == "temp"
+}
+
 // `o` as a later statement reads it, whatever is written or computed before that.
 export function lasting(w: Walk, o: Opnd): Opnd {
   if !(o is OVar)
+    || o.ov < 0
     || w.b.code.vars[o.ov].role != "temp"
       && !w.b.outs.has(o.ov)
       && w.names.every((b) => b.slot != o.ov || b.fixed) {

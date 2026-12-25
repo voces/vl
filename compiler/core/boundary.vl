@@ -1,0 +1,42 @@
+// The host's side of a file as `vl build --dts` tells it.
+
+import { FuncDecl, Param, nodeAt } from "../ast"
+import { Boundary, DtsFn, DtsValue } from "../emit_dts"
+import { mapIndexed } from "std:array"
+import { HostSide, kindOf, numberIn } from "./abi"
+import { showType } from "./shapes"
+import { I64, NEVER, Types, VOID } from "./table"
+
+function crossing(ts: Types, name: string, t: i32): DtsValue {
+  const n = numberIn(ts, t)
+  const raw = if t == VOID || t == NEVER { "void" } else if n < 0 { "unknown" } else if n == I64 { "bigint" } else { "number" }
+  return { name, raw, abi: kindOf(ts, t) }
+}
+
+export function boundaryOf(ts: Types, s: HostSide): Boundary {
+  const fns: DtsFn[] = []
+  for x in s.shown {
+    const f = x.code
+    if f == null { continue }
+    const d = if f.decl < 0 { null } else { nodeAt(f.decl) }
+    const params = f.params.mapIndexed((t, i) => {
+      const p = if d is FuncDecl { nodeAt(d.fnParams[i]) } else { null }
+      return crossing(ts, if p is Param { p.parName } else { "" }, t)
+    })
+    fns.push({ name: x.name, params, result: crossing(ts, "", f.result) })
+  }
+  return {
+    floor: s.floor,
+    fns,
+    vars: s.shown
+      .filter((x) => x.code == null)
+      .map(
+        (x) => ({ name: x.name, ty: showType(ts, x.ty), abi: kindOf(ts, x.ty) }),
+      ),
+    bytes: s.helpers.includes("__vl_u8_new__"),
+    text: s.helpers.includes("__vl_str_of_u8__"),
+    ownMemory: s.ownMemory,
+    givenMemory: s.givenMemory,
+    traps: s.traps,
+  }
+}

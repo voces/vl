@@ -14,6 +14,7 @@ import {
   Opnd,
   RAtomic,
   RCall,
+  RDeliver,
   RGetField,
   RGlobalGet,
   RListCut,
@@ -93,10 +94,23 @@ import {
   unitMake,
   unitsPlan,
 } from "../ir_unit_store"
-import { RLayouts, RList, RMap, RPrim, RRecord, RepNode } from "../rep_node"
+import {
+  RLayouts,
+  RList,
+  RMap,
+  RNullable,
+  RPrim,
+  RRecord,
+  RepNode,
+} from "../rep_node"
 import { eqRepElem } from "../ir_eq"
 import { repNodeAt } from "../rep_table"
-import { repMapSlot, repStoreHeap, repStoreNote } from "../ir_rep_store"
+import {
+  repMapSlot,
+  repStoreBack,
+  repStoreHeap,
+  repStoreNote,
+} from "../ir_rep_store"
 import { unitMap, unitMapType } from "../ir_unit_map"
 import { putSleb, putUleb } from "../wasm_names"
 import {
@@ -114,7 +128,7 @@ import {
   memLimits,
 } from "../mem_layout"
 import { memGiven } from "../emit_sections"
-import { abiOf, shownOf } from "./abi"
+import { HostSide, abiOf, shownOf } from "./abi"
 import { Export } from "./exports"
 import { hostKey } from "./hosts"
 import { FACTS, WINDOW } from "./machine"
@@ -145,6 +159,7 @@ import {
   I64,
   NEVER,
   NOTHING,
+  NULL,
   STR,
   TypeNode,
   Types,
@@ -181,7 +196,12 @@ type Import = {
 const TRAP_GLOBALS = ["__vl_trap_index__", "__vl_trap_length__"]
 
 // `why` says which function the lowering could not write, or is "".
-export type Built = { why: string, bytes: u8[], entries: CodeEntry[] }
+export type Built = {
+  why: string,
+  bytes: u8[],
+  entries: CodeEntry[],
+  side: HostSide | null,
+}
 
 // One build: the rep of each core type and of each storage that `layouts` numbers, what the function
 // being written uses, and the number and the name of each function.
@@ -208,8 +228,13 @@ type Build = {
   names: string[],
   // What the walk writes and this file does not map, or "".
   missing: string,
+  // By the rep of a value that may be null: the heap type of the object a number or a boolean is in,
+  // or -1 for a reference, which is null itself.
+  nullable: {[i32]: i32},
   // The reps of slots that hold records of several layouts.
   several: {[i32]: boolean},
+  // The reps whose values are on any struct type.
+  structs: {[i32]: boolean},
   // By rep: the reps of a list's elements or a record's fields.
   kids: {[i32]: i32[]},
   // What is still to be written of the types made so far, and the maps among them, each with the lists
@@ -299,8 +324,13 @@ function importsOf(all: Instance[], hosts: Host[]): Import[] {
     }
   }
   const out: Import[] = []
+  // A file that asks std's host for nothing runs where there is none.
+  const asks = all.some(prints)
+    || used
+    .keys()
+    .some((k) => HOSTS.includes(k) || fsIntrinsicSlot(k) >= 0)
   for h, i in HOSTS {
-    if i < ALWAYS || used.has(h) {
+    if asks && i < ALWAYS || used.has(h) {
       out.push(
         {
           module: "imports",
@@ -486,6 +516,8 @@ export function buildProgram(
     known: Map(),
     names,
     missing: "",
+    nullable: Map(),
+    structs: Map(),
     several: Map(),
     kids: Map(),
     later: [],
@@ -527,11 +559,11 @@ export function buildProgram(
   }
   for key, x in parts {
     const why = add(key, null, () => partOf(p, key, x))
-    if why != "" { return { why, bytes: [], entries: [] } }
+    if why != "" { return { why, bytes: [], entries: [], side: null } }
   }
   for f in calleesFirst(run, all) {
     const why = add(f.key, f.code, () => irOf(p, f))
-    if why != "" { return { why, bytes: [], entries: [] } }
+    if why != "" { return { why, bytes: [], entries: [], side: null } }
   }
   if optimized {
     const why = unitsPlan(k.store, waiting)
@@ -583,6 +615,11 @@ function factsOf(m: MemFacts): {[string]: i64} {
   out[FACTS.window] = ioWindowAt(m) as i64
   out[FACTS.windowBytes] = IO_WINDOW_BYTES as i64
   return out
+}
+
+// Whether the code of `f` prints a text, which is no call before it is lowered.
+function prints(f: Instance): boolean {
+  return f.code.stmts.some((n) => n is SEffect && n.efRhs is RPrint)
 }
 
 // Whether `n` deletes from a map, or empties one: a walk under way has to find its place again.
@@ -648,6 +685,13 @@ function made(p: Build, r: i32, n: RepNode): i32 {
   if n is RRecord { return mintedRecord(p, r, n) }
   if n is RLayouts { return mintedLayouts(p, r, n) }
   if n is RMap { return mintedMap(p, r) }
+  if n is RNullable { return mintedNullable(p, r, n) }
+  if n is RPrim && n.rpK == "null" {
+    // Null alone is a number that nothing reads.
+    const zero = minted(p, storageOf(p.ts, p.layouts, I32))
+    p.minted[r] = zero
+    return zero
+  }
   const own = repMint(n)
   p.minted[r] = own
   if n is RPrim && n.rpK == "str" {
@@ -776,13 +820,96 @@ function mintedMap(p: Build, r: i32): i32 {
   return at
 }
 
-// How a value of rep `r` is kept in a field. Only a variable and a place in a list
-// that nothing is in yet are null.
+// How a value of rep `r` is kept in a field. Only a variable, a place in a list that nothing is in
+// yet and a value that may be null are null.
 function given(p: Build, r: i32): u8[] {
   const out: u8[] = []
   pushAll(out, p.wasm[r] ?? [])
-  if out.length > 1 { out[0] = 0x64 }
+  if out.length > 1 && !p.nullable.has(r) { out[0] = 0x64 }
   return out
+}
+
+// What tells the object a number is in from a record of one field.
+const BOX_KEY = -7
+
+// A value that may be null. A reference is null itself; a number or a boolean is in an object of its
+// own, and the reference to that is.
+function mintedNullable(p: Build, r: i32, n: RNullable): i32 {
+  const inner = minted(p, n.rnInner)
+  const bytes = p.wasm[inner] ?? []
+  if bytes.length > 1 {
+    const own = repMint({ rnInner: inner, rnDisc: 1 })
+    p.minted[r] = own
+    repStoreNote(own, repStoreHeap(inner), repStoreBack(inner))
+    p.wasm[own] = bytes
+    p.nullable[own] = -1
+    const heap = p.heaps[inner]
+    const shared = p.runtime[inner]
+    const e = repAt(p.layouts, n.rnInner)
+    if e is RPrim && e.rpK == "str" { p.runtime[own] = "string" }
+    if heap != null { p.heaps[own] = heap }
+    if shared != null { p.runtime[own] = shared }
+    if p.several.has(inner) { p.structs[own] = true }
+    const kids = p.kids[inner]
+    if kids != null { p.kids[own] = kids }
+    return own
+  }
+  const key = "null or " + typeKey(p.ts, repType(p.layouts, n.rnInner))
+  const heap = unitType(key)
+  const box = repReserve()
+  repStoreNote(box, heap, -1)
+  p.later.push({ heap, parts: [inner], isArray: false })
+  const node: RepNode = {
+    rrFields: [inner],
+    rrVariant: false,
+    rrHeapKey: BOX_KEY,
+  }
+  const own = repMint(
+    {
+      rnInner: if repSet(box, node) { box } else { repMint(node) },
+      rnDisc: 1,
+    },
+  )
+  p.minted[r] = own
+  repStoreNote(own, heap, -1)
+  p.wasm[own] = refTo(heap)
+  p.heaps[own] = key
+  p.nullable[own] = heap
+  return own
+}
+
+// `o` at type `to`, which is its own type with or without null: the same value as its new place
+// stores it.
+function restored(p: Build, c: Code, o: Opnd, to: i32): Rhs {
+  const from = match o {
+    OVar => c.vars[o.ov].ty
+    OImm => o.oiRep
+    OStr => STR
+  }
+  const a = repOf(p, from)
+  const b = repOf(p, to)
+  const x = opndOf(p, o)
+  const box = p.nullable[b] ?? -1
+  const boxed = p.nullable[a] ?? -1
+  if a == b { return { dvV: x, dvOp: "retag" } }
+  if shapeOf(p.ts, from) == NULL {
+    return { rwOp: "ref.null", rwHeap: repStoreHeap(b), rwArgs: [], rwImm: 0 }
+  }
+  if box >= 0 {
+    return { rwOp: "struct.new", rwHeap: box, rwArgs: [x], rwImm: 0 }
+  }
+  if boxed >= 0 {
+    return { rwOp: "struct.get", rwHeap: boxed, rwArgs: [x], rwImm: 0 }
+  }
+  if p.nullable.has(a) && !p.nullable.has(b) {
+    return {
+      rwOp: "ref.as_non_null",
+      rwHeap: repStoreHeap(b),
+      rwArgs: [x],
+      rwImm: 0,
+    }
+  }
+  return { dvV: x, dvOp: "retag" }
 }
 
 // WebAssembly's type of every struct.
@@ -1260,6 +1387,9 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
         const none: Rhs = { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }
         return { lDst: n.lDst, lRhs: none }
       }
+      if r is RDeliver && r.dvOp == "retag" {
+        return { lDst: n.lDst, lRhs: restored(p, c, r.dvV, c.vars[n.lDst].ty) }
+      }
       return { lDst: n.lDst, lRhs: rhsOf(p, f, c, n.lRhs) }
     }
     SEffect => {
@@ -1430,7 +1560,9 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
     if isFact(g.key) { return { poOp: "add", poArgs: [] } }
     return {
       ggSym: globalOf(p, g),
-      ggNonNull: !isMachine(repOf(p, g.ty)),
+      ggNonNull: !isMachine(repOf(p, g.ty))
+        && shapeOf(p.ts, g.ty) != NULL
+        && !p.nullable.has(repOf(p, g.ty)),
       ggNn: -1,
     }
   }
@@ -1503,13 +1635,13 @@ function putRep(p: Build, l: UnitLink, out: u8[], r: i32) {
     pushAll(out, p.wasm[r] ?? [])
     return
   }
-  out.push(0x64)
+  out.push(if p.nullable.has(r) { 0x63 } else { 0x64 })
   const own = p.heaps[r]
   const shared = p.runtime[r]
   if own != null { putSleb(out, unitLinkType(l, own)) }
   else if shared != null { putSleb(out, unitLinkRuntime(l, shared)) }
   else if n is RPrim { putSleb(out, unitLinkRuntime(l, "string")) }
-  else if n is RLayouts { putSleb(out, STRUCT) }
+  else if n is RLayouts || p.structs.has(r) { putSleb(out, STRUCT) }
   else { p.missing = "a parameter or a result of this type" }
 }
 
@@ -1546,7 +1678,7 @@ function globalEntry(p: Build, l: UnitLink, t: i32): u8[] {
   const own: u8[] = []
   putType(p, l, own, t)
   const kind = own[0]
-  if kind == 0x64 {
+  if kind == 0x64 || kind == 0x63 {
     own[0] = 0x63
     const heap = own.slice(1, own.length)
     own.push(1)
@@ -1745,7 +1877,7 @@ function fileOf(
     p.missing = "an exported function named `memory` beside the program's own memory"
   }
   const why = if p.missing != "" { p.missing } else { l.ukWhy }
-  if why != "" { return { why, bytes: [], entries: [] } }
+  if why != "" { return { why, bytes: [], entries: [], side: null } }
   const heap = rest.urTypes.length
   const sigs: Sigs = { first: heap, entries: [], byText: Map() }
   const memory = x.memory
@@ -1853,5 +1985,17 @@ function fileOf(
   }
   const abi = abiOf(p.ts, w, memory != null && !given)
   if abi.length > 0 { section(out, 0, abi) }
-  return { why: "", bytes: out, entries }
+  const side: HostSide = {
+    floor: x.imports
+      .filter((f) => f.module == "imports")
+      .map((f) => f.name),
+    shown: shownOf(w, memory != null && !given),
+    helpers: x.helpers,
+    ownMemory: memory != null && !given,
+    givenMemory: given,
+    traps: rest.urGlobals.some(
+      (g) => TRAP_GLOBALS.includes(g.lgName),
+    ),
+  }
+  return { why: "", bytes: out, entries, side }
 }

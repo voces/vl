@@ -97,15 +97,15 @@ so no walk rests on a build's settings.
 function that runs each module's top level in order. `compiler/core/abi.vl:abiOf` writes how each
 exported value crosses ([`js-embed`](../js-embed.md)), and a program whose exports take or give strings
 or `u8[]`s carries the helpers that a host makes and reads them with. The memory is there only where
-the code touches it.
+the code touches it. `compiler/core/boundary.vl:boundaryOf` gives
+`vl build --dts` what it declares: the file's imports, exports and memory.
 
 **Nominal types.** A value of `type N = new B` is stored as a `B`. A literal goes to an `N` as it
 stands, and any other value needs a cast. `compiler/core/newtypes.vl:atBase` runs an operator at the base and gives an
 `N` back where the result has the base's type; two nominal types don't meet in one. `lists.vl:madeAs`
 opens an `N` for a literal of a list, a map or a record.
+Operators, getters and `flat` layouts have [their own page](declared.md).
 
-**Strings in loops.** A string that a loop indexes and does not write is read through a slice made
-before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
 **What std is written with.** `floor.vl:floorCall` builds the calls of `vl:intrinsics` that work on lists,
 strings and traps; `numbers.vl:numberOp` builds those on numbers from today's table of them. A name in
 neither is undeclared. A cast that can fail (`casts.vl:checked`) takes the nearest value that its
@@ -120,6 +120,8 @@ own functions and those it imports, whose first parameters are of kinds that sha
 built. A method call takes the one whose `self` takes the receiver. Next it asks the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the
 methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
 receiver to go by and is refused.
+
+**Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
 
 **Refusals.** A fault is a question the program answers badly, at a place
 (`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
@@ -298,10 +300,8 @@ does the same for the functions that were generated. `optimized.vl` compiles for
 
 - A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
-- No unions or function values, and no cast that gives `null`. A decimal number in a string is
-  refused, since std's function for its digits takes a union.
-- A cast of a record to a nominal type and a value of a nominal type in a string are refused.
-- A method of a type's module that has no `self` type is not weighed against a getter of the same name.
+- No function values, no union but a type with `null`, and no cast that gives `null`. A decimal number
+  in a string is refused, since std's function for its digits takes a union.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A build is taken from only while the process lives: records have no file format.
 - The code store never forgets the texts it numbered: about two for each edit of a function.
