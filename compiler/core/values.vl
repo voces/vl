@@ -1,5 +1,6 @@
 // The state of one function's walk, and the values its expressions leave.
 
+import { startsWith } from "std:str"
 import { Asked, Fault, Finding, Said, faultAt } from "./asked"
 import { KeptCode } from "./kept"
 import {
@@ -44,7 +45,9 @@ import {
   Module,
   OpenBy,
   OpenType,
+  SETTLED,
   Write,
+  newInstance,
   tokOf,
 } from "./record"
 import { Solve } from "./solve"
@@ -123,6 +126,7 @@ export function binding(
     wide: -1,
     written: false,
     cell: "",
+    common: -1,
     ahead: false,
     made: null,
     open: -1,
@@ -168,8 +172,8 @@ export type Maybe = { has: Opnd, take: () => Value, ty: i32 }
 
 // What a test, or a write where `wrote`, showed of the variable in `slot`: it is a `ty`, as long as it
 // has been written `writes` times. `path` names the part that the fact is about, "" for the variable
-// itself, and `steps` the fields on the way. A fact that `ends` at calls and at writes of those
-// fields holds while none came after `at`.
+// itself, and `steps` the fields on the way, and the variable where functions inside one share it. A fact
+// that `ends` at calls and at writes of those holds while none came after `at`.
 export type Fact = {
   slot: i32,
   ty: i32,
@@ -293,6 +297,9 @@ export type Run = {
   modules: {[string]: Module},
   // The cell of each variable that has one, by its declaration.
   cells: {[i32]: Instance},
+  // By name, what keeps the types of the variables of common_vars.vl; and by function, the names of its own.
+  commons: {[string]: Instance},
+  commonIn: {[i32]: string[]},
   // What the program takes from its host, by name, in the order it is first declared.
   hosts: {[string]: Host},
   // The key of the module whose variables may still change their types, or "", and whether one has
@@ -315,6 +322,8 @@ export type Run = {
   choose: (w: Walk, test: Opnd, a: () => Value, b: () => Value, seeded: boolean, node: i32) => Value,
   // Notes that a value of the first type goes where the second is known of it (stands.vl).
   stood: (w: Walk, from: i32, to: i32, node: i32, kept: boolean) => void,
+  // What of a function of the first type can't be built yet as one of the second, or "".
+  lacks: (w: Walk, from: i32, to: i32) => string,
   // Who hears what the walk of one instance finds, or null.
   hears: Listener | null,
   // The type of a value that is one of two, where its place asks for none.
@@ -409,6 +418,20 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     // Also while its own value is worked out, when it has no type yet.
     event(w, "read", b.cell, node)
     if b.ty != NEVER { op = readGlobal(w.b, b.cell, b.ty) }
+  } else if b.common >= 0 {
+    w.b.node = node
+    op = let_(
+      w.b,
+      b.ty,
+      {
+        gfV: ovOf(b.slot),
+        gfIx: 0,
+        gfAt: -1,
+        gfStored: false,
+        gfStr: false,
+        gfShared: false,
+      },
+    )
   }
   return {
     ty: b.ty,
@@ -428,10 +451,14 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
   }
 }
 
+// `o` for a slot of type `t`: one for records of several layouts, or a box, takes it by way of a variable.
+export function toSlot(w: Walk, t: i32, o: Opnd): Opnd {
+  return if typeAt(w.ts, t).form == "held" || isBox(w.ts, t) { stageAt(w.b, t, o, w.b.at.length) } else { o }
+}
+
 // Stores `o` in variable `b` that functions share, and gives what it holds then where that is `used`.
 export function storeShared(w: Walk, b: Binding, o: Opnd, used: boolean): Opnd {
-  // A slot for records of several layouts takes one of them by way of a variable.
-  const from = if used || typeAt(w.ts, b.ty).form == "held" || isBox(w.ts, b.ty) { stageAt(w.b, b.ty, o, w.b.at.length) } else { o }
+  const from = if used { stageAt(w.b, b.ty, o, w.b.at.length) } else { toSlot(w, b.ty, o) }
   writeGlobal(w.b, b.cell, b.ty, from)
   return from
 }
@@ -807,6 +834,44 @@ export function narrowed(w: Walk, v: Value): boolean {
   return true
 }
 
+// Whether `b` lives apart from the code's own variables, so that other code can write it at a call.
+export function isApart(b: Binding): boolean {
+  return b.cell != "" || b.common >= 0
+}
+
+// How the name of a record begins that holds a variable of common_vars.vl. No type of a program has it.
+export const COMMON = "var "
+
+export function isCommonRecord(ts: Types, t: i32): boolean {
+  return t >= 0 && startsWith(ts.nodes[t].name, COMMON)
+}
+
+// What keeps the type of the variable of common_vars.vl that has `name`, in every function that uses it.
+export function commonHolder(w: Walk, name: string): Instance {
+  const had = w.run.commons[name]
+  if had != null { return had }
+  const h = newInstance(COMMON + name, w.m, -1, [], NEVER)
+  w.run.commons[name] = h
+  return h
+}
+
+// What keeps the type of variable `b`, which is declared at `node`.
+export function keeperOf(w: Walk, b: Binding, node: i32): Instance {
+  if b.common < 0 { return holderOf(w, node) }
+  return commonHolder(
+    w,
+    w.ts.nodes[b.common].name.slice(
+      COMMON.length,
+      w.ts.nodes[b.common].name.length,
+    ),
+  )
+}
+
+// What a function that uses `b` around it is handed: its value, or the record that it lives in.
+export function handed(w: Walk, b: Binding, node: i32): Value {
+  return if b.common < 0 { readOf(w, b, node) } else { plain(b.common, ovOf(b.slot)) }
+}
+
 // The instance that keeps the type of the `let` at `node`: its cell, or the one being walked.
 export function holderOf(w: Walk, node: i32): Instance {
   return w.run.cells[node] ?? w.i
@@ -819,7 +884,8 @@ export function isShared(w: Walk, m: Made): boolean {
 
 // Whether a use may give a variable that `h` keeps another type.
 export function canChange(w: Walk, h: Instance): boolean {
-  return h === w.i || h.home.key == w.run.open
+  return h === w.i
+    || (if startsWith(h.key, COMMON) { h.at != SETTLED } else { h.home.key == w.run.open })
 }
 
 function changed(w: Walk, h: Instance) {
@@ -967,6 +1033,11 @@ function deliveredNow(
       return v.op
     }
     if narrowed(w, v) || remade(w, v, to) { return v.op }
+    const lacks = w.run.lacks(w, from, to)
+    if lacks != "" {
+      unbuilt(w, node, lacks)
+      return v.op
+    }
     fault(w, node, { q: "expected", to: to, from: from, name: "" })
     return v.op
   }
@@ -1295,9 +1366,13 @@ export function widerOf(ts: Types, a: i32, b: i32): i32 {
 
 // Gives `let` `b` a type that also holds values of type `t` on the next round, if one does.
 export function rise(w: Walk, b: Binding, t: i32) {
-  const to = oneOf(w.ts, b.ty, t)
-  const h = holderOf(w, b.node)
-  if isGone(to) || to == b.ty || !canChange(w, h) { return }
+  // Two open parts that met are one type.
+  const had = given(w.opens, b.ty)
+  const all = given(w.opens, t)
+  if had == all { return }
+  const to = oneOf(w.ts, had, all)
+  const h = keeperOf(w, b, b.node)
+  if isGone(to) || to == had || !canChange(w, h) { return }
   raise(w, h, b.node, to)
 }
 
@@ -1374,7 +1449,7 @@ export function inVariable(w: Walk, v: Value): Value {
 // and a use at `to` asks for that: an `i32` rises to `i64`. An `f64` becomes an `f32`, unless that
 // has been tried and a store wants the `f64`.
 export function widen(w: Walk, r: Binding, to: i32) {
-  const h = holderOf(w, r.width)
+  const h = keeperOf(w, r, r.width)
   const had = h.raised[r.width]
   if !canChange(w, h) || to == I64 && h.narrow[r.width] == true { return }
   if !(r.ty == I32 && to == I64 || r.ty == F64 && to == F32 && had == null)

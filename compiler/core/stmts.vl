@@ -1,6 +1,7 @@
 // Statements, and the walk of a whole body.
 
 import { functionsIn, holdsFunc, kindOf, ownOf } from "./fits"
+import { commonName, commonOf, commonRaised, isCommon } from "./common_vars"
 import { isGeneric } from "./known_funcs"
 import { standingBody } from "./stands"
 import { isLiteral } from "./calls"
@@ -67,7 +68,7 @@ import {
   stmt,
 } from "./code"
 import { isSpread } from "./build_lists"
-import { Tree, constAt, isRun, namedTree } from "./consts"
+import { Tree, constAt, isRun, literalTree, namedTree } from "./consts"
 import { Instance, Step } from "./record"
 import {
   BOOL,
@@ -147,6 +148,7 @@ import {
   binding,
   bindingOf,
   bringIn,
+  constant,
   deliverTo,
   dropped,
   event,
@@ -452,7 +454,24 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     return
   }
   const written = if n.letType < 0 { -1 } else { typeAt(w, n.letType) }
+  const common = !fixed && isCommon(w, n.letName)
   if n.letInit < 0 {
+    const zero = if common && isNum(written) { constant(literalTree("0")) } else if common && written == BOOL { plain(BOOL, imm(BOOL, 0)) } else { null }
+    if common && zero == null && written >= 0 {
+      unbuilt(
+        w,
+        node,
+        "a variable with no value yet that a function inside another shares",
+      )
+      return
+    }
+    if zero != null {
+      // It is made here, before anything can share it, and nothing reads the value that it begins with.
+      const b = commonDeclared(w, n, node, zero, written)
+      bind(w, b)
+      w.unset = w.unset.concat([b.slot])
+      return
+    }
     if written < 0 {
       unbuilt(w, node, "a variable with no type and no value")
       return
@@ -487,6 +506,10 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     bind(w, b)
     return
   }
+  if common && !isGone(v.ty) && v.ty != VOID {
+    bind(w, commonDeclared(w, n, node, v, written))
+    return
+  }
   const born = written < 0 && tree != null && !isRun(tree)
   const ty = if w.i.raised.has(node) && !born { heldBy(w, raisedTo(w, node), v.ty) } else if written >= 0 { if fixed || kindOf(w.ts, written).form != "func" { placed(w, v, written) } else { written } } else if v.ty == VOID { NEVER } else if born { w.i.raised[node] ?? v.ty } else { v.ty }
   if written >= 0 { asked(w, v, ty) }
@@ -513,6 +536,26 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     b.wide = if born && ty == I64 && v.ty == I32 { node } else { v.wide }
   }
   bind(w, b)
+}
+
+// The variable that `n` declares with value `v`, where functions inside this one share it.
+function commonDeclared(
+  w: Walk,
+  n: LetDecl,
+  node: i32,
+  v: Value,
+  written: i32,
+): Binding {
+  const born = written < 0 && v.tree != null && !isRun(v.tree)
+  const name = commonName(w, node, if written < 0 { v.ty } else { written })
+  const raised = commonRaised(w, name, node)
+  const ty = if written >= 0 { written } else if born { raised ?? v.ty } else { heldBy(w, raised, v.ty) }
+  if written >= 0 { asked(w, v, ty) }
+  const width = if born { node } else { -1 }
+  const b = commonOf(w, n.letName, name, node, ty, v, n.letInit, width)
+  b.written = written >= 0
+  b.generic = written < 0 && namesGeneric(w, n.letInit) && isGeneric(w, v.ty)
+  return b
 }
 
 // The type of a variable that writes gave type `raised`, or none, and that begins with a value of type
@@ -1476,6 +1519,23 @@ function functionBody(w: Walk, i: Instance) {
   for b, k in own {
     // A write in the body gives it another type than the call did.
     const to = i.raised[b.node]
+    if isCommon(w, b.name) {
+      const name = commonName(w, b.node, b.ty)
+      const v = plain(b.ty, ovOf(b.slot))
+      const x = commonOf(
+        w,
+        b.name,
+        name,
+        b.node,
+        commonRaised(w, name, b.node) ?? b.ty,
+        v,
+        b.node,
+        -1,
+      )
+      x.written = true
+      bind(w, x)
+      continue
+    }
     if to != null {
       const o = deliverTo(w, plain(b.ty, ovOf(b.slot)), to, b.node)
       b.slot = local(w.b, to)
