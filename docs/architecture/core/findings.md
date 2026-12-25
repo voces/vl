@@ -24,6 +24,11 @@ function, and `x ?? 1` is not for an `x` that every call so far hands an `i32`.
 `words.vl:ofFinding` makes the sentence. `core_build.vl` adds each to the table of findings that
 `vl check` prints today's from. std's own code is left out.
 
+Three findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
+written there, an equality of records that walks a list, and an `as!` of a float to a whole type. The last
+one is given only where the float may be a quotient. That is read off the code as written, once every
+walk is done, by what each name means (`quotients.vl`).
+
 A test against null of what a write just put in a variable is not found: a reader keeps it as a check
 (`Fact.wrote`).
 
