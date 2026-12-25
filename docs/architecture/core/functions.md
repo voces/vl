@@ -3,7 +3,7 @@
 [Architecture](../README.md) › [`core`](README.md) › `core-functions`
 
 **Status:** partial. Functions inside others, lambdas, functions as arguments and written function
-types are built. A variable or a new list holds known functions, or any function of a written type.
+types are built. A variable, a list, a map or a field holds known functions, or any function of a written type.
 
 **Invariant.** A function has one storage whatever its type says, so a function type changes no
 layout, and a call never asks how the function that it runs is stored.
@@ -26,6 +26,10 @@ it. The call (`sets.vl:callOneOf`) branches on the number and runs each function
 arguments, and gives what the results have in common. A set at a written type stands there function by
 function. A `let` that begins with a generic function which the program names there takes only generic ones
 (`Binding.generic`, [T9.3](../../spec/functions.md#t9-3)).
+
+**A list, a map or a field that begins with functions** is an open part of its type (`opens.vl:openFunctions`),
+so it takes each function that is written there later, by any name. Two such containers that meet have one
+set. A place of a written type sees the functions there and adds none.
 
 **A function inside another** (`functions.vl`) becomes an instance that takes the variables it reads
 around it as parameters after its own. `reachedBy` finds them, by itself or through a function that it
@@ -76,7 +80,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 
 Each of these is refused by name.
 
-- A function written later into a list, a map or a field that holds known functions.
+- A function that a place of a written type adds to a list which other names know by its own functions.
 - A call of one of several functions whose results have no type in common but a union.
 - A variable that functions inside another share and that begins with no value, unless its type is a
   number type or `boolean`.
