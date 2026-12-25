@@ -139,9 +139,10 @@ and `{t: "b", f: G}` form no group and are one layout with no box; `{t: "a" | "b
 `{t: "b", f: G}` are two arms, as are tags that are `string`, nullable or lists. Members joined by a
 chain of shared values are one group. The
 union keeps the order of its arms, and `armAt` reads a member's place from it; it has none for a box
-that is a member, or for a type that is stored as no member is. The heap type of a
-value names the arm too (`unit.vl:memberKey`), so one that goes to a union with other arms is put in the box it has
-there.
+that is a member, or for a type that is stored as no member is. The heap type of a value names the arm
+too (`unit.vl:memberKey`), and arms belong to one union: a value that goes to a union with other arms is
+put anew in the box it has there (`unions.vl:waysIn`). A test that the arms can't answer is refused
+(`tests.vl:untold`).
 
 **Read where it is stored.** A reader knows a value by its layout, its literals and its arm, and by
 nothing else. So where a value stays stored as it is (`fits.vl:inPlace`, for each pair of members
