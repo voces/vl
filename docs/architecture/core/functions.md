@@ -70,6 +70,22 @@ number (`dispatch.vl`). That function is laid out before its callers and after t
 function, and gives the result at `F`'s type. The same walk is the check that the function fits, so a
 fault in it is reported where the function was handed over (`place.vl`).
 
+**A union of function types.** Members that only their function types tell apart have the one
+storage, so a box holds the number of its member (`shapes.vl:placesIn`), and `is` and `match` read it. A
+number belongs to one union: a value that goes to another is given the number it has there. The
+function that goes to `F | G` is put at the one it fits. Where it fits both, it takes the one whose
+parameters it is written with, then the one whose result it has (`stands.vl:pickedBy`), and with a parameter of no written
+type it is refused ([T8.3](../../spec/functions.md#t8-3)). A test asks whether the member fits the
+tested type, so a function put at `F` is a `G` too where `F` fits `G`.
+
+**Known functions beside a written type.** A variable or list that takes functions of the module and a
+value of type `F` holds the set and `F`. A call tests for each known function first and goes to `F`'s
+dispatcher last (`sets.vl:callOneOf`). A container that goes to a place written at `F` adds nothing to
+its set, for the place only reads its functions as `F`.
+
+**What a call of a set gives** is the join of the results
+([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `i32 | f64`.
+
 A number is a slot of the unit until the module's functions are laid out (`Code.numbers`), and the
 branches of a type are the functions that `Code.uses` says stand there. So the code of a function
 that hands one over names both, and changes with neither the numbers nor the other functions.
@@ -84,7 +100,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 
 ## How it is checked
 
-`tests/vl/core/functions.test.vl` compiles programs and compares what they print, or their refusal.
+`tests/vl/core/linked/function_instances.vl` compiles programs and compares what they print, or their refusal.
 `scripts/both-cores.vl` runs every program of the repository on both compilers.
 
 ## Gaps
@@ -92,7 +108,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which other names know by its own functions.
-- A call of one of several functions whose results have no type in common but a union.
+- A call of a value of type `F | G` that no test has narrowed.
 - A variable that functions inside another share and that begins with no value, unless its type is a
   number type or `boolean`.
 - A function inside another with a default, or with a bound on a type parameter of its own, and one that

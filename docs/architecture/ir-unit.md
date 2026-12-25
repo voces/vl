@@ -171,7 +171,7 @@ key holds a digest of each graph's text, and is itself a digest (`compiler/core/
 same in every process. The price is that an edit to a
 type also gives up the code of each function that lists a type reaching it. The compiler itself is not in
 the key: who keeps units beyond one process names the compiler
-([`core-walk`](core/walk.md#what-the-cache-folder-keeps)).
+([`core-reuse`](core/reuse.md#what-the-cache-folder-keeps)).
 
 Copies need no row. For each listed callee offered by then, the key holds that callee's
 own key, which stands for its body, its storage and what it copied in turn. It is read off the `IrFn` the
