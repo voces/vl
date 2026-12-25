@@ -3,65 +3,144 @@
 import { keepAnswers } from "./reuse"
 import { Run } from "./values"
 import { newRun, walkProgram } from "./module"
-import { Instance, Source } from "./record"
+import { Instance, Source, Wrong } from "./record"
 import { Types, newTypes } from "./table"
-import { sentence } from "./words"
+import { aroundAll, wordsAt } from "./place_words"
+import { ofFinding, sentence } from "./words"
 import { buildProgram, reached } from "./unit"
 import { HostSide } from "./abi"
 import { CodeEntry } from "./places"
 import { layoutsOf } from "./storage"
 import { withEquals } from "./equals"
-import { externDecls } from "../ast"
-import { mimpKeys } from "../missing_import"
-import { namesOf } from "./names"
-import { nameWords } from "./name_words"
+import {
+  FuncDecl,
+  NumLit,
+  Program,
+  declNameTokOf,
+  externGlobalLinkOfNode,
+  nodeAt,
+  nodeTokOf,
+  tokText,
+} from "../ast"
+import { isReserved, namesOf } from "./names"
+import { nameWords, reservedWords } from "./name_words"
+import { wrongExterns, wrongNumbers } from "./syntax"
 import { brokenWrites } from "./writes"
-import { Fault } from "./asked"
-
-// What is wrong, at node `node`, or at its token `tok` where that is not -1.
-export type Wrong = { node: i32, tok: i32, text: string }
+import { AskedPart, Fault } from "./asked"
 
 // `run` is what the next build may take from.
+// A finding of the walk: its code and what it says.
+export type Told = { node: i32, code: string, text: string }
+
 export type Answer = {
   wrong: Wrong[],
+  // Code that does nothing, each with its finding's code.
+  findings: Told[],
   bytes: u8[],
   entries: CodeEntry[],
   side: HostSide | null,
   run: Run,
 }
 
-function noFile(wrong: Wrong[], run: Run): Answer {
-  return { wrong, bytes: [], entries: [], side: null, run }
+function noFile(wrong: Wrong[], findings: Told[], run: Run): Answer {
+  return { wrong, findings, bytes: [], entries: [], side: null, run }
 }
 
 function said(ts: Types, faults: Fault[]): Wrong[] {
+  if faults.length == 0 { return [] }
+  const a = aroundAll()
   return faults.map(
-    (f) => ({ node: f.at.node, tok: f.at.tok, text: sentence(ts, f) }),
+    (f) => ({
+      node: f.at.node,
+      tok: f.at.tok,
+      text: if f.by == null { wordsAt(ts, f.asked, f.at.node, a) } else { sentence(ts, f) },
+    }),
   )
 }
 
-// What is wrong with the names of `sources`, whether anything calls the code they are in or not.
-function wrongNames(sources: Source[]): Wrong[] {
-  const out: Wrong[] = []
+// The top-level statement of module `root` that holds node `at`, or -1. A parse makes the nodes of one
+// after those of the statements above it.
+function statementAt(root: i32, at: i32): i32 {
+  const p = nodeAt(root)
+  if !(p is Program) { return -1 }
+  return p.progStmts.find((s) => s >= at) ?? -1
+}
+
+// The token that names `name` in an `export { … }` of the module of nodes `from` to `root`, or -1.
+function exportTok(from: i32, root: i32, name: string): i32 {
+  for t in nodeTokOf(from - 1) + 1 to nodeTokOf(root) {
+    if tokText(t) == name { return t }
+  }
+  return -1
+}
+
+// What the text of `sources` alone shows to be wrong, whether anything calls the code or not.
+function wrongText(sources: Source[], called: {[i32]: boolean}): Wrong[] {
+  const out = wrongExterns()
   const uses: i32[] = []
   for s in sources {
     let from = 0
     for o in sources {
       if o.root < s.root && o.root >= from { from = o.root + 1 }
     }
-    const mod = mimpKeys.indexOf(s.key)
-    const own = externDecls()
-      .filter((d) => d.mod == mod || mod < 0)
-      .map((d) => d.vl)
+    const hosts = s.hosts.map((d) => d.vl)
     const linked = s.imports.concat(s.exports).map((x) => x.local)
-    const names = namesOf(from, s.root, own.concat(linked), uses)
+    // A function of a dependency that nothing reaches is not reported (D4.7).
+    const reached = (at: i32) => {
+      const top = if s.dep { statementAt(s.root, at) } else { -1 }
+      return top < 0 || !(nodeAt(top) is FuncDecl) || called.has(top)
+    }
+    const names = namesOf(from, s.root, hosts.concat(linked), uses)
     for f in names.faults {
+      if !reached(f.at) { continue }
       out.push(
         { node: f.at, tok: f.tok, text: nameWords(names, s.key, s.root, f) },
       )
     }
+    for h in hosts {
+      const own = names.values[h] ?? s.root
+      if own == s.root || externGlobalLinkOfNode(own) >= 0 { continue }
+      out.push(
+        {
+          node: own,
+          tok: declNameTokOf(own),
+          text: "'"
+            + h
+            + "' is declared `extern` — every call to it lowers to a host import, so this definition would never run",
+        },
+      )
+    }
+    for x in s.exports {
+      // One that the module declares itself is refused there.
+      if isReserved(x.local) && x.key != s.key {
+        const tok = exportTok(from, s.root, x.local)
+        out.push({ node: s.root, tok, text: reservedWords(x.local) })
+      }
+    }
+    for w in wrongNumbers(from, s.root) {
+      if reached(w.node) { out.push(w) }
+    }
   }
   return out
+}
+
+// Those of `faults` that `wrong` doesn't tell already, at the same node or of the same number. What
+// isn't built yet is no fault of a program that has another.
+function besides(wrong: Wrong[], faults: Fault[]): Fault[] {
+  const told = Map()
+  const numbers = Map()
+  for x in wrong {
+    told[x.node] = true
+    const n = if x.node < 0 { null } else { nodeAt(x.node) }
+    if n is NumLit { numbers[n.numText] = true }
+  }
+  return faults.filter(
+    (f) => f.asked.q != "unbuilt"
+      && !told.has(f.at.node)
+      && !(f.asked is AskedPart
+      && ["range", "pattern", "literal"].includes(f.asked.q)
+      && numbers.has(f.asked.name)),
+  )
 }
 
 // Compiles the program of `sources`, each after those it imports. What `before` walked and still
@@ -79,13 +158,13 @@ export function compileCore(
   const done = walkProgram(run, sources)
   if keep { keepAnswers(run) }
   run.before = null
-  const names = wrongNames(sources)
-  // What isn't built yet is no fault of a program that has another, and a wrong name is told once.
-  const told = Map()
-  for x in names { told[x.node] = true }
-  const faults = if names.length == 0 { done.faults } else { done.faults.filter((f) => f.asked.q != "unbuilt" && !told.has(f.at.node)) }
-  if names.length + faults.length > 0 {
-    return noFile(names.concat(said(ts, faults)), run)
+  const findings = done.findings.map(
+    (s): Told => ({ node: s.node, code: s.what.q, text: ofFinding(ts, s.what) }),
+  )
+  const text = wrongText(sources, done.called)
+  const faults = if text.length == 0 { done.faults } else { besides(text, done.faults) }
+  if text.length + faults.length > 0 {
+    return noFile(text.concat(said(ts, faults)), findings, run)
   }
   const shown: Instance[] = []
   for x in done.exports {
@@ -94,8 +173,8 @@ export function compileCore(
   const all = reached(run, done.starts.concat(shown))
   const layouts = layoutsOf(ts, all.map((i) => i.puts))
   const broken = brokenWrites(run, done.starts, shown, all, layouts)
-  if broken.length > 0 { return noFile(said(ts, broken), run) }
-  if !emit { return noFile([], run) }
+  if broken.length > 0 { return noFile(said(ts, broken), findings, run) }
+  if !emit { return noFile([], findings, run) }
   const b = buildProgram(
     run,
     done,
@@ -103,6 +182,15 @@ export function compileCore(
     layouts,
     optimized,
   )
-  if b.why != "" { return noFile([{ node: -1, tok: -1, text: b.why }], run) }
-  return { wrong: [], bytes: b.bytes, entries: b.entries, side: b.side, run }
+  if b.why != "" {
+    return noFile([{ node: -1, tok: -1, text: b.why }], findings, run)
+  }
+  return {
+    wrong: [],
+    findings,
+    bytes: b.bytes,
+    entries: b.entries,
+    side: b.side,
+    run,
+  }
 }

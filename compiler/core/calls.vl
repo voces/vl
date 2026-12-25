@@ -276,7 +276,12 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
       return unbuilt(w, node, "a method of a union")
     }
   }
-  fault(w, n.callFn, { q: "member", on: x.ty, name })
+  const by = if own != null && !own.ahead { own.node } else { all.find((a) => a.sig == null || !a.sig.self)?.node ?? -1 }
+  fault(
+    w,
+    n.callFn,
+    if by < 0 { { q: "member", on: x.ty, name } } else { { q: "not a method", name, by } },
+  )
   return noValue()
 }
 
@@ -347,22 +352,32 @@ function placesOf(
   nodes: i32[],
 ): i32[] {
   const out: i32[] = []
-  let moved = false
+  let moved = -1
   for label, i in names {
     const at = if label == "" { i + lead } else { s.names.indexOf(label) }
     if at < 0 {
       fault(w, nodes[i], { q: "label", name: label })
       return []
     }
-    if label == "" && moved {
-      fault(w, nodes[i], { q: "label order" })
+    if label == "" && moved >= 0 {
+      fault(
+        w,
+        nodes[i],
+        {
+          q: "label order",
+          name: names[moved],
+          its: out[moved] - lead + 1,
+          at: moved + 1,
+          there: s.names[moved + lead],
+        },
+      )
       return []
     }
     if at < lead || out.includes(at) {
       fault(w, nodes[i], { q: "label twice", name: s.names[at] })
       return []
     }
-    if at != i + lead { moved = true }
+    if at != i + lead && moved < 0 { moved = i }
     out.push(at)
   }
   return out
@@ -419,6 +434,11 @@ function callTo(
   }
   if got > single && !s.rest || got < least {
     fault(w, node, wanted)
+    return noValue()
+  }
+  const one = if s.rest { n.callArgNames.findIndex((l) => l != "") } else { -1 }
+  if one >= 0 {
+    fault(w, n.callArgs[one], { q: "label rest", name: n.callArgNames[one] })
     return noValue()
   }
   const places = placesOf(
@@ -586,10 +606,13 @@ function run(
   const args_ = types_.map((t) => anyOpen(w.opens, t))
   const asker = w.run.all.byKey[w.i.key] ?? -1
   let endless = false
+  // Whether it is a function that nothing calls whose types grow.
+  let idle = false
   // A type that the call gives has no name in the instance, which other calls share.
   const askAt = (types: i32[], asked: i32) => {
     if asked < 0 && grows(w, w.i, a.node, types.concat(args_)) {
       endless = true
+      idle = types.concat(args_).some((t) => hasPart(w.ts, t, [UNKNOWN]))
       return w.i
     }
     const own = types.mapIndexed(
@@ -618,6 +641,7 @@ function run(
   }
   const ask = (types: i32[]) => askAt(types, -1)
   let i = chosen(w, ask, s.params, nodes, vs, node)
+  if idle { return goneBy([UNKNOWN]) }
   if endless {
     fault(w, node, { q: "grows", name: a.name })
     return noValue()
@@ -826,7 +850,7 @@ function print(w: Walk, n: Call, node: i32): Value {
     fault(
       w,
       node,
-      { q: "arity", least: 1, most: 1, got: n.callArgs.length, name: "print" },
+      { q: "arity of", least: 1, most: 1, got: n.callArgs.length, name: "print" },
     )
     return noValue()
   }
