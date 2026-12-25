@@ -1,6 +1,7 @@
 // The program's file, from the records of its modules: every function gets its number, every type
 // its rep, and today's passes and lowering write each function's code.
 
+import { ovDeclPlain } from "../ast"
 import { codeOf, digestOf, forgetOthers, newKeptCode } from "./kept"
 import {
   IrFn,
@@ -25,6 +26,7 @@ import {
   RMapHelperOp,
   RMapOp,
   RMapSet,
+  RPrint,
   RRawOp,
   RValEq,
   Rhs,
@@ -93,7 +95,7 @@ import { repNodeAt } from "../rep_table"
 import { repMapSlot, repStoreHeap, repStoreNote } from "../ir_rep_store"
 import { unitMap, unitMapType } from "../ir_unit_map"
 import { putSleb, putUleb } from "../wasm_names"
-import { join as joinText } from "std:str"
+import { join as joinText, startsWith } from "std:str"
 import { indexOf, mapIndexed, some } from "std:array"
 import { atRep, newSteps, placeSteps } from "./retag"
 import { PartOp, Way, partFunction } from "./parts"
@@ -101,7 +103,11 @@ import { ownOf } from "./fits"
 import { addReads } from "./map_steps"
 import { CodeEntry, noteStretches, stretchesOf } from "./places"
 import { heldAt, listOf } from "./types"
-import { Code, Global } from "./code"
+import { Code, Global, NO_END, TRAP_END } from "./code"
+import { INTO_TEXT } from "./std_calls"
+import { helpNumFailFn } from "../gen_state"
+import { TRAP_FLUSH } from "../trap_flush"
+import { smallRange } from "./lists"
 import { Instance } from "./record"
 import { equalKey } from "./equals"
 import { Run, isNum, numKind } from "./values"
@@ -131,8 +137,9 @@ const HOSTS = [
   "__print_i64__",
   "__print_f64__",
   "__print_f32__",
+  TRAP_FLUSH,
 ]
-const HOST_TYPES = [[I32], [BOOL], [I32], [], [I64], [F64], [F32]]
+const HOST_TYPES = [[I32], [BOOL], [I32], [], [I64], [F64], [F32], []]
 const ALWAYS = 4
 const TRAP_GLOBALS = ["__vl_trap_index__", "__vl_trap_length__"]
 
@@ -259,7 +266,11 @@ export function buildProgram(
       imports.push(i)
     }
   }
-  for f in all { numbers[f.key] = numbers.length }
+  let intoText = -1
+  for f in all {
+    if startsWith(f.key, INTO_TEXT) { intoText = numbers.length }
+    numbers[f.key] = numbers.length
+  }
   const globals: {[string]: i32} = Map()
   const kept: Global[] = []
   for f in all {
@@ -284,7 +295,7 @@ export function buildProgram(
       umSlots: [],
       umExports: [],
       umHostGlobals: [],
-      umIntText: -1,
+      umIntText: intoText,
       umMapDeletes: deletes,
       umOptimized: optimized,
     },
@@ -501,15 +512,13 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
       2 => "u16[]"
       _ => "i16[]"
     }
-    const back = runtimeType(
-      match small {
-        0 => "u8[] bytes"
-        1 => "i8[] bytes"
-        2 => "u16[] bytes"
-        _ => "i16[] bytes"
-      },
-    )
-    const own = opened(p, r, runtimeType(name), back)
+    const back: RuntimeType = match small {
+      0 => "u8[] bytes"
+      1 => "i8[] bytes"
+      2 => "u16[] bytes"
+      _ => "i16[] bytes"
+    }
+    const own = opened(p, r, runtimeType(name), runtimeType(back))
     p.runtime[own] = name
     return filled(p, r, own, { rlsElem: minted(p, n.rlsElem) })
   }
@@ -975,7 +984,9 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
   match n {
     SLet => {
       const r = n.lRhs
-      if r is RListNew && !isNum(partType(p, c.vars[n.lDst].ty)) {
+      if r is RListNew
+        && r.lnFill.length == 0
+        && !startsAtZero(partType(p, c.vars[n.lDst].ty)) {
         // The IR has no room for references that are not there yet.
         const none: Rhs = { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }
         return { lDst: n.lDst, lRhs: none }
@@ -1017,6 +1028,14 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
     }
     SReturn => {
       return { rtHas: n.rtHas, rtV: opndOf(p, n.rtV) }
+    }
+    SRawOp => {
+      return {
+        srOp: n.srOp,
+        srHeap: n.srHeap,
+        srArgs: n.srArgs.map((o) => opndOf(p, o)),
+        srImm: helpNumFailFn(n.srImm != 0),
+      }
     }
     SDrop => {
       return { dpV: opndOf(p, n.dpV) }
@@ -1139,6 +1158,10 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
     w.rwHeap = repStoreHeap(rep)
   }
   if w is RCall { w.caCallee = numberOf(p, c.calls[w.caCallee].key) }
+  if w is RPrint {
+    if w.pnFlush == TRAP_END { w.pnFlush = p.numbers[TRAP_FLUSH] ?? -1 }
+    if w.pnFlush == NO_END { w.pnFlush = -1 }
+  }
   if w is RMapSet { w.msShape = shapeAt(p, c, w.msLoc) }
   if w is RMapEntryRead { w.meShape = shapeAt(p, c, w.meLoc) }
   if w is RMapOp { w.mpShape = shapeAt(p, c, w.mpArgs[0]) }
@@ -1154,6 +1177,11 @@ function shapeAt(p: Build, c: Code, o: Opnd): i32 {
   if !(o is OVar) { return -1 }
   if isSeveral(p, c, o) { p.missing = "a map of several types" }
   return repMapSlot(repOf(p, c.vars[o.ov].ty))
+}
+
+// Whether a slot of type `t` holds a zero before anything is put there.
+function startsAtZero(t: i32): boolean {
+  return isNum(t) || t == BOOL || smallRange(t) != null
 }
 
 // What a value of list type `t` holds, by its shape.
@@ -1291,7 +1319,7 @@ function name(out: u8[], text: string) {
 function declaredName(f: Instance): string {
   const rest = f.key.slice(f.home.key.length + 1, f.key.length)
   const to = rest.indexOf("(")
-  if to >= 0 { return rest.slice(0, to) }
+  if to >= 0 { return ovDeclPlain(rest.slice(0, to)) }
   return if rest == "" { "__start__" } else { rest }
 }
 

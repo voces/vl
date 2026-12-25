@@ -122,7 +122,12 @@ header of a list or string a loop indexes is read once, before it, on the same c
 
 **Prints and failures.** `RPrint` calls the host's print family, imported first and in one order
 (`PRINTS`). A failing list or string index leaves the index and the length in the two globals named
-`__vl_trap_index__` and `__vl_trap_length__`, which the producer exports.
+`__vl_trap_index__` and `__vl_trap_length__`, which the producer exports. A cast whose number does
+not fit prints its place with `pnFlush` -1, which ends no line, then calls the shared helper `int_fail`
+for a whole number or `num_fail` for any. The helper prints the number and why, then calls the import
+`TRAP_FLUSH` (`compiler/trap_flush.vl`), which a module that uses either must import.
+
+**Text of code points.** `RStrOp` `fromcps` encodes a list whose backing array holds mutable `i32`s.
 
 **Indexes in the code.** `compiler/wasm_refs.vl:wasmRefsOf` reads them back from the finished bytes:
 types, functions, globals, data segments and table slots. A slot is an `i32.const` under 2^27 padded

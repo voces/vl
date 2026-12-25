@@ -1,6 +1,7 @@
 // The walk of a program: each module's declarations and top level, and each function that a call
 // asked for.
 
+import { reservedSpellingRefusal } from "../check_intrinsics"
 import { Fault, Spot, faultAt } from "./asked"
 import { newKeptCode } from "./kept"
 import {
@@ -17,6 +18,7 @@ import {
   fnTpBoundOf,
   i32ToStr,
   nodeAt,
+  ovDeclPlain,
 } from "../ast"
 import {
   Import,
@@ -34,7 +36,6 @@ import {
   newModule,
   startOf,
 } from "./record"
-import { startsWith } from "std:str"
 import { leftBelow, orderStart } from "./order"
 import { newSolve, settle, unsettled } from "./solve"
 import { NEVER, Problem, Types, UNKNOWN } from "./table"
@@ -43,6 +44,7 @@ import { statement, walkInstance } from "./stmts"
 import { signatureAt } from "./generics"
 import { placeFaults, reachedFrom, walkedAt } from "./place"
 import { faceOf, reuse, reuseModule } from "./reuse"
+import { checkShared } from "./overloads"
 import { answerOf, cellBinding, constantCell, takes } from "./tops"
 import { typeOfDecl } from "./annotations"
 import { Run, newWalk } from "./values"
@@ -99,7 +101,10 @@ export function newRun(ts: Types, before: Run | null): Run {
 // its own module, so the types of a module's variables are settled before the next one.
 export function walkProgram(run: Run, sources: Source[]): Walked {
   const modules = sources.map((s) => declared(run, s))
-  for m in modules { holdValues(m) }
+  for m in modules {
+    holdValues(m)
+    checkShared(run, m, (local) => importOf(m, local))
+  }
   const starts: {[string]: Instance} = Map()
   const asked: Instance[] = []
   for m, k in modules {
@@ -267,6 +272,7 @@ function declared(run: Run, s: Source): Module {
     if d != null { m.names.decls[x.local] = d }
   }
   checkImports(run, m, s)
+  checkReserved(m, s)
   m.face = faceOf(run, m)
   const had = if run.before == null { null } else { run.before.modules[s.key] }
   if had != null && had.face == m.face { m.edition = had.edition }
@@ -276,8 +282,14 @@ function declared(run: Run, s: Source): Module {
     if x.key == s.key { m.held[x.name] = true }
   }
   for at in statementsOf(m) {
-    declareTop(m, at)
+    declareTop(run, m, at)
     holdNames(m, at, false)
+  }
+  // Which functions of one name are public is not known where only some are.
+  for name, all in m.shared {
+    const own = all.filter((x) => x.key == m.key).length
+    const open = s.exports.filter((x) => x.key == m.key && x.name == name)
+    if open.length < own { m.exports.delete(name) }
   }
   for name, d in m.names.decls {
     if m.imports.has(name) { continue }
@@ -297,23 +309,26 @@ function declared(run: Run, s: Source): Module {
   return m
 }
 
-// Refuses a name that `s` imports twice, from two declarations, one that its module declares several
-// functions of, and one kept for the compiler.
+// Refuses a name that `s` passes on, or takes some private functions of, from a module that declares
+// several functions of it, and finds the names that `s` imports twice. Two functions share one (overloads.vl); any other two declarations
+// are refused.
 function checkImports(run: Run, m: Module, s: Source) {
   const first: {[string]: Import} = Map()
   if !isStd(m) {
-    for x in s.imports.concat(s.exports) {
+    for x, n in s.imports.concat(s.exports) {
       const home = run.modules[x.key]
       const found = home == null
         || home === m
         || home.tops.has(x.name)
         || home.names.decls.has(x.name)
-      const what = if isReserved(x.local) { RESERVED } else if found { "" } else { "a name that several functions of a module share" }
-      if what == "" { continue }
+        || n < s.imports.length
+        && home.exports.has(x.name)
+        && namedBy(run, x).length > 1
+      if found { continue }
       const at = importOf(m, x.local)
       m.faults.push(
         {
-          asked: { q: "unbuilt", name: what },
+          asked: { q: "unbuilt", name: "a name that several functions of a module share" },
           at: { node: if at.node < 0 { m.root } else { at.node }, tok: at.tok },
         },
       )
@@ -322,26 +337,50 @@ function checkImports(run: Run, m: Module, s: Source) {
   }
   for x in s.imports {
     const had = first[x.local]
-    first[x.local] = x
-    if had == null || had.key == x.key && had.name == x.name { continue }
-    const both = isFunction(run, had) && isFunction(run, x)
+    const own = namedBy(run, x)
+    if had == null {
+      first[x.local] = x
+      if own.length > 1 {
+        m.shared[x.local] = own
+        m.imports.delete(x.local)
+      }
+      continue
+    }
+    const all = m.shared[x.local] ?? [had]
+    if all.some((y) => y.key == x.key && y.name == own[0].name) { continue }
+    if all.concat(own).every((y) => isFunction(run, y)) {
+      m.shared[x.local] = all.concat(own)
+      m.imports.delete(x.local)
+      continue
+    }
     const at = importOf(m, x.local)
-    m.faults.push(
-      {
-        asked: if both { { q: "unbuilt", name: "functions of one name from two modules" } } else { { q: "redeclared", name: x.local } },
-        at,
-      },
-    )
+    m.faults.push({ asked: { q: "redeclared", name: x.local }, at })
   }
 }
 
-const RESERVED = "a name kept for the compiler"
+// Refuses each re-export of `s` under a name that is the compiler's own.
+function checkReserved(m: Module, s: Source) {
+  for x in s.exports {
+    if x.key == s.key || x.key == INTRINSICS || !isReserved(x.local) {
+      continue
+    }
+    m.faults.push(faultAt(m.root, { q: "reserved", name: x.local }))
+  }
+}
 
-// Whether `name` is spelled as the compiler's own functions are.
+const INTRINSICS = "vl:intrinsics"
+
 function isReserved(name: string): boolean {
-  return name.length > 4
-    && startsWith(name, "__")
-    && name.slice(name.length - 2, name.length) == "__"
+  return reservedSpellingRefusal(name) != ""
+}
+
+// What import `x` brings: the several functions that its module declares by the name, or `x` alone.
+function namedBy(run: Run, x: Import): Import[] {
+  const home = run.modules[x.key]
+  const all = if home == null { null } else { home.shared[x.name] }
+  const own = if all == null { [] } else { all.filter((y) => y.key == x.key) }
+  if own.length == 0 { return [x] }
+  return own.map((y) => ({ local: x.local, key: y.key, name: y.name }))
 }
 
 function isFunction(run: Run, x: Import): boolean {
@@ -503,7 +542,7 @@ function walkAsked(run: Run) {
   run.all.walked = i
 }
 
-function declareTop(m: Module, node: i32) {
+function declareTop(run: Run, m: Module, node: i32) {
   const n = nodeAt(node)
   let name = declaredName(n)
   if name == "" { return }
@@ -523,7 +562,16 @@ function declareTop(m: Module, node: i32) {
     }
     return
   }
-  if m.imports.has(name) {
+  if n is FuncDecl && ovDeclPlain(name) != name {
+    declareOneOf(run, m, node, name)
+    return
+  }
+  const from = m.imports[name]
+  if from != null && n is FuncDecl && isFunction(run, from) {
+    m.shared[name] = [from]
+    m.imports.delete(name)
+  }
+  if m.imports.has(name) || m.shared.has(name) && !(n is FuncDecl) {
     m.faults.push(faultAt(node, { q: "redeclared", name }))
     return
   }
@@ -533,6 +581,26 @@ function declareTop(m: Module, node: i32) {
     )
     return
   }
+  m.tops[name] = node
+}
+
+// Declares function `node` of `m`, one of several that share the name in front of the "@" of `name`.
+function declareOneOf(run: Run, m: Module, node: i32, name: string) {
+  const plain = ovDeclPlain(name)
+  const from = m.imports[plain]
+  const again = m.tops.has(name)
+    || m.tops.has(plain)
+    || from != null && !isFunction(run, from)
+  if again {
+    m.faults.push(faultAt(node, { q: "redeclared", name: plain }))
+    return
+  }
+  if from != null {
+    m.shared[plain] = [from]
+    m.imports.delete(plain)
+  }
+  const all = m.shared[plain] ?? []
+  m.shared[plain] = all.concat([{ local: plain, key: m.key, name }])
   m.tops[name] = node
 }
 

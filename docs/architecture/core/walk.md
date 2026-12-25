@@ -81,6 +81,21 @@ that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
 **Strings in loops.** A string that a loop indexes and does not write is read through a slice made
 before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
 
+**What std is written with.** `floor.vl:floorCall` builds the calls of `vl:intrinsics` that work on lists,
+strings and traps; `numbers.vl:numberOp` builds those on numbers from today's table of them. A name in
+neither is undeclared. A cast that can fail (`casts.vl:checked`) takes the nearest value that its
+type has and compares it with the number: where they differ, the program traps with the cast's place
+and the number as its reason. A whole number in a string is a hole of the join around it
+(`strings.vl:wholeHole`), which writes its digits in place with std's own function.
+
+**One name for several functions.** `overloads.vl:meaningsOf` lists what a name means in a module: its
+own functions and those it imports, whose first parameters are of kinds that share no value
+([M5.1](../../spec/modules.md#m5-1)). The parser names each of several in one module `name@Self`, and
+`Module.shared` lists them under the plain name. A name with both public and private ones is not
+built. A method call takes the one whose `self` takes the receiver. Next it asks the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the
+methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
+receiver to go by and is refused.
+
 **Refusals.** A fault is a question the program answers badly, at a place
 (`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
 name: a type, a count, a written name, another node. A step reports one with
@@ -257,17 +272,20 @@ runs every program that is right once more, built with `-O`.
 
 ## Gaps
 
-- A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias, and a
-  name kept for the compiler is not refused in a re-export.
+- A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
-- No unions or function values, and no casts that can fail. A
-  number in a string is refused.
+- No unions or function values, and no cast that gives `null`. A decimal number in a string is
+  refused, since std's function for its digits takes a union.
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
   not fixed by an argument of that type.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A build is taken from only while the process lives: records have no file format.
 - The code store never forgets the texts it numbered: about two for each edit of a function.
-- Functions of one name that come from two modules, each for another kind of `self`, are refused.
+- A method that a bound asks for is the caller's, and the body finds it by name in its own module. A
+  call is refused as not built where the two differ (`generics.vl:hasToo`).
+- A receiver whose type is not written, or is a type parameter, has no named type, so no method of
+  that type's module is found through it.
+- `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
 - The places of a function taken from the build before are those of the text it was walked in.

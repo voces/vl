@@ -24,6 +24,7 @@ import { kindOf, knownAs } from "./fits"
 import { commonNumber, fieldOf } from "./joins"
 import { listNode, madeElement, readOf } from "./lists"
 import { isOpen, openAt } from "./opens"
+import { meaningsIn } from "./overloads"
 import { Answer, Holes, Instance, Signature, asideOf } from "./record"
 import { membersOf, same, showType } from "./shapes"
 import { NEVER, Types, UNKNOWN, VOID, intText, typeAt } from "./table"
@@ -43,6 +44,7 @@ import {
   newWalk,
   noValue,
   plain,
+  unbuilt,
 } from "./values"
 
 // Whether `t` has one of the type parameters of `s` in it.
@@ -222,7 +224,7 @@ function isBounded(
   for t, k in args {
     const at = fnTpBoundOf(a.node, k)
     if at < 0 { continue }
-    const lacks = missingIn(w, own, a.node, t, annTsOf(at))
+    const lacks = missingIn(w, own, a.node, t, annTsOf(at), node)
     if own.faults.length > 0 {
       for f in own.faults { w.faults.push(f) }
       return false
@@ -235,13 +237,15 @@ function isBounded(
   return right
 }
 
-// The first member that `t` does not have of the bound of function `decl` spelled at `at`, or null.
+// The first member that `t` does not have of the bound of function `decl` spelled at `at`, in the call at
+// `node`, or null.
 function missingIn(
   w: Walk,
   own: Walk,
   decl: i32,
   t: i32,
   at: i32,
+  node: i32,
 ): Lack | null {
   if at < 0 || t == UNKNOWN { return null }
   const kids: i32[] = []
@@ -249,11 +253,11 @@ function missingIn(
   if tsKindAt(at) == TS_NAME {
     const d = own.m.names.decls[tsTextAt(at)]
     const b = if d == null { -1 } else { declBoundOf(d.declAt) }
-    if b >= 0 { return missingIn(w, own, decl, t, annTsOf(b)) }
+    if b >= 0 { return missingIn(w, own, decl, t, annTsOf(b), node) }
   }
   if tsKindAt(at) == TS_OBJ || tsKindAt(at) == TS_ISECT {
     for k in kids {
-      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, decl, t, k) } else if tsKindAt(k) == TS_METHOD { methodIn(w, own, decl, t, k) } else { fieldIn(w, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0))) }
+      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, decl, t, k, node) } else if tsKindAt(k) == TS_METHOD { methodIn(w, own, decl, t, k, node) } else { fieldIn(w, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0))) }
       if lacks != null { return lacks }
     }
     return null
@@ -358,6 +362,15 @@ export function boundsText(w: Walk, a: Answer): string {
   return s
 }
 
+// Whether a bound of the function that `w` walks asks for method `name`.
+export function asksFor(w: Walk, name: string): boolean {
+  if w.i.args.length == 0 { return false }
+  const d = nodeAt(w.i.decl)
+  if !(d is FuncDecl) { return false }
+  const s = boundsText(w, answerOf(w, w.i.home, d.fnName))
+  return s.indexOf(";" + name + "(") >= 0
+}
+
 function askText(own: Walk, decl: i32, at: i32): string {
   if at < 0 { return "" }
   const kind = tsKindAt(at)
@@ -387,12 +400,60 @@ function fieldIn(w: Walk, t: i32, name: string, ty: i32): Lack | null {
 
 // The same for method `at`: a function in scope whose `self` takes a `t`, with the bound's parameters and
 // result.
-function methodIn(w: Walk, own: Walk, decl: i32, t: i32, at: i32): Lack | null {
-  const s = answerOf(w, w.m, tsTextAt(at)).sig
+function methodIn(
+  w: Walk,
+  own: Walk,
+  decl: i32,
+  t: i32,
+  at: i32,
+  node: i32,
+): Lack | null {
+  let lacks: Lack | null = null
+  for a in meaningsIn(w, w.m, tsTextAt(at)) {
+    lacks = methodBy(w, own, decl, t, at, a.sig)
+    if lacks == null {
+      // The body looks the method up in its own module, which has to give the caller's.
+      if own.m.key != w.m.key
+        && (isOpen(w.opens, t) || !hasToo(w, own, decl, t, at, a)) {
+        unbuilt(w, node, "a method that a bound asks for")
+      }
+      return null
+    }
+  }
+  return lacks
+}
+
+// Whether method `at` of a `t` is function `a` in the module of `own` as well.
+function hasToo(
+  w: Walk,
+  own: Walk,
+  decl: i32,
+  t: i32,
+  at: i32,
+  a: Answer,
+): boolean {
+  return meaningsIn(w, own.m, tsTextAt(at)).some(
+    (b) => b.home.key == a.home.key
+      && b.name == a.name
+      && methodBy(w, own, decl, t, at, b.sig) == null,
+  )
+}
+
+// The same for the function that `s` declares.
+function methodBy(
+  w: Walk,
+  own: Walk,
+  decl: i32,
+  t: i32,
+  at: i32,
+  s: Signature | null,
+): Lack | null {
   const to = partAt(own, decl, tsKidAt(at, tsKidN(at) - 1))
   let takes = true
   for k in 0 until tsKidN(at) - 1 {
     const given = partAt(own, decl, tsKidAt(at, k))
+    // A name that is no type here: names.vl leaves one in a named bound to each function that uses it.
+    if given == NEVER { return { part: "type", name: tsTextAt(at), ty: to } }
     const p = if s != null && k + 1 < s.params.length { s.params[k + 1] } else { -1 }
     if s != null
       && p >= 0
