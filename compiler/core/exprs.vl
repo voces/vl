@@ -136,8 +136,10 @@ import { overlap } from "./equals"
 import { tested } from "./nonempty"
 import {
   forget,
+  heldNow,
   isNull,
   know,
+  knowAll,
   knownOf,
   nowHolds,
   nullTest,
@@ -145,6 +147,7 @@ import {
   present,
   readKnown,
   rulesOut,
+  sawTest,
   shownBy,
   withNull,
 } from "./nulls"
@@ -802,6 +805,17 @@ function equality(
     return plain(BOOL, let_(w.b, BOOL, { poOp: p, poArgs: [l.op, r.op] }))
   }
   if isStr(w, l.ty) && isStr(w, r.ty) { return compared(w, op, l.op, r.op) }
+  // A side that is null alone asks whether the other is null.
+  if l.ty == NULL && (r.ty == NULL || mayBeNull(w.ts, r.ty)) {
+    const lo = operand(w, l, node)
+    if isTemp(w, lo) { stmt(w.b, { dpV: lo }) }
+    return nullTest(w, op, r, node)
+  }
+  if r.ty == NULL && mayBeNull(w.ts, l.ty) {
+    const ro = operand(w, r, node)
+    if isTemp(w, ro) { stmt(w.b, { dpV: ro }) }
+    return nullTest(w, op, l, node)
+  }
   const a = shapeOf(w.ts, l.ty)
   const b = shapeOf(w.ts, r.ty)
   const nullable = withNull(w, l, r)
@@ -914,6 +928,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   const unset = w.unset
   const full = w.full.length
   const mark = w.known.length
+  const held = heldNow(w)
   const no = shownBy(w, n.ifCond, false)
   const yes = shownBy(w, n.ifCond, true)
   know(w, yes)
@@ -922,7 +937,9 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   while w.full.length > full { w.full.pop() }
   forget(w, mark)
   w.unset = unset
-  know(w, no)
+  // The other arm's writes did not run on this path.
+  knowAll(w, held)
+  knowAll(w, no)
   const b = if rulesOut(no) { noArm(n.ifElse) } else { armOf(w, n.ifElse, want) }
   forget(w, mark)
   return choice(w, c, a, b, node, want, outer)
@@ -1012,6 +1029,7 @@ function armWith(w: Walk, node: i32, give: () => Value): Arm {
 // `at == null` or `at != null`, for a read that may find nothing.
 function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
   w.asks = bare(at)
+  sawTest(w, bare(at))
   const v = expr(w, at, -1)
   const m = v.maybe
   if m == null {
