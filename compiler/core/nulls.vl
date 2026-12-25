@@ -33,7 +33,7 @@ import {
   storedLast,
 } from "./code"
 import { deliver } from "./deliver"
-import { ownOf, plainOf, readAt } from "./fits"
+import { holdsAny, ownOf, plainOf, readAt } from "./fits"
 import { isOpen } from "./opens"
 import { fieldOf, join, split, splitByField } from "./joins"
 import { testedAt, writtenType } from "./tests"
@@ -252,6 +252,9 @@ export function bump(w: Walk, name: string, ty: i32 = -1) {
 // The type of the parts reached by a count that ends what the language lets stand.
 const NO_PART = -2
 
+// The type of the parts that a call may write where nothing says whose they are.
+export const CALLED = -3
+
 // Ends what is known of fields named `name` without a write here, as for one that a loop comes to.
 function ahead(w: Walk, name: string, ty: i32 = -1) {
   w.tick += 1
@@ -287,10 +290,16 @@ export function bumpCall(
   unread: boolean = false,
 ) {
   if names == null {
-    bump(w, "()", if unread { NO_PART } else { -1 })
+    bump(w, "()", if unread { NO_PART } else { CALLED })
     return
   }
-  for name in names { bump(w, name) }
+  for name in names {
+    bump(
+      w,
+      name,
+      if startsWith(name, "[") || name == "()" { CALLED } else { -1 },
+    )
+  }
 }
 
 // What this walk wrote, with `had`, what an earlier walk of the same function did.
@@ -437,8 +446,11 @@ function atSpot(w: Walk, v: Value, b: Binding, path: string, node: i32): Value {
 
 // Whether a test showed the part at `path` of `b`, which reads as a `ty`, and what it showed is not followed to here,
 // though no write since could have reached the part: none to the variable, and none to a part of that type.
-function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
-  if path == "" { return false }
+export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
+  // Of a variable that no call writes, only what is in its value can change.
+  const own = path == ""
+  if own && shared(b) { return false }
+  const reaches = (t: i32) => if own { t == -1 || t >= 0 && holdsAny(w.ts, ty, [t]) } else { t < 0 || same(w.ts, t, ty) }
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
     if f.slot == b.slot && f.path == path {
@@ -447,9 +459,7 @@ function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
         && !same(w.ts, f.ty, ty)
         && shapeOf(w.ts, f.ty) != NULL
         && !stands(w, f)
-        && !w.parted.some(
-        (p) => p[0] > f.at && (p[1] < 0 || same(w.ts, p[1], ty)),
-      )
+        && !w.parted.some((p) => p[0] > f.at && reaches(p[1]))
     }
   }
   return false

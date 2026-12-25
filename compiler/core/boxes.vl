@@ -19,11 +19,12 @@ import {
   sIf,
 } from "../ir"
 import { refHeapOf, repMint, unitNew, unitType, unitTypeSet } from "../ir_unit"
-import { repStoreHeap, repStoreOver } from "../ir_rep_store"
+import { repMapSlot, repStoreHeap, repStoreOver } from "../ir_rep_store"
 import { putSleb, putUleb } from "../wasm_names"
 import { Code } from "./code"
 import { Tree, constAt, literalTree, opTree } from "./consts"
 import { Ask, Look, PartAsk, isPlainLook } from "./looks"
+import { WALK_COUNT, WALK_KEY, WALK_LIVE } from "./maps"
 import { Making, let_, param, raw, stmt } from "./parts"
 import { Steps, addBefore, keptBefore } from "./retag"
 import { armName } from "./shapes"
@@ -53,6 +54,8 @@ export type BoxHeaps = {
   f32: i32,
   f64: i32,
   ref: i32,
+  // Only a program that boxes a vector has this one, since it needs an engine with vectors.
+  vector: i32,
 }
 
 // WebAssembly's type of every struct.
@@ -63,20 +66,30 @@ export function boxNames(): string[] {
   return ["box", "box i32", "box i64", "box f32", "box f64", "box reference"]
 }
 
+// The heap type of a box over `any` that holds a value of wasm type `value`.
+function boxHeap(any: i32, name: string, value: u8[]): i32 {
+  const heap = unitType(name)
+  const entry: u8[] = [0x4f, 1]
+  putUleb(entry, any)
+  for b in [0x5f, 2, 0x7f, 0] { entry.push(b) }
+  for b in value { entry.push(b) }
+  entry.push(0)
+  unitTypeSet(heap, entry)
+  repStoreOver(heap, any)
+  return heap
+}
+
+export const BOX_VECTOR = "box vector"
+
+export function vectorHeap(h: BoxHeaps): i32 {
+  if h.vector < 0 { h.vector = boxHeap(h.any, BOX_VECTOR, [0x7b]) }
+  return h.vector
+}
+
 export function boxHeaps(): BoxHeaps {
   const any = unitType("box")
   unitTypeSet(any, [0x50, 0, 0x5f, 1, 0x7f, 0])
-  const one = (name: string, value: u8[]): i32 => {
-    const heap = unitType("box " + name)
-    const entry: u8[] = [0x4f, 1]
-    putUleb(entry, any)
-    for b in [0x5f, 2, 0x7f, 0] { entry.push(b) }
-    for b in value { entry.push(b) }
-    entry.push(0)
-    unitTypeSet(heap, entry)
-    repStoreOver(heap, any)
-    return heap
-  }
+  const one = (name: string, value: u8[]): i32 => boxHeap(any, "box " + name, value)
   const struct: u8[] = [0x63]
   putSleb(struct, STRUCT)
   return {
@@ -86,6 +99,7 @@ export function boxHeaps(): BoxHeaps {
     f32: one("f32", [0x7d]),
     f64: one("f64", [0x7c]),
     ref: one("reference", struct),
+    vector: -1,
   }
 }
 
@@ -97,6 +111,7 @@ export type Boxing = {
   ts: Types,
   ls: Layouts,
   heaps: () => BoxHeaps,
+  vector: () => i32,
   rep: (r: i32) => i32,
   repOf: (t: i32) => i32,
   storage: (t: i32) => i32,
@@ -182,8 +197,7 @@ function heapFor(b: Boxing, n: RepNode): i32 {
     "none" => h.any
     "i32" => h.i32
     "vector" => {
-      b.missing("a vector in a value of several types")
-      return h.any
+      return b.vector()
     }
   }
 }
@@ -616,6 +630,10 @@ function asksOf(q: Asking, l: Look, o: Opnd, r: i32) {
     for a in l.asks { eachPasses(q, a, o) }
     return
   }
+  if l.how == "entries" {
+    for set in l.sets { entriesPass(q, set, o, r) }
+    return
+  }
   b.missing(l.what)
 }
 
@@ -650,8 +668,66 @@ function partsPass(q: Asking, set: PartAsk[], k: i32, o: Opnd) {
   endIf(q, is_, outer)
 }
 
+// Returns `true` where every entry of map or set `o`, stored at `r`, passes `set`: part 0 is its key and part 1
+// its value.
+function entriesPass(q: Asking, set: PartAsk[], o: Opnd, r: i32) {
+  const m = q.m
+  const shape = repMapSlot(q.b.rep(r))
+  eachTurn(
+    q,
+    (at, out) => {
+      const live = walkStep(m, m.plain.bool, WALK_LIVE, [o, at])
+      const outer = startIf(q)
+      for p in set {
+        const rep = q.b.repOf(p.ask.t)
+        const x = if p.at == 0 { walkStep(m, rep, WALK_KEY, [o, at]) } else { let_(m, rep, { meLoc: o, meEntry: at, meFrom: 0, meShape: shape, meNul: false }) }
+        leaveWhereNot(m, passes(q, p.ask, x), out)
+      }
+      endIf(q, live, outer)
+    },
+    () => walkStep(m, m.plain.int, WALK_COUNT, [o]),
+  )
+}
+
+// A read of a map's own field, as a walk over one asks for it (`map_steps.vl`).
+function walkStep(m: Making, rep: i32, what: i32, args: Opnd[]): Opnd {
+  return let_(m, rep, { rwOp: "call", rwHeap: what, rwArgs: args, rwImm: -1 })
+}
+
+// Goes on after block `out` unless `go`.
+function leaveWhereNot(m: Making, go: Opnd, out: i32) {
+  const then = m.at
+  m.at = []
+  stmt(m, { brLabel: out, brHas: false, brVal: oiOf(m.plain.bool, 0) })
+  const leave = m.at
+  m.at = then
+  stmt(m, sIf(go, [], leave, -1, true))
+}
+
 // Returns `true` where every element of list `o` passes `a`.
 function eachPasses(q: Asking, a: Ask, o: Opnd) {
+  const m = q.m
+  eachTurn(
+    q,
+    (at, out) => {
+      const x = let_(
+        m,
+        q.b.repOf(a.t),
+        { elV: o, elIx: at, elRow: -1, elNul: false, elTake: false },
+      )
+      leaveWhereNot(m, passes(q, a, x), out)
+    },
+    () => let_(m, m.plain.int, { llV: o, llAt: -1 }),
+  )
+}
+
+// Writes `turn` for each number under what `most` gives, and returns `true` after the last one. A turn that
+// leaves by the label it is given ends the loop.
+function eachTurn(
+  q: Asking,
+  turn: (at: Opnd, out: i32) => void,
+  most: () => Opnd,
+) {
   const m = q.m
   const int = m.plain.int
   const at = irVarNew(m.f, int, -1, "local", -1)
@@ -661,27 +737,19 @@ function eachPasses(q: Asking, a: Ask, o: Opnd) {
   q.labels += 2
   const outer = m.at
   m.at = []
-  const most = let_(m, int, { llV: o, llAt: -1 })
-  const done_ = let_(m, m.plain.bool, { poOp: "ge", poArgs: [ovOf(at), most] })
-  yesWhere(q, done_)
-  const x = let_(
+  const done_ = let_(
     m,
-    q.b.repOf(a.t),
-    { elV: o, elIx: ovOf(at), elRow: -1, elNul: false, elTake: false },
+    m.plain.bool,
+    { poOp: "ge", poArgs: [ovOf(at), most()] },
   )
-  const go = passes(q, a, x)
-  const then = m.at
-  m.at = []
-  stmt(m, { brLabel: out, brHas: false, brVal: oiOf(m.plain.bool, 0) })
-  const leave = m.at
-  m.at = then
-  stmt(m, sIf(go, [], leave, -1, true))
+  yesWhere(q, done_)
+  turn(ovOf(at), out)
   const t = let_(m, int, { poOp: "add", poArgs: [ovOf(at), oiOf(int, 1)] })
   stmt(m, { asDst: at, asSrc: t })
   stmt(m, { brLabel: next, brHas: false, brVal: oiOf(m.plain.bool, 0) })
-  const turn = m.at
+  const body = m.at
   m.at = []
-  stmt(m, { lpLabel: next, lpBody: turn })
+  stmt(m, { lpLabel: next, lpBody: body })
   const run = m.at
   m.at = outer
   stmt(m, { bkLabel: out, bkBody: run, bkOut: -1 })

@@ -79,6 +79,7 @@ import {
 import {
   Value,
   Walk,
+  asDeclared,
   beside,
   choice,
   constant,
@@ -148,6 +149,11 @@ function waysIn(ts: Types, t: i32): Way[] {
     out[0] = x
   }
   return out
+}
+
+// The type of each way that a value of type `t` may be stored.
+export function waysOf(ts: Types, t: i32): i32[] {
+  return waysIn(ts, t).map((x) => x.ty)
 }
 
 // A member of `from` that `to` stores apart from another which `from` stores like it, or `NEVER`. Only a look at
@@ -380,10 +386,9 @@ export function atArm(w: Walk, v: Value, x: i32, node: i32): Value {
   let apart = false
   for m in membersOf(ts, v.ty) {
     if sortOf(ts, m) != "proved" { return v }
-    const ks = knownMembers(ts, m).filter(
-      (k) => stands(ts, x, k, "value") != NO,
-    )
-    if ks.length == 0 { apart = true }
+    const all = knownMembers(ts, m)
+    const ks = all.filter((k) => stands(ts, x, k, "read") != NO)
+    if ks.length < all.length { apart = true }
     for k in ks {
       if !arms.includes(k) { arms.push(k) }
     }
@@ -391,6 +396,31 @@ export function atArm(w: Walk, v: Value, x: i32, node: i32): Value {
   if !apart || arms.length != 1 { return v }
   const to = heldAt(ts, arms[0])
   return plain(provedAs(ts, to, x), viewedAs(w, v, to, node).op)
+}
+
+// `asDeclared` for `v`, the value of `node` as it is made: a record out of a union is the one member of it that
+// a test's type is within, stored as that member.
+export function asOwn(w: Walk, v: Value, node: i32) {
+  const ts = w.ts
+  const ms = if isGone(v.ty) { [] } else { membersOf(ts, v.ty) }
+  const found = ms
+    .filter((m) => sortOf(ts, m) == "proved")
+    .map((m) => typeAt(ts, m).kids[1])
+  // A member that names none of the test's fields is known by its own beside them.
+  const tested = if found.length < ms.length { null } else { found.find(
+    (t) => found.every(
+      (o) => same(ts, o, t) || hasAll(ts, o, t) && stands(ts, o, t, "read") != NO,
+    ),
+  ) }
+  if tested != null {
+    const x = atArm(w, v, tested, node)
+    if x.ty != v.ty {
+      v.ty = x.ty
+      v.op = x.op
+      v.read = null
+    }
+  }
+  asDeclared(w, v)
 }
 
 // Whether member `m` is a record that a test found to have a field that its own type doesn't name.

@@ -5,7 +5,16 @@
 // reads (`values.vl:Maybe`), and no value that may be null is made.
 
 import { bumpElement } from "./nulls"
-import { BinExpr, Call, callHasTyArgs, callTyArgsOf } from "../ast"
+import {
+  BinExpr,
+  Call,
+  Ident,
+  NumLit,
+  StrLit,
+  callHasTyArgs,
+  callTyArgsOf,
+  nodeAt,
+} from "../ast"
 import {
   MAP_OP_CLEAR,
   MAP_OP_DELETE,
@@ -20,7 +29,7 @@ import { copied } from "./build_lists"
 import { deliver } from "./deliver"
 import { assign, imm, let_, local, stmt } from "./code"
 import { holdsEntries, holdsFunc, isKeyType, ownOf } from "./fits"
-import { elementOf } from "./joins"
+import { elementOf, keyOf } from "./joins"
 import {
   Place,
   assignedValue,
@@ -37,15 +46,17 @@ import {
 } from "./lists"
 import { maybe, takes } from "./list_methods"
 import { given, isOpen, openAt } from "./opens"
-import { shapeOf } from "./shapes"
+import { isBox, membersOf, same, shapeOf, unionOf } from "./shapes"
 import { BOOL, I32, NEVER, NOTHING, TypeNode, VOID } from "./table"
 import { listOf, mapOf, setOf } from "./types"
+import { eachWay, waysOf } from "./unions"
 import {
   Value,
   Walk,
   fault,
   held,
   isAsked,
+  isGone,
   lasting,
   noValue,
   placeName,
@@ -62,6 +73,31 @@ export function mapNode(w: Walk, t: i32): TypeNode | null {
   if t < 0 { return null }
   const n = madeAs(w, t)
   return if n.form == "map" || n.form == "set" { n } else { null }
+}
+
+// Whether `t` is several types of map, or several of set.
+export function isMaps(w: Walk, t: i32): boolean {
+  const ms = if t < 0 { [] } else { membersOf(w.ts, t) }
+  return ms.length > 1
+    && ms.every(
+    (m) => mapNode(w, m) != null && isSet(w, m) == isSet(w, ms[0]),
+  )
+}
+
+// What `go` gives, of type `ty`, for map `m` of type `t` as each type of map that a box may hold.
+function eachMap(
+  w: Walk,
+  t: i32,
+  m: Opnd,
+  ty: i32,
+  go: (t: i32, m: Opnd) => Opnd,
+): Opnd {
+  return if isMaps(w, t) && isBox(w.ts, t) { eachWay(w, plain(t, m), ty, (x) => go(x.ty, lasting(w, x.op))) } else { go(t, m) }
+}
+
+// The type of a key of map or set `t`, which may be one of several.
+function keysOf(w: Walk, t: i32): i32 {
+  return if isMaps(w, t) && !isSet(w, membersOf(w.ts, t)[0]) { keyOf(w.ts, t) } else if isMaps(w, t) { elementOf(w.ts, t) } else { keyRead(w, t) }
 }
 
 // The type at which `t` stores its keys, for `at` 0, or its values, for 1, whatever its place says.
@@ -207,6 +243,16 @@ export function readEntry(w: Walk, p: Place, node: i32): Value {
 
 // The value at entry `at` of map `m` of type `ty`, counted from `from`: 1 as a find gives it, 0 as a walk does.
 export function valueAt(w: Walk, ty: i32, m: Opnd, at: Opnd, from: i32): Value {
+  if isMaps(w, ty) && isBox(w.ts, ty) {
+    const seen = elementOf(w.ts, ty)
+    return plain(
+      seen,
+      eachMap(w, ty, m, seen, (t, x) => {
+        const v = valueAt(w, t, x, at, from)
+        return w.run.restored(w, v.op, v.ty, seen)
+      }),
+    )
+  }
   const r: Rhs = {
     meLoc: m,
     meEntry: at,
@@ -290,7 +336,10 @@ export function sizeOf(w: Walk, m: Opnd): Opnd {
 
 // Field `name` of map or set `v`.
 export function mapField(w: Walk, v: Value, name: string, node: i32): Value {
-  if name == "length" { return plain(I32, sizeOf(w, v.op)) }
+  if name == "length" {
+    return plain(I32, eachMap(w, v.ty, v.op, I32, (_t, m) => sizeOf(w, m)))
+  }
+  if isMaps(w, v.ty) { return unbuilt(w, node, SEVERAL) }
   fault(
     w,
     node,
@@ -393,6 +442,44 @@ export function mapMethod(
   )
 }
 
+const SEVERAL = "this part of several types of map"
+
+// The call `n` of method `name` on `v`, one of several types of map or set, as each of them in an arm of its own. The
+// argument is a name or a literal, so that each arm may read it.
+export function severalMethod(
+  w: Walk,
+  v: Value,
+  name: string,
+  n: Call,
+  node: i32,
+): Value {
+  const ts = w.ts
+  const ms = membersOf(ts, v.ty)
+  const arg = if n.callArgs.length == 1 { nodeAt(n.callArgs[0]) } else { null }
+  const lists = ["keys", "values"].includes(name) && n.callArgs.length == 0
+  const has = name == "has"
+    && (arg is Ident || arg is StrLit || arg is NumLit)
+    && ms.every((m) => same(ts, keyRead(w, m), keyRead(w, ms[0])))
+  if !isBox(ts, v.ty)
+    || !lists && !has
+    || waysOf(ts, v.ty).some((t) => mapNode(w, t) == null) {
+    return unbuilt(w, node, SEVERAL)
+  }
+  const at = if name == "values" { 1 } else { 0 }
+  const kid = (m: i32): i32 => {
+    const x = mapNode(w, m)
+    return if x == null { NEVER } else { x.kids[if x.kids.length > 1 { at } else { 0 }] }
+  }
+  const ty = if has { BOOL } else { unionOf(ts, ms.map((m) => listOf(ts, kid(m), false))) }
+  return plain(
+    ty,
+    eachMap(w, v.ty, v.op, ty, (t, m) => {
+      const x = mapMethod(w, plain(t, m), name, n, node)
+      return if isGone(x.ty) { x.op } else { w.run.restored(w, x.op, x.ty, ty) }
+    }),
+  )
+}
+
 // The new list of the keys of `m`, or of its values.
 function partsOf(w: Walk, m: Value, keys: boolean, node: i32): Value {
   const n = mapNode(w, m.ty)
@@ -444,9 +531,31 @@ export function walked(
   )
 }
 
+// The same for a map of type `t`, which may be one of several types.
+export function walkedIn(
+  w: Walk,
+  t: i32,
+  ty: i32,
+  what: i32,
+  m: Opnd,
+  more: Opnd[],
+): Opnd {
+  return eachMap(w, t, m, ty, (_t, x) => walked(w, ty, what, x, more))
+}
+
 // The key at entry `at`.
 export function keyAt(w: Walk, ty: i32, m: Opnd, at: Opnd): Value {
-  const t = keyRead(w, ty)
+  const t = keysOf(w, ty)
+  if isMaps(w, ty) {
+    if !isBox(w.ts, ty) { return plain(t, walked(w, t, WALK_KEY, m, [at])) }
+    return plain(
+      t,
+      eachMap(w, ty, m, t, (one, x) => {
+        const v = keyAt(w, one, x, at)
+        return w.run.restored(w, v.op, v.ty, t)
+      }),
+    )
+  }
   const n = mapNode(w, ty)
   if n == null || shapeOf(w.ts, t) == NOTHING {
     const v = noValue()

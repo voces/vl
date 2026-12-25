@@ -145,6 +145,7 @@ import { atRep, newSteps, placeSteps } from "./retag"
 import { PartOp, Way, partFunction } from "./parts"
 import { ownOf } from "./fits"
 import {
+  BOX_VECTOR,
   BoxHeaps,
   Boxing,
   STRUCT,
@@ -154,6 +155,7 @@ import {
   crossed,
   lookFunction,
   typeOf,
+  vectorHeap,
   widening,
 } from "./boxes"
 import {
@@ -291,8 +293,8 @@ type Build = {
   // The functions that read or write a part of one of those, in the order they are met.
   parts: Map<string, Part>,
   // The heap types of boxes, once there is one, and the number of each member by its layout.
-  // Whether the function being written names a box's heap type.
-  boxed: boolean,
+  // The heap types of boxes that the function being written may name.
+  boxed: string[],
   boxes: BoxHeaps | null,
   tags: Map<i32, i32>,
   members: Map<i32, string>,
@@ -624,7 +626,7 @@ export function buildProgram(
     keyLists: Map(),
     deletes,
     parts,
-    boxed: false,
+    boxed: [],
     boxes: null,
     tags: Map(),
     members: Map(),
@@ -643,7 +645,7 @@ export function buildProgram(
   const add = (key: string, own: Code | null, make: () => IrFn): string => {
     p.uses = Map()
     p.kin = Map()
-    p.boxed = false
+    p.boxed = []
     p.places = ""
     p.asked = ""
     const ir = make()
@@ -676,6 +678,7 @@ export function buildProgram(
     const why = add(key, null, () => {
       const l = lookAt(p, a)
       const f = lookFunction(boxing(p), key, a.t, l)
+      addMapReads(p, f)
       for v in f.irVars { p.kin[v.vRep] = true }
       return f
     })
@@ -1008,8 +1011,15 @@ function mintedBox(p: Build, r: i32, n: RBox): i32 {
 function boxesOf(p: Build): BoxHeaps {
   const h = p.boxes ?? boxHeaps()
   p.boxes = h
-  p.boxed = true
+  if p.boxed.length == 0 { p.boxed = boxNames() }
   return h
+}
+
+// The heap type of a box with a vector in it.
+function vectorsOf(p: Build): i32 {
+  const h = boxesOf(p)
+  if !p.boxed.includes(BOX_VECTOR) { p.boxed.push(BOX_VECTOR) }
+  return vectorHeap(h)
 }
 
 // The number of the member written at layout `at`, by its content. A member that only its function type
@@ -1032,9 +1042,11 @@ function boxing(p: Build): Boxing {
     ts: p.ts,
     ls: p.layouts,
     heaps: () => boxesOf(p),
+    vector: () => vectorsOf(p),
     rep: (r) => {
       const own = minted(p, r)
       p.kin[own] = true
+      if p.keyLists.has(own) { p.uses[repType(p.layouts, r)] = own }
       return own
     },
     repOf: (t) => repOf(p, t),
@@ -1404,7 +1416,7 @@ function needsOf(
     unGlobals: globals
       .filter((g) => !isFact(g.key))
       .map((g) => ({ usType: g.key, usRep: repOf(p, g.ty) })),
-    unTypes: if p.boxed { boxNames() } else { [] },
+    unTypes: p.boxed,
     unCallees: ir.irSigFn.mapIndexed(
       (at, k) => ({
         ulName: p.names[at],
@@ -1488,22 +1500,26 @@ function irOf(p: Build, i: Instance): IrFn {
     placeSteps(s)
   }
   if p.several.length > 0 || p.boxes != null { addSteps(p, f) }
-  if usesMap(p) {
-    const s = newSteps(f)
-    const reps = {
-      bool: repOf(p, BOOL),
-      int: plain,
-      long: repOf(p, I64),
-      keysOf: (m: i32) => p.keyLists[m] ?? -1,
-    }
-    const vars = f.irVars.length
-    addReads(s, f.irNodes.length, reps, p.deletes)
-    for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
-    placeSteps(s)
-  }
+  addMapReads(p, f)
   dropUnread(f, plain)
   noteStretches(f, c)
   return f
+}
+
+// Writes out what `f` reads of the maps that it walks.
+function addMapReads(p: Build, f: IrFn) {
+  if !usesMap(p) { return }
+  const s = newSteps(f)
+  const reps = {
+    bool: repOf(p, BOOL),
+    int: repOf(p, I32),
+    long: repOf(p, I64),
+    keysOf: (m: i32) => p.keyLists[m] ?? -1,
+  }
+  const vars = f.irVars.length
+  addReads(s, f.irNodes.length, reps, p.deletes)
+  for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
+  placeSteps(s)
 }
 
 // The numbers of each variable of `c` that holds a list of numbers which never changes: what reads one
