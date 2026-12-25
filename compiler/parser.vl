@@ -18,7 +18,12 @@ import { srcmapModOfTok } from "./srcmap"
 import { TokKind, foreignWordNote, keywordKind, tplPartStrLex } from "./lexer"
 import { diagSpotOf } from "./tok_load"
 import { strListHas } from "./listutil"
-import { BRACE_MAP_MSG, mapSpelling } from "./map_respell"
+import {
+  BRACE_MAP_MSG,
+  BRACE_OWN_MAP_MSG,
+  mapSpelling,
+  ownsMapType,
+} from "./map_respell"
 import { lowerSyntax } from "./lower_syntax"
 import {
   AsMode,
@@ -260,6 +265,9 @@ type ParseCx = {
   braceMapDepth: i32,
   // Whether the text is the compiler's own.
   ownText: boolean,
+  // The first token of the module, and whether it has a `Map` type of its own, -1 until asked.
+  firstTok: i32,
+  ownMap: i32,
 }
 
 function newParseCx(): ParseCx {
@@ -299,6 +307,8 @@ function newParseCx(): ParseCx {
     braceMaps: [],
     braceMapDepth: 0,
     ownText: false,
+    firstTok: P.pos,
+    ownMap: -1,
   }
 }
 
@@ -1618,9 +1628,26 @@ function refuseBraceMaps(cx: ParseCx) {
     }
     dgMarkLossless(P.diags.length)
     dgMarkSpanEnd(P.diags.length, m.last)
-    parseErr(BRACE_MAP_MSG + mapSpelling(toks) + "`", m.at)
+    parseErr(
+      if ownMapType(cx) { BRACE_OWN_MAP_MSG } else { BRACE_MAP_MSG + mapSpelling(toks) + "`" },
+      m.at,
+    )
   }
   cx.braceMaps = []
+}
+
+// Whether the module being parsed has a `Map` type of its own.
+function ownMapType(cx: ParseCx): boolean {
+  if cx.ownMap < 0 {
+    const toks: Tok[] = []
+    let i = cx.firstTok
+    while kindAt(i) != "EOF" {
+      if tokKind(i) != "NEWLINE" { toks.push(P.toks[i]) }
+      i = i + 1
+    }
+    cx.ownMap = if ownsMapType(toks) { 1 } else { 0 }
+  }
+  return cx.ownMap == 1
 }
 
 // A `{`-led type atom, from the `{` through the `}`: an inline object type whose members may be
@@ -1630,18 +1657,23 @@ function parseBraceTypeAtom(cx: ParseCx, tm: i32): string {
   let name = ""
   advance() // "{"
   if kindPastLines(P.pos) == "LBRACK" {
-    // `{[K]: V}` is refused, unless the compiler wrote it, and read as the built-in map. With a
-    // one-word key its name stays in braces, which mean that map beside a program's own `Map` too.
+    // `{[K]: V}` is refused, unless the compiler wrote it, and read as the built-in map. Where the
+    // module may have its own `Map`, a one-word key keeps the braces, which name the built-in one.
+    // TypeScript's `{[key: K]: V;}` is refused alike.
     const at = P.pos - 1
     skipNewlines()
     const d0 = P.diags.length
     cx.braceMapDepth = cx.braceMapDepth + 1
-    advance()             // "["
-    const bareKey = peekKind() == "IDENT" && peek2Kind() == "RBRACK"
+    advance() // "["
+    if peekKind() == "IDENT" && peek2Kind() == "COLON" { P.pos = P.pos + 2 }
+    const bareKey = peekKind() == "IDENT"
+      && peek2Kind() == "RBRACK"
+      && (cx.ownText || ownMapType(cx))
     const keyName = if bareKey { advance().text } else { parseTypeName(cx) }
     expectClose("RBRACK") // "]"
     expect("COLON")       // ":"
     const valName = parseTypeName(cx)
+    if peekKind() == "COMMA" { advance() }
     skipNewlines()
     expectClose("RBRACE") // "}"
     if bareKey {

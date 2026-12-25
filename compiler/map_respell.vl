@@ -1,10 +1,13 @@
 // The edits that spell map types `Map<K, V>`, for `vl check --fix` (spec D4.5).
 
-import { Tok, tokenize } from "./lexer"
+import { Tok, isIdPart, tokenize } from "./lexer"
 import { strContains } from "./strutil"
 
 // What refuses `{[K]: V}`, before its `Map<K, V>` and a closing quote.
 export const BRACE_MAP_MSG = "a map type has no `{[K]: V}` form: write `"
+
+// The same where the program has a `Map` type of its own.
+export const BRACE_OWN_MAP_MSG = "a map type has no `{[K]: V}` form, and `Map` is this module's own type here: rename that, or import an alias of the built-in map from another module"
 
 // The map type `toks` spells in braces, as `Map<K, V>` on one line.
 export function mapSpelling(toks: Tok[]): string {
@@ -29,21 +32,27 @@ export function codeToks(src: string): Tok[] {
 export function mapTypeEdits(src: string, move: boolean): MapEdit[] {
   const out: MapEdit[] = []
   const toks = codeToks(src)
-  const ownMap = ownsName(toks, "Map")
+  const ownType = ownsMapType(toks)
+  const ownMap = ownType || ownsName(toks, "Map")
   const ownSet = ownsName(toks, "Set")
   let i = 0
   while i < toks.length {
     const t = toks[i]
-    if !ownMap && braceKeyEnd(toks, i) > 0 {
+    if !ownType && braceKeyEnd(toks, i) > 0 {
       const end = closer(toks, i)
       if end > 0 {
         const after = toks[end + 1]
         // `>=` would lex as one token.
         const gap = if after.start == tokEnd(toks[end]) && after.kind == "EQUAL" { " " } else { "" }
+        const lead = if t.start > 0 && isIdPart(src[t.start - 1]) { " " } else { "" }
         const txt = respelled(src, toks, i, end)
         if txt != "" {
           out.push(
-            { pos: t.start, len: tokEnd(toks[end]) - t.start, txt: txt + gap },
+            {
+              pos: t.start,
+              len: tokEnd(toks[end]) - t.start,
+              txt: lead + txt + gap,
+            },
           )
         }
         i = end
@@ -61,6 +70,25 @@ export function mapTypeEdits(src: string, move: boolean): MapEdit[] {
     i = i + 1
   }
   return out
+}
+
+// Whether the program `toks`, its line breaks left out, declares or imports a `Map` that hides the
+// built-in type.
+export function ownsMapType(toks: Tok[]): boolean {
+  for i in 1 until toks.length - 1 {
+    if toks[i].text != "Map" { continue }
+    const prev = toks[i - 1]
+    const next = toks[i + 1].kind
+    if prev.kind == "TYPE" { return true }
+    const listed = prev.kind == "LBRACE"
+      || prev.kind == "COMMA"
+      || prev.kind == "LT"
+      || prev.text == "as"
+    if listed && (next == "RBRACE" || next == "COMMA" || next == "GT") {
+      return true
+    }
+  }
+  return false
 }
 
 // Whether the program `toks` has a `name`, `Map` or `Set`, of its own.
@@ -126,11 +154,19 @@ function respelled(src: string, toks: Tok[], from: i32, to: i32): string {
   for j in from to to {
     const key = braceKeyEnd(toks, j)
     if key > 0 {
+      const end = closer(toks, j)
       spelt[j] = "Map<"
       spelt[j + 1] = ""
+      if toks[j + 3].kind == "COLON" {
+        spelt[j + 2] = ""
+        spelt[j + 3] = ""
+      }
       spelt[key] = ""
       spelt[key + 1] = ","
-      spelt[closer(toks, j)] = ">"
+      if toks[end - 1].kind == "SEMI" || toks[end - 1].kind == "COMMA" {
+        spelt[end - 1] = ""
+      }
+      spelt[end] = ">"
     }
     out = out + (spelt[j] ?? toks[j].text)
     if j == to { break }
