@@ -48,8 +48,12 @@ the last arm of a full `match` has no test. A pattern that is a name is a type o
 that a test against `null` uses ([nulls](nulls.md)). A record known by a test as a type whose fields its
 place lacks is read at that type, or, where it may be several, by the fields that each is known to have
 (`unions.vl:viewOf`). A container keeps its own type beside what the test showed
-(`types.vl:provedAs`), and a `readonly` one stays so. What a test found in its fields or elements ends at a call
-and at a write to a field of that name or to an element (`nulls.vl:looksIn`), whatever object the write went to.
+(`types.vl:provedAs`), and a `readonly` one stays so. A tested record goes to a place of the type the test
+found where its own type takes no more in the fields both name; else it is only read there, since who holds it
+by its own type may write to it (`deliver.vl:agrees`). What a test found in its fields or elements ends at a call
+and at a write to a field of that name or to an element (`nulls.vl:looksIn`), whatever object the write went to. A field that the value's own type doesn't
+name is one no write there is seen to reach, so a write that would put another type in such a field of any
+record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
 
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
 one order: typed values, then new lists and records, then constants. A constant takes the type that

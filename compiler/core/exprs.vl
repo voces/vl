@@ -4,7 +4,7 @@ import { layoutPart } from "./flat"
 import { every } from "std:array"
 import { deliver } from "./deliver"
 import { join, settle, split } from "./joins"
-import { eitherMade, madeBeside, metMade, numeralIn } from "./made"
+import { eitherMade, isGiven, madeBeside, metMade, numeralIn } from "./made"
 import { Arm, isTest, matchValue } from "./matches"
 import { asPlain, equalSeveral, pair, writtenOf } from "./tests"
 import {
@@ -617,11 +617,18 @@ function topBinding(w: Walk, name: string, node: i32): Binding | null {
 function element(w: Walk, n: Index, node: i32): Value {
   const o = asString(w, expr(w, n.idxArr, -1))
   const own = operatorOf(w, "[]", o)
-  if own != null { return callOwn(w, own, o, n.idxArr, [n.idxIndex], node, -1) }
+  if own != null {
+    w.gotten[bare(node)] = true
+    return callOwn(w, own, o, n.idxArr, [n.idxIndex], node, -1)
+  }
   const p = placeOf(w, n, o, false)
   if p == null { return noValue() }
   if p.list.ty == UNKNOWN { return goneBy([UNKNOWN]) }
-  return if isKeyed(w, p.list.ty) { readEntry(w, p, node) } else { readElement(w, p, node) }
+  return asKnown(
+    w,
+    if isKeyed(w, p.list.ty) { readEntry(w, p, node) } else { readElement(w, p, node) },
+    node,
+  )
 }
 
 function part(w: Walk, n: Member, node: i32): Value {
@@ -1588,6 +1595,8 @@ function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
     sawTest(w, bare(at), v.ty)
     return if isGone(v.ty) { v } else { nullTest(w, op, v, node) }
   }
+  // An entry that is there is no null where the map holds none.
+  if m.ty >= 0 { sawTest(w, bare(at), join(w.ts, [m.ty, NULL])) }
   const has = lasting(w, m.has)
   dropped(w, has, m)
   return plain(
@@ -1809,12 +1818,10 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   if nullable != NEVER { return nullable }
   const t = oneOf(w.ts, a.ty, b.ty)
   if t != NEVER { return t }
-  // A list that has a name, or that a call gives, stays what it is beside another (T6.2).
-  const new_ = (v: Value) => {
-    const m = v.made
-    if m == null || listNode(w, v.ty) == null { return m }
-    return if v.read == null && !m.at.some((k) => nodeAt(k) is Call) { m } else { null }
-  }
+  // A list that has a name, or that a call gave, stays what it is beside another (T6.2).
+  const own = (v: Value) => (v.read != null || isGiven(v.made))
+    && membersOf(w.ts, v.ty).some((m) => listNode(w, m) != null)
+  const new_ = (v: Value) => if own(v) { null } else { v.made }
   const made = metMade(w.ts, new_(a), a.ty, new_(b), b.ty)
   if made != NEVER { return made }
   const wide = widerOf(w.ts, a.ty, b.ty)
