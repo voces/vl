@@ -17,6 +17,7 @@ import {
   RListPush,
   RListPushMany,
   RListSlice,
+  RMakeList,
   RPrimOp,
   RPrint,
   Rhs,
@@ -190,8 +191,8 @@ function constTrips(
   const by = if t == null { null } else { irLoopStep(f, body, v) }
   const from = lastSet(f, before, v)
   if t == null || !(from is OImm) || by == null || by == 0 { return null }
-  const end = t.ltBound
-  if !(end is OImm) { return null }
+  const end = constBound(f, before, body, t.ltBound)
+  if end == null { return null }
   const to = end.oiBits as% i32
   const vals: i32[] = []
   let i = from.oiBits as% i32 as i64
@@ -215,6 +216,36 @@ function constTrips(
     ctVals: vals,
     ctEnd: if i == i as% i32 as i64 { oiOf(from.oiRep, i) } else { null },
   }
+}
+
+// The constant that bound `o` of loop `body` is: itself or, in a unit, the length, taken in `before`, of a
+// list of constants that nothing writes; else null.
+function constBound(f: IrFn, before: i32[], body: i32[], o: Opnd): OImm | null {
+  if o is OImm { return o }
+  if !(o is OVar) || !f.irUnit { return null }
+  for id in body {
+    if irWritesIn(f, id, o.ov) { return null }
+  }
+  let at: Opnd | null = o
+  let k = before.length - 1
+  while k >= 0 && at is OVar {
+    const n = f.irNodes[before[k]]
+    if n is SLet && n.lDst == at.ov {
+      const r = n.lRhs
+      if r is RMakeList && r.mlIter && at.ov != o.ov {
+        return oiOf(f.irVars[o.ov].vRep, r.mlElems.length as i64)
+      }
+      at = if r is RListLen { r.llV } else { null }
+    } else if n is SAssign && n.asDst == at.ov {
+      at = n.asSrc
+    } else if !(n is SAssign)
+      && !(n is SLet)
+      && irWritesIn(f, before[k], at.ov) {
+      return null
+    }
+    k = k - 1
+  }
+  return null
 }
 
 // What the assignments ending `b` last set `v` to, or null.
