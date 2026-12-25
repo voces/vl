@@ -40,6 +40,7 @@ import {
   exprBodyOf,
   getDeclPropOf,
   nodeAt,
+  nodeChildren,
   nodeTokOf,
 } from "../ast"
 import { OImm, OVar, Opnd, PrimOp, SReturn, ovOf, sIf } from "../ir"
@@ -63,7 +64,8 @@ import {
   stepOn,
   stmt,
 } from "./code"
-import { constAt, isRun, namedTree } from "./consts"
+import { isSpread } from "./build_lists"
+import { Tree, constAt, isRun, namedTree } from "./consts"
 import { Instance, Step } from "./record"
 import {
   BOOL,
@@ -116,7 +118,8 @@ import {
   walked,
 } from "./maps"
 import { unsettled } from "./solve"
-import { codePointAt, isStr, lengthOf as textLength } from "./strings"
+import { codePointAt, isStr, lengthOf as textLength, takeBack } from "./strings"
+import { byTypeName, meaningsOf } from "./overloads"
 import { answerOf, cellBinding, keyOf, typeAt } from "./tops"
 import {
   Binding,
@@ -172,10 +175,15 @@ function stmts(w: Walk, nodes: i32[]) {
     b.ahead = true
     bringIn(w, b)
   }
+  // The slot of the list that statement `s` stores all of, or -1.
+  let filling = -1
   for s, i in nodes {
     const next = if i + 1 < nodes.length { nodeAt(nodes[i + 1]) } else { null }
-    if next is ForRange { giveRoom(w, nodeAt(s), next) }
+    const d = nodeAt(s)
+    if next is ForRange { giveRoom(w, d, next, nodes) }
     statement(w, s)
+    if filling >= 0 { w.stored[filling] = -1 }
+    filling = if d is LetDecl { countStored(w, d) } else { -1 }
   }
   for s in nodes {
     const n = nodeAt(s)
@@ -187,58 +195,132 @@ function stmts(w: Walk, nodes: i32[]) {
   }
 }
 
-// The most elements a list is made with room for before anything is put in it.
+// Lets the loop after `d` store by number in the list that `d` declares, which then keeps the length
+// it was made with, where that loop gives all of it: the list's slot, or -1.
+function countStored(w: Walk, d: LetDecl): i32 {
+  const room = w.room[d.letInit]
+  const b = bindingOf(w, d.letName)
+  if room == null || !room.whole || b == null || b.slot < 0 { return -1 }
+  // A function `push` of the program's comes before a list's own.
+  const own = listNode(w, b.ty) != null
+    && bindingOf(w, "push") == null
+    && meaningsOf(w, "push").every((a) => a.means == "absent")
+    && byTypeName(w, b.ty, "push").length == 0
+  if !own || !takeBack(w, room.cut, []) { return -1 }
+  const k = local(w.b, I32)
+  assign(w.b, k, imm(I32, 0))
+  w.stored[b.slot] = k
+  return b.slot
+}
+
+// The most elements a list is made with room for, where all of them come and where some may not.
+const MOST_WHOLE = 65536
 const MOST_ROOM = 1024
 
-// Has the empty list that `s` declares made with room for what loop `n`, the next statement, pushes on
-// it.
-function giveRoom(w: Walk, s: Node, n: ForRange) {
+// Has the empty list that `s` declares made with room for what loop `n`, the next statement of block
+// `nodes`, pushes on it.
+function giveRoom(w: Walk, s: Node, n: ForRange, nodes: i32[]) {
   if !(s is LetDecl) || s.letInit < 0 { return }
   const init = nodeAt(s.letInit)
   if !(init is ArrayLit) || init.arrElems.length > 0 { return }
-  const most = pushesOf(n, s.letName)
-  if most > 0 { w.room[s.letInit] = most }
+  const name = s.letName
+  const all = pushesOf(w, n, name, true)
+  // A function of this block may be called in the loop.
+  const seen = nodes.some((x) => nodeAt(x) is FuncDecl && mentions(x, name))
+  const whole = all > 0 && !seen
+  const most = if whole { all } else { pushesOf(w, n, name, false) }
+  if most > 0 && (whole || most <= MOST_ROOM) {
+    w.room[s.letInit] = { most, whole, cut: -1 }
+  }
 }
 
-// How many elements loop `n` pushes on the list `name`, or 0 for more than `MOST_ROOM`: a known number
-// of turns, each with the pushes that are statements of its body or of such a loop in it.
-function pushesOf(n: ForRange, name: string): i32 {
+// How many elements loop `n` pushes on the list `name`, or 0 for too many: a known number of turns,
+// each with the pushes that are statements of its body or of such a loop in it. With `whole`, 0 too
+// where the loop may push another number of them or do anything else with the list.
+function pushesOf(w: Walk, n: ForRange, name: string, whole: boolean): i32 {
   if n.frStep >= 0 { return 0 }
-  const from = wholeAt(n.frFrom)
-  const to = wholeAt(n.frTo)
-  if from == null || to == null || to > MOST_ROOM { return 0 }
+  const from = wholeAt(w, n.frFrom)
+  const to = wholeAt(w, n.frTo)
+  if from == null || to == null || to > MOST_WHOLE { return 0 }
   const turns = if n.frExcl { to - from } else { to - from + 1 }
-  if turns <= 0 { return 0 }
+  if turns <= 0 || whole && (n.frVar == name || leaves(n.frBody, n.frVar)) {
+    return 0
+  }
   const body = nodeAt(n.frBody)
   let each = 0
   for x in if body is Block { body.blkStmts } else { [n.frBody] } {
     const inner = nodeAt(x)
-    each = each
-      + if inner is ForRange { pushesOf(inner, name) } else if isPushOn(x, name) { 1 } else { 0 }
-    if each > MOST_ROOM { return 0 }
+    const pushed = pushedOn(x, name)
+    const more = if inner is ForRange { pushesOf(w, inner, name, whole) } else if pushed >= 0 { 1 } else { 0 }
+    if whole
+      && (if pushed >= 0 { mentions(pushed, name) } else { more == 0 && mentions(x, name) }) {
+      return 0
+    }
+    each = each + more
+    if each > MOST_WHOLE { return 0 }
   }
-  return if turns * each <= MOST_ROOM { turns * each } else { 0 }
+  // Both are below 65,537, so the product fits an `i64`.
+  const all = (turns as i64) * (each as i64)
+  return if all <= MOST_WHOLE { all as% i32 } else { 0 }
 }
 
-// The whole number written at `node`, or null for anything else and for more than five digits.
-function wholeAt(node: i32): i32 | null {
+// Whether the code under `node` may end a loop's turn or the loop early, or writes the variable `name`.
+function leaves(node: i32, name: string): boolean {
+  if node < 0 { return false }
   const n = nodeAt(node)
-  if !(n is NumLit) || n.numText.length > 5 { return null }
+  if n is BreakStmt || n is ContinueStmt || n is RetStmt { return true }
+  if n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(n.binLeft)
+    if to is Ident && to.identName == name { return true }
+  }
+  return nodeChildren(node).some((k) => leaves(k, name))
+}
+
+// Whether the code under `node` names or declares `name`.
+function mentions(node: i32, name: string): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  if n is Ident && n.identName == name
+    || n is LetDecl && n.letName == name
+    || n is ForRange && n.frVar == name {
+    return true
+  }
+  return nodeChildren(node).some((k) => mentions(k, name))
+}
+
+// The whole number that `node` is written as or that the constant it names has, or null.
+function wholeAt(w: Walk, node: i32): i32 | null {
+  const n = nodeAt(node)
+  let t: Tree | null = null
+  if n is Ident {
+    const b = bindingOf(w, n.identName)
+    const a = if b == null { answerOf(w, w.m, n.identName).known } else { null }
+    t = if b != null { b.tree } else if a != null { a.tree } else { null }
+  }
+  if t != null && !t.float {
+    const c = constAt(t, I32)
+    return if c.amiss == "none" && c.bits >= 0 { c.bits as% i32 } else { null }
+  }
+  if !(n is NumLit) || n.numText.length > 8 { return null }
   let v = 0
   for c in n.numText {
+    if c == '_' { continue }
     if c < '0' || c > '9' { return null }
     v = v * 10 + (c as i32) - 48
   }
   return v
 }
 
-function isPushOn(node: i32, name: string): boolean {
+// What statement `node` pushes on the list `name`, one value, or -1.
+function pushedOn(node: i32, name: string): i32 {
   const n = nodeAt(node)
-  if !(n is Call) || n.callArgs.length != 1 || n.callFn < 0 { return false }
+  if !(n is Call) || n.callArgs.length != 1 || n.callFn < 0 { return -1 }
   const f = nodeAt(n.callFn)
-  if !(f is Member) || f.memProp != "push" { return false }
+  if !(f is Member) || f.memProp != "push" || isSpread(n.callArgs[0]) {
+    return -1
+  }
   const list = nodeAt(f.memObj)
-  return list is Ident && list.identName == name
+  return if list is Ident && list.identName == name { n.callArgs[0] } else { -1 }
 }
 
 // The body of `node`, a block or a single statement, as statements of its own.
