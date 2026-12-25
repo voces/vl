@@ -6,6 +6,7 @@ import {
   ExternGlobalDecl,
   FuncDecl,
   Ident,
+  Param,
   nodeAt,
   nodeChildren,
   nodeTokOf,
@@ -16,8 +17,8 @@ import { Opnd } from "../ir"
 import { Fault, Said } from "./asked"
 import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
-import { NEVER, Types, VOID } from "./table"
-import { typeKey } from "./shapes"
+import { NEVER, Types, VOID, typeAt } from "./table"
+import { namesKey, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
 import { Made } from "./made"
@@ -127,6 +128,8 @@ export type Instance = {
   types: {[string]: i32},
   // The instance that first called it, or null.
   asker: Instance | null,
+  // The call that did, or -1.
+  askedAt: i32,
   result: i32,
   open: boolean,
   // Whether a literal gave a variable its type, for the instance that is its cell.
@@ -214,6 +217,22 @@ export type Signature = {
 // The type parameters of a function, and the types that stand for them in its signature.
 export type Holes = { names: string[], types: i32[] }
 
+// A record under construction (`building.vl`): the variable of each field, whether one runs so far that is `made`,
+// and, where `finish` asks, whether each field `has` a value. `begun`: code above may have made it. `loops`: how
+// many loops are around its declaration. `uses`: the places that name it, `at` the number of statements before.
+export type Building = {
+  names: string[],
+  fields: Binding[],
+  made: i32,
+  has: i32[],
+  loops: i32,
+  begun: boolean,
+  uses: { node: i32, at: i32 }[],
+  // The functions that use it, each with the slots `unset` at its place, and whether a field got a value alone.
+  early: { node: i32, unset: i32[] }[],
+  given: boolean,
+}
+
 // A name in scope. `tree` is what a `const` of constants stands for wherever it is read. `width` is
 // the declaration of a `let` that a literal gave its type, which a use may widen, or -1.
 export type Binding = {
@@ -250,6 +269,8 @@ export type Binding = {
   func: Local | null,
   // Whether no type is written and it begins with a generic function that the program names there (T9.3).
   generic: boolean,
+  // Where its fields may get their values one by one.
+  parts: Building | null,
 }
 
 // A function declared inside another, or a lambda that a `const` names: its declaration, and how deep the
@@ -553,6 +574,7 @@ export function newInstance(
     args: [],
     types: Map(),
     asker: null,
+    askedAt: -1,
     result: if result < 0 { NEVER } else { result },
     open: result < 0,
     born: false,
@@ -608,10 +630,15 @@ export function instanceOf(
   small: boolean,
 ): Instance {
   let key = home.key + "#" + name + "("
-  for p in params { key = key + typeKey(ts, p) + ";" }
-  for t in args { key = key + "<" + typeKey(ts, t) }
+  const d = if decl < 0 { null } else { nodeAt(decl) }
+  for p, k in params {
+    // A type written in the function itself is the same in each of its instances.
+    const own = d is FuncDecl && args.length == 0 && isWritten(d.fnParams, k)
+    key = key + (if own { typeKey(ts, p) } else { givenKey(ts, p) }) + ";"
+  }
+  for t in args { key = key + "<" + givenKey(ts, t) }
   if small { key = key + "i32" }
-  if asked >= 0 { key = key + "=" + typeKey(ts, asked) }
+  if asked >= 0 { key = key + "=" + givenKey(ts, asked) }
   const had = all.byKey[key]
   if had != null { return all.list[had] }
   const to = if asked >= 0 { asked } else { result }
@@ -624,6 +651,28 @@ export function instanceOf(
   f.asked = asked
   addInstance(all, f)
   return f
+}
+
+function isWritten(params: i32[], k: i32): boolean {
+  const p = if k < params.length { nodeAt(params[k]) } else { null }
+  return p is Param && p.parType >= 0
+}
+
+// Whether `t` has one of the type parameters of `s` in it.
+export function hasHole(ts: Types, s: Signature, t: i32): boolean {
+  const h = s.holes
+  return h != null && hasPart(ts, t, h.types)
+}
+
+export function hasPart(ts: Types, t: i32, parts: i32[]): boolean {
+  return t >= 0
+    && (parts.includes(t)
+    || typeAt(ts, t).kids.some((k) => hasPart(ts, k, parts)))
+}
+
+// A type as the key of an instance has it. The names in it choose the methods that its body finds (E11.6).
+export function givenKey(ts: Types, t: i32): string {
+  return typeKey(ts, t) + namesKey(ts, t)
 }
 
 export function addInstance(all: Instances, i: Instance) {

@@ -25,6 +25,7 @@ import {
   askPart,
   bodyOf,
   isContainer,
+  node as typeNode,
   pairKey,
   setBody,
   solve,
@@ -32,6 +33,7 @@ import {
   typeAt,
 } from "./table"
 import {
+  argumentOf,
   armName,
   armOf,
   armType,
@@ -50,6 +52,7 @@ import {
   structure,
   toldAlike,
   unionOf,
+  unnamed as plainNumber,
 } from "./shapes"
 import { heldAt, newtypeOf, slotType } from "./types"
 
@@ -94,10 +97,40 @@ export function knownAs(ts: Types, t: i32): i32 {
 // are written with.
 export function kindOf(ts: Types, t: i32): TypeNode {
   const known = knownAs(ts, t)
-  const n = typeAt(ts, known)
-  const named = n.form == "alias" || n.form == "new" || n.form == "knot"
-  // A union whose members are one type is that type.
-  return if named || n.form == "union" { typeAt(ts, structure(ts, known)) } else { n }
+  const had = ts.kinds[known]
+  if had != null { return typeAt(ts, had) }
+  const at = opened(ts, known)
+  ts.kinds[known] = at
+  return typeAt(ts, at)
+}
+
+// The type that `t` is without its own name: a container with the types of its parts as they are written, a
+// number among them without its name.
+function opened(ts: Types, t: i32): i32 {
+  let at = t
+  // A name that stands for itself is reported where it is declared.
+  const names: i32[] = []
+  while typeAt(ts, at).form == "alias" && !names.includes(at) {
+    names.push(at)
+    at = ts.bodies[at]
+  }
+  const n = typeAt(ts, at)
+  if !["list", "map", "set", "record"].includes(n.form) {
+    const plain = at == t && !["new", "knot", "union"].includes(n.form)
+    // A union whose members are one type is that type.
+    return if plain { t } else { structure(ts, t) }
+  }
+  const kids = n.kids.map(
+    (k) => if argumentOf(ts, k) != k { k } else { plainNumber(ts, k) },
+  )
+  return typeNode(ts, n.form, n.name, n.names, n.marks, kids)
+}
+
+// The node that says what a value of type `t` is made of: a nominal type's is its base's.
+export function madeKind(ts: Types, t: i32): TypeNode {
+  let at = knownAs(ts, t)
+  while kindOf(ts, at).form == "new" { at = baseOf(ts, at) }
+  return kindOf(ts, at)
 }
 
 // The written type the value itself has, or its slot's where a slot gave it.
@@ -525,6 +558,7 @@ function records(
 // Whether today's emitter stores fields of types `a` and `b` in two ways though one slot would
 // serve both. T4.5 allows sharing such a record, but the core refuses what that emitter cannot store.
 function storedApart(ts: Types, a: i32, b: i32): boolean {
+  if a == UNKNOWN || b == UNKNOWN { return false }
   const x = fieldForm(ts, a)
   const y = fieldForm(ts, b)
   return x.length != y.length || x.some((f) => !y.includes(f))
@@ -804,7 +838,14 @@ export function isUnsaid(ts: Types, t: i32): boolean {
   return n.form == "new" && n.name == UNSAID
 }
 
-// Whether `t` is that type or holds it at any depth.
+// Whether a part of a value of type `t` is one of `types`.
+export function holdsAny(ts: Types, t: i32, types: i32[]): boolean {
+  return types.length > 0
+    && (types.includes(t)
+    || holdsPart(ts, t, [], (n) => n.kids.some((k) => types.includes(k))))
+}
+
+// Whether `t` is the type of `unsaidOf` or holds it at any depth.
 export function holdsUnsaid(ts: Types, t: i32): boolean {
   return holdsPart(ts, t, [], (n) => n.form == "new" && n.name == UNSAID)
 }

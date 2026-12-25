@@ -26,6 +26,7 @@ import { isNull, landsAs, present } from "./unions"
 import {
   NO,
   functionsIn,
+  holdsAny,
   isApart,
   kindOf,
   knownAs,
@@ -66,6 +67,7 @@ import {
   Paren,
   Program,
   RetStmt,
+  SHAPE_FINISH,
   ShapeForm,
   Spread,
   StrLit,
@@ -229,6 +231,14 @@ import { calledTok, functionValue } from "./closures"
 import { areOneEach, isGeneric } from "./known_funcs"
 import { calledLocal, lambdaHere } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
+import { halfBuilt, isFinished, underWay } from "./building"
+import {
+  finished,
+  isWhole,
+  partGiven,
+  partHasValue,
+  readPart,
+} from "./build_records"
 import { callOf } from "./calls"
 import { callOwn, leftFor, operatorOf } from "./operators"
 import { asString, atBase, based } from "./newtypes"
@@ -286,7 +296,8 @@ function valued(w: Walk, node: i32, want: i32): Value {
     AsExpr => castOf(w, n, node)
     FuncDecl => lambda(w, node)
     WhileStmt | Block => unbuilt(w, node, "a block's value")
-    ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | ShapeForm | UnionDecl => unbuilt(w, node, "this construct")
+    ShapeForm => if n.shKind == SHAPE_FINISH { finished(w, n, node) } else { unbuilt(w, node, "this construct") }
+    ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | UnionDecl => unbuilt(w, node, "this construct")
   }
 }
 
@@ -330,8 +341,10 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     const a = calledLocal(w, b, node)
     return if a == null { noValue() } else { functionValue(w, a, node) }
   }
+  if isFinished(w, b, node) { return noValue() }
   if w.unset.includes(b.slot) {
-    fault(w, node, { q: "unassigned", name: n.identName })
+    halfBuilt(w, b, node, false)
+    if b.parts != null { return noValue() }
   }
   return readNamed(w, b, node)
 }
@@ -393,6 +406,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   growsIn(w, b, v)
   replaced(w, v)
   w.unset = w.unset.filter((u) => u != b.slot)
+  isWhole(w, b)
   if b.cell != "" {
     event(w, "write", b.cell, node)
     const own = storeShared(w, b, o, used)
@@ -506,10 +520,12 @@ function put(
     // The field's type and the type of what the write puts there.
     const put = [NEVER, NEVER]
     const before = beforePart(w, at)
-    const wrote = writeField(w, n, t, node, used, joinWith, (field, value) => {
+    const note = (field: i32, value: i32) => {
       put[0] = field
       put[1] = value
-    })
+    }
+    const b = underWay(w, t.memObj)
+    const wrote = if b != null { givePart(w, b, n, t, used, note) } else { writeField(w, n, t, node, used, joinWith, note) }
     bump(w, t.memProp)
     partHolds(w, at, put[0], put[1], before)
     return wrote
@@ -523,6 +539,7 @@ function put(
     return noValue()
   }
   names(w, at, b)
+  if isFinished(w, b, at) { return noValue() }
   // Its first value may have given it a narrower type than the written one.
   const to = if b.written { writtenOf(w, b) } else { -1 }
   const own = expr(w, n.binRight, if to < 0 { b.ty } else { to })
@@ -533,6 +550,32 @@ function put(
   if b.ty == NEVER || own.ty == NEVER { return noValue() }
   const right = rightSide(w, own, b.ty, n.binRight, used)
   const stored = store(w, b, right, n.binRight, used)
+  return if used { assignedValue(w, right, stored, n.binRight) } else { stored }
+}
+
+// `x.f = e` or `x.f op= e` of record `b`, which is under construction.
+function givePart(
+  w: Walk,
+  b: Binding,
+  n: BinExpr,
+  t: Member,
+  used: boolean,
+  put: (field: i32, value: i32) => void,
+): Value {
+  const f = partGiven(w, b, t.memProp, t.memObj, n.binLeft)
+  const own = expr(
+    w,
+    n.binRight,
+    if f == null { -1 } else { knownAs(w.ts, f.ty) },
+  )
+  if own.ty == VOID { fault(w, n.binRight, { q: "novalue" }) }
+  if f == null || own.ty == NEVER || own.ty == VOID { return noValue() }
+  const h = heard(w)
+  if h != null { h.types[n.binLeft] = f.ty }
+  const right = rightSide(w, own, f.ty, n.binRight, used)
+  const stored = store(w, f, right, n.binRight, used)
+  partHasValue(w, b, f, n.binRight, (x, v, at) => store(w, x, v, at, false))
+  put(f.ty, own.ty)
   return if used { assignedValue(w, right, stored, n.binRight) } else { stored }
 }
 
@@ -629,9 +672,10 @@ function element(w: Walk, n: Index, node: i32): Value {
 function part(w: Walk, n: Member, node: i32): Value {
   const l = layoutPart(w, n, node)
   if l != null { return l }
+  const b = underWay(w, n.memObj)
   return asKnown(
     w,
-    partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node),
+    if b != null { readPart(w, b, n.memProp, n.memObj, node) } else { partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node) },
     node,
   )
 }
@@ -1835,6 +1879,8 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   }
   const m = meeting(w, a, b)
   if m != NEVER && (a.tree != null || b.tree != null) { return m }
+  // Where nothing calls the function, a part of an open type may be any type.
+  if [a.ty, b.ty].some((t) => holdsAny(w.ts, t, [UNKNOWN])) { return UNKNOWN }
   return severalOf(w, a, b)
 }
 

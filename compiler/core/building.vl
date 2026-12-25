@@ -1,0 +1,98 @@
+// A record under construction (S2.3): a `let` of a record type with no value, whose fields are given one by
+// one. Until every field has a value each is a variable of its own, and the record is made of them where
+// the last one gets its value.
+//
+// `Walk.unset` has the variable of the record and those of its fields, so what a path leaves unset meets
+// other paths at a join as any variable does. Where some path may have made the record already, the
+// variable `made` tells it while the program runs, and later writes go to that one record. In
+// `Walk.unset`, `made` stands for a record that `finish` has taken.
+
+import { Ident, Member, nodeAt, nodeChildren } from "../ast"
+import { find, includes } from "std:array"
+import { Binding } from "./record"
+import { Walk, bindingOf, fault } from "./values"
+
+// The variable that `node` names where its record may not be made yet, or null.
+export function underWay(w: Walk, node: i32): Binding | null {
+  const n = nodeAt(node)
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  return if b == null || b.parts == null || b.ahead || !w.unset.includes(b.slot) { null } else { b }
+}
+
+// Notes that `node` uses record `b`, and whether that is refused: `finish` has taken it.
+export function isFinished(w: Walk, b: Binding, node: i32): boolean {
+  const p = b.parts
+  if p == null { return false }
+  p.uses.push({ node, at: w.b.code.stmts.length })
+  if !w.unset.includes(p.made) { return false }
+  fault(w, node, { q: "finished", name: b.name })
+  return true
+}
+
+// Notes that function `decl`, written here, uses record `b`, which is not made yet. That is wrong where
+// the fields get their values one by one, which code below may be the first to show.
+export function captures(w: Walk, b: Binding, decl: i32) {
+  const p = b.parts
+  if p == null || !w.unset.includes(b.slot) { return }
+  const at = useIn(decl, b.name)
+  p.early.push({ node: if at < 0 { decl } else { at }, unset: w.unset })
+  if p.given { givesParts(w, b) }
+}
+
+// The first use of a variable `name` under `node`, or -1.
+function useIn(node: i32, name: string): i32 {
+  if node < 0 { return -1 }
+  const n = nodeAt(node)
+  if n is Ident && n.identName == name { return node }
+  const of = if n is Member { nodeAt(n.memObj) } else { null }
+  if of is Ident && of.identName == name { return node }
+  for k in nodeChildren(node) {
+    const at = useIn(k, name)
+    if at >= 0 { return at }
+  }
+  return -1
+}
+
+// Once the fields of record `b` get their values one by one.
+export function givesParts(w: Walk, b: Binding) {
+  const p = b.parts
+  if p == null || p.given && p.early.length == 0 { return }
+  p.given = true
+  const now = w.unset
+  for e in p.early {
+    w.unset = e.unset
+    halfBuilt(w, b, e.node, true)
+  }
+  p.early = []
+  w.unset = now
+}
+
+// Says that record `b` is used at `node`, or `captured` there, before each of its fields has a value.
+export function halfBuilt(w: Walk, b: Binding, node: i32, captured: boolean) {
+  const p = b.parts
+  if p == null {
+    fault(w, node, { q: "unassigned", name: b.name })
+    return
+  }
+  const left = p.fields.filter((f) => w.unset.includes(f.slot))
+  fault(
+    w,
+    node,
+    {
+      q: if captured { "half captured" } else { "half built" },
+      name: if left.length > 0 { left[0].name } else { p.fields[0].name },
+    },
+  )
+}
+
+// Where the walk goes on to the next turn of the loop at place `k` of `Walk.loops`: a record from outside the
+// loop that `finish` took is used again there.
+export function turnsAgain(w: Walk, k: i32) {
+  if !w.live { return }
+  for b in w.names {
+    const p = b.parts
+    if p == null || p.loops > k || !w.unset.includes(p.made) { continue }
+    const use = p.uses.find((u) => u.at >= w.loops[k].began)
+    if use != null { fault(w, use.node, { q: "finished", name: b.name }) }
+  }
+}
