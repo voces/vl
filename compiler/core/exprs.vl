@@ -26,7 +26,14 @@ import {
   roomShifted,
   takesNumbers,
 } from "./joints"
-import { isNull, landsAs, literalOf, present } from "./unions"
+import {
+  byNumber,
+  eachNumber,
+  isNull,
+  landsAs,
+  literalOf,
+  present,
+} from "./unions"
 import {
   NO,
   functionsIn,
@@ -292,7 +299,8 @@ function valued(w: Walk, node: i32, want: i32): Value {
     MatchExpr => matchValue(w, n, node, want, { of: armOf, given: armWith, choice })
     AsExpr => castOf(w, n, node)
     FuncDecl => lambda(w, node)
-    WhileStmt | Block => unbuilt(w, node, "a block's value")
+    WhileStmt | ForRange | ForIn => w.run.loopValue(w, node, want)
+    Block => unbuilt(w, node, "a block's value")
     ShapeForm => {
       match n.shKind {
         SHAPE_WALK => fieldWalk(w, n, node)
@@ -302,7 +310,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
         _ => unbuilt(w, node, "a record that gets its fields one by one")
       }
     }
-    ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | UnionDecl => unbuilt(w, node, "this construct")
+    ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | UnionDecl => unbuilt(w, node, "this construct")
   }
 }
 
@@ -661,6 +669,8 @@ function unary(w: Walk, n: Unary, node: i32): Value {
   if n.unOp == "p!" { return asserted(w, n.unArg, node) }
   const v = asPlain(w, expr(w, n.unArg, -1))
   if isGone(v.ty) { return v }
+  const each = eachNumber(w, v, (x) => ofOne(w, n, x, node))
+  if each != null { return each }
   if !isNew(w.ts, v.ty) { return ofOne(w, n, v, node) }
   const r = ofOne(w, n, based(w, v), node)
   return if isGone(r.ty) { r } else { plain(v.ty, r.op) }
@@ -783,15 +793,10 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   asPlain(w, l)
   asPlain(w, r)
   return match op {
-    "<" | "<=" | ">" | ">=" => atBase(
-      w,
-      op,
-      l,
-      r,
-      [node, n.binLeft, n.binRight],
-      false,
-      (a, b) => ordering(w, op, a, b, node, n),
-    )
+    "<" | "<=" | ">" | ">=" => atBase(w, op, l, r, [node, n.binLeft, n.binRight], false, (a, b) => {
+      const go = (x: Value, y: Value) => ordering(w, op, x, y, node, n)
+      return byNumber(w, op, a, b, node, go) ?? go(a, b)
+    })
     _ => combined(w, op, l, r, node, n.binLeft, n.binRight)
   }
 }
@@ -819,15 +824,10 @@ function combined(
     w.ready.delete(rAt)
     return v
   }
-  return atBase(
-    w,
-    op,
-    l,
-    r,
-    [node, lAt, rAt],
-    true,
-    (a, b) => computed(w, op, a, b, node, lAt, rAt),
-  )
+  return atBase(w, op, l, r, [node, lAt, rAt], true, (a, b) => {
+    const go = (x: Value, y: Value) => computed(w, op, x, y, node, lAt, rAt)
+    return byNumber(w, op, a, b, node, go) ?? go(a, b)
+  })
 }
 
 function computed(
@@ -1366,16 +1366,11 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
     const t = branchFor(w, n)
     let v = noValue()
     if t == null { return v }
-    if t.body < 0 {
-      return unbuilt(w, node, "an `if` with no `else` as a value")
-    }
+    if t.body < 0 { return nullValue() }
     within(w, t, () => { v = theArm(w, armOf(w, t.body, want), w.b.at) })
     return v
   }
   const c = condition(w, n.ifCond, "if")
-  if n.ifElse < 0 {
-    return unbuilt(w, node, "an `if` with no `else` as a value")
-  }
   const outer = w.b.at
   const unset = w.unset
   const full = w.full.length
@@ -1392,10 +1387,16 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   // The other arm's writes did not run on this path.
   knowAll(w, held)
   knowAll(w, no)
-  const b = if rulesOut(no) { noArm(w, n.ifElse) } else { armOf(w, n.ifElse, want) }
+  // With no `else` the value is null (E13.2).
+  const b = if rulesOut(no) { noArm(w, node) } else if n.ifElse < 0 { armWith(w, node, () => nullValue()) } else { armOf(w, n.ifElse, want) }
   forget(w, mark)
   if rulesOut(yes) != rulesOut(no) {
     return theArm(w, if rulesOut(yes) { b } else { a }, outer)
+  }
+  if n.ifElse < 0 && a.live && a.value.ty == VOID {
+    w.b.at = outer
+    stmt(w.b, sIf(c, a.body, [], -1, false))
+    return a.value
   }
   return choice(w, c, a, b, node, want, outer)
 }

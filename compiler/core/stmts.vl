@@ -1,5 +1,6 @@
 // Statements, and the walk of a whole body.
 
+import { leaveWith } from "./loop_values"
 import { functionsIn, kindOf, ownOf } from "./fits"
 import { isGeneric } from "./known_funcs"
 import { standingBody } from "./stands"
@@ -193,6 +194,7 @@ function stmts(w: Walk, nodes: i32[]) {
     const next = if i + 1 < nodes.length { nodeAt(nodes[i + 1]) } else { null }
     const d = nodeAt(s)
     if next is ForRange { giveRoom(w, d, next, nodes) }
+    if left(w, s, i, nodes) { break }
     statement(w, s)
     if filling >= 0 { w.stored[filling] = -1 }
     filling = if d is LetDecl { countStored(w, d) } else { -1 }
@@ -205,6 +207,24 @@ function stmts(w: Walk, nodes: i32[]) {
       unbuilt(w, s, "a function inside another that nothing calls")
     }
   }
+}
+
+// Leaves a loop with the value of statement `s`, the `i`th of `nodes`, where it is one that a `break` after it
+// takes or the last of a labelled block, and says whether it did.
+function left(w: Walk, s: i32, i: i32, nodes: i32[]): boolean {
+  if w.loops.length == 0 { return false }
+  const inner = w.loops[w.loops.length - 1]
+  if inner.gives != null && inner.gives.tail == s {
+    leaveWith(w, inner, inner.gives, s)
+    return true
+  }
+  if i + 1 >= nodes.length { return false }
+  const n = nodeAt(nodes[i + 1])
+  if !(n is BreakStmt) || n.brkHasVal == 0 { return false }
+  const l = loopFor(w, n.brkLabel, nodes[i + 1])
+  if l == null || l.gives == null { return false }
+  leaveWith(w, l, l.gives, s)
+  return true
 }
 
 // Lets the loop after `d` store by number in the list that `d` declares, which then keeps its first
@@ -369,7 +389,6 @@ export function statement(w: Walk, node: i32) {
       turning(w, node, () => { rangeLoop(w, n, node) })
     }
     BreakStmt => {
-      if n.brkHasVal != 0 { unbuilt(w, node, "a block's value") }
       jump(w, n.brkLabel, node, true)
     }
     ContinueStmt => {
@@ -864,18 +883,23 @@ function resultOf(w: Walk): i32 {
 
 // ── loops ───────────────────────────────────────────────────────────────────
 
-// A `break` or `continue` to the loop that `label` names, or to the innermost.
-function jump(w: Walk, label: string, node: i32, out: boolean) {
+// The loop that `label` names, or the innermost, for the `break` or `continue` at `node`, or null after a fault.
+function loopFor(w: Walk, label: string, node: i32): Loop | null {
   let i = w.loops.length - 1
   while i >= 0
     && (if label == "" { w.loops[i].next < 0 } else { w.loops[i].label != label }) {
     i -= 1
   }
-  if i < 0 {
-    fault(w, node, { q: "outside loop", name: label })
-    return
-  }
-  const l = w.loops[i]
+  if i >= 0 { return w.loops[i] }
+  fault(w, node, { q: "outside loop", name: label })
+  return null
+}
+
+// A `break` or `continue` to the loop that `label` names, or to the innermost.
+function jump(w: Walk, label: string, node: i32, out: boolean) {
+  const l = loopFor(w, label, node)
+  if l == null { return }
+  if out && l.gives != null { l.gives.bare = true }
   if out {
     if w.live { l.left.push(w.unset) }
     branch(w.b, l.out)
@@ -886,8 +910,15 @@ function jump(w: Walk, label: string, node: i32, out: boolean) {
   w.live = false
 }
 
-function loopOf(label: string, out: i32, next: i32): Loop {
-  return { label, out, next, left: [], nexts: 0 }
+function loopOf(w: Walk, node: i32, label: string, next: i32): Loop {
+  return {
+    label,
+    out: newLabel(w.b),
+    next,
+    left: [],
+    nexts: 0,
+    gives: w.leaving[node],
+  }
 }
 
 // Runs `walk`, the walk of loop `node`. What is known of a variable that the loop writes does not
@@ -934,11 +965,7 @@ function isTrue(node: i32): boolean {
 function whileLoop(w: Walk, n: WhileStmt, node: i32) {
   const once = n.whileBlk != 0
   const was = w.live
-  const l = loopOf(
-    n.whileLabel,
-    newLabel(w.b),
-    if once { -1 } else { newLabel(w.b) },
-  )
+  const l = loopOf(w, node, n.whileLabel, if once { -1 } else { newLabel(w.b) })
   const outer = openBody(w.b)
   const forever = isTrue(n.whileCond)
   if !forever {
@@ -1024,7 +1051,7 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
   const was = w.live
   const v = local(w.b, I32)
   assign(w.b, v, from)
-  const l = loopOf(n.frLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(w, node, n.frLabel, newLabel(w.b))
   const again = newLabel(w.b)
   const outer = openBody(w.b)
   const go = goesOn(w, ovOf(v), to, by, n.frExcl)
@@ -1084,7 +1111,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
   const was = w.live
   const k = local(w.b, I32)
   const most = local(w.b, I32)
-  const l = loopOf(n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(w, node, n.fiLabel, newLabel(w.b))
   const again = newLabel(w.b)
   const from = w.b.code.stmts.length
   const unset = w.unset
@@ -1136,7 +1163,7 @@ function numbersIn(w: Walk, node: i32, v: Value): Opnd[] {
 
 // A loop over something unknown: what is wrong in its body whatever each turn has.
 function unknownLoop(w: Walk, n: ForIn, node: i32) {
-  const l = loopOf(n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(w, node, n.fiLabel, newLabel(w.b))
   const was = w.live
   const unset = w.unset
   w.loops.push(l)
@@ -1159,7 +1186,7 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const at = local(w.b, I32)
   const count = local(w.b, I32)
   const c = local(w.b, I32)
-  const l = loopOf(n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(w, node, n.fiLabel, newLabel(w.b))
   const again = newLabel(w.b)
   const unset = w.unset
   assign(w.b, at, imm(I32, 0))
@@ -1214,7 +1241,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const at = local(w.b, I32)
   const mark = local(w.b, I64)
   const turns = if set && n.fiVar2 != "" { local(w.b, I32) } else { -1 }
-  const l = loopOf(n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(w, node, n.fiLabel, newLabel(w.b))
   const again = newLabel(w.b)
   const unset = w.unset
   w.loops.push(l)

@@ -1,0 +1,125 @@
+// Loops and labelled blocks as values: each `break v` leaves with one, and a loop that ends by itself has
+// none (S6.4). A labelled block that ends has the value of its last expression (E13.4).
+
+import {
+  Block,
+  BoolLit,
+  BreakStmt,
+  ContinueStmt,
+  RetStmt,
+  WhileStmt,
+  nodeAt,
+} from "../ast"
+import { every } from "std:array"
+import { ovOf } from "../ir"
+import { assign, closeBody, imm, local, newLabel, openBody, stmt } from "./code"
+import { deliver } from "./deliver"
+import { armValue, takesNumbers } from "./joints"
+import { NEVER, NULL, VOID } from "./table"
+import {
+  Leaving,
+  Loop,
+  Value,
+  Walk,
+  deliverTo,
+  goneBy,
+  isGone,
+  isNum,
+  lasting,
+  plain,
+  unbuilt,
+} from "./values"
+
+// The value of loop or labelled block `node`. The type of its variable is known only once every `break` is
+// walked, so each writes it in a body that is filled in then.
+export function loopValue(w: Walk, node: i32, want: i32): Value {
+  const g: Leaving = { want, ways: [], bare: false, tail: tailOf(node) }
+  const outer = openBody(w.b)
+  w.leaving[node] = g
+  w.run.statement(w, node)
+  w.leaving.delete(node)
+  if w.live && ends(node) {
+    leave(w, g, plain(NULL, imm(NULL, 0)), node)
+  } else {
+    stmt(w.b, { tpWhy: 0 })
+  }
+  const body = closeBody(w.b, outer)
+  w.live = g.ways.length > 0
+  if g.bare {
+    return unbuilt(w, node, "a `break` with no value beside one that has one")
+  }
+  if g.ways.length == 0 {
+    return unbuilt(w, node, "a loop that never ends as a value")
+  }
+  const none = g.ways.filter((x) => isGone(x.value.ty))
+  if none.length > 0 { return goneBy(none.map((x) => x.value.ty)) }
+  const ty = typeOf(w, g)
+  if isGone(ty) { return unbuilt(w, node, "a value of several types") }
+  const out = local(w.b, ty)
+  const label = newLabel(w.b)
+  for x in g.ways {
+    const around = openBody(w.b)
+    assign(w.b, out, deliverTo(w, x.value, ty, x.node))
+    stmt(w.b, { brLabel: label, brHas: true, brVal: ovOf(out) })
+    for s in closeBody(w.b, around) { x.body.push(s) }
+  }
+  stmt(w.b, { bkLabel: label, bkBody: body, bkOut: out })
+  return plain(ty, ovOf(out))
+}
+
+// Whether loop `node` can end by itself, with no value.
+function ends(node: i32): boolean {
+  const n = nodeAt(node)
+  const c = if n is WhileStmt { nodeAt(n.whileCond) } else { null }
+  return !(c is BoolLit) || c.boolVal == 0
+}
+
+// The expression that labelled block `node` ends with, or -1.
+function tailOf(node: i32): i32 {
+  const n = nodeAt(node)
+  const b = if n is WhileStmt && n.whileBlk != 0 { nodeAt(n.whileBody) } else { null }
+  if !(b is Block) || b.blkStmts.length == 0 { return -1 }
+  const at = b.blkStmts[b.blkStmts.length - 1]
+  const last = nodeAt(at)
+  return if last is BreakStmt || last is ContinueStmt || last is RetStmt { -1 } else { at }
+}
+
+// Leaves loop `l`, whose value is asked for, with that of expression `node`.
+export function leaveWith(w: Walk, l: Loop, g: Leaving, node: i32) {
+  const v = armValue(w, node, g.want)
+  if !w.live { return }
+  if v.ty == VOID {
+    unbuilt(w, node, "a `break` with nothing for a value")
+    return
+  }
+  l.left.push(w.unset)
+  leave(w, g, v, node)
+  w.live = false
+}
+
+function leave(w: Walk, g: Leaving, v: Value, node: i32) {
+  if v.tree == null && !isGone(v.ty) { v.op = lasting(w, v.op) }
+  const body: i32[] = []
+  stmt(w.b, { bkLabel: newLabel(w.b), bkBody: body, bkOut: -1 })
+  g.ways.push({ value: v, body, node })
+}
+
+// The type of the place that takes every value of `g`, or what they are together.
+function typeOf(w: Walk, g: Leaving): i32 {
+  const all = (x: Value) => if x.tree != null { isNum(g.want) || takesNumbers(w.ts, g.want) } else { deliver(w.ts, x.ty, g.want, x.made != null).how != "refused" }
+  if g.want >= 0 && !isGone(g.want) && g.ways.every((x) => all(x.value)) {
+    return g.want
+  }
+  let ty = NEVER
+  let last: Value | null = null
+  for x in g.ways {
+    ty = if last == null { x.value.ty } else { w.run.meet(w, last, x.value) }
+    if ty == NEVER { return NEVER }
+    const now = plain(ty, ovOf(-1))
+    if x.value.tree != null && (last == null || last.tree != null) {
+      now.tree = x.value.tree
+    }
+    last = now
+  }
+  return ty
+}

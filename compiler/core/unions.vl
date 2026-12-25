@@ -22,6 +22,7 @@ import { agrees, deliver } from "./deliver"
 import { isRecord, kindOf, ownOf, plainOf, readAt } from "./fits"
 import {
   isBox,
+  isNew,
   layoutsIn,
   literalBase,
   membersOf,
@@ -51,22 +52,26 @@ import {
   node,
   typeAt,
 } from "./table"
-import { split } from "./joins"
+import { mixes, split, works } from "./joins"
 import { putInto, testedAs } from "./storage"
 import { boolLit, heldAt, intLit, recordOf, slotType, strLit } from "./types"
 import {
   Value,
   Walk,
+  beside,
   choice,
   constant,
   convert,
+  deliverTo,
   fault,
   heldAs,
   isAll,
+  isGone,
   isNum,
   isTemp,
   lasting,
   mayBeNull,
+  noValue,
   nothing,
   numberAt,
   numberIn,
@@ -416,6 +421,111 @@ function oneOfWays(
   stmt(w.b, sIf(is_, then, rest, out, out >= 0))
   return ovOf(out)
 }
+
+// The number type of each way that a value of type `t`, of several number types, is stored, or none where
+// a member is anything else.
+function numberWays(ts: Types, t: i32): Way[] {
+  if t < 0 || !isBox(ts, t) { return [] }
+  const ways = waysIn(ts, t)
+  const all = ways.every((x) => isNum(x.from))
+    && membersOf(ts, t).every((m) => !isNew(ts, m))
+  return if all { ways } else { [] }
+}
+
+// What `go` gives for operands `l` and `r` of `op` where one may be of several number types: it works at the
+// types that the two have (E3.3), and gives a value of any type that one of those works out. Null where
+// neither is such a value.
+export function byNumber(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  go: (l: Value, r: Value) => Value,
+): Value | null {
+  const ts = w.ts
+  const ls = numberWays(ts, l.ty)
+  const rs = numberWays(ts, r.ty)
+  if ls.length + rs.length == 0 { return null }
+  const meets = (a: i32, b: i32) => {
+    if l.tree != null { return works(op, beside(l.tree, b)) }
+    return if r.tree != null { works(op, beside(r.tree, a)) } else { mixes(ts, op, a, b) }
+  }
+  const apart = typesOf(l, ls).some(
+    (a) => typesOf(r, rs).some((b) => isNum(a) && isNum(b) && !meets(a, b)),
+  )
+  if apart {
+    fault(w, node, { q: "mixed", left: l.ty, right: r.ty, op })
+    return noValue()
+  }
+  const a = again(w, l)
+  const b = again(w, r)
+  if ls.length == 0 { return ofWays(w, b, rs, (y) => go(again(w, a), y)) }
+  return ofWays(w, a, ls, (x) => {
+    if rs.length == 0 { return go(x, again(w, b)) }
+    const once = again(w, x)
+    return ofWays(w, b, rs, (y) => go(again(w, once), y))
+  })
+}
+
+// What `go` gives for `v`, which may be of several number types, at each of them, or null for any other value.
+export function eachNumber(
+  w: Walk,
+  v: Value,
+  go: (x: Value) => Value,
+): Value | null {
+  const ways = numberWays(w.ts, v.ty)
+  return if ways.length == 0 { null } else { ofWays(w, again(w, v), ways, go) }
+}
+
+function typesOf(v: Value, ways: Way[]): i32[] {
+  return if ways.length == 0 { [v.ty] } else { ways.map((x) => x.from) }
+}
+
+// `v` as a value that is read more than once.
+function again(w: Walk, v: Value): Value {
+  return if v.tree != null { constant(v.tree) } else { plain(v.ty, lasting(w, v.op)) }
+}
+
+// What `go` gives for `v` by each of `ways`, each in an arm of its own.
+function ofWays(
+  w: Walk,
+  v: Value,
+  ways: Way[],
+  go: (x: Value) => Value,
+): Value {
+  const outer = openBody(w.b)
+  const arms: Arm[] = []
+  for x in ways {
+    w.b.at = []
+    const value = go(plain(x.from, take(w, v.op, v.ty, x)))
+    arms.push({ value, body: w.b.at })
+  }
+  closeBody(w.b, outer)
+  if arms.some((x) => isGone(x.value.ty)) { return noValue() }
+  const ty = unionOf(w.ts, arms.map((x) => x.value.ty))
+  const into = (x: Arm) => {
+    w.b.at = x.body
+    return deliverTo(w, x.value, ty, -1)
+  }
+  // The last way needs no test.
+  let given = into(arms[arms.length - 1])
+  for i in 1 until ways.length {
+    const k = ways.length - 1 - i
+    const out = joinVar(w.b, ty)
+    assign(w.b, out, given)
+    const rest = w.b.at
+    assign(w.b, out, into(arms[k]))
+    w.b.at = if k == 0 { outer } else { [] }
+    const is_ = step(w, BOOL, BOX_IS, v.op, ways[k].from)
+    stmt(w.b, sIf(is_, arms[k].body, rest, out, true))
+    given = ovOf(out)
+  }
+  return plain(ty, given)
+}
+
+// What a value gives by one of its ways, and the code that works it out.
+type Arm = { value: Value, body: i32[] }
 
 // What value `o` of type `from` is by way `x`.
 function take(w: Walk, o: Opnd, from: i32, x: Way): Opnd {
