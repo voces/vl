@@ -15,11 +15,17 @@ import {
   Paren,
   RetStmt,
   StrLit,
+  TS_NAME,
   Unary,
+  annTsOf,
   exprBodyOf,
   getDeclPropOf,
   nodeAt,
   nodeChildren,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
+  tsTextAt,
 } from "../ast"
 import { replaceAll } from "std:str"
 import { OImm, OStr } from "../ir"
@@ -262,6 +268,16 @@ export function valueOf(k: Known): Value {
   return if k.tree != null { constant(k.tree) } else { plain(k.ty, k.op) }
 }
 
+// Whether the written type at `ts` names one of `names`.
+function spells(ts: i32, names: string[]): boolean {
+  if ts < 0 || names.length == 0 { return false }
+  if tsKindAt(ts) == TS_NAME && names.includes(tsTextAt(ts)) { return true }
+  for k in 0 until tsKidN(ts) {
+    if spells(tsKidAt(ts, k), names) { return true }
+  }
+  return false
+}
+
 // The value of name `name`, which no block around it declares.
 export function topConst(w: Walk, name: string, node: i32): Value {
   const a = answerOf(w, w.m, name)
@@ -414,13 +430,17 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
       }
     } else if ty < 0 {
       fault(w, p, { q: "default type" })
+    } else if spells(annTsOf(q.parType), d.fnTyParams) {
+      fault(w, p, { q: "generic default", name: d.fnName, param: q.parName })
     } else {
-      const wrong = w.faults.length
-      if constantCell(w, w.m, q.parDefault) == null
+      const own = newWalk(w.run, asideOf(w.m))
+      if ty != NEVER
+        && constantCell(w, w.m, q.parDefault) == null
         && (!isPlain(q.parDefault)
-          || knownIn(w, q.parDefault, ty) == null && w.faults.length == wrong) {
+          || knownIn(own, q.parDefault, ty) == null && own.faults.length == 0) {
         fault(w, q.parDefault, { q: "default value" })
       }
+      w.faults.push(...own.faults)
     }
     params.push(ty)
     names.push(q.parName)
