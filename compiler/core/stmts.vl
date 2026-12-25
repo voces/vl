@@ -87,6 +87,8 @@ import { bringAround, localFunction } from "./functions"
 import { bindTypes, meetsResult } from "./generics"
 import { faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
+import { beginParts, getsParts, madeInTurns, usedAgain } from "./building"
+import { capturesNone } from "./unfinished"
 import { branchFor, typeTestAt, within } from "./kinds"
 import { matchStatement } from "./matches"
 import {
@@ -145,6 +147,7 @@ import {
   deliverTo,
   dropped,
   event,
+  factAt,
   fault,
   hearName,
   heard,
@@ -298,6 +301,7 @@ export function statement(w: Walk, node: i32) {
         getterDeclared(w, n, node)
         return
       }
+      capturesNone(w, node)
       const b = bindingOf(w, n.fnName)
       if !w.live && b != null && b.func != null { b.func.called = true }
     }
@@ -350,6 +354,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     }
     if a.means == "function" { return }
   } else if fixed && n.letType < 0 && lambdaAt(n.letInit) >= 0 {
+    capturesNone(w, lambdaAt(n.letInit))
     const b = localFunction(w, n.letName, lambdaAt(n.letInit))
     b.node = node
     // Nothing calls a function that nothing reaches.
@@ -363,9 +368,13 @@ function declare(w: Walk, n: LetDecl, node: i32) {
       unbuilt(w, node, "a variable with no type and no value")
       return
     }
-    const b = binding(n.letName, node, written, local(w.b, written), fixed, -1)
+    const ty = raisedTo(w, node) ?? written
+    const b = binding(n.letName, node, ty, local(w.b, ty), fixed, -1)
     b.written = true
     bind(w, b)
+    if getsParts(if w.top { w.m.root } else { w.i.decl }, n.letName) {
+      beginParts(w, b, written)
+    }
     w.unset = w.unset.concat([b.slot])
     return
   }
@@ -391,7 +400,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     return
   }
   const born = written < 0 && tree != null && !isRun(tree)
-  const ty = if w.i.raised.has(node) && !born { heldBy(w, raisedTo(w, node), v.ty) } else if written >= 0 { if fixed || kindOf(w.ts, written).form != "func" { placed(w, v, written) } else { written } } else if v.ty == VOID { NEVER } else if born { w.i.raised[node] ?? v.ty } else { v.ty }
+  const ty = if w.i.raised.has(factAt(w, node)) && !born { heldBy(w, raisedTo(w, node), v.ty) } else if written >= 0 { if fixed || kindOf(w.ts, written).form != "func" { placed(w, v, written) } else { written } } else if v.ty == VOID { NEVER } else if born { w.i.raised[factAt(w, node)] ?? v.ty } else { v.ty }
   if written >= 0 { asked(w, v, ty) }
   const o = deliverTo(w, v, ty, n.letInit)
   const slot = local(w.b, ty)
@@ -403,7 +412,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     ty,
     slot,
     fixed,
-    if born { node } else { -1 },
+    if born { factAt(w, node) } else { -1 },
   )
   b.written = written >= 0
   if written < 0 {
@@ -413,7 +422,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     b.generic = namesGeneric(w, n.letInit) && isGeneric(w, v.ty)
     const m = v.made
     if m != null { b.made = namedMade(w.ts, m) }
-    b.wide = if born && ty == I64 && v.ty == I32 { node } else { v.wide }
+    b.wide = if born && ty == I64 && v.ty == I32 { factAt(w, node) } else { v.wide }
   }
   bind(w, b)
 }
@@ -448,6 +457,8 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
     event(w, "declare", b.cell, node)
     if n.letType < 0 {
       unbuilt(w, node, "a variable with no type and no value")
+    } else if getsParts(w.m.root, n.letName) {
+      beginParts(w, b, b.ty)
     }
     w.unset = w.unset.concat([b.slot])
     return
@@ -788,13 +799,23 @@ function jump(w: Walk, label: string, node: i32, out: boolean) {
     branch(w.b, l.out)
   } else {
     l.nexts += 1
+    if w.live { l.again.push(w.unset) }
     branch(w.b, l.next)
   }
   w.live = false
 }
 
-function loopOf(label: string, out: i32, next: i32): Loop {
-  return { label, out, next, left: [], nexts: 0 }
+function loopOf(node: i32, label: string, out: i32, next: i32): Loop {
+  return { label, out, next, left: [], nexts: 0, node, again: [] }
+}
+
+// Walks the body of the innermost loop with `run`, which happens once a turn.
+function eachTurn(w: Walk, run: () => void) {
+  const from = w.unset
+  const l = w.loops[w.loops.length - 1]
+  inTurns(w, run)
+  if w.live { l.again.push(w.unset) }
+  usedAgain(w, l, from)
 }
 
 // Runs `walk`, the walk of loop `node`. What is known of a variable that the loop writes does not
@@ -819,7 +840,7 @@ function afterLoop(
   unset: Unset,
 ) {
   w.live = was && (tested || l.left.length > 0)
-  let u = if tested { unset } else { [] }
+  let u = if tested { either(unset, madeInTurns(w, l)) } else { [] }
   for x in l.left { u = either(u, x) }
   w.unset = u
 }
@@ -842,6 +863,7 @@ function whileLoop(w: Walk, n: WhileStmt, node: i32) {
   const once = n.whileBlk != 0
   const was = w.live
   const l = loopOf(
+    node,
     n.whileLabel,
     newLabel(w.b),
     if once { -1 } else { newLabel(w.b) },
@@ -858,7 +880,7 @@ function whileLoop(w: Walk, n: WhileStmt, node: i32) {
   let body: i32[] = []
   const shown = if forever { [] } else { shownBy(w, n.whileCond, true) }
   know(w, shown)
-  inTurns(w, () => {
+  eachTurn(w, () => {
     tested(w, n.whileCond)
     if !rulesOut(shown) { body = bodyOf(w, n.whileBody) }
   })
@@ -931,7 +953,7 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
   const was = w.live
   const v = local(w.b, I32)
   assign(w.b, v, from)
-  const l = loopOf(n.frLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(node, n.frLabel, newLabel(w.b), newLabel(w.b))
   const again = newLabel(w.b)
   const outer = openBody(w.b)
   const go = goesOn(w, ovOf(v), to, by, n.frExcl)
@@ -943,7 +965,7 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
   scoped(w, () => {
     bringIn(w, each)
     hearName(w, each)
-    inTurns(w, () => scoped(w, () => { inBlock(w, n.frBody) }))
+    eachTurn(w, () => scoped(w, () => { inBlock(w, n.frBody) }))
   })
   const body = closeBody(w.b, inner)
   w.loops.pop()
@@ -991,7 +1013,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
   const was = w.live
   const k = local(w.b, I32)
   const most = local(w.b, I32)
-  const l = loopOf(n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(node, n.fiLabel, newLabel(w.b), newLabel(w.b))
   const again = newLabel(w.b)
   const from = w.b.code.stmts.length
   const unset = w.unset
@@ -1010,7 +1032,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
       assign(w.b, i, ovOf(k))
       bind(w, binding(n.fiVar2, node, I32, i, false, -1))
     }
-    inTurns(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+    eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
   })
   const body = closeBody(w.b, outer)
   w.loops.pop()
@@ -1043,7 +1065,7 @@ function numbersIn(w: Walk, node: i32, v: Value): Opnd[] {
 
 // A loop over something unknown: what is wrong in its body whatever each turn has.
 function unknownLoop(w: Walk, n: ForIn, node: i32) {
-  const l = loopOf(n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(node, n.fiLabel, newLabel(w.b), newLabel(w.b))
   const was = w.live
   const unset = w.unset
   w.loops.push(l)
@@ -1053,7 +1075,7 @@ function unknownLoop(w: Walk, n: ForIn, node: i32) {
         bind(w, binding(name, node, UNKNOWN, local(w.b, UNKNOWN), false, -1))
       }
     }
-    inTurns(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+    eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
   })
   w.loops.pop()
   afterLoop(w, l, was, true, unset)
@@ -1066,7 +1088,7 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const at = local(w.b, I32)
   const count = local(w.b, I32)
   const c = local(w.b, I32)
-  const l = loopOf(n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(node, n.fiLabel, newLabel(w.b), newLabel(w.b))
   const again = newLabel(w.b)
   const unset = w.unset
   assign(w.b, at, imm(I32, 0))
@@ -1100,7 +1122,7 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
       add(count, 1)
       bind(w, binding(n.fiVar2, node, I32, i, false, -1))
     }
-    inTurns(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+    eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
   })
   const body = closeBody(w.b, inner)
   w.loops.pop()
@@ -1121,7 +1143,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const at = local(w.b, I32)
   const mark = local(w.b, I64)
   const turns = if set && n.fiVar2 != "" { local(w.b, I32) } else { -1 }
-  const l = loopOf(n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const l = loopOf(node, n.fiLabel, newLabel(w.b), newLabel(w.b))
   const again = newLabel(w.b)
   const unset = w.unset
   w.loops.push(l)
@@ -1147,7 +1169,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
       )
       bound(n.fiVar2, valueAt(w, v.ty, m, ovOf(entry)))
     }
-    inTurns(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+    eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
   })
   const body = closeBody(w.b, outer)
   w.loops.pop()

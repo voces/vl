@@ -4,7 +4,6 @@
 import {
   BinExpr,
   FieldInit,
-  Ident,
   Member,
   ObjLit,
   nodeAt,
@@ -40,12 +39,13 @@ import { recordOf } from "./types"
 import {
   Value,
   Walk,
-  bindingOf,
+  factAt,
   fault,
   goneBy,
   heard,
   held,
   inVariable,
+  isAll,
   isGone,
   isNum,
   lasting,
@@ -65,7 +65,7 @@ export function recordNode(w: Walk, t: i32): TypeNode | null {
 }
 
 // A new record that holds `fields`, in the order of its type.
-function newRecord(fields: Opnd[]): RMakeRec {
+export function newRecord(fields: Opnd[]): RMakeRec {
   return {
     mrFields: fields,
     mrLayout: fields.mapIndexed((_f, i) => i),
@@ -128,7 +128,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     const v = w.run.expr(
       w,
       init.fiValue,
-      if goal == null || at < 0 { -1 } else { goal.kids[at] },
+      if goal == null { textAsked(w, want, name) } else if at < 0 { -1 } else { goal.kids[at] },
     )
     if v.ty == VOID { fault(w, init.fiValue, { q: "novalue" }) }
     if v.ty == VOID || v.ty == NEVER { known = false }
@@ -162,7 +162,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   w.b.node = node
   const v = plain(ty, let_(w.b, ty, newRecord(fields)))
   v.made = {
-    at: [node],
+    at: [factAt(w, node)],
     list: null,
     held: heldIn(w, vs, names),
     ty: recordOf(
@@ -173,6 +173,17 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     ),
   }
   return v
+}
+
+// The texts that the records of union `t` have for field `name`, by which a new record finds its member; -1
+// where one of them has anything else there.
+function textAsked(w: Walk, t: i32, name: string): i32 {
+  if t < 0 { return -1 }
+  const all = membersOf(w.ts, t)
+    .map((m) => fieldOf(w.ts, m, name))
+    .filter((f) => f >= 0)
+  if all.length < 2 || !all.every((f) => isAll(w.ts, f, STR)) { return -1 }
+  return unionOf(w.ts, all)
 }
 
 function declaredAt(n: TypeNode | null, name: string): i32 | null {
@@ -346,6 +357,18 @@ function writeEach(
   return if x.tree != null && isNum(shapeOf(w.ts, seen)) { plain(seen, numberAt(w, x, shapeOf(w.ts, seen), node)) } else { x }
 }
 
+// Writes `v` to field `name` of `o`, one record under construction, whose `readonly` fields are written too.
+export function putField(w: Walk, o: Value, name: string, v: Value, node: i32) {
+  const p = partOf(w, o.ty, name, node)
+  const own = recordNode(w, ownOf(w.ts, o.ty))
+  const known = recordNode(w, o.ty)
+  if p == null || own == null || known == null { return }
+  const slot = known.kids[known.names.indexOf(name)]
+  const s = intoPart(w, v, o.ty, slot, own.kids[p.at], name, node)
+  if s == null { return }
+  stmt(w.b, { sfV: o.op, sfIx: p.at, sfSrc: s, sfPark: false })
+}
+
 // `x.f = e`, or `x.f op= e` where `n` joins what the field holds with `join`. `used` says that
 // something reads the value of the assignment.
 export function writeField(
@@ -359,11 +382,6 @@ export function writeField(
 ): Value {
   const inner = nodeAt(n.binRight)
   const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
-  const at = nodeAt(to.memObj)
-  const b = if at is Ident { bindingOf(w, at.identName) } else { null }
-  if b != null && !b.ahead && w.unset.includes(b.slot) {
-    return unbuilt(w, node, "a record that gets its fields one by one")
-  }
   const o = viewed(w, w.run.expr(w, to.memObj, -1), node)
   if o.ty == VOID { fault(w, to.memObj, { q: "novalue" }) }
   const p = if o.ty == VOID || isGone(o.ty) { null } else { partOf(w, o.ty, to.memProp, n.binLeft) }

@@ -1,0 +1,74 @@
+// The uses of a record that is still getting its fields one by one (building.vl), or was finished.
+
+import { Ident, nodeAt, nodeChildren } from "../ast"
+import { findIndex, includes } from "std:array"
+
+import { Binding, Value, Walk, bindingOf, fault, noValue } from "./values"
+
+// The variable at `node` where it is still being built, or null.
+export function builtAtName(w: Walk, node: i32): Binding | null {
+  const n = nodeAt(node)
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  return if b != null && builtHere(w, b) { b } else { null }
+}
+
+// Whether `b` is still being built, or was finished.
+export function builtHere(w: Walk, b: Binding): boolean {
+  return b.parts != null
+    && !b.ahead
+    && (w.unset.includes(b.slot) || isDone(w, b))
+}
+
+export function isDone(w: Walk, b: Binding): boolean {
+  const p = b.parts
+  return p != null && w.unset.includes(p.done)
+}
+
+// Refuses a use of `b` as a value at `node`: it lacks a field, or was finished.
+export function refuseEarly(w: Walk, b: Binding, node: i32): Value {
+  refuse(w, b, node, "finish it with `finish " + b.name + "`")
+  return noValue()
+}
+
+// Refuses a function at `node` that takes `b` with it.
+export function refuseCapture(w: Walk, b: Binding, node: i32) {
+  refuse(
+    w,
+    b,
+    node,
+    "capture it after every field is assigned, or capture `finish "
+      + b.name
+      + "`'s value",
+  )
+}
+
+// Refuses a record under construction that lambda `decl`, made here, takes with it.
+export function capturesNone(w: Walk, decl: i32) {
+  for b in w.names {
+    if b.parts == null || !builtHere(w, b) { continue }
+    const at = firstUse(decl, b.name)
+    if at >= 0 { refuseCapture(w, b, at) }
+  }
+}
+
+function refuse(w: Walk, b: Binding, node: i32, instead: string) {
+  const k = if isDone(w, b) { -1 } else { b.parts?.given.findIndex((g) => w.unset.includes(g)) ?? -1 }
+  const what = if k < 0 { "used after `finish " + b.name + "`" } else { "under construction, and `"
+    + (b.parts?.names[k] ?? "")
+    + "` may be unassigned; "
+    + instead }
+  fault(w, node, { q: "building", name: "`" + b.name + "` is " + what })
+}
+
+// The first place below `at` that has the name `name`, or -1.
+export function firstUse(at: i32, name: string): i32 {
+  if at < 0 { return -1 }
+  const n = nodeAt(at)
+  if n is Ident { return if n.identName == name { at } else { -1 } }
+  let first = -1
+  for k in nodeChildren(at) {
+    const x = firstUse(k, name)
+    if x >= 0 && (first < 0 || x < first) { first = x }
+  }
+  return first
+}

@@ -7,6 +7,9 @@ import { join, settle, split } from "./joins"
 import { eitherMade, isGiven, metMade, numeralIn } from "./made"
 import { unquoted } from "./annotations"
 import { branchFor, refuse, typeTestAt, within } from "./kinds"
+import { copyFor, fieldWalk, ofField, walkedField, walkedRecord } from "./walks"
+import { cameWhole, finished, readPart, writePart } from "./building"
+import { builtAtName, refuseEarly } from "./unfinished"
 import { Arm, isTest, matchValue, theArm } from "./matches"
 import { asPlain, equalSeveral, pair, writtenOf } from "./tests"
 import {
@@ -69,7 +72,10 @@ import {
   Paren,
   Program,
   RetStmt,
+  SHAPE_FIELD,
+  SHAPE_REC,
   SHAPE_REFUSE,
+  SHAPE_WALK,
   ShapeForm,
   Spread,
   StrLit,
@@ -101,6 +107,7 @@ import { nameTokOf } from "./hear"
 import {
   assign,
   closeBody,
+  end,
   endsLeaving,
   imm,
   joinVar,
@@ -146,6 +153,7 @@ import {
   deliverTo,
   dropped,
   event,
+  factAt,
   fault,
   found,
   goneBy,
@@ -287,11 +295,13 @@ function valued(w: Walk, node: i32, want: i32): Value {
     FuncDecl => lambda(w, node)
     WhileStmt | Block => unbuilt(w, node, "a block's value")
     ShapeForm => {
-      if n.shKind != SHAPE_REFUSE {
-        return unbuilt(w, node, "a walk over the fields of a type")
+      match n.shKind {
+        SHAPE_WALK => fieldWalk(w, n, node)
+        SHAPE_REC => walkedRecord(w, n, node)
+        SHAPE_FIELD => fieldRead(w, n, node)
+        SHAPE_REFUSE => refuse(w, node, unquoted(n.shName))
+        _ => finished(w, n, node)
       }
-      refuse(w, node, unquoted(n.shName))
-      noValue()
     }
     ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | UnionDecl => unbuilt(w, node, "this construct")
   }
@@ -336,6 +346,7 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     const a = calledLocal(w, b, node)
     return if a == null { noValue() } else { functionValue(w, a, node) }
   }
+  if builtAtName(w, node) != null { return refuseEarly(w, b, node) }
   if w.unset.includes(b.slot) {
     fault(w, node, { q: "unassigned", name: n.identName })
   }
@@ -399,6 +410,10 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   growsIn(w, b, v)
   replaced(w, v)
   w.unset = w.unset.filter((u) => u != b.slot)
+  if b.parts != null {
+    o = lasting(w, o)
+    cameWhole(w, b, o)
+  }
   if b.cell != "" {
     event(w, "write", b.cell, node)
     const own = storeShared(w, b, o, used)
@@ -443,7 +458,7 @@ function fills(w: Walk, b: Binding, v: Value) {
   if b.written || b.fixed || shapeOf(w.ts, b.ty) != NULL { return }
   if isGone(v.ty) || v.ty == VOID || shapeOf(w.ts, v.ty) == NULL { return }
   const h = holderOf(w, b.node)
-  if !canChange(w, h) || h.raised[b.node] != null { return }
+  if !canChange(w, h) || h.raised[factAt(w, b.node)] != null { return }
   const own = if v.tree == null { v.ty } else { aloneType(v.tree) }
   raise(w, h, b.node, join(w.ts, [own, NULL]))
 }
@@ -482,15 +497,38 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
     }
     return writeElement(w, p, n, node, used, joinWith)
   }
-  if t is Member {
+  const field: Member | null = if t is Member { t } else if t is ShapeForm { walkedPlace(w, t) } else { null }
+  if field != null {
+    const built = builtAtName(w, field.memObj)
+    if built != null {
+      bump(w, field.memProp)
+      return writePart(
+        w,
+        built,
+        field.memProp,
+        n,
+        node,
+        used,
+        joinWith,
+        (b, v) => { store(w, b, v, node, false) },
+      )
+    }
     // The field's type and the type of what the write puts there.
     const put = [NEVER, NEVER]
     const before = beforePart(w, at)
-    const wrote = writeField(w, n, t, node, used, joinWith, (field, value) => {
-      put[0] = field
-      put[1] = value
-    })
-    bump(w, t.memProp)
+    const wrote = writeField(
+      w,
+      n,
+      field,
+      node,
+      used,
+      joinWith,
+      (field, value) => {
+        put[0] = field
+        put[1] = value
+      },
+    )
+    bump(w, field.memProp)
     partHolds(w, at, put[0], put[1], before)
     return wrote
   }
@@ -600,8 +638,10 @@ function element(w: Walk, n: Index, node: i32): Value {
 }
 
 function part(w: Walk, n: Member, node: i32): Value {
-  const l = layoutPart(w, n, node)
+  const l = layoutPart(w, n, node) ?? ofField(w, n.memObj, n.memProp)
   if l != null { return l }
+  const b = builtAtName(w, n.memObj)
+  if b != null { return readPart(w, b, n.memProp, node) }
   return asKnown(
     w,
     partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node),
@@ -633,6 +673,19 @@ function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
     return readField(w, v, name, node)
   }
   return noValue()
+}
+
+// The field that `x.[f]` is in this copy of the walk of `f`, or null for another form.
+function walkedPlace(w: Walk, n: ShapeForm): Member | null {
+  const c = if n.shKind == SHAPE_FIELD { copyFor(w, n.shName) } else { null }
+  return if c == null { null } else { { memObj: n.shA, memProp: c.name, pos: n.pos } }
+}
+
+// `x.[f]`, at `node`.
+function fieldRead(w: Walk, n: ShapeForm, node: i32): Value {
+  const b = builtAtName(w, n.shA)
+  const c = if b == null { null } else { copyFor(w, n.shName) }
+  return if b == null || c == null { walkedField(w, n, node) } else { readPart(w, b, c.name, node) }
 }
 
 // ── operators ───────────────────────────────────────────────────────────────
@@ -744,9 +797,11 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const l = held(w, left, mark)
   w.b.node = node
   if n.binIdent != 0 {
-    const both = [l, r].every(
-      (v) => listNode(w, v.ty) != null || recordNode(w, v.ty) != null || isKeyed(w, v.ty),
-    )
+    const both = [l, r]
+      .map((v) => objectIn(w, v.ty))
+      .every(
+        (t) => listNode(w, t) != null || recordNode(w, t) != null || isKeyed(w, t),
+      )
     const functions = isFunction(w.ts, l.ty) && isFunction(w.ts, r.ty)
     if functions && !areOneEach(w, l.ty) && !areOneEach(w, r.ty) {
       return unbuilt(w, node, "`===` of functions made inside another")
@@ -1090,8 +1145,9 @@ function ordering(
 // Whether `l` and `r`, lists, records or functions, are one object (E3.4). A `readonly` view is its list.
 function identity(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
   // Two places may know one object as one type and each say another thing of what it is.
-  if !mayMeet(w, l.ty, r.ty)
-    && !mayMeet(w, knownAs(w.ts, l.ty), knownAs(w.ts, r.ty)) {
+  const a = objectIn(w, l.ty)
+  const b = objectIn(w, r.ty)
+  if !mayMeet(w, a, b) && !mayMeet(w, knownAs(w.ts, a), knownAs(w.ts, b)) {
     fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
     return noValue()
   }
@@ -1106,6 +1162,11 @@ function identity(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
     BOOL,
     if op == "==" { v } else { let_(w.b, BOOL, { poOp: "not", poArgs: [v] }) },
   )
+}
+
+// The type of the object in a value of type `t` that may be null, or `t`.
+function objectIn(w: Walk, t: i32): i32 {
+  return if isBox(w.ts, t) || !mayBeNull(w.ts, t) || shapeOf(w.ts, t) == NULL { t } else { split(w.ts, t, NULL).no }
 }
 
 // Whether one object can be both an `a` and a `b`.
@@ -1579,7 +1640,7 @@ function choice(
     return chosen(w, c, a, b, node, want, outer)
   }
   // Every constant of the choice hears of the numbers in all of its arms.
-  const others = w.i.joins[node] ?? []
+  const others = w.i.joins[factAt(w, node)] ?? []
   for x in [a, b] {
     if x.value.joint != node && addNumbers(w.ts, x.value, others) {
       w.again = true
@@ -1590,7 +1651,7 @@ function choice(
       if addWide(x.value, others) { w.again = true }
     }
   }
-  w.i.joins[node] = others
+  w.i.joins[factAt(w, node)] = others
   if others.length > 0 {
     // A choice inside this one is made first, and has the type it has alone.
     for x in [a, b] { x.value = madeFirst(w, x, node) }
@@ -1722,6 +1783,10 @@ function chosen(
   }
   w.b.at = outer
   stmt(w.b, sIf(c, a.body, b.body, out, true))
+  if !a.live && !b.live {
+    stmt(w.b, { tpWhy: 0 })
+    end(w.b)
+  }
   const v = plain(ty, ovOf(out))
   v.wide = if a.value.wide >= 0 { a.value.wide } else { b.value.wide }
   if a.live && b.live { v.room = roomOfBoth(a.value, b.value) }

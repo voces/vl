@@ -1,0 +1,148 @@
+// Type matches and type tests in the core (`compiler/core/kinds.vl`, `kind_forms.vl`), T9.11.
+
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+it("takes the first arm that the type of the call fits", () => {
+  expect(
+    prints(
+      "kinds-arms",
+      [
+        "type M = new f64",
+        "type P = { x: i32 }",
+        "type Q = { y: string }",
+        "function kind<T>(x: T): string {",
+        "  return match T {",
+        "    string => \"text \" + x",
+        "    i32 | f64 => \"number\"",
+        "    record => \"record\"",
+        "    function => \"function\"",
+        "    (infer E)[] => \"list \\{x.length} of \" + part<E>()",
+        "    Map<string, infer V> => \"map of \" + part<V>()",
+        "    Set<infer E> => \"set of \" + part<E>()",
+        "    (infer U) | null => if x == null { \"null\" } else { \"some \" + kind<U>(x) }",
+        "    M => \"meters\"",
+        "    _ => \"other\"",
+        "  }",
+        "}",
+        "function part<T>(): string {",
+        "  if T is string { return \"s\" }",
+        "  else if T !is i32 { return \"?\" }",
+        "  else { return \"i\" }",
+        "}",
+        "print(kind(\"a\"))",
+        "print(kind(1.5))",
+        "print(kind(1.5 as M))",
+        "print(kind([1, 2]))",
+        "print(kind([\"a\"]))",
+        "const m = Map<string, boolean>()",
+        "print(kind(m))",
+        "const k = Map<i32, string>()",
+        "print(kind(k))",
+        "print(kind(Set<i32>()))",
+        "const n: string | null = \"b\"",
+        "print(kind(n))",
+        "const p: P = { x: 1 }",
+        "print(kind(p))",
+        "const pq: P | Q = p",
+        "print(kind(pq))",
+        "print(kind(() => 1))",
+        "const l: i32[] | string[] = [1]",
+        "print(kind(l))",
+      ],
+    ),
+  ).toEqual(
+    "text a number meters list 2 of i list 1 of s map of ? other set of i some text b record other function other",
+  )
+})
+
+it(
+  "walks only the arm that an instance takes, with its own names for types",
+  () => {
+    expect(
+      prints(
+        "kinds-names",
+        [
+          "type K = i32",
+          "function pick<T>(x: T): string {",
+          "  match T {",
+          "    (infer K)[] => {",
+          "      const f = (a: K): K => a",
+          "      print(f(x[0]))",
+          "    }",
+          "    i32 => print(x + 1)",
+          "    _ => {}",
+          "  }",
+          "  const k: K = 5",
+          "  return \"\\{k}\"",
+          "}",
+          "print(pick([\"a\"]))",
+          "print(pick(2))",
+          "print(pick(true))",
+          "function same<T>(_x: T): string {",
+          "  return match T { Map<K, infer K> => \"same\", _ => \"other\" }",
+          "}",
+          "const m = Map<string, string>()",
+          "print(same(m))",
+          "const n = Map<string, i32>()",
+          "print(same(n))",
+        ],
+      ),
+    ).toEqual(
+      "a 5 3 5 5 same other",
+    )
+  },
+)
+
+it(
+  "refuses the call that takes a `refuse`, and the forms that say nothing",
+  () => {
+    const label = "function label<T>(x: T): string {\n  return match T {\n    string => x\n    _ => refuse \"label takes \\\"text\\\"\"\n  }\n}\n"
+    expect(
+      wrong(
+        label + "function to<U>(u: U): string { return label(u) }\nprint(to(1))",
+      ),
+    ).toEqual(
+      "label takes \"text\"",
+    )
+    const forms = [
+      [
+        "`f`'s match is over an unbounded `T`, so it ends with `_`",
+        "function f<T>(x: T): i32 { return match T { string => 1 } }",
+      ],
+      [
+        "`f`'s type test is over an unbounded `T`, so its chain ends with `else`",
+        "function f<T>(x: T): i32 { if T is string { return 1 }\n  return 0 }",
+      ],
+      [
+        "`T is X` is allowed only as the condition of an `if` or `else if`",
+        "function f<T>(x: T): boolean { const b = T is string\n  return b }",
+      ],
+      [
+        "`{}` is not a type pattern: use `record`",
+        "function f<T>(x: T): i32 { return match T { {} => 1, _ => 0 } }",
+      ],
+      [
+        "`U` is bound twice in this pattern; give each `infer` its own name",
+        "function f<T>(x: T): i32 { return match T { Map<infer U, infer U> => 1, _ => 0 } }",
+      ],
+      [
+        "an `infer` pattern is `(infer U) | null`, or a list, map or set whose own element, key, value or member is the `infer` name",
+        "function f<T>(x: T): i32 { return match T { ((infer U)[])[] => 1, _ => 0 } }",
+      ],
+      [
+        "`T` names both a type parameter and a value here; rename one",
+        "function f<T>(T: i32): i32 { return match T { _ => 0 } }",
+      ],
+      [
+        "`f` matches on its type parameter and returns a value, so its result is annotated: write `): <type>`",
+        "function f<T>(x: T) { return match T { _ => 0 } }",
+      ],
+      [
+        "`refuse` is an arm's body in a type match, or the whole block of a type test's branch",
+        "function f(): string { return refuse \"no\" }",
+      ],
+    ]
+    for one in forms { expect(wrong(one[1])).toEqual(one[0]) }
+  },
+)

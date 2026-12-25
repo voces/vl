@@ -2,13 +2,21 @@
 // be written, what ends it, and what its patterns bind.
 
 import {
+  BinExpr,
   Block,
+  Call,
   FuncDecl,
   Ident,
   IfStmt,
+  Index,
   IsExpr,
+  LetDecl,
   MatchExpr,
+  Member,
+  Node,
+  Param,
   RetStmt,
+  SHAPE_FIELD,
   SHAPE_MATCH,
   SHAPE_REC,
   SHAPE_REFUSE,
@@ -37,7 +45,7 @@ import {
   tsKindAt,
   tsTextAt,
 } from "../ast"
-import { includes, some } from "std:array"
+import { find, includes, some } from "std:array"
 import { unwrapped } from "./annotations"
 import { matchesType, typeTestAt } from "./kinds"
 
@@ -51,6 +59,19 @@ type Look = {
   said: Said[],
   // The functions around the place, innermost last.
   around: i32[],
+  // The names that `infer` binds around it.
+  bound: string[],
+  // The field walks around it, innermost last.
+  walks: FieldWalk[],
+}
+
+// `for field name: ty in of`, whose body has the nodes between `first` and `last`.
+type FieldWalk = {
+  name: string,
+  ty: string,
+  of: string,
+  first: i32,
+  last: i32,
 }
 
 // What is wrong with those below `root`, the parse of a module.
@@ -59,7 +80,7 @@ export function formFaults(
   types: {[string]: i32},
   uses: i32[],
 ): Said[] {
-  const l: Look = { types, uses, said: [], around: [] }
+  const l: Look = { types, uses, said: [], around: [], bound: [], walks: [] }
   if shapeRowN() > 0 { look(l, root) }
   return l.said
 }
@@ -70,6 +91,10 @@ function look(l: Look, ix: i32) {
   if ix < 0 { return }
   const n = nodeAt(ix)
   if n is FuncDecl {
+    if l.walks.length > 0 {
+      tell(l, ix, "a field walk's body holds no lambda or nested function")
+      return
+    }
     l.around.push(ix)
     for k in nodeChildren(ix) { look(l, k) }
     l.around.pop()
@@ -100,7 +125,139 @@ function look(l: Look, ix: i32) {
     )
     return
   }
+  if n is ShapeForm {
+    form(l, n, ix)
+    return
+  }
+  if n is Member
+    && ["name", "index"].includes(n.memProp)
+    && isField(l, n.memObj) {
+    return
+  }
+  if n is Ident && isField(l, ix) {
+    tell(
+      l,
+      ix,
+      "`\{n.identName}` is a field walk's variable, used only as `\{n.identName}.name`, `\{n.identName}.index` or `x.[\{n.identName}]`",
+    )
+    return
+  }
+  if n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(n.binLeft)
+    if to is ShapeForm
+      && to.shKind == SHAPE_FIELD
+      && walkOf(l, to.shName) != null
+      && !isBeingBuilt(l, to) {
+      tell(
+        l,
+        n.binLeft,
+        "`x.[f]` on a value only reads; assign the fields of a record under construction (`let r: T`), or build a `T` with `{ for field f: F in T: … }`",
+      )
+    }
+  }
+  if l.around.length > 0 { writes(l, n) }
   for k in nodeChildren(ix) { look(l, k) }
+}
+
+const WRITERS = ["push", "pop", "clear", "set", "add", "delete"]
+
+// Refuses `n` where it writes through a value whose type is a type parameter that its function looks at:
+// what fits the pattern may be `readonly` or hold narrower values (T9.11e).
+function writes(l: Look, n: Node) {
+  const at = if n is BinExpr && n.binOp == "=" { n.binLeft } else if n is Call { n.callFn } else { -1 }
+  const to = if at < 0 { null } else { nodeAt(at) }
+  if to is Member {
+    if n is BinExpr {
+      written(l, to.memObj, at, "an assignment to a field")
+    } else if WRITERS.includes(to.memProp) {
+      written(l, to.memObj, at, "`.\{to.memProp}()`")
+    }
+  } else if to is Index && n is BinExpr {
+    written(l, to.idxArr, at, "an assignment to an element")
+  }
+}
+
+function written(l: Look, of: i32, at: i32, what: string) {
+  const d = nodeAt(l.uses.get(of) ?? -1)
+  const ty = if d is Param { d.parType } else if d is LetDecl && d.letInit >= 0 { d.letType } else { -1 }
+  const t = if ty < 0 { -1 } else { unwrapped(annTsOf(ty)) }
+  if t < 0 || tsKindAt(t) != TS_NAME { return }
+  const name = tsTextAt(t)
+  const f = l.around
+    .map(nodeAt)
+    .find((f) => f is FuncDecl && f.fnTyParams.includes(name))
+  if !(f is FuncDecl) { return }
+  const does = looks(f.fnBody, [name])
+  if does == "" { return }
+  tell(
+    l,
+    at,
+    "`\{f.fnName}` \{does} `\{name}`, which allows reads only, and \{what} writes a value of it",
+  )
+}
+
+// A walk over fields, or `x.[f]` (T9.12).
+function form(l: Look, n: ShapeForm, ix: i32) {
+  if n.shKind == SHAPE_FIELD {
+    if walkOf(l, n.shName) == null {
+      tell(l, ix, "`x.[e]` reads a field only through a field walk's variable")
+    }
+    look(l, n.shA)
+    return
+  }
+  if n.shKind != SHAPE_WALK && n.shKind != SHAPE_REC { return }
+  const of = shapeSubjAt(shapeRowOf(ix, n.shKind))
+  if l.walks.some((x) => x.ty == of) {
+    tell(
+      l,
+      ix,
+      "`\{of}` is a walk name, and a walk over one goes through a call: `for field` walks a type parameter or an `infer` name",
+    )
+  } else if !l.bound.includes(of) && !isParameter(l, of) {
+    tell(
+      l,
+      ix,
+      "`for field` walks a type parameter or an `infer` name, and `\{of}` is not one",
+    )
+  }
+  l.walks.push({ name: n.shName, ty: n.shTy, of, first: n.shA, last: ix })
+  look(l, n.shB)
+  l.walks.pop()
+}
+
+function isParameter(l: Look, name: string): boolean {
+  return l.around.some((ix) => {
+    const f = nodeAt(ix)
+    return f is FuncDecl && f.fnTyParams.includes(name)
+  })
+}
+
+function walkOf(l: Look, name: string): FieldWalk | null {
+  for k in l.walks.length - 1 to 0 step -1 {
+    if l.walks[k].name == name { return l.walks[k] }
+  }
+  return null
+}
+
+// Whether the name at `ix` is the variable of a walk around it, and no variable of the walk's body.
+function isField(l: Look, ix: i32): boolean {
+  if l.walks.length == 0 { return false }
+  const n = nodeAt(ix)
+  const x = if n is Ident { walkOf(l, n.identName) } else { null }
+  if x == null { return false }
+  const d = l.uses.get(ix) ?? -1
+  return d < x.first || d > x.last
+}
+
+// Whether `x` of the store to `x.[f]` is a `let` without a value, of the type that the walk of `f` walks.
+function isBeingBuilt(l: Look, to: ShapeForm): boolean {
+  const d = l.uses.get(to.shA) ?? -1
+  const v = if d < 0 { null } else { nodeAt(d) }
+  if !(v is LetDecl) || v.letInit >= 0 || v.letType < 0 { return false }
+  const t = unwrapped(annTsOf(v.letType))
+  return t >= 0
+    && tsKindAt(t) == TS_NAME
+    && tsTextAt(t) == walkOf(l, to.shName)?.of
 }
 
 function typeMatch(l: Look, n: MatchExpr, ix: i32) {
@@ -111,7 +268,10 @@ function typeMatch(l: Look, n: MatchExpr, ix: i32) {
     ends = nodeAt(p) is Ident
     pattern(l, p)
   }
-  for body in n.matchBodies { arm(l, body) }
+  for body, k in n.matchBodies {
+    const from = n.matchArmStart[k]
+    arm(l, body, if n.matchArmCount[k] == 1 { n.matchPats[from] } else { -1 })
+  }
   if !ends && !isBounded(l, name) {
     tell(
       l,
@@ -132,7 +292,7 @@ function chain(l: Look, head: i32) {
   while at >= 0 {
     const n = nodeAt(at)
     if !(n is IfStmt) {
-      if open == "" { look(l, at) } else { arm(l, at) }
+      if open == "" { look(l, at) } else { arm(l, at, -1) }
       last = true
       at = -1
       continue
@@ -143,7 +303,7 @@ function chain(l: Look, head: i32) {
       const name = shapeSubjAt(shapeRowOf(t, SHAPE_TEST))
       subject(l, is_.isObj, name)
       pattern(l, t)
-      arm(l, n.ifThen)
+      arm(l, n.ifThen, t)
       if !isBounded(l, name) { open = name }
     } else {
       look(l, n.ifCond)
@@ -163,12 +323,16 @@ function chain(l: Look, head: i32) {
   }
 }
 
-// The body of an arm or a branch, which may be a `refuse` alone.
-function arm(l: Look, body: i32) {
+// The body of an arm or a branch, which may be a `refuse` alone, where pattern `p` or -1 binds names.
+function arm(l: Look, body: i32, p: i32) {
   const n = nodeAt(body)
   const one = if n is Block && n.blkStmts.length == 1 { n.blkStmts[0] } else { body }
   const s = nodeAt(one)
-  if !(s is ShapeForm && s.shKind == SHAPE_REFUSE) { look(l, body) }
+  if s is ShapeForm && s.shKind == SHAPE_REFUSE { return }
+  const outer = l.bound
+  if p >= 0 { l.bound = outer.concat(shapeInferRows(p).map(shapeTyAt)) }
+  look(l, body)
+  l.bound = outer
 }
 
 // A value may not have the name of the type that a match or a test looks at.
@@ -284,6 +448,12 @@ function returns(ix: i32): boolean {
   const n = nodeAt(ix)
   if n is RetStmt { return n.retArg >= 0 }
   return !(n is FuncDecl) && nodeChildren(ix).some(returns)
+}
+
+// Whether function `decl` looks at its type parameter `name`.
+export function looksAt(decl: i32, name: string): boolean {
+  const d = if decl < 0 { null } else { nodeAt(decl) }
+  return d is FuncDecl && looks(d.fnBody, [name]) != ""
 }
 
 // What the code at `ix` first does with a type parameter of `names`, or "".
