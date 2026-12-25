@@ -57,11 +57,15 @@ by its own type may write to it (`deliver.vl:agrees`). What a test found in its 
 and at a write to a field of that name or to an element (`nulls.vl:looksIn`), whatever object the write went to. A field that the value's own type doesn't
 name is one no write there is seen to reach, so a write that would put another type in such a field of any
 record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
+Where a record of one type fails a test by one field alone, that field is known to have none of what the test
+asked for there (`nulls.vl:onlyField`).
 
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
 one order: typed values, then new lists and records, then constants. A constant takes the type that
 the typed ones give it, and a radix constant beside an `i64` is the number it spells
-(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A new record goes to its place as the place's type.
+(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A new record goes to its place as the place's type,
+and to a union as the member whose fields and literals are the only ones to take it, or the only one of those
+with all of its fields, or with those alone (`records.vl:onlyOne`).
 
 A choice inside another is made first; the arms of a `match` all meet at once.
 
@@ -103,14 +107,18 @@ which returns it from the function around the cast.
 A cast that names no member is refused where the type of its operand is written. In a call of a function whose
 parameter took its type from the call, it is a miss.
 
+What a test or a cast shows of a record is for reading it alone (N1.2, E8.6). A place with no type of its own takes
+the type that the record was declared with, or that of the member which the test's type is within
+(`values.vl:asDeclared`, `unions.vl:atArm`), and a place that asks for the narrower type is refused with the copy to
+write (`words.vl:ofShown`).
+
 `Value.room` says how many bits hold a whole number by what wrote it (`& 0xFF`, `>>> 24`, `% 200` of one of
 those, a choice of them). A cast to a type with that room converts and can't miss.
 
 ## Gaps
 
 - A union of which one member is a union with its own `toString` is refused in a string.
-- A test between two types that only function types tell apart is refused where the value is no union that
-  has an arm for each (`tests.vl:tellsFunctions`).
+- A test between two function types is refused where the value's union has no arm for each.
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which is in
   the same box (`tests.vl:tellsViews`).
 - A cast is refused where its operand is a choice that holds a radix constant's bits in place of the number

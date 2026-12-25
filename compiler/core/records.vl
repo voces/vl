@@ -3,10 +3,14 @@
 
 import { openFunctions } from "./opens"
 import {
+  ArrayLit,
   BinExpr,
+  Call,
   FieldInit,
+  Ident,
   Member,
   ObjLit,
+  callHasTyArgs,
   nodeAt,
   tokCol,
   tokLine,
@@ -31,7 +35,7 @@ import {
   rightSide,
   writtenPart,
 } from "./lists"
-import { isBox, membersOf, shapeOf, unionOf } from "./shapes"
+import { isBox, membersOf, same, shapeOf, unionOf } from "./shapes"
 import { asSeen, eachWay, landsAs, narrowedTo, viewed } from "./unions"
 import { isRun } from "./consts"
 import { NO, knownAs, ownOf, stands } from "./fits"
@@ -42,6 +46,8 @@ import { recordOf } from "./types"
 import {
   Value,
   Walk,
+  asDeclared,
+  bare,
   factAt,
   fault,
   goneBy,
@@ -141,6 +147,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     )
     if v.ty == VOID { fault(w, init.fiValue, { q: "novalue" }) }
     if v.ty == VOID || v.ty == NEVER { known = false }
+    if goal == null { asDeclared(w, v) }
     names.push(name)
     nodes.push(init.fiValue)
     vs.push(if moved && !isNamed(v) { inVariable(w, v) } else { v })
@@ -198,16 +205,19 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
 }
 
 // The member of union `t` that the fields of `n` and the literals among them leave as the only one, so that
-// each part is made for its place there; or -1.
+// each part is made for its place there; or -1. Of several that no filled field of `n` tells apart, the one that
+// has every field of `n`, and no other field, is it.
 function onlyOne(w: Walk, n: ObjLit, t: i32): i32 {
   if t < 0 { return -1 }
   const said: Map<string, i32> = Map()
+  const filled: string[] = []
   for f in n.objFields {
     const init = nodeAt(f)
     if !(init is FieldInit) { return -1 }
     said[init.fiName] = writtenType(w, init.fiValue)
+    if !isEmptyNew(init.fiValue) { filled.push(init.fiName) }
   }
-  let one = -1
+  const all: i32[] = []
   for m in membersOf(w.ts, t) {
     const y = recordNode(w, m)
     if y == null { continue }
@@ -215,15 +225,38 @@ function onlyOne(w: Walk, n: ObjLit, t: i32): i32 {
       const lit = said[name]
       return if lit == null { mayBeNull(w.ts, y.kids[i]) } else { lit < 0 || stands(w.ts, lit, y.kids[i], "value") != NO }
     })
-    if may.includes(false) { continue }
-    if one >= 0 { return -1 }
-    one = m
+    if !may.includes(false) { all.push(m) }
   }
-  const y = if one < 0 { null } else { recordNode(w, one) }
-  if y == null || said.keys().some((name) => !y.names.includes(name)) {
-    return -1
+  const full = all.filter(
+    (m) => said.keys().every((name) => fieldOf(w.ts, m, name) >= 0),
+  )
+  if full.length == 0 { return -1 }
+  for m in all {
+    for name in filled {
+      const f = fieldOf(w.ts, m, name)
+      if f >= 0 && !same(w.ts, f, fieldOf(w.ts, full[0], name)) { return -1 }
+    }
   }
-  return knownAs(w.ts, one)
+  const own = full.filter((m) => {
+    const y = recordNode(w, m)
+    return y != null && y.names.length == said.length
+  })
+  const one = if own.length == 1 { own } else { full }
+  return if one.length == 1 { knownAs(w.ts, one[0]) } else { -1 }
+}
+
+// Whether `node` writes a list, a map or a set with nothing in it, which any type of one takes.
+function isEmptyNew(node: i32): boolean {
+  const n = nodeAt(bare(node))
+  if n is ArrayLit { return n.arrElems.length == 0 }
+  if !(n is Call)
+    || n.callFn < 0
+    || n.callArgs.length > 0
+    || callHasTyArgs(node) {
+    return false
+  }
+  const f = nodeAt(n.callFn)
+  return f is Ident && (f.identName == "Map" || f.identName == "Set")
 }
 
 // The texts that the records of union `t` have for field `name`, by which a new record finds its member; -1
