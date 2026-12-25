@@ -79,9 +79,6 @@ empty list ([containers](containers.md)), and the uses of the result give it a t
 of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `grows` refuses a function
 that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
 
-**Strings in loops.** A string that a loop indexes and does not write is read through a slice made
-before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
-
 **Refusals.** A fault is a question the program answers badly, at a place
 (`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
 name: a type, a count, a written name, another node. A step reports one with
