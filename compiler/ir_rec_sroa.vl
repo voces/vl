@@ -118,10 +118,36 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
 // nested record that fills it, or -1 for a kid held in a local (`heldInLocal`).
 type RecNode = { rnMk: i32, rnCls: i32[], rnChild: i32[] }
 
-// The literal node whose field temp `v` fills, where that literal is `v`'s only use; else -1.
+// The temp that local `v` only hands on to its one use, or -1. A unit copies a literal so where its
+// field is stored in another order than it is written.
+function handedOn(f: IrFn, d: IrDu, v: i32): i32 {
+  if !f.irUnit || f.irVars[v].vKind != "local" || irDuUses(d, v).length != 1 {
+    return -1
+  }
+  const ds = irDuDefs(d, v)
+  if ds.length != 1 || ds[0] < 0 || ds[0] >= f.irNodes.length { return -1 }
+  const n = f.irNodes[ds[0]]
+  const o = if n is SAssign && !irNodeKeyed(f, ds[0]) { n.asSrc } else { null }
+  if !(o is OVar)
+    || f.irVars[o.ov].vKind != "temp"
+    || f.irVars[o.ov].vRep != f.irVars[v].vRep {
+    return -1
+  }
+  return if irDuUses(d, o.ov).length == 1 { o.ov } else { -1 }
+}
+
+// The literal node whose field temp `v` fills, by itself or through the local it is handed on to,
+// where that is `v`'s only use; else -1.
 function fillsField(f: IrFn, d: IrDu, v: i32): i32 {
-  if f.irVars[v].vKind != "temp" { return -1 }
   const us = irDuUses(d, v)
+  if f.irVars[v].vKind != "temp" {
+    if handedOn(f, d, v) < 0 { return -1 }
+  } else if us.length == 1 && us[0] >= 0 && us[0] < f.irNodes.length {
+    const n = f.irNodes[us[0]]
+    if n is SAssign && handedOn(f, d, n.asDst) == v {
+      return fillsField(f, d, n.asDst)
+    }
+  }
   if us.length != 1 || us[0] < 0 || us[0] >= f.irNodes.length { return -1 }
   const n = f.irNodes[us[0]]
   if !(n is SLet) { return -1 }
@@ -165,7 +191,16 @@ function recTree(
       } else {
         const o = r.mrFields[k]
         if !(o is OVar) { return -1 }
-        const c = recTree(f, d, o.ov, nested[k], mk, hidden, tree)
+        const from = handedOn(f, d, o.ov)
+        const c = recTree(
+          f,
+          d,
+          if from < 0 { o.ov } else { from },
+          nested[k],
+          mk,
+          hidden,
+          tree,
+        )
         if c < 0 { return -1 }
         tree[at].rnChild.push(c)
       }
@@ -297,7 +332,7 @@ function aliasClass(
         why("a keyed use")
         return []
       }
-      if u == parent && m == root {
+      if u == parent && (m == root || handedOn(f, d, m) == root) {
         // The outer literal of the same tree, which holds this one as its field.
       } else if n is SAssign && isVar(n.asSrc, m) {
         const w = n.asDst

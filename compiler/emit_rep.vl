@@ -1,4 +1,13 @@
 import {
+  repKindOf,
+  repNulOf,
+  rtListVKind,
+  rtNulDisc,
+  rtNulInner,
+  rtNulListOf,
+  rtNulNicheElemName,
+} from "./rep_table"
+import {
   repNodeAt,
   repNodeKids,
   repTyOf,
@@ -17,7 +26,7 @@ import {
 } from "./rep_table"
 import { VKind } from "./value_kinds"
 import { repStoreHeap } from "./ir_rep_store"
-import { adoptedTyAt, initChecker } from "./check_core_state"
+import { adoptedTyAt } from "./check_core_state"
 
 import { numNearestOf } from "./check_ty_relate"
 
@@ -3629,7 +3638,7 @@ function repOfTyGo(ty: i32): RepDesc {
   const tix = repTreeOfTy(ty)
   const tk = repTreeVKind(tix)
   if tk == null { return repDescNone() }
-  const d = repMk(tk, repTreeNulOf(tix), repTreeListElemName(tix))
+  const d = repMk(tk, repNulOf(tix), repTreeListElemName(tix))
   d.rdAtom = repTreeAtomOf(tix)
   return d
 }
@@ -4641,7 +4650,7 @@ function repOfListOf(elem: i32, nul: boolean): RepDesc {
   if elem < 0 || elem >= T.tys.length { return repDescNone() }
   rtSync()
   const en = rtGo(elem)
-  const lk = rtListVKind(en)
+  const lk = if rtBoxRowless(en) { null } else { rtListVKind(en) }
   if lk == null { return repDescNone() }
   if !nul { return repMk(lk, 0, rtElemName(en)) }
   const nk = rtNulListOf(lk)
@@ -5009,16 +5018,14 @@ function rtLeafOf(n: RepNode, ty: i32): i32 {
   return ix
 }
 
-// Starts the checker's tables afresh, runs `emitReset` over them, since it reads some, and mints the
-// scalars' reps from their types, which the lowering reads a number's kind from.
-export function repScalarsOpen(emitReset: () => void) {
-  initChecker()
-  emitReset()
+// Mints the scalars' reps from their types, which the lowering reads a number's kind from.
+export function repScalarsMint(): i32 {
   let t = 0
   while t < T.tys.length {
     if tyAt(t) is TyPrim { repNodeOfTy(t) }
     t = t + 1
   }
+  return 0
 }
 
 // An `unsup` leaf with policy reason `reason`.
@@ -5630,237 +5637,12 @@ function rtMapValTy(v: i32): i32 {
   return askRecordRowTy(v)
 }
 
-// The tree's projection onto the flat `VKind` vocabulary. `null` means the tree has no flat spelling (an `unsup` node,
-// or a composition the flat alphabet cannot name yet), which `repOfTy` reports as the `null` kind.
-function repTreeVKind(ix: i32): VKind | null {
-  if ix < 0 { return null }
-  const n = rtNode[ix]
-  match n {
-    RPrim => {
-      return rtPrimVKind(n.rpK)
-    }
-    RAtom => {
-      return "i32"
-    }
-    RClosure => {
-      return "closure"
-    }
-    RBox => {
-      return "union"
-    }
-    RMap => {
-      return "map"
-    }
-    RRecord => {
-      if n.rrVariant { return "variant" }
-      return "struct"
-    }
-    RList => {
-      return rtListVKind(n.rlsElem)
-    }
-    RNullable => {
-      return rtNulVKind(ix)
-    }
-    RUnsup | RNoValue | RLayouts | RRaw => {
-      return null
-    }
-  }
-}
-
-// A scalar leaf's flat kind. A `u8` outside a list is read as the i32 it widens to.
-function rtPrimVKind(k: RpPrim): VKind | null {
-  return match k {
-    "i32" | "bool" | "u8" => "i32"
-    "i64" => "i64"
-    "f64" => "f64"
-    "f32" => "f32"
-    "str" => "str"
-    "null" => "nulnone"
-    "v128" => "v128"
-  }
-}
-
-function rtListVKind(elem: i32): VKind | null {
-  if elem < 0 { return null }
-  const n = rtNode[elem]
-  // A list element is never a raw value box unless a registry row makes it a reference, so a
-  // new element kind decides its list vocabulary here.
-  match n {
-    RUnsup | RNoValue | RLayouts | RRaw => {
-      return null
-    }
-    // Atom elements share the i32-list backing (interned i32 ids).
-    RAtom => {
-      return "list"
-    }
-    RPrim => {
-      return rtPrimListVKind(n.rpK)
-    }
-    RRecord | RClosure | RMap | RList => {
-      return "reflist"
-    }
-    RNullable => {
-      return rtNulElemListVKind(elem)
-    }
-    // A value-union BOX element the registry holds a row for is a reference, so the list is a
-    // ref list; a box with no row that joins records is a list of the one arm its literals denote.
-    RBox => {
-      if rtBoxHasRow(elem) || rtIsRecordJoin(elem) { return "reflist" }
-      return null
-    }
-  }
-}
-
-// The list kind over scalar element `k`. Boolean elements share the i32 backing, as does
-// `null[]`, whose every element is the sentinel 2.
-function rtPrimListVKind(k: RpPrim): VKind | null {
-  return match k {
-    "i32" | "bool" | "null" => "list"
-    "i64" => "i64list"
-    "f64" => "f64list"
-    "f32" => "f32list"
-    "u8" => "u8list"
-    "str" => "strlist"
-    "v128" => "v128list"
-  }
-}
-
-// The discipline of nullable node `ix`, or 0 when `ix` is no nullable.
-function rtNulDisc(ix: i32): i32 {
-  if ix < 0 { return 0 }
-  const n = rtNode[ix]
-  if n is RNullable { return n.rnDisc }
-  return 0
-}
-
-// The inner node of nullable node `ix`, or -1 when `ix` is no nullable.
-function rtNulInner(ix: i32): i32 {
-  if ix < 0 { return -1 }
-  const n = rtNode[ix]
-  if n is RNullable { return n.rnInner }
-  return -1
-}
-
-// `(E | null)[]`'s list kind by the element's null discipline: a sentinel element rides the i32
-// list, a niche string the string list, a niche reference and a registered box the ref list.
-function rtNulElemListVKind(elem: i32): VKind | null {
-  const d = rtNulDisc(elem)
-  if d == 2 || d == 3 { return "list" }
-  if d == 4 {
-    // The row is the nullable's, else its inner box's, else the registry's `N | null` over a
-    // numeric literal's base.
-    const ci = rtNulInner(elem)
-    const inn = if ci >= 0 { rtTy[ci] } else { -1 }
-    if unRowOfCanonFolded(rtTy[elem]) >= 0 || unRowOfTyKey(rtTy[elem]) >= 0 {
-      return "reflist"
-    }
-    if (
-      inn >= 0
-      && (unRowOfCanonFolded(inn) >= 0 || unRowOfNullableOver(inn) >= 0)
-    ) {
-      return "reflist"
-    }
-    return null
-  }
-  const nm = rtNulNicheElemName(elem)
-  if nm == "" { return null }
-  if nm == "string" { return "strlist" }
-  return "reflist"
-}
-
 // The flat element vocabulary of a nullable list element, by the same discipline.
 function rtNulElemName(elem: i32): string {
   const d = rtNulDisc(elem)
   if d == 2 || d == 3 { return "i32" }
   if d == 4 { return "union" }
   return rtNulNicheElemName(elem)
-}
-
-// The element name of a niche nullable `elem` by its inner's kind, or "" for any other
-// discipline and for an inner no niche list holds.
-function rtNulNicheElemName(elem: i32): string {
-  const nin = rtNulInner(elem)
-  if rtNulDisc(elem) != 1 || nin < 0 { return "" }
-  const n = rtNode[nin]
-  return match n {
-    RPrim => if n.rpK == "str" { "string" } else { "" }
-    RRecord => "struct"
-    RClosure => "closure"
-    RMap => "map"
-    RList => "list"
-    // A box inner takes a box, never a niche.
-    RAtom | RBox | RNullable | RUnsup | RNoValue | RLayouts | RRaw => ""
-  }
-}
-
-// The nullable niche of list kind `k`, which every list has; null for a kind that is no list.
-function rtNulListOf(k: VKind | null): VKind | null {
-  match k {
-    "list" => {
-      return "nullist"
-    }
-    "strlist" => {
-      return "nulstrlist"
-    }
-    "f64list" => {
-      return "nulf64list"
-    }
-    "i64list" => {
-      return "nuli64list"
-    }
-    "f32list" => {
-      return "nulf32list"
-    }
-    "v128list" => {
-      return "nulv128list"
-    }
-    "u8list" => {
-      return "nulu8list"
-    }
-    "reflist" => {
-      return "nulreflist"
-    }
-    "i32" | "struct" | "str" | "union" | "map" | "variant" | "nulvariant" | "nulstruct" | "i64" | "f64" | "f32" | "closure" | "nullist" | "nulstr" | "nulbool" | "nulreflist" | "nulclosure" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" | "nulmap" | "nulnone" | "v128" | null => {
-      return null
-    }
-  }
-}
-
-function rtNulVKind(ix: i32): VKind | null {
-  const d = rtNulDisc(ix)
-  // `boolean | null` is its own kind over an i32 valtype; a litunion `K | null` keeps the plain
-  // i32 atom; the boxed discipline is the value-union box itself.
-  if d == 2 { return "nulbool" }
-  if d == 3 { return "i32" }
-  if d == 4 { return "union" }
-  if d != 1 { return null }
-  const inner = rtNulInner(ix)
-  if inner < 0 { return null }
-  const n = rtNode[inner]
-  match n {
-    RPrim => {
-      if n.rpK == "str" { return "nulstr" }
-      return null
-    }
-    RClosure => {
-      return "nulclosure"
-    }
-    // A union arm's niche is decided per arena type, by the node's builder.
-    RRecord => {
-      if n.rrVariant { return repNulObjKind(rtTy[inner]) }
-      return "nulstruct"
-    }
-    RMap => {
-      return "nulmap"
-    }
-    RList => {
-      return rtNulListOf(rtListVKind(n.rlsElem))
-    }
-    // A box, nested nullable or unsup inner has no nullable kind of its own.
-    RAtom | RBox | RNullable | RUnsup | RNoValue | RLayouts | RRaw => {
-      return null
-    }
-  }
 }
 
 // The type `repNodeOfDesc`'s node is of, or -1.
@@ -6000,18 +5782,6 @@ export function repClosureOfReps(
   const cn: RClosure = { rcParams: ps, rcRet: ret, rcVoid: isVoid }
   const ix = rtAlloc(cn, -1)
   return rtComplete(ix, -1)
-}
-
-// The tree's `rdNul` projection: the null discipline of the TOP node.
-function repTreeNulOf(ix: i32): i32 {
-  if ix < 0 { return 0 }
-  const n = rtNode[ix]
-  return match n {
-    RNullable => n.rnDisc
-    // `null` itself is the null of the niche discipline.
-    RPrim => if n.rpK == "null" { 1 } else { 0 }
-    RAtom | RList | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RLayouts | RRaw => 0
-  }
 }
 
 // The tree's `rdListElem` projection: the flat ELEMENT vocabulary of a list
@@ -6232,3 +6002,26 @@ export function phaseRelease_emit_rep(p: i32) {
   }
 }
 // phase-life:end
+
+// The kind of tree node `ix` where the registry has a say (`repKindOf`): a list of boxes no row
+// stores has none, and a nullable union arm is held as its type's row says.
+function repTreeVKind(ix: i32): VKind | null {
+  const k = repKindOf(ix)
+  if k == "nulvariant" { return repNulObjKind(rtTy[rtNulInner(ix)]) }
+  const l = repNodeAt(if k == "nulreflist" { rtNulInner(ix) } else { ix })
+  return if l is RList && rtBoxRowless(l.rlsElem) { null } else { k }
+}
+
+// Whether list element `elem` is a box, or a boxed nullable, with no registry row: not the
+// nullable's, its inner box's, nor `N | null`'s over a numeric literal's base. A box with no row that
+// joins records is a list of the one arm its literals denote.
+function rtBoxRowless(elem: i32): boolean {
+  const n = repNodeAt(elem)
+  if n is RBox { return !rtBoxHasRow(elem) && !rtIsRecordJoin(elem) }
+  if !(n is RNullable) || n.rnDisc != 4 { return false }
+  if unRowOfCanonFolded(rtTy[elem]) >= 0 || unRowOfTyKey(rtTy[elem]) >= 0 {
+    return false
+  }
+  const inn = if n.rnInner >= 0 { rtTy[n.rnInner] } else { -1 }
+  return inn < 0 || unRowOfCanonFolded(inn) < 0 && unRowOfNullableOver(inn) < 0
+}

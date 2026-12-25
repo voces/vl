@@ -31,14 +31,17 @@ don't change when another module does.
 | `deliver.vl` | how a value gets to a place | `compiler/core/deliver.vl:deliver` |
 | `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
 | `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation`, `compiler/core/annotations.vl:typeOfResult` |
+| `names.vl` | which declaration a name means, and what is wrong with a name | `compiler/core/names.vl:namesOf`, `compiler/core/name_words.vl:nameWords` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 
 One function answers each question. A caller that combines two of them to decide a third is asking
 a question that belongs in one of these files.
 
 The core has no module-level mutable state. A function takes the table it works on as its first
-argument. It imports the syntax tree, `rep_node.vl`, `intern.vl`, `strutil.vl` and
-`const_exact.vl`, and nothing of `check_*`, `emit_*`, `elab_*` or `inst_*`.
+argument. It imports the syntax tree, `bind.vl`, `rep_node.vl`, `intern.vl`, `strutil.vl` and
+`const_exact.vl`, and nothing of `check_*`, `emit_*`, `elab_*` or `inst_*`. For the names it offers
+in an error it also reads `check_suggest.vl`, whose answers depend on spellings alone,
+`check_diag_text.vl` and `missing_import.vl`.
 
 ## How it works
 
