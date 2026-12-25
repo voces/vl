@@ -937,9 +937,14 @@ as a record, which a record pattern may unpack ([statements.md §S2.6](statement
 <a id="t7-1"></a>**T7.1** `Map<K, V>` is the built-in map. `m[k]` is `V | null`; a missing key reads `null`.
 `m[k] = v` inserts or replaces. `for k, v in m` walks the map in insertion order.
 
-`{[K]: V}` is another spelling of the same type. Its `K` is a single name, so a key such as `i32[]`
-needs `Map<i32[], V>`. Messages and hover print `Map<K, V>`, and `vl check --fix` writes it
-([diagnostics.md D4.5](diagnostics.md#d4-5)).
+`Map<K, V>` is the only way to write the type. `{[K]: V}` is an error whose message spells the
+replacement, and `vl check --fix` writes it where it can ([diagnostics.md D4.5](diagnostics.md#d4-5)).
+In a module with a `Map` type of its own ([modules.md §M5.3](modules.md#m5-3)), the built-in map is
+reached through an alias that another module exports.
+
+```vl
+const m: {[string]: i32} = Map() // refused: a map type has no `{[K]: V}` form: write `Map<string, i32>`
+```
 
 ```vl
 const m = Map<string, i32>()

@@ -3,7 +3,7 @@
 [Architecture](../README.md) › [`core`](README.md) › `core-unions`
 
 **Status:** partial. A union is a value of the new core: it is made, stored, joined, tested by `is`,
-`match` and `==`, and read. A cast from one is refused.
+`match` and `==`, read, cast from and written into a string.
 
 **Invariant.** What a value of several types is, is asked in one way by every construct: the types answer
 what they can (`joins.vl:split`), and one look at the value answers the rest (`looks.vl:lookOf`).
@@ -63,6 +63,18 @@ the typed ones give it, and a radix constant beside an `i64` is the number it sp
 
 A choice inside another is made first; the arms of a `match` all meet at once.
 
+**Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
+gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).
+Where two of the members don't mix, the operator is refused and names them.
+
+**Loops as values.** `loop_values.vl:loopValue` walks the loop, keeps the value that each `break` leaves it with,
+and only then makes the variable that they all write, of the type of its place or of what they are together. A
+loop that can end by itself, or by a `break` with no value, adds null, and a labelled block its last expression.
+
+**Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
+member with no type parameter takes the values that it can, and what is left binds the parameter
+(`generics.vl:addIn`). For `T | T[]`, a list is a `T` unless another argument says what `T` is.
+
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two
 types are never equal, and lists of them only where both are empty. A number written out is of the one member that it
 would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
@@ -74,12 +86,27 @@ would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
 
 ## How it is checked
 
-`tests/vl/core/linked/unions.vl` compiles programs and compares what they print, or their refusal.
+`tests/vl/core/linked/unions.vl` and `linked/members.vl` compile programs and compare what they print, or their
+refusal.
 `vl run scripts/both-cores.vl` compares every program of `tests/cases` with its recorded output.
+
+## Casts
+
+`casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a
+cast there unless its operand is one number type, or a union of numbers that all fit the target. A pick asks
+what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss does is the suffix's
+(E8.2): `as!` stops, `as?` gives null, and `as` hands `stmts.vl:missed` the value as what is left of its type,
+which returns it from the function around the cast.
+
+A cast that names no member is refused where the type of its operand is written. In a call of a function whose
+parameter took its type from the call, it is a miss.
+
+`Value.room` says how many bits hold a whole number by what wrote it (`& 0xFF`, `>>> 24`, `% 200` of one of
+those, a choice of them). A cast to a type with that room converts and can't miss.
 
 ## Gaps
 
-- Casts from a union, and generics whose type parameter is part of one, are refused as not built.
+- A union of which one member is a union with its own `toString` is refused in a string.
 - A test between two function types is refused, and so is a value in a union that only function types tell
   apart (`shapes.vl:isNumbered`): storage numbers its members, and nothing here writes or reads that number.
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which has the
