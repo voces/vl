@@ -62,7 +62,14 @@ import {
 } from "./ir"
 
 import { RClosure } from "./rep_node"
-import { IrDu, irDuOf, irDuParent, irDuSetFirst, irDuUses } from "./ir_defuse"
+import {
+  IrDu,
+  irDuOf,
+  irDuParent,
+  irDuSetFirst,
+  irDuUses,
+  irWritesIn,
+} from "./ir_defuse"
 
 import { bodyUnfolds } from "./unfold"
 import { memLowWrapped } from "./emit_classify"
@@ -588,6 +595,8 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
   // keeps the caller's pending temps in the order they are read.
   const reads = ilReads[c.caCallee] ?? []
   let last = -1
+  // The arguments read so far that are variables: a copy goes after the last statement that writes one.
+  let vars: i32[] = []
   let copied = false
   for v in reads {
     if g.irVars[v].vKind == "param" {
@@ -596,6 +605,11 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
         const kind = if a.ov >= 0 && a.ov < f.irVars.length { f.irVars[a.ov].vKind } else { "" }
         const j = if kind == "temp" { defIndex(bd, a.ov, i - 1) } else { -1 }
         if kind == "temp" && (j < 0 || j <= last) { return false }
+        // The copies before this read would go after a write that it precedes.
+        if copied && kind == "temp" && lastWrite(f, bd, vars, j, i) > j {
+          return false
+        }
+        if kind != "temp" { vars.push(a.ov) }
         // An argument read after a copy is written after it, so it must be one the lowering
         // writes where it is read: a parameter, or a lazy temp, never a value staged on the stack
         // ahead of the copy, as a valued `if`'s out variable is.
@@ -614,7 +628,7 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
   }
   // Placement: after the latest argument temp read before each copy.
   let cursor = -1
-  let firstArg = -1
+  vars = []
   for v in reads {
     if g.irVars[v].vKind == "param" {
       const a = cp.icArgs[v] ?? null
@@ -625,7 +639,8 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
           && f.irVars[a.ov].vKind == "temp"
         ) {
           cursor = defIndex(bd, a.ov, i - 1)
-          if firstArg < 0 { firstArg = cursor }
+        } else {
+          vars.push(a.ov)
         }
       }
     } else {
@@ -647,13 +662,27 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
       )
       f.irInlTemp[t] = genOrigin(g, d)
       // A copy read before any argument temp goes just before the next one, or the call.
-      const at = if cursor >= 0 { cursor + 1 } else { nextArgIndex(f, bd, cp, reads, v, i) }
+      const free = if cursor >= 0 { cursor + 1 } else { nextArgIndex(f, bd, cp, reads, v, i) }
+      const at = lastWrite(f, bd, vars, free - 1, i) + 1
       const list = bd.ibBefore[at] ?? []
       list.push(id)
       bd.ibBefore[at] = list
     }
   }
   return copyEnd(f, callId, cp, c.caCallee)
+}
+
+// The index in body `bd` of the last statement between `from` and `i` that writes one of variables
+// `vars`; `from` for none.
+function lastWrite(f: IrFn, bd: IlBody, vars: i32[], from: i32, i: i32): i32 {
+  let j = i - 1
+  while j > from {
+    for v in vars {
+      if irWritesIn(f, bd.ibB[j], v) { return j }
+    }
+    j = j - 1
+  }
+  return from
 }
 
 // Rewrites call node `callId` of `f` to the end of the leaf `cp` copies, as `inlineAt` does.

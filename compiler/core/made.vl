@@ -146,7 +146,9 @@ export function eitherType(ts: Types, a: i32, b: i32): i32 {
   const kids: i32[] = []
   for name, i in x.names {
     const at = y.names.indexOf(name)
-    kids.push(if at < 0 { -1 } else { fieldOf(ts, x.kids[i], y.kids[at]) })
+    kids.push(
+      if at < 0 { -1 } else { fieldOf(ts, x.kids[i], y.kids[at], x.names) },
+    )
   }
   if kids.some((k) => k < 0) { return -1 }
   return recordOf(
@@ -169,20 +171,32 @@ export function withElement(ts: Types, t: i32, e: i32): i32 {
   return holding(ts, n, n.kids.mapIndexed((k, i) => if i == last { e } else { k }))
 }
 
-// The type of a field that is an `a` in one new record and a `b` in another (T4.10), or -1. A part that may hold
-// more of the same, as a list or a record may, is no such field: a function that calls itself would add to it for ever.
-function fieldOf(ts: Types, a: i32, b: i32): i32 {
+// The type of a field that is an `a` in one new record and a `b` in another (T4.10), or -1. A record of the fields
+// `names` in it is no such field: a function that calls itself would nest one more in it with each walk.
+function fieldOf(ts: Types, a: i32, b: i32, names: string[]): i32 {
   const t = eitherType(ts, a, b)
   if t >= 0 { return t }
   const both = [madeAlone(ts, a), madeAlone(ts, b)]
-  const flat = (k: i32) => shapeMembers(ts, shapeOf(ts, k)).every(
-    (m) => typeAt(ts, literalBase(ts, m)).form == "prim",
-  )
-  if !both.every(flat) { return -1 }
+  if both.some((k) => nests(ts, k, [names])) { return -1 }
   const all = settle(ts, join(ts, both))
   // Where one takes the other, they meet where they are.
   if shapeMembers(ts, shapeOf(ts, all)).length < 2 { return -1 }
   return if both.every((k) => deliver(ts, k, all, true).how != "refused") { all } else { -1 }
+}
+
+// Whether a record in `t` has the fields of one that it is in, `above` being those around `t`.
+function nests(ts: Types, t: i32, above: string[][]): boolean {
+  const s = shapeOf(ts, t)
+  if sortOf(ts, s) == "knot" { return false }
+  const x = typeAt(ts, s)
+  if x.form == "func" || x.form == "known" { return false }
+  const names = if x.form == "record" { x.names } else { [] }
+  const isIn = names.length > 0
+    && above.some(
+    (ns) => ns.length == names.length && ns.every((n) => names.includes(n)),
+  )
+  const all = above.concat([names])
+  return isIn || x.kids.some((k) => nests(ts, k, all))
 }
 
 // Whether `t` is `base`, or a literal of it, and `base` is no number.
@@ -362,8 +376,8 @@ export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   const wide = deliver(ts, m.ty, want, true)
   const d = if wide.how == "refused" && m.exact != null { deliver(ts, m.exact, want, true) } else { wide }
   if d.how == "refused" { return -1 }
-  // A record that several members of its place take has a type of its own, which is all of them.
-  const at = slotType(ts, if d.how == "build" { ownOf(ts, d.at) } else { d.at })
+  // One that several members of `want` take is built as what they say of it together.
+  const at = if d.how == "build" && sortOf(ts, d.at) == "seen" { ownOf(ts, d.at) } else { slotType(ts, d.at) }
   if meetsNew(ts, m.ty, at) { return -1 }
   const to = withRest(ts, m.ty, at)
   if same(ts, to, have)

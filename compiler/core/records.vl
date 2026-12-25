@@ -13,7 +13,7 @@ import {
 } from "../ast"
 import { srcmapSingle } from "../srcmap"
 import { Opnd, RMakeRec, ovOf } from "../ir"
-import { mapIndexed } from "std:array"
+import { includes, mapIndexed, some } from "std:array"
 import { imm, let_, mayResize, stmt } from "./code"
 import { fieldOf } from "./joins"
 import {
@@ -35,7 +35,7 @@ import {
 import { isBox, membersOf, shapeOf, unionOf } from "./shapes"
 import { asSeen, eachWay, landsAs, narrowedTo, viewed } from "./unions"
 import { isRun } from "./consts"
-import { ownOf } from "./fits"
+import { NO, knownAs, ownOf, stands } from "./fits"
 import { I32, NEVER, STR, TypeNode, UNKNOWN, VOID } from "./table"
 import { isPlace } from "./tops"
 import { tokOf } from "./record"
@@ -63,6 +63,7 @@ import {
   unbuilt,
 } from "./values"
 import { asKnown, nullValue } from "./nulls"
+import { writtenType } from "./tests"
 
 // The node of record type `t`, as its place knows a value of it, or null for any other type.
 export function recordNode(w: Walk, t: i32): TypeNode | null {
@@ -111,7 +112,9 @@ export function callSite(w: Walk, ty: i32, node: i32, callee: i32): Value {
 
 // The record that literal `n` makes, for a place of type `want` or -1.
 export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
-  const to = builtAt(w, raisedTo(w, node) ?? want, "record")
+  const place = raisedTo(w, node) ?? want
+  const alone = builtAt(w, place, "record")
+  const to = if alone < 0 { onlyOne(w, n, place) } else { alone }
   const goal = recordNode(w, to)
   const names: string[] = []
   const nodes: i32[] = []
@@ -199,6 +202,35 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     ) },
   }
   return v
+}
+
+// The member of union `t` that the fields of `n` and the literals among them leave as the only one, so that
+// each part is made for its place there; or -1.
+function onlyOne(w: Walk, n: ObjLit, t: i32): i32 {
+  if t < 0 { return -1 }
+  const said: Map<string, i32> = Map()
+  for f in n.objFields {
+    const init = nodeAt(f)
+    if !(init is FieldInit) { return -1 }
+    said[init.fiName] = writtenType(w, init.fiValue)
+  }
+  let one = -1
+  for m in membersOf(w.ts, t) {
+    const y = recordNode(w, m)
+    if y == null { continue }
+    const may = y.names.mapIndexed((name, i) => {
+      const lit = said[name]
+      return if lit == null { mayBeNull(w.ts, y.kids[i]) } else { lit < 0 || stands(w.ts, lit, y.kids[i], "value") != NO }
+    })
+    if may.includes(false) { continue }
+    if one >= 0 { return -1 }
+    one = m
+  }
+  const y = if one < 0 { null } else { recordNode(w, one) }
+  if y == null || said.keys().some((name) => !y.names.includes(name)) {
+    return -1
+  }
+  return knownAs(w.ts, one)
 }
 
 // The texts that the records of union `t` have for field `name`, by which a new record finds its member; -1
