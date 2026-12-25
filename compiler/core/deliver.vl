@@ -1,6 +1,6 @@
 // How a value gets to a place: `deliver` turns what the types allow into what happens to the value.
 
-import { concat, every, includes, some } from "std:array"
+import { concat, every, includes, mapIndexed, some } from "std:array"
 import {
   Delivery,
   F32,
@@ -39,6 +39,7 @@ import {
   FITS,
   GUARDED,
   NO,
+  Place,
   STORED_ONLY,
   YES,
   hides,
@@ -210,6 +211,10 @@ function landRecord(
   const qs = membersOf(ts, to)
   const shown = sortOf(ts, m) == "proved"
   const from = declared.concat([shapeOf(ts, plain)])
+  // Back where its own place has it, a value may be written as before.
+  const back = knownMembers(ts, m).every((d) => qs.some((x) => same(ts, d, x)))
+  const goes = (k: i32, x: i32) => goesTo(ts, k, x, shown, from)
+    && (!shown || back || agrees(ts, plain, x, "value", []))
   const at: i32[] = []
   let why: Refusal = "none"
   let checked = false
@@ -226,7 +231,7 @@ function landRecord(
   for k in known {
     const itself = landsAt[shapeOf(ts, k)]
     if itself == null || hides(ts, plain, itself) {
-      const fits = qs.filter((x) => goesTo(ts, k, x, shown, from))
+      const fits = qs.filter((x) => goes(k, x))
       if fits.length == 0 {
         why = if qs.some((x) => stands(ts, k, x, "value") != NO) { "proved" } else { whyNot(ts, k, qs) }
       }
@@ -236,10 +241,7 @@ function landRecord(
     const value = seenAs(ts, own, k)
     for x in qs {
       if at.includes(x) { continue }
-      if goesTo(ts, k, x, shown, from)
-        || isRecord(ts, x) && mayFit(ts, value, x) {
-        at.push(x)
-      }
+      if goes(k, x) || isRecord(ts, x) && mayFit(ts, value, x) { at.push(x) }
     }
   }
   // Fields that only a hidden width can give it are for `brokenBy` to ask of the whole program.
@@ -274,6 +276,43 @@ function goesTo(
   return tests(ts, k, x) == FITS
     && from.some(
     (d) => tests(ts, k, d) == FITS && stands(ts, d, x, "value") != NO,
+  )
+}
+
+// Whether what `a` and `x` both name of a value takes no more in an `a` than in an `x`: what `a` doesn't
+// name is asked of the whole program. `open` holds the questions this one is a part of.
+export function agrees(
+  ts: Types,
+  a: i32,
+  x: i32,
+  place: Place,
+  open: i64[],
+): boolean {
+  if stands(ts, a, x, place) != NO { return true }
+  const key = pairKey(shapeOf(ts, a), shapeOf(ts, x))
+  if open.includes(key) { return true }
+  const inner = open.concat([key])
+  const ks = membersOf(ts, x)
+  return membersOf(ts, a).every(
+    (m) => ks.some((k) => {
+      if stands(ts, m, k, place) != NO { return true }
+      if !isRecord(ts, m) || !isRecord(ts, k) { return false }
+      const n = typeAt(ts, structure(ts, m))
+      const y = typeAt(ts, structure(ts, k))
+      return y.names
+        .mapIndexed((f, i) => {
+          const at = n.names.indexOf(f)
+          return at < 0
+            || agrees(
+            ts,
+            n.kids[at],
+            y.kids[i],
+            if y.marks[i] { "read" } else { "field" },
+            inner,
+          )
+        })
+        .every((ok) => ok)
+    }),
   )
 }
 
