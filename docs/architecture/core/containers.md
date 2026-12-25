@@ -96,8 +96,8 @@ that type and becomes what gave it.
 
 **Literals at a wider type.** A new value takes the type of the first place that refuses it, everywhere that
 holds it, or the program is refused: it is never made at a type that one of its holders does not have. A value
-that only the expression at hand holds carries `Made` (`compiler/core/made.vl`): the literals, `Map()`s and calls that made it, and its type with every number
-written out still open. Where a place refuses the value as it is, `madeAt` answers the type it can be made at,
+that only the expression at hand holds carries `Made` (`compiler/core/made.vl`): the literals, `Map()`s and
+calls that made it, and its type with every number written out still open. Where a place refuses the value as it is, `madeAt` answers the type it can be made at,
 and the next walk makes it so. A call whose result is new asks for another instance, which makes it at
 the type asked for.
 
@@ -106,8 +106,9 @@ out of (`Made.lists`), so a place that gives the element a type gives it to the 
 (`compiler/core/values.vl:findMade`). A choice is made of both its arms, and a null arm adds nothing. A call
 that gives an argument back is made of that argument, and so is one whose result and one parameter are
 written as the same type parameter (`compiler/core/calls.vl:onlyFrom`). One with a name, or in a container,
-takes no more fields (`handedBack`, `madeElement`, [T4.4](../../spec/records.md#t4-4)). A map of functions is
-never made again (`keepsFunctions`): its type names each function put in it, and those keep their own types.
+takes no more fields (`handedBack`, `madeElement`, [T4.4](../../spec/records.md#t4-4)). A container that began
+empty takes its type from the place instead ([T6.1](../../spec/records.md#t6-1)), and the literals put in it are
+written at that type. A map of functions is never made again (`keepsFunctions`): its type names each function put in it, and those keep their own types.
 
 `Made.ty` joins the literals of a list to one type, so `["a", "b"]` is a `string[]`. `Made.exact` keeps them
 apart, up to 32 in one place, for a place that takes only some, and `exactly` adds what was put in since
