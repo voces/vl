@@ -300,10 +300,8 @@ does the same for the functions that were generated. `optimized.vl` compiles for
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No unions or function values, and no cast that gives `null`. A decimal number in a string is
   refused, since std's function for its digits takes a union.
-- Operators declared for a nominal type, getters, `flat` types, `__callsite__`, a cast of a record to a
-  nominal type and a value of one in a string are refused.
-- A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is
-  not fixed by an argument of that type.
+- A cast of a record to a nominal type and a value of a nominal type in a string are refused.
+- A method of a type's module that has no `self` type is not weighed against a getter of the same name.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A build is taken from only while the process lives: records have no file format.
 - The code store never forgets the texts it numbered: about two for each edit of a function.

@@ -5,8 +5,10 @@
 import {
   ArrayLit,
   BinExpr,
+  Call,
   ForRange,
   FuncDecl,
+  Ident,
   LetDecl,
   ObjLit,
   WhileStmt,
@@ -220,7 +222,12 @@ function isBoxed(j: Judge, t: i32): boolean {
 }
 
 function breach(s: Sum, does: string, rule: string, node: i32) {
-  if s.breaches.some((b) => b.node == node && b.rule == rule) { return }
+  // A function that is called three times is one mistake.
+  const calls = does.startsWith("calls ")
+  const met = s.breaches.some(
+    (b) => b.rule == rule && (b.node == node || calls && b.does == does),
+  )
+  if met { return }
   s.breaches.push({ does, rule, node })
 }
 
@@ -245,12 +252,10 @@ function stepsOf(j: Judge, s: Sum, c: Code, body: i32[]): i32 {
       if inner is SLoop {
         const turn = stepsOf(j, s, c, inner.lpBody)
         const start = if k == 0 { null } else { c.stmts[body[k - 1]] }
-        const turns = turnsOf(
-          c,
-          inner,
-          if start is SAssign { start } else { null },
-        )
-        if turns < 0 { loops(s, c.ats[n.bkBody[0]]) }
+        const at = c.ats[n.bkBody[0]]
+        const ranges = at >= 0 && nodeAt(at) is ForRange
+        const turns = if ranges && start is SAssign { turnsOf(c, inner, start) } else { -1 }
+        if turns < 0 { loops(s, at) }
         all = plus(all, times(max(turns, 0), max(turn, 1)))
       } else {
         all = plus(all, stepsOf(j, s, c, n.bkBody))
@@ -293,8 +298,8 @@ function loops(s: Sum, node: i32) {
 
 // How many turns `l` takes, whose variable `start` sets, or -1 where that is not known before it runs. The
 // test is the first thing in it, and the step to the next value the last.
-function turnsOf(c: Code, l: SLoop, start: SAssign | null): i32 {
-  if start == null || l.lpBody.length < 2 { return -1 }
+function turnsOf(c: Code, l: SLoop, start: SAssign): i32 {
+  if l.lpBody.length < 2 { return -1 }
   const v = start.asDst
   const from = numberIn(start.asSrc)
   const head = c.stmts[l.lpBody[0]]
@@ -404,9 +409,16 @@ function valueSteps(j: Judge, s: Sum, c: Code, r: Rhs, node: i32): i32 {
       || r is RMapOp
       || r is RMemAccess && r.mmArgs.length == 1
       || r is RSimd && r.sdResPrim != ""
-    if !plain { breach(s, "calls what may do more than that", FEW_CALLS, node) }
+    if !plain { breach(s, calls(node), FEW_CALLS, node) }
   }
   return 0
+}
+
+// The call at `node` of something that no getter may call.
+function calls(node: i32): string {
+  const n = if node < 0 { null } else { nodeAt(node) }
+  const f = if n is Call { nodeAt(n.callFn) } else { null }
+  return if f is Ident { "calls `" + f.identName + "`" } else { "does what no field read does" }
 }
 
 function makes(node: i32, joins: boolean): string {
@@ -461,7 +473,8 @@ function textSteps(j: Judge, s: Sum, c: Code, r: RStrOp, node: i32): i32 {
 function callSteps(j: Judge, s: Sum, c: Code, r: RCall, node: i32): i32 {
   const f = c.calls[r.caCallee]
   if f.host {
-    const name = if f.key.startsWith("__print_") { "print" } else { f.key }
+    const own = if f.key.startsWith("extern ") { f.key.slice(7, f.key.length) } else { f.key }
+    const name = if f.key.startsWith("__print_") { "print" } else { own }
     breach(s, "calls the host function `" + name + "`", NO_EFFECT, node)
     return 0
   }
