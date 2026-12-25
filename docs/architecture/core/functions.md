@@ -23,13 +23,13 @@ un-annotated parameter call what they are given.
 its type, a union of known functions ([T9.14](../../spec/functions.md#t9-14)). A write adds to the set
 (`exprs.vl:store`), and the next round walks each call at the whole set, so a call counts the writes after
 it. The call (`sets.vl:callOneOf`) branches on the number and runs each function at the types of its own
-arguments, and gives what the results have in common. A set at a written type stands there function by
+arguments, and gives each result at its own type (`exprs.vl:choose`). A set at a written type stands there function by
 function. A `let` that begins with a generic function which the program names there takes only generic ones
 (`Binding.generic`, [T9.3](../../spec/functions.md#t9-3)).
 
 **A list, a map or a field that begins with functions** is an open part of its type (`opens.vl:openFunctions`),
-so it takes each function that is written there later, by any name. Two such containers that meet have one
-set. A place of a written type sees the functions there and adds none.
+so it takes each function that is written there later, by any name, also where the functions are inside
+records or lists that go into it. Two such containers that meet have one set. A place of a written type sees the functions there and adds none.
 
 **A list, a map or a record at a written type** is the same object, and each function in it stands at the type
 that the place has for it, at any depth (`values.vl:functionsInside`). A container of functions counts as one
@@ -68,7 +68,12 @@ number (`dispatch.vl`). That function is laid out before its callers and after t
 (`unit.vl:calleesFirst`), so both can be inlined. Each function that goes to a place of type `F` is delivered there once
 (`stood`): an instance of its own (`Instance.stands`) takes the arguments at `F`'s types, calls the
 function, and gives the result at `F`'s type. The same walk is the check that the function fits, so a
-fault in it is reported where the function was handed over (`place.vl`).
+fault in it is reported where the function was handed over (`place.vl`). A lambda written at such a place gives
+the result of `F`, as if that were written on it (`functions.vl:resultFor`), and one known at `F` may go on to a type
+whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
+
+**A type parameter from a function.** A call binds one from the types that the function handed over has written, and from
+what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`).
 
 **A union of function types.** Members that only their function types tell apart have the one
 storage, so a box holds the number of its member (`shapes.vl:placesIn`), and `is` and `match` read it. A
@@ -115,7 +120,7 @@ Each of these is refused by name.
   nothing calls whose parameter types are not all written.
 - Any function inside one with an open type parameter, and a call that leaves a type parameter of an inner
   function open.
-- A function of type `F` where a type with other parameters is written.
+- A function of which only its type `F` is known, where a type with other parameters is written.
 - A function at a type whose result is a record that holds a function, or a list of small integers written
   out in it.
 - An optional parameter in a function type, and type arguments of a function that is not called.

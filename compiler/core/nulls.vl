@@ -76,6 +76,7 @@ import {
   operand,
   plain,
   readOf,
+  widerOf,
 } from "./values"
 import { aloneType, constAt, literalTree } from "./consts"
 import {
@@ -116,6 +117,12 @@ export function withNull(w: Walk, a: Value, b: Value): i32 {
   const ts = w.ts
   const null_ = (v: Value) => shapeOf(ts, v.ty) == NULL || mayBeNull(ts, v.ty)
   if isGone(a.ty) || isGone(b.ty) || !null_(a) && !null_(b) { return NEVER }
+  // Two records of unlike fields are held as a slot gives the one with fewer.
+  const full = (v: Value) => if mayBeNull(ts, v.ty) { split(ts, v.ty, NULL).no } else { v.ty }
+  if a.tree == null && b.tree == null && !same(ts, full(a), full(b)) {
+    const wide = widerOf(ts, a.ty, b.ty)
+    if wide != NEVER { return wide }
+  }
   // A literal takes the other's number type where that holds it (T3.6).
   const own = (v: Value, other: Value) => {
     const c = v.tree
@@ -799,6 +806,19 @@ export function showSplit(
     x,
   )
   add(p, s, if yes { all.yes } else { all.no })
+  const f = if yes { "" } else { onlyField(w.ts, t, x) }
+  if f != "" {
+    // A record that fails by one field alone has none of what the test asks for there.
+    const part = { b: p.b, path: p.path + "." + f, steps: p.steps.concat([f]) }
+    const own = fieldOf(w.ts, t, f)
+    const now = typeOf(w, part)
+    const to = fieldOf(w.ts, x, f)
+    add(
+      part,
+      split(w.ts, if now < 0 { own } else { now }, to),
+      split(w.ts, own, to).no,
+    )
+  }
   if p.steps.length == 0 { return }
   const name = p.steps[p.steps.length - 1]
   const steps = p.steps.slice(0, p.steps.length - 1)
@@ -811,6 +831,24 @@ export function showSplit(
   if o >= 0 && membersOf(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
     add(of, splitByField(w.ts, o, name, x), NEVER)
   }
+}
+
+// The one field that decides whether a `t`, a record of one type, is an `x`, or "".
+function onlyField(ts: Types, t: i32, x: i32): string {
+  const ms = membersOf(ts, t)
+  if ms.length != 1 { return "" }
+  const a = typeNode(ts, structure(ts, plainOf(ts, ms[0])))
+  const b = typeNode(ts, structure(ts, x))
+  if a.form != "record" || b.form != "record" { return "" }
+  let one = ""
+  for name, i in b.names {
+    const own = fieldOf(ts, t, name)
+    if own < 0 { return "" }
+    if split(ts, own, b.kids[i]).no == NEVER { continue }
+    if one != "" { return "" }
+    one = name
+  }
+  return one
 }
 
 // The names of the fields whose values a test looked at to know a value of type `t`, "[]" for the elements of

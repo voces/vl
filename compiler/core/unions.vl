@@ -19,7 +19,16 @@ import {
   stmt,
 } from "./code"
 import { agrees, deliver } from "./deliver"
-import { isRecord, kindOf, ownOf, plainOf, readAt } from "./fits"
+import {
+  NO,
+  isRecord,
+  kindOf,
+  knownMembers,
+  ownOf,
+  plainOf,
+  readAt,
+  stands,
+} from "./fits"
 import {
   armNumber,
   armType,
@@ -53,11 +62,20 @@ import {
   Types,
   VOID,
   node,
+  sortOf,
   typeAt,
 } from "./table"
 import { mixes, split, works } from "./joins"
 import { testedAs } from "./storage"
-import { boolLit, heldAt, intLit, recordOf, slotType, strLit } from "./types"
+import {
+  boolLit,
+  heldAt,
+  intLit,
+  provedAs,
+  recordOf,
+  slotType,
+  strLit,
+} from "./types"
 import {
   Value,
   Walk,
@@ -335,12 +353,16 @@ export function narrowedTo(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
 // `v`, a record that a test found to be a `K` where its place says something else, as slots of `K` hold it:
 // its fields are then read as those of any `K`. `v` as it is where no one type says what a test finds in it.
 export function viewed(w: Walk, v: Value, node: i32): Value {
+  const to = viewOf(w.ts, v.ty)
+  return if to == NEVER { viewedApart(w, v, node) } else { viewedAs(w, v, to, node) }
+}
+
+// `v`, a record that a test found, as slots of record type `to` hold it.
+function viewedAs(w: Walk, v: Value, to: i32, node: i32): Value {
   const ts = w.ts
-  const to = viewOf(ts, v.ty)
-  if to == NEVER { return v }
   testedAs(ts, w.puts, v.ty, node)
   for m in membersOf(ts, v.ty) {
-    if !readAt(ts, m).some((k) => same(ts, heldAt(ts, k), to)) {
+    if !readAt(ts, m).every((k) => same(ts, heldAt(ts, k), to)) {
       puts(w, m, to, node)
     }
   }
@@ -349,23 +371,106 @@ export function viewed(w: Walk, v: Value, node: i32): Value {
   return plain(to, eachWay(w, v, to, view))
 }
 
+// `v`, which a cast found to be an `x`, as the one record type that its operand is known to be of and that has an
+// `x` within it (E8.6). `v` as it is where that says no more.
+export function atArm(w: Walk, v: Value, x: i32, node: i32): Value {
+  const ts = w.ts
+  if !isRecord(ts, x) { return v }
+  const arms: i32[] = []
+  let apart = false
+  for m in membersOf(ts, v.ty) {
+    if sortOf(ts, m) != "proved" { return v }
+    const ks = knownMembers(ts, m).filter(
+      (k) => stands(ts, x, k, "value") != NO,
+    )
+    if ks.length == 0 { apart = true }
+    for k in ks {
+      if !arms.includes(k) { arms.push(k) }
+    }
+  }
+  if !apart || arms.length != 1 { return v }
+  const to = heldAt(ts, arms[0])
+  return plain(provedAs(ts, to, x), viewedAs(w, v, to, node).op)
+}
+
+// Whether member `m` is a record that a test found to have a field that its own type doesn't name.
+function isHidden(ts: Types, m: i32): boolean {
+  const ks = readAt(ts, m)
+  return sortOf(ts, m) == "proved"
+    && ks.every((k) => isRecord(ts, k))
+    && ks.some((k) => !hasAll(ts, ownOf(ts, m), k))
+}
+
+// `v` with each member that `isHidden` as the one of its types that a test finds it to be.
+function viewedApart(w: Walk, v: Value, node: i32): Value {
+  const ts = w.ts
+  const ms = membersOf(ts, v.ty)
+  if !ms.some((m) => isHidden(ts, m)) { return v }
+  testedAs(ts, w.puts, v.ty, node)
+  const all: i32[] = []
+  for m in ms {
+    if !isHidden(ts, m) {
+      all.push(m)
+      continue
+    }
+    for k in readAt(ts, m) {
+      const at = heldAt(ts, k)
+      puts(w, m, at, node)
+      all.push(at)
+    }
+  }
+  const to = unionOf(ts, all)
+  // What a test finds in one record is several members, which are stored alike.
+  const each = (x: Value) => {
+    const xs = membersOf(ts, x.ty)
+    const found = xs.filter((m) => isHidden(ts, m))
+    if found.length == 0 { return w.run.restored(w, x.op, x.ty, to) }
+    const ks: i32[] = []
+    for m in found.concat(xs.filter((m) => !isHidden(ts, m))) {
+      ks.push(...readAt(ts, m))
+    }
+    return oneOfThese(w, plain(x.ty, lasting(w, x.op)), ks, to)
+  }
+  return plain(
+    to,
+    if isBox(ts, v.ty) { eachWay(w, v, to, each) } else { each(v) },
+  )
+}
+
+// Record `x` in a value of type `to`, as the first of `ks` that it is. It is one of them.
+function oneOfThese(w: Walk, x: Value, ks: i32[], to: i32): Opnd {
+  const at = heldAt(w.ts, ks[0])
+  const own = unionOf(w.ts, membersOf(w.ts, x.ty).map((m) => ownOf(w.ts, m)))
+  const view = () => if same(w.ts, own, at) { x.op } else { step(w, at, BOX_VIEW, x.op, at) }
+  const first = () => w.run.restored(w, view(), at, to)
+  if ks.length == 1 { return first() }
+  const has = lasting(w, w.run.isOne(w, x.op, own, ks[0]))
+  const out = joinVar(w.b, to)
+  const outer = openBody(w.b)
+  assign(w.b, out, first())
+  const then = closeBody(w.b, outer)
+  w.b.at = []
+  assign(w.b, out, oneOfThese(w, x, ks.slice(1, ks.length), to))
+  const rest = closeBody(w.b, outer)
+  stmt(w.b, sIf(has, then, rest, out, true))
+  return ovOf(out)
+}
+
 // The fields that a value of type `t` is known to have whichever member it is, as a record type, where its own
 // lacks one of them; else `NEVER`.
 function viewOf(ts: Types, t: i32): i32 {
   const ms = membersOf(ts, t)
+  const all: i32[] = []
+  for m in ms { all.push(...readAt(ts, m)) }
   let k = -1
-  for m in ms {
-    const known = readAt(ts, m)
-    if known.length != 1
-      || typeAt(ts, structure(ts, known[0])).form != "record" {
-      return NEVER
-    }
-    k = if k < 0 { known[0] } else if same(ts, k, known[0]) { k } else { sharedBy(ts, k, known[0]) }
+  for one in all {
+    if typeAt(ts, structure(ts, one)).form != "record" { return NEVER }
+    k = if k < 0 { one } else if same(ts, k, one) { k } else { sharedBy(ts, k, one) }
     if k == NEVER { return NEVER }
   }
   if k < 0 || ms.every((m) => hasAll(ts, ownOf(ts, m), k)) { return NEVER }
   // Less than every one of them would hide what its place may ask for.
-  return if ms.some((m) => hasAll(ts, k, readAt(ts, m)[0])) { heldAt(ts, k) } else { NEVER }
+  return if all.some((one) => hasAll(ts, k, one)) { heldAt(ts, k) } else { NEVER }
 }
 
 // The fields that records `a` and `b` both have, or `NEVER` where there are none. One whose types differ and are
@@ -619,7 +724,13 @@ function put(w: Walk, o: Opnd, x: Way, to: i32): Opnd {
 export function seenAsKnown(w: Walk, v: Value, node: i32): Value {
   const ts = w.ts
   const to = viewOf(ts, v.ty)
-  if to == NEVER { return v }
+  if to == NEVER {
+    const right = membersOf(ts, v.ty).every(
+      (m) => !isHidden(ts, m)
+        || readAt(ts, m).every((k) => agrees(ts, plainOf(ts, m), k, "value", [])),
+    )
+    return if right { viewedApart(w, v, node) } else { v }
+  }
   const k = slotType(ts, to)
   const ms = membersOf(ts, v.ty)
   if ms.some((m) => !agrees(ts, plainOf(ts, m), k, "value", [])) { return v }

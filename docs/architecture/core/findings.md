@@ -2,12 +2,12 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-findings`
 
-**Status:** partial. Seventeen findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
+**Status:** partial. Eighteen findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
 `dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `divide-by-zero`, `deep-record-compare`, `fraction-exact-cast`,
 `discarded-tail-value`, `return-void-value`, `same-type-members`, `dead-test`,
-`test-cannot-tell`, `contained-arm-is-test`, `collapsed-arm-value-test`, `prefer-match` and
-`inferred-export-param`.
+`test-cannot-tell`, `contained-arm-is-test`, `collapsed-arm-value-test`, `prefer-match`,
+`inferred-export-param` and `redundant-type`.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
 the type it rests on is a caller's choice.
@@ -52,6 +52,16 @@ values another member takes too, and a literal beside the type of all such liter
 `inferred-export-param` is told where the core gives a host-facing function its types (`exports.vl`), with the
 use that says the type read off the body (`export_uses.vl`).
 
+`redundant-type` asks what a body would be without its annotations, so `findings.vl:agreed` has each body of
+the entry module that has some walked once more without them (`redundant.vl:keptIn`, `Run.plain`). An
+annotation is redundant where the binding has the same type by the same names then. Where that walk makes a
+mistake that the body does not, the annotations that kept their type are left out by themselves. A binding is
+passed over where a use, not its value, may have given it the type: one that a parameter with no type or a
+widened list went to. An empty list, map or set takes its type of its uses, but not where functions share it,
+since their uses are not in the walk. A number literal keeps its annotation where some use would make it another
+number type. A function whose types a caller chooses is judged once, with nothing known of them.
+`driver.vl:reportRedundant` finds the text that `--fix` deletes.
+
 The linter asks the types three things: whether a `+` joins strings, whether an index reads a string's
 byte, and whether a read in a dropped statement gives a scalar (`lint_facts.vl`). They are noted as
 findings are, the two about strings need only the callers there are, and they go to the linter's tables instead of the reader
@@ -69,4 +79,6 @@ A test against null of what a write just put in a variable is not found: a reade
 
 - An assignment's value has the type of its variable, so nothing is found in `(n = null) ?? 1`.
 - A pattern is judged by the variable's declared type where only its first value is narrower.
-- `redundant-type` and the other findings that need types.
+- `redundant-type` is not found for a variable that a function inside another shares, or a function whose
+  result is not written and that lies inside another function.
+- A list that a shared list of unions takes can be told redundant and need its annotation.
