@@ -404,3 +404,44 @@ it("the casts of a file share the code that reports a failed one", () => {
   ).bytes.length
   expect(nine - one < 8 * 140).toEqual(true)
 })
+
+it("a slice that is only joined to a string makes no object", () => {
+  const src = (part: string) => "const A = \"abcdef\"\nfunction of(n: i32): string {\n  let s = \"-\"\n"
+    + "  for i in 0 until n {\n    const c = A.slice(i, i + 2)\n    s = s + c\n    s = s + "
+    + part
+    + " + c\n  }\n  return s\n}\nprint(of(4))\n"
+  const cut = made(src("A.slice(0, i)"), false)
+  const whole = made(src("A"), false)
+  expect(cut.out).toEqual("-ababbcabccdabcddeabcde")
+  expect(whole.out).toEqual("-ababcdefabbcabcdefbccdabcdefcddeabcdefde")
+  expect(objects(cut.bytes)).toEqual(objects(whole.bytes))
+})
+
+it(
+  "checks a variable for null only where a read may come before it is set",
+  () => {
+    const src = (first: string) => "function of(k: i32): i32 {\n  let t = 0\n  for i in 0 to k {\n"
+      + first
+      + "    q.push(i)\n    t = t + q.length + q[0]\n  }\n  return t\n}\nprint(of(3))\n"
+    // `local.get` of one of the first locals, then `ref.as_non_null`.
+    const checks = (b: u8[]) => {
+      let n = 0
+      for i in 2 until b.length {
+        if b[i] == 0xd4 && b[i - 2] == 0x20 { n = n + 1 }
+      }
+      return n
+    }
+    const set = made(src("    let q: i32[] = [k]\n"), false)
+    expect(set.out).toEqual("20")
+    expect(checks(set.bytes)).toEqual(0)
+    // One set in both arms is set before its read, but in no body that holds the read.
+    const arms = made(
+      src(
+        "    let q: i32[]\n    if i > 1 { q = [i, 2] } else { q = [k] }\n",
+      ),
+      false,
+    )
+    expect(arms.out).toEqual("21")
+    expect(checks(arms.bytes) > 0).toEqual(true)
+  },
+)

@@ -2,10 +2,10 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-findings`
 
-**Status:** partial. Ten findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
+**Status:** partial. Thirteen findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
 `dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `divide-by-zero`, `deep-record-compare`, `fraction-exact-cast`,
-`discarded-tail-value` and `return-void-value`.
+`discarded-tail-value`, `return-void-value`, `same-type-members`, `dead-test` and `test-cannot-tell`.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
 the type it rests on is a caller's choice.
@@ -33,6 +33,16 @@ walk is done, by what each name means (`quotients.vl`), in the module that decla
 Two are about how a function's body ends (`ends.vl`): in a value that nothing takes, where the function gives
 none, or in a `return` of a call that gives none.
 
+`same-type-members` rests on no walk: `same_members.vl` reads every union that a module writes once its
+types are declared, and compares the shapes of its members. A member that is a type parameter is left out.
+
+`dead-test` covers several things, each its own question (`findings.vl:codeOf`): a test, a comparison or a
+`match` pattern that no value there passes, and an arm that its test rules out (`dead_tests.vl`). A walk
+keeps how each test came out (`Walk.answered`), and the arms of an `if` ask that of its condition, through
+`!`, `&&` and `||`. Nothing is found where a part of the type is a caller's choice. An `is` that no value of
+the declared type passes is false where the kinds of the values say so, and refused where that rests on how
+the core stores a number, a record or a map in a wider place (`tests.vl:areApart`).
+
 A test against null of what a write just put in a variable is not found: a reader keeps it as a check
 (`Fact.wrote`).
 
@@ -44,4 +54,5 @@ A test against null of what a write just put in a variable is not found: a reade
 ## Gaps
 
 - An assignment's value has the type of its variable, so nothing is found in `(n = null) ?? 1`.
-- `dead-test`, `redundant-type` and the other findings that need types.
+- A pattern is judged by the variable's declared type where only its first value is narrower.
+- `redundant-type` and the other findings that need types.

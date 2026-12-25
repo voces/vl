@@ -14,6 +14,7 @@ import {
   Paren,
   StrLit,
   nodeAt,
+  nodeChildren,
 } from "../ast"
 import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join } from "./joins"
@@ -223,6 +224,8 @@ export type Walk = {
   names: Binding[],
   // Where the binding that each name means now stands in `names`, or -1.
   latest: {[string]: i32},
+  // By its node, the answer of each test that the types give, what it tests, and the type that has.
+  answered: {[i32]: { holds: boolean, of: i32, ty: i32 }},
   // Where the innermost block's names begin.
   block: i32,
   // How many blocks are open.
@@ -272,6 +275,11 @@ export type Walk = {
   testedTy: {[i32]: i32},
   // The parts that a getter gave, as nodes.
   gotten: Map<i32, boolean>,
+  // The count at each end that the language asks for, with the type of the parts it may reach, or -1 for
+  // any type.
+  parted: i32[][],
+  // The reads, as nodes, of a part that a test showed, where what it showed ended at none of those.
+  lapsed: {[i32]: boolean},
   // The variables that functions share, as this walk last read or wrote each, and how often it wrote each.
   cellWrites: {[i32]: i32},
   // The last `push` of a value on a list, as a node.
@@ -307,6 +315,9 @@ export type Run = {
   open: string,
   stale: boolean,
   solve: Solve,
+  // The reads, as nodes, inside a function made where a test showed their part: its walk follows no test
+  // from outside.
+  shown: {[i32]: boolean},
   // By name: every open part of the program.
   opens: Map<i32, OpenType>,
   statement: (w: Walk, node: i32) => void,
@@ -357,6 +368,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     b: newBuilder(i.result),
     names: [],
     latest: Map(),
+    answered: Map(),
     block: 0,
     depth: 0,
     result: i.result,
@@ -387,6 +399,8 @@ export function newWalk(run: Run, i: Instance): Walk {
     testedAt: Map(),
     testedTy: Map(),
     gotten: Map(),
+    parted: [],
+    lapsed: Map(),
     cellWrites: Map(),
     pushed: -1,
     room: Map(),
@@ -521,7 +535,18 @@ function moreFields(w: Walk, types: i32[], node: i32) {
 }
 
 export function fault(w: Walk, node: i32, asked: Asked) {
-  w.faults.push(faultAt(node, asked))
+  const lost = asked.q != "unbuilt" && (w.lapsed.length > 0 || w.run.shown.length > 0) && lapsedIn(w, node, 1)
+  w.faults.push(
+    faultAt(node, if lost { { q: "unbuilt", name: "what a test showed of a part, past this code" } } else { asked }),
+  )
+}
+
+// Whether `node`, or an operand of it up to `deep` steps in, reads a part that a test showed and the walk
+// no longer follows: what is wrong there is the core's, since the part may well hold what the test showed.
+function lapsedIn(w: Walk, node: i32, deep: i32): boolean {
+  if node < 0 { return false }
+  if w.lapsed.has(bare(node)) || w.run.shown.has(bare(node)) { return true }
+  return deep > 0 && nodeChildren(node).some((k) => lapsedIn(w, k, deep - 1))
 }
 
 // Notes whether this walk found `what` at `node`.

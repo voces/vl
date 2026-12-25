@@ -5,6 +5,7 @@ import { concat } from "std:array"
 import { nodeLastTok } from "../fmt_util"
 import { Opnd, ovOf } from "../ir"
 import { assign, imm, joinVar, let_ } from "./code"
+import { findsPattern, findsTest, findsTwin } from "./dead_tests"
 import { split } from "./joins"
 import {
   forget,
@@ -15,7 +16,7 @@ import {
   sawTest,
   showSplit,
 } from "./nulls"
-import { isBox, unionOf } from "./shapes"
+import { isBox, literalBase, shapeOf, unionOf } from "./shapes"
 import { BOOL, NEVER, UNKNOWN, typeAt as typeNode } from "./table"
 import {
   UNSAID,
@@ -80,8 +81,9 @@ export type StatementArms = (
   other: () => void,
 ) => void
 
-// What a `match` tests: the variable that holds it, and what the arms so far left.
-type Subject = { b: Binding, left: i32, declared: i32 }
+// What a `match` tests: the variable that holds it, the type it has there, what the arms so far left,
+// and the literals they name.
+type Subject = { b: Binding, from: i32, left: i32, declared: i32, seen: i32[] }
 
 // `match` as a value.
 export function matchValue(
@@ -128,11 +130,22 @@ export function isTest(w: Walk, n: IsExpr, node: i32): Value {
   const own = literalOf(w.ts, v)
   const t = if own < 0 || typeNode(w.ts, own).form == "numeral" { v.ty } else { own }
   if !mayBe(w, n.isObj, t, x) {
-    fault(w, node, { q: "never is", on: t, name: n.isVariant })
+    fault(
+      w,
+      node,
+      {
+        q: if split(w.ts, t, x).legal { "never is" } else { "no arm" },
+        on: t,
+        name: n.isVariant,
+      },
+    )
     return noValue()
   }
   const why = untold(w.ts, t, x)
   if why != "" { return unbuilt(w, node, why) }
+  const s = split(w.ts, t, x)
+  const d = declaredAt(w, n.isObj)
+  findsTest(w, n, node, t, if d < 0 { v.ty } else { d }, x, s)
   const o = lasting(w, operand(w, v, n.isObj))
   return plain(BOOL, testOf(w, o, t, x))
 }
@@ -152,7 +165,13 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
     const said = if known < 0 || d < 0 { d } else { unionOf(w.ts, [d, known]) }
     hearTest(w, node, n.matchScrut, if known < 0 { own.ty } else { known }, 1)
     build(
-      { b: own, left: if known < 0 { own.ty } else { known }, declared: said },
+      {
+        b: own,
+        from: if known < 0 { own.ty } else { known },
+        left: if known < 0 { own.ty } else { known },
+        declared: said,
+        seen: [],
+      },
     )
     return
   }
@@ -168,8 +187,10 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
     build(
       {
         b,
+        from: v.ty,
         left: v.ty,
         declared: if declaredAt(w, n.matchScrut) == -1 { v.ty } else { UNSAID },
+        seen: [],
       },
     )
     w.matched.pop()
@@ -192,7 +213,9 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
   for j in n.matchArmStart[k] until n.matchArmStart[k] + n.matchArmCount[k] {
     const p = n.matchPats[j]
     const x = patternType(w, p, s)
-    if x == NEVER || left == NEVER { continue }
+    if x == NEVER { continue }
+    pattern(w, n, p, s, left, x)
+    if left == NEVER { continue }
     if x == ANY {
       yes.push(left)
       left = NEVER
@@ -231,6 +254,17 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
     shown,
     after,
   }
+}
+
+// Notes what is to find in pattern `p`, which takes the values of `x`, where the ones before it left `left`.
+function pattern(w: Walk, n: MatchExpr, p: i32, s: Subject, left: i32, x: i32) {
+  if isGone(s.from) { return }
+  const takes = (t: i32) => t != NEVER && (x == ANY || split(w.ts, t, x).yes != NEVER)
+  const again = x != ANY && s.seen.includes(shapeOf(w.ts, x))
+  findsPattern(w, n, p, s.from, x, takes(s.from), !again && takes(left))
+  if x != ANY && literalBase(w.ts, x) != x { s.seen.push(shapeOf(w.ts, x)) }
+  const q = nodeAt(p)
+  if q is IsExpr { findsTwin(w, p, q.isVariant, s.b.ty) }
 }
 
 // What is known where either `a` or `b` is, what two tests show of the same parts.
@@ -346,7 +380,7 @@ function armsFrom(
       w,
       n,
       k + 1,
-      { b: s.b, left: a.no, declared: s.declared },
+      { b: s.b, from: s.from, left: a.no, declared: s.declared, seen: s.seen },
       node,
       want,
       how,
@@ -360,7 +394,8 @@ function armsFrom(
 function checkRest(w: Walk, n: MatchExpr, k: i32, s: Subject) {
   if k >= n.matchBodies.length { return }
   for i in n.matchArmStart[k] until n.matchPats.length {
-    patternType(w, n.matchPats[i], s)
+    const x = patternType(w, n.matchPats[i], s)
+    if x != NEVER { pattern(w, n, n.matchPats[i], s, NEVER, x) }
   }
 }
 
@@ -452,7 +487,7 @@ function runFrom(
         w,
         n,
         k + 1,
-        { b: s.b, left: a.no, declared: s.declared },
+        { b: s.b, from: s.from, left: a.no, declared: s.declared, seen: s.seen },
         node,
         arms,
       )
