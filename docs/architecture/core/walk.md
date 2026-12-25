@@ -121,6 +121,7 @@ methods built in for its kind, then std's module for that kind (`overloads.vl:ho
 receiver to go by and is refused.
 
 **Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
+A value of several types, `is` and `match` are on [another](unions.md).
 
 **Findings.** Code that does nothing, as a test that is always true, is on [its own page](findings.md).
 
@@ -305,8 +306,7 @@ does the same for the functions that were generated. `optimized.vl` compiles for
   for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is
   accepted.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
-- No function values, no union but a type with `null`, and no cast that gives `null`. A decimal number
-  in a string is refused, since std's function for its digits takes a union.
+- No function values and no cast that gives `null`.
 - Operators declared for a nominal type, getters, `flat` types, `__callsite__`, a cast of a record to a
   nominal type and a value of one in a string are refused.
 - A type parameter that a record's type takes and does not use, as `T` in `type Rows<T> = { n: i32 }`, is

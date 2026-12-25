@@ -1,0 +1,201 @@
+// Values of several types in the core (`compiler/core/unions.vl`): how they are held, told apart by `is`, `match` and
+// `==`, and joined.
+
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+it("tells the members of a union apart by `is`, `match` and `==`", () => {
+  expect(
+    prints(
+      "unions-kinds",
+      [
+        "type R = { a: i32 }",
+        "type U = i32 | f64 | string | boolean | R | i32[] | null",
+        "function show(u: U): string {",
+        "  return match u {",
+        "    i32 => \"int\"",
+        "    f64 => \"float\"",
+        "    \"x\" => \"the x\"",
+        "    string => \"text \" + u",
+        "    boolean => if u { \"yes\" } else { \"no\" }",
+        "    R => \"record\"",
+        "    i32[] => \"list\"",
+        "    null => \"null\"",
+        "  }",
+        "}",
+        "const all: U[] = [1, 1.5, \"x\", \"y\", true, { a: 2 }, [3], null]",
+        "for u in all { print(show(u)) }",
+        "const u: U = \"x\"",
+        "print(u == \"x\")",
+        "print(u == all[2])",
+        "print(u == all[3])",
+      ],
+    ),
+  ).toEqual(
+    "int float the x text y yes record list null true true false",
+  )
+  expect(
+    prints(
+      "unions-wider",
+      [
+        "function f(c: boolean): i32 | string { return if c { 4 } else { \"s\" } }",
+        "const w: i32 | string | null = f(true)",
+        "print(if w is i32 { w + 1 } else { 0 })",
+        "const v: string | i32 | boolean = f(false)",
+        "print(v is string)",
+      ],
+    ),
+  ).toEqual(
+    "5 true",
+  )
+})
+
+it("holds a record for each member that it fits", () => {
+  expect(
+    prints(
+      "unions-records",
+      [
+        "type A = { kind: \"a\", x: i32 }",
+        "type B = { kind: \"b\", y: string }",
+        "function f(u: A | B): string { return if u.kind == \"a\" { \"a\" } else { u.y } }",
+        "print(f({ kind: \"a\", x: 1 }))",
+        "print(f({ kind: \"b\", y: \"why\" }))",
+        "type P = { x: i32 }",
+        "type Q = { x: i32, z: i32 }",
+        "const q: Q = { x: 1, z: 2 }",
+        "const p: P | Q = q",
+        "print(p is P)",
+        "print(p is Q)",
+      ],
+    ),
+  ).toEqual(
+    "a why true true",
+  )
+  expect(
+    prints(
+      "unions-fields",
+      [
+        "type S = { r: f64 } | { w: f64, h: f64 }",
+        "function area(s: S): f64 { return match s { { r } => r * r, { w, h } => w * h } }",
+        "print(area({ r: 2.0 }))",
+        "print(area({ w: 2.0, h: 3.5 }))",
+      ],
+    ),
+  ).toEqual(
+    "4 7",
+  )
+})
+
+it("reads a list through a view beside other lists", () => {
+  expect(
+    prints(
+      "unions-views",
+      [
+        "type U = readonly (1 | 2)[] | readonly f64[] | string",
+        "function g(x: i32[]): string {",
+        "  const u: U = x",
+        "  if u is string { return u }",
+        "  return if u is readonly (1 | 2)[] { \"small\" } else { \"floats\" }",
+        "}",
+        "print(g([3]))",
+        "print(g([1]))",
+      ],
+    ),
+  ).toEqual(
+    "floats small",
+  )
+})
+
+it("keeps a constant that meets typed values at their type", () => {
+  expect(
+    prints(
+      "unions-constants",
+      [
+        "function f(n: i64, c: i32) { return if c == 0 { n } else if c == 1 { 0xFFFFFFFF } else { 7 } }",
+        "print(f(5, 1))",
+        "print(f(5, 2))",
+        "type Kind = \"proc\" | \"file\"",
+        "const PROC: Kind = \"proc\"",
+        "function g(k: Kind): i32 { return match k { PROC => 1, \"file\" => 2 } }",
+        "print(g(\"proc\"))",
+        "print(g(\"file\"))",
+      ],
+    ),
+  ).toEqual(
+    "4294967295 7 1 2",
+  )
+})
+
+it("refuses a test or an arm that no value passes", () => {
+  expect(
+    wrong(
+      "unions-never",
+      [
+        "type AB = \"a\" | \"b\"",
+        "function f(x: AB): boolean { return x is \"c\" }",
+        "print(f(\"a\"))",
+      ],
+    ),
+  ).toEqual(
+    "@@unions-never@@",
+  )
+  expect(
+    wrong(
+      "unions-uncovered",
+      [
+        "function f(x: i32 | string | null): i32 { return match x { i32 => 1, string => 2 } }",
+        "print(f(null))",
+      ],
+    ),
+  ).toEqual(
+    "@@unions-uncovered@@",
+  )
+  expect(
+    wrong(
+      "unions-dead",
+      [
+        "function f(x: i32 | string): i32 { return match x { _ => 1, string => 2 } }",
+        "print(f(1))",
+      ],
+    ),
+  ).toEqual(
+    "@@unions-dead@@",
+  )
+  expect(
+    wrong(
+      "unions-empty-list",
+      [
+        "const v: i32[] | string[] = []",
+        "print(v.length)",
+      ],
+    ),
+  ).toEqual(
+    "@@unions-empty-list@@",
+  )
+  expect(
+    wrong(
+      "unions-readonly",
+      [
+        "const a: readonly i32[] = [1]",
+        "if a is i32[] { a.push(9) }",
+        "print(a.length)",
+      ],
+    ),
+  ).toEqual(
+    "@@unions-readonly@@",
+  )
+  expect(
+    wrong(
+      "unions-broken-field",
+      [
+        "type C = { r: 1 | 2 }",
+        "let v = { r: 1 }",
+        "v = { r: 5 }",
+        "const c: C = v",
+        "print(c.r)",
+      ],
+    ),
+  ).toEqual(
+    "@@unions-broken-field@@",
+  )
+})
