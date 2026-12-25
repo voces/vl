@@ -3,7 +3,7 @@
 [Architecture](../README.md) › [`core`](README.md) › `core-functions`
 
 **Status:** partial. Functions inside others, lambdas, functions as arguments and written function
-types are built. A variable or a list holds one known function, or any function of a written type.
+types are built. A variable or a new list holds known functions, or any function of a written type.
 
 **Invariant.** A function has one storage whatever its type says, so a function type changes no
 layout, and a call never asks how the function that it runs is stored.
@@ -19,6 +19,14 @@ a call by name: `dispatch.vl` and the number take no part. The function is walke
 call, as a call of a declared function is. That is how `map` and `filter` (`list_calls.vl`) and an
 un-annotated parameter call what they are given.
 
+**One of several functions.** A place with no type written has the set of functions that it may hold for
+its type, a union of known functions ([T9.14](../../spec/functions.md#t9-14)). A write adds to the set
+(`exprs.vl:store`), and the next round walks each call at the whole set, so a call counts the writes after
+it. The call (`sets.vl:callOneOf`) branches on the number and runs each function at the types of its own
+arguments, and gives what the results have in common. A set at a written type stands there function by
+function. A `let` that begins with a generic function which the program names there takes only generic ones
+(`Binding.generic`, [T9.3](../../spec/functions.md#t9-3)).
+
 **A function inside another** (`functions.vl`) becomes an instance that takes the variables it reads
 around it as parameters after its own. `reachedBy` finds them, by itself or through a function that it
 calls, and `bringAround` gives them their names back in the instance. A name nearer than the
@@ -28,7 +36,8 @@ and a call reads them out of the object (`capturedBy`).
 **A written function type** `F` ([T8.3](../../spec/functions.md#t8-3)). A name written at `F` that only
 ever holds one function keeps that function known beside `F` (`seenAs`). Anywhere else a value is
 known as `F` alone, and a call goes to one function per type (`callThrough`), which branches on the
-number (`dispatch.vl`). Each function that goes to a place of type `F` is delivered there once
+number (`dispatch.vl`). That function is laid out before its callers and after those it calls
+(`unit.vl:calleesFirst`), so both can be inlined. Each function that goes to a place of type `F` is delivered there once
 (`stood`): an instance of its own (`Instance.stands`) takes the arguments at `F`'s types, calls the
 function, and gives the result at `F`'s type. The same walk is the check that the function fits, so a
 fault in it is reported where the function was handed over (`place.vl`).
@@ -53,7 +62,8 @@ that hands one over names both, and changes with neither the numbers nor the oth
 
 Each of these is refused by name.
 
-- A variable that holds one of several functions, where no function type is written.
+- A function written later into a list, a map or a field that holds known functions.
+- A call of one of several functions whose results have no type in common but a union.
 - A variable that a function inside another changes, and a function value that captures a variable
   which changes.
 - A function inside another that nothing calls, one with a default or type parameters of its own,
