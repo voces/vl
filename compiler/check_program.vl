@@ -1097,8 +1097,8 @@ function fsbRecheckCalls() {
 // (anywhere, for a module-level one) must be a read some note names or a call whose result
 // `numLitFnCallAccepts` keeps.
 function numLitFnNotesRefuted(drop: boolean[]) {
-  const names: {[string]: boolean} = Map()
-  const decls: {[i32]: boolean} = Map()
+  const names: Map<string, boolean> = Map()
+  const decls: Map<i32, boolean> = Map()
   let any = false
   let j = 0
   while j < nlnSlot.length {
@@ -1111,8 +1111,8 @@ function numLitFnNotesRefuted(drop: boolean[]) {
   }
   if !any { return 0 }
   nlSugg = Map()
-  const par: {[i32]: i32} = Map()
-  const owner: {[i32]: i32} = Map()
+  const par: Map<i32, i32> = Map()
+  const owner: Map<i32, i32> = Map()
   const reads: i32[] = []
   const readOwner: i32[] = []
   const stack: i32[] = []
@@ -1181,7 +1181,7 @@ function numLitFnNotesRefuted(drop: boolean[]) {
 // discarded as a statement, a `print` argument, an argument whose parameter takes `s`, an
 // annotated `let` that takes `s`, or the return of a function whose declared return takes `s`?
 // Anything else (a cast, an operator, an inferred return or binding) refutes the note.
-function numLitFnCallAccepts(r: i32, s: i32, par: {[i32]: i32}): boolean {
+function numLitFnCallAccepts(r: i32, s: i32, par: Map<i32, i32>): boolean {
   const p = numLitFnCallOf(r, par)
   if p < 0 { return false }
   const up = par[p] ?? -1
@@ -1228,7 +1228,7 @@ function numLitFnArgTakes(p: i32, c: i32, s: i32): boolean {
 
 // Does the function the node `p` sits in declare a return type that takes `s`? An inferred return
 // follows the value, so the suggestion would change it: no.
-function numLitFnRetTakes(p: i32, s: i32, par: {[i32]: i32}): boolean {
+function numLitFnRetTakes(p: i32, s: i32, par: Map<i32, i32>): boolean {
   let f = p
   let k = 0
   while f >= 0 && k < 4096 {
@@ -1274,7 +1274,7 @@ function numLitStoreRefused(v: i32, want: i32, wholeList: boolean): boolean {
 // field assignment, or a `push`. By name, within the top-level statement that declares the
 // binding (anywhere, for a module-level one); one walk.
 function numLitAsgNotesRefuted(drop: boolean[]) {
-  const names: {[string]: boolean} = Map()
+  const names: Map<string, boolean> = Map()
   const declOwner: i32[] = []
   let any = false
   let j = 0
@@ -1381,7 +1381,7 @@ function numLitUseAccepts(
   r: i32,
   s: i32,
   nm: string,
-  par: {[i32]: i32},
+  par: Map<i32, i32>,
   depth: i32,
 ): boolean {
   if depth <= 0 { return false }
@@ -1393,84 +1393,91 @@ function numLitUseAccepts(
   }
   if p < 0 { return false }
   const pn = nodeAt(p)
-  if pn is AsExpr { return true }
-  if pn is Unary {
-    if pn.unOp == "-" { return numLitUseAccepts(p, s, nm, par, depth - 1) }
-    return false
-  }
-  if pn is Call {
-    const cf = nodeAt(parenPeelIx(pn.callFn))
-    if pn.callFn == c { return false }
-    if cf is Ident {
-      if cf.identName == "print" { return true }
+  if numLitIsFnTail(c, p, par) { return numLitRetTakes(p, s, par) }
+  match pn {
+    AsExpr => {
+      return true
     }
-    const ft = nodeTyIxOf(pn.callFn)
-    if ft < 0 || ft >= T.tys.length { return false }
-    const ftt = tyAt(ft)
-    if ftt is TyFunc {
-      let i = 0
-      while i < pn.callArgs.length && i < ftt.fnParamTypes.length {
-        // A type parameter takes `s` too, and hands it on to where this walk cannot follow.
-        if pn.callArgs[i] == c {
-          return numLitParamTakes(ftt.fnParamTypes[i], s)
-        }
-        i = i + 1
-      }
-    }
-    return false
-  }
-  if pn is RetStmt || numLitIsFnTail(c, p, par) {
-    return numLitRetTakes(p, s, par)
-  }
-  if pn is BinExpr {
-    if pn.binOp == "=" { return numLitNameAt(pn.binLeft) == nm }
-    // The operand a compound store `nm op= v` reads back is the store's own, graded as a store.
-    const up = par[p] ?? -1
-    if up >= 0 && up < P.nodes.length && pn.binLeft == c {
-      const un = nodeAt(up)
-      if un is BinExpr {
-        if un.binOp == "=" && un.binCompound != "" && un.binRight == p {
-          return numLitNameAt(un.binLeft) == nm
-        }
-      }
-    }
-    let o = pn.binLeft
-    if o == c { o = pn.binRight }
-    let ot = widenLitTy(nodeTyIxOf(o))
-    const on = numLitNameAt(o)
-    if on == nm { ot = s }
-    else if on != "" { ot = nlSugg[on] ?? ot }
-    if ot < 0 || ot >= T.tys.length { return false }
-    const lit = cexLitPeel(o) >= 0
-    const litFits = lit
-      && (tySame(ot, s)
-      || numLitFitsStore(
-      primNameStr(primNameOf(ot)),
-      primNameStr(primNameOf(s)),
-      false,
-    ))
-    const op = pn.binOp
-    // Equality takes a literal at its own default type; ordering adapts it.
-    if op == "==" || op == "!=" {
-      return assignable(ot, s) || assignable(s, ot)
-    }
-    if op == "<" || op == ">" || op == "<=" || op == ">=" {
-      return litFits || assignable(ot, s) || assignable(s, ot)
-    }
-    if !numLitArithOp(op) { return false }
-    let res = -1
-    if litFits || assignable(ot, s) { res = s }
-    else if assignable(s, ot) { res = ot }
-    else { return false }
-    const old = widenLitTy(nodeTyIxOf(p))
-    // An integer `/` or `%` that becomes a float one computes a different value.
-    if (op == "/" || op == "%") && numLitIsInt(old) && !numLitIsInt(res) {
+    Unary => {
+      if pn.unOp == "-" { return numLitUseAccepts(p, s, nm, par, depth - 1) }
       return false
     }
-    if old >= 0 && tySame(res, old) { return true }
-    return numLitUseAccepts(p, res, nm, par, depth - 1)
+    Call => {
+      const cf = nodeAt(parenPeelIx(pn.callFn))
+      if pn.callFn == c { return false }
+      if cf is Ident {
+        if cf.identName == "print" { return true }
+      }
+      const ft = nodeTyIxOf(pn.callFn)
+      if ft < 0 || ft >= T.tys.length { return false }
+      const ftt = tyAt(ft)
+      if ftt is TyFunc {
+        let i = 0
+        while i < pn.callArgs.length && i < ftt.fnParamTypes.length {
+          // A type parameter takes `s` too, and hands it on to where this walk cannot follow.
+          if pn.callArgs[i] == c {
+            return numLitParamTakes(ftt.fnParamTypes[i], s)
+          }
+          i = i + 1
+        }
+      }
+      return false
+    }
+    RetStmt => {
+      return numLitRetTakes(p, s, par)
+    }
+    BinExpr => {
+      if pn.binOp == "=" { return numLitNameAt(pn.binLeft) == nm }
+      // The operand a compound store `nm op= v` reads back is the store's own, graded as a store.
+      const up = par[p] ?? -1
+      if up >= 0 && up < P.nodes.length && pn.binLeft == c {
+        const un = nodeAt(up)
+        if un is BinExpr {
+          if un.binOp == "=" && un.binCompound != "" && un.binRight == p {
+            return numLitNameAt(un.binLeft) == nm
+          }
+        }
+      }
+      let o = pn.binLeft
+      if o == c { o = pn.binRight }
+      let ot = widenLitTy(nodeTyIxOf(o))
+      const on = numLitNameAt(o)
+      if on == nm { ot = s }
+      else if on != "" { ot = nlSugg[on] ?? ot }
+      if ot < 0 || ot >= T.tys.length { return false }
+      const lit = cexLitPeel(o) >= 0
+      const litFits = lit
+        && (tySame(ot, s)
+        || numLitFitsStore(
+        primNameStr(primNameOf(ot)),
+        primNameStr(primNameOf(s)),
+        false,
+      ))
+      const op = pn.binOp
+      // Equality takes a literal at its own default type; ordering adapts it.
+      if op == "==" || op == "!=" {
+        return assignable(ot, s) || assignable(s, ot)
+      }
+      if op == "<" || op == ">" || op == "<=" || op == ">=" {
+        return litFits || assignable(ot, s) || assignable(s, ot)
+      }
+      if !numLitArithOp(op) { return false }
+      let res = -1
+      if litFits || assignable(ot, s) { res = s }
+      else if assignable(s, ot) { res = ot }
+      else { return false }
+      const old = widenLitTy(nodeTyIxOf(p))
+      // An integer `/` or `%` that becomes a float one computes a different value.
+      if (op == "/" || op == "%") && numLitIsInt(old) && !numLitIsInt(res) {
+        return false
+      }
+      if old >= 0 && tySame(res, old) { return true }
+      return numLitUseAccepts(p, res, nm, par, depth - 1)
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
+      return false
+    }
   }
-  return false
 }
 
 // Does a parameter of type `pt` take a value of type `s`? Never a type parameter's, whose
@@ -1483,7 +1490,7 @@ function numLitParamTakes(pt: i32, s: i32): boolean {
 
 // Does the function a return at `p` leaves take `s`? A declared return type decides; an inferred
 // one follows the value, so it takes it.
-function numLitRetTakes(p: i32, s: i32, par: {[i32]: i32}): boolean {
+function numLitRetTakes(p: i32, s: i32, par: Map<i32, i32>): boolean {
   let f = p
   let k = 0
   while f >= 0 && k < 4096 {
@@ -1506,7 +1513,7 @@ function numLitRetTakes(p: i32, s: i32, par: {[i32]: i32}): boolean {
 // read of the name within the top-level statement that declares it (anywhere, for a module-level
 // one), other than the reads the notes themselves name, must pass `numLitUseAccepts`. One walk.
 function numLitReadsRefuted(drop: boolean[]) {
-  const names: {[string]: boolean} = Map()
+  const names: Map<string, boolean> = Map()
   let any = false
   let j = 0
   while j < nlnSlot.length {
@@ -1525,7 +1532,7 @@ function numLitReadsRefuted(drop: boolean[]) {
     }
     q = q + 1
   }
-  const par: {[i32]: i32} = Map()
+  const par: Map<i32, i32> = Map()
   const reads: i32[] = []
   const readOwner: i32[] = []
   const declOwner: i32[] = []
@@ -1596,8 +1603,8 @@ function numLitReadsRefuted(drop: boolean[]) {
 // used name; a store's note when `numLitAsgNotesRefuted` finds a store its annotation refuses.
 function numLitNotesApply() {
   if nlnDiag.length == 0 { return 0 }
-  const names: {[string]: boolean} = Map()
-  const lists: {[string]: boolean} = Map()
+  const names: Map<string, boolean> = Map()
+  const lists: Map<string, boolean> = Map()
   const drop: boolean[] = []
   let j = 0
   while j < nlnDiag.length {
@@ -1817,7 +1824,7 @@ function nulLitUnionPreserve(parts: string[], ctx: i32) {
   // …and through one transparent alias, the third spelling of the same question: `type K2 =
   // K` denotes the litunion, but `nameIsLitUnionType` reads the alias's own one-member
   // wrapper, not a litunion, so it declines and canon softened `K2 | null` to `string |
-  // null` — a `{[string]: K2|null}` map built a ref-typed slot while every read lowered the i32 atom, invalid wasm.
+  // null` — a `Map<string, K2|null>` map built a ref-typed slot while every read lowered the i32 atom, invalid wasm.
   if isTransparentAlias(core) {
     const cCore = canonEmitNameAt(core, ctx)
     if nameIsLitUnionType(cCore) {
@@ -1946,7 +1953,7 @@ function canonUnionMembersWalk(
   const seen: string[] = []
   const seenTy: i32[] = []
   // `seenTy` indices by `memberDeclPos`, and those of the members compared by their children.
-  const seenAt: {[i32]: i32[]} = Map()
+  const seenAt: Map<i32, i32[]> = Map()
   const seenNests: i32[] = []
   const tys: i32[] = []
   const litOf: boolean[] = []
@@ -2740,6 +2747,7 @@ export function canonEmitTypeNames() {
     // re-derived by scanning the finished string; every other node stays unbanked and reads -1.
     let atoms = -1
     const n = nodeAt(i)
+    const own = nodeTyIxOf(i)
     if n is TypeRef {
       // This site holds the parser's root for the spelling it is about to rewrite, so it
       // hands it over instead of leaving the intersection fold — the one arm that still
@@ -2755,7 +2763,11 @@ export function canonEmitTypeNames() {
         canonClearedPush(i)
         // The check resolves this annotation again and raises its errors there.
         const diagsBefore = T.diags.length
-        canonTyIxColPush(canonBankTyOf(n.tyName, root, c))
+        // A new spelling of a collection alone leaves the annotation the type it has.
+        const same = if c == builtinCollNorm(n.tyName) { own } else { -1 }
+        canonTyIxColPush(
+          if same >= 0 { same } else { canonBankTyOf(n.tyName, root, c) },
+        )
         while T.diags.length > diagsBefore { T.diags.pop() }
         canonBankRaw(i, CANON_SLOT_TY, n.tyName)
         n.tyName = c
@@ -2841,7 +2853,7 @@ export function canonEmitTypeNames() {
       // `u8` keeps its spelling: `x as u8` types as `i32`, so canonicalizing the string
       // would lose the cast's domain and the emitter would lower a full-width narrowing
       // with no 0..255 test. It is a range inside `i32`, not an alias of it.
-      const at = primNameOf(nodeTyIxOf(i))
+      const at = primNameOf(own)
       const atCanon = at == "i32" || at == "i64" || at == "f32" || at == "f64"
       if n.asTy != "u8" && atCanon {
         // `n.asTy` is the author's spelling, a plain string on the node, so the atom is
@@ -5070,8 +5082,8 @@ export function checkProgramPass(rootIx: i32) {
 let ckClosureRoot = -1
 let ckRestRoot = -1
 
-let ckClosureOf: {[i32]: boolean} = Map()
-let ckRestOf: {[i32]: boolean} = Map()
+let ckClosureOf: Map<i32, boolean> = Map()
+let ckRestOf: Map<i32, boolean> = Map()
 
 // Whether this compile has two roots.
 let ckRootsOn = false
@@ -5253,7 +5265,7 @@ function checkFinish(rootIx: i32): i32 {
 // width, so `x << 32` over an `i32` would shift by nothing. Graded once every literal tree
 // has its destination's width, so `const a: i64 = 1 << 40` is not refused at 32 bits.
 function checkShiftCounts() {
-  const reported: {[i32]: boolean} = Map()
+  const reported: Map<i32, boolean> = Map()
   let i = 0
   while i < shiftCountNodes.length {
     const ix = shiftCountNodes[i]
@@ -6758,7 +6770,7 @@ function gcMatch(r: i32, n: MatchExpr): i32 {
 // at all is refused where the unbounded construct is, by the body walk or its call check.
 // Marks every declaration the getter rows `rows` reach through direct calls in `esGetterReach`.
 function esMarkGetterReach(rows: i32[]) {
-  const seen: {[i32]: boolean} = Map()
+  const seen: Map<i32, boolean> = Map()
   const work: i32[] = []
   for r in rows { work.push(r) }
   while work.length > 0 {
@@ -6887,7 +6899,7 @@ export function esTextOfDecl(decl: i32): string {
 }
 
 // The names of binding declarations `ds`, sorted and comma-joined.
-function touchNames(ds: {[i32]: boolean}): string {
+function touchNames(ds: Map<i32, boolean>): string {
   const sorted: string[] = []
   for d in ds.keys() {
     const n = nodeAt(d)
@@ -6946,18 +6958,18 @@ function touchDumpText(): string {
 }
 
 // The statement order of a container (the program or a block) as the move plan leaves it.
-type IoPlan = { box: i32, ord: i32[], at: {[i32]: i32}, was: {[i32]: i32} }
+type IoPlan = { box: i32, ord: i32[], at: Map<i32, i32>, was: Map<i32, i32> }
 
 // The move plan (statements.md S3.6) and the grading's bookkeeping: the plan per container, each
 // moved declaration's statement it now precedes, why a declaration cannot move, and the bindings
 // already reported.
 type IoMoves = {
   top: IoPlan,
-  plans: {[i32]: IoPlan},
-  moved: {[i32]: i32},
-  why: {[i32]: string},
-  busy: {[i32]: boolean},
-  said: {[i32]: boolean},
+  plans: Map<i32, IoPlan>,
+  moved: Map<i32, i32>,
+  why: Map<i32, string>,
+  busy: Map<i32, boolean>,
+  said: Map<i32, boolean>,
   // Whether the export being graded is one the host may call back from the site.
   back: boolean,
   // The functions the host may call back.
@@ -6965,7 +6977,7 @@ type IoMoves = {
   // The binding whose initializer literal the graded function value escapes into, or -1.
   own: i32,
   // `ioLateOf` by module.
-  late: {[i32]: i32},
+  late: Map<i32, i32>,
 }
 
 // Refuses each run point that can reach a binding not yet assigned there (statements.md S3.2):
@@ -7202,7 +7214,7 @@ function ioPlanSave(mv: IoMoves) {
 }
 
 // The bindings of `set` that are statements of plan `pl`, in its order.
-function ioInPlan(pl: IoPlan, set: {[i32]: boolean}): i32[] {
+function ioInPlan(pl: IoPlan, set: Map<i32, boolean>): i32[] {
   const out: i32[] = []
   for d in set.keys() {
     const at = pl.at[d] ?? -1
@@ -7710,7 +7722,7 @@ function checkProgramEndGetters() {
 // source, which takes no type from the destination around it. A list of a `let x = null` hole
 // is refused only if no write filled the hole by the end of checking.
 function flushNullOnlyLits() {
-  const done: {[i32]: boolean} = Map()
+  const done: Map<i32, boolean> = Map()
   for ix in nolLits {
     const et = nodeArrayElemTyIx(ix)
     const hole = nhOpen(et)
@@ -7741,7 +7753,7 @@ function flushNullOnlyLits() {
 // Refuses every spread literal mixing a `u8` source with another element that no typed
 // destination received: `u8` is an element type only, so the join names no list.
 function flushU8MixLits() {
-  const done: {[i32]: boolean} = Map()
+  const done: Map<i32, boolean> = Map()
   for ix in u8MixLits {
     if !(nolTaken[ix] ?? false) && !(done[ix] ?? false) {
       done[ix] = true
