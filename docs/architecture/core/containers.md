@@ -112,8 +112,9 @@ never made again (`keepsFunctions`): its type names each function put in it, and
 
 `Made.ty` joins the literals of a list to one type, so `["a", "b"]` is a `string[]`. `Made.exact` keeps them
 apart, up to 32 in one place, for a place that takes only some, and `exactly` adds what was put in since
-(`Walk.within`). A part whose literal is not known makes the whole not known. `exact` is asked
-only where `ty` is refused, since a list that no place gives a type is of the joined one.
+(`Walk.within`). A part whose literal is not known makes the whole not known, and a container that is still
+empty holds `never`. `exact` is asked only where `ty` is refused, since a list that no place gives a type is
+of the joined one.
 
 A `const` of one text is that text (`Binding.text`), as one of a number is that number (`Binding.tree`). They
 are two fields because a tree is arithmetic, which adapts to a number type, and a text has only its literal
