@@ -336,3 +336,189 @@ it("says nothing of an end that a caller chooses", () => {
     [],
   )
 })
+
+it("finds a union that names one record type twice", () => {
+  const lines = [
+    "type A = { x: i32 }",
+    "type B = { x: i32 }",
+    "type C = { y: i32 }",
+    "type U = A | B",
+    "type R<T> = { a: T | A, b: B | A }",
+    "function f(a: A | B | null, b: A | C, d: A | A) { print(1) }",
+    "function g<T>(a: T | A) { print(1) }",
+    "g<B>({ x: 1 })",
+    "const xs: (A | C | B)[] = []",
+    "const m = Map<string, A | B>()",
+    "print(xs.length + m.length)",
+  ]
+  // Where the walk stops at a type that it doesn't build, the types are read all the same.
+  const says = compiled(lines.join("\n")).findings.filter(
+    (f) => f.code == "same-type-members",
+  )
+  expect(
+    says.map(
+      (f) => "\{tokLine(nodeStartTok(f.node))} \{f.text.includes("has one member")}",
+    ),
+  ).toEqual(
+    ["4 true", "5 true", "6 true", "9 false", "10 true"],
+  )
+})
+
+it(
+  "finds the end of a block that ends a body, and nothing a caller chooses",
+  () => {
+    expect(
+      found(
+        [
+          "function d(x: i32) {",
+          "  {",
+          "    x",
+          "  }",
+          "}",
+          "d(1)",
+          "function g(x, f) {",
+          "  const h = (y) => { return f(y) }",
+          "  const of = (k) => k(x)",
+          "  const j = (k) => { return of(k) }",
+          "  const l = (y) => { return print(y) }",
+          "  h(x)",
+          "  j(f)",
+          "  l(x)",
+          "  const al = f",
+          "  const m = () => {",
+          "    const n = () => { return al(x) }",
+          "    n()",
+          "  }",
+          "  m()",
+          "}",
+          "g(1, (q) => { print(q) })",
+        ],
+      ).sorted(
+        (a, b) => a < b,
+      ),
+    ).toEqual(
+      ["11 return-void-value", "3 discarded-tail-value"],
+    )
+  },
+)
+
+// The messages of the lines `src`, which are all right.
+function told(src: string[]): string[] {
+  const a = compiled(src.join("\n"))
+  expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+  return a.findings.map(
+    (f) => "\{tokLine(nodeStartTok(f.node))} \{f.code}: \{f.text}",
+  )
+}
+
+it(
+  "finds a test that no value or every value passes, and the arm it rules out",
+  () => {
+    expect(
+      told(
+        [
+          "function f(v: i32, w: string | i32) {",
+          "  if v is string { print(1) }",
+          "  if w is boolean { print(2) } else { print(3) }",
+          "  if v is i32 { print(4) } else { print(5) }",
+          "  if !(v is i32) { print(6) }",
+          "  if v > 2 && v is string { print(7) }",
+          "}",
+          "f(1, 2)",
+          "const z: null = null",
+          "if z != null { print(8) }",
+          "let y: i32 | null = 1",
+          "y = null",
+          "if y != null { print(9) }",
+        ],
+      ),
+    ).toEqual(
+      [
+        "10 dead-test: this branch can never run (`z` is always `null`)",
+        "2 dead-test: `is` check type 'string' can never match a value of type i32, so this test is always false here",
+        "2 dead-test: this branch can never run (its `is` test can never match)",
+        "3 dead-test: `is` check type 'boolean' is not a variant of string | i32, so this test is always false here",
+        "3 dead-test: this branch can never run (its `is` test can never match)",
+        "4 dead-test: this `else` can never run (`v` is always `i32`)",
+        "5 dead-test: this branch can never run (`v` is always `i32`)",
+        "6 dead-test: `is` check type 'string' can never match a value of type i32, so this test is always false here",
+        "6 dead-test: this branch can never run (its `is` test can never match)",
+      ],
+    )
+  },
+)
+
+it("finds an arm of a match that takes nothing", () => {
+  expect(
+    told(
+      [
+        "const K = 1",
+        "function f(x: i32): i32 { return match x { 16 => 1, 0x10 => 2, 1 | 2 => 3, K => 4, -1 => 6, -1 => 7, _ => 5 } }",
+        "function g(x: \"a\" | \"b\"): i32 { return match x { \"a\" => 1, \"b\" => 2, \"a\" => 3, _ => 4 } }",
+        "function h(x: \"a\" | \"b\" | null): i32 {",
+        "  if x == null { return 0 }",
+        "  return match x { \"a\" => 1, null => 5, _ => 2 }",
+        "}",
+        "print(f(1) + g(\"a\") + h(\"b\"))",
+      ],
+    ),
+  ).toEqual(
+    [
+      "2 dead-test: redundant match arm: `0x10` is already covered, so this arm never runs",
+      "2 dead-test: redundant match arm: `K` (1) is already covered, so this arm never runs",
+      "2 dead-test: redundant match arm: `-1` is already covered, so this arm never runs",
+      "3 dead-test: redundant match arm: \"a\" is already covered, so this arm never runs",
+      "3 dead-test: this `_` arm can never run (every member of `\"a\" | \"b\"` is already matched)",
+      "6 dead-test: match pattern `null` can never match a value of type \"a\" | \"b\" here, so this arm never runs",
+    ],
+  )
+})
+
+it(
+  "finds a comparison that a test before it settled, and a test that two types pass",
+  () => {
+    expect(
+      told(
+        [
+          "type K = \"a\" | \"b\" | \"c\"",
+          "type A = { v: i32 }",
+          "type B = { v: i32 }",
+          "function f(k: K) {",
+          "  if k == \"a\" { return }",
+          "  print(k != \"a\")",
+          "}",
+          "f(\"b\")",
+          "function g(x: A | B | string) { print(x is A) }",
+          "g({ v: 1 })",
+        ],
+      ).filter(
+        (t) => !t.includes("same-type"),
+      ),
+    ).toEqual(
+      [
+        "6 dead-test: cannot compare \"b\" | \"c\" with \"a\" — not a member of the union here, so this comparison is always true",
+        "9 test-cannot-tell: `is A` also matches `B`; this test can't tell them apart",
+      ],
+    )
+  },
+)
+
+it("finds no dead test where a caller chooses the type", () => {
+  expect(
+    told(
+      [
+        "function f<T>(x: T | null, d: i32): i32 {",
+        "  if x == null { return 0 }",
+        "  return match x { string => 20, _ => d }",
+        "}",
+        "function g<V>(v: V[]) { if v is f64[] { print(1) } else { print(2) } }",
+        "function h(x) { if x is string { print(3) } else { print(4) } }",
+        "print(f(1, 3))",
+        "g([1])",
+        "h(1)",
+      ],
+    ),
+  ).toEqual(
+    [],
+  )
+})
