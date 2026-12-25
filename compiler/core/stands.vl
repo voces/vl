@@ -3,7 +3,7 @@
 // that stands at `F` an instance does that (`at`), and `unit.vl` writes the one function per type that
 // branches to them on the number of the function called.
 
-import { mapIndexed, some } from "std:array"
+import { every, mapIndexed, some } from "std:array"
 import { FuncDecl, nodeAt } from "../ast"
 import { ovOf } from "../ir"
 import {
@@ -108,6 +108,52 @@ export function standsAt(w: Walk, known: i32, func: i32): boolean {
   if i == null { return false }
   settle(w.run.solve, i, w.i, w.run.walk)
   return i.faults.length == 0
+}
+
+// The one of function types `to` with the parameters that function `own` is written with, and its result where
+// several have those, or -1. A parameter with no written type picks none.
+export function pickedBy(w: Walk, own: i32, to: i32[]): i32 {
+  const a = functionOf(w, own)
+  const s = if a == null { null } else { a.sig }
+  if s == null || s.params.some((p) => p < 0) { return -1 }
+  const alike = (t: i32, all: i32[]) => {
+    const kids = partsOf(w, t)
+    return kids.length == s.params.length + 1
+      && all.mapIndexed((p, i) => same(w.ts, p, kids[i])).every((x) => x)
+  }
+  const near = to.filter((t) => alike(t, s.params))
+  if near.length == 1 { return near[0] }
+  const exact = if s.result < 0 { [] } else { near.filter((t) => alike(t, s.params.concat([s.result]))) }
+  return if exact.length == 1 { exact[0] } else { -1 }
+}
+
+// Whether function `own`, the value of `node`, has a parameter with no written type and fits several of the function
+// types `to`. A lambda written there is typed by the one it is built at, so only what it writes picks one (T8.3).
+export function fitsSeveral(w: Walk, own: i32, to: i32[], node: i32): boolean {
+  const a = functionOf(w, own)
+  const d = if a == null || a.node < 0 { null } else { nodeAt(a.node) }
+  if a == null
+    || a.sig == null
+    || !(d is FuncDecl)
+    || !a.sig.params.some((p) => p < 0) {
+    return false
+  }
+  const parts = a.sig.params.concat([a.sig.result])
+  const isWritten = lambdaAt(node) >= 0
+  const all = to.filter((t) => {
+    if !isWritten { return standsAt(w, own, t) }
+    const kids = partsOf(w, t)
+    return kids.length == parts.length
+      && parts
+      .mapIndexed((p, i) => p < 0 || same(w.ts, p, kids[i]))
+      .every((x) => x)
+  })
+  return all.length > 1
+}
+
+function partsOf(w: Walk, t: i32): i32[] {
+  const f = funcAt(w.ts, t)
+  return if f == null { [] } else { f.kids }
 }
 
 // What of a function of type `from` can't be built yet as one of written type `func`, or "" where that is not
