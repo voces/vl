@@ -1,0 +1,266 @@
+// Functions inside others, lambdas, and functions as values (`compiler/core/functions.vl`, `closures.vl`,
+// `stands.vl`): what a call of one hands over, at which types each is made, and what is refused.
+
+import { expect, it } from "std:test"
+import { startsWith } from "std:str"
+import { toString } from "std:fmt"
+import { min } from "std:math"
+import { P } from "../../../compiler/ast"
+import { Walked, newRun, walkProgram } from "../../../compiler/core/module"
+import { Import, Instance } from "../../../compiler/core/record"
+import { showType } from "../../../compiler/core/shapes"
+import { Types, newTypes } from "../../../compiler/core/table"
+import { words } from "../../../compiler/core/words"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
+
+type Read = { ts: Types, w: Walked, all: Instance[] }
+
+function walked(src: string): Read {
+  return program([{ key: "m", src, uses: [] }])
+}
+
+// The program of `texts`, each after those it imports.
+function program(texts: Text[]): Read {
+  forgetTexts()
+  const ts = newTypes()
+  const run = newRun(ts, null)
+  const w = walkProgram(run, sourcesOf(texts))
+  expect(P.diags.map((d) => d.msg).slice(0, min(3, P.diags.length)).join("; ")).toEqual(
+    "",
+  )
+  return { ts, w, all: run.all.list }
+}
+
+// The types that each function inside another takes, in the order they were first asked for.
+function inner(src: string): string {
+  const r = walked(src)
+  expect(r.w.faults.map((f) => words(r.ts, f.asked)).join("; ")).toEqual("")
+  return r.all
+    .filter((i) => i.name.includes("/"))
+    .map((i) => i.params.map((p) => showType(r.ts, p)).join(" "))
+    .join(", ")
+}
+
+function wrong(src: string): string {
+  const r = walked(src)
+  return r.w.faults.map((f) => words(r.ts, f.asked)).join("; ")
+}
+
+it("hands a function inside another the variables that it reads", () => {
+  expect(
+    inner(
+      "function f(a, b: string) {\n  function g(x) { return x + a }\n  return g(1)\n}\nprint(f(2.5, \"\"))",
+    ),
+  ).toEqual(
+    "i32 f64",
+  )
+})
+
+it("hands over what the functions that it calls read", () => {
+  expect(
+    inner(
+      "function f(a: i32) {\n  function g(x: f64) { return x + a }\n  const h = () => g(2.5)\n  return h()\n}\nprint(f(1))",
+    ),
+  ).toEqual(
+    "i32, f64 i32",
+  )
+})
+
+it(
+  "makes one instance of functions inside another that call each other",
+  () => {
+    expect(
+      inner(
+        "function f(a: i32) {\n  function g(n: i32): i32 { return if n == 0 { a } else { h(n - 1) } }\n  function h(n: i32): i32 { return if n == 0 { 0 } else { g(n - 1) } }\n  return g(4)\n}\nprint(f(1))",
+      ),
+    ).toEqual(
+      "i32 i32, i32 i32",
+    )
+  },
+)
+
+it("hands over no constant, and nothing that the module declares", () => {
+  expect(
+    inner(
+      "const base = [1]\nfunction f() {\n  const k = 3\n  const g = (x: i32) => x * k + base.length\n  return g(2)\n}\nprint(f())",
+    ),
+  ).toEqual(
+    "i32",
+  )
+})
+
+it(
+  "means the variable where the function is declared, not where it is called",
+  () => {
+    expect(
+      inner(
+        "function f(a: i32) {\n  const g = () => a\n  let r = 0\n  if true {\n    const a = 2.5\n    r = g()\n    print(a)\n  }\n  return r\n}\nprint(f(1))",
+      ),
+    ).toEqual(
+      "i32",
+    )
+  },
+)
+
+it(
+  "refuses a call before a variable that the function reads has its value",
+  () => {
+    expect(
+      wrong(
+        "function f(b: boolean) {\n  let n: i32\n  function g() { return n }\n  if b { n = 1 }\n  return g()\n}\nprint(f(true))",
+      ),
+    ).toEqual(
+      "`n` is used before it is assigned",
+    )
+  },
+)
+
+it("names what it does not build yet", () => {
+  expect(
+    wrong(
+      "function f() {\n  let n = 0\n  function up() { n += 1 }\n  up()\n  return n\n}\nprint(f())",
+    ),
+  ).toEqual(
+    "not built yet: a variable that a function inside another changes",
+  )
+  expect(
+    wrong("function f() {\n  const g = (x: i32) => x\n  return 1\n}\nprint(f())"),
+  ).toEqual(
+    "not built yet: a function inside another that nothing calls",
+  )
+})
+
+it("takes neither names nor defaults in a call of a function value", () => {
+  expect(
+    wrong(
+      "function f(a: i32, b: i32) { return a - b }\nfunction h(g) { return g(b: 1, a: 2) }\nprint(h(f))",
+    ),
+  ).toEqual(
+    "a call of a function value takes no argument by name",
+  )
+  expect(
+    wrong(
+      "function f(a: i32, b: i32 = 2) { return a - b }\nfunction h(g) { return g(1) }\nprint(h(f))",
+    ),
+  ).toEqual(
+    "wrong number of arguments: expected 2, got 1",
+  )
+})
+
+it("refuses a function as a key that only a write says", () => {
+  expect(wrong("const m = Map()\nm[{ f: (x: i32) => x }] = 1\nprint(m.length)")).toEqual(
+    "A {f: function}-keyed Map is refused — a `Map`/`Set` key must be a value type `==` compares",
+  )
+})
+
+// The functions that are made for a written function type, in the order they were first asked for.
+function atTypes(src: string): string {
+  const r = walked(src)
+  expect(r.w.faults.map((f) => words(r.ts, f.asked)).join("; ")).toEqual("")
+  return r.all
+    .filter((i) => i.stands != null)
+    .map(
+      (i) => i.params.slice(0, i.params.length - 1).map((p) => showType(r.ts, p)).join(" ")
+        + " to "
+        + showType(r.ts, i.result),
+    )
+    .join(", ")
+}
+
+const F = "type F = (x: f64) => f64\n"
+
+it("makes a function at the written type that it is handed to", () => {
+  expect(
+    atTypes(
+      F
+        + "function half(x) { return x / 2 }\nfunction ap(f: F) { return f(7) }\nprint(ap(half))",
+    ),
+  ).toEqual(
+    "f64 to f64",
+  )
+})
+
+it("gives a number of a function at the type that is written", () => {
+  expect(
+    atTypes(
+      "function ap(f: (x: i32) => f64) { return f(7) }\nprint(ap((x) => x + 1))",
+    ),
+  ).toEqual(
+    "i32 to f64",
+  )
+})
+
+it("refuses a function whose result its written type does not take", () => {
+  expect(wrong("const f: (x: i32) => string = (x) => x + 1\nprint(f(1))")).toEqual(
+    "expected (i32) => string, got function",
+  )
+})
+
+it("takes a value back only where the written type gives one", () => {
+  expect(
+    wrong("function f(g: () => void) { g() }\nf(() => { return 1 })").length > 0,
+  ).toEqual(
+    true,
+  )
+  expect(wrong("function f(g: () => void) { g() }\nf(() => 1)")).toEqual("")
+})
+
+it("counts the arguments of a call through a written type", () => {
+  expect(wrong(F + "function ap(f: F) { return f(1, 2) }\nprint(ap((x) => x))")).toEqual(
+    "wrong number of arguments: expected 1, got 2",
+  )
+})
+
+it("binds a type parameter from what a function gives", () => {
+  const r = walked(
+    "function ap<A, B>(f: (A) => B, x: A): B { return f(x) }\nprint(ap((x) => x + 0.5, 1))",
+  )
+  expect(r.w.faults.map((f) => words(r.ts, f.asked)).join("; ")).toEqual("")
+  const made = r.all.filter((i) => i.name == "ap")
+  expect(made.map((i) => showType(r.ts, i.result)).join(" ")).toEqual("f64")
+})
+
+it(
+  "calls a field that holds a function before a function that takes the record",
+  () => {
+    expect(wrong("const r = { f: (x: i32) => x + 1 }\nprint(r.f(1))")).toEqual(
+      "",
+    )
+    expect(wrong("const r = { f: (x: i32) => x + 1 }\nprint(r.f())")).toEqual(
+      "wrong number of arguments: expected 1, got 0",
+    )
+  },
+)
+
+it("says nothing more of a name that is declared twice", () => {
+  expect(
+    wrong("function v() { return 1 }\nconst v = (n: i32) => n\nprint(v(8))").includes(
+      ";",
+    ),
+  ).toEqual(
+    false,
+  )
+})
+
+it("keeps apart the variables of one name that nested functions reach", () => {
+  expect(
+    inner(
+      "function f(g: string) {\n  function k() { print(g) }\n  function i(g: i32) {\n    function m() { k() }\n    m()\n    print(g)\n  }\n  i(1)\n}\nf(\"a\")",
+    ),
+  ).toEqual(
+    "i32 string, string, string",
+  )
+})
+
+it("refuses a `map` that gives only null", () => {
+  expect(
+    wrong("const ns = [1].map((_y) => null)\nprint(ns.length)").includes("null"),
+  ).toEqual(
+    true,
+  )
+  expect(
+    wrong("const ns = [1].map((_y): i32 | null => null)\nprint(ns.length)"),
+  ).toEqual(
+    "",
+  )
+})

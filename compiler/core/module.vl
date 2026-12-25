@@ -1,6 +1,9 @@
 // The walk of a program: each module's declarations and top level, and each function that a call
 // asked for.
 
+import { fieldOf } from "./joins"
+import { membersOf } from "./shapes"
+import { givesAt, standsAt, stood } from "./stands"
 import { reservedSpellingRefusal } from "../check_intrinsics"
 import { agreed } from "./findings"
 import { AskedFit, Fault, Said, Spot, faultAt } from "./asked"
@@ -35,6 +38,7 @@ import {
   Signature,
   Source,
   again,
+  asideOf,
   forget,
   holdNames,
   instanceOf,
@@ -60,6 +64,7 @@ import { armType, expr } from "./exprs"
 import { judgeGetters } from "./contract"
 import { idleOperators } from "./operators"
 import { isShown } from "./overloads"
+import { callValue } from "./calls"
 import { statement, walkInstance } from "./stmts"
 import { Export, exportsOf } from "./exports"
 import { declareHosts } from "./hosts"
@@ -70,7 +75,7 @@ import { checkShared } from "./overloads"
 import { answerOf, cellBinding, constantCell, takes } from "./tops"
 import { listOf } from "./types"
 import { fieldTree, typeOfDecl } from "./annotations"
-import { Run, newWalk } from "./values"
+import { Run, funcAt, newWalk } from "./values"
 
 // The instances that are the modules' top levels, in the order they run, every fault, and what the
 // program gives its host and takes from it. `asked` are the functions that nothing had to call, at their
@@ -106,9 +111,14 @@ export function newRun(ts: Types, before: Run | null): Run {
     expr,
     meet: armType,
     walk: (_i) => {},
+    call: callValue,
+    stood,
+    gives: givesAt,
+    now: null,
     hears: null,
     before,
     kept: if before == null { newKeptCode() } else { before.kept },
+    funcs: Map(),
     edition: if before == null { 0 } else { ts.editions },
     walked: Map(),
   }
@@ -124,6 +134,7 @@ export function newRun(ts: Types, before: Run | null): Run {
     }
     walkInstance(run, i)
   }
+  ts.knownFits = (known, func) => standsAt(run.now ?? newWalk(run, asideOf(run.modules.values()[0])), known, func)
   return run
 }
 
@@ -307,7 +318,7 @@ function madeBy(
   const calm = m.calm && leftBelow(run, m).length == 0
   const e = if calm || callsBack(run) || !isSound(m, start) { null } else { orderStart(run, m, start, count, exports, null) }
   if e != null { m.faults.push(e) }
-  checkDefaults(run, m, start)
+  checkDeclared(run, m, start)
 }
 
 // Whether nothing is wrong in what `start`, the top level of `m`, and the instances of `m` do.
@@ -317,9 +328,16 @@ function isSound(m: Module, start: Instance): boolean {
 
 // Refuses a default of a function of `m` that is a `const` of another type, known only when the
 // program runs.
-function checkDefaults(run: Run, m: Module, start: Instance) {
+function checkDeclared(run: Run, m: Module, start: Instance) {
   const w = newWalk(run, start)
-  eachFunction(run, m, (sig, _at, _node) => {
+  eachFunction(run, m, (sig, _at, node) => {
+    const f = funcAt(node)
+    const self = if sig.self && sig.holes == null { sig.params[0] } else { -1 }
+    if f != null
+      && self >= 0
+      && membersOf(run.ts, self).every((t) => fieldOf(run.ts, t, f.fnName) >= 0) {
+      m.faults.push(faultAt(node, { q: "hidden", on: self, name: f.fnName }))
+    }
     for d, p in sig.defaults {
       const c = if d < 0 { null } else { constantCell(w, m, d) }
       const cell = if c == null { null } else { c.cell }
@@ -766,19 +784,22 @@ function eachFunction(
   const w = newWalk(run, startOf(m))
   for s in statementsOf(m) {
     const d = nodeAt(s)
-    if !(d is FuncDecl) || m.tops[d.fnName] != s { continue }
-    const sig = answerOf(w, m, d.fnName).sig
-    if sig == null { continue }
+    const name = if d is FuncDecl || d is LetDecl && d.letKw == "const" { declaredName(d) } else { "" }
+    if name == "" || m.tops[name] != s { continue }
+    const a = answerOf(w, m, name)
+    const sig = a.sig
+    const f = if a.means == "function" { funcAt(a.node) } else { null }
+    if sig == null || f == null { continue }
     const at = (g: i32) => {
       const h = if g == UNKNOWN { sig.holes } else { null }
-      const args = if h == null { d.fnTyParams.map((_n) => g) } else { h.types }
-      const own = if args.length == 0 || h != null { sig } else { signatureAt(w, answerOf(w, m, d.fnName), args, s) ?? sig }
+      const args = if h == null { f.fnTyParams.map((_n) => g) } else { h.types }
+      const own = if args.length == 0 || h != null { sig } else { signatureAt(w, a, args, s) ?? sig }
       return instanceOf(
         run.ts,
         run.all,
         m,
-        d.fnName,
-        s,
+        name,
+        a.node,
         own.params.map((t) => if t >= 0 { t } else { g }),
         args,
         own.result,
@@ -786,7 +807,7 @@ function eachFunction(
         false,
       )
     }
-    visit(sig, at, s)
+    visit(sig, at, a.node)
   }
 }
 
@@ -832,10 +853,16 @@ function declareTop(run: Run, m: Module, node: i32) {
     m.shared[name] = [from]
     m.imports.delete(name)
   }
-  if m.imports.has(name)
+  const had = m.tops[name]
+  // A name that means both is neither, and nothing more is said of what reads it.
+  const apart = had != null && !(n is FuncDecl) && nodeAt(had) is FuncDecl
+    || had != null && n is FuncDecl && !(nodeAt(had) is FuncDecl)
+  if apart
+    || m.imports.has(name)
     || m.hosts.has(name) && !m.hostVars.has(node)
     || m.shared.has(name) && !(n is FuncDecl) {
     m.faults.push(faultAt(node, { q: "redeclared", name }))
+    m.twice[name] = true
     return
   }
   if n is FuncDecl && m.tops.has(name) {

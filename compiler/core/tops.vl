@@ -83,6 +83,7 @@ import {
   fault,
   heard,
   isNum,
+  lambdaAt,
   newWalk,
   noValue,
   plain,
@@ -129,6 +130,15 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
     for f in own.faults { m.faults.push(f) }
     return a
   }
+  const lambda = if d is LetDecl && d.letKw == "const" && d.letType < 0 { lambdaAt(d.letInit) } else { -1 }
+  const f = if lambda < 0 { null } else { nodeAt(lambda) }
+  if f is FuncDecl {
+    const own = newWalk(w.run, asideOf(m))
+    const a = kept(m, name, "function", lambda)
+    a.sig = signatureOf(own, lambda, f)
+    for x in own.faults { m.faults.push(x) }
+    return a
+  }
   // A `const` that leads to itself reads a variable, here.
   const a = kept(m, name, "variable", node)
   a.known = if d is LetDecl && d.letKw == "const" && d.letInit >= 0 { knownAt(w, m, d.letInit, d.letType) } else { null }
@@ -147,6 +157,7 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
       [],
       written,
     )
+    cell.name = name
     a.cell = cell
     m.cells.push(cell)
     w.run.cells[node] = cell
@@ -185,6 +196,9 @@ function kept(m: Module, name: string, means: AnswerKind, node: i32): Answer {
     sig: null,
     known: null,
     cell: null,
+    around: [],
+    reach: [],
+    within: null,
   }
   m.answers[name] = a
   return a
@@ -397,6 +411,9 @@ function typeOfValue(w: Walk, node: i32): i32 {
   if n is Ident {
     const b = bindingOf(w, n.identName)
     const v = if b == null { topConst(w, n.identName, node).ty } else { b.ty }
+    if b != null && b.func != null {
+      fault(w, node, { q: "unbuilt", name: "`typeof` of this" })
+    }
     return if v == NEVER { -1 } else { v }
   }
   if n is Member {
@@ -523,7 +540,8 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
   if n.form != "list"
     && n.form != "record"
     && n.form != "map"
-    && n.form != "set" {
+    && n.form != "set"
+    && n.form != "func" {
     return false
   }
   // A key is hashed, and null has no hash here.
@@ -536,15 +554,23 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
   const inner = open.concat([t])
   return n.kids.every((k) => {
     const s = shapeOf(ts, k)
-    return s >= U8 && s <= I16 && n.form == "list"
+    return s == VOID && n.form == "func"
+      || s >= U8 && s <= I16 && n.form == "list"
       || s != VOID && s != NEVER && isBuilt(ts, s, inner)
   })
 }
 
-function returnsIn(node: i32): boolean {
-  if node < 0 { return false }
+function returnsIn(node: i32): boolean { return givenBack(node) >= 0 }
+
+// The first value that a `return` in `node` gives, outside the functions in it, or -1.
+export function givenBack(node: i32): i32 {
+  if node < 0 { return -1 }
   const n = nodeAt(node)
-  if n is RetStmt { return n.retArg >= 0 }
-  if n is FuncDecl { return false }
-  return nodeChildren(node).some((k) => returnsIn(k))
+  if n is RetStmt { return n.retArg }
+  if n is FuncDecl { return -1 }
+  for k in nodeChildren(node) {
+    const at = givenBack(k)
+    if at >= 0 { return at }
+  }
+  return -1
 }

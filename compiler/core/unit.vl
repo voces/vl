@@ -2,6 +2,8 @@
 // its rep, and today's passes and lowering write each function's code.
 
 import { ovDeclPlain } from "../ast"
+import { dispatchFunction } from "./dispatch"
+import { THROUGH } from "./stands"
 import { codeOf, digestOf, forgetOthers, newKeptCode } from "./kept"
 import {
   IrFn,
@@ -32,6 +34,7 @@ import {
   RMemOp,
   RPrint,
   RRawOp,
+  RRel,
   RValEq,
   Rhs,
   SArmSite,
@@ -110,6 +113,7 @@ import {
   repStoreBack,
   repStoreHeap,
   repStoreNote,
+  repStoreOver,
 } from "../ir_rep_store"
 import { unitMap, unitMapType } from "../ir_unit_map"
 import { putSleb, putUleb } from "../wasm_names"
@@ -150,7 +154,15 @@ import { smallRange } from "./lists"
 import { Host, Instance } from "./record"
 import { equalKey } from "./equals"
 import { Run, isNum, numKind } from "./values"
-import { rootOf, shapeOf, structure, typeKey } from "./shapes"
+import {
+  functionObject,
+  rootOf,
+  same,
+  shapeOf,
+  structure,
+  typeKey,
+} from "./shapes"
+import { CLOSURE } from "./closures"
 import {
   BOOL,
   F32,
@@ -221,6 +233,8 @@ type Build = {
   numbers: {[string]: i32},
   // The place of each module variable among the file's globals.
   globals: {[string]: i32},
+  // The place of each function that a call may branch to, by name.
+  slots: {[string]: i32},
   // What reads as a constant that the build says, by the name it is read at, and the variables of the
   // function being written that hold one.
   facts: {[string]: i64},
@@ -254,8 +268,9 @@ type Build = {
 // A map's rep, and those of the lists of its keys and of its values, -1 for a set's.
 type MapLists = { own: i32, keys: i32, vals: i32 }
 
-// Heap type `heap`, still without its entry: a record of `parts`, or a list's array of the one part.
-type Entry = { heap: i32, parts: i32[], isArray: boolean }
+// Heap type `heap`, still without its entry: a record of `parts`, or a list's array of the one part. `over` is the
+// one that it is a kind of, or -1.
+type Entry = { heap: i32, parts: i32[], isArray: boolean, over: i32 }
 
 type Part = { rec: i32, name: string, field: i32, partOp: PartOp }
 
@@ -476,10 +491,30 @@ export function buildProgram(
   const memory = memFactsOf(io)
   const parts = partsOf(ts, layouts, all)
   for key, _p in parts { numbers[key] = numbers.length }
+  const throughs = throughsOf(ts, all)
+  for t in throughs { numbers[t.key] = numbers.length }
+  // The functions that a call may branch to, by name, each numbered by its place.
+  const slots: {[string]: i32} = Map()
+  const slotNames: string[] = []
+  const slot = (name: string) => {
+    if slots.has(name) { return }
+    slots[name] = slotNames.length
+    slotNames.push(name)
+  }
+  for f in all {
+    for name in f.code.numbers { slot(name) }
+    for g in f.code.globals {
+      if isFunctionObject(ts, g) { slot(g.key) }
+    }
+  }
+  for t in throughs {
+    for b in t.to { slot(b.known) }
+  }
   // The host functions' names are the door's own; every other one is an instance's.
   const names = imports.map((f) => f.key)
   for f in all { names.push(f.key) }
   for key, _p in parts { names.push(key) }
+  for t in throughs { names.push(t.key) }
   const helpers = helpersOf(ts, imports, w.exports)
   for h in helpers {
     shown.push(names.length)
@@ -492,7 +527,7 @@ export function buildProgram(
       umImports: imports.length,
       umFuncs: names,
       umGlobals: kept.map((g) => g.key),
-      umSlots: [],
+      umSlots: slotNames,
       umExports: shown,
       umHostGlobals: seen,
       umIntText: intoText,
@@ -512,6 +547,7 @@ export function buildProgram(
     kin: Map(),
     numbers,
     globals,
+    slots,
     facts: factsOf(memory),
     known: Map(),
     names,
@@ -561,6 +597,11 @@ export function buildProgram(
     const why = add(key, null, () => partOf(p, key, x))
     if why != "" { return { why, bytes: [], entries: [], side: null } }
   }
+  for t in throughs {
+    const digest = t.to.map((b) => b.key).join(" ")
+    const why = add(t.key, null, () => throughOf(p, t, digest))
+    if why != "" { return { why, bytes: [], entries: [] } }
+  }
   for f in calleesFirst(run, all) {
     const why = add(f.key, f.code, () => irOf(p, f))
     if why != "" { return { why, bytes: [], entries: [], side: null } }
@@ -584,6 +625,10 @@ export function buildProgram(
   }
   for key, _x in parts {
     const u = made[key]
+    if u != null { units.push(u) }
+  }
+  for t in throughs {
+    const u = made[t.key]
     if u != null { units.push(u) }
   }
   forgetOthers(k, units)
@@ -663,7 +708,10 @@ function writeTypes(p: Build) {
     p.heaps[m.own] = unitTypeName(heap)
   }
   for x in p.later {
-    const entry: u8[] = [0x50, 0, if x.isArray { 0x5e } else { 0x5f }]
+    const entry: u8[] = [0x50]
+    putUleb(entry, if x.over < 0 { 0 } else { 1 })
+    if x.over >= 0 { putUleb(entry, x.over) }
+    entry.push(if x.isArray { 0x5e } else { 0x5f })
     if !x.isArray { putUleb(entry, x.parts.length) }
     for r in x.parts {
       pushAll(entry, if x.isArray { p.wasm[r] ?? [] } else { given(p, r) })
@@ -763,7 +811,7 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
   p.heaps[own] = key
   const elem = minted(p, n.rlsElem)
   p.kids[own] = [elem]
-  p.later.push({ heap: back, parts: [elem], isArray: true })
+  p.later.push({ heap: back, parts: [elem], isArray: true, over: -1 })
   const parts: u8[] = [0x50, 0, 0x5f, 3, 0x64]
   putSleb(parts, back)
   for x in [1, 0x7f, 1, 0x7f, 1] { parts.push(x) }
@@ -781,13 +829,17 @@ function filled(p: Build, r: i32, own: i32, n: RepNode): i32 {
 }
 
 function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
-  const key = typeKey(p.ts, repType(p.layouts, r))
+  const t = repType(p.layouts, r)
+  const key = typeKey(p.ts, t)
+  // What a function captured is in an object that is also every function's.
+  const over = if startsWith(typeAt(p.ts, t).name, CLOSURE) { repStoreHeap(minted(p, storageOf(p.ts, p.layouts, functionObject(p.ts)))) } else { -1 }
   const heap = unitType(key)
   const own = opened(p, r, heap, -1)
   p.heaps[own] = key
+  if over >= 0 { repStoreOver(heap, over) }
   const fields = n.rrFields.map((f) => minted(p, f))
   p.kids[own] = fields
-  p.later.push({ heap, parts: fields, isArray: false })
+  p.later.push({ heap, parts: fields, isArray: false, over })
   const all: RepNode = {
     rrFields: fields,
     rrVariant: false,
@@ -858,7 +910,7 @@ function mintedNullable(p: Build, r: i32, n: RNullable): i32 {
   const heap = unitType(key)
   const box = repReserve()
   repStoreNote(box, heap, -1)
-  p.later.push({ heap, parts: [inner], isArray: false })
+  p.later.push({ heap, parts: [inner], isArray: false, over: -1 })
   const node: RepNode = {
     rrFields: [inner],
     rrVariant: false,
@@ -953,6 +1005,60 @@ function partUsed(r: Rhs): Use | null {
 }
 
 function noPart(): Use | null { return null }
+
+// Whether `g` is the one object of a function that captures nothing.
+function isFunctionObject(ts: Types, g: Global): boolean {
+  const n = typeAt(ts, g.ty)
+  return n.form == "known" && n.name == g.key
+}
+
+// The function that calls through one type, and the functions of the program that stand at it.
+type ThroughCall = {
+  key: string,
+  call: Callee,
+  to: { known: string, key: string }[],
+}
+
+// The types that the code of `all` calls through.
+function throughsOf(ts: Types, all: Instance[]): ThroughCall[] {
+  const out: ThroughCall[] = []
+  for f in all {
+    for c in f.code.calls {
+      if c.host
+        || !c.key.startsWith(THROUGH)
+        || out.some((t) => t.key == c.key) {
+        continue
+      }
+      const func = c.params[c.params.length - 1]
+      const to: { known: string, key: string }[] = []
+      for i in all {
+        const s = i.stands
+        if s != null && same(ts, s.func, func) {
+          to.push({ known: typeAt(ts, s.known).name, key: i.key })
+        }
+      }
+      out.push({ key: c.key, call: c, to })
+    }
+  }
+  return out
+}
+
+function throughOf(p: Build, t: ThroughCall, digest: string): IrFn {
+  p.places = " " + digest
+  return dispatchFunction(
+    t.key,
+    {
+      params: t.call.params.map((q) => repOf(p, q)),
+      result: repOf(p, t.call.result),
+      none: repOf(p, VOID),
+      int: repOf(p, I32),
+      bool: repOf(p, BOOL),
+    },
+    t.to.map(
+      (b) => ({ slot: p.slots[b.known] ?? 0, callee: numberOf(p, b.key) }),
+    ),
+  )
+}
 
 // The functions by which the code of `all` reads and writes parts of several layouts.
 function partsOf(ts: Types, ls: Layouts, all: Instance[]): {[string]: Part} {
@@ -1566,6 +1672,11 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
       ggNn: -1,
     }
   }
+  if r is RRel {
+    const at = p.slots[c.numbers[r.rlVal]]
+    if at == null { p.missing = "the number of a function" }
+    return { rlVal: at ?? 0, rlSlot: true }
+  }
   if r is RValEq { return equalCall(p, f, c, r) }
   const w = irRhsWith(r, { omAt: (o) => opndOf(p, o) })
   // The walk names a layout by a type that has it.
@@ -1674,11 +1785,25 @@ function constantEntry(t: i32, bits: i64): u8[] {
 }
 
 // The entry of a variable that begins as zero, or as no string.
-function globalEntry(p: Build, l: UnitLink, t: i32): u8[] {
+function globalEntry(p: Build, l: UnitLink, g: Global): u8[] {
+  const t = g.ty
   const own: u8[] = []
   putType(p, l, own, t)
   const kind = own[0]
-  if kind == 0x64 || kind == 0x63 {
+  if kind == 0x64 && isFunctionObject(p.ts, g) {
+    // A function that captures nothing is one object, which holds its number.
+    own.push(0)
+    own.push(0x41)
+    let n = p.slots[g.key] ?? 0
+    while n > 63 {
+      own.push((n & 127 | 128) as% u8)
+      n = n >> 7
+    }
+    own.push(n as% u8)
+    own.push(0xfb)
+    own.push(0)
+    putUleb(own, unitLinkType(l, p.heaps[repOf(p, t)] ?? ""))
+  } else if kind == 0x64 || kind == 0x63 {
     own[0] = 0x63
     const heap = own.slice(1, own.length)
     own.push(1)
@@ -1793,7 +1918,7 @@ function ownEntry(p: Build, l: UnitLink, w: Walked, g: Global): u8[] {
     const bits = if k.tree != null { constAt(k.tree, ty).bits } else if o is OImm { o.oiBits } else { 0 }
     return constantEntry(ty, bits)
   }
-  return globalEntry(p, l, g.ty)
+  return globalEntry(p, l, g)
 }
 
 // What a file has beside its code: its imports, its module variables, the first `taken` of them the

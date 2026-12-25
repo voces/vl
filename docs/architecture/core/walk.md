@@ -121,6 +121,9 @@ built. A method call takes the one whose `self` takes the receiver. Next it asks
 methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
 receiver to go by and is refused.
 
+**Functions as values.** Lambdas, functions inside others and function types are on
+[their own page](functions.md).
+
 **Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
 
 **Findings.** Code that does nothing, as a test that is always true, is on [its own page](findings.md).
@@ -273,7 +276,7 @@ does the same for the functions that were generated. `optimized.vl` compiles for
   for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is
   accepted.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
-- No function values, no union but a type with `null`, and no cast that gives `null`. A decimal number
+- No union but a type with `null`, and no cast that gives `null`. A decimal number
   in a string is refused, since std's function for its digits takes a union.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A build is taken from only while the process lives: records have no file format.

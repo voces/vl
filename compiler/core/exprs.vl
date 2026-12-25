@@ -45,6 +45,7 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  callHasTyArgs,
   nodeAt,
   nodeChildren,
   nodeTokOf,
@@ -167,6 +168,8 @@ import {
 } from "./nulls"
 import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
+import { functionValue } from "./closures"
+import { calledLocal, lambdaHere } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { callOf } from "./calls"
 import { callOwn, operatorOf } from "./operators"
@@ -216,7 +219,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     Spread => unbuilt(w, node, "a spread")
     IsExpr | MatchExpr => unbuilt(w, node, "a type test")
     AsExpr => castOf(w, n, node)
-    FuncDecl => unbuilt(w, node, "a function value")
+    FuncDecl => lambda(w, node)
     WhileStmt | Block => unbuilt(w, node, "a block's value")
     ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | ShapeForm | UnionDecl => unbuilt(w, node, "this construct")
   }
@@ -231,18 +234,34 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
   return if isBool(w, v.ty) { operand(w, v, node) } else { imm(BOOL, 0) }
 }
 
+function lambda(w: Walk, node: i32): Value {
+  const a = lambdaHere(w, node)
+  return if a == null { noValue() } else { functionValue(w, a, node) }
+}
+
 // ── names ───────────────────────────────────────────────────────────────────
 
 function readName(w: Walk, n: Ident, node: i32): Value {
   hearNear(w, node)
+  if callHasTyArgs(node) {
+    return unbuilt(w, node, "type arguments of a function that is not called")
+  }
   const b = bindingOf(w, n.identName)
-  if b == null { return asKnown(w, topConst(w, n.identName, node), node) }
+  if b == null {
+    if w.m.twice.has(n.identName) { return goneBy([UNKNOWN]) }
+    const a = answerOf(w, w.m, n.identName)
+    return if a.means == "function" { functionValue(w, a, node) } else { asKnown(w, topConst(w, n.identName, node), node) }
+  }
   names(w, node, b)
   if b.ahead {
     fault(w, node, { q: "unassigned", name: n.identName })
     return noValue()
   }
   if b.tree != null { return constant(b.tree) }
+  if b.func != null {
+    const a = calledLocal(w, b, node)
+    return if a == null { noValue() } else { functionValue(w, a, node) }
+  }
   if w.unset.includes(b.slot) {
     fault(w, node, { q: "unassigned", name: n.identName })
   }
@@ -1149,7 +1168,19 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   knowAll(w, no)
   const b = if rulesOut(no) { noArm(n.ifElse) } else { armOf(w, n.ifElse, want) }
   forget(w, mark)
+  if rulesOut(yes) != rulesOut(no) {
+    return only(w, if rulesOut(yes) { b } else { a }, outer)
+  }
   return choice(w, c, a, b, node, want, outer)
+}
+
+// The value of `a`, the one arm of a choice that can run, whose code goes at the end of `outer`.
+function only(w: Walk, a: Arm, outer: i32[]): Value {
+  w.b.at = outer
+  for s in a.body { w.b.at.push(s) }
+  w.unset = a.unset
+  w.live = w.live && a.live
+  return a.value
 }
 
 // Adds the values that `node` tries, the last one first.
