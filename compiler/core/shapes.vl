@@ -697,9 +697,50 @@ export function namesKey(ts: Types, of: i32): string {
 
 // `t` as another function's instance is asked for with it: a type without names as its shape, and a union
 // of unions as the one that they make.
-export function asGiven(ts: Types, t: i32): i32 {
+export function asGiven(ts: Types, of: i32): i32 {
+  const t = settledName(ts, of)
   if namesKey(ts, t) == "" { return shapeOf(ts, t) }
   return if typeAt(ts, t).form == "union" { unionOf(ts, membersOf(ts, t)) } else { t }
+}
+
+// `t` with each name that holds itself among its arguments, at the same shape, written once: a recursion
+// that wraps its value in `Maybe<T> = T | null` again and again comes back to one type.
+export function settledName(ts: Types, t: i32): i32 {
+  const n = typeAt(ts, t)
+  if n.kids.length == 0 || n.form == "knot" { return t }
+  if n.form == "alias" {
+    const inner = selfAmong(ts, t, n.kids)
+    if inner >= 0 {
+      // Where its text never says an argument, the two differ in more than their names.
+      const says = n.kids.every((k) => isWrittenIn(ts, ts.bodies[t], k, []))
+      return if says { settledName(ts, inner) } else { shapeOf(ts, t) }
+    }
+  }
+  const kids = n.kids.map((k) => settledName(ts, k))
+  if kids.mapIndexed((k, i) => k == n.kids[i]).every((d) => d) { return t }
+  return if ["list", "map", "set", "record"].includes(n.form) { node(ts, n.form, n.name, n.names, n.marks, kids) } else if n.form == "union" { unionOf(ts, kids) } else { shapeOf(ts, t) }
+}
+
+// A type somewhere in `kids` that has the name of `t` and its shape, or -1.
+function selfAmong(ts: Types, t: i32, kids: i32[]): i32 {
+  for k in kids {
+    const n = typeAt(ts, k)
+    if n.form == "alias" && n.name == typeAt(ts, t).name && same(ts, k, t) {
+      return k
+    }
+    const at = if n.form == "knot" { -1 } else { selfAmong(ts, t, n.kids) }
+    if at >= 0 { return at }
+  }
+  return -1
+}
+
+// Whether `part` is in `t`, what a declaration stands for. The names in it stand for their own text.
+function isWrittenIn(ts: Types, t: i32, part: i32, seen: i32[]): boolean {
+  if t == part { return true }
+  if t < 0 || seen.includes(t) { return false }
+  const n = typeAt(ts, t)
+  const under = seen.concat([t])
+  return if n.form == "alias" { isWrittenIn(ts, ts.bodies[t], part, under) } else { n.kids.some((k) => isWrittenIn(ts, k, part, under)) }
 }
 
 function keyInto(ts: Types, s: i32, seen: i32[], out: string[]) {
