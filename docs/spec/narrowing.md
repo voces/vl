@@ -20,14 +20,8 @@ built on one (`o.v`, `a.b.c`), or a list element at a constant index (`xs[0]`). 
 is a literal, a constant expression, or a `const` whose value is known. An element at any other
 index is not a place and does not narrow.
 
-A fact about `xs[0]` ends, through any name of the list, at:
-
-- a write at an index that is not constant, or is negative;
-- a rebinding of `xs`;
-- a call that may remove, move or replace the element, such as `xs.pop()` ([N5.1](#n5-1)).
-
-A write at another constant index and a `push` keep it. A write to `xs[0]` itself follows
-[N4.1](#n4-1).
+A write that may change the tested element ends the fact, through any name of the list. `xs[1] = null`
+cannot change `xs[0]`, so the fact holds. `xs.pop()` may, because the length of a list is not tracked.
 
 ```vl
 type O = { v: i32 | null }
@@ -49,7 +43,6 @@ function f(xs: (i32 | null)[], i: i32): i32 {
 const xs: (i32 | null)[] = [1, 2]
 if xs[0] != null {
   xs[1] = null
-  xs.push(3)
   print(xs[0] + 1) // prints 2
 }
 ```
