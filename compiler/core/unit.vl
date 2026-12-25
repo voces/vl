@@ -205,6 +205,8 @@ import {
   typeAt,
 } from "./table"
 import { Layouts, repAt, repType, storageOf } from "./storage"
+import { fixedLists } from "./fixed_lists"
+import { opndText } from "./reuse"
 
 // The host's print functions. The first four are imported in every file, in this order.
 const HOSTS = [
@@ -264,6 +266,8 @@ type Build = {
   // function being written that hold one.
   facts: Map<string, i64>,
   known: Map<i32, Opnd>,
+  // The numbers of the module variables whose list the whole program only reads.
+  lists: Map<string, Opnd[]>,
   names: string[],
   // What the walk writes and this file does not map, or "".
   missing: string,
@@ -607,6 +611,7 @@ export function buildProgram(
     slots,
     facts: factsOf(memory),
     known: Map(),
+    lists: fixedLists(all, seen.map((i) => kept[i].key)),
     names,
     missing: "",
     nullable: Map(),
@@ -1387,6 +1392,8 @@ function needsOf(
   for g in globals {
     const v = factOf(p, g)
     if v != null { said = said + ";" + g.key + "=" + intText(v as% i32) }
+    const l = p.lists[g.key]
+    if l != null { said = said + ";" + g.key + "=" + l.map(opndText).join(" ") }
   }
   return {
     unDigest: said,
@@ -1452,10 +1459,21 @@ function irOf(p: Build, i: Instance): IrFn {
     }
   }
   const plain = repOf(p, I32)
+  const lists = listsIn(p, c)
+  if lists.length > 0 {
+    for n in c.stmts {
+      const r = if n is SLet { n.lRhs } else { null }
+      const o = if r is RListLen { r.llV } else { null }
+      const vals = if o is OVar { lists[o.ov] } else { null }
+      if n is SLet && vals != null {
+        p.known[n.lDst] = oiOf(plain, vals.length as i64)
+      }
+    }
+  }
   for n in c.stmts {
     irNodeNew(
       f,
-      nodeOf(p, f, c, n),
+      nodeOf(p, f, c, numbersFor(n, lists)),
       -1,
       if n is SLet { f.irVars[n.lDst].vRep } else { plain },
       -1,
@@ -1486,6 +1504,50 @@ function irOf(p: Build, i: Instance): IrFn {
   dropUnread(f, plain)
   noteStretches(f, c)
   return f
+}
+
+// The numbers of each variable of `c` that holds a list of numbers which never changes: what reads one
+// from a module's variable and gives it to another, and the variables that nothing else is put in.
+function listsIn(p: Build, c: Code): Map<i32, Opnd[]> {
+  const out = Map<i32, Opnd[]>()
+  if !c.globals.some((g) => p.lists.has(g.key)) { return out }
+  const read = listsRead(p, c)
+  const puts = Map<i32, i32>()
+  for n in c.stmts {
+    if n is SAssign { puts[n.asDst] = (puts[n.asDst] ?? 0) + 1 }
+  }
+  for n in c.stmts {
+    const o = if n is SAssign { n.asSrc } else { null }
+    const vals = if o is OVar { read[o.ov] } else { null }
+    if !(n is SAssign) || !(o is OVar) || vals == null { continue }
+    out[o.ov] = vals
+    if puts[n.asDst] == 1 && c.vars[n.asDst].role != "param" {
+      out[n.asDst] = vals
+    }
+  }
+  return out
+}
+
+// The numbers of what `c` reads such a list from a module's variable into.
+function listsRead(p: Build, c: Code): Map<i32, Opnd[]> {
+  const out = Map<i32, Opnd[]>()
+  for n in c.stmts {
+    const r = if n is SLet { n.lRhs } else { null }
+    const vals = if r is RGlobalGet { p.lists[c.globals[r.ggSym].key] } else { null }
+    if n is SLet && vals != null { out[n.lDst] = vals }
+  }
+  return out
+}
+
+// `n`, or where it reads one of `lists` from a module's variable, its numbers: a loop over what takes
+// them is written out.
+function numbersFor(n: IrNode, lists: Map<i32, Opnd[]>): IrNode {
+  const r = if n is SLet { n.lRhs } else { null }
+  if !(n is SLet) || !(r is RGlobalGet) { return n }
+  const vals = lists[n.lDst]
+  if vals == null { return n }
+  const all: Rhs = { mlElems: vals, mlRow: -1, mlAt: -1, mlIter: true }
+  return { lDst: n.lDst, lRhs: all }
 }
 
 // The body of `f` with the constants that the build says taken: no read of one, and of an `if` over one

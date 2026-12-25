@@ -57,6 +57,7 @@ import { Solve } from "./solve"
 export { Binding, Local } from "./record"
 import {
   BOOL,
+  COMMON,
   F32,
   F64,
   I32,
@@ -401,6 +402,13 @@ export type Run = {
   funcs: Map<string, Answer>,
   // The types, with their names, of what a function value captured, by the content of its type.
   held: Map<string, i32[]>,
+  // The module whose walk made each function, those modules of which a later one asked how such a function is
+  // made, and whether a walk asked that of one that a taken module doesn't have.
+  makers: Map<string, string>,
+  sought: Map<string, boolean>,
+  lost: boolean,
+  // The taken instances that call a function as one of a written type, by both types.
+  standing: Map<string, Instance>,
   walked: Map<string, boolean>,
 }
 
@@ -947,9 +955,6 @@ export function isApart(b: Binding): boolean {
   return b.cell != "" || b.common >= 0
 }
 
-// How the name of a record begins that holds a variable of common_vars.vl. No type of a program has it.
-export const COMMON = "var "
-
 export function isCommonRecord(ts: Types, t: i32): boolean {
   return t >= 0 && startsWith(ts.nodes[t].name, COMMON)
 }
@@ -1261,14 +1266,20 @@ function deliveredNow(
   return atEnd(w, v, () => heldAs(w, o, v.ty, as_))
 }
 
-// The member of `to` that a value of type `m` goes to: for a function, a function type that it stands at.
+// The member of `to` that a value of type `m` goes to: for a function, the one that delivery picks, which its
+// box is numbered by, or else a function type that it stands at.
 function memberFor(ts: Types, m: i32, to: i32): i32 {
-  if membersOf(ts, to).length < 2 { return to }
+  const all = membersOf(ts, to)
+  if all.length < 2 { return to }
   const isFunction = (t: i32) => ["func", "known"].includes(kindOf(ts, t).form)
-  const at = if isFunction(m) { membersOf(ts, to).find(
+  const picked = deliver(ts, m, to, false)
+  if !isFunction(m) { return picked.at }
+  // A function known beside its written type is delivered as itself, which is no member.
+  return all.find((t) => isFunction(t) && same(ts, t, picked.at))
+    ?? all.find(
     (t) => isFunction(t) && deliver(ts, m, t, false).how != "refused",
-  ) } else { null }
-  return at ?? deliver(ts, m, to, false).at
+  )
+    ?? picked.at
 }
 
 // Has each function that a `from` may be, or holds at any depth, stand at the type that `to` has for it. False after a

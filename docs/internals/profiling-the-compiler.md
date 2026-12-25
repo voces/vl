@@ -19,7 +19,7 @@ vl run scripts/profile-rank.vl -- /tmp/p.json 20   # rank by SELF time
 ## Allocation, GC, fuel, and checker stats
 
 - **Allocation profile**: set `VL_PROFILE_GUEST_ALLOC=1 VL_COMPILE_GC=null` and rank by bytes with `vl run scripts/profile-rank.vl -- <p.json> 30 --alloc` (read INCL). Under `VL_FUEL=1 VL_COMPILE_GC=null`, `vl build` also prints `[alloc] guest: <bytes>`.
-- **Compile GC**: default is copying from a 256 MiB first heap (`VL_COMPILE_GC=copying|null`, `VL_COMPILE_GC_HEAP=<size>`, `VL_GC_STATS=1` prints collection count, peak live, and live at compile end). Self-compile scripts pin copying from a 2 GiB first heap (`scripts/self-compile-gc.sh`). Past 2.5 GiB resident the collector runs sooner and gives pages back (`COMPILE_HEAP_BUDGET` in vl-host), in compiles only.
+- **Compile GC**: default is copying from a 256 MiB first heap (`VL_COMPILE_GC=copying|null`, `VL_COMPILE_GC_HEAP=<size>`, `VL_GC_STATS=1` prints collection count, peak live, and live at compile end). Self-compile scripts pin copying from a 2 GiB first heap (`scripts/self-compile-gc.sh`). Past 2.5 GiB resident the collector runs sooner and gives pages back (`VL_COMPILE_GC_BUDGET=<size>`), in compiles only.
 - **Fuel per phase**: `VL_FUEL=1 VL_PROFILE_GUEST_FUEL=1` weights samples by guest fuel; summarize with `vl run scripts/perf/profile-phases.vl -- <p.json> --fuel <n> --weighted`. `scripts/self-compile-time.sh --phases` prints this split. Under `VL_FUEL`, compile pools are off so totals are deterministic; grade multi-file fuel at `VL_JOBS=1` with caches off.
 - **Checker cost**: `VL_CHECK_COST=1` prints pass counts, restart causes, and type-arena size vs distinct/solved rows (`compiler/check_stats.vl`).
 
