@@ -3,12 +3,14 @@
 
 import type { Token } from "./tokens.ts";
 
-// Whether scanning goes on after `toks` as it began before them: no string or hole of a template is
-// still open.
-const isClosed = (toks: readonly Token[], lexeme: (t: Token) => string): boolean => {
-  let holes = 0;
+// Whether scanning goes on after `toks`, those of `text` from `from` until `to`, as it began before them: no
+// string or hole of a template is still open.
+const isClosed = (text: string, from: number, to: number, toks: readonly Token[]): boolean => {
+  let holes = 0, at = from;
   for (const t of toks) {
-    const s = lexeme(t);
+    const s = text.slice(t.from, t.to);
+    if (text.slice(at, t.from).includes("`") || (s.startsWith("`") && !/^`[^`]*`$/.test(s))) return false;
+    at = t.to;
     if (t.kind === "template") {
       if (s.startsWith("}")) holes--;
       if (holes < 0) return false;
@@ -17,7 +19,17 @@ const isClosed = (toks: readonly Token[], lexeme: (t: Token) => string): boolean
     }
     if (t.kind === "string" && !/^"(.*[^\\])?"$/s.test(s)) return false;
   }
-  return holes === 0;
+  return holes === 0 && !text.slice(at, to).includes("`");
+};
+
+// Whether a backtick stands between the first `count` of `toks`.
+const isLoose = (text: string, toks: readonly Token[], count: number): boolean => {
+  let at = 0;
+  for (let k = 0; k < count; k++) {
+    if (toks[k].from > at && text.slice(at, toks[k].from).includes("`")) return true;
+    at = toks[k].to;
+  }
+  return false;
 };
 
 /**
@@ -61,11 +73,13 @@ export const retokenized = (
     if (t.kind === "template") holes += (t.text.endsWith("{") ? 1 : 0) - (t.text.startsWith("}") ? 1 : 0);
   }
   if (holes !== 0) return undefined;
-  if (!isClosed(old, (t) => was.slice(t.from, t.to))) return undefined;
+  if (!isClosed(was, from, to, old)) return undefined;
   const part = now.slice(from, to + moved);
   if (part.includes("/*")) return undefined;
+  // A backtick that opens nothing above, for want of another, would end here.
+  if (part.includes("`") && isLoose(was, toks, i)) return undefined;
   const fresh = scan(part);
-  if (!isClosed(fresh, (t) => part.slice(t.from, t.to))) return undefined;
+  if (!isClosed(part, 0, part.length, fresh)) return undefined;
 
   const shift = (t: Token, by: number, lines: number): Token => ({
     kind: t.kind,

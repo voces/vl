@@ -10,7 +10,6 @@
 
 import {
   ImportDecl,
-  LetDecl,
   P,
   Program,
   arenaEpochNow,
@@ -25,8 +24,8 @@ import {
 } from "./ast"
 import { join } from "std:str"
 import { builtinDetailOf } from "./builtin_table"
-import { cqConstPeel, docForDeclTok } from "./check_query"
-import { Editor, editorOf, saidAt, takeEdit } from "./core/editor"
+import { docForDeclTok } from "./doc_text"
+import { Editor, constantAt, editorOf, saidAt, takeEdit } from "./core/editor"
 import { Offer, exportsOf, membersAt, namesAt, typesOf } from "./core/offers"
 import { Module } from "./core/record"
 import { Built, coreProgram } from "./core_build"
@@ -49,6 +48,8 @@ type Typed = {
   by: i32,
   // Whether it parses. One that doesn't has no names here.
   sound: boolean,
+  // The checked statement in its place, or -1.
+  was: i32,
 }
 
 // The checked program as an editor asks of it: `home` is the module of the file, whose tokens are those
@@ -61,9 +62,6 @@ type Asked = {
   last: i32,
   epoch: i32,
   typed: Typed | null,
-  // Each `const` with no written type, by the token of its name, among the first `scanned` nodes.
-  consts: {[i32]: i32},
-  scanned: i32,
 }
 
 let held: Asked | null = null
@@ -94,18 +92,18 @@ function say(rows: string[][]): i32 {
 function asked(): Asked | null {
   const built = coreProgram()
   if built == null { return null }
-  const had = held
-  if had != null && had.built === built {
-    return if had.epoch == arenaEpochNow() { had } else { null }
-  }
-  held = null
+  if held == null || held.built !== built { held = openedOn(built) }
+  return if held != null && held.epoch == arenaEpochNow() { held } else { null }
+}
+
+function openedOn(built: Built): Asked | null {
   let home: Module | null = null
   for _key, m in built.run.modules { home = m }
   if home == null { return null }
   const last = tokStreamLen()
   let first = last
   while first > 0 && srcmapModOfTok(first - 1) == 0 { first -= 1 }
-  const made: Asked = {
+  return {
     built,
     q: editorOf(built.run, built.walked),
     home,
@@ -113,11 +111,7 @@ function asked(): Asked | null {
     last,
     epoch: arenaEpochNow(),
     typed: null,
-    consts: Map(),
-    scanned: 0,
   }
-  held = made
-  return made
 }
 
 // The name at `line` and `col` of the staged text, or -1.
@@ -128,6 +122,7 @@ function nameAt(a: Asked, line: i32, col: i32): i32 {
   let at = line
   if t != null && line >= t.first {
     if line < t.until + t.by {
+      if !t.sound { return -1 }
       lo = t.from
       end = tokStreamLen()
     } else {
@@ -151,6 +146,37 @@ function nameAt(a: Asked, line: i32, col: i32): i32 {
   return -1
 }
 
+// The token that the staged text has for `tok` of the statement in whose place another is typed: one with
+// nothing but the same tokens on one side of it, or the name of what it declares. -1 where it's gone, and
+// `tok` itself for any other token.
+function stagedTok(a: Asked, tok: i32): i32 {
+  const t = a.typed
+  if t == null || t.was < 0 { return tok }
+  const from = nodeStartTok(t.was)
+  const last = nodeLastTok(t.was)
+  if tok < from || tok > last { return tok }
+  let end = tokStreamLen()
+  while end > t.from && tokKind(end - 1) == "EOF" { end -= 1 }
+  let k = 0
+  while from + k <= tok && t.from + k < end && isSameTok(from + k, t.from + k) {
+    k += 1
+  }
+  if from + k > tok { return t.from + tok - from }
+  k = 0
+  while last - k >= tok
+    && end - 1 - k >= t.from
+    && isSameTok(last - k, end - 1 - k) {
+    k += 1
+  }
+  if last - k < tok { return end - 1 - (last - tok) }
+  const root = if a.q.edit == null { -1 } else { a.q.edit.now }
+  return if root >= 0 && tok == declNameTokOf(t.was) { declNameTokOf(root) } else { -1 }
+}
+
+function isSameTok(a: i32, b: i32): boolean {
+  return tokKind(a) == tokKind(b) && tokText(a) == tokText(b)
+}
+
 // The line of token `tok` in the text of its module, the staged one for the file's own.
 function lineOf(a: Asked, tok: i32): i32 {
   const t = a.typed
@@ -160,7 +186,7 @@ function lineOf(a: Asked, tok: i32): i32 {
 }
 
 // What stands at a name: its type, the comment of its declaration, then for a constant of a plain number
-// "decl" or "use" and its fields (`cqConstPeel`). Nothing where no answer is known.
+// "decl" or "use" and its fields (`toldOf`). Nothing where no answer is known.
 export function coreHoverAt(line: i32, col: i32): i32 {
   const a = asked()
   const tok = if a == null { -1 } else { nameAt(a, line, col) }
@@ -171,7 +197,7 @@ export function coreHoverAt(line: i32, col: i32): i32 {
     const own = if named { builtinDetailOf(tokText(tok)) } else { "" }
     return if own == "" { say([]) } else { say([[own]]) }
   }
-  const exact = constantOf(a, s.at)
+  const exact = constantAt(a.q, s.at)
   const role = if exact == "" { "" } else if s.at == tok { "decl" } else { "use" }
   // A number is of the type that its place asks for, which nothing said here.
   const ty = if role == "use" { "" } else { s.ty }
@@ -183,8 +209,8 @@ export function coreDefAt(line: i32, col: i32): i32 {
   const a = asked()
   const tok = if a == null { -1 } else { nameAt(a, line, col) }
   const s = if a == null || tok < 0 { null } else { saidAt(a.q, tok) }
-  if a == null || s == null || s.at < 0 { return say([]) }
-  return say([place(a, s.at).concat([tokText(s.at)])])
+  const at = if a == null || s == null { -1 } else { stagedTok(a, s.at) }
+  return if a == null || at < 0 { say([]) } else { say([place(a, at).concat([tokText(at)])]) }
 }
 
 function place(a: Asked, tok: i32): string[] {
@@ -209,7 +235,9 @@ export function coreNamesAt(line: i32, col: i32): i32 {
   const tok = if a == null { -1 } else { nameAt(a, line, col) }
   if a == null || tok < 0 { return say([]) }
   return say(
-    namesAt(a.q, tok).map((o) => offered(o).concat([constantOf(a, o.at)])),
+    namesAt(a.q, tok).map(
+      (o) => offered(o).concat([constantAt(a.q, o.at)]),
+    ),
   )
 }
 
@@ -235,19 +263,6 @@ export function coreExportsAt(m: i32): i32 {
 function offered(o: Offer): string[] {
   const mod = if o.at < 0 { -1 } else { srcmapModOfTok(o.at) }
   return [o.name, o.standing, o.ty, i32ToStr(mod), docForDeclTok(o.at)]
-}
-
-// The number that the `const` whose name is token `tok` stands for, as `cqConstPeel` writes it, or "".
-function constantOf(a: Asked, tok: i32): string {
-  while a.scanned < P.nodes.length {
-    const n = nodeAt(a.scanned)
-    if n is LetDecl && n.letKw == "const" && n.letType < 0 {
-      a.consts[declNameTokOf(a.scanned)] = n.letInit
-    }
-    a.scanned += 1
-  }
-  const value = a.consts[tok]
-  return if value == null || value < 0 { "" } else { cqConstPeel(value, false) }
 }
 
 // Takes the staged text for the checked one in the questions that follow: 1 where the two differ in at
@@ -309,7 +324,7 @@ export function coreEdit(): i32 {
   const now = readAt(src.slice(from, to), top)
   a.epoch = arenaEpochNow()
   if now == null {
-    a.typed = { src, from: tokStreamLen(), first: top, until, by, sound: false }
+    a.typed = { src, from: base, first: top, until, by, sound: false, was }
     return -1
   }
   if now.length > 1 || was >= 0 && now.length == 0 { return 0 }
@@ -318,7 +333,7 @@ export function coreEdit(): i32 {
     if nodeAt(now[0]) is ImportDecl { return 0 }
     takeEdit(a.q, a.home, was, now[0])
   }
-  a.typed = { src, from: base, first: top, until, by, sound: true }
+  a.typed = { src, from: base, first: top, until, by, sound: true, was }
   return 1
 }
 

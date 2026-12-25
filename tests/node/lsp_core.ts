@@ -132,3 +132,27 @@ test("lsp-core: a long file is read by what changed in it", { skip }, async () =
     assertEq(await hoverAt(now, pos, ctx), "```vl\nlabel: (n: i32) => string\n```", `with "${text}"`);
   }
 });
+
+test("lsp-core: a definition is where the text has it now, also when lines were typed right above it", { skip }, async () => {
+  const text = `const LIMIT = 192
+function first(xs: i32[]): i32 {
+  return xs[0]
+}
+function second(n: i32): i32 {
+  return fir|st([n]) + LIMIT
+}
+print(second(1))
+`;
+  await checker!.check(text.replace("|", ""), "/w/main.vl", reader);
+  for (const [from, to, line, character] of [
+    ["192\n", "192\n\n", 2, 9],
+    ["192\n", "192\n// a\n// b\n", 3, 9],
+    ["{\n  return xs", "{\n\n  return xs", 1, 9],
+    ["function first(", "export function first(", 1, 16],
+    ["function first(xs: i32[]): i32 {", "function first(xs: i32[]): i32 { return (", 1, 9],
+  ] as const) {
+    const { text: now, pos, ctx } = at(text.replace(from, to));
+    const { start } = (await definitionAt(now, pos, ctx))!.range;
+    assertEq([start.line, start.character], [line, character], JSON.stringify(to));
+  }
+});

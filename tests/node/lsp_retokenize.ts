@@ -13,11 +13,12 @@ function f(x: i32): string {
   const t = "\\{if x > 1 {
     "in \\{x}"
   } else { "no" }}"
-  return s + t // "two"
+  return s + t // "two" \`s\` and \`t\`,
+  // \`x\`
 }
 print(f(3)); print("a\\"b")
 `;
-const PIECES = ["", "a", " ", "\n", "\"", "\\{", "}", "/*", "*/", "//", "{", "(", "x.y", "é", "'c'", "\n\n  if x {\n", "\"\\{x}\"", "1.5"];
+const PIECES = ["", "a", " ", "\n", "\"", "\\{", "}", "/*", "*/", "//", "{", "(", "x.y", "é", "'c'", "\n\n  if x {\n", "\"\\{x}\"", "1.5", "`", "`a`", "\n`"];
 
 // Longer than the text that is always scanned whole.
 const PAD = `//${"x".repeat(10_000)}\n`;
