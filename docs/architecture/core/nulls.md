@@ -68,7 +68,7 @@ matter.
 
 An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
 last steps have two names. The first is the place: "[#" and the key by its value (`keyAt`: what
-`consts.vl:constAt` gives for a number, the decoded text for a string), so every spelling of one
+`consts.vl:constAt` gives for a number at f32, the narrowest type a key may have, the decoded text for a string), so every spelling of one
 key has one name.
 A store at a written key counts under that name alone (`storedAt`), whatever list or map it
 writes, so it ends what is known at that key and leaves every other key. The second name,
