@@ -1,6 +1,8 @@
 // Statements, and the walk of a whole body.
 
 import { hearAgain } from "./hear"
+import { operatorDeclared } from "./operators"
+import { getterDeclared } from "./getters"
 import { eitherMade, madeAt, namedMade } from "./made"
 import { adopted } from "./opens"
 import {
@@ -32,6 +34,7 @@ import {
   UnionDecl,
   WhileStmt,
   exprBodyOf,
+  getDeclPropOf,
   nodeAt,
   nodeTokOf,
 } from "../ast"
@@ -59,7 +62,6 @@ import {
   I32,
   I64,
   NEVER,
-  STR,
   Types,
   UNKNOWN,
   VOID,
@@ -216,7 +218,7 @@ export function statement(w: Walk, node: i32) {
       ifStatement(w, n)
     }
     WhileStmt => {
-      whileLoop(w, n)
+      whileLoop(w, n, node)
     }
     ForRange => {
       rangeLoop(w, n, node)
@@ -236,13 +238,11 @@ export function statement(w: Walk, node: i32) {
     }
     FuncDecl => {
       if isOperator(n.fnName) {
-        const self = if n.fnParams.length > 0 { nodeAt(n.fnParams[0]) } else { null }
-        const ty = if self is Param && self.parType >= 0 { shapeOf(w.ts, typeAt(w, self.parType)) } else { -1 }
-        if !w.top || w.depth > 0 || isNum(ty) || ty == BOOL || ty == STR {
-          fault(w, node, { q: "operator name", name: n.fnName })
-        } else {
-          unbuilt(w, node, "an operator for a type")
-        }
+        operatorDeclared(w, n, node)
+        return
+      }
+      if w.top && w.depth == 0 && getDeclPropOf(n.fnName) != "" {
+        getterDeclared(w, n, node)
         return
       }
       if !w.top || w.depth > 0 { unbuilt(w, node, "a function inside another") }
@@ -561,6 +561,15 @@ function loopOf(label: string, out: i32, next: i32): Loop {
   return { label, out, next, left: [], nexts: 0 }
 }
 
+// The loop at `node`, whose turn `turn` begins at label `next` and leaves by `out`.
+function looped(w: Walk, node: i32, next: i32, turn: i32[], out: i32) {
+  const outer = openBody(w.b)
+  w.b.node = node
+  stmt(w.b, { lpLabel: next, lpBody: turn })
+  const run = closeBody(w.b, outer)
+  stmt(w.b, { bkLabel: out, bkBody: run, bkOut: -1 })
+}
+
 // Control after loop `l`, which it reached where `was`: from its test, with `unset`, where `tested`,
 // and from each `break`.
 function afterLoop(
@@ -581,7 +590,7 @@ function isTrue(node: i32): boolean {
   return n is BoolLit && n.boolVal == 1
 }
 
-function whileLoop(w: Walk, n: WhileStmt) {
+function whileLoop(w: Walk, n: WhileStmt, node: i32) {
   const once = n.whileBlk != 0
   const was = w.live
   const l = loopOf(
@@ -618,10 +627,7 @@ function whileLoop(w: Walk, n: WhileStmt) {
   }
   if w.live { branch(w.b, l.next) }
   const turn = closeBody(w.b, outer)
-  const o2 = openBody(w.b)
-  stmt(w.b, { lpLabel: l.next, lpBody: turn })
-  const run = closeBody(w.b, o2)
-  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
+  looped(w, node, l.next, turn, l.out)
   afterLoop(w, l, was, !forever, unset)
 }
 
@@ -707,10 +713,7 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
     branch(w.b, again)
   }
   const turn = closeBody(w.b, outer)
-  const o2 = openBody(w.b)
-  stmt(w.b, { lpLabel: again, lpBody: turn })
-  const run = closeBody(w.b, o2)
-  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
+  looped(w, node, again, turn, l.out)
   afterLoop(w, l, was, true, unset)
 }
 
@@ -788,10 +791,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
     branch(w.b, again)
   }
   const turn = closeBody(w.b, o)
-  const o3 = openBody(w.b)
-  stmt(w.b, { lpLabel: again, lpBody: turn })
-  const run = closeBody(w.b, o3)
-  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
+  looped(w, node, again, turn, l.out)
   afterLoop(w, l, was, true, unset)
 }
 
@@ -886,10 +886,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   next(at)
   branch(w.b, again)
   const turn = closeBody(w.b, o)
-  const o3 = openBody(w.b)
-  stmt(w.b, { lpLabel: again, lpBody: turn })
-  const run = closeBody(w.b, o3)
-  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
+  looped(w, node, again, turn, l.out)
   afterLoop(w, l, was, true, unset)
 }
 

@@ -16,8 +16,10 @@ import {
   declBoundOf,
   declGpParamsOf,
   fnTpBoundOf,
+  getDeclPropOf,
   i32ToStr,
   nodeAt,
+  opDeclOpOf,
   ovDeclPlain,
 } from "../ast"
 import {
@@ -41,6 +43,9 @@ import { callsBack, leftBelow, orderStart } from "./order"
 import { newSolve, settle, unsettled } from "./solve"
 import { NEVER, Problem, Types, UNKNOWN } from "./table"
 import { armType, expr } from "./exprs"
+import { judgeGetters } from "./contract"
+import { idleOperators } from "./operators"
+import { isShown } from "./overloads"
 import { statement, walkInstance } from "./stmts"
 import { Export, exportsOf } from "./exports"
 import { declareHosts } from "./hosts"
@@ -179,6 +184,8 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
       if early != null { i.home.faults.push(early) }
     }
   }
+  idleOperators(run, modules, inOrder.concat(asked))
+  judgeGetters(run, modules, inOrder.concat(asked))
   return {
     starts: inOrder,
     faults: placeFaults(run, modules, inOrder.concat(asked).concat(alone)),
@@ -338,11 +345,16 @@ function declared(run: Run, s: Source): Module {
     declareTop(run, m, at)
     holdNames(m, at, false)
   }
+  for name, all in m.shared {
+    if name[0] == '.' && all.some((x) => isShown(m, x)) {
+      m.exports[name] = { local: name, key: m.key, name }
+    }
+  }
   // Which functions of one name are public is not known where only some are.
   for name, all in m.shared {
     const own = all.filter((x) => x.key == m.key).length
     const open = s.exports.filter((x) => x.key == m.key && x.name == name)
-    if open.length < own { m.exports.delete(name) }
+    if open.length < own && name[0] != '.' { m.exports.delete(name) }
   }
   for name, d in m.names.decls {
     if m.imports.has(name) { continue }
@@ -356,7 +368,12 @@ function declared(run: Run, s: Source): Module {
       { names: m.names, vars: Map(), problems, reading: m.reading },
     )
     for w in problems {
-      m.faults.push(faultAt(d.declAt, { q: "annotation", name: w.text }))
+      m.faults.push(
+        faultAt(
+          if w.node < 0 { d.declAt } else { w.node },
+          { q: "annotation", name: w.text },
+        ),
+      )
     }
   }
   return m
@@ -622,7 +639,7 @@ function declareTop(run: Run, m: Module, node: i32) {
     }
     return
   }
-  if n is FuncDecl && ovDeclPlain(name) != name {
+  if n is FuncDecl && commonName(name) != name {
     declareOneOf(run, m, node, name)
     return
   }
@@ -646,9 +663,18 @@ function declareTop(run: Run, m: Module, node: i32) {
   m.tops[name] = node
 }
 
+// The name that a call reaches function `name` by: a declaration for one type has the type in its own. A
+// getter's is its field's with a dot in front.
+export function commonName(name: string): string {
+  const op = opDeclOpOf(name)
+  if op != "" { return op }
+  const field = getDeclPropOf(name)
+  return if field == "" { ovDeclPlain(name) } else { "." + field }
+}
+
 // Declares function `node` of `m`, one of several that share the name in front of the "@" of `name`.
 function declareOneOf(run: Run, m: Module, node: i32, name: string) {
-  const plain = ovDeclPlain(name)
+  const plain = commonName(name)
   const from = m.imports[plain]
   const again = m.tops.has(name)
     || m.tops.has(plain)
