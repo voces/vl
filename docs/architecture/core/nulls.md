@@ -41,6 +41,11 @@ is said of a read of it.
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
 the value or null (`orNull`).
 
+What follows `?.` in one chain, its calls, reads and indexes, runs only where the value before it is
+one (T5.2a). `exprs.vl:guardOf` finds the first `?.` of a chain, and `optional` tests its receiver once
+and walks the whole chain again with that receiver's value given (`Walk.ready`), so each link has the
+one walk that it has without a `?.`.
+
 A fact about a field (`o.k.j`), or about a variable that functions share, holds a count too: the
 walk counts each call and each write to a field (`bump`), and remembers the count at the last
 write of each field name and at the last call. Such a fact stands while no call and no write to a
@@ -155,7 +160,8 @@ print, or their refusal.
   writes. A class there for writes into a list or a map that exists already removes the last three.
 - A call in a loop ends what is known of every field and shared variable before the loop, whatever
   its function writes. A call of a function that writes a shared variable ends everything, and so
-  does a call through a value that may be one of several functions.
+  does a call through a value of a written function type: a read after it that needs the fact is
+  refused by name.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.
 - A function with no written result type whose result holds its own result is refused.

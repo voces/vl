@@ -30,6 +30,8 @@ function. A `let` that begins with a generic function which the program names th
 **A list, a map or a field that begins with functions** is an open part of its type (`opens.vl:openFunctions`),
 so it takes each function that is written there later, by any name, also where the functions are inside
 records or lists that go into it. Two such containers that meet have one set. A place of a written type sees the functions there and adds none.
+A new record or list that a call gives has such parts too (`opens.vl:openSets`). Where its uses add a function, the
+call asks for the instance that makes it at that type, so what another call of the function gives keeps its own set.
 
 **A list, a map or a record at a written type** is the same object, and each function in it stands at the type
 that the place has for it, at any depth (`values.vl:functionsInside`). A container of functions counts as one
@@ -74,6 +76,9 @@ whose parameters are part of `F`'s where its own are written (`stands.vl:passesO
 
 **A type parameter from a function.** A call binds one from the types that the function handed over has written, and from
 what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`).
+One that several functions meet at stands for each of them. A variable typed by one that stands for a function
+([T9.10](../../spec/functions.md#t9-10)) takes any function of the same signature, and holds that one
+(`generics.vl:isAnother`).
 
 **A union of function types.** Members that only their function types tell apart have the one
 storage, so a box holds the number of its member (`shapes.vl:placesIn`), and `is` and `match` read it. A
@@ -123,4 +128,7 @@ Each of these is refused by name.
 - A function of which only its type `F` is known, where a type with other parameters is written.
 - A function at a type whose result is a record that holds a function, or a list of small integers written
   out in it.
+- A variable typed by a type parameter that a function stands for, given a function whose signature is
+  another or has a type left out.
+- A function of an importer written into a list or record that this module made.
 - An optional parameter in a function type, and type arguments of a function that is not called.

@@ -81,6 +81,7 @@ import {
   NumLit,
   ObjLit,
   OptMember,
+  P,
   Param,
   Paren,
   Program,
@@ -304,6 +305,12 @@ function valued(w: Walk, node: i32, want: i32): Value {
   for m in w.matched {
     if m.node == node { return readNamed(w, m.b, node) }
   }
+  if n is OptMember || n is Call || n is Index {
+    const guard = guardOf(node)
+    if guard != null && w.ready[guard.omObj] == null {
+      return optional(w, guard, node, want)
+    }
+  }
   return match n {
     NumLit => constant(literalTree(n.numText))
     BoolLit => plain(BOOL, imm(BOOL, n.boolVal))
@@ -318,7 +325,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     NullLit => nullValue()
     Member => part(w, n, node)
     Index => element(w, n, node)
-    OptMember => optional(w, node)
+    OptMember => partOf(w, expr(w, n.omObj, -1), n.omProp, n.omObj, node)
     ObjLit => recordLiteral(w, n, node, want)
     ArrayLit => listLiteral(w, n, node, want, armType)
     Spread => unbuilt(w, node, "a spread")
@@ -1053,57 +1060,83 @@ function asserted(w: Walk, at: i32, node: i32): Value {
   return present(w, held, v.ty)
 }
 
-// `a?.b`, with what plain `.`s read after it: null where `a` is, and nothing after it is read (E6.4).
-function optional(w: Walk, node: i32): Value {
-  // The links, the last one first.
-  const links = []
-  let head = node
-  let first = nodeAt(head)
-  while first is OptMember {
-    links.push(head)
-    if !first.omDot { break }
-    head = first.omObj
-    first = nodeAt(head)
-  }
-  if !(first is OptMember) { return unbuilt(w, node, "this `?.`") }
-  const of = first.omObj
-  const read = (from: Value) => {
-    let v = from
-    for k in 0 until links.length {
-      const at = links[links.length - 1 - k]
-      const n = nodeAt(at)
-      if n is OptMember && v.ty != NEVER { v = partOf(w, v, n.omProp, of, at) }
+// The `?.` that guards `node`, a step of a chain, or null. One in a receiver of its own guards that alone.
+function guardOf(node: i32): OptMember | null {
+  let at = node
+  while at >= 0 && at < P.nodes.length {
+    const n = nodeAt(at)
+    if n is OptMember {
+      if !n.omDot { return n }
+      at = n.omObj
+    } else if n is Call {
+      at = n.callFn
+    } else if n is Index {
+      at = n.idxArr
+    } else {
+      return null
     }
-    return v
   }
+  return null
+}
+
+// The value of chain `node` where its guarded receiver, `of`, is `x`.
+function stepsOf(w: Walk, of: i32, x: Value, node: i32, want: i32): Value {
+  w.ready[of] = x
+  const v = expr(w, node, want)
+  w.ready.delete(of)
+  return v
+}
+
+// The chain that ends at `node`, whose `?.` is `guard`: null where its receiver is, and then no step after it
+// runs (T5.2a). The steps are walked as without the guard, and find the receiver among `ready`.
+function optional(w: Walk, guard: OptMember, node: i32, want: i32): Value {
+  const of = guard.omObj
   w.asks = bare(of)
   const v = expr(w, of, -1)
   const m = v.maybe
   if m != null || !isGone(v.ty) {
-    const n = nodeAt(head)
     findsNull(
       w,
-      head,
+      node,
       m == null && shapeOf(w.ts, v.ty) == NULL,
       "dead-optional-chain",
       v.ty,
       of,
-      if n is OptMember { n.omProp } else { "" },
+      guard.omProp,
     )
   }
   if m == null && shapeOf(w.ts, v.ty) == NULL { return v }
-  if m == null && !mayBeNull(w.ts, v.ty) { return read(v) }
+  if m == null && !mayBeNull(w.ts, v.ty) {
+    return stepsOf(w, guard.omObj, v, node, want)
+  }
   const held = if m == null { lasting(w, operand(w, v, of)) } else { v.op }
   const has = lasting(
     w,
     if m == null { let_(w.b, BOOL, { poOp: "not", poArgs: [isNull(w, held, v.ty)] }) } else { m.has },
   )
   const outer = w.b.at
+  const live = w.live
+  const unset = w.unset
   const a = armWith(
     w,
     node,
-    () => read(if m == null { present(w, held, v.ty) } else { m.take() }),
+    () => stepsOf(
+      w,
+      of,
+      if m == null { present(w, held, v.ty) } else { m.take() },
+      node,
+      want,
+    ),
   )
+  if a.live && a.value.ty == VOID {
+    // As a statement: a step that gives nothing has no value, whether it runs or not.
+    w.b.at = outer
+    w.live = live
+    w.unset = unset
+    stmt(w.b, sIf(has, a.body, [], -1, false))
+    return plain(VOID, ovOf(-1))
+  }
+  w.unset = unset
   const b = armWith(w, node, () => nullValue())
   return choice(w, has, a, b, node, -1, outer)
 }
