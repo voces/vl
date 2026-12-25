@@ -10,6 +10,7 @@ import {
   Callee,
   call,
   closeBody,
+  end,
   giveValue,
   imm,
   let_,
@@ -21,15 +22,16 @@ import {
   uses,
 } from "./code"
 import { functionOf, isTaken } from "./known_funcs"
-import { functionsIn, ownOf } from "./fits"
+import { functionsIn, namesFunc, ownOf } from "./fits"
 import { intoSlot } from "./lists"
 import { Instance, NEW, instanceOf, noteAsk } from "./record"
-import { membersOf, same, structure, typeKey } from "./shapes"
+import { blind, membersOf, same, structure, typeKey } from "./shapes"
 import { settle } from "./solve"
 import { BOOL, NEVER, TypeNode, Types, VOID, typeAt } from "./table"
 import { heldAt } from "./types"
 import { givenBack } from "./tops"
 import {
+  BY_NAME,
   Value,
   Walk,
   argumentsAt,
@@ -57,7 +59,9 @@ export function funcAt(ts: Types, t: i32): TypeNode | null {
 
 // The parameters that a call through `f` takes and what it gives, as slots of their types.
 function slotsOf(ts: Types, f: TypeNode): i32[] {
-  return f.kids.map((k) => if k == VOID { VOID } else { heldAt(ts, k) })
+  return f.kids.map(
+    (k) => if k == VOID || k == NEVER { k } else { heldAt(ts, k) },
+  )
 }
 
 // What `Run.standing` knows the instance by that calls the function of type `known` as one of `func`.
@@ -110,8 +114,15 @@ export function standsAt(w: Walk, known: i32, func: i32): boolean {
   return i.faults.length == 0
 }
 
-// The one of function types `to` with the parameters that function `own` is written with, and its result where
-// several have those, or -1. A parameter with no written type picks none.
+// What the function of type `known` gives when it is called as one of `func`, or -1.
+function resultAt(w: Walk, known: i32, func: i32): i32 {
+  if !standsAt(w, known, func) { return -1 }
+  const i = at(w, known, func)
+  return if i == null || i.code.calls.length == 0 { -1 } else { i.code.calls[0].result }
+}
+
+// The one of function types `to` with the parameters that function `own` is written with, and the result it gives
+// where several have those, or -1. A parameter with no written type picks none.
 export function pickedBy(w: Walk, own: i32, to: i32[]): i32 {
   const a = functionOf(w, own)
   const s = if a == null { null } else { a.sig }
@@ -123,7 +134,9 @@ export function pickedBy(w: Walk, own: i32, to: i32[]): i32 {
   }
   const near = to.filter((t) => alike(t, s.params))
   if near.length == 1 { return near[0] }
-  const exact = if s.result < 0 { [] } else { near.filter((t) => alike(t, s.params.concat([s.result]))) }
+  if near.length == 0 { return -1 }
+  const result = if s.result < 0 { resultAt(w, own, near[0]) } else { s.result }
+  const exact = if result < 0 { [] } else { near.filter((t) => alike(t, s.params.concat([result]))) }
   return if exact.length == 1 { exact[0] } else { -1 }
 }
 
@@ -167,7 +180,8 @@ export function lackedAt(w: Walk, from: i32, func: i32): string {
       if q.q == "unbuilt" { return q.name }
     }
   }
-  return ""
+  // A place that knows the functions in it by name takes no other one yet.
+  return if namesFunc(w.ts, func) && blind(w.ts, from) == blind(w.ts, func) { BY_NAME } else { "" }
 }
 
 // What function value `f` gives when it is called as one of type `func`, or null where it can't be, or where
@@ -321,7 +335,7 @@ export function callThrough(
   const os = argumentsAt(w, nodes, params, slots.slice(0, last), vs, marks)
   if w.faults.length > wrong { return noValue() }
   if !w.live {
-    return if result == VOID { nothing(w, VOID) } else { nothing(w, slots[last]) }
+    return if result == VOID || result == NEVER { nothing(w, result) } else { nothing(w, slots[last]) }
   }
   const c: Callee = {
     key: THROUGH + typeKey(w.ts, func),
@@ -331,9 +345,14 @@ export function callThrough(
     result: slots[last],
   }
   const r = call(w.b, c, os.concat([f.op]))
-  if result == VOID {
+  if result == VOID || result == NEVER {
     stmt(w.b, { efRhs: r })
-    return plain(VOID, ovOf(-1))
+    if result == NEVER {
+      w.live = false
+      stmt(w.b, { tpWhy: 0 })
+      end(w.b)
+    }
+    return plain(result, ovOf(-1))
   }
   return plain(slots[last], let_(w.b, slots[last], r))
 }

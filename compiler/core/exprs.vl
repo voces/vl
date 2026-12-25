@@ -248,6 +248,7 @@ import {
   nullValue,
   partHolds,
   readKnown,
+  ruledOut,
   rulesOut,
   sawTest,
   shownBy,
@@ -258,7 +259,7 @@ import {
 import { bothLists, listLiteral } from "./build_lists"
 import { heldAt, varies } from "./types"
 import { calledTok, functionValue } from "./closures"
-import { areOneEach, isGeneric } from "./known_funcs"
+import { areOneEach, isConcrete } from "./known_funcs"
 import { calledLocal, lambdaHere } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { halfBuilt, isFinished, underWay } from "./building"
@@ -420,9 +421,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
       }
     }
   }
-  const written = functionsIn(w.ts, v.ty)
-  const concrete = if written.length > 0 { !written.some((m) => isGeneric(w, m)) } else { isFunction(w.ts, v.ty) }
-  if b.generic && concrete {
+  if b.generic && isConcrete(w, v.ty) {
     fault(w, node, { q: "generic let", name: b.name })
   }
   const known = knownAs(w.ts, b.ty)
@@ -997,6 +996,9 @@ function shortcut(w: Walk, n: BinExpr): Value {
   const shown = shownBy(w, n.binLeft, and)
   know(w, shown)
   // The right side is not walked where the types rule it out.
+  if rulesOut(shown) {
+    ruledOut(w, shown, () => { condition(w, n.binRight, n.binOp) })
+  }
   assign(
     w.b,
     out,
@@ -1469,7 +1471,6 @@ function equality(
 function armOf(w: Walk, node: i32, want: i32): Arm {
   const arm: Arm = { body: [], value: noValue(), node, live: true, unset: [] }
   const live = w.live
-  w.live = true
   const outer = openBody(w.b)
   scoped(w, () => {
     const n = nodeAt(node)
@@ -1523,6 +1524,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   know(w, yes)
   tested(w, n.ifCond)
   findsArms(w, n)
+  if rulesOut(yes) { ruledOut(w, yes, () => { armOf(w, n.ifThen, want) }) }
   const a = if rulesOut(yes) { noArm(w, n.ifThen) } else { armOf(w, n.ifThen, want) }
   while w.full.length > full { w.full.pop() }
   forget(w, mark)
@@ -1530,6 +1532,9 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   // The other arm's writes did not run on this path.
   knowAll(w, held)
   knowAll(w, no)
+  if rulesOut(no) && n.ifElse >= 0 {
+    ruledOut(w, no, () => { armOf(w, n.ifElse, want) })
+  }
   // With no `else` the value is null (E13.2).
   const b = if rulesOut(no) { noArm(w, node) } else if n.ifElse < 0 { armWith(w, node, () => nullValue()) } else { armOf(w, n.ifElse, want) }
   forget(w, mark)
@@ -1678,8 +1683,9 @@ function armWith(w: Walk, node: i32, give: () => Value): Arm {
   return arm
 }
 
-// What `a` gives where `test` holds, and `b` where it doesn't: nothing where one of them gives nothing.
-// `seeded` says that the first use of the function called says whether its calls give something (T9.15).
+// What `a` gives where `test` holds, and `b` where it doesn't: nothing where one of them gives nothing, and
+// one of several numbers at its own type (T3.6). `seeded` says that the first use of the function called
+// says whether its calls give something (T9.15).
 export function choose(
   w: Walk,
   test: Opnd,
