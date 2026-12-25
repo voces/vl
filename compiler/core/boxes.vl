@@ -54,27 +54,25 @@ export const REF_BOX = "box reference"
 // The entry of the heap type of a box: what it holds, and the box type `over` that it extends, or -1.
 export function boxEntry(holds: BoxKind, over: i32): u8[] {
   const entry: u8[] = []
+  const code = match holds {
+    "none" => 0
+    "ref" => 0x63
+    "i64" => 0x7e
+    "f32" => 0x7d
+    "f64" => 0x7c
+    "i32" => 0x7f
+  }
   if over >= 0 {
     entry.push(0x4f, 1)
     putUleb(entry, over)
-  } else if holds == "ref" {
+  } else if code == 0x63 {
     entry.push(0x50, 0)
   }
-  entry.push(0x5f, if holds == "none" { 0 } else { 1 })
-  if holds == "ref" {
-    entry.push(0x63)
-    putSleb(entry, STRUCT)
-  } else if holds != "none" {
-    entry.push(
-      match holds {
-        "i64" => 0x7e
-        "f32" => 0x7d
-        "f64" => 0x7c
-        "i32" => 0x7f
-      },
-    )
-  }
-  if holds != "none" { entry.push(0) }
+  entry.push(0x5f, if code == 0 { 0 } else { 1 })
+  if code == 0 { return entry }
+  entry.push(code as% u8)
+  if code == 0x63 { putSleb(entry, STRUCT) }
+  entry.push(0)
   return entry
 }
 
@@ -155,16 +153,16 @@ function asRef(heap: i32): i32 {
 }
 
 // What the box of a value stored as `n` holds: "own" for one that is stored as itself.
-type Held = BoxKind | "own" | "vector"
+type InUnion = "i32" | "i64" | "f32" | "f64" | "ref" | "none" | "own" | "vector"
 
 export type BoxKind = "i32" | "i64" | "f32" | "f64" | "ref" | "none"
 
-function heldIn(b: Boxing, r: i32): Held {
-  const n = repAt(b.ls, r)
-  if n is RLayouts { return heldIn(b, n.rlOf[0]) }
+function heldIn(b: Boxing, r: i32): InUnion {
+  const at = layoutsOf(b, r)[0]
+  const n = repAt(b.ls, at)
   if n is RRecord {
     // The object of a function may be on a heap type that extends the one its storage names.
-    return if typeAt(b.ts, structure(b.ts, repType(b.ls, r))).form == "record" { "own" } else { "ref" }
+    return if typeAt(b.ts, structure(b.ts, repType(b.ls, at))).form == "record" { "own" } else { "ref" }
   }
   if !(n is RPrim) { return "ref" }
   return match n.rpK {
@@ -180,7 +178,7 @@ function heldIn(b: Boxing, r: i32): Held {
 
 // The same for the member written at layout `at`. One that only function types tell from another is in a box,
 // since its own heap type is also the other's.
-function heldAt(b: Boxing, at: i32): Held {
+function heldAt(b: Boxing, at: i32): InUnion {
   const h = heldIn(b, b.storage(at))
   return if h == "own" && armName(b.ts, at) != "" { "ref" } else { h }
 }
@@ -193,12 +191,16 @@ function isRef(b: Boxing, r: i32): boolean {
 // The heap type that says that a value is the member written at layout `at`.
 function heapOf(b: Boxing, at: i32): i32 {
   const h = heldAt(b, at)
-  if h == "own" { return refHeapOf(b.rep(b.storage(at))) }
-  if h == "vector" {
-    b.missing("a vector in a value of several types")
-    return STRUCT
+  return match h {
+    "own" => refHeapOf(b.rep(b.storage(at)))
+    "vector" => noVector(b)
+    "i32" | "i64" | "f32" | "f64" | "ref" | "none" => b.box(b.key(at), h)
   }
-  return b.box(b.key(at), h)
+}
+
+function noVector(b: Boxing): i32 {
+  b.missing("a vector in a value of several types")
+  return STRUCT
 }
 
 // `o` as the member written at layout `at` of a value of several types.
@@ -494,7 +496,7 @@ function plainLook(b: Boxing, w: Writer, l: Look, o: Opnd, r: i32): Rhs {
   return anyOf(b, w, ways)
 }
 
-// Whether `x`, a text that is `lit` or one of `others`, is `lit`, where its length or one of its units says so.
+// Whether `x`, a text that is `lit` or one of `others`, is `lit`, where its length, one of its units or the two say so.
 function byOneUnit(
   b: Boxing,
   w: Writer,
@@ -506,22 +508,35 @@ function byOneUnit(
   if others == null || typeAt(b.ts, lit).form != "strLit" { return null }
   const rest = others.map((o) => typeAt(b.ts, o).name)
   const int = b.repOf(I32)
+  const bool = b.repOf(BOOL)
   const is_ = (read: Rhs, n: i32): Rhs => ({ poOp: "eq", poArgs: [w.keep(int, w.let_(int, read)), oiOf(int, n)] })
-  if rest.every((o) => o.length != text.length) {
-    return is_({ llV: x, llAt: -1 }, text.length)
+  const length = (v: Opnd): Rhs => is_({ llV: v, llAt: -1 }, text.length)
+  const unit = (v: Opnd, i: i32): Rhs => is_(
+    {
+      soOp: "charcode",
+      soArgs: [v, oiOf(int, i)],
+      soAt: -1,
+      soHoles: [],
+      soGrow: null,
+    },
+    text.charCodeAt(i),
+  )
+  const same_ = rest.filter((o) => o.length == text.length)
+  if same_.length == 0 { return length(x) }
+  // Every text that `x` may be has these units.
+  let shortest = text.length
+  for o in rest {
+    if o.length < shortest { shortest = o.length }
   }
-  for i in 0 until text.length {
-    if rest.every((o) => o.length > i && o.charCodeAt(i) != text.charCodeAt(i)) {
-      return is_(
-        {
-          soOp: "charcode",
-          soArgs: [x, oiOf(int, i)],
-          soAt: -1,
-          soHoles: [],
-          soGrow: null,
-        },
-        text.charCodeAt(i),
-      )
+  const tells = (i: i32, all: string[]): boolean => all.every((o) => o.charCodeAt(i) != text.charCodeAt(i))
+  for i in 0 until shortest {
+    if tells(i, rest) { return unit(x, i) }
+  }
+  for i in 0 until shortest {
+    if tells(i, same_) {
+      const v = w.keep(b.repOf(STR), x)
+      const long = w.let_(bool, length(v))
+      return { poOp: "and", poArgs: [long, w.let_(bool, unit(v, i))] }
     }
   }
   return null
