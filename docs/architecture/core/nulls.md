@@ -22,7 +22,8 @@ in the arm that the test guards. After an `if`, a variable is known as what both
 and how often it had been written, so the next write ends it, and the write starts another: the
 variable holds what was written. A test counts when it reads the variable (`sawTest`), so a write
 later in the same condition leaves nothing shown. Each arm of an `if` starts from what held before
-it, since the other arm's writes are not on its path. A loop that writes the variable ends the fact before its first turn,
+it, since the other arm's writes are not on its path. What the right side of `??` or the
+links after `?.` come to know ends with them (`exprs.vl:armWith`), since they run only sometimes. A loop that writes the variable ends the fact before its first turn,
 since a later turn comes after the write (`forgetWritten`), and nothing that a turn shows holds after
 the loop. Where a fact leaves no type at all, the arm it guards is not walked (`rulesOut`): an
 instance is walked at the types of its call, and `if r != null` has no arm for a call that hands
@@ -49,6 +50,8 @@ print, or their refusal.
   from another module. A test of a field or an element shows nothing, and no test after a loop's end
   or a `break` does.
 - A function with no written result type whose result holds its own result is refused.
+- `x!` on null stops by a test and a stop that the walk writes, the same with and without `-O`; the
+  stop does not say that it is a null assertion or where.
 - A boolean that may be null is in an object, as a number is, where the storage tables give it a
   third value.
 - A set's elements and a map's keys may not be null, and `==` of two values that may be null takes

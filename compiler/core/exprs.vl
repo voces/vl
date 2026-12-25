@@ -286,7 +286,8 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   assign(w.b, b.slot, o)
   b.writes += 1
   nowHolds(w, b, v.ty)
-  return readOf(w, b, node)
+  const now = knownOf(w, b)
+  return if now < 0 || !used { readOf(w, b, node) } else { readKnown(w, b, now, node) }
 }
 
 // Whether `node` is an assignment written for what it does, which it then does.
@@ -578,7 +579,14 @@ function asserted(w: Walk, at: i32, node: i32): Value {
   if !isGone(v.ty) {
     findsNull(w, node, isSome(w, v), "dead-non-null-assertion", v.ty, at, "!")
   }
-  return if mayBeNull(w.ts, v.ty) { present(w, operand(w, v, at), v.ty) } else { v }
+  if !mayBeNull(w.ts, v.ty) { return v }
+  // The stop is written out, so that a build with `-O` stops the same way.
+  const held = lasting(w, operand(w, v, at))
+  const none = lasting(w, isNull(w, held))
+  const outer = openBody(w.b)
+  stmt(w.b, { tpWhy: 0 })
+  stmt(w.b, sIf(none, closeBody(w.b, outer), [], -1, false))
+  return present(w, held, v.ty)
 }
 
 // `a?.b`, with what plain `.`s read after it: null where `a` is, and nothing after it is read (E6.4).
@@ -1099,12 +1107,15 @@ function foundArm(w: Walk, m: Maybe, at: i32): Arm {
   return { body: f.body, value: f.value, node: at, live: true, unset: w.unset }
 }
 
-// An arm of the one expression that `give` walks.
+// An arm of the one expression that `give` walks. What it comes to know ends with it, since it
+// runs only sometimes.
 function armWith(w: Walk, node: i32, give: () => Value): Arm {
   const live = w.live
   w.live = true
+  const mark = w.known.length
   const outer = openBody(w.b)
   const value = give()
+  forget(w, mark)
   const arm: Arm = {
     body: closeBody(w.b, outer),
     value,
