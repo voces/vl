@@ -215,9 +215,15 @@ through the same bytes (`record.vl:Saved`).
 - **What can't be said is not saved.** A kind of statement, fact or place that the writer doesn't list sets
   `Out.why`, and the module has no file. **A new number in a statement that stands for a type, as in
   `ref.test`, needs an arm of its own in `saved_code.vl`**: it would be written as a number.
-- **What is saved rests on its own module and those below.** An instance that asks a module above, through a
-  function or a type it was handed, can be part of a ring through both, whose answers rest on where it was
-  entered (`reuse.vl:askingUp`). Nor is anything taken that rests on what is still being walked.
+- **No instance that can come back to its module through another is saved**, however many calls are between
+  (`reuse.vl:comingBack`). A module below was handed a function or a type of it, and what such a ring gives
+  can rest on where it was entered. Nor is anything taken that rests on what is still being walked, and
+  what is taken asks its questions in the order that a walk comes to them (`stillSays`).
+- **Whether types grow without end (T9.8) rests on who called whom first** (`generics.vl:grows`), which only a walk of
+  everything finds. So a build in which a function comes to itself at types that hold its own (`noteGrowing`) takes
+  nothing and saves nothing: if it took something before that shows, it starts again (`reuse.vl:tookWrongly`).
+- **What a round that is gone asked is kept apart** (`Module.thrown`). It has to be answered as before, since it gave
+  the variables their types, and the instances made to answer it are forgotten.
 - **What a reader sees of another module's declaration is in the answer's text** (`reuse.vl:textOf`): that it is
   a lambda, or that a getter is public.
 - **A body stays bytes until something reads it** (`Code.rest`, `saved_code.vl:fill`). A check reads the
@@ -326,8 +332,8 @@ that with a build from nothing; `--again` takes all of them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
 - A module with a function inside another, or one that hands a function on as a value, is walked by each build
-  (`saved.vl:isTellable`): only the walk around such a function knows what it reaches. So is one that hands
-  a module below a function or a type that brings it back up. Its code is still kept.
+  (`saved.vl:isTellable`): only the walk around such a function knows what it reaches. So is one that
+  comes back to itself through a module below. Its code is still kept.
 - A check that takes everything still reads and lints every file.
 - `saidAt` knows nothing of the name after `typeof` and of a built-in function such as `print`.
 - In a statement that is being typed, a list that starts empty has the type its own text gives it: uses

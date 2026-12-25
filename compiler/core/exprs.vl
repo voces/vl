@@ -4,7 +4,7 @@ import { layoutPart } from "./flat"
 import { every } from "std:array"
 import { deliver } from "./deliver"
 import { join, settle, split } from "./joins"
-import { eitherMade, isGiven, metMade, numeralIn } from "./made"
+import { eitherMade, isGiven, madeBeside, metMade, numeralIn } from "./made"
 import { Arm, isTest, matchValue } from "./matches"
 import { asPlain, equalSeveral, pair, writtenOf } from "./tests"
 import {
@@ -121,6 +121,7 @@ import {
   membersOf,
   rootOf,
   same,
+  shapeMembers,
   shapeOf,
   unionOf,
 } from "./shapes"
@@ -191,8 +192,8 @@ import {
   writeElement,
 } from "./lists"
 import { mapField, putEntry, readEntry } from "./maps"
+import { Overlap, bothAre, overlap } from "./equals"
 import { getterOf, readGetter } from "./getters"
-import { Overlap, overlap } from "./equals"
 import { tested } from "./nonempty"
 import {
   asKnown,
@@ -430,7 +431,7 @@ function fills(w: Walk, b: Binding, v: Value) {
   const h = holderOf(w, b.node)
   if !canChange(w, h) || h.raised[b.node] != null { return }
   const own = if v.tree == null { v.ty } else { aloneType(v.tree) }
-  raise(w, h, b.node, join(w.ts, [own, NULL]))
+  raise(w, h, b.node, unionOf(w.ts, [own, NULL]))
 }
 
 // Whether `node` is an assignment written for what it does, which it then does.
@@ -1115,6 +1116,10 @@ function equal(
   node: i32,
   n: BinExpr,
 ): Value {
+  const newR = besideNew(w, r, l, n.binRight)
+  if newR != null { return equal(w, op, l, newR, node, n) }
+  const newL = besideNew(w, l, r, n.binLeft)
+  if newL != null { return equal(w, op, newL, r, node, n) }
   const e = equalSeveral(
     w,
     l,
@@ -1153,6 +1158,17 @@ function unlike(w: Walk, a: Value, b: Value, o: Overlap, node: i32): Value {
   return if isNum(shapeOf(w.ts, a.ty)) || n != null && n.kids.every(flat) { plain(BOOL, imm(BOOL, 0)) } else { unbuilt(w, node, "an equality of these types") }
 }
 
+// `v` made at the type of `other` where `v` is written out beside a value that has one, or null.
+function besideNew(w: Walk, v: Value, other: Value, node: i32): Value | null {
+  const m = v.made
+  if m == null || v.read != null { return null }
+  const t = knownAs(w.ts, split(w.ts, other.ty, NULL).no)
+  if t == NEVER || shapeMembers(w.ts, shapeOf(w.ts, t)).length != 1 {
+    return null
+  }
+  return if madeBeside(w.ts, m, v.ty, t) { plain(t, deliverTo(w, v, t, node)) } else { null }
+}
+
 // `l == r` where not both are numbers, nor strings, nor booleans.
 function partsEqual(
   w: Walk,
@@ -1167,8 +1183,8 @@ function partsEqual(
   let y = r
   let o = overlap(w.ts, l.ty, r.ty)
   const isNew = (v: Value) => v.made != null && v.read == null
-  if o.how == "numbers" && (isNew(l) || isNew(r)) {
-    // What is written out there takes the other side's numbers. One with a name keeps its own.
+  if (o.how == "numbers" || o.how == "none") && (isNew(l) || isNew(r)) {
+    // What is written out there is made at the other side's type. One with a name keeps its own.
     const lone = (v: Value) => if isNew(v) { v } else { plain(v.ty, v.op) }
     const t = armType(w, lone(l), lone(r))
     if t != NEVER {
@@ -1192,7 +1208,7 @@ function partsEqual(
   if o.how == "none" {
     return plain(BOOL, imm(BOOL, if op == "==" { 0 } else { 1 }))
   }
-  const same = let_(w.b, BOOL, { veL: x.op, veR: y.op, veAt: -1 })
+  const same = bothAre(w, x, y)
   return plain(
     BOOL,
     if op == "==" { same } else { let_(w.b, BOOL, { poOp: "not", poArgs: [same] }) },
@@ -1668,9 +1684,10 @@ function chosen(
     }
     return constant(pickTree(lasting(w, c), x, y))
   }
-  // A record keeps its own type, and is known at its place's.
+  // A record keeps its own type, and is known at its place's. A number is converted later.
   const goes = (v: Value) => if want >= 0
     && v.tree == null
+    && !isNum(shapeOf(w.ts, split(w.ts, v.ty, NULL).no))
     && varies(w.ts, want)
     && !isGone(v.ty)
     && v.ty != VOID { plain(placed(w, v, want), v.op) } else { v }
