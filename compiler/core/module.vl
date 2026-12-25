@@ -202,6 +202,15 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     called,
     modules.map((m) => m.start ?? startOf(m)).concat(asked),
   )
+  noteNamed(run, called, modules, asked)
+  // A function of a dependency that nothing reaches is not reported (D4.7).
+  for m in modules {
+    if !m.dep { continue }
+    m.faults = m.faults.filter((f) => {
+      const top = if f.at.node < 0 { -1 } else { statementAt(m.root, f.at.node) }
+      return top < 0 || !(nodeAt(top) is FuncDecl) || called.has(top)
+    })
+  }
   const inOrder: Instance[] = []
   for m in modules {
     const i = starts[m.key]
@@ -353,6 +362,14 @@ function checkDeclared(run: Run, m: Module, start: Instance) {
       )
     }
   })
+}
+
+// The top-level statement of module `root` that holds node `at`, or -1. A parse makes the nodes of one
+// after those of the statements above it.
+export function statementAt(root: i32, at: i32): i32 {
+  const p = nodeAt(root)
+  if !(p is Program) { return -1 }
+  return p.progStmts.find((s) => s >= at) ?? -1
 }
 
 // Whether the top level of `m` does more than declare.
@@ -772,6 +789,28 @@ function hasBound(node: i32): boolean {
 // Notes the functions of `from`, and those that they call.
 function noteCalled(run: Run, called: {[i32]: boolean}, from: Instance[]) {
   for i in reachedFrom(run, from) { called[i.decl] = true }
+}
+
+// Adds the functions that reached code names, and those that the last of `modules` passes on. One whose
+// signature is wrong may have no instance.
+function noteNamed(
+  run: Run,
+  called: {[i32]: boolean},
+  modules: Module[],
+  asked: Instance[],
+) {
+  const add = (key: string, name: string) => {
+    const at = run.modules[key]?.tops[name] ?? -1
+    if at >= 0 { called[at] = true }
+  }
+  const starts = modules.map((m) => m.start ?? startOf(m))
+  for i in reachedFrom(run, starts.concat(asked)) {
+    for _key, q in i.asks {
+      if q.about == "name" { add(q.module, q.name) }
+    }
+  }
+  if modules.length == 0 { return }
+  for _shown, x in modules[modules.length - 1].exports { add(x.key, x.name) }
 }
 
 // Calls `visit` with each function that `m` declares: its written types, what asks for it with another
