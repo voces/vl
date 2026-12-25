@@ -77,7 +77,7 @@ import {
 import { deliver } from "./deliver"
 import { Listener, nameTokOf } from "./hear"
 import { nodeLastTok } from "../fmt_util"
-import { Made, eitherExact, inner, leavesOut, madeAt, withElement } from "./made"
+import { Made, eitherExact, eitherMade, inner, leavesOut, madeAt, withElement } from "./made"
 import {
   functionsIn,
   holdsAny,
@@ -1040,9 +1040,12 @@ export function raisedTo(w: Walk, node: i32): i32 | null {
 // makes it so.
 function remade(w: Walk, v: Value, to: i32): boolean {
   const m = v.made
+  if m == null { return false }
+  // What a use in this round gave its open parts, the next round reads.
+  const now = given(w.opens, v.ty)
+  if w.again && now != v.ty && same(w.ts, now, to) { return true }
   // Only a literal where it is written may leave a field out (T4.4).
-  return m != null
-    && !(v.read != null && leavesOut(w.ts, m.ty, split(w.ts, to, NULL).no))
+  return !(v.read != null && leavesOut(w.ts, m.ty, split(w.ts, to, NULL).no))
     && madeAgain(w, m, v.ty, to)
 }
 
@@ -1066,12 +1069,24 @@ export function besideNull(ts: Types, t: i32, beside: i32): i32 {
   return if mayBeNull(ts, beside) && !mayBeNull(ts, t) { unionOf(ts, [t, NULL]) } else { t }
 }
 
+// `eitherMade` of `a` and `b` as they are now.
+export function eitherNow(w: Walk, a: Made | null, b: Made | null): Made | null {
+  if a == null || b == null { return null }
+  return eitherMade(w.ts, exactly(w, a), exactly(w, b))
+}
+
 // `m` with what was put in it since it was made.
 export function exactly(w: Walk, m: Made): Made {
-  const put = if m.at.length == 1 { w.within[m.at[0]] } else { null }
-  if put == null { return m }
-  const first = if put < 0 { null } else if m.exact == null { put } else { eitherExact(w.ts, inner(typeAt(w.ts, m.exact)), put) }
-  const known = first != null && (m.exact != null || m.empty)
+  const puts: i32[] = []
+  for k in m.at {
+    const put = w.within[k]
+    if put != null { puts.push(put) }
+  }
+  if puts.length == 0 { return m }
+  let first: i32 | null = if m.exact == null { puts[0] } else { inner(typeAt(w.ts, m.exact)) }
+  for put in puts { first = if put < 0 { null } else { eitherExact(w.ts, first, put) } }
+  // Of several, each has to say what is in it.
+  const known = first != null && (m.exact != null || m.empty && puts.length == m.at.length)
   return {
     at: m.at,
     ty: m.ty,
@@ -1101,6 +1116,11 @@ function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
   return true
 }
 
+// Whether `t` is the type of a map of functions, which takes each as it is and is not made again.
+export function keepsFunctions(w: Walk, t: i32): boolean {
+  return kindOf(w.ts, t).form == "map" && holdsFunc(w.ts, given(w.opens, t))
+}
+
 // Adds to `all` what has to be made at which type for `m`, a `have` so far, to go to a place of type `to`: false where
 // something in it can't be.
 function findMade(
@@ -1111,17 +1131,13 @@ function findMade(
   all: { at: i32, ty: i32 }[],
 ): boolean {
   const t = madeAt(w.ts, exactly(w, m), have, to)
-  // A map that functions are put in later takes each as it is.
-  if t < 0 || m.empty && kindOf(w.ts, t).form == "map" && holdsFunc(w.ts, t) { return false }
+  if t < 0 || m.empty && keepsFunctions(w, t) { return false }
   for k in m.at {
     // The type that an earlier round gave it stays unless this one takes it too.
     const h = holderOf(w, k)
     const had = h.raised[k]
-    if !canChange(w, h)
-      || had != null
-      && (had == t || deliver(w.ts, had, t, true).how == "refused") {
-      return false
-    }
+    if had == t { continue }
+    if !canChange(w, h) || had != null && deliver(w.ts, had, t, true).how == "refused" { return false }
     all.push({ at: k, ty: t })
   }
   for l in m.lists {
