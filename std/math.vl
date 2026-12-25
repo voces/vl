@@ -1,5 +1,5 @@
-// `std:math` — deterministic trig, length, exp, log, pow, clamp/mix/smoothstep and constants,
-// and the plain names of the numeric intrinsics (`sqrt`, `min`, `clz`, `f64bits`, …).
+// `std:math` — deterministic trig, hyperbolics, length, cube root, exp, log, pow, constants and
+// clamp/mix/smoothstep, and the plain names of the numeric intrinsics (`sqrt`, `min`, `clz`, …).
 //
 //     import { sin, sqrt, PI } from "std:math"
 //
@@ -7,7 +7,7 @@
 // `.wasm` prints the same bits everywhere: each is generic over f64 and f32, within 1 ulp except
 // `clamp`, `mix`, `smoothstep`; NaN results are one quiet NaN. Intrinsics are exact (NaN sign and
 // payload: the engine's) and a number's methods with no import (`x.sqrt()`); the rest are free.
-// Constants take their use's width. No tan, hyperbolic, `log2`, `log10`, `exp2`, `expm1`, `log1p`.
+// Constants take their use's width. No `exp2` (`pow(2.0, x)` is as good) or inverse hyperbolics.
 
 // Exact float operations, one wasm instruction each at f32 or f64 as the operand is: `sqrt`,
 // `floor`, `ceil`, `trunc`, `nearest` (ties to even) and `copysign`. `abs`, `min` and `max` also
@@ -138,12 +138,63 @@ export function hypot<T>(x: T, y: T): T {
   }
 }
 
+// `cbrt` at f64.
+function f64Cbrt(x: f64): f64 {
+  const a = abs(x)
+  if a == 0.0 || a == f64fromBits(0x7FF0000000000000) { return x }
+  if a != a { return f64fromBits(0x7FF8000000000000) }
+  let m = a
+  let back = 1.0
+  if a < 2.2250738585072014e-308 {
+    m = a * 18014398509481984.0
+    back = 3.814697265625e-6
+  }
+  // A third of the exponent, to 4%; then t * (t^3 / m)^(-1/3) by a cubic, to 2^-19.
+  let t = f64fromBits(divU(f64bits(m), 3) + 0x2A9F800000000000)
+  const q = t * t * (t / m)
+  let p: f64 = -0.16880321289460318
+  p = p * q + 0.7298457972292812
+  p = p * q - 1.2866366177368598
+  p = p * q + 1.7255927139441922
+  // At 26 bits t * t is exact, so the last step, which cubes the error, rounds little: a perfect
+  // cube's root comes out exact.
+  t = f64fromBits((f64bits(t * p) + 0x4000000) & 0xFFFFFFFFF8000000)
+  const r = m / (t * t)
+  t = t + t * ((r - t) / (t + t + r))
+  return copysign(t * back, x)
+}
+
+// `cbrt` at f32.
+function f32Cbrt(x: f32): f32 {
+  const a = abs(x as f64)
+  if a == 0.0 || a == f64fromBits(0x7FF0000000000000) { return x }
+  if a != a { return f32fromBits(0x7FC00000) }
+  // Each step cubes the error of a guess good to 4%.
+  let t = f64fromBits(divU(f64bits(a), 3) + 0x2A9F800000000000)
+  let r = t * t * t
+  t = t * ((a + a + r) / (a + r + r))
+  r = t * t * t
+  t = t * ((a + a + r) / (a + r + r))
+  return copysign(t as f32, x)
+}
+
+// Cube root of `x`, at f64 or f32, within 1 ulp of that width and exact for a perfect cube. A
+// negative `x` has a negative root, where `pow(x, 1.0 / 3.0)` is NaN: `cbrt(-8.0)` is `-2.0`.
+// ±0 and ±infinity give themselves; NaN gives NaN.
+export function cbrt<T>(x: T): T {
+  return match T {
+    f64 => f64Cbrt(x)
+    f32 => f32Cbrt(x)
+    _ => refuse "`cbrt` takes f64 or f32; write a float literal (`2.0`) or convert with `as f64`"
+  }
+}
+
 // The last `divParts`/`atanParts`/`arcParts` result, as the unevaluated sum atHi + atLo.
 let atHi: f64 = 0.0
 let atLo: f64 = 0.0
 
 // Writes (n + nl) / (d + dl) to atHi/atLo, the quotient's rounding error recovered by Dekker's
-// method; |n| <= 4|d|, and both far from overflow.
+// method; n, d and the quotient far from overflow.
 function divParts(n: f64, nl: f64, d: f64, dl: f64) {
   const q = n / d
   const cq = 134217729.0 * q
@@ -633,19 +684,23 @@ function reducePio2(x: f64): i64 {
   return f64bits(tq) & 3
 }
 
-// sin(x + y) for |x + y| <= π/4, y a tail below half an ulp of x; minimax in x*x.
-function sinKernelF64(x: f64, y: f64): f64 {
+// x - sin(x + y) for |x + y| <= π/4, y a tail below half an ulp of x; minimax in x*x.
+function sinTail(x: f64, y: f64): f64 {
   const z = x * x
   const w = z * z
   const a = -0.00019841269830153272 + z * 2.7557313655187267e-6
   const b = -2.505073511868829e-8 + z * 1.5894743283863398e-10
   const r = 0.008333333333323673 + z * a + z * w * b
   const v = z * x
-  return x - ((z * (0.5 * y - v * r) - y) - v * -0.16666666666666644)
+  return (z * (0.5 * y - v * r) - y) - v * -0.16666666666666644
 }
 
-// cos(x + y) for |x + y| <= π/4, y a tail below half an ulp of x; minimax in x*x.
-function cosKernelF64(x: f64, y: f64): f64 {
+// sin(x + y), as `sinTail` takes them.
+function sinKernelF64(x: f64, y: f64): f64 { return x - sinTail(x, y) }
+
+// cos(x + y) - (1 - x*x/2), the bracket as it rounds, for |x + y| <= π/4, y a tail below half an
+// ulp of x; minimax in x*x.
+function cosTail(x: f64, y: f64): f64 {
   const z = x * x
   const w = z * z
   const a = -0.0013888888888882846 + z * 2.480158729463356e-5
@@ -654,7 +709,12 @@ function cosKernelF64(x: f64, y: f64): f64 {
     + w * w * (-2.7557315740699307e-7 + z * b)
   const hz = 0.5 * z
   const h = 1.0 - hz
-  return h + (((1.0 - h) - hz) + (z * r - x * y))
+  return ((1.0 - h) - hz) + (z * r - x * y)
+}
+
+// cos(x + y), as `cosTail` takes them.
+function cosKernelF64(x: f64, y: f64): f64 {
+  return (1.0 - 0.5 * (x * x)) + cosTail(x, y)
 }
 
 // `sin` at f64.
@@ -748,6 +808,63 @@ export function cos<T>(x: T): T {
     f64 => f64Cos(x)
     f32 => f32Cos(x)
     _ => refuse "`cos` takes f64 or f32; write a float literal (`2.0`) or convert with `as f64`"
+  }
+}
+
+// tan(x + y) for |x + y| <= π/4, y a tail below half an ulp of x, or -1/tan(x + y) when `odd`:
+// sine over cosine, each kept in two parts.
+function tanKernelF64(x: f64, y: f64, odd: boolean): f64 {
+  const st = sinTail(x, y)
+  const s = x - st
+  const sl = (x - s) - st
+  // `cosTail` leaves out what x * x rounds off, recovered here by Dekker's method.
+  const z = x * x
+  const k = 134217729.0 * x
+  const xh = k - (k - x)
+  const xl = x - xh
+  const ez = ((xh * xh - z) + 2.0 * xh * xl) + xl * xl
+  const h = 1.0 - 0.5 * z
+  const ct = cosTail(x, y)
+  const c = h + ct
+  const cl = ((h - c) + ct) - 0.5 * ez
+  if odd { divParts(-c, -cl, s, sl) } else { divParts(s, sl, c, cl) }
+  return atHi + atLo
+}
+
+// `tan` at f64.
+function f64Tan(x: f64): f64 {
+  const ax = abs(x)
+  if ax < 7.450580596923828e-9 { return x }
+  if ax <= 0.7853981633974483 { return tanKernelF64(x, 0.0, false) }
+  if !(ax <= 1.7976931348623157e308) { return f64fromBits(0x7FF8000000000000) }
+  const q = reducePio2(x)
+  return tanKernelF64(redHi, redLo, (q & 1) == 1)
+}
+
+// `tan` at f32.
+function f32Tan(x: f32): f32 {
+  const ax = abs(x)
+  if ax < 0.000244140625 { return x }
+  if !(ax <= 3.4028234663852886e38) { return f32fromBits(0x7FC00000) }
+  const xd = x as f64
+  if ax <= 0.7853981633974483 {
+    return (sinKernelF32(xd) / cosKernelF32(xd)) as f32
+  }
+  const q = reducePio2(xd)
+  const s = sinKernelF32(redHi)
+  const c = cosKernelF32(redHi)
+  if (q & 1) == 1 { return (-c / s) as f32 }
+  return (s / c) as f32
+}
+
+// Tangent of `x` radians, at f64 or f32, within 1 ulp of that width for every finite `x`, however
+// large. It is finite everywhere, since no float is exactly an odd multiple of π/2. `tan(-0.0)`
+// is `-0.0`; NaN and ±infinity give NaN.
+export function tan<T>(x: T): T {
+  return match T {
+    f64 => f64Tan(x)
+    f32 => f32Tan(x)
+    _ => refuse "`tan` takes f64 or f32; write a float literal (`2.0`) or convert with `as f64`"
   }
 }
 
@@ -874,12 +991,16 @@ const EXP2_LO: f64[] = [
   8.960767791036668e-17,
 ]
 
-// e^(zh + zl) for |zh| <= 746 and |zl| below an ulp of zh, rounded once, subnormals included.
-function expCore(zh: f64, zl: f64): f64 {
+// The last `expParts` result, as the unevaluated sum exHi + exLo, in [0.98, 2).
+let exHi: f64 = 0.0
+let exLo: f64 = 0.0
+
+// Writes e^(zh + zl) / 2^e to exHi/exLo, to ~2^-60 relative, and returns e; |zh| <= 1500 and |zl|
+// below an ulp of zh.
+function expParts(zh: f64, zl: f64): i64 {
   const kf = nearest(zh * 46.16624130844683)
   const r = (zh - kf * 0.021660849392446835) + (zl - kf * 5.145609244655338e-14)
   const k = kf as! i64
-  const e = k >> 5
   const j = (k & 31) as! i32
   const th = EXP2_HI[j]
   let q: f64 = 0.0013888949693641806
@@ -887,7 +1008,16 @@ function expCore(zh: f64, zl: f64): f64 {
   q = q * r + 0.04166666666621707
   q = q * r + 0.1666666666652247
   q = q * r + 0.5
-  const small = EXP2_LO[j] + th * (r + r * r * q)
+  exHi = th
+  exLo = EXP2_LO[j] + th * (r + r * r * q)
+  return k >> 5
+}
+
+// e^(zh + zl) for |zh| <= 746 and |zl| below an ulp of zh, rounded once, subnormals included.
+function expCore(zh: f64, zl: f64): f64 {
+  const e = expParts(zh, zl)
+  const th = exHi
+  const small = exLo
   if e > 1023 { return ((th + small) * 8.98846567431158e307) * 2.0 }
   if e > -1022 { return (th + small) * pow2F64(e) }
   // A subnormal result: add 1 so the one rounding lands on the subnormal grid.
@@ -942,6 +1072,218 @@ export function exp<T>(x: T): T {
     f64 => f64Exp(x)
     f32 => f32Exp(x)
     _ => refuse "`exp` takes f64 or f32; write a float literal (`2.0`) or convert with `as f64`"
+  }
+}
+
+// `expm1` at f64.
+function f64Expm1(x: f64): f64 {
+  const a = abs(x)
+  if a < 0.125 {
+    if a < 5.551115123125783e-17 { return x }
+    let p: f64 = 2.505210838544172e-8
+    p = p * x + 2.755731922398589e-7
+    p = p * x + 2.7557319223985893e-6
+    p = p * x + 2.48015873015873e-5
+    p = p * x + 0.0001984126984126984
+    p = p * x + 0.001388888888888889
+    p = p * x + 0.008333333333333333
+    p = p * x + 0.041666666666666664
+    p = p * x + 0.16666666666666666
+    p = p * x + 0.5
+    return x + x * x * p
+  }
+  if !(x <= 60.0) { return f64Exp(x) }
+  if x < -37.5 { return -1.0 }
+  const s = pow2F64(expParts(x, 0.0))
+  const h = s * exHi
+  const t = h - 1.0
+  const b = t - h
+  return t + (((h - (t - b)) - (1.0 + b)) + s * exLo)
+}
+
+// `expm1` at f32.
+function f32Expm1(x: f32): f32 {
+  const xd = x as f64
+  const a = abs(xd)
+  if a < 0.125 {
+    if a < 2.9802322387695312e-8 { return x }
+    let p: f64 = 0.001388888888888889
+    p = p * xd + 0.008333333333333333
+    p = p * xd + 0.041666666666666664
+    p = p * xd + 0.16666666666666666
+    p = p * xd + 0.5
+    return (xd + xd * xd * p) as f32
+  }
+  if !(xd <= 88.8) { return f32Exp(x) }
+  if xd < -104.0 { return -1.0 }
+  return (expKernelF32(xd) - 1.0) as f32
+}
+
+// e raised to `x`, less 1, at f64 or f32, within 1 ulp of that width: near 0, where `exp(x) - 1.0`
+// loses digits, it keeps them all. It overflows to infinity where `exp` does; `expm1(-0.0)` is
+// `-0.0`, `expm1(-infinity)` is `-1.0`, and NaN gives NaN.
+export function expm1<T>(x: T): T {
+  return match T {
+    f64 => f64Expm1(x)
+    f32 => f32Expm1(x)
+    _ => refuse "`expm1` takes f64 or f32; write a float literal (`2.0`) or convert with `as f64`"
+  }
+}
+
+// Writes e^a / 2 to exHi/exLo and e^-a / 2 to atHi/atLo, for a in [0, 22].
+function halfExps(a: f64) {
+  const s = pow2F64(expParts(a, 0.0) - 1)
+  const h = s * exHi
+  const l = s * exLo
+  exHi = h + l
+  exLo = (h - exHi) + l
+  divParts(0.25, 0.0, exHi, exLo)
+}
+
+// e^a / 2 for a >= 22, or NaN: infinite only where the half itself overflows.
+function halfExpLarge(a: f64): f64 {
+  if a != a { return f64fromBits(0x7FF8000000000000) }
+  if a > 711.0 { return f64fromBits(0x7FF0000000000000) }
+  const e = expParts(a, 0.0)
+  return ((exHi + exLo) * pow2F64(e - 2)) * 2.0
+}
+
+// `sinh` at f64.
+function f64Sinh(x: f64): f64 {
+  const a = abs(x)
+  if a < 0.25 {
+    const z = x * x
+    let p: f64 = 1.6059043836821613e-10
+    p = p * z + 2.505210838544172e-8
+    p = p * z + 2.7557319223985893e-6
+    p = p * z + 0.0001984126984126984
+    p = p * z + 0.008333333333333333
+    p = p * z + 0.16666666666666666
+    return x + x * z * p
+  }
+  if a != a { return f64fromBits(0x7FF8000000000000) }
+  if a >= 22.0 { return copysign(halfExpLarge(a), x) }
+  halfExps(a)
+  offsetParts(exHi, exLo, -1.0)
+  return copysign(atHi, x)
+}
+
+// `sinh` at f32.
+function f32Sinh(x: f32): f32 {
+  const xd = x as f64
+  const a = abs(xd)
+  if a < 0.25 {
+    const z = xd * xd
+    let p: f64 = 0.0001984126984126984
+    p = p * z + 0.008333333333333333
+    p = p * z + 0.16666666666666666
+    return (xd + xd * z * p) as f32
+  }
+  if a != a { return f32fromBits(0x7FC00000) }
+  if a > 104.0 { return copysign(f32fromBits(0x7F800000), x) }
+  const e = expKernelF32(a)
+  return copysign(0.5 * e - 0.5 / e, xd) as f32
+}
+
+// Hyperbolic sine of `x`, `(e^x - e^-x) / 2`, at f64 or f32, within 1 ulp of that width, near 0
+// too. It overflows to ±infinity past ~±710.48 (f64) or ~±89.42 (f32). `sinh(-0.0)` is `-0.0`;
+// NaN gives NaN.
+export function sinh<T>(x: T): T {
+  return match T {
+    f64 => f64Sinh(x)
+    f32 => f32Sinh(x)
+    _ => refuse "`sinh` takes f64 or f32; write a float literal (`2.0`) or convert with `as f64`"
+  }
+}
+
+// `cosh` at f64.
+function f64Cosh(x: f64): f64 {
+  const a = abs(x)
+  if !(a < 22.0) { return halfExpLarge(a) }
+  halfExps(a)
+  offsetParts(exHi, exLo, 1.0)
+  return atHi
+}
+
+// `cosh` at f32.
+function f32Cosh(x: f32): f32 {
+  const a = abs(x as f64)
+  if a != a { return f32fromBits(0x7FC00000) }
+  if a > 104.0 { return f32fromBits(0x7F800000) }
+  const e = expKernelF32(a)
+  return (0.5 * e + 0.5 / e) as f32
+}
+
+// Hyperbolic cosine of `x`, `(e^x + e^-x) / 2`, at f64 or f32, within 1 ulp of that width. It
+// overflows to infinity past ~±710.48 (f64) or ~±89.42 (f32). `cosh(0.0)` is `1.0`; NaN gives NaN.
+export function cosh<T>(x: T): T {
+  return match T {
+    f64 => f64Cosh(x)
+    f32 => f32Cosh(x)
+    _ => refuse "`cosh` takes f64 or f32; write a float literal (`2.0`) or convert with `as f64`"
+  }
+}
+
+// `tanh` at f64.
+function f64Tanh(x: f64): f64 {
+  const a = abs(x)
+  if a < 0.125 {
+    if a < 7.450580596923828e-9 { return x }
+    const z = x * x
+    let p: f64 = -0.0014558343870513183
+    p = p * z + 0.003592128036572481
+    p = p * z - 0.008863235529902197
+    p = p * z + 0.021869488536155203
+    p = p * z - 0.05396825396825397
+    p = p * z + 0.13333333333333333
+    p = p * z - 0.3333333333333333
+    return x + x * z * p
+  }
+  if !(a < 22.0) {
+    if a != a { return f64fromBits(0x7FF8000000000000) }
+    return copysign(1.0, x)
+  }
+  // (w - 1) / (w + 1) for w = e^2a, each kept in two parts.
+  const s = pow2F64(expParts(a + a, 0.0))
+  const h = s * exHi
+  const l = s * exLo
+  const w = h + l
+  const wl = (h - w) + l
+  const n = w - 1.0
+  const d = w + 1.0
+  divParts(n, ((w - n) - 1.0) + wl, d, ((w - d) + 1.0) + wl)
+  return copysign(atHi + atLo, x)
+}
+
+// `tanh` at f32.
+function f32Tanh(x: f32): f32 {
+  const xd = x as f64
+  const a = abs(xd)
+  if a < 0.125 {
+    if a < 0.000244140625 { return x }
+    const z = xd * xd
+    let p: f64 = 0.021869488536155203
+    p = p * z - 0.05396825396825397
+    p = p * z + 0.13333333333333333
+    p = p * z - 0.3333333333333333
+    return (xd + xd * z * p) as f32
+  }
+  if !(a < 10.0) {
+    if a != a { return f32fromBits(0x7FC00000) }
+    return copysign(1.0, x)
+  }
+  const w = expKernelF32(a + a)
+  return copysign((w - 1.0) / (w + 1.0), xd) as f32
+}
+
+// Hyperbolic tangent of `x`, `sinh(x) / cosh(x)`, in `[-1, 1]`, at f64 or f32, within 1 ulp of
+// that width. ±infinity gives ±1, which it already rounds to past ~±19.1 (f64) or ~±9.01 (f32).
+// `tanh(-0.0)` is `-0.0`; NaN gives NaN.
+export function tanh<T>(x: T): T {
+  return match T {
+    f64 => f64Tanh(x)
+    f32 => f32Tanh(x)
+    _ => refuse "`tanh` takes f64 or f32; write a float literal (`2.0`) or convert with `as f64`"
   }
 }
 
@@ -1072,7 +1414,7 @@ export function log<T>(x: T): T {
   }
 }
 
-// ln(x) for an x > 0 that is a finite f32, to ~2^-43 relative: enough for one rounding to f32.
+// ln(x) for a normal f64 x > 0, to ~2^-43 relative: enough for one rounding to f32.
 function logKernelF32(x: f64): f64 {
   const ix = f64bits(x)
   const tmp = ix - 0x3FE6C00000000000
@@ -1085,6 +1427,98 @@ function logKernelF32(x: f64): f64 {
   p = p * r + 0.3333333293362934
   const lc = ((tmp >> 52) as f64) * 0.6931471805599453 + LOGC_HI[i]
   return lc + (r + r * r * (-0.5 + r * p))
+}
+
+// ln(x) * (ch + cl) at f64, with `log`'s edge cases, the product kept in two parts.
+function scaledLogF64(x: f64, ch: f64, cl: f64): f64 {
+  const h = f64Log(x)
+  // Only a finite `h` left its parts in lgHi/lgLo.
+  if !(abs(h) <= 1.7976931348623157e308) { return h }
+  const c = 134217729.0 * h
+  const hh = c - (c - h)
+  const hl = h - hh
+  const k = 134217729.0 * ch
+  const kh = k - (k - ch)
+  const kl = ch - kh
+  const p = h * ch
+  return p
+    + ((((hh * kh - p) + hh * kl + hl * kh) + hl * kl) + (h * cl + lgLo * ch))
+}
+
+// ln(x) * c at f32, with `log`'s edge cases.
+function scaledLogF32(x: f32, c: f64): f32 {
+  if !(x > 0.0) || x == f32fromBits(0x7F800000) { return f32Log(x) }
+  return (logKernelF32(x as f64) * c) as f32
+}
+
+// `log2` at f64.
+function f64Log2(x: f64): f64 {
+  return scaledLogF64(x, 1.4426950408889634, 2.0355273740931033e-17)
+}
+
+// `log2` at f32.
+function f32Log2(x: f32): f32 { return scaledLogF32(x, 1.4426950408889634) }
+
+// Base-2 logarithm of `x`, at f64 or f32, within 1 ulp of that width and exact for a power of 2.
+// Just below one it can round up to the whole number, so `floor(log2(x))` can be 1 too high; for
+// an `i32` `n > 0`, `31 - clz(n)` is the exact floor. `log2(0.0)` is -infinity, and a negative `x`
+// or NaN gives NaN.
+export function log2<T>(x: T): T {
+  return match T {
+    f64 => f64Log2(x)
+    f32 => f32Log2(x)
+    _ => refuse "`log2` takes f64 or f32; write a float literal (`2.0`) or convert with `as f64`"
+  }
+}
+
+// `log10` at f64.
+function f64Log10(x: f64): f64 {
+  return scaledLogF64(x, 0.4342944819032518, 1.098319650216765e-17)
+}
+
+// `log10` at f32.
+function f32Log10(x: f32): f32 { return scaledLogF32(x, 0.4342944819032518) }
+
+// Base-10 logarithm of `x`, at f64 or f32, within 1 ulp of that width and exact for a power of 10
+// the width holds exactly (up to 1e22 at f64, 1e10 at f32). Just below one it can round up to the
+// whole number. `log10(0.0)` is -infinity, and a negative `x` or NaN gives NaN.
+export function log10<T>(x: T): T {
+  return match T {
+    f64 => f64Log10(x)
+    f32 => f32Log10(x)
+    _ => refuse "`log10` takes f64 or f32; write a float literal (`2.0`) or convert with `as f64`"
+  }
+}
+
+// `log1p` at f64.
+function f64Log1p(x: f64): f64 {
+  if abs(x) < 5.551115123125783e-17 { return x }
+  const s = 1.0 + x
+  if !(s > 0.0) || x == f64fromBits(0x7FF0000000000000) { return f64Log(s) }
+  // s + c is 1 + x exactly.
+  const b = s - 1.0
+  const c = (x - b) + (1.0 - (s - b))
+  logParts(s)
+  return lgHi + (lgLo + c / s)
+}
+
+// `log1p` at f32.
+function f32Log1p(x: f32): f32 {
+  const xd = x as f64
+  if abs(xd) < 0.0000152587890625 { return (xd - 0.5 * xd * xd) as f32 }
+  if !(x > -1.0) || x == f32fromBits(0x7F800000) { return f32Log(1.0 + x) }
+  return logKernelF32(1.0 + xd) as f32
+}
+
+// Natural logarithm of `1 + x`, at f64 or f32, within 1 ulp of that width: near 0, where
+// `log(1.0 + x)` loses digits, it keeps them all. `log1p(-1.0)` is -infinity, an `x` below -1 or
+// NaN gives NaN, and `log1p(-0.0)` is `-0.0`.
+export function log1p<T>(x: T): T {
+  return match T {
+    f64 => f64Log1p(x)
+    f32 => f32Log1p(x)
+    _ => refuse "`log1p` takes f64 or f32; write a float literal (`2.0`) or convert with `as f64`"
+  }
 }
 
 // x^y, IEEE 754 edge cases first; `wide` picks the f64 kernel, else the f32 one.
