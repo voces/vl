@@ -6,7 +6,8 @@ import { join, settle } from "./joins"
 import { eitherMade, metMade, numeralIn } from "./made"
 import { Arm, matchValue } from "./matches"
 import { based, equalSeveral, isTest, writtenOf } from "./tests"
-import { isNull, present } from "./unions"
+import { addNumbers, armValue, besideNumbers, isNumeric, takesNumbers } from "./joints"
+import { isNull, landsAs, present } from "./unions"
 import { NO, knownAs, mayFit, stands } from "./fits"
 import {
   ArrayLit,
@@ -296,7 +297,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   }
   assign(w.b, b.slot, o)
   b.writes += 1
-  nowHolds(w, b, v.ty)
+  nowHolds(w, b, landsAs(w.ts, v, b.ty))
   return readOf(w, b, node)
 }
 
@@ -892,7 +893,7 @@ function armOf(w: Walk, node: i32, want: i32): Arm {
         w.run.statement(w, s)
       } else {
         arm.node = s
-        arm.value = expr(w, s, want)
+        arm.value = armValue(w, s, want)
       }
     }
   })
@@ -960,7 +961,7 @@ function otherwise(w: Walk, n: BinExpr, node: i32, want: i32): Value {
 // The first of `ways` that finds something, the last in the list tried first.
 function firstOf(w: Walk, ways: i32[], node: i32, want: i32): Value {
   const at = ways[ways.length - 1]
-  if ways.length == 1 { return expr(w, at, want) }
+  if ways.length == 1 { return armValue(w, at, want) }
   w.asks = bare(at)
   const l = expr(w, at, -1)
   const m = l.maybe
@@ -1038,6 +1039,42 @@ function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
 
 // The value of `if c { a } else { b }`, whose code goes at the end of `outer`.
 function choice(
+  w: Walk,
+  c: Opnd,
+  a: Arm,
+  b: Arm,
+  node: i32,
+  want: i32,
+  outer: i32[],
+): Value {
+  const isNumber_ = (x: Arm) => x.live && (x.value.joint == node || isNumeric(w.ts, x.value.ty))
+  if !takesNumbers(w.ts, want) || !isNumber_(a) || !isNumber_(b) {
+    return chosen(w, c, a, b, node, want, outer)
+  }
+  if w.nested.includes(node) { return chosen(w, c, a, b, node, -1, outer) }
+  // Every constant of the choice hears of the numbers in all of its arms.
+  const others = w.i.joins[node] ?? []
+  for x in [a, b] {
+    if x.value.joint != node && addNumbers(w.ts, x.value, others) { w.again = true }
+  }
+  w.i.joins[node] = others
+  if others.length == 0 { return chosen(w, c, a, b, node, want, outer) }
+  w.unset = a.unset.concat(b.unset.filter((u) => !a.unset.includes(u)))
+  const ty = heldAt(w.ts, want)
+  const out = joinVar(w.b, ty)
+  for x in [a, b] {
+    w.b.at = x.body
+    assign(w.b, out, deliverTo(w, besideNumbers(w, x.value, others, want, x.node), ty, x.node))
+  }
+  w.b.at = outer
+  stmt(w.b, sIf(c, a.body, b.body, out, true))
+  const v = plain(ty, ovOf(out))
+  v.joint = node
+  return v
+}
+
+// `choice`, whose arms meet at one type.
+function chosen(
   w: Walk,
   c: Opnd,
   a: Arm,

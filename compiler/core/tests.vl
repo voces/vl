@@ -18,12 +18,13 @@ import {
   Unary,
   nodeAt,
 } from "../ast"
-import { Opnd } from "../ir"
-import { imm, let_ } from "./code"
+import { OVar, Opnd, ovOf } from "../ir"
+import { assign, imm, let_, local } from "./code"
 import { namesOne } from "./annotations"
 import { literalTree, opTree } from "./consts"
 import { kindOf, knownAs } from "./fits"
 import { split } from "./joins"
+import { takesNumbers } from "./joints"
 import {
   isBox,
   isSeveral,
@@ -60,7 +61,7 @@ export function testOf(w: Walk, o: Opnd, t: i32, x: i32): Opnd {
   if s.yes == NEVER { return imm(BOOL, 0) }
   if s.no == NEVER { return imm(BOOL, 1) }
   if isBox(w.ts, t) || !mayBeNull(w.ts, t) {
-    return if x == NULL { isNull(w, o, t) } else { step(w, BOOL, BOX_LOOK, o, x) }
+    return if x == NULL { isNull(w, o, t) } else { step(w, BOOL, BOX_LOOK, inLocal(w, o, t), x) }
   }
   const none = isNull(w, o, t)
   if x == NULL { return none }
@@ -80,6 +81,14 @@ export function testOf(w: Walk, o: Opnd, t: i32, x: i32): Opnd {
   )
 }
 
+// `o`, of type `t`, in a variable, whose type says what a look at it asks.
+function inLocal(w: Walk, o: Opnd, t: i32): Opnd {
+  if o is OVar { return o }
+  const x = local(w.b, t)
+  assign(w.b, x, o)
+  return ovOf(x)
+}
+
 // The type that test `node` names, or `NEVER` after a fault.
 export function testedAt(w: Walk, node: i32): i32 {
   const faults = w.faults.length
@@ -94,7 +103,7 @@ export function isTest(w: Walk, n: IsExpr, node: i32): Value {
   const x = typeAt(w, node)
   if v.ty == NEVER || x == NEVER { return noValue() }
   const own = literalOf(w.ts, v)
-  const t = if own < 0 { v.ty } else { own }
+  const t = if own < 0 || typeNode(w.ts, own).form == "numeral" { v.ty } else { own }
   if split(w.ts, t, x).yes == NEVER && !mayBe(w, n.isObj, t, x) {
     fault(w, node, { q: "never is", on: t, name: n.isVariant })
     return noValue()
@@ -117,11 +126,19 @@ export const UNSAID = -2
 export function declaredAt(w: Walk, node: i32): i32 {
   const n = nodeAt(node)
   if n is Paren { return declaredAt(w, n.parInner) }
-  if n is Member { return if declaredAt(w, n.memObj) == -1 { -1 } else { UNSAID } }
+  // A new record is of the one type that its uses made it.
+  if n is Member { return if declaredAt(w, n.memObj) == -1 || isNew(w, n.memObj) { -1 } else { UNSAID } }
   if n is Index { return if declaredAt(w, n.idxArr) == -1 { -1 } else { UNSAID } }
   const b = if n is Ident { bindingOf(w, n.identName) } else { null }
   if b == null { return if isVaried(w) { UNSAID } else { -1 } }
   return writtenOf(w, b)
+}
+
+// Whether `node` is a variable that holds a new record, where no caller says the types.
+function isNew(w: Walk, node: i32): boolean {
+  const n = nodeAt(node)
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  return b != null && b.made != null && !isVaried(w)
 }
 
 // The type written for variable `b`, or `UNSAID`.
@@ -227,8 +244,10 @@ export function equalSeveral(
     }
     return plain(BOOL, imm(BOOL, 0))
   }
-  if y >= 0 && x < 0 && typeNode(w.ts, y).form != "numeral" { return plain(BOOL, testOf(w, lasting(w, l.op), l.ty, y)) }
-  if x >= 0 && y < 0 && typeNode(w.ts, x).form != "numeral" { return plain(BOOL, testOf(w, lasting(w, r.op), r.ty, x)) }
+  // A number equals a constant in each number type that it may have.
+  const told = (lit: i32, t: i32) => lit >= 0 && typeNode(w.ts, lit).form != "numeral" && !takesNumbers(w.ts, t)
+  if told(y, l.ty) && x < 0 { return plain(BOOL, testOf(w, lasting(w, l.op), l.ty, y)) }
+  if told(x, r.ty) && y < 0 { return plain(BOOL, testOf(w, lasting(w, r.op), r.ty, x)) }
   return pair(w, l, r, same)
 }
 
@@ -245,6 +264,7 @@ function overlap(ts: Types, a: i32, b: i32): boolean {
         return true
       }
       if n == m && isMade(n) { return true }
+      if isNum(literalBase(ts, p)) && isNum(literalBase(ts, q)) && !(n == "intLit" && m == "intLit") { return true }
     }
   }
   return false

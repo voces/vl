@@ -9,8 +9,8 @@ import { deliver } from "./deliver"
 import { knownMembers, ownOf, readAt } from "./fits"
 import { isBox, layoutsIn, literalBase, membersOf, same, shapeOf, structure, unionOf } from "./shapes"
 import { numeralIn } from "./made"
-import { Tree, aloneType, constAt, isRun } from "./consts"
-import { BOOL, I64, NEVER, NULL, STR, Types, VOID, typeAt } from "./table"
+import { Tree, aloneType, constAt, isRun, valueTree } from "./consts"
+import { BOOL, I32, I64, NEVER, NULL, STR, Types, VOID, typeAt } from "./table"
 import { split } from "./joins"
 import { testedAs } from "./storage"
 import { boolLit, heldAt, intLit, slotType, strLit } from "./types"
@@ -99,6 +99,12 @@ function layoutOf(ts: Types, at: i32, to: i32): i32 {
       for l in layoutsIn(ts, k) {
         if all.includes(l) { return l }
       }
+    }
+  }
+  // Read through a `readonly` view, it is the member that takes it as it is.
+  for m in membersOf(ts, at) {
+    for x in membersOf(ts, to) {
+      if deliver(ts, m, x, false).how != "refused" { return layoutsIn(ts, x)[0] }
     }
   }
   return -1
@@ -286,18 +292,49 @@ function constantType(ts: Types, t: Tree): i32 {
   return numeralIn(ts, t)
 }
 
+// Whether a place of type `to` reads a radix literal as the number that it spells (T2.3).
+function takesValue(ts: Types, to: i32): boolean {
+  const ms = membersOf(ts, to).map((m) => literalBase(ts, shapeOf(ts, m)))
+  return ms.includes(I32) && ms.includes(I64)
+}
+
+// Radix literal or tree `v` as the number that it is in a place of type `to`, or null where it is one as it is.
+function readFor(ts: Types, v: Value, to: i32): Value | null {
+  const t = v.tree
+  if t == null || !t.bits || !takesValue(ts, to) { return null }
+  const x = valueTree(t)
+  return if x.bits { null } else { constant(x) }
+}
+
+// The type that a place of type `to` holds `v` at.
+export function landsAs(ts: Types, v: Value, to: i32): i32 {
+  const t = v.tree
+  if t == null { return v.ty }
+  if t.op == "pick" { return unionOf(ts, t.kids.map((k) => landsAs(ts, constant(ownWay(k)), to))) }
+  const read = readFor(ts, v, to)
+  if read != null { return landsAs(ts, read, to) }
+  const own = literalOf(ts, v)
+  const n = if own < 0 { -1 } else { numberOf(ts, deliver(ts, own, to, true).at) }
+  return if n < 0 { v.ty } else { n }
+}
+
+// Way `t` of a choice as it is written.
+function ownWay(t: Tree): Tree { return if t.op == "float" { t.kids[0] } else { t } }
+
 // Literal `v` in a place of type `to`, or null where `v` is no literal that goes there. Each way of a choice goes there by itself.
 export function literalInto(w: Walk, v: Value, to: i32, node: i32): Opnd | null {
   const t = v.tree
   if t != null && t.op == "pick" {
     const way = (k: i32) => {
-      const o = literalInto(w, constant(t.kids[k]), to, node)
+      const o = literalInto(w, constant(ownWay(t.kids[k])), to, node)
       if o != null { return o }
       fault(w, node, { q: "expected", to, from: aloneType(t.kids[k]), name: "" })
       return ovOf(-1)
     }
     return choice(w, to, t.at, () => way(0), () => way(1))
   }
+  const read = readFor(w.ts, v, to)
+  if read != null { return literalInto(w, read, to, node) }
   const own = literalOf(w.ts, v)
   if own < 0 { return null }
   const d = deliver(w.ts, own, to, true)

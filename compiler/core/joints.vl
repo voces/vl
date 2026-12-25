@@ -1,0 +1,86 @@
+// Numbers of several types that meet at one place (T3.6): each arm of a choice and each element of a new list
+// goes there by itself, and a constant goes as what it is beside the typed ones.
+
+import { includes, some } from "std:array"
+import { BinExpr, IfStmt, MatchExpr, nodeAt } from "../ast"
+import { Tree } from "./consts"
+import { deliver } from "./deliver"
+import { join, settle } from "./joins"
+import { numeralIn } from "./made"
+import { literalBase, membersOf, same, shapeOf } from "./shapes"
+import { F32, NEVER, NULL, Types, VOID } from "./table"
+import { literalOf } from "./unions"
+import { Value, Walk, bare, isNum, numberAt, plain } from "./values"
+
+// The number types that the numbers of type `t` have.
+function numbersOf(ts: Types, t: i32): i32[] {
+  const out: i32[] = []
+  for m in membersOf(ts, t) {
+    const n = literalBase(ts, shapeOf(ts, m))
+    if isNum(n) && !out.includes(n) { out.push(n) }
+  }
+  return out
+}
+
+// Whether a place of type `to` holds numbers of several types.
+export function takesNumbers(ts: Types, to: i32): boolean {
+  return to >= 0 && numbersOf(ts, to).length > 1
+}
+
+// Whether each value of type `t` is a number or `null`.
+export function isNumeric(ts: Types, t: i32): boolean {
+  for m in membersOf(ts, t) {
+    const s = shapeOf(ts, m)
+    if s != NULL && !isNum(literalBase(ts, s)) { return false }
+  }
+  return t >= 0 && t != NEVER && t != VOID
+}
+
+// Adds to `all` the number types of `v`, unless it is a constant: whether there was a new one.
+export function addNumbers(ts: Types, v: Value, all: i32[]): boolean {
+  if v.tree != null { return false }
+  const was = all.length
+  for n in numbersOf(ts, v.ty) {
+    if !all.includes(n) { all.push(n) }
+  }
+  return all.length > was
+}
+
+// `v`, where it is a constant that meets values of number types `others` on its way to a place of type
+// `to`: a value of the type it has beside them, unless `to` has a member for that very constant.
+export function besideNumbers(w: Walk, v: Value, others: i32[], to: i32, node: i32): Value {
+  const t = v.tree
+  if t == null || others.length == 0 { return v }
+  const own = literalOf(w.ts, v)
+  if own >= 0 && membersOf(w.ts, to).some((m) => same(w.ts, m, own)) { return v }
+  const at = typeBeside(w.ts, t, others)
+  // A place of one number type takes the constant as it is, except that an `f32` has rounded it.
+  if at < 0 || !takesNumbers(w.ts, to) && at != F32 { return v }
+  if deliver(w.ts, at, to, false).how == "refused" { return v }
+  const x = plain(at, numberAt(w, v, at, node))
+  x.end = v.end
+  return x
+}
+
+function typeBeside(ts: Types, t: Tree, others: i32[]): i32 {
+  const own = numeralIn(ts, t)
+  const d = deliver(ts, own, settle(ts, join(ts, others.concat([own]))), true)
+  return if d.how == "refused" { -1 } else { literalBase(ts, shapeOf(ts, d.at)) }
+}
+
+// The value of `node`, which meets others on its way to a place of type `want`. A choice among them that is
+// one of several numbers is made first, and is then of the type it has alone.
+export function armValue(w: Walk, node: i32, want: i32): Value {
+  const at = bare(node)
+  if !takesNumbers(w.ts, want) || !isChoice(at) { return w.run.expr(w, node, want) }
+  w.nested.push(at)
+  const v = w.run.expr(w, node, want)
+  w.nested.pop()
+  return if v.tree == null { v } else { plain(v.ty, numberAt(w, v, v.ty, node)) }
+}
+
+// Whether `node` chooses one of several values.
+function isChoice(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is IfStmt || n is MatchExpr || n is BinExpr && n.binOp == "??"
+}
