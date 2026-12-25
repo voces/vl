@@ -15,7 +15,13 @@
 // `P`, and the arena `mk*` constructors. The parser's own `advance`/`peekTok`
 // cursor primitives stay private to this module.
 import { srcmapModOfTok } from "./srcmap"
-import { TokKind, foreignWordNote, keywordKind, tplPartStrLex } from "./lexer"
+import {
+  Gap,
+  TokKind,
+  foreignWordNote,
+  keywordKind,
+  tplPartStrLex,
+} from "./lexer"
 import { diagSpotOf } from "./tok_load"
 import { strListHas } from "./listutil"
 import {
@@ -136,8 +142,10 @@ import {
   mkUnionDecl,
   mkWhile,
   nodeAt,
+  nodesHold,
   opDeclName,
   paramAt,
+  pbSideOpen,
   recPatBinding,
   setAnnTs,
   setBodyTyDecl,
@@ -4211,12 +4219,73 @@ function parseFuncBodyInner(
     kwTrimTo(cx, kwSaved)
     return oix
   }
-  const body = parseBlock(cx)
+  const body = parseFuncBlock(cx)
   const fix = mkFunc(name, typarams, params, ret, body, funcPos)
   mkDeclNameTok(fix, nameTok)
   btTyParamsTrimTo(cx, btTpSaved)
   kwTrimTo(cx, kwSaved)
   return fix
+}
+
+// The function bodies that the parse of a module leaves out, the module's first token, and how many it has
+// come by. Where it is to `note`, those that the next parse may leave out.
+type Bodies = { gaps: Gap[], base: i32, at: i32, note: boolean, made: Gap[] }
+let bodies: Bodies = { gaps: [], base: 0, at: 0, note: false, made: [] }
+
+// Has the next `parseProgram`, of the module whose first token is `base`, leave out `gaps`, as `tokenize` did.
+export function bodiesSkip(gaps: Gap[], base: i32) {
+  bodies = { gaps, base, at: 0, note: false, made: [] }
+  return 0
+}
+
+// Has the next `parseProgram`, of the module whose first token is `base`, note what one may leave out.
+export function bodiesNote(base: i32) {
+  bodies = { gaps: [], base, at: 0, note: true, made: [] }
+  return 0
+}
+
+// What the parse noted. Those after it note nothing.
+export function bodiesTake(): Gap[] {
+  const made = bodies.made
+  bodiesSkip([], 0)
+  return made
+}
+
+// The block of a function's body, its cursor on the `{`.
+function parseFuncBlock(cx: ParseCx): i32 {
+  const open = P.pos
+  if bodies.at < bodies.gaps.length
+    && bodies.gaps[bodies.at].tok == open - bodies.base {
+    const g = bodies.gaps[bodies.at]
+    bodies.at = bodies.at + 1
+    nodesHold(g.nodes, g.ts, g.kids)
+    P.pos = open + g.toks + 2
+    return P.nodes.length - 1
+  }
+  if !bodies.note || cx.btDepth != 0 || cx.arrowBody { return parseBlock(cx) }
+  const was = pbSideOpen()
+  const types = cx.btHoisted.length
+  const body = parseBlock(cx)
+  const toks = P.pos - open - 2
+  // A type that a body declares is a statement of the module too.
+  if toks < 1 || cx.btHoisted.length != types || kindAt(P.pos - 1) != "RBRACE" {
+    return body
+  }
+  const now = pbSideOpen()
+  bodies.made.push(
+    {
+      tok: open - bodies.base,
+      toks,
+      nodes: now[0] - was[0],
+      ts: now[2] - was[2],
+      kids: now[3] - was[3],
+      from: tokStart(open) + 1,
+      to: tokStart(P.pos - 1),
+      line: tokLine(P.pos - 1),
+      col: tokCol(P.pos - 1),
+    },
+  )
+  return body
 }
 
 // The body slot of a function whose body is expression `e`.

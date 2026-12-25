@@ -1,16 +1,21 @@
 // Compiles a program by the new core in place of the pipeline that `driver.vl` runs
 // (docs/architecture/core/README.md). Only the tooling compiler holds it.
 
-import { P, declNameTokOf, i32ToStr, nodeTokOf, tokLine } from "./ast"
+import { P, i32ToStr } from "./ast"
 import { textDigest } from "./core/identity"
 import { CodeEntry } from "./core/places"
 import { boundaryOf } from "./core/boundary"
 import { Boundary } from "./emit_dts"
 import { compileCore } from "./core/program"
-import { Saved, nothingSaved } from "./core/record"
+import { Facts, Saved, nothingSaved } from "./core/record"
+import { factsBytes, factsOf } from "./core/texts"
+import { Outline } from "./lexer"
+import { LintRow } from "./lint"
 import {
   emitSrcNodes,
   parsedModules,
+  readBodies,
+  readBodiesOfTok,
   reportFound,
   reportSite,
   reportWrong,
@@ -26,14 +31,18 @@ import { srcmapEntryKey, srcmapFileOfTok, srcmapPlaceOfTok } from "./srcmap"
 import { vcParseBlocked } from "./tok_load"
 import { decodeUtf8Unchecked } from "std:bytes"
 import { encodeUtf8 } from "std:utf8"
+import { declNameTokOf, nodeTokOf, setReaders, tokLine } from "./core/tree"
 
 // The host's records of modules between builds (`scripts/vl-host/src/records.rs`): it gives a module's
 // with its text, and takes what a build left once the command that built is done.
 const WALK = 1
 const CODE = 2
 const WALKED = 3
+const TEXT = 4
 type Record = { kind: i32, key: string, bytes: u8[] }
 let had: Saved | null = null
+// What the texts of the last program's modules settle.
+let facts: Map<string, Facts> = Map()
 // The key of a program's one file, and the path that the host gave its records with.
 const ONLY = "entry"
 const left: Record[] = []
@@ -91,6 +100,10 @@ function keyText(): string {
 // Takes the staged bytes as the staged module's record of `kind`.
 export function recordGive(kind: i32): i32 {
   if had == null { return 0 }
+  if kind == TEXT {
+    had.texts[keyText()] = factsOf(record)
+    return 0
+  }
   const to = if kind == WALK { had.modules } else { had.units }
   to[keyText()] = record
   return 0
@@ -98,6 +111,15 @@ export function recordGive(kind: i32): i32 {
 
 // Stages the next record that is left, and answers its kind, or 0 for none.
 export function recordTake(): i32 {
+  const to = had
+  if to != null && left.length == 0 && facts.length > 0 {
+    for key, f in facts {
+      if f.bytes != null { continue }
+      to.texts[key] = f
+      left.push({ kind: TEXT, key, bytes: factsBytes(f) })
+    }
+    facts = Map()
+  }
   const r = left.pop()
   if r == null { return 0 }
   recordKey = encodeUtf8(r.key)
@@ -146,6 +168,9 @@ function nameSection(entries: CodeEntry[]) {
 }
 
 function srcSection(entries: CodeEntry[]) {
+  for e in entries {
+    for r in e.rows { readBodies(r.node) }
+  }
   const from: i32[] = []
   const to: i32[] = []
   const nodes: i32[] = []
@@ -171,7 +196,39 @@ let asked: Built | null = null
 
 export function coreProgram(): Built | null { return asked }
 
+// The digest of each module's source.
+type Digest = { src: string, digest: string }
+const digests: Map<string, Digest> = Map()
+
+function digestOf(key: string, src: string): string {
+  const was = digests[key]
+  if was != null && was.src == src { return was.digest }
+  const digest = textDigest(src, [])
+  digests[key] = { src, digest }
+  return digest
+}
+
+function outline(key: string, src: string): Outline | null {
+  const f = if had == null { null } else { had.texts[key] }
+  if f == null || f.outline == null { return null }
+  return if f.outline.src == digestOf(key, src) { f.outline.of } else { null }
+}
+
+function lintHad(key: string, sites: string): LintRow[] | null {
+  const f = facts[key]
+  if f == null || f.lint == null || f.lint.sites != sites { return null }
+  return f.lint.rows
+}
+
+function lintKeep(key: string, sites: string, rows: LintRow[]) {
+  const f = facts[key]
+  if f == null { return }
+  f.lint = { sites, rows }
+  f.bytes = null
+}
+
 function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
+  facts = Map()
   boundary = null
   asked = null
   const modules = parsedModules(asks)
@@ -181,7 +238,10 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
       key: m.key,
       root: m.root,
       // Its code can say where it stands (E8.2).
-      text: textDigest(srcmapPlaceOfTok(m.span.tok) + m.src, m.cuts),
+      text: textDigest(
+        srcmapPlaceOfTok(m.span.tok) + "\n" + digestOf(m.key, m.src),
+        m.cuts,
+      ),
       span: m.span,
       dep: m.dep,
       aside: m.aside,
@@ -204,6 +264,18 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
   if had != null {
     offer(had.modules, r.saved.modules, WALK, only)
     offer(had.units, r.saved.units, CODE, only)
+    if !asks {
+      for key, m in r.run.modules {
+        if key != ONLY { facts[key] = m.facts }
+      }
+      for m in modules {
+        const f = facts[m.key]
+        if f != null && m.outline != null {
+          f.outline = { src: digestOf(m.key, m.src), of: m.outline }
+          f.bytes = null
+        }
+      }
+    }
   }
   if taken {
     const walked = r.run.walked.keys().map((k) => k + "\n").join("")
@@ -226,6 +298,11 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
 
 // The host's opt-in, for the core's tests.
 export function setCoreNew(on: i32): i32 {
-  if on != 0 { setOtherBuild({ build, boundary: () => boundary }) }
+  setReaders(readBodies, readBodiesOfTok)
+  if on != 0 {
+    setOtherBuild(
+      { build, boundary: () => boundary, lintHad, lintKeep, outline },
+    )
+  }
   return 0
 }

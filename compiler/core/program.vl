@@ -3,7 +3,14 @@
 import { savedWalks, tookWrongly } from "./reuse"
 import { Run } from "./values"
 import { Walked, newRun, statementAt, walkProgram } from "./module"
-import { Instance, Saved, Source, Wrong, nothingSaved } from "./record"
+import {
+  Instance,
+  Saved,
+  Source,
+  Wrong,
+  newFacts,
+  nothingSaved,
+} from "./record"
 import { Types, newTypes } from "./table"
 import { aroundAll, wordsAt } from "./place_words"
 import { ofFinding, sentence } from "./words"
@@ -15,15 +22,7 @@ import { HostSide } from "./abi"
 import { CodeEntry } from "./places"
 import { layoutsOf } from "./storage"
 import { withEquals } from "./equals"
-import {
-  FuncDecl,
-  NumLit,
-  declNameTokOf,
-  externGlobalLinkOfNode,
-  nodeAt,
-  nodeTokOf,
-  tokText,
-} from "../ast"
+import { FuncDecl, NumLit, externGlobalLinkOfNode } from "../ast"
 import { isReserved, namesOf } from "./names"
 import { nameWords, reservedWords } from "./name_words"
 import { quotientsOnly } from "./quotients"
@@ -31,6 +30,7 @@ import { wrongExterns, wrongNumbers } from "./syntax"
 import { brokenWrites } from "./writes"
 import { AskedExport, AskedPart, Fault } from "./asked"
 import { startsWith } from "std:str"
+import { declNameTokOf, nodeAt, nodeTokOf, tokText } from "./tree"
 
 // A finding of the walk: its code and what it says.
 export type Told = { node: i32, code: string, text: string }
@@ -91,14 +91,14 @@ function exportTok(from: i32, root: i32, name: string): i32 {
   return -1
 }
 
-// What the text of `sources` alone shows to be wrong, whether anything calls the code or not. `uses`
-// comes to hold what each name means (`namesOf`).
+// What the text of `sources` alone shows to be wrong, whether anything calls the code or not.
 function wrongText(
+  run: Run,
   sources: Source[],
   called: Map<i32, boolean>,
-  uses: i32[],
 ): Wrong[] {
   const out = wrongExterns()
+  const uses: i32[] = []
   for s in sources {
     if s.aside ?? false { continue }
     const from = s.span.node
@@ -109,15 +109,25 @@ function wrongText(
       const top = if s.dep { statementAt(s.root, at) } else { -1 }
       return top < 0 || !(nodeAt(top) is FuncDecl) || called.has(top)
     }
-    const names = namesOf(from, s.root, hosts.concat(linked), uses)
-    for f in names.faults {
-      if !reached(f.at) { continue }
-      out.push(
-        { node: f.at, tok: f.tok, text: nameWords(names, s.key, s.root, f) },
-      )
+    const m = run.modules[s.key]
+    const facts = if m == null { newFacts(s.text) } else { m.facts }
+    const also = linked.join(" ")
+    const known = hosts.length == 0 && facts.names == also
+    const names = if known { null } else { namesOf(from, s.root, hosts.concat(linked), uses) }
+    if names != null {
+      for f in names.faults {
+        if !reached(f.at) { continue }
+        out.push(
+          { node: f.at, tok: f.tok, text: nameWords(names, s.key, s.root, f) },
+        )
+      }
+      if names.faults.length == 0 && hosts.length == 0 {
+        facts.names = also
+        facts.bytes = null
+      }
     }
     for h in hosts {
-      const own = names.values[h] ?? s.root
+      const own = if names == null { s.root } else { names.values[h] ?? s.root }
       if own == s.root || externGlobalLinkOfNode(own) >= 0 { continue }
       out.push(
         {
@@ -136,7 +146,11 @@ function wrongText(
         out.push({ node: s.root, tok, text: reservedWords(x.local) })
       }
     }
-    for w in wrongNumbers(s.root) {
+    if facts.numbers { continue }
+    const numbers = wrongNumbers(s.root)
+    facts.numbers = numbers.length == 0
+    facts.bytes = null
+    for w in numbers {
       if reached(w.node) { out.push(w) }
     }
   }
@@ -187,12 +201,20 @@ export function compileCore(
     if before != null { saved.units = before.units }
   }
   run.before = null
-  const uses: i32[] = []
-  const text = wrongText(sources, done.called, uses)
-  const told = quotientsOnly(done.findings, uses, run.modules).map(
-    (s): Told => ({ node: s.node, code: codeOf(s.what.q), text: ofFinding(ts, s.what) }),
-  )
+  const text = wrongText(run, sources, done.called)
+  if keep {
+    for key, m in run.modules { saved.texts[key] = m.facts }
+  }
   const isSite = (t: Told) => startsWith(t.code, "site ")
+  // A site has no words: they would need the bodies of its file.
+  const told = quotientsOnly(done.findings, run.modules).map((s): Told => {
+    const code = codeOf(s.what.q)
+    return {
+      node: s.node,
+      code,
+      text: if startsWith(code, "site ") { "" } else { ofFinding(ts, s.what) },
+    }
+  })
   const findings = told.filter((t) => !isSite(t))
   const sites = told.filter(isSite)
   const own = if asks { done.faults.filter((f) => f.asked.q != "exported" && !(f.asked is AskedExport)) } else { done.faults }

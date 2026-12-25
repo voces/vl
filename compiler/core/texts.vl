@@ -1,0 +1,154 @@
+// What the text of a module alone settles, kept between builds: none of it rests on another module, so a
+// module whose text and names are the same is not looked through again.
+
+import {
+  In,
+  getBool,
+  getBytes,
+  getCount,
+  putBool,
+  putBytes,
+  putCount,
+} from "./bytes_io"
+import { LintRow } from "../lint"
+import { Gap } from "../lexer"
+import { Facts, Module, newFacts } from "./record"
+import { newTypes } from "./table"
+import { LetDecl } from "../ast"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { encodeUtf8 } from "std:utf8"
+import { nodeAt } from "./tree"
+
+// Notes which of the top-level variables of `m` are held.
+export function noteHeld(m: Module) {
+  const f = m.facts
+  if f.held != null { return }
+  f.held = m.held
+    .keys()
+    .filter((name) => {
+      const at = m.tops[name]
+      return at != null && nodeAt(at) is LetDecl
+    })
+  f.bytes = null
+}
+
+const noTypes = newTypes()
+
+export function factsBytes(f: Facts): u8[] {
+  if f.bytes != null { return f.bytes }
+  const b: u8[] = []
+  const put = (s: string) => { putBytes(b, encodeUtf8(s)) }
+  put(f.text)
+  putBool(b, f.names != null)
+  put(f.names ?? "")
+  putBool(b, f.numbers)
+  putBool(b, f.held != null)
+  const held = f.held ?? []
+  putCount(b, held.length)
+  for name in held { put(name) }
+  putBool(b, f.twins)
+  putBool(b, f.lint != null)
+  if f.lint != null {
+    put(f.lint.sites)
+    putCount(b, f.lint.rows.length)
+    for r in f.lint.rows {
+      put(r.code)
+      put(r.text)
+      put(r.level)
+      putCount(b, r.line)
+      putCount(b, r.col)
+      putCount(b, r.end)
+    }
+  }
+  putCount(b, f.nothing.length)
+  for at, x in f.nothing {
+    putCount(b, at)
+    putBool(b, x)
+  }
+  putBool(b, f.outline != null)
+  if f.outline != null {
+    const o = f.outline.of
+    put(f.outline.src)
+    putCount(b, o.gaps.length)
+    for g in o.gaps {
+      for n in [g.tok, g.toks, g.nodes, g.ts, g.kids, g.from, g.to, g.line, g.col] {
+        putCount(b, n)
+      }
+    }
+    for n in o.sizes { putCount(b, n) }
+    putCount(b, o.flags)
+    putBool(b, o.homes.holes)
+    putCount(b, o.homes.may)
+    putCount(b, o.homes.sure)
+  }
+  f.bytes = b
+  return b
+}
+
+// What `factsBytes` wrote.
+export function factsOf(b: u8[]): Facts {
+  const r: In = { ts: noTypes, b, at: 0, texts: [], types: [], bad: false }
+  const get = () => {
+    const x = getBytes(r)
+    return decodeUtf8Unchecked(x, 0, x.length)
+  }
+  const f = newFacts(get())
+  const named = getBool(r)
+  const names = get()
+  if named { f.names = names }
+  f.numbers = getBool(r)
+  const holds = getBool(r)
+  const held: string[] = []
+  for _k in 0 until getCount(r) { held.push(get()) }
+  if holds { f.held = held }
+  f.twins = getBool(r)
+  if getBool(r) {
+    const sites = get()
+    const rows: LintRow[] = []
+    for _k in 0 until getCount(r) {
+      rows.push(
+        {
+          code: get(),
+          text: get(),
+          level: get(),
+          line: getCount(r),
+          col: getCount(r),
+          end: getCount(r),
+        },
+      )
+    }
+    f.lint = { sites, rows }
+  }
+  for _k in 0 until getCount(r) {
+    const at = getCount(r)
+    f.nothing[at] = getBool(r)
+  }
+  if getBool(r) {
+    const src = get()
+    const gaps: Gap[] = []
+    for _k in 0 until getCount(r) {
+      gaps.push(
+        {
+          tok: getCount(r),
+          toks: getCount(r),
+          nodes: getCount(r),
+          ts: getCount(r),
+          kids: getCount(r),
+          from: getCount(r),
+          to: getCount(r),
+          line: getCount(r),
+          col: getCount(r),
+        },
+      )
+    }
+    const sizes: i32[] = []
+    for _k in 0 until 4 { sizes.push(getCount(r)) }
+    const flags = getCount(r)
+    const holes = getBool(r)
+    const may = getCount(r)
+    const sure = getCount(r)
+    f.outline = { src, of: { gaps, sizes, flags, homes: { holes, may, sure } } }
+  }
+  f.bytes = b
+  return f
+}
