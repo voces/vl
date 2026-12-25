@@ -2,7 +2,7 @@
 // the arguments that a rest parameter takes. Everything is evaluated first and put together after, so
 // a list that a later part grows is copied grown.
 
-import { ArrayLit, NumLit, Spread, nodeAt } from "../ast"
+import { ArrayLit, Ident, NumLit, Spread, nodeAt } from "../ast"
 import { Opnd, ovOf, sIf } from "../ir"
 import { every, some } from "std:array"
 import {
@@ -20,7 +20,7 @@ import {
   stmt,
   storedAsNew,
 } from "./code"
-import { ownOf } from "./fits"
+import { ownOf, widens } from "./fits"
 import {
   builtAt,
   cutTo,
@@ -36,6 +36,7 @@ import {
   madeElement,
   named,
   partMade,
+  partsIn,
   readOf,
   slotOf,
   smallRange,
@@ -50,8 +51,10 @@ import {
   Room,
   Value,
   Walk,
+  bare,
   fault,
   inVariable,
+  isNum,
   meets,
   noValue,
   placeName,
@@ -107,7 +110,10 @@ export function listLiteral(
     marks.push(w.b.at.length)
   }
   if !known { return noValue() }
-  if to < 0 && vs.length > 0 && vs.every((v) => v.ty == NULL) {
+  // A type parameter that a call binds to null makes a list of nulls.
+  const bound = w.i.args.includes(NULL)
+    && n.arrElems.every((e) => nodeAt(bare(e)) is Ident)
+  if to < 0 && vs.length > 0 && !bound && vs.every((v) => v.ty == NULL) {
     fault(w, node, { q: "null only" })
     return noValue()
   }
@@ -180,6 +186,7 @@ export function listMade(w: Walk, vs: Value[], node: i32, slot: i32): Made {
     at: [node],
     list: null,
     held: heldIn(w, vs, []),
+    parts: partsIn(vs, []),
     ty: listOf(w.ts, if elem < 0 { slot } else { elem }, false),
   }
 }
@@ -461,8 +468,8 @@ export function restOf(
 
 // ── `+` ─────────────────────────────────────────────────────────────────────
 
-// The new list `l + r` of two lists, in the order of their evaluation, or null where they aren't of one
-// type.
+// The new list `l + r` of two lists, in the order of their evaluation, or null where they are neither of
+// one type nor of two number types of which one holds the other.
 export function bothLists(
   w: Walk,
   l: Value,
@@ -477,7 +484,9 @@ export function bothLists(
     meets(w, l.ty, r.ty, "write", node)
     return if w.again && (a == NOTHING || b == NOTHING) { noValue() } else { null }
   }
-  const t = meet(w, l, r)
+  const met = meet(w, l, r)
+  const wide = if !isNum(a) || !isNum(b) { NEVER } else if widens(a, b) { b } else if widens(b, a) { a } else { NEVER }
+  const t = if wide != NEVER && (met == NEVER || listNode(w, met) == null) { listOf(w.ts, wide, false) } else { met }
   if t == NEVER || listNode(w, t) == null { return null }
   // The right one first, as the last one computed.
   const y = named(w, r)
