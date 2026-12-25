@@ -11,11 +11,15 @@ import {
   reportFound,
   reportWrong,
   setOtherBuild,
+  vcSource,
 } from "./driver"
+import { Walked } from "./core/module"
 import { CodeEntry } from "./core/places"
+import { Run } from "./core/values"
 import { ropePush, wBytes, wName, wSection, wTarget, wULEB } from "./emit_bytes"
 import { W, gEmitNames, gEmitSrcMap } from "./gen_state"
 import { srcmapFileOfTok } from "./srcmap"
+import { vcParseBlocked } from "./tok_load"
 
 // Where function `e` is declared, as its name in a trace says it.
 function declared(e: CodeEntry): string {
@@ -23,7 +27,9 @@ function declared(e: CodeEntry): string {
   const t = nodeTokOf(at)
   if t < 0 { return "" }
   const file = srcmapFileOfTok(t)
-  const line = if e.node >= 0 { tokLine(declNameTokOf(e.node)) } else { 1 }
+  const own = if e.node >= 0 { declNameTokOf(e.node) } else { -1 }
+  // A lambda has no name of its own to stand at.
+  const line = if own >= 0 { tokLine(own) } else if e.node >= 0 { tokLine(t) } else { 1 }
   return "@" + (if file == "" { "" } else { file + ":" }) + i32ToStr(line)
 }
 
@@ -65,13 +71,24 @@ function srcSection(entries: CodeEntry[]) {
 // The host's side of the last file.
 let boundary: Boundary | null = null
 
-function build(emit: boolean, optimized: boolean): i32 {
+// The last program that an editor asked to check, and the text of its file. It is there where the program
+// has mistakes too, all but those that end the parse.
+export type Built = { run: Run, walked: Walked, src: string }
+
+let asked: Built | null = null
+
+export function coreProgram(): Built | null { return asked }
+
+function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
   boundary = null
-  const modules = parsedModules()
-  if P.diags.length > 0 { return 1 }
-  const r = compileCore(modules, null, false, emit, optimized)
+  asked = null
+  const modules = parsedModules(asks)
+  if if asks { vcParseBlocked() } else { P.diags.length > 0 } { return 1 }
+  const r = compileCore(modules, null, false, emit, optimized, asks)
+  if asks { asked = { run: r.run, walked: r.walked, src: vcSource() } }
   for w in r.wrong { reportWrong(w.text, w.node, w.tok) }
   for f in r.findings { reportFound(f.text, f.node, f.code) }
+  if P.diags.length > 0 { return 1 }
   if r.wrong.length > 0 { return 2 }
   ropePush(W, r.bytes)
   const side = r.side

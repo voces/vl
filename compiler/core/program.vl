@@ -2,7 +2,7 @@
 
 import { keepAnswers } from "./reuse"
 import { Run } from "./values"
-import { newRun, walkProgram } from "./module"
+import { Walked, newRun, walkProgram } from "./module"
 import { Instance, Source, Wrong } from "./record"
 import { Types, newTypes } from "./table"
 import { aroundAll, wordsAt } from "./place_words"
@@ -26,7 +26,7 @@ import { isReserved, namesOf } from "./names"
 import { nameWords, reservedWords } from "./name_words"
 import { wrongExterns, wrongNumbers } from "./syntax"
 import { brokenWrites } from "./writes"
-import { AskedPart, Fault } from "./asked"
+import { AskedExport, AskedPart, Fault } from "./asked"
 
 // `run` is what the next build may take from.
 // A finding of the walk: its code and what it says.
@@ -40,10 +40,16 @@ export type Answer = {
   entries: CodeEntry[],
   side: HostSide | null,
   run: Run,
+  walked: Walked,
 }
 
-function noFile(wrong: Wrong[], findings: Told[], run: Run): Answer {
-  return { wrong, findings, bytes: [], entries: [], side: null, run }
+function noFile(
+  wrong: Wrong[],
+  findings: Told[],
+  run: Run,
+  walked: Walked,
+): Answer {
+  return { wrong, findings, bytes: [], entries: [], side: null, run, walked }
 }
 
 function said(ts: Types, faults: Fault[]): Wrong[] {
@@ -79,6 +85,7 @@ function wrongText(sources: Source[], called: {[i32]: boolean}): Wrong[] {
   const out = wrongExterns()
   const uses: i32[] = []
   for s in sources {
+    if s.aside ?? false { continue }
     let from = 0
     for o in sources {
       if o.root < s.root && o.root >= from { from = o.root + 1 }
@@ -145,13 +152,15 @@ function besides(wrong: Wrong[], faults: Fault[]): Fault[] {
 
 // Compiles the program of `sources`, each after those it imports. What `before` walked and still
 // stands is not walked again; for the next build to take from this one, `keep` is set. Without
-// `emit` the program is checked and no bytes come out. `-O` goes on with an `optimized` file.
+// `emit` the program is checked and no bytes come out. `-O` goes on with an `optimized` file. Where an
+// editor `asks`, the file may be one that others import, so what only a host would need is no fault.
 export function compileCore(
   sources: Source[],
   before: Run | null,
   keep: boolean,
   emit: boolean = true,
   optimized: boolean = false,
+  asks: boolean = false,
 ): Answer {
   const ts = if before == null { newTypes() } else { before.ts }
   const run = newRun(ts, before)
@@ -162,9 +171,10 @@ export function compileCore(
     (s): Told => ({ node: s.node, code: s.what.q, text: ofFinding(ts, s.what) }),
   )
   const text = wrongText(sources, done.called)
-  const faults = if text.length == 0 { done.faults } else { besides(text, done.faults) }
+  const own = if asks { done.faults.filter((f) => f.asked.q != "exported" && !(f.asked is AskedExport)) } else { done.faults }
+  const faults = if text.length == 0 { own } else { besides(text, own) }
   if text.length + faults.length > 0 {
-    return noFile(text.concat(said(ts, faults)), findings, run)
+    return noFile(text.concat(said(ts, faults)), findings, run, done)
   }
   const shown: Instance[] = []
   for x in done.exports {
@@ -173,8 +183,8 @@ export function compileCore(
   const all = reached(run, done.starts.concat(shown))
   const layouts = layoutsOf(ts, all.map((i) => i.puts))
   const broken = brokenWrites(run, done.starts, shown, all, layouts)
-  if broken.length > 0 { return noFile(said(ts, broken), findings, run) }
-  if !emit { return noFile([], findings, run) }
+  if broken.length > 0 { return noFile(said(ts, broken), findings, run, done) }
+  if !emit { return noFile([], findings, run, done) }
   const b = buildProgram(
     run,
     done,
@@ -183,7 +193,7 @@ export function compileCore(
     optimized,
   )
   if b.why != "" {
-    return noFile([{ node: -1, tok: -1, text: b.why }], findings, run)
+    return noFile([{ node: -1, tok: -1, text: b.why }], findings, run, done)
   }
   return {
     wrong: [],
@@ -192,5 +202,6 @@ export function compileCore(
     entries: b.entries,
     side: b.side,
     run,
+    walked: done,
   }
 }

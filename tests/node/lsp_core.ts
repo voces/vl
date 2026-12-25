@@ -1,0 +1,158 @@
+// The editor's answers from the new core (`compiler/core_ask.vl`): what a name is, where it is declared and
+// what can stand there, in a checked file and while a statement of it is typed.
+//
+// Needs the tooling compiler, which alone holds the core: `vl build compiler/entry_tooling.vl -o
+// /tmp/t.wasm`, then `VL_TOOLING_COMPILER=/tmp/t.wasm node --test tests/node/lsp_core.ts`.
+// `scripts/both-cores.vl --check` runs it with the one it built.
+import process from "node:process";
+import { test } from "node:test";
+import { completionsAt, definitionAt, hoverAt } from "../../lsp/src/features.ts";
+import { type StdSurfaceCache, wrapStdReader } from "../../lsp/src/editorText.ts";
+import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
+import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+import { exists } from "./support/tree.ts";
+import { assertEq } from "./support/vl.ts";
+
+const COMPILER = process.env.VL_TOOLING_COMPILER ?? "";
+const skip = !(COMPILER && exists(COMPILER)) && "needs the tooling compiler ($VL_TOOLING_COMPILER)";
+
+const load = (): WasmChecker => {
+  const was = process.env.VL_CORE;
+  process.env.VL_CORE = "new";
+  try {
+    return loadWasmChecker(COMPILER, () => {})!;
+  } finally {
+    if (was === undefined) delete process.env.VL_CORE;
+    else process.env.VL_CORE = was;
+  }
+};
+const checker = skip ? undefined : load();
+
+const DEP = `/// Adds.
+export function add(a: i32, b: i32) { return a + b }
+export function twice(self: string) { return self + self }
+`;
+const reader = wrapStdReader((key: string) => key.endsWith("dep") || key.endsWith("dep.vl") ? DEP : undefined);
+const cache: StdSurfaceCache = new Map();
+
+// `text` with its caret, `|`, taken out, and what an editor asks there.
+const at = (marked: string) => {
+  const i = marked.indexOf("|"), text = marked.slice(0, i) + marked.slice(i + 1);
+  const above = marked.slice(0, i).split("\n");
+  const pos = { line: above.length - 1, character: above[above.length - 1].length };
+  const ctx = { checker: checker!, entryKey: "/w/main.vl", reader, log: () => {} };
+  return { text, pos, ctx, check: () => checker!.check(text, "/w/main.vl", reader) };
+};
+const hover = async (marked: string): Promise<string | null> => {
+  const { text, pos, ctx, check } = at(marked);
+  await check();
+  return await hoverAt(text, pos, ctx);
+};
+// The labels offered at the caret when `checked` is the text that the editor had checked last.
+const offers = async (checked: string, marked: string): Promise<string[]> => {
+  const { text, pos, ctx } = at(marked);
+  await checker!.check(checked, "/w/main.vl", reader);
+  const before = checker!.graphCheckCount();
+  const all = await completionsAt(text, pos, ctx, cache);
+  assertEq(checker!.graphCheckCount() - before, 0, "checks for a key");
+  return all.filter((c) => c.kind !== "keyword" && c.kind !== "snippet").map((c) => `${c.name}${c.detail ? `: ${c.detail}` : ""}`);
+};
+
+const HEAD = `import { add } from "./dep"
+type Leaf = { size: i32, tag: string }
+/// How many.
+const LIMIT = 192
+function sum(xs: Leaf[], by) {
+  let n = 0
+  for x in xs { n = n + x.size * by }
+`;
+const FOOT = `  return n
+}
+print(sum([{ size: 1, tag: "a" }], 2))
+print(add(LIMIT, 1))
+`;
+
+test("lsp-core: hover gives the type, the comment and a constant's number", { skip }, async () => {
+  const marked = (from: string, to: string) => (HEAD + FOOT).replace(from, to);
+  assertEq(await hover(marked("x.size", "x.si|ze")), "```vl\nsize: i32\n```", "a field");
+  assertEq(await hover(marked("sum(xs", "su|m(xs")), "```vl\nsum: (xs: Leaf[], by: i32) => i32\n```", "a function");
+  assertEq(await hover(marked("add(LIMIT", "a|dd(LIMIT")), "Adds.\n\n```vl\nadd: (a: i32, b: i32) => i32\n```", "an import");
+  assertEq(await hover(marked("(LIMIT", "(LI|MIT")), "How many.\n\n```vl\nLIMIT = 192\n```\n\ninteger constant; typed at each use", "a constant");
+  assertEq(await hover(marked("print(sum", "pri|nt(sum")), "```vl\nprint: (i32 | i64 | f32 | f64 | boolean | string) => void\n```", "a builtin");
+});
+
+test("lsp-core: a definition is found in the file and in the module that declares it", { skip }, async () => {
+  const site = async (from: string, to: string) => {
+    const { text, pos, ctx, check } = at((HEAD + FOOT).replace(from, to));
+    await check();
+    const d = await definitionAt(text, pos, ctx);
+    return d && [d.key ?? "/w/main.vl", d.range.start.line, d.range.start.character];
+  };
+  assertEq((await site("x.size", "|x.size"))?.slice(1), [6, 6], "a variable");
+  assertEq((await site("xs: Leaf", "xs: Le|af"))?.slice(1), [1, 5], "a type");
+  const dep = await site("add(LIMIT", "a|dd(LIMIT");
+  assertEq([String(dep?.[0]).includes("dep"), dep?.[1], dep?.[2]], [true, 1, 16], "an import");
+});
+
+test("lsp-core: after a dot come the fields, the methods and the functions that take the value", { skip }, async () => {
+  const fields = await offers(HEAD + FOOT, HEAD + "  xs[0].|\n" + FOOT);
+  assertEq(fields.slice(0, 2), ["size: i32", "tag: string"], "a record");
+  const text = await offers(HEAD + FOOT, HEAD + "  if xs[0].tag.|\n" + FOOT);
+  for (const one of ["length: i32", "cpLen: () => i32", "trim: () => string"]) {
+    assertEq(text.includes(one), true, `${one} in ${text.join(", ")}`);
+  }
+});
+
+test("lsp-core: elsewhere come the names in reach, also in a line that is half typed", { skip }, async () => {
+  for (const typed of ["  print(|\n", "  const m = |\n", "  |\n", "  if|\n", "  const|\n", "  return|\n", "  n = n |\n", "  n = in|\n"]) {
+    const names = await offers(HEAD + FOOT, HEAD + typed + FOOT);
+    for (const one of ["n: i32", "xs: Leaf[]", "by: i32", "LIMIT: const LIMIT = 192", "add: (a: i32, b: i32) => i32"]) {
+      assertEq(names.includes(one), true, `${one} at ${typed.trim()} in ${names.join(", ")}`);
+    }
+  }
+});
+
+test("lsp-core: a file with a mistake elsewhere still answers", { skip }, async () => {
+  assertEq(await hover((HEAD + FOOT).replace("x.size", "x.si|ze") + "const wrong: i32 = \"a\"\nfunction broken( {\n"), "```vl\nsize: i32\n```", "a field");
+});
+
+test("lsp-core: a file of exports that others call is no mistake", { skip }, async () => {
+  const lib = "export function id<T>(x: T): T { return x }\nexport function both(a, b) { return a + b }\n";
+  assertEq(await checker!.check(lib, "/w/lib.vl", reader), [], "diagnostics");
+});
+
+test("lsp-core: a long file is read by what changed in it", { skip }, async () => {
+  // Long enough that the host hands over the changed bytes alone, with characters of two to four bytes about.
+  const long = "// \u00e9\u{1f600}\n".repeat(3000);
+  const tail = 'function label(n: i32) { return "\u00e9" }\n' + long;
+  const full = (last: string) => HEAD + FOOT + long + `const last = "${last}" + label(3)\n` + tail;
+  assertEq(await hover(full("\u{1f600}").replace("x.size", "x.si|ze")), "```vl\nsize: i32\n```", "as it was checked");
+  for (const text of ["\u{1f601}", "\u{1f601}\u00e9", "\u{1f641}\u00e9", "", "a"]) {
+    const { text: now, pos, ctx } = at(full(text).replace("label(3)", "la|bel(3)"));
+    assertEq(await hoverAt(now, pos, ctx), "```vl\nlabel: (n: i32) => string\n```", `with "${text}"`);
+  }
+});
+
+test("lsp-core: a definition is where the text has it now, also when lines were typed right above it", { skip }, async () => {
+  const text = `const LIMIT = 192
+function first(xs: i32[]): i32 {
+  return xs[0]
+}
+function second(n: i32): i32 {
+  return fir|st([n]) + LIMIT
+}
+print(second(1))
+`;
+  await checker!.check(text.replace("|", ""), "/w/main.vl", reader);
+  for (const [from, to, line, character] of [
+    ["192\n", "192\n\n", 2, 9],
+    ["192\n", "192\n// a\n// b\n", 3, 9],
+    ["{\n  return xs", "{\n\n  return xs", 1, 9],
+    ["function first(", "export function first(", 1, 16],
+    ["function first(xs: i32[]): i32 {", "function first(xs: i32[]): i32 { return (", 1, 9],
+  ] as const) {
+    const { text: now, pos, ctx } = at(text.replace(from, to));
+    const { start } = (await definitionAt(now, pos, ctx))!.range;
+    assertEq([start.line, start.character], [line, character], JSON.stringify(to));
+  }
+});
