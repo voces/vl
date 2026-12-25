@@ -381,6 +381,7 @@ function atSpot(w: Walk, v: Value, b: Binding, path: string, node: i32): Value {
     || v.tree != null {
     return v
   }
+  w.raw[bare(node)] = v.ty
   if lapsedAt(w, b, path, v.ty) { w.lapsed[bare(node)] = true }
   const ty = knownAt(w, b, path)
   if ty < 0 || same(w.ts, ty, v.ty) { return v }
@@ -534,6 +535,7 @@ function again(w: Walk, f: Fact, ty: i32, wrote: boolean): Fact {
     ends: f.ends,
     at: w.tick,
     wrote,
+    byKnown: false,
   }
 }
 
@@ -582,6 +584,7 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       ends: shared(b),
       at: w.tick,
       wrote: true,
+      byKnown: false,
     },
   )
 }
@@ -598,6 +601,7 @@ export function cameKnown(w: Walk, b: Binding, ty: i32) {
       ends: true,
       at: w.tick,
       wrote: false,
+      byKnown: false,
     },
   )
 }
@@ -671,6 +675,7 @@ export function partHolds(
       ends: true,
       at: w.tick,
       wrote: true,
+      byKnown: false,
     },
   )
 }
@@ -733,7 +738,7 @@ export function showSplit(
   if isGone(read) { return }
   // A write since the test, as one in the condition itself, leaves nothing shown.
   if w.tested[bare(node)] != writesNow(w, p.b) { return }
-  const add = (of: Spot, s: Split) => {
+  const add = (of: Spot, s: Split, whole: i32) => {
     const ty = if yes { s.yes } else { s.no }
     const looked = looksIn(w.ts, ty)
     const f: Fact = {
@@ -745,6 +750,7 @@ export function showSplit(
       ends: of.path != "" || shared(of.b) || looked.length > 0,
       at,
       wrote: false,
+      byKnown: ty == NEVER && whole != NEVER,
     }
     if stands(w, f) { out.push(f) }
   }
@@ -753,7 +759,13 @@ export function showSplit(
   const s = split(w.ts, t, x)
   // A list that nothing is written to passes every test of one, and what the other arm does may yet write to it.
   if s.no == NEVER && !yes && isOpen(w.opens, t) { return }
-  add(p, s)
+  // What the test alone says, of the part as it is where no test before it is counted.
+  const all = split(
+    w.ts,
+    if p.path == "" { p.b.ty } else { w.raw[bare(node)] ?? read },
+    x,
+  )
+  add(p, s, if yes { all.yes } else { all.no })
   if p.steps.length == 0 { return }
   const name = p.steps[p.steps.length - 1]
   const steps = p.steps.slice(0, p.steps.length - 1)
@@ -764,7 +776,7 @@ export function showSplit(
   }
   const o = typeOf(w, of)
   if o >= 0 && membersOf(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
-    add(of, splitByField(w.ts, o, name, x))
+    add(of, splitByField(w.ts, o, name, x), NEVER)
   }
 }
 
@@ -854,6 +866,19 @@ export function sawTest(w: Walk, node: i32, ty: i32) {
 // Whether `facts` say that no value gets here: a test that they come from is never true.
 export function rulesOut(facts: Fact[]): boolean {
   return facts.some((f) => f.ty == NEVER)
+}
+
+// Walks an arm that `facts` rule out for its mistakes alone, and drops its code. The part that rules it
+// out has no type in it, so nothing is said of a read of it. An arm that the types rule out with nothing
+// known is not walked.
+export function ruledOut(w: Walk, facts: Fact[], walk: () => void) {
+  if !facts.every((f) => f.ty != NEVER || f.byKnown) { return }
+  const live = w.live
+  w.live = false
+  const outer = openBody(w.b)
+  walk()
+  closeBody(w.b, outer)
+  w.live = live
 }
 
 // Has `facts` hold from here.
