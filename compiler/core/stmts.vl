@@ -50,6 +50,7 @@ import {
 } from "../ast"
 import { findsChain } from "./chains"
 import { findsReads } from "./lint_facts"
+import { findsWritten, gotAlone, gotShared, isDropped } from "./redundant"
 import { findsArms } from "./dead_tests"
 import { findsTail, findsVoid } from "./ends"
 import { OImm, OVar, Opnd, PrimOp, SReturn, ovOf, sIf } from "../ir"
@@ -492,7 +493,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     bind(w, b)
     return
   }
-  const written = if n.letType < 0 { -1 } else { typeAt(w, n.letType) }
+  const written = if n.letType < 0 || isDropped(w, node) { -1 } else { typeAt(w, n.letType) }
   const common = !fixed && isCommon(w, n.letName)
   if n.letInit < 0 {
     const kind = if common && written >= 0 { shapeOf(w.ts, written) } else { NEVER }
@@ -526,6 +527,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     return
   }
   const v = expr(w, n.letInit, written)
+  if !common { findsWritten(w, n, node, written) }
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
   const tree = v.tree
   if written < 0 && fixed && tree != null && !isRun(tree) {
@@ -544,6 +546,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     )
     b.tree = if b.ty == NEVER { null } else { namedTree(tree) }
     bind(w, b)
+    gotAlone(w, node, v, b.ty)
     return
   }
   if common && !isGone(v.ty) && v.ty != VOID {
@@ -567,6 +570,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   )
   b.written = written >= 0
   if written < 0 {
+    gotAlone(w, node, v, ty)
     b.open = v.open
     const r = v.read
     b.from = if r == null { -1 } else { r.from }
@@ -634,12 +638,15 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
     return
   }
   // A literal that a use gave a wider type is made at it.
+  const dropped = isDropped(w, node)
   const wider = w.run.cells[node]?.raised.has(node) ?? false
   const v = expr(
     w,
     n.letInit,
-    if b.written || wider && b.made != null { b.ty } else { -1 },
+    if b.written && !dropped || wider && b.made != null { b.ty } else { -1 },
   )
+  if b.written { findsWritten(w, n, node, b.ty) }
+  if dropped { gotShared(w, node, v) }
   bind(w, b)
   event(w, "write", b.cell, node)
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }

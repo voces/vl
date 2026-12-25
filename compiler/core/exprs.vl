@@ -1,6 +1,7 @@
 // Expressions: each is typed and its code written in one step.
 
-import { given } from "./opens"
+import { given, isOpen, underOneName } from "./opens"
+import { findsGiver } from "./redundant"
 import { layoutPart } from "./flat"
 import { every } from "std:array"
 import { deliver } from "./deliver"
@@ -257,7 +258,7 @@ import {
   wroteShared,
 } from "./nulls"
 import { bothLists, listLiteral } from "./build_lists"
-import { heldAt, varies } from "./types"
+import { heldAt, slotType, varies } from "./types"
 import { calledTok, functionValue } from "./closures"
 import { areOneEach, isConcrete } from "./known_funcs"
 import { calledLocal, lambdaHere } from "./functions"
@@ -325,7 +326,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     IsExpr => isTest(w, n, node)
     MatchExpr => matchValue(w, n, node, want, { of: armOf, given: armWith, choice })
     AsExpr => castOf(w, n, node)
-    FuncDecl => lambda(w, node)
+    FuncDecl => lambda(w, node, want)
     WhileStmt | ForRange | ForIn => w.run.loopValue(w, node, want)
     Block => unbuilt(w, node, "a block's value")
     ShapeForm => {
@@ -350,9 +351,9 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
   return if isBool(w, v.ty) { operand(w, v, node) } else { imm(BOOL, 0) }
 }
 
-function lambda(w: Walk, node: i32): Value {
+function lambda(w: Walk, node: i32, want: i32): Value {
   shownInside(w, node)
-  const a = lambdaHere(w, node)
+  const a = lambdaHere(w, node, want)
   return if a == null { noValue() } else { functionValue(w, a, node) }
 }
 
@@ -446,7 +447,10 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     && shapeOf(w.ts, v.ty) == I64 {
     fault(w, node, { q: "closed", to: b.ty, from: v.ty, name: "" })
   } else if h.raised[b.width] == null || h.raised[b.width] == b.ty {
-    if b.written { asked(w, v, b.ty) }
+    if b.written {
+      asked(w, v, b.ty)
+      findsGiver(w, b, v)
+    }
     o = deliverTo(w, v, b.ty, node)
   }
   growsIn(w, b, v)
@@ -877,6 +881,9 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const left = expr(w, n.binLeft, leftFor(w, op, n.binLeft))
   const own = operatorOf(w, op, left)
   if own != null {
+    if op == "+" {
+      finds(w, node, false, plainly("joins text", STR, n.binLeft, ""))
+    }
     return callOwn(w, own, left, n.binLeft, [n.binRight], node, want)
   }
   const compares = op == "==" || op == "!="
@@ -950,8 +957,8 @@ function combined(
   rAt: i32,
 ): Value {
   if op == "/" || op == "%" { findsZero(w, l, r, rAt) }
-  if op == "+" && isStr(w, l.ty) {
-    finds(w, node, true, plainly("joins text", STR, lAt, ""))
+  if op == "+" && !isGone(l.ty) {
+    finds(w, node, isStr(w, l.ty), plainly("joins text", STR, lAt, ""))
   }
   if isGone(l.ty) || isGone(r.ty) { return goneBy([l.ty, r.ty]) }
   const own = operatorOf(w, op, l)
@@ -1975,6 +1982,11 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
     -1,
   )
   if a.ty == b.ty { return a.ty }
+  const met = underOneName(w.opens, a.ty)
+  const other = underOneName(w.opens, b.ty)
+  if isOpen(w.opens, met) && slotType(w.ts, met) == slotType(w.ts, other) {
+    return if met == other { met } else { heldAt(w.ts, slotType(w.ts, met)) }
+  }
   // A constant goes where the other side's type has a place for it.
   if takesConstant(w, a, b) { return a.ty }
   if takesConstant(w, b, a) { return b.ty }
