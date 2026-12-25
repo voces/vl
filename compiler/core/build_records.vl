@@ -1,0 +1,299 @@
+// What the walk writes for a record under construction (building.vl): its fields, one by one, the record that is
+// made of them, and `finish`.
+
+import {
+  BinExpr,
+  FuncDecl,
+  Ident,
+  Member,
+  SHAPE_FINISH,
+  ShapeForm,
+  nodeAt,
+  nodeChildren,
+} from "../ast"
+import { findIndex, includes, mapIndexed, some } from "std:array"
+import { Opnd, ovOf, sIf } from "../ir"
+import { BOOL, NULL } from "./table"
+import { Binding, Building } from "./record"
+import {
+  Value,
+  Walk,
+  binding,
+  bindingOf,
+  choice,
+  fault,
+  heldAs,
+  noValue,
+  plain,
+  readOf,
+  unbuilt,
+} from "./values"
+import {
+  assign,
+  closeBody,
+  imm,
+  let_,
+  local,
+  openBody,
+  readGlobal,
+  stageAt,
+  stmt,
+} from "./code"
+import { fieldAt, newRecord, recordNode } from "./records"
+import { givesParts, isFinished } from "./building"
+import { freeNames } from "./functions"
+import { holdsFunc, knownAs } from "./fits"
+import { heldAt } from "./types"
+import { intoPart, intoSlot } from "./lists"
+import { isNew, membersOf, unionOf } from "./shapes"
+
+// What `exprs.vl:store` does.
+type Store = (b: Binding, v: Value, node: i32) => Value
+
+// Notes for `b`, a variable declared with no value, that its fields may get theirs one by one.
+export function mayBuild(w: Walk, b: Binding) {
+  const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
+  const names: string[] = []
+  givenIn(root, b.name, names)
+  if names.length == 0
+    || membersOf(w.ts, b.ty).length != 1
+    || isNew(w.ts, knownAs(w.ts, b.ty)) {
+    return
+  }
+  const r = recordNode(w, b.ty)
+  if r == null { return }
+  const fields: Binding[] = []
+  for name, k in r.names {
+    const ty = heldAt(w.ts, r.kids[k])
+    const f = binding(b.name + "." + name, -1, ty, local(w.b, ty), false, -1)
+    f.written = true
+    fields.push(f)
+    w.unset = w.unset.concat([f.slot])
+  }
+  const flag = () => {
+    const v = local(w.b, BOOL)
+    assign(w.b, v, imm(BOOL, 0))
+    return v
+  }
+  b.parts = {
+    names: r.names,
+    fields,
+    made: flag(),
+    has: if names.includes("") { fields.map((_f) => flag()) } else { [] },
+    loops: w.loops.length,
+    begun: false,
+    uses: [],
+    early: [],
+    given: false,
+  }
+}
+
+// Where a field of record `b` gets its value alone for the first time: refuses each write to a field of it in
+// a function.
+function onlyHere(w: Walk, b: Binding) {
+  const p = b.parts
+  if p == null || p.given || b.cell == "" { return }
+  storesOf(w.m.root, b.name, false, (at) => {
+    fault(w, at, { q: "built elsewhere", name: b.name })
+  })
+}
+
+// Tells `found` of each write in a function under `node`, or where `inside` one, to a field of variable
+// `name` of the module.
+function storesOf(
+  node: i32,
+  name: string,
+  inside: boolean,
+  found: (at: i32) => void,
+) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is FuncDecl && !freeNames(node).includes(name) { return }
+  if inside && n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(n.binLeft)
+    const of = if to is Member { nodeAt(to.memObj) } else { null }
+    if of is Ident && of.identName == name { found(node) }
+  }
+  for k in nodeChildren(node) {
+    storesOf(k, name, inside || n is FuncDecl, found)
+  }
+}
+
+// The fields of a variable `name` that the code at `node` writes, and "" where it finishes one.
+function givenIn(node: i32, name: string, out: string[]) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is ShapeForm && n.shKind == SHAPE_FINISH && n.shName == name {
+    out.push("")
+  }
+  if n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(n.binLeft)
+    const of = if to is Member { nodeAt(to.memObj) } else { null }
+    if to is Member && of is Ident && of.identName == name {
+      out.push(to.memProp)
+    }
+  }
+  for k in nodeChildren(node) { givenIn(k, name, out) }
+}
+
+// Whether the record may be made already where the walk is.
+function maybeMade(w: Walk, p: Building): boolean {
+  return p.begun || w.loops.length > p.loops
+}
+
+function isMade(p: Building): Opnd { return ovOf(p.made) }
+
+function madeRecord(w: Walk, b: Binding): Opnd {
+  return if b.cell == "" { ovOf(b.slot) } else { readGlobal(w.b, b.cell, b.ty) }
+}
+
+// What field `n` of record `b`, which is under way, holds.
+export function readPart(w: Walk, b: Binding, n: Member, node: i32): Value {
+  const p = b.parts
+  if p == null || isFinished(w, b, n.memObj) { return noValue() }
+  const k = p.names.indexOf(n.memProp)
+  if k < 0 {
+    fault(w, node, { q: "member", on: b.ty, name: n.memProp })
+    return noValue()
+  }
+  const f = p.fields[k]
+  if w.unset.includes(f.slot) {
+    fault(w, node, { q: "unassigned", name: f.name })
+    return noValue()
+  }
+  if !maybeMade(w, p) {
+    return plain(f.ty, stageAt(w.b, f.ty, ovOf(f.slot), w.b.at.length))
+  }
+  return plain(
+    f.ty,
+    choice(
+      w,
+      f.ty,
+      isMade(p),
+      () => fieldAt(w, plain(b.ty, madeRecord(w, b)), n.memProp, node),
+      () => ovOf(f.slot),
+    ),
+  )
+}
+
+// The variable of the field of record `b`, which is under way, that `n` writes, or null after a fault.
+export function partGiven(
+  w: Walk,
+  b: Binding,
+  n: Member,
+  node: i32,
+): Binding | null {
+  const p = b.parts
+  if p == null || isFinished(w, b, n.memObj) { return null }
+  onlyHere(w, b)
+  givesParts(w, b)
+  if refusesFunctions(w, b) { return null }
+  const k = p.names.indexOf(n.memProp)
+  if k < 0 {
+    fault(w, node, { q: "member", on: b.ty, name: n.memProp })
+    return null
+  }
+  return p.fields[k]
+}
+
+function refusesFunctions(w: Walk, b: Binding): boolean {
+  if !holdsFunc(w.ts, b.ty) { return false }
+  fault(w, b.node, { q: "function field" })
+  w.unset = w.unset.filter((u) => u != b.slot)
+  return true
+}
+
+// Once `f`, a field of record `b`, holds a value: puts it in the record where that is made already, and
+// makes the record where no field is left.
+export function partHasValue(
+  w: Walk,
+  b: Binding,
+  f: Binding,
+  node: i32,
+  store: Store,
+) {
+  const p = b.parts
+  const r = recordNode(w, b.ty)
+  if p == null || r == null { return }
+  const k = p.fields.findIndex((x) => x === f)
+  const again = maybeMade(w, p)
+  if p.has.length > 0 { assign(w.b, p.has[k], imm(BOOL, 1)) }
+  if again {
+    const outer = openBody(w.b)
+    const v = intoPart(
+      w,
+      readOf(w, f, node),
+      b.ty,
+      f.ty,
+      f.ty,
+      p.names[k],
+      node,
+    )
+    if v != null {
+      stmt(w.b, { sfV: madeRecord(w, b), sfIx: k, sfSrc: v, sfPark: false })
+    }
+    whereMade(w, p, closeBody(w.b, outer), [])
+  }
+  if p.fields.some((x) => w.unset.includes(x.slot)) { return }
+  const outer = openBody(w.b)
+  store(b, plain(knownAs(w.ts, b.ty), newOf(w, b, p, node)), node)
+  const body = closeBody(w.b, outer)
+  if again {
+    whereMade(w, p, [], body)
+  } else {
+    for s in body { w.b.at.push(s) }
+  }
+}
+
+function whereMade(w: Walk, p: Building, yes: i32[], no: i32[]) {
+  stmt(w.b, sIf(isMade(p), yes, no, -1, no.length > 0))
+}
+
+// A new record of the fields of `b`.
+function newOf(w: Walk, b: Binding, p: Building, node: i32): Opnd {
+  const r = recordNode(w, b.ty)
+  if r == null { return ovOf(-1) }
+  const fields = p.fields.mapIndexed(
+    (f, k): Opnd => intoSlot(w, plain(f.ty, ovOf(f.slot)), r.kids[k], node),
+  )
+  return let_(w.b, knownAs(w.ts, b.ty), newRecord(fields))
+}
+
+// Once variable `b` holds a record.
+export function isWhole(w: Walk, b: Binding) {
+  const p = b.parts
+  if p == null { return }
+  w.unset = w.unset.filter((u) => !p.fields.some((f) => f.slot == u))
+  assign(w.b, p.made, imm(BOOL, 1))
+  p.begun = true
+}
+
+// `finish x`: the record, or null where a field has no value.
+export function finished(w: Walk, n: ShapeForm, node: i32): Value {
+  const at = nodeAt(n.shA)
+  const b = if at is Ident { bindingOf(w, at.identName) } else { null }
+  const p = if b == null { null } else { b.parts }
+  if b == null || p == null || b.ahead {
+    fault(w, node, { q: "not building", name: n.shName })
+    return noValue()
+  }
+  if isFinished(w, b, node) || refusesFunctions(w, b) { return noValue() }
+  const ty = unionOf(w.ts, [b.ty, NULL])
+  const whole = !w.unset.includes(b.slot)
+  if !whole {
+    onlyHere(w, b)
+    givesParts(w, b)
+  }
+  w.unset = w.unset.concat([p.made])
+  const record = () => heldAs(w, madeRecord(w, b), b.ty, ty)
+  if whole { return plain(ty, record()) }
+  if b.cell != "" {
+    return unbuilt(w, node, "`finish` of a record that functions share")
+  }
+  let from = (): Opnd => heldAs(w, newOf(w, b, p, node), knownAs(w.ts, b.ty), ty)
+  for has in p.has {
+    const yes = from
+    from = () => choice(w, ty, ovOf(has), yes, () => heldAs(w, imm(NULL, 0), NULL, ty))
+  }
+  return plain(ty, choice(w, ty, isMade(p), record, from))
+}

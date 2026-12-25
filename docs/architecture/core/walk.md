@@ -127,7 +127,8 @@ receiver to go by and is refused.
 [their own page](functions.md).
 
 **Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
-A value of several types, `is` and `match` are on [another](unions.md).
+A value of several types, `is` and `match` are on [another](unions.md), and so are
+[records that get their fields one by one](building.md).
 
 **Findings.** Code that does nothing, as a test that is always true, is on [its own page](findings.md).
 
