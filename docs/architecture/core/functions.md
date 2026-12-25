@@ -57,6 +57,16 @@ come after one (`common_vars.vl:commonLate`, `values.vl:commonType`).
 A variable that nothing writes once a lambda which uses it is made (`isDoneBefore`) is captured by its value,
 and a function called by name is handed what tests showed of it.
 
+**A variable whose value holds functions that use it** (`common_records.vl`), as in
+`const st = { count: 0, inc: () => { st.count += 1 } }`. None of those functions runs before the variable has
+its value (S3.2), so the walk makes the variable's record first, empty, and each function captures that. The type of
+the record can't be a part of the functions' types, since those are a part of what it holds. A function therefore knows
+the record by a name alone (`values.vl:isByName`), and the record is an object of the kind that functions are, which
+the function casts to its own type. What the variable holds is kept under the name from round to round
+(`stmts.vl:holdsItself`), and open parts in it belong to the name (`opens.vl:keptBy`), as any of the functions may
+give them a type. Only a function that stands in the literal itself, at any depth, may capture the variable early
+(`partsOf`); a call there that reaches the variable is refused.
+
 A function inside another may have type parameters of its own. Its instance is named by the types of the
 instance that declares it (`Local.within`) and then its own, so its own calls and those from beside it ask for
 the same one. One that nothing calls is walked where it is declared, for what is wrong in it, when the types of

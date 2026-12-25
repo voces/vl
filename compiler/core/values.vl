@@ -33,6 +33,7 @@ import {
   imm,
   joinVar,
   let_,
+  local,
   newBuilder,
   openBody,
   readGlobal,
@@ -332,6 +333,9 @@ export type Walk = {
   copies: Copy[],
   // The value of each expression that is evaluated already, for a call that takes its node.
   ready: Map<i32, Value>,
+  // The functions that stand as a part of the value which the walk gives a variable: none of them runs before
+  // the variable has it.
+  kept: i32[],
 }
 
 // The copy of a field walk's body that is walked for field `name`, at place `index`, of type `ty`, of record
@@ -499,6 +503,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     stored: Map(),
     nested: [],
     ready: Map(),
+    kept: [],
     opens: {
       ts: run.ts,
       i,
@@ -526,21 +531,24 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     if b.ty != NEVER { op = readGlobal(w.b, b.cell, b.ty) }
   } else if b.common >= 0 {
     w.b.node = node
-    const whole = heldAt(w.ts, typeAt(w.ts, b.common).kids[0])
-    op = let_(
-      w.b,
-      whole,
-      {
-        gfV: ovOf(b.slot),
-        gfIx: 0,
-        gfAt: -1,
-        gfStored: false,
-        gfStr: false,
-        gfShared: false,
-      },
-    )
-    // One declared with no value is null until its first write, which each read comes after.
-    op = w.run.narrowed(w, op, whole, b.ty)
+    // One that holds itself has no type in the first round.
+    if b.ty != NEVER {
+      const { ix, whole } = commonPlace(w, b)
+      op = let_(
+        w.b,
+        whole,
+        {
+          gfV: ovOf(b.slot),
+          gfIx: ix,
+          gfAt: -1,
+          gfStored: false,
+          gfStr: false,
+          gfShared: false,
+        },
+      )
+      // One declared with no value is null until its first write, which each read comes after.
+      op = w.run.narrowed(w, op, whole, b.ty)
+    }
   }
   return {
     ty: b.ty,
@@ -1045,6 +1053,23 @@ export function isCommonRecord(ts: Types, t: i32): boolean {
   return t >= 0 && startsWith(ts.nodes[t].name, COMMON)
 }
 
+// Whether shared record `t` is known by its name alone, as one whose variable holds functions that use the
+// variable: the type of what it holds would have itself as a part.
+export function isByName(ts: Types, t: i32): boolean {
+  return isCommonRecord(ts, t) && ts.nodes[t].form == "known"
+}
+
+// The place that shared variable `b` has in its record, and the type there.
+export function commonPlace(w: Walk, b: Binding): { ix: i32, whole: i32 } {
+  if isByName(w.ts, b.common) {
+    return {
+      ix: 1,
+      whole: heldAt(w.ts, unionOf(w.ts, [slotType(w.ts, b.ty), NULL])),
+    }
+  }
+  return { ix: 0, whole: heldAt(w.ts, typeAt(w.ts, b.common).kids[0]) }
+}
+
 // What keeps the type of the variable of common_vars.vl that has `name`, in every function that uses it.
 export function commonHolder(w: Walk, name: string): Instance {
   const had = w.run.commons[name]
@@ -1068,7 +1093,11 @@ export function keeperOf(w: Walk, b: Binding, node: i32): Instance {
 
 // What a function that uses `b` around it is handed: its value, or the record that it lives in.
 export function handed(w: Walk, b: Binding, node: i32): Value {
-  return if b.common < 0 { readOf(w, b, node) } else { plain(b.common, ovOf(b.slot)) }
+  if b.common < 0 { return readOf(w, b, node) }
+  if !isByName(w.ts, b.common) { return plain(b.common, ovOf(b.slot)) }
+  const at = local(w.b, b.common)
+  assign(w.b, at, let_(w.b, b.common, { dvV: ovOf(b.slot), dvOp: "retag" }))
+  return plain(b.common, ovOf(at))
 }
 
 // The instance that keeps the type of the `let` at `node`: its cell, or the one being walked.

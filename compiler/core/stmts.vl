@@ -3,13 +3,8 @@
 import { findIndex } from "std:array"
 import { leaveBare, leaveWith } from "./loop_values"
 import { functionsIn, holdsFunc, kindOf, ownOf } from "./fits"
-import {
-  commonLate,
-  commonName,
-  commonOf,
-  commonRaised,
-  isCommon,
-} from "./common_vars"
+import { commonLate, commonOf, isCommon } from "./common_vars"
+import { commonName, commonRaised, commonSelf, partsOf } from "./common_records"
 import { isAnother } from "./generics"
 import { isGeneric } from "./known_funcs"
 import { standingBody } from "./stands"
@@ -18,7 +13,7 @@ import { hearAgain } from "./hear"
 import { operatorDeclared } from "./operators"
 import { getterDeclared } from "./getters"
 import { eitherMade, madeAt, namedMade } from "./made"
-import { adopted } from "./opens"
+import { adopted, given, keptBy } from "./opens"
 import {
   ArrayLit,
   AsExpr,
@@ -101,7 +96,13 @@ import {
 import { membersOf, same, shapeOf, showType, unnamed } from "./shapes"
 import { deliver } from "./deliver"
 import { armType, assigned, condition, expr } from "./exprs"
-import { bringAround, localFunction, walkAlone, writtenHere } from "./functions"
+import {
+  bringAround,
+  localFunction,
+  uses,
+  walkAlone,
+  writtenHere,
+} from "./functions"
 import { bindTypes, meetsResult } from "./generics"
 import { faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
@@ -168,6 +169,7 @@ import {
   binding,
   bindingOf,
   bringIn,
+  commonPlace,
   constant,
   deliverTo,
   dropped,
@@ -176,21 +178,26 @@ import {
   fault,
   hearName,
   heard,
+  heldAs,
   isGone,
   isNum,
   isShared,
+  keeperOf,
   lambdaAt,
   lasting,
   mayBeNull,
+  meets,
   narrowed,
   newWalk,
   oneOf,
   operand,
   placed,
   plain,
+  raise,
   raisedTo,
   scoped,
   storeShared,
+  toSlot,
   unbuilt,
 } from "./values"
 
@@ -533,7 +540,9 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     mayBuild(w, b)
     return
   }
+  const self = if common { null } else { usingItself(w, n, node) }
   const v = expr(w, n.letInit, written)
+  if self != null { w.kept = [] }
   if !common { findsWritten(w, n, node, written) }
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
   // A type parameter that stands for a function is its signature here, and the variable holds the function that
@@ -567,9 +576,16 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   const born = written < 0 && tree != null && !isRun(tree)
   const ty = if w.i.raised.has(factAt(w, node)) && !born { heldBy(w, raisedTo(w, node), v.ty) } else if written >= 0 { if fixed || kindOf(w.ts, written).form != "func" { placed(w, v, written) } else { written } } else if v.ty == VOID { NEVER } else if born { w.i.raised[factAt(w, node)] ?? v.ty } else { v.ty }
   if written >= 0 { asked(w, v, ty) }
+  if self != null {
+    holdsItself(w, self, v, ty, n.letInit)
+    self.written = written >= 0
+    self.made = v.made
+    self.open = v.open
+    return
+  }
   const o = deliverTo(w, v, ty, n.letInit)
-  const slot = local(w.b, ty)
   w.b.node = node
+  const slot = local(w.b, ty)
   assign(w.b, slot, o)
   const b = binding(
     n.letName,
@@ -592,6 +608,45 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     if fixed && ty == STR && v.op is OStr { b.text = v.op }
   }
   bind(w, b)
+}
+
+// The variable that `n` declares, where the literal that it begins with holds functions that use it, else null.
+// None of them runs before the variable has its value (S3.2).
+function usingItself(w: Walk, n: LetDecl, node: i32): Binding | null {
+  if lambdaAt(n.letInit) >= 0 { return null }
+  const parts = partsOf(n.letInit)
+  const own = bindingOf(w, n.letName)
+  if own == null || !own.ahead || !parts.some((k) => uses(w, k, own)) {
+    return null
+  }
+  const b = commonSelf(w, n.letName, node)
+  bind(w, b)
+  w.unset = w.unset.concat([b.slot])
+  w.kept = parts
+  return b
+}
+
+// Gives variable `b` its value `v`, which node `at` is, as a `ty`. Those that use it know the type from the next
+// round on.
+function holdsItself(w: Walk, b: Binding, v: Value, ty: i32, at: i32) {
+  w.unset = w.unset.filter((u) => u != b.slot)
+  if ty == NEVER || ty == VOID { return }
+  const h = keeperOf(w, b, b.node)
+  const had = h.raised[b.node]
+  if had != null { meets(w, ty, had, "write", at) }
+  if had == null || !same(w.ts, given(w.opens, had), given(w.opens, ty)) {
+    raise(w, h, b.node, keptBy(w.opens, h, ty))
+    b.ty = NEVER
+    return
+  }
+  const { ix, whole } = commonPlace(w, b)
+  const from = toSlot(
+    w,
+    whole,
+    heldAs(w, deliverTo(w, v, b.ty, at), b.ty, whole),
+  )
+  w.b.node = b.node
+  stmt(w.b, { sfV: ovOf(b.slot), sfIx: ix, sfSrc: from, sfPark: false })
 }
 
 // The variable that `n` declares with value `v`, where functions inside this one share it.
