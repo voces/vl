@@ -1,0 +1,74 @@
+// A value that is one of several functions, which its type names. A call of it branches on the number of
+// the function, and runs each at the types of the call; it gives what the results have in common (T9.14).
+
+import { some } from "std:array"
+import { ovOf } from "../ir"
+import { assign, let_, local, numberOf } from "./code"
+import { typeKey } from "./shapes"
+import { BOOL, I32, NEVER, VOID } from "./table"
+import { Value, Walk, fault, inVariable, noValue, plain } from "./values"
+
+// Calls `f`, in a variable, which is one of `all`, with `vs`, each out of the node in `nodes`.
+export function callOneOf(
+  w: Walk,
+  f: Value,
+  all: i32[],
+  nodes: i32[],
+  vs: Value[],
+  node: i32,
+): Value {
+  const wrong = w.faults.length
+  for v, i in vs {
+    if v.ty == VOID { fault(w, nodes[i], { q: "novalue" }) }
+  }
+  if w.faults.length > wrong || vs.some((v) => v.ty == NEVER) {
+    return noValue()
+  }
+  const args = vs.map((v) => inVariable(w, v))
+  const number = local(w.b, I32)
+  assign(
+    w.b,
+    number,
+    let_(
+      w.b,
+      I32,
+      {
+        gfV: f.op,
+        gfIx: 0,
+        gfAt: -1,
+        gfStored: false,
+        gfStr: false,
+        gfShared: false,
+      },
+    ),
+  )
+  return callFrom(w, { f, all, nodes, args, number, node }, 0)
+}
+
+// A call of a value `f` that is one of `all`, whose number is in the variable `number`.
+type SetCall = {
+  f: Value,
+  all: i32[],
+  nodes: i32[],
+  args: Value[],
+  number: i32,
+  node: i32,
+}
+
+// The call `c` of a value that is none of the first `k` functions of its set.
+function callFrom(w: Walk, c: SetCall, k: i32): Value {
+  const known = plain(c.all[k], c.f.op)
+  const runs = () => w.run.call(w, known, c.nodes, c.args, c.node)
+  if k == c.all.length - 1 { return runs() }
+  const own = numberOf(w.b, typeKey(w.ts, c.all[k]))
+  const test = let_(w.b, BOOL, { poOp: "eq", poArgs: [ovOf(c.number), own] })
+  const seeded = c.f.read != null && !c.f.read.fixed
+  return w.run.choose(
+    w,
+    test,
+    runs,
+    () => callFrom(w, c, k + 1),
+    seeded,
+    c.node,
+  )
+}

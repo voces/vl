@@ -1,10 +1,11 @@
 // Calls: which function, at which types, and what the call gives.
 
+import { callOneOf } from "./sets"
 import { callThrough, funcAt } from "./stands"
 import { Asked } from "./asked"
 import { Made, madeAt } from "./made"
 import { anyOpen, isOpen, namedAs, resultAt, toldBy } from "./opens"
-import { isUnsaid, kindOf, knownAs } from "./fits"
+import { functionsIn, isUnsaid, kindOf, knownAs } from "./fits"
 import {
   ArrayLit,
   BinExpr,
@@ -188,31 +189,40 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   }
   const a = functionOf(w, f.ty)
   const via = funcAt(w.ts, f.ty)
-  if a == null && via == null { return unbuilt(w, node, "a call of a value") }
+  const all = functionsIn(w.ts, f.ty)
+  if a == null && via == null && all.length == 0 {
+    return unbuilt(w, node, "a call of a value")
+  }
   if n.callArgNames.some((name) => name != "") {
     fault(w, node, { q: "label value" })
     return noValue()
   }
+  // The arguments may put another value where this one is read.
+  const g = inVariable(w, f)
+  if a != null && via == null {
+    return callTo(w, a, n, null, -1, node, g, want)
+  }
+  if n.callArgs.some(isSpread) {
+    return unbuilt(w, node, "a spread in a call of a value")
+  }
+  const vs: Value[] = []
+  const marks: i32[] = []
+  for arg, i in n.callArgs {
+    const around = w.argument
+    w.argument = isLiteral(arg)
+    const at = if via != null && i < via.kids.length - 1 { via.kids[i] } else { -1 }
+    vs.push(w.run.expr(w, arg, at))
+    w.argument = around
+    marks.push(w.b.at.length)
+  }
   if via != null {
-    const g = inVariable(w, f)
-    const vs: Value[] = []
-    const marks: i32[] = []
-    for arg, i in n.callArgs {
-      const around = w.argument
-      w.argument = isLiteral(arg)
-      vs.push(
-        w.run.expr(w, arg, if i < via.kids.length - 1 { via.kids[i] } else { -1 }),
-      )
-      w.argument = around
-      marks.push(w.b.at.length)
-    }
     const v = callThrough(w, g, f.ty, n.callArgs, vs, marks, node)
     bump(w, "()")
     return v
   }
-  if a == null { return noValue() }
-  // The arguments may put another value where this one is read.
-  return callTo(w, a, n, null, -1, node, inVariable(w, f), want)
+  const b = f.read
+  g.read = b
+  return callOneOf(w, g, all, n.callArgs, vs, node)
 }
 
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
@@ -549,6 +559,8 @@ export function callValue(
     bump(w, "()")
     return v
   }
+  const all = functionsIn(w.ts, f.ty)
+  if all.length > 1 { return callOneOf(w, f, all, nodes, vs, node) }
   const a = functionOf(w, f.ty)
   const s = if a == null { null } else { a.sig }
   if a == null || s == null { return unbuilt(w, node, "a call of a value") }
