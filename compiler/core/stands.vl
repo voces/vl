@@ -10,6 +10,7 @@ import {
   Callee,
   call,
   closeBody,
+  end,
   giveValue,
   imm,
   let_,
@@ -21,15 +22,16 @@ import {
   uses,
 } from "./code"
 import { functionOf, isTaken } from "./known_funcs"
-import { functionsIn, ownOf } from "./fits"
+import { functionsIn, namesFunc, ownOf } from "./fits"
 import { intoSlot } from "./lists"
 import { Instance, NEW, instanceOf, noteAsk } from "./record"
-import { membersOf, same, structure, typeKey } from "./shapes"
+import { blind, membersOf, same, structure, typeKey } from "./shapes"
 import { settle } from "./solve"
 import { BOOL, NEVER, TypeNode, Types, VOID, typeAt } from "./table"
 import { heldAt } from "./types"
 import { givenBack } from "./tops"
 import {
+  BY_NAME,
   Value,
   Walk,
   argumentsAt,
@@ -57,7 +59,9 @@ export function funcAt(ts: Types, t: i32): TypeNode | null {
 
 // The parameters that a call through `f` takes and what it gives, as slots of their types.
 function slotsOf(ts: Types, f: TypeNode): i32[] {
-  return f.kids.map((k) => if k == VOID { VOID } else { heldAt(ts, k) })
+  return f.kids.map(
+    (k) => if k == VOID || k == NEVER { k } else { heldAt(ts, k) },
+  )
 }
 
 // What `Run.standing` knows the instance by that calls the function of type `known` as one of `func`.
@@ -176,7 +180,8 @@ export function lackedAt(w: Walk, from: i32, func: i32): string {
       if q.q == "unbuilt" { return q.name }
     }
   }
-  return ""
+  // A place that knows the functions in it by name takes no other one yet.
+  return if namesFunc(w.ts, func) && blind(w.ts, from) == blind(w.ts, func) { BY_NAME } else { "" }
 }
 
 // What function value `f` gives when it is called as one of type `func`, or null where it can't be, or where
@@ -342,7 +347,7 @@ export function callThrough(
   const os = argumentsAt(w, nodes, params, slots.slice(0, last), vs, marks)
   if w.faults.length > wrong { return noValue() }
   if !w.live {
-    return if result == VOID { nothing(w, VOID) } else { nothing(w, slots[last]) }
+    return if result == VOID || result == NEVER { nothing(w, result) } else { nothing(w, slots[last]) }
   }
   const c: Callee = {
     key: THROUGH + typeKey(w.ts, func),
@@ -352,9 +357,14 @@ export function callThrough(
     result: slots[last],
   }
   const r = call(w.b, c, os.concat([f.op]))
-  if result == VOID {
+  if result == VOID || result == NEVER {
     stmt(w.b, { efRhs: r })
-    return plain(VOID, ovOf(-1))
+    if result == NEVER {
+      w.live = false
+      stmt(w.b, { tpWhy: 0 })
+      end(w.b)
+    }
+    return plain(result, ovOf(-1))
   }
   return plain(slots[last], let_(w.b, slots[last], r))
 }
