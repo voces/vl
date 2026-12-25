@@ -422,7 +422,8 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     }
   }
   const written = functionsIn(w.ts, v.ty)
-  if b.generic && written.length > 0 && !written.some((m) => isGeneric(w, m)) {
+  const concrete = if written.length > 0 { !written.some((m) => isGeneric(w, m)) } else { isFunction(w.ts, v.ty) }
+  if b.generic && concrete {
     fault(w, node, { q: "generic let", name: b.name })
   }
   const known = knownAs(w.ts, b.ty)
@@ -431,7 +432,11 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     raise(w, keeperOf(w, b, b.node), b.node, all)
     return plain(all, o)
   }
-  if functionsIn(w.ts, b.ty).length > 0 {
+  if functionsIn(w.ts, b.ty).length > 0
+    || !b.written
+      && isFunction(w.ts, b.ty)
+      && functionsIn(w.ts, v.ty).length > 0
+      && deliver(w.ts, v.ty, b.ty, false).how == "refused" {
     rise(w, b, ownOf(w.ts, v.ty))
   } else if varies(w.ts, known) && !isBox(w.ts, b.ty) {
     rise(w, b, placed(w, v, known))
@@ -1675,9 +1680,8 @@ function armWith(w: Walk, node: i32, give: () => Value): Arm {
   return arm
 }
 
-// What `a` gives where `test` holds, and `b` where it doesn't: nothing where one of them gives nothing, and
-// a number at the type that both reach. `seeded` says that the first use of the function called says whether
-// its calls give something (T9.15).
+// What `a` gives where `test` holds, and `b` where it doesn't: nothing where one of them gives nothing.
+// `seeded` says that the first use of the function called says whether its calls give something (T9.15).
 export function choose(
   w: Walk,
   test: Opnd,
@@ -1699,20 +1703,20 @@ export function choose(
       "a variable of functions of which only some give a value",
     )
   }
-  if isNum(shapeOf(w.ts, x.value.ty))
-    && isNum(shapeOf(w.ts, y.value.ty))
-    && !same(w.ts, x.value.ty, y.value.ty)
-    && x.live
-    && y.live {
-    return unbuilt(w, node, "a call that gives numbers of several types")
-  }
   if none {
     w.b.at = outer
     w.live = w.live && (x.live || y.live)
     stmt(w.b, sIf(test, x.body, y.body, -1, false))
     return plain(VOID, ovOf(-1))
   }
-  return choice(w, test, x, y, node, meeting(w, x.value, y.value), outer)
+  // Results of functions are typed values, so numbers of unlike types keep theirs (T3.6).
+  const each = x.live
+    && y.live
+    && isNumeric(w.ts, x.value.ty, false)
+    && isNumeric(w.ts, y.value.ty, false)
+    && !same(w.ts, x.value.ty, y.value.ty)
+  const to = if each { join(w.ts, [x.value.ty, y.value.ty]) } else { meeting(w, x.value, y.value) }
+  return choice(w, test, x, y, node, to, outer)
 }
 
 // `at == null` or `at != null`, for a read that may find nothing.
@@ -1968,8 +1972,8 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   )
   if a.ty == b.ty { return a.ty }
   // A constant goes where the other side's type has a place for it.
-  if takesConstant(w, a, b) { return a.ty }
-  if takesConstant(w, b, a) { return b.ty }
+  if a.tree == null && takesConstant(w, a.ty, b) { return a.ty }
+  if b.tree == null && takesConstant(w, b.ty, a) { return b.ty }
   const nullable = withNull(w, a, b)
   if nullable != NEVER { return nullable }
   const t = oneOf(w.ts, given(w.opens, a.ty), given(w.opens, b.ty))
@@ -1993,13 +1997,12 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   return severalOf(w, a, b)
 }
 
-// Whether `v`, of several types, one of which may be `null`, has one for constant `c`.
-function takesConstant(w: Walk, v: Value, c: Value): boolean {
+// Whether `ty`, of several types, one of which may be `null`, has one for constant `c`.
+export function takesConstant(w: Walk, ty: i32, c: Value): boolean {
   const t = if c.tree != null { numeralIn(w.ts, c.tree) } else { literalOf(w.ts, c) }
   return t >= 0
-    && v.tree == null
-    && (isSeveral(w.ts, v.ty) || mayBeNull(w.ts, v.ty))
-    && deliver(w.ts, t, v.ty, true).how != "refused"
+    && (isSeveral(w.ts, ty) || mayBeNull(w.ts, ty))
+    && deliver(w.ts, t, ty, true).how != "refused"
 }
 
 // The type of several that values `a` and `b` meet at, or `NEVER` where one of them does not go there as it is.
