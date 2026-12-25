@@ -2,11 +2,11 @@
 // the answers they had, is taken from the build before and not walked.
 
 import { max } from "std:math"
-import { boundsText, grows, signatureAt } from "./generics"
+import { boundsText, noteGrowing, signatureAt } from "./generics"
 import { LetDecl, i32ToStr, nodeAt, paramDefaultIsCallsite } from "../ast"
 import { OImm, OStr, Opnd } from "../ir"
 import { typeOfDecl } from "./annotations"
-import { isRight } from "./calls"
+import { isRead, isRight } from "./calls"
 import { isLambda } from "./closures"
 import { Tree } from "./consts"
 import {
@@ -79,6 +79,7 @@ export function reuseModule(
     for c in m.cells { empty(c, true) }
   }
   const news = run.all.list.slice(count, run.all.list.length)
+  noteGrowing(run, count)
   forget(run.all, count)
   if !taken { return null }
   for i in news {
@@ -160,9 +161,18 @@ function comingBack(run: Run): {[string]: boolean} {
   return out
 }
 
-// What the next build may take of this one's walks. A module that this build took all it needed of
+// Whether `run` took anything of the build before that it may not: whether types grow without end
+// (T9.8) rests on who called whom first, which only a walk of everything finds.
+export function tookWrongly(run: Run): boolean {
+  noteGrowing(run, 0)
+  const b = run.before
+  return run.grew && b != null && b.modules.values().some((m) => m != null)
+}
+
+// What the next build may take of this one's walks: nothing where types grow. A module that this build took all it needed of
 // keeps the bytes it had.
 export function savedWalks(run: Run): {[string]: u8[]} {
+  if run.grew { return Map() }
   const back = comingBack(run)
   const of: {[string]: Own} = Map()
   for key, m in run.modules {
@@ -242,7 +252,6 @@ function stillSays(t: Taking, o: Instance): boolean {
     if at != null && at.home == t.m.key {
       const mine = t.inside[at.key]
       if mine != null {
-        if q.about != "cell" && !calledBy(t, o, mine) { return false }
         if !stillSays(t, mine) { return false }
         continue
       }
@@ -252,28 +261,13 @@ function stillSays(t: Taking, o: Instance): boolean {
         const old = instanceOfBefore(run, t.had, at)
         if old == null { return false }
         t.inside[at.key] = old
-        if !calledBy(t, o, old) { return false }
         t.olds.push(old)
         if !stillSays(t, old) { return false }
         continue
       }
       if now != null && now.at != SETTLED { return false }
     }
-    const i = if at == null || q.about == "cell" { null } else { instanceNow(run, at) }
-    if i != null && !calledBy(t, o, i) { return false }
     if answerNow(run, q) != q.says || !isOver(run, q) { return false }
-  }
-  return true
-}
-
-// Notes that `o` calls `i`, if nothing did before. False where the types of such calls grow (T9.8), which
-// rests on all the callers above.
-function calledBy(t: Taking, o: Instance, i: Instance): boolean {
-  if i.asked < 0 && grows(t.run.ts, o, i.decl, i.params.concat(i.args)) {
-    return false
-  }
-  if i.at == NEW || t.inside.has(i.key) {
-    if i.asker == null && i !== t.olds[0] { i.asker = o }
   }
   return true
 }
@@ -289,6 +283,7 @@ function stillCame(run: Run, had: Module, m: Module): boolean {
       same = answerNow(run, q) == q.says
     }
   }
+  noteGrowing(run, count)
   forget(run.all, count)
   return same
 }
@@ -314,7 +309,6 @@ function take(
     inside: Map(),
     asked: Map(),
   }
-  from[0].asker = first.asker
   for o in from {
     t.olds.push(o)
     t.inside[o.key] = o
@@ -330,7 +324,6 @@ function take(
     if n == 0 { continue }
     const i = instanceNow(run, placeOf(o))
     if i == null { return false }
-    if i.asker == null { i.asker = o.asker }
     news.push(i)
   }
   for o, n in olds {
@@ -494,8 +487,9 @@ function answerNow(run: Run, q: Ask): string {
     if q.about == "right" {
       return if isRight(newWalk(run, asideOf(i.home)), i) { "right" } else { "wrong" }
     }
-    // A call reads the body of a function with type parameters only for what isn't written.
-    if !i.open && i.args.length > 0 && q.about == "call" { return "" }
+    if q.about == "call" && !isRead(newWalk(run, asideOf(i.home)).opens, i) {
+      return ""
+    }
     settle(run.solve, i, null, run.walk)
     return if q.about == "uses" { usesText(run.ts, i) } else { resultText(run, i) }
   }

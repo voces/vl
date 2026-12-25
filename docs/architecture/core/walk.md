@@ -219,9 +219,9 @@ through the same bytes (`record.vl:Saved`).
   (`reuse.vl:comingBack`). A module below was handed a function or a type of it, and what such a ring gives
   can rest on where it was entered. Nor is anything taken that rests on what is still being walked, and
   what is taken asks its questions in the order that a walk comes to them (`stillSays`).
-- **Whether types grow without end (T9.8) rests on all callers above a call** (`generics.vl:grows`). So each call
-  that is taken is tried again under its callers of this build (`reuse.vl:calledBy`), and an instance with a
-  call that is refused for it is never saved.
+- **Whether types grow without end (T9.8) rests on who called whom first** (`generics.vl:grows`), which only a walk of
+  everything finds. So a build in which a function comes to itself at types that hold its own (`noteGrowing`) takes
+  nothing and saves nothing: if it took something before that shows, it starts again (`reuse.vl:tookWrongly`).
 - **What a round that is gone asked is kept apart** (`Module.thrown`). It has to be answered as before, since it gave
   the variables their types, and the instances made to answer it are forgotten.
 - **What a reader sees of another module's declaration is in the answer's text** (`reuse.vl:textOf`): that it is

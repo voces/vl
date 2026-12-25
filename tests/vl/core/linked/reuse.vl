@@ -673,7 +673,7 @@ it(
     // A new field goes to `saved.vl:putInstance` and `getInstance` and to `reuse.vl:fill`, unless
     // each build works it out.
     expect(fieldsOf(i)).toEqual(
-      " args around asked asker asks at born bound by calls code decl ends events faults generic gives grown hands home joins key low moved name narrow open opens order params proof puts raised reach result ring round said small stands steps stuck taken tried types uses wide writes wrong",
+      " args around asked asker asks at born bound by calls code decl ends events faults generic gives hands home joins key low moved name narrow open opens order params proof puts raised reach result ring round said small stands steps stuck taken tried types uses wide writes wrong",
     )
     const s: Signature = {
       params: [],
@@ -824,7 +824,7 @@ it("finds a mistake again in a ring that goes through two modules", () => {
       [g, "// 1\n" + g, "// 2\n" + g],
     ),
   ).toEqual(
-    "ab refused, b refused, b refused",
+    "ab refused, ab refused, ab refused",
   )
 })
 
@@ -836,7 +836,7 @@ it("walks such a ring again however many calls are between", () => {
       [g, g, "// 1\n" + g],
     ),
   ).toEqual(
-    "ab refused, b refused, b refused",
+    "ab refused, ab refused, ab refused",
   )
   const go = "type T = new { a: i32 }\nexport function go(self: T, n) { return f(self, n) }\nconst t: T = { a: 1 }\nprint(t.go(5))"
   expect(
@@ -845,7 +845,7 @@ it("walks such a ring again however many calls are between", () => {
       [go, go],
     ),
   ).toEqual(
-    "ab refused, b refused",
+    "ab refused, ab refused",
   )
   const count = "function count(n) {\n  if n == 0 { return 0 }\n  const below = f({ go: count }, n - 1)\n  return below + 1\n}\nprint(count(4))"
   expect(
@@ -894,10 +894,67 @@ it("refuses types that grow by who calls, as a build from nothing does", () => {
     out.push(asFresh(s, taken))
     before = taken.saved
   }
-  expect(out.join(", ")).toEqual("ab, b refused, b")
+  expect(out.join(", ")).toEqual("ab, ab refused, ab")
   const ring = "export function f(n) { return g([n]) }\nexport function g(n) { return f(n) }"
   expect(editsAbove(ring, ["print(f(5))", "// 1\nprint(f(5))"])).toEqual(
-    "ab refused, b refused",
+    "ab refused, ab refused",
+  )
+})
+
+it(
+  "refuses types that grow by who called first, whichever way the calls go",
+  () => {
+    // `g` is called by two functions, and which of them comes first has a say.
+    const libs = [
+      "export type S0 = new { a: i32 }\nexport type S1 = new { b: i32 }\nexport type S2 = new { c: i32 }\nexport type S3 = new { d: i32 }\n\nfunction go<T>(self: S0, x: T): i32 {\n  const s: S1 = { b: 1 }\n  return g([x], s)\n}\nfunction go<T>(self: S1, x: T): i32 {\n  const s: S2 = { c: 1 }\n  return p(x) + g([x], s)\n}\nfunction go<T>(self: S2, x: T): i32 { return last(x) }\nfunction go<T>(self: S3, x: T): i32 { return 7 }\nfunction p<T>(x: T): i32 { return p2(x) }\nfunction p2<T>(x: T): i32 { return p3(x) }\nfunction p3<T>(x: T): i32 { return p4(x) }\nfunction p4<T>(x: T): i32 { return last([x]) }\nfunction last<T>(x: T): i32 {\n  const s: S3 = { d: 1 }\n  return g([x], s)\n}\nexport function g<T, K>(x: T, k: K): i32 { return k.go(x) }",
+      "export type S0 = new { a: i32 }\nexport type S1 = new { b: i32 }\nexport type S2 = new { c: i32 }\nexport type S3 = new { d: i32 }\n\nfunction go<T>(self: S0, x: T): i32 {\n  const s: S1 = { b: 1 }\n  return g([x], s)\n}\nfunction go<T>(self: S1, x: T): i32 {\n  const s: S2 = { c: 1 }\n  return g([x], s) + p(x)\n}\nfunction go<T>(self: S2, x: T): i32 { return q(x) }\nfunction go<T>(self: S3, x: T): i32 { return 7 }\nfunction p<T>(x: T): i32 { return last([x]) }\nfunction q<T>(x: T): i32 { return q2(x) }\nfunction q2<T>(x: T): i32 { return q3(x) }\nfunction q3<T>(x: T): i32 { return last(x) }\nfunction last<T>(x: T): i32 {\n  const s: S3 = { d: 1 }\n  return g([x], s)\n}\nexport function g<T, K>(x: T, k: K): i32 { return k.go(x) }",
+    ]
+    const out: string[] = []
+    for src in libs {
+      forgetTexts()
+      let before: Saved | null = null
+      for main in [
+        "const t: S1 = { b: 1 }\nprint(g([5], t))",
+        "const t: S0 = { a: 1 }\nprint(g(5, t))",
+      ] {
+        const s = sourcesOf(
+          [
+            { key: "a", src, uses: [] },
+            {
+              key: "b",
+              src: main,
+              uses: [use("g", "a"), use("S0", "a"), use("S1", "a")],
+            },
+          ],
+        )
+        const taken = compileCore(s, before, true)
+        out.push(asFresh(s, taken))
+        before = taken.saved
+      }
+    }
+    expect(out.join(", ")).toEqual("ab, ab refused, ab, ab")
+  },
+)
+
+it("takes an exported function that calls itself, then another", () => {
+  const a = "export function f(n: i32): i32 {\n  if n > 0 { return f(n - 1) }\n  return c(n)\n}\nfunction c(n: i32): i32 { return n + 7 }"
+  expect(edits([a, a, a + "\n// 1"], [{ key: "b", src: "print(1)", uses: [] }])).toEqual(
+    "ab, , a",
+  )
+})
+
+it("asks again what a function adds to a list whose type is open", () => {
+  const put = (x: string) => "export function put<T>(xs, y: T): i32 {\n  xs.push("
+    + x
+    + ")\n  return xs.length\n}"
+  const b = "function f(): i32 {\n  const xs = []\n  put(xs, true)\n  for x in xs { print(x) }\n  return xs.length\n}\nprint(f())"
+  expect(
+    edits(
+      [put("1"), put("2.5"), put("\"s\""), put("3")],
+      [{ key: "b", src: b, uses: [use("put", "a")] }],
+    ),
+  ).toEqual(
+    "ab, ab, ab, ab",
   )
 })
 
