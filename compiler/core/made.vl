@@ -1,7 +1,7 @@
 // Literals that take a wider type than their own (T4.5, T6.2): a list or a record that nothing else
 // holds yet is made at the type of the place it goes to, and the function is walked again with it.
 
-import { every, mapIndexed, some } from "std:array"
+import { every, includes, mapIndexed, some } from "std:array"
 import { Call, nodeAt } from "../ast"
 import { Tree, aloneType, constAt } from "./consts"
 import { deliver } from "./deliver"
@@ -14,6 +14,7 @@ import {
   shapeMembers,
   shapeOf,
   structure,
+  unionOf,
 } from "./shapes"
 import {
   BOOL,
@@ -25,25 +26,31 @@ import {
   STR,
   TypeNode,
   Types,
+  isContainer,
+  node,
   sortOf,
   typeAt,
 } from "./table"
 import { Field, listOf, numeralOf, recordOf, slotType } from "./types"
 
-// A list or record that only the expression at hand holds. `at` are the literals and calls that made
+// A list, map or record that only the expression at hand holds. `at` are the literals and calls that made
 // it, and `ty` is its type with a numeral for every number written out in it.
 export type Made = {
   at: i32[],
   ty: i32,
-  // For an element of a list that only the expression at hand holds: that list and its type.
+  // For an element of a list, or a value of a map, that only the expression at hand holds: that one and its type.
   list: { made: Made, ty: i32 } | null,
   held: Held[],
   // The parts that come from elsewhere, or null where nothing says which they are.
   parts: Held[] | null,
+  // `ty` with each number and text written out as the literal that it is, or null where that is not known.
+  exact: i32 | null,
+  // Whether it is a list or a map that began with nothing in it.
+  empty: boolean,
 }
 
 // A part of a new list or record that functions share, so that it stays a `ty`. `path` leads there by field
-// names, "" for an element. A `short` part is new itself but has a name, so that it gets no more fields.
+// names, "" for an element or a value. A `short` part is new itself but has a name, so that it gets no more fields.
 export type Held = { path: string[], ty: i32, short: boolean | null }
 
 // The numeral for constant `t`.
@@ -83,7 +90,35 @@ export function eitherMade(
     list: null,
     held: a.held.concat(b.held),
     parts,
+    exact: eitherExact(ts, a.exact, b.exact),
+    empty: false,
   }
+}
+
+// The most literals that `Made.exact` tells apart in one place.
+const MOST = 32
+
+// The type of what is an `a` or a `b`, two of `Made.exact`: a literal of either stays one. Null where they are of
+// several kinds.
+export function eitherExact(ts: Types, a: i32 | null, b: i32 | null): i32 | null {
+  if a == null || b == null || a == b { return a }
+  const x = typeAt(ts, a)
+  const y = typeAt(ts, b)
+  const isRecord = x.form == "record" && x.name == ""
+  if x.form == y.form && x.kids.length == y.kids.length && (isContainer(x) || isRecord) {
+    if x.names != y.names { return null }
+    const kids: i32[] = []
+    for k, i in x.kids {
+      const t = eitherExact(ts, k, y.kids[i])
+      if t == null { return null }
+      kids.push(t)
+    }
+    return node(ts, x.form, "", x.names, x.marks, kids)
+  }
+  const all = unionOf(ts, [a, b])
+  const ms = shapeMembers(ts, shapeOf(ts, all))
+  const flat = ms.every((m) => ["prim", "numeral"].includes(sortOf(ts, literalBase(ts, m))))
+  return if flat && ms.length <= MOST { all } else { null }
 }
 
 // The type that stands for both `a` and `b`, or -1.
@@ -101,9 +136,9 @@ export function eitherType(ts: Types, a: i32, b: i32): i32 {
   if x.form == "numeral" { return numeralBeside(x, shapeOf(ts, b)) }
   if y.form == "numeral" { return numeralBeside(y, shapeOf(ts, a)) }
   if x.form != y.form { return -1 }
-  if x.form == "list" {
-    const e = eitherType(ts, x.kids[0], y.kids[0])
-    return if e < 0 { -1 } else { listOf(ts, e, x.marks[0]) }
+  if isContainer(x) {
+    const parts = x.kids.mapIndexed((k, i) => eitherType(ts, k, y.kids[i]))
+    return if parts.some((k) => k < 0) { -1 } else { holding(ts, x, parts) }
   }
   if x.form != "record" || x.name != "" || x.names.length != y.names.length {
     return -1
@@ -120,6 +155,18 @@ export function eitherType(ts: Types, a: i32, b: i32): i32 {
       (name, i) => ({ name, ty: kids[i], readonly_: x.marks[i] }),
     ),
   )
+}
+
+// The container that `n` is, with parts of types `kids`.
+function holding(ts: Types, n: TypeNode, kids: i32[]): i32 {
+  return node(ts, n.form, "", [], n.marks, kids)
+}
+
+// Container type `t` with elements, or values, of type `e`.
+export function withElement(ts: Types, t: i32, e: i32): i32 {
+  const n = typeAt(ts, structure(ts, t))
+  const last = n.kids.length - 1
+  return holding(ts, n, n.kids.mapIndexed((k, i) => if i == last { e } else { k }))
 }
 
 // The type of a field that is an `a` in one new record and a `b` in another (T4.10), or -1. A part that may hold
@@ -187,8 +234,8 @@ function alone(ts: Types, t: i32, numbers: boolean, texts: boolean): i32 {
   if texts && (n.form == "strLit" || n.form == "boolLit") {
     return literalBase(ts, t)
   }
-  if n.form == "list" {
-    return listOf(ts, alone(ts, n.kids[0], numbers, texts), n.marks[0])
+  if isContainer(n) {
+    return holding(ts, n, n.kids.map((k) => alone(ts, k, numbers, texts)))
   }
   if n.form != "record" || n.name != "" { return t }
   const fields: Field[] = []
@@ -219,7 +266,7 @@ export function metMade(
 
 // `m` once a variable holds it: a list of whole numbers never becomes one of decimals (T2.5).
 export function namedMade(ts: Types, m: Made): Made {
-  return { at: m.at, ty: ofKind(ts, m.ty), list: m.list, held: m.held }
+  return { at: m.at, ty: ofKind(ts, m.ty), list: m.list, held: m.held, parts: null, exact: m.exact, empty: m.empty }
 }
 
 function ofKind(ts: Types, t: i32): i32 {
@@ -239,10 +286,10 @@ function ofKind(ts: Types, t: i32): i32 {
 function meetsNew(ts: Types, t: i32, to: i32): boolean {
   if isNew(ts, to) { return !same(ts, t, to) }
   const n = typeAt(ts, t)
-  if n.form != "list" && n.form != "record" { return false }
+  if !isContainer(n) && n.form != "record" { return false }
   const y = typeAt(ts, structure(ts, to))
   if y.form != n.form { return false }
-  if n.form == "list" { return meetsNew(ts, n.kids[0], y.kids[0]) }
+  if isContainer(n) { return meetsNew(ts, held(n), held(y)) }
   for name, i in n.names {
     const at = y.names.indexOf(name)
     if at >= 0 && meetsNew(ts, n.kids[i], y.kids[at]) { return true }
@@ -250,12 +297,15 @@ function meetsNew(ts: Types, t: i32, to: i32): boolean {
   return false
 }
 
+// The type of what container `n` holds: its elements, or its values.
+export function held(n: TypeNode): i32 { return n.kids[n.kids.length - 1] }
+
 // Whether a record in a literal of type `t` lacks a field that a `to` has there.
 export function leavesOut(ts: Types, t: i32, to: i32): boolean {
   const n = typeAt(ts, structure(ts, t))
   const y = typeAt(ts, structure(ts, slotType(ts, to)))
   if n.form != y.form { return false }
-  if n.form == "list" { return leavesOut(ts, n.kids[0], y.kids[0]) }
+  if isContainer(n) { return leavesOut(ts, held(n), held(y)) }
   if n.form != "record" { return false }
   for name, i in y.names {
     const at = n.names.indexOf(name)
@@ -269,12 +319,12 @@ export function leavesOut(ts: Types, t: i32, to: i32): boolean {
 function withRest(ts: Types, t: i32, to: i32): i32 {
   // A type with a name is no literal's own.
   const n = typeAt(ts, t)
-  if n.form != "list" && n.form != "record" { return to }
+  if !isContainer(n) && n.form != "record" { return to }
   const y = typeAt(ts, structure(ts, to))
   if y.form != n.form { return to }
-  if n.form == "list" {
-    const e = withRest(ts, n.kids[0], y.kids[0])
-    return if e == y.kids[0] { to } else { listOf(ts, e, y.marks[0]) }
+  if isContainer(n) {
+    const e = withRest(ts, held(n), held(y))
+    return if e == held(y) { to } else { withElement(ts, to, e) }
   }
   const fields: Field[] = []
   let rest = n.names.length > y.names.length
@@ -292,7 +342,8 @@ function withRest(ts: Types, t: i32, to: i32): i32 {
 
 // The type that `m`, a `have` so far, is made at for a place of type `want`, or -1 where it can't be.
 export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
-  const d = deliver(ts, m.ty, want, true)
+  const wide = deliver(ts, m.ty, want, true)
+  const d = if wide.how == "refused" && m.exact != null { deliver(ts, m.exact, want, true) } else { wide }
   if d.how == "refused" { return -1 }
   const at = slotType(ts, d.at)
   if meetsNew(ts, m.ty, at) { return -1 }
@@ -320,7 +371,7 @@ function staysAt(ts: Types, h: Held, t: i32): boolean {
   let at = t
   for name in h.path {
     const n = typeAt(ts, structure(ts, slotType(ts, at)))
-    const i = if name == "" { 0 } else { n.names.indexOf(name) }
+    const i = if name == "" { n.kids.length - 1 } else { n.names.indexOf(name) }
     if i < 0 || i >= n.kids.length { return true }
     at = n.kids[i]
   }

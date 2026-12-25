@@ -94,6 +94,7 @@ import {
   NEVER,
   NULL,
   STR,
+  Types,
   UNKNOWN,
   VOID,
 } from "./table"
@@ -131,6 +132,7 @@ import {
   plain,
   raisedTo,
   unbuilt,
+  exactly,
 } from "./values"
 import { asPlain } from "./tests"
 import { eachWay, literalOf } from "./unions"
@@ -697,6 +699,7 @@ function run(
   }
   const h = s.holes
   const bare = s.params.map((_p) => false)
+  const through = if h == null || args.length > 0 { -1 } else { onlyFrom(w.ts, s, h.types) }
   if h != null {
     const parts = s.params.map((p) => hasPart(w.ts, p, h.types))
     const met = boundBy(w, a, h, s, vs, node, want)
@@ -795,7 +798,7 @@ function run(
   )
   // The callee's names for what is still open mean nothing here.
   const gives = if isOpen(w.opens, i.gives) { ty } else { i.gives }
-  const made: Made | null = if gives >= 0 { { at: [factAt(w, node)], ty: gives, list: null, held: [], parts: null } } else if i.hands >= 0 && vs[i.hands].read == null { vs[i.hands].made } else { null }
+  const made: Made | null = if gives >= 0 { { at: [factAt(w, node)], ty: gives, list: null, held: [], parts: null, exact: if i.exact < 0 || isOpen(w.opens, i.exact) { null } else { i.exact }, empty: false } } else if i.hands >= 0 { handedBack(vs[i.hands]) } else if through >= 0 { handedBack(vs[through]) } else { null }
   if i.gives >= 0 { ty = raisedTo(w, node) ?? ty }
   // What the uses of a new list or record out of the call made of it, the callee is told: another
   // instance makes it at that type.
@@ -850,6 +853,35 @@ function run(
   }
   v.made = made
   return v
+}
+
+// The parameter of `s` that alone says what type its result has: both are written as one type, and no other
+// parameter has a type parameter that is in it. Or -1.
+function onlyFrom(ts: Types, s: Signature, holes: i32[]): i32 {
+  const own = holes.filter((t) => s.result >= 0 && hasPart(ts, s.result, [t]))
+  if own.length == 0 { return -1 }
+  let at = -1
+  for p, k in s.params {
+    if p < 0 || !hasPart(ts, p, own) { continue }
+    if at >= 0 || !same(ts, p, s.result) { return -1 }
+    at = k
+  }
+  return at
+}
+
+// What `v` is once a call that it goes to gives it back. One with a name gets no more fields (T4.4).
+function handedBack(v: Value): Made | null {
+  const m = v.made
+  if m == null || v.read == null { return m }
+  return {
+    at: m.at,
+    ty: m.ty,
+    list: m.list,
+    held: m.held.concat([{ path: [], ty: m.ty, short: true }]),
+    parts: m.parts,
+    exact: m.exact,
+    empty: m.empty,
+  }
 }
 
 // Signature `s` with `count` more parameters, which take the types that a call gives them.
@@ -907,7 +939,7 @@ function chosen(
     const tree = vs[k].tree
     const m = vs[k].made
     if t && m != null && u.first >= 0 {
-      const to = if deliver(w.ts, types[k], u.first, false).how == "refused" { madeAt(w.ts, m, types[k], u.first) } else { -1 }
+      const to = if deliver(w.ts, types[k], u.first, false).how == "refused" { madeAt(w.ts, exactly(w, m), types[k], u.first) } else { -1 }
       if to >= 0 { types[k] = to }
     }
     if !t { continue }

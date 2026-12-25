@@ -2,7 +2,13 @@
 // stores (`slotOf`) and what a read of it gives (`readOf`) are two questions, since an element of a
 // small integer type is an `i32` once it is read.
 
-import { Held, Made, madeOpen, numeralAs } from "./made"
+import {
+  Held,
+  Made,
+  madeOpen,
+  numeralAs,
+  eitherExact,
+} from "./made"
 import { given, givenSoFar, isOpen } from "./opens"
 import { deliver } from "./deliver"
 import { BinExpr, Ident, Index, nodeAt } from "../ast"
@@ -55,6 +61,7 @@ import {
   VOID,
   intText,
   typeAt,
+  isContainer,
 } from "./table"
 import {
   BY_NAME,
@@ -81,6 +88,7 @@ import {
   replaced,
   unbuilt,
   wrote,
+  exactly,
 } from "./values"
 import { asSeen, eachWay, landsAs, literalOf } from "./unions"
 
@@ -298,6 +306,21 @@ export function partMade(w: Walk, v: Value): i32 {
   if m != null { return m.ty }
   const own = literalOf(w.ts, v)
   return if own < 0 { v.ty } else { own }
+}
+
+// The type of the literal that `v` is, or of what `v` has in it (`Made.exact`), or null.
+export function partExact(w: Walk, v: Value): i32 | null {
+  if v.tree != null || v.made == null { return partMade(w, v) }
+  return exactly(w, v.made).exact
+}
+
+// Notes that `v` goes into the list or map that is `m`.
+export function putWithin(w: Walk, m: Made | null, v: Value) {
+  if m == null || m.at.length != 1 { return }
+  const at = m.at[0]
+  const had = w.within[at]
+  const one = partExact(w, v)
+  w.within[at] = (if had == null { one } else if had < 0 { null } else { eitherExact(w.ts, had, one) }) ?? -1
 }
 
 // The parts of a new list or record that a variable shared by functions holds: it is made of `vs`, and
@@ -541,12 +564,21 @@ export function elementAt(w: Walk, ty: i32, read: Rhs): Value {
   return plain(t, let_(w.b, t, read))
 }
 
-// What element `v` of `list` is where nothing else holds the list: it is made anew with its list.
+// What element `v` of `list`, or value `v` of a map, is where nothing else holds that one: it is made anew with it.
 export function madeElement(w: Walk, list: Value, v: Value): Made | null {
-  const m = list.made
+  const m = if list.made == null { null } else { exactly(w, list.made) }
   if m == null || isNum(shapeOf(w.ts, v.ty)) || isGone(v.ty) { return null }
   const n = typeAt(w.ts, structure(w.ts, m.ty))
-  return if n.form == "list" { { at: [], ty: n.kids[0], list: { made: m, ty: list.ty }, held: [] } } else { null }
+  if !isContainer(n) { return null }
+  const x = if m.exact == null { null } else { typeAt(w.ts, structure(w.ts, m.exact)) }
+  return {
+    at: [],
+    ty: n.kids[n.kids.length - 1],
+    list: { made: m, ty: list.ty },
+    held: [],
+    empty: false,
+    exact: if x == null || x.form != n.form { null } else { x.kids[x.kids.length - 1] },
+  }
 }
 
 // Element `at` of `list`, of type `ty`, which is known to be in it. `last` says that it is the last one, and
@@ -673,6 +705,7 @@ export function writeElement(
   const o = intoPart(w, v, p.list.ty, slot, own, "", n.binRight)
   if o == null { return noValue() }
   replaced(w, v)
+  putWithin(w, p.list.made, v)
   // A call or a push in `e` may move the elements, so it has to be over before the store finds them.
   const x = writtenPart(w, o, t, slot, own, used, mayResize(w.b, from), node)
   const os = operandsOf(w, p)
