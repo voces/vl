@@ -5,6 +5,7 @@ import { deliver } from "./deliver"
 import {
   BinExpr,
   BoolLit,
+  CALLSITE_NAME,
   CharLit,
   FuncDecl,
   Ident,
@@ -19,9 +20,9 @@ import {
   Unary,
   annTsOf,
   exprBodyOf,
-  getDeclPropOf,
   nodeAt,
   nodeChildren,
+  paramDefaultIsCallsite,
   tsKidAt,
   tsKidN,
   tsKindAt,
@@ -289,6 +290,10 @@ export function topConst(w: Walk, name: string, node: i32): Value {
     if k.tree == null { event(w, "read", keyOf(a), node) }
     return valueOf(k)
   }
+  if name == CALLSITE_NAME {
+    fault(w, node, { q: "callsite" })
+    return noValue()
+  }
   if a.means == "absent" { return unbuilt(w, node, "the name '" + name + "'") }
   if k == null && a.means != "variable" {
     unbuilt(w, node, "a function value")
@@ -337,15 +342,19 @@ export function typeAt(w: Walk, node: i32): i32 {
   return written(w, node, false)
 }
 
+// What the declaration of type `name` in the module of `w`, one without parameters, stands for, or -1.
+// What is wrong with it is reported at it.
+export function typeWritten(w: Walk, name: string): i32 {
+  const d = w.m.names.decls[name]
+  return if d == null || d.params.length > 0 { -1 } else { typeOfDecl(w.ts, d, [], scopeOf(w, [])) }
+}
+
 // The type named `name` where `w` is, or -1 where it has none that is built.
 export function typeNamed(w: Walk, name: string): i32 {
   const own = w.i.types[name]
   if own != null { return own }
-  const d = w.m.names.decls[name]
-  if d == null || d.params.length > 0 { return -1 }
-  // What is wrong with a declaration is reported at it.
-  const t = typeOfDecl(w.ts, d, [], scopeOf(w, []))
-  return if t == UNKNOWN || !isBuilt(w.ts, shapeOf(w.ts, t), []) { -1 } else { t }
+  const t = typeWritten(w, name)
+  return if t < 0 || t == UNKNOWN || !isBuilt(w.ts, shapeOf(w.ts, t), []) { -1 } else { t }
 }
 
 // The type of spelling node `at`, a part of the bound of function `decl`, or `NEVER` after a fault.
@@ -412,10 +421,6 @@ function written(w: Walk, node: i32, result: boolean): i32 {
 
 // The types that the function declared at `at` is written with, or null for one that is not built.
 export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
-  if getDeclPropOf(d.fnName) != "" {
-    fault(w, at, { q: "unbuilt", name: "a getter" })
-    return null
-  }
   const params: i32[] = []
   const names: string[] = []
   const defaults: i32[] = []
@@ -431,6 +436,10 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
       }
     } else if ty < 0 {
       fault(w, p, { q: "default type" })
+    } else if paramDefaultIsCallsite(q.parDefault) {
+      if !isPlace(w.ts, ty) {
+        fault(w, q.parDefault, { q: "callsite type", on: ty, name: q.parName })
+      }
     } else if spells(annTsOf(q.parType), d.fnTyParams) {
       fault(w, p, { q: "generic default", name: d.fnName, param: q.parName })
     } else {
@@ -457,6 +466,18 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
     self: names.length > 0 && names[0] == "self",
     holes: if d.fnTyParams.length == 0 { null } else { { names: d.fnTyParams, types: d.fnTyParams.map((n) => w.i.types[n] ?? NEVER) } },
   }
+}
+
+// Whether `t` is the type of `__callsite__`: `{ file: string, line: i32, col: i32 }`.
+export function isPlace(ts: Types, t: i32): boolean {
+  const n = typeNode(ts, structure(ts, t))
+  return n.form == "record"
+    && n.names.length == 3
+    && ["file", "line", "col"].every((f) => {
+    const k = n.names.indexOf(f)
+    return k >= 0
+      && shapeOf(ts, n.kids[k]) == (if f == "file" { STR } else { I32 })
+  })
 }
 
 // Whether the walk can hold a value of shape `t`, a part of each of `open`.
