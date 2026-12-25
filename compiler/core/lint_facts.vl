@@ -1,0 +1,46 @@
+// What the linter asks the types: which reads in a statement whose value is dropped give a stored scalar.
+
+import { BinExpr, Ident, Member, Paren, Unary, nodeAt } from "../ast"
+import { plainly } from "./costs"
+import { fieldOf } from "./joins"
+import { literalBase, shapeOf } from "./shapes"
+import { BOOL, NEVER, STR, typeAt } from "./table"
+import { Walk, bare, finds, isNum } from "./values"
+import { variableAt } from "./tops"
+
+// Notes for each name and field read under the operators of statement `at` whether it reads a scalar.
+export function findsReads(w: Walk, at: i32) {
+  const n = nodeAt(at)
+  const under = if n is Unary { [n.unArg] } else if n is BinExpr && n.binOp != "=" { [n.binLeft, n.binRight] } else { [] }
+  for k in under {
+    const c = bare(k)
+    if isRead(c) { findsRead(w, c) } else { findsReads(w, c) }
+  }
+}
+
+function isRead(at: i32): boolean {
+  const n = nodeAt(at)
+  return n is Ident || n is Member
+}
+
+function findsRead(w: Walk, at: i32) {
+  const t = storedAt(w, at)
+  const base = if t < 0 { NEVER } else { literalBase(w.ts, shapeOf(w.ts, t)) }
+  finds(
+    w,
+    at,
+    isNum(base) || base == STR || base == BOOL,
+    plainly("reads scalar", base, at, ""),
+  )
+}
+
+// The type of what `at` reads where that is a variable or a field of one, or -1: a field of a nominal type can
+// be a getter.
+function storedAt(w: Walk, at: i32): i32 {
+  const n = nodeAt(at)
+  if n is Paren { return storedAt(w, n.parInner) }
+  if n is Ident { return variableAt(w, n.identName)?.ty ?? -1 }
+  const of = if n is Member { storedAt(w, n.memObj) } else { -1 }
+  if of < 0 || typeAt(w.ts, shapeOf(w.ts, of)).form == "new" { return -1 }
+  return if n is Member { fieldOf(w.ts, of, n.memProp) } else { -1 }
+}
