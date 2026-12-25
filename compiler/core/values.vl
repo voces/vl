@@ -239,7 +239,6 @@ export type Walk = {
   testedAt: {[i32]: i32},
   testedTy: {[i32]: i32},
   // The variables that functions share, as this walk last read or wrote each, and how often it wrote each.
-  cells: {[string]: Binding},
   cellWrites: {[i32]: i32},
   // The last `push` of a value on a list, as a node.
   pushed: i32,
@@ -314,7 +313,6 @@ export function newWalk(run: Run, i: Instance): Walk {
     ended: Map(),
     testedAt: Map(),
     testedTy: Map(),
-    cells: Map(),
     cellWrites: Map(),
     pushed: -1,
     room: Map(),
@@ -826,6 +824,11 @@ export function delivered(
   if mayBeNull(w.ts, v.ty) && nullable && !same(w.ts, v.ty, to) {
     const some_ = split(w.ts, to, NULL).no
     const own = split(w.ts, v.ty, NULL).no
+    if isNum(shapeOf(w.ts, own))
+      && isNum(shapeOf(w.ts, some_))
+      && !same(w.ts, own, some_) {
+      return widerOrNull(w, v, own, some_, to, node)
+    }
     if !same(w.ts, own, some_)
       && isContainer(typeAt(w.ts, shapeOf(w.ts, some_))) {
       fault(
@@ -854,6 +857,33 @@ export function delivered(
     return heldAs(w, delivered(w, v, inner, node, slot), inner, to)
   }
   return heldAs(w, operand(w, v, node), v.ty, to)
+}
+
+// `v`, a number of type `own` or null, as the wider number `wide` or null at type `to`.
+function widerOrNull(
+  w: Walk,
+  v: Value,
+  own: i32,
+  wide: i32,
+  to: i32,
+  node: i32,
+): Opnd {
+  const o = lasting(w, operand(w, v, node))
+  const none = let_(
+    w.b,
+    BOOL,
+    { rwOp: "ref.is_null", rwHeap: -1, rwArgs: [o], rwImm: 0 },
+  )
+  const out = joinVar(w.b, to)
+  const outer = openBody(w.b)
+  assign(w.b, out, heldAs(w, imm(NULL, 0), NULL, to))
+  const null_ = closeBody(w.b, outer)
+  w.b.at = []
+  const n = convert(w, heldAs(w, o, v.ty, own), shapeOf(w.ts, own), wide)
+  assign(w.b, out, heldAs(w, n, wide, to))
+  const some_ = closeBody(w.b, outer)
+  stmt(w.b, sIf(none, null_, some_, out, true))
+  return { ov: out }
 }
 
 // Whether a value of type `t` may be null and may be something else.

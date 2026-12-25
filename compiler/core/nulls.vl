@@ -1,6 +1,6 @@
-// Values that may be null (N1): the test against `null`, what it shows of a variable, and how long
-// that holds. A fact names a variable and ends with the next write to it; a loop that writes the
-// variable ends it before its first turn, since a later turn comes after the write.
+// Values that may be null (N1): the test against `null`, what it shows of a variable or a field of
+// one, and how long that holds. Counts end a fact: the variable's writes, and for a part that a
+// function can reach, the calls and field writes of the walk (`stands`).
 
 import {
   BinExpr,
@@ -8,6 +8,7 @@ import {
   Ident,
   Member,
   NullLit,
+  P,
   Paren,
   Unary,
   nodeAt,
@@ -37,6 +38,7 @@ import {
   readOf,
 } from "./values"
 import { aloneType } from "./consts"
+import { isPrint, sharedNamed } from "./tops"
 import { same, shapeMembers, shapeOf } from "./shapes"
 
 // The value of `null`.
@@ -159,13 +161,7 @@ export function bump(w: Walk, name: string) {
 type Spot = { b: Binding, path: string, steps: string[] }
 
 function spotOf(w: Walk, node: i32): Spot | null {
-  const n = nodeAt(node)
-  if n is Paren { return spotOf(w, n.parInner) }
-  if n is Ident {
-    const own = bindingOf(w, n.identName)
-    const b = if own == null { w.cells[n.identName] } else { own }
-    return if b == null || b.tree != null { null } else { { b, path: "", steps: [] } }
-  }
+  const n = nodeAt(bare(node))
   if n is Member {
     const of = spotOf(w, n.memObj)
     if of == null { return null }
@@ -173,7 +169,11 @@ function spotOf(w: Walk, node: i32): Spot | null {
     steps.push(n.memProp)
     return { b: of.b, path: of.path + "." + n.memProp, steps }
   }
-  return null
+  // Any other expression is no part of a variable.
+  const name = if n is Ident { n.identName } else { "" }
+  const own = bindingOf(w, name)
+  const b = if own == null && name != "" { sharedNamed(w, name) } else { own }
+  return if b == null || b.tree != null { null } else { { b, path: "", steps: [] } }
 }
 
 // Whether a call can write variable `b` or what it holds.
@@ -189,6 +189,11 @@ function writesNow(w: Walk, b: Binding): i32 {
 // Notes a write of this walk to `b`, a variable that functions share.
 export function wroteShared(w: Walk, b: Binding) {
   w.cellWrites[b.slot] = writesNow(w, b) + 1
+}
+
+// Notes a write to `b` that is yet to come, as a later turn of a loop has it behind it.
+function writes(w: Walk, b: Binding) {
+  if b.cell == "" { b.writes += 1 } else { wroteShared(w, b) }
 }
 
 // `v`, the value read at `node`, as what a test showed that part to be.
@@ -380,34 +385,30 @@ export function forget(w: Walk, mark: i32) {
   while w.known.length > mark { w.known.pop() }
 }
 
-// Ends what is known of each variable that loop `node` writes.
+// Ends what is known of each variable and field that loop `node` writes, by a write counted ahead.
 export function forgetWritten(w: Walk, node: i32) {
   if w.known.length == 0 { return }
   const names: string[] = []
   const fields: string[] = []
-  written(node, names, fields)
-  const slots = []
+  written(w, node, names, fields)
   for name in names {
     const own = bindingOf(w, name)
-    const b = if own == null { w.cells[name] } else { own }
-    if b != null { slots.push(b.slot) }
+    const b = if own == null { sharedNamed(w, name) } else { own }
+    if b != null { writes(w, b) }
   }
-  w.known = w.known.filter(
-    (f) => !slots.includes(f.slot)
-      && !(f.ends && (fields.includes("()") || f.steps.some((s) => fields.includes(s)))),
-  )
+  for f in fields { bump(w, f) }
 }
 
 // The variables that the code at `node` assigns, and the fields that it writes, "()" where it calls.
-function written(node: i32, names: string[], fields: string[]) {
+function written(w: Walk, node: i32, names: string[], fields: string[]) {
   if node < 0 { return }
   const n = nodeAt(node)
   const to = if n is BinExpr && n.binOp == "=" { nodeAt(n.binLeft) } else { null }
   if to is Ident { names.push(to.identName) }
   if to is Member { fields.push(to.memProp) }
   if n is Call {
-    const f = nodeAt(n.callFn)
-    if !(f is Ident && f.identName == "print") { fields.push("()") }
+    const f = if n.callFn < 0 || n.callFn >= P.nodes.length { null } else { nodeAt(n.callFn) }
+    if !(f is Ident && isPrint(w, f.identName)) { fields.push("()") }
   }
-  for k in nodeChildren(node) { written(k, names, fields) }
+  for k in nodeChildren(node) { written(w, k, names, fields) }
 }
