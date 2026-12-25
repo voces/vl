@@ -1,0 +1,343 @@
+// The functions that std calls by a name of the machine's: linear memory, atomics, vectors, and the
+// host's functions for files, processes and streams. Their tables are check_intrinsics.vl's.
+
+import { Call, Ident, NumLit, nodeAt } from "../ast"
+import {
+  Intrinsic,
+  fsIntrinsicArity,
+  fsIntrinsicParam,
+  fsIntrinsicResult,
+  fsIntrinsicSlot,
+  intrinsicOf,
+  memOffsetBaseArity,
+  memOffsetLexValue,
+  simdRow,
+  simdRowLaneMax,
+} from "../check_intrinsics"
+import { MemOpArm, Opnd, Rhs, ovOf } from "../ir"
+import { let_, readGlobal, stmt, writeGlobal } from "./code"
+import { constAt, isRun } from "./consts"
+import { hostCall } from "./hosts"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  U8,
+  V128,
+  VOID,
+  intText,
+} from "./table"
+import { listOf } from "./types"
+import { startsWith } from "std:str"
+import { Value, Walk, argumentsAt, fault, noValue, plain } from "./values"
+
+// What a build says about its memory, as code reads it: the file writer puts the values in.
+export const FACTS = {
+  base: "the heap's base",
+  limit: "the heap's limit",
+  shared: "whether the memory is shared",
+  window: "the io window reserved",
+  windowBytes: "the io window's size",
+}
+
+// The variable that tells the host where the io window is.
+export const WINDOW = "__vl_io_window__"
+
+function typeOfPrim(w: Walk, prim: string): i32 {
+  return match prim {
+    "i32" => I32
+    "i64" => I64
+    "f32" => F32
+    "f64" => F64
+    "v128" => V128
+    "u8[]" => listOf(w.ts, U8, false)
+    _ => VOID
+  }
+}
+
+// The call that `n` writes of the machine's function `name`, or null where it has none of that name.
+export function machineCall(
+  w: Walk,
+  name: string,
+  n: Call,
+  node: i32,
+): Value | null {
+  const slot = fsIntrinsicSlot(name)
+  if slot >= 0 { return floorCall(w, name, slot, n, node) }
+  const fact = factOf(name)
+  if fact != "" {
+    if fact == FACTS.shared && !startsWith(w.m.key, "std:") {
+      fault(
+        w,
+        node,
+        {
+          q: "host",
+          name: "'__memory_shared__' is internal to std; build-dependent code is not a user feature yet",
+        },
+      )
+      return noValue()
+    }
+    const none = argumentsOf(w, name, n, n.callArgs, [], node)
+    const ty = if name == "__memory_shared__" { BOOL } else { I32 }
+    return if none == null { noValue() } else { plain(ty, readGlobal(w.b, fact, ty)) }
+  }
+  if name == "__io_window_set__" {
+    const args = argumentsOf(w, name, n, n.callArgs, [I32], node)
+    if args == null { return noValue() }
+    writeGlobal(w.b, WINDOW, I32, args[0])
+    return plain(VOID, ovOf(-1))
+  }
+  const arm = armOf(name)
+  if arm != null {
+    const takes = if arm == "size" { 0 } else if arm == "grow" { 1 } else { 3 }
+    const params = [I32, I32, I32].slice(0, takes)
+    const args = argumentsOf(w, name, n, n.callArgs, params, node)
+    if args == null { return noValue() }
+    return done(
+      w,
+      { moArgs: args, moArm: arm },
+      if takes == 3 { VOID } else { I32 },
+      node,
+    )
+  }
+  const it = intrinsicOf(name)
+  if it == null || it.inOps.length > 0 { return null }
+  return instruction(w, name, it, n, node)
+}
+
+function factOf(name: string): string {
+  return match name {
+    "__heap_base__" => FACTS.base
+    "__heap_limit__" => FACTS.limit
+    "__memory_shared__" => FACTS.shared
+    "__io_window__" => FACTS.window
+    "__io_window_bytes__" => FACTS.windowBytes
+    _ => ""
+  }
+}
+
+function armOf(name: string): MemOpArm | null {
+  return match name {
+    "__memory_size__" => "size"
+    "__memory_grow__" => "grow"
+    "__memory_fill__" => "fill"
+    "__memory_copy__" => "copy"
+    _ => null
+  }
+}
+
+// What `r` leaves, as a value of type `ty`.
+function done(w: Walk, r: Rhs, ty: i32, node: i32): Value {
+  w.b.node = node
+  if ty != VOID { return plain(ty, let_(w.b, ty, r)) }
+  stmt(w.b, { efRhs: r })
+  return plain(VOID, ovOf(-1))
+}
+
+// Arguments `nodes` of `n` at `params`, or null where they are wrong or one never comes.
+function argumentsOf(
+  w: Walk,
+  name: string,
+  n: Call,
+  nodes: i32[],
+  params: i32[],
+  node: i32,
+): Opnd[] | null {
+  for label, i in n.callArgNames {
+    if label != "" {
+      fault(w, n.callArgs[i], { q: "label", name: label })
+      return null
+    }
+  }
+  if nodes.length != params.length {
+    fault(
+      w,
+      node,
+      {
+        q: "arity",
+        least: params.length,
+        most: params.length,
+        got: nodes.length,
+        name,
+      },
+    )
+    return null
+  }
+  const vs: Value[] = []
+  const marks: i32[] = []
+  for a, i in nodes {
+    const v = w.run.expr(w, a, params[i])
+    if v.ty == VOID { fault(w, a, { q: "novalue" }) }
+    vs.push(v)
+    marks.push(w.b.at.length)
+  }
+  if vs.some((v) => v.ty == VOID || v.ty == NEVER) { return null }
+  const wrong = w.faults.length
+  const out = argumentsAt(w, nodes, params, params, vs, marks)
+  return if w.faults.length > wrong { null } else { out }
+}
+
+// The whole number that `node`, a literal or, where `named`, the name of a constant, stands for, or -1.
+function writtenAt(w: Walk, node: i32, named: boolean): i64 {
+  const a = nodeAt(node)
+  if a is NumLit { return memOffsetLexValue(a.numText) }
+  const t = if named && a is Ident { w.run.expr(w, node, -1).tree } else { null }
+  if t == null || t.float || isRun(t) { return -1 }
+  const c = constAt(t, I64)
+  return if c.amiss == "none" { c.bits } else { -1 }
+}
+
+// The whole number that argument `node` is written as, from 0 to `most`, or -1 after a fault.
+function immediate(
+  w: Walk,
+  name: string,
+  what: string,
+  node: i32,
+  most: i64,
+): i64 {
+  const v = writtenAt(w, node, what == "offset")
+  if v >= 0 && v <= most { return v }
+  fault(
+    w,
+    node,
+    {
+      q: "host",
+      name: "`"
+        + name
+        + "` takes its "
+        + what
+        + " as a whole number written out"
+        + (if most < 256 { ", from 0 to " + intText(most as% i32) } else { "" }),
+    },
+  )
+  return -1
+}
+
+const OFFSET_MOST: i64 = 4294967295
+
+function instruction(
+  w: Walk,
+  name: string,
+  it: Intrinsic,
+  n: Call,
+  node: i32,
+): Value {
+  const result = typeOfPrim(w, it.inRes)
+  const params = it.inPrims.filter((p) => p != "").map((p) => typeOfPrim(w, p))
+  const own = memOffsetBaseArity(name)
+  const family = it.inOp >> 8
+  if own < 0 && family == 0xfd {
+    // A lane or an order of lanes is part of the instruction.
+    if n.callArgs.length != it.inPrims.length {
+      fault(
+        w,
+        node,
+        {
+          q: "arity",
+          least: it.inPrims.length,
+          most: it.inPrims.length,
+          got: n.callArgs.length,
+          name,
+        },
+      )
+      return noValue()
+    }
+    const lanes: i32[] = []
+    const most = simdRowLaneMax(simdRow(name))
+    for p, i in it.inPrims {
+      if p != "" { continue }
+      const k = immediate(w, name, "lane", n.callArgs[i], most as i64) as% i32
+      if k < 0 { return noValue() }
+      // A shuffle of four lanes is one of bytes.
+      if most == 7 && it.inPrims.length == 6 {
+        for b in 0 until 4 { lanes.push(k * 4 + b) }
+      } else {
+        lanes.push(k)
+      }
+    }
+    const nodes: i32[] = []
+    for p, i in it.inPrims {
+      if p != "" { nodes.push(n.callArgs[i]) }
+    }
+    const args = argumentsOf(w, name, n, nodes, params, node)
+    if args == null { return noValue() }
+    return done(
+      w,
+      {
+        sdArgs: args,
+        sdOp: it.inOp & 255,
+        sdImm: lanes,
+        sdPrims: it.inPrims.filter((p) => p != ""),
+        sdResPrim: it.inRes,
+      },
+      result,
+      node,
+    )
+  }
+  // The second of one argument more is an offset, part of the instruction too.
+  const far = own >= 0 && n.callArgs.length == own + 1
+  const offset = if far { immediate(w, name, "offset", n.callArgs[1], OFFSET_MOST) } else { 0 }
+  if offset < 0 { return noValue() }
+  const nodes: i32[] = []
+  for a, i in n.callArgs {
+    if !far || i != 1 { nodes.push(a) }
+  }
+  const args = argumentsOf(w, name, n, nodes, params, node)
+  if args == null { return noValue() }
+  if family == 0xfe {
+    return done(
+      w,
+      {
+        amArgs: args,
+        amOp: it.inOp & 255,
+        amAlign: it.inAlign,
+        amPrims: it.inPrims,
+        amResPrim: it.inRes,
+        amSlot: -1,
+        amOff: offset,
+      },
+      result,
+      node,
+    )
+  }
+  return done(
+    w,
+    {
+      mmArgs: args,
+      mmOp: it.inOp,
+      mmAlign: it.inAlign,
+      mmPrim: if it.inRes != "" { it.inRes } else { it.inPrims[1] },
+      mmSlot: -1,
+      mmOff: offset,
+    },
+    result,
+    node,
+  )
+}
+
+// Row `slot` of the host's functions: what it takes, and what it gives, `NEVER` for one that ends the
+// program.
+export function floorSig(w: Walk, slot: i32): { params: i32[], result: i32 } {
+  const params: i32[] = []
+  for i in 0 until fsIntrinsicArity(slot) {
+    params.push(typeOfPrim(w, fsIntrinsicParam(slot, i)))
+  }
+  const r = typeOfPrim(w, fsIntrinsicResult(slot))
+  return { params, result: if r == VOID { NEVER } else { r } }
+}
+
+function floorCall(
+  w: Walk,
+  name: string,
+  slot: i32,
+  n: Call,
+  node: i32,
+): Value {
+  const s = floorSig(w, slot)
+  const args = argumentsOf(w, name, n, n.callArgs, s.params, node)
+  if args == null { return noValue() }
+  return hostCall(w, name, false, s.params, s.result, args, node)
+}

@@ -1,5 +1,6 @@
 // Casts between numbers that can't fail: to a type that holds or rounds every value, or to a whole
-// type's low bits. One of a constant is computed here, and refused where it can't succeed.
+// type's low bits. One of a constant is computed here, and refused where it can't succeed. A nominal
+// type over a number or a vector is entered and left by one, at its base (T10.2).
 
 import { AsExpr } from "../ast"
 import { Opnd } from "../ir"
@@ -14,15 +15,15 @@ import {
   wholeFloat,
   wrappedAt,
 } from "./consts"
-import { shapeOf, showType } from "./shapes"
-import { F32, F64, I32, I64, NEVER } from "./table"
+import { rootOf, showType } from "./shapes"
+import { BOOL, F32, F64, I32, I64, NEVER, V128 } from "./table"
+import { typeNamed } from "./tops"
 import {
   Value,
   Walk,
   choice,
   constant,
   fault,
-  isBool,
   isNum,
   noValue,
   numberAt,
@@ -32,28 +33,41 @@ import {
 
 // A type a cast names: the type its values have, and how many bits a whole one keeps. Only `u8`,
 // whose values are an `i32`'s, has no negative ones.
-type Target = { called: string, ty: i32, bits: i32 }
+type Target = { ty: i32, bits: i32 }
 
 function targetOf(name: string): Target | null {
-  const all: Target[] = [
-    { called: "i32", ty: I32, bits: 32 },
-    { called: "i64", ty: I64, bits: 64 },
-    { called: "u8", ty: I32, bits: 8 },
-    { called: "f32", ty: F32, bits: 0 },
-    { called: "f64", ty: F64, bits: 0 },
-  ]
-  for t in all {
-    if t.called == name { return t }
-  }
-  return null
+  if name == "u8" { return { ty: I32, bits: 8 } }
+  const at = ["i32", "i64", "f32", "f64"].indexOf(name)
+  return if at < 0 { null } else { numberOf([I32, I64, F32, F64][at]) }
 }
 
-export function castOf(w: Walk, n: AsExpr, node: i32): Value {
-  const v = w.run.expr(w, n.asObj, -1)
+// Number type `t` as a target.
+function numberOf(t: i32): Target | null {
+  const bits = if t == I32 { 32 } else if t == I64 { 64 } else { 0 }
+  return if isNum(t) { { ty: t, bits } } else { null }
+}
+
+// The cast `n` of `v`.
+export function castOf(w: Walk, n: AsExpr, v: Value, node: i32): Value {
   if v.ty == NEVER { return v }
-  const to = targetOf(n.asTy)
+  const own = if targetOf(n.asTy) != null { -1 } else if n.asTy == "v128" { V128 } else { typeNamed(w, n.asTy) }
+  const root = if own < 0 { -1 } else { rootOf(w.ts, own) }
+  if root == V128 && rootOf(w.ts, v.ty) == V128 { return plain(own, v.op) }
+  const to = if root < 0 { targetOf(n.asTy) } else { numberOf(root) }
   if to == null { return unbuilt(w, node, "a cast to this type") }
-  const from = shapeOf(w.ts, v.ty)
+  const r = numberCast(w, n, v, to, node)
+  return if own < 0 || r.ty == NEVER { r } else { plain(own, r.op) }
+}
+
+// Number or `boolean` `v` as a `to`.
+function numberCast(
+  w: Walk,
+  n: AsExpr,
+  v: Value,
+  to: Target,
+  node: i32,
+): Value {
+  const from = rootOf(w.ts, v.ty)
   if n.asMode == "wrap" {
     if !isNum(from) || from == F32 || from == F64 || to.bits == 0 {
       return refused(
@@ -69,7 +83,7 @@ export function castOf(w: Walk, n: AsExpr, node: i32): Value {
     if v.tree != null { return plain(to.ty, lowBits(w, v.tree, to, node)) }
     return plain(to.ty, cut(w, v.op, from, to))
   }
-  if isBool(w, v.ty) && isNum(to.ty) {
+  if from == BOOL && isNum(to.ty) {
     const one = choice(w, I32, v.op, () => imm(I32, 1), () => imm(I32, 0))
     return plain(to.ty, turned(w, one, I32, to.ty))
   }

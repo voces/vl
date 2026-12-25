@@ -2,7 +2,7 @@
 
 import { Asked, Fault, faultAt } from "./asked"
 import { KeptCode } from "./kept"
-import { Paren, nodeAt } from "../ast"
+import { BoolLit, Ident, Paren, StrLit, nodeAt } from "../ast"
 import { OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join } from "./joins"
 import { ConstWhy, Tree, aloneType, constAt } from "./consts"
@@ -23,6 +23,7 @@ import {
 import {
   Deed,
   Event,
+  Host,
   Instance,
   Instances,
   Module,
@@ -47,9 +48,9 @@ import {
 import { deliver } from "./deliver"
 import { Listener, nameTokOf } from "./hear"
 import { Made, madeAt } from "./made"
-import { kindOf, knownAs, ownOf } from "./fits"
+import { holdsUnsaid, isUnsaid, kindOf, knownAs, ownOf } from "./fits"
 import { Opens, given, isOpen, meetOpens } from "./opens"
-import { membersOf, same, shapeMembers, shapeOf } from "./shapes"
+import { membersOf, rootOf, same, shapeMembers, shapeOf } from "./shapes"
 import { Puts, newPuts, putInto } from "./storage"
 import { heldAt, isView, listOf, slotType, varies } from "./types"
 
@@ -214,6 +215,8 @@ export type Run = {
   modules: {[string]: Module},
   // The cell of each variable that has one, by its declaration.
   cells: {[i32]: Instance},
+  // What the program takes from its host, by name, in the order it is first declared.
+  hosts: {[string]: Host},
   // The key of the module whose variables may still change their types, or "", and whether one has
   // since its last round began.
   open: string,
@@ -578,6 +581,7 @@ export function asked(w: Walk, v: Value, to: i32) {
   const r = v.read
   if r == null || r.from < 0 || r.writes != v.writes { return }
   if !isNum(to) && (isNum(r.ty) || !isClosed(w, to)) { return }
+  if isUnsaid(w.ts, r.ty) && holdsUnsaid(w.ts, to) { return }
   const u = w.i.uses[r.from]
   if u.first < 0 { u.first = to }
   if to == I64 { u.wide = true }
@@ -694,7 +698,17 @@ export function delivered(
 ): Opnd {
   if v.open >= 0 { meets(w, v.open, to, "place", node) }
   if v.ty == NEVER || to == NEVER { return v.op }
-  if v.tree != null && isNum(to) { return numberAt(w, v, to, node) }
+  if v.tree != null {
+    const at = rootOf(w.ts, to)
+    // A name for a constant is no literal (T10.2).
+    const named = at != shapeOf(w.ts, to)
+      && node >= 0
+      && nodeAt(bare(node)) is Ident
+    if isNum(at) && !named { return numberAt(w, v, at, node) }
+  }
+  if v.tree == null && isLiteralAt(v, node) && rootOf(w.ts, to) == v.ty {
+    return v.op
+  }
   if !slot { meets(w, v.ty, to, "place", node) }
   const from = widened(w, v, to)
   const d = deliver(w.ts, from, to, false)
@@ -850,6 +864,13 @@ export function bare(node: i32): i32 {
   return if n is Paren { bare(n.parInner) } else { node }
 }
 
+// Whether `v`, which `node` writes, is a literal.
+export function isLiteralAt(v: Value, node: i32): boolean {
+  if v.tree != null || node < 0 { return v.tree != null }
+  const n = nodeAt(bare(node))
+  return n is StrLit || n is BoolLit
+}
+
 // What `m` finds, and the code that gives it.
 export function found(w: Walk, m: Maybe): { value: Value, body: i32[] } {
   const live = w.live
@@ -893,7 +914,12 @@ export function scoped(w: Walk, build: () => void) {
   w.block = block
 }
 
-// The arguments in order at `types`, each at the value that its own code gave.
+// Stands for the type of a parameter that a type parameter has from this very argument: the place
+// asks nothing of it.
+export const OWN = -2
+
+// The arguments in order at `types`, each at the value that its own code gave. `params` are the
+// types that the parameters are written with, -1 for none.
 export function argumentsAt(
   w: Walk,
   nodes: i32[],
@@ -907,8 +933,8 @@ export function argumentsAt(
   let i = nodes.length - 1
   while i >= 0 {
     const v = held(w, vs[i], marks[i])
-    if params[i] >= 0 {
-      asked(w, vs[i], types[i])
+    if params[i] != -1 {
+      if params[i] != OWN { asked(w, vs[i], types[i]) }
       out[i] = deliverTo(w, v, types[i], nodes[i])
     } else {
       out[i] = if isNum(types[i]) { numberAt(w, v, types[i], nodes[i]) } else if v.made != null && !same(w.ts, v.ty, types[i]) { deliverTo(w, v, types[i], nodes[i]) } else { operand(w, v, nodes[i]) }

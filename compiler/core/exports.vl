@@ -1,0 +1,280 @@
+// What the entry module gives its host: its public functions, each an instance at its written types,
+// and its public variables. The host may call one whenever it runs.
+
+import { FuncDecl, hostMayCallBack, nodeAt } from "../ast"
+import { hostKey } from "./hosts"
+import { every, findIndex, mapIndexed } from "std:array"
+import {
+  Answer,
+  Instance,
+  Known,
+  Module,
+  calledFrom,
+  instanceOf,
+  startOf,
+} from "./record"
+import { signatureAt } from "./generics"
+import { settle } from "./solve"
+import { holdsUnsaid, unsaidOf } from "./fits"
+import { BOOL } from "./table"
+import { shapeOf } from "./shapes"
+import { answerOf, keyOf } from "./tops"
+import { heldAt, varies } from "./types"
+import { Run, Walk, isNum, newWalk } from "./values"
+import { faultAt } from "./asked"
+
+// The public name `name`: the function `code`, or a number or a boolean of type `ty`, which is the
+// variable of key `cell` or the constant `known`.
+export type Export = {
+  name: string,
+  code: Instance | null,
+  ty: i32,
+  cell: string,
+  known: Known | null,
+}
+
+// The exports of `m`, the module that the program starts with. A value of any other type than a
+// scalar has no meaning to a host but in a function's hands, and is none of them. `roots` are the starts
+// and the functions that are walked though nothing calls them.
+export function exportsOf(run: Run, m: Module, roots: Instance[]): Export[] {
+  const out: Export[] = []
+  const w = newWalk(run, startOf(m))
+  for name, _x in m.exports {
+    const a = answerOf(w, m, name)
+    if a.means == "function" {
+      const code = exportedAt(run, w, m, name, roots)
+      if code != null {
+        out.push({ name, code, ty: -1, cell: "", known: null })
+      }
+      continue
+    }
+    const known = a.known
+    const cell = a.cell
+    const ty = if known != null { known.ty } else if cell != null { cell.result } else { -1 }
+    if ty < 0 || !isScalar(shapeOf(run.ts, ty)) { continue }
+    out.push(
+      {
+        name,
+        code: null,
+        ty,
+        cell: if cell == null { "" } else { cell.key },
+        known,
+      },
+    )
+  }
+  return out
+}
+
+function isScalar(t: i32): boolean { return isNum(t) || t == BOOL }
+
+// The types `params` of function `a`, each that is not written as the first typed place in the body
+// that takes the parameter has it. Where one goes to none, they are as in a call that the body leads
+// to, or [].
+function toldByBody(run: Run, a: Answer, params: i32[], result: i32): i32[] {
+  const own = params.map((t) => if t < 0 { unsaidOf(run.ts) } else { t })
+  const i = instanceOf(
+    run.ts,
+    run.all,
+    a.home,
+    a.name,
+    a.node,
+    own,
+    [],
+    result,
+    -1,
+    false,
+  )
+  settle(run.solve, i, null, run.walk)
+  const out = params.mapIndexed(
+    (t, k) => if t < 0 { i.uses[k].first } else { t },
+  )
+  if out.every((t) => t >= 0) { return out }
+  let reached = [i]
+  let known = 0
+  while reached.length > known {
+    known = reached.length
+    for x in reached { settle(run.solve, x, null, run.walk) }
+    reached = calledFrom(run.all, [i])
+  }
+  const again = reached.find((x) => x.decl == a.node && x !== i)
+  return if again == null || again.params.some((t) => holdsUnsaid(run.ts, t)) { [] } else { again.params }
+}
+
+// The instance that the host calls by public name `name` of `m`. What its types leave open is as the
+// first call of it from `roots` has it, and else as its body says.
+function exportedAt(
+  run: Run,
+  w: Walk,
+  m: Module,
+  name: string,
+  roots: Instance[],
+): Instance | null {
+  const a = answerOf(w, m, name)
+  const s = a.sig
+  if s == null { return null }
+  let params = s.params
+  let args: i32[] = []
+  if s.holes != null || params.some((t) => t < 0) {
+    const first = calledFrom(run.all, roots).find((i) => i.decl == a.node)
+    const told = if first == null && s.holes == null { toldByBody(run, a, params, s.result) } else { [] }
+    if first == null && told.length == 0 {
+      const d = if a.node < 0 { null } else { nodeAt(a.node) }
+      const open = params.findIndex((t) => t < 0)
+      a.home.faults.push(
+        faultAt(
+          if d is FuncDecl && open >= 0 { d.fnParams[open] } else { a.node },
+          {
+            q: "host",
+            name: "the host calls exported function `"
+              + name
+              + (if open >= 0 { "`, so each of its parameters needs a type" } else { "`, so it can't be generic" }),
+          },
+        ),
+      )
+      return null
+    }
+    params = if first == null { told } else { first.params }
+    args = if first == null { [] } else { first.args }
+  }
+  const result = if s.holes == null { s.result } else { signatureAt(w, a, args, a.node)?.result ?? -1 }
+  // A record goes to the host and back as one in a slot does, whatever else it holds.
+  const at = (asked: i32) => instanceOf(
+    run.ts,
+    run.all,
+    a.home,
+    a.name,
+    a.node,
+    params.map((t) => heldAt(run.ts, t)),
+    args,
+    result,
+    asked,
+    false,
+  )
+  const i = at(
+    if result >= 0 && varies(run.ts, result) { heldAt(run.ts, result) } else { -1 },
+  )
+  settle(run.solve, i, null, run.walk)
+  return if varies(run.ts, i.result) { at(heldAt(run.ts, i.result)) } else { i }
+}
+
+// ── what the host may call too early ────────────────────────────────────────
+
+// Refuses a program whose host may run an export that uses a variable with no value: at a call of a
+// host function that may call back, or once the program has started. `starts` run in that order.
+export function checkCallbacks(
+  run: Run,
+  starts: Instance[],
+  exports: Export[],
+) {
+  // What the exports use, and whether one does more than write it.
+  const used: {[string]: boolean} = Map()
+  const roots: string[] = []
+  for x in exports {
+    if x.code != null { roots.push(x.code.key) }
+  }
+  eachReached(run, roots, (i) => {
+    for e in i.events {
+      if e.does == "read" { used[e.key] = true }
+      if e.does == "write" && !used.has(e.key) { used[e.key] = false }
+    }
+  })
+  // A start that reads too early itself is refused for that.
+  if used.length == 0 || starts.some((s) => s.home.faults.length > 0) { return }
+  const back = callsBack(run)
+  // The variables of every start with no value yet, by key: whether it is not declared either.
+  const late: {[string]: boolean} = Map()
+  const homes: {[string]: { module: string, decl: i32 }} = Map()
+  for s in starts {
+    for c in s.home.cells {
+      if s.home.hostVars.has(c.decl) { continue }
+      late[c.key] = true
+      homes[c.key] = { module: s.home.key, decl: c.decl }
+    }
+    for _name, a in s.home.answers {
+      if a.known != null && a.known.tree == null && a.home.key == s.home.key {
+        late[keyOf(a)] = true
+        homes[keyOf(a)] = { module: s.home.key, decl: a.node }
+      }
+    }
+  }
+  for s in starts {
+    for e in s.events {
+      if e.does == "declare" { late[e.key] = false }
+      // One declared with no value has it once no path is left without.
+      if e.does == "write" && late[e.key] == true { late.delete(e.key) }
+      const may = e.does == "end" || back.has(e.key)
+      if !may { continue }
+      for key, reads in used {
+        const early = late[key]
+        const at = homes[key]
+        if early == null || at == null { continue }
+        const decl = at.decl
+        const own = at.module == s.home.key
+        if !early && own && !e.unset.includes(-2 - decl) {
+          if e.does == "end" { late.delete(key) }
+          continue
+        }
+        if !reads && !early { continue }
+        // The end of a start leaves later ones to run.
+        if e.does == "end" && !own { continue }
+        s.home.faults.push(
+          faultAt(
+            if e.does == "end" { decl } else { e.node },
+            {
+              q: "unbuilt",
+              name: "a variable that an export may use before its value",
+            },
+          ),
+        )
+        return
+      }
+    }
+  }
+}
+
+// The host functions that may call back, and the program's functions that lead to one.
+function callsBack(run: Run): {[string]: boolean} {
+  const out: {[string]: boolean} = Map()
+  const callers: {[string]: string[]} = Map()
+  const todo: string[] = []
+  for i in run.all.list {
+    for c in i.code.calls {
+      const had = callers[c.key]
+      if had == null { callers[c.key] = [i.key] } else { had.push(i.key) }
+      if c.back && !out.has(c.key) {
+        out[c.key] = true
+        todo.push(c.key)
+      }
+    }
+  }
+  for _k, h in run.hosts {
+    // The start's own calls are in no instance's code.
+    if hostMayCallBack(h.name) && h.kind == "function" {
+      out[hostKey(h.name)] = true
+    }
+  }
+  while todo.length > 0 {
+    const key = todo.pop() ?? ""
+    for c in callers[key] ?? [] {
+      if out.has(c) { continue }
+      out[c] = true
+      todo.push(c)
+    }
+  }
+  return out
+}
+
+// Calls `visit` with each instance that code of those at `keys` runs, themselves too.
+function eachReached(run: Run, keys: string[], visit: (i: Instance) => void) {
+  const seen: {[string]: boolean} = Map()
+  const todo = keys.slice(0, keys.length)
+  while todo.length > 0 {
+    const key = todo.pop() ?? ""
+    const at = run.all.byKey[key]
+    if at == null || seen.has(key) { continue }
+    seen[key] = true
+    const i = run.all.list[at]
+    visit(i)
+    for c in i.code.calls { todo.push(c.key) }
+  }
+}

@@ -1,0 +1,163 @@
+// What a program takes from its host: the functions and variables that its modules declare `extern`,
+// and the calls of them. The host functions behind std are in machine.vl.
+
+import { ExternDecl, ExternGlobalDecl, hostMayCallBack } from "../ast"
+import {
+  intrinsicNameRefusal,
+  reservedSpellingRefusal,
+} from "../check_intrinsics"
+import { Opnd, ovOf } from "../ir"
+import { call, let_, stmt } from "./code"
+import { Host, Module, Signature } from "./record"
+import { BOOL, F32, F64, I32, I64, NEVER, VOID } from "./table"
+import { Value, Walk, event, plain } from "./values"
+
+// What code calls the host's function or variable `name`.
+export function hostKey(name: string): string { return "extern " + name }
+
+function typeNamed(name: string): i32 {
+  const at = ["i32", "i64", "f32", "f64", "boolean"].indexOf(name)
+  return if at < 0 { NEVER } else { [I32, I64, F32, F64, BOOL][at] }
+}
+
+// Adds the imports that `m` declares to `all`, in the order they are first declared.
+export function declareHosts(
+  m: Module,
+  all: {[string]: Host},
+  functions: ExternDecl[],
+  variables: ExternGlobalDecl[],
+) {
+  const wrong = (tok: i32, text: string) => {
+    m.faults.push({ asked: { q: "host", name: text }, at: { node: -1, tok } })
+  }
+  const agree = (h: Host, tok: i32) => {
+    const had = all[h.name]
+    if had == null {
+      all[h.name] = h
+    } else if (had.kind == "function") != (h.kind == "function") {
+      wrong(
+        tok,
+        "extern `" + h.name + "` is declared both as a function and as a variable",
+      )
+    } else if had.text != h.text {
+      wrong(
+        tok,
+        "extern `"
+          + h.name
+          + "` is declared `"
+          + h.text
+          + "` here and `"
+          + had.text
+          + "` elsewhere",
+      )
+    }
+  }
+  const crosses = (name: string, ty: string, what: string, tok: i32) => {
+    if typeNamed(ty) != NEVER { return }
+    wrong(
+      tok,
+      "extern `"
+        + name
+        + "` "
+        + what
+        + " `"
+        + ty
+        + "`, and only i32, i64, f32, f64 and boolean cross to a host",
+    )
+  }
+  for d in functions {
+    for t in d.parTys { crosses(d.imp, t, "takes", d.tokIx) }
+    if d.ret == "" {
+      wrong(
+        d.tokIx,
+        "extern `"
+          + d.imp
+          + "` has no return type: write `: void` for one that gives nothing",
+      )
+    } else if d.ret != "void" && d.ret != "never" {
+      crosses(d.imp, d.ret, "returns", d.tokIx)
+    }
+    m.hosts[d.vl] = {
+      params: d.parTys.map(typeNamed),
+      result: if d.ret == "void" || d.ret == "" { VOID } else { typeNamed(d.ret) },
+      names: d.parNms,
+      defaults: d.parTys.map((_t) => -1),
+      rest: false,
+      self: false,
+    }
+    agree(
+      {
+        name: d.imp,
+        kind: "function",
+        params: d.parTys.map(typeNamed),
+        result: if d.ret == "void" || d.ret == "" { VOID } else { typeNamed(d.ret) },
+        text: d.sig,
+      },
+      d.tokIx,
+    )
+  }
+  for d in variables {
+    if d.ty != "" { crosses(d.imp, d.ty, "holds", d.tokIx) }
+    m.hostVars[d.declIx] = d.imp
+    agree(
+      {
+        name: d.imp,
+        kind: if d.isMut == 1 { "let" } else { "const" },
+        params: [],
+        result: typeNamed(d.ty),
+        text: (if d.isMut == 1 { "let " } else { "const " }) + d.ty,
+      },
+      d.tokIx,
+    )
+  }
+}
+
+// The call of the host's function `key` over `args`, at types `params`. One that may call the program
+// `back` can do whatever its exports do.
+export function hostCall(
+  w: Walk,
+  key: string,
+  back: boolean,
+  params: i32[],
+  result: i32,
+  args: Opnd[],
+  node: i32,
+): Value {
+  w.b.node = node
+  event(w, "host", key, node)
+  const r = call(w.b, { key, host: true, back, params, result }, args)
+  if result != VOID && result != NEVER {
+    return plain(result, let_(w.b, result, r))
+  }
+  stmt(w.b, { efRhs: r })
+  if result == NEVER {
+    w.live = false
+    stmt(w.b, { tpWhy: 0 })
+  }
+  return plain(result, ovOf(-1))
+}
+
+// `hostCall` for the function `name` that a module declares.
+export function externCall(
+  w: Walk,
+  name: string,
+  s: Signature,
+  args: Opnd[],
+  node: i32,
+): Value {
+  return hostCall(
+    w,
+    hostKey(name),
+    hostMayCallBack(name),
+    s.params,
+    s.result,
+    args,
+    node,
+  )
+}
+
+// Why a program can't declare `name`, or "": every `__name__` is the compiler's (M5.3).
+export function reservedName(name: string): string {
+  const own = intrinsicNameRefusal(name)
+  return if own == "" { reservedSpellingRefusal(name) } else { own }
+}

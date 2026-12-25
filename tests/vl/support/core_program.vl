@@ -1,6 +1,15 @@
 // Programs for the new core's tests, each read from its modules' texts.
 
-import { P, tokStreamLen, tsReset } from "../../../compiler/ast"
+import {
+  ExternDecl,
+  ExternGlobalDecl,
+  P,
+  externDecls,
+  externGlobalDecls,
+  externReset,
+  tokStreamLen,
+  tsReset,
+} from "../../../compiler/ast"
 import { Tok } from "../../../compiler/lexer"
 import { vcLoadToks } from "../../../compiler/tok_load"
 import { parseProgram } from "../../../compiler/parser"
@@ -9,8 +18,11 @@ import { Import, Source } from "../../../compiler/core/record"
 // A module's text, and each name it imports with the module that declares it.
 export type Text = { key: string, src: string, uses: Import[] }
 
-// The syntax trees of the texts read since the last `forgetTexts`: the same one for the same text.
-const ROOTS: {[string]: i32} = Map()
+// A text's syntax tree, and what it declares of its host.
+type Parsed = { root: i32, hosts: ExternDecl[], hostVars: ExternGlobalDecl[] }
+
+// The texts read since the last `forgetTexts`: one tree for one text.
+const PARSED: {[string]: Parsed} = Map()
 
 export function forgetTexts() {
   const none: Tok[] = []
@@ -18,17 +30,28 @@ export function forgetTexts() {
   P.nodes = []
   P.diags = []
   tsReset()
-  ROOTS.clear()
+  externReset()
+  PARSED.clear()
 }
 
-function rootOf(src: string): i32 {
-  const had = ROOTS[src]
+function parsed(src: string): Parsed {
+  const had = PARSED[src]
   if had != null { return had }
   P.pos = tokStreamLen()
   vcLoadToks(src)
+  const functions = externDecls().length
+  const variables = externGlobalDecls().length
   const root = parseProgram()
-  ROOTS[src] = root
-  return root
+  const own: Parsed = {
+    root,
+    hosts: externDecls().slice(functions, externDecls().length),
+    hostVars: externGlobalDecls().slice(
+      variables,
+      externGlobalDecls().length,
+    ),
+  }
+  PARSED[src] = own
+  return own
 }
 
 // The modules of `texts`, each after those it imports. A line that starts with `export` exports.
@@ -41,7 +64,15 @@ export function sourcesOf(texts: Text[]): Source[] {
       const name = words[2].split("(")[0].split("<")[0].split(":")[0]
       exports.push({ local: name, key: t.key, name })
     }
-    return { key: t.key, root: rootOf(t.src), imports: t.uses, exports }
+    const p = parsed(t.src)
+    return {
+      key: t.key,
+      root: p.root,
+      imports: t.uses,
+      exports,
+      hosts: p.hosts,
+      hostVars: p.hostVars,
+    }
   })
 }
 

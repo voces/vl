@@ -19,6 +19,7 @@ import {
   nodeAt,
 } from "../ast"
 import {
+  Host,
   Import,
   Instance,
   Instances,
@@ -51,21 +52,25 @@ import {
 } from "./table"
 import { armType, expr } from "./exprs"
 import { statement, walkInstance } from "./stmts"
-import { signatureAt } from "./generics"
+import { Export, checkCallbacks, exportsOf } from "./exports"
+import { declareHosts, reservedName } from "./hosts"
+import { hasHole, signatureAt } from "./generics"
 import { faceOf, reuse, reuseModule } from "./reuse"
 import { answerOf, cellBinding, constantCell, keyOf, takes } from "./tops"
 import { listOf } from "./types"
 import { typeOfDecl } from "./annotations"
 import { Run, newWalk } from "./values"
 
-// The instances that are the modules' top levels, in the order they run, and every fault. `asked` are the
-// functions that nothing had to call, at their written types, and `guessed` has, for each with a type
-// left out, one instance for each type tried.
+// The instances that are the modules' top levels, in the order they run, every fault, and what the
+// program gives its host and takes from it. `asked` are the functions that nothing had to call, at their
+// written types, and `guessed` has, for each with a type left out, one instance for each type tried.
 export type Walked = {
   starts: Instance[],
   faults: Fault[],
   asked: Instance[],
   guessed: Instance[][],
+  exports: Export[],
+  hosts: Host[],
 }
 
 // A build that may take what stands of `before`, whose table of types it then shares.
@@ -77,6 +82,7 @@ export function newRun(ts: Types, before: Run | null): Run {
     all,
     modules: Map(),
     cells: Map(),
+    hosts: Map(),
     open: "",
     stale: false,
     solve: newSolve(ts),
@@ -121,6 +127,15 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     if !isStd(m) || runs(m) { starts[m.key] = start }
     for i in own { asked.push(i) }
   }
+  const exports = if modules.length == 0 { [] } else { exportsOf(
+    run,
+    modules[modules.length - 1],
+    modules.map((m) => m.start ?? startOf(m)).concat(asked),
+  ) }
+  for x in exports {
+    if x.code != null { asked.push(x.code) }
+  }
+  walkAsked(run)
   // One of std's that only declares starts where something uses its variables.
   for k in modules.length - 1 to 0 step -1 {
     const m = modules[k]
@@ -147,6 +162,7 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     const i = starts[m.key]
     if i != null { inOrder.push(i) }
   }
+  checkCallbacks(run, inOrder, exports)
   return {
     starts: inOrder,
     faults: faultsOf(run.ts, run.all, modules, inOrder.concat(asked), guessed).concat(
@@ -154,6 +170,8 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     ),
     asked,
     guessed,
+    exports,
+    hosts: run.hosts.values(),
   }
 }
 
@@ -225,8 +243,15 @@ function madeBy(run: Run, m: Module, count: i32, asked: Instance[]) {
 // program runs.
 function checkDefaults(run: Run, m: Module, start: Instance) {
   const w = newWalk(run, start)
-  eachFunction(run, m, (sig, _at, _node) => {
+  eachFunction(run, m, (sig, _at, node) => {
     for d, p in sig.defaults {
+      const f = nodeAt(node)
+      if d >= 0 && f is FuncDecl && hasHole(run.ts, sig, sig.params[p]) {
+        m.faults.push(
+          faultAt(f.fnParams[p], { q: "default open", name: f.fnName }),
+        )
+        continue
+      }
       const c = if d < 0 { null } else { constantCell(w, m, d) }
       const cell = if c == null { null } else { c.cell }
       if c == null || cell == null { continue }
@@ -253,6 +278,7 @@ function checkOrder(run: Run, m: Module, start: Instance) {
     for key in b.left.keys() { left[key] = true }
   }
   for c in m.cells {
+    if m.hostVars.has(c.decl) { continue }
     late[c.key] = true
     slots[c.key] = -2 - c.decl
   }
@@ -329,6 +355,7 @@ function declared(run: Run, s: Source): Module {
     if d != null { m.names.decls[x.local] = d }
   }
   checkImports(run, m, s)
+  declareHosts(m, run.hosts, s.hosts, s.hostVars)
   m.face = faceOf(run, m)
   const had = if run.before == null { null } else { run.before.modules[s.key] }
   if had != null && had.face == m.face { m.edition = had.edition }
@@ -366,17 +393,21 @@ function checkImports(run: Run, m: Module, s: Source) {
   if !isStd(m) {
     for x in s.imports.concat(s.exports) {
       const home = run.modules[x.key]
+      const at = importOf(m, x.local)
+      const node = if at.node < 0 { m.root } else { at.node }
+      // What `m` declares itself is looked at there.
+      const own = home === m && x.local == x.name
+      if home != null && !own && !freeName(m, x.local, node, at.tok) { return }
       const found = home == null
         || home === m
         || home.tops.has(x.name)
+        || home.hosts.has(x.name)
         || home.names.decls.has(x.name)
-      const what = if isReserved(x.local) { RESERVED } else if found { "" } else { "a name that several functions of a module share" }
-      if what == "" { continue }
-      const at = importOf(m, x.local)
+      if found { continue }
       m.faults.push(
         {
-          asked: { q: "unbuilt", name: what },
-          at: { node: if at.node < 0 { m.root } else { at.node }, tok: at.tok },
+          asked: { q: "unbuilt", name: "a name that several functions of a module share" },
+          at: { node, tok: at.tok },
         },
       )
       return
@@ -395,15 +426,6 @@ function checkImports(run: Run, m: Module, s: Source) {
       },
     )
   }
-}
-
-const RESERVED = "a name kept for the compiler"
-
-// Whether `name` is spelled as the compiler's own functions are.
-function isReserved(name: string): boolean {
-  return name.length > 4
-    && startsWith(name, "__")
-    && name.slice(name.length - 2, name.length) == "__"
 }
 
 function isFunction(run: Run, x: Import): boolean {
@@ -562,14 +584,24 @@ function walkAsked(run: Run) {
   run.all.walked = i
 }
 
+// Whether `m` may give `name` a meaning of its own.
+function freeName(m: Module, name: string, node: i32, tok: i32): boolean {
+  const text = reservedName(name)
+  if text != "" {
+    m.faults.push({ asked: { q: "host", name: text }, at: { node, tok } })
+  }
+  return text == ""
+}
+
 function declareTop(m: Module, node: i32) {
   const n = nodeAt(node)
   let name = declaredName(n)
   if name == "" { return }
   const isType = n is TypeDecl || n is UnionDecl
+  const params = if isType { declGpParamsOf(node) } else { [] }
+  if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
+  if !freeName(m, name, node, -1) { return }
   if isType {
-    const params = declGpParamsOf(node)
-    if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
     if m.imports.has(name) {
       m.faults.push(faultAt(node, { q: "redeclared", name }))
       return
@@ -582,7 +614,9 @@ function declareTop(m: Module, node: i32) {
     }
     return
   }
-  const again = m.imports.has(name) || n is FuncDecl && m.tops.has(name)
+  const again = m.imports.has(name)
+    || m.hosts.has(name)
+    || n is FuncDecl && m.tops.has(name)
   if again {
     m.faults.push(faultAt(node, { q: "redeclared", name }))
     return
