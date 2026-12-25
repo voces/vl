@@ -41,7 +41,7 @@ the value or null (`orNull`).
 
 ## How it is checked
 
-`tests/vl/core/nulls.test.vl` compiles programs with values that may be null and compares what they
+`tests/vl/core/linked/nulls.vl` compiles programs with values that may be null and compares what they
 print, or their refusal.
 
 ## Gaps

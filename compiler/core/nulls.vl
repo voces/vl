@@ -22,7 +22,9 @@ import {
   Walk,
   bindingOf,
   fault,
+  goneBy,
   heldAs,
+  isGone,
   isTemp,
   lasting,
   mayBeNull,
@@ -40,6 +42,7 @@ export function nullValue(): Value { return plain(NULL, imm(NULL, 0)) }
 // `v == null`, or with `!=` whether it is something.
 export function nullTest(w: Walk, op: string, v: Value, node: i32): Value {
   const s = split(w.ts, v.ty, NULL)
+  if isGone(v.ty) { return goneBy([v.ty]) }
   if s.yes == NEVER || s.no == NEVER {
     const o = operand(w, v, node)
     if isTemp(w, o) { stmt(w.b, { dpV: o }) }
@@ -75,7 +78,7 @@ export function present(w: Walk, o: Opnd, ty: i32): Value {
 export function withNull(w: Walk, a: Value, b: Value): i32 {
   const ts = w.ts
   const null_ = (v: Value) => v.ty == NULL || mayBeNull(ts, v.ty)
-  if !null_(a) && !null_(b) { return NEVER }
+  if isGone(a.ty) || isGone(b.ty) || !null_(a) && !null_(b) { return NEVER }
   const own = (v: Value) => if v.tree == null { v.ty } else { aloneType(v.tree) }
   const t = join(ts, [own(a), own(b)])
   if !mayBeNull(ts, t) || shapeMembers(ts, shapeOf(ts, t)).length != 2 {
@@ -99,7 +102,11 @@ export function orNull(
   const c = lasting(w, has)
   const outer = openBody(w.b)
   const v = take()
-  if v.ty == NEVER || v.ty == VOID {
+  if isGone(v.ty) {
+    w.b.at = outer
+    return goneBy([v.ty])
+  }
+  if v.ty == VOID {
     w.b.at = outer
     fault(w, node, { q: "unbuilt", name: "null" })
     return noValue()
@@ -179,7 +186,7 @@ function knowNow(w: Walk, f: Fact) {
 export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
   if ty == NULL { return nullValue() }
   // No value gets here: the test that guards this place is never true.
-  if ty == NEVER { return noValue() }
+  if isGone(ty) { return goneBy([ty]) }
   const v = plain(ty, heldAs(w, readOf(w, b, node).op, b.ty, ty))
   v.made = b.made
   return v
@@ -187,7 +194,7 @@ export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
 
 // Notes that `b` holds a value of type `ty`, which a write just put there.
 export function nowHolds(w: Walk, b: Binding, ty: i32) {
-  if ty == NEVER
+  if isGone(ty)
     || b.cell != ""
     || !mayBeNull(w.ts, b.ty)
     || mayBeNull(w.ts, ty) {

@@ -21,6 +21,7 @@ import {
   writeGlobal,
 } from "./code"
 import {
+  Called,
   Deed,
   Event,
   Instance,
@@ -29,6 +30,7 @@ import {
   OpenBy,
   OpenType,
   Write,
+  tokOf,
 } from "./record"
 import { Solve } from "./solve"
 import {
@@ -41,6 +43,7 @@ import {
   NULL,
   STR,
   Types,
+  UNKNOWN,
   VOID,
   isContainer,
   typeAt,
@@ -74,8 +77,6 @@ export type Binding = {
   // The key of its cell where functions share it, or "". `slot` is then a number below -1, no other
   // variable's, and no slot of the code.
   cell: string,
-  // A slice of the whole string that it holds, made before the loop being walked, or -1.
-  view: i32,
   // Whether its declaration is still to come in the block that holds it.
   ahead: boolean,
   // The literal that only this variable holds, or null.
@@ -107,7 +108,6 @@ export function binding(
     wide: -1,
     written: false,
     cell: "",
-    view: -1,
     ahead: false,
     made: null,
     open: -1,
@@ -147,8 +147,9 @@ export type Maybe = { has: Opnd, take: () => Value }
 // written `writes` times.
 export type Fact = { slot: i32, ty: i32, writes: i32 }
 
-// The statement that joined strings `args`, and the variables read in place among them.
-export type Join = { node: i32, args: Opnd[], reads: Value[] }
+// The statement that joined strings `args`, the variables read in place among them, and which of them
+// are whole numbers, whose text it writes.
+export type Join = { node: i32, args: Opnd[], reads: Value[], holes: boolean[] }
 
 // A loop around a statement: the labels that leave it and start its next turn (-1 for a labelled
 // block), what is unset at each `break`, and how many `continue`s go to it.
@@ -186,9 +187,12 @@ export type Walk = {
   loops: Loop[],
   // Whether control reaches the next statement.
   live: boolean,
+  // Whether it may not after all: a call before it gives nothing because something is wrong in it.
+  doubt: boolean,
   unset: Unset,
   again: boolean,
   faults: Fault[],
+  calls: Called[],
   // The instance whose body this is.
   i: Instance,
   events: Event[],
@@ -261,9 +265,11 @@ export function newWalk(run: Run, i: Instance): Walk {
     top: i.decl == -1,
     loops: [],
     live: true,
+    doubt: false,
     unset: [],
     again: false,
     faults: [],
+    calls: [],
     i,
     events: [],
     given: [],
@@ -338,6 +344,18 @@ export function hearName(w: Walk, b: Binding) {
   if h != null { h.names[nameTokOf(b.node, b.name)] = ownType(b.tree, b.ty) }
 }
 
+// Tells who asked for the variables that name `node` can read, if `w` has come to that name.
+export function hearNear(w: Walk, node: i32) {
+  const h = heard(w)
+  if h == null || h.place < 0 || tokOf(node) != h.place { return }
+  h.near = []
+  for b in w.names {
+    if b.ahead { continue }
+    const at = nameTokOf(b.node, b.name)
+    h.near.push({ name: b.name, ty: ownType(b.tree, b.ty), at })
+  }
+}
+
 // The type that a reader is told for a name of type `ty`, or of constant `tree`, which has none of
 // its own: the one it takes where nothing asks for another.
 export function ownType(tree: Tree | null, ty: i32): i32 {
@@ -352,6 +370,14 @@ export function fault(w: Walk, node: i32, asked: Asked) {
 
 // The value of an expression that is wrong, which every use takes.
 export function noValue(): Value { return plain(NEVER, NO_OPERAND) }
+
+// Whether a value of type `t` is none, or one that nothing is known of. Either has no more wrong with it.
+export function isGone(t: i32): boolean { return t == NEVER || t == UNKNOWN }
+
+// What an operation makes of values of types `ts`, one of which `isGone`.
+export function goneBy(ts: i32[]): Value {
+  return plain(if ts.includes(NEVER) { NEVER } else { UNKNOWN }, NO_OPERAND)
+}
 
 // What stands for a value of type `ty` in code that nothing reaches.
 export function nothing(w: Walk, ty: i32): Value {
@@ -536,7 +562,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
 
 // What `build` gives, its statements where the code of `v` ends: a stack holds the operands in
 // the order they are taken in.
-function atEnd(w: Walk, v: Value, build: () => Opnd): Opnd {
+export function atEnd(w: Walk, v: Value, build: () => Opnd): Opnd {
   const from = w.b.at.length
   const o = build()
   const added = w.b.at.slice(from, w.b.at.length)
@@ -705,7 +731,7 @@ export function delivered(
   slot: boolean,
 ): Opnd {
   if v.open >= 0 { meets(w, v.open, to, "place", node) }
-  if v.ty == NEVER || to == NEVER { return v.op }
+  if isGone(v.ty) || isGone(to) { return v.op }
   if v.tree != null && isNum(to) { return numberAt(w, v, to, node) }
   if !slot { meets(w, v.ty, to, "place", node) }
   // A number that goes where null may be too takes the width of the number there.
@@ -820,6 +846,7 @@ function isAt(ts: Types, at: i32, to: i32): boolean {
 // `NEVER`: what a slot of that type gives, where they are stored apart.
 export function oneOf(ts: Types, a: i32, b: i32): i32 {
   if a == b { return a }
+  if a == UNKNOWN || b == UNKNOWN { return UNKNOWN }
   const k = knownAs(ts, a)
   if !varies(ts, k) { return if same(ts, a, b) { a } else { NEVER } }
   if isAt(ts, a, b) { return b }
@@ -844,13 +871,13 @@ export function widerOf(ts: Types, a: i32, b: i32): i32 {
 export function rise(w: Walk, b: Binding, t: i32) {
   const to = oneOf(w.ts, b.ty, t)
   const h = holderOf(w, b.node)
-  if to == NEVER || to == b.ty || !canChange(w, h) { return }
+  if isGone(to) || to == b.ty || !canChange(w, h) { return }
   raise(w, h, b.node, to)
 }
 
 // The type that a name written at type `to` has when `v` is all that it ever holds.
 export function placed(w: Walk, v: Value, to: i32): i32 {
-  if !varies(w.ts, to) { return to }
+  if v.ty == UNKNOWN || !varies(w.ts, to) { return to }
   const d = deliver(w.ts, v.ty, to, false)
   if d.how == "refused" || d.at == NEVER { return to }
   if !mayBeNull(w.ts, to) { return d.at }
@@ -896,7 +923,7 @@ export function replaced(w: Walk, v: Value) {
 
 // `v` where a later operand's code doesn't come between it and the call.
 export function inVariable(w: Walk, v: Value): Value {
-  if v.tree != null || v.ty == VOID || v.ty == NEVER { return v }
+  if v.tree != null || v.ty == VOID || isGone(v.ty) { return v }
   const out = joinVar(w.b, v.ty)
   assign(w.b, out, v.op)
   const r = plain(v.ty, ovOf(out))
