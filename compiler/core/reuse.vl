@@ -1,6 +1,7 @@
 // A build after another: an instance or a module whose text is the same, and whose questions have
 // the answers they had, is taken from the build before and not walked.
 
+import { max } from "std:math"
 import { boundsText, signatureAt } from "./generics"
 import { LetDecl, i32ToStr, nodeAt, paramDefaultIsCallsite } from "../ast"
 import { OImm, OStr, Opnd } from "../ir"
@@ -98,20 +99,63 @@ function isCellOf(m: Module, i: Instance): boolean {
   return m.cells.some((c) => c === i)
 }
 
-// The instances that ask something of a module above their own: one hands them a function or a type of
-// its own.
-function askingUp(run: Run): {[string]: boolean} {
-  const at: {[string]: i32} = Map()
-  for key, _m in run.modules { at[key] = at.length }
-  const out: {[string]: boolean} = Map()
-  for i in run.all.list {
-    const own = at[i.home.key] ?? 0
-    for _key, q in i.asks {
-      const p = q.whom
-      if (at[if p == null { q.module } else { p.home }] ?? 0) > own {
-        out[i.key] = true
+// Raises `far`, how high among the modules each of `all` comes by what it asks, until it holds. `on` has
+// the places in `all` that each asks.
+function climb(far: i32[], on: i32[][]) {
+  let again = true
+  while again {
+    again = false
+    // An instance mostly asks those made after it.
+    for n in 0 until far.length {
+      const k = far.length - 1 - n
+      for x in on[k] {
+        if far[x] > far[k] {
+          far[k] = far[x]
+          again = true
+        }
       }
     }
+  }
+}
+
+// The instances that come back to their own module, or to one above it, through another, however many
+// calls are between: a module below was handed a function or a type of theirs.
+function comingBack(run: Run): {[string]: boolean} {
+  const at: {[string]: i32} = Map()
+  for key, _m in run.modules { at[key] = at.length }
+  const all = run.all.list
+  const far: i32[] = []
+  const on: i32[][] = []
+  for i in all {
+    let most = at[i.home.key] ?? 0
+    const to: i32[] = []
+    for _key, q in i.asks {
+      const p = q.whom
+      most = max(most, at[if p == null { q.module } else { p.home }] ?? 0)
+      const x = if p == null { null } else { run.all.byKey[p.key] }
+      if x != null { to.push(x) }
+    }
+    far.push(most)
+    on.push(to)
+  }
+  climb(far, on)
+  const back: i32[] = []
+  const same: i32[][] = []
+  for i, k in all {
+    const own = at[i.home.key] ?? 0
+    const near: i32[] = []
+    let comes = far[k] > own
+    for x in on[k] {
+      if all[x].home.key == i.home.key { near.push(x) }
+      else if far[x] >= own { comes = true }
+    }
+    back.push(if comes { 1 } else { 0 })
+    same.push(near)
+  }
+  climb(back, same)
+  const out: {[string]: boolean} = Map()
+  for i, k in all {
+    if back[k] == 1 { out[i.key] = true }
   }
   return out
 }
@@ -119,7 +163,7 @@ function askingUp(run: Run): {[string]: boolean} {
 // What the next build may take of this one's walks. A module that this build took all it needed of
 // keeps the bytes it had.
 export function savedWalks(run: Run): {[string]: u8[]} {
-  const up = askingUp(run)
+  const back = comingBack(run)
   const of: {[string]: Own} = Map()
   for key, m in run.modules {
     of[key] = {
@@ -129,7 +173,7 @@ export function savedWalks(run: Run): {[string]: u8[]} {
   for i in run.all.list {
     const own = of[i.home.key]
     // What rests on a function inside another is walked by each build.
-    if own != null && isTellable(run.ts, i, up) { own.all.push(i) }
+    if own != null && isTellable(run.ts, i, back) { own.all.push(i) }
   }
   const said: {[string]: string} = Map()
   const keep = (i: Instance) => {
@@ -164,11 +208,57 @@ export function savedWalks(run: Run): {[string]: u8[]} {
       (if has == null { [] } else { has.all }).filter(
         (i) => i.at == SETTLED && i.decl >= 0 && !made.has(i.key) && !isCellOf(m, i),
       ),
-      up,
+      back,
     )
     if bytes != null { out[m.key] = bytes }
   }
   return out
+}
+
+// What `take` is about to fill: `olds`, which `inside` has by key, and those whose questions are `asked`.
+type Taking = {
+  run: Run,
+  had: Module,
+  m: Module,
+  whole: boolean,
+  olds: Instance[],
+  inside: {[string]: Instance},
+  asked: {[string]: boolean},
+}
+
+// Whether every question of `o`, and of the instances of its module that it rests on, has its old answer.
+// They are asked in the order that a walk would come to them: what a ring of functions gives can rest on
+// which of them is asked for first.
+function stillSays(t: Taking, o: Instance): boolean {
+  if t.asked.has(o.key) { return true }
+  t.asked[o.key] = true
+  const run = t.run
+  for _key, q in o.asks {
+    const at = q.whom
+    // The instance around a function inside another is walked again, and that one with it.
+    if at != null && at.name.includes("/") { return false }
+    if q.about == "right" || q.about == "code" { continue }
+    if at != null && at.home == t.m.key {
+      const mine = t.inside[at.key]
+      if mine != null {
+        if !stillSays(t, mine) { return false }
+        continue
+      }
+      if t.whole { continue }
+      const now = instanceNow(run, at)
+      if now != null && now.at == NEW {
+        const old = instanceOfBefore(run, t.had, at)
+        if old == null { return false }
+        t.inside[at.key] = old
+        t.olds.push(old)
+        if !stillSays(t, old) { return false }
+        continue
+      }
+      if now != null && now.at != SETTLED { return false }
+    }
+    if answerNow(run, q) != q.says || !isOver(run, q) { return false }
+  }
+  return true
 }
 
 // Fills the instances of `from`, all of module `had`, into those of `m`, the first into `first`, if
@@ -183,37 +273,23 @@ function take(
   first: Instance,
   whole: boolean,
 ): boolean {
-  const olds: Instance[] = []
-  const inside: {[string]: boolean} = Map()
+  const t: Taking = {
+    run,
+    had,
+    m,
+    whole,
+    olds: [],
+    inside: Map(),
+    asked: Map(),
+  }
   for o in from {
-    olds.push(o)
-    inside[o.key] = true
+    t.olds.push(o)
+    t.inside[o.key] = o
   }
-  let k = 0
-  while k < olds.length {
-    for _key, q in olds[k].asks {
-      const at = q.whom
-      if at != null && at.name.includes("/") {
-        // The instance around a function inside another is walked again, and that one with it.
-        return false
-      }
-      if q.about == "right" || q.about == "code" { continue }
-      if at != null && at.home == m.key {
-        if whole || inside.has(at.key) { continue }
-        const now = instanceNow(run, at)
-        if now != null && now.at == NEW {
-          const old = instanceOfBefore(run, had, at)
-          if old == null { return false }
-          inside[at.key] = true
-          olds.push(old)
-          continue
-        }
-        if now != null && now.at != SETTLED { return false }
-      }
-      if answerNow(run, q) != q.says || !isOver(run, q) { return false }
-    }
-    k += 1
+  for o in from {
+    if !stillSays(t, o) { return false }
   }
+  const olds = t.olds
   if !whole && !olds.every((o) => entersAlike(o, olds)) { return false }
   const news: Instance[] = [first]
   for o, n in olds {
