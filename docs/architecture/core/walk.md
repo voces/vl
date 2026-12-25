@@ -162,8 +162,8 @@ when two things hold:
 
 `record.vl:noteAsk` logs each question on the instance that asks, before the answer is known, so an
 "absent" is a question like any other. `savedWalks` writes the answers as text once a build is done.
-Text is compared, never a type's number, and a declared type is told by its module and a digest of the
-module's text.
+Text is compared, never a type's number, and a declared type is told by its module and a digest of its
+declaration and of the types that it reaches (`identity.vl`).
 
 | Question | Its answer |
 |---|---|
@@ -180,7 +180,8 @@ functions asked in rounds that were thrown away (`keepAsks`): those gave its var
 instance made later, for another module's call, stands on its own, with the functions of its module
 that it forms a ring with, if the ring is entered where it was: what its functions give can rest on
 which of them was asked for first (`Instance.ring`). An instance is asked for in the build before
-once, before its first round. No record rests on an importer: a fact that depends on one, such as
+once, before its first round. No record rests on an importer, and a module's holds only the instances it has
+whatever program it is in (`Module.own`), not those that the host's exports asked for: a fact that depends on one, such as
 whether a function is called at all, is found for the whole program on each build. For the same reason
 an instance's parameters have the names of types that are written on them, never those of a call. An
 argument's open parts are named by their places (`opens.vl:anyOpen`), and an open part of an instance by
@@ -211,10 +212,13 @@ through the same bytes (`record.vl:Saved`).
   bodies that the order of a start rests on, and a build all of them.
 - **A module that was taken whole keeps its file**, so two programs that share a module, each with
   instances of its own, walk only what the other's file lacks.
+- **A program of one file has its records under its path**, and a module of std that only declares has
+  a walk with no start.
 - **The host owns the files** (`scripts/vl-host/src/records.rs`). It gives a module's with its text, and
   takes what the build left once the command that built is done (`core_build.vl`). A file has a digest of its name and its bytes: one
   that is cut, damaged or of another kind counts as missing. It is written beside its place and renamed, so two
-  builds at once each leave a whole one. The folder's size limit and `VL_NO_CACHE` are those of the
+  builds at once each leave a whole one. The compiler reads a file's bytes as its own writing and checks
+  nothing in them again. The folder's size limit and `VL_NO_CACHE` are those of the
   [caches](../../cli.md#caches).
 - `VL_WALK_LOG=file` lists the modules that a command walked, one a line.
 
@@ -269,7 +273,7 @@ function around it once more.
 uses it. **It writes every field of every statement, and a function with a kind that it doesn't know is
 generated on each build.** **A new field of `Code` itself, or of its variables, callees and globals, has
 to be added to `bodyBytes` and `fill` by hand.**
-A `new` type of a module whose text changed is another type, so what uses one is generated again.
+A `new` type whose declaration changed is another type, so what uses one is generated again.
 
 ## Prevents by construction
 
@@ -278,6 +282,7 @@ A `new` type of a module whose text changed is another type, so what uses one is
 - Code that changes because an unrelated function was added.
 - A module refused, or typed differently, because of one it does not import.
 - Code kept from a build whose storage or callees were different.
+- A module's record that differs with the program it was built in.
 
 ## How it is checked
 
@@ -288,6 +293,8 @@ one before with a build from nothing: the bytes, the refusals and which modules 
 does the same for the functions that were generated. `optimized.vl` compiles for `-O`, and
 `scripts/both-cores.vl -- --opt` runs every program that is right once more, built with `-O`. `-- --records`, a part of
 `--check`, builds one program again and again in processes of their own, and harms the files between two builds.
+`--check` also builds every fourth program that is right a second time from the cache folder and compares
+that with a build from nothing; `--again` takes all of them.
 
 ## Gaps
 
