@@ -50,5 +50,6 @@ refusal.
 ## Gaps
 
 - A function value of a function that looks at a type that nothing has given it yet is refused.
+- `r.[f] = v`, by which a walk gives a record its fields one by one (S2.3), is refused as not built.
 - An instance walks at most 500 copies.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12).

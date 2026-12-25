@@ -7,9 +7,7 @@ import { join, settle, split } from "./joins"
 import { eitherMade, isGiven, metMade, numeralIn } from "./made"
 import { unquoted } from "./annotations"
 import { branchFor, refuse, typeTestAt, within } from "./kinds"
-import { copyFor, fieldWalk, ofField, walkedField, walkedRecord } from "./walks"
-import { cameWhole, finished, readPart, writePart } from "./building"
-import { builtAtName, refuseEarly } from "./unfinished"
+import { fieldWalk, ofField, walkedField, walkedRecord } from "./walks"
 import { Arm, isTest, matchValue, theArm } from "./matches"
 import { asPlain, equalSeveral, pair, writtenOf } from "./tests"
 import {
@@ -298,9 +296,9 @@ function valued(w: Walk, node: i32, want: i32): Value {
       match n.shKind {
         SHAPE_WALK => fieldWalk(w, n, node)
         SHAPE_REC => walkedRecord(w, n, node)
-        SHAPE_FIELD => fieldRead(w, n, node)
+        SHAPE_FIELD => walkedField(w, n, node)
         SHAPE_REFUSE => refuse(w, node, unquoted(n.shName))
-        _ => finished(w, n, node)
+        _ => unbuilt(w, node, "a record that gets its fields one by one")
       }
     }
     ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | UnionDecl => unbuilt(w, node, "this construct")
@@ -346,7 +344,6 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     const a = calledLocal(w, b, node)
     return if a == null { noValue() } else { functionValue(w, a, node) }
   }
-  if builtAtName(w, node) != null { return refuseEarly(w, b, node) }
   if w.unset.includes(b.slot) {
     fault(w, node, { q: "unassigned", name: n.identName })
   }
@@ -410,10 +407,6 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   growsIn(w, b, v)
   replaced(w, v)
   w.unset = w.unset.filter((u) => u != b.slot)
-  if b.parts != null {
-    o = lasting(w, o)
-    cameWhole(w, b, o)
-  }
   if b.cell != "" {
     event(w, "write", b.cell, node)
     const own = storeShared(w, b, o, used)
@@ -497,38 +490,15 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
     }
     return writeElement(w, p, n, node, used, joinWith)
   }
-  const field: Member | null = if t is Member { t } else if t is ShapeForm { walkedPlace(w, t) } else { null }
-  if field != null {
-    const built = builtAtName(w, field.memObj)
-    if built != null {
-      bump(w, field.memProp)
-      return writePart(
-        w,
-        built,
-        field.memProp,
-        n,
-        node,
-        used,
-        joinWith,
-        (b, v) => { store(w, b, v, node, false) },
-      )
-    }
+  if t is Member {
     // The field's type and the type of what the write puts there.
     const put = [NEVER, NEVER]
     const before = beforePart(w, at)
-    const wrote = writeField(
-      w,
-      n,
-      field,
-      node,
-      used,
-      joinWith,
-      (field, value) => {
-        put[0] = field
-        put[1] = value
-      },
-    )
-    bump(w, field.memProp)
+    const wrote = writeField(w, n, t, node, used, joinWith, (field, value) => {
+      put[0] = field
+      put[1] = value
+    })
+    bump(w, t.memProp)
     partHolds(w, at, put[0], put[1], before)
     return wrote
   }
@@ -640,8 +610,6 @@ function element(w: Walk, n: Index, node: i32): Value {
 function part(w: Walk, n: Member, node: i32): Value {
   const l = layoutPart(w, n, node) ?? ofField(w, n.memObj, n.memProp)
   if l != null { return l }
-  const b = builtAtName(w, n.memObj)
-  if b != null { return readPart(w, b, n.memProp, node) }
   return asKnown(
     w,
     partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node),
@@ -673,19 +641,6 @@ function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
     return readField(w, v, name, node)
   }
   return noValue()
-}
-
-// The field that `x.[f]` is in this copy of the walk of `f`, or null for another form.
-function walkedPlace(w: Walk, n: ShapeForm): Member | null {
-  const c = if n.shKind == SHAPE_FIELD { copyFor(w, n.shName) } else { null }
-  return if c == null { null } else { { memObj: n.shA, memProp: c.name, pos: n.pos } }
-}
-
-// `x.[f]`, at `node`.
-function fieldRead(w: Walk, n: ShapeForm, node: i32): Value {
-  const b = builtAtName(w, n.shA)
-  const c = if b == null { null } else { copyFor(w, n.shName) }
-  return if b == null || c == null { walkedField(w, n, node) } else { readPart(w, b, c.name, node) }
 }
 
 // ── operators ───────────────────────────────────────────────────────────────
