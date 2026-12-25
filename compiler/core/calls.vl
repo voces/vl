@@ -8,6 +8,7 @@ import {
   ArrayLit,
   BinExpr,
   Call,
+  FuncDecl,
   Ident,
   Member,
   NumLit,
@@ -65,7 +66,8 @@ import {
   typeAt,
 } from "./table"
 import { isNumberOp, numberOp } from "./numbers"
-import { answerOf, defaultOf, publicOf } from "./tops"
+import { answerOf, defaultOf, keyOf, publicOf } from "./tops"
+import { calledLocal, passedTo } from "./functions"
 import {
   Value,
   Walk,
@@ -82,6 +84,7 @@ import {
   placed,
   plain,
   raisedTo,
+  readOf,
   unbuilt,
 } from "./values"
 
@@ -103,7 +106,12 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
   if name == TPL_RENDER_LOCAL {
     return rendered(w, w.run.expr(w, n.callArgs[0], -1), n.callArgs[0])
   }
-  if bindingOf(w, name) != null { return unbuilt(w, node, "a call of a value") }
+  const own = bindingOf(w, name)
+  if own != null {
+    if own.func == null { return unbuilt(w, node, "a call of a value") }
+    const f = calledLocal(w, own, node)
+    return if f == null { noValue() } else { callTo(w, f, n, null, -1, node) }
+  }
   const a = answerOf(w, w.m, name)
   if a.means == "absent" {
     if name == "print" { return print(w, n, node) }
@@ -121,7 +129,7 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
 function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
   const name = m.memProp
   const own = bindingOf(w, name)
-  const a = if own == null || own.ahead { answerOf(w, w.m, name) } else { null }
+  const a = if own != null && own.func != null { calledLocal(w, own, node) } else if own == null || own.ahead { answerOf(w, w.m, name) } else { null }
   const sig = if a == null { null } else { a.sig }
   // A record written out is built at the type of the `self` that takes it.
   const want = if nodeAt(m.memObj) is ObjLit
@@ -340,6 +348,21 @@ function callTo(
   if moved {
     for _m, p in marks { marks[p] = w.b.at.length }
   }
+  const within = a.within
+  if within != null {
+    types_ = within.args
+    const more = passedTo(a.around)
+    s = withMore(s, more.length)
+    for b in more {
+      nodes.push(node)
+      vs.push(readOf(w, b, node))
+      marks.push(w.b.at.length)
+    }
+  }
+  const f = nodeAt(a.node)
+  if f is FuncDecl && f.fnName == "" && within == null {
+    event(w, "read", keyOf(a), node)
+  }
   let unknown = false
   for v, i in vs {
     if v.ty == VOID { fault(w, nodes[i], { q: "novalue" }) }
@@ -389,6 +412,11 @@ function callTo(
       small,
     )
     if i.at == NEW && i.asker < 0 { i.asker = asker }
+    if within != null && i.at == NEW {
+      i.around = a.around
+      i.reach = a.reach
+      i.types = within.types
+    }
     noteAsk(w.i, "call", a.home.key, i.key, i)
     return i
   }
@@ -450,6 +478,25 @@ function callTo(
   }
   v.made = made
   return v
+}
+
+// Signature `s` with `count` more parameters, which take the types that a call gives them.
+function withMore(s: Signature, count: i32): Signature {
+  const params = s.params.slice(0, s.params.length)
+  const defaults = s.defaults.slice(0, s.defaults.length)
+  for _k in 0 until count {
+    params.push(-1)
+    defaults.push(-1)
+  }
+  return {
+    params,
+    result: s.result,
+    names: s.names,
+    defaults,
+    rest: s.rest,
+    self: s.self,
+    holes: s.holes,
+  }
 }
 
 function isLiteral(node: i32): boolean {

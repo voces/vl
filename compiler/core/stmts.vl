@@ -56,6 +56,7 @@ import { BOOL, F64, I32, I64, NEVER, STR, Types, VOID, intText } from "./table"
 import { same, shapeOf } from "./shapes"
 import { deliver } from "./deliver"
 import { armType, assigned, condition, expr } from "./exprs"
+import { bringAround, localFunction } from "./functions"
 import { bindTypes, meetsResult } from "./generics"
 import { asStatement, inTurns, tested } from "./nonempty"
 import {
@@ -92,12 +93,14 @@ import {
   bare,
   beside,
   binding,
+  bindingOf,
   bringIn,
   deliverTo,
   dropped,
   event,
   fault,
   isNum,
+  lambdaAt,
   lasting,
   narrowed,
   newWalk,
@@ -118,6 +121,10 @@ import {
 function stmts(w: Walk, nodes: i32[]) {
   for s in nodes {
     const n = nodeAt(s)
+    if n is FuncDecl && !isOperator(n.fnName) {
+      bind(w, localFunction(w, n.fnName, s))
+      continue
+    }
     if !(n is LetDecl) { continue }
     if (w.latest[n.letName] ?? -1) >= w.block { continue }
     const b = binding(n.letName, s, NEVER, -1, false, -1)
@@ -128,6 +135,14 @@ function stmts(w: Walk, nodes: i32[]) {
     const next = if i + 1 < nodes.length { nodeAt(nodes[i + 1]) } else { null }
     if next is ForRange { giveRoom(w, nodeAt(s), next) }
     statement(w, s)
+  }
+  for s in nodes {
+    const n = nodeAt(s)
+    const b = if n is FuncDecl { bindingOf(w, n.fnName) } else if n is LetDecl { bindingOf(w, n.letName) } else { null }
+    const f = if b == null { null } else { b.func }
+    if f != null && !f.called && w.names.length > w.block {
+      unbuilt(w, s, "a function inside another that nothing calls")
+    }
   }
 }
 
@@ -235,7 +250,6 @@ export function statement(w: Walk, node: i32) {
         }
         return
       }
-      if !w.top || w.depth > 0 { unbuilt(w, node, "a function inside another") }
     }
     ImportDecl => {}
     TypeDecl | UnionDecl => {
@@ -272,6 +286,7 @@ function bind(w: Walk, b: Binding) {
     return
   }
   b.hides = w.names[at].hides
+  b.depth = w.depth
   w.names[at] = b
 }
 
@@ -283,7 +298,13 @@ function declare(w: Walk, n: LetDecl, node: i32) {
       declareShared(w, n, node, cellBinding(w, a, a.cell))
       return
     }
-    if a.known != null { event(w, "write", keyOf(a), node) }
+    if a.known != null || a.means == "function" {
+      event(w, "write", keyOf(a), node)
+    }
+    if a.means == "function" { return }
+  } else if fixed && n.letType < 0 && lambdaAt(n.letInit) >= 0 {
+    bind(w, localFunction(w, n.letName, lambdaAt(n.letInit)))
+    return
   }
   const written = if n.letType < 0 { -1 } else { typeAt(w, n.letType) }
   if n.letInit < 0 {
@@ -1043,6 +1064,7 @@ function functionBody(w: Walk, i: Instance) {
     }
   }
   bindTypes(w, d, own.map((b) => b.ty))
+  bringAround(w, i, d.fnParams.length)
   for b in own {
     // A write in the body gives it another type than the call did.
     const to = i.raised[b.node]

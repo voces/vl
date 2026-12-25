@@ -18,6 +18,7 @@ import { NEVER, Types, VOID, typeAt } from "./table"
 import { structure, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
+import { Made } from "./made"
 import { same } from "./shapes"
 
 // A value of type `value`, node `node`, goes to field `name`, or to an element for "", of what a slot
@@ -94,6 +95,12 @@ export const SETTLED = -3
 // the round that last walked it, and the outermost open instance its walk read a result of.
 export type Instance = {
   key: string,
+  // The name that its module finds it by, with a "/" for a function inside another.
+  name: string,
+  // What a function inside another reaches of the names around it.
+  around: Binding[],
+  // For each function among those, the places there of what it reaches.
+  reach: i32[][],
   home: Module,
   decl: i32,
   params: i32[],
@@ -168,6 +175,54 @@ export type Signature = {
 // The type parameters of a function, and the types that stand for them in its signature.
 export type Holes = { names: string[], types: i32[] }
 
+// A name in scope. `tree` is what a `const` of constants stands for wherever it is read. `width` is
+// the declaration of a `let` that a literal gave its type, which a use may widen, or -1.
+export type Binding = {
+  name: string,
+  node: i32,
+  ty: i32,
+  slot: i32,
+  tree: Tree | null,
+  fixed: boolean,
+  width: i32,
+  writes: i32,
+  // The parameter with no written type that it holds the value of, or -1.
+  from: i32,
+  wide: i32,
+  // Whether its type is written.
+  written: boolean,
+  // The key of its cell where functions share it, or "". `slot` is then a number below -1, no other
+  // variable's, and no slot of the code.
+  cell: string,
+  // A slice of the whole string that it holds, made before the loop being walked, or -1.
+  view: i32,
+  // Whether its declaration is still to come in the block that holds it.
+  ahead: boolean,
+  // The literal that only this variable holds, or null.
+  made: Made | null,
+  // Where it holds nothing yet, being read out of a list still open: the name of that part, or -1.
+  open: i32,
+  // The place in `Walk.names` of the binding that it hides, or -1.
+  hides: i32,
+  // How many blocks were open where it is declared.
+  depth: i32,
+  // The function that it means, or null.
+  func: Local | null,
+}
+
+// A function declared inside another, or a lambda that a `const` names: its declaration, and how deep the
+// block is that declares it. `key` names it in its module. In the body of a function that reaches it, `held`
+// are the names it has there, in the one order that all its calls pass them in. `called` says that a call
+// has walked it.
+export type Local = {
+  key: string,
+  decl: i32,
+  depth: i32,
+  held: Binding[] | null,
+  sig: Signature | null,
+  called: boolean,
+}
+
 // A value known wherever it is read: a tree of constants, or an operand of type `ty`.
 export type Known = { ty: i32, tree: Tree | null, op: Opnd }
 
@@ -187,6 +242,10 @@ export type Answer = {
   known: Known | null,
   // What gives a variable its type: an instance whose body is the value it begins with.
   cell: Instance | null,
+  // For a function inside another, the names around it that it reaches, and the instance that it is in.
+  around: Binding[],
+  reach: i32[][],
+  within: Instance | null,
 }
 
 // What a walk does that the order of the program's start rests on: it declares, reads or writes the
@@ -265,12 +324,10 @@ export function noteAsk(
 }
 
 export function placeOf(i: Instance): Place {
-  const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
-  const name = if d is FuncDecl { d.fnName } else if d is LetDecl { d.letName } else { "" }
   return {
     key: i.key,
     home: i.home.key,
-    name,
+    name: i.name,
     params: i.params,
     args: i.args,
     asked: i.asked,
@@ -348,6 +405,9 @@ export function newInstance(
 ): Instance {
   return {
     key,
+    name: "",
+    around: [],
+    reach: [],
     home,
     decl,
     params,
@@ -409,6 +469,7 @@ export function instanceOf(
   const varying = to >= 0 && varies(ts, to)
   const f = newInstance(key, home, decl, params, if varying { -1 } else { to })
   if varying { f.bound = to }
+  f.name = name
   f.small = small
   f.args = args
   f.asked = asked

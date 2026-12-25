@@ -1,0 +1,131 @@
+// Functions inside others and lambdas that a `const` names (`compiler/core/functions.vl`): what a call
+// of one hands over, and what is refused.
+
+import { expect, it } from "std:test"
+import { startsWith } from "std:str"
+import { toString } from "std:fmt"
+import { min } from "std:math"
+import { P } from "../../../compiler/ast"
+import { Walked, newRun, walkProgram } from "../../../compiler/core/module"
+import { Import, Instance } from "../../../compiler/core/record"
+import { showType } from "../../../compiler/core/shapes"
+import { Types, newTypes } from "../../../compiler/core/table"
+import { words } from "../../../compiler/core/words"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
+
+type Read = { ts: Types, w: Walked, all: Instance[] }
+
+function walked(src: string): Read {
+  return program([{ key: "m", src, uses: [] }])
+}
+
+// The program of `texts`, each after those it imports.
+function program(texts: Text[]): Read {
+  forgetTexts()
+  const ts = newTypes()
+  const run = newRun(ts, null)
+  const w = walkProgram(run, sourcesOf(texts))
+  expect(P.diags.map((d) => d.msg).slice(0, min(3, P.diags.length)).join("; ")).toEqual(
+    "",
+  )
+  return { ts, w, all: run.all.list }
+}
+
+// The types that each function inside another takes, in the order they were first asked for.
+function inner(src: string): string {
+  const r = walked(src)
+  expect(r.w.faults.map((f) => words(r.ts, f.asked)).join("; ")).toEqual("")
+  return r.all
+    .filter((i) => i.name.includes("/"))
+    .map((i) => i.params.map((p) => showType(r.ts, p)).join(" "))
+    .join(", ")
+}
+
+function wrong(src: string): string {
+  const r = walked(src)
+  return r.w.faults.map((f) => words(r.ts, f.asked)).join("; ")
+}
+
+it("hands a function inside another the variables that it reads", () => {
+  expect(
+    inner(
+      "function f(a, b: string) {\n  function g(x) { return x + a }\n  return g(1)\n}\nprint(f(2.5, \"\"))",
+    ),
+  ).toEqual(
+    "f64 f64",
+  )
+})
+
+it("hands over what the functions that it calls read", () => {
+  expect(
+    inner(
+      "function f(a: i32) {\n  function g(x: f64) { return x + a }\n  const h = () => g(2.5)\n  return h()\n}\nprint(f(1))",
+    ),
+  ).toEqual(
+    "i32, f64 i32",
+  )
+})
+
+it(
+  "makes one instance of functions inside another that call each other",
+  () => {
+    expect(
+      inner(
+        "function f(a: i32) {\n  function g(n: i32): i32 { return if n == 0 { a } else { h(n - 1) } }\n  function h(n: i32): i32 { return if n == 0 { 0 } else { g(n - 1) } }\n  return g(4)\n}\nprint(f(1))",
+      ),
+    ).toEqual(
+      "i32 i32, i32 i32",
+    )
+  },
+)
+
+it("hands over no constant, and nothing that the module declares", () => {
+  expect(
+    inner(
+      "const base = [1]\nfunction f() {\n  const k = 3\n  const g = (x: i32) => x * k + base.length\n  return g(2)\n}\nprint(f())",
+    ),
+  ).toEqual(
+    "i32",
+  )
+})
+
+it(
+  "means the variable where the function is declared, not where it is called",
+  () => {
+    expect(
+      inner(
+        "function f(a: i32) {\n  const g = () => a\n  let r = 0\n  if true {\n    const a = 2.5\n    r = g()\n    print(a)\n  }\n  return r\n}\nprint(f(1))",
+      ),
+    ).toEqual(
+      "i32",
+    )
+  },
+)
+
+it(
+  "refuses a call before a variable that the function reads has its value",
+  () => {
+    expect(
+      wrong(
+        "function f(b: boolean) {\n  let n: i32\n  function g() { return n }\n  if b { n = 1 }\n  return g()\n}\nprint(f(true))",
+      ),
+    ).toEqual(
+      "`n` is used before it is assigned",
+    )
+  },
+)
+
+it("names what it does not build yet", () => {
+  expect(
+    wrong(
+      "function f() {\n  let n = 0\n  function up() { n += 1 }\n  up()\n  return n\n}\nprint(f())",
+    ),
+  ).toEqual(
+    "not built yet: a variable that a function inside another changes",
+  )
+  expect(
+    wrong("function f() {\n  const g = (x: i32) => x\n  return 1\n}\nprint(f())"),
+  ).toEqual(
+    "not built yet: a function inside another that nothing calls",
+  )
+})
