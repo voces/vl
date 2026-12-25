@@ -15,6 +15,7 @@
 import { Buffer } from "node:buffer";
 import { readFileSync, statSync } from "node:fs";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
+import { STD_SOURCES } from "../../std/embedded.ts";
 import { withStd } from "./moduleGraph.ts";
 import { projectRootFor, vlRootFor } from "./vlRoot.ts";
 import { createWasmChecker, type Exports, type WasmChecker } from "./wasmChecker.ts";
@@ -83,6 +84,24 @@ export const loadWasmChecker = (
   let loadedFrom: SeedSource | undefined;
   let loadedMtime = -1;
 
+  // `VL_CORE=new` answers with the new core, as in every `vl` command. Only the tooling compiler
+  // (`compiler/entry_tooling.vl`) holds it, so another seed is refused.
+  const coreIsNew = process.env.VL_CORE === "new";
+  const instanceOf = (module: WebAssembly.Module): Exports => {
+    const made = new WebAssembly.Instance(module, {}).exports as unknown as Exports;
+    if (coreIsNew) {
+      if (made.setCoreNew === undefined) throw new Error("VL_CORE=new needs a seed built from compiler/entry_tooling.vl");
+      made.setCoreNew(1);
+    }
+    return made;
+  };
+  let core: WebAssembly.Module | undefined;
+  let besideOf: Exports | undefined;
+  const beside = (): Exports | undefined => {
+    if (besideOf === undefined && core !== undefined) besideOf = instanceOf(core);
+    return besideOf;
+  };
+
   const instantiate = (broken?: Exports): Exports | undefined => {
     // Fast path: the winning rung's file has not changed.
     if (exports !== undefined && exports !== broken && loadedFrom !== undefined) {
@@ -102,7 +121,9 @@ export const loadWasmChecker = (
       }
       try {
         const module = seedModule(got.bytes);
-        exports = new WebAssembly.Instance(module, {}).exports as unknown as Exports;
+        exports = instanceOf(module);
+        core = module;
+        besideOf = undefined;
         loadedFrom = src;
         loadedMtime = got.mtime;
         log(
@@ -134,5 +155,7 @@ export const loadWasmChecker = (
     vlRootFor,
     projectRootFor,
     testUnsupported,
+    coreIsNew ? beside : undefined,
+    () => Object.keys(STD_SOURCES),
   );
 };

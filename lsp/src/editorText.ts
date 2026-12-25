@@ -29,6 +29,8 @@ export const stdExportSurfaces = async (
   reader: ModuleReader,
   readSrc: (key: string) => Promise<string | undefined> | string | undefined,
   cache: StdSurfaceCache,
+  // The program that the new core is asked beside: any will do, and one that it has read costs nothing.
+  beside: [text: string, key: string] = ["", "/"],
 ): Promise<Map<string, StdExportCandidate[]>> => {
   const out = new Map<string, StdExportCandidate[]>();
   const now = new Map<string, string>();
@@ -41,9 +43,9 @@ export const stdExportSurfaces = async (
     }
     const surface = checker.moduleSurface(src, key);
     const lastLine = src.split("\n").length - 1;
-    const scope = await checker.scopeAt(src, key, reader, lastLine, 0).catch(
-      () => [],
-    );
+    const scope = await (checker.asksCore()
+      ? checker.exportsAt(...beside, reader, key)
+      : checker.scopeAt(src, key, reader, lastLine, 0)).catch(() => []);
     const byName = new Map(scope.map((b) => [b.name, b]));
     const exports: StdExportCandidate[] = surface.exports.map((e) => {
       // A re-export carries its origin instead of a type; `stdAutoImportCompletions` ranks on it.
