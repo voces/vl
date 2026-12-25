@@ -75,6 +75,8 @@ gets another, what gave each decides:
 | another value written | stays | widens, a number only | widens | changes |
 | a place the whole list goes to | stays | stays | stays | stays |
 
+A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]` until any of these does.
+
 "Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
 that type and becomes what gave it.
 
@@ -133,9 +135,9 @@ into them.
 
 ## How it is checked
 
-`tests/vl/core/containers.test.vl`, `tests/vl/core/maps.test.vl` and `tests/vl/core/equals.test.vl` compile small programs, load what comes
-out and compare their output or their refusal, and
-`tests/vl/core/storage.test.vl` asks `brokenBy` directly. Random programs with lists and records are
+`tests/vl/core/linked/containers.vl`, `tests/vl/core/linked/maps.vl` and
+`tests/vl/core/linked/equals.vl` compile small programs, load what comes out and compare their output or
+their refusal, and `tests/vl/core/storage.test.vl` asks `brokenBy` directly. Random programs with lists and records are
 compared with today's compiler: programs with more fields than their slots name are compared with
 the same program without those fields. Random values of one type are compared, and used as keys, where the
 answer is known from how they were made.

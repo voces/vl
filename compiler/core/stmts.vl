@@ -57,7 +57,18 @@ import {
 } from "./code"
 import { constAt, isRun, namedTree } from "./consts"
 import { Instance, Step } from "./record"
-import { BOOL, F64, I32, I64, NEVER, STR, Types, VOID, intText } from "./table"
+import {
+  BOOL,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  STR,
+  Types,
+  UNKNOWN,
+  VOID,
+  intText,
+} from "./table"
 import { same, shapeOf } from "./shapes"
 import { deliver } from "./deliver"
 import { armType, assigned, condition, expr } from "./exprs"
@@ -83,7 +94,6 @@ import {
   walked,
 } from "./maps"
 import { unsettled } from "./solve"
-import { overViews } from "./strings"
 import { answerOf, cellBinding, keyOf, typeAt } from "./tops"
 import {
   Binding,
@@ -104,6 +114,7 @@ import {
   fault,
   hearName,
   heard,
+  isGone,
   isNum,
   lasting,
   narrowed,
@@ -209,14 +220,10 @@ export function statement(w: Walk, node: i32) {
       ifStatement(w, n)
     }
     WhileStmt => {
-      if n.whileBlk != 0 {
-        whileLoop(w, n)
-      } else {
-        overViews(w, [n.whileCond, n.whileBody], () => { whileLoop(w, n) })
-      }
+      whileLoop(w, n)
     }
     ForRange => {
-      overViews(w, [n.frFrom, n.frTo, n.frStep, n.frBody], () => { rangeLoop(w, n, node) })
+      rangeLoop(w, n, node)
     }
     BreakStmt => {
       if n.brkHasVal != 0 { unbuilt(w, node, "a block's value") }
@@ -427,7 +434,7 @@ function giveBack(w: Walk, arg: i32, node: i32) {
     return
   }
   if arg < 0 {
-    if w.result != VOID { fault(w, node, { q: "falls", name: "" }) }
+    if w.result != VOID { fault(w, node, { q: "bare return", on: w.result }) }
     stmt(w.b, { rtHas: false, rtV: none })
   } else {
     const v = expr(w, arg, w.result)
@@ -477,7 +484,7 @@ function giveOpen(w: Walk, arg: i32, node: i32) {
 function giveBound(w: Walk, arg: i32, node: i32) {
   const bound = w.i.bound
   if arg < 0 {
-    fault(w, node, { q: "falls", name: "" })
+    fault(w, node, { q: "bare return", on: bound })
     return
   }
   const live = w.live
@@ -633,12 +640,12 @@ function bound(w: Walk, loop: i32, node: i32, what: string): Opnd {
     fault(w, loop, { q: "expected", to: I32, from: F64, name: what })
     return imm(I32, 0)
   }
-  if v.ty != NEVER && shapeOf(w.ts, v.ty) != I32 && v.tree == null {
+  if !isGone(v.ty) && shapeOf(w.ts, v.ty) != I32 && v.tree == null {
     fault(w, node, { q: "expected", to: I32, from: v.ty, name: what })
     return imm(I32, 0)
   }
   const o = deliverTo(w, v, I32, node)
-  if v.tree != null || v.ty == NEVER { return o }
+  if v.tree != null || isGone(v.ty) { return o }
   const b = v.read
   if b != null && b.fixed { return o }
   const s = local(w.b, I32)
@@ -671,6 +678,7 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
           node: if s == 0 { n.frStep } else { node },
           tok: if s == 0 { -1 } else { nodeTokOf(n.frFrom) + 1 },
         },
+        by: null,
       },
     )
   }
@@ -708,6 +716,10 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
 function listLoop(w: Walk, n: ForIn, node: i32) {
   const v = expr(w, n.fiIter, -1)
   if v.ty == NEVER { return }
+  if v.ty == UNKNOWN {
+    unknownLoop(w, n, node)
+    return
+  }
   if isKeyed(w, v.ty) {
     mapLoop(w, n, v, node)
     return
@@ -763,6 +775,24 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
     branch(w.b, again)
   }
   closeLoop(w.b, o, again, l.out)
+  afterLoop(w, l, was, true, unset)
+}
+
+// A loop over something unknown: what is wrong in its body whatever each turn has.
+function unknownLoop(w: Walk, n: ForIn, node: i32) {
+  const l = loopOf(n.fiLabel, newLabel(w.b), newLabel(w.b))
+  const was = w.live
+  const unset = w.unset
+  w.loops.push(l)
+  scoped(w, () => {
+    for name in [n.fiVar, n.fiVar2] {
+      if name != "" {
+        bind(w, binding(name, node, UNKNOWN, local(w.b, UNKNOWN), false, -1))
+      }
+    }
+    inTurns(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+  })
+  w.loops.pop()
   afterLoop(w, l, was, true, unset)
 }
 
@@ -934,6 +964,12 @@ export function walkInstance(run: Run, i: Instance) {
     i.puts = w.puts
     i.writes = w.writes
     i.faults = w.faults
+    i.calls = w.calls
+    i.wrong = w.faults.length > 0
+    for c in w.calls {
+      const n = run.all.byKey[c.key]
+      if n != null && run.all.list[n].wrong { i.wrong = true }
+    }
     i.events = w.events
     return
   }
@@ -1050,7 +1086,9 @@ function functionBody(w: Walk, i: Instance) {
   const given = exprBodyOf(i.decl)
   if given >= 0 { giveBack(w, given, given) } else { inBlock(w, d.fnBody) }
   const result = if w.i.bound >= 0 { w.i.bound } else { w.result }
-  if w.live && w.i.open && w.i.bound < 0 {
+  if w.live && w.doubt {
+    w.live = false
+  } else if w.live && w.i.open && w.i.bound < 0 {
     fault(
       w,
       d.fnBody,

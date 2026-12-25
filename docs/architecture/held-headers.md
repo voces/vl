@@ -49,7 +49,7 @@ loop sets it, and a path from its global is not held.
 
 - `tests/vl-opt/list_walk_hoist.test.vl` counts the header reads left inside loops, in both directions.
 - `tests/cases/loops/null-checked-list-in-loop.vl` and `list-field-of-two-types-in-loop.vl` hold the
-  reads a test guards; `bounded` and `moving` in `tests/vl/ir_unit.test.vl` hold units.
+  reads a test guards; `bounded` and `moving` in `tests/vl/ir_unit/unit.vl` hold units.
 
 ## Status and gaps
 
