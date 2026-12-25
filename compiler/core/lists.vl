@@ -19,7 +19,7 @@ import {
   stmt,
 } from "./code"
 import { Tree, constAt, isRun, withParts } from "./consts"
-import { bump, bumpElement } from "./nulls"
+import { asKnown, bump, bumpElement } from "./nulls"
 import { elementOf, keyOf } from "./joins"
 import { areOneEach, isGeneric } from "./known_funcs"
 import { byteAt, isStr } from "./strings"
@@ -459,7 +459,15 @@ export function placeOf(
     && listNode(w, o.ty) == null
     && !isStr(w, o.ty)
     && !isKeyed(w, o.ty) {
-    fault(w, n.idxArr, { q: "index", on: o.ty })
+    if isAlikeLists(w, o.ty) {
+      unbuilt(
+        w,
+        n.idxArr,
+        "an element of several types of list that are stored as one",
+      )
+    } else {
+      fault(w, n.idxArr, { q: "index", on: o.ty })
+    }
     return null
   }
   const at = if again { named(w, i) } else { i }
@@ -471,6 +479,14 @@ export function isLists(w: Walk, t: i32): boolean {
   return t >= 0
     && isBox(w.ts, t)
     && membersOf(w.ts, t).every((m) => listNode(w, m) != null)
+}
+
+// Whether `t` is several types of list that are stored as one.
+export function isAlikeLists(w: Walk, t: i32): boolean {
+  const ms = membersOf(w.ts, t)
+  return ms.length > 1
+    && !isBox(w.ts, t)
+    && ms.every((m) => listNode(w, m) != null)
 }
 
 // The operands of `p`, with the values they have where `p` is evaluated.
@@ -620,6 +636,7 @@ export function writeElement(
   node: i32,
   used: boolean,
   join: (l: Value, r: Value, at: BinExpr) => Value,
+  put: (to: i32, value: i32) => void,
 ): Value {
   const inner = nodeAt(n.binRight)
   const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
@@ -638,7 +655,7 @@ export function writeElement(
   if both == null {
     v = w.run.expr(w, n.binRight, t)
   } else {
-    const now = readAt(w, p, n.binLeft)
+    const now = asKnown(w, readAt(w, p, n.binLeft), n.binLeft)
     const r = w.run.expr(w, both.binRight, -1)
     if r.ty == NEVER { return noValue() }
     v = join(now, r, both)
@@ -650,6 +667,7 @@ export function writeElement(
     bump(w, "[]")
     return writeInto(w, p, v, n.binRight, node)
   }
+  const given = v.ty
   v = rightSide(w, v, t, n.binRight, used)
   const own = ownSlot(w, p.list.ty)
   const o = intoPart(w, v, p.list.ty, slot, own, "", n.binRight)
@@ -658,6 +676,7 @@ export function writeElement(
   // A call or a push in `e` may move the elements, so it has to be over before the store finds them.
   const x = writtenPart(w, o, t, slot, own, used, mayResize(w.b, from), node)
   const os = operandsOf(w, p)
+  put(t, given)
   bumpElement(w, t)
   w.b.node = node
   stmt(w.b, { bcV: os[0], bcIx: os[1] })

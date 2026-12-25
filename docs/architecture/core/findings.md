@@ -2,10 +2,12 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-findings`
 
-**Status:** partial. Thirteen findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
+**Status:** partial. Seventeen findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
 `dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `divide-by-zero`, `deep-record-compare`, `fraction-exact-cast`,
-`discarded-tail-value`, `return-void-value`, `same-type-members`, `dead-test` and `test-cannot-tell`.
+`discarded-tail-value`, `return-void-value`, `same-type-members`, `dead-test`,
+`test-cannot-tell`, `contained-arm-is-test`, `collapsed-arm-value-test`, `prefer-match` and
+`inferred-export-param`.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
 the type it rests on is a caller's choice.
@@ -42,6 +44,18 @@ keeps how each test came out (`Walk.answered`), and the arms of an `if` ask that
 `!`, `&&` and `||`. Nothing is found where a part of the type is a caller's choice. An `is` that no value of
 the declared type passes is false where the kinds of the values say so, and refused where that rests on how
 the core stores a number, a record or a map in a wider place (`tests.vl:areApart`).
+
+Three are hints. `prefer-match` is judged at the head of an `if` chain, by the type that its variable has there
+(`chains.vl`). The other two read the members of the tested place as they are written: a record type whose
+values another member takes too, and a literal beside the type of all such literals.
+
+`inferred-export-param` is told where the core gives a host-facing function its types (`exports.vl`), with the
+use that says the type read off the body (`export_uses.vl`).
+
+The linter asks the types three things: whether a `+` joins strings, whether an index reads a string's
+byte, and whether a read in a dropped statement gives a scalar (`lint_facts.vl`). They are noted as
+findings are, the two about strings need only the callers there are, and they go to the linter's tables instead of the reader
+(`driver.vl:reportSite`).
 
 A test against null of what a write just put in a variable is not found: a reader keeps it as a check
 (`Fact.wrote`).

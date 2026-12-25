@@ -58,7 +58,9 @@ the variable that a read of it means (`tops.vl:sharedNamed`). The read of the pa
 (`asKnown`). A write to a field starts a fact as a write to a variable does (`partHolds`):
 it counts first, so the fact is the one thing known of fields of that name. It starts none where
 the value written wrote the variable, a field on the way to the part, or anything: the name may
-lead to another object then.
+lead to another object then. A write to an element at a written index starts one the same way:
+the store is the last thing the write does, so what the value written stored elsewhere is no
+matter.
 
 An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
 last steps have the names "[]", which a write of an element or an entry counts, and "[at]". That
@@ -76,8 +78,9 @@ part whose fact ended at those alone is the core's, and is said by name ("not bu
 a mistake of the program. Every end says the type of the parts it may reach (`bump`, `ahead`:
 `Walk.parted`), any type by default; the ends above say none (`NO_PART`), and a write of an element
 or an entry with no parts of its own says its own type (`bumpElement`). A method of a list or a map
-says its elements' type before its statements are counted (`mayWrite`), and so does a call of a
-method on a list whose function the walk reads later. `asKnown` notes the read (`lapsedAt`,
+says its elements' type before its statements are counted (`mayWrite`). A call whose function the
+walk reads later says the elements' type of each list that it is handed, and any type for each
+other value with parts. A loop whose text stores nothing and calls nothing says none. `asKnown` notes the read (`lapsedAt`,
 `Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
 wrote the variable since, and no end since reaches a part of the read's type. `shownInside` notes
 the reads in a function made under the test (`Run.shown`), but for a name that the function
@@ -97,7 +100,7 @@ record that is there is made again.
 ## Interface
 
 - Shows a fact: `sawTest` at the read of a test, `shownBy` for the arms, `nowHolds` at a write to a
-  variable, `partHolds` at a write to a field.
+  variable, `partHolds` at a write to a field or to an element at a written index.
 - Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `bump` at a field write,
   `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
@@ -134,8 +137,12 @@ print, or their refusal.
   walk reads later whose function does write the part. Inside a function made under a test, the
   name is kept for every instance of the function around it, and where code outside the function
   assigns the part before a call of it.
-- A test of an element at an index that is not written out shows nothing, and a write to an element
-  starts no fact; an index that is a variable needs that variable's count of writes in the fact.
+- A test of an element at an index that is not written out shows nothing; an index that is a
+  variable needs that variable's count of writes in the fact. A write to an entry of a map starts
+  no fact, nor one to an element of a list that is itself an element or an entry, and a write to
+  one element ends what is known of every other. No element is followed into a loop.
+- A write to a field of a record that is one of several types starts no fact.
+- An arm that a fact rules out is not walked, so a mistake in it is not reported.
   No test after a loop's end or a `break` shows anything.
 - A fact about an element ends at every write into any list or map, and also at a `print`, at a new
   list, and at a call of a function that does one of these: the effect table has one class for all
@@ -143,7 +150,6 @@ print, or their refusal.
 - A call in a loop ends what is known of every field and shared variable before the loop, whatever
   its function writes. A call of a function that writes a shared variable ends everything, and so
   does a call through a value.
-- `o.k += 1` and `o.k++` read the field at its own type, not at what a test showed.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.
 - A function with no written result type whose result holds its own result is refused.
