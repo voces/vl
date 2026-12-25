@@ -1,0 +1,64 @@
+// What says that a module's text, or a type declaration, is the same in two builds: a digest
+// of its content. A type that a declaration names is told by it from one of another text, so a saved
+// type means the same in every build that reads it.
+
+import { nodeTokOf, tokText } from "../ast"
+import { Module } from "./record"
+import { sized } from "./shapes"
+import { intText } from "./table"
+import { digestOfText } from "./digest"
+
+// What says that a module has source `src`, of which the parser skips the token ranges `cuts`.
+export function textDigest(src: string, cuts: i32[]): string {
+  return digestOfText(cuts.map((c) => intText(c)).join(" ") + "\n" + src)
+}
+
+// The text of one type declaration, and the types of the module's own or imported that it names.
+type Said = { digest: string, names: string[] }
+
+// The digest of each type declaration of `m`, whose top-level statements are `stmts`: of its text, and
+// of the text of every type that it reaches. `at` has the statement of each.
+export function typeDigests(
+  m: Module,
+  stmts: i32[],
+  at: {[string]: i32},
+): {[string]: string} {
+  const said: {[string]: Said} = Map()
+  for name, k in at {
+    // A statement's token is its last one, so what lies between two is the text of the second.
+    const from = if k > 0 { nodeTokOf(stmts[k - 1]) + 1 } else { m.span.tok }
+    const to = nodeTokOf(stmts[k])
+    const text: string[] = []
+    const names: {[string]: boolean} = Map()
+    for t in from to to {
+      const s = tokText(t)
+      text.push(sized(s))
+      if at.has(s) || m.names.decls.has(s) { names[s] = true }
+    }
+    said[name] = { digest: digestOfText(text.join("")), names: names.keys() }
+  }
+  const out: {[string]: string} = Map()
+  for name in at.keys() {
+    const seen: {[string]: boolean} = Map()
+    seen[name] = true
+    const todo = [name]
+    let s = ""
+    let k = 0
+    while k < todo.length {
+      const x = said[todo[k]]
+      const d = m.names.decls[todo[k]]
+      s = s
+        + sized(todo[k])
+        + (if x != null { x.digest } else if d != null { sized(d.key) } else { "" })
+      k += 1
+      if x == null { continue }
+      for n in x.names {
+        if seen.has(n) { continue }
+        seen[n] = true
+        todo.push(n)
+      }
+    }
+    out[name] = digestOfText(s)
+  }
+  return out
+}

@@ -160,12 +160,14 @@ text is the same. `UnitNeeds` has no optional field, so a producer states each:
 For each listed rep the key holds its storage graph: every rep it reaches, once
 and then by number, with its heap types by name and each of the producer's heap types' entries (a name
 comes from a declaration, so it stays when the type's shape changes). Two graphs have one text where they
-are the same, whichever part of them a pass reads or compares and in whatever order the reps were made. A
-store keeps a number per text (`usTexts`), and the key holds the numbers. The price is that an edit to a
+are the same, whichever part of them a pass reads or compares and in whatever order the reps were made. The
+key holds a digest of each graph's text, and is itself a digest (`compiler/core/digest.vl`), so it means the
+same in every process. The price is that an edit to a
 type also gives up the code of each function that lists a type reaching it. The compiler itself is not in
-the key: a store lives in one compiler's memory.
+the key: who keeps units beyond one process names the compiler
+([`core-walk`](core/walk.md#what-the-cache-folder-keeps)).
 
-Copies need no row. For each listed callee offered by then, the key holds the number of that callee's
+Copies need no row. For each listed callee offered by then, the key holds that callee's
 own key, which stands for its body, its storage and what it copied in turn. It is read off the `IrFn` the
 inliner would copy (`IrFn.irUnder`). A unit that calls a function another store offered is
 neither kept, made nor offered. The producer links a module through the store that answered for its units:

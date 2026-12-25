@@ -23,7 +23,6 @@ import {
   declNameTokOf,
   fnTpBoundOf,
   getDeclPropOf,
-  i32ToStr,
   nodeAt,
   opDeclOpOf,
   ovDeclPlain,
@@ -32,18 +31,20 @@ import {
   Host,
   Import,
   Instance,
-  Instances,
   Module,
   SETTLED,
+  Saved,
   Signature,
   Source,
   again,
   asideOf,
+  beforeOf,
   forget,
   holdNames,
   instanceOf,
   isStd,
   newModule,
+  noInstances,
   startOf,
 } from "./record"
 import { callsBack, leftBelow, orderStart } from "./order"
@@ -66,6 +67,7 @@ import { idleOperators } from "./operators"
 import { isShown } from "./overloads"
 import { callValue } from "./calls"
 import { statement, walkInstance } from "./stmts"
+import { typeDigests } from "./identity"
 import { Export, exportsOf } from "./exports"
 import { declareHosts } from "./hosts"
 import { signatureAt } from "./generics"
@@ -93,10 +95,9 @@ export type Walked = {
   called: {[i32]: boolean},
 }
 
-// A build that may take what stands of `before`, whose table of types it then shares.
-export function newRun(ts: Types, before: Run | null): Run {
-  if before != null { ts.editions += 1 }
-  const all: Instances = { list: [], byKey: Map(), walked: 0 }
+// A build that may take what stands of `before`.
+export function newRun(ts: Types, before: Saved | null): Run {
+  const all = noInstances()
   const run: Run = {
     ts,
     all,
@@ -117,10 +118,9 @@ export function newRun(ts: Types, before: Run | null): Run {
     gives: givesAt,
     now: null,
     hears: null,
-    before,
-    kept: if before == null { newKeptCode() } else { before.kept },
+    before: if before == null { null } else { beforeOf(before) },
+    kept: newKeptCode(),
     funcs: Map(),
-    edition: if before == null { 0 } else { ts.editions },
     walked: Map(),
   }
   run.walk = (i) => {
@@ -158,6 +158,7 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     const start = startOf(m)
     const before = run.all.list.length
     const own = settleModule(run, m, start, before)
+    const settled = run.all.list.length
     run.open = ""
     if k == modules.length - 1 {
       exports = exportsOf(
@@ -173,7 +174,7 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
       }
       walkAsked(run)
     }
-    if m.start != null { madeBy(run, m, before, own, exports) }
+    if m.start != null { madeBy(run, m, before, settled, own, exports) }
     if !isStd(m) || runs(m) { starts[m.key] = start }
     for i in own { asked.push(i) }
   }
@@ -308,11 +309,13 @@ function keepAsks(run: Run, m: Module, start: Instance, count: i32) {
 }
 
 // Closes `m`: its variables keep their types, and every instance made of it after the first
-// `count` is its own.
+// `count` is its own. Those after the first `settled` are for the host's calls, which no record of `m`
+// and no order of its start may rest on: `m` can be a module of another program.
 function madeBy(
   run: Run,
   m: Module,
   count: i32,
+  settled: i32,
   asked: Instance[],
   exports: Export[],
 ) {
@@ -322,8 +325,10 @@ function madeBy(
   m.asked = asked
   for k in count until run.all.list.length {
     const i = run.all.list[k]
+    if k == settled { m.own = m.made.length }
     if i.home.key == m.key { m.made.push(i) }
   }
+  if settled == run.all.list.length { m.own = m.made.length }
   // One taken from the build before runs what it ran there.
   const calm = m.calm && leftBelow(run, m).length == 0
   const e = if calm || callsBack(run) || !isSound(m, start) { null } else { orderStart(run, m, start, count, exports, null) }
@@ -333,7 +338,8 @@ function madeBy(
 
 // Whether nothing is wrong in what `start`, the top level of `m`, and the instances of `m` do.
 function isSound(m: Module, start: Instance): boolean {
-  return start.faults.length == 0 && m.made.every((i) => i.faults.length == 0)
+  return start.faults.length == 0
+    && m.made.slice(0, m.own).every((i) => i.faults.length == 0)
 }
 
 // Refuses a default of a function of `m` that is a `const` of another type, known only when the
@@ -394,9 +400,6 @@ function declared(run: Run, s: Source): Module {
   declareHosts(m, run.hosts, s.hosts, s.hostVars)
   checkReserved(m, s)
   m.face = faceOf(run, m)
-  const had = if run.before == null { null } else { run.before.modules[s.key] }
-  if had != null && had.face == m.face { m.edition = had.edition }
-  else if run.edition > 0 { m.edition = "@" + i32ToStr(run.edition) }
   // What another module may read is held whether one does or not: a record rests on no importer.
   for x in s.exports {
     if x.key == s.key { m.held[x.name] = true }
@@ -416,6 +419,7 @@ function declared(run: Run, s: Source): Module {
     const open = s.exports.filter((x) => x.key == m.key && x.name == name)
     if open.length < own && name[0] != '.' { m.exports.delete(name) }
   }
+  noteDigests(m)
   for name, d in m.names.decls {
     if m.imports.has(name) { continue }
     // A bound with a method in it is no type.
@@ -864,6 +868,22 @@ function walkAsked(run: Run) {
   run.all.walked = i
 }
 
+// Tells each type that `m` declares from one of the same name and another text.
+function noteDigests(m: Module) {
+  const stmts = statementsOf(m)
+  const place: {[i32]: i32} = Map()
+  for at, k in stmts { place[at] = k }
+  const at: {[string]: i32} = Map()
+  for name, d in m.names.decls {
+    const k = place[d.declAt]
+    if k != null && !m.imports.has(name) { at[name] = k }
+  }
+  for name, digest in typeDigests(m, stmts, at) {
+    const d = m.names.decls[name]
+    if d != null { d.key = d.key + "@" + digest }
+  }
+}
+
 function declareTop(run: Run, m: Module, node: i32) {
   const n = nodeAt(node)
   let name = declaredName(n)
@@ -877,7 +897,7 @@ function declareTop(run: Run, m: Module, node: i32) {
       return
     }
     m.names.decls[name] = {
-      key: m.key + m.edition + "#" + name,
+      key: m.key + "#" + name,
       declAt: node,
       params,
       names: m.names,

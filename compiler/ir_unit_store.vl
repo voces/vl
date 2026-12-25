@@ -126,6 +126,7 @@ import {
   wasmRefsOf,
   wasmTypeRefsOf,
 } from "./wasm_refs"
+import { digestOfText } from "./core/digest"
 import { WasmCursor, wcNew, wcU32 } from "./wasm_read"
 import { i32ListHas, strListHas } from "./listutil"
 import { wTarget } from "./emit_bytes"
@@ -687,8 +688,11 @@ function storeHere(store: UnitStore) {
 }
 // The number of `s` among the texts `store` has met.
 function textNo(store: UnitStore, s: string): i32 {
-  const no = store.usTexts[s] ?? store.usTexts.length
+  const had = store.usTexts[s]
+  if had != null { return had }
+  const no = store.usSaid.length
   store.usTexts[s] = no
+  store.usSaid.push(digestOfText(s))
   return no
 }
 
@@ -738,7 +742,7 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
       const g = graphOf(store, at)
       k.uuTypes.push(g.grTypes)
       if g.grWhy != "" { k.uuWhy = g.grWhy }
-      key.push("#" + i32ToStr(g.grNo) + ";")
+      key.push("#" + store.usSaid[g.grNo] + ";")
     }
   }
   const end = () => { key.push("|") }
@@ -760,7 +764,7 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
     // A copy of its body brings all that the body depends on.
     const g = irLeafAt(store.usFuncs[c.ulName] ?? -1)
     const u = if g == null { null } else { g.irUnder }
-    name(if u == null { "" } else { i32ToStr(textNo(store, u.uuKey)) })
+    name(if u == null { "" } else { u.uuKey })
     if u != null {
       k.uuTypes.push(...u.uuTypes)
       if u.uuStore != store.usId {
@@ -773,9 +777,20 @@ function keyText(store: UnitStore, n: UnitNeeds): UnitUnder {
   return k
 }
 
+function underOf(store: UnitStore, n: UnitNeeds): UnitUnder {
+  const k = keyText(store, n)
+  k.uuKey = digestOfText(k.uuKey)
+  return k
+}
+
 // Everything the bytes of a unit with needs `n` depend on, as one text that reads one way only.
-export function unitKey(store: UnitStore, n: UnitNeeds): string {
+export function unitKeyText(store: UnitStore, n: UnitNeeds): string {
   return keyText(store, n).uuKey
+}
+
+// The digest of `unitKeyText`.
+export function unitKey(store: UnitStore, n: UnitNeeds): string {
+  return underOf(store, n).uuKey
 }
 
 // What `f` uses that needs `n` do not list, or "". It is asked before the passes, which hold values at
@@ -860,6 +875,8 @@ export type UnitStore = {
   usKept: {[string]: KeptUnit},
   usTexts: {[string]: i32},
   usGraphs: {[i32]: Graph},
+  // What each number's text is, said alike in every process.
+  usSaid: string[],
   // The rep each number stands for.
   usReps: {[i32]: i32},
   usIn: i32,
@@ -877,6 +894,7 @@ export function unitStoreNew(): UnitStore {
     usKept: Map(),
     usTexts: Map(),
     usGraphs: Map(),
+    usSaid: [],
     usReps: Map(),
     usIn: -1,
     usFuncs: Map(),
@@ -892,7 +910,7 @@ export function unitKept(
   n: UnitNeeds,
 ): KeptUnit | null {
   const k = store.usKept[name]
-  const t = keyText(store, n)
+  const t = underOf(store, n)
   if unitModule().umOptimized { return null }
   if k == null || k.kuKey != t.uuKey || t.uuWhy != "" { return null }
   k.kuIn = unitSession
@@ -902,7 +920,7 @@ export function unitKept(
 // Lowers `f`, which has needs `n`, and keeps its code, or says in `kuWhy` what is wrong with it.
 export function unitMake(store: UnitStore, f: IrFn, n: UnitNeeds): KeptUnit {
   const p: Piece = { pcBytes: [], pcHoles: [] }
-  const t = keyText(store, n)
+  const t = underOf(store, n)
   const k: KeptUnit = {
     kuName: f.irName,
     kuWhy: t.uuWhy,
@@ -966,7 +984,7 @@ export function unitHostHelper(name: string): KeptUnit {
 // `store` has answered for `f` with needs `n` in this module, with the same offers of the functions `f`
 // calls as now: so the body is the same one where its code comes from an earlier module.
 export function unitOffer(store: UnitStore, f: IrFn, n: UnitNeeds): boolean {
-  const t = keyText(store, n)
+  const t = underOf(store, n)
   const at = store.usFuncs[f.irName] ?? -1
   irLeafForget(at)
   const k = store.usKept[f.irName]
@@ -1272,7 +1290,7 @@ export function unitsPlan(store: UnitStore, all: PlanUnit[]): string {
     const f = u.puFn
     const n = u.puNeeds
     const at = store.usFuncs[f.irName] ?? -1
-    const t = keyText(store, n)
+    const t = underOf(store, n)
     let why = t.uuWhy
     if at < m.umImports || of.has(at) {
       why = "it is given twice or is no function of the module"
