@@ -17,7 +17,7 @@ import { split } from "./joins"
 import { literalBase, shapeOf, showType, writtenMembers } from "./shapes"
 import { NEVER, NULL, Split, Types, UNKNOWN, typeAt as typeNode } from "./table"
 import { placeText } from "./words"
-import { Outcome, Walk, bare, finds } from "./values"
+import { Walk, bare, finds } from "./values"
 
 // Whether type `t` has a part that nothing is known of, as where a caller chooses it.
 function isOpen(ts: Types, t: i32): boolean {
@@ -26,9 +26,9 @@ function isOpen(ts: Types, t: i32): boolean {
     || typeNode(ts, t).kids.some((k) => isOpen(ts, k)))
 }
 
-// Notes that the test at `node` of the value at `of`, whose type is `ty`, is answered so.
-function answers(w: Walk, node: i32, a: Outcome, of: i32, ty: i32) {
-  w.answered[node] = { a, of, ty }
+// Notes that the test at `node` of the value at `of`, whose type is `ty`, always or never holds.
+function answers(w: Walk, node: i32, holds: boolean, of: i32, ty: i32) {
+  w.answered[node] = { holds, of, ty }
 }
 
 // Notes that the value at `of`, of type `ty`, always equals literal `lit` where `op` at `node` compares them, if so.
@@ -40,9 +40,7 @@ export function answersEqual(
   ty: i32,
   lit: i32,
 ) {
-  if split(w.ts, ty, lit).no == NEVER {
-    answers(w, node, if op == "!=" { "no" } else { "yes" }, of, ty)
-  }
+  if split(w.ts, ty, lit).no == NEVER { answers(w, node, op != "!=", of, ty) }
 }
 
 // What to find in `is` test `n` at `node`, of a value of type `ty` whose place has type `at`. It tests
@@ -57,16 +55,17 @@ export function findsTest(
   s: Split,
 ) {
   if isOpen(w.ts, ty) || isOpen(w.ts, x) { return }
-  const a: Outcome = if s.yes == NEVER { "no" } else if s.no == NEVER { "yes" } else { "open" }
-  answers(w, node, a, n.isObj, ty)
-  note(w, node, a == "no", "never is", ty, node, n.isVariant)
+  const never = s.yes == NEVER
+  w.answered.delete(node)
+  if never || s.no == NEVER { answers(w, node, !never, n.isObj, ty) }
+  note(w, node, never, "never is", ty, node, n.isVariant)
   findsTwin(w, node, n.isVariant, at)
 }
 
 // Notes what is known of a comparison with `null` at `node`, whose other side, at `of`, has type `ty`.
 export function answersNull(w: Walk, node: i32, op: string, of: i32, ty: i32) {
   if shapeOf(w.ts, ty) != NULL { return }
-  answers(w, node, if op == "==" { "yes" } else { "no" }, of, ty)
+  answers(w, node, op == "==", of, ty)
 }
 
 function note(
@@ -129,7 +128,7 @@ function arm(w: Walk, at: i32, by: i32, isElse: boolean) {
     note(w, at, false, "never runs", NEVER, at, "")
     return
   }
-  const why = if a.a == "no" && nodeAt(by) is IsExpr { "never" } else { "always" }
+  const why = if !a.holds && nodeAt(by) is IsExpr { "never" } else { "always" }
   if why == "always" && placeText(a.of) == "" { return }
   finds(
     w,
@@ -142,14 +141,24 @@ function arm(w: Walk, at: i32, by: i32, isElse: boolean) {
 // The test in condition `at` by which it is never `want`, or -1.
 function ruledOut(w: Walk, at: i32, want: boolean): i32 {
   const ix = bare(at)
-  const n = nodeAt(ix)
-  if n is Unary && n.unOp == "!" { return ruledOut(w, n.unArg, !want) }
-  if n is BinExpr && n.binOp == (if want { "&&" } else { "||" }) {
-    const l = ruledOut(w, n.binLeft, want)
-    return if l >= 0 { l } else { ruledOut(w, n.binRight, want) }
-  }
+  if ix < 0 { return -1 }
   const a = w.answered[ix]
-  return if a != null && a.a == (if want { "no" } else { "yes" }) { ix } else { -1 }
+  if a != null { return if a.holds == want { -1 } else { ix } }
+  const n = nodeAt(ix)
+  const not = n is Unary && n.unOp == "!"
+  for part in partsOf(ix, if want { "&&" } else { "||" }) {
+    const by = ruledOut(w, part, if not { !want } else { want })
+    if by >= 0 { return by }
+  }
+  return -1
+}
+
+// What condition `at` asks: the argument of a `!`, or both sides of `op`.
+function partsOf(at: i32, op: string): i32[] {
+  const n = nodeAt(at)
+  const under = if n is Unary && n.unOp == "!" { n.unArg } else { -1 }
+  if under >= 0 { return [under] }
+  return if n is BinExpr && n.binOp == op { [n.binLeft, n.binRight] } else { [] }
 }
 
 // Notes whether pattern `p` of an arm takes nothing: `from` is the type of the value where the `match`
@@ -175,10 +184,10 @@ export function findsPattern(
     { q, on: from, of: p, name: label, narrowed: lone, nul: -1 },
   )
   // Two walks for which it takes nothing for two reasons agree on neither.
-  if q == "covered" || takes {
-    note(w, p, false, "never matches", from, p, label)
+  const reasons: FindingQ[] = ["covered", "never matches"]
+  for other in reasons {
+    if other != q { note(w, p, false, other, from, p, label) }
   }
-  if q == "never matches" { note(w, p, false, "covered", from, p, label) }
 }
 
 // Whether pattern `p` is all of its arm.
@@ -195,8 +204,8 @@ function labelOf(w: Walk, p: i32, x: i32): string {
   if n is StrLit { return n.strText }
   if n is NumLit { return "`" + n.numText + "`" }
   if n is Unary {
-    const k = nodeAt(n.unArg)
-    return if k is NumLit { "`-" + k.numText + "`" } else { "`-`" }
+    const of = if n.unArg < 0 { "``" } else { labelOf(w, n.unArg, x) }
+    return "`-" + of.slice(1, of.length)
   }
   if n is Ident { return "`" + n.identName + "`" }
   if n is NullLit { return "`null`" }
