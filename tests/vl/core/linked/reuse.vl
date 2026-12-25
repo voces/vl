@@ -6,7 +6,10 @@ import { Answer, compileCore } from "../../../../compiler/core/program"
 import {
   Module,
   Saved,
+  Signature,
   Source,
+  newInstance,
+  newModule,
   noteAsk,
 } from "../../../../compiler/core/record"
 import { savedModule } from "../../../../compiler/core/saved"
@@ -590,5 +593,91 @@ it(
       before = taken.saved
     }
     expect(out.join(", ")).toEqual("ba, a refused, a refused, a")
+  },
+)
+
+it(
+  "walks a call of a function whose last parameter comes to take the rest",
+  () => {
+    const rest: Text[] = [
+      {
+        key: "b",
+        src: "print(f([1, 2, 3]))",
+        uses: [use("f", "a")],
+      },
+    ]
+    const one = "export function f<T>(xs: T[]): i32 { return xs.length }"
+    const all = "export function f<T>(...xs: T[]): i32 { return xs.length }"
+    expect(edits([one, all, one], rest)).toEqual("ab, ab, ab")
+  },
+)
+
+it(
+  "takes a module as an import that was the program's first file before",
+  () => {
+    const b: Text = {
+      key: "b",
+      src: "function count(...x: i32[]): i32 { return x.length }
+function id(x: i32): i32 { return x }
+export function f(t) {
+  const a = id(t)
+  return count(t) + a
+}
+export function g(): i32 { return k }
+function five(): i32 { return 5 }
+print(g())
+const k = five()",
+      uses: [],
+    }
+    forgetTexts()
+    const alone = compileCore(sourcesOf([b]), null, true)
+    const s = sourcesOf(
+      [b, { key: "c", src: "print(g())", uses: [use("g", "b")] }],
+    )
+    expect(asFresh(s, compileCore(s, alone.saved, true))).toEqual("c")
+  },
+)
+
+it("reads back a map's length, and a bound that a call doesn't meet", () => {
+  const rest: Text[] = [{ key: "b", src: "print(1)", uses: [] }]
+  const map = "const m: {[i32]: i32} = Map()\nprint(m.length)"
+  expect(edits([map, map], rest)).toEqual("ab, ")
+  const bound = "function show<S: { b: string }>(self: S): string { return self.b }\nprint(show({ a: 1 }))"
+  expect(edits([bound, bound], rest)).toEqual("ab refused,  refused")
+})
+
+// The names of the fields of `T`.
+function fieldsOf<T>(_x: T): string {
+  let s = ""
+  for field f: F in T { s = s + " " + f.name }
+  return s
+}
+
+it(
+  "saves every field of an instance, and asks every one of a signature",
+  () => {
+    const i = newInstance(
+      "k",
+      newModule(sourcesOf([{ key: "a", src: "", uses: [] }])[0]),
+      -1,
+      [],
+      -1,
+    )
+    // A new field goes to `saved.vl:putInstance` and `getInstance` and to `reuse.vl:fill`, unless
+    // each build works it out.
+    expect(fieldsOf(i)).toEqual(
+      " args asked asker asks at born bound by calls code decl events faults gives hands home key low moved narrow open opens order params proof puts raised result ring round small steps stuck taken tried types uses wide writes wrong",
+    )
+    const s: Signature = {
+      params: [],
+      result: -1,
+      names: [],
+      defaults: [],
+      rest: false,
+      self: false,
+      holes: null,
+    }
+    // A new one goes to `reuse.vl:textOf`.
+    expect(fieldsOf(s)).toEqual(" defaults holes names params rest result self")
   },
 )
