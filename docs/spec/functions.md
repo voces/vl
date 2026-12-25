@@ -1030,7 +1030,6 @@ There are four, and `infer` binds nowhere else: not in a signature and not in a 
 - `Map<infer K, infer V>`: `K` is the key type and `V` the value type ([records.md §T7.1](records.md#t7-1)). `K` is a
   key type by the map's own rule ([records.md §T7.3](records.md#t7-3)), so the pattern adds no bound.
   `Map<string, infer V>` is the pattern with its key fixed: it fits only a map keyed by `string`.
-  `{[infer K]: infer V}` is the same pattern in [T7.1](records.md#t7-1)'s other spelling.
 - `Set<infer E>`: `E` is the element type ([records.md §T7.2](records.md#t7-2)).
 - `(infer U) | null`: fits when `T` admits `null` and something else, and `U` is `T` without
   `null`.

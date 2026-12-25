@@ -139,7 +139,9 @@ and `{t: "b", f: G}` form no group and are one layout with no box; `{t: "a" | "b
 `{t: "b", f: G}` are two arms, as are tags that are `string`, nullable or lists. Members joined by a
 chain of shared values are one group. The
 box keeps the order of its arms, and `armAt` reads a member's place from it; it has none for a box
-that is a member, or for a type that is stored as no member is.
+that is a member, or for a type that is stored as no member is. The number written in the
+box (`unit.vl:tagOf`) leaves the arm out: a box goes from one union to another as it is, and that may have
+more arms. So a test between two members of one group is refused (`tests.vl:untold`).
 
 **Read where it is stored.** A reader knows a value by its layout, its literals and its arm, and by
 nothing else. So where a value stays stored as it is (`fits.vl:inPlace`, for each pair of members

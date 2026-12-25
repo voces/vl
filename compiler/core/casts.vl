@@ -1,11 +1,11 @@
 // Casts between numbers: to a type that holds or rounds every value, to a whole type's low bits, or
 // with a check that the type holds the value. One of a constant is computed here, and refused where it
 // can't succeed. A nominal type over a number or a vector is entered and left by one, at its base (T10.2).
+// A cast that picks a value for what it is, is in `picks.vl`.
 
-import { AsExpr, tokCol, tokLine } from "../ast"
+import { every, find, includes, some } from "std:array"
+import { AsExpr } from "../ast"
 import { OVar, Opnd, PrimOp, RNumIntr, SLet, ovOf, sIf } from "../ir"
-import { srcmapPlaceOfTok } from "../srcmap"
-import { TRAP_FLUSH } from "../trap_flush"
 import {
   assign,
   closeBody,
@@ -15,11 +15,12 @@ import {
   local,
   openBody,
   stmt,
-  uses,
 } from "./code"
 import { plainly } from "./costs"
 import { named } from "./lists"
-import { tokOf } from "./record"
+import { nullValue, orNull } from "./nulls"
+import { picked, picks, spelling, stopsAt } from "./picks"
+import { roomOf } from "./joints"
 import {
   ConstAt,
   Tree,
@@ -30,7 +31,7 @@ import {
   wholeFloat,
   wrappedAt,
 } from "./consts"
-import { rootOf, showType } from "./shapes"
+import { membersOf, rootOf, showType, unionOf } from "./shapes"
 import {
   BOOL,
   F32,
@@ -38,12 +39,13 @@ import {
   I32,
   I64,
   NEVER,
+  NULL,
   STR,
+  UNKNOWN,
   V128,
-  VOID,
-  intText,
 } from "./table"
-import { typeNamed } from "./tops"
+import { typeAt } from "./tops"
+import { eachWay } from "./unions"
 import {
   Value,
   Walk,
@@ -53,6 +55,7 @@ import {
   finds,
   isGone,
   isNum,
+  mayBeNull,
   noValue,
   numberAt,
   plain,
@@ -78,16 +81,100 @@ function numberOf(t: i32): Target | null {
 export function castOf(w: Walk, n: AsExpr, node: i32): Value {
   const v = w.run.expr(w, n.asObj, -1)
   if isGone(v.ty) { return v }
-  const own = if targetOf(n.asTy) != null { -1 } else if n.asTy == "v128" { V128 } else { typeNamed(w, n.asTy) }
+  const scalar = targetOf(n.asTy)
+  const own = if scalar != null { -1 } else if n.asTy == "v128" { V128 } else { typeAt(w, node) }
+  if own == NEVER || own == UNKNOWN { return noValue() }
+  if own == NULL {
+    return refused(
+      w,
+      node,
+      "`"
+        + spelling(n)
+        + " null` names the absent arm of a nullable, which is not a type a value casts into — test it with `x == null`",
+    )
+  }
   const root = if own < 0 { -1 } else { rootOf(w.ts, own) }
   if root == V128 && rootOf(w.ts, v.ty) == V128 { return plain(own, v.op) }
-  const to = if root < 0 { targetOf(n.asTy) } else { numberOf(root) }
-  if to == null { return unbuilt(w, node, "a cast to this type") }
-  if v.bits && to.ty != I32 {
+  const to = if root < 0 { scalar } else { numberOf(root) }
+  if v.bits && (to == null || to.ty != I32) {
     return unbuilt(w, node, "a cast of a choice between radix constants")
   }
+  const from = rootOf(w.ts, v.ty)
+  const counts = to != null && (isNum(from) || from == BOOL)
+  if to != null && !counts {
+    const all = numbersIn(w, v.ty)
+    if all.length > 0
+      && (n.asMode == "wrap" || all.every((m) => isSure(m, to))) {
+      return eachNumber(w, n, v, all, to, own, node)
+    }
+    if to.bits == 8 && v.ty != STR {
+      return refused(
+        w,
+        node,
+        "`as u8` narrows a number into 0..255, and "
+          + showType(w.ts, v.ty)
+          + " is a union — take the numeric arm first, then the range (`(x as! i32) as! u8`)",
+      )
+    }
+  }
+  const x = if own < 0 { to?.ty ?? NEVER } else { own }
+  if n.asMode != "wrap" && picks(w.ts, x, counts) {
+    return picked(w, v, n, x, node)
+  }
+  if to == null {
+    return refused(w, node, "`as` supports numeric conversions only")
+  }
   const r = numberCast(w, n, v, to, node)
-  return if own < 0 || r.ty == NEVER { r } else { plain(own, r.op) }
+  if own < 0 || r.ty == NEVER { return r }
+  return plain(
+    if mayBeNull(w.ts, r.ty) { unionOf(w.ts, [own, NULL]) } else { own },
+    r.op,
+  )
+}
+
+// The number types of the members of `t`, or none where one is no number.
+function numbersIn(w: Walk, t: i32): i32[] {
+  const out: i32[] = []
+  for m in membersOf(w.ts, t) {
+    const at = rootOf(w.ts, m)
+    if !isNum(at) { return [] }
+    if !out.includes(at) { out.push(at) }
+  }
+  return out
+}
+
+// Whether each number of type `from` is a `to` or rounds to one.
+function isSure(from: i32, to: Target): boolean {
+  return to.bits == 0
+    || (to.bits == 64 || to.bits == 32 && from == I32)
+    && (from == I32 || from == I64)
+}
+
+// `v`, a number of one of the types `all`, as a `to`: each is converted by itself.
+function eachNumber(
+  w: Walk,
+  n: AsExpr,
+  v: Value,
+  all: i32[],
+  to: Target,
+  own: i32,
+  node: i32,
+): Value {
+  if n.asMode == "wrap"
+    && (to.bits == 0 || all.some((m) => m == F32 || m == F64)) {
+    return refused(
+      w,
+      node,
+      "`as%` wraps between integer widths, and "
+        + showType(w.ts, all.find((m) => m == F32 || m == F64) ?? to.ty)
+        + " is a float — use the exact family (`as!` traps, `as?` yields null)",
+    )
+  }
+  const o = eachWay(w, v, to.ty, (x) => {
+    const from = rootOf(w.ts, x.ty)
+    return if n.asMode == "wrap" { cut(w, x.op, from, to) } else { turned(w, x.op, from, to.ty) }
+  })
+  return plain(if own < 0 { to.ty } else { own }, o)
 }
 
 // Number or `boolean` `v` as a `to`.
@@ -126,13 +213,14 @@ function numberCast(
   if n.asMode == "trap" && (from == F32 || from == F64) && to.bits > 0 {
     finds(w, node, true, plainly("fraction-exact-cast", v.ty, n.asObj, n.asTy))
   }
-  const sure = to.bits == 0
-    || (to.bits == 64 || to.bits == 32 && from == I32)
-    && (from == I32 || from == I64)
-  if !sure {
+  const room = roomOf(v)
+  if room >= 0 && room <= (if to.bits == 8 { 8 } else { to.bits - 1 }) {
+    return plain(to.ty, cut(w, numberAt(w, v, from, n.asObj), from, to))
+  }
+  if !isSure(from, to) {
     const how = rounding(w, v.op)
     const x = if how == "cut" { plain(v.ty, uncut(w, v.op)) } else { v }
-    return plain(to.ty, checked(w, named(w, x).op, from, to, how, n, node))
+    return checked(w, named(w, x).op, from, to, how, n, node)
   }
   return plain(to.ty, turned(w, v.op, from, to.ty))
 }
@@ -160,7 +248,11 @@ function constantTo(w: Walk, t: Tree, to: Target, n: AsExpr, node: i32): Opnd {
   if c.run {
     if from == to.ty && to.bits > 8 { return numberAt(w, v, from, n.asObj) }
     const o = numberAt(w, v, from, n.asObj)
-    return checked(w, named(w, plain(from, o)).op, from, to, "none", n, node)
+    if n.asMode != "trap" {
+      unbuilt(w, node, "a cast of this constant that gives null")
+      return imm(to.ty, 0)
+    }
+    return checked(w, named(w, plain(from, o)).op, from, to, "none", n, node).op
   }
   const fits = to.bits == 64
     || c.bits < (1 as i64) << (if to.bits == 8 { 8 } else { 31 })
@@ -205,8 +297,8 @@ function taken(w: Walk, c: ConstAt, to: Target, node: i32): Opnd {
 
 // ── casts that can fail ─────────────────────────────────────────────────────
 
-// Number `v` of type `from`, which any number of statements may read, as one of whole type `to`, after a
-// check that `to` holds it. `how` says what of a fraction `v` may have.
+// Number `v` of type `from`, which any number of statements may read, as one of whole type `to`, or what
+// cast `n` says that one which `to` does not hold becomes (E8.2). `how` says what of a fraction `v` may have.
 function checked(
   w: Walk,
   v: Opnd,
@@ -215,36 +307,41 @@ function checked(
   how: Rounding,
   n: AsExpr,
   node: i32,
-): Opnd {
-  if n.asMode != "trap" {
-    unbuilt(w, node, "a cast that gives null")
-    return imm(to.ty, 0)
-  }
+): Value {
   const float = from == F32 || from == F64
   // An `f64` holds every `f32`.
   const x = if from == F32 { inSlot(w, F64, turned(w, v, F32, F64)) } else { v }
   // A whole number's low bits, which are the number where `to` holds it.
   const low = if float { null } else { inSlot(w, to.ty, turned(w, x, from, to.ty)) }
   const fits = if low == null { floatFits(w, x, to, how) } else { wholeFits(w, x, from, low, to) }
-  const outer = openBody(w.b)
-  const said = if how == "cut" { cutOff(w, x) } else { x }
-  failed(w, said, if float { F64 } else { from }, from == F32, n, node)
-  stmt(w.b, sIf(fits, [], closeBody(w.b, outer), -1, true))
-  return low
-    ?? inSlot(
-    w,
+  const held = () => plain(
     to.ty,
-    let_(
-      w.b,
+    low
+      ?? inSlot(
+      w,
       to.ty,
-      {
-        nxArgs: [x],
-        nxOp: if to.ty == I64 { SAT_I64 } else { SAT_I32 },
-        nxSel: "op",
-        nxPrim: "f64",
-      },
+      let_(
+        w.b,
+        to.ty,
+        {
+          nxArgs: [x],
+          nxOp: if to.ty == I64 { SAT_I64 } else { SAT_I32 },
+          nxSel: "op",
+          nxPrim: "f64",
+        },
+      ),
     ),
   )
+  if n.asMode == "null" { return orNull(w, fits, held, node) }
+  const outer = openBody(w.b)
+  if n.asMode == "trap" {
+    const said = if how == "cut" { cutOff(w, x) } else { x }
+    failed(w, said, if float { F64 } else { from }, from == F32, n, node)
+  } else {
+    w.run.giveBack(w, nullValue(), n, node, !float)
+  }
+  stmt(w.b, sIf(fits, [], closeBody(w.b, outer), -1, true))
+  return held()
 }
 
 // Whether whole number `x` of type `from`, whose low bits are `low`, is one of `to`.
@@ -326,21 +423,7 @@ function failed(
   n: AsExpr,
   node: i32,
 ) {
-  const tok = tokOf(node)
-  const place = srcmapPlaceOfTok(tok)
-    + intText(tokLine(tok))
-    + ":"
-    + intText(tokCol(tok) + 1)
-  w.b.node = node
-  uses(
-    w.b,
-    { key: TRAP_FLUSH, host: true, back: false, params: [], result: VOID },
-  )
-  const text: Opnd = {
-    osAt: -1,
-    osRep: STR,
-    osText: "as! " + n.asTy + " at " + place + ": ",
-  }
+  const text: Opnd = { osAt: -1, osRep: STR, osText: stopsAt(w, n, node) }
   const float = at == F64
   const bits = if float { let_(w.b, I64, { nxArgs: [x], nxOp: 0xbd, nxSel: "op", nxPrim: "f64" }) } else { turned(w, x, at, I64) }
   const kind = imm(I32, if single { 2 } else { 1 })
