@@ -1,13 +1,23 @@
 // What the answer to each question says. This is the one file that makes the sentences of the walk's
 // faults.
 
-import { FuncDecl, LetDecl, Param, nodeAt, tokCol, tokLine } from "../ast"
+import {
+  FuncDecl,
+  LetDecl,
+  Param,
+  nodeAt,
+  nodeTokOf,
+  tokCol,
+  tokLine,
+  tokStreamLen,
+} from "../ast"
 import { radixLitTooWideMsg } from "../check_diag_text"
 import {
   Asked,
   AskedBound,
   AskedBreak,
   AskedCount,
+  AskedEarly,
   AskedExport,
   AskedFit,
   AskedGrant,
@@ -19,6 +29,7 @@ import {
   AskedPlace,
   AskedRange,
   AskedType,
+  Why,
 } from "./asked"
 import { tokOf } from "./record"
 import { BOOL, F32, F64, I32, I64, STR, Types, U8, intText } from "./table"
@@ -40,6 +51,7 @@ export function words(ts: Types, a: Asked): string {
   if a is AskedNoMethod { return ofNoMethod(a) }
   if a is AskedExport { return ofExport(ts, a) }
   if a is AskedBound { return ofBound(ts, a) }
+  if a is AskedEarly { return ofEarly(a) }
   if a is AskedGrant { return ofGrant(a) }
   return ofBreak(ts, a)
 }
@@ -484,4 +496,54 @@ function ofView(what: string, on: string): string {
     + " itself. Declare the handle "
     + open
     + " if it must be written through."
+}
+
+function ofEarly(e: AskedEarly): string {
+  const names = e.by.map((f) => "`" + f + "`")
+  const rest = names.slice(1, names.length).join(" and ")
+  const through = if rest == "" { ", and " } else { ", through " + rest + ", and " }
+  const how = if names.length == 0 { "" } else if e.after { "the host may call the export " + names[0] + " after the top level" + through } else { "running " + names[0] + " here reaches it" + through }
+  const what = if e.bare { "no top-level code assigns it on every path before this point" } else { "it is initialised" + lineOf(e.decl) }
+  const why = if e.why == null { "" } else { ", and it cannot move above here: " + whyWords(e.why) }
+  return "`"
+    + e.name
+    + "` may be "
+    + (if e.write { "written" } else { "read" })
+    + (if e.bare { " before it is assigned: " } else { " before its initializer runs: " })
+    + how
+    + what
+    + why
+}
+
+function whyWords(w: Why): string {
+  const name = "`" + w.text + "`"
+  const place = "what runs" + lineOf(w.node)
+  return match w.what {
+    "itself" => "its initializer reads it"
+    "unassigned" => "it has no initializer"
+    "writes" => "its initializer writes "
+      + (if w.text == "" { "something that it did not create" } else { name })
+    "host" => "its initializer calls the host function " + name
+    "unknown" => "its initializer calls a function that is not known here"
+    "needs" => "its initializer needs "
+      + (if w.text == "" { "a value" } else { name })
+      + ", which cannot move either"
+      + (if w.needs == null { "" } else { ": " + whyWords(w.needs) })
+    "variable" => place
+      + " writes "
+      + (if w.text == "" { "a variable" } else { name })
+      + ", which its initializer reads"
+    "object" => place
+      + " changes a list, map or object, which may be what its initializer reads"
+    "memory" => place + " writes memory, which its initializer reads"
+    "any" => place
+      + " calls a function that is not known here, which may change what its initializer reads"
+    "told" => "its initializer relies on what the statements between tell of a value"
+  }
+}
+
+// The line of `node`, or nothing where the tokens of its file are not at hand.
+function lineOf(node: i32): string {
+  const tok = if node < 0 { -1 } else { nodeTokOf(node) }
+  return if tok < 0 || tok >= tokStreamLen() { "" } else { " at line " + intText(tokLine(tok)) }
 }
