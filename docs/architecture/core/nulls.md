@@ -32,9 +32,10 @@ them: a variable that it assigns counts as written, a field that it writes and a
 as done. Nothing that a turn shows holds after the loop. Where a fact leaves no type at all, the arm it guards has no code (`rulesOut`). Where the
 types alone say so, the arm is not walked: an instance is walked at the types of its call, and
 `if r != null` has no arm for a call that hands over `null`. Where the part's whole type passes
-the test and only what was known before rules the arm out (`Fact.asked`, from `Walk.raw`), the
-arm is walked for its mistakes and its code is dropped (`ruledOut`). The part is in it what the
-test asks for, or what it was known as where the test asks for null.
+the test and only what was known before rules the arm out (`Fact.byKnown`: `showSplit` splits the
+variable's type, or the type the part was read at, `Walk.raw`), the arm is walked for its mistakes
+with nothing reached and its code is dropped (`ruledOut`). The part has no type in it, so nothing
+is said of a read of it.
 
 `??`, `?.`, `x!`, `== null` and `print` read such a value by one test, `isNull`. A read that may find
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
@@ -48,7 +49,7 @@ may hold one object. A call counts where the function is decided (`calls.vl:call
 language does itself, as `print` where no declaration takes the name, ends nothing.
 
 A call counts as the writes of its function. A walk keeps the field names that it wrote
-(`Walk.wrote`), with "()" where it called a value or a host function or wrote a variable that
+(`Walk.wrote`), with "()" where it called a host function or a value that may be one of several functions, or wrote a variable that
 functions share, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
 walked before its call is counted (`calls.vl:run`), so the call counts those names (`bumpCall`) and
 they become the caller's own: the names of a function hold those of all that it calls. One with
@@ -145,13 +146,16 @@ print, or their refusal.
   no fact, nor one to an element of a list that is itself an element or an entry, and a write to
   one element ends what is known of every other. No element is followed into a loop.
 - A write to a field of a record that is one of several types starts no fact.
-  No test after a loop's end or a `break` shows anything.
+- No test after a loop's end or a `break` shows anything.
+- A mistake in an arm that what is known rules out is not reported where it is in a read of the part
+  that rules the arm out, where the arm is one of a `match`, or where the fact is of the record
+  that holds the tested field.
 - A fact about an element ends at every write into any list or map, and also at a `print`, at a new
   list, and at a call of a function that does one of these: the effect table has one class for all
   writes. A class there for writes into a list or a map that exists already removes the last three.
 - A call in a loop ends what is known of every field and shared variable before the loop, whatever
   its function writes. A call of a function that writes a shared variable ends everything, and so
-  does a call through a value.
+  does a call through a value that may be one of several functions.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.
 - A function with no written result type whose result holds its own result is refused.
