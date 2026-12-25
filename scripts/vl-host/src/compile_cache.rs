@@ -40,8 +40,8 @@ const MANIFEST_KEEP: usize = 4;
 const MANIFEST_MAGIC: &str = "VLCM1";
 const RESULT_MAGIC: &[u8; 8] = b"VLCR0001";
 
-/// Invisible to every output: the cache's own controls, the Cranelift module cache's, and
-/// `VL_JOBS`, which sizes a pool whose report is byte-identical to one instance's
+/// Invisible to every output: the cache's own controls, the Cranelift module cache's, the
+/// compile's heap budget, and `VL_JOBS`, which sizes a pool whose report is byte-identical to one instance's
 /// (tests/vl_check_dir_test.ts, tests/vl-instruments/test_runner.test.vl).
 const INERT: &[&str] = &[
     "VL_CACHE_DIR",
@@ -49,6 +49,7 @@ const INERT: &[&str] = &[
     "VL_COMPILE_CACHE",
     "VL_COMPILE_CACHE_TRACE",
     "VL_COMPILE_CACHE_VERIFY",
+    "VL_COMPILE_GC_BUDGET",
     "VL_JOBS",
     "VL_NO_CACHE",
 ];

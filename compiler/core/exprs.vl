@@ -421,7 +421,8 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     }
   }
   const written = functionsIn(w.ts, v.ty)
-  if b.generic && written.length > 0 && !written.some((m) => isGeneric(w, m)) {
+  const concrete = if written.length > 0 { !written.some((m) => isGeneric(w, m)) } else { isFunction(w.ts, v.ty) }
+  if b.generic && concrete {
     fault(w, node, { q: "generic let", name: b.name })
   }
   const known = knownAs(w.ts, b.ty)
@@ -430,7 +431,11 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     raise(w, keeperOf(w, b, b.node), b.node, all)
     return plain(all, o)
   }
-  if functionsIn(w.ts, b.ty).length > 0 {
+  if functionsIn(w.ts, b.ty).length > 0
+    || !b.written
+      && isFunction(w.ts, b.ty)
+      && functionsIn(w.ts, v.ty).length > 0
+      && deliver(w.ts, v.ty, b.ty, false).how == "refused" {
     rise(w, b, ownOf(w.ts, v.ty))
   } else if varies(w.ts, known) && !isBox(w.ts, b.ty) {
     rise(w, b, placed(w, v, known))
@@ -1703,7 +1708,14 @@ export function choose(
     stmt(w.b, sIf(test, x.body, y.body, -1, false))
     return plain(VOID, ovOf(-1))
   }
-  return choice(w, test, x, y, node, meeting(w, x.value, y.value), outer)
+  // Results of functions are typed values, so numbers of unlike types keep theirs (T3.6).
+  const each = x.live
+    && y.live
+    && isNumeric(w.ts, x.value.ty, false)
+    && isNumeric(w.ts, y.value.ty, false)
+    && !same(w.ts, x.value.ty, y.value.ty)
+  const to = if each { join(w.ts, [x.value.ty, y.value.ty]) } else { meeting(w, x.value, y.value) }
+  return choice(w, test, x, y, node, to, outer)
 }
 
 // `at == null` or `at != null`, for a read that may find nothing.

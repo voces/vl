@@ -57,6 +57,7 @@ import { Solve } from "./solve"
 export { Binding, Local } from "./record"
 import {
   BOOL,
+  COMMON,
   F32,
   F64,
   I32,
@@ -93,7 +94,6 @@ import {
 import { Opens, given, isOpen, meetOpens } from "./opens"
 import {
   isBox,
-  isNumbered,
   isSeveral,
   layoutsIn,
   literalBase,
@@ -379,6 +379,8 @@ export type Run = {
   choose: (w: Walk, test: Opnd, a: () => Value, b: () => Value, seeded: boolean, node: i32) => Value,
   // Notes that a value of the first type goes where the second is known of it (stands.vl).
   stood: (w: Walk, from: i32, to: i32, node: i32, kept: boolean) => void,
+  // Whether function `own`, the value of `node`, fits several of the function types `to`, and its own types pick none.
+  fitsSeveral: (w: Walk, own: i32, to: i32[], node: i32) => boolean,
   // What of a function of the first type can't be built yet as one of the second, or "".
   lacks: (w: Walk, from: i32, to: i32) => string,
   // Who hears what the walk of one instance finds, or null.
@@ -402,6 +404,13 @@ export type Run = {
   funcs: Map<string, Answer>,
   // The types, with their names, of what a function value captured, by the content of its type.
   held: Map<string, i32[]>,
+  // The module whose walk made each function, those modules of which a later one asked how such a function is
+  // made, and whether a walk asked that of one that a taken module doesn't have.
+  makers: Map<string, string>,
+  sought: Map<string, boolean>,
+  lost: boolean,
+  // The taken instances that call a function as one of a written type, by both types.
+  standing: Map<string, Instance>,
   walked: Map<string, boolean>,
 }
 
@@ -903,12 +912,26 @@ export function asked(w: Walk, v: Value, at: i32) {
   const to = unnamed(w.ts, at)
   const r = v.read
   if r == null || r.from < 0 || r.writes != v.writes { return }
-  if !isNum(to) && (isNum(shapeOf(w.ts, r.ty)) || !isClosed(w, to)) { return }
+  const among = isAmong(w, to)
+  if !isNum(to) && !among && (isNum(shapeOf(w.ts, r.ty)) || !isClosed(w, to)) {
+    return
+  }
   if isUnsaid(w.ts, r.ty) && holdsUnsaid(w.ts, to) { return }
   const u = w.i.uses[r.from]
   if u.first < 0 { u.first = to }
   if to == I64 { u.wide = true }
 }
+
+// Whether type `t` is a union of literals, or one literal, beside `null` or not.
+function isAmong(w: Walk, t: i32): boolean {
+  const all = shapeMembers(w.ts, t).filter((m) => m != NULL)
+  return all.length > 0
+    && all.every(
+    (m) => m >= 0 && literalBase(w.ts, m) != m && isNumOrText(literalBase(w.ts, m)),
+  )
+}
+
+function isNumOrText(t: i32): boolean { return t == STR || isNum(t) }
 
 // Whether type `t` says how a list or a record is stored: one type, beside `null` or not, with nothing
 // open in it.
@@ -933,9 +956,6 @@ export function narrowed(w: Walk, v: Value): boolean {
 export function isApart(b: Binding): boolean {
   return b.cell != "" || b.common >= 0
 }
-
-// How the name of a record begins that holds a variable of common_vars.vl. No type of a program has it.
-export const COMMON = "var "
 
 export function isCommonRecord(ts: Types, t: i32): boolean {
   return t >= 0 && startsWith(ts.nodes[t].name, COMMON)
@@ -1135,8 +1155,12 @@ function deliveredNow(
   )
   const d = deliver(w.ts, from, to, false)
   if d.how == "refused" {
-    if functionsIn(w.ts, from).length > 0 && functionsIn(w.ts, to).length > 0 {
+    if isFunction(w.ts, from) && functionsIn(w.ts, to).length > 0 {
       unbuilt(w, node, "a variable that holds one of several functions")
+      return v.op
+    }
+    if d.why == "several" && isFunction(w.ts, from) {
+      fault(w, node, { q: "several fit", on: to })
       return v.op
     }
     if narrowed(w, v) || remade(w, v, to) { return v.op }
@@ -1277,6 +1301,15 @@ function functionsInside(
     const own = ownOf(w.ts, m)
     if same(w.ts, own, at) { continue }
     if kindOf(w.ts, at).form == "func" {
+      const all = membersOf(w.ts, to).filter(
+        (t) => kindOf(w.ts, t).form == "func",
+      )
+      if all.length > 1
+        && isKnown(w.ts, own)
+        && w.run.fitsSeveral(w, own, all, node) {
+        fault(w, node, { q: "several fit", on: to })
+        return false
+      }
       w.run.stood(w, m, at, node, false)
       continue
     }
@@ -1392,14 +1425,6 @@ export function heldAs(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   const ts = w.ts
   if from == NEVER { return o }
   if isBox(ts, from) || isBox(ts, to) { return w.run.restored(w, o, from, to) }
-  if isNumbered(ts, from) != isNumbered(ts, to) {
-    unbuilt(
-      w,
-      w.b.node,
-      "a value in a union that only function types tell apart",
-    )
-    return nothing(w, to).op
-  }
   if same(ts, from, to) || !mayBeNull(ts, to) && !mayBeNull(ts, from) {
     return o
   }
@@ -1477,10 +1502,12 @@ export function oneOf(ts: Types, a: i32, b: i32): i32 {
   if a == b { return a }
   if a == UNKNOWN || b == UNKNOWN { return UNKNOWN }
   if isFunction(ts, a) && isFunction(ts, b) {
-    // Two functions that their types name are a set of both; else both have to be of one written type.
-    const all = membersOf(ts, a).concat(membersOf(ts, b))
-    if all.every((m) => isKnown(ts, m)) { return unionOf(ts, all) }
-    return if same(ts, slotType(ts, a), slotType(ts, b)) { slotType(ts, a) } else { NEVER }
+    // The functions that their types name are a set, with those of one written type beside them.
+    const all = membersOf(ts, a)
+      .concat(membersOf(ts, b))
+      .map((m) => if isKnown(ts, m) { m } else { slotType(ts, m) })
+    const written = all.filter((m) => !isKnown(ts, m))
+    return if written.every((m) => same(ts, m, written[0])) { unionOf(ts, all) } else { NEVER }
   }
   const k = knownAs(ts, a)
   if !varies(ts, k) { return if same(ts, a, b) { a } else { NEVER } }
@@ -1727,7 +1754,7 @@ export function argumentsAt(
       if params[i] != OWN { asked(w, vs[i], types[i]) }
       out[i] = deliverTo(w, v, types[i], nodes[i])
     } else {
-      out[i] = if isNum(unnamed(w.ts, types[i])) { numberAt(w, v, types[i], nodes[i]) } else if v.made != null && !same(w.ts, v.ty, types[i]) { deliverTo(w, v, types[i], nodes[i]) } else { operand(w, v, nodes[i]) }
+      out[i] = if isNum(unnamed(w.ts, types[i])) { numberAt(w, v, types[i], nodes[i]) } else if (v.made != null || isLiteralAt(v, nodes[i])) && !same(w.ts, v.ty, types[i]) { deliverTo(w, v, types[i], nodes[i]) } else { operand(w, v, nodes[i]) }
     }
     i -= 1
   }

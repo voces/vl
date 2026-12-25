@@ -21,11 +21,14 @@ import {
 import { agrees, deliver } from "./deliver"
 import { isRecord, kindOf, ownOf, plainOf, readAt } from "./fits"
 import {
+  armNumber,
+  armType,
   isBox,
   isNew,
   layoutsIn,
   literalBase,
   membersOf,
+  placesIn,
   same,
   shapeOf,
   structure,
@@ -85,6 +88,14 @@ import {
 // ── steps ───────────────────────────────────────────────────────────────────
 
 export function step(w: Walk, ty: i32, what: i32, o: Opnd, t: i32): Opnd {
+  if t <= NEVER {
+    unbuilt(
+      w,
+      w.b.node,
+      "a value in a union that only function types tell apart",
+    )
+    return nothing(w, ty).op
+  }
   return let_(
     w.b,
     ty,
@@ -104,7 +115,7 @@ type Way = { ty: i32, from: i32, to: i32, num: i32, as_: i32 }
 function waysIn(ts: Types, t: i32): Way[] {
   const out: Way[] = []
   for m in membersOf(ts, t) {
-    for l in layoutsIn(ts, m) {
+    for l in placesIn(ts, t, m) {
       const had = out.find((x) => x.from == l)
       if had == null {
         out.push({ ty: m, from: l, to: l, num: -1, as_: -1 })
@@ -128,7 +139,9 @@ function partedBy(ts: Types, from: i32, to: i32): i32 {
   const ms = membersOf(ts, from)
   for a in ms {
     for b in ms {
-      if a == b || isRecord(ts, a) || layoutsIn(ts, a) != layoutsIn(ts, b) {
+      if a == b
+        || isRecord(ts, a)
+        || placesIn(ts, from, a) != placesIn(ts, from, b) {
         continue
       }
       const places = [a, b].map(
@@ -140,8 +153,26 @@ function partedBy(ts: Types, from: i32, to: i32): i32 {
   return NEVER
 }
 
-// The layout at which `to` holds a value that is an `at` in its place.
+// Where `to` holds a value that is an `at` in its place: a layout, or a numbered arm of one.
 function layoutOf(ts: Types, at: i32, to: i32): i32 {
+  if !membersOf(ts, to).some((x) => armNumber(ts, to, x) >= 0) {
+    return plainLayoutOf(ts, at, to)
+  }
+  let out = -1
+  for m in membersOf(ts, at) {
+    const own = ownOf(ts, m)
+    // A function of the program that `to` does not name stands at the type that its place has for it.
+    const ks = if membersOf(ts, to).some((x) => same(ts, x, own)) { [own] } else { readAt(ts, m).concat([own]) }
+    const k = ks.find((x) => armNumber(ts, to, x) >= 0)
+    const l = if k != null { placesIn(ts, to, k)[0] } else { plainLayoutOf(ts, m, to) }
+    const lost = k == null && placesIn(ts, to, own).includes(NEVER)
+    if lost || out >= 0 && out != l { return NEVER }
+    out = l
+  }
+  return out
+}
+
+function plainLayoutOf(ts: Types, at: i32, to: i32): i32 {
   const all = layoutsIn(ts, to)
   const ms = membersOf(ts, at)
   // A list or a map goes to the member that it is known as.
@@ -203,7 +234,7 @@ function waysTo(ts: Types, from: i32, to: i32): Way[] {
     const at = deliver(ts, x.ty, to, false).at
     x.num = numberOf(ts, x.ty)
     x.as_ = if x.num < 0 { -1 } else { numberOf(ts, at) }
-    x.to = layoutOf(ts, at, to)
+    x.to = if x.from == NEVER { NEVER } else { layoutOf(ts, at, to) }
   }
   return out
 }
@@ -271,8 +302,17 @@ export function narrowedTo(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   if to == NEVER || shapeOf(ts, from) == shapeOf(ts, to) { return o }
   if to == NULL { return imm(NULL, 0) }
   if !isBox(ts, from) { return heldAs(w, o, from, to) }
-  if isBox(ts, to) { return let_(w.b, to, { dvV: o, dvOp: "retag" }) }
   const ways = waysIn(ts, to)
+  // A member has one number in every union, but an arm has one of its own in each.
+  for x in ways {
+    x.from = placesIn(ts, from, membersOf(ts, x.ty)[0]).find(
+      (l) => armType(ts, l) == armType(ts, x.to),
+    )
+      ?? NEVER
+  }
+  if isBox(ts, to) && ways.every((x) => x.from == x.to) {
+    return let_(w.b, to, { dvV: o, dvOp: "retag" })
+  }
   if ways.length == 1 {
     return take(
       w,
