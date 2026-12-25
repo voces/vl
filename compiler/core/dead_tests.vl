@@ -1,0 +1,208 @@
+// Findings about tests whose answer the types give already, and about what such a test guards.
+
+import {
+  BinExpr,
+  Ident,
+  IfStmt,
+  IsExpr,
+  MatchExpr,
+  NullLit,
+  NumLit,
+  StrLit,
+  Unary,
+  nodeAt,
+} from "../ast"
+import { FindingQ } from "./asked"
+import { split } from "./joins"
+import { literalBase, shapeOf, showType, writtenMembers } from "./shapes"
+import { NEVER, NULL, Split, Types, UNKNOWN, typeAt as typeNode } from "./table"
+import { placeText } from "./words"
+import { Outcome, Walk, bare, finds } from "./values"
+
+// Whether type `t` has a part that nothing is known of, as where a caller chooses it.
+function isOpen(ts: Types, t: i32): boolean {
+  return t >= 0
+    && (shapeOf(ts, t) == UNKNOWN
+    || typeNode(ts, t).kids.some((k) => isOpen(ts, k)))
+}
+
+// Notes that the test at `node` of the value at `of`, whose type is `ty`, is answered so.
+function answers(w: Walk, node: i32, a: Outcome, of: i32, ty: i32) {
+  w.answered[node] = { a, of, ty }
+}
+
+// Notes that the value at `of`, of type `ty`, always equals literal `lit` where `op` at `node` compares them, if so.
+export function answersEqual(
+  w: Walk,
+  node: i32,
+  op: string,
+  of: i32,
+  ty: i32,
+  lit: i32,
+) {
+  if split(w.ts, ty, lit).no == NEVER {
+    answers(w, node, if op == "!=" { "no" } else { "yes" }, of, ty)
+  }
+}
+
+// What to find in `is` test `n` at `node`, of a value of type `ty` whose place has type `at`. It tests
+// for type `x`, and `s` is what it leaves.
+export function findsTest(
+  w: Walk,
+  n: IsExpr,
+  node: i32,
+  ty: i32,
+  at: i32,
+  x: i32,
+  s: Split,
+) {
+  if isOpen(w.ts, ty) || isOpen(w.ts, x) { return }
+  const a: Outcome = if s.yes == NEVER { "no" } else if s.no == NEVER { "yes" } else { "open" }
+  answers(w, node, a, n.isObj, ty)
+  note(w, node, a == "no", "never is", ty, node, n.isVariant)
+  findsTwin(w, node, n.isVariant, at)
+}
+
+// Notes what is known of a comparison with `null` at `node`, whose other side, at `of`, has type `ty`.
+export function answersNull(w: Walk, node: i32, op: string, of: i32, ty: i32) {
+  if shapeOf(w.ts, ty) != NULL { return }
+  answers(w, node, if op == "==" { "yes" } else { "no" }, of, ty)
+}
+
+function note(
+  w: Walk,
+  node: i32,
+  holds: boolean,
+  q: FindingQ,
+  on: i32,
+  of: i32,
+  name: string,
+) {
+  finds(w, node, holds, { q, on, of, name, narrowed: false, nul: -1 })
+}
+
+// Notes that a test for type `name` at `node` also holds for another record type of `t`, the type of the
+// place that is tested.
+export function findsTwin(w: Walk, node: i32, name: string, t: i32) {
+  const all = writtenMembers(w.ts, t)
+  const own = all.find((m) => showType(w.ts, m) == name)
+  if own == null { return }
+  const shape = shapeOf(w.ts, own)
+  if typeNode(w.ts, shape).form != "record" { return }
+  const twin = all.find((m) => m != own && shapeOf(w.ts, m) == shape)
+  if twin == null { return }
+  note(w, node, true, "cannot tell", twin, node, name)
+}
+
+// Notes whether `op` at `node` compares values of types `l` and `r` that have none in common there.
+// `lit` says that one of them is a literal.
+export function findsApart(
+  w: Walk,
+  node: i32,
+  op: string,
+  holds: boolean,
+  l: i32,
+  r: i32,
+  lit: boolean,
+) {
+  if l == NULL || r == NULL || isOpen(w.ts, l) || isOpen(w.ts, r) { return }
+  const name = showType(w.ts, r)
+    + (if lit { " — not a member of the union" } else { "" })
+  finds(
+    w,
+    node,
+    holds,
+    { q: "never equal", on: l, of: node, name, narrowed: op == "!=", nul: -1 },
+  )
+}
+
+// Notes the arms of `n` that its test rules out.
+export function findsArms(w: Walk, n: IfStmt) {
+  arm(w, n.ifThen, ruledOut(w, n.ifCond, true), false)
+  arm(w, n.ifElse, ruledOut(w, n.ifCond, false), true)
+}
+
+function arm(w: Walk, at: i32, by: i32, isElse: boolean) {
+  if at < 0 { return }
+  const a = if by < 0 { null } else { w.answered[by] }
+  if a == null {
+    note(w, at, false, "never runs", NEVER, at, "")
+    return
+  }
+  const why = if a.a == "no" && nodeAt(by) is IsExpr { "never" } else { "always" }
+  if why == "always" && placeText(a.of) == "" { return }
+  finds(
+    w,
+    at,
+    true,
+    { q: "never runs", on: a.ty, of: a.of, name: why, narrowed: isElse, nul: -1 },
+  )
+}
+
+// The test in condition `at` by which it is never `want`, or -1.
+function ruledOut(w: Walk, at: i32, want: boolean): i32 {
+  const ix = bare(at)
+  const n = nodeAt(ix)
+  if n is Unary && n.unOp == "!" { return ruledOut(w, n.unArg, !want) }
+  if n is BinExpr && n.binOp == (if want { "&&" } else { "||" }) {
+    const l = ruledOut(w, n.binLeft, want)
+    return if l >= 0 { l } else { ruledOut(w, n.binRight, want) }
+  }
+  const a = w.answered[ix]
+  return if a != null && a.a == (if want { "no" } else { "yes" }) { ix } else { -1 }
+}
+
+// Notes whether pattern `p` of an arm takes nothing: `from` is the type of the value where the `match`
+// begins and `x` the one that `p` takes. `can` says that a value of `from` may match,
+// and `takes` that one may that the patterns before it left.
+export function findsPattern(
+  w: Walk,
+  n: MatchExpr,
+  p: i32,
+  from: i32,
+  x: i32,
+  can: boolean,
+  takes: boolean,
+) {
+  if isOpen(w.ts, from) || isOpen(w.ts, x) { return }
+  const label = labelOf(w, p, x)
+  const lone = isAlone(n, p)
+  const q: FindingQ = if label == "`_`" { "covered rest" } else if can { "covered" } else { "never matches" }
+  finds(
+    w,
+    p,
+    !takes,
+    { q, on: from, of: p, name: label, narrowed: lone, nul: -1 },
+  )
+  // Two walks for which it takes nothing for two reasons agree on neither.
+  if q == "covered" || takes {
+    note(w, p, false, "never matches", from, p, label)
+  }
+  if q == "never matches" { note(w, p, false, "covered", from, p, label) }
+}
+
+// Whether pattern `p` is all of its arm.
+function isAlone(n: MatchExpr, p: i32): boolean {
+  for at, k in n.matchArmStart {
+    if n.matchArmCount[k] == 1 && n.matchPats[at] == p { return true }
+  }
+  return false
+}
+
+// Pattern `p`, which takes the values of type `x`, as a message names it.
+function labelOf(w: Walk, p: i32, x: i32): string {
+  const n = nodeAt(p)
+  if n is StrLit { return n.strText }
+  if n is NumLit { return "`" + n.numText + "`" }
+  if n is Unary {
+    const k = nodeAt(n.unArg)
+    return if k is NumLit { "`-" + k.numText + "`" } else { "`-`" }
+  }
+  if n is Ident { return "`" + n.identName + "`" }
+  if n is NullLit { return "`null`" }
+  if !(n is IsExpr) { return "this pattern" }
+  const own = "`" + n.isVariant + "`"
+  // The name of a constant is told with its value.
+  const value = showType(w.ts, x)
+  return if value != n.isVariant && literalBase(w.ts, x) != x { own + " (" + value + ")" } else { own }
+}
