@@ -5,7 +5,8 @@ import { fieldOf } from "./joins"
 import { membersOf } from "./shapes"
 import { givesAt, standsAt, stood } from "./stands"
 import { reservedSpellingRefusal } from "../check_intrinsics"
-import { Fault, Spot, faultAt } from "./asked"
+import { agreed } from "./findings"
+import { AskedFit, Fault, Said, Spot, faultAt } from "./asked"
 import { newKeptCode } from "./kept"
 import {
   FuncDecl,
@@ -18,6 +19,8 @@ import {
   UnionDecl,
   declBoundOf,
   declGpParamsOf,
+  declHasExportKw,
+  declNameTokOf,
   fnTpBoundOf,
   i32ToStr,
   nodeAt,
@@ -43,18 +46,30 @@ import {
 } from "./record"
 import { callsBack, leftBelow, orderStart } from "./order"
 import { newSolve, settle, unsettled } from "./solve"
-import { NEVER, Problem, Types, UNKNOWN } from "./table"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  Problem,
+  STR,
+  Types,
+  UNKNOWN,
+} from "./table"
 import { armType, choose, expr } from "./exprs"
 import { callValue } from "./calls"
 import { statement, walkInstance } from "./stmts"
 import { Export, exportsOf } from "./exports"
 import { declareHosts } from "./hosts"
-import { hasHole, signatureAt } from "./generics"
+import { signatureAt } from "./generics"
 import { placeFaults, reachedFrom, walkedAt } from "./place"
 import { faceOf, reuse, reuseModule } from "./reuse"
 import { checkShared } from "./overloads"
 import { answerOf, cellBinding, constantCell, takes } from "./tops"
-import { typeOfDecl } from "./annotations"
+import { listOf } from "./types"
+import { fieldTree, typeOfDecl } from "./annotations"
 import { Run, funcAt, newWalk } from "./values"
 
 // The instances that are the modules' top levels, in the order they run, every fault, and what the
@@ -64,10 +79,13 @@ import { Run, funcAt, newWalk } from "./values"
 export type Walked = {
   starts: Instance[],
   faults: Fault[],
+  findings: Said[],
   exports: Export[],
   hosts: Host[],
   asked: Instance[],
   alone: Instance[],
+  // The functions that reached code calls.
+  called: {[i32]: boolean},
 }
 
 // A build that may take what stands of `before`, whose table of types it then shares.
@@ -170,6 +188,13 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
       alone.push(i)
     }
   }
+  if modules.length > 0 { checkExports(run, modules) }
+  const called: {[i32]: boolean} = Map()
+  noteCalled(
+    run,
+    called,
+    modules.map((m) => m.start ?? startOf(m)).concat(asked),
+  )
   const inOrder: Instance[] = []
   for m in modules {
     const i = starts[m.key]
@@ -191,13 +216,16 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
       if early != null { i.home.faults.push(early) }
     }
   }
+  const from = inOrder.concat(asked).concat(alone)
   return {
     starts: inOrder,
-    faults: placeFaults(run, modules, inOrder.concat(asked).concat(alone)),
+    faults: placeFaults(run, modules, from),
+    findings: agreed(run, from),
     exports,
     hosts: run.hosts.values(),
     asked,
     alone,
+    called,
   }
 }
 
@@ -302,12 +330,6 @@ function checkDeclared(run: Run, m: Module, start: Instance) {
       m.faults.push(faultAt(node, { q: "hidden", on: self, name: f.fnName }))
     }
     for d, p in sig.defaults {
-      if d >= 0 && f != null && hasHole(run.ts, sig, sig.params[p]) {
-        m.faults.push(
-          faultAt(f.fnParams[p], { q: "default open", name: f.fnName }),
-        )
-        continue
-      }
       const c = if d < 0 { null } else { constantCell(w, m, d) }
       const cell = if c == null { null } else { c.cell }
       if c == null || cell == null { continue }
@@ -374,10 +396,19 @@ function declared(run: Run, s: Source): Module {
       { names: m.names, vars: Map(), problems, reading: m.reading },
     )
     for w in problems {
-      m.faults.push(faultAt(d.declAt, { q: "annotation", name: w.text }))
+      m.faults.push(
+        faultAt(fieldAt(d.declAt, w.at), { q: "annotation", name: w.text }),
+      )
     }
   }
   return m
+}
+
+// The field of declaration `at` whose type is written at `tree`, or the declaration.
+function fieldAt(at: i32, tree: i32): i32 {
+  const n = nodeAt(at)
+  const fields = if n is TypeDecl { n.tdFields } else { [] }
+  return fields.find((f) => fieldTree(f) == tree) ?? at
 }
 
 // Refuses a name that `s` passes on, or takes some private functions of, from a module that declares
@@ -513,7 +544,7 @@ function walkRest(run: Run, m: Module): Instance[] {
     const whole = isWhole(sig)
     if !whole && (!loose || hasBound(node)) { return }
     const i = at(NEVER)
-    if whole { out.push(i) }
+    if whole && !m.dep { out.push(i) }
     walkAsked(run)
   })
   return out
@@ -555,6 +586,159 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
     noteCalled(run, called, [i])
   })
   return out
+}
+
+// Refuses a function that the last of `modules` exports and nothing calls where its body leaves the type of a
+// parameter open: the host calls it, so nothing else can say what it is given.
+function checkExports(run: Run, modules: Module[]) {
+  const called: {[i32]: boolean} = Map()
+  const starts = modules.map((m) => m.start ?? startOf(m))
+  for i in starts.concat(run.all.list) {
+    for c in i.code.calls {
+      const at = run.all.byKey[c.key]
+      const to = if at == null { i.decl } else { run.all.list[at].decl }
+      if to != i.decl { called[to] = true }
+    }
+  }
+  const count = run.all.list.length
+  const entry = modules[modules.length - 1]
+  for name, at in entry.tops {
+    if declHasExportKw(at) { checkExport(run, entry, name, name, called) }
+  }
+  for shown, x in entry.exports {
+    const home = run.modules[x.key]
+    if home != null && home.key != entry.key {
+      checkExport(run, home, x.name, shown, called)
+    }
+  }
+  forget(run.all, count)
+}
+
+// The same for function `name` of `home`, exported as `shown`.
+function checkExport(
+  run: Run,
+  home: Module,
+  name: string,
+  shown: string,
+  called: {[i32]: boolean},
+) {
+  const at = home.tops[name] ?? -1
+  const f = if at < 0 { null } else { nodeAt(at) }
+  const sig = answerOf(newWalk(run, startOf(home)), home, name).sig
+  if !(f is FuncDecl) || sig == null || called.has(at) { return }
+  if f.fnTyParams.length > 0 {
+    tellExport(
+      home,
+      {
+        asked: { q: "generic export", name: shown, param: f.fnTyParams[0], fits: [] },
+        at: { node: at, tok: declNameTokOf(at) },
+        by: null,
+      },
+    )
+    return
+  }
+  for t, p in sig.params {
+    if t >= 0 { continue }
+    const uses = usesOf(run, home, name, at, sig, p)
+    const right = uses.right
+    // Two types that both fit are too many, whatever a type that is not built would do.
+    if uses.unbuilt && right.length < 2
+      || uses.wanted >= 0
+      || right.some((g) => right.every((o) => widens(o, g))) {
+      continue
+    }
+    tellExport(
+      home,
+      faultAt(
+        f.fnParams[p],
+        {
+          q: if uses.apart { "export apart" } else { "export" },
+          name: shown,
+          param: sig.names[p],
+          fits: if uses.apart { uses.wants } else if right.length >= GUESSES.length + (if uses.unbuilt { 0 } else { 1 }) { [] } else { right },
+        },
+      ),
+    )
+  }
+}
+
+// Reports `f`, which says more than exports.vl does of the same parameter or function.
+function tellExport(home: Module, f: Fault) {
+  home.faults = home.faults.filter(
+    (g) => g.asked.q != "host" || g.at.node != f.at.node,
+  )
+  home.faults.push(f)
+}
+
+// What the body of a function takes as a parameter: the guesses that are `right`, or, where none is,
+// the types that its uses want. `wanted` is the only one of those, or -1, and `apart` says that they
+// are several. `unbuilt` says that the core does not compile the body yet.
+type Uses = {
+  right: i32[],
+  wants: i32[],
+  wanted: i32,
+  apart: boolean,
+  unbuilt: boolean,
+}
+
+// How the body of function `name` of `home` uses its parameter `p`.
+function usesOf(
+  run: Run,
+  home: Module,
+  name: string,
+  node: i32,
+  sig: Signature,
+  p: i32,
+): Uses {
+  const right: i32[] = []
+  const wants: i32[] = []
+  let other = false
+  let unbuilt = false
+  const list = listOf(run.ts, I32, false)
+  for g in GUESSES.concat([list]) {
+    // The others stay open, so that only this one is asked about.
+    const given = sig.params.map((t) => if t < 0 { UNKNOWN } else { t })
+    given[p] = g
+    const i = instanceOf(
+      run.ts,
+      run.all,
+      home,
+      name,
+      node,
+      given,
+      [],
+      sig.result,
+      -1,
+      false,
+    )
+    walkAsked(run)
+    const wrong: Fault[] = []
+    for c in reachedFrom(run, [i]) { wrong.push(...c.faults) }
+    if wrong.length == 0 { right.push(g) }
+    for f in wrong {
+      const a = f.asked
+      if a.q == "unbuilt" { unbuilt = true }
+      if !(a is AskedFit) || a.q != "expected" { other = true }
+      else if !wants.includes(a.to) { wants.push(a.to) }
+    }
+  }
+  // A list of one type is as good as a list of any other, unless a use wants that one.
+  const anyList = right.length == 1 && right[0] == list
+  const only = if anyList && wants.includes(list) || right.length == 0 && wants.length == 1 { wants[0] } else { -1 }
+  return {
+    right: if anyList { [] } else { right },
+    wants,
+    wanted: only,
+    apart: right.length == 0 && wants.length > 1 && !other,
+    unbuilt: unbuilt && !anyList,
+  }
+}
+
+// Whether every number of type `from` is one of type `to`.
+function widens(from: i32, to: i32): boolean {
+  return from == to
+    || to == F64 && (from == I32 || from == F32)
+    || to == I64 && from == I32
 }
 
 // Whether the types that `sig` writes are all that a walk of its function needs.
@@ -613,6 +797,9 @@ function eachFunction(
   }
 }
 
+// Every operator and every number type refuses one of these, beside a list.
+const GUESSES = [I32, I64, F32, F64, BOOL, STR]
+
 // Walks every instance that is not walked yet, and those that they ask for.
 function walkAsked(run: Run) {
   let i = run.all.walked
@@ -658,7 +845,7 @@ function declareTop(run: Run, m: Module, node: i32) {
     || had != null && n is FuncDecl && !(nodeAt(had) is FuncDecl)
   if apart
     || m.imports.has(name)
-    || m.hosts.has(name)
+    || m.hosts.has(name) && !m.hostVars.has(node)
     || m.shared.has(name) && !(n is FuncDecl) {
     m.faults.push(faultAt(node, { q: "redeclared", name }))
     m.twice[name] = true

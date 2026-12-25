@@ -130,7 +130,9 @@ import {
 } from "./values"
 import { answerOf, cellBinding, isAbove, topConst } from "./tops"
 import {
+  givenBy,
   isKeyed,
+  kept,
   listField,
   listNode,
   placeOf,
@@ -141,6 +143,7 @@ import { mapField, putEntry, readEntry } from "./maps"
 import { overlap } from "./equals"
 import { tested } from "./nonempty"
 import {
+  findsNull,
   forget,
   heldNow,
   isNull,
@@ -347,19 +350,19 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
   const b = bindingOf(w, t.identName) ?? topBinding(w, t.identName, node)
   if b == null { return noValue() }
   if b.ahead {
-    fault(w, at, { q: "unassigned", name: t.identName })
+    fault(w, at, { q: "early write", name: t.identName })
     return noValue()
   }
   names(w, at, b)
-  const v = expr(w, n.binRight, b.ty)
+  const own = expr(w, n.binRight, b.ty)
   if b.fixed {
     fault(w, node, { q: "const", name: t.identName })
     return noValue()
   }
-  if b.ty == NEVER || v.ty == NEVER { return noValue() }
+  if b.ty == NEVER || own.ty == NEVER { return noValue() }
+  const v = kept(w, own, b.ty, used)
   const stored = store(w, b, v, n.binRight, used)
-  // A constant stays one, for the place that takes the assignment's value.
-  return if v.tree != null && !isRun(v.tree) { constant(v.tree) } else { stored }
+  return givenBy(v, stored)
 }
 
 // The top-level variable `name` that assignment `node` stores in, or null after a fault.
@@ -375,7 +378,7 @@ function topBinding(w: Walk, name: string, node: i32): Binding | null {
       fault(w, node, { q: "const", name })
     }
     "variable" => {
-      fault(w, at, { q: "unassigned", name })
+      fault(w, at, { q: "early write", name })
     }
     _ => {
       unbuilt(w, at, "a write to a function")
@@ -419,7 +422,7 @@ function unary(w: Walk, n: Unary, node: i32): Value {
     const c = condition(w, n.unArg, "!")
     return plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [c] }))
   }
-  if n.unOp == "p!" { return asserted(w, n.unArg) }
+  if n.unOp == "p!" { return asserted(w, n.unArg, node) }
   const v = expr(w, n.unArg, -1)
   if isGone(v.ty) { return v }
   if !isNew(w.ts, v.ty) { return ofOne(w, n, v, node) }
@@ -496,6 +499,12 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const r = expr(w, n.binRight, -1)
   if isGone(left.ty) || isGone(r.ty) {
     const v = goneBy([left.ty, r.ty])
+    // No arithmetic takes a boolean, whatever its other operand is.
+    if v.ty != NEVER
+      && ["-", "*", "/", "%"].includes(op)
+      && [left, r].some((x) => isBool(w, x.ty)) {
+      return wrongOperands(w, op, left, r, node)
+    }
     // What a comparison gives doesn't rest on what it compares.
     return if v.ty == NEVER || !isComparison(op) { v } else { plain(BOOL, ovOf(joinVar(w.b, BOOL))) }
   }
@@ -622,11 +631,12 @@ function shortcut(w: Walk, n: BinExpr): Value {
 }
 
 // `at!`: what `at` gives, which is not null, or the program stops (E8.8).
-function asserted(w: Walk, at: i32): Value {
+function asserted(w: Walk, at: i32, node: i32): Value {
   w.asks = bare(at)
   const v = expr(w, at, -1)
   const m = v.maybe
   if m != null {
+    findsNull(w, node, false, "dead-non-null-assertion", v.ty, at, "!")
     const has = lasting(w, m.has)
     const outer = openBody(w.b)
     stmt(w.b, { tpWhy: 0 })
@@ -636,6 +646,9 @@ function asserted(w: Walk, at: i32): Value {
   if shapeOf(w.ts, v.ty) == NULL {
     fault(w, at, { q: "always null" })
     return noValue()
+  }
+  if !isGone(v.ty) {
+    findsNull(w, node, isSome(w, v), "dead-non-null-assertion", v.ty, at, "!")
   }
   if !mayBeNull(w.ts, v.ty) { return v }
   // The stop is written out, so that a build with `-O` stops the same way.
@@ -673,6 +686,18 @@ function optional(w: Walk, node: i32): Value {
   w.asks = bare(of)
   const v = expr(w, of, -1)
   const m = v.maybe
+  if m != null || !isGone(v.ty) {
+    const n = nodeAt(head)
+    findsNull(
+      w,
+      head,
+      m == null && shapeOf(w.ts, v.ty) == NULL,
+      "dead-optional-chain",
+      v.ty,
+      of,
+      if n is OptMember { n.omProp } else { "" },
+    )
+  }
   if m == null && shapeOf(w.ts, v.ty) == NULL { return v }
   if m == null && !mayBeNull(w.ts, v.ty) { return read(v) }
   const held = if m == null { lasting(w, operand(w, v, of)) } else { v.op }
@@ -782,7 +807,15 @@ function shift(
     const c = constAt(r.tree, from)
     if badConstant(w, c.amiss, rAt, from, c.text) { return noValue() }
     if c.bits < 0 || c.bits >= (if t == I32 { 32 } else { 64 }) {
-      fault(w, rAt, { q: "count", on: t, name: intText(c.bits) })
+      fault(
+        w,
+        rAt,
+        {
+          q: if c.bits < 0 { "narrow count" } else { "count" },
+          on: t,
+          name: intText(c.bits),
+        },
+      )
       return noValue()
     }
     const a = numberAt(w, l, t, lAt)
@@ -877,7 +910,7 @@ function partsEqual(
     return noValue()
   }
   if o.how == "numbers" {
-    fault(w, node, { q: "equality", left: o.a, right: o.b, op })
+    fault(w, node, { q: "part equality", left: o.a, right: o.b, op })
     return noValue()
   }
   if o.how == "none" {
@@ -919,6 +952,21 @@ function equality(
   const b = shapeOf(w.ts, r.ty)
   const nullable = withNull(w, l, r)
   if nullable != NEVER {
+    const other = if l.ty == NULL { r } else { l }
+    if l.ty == NULL || r.ty == NULL {
+      const at = if l.ty == NULL { n.binRight } else { n.binLeft }
+      const nul = if l.ty == NULL { n.binLeft } else { n.binRight }
+      findsNull(
+        w,
+        node,
+        isSome(w, other),
+        "dead-null-test",
+        ownType(other.tree, other.ty),
+        at,
+        op,
+        nul,
+      )
+    }
     const some_ = shapeOf(w.ts, split(w.ts, nullable, NULL).no)
     if !isNum(some_) && some_ != BOOL && some_ != STR {
       return unbuilt(w, node, "an equality of values that may be null")
@@ -1073,11 +1121,29 @@ function addWays(node: i32, ways: i32[]) {
 function otherwise(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const ways = [n.binRight]
   addWays(n.binLeft, ways)
-  return firstOf(w, ways, node, want)
+  return firstOf(w, ways, node, want, true)
 }
 
-// The first of `ways` that finds something, the last in the list tried first.
-function firstOf(w: Walk, ways: i32[], node: i32, want: i32): Value {
+// The `??` in chain `node` that asks for the first of the last `left` ways.
+function coalesceOf(node: i32, left: i32): i32 {
+  const n = nodeAt(node)
+  return if n is Paren { coalesceOf(n.parInner, left) } else if left > 2 && n is BinExpr { coalesceOf(n.binLeft, left - 1) } else { node }
+}
+
+// Whether a value of `v`'s type is never null.
+function isSome(w: Walk, v: Value): boolean {
+  return split(w.ts, v.ty, NULL).yes == NEVER
+}
+
+// The first of `ways` that finds something, the last in the list tried first. `whole` says that no
+// way of the chain comes before them.
+function firstOf(
+  w: Walk,
+  ways: i32[],
+  node: i32,
+  want: i32,
+  whole: boolean,
+): Value {
   const at = ways[ways.length - 1]
   if ways.length == 1 { return expr(w, at, want) }
   w.asks = bare(at)
@@ -1087,11 +1153,24 @@ function firstOf(w: Walk, ways: i32[], node: i32, want: i32): Value {
     if l.ty == UNKNOWN { eachWay(w, ways, want) }
     return l
   }
-  if m == null && shapeOf(w.ts, l.ty) == NULL {
+  const of = coalesceOf(node, ways.length)
+  const none = m == null && shapeOf(w.ts, l.ty) == NULL
+  // Beside a way before it, a null says nothing of what is left of its `??`.
+  findsNull(w, of, none && whole, "dead-coalesce-left", l.ty, at, "??")
+  findsNull(
+    w,
+    of,
+    m == null && isSome(w, l),
+    "dead-coalesce-default",
+    l.ty,
+    at,
+    "??",
+  )
+  if none {
     // Null alone is never the answer.
     const o = operand(w, l, at)
     if isTemp(w, o) { stmt(w.b, { dpV: o }) }
-    return firstOf(w, ways.slice(0, ways.length - 1), node, want)
+    return firstOf(w, ways.slice(0, ways.length - 1), node, want, false)
   }
   if m == null && !mayBeNull(w.ts, l.ty) { return l }
   const held = if m == null { lasting(w, operand(w, l, at)) } else { l.op }
@@ -1106,7 +1185,7 @@ function firstOf(w: Walk, ways: i32[], node: i32, want: i32): Value {
   const b = armWith(
     w,
     ways[0],
-    () => firstOf(w, ways.slice(0, ways.length - 1), node, to),
+    () => firstOf(w, ways.slice(0, ways.length - 1), node, to, false),
   )
   if v.open >= 0 && !isGone(b.value.ty) {
     meets(w, v.open, b.value.ty, "view", node)
@@ -1197,6 +1276,17 @@ function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
   sawTest(w, bare(at))
   const v = expr(w, at, -1)
   const m = v.maybe
+  if !isGone(v.ty) || m != null {
+    findsNull(
+      w,
+      node,
+      m == null && isSome(w, v),
+      "dead-null-test",
+      v.ty,
+      at,
+      op,
+    )
+  }
   if m == null {
     return if isGone(v.ty) { v } else { nullTest(w, op, v, node) }
   }
