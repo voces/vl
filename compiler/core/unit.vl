@@ -98,6 +98,7 @@ import {
   unitsPlan,
 } from "../ir_unit_store"
 import {
+  RBox,
   RLayouts,
   RList,
   RMap,
@@ -142,10 +143,32 @@ import { indexOf, mapIndexed, some } from "std:array"
 import { atRep, newSteps, placeSteps } from "./retag"
 import { PartOp, Way, partFunction } from "./parts"
 import { ownOf } from "./fits"
+import {
+  BoxHeaps,
+  Boxing,
+  STRUCT,
+  addBoxes,
+  boxHeaps,
+  boxNames,
+  crossed,
+  lookFunction,
+  typeOf,
+  widening,
+} from "./boxes"
+import {
+  Ask,
+  Look,
+  askKey,
+  asksIn,
+  isPlainLook,
+  lookOf,
+  lookText,
+} from "./looks"
+import { BOX_LOOK } from "./code"
 import { addReads } from "./map_steps"
 import { CodeEntry, noteStretches, stretchesOf } from "./places"
 import { heldAt, listOf, slotType } from "./types"
-import { ALIKE, Callee, Code, Global, NO_END, TRAP_END } from "./code"
+import { ALIKE, Callee, Code, Global, TRAP_END } from "./code"
 import { constAt } from "./consts"
 import { INTO_TEXT } from "./std_calls"
 import { helpNumFailFn } from "../gen_state"
@@ -153,7 +176,7 @@ import { TRAP_FLUSH } from "../trap_flush"
 import { smallRange } from "./lists"
 import { Host, Instance } from "./record"
 import { equalKey } from "./equals"
-import { Run, isNum, numKind } from "./values"
+import { Run, isNum } from "./values"
 import {
   functionObject,
   rootOf,
@@ -262,8 +285,19 @@ type Build = {
   deletes: boolean,
   // The functions that read or write a part of one of those, in the order they are met.
   parts: {[string]: Part},
-  // Where each layout has the part, for the part function being written.
+  // The heap types of boxes, once there is one, and the number of each member by its layout.
+  // Whether the function being written names a box's heap type.
+  boxed: boolean,
+  boxes: BoxHeaps | null,
+  tags: {[i32]: i32},
+  members: {[i32]: string},
+  // The tests that code asks of values, by their keys, and what each one asks.
+  asks: {[string]: Ask},
+  looks: {[string]: Look},
+  // What the code of the function being written holds of the program's storage beside reps.
   places: string,
+  // How each test that it makes is answered, which is the whole program's to say.
+  asked: string,
 }
 
 // A map's rep, and those of the lists of its keys and of its values, -1 for a set's.
@@ -501,6 +535,9 @@ export function buildProgram(
   const memory = memFactsOf(io)
   const parts = partsOf(ts, layouts, all)
   for key, _p in parts { numbers[key] = numbers.length }
+  const looks: {[string]: Look} = Map()
+  const asks = asksOf(ts, layouts, all, looks)
+  for key, _a in asks { numbers[key] = numbers.length }
   const throughs = throughsOf(ts, all)
   for t in throughs { numbers[t.key] = numbers.length }
   // The functions that a call may branch to, by name, each numbered by its place.
@@ -524,6 +561,7 @@ export function buildProgram(
   const names = imports.map((f) => f.key)
   for f in all { names.push(f.key) }
   for key, _p in parts { names.push(key) }
+  for key, _a in asks { names.push(key) }
   for t in throughs { names.push(t.key) }
   const helpers = helpersOf(ts, imports, w.exports)
   for h in helpers {
@@ -572,7 +610,14 @@ export function buildProgram(
     keyLists: Map(),
     deletes,
     parts,
+    boxed: false,
+    boxes: null,
+    tags: Map(),
+    members: Map(),
+    asks,
+    looks,
     places: "",
+    asked: "",
   }
   // `-O` neither takes code from the build before nor keeps any.
   const k = if optimized { newKeptCode() } else { run.kept }
@@ -584,8 +629,12 @@ export function buildProgram(
   const add = (key: string, own: Code | null, make: () => IrFn): string => {
     p.uses = Map()
     p.kin = Map()
+    p.boxed = false
+    p.places = ""
+    p.asked = ""
     const ir = make()
-    const digest = if own == null { key + p.places } else { bodyDigest(ts, k, key, own) }
+    const digest = (if own == null { key + p.places } else { bodyDigest(ts, k, key, own) })
+      + p.asked
     const needs = needsOf(
       p,
       ir,
@@ -605,6 +654,17 @@ export function buildProgram(
   }
   for key, x in parts {
     const why = add(key, null, () => partOf(p, key, x))
+    if why != "" {
+      return { why, bytes: [], entries: [], units: [], side: null }
+    }
+  }
+  for key, a in asks {
+    const why = add(key, null, () => {
+      const l = lookAt(p, a)
+      const f = lookFunction(boxing(p), key, a.t, l)
+      for v in f.irVars { p.kin[v.vRep] = true }
+      return f
+    })
     if why != "" {
       return { why, bytes: [], entries: [], units: [], side: null }
     }
@@ -645,6 +705,10 @@ export function buildProgram(
     if u != null { units.push(u) }
   }
   for key, _x in parts {
+    const u = made[key]
+    if u != null { units.push(u) }
+  }
+  for key, _a in asks {
     const u = made[key]
     if u != null { units.push(u) }
   }
@@ -690,9 +754,11 @@ function factsOf(m: MemFacts): {[string]: i64} {
   return out
 }
 
-// Whether the code of `f` prints a text, which is no call before it is lowered.
+// Whether the code of `f` prints a text, itself or by the function that reports a failed cast, which is no call before it is lowered.
 function prints(f: Instance): boolean {
-  return f.code.stmts.some((n) => n is SEffect && n.efRhs is RPrint)
+  return f.code.stmts.some(
+    (n) => n is SRawOp || n is SEffect && n.efRhs is RPrint,
+  )
 }
 
 // Whether `n` deletes from a map, or empties one: a walk under way has to find its place again.
@@ -765,6 +831,7 @@ function made(p: Build, r: i32, n: RepNode): i32 {
   if n is RRecord { return mintedRecord(p, r, n) }
   if n is RLayouts { return mintedLayouts(p, r, n) }
   if n is RMap { return mintedMap(p, r) }
+  if n is RBox { return mintedBox(p, r, n) }
   if n is RNullable { return mintedNullable(p, r, n) }
   if n is RPrim && n.rpK == "null" {
     // Null alone is a number that nothing reads.
@@ -916,6 +983,98 @@ function given(p: Build, r: i32): u8[] {
   return out
 }
 
+// A box is on one heap type whatever it holds, whose members' reps tell it from the box of another union.
+function mintedBox(p: Build, r: i32, n: RBox): i32 {
+  const heaps = boxesOf(p)
+  const own = opened(p, r, heaps.any, -1)
+  p.heaps[own] = unitTypeName(heaps.any)
+  return filled(p, r, own, { rbArms: n.rbArms.map((a) => minted(p, a)) })
+}
+
+function boxesOf(p: Build): BoxHeaps {
+  const h = p.boxes ?? boxHeaps()
+  p.boxes = h
+  p.boxed = true
+  return h
+}
+
+// The number of the member written at layout `at`, by its content.
+function tagOf(p: Build, at: i32): i32 {
+  const had = p.tags[at]
+  if had != null { return had }
+  const key = typeKey(p.ts, at)
+  let h = 0
+  for b in key { h = (h * 31 + b) & 0x7fffffff }
+  if (p.members[h] ?? key) != key { p.missing = "two types with one number" }
+  p.members[h] = key
+  p.tags[at] = h
+  return h
+}
+
+// What `boxes.vl` reads of the program.
+function boxing(p: Build): Boxing {
+  return {
+    ts: p.ts,
+    ls: p.layouts,
+    heaps: () => boxesOf(p),
+    rep: (r) => {
+      const own = minted(p, r)
+      p.kin[own] = true
+      return own
+    },
+    repOf: (t) => repOf(p, t),
+    storage: (t) => storageOf(p.ts, p.layouts, t),
+    tag: (at) => tagOf(p, at),
+    look: (a) => lookAt(p, a),
+    ask: (f, a, o) => {
+      const key = askKey(p.ts, a)
+      const k = numberOf(p, key)
+      irSigNote(f, k, [repOf(p, a.t)], repOf(p, BOOL))
+      return callOf(k, [o])
+    },
+    slid: (o, a, z) => slid(p, o, a, z),
+    missing: (what) => { p.missing = what },
+  }
+}
+
+// What the test `a` asks, which the code being written then depends on.
+function lookAt(p: Build, a: Ask): Look {
+  const key = askKey(p.ts, a)
+  const l = p.looks[key] ?? lookOf(p.ts, p.layouts, a)
+  p.asked = p.asked + ";" + key + ":" + lookText(p.ts, l)
+  return l
+}
+
+// The tests that the code of `all` asks of values, and those that they ask of parts, where a look at the
+// value alone does not answer. `looks` takes what each test asks.
+function asksOf(
+  ts: Types,
+  ls: Layouts,
+  all: Instance[],
+  looks: {[string]: Look},
+): {[string]: Ask} {
+  const out: {[string]: Ask} = Map()
+  const todo: Ask[] = []
+  for f in all {
+    for n in f.code.stmts {
+      const r = if n is SLet { n.lRhs } else { null }
+      if r is RRawOp && r.rwOp == "call" && r.rwHeap == BOX_LOOK {
+        todo.push({ t: typeOf(f.code, r.rwArgs[0]), x: r.rwImm })
+      }
+    }
+  }
+  while todo.length > 0 {
+    const a = todo.pop()
+    const key = askKey(ts, a)
+    if looks.has(key) { continue }
+    const l = lookOf(ts, ls, a)
+    looks[key] = l
+    if isPlainLook(l) { continue }
+    out[key] = a
+    for q in asksIn(l) { todo.push(q) }
+  }
+  return out
+}
 // What tells the object a number is in from a record of one field.
 const BOX_KEY = -7
 
@@ -975,13 +1134,17 @@ function restored(p: Build, c: Code, o: Opnd, to: i32): Rhs {
   }
   const a = repOf(p, from)
   const b = repOf(p, to)
-  const x = opndOf(p, o)
+  if a != b && shapeOf(p.ts, from) == NULL {
+    return { rwOp: "ref.null", rwHeap: repStoreHeap(b), rwArgs: [], rwImm: 0 }
+  }
+  return slid(p, opndOf(p, o), a, b)
+}
+
+// `x`, of rep `a`, at rep `b`, which is that of the same type with or without null.
+function slid(p: Build, x: Opnd, a: i32, b: i32): Rhs {
   const box = p.nullable[b] ?? -1
   const boxed = p.nullable[a] ?? -1
   if a == b { return { dvV: x, dvOp: "retag" } }
-  if shapeOf(p.ts, from) == NULL {
-    return { rwOp: "ref.null", rwHeap: repStoreHeap(b), rwArgs: [], rwImm: 0 }
-  }
   if box >= 0 {
     return { rwOp: "struct.new", rwHeap: box, rwArgs: [x], rwImm: 0 }
   }
@@ -998,9 +1161,6 @@ function restored(p: Build, c: Code, o: Opnd, to: i32): Rhs {
   }
   return { dvV: x, dvOp: "retag" }
 }
-
-// WebAssembly's type of every struct.
-const STRUCT = -21
 
 function mintedLayouts(p: Build, r: i32, n: RLayouts): i32 {
   const own = opened(p, r, STRUCT, -1)
@@ -1141,8 +1301,10 @@ function partSig(x: Part): { params: i32[], result: i32 } {
 function partOf(p: Build, key: string, x: Part): IrFn {
   const r = repAt(p.layouts, storageOf(p.ts, p.layouts, x.rec))
   const part = repOf(p, x.field)
-  const to = repAt(p.layouts, storageOf(p.ts, p.layouts, x.field))
-  p.places = ""
+  const stored = storageOf(p.ts, p.layouts, x.field)
+  const to = repAt(p.layouts, stored)
+  const crosses = (n: RepNode) => n is RBox || n is RNullable
+  const boxes = boxing(p)
   const ways: Way[] = []
   if r is RLayouts {
     for l in r.rlOf {
@@ -1155,43 +1317,35 @@ function partOf(p: Build, key: string, x: Part): IrFn {
         continue
       }
       const rep = minted(p, l)
-      const stored = minted(p, has)
+      const its = minted(p, has)
       p.kin[rep] = true
-      p.kin[stored] = true
+      p.kin[its] = true
       p.places = p.places + " " + intText(at)
       ways.push(
         {
           rep,
           heap: repStoreHeap(rep),
           at,
-          part: stored,
-          partHeap: if repAt(p.layouts, has) is RPrim { -1 } else { repStoreHeap(stored) },
+          part: its,
+          partHeap: if repAt(p.layouts, has) is RPrim { -1 } else { repStoreHeap(its) },
           widen: widening(repAt(p.layouts, has), to),
+          boxed: if has != stored && (crosses(to) || crosses(repAt(p.layouts, has))) { has } else { -1 },
         },
       )
     }
   }
-  return partFunction(
+  const f = partFunction(
     key,
     x.partOp,
     repOf(p, x.rec),
     part,
     ways,
     { none: repOf(p, VOID), int: repOf(p, I32), bool: repOf(p, BOOL) },
+    stored,
+    (m, o, from, to_) => crossed(boxes, m, o, from, to_),
   )
-}
-
-// The kinds of number that a part stored as `from` is and one read as `to` has to be, where they differ.
-// It asks the storage and no type, since that is what the key of the function's code holds.
-function widening(from: RepNode, to: RepNode): i32[] {
-  const a = numberIn(from)
-  const b = numberIn(to)
-  return if a < 0 || b < 0 || a == b { [] } else { [numKind(a), numKind(b)] }
-}
-
-function numberIn(n: RepNode): i32 {
-  const at = if n is RPrim { ["i32", "i64", "f32", "f64"].indexOf(n.rpK) } else { -1 }
-  return if at < 0 { -1 } else { [I32, I64, F32, F64][at] }
+  for v in f.irVars { p.kin[v.vRep] = true }
+  return f
 }
 
 // How WebAssembly spells the type of a value of rep `n`, a number or a string.
@@ -1233,7 +1387,7 @@ function needsOf(
     unGlobals: globals
       .filter((g) => !isFact(g.key))
       .map((g) => ({ usType: g.key, usRep: repOf(p, g.ty) })),
-    unTypes: [],
+    unTypes: if p.boxed { boxNames() } else { [] },
     unCallees: ir.irSigFn.mapIndexed(
       (at, k) => ({
         ulName: p.names[at],
@@ -1298,7 +1452,14 @@ function irOf(p: Build, i: Instance): IrFn {
     )
   }
   f.irBody = if p.known.length == 0 { copied(c.body) } else { chosenIn(p, f, c.body) }
-  if p.several.length > 0 { addSteps(p, f) }
+  if p.boxes != null || p.looks.length > 0 {
+    const s = newSteps(f)
+    const vars = f.irVars.length
+    addBoxes(boxing(p), s, c)
+    for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
+    placeSteps(s)
+  }
+  if p.several.length > 0 || p.boxes != null { addSteps(p, f) }
   if usesMap(p) {
     const s = newSteps(f)
     const reps = {
@@ -1440,7 +1601,11 @@ function addSteps(p: Build, f: IrFn) {
   for id in 0 until count {
     const n = f.irNodes[id]
     const at = (o: Opnd, rep: i32) => {
-      if !p.several.has(rep) { return o }
+      if !p.several.has(rep)
+        && !p.structs.has(rep)
+        && !(repNodeAt(rep) is RBox) {
+        return o
+      }
       p.kin[rep] = true
       return atRep(s, o, rep, id)
     }
@@ -1509,6 +1674,19 @@ function stepsIn(
     RMapHelperOp => {
       const key = partRep(p, f, r.hoArgs[0], 0)
       for i in 1 until r.hoArgs.length { r.hoArgs[i] = at(r.hoArgs[i], key) }
+    }
+    RDeliver => {
+      const o = r.dvV
+      const n = repNodeAt(own)
+      const from = if o is OVar { f.irVars[o.ov].vRep } else { -1 }
+      // What may be null has one of several layouts, and the value is of one of them.
+      if n is RNullable
+        && from >= 0
+        && p.several.has(n.rnInner)
+        && !p.nullable.has(from)
+        && repNodeAt(from) is RRecord {
+        r.dvV = at(o, n.rnInner)
+      }
     }
     _ => noSlot(r)
   }
@@ -1640,6 +1818,10 @@ function partCall(
   irSigNote(f, k, g.params.map((q) => repOf(p, q)), repOf(p, g.result))
   const args = [opndOf(p, o)]
   for a in rest { args.push(opndOf(p, a)) }
+  return callOf(k, args)
+}
+
+function callOf(k: i32, args: Opnd[]): RCall {
   return {
     caCallee: k,
     caArgs: args,
@@ -1699,11 +1881,12 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
     const g = c.globals[r.ggSym]
     // `chosenIn` drops the read of a fact.
     if isFact(g.key) { return { poOp: "add", poArgs: [] } }
+    const rep = repOf(p, g.ty)
     return {
       ggSym: globalOf(p, g),
-      ggNonNull: !isMachine(repOf(p, g.ty))
+      ggNonNull: !isMachine(rep)
         && shapeOf(p.ts, g.ty) != NULL
-        && !p.nullable.has(repOf(p, g.ty)),
+        && !p.nullable.has(rep),
       ggNn: -1,
     }
   }
@@ -1722,7 +1905,6 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
   if w is RCall { w.caCallee = numberOf(p, c.calls[w.caCallee].key) }
   if w is RPrint {
     if w.pnFlush == TRAP_END { w.pnFlush = p.numbers[TRAP_FLUSH] ?? -1 }
-    if w.pnFlush == NO_END { w.pnFlush = -1 }
   }
   if w is RMapSet { w.msShape = shapeAt(p, c, w.msLoc) }
   if w is RMapEntryRead { w.meShape = shapeAt(p, c, w.meLoc) }
@@ -1738,7 +1920,9 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
 function shapeAt(p: Build, c: Code, o: Opnd): i32 {
   if !(o is OVar) { return -1 }
   if isSeveral(p, c, o) { p.missing = "a map of several types" }
-  return repMapSlot(repOf(p, c.vars[o.ov].ty))
+  const slot = repMapSlot(repOf(p, c.vars[o.ov].ty))
+  if slot < 0 { p.missing = "a map read as another type" }
+  return slot
 }
 
 // Whether a slot of type `t` holds a zero before anything is put there.

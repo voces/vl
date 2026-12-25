@@ -2,9 +2,10 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-findings`
 
-**Status:** partial. Five findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
-`dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain` and
-`dead-non-null-assertion`.
+**Status:** partial. Ten findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
+`dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
+`dead-non-null-assertion`, `divide-by-zero`, `deep-record-compare`, `fraction-exact-cast`,
+`discarded-tail-value` and `return-void-value`.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
 the type it rests on is a caller's choice.
@@ -27,7 +28,10 @@ function, and `x ?? 1` is not for an `x` that every call so far hands an `i32`.
 Three findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
 written there, an equality of records that walks a list, and an `as!` of a float to a whole type. The last
 one is given only where the float may be a quotient. That is read off the code as written, once every
-walk is done, by what each name means (`quotients.vl`).
+walk is done, by what each name means (`quotients.vl`), in the module that declares it for an imported one.
+
+Two are about how a function's body ends (`ends.vl`): in a value that nothing takes, where the function gives
+none, or in a `return` of a call that gives none.
 
 A test against null of what a write just put in a variable is not found: a reader keeps it as a check
 (`Fact.wrote`).
