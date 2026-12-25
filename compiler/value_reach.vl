@@ -3,6 +3,7 @@
 // value is inert: it reaches no call and nothing that observes its signature.
 
 import { tyParamIsBareOnly } from "./check_scopes"
+import { PagedTable, pagedGet, pagedNew, pagedSet } from "./sparse_table"
 import { emitFail } from "./emit_bytes"
 import {
   ArrayLit,
@@ -85,12 +86,13 @@ import { i32ListHas } from "./listutil"
 import { identDeclOf } from "./symbols"
 import { tyHasTyVar, tyIsArray } from "./tyquery"
 
-let vrParent: {[i32]: i32} = Map()
+// Per node the index reaches, twice its parent plus 2 (0 for a root's), and 1 more once its own
+// subtree is in the index; 0 for a node outside it.
+let vrParent: PagedTable = pagedNew(0)
 let vrUses: {[i32]: i32[]} = Map()
 let vrUnres: {[string]: boolean} = Map()
 let vrMemoState: {[string]: i32} = Map()
 let vrMemoVal: {[string]: i32[]} = Map()
-let vrSeen: {[i32]: boolean} = Map()
 // The arena length the index covers; a node past it is outside the index.
 let vrLen = 0
 let vrStashLen = 0
@@ -153,12 +155,11 @@ export function vrReset(stmts: i32[], inst: boolean, exact: boolean) {
 let vrOwner = ""
 
 // One saved index (`vrStash`), so a pass can ask its own question inside another's.
-let vrStashParent: {[i32]: i32} = Map()
+let vrStashParent: PagedTable = pagedNew(0)
 let vrStashUses: {[i32]: i32[]} = Map()
 let vrStashUnres: {[string]: boolean} = Map()
 let vrStashMemoState: {[string]: i32} = Map()
 let vrStashMemoVal: {[string]: i32[]} = Map()
-let vrStashSeen: {[i32]: boolean} = Map()
 let vrStashStmts: i32[] = []
 let vrStashLetAnnAt: {[i32]: i32} = Map()
 let vrStashFlags: boolean[] = []
@@ -172,7 +173,6 @@ export function vrStash() {
   vrStashUnres = vrUnres
   vrStashMemoState = vrMemoState
   vrStashMemoVal = vrMemoVal
-  vrStashSeen = vrSeen
   vrStashStmts = vrStmts
   vrStashLetAnnAt = vrLetAnnAt
   vrStashFlags = [vrInst, vrExact, vrFollow]
@@ -180,12 +180,10 @@ export function vrStash() {
   return 0
 }
 
-// Forgets the index and its stash, for a new program: both are maps keyed by node.
+// Forgets the index and its stash, for a new program.
 export function vrIndexReset() {
-  vrParent = Map()
-  vrSeen = Map()
-  vrStashParent = Map()
-  vrStashSeen = Map()
+  vrParent = pagedNew(0)
+  vrStashParent = pagedNew(0)
   vrLen = 0
   vrStashLen = 0
   return 0
@@ -199,7 +197,6 @@ export function vrUnstash() {
   vrUnres = vrStashUnres
   vrMemoState = vrStashMemoState
   vrMemoVal = vrStashMemoVal
-  vrSeen = vrStashSeen
   vrStmts = vrStashStmts
   vrLetAnnAt = vrStashLetAnnAt
   if vrStashFlags.length == 3 {
@@ -219,11 +216,10 @@ export function vrResetFor(
   exact: boolean,
 ) {
   vrOwner = owner
-  vrParent = Map()
+  vrParent = pagedNew(0)
   vrLen = P.nodes.length
   vrUses = Map()
   vrUnres = Map()
-  vrSeen = Map()
   vrMemoState = Map()
   vrMemoVal = Map()
   vrStmts = stmts
@@ -246,8 +242,8 @@ export function vrIndex(roots: i32[], cands: i32[]) {
     const stack: i32[] = [root]
     while stack.length > 0 {
       const ix = stack.pop()
-      if ix >= 0 && ix < len && !(vrSeen[ix] ?? false) {
-        vrSeen[ix] = true
+      if ix >= 0 && ix < len && !vrIndexed(ix) {
+        pagedSet(vrParent, ix, pagedGet(vrParent, ix) | 1)
         const n = nodeAt(ix)
         if n is Ident { vrNoteRead(ix, cands) }
         if n is LetDecl {
@@ -258,7 +254,10 @@ export function vrIndex(roots: i32[], cands: i32[]) {
         let k = k0
         while k < stack.length {
           const ch = stack[k]
-          if ch >= 0 && ch < len && !vrParent.has(ch) { vrParent[ch] = ix }
+          const at = pagedGet(vrParent, ch)
+          if ch >= 0 && ch < len && at < 2 {
+            pagedSet(vrParent, ch, 2 * ix + 2 + at)
+          }
           k = k + 1
         }
       }
@@ -267,12 +266,13 @@ export function vrIndex(roots: i32[], cands: i32[]) {
   return 0
 }
 
-// The parent the index recorded for node `x`, or -1. Both columns are maps, since an index
-// reaches a small share of the arena.
-function vrParentOf(x: i32): i32 { return vrParent[x] ?? -1 }
+// The parent the index recorded for node `x`, or -1.
+function vrParentOf(x: i32): i32 { return (pagedGet(vrParent, x) >> 1) - 1 }
 
 // Whether node `ix` is in the index.
-export function vrIndexed(ix: i32): boolean { return vrSeen[ix] ?? false }
+export function vrIndexed(ix: i32): boolean {
+  return (pagedGet(vrParent, ix) & 1) != 0
+}
 
 // Whether binding `d` carries an annotation: as the index saw it, so an annotation a later
 // rewrite adds does not change an answer.
@@ -1170,8 +1170,8 @@ export function monoNameIsExported(name: string) {
 // the phase it is released at, and no post-build query reads it.
 export function phaseRelease_value_reach(p: i32) {
   if p == 6 {
-    vrStashParent = Map()
-    vrStashSeen = Map()
+    vrStashParent = pagedNew(0)
+    vrStashUses = Map()
   }
 }
 // phase-life:end
