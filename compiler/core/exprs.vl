@@ -1,8 +1,8 @@
 // Expressions: each is typed and its code written in one step.
 
+import { layoutPart } from "./flat"
 import { every } from "std:array"
 import { eitherMade, metMade } from "./made"
-import { Answer } from "./record"
 import { NO, isApart, knownAs, mayFit, stands } from "./fits"
 import {
   ArrayLit,
@@ -129,6 +129,7 @@ import {
   widen,
   widerOf,
 } from "./values"
+import { Answer } from "./record"
 import { answerOf, cellBinding, isAbove, topConst } from "./tops"
 import {
   assignedValue,
@@ -141,6 +142,7 @@ import {
   writeElement,
 } from "./lists"
 import { mapField, putEntry, readEntry } from "./maps"
+import { getterOf, readGetter } from "./getters"
 import { overlap } from "./equals"
 import { tested } from "./nonempty"
 import {
@@ -163,7 +165,8 @@ import {
 import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
-import { callOf, leftFor, operandType, operatorCall, operatorOf } from "./calls"
+import { callOf } from "./calls"
+import { callOwn, leftFor, operatorOf } from "./operators"
 import { asString, atBase, based } from "./newtypes"
 import { castOf } from "./casts"
 import {
@@ -186,6 +189,8 @@ export function expr(w: Walk, node: i32, want: i32): Value {
 }
 
 function valued(w: Walk, node: i32, want: i32): Value {
+  const ready = if w.ready.length == 0 { null } else { w.ready[node] }
+  if ready != null { return ready }
   const n = nodeAt(node)
   w.b.node = node
   return match n {
@@ -317,14 +322,11 @@ function assignment(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
 function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
   const at = n.binLeft
   const t = nodeAt(at)
-  const joinWith = (l: Value, r: Value, b: BinExpr) => {
-    const own = operatorOf(w, b.binOp, l)
-    return if own == null { combined(w, b.binOp, l, r, node, b.binLeft, b.binRight) } else { operatorCall(w, own, l, b.binLeft, [b.binRight], [r], node, -1) }
-  }
+  const joinWith = (l: Value, r: Value, b: BinExpr) => combined(w, b.binOp, l, r, node, b.binLeft, b.binRight)
   if t is Index {
-    const o = expr(w, t.idxArr, -1)
-    const set = operatorOf(w, "[]=", o)
-    if set != null { return putWith(w, set, t, o, n, node, used, joinWith) }
+    const o = asString(w, expr(w, t.idxArr, -1))
+    const own = operatorOf(w, "[]=", o)
+    if own != null { return putOwn(w, own, o, t, n, node, used) }
     const p = placeOf(w, t, o, n.binCompound != "")
     if p != null && isKeyed(w, p.list.ty) {
       return putEntry(w, p, n, node, used)
@@ -352,63 +354,52 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
   return if used { assignedValue(w, right, stored) } else { stored }
 }
 
-// `t[i] = e` and `t[i] op= e`, assignment `n`, where declared operator `set` stores into `o`, the value of
-// `t`'s receiver.
-function putWith(
+// `x[i] = e` and `x[i] op= e` where function `set` writes the element, `o` the value of `x`. It gives what is
+// written, where that is `used`.
+function putOwn(
   w: Walk,
   set: Answer,
-  t: Index,
   o: Value,
+  t: Index,
   n: BinExpr,
   node: i32,
   used: boolean,
-  join: (l: Value, r: Value, at: BinExpr) => Value,
 ): Value {
-  const args = [t.idxIndex, n.binRight]
-  const read = operatorOf(w, "[]", o)
-  if read == null {
+  const get = operatorOf(w, "[]", o)
+  if get == null {
     fault(w, t.idxArr, { q: "write only", on: o.ty })
     return noValue()
   }
+  const nodes = [t.idxIndex, n.binRight]
   if n.binCompound == "" && !used {
-    return operatorCall(w, set, o, t.idxArr, args, [], node, -1)
+    return callOwn(w, set, o, t.idxArr, nodes, node, -1)
   }
+  const s = set.sig
+  const wants = if s == null || s.holes != null || s.params.length != 3 { [-1, -1] } else { s.params.slice(1, 3) }
   const x = inVariable(w, o)
+  const i = expr(w, t.idxIndex, wants[0])
+  if isGone(i.ty) || i.ty == VOID { return noValue() }
+  w.ready[t.idxIndex] = inVariable(w, i)
   const inner = nodeAt(n.binRight)
-  const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
-  const at = inVariable(
-    w,
-    expr(
+  if n.binCompound != "" && inner is BinExpr {
+    w.ready[inner.binLeft] = callOwn(
       w,
-      t.idxIndex,
-      operandType(w, if both == null { set } else { read }, 1),
-    ),
-  )
-  let v = noValue()
-  if both == null {
-    v = inVariable(w, expr(w, n.binRight, operandType(w, set, 2)))
-  } else {
-    const now = inVariable(
-      w,
-      operatorCall(
-        w,
-        read,
-        x,
-        t.idxArr,
-        [t.idxIndex],
-        [at],
-        n.binLeft,
-        -1,
-      ),
+      get,
+      x,
+      t.idxArr,
+      [t.idxIndex],
+      n.binLeft,
+      -1,
     )
-    const r = inVariable(w, expr(w, both.binRight, -1))
-    if !isGone(now.ty) && !isGone(r.ty) {
-      v = inVariable(w, join(now, r, both))
-    }
   }
-  if isGone(at.ty) || isGone(v.ty) { return noValue() }
-  operatorCall(w, set, x, t.idxArr, args, [at, v], node, -1)
-  return if v.tree == null { plain(v.ty, v.op) } else { v }
+  const v = expr(w, n.binRight, wants[1])
+  if inner is BinExpr { w.ready.delete(inner.binLeft) }
+  if isGone(v.ty) || v.ty == VOID { return noValue() }
+  const out = inVariable(w, v)
+  w.ready[n.binRight] = out
+  callOwn(w, set, x, t.idxArr, nodes, node, -1)
+  for k in nodes { w.ready.delete(k) }
+  return out
 }
 
 // The top-level variable `name` that assignment `node` stores in, or null after a fault.
@@ -436,11 +427,9 @@ function topBinding(w: Walk, name: string, node: i32): Binding | null {
 // ── parts of a value ────────────────────────────────────────────────────────
 
 function element(w: Walk, n: Index, node: i32): Value {
-  const o = expr(w, n.idxArr, -1)
+  const o = asString(w, expr(w, n.idxArr, -1))
   const own = operatorOf(w, "[]", o)
-  if own != null {
-    return operatorCall(w, own, o, n.idxArr, [n.idxIndex], [], node, -1)
-  }
+  if own != null { return callOwn(w, own, o, n.idxArr, [n.idxIndex], node, -1) }
   const p = placeOf(w, n, o, false)
   if p == null { return noValue() }
   if p.list.ty == UNKNOWN { return goneBy([UNKNOWN]) }
@@ -448,11 +437,15 @@ function element(w: Walk, n: Index, node: i32): Value {
 }
 
 function part(w: Walk, n: Member, node: i32): Value {
+  const l = layoutPart(w, n, node)
+  if l != null { return l }
   return partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node)
 }
 
 // Part `name` of `x`, the value of `of`.
 function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
+  const get = if isGone(x.ty) { null } else { getterOf(w, x.ty, name) }
+  if get != null { return readGetter(w, get, x, name, of, node) }
   const v = asString(w, x)
   if v.open >= 0 { fault(w, of, { q: "unknown" }) }
   if isGone(v.ty) { return goneBy([v.ty]) }
@@ -546,9 +539,9 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     }
   }
   const left = expr(w, n.binLeft, leftFor(w, op, n.binLeft))
-  const own = if op == "==" || op == "!=" { null } else { operatorOf(w, op, left) }
+  const own = operatorOf(w, op, left)
   if own != null {
-    return operatorCall(w, own, left, n.binLeft, [n.binRight], [], node, want)
+    return callOwn(w, own, left, n.binLeft, [n.binRight], node, want)
   }
   const mark = w.b.at.length
   const r = expr(w, n.binRight, -1)
@@ -611,6 +604,13 @@ function combined(
   rAt: i32,
 ): Value {
   if isGone(l.ty) || isGone(r.ty) { return goneBy([l.ty, r.ty]) }
+  const own = operatorOf(w, op, l)
+  if own != null {
+    w.ready[rAt] = r
+    const v = callOwn(w, own, l, lAt, [rAt], node, -1)
+    w.ready.delete(rAt)
+    return v
+  }
   return atBase(
     w,
     op,

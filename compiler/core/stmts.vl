@@ -2,6 +2,8 @@
 
 import { isLiteral } from "./calls"
 import { hearAgain } from "./hear"
+import { operatorDeclared } from "./operators"
+import { getterDeclared } from "./getters"
 import { eitherMade, madeAt, namedMade } from "./made"
 import { adopted } from "./opens"
 import {
@@ -33,10 +35,9 @@ import {
   UnionDecl,
   WhileStmt,
   exprBodyOf,
+  getDeclPropOf,
   nodeAt,
   nodeTokOf,
-  opDeclLabel,
-  opDeclOpOf,
 } from "../ast"
 import { OImm, OVar, Opnd, PrimOp, SReturn, ovOf, sIf } from "../ir"
 import {
@@ -71,8 +72,7 @@ import {
   VOID,
   intText,
 } from "./table"
-import { kindOf } from "./fits"
-import { membersOf, rootOf, same, shapeOf } from "./shapes"
+import { membersOf, same, shapeOf } from "./shapes"
 import { deliver } from "./deliver"
 import { armType, assigned, condition, expr } from "./exprs"
 import { bindTypes, meetsResult } from "./generics"
@@ -236,7 +236,7 @@ export function statement(w: Walk, node: i32) {
       ifStatement(w, n)
     }
     WhileStmt => {
-      turning(w, node, () => { whileLoop(w, n) })
+      turning(w, node, () => { whileLoop(w, n, node) })
     }
     ForRange => {
       turning(w, node, () => { rangeLoop(w, n, node) })
@@ -256,34 +256,11 @@ export function statement(w: Walk, node: i32) {
     }
     FuncDecl => {
       if isOperator(n.fnName) {
-        const self = if n.fnParams.length > 0 { nodeAt(n.fnParams[0]) } else { null }
-        const ty = if self is Param && self.parType >= 0 { rootOf(w.ts, typeAt(w, self.parType)) } else { -1 }
-        const kind = if ty < 0 { "" } else { kindOf(w.ts, ty).form }
-        const own = isNum(ty)
-          || ty == BOOL
-          || ty == STR
-          || kind == "list"
-          || kind == "map"
-          || kind == "set"
-        const op = opDeclOpOf(n.fnName)
-        if !w.top || w.depth > 0 || ty < 0 || own || op == "" {
-          fault(
-            w,
-            node,
-            { q: "operator name", name: if op == "" { n.fnName } else { op } },
-          )
-        } else {
-          const least = if op == "[]=" { 3 } else { 2 }
-          const got = n.fnParams.length
-          const name = opDeclLabel(n.fnName)
-          if got != least {
-            fault(
-              w,
-              node,
-              { q: "operator arity", least, most: least, got, name },
-            )
-          }
-        }
+        operatorDeclared(w, n, node)
+        return
+      }
+      if w.top && w.depth == 0 && getDeclPropOf(n.fnName) != "" {
+        getterDeclared(w, n, node)
         return
       }
       if !w.top || w.depth > 0 { unbuilt(w, node, "a function inside another") }
@@ -667,7 +644,7 @@ function isTrue(node: i32): boolean {
   return n is BoolLit && n.boolVal == 1
 }
 
-function whileLoop(w: Walk, n: WhileStmt) {
+function whileLoop(w: Walk, n: WhileStmt, node: i32) {
   const once = n.whileBlk != 0
   const was = w.live
   const l = loopOf(
@@ -703,6 +680,7 @@ function whileLoop(w: Walk, n: WhileStmt) {
     return
   }
   if w.live { branch(w.b, l.next) }
+  w.b.node = node
   closeLoop(w.b, outer, l.next, l.out)
   afterLoop(w, l, was, !forever, unset)
 }
@@ -781,6 +759,7 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
     stepOn(w.b, v, by)
     branch(w.b, again)
   }
+  w.b.node = node
   closeLoop(w.b, outer, again, l.out)
   afterLoop(w, l, was, true, unset)
 }
@@ -852,6 +831,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
     stepOn(w.b, k, imm(I32, 1))
     branch(w.b, again)
   }
+  w.b.node = node
   closeLoop(w.b, o, again, l.out)
   afterLoop(w, l, was, true, unset)
 }
@@ -919,17 +899,10 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   })
   const body = closeBody(w.b, inner)
   w.loops.pop()
-  if l.nexts > 0 {
-    stmt(w.b, { bkLabel: l.next, bkBody: body, bkOut: -1 })
-  } else {
-    for x in body { w.b.at.push(x) }
-  }
+  runTurn(w, l, body)
   if w.live || l.nexts > 0 { branch(w.b, again) }
-  const turn = closeBody(w.b, outer)
-  const o3 = openBody(w.b)
-  stmt(w.b, { lpLabel: again, lpBody: turn })
-  const run = closeBody(w.b, o3)
-  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
+  w.b.node = node
+  closeLoop(w.b, outer, again, l.out)
   afterLoop(w, l, was, true, unset)
 }
 
@@ -998,6 +971,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   stmt(w.b, sIf(live, closeBody(w.b, visit), [], -1, false))
   stepOn(w.b, at, imm(I32, 1))
   branch(w.b, again)
+  w.b.node = node
   closeLoop(w.b, o, again, l.out)
   afterLoop(w, l, was, true, unset)
 }
