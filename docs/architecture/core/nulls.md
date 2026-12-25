@@ -59,6 +59,12 @@ it counts first, so the fact is the one thing known of fields of that name. It s
 the value written wrote the variable, a field on the way to the part, or anything: the name may
 lead to another object then.
 
+An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
+last step has the name "[]". That name is counted once for all statements since the last look that
+may write into a list or a map, by what the code's own effect table says of each (`code.vl:changing`,
+`taken`), a call among them. So such a fact holds until the next of those, whatever list or map it
+writes, and none is followed into a loop.
+
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
@@ -97,7 +103,9 @@ print, or their refusal.
 
 ## Gaps
 
-- A test of an element shows nothing, and no test after a loop's end or a `break` does.
+- A test of an element at an index that is not written out shows nothing, and a write to an element
+  starts no fact. No test after a loop's end or a `break` shows anything.
+- A fact about an element ends at every call and at every write into any list or map.
 - A call in a loop ends what is known of every field and shared variable before the loop, whatever
   its function writes. A call of a function that writes a shared variable ends everything, and so
   does a call through a value.

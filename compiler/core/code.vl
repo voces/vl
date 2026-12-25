@@ -17,10 +17,12 @@ import {
   SEffect,
   SIf,
   SLet,
+  SListSet,
   SReturn,
   VarKind,
 } from "../ir"
 import { irNodeEndsPath, oiOf, ovOf, sIf } from "../ir"
+import { irRhsEffect } from "../ir_effect"
 import { BOOL, I32 } from "./table"
 
 export type CodeVar = { ty: i32, role: VarKind, slot: i32 }
@@ -92,6 +94,8 @@ export type Builder = {
   calls: {[string]: i32},
   // How many times a list may have got shorter, or another been put in its place.
   cuts: i32,
+  // How many statements so far may write into a list or a map, a call among them.
+  changes: i32,
   // The variables that an `if` leaves its value in, which is read once and right after.
   outs: {[i32]: boolean},
 }
@@ -106,6 +110,7 @@ export function newBuilder(result: i32): Builder {
     labels: 0,
     calls: Map(),
     cuts: 0,
+    changes: 0,
     outs: Map(),
   }
 }
@@ -121,6 +126,7 @@ export function stmt(b: Builder, n: IrNode): i32 {
   const id = b.code.stmts.length - 1
   b.at.push(id)
   if resizing(b, n) == "shortens" { b.cuts += 1 }
+  if changing(n) { b.changes += 1 }
   if n is SIf && n.siOut >= 0 { b.outs[n.siOut] = true }
   return id
 }
@@ -242,6 +248,12 @@ export function pushOnly(b: Builder, o: Opnd): boolean {
 }
 
 function runsCode(f: Callee): boolean { return !f.host || f.back }
+
+// Whether `n` may write into a list or a map, as the effect of its right-hand side says.
+function changing(n: IrNode): boolean {
+  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+  return n is SListSet || r != null && irRhsEffect(r).rxWrite
+}
 
 // What `n` may do to the length of a list. A function that is called may do anything.
 function resizing(b: Builder, n: IrNode): "grows" | "shortens" | "keeps" {
