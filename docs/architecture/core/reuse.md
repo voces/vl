@@ -1,0 +1,141 @@
+# Taking results from another build (`core-reuse`)
+
+[Architecture](../README.md) › [`core`](README.md) › `core-reuse`
+
+**Status:** implemented for what the [walk](walk.md) compiles, when `VL_CORE=new` asks for it.
+
+**Invariant.** A build that takes modules or code from another gives the bytes of a build from nothing, and its
+refusals in the same order.
+
+## Taking a module from the build before
+
+`compiler/core/reuse.vl` fills an instance or a module from the build before, instead of walking it,
+when two things hold:
+
+1. Its **face** is the same: its syntax tree, its imports and exports, and the types it imports.
+2. Every question it asked of another declaration has the answer it had.
+
+`record.vl:noteAsk` logs each question on the instance that asks, before the answer is known, so an
+"absent" is a question like any other. `savedWalks` writes the answers as text once a build is done.
+Text is compared, never a type's number, and a declared type is told by its module and a digest of its
+declaration and of the types that it reaches (`identity.vl`).
+
+| Question | Its answer |
+|---|---|
+| `name`, `public` | what a name of a module is: its kind, signature, defaults and constant value |
+| `call` | what an instance gives. Where that is written, `name` has it already |
+| `uses` | how an instance uses its parameters, asked for a number written in the call |
+| `right` | whether anything is wrong in an instance and in what it calls. It is asked again of each instance of another module that the answer rests on |
+| `cell` | the type of a module's variable |
+| `code` | nothing that a walk rests on: it is asked while code is written |
+
+A module's own instances stand or fall together, since its variables' types rest on all of them, and so do the
+instances of modules below that only its file can hold (its guests, below).
+Such a module is asked nothing of itself, only what it asked of others, and that includes what its
+functions asked in rounds that were thrown away (`keepAsks`): those gave its variables their types. An
+instance made later, for another module's call, stands on its own, with the functions of its module
+that it forms a ring with, if the ring is entered where it was: what its functions give can rest on
+which of them was asked for first (`Instance.ring`). An instance is asked for in the build before
+once, before its first round. No record rests on an importer, and a module's holds only the instances it has
+whatever program it is in (`Module.own`), not those that the host's exports asked for: a fact that depends on one, such as
+whether a function is called at all, is found for the whole program on each build. An
+argument's open parts are named by their places (`opens.vl:anyOpen`), and an open part of an instance by
+the instance and the node, so the next build finds the same names. The answer to `call` says what the
+instance did with them (`opens.vl:openText`).
+
+**A new kind of question needs a kind of its own in `About`, a `noteAsk` before the answer, and a line
+in `answerNow`.** A walk that reads another declaration without one gives a stale build.
+
+## What the cache folder keeps
+
+Every `vl check` and `vl build` takes from the last build of each module and leaves what the next may
+take, both as bytes. A build that takes nothing decodes nothing, and one in the same process goes
+through the same bytes (`record.vl:Saved`).
+
+| File of a module | What it holds | What its name follows from |
+|---|---|---|
+| walks (`saved.vl`) | the instances of the module and its guests: what each gives, asks, does and writes, and its body | the compiler, the module's path and its text. The module's face has its name as this build spells it, which messages and code repeat |
+| code (`kept.vl:savedUnits`) | the code of the module's functions, each under its key | the compiler and the path, so that an edit finds the code of the functions it left alone |
+
+- **Nothing in a file counts what one process has met.** A type is written by its shape and its
+  declaration, a node or a token by its place in its module, a text once and then by its place
+  (`bytes_io.vl`). Two builds of one program write the same bytes.
+- **What can't be said is not saved.** A kind of statement, fact or place that the writer doesn't list sets
+  `Out.why`, and the module has no file. **A new number in a statement that stands for a type, as in
+  `ref.test`, needs an arm of its own in `saved_code.vl`**: it would be written as a number.
+- **What a module's walk made stands or falls together** (`reuse.vl:groupOf`): its own instances, those of the
+  functions inside others among them, and its **guests**. A guest is an instance of a module below that was made
+  while the module was walked and that no file of its own module can hold: it can come back to the module
+  through another (`reuse.vl:comingBack`), however many calls are between, or it knows a function inside another.
+  What such a ring gives can rest on where it was entered, so the module that entered it has it in its file,
+  beside a digest of the face of each module below that the guests are of (`Module.below`).
+  An instance that calls a function of a module below as one of a written type (`stands.vl`) is a guest of each
+  module that hands the function to such a place, whichever made it.
+- **An instance that is saved alone knows no function inside another and doesn't come back** (`isTellable`). Nor is
+  anything taken that rests on what is still being walked, and what is taken asks its questions in the order
+  that a walk comes to them (`stillSays`).
+- **How a function inside another was made is in no file.** Where a walk asks for it in a module that was taken
+  (`known_funcs.vl:functionOf`), the build starts again from nothing (`Run.lost`, `reuse.vl:tookWrongly`). So a module
+  has no file when another asks that after it closed (`Run.sought`). An editor asks about bodies, so its builds walk
+  a module with such functions again (`Before.whole`), and so does one whose start runs out of order.
+- **Whether types grow without end (T9.8) shows only in a walk of everything** (`growth.vl:grows`). So a build in
+  which a function comes to itself at types that hold its own (`noteGrowing`) takes nothing and saves nothing: if
+  it took something before that shows, it starts again.
+- **What a round that is gone asked is kept apart** (`Module.thrown`). It has to be answered as before, since it gave
+  the variables their types, and the instances made to answer it are forgotten. What it asked of a guest is left out:
+  the guest's own questions are kept in its place (`module.vl:keepAsks`).
+- **What a reader sees of another module's declaration is in the answer's text** (`reuse.vl:textOf`): that it is
+  a lambda, or that a getter is public.
+- **A body stays bytes until something reads it** (`Code.rest`, `saved_code.vl:fill`). A check reads the
+  bodies that the order of a start rests on, and a build all of them. A body's types have no names, so no
+  message shows one by its name.
+- **A module that was taken whole keeps its file**, so two programs that share a module, each with
+  instances of its own, walk only what the other's file lacks.
+- **A program of one file has its records under its path**, and a module of std that only declares has
+  a walk with no start.
+- **The host owns the files** (`scripts/vl-host/src/records.rs`). It gives a module's with its text, and
+  takes what the build left once the command that built is done (`core_build.vl`). A file has a digest of its name and its bytes: one
+  that is cut, damaged or of another kind counts as missing. It is written beside its place and renamed, so two
+  builds at once each leave a whole one. The compiler reads a file's bytes as its own writing and checks
+  nothing in them again. The folder's size limit and `VL_NO_CACHE` are those of the
+  [caches](../../cli.md#caches).
+- `VL_WALK_LOG=file` lists the modules that a command walked, one a line.
+
+## Keeping the code of a function
+
+`compiler/core/kept.vl` holds the code of the last build's functions, on `Run`. `unit.vl:buildProgram` writes down every function's IR, and generates code only where the
+[code store](../ir-unit.md) has none under the function's key. The key holds:
+
+| What the code follows from | Where the key has it |
+|---|---|
+| the body the walk wrote: its statements, constants, texts and the names it calls | a digest of the body's bytes (`saved_code.vl:bodyBytes`), with which statements one syntax node made |
+| how each type is stored, with the layouts the program puts in its slots | the storage graph of each type the function uses |
+| what it calls, and the body of a small function that is copied into it | the callees' rows |
+| for a function that `partOf` writes, the layouts it tests and how it converts each part | the layouts' storage, and the part's place in each. `partOf` asks a type for nothing else |
+| whether the program deletes from a map, for a function that uses a map or a set | a mark of its own, `unMapDeletes` |
+| the numbers of functions, variables and heap types | nothing: the code names them, and the link fills them in |
+
+`bodyBytes` says types without their names, so a type that is only declared again keeps the code that
+uses it. **It writes every field of every statement, and a function with a kind that it doesn't know is
+generated on each build.** **A new field of `Code` itself, or of its variables, callees and globals, has
+to be added to `bodyBytes` and `fill` by hand.**
+A `new` type whose declaration changed is another type, so what uses one is generated again.
+
+## Prevents by construction
+
+- Code kept from a build whose storage or callees were different.
+- A module's record that differs with the program it was built in.
+
+## How it is checked
+
+`tests/vl/core/linked/reuse.vl` edits programs and compares each build that takes from the one before with a
+build from nothing: the bytes, the refusals and which modules were walked. `kept.vl` does the same for the
+functions that were generated. [`core-walk`](walk.md#how-it-is-checked) says what `scripts/both-cores.vl` builds twice.
+
+## Gaps
+
+- A module is walked by each build where another module asks how a function inside one of its own was made, as when
+  it calls what `adder(1)` gave, and where its top level runs out of order beside a function inside another.
+- A function that only its importers call, and that hands on a function inside another, is walked where they are
+  walked (`saved.vl:isTellable`). Its code is still kept.
+- A check that takes everything still reads and lints every file.

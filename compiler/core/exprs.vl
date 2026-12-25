@@ -258,7 +258,7 @@ import {
 import { bothLists, listLiteral } from "./build_lists"
 import { heldAt, varies } from "./types"
 import { calledTok, functionValue } from "./closures"
-import { areOneEach, isGeneric } from "./known_funcs"
+import { areOneEach, isConcrete } from "./known_funcs"
 import { calledLocal, lambdaHere } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { halfBuilt, isFinished, underWay } from "./building"
@@ -420,8 +420,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
       }
     }
   }
-  const written = functionsIn(w.ts, v.ty)
-  if b.generic && written.length > 0 && !written.some((m) => isGeneric(w, m)) {
+  if b.generic && isConcrete(w, v.ty) {
     fault(w, node, { q: "generic let", name: b.name })
   }
   const known = knownAs(w.ts, b.ty)
@@ -430,7 +429,11 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     raise(w, keeperOf(w, b, b.node), b.node, all)
     return plain(all, o)
   }
-  if functionsIn(w.ts, b.ty).length > 0 {
+  if functionsIn(w.ts, b.ty).length > 0
+    || !b.written
+      && isFunction(w.ts, b.ty)
+      && functionsIn(w.ts, v.ty).length > 0
+      && deliver(w.ts, v.ty, b.ty, false).how == "refused" {
     rise(w, b, ownOf(w.ts, v.ty))
   } else if varies(w.ts, known) && !isBox(w.ts, b.ty) {
     rise(w, b, placed(w, v, known))
@@ -1673,9 +1676,8 @@ function armWith(w: Walk, node: i32, give: () => Value): Arm {
   return arm
 }
 
-// What `a` gives where `test` holds, and `b` where it doesn't: nothing where one of them gives nothing, and
-// a number at the type that both reach. `seeded` says that the first use of the function called says whether
-// its calls give something (T9.15).
+// What `a` gives where `test` holds, and `b` where it doesn't: nothing where one of them gives nothing.
+// `seeded` says that the first use of the function called says whether its calls give something (T9.15).
 export function choose(
   w: Walk,
   test: Opnd,
@@ -1697,20 +1699,20 @@ export function choose(
       "a variable of functions of which only some give a value",
     )
   }
-  if isNum(shapeOf(w.ts, x.value.ty))
-    && isNum(shapeOf(w.ts, y.value.ty))
-    && !same(w.ts, x.value.ty, y.value.ty)
-    && x.live
-    && y.live {
-    return unbuilt(w, node, "a call that gives numbers of several types")
-  }
   if none {
     w.b.at = outer
     w.live = w.live && (x.live || y.live)
     stmt(w.b, sIf(test, x.body, y.body, -1, false))
     return plain(VOID, ovOf(-1))
   }
-  return choice(w, test, x, y, node, meeting(w, x.value, y.value), outer)
+  // Results of functions are typed values, so numbers of unlike types keep theirs (T3.6).
+  const each = x.live
+    && y.live
+    && isNumeric(w.ts, x.value.ty, false)
+    && isNumeric(w.ts, y.value.ty, false)
+    && !same(w.ts, x.value.ty, y.value.ty)
+  const to = if each { join(w.ts, [x.value.ty, y.value.ty]) } else { meeting(w, x.value, y.value) }
+  return choice(w, test, x, y, node, to, outer)
 }
 
 // `at == null` or `at != null`, for a read that may find nothing.

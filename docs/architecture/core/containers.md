@@ -58,8 +58,10 @@ calls them stays as it is. Where a record goes from its own storage to such a sl
 reference changes its rep, and `compiler/core/retag.vl` writes that step out.
 
 **A loop over constants.** `compiler/core/fixed_lists.vl` knows a list of numbers that nothing can change: a
-literal that only its loop names, or a short `const` of the module that its text only walks and reads by
-index or `length`, and that it does not export. Such a loop reads one list that the program holds
+literal that only its loop names, or a short one that a module's variable holds for good. For a variable the
+question is put when the file is built, of the whole program's code: one statement sets it, and from each
+place that reads it the list is followed through variables and calls, where any use but a read of an
+element or of the length counts as a change. Such a loop reads one list that the program holds
 once, and `compiler/ir_loops.vl` writes a short one out, turn by turn, with the numbers in place
 (`compiler/ir_const_list.vl`).
 

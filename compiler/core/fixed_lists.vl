@@ -1,22 +1,26 @@
 // Lists of a few numbers that never change, which a loop over one can take as the numbers: a literal
-// that only the loop names, and a module's own `const` that nothing in it but reads.
+// that only the loop names, and a module's variable that the whole program only reads.
 
 import {
-  ArrayLit,
-  BinExpr,
-  ForIn,
-  Ident,
-  Index,
-  LetDecl,
-  Member,
-  NumLit,
-  Unary,
-  nodeAt,
-  nodeChildren,
-} from "../ast"
-import { OImm, OVar, Opnd, RMakeList, SLet } from "../ir"
-import { Builder } from "./code"
-import { Module } from "./record"
+  IrNode,
+  OImm,
+  OVar,
+  Opnd,
+  RCall,
+  RGlobalGet,
+  RListGet,
+  RListLen,
+  RMakeList,
+  SAssign,
+  SBoundsCheck,
+  SEffect,
+  SGlobalSet,
+  SLet,
+} from "../ir"
+import { unitOpnds } from "../ir_unit"
+import { Builder, Code } from "./code"
+import { Instance } from "./record"
+import { intText } from "./table"
 
 // The most numbers that an answer keeps of a list.
 const MOST_KEPT = 16
@@ -50,53 +54,114 @@ function lastLet(b: Builder, o: Opnd): SLet | null {
   return if n is SLet && o is OVar && n.lDst == o.ov { n } else { null }
 }
 
-// Whether `d`, declared by `m`, is a `const` list of a few numbers that nothing can change: no other
-// module has its name, and this one only walks it and reads its elements and its length.
-export function isFixedList(m: Module, d: LetDecl): boolean {
-  if d.letKw != "const" || d.letInit < 0 { return false }
-  const n = nodeAt(d.letInit)
-  if !(n is ArrayLit)
-    || n.arrElems.length == 0
-    || n.arrElems.length > MOST_KEPT {
-    return false
+// The numbers of each variable of a module that holds one list of a few for good, by its key: one
+// statement of `all`, the program's functions, sets it, and no use of it but reads the list. The host has
+// a hand on those `shown` to it.
+export function fixedLists(
+  all: Instance[],
+  shown: string[],
+): Map<string, Opnd[]> {
+  const out: Map<string, Opnd[]> = Map()
+  const seen = Map<string, boolean>()
+  for key in shown { seen[key] = true }
+  for f in all {
+    for n in f.code.stmts {
+      if !(n is SGlobalSet) { continue }
+      const key = f.code.globals[n.gsSym].key
+      const vals = if seen.has(key) { [] } else { numbersSet(f.code, n) }
+      seen[key] = true
+      if vals.length > 0 { out[key] = vals } else { out.delete(key) }
+    }
   }
-  for e in n.arrElems {
-    const x = nodeAt(e)
-    const y = if x is Unary && x.unOp == "-" && x.unArg >= 0 { nodeAt(x.unArg) } else { x }
-    if !(y is NumLit) { return false }
+  if out.length == 0 { return out }
+  const byKey = Map<string, Instance>()
+  for f in all { byKey[f.key] = f }
+  const readers: Reader[] = []
+  for f in all {
+    if !f.code.globals.some((g) => out.has(g.key)) { continue }
+    for n in f.code.stmts {
+      const r = if n is SLet { n.lRhs } else { null }
+      const o = if n is SGlobalSet { n.gsSrc } else { null }
+      if n is SLet && r is RGlobalGet {
+        readers.push({ key: f.code.globals[r.ggSym].key, at: { f, v: n.lDst } })
+      } else if n is SGlobalSet && o is OVar {
+        readers.push({ key: f.code.globals[n.gsSym].key, at: { f, v: o.ov } })
+      }
+    }
   }
-  for from in m.exports.values() {
-    if from.key == m.key && from.name == d.letName { return false }
+  for key in out.keys() {
+    const at: Holder[] = []
+    for r in readers {
+      if r.key == key { at.push(r.at) }
+    }
+    if !onlyRead(byKey, key, at) { out.delete(key) }
   }
-  let used = m.used
-  if used == null {
-    used = usedNames(m.root)
-    m.used = used
-  }
-  return !used.has(d.letName)
+  return out
 }
 
-// The names that the tree at `root` uses for anything but to walk a list or to read an element or the
-// length of one.
-function usedNames(root: i32): Map<string, boolean> {
-  const used: Map<string, boolean> = Map()
-  const todo = [root]
-  while todo.length > 0 {
-    const at = todo[todo.length - 1]
-    todo.pop()
-    if at < 0 { continue }
-    const n = nodeAt(at)
-    if n is Ident { used[n.identName] = true }
-    const reads = if n is ForIn { n.fiIter } else if n is Index { n.idxArr } else if n is Member && n.memProp == "length" { n.memObj } else { -1 }
-    const list = if reads < 0 { null } else { nodeAt(reads) }
-    for k in nodeChildren(at) {
-      if k != reads || !(list is Ident) { todo.push(k) }
+// A variable of the code of `f` that may hold the list in question.
+type Holder = { f: Instance, v: i32 }
+// One that the module's variable `key` is read into, or set from.
+type Reader = { key: string, at: Holder }
+
+// The numbers of the list that `n` sets a variable to, or none.
+function numbersSet(c: Code, n: SGlobalSet): Opnd[] {
+  const o = n.gsSrc
+  if !(o is OVar) { return [] }
+  for x in c.stmts {
+    const r = if x is SLet && x.lDst == o.ov { x.lRhs } else { null }
+    if r is RMakeList {
+      const few = r.mlElems.length <= MOST_KEPT
+        && r.mlElems.every((e) => e is OImm)
+      return if few { r.mlElems } else { [] }
     }
-    const to = if n is BinExpr && n.binOp == "=" { n.binLeft } else if n is Unary && (n.unOp == "p+" || n.unOp == "p-") { n.unArg } else { -1 }
-    const x = if to < 0 { null } else { nodeAt(to) }
-    todo.push(
-      if x is Index { x.idxArr } else if x is Member { x.memObj } else { -1 },
-    )
   }
-  return used
+  return []
+}
+
+// Whether the list that the variables `from` hold is only read there, and in all that takes it from them:
+// another variable, or what a function called with it is given. The module's variable `key` is theirs.
+function onlyRead(
+  byKey: Map<string, Instance>,
+  key: string,
+  from: Holder[],
+): boolean {
+  const todo = from.slice(0)
+  const seen = Map<string, boolean>()
+  while todo.length > 0 {
+    const h = todo.pop()
+    const id = intText(h.v) + " " + h.f.key
+    if seen.has(id) { continue }
+    seen[id] = true
+    const c = h.f.code
+    for n in c.stmts {
+      if n is SAssign && holdsIt(n.asSrc, h.v) {
+        todo.push({ f: h.f, v: n.asDst })
+        continue
+      }
+      if n is SGlobalSet && c.globals[n.gsSym].key == key { continue }
+      const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+      if r is RCall {
+        const to = byKey[c.calls[r.caCallee].key]
+        for a, k in r.caArgs {
+          if !holdsIt(a, h.v) { continue }
+          if to == null || k >= to.code.params { return false }
+          todo.push({ f: to, v: k })
+        }
+        if r.caCaps.some((a) => holdsIt(a, h.v)) { return false }
+      } else if othersOf(n).some((a) => holdsIt(a, h.v)) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+function holdsIt(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
+
+// What `n`, which is no call, takes for more than to read it as a list.
+function othersOf(n: IrNode): Opnd[] {
+  const r = if n is SLet { n.lRhs } else { null }
+  if r is RListLen || n is SBoundsCheck { return [] }
+  return if r is RListGet { [r.lgIx] } else { unitOpnds(n) }
 }

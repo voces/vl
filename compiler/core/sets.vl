@@ -1,10 +1,12 @@
 // A value that is one of several functions, which its type names. A call of it branches on the number of
-// the function, and runs each at the types of the call; it gives what the results have in common (T9.14).
+// the function, and runs each at the types of the call, or calls one of a written type through it; it gives what the results have in common (T9.14).
 
 import { some } from "std:array"
 import { ovOf } from "../ir"
-import { assign, let_, local, numberOf } from "./code"
-import { typeKey } from "./shapes"
+import { BOX_IS, assign, let_, local, numberOf } from "./code"
+import { placesIn, typeKey, unionOf } from "./shapes"
+import { isKnown } from "./fits"
+import { narrowedTo, step } from "./unions"
 import { BOOL, I32, NEVER, VOID } from "./table"
 import { Value, Walk, fault, inVariable, noValue, plain } from "./values"
 
@@ -25,6 +27,26 @@ export function callOneOf(
     return noValue()
   }
   const args = vs.map((v) => inVariable(w, v))
+  const last = all[all.length - 1]
+  if !isKnown(w.ts, last) {
+    // Its box says whether it is one of the written type.
+    const known = unionOf(w.ts, all.slice(0, all.length - 1))
+    const test = step(w, BOOL, BOX_IS, f.op, placesIn(w.ts, f.ty, last)[0])
+    return w.run.choose(
+      w,
+      test,
+      () => w.run.call(w, plain(last, narrowedTo(w, f.op, f.ty, last)), nodes, args, node),
+      () => w.run.call(
+        w,
+        inVariable(w, plain(known, narrowedTo(w, f.op, f.ty, known))),
+        nodes,
+        args,
+        node,
+      ),
+      f.read != null && !f.read.fixed,
+      node,
+    )
+  }
   const number = local(w.b, I32)
   assign(
     w.b,
