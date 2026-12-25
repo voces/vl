@@ -126,6 +126,18 @@ instance did with them (`opens.vl:openText`).
 **A new kind of question needs a kind of its own in `About`, a `noteAsk` before the answer, and a line
 in `answerNow`.** A walk that reads another declaration without one gives a stale build.
 
+## Compiling for `-O`
+
+`compiler/core/unit.vl:buildProgram` builds every function first, plans them together
+([units](../ir-unit.md)), and only then writes code: a small record goes between functions as its
+fields, so a function's code depends on all of its callers. That is why nothing is offered to a caller,
+kept or taken from the build before at `-O`. A function's type comes from its planned code
+(`unitSig`), never from its signature in the source.
+
+A record that the host may hold is never taken apart. The host sees what the export section names, and
+the plan has to know each of those functions and variables (`umExports`, `umHostGlobals`). `fileOf` writes
+the section from one list, and a name in it that the plan was not told of stops the build.
+
 ## What a function's code holds of other declarations
 
 A caller that keeps a function's code has to walk it again when one of these changes, a signature or
@@ -205,7 +217,8 @@ the shape of a function's code where that is the point. `tests/vl/core/names.tes
 sentences for names. `tests/vl/core/reuse.test.vl` edits programs
 and compares each build that takes from the one before with a build from nothing: the bytes, the
 refusals and which modules were walked. `tests/vl/core/kept.test.vl` does the same for the functions that
-were generated.
+were generated. `tests/vl/core/optimized.test.vl` compiles for `-O`, and `scripts/both-cores.vl -- --opt`
+runs every program that is right once more, built with `-O`.
 
 ## Gaps
 
