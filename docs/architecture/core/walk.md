@@ -299,6 +299,9 @@ does the same for the functions that were generated. `optimized.vl` compiles for
 ## Gaps
 
 - A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
+- An exported function that nothing calls is refused where its body takes more than one of seven types
+  for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is
+  accepted.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No function values, no union but a type with `null`, and no cast that gives `null`. A decimal number
   in a string is refused, since std's function for its digits takes a union.
