@@ -36,6 +36,7 @@ import {
   startOf,
 } from "./record"
 import { startsWith } from "std:str"
+import { leftBelow, orderStart } from "./order"
 import { newSolve, settle, unsettled } from "./solve"
 import {
   BOOL,
@@ -53,13 +54,20 @@ import { armType, expr } from "./exprs"
 import { statement, walkInstance } from "./stmts"
 import { signatureAt } from "./generics"
 import { faceOf, reuse, reuseModule } from "./reuse"
-import { answerOf, cellBinding, constantCell, keyOf, takes } from "./tops"
+import { answerOf, cellBinding, constantCell, takes } from "./tops"
 import { listOf } from "./types"
 import { typeOfDecl } from "./annotations"
 import { Run, newWalk } from "./values"
 
-// The instances that are the modules' top levels, in the order they run, and every fault.
-export type Walked = { starts: Instance[], faults: Fault[] }
+// The instances that are the modules' top levels, in the order they run, and every fault. `asked` are the
+// functions that nothing had to call, at their written types, and `guessed` has, for each with a type
+// left out, one instance for each type tried.
+export type Walked = {
+  starts: Instance[],
+  faults: Fault[],
+  asked: Instance[],
+  guessed: Instance[][],
+}
 
 // A build that may take what stands of `before`, whose table of types it then shares.
 export function newRun(ts: Types, before: Run | null): Run {
@@ -78,6 +86,7 @@ export function newRun(ts: Types, before: Run | null): Run {
     expr,
     meet: armType,
     walk: (_i) => {},
+    hears: null,
     before,
     kept: if before == null { newKeptCode() } else { before.kept },
     edition: if before == null { 0 } else { ts.editions },
@@ -107,9 +116,9 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
   const asked: Instance[] = []
   const guessed: Instance[][] = []
   const ungranted: Fault[] = []
-  for m in modules {
+  for m, k in modules {
     const start = startOf(m)
-    const own = settleModule(run, m, start)
+    const own = settleModule(run, m, start, k == modules.length - 1)
     if !isStd(m) || runs(m) { starts[m.key] = start }
     for i in own { asked.push(i) }
   }
@@ -144,12 +153,19 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     faults: faultsOf(run.ts, run.all, modules, inOrder.concat(asked), guessed).concat(
       ungranted,
     ),
+    asked,
+    guessed,
   }
 }
 
 // Walks `start`, the top level of `m`, and what `m` calls, again until its variables keep their types.
 // Gives the functions of `m` that are walked though nothing calls them.
-function settleModule(run: Run, m: Module, start: Instance): Instance[] {
+function settleModule(
+  run: Run,
+  m: Module,
+  start: Instance,
+  entry: boolean,
+): Instance[] {
   if isStd(m) && !runs(m) { return [] }
   const before = run.all.list.length
   run.open = m.key
@@ -157,7 +173,15 @@ function settleModule(run: Run, m: Module, start: Instance): Instance[] {
   const kept = reuseModule(run, m, start, before)
   if kept != null {
     walkAsked(run)
-    madeBy(run, m, before, kept)
+    if start.moved {
+      // What let a declaration move may be otherwise in the modules below.
+      start.order = []
+      start.moved = false
+      walkInstance(run, start)
+    }
+    const old = if run.before == null { null } else { run.before.modules[m.key] }
+    m.calm = old != null && old.calm
+    madeBy(run, m, before, kept, entry)
     return kept
   }
   run.walked[m.key] = true
@@ -179,7 +203,7 @@ function settleModule(run: Run, m: Module, start: Instance): Instance[] {
     keepAsks(run, m, start, before)
     forget(run.all, before)
   }
-  madeBy(run, m, before, own)
+  madeBy(run, m, before, own, entry)
   return own
 }
 
@@ -197,7 +221,13 @@ function keepAsks(run: Run, m: Module, start: Instance, count: i32) {
 
 // Closes `m`: its variables keep their types, and every instance made of it after the first
 // `count` is its own.
-function madeBy(run: Run, m: Module, count: i32, asked: Instance[]) {
+function madeBy(
+  run: Run,
+  m: Module,
+  count: i32,
+  asked: Instance[],
+  entry: boolean,
+) {
   run.open = ""
   const start = m.start
   if start == null { return }
@@ -207,7 +237,13 @@ function madeBy(run: Run, m: Module, count: i32, asked: Instance[]) {
     const i = run.all.list[k]
     if i.home.key == m.key { m.made.push(i) }
   }
-  checkOrder(run, m, start)
+  // One taken from the build before runs what it ran there.
+  const calm = m.calm && leftBelow(run, m).length == 0
+  const sound = !calm
+    && start.faults.length == 0
+    && m.made.every((i) => i.faults.length == 0)
+  const e = if sound { orderStart(run, m, start, count, entry) } else { null }
+  if e != null { m.faults.push(e) }
   checkDefaults(run, m, start)
 }
 
@@ -230,72 +266,6 @@ function checkDefaults(run: Run, m: Module, start: Instance) {
       )
     }
   })
-}
-
-// Refuses a start that reads a variable which may have no value yet, or calls what does.
-function checkOrder(run: Run, m: Module, start: Instance) {
-  // The variables above whose declaration the start still is, and by its key, each as `unset` names it.
-  const late: {[string]: boolean} = Map()
-  const slots: {[string]: i32} = Map()
-  // The variables that the modules before it left with no value.
-  const left: {[string]: boolean} = Map()
-  for _key, b in run.modules {
-    for key in b.left.keys() { left[key] = true }
-  }
-  for c in m.cells {
-    late[c.key] = true
-    slots[c.key] = -2 - c.decl
-  }
-  for _name, a in m.answers {
-    const k = a.known
-    if k != null && k.tree == null { late[keyOf(a)] = true }
-  }
-  let seen: {[string]: boolean} = Map()
-  let unset: i32[] = []
-  for e in start.events {
-    if e.does == "write" || e.does == "declare" { late.delete(e.key) }
-    if e.does == "end" {
-      for c in m.cells {
-        if e.unset.includes(-2 - c.decl) { m.left[c.key] = true }
-      }
-    }
-    if e.does == "read" && (left.has(e.key) || late.has(e.key)) {
-      m.faults.push(tooEarly(e.node))
-      return
-    }
-    if e.does != "call" || late.length + e.unset.length + left.length == 0 {
-      continue
-    }
-    // A value given in an arm that ends is no value after it.
-    if e.unset !== unset {
-      unset = e.unset
-      seen = Map()
-    }
-    const todo = [e.key]
-    while todo.length > 0 {
-      const key = todo.pop() ?? ""
-      const at = run.all.byKey[key]
-      if at == null || seen.has(key) { continue }
-      seen[key] = true
-      for x in run.all.list[at].events {
-        if x.does == "call" { todo.push(x.key) }
-        const early = late.has(x.key)
-        if (x.does == "read" || x.does == "write") && early
-          || x.does == "read"
-            && (left.has(x.key) || unset.includes(slots[x.key] ?? 0)) {
-          m.faults.push(tooEarly(e.node))
-          return
-        }
-      }
-    }
-  }
-}
-
-function tooEarly(node: i32): Fault {
-  return faultAt(
-    node,
-    { q: "unbuilt", name: "a use of a variable before its value" },
-  )
 }
 
 // Whether `m` is one of std's, which a program compiles only what it uses of.
@@ -572,9 +542,14 @@ function declareTop(m: Module, node: i32) {
     }
     return
   }
-  const again = m.imports.has(name) || n is FuncDecl && m.tops.has(name)
-  if again {
+  if m.imports.has(name) {
     m.faults.push(faultAt(node, { q: "redeclared", name }))
+    return
+  }
+  if n is FuncDecl && m.tops.has(name) {
+    m.faults.push(
+      faultAt(node, { q: "unbuilt", name: "functions of one name" }),
+    )
     return
   }
   m.tops[name] = node

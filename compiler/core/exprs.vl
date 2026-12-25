@@ -60,6 +60,7 @@ import {
   pickTree,
   withParts,
 } from "./consts"
+import { nameTokOf } from "./hear"
 import { assign, closeBody, imm, joinVar, let_, openBody, stmt } from "./code"
 import { tokOf } from "./record"
 import {
@@ -93,6 +94,7 @@ import {
   event,
   fault,
   found,
+  heard,
   held,
   holderOf,
   isBool,
@@ -107,6 +109,7 @@ import {
   numberAt,
   oneOf,
   operand,
+  ownType,
   placed,
   plain,
   raise,
@@ -130,6 +133,7 @@ import {
   writeElement,
 } from "./lists"
 import { mapField, putEntry, readEntry } from "./maps"
+import { overlap } from "./equals"
 import { tested } from "./nonempty"
 import {
   forget,
@@ -163,8 +167,15 @@ import {
 // The value of expression `node`. `want` is the type of the place it goes to, or -1: only a join
 // reads it, for its arms.
 export function expr(w: Walk, node: i32, want: i32): Value {
+  const v = valued(w, node, want)
+  const h = heard(w)
+  if h != null { h.types[node] = ownType(v.tree, v.ty) }
+  return v
+}
+
+function valued(w: Walk, node: i32, want: i32): Value {
   const n = nodeAt(node)
-  w.b.tok = tokOf(node)
+  w.b.node = node
   return match n {
     NumLit => constant(literalTree(n.numText))
     BoolLit => plain(BOOL, imm(BOOL, n.boolVal))
@@ -205,6 +216,7 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
 function readName(w: Walk, n: Ident, node: i32): Value {
   const b = bindingOf(w, n.identName)
   if b == null { return topConst(w, n.identName, node) }
+  names(w, node, b)
   if b.ahead {
     fault(w, node, { q: "unassigned", name: n.identName })
     return noValue()
@@ -215,6 +227,14 @@ function readName(w: Walk, n: Ident, node: i32): Value {
   }
   const known = knownOf(w, b)
   return if known < 0 { readOf(w, b, node) } else { readKnown(w, b, known, node) }
+}
+
+// Tells the listener that `node` is the name of `b`.
+function names(w: Walk, node: i32, b: Binding) {
+  const h = heard(w)
+  if h == null { return }
+  h.types[node] = ownType(b.tree, b.ty)
+  h.means[node] = nameTokOf(b.node, b.name)
 }
 
 // Stores `v`, the value of `node`, in binding `b`; the value of the assignment where it is `used`.
@@ -299,6 +319,7 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
     fault(w, at, { q: "unassigned", name: t.identName })
     return noValue()
   }
+  names(w, at, b)
   const v = expr(w, n.binRight, b.ty)
   if b.fixed {
     fault(w, node, { q: "const", name: t.identName })
@@ -317,7 +338,7 @@ function topBinding(w: Walk, name: string, node: i32): Binding | null {
   if a.cell != null && !isAbove(w, a) { return cellBinding(w, a, a.cell) }
   match a.means {
     "absent" => {
-      fault(w, at, { q: "undeclared", name })
+      unbuilt(w, at, "the name '" + name + "'")
     }
     "constant" => {
       fault(w, node, { q: "const", name })
@@ -435,7 +456,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const r = expr(w, n.binRight, -1)
   if left.ty == NEVER || r.ty == NEVER { return noValue() }
   const l = held(w, left, mark)
-  w.b.tok = tokOf(node)
+  w.b.node = node
   if n.binIdent != 0 {
     const both = [l, r].every(
       (v) => listNode(w, v.ty) != null || recordNode(w, v.ty) != null || isKeyed(w, v.ty),
@@ -726,6 +747,49 @@ function mayMeet(w: Walk, a: i32, b: i32): boolean {
   return x == null && y == null && (mayFit(w.ts, a, b) || mayFit(w.ts, b, a))
 }
 
+// `l == r` where not both are numbers, nor strings, nor booleans.
+function partsEqual(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+): Value {
+  meets(w, l.ty, r.ty, "place", node)
+  let x = l
+  let y = r
+  let o = overlap(w.ts, l.ty, r.ty)
+  if o.how == "numbers" && (l.made != null || r.made != null) {
+    // What is written out there takes the other side's numbers.
+    const t = armType(w, l, r)
+    if t != NEVER {
+      y = plain(t, deliverTo(w, r, t, n.binRight))
+      x = plain(t, deliverTo(w, l, t, n.binLeft))
+      o = overlap(w.ts, t, t)
+    }
+  }
+  if o.how == "unbuilt" {
+    return unbuilt(w, node, "an equality of these types")
+  }
+  if o.how == "apart" {
+    fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
+    return noValue()
+  }
+  if o.how == "numbers" {
+    fault(w, node, { q: "equality", left: o.a, right: o.b, op })
+    return noValue()
+  }
+  if o.how == "none" {
+    return plain(BOOL, imm(BOOL, if op == "==" { 0 } else { 1 }))
+  }
+  const same = let_(w.b, BOOL, { veL: x.op, veR: y.op, veAt: -1 })
+  return plain(
+    BOOL,
+    if op == "==" { same } else { let_(w.b, BOOL, { poOp: "not", poArgs: [same] }) },
+  )
+}
+
 function equality(
   w: Walk,
   op: string,
@@ -741,12 +805,6 @@ function equality(
   if isStr(w, l.ty) && isStr(w, r.ty) { return compared(w, op, l.op, r.op) }
   const a = shapeOf(w.ts, l.ty)
   const b = shapeOf(w.ts, r.ty)
-  if listNode(w, a) != null && listNode(w, b) != null {
-    return unbuilt(w, node, "an equality of lists")
-  }
-  if isKeyed(w, a) && isKeyed(w, b) {
-    return unbuilt(w, node, "an equality of maps")
-  }
   const nullable = withNull(w, l, r)
   if nullable != NEVER {
     const some_ = shapeOf(w.ts, split(w.ts, nullable, NULL).no)
@@ -762,10 +820,7 @@ function equality(
       if op == "==" { eq } else { let_(w.b, BOOL, { poOp: "not", poArgs: [eq] }) },
     )
   }
-  if !isNum(a) || !isNum(b) {
-    fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
-    return noValue()
-  }
+  if !isNum(a) || !isNum(b) { return partsEqual(w, op, l, r, node, n) }
   const t = meeting(w, l, r)
   if t == NEVER || l.tree == null && r.tree == null && a != b {
     fault(w, node, { q: "equality", left: l.ty, right: r.ty, op })

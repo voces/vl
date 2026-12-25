@@ -33,10 +33,10 @@ import {
   Signature,
   instanceOf,
   noteAsk,
-  tokOf,
 } from "./record"
 import { isSpread, restOf } from "./build_lists"
 import { isListMethod, listMethod } from "./list_methods"
+import { nameTokOf } from "./hear"
 import { isKeyed, listNode } from "./lists"
 import { mapMethod, newMap } from "./maps"
 import { recordNode } from "./records"
@@ -81,6 +81,7 @@ import {
   bindingOf,
   event,
   fault,
+  heard,
   inVariable,
   isNum,
   isTemp,
@@ -121,8 +122,7 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
     if name == "print" { return print(w, n, node) }
     if name == "Map" || name == "Set" { return newMap(w, name, n, node, want) }
     if name == "fromCodePoint" { return ofCodePoint(w, n.callArgs, node) }
-    fault(w, n.callFn, { q: "undeclared", name })
-    return noValue()
+    return unbuilt(w, n.callFn, "the name '" + name + "'")
   }
   if a.means == "machine" { return numberOp(w, a.name, n, null, -1, node) }
   if a.means != "function" { return unbuilt(w, node, "a call of a value") }
@@ -261,6 +261,8 @@ function callTo(
   firstAt: i32,
   node: i32,
 ): Value {
+  const told = heard(w)
+  if told != null { told.means[n.callFn] = nameTokOf(a.node, a.name) }
   let s = a.sig
   if s == null { return noValue() }
   let types_: i32[] = []
@@ -361,8 +363,9 @@ function callTo(
     }
   }
   if unknown { return noValue() }
-  // Code that nothing reaches asks for no instance.
+  // Code that nothing reaches asks for no instance. The call counts for the start's order all the same.
   if !w.live {
+    event(w, "unreached", a.home.key + "#" + a.name, node)
     return if s.result < 0 { noValue() } else { nothing(w, s.result) }
   }
   const h = s.holes
@@ -411,7 +414,7 @@ function callTo(
     return noValue()
   }
   const args = argumentsAt(w, nodes, s.params, i.params, vs, marks)
-  w.b.tok = tokOf(node)
+  w.b.node = node
   if i.open || i.params.some((p) => isOpen(w.opens, p)) {
     settle(w.run.solve, i, w.i, w.run.walk)
   }
@@ -441,6 +444,7 @@ function callTo(
   }
   noteRises(w)
   event(w, "call", i.key, node)
+  if told != null { told.calls[n.callFn] = i.key }
   const r = call(
     w.b,
     { key: i.key, host: false, params: i.params, result: i.result },
@@ -619,12 +623,12 @@ function printed(w: Walk, v: Value, node: i32, arg: i32): Value {
   }
   event(w, "host", if t == STR { "print" } else { host }, node)
   if t == STR {
-    w.b.tok = tokOf(node)
+    w.b.node = node
     stmt(w.b, { efRhs: { pnV: o, pnKind: 2, pnFlush: 3 } })
     return plain(VOID, ovOf(-1))
   }
   if host == "" { return unbuilt(w, node, "a print of this type") }
-  w.b.tok = tokOf(node)
+  w.b.node = node
   const f: Callee = { key: host, host: true, params: [t], result: VOID }
   stmt(w.b, { efRhs: call(w.b, f, [o]) })
   return plain(VOID, ovOf(-1))
