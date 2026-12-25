@@ -14,7 +14,8 @@ import { decodeDiagData } from "../../compiler/diagnostics.ts";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { engineRefusal, invalidClaimedModule, invalidHeadline, softNote, softRefusals } from "./claimFallback.ts";
 import { TOKEN_KINDS, type Token } from "./tokens.ts";
-import { columnMap, endOffset, lineStarts } from "./utf16Columns.ts";
+import { retokenized } from "./retokenize.ts";
+import { columnMap, lineStarts } from "./utf16Columns.ts";
 
 /**
  * The seed's driver exports: every argument and result is an `i32`, and strings cross one
@@ -62,6 +63,11 @@ export const REQUIRED_EXPORTS: readonly string[] = (
   "typeScanDocCharAt typeScanDocLen typeScanNameCharAt typeScanNameLen ufcsScanAt " +
   "ufcsScanDetailCharAt ufcsScanDetailLen ufcsScanDocCharAt ufcsScanDocLen ufcsScanExportedAt " +
   "ufcsScanModuleAt ufcsScanNameCharAt ufcsScanNameLen vlRootCommit vlRootPush"
+).split(" ");
+
+/** Those that it calls beside them where the new core answers (`compiler/core_ask.vl`). */
+export const CORE_EXPORTS: readonly string[] = (
+  "coreDefAt coreEdit coreExportsAt coreHoverAt coreMembersAt coreNamesAt coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt setCoreNew"
 ).split(" ");
 
 /** An LSP source span (0-based line, 0-based UTF-16 character — the LSP convention). */
@@ -306,6 +312,25 @@ const readString = (len: number, at: (j: number) => number): string =>
 /** A string's UTF-8 byte length (a VL string's `.length`). */
 const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
 
+/** From how many characters on a text is worth handing over, or scanning, by what changed in it. */
+const FILE = 10_000;
+
+/** What makes `was` into `now`: the bytes of `was` that go, and the text in their place. Undefined where that is most of it. */
+const editBetween = (was: string, now: string): { from: number; until: number; put: string } | undefined => {
+  const least = Math.min(was.length, now.length);
+  // Half of a character that takes two units stays with the other half.
+  const inPair = (s: string, at: number) => (s.charCodeAt(at) & 0xfc00) === 0xdc00;
+  let head = 0;
+  while (head < least && was.charCodeAt(head) === now.charCodeAt(head)) head++;
+  if (head > 0 && (inPair(was, head) || inPair(now, head))) head--;
+  let tail = 0;
+  while (tail < least - head && was.charCodeAt(was.length - 1 - tail) === now.charCodeAt(now.length - 1 - tail)) tail++;
+  if (tail > 0 && inPair(was, was.length - tail)) tail--;
+  if (now.length - head - tail > now.length / 2) return undefined;
+  const from = utf8Length(was.slice(0, head));
+  return { from, until: from + utf8Length(was.slice(head, was.length - tail)), put: now.slice(head, now.length - tail) };
+};
+
 /** The same per-byte pull, left as BYTES — what a length-prefixed payload needs
  *  (`decodeDiagData`), since its lengths are UTF-8 byte counts. */
 const readBytes = (len: number, at: (j: number) => number): Uint8Array => {
@@ -356,6 +381,10 @@ const asSeverity = (s: string): VLDiagnostic["severity"] =>
  * tables answer wrongly from then on, so the instantiator gives another in its place. `wrapReader`
  * resolves `std:`; `resolveVlRoot` and `resolveModuleRoot` stage the checkout and module roots the
  * CLI would.
+ *
+ * `beside` is given where the new core answers (`VL_CORE=new`): a second instance of the same seed, for
+ * the passes over one text alone, so that they leave the checked program where it is. `besideKeys` are the
+ * modules that it holds beside each program.
  */
 export const createWasmChecker = (
   instantiateSeed: (broken?: Exports) => Exports | undefined,
@@ -363,6 +392,8 @@ export const createWasmChecker = (
   resolveVlRoot?: (entryKey: string) => string | undefined,
   resolveModuleRoot?: (key: string) => string,
   testUnsupported = false,
+  beside?: () => Exports | undefined,
+  besideKeys: () => string[] = () => [],
 ) => {
   // An editor reads every std declaration (completion, hover), so each instance checks std whole:
   // the lazy dependency check is a CLI cost cut (docs/architecture/proposals/lazy-check.md).
@@ -414,12 +445,20 @@ export const createWasmChecker = (
   };
 
   // The source the seed holds, pushed again only when it differs.
-  let held: { exp: Exports; source: string } | undefined;
+  const held = new WeakMap<Exports, string>();
   const pushSource = (exp: Exports, source: string): void => {
-    if (held?.exp === exp && held.source === source) return;
-    exp.srcReset();
-    pushString(exp.srcPush, source);
-    held = { exp, source };
+    const was = held.get(exp);
+    if (was === source) return;
+    const edit = beside !== undefined && was !== undefined && source.length >= FILE ? editBetween(was, source) : undefined;
+    if (edit === undefined) {
+      exp.srcReset();
+      pushString(exp.srcPush, source);
+    } else {
+      exp.coreSpliceBegin();
+      pushString(exp.srcPush, edit.put);
+      exp.coreSpliceEnd(edit.from, edit.until);
+    }
+    held.set(exp, source);
   };
 
   // Reset the module table, run the import-fetch loop against the reader, then stage the
@@ -445,7 +484,9 @@ export const createWasmChecker = (
     // The module-arming gate is the seed's own (`srcNeedsModules`, compiler/cli_util.vl's
     // `cliNeedsModules`), read over the staged source, so the entry is staged FIRST.
     pushSource(exp, source);
-    if (exp.srcNeedsModules() !== 0) {
+    // The new core offers the functions of all of std after a dot, so it holds them beside the program.
+    const extra = beside === undefined ? [] : besideKeys();
+    if (extra.length > 0 || exp.srcNeedsModules() !== 0) {
       // `std:` keys resolve through the host's reader wrapper.
       const readModule = wrapReader ? wrapReader(read) : read;
       const pushed = pushedFor(exp);
@@ -472,6 +513,7 @@ export const createWasmChecker = (
         pushed.set(key, { text: src, bytes: utf8Length(src) });
       };
       commit(entryKey, source);
+      for (const key of extra) commit(key, await readModule(key));
       for (;;) {
         const n = exp.modPendingCount();
         if (n === 0) break;
@@ -554,7 +596,9 @@ export const createWasmChecker = (
     source: string,
     entryKey: string,
     read: ModuleReader,
+    whole = false,
   ): Promise<void> => {
+    if (!whole && await editOf(exp, source, entryKey, read) === 1) return;
     const was = threw?.over;
     if (
       was !== undefined && was.source === source && was.entryKey === entryKey && was.read === read &&
@@ -581,6 +625,32 @@ export const createWasmChecker = (
       throw err;
     }
     s.checked = true;
+    if (beside !== undefined) checkedLast = s;
+  };
+
+  // The staging of the program that the new core checked last.
+  let checkedLast: Staged | undefined;
+  /**
+   * Where the new core answers: 1 when `source` differs from the text it checked last in at most one
+   * statement, which it then reads alone; -1 when that one doesn't parse, and only the rest of the file
+   * answers. Else 0: the text owes a check.
+   */
+  const editOf = async (exp: Exports, source: string, entryKey: string, read: ModuleReader): Promise<number> => {
+    const last = checkedLast;
+    if (last === undefined || last.exp !== exp || last.entryKey !== entryKey || last.read !== read) return 0;
+    if (last.generation !== readerGeneration) {
+      // A key in this very text retires what was read too, so ask whether another module's text has moved.
+      const now = readerGeneration;
+      const readModule = wrapReader ? wrapReader(read) : read;
+      const pushed = pushedFor(exp);
+      for (const key of graphOf(exp).slice(1)) {
+        if (await readModule(key) !== pushed.get(key)?.text) return 0;
+      }
+      last.generation = now;
+      if (checkedLast !== last || serving !== exp) return 0;
+    }
+    pushSource(exp, source);
+    return exp.coreEdit();
   };
 
 
@@ -604,7 +674,7 @@ export const createWasmChecker = (
     } else if (exp.hostAbi() !== LSP_ABI) {
       gateReason = `speaks host ABI ${exp.hostAbi()}`;
     } else {
-      const missing = REQUIRED_EXPORTS.filter((n) => typeof exp[n] !== "function");
+      const missing = [...REQUIRED_EXPORTS, ...(beside === undefined ? [] : CORE_EXPORTS)].filter((n) => typeof exp[n] !== "function");
       gateReason = missing.length === 0
         ? undefined
         : `lacks ${missing.length} export(s) this extension calls (${missing.slice(0, 3).join(", ")})`;
@@ -689,6 +759,94 @@ export const createWasmChecker = (
       const len = exp[`${name}At`](line, col);
       return len <= 0 ? undefined : readString(len, (j) => exp[`${name}CharAt`](j));
     });
+
+  const FIELD = "\u001f", ROW = "\u001e";
+  type CoreRows = { rows: string[][]; exp: Exports; source: string; entryKey: string };
+  /**
+   * What the new core answers to `ask` about `source` (`compiler/core_ask.vl`): rows, each an array of its
+   * fields. Another question may put its own text in place while this one waits, which `coreEdit` tells.
+   */
+  const askCore = async (
+    source: string,
+    entryKey: string,
+    read: ModuleReader,
+    ask: (exp: Exports) => number,
+  ): Promise<CoreRows> => {
+    for (let round = 0; round < 4; round++) {
+      const exp = usable();
+      if (exp === undefined) break;
+      // A statement that doesn't parse has to be checked for what it says itself.
+      if (round === 0 && await editOf(exp, source, entryKey, read) === -1) {
+        pushSource(exp, source);
+        const rows = exp.coreEdit() === -1 ? rowsOf(exp, ask(exp)) : [];
+        if (rows.length > 0) return { rows, exp, source, entryKey };
+      }
+      await ensurePrepared(exp, source, entryKey, read);
+      if (checkedLast?.exp !== exp || checkedLast.entryKey !== entryKey) continue;
+      pushSource(exp, source);
+      if (exp.coreEdit() === 1) return { rows: rowsOf(exp, ask(exp)), exp, source, entryKey };
+    }
+    return { rows: [], exp: {}, source, entryKey };
+  };
+  /** The question `name` at a 0-based position. */
+  const coreRows = (name: string) =>
+  (source: string, entryKey: string, read: ModuleReader, line: number, character: number): Promise<CoreRows> =>
+    askCore(source, entryKey, read, (exp) => exp[name](line + 1, seedCol(source, line, character)));
+  const rowsOf = (exp: Exports, len: number): string[][] =>
+    len <= 0 ? [] : readString(len, (j) => exp.coreTextAt(j)).split(ROW).map((r) => r.split(FIELD));
+  const bindingsOf = (rows: string[][]): WasmScopeBinding[] =>
+    rows.map(([name, standing, type, , doc, fields = ""]) => {
+      const exact = parseExactConst(fields);
+      const kind = standing === "function" ? 2 : standing === "parameter" ? 1 : 0;
+      return { name, kind, type, doc: doc || undefined, ...(exact ? { exact } : {}) };
+    });
+  type At = Parameters<ReturnType<typeof coreRows>>;
+  const coreHover = coreRows("coreHoverAt");
+  const coreDef = coreRows("coreDefAt");
+  const coreMembers = coreRows("coreMembersAt");
+  const coreNames = coreRows("coreNamesAt");
+  const coreTypes = coreRows("coreTypesAt");
+
+  /** The queries that the new core answers in place of today's checker. */
+  const coreQueries = {
+    definitionSiteAt: async (...at: At): Promise<WasmDefinitionSite | undefined> => {
+      const { rows: [row], exp, source, entryKey } = await coreDef(...at);
+      if (row === undefined) return undefined;
+      const [m, line, col] = row.map(Number);
+      const range = seedRange(moduleText(exp, source, m), line, col, line, col + utf8Length(row[3]));
+      const key = m <= 0 || m >= exp.modKeyCount() ? entryKey : moduleKey(exp, m);
+      return { key, range, exportedName: row[3], declLine: line, declCol: range.start.character };
+    },
+    hoverTypeAt: async (...at: At): Promise<string | undefined> => (await coreHover(...at)).rows[0]?.[0] || undefined,
+    docAt: async (...at: At): Promise<string | undefined> => (await coreHover(...at)).rows[0]?.[1] || undefined,
+    constAt: async (...at: At): Promise<WasmExactConstAt | undefined> => {
+      const [type, , role, fields] = (await coreHover(...at)).rows[0] ?? [];
+      const value = fields === undefined ? undefined : parseExactConst(fields);
+      if (value === undefined || (role !== "decl" && role !== "use")) return undefined;
+      return { ...value, role, type: role === "use" ? type : "" };
+    },
+    expectedAt: async (): Promise<WasmExpected | undefined | null> => undefined,
+    exportsAt: async (source: string, entryKey: string, read: ModuleReader, key: string): Promise<WasmScopeBinding[]> =>
+      bindingsOf((await askCore(source, entryKey, read, (exp) => exp.coreExportsAt(graphOf(exp).indexOf(key)))).rows),
+    typeNamesAt: async (source: string, entryKey: string, read: ModuleReader): Promise<WasmTypeName[]> =>
+      (await coreTypes(source, entryKey, read, 0, 0)).rows.map(([name, , detail, , doc]) => ({ name, detail, doc: doc || undefined })),
+    scopeAt: async (...at: At): Promise<WasmScopeBinding[]> =>
+      bindingsOf((await coreNames(...at)).rows),
+    memberCompletionsAt: async (...at: At): Promise<WasmMemberCompletion[]> =>
+      (await coreMembers(...at)).rows.filter(([, standing]) => standing !== "function").map((
+        [name, standing, detail, , doc],
+      ) => ({ name, detail, isMethod: standing === "method" || detail.includes(") => "), isGetter: false, doc: doc || undefined })),
+    ufcsCandidatesAt: async (...at: At): Promise<WasmUfcsCandidate[]> => {
+      const { rows, exp } = await coreMembers(...at);
+      const keys = rows.length === 0 ? [] : graphOf(exp);
+      return rows.filter(([, standing]) => standing === "function").map(([name, , detail, m, doc]) => ({
+        name,
+        detail,
+        moduleKey: keys[Number(m)] ?? "",
+        doc: doc || undefined,
+      }));
+    },
+  };
 
   /** The declaration of the binding at the cursor, with its module, as resolved at that site. */
   const definitionSiteAt = atQuery<WasmDefinitionSite | undefined>(nothing, (exp, line, col, source, entryKey) => {
@@ -959,17 +1117,18 @@ export const createWasmChecker = (
 
   /** The entry's own exports and resolved imports, for the unused-export pass. */
   const moduleSurface = (source: string, entryKey: string): WasmModuleSurface => {
-    const exp = usable();
+    const exp = alone();
     if (exp === undefined) return { exports: [], imports: [] };
+    if (beside !== undefined) stageRoot(exp, entryKey);
     // Commit the entry alone so `modScan` fills its tables; no dependency fetch is needed. The
     // one-module table is not a reusable staging.
-    staged = undefined;
+    if (staged?.exp === exp) staged = undefined;
     exp.modReset();
     pushString(exp.modKeyPush, entryKey);
     pushString(exp.modSrcPush, source);
     exp.modCommit(1);
     // This push is what the seed's cache now holds for `entryKey`.
-    pushedFor(exp).set(entryKey, { text: source, bytes: utf8Length(source) });
+    if (exp === serving) pushedFor(exp).set(entryKey, { text: source, bytes: utf8Length(source) });
 
     const exports = count(exp.expCount())
       .filter((i) => exp.expModAt(i) === 0)
@@ -1078,7 +1237,7 @@ export const createWasmChecker = (
     if (!speaksAbi(exp)) return abiMismatchDiag(exp);
     // One `checkSrcSym` per keystroke fills the diagnostics and leaves the tables that hover,
     // tokens and inlays reuse.
-    await ensurePrepared(exp, source, entryKey, read);
+    await ensurePrepared(exp, source, entryKey, read, true);
     return readDiags(exp, source);
   };
 
@@ -1169,13 +1328,21 @@ export const createWasmChecker = (
     return bytes;
   };
 
+  // The instance for a pass over one text.
+  const alone = (): Exports | undefined => {
+    const exp = usable();
+    return exp === undefined || beside === undefined ? exp : beside();
+  };
+
   // Stage `source` alone for a pass that never resolves imports. `parses` is whether the pass
   // re-parses into the shared arena, so the staging it leaves owes a check again.
-  const stageText = (source: string, parses: boolean): Exports | undefined => {
-    const exp = usable();
+  const stageText = (source: string, parses: boolean, over = alone()): Exports | undefined => {
+    const exp = over;
     if (exp === undefined) return undefined;
-    if (staged !== undefined && (staged.exp !== exp || staged.source !== source)) staged = undefined;
-    if (staged !== undefined && parses) staged.checked = false;
+    if (staged !== undefined && staged.exp === exp) {
+      if (staged.source !== source) staged = undefined;
+      else if (parses) staged.checked = false;
+    }
     pushSource(exp, source);
     return exp;
   };
@@ -1209,8 +1376,8 @@ export const createWasmChecker = (
   ]);
 
   /** The lint pass (`lint.vl`) over `source`, each finding with its `code` and severity. Parse-only. */
-  const lint = (source: string): VLDiagnostic[] => {
-    const exp = stageText(source, true);
+  const lint = (source: string, over = alone()): VLDiagnostic[] => {
+    const exp = stageText(source, true, over);
     if (exp === undefined) return [];
     return count(exp.lintSrc()).map((i) => { // -1 is a parse error: no rows
       const code = rowText(exp, "lintCode", i);
@@ -1233,6 +1400,13 @@ export const createWasmChecker = (
   /** Whether `source` lexes and parses. */
   const parses = (source: string): boolean => (stageText(source, true)?.lintSrc() ?? 0) >= 0;
 
+  /** The same for a text that the next questions are about, which the new core may read a part of. */
+  const reads = async (source: string, entryKey: string, read: ModuleReader): Promise<boolean> => {
+    const exp = usable();
+    const near = exp === undefined ? 0 : await editOf(exp, source, entryKey, read);
+    return near === 0 ? parses(source) : near === 1;
+  };
+
   /**
    * `lint` with `source` staged as the entry of its graph, so a rule can see an imported
    * module's declarations. Shares the staging `check` reuses.
@@ -1244,7 +1418,7 @@ export const createWasmChecker = (
   ): Promise<VLDiagnostic[]> => {
     const exp = usable();
     if (exp !== undefined) await ensureStaged(exp, source, entryKey, read);
-    return lint(source);
+    return lint(source, exp);
   };
 
   const scanTokens = (exp: Exports, source: string): Token[] => {
@@ -1254,7 +1428,7 @@ export const createWasmChecker = (
       const line = lspLineOf(exp.lexLineAt(i));
       const start = { line, character: cols.toUtf16(line, exp.lexColAt(i)) };
       const from = starts[line] + start.character;
-      const to = endOffset(source, from, exp.lexLenAt(i));
+      const to = cols.past(from, exp.lexLenAt(i));
       const raw = source.slice(from, to);
       const kind = TOKEN_KINDS[exp.lexClassAt(i)];
       let endLine = line;
@@ -1287,19 +1461,25 @@ export const createWasmChecker = (
     return tokensOf(stageText(blank, false)!, blank);
   };
 
-  // One edit asks for the same text several times: folds, colours, hints, the open call.
-  let lastTokens: { exp: Exports; source: string; toks: readonly Token[] } | undefined;
+  // One edit asks for the same text several times: folds, colours, hints, the open call. The next one
+  // differs from it in a line or so.
+  type Scanned = { exp: Exports; source: string; toks: readonly Token[] };
+  let lastTokens: Scanned | undefined;
+  let lastFile: Scanned | undefined;
 
   /**
    * Every token of `source` in order, comments included. Lexing only, so synchronous and good
    * mid-edit: a `"` never closed ends at its own line instead of taking the rest of the file.
    */
   const tokens = (source: string): readonly Token[] => {
-    const now = usable();
+    const now = alone();
     if (lastTokens !== undefined && lastTokens.exp === now && lastTokens.source === source) return lastTokens.toks;
-    const exp = stageText(source, false);
-    if (exp === undefined) return [];
-    lastTokens = { exp, source, toks: tokensOf(exp, source) };
+    if (now === undefined) return [];
+    const near = source.length >= FILE && lastFile?.exp === now
+      ? retokenized(lastFile.source, lastFile.toks, source, (part) => scanTokens(stageText(part, false)!, part))
+      : undefined;
+    lastTokens = { exp: now, source, toks: near ?? tokensOf(stageText(source, false)!, source) };
+    if (source.length >= FILE) lastFile = lastTokens;
     return lastTokens.toks;
   };
 
@@ -1414,11 +1594,17 @@ export const createWasmChecker = (
     formatSrc,
     lint,
     parses,
+    reads,
+    /** Whether the new core answers. */
+    asksCore: () => beside !== undefined,
+    /** What module `key`, held beside the program, exports: the new core's alone to answer. */
+    exportsAt: coreQueries.exportsAt,
     lintInGraph,
     bumpReaderGeneration,
     graphCheckCount,
     stagingCounts,
     lastGraph,
+    ...(beside === undefined ? {} : coreQueries),
   };
   return Object.fromEntries(
     Object.entries(queries).map(([name, query]) => [name, guarded(query as (...args: unknown[]) => unknown)]),

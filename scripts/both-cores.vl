@@ -16,7 +16,8 @@
 //   --whole           compile the whole compiler too, which takes minutes
 //   --check           exit 1 when a program of right.txt isn't right, or one that known.txt
 //                     doesn't name is wrong, accepted, invalid, crashing or endless, or when
-//                     `vl check` refuses a program that is right
+//                     `vl check` refuses a program that is right, or the editor's answers
+//                     (tests/node/lsp_core.ts) are wrong
 //   --records         only build a program again and again from what the build before left in the cache
 //                     folder (`scripts/lib/core-records.vl`), as --check does as well
 //   --again         with --check: build every program that is right a second time from what the first build
@@ -209,9 +210,22 @@ function touched(): boolean {
   const base = spawn("git", ["merge-base", "HEAD", "origin/master"])
   if base.code != 0 { return true }
   const files = shell(
-    "{ git diff --name-only \{trim(base.out)}; git ls-files --others --exclude-standard; } | grep -E '^(compiler|std|scripts/vl-host)/|^scripts/(both-cores|lib/core-grade)' | grep -vE '^compiler/(check|elab|fnrep|inst|mono|typecheck)' | head -1",
+    "{ git diff --name-only \{trim(base.out)}; git ls-files --others --exclude-standard; } | grep -E '^(compiler|std|scripts/vl-host|lsp/src)/|^scripts/(both-cores|lib/core-grade)|^tests/node/lsp_core' | grep -vE '^compiler/(check|elab|fnrep|inst|mono|typecheck)' | head -1",
   )
   return files != ""
+}
+
+// What fails of the editor's questions to the core of compiler `wasm`.
+function editorFails(wasm: string): string[] {
+  const r = spawn(
+    "sh",
+    [
+      "-c",
+      "VL_TOOLING_COMPILER=\{wasm} node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test --test-reporter=tap tests/node/lsp_core.ts 2>&1",
+    ],
+  )
+  if r.code == 0 { return [] }
+  return ["tests/node/lsp_core.ts fails:\n\{r.out}"]
 }
 
 const ALL = "every file"
@@ -913,6 +927,7 @@ function main(argv: string[]) {
       ...refusedByCheck(rows, wasm),
       ...records(wasm),
       ...again(rows, wasm, includes(argv, "--again")),
+      ...editorFails(wasm),
     ]
     for b in bad { print(b) }
     if bad.length > 0 {

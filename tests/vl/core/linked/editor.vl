@@ -2,6 +2,7 @@
 // told to have, and where it is declared.
 
 import { expect, fail, it } from "std:test"
+import { some } from "std:array"
 import { join } from "std:str"
 import {
   FuncDecl,
@@ -21,7 +22,7 @@ import {
   takeEdit,
   walkedAgain,
 } from "../../../../compiler/core/editor"
-import { membersAt, namesAt } from "../../../../compiler/core/offers"
+import { exportsOf, membersAt, namesAt } from "../../../../compiler/core/offers"
 import { nodeLastTok, nodeStartTok } from "../../../../compiler/fmt_util"
 import { parseProgram } from "../../../../compiler/parser"
 import { vcLoadToks } from "../../../../compiler/tok_load"
@@ -409,3 +410,50 @@ it("answers in an edited function what it answers in the checked one", () => {
     }
   }
 })
+
+it(
+  "offers what a module beside the program exports, and walks none of it",
+  () => {
+    forgetTexts()
+    const ts = newTypes()
+    const run = newRun(ts, null)
+    const sources = sourcesOf(
+      [
+        {
+          key: "std:aside",
+          src: "export function twice(self: string) { return self + self }\nexport function bad(n: i32): string { return n }\nexport function late(n: i32): never { return late(n) }",
+          uses: [],
+        },
+        {
+          key: "main",
+          src: "const word = \"a\"\nconst bytes = word.bytes()\nprint(word.length)\nprint(bytes.length)",
+          uses: [],
+        },
+      ],
+    )
+    sources[0].aside = true
+    const w = walkProgram(run, sources)
+    expect(w.faults.length).toEqual(0)
+    expect(run.all.list.some((i) => i.home.key == "std:aside")).toBeFalse()
+    const q = editorOf(run, w)
+    const aside = run.modules["std:aside"]
+    if aside == null { fail("no module") }
+    expect(exportsOf(q, aside).map((o) => o.name + ": " + o.ty).join("; ")).toEqual(
+      "twice: (self: string) => string; bad: (n: i32) => string; late: (n: i32) => never",
+    )
+    const said: string[] = []
+    for t in 0 until tokStreamLen() {
+      if tokText(t) != "length" { continue }
+      const all = membersAt(q, t)
+      said.push(
+        all
+          .filter((o) => o.name == "twice" || o.name == "get")
+          .map((o) => o.name + ": " + o.ty)
+          .join("; "),
+      )
+    }
+    expect(said.join(" / ")).toEqual(
+      "twice: () => string / get: (i32) => i32 | null",
+    )
+  },
+)

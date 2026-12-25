@@ -767,11 +767,6 @@ function modCacheLookup(key: string, src: string): ModFile | null {
   return null
 }
 
-// Lexes the entry: a program's first module, or the one source.
-function vcLoadEntry() {
-  vcLoadToksEntry(if modKeys.length > 0 { modSrcs[0] } else { vcSource() })
-}
-
 // The entry source and its lexed stream: `P.toks` itself, never a second copy. `n` is the length
 // the lexer left; only a diagnostic-free lex banks, so a replay owes none. Module mode drops the
 // bank rather than hold a stream alive that nothing can read.
@@ -1264,9 +1259,9 @@ export function setOptimized(on: i32): i32 {
 
 // What checks a program in place of this pipeline, and compiles it with `emit`, for `-O` where
 // `optimized`, or null (`core_build.vl`): the host sets it once, before the first program. `boundary` is
-// what the file it compiled last has at its host's side.
+// what the file it compiled last has at its host's side. An editor `asks` more of a checked program.
 type OtherBuild = {
-  build: (emit: boolean, optimized: boolean) => i32,
+  build: (emit: boolean, optimized: boolean, asks: boolean) => i32,
   boundary: () => Boundary | null,
 }
 let otherBuild: OtherBuild | null = null
@@ -1290,6 +1285,7 @@ export type ParsedModule = {
   exports: Declared[],
   hosts: ExternDecl[],
   hostVars: ExternGlobalDecl[],
+  aside: boolean | null,
 }
 
 // The host's functions and variables that module `m`, a tree at `root`, declares.
@@ -1313,19 +1309,21 @@ function parsedHostVars(root: i32): ExternGlobalDecl[] {
 }
 
 // The program's modules, each after those it imports: none where the graph is wrong, which leaves its
-// diagnostics.
-export function parsedModules(): ParsedModule[] {
+// diagnostics. With `whole`, those of std that the host staged beside the program too, as `aside`.
+export function parsedModules(whole: boolean): ParsedModule[] {
   if modKeys.length == 0 {
     const node = P.nodes.length
     const tok = tokStreamLen()
-    vcLoadEntry()
+    const text = vcMended()
+    vcLoadToksEntry(text)
     const root = parseProgram()
-    const own = modExportNamesOf(vcSource()) ?? []
+    mendRaise(0)
+    const own = modExportNamesOf(text) ?? []
     return [
       {
         key: "entry",
         root,
-        src: vcSource(),
+        src: text,
         cuts: [],
         span: { node, nodeEnd: P.nodes.length, tok, tokEnd: tokStreamLen() },
         dep: false,
@@ -1333,6 +1331,7 @@ export function parsedModules(): ParsedModule[] {
         exports: own.map((name): Declared => ({ local: name, key: "entry", name })),
         hosts: parsedHosts(0),
         hostVars: parsedHostVars(root),
+        aside: false,
       },
     ]
   }
@@ -1340,7 +1339,7 @@ export function parsedModules(): ParsedModule[] {
   for r in imps {
     if !impWritten(r) && modIndexOfKey(r.key) < 0 { homeOn = false }
   }
-  if modOrderGraph() != 0 { return [] }
+  if modOrderGraph(whole) != 0 { return [] }
   const roots = modParseAll()
   const out: ParsedModule[] = []
   for root, o in roots {
@@ -1381,6 +1380,7 @@ export function parsedModules(): ParsedModule[] {
         exports,
         hosts: parsedHosts(m),
         hostVars: parsedHostVars(root),
+        aside: modAside[m],
       },
     )
   }
@@ -1434,7 +1434,7 @@ function compileSrcOnce(): i32 {
   // Module mode (H3): a non-empty module table runs the multi-file pipeline
   // (order/validate → parse-merge → rename/rewrite → check/emit). With an EMPTY
   // table (every existing consumer) the single-source path below is untouched.
-  if otherBuild != null { return otherBuild.build(true, optShape) }
+  if otherBuild != null { return otherBuild.build(true, optShape, false) }
   if modKeys.length > 0 { return modCompileNear(1) }
   vcLoadToksEntry(vcSource())
   const root = parseProgram()
@@ -1544,7 +1544,7 @@ function checkSrcOnce(): i32 {
   plusLinksClear()
   symSetEnabled(0)
   pipelineReset()
-  if otherBuild != null { return otherBuild.build(false, false) }
+  if otherBuild != null { return otherBuild.build(false, false, false) }
   // Module mode (H3) — see compileSrc; `check` runs the same pipeline minus emit.
   if modKeys.length > 0 { return modCompileNear(0) }
   vcLoadToksEntry(vcSource())
@@ -2082,6 +2082,7 @@ function checkSrcSymOnce(): i32 {
   symSetEnabled(1)
   pipelineReset()
   symCheckedRootIx = -1
+  if otherBuild != null { return otherBuild.build(false, false, true) }
   if modKeys.length > 0 {
     const mrc = modCompileNear(0)
     symCheckedRootIx = modLastMerged
@@ -2135,6 +2136,7 @@ export function symBindingId(i: i32): i32 { return symOccBinding(i) }
 // A module's tokens occupy a contiguous range of the merged `P.toks`, recorded as
 // `modLoadStart`/`modLoadMod`; maps the occurrence's anchor token into that range.
 // Single-file mode (no module load) is always 0.
+export function modKeyAt(m: i32): string { return modKeys[m] ?? "" }
 export function modOfTok(tok: i32): i32 { return srcmapModOfTok(tok) }
 
 // Whether the entry being checked is a std module: by its graph key, else by the entry path
@@ -5049,9 +5051,13 @@ function modBuiltinImportNote(name: string): string {
     + "` is a builtin and needs no import; remove it from this list"
 }
 
-// `modCompile`'s step 1: orders and validates the graph by a DFS from the entry (table index 0).
-// Returns 1 when that left resolution diagnostics, banked tokenless, and 0 otherwise.
-function modOrderGraph(): i32 {
+// Per module, whether the program doesn't reach it.
+let modAside: boolean[] = []
+
+// `modCompile`'s step 1: orders and validates the graph by a DFS from the entry (table index 0), with
+// `whole` one from each other std module before it. Returns 1 when that left resolution diagnostics,
+// banked tokenless, and 0 otherwise.
+function modOrderGraph(whole: boolean = false): i32 {
   modState = []
   modOrder = []
   modDiags = []
@@ -5062,6 +5068,15 @@ function modOrderGraph(): i32 {
   }
   modMissingImportIndex()
   modReachSet()
+  modAside = []
+  for m in modReach { modAside.push(!m) }
+  if whole {
+    modReach = []
+    for _ in modKeys { modReach.push(true) }
+    for m in 1 until modKeys.length {
+      if modState[m] == 0 && modKeyIsStd(modKeys[m]) { modVisit(m, 0) }
+    }
+  }
   modVisit(0, 0)
   if modDiags.length > 0 {
     // No tokens are loaded yet, so each carries its own position.

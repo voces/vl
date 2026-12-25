@@ -14,11 +14,15 @@ import {
   reportFound,
   reportWrong,
   setOtherBuild,
+  vcSource,
 } from "./driver"
+import { Walked } from "./core/module"
+import { Run } from "./core/values"
 import { ropePush, wBytes, wName, wSection, wTarget, wULEB } from "./emit_bytes"
 import { W, gEmitNames, gEmitSrcMap } from "./gen_state"
 import { u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
 import { srcmapEntryKey, srcmapFileOfTok, srcmapPlaceOfTok } from "./srcmap"
+import { vcParseBlocked } from "./tok_load"
 import { decodeUtf8Unchecked } from "std:bytes"
 import { encodeUtf8 } from "std:utf8"
 
@@ -156,10 +160,19 @@ function srcSection(entries: CodeEntry[]) {
 // The host's side of the last file.
 let boundary: Boundary | null = null
 
-function build(emit: boolean, optimized: boolean): i32 {
+// The last program that an editor asked to check, and the text of its file. It is there where the program
+// has mistakes too, all but those that end the parse.
+export type Built = { run: Run, walked: Walked, src: string }
+
+let asked: Built | null = null
+
+export function coreProgram(): Built | null { return asked }
+
+function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
   boundary = null
-  const modules = parsedModules()
-  if P.diags.length > 0 { return 1 }
+  asked = null
+  const modules = parsedModules(asks)
+  if if asks { vcParseBlocked() } else { P.diags.length > 0 } { return 1 }
   const sources = modules.map(
     (m) => ({
       key: m.key,
@@ -168,6 +181,7 @@ function build(emit: boolean, optimized: boolean): i32 {
       text: textDigest(srcmapPlaceOfTok(m.span.tok) + m.src, m.cuts),
       span: m.span,
       dep: m.dep,
+      aside: m.aside,
       imports: m.imports,
       exports: m.exports,
       hosts: m.hosts,
@@ -182,7 +196,8 @@ function build(emit: boolean, optimized: boolean): i32 {
       if bytes == null { all.delete(ONLY) } else { all[ONLY] = bytes }
     }
   }
-  const r = compileCore(sources, had, had != null, emit, optimized)
+  const r = compileCore(sources, had, had != null, emit, optimized, asks)
+  if asks { asked = { run: r.run, walked: r.walked, src: vcSource() } }
   if had != null {
     offer(had.modules, r.saved.modules, WALK, only)
     offer(had.units, r.saved.units, CODE, only)
@@ -193,6 +208,7 @@ function build(emit: boolean, optimized: boolean): i32 {
   }
   for w in r.wrong { reportWrong(w.text, w.node, w.tok) }
   for f in r.findings { reportFound(f.text, f.node, f.code) }
+  if P.diags.length > 0 { return 1 }
   if r.wrong.length > 0 { return 2 }
   ropePush(W, r.bytes)
   const side = r.side

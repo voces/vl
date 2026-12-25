@@ -23,7 +23,7 @@ import {
   stdExportSurfaces,
   wordAt,
 } from "./editorText.ts";
-import { expectedCompletions, filledAt, stringAt } from "./expected.ts";
+import { expectedCompletions, filledAt, lastBefore, stringAt } from "./expected.ts";
 import { moduleSpecs, type OpenDocument, type SearchHost } from "./exportUsers.ts";
 import { foldingRanges, type VlFoldingKind } from "./folding.ts";
 import {
@@ -453,24 +453,26 @@ const before = (a: FeaturePosition, b: FeaturePosition): boolean =>
   a.line < b.line || (a.line === b.line && a.character < b.character);
 
 /** Whether `pos` is in a string's text or a comment, where nothing is a name. */
-const inPlainText = (toks: readonly Token[], pos: FeaturePosition): boolean =>
-  toks.some((t) =>
-    before(t.start, pos) &&
-    (before(pos, t.end) || (t.text.startsWith("//") && t.kind === "comment" && !before(t.end, pos))) &&
-    ["string", "template", "comment"].includes(t.kind)
-  );
+const inPlainText = (toks: readonly Token[], pos: FeaturePosition): boolean => {
+  const t = toks[lastBefore(toks, pos)];
+  return t !== undefined && ["string", "template", "comment"].includes(t.kind) &&
+    (before(pos, t.end) || (t.kind === "comment" && t.text.startsWith("//") && !before(t.end, pos)));
+};
 
 /** The import whose braces hold `pos`. */
 const importListAt = (
   imports: readonly ImportStatement[],
   toks: readonly Token[],
   pos: FeaturePosition,
-): ImportStatement | undefined =>
-  imports.find((stmt) => {
+): ImportStatement | undefined => {
+  const last = toks[lastBefore(toks, pos)];
+  return imports.find((stmt) => {
+    if (last === undefined || last.from < stmt.from || last.to > stmt.to) return false;
     const inside = toks.filter((t) => t.from >= stmt.from && t.to <= stmt.to);
     const [open, close] = ["{", "}"].map((b) => inside.find((t) => t.text === b && t.kind === "punct"));
     return open !== undefined && close !== undefined && !before(pos, open.end) && !before(close.start, pos);
   });
+};
 
 /**
  * Completions at `pos`. After a `.`: the receiver's fields, then the UFCS functions it
@@ -511,13 +513,13 @@ export const completionsAt = async (
       await ask(ctx, checker.expectedAt(source, entryKey, reader, at.line, at.character, arg), undefined) ?? undefined,
   );
   if (held !== undefined || expected[0]?.kind === "property") return expected;
-  const stdExports = await stdExportSurfaces(checker, reader, reader, stdCache);
+  const std = (beside?: [string, string]) => stdExportSurfaces(checker, reader, reader, stdCache, beside);
 
   if (dotted) {
     // One source answers both halves: the receiver's fields, then its UFCS functions, over the
-    // file's graph plus every std module.
-    const probe = ufcsProbeSource(text, file.imports, ufcsProbeModules(stdExports), pos);
-    if (!checker.parses(probe.source)) probe.source = closeLineAt(probe.source, pos.line + probe.lineOffset, pos.character + UFCS_PROBE_PROP.length, checker);
+    // file's graph plus every std module, which the new core holds without an import.
+    const probe = ufcsProbeSource(text, file.imports, checker.asksCore() ? [] : ufcsProbeModules(await std()), pos);
+    if (!await checker.reads(probe.source, entryKey, reader)) probe.source = closeLineAt(probe.source, pos.line + probe.lineOffset, pos.character + UFCS_PROBE_PROP.length, checker);
     const at = [probe.source, entryKey, reader, pos.line + probe.lineOffset, pos.character] as const;
     const fields = memberCompletionsFromWasm(await ask(ctx, checker.memberCompletionsAt(...at), []));
     const byName = new Set(fields.map((f) => f.name));
@@ -526,9 +528,35 @@ export const completionsAt = async (
     return [...fields, ...ufcsCompletions(file, entryKey, candidates, taken, checker.resolveSpecifier)];
   }
 
+  // The new core reads the names that a name there could have, so the text holds one.
+  let named = source;
+  if (checker.asksCore()) {
+    const line = lineAt(text, pos.line), word = asWritten ? wordAt(text, pos) : undefined;
+    const from = word?.range.start.character ?? pos.character, to = word?.range.end.character ?? pos.character;
+    const lines = text.split("\n");
+    const withLine = (now: string) => [...lines.slice(0, pos.line), now, ...lines.slice(pos.line + 1)].join("\n");
+    const probed = withLine(line.slice(0, from) + UFCS_PROBE_PROP + line.slice(to));
+    const closed = (t: string, end: number) => closeLineAt(t, pos.line, end, checker);
+    const past = from + UFCS_PROBE_PROP.length;
+    // A keyword is no name, and a longer word may be meant.
+    const kept = word !== undefined && file.tokens[lastBefore(file.tokens, pos)]?.kind !== "keyword";
+    const tries = [
+      ...(kept ? [() => source, () => closed(source, pos.character)] : [() => probed, () => closed(probed, past)]),
+      // Where no name can stand, what a statement there could start with.
+      () => withLine(line.slice(0, from).replace(/\S/g, " ") + UFCS_PROBE_PROP),
+    ];
+    named = tries[1]();
+    for (const one of tries) {
+      const now = one();
+      if (!await checker.reads(now, entryKey, reader)) continue;
+      named = now;
+      break;
+    }
+  }
+  const stdExports = await std([named, entryKey]);
   const bindings = await ask(
     ctx,
-    checker.scopeAt(source, entryKey, reader, pos.line, pos.character),
+    checker.scopeAt(named, entryKey, reader, pos.line, pos.character),
     [],
   );
   const byName = new Map<string, Completion>();
@@ -538,7 +566,7 @@ export const completionsAt = async (
   for (const c of scopeCompletionsFromBindings(bindings)) byName.set(c.name, c);
   // Type names never take a label a value already holds: at a use site the value is
   // what the author reaches for.
-  const typeNames = await ask(ctx, checker.typeNamesAt(source, entryKey, reader), []);
+  const typeNames = await ask(ctx, checker.typeNamesAt(named, entryKey, reader), []);
   for (const c of typeCompletionsFromWasm(typeNames, (n) => byName.has(n))) {
     byName.set(c.name, c);
   }
