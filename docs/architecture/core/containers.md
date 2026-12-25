@@ -96,8 +96,10 @@ lists it (`Made.held`), and is never made at a type which that value does not ha
 
 **Lists out of lists.** `compiler/core/build_lists.vl` evaluates every part first and puts the list
 together after. A list stored as the new one is copied whole; any other is read element by element, and
-each element goes into its slot like any value. So is a list that came out of a slot, whose layout only
-the running program knows.
+each element goes into its slot like any value. A list that came out of a slot may be stored either way, and
+the walk cannot know. `likeNew` writes both, behind a read of a variable that says whether that slot's lists
+are stored as a new one is (`ALIKE`). `compiler/core/unit.vl:factOf` answers it from the program's layouts
+and keeps one of the two.
 
 **Reads that may find nothing.** `xs.pop() ?? d`, `xs.get(i) == null` and a `pop()` as a statement say
 what happens then, so the read hands them its test and the code that takes the value

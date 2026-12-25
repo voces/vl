@@ -19,7 +19,7 @@ import {
   tsTextAt,
   tsToName,
 } from "../ast"
-import { some } from "std:array"
+import { every, mapIndexed, some } from "std:array"
 import { ovOf } from "../ir"
 import { deliver } from "./deliver"
 import { kindOf, knownAs } from "./fits"
@@ -130,6 +130,9 @@ export function writtenArgs(
   return if out.includes(NEVER) || !isBounded(w, a, h, out, node) { null } else { out }
 }
 
+// How many times the types of a call are worked out anew from what the functions among its arguments give.
+const MOST_TURNS = 4
+
 // The type arguments that `vs`, the arguments of a call of `a`, bind. One that they say nothing of is
 // open, and takes its type from what the call's result is used for.
 export function boundBy(
@@ -140,19 +143,59 @@ export function boundBy(
   vs: Value[],
   node: i32,
 ): i32[] | null {
-  const out: i32[] = []
-  for hole, k in h.types {
-    const met: Met[] = []
+  const met: Met[][] = h.types.map((hole) => {
+    const found: Met[] = []
     for p, i in params {
       if p >= 0 {
-        addMet(w, p, { v: vs[i], made: vs[i].made?.ty ?? -1 }, hole, met)
+        addMet(w, p, { v: vs[i], made: vs[i].made?.ty ?? -1 }, hole, found)
       }
     }
-    const t = typeOf(w, met)
-    out.push(
-      if t >= 0 { t } else { openAt(w.opens, "of " + intText(node) + " " + h.names[k], "walk") },
-    )
+    return found
+  })
+  let out = met.map((found) => typeOf(w, found))
+  // What a function gives rests on what it takes, and so on the types that the other arguments bind.
+  const funcs: i32[] = []
+  for p, i in params {
+    if p >= 0 && kindOf(w.ts, p).form == "func" && hasPart(w.ts, p, h.types) {
+      funcs.push(i)
+    }
   }
+  let turns = 0
+  while funcs.length > 0 && turns < MOST_TURNS {
+    turns += 1
+    const at = signatureAt(
+      w,
+      a,
+      out.map((t) => if t < 0 { UNKNOWN } else { t }),
+      node,
+    )
+    if at == null { return null }
+    const now = met.map((found) => found.slice(0, found.length))
+    const left: i32[] = []
+    for hole, k in h.types {
+      if out[k] < 0 { left.push(hole) }
+    }
+    for i in funcs {
+      const n = kindOf(w.ts, params[i])
+      const last = n.kids.length - 1
+      if n.kids.slice(0, last).some((k) => hasPart(w.ts, k, left)) { continue }
+      const r = w.run.gives(w, vs[i], at.params[i], node)
+      if r == null { continue }
+      for hole, k in h.types {
+        addMet(w, n.kids[last], { v: r, made: -1 }, hole, now[k])
+      }
+    }
+    const before = out
+    out = now.mapIndexed((found, k) => {
+      const t = typeOf(w, found)
+      return if t >= 0 { t } else { before[k] }
+    })
+    if out.mapIndexed((t, k) => t == before[k]).every((d) => d) { break }
+  }
+  out = out.mapIndexed((t, k) => {
+    if t >= 0 { return t }
+    return openAt(w.opens, "of " + intText(node) + " " + h.names[k], "walk")
+  })
   return if isBounded(w, a, h, out, node) { out } else { null }
 }
 
@@ -201,7 +244,13 @@ function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
     w.ts,
     structure(w.ts, if m.made < 0 { NEVER } else { m.made }),
   )
-  if n.form == "map" || n.form == "set" {
+  if n.form == "func" {
+    const own = kindOf(w.ts, v.ty)
+    if own.form != "func" || own.kids.length != n.kids.length { return }
+    for k, i in n.kids {
+      addMet(w, k, { v: plain(own.kids[i], ovOf(-1)), made: -1 }, hole, met)
+    }
+  } else if n.form == "map" || n.form == "set" {
     const own = kindOf(w.ts, v.ty)
     if own.form != n.form { return }
     for k, i in n.kids {
@@ -605,7 +654,7 @@ export function grows(w: Walk, i: Instance, decl: i32, types: i32[]): boolean {
   let now = types
   let steps = 0
   while true {
-    if at.decl == decl {
+    if at.decl == decl && at.stands == null {
       const had = at.params.concat(at.args)
       let more = false
       for t, k in now { more = more || hasInside(w.ts, t, had[k]) }

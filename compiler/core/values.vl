@@ -2,7 +2,16 @@
 
 import { Asked, Fault, Finding, Said, faultAt } from "./asked"
 import { KeptCode } from "./kept"
-import { BoolLit, Ident, Param, Paren, StrLit, nodeAt } from "../ast"
+import {
+  BoolLit,
+  FuncDecl,
+  Ident,
+  P,
+  Param,
+  Paren,
+  StrLit,
+  nodeAt,
+} from "../ast"
 import { OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join } from "./joins"
 import { ConstWhy, Tree, aloneType, constAt } from "./consts"
@@ -21,6 +30,8 @@ import {
   writeGlobal,
 } from "./code"
 import {
+  Answer,
+  Binding,
   Called,
   Deed,
   Event,
@@ -34,6 +45,8 @@ import {
   tokOf,
 } from "./record"
 import { Solve } from "./solve"
+
+export { Binding, Local } from "./record"
 import {
   BOOL,
   F32,
@@ -52,7 +65,15 @@ import {
 import { deliver } from "./deliver"
 import { Listener, nameTokOf } from "./hear"
 import { Made, madeAt } from "./made"
-import { holdsUnsaid, isUnsaid, kindOf, knownAs, ownOf } from "./fits"
+import {
+  holdsFunc,
+  holdsUnsaid,
+  isKnown,
+  isUnsaid,
+  kindOf,
+  knownAs,
+  ownOf,
+} from "./fits"
 import { Opens, given, isOpen, meetOpens } from "./opens"
 import {
   membersOf,
@@ -64,36 +85,7 @@ import {
 } from "./shapes"
 import { split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
-import { heldAt, isView, listOf, slotType, varies } from "./types"
-
-// A name in scope. `tree` is what a `const` of constants stands for wherever it is read. `width` is
-// the declaration of a `let` that a literal gave its type, which a use may widen, or -1.
-export type Binding = {
-  name: string,
-  node: i32,
-  ty: i32,
-  slot: i32,
-  tree: Tree | null,
-  fixed: boolean,
-  width: i32,
-  writes: i32,
-  // The parameter with no written type that it holds the value of, or -1.
-  from: i32,
-  wide: i32,
-  // Whether its type is written.
-  written: boolean,
-  // The key of its cell where functions share it, or "". `slot` is then a number below -1, no other
-  // variable's, and no slot of the code.
-  cell: string,
-  // Whether its declaration is still to come in the block that holds it.
-  ahead: boolean,
-  // The literal that only this variable holds, or null.
-  made: Made | null,
-  // Where it holds nothing yet, being read out of a list still open: the name of that part, or -1.
-  open: i32,
-  // The place in `Walk.names` of the binding that it hides, or -1.
-  hides: i32,
-}
+import { heldAt, isView, listOf, seenAs, slotType, varies } from "./types"
 
 export function binding(
   name: string,
@@ -120,6 +112,8 @@ export function binding(
     made: null,
     open: -1,
     hides: -1,
+    depth: 0,
+    func: null,
   }
 }
 
@@ -151,19 +145,18 @@ export type Value = {
 // Whether a read found something, and what writes the code that gives it where it did.
 export type Maybe = { has: Opnd, take: () => Value }
 
-// What a test or a write showed of the variable in `slot`, or of a part of it: it is a `ty`, as long as
-// the variable has been written `writes` times.
+// What a test, or a write where `wrote`, showed of the variable in `slot`: it is a `ty`, as long as it
+// has been written `writes` times. `path` names the part that the fact is about, "" for the variable
+// itself, and `steps` the fields on the way. A fact that `ends` at calls and at writes of those
+// fields holds while none came after `at`.
 export type Fact = {
   slot: i32,
   ty: i32,
   writes: i32,
-  // The part, "" for the variable itself, and the fields on the way to it.
   path: string,
   steps: string[],
-  // Whether it ends at a call and at a write of one of those fields that comes after `at`.
   ends: boolean,
   at: i32,
-  // Whether a write says so, and not a test.
   wrote: boolean,
 }
 
@@ -241,13 +234,10 @@ export type Walk = {
   // For each part that a test read, the count then and the type it read.
   testedAt: {[i32]: i32},
   testedTy: {[i32]: i32},
+  // The parts that a getter gave, as nodes.
+  gotten: Map<i32, boolean>,
   // The variables that functions share, as this walk last read or wrote each, and how often it wrote each.
-  cells: {[string]: Binding},
   cellWrites: {[i32]: i32},
-  // The length of `known` where the loop around this place begins.
-  outside: i32,
-  // The reads `v.x` that call a getter, by node.
-  got: Map<i32, boolean>,
   // The last `push` of a value on a list, as a node.
   pushed: i32,
   // How many elements the empty list written at a node is made with room for.
@@ -277,6 +267,14 @@ export type Run = {
   statement: (w: Walk, node: i32) => void,
   expr: (w: Walk, node: i32, want: i32) => Value,
   walk: (i: Instance) => void,
+  // The walk that is going on, or null.
+  now: Walk | null,
+  // The call of function value `f` with `vs`, each out of the node in `nodes`.
+  call: (w: Walk, f: Value, nodes: i32[], vs: Value[], node: i32) => Value,
+  // What a function value gives when it is called as one of a function type (stands.vl).
+  gives: (w: Walk, f: Value, func: i32, node: i32) => Value | null,
+  // Notes that a value of the first type goes where the second is known of it (stands.vl).
+  stood: (w: Walk, from: i32, to: i32, node: i32, kept: boolean) => void,
   // Who hears what the walk of one instance finds, or null.
   hears: Listener | null,
   // The type of a value that is one of two, where its place asks for none.
@@ -285,6 +283,8 @@ export type Run = {
   before: Run | null,
   // The code of the last build's functions.
   kept: KeptCode,
+  // By the name that its type has: each function that is a value somewhere.
+  funcs: {[string]: Answer},
   // How many builds came before it.
   edition: i32,
   walked: {[string]: boolean},
@@ -324,10 +324,8 @@ export function newWalk(run: Run, i: Instance): Walk {
     ended: Map(),
     testedAt: Map(),
     testedTy: Map(),
-    cells: Map(),
+    gotten: Map(),
     cellWrites: Map(),
-    outside: 0,
-    got: Map(),
     pushed: -1,
     room: Map(),
     ready: Map(),
@@ -814,6 +812,15 @@ export function delivered(
   if v.tree == null && isLiteralAt(v, node) && rootOf(w.ts, to) == v.ty {
     return v.op
   }
+  const seen = typeAt(w.ts, to)
+  if seen.form == "seen" && isKnown(w.ts, seen.kids[0]) {
+    if !same(w.ts, ownOf(w.ts, v.ty), seen.kids[0]) {
+      unbuilt(w, node, "a variable that holds one of several functions")
+      return v.op
+    }
+    w.run.stood(w, v.ty, seen.kids[1], node, true)
+    return operand(w, v, node)
+  }
   if !slot { meets(w, v.ty, to, "place", node) }
   // A number that goes where null may be too takes the width of the number there.
   const inner = if mayBeNull(w.ts, to) { split(w.ts, to, NULL).no } else { to }
@@ -823,6 +830,10 @@ export function delivered(
   const from = widened(w, v, if isNum(inner) { inner } else { to })
   const d = deliver(w.ts, from, to, false)
   if d.how == "refused" {
+    if isKnown(w.ts, ownOf(w.ts, from)) && isKnown(w.ts, to) {
+      unbuilt(w, node, "a variable that holds one of several functions")
+      return v.op
+    }
     if narrowed(w, v) || remade(w, v, to) { return v.op }
     fault(w, node, { q: "expected", to: to, from: from, name: "" })
     return v.op
@@ -831,6 +842,20 @@ export function delivered(
   if d.how == "convert" || v.tree != null && nullable {
     const at = if nullable { d.at } else { to }
     return heldAs(w, numberAt(w, v, at, node), at, to)
+  }
+  if holdsFunc(w.ts, to)
+    && holdsFunc(w.ts, from)
+    && !same(w.ts, ownOf(w.ts, from), to) {
+    if kindOf(w.ts, to).form != "func" {
+      unbuilt(
+        w,
+        node,
+        "a value whose functions are of other types than its place says",
+      )
+      return v.op
+    }
+    w.run.stood(w, from, to, node, false)
+    return operand(w, v, node)
   }
   if !slot && !isAt(w.ts, d.at, to) {
     const n = typeAt(w.ts, to)
@@ -848,6 +873,11 @@ export function delivered(
   if mayBeNull(w.ts, v.ty) && nullable && !same(w.ts, v.ty, to) {
     const some_ = split(w.ts, to, NULL).no
     const own = split(w.ts, v.ty, NULL).no
+    if isNum(shapeOf(w.ts, own))
+      && isNum(shapeOf(w.ts, some_))
+      && !same(w.ts, own, some_) {
+      return widerOrNull(w, v, own, some_, to, node)
+    }
     if !same(w.ts, own, some_)
       && isContainer(typeAt(w.ts, shapeOf(w.ts, some_))) {
       fault(
@@ -876,6 +906,33 @@ export function delivered(
     return heldAs(w, delivered(w, v, inner, node, slot), inner, to)
   }
   return heldAs(w, operand(w, v, node), v.ty, to)
+}
+
+// `v`, a number of type `own` or null, as the wider number `wide` or null at type `to`.
+function widerOrNull(
+  w: Walk,
+  v: Value,
+  own: i32,
+  wide: i32,
+  to: i32,
+  node: i32,
+): Opnd {
+  const o = lasting(w, operand(w, v, node))
+  const none = let_(
+    w.b,
+    BOOL,
+    { rwOp: "ref.is_null", rwHeap: -1, rwArgs: [o], rwImm: 0 },
+  )
+  const out = joinVar(w.b, to)
+  const outer = openBody(w.b)
+  assign(w.b, out, heldAs(w, imm(NULL, 0), NULL, to))
+  const null_ = closeBody(w.b, outer)
+  w.b.at = []
+  const n = convert(w, heldAs(w, o, v.ty, own), shapeOf(w.ts, own), wide)
+  assign(w.b, out, heldAs(w, n, wide, to))
+  const some_ = closeBody(w.b, outer)
+  stmt(w.b, sIf(none, null_, some_, out, true))
+  return { ov: out }
 }
 
 // Whether a value of type `t` may be null and may be something else.
@@ -963,6 +1020,7 @@ export function rise(w: Walk, b: Binding, t: i32) {
 
 // The type that a name written at type `to` has when `v` is all that it ever holds.
 export function placed(w: Walk, v: Value, to: i32): i32 {
+  if isKnownAt(w, v.ty, to) { return seenAs(w.ts, ownOf(w.ts, v.ty), to) }
   if v.ty == UNKNOWN || !varies(w.ts, to) { return to }
   const d = deliver(w.ts, v.ty, to, false)
   if d.how == "refused" || d.at == NEVER { return to }
@@ -973,6 +1031,14 @@ export function placed(w: Walk, v: Value, to: i32): i32 {
   if one || same(w.ts, d.at, to) { return to }
   const all = unionOf(w.ts, [d.at, NULL])
   return if same(w.ts, all, to) { to } else { all }
+}
+
+// Whether a value of type `from` is a function that its type names, and `to` a function type that it can be
+// used as.
+function isKnownAt(w: Walk, from: i32, to: i32): boolean {
+  return kindOf(w.ts, to).form == "func"
+    && isKnown(w.ts, ownOf(w.ts, from))
+    && deliver(w.ts, from, to, false).how != "refused"
 }
 
 // The type `v` has once it goes to a place of type `to`: a `let` that a literal began takes
@@ -1043,6 +1109,7 @@ export function bindingOf(w: Walk, name: string): Binding | null {
 // Makes its name mean `b` until the innermost scope ends.
 export function bringIn(w: Walk, b: Binding) {
   b.hides = w.latest[b.name] ?? -1
+  b.depth = w.depth
   w.latest[b.name] = w.names.length
   w.names.push(b)
 }
@@ -1051,6 +1118,18 @@ export function bringIn(w: Walk, b: Binding) {
 export function bare(node: i32): i32 {
   const n = nodeAt(node)
   return if n is Paren { bare(n.parInner) } else { node }
+}
+
+// The function declared at `node`, or null.
+export function funcAt(node: i32): FuncDecl | null {
+  const n = if node < 0 || node >= P.nodes.length { null } else { nodeAt(node) }
+  return if n is FuncDecl { n } else { null }
+}
+
+// The lambda that expression `node` is, or -1.
+export function lambdaAt(node: i32): i32 {
+  const at = if node < 0 { -1 } else { bare(node) }
+  return if at >= 0 && nodeAt(at) is FuncDecl { at } else { -1 }
 }
 
 // Whether `v`, which `node` writes, is a literal.
