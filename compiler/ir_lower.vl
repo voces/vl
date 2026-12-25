@@ -1852,6 +1852,35 @@ export function irLStaged(o: Opnd): boolean {
   return o is OVar && o.ov >= 0 && o.ov < lwStackVal.length && lwStackVal[o.ov]
 }
 
+// Whether operand `o` is written where it is read, by code that does nothing but give a value: more may go
+// on the stack before it.
+export function irLCalm(o: Opnd): boolean {
+  if !(o is OVar) || o.ov < 0 || irLVarLocal(o) >= 0 { return true }
+  if irLStaged(o) || !isTemp(o.ov) { return false }
+  if tempSlotOf(o.ov) >= 0 { return true }
+  const r = tempRhs(o.ov)
+  if !irEffectPure(irRhsEffect(r)) { return false }
+  for x in irRhsOpnds(r) {
+    if !irLCalm(x) { return false }
+  }
+  return true
+}
+
+// Index `o` as a local and what is added to it, taken without a write; [] where it is no such sum.
+export function irLIndexParts(o: Opnd): i32[] {
+  const own = irLVarLocal(o)
+  if own >= 0 { return [own, 0] }
+  if !(o is OVar) || !irLCalm(o) || tempSlotOf(o.ov) >= 0 { return [] }
+  const r = tempRhs(o.ov)
+  if !(r is RPrimOp) || r.poOp != "add" { return [] }
+  const a = r.poArgs[0]
+  const k = r.poArgs[1]
+  const s = irLVarLocal(a)
+  if s < 0 || !(k is OImm) || k.oiBits < 0 || k.oiBits > 16 { return [] }
+  irLSkip(o)
+  return [s, k.oiBits as% i32]
+}
+
 // Consumes operand `o` without writing it, as a tail that reads the receiver itself does:
 // a temp's one use is taken in its order and its right-hand side never written; a variable
 // reads nothing.
@@ -5389,8 +5418,10 @@ function entryVal(r: RMapEntryRead | RListElem, nonNull: boolean) {
     irLOpnd(r.meLoc)
     fbStructGet(mapTypeIdxOf(r.meShape), MF_VALS)
     irLOpnd(r.meEntry)
-    fbI32Const(1)
-    fbI32Bin(107) // 0x6b i32.sub
+    if r.meFrom != 0 {
+      fbI32Const(1)
+      fbI32Bin(107) // 0x6b i32.sub
+    }
     fbArrayGet(mvValsBackOf(r.meShape))
     if nonNull { fbRefAsNonNull() }
     return 0
