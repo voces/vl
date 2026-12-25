@@ -317,6 +317,8 @@ that with a build from nothing; `--again` takes all of them.
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
+- A module with a function inside another, or one that hands a function on as a value, is walked by each build
+  (`saved.vl:isTellable`): only the walk around such a function knows what it reaches. Its code is still kept.
 - A check that takes everything still reads and lints every file.
 - `saidAt` knows nothing of the name after `typeof` and of a built-in function such as `print`.
 - In a statement that is being typed, a list that starts empty has the type its own text gives it: uses
