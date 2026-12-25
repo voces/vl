@@ -20,7 +20,8 @@ module, and none is kept.
    starts with too (`compiler/gen_open.vl:genOpen`). Where a checked program was compiled in the same
    instance, `genStateLeft` first clears what it left in the rest. `unitsOpen` takes the names of the functions, globals and
    table slots the producer gives out itself, in index order, what the host reaches (`umExports`,
-   `umHostGlobals`; the table must not be exported), and whether the build is `-O`. A name is made from content (the
+   `umHostGlobals`; the table must not be exported), which globals code sets before it reads them (`umCells`),
+   and whether the build is `-O`. A name is made from content (the
    module and the declaration), so an edit elsewhere leaves it alone.
 2. `repMint` gives a rep's id from its content. A rep that holds itself is asked for first
    (`repReserve`) and filled later (`repSet`), which fails where the content already has an id. Its
