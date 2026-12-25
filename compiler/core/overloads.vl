@@ -2,12 +2,15 @@
 // first parameters are of kinds with no value in common (M5.1), and those that come with the
 // receiver's type (E11.4).
 
+import { recordNode } from "./records"
+import { isKeyed, listNode } from "./lists"
+import { deliver } from "./deliver"
 import { every, find, includes, some } from "std:array"
 import { lastIndexOf } from "std:str"
 import { kindOf, knownAs } from "./fits"
 import { getDeclExported, getDeclPropOf } from "../ast"
-import { Answer, Import, Module, Signature, startOf } from "./record"
-import { membersOf, same, shapeMembers, shapeOf } from "./shapes"
+import { Answer, Import, Module, Signature, hasHole, startOf } from "./record"
+import { argumentOf, membersOf, same, shapeMembers, shapeOf } from "./shapes"
 import { BOOL, NEVER, STR, Types, intText, typeAt } from "./table"
 import { answerOf, passedOn, publicOf } from "./tops"
 import { Run, Walk, isNum, newWalk } from "./values"
@@ -54,14 +57,19 @@ export function isShown(m: Module, x: Import): boolean {
 // What a receiver of type `t` brings for method or operator `name` by the name of its type: the public
 // functions of the module that declares it.
 export function byTypeName(w: Walk, t: i32, name: string): Answer[] {
-  const key = declaredIn(w, t)
+  return broughtTo(w, w.m, t, name)
+}
+
+// The same in module `m`.
+export function broughtTo(w: Walk, m: Module, t: i32, name: string): Answer[] {
+  const key = declaredIn(w, m, t)
   return if key == "" { [] } else { publicsOf(w, key, name) }
 }
 
-// The key of the other module that declares the type `t` is named by, or "".
-function declaredIn(w: Walk, t: i32): string {
-  const key = moduleOf(w, t)
-  return if key == w.m.key { "" } else { key }
+// The key of the module other than `m` that declares the type `t` is named by, or "".
+function declaredIn(w: Walk, m: Module, t: i32): string {
+  const key = moduleOf(w, argumentOf(w.ts, knownAs(w.ts, t)))
+  return if key == m.key { "" } else { key }
 }
 
 // The key of the module that declares the type `t` is named by, or "".
@@ -114,6 +122,37 @@ export function holdsRendered(w: Walk, t: i32): boolean {
     }
   }
   return false
+}
+
+// Whether the `self` of `s` is of the kind of a value of type `t`.
+export function admits(w: Walk, s: Signature, t: i32): boolean {
+  const self = s.params[0]
+  if self < 0 { return true }
+  if hasHole(w.ts, s, self) {
+    const n = kindOf(w.ts, self)
+    if n.form == "list" { return listNode(w, t) != null }
+    const form = n.form
+    if form == "map" || form == "set" { return kindOf(w.ts, t).form == form }
+    if n.form != "record" { return true }
+    const r = recordNode(w, t)
+    return r != null && n.names.every((f) => r.names.includes(f))
+  }
+  const a = shapeOf(w.ts, self)
+  const b = shapeOf(w.ts, t)
+  if a == b || isNum(a) && isNum(b) { return true }
+  if listNode(w, a) != null { return listNode(w, b) != null }
+  if kindOf(w.ts, a).form == "union" {
+    return deliver(w.ts, t, self, false).how != "refused"
+  }
+  if isKeyed(w, a) { return kindOf(w.ts, a).form == kindOf(w.ts, b).form }
+  const x = recordNode(w, a)
+  const y = recordNode(w, t)
+  // A record type with a name is a kind of its own, and one without is of every kind that it fits.
+  return x != null
+    && y != null
+    && (shapeOf(w.ts, knownAs(w.ts, t)) == a
+    || typeAt(w.ts, knownAs(w.ts, t)).form == "record"
+    && deliver(w.ts, t, self, false).how != "refused")
 }
 
 // The module of std that every value of type `t` has its methods from, or "".

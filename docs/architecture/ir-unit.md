@@ -99,7 +99,8 @@ the map itself, `unitMapType` notes the map's heap type before their entries are
 comes after. The operations name the shape:
 `RMapNew` with `mnAt` -1 (an empty map, of its destination's rep), `RMapSet` (a write, a set's of a
 value it ignores), `RMapEntryRead` (the value at an entry), `RMapOp` and `RMapHelperOp` (size, find, delete,
-clear, the keys and values as lists). A find answers the entry counted from 1, or 0. Maps
+clear, the keys and values as lists). A find answers the entry counted from 1, or 0;
+a walk counts from 0, and `meFrom` says which an entry read takes. Maps
 stored alike share a shape, so a rep has to name the key and the value both, a set's
 value being void. String, `i32` and
 boolean keys are on the runtime's own lists; any other key a value `==` compares, numbers with `NaN`

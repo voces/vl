@@ -5,7 +5,7 @@ import { callThrough, funcAt } from "./stands"
 import { Asked } from "./asked"
 import { Made, madeAt } from "./made"
 import { Opens, anyOpen, isOpen, namedAs, resultAt, toldBy } from "./opens"
-import { functionsIn, isUnsaid, kindOf, knownAs } from "./fits"
+import { functionsIn, isUnsaid, kindOf } from "./fits"
 import {
   ArrayLit,
   BinExpr,
@@ -37,6 +37,8 @@ import {
   NEW,
   SETTLED,
   Signature,
+  hasHole,
+  hasPart,
   instanceOf,
   noteAsk,
 } from "./record"
@@ -51,6 +53,7 @@ import { settle } from "./solve"
 import { floorCall } from "./floor"
 import { hole } from "./std_calls"
 import {
+  admits,
   byTypeName,
   homeOf,
   meaningsOf,
@@ -61,13 +64,11 @@ import {
   asksFor,
   boundBy,
   grantOf,
-  grows,
-  hasHole,
-  hasPart,
   signatureAt,
   unboundIn,
   writtenArgs,
 } from "./generics"
+import { grows } from "./growth"
 import {
   hasMethod,
   literalText,
@@ -86,7 +87,6 @@ import {
   STR,
   UNKNOWN,
   VOID,
-  typeAt,
 } from "./table"
 import { isNumberOp, numberOp } from "./numbers"
 import { answerOf, defaultOf, isPrint, keyOf } from "./tops"
@@ -298,14 +298,14 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
       return callTo(w, a, n, x, m.memObj, node, null, want)
     }
   }
-  // `boundBy` lets through only a method that this module has too.
-  if asksFor(w, name) {
-    return unbuilt(w, node, "a method that a bound asks for")
-  }
   for near in byTypeName(w, x.ty, name) {
     if takesSelf(w, near, x) {
       return callTo(w, near, n, x, m.memObj, node, null, want)
     }
+  }
+  // `boundBy` lets through only a method that this module has too.
+  if asksFor(w, name) {
+    return unbuilt(w, node, "a method that a bound asks for")
   }
   if rootOf(w.ts, x.ty) == STR && hasMethod(name) {
     return method(w, x, name, n.callArgs, m.memObj, node)
@@ -376,37 +376,6 @@ export function takesSelf(w: Walk, a: Answer, x: Value): boolean {
 function valueIn(w: Walk, a: i32) {
   const n = nodeAt(a)
   w.run.expr(w, if n is Spread { n.spdArg } else { a }, -1)
-}
-
-// Whether the `self` of `s` is of the kind of a value of type `t`.
-export function admits(w: Walk, s: Signature, t: i32): boolean {
-  const self = s.params[0]
-  if self < 0 { return true }
-  if hasHole(w.ts, s, self) {
-    const n = kindOf(w.ts, self)
-    if n.form == "list" { return listNode(w, t) != null }
-    const form = n.form
-    if form == "map" || form == "set" { return kindOf(w.ts, t).form == form }
-    if n.form != "record" { return true }
-    const r = recordNode(w, t)
-    return r != null && n.names.every((f) => r.names.includes(f))
-  }
-  const a = shapeOf(w.ts, self)
-  const b = shapeOf(w.ts, t)
-  if a == b || isNum(a) && isNum(b) { return true }
-  if listNode(w, a) != null { return listNode(w, b) != null }
-  if kindOf(w.ts, a).form == "union" {
-    return deliver(w.ts, t, self, false).how != "refused"
-  }
-  if isKeyed(w, a) { return kindOf(w.ts, a).form == kindOf(w.ts, b).form }
-  const x = recordNode(w, a)
-  const y = recordNode(w, t)
-  // A record type with a name is a kind of its own, and one without is of every kind that it fits.
-  return x != null
-    && y != null
-    && (shapeOf(w.ts, knownAs(w.ts, t)) == a
-    || typeAt(w.ts, knownAs(w.ts, t)).form == "record"
-    && deliver(w.ts, t, self, false).how != "refused")
 }
 
 // Which parameter each argument written with one of `names` fills, `lead` places after the
@@ -733,15 +702,14 @@ function run(
   const result = s.result
   const written = s.params
   const args_ = types_.map((t) => anyOpen(w.opens, t))
-  let endless = false
   // Whether it is a function that nothing calls whose types grow.
   let idle = false
-  // A type that the call gives has no name in the instance, which other calls share.
-  const askAt = (types: i32[], asked: i32) => {
-    if asked < 0 && grows(w.run, w.i, a.node, types.concat(args_)) {
-      endless = true
+  // A type that the call gives has no name in the instance, which other calls share. Null where the types
+  // of such calls grow without end.
+  const askAt = (types: i32[], asked: i32): Instance | null => {
+    if asked < 0 && grows(w.run, w.i, a.node, types.concat(args_), node) {
       idle = types.concat(args_).some((t) => hasPart(w.ts, t, [UNKNOWN]))
-      return w.i
+      return null
     }
     const own = types.mapIndexed(
       (t, k) => if written[k] < 0 || isOpen(w.opens, t) { anyOpen(w.opens, t) } else { t },
@@ -758,7 +726,10 @@ function run(
       if asked < 0 { -1 } else { anyOpen(w.opens, asked) },
       small,
     )
-    if i.at == NEW && i.asker == null { i.asker = w.i }
+    if i.at == NEW && i.asker == null {
+      i.asker = w.i
+      i.askedAt = node
+    }
     if within != null && i.at == NEW {
       i.around = a.around
       i.reach = a.reach
@@ -768,12 +739,13 @@ function run(
     return i
   }
   const ask = (types: i32[]) => askAt(types, -1)
-  let i = chosen(w, ask, s.params, nodes, vs, node)
-  if idle { return goneBy([UNKNOWN]) }
-  if endless {
+  const at = chosen(w, ask, s.params, nodes, vs, node)
+  if at == null {
+    if idle { return goneBy([UNKNOWN]) }
     fault(w, node, { q: "grows", name: a.name })
     return noValue()
   }
+  let i = at
   const os = argumentsAt(
     w,
     nodes,
@@ -806,7 +778,7 @@ function run(
   // What the uses of a new list or record out of the call made of it, the callee is told: another
   // instance makes it at that type.
   if ty != i.result && !same(w.ts, ty, i.result) {
-    i = askAt(i.params, ty)
+    i = askAt(i.params, ty) ?? i
     settle(w.run.solve, i, w.i, w.run.walk)
     walked = true
     toldBy(w.opens, types, i.opens, "of " + placeName(w, node))
@@ -878,15 +850,15 @@ export function isLiteral(node: i32): boolean {
 }
 
 // The instance that a call at `vs` runs. A parameter with no written type takes its argument's,
-// except that the body has a say in a number written in the call (T9.5, T9.5a).
+// except that the body has a say in a number written in the call (T9.5, T9.5a). Null where `ask` gives none.
 function chosen(
   w: Walk,
-  ask: (types: i32[]) => Instance,
+  ask: (types: i32[]) => Instance | null,
   params: i32[],
   nodes: i32[],
   vs: Value[],
   node: i32,
-): Instance {
+): Instance | null {
   const types: i32[] = []
   const told: boolean[] = []
   for p, k in params {
@@ -896,7 +868,7 @@ function chosen(
     )
   }
   const own = ask(types)
-  if !told.some((t) => t) { return own }
+  if own == null || !told.some((t) => t) { return own }
   noteAsk(w.i, "uses", own.home.key, own.key, own)
   settle(w.run.solve, own, w.i, w.run.walk)
   const wide = []
@@ -924,10 +896,11 @@ function chosen(
   const all = types.slice(0, types.length)
   for k in wide { all[k] = I64 }
   const most = ask(all)
-  if isRight(w, most) { return most }
+  if most == null || isRight(w, most) { return most }
   for k in wide {
     types[k] = I64
-    if wide.length == 1 || !isRight(w, ask(types)) {
+    const one = if wide.length == 1 { null } else { ask(types) }
+    if one == null || !isRight(w, one) {
       types[k] = I32
       w.i.narrow[factAt(w, nodes[k])] = true
     }
