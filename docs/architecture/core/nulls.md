@@ -69,6 +69,16 @@ right-hand side that writes anything, by what the code's own effect table says o
 where the function wrote into a list or a map. So such a fact holds until the next of those,
 whatever list or map it writes, and none is followed into a loop.
 
+A fact ends at more than the language asks: at a store into a list of another type, at a call of a
+function with a type parameter, at the walk of a function made under the test. A mistake found at a
+read of such a part is the core's, and is said by name ("not built yet"), not as a mistake of the
+program. `asKnown` notes the read (`lapsedAt`, `Run.lapsed`) where a test showed the part, nothing
+wrote the variable since, and no write since could have reached the part: `wrotePart` keeps the count
+and the type of the part at every write to a field, an element or an entry, at every method of a list
+or a map, and at a call whose function writes a part. `shownInside` notes the reads in a function
+made under the test. `values.vl:fault` then says the name for any mistake at such a read or up to
+three steps around it.
+
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
@@ -90,6 +100,8 @@ record that is there is made again.
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped.
+- Names a refusal that is the core's: `Run.lapsed`, filled by `asKnown` and `shownInside`, read by
+  `values.vl:fault`; `wrotePart` at every write that may reach a part.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
   shared variable, `heldNow` where arms meet. Each asks `stands` and the count of writes, and nothing
   else.
@@ -112,6 +124,10 @@ print, or their refusal.
 
 ## Gaps
 
+- A refusal is named as the core's by the type of the part alone: a write through another name to a
+  part of the same type leaves the mistake as the program's, and so does a call whose function
+  writes any part. A call of a function with a type parameter that does write the part is named as
+  the core's.
 - A test of an element at an index that is not written out shows nothing, and a write to an element
   starts no fact; an index that is a variable needs that variable's count of writes in the fact.
   No test after a loop's end or a `break` shows anything.
