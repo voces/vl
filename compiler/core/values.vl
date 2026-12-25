@@ -428,6 +428,8 @@ export type Run = {
   meet: (w: Walk, a: Value, b: Value) => i32,
   // An operand of one type as a place of another holds it, and a literal in a place of a type, or null.
   restored: (w: Walk, o: Opnd, from: i32, to: i32) => Opnd,
+  // `unions.vl:narrowedTo`.
+  narrowed: (w: Walk, o: Opnd, from: i32, to: i32) => Opnd,
   literalInto: (w: Walk, v: Value, to: i32, node: i32) => Opnd | null,
   // Whether an operand of the first type is of the second (tests.vl).
   isOne: (w: Walk, o: Opnd, t: i32, x: i32) => Opnd,
@@ -542,9 +544,10 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     if b.ty != NEVER { op = readGlobal(w.b, b.cell, b.ty) }
   } else if b.common >= 0 {
     w.b.node = node
+    const whole = heldAt(w.ts, typeAt(w.ts, b.common).kids[0])
     op = let_(
       w.b,
-      b.ty,
+      whole,
       {
         gfV: ovOf(b.slot),
         gfIx: 0,
@@ -554,6 +557,8 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
         gfShared: false,
       },
     )
+    // One declared with no value is null until its first write, which each read comes after.
+    op = w.run.narrowed(w, op, whole, b.ty)
   }
   return {
     ty: b.ty,
@@ -1039,6 +1044,18 @@ export function narrowed(w: Walk, v: Value): boolean {
 // Whether `b` lives apart from the code's own variables, so that other code can write it at a call.
 export function isApart(b: Binding): boolean {
   return b.cell != "" || b.common >= 0
+}
+
+// The field of a shared variable that is declared with no value: null until it has one.
+export const LATE = "late"
+
+// The type of the variable that shared record `rec` holds.
+export function commonType(ts: Types, rec: i32): i32 {
+  const n = typeAt(ts, rec)
+  return heldAt(
+    ts,
+    if n.names[0] == LATE { split(ts, n.kids[0], NULL).no } else { n.kids[0] },
+  )
 }
 
 export function isCommonRecord(ts: Types, t: i32): boolean {

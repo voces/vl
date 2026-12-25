@@ -43,6 +43,11 @@ is said of a read of it.
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
 the value or null (`orNull`).
 
+What follows `?.` in one chain, its calls, reads and indexes, runs only where the value before it is
+one (T5.2a). `exprs.vl:guardOf` finds the first `?.` of a chain, and `optional` tests its receiver once
+and walks the whole chain again with that receiver's value given (`Walk.ready`), so each link has the
+one walk that it has without a `?.`.
+
 A fact about a field (`o.k.j`), or about a variable that functions share, holds a count too: the
 walk counts each call and each write to a field (`bump`), and remembers the count at the last
 write of each field name and at the last call. Such a fact stands while no call and no write to a
@@ -167,8 +172,8 @@ print, or their refusal.
   key and a push, and also at a `print`, at a new
   list (`code.vl:changing` leaves a push out by its kind), and at a call of a function that does one of these: the effect table has one class for all
   writes. A class there for writes into a list or a map that exists already removes the last three.
-- A call through a value that may be one of several functions ends every fact but the one below: one about a field, an element or a variable
-  that functions share.
+- A call through a value of a written function type ends every fact but the one below: one about a field, an element or a variable
+  that functions share. A read after it that needs the fact is refused by name.
 - A test that shows a variable's type by the fields it looked at (`u is A`, told by `k: "a"`) stands over a
   call through a value on trust (`Fact.rests`). The instance notes the type at the read
   (`Instance.trusts`), and every assignment to a field notes its name and the type of its value

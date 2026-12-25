@@ -3,7 +3,14 @@
 import { findIndex } from "std:array"
 import { leaveBare, leaveWith } from "./loop_values"
 import { functionsIn, holdsFunc, kindOf, ownOf } from "./fits"
-import { commonName, commonOf, commonRaised, isCommon } from "./common_vars"
+import {
+  commonLate,
+  commonName,
+  commonOf,
+  commonRaised,
+  isCommon,
+} from "./common_vars"
+import { isAnother } from "./generics"
 import { isGeneric } from "./known_funcs"
 import { standingBody } from "./stands"
 import { isLiteral } from "./calls"
@@ -497,17 +504,21 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     bind(w, b)
     return
   }
-  const written = if n.letType < 0 || isDropped(w, node) { -1 } else { typeAt(w, n.letType) }
+  let written = if n.letType < 0 || isDropped(w, node) { -1 } else { typeAt(w, n.letType) }
   const common = !fixed && isCommon(w, n.letName)
   if n.letInit < 0 {
     const kind = if common && written >= 0 { shapeOf(w.ts, written) } else { NEVER }
     const zero = if isNum(kind) { constant(literalTree("0")) } else if kind == BOOL { plain(BOOL, imm(BOOL, 0)) } else { null }
     if common && zero == null && written >= 0 {
-      unbuilt(
+      const b = commonLate(
         w,
+        n.letName,
+        commonName(w, node, written),
         node,
-        "a variable with no value yet that a function inside another shares",
+        written,
       )
+      bind(w, b)
+      w.unset = w.unset.concat([b.slot])
       return
     }
     if zero != null {
@@ -533,6 +544,9 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   const v = expr(w, n.letInit, written)
   if !common { findsWritten(w, n, node, written) }
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
+  // A type parameter that stands for a function is its signature here, and the variable holds the function that
+  // is written to it (T9.10).
+  if written >= 0 && isAnother(w, v.ty, written, n.letInit) { written = -1 }
   if written < 0 { asDeclared(w, v) }
   const tree = v.tree
   if written < 0 && fixed && tree != null && !isRun(tree) {
