@@ -25,6 +25,10 @@ allocates, writes, reads what may change or calls the host is a breach, and so a
 steps. A function that it calls is summed up once. The turns of a range with constant ends are counted, and
 any other loop is refused. This runs on each build, since a callee in another module may have changed.
 
+**Null tests.** A read that calls a getter is no part that a test can show to be there
+(`Walk.got`), as E11.5 has it. An operator may write any field, so what is known of fields ends at its call. In a
+loop that is learned too late for what was known before it, and the program is refused.
+
 **`flat` layouts.** `T.size` and `T.f` are numbers that `compiler/core/flat.vl:layoutPart` folds from
 the type, where no value has the name `T`. For a type parameter that is the type the instance has.
 
@@ -45,5 +49,6 @@ from the one before with a build from nothing.
 
 - A cast of a record to a nominal type and a value of a nominal type in a string are refused.
 - A method of a type's module that has no `self` type is not weighed against a getter of the same name.
+- An operator in a loop is refused where a null test before the loop showed a field.
 - A getter that is read through a parameter with no written type is refused where the parameter is
   named, with or without `!`. Read through `a ?? b` or the result of a call, it runs.

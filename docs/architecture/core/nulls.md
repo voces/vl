@@ -3,10 +3,11 @@
 [Architecture](../README.md) › [`core`](README.md) › `core-nulls`
 
 **Status:** partial. `T | null` is a value of the new core, and a test against `null` shows what a
-variable is. A fact is about a variable only.
+variable is, or a field of one at any depth.
 
 **Invariant.** A value that may be null is read by one test, whatever it is stored as, and a read
-at what a test showed is void as soon as the variable is written again.
+at what a test showed is void as soon as the variable is written again, and for a field or a
+variable that functions share, as soon as anything that could write it has run.
 
 ## How it works
 
@@ -33,6 +34,14 @@ over `null`.
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
 the value or null (`orNull`).
 
+A fact about a field (`o.k.j`), or about a variable that functions share, holds a count too: the
+walk counts each call and each write to a field (`bump`), and remembers the count at the last
+write of each field name and at the last call. Such a fact stands while no call and no write to a
+field of a name on its way came after it (`stands`), whatever object the write went to: two names
+may hold one object. `print` is the one call that ends nothing. A loop that calls, or that writes
+such a field, ends the fact before its first turn. The read of the part takes the fact
+(`asKnown`).
+
 ## Prevents by construction
 
 - A read at a type that a write since the test has made wrong: the fact is void by the count of
@@ -46,9 +55,10 @@ print, or their refusal.
 
 ## Gaps
 
-- A fact is about a variable: a `let` that functions share has none, and neither has a constant read
-  from another module. A test of a field or an element shows nothing, and no test after a loop's end
-  or a `break` does.
+- A test of an element shows nothing, and no test after a loop's end or a `break` does. Every call
+  ends what is known of a field or a shared variable, also one that writes neither.
+- A number that may be null, in a new record whose field takes a wider number, gives code that is
+  not valid.
 - A function with no written result type whose result holds its own result is refused.
 - A read that may find nothing, in a list or a map that nothing is put in, is refused: the value is
   null alone there.
@@ -56,7 +66,7 @@ print, or their refusal.
   stop does not say that it is a null assertion or where.
 - A boolean that may be null is in an object, as a number is, where the storage tables give it a
   third value.
-- A set's elements and a map's keys may not be null, and `==` of two values that may be null takes
-  numbers, booleans and strings only.
+- A set's elements and a map's keys may not be null, and a record that is not new does not
+  go to a place that may be null and names fewer fields.
 - A list or a map that may be null does not go to a place of another list or map type that may be
   null.
