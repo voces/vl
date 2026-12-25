@@ -2,6 +2,8 @@
 // holds. Counts end a fact: the variable's writes, and for a part that a function can reach, the calls and
 // field writes of the walk (`stands`).
 
+import { startsWith } from "std:str"
+import { decodeStr, strToCps } from "../strutil"
 import {
   BinExpr,
   Call,
@@ -28,6 +30,7 @@ import {
   let_,
   openBody,
   stmt,
+  storedLast,
 } from "./code"
 import { deliver } from "./deliver"
 import { ownOf, plainOf, readAt } from "./fits"
@@ -39,6 +42,7 @@ import { isPrint, sharedNamed } from "./tops"
 import {
   BOOL,
   COMMON,
+  F32,
   NEVER,
   NULL,
   STR,
@@ -76,7 +80,7 @@ import {
   readOf,
   widerOf,
 } from "./values"
-import { aloneType, constAt } from "./consts"
+import { aloneType, constAt, literalTree } from "./consts"
 import {
   isBox,
   literalBase,
@@ -308,7 +312,16 @@ export function endsOf(w: Walk, had: string[]): string[] {
   taken(w)
   const known: Map<string, boolean> = Map()
   for name in had { known[name] = true }
-  return had.concat(w.wrote.keys().filter((name) => !known.has(name)))
+  const out = had.slice(0, had.length)
+  for name in w.wrote {
+    // A caller knows no index of a callee apart.
+    const says = if startsWith(name, AT) { "[at]" } else { name }
+    if !known.has(says) {
+      known[says] = true
+      out.push(says)
+    }
+  }
+  return out
 }
 
 // A variable or a field of one, at any depth, that a fact can be about.
@@ -327,13 +340,12 @@ function spotOf(w: Walk, node: i32): Spot | null {
   }
   // An element or an entry at a written number or string. One that an operator gives is no part.
   if n is Index {
-    const at = nodeAt(bare(n.idxIndex))
-    const key = if at is NumLit { at.numText } else if at is StrLit { "\"" + at.strText + "\"" } else { "" }
+    const key = keyAt(n.idxIndex)
     if key == "" || w.gotten.has(bare(node)) { return null }
     const of = spotOf(w, n.idxArr)
     if of == null { return null }
     const steps = of.steps.slice(0, of.steps.length)
-    steps.push("[]")
+    steps.push(AT + key)
     steps.push("[at]")
     return { b: of.b, path: of.path + "[" + key + "]", steps }
   }
@@ -342,6 +354,34 @@ function spotOf(w: Walk, node: i32): Spot | null {
   const own = bindingOf(w, name)
   const b = if own == null && name != "" { sharedNamed(w, name) } else { own }
   return if b == null || b.tree != null { null } else { { b, path: "", steps: stepsTo(b) } }
+}
+
+// What a write at a written number or text is counted under, before the key. A write at any other index
+// counts under "[at]", as every element and entry.
+const AT = "[#"
+
+// The place that index `node` writes out, named by the literal's value so that every spelling of one
+// key has one name. "" for any other index.
+function keyAt(node: i32): string {
+  const at = nodeAt(bare(node))
+  if at is StrLit {
+    return "\"" + fromCodePoints(decodeStr(strToCps(at.strText)))
+  }
+  if !(at is NumLit) { return "" }
+  // The narrowest number type that a key may have: two spellings of one key at any type are one there.
+  const c = constAt(literalTree(at.numText), F32)
+  if c.amiss != "none" || c.run { return "" }
+  return intText(c.bits)
+}
+
+// Notes that the assignment to index `at` stored its value: where the index is written out and the store
+// is the one write since the last look, it reaches that place alone.
+export function storedAt(w: Walk, at: i32) {
+  const n = nodeAt(bare(at))
+  const key = if n is Index { keyAt(n.idxIndex) } else { "" }
+  if key == "" || !storedLast(w.b) || w.b.changes != w.changed + 1 { return }
+  w.changed = w.b.changes
+  bump(w, AT + key, NO_PART)
 }
 
 // What a call that writes `b` itself says that it writes.
