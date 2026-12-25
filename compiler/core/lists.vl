@@ -11,7 +11,7 @@ import { Tree, constAt } from "./consts"
 import { elementOf, keyOf } from "./joins"
 import { putInto } from "./storage"
 import { byteAt, isStr } from "./strings"
-import { membersOf, shapeOf, structure, unionOf } from "./shapes"
+import { isBox, membersOf, shapeOf, structure, unionOf } from "./shapes"
 import { isOneOf, kindOf, knownAs, ownOf } from "./fits"
 import {
   I16,
@@ -35,14 +35,16 @@ import {
   delivered,
   fault,
   held,
+  inVariable,
   isNum,
+  lasting,
   meets,
   noValue,
   plain,
   replaced,
   wrote,
 } from "./values"
-import { literalOf } from "./unions"
+import { eachWay, literalOf } from "./unions"
 
 // ── what a list holds ───────────────────────────────────────────────────────
 
@@ -181,6 +183,24 @@ function outside(t: Tree, least: i64, most: i64): i64 | null {
 
 // ── parts of a new value ────────────────────────────────────────────────────
 
+// Writes `v` to element `p` of one of several lists.
+function writeInto(w: Walk, p: Place, v: Value, at: i32, node: i32): Value {
+  const x = inVariable(w, v)
+  const wrong = w.faults.length
+  const os = operandsOf(w, p)
+  const i = lasting(w, os[1])
+  eachWay(w, plain(p.list.ty, os[0]), VOID, (l) => {
+    const o = intoPart(w, x, l.ty, slotOf(w, l.ty), ownSlot(w, l.ty), "", at)
+    if o == null { return ovOf(-1) }
+    w.b.node = node
+    stmt(w.b, { bcV: l.op, bcIx: i })
+    stmt(w.b, { lsV: l.op, lsIx: i, lsSrc: o, lsProven: false })
+    return ovOf(-1)
+  })
+  replaced(w, v)
+  return if w.faults.length > wrong { noValue() } else { x }
+}
+
 // The type that a new list or record has for its part `v` (`Made`).
 export function partMade(w: Walk, v: Value): i32 {
   const m = v.made
@@ -238,12 +258,17 @@ export function placeOf(w: Walk, n: Index, again: boolean): Place | null {
   const i = w.run.expr(w, n.idxIndex, key)
   if o.open >= 0 { fault(w, n.idxArr, { q: "unknown" }) }
   if o.ty == NEVER || i.ty == NEVER { return null }
-  if listNode(w, o.ty) == null && !isStr(w, o.ty) && !isKeyed(w, o.ty) {
+  if !isLists(w, o.ty) && listNode(w, o.ty) == null && !isStr(w, o.ty) && !isKeyed(w, o.ty) {
     fault(w, n.idxArr, { q: "index", on: o.ty })
     return null
   }
   const at = if again { named(w, i) } else { i }
   return { list, at, marks: [from, w.b.at.length], node: n.idxIndex }
+}
+
+// Whether `t` is several types of list, which a box tells apart.
+export function isLists(w: Walk, t: i32): boolean {
+  return t >= 0 && isBox(w.ts, t) && membersOf(w.ts, t).every((m) => listNode(w, m) != null)
 }
 
 // The operands of `p`, with the values they have where `p` is evaluated.
@@ -264,10 +289,23 @@ export function readElement(w: Walk, p: Place, node: i32): Value {
 function readAt(w: Walk, p: Place, node: i32): Value {
   const os = operandsOf(w, p)
   w.b.node = node
-  stmt(w.b, { bcV: os[0], bcIx: os[1] })
-  const v = elementAt(w, p.list.ty, load(os[0], os[1]))
+  const v = checkedAt(w, p.list.ty, os[0], os[1])
   v.made = madeElement(w, p.list, v)
   return v
+}
+
+// Element `at` of `list`, of type `ty`, once its index is checked.
+export function checkedAt(w: Walk, ty: i32, list: Opnd, at: Opnd): Value {
+  if !isLists(w, ty) {
+    stmt(w.b, { bcV: list, bcIx: at })
+    return elementAt(w, ty, load(list, at))
+  }
+  const seen = readOf(w, ty)
+  const i = lasting(w, at)
+  return plain(seen, eachWay(w, plain(ty, list), seen, (x) => {
+    const v = checkedAt(w, x.ty, x.op, i)
+    return w.run.restored(w, v.op, v.ty, seen)
+  }))
 }
 
 // The element that `read` gives of a list of type `ty`, where its index is known to be in the list, or
@@ -357,6 +395,11 @@ export function lengthOf(w: Walk, list: Opnd): Opnd {
   return let_(w.b, I32, { llV: list, llAt: -1 })
 }
 
+// The length of `list` of type `ty`, which may be one of several.
+export function sizeAt(w: Walk, ty: i32, list: Opnd): Opnd {
+  return if isLists(w, ty) { eachWay(w, plain(ty, list), I32, (x) => lengthOf(w, x.op)) } else { lengthOf(w, list) }
+}
+
 // Whether list type `t` may be written, after a fault at `node` where it may not.
 export function writable(w: Walk, t: i32, node: i32, what: string): boolean {
   const n = listNode(w, t)
@@ -400,6 +443,7 @@ export function writeElement(
   if v.ty == VOID { fault(w, n.binRight, { q: "novalue" }) }
   if v.ty == NEVER || v.ty == VOID { return noValue() }
   if !writable(w, p.list.ty, n.binLeft, "index assignment") { return noValue() }
+  if isLists(w, p.list.ty) { return writeInto(w, p, v, n.binRight, node) }
   const o = intoPart(
     w,
     v,
@@ -424,7 +468,7 @@ export function writeElement(
 
 // Field `name` of list `v`.
 export function listField(w: Walk, v: Value, name: string, node: i32): Value {
-  if name == "length" { return plain(I32, lengthOf(w, v.op)) }
+  if name == "length" { return plain(I32, sizeAt(w, v.ty, v.op)) }
   fault(w, node, { q: "field", on: v.ty, name })
   return noValue()
 }
