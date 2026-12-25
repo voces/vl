@@ -1,6 +1,9 @@
 // The walk of a program: each module's declarations and top level, and each function that a call
 // asked for.
 
+import { fieldOf } from "./joins"
+import { membersOf } from "./shapes"
+import { givesAt, standsAt, stood } from "./stands"
 import { Fault, Spot, faultAt } from "./asked"
 import { newKeptCode } from "./kept"
 import {
@@ -27,6 +30,7 @@ import {
   Signature,
   Source,
   again,
+  asideOf,
   calledFrom,
   faultsOf,
   forget,
@@ -88,6 +92,9 @@ export function newRun(ts: Types, before: Run | null): Run {
     meet: armType,
     walk: (_i) => {},
     call: callValue,
+    stood,
+    gives: givesAt,
+    now: null,
     hears: null,
     before,
     kept: if before == null { newKeptCode() } else { before.kept },
@@ -107,6 +114,7 @@ export function newRun(ts: Types, before: Run | null): Run {
     }
     walkInstance(run, i)
   }
+  ts.knownFits = (known, func) => standsAt(run.now ?? newWalk(run, asideOf(run.modules.values()[0])), known, func)
   return run
 }
 
@@ -247,14 +255,21 @@ function madeBy(
     && m.made.every((i) => i.faults.length == 0)
   const e = if sound { orderStart(run, m, start, count, entry) } else { null }
   if e != null { m.faults.push(e) }
-  checkDefaults(run, m, start)
+  checkDeclared(run, m, start)
 }
 
 // Refuses a default of a function of `m` that is a `const` of another type, known only when the
 // program runs.
-function checkDefaults(run: Run, m: Module, start: Instance) {
+function checkDeclared(run: Run, m: Module, start: Instance) {
   const w = newWalk(run, start)
-  eachFunction(run, m, (sig, _at, _node) => {
+  eachFunction(run, m, (sig, _at, node) => {
+    const f = funcAt(node)
+    const self = if sig.self && sig.holes == null { sig.params[0] } else { -1 }
+    if f != null
+      && self >= 0
+      && membersOf(run.ts, self).every((t) => fieldOf(run.ts, t, f.fnName) >= 0) {
+      m.faults.push(faultAt(node, { q: "hidden", on: self, name: f.fnName }))
+    }
     for d, p in sig.defaults {
       const c = if d < 0 { null } else { constantCell(w, m, d) }
       const cell = if c == null { null } else { c.cell }
@@ -548,7 +563,9 @@ function declareTop(m: Module, node: i32) {
     }
     return
   }
-  const again = m.imports.has(name) || n is FuncDecl && m.tops.has(name)
+  const had = m.tops[name]
+  const again = m.imports.has(name)
+    || had != null && (n is FuncDecl || nodeAt(had) is FuncDecl)
   if again {
     m.faults.push(faultAt(node, { q: "redeclared", name }))
     return

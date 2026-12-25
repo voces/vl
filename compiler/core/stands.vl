@@ -1,0 +1,288 @@
+// A function at a written function type `F` (T8.3). A call through `F` is the call that a wrapper would
+// write out: each argument goes to a parameter of `F`, and the result to its result. For each function
+// that stands at `F` an instance does that (`at`), and `unit.vl` writes the one function per type that
+// branches to them on the number of the function called.
+
+import { mapIndexed, some } from "std:array"
+import { FuncDecl, nodeAt } from "../ast"
+import { ovOf } from "../ir"
+import {
+  Callee,
+  call,
+  closeBody,
+  giveValue,
+  imm,
+  let_,
+  local,
+  noteCall,
+  noteCheck,
+  openBody,
+  param,
+  stmt,
+} from "./code"
+import { functionOf } from "./closures"
+import { ownOf } from "./fits"
+import { intoSlot } from "./lists"
+import { Instance, NEW, instanceOf, noteAsk } from "./record"
+import { same, structure, typeKey } from "./shapes"
+import { settle } from "./solve"
+import {
+  BOOL,
+  NEVER,
+  TypeNode,
+  Types,
+  VOID,
+  node as typeNode,
+  typeAt,
+} from "./table"
+import { heldAt } from "./types"
+import { givenBack } from "./tops"
+import {
+  Value,
+  Walk,
+  argumentsAt,
+  asked,
+  deliverTo,
+  event,
+  fault,
+  inVariable,
+  isNum,
+  lambdaAt,
+  noValue,
+  nothing,
+  placed,
+  plain,
+  unbuilt,
+} from "./values"
+
+// How the name of the function that calls through a type begins.
+export const THROUGH = "call "
+
+// The function type that values of type `t` are called through, or null.
+export function funcAt(ts: Types, t: i32): TypeNode | null {
+  const n = typeAt(ts, structure(ts, t))
+  return if n.form == "func" { n } else if n.form == "seen" { funcAt(ts, n.kids[1]) } else { null }
+}
+
+// The parameters that a call through `f` takes and what it gives, as slots of their types.
+function slotsOf(ts: Types, f: TypeNode): i32[] {
+  return f.kids.map((k) => if k == VOID { VOID } else { heldAt(ts, k) })
+}
+
+// The instance that calls the function of type `known` as one of written type `func`.
+function at(w: Walk, known: i32, func: i32): Instance | null {
+  const own = structure(w.ts, ownOf(w.ts, known))
+  const a = functionOf(w, own)
+  const f = funcAt(w.ts, func)
+  if a == null || f == null { return null }
+  const all = slotsOf(w.ts, f)
+  const last = all.length - 1
+  const i = instanceOf(
+    w.ts,
+    w.run.all,
+    a.home,
+    a.name + "/at " + typeKey(w.ts, func),
+    a.node,
+    all.slice(0, last).concat([own]),
+    [],
+    all[last],
+    -1,
+    false,
+  )
+  if i.at == NEW {
+    i.stands = { known: own, func }
+    if i.asker < 0 { i.asker = w.run.all.byKey[w.i.key] ?? -1 }
+  }
+  return i
+}
+
+// Whether the function of type `known` can be used as one of written type `func`.
+export function standsAt(w: Walk, known: i32, func: i32): boolean {
+  const i = at(w, known, func)
+  if i == null { return false }
+  noteAsk(w.i, "call", i.home.key, i.key, i)
+  settle(w.run.solve, i, w.i, w.run.walk)
+  return i.faults.length == 0
+}
+
+// What function value `f` gives when it is called as one of type `func`, or null where it can't be, or where
+// its own type says it.
+export function givesAt(w: Walk, f: Value, func: i32, node: i32): Value | null {
+  const n = funcAt(w.ts, func)
+  const own = structure(w.ts, ownOf(w.ts, f.ty))
+  const a = functionOf(w, own)
+  const s = if a == null { null } else { a.sig }
+  if n == null || s == null || s.params.length != n.kids.length - 1 {
+    return null
+  }
+  const outer = openBody(w.b)
+  const wrong = w.faults.length
+  const live = w.live
+  const events = w.events.length
+  const vs = n.kids
+    .slice(0, s.params.length)
+    .map((k) => plain(k, ovOf(local(w.b, k))))
+  const r = w.run.call(w, plain(own, f.op), vs.map((_v) => node), vs, node)
+  closeBody(w.b, outer)
+  while w.faults.length > wrong { w.faults.pop() }
+  while w.events.length > events { w.events.pop() }
+  w.live = live
+  return if r.ty == NEVER || r.ty == VOID { null } else { r }
+}
+
+function calleeOf(i: Instance): Callee {
+  return { key: i.key, host: false, params: i.params, result: i.result }
+}
+
+// Notes that a value of type `from` goes where only `to`, a function type, is known of it. Where `kept`
+// says that its own function stays known there, what that does is only checked.
+export function stood(w: Walk, from: i32, to: i32, node: i32, kept: boolean) {
+  const own = ownOf(w.ts, from)
+  const n = typeAt(w.ts, structure(w.ts, own))
+  const via = funcAt(w.ts, from)
+  const f = funcAt(w.ts, to)
+  if f == null || via != null && same(w.ts, ownOf(w.ts, from), to) { return }
+  if via != null && !sameParameters(w.ts, via, f) {
+    unbuilt(
+      w,
+      node,
+      "a function at a type with other parameters than the one it has",
+    )
+    return
+  }
+  if n.form != "known" {
+    unbuilt(w, node, "a function at another function type than the one it has")
+    return
+  }
+  const i = at(w, own, to)
+  if i == null { return }
+  settle(w.run.solve, i, w.i, w.run.walk)
+  const lambda = lambdaAt(node)
+  // A lambda written where nothing is wanted back says otherwise with a `return` of a value (E13.1).
+  const back = if lambda < 0 || f.kids[f.kids.length - 1] != VOID { -1 } else { givenBack(bodyOf(lambda)) }
+  if back >= 0 {
+    fault(
+      w,
+      back,
+      {
+        q: "expected",
+        to: VOID,
+        from: if i.code.calls.length == 0 { NEVER } else { i.code.calls[0].result },
+        name: "return",
+      },
+    )
+  }
+  if kept { noteCheck(w.b, i.key) } else { noteCall(w.b, calleeOf(i)) }
+  if w.live { event(w, "call", i.key, node) }
+}
+
+function bodyOf(lambda: i32): i32 {
+  const d = nodeAt(lambda)
+  return if d is FuncDecl { d.fnBody } else { -1 }
+}
+
+function sameParameters(ts: Types, a: TypeNode, b: TypeNode): boolean {
+  if a.kids.length != b.kids.length || a.marks != b.marks { return false }
+  for k in 0 until a.kids.length - 1 {
+    if !same(ts, a.kids[k], b.kids[k]) { return false }
+  }
+  return true
+}
+
+// Calls `f`, in a variable, through function type `func` with `vs`, each out of the node in `nodes`, whose
+// code ends at its mark.
+export function callThrough(
+  w: Walk,
+  f: Value,
+  func: i32,
+  nodes: i32[],
+  vs: Value[],
+  marks: i32[],
+  node: i32,
+): Value {
+  const n = funcAt(w.ts, func)
+  if n == null { return noValue() }
+  const last = n.kids.length - 1
+  const result = n.kids[last]
+  if n.marks.some((m) => m) {
+    return unbuilt(w, node, "a call through a type with an optional parameter")
+  }
+  if vs.length != last {
+    fault(
+      w,
+      node,
+      { q: "arity", least: last, most: last, got: vs.length, name: "" },
+    )
+    return noValue()
+  }
+  const wrong = w.faults.length
+  for v, i in vs {
+    if v.ty == VOID { fault(w, nodes[i], { q: "novalue" }) }
+  }
+  if w.faults.length > wrong || vs.some((v) => v.ty == NEVER) {
+    return noValue()
+  }
+  const own = structure(w.ts, ownOf(w.ts, f.ty))
+  const params = n.kids.slice(0, last)
+  if typeAt(w.ts, own).form == "known" {
+    const types = params.mapIndexed((p, i) => placed(w, vs[i], p))
+    const os = argumentsAt(w, nodes, params, types, vs, marks)
+    if w.faults.length > wrong { return noValue() }
+    const given = os.mapIndexed((o, i) => inVariable(w, plain(types[i], o)))
+    const r = w.run.call(w, plain(own, f.op), nodes, given, node)
+    if r.ty == NEVER { return r }
+    if result == VOID { return nothing(w, VOID) }
+    if r.ty == VOID {
+      fault(w, node, { q: "expected", to: result, from: VOID, name: "" })
+      return noValue()
+    }
+    asked(w, r, result)
+    const to = placed(w, r, result)
+    return plain(to, deliverTo(w, r, to, node))
+  }
+  const slots = slotsOf(w.ts, n)
+  const os = argumentsAt(w, nodes, params, slots.slice(0, last), vs, marks)
+  if w.faults.length > wrong { return noValue() }
+  if !w.live {
+    return if result == VOID { nothing(w, VOID) } else { nothing(w, slots[last]) }
+  }
+  const c: Callee = {
+    key: THROUGH + typeKey(w.ts, func),
+    host: false,
+    params: slots.slice(0, last).concat([func]),
+    result: slots[last],
+  }
+  const r = call(w.b, c, os.concat([f.op]))
+  if result == VOID {
+    stmt(w.b, { efRhs: r })
+    return plain(VOID, ovOf(-1))
+  }
+  return plain(slots[last], let_(w.b, slots[last], r))
+}
+
+// The body of `i`, which calls its last parameter as a function of the type it stands at.
+export function standingBody(w: Walk, i: Instance) {
+  const s = i.stands
+  if s == null { return }
+  const node = i.decl
+  const vs = i.params.map((p) => plain(p, ovOf(param(w.b, p))))
+  const count = vs.length - 1
+  const f = vs[count]
+  const v = callThrough(
+    w,
+    f,
+    s.func,
+    i.params.slice(0, count).map((_p) => node),
+    vs.slice(0, count),
+    vs.slice(0, count).map((_v) => w.b.at.length),
+    node,
+  )
+  if v.ty == NEVER {
+    if w.live { stmt(w.b, { tpWhy: 0 }) }
+  } else if i.result == VOID {
+    stmt(w.b, { rtHas: false, rtV: imm(BOOL, 0) })
+  } else {
+    giveValue(w.b, intoSlot(w, v, i.result, node))
+  }
+  w.live = false
+}

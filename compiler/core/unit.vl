@@ -1,6 +1,8 @@
 // The program's file, from the records of its modules: every function gets its number, every type
 // its rep, and today's passes and lowering write each function's code.
 
+import { dispatchFunction } from "./dispatch"
+import { THROUGH } from "./stands"
 import { codeOf, digestOf, forgetOthers } from "./kept"
 import {
   IrFn,
@@ -26,6 +28,7 @@ import {
   RMapOp,
   RMapSet,
   RRawOp,
+  RRel,
   Rhs,
   SArmSite,
   SArmWrite,
@@ -98,10 +101,10 @@ import { PartOp, Way, partFunction } from "./parts"
 import { ownOf } from "./fits"
 import { addReads } from "./map_steps"
 import { heldAt, listOf } from "./types"
-import { Code, Global } from "./code"
+import { Callee, Code, Global } from "./code"
 import { Instance } from "./record"
 import { Run, isNum, numKind } from "./values"
-import { functionObject, shapeOf, structure, typeKey } from "./shapes"
+import { functionObject, same, shapeOf, structure, typeKey } from "./shapes"
 import { CLOSURE } from "./closures"
 import { startsWith } from "std:str"
 import {
@@ -155,6 +158,8 @@ type Build = {
   numbers: {[string]: i32},
   // The place of each module variable among the file's globals.
   globals: {[string]: i32},
+  // The place of each function that a call may branch to, by name.
+  slots: {[string]: i32},
   names: string[],
   // What the walk writes and this file does not map, or "".
   missing: string,
@@ -269,17 +274,37 @@ export function buildProgram(
   }
   const parts = partsOf(ts, layouts, all)
   for key, _p in parts { numbers[key] = numbers.length }
+  const throughs = throughsOf(ts, all)
+  for t in throughs { numbers[t.key] = numbers.length }
+  // The functions that a call may branch to, by name, each numbered by its place.
+  const slots: {[string]: i32} = Map()
+  const slotNames: string[] = []
+  const slot = (name: string) => {
+    if slots.has(name) { return }
+    slots[name] = slotNames.length
+    slotNames.push(name)
+  }
+  for f in all {
+    for name in f.code.numbers { slot(name) }
+    for g in f.code.globals {
+      if isFunctionObject(ts, g) { slot(g.key) }
+    }
+  }
+  for t in throughs {
+    for b in t.to { slot(b.known) }
+  }
   // The host functions' names are the door's own; every other one is an instance's.
   const names = imports.map((h) => HOSTS[h])
   for f in all { names.push(f.key) }
   for key, _p in parts { names.push(key) }
+  for t in throughs { names.push(t.key) }
   const deletes = all.some((f) => f.code.stmts.some(isDelete))
   unitsOpen(
     {
       umImports: imports.length,
       umFuncs: names,
       umGlobals: kept.map((g) => g.key),
-      umSlots: [],
+      umSlots: slotNames,
       umExports: [],
       umHostGlobals: [],
       umIntText: -1,
@@ -299,6 +324,7 @@ export function buildProgram(
     kin: Map(),
     numbers,
     globals,
+    slots,
     names,
     missing: "",
     several: Map(),
@@ -330,6 +356,11 @@ export function buildProgram(
     const why = add(key, null, () => partOf(p, key, x))
     if why != "" { return { why, bytes: [] } }
   }
+  for t in throughs {
+    const digest = t.to.map((b) => b.key).join(" ")
+    const why = add(t.key, null, () => throughOf(p, t, digest))
+    if why != "" { return { why, bytes: [] } }
+  }
   for f in calleesFirst(run, all) {
     const why = add(f.key, f.code, () => irOf(p, f))
     if why != "" { return { why, bytes: [] } }
@@ -343,8 +374,21 @@ export function buildProgram(
     const u = made[key]
     if u != null { units.push(u) }
   }
+  for t in throughs {
+    const u = made[t.key]
+    if u != null { units.push(u) }
+  }
   forgetOthers(k, units)
-  return fileOf(p, starts, all, imports, kept, unitLinkOpen(k.store), units)
+  return fileOf(
+    p,
+    starts,
+    all,
+    throughs,
+    imports,
+    kept,
+    unitLinkOpen(k.store),
+    units,
+  )
 }
 
 // Whether `n` deletes from a map, or empties one: a walk under way has to find its place again.
@@ -597,6 +641,60 @@ function partUsed(r: Rhs): Use | null {
 }
 
 function noPart(): Use | null { return null }
+
+// Whether `g` is the one object of a function that captures nothing.
+function isFunctionObject(ts: Types, g: Global): boolean {
+  const n = typeAt(ts, g.ty)
+  return n.form == "known" && n.name == g.key
+}
+
+// The function that calls through one type, and the functions of the program that stand at it.
+type ThroughCall = {
+  key: string,
+  call: Callee,
+  to: { known: string, key: string }[],
+}
+
+// The types that the code of `all` calls through.
+function throughsOf(ts: Types, all: Instance[]): ThroughCall[] {
+  const out: ThroughCall[] = []
+  for f in all {
+    for c in f.code.calls {
+      if c.host
+        || !c.key.startsWith(THROUGH)
+        || out.some((t) => t.key == c.key) {
+        continue
+      }
+      const func = c.params[c.params.length - 1]
+      const to: { known: string, key: string }[] = []
+      for i in all {
+        const s = i.stands
+        if s != null && same(ts, s.func, func) {
+          to.push({ known: typeAt(ts, s.known).name, key: i.key })
+        }
+      }
+      out.push({ key: c.key, call: c, to })
+    }
+  }
+  return out
+}
+
+function throughOf(p: Build, t: ThroughCall, digest: string): IrFn {
+  p.places = " " + digest
+  return dispatchFunction(
+    t.key,
+    {
+      params: t.call.params.map((q) => repOf(p, q)),
+      result: repOf(p, t.call.result),
+      none: repOf(p, VOID),
+      int: repOf(p, I32),
+      bool: repOf(p, BOOL),
+    },
+    t.to.map(
+      (b) => ({ slot: p.slots[b.known] ?? 0, callee: numberOf(p, b.key) }),
+    ),
+  )
+}
 
 // The functions by which the code of `all` reads and writes parts of several layouts.
 function partsOf(ts: Types, ls: Layouts, all: Instance[]): {[string]: Part} {
@@ -1083,6 +1181,11 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
       ggNn: -1,
     }
   }
+  if r is RRel {
+    const at = p.slots[c.numbers[r.rlVal]]
+    if at == null { p.missing = "the number of a function" }
+    return { rlVal: at ?? 0, rlSlot: true }
+  }
   const w = irRhsWith(r, { omAt: (o) => opndOf(p, o) })
   if w is RCall { w.caCallee = numberOf(p, c.calls[w.caCallee].key) }
   if w is RRawOp && w.rwOp == "ref.cast" {
@@ -1147,9 +1250,18 @@ function globalEntry(p: Build, l: UnitLink, g: Global): u8[] {
   const own: u8[] = []
   putType(p, l, own, t)
   const kind = own[0]
-  if kind == 0x64 && typeAt(p.ts, t).name == g.key {
-    // A function that captures nothing is one object.
-    for x in [0, 0x41, 0, 0xfb, 0] { own.push(x) }
+  if kind == 0x64 && isFunctionObject(p.ts, g) {
+    // A function that captures nothing is one object, which holds its number.
+    own.push(0)
+    own.push(0x41)
+    let n = p.slots[g.key] ?? 0
+    while n > 63 {
+      own.push((n & 127 | 128) as% u8)
+      n = n >> 7
+    }
+    own.push(n as% u8)
+    own.push(0xfb)
+    own.push(0)
     putUleb(own, unitLinkType(l, p.heaps[repOf(p, t)] ?? ""))
   } else if kind == 0x64 {
     own[0] = 0x63
@@ -1240,6 +1352,7 @@ function fileOf(
   p: Build,
   starts: Instance[],
   all: Instance[],
+  throughs: ThroughCall[],
   imports: i32[],
   globals: Global[],
   l: UnitLink,
@@ -1252,6 +1365,7 @@ function fileOf(
     const g = partSig(x)
     own.push(sigOf(p, l, g.params, g.result))
   }
+  for t in throughs { own.push(sigOf(p, l, t.call.params, t.call.result)) }
   const cells = globals.map((g) => globalEntry(p, l, g))
   const rest = unitLinkRest(l)
   const why = if p.missing != "" { p.missing } else { l.ukWhy }

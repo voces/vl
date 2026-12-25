@@ -51,11 +51,11 @@ import {
 import { deliver } from "./deliver"
 import { Listener, nameTokOf } from "./hear"
 import { Made, madeAt } from "./made"
-import { kindOf, knownAs, ownOf } from "./fits"
+import { holdsFunc, isKnown, kindOf, knownAs, ownOf } from "./fits"
 import { Opens, given, isOpen, meetOpens } from "./opens"
 import { membersOf, same, shapeMembers, shapeOf } from "./shapes"
 import { Puts, newPuts, putInto } from "./storage"
-import { heldAt, isView, listOf, slotType, varies } from "./types"
+import { heldAt, isView, listOf, seenAs, slotType, varies } from "./types"
 
 export function binding(
   name: string,
@@ -199,8 +199,14 @@ export type Run = {
   statement: (w: Walk, node: i32) => void,
   expr: (w: Walk, node: i32, want: i32) => Value,
   walk: (i: Instance) => void,
+  // The walk that is going on, or null.
+  now: Walk | null,
   // The call of function value `f` with `vs`, each out of the node in `nodes`.
   call: (w: Walk, f: Value, nodes: i32[], vs: Value[], node: i32) => Value,
+  // What a function value gives when it is called as one of a function type (stands.vl).
+  gives: (w: Walk, f: Value, func: i32, node: i32) => Value | null,
+  // Notes that a value of the first type goes where the second is known of it (stands.vl).
+  stood: (w: Walk, from: i32, to: i32, node: i32, kept: boolean) => void,
   // Who hears what the walk of one instance finds, or null.
   hears: Listener | null,
   // The type of a value that is one of two, where its place asks for none.
@@ -674,15 +680,40 @@ export function delivered(
   if v.open >= 0 { meets(w, v.open, to, "place", node) }
   if v.ty == NEVER || to == NEVER { return v.op }
   if v.tree != null && isNum(to) { return numberAt(w, v, to, node) }
+  const seen = typeAt(w.ts, to)
+  if seen.form == "seen" && isKnown(w.ts, seen.kids[0]) {
+    if !same(w.ts, ownOf(w.ts, v.ty), seen.kids[0]) {
+      unbuilt(w, node, "a variable that holds one of several functions")
+      return v.op
+    }
+    w.run.stood(w, v.ty, seen.kids[1], node, true)
+    return operand(w, v, node)
+  }
   if !slot { meets(w, v.ty, to, "place", node) }
   const from = widened(w, v, to)
   const d = deliver(w.ts, from, to, false)
   if d.how == "refused" {
+    if isKnown(w.ts, ownOf(w.ts, from)) && isKnown(w.ts, to) {
+      unbuilt(w, node, "a variable that holds one of several functions")
+      return v.op
+    }
     if narrowed(w, v) || remade(w, v, to) { return v.op }
     fault(w, node, { q: "expected", to: to, from: from, name: "" })
     return v.op
   }
   if d.how == "convert" { return numberAt(w, v, to, node) }
+  if holdsFunc(w.ts, to) && !same(w.ts, ownOf(w.ts, from), to) {
+    if kindOf(w.ts, to).form != "func" {
+      unbuilt(
+        w,
+        node,
+        "a value whose functions are of other types than its place says",
+      )
+      return v.op
+    }
+    w.run.stood(w, from, to, node, false)
+    return operand(w, v, node)
+  }
   if !slot && !isAt(w.ts, d.at, to) {
     const n = typeAt(w.ts, to)
     if n.form == "held" {
@@ -752,9 +783,18 @@ export function rise(w: Walk, b: Binding, t: i32) {
 
 // The type that a name written at type `to` has when `v` is all that it ever holds.
 export function placed(w: Walk, v: Value, to: i32): i32 {
+  if isKnownAt(w, v.ty, to) { return seenAs(w.ts, ownOf(w.ts, v.ty), to) }
   if !varies(w.ts, to) { return to }
   const d = deliver(w.ts, v.ty, to, false)
   return if d.how == "refused" || d.at == NEVER { to } else { d.at }
+}
+
+// Whether a value of type `from` is a function that its type names, and `to` a function type that it can be
+// used as.
+function isKnownAt(w: Walk, from: i32, to: i32): boolean {
+  return kindOf(w.ts, to).form == "func"
+    && isKnown(w.ts, ownOf(w.ts, from))
+    && deliver(w.ts, from, to, false).how != "refused"
 }
 
 // The type `v` has once it goes to a place of type `to`: a `let` that a literal began takes
