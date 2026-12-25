@@ -1,0 +1,71 @@
+// Findings about one expression, whatever flow knows of its operands: a float division by a written
+// zero, and an equality of records that walks a list.
+
+import { NumLit, Unary, nodeAt } from "../ast"
+import { Finding, FindingQ } from "./asked"
+import { split } from "./joins"
+import { listNode } from "./lists"
+import { recordNode } from "./records"
+import { rootOf } from "./shapes"
+import { F32, F64, NULL } from "./table"
+import { Value, Walk, bare, finds, isGone } from "./values"
+
+// Notes whether `l / r` or `l % r`, with `r` at `at`, is a float division by a zero written there.
+export function findsZero(w: Walk, l: Value, r: Value, at: i32) {
+  if !isZero(at) { return }
+  const root = if isGone(l.ty) { l.ty } else { rootOf(w.ts, l.ty) }
+  const float = root == F32
+    || root == F64
+    || l.tree != null && l.tree.float
+    || r.tree != null && r.tree.float
+  finds(w, at, float, plainly("divide-by-zero", r.ty, at, ""))
+}
+
+// Notes whether an equality at `node` of types `l` and `r` walks a list that a record holds.
+export function findsDeep(w: Walk, l: i32, r: i32, node: i32) {
+  const left = listIn(w, l, [])
+  const path = if left != "" { left } else { listIn(w, r, []) }
+  finds(
+    w,
+    node,
+    path != "",
+    plainly("deep-record-compare", if left != "" { l } else { r }, node, path),
+  )
+}
+
+// Finding `q`, which rests on no fact.
+export function plainly(q: FindingQ, on: i32, of: i32, name: string): Finding {
+  return { q, on, of, name, narrowed: false, nul: -1 }
+}
+
+// Whether a zero is written at `at`, under parentheses and minus signs. One that only rounds to
+// zero (`1e-400`) is none.
+function isZero(at: i32): boolean {
+  let n = nodeAt(bare(at))
+  while n is Unary && n.unOp == "-" { n = nodeAt(bare(n.unArg)) }
+  if !(n is NumLit) { return false }
+  const t = n.numText
+  const radix = t.length > 2 && t[0] == '0' && "xXbBoO".includes(t.slice(1, 2))
+  for k in (if radix { 2 } else { 0 }) until t.length {
+    const c = t[k]
+    if c == '0' || c == '_' || c == '.' { continue }
+    // An exponent or a suffix ends the digits.
+    return !radix && (c < '1' || c > '9')
+  }
+  return true
+}
+
+// The path to the first list that an equality of `t` walks, a record or null, or "".
+function listIn(w: Walk, t: i32, seen: i32[]): string {
+  const one = split(w.ts, t, NULL).no
+  const r = recordNode(w, one)
+  if r == null || seen.includes(one) { return "" }
+  seen.push(one)
+  for name, k in r.names {
+    const kid = r.kids[k]
+    if listNode(w, split(w.ts, kid, NULL).no) != null { return name }
+    const rest = listIn(w, kid, seen)
+    if rest != "" { return name + "." + rest }
+  }
+  return ""
+}
