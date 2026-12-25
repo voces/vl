@@ -16,8 +16,9 @@ module, and none is kept.
 `compiler/ir_unit.vl` is the one door. A producer imports it, `ir.vl`, `rep_node.vl` and
 `ir_rep_store.vl`, and nothing of the checker or the emitter. For one module:
 
-1. `unitsOpen` starts it, through the reset every program's emit starts with
-   (`compiler/emit_sections.vl:emitProgramReset`). It takes the names of the functions, globals and
+1. `unitsOpen` starts it, through the reset of the code generator's own files that every program's emit
+   starts with too (`compiler/gen_open.vl:genOpen`). Where a checked program was compiled in the same
+   instance, `genStateLeft` first clears what it left in the rest. `unitsOpen` takes the names of the functions, globals and
    table slots the producer gives out itself, in index order, what the host reaches (`umExports`,
    `umHostGlobals`; the table must not be exported), and whether the build is `-O`. A name is made from content (the
    module and the declaration), so an edit elsewhere leaves it alone.
@@ -192,7 +193,7 @@ each module, or is fixed:
 |---|---|
 | what `unitsOpen` sets | said on each line there; a test refuses a line that says nothing |
 | what a unit asks for: reps, heap types, helpers, asked globals (`gTailFnRows`, `gSynthKind`, `mAllocKind`, `sTypeIdx`, the storage notes) | names; a rep and its notes through the key's graphs |
-| the rest of the emitter's state | fixed: `emitProgramReset`, which `unitsOpen` runs, gives each its start value, and only a whole program's passes change it |
+| the rest of the emitter's state | fixed: `genOpen` and `genStateLeft`, which `unitsOpen` runs, give each its start value, and only a whole program's passes change it |
 | the lowering's own state (`lw…`, `fb…`, `curBuf`) | fixed: written before it is read in each unit, or put back after use; `lwTempTagN` counts on, and its numbers are only compared with each other |
 | the hooks (`irBoundsRuleHook` and the like) | fixed: `irRefInstall` sets each to its one function |
 | the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
