@@ -6,7 +6,14 @@ import { join, settle } from "./joins"
 import { eitherMade, metMade, numeralIn } from "./made"
 import { Arm, matchValue } from "./matches"
 import { asPlain, equalSeveral, isTest, sawTest, writtenOf } from "./tests"
-import { addNumbers, addWide, armValue, besideNumbers, isNumeric, takesNumbers } from "./joints"
+import {
+  addNumbers,
+  addWide,
+  armValue,
+  besideNumbers,
+  isNumeric,
+  takesNumbers,
+} from "./joints"
 import { isNull, landsAs, present } from "./unions"
 import { NO, knownAs, mayFit, stands } from "./fits"
 import {
@@ -131,13 +138,13 @@ import {
   widen,
   widerOf,
 } from "./values"
-import { answerOf, cellBinding, isAbove, topConst } from "./tops"
+import { answerOf, cellBinding, isAbove, topConst, variableAt } from "./tops"
 import {
   givenBy,
   isKeyed,
+  isLists,
   kept,
   listField,
-  isLists,
   listNode,
   placeOf,
   readElement,
@@ -211,13 +218,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     ArrayLit => listLiteral(w, n, node, want, armType)
     Spread => unbuilt(w, node, "a spread")
     IsExpr => isTest(w, n, node)
-    MatchExpr => matchValue(
-      w,
-      n,
-      node,
-      want,
-      { of: armOf, given: armWith, choice },
-    )
+    MatchExpr => matchValue(w, n, node, want, { of: armOf, given: armWith, choice })
     AsExpr => castOf(w, n, node)
     FuncDecl => unbuilt(w, node, "a function value")
     WhileStmt | Block => unbuilt(w, node, "a block's value")
@@ -239,7 +240,11 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
 function readName(w: Walk, n: Ident, node: i32): Value {
   hearNear(w, node)
   const b = bindingOf(w, n.identName)
-  if b == null { return topConst(w, n.identName, node) }
+  if b == null {
+    const c = if w.known.length == 0 { null } else { variableAt(w, n.identName) }
+    const known = if c == null { -1 } else { knownOf(w, c) }
+    return if c == null || known < 0 { topConst(w, n.identName, node) } else { readKnown(w, c, known, node) }
+  }
   names(w, node, b)
   if b.ahead {
     fault(w, node, { q: "unassigned", name: n.identName })
@@ -290,7 +295,9 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     raise(w, holderOf(w, b.node), b.node, all)
     return plain(all, o)
   }
-  if varies(w.ts, known) && !isBox(w.ts, b.ty) { rise(w, b, placed(w, v, known)) }
+  if varies(w.ts, known) && !isBox(w.ts, b.ty) {
+    rise(w, b, placed(w, v, known))
+  }
   if b.width >= 0 && !canChange(w, h) && b.ty == I32 && v.ty == I64 {
     fault(w, node, { q: "closed", to: b.ty, from: v.ty, name: "" })
   } else if h.raised[b.width] == null || h.raised[b.width] == b.ty {
@@ -319,11 +326,19 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
 // that does not take `v`; else `NEVER`.
 function wholeType(w: Walk, b: Binding, v: Value): i32 {
   const d = writtenOf(w, b)
-  if d < 0 || !isBox(w.ts, d) && !mayBeNull(w.ts, d) || !canChange(w, holderOf(w, b.node)) {
+  if d < 0
+    || !isBox(w.ts, d) && !mayBeNull(w.ts, d)
+    || !canChange(w, holderOf(w, b.node)) {
     return NEVER
   }
   const all = heldAt(w.ts, d)
-  const takes = deliver(w.ts, if v.tree == null { v.ty } else { numeralIn(w.ts, v.tree) }, b.ty, true).how != "refused"
+  const takes = deliver(
+    w.ts,
+    if v.tree == null { v.ty } else { numeralIn(w.ts, v.tree) },
+    b.ty,
+    true,
+  ).how
+    != "refused"
   return if same(w.ts, all, b.ty) || takes && !varies(w.ts, d) || v.ty == NEVER { NEVER } else { all }
 }
 
@@ -426,11 +441,17 @@ function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
   if isGone(v.ty) { return goneBy([v.ty]) }
   const g = grantOf(w, v.ty, name, node)
   if g != null { return g }
-  if v.ty == VOID { fault(w, of, { q: "novalue" }) }
-  else if isStr(w, v.ty) && name == "length" { return lengthOf(w, v) }
-  else if isLists(w, v.ty) || listNode(w, v.ty) != null { return listField(w, v, name, node) }
-  else if isKeyed(w, v.ty) { return mapField(w, v, name, node) }
-  else { return readField(w, v, name, node) }
+  if v.ty == VOID {
+    fault(w, of, { q: "novalue" })
+  } else if isStr(w, v.ty) && name == "length" {
+    return lengthOf(w, v)
+  } else if isLists(w, v.ty) || listNode(w, v.ty) != null {
+    return listField(w, v, name, node)
+  } else if isKeyed(w, v.ty) {
+    return mapField(w, v, name, node)
+  } else {
+    return readField(w, v, name, node)
+  }
   return noValue()
 }
 
@@ -957,7 +978,14 @@ function partsEqual(
   )
 }
 
-function equalAtBase(w: Walk, op: string, l: Value, r: Value, node: i32, n: BinExpr): Value {
+function equalAtBase(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+): Value {
   return atBase(
     w,
     op,
@@ -1173,7 +1201,13 @@ function eachWay(w: Walk, ways: i32[], want: i32) {
 function noArm(w: Walk, node: i32): Arm {
   const outer = openBody(w.b)
   stmt(w.b, { tpWhy: 0 })
-  return { body: closeBody(w.b, outer), value: noValue(), node, live: false, unset: [] }
+  return {
+    body: closeBody(w.b, outer),
+    value: noValue(),
+    node,
+    live: false,
+    unset: [],
+  }
 }
 
 function foundArm(w: Walk, m: Maybe, at: i32): Arm {
@@ -1239,15 +1273,17 @@ function choice(
   want: i32,
   outer: i32[],
 ): Value {
-  const isNumber_ = (x: Arm) => x.live && (x.value.joint == node || isNumeric(w.ts, x.value.ty))
   const alone = want < 0 || w.nested.includes(node)
+  const isNumber_ = (x: Arm) => x.live && (x.value.joint == node || isNumeric(w.ts, x.value.ty, !alone))
   if !alone && !takesNumbers(w.ts, want) || !isNumber_(a) || !isNumber_(b) {
     return chosen(w, c, a, b, node, want, outer)
   }
   // Every constant of the choice hears of the numbers in all of its arms.
   const others = w.i.joins[node] ?? []
   for x in [a, b] {
-    if x.value.joint != node && addNumbers(w.ts, x.value, others) { w.again = true }
+    if x.value.joint != node && addNumbers(w.ts, x.value, others) {
+      w.again = true
+    }
   }
   if !alone && others.length > 0 {
     for x in [a, b] {
@@ -1265,7 +1301,11 @@ function choice(
   const out = joinVar(w.b, ty)
   for x in [a, b] {
     w.b.at = x.body
-    assign(w.b, out, deliverTo(w, besideNumbers(w, x.value, others, want, x.node), ty, x.node))
+    assign(
+      w.b,
+      out,
+      deliverTo(w, besideNumbers(w, x.value, others, want, x.node), ty, x.node),
+    )
   }
   w.b.at = outer
   stmt(w.b, sIf(c, a.body, b.body, out, true))
@@ -1276,7 +1316,15 @@ function choice(
 
 // `choice` between numbers whose place asks for no type, where typed ones are of the types `others`. A choice
 // that is an arm of this one hears of them too.
-function alongside(w: Walk, c: Opnd, a: Arm, b: Arm, node: i32, others: i32[], outer: i32[]): Value {
+function alongside(
+  w: Walk,
+  c: Opnd,
+  a: Arm,
+  b: Arm,
+  node: i32,
+  others: i32[],
+  outer: i32[],
+): Value {
   for x in [a, b] {
     const j = x.value.joint
     const inner = if j < 0 || j == node { null } else { w.i.joins[j] }

@@ -12,12 +12,12 @@ import {
   UNSAID,
   constantNamed,
   declaredAt,
+  sawTest,
   testOf,
   writtenOf,
   writtenType,
-  sawTest,
 } from "./tests"
-import { answerOf, typeAt } from "./tops"
+import { answerOf, typeAt, variableAt } from "./tops"
 import { literalOf } from "./unions"
 import {
   Binding,
@@ -92,8 +92,11 @@ export function matchStatement(
 // read that variable.
 function over(w: Walk, n: MatchExpr, build: (s: Subject) => void) {
   const at = nodeAt(n.matchScrut)
-  const own = if at is Ident { bindingOf(w, at.identName) } else { null }
-  if own != null && own.tree == null && !isGone(own.ty) && (own.cell == "" || own.fixed) {
+  const own = if at is Ident { variableAt(w, at.identName) } else { null }
+  if own != null
+    && own.tree == null
+    && !isGone(own.ty)
+    && (own.cell == "" || own.fixed) {
     const known = knownOf(w, own)
     const d = writtenOf(w, own)
     build({ b: own, left: if known < 0 { own.ty } else { known }, declared: d })
@@ -107,7 +110,13 @@ function over(w: Walk, n: MatchExpr, build: (s: Subject) => void) {
     const b = binding("match", n.matchScrut, v.ty, slot, true, -1)
     bringIn(w, b)
     w.matched.push({ node: n.matchScrut, b })
-    build({ b, left: v.ty, declared: if declaredAt(w, n.matchScrut) == -1 { v.ty } else { UNSAID } })
+    build(
+      {
+        b,
+        left: v.ty,
+        declared: if declaredAt(w, n.matchScrut) == -1 { v.ty } else { UNSAID },
+      },
+    )
     w.matched.pop()
   })
 }
@@ -154,13 +163,26 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
     know(w, after)
   }
   forget(w, mark)
-  return { is_, yes: if yes.length == 0 { NEVER } else { unionOf(w.ts, yes) }, no: left, shown, after }
+  return {
+    is_,
+    yes: if yes.length == 0 { NEVER } else { unionOf(w.ts, yes) },
+    no: left,
+    shown,
+    after,
+  }
 }
 
 // What is known where either `a` or `b` is, each what one test shows of the same record.
 function eitherFact(w: Walk, a: Fact[], b: Fact[]): Fact[] {
   if a.length == 0 || b.length == 0 { return [] }
-  return [{ slot: a[0].slot, ty: unionOf(w.ts, [a[0].ty, b[0].ty]), writes: a[0].writes, wrote: false }]
+  return [
+    {
+      slot: a[0].slot,
+      ty: unionOf(w.ts, [a[0].ty, b[0].ty]),
+      writes: a[0].writes,
+      wrote: false,
+    },
+  ]
 }
 
 function readAt(w: Walk, b: Binding, ty: i32, node: i32): Value {
@@ -201,7 +223,9 @@ function patternType(w: Walk, p: i32, s: Subject): i32 {
 
 // Whether `name` is a type here. A type hides no constant, as the two are never declared alike.
 function isTypeName(w: Walk, name: string): boolean {
-  return w.m.names.decls.has(name) || w.i.types.has(name) || bindingOf(w, name) == null && answerOf(w, w.m, name).means == "absent"
+  return w.m.names.decls.has(name)
+    || w.i.types.has(name)
+    || bindingOf(w, name) == null && answerOf(w, w.m, name).means == "absent"
 }
 
 // The faults of a `match` whose arms leave values of type `left`.
@@ -247,7 +271,15 @@ function armsFrom(
   const y = how.given(
     w,
     node,
-    () => armsFrom(w, n, k + 1, { b: s.b, left: a.no, declared: s.declared }, node, want, how),
+    () => armsFrom(
+      w,
+      n,
+      k + 1,
+      { b: s.b, left: a.no, declared: s.declared },
+      node,
+      want,
+      how,
+    ),
   )
   forget(w, mark)
   return how.choice(w, is_, x, y, node, want, outer)
@@ -262,7 +294,13 @@ function checkRest(w: Walk, n: MatchExpr, k: i32, s: Subject) {
   }
   const dead = n.matchPats.slice(last, last + n.matchArmCount[k - 1]).some(wild)
   for j in k until n.matchBodies.length {
-    if dead { fault(w, n.matchPats[n.matchArmStart[j]], { q: "unreachable", on: s.left, name: "" }) }
+    if dead {
+      fault(
+        w,
+        n.matchPats[n.matchArmStart[j]],
+        { q: "unreachable", on: s.left, name: "" },
+      )
+    }
     for i in n.matchArmStart[j] until n.matchArmStart[j] + n.matchArmCount[j] {
       patternType(w, n.matchPats[i], s)
     }
@@ -284,7 +322,13 @@ function bodyValue(
   // The names that the pattern takes of the value's fields stand around the body.
   const outer = w.b.at
   w.b.at = []
-  let arm: Arm = { body: [], value: noValue(), node: n.matchBodies[k], live: false, unset: [] }
+  let arm: Arm = {
+    body: [],
+    value: noValue(),
+    node: n.matchBodies[k],
+    live: false,
+    unset: [],
+  }
   scoped(w, () => {
     if binds >= 0 { bindFields(w, binds) }
     const taken = w.b.at
@@ -336,6 +380,15 @@ function runFrom(
     factsOf(s, a.yes, a.shown),
     factsOf(s, a.no, a.after),
     () => { scoped(w, run) },
-    () => { runFrom(w, n, k + 1, { b: s.b, left: a.no, declared: s.declared }, node, arms) },
+    () => {
+      runFrom(
+        w,
+        n,
+        k + 1,
+        { b: s.b, left: a.no, declared: s.declared },
+        node,
+        arms,
+      )
+    },
   )
 }

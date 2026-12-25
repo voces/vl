@@ -35,13 +35,13 @@ import {
 } from "./shapes"
 import { literalText } from "./strings"
 import { BOOL, NEVER, NULL, Types, UNKNOWN, typeAt as typeNode } from "./table"
-import { answerOf, typeAt, valueOf } from "./tops"
+import { answerOf, typeAt, valueOf, variableAt } from "./tops"
 import { BOX_LOOK, eachWay, isNull, literalOf, present, step } from "./unions"
 import {
-  bare,
   Binding,
   Value,
   Walk,
+  bare,
   bindingOf,
   choice,
   constant,
@@ -103,7 +103,9 @@ export function isTest(w: Walk, n: IsExpr, node: i32): Value {
   const v = w.run.expr(w, n.isObj, -1)
   sawTest(w, n.isObj)
   const x = typeAt(w, node)
-  if v.ty == UNKNOWN && x != NEVER { return plain(BOOL, ovOf(joinVar(w.b, BOOL))) }
+  if v.ty == UNKNOWN && x != NEVER {
+    return plain(BOOL, ovOf(joinVar(w.b, BOOL)))
+  }
   if v.ty == NEVER || x == NEVER { return noValue() }
   const own = literalOf(w.ts, v)
   const t = if own < 0 || typeNode(w.ts, own).form == "numeral" { v.ty } else { own }
@@ -121,7 +123,7 @@ export function sawTest(w: Walk, node: i32) {
   const n = nodeAt(at)
   const of = if n is Member { nodeAt(bare(n.memObj)) } else { n }
   if !(of is Ident) { return }
-  const b = bindingOf(w, of.identName)
+  const b = variableAt(w, of.identName)
   if b != null { w.tested[at] = b.writes }
 }
 
@@ -140,26 +142,35 @@ export function declaredAt(w: Walk, node: i32): i32 {
   const n = nodeAt(node)
   if n is Paren { return declaredAt(w, n.parInner) }
   // A new record is of the one type that its uses made it.
-  if n is Member { return if declaredAt(w, n.memObj) == -1 || isNew(w, n.memObj) { -1 } else { UNSAID } }
-  if n is Index { return if declaredAt(w, n.idxArr) == -1 { -1 } else { UNSAID } }
-  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  if n is Member {
+    return if declaredAt(w, n.memObj) == -1 || isNew(w, n.memObj) { -1 } else { UNSAID }
+  }
+  if n is Index {
+    return if declaredAt(w, n.idxArr) == -1 { -1 } else { UNSAID }
+  }
+  const b = if n is Ident { variableAt(w, n.identName) } else { null }
   if b == null { return if isVaried(w) { UNSAID } else { -1 } }
   const said = writtenOf(w, b)
   const d = if said != UNSAID || b.node < 0 { null } else { nodeAt(b.node) }
   // One that holds a field of a new record has the type that the record's uses gave it.
-  const ofNew = d is LetDecl && nodeAt(d.letInit) is Member && !isVaried(w) && declaredAt(w, d.letInit) == -1
+  const ofNew = d is LetDecl
+    && nodeAt(d.letInit) is Member
+    && !isVaried(w)
+    && declaredAt(w, d.letInit) == -1
   return if ofNew { -1 } else { said }
 }
 
 // Whether `node` is a variable that holds a new record, where no caller says the types.
 function isNew(w: Walk, node: i32): boolean {
   const n = nodeAt(node)
-  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  const b = if n is Ident { variableAt(w, n.identName) } else { null }
   return b != null && b.made != null && !isVaried(w)
 }
 
 // The type written for variable `b`, or `UNSAID`.
 export function writtenOf(w: Walk, b: Binding): i32 {
+  // Its type is written in the module that it is from.
+  if b.cell != "" { return if b.written { b.ty } else { UNSAID } }
   const d = if b.node < 0 { null } else { nodeAt(b.node) }
   const at = if d is LetDecl { d.letType } else if d is Param { d.parType } else { -1 }
   return if at < 0 || w.i.types.length > 0 && namesOne(at, w.i.types.keys()) { UNSAID } else { typeAt(w, at) }
@@ -224,7 +235,9 @@ function baseIn(ts: Types, t: i32): i32 {
   let all = NEVER
   for m in shapeMembers(ts, shapeOf(ts, t)) {
     const b = literalBase(ts, m)
-    if typeNode(ts, b).form != "prim" || all != NEVER && b != all { return NEVER }
+    if typeNode(ts, b).form != "prim" || all != NEVER && b != all {
+      return NEVER
+    }
     all = b
   }
   return all
@@ -263,8 +276,12 @@ export function equalSeveral(
   }
   // A number equals a constant in each number type that it may have.
   const told = (lit: i32, t: i32) => lit >= 0 && typeNode(w.ts, lit).form != "numeral" && !takesNumbers(w.ts, t)
-  if told(y, l.ty) && x < 0 { return plain(BOOL, testOf(w, lasting(w, l.op), l.ty, y)) }
-  if told(x, r.ty) && y < 0 { return plain(BOOL, testOf(w, lasting(w, r.op), r.ty, x)) }
+  if told(y, l.ty) && x < 0 {
+    return plain(BOOL, testOf(w, lasting(w, l.op), l.ty, y))
+  }
+  if told(x, r.ty) && y < 0 {
+    return plain(BOOL, testOf(w, lasting(w, r.op), r.ty, x))
+  }
   return pair(w, l, r, same)
 }
 
@@ -276,12 +293,19 @@ function overlap(ts: Types, a: i32, b: i32): boolean {
     for y in membersOf(ts, b) {
       const q = shapeOf(ts, knownAs(ts, y))
       const m = kindOf(ts, y).form
-      if p == q || literalBase(ts, p) == q || literalBase(ts, q) == p { return true }
-      if n == "numeral" && isNum(literalBase(ts, q)) || m == "numeral" && isNum(literalBase(ts, p)) {
+      if p == q || literalBase(ts, p) == q || literalBase(ts, q) == p {
+        return true
+      }
+      if n == "numeral" && isNum(literalBase(ts, q))
+        || m == "numeral" && isNum(literalBase(ts, p)) {
         return true
       }
       if n == m && isMade(n) { return true }
-      if isNum(literalBase(ts, p)) && isNum(literalBase(ts, q)) && !(n == "intLit" && m == "intLit") { return true }
+      if isNum(literalBase(ts, p))
+        && isNum(literalBase(ts, q))
+        && !(n == "intLit" && m == "intLit") {
+        return true
+      }
     }
   }
   return false
@@ -289,7 +313,12 @@ function overlap(ts: Types, a: i32, b: i32): boolean {
 
 // Whether two types of kind `form` may have a value in common though they are written apart.
 function isMade(form: string): boolean {
-  return form == "record" || form == "list" || form == "map" || form == "set" || form == "new" || form == "func"
+  return form == "record"
+    || form == "list"
+    || form == "map"
+    || form == "set"
+    || form == "new"
+    || form == "func"
 }
 
 // Whether `l` equals `r`, each member of the one beside each of the other.
@@ -302,7 +331,10 @@ function pair(
   const many = (v: Value) => isBox(w.ts, v.ty) || mayBeNull(w.ts, v.ty)
   if many(l) || many(r) {
     const x = if many(l) { l } else { r }
-    const y = plain(if many(l) { r.ty } else { l.ty }, lasting(w, if many(l) { r.op } else { l.op }))
+    const y = plain(
+      if many(l) { r.ty } else { l.ty },
+      lasting(w, if many(l) { r.op } else { l.op }),
+    )
     y.tree = if many(l) { r.tree } else { l.tree }
     return plain(BOOL, eachWay(w, x, BOOL, (k) => pair(w, k, y, same).op))
   }
@@ -311,7 +343,10 @@ function pair(
   const p = shapeOf(w.ts, a.ty)
   const q = shapeOf(w.ts, b.ty)
   if p == NULL && q == NULL { return plain(BOOL, imm(BOOL, 1)) }
-  const alone = typeNode(w.ts, p).form == "prim" || typeNode(w.ts, q).form == "prim"
-  if alone && p != q && a.tree == null && b.tree == null { return plain(BOOL, imm(BOOL, 0)) }
+  const alone = typeNode(w.ts, p).form == "prim"
+    || typeNode(w.ts, q).form == "prim"
+  if alone && p != q && a.tree == null && b.tree == null {
+    return plain(BOOL, imm(BOOL, 0))
+  }
   return same(a, b)
 }
