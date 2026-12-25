@@ -78,6 +78,14 @@ export function deliver(
   return d
 }
 
+// `deliver` of a value that nothing changes. Where place `to` has each member of `from` itself, as one where the arms
+// of a choice meet, nothing is asked of its other members, and `at` says no more than `from`. What only a test
+// showed is not so: no other name may keep it (N1.2).
+export function arrive(ts: Types, from: i32, to: i32): Delivery {
+  const all = membersOf(ts, to)
+  return if membersOf(ts, from).every((m) => all.includes(m) && sortOf(ts, m) != "proved") { done("asIs", from) } else { deliver(ts, from, to, false) }
+}
+
 function deliveryKey(from: i32, to: i32, fresh: boolean): i64 {
   return pairKey(from * 2 + (if fresh { 1 } else { 0 }), to)
 }
@@ -214,8 +222,10 @@ function landRecord(
   const qs = membersOf(ts, to)
   const shown = sortOf(ts, m) == "proved"
   const from = declared.concat([shapeOf(ts, plain)])
+  const byShape: Map<i32, i32> = Map()
+  for x in qs { byShape[shapeOf(ts, x)] = x }
   // Back where its own place has it, a value may be written as before.
-  const back = knownMembers(ts, m).every((d) => qs.some((x) => same(ts, d, x)))
+  const back = knownMembers(ts, m).every((d) => byShape.has(shapeOf(ts, d)))
   const goes = (k: i32, x: i32) => goesTo(ts, k, x, shown, from)
     && (!shown || back || agrees(ts, plain, x, "value", []))
   const at: i32[] = []
@@ -223,18 +233,17 @@ function landRecord(
   let checked = false
   // A value known as a member of `to` goes to that one, so only the others need a question. Without
   // this, handing on a whole union asks about every pair of its members once for each member.
-  const landsAt: Map<i32, i32> = Map()
   if !shown {
-    for x in qs { landsAt[shapeOf(ts, x)] = x }
     for k in known {
-      const x = landsAt[shapeOf(ts, k)]
+      const x = byShape[shapeOf(ts, k)]
       if x != null && !at.includes(x) { at.push(x) }
     }
   }
   for k in known {
-    const itself = landsAt[shapeOf(ts, k)]
+    const itself = if shown { null } else { byShape[shapeOf(ts, k)] }
+    let fits: i32[] | null = null
     if itself == null || hides(ts, plain, itself) {
-      const fits = qs.filter((x) => goes(k, x))
+      fits = qs.filter((x) => goes(k, x))
       if fits.length == 0 {
         why = if qs.some((x) => stands(ts, k, x, "value") != NO) { "proved" } else { whyNot(ts, k, qs) }
       }
@@ -244,7 +253,10 @@ function landRecord(
     const value = seenAs(ts, own, k)
     for x in qs {
       if at.includes(x) { continue }
-      if goes(k, x) || isRecord(ts, x) && mayFit(ts, value, x) { at.push(x) }
+      if (if fits == null { goes(k, x) } else { fits.includes(x) })
+        || isRecord(ts, x) && mayFit(ts, value, x) {
+        at.push(x)
+      }
     }
   }
   // Fields that only a hidden width can give it are for `brokenBy` to ask of the whole program.

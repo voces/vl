@@ -945,6 +945,261 @@ it(
   },
 )
 
+it("runs what follows `?.` only where there is a value", () => {
+  expect(
+    prints(
+      "function-optional",
+      [
+        "function parts(self: string, by: string): string[] { return [self, by] }",
+        "function dashed(self: string): string { return \"--\" + self }",
+        "type Q = { n: i32, f: (i32) => i32, fs: ((i32) => i32)[] }",
+        "type R = { q: Q | null, m: Map<string, Q> }",
+        "let calls = 0",
+        "function arg(): i32 { calls += 1; return calls }",
+        "function inc(x: i32): i32 { return x + 1 }",
+        "function twice(self: Q): i32 { return self.n * 2 }",
+        "function say(self: Q) { print(\"say \\{self.n}\") }",
+        "function show(r: R | null, k: string) {",
+        "  print(r?.q?.f(arg()))",
+        "  print(r?.m.get(k)?.twice() ?? -1)",
+        "  print(r?.m.get(k)?.fs[0](arg()) ?? -2)",
+        "  print(r?.m.length)",
+        "  r?.q?.say()",
+        "  print(calls)",
+        "}",
+        "const q: Q = { n: 4, f: inc, fs: [inc, (x) => x * 10] }",
+        "const m: Map<string, Q> = Map()",
+        "m[\"a\"] = q",
+        "show({ q, m }, \"a\")",
+        "show({ q: null, m }, \"b\")",
+        "show(null, \"a\")",
+        "function hole(a, k) { return a?.f(k) ?? \"none\" }",
+        "print(hole({ f: (x) => x * 2 }, 4))",
+        "print(hole(null, 4))",
+        "print(hole({ f: (x) => \"s\" }, 4))",
+        "const xs: i32[] | null = if calls > 1 { [1] } else { null }",
+        "xs?.push(arg())",
+        "print(xs?.length)",
+        "print(xs?.map((x) => x + 0.5)[0])",
+        "const words: string | null = if calls > 1 { \"a b\" } else { null }",
+        "print(words?.parts(\" \").length ?? 0)",
+        "print(words?.slice(0, 1).dashed())",
+        "type C = { f: (() => i32) | null }",
+        "const c: C = { f: () => 7 }",
+        "if c.f != null { print(c.f()) }",
+      ],
+    ),
+  ).toEqual(
+    "2 8 3 1 say 4 2 null -1 -2 1 2 null -1 -2 null 2 8 none s 2 1.5 2 --a 7",
+  )
+})
+
+it("keeps a tested function through calls that write no such part", () => {
+  expect(
+    prints(
+      "function-tested",
+      [
+        "type R = { f: ((a: i32) => i32) | null, g: string | null }",
+        "function inc(a: i32): i32 { return a + 1 }",
+        "const r: R = { f: inc, g: \"ab\" }",
+        "if r.f != null { print(r.f(4)) }",
+        "const xs: (((a: i32) => i32) | null)[] = [inc]",
+        "if xs[0] != null { print(xs[0](4)) }",
+      ],
+    ),
+  ).toEqual(
+    "5 5",
+  )
+  expect(
+    wrong(
+      [
+        "type R = { f: ((a: i32) => i32) | null }",
+        "const r: R = { f: (a) => a + 1 }",
+        "if r.f != null { print(r.f(4) + r.f(5)) }",
+      ].join(
+        "\n",
+      ),
+    ),
+  ).toEqual(
+    "not built yet: what a test showed of a part, past this code",
+  )
+})
+
+it("refuses a call of what is no function, or may be null", () => {
+  expect(
+    wrong(
+      [
+        "type C = { f: (() => i32) | null, xs: i32[] }",
+        "function g(c: C | null) { print(c?.f()) }",
+        "function h(c: C | null) { print((c?.xs).length) }",
+        "function k(c: C | null) { const v = c?.say() }",
+        "function say(self: C) { print(1) }",
+        "const n = 3",
+        "print(n(2))",
+        "g(null)",
+      ].join(
+        "\n",
+      ),
+    ),
+  ).toEqual(
+    "called value is not a function ((() => i32) | null); no field 'length' on null; this call returns no value (`void`), so it cannot initialize `v`; called value is not a function (i32)",
+  )
+})
+
+it("puts another function in a record or a list that a call made", () => {
+  expect(
+    prints(
+      "function-given",
+      [
+        "function inc(a) { return a + 1 }",
+        "function dbl(a) { return a * 2 }",
+        "function half(a) { return a / 2.0 }",
+        "function one(x: i32) { return { f: inc, x } }",
+        "const r = one(1)",
+        "r.f = half",
+        "print(r.f(5))",
+        "const s = one(2)",
+        "print(s.f(5))",
+        "function many() {",
+        "  const xs = [inc]",
+        "  return xs",
+        "}",
+        "const xs = many()",
+        "xs.push(dbl)",
+        "xs[0] = half",
+        "print(xs[0](3) + xs[1](3))",
+        "const kept = { f: inc }",
+        "function shared() { return kept }",
+        "const k = shared()",
+        "k.f = dbl",
+        "print(kept.f(4))",
+        "function inner() { return { q: { f: dbl } } }",
+        "const d = inner()",
+        "d.q.f = inc",
+        "print(d.q.f(9))",
+      ],
+    ),
+  ).toEqual(
+    "2.5 6 7.5 8 10",
+  )
+})
+
+it(
+  "holds what is written to a variable typed by a type parameter that a function stands for",
+  () => {
+    expect(
+      prints(
+        "function-params",
+        [
+          "function same<T>(k: T): T { return k }",
+          "function twice<U>(k: U): U {",
+          "  print(\"t\")",
+          "  return k",
+          "}",
+          "function count<T>(_k: T): i32 { return 1 }",
+          "function mid<F, G>(a: F, a1: G) {",
+          "  let b: F = a1",
+          "  print(a(\"x\"))",
+          "  print(b(3))",
+          "  b = a",
+          "  print(b(\"y\"))",
+          "}",
+          "mid(same, twice)",
+          "function go<F>(a: F, b: F, n: i32) {",
+          "  print(a(n))",
+          "  print(b(\"z\"))",
+          "  if n > 0 { go(b, a, n - 1) }",
+          "}",
+          "go(same, twice, 1)",
+        ],
+      ),
+    ).toEqual(
+      "x t 3 y 1 t z t 0 z",
+    )
+    expect(
+      wrong(
+        [
+          "function same<T>(k: T): T { return k }",
+          "function count<T>(_k: T): i32 { return 1 }",
+          "function mid<F, G>(a: F, a1: G) {",
+          "  const b: F = a1",
+          "  print(a(\"x\"))",
+          "}",
+          "mid(same, count)",
+        ].join(
+          "\n",
+        ),
+      ),
+    ).toEqual(
+      "not built yet: a variable that holds one of several functions",
+    )
+  },
+)
+
+it(
+  "refuses a function that captures the variable it is written to, over and over",
+  () => {
+    expect(
+      wrong(
+        "let f = (a: i32) => a + 1\nfor i in 0 until 2 { const g = f; f = (b: i32) => g(g(b)) }\nprint(f(1))",
+      ),
+    ).toEqual(
+      "not built yet: a function value that captures one made in its place, without end",
+    )
+  },
+)
+
+it("shares a variable that is declared with no value", () => {
+  expect(
+    prints(
+      "function-late",
+      [
+        "type P = { x: i32 }",
+        "type U = { a: i32 } | { b: string }",
+        "function go(n: i32) {",
+        "  let r: P",
+        "  const gr = () => r.x",
+        "  r = { x: 7 }",
+        "  print(gr())",
+        "  r = { x: n }",
+        "  print(gr())",
+        "  let u: U",
+        "  const gu = () => if u is { a: i32 } { u.a } else { 0 }",
+        "  u = { b: \"q\" }",
+        "  print(gu())",
+        "  let f: (n: i32) => i32",
+        "  const gf = () => f(9)",
+        "  f = (k: i32) => k + n",
+        "  print(gf())",
+        "  let xs: i32[]",
+        "  const add = () => { xs.push(n) }",
+        "  xs = [1]",
+        "  add()",
+        "  print(xs.length)",
+        "  let s: string | null",
+        "  const gs = () => s ?? \"none\"",
+        "  s = null",
+        "  print(gs())",
+        "  s = \"t\"",
+        "  print(gs())",
+        "  let m: i32 | null",
+        "  const gm = () => { m = 5 }",
+        "  m = null",
+        "  gm()",
+        "  print(m)",
+        "  let t: \"a\" | \"b\"",
+        "  const gt = () => t",
+        "  t = if n > 3 { \"a\" } else { \"b\" }",
+        "  print(gt())",
+        "}",
+        "go(4)",
+      ],
+    ),
+  ).toEqual(
+    "7 4 0 13 2 none t 5 a",
+  )
+})
+
 it(
   "binds a type parameter from what a list holds before what a function takes",
   () => {
