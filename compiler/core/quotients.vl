@@ -7,8 +7,10 @@ import {
   Block,
   Ident,
   IfStmt,
+  ImportDecl,
   LetDecl,
   MatchExpr,
+  NumLit,
   P,
   Param,
   Unary,
@@ -17,59 +19,107 @@ import {
 import { Said } from "./asked"
 import { bare } from "./values"
 
-// The values that assignments give each variable, by its declaration's node.
-type Writes = {[i32]: i32[]}
+// What the casts of one program are judged by.
+type Look = {
+  // The declaration that each name means, by the name's node.
+  uses: i32[],
+  // The values that assignments give each variable, by its declaration's node.
+  writes: {[i32]: i32[]},
+  // What is settled of a declaration: whether it may hold a quotient, and whether it is a constant.
+  may: {[i32]: boolean},
+  fixed: {[i32]: boolean},
+  // How often a read led back to a variable that is being followed.
+  cuts: i32,
+}
 
 // `all` without the casts of a float that is no quotient. `uses` gives the declaration each name means.
 export function quotientsOnly(all: Said[], uses: i32[]): Said[] {
   const isCast = (s: Said) => s.what.q == "fraction-exact-cast"
   if !all.some(isCast) { return all }
-  const writes = writesIn(uses)
-  return all.filter((s) => !isCast(s) || divides(s.what.of, uses, writes, []))
+  const l: Look = { uses, writes: Map(), may: Map(), fixed: Map(), cuts: 0 }
+  for k in 0 until P.nodes.length { note(l, k) }
+  return all.filter((s) => !isCast(s) || divides(l, s.what.of, []))
 }
 
-function writesIn(uses: i32[]): Writes {
-  const out: Writes = Map()
-  for k in 0 until P.nodes.length {
-    const n = nodeAt(k)
-    if !(n is BinExpr) || n.binOp != "=" { continue }
-    const to = bare(n.binLeft)
-    if to < 0 || to >= P.nodes.length || !(nodeAt(to) is Ident) { continue }
-    const d = uses.get(to) ?? -1
-    if d < 0 { continue }
-    const had = out[d]
-    if had == null { out[d] = [n.binRight] } else { had.push(n.binRight) }
-  }
-  return out
+function note(l: Look, at: i32) {
+  const n = nodeAt(at)
+  if !(n is BinExpr) || n.binOp != "=" { return }
+  const d = meant(l, bare(n.binLeft))
+  if d < 0 { return }
+  const had = l.writes[d]
+  if had == null { l.writes[d] = [n.binRight] } else { had.push(n.binRight) }
 }
 
-// Whether a `/` or `%` may give the float at `at`. `within` are the variables it is read through.
-function divides(at: i32, uses: i32[], writes: Writes, within: i32[]): boolean {
+// The declaration that the name at `at` means, or -1.
+function meant(l: Look, at: i32): i32 {
+  if at < 0 || at >= P.nodes.length || !(nodeAt(at) is Ident) { return -1 }
+  return l.uses.get(at) ?? -1
+}
+
+// Whether a `/` or `%` that is no constant may give the float at `at`. `within` are the variables it is
+// read through.
+function divides(l: Look, at: i32, within: i32[]): boolean {
   const ix = if at < 0 { -1 } else { bare(at) }
   if ix < 0 || ix >= P.nodes.length { return false }
   const n = nodeAt(ix)
-  const goes = (k: i32) => divides(k, uses, writes, within)
+  const goes = (k: i32) => divides(l, k, within)
   if n is BinExpr {
-    return ["/", "%"].includes(n.binOp)
-      || ["+", "-", "*"].includes(n.binOp)
+    if n.binOp == "/" || n.binOp == "%" { return !isConstant(l, ix) }
+    return ["+", "-", "*"].includes(n.binOp)
       && (goes(n.binLeft) || goes(n.binRight))
   }
   if n is Unary { return n.unOp == "-" && goes(n.unArg) }
   if n is IfStmt { return goes(n.ifThen) || goes(n.ifElse) }
   if n is Block { return goes(n.blkStmts.get(n.blkStmts.length - 1) ?? -1) }
   if n is MatchExpr { return n.matchBodies.some(goes) }
-  return n is Ident && holds(uses.get(ix) ?? -1, uses, writes, within)
+  return n is Ident && holds(l, meant(l, ix), within)
 }
 
 // Whether every value that the variable of declaration `d` is given may be a quotient.
-function holds(d: i32, uses: i32[], writes: Writes, within: i32[]): boolean {
-  if d < 0 || within.includes(d) { return false }
+function holds(l: Look, d: i32, within: i32[]): boolean {
+  if d < 0 { return false }
+  const had = l.may[d]
+  if had != null { return had }
+  if within.includes(d) {
+    l.cuts += 1
+    return false
+  }
   const v = nodeAt(d)
   const first = if v is LetDecl { v.letInit } else { -1 }
   if first < 0 && !(v is Param) { return false }
+  const cuts = l.cuts
   const inner = within.concat([d])
-  for k in writes[d] ?? [first] {
-    if !divides(k, uses, writes, inner) { return false }
+  let all = true
+  for k in l.writes[d] ?? [first] { all = all && divides(l, k, inner) }
+  // A `false` that rests on a cut stands only for the way that led here.
+  if all || l.cuts == cuts { l.may[d] = all }
+  return all
+}
+
+// Whether the number at `at` is a constant, whose value a cast of it is judged by. What another module
+// declares counts as one, since its code is not read here.
+function isConstant(l: Look, at: i32): boolean {
+  const ix = if at < 0 { -1 } else { bare(at) }
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const n = nodeAt(ix)
+  if n is NumLit { return true }
+  if n is Unary { return isConstant(l, n.unArg) }
+  if n is BinExpr {
+    return isConstant(l, n.binLeft) && isConstant(l, n.binRight)
   }
-  return true
+  if n is IfStmt { return isConstant(l, n.ifThen) && isConstant(l, n.ifElse) }
+  if n is Block {
+    return n.blkStmts.length == 1 && isConstant(l, n.blkStmts[0])
+  }
+  const d = meant(l, ix)
+  if d < 0 { return false }
+  const had = l.fixed[d]
+  if had != null { return had }
+  const v = nodeAt(d)
+  // One that reads itself is none.
+  l.fixed[d] = false
+  const fixed = v is ImportDecl
+    || v is LetDecl && v.letKw == "const" && isConstant(l, v.letInit)
+  l.fixed[d] = fixed
+  return fixed
 }
