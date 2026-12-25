@@ -2,12 +2,13 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-nulls`
 
-**Status:** partial. `T | null` is a value of the new core, and a test shows what a variable is, or a
-field of one at any depth.
+**Status:** partial. `T | null` is a value of the new core, and a test against `null` shows what a
+variable is, or a field, an element or an entry of one at any depth.
 
 **Invariant.** A value that may be null is read by one test, whatever it is stored as, and a read
-at what a test showed is void as soon as the variable is written again, and for a field or a
-variable that functions share, as soon as anything that could write it has run.
+at what a test showed is void as soon as the variable is written again, and for a field, an
+element, an entry or a variable that functions share, as soon as anything that could write it has
+run.
 
 ## How it works
 
@@ -59,6 +60,15 @@ it counts first, so the fact is the one thing known of fields of that name. It s
 the value written wrote the variable, a field on the way to the part, or anything: the name may
 lead to another object then.
 
+An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
+last steps have the names "[]", which a write of an element or an entry counts, and "[at]". That
+last name is counted once for all statements since the last look that
+may write into a list or a map (`code.vl:changing`, `taken`): a statement that stores, or a
+right-hand side that writes anything, by what the code's own effect table says of it
+(`irRhsEffect`). A call is no such statement: it counts as its function's writes, which hold "[at]"
+where the function wrote into a list or a map. So such a fact holds until the next of those,
+whatever list or map it writes, and none is followed into a loop.
+
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
@@ -78,8 +88,10 @@ record that is there is made again.
   sometimes came to know.
 - Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
-- Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field or a shared
-  variable, `heldNow` where arms meet. Each asks `stands` and the count of writes, and nothing
+- Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
+  of "[at]" by `taken` wherever the count is read or a fact is stamped.
+- Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
+  shared variable, `heldNow` where arms meet. Each asks `stands` and the count of writes, and nothing
   else.
 
 ## Prevents by construction
@@ -88,6 +100,9 @@ record that is there is made again.
   writes, with no list of places that end it.
 - A read of a field or a shared variable at a type that a call or a write through another name
   has made wrong: the fact is void by the count of calls and of writes to a field of that name.
+- A read of an element or an entry at a type that a write into any list or map, or a call that
+  makes one, has made wrong: the fact is void by one count of such statements, with no list of
+  the methods that write.
 - Two ways to ask whether a value is null: every construct calls `isNull`.
 
 ## How it is checked
@@ -97,7 +112,12 @@ print, or their refusal.
 
 ## Gaps
 
-- A test of an element shows nothing, and no test after a loop's end or a `break` does.
+- A test of an element at an index that is not written out shows nothing, and a write to an element
+  starts no fact; an index that is a variable needs that variable's count of writes in the fact.
+  No test after a loop's end or a `break` shows anything.
+- A fact about an element ends at every write into any list or map, and also at a `print`, at a new
+  list, and at a call of a function that does one of these: the effect table has one class for all
+  writes. A class there for writes into a list or a map that exists already removes the last three.
 - A call in a loop ends what is known of every field and shared variable before the loop, whatever
   its function writes. A call of a function that writes a shared variable ends everything, and so
   does a call through a value.
