@@ -117,7 +117,7 @@ print, or their refusal.
   No test after a loop's end or a `break` shows anything.
 - A fact about an element ends at every write into any list or map, and also at a `print`, at a new
   list, and at a call of a function that does one of these: the effect table has one class for all
-  writes. A class there for writes into what was there before removes the last three.
+  writes. A class there for writes into a list or a map that exists already removes the last three.
 - A call in a loop ends what is known of every field and shared variable before the loop, whatever
   its function writes. A call of a function that writes a shared variable ends everything, and so
   does a call through a value.
