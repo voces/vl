@@ -153,7 +153,7 @@ test("wasm-checker: `unknown type` carries the `did you mean` suffix", { skip: i
       .map((d) => d.message);
 
   // glean's witness, verbatim.
-  const hit = await msgs("const seen: {[i32]: bool} = Map()\nprint(0)\n");
+  const hit = await msgs("const seen: Map<i32, bool> = Map()\nprint(0)\n");
   const wantHit = [
     "unknown type 'bool' within '{[i32]:bool}'; did you mean 'boolean'?",
   ];

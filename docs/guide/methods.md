@@ -70,8 +70,8 @@ A `self`-function you declare or import shadows a built-in method of the same na
 binding shadows an outer one:
 
 ```vl
-function get(self: {[i32]: i32}, k: i32): i32 { return 0 }
-const m: {[i32]: i32} = Map()
+function get(self: Map<i32, i32>, k: i32): i32 { return 0 }
+const m: Map<i32, i32> = Map()
 print(m.get(5)) // prints 0
 ```
 

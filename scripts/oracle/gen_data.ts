@@ -118,7 +118,7 @@ class Gen {
       }
       case 3: {
         const v = this.fresh("m");
-        this.out.push(`const ${v}: {[string]: i32} = Map()`);
+        this.out.push(`const ${v}: Map<string, i32> = Map()`);
         this.out.push(`${v}[${this.str(0)}] = ${this.int(1)}`);
         this.maps.push(v);
         return;
@@ -278,7 +278,7 @@ class Gen {
       }
       default: {
         const mm = this.fresh("mm");
-        this.out.push(`const ${mm}: {[string]: R} = Map()\n${mm}["k"] = mk(${this.int(1)})\nconst q${this.n++} = ${mm}["k"]\nif q${this.n - 1} != null { q${this.n - 1}.a = q${this.n - 1}.a + 1 }\nprint((${mm}["k"] ?? mk(0)).a)`);
+        this.out.push(`const ${mm}: Map<string, R> = Map()\n${mm}["k"] = mk(${this.int(1)})\nconst q${this.n++} = ${mm}["k"]\nif q${this.n - 1} != null { q${this.n - 1}.a = q${this.n - 1}.a + 1 }\nprint((${mm}["k"] ?? mk(0)).a)`);
       }
     }
   }
