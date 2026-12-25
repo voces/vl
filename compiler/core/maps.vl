@@ -18,7 +18,7 @@ import {
 } from "../ir"
 import { copied } from "./build_lists"
 import { assign, imm, let_, local, stmt } from "./code"
-import { holdsFunc, isKeyType, ownOf } from "./fits"
+import { holdsEntries, holdsFunc, isKeyType, ownOf } from "./fits"
 import { elementOf } from "./joins"
 import {
   Place,
@@ -124,10 +124,12 @@ function typeOfNew(
       fault(w, node, { q: "key", on: ts[0] })
       return NEVER
     }
-    return both(ts)
+    return if isBuilt(w, ts[0], node) { both(ts) } else { NEVER }
   }
   const to = builtAt(w, want, if set { "set" } else { "map" })
-  if to >= 0 { return to }
+  if to >= 0 {
+    return if isBuilt(w, keyRead(w, to), node) { to } else { NEVER }
+  }
   const key = openAt(w.opens, placeName(w, node) + " key", "walk")
   return both(
     if set { [key] } else { [key, openAt(w.opens, placeName(w, node), "walk")] },
@@ -152,10 +154,18 @@ export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
     fault(w, p.node, { q: "key", on: p.at.ty })
     return null
   }
+  if !isBuilt(w, p.at.ty, p.node) { return null }
   const wrong = w.faults.length
   const k = keyOperand(w, p.at, p.list.ty, p.node)
   if w.faults.length > wrong { return null }
   return if now { k } else { lasting(w, k) }
+}
+
+// Whether keys of type `t` can be stored: one that holds a map or a set is refused.
+function isBuilt(w: Walk, t: i32, node: i32): boolean {
+  if !holdsEntries(w.ts, t) { return true }
+  unbuilt(w, node, "a map or a set as a key, or in one")
+  return false
 }
 
 // The map that `p` names, whatever is assigned to its name after.
@@ -181,14 +191,20 @@ export function readEntry(w: Walk, p: Place, node: i32): Value {
     asked,
     node,
     let_(w.b, BOOL, { poOp: "ne", poArgs: [ovOf(at), imm(I32, 0)] }),
-    () => valueAt(w, p.list.ty, m, ovOf(at)),
+    () => valueAt(w, p.list.ty, m, ovOf(at), 1),
     p.list.ty,
   )
 }
 
-// The value at entry `at` of map `m` of type `ty`, counted from 1.
-export function valueAt(w: Walk, ty: i32, m: Opnd, at: Opnd): Value {
-  const r: Rhs = { meLoc: m, meEntry: at, meShape: -1, meNul: false }
+// The value at entry `at` of map `m` of type `ty`, counted from `from`: 1 as a find gives it, 0 as a walk does.
+export function valueAt(w: Walk, ty: i32, m: Opnd, at: Opnd, from: i32): Value {
+  const r: Rhs = {
+    meLoc: m,
+    meEntry: at,
+    meFrom: from,
+    meShape: -1,
+    meNul: false,
+  }
   return elementAt(w, ty, r)
 }
 

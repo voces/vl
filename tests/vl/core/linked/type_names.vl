@@ -1,0 +1,400 @@
+// The name of a type, in the core: the methods that come with it are found wherever a value of it goes,
+// and those of another type of the same shape are not.
+
+import { IoError, writeFile } from "std:fs"
+import { expect, fail, it } from "std:test"
+import { P } from "../../../../compiler/ast"
+import { Answer, compileCore } from "../../../../compiler/core/program"
+import { vlRun } from "../../support/fmtcli"
+import { scratchDir } from "../../support/harness"
+import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
+
+const LIB = [
+  "export type Bo = i32[]",
+  "export function includes(self: Bo, v: i32): boolean { return false }",
+  "export function make(): Bo {",
+  "  const v: Bo = [5, 6]",
+  "  return v",
+  "}",
+  "export type P = { x: i32 }",
+  "export function show(self: P): string { return \"P\" }",
+  "export type Id = i32",
+  "export function half(self: Id): string { return \"Id\" }",
+  "export function id(): Id { return 7 }",
+  "export function point(): P { return { x: 1 } }",
+].join(
+  "\n",
+)
+
+// Another name for the same shape, with a method of the same name.
+const OTHER = [
+  "export type Co = i32[]",
+  "export function includes(self: Co, v: i32): boolean { return true }",
+  "export function other(): Co {",
+  "  const v: Co = [5]",
+  "  return v",
+  "}",
+  "export type No = i32",
+  "export function half(self: No): string { return \"No\" }",
+  "export function no(): No { return 8 }",
+].join(
+  "\n",
+)
+
+function compiled(names: string[], src: string[]): Answer {
+  forgetTexts()
+  const texts: Text[] = [
+    { key: "lib", src: LIB, uses: [] },
+    { key: "lib2", src: OTHER, uses: [] },
+    {
+      key: "main",
+      src: [
+        "import { " + names.join(", ") + " } from \"./lib\"",
+        "import { no, other } from \"./lib2\"",
+      ]
+        .concat(src)
+        .join("\n"),
+      uses: names
+        .map((n) => use(n, "lib"))
+        .concat([use("no", "lib2"), use("other", "lib2")]),
+    },
+  ]
+  const sources = sourcesOf(texts)
+  expect(P.diags.map((d) => d.msg).join("; ")).toEqual("")
+  return compileCore(sources, null, false)
+}
+
+function prints(name: string, names: string[], src: string[]): string {
+  const a = compiled(names, src)
+  expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+  const f = scratchDir("core-type-names-" + name) + "/m.wasm"
+  if writeFile(f, a.bytes) is IoError { fail("cannot write " + f) }
+  const r = vlRun(["run", f], null, [])
+  return (r.out + r.err).trim().replaceAll("\n", " ")
+}
+
+it("goes into a function whose parameter has no written type", () => {
+  const uses = ["g(other())", "g(make())"]
+  for head in ["function g(x)", "function g<T>(x: T)"] {
+    const g = head + " { print(x.includes(5)) }"
+    expect(prints("first", ["make"], [g, uses[0], uses[1]])).toEqual(
+      "true false",
+    )
+    expect(prints("last", ["make"], [g, uses[1], uses[0]])).toEqual(
+      "false true",
+    )
+  }
+})
+
+it("stays with the parts of a type", () => {
+  expect(
+    prints(
+      "parts",
+      ["Bo", "make"],
+      [
+        "type R = { a: Bo }",
+        "const r: R = { a: make() }",
+        "print(r.a.includes(5))",
+        "function g(x) { print(x.a.includes(5)) }",
+        "g(r)",
+        "g({ a: other() })",
+        "function each(xs) { for x in xs { print(x.includes(5)) } }",
+        "each([make()])",
+        "each([other()])",
+      ],
+    ),
+  ).toEqual(
+    "false false true false true",
+  )
+})
+
+it("goes with what a function captures", () => {
+  expect(
+    prints(
+      "captured",
+      ["make"],
+      [
+        "function has(x) {",
+        "  const f = () => x.includes(5)",
+        "  return f",
+        "}",
+        "const p = has(other())",
+        "const q = has(make())",
+        "print(p())",
+        "print(q())",
+        "const fs: (() => boolean)[] = [q, p]",
+        "for f in fs { print(f()) }",
+      ],
+    ),
+  ).toEqual(
+    "true false false true",
+  )
+})
+
+it("goes with a record that a function captures", () => {
+  expect(
+    prints(
+      "record",
+      ["make", "point"],
+      [
+        "function shown(x) {",
+        "  const f = () => x.show()",
+        "  return f",
+        "}",
+        "print(shown(point())())",
+        "function has(x) {",
+        "  const f = () => x.l.includes(5)",
+        "  return f",
+        "}",
+        "print(has({ l: make() })())",
+        "print(has({ l: other() })())",
+      ],
+    ),
+  ).toEqual(
+    "P false true",
+  )
+})
+
+it("goes with a member of a named union", () => {
+  expect(
+    prints(
+      "member",
+      ["P", "point"],
+      [
+        "type E = P | string",
+        "const e: E = point()",
+        "function w(x) { return if x is P { x.show() } else { \"o\" } }",
+        "print(w(e))",
+      ],
+    ),
+  ).toEqual(
+    "P",
+  )
+})
+
+it("ends a recursion that asks for the same types again", () => {
+  expect(
+    prints(
+      "again",
+      ["make"],
+      [
+        "type S = string",
+        "function nul<T>(u: T | null, n: i32): i32 {",
+        "  return if n == 0 { 0 } else { nul<T | null>(u, n - 1) + 1 }",
+        "}",
+        "print(nul<S>(\"a\", 3))",
+      ],
+    ),
+  ).toEqual(
+    "3",
+  )
+})
+
+it("takes a union that is one type", () => {
+  const src = [
+    "function len<T>(f: () => T | null): i32 {",
+    "  return if f() == null { 7 } else { 99 }",
+    "}",
+    "let none: () => null = () => null",
+    "const v = none",
+    "print(len(v))",
+  ]
+  expect(prints("one", ["make"], src)).toEqual("7")
+})
+
+it(
+  "ends a recursion into a part that says nothing of the type parameter",
+  () => {
+    for part in ["null", "string"] {
+      const src = [
+        "type Li<T> = { v: T | " + part + ", n: Li<T> | null }",
+        "function len<T>(t: Li<T>): i32 { return if t.n != null { 1 + len(t.n) } else { 1 } }",
+        "const t0: Li<"
+          + part
+          + "> = { v: "
+          + (if part == "null" { "null" } else { "\"a\"" })
+          + ", n: null }",
+        "const t1: Li<" + part + "> = { v: t0.v, n: t0 }",
+        "print(len(t1))",
+      ]
+      expect(prints("into-" + part, ["make"], src)).toEqual("2")
+    }
+  },
+)
+
+it("ends a recursion that names its value again at the same shape", () => {
+  const wraps = [
+    "type W<T> = T | null",
+    "type W<T> = T",
+    "type W<T> = { x: i32 }",
+    "type W<T> = { x: i32 }\ntype V<T> = W<T>",
+  ]
+  for wrap, k in wraps {
+    const name = if k == 3 { "V" } else { "W" }
+    const made = if k < 2 { "v" } else { "{ x: n }" }
+    const src = [
+      wrap,
+      "function named<T>(n: i32, v: T): "
+        + name
+        + "<T> { return "
+        + made
+        + " }",
+      "function f(n: i32, v) { return if n > 0 { f(n - 1, named(n, v)) } else { 7 } }",
+      "function g<T>(n: i32, v: T): i32 {",
+      "  const q: " + name + "<T> = " + made,
+      "  return if n > 0 { g(n - 1, q) } else { 8 }",
+      "}",
+      "function h<T>(n: i32, v: " + name + "<T>): i32 {",
+      "  const q: " + name + "<" + name + "<T>> = " + made,
+      "  return if n > 0 { h(n - 1, q) } else { 9 }",
+      "}",
+      "const s: "
+        + name
+        + "<string> = "
+        + (if k < 2 { "\"a\"" } else { "{ x: 1 }" }),
+      "function odd<T>(n: i32, v: T): i32 {",
+      "  const q: " + name + "<T> = " + made,
+      "  return if n > 0 { even(n - 1, q) } else { 5 }",
+      "}",
+      "function even<T>(n: i32, v: T): i32 { return if n > 0 { odd(n - 1, v) } else { 6 } }",
+      "print(even(5, \"a\"))",
+      "print(f(5, \"a\"))",
+      "print(g(5, \"a\"))",
+      "print(h(5, s))",
+    ]
+    expect(prints("again-\{k}", ["make"], src)).toEqual("5 7 8 9")
+  }
+})
+
+it("keeps a method through a name that is written again and again", () => {
+  const src = [
+    "type W<T> = T | null",
+    "function named<T>(v: T): W<T> { return v }",
+    "function f(n: i32, v) {",
+    "  if n > 0 { return f(n - 1, named(v)) }",
+    "  return if v == null { \"none\" } else { v.show() }",
+    "}",
+    "print(f(4, point()))",
+  ]
+  expect(prints("through", ["point"], src)).toEqual("P")
+})
+
+it("refuses a recursion whose named types hold more and more", () => {
+  for box in ["type Box<T> = { v: T }", "type Box<T> = new { v: T }"] {
+    const src = [
+      box,
+      "function f<T>(u: T, n: i32): i32 {",
+      "  return if n == 0 { 0 } else { f<Box<T>>({ v: u } as Box<T>, n - 1) + 1 }",
+      "}",
+      "print(f(1, 3))",
+    ]
+    const a = compiled(["make"], src)
+    expect(a.wrong.some((w) => w.text.includes("a type built from itself"))).toEqual(
+      true,
+    )
+  }
+})
+
+it("meets a bound with a method beside the type", () => {
+  expect(
+    prints(
+      "bound",
+      ["point"],
+      [
+        "function d<T: { show(): string }>(x: T): string { return x.show() }",
+        "print(d(point()))",
+      ],
+    ),
+  ).toEqual(
+    "P",
+  )
+})
+
+it("keeps a declared record from another record's method", () => {
+  const src = [
+    "type Q = { x: i32, y: i32 }",
+    "function show2(self: P): string { return \"P\" }",
+    "function g(v) { return v.show2() }",
+    "const q: Q = { x: 1, y: 2 }",
+    "print(g(q))",
+  ]
+  const a = compiled(["P"], src)
+  expect(a.wrong.map((w) => w.text).join("; ")).toEqual(
+    "argument 1: no field 'show2' on Q (in `g`, at 5:24)",
+  )
+})
+
+it("goes with a number", () => {
+  const src = [
+    "function g(x) { print(x.half()) }",
+    "function h<T>(x: T) { print(x.half()) }",
+    "const n: Id = 7",
+    "g(id())",
+    "h(n)",
+    "g(no())",
+    "h(no())",
+    "for e in [id()] { g(e) }",
+    "type R = { v: Id }",
+    "const r: R = { v: 7 }",
+    "g(r.v)",
+    "g({ v: no() }.v)",
+    "function has(x) { return () => x.half() }",
+    "print(has(no())() + has(n)())",
+  ]
+  expect(prints("number", ["Id", "id"], src)).toEqual(
+    "Id Id No No Id Id No NoId",
+  )
+})
+
+it("changes nothing that a number does", () => {
+  const src = [
+    "type W = i64",
+    "type F = f64",
+    "type R = { v: Id, w: W, f: F, l: Id[] }",
+    "const r: R = { v: 7, w: 5000000000, f: 1.5, l: [3, 4] }",
+    "print(r.v / 2)",
+    "print(r.v + r.w)",
+    "print(r.f + r.v)",
+    "print(r.l[1] / 2)",
+    "let s = 0",
+    "s += r.v",
+    "r.v += 2",
+    "print(s + r.v)",
+    "const z: f64 = r.v",
+    "print(z / 2)",
+    "print(r.v == 9 && r.w > 4)",
+    "const m: Map<string, Id> = Map()",
+    "m[\"a\"] = 9",
+    "print((m[\"a\"] ?? 0) / 2)",
+    "function pick(b: boolean, x: Id) { return if b { x } else { 0.5 } }",
+    "print(pick(true, 4) / 8)",
+  ]
+  expect(prints("arithmetic", ["Id"], src)).toEqual(
+    "3 5000000007 8.5 2 16 4.5 true 4 0.5",
+  )
+})
+
+it("takes a list of two number types beside one of them", () => {
+  const src = [
+    "type F = f64",
+    "function has<T>(xs: T[], q: T): boolean {",
+    "  for x in xs { if x == q { return true } }",
+    "  return false",
+    "}",
+    "function a(x: F, y: Id) { return has([x, y], y) }",
+    "print(a(7.5, 7))",
+    "function b(x: f64, y: Id) { return has([x, y], y) }",
+    "print(b(7.5, 7))",
+  ]
+  expect(prints("numbers", ["Id"], src)).toEqual("true true")
+})
+
+it("binds a type parameter where the result is not written", () => {
+  const src = [
+    "function mk<T>(x: T) { return [x] }",
+    "function fresh() { return mk(null) }",
+    "const c: (string | null)[] = mk(null)",
+    "print(c.length + fresh().length)",
+  ]
+  expect(prints("unwritten", ["make"], src)).toEqual("2")
+})

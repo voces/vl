@@ -984,9 +984,9 @@ let lwRowTo: i32[] = []
 // Each row's kind: 5 a statement, 6 an element read (`bankSpanRow`).
 let lwRowKind: i32[] = []
 // Where each node an element read's row opens at began, in the buffer (`irRowOpens`).
-let lwRowOpenAt: {[i32]: i32} = Map()
+let lwRowOpenAt: Map<i32, i32> = Map()
 // The row-opening node a pending temp's definition is, by temp: its row opens where it is written.
-let lwRowOpenTemp: {[i32]: i32} = Map()
+let lwRowOpenTemp: Map<i32, i32> = Map()
 
 export function irLMiss(why: string) {
   if lwMiss == "" { lwMiss = why }
@@ -1389,7 +1389,7 @@ function tempDefined(v: i32): boolean {
 
 // Whether right-hand side `r` reads a variable no local holds yet, itself or through a temp that
 // waits on the stack to be written at its use; `seen` holds the temps walked.
-function rhsReadsUnmapped(r: Rhs, seen: {[i32]: boolean}): boolean {
+function rhsReadsUnmapped(r: Rhs, seen: Map<i32, boolean>): boolean {
   for o in irRhsOpnds(r) {
     if !(o is OVar) || o.ov < 0 || o.ov >= lw.irVars.length { continue }
     const v = o.ov
@@ -1418,7 +1418,7 @@ function tempRhsWritesVar(e: i32, v: i32): boolean {
 function keepTailCallTemps(f: IrFn) {
   const rhsOf = letRhsOf(f)
   for v0 in returnedVars(f) {
-    const seen: {[i32]: boolean} = Map()
+    const seen: Map<i32, boolean> = Map()
     let v = v0
     while v >= 0 && !seen.has(v) {
       seen[v] = true
@@ -1436,8 +1436,8 @@ function keepTailCallTemps(f: IrFn) {
 }
 
 // By temp, the right-hand side its `let` in `f` defines.
-function letRhsOf(f: IrFn): {[i32]: Rhs} {
-  const out: {[i32]: Rhs} = Map()
+function letRhsOf(f: IrFn): Map<i32, Rhs> {
+  const out: Map<i32, Rhs> = Map()
   for n in f.irNodes {
     if n is SLet { out[n.lDst] = n.lRhs }
   }
@@ -1463,7 +1463,7 @@ function retPassedVar(r: Rhs): i32 {
 // node, the pending values it leaves beneath itself; whether every staged value takes a local, a
 // try having missed the stack's order; and whether that try is still to come.
 let lwMarks: i32[] = []
-let lwRoots: {[i32]: i32[]} = Map()
+let lwRoots: Map<i32, i32[]> = Map()
 let lwForced = false
 let lwForcedFresh = false
 // The node being lowered.
@@ -1850,6 +1850,35 @@ function isTemp(v: i32): boolean {
 // Whether operand `o` is a value already written and waiting on the stack, which no reader skips.
 export function irLStaged(o: Opnd): boolean {
   return o is OVar && o.ov >= 0 && o.ov < lwStackVal.length && lwStackVal[o.ov]
+}
+
+// Whether operand `o` is written where it is read, by code that does nothing but give a value: more may go
+// on the stack before it.
+export function irLCalm(o: Opnd): boolean {
+  if !(o is OVar) || o.ov < 0 || irLVarLocal(o) >= 0 { return true }
+  if irLStaged(o) || !isTemp(o.ov) { return false }
+  if tempSlotOf(o.ov) >= 0 { return true }
+  const r = tempRhs(o.ov)
+  if !irEffectPure(irRhsEffect(r)) { return false }
+  for x in irRhsOpnds(r) {
+    if !irLCalm(x) { return false }
+  }
+  return true
+}
+
+// Index `o` as a local and what is added to it, taken without a write; [] where it is no such sum.
+export function irLIndexParts(o: Opnd): i32[] {
+  const own = irLVarLocal(o)
+  if own >= 0 { return [own, 0] }
+  if !(o is OVar) || !irLCalm(o) || tempSlotOf(o.ov) >= 0 { return [] }
+  const r = tempRhs(o.ov)
+  if !(r is RPrimOp) || r.poOp != "add" { return [] }
+  const a = r.poArgs[0]
+  const k = r.poArgs[1]
+  const s = irLVarLocal(a)
+  if s < 0 || !(k is OImm) || k.oiBits < 0 || k.oiBits > 16 { return [] }
+  irLSkip(o)
+  return [s, k.oiBits as% i32]
 }
 
 // Consumes operand `o` without writing it, as a tail that reads the receiver itself does:
@@ -5389,8 +5418,10 @@ function entryVal(r: RMapEntryRead | RListElem, nonNull: boolean) {
     irLOpnd(r.meLoc)
     fbStructGet(mapTypeIdxOf(r.meShape), MF_VALS)
     irLOpnd(r.meEntry)
-    fbI32Const(1)
-    fbI32Bin(107) // 0x6b i32.sub
+    if r.meFrom != 0 {
+      fbI32Const(1)
+      fbI32Bin(107) // 0x6b i32.sub
+    }
     fbArrayGet(mvValsBackOf(r.meShape))
     if nonNull { fbRefAsNonNull() }
     return 0
@@ -7116,7 +7147,7 @@ function stageLeadOf(pending: i32[]): i32[] {
 
 // The live index just past the run of `roots` that sits in `live` from `floor` up.
 function rootsFloor(live: i32[], floor: i32, roots: i32[]): i32 {
-  const isRoot: {[i32]: boolean} = Map()
+  const isRoot: Map<i32, boolean> = Map()
   for r in roots { isRoot[r] = true }
   let f = floor
   while f < live.length && isRoot.has(live[f]) { f = f + 1 }
@@ -7666,8 +7697,8 @@ function numNarrows(src: i32, dst: i32): boolean {
 
 // The payload and index variables of the function's arm-site reads (`SArmSite`) and arm writes
 // (`SArmWrite`).
-function armSitePayloads(): {[i32]: boolean} {
-  const r: {[i32]: boolean} = Map()
+function armSitePayloads(): Map<i32, boolean> {
+  const r: Map<i32, boolean> = Map()
   for n in lw.irNodes {
     if n is SArmSite {
       for v in n.saVars { r[v] = true }
@@ -7891,7 +7922,7 @@ function lwMarksOf(f: IrFn) {
     for _v in f.irVars { bar.push(SK_NO_LOCAL) }
   }
   let marks = stackifyMarks(f, lwForced, bar)
-  let defs: {[i32]: Rhs} = Map()
+  let defs: Map<i32, Rhs> = Map()
   let asked = false
   let again = true
   while again {
@@ -7959,8 +7990,8 @@ type LwFrame = {
   lfRowFrom: i32[],
   lfRowTo: i32[],
   lfRowKind: i32[],
-  lfRowOpenAt: {[i32]: i32},
-  lfRowOpenTemp: {[i32]: i32},
+  lfRowOpenAt: Map<i32, i32>,
+  lfRowOpenTemp: Map<i32, i32>,
   lfBuf: u8[],
   lfSinkFired: i32,
   lfPushed: i32[],
@@ -7971,7 +8002,7 @@ type LwFrame = {
   lfViewReq: i32[][],
   lfViewCache: i32[],
   lfMarks: i32[],
-  lfRoots: {[i32]: i32[]},
+  lfRoots: Map<i32, i32[]>,
   lfForced: boolean,
   lfForcedFresh: boolean,
 }

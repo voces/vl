@@ -1522,8 +1522,51 @@ function ceHeldPin(row: i32, el: i32, depth: i32) {
   return tyPinElem(r, el)
 }
 
+// The arena rows with no open hole at or below them, each stamped with the `tyMutEpoch` that holds at.
+const ceShutAt: i32[] = []
+
+// Whether `ty` reaches a hole a delivery can pin: an open list, map or set, or an open null hole.
+// `seen` takes each row the walk enters; when none is open, all of them are shut.
+function ceReachesOpen(ty: i32, seen: i32[]): boolean {
+  if ty < 0 { return false }
+  while ceShutAt.length <= ty { ceShutAt.push(-1) }
+  // A row the walk is inside, or left with no open hole, is not walked again.
+  if ceShutAt[ty] == tyMutEpoch { return false }
+  ceShutAt[ty] = tyMutEpoch
+  seen.push(ty)
+  const t = tyAt(ty)
+  return match t {
+    TyArray => tyElemOpen(t) || ceReachesOpen(tyElemOf(t), seen)
+    TyMap => tyKeyOpen(t)
+      || tyValOpen(t)
+      || ceReachesOpen(tyKeyOf(t), seen)
+      || ceReachesOpen(tyValOf(t), seen)
+    TyNullable => nhInnerOpen(t.nInner) || ceReachesOpen(t.nInner, seen)
+    TyFunc => ceReachesOpen(t.fnRet, seen)
+    TyObj => ceAnyOpen(t.objFieldTypes, seen)
+    TyUnion => ceAnyOpen(t.uMembers, seen)
+    TyPrim | TyErr | TyVar | TyLit | TyNeg => false
+  }
+}
+
+function ceAnyOpen(ts: i32[], seen: i32[]): boolean {
+  for t in ts {
+    if ceReachesOpen(t, seen) { return true }
+  }
+  return false
+}
+
+// Whether a delivery of `ty` has nothing to pin.
+function ceShut(ty: i32): boolean {
+  const seen: i32[] = []
+  if !ceReachesOpen(ty, seen) { return true }
+  for r in seen { ceShutAt[r] = -1 }
+  return false
+}
+
 function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32, amb: i32[]) {
   if srcTy < 0 || dstTy < 0 || depth <= 0 { return 0 }
+  if ceCopyWatch.length == 0 && ceShut(srcTy) { return 0 }
   const s = tyAt(srcTy)
   const d = tyAt(dstTy)
   match d {
@@ -2060,7 +2103,7 @@ let svMemoVer = -1
 
 // `svClosed`'s answers, emptied with `svMemo`: an in-place write that could open or close a type
 // advances `tyMutEpoch`.
-let svClosedMemo: {[i32]: boolean} = Map()
+let svClosedMemo: Map<i32, boolean> = Map()
 
 // Whether `t` holds no type parameter and no inference hole.
 // Drops `svMemo` and `svClosed`'s answers once a type row is written in place, a hole is solved or
@@ -5530,8 +5573,8 @@ export function armSetRowsOf(xTy: i32, rowTys: i32[], fieldRows: i32): i32[] {
   armSetRowsMemo.set(xTy, out)
   return out
 }
-let armSetRowsMemo: {[i32]: i32[]} = Map()
-let armSetRowsByField: {[string]: i32[]} = Map()
+let armSetRowsMemo: Map<i32, i32[]> = Map()
+let armSetRowsByField: Map<string, i32[]> = Map()
 const armSetRowsGen = memoKeyNew(3)
 
 // `isArmSetFit` as the emitter's field-fit kind: 0 out, 1 covered, 2 by its fields' values.
@@ -8404,7 +8447,7 @@ export function declOwnsCstrFrame(d: i32): boolean {
 // allocation copy in `t` is minted at (`instCopySiteOf`).
 function fnReadDeclsOfTy(t: i32): i32[] {
   const out: i32[] = []
-  const seen: {[i32]: boolean} = Map()
+  const seen: Map<i32, boolean> = Map()
   const todo: i32[] = [t]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
@@ -11933,7 +11976,7 @@ export function judgeHoleCallOps(
   if !(f is FuncDecl) { return 0 }
   let where = "the lambda"
   if f.fnName != "" { where = "`" + f.fnName + "`" }
-  const printed: {[i32]: boolean} = Map()
+  const printed: Map<i32, boolean> = Map()
   let pi = 0
   while pi < bndCount(BND_PRINT) {
     printed.set(bndAt(BND_PRINT, pi).site, true)
@@ -12990,7 +13033,7 @@ function shapeNestsIn(
 }
 
 // How many types deep `t` nests, a type inside itself counted once; `had` holds those already read.
-export function tyHoleDepth(t: i32, had: {[i32]: i32}): i32 {
+export function tyHoleDepth(t: i32, had: Map<i32, i32>): i32 {
   const got = had[t]
   if got != null { return got }
   had[t] = 0
@@ -15232,14 +15275,14 @@ export function instLitTyKeyAnswers(t: i32): boolean {
   return t >= 0 && t < T.tys.length && (!tyHasTyVar(t) || tyHoldsAllocName(t))
 }
 
-let traMemo: {[i32]: boolean} = Map()
+let traMemo: Map<i32, boolean> = Map()
 let traEpoch = -1
 let traNamed = -1
 
 // Whether `t` reaches a frame allocation's template type: any named one when `fn` is -1, else one
 // sited in declaration `fn`'s own frame with a slot still open (`instAllocSiteOf`).
 function tyAllocWalk(t: i32, fn: i32): boolean {
-  const seen: {[i32]: boolean} = Map()
+  const seen: Map<i32, boolean> = Map()
   const todo: i32[] = [t]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
@@ -15262,7 +15305,7 @@ function tyAllocWalk(t: i32, fn: i32): boolean {
 // only a key's binding of the allocation answers.
 function tyHoldsAllocPart(t: i32): boolean {
   if instAllocName.length == 0 || t < 0 { return false }
-  const seen: {[i32]: boolean} = Map()
+  const seen: Map<i32, boolean> = Map()
   const todo: i32[] = [t]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
@@ -15286,7 +15329,7 @@ function instKeyDeclaresNone(_k: i32, _d: i32): boolean { return false }
 export function instKeyNodeAnswer(cr: i32, t: i32, k: i32): i32 {
   if cr >= 0 { return cr }
   if t < 0 || tyHoldsAllocPart(t) { return -1 }
-  const seen: {[i32]: boolean} = Map()
+  const seen: Map<i32, boolean> = Map()
   const todo: i32[] = [t]
   const inFn: boolean[] = [false]
   while todo.length > 0 {
@@ -17415,6 +17458,7 @@ export function checkRelateCoreStateReset() {
   joinPinTys = []
   joinPinRow = -1
   lookInFrom = 0
+  ceShutAt.clear()
   ceCopyWatch = Map()
   ceCopyClash = []
   holeBindHeld = []

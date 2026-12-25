@@ -102,7 +102,7 @@ export function tyStr(t: Ty): string {
     case "var": return t.n;
     case "union": return t.ts.map(inner).join(" | ");
     case "list": return `${inner(t.e)}[]`;
-    case "map": return `{[string]: ${tyStr(t.v)}}`;
+    case "map": return `Map<string, ${tyStr(t.v)}>`;
     case "opt": return `${t.t.k === "fn" ? `(${tyStr(t.t)})` : tyStr(t.t)} | null`;
     case "rec": return t.name ?? `{ ${t.fs.map(([n, f]) => `${n}: ${tyStr(f)}`).join(", ")} }`;
     case "fn": return `(${t.ps.map((p, i) => `p${i}: ${tyStr(p)}`).join(", ")}) => ${inner(t.r)}`;

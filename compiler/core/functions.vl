@@ -1,7 +1,7 @@
 // Functions declared inside others, and lambdas that a `const` names. A call by name runs an instance of
 // the function that takes the variables it reads around it as parameters after its own.
 
-import { findIndex, includes, some } from "std:array"
+import { findIndex, includes, mapIndexed, some } from "std:array"
 import {
   BinExpr,
   Block,
@@ -11,12 +11,15 @@ import {
   Ident,
   LetDecl,
   Param,
+  fnTpBoundOf,
   nodeAt,
   nodeChildren,
 } from "../ast"
-import { param } from "./code"
-import { adopted, isOpen } from "./opens"
-import { Answer, Instance } from "./record"
+import { closeBody, openBody, param } from "./code"
+import { adopted, anyOpen, isOpen } from "./opens"
+import { Answer, Instance, NEW, asideOf, instanceOf, noteAsk } from "./record"
+import { settle } from "./solve"
+import { captures, halfBuilt, isFinished } from "./building"
 import { signatureOf } from "./tops"
 import {
   Binding,
@@ -27,13 +30,15 @@ import {
   bringIn,
   fault,
   funcAt,
+  handed,
   isCommonRecord,
   newWalk,
   placeName,
   unbuilt,
 } from "./values"
-import { NEVER, intText, typeAt } from "./table"
-import { heldAt } from "./types"
+import { I32, NEVER, intText, setBody, typeAt } from "./table"
+
+import { heldAt, newtypeOf } from "./types"
 
 // Lambda `decl`, which is walked where it is written, as an answer. Null after a fault.
 export function lambdaHere(w: Walk, decl: i32): Answer | null {
@@ -49,6 +54,7 @@ export function localFunction(w: Walk, name: string, decl: i32): Binding {
     key: around + "/" + name + "@" + placeName(w, decl),
     decl,
     depth: w.depth,
+    within: { args: w.i.args, types: w.i.types },
     held: null,
     sig: null,
     called: false,
@@ -137,6 +143,13 @@ function reachedBy(w: Walk, f: Local): Binding[] {
   return out
 }
 
+// Notes the records under construction that the function `b` means uses, where it is written.
+export function writtenHere(w: Walk, b: Binding | null) {
+  const f = if b == null { null } else { b.func }
+  if f == null || !w.names.some((x) => x.parts != null) { return }
+  for x in reachedBy(w, f) { captures(w, x, f.decl) }
+}
+
 // ── calls ───────────────────────────────────────────────────────────────────
 
 // What a call of `b`, which means a function, runs: the function as an answer, with the variables around it
@@ -145,11 +158,13 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
   const f = b.func
   const d = if f == null { null } else { funcAt(f.decl) }
   if f == null || d == null { return null }
-  if d.fnTyParams.length > 0 {
-    unbuilt(w, node, "type parameters of a function inside another")
+  if d.fnTyParams
+      .mapIndexed((_n, k) => fnTpBoundOf(f.decl, k))
+      .some((at) => at >= 0) {
+    unbuilt(w, node, "a bound of a function inside another")
     return null
   }
-  if w.i.args.some((t) => isOpen(w.opens, t)) {
+  if f.within.args.some((t) => isOpen(w.opens, t)) {
     unbuilt(w, node, "a function inside one with an open type parameter")
     return null
   }
@@ -161,7 +176,16 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
     return null
   }
   if f.sig == null {
-    const own = newWalk(w.run, w.i)
+    const isPlain = d.fnTyParams.length == 0 && f.within.types === w.i.types
+    const own = newWalk(w.run, if isPlain { w.i } else { asideOf(w.m) })
+    if !isPlain {
+      for name, t in f.within.types { own.i.types[name] = t }
+    }
+    for p in d.fnTyParams {
+      const t = newtypeOf(w.ts, w.m.key + "#" + f.key + "#" + p, [])
+      setBody(w.ts, t, I32)
+      own.i.types[p] = t
+    }
     f.sig = signatureOf(own, f.decl, d)
     for x in own.faults { w.faults.push(x) }
   }
@@ -171,6 +195,11 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
     if x.func != null {
       x.func.called = true
       continue
+    }
+    if x.parts != null && isFinished(w, x, node) { return null }
+    if x.parts != null && w.unset.includes(x.slot) {
+      halfBuilt(w, x, node, true)
+      return null
     }
     if x.ahead || w.unset.includes(x.slot) {
       fault(w, node, { q: "unassigned", name: x.name })
@@ -200,8 +229,59 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
     reach: around.map(
       (x) => if x.func == null { [] } else { reachedBy(w, x.func).map((y) => around.findIndex((z) => z === y)) },
     ),
-    within: w.i,
+    within: f.within,
   }
+}
+
+// Walks the function that `b` means, which nothing in its block calls, at `node`, its declaration, where every type
+// of its parameters is written: what is wrong in it is wrong, and no code calls it.
+export function walkAlone(w: Walk, b: Binding, node: i32) {
+  const f = b.func
+  const d = if f == null { null } else { funcAt(f.decl) }
+  if f == null || d == null || d.fnTyParams.length > 0 { return }
+  if d.fnParams.some((p) => {
+      const q = nodeAt(p)
+      return q is Param && q.parType < 0
+    }) {
+    return
+  }
+  const wrong = w.faults.length
+  const a = calledLocal(w, b, node)
+  if a == null {
+    // Only a call of it would come before a variable has its value.
+    const early = ["unassigned", "half built", "half captured", "finished"]
+    if w.faults.length > wrong && early.includes(w.faults[wrong].asked.q) {
+      while w.faults.length > wrong { w.faults.pop() }
+      unbuilt(w, node, "a function inside another that nothing calls")
+    }
+    return
+  }
+  const sig = a.sig
+  if sig == null { return }
+  const outer = openBody(w.b)
+  const more = passedTo(a.around).map((x) => handed(w, x, node).ty)
+  closeBody(w.b, outer)
+  const i = instanceOf(
+    w.ts,
+    w.run.all,
+    a.home,
+    a.name,
+    a.node,
+    sig.params.concat(more.map((t) => anyOpen(w.opens, t))),
+    w.i.args.map((t) => anyOpen(w.opens, t)),
+    sig.result,
+    -1,
+    false,
+  )
+  if i.at == NEW {
+    if i.asker == null { i.asker = w.i }
+    i.around = a.around
+    i.reach = a.reach
+    for name, t in w.i.types { i.types[name] = t }
+  }
+  noteAsk(w.i, "call", i.home.key, i.key, i)
+  settle(w.run.solve, i, w.i, w.run.walk)
+  w.calls.push({ node, key: i.key, args: [] })
 }
 
 // The variables among `around`, which a call passes on.
@@ -248,6 +328,7 @@ export function bringAround(w: Walk, i: Instance, first: i32) {
       key: f.key,
       decl: f.decl,
       depth: 0,
+      within: f.within,
       held: i.reach[at].map((k) => own[k]),
       sig: f.sig,
       called: true,

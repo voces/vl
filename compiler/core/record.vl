@@ -6,6 +6,7 @@ import {
   ExternGlobalDecl,
   FuncDecl,
   Ident,
+  Param,
   nodeAt,
   nodeChildren,
   nodeTokOf,
@@ -16,8 +17,8 @@ import { Opnd } from "../ir"
 import { Fault, Said } from "./asked"
 import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
-import { NEVER, Types, VOID } from "./table"
-import { typeKey } from "./shapes"
+import { NEVER, Types, VOID, typeAt } from "./table"
+import { namesKey, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
 import { Made } from "./made"
@@ -124,9 +125,11 @@ export type Instance = {
   params: i32[],
   // The types that the call gives its type parameters, and what their names mean in its body.
   args: i32[],
-  types: {[string]: i32},
+  types: Map<string, i32>,
   // The instance that first called it, or null.
   asker: Instance | null,
+  // The call that did, or -1.
+  askedAt: i32,
   result: i32,
   open: boolean,
   // Whether a literal gave a variable its type, for the instance that is its cell.
@@ -154,15 +157,15 @@ export type Instance = {
   ends: string[],
   // The types that uses gave the `let`s a literal began, by declaration, and new lists and records, by
   // the literal or call that made them.
-  raised: {[i32]: i32},
+  raised: Map<i32, i32>,
   // By node, the number types that meet in a choice.
-  joins: {[i32]: i32[]},
+  joins: Map<i32, i32[]>,
   // The calls, arguments and `let`s whose literals stay `i32`s, since a use of what they give needs
   // one; false for a `let` that a store makes an `i64`. Neither this nor `raised` is taken back.
-  narrow: {[i32]: boolean},
+  narrow: Map<i32, boolean>,
   // By the node of a list that starts empty, or by where one came in: what its uses made of it.
-  opens: {[string]: OpenType},
-  asks: {[string]: Ask},
+  opens: Map<string, OpenType>,
+  asks: Map<string, Ask>,
   events: Event[],
   // For the top level of a module: its statements in the order they run, whether that is not
   // the written one, and what each left.
@@ -214,6 +217,22 @@ export type Signature = {
 // The type parameters of a function, and the types that stand for them in its signature.
 export type Holes = { names: string[], types: i32[] }
 
+// A record under construction (`building.vl`): the variable of each field, whether one runs so far that is `made`,
+// and, where `finish` asks, whether each field `has` a value. `begun`: code above may have made it. `loops`: how
+// many loops are around its declaration. `uses`: the places that name it, `at` the number of statements before.
+export type Building = {
+  names: string[],
+  fields: Binding[],
+  made: i32,
+  has: i32[],
+  loops: i32,
+  begun: boolean,
+  uses: { node: i32, at: i32 }[],
+  // The functions that use it, each with the slots `unset` at its place, and whether a field got a value alone.
+  early: { node: i32, unset: i32[] }[],
+  given: boolean,
+}
+
 // A name in scope. `tree` is what a `const` of constants stands for wherever it is read. `width` is
 // the declaration of a `let` that a literal gave its type, which a use may widen, or -1.
 export type Binding = {
@@ -250,7 +269,12 @@ export type Binding = {
   func: Local | null,
   // Whether no type is written and it begins with a generic function that the program names there (T9.3).
   generic: boolean,
+  // Where its fields may get their values one by one.
+  parts: Building | null,
 }
+
+// The type arguments of the instance that declares a function inside another, and the types that its text names.
+export type Within = { args: i32[], types: Map<string, i32> }
 
 // A function declared inside another, or a lambda that a `const` names: its declaration, and how deep the
 // block is that declares it. `key` names it in its module. In the body of a function that reaches it, `held`
@@ -260,6 +284,7 @@ export type Local = {
   key: string,
   decl: i32,
   depth: i32,
+  within: Within,
   held: Binding[] | null,
   sig: Signature | null,
   called: boolean,
@@ -288,10 +313,10 @@ export type Answer = {
   list: Opnd[],
   // What gives a variable its type: an instance whose body is the value it begins with.
   cell: Instance | null,
-  // For a function inside another, the names around it that it reaches, and the instance that it is in.
+  // For a function inside another, the names around it that it reaches, and what declares it.
   around: Binding[],
   reach: i32[][],
-  within: Instance | null,
+  within: Within | null,
 }
 
 // What a walk does at `node` that the order of a start rests on. `key` is the variable or the function,
@@ -362,29 +387,29 @@ export type Module = {
   dep: boolean,
   // Its text and imports.
   face: string,
-  imports: {[string]: Import},
-  exports: {[string]: Import},
+  imports: Map<string, Import>,
+  exports: Map<string, Import>,
   // The functions of each name that means several, its own and those it imports (overloads.vl).
-  shared: {[string]: Import[]},
+  shared: Map<string, Import[]>,
   // The names that it declares twice where only one may be: nothing is known of what reads one.
-  twice: {[string]: boolean},
-  tops: {[string]: i32},
+  twice: Map<string, boolean>,
+  tops: Map<string, i32>,
   // Its functions of the host's by name, and the name that the host has for each of its variables that
   // are the host's, by declaration.
-  hosts: {[string]: Signature},
-  hostVars: {[i32]: string},
+  hosts: Map<string, Signature>,
+  hostVars: Map<i32, string>,
   names: Names,
   reading: Reading,
-  answers: {[string]: Answer},
+  answers: Map<string, Answer>,
   // The names that its functions hold, or that another module imports: a variable of another name is
   // its start's own.
-  held: {[string]: boolean},
+  held: Map<string, boolean>,
   // The names that it uses for more than to read a list (fixed_lists.vl), once that is asked.
-  used: {[string]: boolean} | null,
+  used: Map<string, boolean> | null,
   // Its variables that an answer gave a cell.
   cells: Instance[],
   // The questions to other modules of rounds that are gone, which gave its variables their types.
-  thrown: {[string]: Ask},
+  thrown: Map<string, Ask>,
   // What walking it left: its top level, its functions at the types that calls ask for before
   // its variables settle, and those of them that are walked though nothing calls them.
   start: Instance | null,
@@ -398,12 +423,12 @@ export type Module = {
   // What the types that it writes show that is no mistake.
   said: Said[],
   // The keys of its variables that may still have no value where its start ends.
-  left: {[string]: boolean},
+  left: Map<string, boolean>,
 }
 
 // What a build leaves for the next: by module, the bytes of its walk (saved.vl) and of the code of its
 // functions (kept.vl).
-export type Saved = { modules: {[string]: u8[]}, units: {[string]: u8[]} }
+export type Saved = { modules: Map<string, u8[]>, units: Map<string, u8[]> }
 
 export function nothingSaved(): Saved {
   return { modules: Map(), units: Map() }
@@ -413,7 +438,7 @@ export function nothingSaved(): Saved {
 // stands, and the instances of those that do.
 export type Before = {
   saved: Saved,
-  modules: {[string]: Module | null},
+  modules: Map<string, Module | null>,
   all: Instances,
 }
 
@@ -421,7 +446,7 @@ export type Before = {
 // are walked for certain.
 export type Instances = {
   list: Instance[],
-  byKey: {[string]: i32},
+  byKey: Map<string, i32>,
   walked: i32,
 }
 
@@ -485,8 +510,8 @@ export function forget(all: Instances, count: i32) {
 }
 
 export function newModule(s: Source): Module {
-  const imports: {[string]: Import} = Map()
-  const exports: {[string]: Import} = Map()
+  const imports: Map<string, Import> = Map()
+  const exports: Map<string, Import> = Map()
   for x in s.imports { imports[x.local] = x }
   for x in s.exports { exports[x.local] = x }
   return {
@@ -553,6 +578,7 @@ export function newInstance(
     args: [],
     types: Map(),
     asker: null,
+    askedAt: -1,
     result: if result < 0 { NEVER } else { result },
     open: result < 0,
     born: false,
@@ -608,10 +634,15 @@ export function instanceOf(
   small: boolean,
 ): Instance {
   let key = home.key + "#" + name + "("
-  for p in params { key = key + typeKey(ts, p) + ";" }
-  for t in args { key = key + "<" + typeKey(ts, t) }
+  const d = if decl < 0 { null } else { nodeAt(decl) }
+  for p, k in params {
+    // A type written in the function itself is the same in each of its instances.
+    const own = d is FuncDecl && args.length == 0 && isWritten(d.fnParams, k)
+    key = key + (if own { typeKey(ts, p) } else { givenKey(ts, p) }) + ";"
+  }
+  for t in args { key = key + "<" + givenKey(ts, t) }
   if small { key = key + "i32" }
-  if asked >= 0 { key = key + "=" + typeKey(ts, asked) }
+  if asked >= 0 { key = key + "=" + givenKey(ts, asked) }
   const had = all.byKey[key]
   if had != null { return all.list[had] }
   const to = if asked >= 0 { asked } else { result }
@@ -624,6 +655,28 @@ export function instanceOf(
   f.asked = asked
   addInstance(all, f)
   return f
+}
+
+function isWritten(params: i32[], k: i32): boolean {
+  const p = if k < params.length { nodeAt(params[k]) } else { null }
+  return p is Param && p.parType >= 0
+}
+
+// Whether `t` has one of the type parameters of `s` in it.
+export function hasHole(ts: Types, s: Signature, t: i32): boolean {
+  const h = s.holes
+  return h != null && hasPart(ts, t, h.types)
+}
+
+export function hasPart(ts: Types, t: i32, parts: i32[]): boolean {
+  return t >= 0
+    && (parts.includes(t)
+    || typeAt(ts, t).kids.some((k) => hasPart(ts, k, parts)))
+}
+
+// A type as the key of an instance has it. The names in it choose the methods that its body finds (E11.6).
+export function givenKey(ts: Types, t: i32): string {
+  return typeKey(ts, t) + namesKey(ts, t)
 }
 
 export function addInstance(all: Instances, i: Instance) {

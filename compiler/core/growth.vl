@@ -1,0 +1,187 @@
+// Types that grow without end (T9.8): a call that is reached again and again, each time at types that hold
+// those of the time before, has no finite set of instances. One that hands on a type written out does not
+// grow: it asks for the same instance from everywhere.
+
+import { faultAt } from "./asked"
+import { same, shapeOf } from "./shapes"
+import { Instance, Instances, hasPart } from "./record"
+import { Types, UNKNOWN, pairKey, typeAt } from "./table"
+import { Run } from "./values"
+
+// How often a call has to grow before it counts as endless. A body may stop by a test of its types.
+const STEPS = 3
+
+// How often one call may be reached from itself at types that don't shrink.
+const DEEP = 100
+
+// Whether `node`, a call in `i` of function `decl` at `types`, comes by way of itself at smaller
+// and smaller types. It ends the walk of a program that has no end; `refuseGrowing` judges the others.
+export function grows(
+  run: Run,
+  i: Instance,
+  decl: i32,
+  types: i32[],
+  node: i32,
+): boolean {
+  let at = i
+  let now = types
+  let last = types
+  let steps = 0
+  let met = 0
+  while true {
+    if at.decl == decl && at.stands == null && at.askedAt == node {
+      const had = typesOf(at)
+      if !isWider(run.ts, had, last) { met += 1 }
+      last = had
+      if isWider(run.ts, now, had) {
+        steps += 1
+        run.grew = true
+        now = had
+      }
+      if steps == STEPS || met == DEEP { return true }
+    }
+    const by = at.asker
+    if by == null { return false }
+    at = by
+  }
+}
+
+function typesOf(i: Instance): i32[] { return i.params.concat(i.args) }
+
+// Whether each of `now` is or holds what is at its place in `had`, and one holds it.
+function isWider(ts: Types, now: i32[], had: i32[]): boolean {
+  let more = false
+  for t, k in now {
+    if k >= had.length || !fitsIn(ts, had[k], t) { return false }
+    more = more || !same(ts, had[k], t)
+  }
+  return more
+}
+
+// Whether `t` is `part`, or has it inside or among the arguments of a nominal type, or has the same form with parts that hold those of `part`.
+function fitsIn(ts: Types, part: i32, t: i32): boolean {
+  if t < 0 || part < 0 { return t == part }
+  if t == part || same(ts, part, t) { return true }
+  const key = pairKey(part, t)
+  const known = ts.inside[key]
+  if known != null { return known }
+  const n = typeAt(ts, shapeOf(ts, t))
+  const p = typeAt(ts, shapeOf(ts, part))
+  let fits = n.form != "knot" && n.kids.some((k) => fitsIn(ts, part, k))
+  if !fits
+    && n.form == p.form
+    && n.name == p.name
+    && n.kids.length > 0
+    && n.kids.length == p.kids.length
+    && n.names.join(",") == p.names.join(",") {
+    fits = true
+    for k, j in n.kids { fits = fits && fitsIn(ts, p.kids[j], k) }
+  }
+  ts.inside[key] = fits
+  return fits
+}
+
+// Some instances.
+type Several = { all: Instance[] }
+
+// Notes in `run` whether one of its instances from the `count`th on reaches another of its function at
+// types of which one holds its own, by whatever calls.
+export function noteGrowing(run: Run, count: i32) {
+  const all = run.all
+  if run.grew || all.list.length == count { return }
+  const of: Map<i32, Several> = Map()
+  for i in all.list {
+    if i.decl < 0 || i.params.length + i.args.length == 0 { continue }
+    const twins = of[i.decl]
+    if twins == null { of[i.decl] = { all: [i] } } else { twins.all.push(i) }
+  }
+  for k in count until all.list.length {
+    const i = all.list[k]
+    const twins = of[i.decl]
+    if twins == null || twins.all.length < 2 { continue }
+    const more = twins.all.filter(
+      (o) => holdsOne(run.ts, typesOf(o), typesOf(i)),
+    )
+    if more.length > 0 && reaches(all, i, more) {
+      run.grew = true
+      return
+    }
+  }
+}
+
+function holdsOne(ts: Types, now: i32[], had: i32[]): boolean {
+  for t, k in now {
+    if k < had.length && !same(ts, t, had[k]) && fitsIn(ts, had[k], t) {
+      return true
+    }
+  }
+  return false
+}
+
+// Whether what `from` asks, and what that asks, comes to one of `to`.
+function reaches(all: Instances, from: Instance, to: Instance[]): boolean {
+  const seen: Map<string, boolean> = Map()
+  const next = [from]
+  while next.length > 0 {
+    const i = next.pop()
+    if i == null { break }
+    for _key, q in i.asks {
+      const p = q.whom
+      if p == null || seen.has(p.key) { continue }
+      seen[p.key] = true
+      const at = all.byKey[p.key]
+      if at == null { continue }
+      const o = all.list[at]
+      if to.some((x) => x === o) { return true }
+      next.push(o)
+    }
+  }
+  return false
+}
+
+// Refuses a call that grew `STEPS` times, whichever call of the program came to it first.
+export function refuseGrowing(run: Run) {
+  noteGrowing(run, 0)
+  if !run.grew { return }
+  const all = run.all
+  if all.list.some((i) => i.faults.some((f) => f.asked.q == "grows")) { return }
+  // The instances that each call asks for.
+  const of: Map<i32, Several> = Map()
+  for i in all.list {
+    for c in i.calls {
+      const at = all.byKey[c.key]
+      if at == null { continue }
+      const o = all.list[at]
+      if typesOf(o).some((t) => hasPart(run.ts, t, [UNKNOWN])) { continue }
+      const had = of[c.node]
+      if had == null { of[c.node] = { all: [o] } }
+      else if !had.all.some((x) => x === o) { had.all.push(o) }
+    }
+  }
+  for i in all.list {
+    for c in i.calls {
+      const made = of[c.node]
+      if made == null || made.all.length <= STEPS { continue }
+      if made.all.some((o) => climbs(run, made.all, o, STEPS)) {
+        i.faults.push(faultAt(c.node, { q: "grows", name: made.all[0].name }))
+        return
+      }
+    }
+  }
+}
+
+// Whether `from` comes to a wider one of `all`, and so on `steps` times.
+function climbs(
+  run: Run,
+  all: Instance[],
+  from: Instance,
+  steps: i32,
+): boolean {
+  if steps == 0 { return true }
+  const wider = all.filter(
+    (o) => o.decl == from.decl && isWider(run.ts, typesOf(o), typesOf(from)),
+  )
+  return wider.some(
+    (o) => reaches(run.all, from, [o]) && climbs(run, all, o, steps - 1),
+  )
+}

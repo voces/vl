@@ -1398,8 +1398,8 @@ print(p.x()) // prints 1
 ```
 
 ```vl
-function get(self: {[i32]: i32}, k: i32): i32 { return 0 }
-const m: {[i32]: i32} = Map()
+function get(self: Map<i32, i32>, k: i32): i32 { return 0 }
+const m: Map<i32, i32> = Map()
 print(m.get(5)) // prints 0
 ```
 
@@ -1413,7 +1413,7 @@ print(m.get(5)) // prints 0
 reads a map and has type `V | null`, which is `null` when the key is absent.
 
 ```vl
-const m = Map() // {[string]: i32}, from the store below
+const m = Map() // Map<string, i32>, from the store below
 m["a"] = 1
 print(m["a"] ?? 0) // prints 1
 print(m["b"] ?? 0) // prints 0

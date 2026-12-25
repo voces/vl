@@ -3,11 +3,12 @@
 
 import { fieldOf } from "./joins"
 import { membersOf } from "./shapes"
+import { holdsAny } from "./fits"
 import { givesAt, lackedAt, standsAt, stood } from "./stands"
 import { reservedSpellingRefusal } from "../check_intrinsics"
 import { agreed } from "./findings"
 import { sameMembers } from "./same_members"
-import { AskedFit, Fault, Said, Spot, faultAt } from "./asked"
+import { AskedFit, AskedPart, Fault, Said, Spot, faultAt } from "./asked"
 import { newKeptCode } from "./kept"
 import {
   FuncDecl,
@@ -71,7 +72,8 @@ import { statement, walkInstance } from "./stmts"
 import { typeDigests } from "./identity"
 import { Export, exportsOf } from "./exports"
 import { declareHosts } from "./hosts"
-import { noteGrowing, signatureAt } from "./generics"
+import { signatureAt } from "./generics"
+import { noteGrowing, refuseGrowing } from "./growth"
 import { placeFaults, reachedFrom, walkedAt } from "./place"
 import { faceOf, reuse, reuseModule } from "./reuse"
 import { checkShared } from "./overloads"
@@ -94,7 +96,7 @@ export type Walked = {
   asked: Instance[],
   alone: Instance[],
   // The functions that reached code calls.
-  called: {[i32]: boolean},
+  called: Map<i32, boolean>,
 }
 
 // A build that may take what stands of `before`.
@@ -130,6 +132,7 @@ export function newRun(ts: Types, before: Saved | null): Run {
     before: if before == null { null } else { beforeOf(before) },
     kept: newKeptCode(),
     funcs: Map(),
+    held: Map(),
     walked: Map(),
   }
   run.walk = (i) => {
@@ -159,7 +162,7 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     modules.push(m)
     checkShared(run, m, (local) => importOf(m, local))
   }
-  const starts: {[string]: Instance} = Map()
+  const starts: Map<string, Instance> = Map()
   const asked: Instance[] = []
   let exports: Export[] = []
   const given: Instance[] = []
@@ -203,7 +206,7 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     }
   }
   if modules.length > 0 { checkExports(run, modules) }
-  const called: {[i32]: boolean} = Map()
+  const called: Map<i32, boolean> = Map()
   noteCalled(
     run,
     called,
@@ -242,6 +245,7 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
   const from = inOrder.concat(asked).concat(alone)
   idleOperators(run, modules, inOrder.concat(asked))
   judgeGetters(run, modules, inOrder.concat(asked))
+  refuseGrowing(run)
   return {
     starts: inOrder,
     faults: placeFaults(run, modules, from),
@@ -524,7 +528,7 @@ function fieldAt(at: i32, tree: i32): i32 {
 // several functions of it, and finds the names that `s` imports twice. Two functions share one (overloads.vl); any other two declarations
 // are refused.
 function checkImports(run: Run, m: Module, s: Source) {
-  const first: {[string]: Import} = Map()
+  const first: Map<string, Import> = Map()
   if !isStd(m) {
     for x, n in s.imports.concat(s.exports) {
       const home = run.modules[x.key]
@@ -669,14 +673,20 @@ function isFixed(decl: i32): boolean {
 // their types by then. A function with a bound is walked at its own type parameters too, whose values
 // have only what the bounds name: anything else read of them is wrong whatever calls it.
 function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
-  const called: {[i32]: boolean} = Map()
+  const called: Map<i32, boolean> = Map()
   noteCalled(run, called, own)
   const out: Instance[] = []
   eachFunction(run, m, (sig, at, node) => {
     if hasBound(node) {
       const i = askStill(run, () => at(UNKNOWN))
       for f in i.faults {
-        if f.asked.q == "not granted" { m.faults.push(f) }
+        const q = f.asked
+        // A part of what the bound names has its type at every call.
+        const known = q is AskedPart
+          && q.q == "member"
+          && !called.has(node)
+          && !holdsAny(run.ts, q.on, sig.holes?.types ?? [])
+        if q.q == "not granted" || known { m.faults.push(f) }
       }
     }
     const d = nodeAt(node)
@@ -696,7 +706,7 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
 // Refuses a function that the last of `modules` exports and nothing calls where its body leaves the type of a
 // parameter open: the host calls it, so nothing else can say what it is given.
 function checkExports(run: Run, modules: Module[]) {
-  const called: {[i32]: boolean} = Map()
+  const called: Map<i32, boolean> = Map()
   const starts = modules.map((m) => m.start ?? startOf(m))
   for i in starts.concat(run.all.list) {
     for c in i.code.calls {
@@ -725,7 +735,7 @@ function checkExport(
   home: Module,
   name: string,
   shown: string,
-  called: {[i32]: boolean},
+  called: Map<i32, boolean>,
 ) {
   const at = home.tops[name] ?? -1
   const f = if at < 0 { null } else { nodeAt(at) }
@@ -861,7 +871,7 @@ function hasBound(node: i32): boolean {
 }
 
 // Notes the functions of `from`, and those that they call.
-function noteCalled(run: Run, called: {[i32]: boolean}, from: Instance[]) {
+function noteCalled(run: Run, called: Map<i32, boolean>, from: Instance[]) {
   for i in reachedFrom(run, from) { called[i.decl] = true }
 }
 
@@ -869,7 +879,7 @@ function noteCalled(run: Run, called: {[i32]: boolean}, from: Instance[]) {
 // signature is wrong may have no instance.
 function noteNamed(
   run: Run,
-  called: {[i32]: boolean},
+  called: Map<i32, boolean>,
   modules: Module[],
   asked: Instance[],
 ) {
@@ -940,9 +950,9 @@ function walkAsked(run: Run) {
 // Tells each type that `m` declares from one of the same name and another text.
 function noteDigests(m: Module) {
   const stmts = statementsOf(m)
-  const place: {[i32]: i32} = Map()
+  const place: Map<i32, i32> = Map()
   for at, k in stmts { place[at] = k }
-  const at: {[string]: i32} = Map()
+  const at: Map<string, i32> = Map()
   for name, d in m.names.decls {
     const k = place[d.declAt]
     if k != null && !m.imports.has(name) { at[name] = k }

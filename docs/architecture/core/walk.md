@@ -75,8 +75,11 @@ own that stands for nothing (`Signature.holes`). `boundBy` finds each one's type
 call, or `writtenArgs` reads it from `f<A>(…)`, and the instance is made at the types that result, so its
 body never meets a `T`. One that no argument fixes, as in `make<T>(): T[]`, is open like the element of an
 empty list ([containers](containers.md)), and the uses of the result give it a type. `isBounded` asks
-of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `grows` refuses a function
-that calls itself at ever larger types ([T9.8](../../spec/functions.md#t9-8)).
+of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `growth.vl` refuses types
+that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each
+time at types that hold those of the time before. `grows` finds it by the chain of first callers, which ends the
+walk, and `refuseGrowing` among all calls once the walk is over, so it doesn't matter which call comes first. A
+call that hands on a type written out asks for the same instance from everywhere and doesn't grow.
 
 **The host.** `compiler/core/hosts.vl:declareHosts` turns each `extern` declaration into a signature, or
 into a variable whose value is there from the start. Two modules that declare one name have to agree on it. `compiler/core/exports.vl:exportsOf` gives the
@@ -123,11 +126,17 @@ built. A method call takes the one whose `self` takes the receiver. Next it asks
 methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
 receiver to go by and is refused.
 
+**A type's name goes with it.** The same types under other names can find other methods, so the declared
+names in a call's types are part of the instance's key (`record.vl:givenKey`), at any depth. A function whose
+parameter has no written type, or a type parameter, then finds what the call's own types bring
+([E11.6](../../spec/expressions.md#e11-6)), whichever call comes first.
+
 **Functions as values.** Lambdas, functions inside others and function types are on
 [their own page](functions.md).
 
 **Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
-A value of several types, `is` and `match` are on [another](unions.md).
+A value of several types, `is` and `match` are on [another](unions.md), and so are
+[records that get their fields one by one](building.md).
 
 **Findings.** Code that does nothing, as a test that is always true, is on [its own page](findings.md).
 
@@ -189,8 +198,7 @@ that it forms a ring with, if the ring is entered where it was: what its functio
 which of them was asked for first (`Instance.ring`). An instance is asked for in the build before
 once, before its first round. No record rests on an importer, and a module's holds only the instances it has
 whatever program it is in (`Module.own`), not those that the host's exports asked for: a fact that depends on one, such as
-whether a function is called at all, is found for the whole program on each build. For the same reason
-an instance's parameters have the names of types that are written on them, never those of a call. An
+whether a function is called at all, is found for the whole program on each build. An
 argument's open parts are named by their places (`opens.vl:anyOpen`), and an open part of an instance by
 the instance and the node, so the next build finds the same names. The answer to `call` says what the
 instance did with them (`opens.vl:openText`).
@@ -219,7 +227,7 @@ through the same bytes (`record.vl:Saved`).
   (`reuse.vl:comingBack`). A module below was handed a function or a type of it, and what such a ring gives
   can rest on where it was entered. Nor is anything taken that rests on what is still being walked, and
   what is taken asks its questions in the order that a walk comes to them (`stillSays`).
-- **Whether types grow without end (T9.8) rests on who called whom first** (`generics.vl:grows`), which only a walk of
+- **Whether types grow without end (T9.8) rests on who called whom first** (`growth.vl:grows`), which only a walk of
   everything finds. So a build in which a function comes to itself at types that hold its own (`noteGrowing`) takes
   nothing and saves nothing: if it took something before that shows, it starts again (`reuse.vl:tookWrongly`).
 - **What a round that is gone asked is kept apart** (`Module.thrown`). It has to be answered as before, since it gave
@@ -324,10 +332,8 @@ that with a build from nothing; `--again` takes all of them.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No cast that gives `null`.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
-- A method that a bound asks for is the caller's, and the body finds it by name in its own module. A
-  call is refused as not built where the two differ (`generics.vl:hasToo`).
-- A receiver whose type is not written, or is a type parameter, has no named type, so no method of
-  that type's module is found through it.
+- A method that a bound asks for is the caller's, and the body looks it up from its own module. A
+  call is refused as not built where the two differ (`generics.vl:foundIn`).
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.

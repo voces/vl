@@ -3,7 +3,7 @@
 
 import { concat, includes, some } from "std:array"
 import { Types, intText, node } from "./table"
-import { baseOf, shapeOf, structure, unionOf } from "./shapes"
+import { baseOf, membersOf, shapeOf, structure, unionOf } from "./shapes"
 
 // A slot remembers the type it is written at, not which value came in: the record a value is stays
 // with the value, and storage.vl keeps what each written type is given.
@@ -183,18 +183,26 @@ export function heldAt(ts: Types, t: i32): i32 {
   if n.form == "union" { return unionOf(ts, n.kids.map((m) => heldAt(ts, m))) }
   const s = structure(ts, t)
   if ts.nodes[s].form == "union" {
-    const ms = ts.nodes[s].kids
+    const ms = membersOf(ts, t)
     return if ms.some((m) => varies(ts, m)) { unionOf(ts, ms.map((m) => heldAt(ts, m))) } else { t }
   }
   return if varies(ts, t) { node(ts, "held", "", [], [], [t]) } else { t }
 }
 
 // Whether a place of type `t` can be given a value of another type that stays what it is: a record
-// with more fields, or a container a `readonly` one views, also behind a nominal type. A container
-// met inside itself adds nothing: a type can recur only through a record, which varies, or through
+// with more fields, a container a `readonly` one views, or one of functions of a written type, which may be
+// one of known functions, also behind a nominal type. A container met inside itself adds nothing: a type can recur only through a record, which varies, or through
 // containers alone, which hold no record.
 export function varies(ts: Types, t: i32): boolean {
   return variesIn(ts, t, [])
+}
+
+// Whether a place of type `t` takes any function of a written type.
+function takesFunctions(ts: Types, t: i32): boolean {
+  const n = ts.nodes[structure(ts, t)]
+  return n.form == "func"
+    || n.form == "union"
+    && n.kids.some((k) => ts.nodes[structure(ts, k)].form == "func")
 }
 
 function variesIn(ts: Types, t: i32, open: i32[]): boolean {
@@ -206,7 +214,8 @@ function variesIn(ts: Types, t: i32, open: i32[]): boolean {
     "record" => n.name == ""
     "new" => variesIn(ts, baseOf(ts, s), inner)
     "union" => n.kids.some((c) => variesIn(ts, c, open))
-    "list" | "map" | "set" => n.marks[0] || n.kids.some((c) => variesIn(ts, c, inner))
+    "list" | "map" | "set" => n.marks[0]
+      || n.kids.some((c) => takesFunctions(ts, c) || variesIn(ts, c, inner))
     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "func" | "known" | "alias" | "knot" | "seen" | "proved" | "held" => false
   }
 }
