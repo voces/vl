@@ -375,13 +375,21 @@ function declared(run: Run, s: Source): Module {
 function checkImports(run: Run, m: Module, s: Source) {
   const first: {[string]: Import} = Map()
   if !isStd(m) {
+    // The names pass reads those that `m` declares or imports.
+    for x in s.exports {
+      const text = if x.key == m.key { "" } else { reservedName(x.local) }
+      if text == "" { continue }
+      const at = importOf(m, x.local)
+      const node = if at.node < 0 { m.root } else { at.node }
+      m.faults.push(
+        { asked: { q: "host", name: text }, at: { node, tok: at.tok } },
+      )
+      return
+    }
     for x in s.imports.concat(s.exports) {
       const home = run.modules[x.key]
       const at = importOf(m, x.local)
       const node = if at.node < 0 { m.root } else { at.node }
-      // What `m` declares itself is looked at there.
-      const own = home === m && x.local == x.name
-      if home != null && !own && !freeName(m, x.local, node, at.tok) { return }
       const found = home == null
         || home === m
         || home.tops.has(x.name)
@@ -568,15 +576,6 @@ function walkAsked(run: Run) {
   run.all.walked = i
 }
 
-// Whether `m` may give `name` a meaning of its own.
-function freeName(m: Module, name: string, node: i32, tok: i32): boolean {
-  const text = reservedName(name)
-  if text != "" {
-    m.faults.push({ asked: { q: "host", name: text }, at: { node, tok } })
-  }
-  return text == ""
-}
-
 function declareTop(m: Module, node: i32) {
   const n = nodeAt(node)
   let name = declaredName(n)
@@ -584,7 +583,6 @@ function declareTop(m: Module, node: i32) {
   const isType = n is TypeDecl || n is UnionDecl
   const params = if isType { declGpParamsOf(node) } else { [] }
   if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
-  if !freeName(m, name, node, -1) { return }
   if isType {
     if m.imports.has(name) {
       m.faults.push(faultAt(node, { q: "redeclared", name }))
@@ -598,11 +596,14 @@ function declareTop(m: Module, node: i32) {
     }
     return
   }
-  const again = m.imports.has(name)
-    || m.hosts.has(name)
-    || n is FuncDecl && m.tops.has(name)
-  if again {
+  if m.imports.has(name) || m.hosts.has(name) {
     m.faults.push(faultAt(node, { q: "redeclared", name }))
+    return
+  }
+  if n is FuncDecl && m.tops.has(name) {
+    m.faults.push(
+      faultAt(node, { q: "unbuilt", name: "functions of one name" }),
+    )
     return
   }
   m.tops[name] = node

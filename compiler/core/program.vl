@@ -9,6 +9,11 @@ import { words } from "./words"
 import { buildProgram, reached } from "./unit"
 import { CodeEntry } from "./places"
 import { layoutsOf } from "./storage"
+import { withEquals } from "./equals"
+import { externDecls } from "../ast"
+import { mimpKeys } from "../missing_import"
+import { namesOf } from "./names"
+import { nameWords } from "./name_words"
 import { brokenWrites } from "./writes"
 import { Fault } from "./asked"
 
@@ -29,22 +34,58 @@ function said(ts: Types, faults: Fault[]): Wrong[] {
   )
 }
 
+// What is wrong with the names of `sources`, whether anything calls the code they are in or not.
+function wrongNames(sources: Source[]): Wrong[] {
+  const out: Wrong[] = []
+  const uses: i32[] = []
+  for s in sources {
+    let from = 0
+    for o in sources {
+      if o.root < s.root && o.root >= from { from = o.root + 1 }
+    }
+    const mod = mimpKeys.indexOf(s.key)
+    const own = externDecls()
+      .filter((d) => d.mod == mod || mod < 0)
+      .map((d) => d.vl)
+    const linked = s.imports.concat(s.exports).map((x) => x.local)
+    const names = namesOf(from, s.root, own.concat(linked), uses)
+    for f in names.faults {
+      out.push(
+        { node: f.at, tok: f.tok, text: nameWords(names, s.key, s.root, f) },
+      )
+    }
+  }
+  return out
+}
+
 // Compiles the program of `sources`, each after those it imports. What `before` walked and still
 // stands is not walked again; for the next build to take from this one, `keep` is set. Without
-// `emit` the program is checked and no bytes come out.
+// `emit` the program is checked and no bytes come out. `-O` goes on with an `optimized` file.
 export function compileCore(
   sources: Source[],
   before: Run | null,
   keep: boolean,
   emit: boolean = true,
+  optimized: boolean = false,
 ): Answer {
   const ts = if before == null { newTypes() } else { before.ts }
   const run = newRun(ts, before)
   const done = walkProgram(run, sources)
   if keep { keepAnswers(run) }
   run.before = null
-  const faults = done.faults
-  if faults.length > 0 { return { wrong: said(ts, faults), bytes: [], entries: [], run } }
+  const names = wrongNames(sources)
+  // What isn't built yet is no fault of a program that has another, and a wrong name is told once.
+  const told = Map()
+  for x in names { told[x.node] = true }
+  const faults = if names.length == 0 { done.faults } else { done.faults.filter((f) => f.asked.q != "unbuilt" && !told.has(f.at.node)) }
+  if names.length + faults.length > 0 {
+    return {
+      wrong: names.concat(said(ts, faults)),
+      bytes: [],
+      entries: [],
+      run,
+    }
+  }
   const shown: Instance[] = []
   for x in done.exports {
     if x.code != null { shown.push(x.code) }
@@ -52,9 +93,17 @@ export function compileCore(
   const all = reached(run, done.starts.concat(shown))
   const layouts = layoutsOf(ts, all.map((i) => i.puts))
   const broken = brokenWrites(run, done.starts, shown, all, layouts)
-  if broken.length > 0 { return { wrong: said(ts, broken), bytes: [], entries: [], run } }
+  if broken.length > 0 {
+    return { wrong: said(ts, broken), bytes: [], entries: [], run }
+  }
   if !emit { return { wrong: [], bytes: [], entries: [], run } }
-  const b = buildProgram(run, done, all, layouts)
+  const b = buildProgram(
+    run,
+    done,
+    withEquals(run, all, layouts),
+    layouts,
+    optimized,
+  )
   if b.why != "" {
     return {
       wrong: [{ node: -1, tok: -1, text: b.why }],

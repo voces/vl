@@ -1,7 +1,7 @@
 // The program's file, from the records of its modules: every function gets its number, every type
 // its rep, and today's passes and lowering write each function's code.
 
-import { codeOf, digestOf, forgetOthers } from "./kept"
+import { codeOf, digestOf, forgetOthers, newKeptCode } from "./kept"
 import {
   IrFn,
   IrNode,
@@ -28,6 +28,8 @@ import {
   RMapSet,
   RMemAccess,
   RMemOp,
+  RRawOp,
+  RValEq,
   Rhs,
   SArmSite,
   SArmWrite,
@@ -66,8 +68,10 @@ import {
   repReserve,
   repSet,
   runtimeType,
+  unitModule,
   unitNew,
   unitOpnds,
+  unitSig,
   unitType,
   unitTypeName,
   unitTypeSet,
@@ -75,6 +79,7 @@ import {
 } from "../ir_unit"
 import {
   KeptUnit,
+  PlanUnit,
   UnitLink,
   UnitNeeds,
   unitHostHelper,
@@ -83,9 +88,12 @@ import {
   unitLinkRest,
   unitLinkRuntime,
   unitLinkType,
+  unitMake,
+  unitsPlan,
 } from "../ir_unit_store"
 import { RLayouts, RList, RMap, RPrim, RRecord, RepNode } from "../rep_node"
 import { eqRepElem } from "../ir_eq"
+import { repNodeAt } from "../rep_table"
 import { repMapSlot, repStoreHeap, repStoreNote } from "../ir_rep_store"
 import { unitMap, unitMapType } from "../ir_unit_map"
 import { putSleb, putUleb } from "../wasm_names"
@@ -120,6 +128,7 @@ import { heldAt, listOf } from "./types"
 import { Callee, Code, Global } from "./code"
 import { constAt } from "./consts"
 import { Host, Instance } from "./record"
+import { equalKey } from "./equals"
 import { Run, isNum, numKind } from "./values"
 import { rootOf, shapeOf, structure, typeKey } from "./shapes"
 import {
@@ -351,6 +360,11 @@ function isBytes(ts: Types, t: i32): boolean {
   return n.form == "list" && shapeOf(ts, n.kids[0]) == U8
 }
 
+// The key of the file's variable that `x`, which is no function, is.
+function cellOf(x: Export): string {
+  return if x.known != null { x.name + " exported" } else { x.cell }
+}
+
 // The helpers that the file gives its host.
 function helpersOf(ts: Types, imports: Import[], exports: Export[]): string[] {
   let bytes = false
@@ -378,6 +392,7 @@ export function buildProgram(
   w: Walked,
   all: Instance[],
   layouts: Layouts,
+  optimized: boolean,
 ): Built {
   const ts = run.ts
   const numbers: {[string]: i32} = Map()
@@ -404,10 +419,19 @@ export function buildProgram(
     }
   }
   if io { keep({ key: WINDOW, ty: I32 }) }
+  // What the host sees: the functions, and the variables that it gave.
+  const shown: i32[] = []
+  const seen = mapIndexed(kept, (_g, i) => i)
   for x in w.exports {
-    if x.known != null { keep({ key: x.name + " exported", ty: x.ty }) }
-    else if x.cell != "" { keep({ key: x.cell, ty: x.ty }) }
+    const f = x.code
+    if f != null {
+      shown.push(numbers[f.key] ?? 0)
+      continue
+    }
+    keep({ key: cellOf(x), ty: x.ty })
+    seen.push(globals[cellOf(x)] ?? 0)
   }
+  if io { seen.push(globals[WINDOW] ?? 0) }
   const memory = memFactsOf(io)
   const parts = partsOf(ts, layouts, all)
   for key, _p in parts { numbers[key] = numbers.length }
@@ -417,6 +441,7 @@ export function buildProgram(
   for key, _p in parts { names.push(key) }
   const helpers = helpersOf(ts, imports, w.exports)
   for h in helpers {
+    shown.push(names.length)
     numbers[h] = names.length
     names.push(h)
   }
@@ -427,11 +452,11 @@ export function buildProgram(
       umFuncs: names,
       umGlobals: kept.map((g) => g.key),
       umSlots: [],
-      umExports: [],
-      umHostGlobals: [],
+      umExports: shown,
+      umHostGlobals: seen,
       umIntText: -1,
       umMapDeletes: deletes,
-      umOptimized: false,
+      umOptimized: optimized,
     },
   )
   const p: Build = {
@@ -460,16 +485,30 @@ export function buildProgram(
     parts,
     places: "",
   }
-  const k = run.kept
+  // `-O` neither takes code from the build before nor keeps any.
+  const k = if optimized { newKeptCode() } else { run.kept }
   k.made = 0
   const made: {[string]: KeptUnit} = Map()
+  // The functions as the code generator got them, and at `-O` those whose code waits for all the others.
+  const irs: {[string]: IrFn} = Map()
+  const waiting: PlanUnit[] = []
   const add = (key: string, own: Code | null, make: () => IrFn): string => {
     p.uses = Map()
     p.kin = Map()
     const ir = make()
     const digest = if own == null { key + p.places } else { digestOf(ts, k, key, own) }
-    const used = if own == null { [] } else { own.globals }
-    const u = codeOf(k, ir, needsOf(p, ir, digest, used))
+    const needs = needsOf(
+      p,
+      ir,
+      digest,
+      if own == null { [] } else { own.globals },
+    )
+    irs[key] = ir
+    if optimized {
+      waiting.push({ puFn: ir, puNeeds: needs })
+      return if p.missing != "" { key + ": " + p.missing } else { "" }
+    }
+    const u = codeOf(k, ir, needs)
     const why = if p.missing != "" { p.missing } else { u.kuWhy }
     if why != "" { return key + ": " + why }
     made[key] = u
@@ -482,6 +521,18 @@ export function buildProgram(
   for f in calleesFirst(run, all) {
     const why = add(f.key, f.code, () => irOf(p, f))
     if why != "" { return { why, bytes: [], entries: [] } }
+  }
+  if optimized {
+    const why = unitsPlan(k.store, waiting)
+    if why != "" { return { why, bytes: [], entries: [] } }
+    for x in waiting {
+      const u = unitMake(k.store, x.puFn, x.puNeeds)
+      const name = x.puFn.irName
+      if u.kuWhy != "" {
+        return { why: name + ": " + u.kuWhy, bytes: [], entries: [] }
+      }
+      made[name] = u
+    }
   }
   const units: KeptUnit[] = []
   for f in all {
@@ -501,7 +552,7 @@ export function buildProgram(
     helpers,
     memory: if all.some(touchesMemory) || io { memory } else { null },
   }
-  return fileOf(p, w, all, x, unitLinkOpen(k.store), units)
+  return fileOf(p, w, all, x, unitLinkOpen(k.store), units, irs)
 }
 
 // Which names of `Code.globals` stand for a constant that the build says, and their values.
@@ -1310,6 +1361,23 @@ function partCall(
   }
 }
 
+// The call of the function that compares the sides of `r`.
+function equalCall(p: Build, f: IrFn, c: Code, r: RValEq): RCall {
+  const args = [r.veL, r.veR]
+  const ts = args.map((o) => if o is OVar { c.vars[o.ov].ty } else { I32 })
+  const k = numberOf(p, equalKey(p.ts, ts[0], ts[1]))
+  irSigNote(f, k, ts.map((t) => repOf(p, t)), repOf(p, BOOL))
+  return {
+    caCallee: k,
+    caArgs: args.map((o) => opndOf(p, o)),
+    caNever: false,
+    caEnv: false,
+    caCaps: [],
+    caWb: [],
+    caVia: null,
+  }
+}
+
 function copied(ids: i32[]): i32[] { return ids.slice(0, ids.length) }
 
 // Operation `r` over the file's reps and function numbers, in a record of its own.
@@ -1334,7 +1402,13 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
       ggNn: -1,
     }
   }
+  if r is RValEq { return equalCall(p, f, c, r) }
   const w = irRhsWith(r, { omAt: (o) => opndOf(p, o) })
+  // The walk names a layout by a type that has it.
+  if w is RRawOp && (w.rwOp == "ref.test" || w.rwOp == "ref.cast") {
+    const rep = repOf(p, w.rwHeap)
+    w.rwHeap = repStoreHeap(rep)
+  }
   if w is RCall { w.caCallee = numberOf(p, c.calls[w.caCallee].key) }
   if w is RMapSet { w.msShape = shapeAt(p, c, w.msLoc) }
   if w is RMapEntryRead { w.meShape = shapeAt(p, c, w.meLoc) }
@@ -1373,8 +1447,11 @@ function sigIndex(s: Sigs, entry: u8[]): i32 {
 
 // Adds the machine type that a value of type `t` is passed as: a reference is never null.
 function putType(p: Build, l: UnitLink, out: u8[], t: i32) {
-  const r = repOf(p, t)
-  const n = repAt(p.layouts, storageOf(p.ts, p.layouts, t))
+  putRep(p, l, out, repOf(p, t))
+}
+
+function putRep(p: Build, l: UnitLink, out: u8[], r: i32) {
+  const n = repNodeAt(r)
   if n is RPrim && n.rpK != "str" {
     pushAll(out, p.wasm[r] ?? [])
     return
@@ -1459,14 +1536,16 @@ function globalEntry(p: Build, l: UnitLink, t: i32): u8[] {
 }
 
 function sigOf(p: Build, l: UnitLink, params: i32[], result: i32): u8[] {
+  const results = if result == VOID || result == NEVER { [] } else { [repOf(p, result)] }
+  return sigText(p, l, params.map((t) => repOf(p, t)), results)
+}
+
+// The function type that takes and gives values of these reps.
+function sigText(p: Build, l: UnitLink, params: i32[], results: i32[]): u8[] {
   const out: u8[] = [0x60]
-  putUleb(out, params.length)
-  for t in params { putType(p, l, out, t) }
-  if result == VOID || result == NEVER {
-    out.push(0)
-  } else {
-    out.push(1)
-    putType(p, l, out, result)
+  for reps in [params, results] {
+    putUleb(out, reps.length)
+    for r in reps { putRep(p, l, out, r) }
   }
   return out
 }
@@ -1529,7 +1608,7 @@ function ownEntry(p: Build, l: UnitLink, w: Walked, g: Global): u8[] {
   }
   for e in w.exports {
     const k = e.known
-    if k == null || e.name + " exported" != g.key { continue }
+    if k == null || cellOf(e) != g.key { continue }
     const ty = shapeOf(p.ts, g.ty)
     const o = k.op
     const bits = if k.tree != null { constAt(k.tree, ty).bits } else if o is OImm { o.oiBits } else { 0 }
@@ -1569,6 +1648,28 @@ function helperSig(p: Build, l: UnitLink, name: string): u8[] {
   }
 }
 
+// What the host sees by `name`: the function (`kind` 0), the memory (2) or the global (3) numbered `at`.
+type Shown = { name: string, kind: i32, at: i32 }
+
+// Whether `x` is among what `unitsOpen` got: a record that the host may hold is never taken apart. The
+// code generator's own globals hold none.
+function isTold(x: Shown): boolean {
+  const m = unitModule()
+  return match x.kind {
+    0 => m.umExports.includes(x.at)
+    3 => x.at >= m.umGlobals.length || m.umHostGlobals.includes(x.at)
+    _ => true
+  }
+}
+
+function shownEntry(x: Shown): u8[] {
+  const out: u8[] = []
+  name(out, x.name)
+  out.push(x.kind as% u8)
+  putUleb(out, x.at)
+  return out
+}
+
 function fileOf(
   p: Build,
   w: Walked,
@@ -1576,14 +1677,17 @@ function fileOf(
   x: Outside,
   l: UnitLink,
   units: KeptUnit[],
+  irs: {[string]: IrFn},
 ): Built {
   const code: u8[][] = units.map((u) => unitLink(l, u))
   // Before the types are counted: a parameter may be all that names one.
-  const own = all.map((f) => sigOf(p, l, f.params, f.code.result))
-  for _key, part in p.parts {
-    const g = partSig(part)
-    own.push(sigOf(p, l, g.params, g.result))
-  }
+  const own = p.names
+    .slice(x.imports.length, p.names.length - x.helpers.length)
+    .map((k) => {
+      const f = irs[k]
+      const g = if f == null { { sgParams: [], sgResults: [] } } else { unitSig(f) }
+      return sigText(p, l, g.sgParams, g.sgResults)
+    })
   for h in x.helpers { own.push(helperSig(p, l, h)) }
   const cells = x.globals
     .slice(x.taken, x.globals.length)
@@ -1647,37 +1751,38 @@ function fileOf(
   const held = cells.concat(rest.urGlobals.map((g) => g.lgEntry))
   if memory != null && !given { section(out, 5, counted(1, memLimits(memory))) }
   if held.length > 0 { section(out, 6, listed(held)) }
-  const shown: u8[][] = []
-  const show = (label: string, kind: i32, at: i32) => {
-    const e: u8[] = []
-    name(e, label)
-    e.push(kind as% u8)
-    putUleb(e, at)
-    shown.push(e)
-  }
-  if memory != null && !given { show("memory", 2, 0) }
+  const shown: Shown[] = []
+  if memory != null && !given { shown.push({ name: "memory", kind: 2, at: 0 }) }
   for e in shownOf(w, memory != null && !given) {
     const f = e.code
-    if f == null {
-      show(
-        e.name,
-        3,
-        p.globals[if e.known != null { e.name + " exported" } else { e.cell }]
-          ?? 0,
-      )
-    } else {
-      show(e.name, 0, numberOf(p, f.key))
-    }
+    shown.push(
+      {
+        name: e.name,
+        kind: if f == null { 3 } else { 0 },
+        at: if f == null { p.globals[cellOf(e)] ?? 0 } else { numberOf(p, f.key) },
+      },
+    )
   }
-  for h in x.helpers { show(h, 0, numberOf(p, h)) }
-  if p.globals.has(WINDOW) { show(WINDOW, 3, p.globals[WINDOW] ?? 0) }
+  for h in x.helpers { shown.push({ name: h, kind: 0, at: numberOf(p, h) }) }
+  if p.globals.has(WINDOW) {
+    shown.push({ name: WINDOW, kind: 3, at: p.globals[WINDOW] ?? 0 })
+  }
   // The host reads where an index failed in the globals that the lowering names so.
   for g, i in rest.urGlobals {
     if TRAP_GLOBALS.includes(g.lgName) {
-      show(g.lgName, 3, x.globals.length + i)
+      shown.push({ name: g.lgName, kind: 3, at: x.globals.length + i })
     }
   }
-  if shown.length > 0 { section(out, 7, listed(shown)) }
+  for s in shown {
+    if !isTold(s) {
+      return {
+        why: "`-O` was not told that the host sees `" + s.name + "`",
+        bytes: [],
+        entries: [],
+      }
+    }
+  }
+  if shown.length > 0 { section(out, 7, listed(shown.map(shownEntry))) }
   const start: u8[] = []
   putUleb(start, from)
   section(out, 8, start)
