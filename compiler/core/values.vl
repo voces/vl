@@ -66,10 +66,12 @@ import { deliver } from "./deliver"
 import { Listener, nameTokOf } from "./hear"
 import { Made, madeAt } from "./made"
 import {
+  functionsIn,
   hides,
   holdsFunc,
   holdsUnsaid,
   isKnown,
+  isOneOf,
   isUnsaid,
   kindOf,
   knownAs,
@@ -115,6 +117,7 @@ export function binding(
     hides: -1,
     depth: 0,
     func: null,
+    generic: false,
   }
 }
 
@@ -274,6 +277,8 @@ export type Run = {
   call: (w: Walk, f: Value, nodes: i32[], vs: Value[], node: i32) => Value,
   // What a function value gives when it is called as one of a function type (stands.vl).
   gives: (w: Walk, f: Value, func: i32, node: i32) => Value | null,
+  // The value of a call that runs one of two functions by a test (exprs.vl).
+  choose: (w: Walk, test: Opnd, a: () => Value, b: () => Value, seeded: boolean, node: i32) => Value,
   // Notes that a value of the first type goes where the second is known of it (stands.vl).
   stood: (w: Walk, from: i32, to: i32, node: i32, kept: boolean) => void,
   // Who hears what the walk of one instance finds, or null.
@@ -831,7 +836,7 @@ export function delivered(
   const from = widened(w, v, if isNum(inner) { inner } else { to })
   const d = deliver(w.ts, from, to, false)
   if d.how == "refused" {
-    if isKnown(w.ts, ownOf(w.ts, from)) && isKnown(w.ts, to) {
+    if functionsIn(w.ts, from).length > 0 && functionsIn(w.ts, to).length > 0 {
       unbuilt(w, node, "a variable that holds one of several functions")
       return v.op
     }
@@ -847,6 +852,9 @@ export function delivered(
   if holdsFunc(w.ts, to)
     && holdsFunc(w.ts, from)
     && !same(w.ts, ownOf(w.ts, from), to) {
+    if isFunction(w.ts, to) && isOneOf(w.ts, from, to) {
+      return operand(w, v, node)
+    }
     if kindOf(w.ts, to).form != "func" {
       unbuilt(
         w,
@@ -994,11 +1002,27 @@ function isAt(ts: Types, at: i32, to: i32): boolean {
 export function oneOf(ts: Types, a: i32, b: i32): i32 {
   if a == b { return a }
   if a == UNKNOWN || b == UNKNOWN { return UNKNOWN }
+  if isFunction(ts, a) && isFunction(ts, b) {
+    // Two functions that their types name are a set of both; else both have to be of one written type.
+    const all = membersOf(ts, a).concat(membersOf(ts, b))
+    if all.every((m) => isKnown(ts, m)) { return unionOf(ts, all) }
+    return if same(ts, slotType(ts, a), slotType(ts, b)) { slotType(ts, a) } else { NEVER }
+  }
   const k = knownAs(ts, a)
   if !varies(ts, k) { return if same(ts, a, b) { a } else { NEVER } }
   if isAt(ts, a, b) { return b }
   if isAt(ts, b, a) { return a }
   return if same(ts, k, knownAs(ts, b)) { heldAt(ts, k) } else { NEVER }
+}
+
+// Whether each value of type `t` is a function.
+export function isFunction(ts: Types, t: i32): boolean {
+  const all = membersOf(ts, knownAs(ts, t))
+  return all.length > 0
+    && all.every((m) => {
+    const form = kindOf(ts, m).form
+    return form == "func" || form == "known"
+  })
 }
 
 // What a slot gives of the one record type that values of record types `a` and `b` both go to where they
