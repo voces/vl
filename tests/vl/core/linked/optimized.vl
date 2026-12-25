@@ -45,7 +45,8 @@ it(
     const opt = made(src, true)
     expect(plain.out).toEqual("30.5")
     expect(opt.out).toEqual("30.5")
-    expect(objects(plain.bytes) > 0).toEqual(true)
+    // `add` itself still makes one, and no call of it is left.
+    expect(objects(plain.bytes)).toEqual(1)
     expect(objects(opt.bytes)).toEqual(0)
   },
 )
@@ -156,4 +157,75 @@ it("a list whose records may be told from copies holds the records", () => {
     expect(opt.out).toEqual(made(src, false).out)
     expect(numbers(opt.bytes)).toEqual(false)
   }
+})
+
+// Loops over lists of numbers that nothing changes, and over ones that look the same and are changed.
+const WALKS = "const DIRS = [1, -1, 16, -16]\n"
+  + "const LONG: u8[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 200]\n"
+
+it("a loop over a constant list of numbers makes no list", () => {
+  const src = WALKS
+    + "function near(at: i32): i32 {\n"
+    + "  let t = 0\n"
+    + "  for d, i in DIRS {\n"
+    + "    if d == at { break }\n"
+    + "    t = t * 3 + d * i\n"
+    + "  }\n"
+    + "  for d in [5, 6, 7] { t = t + d }\n"
+    + "  return t + DIRS.length + DIRS[1]\n"
+    + "}\n"
+    + "print(near(9))\nprint(near(16))\n"
+  const plain = made(src, false)
+  expect(plain.out).toEqual("60 20")
+  expect(made(src, true).out).toEqual(plain.out)
+  // `DIRS` and `LONG`, made once at the start.
+  expect(objects(plain.bytes)).toEqual(2)
+  expect(
+    made(WALKS + "let t = 0\nfor x in LONG { t = t * 2 + x }\nprint(t)", false).out,
+  ).toEqual(
+    "262308",
+  )
+})
+
+it("a list that something may change is read as it stands", () => {
+  const change = (write: string) => {
+    const src = WALKS
+      + "function push(xs: i32[]) { xs.push(5) }\n"
+      + "function sum(n: i32): i32 {\n"
+      + "  let t = 0\n"
+      + "  for d in DIRS { t = t * 3 + d }\n"
+      + "  if n > 0 { "
+      + write
+      + " }\n"
+      + "  return t\n"
+      + "}\n"
+      + "print(sum(1))\nprint(sum(0))\n"
+    return made(src, false).out
+  }
+  expect(change("t = t")).toEqual("50 50")
+  expect(change("DIRS.push(5)")).toEqual("50 155")
+  expect(change("DIRS[3] = 0")).toEqual("50 66")
+  expect(change("DIRS[3] += 1")).toEqual("50 51")
+  expect(change("push(DIRS)")).toEqual("50 155")
+  expect(change("const d = DIRS\n d.push(5)")).toEqual("50 155")
+})
+
+// A test for a type that others may extend asks the engine for the types it extends.
+it("writes each type of a record or list as one that no other extends", () => {
+  const src = "type K = { n: i32 }\nconst ks: K[] = []\n"
+    + "const w = { n: 1, s: 2 }\nks.push(w)\nks.push({ n: 3 })\n"
+    + "const m: Map<string, i32> = Map()\nm[\"a\"] = 4\n"
+    + "let t = m[\"a\"] ?? 0\nfor k in ks { t = t * 10 + k.n }\nprint(t)\n"
+  const plain = made(src, false)
+  expect(plain.out).toEqual("413")
+  let open = 0
+  for i in 2 until plain.bytes.length {
+    const form = plain.bytes[i]
+    if plain.bytes[i - 2] == 0x50
+      && plain.bytes[i - 1] == 0
+      && (form == 0x5e || form == 0x5f) {
+      open = open + 1
+    }
+  }
+  expect(open).toEqual(0)
 })

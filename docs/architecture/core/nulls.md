@@ -44,6 +44,16 @@ language does itself, as `print` where no declaration takes the name, ends nothi
 the variable that a read of it means (`tops.vl:sharedNamed`). The read of the part takes the fact
 (`asKnown`).
 
+A `let` that begins as `null` with no type written is `null` alone until something else is stored
+in it. The first such store gives the `let` that value's type or null from the next round on
+(`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
+refuses the value, so a round that is not walked again leaves no store out.
+
+A number that may be null goes to a wider number that may be null by a test
+(`values.vl:widerOrNull`). A record that may be null is read as another record only where the
+other's fields lead its own (`values.vl:otherOrNull`); any other pair is refused, since only a
+record that is there is made again.
+
 ## Interface
 
 - Shows a fact: `sawTest` at the read of a test, `shownBy` for the arms, `nowHolds` at a write.
@@ -73,6 +83,8 @@ print, or their refusal.
   ends what is known of a field or a shared variable, also one that writes neither; what a
   function writes is in `effects.vl`, and a call that asks it there ends only that.
 - `o.k += 1` and `o.k++` read the field at its own type, not at what a test showed.
+- A `let` that begins as `null` takes the type of the first store only: a second store of another
+  type is refused, and so is a store through a list or a map that holds the `let`.
 - A function with no written result type whose result holds its own result is refused.
 - A read that may find nothing, in a list or a map that nothing is put in, is refused: the value is
   null alone there.

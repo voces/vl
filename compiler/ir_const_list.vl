@@ -1,0 +1,73 @@
+// Reads a list of constants that nothing writes at a constant index as the constant, and its length as the
+// number: what is left of a walk over a short one once its turns are written out.
+
+import {
+  IrFn,
+  OImm,
+  RListGet,
+  RListLen,
+  RMakeList,
+  SAssign,
+  SBoundsCheck,
+  SLet,
+  oiOf,
+} from "./ir"
+import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
+
+// Takes the lists of unit `f` that `RMakeList` says are shared.
+export function irConstLists(f: IrFn) {
+  let shared = false
+  for n in f.irNodes {
+    if n is SLet && n.lRhs is RMakeList && n.lRhs.mlIter { shared = true }
+  }
+  if !shared { return }
+  const d = irDuOf(f)
+  for n in f.irNodes.slice(0, f.irNodes.length) {
+    if n is SLet {
+      const r = n.lRhs
+      if r is RMakeList && r.mlIter && r.mlElems.length > 0 {
+        const _ = readsOf(f, d, n.lDst, r)
+      }
+    }
+  }
+}
+
+// Rewrites the reads of variable `v`, which holds list `r` alone, and what sets it where none is left;
+// whether none is. A length stays a read beside another, whose bounds check rests on it.
+function readsOf(f: IrFn, d: IrDu, v: i32, r: RMakeList): boolean {
+  if irDuDefs(d, v).length != 1 { return false }
+  let left = 0
+  const lengths: SLet[] = []
+  const at: i32[] = []
+  for u in irDuUses(d, v) {
+    const n = f.irNodes[u]
+    if n is SAssign {
+      if !readsOf(f, d, n.asDst, r) { left = left + 1 }
+      continue
+    }
+    const g = if n is SLet { n.lRhs } else { null }
+    if n is SLet && g is RListLen {
+      lengths.push(n)
+      at.push(u)
+      continue
+    }
+    const ix = if g is RListGet { g.lgIx } else if n is SBoundsCheck { n.bcIx } else { null }
+    const k = if ix is OImm { ix.oiBits as% i32 } else { -1 }
+    const e = if k >= 0 && k < r.mlElems.length { r.mlElems[k] } else { null }
+    if !(e is OImm) || n is SLet && e.oiRep != f.irVars[n.lDst].vRep {
+      left = left + 1
+    } else if n is SLet {
+      f.irNodes[u] = { lDst: n.lDst, lRhs: { cpV: e } }
+    } else {
+      f.irNodes[u] = { dpV: e }
+    }
+  }
+  const set = irDuDefs(d, v)[0]
+  if left > 0 || set < 0 { return false }
+  for n, k in lengths {
+    const c = oiOf(f.irVars[n.lDst].vRep, r.mlElems.length as i64)
+    f.irNodes[at[k]] = { lDst: n.lDst, lRhs: { cpV: c } }
+  }
+  f.irNodes[set] = { dpV: r.mlElems[0] }
+  return true
+}

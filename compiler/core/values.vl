@@ -6,6 +6,8 @@ import {
   BoolLit,
   FuncDecl,
   Ident,
+  NumLit,
+  ObjLit,
   P,
   Param,
   Paren,
@@ -64,12 +66,15 @@ import {
 } from "./table"
 import { deliver } from "./deliver"
 import { Listener, nameTokOf } from "./hear"
+import { nodeLastTok } from "../fmt_util"
 import { Made, madeAt } from "./made"
 import {
+  functionsIn,
   hides,
   holdsFunc,
   holdsUnsaid,
   isKnown,
+  isOneOf,
   isUnsaid,
   kindOf,
   knownAs,
@@ -82,6 +87,7 @@ import {
   same,
   shapeMembers,
   shapeOf,
+  structure,
   unionOf,
 } from "./shapes"
 import { split } from "./joins"
@@ -115,6 +121,7 @@ export function binding(
     hides: -1,
     depth: 0,
     func: null,
+    generic: false,
   }
 }
 
@@ -274,6 +281,8 @@ export type Run = {
   call: (w: Walk, f: Value, nodes: i32[], vs: Value[], node: i32) => Value,
   // What a function value gives when it is called as one of a function type (stands.vl).
   gives: (w: Walk, f: Value, func: i32, node: i32) => Value | null,
+  // The value of a call that runs one of two functions by a test (exprs.vl).
+  choose: (w: Walk, test: Opnd, a: () => Value, b: () => Value, seeded: boolean, node: i32) => Value,
   // Notes that a value of the first type goes where the second is known of it (stands.vl).
   stood: (w: Walk, from: i32, to: i32, node: i32, kept: boolean) => void,
   // Who hears what the walk of one instance finds, or null.
@@ -393,6 +402,16 @@ export function hearName(w: Walk, b: Binding) {
   const at = nameTokOf(b.node, b.name)
   h.names[at] = ownType(b.tree, b.ty)
   if b.tree != null { h.trees[at] = b.tree }
+}
+
+// Tells who hears `w` that a value of type `ty` is expected of `node`, which is a name or a literal.
+export function hearDue(w: Walk, node: i32, ty: i32) {
+  const h = heard(w)
+  if h == null || ty < 0 || isGone(ty) { return }
+  const n = nodeAt(node)
+  if n is ObjLit || n is StrLit || n is NumLit || n is Ident {
+    h.dues[nodeLastTok(node)] = { node, ty }
+  }
 }
 
 // Tells who asked for the variables that name `node` can read, if `w` has come to that name.
@@ -825,13 +844,19 @@ export function delivered(
   if !slot { meets(w, v.ty, to, "place", node) }
   // A number that goes where null may be too takes the width of the number there.
   const inner = if mayBeNull(w.ts, to) { split(w.ts, to, NULL).no } else { to }
-  if v.tree != null && inner != to && isNum(inner) {
-    return heldAs(w, numberAt(w, v, inner, node), inner, to)
+  if v.tree != null && inner != to {
+    const at = rootOf(w.ts, inner)
+    const named = at != shapeOf(w.ts, inner)
+      && node >= 0
+      && nodeAt(bare(node)) is Ident
+    if isNum(at) && !named {
+      return heldAs(w, numberAt(w, v, at, node), inner, to)
+    }
   }
   const from = widened(w, v, if isNum(inner) { inner } else { to })
   const d = deliver(w.ts, from, to, false)
   if d.how == "refused" {
-    if isKnown(w.ts, ownOf(w.ts, from)) && isKnown(w.ts, to) {
+    if functionsIn(w.ts, from).length > 0 && functionsIn(w.ts, to).length > 0 {
       unbuilt(w, node, "a variable that holds one of several functions")
       return v.op
     }
@@ -847,6 +872,9 @@ export function delivered(
   if holdsFunc(w.ts, to)
     && holdsFunc(w.ts, from)
     && !same(w.ts, ownOf(w.ts, from), to) {
+    if isFunction(w.ts, to) && isOneOf(w.ts, from, to) {
+      return operand(w, v, node)
+    }
     if kindOf(w.ts, to).form != "func" {
       unbuilt(
         w,
@@ -860,9 +888,17 @@ export function delivered(
   }
   if !slot && !isAt(w.ts, d.at, to) {
     const n = typeAt(w.ts, to)
-    if n.form == "held" {
+    if n.form == "held" && !otherOrNull(w, v.ty, to) {
       putInto(w.ts, w.puts, v.ty, n.kids[0], node)
       return heldAs(w, v.op, v.ty, to)
+    }
+    if n.form == "held" {
+      fault(
+        w,
+        node,
+        { q: "unbuilt", name: "a value that may be null at another type" },
+      )
+      return v.op
     }
     fault(
       w,
@@ -879,8 +915,9 @@ export function delivered(
       && !same(w.ts, own, some_) {
       return widerOrNull(w, v, own, some_, to, node)
     }
+    const there = typeAt(w.ts, shapeOf(w.ts, some_))
     if !same(w.ts, own, some_)
-      && isContainer(typeAt(w.ts, shapeOf(w.ts, some_))) {
+      && (isContainer(there) || otherOrNull(w, v.ty, to)) {
       fault(
         w,
         node,
@@ -910,6 +947,38 @@ export function delivered(
     return heldAs(w, delivered(w, v, inner, node, slot), inner, to)
   }
   return heldAs(w, operand(w, v, node), v.ty, to)
+}
+
+// Whether the step from a `from` to a `to`, one of which may be null, would read a record as one
+// that its leading fields do not make: only a record that is there is made again at another type.
+function otherOrNull(w: Walk, from: i32, to: i32): boolean {
+  const ts = w.ts
+  if from == NULL || !mayBeNull(ts, from) && !mayBeNull(ts, to) { return false }
+  const a = fieldsOf(
+    ts,
+    if mayBeNull(ts, from) { split(ts, from, NULL).no } else { from },
+  )
+  const b = fieldsOf(
+    ts,
+    if mayBeNull(ts, to) { split(ts, to, NULL).no } else { to },
+  )
+  if a == null || b == null || b.length > a.length {
+    return a != null && b != null
+  }
+  for k in 0 until b.length {
+    if a[k] != b[k] { return true }
+  }
+  return false
+}
+
+// The field names of record `t`, or of the record that a place of type `t` holds, in stored order.
+function fieldsOf(ts: Types, t: i32): string[] | null {
+  const n = typeAt(ts, t)
+  const r = typeAt(
+    ts,
+    structure(ts, if n.form == "held" { n.kids[0] } else { t }),
+  )
+  return if r.form == "record" { r.names } else { null }
 }
 
 // `v`, a number of type `own` or null, as the wider number `wide` or null at type `to`.
@@ -954,6 +1023,14 @@ export function heldAs(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
     || !mayBeNull(ts, to) && !mayBeNull(ts, from) {
     return o
   }
+  if otherOrNull(w, from, to) {
+    fault(
+      w,
+      w.b.node,
+      { q: "unbuilt", name: "a value that may be null at another type" },
+    )
+    return o
+  }
   // A variable, since the values of a call or a literal are not made in the order they are read.
   const out = joinVar(w.b, to)
   let of = o
@@ -994,11 +1071,27 @@ function isAt(ts: Types, at: i32, to: i32): boolean {
 export function oneOf(ts: Types, a: i32, b: i32): i32 {
   if a == b { return a }
   if a == UNKNOWN || b == UNKNOWN { return UNKNOWN }
+  if isFunction(ts, a) && isFunction(ts, b) {
+    // Two functions that their types name are a set of both; else both have to be of one written type.
+    const all = membersOf(ts, a).concat(membersOf(ts, b))
+    if all.every((m) => isKnown(ts, m)) { return unionOf(ts, all) }
+    return if same(ts, slotType(ts, a), slotType(ts, b)) { slotType(ts, a) } else { NEVER }
+  }
   const k = knownAs(ts, a)
   if !varies(ts, k) { return if same(ts, a, b) { a } else { NEVER } }
   if isAt(ts, a, b) { return b }
   if isAt(ts, b, a) { return a }
   return if same(ts, k, knownAs(ts, b)) { heldAt(ts, k) } else { NEVER }
+}
+
+// Whether each value of type `t` is a function.
+export function isFunction(ts: Types, t: i32): boolean {
+  const all = membersOf(ts, knownAs(ts, t))
+  return all.length > 0
+    && all.every((m) => {
+    const form = kindOf(ts, m).form
+    return form == "func" || form == "known"
+  })
 }
 
 // What a slot gives of the one record type that values of record types `a` and `b` both go to where they

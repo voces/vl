@@ -3,7 +3,15 @@
 import { layoutPart } from "./flat"
 import { every } from "std:array"
 import { eitherMade, metMade } from "./made"
-import { NO, isApart, knownAs, mayFit, stands } from "./fits"
+import {
+  NO,
+  functionsIn,
+  isApart,
+  knownAs,
+  mayFit,
+  ownOf,
+  stands,
+} from "./fits"
 import {
   ArrayLit,
   AsExpr,
@@ -65,7 +73,17 @@ import {
   withParts,
 } from "./consts"
 import { nameTokOf } from "./hear"
-import { assign, closeBody, imm, joinVar, let_, openBody, stmt } from "./code"
+import {
+  assign,
+  closeBody,
+  endsLeaving,
+  imm,
+  joinVar,
+  let_,
+  openBody,
+  stmt,
+} from "./code"
+import { nodeLastTok } from "../fmt_util"
 import {
   BOOL,
   F32,
@@ -78,8 +96,8 @@ import {
   VOID,
   intText,
 } from "./table"
-import { split } from "./joins"
-import { isNew, same, shapeOf } from "./shapes"
+import { isNew, rootOf, same, shapeOf } from "./shapes"
+import { join, split } from "./joins"
 import {
   Binding,
   Maybe,
@@ -98,12 +116,14 @@ import {
   fault,
   found,
   goneBy,
+  hearDue,
   hearNear,
   heard,
   held,
   holderOf,
   inVariable,
   isBool,
+  isFunction,
   isGone,
   isNum,
   isTemp,
@@ -170,7 +190,8 @@ import {
 } from "./nulls"
 import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
-import { functionValue } from "./closures"
+import { calledTok, functionValue } from "./closures"
+import { areOneEach, isGeneric } from "./known_funcs"
 import { calledLocal, lambdaHere } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { callOf } from "./calls"
@@ -192,7 +213,10 @@ import {
 export function expr(w: Walk, node: i32, want: i32): Value {
   const v = valued(w, node, want)
   const h = heard(w)
-  if h != null { h.types[node] = ownType(v.tree, v.ty) }
+  if h != null {
+    h.types[node] = ownType(v.tree, v.ty)
+    hearDue(w, node, want)
+  }
   return v
 }
 
@@ -219,12 +243,24 @@ function valued(w: Walk, node: i32, want: i32): Value {
     ObjLit => recordLiteral(w, n, node, want)
     ArrayLit => listLiteral(w, n, node, want, armType)
     Spread => unbuilt(w, node, "a spread")
-    IsExpr | MatchExpr => unbuilt(w, node, "a type test")
+    IsExpr => typeTest(w, node, n.isObj, 2)
+    MatchExpr => typeTest(w, node, n.matchScrut, 1)
     AsExpr => castOf(w, n, node)
     FuncDecl => lambda(w, node)
     WhileStmt | Block => unbuilt(w, node, "a block's value")
     ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | ShapeForm | UnionDecl => unbuilt(w, node, "this construct")
   }
+}
+
+// Test `node` of `value`. Who hears the walk is told the type that is expected of what stands `past` tokens
+// after the value.
+function typeTest(w: Walk, node: i32, value: i32, past: i32): Value {
+  const h = heard(w)
+  if h != null {
+    const v = expr(w, value, -1)
+    if !isGone(v.ty) { h.dues[nodeLastTok(value) + past] = { node, ty: v.ty } }
+  }
+  return unbuilt(w, node, "a type test")
 }
 
 // The operand of an expression that must be a `boolean`; `what` names its place in a message.
@@ -252,6 +288,8 @@ function readName(w: Walk, n: Ident, node: i32): Value {
   if b == null {
     if w.m.twice.has(n.identName) { return goneBy([UNKNOWN]) }
     const a = answerOf(w, w.m, n.identName)
+    const h = heard(w)
+    if h != null && a.means == "function" { h.means[node] = calledTok(a) }
     return if a.means == "function" { functionValue(w, a, node) } else { asKnown(w, topConst(w, n.identName, node), node) }
   }
   names(w, node, b)
@@ -297,8 +335,14 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
       }
     }
   }
+  const written = functionsIn(w.ts, v.ty)
+  if b.generic && written.length > 0 && !written.some((m) => isGeneric(w, m)) {
+    fault(w, node, { q: "generic let", name: b.name })
+  }
   const known = knownAs(w.ts, b.ty)
-  if varies(w.ts, known) { rise(w, b, placed(w, v, known)) }
+  if functionsIn(w.ts, b.ty).length > 0 { rise(w, b, ownOf(w.ts, v.ty)) }
+  else if varies(w.ts, known) { rise(w, b, placed(w, v, known)) }
+  fills(w, b, v)
   if b.width >= 0 && !canChange(w, h) && b.ty == I32 && v.ty == I64 {
     fault(w, node, { q: "closed", to: b.ty, from: v.ty, name: "" })
   } else if h.raised[b.width] == null || h.raised[b.width] == b.ty {
@@ -323,6 +367,18 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   nowHolds(w, b, v.ty)
   const now = knownOf(w, b)
   return if now < 0 || !used { readOf(w, b, node) } else { readKnown(w, b, now, node) }
+}
+
+// Where `v` is the first value beside null that is stored in `b`, a `let` that begins as `null` with
+// no type written, the `let` is that value's type or null from the next round on. This round still
+// refuses the value, so a round that is not walked again leaves no store out.
+function fills(w: Walk, b: Binding, v: Value) {
+  if b.written || b.fixed || shapeOf(w.ts, b.ty) != NULL { return }
+  if isGone(v.ty) || v.ty == VOID || shapeOf(w.ts, v.ty) == NULL { return }
+  const h = holderOf(w, b.node)
+  if !canChange(w, h) || h.raised[b.node] != null { return }
+  const own = if v.tree == null { v.ty } else { aloneType(v.tree) }
+  raise(w, h, b.node, join(w.ts, [own, NULL]))
 }
 
 // Whether `node` is an assignment written for what it does, which it then does.
@@ -379,9 +435,9 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
     return noValue()
   }
   if b.ty == NEVER || own.ty == NEVER { return noValue() }
-  const right = rightSide(w, own, b.ty, used)
+  const right = rightSide(w, own, b.ty, n.binRight, used)
   const stored = store(w, b, right, n.binRight, used)
-  return if used { assignedValue(w, right, stored) } else { stored }
+  return if used { assignedValue(w, right, stored, n.binRight) } else { stored }
 }
 
 // `x[i] = e` and `x[i] op= e` where function `set` writes the element, `o` the value of `x`. It gives what is
@@ -583,6 +639,10 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   }
   const mark = w.b.at.length
   const r = expr(w, n.binRight, -1)
+  if op == "==" || op == "!=" {
+    hearDue(w, n.binLeft, r.ty)
+    hearDue(w, n.binRight, left.ty)
+  }
   if isGone(left.ty) || isGone(r.ty) {
     const v = goneBy([left.ty, r.ty])
     if op == "/" || op == "%" { findsZero(w, left, r, n.binRight) }
@@ -601,7 +661,11 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     const both = [l, r].every(
       (v) => listNode(w, v.ty) != null || recordNode(w, v.ty) != null || isKeyed(w, v.ty),
     )
-    if both { return identity(w, op, l, r, node) }
+    const functions = isFunction(w.ts, l.ty) && isFunction(w.ts, r.ty)
+    if functions && !areOneEach(w, l.ty) && !areOneEach(w, r.ty) {
+      return unbuilt(w, node, "`===` of functions made inside another")
+    }
+    if both || functions { return identity(w, op, l, r, node) }
     w.faults.push(
       {
         asked: { q: "identity", on: l.ty, name: op },
@@ -936,7 +1000,7 @@ function ordering(
   return plain(BOOL, let_(w.b, BOOL, { poOp: p, poArgs: [a, b] }))
 }
 
-// Whether `l` and `r`, lists or records, are one object (E3.4). A `readonly` view is its list.
+// Whether `l` and `r`, lists, records or functions, are one object (E3.4). A `readonly` view is its list.
 function identity(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
   // Two places may know one object as one type and each say another thing of what it is.
   if !mayMeet(w, l.ty, r.ty)
@@ -957,6 +1021,7 @@ function identity(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
 
 // Whether one object can be both an `a` and a `b`.
 function mayMeet(w: Walk, a: i32, b: i32): boolean {
+  if isFunction(w.ts, a) && isFunction(w.ts, b) { return true }
   const x = listNode(w, a)
   const y = listNode(w, b)
   if x != null && y != null {
@@ -1317,6 +1382,46 @@ function armWith(w: Walk, node: i32, give: () => Value): Arm {
   return arm
 }
 
+// What `a` gives where `test` holds, and `b` where it doesn't: nothing where one of them gives nothing, and
+// a number at the type that both reach. `seeded` says that the first use of the function called says whether
+// its calls give something (T9.15).
+export function choose(
+  w: Walk,
+  test: Opnd,
+  a: () => Value,
+  b: () => Value,
+  seeded: boolean,
+  node: i32,
+): Value {
+  const outer = w.b.at
+  const unset = w.unset
+  const x = armWith(w, node, a)
+  w.unset = unset
+  const y = armWith(w, node, b)
+  const none = x.value.ty == VOID && x.live || y.value.ty == VOID && y.live
+  if none && (x.value.ty != y.value.ty) && x.live && y.live && seeded {
+    return unbuilt(
+      w,
+      node,
+      "a variable of functions of which only some give a value",
+    )
+  }
+  if isNum(x.value.ty)
+    && isNum(y.value.ty)
+    && x.value.ty != y.value.ty
+    && x.live
+    && y.live {
+    return unbuilt(w, node, "a call that gives numbers of several types")
+  }
+  if none {
+    w.b.at = outer
+    w.live = w.live && (x.live || y.live)
+    stmt(w.b, sIf(test, x.body, y.body, -1, false))
+    return plain(VOID, ovOf(-1))
+  }
+  return choice(w, test, x, y, node, meeting(w, x.value, y.value), outer)
+}
+
 // `at == null` or `at != null`, for a read that may find nothing.
 function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
   w.asks = bare(at)
@@ -1380,7 +1485,7 @@ function choice(
     && v.ty != VOID { plain(placed(w, v, want), v.op) } else { v }
   // The arms meet before their place has a say, unless every one of them is a constant.
   const met = if x != null && y != null && isNum(want) { want } else if a.value.ty == NEVER { oneArm(b.value, want) } else if b.value.ty == NEVER { oneArm(a.value, want) } else { armType(w, goes(a.value), goes(b.value)) }
-  const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && isNum(want) { want } else { met }
+  const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && numbersAt(w, a.value, b.value, want) { want } else { met }
   const out = joinVar(w.b, ty)
   if ty == NEVER
     && (a.live && b.live)
@@ -1394,6 +1499,12 @@ function choice(
       w.b.at = arm.body
       assign(w.b, out, nothing(w, ty).op)
       continue
+    }
+    if !arm.live && arm.body.length > 0 && !endsLeaving(w.b, arm.body) {
+      // An arm that every path leaves may end in a choice of its own: a stop that nothing reaches
+      // says that it writes no value.
+      w.b.at = arm.body
+      stmt(w.b, { tpWhy: 0 })
     }
     if !arm.live || ty == NEVER || arm.value.ty == NEVER { continue }
     if arm.value.ty == VOID {
@@ -1410,6 +1521,14 @@ function choice(
   v.wide = if a.value.wide >= 0 { a.value.wide } else { b.value.wide }
   v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else { eitherMade(w.ts, a.value.made, b.value.made) }
   return v
+}
+
+// Whether the arms `a` and `b`, which meet at no type of their own, are numbers of the place's type
+// `want`: a literal, or a value of that type, also where it is a type of its own over a number.
+function numbersAt(w: Walk, a: Value, b: Value, want: i32): boolean {
+  if want < 0 || !isNum(rootOf(w.ts, want)) { return false }
+  if isNum(want) { return true }
+  return [a, b].every((v) => v.tree != null || same(w.ts, v.ty, want))
 }
 
 // The type of a choice whose other arm gives nothing: it is wrong, or its call has no result yet.

@@ -269,8 +269,14 @@ type Build = {
 type MapLists = { own: i32, keys: i32, vals: i32 }
 
 // Heap type `heap`, still without its entry: a record of `parts`, or a list's array of the one part. `over` is the
-// one that it is a kind of, or -1.
-type Entry = { heap: i32, parts: i32[], isArray: boolean, over: i32 }
+// one that it is a kind of, or -1. `open`: others may be kinds of it.
+type Entry = {
+  heap: i32,
+  parts: i32[],
+  isArray: boolean,
+  over: i32,
+  open: boolean,
+}
 
 type Part = { rec: i32, name: string, field: i32, partOp: PartOp }
 
@@ -296,33 +302,36 @@ export function reached(run: Run, starts: Instance[]): Instance[] {
   return out
 }
 
-// `all`, each function after those it calls, but for the calls that close a ring.
-function calleesFirst(run: Run, all: Instance[]): Instance[] {
-  const out: Instance[] = []
+// The keys of `all` and of `throughs`, each function after those it calls, but for the calls that close
+// a ring.
+function calleesFirst(all: Instance[], throughs: ThroughCall[]): string[] {
+  const calls: {[string]: string[]} = Map()
+  for f in all { calls[f.key] = f.code.calls.map((c) => c.key) }
+  for t in throughs { calls[t.key] = t.to.map((b) => b.key) }
+  const out: string[] = []
   const seen: {[string]: boolean} = Map()
   // The functions begun, and how many calls of each have been followed.
-  const open: Instance[] = []
+  const open: string[] = []
   const next: i32[] = []
-  for f in all {
-    if seen.has(f.key) { continue }
-    seen[f.key] = true
-    open.push(f)
+  for first in calls.keys() {
+    if seen.has(first) { continue }
+    seen[first] = true
+    open.push(first)
     next.push(0)
     while open.length > 0 {
       const top = open.length - 1
-      const calls = open[top].code.calls
-      if next[top] == calls.length {
+      const to = calls[open[top]] ?? []
+      if next[top] == to.length {
         out.push(open[top])
         open.pop()
         next.pop()
         continue
       }
-      const key = calls[next[top]].key
+      const key = to[next[top]]
       next[top] += 1
-      const at = run.all.byKey[key]
-      if at == null || seen.has(key) { continue }
+      if !calls.has(key) || seen.has(key) { continue }
       seen[key] = true
-      open.push(run.all.list[at])
+      open.push(key)
       next.push(0)
     }
   }
@@ -504,7 +513,7 @@ export function buildProgram(
   for f in all {
     for name in f.code.numbers { slot(name) }
     for g in f.code.globals {
-      if isFunctionObject(ts, g) { slot(g.key) }
+      if isFunctionObject(ts, g) { slot(typeKey(ts, g.ty)) }
     }
   }
   for t in throughs {
@@ -597,13 +606,20 @@ export function buildProgram(
     const why = add(key, null, () => partOf(p, key, x))
     if why != "" { return { why, bytes: [], entries: [], side: null } }
   }
-  for t in throughs {
-    const digest = t.to.map((b) => b.key).join(" ")
-    const why = add(t.key, null, () => throughOf(p, t, digest))
-    if why != "" { return { why, bytes: [], entries: [] } }
-  }
-  for f in calleesFirst(run, all) {
-    const why = add(f.key, f.code, () => irOf(p, f))
+  const owns: {[string]: Instance} = Map()
+  for f in all { owns[f.key] = f }
+  const branches: {[string]: ThroughCall} = Map()
+  for t in throughs { branches[t.key] = t }
+  for key in calleesFirst(all, throughs) {
+    const f = owns[key]
+    const t = branches[key]
+    let why = ""
+    if f != null {
+      why = add(key, f.code, () => irOf(p, f))
+    } else if t != null {
+      const digest = t.to.map((b) => b.key).join(" ")
+      why = add(key, null, () => throughOf(p, t, digest))
+    }
     if why != "" { return { why, bytes: [], entries: [], side: null } }
   }
   if optimized {
@@ -707,7 +723,8 @@ function minted(p: Build, r: i32): i32 {
   return own
 }
 
-// Writes the types that `minted` made: a type may hold itself, so its parts are all made before.
+// Writes the types that `minted` made: a type may hold itself, so its parts are all made before. A type
+// that no other extends is final: an engine tests a value for one by a single compare.
 function writeTypes(p: Build) {
   for m in p.maps {
     const heap = unitMapType(m.own, m.keys, m.vals)
@@ -716,9 +733,12 @@ function writeTypes(p: Build) {
     p.heaps[m.own] = unitTypeName(heap)
   }
   for x in p.later {
-    const entry: u8[] = [0x50]
-    putUleb(entry, if x.over < 0 { 0 } else { 1 })
-    if x.over >= 0 { putUleb(entry, x.over) }
+    const entry: u8[] = []
+    if x.open { entry.push(0x50, 0) }
+    if x.over >= 0 {
+      entry.push(0x4f, 1)
+      putUleb(entry, x.over)
+    }
     entry.push(if x.isArray { 0x5e } else { 0x5f })
     if !x.isArray { putUleb(entry, x.parts.length) }
     for r in x.parts {
@@ -819,8 +839,10 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
   p.heaps[own] = key
   const elem = minted(p, n.rlsElem)
   p.kids[own] = [elem]
-  p.later.push({ heap: back, parts: [elem], isArray: true, over: -1 })
-  const parts: u8[] = [0x50, 0, 0x5f, 3, 0x64]
+  p.later.push(
+    { heap: back, parts: [elem], isArray: true, over: -1, open: false },
+  )
+  const parts: u8[] = [0x5f, 3, 0x64]
   putSleb(parts, back)
   for x in [1, 0x7f, 1, 0x7f, 1] { parts.push(x) }
   unitTypeSet(list, parts)
@@ -847,7 +869,8 @@ function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
   if over >= 0 { repStoreOver(heap, over) }
   const fields = n.rrFields.map((f) => minted(p, f))
   p.kids[own] = fields
-  p.later.push({ heap, parts: fields, isArray: false, over })
+  const open = same(p.ts, t, functionObject(p.ts))
+  p.later.push({ heap, parts: fields, isArray: false, over, open })
   const all: RepNode = {
     rrFields: fields,
     rrVariant: false,
@@ -918,7 +941,7 @@ function mintedNullable(p: Build, r: i32, n: RNullable): i32 {
   const heap = unitType(key)
   const box = repReserve()
   repStoreNote(box, heap, -1)
-  p.later.push({ heap, parts: [inner], isArray: false, over: -1 })
+  p.later.push({ heap, parts: [inner], isArray: false, over: -1, open: false })
   const node: RepNode = {
     rrFields: [inner],
     rrVariant: false,
@@ -1042,7 +1065,7 @@ function throughsOf(ts: Types, all: Instance[]): ThroughCall[] {
       for i in all {
         const s = i.stands
         if s != null && same(ts, s.func, func) {
-          to.push({ known: typeAt(ts, s.known).name, key: i.key })
+          to.push({ known: typeKey(ts, s.known), key: i.key })
         }
       }
       out.push({ key: c.key, call: c, to })
@@ -1802,7 +1825,7 @@ function globalEntry(p: Build, l: UnitLink, g: Global): u8[] {
     // A function that captures nothing is one object, which holds its number.
     own.push(0)
     own.push(0x41)
-    let n = p.slots[g.key] ?? 0
+    let n = p.slots[typeKey(p.ts, g.ty)] ?? 0
     while n > 63 {
       own.push((n & 127 | 128) as% u8)
       n = n >> 7
