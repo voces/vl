@@ -19,12 +19,15 @@ import {
   assign,
   branch,
   closeBody,
+  closeLoop,
   imm,
+  leaveUnless,
   let_,
   local,
   newLabel,
   openBody,
   param,
+  stepOn,
   stmt,
 } from "./code"
 import { forEach } from "./build_lists"
@@ -37,7 +40,7 @@ import { shapeOf, structure, typeKey } from "./shapes"
 import { RLayouts } from "../rep_node"
 import { Layouts, repAt, repType, storageOf } from "./storage"
 import { compared } from "./strings"
-import { BOOL, I32, NOTHING, STR, Types, typeAt } from "./table"
+import { BOOL, I32, NOTHING, NULL, STR, Types, typeAt } from "./table"
 import { Run, Value, Walk, isNum, newWalk, plain } from "./values"
 
 // What `==` finds of two types: values that are equal; none, though the two may be compared; no value in
@@ -242,6 +245,7 @@ function need(w: Walk, o: Opnd) {
 function bothAre(w: Walk, a: Value, b: Value): Opnd {
   if overlap(w.ts, a.ty, b.ty).how != "some" { return imm(BOOL, 0) }
   const s = shapeOf(w.ts, a.ty)
+  if s == NULL { return imm(BOOL, 1) }
   if s == STR { return compared(w, "==", a.op, b.op).op }
   if s == BOOL || isNum(s) {
     return let_(w.b, BOOL, { poOp: "eq", poArgs: [a.op, b.op] })
@@ -262,25 +266,17 @@ function eachEntry(w: Walk, m: Value, each: (k: Opnd) => void) {
   assign(w.b, k, imm(I32, 0))
   const out = newLabel(w.b)
   const again = newLabel(w.b)
-  const around = openBody(w.b)
-  const turn = openBody(w.b)
+  const outer = openBody(w.b)
   const most = walked(w, I32, WALK_COUNT, m.op, [])
   const go = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(k), most] })
-  const leave = openBody(w.b)
-  branch(w.b, out)
-  stmt(w.b, sIf(go, [], closeBody(w.b, leave), -1, true))
+  leaveUnless(w.b, go, out)
   const live = walked(w, BOOL, WALK_LIVE, m.op, [ovOf(k)])
   const visit = openBody(w.b)
   each(ovOf(k))
   stmt(w.b, sIf(live, closeBody(w.b, visit), [], -1, false))
-  assign(
-    w.b,
-    k,
-    let_(w.b, I32, { poOp: "add", poArgs: [ovOf(k), imm(I32, 1)] }),
-  )
+  stepOn(w.b, k, imm(I32, 1))
   branch(w.b, again)
-  stmt(w.b, { lpLabel: again, lpBody: closeBody(w.b, turn) })
-  stmt(w.b, { bkLabel: out, bkBody: closeBody(w.b, around), bkOut: -1 })
+  closeLoop(w.b, outer, again, out)
 }
 
 // Compares `x` and `y`, each stored as its type says, part by part.

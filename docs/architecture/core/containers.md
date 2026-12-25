@@ -64,16 +64,33 @@ index and stores. `xs[i] op= e` computes the place once.
 **Lists that start empty.** The element type of `[]` is a name of its own that stands for nothing yet
 (`compiler/core/opens.vl`), and it goes wherever the list goes. A use gives the name a type
 (`compiler/core/opens.vl:rise`), and the function is walked again with it, so every error comes from the
-last walk alone. A type only rises, in this order: what a `readonly` place says, a number written out,
-another value written to it, a place that the whole list goes to. Two names that meet are one from
-then on. A call tells its caller what it did with the names in its arguments
-(`compiler/core/opens.vl:toldBy`).
+last walk alone. A type only rises. Two names that meet are one from then on. A call tells its caller
+what it did with the names in its arguments (`compiler/core/opens.vl:toldBy`). Where a name with a type
+gets another, what gave each decides:
+
+| has its type from | a `readonly` place | a number written out | another value written | a place the whole list goes to |
+|---|---|---|---|---|
+| a list of zeros that no use types | changes | changes | changes | changes |
+| a `readonly` place | stays | changes | changes | changes |
+| a number written out | stays | widens, `i64` to `f64` too | widens, or another number type | changes |
+| another value written | stays | widens, a number only | widens | changes |
+| a place the whole list goes to | stays | stays | stays | stays |
+
+"Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
+that type and becomes what gave it.
 
 **Literals at a wider type.** A value that only the expression at hand holds carries `Made`
 (`compiler/core/made.vl`): the literals and calls that made it, and its type with every number written
 out still open. Where a place refuses the value as it is, `madeAt` answers the type it can be made at,
 and the next walk makes it so. A call whose result is new asks for another instance, which makes it at
 the type asked for.
+
+A variable that functions share is made at a wider type by a use of its own name
+(`compiler/core/record.vl:Instance.raised`). A new list or record that holds such a variable's value
+lists it (`Made.held`), and is never made at a type which that value does not have.
+
+**Loops over strings.** `for c, i in s` gives each code point and its number
+(`compiler/core/stmts.vl:textLoop`).
 
 **Lists out of lists.** `compiler/core/build_lists.vl` evaluates every part first and puts the list
 together after. A list stored as the new one is copied whole; any other is read element by element, and

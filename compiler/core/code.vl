@@ -46,10 +46,12 @@ export type Code = {
 // A module's variable as code names it, by the key of its cell.
 export type Global = { key: string, ty: i32 }
 
-// A function as a call names it: `key` is an instance's name, or a host function's with `host`.
+// A function as a call names it: `key` is an instance's name, or a host function's with `host`, which
+// may call the program `back`.
 export type Callee = {
   key: string,
   host: boolean,
+  back: boolean,
   params: i32[],
   result: i32,
 }
@@ -133,6 +135,26 @@ export function closeBody(b: Builder, outer: i32[]): i32[] {
   return body
 }
 
+// Leaves for `out` unless `go` holds: a loop's test.
+export function leaveUnless(b: Builder, go: Opnd, out: i32) {
+  const outer = openBody(b)
+  branch(b, out)
+  stmt(b, sIf(go, [], closeBody(b, outer), -1, true))
+}
+
+// Ends the loop whose turn is the open body, which is in `outer`: `again` starts one more, `out` is past it.
+export function closeLoop(b: Builder, outer: i32[], again: i32, out: i32) {
+  const turn = closeBody(b, outer)
+  const around = openBody(b)
+  stmt(b, { lpLabel: again, lpBody: turn })
+  stmt(b, { bkLabel: out, bkBody: closeBody(b, around), bkOut: -1 })
+}
+
+// `k = k + by` over an `i32` variable.
+export function stepOn(b: Builder, k: i32, by: Opnd) {
+  assign(b, k, let_(b, I32, { poOp: "add", poArgs: [ovOf(k), by] }))
+}
+
 export function newLabel(b: Builder): i32 {
   b.labels += 1
   return b.labels - 1
@@ -199,12 +221,14 @@ export function pushOnly(b: Builder, o: Opnd): boolean {
   return true
 }
 
+function runsCode(f: Callee): boolean { return !f.host || f.back }
+
 // What `n` may do to the length of a list. A function that is called may do anything.
 function resizing(b: Builder, n: IrNode): "grows" | "shortens" | "keeps" {
   const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
   const less = r is RListCut
     || r is RListElem && r.elTake
-    || r is RCall && !b.code.calls[r.caCallee].host
+    || r is RCall && runsCode(b.code.calls[r.caCallee])
   const more = r is RListPush || r is RListPushMany
   return if less { "shortens" } else if more { "grows" } else { "keeps" }
 }
