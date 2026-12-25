@@ -68,6 +68,7 @@ import {
 import { isNumberOp, numberOp } from "./numbers"
 import { answerOf, defaultOf, keyOf, publicOf } from "./tops"
 import { calledLocal, passedTo } from "./functions"
+import { capturedBy, functionOf, isLambda } from "./closures"
 import {
   Value,
   Walk,
@@ -75,7 +76,6 @@ import {
   bindingOf,
   event,
   fault,
-  funcAt,
   heard,
   inVariable,
   isNum,
@@ -103,16 +103,16 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return noValue() }
   const f = nodeAt(n.callFn)
   if f is Member { return methodOf(w, n, f, node) }
-  if !(f is Ident) { return unbuilt(w, node, "a call of a value") }
+  if !(f is Ident) { return ofValue(w, n, node) }
   const name = f.identName
   if name == TPL_RENDER_LOCAL {
     return rendered(w, w.run.expr(w, n.callArgs[0], -1), n.callArgs[0])
   }
   const own = bindingOf(w, name)
   if own != null {
-    if own.func == null { return unbuilt(w, node, "a call of a value") }
+    if own.func == null { return ofValue(w, n, node) }
     const local = calledLocal(w, own, node)
-    return if local == null { noValue() } else { callTo(w, local, n, null, -1, node) }
+    return if local == null { noValue() } else { callTo(w, local, n, null, -1, node, null) }
   }
   const a = answerOf(w, w.m, name)
   if a.means == "absent" {
@@ -123,8 +123,17 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
     return noValue()
   }
   if a.means == "machine" { return numberOp(w, a.name, n, null, -1, node) }
-  if a.means != "function" { return unbuilt(w, node, "a call of a value") }
-  return callTo(w, a, n, null, -1, node)
+  if a.means != "function" { return ofValue(w, n, node) }
+  return callTo(w, a, n, null, -1, node, null)
+}
+
+// The call of the value that `n` writes as its callee.
+function ofValue(w: Walk, n: Call, node: i32): Value {
+  const f = w.run.expr(w, n.callFn, -1)
+  if f.ty == NEVER { return noValue() }
+  const a = functionOf(w, f.ty)
+  // The arguments may put another value where this one is read.
+  return if a == null { unbuilt(w, node, "a call of a value") } else { callTo(w, a, n, null, -1, node, inVariable(w, f)) }
 }
 
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
@@ -154,7 +163,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
     return numberOp(w, a.name, n, x, m.memObj, node)
   }
   if a != null && sig != null && sig.self && admits(w, sig, x.ty) {
-    return callTo(w, a, n, x, m.memObj, node)
+    return callTo(w, a, n, x, m.memObj, node, null)
   }
   if isStr(w, x.ty) && hasMethod(name) {
     return method(w, x, name, n.callArgs, m.memObj, node)
@@ -180,7 +189,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
     && std.sig != null
     && std.sig.self
     && admits(w, std.sig, x.ty) {
-    return callTo(w, std, n, x, m.memObj, node)
+    return callTo(w, std, n, x, m.memObj, node, null)
   }
   return unbuilt(w, node, "a method of std")
 }
@@ -258,6 +267,7 @@ function callTo(
   first: Value | null,
   firstAt: i32,
   node: i32,
+  from: Value | null,
 ): Value {
   const told = heard(w)
   if told != null { told.means[n.callFn] = nameTokOf(a.node, a.name) }
@@ -352,21 +362,60 @@ function callTo(
   if moved {
     for _m, p in marks { marks[p] = w.b.at.length }
   }
+  return run(w, a, s, types_, { nodes, vs, marks }, node, n.callFn, from)
+}
+
+// Calls function `a` with the values `vs`, each out of the node in `nodes`. `from` is the function value where the
+// call goes through one.
+export function callWith(
+  w: Walk,
+  a: Answer,
+  nodes: i32[],
+  vs: Value[],
+  node: i32,
+  from: Value,
+): Value {
+  const s = a.sig
+  if s == null { return noValue() }
+  if s.rest || s.params.length != vs.length {
+    return unbuilt(w, node, "a function here with other parameters")
+  }
+  const marks = vs.map((_v) => w.b.at.length)
+  return run(w, a, s, [], { nodes, vs, marks }, node, -1, from)
+}
+
+// The arguments of a call by parameter: the node of each, its value, and where in the open body its code ends.
+type Given = { nodes: i32[], vs: Value[], marks: i32[] }
+
+// The call of `a`, of signature `sig`, at `node`, whose callee is written at `callee`.
+function run(
+  w: Walk,
+  a: Answer,
+  sig: Signature,
+  args: i32[],
+  g: Given,
+  node: i32,
+  callee: i32,
+  from: Value | null,
+): Value {
+  const nodes = g.nodes.slice(0, g.nodes.length)
+  const vs = g.vs.slice(0, g.vs.length)
+  const marks = g.marks.slice(0, g.marks.length)
+  let s = sig
+  let types_ = args
+  const told = heard(w)
   const within = a.within
   if within != null {
     types_ = within.args
-    const more = passedTo(a.around)
+    const more = if from != null { capturedBy(w, from, node) } else { passedTo(a.around).map((b) => readOf(w, b, node)) }
     s = withMore(s, more.length)
-    for b in more {
+    for v in more {
       nodes.push(node)
-      vs.push(readOf(w, b, node))
+      vs.push(v)
       marks.push(w.b.at.length)
     }
   }
-  const f = funcAt(a.node)
-  if f != null && f.fnName == "" && within == null {
-    event(w, "read", keyOf(a), node)
-  }
+  if from == null && isLambda(a) { event(w, "read", keyOf(a), node) }
   let unknown = false
   for v, i in vs {
     if v.ty == VOID { fault(w, nodes[i], { q: "novalue" }) }
@@ -385,8 +434,9 @@ function callTo(
   if h != null {
     const bound = boundBy(w, a, h, s.params, vs, node)
     if bound == null { return noValue() }
-    s = signatureAt(w, a, bound, node)
-    if s == null { return noValue() }
+    const at = signatureAt(w, a, bound, node)
+    if at == null { return noValue() }
+    s = at
     types_ = bound
   }
   const small = s.result < 0 && w.i.narrow.has(node)
@@ -431,7 +481,7 @@ function callTo(
     fault(w, node, { q: "grows", name: a.name })
     return noValue()
   }
-  const args = argumentsAt(w, nodes, s.params, i.params, vs, marks)
+  const os = argumentsAt(w, nodes, s.params, i.params, vs, marks)
   w.b.tok = tokOf(node)
   if i.open || i.params.some((p) => isOpen(w.opens, p)) {
     settle(w.run.solve, i, w.i, w.run.walk)
@@ -462,11 +512,11 @@ function callTo(
   }
   noteRises(w)
   event(w, "call", i.key, node)
-  if told != null { told.calls[n.callFn] = i.key }
+  if told != null && callee >= 0 { told.calls[callee] = i.key }
   const r = call(
     w.b,
     { key: i.key, host: false, params: i.params, result: i.result },
-    args,
+    os,
   )
   if i.result == VOID || i.result == NEVER {
     stmt(w.b, { efRhs: r })

@@ -25,6 +25,7 @@ import {
   RMapHelperOp,
   RMapOp,
   RMapSet,
+  RRawOp,
   Rhs,
   SArmSite,
   SArmWrite,
@@ -82,7 +83,12 @@ import {
 } from "../ir_unit_store"
 import { RLayouts, RList, RMap, RPrim, RRecord, RepNode } from "../rep_node"
 import { eqRepElem } from "../ir_eq"
-import { repMapSlot, repStoreHeap, repStoreNote } from "../ir_rep_store"
+import {
+  repMapSlot,
+  repStoreHeap,
+  repStoreNote,
+  repStoreOver,
+} from "../ir_rep_store"
 import { unitMap, unitMapType } from "../ir_unit_map"
 import { putSleb, putUleb } from "../wasm_names"
 import { join as joinText } from "std:str"
@@ -95,7 +101,9 @@ import { heldAt, listOf } from "./types"
 import { Code, Global } from "./code"
 import { Instance } from "./record"
 import { Run, isNum, numKind } from "./values"
-import { shapeOf, structure, typeKey } from "./shapes"
+import { functionObject, shapeOf, structure, typeKey } from "./shapes"
+import { CLOSURE } from "./closures"
+import { startsWith } from "std:str"
 import {
   BOOL,
   F32,
@@ -171,8 +179,9 @@ type Build = {
 // A map's rep, and those of the lists of its keys and of its values, -1 for a set's.
 type MapLists = { own: i32, keys: i32, vals: i32 }
 
-// Heap type `heap`, still without its entry: a record of `parts`, or a list's array of the one part.
-type Entry = { heap: i32, parts: i32[], isArray: boolean }
+// Heap type `heap`, still without its entry: a record of `parts`, or a list's array of the one part. `over` is the
+// one that it is a kind of, or -1.
+type Entry = { heap: i32, parts: i32[], isArray: boolean, over: i32 }
 
 type Part = { rec: i32, name: string, field: i32, partOp: PartOp }
 
@@ -379,7 +388,10 @@ function writeTypes(p: Build) {
     p.heaps[m.own] = unitTypeName(heap)
   }
   for x in p.later {
-    const entry: u8[] = [0x50, 0, if x.isArray { 0x5e } else { 0x5f }]
+    const entry: u8[] = [0x50]
+    putUleb(entry, if x.over < 0 { 0 } else { 1 })
+    if x.over >= 0 { putUleb(entry, x.over) }
+    entry.push(if x.isArray { 0x5e } else { 0x5f })
     if !x.isArray { putUleb(entry, x.parts.length) }
     for r in x.parts {
       pushAll(entry, if x.isArray { p.wasm[r] ?? [] } else { given(p, r) })
@@ -474,7 +486,7 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
   p.heaps[own] = key
   const elem = minted(p, n.rlsElem)
   p.kids[own] = [elem]
-  p.later.push({ heap: back, parts: [elem], isArray: true })
+  p.later.push({ heap: back, parts: [elem], isArray: true, over: -1 })
   const parts: u8[] = [0x50, 0, 0x5f, 3, 0x64]
   putSleb(parts, back)
   for x in [1, 0x7f, 1, 0x7f, 1] { parts.push(x) }
@@ -492,13 +504,17 @@ function filled(p: Build, r: i32, own: i32, n: RepNode): i32 {
 }
 
 function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
-  const key = typeKey(p.ts, repType(p.layouts, r))
+  const t = repType(p.layouts, r)
+  const key = typeKey(p.ts, t)
+  // What a function captured is in an object that is also every function's.
+  const over = if startsWith(typeAt(p.ts, t).name, CLOSURE) { repStoreHeap(minted(p, storageOf(p.ts, p.layouts, functionObject(p.ts)))) } else { -1 }
   const heap = unitType(key)
   const own = opened(p, r, heap, -1)
   p.heaps[own] = key
+  if over >= 0 { repStoreOver(heap, over) }
   const fields = n.rrFields.map((f) => minted(p, f))
   p.kids[own] = fields
-  p.later.push({ heap, parts: fields, isArray: false })
+  p.later.push({ heap, parts: fields, isArray: false, over })
   const all: RepNode = {
     rrFields: fields,
     rrVariant: false,
@@ -1069,6 +1085,7 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
   }
   const w = irRhsWith(r, { omAt: (o) => opndOf(p, o) })
   if w is RCall { w.caCallee = numberOf(p, c.calls[w.caCallee].key) }
+  if w is RRawOp { w.rwHeap = repStoreHeap(repOf(p, w.rwHeap)) }
   if w is RMapSet { w.msShape = shapeAt(p, c, w.msLoc) }
   if w is RMapEntryRead { w.meShape = shapeAt(p, c, w.meLoc) }
   if w is RMapOp { w.mpShape = shapeAt(p, c, w.mpArgs[0]) }
@@ -1123,11 +1140,16 @@ function putType(p: Build, l: UnitLink, out: u8[], t: i32) {
 }
 
 // The entry of a variable that begins as zero, or as no string.
-function globalEntry(p: Build, l: UnitLink, t: i32): u8[] {
+function globalEntry(p: Build, l: UnitLink, g: Global): u8[] {
+  const t = g.ty
   const own: u8[] = []
   putType(p, l, own, t)
   const kind = own[0]
-  if kind == 0x64 {
+  if kind == 0x64 && typeAt(p.ts, t).name == g.key {
+    // A function that captures nothing is one object.
+    for x in [0, 0x41, 0, 0xfb, 0] { own.push(x) }
+    putUleb(own, unitLinkType(l, p.heaps[repOf(p, t)] ?? ""))
+  } else if kind == 0x64 {
     own[0] = 0x63
     const heap = own.slice(1, own.length)
     own.push(1)
@@ -1228,7 +1250,7 @@ function fileOf(
     const g = partSig(x)
     own.push(sigOf(p, l, g.params, g.result))
   }
-  const cells = globals.map((g) => globalEntry(p, l, g.ty))
+  const cells = globals.map((g) => globalEntry(p, l, g))
   const rest = unitLinkRest(l)
   const why = if p.missing != "" { p.missing } else { l.ukWhy }
   if why != "" { return { why, bytes: [] } }
