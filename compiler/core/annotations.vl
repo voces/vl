@@ -8,6 +8,7 @@ import { every, includes, indexOf, mapIndexed, some } from "std:array"
 import { lastIndexOf, startsWith } from "std:str"
 import {
   FieldDef,
+  P,
   RO_MARK,
   TS_APP,
   TS_ARR,
@@ -176,10 +177,7 @@ function settleLater(ts: Types, scope: Scope) {
     more = false
     for f in r.faults {
       for p in faultsOf(ts, f.from) {
-        if report(
-            f.to,
-            { at: if f.at < 0 { p.at } else { f.at }, node: p.node, text: p.text },
-          ) {
+        if report(f.to, { at: if f.at < 0 { p.at } else { f.at }, text: p.text }) {
           more = true
         }
       }
@@ -190,9 +188,7 @@ function settleLater(ts: Types, scope: Scope) {
 
 // Adds `p` to `to` once. True when `to` lacks it.
 function report(to: Problem[], p: Problem): boolean {
-  if to.some((o) => o.at == p.at && o.node == p.node && o.text == p.text) {
-    return false
-  }
+  if to.some((o) => o.at == p.at && o.text == p.text) { return false }
   to.push(p)
   return true
 }
@@ -206,13 +202,8 @@ function faultsOf(ts: Types, t: i32): Problem[] {
 }
 
 function problem(scope: Scope, at: i32, text: string): i32 {
-  report(scope.problems, { at, node: -1, text })
+  report(scope.problems, { at, text })
   return UNKNOWN
-}
-
-// The same in field `node` of a declaration.
-function fieldProblem(scope: Scope, node: i32, text: string) {
-  report(scope.problems, { at: annTsOf(node), node, text })
 }
 
 // `scope` for reading what the name `t` stands for, whose problems stay with it.
@@ -419,7 +410,7 @@ function onlyBound(scope: Scope, at: i32, what: string): i32 {
     scope,
     at,
     what
-      + " constrains a type parameter and has no values, so no place can have it",
+      + " constrains a type parameter and has no values, so no place can have it — write it as a bound, `<T: …>`, and give the place the type `T`",
   )
 }
 
@@ -456,6 +447,12 @@ function counted(
   at: i32,
   scope: Scope,
 ): i32 {
+  const built = match name {
+    "Map" => "`Map` needs its key and value types — write `Map<K, V>`, e.g. `Map<string, i32>`"
+    "Set" => "`Set` needs its element type — write `Set<T>`, e.g. `Set<string>`"
+    _ => ""
+  }
+  if built != "" && args.length == 0 { return problem(scope, at, built) }
   return problem(
     scope,
     at,
@@ -463,8 +460,9 @@ function counted(
       + name
       + "` takes "
       + intText(takes)
-      + " type arguments, and here it has "
-      + intText(args.length),
+      + (if takes == 1 { " type argument" } else { " type arguments" })
+      + ", and here it has "
+      + (if args.length == 0 { "none" } else { intText(args.length) }),
   )
 }
 
@@ -483,7 +481,7 @@ function keyLater(ts: Types, key: i32, at: i32, scope: Scope) {
         at,
         "`"
           + showType(ts, key)
-          + "` cannot be the key of a map or an element of a set",
+          + "` cannot be the key of a map or an element of a set — a key must be a value type that `==` compares",
       )
     }
   })
@@ -539,7 +537,7 @@ function declared(
   at: i32,
   scope: Scope,
 ): i32 {
-  const name = decl.key.slice(decl.key.lastIndexOf("#") + 1, decl.key.length)
+  const name = declName(decl)
   if args.length != decl.params.length {
     return counted(name, decl.params.length, args, at, scope)
   }
@@ -554,11 +552,14 @@ function declared(
     nominal = n.tdNew == 1
   }
   if n is UnionDecl { nominal = n.udNew == 1 }
+  // One that nothing names has no instance.
   if endless(decl, scope) {
-    return if at >= 0 { UNKNOWN } else { problem(
+    return if at < 0 { UNKNOWN } else { problem(
       scope,
-      placeOf(decl),
-      "each instance of `" + name + "` needs a larger one, so they never end",
+      at,
+      "the generic type `"
+        + name
+        + "` uses itself at a larger type argument inside its own definition, so each instance needs a bigger one and they never end",
     ) }
   }
   const t = if nominal { newtypeOf(ts, decl.key, args) } else { aliasOf(ts, decl.key, args) }
@@ -586,13 +587,16 @@ function declared(
   return t
 }
 
+// The spelling node of field `f`'s type, or -1.
+export function fieldTree(f: i32): i32 {
+  const d = if f < 0 || f >= P.nodes.length { null } else { nodeAt(f) }
+  return if d is FieldDef { annTsOf(d.fdType) } else { -1 }
+}
+
 // The spelling node that stands for all of `decl`: its first member or field.
 function placeOf(decl: Decl): i32 {
   const n = nodeAt(decl.declAt)
-  if n is TypeDecl && n.tdFields.length > 0 {
-    const d = nodeAt(n.tdFields[0])
-    return if d is FieldDef { annTsOf(d.fdType) } else { -1 }
-  }
+  if n is TypeDecl && n.tdFields.length > 0 { return fieldTree(n.tdFields[0]) }
   const trees = variantsOf(decl.declAt)
   return if trees.length > 0 { trees[0] } else { -1 }
 }
@@ -606,13 +610,13 @@ function bodyType(ts: Types, decl: Decl, scope: Scope): i32 {
       const d = nodeAt(f)
       if d is FieldDef {
         const tree = annTsOf(d.fdType)
-        const ty = if flat { flatFieldType(ts, tree, scope, f, d.fdName) } else { placeType(ts, tree, scope) }
+        const ty = if flat { flatFieldType(ts, tree, scope) } else { placeType(ts, tree, scope) }
         if flat && d.fdName == "size" {
-          fieldProblem(
+          problem(
             scope,
-            f,
-            "a `flat` type cannot have a field named 'size' — that spelling is the record's total byte size (`"
-              + n.tdName
+            tree,
+            "a `flat` type cannot have a field named `size` — that spelling is the record's total byte size (`"
+              + declName(decl)
               + ".size`); rename the field",
           )
         }
@@ -623,24 +627,25 @@ function bodyType(ts: Types, decl: Decl, scope: Scope): i32 {
     if decl.params.length > 0 {
       problem(
         scope,
-        -1,
+        placeOf(decl),
         "a `flat` type cannot be generic — `"
-          + n.tdName
+          + declName(decl)
           + "` has type parameters, which have no byte width",
       )
     }
+    const t = flatOf(ts, decl.key, fields)
     scope.reading.checks.push(() => {
-      if fields.some((f) => isInside(ts, f.ty, decl.key, [])) {
+      if holdsItself(ts, t) {
         problem(
           scope,
-          -1,
+          placeOf(decl),
           "`flat type "
-            + n.tdName
-            + "` is recursive — a flat record is stored INLINE, so a cycle has no finite size",
+            + declName(decl)
+            + "` is recursive — a flat record is stored inside the one that has it, so a ring of them has no size",
         )
       }
     })
-    return flatOf(ts, decl.key, fields)
+    return t
   }
   const trees = variantsOf(decl.declAt)
   return union(ts, trees, trees[0], scope)
@@ -652,54 +657,43 @@ function variantsOf(at: i32): i32[] {
   return if n is UnionDecl { n.udVariants.mapIndexed((_v, i) => udTsRootAt(at, i)) } else { [] }
 }
 
-// The type at `tree` of field `name` of a flat record, declared at `node`.
-function flatFieldType(
-  ts: Types,
-  tree: i32,
-  scope: Scope,
-  node: i32,
-  name: string,
-): i32 {
+function flatFieldType(ts: Types, tree: i32, scope: Scope): i32 {
   const ty = storedType(ts, tree, scope)
   scope.reading.checks.push(() => {
     if !hasWidth(ts, ty) {
-      fieldProblem(
+      problem(
         scope,
-        node,
-        "field '"
-          + name
-          + "' cannot be in a `flat` type: "
-          + whyNoWidth(ts, ty)
-          + " — a flat field must be i32/i64/f32/f64, a sub-word storage width (u8/i8/u16/i16), a newtype over one of those, or another `flat` type",
+        tree,
+        "a field of a `flat` type needs a width in bytes, and `"
+          + showType(ts, ty)
+          + "` has none — it must be a number, a storage width (`u8`, `i8`, `u16`, `i16`), a `new` type over one of those, or another `flat` type",
       )
     }
   })
   return ty
 }
 
-function whyNoWidth(ts: Types, t: i32): string {
-  const h = headOf(ts, t)
-  const n = typeAt(ts, h)
-  return match n.form {
-    "prim" => if h == STR { "a string is a heap reference" } else if h == BOOL { "`boolean` has no declared byte width (use i32 — C's `bool` is 1 byte and VL's is 4, so this tier will not guess)" } else { "`" + showType(ts, t) + "` has no byte width" }
-    "list" => "an array is a heap reference"
-    "map" | "set" => "a map/set is a heap reference"
-    "func" => "a function value is a reference"
-    "union" => if n.kids.length == 2 && n.kids.includes(NULL) { "a nullable has no in-memory discriminant in this tier" } else { "a union is boxed on the heap" }
-    "record" => "`" + showType(ts, t) + "` is a record but is not declared `flat`"
-    _ => "its type has no byte width"
+// Whether flat record `t` is stored inside itself.
+function holdsItself(ts: Types, t: i32): boolean {
+  const seen: {[i32]: boolean} = Map()
+  const work = [t]
+  while true {
+    const at = work.pop()
+    if at == null { return false }
+    for k in typeAt(ts, at).kids {
+      const h = headOf(ts, k)
+      if h == t { return true }
+      if h == UNKNOWN || typeAt(ts, h).form != "record" || seen.has(h) {
+        continue
+      }
+      seen[h] = true
+      work.push(h)
+    }
   }
 }
 
-// Whether the flat record declared as `key` is a part of type `t`, itself or in a flat record in it.
-function isInside(ts: Types, t: i32, key: string, seen: string[]): boolean {
-  const n = typeAt(ts, headOf(ts, t))
-  if n.form != "record" || n.name == "" || seen.includes(n.name) {
-    return false
-  }
-  if n.name == key { return true }
-  const inner = seen.concat([n.name])
-  return n.kids.some((k) => isInside(ts, k, key, inner))
+function declName(decl: Decl): string {
+  return decl.key.slice(decl.key.lastIndexOf("#") + 1, decl.key.length)
 }
 
 // Whether a flat record can lay `t` out: a number, a nominal type over one, or a flat record.

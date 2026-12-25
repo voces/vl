@@ -16,12 +16,13 @@ type NameQ = "unbuilt" // a construct that the core does not compile yet: `name`
   | "spread call" // a spread among arguments that no rest parameter takes
   | "const" // a write to a `const`
   | "unassigned" // a read before any write
+  | "early write" // a write above the declaration
   | "not generic" // type arguments for a function without type parameters
   | "unbound" // a type parameter that nothing outside the function gives a type
   | "grows" // a function that calls itself at types built from its own
   | "label" // an argument's label that names no parameter
   | "label twice"
-  | "default open" // a default whose type names a type parameter of function `name`
+  | "label rest" // an argument with a label in a call that reaches a rest parameter
   | "falls" // a function whose end is reached without a value
   | "outside loop" // a `break` or `continue` with no loop around it, or none of its label
   | "operator name" // a function named for an operator that nothing would call: `name` says why
@@ -35,14 +36,13 @@ type NameQ = "unbuilt" // a construct that the core does not compile yet: `name`
 export type AskedPlace = { q: PlaceQ }
 
 type PlaceQ = "set index" // an index of a set
-  | "label order" // an argument without a label after one out of its place
   | "default type" // a default on a parameter whose type is not written
   | "default last" // a parameter that a call can't leave out after one it can
   | "default value" // a default that is no literal and no constant
   | "immutable" // a write to a byte of a string
   | "unknown" // a part of an element of a list that nothing ever gives a type
   | "return" // a `return` outside a function
-  | "range step" // a constant range that never runs, or a step of 0
+  | "range step" // a range with a step of 0
   | "novalue" // a call that gives nothing, where a value is wanted
   | "callsite" // `__callsite__` where no call stands for it
   | "always null" // a `!` on what is null on every run
@@ -65,6 +65,10 @@ export type AskedPart = { q: PartQ, on: i32, name: string }
 
 type PartQ = "float" // a constant spelled as a float where an integer is wanted
   | "range" // a constant past its type
+  | "small range" // a constant past the small integer that a list holds
+  | "narrow count" // a negative shift count
+  | "pattern" // a literal that spells more bits than its type has
+  | "literal" // a whole literal past every integer type
   | "inexact" // a whole constant that its float type does not hold
   | "zero" // a division by a constant zero: `name` is the operator, or the constant's text
   | "count" // a constant shift count past the width
@@ -93,18 +97,20 @@ export type AskedPair = { q: PairQ, left: i32, right: i32, op: string }
 type PairQ = "mixed" // two number types that do not meet
   | "operator" // types it does not take
   | "equality" // an equality of two number types
+  | "part equality" // an equality of lists, maps or records that hold two number types
   | "disjoint" // an equality of types with no value in common
 
 // A number of arguments, or of type arguments: `most` is -1 for any number.
 export type AskedCount = {
-  q: "arity" | "type arguments",
+  // "arity of" names what is called: `print`, or a method that every value of its type has.
+  q: "arity" | "arity of" | "type arguments",
   least: i32,
   most: i32,
   got: i32,
   name: string,
 }
 
-// What a type lacks that a bound asks for: a field or a method `name` of type `ty`, or being a `ty`
+// What a type lacks that a bound asks for: a field `name` of type `ty`, a method spelled `name`, or being a `ty`
 // itself. "type" is a method of the bound that names a type not known at the call.
 export type Lack = {
   part: "field" | "method" | "itself" | "type",
@@ -112,8 +118,8 @@ export type Lack = {
   ty: i32,
 }
 
-// A type argument that its bound does not admit.
-export type AskedBound = { q: "bound", on: i32, lacks: Lack }
+// A type argument that its bound, written `bound`, does not admit.
+export type AskedBound = { q: "bound", on: i32, bound: string, lacks: Lack }
 
 // Part `name` of a value of type parameter `param`, whose bound names only `grants`.
 export type AskedGrant = {
@@ -133,6 +139,35 @@ export type AskedBreak = {
   own: i32,
   by: i32,
   name: string,
+}
+
+// A constant range that never runs, of step `step`.
+export type AskedRange = { q: "never runs", step: i32 }
+
+// An argument with the label `name` of parameter `its`, in position `at`, which is `there`'s, with one
+// after it that has no label.
+export type AskedLabel = {
+  q: "label order",
+  name: string,
+  its: i32,
+  at: i32,
+  there: string,
+}
+
+// A method call of `name`, which declaration `by` gives to what is no method.
+export type AskedNoMethod = { q: "not a method", name: string, by: i32 }
+
+// A default on parameter `param` of function `name`, whose type names a type parameter.
+export type AskedDefault = { q: "generic default", name: string, param: string }
+
+// A function `name` that the module exports and nothing calls, where nothing says one type for its
+// parameter, or its type parameter, `param`. `fits` are types that the body takes, or none for any; or, in
+// "export apart", those that its uses want.
+export type AskedExport = {
+  q: "export" | "export apart" | "generic export",
+  name: string,
+  param: string,
+  fits: i32[],
 }
 
 // A use of the variable `name`, declared at node `decl`, before its value. The start runs the functions
@@ -180,6 +215,11 @@ export type Asked = AskedName
   | AskedPair
   | AskedCount
   | AskedBound
+  | AskedExport
+  | AskedDefault
+  | AskedLabel
+  | AskedRange
+  | AskedNoMethod
   | AskedGrant
   | AskedBreak
   | AskedEarly
@@ -218,3 +258,25 @@ export function questionOf(f: Fault): string {
 export function sameFault(a: Fault, b: Fault): boolean {
   return questionOf(a) == questionOf(b)
 }
+
+// Code that does nothing. The question's name is the finding's code (docs/spec/diagnostics.md D3.1): `on` is
+// the type of operand `of`, `name` the operator or the field, and `narrowed` whether a test or a write
+// took `null` out of that type. `nul` is the operand that it is compared with where that is null by its
+// type and not the literal, or -1.
+export type Finding = {
+  q: FindingQ,
+  on: i32,
+  of: i32,
+  name: string,
+  narrowed: boolean,
+  nul: i32,
+}
+
+export type FindingQ = "dead-coalesce-default" // the default of an operand that is never null
+  | "dead-coalesce-left" // an operand that is only null
+  | "dead-optional-chain" // a field of an operand that is only null
+  | "dead-null-test" // a test against null of an operand that is never null
+  | "dead-non-null-assertion" // a `!` after one
+
+// Whether one walk of a body found `what` at `node`.
+export type Said = { node: i32, what: Finding, holds: boolean }

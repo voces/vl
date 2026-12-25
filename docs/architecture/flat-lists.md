@@ -11,7 +11,8 @@
 record is 1 to 8 numbers of one type and no function of the module writes a field of such a record,
 compares one by identity, or takes or returns one across the module's boundary.
 `compiler/ir_flat.vl:flatDecide` answers it once, over the IR of every function and start body, and
-a missing body leaves every list boxed.
+a missing body leaves every list boxed. `flatDecideUnits` answers it for a module of units
+([`ir-unit`](ir-unit.md)), by the reps of the list and its record.
 
 **Class.** The cost of a list of small records does not include one object per record. A read makes
 a new record, a store copies the fields, and nothing in the program can tell a copy from the
@@ -47,7 +48,8 @@ compare through a union.
   field write, an identity compare, an exported signature that reaches the record, one value filling
   the list, a null element, a backing shared with a map or another element, a record with a
   supertype, a subtype or its own tag, a constant initializer that already wrote the backing, and
-  the two cost rules.
+  the two cost rules. In a module of units, a list whose array a map, a raw operation or a raw
+  reference names stays boxed as well.
 - **Cost.** A list some read takes a whole record from stays boxed, since a boxed list hands over one
   reference there: a record kept in a variable set more than once, stored, pushed, returned, given to
   a callback, or passed to a parameter its function does more with than read fields. Any other list
