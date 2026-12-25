@@ -40,7 +40,16 @@ walk counts each call and each write to a field (`bump`), and remembers the coun
 write of each field name and at the last call. Such a fact stands while no call and no write to a
 field of a name on its way came after it (`stands`), whatever object the write went to: two names
 may hold one object. A call counts where the function is decided (`calls.vl:callTo`), so what the
-language does itself, as `print` where no declaration takes the name, ends nothing. A name means
+language does itself, as `print` where no declaration takes the name, ends nothing.
+
+A call counts as the writes of its function. The walk of a function leaves the field names that
+it counted, those of its callees among them, on its instance (`Instance.ends`, by `endsOf`), with
+"()" where it called a value, a host function, or wrote a variable that functions share. A caller
+that knows something a call may end has the callee walked first and counts those names
+(`bumpCall`); it reads them as it reads the callee's result, so functions that call each other go
+round until the names stand (`solve.vl:saysOf`), and a caller built again from an earlier command
+asks for them (`reuse.vl:resultText`). A call of anything else counts as "()", which every such
+fact ends at. A name means
 the variable that a read of it means (`tops.vl:sharedNamed`). The read of the part takes the fact
 (`asKnown`). A write to a field starts a fact as a write to a variable does (`partHolds`):
 it counts first, so the fact is the one thing known of fields of that name.
@@ -59,8 +68,8 @@ record that is there is made again.
 
 - Shows a fact: `sawTest` at the read of a test, `shownBy` for the arms, `nowHolds` at a write to a
   variable, `partHolds` at a write to a field.
-- Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `bump` at a call and at a
-  field write, `forgetWritten` before a loop. `forget` takes back what a part that runs only
+- Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `bump` at a field write,
+  `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field or a shared
   variable, `heldNow` where arms meet. Each asks `stands` and the count of writes, and nothing
@@ -81,9 +90,10 @@ print, or their refusal.
 
 ## Gaps
 
-- A test of an element shows nothing, and no test after a loop's end or a `break` does. Every call
-  ends what is known of a field or a shared variable, also one that writes neither; what a
-  function writes is in `effects.vl`, and a call that asks it there ends only that.
+- A test of an element shows nothing, and no test after a loop's end or a `break` does.
+- A call in a loop ends what is known of every field and shared variable before the loop, whatever
+  its function writes. A call of a function that writes a shared variable ends everything, and so
+  does a call through a value.
 - `o.k += 1` and `o.k++` read the field at its own type, not at what a test showed.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.

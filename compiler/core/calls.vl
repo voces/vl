@@ -123,7 +123,7 @@ import {
   readOf,
   unbuilt,
 } from "./values"
-import { bump, isNull, present } from "./nulls"
+import { bump, bumpCall, callMayEnd, isNull, present } from "./nulls"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   // What a literal inside it may set is up to its own place.
@@ -408,9 +408,9 @@ export function callTo(
   from: Value | null,
   want: i32,
 ): Value {
+  w.callEnds = null
   const v = ran(w, a, n, first, firstAt, node, from, want)
-  // A function may write any field and any variable that functions share.
-  bump(w, "()")
+  bumpCall(w)
   return v
 }
 
@@ -685,9 +685,11 @@ function run(
     marks,
   )
   w.b.node = node
-  if i.open || i.params.some((p) => isOpen(w.opens, p)) {
-    settle(w.run.solve, i, w.i, w.run.walk)
-  }
+  // What the callee writes is read of one that is walked, as its result is.
+  let walked = i.open
+    || i.params.some((p) => isOpen(w.opens, p))
+    || callMayEnd(w)
+  if walked { settle(w.run.solve, i, w.i, w.run.walk) }
   const unbound = unboundIn(w, h, i, node)
   if unbound != "" {
     fault(w, node, { q: "unbound", name: unbound })
@@ -709,12 +711,14 @@ function run(
   if ty != i.result && !same(w.ts, ty, i.result) {
     i = askAt(i.params, ty)
     settle(w.run.solve, i, w.i, w.run.walk)
+    walked = true
     toldBy(w.opens, types, i.opens, "of " + intText(node))
     ty = namedAs(w.opens, i.result, ty)
   }
   noteRises(w)
   w.calls.push({ node, key: i.key, args: nodes })
   event(w, "call", i.key, node)
+  w.callEnds = if walked { i.ends } else { null }
   if told != null && callee >= 0 { told.calls[callee] = i.key }
   const r = call(
     w.b,
