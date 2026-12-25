@@ -26,20 +26,9 @@ import {
   narrowTree,
   valueTree,
 } from "./consts"
-import {
-  BOOL,
-  I32,
-  I64,
-  NEVER,
-  NULL,
-  STR,
- 
-  Types,
-  VOID,
-  typeAt,
-} from "./table"
+import { BOOL, I32, I64, NEVER, NULL, STR, Types, VOID, typeAt } from "./table"
 import { split } from "./joins"
-import { testedAs } from "./storage"
+import { putInto, testedAs } from "./storage"
 import { boolLit, heldAt, intLit, recordOf, slotType, strLit } from "./types"
 import {
   Value,
@@ -257,6 +246,11 @@ export function viewed(w: Walk, v: Value, node: i32): Value {
   const to = viewOf(ts, v.ty)
   if to == NEVER { return v }
   testedAs(ts, w.puts, v.ty, node)
+  for m in membersOf(ts, v.ty) {
+    if !readAt(ts, m).some((k) => same(ts, heldAt(ts, k), to)) {
+      putInto(ts, w.puts, m, to, node)
+    }
+  }
   const view = (x: Value) => if same(ts, ownOf(ts, x.ty), to) { x.op } else { step(w, to, BOX_VIEW, x.op, to) }
   if !isBox(ts, v.ty) { return plain(to, view(v)) }
   return plain(to, eachWay(w, v, to, view))
@@ -273,24 +267,44 @@ function viewOf(ts: Types, t: i32): i32 {
       || typeAt(ts, structure(ts, known[0])).form != "record" {
       return NEVER
     }
-    k = if k < 0 { known[0] } else { sharedBy(ts, k, known[0]) }
+    k = if k < 0 { known[0] } else if same(ts, k, known[0]) { k } else { sharedBy(ts, k, known[0]) }
     if k == NEVER { return NEVER }
   }
   return if k < 0 || ms.every((m) => hasAll(ts, ownOf(ts, m), k)) { NEVER } else { heldAt(ts, k) }
 }
 
-// The fields that records `a` and `b` both have, at one type, or `NEVER` where there are none.
+// The fields that records `a` and `b` both have, or `NEVER` where there are none. One whose types differ and are
+// stored alike is a value of either, and is only read.
 function sharedBy(ts: Types, a: i32, b: i32): i32 {
-  if same(ts, a, b) { return a }
   const n = typeAt(ts, structure(ts, a))
   const y = typeAt(ts, structure(ts, b))
   const both: { name: string, ty: i32, readonly_: boolean }[] = []
   for name, i in n.names {
     const j = y.names.indexOf(name)
-    if j < 0 || !same(ts, n.kids[i], y.kids[j]) { continue }
-    both.push({ name, ty: n.kids[i], readonly_: n.marks[i] || y.marks[j] })
+    if j < 0 { continue }
+    const p = n.kids[i]
+    const q = y.kids[j]
+    const one = same(ts, p, q)
+    if !one && !areAlike(ts, p, q) { continue }
+    both.push(
+      {
+        name,
+        ty: if one { p } else { unionOf(ts, [p, q]) },
+        readonly_: !one || n.marks[i] || y.marks[j],
+      },
+    )
   }
   return if both.length == 0 { NEVER } else { recordOf(ts, both) }
+}
+
+// Whether types `a` and `b` are of one layout, of a number, a text or a boolean: literals alone tell them apart.
+function areAlike(ts: Types, a: i32, b: i32): boolean {
+  const l = layoutsIn(ts, a)
+  const m = layoutsIn(ts, b)
+  return l.length == 1
+    && m.length == 1
+    && l[0] == m[0]
+    && typeAt(ts, l[0]).form == "prim"
 }
 
 // Whether records of type `own` say that they have each field of a `k`.

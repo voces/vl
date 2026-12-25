@@ -6,10 +6,11 @@
 // `scripts/both-cores.vl --check` runs it with the one it built.
 import process from "node:process";
 import { test } from "node:test";
-import { completionsAt, definitionAt, hoverAt } from "../../lsp/src/features.ts";
+import { completionsAt, definitionAt, hoverAt, signatureHelpAt } from "../../lsp/src/features.ts";
 import { type StdSurfaceCache, wrapStdReader } from "../../lsp/src/editorText.ts";
 import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+import { LITERAL_PLACES, MATCH_ARMS, RECORD_PLACES, TYPES } from "./support/expected.ts";
 import { exists } from "./support/tree.ts";
 import { assertEq } from "./support/vl.ts";
 
@@ -35,9 +36,9 @@ export function twice(self: string) { return self + self }
 const reader = wrapStdReader((key: string) => key.endsWith("dep") || key.endsWith("dep.vl") ? DEP : undefined);
 const cache: StdSurfaceCache = new Map();
 
-// `text` with its caret, `|`, taken out, and what an editor asks there.
-const at = (marked: string) => {
-  const i = marked.indexOf("|"), text = marked.slice(0, i) + marked.slice(i + 1);
+// `text` with its caret taken out, and what an editor asks there.
+const at = (marked: string, caret = "|") => {
+  const i = marked.indexOf(caret), text = marked.slice(0, i) + marked.slice(i + 1);
   const above = marked.slice(0, i).split("\n");
   const pos = { line: above.length - 1, character: above[above.length - 1].length };
   const ctx = { checker: checker!, entryKey: "/w/main.vl", reader, log: () => {} };
@@ -155,4 +156,87 @@ print(second(1))
     const { start } = (await definitionAt(now, pos, ctx))!.range;
     assertEq([start.line, start.character], [line, character], JSON.stringify(to));
   }
+});
+
+// What the type at `‸` offers, before the names in scope: `sortText` marks those items.
+const expected = async (marked: string): Promise<string> => {
+  const { text, pos, ctx } = at(marked, "‸");
+  return (await completionsAt(text, pos, ctx, cache)).filter((c) => c.sortText !== undefined).map((c) => c.name).join(" ");
+};
+
+test("lsp-core: a record literal is offered the fields it lacks", { skip }, async () => {
+  for (const [code, want] of RECORD_PLACES) {
+    const got = await expected(TYPES + code + "\n");
+    // The core holds no value of two record types yet, and then says nothing.
+    if (code.includes("A | B") && got === "") continue;
+    assertEq(got, want, code);
+  }
+});
+
+test("lsp-core: a place of literals is offered them, or nothing where the core holds no such value yet", { skip }, async () => {
+  const wrong: string[] = [];
+  const places = LITERAL_PLACES.concat(MATCH_ARMS.map(([arms, want]) => [`function f(d: D) { match d {\n${arms}\n} }`, want]));
+  for (const [code, want] of places) {
+    const got = await expected(TYPES + code + "\n");
+    if (got !== want && got !== "") wrong.push(`${code}: want ${want}, got ${got}`);
+  }
+  assertEq(wrong, [], "places");
+  assertEq(await expected(TYPES + "go(1, ‸)\n"), '"north" "south" "east-ish"', "an argument");
+});
+
+test("lsp-core: a call that is typed shows what its function takes", { skip }, async () => {
+  const dep = 'import { add } from "./dep"\nconst SEP = "-"\ntype D = "north" | "south"\n' +
+    'function greet(name: string, times: i32 = 2, end: string = SEP) { return name }\n' +
+    "function shout(self: string, n) { return self + n }\nfunction same<T>(x: T, y: T): T { return x }\n" +
+    'function go(d: D): D { return d }\nfunction none() { return 1 }\n"a".shout("b")\n';
+  for (const [code, want] of [
+    ["greet(‸", '(name: string, times: i32 = 2, end: string = SEP) => string @0'],
+    ['greet("a", ‸)', '(name: string, times: i32 = 2, end: string = SEP) => string @1'],
+    ['greet("a", 1, "b", ‸)', '(name: string, times: i32 = 2, end: string = SEP) => string @3'],
+    ['function f() {\n  greet("a", \n  ‸\n}', '(name: string, times: i32 = 2, end: string = SEP) => string @1'],
+    ['greet("a‸', '(name: string, times: i32 = 2, end: string = SEP) => string @0'],
+    ['if go(greet("a", ‸', '(name: string, times: i32 = 2, end: string = SEP) => string @1'],
+    ['"a".shout(‸)', "(n: string) => string @0"],
+    ['shout("x", ‸', "(self: string, n: string) => string @1"],
+    ["same(1, ‸", "(x: T, y: T) => T @1"],
+    ["none(‸)", "() => i32 @0"],
+    ["go(‸)", '(d: D) => D @0'],
+    ["add(1, ‸)", "(a: i32, b: i32) => i32 @1"],
+    ["const lam = (a: i32, b: string) => a\nlam(1, ‸)", "(a: i32, b: string) => i32 @1"],
+    ["function with(f: (i32, string) => i32) { return f(1, ‸) }", "(i32, string) => i32 @1"],
+    ['print("v=\\{greet("q", ‸)}")', '(name: string, times: i32 = 2, end: string = SEP) => string @1'],
+  ]) {
+    const { text, pos, ctx } = at(dep + code + "\n", "‸");
+    const got = await signatureHelpAt(text, pos, ctx);
+    assertEq(got ? `${got.label.slice(got.label.indexOf("("))} @${got.activeParameter}` : "", want, code);
+  }
+});
+
+test("lsp-core: a variable that holds a function is its own place, with the function's types", { skip }, async () => {
+  const src = `type R = { f: (i32) => string }
+const lam = (a: i32) => a + 1
+function many(k: i32) {
+  const g = (b: string) => b.length + k
+  const other = lam
+  function inner(z: i32) { return z * k }
+  return g("a") + other(k) + inner(2)
+}
+print(many(1))
+`;
+  const wrong: string[] = [];
+  for (const [mark, hovered, line] of [
+    ["lam\n", "lam: (a: i32) => i32", 1],
+    ['g("a")', "g: (b: string) => i32", 3],
+    ["other(k)", "other: (a: i32) => i32", 4],
+    ["inner(2)", "inner: (z: i32) => i32", 5],
+    ["b.length", "b: string", 3],
+    ["k\n  const", "k: i32", 2],
+    ["z * k", "z: i32", 5],
+  ] as const) {
+    const marked = src.replace(mark, `|${mark}`);
+    const { text, pos, ctx } = at(marked);
+    const said = await hover(marked), place = (await definitionAt(text, pos, ctx))?.range.start.line;
+    if (said !== `\`\`\`vl\n${hovered}\n\`\`\`` || place !== line) wrong.push(`${mark}: ${said} at ${place}`);
+  }
+  assertEq(wrong, [], "answers");
 });

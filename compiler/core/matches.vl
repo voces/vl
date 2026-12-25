@@ -2,6 +2,7 @@
 
 import { Block, Ident, IsExpr, MatchExpr, NumLit, StrLit, nodeAt } from "../ast"
 import { concat } from "std:array"
+import { nodeLastTok } from "../fmt_util"
 import { Opnd, ovOf } from "../ir"
 import { assign, imm, joinVar, let_ } from "./code"
 import { split } from "./joins"
@@ -41,6 +42,7 @@ import {
   bringIn,
   choice,
   fault,
+  heard,
   isGone,
   lasting,
   mayBeNull,
@@ -89,8 +91,17 @@ export function matchValue(
   how: ValueArms,
 ): Value {
   let v = noValue()
-  over(w, n, (s) => { v = armsFrom(w, n, 0, s, node, want, how) })
+  over(w, n, node, (s) => { v = armsFrom(w, n, 0, s, node, want, how) })
   return v
+}
+
+// Tells who hears the walk that what stands `past` tokens after `value`, in test `node` of it, is asked for a type
+// of a value of type `ty`.
+function hearTest(w: Walk, node: i32, value: i32, ty: i32, past: i32) {
+  const h = heard(w)
+  if h != null && !isGone(ty) {
+    h.dues[nodeLastTok(value) + past] = { node, ty }
+  }
 }
 
 // `match` as a statement.
@@ -100,13 +111,14 @@ export function matchStatement(
   node: i32,
   arms: StatementArms,
 ) {
-  over(w, n, (s) => { runFrom(w, n, 0, s, node, arms) })
+  over(w, n, node, (s) => { runFrom(w, n, 0, s, node, arms) })
 }
 
 // Whether the value of `n` passes its test.
 export function isTest(w: Walk, n: IsExpr, node: i32): Value {
   const v = w.run.expr(w, n.isObj, -1)
   sawTest(w, bare(n.isObj), v.ty)
+  hearTest(w, node, n.isObj, v.ty, 2)
   const x = typeAt(w, node)
   if v.ty == UNKNOWN && x != NEVER {
     return plain(BOOL, ovOf(joinVar(w.b, BOOL)))
@@ -126,7 +138,7 @@ export function isTest(w: Walk, n: IsExpr, node: i32): Value {
 
 // Runs `build` with what `n` tests in a variable. An arm that names it, and what the arm takes of its fields,
 // read that variable.
-function over(w: Walk, n: MatchExpr, build: (s: Subject) => void) {
+function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
   const at = nodeAt(n.matchScrut)
   const own = if at is Ident { variableAt(w, at.identName) } else { null }
   if own != null
@@ -137,6 +149,7 @@ function over(w: Walk, n: MatchExpr, build: (s: Subject) => void) {
     const d = writtenOf(w, own)
     // What a test before showed counts as well.
     const said = if known < 0 || d < 0 { d } else { unionOf(w.ts, [d, known]) }
+    hearTest(w, node, n.matchScrut, if known < 0 { own.ty } else { known }, 1)
     build(
       { b: own, left: if known < 0 { own.ty } else { known }, declared: said },
     )
@@ -144,6 +157,7 @@ function over(w: Walk, n: MatchExpr, build: (s: Subject) => void) {
   }
   const v = w.run.expr(w, n.matchScrut, -1)
   if isGone(v.ty) { return }
+  hearTest(w, node, n.matchScrut, v.ty, 1)
   scoped(w, () => {
     const slot = joinVar(w.b, v.ty)
     assign(w.b, slot, operand(w, v, n.matchScrut))

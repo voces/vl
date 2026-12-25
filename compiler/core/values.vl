@@ -6,6 +6,8 @@ import {
   BoolLit,
   FuncDecl,
   Ident,
+  NumLit,
+  ObjLit,
   P,
   Param,
   Paren,
@@ -65,6 +67,7 @@ import {
 } from "./table"
 import { deliver } from "./deliver"
 import { Listener, nameTokOf } from "./hear"
+import { nodeLastTok } from "../fmt_util"
 import { Made, madeAt } from "./made"
 import {
   functionsIn,
@@ -81,6 +84,7 @@ import {
 import { Opens, given, isOpen, meetOpens } from "./opens"
 import {
   isBox,
+  isNumbered,
   isSeveral,
   layoutsIn,
   literalBase,
@@ -152,6 +156,8 @@ export type Value = {
   maybe: Maybe | null,
   // The choice at whose place it is held already, as a node, or -1.
   joint: i32,
+  // Whether it is chosen from constants, and holds the bits of a radix one that spells another number.
+  bits: boolean,
 }
 
 // Whether a read found something, and what writes the code that gives it where it did.
@@ -392,6 +398,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     open: b.open,
     maybe: null,
     joint: -1,
+    bits: false,
   }
 }
 
@@ -416,6 +423,16 @@ export function hearName(w: Walk, b: Binding) {
   const at = nameTokOf(b.node, b.name)
   h.names[at] = ownType(b.tree, b.ty)
   if b.tree != null { h.trees[at] = b.tree }
+}
+
+// Tells who hears `w` that a value of type `ty` is expected of `node`, which is a name or a literal.
+export function hearDue(w: Walk, node: i32, ty: i32) {
+  const h = heard(w)
+  if h == null || ty < 0 || isGone(ty) { return }
+  const n = nodeAt(node)
+  if n is ObjLit || n is StrLit || n is NumLit || n is Ident {
+    h.dues[nodeLastTok(node)] = { node, ty }
+  }
 }
 
 // Tells who asked for the variables that name `node` can read, if `w` has come to that name.
@@ -488,6 +505,7 @@ export function plain(ty: i32, op: Opnd): Value {
     open: -1,
     maybe: null,
     joint: -1,
+    bits: false,
   }
 }
 
@@ -506,6 +524,7 @@ export function constant(t: Tree): Value {
     open: -1,
     maybe: null,
     joint: -1,
+    bits: false,
   }
 }
 
@@ -663,6 +682,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     open: v.open,
     maybe: v.maybe,
     joint: v.joint,
+    bits: v.bits,
   }
 }
 
@@ -877,8 +897,14 @@ export function delivered(
   if !slot { meets(w, v.ty, to, "place", node) }
   // A number that goes where null may be too takes the width of the number there.
   const inner = if mayBeNull(w.ts, to) { split(w.ts, to, NULL).no } else { to }
-  if v.tree != null && inner != to && isNum(inner) {
-    return heldAs(w, numberAt(w, v, inner, node), inner, to)
+  if v.tree != null && inner != to {
+    const at = rootOf(w.ts, inner)
+    const named = at != shapeOf(w.ts, inner)
+      && node >= 0
+      && nodeAt(bare(node)) is Ident
+    if isNum(at) && !named {
+      return heldAs(w, numberAt(w, v, at, node), inner, to)
+    }
   }
   const from = widened(w, v, if isNum(inner) { inner } else { to })
   const d = deliver(w.ts, from, to, false)
@@ -919,9 +945,17 @@ export function delivered(
   }
   if !slot && !isAt(w.ts, d.at, to) {
     const n = typeAt(w.ts, to)
-    if n.form == "held" {
+    if n.form == "held" && !otherOrNull(w, v.ty, to) {
       putInto(w.ts, w.puts, v.ty, n.kids[0], node)
       return heldAs(w, v.op, v.ty, to)
+    }
+    if n.form == "held" {
+      fault(
+        w,
+        node,
+        { q: "unbuilt", name: "a value that may be null at another type" },
+      )
+      return v.op
     }
     if !isHeld(w.ts, to) || mayBeNull(w.ts, v.ty) {
       fault(w, node, { q: "unbuilt", name: MORE_FIELDS })
@@ -937,8 +971,9 @@ export function delivered(
       && !same(w.ts, own, some_) {
       return widerOrNull(w, v, own, some_, to, node)
     }
+    const there = typeAt(w.ts, shapeOf(w.ts, some_))
     if !same(w.ts, own, some_)
-      && isContainer(typeAt(w.ts, shapeOf(w.ts, some_))) {
+      && (isContainer(there) || otherOrNull(w, v.ty, to)) {
       fault(
         w,
         node,
@@ -997,6 +1032,38 @@ function functionsGo(w: Walk, from: i32, to: i32, node: i32): boolean {
     w.run.stood(w, m, at, node, false)
   }
   return true
+}
+
+// Whether the step from a `from` to a `to`, one of which may be null, would read a record as one
+// that its leading fields do not make: only a record that is there is made again at another type.
+function otherOrNull(w: Walk, from: i32, to: i32): boolean {
+  const ts = w.ts
+  if from == NULL || !mayBeNull(ts, from) && !mayBeNull(ts, to) { return false }
+  const a = fieldsOf(
+    ts,
+    if mayBeNull(ts, from) { split(ts, from, NULL).no } else { from },
+  )
+  const b = fieldsOf(
+    ts,
+    if mayBeNull(ts, to) { split(ts, to, NULL).no } else { to },
+  )
+  if a == null || b == null || b.length > a.length {
+    return a != null && b != null
+  }
+  for k in 0 until b.length {
+    if a[k] != b[k] { return true }
+  }
+  return false
+}
+
+// The field names of record `t`, or of the record that a place of type `t` holds, in stored order.
+function fieldsOf(ts: Types, t: i32): string[] | null {
+  const n = typeAt(ts, t)
+  const r = typeAt(
+    ts,
+    structure(ts, if n.form == "held" { n.kids[0] } else { t }),
+  )
+  return if r.form == "record" { r.names } else { null }
 }
 
 // `v`, a number of type `own` or null, as the wider number `wide` or null at type `to`.
@@ -1058,7 +1125,23 @@ export function heldAs(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   const ts = w.ts
   if from == NEVER { return o }
   if isBox(ts, from) || isBox(ts, to) { return w.run.restored(w, o, from, to) }
+  if isNumbered(ts, from) != isNumbered(ts, to) {
+    unbuilt(
+      w,
+      w.b.node,
+      "a value in a union that only function types tell apart",
+    )
+    return nothing(w, to).op
+  }
   if same(ts, from, to) || !mayBeNull(ts, to) && !mayBeNull(ts, from) {
+    return o
+  }
+  if otherOrNull(w, from, to) {
+    fault(
+      w,
+      w.b.node,
+      { q: "unbuilt", name: "a value that may be null at another type" },
+    )
     return o
   }
   // A variable, since the values of a call or a literal are not made in the order they are read.
