@@ -310,14 +310,17 @@ function rootOf(x: Opens, o: OpenType): OpenType {
 // A value of type `have` goes to a place of type `want`, or meets one there: each says what the
 // open parts of the other are.
 export function meetOpens(x: Opens, have: i32, want: i32, by: OpenBy) {
-  if isOpen(x, have) { tell(x, have, want, by) }
-  if isOpen(x, want) { tell(x, want, have, by) }
+  if isOpen(x, have) { tell(x, have, want, by, false) }
+  if isOpen(x, want) { tell(x, want, have, by, false) }
 }
 
-function tell(x: Opens, open: i32, by_: i32, by: OpenBy) {
+// `inside_`: whether they are the parts of a value that goes to a place, and not a value that is put in one.
+function tell(x: Opens, open: i32, by_: i32, by: OpenBy, inside_: boolean) {
   if !isOpen(x, open) { return }
   if x.all.has(open) {
-    rise(x, open, by_, by)
+    // What a list that is written somewhere holds is no write of its elements: the place sees the functions there.
+    const put = if inside_ && by == "write" && kindOf(x.ts, by_).form == "func" { "slot" } else { by }
+    rise(x, open, by_, put)
     return
   }
   const n = kindOf(x.ts, open)
@@ -330,11 +333,17 @@ function tell(x: Opens, open: i32, by_: i32, by: OpenBy) {
       for name, k in n.names {
         const at = y.names.indexOf(name)
         if at < 0 { continue }
-        tell(x, n.kids[k], y.kids[at], if y.marks[at] { "view" } else { by })
+        tell(
+          x,
+          n.kids[k],
+          y.kids[at],
+          if y.marks[at] { "view" } else { by },
+          true,
+        )
       }
     } else if n.form == "list" || n.form == "map" || n.form == "set" {
       for kid, k in n.kids {
-        tell(x, kid, y.kids[k], if y.marks[0] { "view" } else { by })
+        tell(x, kid, y.kids[k], if y.marks[0] { "view" } else { by }, true)
       }
     }
   }
@@ -387,11 +396,13 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
     return
   }
   const has = if o.ty < 0 { NEVER } else { given(x, o.ty) }
+  // A write adds one of a written type too.
   const functions = functionsIn(x.ts, to).length > 0
+    || by == "write" && kindOf(x.ts, to).form == "func"
   if o.by == "functions" || functions && functionsIn(x.ts, has).length > 0 {
     // A place of a written type sees the functions there and adds none.
     const all = if has == NEVER { to } else { together(x, has, to) }
-    if !functions || all == has { return }
+    if !functions || all == has || functionsIn(x.ts, all).length == 0 { return }
     o.ty = all
     noteRise(x, o)
     return
