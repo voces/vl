@@ -1,0 +1,143 @@
+// What the new core refuses in a program's text whatever its types are, and in what its host is given.
+
+import { expect, it } from "std:test"
+import { said } from "../support/core_program"
+
+it("refuses a number that no type holds, once, where it is written", () => {
+  expect(said("const a = 1e400\nprint(a)")).toEqual(
+    "float literal overflows f64",
+  )
+  expect(said("const c = 0x1_0000_0000_0000_0000\nprint(c)").includes("\n")).toEqual(
+    false,
+  )
+  expect(said("print(0xFFFF_FFFF_FFFF_FFFF)")).toEqual("")
+})
+
+it("refuses an extern that no host can provide", () => {
+  expect(
+    said("extern let name: string").includes("cannot cross a host boundary"),
+  ).toEqual(
+    true,
+  )
+  expect(
+    said("extern function f(s: string): i32").includes(
+      "extern `f` takes `string`",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(
+    said("extern function f(): i64\nextern let f: i64").includes(
+      "both as a function and as a global",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(
+    said("extern function f(): i64\nextern function f(): i32").includes(
+      "elsewhere",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(said("extern function f(): i64\nfunction f(): i64 { return 0 }")).toEqual(
+    "2 'f' is declared `extern` — every call to it lowers to a host import, so this definition would never run",
+  )
+  expect(
+    said("extern const w: i32\nw = 4").includes("cannot reassign `const` w"),
+  ).toEqual(
+    true,
+  )
+})
+
+it(
+  "refuses an export that nothing calls where its body leaves a parameter open",
+  () => {
+    const open = (src: string) => said(src).includes("has no type and nothing in the program calls")
+    expect(open("export function f(x) { return x * 2 }")).toEqual(true)
+    expect(open("export function f(x) { return x }")).toEqual(true)
+    expect(open("export function f(x) { return x }\nprint(f(1))")).toEqual(
+      false,
+    )
+    expect(open("export function f(x) { const m: i64 = x\n return m }")).toEqual(
+      false,
+    )
+    expect(open("export function f(x) { const m: f64 = x\n return x * 2 }")).toEqual(
+      false,
+    )
+    expect(
+      open("export function f(x, s) { const n: i32 = x\n const t: string = s }"),
+    ).toEqual(
+      false,
+    )
+    expect(open("function f(x) { return x * 2 }")).toEqual(false)
+    expect(open("export function f(x) { return x.length }")).toEqual(true)
+    expect(open("export function f(x) { return x.a }")).toEqual(true)
+    expect(open("export function f(x) { x.push(1) }")).toEqual(true)
+    expect(open("export function f(x) { const m: i32[] = x\n m.push(1) }")).toEqual(
+      false,
+    )
+    expect(
+      open(
+        "type R = { a: i32 }\nfunction h(r: R) { return r.a }\nexport function f(x) { return h(x) }",
+      ),
+    ).toEqual(
+      false,
+    )
+    expect(
+      said(
+        "function i(a: i32) { return a }\nfunction s(a: string) { return a }\nexport function f(x) { i(x)\n s(x) }",
+      ).includes(
+        "Its uses disagree: they want string and i32",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(said("export function id<T>(x: T): T { return x }")).toEqual(
+      "1 exported function `id` is generic over `T` and nothing in the program calls it; the host calls it, so its signature must be explicit. Give its parameters concrete types, or export a concrete wrapper",
+    )
+    expect(said("export function id<T>(x: T): T { return x }\nprint(id(1))")).toEqual(
+      "",
+    )
+  },
+)
+
+it("judges a constant's zero divisor where it is read", () => {
+  const at64 = "function at64(x: i64) { print(x) }\nconst q = 5 % (0xFFFFFFFF + 1)\n"
+  expect(said(at64 + "at64(q)")).toEqual("")
+  expect(said(at64 + "print(q)").includes("integer division by zero")).toEqual(
+    true,
+  )
+  expect(said("const q = 5 / 0").includes("integer division by zero")).toEqual(
+    true,
+  )
+})
+
+it("takes a negative default, and refuses one that does not fit", () => {
+  expect(said("function f(a: i32 = -1) { return a }\nprint(f())")).toEqual("")
+  expect(said("function f(a: i32 = 1.5) { return a }\nprint(f())") == "").toEqual(
+    false,
+  )
+})
+
+it("gives an assignment the value of its right side, at its own type", () => {
+  const src = "function seven() { return 7 }\nfunction narrow(n: i32) { print(n) }\nlet w = 0.0\nconst xs = [0.5]\nconst r = { v: 0.5 }\nconst m = Map<string, f64>()\n"
+  expect(
+    said(
+      src
+        + "narrow(w = seven())\nnarrow(xs[0] = seven())\nnarrow(r.v = seven())\nnarrow(m[\"a\"] = seven())",
+    ),
+  ).toEqual(
+    "",
+  )
+})
+
+it("refuses a label in a call of a function with a rest parameter", () => {
+  const f = "function f(a: i32, ...r: i32[]): i32 { return a + r.length }\n"
+  for call in ["f(a: 1, 2, 3)", "f(1, q: 3)", "f(a: 1)", "f(1, 2, r: 3)"] {
+    expect(said(f + "print(" + call + ")").includes("is positional")).toEqual(
+      true,
+    )
+  }
+  expect(said(f + "print(f(1, 2, 3) + f(1))")).toEqual("")
+})

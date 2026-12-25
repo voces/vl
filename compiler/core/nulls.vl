@@ -22,6 +22,7 @@ import { fieldOf, join, split, splitByField } from "./joins"
 import { testedAt, writtenType } from "./tests"
 import { BOOL, NEVER, NULL, Types, UNKNOWN, VOID } from "./table"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
+import { FindingQ } from "./asked"
 import {
   Binding,
   Fact,
@@ -31,6 +32,7 @@ import {
   isNum,
   bindingOf,
   fault,
+  finds,
   goneBy,
   heldAs,
   isGone,
@@ -98,7 +100,7 @@ export function orNull(
   const v = take()
   if v.ty == UNKNOWN {
     w.b.at = outer
-    return goneBy([v.ty])
+    return goneBy([UNKNOWN])
   }
   if v.ty == NEVER || v.ty == VOID {
     w.b.at = outer
@@ -119,12 +121,40 @@ export function orNull(
 // What variable `b` is known to be here, or -1 where its type says all.
 export function knownOf(w: Walk, b: Binding): i32 {
   // Any call may write a variable that functions share.
-  if b.cell != "" && !b.fixed { return -1 }
+  const f = if b.cell != "" && !b.fixed { null } else { factOf(w, b) }
+  return if f == null { -1 } else { f.ty }
+}
+
+function factOf(w: Walk, b: Binding): Fact | null {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
-    if f.slot == b.slot { return if f.writes == b.writes { f.ty } else { -1 } }
+    if f.slot == b.slot { return if f.writes == b.writes { f } else { null } }
   }
-  return -1
+  return null
+}
+
+// Notes whether finding `q` about operand `of`, of type `ty`, holds at `node`. `name` is the operator.
+export function findsNull(
+  w: Walk,
+  node: i32,
+  holds: boolean,
+  q: FindingQ,
+  ty: i32,
+  of: i32,
+  name: string,
+  nul: i32 = -1,
+) {
+  const n = nodeAt(bare(of))
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  const f = if b == null { null } else { factOf(w, b) }
+  // A test of what a write just put there is a check that readers keep.
+  const kept = q == "dead-null-test" && f != null && f.wrote
+  finds(
+    w,
+    node,
+    holds && !kept,
+    { q, on: ty, of, name, narrowed: f != null, nul },
+  )
 }
 
 // What is known here of each variable, the newest fact of each.
@@ -154,7 +184,15 @@ export function knowBoth(w: Walk, a: Fact[], b: Fact[]) {
     for g in b {
       if g.slot != f.slot { continue }
       const ty = if f.ty == g.ty { f.ty } else { unionOf(w.ts, [f.ty, g.ty]) }
-      knowNow(w, { slot: f.slot, ty, writes: writesOf(w, f.slot) })
+      knowNow(
+        w,
+        {
+          slot: f.slot,
+          ty,
+          writes: writesOf(w, f.slot),
+          wrote: f.wrote || g.wrote,
+        },
+      )
     }
   }
 }
@@ -162,7 +200,10 @@ export function knowBoth(w: Walk, a: Fact[], b: Fact[]) {
 // Has `facts`, each true of its variable as it is now, hold from here.
 export function knowAll(w: Walk, facts: Fact[]) {
   for f in facts {
-    knowNow(w, { slot: f.slot, ty: f.ty, writes: writesOf(w, f.slot) })
+    knowNow(
+      w,
+      { slot: f.slot, ty: f.ty, writes: writesOf(w, f.slot), wrote: f.wrote },
+    )
   }
 }
 
@@ -197,7 +238,7 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
   if isGone(ty) || b.cell != "" || !mayBeNull(w.ts, b.ty) && !isBox(w.ts, b.ty) { return }
   const held = heldBy(w.ts, b.ty, ty)
   if held == NEVER || same(w.ts, held, b.ty) { return }
-  w.known.push({ slot: b.slot, ty: held, writes: b.writes })
+  w.known.push({ slot: b.slot, ty: held, writes: b.writes, wrote: true })
 }
 
 // The members of `t` that one of its places holds once a value of type `ty` went there. Literals say no
@@ -276,7 +317,12 @@ export function showSplit(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[])
   // A list that nothing was written to passes every test of one, and what the other arm does may yet write to it.
   if s.no == NEVER && !yes && isOpen(w.opens, t) { return }
   out.push(
-    { slot: b.slot, ty: if yes { s.yes } else { s.no }, writes: b.writes },
+    {
+      slot: b.slot,
+      ty: if yes { s.yes } else { s.no },
+      writes: b.writes,
+      wrote: false,
+    },
   )
 }
 

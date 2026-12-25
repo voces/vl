@@ -102,6 +102,7 @@ import {
   unitTypeName,
   unitTypeNamed,
   unitTypeNames,
+  unitTypeSet,
 } from "./ir_unit"
 import {
   RAtom,
@@ -127,6 +128,18 @@ import {
 } from "./wasm_refs"
 import { WasmCursor, wcNew, wcU32 } from "./wasm_read"
 import { i32ListHas, strListHas } from "./listutil"
+import { fbSubOf, wTarget } from "./emit_bytes"
+import { tsArrayBody } from "./gen_types"
+import { flatDecideUnits } from "./ir_flat"
+import {
+  FLAT_HELP_BASE,
+  FlatOp,
+  flatFn,
+  flatHelpAt,
+  flatRowAt,
+  flatRowOf,
+  flatRows,
+} from "./ir_flat_rows"
 import { recHeld } from "./ir_rec_facts"
 import { recValuePlan } from "./ir_rec_value"
 import {
@@ -142,10 +155,10 @@ import {
 // one has that index, so it can be asked for again. Asking may mint a helper, a global or a runtime
 // type; one no code names is left out of the module.
 
-// A name's first letter says what it is. A function: `f` an own one, `i` the module's `toStringI64Into`,
-// `h` a shared helper; one that `g` grows a list, `c` copies its block, `q` compares two values, `k` serves
-// a map's keys, `w` stores into a map, `p` compacts it, `m` does its other operations. A type: `t` an own
-// one, `r` a runtime's. A global (`globalName`): `o` an own one, else one that code asked for.
+// A name's first letter says what it is. A type: `t` an own one, `r` a runtime's. A global (`globalName`):
+// `o` an own one, else one that code asked for. A function: `f` an own one, `i` the module's
+// `toStringI64Into`, `h` a shared helper; one that `g` grows a list, `c` copies its block, `q` compares two
+// values, `k` serves a map's keys, `w` stores into a map, `p` compacts it, `m` does the rest, `l` serves a flat list.
 
 const RUNTIME: RuntimeType[] = [
   "string",
@@ -298,6 +311,12 @@ function helperName(ix: i32): string {
   const row = gTailFnRows[at]
   if row < TAIL_HELP { return parts("w", [shapeName(mapRowShape(row))]) }
   const kind = row - TAIL_HELP
+  if kind >= FLAT_HELP_BASE {
+    const h = flatHelpAt(kind - FLAT_HELP_BASE)
+    const of = typeName(flatRowAt(h.fhRow).frBack)
+    // A read's `fhArg` is -1.
+    return parts("l", [h.fhOp, i32ToStr(h.fhArg + 1), of])
+  }
   if kind >= HELP_MAP_OP
     && kind < HELP_MAP_OP + (MAP_OP_VALS + 1) * MAP_OP_ROWS {
     const op = (kind - HELP_MAP_OP) / MAP_OP_ROWS
@@ -311,6 +330,8 @@ function helperName(ix: i32): string {
   }
   return ""
 }
+
+const FLAT_OPS: FlatOp[] = ["get", "set", "default", "copy", "fixed"]
 
 // Whether map key helper `op` is over a kind of number, or over a rep; else it is over a noted key.
 function keyOpOnKind(op: i32): boolean {
@@ -346,6 +367,17 @@ function helperAsk(name: string, reps: {[string]: i32}): i32 {
     const back = typeAsk(partAt(name, l.ptEnd).ptText)
     if wrap < 0 || back < 0 { return -1 }
     return if kind == 'g' { helpListGrowFn(wrap, back) } else { helpListCopyFn(wrap, back) }
+  }
+  if kind == 'l' {
+    const op = partAt(name, 1)
+    const arg = partAt(name, op.ptEnd)
+    const row = flatRowOf(typeAsk(partAt(name, arg.ptEnd).ptText))
+    for o in FLAT_OPS {
+      if row >= 0 && o == op.ptText {
+        return flatFn(o, row, partNumber(arg.ptText) - 1)
+      }
+    }
+    return -1
   }
   if kind == 'q' {
     const mode = partAt(name, 1)
@@ -1159,6 +1191,15 @@ export function unitLinkRest(l: UnitLink): UnitRest {
       linkMiss(l, "one storage for a type: it changed after a key was made")
     }
   }
+  // The keys above name every list's boxed backing. A flat one is an array of its records' numbers.
+  for r in flatRows() {
+    const entry: u8[] = []
+    const prev = wTarget(entry)
+    fbSubOf(-1)
+    tsArrayBody(r.frNum)
+    wTarget(prev)
+    unitTypeSet(r.frBack, entry)
+  }
   let reps: {[string]: i32} = Map()
   while l.ukWhy == "" && out.urHelpers.length < l.ukHelps.akOrder.length {
     const name = l.ukHelps.akOrder[out.urHelpers.length]
@@ -1218,8 +1259,9 @@ export type PlanUnit = { puFn: IrFn, puNeeds: UnitNeeds }
 let plannedIn = -1
 
 // Decides which records the functions of an `-O` module pass and return as their fields, and rewrites
-// them (`recValuePlan`); answers why it can't, or "". It takes every function of the module but the
-// imports, once, before `unitMake`, when each heap type has its entry.
+// them (`recValuePlan`), then which lists hold their records' fields side by side (`flatDecideUnits`);
+// answers why it can't, or "". It takes every function of the module but the imports, once, before
+// `unitMake`, when each heap type has its entry.
 export function unitsPlan(store: UnitStore, all: PlanUnit[]): string {
   const m = unitModule()
   if !m.umOptimized { return "only an `-O` module has a plan" }
@@ -1251,6 +1293,7 @@ export function unitsPlan(store: UnitStore, all: PlanUnit[]): string {
   recFactsSet(unitFacts(store, of))
   recWritesNote(of, [])
   recValuePlan(of, [], true, repNever())
+  flatDecideUnits(of)
   store.usPlanned = of
   return ""
 }
