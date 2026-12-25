@@ -49,7 +49,7 @@ import { Listener, nameTokOf } from "./hear"
 import { Made, madeAt } from "./made"
 import { kindOf, knownAs, ownOf } from "./fits"
 import { Opens, given, isOpen, meetOpens } from "./opens"
-import { membersOf, same, shapeMembers, shapeOf } from "./shapes"
+import { literalBase, membersOf, same, shapeMembers, shapeOf } from "./shapes"
 import { Puts, newPuts, putInto } from "./storage"
 import { heldAt, isView, listOf, slotType, varies } from "./types"
 
@@ -228,6 +228,9 @@ export type Run = {
   hears: Listener | null,
   // The type of a value that is one of two, where its place asks for none.
   meet: (w: Walk, a: Value, b: Value) => i32,
+  // An operand of one type as a place of another holds it, and a literal in a place of a type, or null.
+  restored: (w: Walk, o: Opnd, from: i32, to: i32) => Opnd,
+  literalInto: (w: Walk, v: Value, to: i32, node: i32) => Opnd | null,
   // The build whose walks this one may take, and the modules that have a walked instance.
   before: Run | null,
   // The code of the last build's functions.
@@ -524,7 +527,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
 
 // What `build` gives, its statements where the code of `v` ends: a stack holds the operands in
 // the order they are taken in.
-function atEnd(w: Walk, v: Value, build: () => Opnd): Opnd {
+function atEnd<T>(w: Walk, v: Value, build: () => T): T {
   const from = w.b.at.length
   const o = build()
   const added = w.b.at.slice(from, w.b.at.length)
@@ -695,6 +698,8 @@ export function delivered(
   if v.open >= 0 { meets(w, v.open, to, "place", node) }
   if v.ty == NEVER || to == NEVER { return v.op }
   if v.tree != null && isNum(to) { return numberAt(w, v, to, node) }
+  const lit = if shapeOf(w.ts, to) == v.ty { null } else { atEnd(w, v, () => w.run.literalInto(w, v, to, node)) }
+  if lit != null { return lit }
   if !slot { meets(w, v.ty, to, "place", node) }
   const from = widened(w, v, to)
   const d = deliver(w.ts, from, to, false)
@@ -703,12 +708,11 @@ export function delivered(
     fault(w, node, { q: "expected", to: to, from: from, name: "" })
     return v.op
   }
-  if d.how == "convert" { return numberAt(w, v, to, node) }
+  if d.how == "convert" && isNum(to) { return numberAt(w, v, to, node) }
   if !slot && !isAt(w.ts, d.at, to) {
-    const n = typeAt(w.ts, to)
-    if n.form == "held" {
-      putInto(w.ts, w.puts, v.ty, n.kids[0], node)
-      return v.op
+    if isHeld(w.ts, to) {
+      putInto(w.ts, w.puts, v.ty, slotType(w.ts, to), node)
+      return into(w, v, from, to, node)
     }
     fault(
       w,
@@ -717,7 +721,24 @@ export function delivered(
     )
     return v.op
   }
-  return operand(w, v, node)
+  return into(w, v, from, to, node)
+}
+
+// The operand of `v`, which is a `from`, as a place of type `to` holds it.
+function into(w: Walk, v: Value, from: i32, to: i32, node: i32): Opnd {
+  return atEnd(
+    w,
+    v,
+    () => {
+      const o = if v.tree == null { v.op } else { constOperand(w, v.tree, v.ty, node) }
+      return w.run.restored(w, o, from, to)
+    },
+  )
+}
+
+// Whether each member of `t` that varies is what a slot gives back.
+function isHeld(ts: Types, t: i32): boolean {
+  return membersOf(ts, t).every((m) => typeAt(ts, m).form == "held" || !varies(ts, m) && !isView(ts, m))
 }
 
 // Logs that `v` is written to part `name` of a value of type `to`, "" for an element. Where the value
@@ -735,8 +756,16 @@ function isAt(ts: Types, at: i32, to: i32): boolean {
   if at == to || !varies(ts, to) && !isView(ts, to) || same(ts, at, to) {
     return true
   }
-  const n = typeAt(ts, to)
-  return n.form == "held" && same(ts, at, n.kids[0])
+  const places = membersOf(ts, to)
+  for m in membersOf(ts, at) {
+    let held = false
+    for x in places {
+      const n = typeAt(ts, x)
+      held = held || same(ts, m, x) || n.form == "held" && same(ts, m, n.kids[0])
+    }
+    if !held { return false }
+  }
+  return true
 }
 
 // The type of a place that holds values of types `a` and `b`, which their places know at one type, or
@@ -829,7 +858,17 @@ export function widen(w: Walk, r: Binding, to: i32) {
 }
 
 export function isBool(w: Walk, t: i32): boolean {
-  return t == BOOL || same(w.ts, t, BOOL)
+  return t == BOOL || isAll(w.ts, t, BOOL)
+}
+
+// Whether every value of type `t` is a `base`, such as each of `"a" | "b"` is a `string`.
+export function isAll(ts: Types, t: i32, base: i32): boolean {
+  const s = shapeOf(ts, t)
+  if s == base { return true }
+  for m in shapeMembers(ts, s) {
+    if literalBase(ts, m) != base { return false }
+  }
+  return s != NEVER
 }
 
 export function bindingOf(w: Walk, name: string): Binding | null {

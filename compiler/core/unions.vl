@@ -1,0 +1,221 @@
+// Values of several types. One is a box where storage tells its members apart, and is stored as a value of
+// one type is where not, as one of `{ k: "a" } | { k: "b" }` is. Where a value goes from one type to
+// another, `restored` writes what that takes.
+
+import { find, includes } from "std:array"
+import { OImm, OStr, Opnd, ovOf, sIf } from "../ir"
+import { assign, closeBody, imm, joinVar, let_, openBody, stmt } from "./code"
+import { IsExpr } from "../ast"
+import { split } from "./joins"
+import { deliver } from "./deliver"
+import { knownMembers, ownOf } from "./fits"
+import { layoutsIn, literalBase, membersOf, shapeOf, unionOf } from "./shapes"
+import { numeralIn } from "./made"
+import { Tree, aloneType, constAt, isRun } from "./consts"
+import { BOOL, I64, NEVER, NULL, STR, Types } from "./table"
+import { typeAt } from "./tops"
+import { boolLit, intLit, strLit } from "./types"
+import {
+  Value,
+  Walk,
+  choice,
+  constant,
+  convert,
+  fault,
+  isNum,
+  lasting,
+  noValue,
+  numberAt,
+  plain,
+} from "./values"
+
+// ── steps ───────────────────────────────────────────────────────────────────
+
+// A step on a value of several types, whose operand and result have types in the walk and storage only
+// in the closed program (`boxes.vl`). Each is an operation with the type that it names beside it: a value
+// put in a box as that member, that member taken out, whether a box holds it, and whether any value is one.
+export const BOX_PUT = -20
+export const BOX_TAKE = -21
+export const BOX_IS = -22
+export const BOX_LOOK = -23
+
+function step(w: Walk, ty: i32, what: i32, o: Opnd, t: i32): Opnd {
+  return let_(
+    w.b,
+    ty,
+    { rwOp: "call", rwHeap: what, rwArgs: [o], rwImm: shapeOf(w.ts, t) },
+  )
+}
+
+// Whether value `o` of type `t`, in a variable, is an `x`.
+export function looked(w: Walk, o: Opnd, x: i32): Opnd {
+  return step(w, BOOL, BOX_LOOK, o, x)
+}
+
+// ── how a type is held ──────────────────────────────────────────────────────
+
+// Whether a value of type `t` is a box.
+export function isBox(ts: Types, t: i32): boolean {
+  const all = layoutsIn(ts, t)
+  return all.length > 2 || all.length == 2 && !all.includes(NULL)
+}
+
+// The number type that every value of type `t` has, or -1.
+export function numberOf(ts: Types, t: i32): i32 {
+  let all = -1
+  for m in membersOf(ts, t) {
+    const n = literalBase(ts, shapeOf(ts, m))
+    if !isNum(n) || all >= 0 && all != n { return -1 }
+    all = n
+  }
+  return all
+}
+
+// ── from one type to another ────────────────────────────────────────────────
+
+// Where a member goes: its type and its layout, that of the member of the other type which takes it, or -1, and
+// the number types it is converted between, or -1.
+type Way = { ty: i32, from: i32, to: i32, num: i32, as_: i32 }
+
+// The layout at which `to` holds a value that is an `at` in its place.
+function layoutOf(ts: Types, at: i32, to: i32): i32 {
+  const all = layoutsIn(ts, to)
+  for m in membersOf(ts, at) {
+    for k in [ownOf(ts, m)].concat(knownMembers(ts, m)) {
+      for l in layoutsIn(ts, k) {
+        if all.includes(l) { return l }
+      }
+    }
+  }
+  return -1
+}
+
+function waysOf(ts: Types, from: i32, to: i32): Way[] {
+  const out: Way[] = []
+  for m in membersOf(ts, from) {
+    const at = deliver(ts, m, to, false).at
+    const num = numberOf(ts, m)
+    const as_ = if num < 0 { -1 } else { numberOf(ts, at) }
+    for l in layoutsIn(ts, m) {
+      const had = out.find((x) => x.from == l)
+      if had != null {
+        had.ty = unionOf(ts, [had.ty, m])
+        continue
+      }
+      out.push({ ty: m, from: l, to: layoutOf(ts, at, to), num, as_ })
+    }
+  }
+  return out
+}
+
+// Value `o` of type `from` as a place of type `to`, which takes it, holds it.
+export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+  const ts = w.ts
+  if shapeOf(ts, from) == shapeOf(ts, to) { return o }
+  const boxed = isBox(ts, from)
+  const boxes = isBox(ts, to)
+  if !boxed && !boxes { return o }
+  const ways = waysOf(ts, from, to)
+  if !boxed { return wayInto(w, o, ways[0], to, boxes) }
+  // A member has one number in every union.
+  const moves = ways.filter((x) => x.num != x.as_ || boxes && x.from != x.to)
+  if moves.length == 0 {
+    return if boxes { let_(w.b, to, { dvV: o, dvOp: "retag" }) } else { step(w, to, BOX_TAKE, o, to) }
+  }
+  const box = lasting(w, o)
+  const out = joinVar(w.b, to)
+  const same = boxes && moves.length < ways.length
+  oneOfWays(w, box, if same { moves } else { ways }, 0, to, out, same)
+  return ovOf(out)
+}
+
+// Puts what box `o` holds in `out` by the first of `ways` from `k` on that is its member's: the last one is,
+// unless `same` says that a box of any other member stays as it is.
+function oneOfWays(
+  w: Walk,
+  o: Opnd,
+  ways: Way[],
+  k: i32,
+  to: i32,
+  out: i32,
+  same: boolean,
+) {
+  if k == ways.length {
+    assign(w.b, out, let_(w.b, to, { dvV: o, dvOp: "retag" }))
+    return
+  }
+  const take = () => {
+    const x = step(w, ways[k].ty, BOX_TAKE, o, ways[k].ty)
+    assign(w.b, out, wayInto(w, x, ways[k], to, isBox(w.ts, to)))
+  }
+  if !same && k == ways.length - 1 { return take() }
+  const is_ = step(w, BOOL, BOX_IS, o, ways[k].from)
+  const outer = openBody(w.b)
+  take()
+  const then = closeBody(w.b, outer)
+  w.b.at = []
+  oneOfWays(w, o, ways, k + 1, to, out, same)
+  const rest = closeBody(w.b, outer)
+  stmt(w.b, sIf(is_, then, rest, out, true))
+}
+
+function wayInto(w: Walk, o: Opnd, x: Way, to: i32, boxes: boolean): Opnd {
+  const v = if x.num == x.as_ { o } else { convert(w, o, x.num, x.as_) }
+  return if boxes { step(w, to, BOX_PUT, v, x.to) } else { v }
+}
+
+// ── literals ────────────────────────────────────────────────────────────────
+
+// The type of the one value that literal `v` is, or -1 where `v` is no literal.
+export function literalOf(ts: Types, v: Value): i32 {
+  const t = v.tree
+  const o = v.op
+  if t != null { return if isRun(t) { -1 } else { constantType(ts, t) } }
+  if v.ty == STR && o is OStr { return strLit(ts, o.osText) }
+  return if v.ty == BOOL && o is OImm { boolLit(ts, o.oiBits != 0) } else { -1 }
+}
+
+function constantType(ts: Types, t: Tree): i32 {
+  if !t.float {
+    const c = constAt(t, I64)
+    if c.amiss == "none" && !c.run {
+      const x = intLit(ts, c.bits)
+      if literalBase(ts, x) == aloneType(t) { return x }
+    }
+  }
+  return numeralIn(ts, t)
+}
+
+// Literal `v` in a place of type `to`, or null where `v` is no literal that goes there. Each way of a choice goes there by itself.
+export function literalInto(w: Walk, v: Value, to: i32, node: i32): Opnd | null {
+  const t = v.tree
+  if t != null && t.op == "pick" {
+    const way = (k: i32) => {
+      const o = literalInto(w, constant(t.kids[k]), to, node)
+      if o != null { return o }
+      fault(w, node, { q: "expected", to, from: aloneType(t.kids[k]), name: "" })
+      return ovOf(-1)
+    }
+    return choice(w, to, t.at, () => way(0), () => way(1))
+  }
+  const own = literalOf(w.ts, v)
+  if own < 0 { return null }
+  const d = deliver(w.ts, own, to, true)
+  if d.how == "refused" { return null }
+  const n = numberOf(w.ts, d.at)
+  return restored(w, if n < 0 { v.op } else { numberAt(w, v, n, node) }, d.at, to)
+}
+
+// ── tests ───────────────────────────────────────────────────────────────────
+
+// `x is T`.
+export function isTest(w: Walk, n: IsExpr, node: i32): Value {
+  const v = w.run.expr(w, n.isObj, -1)
+  const x = typeAt(w, node)
+  if v.ty == NEVER || x == NEVER { return noValue() }
+  const own = literalOf(w.ts, v)
+  const s = split(w.ts, if own < 0 { v.ty } else { own }, x)
+  if s.no == NEVER { return plain(BOOL, imm(BOOL, 1)) }
+  if s.yes == NEVER { return plain(BOOL, imm(BOOL, 0)) }
+  return plain(BOOL, looked(w, lasting(w, v.op), x))
+}

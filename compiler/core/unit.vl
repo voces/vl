@@ -25,6 +25,7 @@ import {
   RMapHelperOp,
   RMapOp,
   RMapSet,
+  RRawOp,
   Rhs,
   SArmSite,
   SArmWrite,
@@ -80,7 +81,7 @@ import {
   unitLinkRuntime,
   unitLinkType,
 } from "../ir_unit_store"
-import { RLayouts, RList, RMap, RPrim, RRecord, RepNode } from "../rep_node"
+import { RBox, RLayouts, RList, RMap, RPrim, RRecord, RepNode } from "../rep_node"
 import { eqRepElem } from "../ir_eq"
 import { repMapSlot, repStoreHeap, repStoreNote } from "../ir_rep_store"
 import { unitMap, unitMapType } from "../ir_unit_map"
@@ -90,6 +91,9 @@ import { indexOf, mapIndexed, some } from "std:array"
 import { atRep, newSteps, placeSteps } from "./retag"
 import { PartOp, Way, partFunction } from "./parts"
 import { ownOf } from "./fits"
+import { BoxHeaps, Boxing, STRUCT, addBoxes, boxHeaps, lookFunction, typeOf } from "./boxes"
+import { Ask, Look, askKey, asksIn, isPlainLook, lookOf, lookText } from "./looks"
+import { BOX_LOOK } from "./unions"
 import { addReads } from "./map_steps"
 import { heldAt, listOf } from "./types"
 import { Code, Global } from "./code"
@@ -164,7 +168,14 @@ type Build = {
   deletes: boolean,
   // The functions that read or write a part of one of those, in the order they are met.
   parts: {[string]: Part},
-  // Where each layout has the part, for the part function being written.
+  // The heap types of boxes, once there is one, and the number of each member by its layout.
+  boxes: BoxHeaps | null,
+  tags: {[i32]: i32},
+  members: {[i32]: string},
+  // The tests that code asks of values, by their keys, and what each one asks.
+  asks: {[string]: Ask},
+  looks: {[string]: Look},
+  // What the code of the function being written holds of the program's storage beside reps.
   places: string,
 }
 
@@ -260,10 +271,14 @@ export function buildProgram(
   }
   const parts = partsOf(ts, layouts, all)
   for key, _p in parts { numbers[key] = numbers.length }
+  const looks: {[string]: Look} = Map()
+  const asks = asksOf(ts, layouts, all, looks)
+  for key, _a in asks { numbers[key] = numbers.length }
   // The host functions' names are the door's own; every other one is an instance's.
   const names = imports.map((h) => HOSTS[h])
   for f in all { names.push(f.key) }
   for key, _p in parts { names.push(key) }
+  for key, _a in asks { names.push(key) }
   const deletes = all.some((f) => f.code.stmts.some(isDelete))
   unitsOpen(
     {
@@ -300,6 +315,11 @@ export function buildProgram(
     keyLists: Map(),
     deletes,
     parts,
+    boxes: null,
+    tags: Map(),
+    members: Map(),
+    asks,
+    looks,
     places: "",
   }
   const k = run.kept
@@ -308,8 +328,9 @@ export function buildProgram(
   const add = (key: string, own: Code | null, make: () => IrFn): string => {
     p.uses = Map()
     p.kin = Map()
+    p.places = ""
     const ir = make()
-    const digest = if own == null { key + p.places } else { digestOf(ts, k, key, own) }
+    const digest = (if own == null { key } else { digestOf(ts, k, key, own) }) + p.places
     const used = if own == null { [] } else { own.globals }
     const u = codeOf(k, ir, needsOf(p, ir, digest, used))
     const why = if p.missing != "" { p.missing } else { u.kuWhy }
@@ -319,6 +340,13 @@ export function buildProgram(
   }
   for key, x in parts {
     const why = add(key, null, () => partOf(p, key, x))
+    if why != "" { return { why, bytes: [] } }
+  }
+  for key, a in asks {
+    const why = add(key, null, () => {
+      const l = lookAt(p, a)
+      return lookFunction(boxing(p), key, a.t, l)
+    })
     if why != "" { return { why, bytes: [] } }
   }
   for f in calleesFirst(run, all) {
@@ -331,6 +359,10 @@ export function buildProgram(
     if u != null { units.push(u) }
   }
   for key, _x in parts {
+    const u = made[key]
+    if u != null { units.push(u) }
+  }
+  for key, _a in asks {
     const u = made[key]
     if u != null { units.push(u) }
   }
@@ -401,6 +433,7 @@ function made(p: Build, r: i32, n: RepNode): i32 {
   if n is RRecord { return mintedRecord(p, r, n) }
   if n is RLayouts { return mintedLayouts(p, r, n) }
   if n is RMap { return mintedMap(p, r) }
+  if n is RBox { return mintedBox(p, r, n) }
   const own = repMint(n)
   p.minted[r] = own
   if n is RPrim && n.rpK == "str" {
@@ -540,8 +573,96 @@ function given(p: Build, r: i32): u8[] {
   return out
 }
 
-// WebAssembly's type of every struct.
-const STRUCT = -21
+// A box is on one heap type whatever it holds, whose members' reps tell it from the box of another union.
+function mintedBox(p: Build, r: i32, n: RBox): i32 {
+  const heaps = boxesOf(p)
+  const own = opened(p, r, heaps.any, -1)
+  p.heaps[own] = unitTypeName(heaps.any)
+  return filled(p, r, own, { rbArms: n.rbArms.map((a) => minted(p, a)) })
+}
+
+function boxesOf(p: Build): BoxHeaps {
+  const h = p.boxes ?? boxHeaps()
+  p.boxes = h
+  return h
+}
+
+// The number of the member written at layout `at`, by its content.
+function tagOf(p: Build, at: i32): i32 {
+  const had = p.tags[at]
+  if had != null { return had }
+  const key = typeKey(p.ts, at)
+  let h = 0
+  for b in key { h = (h * 31 + b) & 0x7fffffff }
+  if (p.members[h] ?? key) != key { p.missing = "two types with one number" }
+  p.members[h] = key
+  p.tags[at] = h
+  return h
+}
+
+// What `boxes.vl` reads of the program.
+function boxing(p: Build): Boxing {
+  return {
+    ts: p.ts,
+    ls: p.layouts,
+    heaps: () => boxesOf(p),
+    rep: (r) => {
+      const own = minted(p, r)
+      p.kin[own] = true
+      return own
+    },
+    repOf: (t) => repOf(p, t),
+    storage: (t) => storageOf(p.ts, p.layouts, t),
+    tag: (at) => tagOf(p, at),
+    look: (a) => lookAt(p, a),
+    ask: (f, a, o) => {
+      const key = askKey(p.ts, a)
+      const k = numberOf(p, key)
+      irSigNote(f, k, [repOf(p, a.t)], repOf(p, BOOL))
+      return callOf(k, [o])
+    },
+    missing: (what) => { p.missing = what },
+  }
+}
+
+// What the test `a` asks, which the code being written then depends on.
+function lookAt(p: Build, a: Ask): Look {
+  const key = askKey(p.ts, a)
+  const l = p.looks[key] ?? lookOf(p.ts, p.layouts, a)
+  p.places = p.places + ";" + key + ":" + lookText(p.ts, l)
+  return l
+}
+
+// The tests that the code of `all` asks of values, and those that they ask of parts, where a look at the
+// value alone does not answer. `looks` takes what each test asks.
+function asksOf(
+  ts: Types,
+  ls: Layouts,
+  all: Instance[],
+  looks: {[string]: Look},
+): {[string]: Ask} {
+  const out: {[string]: Ask} = Map()
+  const todo: Ask[] = []
+  for f in all {
+    for n in f.code.stmts {
+      const r = if n is SLet { n.lRhs } else { null }
+      if r is RRawOp && r.rwHeap == BOX_LOOK {
+        todo.push({ t: typeOf(f.code, r.rwArgs[0]), x: r.rwImm })
+      }
+    }
+  }
+  while todo.length > 0 {
+    const a = todo.pop()
+    const key = askKey(ts, a)
+    if looks.has(key) { continue }
+    const l = lookOf(ts, ls, a)
+    looks[key] = l
+    if isPlainLook(l) { continue }
+    out[key] = a
+    for q in asksIn(l) { todo.push(q) }
+  }
+  return out
+}
 
 function mintedLayouts(p: Build, r: i32, n: RLayouts): i32 {
   const own = opened(p, r, STRUCT, -1)
@@ -629,7 +750,6 @@ function partOf(p: Build, key: string, x: Part): IrFn {
   const r = repAt(p.layouts, storageOf(p.ts, p.layouts, x.rec))
   const part = repOf(p, x.field)
   const to = repAt(p.layouts, storageOf(p.ts, p.layouts, x.field))
-  p.places = ""
   const ways: Way[] = []
   if r is RLayouts {
     for l in r.rlOf {
@@ -768,6 +888,13 @@ function irOf(p: Build, i: Instance): IrFn {
     )
   }
   f.irBody = c.body.slice(0, c.body.length)
+  if p.boxes != null || p.looks.length > 0 {
+    const s = newSteps(f)
+    const vars = f.irVars.length
+    addBoxes(boxing(p), s, c)
+    for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
+    placeSteps(s)
+  }
   if p.several.length > 0 { addSteps(p, f) }
   if usesMap(p) {
     const s = newSteps(f)
@@ -1034,6 +1161,10 @@ function partCall(
   irSigNote(f, k, g.params.map((q) => repOf(p, q)), repOf(p, g.result))
   const args = [opndOf(p, o)]
   for a in rest { args.push(opndOf(p, a)) }
+  return callOf(k, args)
+}
+
+function callOf(k: i32, args: Opnd[]): RCall {
   return {
     caCallee: k,
     caArgs: args,
@@ -1228,6 +1359,7 @@ function fileOf(
     const g = partSig(x)
     own.push(sigOf(p, l, g.params, g.result))
   }
+  for _key, a in p.asks { own.push(sigOf(p, l, [a.t], BOOL)) }
   const cells = globals.map((g) => globalEntry(p, l, g.ty))
   const rest = unitLinkRest(l)
   const why = if p.missing != "" { p.missing } else { l.ukWhy }

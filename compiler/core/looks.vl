@@ -1,0 +1,205 @@
+// What a test of a value asks while the program runs. The types answer most tests; what they leave
+// open is which member a box holds, which layout a slot was given, and what a literal type, a field or
+// an element is. All of that depends on the whole program's storage, so the walk names the two types of
+// a test and `unit.vl` asks here.
+
+import { every, includes, indexOf } from "std:array"
+import { FITS, NEVER_FITS, tests } from "./fits"
+import { literalAt } from "./joins"
+import {
+  layoutsIn,
+  membersOf,
+  shapeOf,
+  structure,
+  typeKey,
+} from "./shapes"
+import { Layouts, repAt, repType, storageOf } from "./storage"
+import { Types, intText, typeAt } from "./table"
+import { heldAt } from "./types"
+import { RBox, RLayouts } from "../rep_node"
+
+// A test of a value of type `t` for type `x`.
+export type Ask = { t: i32, x: i32 }
+
+// How a value is told. `one` compares it with literals. In `arms`, a box holds the member numbered by
+// type `at`, stored at `rep`, and `then` asks the rest; in `layouts`, `rep` is a layout. `parts` has a
+// record pass where every field at `at` does in one of some sets, and `each` a list where every element
+// passes one of `asks`.
+export type Look = { how: "yes" }
+  | { how: "no" }
+  | { how: "one", literals: i32[] }
+  | { how: "arms", arms: Way[] }
+  | { how: "layouts", ways: Way[] }
+  | { how: "parts", sets: PartAsk[][] }
+  | { how: "each", asks: Ask[] }
+  | { how: "unbuilt", what: string }
+
+export type Way = { at: i32, rep: i32, then: Look }
+
+export type PartAsk = { at: i32, ask: Ask }
+
+export function askKey(ts: Types, a: Ask): string {
+  return typeKey(ts, a.t) + " is " + typeKey(ts, a.x)
+}
+
+// How a value of type `a.t` is told to be an `a.x`.
+export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
+  const r = storageOf(ts, ls, a.t)
+  const n = repAt(ls, r)
+  const ms = membersOf(ts, a.t)
+  if !(n is RBox) { return lookIn(ts, ls, r, ms, ms, a.x) }
+  const arms: Way[] = []
+  let all = true
+  for arm, i in ls.arms[r] {
+    const own: i32[] = []
+    for m in ms {
+      if layoutsIn(ts, m).includes(arm.at) { own.push(m) }
+    }
+    const then = lookIn(ts, ls, n.rbArms[i], ms, own, a.x)
+    if then.how != "yes" { all = false }
+    if then.how != "no" { arms.push({ at: arm.at, rep: n.rbArms[i], then }) }
+  }
+  if arms.length == 0 { return { how: "no" } }
+  return if all { { how: "yes" } } else { { how: "arms", arms } }
+}
+
+// How well a value of member `m` of `all` answers a test for one of `xs`, by the types alone.
+function answer(ts: Types, all: i32[], m: i32, xs: i32[]): i32 {
+  let best = NEVER_FITS
+  for x in xs {
+    const lit = literalAt(ts, all, m, x)
+    const r = if lit == -1 { tests(ts, m, x) } else if lit < 0 { NEVER_FITS } else { 1 }
+    if r > best { best = r }
+  }
+  return best
+}
+
+// `lookOf` for a value of one of the members `ms` of `all`, stored at `r`, which is no box.
+function lookIn(
+  ts: Types,
+  ls: Layouts,
+  r: i32,
+  all: i32[],
+  ms: i32[],
+  x: i32,
+): Look {
+  const xs = membersOf(ts, x)
+  let some_ = false
+  let sure = true
+  for m in ms {
+    const v = answer(ts, all, m, xs)
+    if v != FITS { sure = false }
+    if v != NEVER_FITS { some_ = true }
+  }
+  if !some_ { return { how: "no" } }
+  if sure { return { how: "yes" } }
+  const n = repAt(ls, r)
+  if !(n is RLayouts) { return layoutLook(ts, ls, r, all, xs) }
+  const ways: Way[] = []
+  let every_ = true
+  for l in n.rlOf {
+    const then = layoutLook(ts, ls, l, all, xs)
+    if then.how != "yes" { every_ = false }
+    if then.how != "no" { ways.push({ at: -1, rep: l, then }) }
+  }
+  if ways.length == 0 { return { how: "no" } }
+  return if every_ { { how: "yes" } } else { { how: "layouts", ways } }
+}
+
+// `lookOf` for a value of layout `l`, which is told by what is in it.
+function layoutLook(
+  ts: Types,
+  ls: Layouts,
+  l: i32,
+  all: i32[],
+  xs: i32[],
+): Look {
+  const own = repType(ls, l)
+  const n = typeAt(ts, structure(ts, own))
+  const literals: i32[] = []
+  const sets: PartAsk[][] = []
+  const asks: Ask[] = []
+  for x in xs {
+    const v = answer(ts, if n.form == "prim" { all } else { [own] }, own, [x])
+    if v == NEVER_FITS { continue }
+    if v == FITS { return { how: "yes" } }
+    if n.form == "prim" {
+      literals.push(shapeOf(ts, x))
+      continue
+    }
+    const y = typeAt(ts, structure(ts, x))
+    if n.form == "list" {
+      asks.push({ t: heldAt(ts, n.kids[0]), x: y.kids[0] })
+    } else if n.form == "record" {
+      const parts: PartAsk[] = []
+      for f, i in y.names {
+        const at = n.names.indexOf(f)
+        const ask = { t: heldAt(ts, n.kids[at]), x: y.kids[i] }
+        if !fits(ts, ask) { parts.push({ at, ask }) }
+      }
+      sets.push(parts)
+    } else {
+      return { how: "unbuilt", what: "a test of what is in a " + n.form }
+    }
+  }
+  if literals.length > 0 { return { how: "one", literals } }
+  if sets.length > 0 { return { how: "parts", sets } }
+  return if asks.length > 0 { { how: "each", asks } } else { { how: "no" } }
+}
+
+// Whether every value of `a.t` is an `a.x`, by the types.
+function fits(ts: Types, a: Ask): boolean {
+  const xs = membersOf(ts, a.x)
+  const ms = membersOf(ts, a.t)
+  return ms.every((m) => answer(ts, ms, m, xs) == FITS)
+}
+
+// Whether `l` is told by a look at the value alone, with no call and no branch.
+export function isPlainLook(l: Look): boolean {
+  return l.how == "yes"
+    || l.how == "no"
+    || l.how == "one"
+    || l.how == "arms"
+    && l.arms.every((w) => w.then.how == "yes")
+}
+
+// The tests that `l` hands parts of a value to.
+export function asksIn(l: Look): Ask[] {
+  const out: Ask[] = []
+  if l.how == "arms" {
+    for w in l.arms { addAll(asksIn(w.then), out) }
+  } else if l.how == "layouts" {
+    for w in l.ways { addAll(asksIn(w.then), out) }
+  } else if l.how == "parts" {
+    for s in l.sets {
+      for p in s { out.push(p.ask) }
+    }
+  } else if l.how == "each" {
+    addAll(l.asks, out)
+  }
+  return out
+}
+
+function addAll(from: Ask[], to: Ask[]) {
+  for a in from { to.push(a) }
+}
+
+// `l` in text, for what is kept of the code that asks it.
+export function lookText(ts: Types, l: Look): string {
+  let s = l.how + "("
+  if l.how == "one" {
+    for x in l.literals { s = s + typeKey(ts, x) }
+  } else if l.how == "arms" {
+    for w in l.arms { s = s + typeKey(ts, w.at) + lookText(ts, w.then) }
+  } else if l.how == "layouts" {
+    for w in l.ways { s = s + lookText(ts, w.then) + "," }
+  } else if l.how == "parts" {
+    for p in l.sets {
+      for a in p { s = s + intText(a.at) + askKey(ts, a.ask) }
+      s = s + ","
+    }
+  } else if l.how == "each" {
+    for a in l.asks { s = s + askKey(ts, a) }
+  }
+  return s + ")"
+}

@@ -1,0 +1,376 @@
+// The box that holds a value of one of several types: a number that says which, and the value. The
+// number stands for a member's layout by its content, so a member has one number in every union, and a
+// value goes from one union to another in the box it is in.
+//
+// The walk names each step on a box by types (`unions.vl`), and `unit.vl` has them written out here.
+
+import { RepNode, RPrim } from "../rep_node"
+import { IrFn, OVar, Opnd, RRawOp, Rhs, SLet, irVarNew, oiOf, ovOf, sIf } from "../ir"
+import { refHeapOf, repMint, unitNew, unitType, unitTypeSet } from "../ir_unit"
+import { repStoreHeap } from "../ir_rep_store"
+import { putSleb, putUleb } from "../wasm_names"
+import { Code } from "./code"
+import { constAt, literalTree } from "./consts"
+import { Ask, Look, PartAsk, isPlainLook } from "./looks"
+import { Making, let_, param, raw, stmt } from "./parts"
+import { Steps, addBefore, keptBefore } from "./retag"
+import { Layouts, repAt, repType } from "./storage"
+import { BOOL, I32, NEVER, STR, Types, typeAt } from "./table"
+import { BOX_IS, BOX_LOOK, BOX_PUT, BOX_TAKE } from "./unions"
+
+// ── heap types ──────────────────────────────────────────────────────────────
+
+// The heap type of every box, which `null` is on, and of a box of each kind of value.
+export type BoxHeaps = { any: i32, i32: i32, i64: i32, f32: i32, f64: i32, ref: i32 }
+
+// WebAssembly's type of every struct.
+export const STRUCT = -21
+
+export function boxHeaps(): BoxHeaps {
+  const any = unitType("box")
+  unitTypeSet(any, [0x50, 0, 0x5f, 1, 0x7f, 0])
+  const one = (name: string, value: u8[]): i32 => {
+    const heap = unitType("box " + name)
+    const entry: u8[] = [0x4f, 1]
+    putUleb(entry, any)
+    for b in [0x5f, 2, 0x7f, 0] { entry.push(b) }
+    for b in value { entry.push(b) }
+    entry.push(0)
+    unitTypeSet(heap, entry)
+    return heap
+  }
+  const struct: u8[] = [0x63]
+  putSleb(struct, STRUCT)
+  return {
+    any,
+    i32: one("i32", [0x7f]),
+    i64: one("i64", [0x7e]),
+    f32: one("f32", [0x7d]),
+    f64: one("f64", [0x7c]),
+    ref: one("reference", struct),
+  }
+}
+
+// ── steps ───────────────────────────────────────────────────────────────────
+
+// What the steps read of the program: `rep` gives a storage's rep and `repOf` a type's, `storage` a type's
+// storage, `tag` the number of a member by its layout, `look` a test's answer, and `ask` the call that tests `o`.
+export type Boxing = {
+  ts: Types,
+  ls: Layouts,
+  heaps: () => BoxHeaps,
+  rep: (r: i32) => i32,
+  repOf: (t: i32) => i32,
+  storage: (t: i32) => i32,
+  tag: (t: i32) => i32,
+  look: (a: Ask) => Look,
+  ask: (f: IrFn, a: Ask, o: Opnd) => Rhs,
+  missing: (what: string) => void,
+}
+
+// How code is written: `let_` gives what an operation does, and `keep` a value that is read more than
+// once.
+type Writer = { let_: (rep: i32, r: Rhs) => Opnd, keep: (rep: i32, o: Opnd) => Opnd }
+
+// Writes out the steps on boxes in the function of `s`, which was `c` as the walk left it.
+export function addBoxes(b: Boxing, s: Steps, c: Code) {
+  const f = s.f
+  for id in 0 until c.stmts.length {
+    const n = f.irNodes[id]
+    if !(n is SLet) { continue }
+    const r = n.lRhs
+    if !(r is RRawOp) || r.rwHeap > BOX_PUT || r.rwHeap < BOX_LOOK { continue }
+    const w: Writer = {
+      let_: (rep, x) => addBefore(s, x, rep, id),
+      keep: (rep, o) => keptBefore(s, o, rep, id),
+    }
+    const o = r.rwArgs[0]
+    const to = f.irVars[n.lDst].vRep
+    f.irNodes[id] = {
+      lDst: n.lDst,
+      lRhs: match r.rwHeap {
+        BOX_PUT => putIn(b, w, o, r.rwImm)
+        BOX_TAKE => takenOut(b, w, o, b.storage(r.rwImm), to)
+        BOX_IS => isTag(b, tagOf(b, w, o), r.rwImm)
+        _ => looked(b, f, w, o, { t: typeOf(c, o), x: r.rwImm })
+      },
+    }
+  }
+}
+
+// The type of variable `o` in the walk's code.
+export function typeOf(c: Code, o: Opnd): i32 {
+  return if o is OVar { c.vars[o.ov].ty } else { NEVER }
+}
+
+function asRef(heap: i32): i32 { return repMint({ rwHeap: heap, rwNull: false }) }
+
+// The kind of box that a value stored as `n` goes in, or "none" for `null`.
+function boxOf(n: RepNode): "i32" | "i64" | "f32" | "f64" | "ref" | "none" | "vector" {
+  if !(n is RPrim) { return "ref" }
+  return match n.rpK {
+    "i64" => "i64"
+    "f32" => "f32"
+    "f64" => "f64"
+    "str" => "ref"
+    "null" => "none"
+    "v128" => "vector"
+    _ => "i32"
+  }
+}
+
+function heapFor(b: Boxing, n: RepNode): i32 {
+  const h = b.heaps()
+  return match boxOf(n) {
+    "i64" => h.i64
+    "f32" => h.f32
+    "f64" => h.f64
+    "ref" => h.ref
+    "none" => h.any
+    "i32" => h.i32
+    "vector" => {
+      b.missing("a vector in a value of several types")
+      return h.any
+    }
+  }
+}
+
+// `o` in a new box, as the member written at layout `at`.
+function putIn(b: Boxing, w: Writer, o: Opnd, at: i32): Rhs {
+  const n = repAt(b.ls, b.storage(at))
+  const heap = heapFor(b, n)
+  const tag = oiOf(b.repOf(I32), b.tag(at))
+  const x = w.let_(
+    asRef(heap),
+    {
+      rwOp: "struct.new",
+      rwHeap: heap,
+      rwArgs: if heap == b.heaps().any { [tag] } else { [tag, o] },
+      rwImm: 0,
+    },
+  )
+  return { dvV: x, dvOp: "retag" }
+}
+
+// The value of box `o`, stored at `r`, for a place of rep `to`.
+function takenOut(b: Boxing, w: Writer, o: Opnd, r: i32, to: i32): Rhs {
+  const n = repAt(b.ls, r)
+  const heap = heapFor(b, n)
+  const box = w.let_(
+    asRef(heap),
+    { rwOp: "ref.cast", rwHeap: heap, rwArgs: [o], rwImm: 0 },
+  )
+  const get: Rhs = { rwOp: "struct.get", rwHeap: heap, rwArgs: [box], rwImm: 1 }
+  if boxOf(n) != "ref" { return get }
+  const x = w.let_(repMint({ rwHeap: STRUCT, rwNull: true }), get)
+  const own = refHeapOf(to)
+  return { rwOp: if own == STRUCT { "ref.as_non_null" } else { "ref.cast" }, rwHeap: own, rwArgs: [x], rwImm: 0 }
+}
+
+function tagOf(b: Boxing, w: Writer, o: Opnd): Opnd {
+  return w.let_(
+    b.repOf(I32),
+    { rwOp: "struct.get", rwHeap: b.heaps().any, rwArgs: [o], rwImm: 0 },
+  )
+}
+
+function isTag(b: Boxing, tag: Opnd, at: i32): Rhs {
+  return { poOp: "eq", poArgs: [tag, oiOf(b.repOf(I32), b.tag(at))] }
+}
+
+function looked(b: Boxing, f: IrFn, w: Writer, o: Opnd, a: Ask): Rhs {
+  const l = b.look(a)
+  return if isPlainLook(l) { plainLook(b, w, l, o, b.storage(a.t)) } else { b.ask(f, a, o) }
+}
+
+// ── tests ───────────────────────────────────────────────────────────────────
+
+// The answer of `l`, a plain look, about `o`, which is stored at `r`.
+function plainLook(b: Boxing, w: Writer, l: Look, o: Opnd, r: i32): Rhs {
+  const ways: Rhs[] = []
+  if l.how == "arms" {
+    const read = tagOf(b, w, o)
+    const tag = if l.arms.length == 1 { read } else { w.keep(b.repOf(I32), read) }
+    for a in l.arms { ways.push(isTag(b, tag, a.at)) }
+  } else if l.how == "one" {
+    const x = if l.literals.length == 1 { o } else { w.keep(b.rep(r), o) }
+    for t in l.literals { ways.push(isLiteral(b, x, t, repType(b.ls, r))) }
+  }
+  const bool = b.repOf(BOOL)
+  if ways.length == 0 {
+    const known = oiOf(bool, if l.how == "yes" { 1 } else { 0 })
+    return { poOp: "eq", poArgs: [known, oiOf(bool, 1)] }
+  }
+  let all = ways[0]
+  for i in 1 until ways.length {
+    const had = w.let_(bool, all)
+    all = { poOp: "or", poArgs: [had, w.let_(bool, ways[i])] }
+  }
+  return all
+}
+
+// Whether `x`, of type `t`, is literal `lit`.
+function isLiteral(b: Boxing, x: Opnd, lit: i32, t: i32): Rhs {
+  const n = typeAt(b.ts, lit)
+  if n.form == "strLit" {
+    const text: Opnd = { osAt: -1, osRep: b.repOf(STR), osText: n.name }
+    return { soOp: "eq", soArgs: [x, text], soAt: -1, soHoles: [], soGrow: null }
+  }
+  const bits = if n.form == "boolLit" { if n.name == "true" { 1 as i64 } else { 0 } } else { constAt(literalTree(n.name), t).bits }
+  return { poOp: "eq", poArgs: [x, oiOf(b.repOf(t), bits)] }
+}
+
+// The function `name` that answers `l` about a value of type `t`.
+export function lookFunction(b: Boxing, name: string, t: i32, l: Look): IrFn {
+  const bool = b.repOf(BOOL)
+  const f = unitNew(name, bool)
+  const m: Making = { f, at: [], plain: { none: bool, int: b.repOf(I32), bool } }
+  const v = param(m, b.repOf(t))
+  const w: Writer = {
+    let_: (rep, r) => let_(m, rep, r),
+    keep: (rep, o) => inVar(m, rep, o),
+  }
+  const q: Asking = { b, m, w, labels: 0 }
+  asksOf(q, l, v, b.storage(t))
+  answer(q, 0)
+  f.irBody = m.at
+  return f
+}
+
+type Asking = { b: Boxing, m: Making, w: Writer, labels: i32 }
+
+function inVar(m: Making, rep: i32, o: Opnd): Opnd {
+  const x = irVarNew(m.f, rep, -1, "local", -1)
+  stmt(m, { asDst: x, asSrc: o })
+  return ovOf(x)
+}
+
+function answer(q: Asking, is_: i64) {
+  stmt(q.m, { rtHas: true, rtV: oiOf(q.m.plain.bool, is_) })
+}
+
+// Starts the body of an `if`, which `endIf` writes around it: gives the statements before it.
+function startIf(q: Asking): i32[] {
+  const outer = q.m.at
+  q.m.at = []
+  return outer
+}
+
+function endIf(q: Asking, cond: Opnd, outer: i32[]) {
+  const then = q.m.at
+  q.m.at = outer
+  stmt(q.m, sIf(cond, then, [], -1, false))
+}
+
+function yesWhere(q: Asking, cond: Opnd) {
+  const outer = startIf(q)
+  answer(q, 1)
+  endIf(q, cond, outer)
+}
+
+// Writes what returns `true` where `o`, a variable stored at `r`, passes `l`, and else goes on.
+function asksOf(q: Asking, l: Look, o: Opnd, r: i32) {
+  const b = q.b
+  if l.how == "yes" { return answer(q, 1) }
+  if l.how == "no" { return }
+  if l.how == "one" {
+    return yesWhere(q, let_(q.m, q.m.plain.bool, plainLook(b, q.w, l, o, r)))
+  }
+  if l.how == "arms" {
+    const tag = inVar(q.m, q.m.plain.int, tagOf(b, q.w, o))
+    for a in l.arms {
+      const is_ = let_(q.m, q.m.plain.bool, isTag(b, tag, a.at))
+      const outer = startIf(q)
+      if a.then.how == "yes" {
+        answer(q, 1)
+      } else {
+        const rep = b.rep(a.rep)
+        const x = let_(q.m, rep, takenOut(b, q.w, o, a.rep, rep))
+        asksOf(q, a.then, inVar(q.m, rep, x), a.rep)
+        answer(q, 0)
+      }
+      endIf(q, is_, outer)
+    }
+    return
+  }
+  if l.how == "layouts" {
+    for x in l.ways {
+      const rep = b.rep(x.rep)
+      const heap = repStoreHeap(rep)
+      const is_ = raw(q.m, "ref.test", q.m.plain.bool, heap, o)
+      const outer = startIf(q)
+      asksOf(q, x.then, inVar(q.m, rep, raw(q.m, "ref.cast", rep, heap, o)), x.rep)
+      answer(q, 0)
+      endIf(q, is_, outer)
+    }
+    return
+  }
+  if l.how == "parts" {
+    for set in l.sets { partsPass(q, set, 0, o) }
+    return
+  }
+  if l.how == "each" {
+    for a in l.asks { eachPasses(q, a, o) }
+    return
+  }
+  b.missing(l.what)
+}
+
+// Whether `x` of type `a.t` is an `a.x`.
+function passes(q: Asking, a: Ask, x: Opnd): Opnd {
+  const l = q.b.look(a)
+  const r = if isPlainLook(l) { plainLook(q.b, q.w, l, x, q.b.storage(a.t)) } else { q.b.ask(q.m.f, a, x) }
+  return let_(q.m, q.m.plain.bool, r)
+}
+
+// Returns `true` where the fields of `o` from the `k`th of `set` on all pass.
+function partsPass(q: Asking, set: PartAsk[], k: i32, o: Opnd) {
+  if k == set.length { return answer(q, 1) }
+  const p = set[k]
+  const x = let_(
+    q.m,
+    q.b.repOf(p.ask.t),
+    { gfV: o, gfIx: p.at, gfAt: -1, gfStored: false, gfStr: false, gfShared: false },
+  )
+  const is_ = passes(q, p.ask, x)
+  const outer = startIf(q)
+  partsPass(q, set, k + 1, o)
+  endIf(q, is_, outer)
+}
+
+// Returns `true` where every element of list `o` passes `a`.
+function eachPasses(q: Asking, a: Ask, o: Opnd) {
+  const m = q.m
+  const int = m.plain.int
+  const at = irVarNew(m.f, int, -1, "local", -1)
+  stmt(m, { asDst: at, asSrc: oiOf(int, 0) })
+  const out = q.labels
+  const next = out + 1
+  q.labels += 2
+  const outer = m.at
+  m.at = []
+  const most = let_(m, int, { llV: o, llAt: -1 })
+  const done_ = let_(m, m.plain.bool, { poOp: "ge", poArgs: [ovOf(at), most] })
+  yesWhere(q, done_)
+  const x = let_(
+    m,
+    q.b.repOf(a.t),
+    { elV: o, elIx: ovOf(at), elRow: -1, elNul: false, elTake: false },
+  )
+  const go = passes(q, a, x)
+  const then = m.at
+  m.at = []
+  stmt(m, { brLabel: out, brHas: false, brVal: oiOf(m.plain.bool, 0) })
+  const leave = m.at
+  m.at = then
+  stmt(m, sIf(go, [], leave, -1, true))
+  const t = let_(m, int, { poOp: "add", poArgs: [ovOf(at), oiOf(int, 1)] })
+  stmt(m, { asDst: at, asSrc: t })
+  stmt(m, { brLabel: next, brHas: false, brVal: oiOf(m.plain.bool, 0) })
+  const turn = m.at
+  m.at = []
+  stmt(m, { lpLabel: next, lpBody: turn })
+  const run = m.at
+  m.at = outer
+  stmt(m, { bkLabel: out, bkBody: run, bkOut: -1 })
+}
