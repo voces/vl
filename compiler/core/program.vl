@@ -7,7 +7,9 @@ import { Source, Wrong } from "./record"
 import { Types, newTypes } from "./table"
 import { aroundAll, wordsAt } from "./place_words"
 import { buildProgram, reached } from "./unit"
+import { CodeEntry } from "./places"
 import { layoutsOf } from "./storage"
+import { withEquals } from "./equals"
 import {
   FuncDecl,
   NumLit,
@@ -27,7 +29,12 @@ import { brokenWrites } from "./writes"
 import { AskedPart, Fault } from "./asked"
 
 // `run` is what the next build may take from.
-export type Answer = { wrong: Wrong[], bytes: u8[], run: Run }
+export type Answer = {
+  wrong: Wrong[],
+  bytes: u8[],
+  entries: CodeEntry[],
+  run: Run,
+}
 
 function said(ts: Types, faults: Fault[]): Wrong[] {
   if faults.length == 0 { return [] }
@@ -127,12 +134,13 @@ function besides(wrong: Wrong[], faults: Fault[]): Fault[] {
 
 // Compiles the program of `sources`, each after those it imports. What `before` walked and still
 // stands is not walked again; for the next build to take from this one, `keep` is set. Without
-// `emit` the program is checked and no bytes come out.
+// `emit` the program is checked and no bytes come out. `-O` goes on with an `optimized` file.
 export function compileCore(
   sources: Source[],
   before: Run | null,
   keep: boolean,
   emit: boolean = true,
+  optimized: boolean = false,
 ): Answer {
   const ts = if before == null { newTypes() } else { before.ts }
   const run = newRun(ts, before)
@@ -142,16 +150,29 @@ export function compileCore(
   const text = wrongText(sources, done.called)
   const faults = if text.length == 0 { done.faults } else { besides(text, done.faults) }
   if text.length + faults.length > 0 {
-    return { wrong: text.concat(said(ts, faults)), bytes: [], run }
+    return { wrong: text.concat(said(ts, faults)), bytes: [], entries: [], run }
   }
   const all = reached(run, done.starts)
   const layouts = layoutsOf(ts, all.map((i) => i.puts))
   const broken = brokenWrites(run, done.starts, all, layouts)
-  if broken.length > 0 { return { wrong: said(ts, broken), bytes: [], run } }
-  if !emit { return { wrong: [], bytes: [], run } }
-  const b = buildProgram(run, done.starts, all, layouts)
-  if b.why != "" {
-    return { wrong: [{ node: -1, tok: -1, text: b.why }], bytes: [], run }
+  if broken.length > 0 {
+    return { wrong: said(ts, broken), bytes: [], entries: [], run }
   }
-  return { wrong: [], bytes: b.bytes, run }
+  if !emit { return { wrong: [], bytes: [], entries: [], run } }
+  const b = buildProgram(
+    run,
+    done.starts,
+    withEquals(run, all, layouts),
+    layouts,
+    optimized,
+  )
+  if b.why != "" {
+    return {
+      wrong: [{ node: -1, tok: -1, text: b.why }],
+      bytes: [],
+      entries: [],
+      run,
+    }
+  }
+  return { wrong: [], bytes: b.bytes, entries: b.entries, run }
 }

@@ -1,0 +1,125 @@
+// Where a module of the code generator starts and what its synthetic globals say; docs/architecture/ir-unit.md.
+
+import { GLOBAL_CONST, GLOBAL_MUT, wValI32 } from "./emit_bytes"
+import {
+  fbArrayNewDefault,
+  fbArrayNewFixed,
+  fbEnd,
+  fbI32Const,
+  fbRefNull,
+  fbRefNullValtype,
+  fbRefValtype,
+  fbStructNew,
+  packedFieldsReset,
+  vidHeapsReset,
+  vidResvReset,
+  wBytes,
+  wU8,
+} from "./emit_bytes"
+import { lazyPlansFresh, lzp } from "./emit_lazy_plans"
+import { strBuildTail, strBytesOf, tplIntoGive } from "./emit_str_parts"
+import { mResetTypeIntern, sharedHelpersReset } from "./gen_helpers"
+import {
+  SYNTH_CONST_REF,
+  SYNTH_EMPTY_BACKING,
+  SYNTH_FMT_SCRATCH,
+  SYNTH_SITE_BUF,
+  SYNTH_SITE_EDGE,
+  SYNTH_STR,
+  ba8Ty,
+  emitErr,
+  emitFailed,
+  emitSoftFail,
+  emitSoftMsg,
+  fc,
+  fmtScratchLen,
+  fnCtxFresh,
+  fnStmts,
+  gSynthArg,
+  gSynthInit,
+  gSynthKind,
+  genStateReset,
+  mapDeleteReset,
+  sBackTy,
+  sTy,
+  synthNames,
+  synthReset,
+} from "./gen_state"
+import { irPrebuildReset } from "./ir_build"
+import { eqPlanReset } from "./ir_eq"
+import { idxFailGlobalDecl, idxFailReset } from "./ir_index_trap"
+import { fieldGlobalDecl } from "./ir_lower"
+import { repStoreReset } from "./ir_rep_store"
+import { valKeyEmitReset } from "./ir_val_key"
+import { memoCompileReset } from "./memo"
+
+// Clears the state of the generator's own files. `emitProgramReset` calls it for a checked program and
+// `unitsOpen` for a module of units, which never runs the passes that fill the rest.
+export function genOpen() {
+  // First, so no memo key carries an earlier compile's inputs into this one.
+  memoCompileReset()
+  genStateReset()
+  lzp = lazyPlansFresh()
+  repStoreReset()
+  fnStmts = []
+  mResetTypeIntern()
+  vidHeapsReset()
+  vidResvReset()
+  packedFieldsReset()
+  sharedHelpersReset()
+  synthReset()
+  valKeyEmitReset()
+  // The IR prebuild's tables and FNREP's, before any unit of this program is built.
+  irPrebuildReset()
+  eqPlanReset()
+  idxFailReset()
+  tplIntoGive(-1)
+  mapDeleteReset()
+  emitFailed = false
+  emitErr = ""
+  emitSoftFail = false
+  emitSoftMsg = ""
+  fc = fnCtxFresh(-1, -1)
+}
+
+// Writes synthetic global `i`'s entry of the global section; false, writing nothing, where the entry
+// names a function or a tag of a checked program.
+export function synthRuntimeDecl(i: i32): boolean {
+  if fieldGlobalDecl(i) || idxFailGlobalDecl(i) { return true }
+  const kind = gSynthKind[i]
+  // An append site's pair is mutable and starts empty; every other synthetic is a constant.
+  if kind == SYNTH_SITE_BUF {
+    fbRefNullValtype(sBackTy())
+    wU8(GLOBAL_MUT)
+    fbRefNull(sBackTy())
+  } else if kind == SYNTH_SITE_EDGE {
+    wValI32()
+    wU8(GLOBAL_MUT)
+    fbI32Const(0)
+  } else if kind == SYNTH_EMPTY_BACKING {
+    fbRefValtype(gSynthArg[i])
+    wU8(GLOBAL_CONST)
+    fbArrayNewFixed(gSynthArg[i], 0)
+  } else if kind == SYNTH_CONST_REF {
+    fbRefValtype(gSynthArg[i])
+    wU8(GLOBAL_CONST)
+    wBytes(gSynthInit[i])
+  } else if kind == SYNTH_STR {
+    fbRefValtype(sTy())
+    wU8(GLOBAL_CONST)
+    strBuildTail(strBytesOf(synthNames[gSynthArg[i]]))
+  } else if kind == SYNTH_FMT_SCRATCH {
+    // `u8[]` of `fmtScratchLen` zero bytes: its backing, its length and its capacity.
+    fbRefValtype(gSynthArg[i])
+    wU8(GLOBAL_CONST)
+    fbI32Const(fmtScratchLen)
+    fbArrayNewDefault(ba8Ty())
+    fbI32Const(fmtScratchLen)
+    fbI32Const(fmtScratchLen)
+    fbStructNew(gSynthArg[i])
+  } else {
+    return false
+  }
+  fbEnd()
+  return true
+}
