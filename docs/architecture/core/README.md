@@ -31,14 +31,17 @@ don't change when another module does.
 | `deliver.vl` | how a value gets to a place | `compiler/core/deliver.vl:deliver` |
 | `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
 | `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation`, `compiler/core/annotations.vl:typeOfResult` |
+| `names.vl` | which declaration a name means, and what is wrong with a name | `compiler/core/names.vl:namesOf`, `compiler/core/name_words.vl:nameWords` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 
 One function answers each question. A caller that combines two of them to decide a third is asking
 a question that belongs in one of these files.
 
 The core has no module-level mutable state. A function takes the table it works on as its first
-argument. It imports the syntax tree, `rep_node.vl`, `intern.vl`, `strutil.vl` and
-`const_exact.vl`, and nothing of `check_*`, `emit_*`, `elab_*` or `inst_*`.
+argument. It imports the syntax tree, `bind.vl`, `rep_node.vl`, `intern.vl`, `strutil.vl` and
+`const_exact.vl`, and nothing of `check_*`, `emit_*`, `elab_*` or `inst_*`. For the names it offers
+in an error it also reads `check_suggest.vl`, whose answers depend on spellings alone,
+`check_diag_text.vl` and `missing_import.vl`.
 
 ## How it works
 
@@ -217,6 +220,10 @@ slot its values are read into is given too, and a record brings the slots inside
 - `scripts/both-cores.vl` runs every program of the repository on the core and grades it by what the
   program declares. The gate row `both cores` holds `scripts/both-cores/right.txt`.
 - `tests/vl/core/` has a test for each rule, with the spec's own examples.
+- A test that compiles a program links nearly the whole compiler, which takes more than a minute, so those
+  tests are modules of one file, `tests/vl/core/linked.test.vl`: put a new one in `tests/vl/core/linked/` as
+  `<name>.vl`, import it there, and it costs seconds. A test that asks about types alone compiles in
+  seconds and is a `.test.vl` of its own.
 - `tests/vl/core/laws.test.vl` holds these laws on random types, recursive ones included: one type
   spelled two ways has one key in two tables; what goes in two steps goes in one; a join takes each
   arm, in any order; a record from a slot joins as the record the slot is written at; a test leaves

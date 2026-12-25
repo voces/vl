@@ -1,0 +1,99 @@
+// What the core hands `-O`, and that it runs as the plain file does.
+
+import { IoError, writeFile } from "std:fs"
+import { expect, fail, it } from "std:test"
+import { compileCore } from "../../../../compiler/core/program"
+import { forgetTexts, sourcesOf } from "../../support/core_program"
+import { vlRun } from "../../support/fmtcli"
+import { scratchDir } from "../../support/harness"
+
+const DIR = scratchDir("core-optimized")
+
+// The file of the program `src`, plain or for `-O`, and what it prints.
+function made(src: string, optimized: boolean): { bytes: u8[], out: string } {
+  forgetTexts()
+  const texts = [{ key: "m", src, uses: [] }]
+  const a = compileCore(sourcesOf(texts), null, false, true, optimized)
+  expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+  const f = DIR + (if optimized { "/o.wasm" } else { "/p.wasm" })
+  if writeFile(f, a.bytes) is IoError { fail("cannot write " + f) }
+  const r = vlRun(["run", f], null, [])
+  return { bytes: a.bytes, out: (r.out + r.err).trim().replaceAll("\n", " ") }
+}
+
+// How many times the file `b` makes an object (`struct.new`).
+function objects(b: u8[]): i32 {
+  let n = 0
+  for i in 1 until b.length {
+    if b[i - 1] == 0xfb && b[i] == 0 { n = n + 1 }
+  }
+  return n
+}
+
+it(
+  "a small record that a function takes and gives back goes as its fields",
+  () => {
+    const src = "type V = { x: f64, y: f64 }\n"
+      + "function add(a: V, b: V): V { return { x: a.x + b.x, y: a.y + b.y } }\n"
+      + "function run(n: i32): f64 {\n"
+      + "  let p: V = { x: 0.0, y: 0.5 }\n"
+      + "  for i in 0 until n { p = add(p, { x: 1.0, y: 2.0 }) }\n"
+      + "  return p.x + p.y\n"
+      + "}\n"
+      + "print(run(10))\n"
+    const plain = made(src, false)
+    const opt = made(src, true)
+    expect(plain.out).toEqual("30.5")
+    expect(opt.out).toEqual("30.5")
+    expect(objects(plain.bytes) > 0).toEqual(true)
+    expect(objects(opt.bytes)).toEqual(0)
+  },
+)
+
+it(
+  "a list's header read once before a loop is read in each arm of an `if`",
+  () => {
+    const src = "type A = { a: f64, b: f64, c: f64, d: f64 }\n"
+      + "type B = { v: f64, n: i32 }\n"
+      + "function f(p: B[]): f64 {\n"
+      + "  let s: f64 = 0.0\n"
+      + "  for i in 0 until 8 {\n"
+      + "    let r: A = if i > 3 {\n"
+      + "      { a: 0.0, b: p[1 % p.length].v, c: p[1 % p.length].v, d: p[0].v }\n"
+      + "    } else { { a: 1.0, b: 1.0, c: p[1 % p.length].v, d: 2.0 } }\n"
+      + "    s = s + r.a + r.b + r.c + r.d\n"
+      + "  }\n"
+      + "  return s\n"
+      + "}\n"
+      + "print(f([{ v: 3.0, n: 1 }, { v: 5.0, n: 2 }]))\n"
+    const plain = made(src, false)
+    expect(plain.out).toEqual("88")
+    expect(made(src, true).out).toEqual(plain.out)
+  },
+)
+
+it(
+  "a record inside a record is taken apart where it is written in another order than it is stored",
+  () => {
+    const src = "type P = { x: i32, y: i32 }\n"
+      + "type B = { pos: P, vel: P, mass: i32 }\n"
+      + "function f(m: i32): i32 {\n"
+      + "  let s = 0\n"
+      + "  for i in 0 until m {\n"
+      + "    const b: B = { vel: { y: i, x: 2 }, pos: { x: i + s, y: 1 }, mass: s }\n"
+      + "    b.pos.x += b.vel.x\n"
+      + "    const p = b.pos\n"
+      + "    p.y += b.mass\n"
+      + "    s += b.pos.x + b.pos.y * b.vel.y\n"
+      + "  }\n"
+      + "  return s\n"
+      + "}\n"
+      + "print(f(5))\n"
+    const plain = made(src, false)
+    const opt = made(src, true)
+    expect(plain.out).toEqual("1438")
+    expect(opt.out).toEqual(plain.out)
+    expect(objects(plain.bytes)).toEqual(0)
+    expect(objects(opt.bytes)).toEqual(0)
+  },
+)

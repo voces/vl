@@ -2,6 +2,11 @@
 // (docs/architecture/ir-unit.md). It mints reps and heap types, hands over each function as an
 // `IrFn` built from them, and gets back its code entry and the shared helpers the code calls. What a
 // producer imports is this file, `ir.vl`, `rep_node.vl` and `ir_rep_store.vl`.
+import { genStateLeft } from "./gen_state"
+import { mapValKeyReset, repNever, rtClear } from "./rep_table"
+import { emitFail } from "./emit_bytes"
+import { tsEmitted, tsRuntimeEntry } from "./gen_types"
+import { trapFlushReset } from "./trap_flush"
 import { repPrim } from "./ir_reps"
 import { irMapSetFnCode, irMapSetFuncType, mapCompactTysOf } from "./ir_helper"
 import { mapRowShape } from "./map_shapes"
@@ -81,7 +86,7 @@ import { irUnitLoops, irWriteOut } from "./ir_loops"
 import { labelsPast, unitSite } from "./ir_loops"
 import { irInlineCalls } from "./ir_inline"
 import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
-import { irLowerThunk } from "./ir_lower"
+import { EntryRow, irLowerThunk, irThunkRows } from "./ir_lower"
 import { i32ToStr } from "./ast"
 import { wTarget } from "./emit_bytes"
 import {
@@ -93,17 +98,11 @@ import {
 import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
 import { WasmRef, wasmRefsOf } from "./wasm_refs"
 import { cloStructTy } from "./gen_state"
-import { fnrepDecidedReset } from "./fnrep_state"
+import { TRAP_FLUSH, trapFlushGive } from "./trap_flush"
 import { HOLE_BYTES, tplIntoFn, tplIntoGive } from "./emit_str_parts"
-import {
-  emitProgramReset,
-  synthGlobalDecl,
-  tsEmitEntry,
-  tsEmitted,
-} from "./emit_sections"
+import { genOpen, synthRuntimeDecl } from "./gen_open"
 import { tailHelpFnCode, tailHelpFuncType } from "./gen_helpers"
-import { repScalarsOpen } from "./emit_rep"
-import { repMint, repNodeAt } from "./rep_table"
+import { repNodeAt } from "./rep_table"
 export { repMint, repReserve, repSet } from "./rep_table"
 import { irRefInstall } from "./ir_build_ref"
 import {
@@ -226,9 +225,12 @@ export function unitModuleWhy(): string { return uWhy }
 // Starts module `m`: every rep and heap type of an earlier one is gone. Shared helpers take the
 // function indexes after its own.
 export function unitsOpen(m: UnitModule) {
-  fnrepDecidedReset() // fixed: as at the start of any compile
-  repScalarsOpen(() => { emitProgramReset(-1) }) // fixed: the same
+  genStateLeft() // fixed: a checked program's state is gone
+  genOpen() // fixed: as at the start of any compile
+  rtClear() // fixed: no rep is minted
+  mapValKeyReset() // fixed: no key type is coded
   irRefInstall() // fixed: it always sets the same hooks
+  trapFlushReset() // fixed: a unit has no import for a trap's reason
   uModule = m // name, but for `umOptimized`: key
   unitSession = unitSession + 1 // fixed: no code reads it
   uTypeNames = [] // name
@@ -264,6 +266,7 @@ export function unitsOpen(m: UnitModule) {
   gHelpsOnAsk = true // fixed: here
   fmtScratchLen = UNIT_HOLES * HOLE_BYTES // fixed: here, and `strNotBare` keeps to it
   tplIntoGive(m.umIntText) // name: `i`
+  trapFlushGive(m.umFuncs.indexOf(TRAP_FLUSH)) // name: a shared helper's alone
   gImports = if prints > 0 { 4 } else { 0 } // name: a print's, which the module must import
   gNeedsI64Print = m.umFuncs.indexOf(PRINTS[4]) >= 0 // name: the same
   gF64PrintIdx = m.umFuncs.indexOf(PRINTS[5]) // name: the same
@@ -382,7 +385,8 @@ export function repStored(r: i32, seen: i32[]): boolean {
       || n.rnDisc == 1 && repStoreHeap(r) != -1 && repStored(n.rnInner, seen)
     RList => repStoreHeap(r) >= 0 && repStoreBack(r) >= 0 && repStored(n.rlsElem, seen)
     RRecord => repStoreHeap(r) >= 0 && n.rrFields.every((x) => repStored(x, seen))
-    RAtom | RMap | RBox | RClosure | RUnsup | RNoValue | RLayouts | RRaw => false
+    RLayouts => n.rlOf.every((x) => repStored(x, seen))
+    RAtom | RMap | RBox | RClosure | RUnsup | RNoValue | RRaw => false
   }
 }
 
@@ -428,7 +432,9 @@ export function unitMapResync(): i32 {
 export function unitGlobalEntry(i: i32): u8[] {
   const out: u8[] = []
   const prev = wTarget(out)
-  synthGlobalDecl(i)
+  if !synthRuntimeDecl(i) {
+    emitFail("a unit asked for a global only a checked program has")
+  }
   wTarget(prev)
   return out
 }
@@ -438,13 +444,21 @@ export function unitTypeEntry(ix: i32): u8[] {
   const out: u8[] = []
   tsEmitted = ix
   const prev = wTarget(out)
-  tsEmitEntry(mAllocKind[ix], mAllocSlot[ix])
+  if !tsRuntimeEntry(mAllocKind[ix], mAllocSlot[ix]) {
+    emitFail("emitProgram: a unit has no heap type of this kind")
+  }
   wTarget(prev)
   return out
 }
 
-// A function's code entry and every index in it, or why the producer's `IrFn` is broken.
-export type UnitCode = { ucWhy: string, ucCode: u8[], ucRefs: WasmRef[] }
+// A function's code entry, every index in it and the bytes of each statement span (`irSpanNoteKind`),
+// or why the producer's `IrFn` is broken.
+export type UnitCode = {
+  ucWhy: string,
+  ucCode: u8[],
+  ucRefs: WasmRef[],
+  ucRows: EntryRow[],
+}
 
 // A raw call states no signature, so it can't go to function `i` where that is the producer's own.
 function rawCallNotBare(i: i32): string {
@@ -741,8 +755,6 @@ function repNotHeld(r: i32): string {
   }
 }
 
-export function noValueRep(): i32 { return repMint({ nvNever: true }) }
-
 // Writes `run`, a walk's body reading each element as variable `v`, onto `out` once for each of
 // `vals`, the elements of a list nothing writes; false, with nothing written, past the limits: the
 // producer then writes the loop. The copies' labels start at 2^20, above the producer's own.
@@ -754,7 +766,7 @@ export function unitWalk(
   vals: i32[],
 ): boolean {
   if vals.length > UNROLL_MAX_TRIPS { return false }
-  const w = unitSite(f, -1, -1, noValueRep(), labelsPast(f, 1048576))
+  const w = unitSite(f, -1, -1, repNever(), labelsPast(f, 1048576))
   return irWriteOut(w, out, run, v, vals, WALK_MAX_NODES)
 }
 
@@ -792,7 +804,7 @@ export function unitReady(f: IrFn): string {
         + i32ToStr(i)
     }
   }
-  const none = noValueRep()
+  const none = repNever()
   irUnitLoops(f, none)
   irInlineCalls(f)
   irUnitPasses(f, none)
@@ -802,7 +814,12 @@ export function unitReady(f: IrFn): string {
 
 // Takes `f` through the passes, the verifier and the lowering.
 export function unitCode(f: IrFn): UnitCode {
-  const out: UnitCode = { ucWhy: unitReady(f), ucCode: [], ucRefs: [] }
+  const out: UnitCode = {
+    ucWhy: unitReady(f),
+    ucCode: [],
+    ucRefs: [],
+    ucRows: [],
+  }
   if out.ucWhy != "" { return out }
   const v = irVerify(f)
   out.ucWhy = if v.vfRule == 0 { irLowerThunk(f, out.ucCode) } else { "rule " + i32ToStr(v.vfRule) + " at node " + i32ToStr(v.vfNode) + ": " + v.vfMsg }
@@ -812,5 +829,6 @@ export function unitCode(f: IrFn): UnitCode {
   emitErr = ""
   if out.ucWhy != "" { return out }
   if !wasmRefsOf(out.ucCode, out.ucRefs) { out.ucWhy = "unreadable code" }
+  out.ucRows = irThunkRows()
   return out
 }

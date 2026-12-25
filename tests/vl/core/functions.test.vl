@@ -1,5 +1,5 @@
-// Functions inside others and lambdas that a `const` names (`compiler/core/functions.vl`): what a call
-// of one hands over, and what is refused.
+// Functions inside others, lambdas, and functions as values (`compiler/core/functions.vl`, `closures.vl`,
+// `stands.vl`): what a call of one hands over, at which types each is made, and what is refused.
 
 import { expect, it } from "std:test"
 import { startsWith } from "std:str"
@@ -150,5 +150,104 @@ it("takes neither names nor defaults in a call of a function value", () => {
 it("refuses a function as a key that only a write says", () => {
   expect(wrong("const m = Map()\nm[{ f: (x: i32) => x }] = 1\nprint(m.length)")).toEqual(
     "A {f: function}-keyed Map is refused — a `Map`/`Set` key must be a value type `==` compares",
+  )
+})
+
+// The functions that are made for a written function type, in the order they were first asked for.
+function atTypes(src: string): string {
+  const r = walked(src)
+  expect(r.w.faults.map((f) => words(r.ts, f.asked)).join("; ")).toEqual("")
+  return r.all
+    .filter((i) => i.stands != null)
+    .map(
+      (i) => i.params.slice(0, i.params.length - 1).map((p) => showType(r.ts, p)).join(" ")
+        + " to "
+        + showType(r.ts, i.result),
+    )
+    .join(", ")
+}
+
+const F = "type F = (x: f64) => f64\n"
+
+it("makes a function at the written type that it is handed to", () => {
+  expect(
+    atTypes(
+      F
+        + "function half(x) { return x / 2 }\nfunction ap(f: F) { return f(7) }\nprint(ap(half))",
+    ),
+  ).toEqual(
+    "f64 to f64",
+  )
+})
+
+it("gives a number of a function at the type that is written", () => {
+  expect(
+    atTypes(
+      "function ap(f: (x: i32) => f64) { return f(7) }\nprint(ap((x) => x + 1))",
+    ),
+  ).toEqual(
+    "i32 to f64",
+  )
+})
+
+it("refuses a function whose result its written type does not take", () => {
+  expect(wrong("const f: (x: i32) => string = (x) => x + 1\nprint(f(1))")).toEqual(
+    "expected (i32) => string, got function",
+  )
+})
+
+it("takes a value back only where the written type gives one", () => {
+  expect(
+    wrong("function f(g: () => void) { g() }\nf(() => { return 1 })").length > 0,
+  ).toEqual(
+    true,
+  )
+  expect(wrong("function f(g: () => void) { g() }\nf(() => 1)")).toEqual("")
+})
+
+it("counts the arguments of a call through a written type", () => {
+  expect(wrong(F + "function ap(f: F) { return f(1, 2) }\nprint(ap((x) => x))")).toEqual(
+    "wrong number of arguments: expected 1, got 2",
+  )
+})
+
+it("binds a type parameter from what a function gives", () => {
+  const r = walked(
+    "function ap<A, B>(f: (A) => B, x: A): B { return f(x) }\nprint(ap((x) => x + 0.5, 1))",
+  )
+  expect(r.w.faults.map((f) => words(r.ts, f.asked)).join("; ")).toEqual("")
+  const made = r.all.filter((i) => i.name == "ap")
+  expect(made.map((i) => showType(r.ts, i.result)).join(" ")).toEqual("f64")
+})
+
+it(
+  "calls a field that holds a function before a function that takes the record",
+  () => {
+    expect(wrong("const r = { f: (x: i32) => x + 1 }\nprint(r.f(1))")).toEqual(
+      "",
+    )
+    expect(wrong("const r = { f: (x: i32) => x + 1 }\nprint(r.f())")).toEqual(
+      "wrong number of arguments: expected 1, got 0",
+    )
+  },
+)
+
+it("says nothing more of a name that is declared twice", () => {
+  expect(
+    wrong("function v() { return 1 }\nconst v = (n: i32) => n\nprint(v(8))").includes(
+      ";",
+    ),
+  ).toEqual(
+    false,
+  )
+})
+
+it("keeps apart the variables of one name that nested functions reach", () => {
+  expect(
+    inner(
+      "function f(g: string) {\n  function k() { print(g) }\n  function i(g: i32) {\n    function m() { k() }\n    m()\n    print(g)\n  }\n  i(1)\n}\nf(\"a\")",
+    ),
+  ).toEqual(
+    "i32 string, string, string",
   )
 })

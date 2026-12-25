@@ -1,33 +1,29 @@
 // Strings: literals, joins, comparisons, bytes, and the methods and parts every string has.
 
-import { BinExpr, CharLit, Ident, Index, nodeAt, nodeChildren } from "../ast"
-import { OVar, Opnd, Rhs, SLet, StrOp, ovOf, sIf } from "../ir"
+import { CharLit } from "../ast"
+import { OVar, Opnd, RStrOp, SLet, StrOp, ovOf, sIf } from "../ir"
 import { decodeStr, strToCps } from "../strutil"
-import {
-  assign,
-  closeBody,
-  imm,
-  joinVar,
-  let_,
-  local,
-  openBody,
-  stmt,
-} from "./code"
+import { assign, closeBody, joinVar, let_, local, openBody, stmt } from "./code"
 import { literalTree } from "./consts"
 import { shapeOf } from "./shapes"
-import { BOOL, I32, NEVER, STR, U8, intText } from "./table"
+import { BOOL, I32, I64, NEVER, STR, U8, intText } from "./table"
 import { listOf } from "./types"
 import {
   Binding,
   Value,
   Walk,
   argumentsAt,
-  bindingOf,
+  atEnd,
+  constOperand,
   constant,
+  convert,
   deliverTo,
   fault,
+  goneBy,
   held,
+  isGone,
   noValue,
+  numberAt,
   operand,
   plain,
   unbuilt,
@@ -55,7 +51,7 @@ export function character(n: CharLit): Value {
   return constant(literalTree(intText(if cps.length > 0 { cps[0] } else { 0 })))
 }
 
-function operation(op: StrOp, args: Opnd[]): Rhs {
+export function operation(op: StrOp, args: Opnd[]): RStrOp {
   return { soOp: op, soArgs: args, soAt: -1, soHoles: [], soGrow: null }
 }
 
@@ -66,21 +62,59 @@ export function joined(w: Walk, l: Value, r: Value, rAt: i32): Value {
   const had = l.join
   const args: Opnd[] = []
   const reads: Value[] = []
+  const holes: boolean[] = []
   if had != null && takeBack(w, had.node, had.reads) {
     for a in had.args { args.push(a) }
     for v in had.reads { reads.push(v) }
+    for h in had.holes { holes.push(h) }
   } else {
     args.push(l.op)
+    holes.push(false)
     if l.read != null { reads.push(l) }
   }
-  args.push(b)
-  if r.read != null { reads.push(r) }
-  const v = plain(STR, let_(w.b, STR, operation("concat", args)))
+  // A number on its own is a part like any other.
+  const own = r.join
+  if own != null
+    && own.holes.length == 1
+    && holes.filter((h) => h).length < MOST_HOLES
+    && takeBack(w, own.node, own.reads) {
+    args.push(own.args[0])
+    holes.push(true)
+    for v in own.reads { reads.push(v) }
+  } else {
+    args.push(b)
+    holes.push(false)
+    if r.read != null { reads.push(r) }
+  }
+  return joinOf(w, args, reads, holes)
+}
+
+// The most numbers that one join writes.
+const MOST_HOLES = 32
+
+function joinOf(
+  w: Walk,
+  args: Opnd[],
+  reads: Value[],
+  holes: boolean[],
+): Value {
+  const o = operation("concat", args)
+  o.soHoles = holes
+  const v = plain(STR, let_(w.b, STR, o))
   // Code that nothing reaches has no statement to take back.
   if w.b.ended == null {
-    v.join = { node: w.b.at[w.b.at.length - 1], args, reads }
+    v.join = { node: w.b.at[w.b.at.length - 1], args, reads, holes }
   }
   return v
+}
+
+// The text of whole number `v`, which the join that it is a part of writes in place.
+export function wholeHole(w: Walk, v: Value, node: i32): Value {
+  // A constant comes to its value at the width of its own type first (L7.3).
+  const t = v.tree
+  const own = shapeOf(w.ts, v.ty)
+  const o = if t == null { numberAt(w, v, I64, node) } else { atEnd(w, v, () => convert(w, constOperand(w, t, own, node), own, I64)) }
+  return joinOf(w, [o], if v.read == null { [] } else { [v] }, [true])
 }
 
 // Drops statement `node` from the open body, unless something has written a variable in `reads`.
@@ -120,7 +154,7 @@ export function growsIn(w: Walk, b: Binding, v: Value) {
       soOp: "site",
       soArgs: j.args,
       soAt: -1,
-      soHoles: [],
+      soHoles: j.holes,
       soGrow: {
         sgName: w.i.key + " " + intText(j.node),
         sgMode: if first { 1 } else { 2 },
@@ -149,8 +183,8 @@ export function compared(w: Walk, op: string, l: Opnd, r: Opnd): Value {
 // The text of `v` in a string's hole.
 export function rendered(w: Walk, v: Value, node: i32): Value {
   const t = shapeOf(w.ts, v.ty)
-  if t == STR || t == NEVER { return v }
-  if t != BOOL { return unbuilt(w, node, "a number in a string") }
+  if t == STR || isGone(t) { return v }
+  if t != BOOL { return unbuilt(w, node, "a value of this type in a string") }
   const out = joinVar(w.b, STR)
   const outer = openBody(w.b)
   assign(w.b, out, { osAt: -1, osRep: STR, osText: "true" })
@@ -171,7 +205,7 @@ export function byteAt(
   node: i32,
 ): Value {
   const i = deliverTo(w, ix, I32, node)
-  const v = viewOf(s) ?? held(w, s, mark).op
+  const v = held(w, s, mark).op
   stmt(w.b, { bcV: v, bcIx: i })
   return plain(
     I32,
@@ -192,59 +226,15 @@ export function byteAt(
 }
 
 export function lengthOf(w: Walk, s: Value): Value {
-  return plain(I32, let_(w.b, I32, { llV: viewOf(s) ?? s.op, llAt: -1 }))
-}
-
-// The slice that stands for `s` in the loop being walked, which writes no variable that has one.
-function viewOf(s: Value): Opnd | null {
-  const r = s.read
-  return if r == null || r.view < 0 { null } else { ovOf(r.view) }
-}
-
-// Walks a loop with `build`. Each string variable that the code under `nodes` reads by index and
-// never writes is a slice there: where its bytes lie is then read once, before the first turn.
-export function overViews(w: Walk, nodes: i32[], build: () => void) {
-  const read: {[string]: boolean} = Map()
-  const written: {[string]: boolean} = Map()
-  for n in nodes { usesOf(n, read, written) }
-  const views: Binding[] = []
-  for name in read.keys() {
-    const b = bindingOf(w, name)
-    if b == null || written.has(name) || shapeOf(w.ts, b.ty) != STR { continue }
-    const holds = b.view < 0 && b.cell == "" && b.tree == null && !b.ahead
-    if !holds || w.unset.includes(b.slot) { continue }
-    const s = ovOf(b.slot)
-    const end = let_(w.b, I32, { llV: s, llAt: -1 })
-    const v = local(w.b, STR)
-    assign(w.b, v, let_(w.b, STR, operation("slice", [s, imm(I32, 0), end])))
-    b.view = v
-    views.push(b)
-  }
-  build()
-  for b in views { b.view = -1 }
-}
-
-// Notes the names under `node` that are read by index, and those that are written.
-function usesOf(
-  node: i32,
-  read: {[string]: boolean},
-  written: {[string]: boolean},
-) {
-  if node < 0 { return }
-  const n = nodeAt(node)
-  if n is Index {
-    const s = nodeAt(n.idxArr)
-    if s is Ident { read[s.identName] = true }
-  }
-  if n is BinExpr && n.binOp == "=" {
-    const to = nodeAt(n.binLeft)
-    if to is Ident { written[to.identName] = true }
-  }
-  for k in nodeChildren(node) { usesOf(k, read, written) }
+  return plain(I32, let_(w.b, I32, { llV: s.op, llAt: -1 }))
 }
 
 // What a string's method takes after the string, and gives.
 type Method = { strOp: StrOp, takes: i32[], gives: i32 }
+
+function taking(strOp: StrOp, takes: i32[], gives: i32): Method {
+  return { strOp, takes, gives }
+}
 
 function methodNamed(name: string): Method | null {
   return match name {
@@ -258,10 +248,6 @@ function methodNamed(name: string): Method | null {
     "bytes" => taking("bytes", [], NEVER)
     _ => null
   }
-}
-
-function taking(strOp: StrOp, takes: i32[], gives: i32): Method {
-  return { strOp, takes, gives }
 }
 
 // Whether every string has method `name`.
@@ -300,11 +286,30 @@ export function method(
     vs.push(w.run.expr(w, a, m.takes[i]))
     marks.push(w.b.at.length)
   }
-  if vs.some((v) => v.ty == NEVER) { return noValue() }
+  if vs.some((v) => isGone(v.ty)) { return goneBy(vs.map((v) => v.ty)) }
   const types = [STR].concat(m.takes)
   const args = argumentsAt(w, [self].concat(nodes), types, types, vs, marks)
   const t = if m.strOp == "bytes" { listOf(w.ts, U8, false) } else { m.gives }
   return plain(t, let_(w.b, t, operation(m.strOp, args)))
+}
+
+// `fromCodePoints(cs)`: the string of those characters.
+export function ofCodePoints(w: Walk, nodes: i32[], node: i32): Value {
+  if nodes.length != 1 {
+    fault(
+      w,
+      node,
+      { q: "arity", least: 1, most: 1, got: nodes.length, name: "fromCodePoints" },
+    )
+    return noValue()
+  }
+  const to = listOf(w.ts, I32, false)
+  const cs = w.run.expr(w, nodes[0], to)
+  if isGone(cs.ty) { return cs }
+  // The operation reads its list twice.
+  const list = local(w.b, to)
+  assign(w.b, list, deliverTo(w, cs, to, nodes[0]))
+  return plain(STR, let_(w.b, STR, operation("fromcps", [ovOf(list)])))
 }
 
 // `fromCodePoint(c)`: the string of that one character.

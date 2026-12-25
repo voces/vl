@@ -3,7 +3,7 @@
 [Architecture](../README.md) › [`core`](README.md) › `core-containers`
 
 **Status:** partial. Lists, small-integer lists, records, maps and sets: literals, spreads, `+`, rest
-parameters, reads, writes, walks, `===` and the methods of each. Every other operation is
+parameters, reads, writes, walks, `==`, `===` and the methods of each. Every other operation is
 refused by name.
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type:
@@ -20,6 +20,8 @@ how anything is stored, and no refusal depends on it.
 - `compiler/core/records.vl:recordLiteral` makes a record.
 - `compiler/core/maps.vl`: `newMap` makes a map or a set, `readEntry` and `writeEntry` are `m[k]`,
   `mapMethod` is a method call on one, and `walked` and `keyAt` are what a walk reads.
+- `compiler/core/equals.vl`: `overlap` answers whether two types have a value in common, and `withEquals`
+  adds the functions that a program's compares call.
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
 - `compiler/core/values.vl:Maybe` is a read that may find nothing.
@@ -90,6 +92,18 @@ keys alone (`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`
 answered by the rules of lists, and a value goes into one through `intoSlot`. A read finds the entry, which
 is its test, and then takes the value (`compiler/core/maps.vl:readEntry`).
 
+**Equality.** The walk decides only whether two types may be compared (`compiler/core/equals.vl:overlap`):
+two number types and two types with no value in common are refused. It leaves the compare as one
+operation. Once every storage is known, `withEquals` writes one function for each pair of types that are
+met. It compares lists by length and element, records field by field, and maps and sets by looking up each
+key of one in the other. Records are equal only at one type
+([T4.3](../../spec/records.md#t4-3)), so a side that may have several layouts is first told apart by its
+layout, and fields that its place does not name count.
+
+**Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a
+key's floats follow another rule ([T7.3](../../spec/records.md#t7-3)). They read a key of several layouts
+as a union whose member is told by its heap type (`compiler/ir_eq.vl:eqUnionSide`).
+
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and
 after its body whether the entries have moved. The questions are written by name, and
 `compiler/core/map_steps.vl:addReads` turns them into code once the whole program is known: where nothing is
@@ -110,24 +124,25 @@ into them.
 
 ## How it is checked
 
-`tests/vl/core/containers.test.vl` and `tests/vl/core/maps.test.vl` compile small programs, load what comes
-out and compare their output or their refusal, and
-`tests/vl/core/storage.test.vl` asks `brokenBy` directly. Random programs with lists and records are
+`tests/vl/core/linked/containers.vl`, `tests/vl/core/linked/maps.vl` and
+`tests/vl/core/linked/equals.vl` compile small programs, load what comes out and compare their output or
+their refusal, and `tests/vl/core/storage.test.vl` asks `brokenBy` directly. Random programs with lists and records are
 compared with today's compiler: programs with more fields than their slots name are compared with
-the same program without those fields.
+the same program without those fields. Random values of one type are compared, and used as keys, where the
+answer is known from how they were made.
 
 ## Gaps
 
 - Slots are told apart by their type's shape, so a write in one list counts for the records of every list of
   that shape that the module or its imports fill.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
-- A map whose keys are records of several layouts is refused, and so is `m[k] += v`.
-- Lists of several types, equality and a value that may be null are refused.
+- A map whose keys are maps or sets is refused, and so is `m[k] += v`.
+- Lists of several types and a value that may be null are refused.
 - Any call ends what is known of a list's length, also one that can't shorten it.
 - `typeof` in a declared type is refused, and so is `typeof` of anything but a variable or a field.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
-- `made.vl` (`eitherType`, `settled`, `ofKind`, `keepsAll`) and `opens.vl:tell` ask for each form of type by an
+- `made.vl` (`eitherType`, `settled`, `ofKind`, `withRest`) and `opens.vl:tell` ask for each form of type by an
   `if`, so a new form is not found missing by the compiler.
 - An object literal in an arm of an `if` that is an argument is refused where it sets a field that the
   parameter's type does not have. As the argument itself, it is accepted.

@@ -1,19 +1,77 @@
 // Compiles a program by the new core in place of the pipeline that `driver.vl` runs
 // (docs/architecture/core/README.md). Only the tooling compiler holds it.
 
-import { P } from "./ast"
+import { P, declNameTokOf, i32ToStr, nodeTokOf, tokLine } from "./ast"
 import { compileCore } from "./core/program"
-import { parsedModules, reportWrong, setOtherBuild } from "./driver"
-import { ropePush } from "./emit_bytes"
-import { W } from "./gen_state"
+import {
+  emitSrcNodes,
+  parsedModules,
+  reportWrong,
+  setOtherBuild,
+} from "./driver"
+import { CodeEntry } from "./core/places"
+import { ropePush, wBytes, wName, wSection, wTarget, wULEB } from "./emit_bytes"
+import { W, gEmitNames, gEmitSrcMap } from "./gen_state"
+import { srcmapFileOfTok } from "./srcmap"
 
-function build(emit: boolean): i32 {
+// Where function `e` is declared, as its name in a trace says it.
+function declared(e: CodeEntry): string {
+  const at = if e.node >= 0 { e.node } else if e.rows.length > 0 { e.rows[0].node } else { -1 }
+  const t = nodeTokOf(at)
+  if t < 0 { return "" }
+  const file = srcmapFileOfTok(t)
+  const own = if e.node >= 0 { declNameTokOf(e.node) } else { -1 }
+  // A lambda has no name of its own to stand at.
+  const line = if own >= 0 { tokLine(own) } else if e.node >= 0 { tokLine(t) } else { 1 }
+  return "@" + (if file == "" { "" } else { file + ":" }) + i32ToStr(line)
+}
+
+function nameSection(entries: CodeEntry[]) {
+  const named = entries.filter((e) => e.name != "")
+  const map: u8[] = []
+  const was = wTarget(map)
+  wULEB(named.length)
+  for e in named {
+    wULEB(e.index)
+    wName(e.name + declared(e))
+  }
+  const sec: u8[] = []
+  wTarget(sec)
+  wName("name")
+  // The module's own name, then the functions'.
+  wBytes([0, 3, 2, 118, 108, 1])
+  wULEB(map.length)
+  wBytes(map)
+  wTarget(was)
+  wSection(0, sec)
+}
+
+function srcSection(entries: CodeEntry[]) {
+  const from: i32[] = []
+  const to: i32[] = []
+  const nodes: i32[] = []
+  for e in entries {
+    const whole = if e.node < 0 { [] } else { [{ from: e.from, to: e.to, node: e.node }] }
+    for r in whole.concat(e.rows) {
+      from.push(r.from)
+      to.push(r.to)
+      nodes.push(r.node)
+    }
+  }
+  emitSrcNodes(from, to, nodes)
+}
+
+function build(emit: boolean, optimized: boolean): i32 {
   const modules = parsedModules()
   if P.diags.length > 0 { return 1 }
-  const r = compileCore(modules, null, false, emit)
+  const r = compileCore(modules, null, false, emit, optimized)
   for w in r.wrong { reportWrong(w.text, w.node, w.tok) }
   if r.wrong.length > 0 { return 2 }
   ropePush(W, r.bytes)
+  if gEmitNames != 0 {
+    nameSection(r.entries)
+    if gEmitSrcMap != 0 { srcSection(r.entries) }
+  }
   return 0
 }
 

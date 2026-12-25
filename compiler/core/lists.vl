@@ -9,7 +9,6 @@ import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
 import { assign, end, imm, let_, local, mayResize, stageAt, stmt } from "./code"
 import { Tree, constAt } from "./consts"
 import { elementOf, keyOf } from "./joins"
-import { tokOf } from "./record"
 import { putInto } from "./storage"
 import { byteAt, isStr } from "./strings"
 import { membersOf, shapeOf, structure, unionOf } from "./shapes"
@@ -23,6 +22,7 @@ import {
   TypeNode,
   U16,
   U8,
+  UNKNOWN,
   VOID,
   intText,
   typeAt,
@@ -35,7 +35,9 @@ import {
   deliverTo,
   delivered,
   fault,
+  goneBy,
   held,
+  isGone,
   isNum,
   meets,
   noValue,
@@ -229,13 +231,16 @@ export type Place = { list: Value, at: Value, marks: i32[], node: i32 }
 // read and written.
 export function placeOf(w: Walk, n: Index, again: boolean): Place | null {
   const o = w.run.expr(w, n.idxArr, -1)
-  const list = if o.ty == NEVER { o } else { named(w, o) }
+  const list = if isGone(o.ty) { o } else { named(w, o) }
   const from = w.b.at.length
-  const key = if o.ty == NEVER || !isKeyed(w, o.ty) { I32 } else { keyRead(w, o.ty) }
+  const key = if isGone(o.ty) || !isKeyed(w, o.ty) { I32 } else { keyRead(w, o.ty) }
   const i = w.run.expr(w, n.idxIndex, key)
   if o.open >= 0 { fault(w, n.idxArr, { q: "unknown" }) }
   if o.ty == NEVER || i.ty == NEVER { return null }
-  if listNode(w, o.ty) == null && !isStr(w, o.ty) && !isKeyed(w, o.ty) {
+  if o.ty != UNKNOWN
+    && listNode(w, o.ty) == null
+    && !isStr(w, o.ty)
+    && !isKeyed(w, o.ty) {
     fault(w, n.idxArr, { q: "index", on: o.ty })
     return null
   }
@@ -260,7 +265,7 @@ export function readElement(w: Walk, p: Place, node: i32): Value {
 
 function readAt(w: Walk, p: Place, node: i32): Value {
   const os = operandsOf(w, p)
-  w.b.tok = tokOf(node)
+  w.b.node = node
   stmt(w.b, { bcV: os[0], bcIx: os[1] })
   const v = elementAt(w, p.list.ty, load(os[0], os[1]))
   v.made = madeElement(w, p.list, v)
@@ -284,7 +289,7 @@ export function elementAt(w: Walk, ty: i32, read: Rhs): Value {
 // What element `v` of `list` is where nothing else holds the list: it is made anew with its list.
 export function madeElement(w: Walk, list: Value, v: Value): Made | null {
   const m = list.made
-  if m == null || isNum(v.ty) || v.ty == NEVER { return null }
+  if m == null || isNum(v.ty) || isGone(v.ty) { return null }
   const n = typeAt(w.ts, structure(w.ts, m.ty))
   return if n.form == "list" { { at: [], ty: n.kids[0], list: { made: m, ty: list.ty } } } else { null }
 }
@@ -374,9 +379,9 @@ export function writeElement(
 ): Value {
   const inner = nodeAt(n.binRight)
   const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
-  if p == null {
+  if p == null || p.list.ty == UNKNOWN {
     w.run.expr(w, if both == null { n.binRight } else { both.binRight }, -1)
-    return noValue()
+    return if p == null { noValue() } else { goneBy([UNKNOWN]) }
   }
   if isStr(w, p.list.ty) {
     fault(w, node, { q: "immutable" })
@@ -411,7 +416,7 @@ export function writeElement(
   // A call or a push in `e` may move the elements, so it has to be over before the store finds them.
   const x = if used || mayResize(w.b, from) { named(w, plain(t, o)).op } else { o }
   const os = operandsOf(w, p)
-  w.b.tok = tokOf(node)
+  w.b.node = node
   stmt(w.b, { bcV: os[0], bcIx: os[1] })
   stmt(w.b, { lsV: os[0], lsIx: os[1], lsSrc: x, lsProven: false })
   return plain(t, x)

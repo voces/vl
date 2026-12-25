@@ -25,7 +25,7 @@ export type CodeVar = { ty: i32, role: VarKind, slot: i32 }
 
 // `calls` are the functions called: an `RCall`'s callee is an index into it. `globals` are the
 // variables of modules, and a read's or a write's `Sym` is one into that. `ats` gives each statement
-// the token it comes from.
+// the syntax node it comes from.
 export type Code = {
   stmts: IrNode[],
   ats: i32[],
@@ -70,13 +70,13 @@ export function newCode(result: i32): Code {
   }
 }
 
-// A builder: statements go to the end of `at`, and come from token `tok`.
+// A builder: statements go to the end of `at`, and come from syntax node `node`.
 export type Builder = {
   code: Code,
   at: i32[],
   // The body, open or around the open one, that a trap ended, or null.
   ended: i32[] | null,
-  tok: i32,
+  node: i32,
   labels: i32,
   calls: {[string]: i32},
   // How many times a list may have got shorter, or another been put in its place.
@@ -91,7 +91,7 @@ export function newBuilder(result: i32): Builder {
     code,
     at: code.body,
     ended: null,
-    tok: -1,
+    node: -1,
     labels: 0,
     calls: Map(),
     cuts: 0,
@@ -102,11 +102,11 @@ export function newBuilder(result: i32): Builder {
 export function stmt(b: Builder, n: IrNode): i32 {
   if b.ended != null {
     b.code.stmts.push({ tpWhy: 0 })
-    b.code.ats.push(b.tok)
+    b.code.ats.push(b.node)
     return b.code.stmts.length - 1
   }
   b.code.stmts.push(n)
-  b.code.ats.push(b.tok)
+  b.code.ats.push(b.node)
   const id = b.code.stmts.length - 1
   b.at.push(id)
   if resizing(b, n) == "shortens" { b.cuts += 1 }
@@ -173,7 +173,7 @@ export function stageAt(b: Builder, ty: i32, o: Opnd, k: i32): Opnd {
   const t = joinVar(b, ty)
   if b.ended != null { return ovOf(t) }
   b.code.stmts.push({ asDst: t, asSrc: o })
-  b.code.ats.push(b.tok)
+  b.code.ats.push(b.node)
   const id = b.code.stmts.length - 1
   b.at.push(id)
   let i = b.at.length - 1
@@ -305,8 +305,8 @@ export function numberOf(b: Builder, name: string): Opnd {
   return let_(b, I32, { rlVal: at, rlSlot: true })
 }
 
-// Notes that the code hands on something that calls `f`. Gives its place among the functions called.
-export function noteCall(b: Builder, f: Callee): i32 {
+// The place of `f` among the functions that the code uses.
+export function uses(b: Builder, f: Callee): i32 {
   const k = b.calls[f.key] ?? b.code.calls.length
   if k == b.code.calls.length {
     b.code.calls.push(f)
@@ -319,10 +319,14 @@ export function noteCheck(b: Builder, key: string) {
   if !b.code.checks.includes(key) { b.code.checks.push(key) }
 }
 
+// What an `RPrint` has for its flush here: `print`'s own, a trap's, or none since the text goes on.
+export const LINE_END = 3
+export const TRAP_END = -1
+export const NO_END = -2
+
 export function call(b: Builder, f: Callee, args: Opnd[]): Rhs {
-  const k = noteCall(b, f)
   return {
-    caCallee: k,
+    caCallee: uses(b, f),
     caArgs: args,
     caNever: false,
     caEnv: false,
