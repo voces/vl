@@ -1,0 +1,203 @@
+// A type match and a type test, `match T { … }` and `if T is X { … }`, which choose by the type that a call
+// gives a type parameter (T9.11). An instance has one type there, so it walks one arm, and the others are no
+// part of it.
+
+import {
+  FuncDecl,
+  IfStmt,
+  IsExpr,
+  MatchExpr,
+  SHAPE_MATCH,
+  SHAPE_TEST,
+  TS_APP,
+  TS_ARR,
+  TS_INFER,
+  TS_MAP,
+  TS_NAME,
+  TS_UNION,
+  Unary,
+  annTsOf,
+  nodeAt,
+  shapeInferRows,
+  shapeRowOf,
+  shapeSubjAt,
+  tsKidAt,
+  tsKindAt,
+  tsTextAt,
+} from "../ast"
+import { every, find, some } from "std:array"
+import { unwrapped } from "./annotations"
+import { kindOf } from "./fits"
+import { split } from "./joins"
+import { isOpen } from "./opens"
+import { isNew, membersOf, same, shapeOf } from "./shapes"
+import { NEVER, NULL, UNKNOWN } from "./table"
+import { typeAt } from "./tops"
+import { Value, Walk, bare, fault, mayBeNull, noValue, unbuilt } from "./values"
+
+// The arm or branch that an instance takes, a node or -1 for an `else` that is not there, and what the names
+// that its pattern binds with `infer` mean there.
+export type Taken = { body: i32, names: {[string]: i32} }
+
+// Whether `match` `node` looks at a type.
+export function matchesType(node: i32): boolean {
+  return shapeRowOf(node, SHAPE_MATCH) >= 0
+}
+
+// The type test that is the condition at `node`, or -1. The one of `T !is X` stands under a `!`.
+export function typeTestAt(node: i32): i32 {
+  const at = if node < 0 { -1 } else { bare(node) }
+  if at < 0 { return -1 }
+  const n = nodeAt(at)
+  if n is Unary && n.unOp == "!" {
+    const of = if n.unArg < 0 { null } else { nodeAt(n.unArg) }
+    return if of is IsExpr && of.isNeg == 1 && shapeRowOf(n.unArg, SHAPE_TEST) >= 0 { n.unArg } else { -1 }
+  }
+  return if shapeRowOf(at, SHAPE_TEST) >= 0 { at } else { -1 }
+}
+
+// The arm of `n` that this instance takes, or null after a fault.
+export function armFor(w: Walk, n: MatchExpr, node: i32): Taken | null {
+  const t = lookedAt(w, shapeSubjAt(shapeRowOf(node, SHAPE_MATCH)), node)
+  if t == null { return null }
+  for body, k in n.matchBodies {
+    for j in n.matchArmStart[k] until n.matchArmStart[k] + n.matchArmCount[k] {
+      const names: {[string]: i32} = Map()
+      if fits(w, t, n.matchPats[j], names) { return { body, names } }
+    }
+  }
+  if t == NEVER {
+    const d = nodeAt(w.i.decl)
+    refuse(
+      w,
+      node,
+      "no arm of `"
+        + (if d is FuncDecl { d.fnName } else { "" })
+        + "`'s match accepts `never`",
+    )
+  } else {
+    fault(w, node, { q: "uncovered", on: t })
+  }
+  return null
+}
+
+// The branch of `n` that this instance takes where its condition is a type test, or null after a fault.
+export function branchFor(w: Walk, n: IfStmt): Taken | null {
+  const at = typeTestAt(n.ifCond)
+  if at < 0 { return null }
+  const c = nodeAt(at)
+  const t = lookedAt(w, shapeSubjAt(shapeRowOf(at, SHAPE_TEST)), at)
+  if t == null || !(c is IsExpr) { return null }
+  const names: {[string]: i32} = Map()
+  const holds = fits(w, t, at, names)
+  return if holds == (c.isNeg == 0) { { body: n.ifThen, names } } else { { body: n.ifElse, names } }
+}
+
+// The type that `name` has in this instance, or null where that is not known, after a fault.
+export function lookedAt(w: Walk, name: string, node: i32): i32 | null {
+  const t = w.i.types[name]
+  if t == null {
+    unbuilt(w, node, "a choice by the type `" + name + "`")
+    return null
+  }
+  if t == UNKNOWN || isOpen(w.opens, t) {
+    unbuilt(w, node, "a choice by a type that nothing has given yet")
+    return null
+  }
+  return t
+}
+
+// Refuses the call that took the arm or branch at `node`, with what the library says (T9.11a).
+export function refuse(w: Walk, node: i32, text: string): Value {
+  fault(w, node, { q: "refuse", name: text })
+  w.live = false
+  return noValue()
+}
+
+// Runs `build` where the names of `taken` mean the types it gives them. What it makes keeps them.
+export function within(w: Walk, taken: Taken, build: () => void) {
+  if taken.names.length == 0 { return build() }
+  const outer = w.i.types
+  const own: {[string]: i32} = Map()
+  for name, t in outer { own[name] = t }
+  for name, t in taken.names { own[name] = t }
+  w.i.types = own
+  build()
+  w.i.types = outer
+}
+
+// Whether every value of type `t` is one that pattern `p` takes, where the pattern promises no more than
+// `t` has (T9.11b). `names` gets what its `infer`s bind.
+function fits(w: Walk, t: i32, p: i32, names: {[string]: i32}): boolean {
+  if t == NEVER { return false }
+  if !(nodeAt(p) is IsExpr) { return true }
+  const at = unwrapped(annTsOf(p))
+  const kind = tsKindAt(at)
+  if kind == TS_NAME && tsTextAt(at) == "record" {
+    return !isNew(w.ts, t) && kindOf(w.ts, t).form == "record"
+  }
+  if kind == TS_NAME && tsTextAt(at) == "function" {
+    const form = kindOf(w.ts, t).form
+    return form == "func" || form == "known"
+  }
+  if shapeInferRows(p).length > 0 {
+    return !isNew(w.ts, t) && binds(w, t, p, at, names)
+  }
+  const x = typeAt(w, p)
+  if x == NEVER { return false }
+  // A nominal type is reached by its own name alone.
+  if isNew(w.ts, t) { return membersOf(w.ts, x).some((m) => same(w.ts, m, t)) }
+  const one = kindOf(w.ts, x).form
+  if (one == "list" || one == "map" || one == "set")
+    && membersOf(w.ts, t).length > 1 {
+    return false
+  }
+  if membersOf(w.ts, x).some((m) => isNew(w.ts, m)) {
+    return membersOf(w.ts, t).every(
+      (m) => membersOf(w.ts, x).some((q) => same(w.ts, m, q)),
+    )
+  }
+  const parts = split(w.ts, t, x)
+  return parts.yes != NEVER && parts.no == NEVER
+}
+
+// The same for pattern `p`, spelled at `at`, which binds names: `(infer U) | null`, or one list, map or set.
+function binds(
+  w: Walk,
+  t: i32,
+  p: i32,
+  at: i32,
+  names: {[string]: i32},
+): boolean {
+  const kind = tsKindAt(at)
+  if kind == TS_UNION {
+    if !mayBeNull(w.ts, t) || shapeOf(w.ts, t) == NULL { return false }
+    const u = [0, 1]
+      .map((k) => unwrapped(tsKidAt(at, k)))
+      .find((k) => tsKindAt(k) == TS_INFER)
+      ?? -1
+    names[tsTextAt(u)] = split(w.ts, t, NULL).no
+    return true
+  }
+  const n = kindOf(w.ts, t)
+  if kind == TS_ARR || kind == TS_APP && tsTextAt(at) == "Set" {
+    if n.form != (if kind == TS_ARR { "list" } else { "set" }) { return false }
+    names[tsTextAt(unwrapped(tsKidAt(at, 0)))] = n.kids[0]
+    return true
+  }
+  if n.form != "map" { return false }
+  const kids = if kind == TS_MAP { [-1, tsKidAt(at, 0)] } else { [tsKidAt(at, 0), tsKidAt(at, 1)] }
+  for k, i in kids {
+    const part = unwrapped(k)
+    if part >= 0 && tsKindAt(part) == TS_INFER {
+      names[tsTextAt(part)] = n.kids[i]
+    }
+  }
+  // A written key or value has to be the map's own.
+  let whole = NEVER
+  within(w, { body: -1, names }, () => { whole = typeAt(w, p) })
+  const x = kindOf(w.ts, whole)
+  return x.form == "map"
+    && same(w.ts, x.kids[0], n.kids[0])
+    && same(w.ts, x.kids[1], n.kids[1])
+}

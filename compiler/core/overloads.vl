@@ -2,12 +2,12 @@
 // first parameters are of kinds with no value in common (M5.1), and those that come with the
 // receiver's type (E11.4).
 
-import { includes, some } from "std:array"
+import { every, find, includes, some } from "std:array"
 import { lastIndexOf } from "std:str"
 import { kindOf, knownAs } from "./fits"
 import { getDeclExported, getDeclPropOf } from "../ast"
 import { Answer, Import, Module, Signature, startOf } from "./record"
-import { membersOf, shapeOf } from "./shapes"
+import { membersOf, same, shapeMembers, shapeOf } from "./shapes"
 import { BOOL, NEVER, STR, Types, intText, typeAt } from "./table"
 import { answerOf, passedOn, publicOf } from "./tops"
 import { Run, Walk, isNum, newWalk } from "./values"
@@ -60,12 +60,60 @@ export function byTypeName(w: Walk, t: i32, name: string): Answer[] {
 
 // The key of the other module that declares the type `t` is named by, or "".
 function declaredIn(w: Walk, t: i32): string {
+  const key = moduleOf(w, t)
+  return if key == w.m.key { "" } else { key }
+}
+
+// The key of the module that declares the type `t` is named by, or "".
+function moduleOf(w: Walk, t: i32): string {
   const n = typeAt(w.ts, knownAs(w.ts, t))
   if n.form != "alias" && n.form != "new" { return "" }
   const at = n.name.lastIndexOf("#")
   if at < 0 { return "" }
-  const key = n.name.slice(0, at)
-  return if key == w.m.key { "" } else { key }
+  return n.name.slice(0, at)
+}
+
+// The function that writes a value of type `t` into a string: the `toString` of that very type in the module
+// that declares it (L7.3a), or null.
+export function rendererOf(w: Walk, t: i32): Answer | null {
+  const m = w.run.modules[moduleOf(w, t)]
+  if m == null { return null }
+  const is_ = knownAs(w.ts, t)
+  const own = typeAt(w.ts, is_)
+  return meaningsIn(w, m, "toString").find((a) => {
+    const s = a.sig
+    if a.home.key != m.key || s == null || s.holes != null { return false }
+    if s.params.length != 1 || s.params[0] < 0 || !s.self { return false }
+    const to = typeAt(w.ts, knownAs(w.ts, s.params[0]))
+    return to.name == own.name && same(w.ts, knownAs(w.ts, s.params[0]), is_)
+  })
+}
+
+// Whether a union with a `toString` of its own is a part of union `t`: a value then says no more than which
+// member of `t` it is.
+export function holdsRendered(w: Walk, t: i32): boolean {
+  const all = shapeMembers(w.ts, shapeOf(w.ts, t))
+  if all.length < 3 { return false }
+  const seen: string[] = []
+  const todo = [w.m.key]
+  while todo.length > 0 {
+    const key = todo.pop()
+    const m = w.run.modules[key]
+    if m == null || seen.includes(key) { continue }
+    seen.push(key)
+    for _name, x in m.imports { todo.push(x.key) }
+    for a in meaningsIn(w, m, "toString") {
+      const s = a.sig
+      if s == null || !s.self || s.params[0] < 0 { continue }
+      const part = shapeMembers(w.ts, shapeOf(w.ts, s.params[0]))
+      if part.length > 1
+        && part.length < all.length
+        && part.every((k) => all.includes(k)) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 // The module of std that every value of type `t` has its methods from, or "".
