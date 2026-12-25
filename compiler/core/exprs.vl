@@ -3,7 +3,7 @@
 import { layoutPart } from "./flat"
 import { every } from "std:array"
 import { eitherMade, metMade } from "./made"
-import { NO, knownAs, mayFit, stands } from "./fits"
+import { NO, isApart, knownAs, mayFit, stands } from "./fits"
 import {
   ArrayLit,
   AsExpr,
@@ -54,6 +54,7 @@ import { grantOf } from "./generics"
 import { OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
   Tree,
+  aloneType,
   constAt,
   countTree,
   isRun,
@@ -132,13 +133,13 @@ import {
 import { Answer } from "./record"
 import { answerOf, sharedNamed, topConst } from "./tops"
 import {
-  givenBy,
+  assignedValue,
   isKeyed,
-  kept,
   listField,
   listNode,
   placeOf,
   readElement,
+  rightSide,
   writeElement,
 } from "./lists"
 import { mapField, putEntry, readEntry } from "./maps"
@@ -172,7 +173,7 @@ import { functionValue } from "./closures"
 import { calledLocal, lambdaHere } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { callOf } from "./calls"
-import { callOwn, operatorOf } from "./operators"
+import { callOwn, leftFor, operatorOf } from "./operators"
 import { asString, atBase, based } from "./newtypes"
 import { castOf } from "./casts"
 import {
@@ -377,9 +378,9 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
     return noValue()
   }
   if b.ty == NEVER || own.ty == NEVER { return noValue() }
-  const v = kept(w, own, b.ty, used)
-  const stored = store(w, b, v, n.binRight, used)
-  return givenBy(v, stored)
+  const right = rightSide(w, own, b.ty, used)
+  const stored = store(w, b, right, n.binRight, used)
+  return if used { assignedValue(w, right, stored) } else { stored }
 }
 
 // `x[i] = e` and `x[i] op= e` where function `set` writes the element, `o` the value of `x`. It gives what is
@@ -400,7 +401,7 @@ function putOwn(
   }
   const nodes = [t.idxIndex, n.binRight]
   if n.binCompound == "" && !used {
-    return callOwn(w, set, o, t.idxArr, nodes, node)
+    return callOwn(w, set, o, t.idxArr, nodes, node, -1)
   }
   const s = set.sig
   const wants = if s == null || s.holes != null || s.params.length != 3 { [-1, -1] } else { s.params.slice(1, 3) }
@@ -417,6 +418,7 @@ function putOwn(
       t.idxArr,
       [t.idxIndex],
       n.binLeft,
+      -1,
     )
   }
   const v = expr(w, n.binRight, wants[1])
@@ -424,7 +426,7 @@ function putOwn(
   if isGone(v.ty) || v.ty == VOID { return noValue() }
   const out = inVariable(w, v)
   w.ready[n.binRight] = out
-  callOwn(w, set, x, t.idxArr, nodes, node)
+  callOwn(w, set, x, t.idxArr, nodes, node, -1)
   for k in nodes { w.ready.delete(k) }
   return out
 }
@@ -457,7 +459,7 @@ function topBinding(w: Walk, name: string, node: i32): Binding | null {
 function element(w: Walk, n: Index, node: i32): Value {
   const o = asString(w, expr(w, n.idxArr, -1))
   const own = operatorOf(w, "[]", o)
-  if own != null { return callOwn(w, own, o, n.idxArr, [n.idxIndex], node) }
+  if own != null { return callOwn(w, own, o, n.idxArr, [n.idxIndex], node, -1) }
   const p = placeOf(w, n, o, false)
   if p == null { return noValue() }
   if p.list.ty == UNKNOWN { return goneBy([UNKNOWN]) }
@@ -573,9 +575,11 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
       return isNothing(w, op, n.binRight, node)
     }
   }
-  const left = expr(w, n.binLeft, -1)
+  const left = expr(w, n.binLeft, leftFor(w, op, n.binLeft))
   const own = operatorOf(w, op, left)
-  if own != null { return callOwn(w, own, left, n.binLeft, [n.binRight], node) }
+  if own != null {
+    return callOwn(w, own, left, n.binLeft, [n.binRight], node, want)
+  }
   const mark = w.b.at.length
   const r = expr(w, n.binRight, -1)
   if isGone(left.ty) || isGone(r.ty) {
@@ -646,7 +650,7 @@ function combined(
   const own = operatorOf(w, op, l)
   if own != null {
     w.ready[rAt] = r
-    const v = callOwn(w, own, l, lAt, [rAt], node)
+    const v = callOwn(w, own, l, lAt, [rAt], node, -1)
     w.ready.delete(rAt)
     return v
   }
@@ -1358,6 +1362,10 @@ function choice(
     && a.body.length + b.body.length == 0
     && x.ways + y.ways <= WAYS {
     w.b.at = outer
+    if want < 0 && isApart(aloneType(x), aloneType(y)) {
+      fault(w, node, { q: "unbuilt", name: "a value of several types" })
+      return noValue()
+    }
     return constant(pickTree(lasting(w, c), x, y))
   }
   // A record keeps its own type, and is known at its place's.
@@ -1434,6 +1442,7 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   const wide = widerOf(w.ts, a.ty, b.ty)
   if wide != NEVER { return wide }
   if a.tree != null && b.tree != null {
+    if isApart(aloneType(a.tree), aloneType(b.tree)) { return NEVER }
     return if a.tree.float || b.tree.float { F64 } else { I64 }
   }
   const m = meeting(w, a, b)
