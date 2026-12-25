@@ -3,7 +3,7 @@
 [Architecture](../README.md) › [`core`](README.md) › `core-unions`
 
 **Status:** partial. A union is a value of the new core: it is made, stored, joined, tested by `is`,
-`match` and `==`, and read. A cast from one is refused.
+`match` and `==`, read, cast from and written into a string.
 
 **Invariant.** What a value of several types is, is asked in one way by every construct: the types answer
 what they can (`joins.vl:split`), and one look at the value answers the rest (`looks.vl:lookOf`).
@@ -74,9 +74,24 @@ would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
 `tests/vl/core/linked/unions.vl` compiles programs and compares what they print, or their refusal.
 `vl run scripts/both-cores.vl` compares every program of `tests/cases` with its recorded output.
 
+## Casts
+
+`casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a
+cast there unless its operand is one number type, or a union of numbers that all fit the target. A pick asks
+what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss does is the suffix's
+(E8.2): `as!` stops, `as?` gives null, and `as` hands `stmts.vl:missed` the value as what is left of its type,
+which returns it from the function around the cast.
+
+A cast that names no member is refused where the type of its operand is written. In a call of a function whose
+parameter took its type from the call, it is a miss.
+
+`Value.room` says how many bits hold a whole number by what wrote it (`& 0xFF`, `>>> 24`, `% 200` of one of
+those, a choice of them). A cast to a type with that room converts and can't miss.
+
 ## Gaps
 
-- Casts from a union, and generics whose type parameter is part of one, are refused as not built.
+- A generic whose type parameter is part of a union is refused as not built.
+- A union of which one member is a union with its own `toString` is refused in a string.
 - A test between two function types is refused, and so is a value in a union that only function types tell
   apart (`shapes.vl:isNumbered`): storage numbers its members, and nothing here writes or reads that number.
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which has the

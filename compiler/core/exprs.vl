@@ -18,9 +18,12 @@ import {
   isNumeric,
   meetsAt,
   readsApart,
+  roomAfter,
+  roomOfBoth,
+  roomShifted,
   takesNumbers,
 } from "./joints"
-import { isNull, landsAs, present } from "./unions"
+import { isNull, landsAs, literalOf, present } from "./unions"
 import {
   NO,
   functionsIn,
@@ -110,6 +113,8 @@ import {
   I64,
   NEVER,
   NULL,
+  STR,
+  Types,
   UNKNOWN,
   VOID,
   intText,
@@ -984,6 +989,7 @@ function arithmetic(
   const a = numberAt(w, l, t, lAt)
   const v = plain(t, let_(w.b, t, { poOp: p, poArgs: [a, b] }))
   v.wide = if l.wide >= 0 { l.wide } else { r.wide }
+  if whole { v.room = roomAfter(op, l, r) }
   if t == F64 && !same(w.ts, l.ty, r.ty) {
     v.beside = if r.ty == F32 { l.read } else if l.ty == F32 { r.read } else { null }
   }
@@ -1029,7 +1035,13 @@ function shift(
       return noValue()
     }
     const a = numberAt(w, l, t, lAt)
-    return madeOf(l, t, let_(w.b, t, { poOp: p, poArgs: [a, imm(t, c.bits)] }))
+    const v = madeOf(
+      l,
+      t,
+      let_(w.b, t, { poOp: p, poArgs: [a, imm(t, c.bits)] }),
+    )
+    if op == ">>>" { v.room = roomShifted(l, c.bits as% i32) }
+    return v
   }
   const count = operand(w, r, rAt)
   if l.tree != null && !l.tree.float {
@@ -1638,7 +1650,7 @@ function chosen(
     return constant(pickTree(lasting(w, c), x, y))
   }
   // A record keeps its own type, and is known at its place's.
-  const goes = (v: Value) => if want >= 0
+  const goes = (v: Value) => if isWord(w.ts, v, want) { plain(literalOf(w.ts, v), v.op) } else if want >= 0
     && v.tree == null
     && varies(w.ts, want)
     && !isGone(v.ty)
@@ -1679,6 +1691,7 @@ function chosen(
   stmt(w.b, sIf(c, a.body, b.body, out, true))
   const v = plain(ty, ovOf(out))
   v.wide = if a.value.wide >= 0 { a.value.wide } else { b.value.wide }
+  if a.live && b.live { v.room = roomOfBoth(a.value, b.value) }
   v.bits = a.live
     && b.live
     && (x != null || a.value.bits)
@@ -1686,6 +1699,14 @@ function chosen(
     && (holdsBits(a.value) || holdsBits(b.value))
   v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else { eitherMade(w.ts, a.value.made, b.value.made) }
   return v
+}
+
+// Whether `v` is a text that place `want` takes for the literal that it is, and takes no other string.
+function isWord(ts: Types, v: Value, want: i32): boolean {
+  const own = if want < 0 || v.ty != STR { -1 } else { literalOf(ts, v) }
+  return own >= 0
+    && deliver(ts, STR, want, false).how == "refused"
+    && deliver(ts, own, want, true).how != "refused"
 }
 
 // Whether the arms `a` and `b`, which meet at no type of their own, are numbers of the place's type
@@ -1748,11 +1769,11 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
 
 // Whether `v`, of several types, one of which may be `null`, has one for constant `c`.
 function takesConstant(w: Walk, v: Value, c: Value): boolean {
-  const t = c.tree
-  return t != null
+  const t = if c.tree != null { numeralIn(w.ts, c.tree) } else { literalOf(w.ts, c) }
+  return t >= 0
     && v.tree == null
     && (isSeveral(w.ts, v.ty) || mayBeNull(w.ts, v.ty))
-    && deliver(w.ts, numeralIn(w.ts, t), v.ty, true).how != "refused"
+    && deliver(w.ts, t, v.ty, true).how != "refused"
 }
 
 // The type of several that values `a` and `b` meet at, or `NEVER` where one of them does not go there as it is.

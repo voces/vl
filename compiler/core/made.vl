@@ -1,12 +1,20 @@
 // Literals that take a wider type than their own (T4.5, T6.2): a list or a record that nothing else
 // holds yet is made at the type of the place it goes to, and the function is walked again with it.
 
-import { mapIndexed, some } from "std:array"
+import { every, mapIndexed, some } from "std:array"
 import { Call, nodeAt } from "../ast"
 import { Tree, aloneType, constAt } from "./consts"
 import { deliver } from "./deliver"
+import { join, settle } from "./joins"
 import { YES, isApart, numeralAlone, numeralFits } from "./fits"
-import { isNew, literalBase, same, shapeOf, structure } from "./shapes"
+import {
+  isNew,
+  literalBase,
+  same,
+  shapeMembers,
+  shapeOf,
+  structure,
+} from "./shapes"
 import {
   BOOL,
   F32,
@@ -93,7 +101,7 @@ export function eitherType(ts: Types, a: i32, b: i32): i32 {
   const kids: i32[] = []
   for name, i in x.names {
     const at = y.names.indexOf(name)
-    kids.push(if at < 0 { -1 } else { eitherType(ts, x.kids[i], y.kids[at]) })
+    kids.push(if at < 0 { -1 } else { fieldOf(ts, x.kids[i], y.kids[at]) })
   }
   if kids.some((k) => k < 0) { return -1 }
   return recordOf(
@@ -102,6 +110,22 @@ export function eitherType(ts: Types, a: i32, b: i32): i32 {
       (name, i) => ({ name, ty: kids[i], readonly_: x.marks[i] }),
     ),
   )
+}
+
+// The type of a field that is an `a` in one new record and a `b` in another (T4.10), or -1. A part that may hold
+// more of the same, as a list or a record may, is no such field: a function that calls itself would add to it for ever.
+function fieldOf(ts: Types, a: i32, b: i32): i32 {
+  const t = eitherType(ts, a, b)
+  if t >= 0 { return t }
+  const both = [madeAlone(ts, a), madeAlone(ts, b)]
+  const flat = (k: i32) => shapeMembers(ts, shapeOf(ts, k)).every(
+    (m) => typeAt(ts, literalBase(ts, m)).form == "prim",
+  )
+  if !both.every(flat) { return -1 }
+  const all = settle(ts, join(ts, both))
+  // Where one takes the other, they meet where they are.
+  if shapeMembers(ts, shapeOf(ts, all)).length < 2 { return -1 }
+  return if both.every((k) => deliver(ts, k, all, true).how != "refused") { all } else { -1 }
 }
 
 // Whether `t` is `base`, or a literal of it, and `base` is no number.

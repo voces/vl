@@ -11,6 +11,7 @@ import { eitherMade, madeAt, namedMade } from "./made"
 import { adopted } from "./opens"
 import {
   ArrayLit,
+  AsExpr,
   BinExpr,
   Block,
   BoolLit,
@@ -78,7 +79,7 @@ import {
   VOID,
   intText,
 } from "./table"
-import { membersOf, same, shapeOf } from "./shapes"
+import { membersOf, same, shapeOf, showType } from "./shapes"
 import { deliver } from "./deliver"
 import { armType, assigned, condition, expr } from "./exprs"
 import { bringAround, localFunction } from "./functions"
@@ -625,6 +626,12 @@ function giveBound(w: Walk, arg: i32, node: i32) {
   const v = expr(w, arg, bound)
   if v.ty == NEVER && live { w.i.stuck = true }
   if v.ty == NEVER || !w.live { return }
+  boundValue(w, v, arg, node)
+}
+
+// `giveBound` for value `v` of node `arg`.
+function boundValue(w: Walk, v: Value, arg: i32, node: i32) {
+  const bound = w.i.bound
   const at = placed(w, v, bound)
   const all = if w.i.result == NEVER { at } else { oneOf(w.ts, w.i.result, at) }
   const ty = if all != NEVER && same(w.ts, all, w.i.result) { w.i.result } else { at }
@@ -635,6 +642,69 @@ function giveBound(w: Walk, arg: i32, node: i32) {
   w.given.push({ value: back, ty, node: arg, bare: false })
   w.b.node = node
   giveValue(w.b, o)
+}
+
+// Returns `v`, what cast `n` at `node` did not take, from the function around it, whose result type is written
+// and takes it (E8.2). `whole` says that the cast is of a whole number.
+export function missed(
+  w: Walk,
+  v: Value,
+  n: AsExpr,
+  node: i32,
+  whole: boolean,
+) {
+  const to = if !w.i.open { w.result } else { w.i.bound }
+  const says = "`as " + n.asTy + "` propagates " + showType(w.ts, v.ty)
+  const cut = if whole && ["i32", "u8"].includes(n.asTy) { ", or `as%` to keep its low bits" } else { "" }
+  const instead = "use `as!` to trap instead, or `as?` to take the null here"
+    + cut
+  if w.top {
+    fault(
+      w,
+      node,
+      {
+        q: "cast",
+        name: says
+          + " out of the enclosing function, and there is none here — at module scope, use `as!` to trap or `as?` to take a nullable"
+          + cut,
+      },
+    )
+    return
+  }
+  if to < 0 {
+    fault(
+      w,
+      node,
+      {
+        q: "cast",
+        name: says
+          + " — "
+          + instead
+          + "; to propagate it, annotate the enclosing function's return type",
+      },
+    )
+    return
+  }
+  if to == VOID || deliver(w.ts, v.ty, to, false).how == "refused" {
+    fault(
+      w,
+      node,
+      {
+        q: "cast",
+        name: says
+          + ", which the enclosing function cannot return (it returns "
+          + showType(w.ts, to)
+          + ") — "
+          + instead,
+      },
+    )
+    return
+  }
+  if w.i.open {
+    boundValue(w, v, node, node)
+  } else {
+    giveValue(w.b, deliverTo(w, v, to, node))
+  }
 }
 
 function inOrderOfSay(given: Given[]): Given[] {
