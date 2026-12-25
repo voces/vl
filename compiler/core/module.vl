@@ -3,9 +3,10 @@
 
 import { fieldOf } from "./joins"
 import { membersOf } from "./shapes"
-import { givesAt, standsAt, stood } from "./stands"
+import { givesAt, lackedAt, standsAt, stood } from "./stands"
 import { reservedSpellingRefusal } from "../check_intrinsics"
 import { agreed } from "./findings"
+import { sameMembers } from "./same_members"
 import { AskedFit, Fault, Said, Spot, faultAt } from "./asked"
 import { newKeptCode } from "./kept"
 import {
@@ -104,9 +105,12 @@ export function newRun(ts: Types, before: Saved | null): Run {
     all,
     modules: Map(),
     cells: Map(),
+    commons: Map(),
+    commonIn: Map(),
     hosts: Map(),
     open: "",
     stale: false,
+    shown: Map(),
     grew: false,
     solve: newSolve(ts),
     opens: Map(),
@@ -118,6 +122,7 @@ export function newRun(ts: Types, before: Saved | null): Run {
     walk: (_i) => {},
     call: callValue,
     stood,
+    lacks: lackedAt,
     choose,
     gives: givesAt,
     now: null,
@@ -166,18 +171,14 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     const settled = run.all.list.length
     run.open = ""
     if k == modules.length - 1 {
-      exports = exportsOf(
-        run,
-        m,
-        modules
-          .map((x) => x.start ?? startOf(x))
-          .concat(asked)
-          .concat(own),
-      )
+      const from = modules
+        .map((x) => x.start ?? startOf(x))
+        .concat(asked)
+        .concat(own)
+      exports = askStill(run, () => exportsOf(run, m, from))
       for x in exports {
         if x.code != null { given.push(x.code) }
       }
-      walkAsked(run)
     }
     if m.start != null { madeBy(run, m, before, settled, own, exports) }
     if !isStd(m) || runs(m) { starts[m.key] = start }
@@ -245,13 +246,45 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
   return {
     starts: inOrder,
     faults: placeFaults(run, modules, from),
-    findings: agreed(run, from),
+    findings: agreed(run, from, modules),
     exports,
     hosts: run.hosts.values(),
     asked,
     alone,
     called,
   }
+}
+
+// `m` as the build before had it, or null where it has to be walked. What it needs of the modules below is
+// walked now, and a lambda there may give a variable of common_vars.vl another type: then it is asked again.
+function keptOf(
+  run: Run,
+  m: Module,
+  start: Instance,
+  before: i32,
+): Instance[] | null {
+  let tries = 0
+  while tries <= run.commons.length {
+    tries += 1
+    run.stale = false
+    const kept = reuseModule(run, m, start, before)
+    if kept == null { return null }
+    walkAsked(run)
+    if start.moved && !run.stale {
+      // What let a declaration move may be otherwise in the modules below.
+      start.order = []
+      start.moved = false
+      walkInstance(run, start)
+    }
+    if !run.stale {
+      const old = if run.before == null { null } else { run.before.modules[m.key] }
+      m.calm = old != null && old.calm
+      if old != null { m.thrown = old.thrown }
+      return kept
+    }
+    forget(run.all, before)
+  }
+  return null
 }
 
 // Walks `start`, the top level of `m`, and what `m` calls, again until its variables keep their types.
@@ -266,21 +299,13 @@ function settleModule(
   if isStd(m) && !runs(m) { return [] }
   run.open = m.key
   m.start = start
-  const kept = reuseModule(run, m, start, before)
+  const kept = keptOf(run, m, start, before)
   if kept != null {
-    walkAsked(run)
-    if start.moved {
-      // What let a declaration move may be otherwise in the modules below.
-      start.order = []
-      start.moved = false
-      walkInstance(run, start)
-    }
-    const old = if run.before == null { null } else { run.before.modules[m.key] }
-    m.calm = old != null && old.calm
-    if old != null { m.thrown = old.thrown }
+    closeCommons(run)
     return kept
   }
   run.walked[m.key] = true
+  const commons = run.commons.length
   let rounds = 0
   let own: Instance[] = []
   while true {
@@ -292,7 +317,7 @@ function settleModule(
     if !run.stale { break }
     rounds += 1
     // Each round gives a variable another type, and none takes more than four.
-    if rounds > 4 * m.cells.length + 4 {
+    if rounds > 4 * (m.cells.length + run.commons.length - commons) + 4 {
       start.faults.push(unsettled(start))
       break
     }
@@ -300,7 +325,32 @@ function settleModule(
     keepAsks(run, m, start, before)
     forget(run.all, before)
   }
+  closeCommons(run)
   return own
+}
+
+// Lets the variables of common_vars.vl made until now keep their types.
+function closeCommons(run: Run) {
+  for h in run.commons.values() { h.at = SETTLED }
+}
+
+// What `ask` gives, which asks for functions once no module is open: it is run again until the variables of
+// common_vars.vl in them keep their types.
+function askStill<T>(run: Run, ask: () => T): T {
+  const before = run.all.list.length
+  const commons = run.commons.length
+  let rounds = 0
+  while true {
+    run.stale = false
+    const out = ask()
+    walkAsked(run)
+    if !run.stale || rounds > 4 * (run.commons.length - commons) + 4 {
+      closeCommons(run)
+      return out
+    }
+    rounds += 1
+    forget(run.all, before)
+  }
 }
 
 // Notes for `m` what its top level, its variables and its functions since the first `count` instances
@@ -451,6 +501,15 @@ function declared(run: Run, s: Source): Module {
         faultAt(fieldAt(d.declAt, w.at), { q: "annotation", name: w.text }),
       )
     }
+  }
+  if !isStd(m) {
+    const scope = {
+      names: m.names,
+      vars: Map(),
+      problems: [],
+      reading: m.reading,
+    }
+    m.said = sameMembers(run.ts, m.root, scope)
   }
   return m
 }
@@ -616,24 +675,20 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
   const out: Instance[] = []
   eachFunction(run, m, (sig, at, node) => {
     if hasBound(node) {
-      const i = at(UNKNOWN)
-      walkAsked(run)
+      const i = askStill(run, () => at(UNKNOWN))
       for f in i.faults {
         if f.asked.q == "not granted" { m.faults.push(f) }
       }
     }
     const d = nodeAt(node)
     if !(d is FuncDecl) || called.has(node) || isWhole(sig) { return }
-    const i = walkedAt(
+    const params = sig.params.map((t) => if t < 0 { UNKNOWN } else { t })
+    const args = d.fnTyParams.map((_n) => UNKNOWN)
+    const i = askStill(
       run,
-      m,
-      node,
-      d.fnName,
-      sig.params.map((t) => if t < 0 { UNKNOWN } else { t }),
-      d.fnTyParams.map((_n) => UNKNOWN),
+      () => walkedAt(run, m, node, d.fnName, params, args),
     )
     out.push(i)
-    walkAsked(run)
     noteCalled(run, called, [i])
   })
   return out

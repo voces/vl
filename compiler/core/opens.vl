@@ -9,7 +9,7 @@ import { includes, indexOf, mapIndexed, some } from "std:array"
 import { Instance, OpenBy, OpenOf, OpenType } from "./record"
 import { LetDecl, nodeAt } from "../ast"
 import { startsWith } from "std:str"
-import { isNumber, kindOf } from "./fits"
+import { functionsIn, isNumber, kindOf } from "./fits"
 import { asGiven, membersOf, shapeOf, unionOf } from "./shapes"
 import { deliver } from "./deliver"
 import { settled } from "./made"
@@ -23,6 +23,7 @@ import {
   UNKNOWN,
   VOID,
   intText,
+  node,
   setBody,
   typeAt,
 } from "./table"
@@ -68,6 +69,22 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
   x.i.opens[key] = o
   x.all[name] = o
   return name
+}
+
+// The type of the part `key` of a new list or record, which begins with functions of type `t`: those, and each
+// that is written there later.
+export function openFunctions(x: Opens, key: string, t: i32): i32 {
+  if functionsIn(x.ts, t).length == 0 { return t }
+  const had = openAt(x, key, "walk")
+  const o = x.all[had]
+  if o == null { return together(x, had, t) }
+  o.by = "functions"
+  return had
+}
+
+// The functions of both `a` and `b`, types that name functions.
+function together(x: Opens, a: i32, b: i32): i32 {
+  return unionOf(x.ts, membersOf(x.ts, a).concat(membersOf(x.ts, b)))
 }
 
 function ownerOf(i: Instance): string {
@@ -171,10 +188,11 @@ function rebuilt(x: Opens, t: i32, leaf: (p: i32) => i32): i32 {
     "list" => listOf(x.ts, kids[0], n.marks[0])
     "set" => setOf(x.ts, kids[0], n.marks[0])
     "map" => mapOf(x.ts, kids[0], kids[1], n.marks[0])
-    "record" => recordOf(
+    // One with a name of its own holds variables, and keeps it.
+    "record" => if n.name != "" { node(x.ts, "record", n.name, n.names, n.marks, kids) } else { recordOf(
       x.ts,
       n.names.mapIndexed((name, k) => ({ name, ty: kids[k], readonly_: n.marks[k] })),
-    )
+    ) }
     "union" => unionOf(x.ts, kids)
     "held" => heldAt(x.ts, kids[0])
     "seen" | "proved" => kids[0]
@@ -347,6 +365,7 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
     const ty = o.ty
     const was = o.by
     o.ty = other.name
+    if was == "functions" && other.by != "place" { other.by = was }
     noteRise(x, o)
     if ty >= 0 { rise(x, other.name, ty, was) }
     return
@@ -367,12 +386,21 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
     x.itself = true
     return
   }
+  const has = if o.ty < 0 { NEVER } else { given(x, o.ty) }
+  const functions = functionsIn(x.ts, to).length > 0
+  if o.by == "functions" || functions && functionsIn(x.ts, has).length > 0 {
+    // A place of a written type sees the functions there and adds none.
+    const all = if has == NEVER { to } else { together(x, has, to) }
+    if !functions || all == has { return }
+    o.ty = all
+    noteRise(x, o)
+    return
+  }
   if o.ty >= 0 {
     if isOpen(x, o.ty) || isOpen(x, to) {
       meetOpens(x, o.ty, parts, by)
       if shapeOf(x.ts, given(x, o.ty)) == shapeOf(x.ts, given(x, to)) { return }
     }
-    const has = given(x, o.ty)
     const takes = (a: i32, b: i32) => deliver(x.ts, a, b, false).how != "refused"
     const number = (a: i32) => isNumber(shapeOf(x.ts, a))
     if o.by == "place"

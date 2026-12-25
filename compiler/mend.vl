@@ -174,6 +174,36 @@ function balanced(text: string): boolean {
   return depth == 0 && cut.diags.length == 0
 }
 
+// The first mistake from run `r` on, in the words of the whole text.
+function mistakeFrom(src: string, r: Run): MendDiag | null {
+  const d = mistakeOf(src.slice(r.from, src.length), "")
+  if d != null { d.line = r.line + d.line - 1 }
+  return d
+}
+
+// The first line of run `i` that is no comment.
+function firstLineOf(src: string, runs: Run[], i: i32): i32 {
+  for t in tokenize(src.slice(runs[i].from, runs[i].to)).tokens {
+    if t.kind != "NEWLINE" { return runs[i].line + t.line - 1 }
+  }
+  return runs[i].line
+}
+
+// The first mistake of the text from run `at` up to run `j`, parsed alone.
+function mistakeTo(src: string, runs: Run[], at: i32, j: i32): MendDiag | null {
+  const r = runs[at]
+  const text = src.slice(r.from, runs[j - 1].to)
+  const d = mistakeOf(text, if j < runs.length { MEND_NEXT } else { "" })
+  if d != null {
+    d.line = r.line + d.line - 1
+    return d
+  }
+  if P.diags.length == 0 || j == runs.length { return null }
+  // An `export` is read otherwise than a plain statement after a bracket left open.
+  const w = mistakeFrom(src, r)
+  return if w != null && w.col == 0 && w.line == firstLineOf(src, runs, j) { w } else { null }
+}
+
 // The index past the last run of the statement or damaged piece that run `at` starts, and its
 // mistake, its lines counted in the file.
 function pieceOf(
@@ -182,37 +212,12 @@ function pieceOf(
   at: i32,
 ): { next: i32, bad: MendDiag | null } {
   const r = runs[at]
-  // The first mistake from here on, in the words of the whole text.
-  const whole = (): MendDiag | null => {
-    const d = mistakeOf(src.slice(r.from, src.length), "")
-    if d != null { d.line = r.line + d.line - 1 }
-    return d
-  }
-  // The first line of run `i` that is no comment.
-  const startOf = (i: i32): i32 => {
-    for t in tokenize(src.slice(runs[i].from, runs[i].to)).tokens {
-      if t.kind != "NEWLINE" { return runs[i].line + t.line - 1 }
-    }
-    return runs[i].line
-  }
-  const alone = (j: i32): MendDiag | null => {
-    const text = src.slice(r.from, runs[j - 1].to)
-    const d = mistakeOf(text, if j < runs.length { MEND_NEXT } else { "" })
-    if d != null {
-      d.line = r.line + d.line - 1
-      return d
-    }
-    if P.diags.length == 0 || j == runs.length { return null }
-    // An `export` is read otherwise than a plain statement after a bracket left open.
-    const w = whole()
-    return if w != null && w.col == 0 && w.line == startOf(j) { w } else { null }
-  }
   let next = at + 1
-  let bad = alone(next)
+  let bad = mistakeTo(src, runs, at, next)
   if bad == null { return { next: next, bad: null } }
   const rest = tokenize(src.slice(r.from, src.length))
   let j = runsJoined(rest, runs, at)
-  let d = if j > next { alone(j) } else { bad }
+  let d = if j > next { mistakeTo(src, runs, at, j) } else { bad }
   // Past a `"` left open the brackets have no say: that is so where a later one is, too, and where
   // the mistake stands at a string over several lines.
   let quoted = rest.diags.length > 0
@@ -239,10 +244,10 @@ function pieceOf(
     && j < runs.length
     && d.line >= linesTo(src, runs[j].from)
     && balanced(src.slice(r.from, runs[j].from)) {
-    const start = startOf(j)
+    const start = firstLineOf(src, runs, j)
     const past = d.line > linesTo(src, runs[j].from)
     j = runsJoined(tokenize(src.slice(runs[j].from, src.length)), runs, j)
-    d = alone(j)
+    d = mistakeTo(src, runs, at, j)
     const end = if j < runs.length { runs[j].from } else { src.length }
     if d == null
       || d.line <= linesTo(src, end)
@@ -254,7 +259,9 @@ function pieceOf(
     }
   }
   const end = if next < runs.length { runs[next].from } else { src.length }
-  if bad != null && bad.line > linesTo(src, end) { bad = whole() ?? bad }
+  if bad != null && bad.line > linesTo(src, end) {
+    bad = mistakeFrom(src, r) ?? bad
+  }
   if bad != null {
     bad.from = r.line
     bad.to = if next < runs.length { runs[next].line } else { 2147483647 }
