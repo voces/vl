@@ -1,11 +1,12 @@
 // Expressions: each is typed and its code written in one step.
 
+import { layoutPart } from "./flat"
 import { every } from "std:array"
 import { deliver } from "./deliver"
 import { join, settle } from "./joins"
 import { eitherMade, metMade, numeralIn } from "./made"
-import { Arm, matchValue } from "./matches"
-import { asPlain, equalSeveral, isTest, sawTest, writtenOf } from "./tests"
+import { Arm, isTest, matchValue } from "./matches"
+import { asPlain, equalSeveral, writtenOf } from "./tests"
 import {
   addNumbers,
   addWide,
@@ -59,6 +60,7 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  callHasTyArgs,
   nodeAt,
   nodeChildren,
   nodeTokOf,
@@ -131,6 +133,7 @@ import {
   meets,
   narrowed,
   noValue,
+  nothing,
   numberAt,
   oneOf,
   operand,
@@ -148,7 +151,8 @@ import {
   widen,
   widerOf,
 } from "./values"
-import { answerOf, cellBinding, isAbove, topConst, variableAt } from "./tops"
+import { Answer } from "./record"
+import { answerOf, sharedNamed, topConst } from "./tops"
 import {
   givenBy,
   isKeyed,
@@ -162,9 +166,12 @@ import {
   writeElement,
 } from "./lists"
 import { mapField, putEntry, readEntry } from "./maps"
+import { getterOf, readGetter } from "./getters"
 import { Overlap, overlap } from "./equals"
 import { tested } from "./nonempty"
 import {
+  asKnown,
+  bump,
   findsNull,
   forget,
   heldNow,
@@ -176,13 +183,18 @@ import {
   nullValue,
   readKnown,
   rulesOut,
+  sawTest,
   shownBy,
   withNull,
+  wroteShared,
 } from "./nulls"
 import { bothLists, listLiteral } from "./build_lists"
 import { heldAt, varies } from "./types"
+import { functionValue } from "./closures"
+import { calledLocal, lambdaHere } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { callOf } from "./calls"
+import { callOwn, operatorOf } from "./operators"
 import { asString, atBase, based } from "./newtypes"
 import { castOf } from "./casts"
 import {
@@ -205,6 +217,8 @@ export function expr(w: Walk, node: i32, want: i32): Value {
 }
 
 function valued(w: Walk, node: i32, want: i32): Value {
+  const ready = if w.ready.length == 0 { null } else { w.ready[node] }
+  if ready != null { return ready }
   const n = nodeAt(node)
   w.b.node = node
   for m in w.matched {
@@ -231,7 +245,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     IsExpr => isTest(w, n, node)
     MatchExpr => matchValue(w, n, node, want, { of: armOf, given: armWith, choice })
     AsExpr => castOf(w, n, node)
-    FuncDecl => unbuilt(w, node, "a function value")
+    FuncDecl => lambda(w, node)
     WhileStmt | Block => unbuilt(w, node, "a block's value")
     ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | ShapeForm | UnionDecl => unbuilt(w, node, "this construct")
   }
@@ -246,15 +260,23 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
   return if isBool(w, v.ty) { operand(w, v, node) } else { imm(BOOL, 0) }
 }
 
+function lambda(w: Walk, node: i32): Value {
+  const a = lambdaHere(w, node)
+  return if a == null { noValue() } else { functionValue(w, a, node) }
+}
+
 // ── names ───────────────────────────────────────────────────────────────────
 
 function readName(w: Walk, n: Ident, node: i32): Value {
   hearNear(w, node)
+  if callHasTyArgs(node) {
+    return unbuilt(w, node, "type arguments of a function that is not called")
+  }
   const b = bindingOf(w, n.identName)
   if b == null {
-    const c = if w.known.length == 0 { null } else { variableAt(w, n.identName) }
-    const known = if c == null { -1 } else { knownOf(w, c) }
-    return if c == null || known < 0 { topConst(w, n.identName, node) } else { readKnown(w, c, known, node) }
+    if w.m.twice.has(n.identName) { return goneBy([UNKNOWN]) }
+    const a = answerOf(w, w.m, n.identName)
+    return if a.means == "function" { functionValue(w, a, node) } else { asKnown(w, topConst(w, n.identName, node), node) }
   }
   names(w, node, b)
   if b.ahead {
@@ -262,6 +284,10 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     return noValue()
   }
   if b.tree != null { return constant(b.tree) }
+  if b.func != null {
+    const a = calledLocal(w, b, node)
+    return if a == null { noValue() } else { functionValue(w, a, node) }
+  }
   if w.unset.includes(b.slot) {
     fault(w, node, { q: "unassigned", name: n.identName })
   }
@@ -321,6 +347,8 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if b.cell != "" {
     event(w, "write", b.cell, node)
     const own = storeShared(w, b, o, used)
+    wroteShared(w, b)
+    nowHolds(w, b, v.ty)
     if !used { return plain(VOID, ovOf(-1)) }
     const u = plain(b.ty, own)
     u.wide = b.wide
@@ -378,13 +406,20 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
   const t = nodeAt(at)
   const joinWith = (l: Value, r: Value, b: BinExpr) => combined(w, b.binOp, l, r, node, b.binLeft, b.binRight)
   if t is Index {
-    const p = placeOf(w, t, n.binCompound != "")
+    const o = asString(w, expr(w, t.idxArr, -1))
+    const own = operatorOf(w, "[]=", o)
+    if own != null { return putOwn(w, own, o, t, n, node, used) }
+    const p = placeOf(w, t, o, n.binCompound != "")
     if p != null && isKeyed(w, p.list.ty) {
       return putEntry(w, p, n, node, used)
     }
     return writeElement(w, p, n, node, used, joinWith)
   }
-  if t is Member { return writeField(w, n, t, node, used, joinWith) }
+  if t is Member {
+    const wrote = writeField(w, n, t, node, used, joinWith)
+    bump(w, t.memProp)
+    return wrote
+  }
   if !(t is Ident) { return unbuilt(w, at, "a write to a part of a value") }
   hearNear(w, at)
   const b = bindingOf(w, t.identName) ?? topBinding(w, t.identName, node)
@@ -410,11 +445,59 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
   return givenBy(v, stored)
 }
 
+// `x[i] = e` and `x[i] op= e` where function `set` writes the element, `o` the value of `x`. It gives what is
+// written, where that is `used`.
+function putOwn(
+  w: Walk,
+  set: Answer,
+  o: Value,
+  t: Index,
+  n: BinExpr,
+  node: i32,
+  used: boolean,
+): Value {
+  const get = operatorOf(w, "[]", o)
+  if get == null {
+    fault(w, t.idxArr, { q: "write only", on: o.ty })
+    return noValue()
+  }
+  const nodes = [t.idxIndex, n.binRight]
+  if n.binCompound == "" && !used {
+    return callOwn(w, set, o, t.idxArr, nodes, node)
+  }
+  const s = set.sig
+  const wants = if s == null || s.holes != null || s.params.length != 3 { [-1, -1] } else { s.params.slice(1, 3) }
+  const x = inVariable(w, o)
+  const i = expr(w, t.idxIndex, wants[0])
+  if isGone(i.ty) || i.ty == VOID { return noValue() }
+  w.ready[t.idxIndex] = inVariable(w, i)
+  const inner = nodeAt(n.binRight)
+  if n.binCompound != "" && inner is BinExpr {
+    w.ready[inner.binLeft] = callOwn(
+      w,
+      get,
+      x,
+      t.idxArr,
+      [t.idxIndex],
+      n.binLeft,
+    )
+  }
+  const v = expr(w, n.binRight, wants[1])
+  if inner is BinExpr { w.ready.delete(inner.binLeft) }
+  if isGone(v.ty) || v.ty == VOID { return noValue() }
+  const out = inVariable(w, v)
+  w.ready[n.binRight] = out
+  callOwn(w, set, x, t.idxArr, nodes, node)
+  for k in nodes { w.ready.delete(k) }
+  return out
+}
+
 // The top-level variable `name` that assignment `node` stores in, or null after a fault.
 function topBinding(w: Walk, name: string, node: i32): Binding | null {
   const a = answerOf(w, w.m, name)
   const at = nodeChildren(node)[0]
-  if a.cell != null && !isAbove(w, a) { return cellBinding(w, a, a.cell) }
+  const b = sharedNamed(w, name)
+  if b != null { return b }
   match a.means {
     "absent" => {
       unbuilt(w, at, "the name '" + name + "'")
@@ -435,18 +518,32 @@ function topBinding(w: Walk, name: string, node: i32): Binding | null {
 // ── parts of a value ────────────────────────────────────────────────────────
 
 function element(w: Walk, n: Index, node: i32): Value {
-  const p = placeOf(w, n, false)
+  const o = asString(w, expr(w, n.idxArr, -1))
+  const own = operatorOf(w, "[]", o)
+  if own != null { return callOwn(w, own, o, n.idxArr, [n.idxIndex], node) }
+  const p = placeOf(w, n, o, false)
   if p == null { return noValue() }
   if p.list.ty == UNKNOWN { return goneBy([UNKNOWN]) }
   return if isKeyed(w, p.list.ty) { readEntry(w, p, node) } else { readElement(w, p, node) }
 }
 
 function part(w: Walk, n: Member, node: i32): Value {
-  return partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node)
+  const l = layoutPart(w, n, node)
+  if l != null { return l }
+  return asKnown(
+    w,
+    partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node),
+    node,
+  )
 }
 
 // Part `name` of `x`, the value of `of`.
 function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
+  const get = if isGone(x.ty) { null } else { getterOf(w, x.ty, name) }
+  if get != null {
+    w.gotten[bare(node)] = true
+    return readGetter(w, get, x, name, of, node)
+  }
   const v = asString(w, x)
   if v.open >= 0 { fault(w, of, { q: "unknown" }) }
   if isGone(v.ty) { return goneBy([v.ty]) }
@@ -546,11 +643,13 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     }
   }
   const left = expr(w, n.binLeft, -1)
+  const own = operatorOf(w, op, left)
+  if own != null { return callOwn(w, own, left, n.binLeft, [n.binRight], node) }
   const compares = op == "==" || op == "!="
-  if compares { sawTest(w, n.binLeft) }
+  if compares { sawTest(w, bare(n.binLeft), left.ty) }
   const mark = w.b.at.length
   const r = expr(w, n.binRight, -1)
-  if compares { sawTest(w, n.binRight) }
+  if compares { sawTest(w, bare(n.binRight), r.ty) }
   if isGone(left.ty) || isGone(r.ty) {
     const v = goneBy([left.ty, r.ty])
     // No arithmetic takes a boolean, whatever its other operand is.
@@ -610,6 +709,13 @@ function combined(
   rAt: i32,
 ): Value {
   if isGone(l.ty) || isGone(r.ty) { return goneBy([l.ty, r.ty]) }
+  const own = operatorOf(w, op, l)
+  if own != null {
+    w.ready[rAt] = r
+    const v = callOwn(w, own, l, lAt, [rAt], node)
+    w.ready.delete(rAt)
+    return v
+  }
   return atBase(
     w,
     op,
@@ -1131,7 +1237,19 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   knowAll(w, no)
   const b = if rulesOut(no) { noArm(w, n.ifElse) } else { armOf(w, n.ifElse, want) }
   forget(w, mark)
+  if rulesOut(yes) != rulesOut(no) {
+    return only(w, if rulesOut(yes) { b } else { a }, outer)
+  }
   return choice(w, c, a, b, node, want, outer)
+}
+
+// The value of `a`, the one arm of a choice that can run, whose code goes at the end of `outer`.
+function only(w: Walk, a: Arm, outer: i32[]): Value {
+  w.b.at = outer
+  for s in a.body { w.b.at.push(s) }
+  w.unset = a.unset
+  w.live = w.live && a.live
+  return a.value
 }
 
 // Adds the values that `node` tries, the last one first.
@@ -1271,7 +1389,6 @@ function armWith(w: Walk, node: i32, give: () => Value): Arm {
 // `at == null` or `at != null`, for a read that may find nothing.
 function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
   w.asks = bare(at)
-  sawTest(w, bare(at))
   const v = expr(w, at, -1)
   const m = v.maybe
   if !isGone(v.ty) || m != null {
@@ -1286,6 +1403,7 @@ function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
     )
   }
   if m == null {
+    sawTest(w, bare(at), v.ty)
     return if isGone(v.ty) { v } else { nullTest(w, op, v, node) }
   }
   const has = lasting(w, m.has)
@@ -1427,6 +1545,12 @@ function chosen(
     fault(w, node, { q: "unbuilt", name: "a value of several types" })
   }
   for arm in [a, b] {
+    if !arm.live && arm.body.length == 0 && !isGone(ty) && ty != VOID {
+      // An arm that the types rule out has no code, and the choice still writes its variable.
+      w.b.at = arm.body
+      assign(w.b, out, nothing(w, ty).op)
+      continue
+    }
     if !arm.live || ty == NEVER || arm.value.ty == NEVER { continue }
     if arm.value.ty == VOID {
       fault(w, node, { q: "expected", to: ty, from: VOID, name: "" })

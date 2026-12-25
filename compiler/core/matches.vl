@@ -2,18 +2,18 @@
 
 import { Block, Ident, IsExpr, MatchExpr, NumLit, StrLit, nodeAt } from "../ast"
 import { concat, some } from "std:array"
-import { Opnd } from "../ir"
+import { Opnd, ovOf } from "../ir"
 import { assign, imm, joinVar, let_ } from "./code"
 import { split } from "./joins"
-import { forget, know, knownOf, readKnown, showSplit } from "./nulls"
+import { forget, know, knownOf, readKnown, sawTest, showSplit } from "./nulls"
 import { unionOf } from "./shapes"
-import { BOOL, NEVER } from "./table"
+import { BOOL, NEVER, UNKNOWN, typeAt as typeNode } from "./table"
 import {
   UNSAID,
   constantNamed,
   declaredAt,
+  mayBe,
   mayPass,
-  sawTest,
   testOf,
   writtenOf,
   writtenType,
@@ -26,6 +26,7 @@ import {
   Unset,
   Value,
   Walk,
+  bare,
   binding,
   bindingOf,
   bringIn,
@@ -34,6 +35,7 @@ import {
   lasting,
   noValue,
   operand,
+  plain,
   readOf,
   scoped,
 } from "./values"
@@ -89,6 +91,25 @@ export function matchStatement(
   over(w, n, (s) => { runFrom(w, n, 0, s, node, arms) })
 }
 
+// Whether the value of `n` passes its test.
+export function isTest(w: Walk, n: IsExpr, node: i32): Value {
+  const v = w.run.expr(w, n.isObj, -1)
+  sawTest(w, bare(n.isObj), v.ty)
+  const x = typeAt(w, node)
+  if v.ty == UNKNOWN && x != NEVER {
+    return plain(BOOL, ovOf(joinVar(w.b, BOOL)))
+  }
+  if v.ty == NEVER || x == NEVER { return noValue() }
+  const own = literalOf(w.ts, v)
+  const t = if own < 0 || typeNode(w.ts, own).form == "numeral" { v.ty } else { own }
+  if !mayBe(w, n.isObj, t, x) {
+    fault(w, node, { q: "never is", on: t, name: n.isVariant })
+    return noValue()
+  }
+  const o = lasting(w, operand(w, v, n.isObj))
+  return plain(BOOL, testOf(w, o, t, x))
+}
+
 // Runs `build` with what `n` tests in a variable. An arm that names it, and what the arm takes of its fields,
 // read that variable.
 function over(w: Walk, n: MatchExpr, build: (s: Subject) => void) {
@@ -133,7 +154,7 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
   let is_: Opnd = imm(BOOL, 0)
   let left = s.left
   // No arm before this one ran on the way here.
-  sawTest(w, n.matchScrut)
+  sawTest(w, bare(n.matchScrut), left)
   const yes: i32[] = []
   // What the patterns show of the record that the value is a field of.
   const mark = w.known.length
@@ -177,17 +198,27 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
   }
 }
 
-// What is known where either `a` or `b` is, each what one test shows of the same record.
+// What is known where either `a` or `b` is, what two tests show of the same parts.
 function eitherFact(w: Walk, a: Fact[], b: Fact[]): Fact[] {
-  if a.length == 0 || b.length == 0 { return [] }
-  return [
-    {
-      slot: a[0].slot,
-      ty: unionOf(w.ts, [a[0].ty, b[0].ty]),
-      writes: a[0].writes,
-      wrote: false,
-    },
-  ]
+  const out: Fact[] = []
+  for f in a {
+    const g = b.find((g) => g.slot == f.slot && g.path == f.path)
+    if g != null {
+      out.push(
+        {
+          slot: f.slot,
+          ty: unionOf(w.ts, [f.ty, g.ty]),
+          writes: f.writes,
+          path: f.path,
+          steps: f.steps,
+          ends: f.ends,
+          at: f.at,
+          wrote: false,
+        },
+      )
+    }
+  }
+  return out
 }
 
 function readAt(w: Walk, b: Binding, ty: i32, node: i32): Value {
@@ -345,10 +376,19 @@ function bodyValue(
   return arm
 }
 
-// The value is a `ty`, and what that says of the record it is a field of.
+// The value is a `ty`, and `more`, what that says of the record it is a field of.
 function factsOf(s: Subject, ty: i32, more: Fact[]): Fact[] {
-  const own: Fact = { slot: s.b.slot, ty, writes: s.b.writes, wrote: false }
-  return if more.length > 0 && more[0].slot != own.slot { [own, more[0]] } else { [own] }
+  const own: Fact = {
+    slot: s.b.slot,
+    ty,
+    writes: s.b.writes,
+    path: "",
+    steps: [],
+    ends: false,
+    at: w.tick,
+    wrote: false,
+  }
+  return [own].concat(more.filter((f) => f.slot != own.slot || f.path != ""))
 }
 
 function bindFields(w: Walk, binds: i32) {

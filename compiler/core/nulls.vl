@@ -1,13 +1,15 @@
-// Values that may be null (N1): the test against `null`, what it shows of a variable, and how long
-// that holds. A fact names a variable and ends with the next write to it; a loop that writes the
-// variable ends it before its first turn, since a later turn comes after the write.
+// Values that may be null (N1), and what a test shows of a variable or a field of one, and how long that
+// holds. Counts end a fact: the variable's writes, and for a part that a function can reach, the calls and
+// field writes of the walk (`stands`).
 
 import {
   BinExpr,
+  Call,
   Ident,
   IsExpr,
   Member,
   NullLit,
+  P,
   Paren,
   Unary,
   nodeAt,
@@ -29,8 +31,8 @@ import { ownOf, plainOf, readAt } from "./fits"
 import { isOpen } from "./opens"
 import { fieldOf, join, split, splitByField } from "./joins"
 import { testedAt, writtenType } from "./tests"
-import { variableAt } from "./tops"
-import { BOOL, NEVER, NULL, Types, UNKNOWN, VOID } from "./table"
+import { isPrint, sharedNamed } from "./tops"
+import { BOOL, NEVER, NULL, Split, Types, UNKNOWN, VOID } from "./table"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
 import {
@@ -127,16 +129,20 @@ export function orNull(
 }
 
 // What variable `b` is known to be here, or -1 where its type says all.
-export function knownOf(w: Walk, b: Binding): i32 {
-  // Any call may write a variable that functions share.
-  const f = if b.cell != "" && !b.fixed { null } else { factOf(w, b) }
+export function knownOf(w: Walk, b: Binding): i32 { return knownAt(w, b, "") }
+
+// What part `path` of variable `b` is known to be here, or -1.
+export function knownAt(w: Walk, b: Binding, path: string): i32 {
+  const f = factOf(w, b, path)
   return if f == null { -1 } else { f.ty }
 }
 
-function factOf(w: Walk, b: Binding): Fact | null {
+function factOf(w: Walk, b: Binding, path: string): Fact | null {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
-    if f.slot == b.slot { return if f.writes == b.writes { f } else { null } }
+    if f.slot == b.slot && f.path == path {
+      return if f.writes == writesNow(w, b) && stands(w, f) { f } else { null }
+    }
   }
   return null
 }
@@ -152,9 +158,8 @@ export function findsNull(
   name: string,
   nul: i32 = -1,
 ) {
-  const n = nodeAt(bare(of))
-  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
-  const f = if b == null { null } else { factOf(w, b) }
+  const p = spotOf(w, of)
+  const f = if p == null { null } else { factOf(w, p.b, p.path) }
   // A test of what a write just put there is a check that readers keep.
   const kept = q == "dead-null-test" && f != null && f.wrote
   finds(
@@ -165,62 +170,158 @@ export function findsNull(
   )
 }
 
+// Whether no call and no write to a field on its way came after fact `f`.
+function stands(w: Walk, f: Fact): boolean {
+  if !f.ends { return true }
+  const last = (name: string) => {
+    const t = w.ended[name]
+    return if t == null { -1 } else { t }
+  }
+  return last("()") <= f.at && f.steps.every((s) => last(s) <= f.at)
+}
+
+// Notes a call, or a write to field `name`: what is known of such a part ends.
+export function bump(w: Walk, name: string) {
+  w.tick += 1
+  w.ended[name] = w.tick
+}
+
+// A variable or a field of one, at any depth, that a fact can be about.
+type Spot = { b: Binding, path: string, steps: string[] }
+
+function spotOf(w: Walk, node: i32): Spot | null {
+  const n = nodeAt(bare(node))
+  if n is Member {
+    // What a getter gives may change with any field that it reads.
+    if w.gotten.has(bare(node)) { return null }
+    const of = spotOf(w, n.memObj)
+    if of == null { return null }
+    const steps = of.steps.slice(0, of.steps.length)
+    steps.push(n.memProp)
+    return { b: of.b, path: of.path + "." + n.memProp, steps }
+  }
+  // Any other expression is no part of a variable.
+  const name = if n is Ident { n.identName } else { "" }
+  const own = bindingOf(w, name)
+  const b = if own == null && name != "" { sharedNamed(w, name) } else { own }
+  return if b == null || b.tree != null { null } else { { b, path: "", steps: [] } }
+}
+
+// Whether a call can write variable `b` or what it holds.
+function shared(b: Binding): boolean { return b.cell != "" && !b.fixed }
+
+// How often this walk has written variable `b`.
+function writesNow(w: Walk, b: Binding): i32 {
+  if b.cell == "" { return b.writes }
+  const n = w.cellWrites[b.slot]
+  return if n == null { 0 } else { n }
+}
+
+// Notes a write of this walk to `b`, a variable that functions share.
+export function wroteShared(w: Walk, b: Binding) {
+  w.cellWrites[b.slot] = writesNow(w, b) + 1
+}
+
+// Notes a write to `b` that is yet to come, as a later turn of a loop has it behind it.
+function writes(w: Walk, b: Binding) {
+  if b.cell == "" { b.writes += 1 } else { wroteShared(w, b) }
+}
+
+// `v`, the value read at `node`, as what a test showed that part to be.
+export function asKnown(w: Walk, v: Value, node: i32): Value {
+  if w.known.length == 0
+    || isGone(v.ty)
+    || v.maybe != null
+    || v.wide >= 0
+    || v.tree != null {
+    return v
+  }
+  const s = spotOf(w, node)
+  if s == null || s.path == "" && s.b.cell == "" { return v }
+  const ty = knownAt(w, s.b, s.path)
+  if ty < 0 || same(w.ts, ty, v.ty) { return v }
+  if isGone(ty) { return goneBy([ty]) }
+  const o = operand(w, v, node)
+  if shapeOf(w.ts, ty) == NULL {
+    if isTemp(w, o) { stmt(w.b, { dpV: o }) }
+    return nullValue()
+  }
+  const to = amongst(w, v.ty, ty)
+  return if to == NEVER { plain(v.ty, o) } else { seenAsKnown(w, plain(to, narrowedTo(w, o, v.ty, to)), node) }
+}
+
+// The members of `known` that are members of `t` as well: the record that has the part may be known as less than
+// it was at the test.
+function amongst(w: Walk, t: i32, known: i32): i32 {
+  const all = membersOf(w.ts, t).map((m) => plainOf(w.ts, m))
+  return unionOf(
+    w.ts,
+    membersOf(w.ts, known).filter(
+      (k) => all.some((m) => m == plainOf(w.ts, k)),
+    ),
+  )
+}
+
 // What is known here of each variable, the newest fact of each.
 export function heldNow(w: Walk): Fact[] {
   const out: Fact[] = []
   let k = w.known.length - 1
   while k >= 0 {
     const f = w.known[k]
-    if !out.some((o) => o.slot == f.slot) { out.push(f) }
+    if !out.some((o) => o.slot == f.slot && o.path == f.path) { out.push(f) }
     k -= 1
   }
-  return out.filter((f) => writesOf(w, f.slot) == f.writes)
+  return out.filter((f) => writesOf(w, f.slot) == f.writes && stands(w, f))
 }
 
 function writesOf(w: Walk, slot: i32): i32 {
+  if slot < -1 {
+    const n = w.cellWrites[slot]
+    return if n == null { 0 } else { n }
+  }
   let i = w.names.length - 1
   while i >= 0 {
     if w.names[i].slot == slot { return w.names[i].writes }
     i -= 1
   }
-  // A `const` of a module is never written.
-  return if slot < -1 { 0 } else { -1 }
+  return -1
 }
 
 // Has what both `a` and `b` say hold from here, where two paths that knew them meet.
 export function knowBoth(w: Walk, a: Fact[], b: Fact[]) {
   for f in a {
     for g in b {
-      if g.slot != f.slot { continue }
+      if g.slot != f.slot || g.path != f.path { continue }
       const ty = if f.ty == g.ty { f.ty } else { unionOf(w.ts, [f.ty, g.ty]) }
-      knowNow(
-        w,
-        {
-          slot: f.slot,
-          ty,
-          writes: writesOf(w, f.slot),
-          wrote: f.wrote || g.wrote,
-        },
-      )
+      knowNow(w, again(w, f, ty, f.wrote || g.wrote))
     }
   }
 }
 
 // Has `facts`, each true of its variable as it is now, hold from here.
 export function knowAll(w: Walk, facts: Fact[]) {
-  for f in facts {
-    knowNow(
-      w,
-      { slot: f.slot, ty: f.ty, writes: writesOf(w, f.slot), wrote: f.wrote },
-    )
+  for f in facts { knowNow(w, again(w, f, f.ty, f.wrote)) }
+}
+
+// Fact `f` at type `ty`, true of its part as it is now.
+function again(w: Walk, f: Fact, ty: i32, wrote: boolean): Fact {
+  return {
+    slot: f.slot,
+    ty,
+    writes: writesOf(w, f.slot),
+    path: f.path,
+    steps: f.steps,
+    ends: f.ends,
+    at: w.tick,
+    wrote,
   }
 }
 
 function knowNow(w: Walk, f: Fact) {
   for k in 0 until w.known.length {
     const had = w.known[w.known.length - 1 - k]
-    if had.slot != f.slot { continue }
-    if had.writes == f.writes && had.ty == f.ty { return }
+    if had.slot != f.slot || had.path != f.path { continue }
+    if had.writes == f.writes && had.ty == f.ty && had.at == f.at { return }
     break
   }
   w.known.push(f)
@@ -248,14 +349,21 @@ export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
 
 // Notes that `b` holds a value of type `ty`, which a write just put there.
 export function nowHolds(w: Walk, b: Binding, ty: i32) {
-  if isGone(ty)
-    || b.cell != ""
-    || !mayBeNull(w.ts, b.ty) && !isBox(w.ts, b.ty) {
-    return
-  }
+  if isGone(ty) || !mayBeNull(w.ts, b.ty) && !isBox(w.ts, b.ty) { return }
   const held = heldBy(w.ts, b.ty, ty)
   if held == NEVER || same(w.ts, held, b.ty) { return }
-  w.known.push({ slot: b.slot, ty: held, writes: b.writes, wrote: true })
+  w.known.push(
+    {
+      slot: b.slot,
+      ty: held,
+      writes: writesNow(w, b),
+      path: "",
+      steps: [],
+      ends: shared(b),
+      at: w.tick,
+      wrote: true,
+    },
+  )
 }
 
 // The members of `t` that one of its places holds once a value of type `ty` went there. Literals say no
@@ -324,7 +432,8 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
   }
 }
 
-// What `node` is where a test for type `x` gives `yes`, if that is a variable or a field of one.
+// What test `node` for type `x` shows where it gives `yes`: of the part that it reads, and of the record that
+// has it, whose types a field may tell apart (N2.4).
 export function showSplit(
   w: Walk,
   node: i32,
@@ -332,33 +441,57 @@ export function showSplit(
   yes: boolean,
   out: Fact[],
 ) {
-  const n = nodeAt(node)
-  if n is Paren { return showSplit(w, n.parInner, x, yes, out) }
-  // What a field is tells the types of a union apart (N2.4).
-  const field = if n is Member { n.memProp } else { "" }
-  const of = if n is Member { nodeAt(bare(n.memObj)) } else { n }
-  if !(of is Ident) || x == NEVER { return }
-  const b = variableAt(w, of.identName)
-  if b == null || b.tree != null || b.cell != "" && !b.fixed { return }
+  const p = spotOf(w, node)
+  const at = w.testedAt[bare(node)]
+  const read = w.testedTy[bare(node)]
+  if p == null || at == null || read == null || x == NEVER { return }
   // A write since the test, as one in the condition itself, leaves nothing shown.
-  if w.tested[bare(node)] != b.writes { return }
-  const had = knownOf(w, b)
-  const t = if had < 0 { b.ty } else { had }
-  if field != ""
-    && (membersOf(w.ts, t).length < 2 || fieldOf(w.ts, t, field) < 0) {
-    return
+  if w.tested[bare(node)] != writesNow(w, p.b) { return }
+  const add = (of: Spot, s: Split) => {
+    const f: Fact = {
+      slot: of.b.slot,
+      ty: if yes { s.yes } else { s.no },
+      writes: writesNow(w, of.b),
+      path: of.path,
+      steps: of.steps,
+      ends: of.path != "" || shared(of.b),
+      at,
+      wrote: false,
+    }
+    if stands(w, f) { out.push(f) }
   }
-  const s = if field == "" { split(w.ts, t, x) } else { splitByField(w.ts, t, field, x) }
+  const known = knownAt(w, p.b, p.path)
+  const t = if known >= 0 { known } else if p.path == "" { p.b.ty } else { read }
+  const s = split(w.ts, t, x)
   // A list that nothing was written to passes every test of one, and what the other arm does may yet write to it.
   if s.no == NEVER && !yes && isOpen(w.opens, t) { return }
-  out.push(
-    {
-      slot: b.slot,
-      ty: if yes { s.yes } else { s.no },
-      writes: b.writes,
-      wrote: false,
-    },
-  )
+  add(p, s)
+  if p.steps.length == 0 { return }
+  const name = p.steps[p.steps.length - 1]
+  const steps = p.steps.slice(0, p.steps.length - 1)
+  const of = {
+    b: p.b,
+    path: p.path.slice(0, p.path.length - name.length - 1),
+    steps,
+  }
+  const o = typeOf(w, of)
+  if o >= 0 && membersOf(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
+    add(of, splitByField(w.ts, o, name, x))
+  }
+}
+
+// The type that part `p` is read at here, or -1.
+function typeOf(w: Walk, p: Spot): i32 {
+  const all = knownAt(w, p.b, "")
+  let t = if all < 0 { p.b.ty } else { all }
+  let path = ""
+  for q in p.steps {
+    path = path + "." + q
+    const known = knownAt(w, p.b, path)
+    t = if known >= 0 { known } else { fieldOf(w.ts, t, q) }
+    if t < 0 { return -1 }
+  }
+  return t
 }
 
 // What a comparison with a literal shows of the other side.
@@ -367,6 +500,15 @@ function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
   const r = writtenType(w, n.binRight)
   if l >= 0 && r < 0 { showSplit(w, n.binRight, l, yes, out) }
   if r >= 0 && l < 0 { showSplit(w, n.binLeft, r, yes, out) }
+}
+
+// Notes that a test against null reads the part at `node` now, as a value of type `ty`.
+export function sawTest(w: Walk, node: i32, ty: i32) {
+  const p = spotOf(w, node)
+  if p == null { return }
+  w.tested[node] = writesNow(w, p.b)
+  w.testedAt[node] = w.tick
+  w.testedTy[node] = ty
 }
 
 // Whether `facts` say that no value gets here: a test that they come from is never true.
@@ -384,23 +526,38 @@ export function forget(w: Walk, mark: i32) {
   while w.known.length > mark { w.known.pop() }
 }
 
-// Ends what is known of each variable that loop `node` writes.
-export function forgetWritten(w: Walk, node: i32) {
-  if w.known.length == 0 { return }
+// Ends what is known of each variable and field that loop `node` writes, by a write counted ahead. Its answer
+// is what `callsUnseen` is given once the loop is walked.
+export function forgetWritten(w: Walk, node: i32): i32 {
+  if w.known.length == 0 { return -1 }
   const names: string[] = []
-  written(node, names)
-  const slots = []
+  const fields: string[] = []
+  written(w, node, names, fields)
   for name in names {
-    const b = bindingOf(w, name)
-    if b != null { slots.push(b.slot) }
+    const own = bindingOf(w, name)
+    const b = if own == null { sharedNamed(w, name) } else { own }
+    if b != null { writes(w, b) }
   }
-  w.known = w.known.filter((f) => !slots.includes(f.slot))
+  for f in fields { bump(w, f) }
+  return if fields.includes("()") || !w.known.some((f) => f.ends && stands(w, f)) { -1 } else { w.tick }
 }
 
-function written(node: i32, names: string[]) {
+// Whether the loop walked since `forgetWritten` answered `from` calls a function where its text shows no call,
+// as a declared operator does. A turn may then end what the walk took to hold in it.
+export function callsUnseen(w: Walk, from: i32): boolean {
+  return from >= 0 && (w.ended["()"] ?? -1) > from
+}
+
+// The variables that the code at `node` assigns, and the fields that it writes, "()" where it calls.
+function written(w: Walk, node: i32, names: string[], fields: string[]) {
   if node < 0 { return }
   const n = nodeAt(node)
   const to = if n is BinExpr && n.binOp == "=" { nodeAt(n.binLeft) } else { null }
   if to is Ident { names.push(to.identName) }
-  for k in nodeChildren(node) { written(k, names) }
+  if to is Member { fields.push(to.memProp) }
+  if n is Call {
+    const f = if n.callFn < 0 || n.callFn >= P.nodes.length { null } else { nodeAt(n.callFn) }
+    if !(f is Ident && isPrint(w, f.identName)) { fields.push("()") }
+  }
+  for k in nodeChildren(node) { written(w, k, names, fields) }
 }

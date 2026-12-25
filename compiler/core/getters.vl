@@ -1,0 +1,131 @@
+// Getters (E11.5): what may declare one, and a read of `v.x` that calls one. contract.vl has what a
+// getter's body may do.
+
+import { FuncDecl, Ident, Unary, getDeclPropOf, nodeAt } from "../ast"
+import { admits } from "./calls"
+import { callOwn } from "./operators"
+import { kindOf, knownAs } from "./fits"
+import { fieldOf } from "./joins"
+import { isListMethod } from "./list_methods"
+import { listNode } from "./lists"
+import { byTypeName, meaningsOf } from "./overloads"
+import { Answer } from "./record"
+import { rootOf, showType } from "./shapes"
+import { hasMethod } from "./strings"
+import { NEVER, STR, VOID, typeAt } from "./table"
+import { answerOf } from "./tops"
+import { Binding, Value, Walk, bare, bindingOf, fault, noValue } from "./values"
+
+const KEYED = [
+  "length", "get", "set", "has", "add", "delete", "clear", "keys", "values",
+]
+
+// Whether a value of type `t` has `name` without a declaration's doing.
+function hasOwn(w: Walk, t: i32, name: string): boolean {
+  if rootOf(w.ts, t) == STR { return name == "length" || hasMethod(name) }
+  if listNode(w, t) != null { return name == "length" || isListMethod(name) }
+  const form = kindOf(w.ts, t).form
+  if form == "map" || form == "set" { return KEYED.includes(name) }
+  return fieldOf(w.ts, t, name) >= 0
+}
+
+// What is wrong with the declaration of getter `d`.
+export function getterDeclared(w: Walk, d: FuncDecl, node: i32) {
+  const s = answerOf(w, w.m, d.fnName).sig
+  if s == null || s.params.length != 1 { return }
+  const t = s.params[0]
+  if t < 0 || t == NEVER { return }
+  const prop = getDeclPropOf(d.fnName)
+  const self = showType(w.ts, t)
+  const wrong = (why: string) => {
+    const name = "the getter `" + prop + "` on " + self + " " + why
+    fault(w, node, { q: "annotation", name })
+  }
+  const n = typeAt(w.ts, knownAs(w.ts, t))
+  if n.form != "new" {
+    wrong(
+      "needs a nominal receiver: `"
+        + self
+        + "` is a structural type, and a getter never becomes part of one — declare the receiver with `type N = new …`",
+    )
+  } else if !n.name.startsWith(w.m.key + w.m.edition + "#") {
+    wrong(
+      "must be declared in the module that declares `"
+        + self
+        + "` — a getter belongs to its receiver type",
+    )
+  } else if hasOwn(w, t, prop) {
+    wrong(
+      "can never be read: `"
+        + self
+        + "` already has a member `"
+        + prop
+        + "`, which wins",
+    )
+  } else if meaningsOf(w, prop).some((a) => {
+      const m = a.sig
+      return m != null && m.self && m.params[0] >= 0 && admits(w, m, t)
+    }) {
+    wrong(
+      "shares its name with the method `"
+        + prop
+        + "(self: "
+        + self
+        + ")`, so `v."
+        + prop
+        + "` and `v."
+        + prop
+        + "()` would mean different things — rename one",
+    )
+  } else if s.result == VOID {
+    wrong("must return a value")
+  }
+}
+
+// The getter that a read of `name` of a value of type `t` calls, or null.
+export function getterOf(w: Walk, t: i32, name: string): Answer | null {
+  if typeAt(w.ts, knownAs(w.ts, t)).form != "new" { return null }
+  for all in [meaningsOf(w, "." + name), byTypeName(w, t, "." + name)] {
+    for a in all {
+      const s = a.sig
+      if s != null && s.params.length == 1 && admits(w, s, t) { return a }
+    }
+  }
+  return null
+}
+
+// The variable that `node` names, with or without a `!`.
+function nameAt(w: Walk, node: i32): Binding | null {
+  const n = nodeAt(bare(node))
+  if n is Unary && n.unOp == "p!" { return nameAt(w, n.unArg) }
+  return if n is Ident { bindingOf(w, n.identName) } else { null }
+}
+
+// `v.x` where `a` is the getter `x`, and `v` the value of `of`.
+export function readGetter(
+  w: Walk,
+  a: Answer,
+  v: Value,
+  name: string,
+  of: i32,
+  node: i32,
+): Value {
+  const b = v.read ?? nameAt(w, of)
+  if b != null && b.from >= 0 {
+    const self = showType(w.ts, v.ty)
+    const said = "`"
+      + name
+      + "` on "
+      + self
+      + " is a getter, which a parameter without a written type has no reads of; annotate the parameter as `"
+      + self
+      + "`"
+    fault(w, node, { q: "annotation", name: said })
+    return noValue()
+  }
+  // A getter writes nothing, so what is known holds on after it.
+  const had = w.ended["()"]
+  const x = callOwn(w, a, v, of, [], node)
+  if had == null { w.ended.delete("()") } else { w.ended["()"] = had }
+  return x
+}

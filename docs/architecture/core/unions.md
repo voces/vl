@@ -72,7 +72,7 @@ would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
 ## Gaps
 
 - Casts from a union, and generics whose type parameter is part of one, are refused as not built.
-- What a test shows of a list or a record's fields does not end at a write through another name.
+- What a test shows of a list's elements does not end at a write through another name.
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is
   refused.

@@ -3,11 +3,12 @@
 // a list that a later part grows is copied grown.
 
 import { ArrayLit, NumLit, Spread, nodeAt } from "../ast"
-import { Opnd, ovOf } from "../ir"
+import { Opnd, ovOf, sIf } from "../ir"
 import { every, some } from "std:array"
 import {
   assign,
   branch,
+  closeBody,
   closeLoop,
   imm,
   leaveUnless,
@@ -17,11 +18,13 @@ import {
   openBody,
   stepOn,
   stmt,
+  storedAsNew,
 } from "./code"
 import { ownOf } from "./fits"
 import {
   builtAt,
   cutTo,
+  elementAt,
   heldIn,
   inOrder,
   inside,
@@ -29,6 +32,7 @@ import {
   isHeld,
   lengthOf,
   listNode,
+  load,
   madeElement,
   named,
   partMade,
@@ -39,7 +43,7 @@ import {
 import { Made, eitherMade, eitherType } from "./made"
 import { addNumbers, addWide, armValue, besideNumbers } from "./joints"
 import { isOpen, openAt } from "./opens"
-import { same, shapeOf } from "./shapes"
+import { same, shapeOf, typeKey } from "./shapes"
 import {
   BOOL,
   F64,
@@ -320,8 +324,9 @@ export function builtOf(
       meets(w, v.ty, slot, "view", p.nodes[k])
     } else {
       const one = v.made
+      shared = shared || mayBeLike(w, l.ty, slot)
       lists.push(
-        copied(w, l, ty, (e) => {
+        likeNew(w, l, ty, (e) => {
           e.made = one
           return give(e, p.nodes[k])
         }),
@@ -339,6 +344,36 @@ function kept(w: Walk, ty: i32, o: Opnd): Opnd {
   return ovOf(v)
 }
 
+// Whether a list of type `t` came out of a slot written as lists of `slot` are. Lists of narrower records
+// may be there too, stored another way.
+function mayBeLike(w: Walk, t: i32, slot: i32): boolean {
+  return isHeld(w, t)
+    && !isOpen(w.opens, slot)
+    && same(w.ts, slotOf(w, ownOf(w.ts, t)), slot)
+}
+
+// A list of type `ty` with what `give` makes of each element of `list`, which is in a variable: `list`
+// itself where the program stores it as a new one is, else a copy.
+export function likeNew(
+  w: Walk,
+  list: Value,
+  ty: i32,
+  give: (e: Value) => Opnd,
+): Opnd {
+  if !mayBeLike(w, list.ty, slotOf(w, ty)) { return copied(w, list, ty, give) }
+  const own = ownOf(w.ts, list.ty)
+  const alike = storedAsNew(w.b, typeKey(w.ts, own), own)
+  const out = local(w.b, ty)
+  const outer = openBody(w.b)
+  assign(w.b, out, list.op)
+  const itself = closeBody(w.b, outer)
+  w.b.at = []
+  assign(w.b, out, copied(w, list, ty, give))
+  const copy = closeBody(w.b, outer)
+  stmt(w.b, sIf(alike, itself, copy, -1, true))
+  return ovOf(out)
+}
+
 // A new list of type `ty` of what `give` makes of each element of `list`, which is in a variable.
 export function copied(
   w: Walk,
@@ -347,17 +382,20 @@ export function copied(
   give: (e: Value) => Opnd,
 ): Opnd {
   const out = kept(w, ty, made(w, ty, []))
-  forEach(w, list, (e, _k) => {
+  forEach(w, list, "never", (e, _k) => {
     const o = give(e)
     stmt(w.b, { efRhs: { lpV: out, lpX: o, lpRow: -1, lpAt: -1 } })
   })
   return out
 }
 
-// Does `each` with every element that `list`, in a variable, has now, and with its index.
+// Does `each` with every element that `list`, in a variable, has now, and with its index. `cut` says what
+// becomes of an index that `each` cuts off the list: it is skipped, it stops the program, or `each` never
+// does that.
 export function forEach(
   w: Walk,
   list: Value,
+  cut: "never" | "skip" | "trap",
   each: (e: Value, k: Opnd) => void,
 ) {
   const k = local(w.b, I32)
@@ -369,7 +407,24 @@ export function forEach(
   const outer = openBody(w.b)
   const go = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(k), ovOf(most)] })
   leaveUnless(w.b, go, out)
-  each(inside(w, list.ty, list.op, ovOf(k), false), ovOf(k))
+  if cut == "skip" {
+    const rest = let_(
+      w.b,
+      BOOL,
+      { poOp: "lt", poArgs: [ovOf(k), lengthOf(w, list.op)] },
+    )
+    const one = openBody(w.b)
+    each(inside(w, list.ty, list.op, ovOf(k), false), ovOf(k))
+    stmt(w.b, sIf(rest, closeBody(w.b, one), [], -1, false))
+  } else {
+    if cut == "trap" && !isHeld(w, list.ty) {
+      stmt(w.b, { bcV: list.op, bcIx: ovOf(k) })
+    }
+    each(
+      if cut == "trap" && !isHeld(w, list.ty) { elementAt(w, list.ty, load(list.op, ovOf(k))) } else { inside(w, list.ty, list.op, ovOf(k), false) },
+      ovOf(k),
+    )
+  }
   stepOn(w.b, k, imm(I32, 1))
   branch(w.b, again)
   closeLoop(w.b, outer, again, out)
