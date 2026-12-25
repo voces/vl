@@ -1,7 +1,9 @@
 // What the answer to each question says. This is the one file that makes the sentences of the walk's
 // faults.
 
+import { overlapText } from "./name_words"
 import {
+  BinExpr,
   FuncDecl,
   Ident,
   Index,
@@ -20,6 +22,7 @@ import {
 } from "../ast"
 import { nodeStartTok } from "../fmt_util"
 import { radixLitTooWideMsg } from "../check_diag_text"
+import { cexOfLexeme, cexPatternHex } from "../const_exact"
 import {
   intrinsicNameRefusal,
   reservedSpellingRefusal,
@@ -114,6 +117,7 @@ function ofName(a: AskedName): string {
     "redeclared" => "Duplicate binding \""
       + a.name
       + "\": this module imports it twice, or imports and declares it — rename one (`as` on the import)"
+    "overlap" => overlapText(a.name)
     "reserved" => {
       const known = intrinsicNameRefusal(a.name)
       if known == "" { reservedSpellingRefusal(a.name) } else { known }
@@ -206,7 +210,7 @@ function ofPart(a: AskedPart, on: string): string {
       + " overflows i64 and reaches no float here; write "
       + a.name
       + ".0 to make it a float"
-    "range" => "constant " + a.name + " overflows " + on
+    "range" => "constant " + a.name + " overflows " + on + patternNote(a.name, a.on)
     "small range" => "the literal "
       + a.name
       + " does not fit a `"
@@ -431,6 +435,14 @@ function ofNoMethod(a: AskedNoMethod): string {
     + ", not a function with a `self` parameter"
 }
 
+// How to write the bits of whole constant `text`, which number type `ty` only holds as a pattern.
+function patternNote(text: string, ty: i32): string {
+  const bits = if ty == I32 { 32 } else if ty == I64 { 64 } else { 0 }
+  if bits == 0 || startsWith(text, "-") { return "" }
+  const p = cexPatternHex(cexOfLexeme(text), bits)
+  return if p == "" { "" } else { " — write " + p + " for its bit pattern" }
+}
+
 function ofBound(ts: Types, a: AskedBound): string {
   const name = a.lacks.name
   const on = showType(ts, a.on)
@@ -442,7 +454,16 @@ function ofBound(ts: Types, a: AskedBound): string {
     + a.bound
     + "`: "
     + (match a.lacks.part {
-    "field" => "no field `" + field + "` — a field bound is satisfied only by a stored field"
+    "field" => "no field `"
+      + field
+      + "` — a field bound is satisfied only by a stored field"
+      + (if field.includes("=>") { "; to take a function `"
+      + name
+      + "(self: "
+      + on
+      + ", …)` too, write it as a method: `{ "
+      + name
+      + "(…): … }`" } else { "" })
     "method" => "no `"
       + method
       + "` — the bound needs a `"
@@ -641,6 +662,32 @@ export function ofFinding(ts: Types, a: Finding): string {
   const at = placeText(a.of)
   const name = if at == "" { "" } else { "`" + at + "`" }
   return match a.q {
+    "fraction-exact-cast" => {
+      const to = "(…) as! " + a.name + "`"
+      "a float quotient is whole only by chance, so `as! "
+        + a.name
+        + "` traps on most values — round it first: `floor"
+        + to
+        + ", `ceil"
+        + to
+        + ", `nearest"
+        + to
+        + " or `trunc"
+        + to
+    }
+    "divide-by-zero" => "dividing by `0.0` gives Infinity or NaN"
+    "deep-record-compare" => {
+      const n = nodeAt(bare(a.of))
+      "`"
+        + (if n is BinExpr { n.binOp } else { "==" })
+        + "` on `"
+        + ty
+        + "` compares every element of its list field `"
+        + a.name
+        + "`, not whether both sides are the same record — compare a field that identifies the record, or the `"
+        + a.name
+        + "` fields directly when the element-wise compare is the intent"
+    }
     "dead-coalesce-default" => {
       const place = name != "" && (a.narrowed || !(nodeAt(bare(a.of)) is Ident))
       const why = if !place { "`" + ty + "` is never null" } else { name
