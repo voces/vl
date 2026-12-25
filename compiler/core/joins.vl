@@ -12,7 +12,6 @@ import { join as joinText } from "std:str"
 import {
   F32,
   F64,
-  I16,
   I32,
   I64,
   NEVER,
@@ -20,7 +19,6 @@ import {
   Split,
   TypeNode,
   Types,
-  U8,
   UNKNOWN,
   VOID,
   bodyOf,
@@ -57,12 +55,14 @@ import {
   kindOf,
   knownAs,
   knownMembers,
+  literalAt,
   mayFit,
   numeralAlone,
   numeralFits,
   plainOf,
   readAt,
   stands,
+  storageBase,
   tests,
   widens,
 } from "./fits"
@@ -91,6 +91,7 @@ export function openLiteral(ts: Types, lit: i32): i32 {
     literalBase(ts, lit),
     holdsExactly(text, F32),
     holdsExactly(text, F64),
+    "",
   )
 }
 
@@ -386,33 +387,19 @@ export function splitByField(
   return { yes: unionOf(ts, yes), no: unionOf(ts, no), legal }
 }
 
-// What a test of number member `m`, one of `ms`, for integer literal `x` narrows `m` to: -1 where
-// the test is no such one, -2 where it never holds. The literal is compared with the member of its
-// own type if there is one, else with the other integer, else with the float a delivery lands it
-// in. Only the first narrows to the literal.
-function literalAt(ts: Types, ms: i32[], m: i32, x: i32): i32 {
-  const lit = shapeOf(ts, x)
-  const own = shapeOf(ts, m)
-  if typeAt(ts, lit).form != "intLit" || !isNumber(own) { return -1 }
-  const has = ms.map((o) => shapeOf(ts, o))
-  const base = literalBase(ts, lit)
-  if has.some((o) => literalBase(ts, o) == base) {
-    return if own == base { x } else { -2 }
-  }
-  for t in [I32, I64, F64, F32] {
-    if has.includes(t) { return if own == t { m } else { -2 } }
-  }
-  return -2
-}
-
-// An element of a storage width reads as an `i32`.
-function storageBase(t: i32): i32 {
-  return if t >= U8 && t <= I16 { I32 } else { t }
-}
-
 // What `m`, whose values all fit `x`, is known to be once it is tested.
 function fitted(ts: Types, m: i32, x: i32): i32 {
-  return if within(ts, m, x) { m } else { provedAs(ts, m, x) }
+  return if within(ts, m, x) { m } else { provedAs(ts, m, readBy(ts, m, x)) }
+}
+
+// `x` as a value read at type `m` is known: a test of a `readonly` container lets nobody write it.
+function readBy(ts: Types, m: i32, x: i32): i32 {
+  const n = typeAt(ts, structure(ts, m))
+  const y = typeAt(ts, structure(ts, x))
+  if !isContainer(n) || n.form != y.form || !n.marks[0] || y.marks[0] {
+    return x
+  }
+  return node(ts, y.form, "", [], [true], y.kids)
 }
 
 // What record `m` is known to be once a test for `x` held, beside what tests before it showed.
@@ -422,7 +409,14 @@ function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
   const goes = named || stands(ts, plainOf(ts, m), x, "value") != NO
   const ks = readAt(ts, m)
   if ks.every((k) => stands(ts, k, x, "value") != NO) { return m }
-  const known = unionOf(ts, ks.map((k) => bothRecords(ts, k, x, goes)))
+  // A test asks nothing of the names of nominal types in a part, by which no value would be both (T10.2).
+  const known = unionOf(
+    ts,
+    ks.map((k) => {
+      const both = bothRecords(ts, k, x, goes)
+      return if both == NEVER && tests(ts, k, x) != NEVER_FITS { x } else { both }
+    }),
+  )
   return if known == NEVER { NEVER } else { provedAs(ts, m, known) }
 }
 
@@ -584,7 +578,7 @@ function within(ts: Types, m: i32, x: i32): boolean {
 // What `m` is known to be once a test for `x` held.
 function narrowed(ts: Types, m: i32, x: i32): i32 {
   if literalBase(ts, shapeOf(ts, x)) == shapeOf(ts, m) { return x }
-  return provedAs(ts, m, x)
+  return provedAs(ts, m, readBy(ts, m, x))
 }
 
 function isRecordArm(ts: Types, m: i32): boolean {

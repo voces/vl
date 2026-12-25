@@ -1,0 +1,534 @@
+// Values of several types. One is a box where storage tells its members apart, and is stored as a value of
+// one type is where not, as one of `{ k: "a" } | { k: "b" }` is. Where a value goes from one type to
+// another, `restored` writes what that takes.
+
+import { find, includes } from "std:array"
+import { OImm, OStr, Opnd, ovOf, sIf } from "../ir"
+import {
+  BOX_IS,
+  BOX_LOOK,
+  BOX_PUT,
+  BOX_TAKE,
+  BOX_VIEW,
+  assign,
+  closeBody,
+  imm,
+  joinVar,
+  let_,
+  openBody,
+  stmt,
+} from "./code"
+import { deliver } from "./deliver"
+import { isRecord, ownOf, readAt } from "./fits"
+import {
+  isBox,
+  layoutsIn,
+  literalBase,
+  membersOf,
+  same,
+  shapeOf,
+  structure,
+  unionOf,
+} from "./shapes"
+import { numeralIn } from "./made"
+import {
+  Tree,
+  aloneType,
+  constAt,
+  isRun,
+  narrowTree,
+  valueTree,
+} from "./consts"
+import { BOOL, I32, I64, NEVER, NULL, STR, Types, VOID, typeAt } from "./table"
+import { split } from "./joins"
+import { putInto, testedAs } from "./storage"
+import { boolLit, heldAt, intLit, recordOf, slotType, strLit } from "./types"
+import {
+  Value,
+  Walk,
+  choice,
+  constant,
+  convert,
+  fault,
+  heldAs,
+  isAll,
+  isNum,
+  isTemp,
+  lasting,
+  mayBeNull,
+  numberAt,
+  numberIn,
+  numberOf,
+  plain,
+} from "./values"
+
+// ── steps ───────────────────────────────────────────────────────────────────
+
+export function step(w: Walk, ty: i32, what: i32, o: Opnd, t: i32): Opnd {
+  return let_(
+    w.b,
+    ty,
+    { rwOp: "call", rwHeap: what, rwArgs: [o], rwImm: shapeOf(w.ts, t) },
+  )
+}
+
+// ── how a type is held ──────────────────────────────────────────────────────
+
+// ── from one type to another ────────────────────────────────────────────────
+
+// Where the members of a type that are stored alike go: their type and their layout, that of the member of the
+// other type which takes them, or -1, and the number types they are converted between, or -1.
+type Way = { ty: i32, from: i32, to: i32, num: i32, as_: i32 }
+
+// The members of `t` by layout, `null` first, each a way to its own place.
+function waysIn(ts: Types, t: i32): Way[] {
+  const out: Way[] = []
+  for m in membersOf(ts, t) {
+    for l in layoutsIn(ts, m) {
+      const had = out.find((x) => x.from == l)
+      if had == null {
+        out.push({ ty: m, from: l, to: l, num: -1, as_: -1 })
+      } else {
+        had.ty = unionOf(ts, [had.ty, m])
+      }
+    }
+  }
+  const none = out.findIndex((x) => x.from == NULL)
+  if none > 0 {
+    const x = out[none]
+    out[none] = out[0]
+    out[0] = x
+  }
+  return out
+}
+
+// A member of `from` that `to` stores apart from another which `from` stores like it, or `NEVER`. Only a look at
+// the value tells which of the two it is.
+function partedBy(ts: Types, from: i32, to: i32): i32 {
+  const ms = membersOf(ts, from)
+  for a in ms {
+    for b in ms {
+      if a == b || isRecord(ts, a) || layoutsIn(ts, a) != layoutsIn(ts, b) {
+        continue
+      }
+      const places = [a, b].map(
+        (m) => layoutOf(ts, deliver(ts, m, to, false).at, to),
+      )
+      if places[0] != places[1] && split(ts, b, a).no != NEVER { return a }
+    }
+  }
+  return NEVER
+}
+
+// The layout at which `to` holds a value that is an `at` in its place.
+function layoutOf(ts: Types, at: i32, to: i32): i32 {
+  const all = layoutsIn(ts, to)
+  const ms = membersOf(ts, at)
+  // A list or a map goes to the member that it is known as.
+  for x in membersOf(ts, to) {
+    if isRecord(ts, x)
+      || !ms.some((m) => readAt(ts, m).some((k) => same(ts, k, x))) {
+      continue
+    }
+    const ls = layoutsIn(ts, x)
+    for m in ms {
+      const l = layoutsIn(ts, ownOf(ts, m)).find((k) => ls.includes(k))
+      if l != null { return l }
+    }
+    return ls[0]
+  }
+  for m in ms {
+    for l in layoutsIn(ts, ownOf(ts, m)) {
+      if all.includes(l) { return l }
+    }
+  }
+  // It has more fields than its place says, or is read through a `readonly` view. Its own type picks first, and
+  // then what else its place knows it as.
+  const goes = (k: i32, x: i32) => deliver(ts, k, x, false).how != "refused"
+  for m in ms {
+    for ks in [[ownOf(ts, m)], readAt(ts, m).concat([m])] {
+      for x in membersOf(ts, to) {
+        if ks.some((k) => goes(k, x)) { return layoutsIn(ts, x)[0] }
+      }
+    }
+  }
+  return -1
+}
+
+function waysTo(ts: Types, from: i32, to: i32): Way[] {
+  const out = waysIn(ts, from)
+  for x in out {
+    const at = deliver(ts, x.ty, to, false).at
+    x.num = numberOf(ts, x.ty)
+    x.as_ = if x.num < 0 { -1 } else { numberOf(ts, at) }
+    x.to = layoutOf(ts, at, to)
+  }
+  return out
+}
+
+// Value `o` of type `from` as a place of type `to`, which takes it, holds it.
+export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+  const ts = w.ts
+  if shapeOf(ts, from) == shapeOf(ts, to) { return o }
+  const boxed = isBox(ts, from)
+  const boxes = isBox(ts, to)
+  if !boxed && !boxes {
+    const a = numberIn(ts, from)
+    const b = numberIn(ts, to)
+    return if a < 0 || b < 0 || a == b { heldAs(w, o, from, to) } else { converted(w, o, from, a, to, b) }
+  }
+  const apart = partedBy(ts, from, to)
+  if apart != NEVER {
+    const x = lasting(w, o)
+    const both = split(ts, from, apart)
+    const out = joinVar(w.b, to)
+    const cond = step(w, BOOL, BOX_LOOK, x, apart)
+    const outer = openBody(w.b)
+    assign(
+      w.b,
+      out,
+      restored(w, narrowedTo(w, x, from, both.yes), both.yes, to),
+    )
+    const then = closeBody(w.b, outer)
+    w.b.at = []
+    assign(w.b, out, restored(w, narrowedTo(w, x, from, both.no), both.no, to))
+    stmt(w.b, sIf(cond, then, closeBody(w.b, outer), out, true))
+    return ovOf(out)
+  }
+  const ways = waysTo(ts, from, to)
+  if ways.length == 1 { return put(w, take(w, o, from, ways[0]), ways[0], to) }
+  // A member has one number in every union.
+  const moves = ways.filter(
+    (x) => !boxes || !boxed || x.num != x.as_ || x.from != x.to,
+  )
+  if moves.length == 0 { return let_(w.b, to, { dvV: o, dvOp: "retag" }) }
+  const box = lasting(w, o)
+  const other = () => let_(w.b, to, { dvV: box, dvOp: "retag" })
+  return oneOfWays(
+    w,
+    box,
+    from,
+    moves,
+    if moves.length < ways.length { other } else { null },
+    to,
+    (x) => put(w, take(w, box, from, x), x, to),
+  )
+}
+
+// Value `o` of type `from`, which is known to be a `to`, some of the members of `from`.
+export function narrowedTo(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+  const ts = w.ts
+  if to == NEVER || shapeOf(ts, from) == shapeOf(ts, to) { return o }
+  if !isBox(ts, from) { return heldAs(w, o, from, to) }
+  if isBox(ts, to) { return let_(w.b, to, { dvV: o, dvOp: "retag" }) }
+  const ways = waysIn(ts, to)
+  if ways.length == 1 {
+    return take(
+      w,
+      o,
+      from,
+      { ty: to, from: ways[0].from, to: -1, num: -1, as_: -1 },
+    )
+  }
+  const box = lasting(w, o)
+  return oneOfWays(
+    w,
+    box,
+    from,
+    ways,
+    null,
+    to,
+    (x) => put(w, take(w, box, from, x), x, to),
+  )
+}
+
+// `v`, a record that a test found to be a `K` where its place says something else, as slots of `K` hold it:
+// its fields are then read as those of any `K`. `v` as it is where no one type says what a test finds in it.
+export function viewed(w: Walk, v: Value, node: i32): Value {
+  const ts = w.ts
+  const to = viewOf(ts, v.ty)
+  if to == NEVER { return v }
+  testedAs(ts, w.puts, v.ty, node)
+  for m in membersOf(ts, v.ty) {
+    if !readAt(ts, m).some((k) => same(ts, heldAt(ts, k), to)) {
+      putInto(ts, w.puts, m, to, node)
+    }
+  }
+  const view = (x: Value) => if same(ts, ownOf(ts, x.ty), to) { x.op } else { step(w, to, BOX_VIEW, x.op, to) }
+  if !isBox(ts, v.ty) { return plain(to, view(v)) }
+  return plain(to, eachWay(w, v, to, view))
+}
+
+// The fields that a value of type `t` is known to have whichever member it is, as a record type, where its own
+// lacks one of them; else `NEVER`.
+function viewOf(ts: Types, t: i32): i32 {
+  const ms = membersOf(ts, t)
+  let k = -1
+  for m in ms {
+    const known = readAt(ts, m)
+    if known.length != 1
+      || typeAt(ts, structure(ts, known[0])).form != "record" {
+      return NEVER
+    }
+    k = if k < 0 { known[0] } else if same(ts, k, known[0]) { k } else { sharedBy(ts, k, known[0]) }
+    if k == NEVER { return NEVER }
+  }
+  if k < 0 || ms.every((m) => hasAll(ts, ownOf(ts, m), k)) { return NEVER }
+  // Less than every one of them would hide what its place may ask for.
+  return if ms.some((m) => hasAll(ts, k, readAt(ts, m)[0])) { heldAt(ts, k) } else { NEVER }
+}
+
+// The fields that records `a` and `b` both have, or `NEVER` where there are none. One whose types differ and are
+// stored alike is a value of either, and is only read.
+function sharedBy(ts: Types, a: i32, b: i32): i32 {
+  const n = typeAt(ts, structure(ts, a))
+  const y = typeAt(ts, structure(ts, b))
+  const both: { name: string, ty: i32, readonly_: boolean }[] = []
+  for name, i in n.names {
+    const j = y.names.indexOf(name)
+    if j < 0 { continue }
+    const p = n.kids[i]
+    const q = y.kids[j]
+    const one = same(ts, p, q)
+    if !one && !areAlike(ts, p, q) { continue }
+    both.push(
+      {
+        name,
+        ty: if one { p } else { unionOf(ts, [p, q]) },
+        readonly_: !one || n.marks[i] || y.marks[j],
+      },
+    )
+  }
+  return if both.length == 0 { NEVER } else { recordOf(ts, both) }
+}
+
+// Whether types `a` and `b` are of one layout, of a number, a text or a boolean: literals alone tell them apart.
+function areAlike(ts: Types, a: i32, b: i32): boolean {
+  const l = layoutsIn(ts, a)
+  const m = layoutsIn(ts, b)
+  return l.length == 1
+    && m.length == 1
+    && l[0] == m[0]
+    && typeAt(ts, l[0]).form == "prim"
+}
+
+// Whether records of type `own` say that they have each field of a `k`.
+function hasAll(ts: Types, own: i32, k: i32): boolean {
+  const n = typeAt(ts, structure(ts, slotType(ts, own)))
+  for f in typeAt(ts, structure(ts, k)).names {
+    if !n.names.includes(f) { return false }
+  }
+  return true
+}
+
+// What `build` gives, of type `ty`, for what `v`, of a type with several members, is by each way it may be
+// stored, each in an arm of its own. Where `ty` is `VOID` it gives nothing.
+export function eachWay(
+  w: Walk,
+  v: Value,
+  ty: i32,
+  build: (x: Value) => Opnd,
+): Opnd {
+  const o = lasting(w, v.op)
+  return oneOfWays(
+    w,
+    o,
+    v.ty,
+    waysIn(w.ts, v.ty),
+    null,
+    ty,
+    (x) => build(plain(x.ty, take(w, o, v.ty, x))),
+  )
+}
+
+// What `build` gives, of type `ty`, where value `o` of type `from` is one of `ways`, and `other` where it is
+// none of them. The last way needs no test where there is no other.
+function oneOfWays(
+  w: Walk,
+  o: Opnd,
+  from: i32,
+  ways: Way[],
+  other: (() => Opnd) | null,
+  ty: i32,
+  build: (x: Way) => Opnd,
+): Opnd {
+  const x = ways[0]
+  if ways.length == 1 && other == null { return build(x) }
+  const is_ = if isBox(w.ts, from) { step(w, BOOL, BOX_IS, o, x.from) } else { isNull(w, o, from) }
+  const out = if ty == VOID { -1 } else { joinVar(w.b, ty) }
+  const give = (v: Opnd) => {
+    if out >= 0 { assign(w.b, out, v) }
+  }
+  const outer = openBody(w.b)
+  give(build(x))
+  const then = closeBody(w.b, outer)
+  w.b.at = []
+  if ways.length > 1 {
+    give(oneOfWays(w, o, from, ways.slice(1, ways.length), other, ty, build))
+  } else if other != null {
+    give(other())
+  }
+  const rest = closeBody(w.b, outer)
+  stmt(w.b, sIf(is_, then, rest, out, out >= 0))
+  return ovOf(out)
+}
+
+// What value `o` of type `from` is by way `x`.
+function take(w: Walk, o: Opnd, from: i32, x: Way): Opnd {
+  if x.from == NULL { return if from == NULL { o } else { imm(NULL, 0) } }
+  return if isBox(w.ts, from) { step(w, x.ty, BOX_TAKE, o, x.ty) } else { heldAs(w, o, from, x.ty) }
+}
+
+// What a place of type `to` holds for `o`, which came by way `x`.
+function put(w: Walk, o: Opnd, x: Way, to: i32): Opnd {
+  const v = if x.num == x.as_ { o } else { convert(w, o, x.num, x.as_) }
+  if !isBox(w.ts, to) {
+    return if mayBeNull(w.ts, to) { heldAs(w, v, if x.num == x.as_ { x.ty } else { x.as_ }, to) } else { v }
+  }
+  const none = x.from == NULL
+  if none && isTemp(w, v) { stmt(w.b, { dpV: v }) }
+  return step(w, to, BOX_PUT, if none { imm(NULL, 0) } else { v }, x.to)
+}
+
+// `v`, whose type a test showed, as what reads it is given it: as the one record it is known to be, unless a
+// member that has every field of that one does not go where it is asked for (N1.2).
+export function seenAsKnown(w: Walk, v: Value, node: i32): Value {
+  const ts = w.ts
+  const to = viewOf(ts, v.ty)
+  if to == NEVER { return v }
+  const own = membersOf(ts, v.ty).filter(
+    (m) => hasAll(ts, ownOf(ts, m), slotType(ts, to)),
+  )
+  return if own.some((m) => deliver(ts, m, to, false).how == "refused") { v } else { viewed(w, v, node) }
+}
+
+// A part stored at type `own` in a value whose place knows it, or whose test showed it, to be a `seen`.
+export function asSeen(w: Walk, o: Opnd, own: i32, seen: i32): Opnd {
+  const ts = w.ts
+  if shapeOf(ts, own) == shapeOf(ts, seen) || own == NEVER || seen == NEVER {
+    return o
+  }
+  const n = numberOf(ts, own)
+  if n >= 0 && isNum(shapeOf(ts, seen)) {
+    return convert(w, o, n, shapeOf(ts, seen))
+  }
+  return if deliver(ts, own, seen, false).how == "refused" { narrowedTo(w, o, own, seen) } else { w.run.restored(w, o, own, seen) }
+}
+
+// `o`, a number of type `a` or null, as a place of type `to` holds the number of type `b` that it becomes.
+function converted(w: Walk, o: Opnd, from: i32, a: i32, to: i32, b: i32): Opnd {
+  if !mayBeNull(w.ts, from) { return heldAs(w, convert(w, o, a, b), b, to) }
+  const held = lasting(w, o)
+  return choice(
+    w,
+    to,
+    isNull(w, held, from),
+    () => heldAs(w, imm(NULL, 0), NULL, to),
+    () => heldAs(w, convert(w, present(w, held, from).op, a, b), b, to),
+  )
+}
+
+// Whether `o`, of type `ty`, is null.
+export function isNull(w: Walk, o: Opnd, ty: i32): Opnd {
+  if isBox(w.ts, ty) { return step(w, BOOL, BOX_IS, o, NULL) }
+  return let_(
+    w.b,
+    BOOL,
+    { rwOp: "ref.is_null", rwHeap: -1, rwArgs: [o], rwImm: 0 },
+  )
+}
+
+// `o`, of type `ty`, where it is known not to be null.
+export function present(w: Walk, o: Opnd, ty: i32): Value {
+  const to = split(w.ts, ty, NULL).no
+  return plain(to, narrowedTo(w, o, ty, to))
+}
+
+// ── literals ────────────────────────────────────────────────────────────────
+
+// The type of the one value that literal `v` is, or -1 where `v` is no literal.
+export function literalOf(ts: Types, v: Value): i32 {
+  const t = v.tree
+  const o = v.op
+  if t != null { return if isRun(t) { -1 } else { constantType(ts, t) } }
+  if o is OStr && isAll(ts, v.ty, STR) { return strLit(ts, o.osText) }
+  return if o is OImm && isAll(ts, v.ty, BOOL) { boolLit(ts, o.oiBits != 0) } else { -1 }
+}
+
+function constantType(ts: Types, t: Tree): i32 {
+  if !t.float {
+    const c = constAt(t, I64)
+    if c.amiss == "none" && !c.run {
+      const x = intLit(ts, c.bits)
+      if literalBase(ts, x) == aloneType(t) { return x }
+    }
+  }
+  return numeralIn(ts, t)
+}
+
+// Radix constant `v` as a union `to` with an `i32` reads it (T2.3): the value that its digits spell beside an
+// `i64`, else the `i32` with those bits. Null where it is no such constant.
+function readFor(ts: Types, v: Value, to: i32): Value | null {
+  const t = v.tree
+  const ms = membersOf(ts, to).map((m) => shapeOf(ts, m))
+  if t == null || !t.bits || t.float || ms.length < 2 || !ms.includes(I32) {
+    return null
+  }
+  const x = if ms.includes(I64) { valueTree(t) } else { narrowTree(t) }
+  return if x.bits { null } else { constant(x) }
+}
+
+// The type that a place of type `to` holds `v` at.
+export function landsAs(ts: Types, v: Value, to: i32): i32 {
+  const t = v.tree
+  if t == null { return v.ty }
+  if t.op == "pick" {
+    return unionOf(ts, t.kids.map((k) => landsAs(ts, constant(ownWay(k)), to)))
+  }
+  const read = readFor(ts, v, to)
+  if read != null { return landsAs(ts, read, to) }
+  const own = literalOf(ts, v)
+  const at = if own < 0 { NEVER } else { deliver(ts, own, to, true).at }
+  return if at == NEVER { v.ty } else { at }
+}
+
+// Way `t` of a choice as it is written.
+function ownWay(t: Tree): Tree {
+  return if t.op == "float" { t.kids[0] } else { t }
+}
+
+// Literal `v` in a place of type `to`, or null where `v` is no literal that goes there. Each way of a choice goes there by itself.
+export function literalInto(
+  w: Walk,
+  v: Value,
+  to: i32,
+  node: i32,
+): Opnd | null {
+  const t = v.tree
+  if t != null && t.op == "pick" {
+    const way = (k: i32) => {
+      const o = literalInto(w, constant(ownWay(t.kids[k])), to, node)
+      if o != null { return o }
+      fault(
+        w,
+        node,
+        { q: "expected", to, from: aloneType(t.kids[k]), name: "" },
+      )
+      return ovOf(-1)
+    }
+    return choice(w, to, t.at, () => way(0), () => way(1))
+  }
+  const read = readFor(w.ts, v, to)
+  if read != null { return literalInto(w, read, to, node) }
+  const own = literalOf(w.ts, v)
+  if own < 0 { return null }
+  const d = deliver(w.ts, own, to, true)
+  if d.how == "refused" { return null }
+  const n = numberOf(w.ts, d.at)
+  return restored(
+    w,
+    if n < 0 { v.op } else { numberAt(w, v, n, node) },
+    d.at,
+    to,
+  )
+}
