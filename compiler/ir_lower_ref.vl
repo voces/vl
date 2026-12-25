@@ -222,6 +222,7 @@ import {
 } from "./gen_state"
 import { callRefBundleTail } from "./fnrep_conv"
 import { strScrField, strViewEqFn } from "./ir_str_view_bytes"
+import { strJoinsViews } from "./ir_str_view"
 import { callSpillsFcpArg } from "./emit_fn_scans"
 
 // Why the IR does not lower list read `idxIx`, or "" when it does: legacy's own arm decision
@@ -813,14 +814,14 @@ function fcpArgOf(e: Node): i32 {
 }
 
 // An append site's tail, at the mode the builder read; a site the scan does not arm is a miss.
-function siteTail(r: RStrOp, fnIx: i32): i32 {
+function siteTail(r: RStrOp, fnIx: i32, parts: i32[][]): i32 {
   const g = r.soGrow
   if g != null {
     // One buffer never grows at both ends: a string at its start can end where another begins.
     const end = if g.sgMode == 2 { "last " } else { "first " }
     const key = synthNameKey(end + g.sgName)
     const n = r.soArgs.length
-    return strSiteCatTail(n, g.sgMode, key, r.soHoles, g.sgShared)
+    return strSiteCatTail(n, g.sgMode, key, r.soHoles, g.sgShared, parts)
   }
   const mode = if r.soAt < 0 { 0 } else { strInPlaceMode(r.soAt, fnIx) }
   if mode <= 0 { return irLMiss("string append site") }
@@ -830,6 +831,7 @@ function siteTail(r: RStrOp, fnIx: i32): i32 {
     r.soAt,
     r.soHoles,
     strSiteIsGlobal(r.soAt),
+    parts,
   )
 }
 
@@ -958,7 +960,7 @@ function lowerStr(r: RStrOp): i32 {
     for a in r.soArgs { irLOpnd(a) }
   }
   return match r.soOp {
-    "site" => siteTail(r, fnIx)
+    "site" => siteTail(r, fnIx, [])
     "acc" => if strInPlaceMode(r.soAt, fnIx) < 0 { accAppendTail(r, fnIx, parts) } else { irLMiss("string accumulator") }
     "slice" => sliceInto(into, parts[0])
     "eq" => {
@@ -996,7 +998,7 @@ function lowerStr(r: RStrOp): i32 {
 // The operator of `RStrOp` `r` whose operands, all written, are all it reads.
 function strOpTail(r: RStrOp): i32 {
   return match r.soOp {
-    "concat" => strCatTail(r.soArgs.length, r.soHoles)
+    "concat" => strCatTail(r.soArgs.length, r.soHoles, [])
     "cplen" => strCpLenTail()
     "cpat" => strCpAtTail(false)
     "cpstep" => strCpAtTail(true)
@@ -1025,6 +1027,20 @@ function strFree(r: RStrOp): i32 {
     if x is OStr { return strEq([y, x], strBytesOf(x.osText), false, false) }
     return strEq(r.soArgs, null, false, false)
   }
+  if strJoinsViews(r) {
+    // A part held as a header in locals is read there and pushes nothing. The string that an append
+    // grows is read as a header.
+    const g = r.soGrow
+    const own = if g == null { -1 } else if g.sgMode == 2 { r.soArgs.length - 1 } else { 0 }
+    const parts: i32[][] = []
+    for a, i in r.soArgs {
+      const pv = if i == own { [] } else { irLViewOf(a) }
+      if pv.length != 3 { irLOpnd(a) }
+      parts.push(pv)
+    }
+    if op == "site" { return siteTail(r, -1, parts) }
+    return strCatTail(r.soArgs.length, r.soHoles, parts)
+  }
   const into = if op == "slice" { irLViewWant() } else { [] }
   const viewed = op == "slice" || op == "charcode"
   const hv = if viewed { irLViewOf(r.soArgs[0]) } else { [] }
@@ -1041,7 +1057,7 @@ function strFree(r: RStrOp): i32 {
     fbStructGet(list, 1)
     return fbCall(helpUtf8EncFn())
   }
-  return if op == "site" { siteTail(r, -1) } else { strOpTail(r) }
+  return strOpTail(r)
 }
 
 // Whether strings `a[0]` and `a[1]` are equal, as an i32; `lit` is `a[1]`'s bytes where it is a
