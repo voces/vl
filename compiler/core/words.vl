@@ -9,12 +9,8 @@ import {
   Ident,
   Index,
   LetDecl,
-  Member,
-  NumLit,
-  OptMember,
   P,
   Param,
-  StrLit,
   nodeAt,
   nodeTokOf,
   tokCol,
@@ -65,8 +61,10 @@ import {
 } from "./table"
 import { membersOf, showType } from "./shapes"
 import { mixes } from "./joins"
-import { endsWith, replaceAll, split, startsWith } from "std:str"
-import { bare } from "./values"
+import { endsWith, join, replaceAll, split, startsWith } from "std:str"
+import { bare, placeText } from "./values"
+import { kindOf, knownAs } from "./fits"
+import { unproved } from "./types"
 
 // What `f` says at its place.
 export function sentence(ts: Types, f: Fault): string {
@@ -91,7 +89,9 @@ export function words(ts: Types, a: Asked): string {
   if a is AskedPlace { return ofPlace(a) }
   if a is AskedType { return ofType(a, showType(ts, a.on)) }
   if a is AskedPart { return ofPart(a, showType(ts, a.on)) }
-  if a is AskedFit { return ofFit(a, showType(ts, a.to), showType(ts, a.from)) }
+  if a is AskedFit {
+    return if a.q == "shown" { ofShown(ts, a) } else { ofFit(a, showType(ts, a.to), showType(ts, a.from)) }
+  }
   if a is AskedPair {
     return ofPair(ts, a, showType(ts, a.left), showType(ts, a.right))
   }
@@ -162,6 +162,8 @@ function ofName(a: AskedName): string {
     "label rest" => "a named argument binds one parameter and a rest parameter is many, so a call that reaches a rest parameter is positional"
     "falls" => "not all code paths return a value"
       + (if a.name == "" { "" } else { " in '" + a.name + "'" })
+    "ends" => (if a.name == "" { "this function" } else { "`" + a.name + "`" })
+      + " is declared `never` but can return — end every path in a call that never returns, such as `panic(msg)` from \"std:panic\""
     "outside loop" => "`break` and `continue` need a loop around them"
       + (if a.name == "" { "" } else { " labelled " + a.name })
     "operator name" => "operator " + a.name
@@ -323,8 +325,41 @@ function ofPart(a: AskedPart, on: string): string {
   }
 }
 
+// A container that only a test shows to fit a place, and the copy that goes there instead (N1.2).
+function ofShown(ts: Types, a: AskedFit): string {
+  let at = knownAs(ts, a.from)
+  const n = kindOf(ts, at)
+  const what = match n.form {
+    "record" => "fields"
+    "map" => "values"
+    _ => "elements"
+  }
+  let copy = "x"
+  while kindOf(ts, at).form == "list" {
+    at = kindOf(ts, at).kids[0]
+    copy = if copy == "x" { ".map((x) => x)" } else { ".map((x) => x" + copy + ")" }
+  }
+  return "'"
+    + a.name
+    + "' is narrowed by `is` only for reading its "
+    + what
+    + "; it is still declared "
+    + showType(ts, unproved(ts, a.from))
+    + " and a later write may widen it, so it cannot be delivered as "
+    + showType(ts, a.to)
+    + (match n.form {
+    "record" => ". Copy it with '{ "
+      + n.names.map((f) => f + ": " + a.name + "." + f).join(", ")
+      + " }'"
+    "list" => ". Copy it with '" + a.name + copy + "'"
+    "map" => ". Copy its entries into a fresh map"
+    _ => ". Test it for one type and copy its parts"
+  })
+}
+
 function ofFit(a: AskedFit, to: string, from: string): string {
   return match a.q {
+    "shown" => ""
     "expected" | "closed" => (if a.name == "" { "" } else { a.name + ": " })
       + "expected "
       + to
@@ -680,7 +715,11 @@ function ofView(what: string, on: string): string {
 }
 
 function ofEarly(e: AskedEarly): string {
-  const names = e.by.map((f) => "`" + f + "`")
+  const names: string[] = []
+  for f in e.by {
+    const said = if f == "" { "a function value" } else { "`" + f + "`" }
+    if names.length == 0 || names[names.length - 1] != said { names.push(said) }
+  }
   const rest = names.slice(1, names.length).join(" and ")
   const through = if rest == "" { ", and " } else { ", through " + rest + ", and " }
   const how = if names.length == 0 { "" } else if e.run != "here" { "the host may call the export "
@@ -804,6 +843,8 @@ export function ofFinding(ts: Types, a: Finding): string {
       + " from "
       + usedAs(a.of, a.name)
       + "; annotate to freeze the export"
+    "written" => ""
+    "redundant-type" => ty
     "joins text" | "reads byte" | "reads scalar" => ""
     "same-type-members" => a.name
       + " ("
@@ -875,23 +916,4 @@ export function ofFinding(ts: Types, a: Finding): string {
       + ty
       + ", which has no `null` member, so `!` asserts nothing — drop it" }
   }
-}
-
-// The variable, or the field or element of one, that `node` reads, as it is written, or "".
-export function placeText(node: i32): string {
-  const n = nodeAt(bare(node))
-  const under = (of: i32, part: string): string => {
-    const s = if part == "" { "" } else { placeText(of) }
-    return if s == "" { "" } else { s + part }
-  }
-  if n is Ident { return n.identName }
-  if n is Member { return under(n.memObj, "." + n.memProp) }
-  if n is OptMember { return under(n.omObj, "." + n.omProp) }
-  return if n is Index { under(n.idxArr, keyText(n.idxIndex)) } else { "" }
-}
-
-// The constant index `node` in its brackets, or "" for another.
-function keyText(node: i32): string {
-  const k = nodeAt(node)
-  return if k is NumLit { "[" + k.numText + "]" } else if k is StrLit { "[\"" + k.strText + "\"]" } else { "" }
 }

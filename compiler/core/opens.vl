@@ -9,8 +9,8 @@ import { includes, indexOf, mapIndexed, some } from "std:array"
 import { Instance, OpenBy, OpenOf, OpenType } from "./record"
 import { LetDecl, nodeAt } from "../ast"
 import { startsWith } from "std:str"
-import { functionsIn, isNumber, kindOf } from "./fits"
-import { asGiven, membersOf, shapeOf, unionOf } from "./shapes"
+import { isKnown, isNumber, kindOf } from "./fits"
+import { asGiven, membersOf, same, shapeOf, unionOf } from "./shapes"
 import { deliver } from "./deliver"
 import { settled } from "./made"
 import {
@@ -74,12 +74,28 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
 // The type of the part `key` of a new list or record, which begins with functions of type `t`: those, and each
 // that is written there later.
 export function openFunctions(x: Opens, key: string, t: i32): i32 {
-  if functionsIn(x.ts, t).length == 0 { return t }
+  if !hasKnown(x, t) { return t }
   const had = openAt(x, key, "walk")
   const o = x.all[had]
   if o == null { return together(x, had, t) }
   o.by = "functions"
   return had
+}
+
+// Whether a function of the program is among the values of type `t`.
+function hasKnown(x: Opens, t: i32): boolean {
+  return membersOf(x.ts, t).some((m) => isKnown(x.ts, m))
+}
+
+// Whether a value of type `t` is a function wherever it is none that a `has` may be.
+function addsOnlyFunctions(x: Opens, has: i32, t: i32): boolean {
+  const all = membersOf(x.ts, has)
+  return has == NEVER
+    || membersOf(x.ts, t).every(
+    (m) => isKnown(x.ts, m)
+      || kindOf(x.ts, m).form == "func"
+      || all.some((o) => same(x.ts, o, m)),
+  )
 }
 
 // The functions of both `a` and `b`, types that name functions.
@@ -397,19 +413,19 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
   }
   const has = if o.ty < 0 { NEVER } else { given(x, o.ty) }
   // A write adds one of a written type too.
-  const functions = functionsIn(x.ts, to).length > 0
+  const functions = hasKnown(x, to)
     || by == "write" && kindOf(x.ts, to).form == "func"
-  if o.by == "functions" || functions && functionsIn(x.ts, has).length > 0 {
+  if o.by == "functions" || functions && hasKnown(x, has) {
     // A place of a written type sees the functions there and adds none.
     const all = if has == NEVER { to } else { together(x, has, to) }
-    if !functions || all == has || functionsIn(x.ts, all).length == 0 { return }
+    if !functions || all == has || !addsOnlyFunctions(x, has, to) { return }
     o.ty = all
     noteRise(x, o)
     return
   }
   if o.ty >= 0 {
     if isOpen(x, o.ty) || isOpen(x, to) {
-      meetOpens(x, o.ty, parts, by)
+      meetOpens(x, o.ty, asSets(x, slotType(x.ts, t)), by)
       if shapeOf(x.ts, given(x, o.ty)) == shapeOf(x.ts, given(x, to)) { return }
     }
     const takes = (a: i32, b: i32) => deliver(x.ts, a, b, false).how != "refused"
@@ -452,6 +468,53 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
   o.ty = kept
   o.by = by
   noteRise(x, o)
+}
+
+// `made`, what a new value holds by itself, with the functions that its places take in `own`, its type.
+export function withSets(x: Opens, made: i32, own: i32): i32 {
+  const o = x.all[own]
+  if hasKnown(x, own) || o != null && rootOf(x, o).by == "functions" {
+    return own
+  }
+  const m = typeAt(x.ts, made)
+  const n = kindOf(x.ts, own)
+  if m.form != n.form { return made }
+  if m.form == "list" {
+    return listOf(x.ts, withSets(x, m.kids[0], n.kids[0]), m.marks[0])
+  }
+  if m.form != "record" || m.name != "" { return made }
+  return recordOf(
+    x.ts,
+    m.names.mapIndexed((name, k) => {
+      const at = n.names.indexOf(name)
+      return {
+        name,
+        ty: if at < 0 { m.kids[k] } else { withSets(x, m.kids[k], n.kids[at]) },
+        readonly_: m.marks[k],
+      }
+    }),
+  )
+}
+
+// `t` with what its open parts became, but for the ones that hold functions: a slot and what is put there have
+// one set of those.
+function asSets(x: Opens, t: i32): i32 {
+  return rebuilt(x, t, (p) => {
+    const o = x.all[p]
+    if o == null || rootOf(x, o).by == "functions" { return p }
+    const to = givenSoFar(x, p)
+    return if x.all.has(to) { to } else { asSets(x, to) }
+  })
+}
+
+// `t` with the one name that the functions of its open parts have with all they met, so that two values which met
+// are of one type and a later one can still add to it. The other parts are what they became.
+export function underOneName(x: Opens, t: i32): i32 {
+  return rebuilt(x, t, (p) => {
+    const o = x.all[p]
+    const r = if o == null { null } else { rootOf(x, o) }
+    return if r != null && r.by == "functions" { r.name } else { given(x, p) }
+  })
 }
 
 function noteRise(x: Opens, o: OpenType) {

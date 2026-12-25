@@ -2,6 +2,8 @@
 // holds. Counts end a fact: the variable's writes, and for a part that a function can reach, the calls and
 // field writes of the walk (`stands`).
 
+import { startsWith } from "std:str"
+import { decodeStr, strToCps } from "../strutil"
 import {
   BinExpr,
   Call,
@@ -28,6 +30,7 @@ import {
   let_,
   openBody,
   stmt,
+  storedLast,
 } from "./code"
 import { deliver } from "./deliver"
 import { ownOf, plainOf, readAt } from "./fits"
@@ -38,6 +41,7 @@ import { isPrint, sharedNamed } from "./tops"
 import {
   BOOL,
   COMMON,
+  F32,
   NEVER,
   NULL,
   STR,
@@ -72,8 +76,9 @@ import {
   operand,
   plain,
   readOf,
+  widerOf,
 } from "./values"
-import { aloneType, constAt } from "./consts"
+import { aloneType, constAt, literalTree } from "./consts"
 import {
   isBox,
   literalBase,
@@ -112,6 +117,12 @@ export function withNull(w: Walk, a: Value, b: Value): i32 {
   const ts = w.ts
   const null_ = (v: Value) => shapeOf(ts, v.ty) == NULL || mayBeNull(ts, v.ty)
   if isGone(a.ty) || isGone(b.ty) || !null_(a) && !null_(b) { return NEVER }
+  // Two records of unlike fields are held as a slot gives the one with fewer.
+  const full = (v: Value) => if mayBeNull(ts, v.ty) { split(ts, v.ty, NULL).no } else { v.ty }
+  if a.tree == null && b.tree == null && !same(ts, full(a), full(b)) {
+    const wide = widerOf(ts, a.ty, b.ty)
+    if wide != NEVER { return wide }
+  }
   // A literal takes the other's number type where that holds it (T3.6).
   const own = (v: Value, other: Value) => {
     const c = v.tree
@@ -287,7 +298,9 @@ export function endsOf(w: Walk, had: string[]): string[] {
   taken(w)
   const out = had.slice(0, had.length)
   for name in w.wrote {
-    if !out.includes(name) { out.push(name) }
+    // A caller knows no index of a callee apart.
+    const says = if startsWith(name, AT) { "[at]" } else { name }
+    if !out.includes(says) { out.push(says) }
   }
   return out
 }
@@ -308,13 +321,12 @@ function spotOf(w: Walk, node: i32): Spot | null {
   }
   // An element or an entry at a written number or string. One that an operator gives is no part.
   if n is Index {
-    const at = nodeAt(bare(n.idxIndex))
-    const key = if at is NumLit { at.numText } else if at is StrLit { "\"" + at.strText + "\"" } else { "" }
+    const key = keyAt(n.idxIndex)
     if key == "" || w.gotten.has(bare(node)) { return null }
     const of = spotOf(w, n.idxArr)
     if of == null { return null }
     const steps = of.steps.slice(0, of.steps.length)
-    steps.push("[]")
+    steps.push(AT + key)
     steps.push("[at]")
     return { b: of.b, path: of.path + "[" + key + "]", steps }
   }
@@ -323,6 +335,34 @@ function spotOf(w: Walk, node: i32): Spot | null {
   const own = bindingOf(w, name)
   const b = if own == null && name != "" { sharedNamed(w, name) } else { own }
   return if b == null || b.tree != null { null } else { { b, path: "", steps: stepsTo(b) } }
+}
+
+// What a write at a written number or text is counted under, before the key. A write at any other index
+// counts under "[at]", as every element and entry.
+const AT = "[#"
+
+// The place that index `node` writes out, named by the literal's value so that every spelling of one
+// key has one name. "" for any other index.
+function keyAt(node: i32): string {
+  const at = nodeAt(bare(node))
+  if at is StrLit {
+    return "\"" + fromCodePoints(decodeStr(strToCps(at.strText)))
+  }
+  if !(at is NumLit) { return "" }
+  // The narrowest number type that a key may have: two spellings of one key at any type are one there.
+  const c = constAt(literalTree(at.numText), F32)
+  if c.amiss != "none" || c.run { return "" }
+  return intText(c.bits)
+}
+
+// Notes that the assignment to index `at` stored its value: where the index is written out and the store
+// is the one write since the last look, it reaches that place alone.
+export function storedAt(w: Walk, at: i32) {
+  const n = nodeAt(bare(at))
+  const key = if n is Index { keyAt(n.idxIndex) } else { "" }
+  if key == "" || !storedLast(w.b) || w.b.changes != w.changed + 1 { return }
+  w.changed = w.b.changes
+  bump(w, AT + key, NO_PART)
 }
 
 // What a call that writes `b` itself says that it writes, where that is more than "()".
@@ -766,6 +806,19 @@ export function showSplit(
     x,
   )
   add(p, s, if yes { all.yes } else { all.no })
+  const f = if yes { "" } else { onlyField(w.ts, t, x) }
+  if f != "" {
+    // A record that fails by one field alone has none of what the test asks for there.
+    const part = { b: p.b, path: p.path + "." + f, steps: p.steps.concat([f]) }
+    const own = fieldOf(w.ts, t, f)
+    const now = typeOf(w, part)
+    const to = fieldOf(w.ts, x, f)
+    add(
+      part,
+      split(w.ts, if now < 0 { own } else { now }, to),
+      split(w.ts, own, to).no,
+    )
+  }
   if p.steps.length == 0 { return }
   const name = p.steps[p.steps.length - 1]
   const steps = p.steps.slice(0, p.steps.length - 1)
@@ -778,6 +831,24 @@ export function showSplit(
   if o >= 0 && membersOf(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
     add(of, splitByField(w.ts, o, name, x), NEVER)
   }
+}
+
+// The one field that decides whether a `t`, a record of one type, is an `x`, or "".
+function onlyField(ts: Types, t: i32, x: i32): string {
+  const ms = membersOf(ts, t)
+  if ms.length != 1 { return "" }
+  const a = typeNode(ts, structure(ts, plainOf(ts, ms[0])))
+  const b = typeNode(ts, structure(ts, x))
+  if a.form != "record" || b.form != "record" { return "" }
+  let one = ""
+  for name, i in b.names {
+    const own = fieldOf(ts, t, name)
+    if own < 0 { return "" }
+    if split(ts, own, b.kids[i]).no == NEVER { continue }
+    if one != "" { return "" }
+    one = name
+  }
+  return one
 }
 
 // The names of the fields whose values a test looked at to know a value of type `t`, "[]" for the elements of
@@ -918,7 +989,12 @@ export function callsUnseen(w: Walk, from: i32, node: i32): boolean {
   const fields: string[] = []
   written(w, node, names, fields)
   for name, at in w.ended {
-    if at > from && name != "[at]" && !fields.includes(name) { return true }
+    if at > from
+      && name != "[at]"
+      && !startsWith(name, AT)
+      && !fields.includes(name) {
+      return true
+    }
   }
   return false
 }

@@ -37,6 +37,7 @@ taste.
 | **lowerCamelCase**, except a constructor, whose name also names its type | `Buffer`/`Buf`, `Rng`, `Sha256` |
 | **generic in the element type** where it varies | all of `array.vl` |
 | **union returns are ALWAYS explicit; scalar returns are usually elided** | Union-returning exports annotate (`decodeUtf8`, `readFile`, `parseJson`, `toJson`, etc.); scalar returns may elide. |
+| **where a list operation has both forms, the plain verb works in place and answers nothing, and the "-ed" form returns a copy** | `sort`/`sorted`, `reverse`/`reversed`. `map`, `filter`, `slice` and `concat` return new lists |
 | **the module header names what the module does NOT do** | `base64.vl`: *"The URL-safe alphabet is not here; when it arrives it gets its own name rather than a boolean parameter."* |
 | **a width-suffixed family stays uniform** | `loadI8/loadU8/loadI16/loadU16/loadI32/loadI64/loadF32/loadF64` |
 
