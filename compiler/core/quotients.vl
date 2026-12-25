@@ -1,0 +1,75 @@
+// Which casts of a float to a whole type take what may be a quotient (diagnostics.md D3.1). It is read
+// off the code as written: through arithmetic, the arms of an `if` and variables, never a call.
+
+import { some } from "std:array"
+import {
+  BinExpr,
+  Block,
+  Ident,
+  IfStmt,
+  LetDecl,
+  MatchExpr,
+  P,
+  Param,
+  Unary,
+  nodeAt,
+} from "../ast"
+import { Said } from "./asked"
+import { bare } from "./values"
+
+// The values that assignments give each variable, by its declaration's node.
+type Writes = {[i32]: i32[]}
+
+// `all` without the casts of a float that is no quotient. `uses` gives the declaration each name means.
+export function quotientsOnly(all: Said[], uses: i32[]): Said[] {
+  const isCast = (s: Said) => s.what.q == "fraction-exact-cast"
+  if !all.some(isCast) { return all }
+  const writes = writesIn(uses)
+  return all.filter((s) => !isCast(s) || divides(s.what.of, uses, writes, []))
+}
+
+function writesIn(uses: i32[]): Writes {
+  const out: Writes = Map()
+  for k in 0 until P.nodes.length {
+    const n = nodeAt(k)
+    if !(n is BinExpr) || n.binOp != "=" { continue }
+    const to = bare(n.binLeft)
+    if to < 0 || to >= P.nodes.length || !(nodeAt(to) is Ident) { continue }
+    const d = uses.get(to) ?? -1
+    if d < 0 { continue }
+    const had = out[d]
+    if had == null { out[d] = [n.binRight] } else { had.push(n.binRight) }
+  }
+  return out
+}
+
+// Whether a `/` or `%` may give the float at `at`. `within` are the variables it is read through.
+function divides(at: i32, uses: i32[], writes: Writes, within: i32[]): boolean {
+  const ix = if at < 0 { -1 } else { bare(at) }
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const n = nodeAt(ix)
+  const goes = (k: i32) => divides(k, uses, writes, within)
+  if n is BinExpr {
+    return ["/", "%"].includes(n.binOp)
+      || ["+", "-", "*"].includes(n.binOp)
+      && (goes(n.binLeft) || goes(n.binRight))
+  }
+  if n is Unary { return n.unOp == "-" && goes(n.unArg) }
+  if n is IfStmt { return goes(n.ifThen) || goes(n.ifElse) }
+  if n is Block { return goes(n.blkStmts.get(n.blkStmts.length - 1) ?? -1) }
+  if n is MatchExpr { return n.matchBodies.some(goes) }
+  return n is Ident && holds(uses.get(ix) ?? -1, uses, writes, within)
+}
+
+// Whether every value that the variable of declaration `d` is given may be a quotient.
+function holds(d: i32, uses: i32[], writes: Writes, within: i32[]): boolean {
+  if d < 0 || within.includes(d) { return false }
+  const v = nodeAt(d)
+  const first = if v is LetDecl { v.letInit } else { -1 }
+  if first < 0 && !(v is Param) { return false }
+  const inner = within.concat([d])
+  for k in writes[d] ?? [first] {
+    if !divides(k, uses, writes, inner) { return false }
+  }
+  return true
+}
