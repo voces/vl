@@ -739,3 +739,204 @@ it(
     )
   },
 )
+
+it(
+  "knows what a write puts in a field, until a call or a write to a field of its name",
+  () => {
+    expect(
+      prints(
+        "nulls-field-write",
+        [
+          "type Box = { v: i32 | null }",
+          "function refill(a: Box, c: boolean) {",
+          "  a.v = 1",
+          "  if c { a.v = null }",
+          "  a.v = 7",
+          "  return a.v + 1",
+          "}",
+          "print(refill({ v: null }, true))",
+          "function both(a: Box, b: Box, c: boolean) {",
+          "  a.v = 1",
+          "  b.v = 2",
+          "  if c { a.v = null } else { b.v = null }",
+          "  a.v = 7",
+          "  return a.v + 1",
+          "}",
+          "const o: Box = { v: null }",
+          "print(both(o, o, true))",
+          "type P = { b: Box }",
+          "function deep(p: P) {",
+          "  p.b.v = 4",
+          "  const z: i32 = p.b.v",
+          "  p.b.v = null",
+          "  print(p.b.v == null)",
+          "  return z",
+          "}",
+          "print(deep({ b: { v: null } }))",
+        ],
+      ),
+    ).toEqual(
+      "8 8 true 4",
+    )
+    // Through another name, a call, one arm, the owner replaced, and a turn of a loop that comes later.
+    for src in [
+      "type Box = { v: i32 | null }\ntype P = { b: Box }\nfunction f(a: Box, b: Box): i32 {\n  a.v = 7\n  b.v = null\n  return a.v + 1\n}\nconst o: Box = { v: 1 }\nprint(f(o, o))",
+      "type Box = { v: i32 | null }\ntype P = { b: Box }\nfunction wipe(a: Box) { a.v = null }\nfunction f(a: Box): i32 {\n  a.v = 7\n  wipe(a)\n  return a.v + 1\n}\nprint(f({ v: 1 }))",
+      "type Box = { v: i32 | null }\ntype P = { b: Box }\nfunction f(a: Box, c: boolean): i32 {\n  a.v = 7\n  if c { a.v = null }\n  return a.v + 1\n}\nprint(f({ v: 1 }, true))",
+      "type Box = { v: i32 | null }\ntype P = { b: Box }\nfunction f(p: P, q: Box): i32 {\n  p.b.v = 7\n  p.b = q\n  return p.b.v + 1\n}\nprint(f({ b: { v: 1 } }, { v: null }))",
+      "type Box = { v: i32 | null }\ntype P = { b: Box }\nfunction f(a: Box, c: boolean): i32 {\n  if c { a.v = 7 }\n  return a.v + 1\n}\nprint(f({ v: null }, false))",
+    ] {
+      expect(wrong(src)).toEqual(
+        "operator '+' is not defined for i32 | null and i32",
+      )
+    }
+    expect(
+      wrong(
+        "type Box = { v: i32 | null }\ntype P = { b: Box }\nfunction f(a: Box): i32 {\n  let t = 0\n  a.v = 7\n  for i in 0 until 2 {\n    t = t + a.v\n    a.v = null\n  }\n  return t\n}\nprint(f({ v: 1 }))",
+      ),
+    ).toEqual(
+      "operator '+' is not defined for i32 and i32 | null",
+    )
+  },
+)
+
+it(
+  "knows a field written from a call only where no call can put another object under the name",
+  () => {
+    expect(
+      prints(
+        "nulls-field-write-call",
+        [
+          "type A = { x: i32 }\ntype H = { p: A | null }\nfunction mk(): A { return { x: 4 } }\nfunction f(): i32 {\n  const k: H = { p: null }\n  k.p = mk()\n  return k.p.x\n}\nprint(f())",
+        ],
+      ),
+    ).toEqual(
+      "4",
+    )
+    expect(
+      wrong(
+        "type A = { x: i32 }\ntype H = { p: A | null }\nlet h: H = { p: null }\nfunction sw(): A {\n  h = { p: null }\n  return { x: 9 }\n}\nh.p = sw()\nprint(h.p.x)",
+      ),
+    ).toEqual(
+      "not built yet: a field of a value of several types",
+    )
+  },
+)
+
+it(
+  "has a call end only what its function writes, what that one calls included",
+  () => {
+    // A function that writes nothing, one that writes another field, and one that calls itself.
+    expect(
+      prints(
+        "nulls-call-ends",
+        [
+          "type Box = { v: i32 | null, w: i32 | null }\nfunction g(n: i32) { return n + 1 }\nfunction f(a: Box): i32 {\n  if a.v == null { return -1 }\n  const k = g(1)\n  return a.v + k\n}\nprint(f({ v: 5, w: null }))",
+        ],
+      ).trim(),
+    ).toEqual(
+      "7",
+    )
+    expect(
+      prints(
+        "nulls-call-ends-other",
+        [
+          "type Box = { v: i32 | null, w: i32 | null }\nfunction setW(a: Box) { a.w = 3 }\nfunction f(a: Box): i32 {\n  if a.v == null { return -1 }\n  setW(a)\n  return a.v + 1\n}\nprint(f({ v: 5, w: null }))",
+        ],
+      ).trim(),
+    ).toEqual(
+      "6",
+    )
+    expect(
+      prints(
+        "nulls-call-ends-ring",
+        [
+          "type Box = { v: i32 | null, w: i32 | null }\nfunction fact(n: i32) { return if n <= 1 { 1 } else { n * fact(n - 1) } }\nfunction f(a: Box): i32 {\n  if a.v == null { return -1 }\n  const k = fact(4)\n  return a.v + k\n}\nprint(f({ v: 5, w: null }))",
+        ],
+      ).trim(),
+    ).toEqual(
+      "29",
+    )
+    expect(
+      prints(
+        "nulls-call-ends-shared",
+        [
+          "type Box = { v: i32 | null, w: i32 | null }\nlet x: Box | null = { v: 1, w: null }\nfunction g(n: i32): i32 { return n * 2 }\nfunction main() {\n  if x != null {\n    print(g(4))\n    print(x.w == null)\n  }\n}\nmain()",
+        ],
+      ).trim(),
+    ).toEqual(
+      "8 true",
+    )
+    // The field written by the callee, by one that it calls, in a ring of calls with and without written
+    // result types, by a function declared below, by one handed in, and the owner replaced.
+    for src in [
+      "type Box = { v: i32 | null, w: i32 | null }\nfunction wipe(a: Box) { a.v = null }\nfunction f(a: Box): i32 {\n  if a.v == null { return -1 }\n  wipe(a)\n  return a.v + 1\n}\nprint(f({ v: 5, w: null }))",
+      "type Box = { v: i32 | null, w: i32 | null }\nfunction wipe(a: Box) { a.v = null }\nfunction via(a: Box) { wipe(a) }\nfunction f(a: Box): i32 {\n  if a.v == null { return -1 }\n  via(a)\n  return a.v + 1\n}\nprint(f({ v: 5, w: null }))",
+      "type Box = { v: i32 | null, w: i32 | null }\nfunction ping(a: Box, n: i32) { if n > 0 { pong(a, n - 1) } }\nfunction pong(a: Box, n: i32) { if n > 0 { ping(a, n - 1) } else { a.v = null } }\nfunction f(a: Box): i32 {\n  if a.v == null { return -1 }\n  ping(a, 3)\n  return a.v + 1\n}\nprint(f({ v: 5, w: null }))",
+      "type Box = { v: i32 | null, w: i32 | null }\nfunction ping(a: Box, n: i32): i32 { return if n > 0 { pong(a, n - 1) } else { 0 } }\nfunction pong(a: Box, n: i32): i32 {\n  if n > 0 { return ping(a, n - 1) }\n  a.v = null\n  return 0\n}\nfunction f(a: Box): i32 {\n  if a.v == null { return -1 }\n  const k = ping(a, 3)\n  return a.v + k\n}\nprint(f({ v: 5, w: null }))",
+      "type Box = { v: i32 | null, w: i32 | null }\nfunction late(a: Box) { helper(a) }\nfunction f(a: Box): i32 {\n  if a.v == null { return -1 }\n  late(a)\n  return a.v + 1\n}\nfunction helper(a: Box): void { a.v = null }\nprint(f({ v: 5, w: null }))",
+      "type Box = { v: i32 | null, w: i32 | null }\nfunction wipe(a: Box) { a.v = null }\nfunction apply(g: (a: Box) => void, a: Box) { g(a) }\nfunction f(a: Box): i32 {\n  if a.v == null { return -1 }\n  apply(wipe, a)\n  return a.v + 1\n}\nprint(f({ v: 5, w: null }))",
+      "type Box = { v: i32 | null, w: i32 | null }\ntype P = { b: Box }\nfunction swap(p: P, q: Box) { p.b = q }\nfunction f(p: P, q: Box): i32 {\n  if p.b.v == null { return -1 }\n  swap(p, q)\n  return p.b.v + 1\n}\nprint(f({ b: { v: 1, w: null } }, { v: null, w: null }))",
+    ] {
+      expect(wrong(src)).toEqual(
+        "operator '+' is not defined for i32 | null and i32",
+      )
+    }
+  },
+)
+
+it(
+  "counts a call by what was written under it, at any depth and in call order",
+  () => {
+    // Through a function that knows nothing itself, and a field written from a call.
+    expect(
+      prints(
+        "nulls-call-two-deep",
+        [
+          "type Box = { v: i32 | null, w: i32 | null }\nfunction setW(a: Box): void { a.w = 3 }\nfunction via(a: Box): void { setW(a) }\nfunction f(a: Box): i32 {\n  if a.v == null { return -1 }\n  via(a)\n  return a.v + 1\n}\nprint(f({ v: 5, w: null }))",
+        ],
+      ).trim(),
+    ).toEqual(
+      "6",
+    )
+    expect(
+      prints(
+        "nulls-write-call-deep",
+        [
+          "type Box = { v: i32 | null, w: i32 | null }\ntype P = { b: Box }\nfunction five(n: i32): i32 { return n + 4 }\nfunction f(): i32 {\n  const p: P = { b: { v: 1, w: null } }\n  p.b.v = five(1)\n  return p.b.v + 1\n}\nprint(f())",
+        ],
+      ).trim(),
+    ).toEqual(
+      "6",
+    )
+    expect(
+      prints(
+        "nulls-write-call-param",
+        [
+          "type Box = { v: i32 | null, w: i32 | null }\nfunction five(n: i32): i32 { return n + 4 }\nfunction f(o: Box): i32 {\n  o.v = five(1)\n  return o.v + 1\n}\nprint(f({ v: 1, w: null }))",
+        ],
+      ).trim(),
+    ).toEqual(
+      "6",
+    )
+    // The callee's store comes first whatever the caller knows.
+    expect(
+      prints(
+        "nulls-call-order",
+        [
+          "type Box = { v: i32 | null, w: i32 | null }\nlet g = null\nfunction setF(): void { g = 1.5 }\nfunction main(a: Box, n: i32) {\n  if n > 0 {\n    setF()\n  }\n  g = 1\n  print(g)\n}\nmain({ v: 1, w: null }, 1)",
+        ],
+      ).trim(),
+    ).toEqual(
+      "1",
+    )
+    // A host function may write anything, whatever ran among its arguments.
+    expect(
+      wrong(
+        "type Box = { v: i32 | null, w: i32 | null }\nextern function poke(n: i32, m: i32): void\nconst b: Box = { v: 1, w: null }\nexport function wipe() { b.v = null }\nfunction f(): i32 {\n  const xs = [1]\n  poke(xs.map((x) => x).length, b.v = 5)\n  return b.v + 1\n}\nprint(f())",
+      ),
+    ).toEqual(
+      "operator '+' is not defined for i32 | null and i32",
+    )
+  },
+)
