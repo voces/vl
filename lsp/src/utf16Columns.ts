@@ -10,9 +10,11 @@ export type ColumnMap = {
   toUtf16: (line: number, byteCol: number) => number;
   /** An editor UTF-16 column on `line` as a seed byte column. */
   toByte: (line: number, utf16Col: number) => number;
+  /** The offset `bytes` UTF-8 bytes past the offset `from`. */
+  past: (from: number, bytes: number) => number;
 };
 
-const IDENTITY: ColumnMap = { toUtf16: (_l, c) => c, toByte: (_l, c) => c };
+const IDENTITY: ColumnMap = { toUtf16: (_l, c) => c, toByte: (_l, c) => c, past: (from, bytes) => from + bytes };
 
 // UTF-8 width of the code unit at `i` (a high surrogate stands for its whole pair).
 const unitBytes = (c: number): number =>
@@ -54,6 +56,15 @@ const build = (text: string): ColumnMap => {
       }
       return bytes + Math.max(0, stop - Math.max(i, s[1]));
     },
+    past: (from, bytes) => {
+      let i = from;
+      for (let left = bytes; left > 0 && i < text.length;) {
+        const w = unitBytes(text.charCodeAt(i));
+        left -= w;
+        i += w === 4 ? 2 : 1;
+      }
+      return i;
+    },
   };
 };
 
@@ -75,16 +86,4 @@ export const lineStarts = (text: string): number[] => {
   const starts = [0];
   for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
   return starts;
-};
-
-/** The offset `bytes` UTF-8 bytes past the offset `from` of `text`. */
-export const endOffset = (text: string, from: number, bytes: number): number => {
-  if (columnMap(text) === IDENTITY) return from + bytes;
-  let i = from;
-  for (let left = bytes; left > 0 && i < text.length;) {
-    const w = unitBytes(text.charCodeAt(i));
-    left -= w;
-    i += w === 4 ? 2 : 1;
-  }
-  return i;
 };
