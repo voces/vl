@@ -32,6 +32,7 @@ import {
 } from "./code"
 import { forEach } from "./build_lists"
 import { kindOf, knownAs, ownOf } from "./fits"
+import { commonNumber } from "./joins"
 import { inside, lengthOf, readOf } from "./lists"
 import { WALK_COUNT, WALK_LIVE, keyAt, sizeOf, valueAt, walked } from "./maps"
 import { readField } from "./records"
@@ -41,7 +42,16 @@ import { RLayouts } from "../rep_node"
 import { Layouts, repAt, repType, storageOf } from "./storage"
 import { compared } from "./strings"
 import { BOOL, I32, NOTHING, NULL, STR, Types, typeAt } from "./table"
-import { Run, Value, Walk, isNum, newWalk, plain } from "./values"
+import {
+  Run,
+  Value,
+  Walk,
+  convert,
+  isNum,
+  lasting,
+  newWalk,
+  plain,
+} from "./values"
 
 // What `==` finds of two types: values that are equal; none, though the two may be compared; no value in
 // common; two number types `a` and `b`; or a type that the core does not compare.
@@ -190,11 +200,7 @@ function equalOf(
   const y = plain(q, ovOf(param(w.b, q)))
   if xs.length == 1 && ys.length == 1 {
     // Two places of one type may hold records known to be of different ones.
-    if overlap(run.ts, p, q).how == "some" {
-      sameParts(w, x, y)
-    } else {
-      give(w, imm(BOOL, 0))
-    }
+    if canMeet(w, p, q) { sameParts(w, x, y) } else { give(w, imm(BOOL, 0)) }
   } else {
     asEach(w, x, xs, (one) => {
       const near = ys.filter((t) => overlap(run.ts, one.ty, t).how == "some")
@@ -241,14 +247,15 @@ function need(w: Walk, o: Opnd) {
   stmt(w.b, sIf(o, [], closeBody(w.b, outer), -1, true))
 }
 
-// Whether `a` and `b`, two parts, are equal.
+// Whether `a` and `b`, two parts, are equal. Where they are numbers, `a` is of the wider type.
 function bothAre(w: Walk, a: Value, b: Value): Opnd {
-  if overlap(w.ts, a.ty, b.ty).how != "some" { return imm(BOOL, 0) }
+  if !canMeet(w, a.ty, b.ty) { return imm(BOOL, 0) }
   const s = shapeOf(w.ts, a.ty)
   if s == NULL { return imm(BOOL, 1) }
   if s == STR { return compared(w, "==", a.op, b.op).op }
   if s == BOOL || isNum(s) {
-    return let_(w.b, BOOL, { poOp: "eq", poArgs: [a.op, b.op] })
+    const o = if a.ty == b.ty || s == BOOL { b.op } else { convert(w, b.op, shapeOf(w.ts, b.ty), s) }
+    return let_(w.b, BOOL, { poOp: "eq", poArgs: [a.op, o] })
   }
   return let_(w.b, BOOL, { veL: a.op, veR: b.op, veAt: -1 })
 }
@@ -257,7 +264,13 @@ function bothAre(w: Walk, a: Value, b: Value): Opnd {
 function mayBe(w: Walk, a: i32, b: i32): boolean {
   return shapeOf(w.ts, a) != NOTHING
     && shapeOf(w.ts, b) != NOTHING
-    && overlap(w.ts, a, b).how == "some"
+    && canMeet(w, a, b)
+}
+
+// Whether a value of type `a` and one of type `b`, each as it is stored, can be equal. A `readonly` list may
+// read narrower numbers than its type says.
+function canMeet(w: Walk, a: i32, b: i32): boolean {
+  return ["some", "numbers"].includes(overlap(w.ts, a, b).how)
 }
 
 // Does `each` with the place of every entry of map `m`, counted from 0. It adds and deletes nothing.
@@ -300,7 +313,12 @@ function sameParts(w: Walk, x: Value, y: Value) {
     return
   }
   if isList {
-    forEach(w, x, "never", (e, k) => { need(w, bothAre(w, e, inside(w, y.ty, y.op, k, false))) })
+    forEach(w, x, "never", (e, k) => {
+      const from = shapeOf(w.ts, e.ty)
+      const t = if isNum(from) { commonNumber(w.ts, from, readOf(w, y.ty)) } else { from }
+      const one = if from != t { plain(t, lasting(w, convert(w, e.op, from, t))) } else { e }
+      need(w, bothAre(w, one, inside(w, y.ty, y.op, k, false)))
+    })
   } else {
     eachEntry(w, x, (k) => {
       const at = local(w.b, I32)

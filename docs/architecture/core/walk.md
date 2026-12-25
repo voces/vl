@@ -120,6 +120,9 @@ built. A method call takes the one whose `self` takes the receiver. Next it asks
 methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
 receiver to go by and is refused.
 
+**Functions as values.** Lambdas, functions inside others and function types are on
+[their own page](functions.md).
+
 **Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
 
 **Refusals.** A fault is a question the program answers badly, at a place
@@ -299,7 +302,7 @@ does the same for the functions that were generated. `optimized.vl` compiles for
 
 - A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
-- No function values, no union but a type with `null`, and no cast that gives `null`. A decimal number
+- No union but a type with `null`, and no cast that gives `null`. A decimal number
   in a string is refused, since std's function for its digits takes a union.
 - Operators declared for a nominal type, getters, `flat` types, `__callsite__`, a cast of a record to a
   nominal type and a value of one in a string are refused.
