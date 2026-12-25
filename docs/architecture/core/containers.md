@@ -129,7 +129,9 @@ and a `push` that is a statement of its own show it, and `compiler/core/code.vl:
 statement it writes, whether the fact may have ended.
 
 **Maps.** A map keeps its keys as a list of its keys' type is kept, and its values likewise; a set has the
-keys alone (`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). So what a map stores is
+keys alone (`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). Booleans are
+the exception: a `boolean[]` is on the type of a `u8[]`, one byte each (`compiler/core/unit.vl:mintedList`),
+and a map has them as `i32`s, which `keys()` and `values()` copy into bytes. So what a map stores is
 answered by the rules of lists, and a value goes into one through `intoSlot`. A read finds the entry, which
 is its test, and then takes the value (`compiler/core/maps.vl:readEntry`).
 

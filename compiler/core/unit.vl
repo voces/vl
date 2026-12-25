@@ -884,7 +884,7 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
   const e = repAt(p.layouts, n.rlsElem)
   // A map's keys of these types are on the lists that the runtime has.
   const text = e is RPrim && e.rpK == "str"
-  if text || e is RPrim && (e.rpK == "i32" || e.rpK == "bool") {
+  if text || e is RPrim && e.rpK == "i32" {
     const own = opened(
       p,
       r,
@@ -898,7 +898,8 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
     p.kids[own] = [elem]
     return filled(p, r, own, { rlsElem: elem })
   }
-  const small = if e is RPrim && e.rpK == "u8" { e.rpPacked } else { -1 }
+  const isBool = e is RPrim && e.rpK == "bool"
+  const small = if e is RPrim && e.rpK == "u8" { e.rpPacked } else if isBool { 0 } else { -1 }
   if small >= 0 {
     // In the order of `rpPacked`: unsigned and signed, of 8 bits and of 16.
     const name: RuntimeType = match small {
@@ -915,7 +916,9 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
     }
     const own = opened(p, r, runtimeType(name), runtimeType(back))
     p.runtime[own] = name
-    return filled(p, r, own, { rlsElem: minted(p, n.rlsElem) })
+    // A boolean takes one byte, and a list of them is on the type of a `u8[]`.
+    const elem = if isBool { repMint({ rpK: "u8", rpPacked: 0 }) } else { minted(p, n.rlsElem) }
+    return filled(p, r, own, { rlsElem: elem })
   }
   const key = typeKey(p.ts, repType(p.layouts, r))
   const back = unitType(key + " elements")
@@ -964,6 +967,14 @@ function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
   return filled(p, r, own, all)
 }
 
+// The list that a map's keys or values that are booleans are in. The map has them as numbers, as the
+// runtime reads them, and `keys()` and `values()` give a `boolean[]`.
+function boolWords(p: Build): i32 {
+  const own = repMint({ rlsElem: repOf(p, BOOL) })
+  repStoreNote(own, runtimeType("u8[]"), runtimeType("i32[] numbers"))
+  return own
+}
+
 // A map or a set. A part that nothing is ever put at is a number.
 function mintedMap(p: Build, r: i32): i32 {
   const own = repReserve()
@@ -971,6 +982,7 @@ function mintedMap(p: Build, r: i32): i32 {
   const n = typeAt(p.ts, structure(p.ts, repType(p.layouts, r)))
   const lists = n.kids.map((k) => {
     const one = if shapeOf(p.ts, k) == NOTHING { I32 } else { k }
+    if shapeOf(p.ts, one) == BOOL { return boolWords(p) }
     return minted(p, storageOf(p.ts, p.layouts, listOf(p.ts, one, false)))
   })
   const kids = lists.map((l) => eqRepElem(l))
