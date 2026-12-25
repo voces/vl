@@ -438,35 +438,60 @@ function numberWays(ts: Types, t: i32): Way[] {
 export function byNumber(
   w: Walk,
   op: string,
-  l: Value,
-  r: Value,
+  left: Value,
+  right: Value,
   node: i32,
   go: (l: Value, r: Value) => Value,
 ): Value | null {
   const ts = w.ts
-  const ls = numberWays(ts, l.ty)
-  const rs = numberWays(ts, r.ty)
-  if ls.length + rs.length == 0 { return null }
-  const meets = (a: i32, b: i32) => {
-    if l.tree != null { return works(op, beside(l.tree, b)) }
-    return if r.tree != null { works(op, beside(r.tree, a)) } else { mixes(ts, op, a, b) }
-  }
-  const apart = typesOf(l, ls).some(
-    (a) => typesOf(r, rs).some((b) => isNum(a) && isNum(b) && !meets(a, b)),
-  )
-  if apart {
-    fault(w, node, { q: "mixed", left: l.ty, right: r.ty, op })
-    return noValue()
+  if numberWays(ts, left.ty).length + numberWays(ts, right.ty).length == 0 {
+    return null
   }
   // The last one worked out is stored first.
-  const b = again(w, r)
-  const a = again(w, l)
-  if ls.length == 0 { return ofWays(w, b, rs, (y) => go(again(w, a), y)) }
-  return ofWays(w, a, ls, (x) => {
-    if rs.length == 0 { return go(x, again(w, b)) }
-    const once = again(w, x)
-    return ofWays(w, b, rs, (y) => go(again(w, once), y))
+  const b = again(w, atOneWidth(w, right))
+  const a = again(w, atOneWidth(w, left))
+  const ls = numberWays(ts, a.ty)
+  const rs = numberWays(ts, b.ty)
+  const meets = (x: i32, y: i32) => {
+    if a.tree != null { return works(op, beside(a.tree, y)) }
+    return if b.tree != null { works(op, beside(b.tree, x)) } else { mixes(ts, op, x, y) }
+  }
+  const apart = typesOf(a, ls).some(
+    (x) => typesOf(b, rs).some((y) => isNum(x) && isNum(y) && !meets(x, y)),
+  )
+  if apart {
+    fault(w, node, { q: "mixed", left: left.ty, right: right.ty, op })
+    return noValue()
+  }
+  if ls.length + rs.length == 0 { return go(a, b) }
+  // The right operand is stored before the left one is read, which is taken first.
+  const withRight = (x: Value) => ofWays(w, b, rs, (y) => {
+    const second = again(w, y)
+    return go(again(w, x), second)
   })
+  if ls.length == 0 { return withRight(a) }
+  return ofWays(w, a, ls, (x) => {
+    return if rs.length == 0 { go(x, again(w, b)) } else { withRight(again(w, x)) }
+  })
+}
+
+// `v` at the wider type of its members, where they are whole numbers written out of two widths.
+function atOneWidth(w: Walk, v: Value): Value {
+  const ts = w.ts
+  if v.tree != null || numberWays(ts, v.ty).length == 0 { return v }
+  const all = membersOf(ts, v.ty).every((m) => {
+    return typeAt(ts, shapeOf(ts, m)).form == "intLit"
+  })
+  if !all { return v }
+  return plain(
+    I64,
+    eachWay(
+      w,
+      v,
+      I64,
+      (x) => convert(w, x.op, literalBase(ts, shapeOf(ts, membersOf(ts, x.ty)[0])), I64),
+    ),
+  )
 }
 
 // What `go` gives for `v`, which may be of several number types, at each of them, or null for any other value.
@@ -475,8 +500,10 @@ export function eachNumber(
   v: Value,
   go: (x: Value) => Value,
 ): Value | null {
-  const ways = numberWays(w.ts, v.ty)
-  return if ways.length == 0 { null } else { ofWays(w, again(w, v), ways, go) }
+  if numberWays(w.ts, v.ty).length == 0 { return null }
+  const x = again(w, atOneWidth(w, v))
+  const ways = numberWays(w.ts, x.ty)
+  return if ways.length == 0 { go(x) } else { ofWays(w, x, ways, go) }
 }
 
 function typesOf(v: Value, ways: Way[]): i32[] {
@@ -625,7 +652,7 @@ function constantType(ts: Types, t: Tree): i32 {
 
 // Radix constant `v` as a union `to` with an `i32` reads it (T2.3): the value that its digits spell beside an
 // `i64`, else the `i32` with those bits. Null where it is no such constant.
-function readFor(ts: Types, v: Value, to: i32): Value | null {
+export function readFor(ts: Types, v: Value, to: i32): Value | null {
   const t = v.tree
   const ms = membersOf(ts, to).map((m) => shapeOf(ts, m))
   if t == null || !t.bits || t.float || ms.length < 2 || !ms.includes(I32) {

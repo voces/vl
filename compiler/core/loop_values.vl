@@ -12,20 +12,36 @@ import {
 } from "../ast"
 import { every } from "std:array"
 import { ovOf } from "../ir"
-import { assign, closeBody, imm, local, newLabel, openBody, stmt } from "./code"
+import {
+  assign,
+  branch,
+  closeBody,
+  imm,
+  let_,
+  local,
+  newLabel,
+  openBody,
+  stmt,
+} from "./code"
+import { Tree, aloneType, pickTree } from "./consts"
+import { isApart } from "./fits"
 import { deliver } from "./deliver"
-import { armValue, takesNumbers } from "./joints"
-import { NEVER, NULL, VOID } from "./table"
+import { WAYS, armAt } from "./exprs"
+import { armValue, readsApart, takesNumbers } from "./joints"
+import { nullValue } from "./nulls"
+import { BOOL, I32, NEVER, VOID } from "./table"
 import {
   Leaving,
   Loop,
   Value,
   Walk,
+  constant,
   deliverTo,
   goneBy,
   isGone,
   isNum,
   lasting,
+  noValue,
   plain,
   unbuilt,
 } from "./values"
@@ -33,26 +49,24 @@ import {
 // The value of loop or labelled block `node`. The type of its variable is known only once every `break` is
 // walked, so each writes it in a body that is filled in then.
 export function loopValue(w: Walk, node: i32, want: i32): Value {
-  const g: Leaving = { want, ways: [], bare: false, tail: tailOf(node) }
+  const g: Leaving = { want, ways: [], tail: tailOf(node) }
   const outer = openBody(w.b)
   w.leaving[node] = g
   w.run.statement(w, node)
   w.leaving.delete(node)
   if w.live && ends(node) {
-    leave(w, g, plain(NULL, imm(NULL, 0)), node)
+    leave(w, g, nullValue(), node)
   } else {
     stmt(w.b, { tpWhy: 0 })
   }
   const body = closeBody(w.b, outer)
   w.live = g.ways.length > 0
-  if g.bare {
-    return unbuilt(w, node, "a `break` with no value beside one that has one")
-  }
   if g.ways.length == 0 {
     return unbuilt(w, node, "a loop that never ends as a value")
   }
   const none = g.ways.filter((x) => isGone(x.value.ty))
   if none.length > 0 { return goneBy(none.map((x) => x.value.ty)) }
+  if areConstants(g) { return ofConstants(w, g, body, node) }
   const ty = typeOf(w, g)
   if isGone(ty) { return unbuilt(w, node, "a value of several types") }
   const out = local(w.b, ty)
@@ -60,10 +74,10 @@ export function loopValue(w: Walk, node: i32, want: i32): Value {
   for x in g.ways {
     const around = openBody(w.b)
     assign(w.b, out, deliverTo(w, x.value, ty, x.node))
-    stmt(w.b, { brLabel: label, brHas: true, brVal: ovOf(out) })
+    branch(w.b, label)
     for s in closeBody(w.b, around) { x.body.push(s) }
   }
-  stmt(w.b, { bkLabel: label, bkBody: body, bkOut: out })
+  stmt(w.b, { bkLabel: label, bkBody: body, bkOut: -1 })
   return plain(ty, ovOf(out))
 }
 
@@ -82,6 +96,14 @@ function tailOf(node: i32): i32 {
   const at = b.blkStmts[b.blkStmts.length - 1]
   const last = nodeAt(at)
   return if last is BreakStmt || last is ContinueStmt || last is RetStmt { -1 } else { at }
+}
+
+// Leaves loop `l`, whose value is asked for, by the `break` at `node` that has none.
+export function leaveBare(w: Walk, l: Loop, g: Leaving, node: i32) {
+  if !w.live { return }
+  l.left.push(w.unset)
+  leave(w, g, nullValue(), node)
+  w.live = false
 }
 
 // Leaves loop `l`, whose value is asked for, with that of expression `node`.
@@ -106,8 +128,8 @@ function leave(w: Walk, g: Leaving, v: Value, node: i32) {
 
 // The type of the place that takes every value of `g`, or what they are together.
 function typeOf(w: Walk, g: Leaving): i32 {
-  const all = (x: Value) => if x.tree != null { isNum(g.want) || takesNumbers(w.ts, g.want) } else { deliver(w.ts, x.ty, g.want, x.made != null).how != "refused" }
-  if g.want >= 0 && !isGone(g.want) && g.ways.every((x) => all(x.value)) {
+  const fits = (v: Value) => if v.tree != null { isNum(g.want) || takesNumbers(w.ts, g.want) } else { deliver(w.ts, armAt(w, v, g.want).ty, g.want, v.made != null).how != "refused" }
+  if g.want >= 0 && !isGone(g.want) && g.ways.every((x) => fits(x.value)) {
     return g.want
   }
   let ty = NEVER
@@ -122,4 +144,44 @@ function typeOf(w: Walk, g: Leaving): i32 {
     last = now
   }
   return ty
+}
+
+// Whether every value of `g` is one constant, and there are few enough of them for one tree.
+function areConstants(g: Leaving): boolean {
+  return g.ways.length <= WAYS
+    && g.ways.every((x) => x.value.tree != null && x.value.tree.ways == 1)
+}
+
+// The value of a loop with code `body` that every `break` leaves with a constant: a choice of them by the
+// number of the way it left, so that an operator on it works out each (E9.1).
+function ofConstants(w: Walk, g: Leaving, body: i32[], node: i32): Value {
+  const way = local(w.b, I32)
+  const label = newLabel(w.b)
+  let all: Tree | null = null
+  for x, k in g.ways {
+    const around = openBody(w.b)
+    assign(w.b, way, imm(I32, k))
+    branch(w.b, label)
+    for s in closeBody(w.b, around) { x.body.push(s) }
+  }
+  stmt(w.b, { bkLabel: label, bkBody: body, bkOut: -1 })
+  for x, k in g.ways {
+    const t = x.value.tree
+    if t == null { continue }
+    if all == null {
+      all = t
+      continue
+    }
+    if g.want < 0
+      && (isApart(aloneType(t), aloneType(all)) || readsApart(t, all)) {
+      return unbuilt(w, node, "a value of several types")
+    }
+    const is_ = let_(
+      w.b,
+      BOOL,
+      { poOp: "eq", poArgs: [ovOf(way), imm(I32, k)] },
+    )
+    all = pickTree(lasting(w, is_), t, all)
+  }
+  return if all == null { noValue() } else { constant(all) }
 }
