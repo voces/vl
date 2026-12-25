@@ -98,7 +98,7 @@ export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
 function called(w: Walk, n: Call, node: i32, want: i32): Value {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return noValue() }
   const f = nodeAt(n.callFn)
-  if f is Member { return methodOf(w, n, f, node) }
+  if f is Member { return methodOf(w, n, f, node, want) }
   if !(f is Ident) { return unbuilt(w, node, "a call of a value") }
   const name = f.identName
   if name == TPL_RENDER_LOCAL {
@@ -114,21 +114,21 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
   }
   if a.means == "machine" { return numberOp(w, a.name, n, null, -1, node) }
   if a.means != "function" { return unbuilt(w, node, "a call of a value") }
-  return callTo(w, a, n, null, -1, node)
+  return callTo(w, a, n, null, -1, node, want)
 }
 
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
-function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
+function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
   const name = m.memProp
   const own = bindingOf(w, name)
   const a = if own == null || own.ahead { answerOf(w, w.m, name) } else { null }
   const sig = if a == null { null } else { a.sig }
   // A record written out is built at the type of the `self` that takes it.
-  const want = if nodeAt(m.memObj) is ObjLit
+  const self = if nodeAt(m.memObj) is ObjLit
     && sig != null
     && sig.self
     && !hasHole(w.ts, sig, sig.params[0]) { sig.params[0] } else { -1 }
-  const x = w.run.expr(w, m.memObj, want)
+  const x = w.run.expr(w, m.memObj, self)
   if x.open >= 0 { fault(w, m.memObj, { q: "unknown" }) }
   if x.ty == NEVER { return noValue() }
   const g = grantOf(w, x.ty, name, n.callFn)
@@ -144,7 +144,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
     return numberOp(w, a.name, n, x, m.memObj, node)
   }
   if a != null && sig != null && sig.self && admits(w, sig, x.ty) {
-    return callTo(w, a, n, x, m.memObj, node)
+    return callTo(w, a, n, x, m.memObj, node, want)
   }
   if isStr(w, x.ty) && hasMethod(name) {
     return method(w, x, name, n.callArgs, m.memObj, node)
@@ -170,7 +170,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
     && std.sig != null
     && std.sig.self
     && admits(w, std.sig, x.ty) {
-    return callTo(w, std, n, x, m.memObj, node)
+    return callTo(w, std, n, x, m.memObj, node, want)
   }
   return unbuilt(w, node, "a method of std")
 }
@@ -240,7 +240,8 @@ function spelled(n: Call): string {
   return if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
 }
 
-// The call of function `a` that `n` writes, `first` its receiver at `firstAt` where it has one.
+// The call of function `a` that `n` writes, `first` its receiver at `firstAt` where it has one, for a
+// place of type `want`, or -1.
 function callTo(
   w: Walk,
   a: Answer,
@@ -248,6 +249,7 @@ function callTo(
   first: Value | null,
   firstAt: i32,
   node: i32,
+  want: i32,
 ): Value {
   const told = heard(w)
   if told != null { told.means[n.callFn] = nameTokOf(a.node, a.name) }
@@ -320,8 +322,8 @@ function callTo(
     marks[p] = w.b.at.length
   }
   if s.rest {
-    const want = if hasHole(w.ts, s, s.params[single]) { -1 } else { s.params[single] }
-    const all = restOf(w, n.callArgs.slice(own.length), want, node)
+    const each = if hasHole(w.ts, s, s.params[single]) { -1 } else { s.params[single] }
+    const all = restOf(w, n.callArgs.slice(own.length), each, node)
     if all == null { return noValue() }
     nodes[single] = node
     vs[single] = all
@@ -358,7 +360,7 @@ function callTo(
   }
   const h = s.holes
   if h != null {
-    const bound = boundBy(w, a, h, s.params, vs, node)
+    const bound = boundBy(w, a, h, s, vs, node, want)
     if bound == null { return noValue() }
     s = signatureAt(w, a, bound, node)
     if s == null { return noValue() }
