@@ -2,7 +2,7 @@
 
 import { keepAnswers } from "./reuse"
 import { Run } from "./values"
-import { newRun, walkProgram } from "./module"
+import { Walked, newRun, walkProgram } from "./module"
 import { Instance, Source } from "./record"
 import { Types, newTypes } from "./table"
 import { sentence } from "./words"
@@ -28,10 +28,11 @@ export type Answer = {
   entries: CodeEntry[],
   side: HostSide | null,
   run: Run,
+  walked: Walked,
 }
 
-function noFile(wrong: Wrong[], run: Run): Answer {
-  return { wrong, bytes: [], entries: [], side: null, run }
+function noFile(wrong: Wrong[], run: Run, walked: Walked): Answer {
+  return { wrong, bytes: [], entries: [], side: null, run, walked }
 }
 
 function said(ts: Types, faults: Fault[]): Wrong[] {
@@ -45,6 +46,7 @@ function wrongNames(sources: Source[]): Wrong[] {
   const out: Wrong[] = []
   const uses: i32[] = []
   for s in sources {
+    if s.aside ?? false { continue }
     let from = 0
     for o in sources {
       if o.root < s.root && o.root >= from { from = o.root + 1 }
@@ -66,13 +68,15 @@ function wrongNames(sources: Source[]): Wrong[] {
 
 // Compiles the program of `sources`, each after those it imports. What `before` walked and still
 // stands is not walked again; for the next build to take from this one, `keep` is set. Without
-// `emit` the program is checked and no bytes come out. `-O` goes on with an `optimized` file.
+// `emit` the program is checked and no bytes come out. `-O` goes on with an `optimized` file. Where an
+// editor `asks`, the file may be one that others import, so what only a host would need is no fault.
 export function compileCore(
   sources: Source[],
   before: Run | null,
   keep: boolean,
   emit: boolean = true,
   optimized: boolean = false,
+  asks: boolean = false,
 ): Answer {
   const ts = if before == null { newTypes() } else { before.ts }
   const run = newRun(ts, before)
@@ -83,9 +87,10 @@ export function compileCore(
   // What isn't built yet is no fault of a program that has another, and a wrong name is told once.
   const told = Map()
   for x in names { told[x.node] = true }
-  const faults = if names.length == 0 { done.faults } else { done.faults.filter((f) => f.asked.q != "unbuilt" && !told.has(f.at.node)) }
+  const own = if asks { done.faults.filter((f) => f.asked.q != "exported") } else { done.faults }
+  const faults = if names.length == 0 { own } else { own.filter((f) => f.asked.q != "unbuilt" && !told.has(f.at.node)) }
   if names.length + faults.length > 0 {
-    return noFile(names.concat(said(ts, faults)), run)
+    return noFile(names.concat(said(ts, faults)), run, done)
   }
   const shown: Instance[] = []
   for x in done.exports {
@@ -94,8 +99,8 @@ export function compileCore(
   const all = reached(run, done.starts.concat(shown))
   const layouts = layoutsOf(ts, all.map((i) => i.puts))
   const broken = brokenWrites(run, done.starts, shown, all, layouts)
-  if broken.length > 0 { return noFile(said(ts, broken), run) }
-  if !emit { return noFile([], run) }
+  if broken.length > 0 { return noFile(said(ts, broken), run, done) }
+  if !emit { return noFile([], run, done) }
   const b = buildProgram(
     run,
     done,
@@ -103,6 +108,15 @@ export function compileCore(
     layouts,
     optimized,
   )
-  if b.why != "" { return noFile([{ node: -1, tok: -1, text: b.why }], run) }
-  return { wrong: [], bytes: b.bytes, entries: b.entries, side: b.side, run }
+  if b.why != "" {
+    return noFile([{ node: -1, tok: -1, text: b.why }], run, done)
+  }
+  return {
+    wrong: [],
+    bytes: b.bytes,
+    entries: b.entries,
+    side: b.side,
+    run,
+    walked: done,
+  }
 }

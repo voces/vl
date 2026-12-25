@@ -1,0 +1,360 @@
+// What an editor asks of the program that the new core checked last (`core_build.vl:coreProgram`), for a
+// host that turned the new core on. Only the tooling compiler holds it.
+//
+// An answer is one text: rows parted by `ROW`, each of fields parted by `FIELD`. A question gives the
+// text's length, and `coreTextAt` its bytes. Lines are 1-based and columns count bytes, both in the
+// text that the host staged last.
+//
+// That text may differ from the checked one in one statement of the top level. `coreEdit` then reads
+// and walks that statement alone, so a key costs no check of the file.
+
+import {
+  ImportDecl,
+  LetDecl,
+  P,
+  Program,
+  arenaEpochNow,
+  declNameTokOf,
+  i32ToStr,
+  nodeAt,
+  tokCol,
+  tokKind,
+  tokLine,
+  tokStreamLen,
+  tokText,
+} from "./ast"
+import { join } from "std:str"
+import { builtinDetailOf } from "./builtin_table"
+import { cqConstPeel, docForDeclTok } from "./check_query"
+import { Editor, editorOf, saidAt, takeEdit } from "./core/editor"
+import { Offer, exportsOf, membersAt, namesAt, typesOf } from "./core/offers"
+import { Module } from "./core/record"
+import { Built, coreProgram } from "./core_build"
+import { modKeyAt, srcReset, srcSetStr, vcSource } from "./driver"
+import { nodeLastTok, nodeStartTok, tokEndLine } from "./fmt_util"
+import { parseProgram } from "./parser"
+import { srcmapModOfTok } from "./srcmap"
+import { docLinesOf, docLinesSet, vcLoadToks } from "./tok_load"
+
+const FIELD = "\u{1f}"
+const ROW = "\u{1e}"
+
+// The statement that the staged text has in place of the checked one's: its tokens start at `from`, on
+// lines of the staged text. The checked lines from `until` on are `by` lines further down in it.
+type Typed = {
+  src: string,
+  from: i32,
+  first: i32,
+  until: i32,
+  by: i32,
+  // Whether it parses. One that doesn't has no names here.
+  sound: boolean,
+}
+
+// The checked program as an editor asks of it: `home` is the module of the file, whose tokens are those
+// from `first` until `last`. The answers hold while the arena is at `epoch`.
+type Asked = {
+  built: Built,
+  q: Editor,
+  home: Module,
+  first: i32,
+  last: i32,
+  epoch: i32,
+  typed: Typed | null,
+  // Each `const` with no written type, by the token of its name, among the first `scanned` nodes.
+  consts: {[i32]: i32},
+  scanned: i32,
+}
+
+let held: Asked | null = null
+let text = ""
+// The staged text while the host stages what replaces a part of it.
+let kept = ""
+
+export function coreTextAt(j: i32): i32 { return text[j] }
+
+// Between these two the host stages the bytes that go in place of the staged text's from `from` until
+// `until`, so that a key hands over the typed bytes and not the file.
+export function coreSpliceBegin(): i32 {
+  kept = vcSource()
+  return srcReset()
+}
+export function coreSpliceEnd(from: i32, until: i32): i32 {
+  srcSetStr(kept.slice(0, from) + vcSource() + kept.slice(until, kept.length))
+  kept = ""
+  return 0
+}
+
+function say(rows: string[][]): i32 {
+  text = rows.map((r) => r.join(FIELD)).join(ROW)
+  return text.length
+}
+
+// The last checked program, or null where nothing is left of it.
+function asked(): Asked | null {
+  const built = coreProgram()
+  if built == null { return null }
+  const had = held
+  if had != null && had.built === built {
+    return if had.epoch == arenaEpochNow() { had } else { null }
+  }
+  held = null
+  let home: Module | null = null
+  for _key, m in built.run.modules { home = m }
+  if home == null { return null }
+  const last = tokStreamLen()
+  let first = last
+  while first > 0 && srcmapModOfTok(first - 1) == 0 { first -= 1 }
+  const made: Asked = {
+    built,
+    q: editorOf(built.run, built.walked),
+    home,
+    first,
+    last,
+    epoch: arenaEpochNow(),
+    typed: null,
+    consts: Map(),
+    scanned: 0,
+  }
+  held = made
+  return made
+}
+
+// The name at `line` and `col` of the staged text, or -1.
+function nameAt(a: Asked, line: i32, col: i32): i32 {
+  const t = a.typed
+  let lo = a.first
+  let end = a.last
+  let at = line
+  if t != null && line >= t.first {
+    if line < t.until + t.by {
+      lo = t.from
+      end = tokStreamLen()
+    } else {
+      at = line - t.by
+    }
+  }
+  let hi = end
+  while lo < hi {
+    const mid = lo + (hi - lo) / 2
+    if tokLine(mid) < at { lo = mid + 1 } else { hi = mid }
+  }
+  while lo < end && tokLine(lo) == at {
+    const from = tokCol(lo)
+    if tokKind(lo) == "IDENT"
+      && col >= from
+      && col <= from + tokText(lo).length {
+      return lo
+    }
+    lo += 1
+  }
+  return -1
+}
+
+// The line of token `tok` in the text of its module, the staged one for the file's own.
+function lineOf(a: Asked, tok: i32): i32 {
+  const t = a.typed
+  const line = tokLine(tok)
+  const moved = t != null && tok >= a.first && tok < a.last && line >= t.until
+  return if t != null && moved { line + t.by } else { line }
+}
+
+// What stands at a name: its type, the comment of its declaration, then for a constant of a plain number
+// "decl" or "use" and its fields (`cqConstPeel`). Nothing where no answer is known.
+export function coreHoverAt(line: i32, col: i32): i32 {
+  const a = asked()
+  const tok = if a == null { -1 } else { nameAt(a, line, col) }
+  const s = if a == null || tok < 0 { null } else { saidAt(a.q, tok) }
+  if a == null || tok < 0 { return say([]) }
+  if s == null {
+    const named = tokKind(tok - 1) != "DOT" && tokKind(tok + 1) != "COLON"
+    const own = if named { builtinDetailOf(tokText(tok)) } else { "" }
+    return if own == "" { say([]) } else { say([[own]]) }
+  }
+  const exact = constantOf(a, s.at)
+  const role = if exact == "" { "" } else if s.at == tok { "decl" } else { "use" }
+  // A number is of the type that its place asks for, which nothing said here.
+  const ty = if role == "use" { "" } else { s.ty }
+  return say([[ty, docForDeclTok(s.at), role, exact]])
+}
+
+// Where the name there is declared: the module's number, the line, the column and the name.
+export function coreDefAt(line: i32, col: i32): i32 {
+  const a = asked()
+  const tok = if a == null { -1 } else { nameAt(a, line, col) }
+  const s = if a == null || tok < 0 { null } else { saidAt(a.q, tok) }
+  if a == null || s == null || s.at < 0 { return say([]) }
+  return say([place(a, s.at).concat([tokText(s.at)])])
+}
+
+function place(a: Asked, tok: i32): string[] {
+  return [
+    i32ToStr(srcmapModOfTok(tok)),
+    i32ToStr(lineOf(a, tok)),
+    i32ToStr(tokCol(tok)),
+  ]
+}
+
+// What can follow the dot before the name there: each name with what it is, its type, the number of its
+// module, or -1, and its comment.
+export function coreMembersAt(line: i32, col: i32): i32 {
+  const a = asked()
+  const tok = if a == null { -1 } else { nameAt(a, line, col) }
+  return if a == null || tok < 0 { say([]) } else { say(membersAt(a.q, tok).map((o) => offered(o))) }
+}
+
+// The same for what the name there can be, and the fields of a constant after them.
+export function coreNamesAt(line: i32, col: i32): i32 {
+  const a = asked()
+  const tok = if a == null { -1 } else { nameAt(a, line, col) }
+  if a == null || tok < 0 { return say([]) }
+  return say(
+    namesAt(a.q, tok).map((o) => offered(o).concat([constantOf(a, o.at)])),
+  )
+}
+
+// The types that the file names, declared or imported.
+export function coreTypesAt(_line: i32, _col: i32): i32 {
+  const a = asked()
+  if a == null { return say([]) }
+  const e = a.q.edit
+  return say(
+    typesOf(a.q, if e == null { a.home } else { e.home }).map(
+      (o) => offered(o),
+    ),
+  )
+}
+
+// What module `m` exports.
+export function coreExportsAt(m: i32): i32 {
+  const a = asked()
+  const home = if a == null { null } else { a.q.run.modules[modKeyAt(m)] }
+  return if a == null || home == null { say([]) } else { say(exportsOf(a.q, home).map((o) => offered(o))) }
+}
+
+function offered(o: Offer): string[] {
+  const mod = if o.at < 0 { -1 } else { srcmapModOfTok(o.at) }
+  return [o.name, o.standing, o.ty, i32ToStr(mod), docForDeclTok(o.at)]
+}
+
+// The number that the `const` whose name is token `tok` stands for, as `cqConstPeel` writes it, or "".
+function constantOf(a: Asked, tok: i32): string {
+  while a.scanned < P.nodes.length {
+    const n = nodeAt(a.scanned)
+    if n is LetDecl && n.letKw == "const" && n.letType < 0 {
+      a.consts[declNameTokOf(a.scanned)] = n.letInit
+    }
+    a.scanned += 1
+  }
+  const value = a.consts[tok]
+  return if value == null || value < 0 { "" } else { cqConstPeel(value, false) }
+}
+
+// Takes the staged text for the checked one in the questions that follow: 1 where the two differ in at
+// most one statement of the file's top level, which then parses; -1 where it is one that doesn't, so that
+// only the rest of the file answers; and 0 where the host has to check the text.
+export function coreEdit(): i32 {
+  const a = asked()
+  if a == null { return 0 }
+  const src = vcSource()
+  const t = a.typed
+  if t != null && t.src == src { return if t.sound { 1 } else { -1 } }
+  const old = a.built.src
+  a.typed = null
+  a.q.edit = null
+  if old == src { return 1 }
+  const root = nodeAt(a.home.root)
+  if !(root is Program) { return 0 }
+
+  // The bytes that differ are `at` until `oldEnd`, and until `newEnd` in the staged text.
+  const least = if old.length < src.length { old.length } else { src.length }
+  let at = 0
+  while at < least && old[at] == src[at] { at += 1 }
+  let same = 0
+  while same < least - at
+    && old[old.length - 1 - same] == src[src.length - 1 - same] {
+    same += 1
+  }
+  const oldEnd = old.length - same
+  const newEnd = src.length - same
+  const first = 1 + breaks(old, 0, at)
+  const last = first + breaks(old, at, oldEnd)
+  const by = breaks(src, at, newEnd) - (last - first)
+
+  // The statement there is all between the last one that ends above and the first one that starts below.
+  const all = root.progStmts
+  let above = 0
+  while above < all.length && tokEndLine(nodeLastTok(all[above])) < first {
+    above += 1
+  }
+  let below = above
+  while below < all.length && tokLine(nodeStartTok(all[below])) <= last {
+    below += 1
+  }
+  if below - above > 1 { return 0 }
+  const was = if below > above { all[above] } else { -1 }
+  const top = if above == 0 { 1 } else { tokEndLine(nodeLastTok(all[above - 1])) + 1 }
+  const until = if below < all.length { tokLine(nodeStartTok(all[below])) } else { 1 + last }
+  let from = at
+  for _ in top to first { from = lineStart(src, from) - 1 }
+  from += 1
+  let to = newEnd
+  if below < all.length {
+    for _ in last until until { to = lineEnd(src, to) + 1 }
+  } else {
+    to = src.length
+  }
+
+  const base = tokStreamLen()
+  const now = readAt(src.slice(from, to), top)
+  a.epoch = arenaEpochNow()
+  if now == null {
+    a.typed = { src, from: tokStreamLen(), first: top, until, by, sound: false }
+    return -1
+  }
+  if now.length > 1 || was >= 0 && now.length == 0 { return 0 }
+  if was >= 0 && nodeAt(was) is ImportDecl { return 0 }
+  if now.length == 1 {
+    if nodeAt(now[0]) is ImportDecl { return 0 }
+    takeEdit(a.q, a.home, was, now[0])
+  }
+  a.typed = { src, from: base, first: top, until, by, sound: true }
+  return 1
+}
+
+// The statements of `part`, which starts at line `top` of the file, or null where it doesn't parse.
+function readAt(part: string, top: i32): i32[] | null {
+  const mistakes = P.diags.length
+  const docs = docLinesOf(0)
+  const base = tokStreamLen()
+  P.pos = base
+  vcLoadToks(part)
+  docLinesSet(0, docs)
+  for t in base until tokStreamLen() { P.toks[t].line += top - 1 }
+  const p = nodeAt(parseProgram())
+  const sound = P.diags.length == mistakes
+  while P.diags.length > mistakes { P.diags.pop() }
+  return if sound && p is Program { p.progStmts } else { null }
+}
+
+// How many lines end in `s` from byte `from` until `to`.
+function breaks(s: string, from: i32, to: i32): i32 {
+  let n = 0
+  for k in from until to {
+    if s[k] == '\n' { n += 1 }
+  }
+  return n
+}
+
+// Where the line that holds byte `at` of `s` starts, and where it ends.
+function lineStart(s: string, at: i32): i32 {
+  let k = at
+  while k > 0 && s[k - 1] != '\n' { k -= 1 }
+  return k
+}
+
+function lineEnd(s: string, at: i32): i32 {
+  let k = at
+  while k < s.length && s[k] != '\n' { k += 1 }
+  return k
+}
