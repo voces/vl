@@ -7,13 +7,13 @@ import { givenSoFar, isOpen } from "./opens"
 import { BinExpr, Index, nodeAt } from "../ast"
 import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
 import { assign, end, imm, let_, local, mayResize, stageAt, stmt } from "./code"
-import { Tree, constAt } from "./consts"
+import { Tree, constAt, isRun } from "./consts"
 import { elementOf, keyOf } from "./joins"
 import { tokOf } from "./record"
 import { putInto } from "./storage"
 import { byteAt, isStr } from "./strings"
 import { membersOf, shapeOf, structure, unionOf } from "./shapes"
-import { isOneOf, kindOf, knownAs, ownOf } from "./fits"
+import { isOneOf, kindOf, knownAs, ownOf, widens } from "./fits"
 import {
   I16,
   I32,
@@ -31,6 +31,7 @@ import {
   Value,
   Walk,
   asked,
+  constant,
   convert,
   deliverTo,
   delivered,
@@ -222,6 +223,23 @@ export function named(w: Walk, v: Value): Value {
   return plain(v.ty, stageAt(w.b, v.ty, v.op, w.b.at.length))
 }
 
+// `v` before it is stored at `to`: in a variable where that widens it and the assignment is `used`.
+export function kept(w: Walk, v: Value, to: i32, used: boolean): Value {
+  return if used && isWider(v, to) { named(w, v) } else { v }
+}
+
+// The value of an assignment that stored `v` as `x`: the right side at its own type.
+export function givenBy(v: Value, x: Value): Value {
+  const t = v.tree
+  if t != null && !isRun(t) { return constant(t) }
+  return if isWider(v, x.ty) { v } else { x }
+}
+
+// Whether number type `to` is wider than that of `v`, which is no constant.
+function isWider(v: Value, to: i32): boolean {
+  return v.tree == null && widens(v.ty, to)
+}
+
 // Element `at` of list `list`, both evaluated, and where the code of each ends.
 export type Place = { list: Value, at: Value, marks: i32[], node: i32 }
 
@@ -397,6 +415,7 @@ export function writeElement(
   if v.ty == VOID { fault(w, n.binRight, { q: "novalue" }) }
   if v.ty == NEVER || v.ty == VOID { return noValue() }
   if !writable(w, p.list.ty, n.binLeft, "index assignment") { return noValue() }
+  v = kept(w, v, t, used)
   const o = intoPart(
     w,
     v,
@@ -414,7 +433,7 @@ export function writeElement(
   w.b.tok = tokOf(node)
   stmt(w.b, { bcV: os[0], bcIx: os[1] })
   stmt(w.b, { lsV: os[0], lsIx: os[1], lsSrc: x, lsProven: false })
-  return plain(t, x)
+  return givenBy(v, plain(t, x))
 }
 
 // ── methods and fields ──────────────────────────────────────────────────────
