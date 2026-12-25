@@ -4,7 +4,7 @@
 import { ovDeclPlain } from "../ast"
 import { dispatchFunction } from "./dispatch"
 import { THROUGH } from "./stands"
-import { codeOf, digestOf, forgetOthers, newKeptCode } from "./kept"
+import { bodyDigest, codeOf, newKeptCode } from "./kept"
 import {
   IrFn,
   IrNode,
@@ -164,11 +164,11 @@ import {
   lookOf,
   lookText,
 } from "./looks"
-import { BOX_LOOK } from "./unions"
+import { BOX_LOOK } from "./code"
 import { addReads } from "./map_steps"
 import { CodeEntry, noteStretches, stretchesOf } from "./places"
 import { heldAt, listOf, slotType } from "./types"
-import { ALIKE, Callee, Code, Global, NO_END, TRAP_END } from "./code"
+import { ALIKE, Callee, Code, Global, TRAP_END } from "./code"
 import { constAt } from "./consts"
 import { INTO_TEXT } from "./std_calls"
 import { helpNumFailFn } from "../gen_state"
@@ -235,6 +235,7 @@ export type Built = {
   why: string,
   bytes: u8[],
   entries: CodeEntry[],
+  units: KeptUnit[],
   side: HostSide | null,
 }
 
@@ -620,7 +621,7 @@ export function buildProgram(
   }
   // `-O` neither takes code from the build before nor keeps any.
   const k = if optimized { newKeptCode() } else { run.kept }
-  k.made = 0
+  k.made = []
   const made: {[string]: KeptUnit} = Map()
   // The functions as the code generator got them, and at `-O` those whose code waits for all the others.
   const irs: {[string]: IrFn} = Map()
@@ -632,7 +633,7 @@ export function buildProgram(
     p.places = ""
     p.asked = ""
     const ir = make()
-    const digest = (if own == null { key + p.places } else { digestOf(ts, k, key, own) })
+    const digest = (if own == null { key + p.places } else { bodyDigest(ts, k, key, own) })
       + p.asked
     const needs = needsOf(
       p,
@@ -653,7 +654,9 @@ export function buildProgram(
   }
   for key, x in parts {
     const why = add(key, null, () => partOf(p, key, x))
-    if why != "" { return { why, bytes: [], entries: [], side: null } }
+    if why != "" {
+      return { why, bytes: [], entries: [], units: [], side: null }
+    }
   }
   for key, a in asks {
     const why = add(key, null, () => {
@@ -662,7 +665,9 @@ export function buildProgram(
       for v in f.irVars { p.kin[v.vRep] = true }
       return f
     })
-    if why != "" { return { why, bytes: [], entries: [], side: null } }
+    if why != "" {
+      return { why, bytes: [], entries: [], units: [], side: null }
+    }
   }
   const owns: {[string]: Instance} = Map()
   for f in all { owns[f.key] = f }
@@ -678,16 +683,18 @@ export function buildProgram(
       const digest = t.to.map((b) => b.key).join(" ")
       why = add(key, null, () => throughOf(p, t, digest))
     }
-    if why != "" { return { why, bytes: [], entries: [], side: null } }
+    if why != "" {
+      return { why, bytes: [], entries: [], units: [], side: null }
+    }
   }
   if optimized {
     const why = unitsPlan(k.store, waiting)
-    if why != "" { return { why, bytes: [], entries: [] } }
+    if why != "" { return { why, bytes: [], entries: [], units: [] } }
     for x in waiting {
       const u = unitMake(k.store, x.puFn, x.puNeeds)
       const name = x.puFn.irName
       if u.kuWhy != "" {
-        return { why: name + ": " + u.kuWhy, bytes: [], entries: [] }
+        return { why: name + ": " + u.kuWhy, bytes: [], entries: [], units: [] }
       }
       made[name] = u
     }
@@ -709,7 +716,6 @@ export function buildProgram(
     const u = made[t.key]
     if u != null { units.push(u) }
   }
-  forgetOthers(k, units)
   for h in helpers { units.push(unitHostHelper(h)) }
   const x: Outside = {
     imports,
@@ -748,9 +754,11 @@ function factsOf(m: MemFacts): {[string]: i64} {
   return out
 }
 
-// Whether the code of `f` prints a text, which is no call before it is lowered.
+// Whether the code of `f` prints a text, itself or by the function that reports a failed cast, which is no call before it is lowered.
 function prints(f: Instance): boolean {
-  return f.code.stmts.some((n) => n is SEffect && n.efRhs is RPrint)
+  return f.code.stmts.some(
+    (n) => n is SRawOp || n is SEffect && n.efRhs is RPrint,
+  )
 }
 
 // Whether `n` deletes from a map, or empties one: a walk under way has to find its place again.
@@ -1897,7 +1905,6 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
   if w is RCall { w.caCallee = numberOf(p, c.calls[w.caCallee].key) }
   if w is RPrint {
     if w.pnFlush == TRAP_END { w.pnFlush = p.numbers[TRAP_FLUSH] ?? -1 }
-    if w.pnFlush == NO_END { w.pnFlush = -1 }
   }
   if w is RMapSet { w.msShape = shapeAt(p, c, w.msLoc) }
   if w is RMapEntryRead { w.meShape = shapeAt(p, c, w.meLoc) }
@@ -2214,7 +2221,7 @@ function fileOf(
     p.missing = "an exported function named `memory` beside the program's own memory"
   }
   const why = if p.missing != "" { p.missing } else { l.ukWhy }
-  if why != "" { return { why, bytes: [], entries: [], side: null } }
+  if why != "" { return { why, bytes: [], entries: [], units: [], side: null } }
   const heap = rest.urTypes.length
   const sigs: Sigs = { first: heap, entries: [], byText: Map() }
   const memory = x.memory
@@ -2295,6 +2302,7 @@ function fileOf(
         why: "`-O` was not told that the host sees `" + s.name + "`",
         bytes: [],
         entries: [],
+        units: [],
       }
     }
   }
@@ -2334,5 +2342,5 @@ function fileOf(
       (g) => TRAP_GLOBALS.includes(g.lgName),
     ),
   }
-  return { why: "", bytes: out, entries, side }
+  return { why: "", bytes: out, entries, units, side }
 }

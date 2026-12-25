@@ -1,0 +1,308 @@
+// The form of type matches and type tests, which stands or falls with the text alone (T9.11): where one may
+// be written, what ends it, and what its patterns bind.
+
+import {
+  Block,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  IsExpr,
+  MatchExpr,
+  RetStmt,
+  SHAPE_MATCH,
+  SHAPE_REC,
+  SHAPE_REFUSE,
+  SHAPE_TEST,
+  SHAPE_WALK,
+  ShapeForm,
+  TS_APP,
+  TS_ARR,
+  TS_INFER,
+  TS_MAP,
+  TS_NAME,
+  TS_UNION,
+  UnionDecl,
+  annTsOf,
+  fnTpBoundOf,
+  nodeAt,
+  nodeChildren,
+  shapeInferRows,
+  shapeNullInferPat,
+  shapeRowN,
+  shapeRowOf,
+  shapeSubjAt,
+  shapeTyAt,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
+  tsTextAt,
+} from "../ast"
+import { includes, some } from "std:array"
+import { unwrapped } from "./annotations"
+import { matchesType, typeTestAt } from "./kinds"
+
+type Said = { at: i32, text: string }
+
+type Look = {
+  // The declarations of the module's types, by name.
+  types: {[string]: i32},
+  // What each name in a value's place means, by node.
+  uses: i32[],
+  said: Said[],
+  // The functions around the place, innermost last.
+  around: i32[],
+}
+
+// What is wrong with those below `root`, the parse of a module.
+export function formFaults(
+  root: i32,
+  types: {[string]: i32},
+  uses: i32[],
+): Said[] {
+  const l: Look = { types, uses, said: [], around: [] }
+  if shapeRowN() > 0 { look(l, root) }
+  return l.said
+}
+
+function tell(l: Look, at: i32, text: string) { l.said.push({ at, text }) }
+
+function look(l: Look, ix: i32) {
+  if ix < 0 { return }
+  const n = nodeAt(ix)
+  if n is FuncDecl {
+    l.around.push(ix)
+    for k in nodeChildren(ix) { look(l, k) }
+    l.around.pop()
+    annotated(l, n, ix)
+    return
+  }
+  if n is IfStmt {
+    chain(l, ix)
+    return
+  }
+  if n is MatchExpr && matchesType(ix) {
+    typeMatch(l, n, ix)
+    return
+  }
+  if n is IsExpr && shapeRowOf(ix, SHAPE_TEST) >= 0 {
+    tell(
+      l,
+      ix,
+      "`T is X` is allowed only as the condition of an `if` or `else if`",
+    )
+    return
+  }
+  if n is ShapeForm && n.shKind == SHAPE_REFUSE {
+    tell(
+      l,
+      ix,
+      "`refuse` is an arm's body in a type match, or the whole block of a type test's branch",
+    )
+    return
+  }
+  for k in nodeChildren(ix) { look(l, k) }
+}
+
+function typeMatch(l: Look, n: MatchExpr, ix: i32) {
+  const name = shapeSubjAt(shapeRowOf(ix, SHAPE_MATCH))
+  subject(l, n.matchScrut, name)
+  let ends = false
+  for p in n.matchPats {
+    ends = nodeAt(p) is Ident
+    pattern(l, p)
+  }
+  for body in n.matchBodies { arm(l, body) }
+  if !ends && !isBounded(l, name) {
+    tell(
+      l,
+      ix,
+      ofFunction(l)
+        + "match is over an unbounded `"
+        + name
+        + "`, so it ends with `_`",
+    )
+  }
+}
+
+// An `if` and each `else if` after it.
+function chain(l: Look, head: i32) {
+  let at = head
+  let open = ""
+  let last = false
+  while at >= 0 {
+    const n = nodeAt(at)
+    if !(n is IfStmt) {
+      if open == "" { look(l, at) } else { arm(l, at) }
+      last = true
+      at = -1
+      continue
+    }
+    const t = typeTestAt(n.ifCond)
+    const is_ = if t < 0 { null } else { nodeAt(t) }
+    if is_ is IsExpr {
+      const name = shapeSubjAt(shapeRowOf(t, SHAPE_TEST))
+      subject(l, is_.isObj, name)
+      pattern(l, t)
+      arm(l, n.ifThen)
+      if !isBounded(l, name) { open = name }
+    } else {
+      look(l, n.ifCond)
+      look(l, n.ifThen)
+    }
+    at = n.ifElse
+  }
+  if open != "" && !last {
+    tell(
+      l,
+      head,
+      ofFunction(l)
+        + "type test is over an unbounded `"
+        + open
+        + "`, so its chain ends with `else`",
+    )
+  }
+}
+
+// The body of an arm or a branch, which may be a `refuse` alone.
+function arm(l: Look, body: i32) {
+  const n = nodeAt(body)
+  const one = if n is Block && n.blkStmts.length == 1 { n.blkStmts[0] } else { body }
+  const s = nodeAt(one)
+  if !(s is ShapeForm && s.shKind == SHAPE_REFUSE) { look(l, body) }
+}
+
+// A value may not have the name of the type that a match or a test looks at.
+function subject(l: Look, at: i32, name: string) {
+  if (l.uses.get(at) ?? -1) >= 0 {
+    tell(
+      l,
+      at,
+      "`" + name + "` names both a type parameter and a value here; rename one",
+    )
+  }
+}
+
+function pattern(l: Look, p: i32) {
+  const n = nodeAt(p)
+  if !(n is IsExpr) { return }
+  if n.isVariant == "{}" {
+    tell(l, p, "`{}` is not a type pattern: use `record`")
+  }
+  const own: string[] = []
+  for r in shapeInferRows(p) {
+    const name = shapeTyAt(r)
+    if own.includes(name) {
+      tell(
+        l,
+        p,
+        "`"
+          + name
+          + "` is bound twice in this pattern; give each `infer` its own name",
+      )
+    }
+    own.push(name)
+  }
+  if own.length > 0 && !shapeNullInferPat(p) && !takesParts(annTsOf(p)) {
+    tell(
+      l,
+      p,
+      "an `infer` pattern is `(infer U) | null`, or a list, map or set whose own element, key, value or member is the `infer` name",
+    )
+  }
+}
+
+// Whether the pattern spelled at `ts` is of one list, map or set, with an `infer` for a whole part alone.
+function takesParts(ts: i32): boolean {
+  const at = unwrapped(ts)
+  const kind = tsKindAt(at)
+  if kind != TS_ARR
+    && kind != TS_MAP
+    && !(kind == TS_APP && ["Map", "Set"].includes(tsTextAt(at))) {
+    return false
+  }
+  for k in 0 until tsKidN(at) {
+    const part = unwrapped(tsKidAt(at, k))
+    if tsKindAt(part) != TS_INFER && infers(part) { return false }
+  }
+  return true
+}
+
+function infers(at: i32): boolean {
+  if at < 0 { return false }
+  if tsKindAt(at) == TS_INFER { return true }
+  for k in 0 until tsKidN(at) {
+    if infers(tsKidAt(at, k)) { return true }
+  }
+  return false
+}
+
+function ofFunction(l: Look): string {
+  const f = nodeAt(l.around[l.around.length - 1])
+  return if f is FuncDecl && f.fnName != "" { "`" + f.fnName + "`'s " } else { "this " }
+}
+
+// Whether the innermost type parameter `name` is bounded by a union, whose members a match can name (T9.13).
+function isBounded(l: Look, name: string): boolean {
+  for i in l.around.length - 1 to 0 step -1 {
+    const f = nodeAt(l.around[i])
+    const k = if f is FuncDecl { f.fnTyParams.indexOf(name) } else { -1 }
+    if k < 0 { continue }
+    const b = fnTpBoundOf(l.around[i], k)
+    const at = if b < 0 { -1 } else { unwrapped(annTsOf(b)) }
+    if at < 0 { return false }
+    if tsKindAt(at) == TS_UNION { return true }
+    const d = if tsKindAt(at) == TS_NAME { l.types[tsTextAt(at)] ?? -1 } else { -1 }
+    const u = if d < 0 { null } else { nodeAt(d) }
+    return u is UnionDecl && u.udVariants.length > 1
+  }
+  return false
+}
+
+// A function that looks at its own type parameter and returns a value says what of (E13.1).
+function annotated(l: Look, n: FuncDecl, ix: i32) {
+  if n.fnRet >= 0 || n.fnTyParams.length == 0 || !gives(n) { return }
+  const does = looks(n.fnBody, n.fnTyParams)
+  if does == "" { return }
+  tell(
+    l,
+    ix,
+    "`"
+      + n.fnName
+      + "` "
+      + does
+      + " its type parameter and returns a value, so its result is annotated: write `): <type>`",
+  )
+}
+
+function gives(n: FuncDecl): boolean {
+  const b = if n.fnBody < 0 { null } else { nodeAt(n.fnBody) }
+  return b != null && (!(b is Block) || b.pos < 0 || returns(n.fnBody))
+}
+
+function returns(ix: i32): boolean {
+  if ix < 0 { return false }
+  const n = nodeAt(ix)
+  if n is RetStmt { return n.retArg >= 0 }
+  return !(n is FuncDecl) && nodeChildren(ix).some(returns)
+}
+
+// What the code at `ix` first does with a type parameter of `names`, or "".
+function looks(ix: i32, names: string[]): string {
+  if ix < 0 { return "" }
+  const n = nodeAt(ix)
+  const by = (kind: i32, does: string) => {
+    const r = shapeRowOf(ix, kind)
+    return if r >= 0 && names.includes(shapeSubjAt(r)) { does } else { "" }
+  }
+  const own = by(SHAPE_MATCH, "matches on")
+    + by(SHAPE_TEST, "tests")
+    + by(SHAPE_WALK, "walks")
+    + by(SHAPE_REC, "walks")
+  if own != "" { return own }
+  const left = if n is FuncDecl { names.filter((x) => !n.fnTyParams.includes(x)) } else { names }
+  for k in nodeChildren(ix) {
+    const s = looks(k, left)
+    if s != "" { return s }
+  }
+  return ""
+}

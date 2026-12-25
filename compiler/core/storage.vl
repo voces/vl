@@ -54,7 +54,7 @@ import {
   unionOf,
   unionShape,
 } from "./shapes"
-import { Field, heldAt, slotType, varies } from "./types"
+import { Field, heldAt, recordOf, slotType, varies } from "./types"
 import { deliver } from "./deliver"
 import {
   YES,
@@ -114,15 +114,35 @@ export function putInto(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
   }
 }
 
-// Logs what a test leaves: a value of type `view`, which is then read as slots of those types are.
+// Logs what a test leaves: a value of type `view`, which is then read as slots of those types are. A write to a
+// field that the value's own type doesn't name ends no test, so the test stays right only while nobody writes
+// another type there.
 export function testedAs(ts: Types, log: Puts, view: i32, at: i32) {
   const place: Place = { module: log.module, at }
   for m in membersOf(ts, view) {
     for k in readAt(ts, m) {
       const parts = if hides(ts, plainOf(ts, m), k) { place } else { null }
       logPuts(ts, log, m, k, { place, kept: null, parts })
+      const more = unnamedIn(ts, plainOf(ts, m), k)
+      if more != NEVER {
+        logPuts(ts, log, m, more, { place, kept: place, parts: null })
+      }
     }
   }
+}
+
+// The fields of record `k` that `a`, the type of what holds a value of it, doesn't name, as a record type, or `NEVER`.
+function unnamedIn(ts: Types, a: i32, k: i32): i32 {
+  const n = typeAt(ts, structure(ts, a))
+  const y = typeAt(ts, structure(ts, k))
+  if n.form != "record" || y.form != "record" { return NEVER }
+  const out: Field[] = []
+  for name, i in y.names {
+    if !n.names.includes(name) {
+      out.push({ name, ty: y.kids[i], readonly_: y.marks[i] })
+    }
+  }
+  return if out.length == 0 { NEVER } else { recordOf(ts, out) }
 }
 
 function logPuts(ts: Types, log: Puts, value: i32, slot: i32, trace: Trace) {
@@ -212,10 +232,14 @@ function inside(ts: Types, t: i32): TypeNode {
 // Whether a slot of type `x` can come to hold a value of type `own`: delivered, or left by a test,
 // which does not see a nominal type.
 function canHold(ts: Types, x: i32, own: i32): boolean {
-  const a = bare(ts, own)
+  // What a slot gives may have fields that the slot's type doesn't name.
+  const n = typeAt(ts, own)
+  const held = n.form == "held"
+  const a = bare(ts, if held { n.kids[0] } else { own })
   const b = bare(ts, x)
-  if tellsApart(ts, shapeOf(ts, a), shapeOf(ts, b), false) { return false }
-  return mayFit(ts, a, b) || deliver(ts, own, x, false).how != "refused"
+  if tellsApart(ts, shapeOf(ts, a), shapeOf(ts, b), held) { return false }
+  return mayFit(ts, if held { heldAt(ts, a) } else { a }, b)
+    || deliver(ts, own, x, false).how != "refused"
 }
 
 // ── the program's layouts ───────────────────────────────────────────────────
@@ -404,7 +428,8 @@ export type Broken = { slot: i32, own: i32, place: Place }
 // What a write of a value of type `value` breaks first, or null. It goes to field `name`, or to an
 // element for "", through a slot written at `x`. The value there has that part at another type, or as
 // one nobody may write, or a slot still says what a test found it to be before the write. `near` asks
-// only of what that module puts. No type or layout depends on the answer.
+// only of what that module puts. No type or layout depends on the answer. `own` says
+// that `x` is the value's own type and no slot's: the part takes the write, and only tests are asked of.
 export function brokenBy(
   ts: Types,
   ls: Layouts,
@@ -412,6 +437,7 @@ export function brokenBy(
   name: string,
   value: i32,
   near: string = "",
+  own: boolean = false,
 ): Broken | null {
   let least: Held | null = null
   for one in opened(ts, x) {
@@ -422,14 +448,17 @@ export function brokenBy(
       last.ty = writtenAs(ts, value, last.ty)
     }
     for h in heldIn(ts, ls, one, name) {
+      if own && !(h.tested && h.of == one) { continue }
       if least != null && !before(h.by.place, least.by.place) { break }
       if near != "" && h.by.place.module != near { continue }
       if h.part >= to.length { continue }
       const d = deliver(ts, to[h.part].ty, h.ty, false)
       const breaks = if h.tested { d.how == "refused" } else { h.readonly_ || d.how != "asIs" }
       // What the slot says no more of a value is still right where the value is what the part holds.
-      const own = !h.tested && !h.readonly_ && isOneOf(ts, to[h.part].ty, h.ty)
-      if (breaks || d.guarded) && !own { least = h }
+      const right = !h.tested
+        && !h.readonly_
+        && isOneOf(ts, to[h.part].ty, h.ty)
+      if (breaks || d.guarded) && !right { least = h }
     }
   }
   return least?.by ?? null
@@ -456,6 +485,8 @@ type Held = {
   ty: i32,
   readonly_: boolean,
   tested: boolean,
+  // The own type of the values that have it.
+  of: i32,
   by: Broken,
 }
 
@@ -493,12 +524,19 @@ function heldIn(ts: Types, ls: Layouts, one: i32, name: string): Held[] {
   const met: {[i64]: boolean} = Map()
   for h in all.orderedBy((x, y) => before(x.by.place, y.by.place)) {
     for f, part in partsAt(ts, h.t, name) {
-      const kind = if h.tested { 2 } else if f.readonly_ { 1 } else { 0 }
+      const kind = if h.tested && h.by.own == one { 3 } else if h.tested { 2 } else if f.readonly_ { 1 } else { 0 }
       const key = pairKey(part * 4 + kind, f.ty)
       if met.has(key) { continue }
       met[key] = true
       out.push(
-        { part, ty: f.ty, readonly_: f.readonly_, tested: h.tested, by: h.by },
+        {
+          part,
+          ty: f.ty,
+          readonly_: f.readonly_,
+          tested: h.tested,
+          of: h.by.own,
+          by: h.by,
+        },
       )
     }
   }

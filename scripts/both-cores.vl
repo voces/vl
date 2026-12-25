@@ -18,6 +18,10 @@
 //                     doesn't name is wrong, accepted, invalid, crashing or endless, or when
 //                     `vl check` refuses a program that is right, or the editor's answers
 //                     (tests/node/lsp_core.ts) are wrong
+//   --records         only build a program again and again from what the build before left in the cache
+//                     folder (`scripts/lib/core-records.vl`), as --check does as well
+//   --again         with --check: build every program that is right a second time from what the first build
+//                     left in the cache folder, and not one in four
 //   --if-touched      with --check: do nothing when the branch changes nothing the new core uses
 //   --accept          write right.txt again from this run
 //   --only P          the programs whose name starts with P
@@ -58,6 +62,7 @@ import {
   answerOf,
   gradeOf,
 } from "./lib/core-grade"
+import { brokenRecords } from "./lib/core-records"
 import { spawn, strField, writeText } from "./lib/corpus"
 import {
   EXPECTED_DIVERGENCES,
@@ -589,6 +594,37 @@ function apart(rows: Row[], wasm: string, hash: Map<string, string>): string[] {
   return out
 }
 
+// The programs whose second build, from what the first left in the cache folder, is not the build from
+// nothing. The two write different names, so that no whole file is taken. Unless `all`, a quarter of the
+// programs that are right.
+function again(rows: Row[], wasm: string, all: boolean): string[] {
+  const right = rows.filter(
+    (r) => r.now.verdict == "right" && r.p.want != "compiles",
+  )
+  const ps: Row[] = []
+  for r, i in right {
+    if all || i % 4 == 0 { ps.push(r) }
+  }
+  const dir = shell(
+    "rm -rf \{KEPT}/again && mkdir -p \{KEPT}/again && realpath \{KEPT}/again",
+  )
+  writeText(dir + "/list", join(ps.map((r) => r.p.path), "\n") + "\n")
+  const build = "\{VL} build --compiler \{wasm} \"$1\""
+  const one = "t=$(mktemp -d \{dir}/XXXXXX); export VL_CORE=new VL_COMPILE_CACHE=1 VL_CACHE_DIR=\{dir}/c; "
+    + "\{build} -o $t/a > $t/1 2>&1; \{build} --names -o $t/b > $t/2 2>&1; "
+    + "VL_NO_CACHE=1 \{build} --names -o $t/d > $t/3 2>&1; "
+    + "tail -n +2 $t/2 > $t/w; tail -n +2 $t/3 | cmp -s - $t/w && { [ ! -e $t/d ] || cmp -s $t/b $t/d; } "
+    + "|| echo \"$1\"; rm -rf $t"
+  const bad = shell(
+    "xargs -P \{spawnJobs()} -n 1 sh -c '\{one}' sh < \{dir}/list",
+  )
+  const out = split(bad, "\n").filter((l) => l != "")
+  print(
+    "built twice: \{ps.length - out.length} of \{ps.length} programs are the build from nothing",
+  )
+  return out.map((p) => "other from the cache: " + p)
+}
+
 function linesOf(file: string): string[] {
   return split(rawText(file), "\n").filter(
     (l) => l != "" && !startsWith(l, "#"),
@@ -757,6 +793,17 @@ function warnings(rows: Row[], wasm: string, today: string) {
   }
 }
 
+function records(wasm: string): string[] {
+  const dir = shell(
+    "rm -rf \{KEPT}/records && mkdir -p \{KEPT}/records && realpath \{KEPT}/records",
+  )
+  return brokenRecords(
+    shell("realpath $(command -v \{VL})"),
+    shell("realpath \{wasm}"),
+    dir,
+  )
+}
+
 function flag(argv: string[], name: string): string {
   for i in 0 until argv.length - 1 {
     if argv[i] == name { return argv[i + 1] }
@@ -776,7 +823,7 @@ function main(argv: string[]) {
     } else if !includes(
         [
           "--check", "--opt", "--accept", "--both", "--if-touched", "--whole",
-          "--warnings",
+          "--warnings", "--records", "--again",
         ],
         argv[i],
       ) {
@@ -793,6 +840,13 @@ function main(argv: string[]) {
   const only = if why != "" { why } else { flag(argv, "--only") }
   const today = if flag(argv, "--today") != "" { flag(argv, "--today") } else { "build/vl-compiler.wasm" }
   const wasm = if flag(argv, "--new") != "" { flag(argv, "--new") } else { tooling(today) }
+  if includes(argv, "--records") {
+    const bad = records(wasm)
+    for b in bad { print(b) }
+    if bad.length > 0 { exit(1) }
+    print("a build from the one before is the one from nothing")
+    return
+  }
   const hash = hashes()
   const ps = programs(only, includes(argv, "--whole"))
   if ps.length == 0 {
@@ -871,6 +925,8 @@ function main(argv: string[]) {
       ...broken(rows),
       ...other,
       ...refusedByCheck(rows, wasm),
+      ...records(wasm),
+      ...again(rows, wasm, includes(argv, "--again")),
       ...editorFails(wasm),
     ]
     for b in bad { print(b) }

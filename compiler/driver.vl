@@ -387,15 +387,11 @@ import {
   strIdxTokAt,
 } from "./check_core_state"
 import { checkNotIntrinsicImportLocal } from "./check_emit_queries"
-import {
-  ckRootsSet,
-  esDumpText,
-  esTextOfDecl,
-  touchDumpText,
-} from "./check_program"
+import { ckRootsSet, esDumpText, esTextOfDecl } from "./check_program"
 import { checkNotIntrinsicName } from "./check_node_rules"
 import { declNameRefusal } from "./check_core_state"
 import { warnRows } from "./check_findings"
+import { esTouchDrop } from "./check_effect_rows"
 import { recordTestWarning } from "./check_side_rows"
 import { isAmbientTyName, tErr } from "./check_relate_core"
 import { canonRestoreSpellings } from "./check_canon_raw"
@@ -662,6 +658,8 @@ let modDiags: ModDiag[] = []
 // occurrence's token back to its owning module — cross-file find-references.
 let modLoadStart: i32[] = []
 let modLoadMod: i32[] = []
+// The first syntax node of each.
+let modLoadNode: i32[] = []
 // Per-module rename map (`name` → `name$mN`) and the lexical shadow stack, keyed by
 // interned id so a reader is one `sidLookup` plus one array read rather than a linear
 // scan. Two index arrays because the readers disagree on a duplicate key by design:
@@ -1064,6 +1062,7 @@ function phaseTop(p: i32) {
     modCache = Map()
     entryToks = null
     tokStreamPack()
+    esTouchDrop()
   }
   return 0
 }
@@ -1273,6 +1272,10 @@ export type Declared = { local: string, key: string, name: string }
 export type ParsedModule = {
   key: string,
   root: i32,
+  // Its source, and the token ranges of it that the parser skips.
+  src: string,
+  cuts: i32[],
+  span: { node: i32, nodeEnd: i32, tok: i32, tokEnd: i32 },
   // Whether it is a dependency (diagnostics.md D4.7), std's among them.
   dep: boolean,
   imports: Declared[],
@@ -1306,6 +1309,8 @@ function parsedHostVars(root: i32): ExternGlobalDecl[] {
 // diagnostics. With `whole`, those of std that the host staged beside the program too, as `aside`.
 export function parsedModules(whole: boolean): ParsedModule[] {
   if modKeys.length == 0 {
+    const node = P.nodes.length
+    const tok = tokStreamLen()
     const text = vcMended()
     vcLoadToksEntry(text)
     const root = parseProgram()
@@ -1315,6 +1320,9 @@ export function parsedModules(whole: boolean): ParsedModule[] {
       {
         key: "entry",
         root,
+        src: text,
+        cuts: [],
+        span: { node, nodeEnd: P.nodes.length, tok, tokEnd: tokStreamLen() },
         dep: false,
         imports: [],
         exports: own.map((name): Declared => ({ local: name, key: "entry", name })),
@@ -1356,10 +1364,19 @@ export function parsedModules(whole: boolean): ParsedModule[] {
     for x in reExps {
       if x.mod == m { exports.push(named(x.name, m, x.name)) }
     }
+    const last = o + 1 == roots.length
     out.push(
       {
         key: modKeys[m],
         root,
+        src: modSrcs[m],
+        cuts: if m < depSkip.length { depSkip[m] } else { [] },
+        span: {
+          node: modLoadNode[o],
+          nodeEnd: if last { P.nodes.length } else { modLoadNode[o + 1] },
+          tok: modLoadStart[o],
+          tokEnd: if last { tokStreamLen() } else { modLoadStart[o + 1] },
+        },
         dep: modIsDep(m),
         imports: rows,
         exports,
@@ -2404,7 +2421,7 @@ export function effectsCharAt(j: i32): i32 { return effectsBuf[j] }
 // its length; `touchDumpAt` reads code point `i`, 0 past its end.
 let touchDumpBuf: string = ""
 export function touchDumpBuild(): i32 {
-  touchDumpBuf = touchDumpText()
+  touchDumpBuf = esDumpText(true)
   return touchDumpBuf.length
 }
 export function touchDumpAt(i: i32): i32 {
@@ -2416,7 +2433,7 @@ export function touchDumpAt(i: i32): i32 {
 // for the dump fixture; `effectsDump` computes it after a check and returns its length.
 let effectsDumpBuf: string = ""
 export function effectsDump(): i32 {
-  effectsDumpBuf = esDumpText()
+  effectsDumpBuf = esDumpText(false)
   return effectsDumpBuf.length
 }
 export function effectsDumpCharAt(j: i32): i32 { return effectsDumpBuf[j] }
@@ -5080,6 +5097,7 @@ function modParseAll(): i32[] {
   const roots: i32[] = []
   modLoadStart = []
   modLoadMod = []
+  modLoadNode = []
   // The same ranges, in the leaf both `modOfTok` and the emitter's name section read.
   srcmapReset()
   srcmapSetKeys(modKeys)
@@ -5097,6 +5115,7 @@ function modParseAll(): i32[] {
     // to its module (`modOfTok`) for cross-file find-references.
     modLoadStart.push(tokStreamLen())
     modLoadMod.push(m)
+    modLoadNode.push(P.nodes.length)
     srcmapPush(tokStreamLen(), m)
     // The module every `extern function` this parse declares belongs to — its declaration is
     // banked outside the arena, so it cannot carry a token the merge could read it off later.

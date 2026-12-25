@@ -62,7 +62,8 @@ const HARNESS: &[&str] = &["VL_BIN", "VL_BINARYEN", "VL_TEST_TMP"];
 /// store would key a result on an observation. `VL_CHECK_KEEP_MODULES` writes files a hit would not write, and
 /// `VL_LATE_DEMANDS` prints the elaboration work the compile asked for after the run,
 /// `VL_TOUCH_SET` each function's touch set, `VL_CHECK_COST` the checker's passes and arena size,
-/// `VL_CLS_CENSUS` the classifier phase census and `VL_IR_SHADOW` the IR shadow's rows.
+/// `VL_CLS_CENSUS` the classifier phase census, `VL_IR_SHADOW` the IR shadow's rows and
+/// `VL_WALK_LOG` the modules the new core walked.
 fn is_bypass(k: &str) -> bool {
     matches!(
         k,
@@ -77,6 +78,7 @@ fn is_bypass(k: &str) -> bool {
             | "VL_TOUCH_SET"
             | "VL_CLS_CENSUS"
             | "VL_IR_SHADOW"
+            | "VL_WALK_LOG"
     ) || k.starts_with("VL_PROFILE")
         || k.ends_with("_DUMP")
 }
@@ -203,15 +205,21 @@ fn in_ci() -> bool {
     std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "0" && v != "false")
 }
 
-/// Whether this process may look up and store, and which hits are re-checked cold.
-/// `Err` carries why not, for the trace.
-pub fn mode() -> Result<Verify, String> {
+/// Whether this process may keep and take compile results at all; `Err` carries why not.
+pub fn allowed() -> Result<(), String> {
     if cache_off("compile") {
         return Err("VL_NO_CACHE".to_string());
     }
     if std::env::var_os("VL_COMPILE_CACHE").is_none_or(|v| v != "1") && in_ci() {
         return Err("CI".to_string());
     }
+    Ok(())
+}
+
+/// Whether this process may look up and store, and which hits are re-checked cold.
+/// `Err` carries why not, for the trace.
+pub fn mode() -> Result<Verify, String> {
+    allowed()?;
     if let Some(k) = std::env::vars_os()
         .map(|(k, _)| k.to_string_lossy().into_owned())
         .find(|k| is_bypass(k))

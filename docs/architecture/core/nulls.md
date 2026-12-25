@@ -41,9 +41,23 @@ walk counts each call and each write to a field (`bump`), and remembers the coun
 write of each field name and at the last call. Such a fact stands while no call and no write to a
 field of a name on its way came after it (`stands`), whatever object the write went to: two names
 may hold one object. A call counts where the function is decided (`calls.vl:callTo`), so what the
-language does itself, as `print` where no declaration takes the name, ends nothing. A name means
+language does itself, as `print` where no declaration takes the name, ends nothing.
+
+A call counts as the writes of its function. A walk keeps the field names that it wrote
+(`Walk.wrote`), with "()" where it called a value or a host function or wrote a variable that
+functions share, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
+walked before its call is counted (`calls.vl:run`), so the call counts those names (`bumpCall`) and
+they become the caller's own: the names of a function hold those of all that it calls. One with
+type parameters and a written result type is walked later, and its call counts as "()". A caller reads
+them as it reads the callee's result, so functions that call each other go round until the names
+stand (`solve.vl:rounds`), and a caller built again from an earlier command asks for them
+(`reuse.vl:resultText`). `effects.vl` answers a like question of finished code, after the walk; the
+walk needs the names while it types the caller. A name means
 the variable that a read of it means (`tops.vl:sharedNamed`). The read of the part takes the fact
-(`asKnown`).
+(`asKnown`). A write to a field starts a fact as a write to a variable does (`partHolds`):
+it counts first, so the fact is the one thing known of fields of that name. It starts none where
+the value written wrote the variable, a field on the way to the part, or anything: the name may
+lead to another object then.
 
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
@@ -57,10 +71,13 @@ record that is there is made again.
 
 ## Interface
 
-- Shows a fact: `sawTest` at the read of a test, `shownBy` for the arms, `nowHolds` at a write.
-- Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `bump` at a call and at a
-  field write, `forgetWritten` before a loop. `forget` takes back what a part that runs only
+- Shows a fact: `sawTest` at the read of a test, `shownBy` for the arms, `nowHolds` at a write to a
+  variable, `partHolds` at a write to a field.
+- Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `bump` at a field write,
+  `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
+- Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
+  `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field or a shared
   variable, `heldNow` where arms meet. Each asks `stands` and the count of writes, and nothing
   else.
@@ -80,9 +97,10 @@ print, or their refusal.
 
 ## Gaps
 
-- A test of an element shows nothing, and no test after a loop's end or a `break` does. Every call
-  ends what is known of a field or a shared variable, also one that writes neither; what a
-  function writes is in `effects.vl`, and a call that asks it there ends only that.
+- A test of an element shows nothing, and no test after a loop's end or a `break` does.
+- A call in a loop ends what is known of every field and shared variable before the loop, whatever
+  its function writes. A call of a function that writes a shared variable ends everything, and so
+  does a call through a value.
 - `o.k += 1` and `o.k++` read the field at its own type, not at what a test showed.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.

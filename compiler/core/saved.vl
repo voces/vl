@@ -1,0 +1,732 @@
+// What a build keeps of a module for the next one, as bytes: what walking its instances left, with
+// every type, node and token said so that another process finds it again. The host hands on only whole
+// files that this compiler wrote; one that names a place of another text gives null, and the module is
+// walked.
+
+import {
+  Asked,
+  AskedBound,
+  AskedBreak,
+  AskedCount,
+  AskedDefault,
+  AskedEarly,
+  AskedExport,
+  AskedFit,
+  AskedGrant,
+  AskedLabel,
+  AskedName,
+  AskedNoMethod,
+  AskedPair,
+  AskedPart,
+  AskedPlace,
+  AskedRange,
+  AskedType,
+  Fault,
+  Finding,
+  FindingQ,
+  Lack,
+} from "./asked"
+import {
+  In,
+  Out,
+  closed,
+  getBool,
+  getBytes,
+  getCount,
+  getNumber,
+  getText,
+  getType,
+  getTypes,
+  isInner,
+  newOut,
+  opened,
+  putBool,
+  putBytes,
+  putCount,
+  putNumber,
+  putText,
+  putType,
+  putTypes,
+} from "./bytes_io"
+import { bodyBytes, nodesOf } from "./saved_code"
+import {
+  About,
+  Ask,
+  Deed,
+  Instance,
+  Instances,
+  Module,
+  OpenBy,
+  OpenOf,
+  OpenType,
+  Place,
+  addInstance,
+  newInstance,
+  newModule,
+} from "./record"
+import { Place as PutPlace } from "./storage"
+import { Types } from "./table"
+import { Run } from "./values"
+import { encodeUtf8 } from "std:utf8"
+
+// ── places ──────────────────────────────────────────────────────────────────
+
+// Node or token `at` of the program, where `tok` says which: -1, one of module `m`, or one of another
+// module, whose text the bytes then rest on.
+function putPlace(o: Out, run: Run, m: Module, at: i32, tok: boolean) {
+  const starts = (x: Module) => if tok { x.span.tok } else { x.span.node }
+  const holds = (x: Module) => at >= starts(x) && at < (if tok { x.span.tokEnd } else { x.span.nodeEnd })
+  if at < 0 {
+    putCount(o.b, 0)
+    return
+  }
+  if holds(m) {
+    putCount(o.b, 2 + at - starts(m))
+    return
+  }
+  for _key, x in run.modules {
+    if holds(x) {
+      putCount(o.b, 1)
+      putText(o, x.key)
+      putText(o, x.text)
+      putCount(o.b, at - starts(x))
+      return
+    }
+  }
+  o.why = "a place of no module"
+}
+
+function getPlace(r: In, run: Run, m: Module, tok: boolean): i32 {
+  const n = getCount(r)
+  if n == 0 { return -1 }
+  if n > 1 { return n - 2 + (if tok { m.span.tok } else { m.span.node }) }
+  const x = run.modules[getText(r)]
+  const text = getText(r)
+  const at = getCount(r)
+  if x == null || x.text != text {
+    r.bad = true
+    return -1
+  }
+  return at + (if tok { x.span.tok } else { x.span.node })
+}
+
+// ── what is wrong ───────────────────────────────────────────────────────────
+
+// The facts of a question by name: these are types, and these numbers.
+const TYPES = ["on", "to", "from", "left", "right", "ty"]
+const NUMBERS = ["least", "most", "got"]
+
+function putFact<T>(o: Out, name: string, x: T) {
+  match T {
+    i32 => {
+      if TYPES.includes(name) {
+        putType(o, x)
+      } else {
+        if !NUMBERS.includes(name) { o.why = "a fact of no known kind" }
+        putNumber(o.b, x)
+      }
+    }
+    boolean => {
+      putBool(o.b, x)
+    }
+    record => {
+      for field f: F in T { putFact<F>(o, f.name, x.[f]) }
+    }
+    _ => {
+      if x is string {
+        putText(o, x)
+      } else {
+        o.why = "a fact of no known kind"
+      }
+    }
+  }
+}
+
+function getFact<T>(r: In, name: string): T {
+  return match T {
+    i32 => if TYPES.includes(name) { getType(r) } else { getNumber(r) }
+    boolean => getBool(r)
+    record => { for field f: F in T: getFact<F>(r, f.name) }
+    _ => getWord<T>(r)
+  }
+}
+
+// A text that is one of the literals of `T`. No other is ever written.
+function getWord<T>(r: In): T {
+  const s = getText(r)
+  if s is T { return s }
+  __trap__()
+}
+
+function putAsked(o: Out, a: Asked, node: (at: i32) => void) {
+  const as = (kind: i32) => { putCount(o.b, kind) }
+  match a {
+    AskedName => {
+      as(0)
+      putFact<AskedName>(o, "", a)
+    }
+    AskedPlace => {
+      as(1)
+      putFact<AskedPlace>(o, "", a)
+    }
+    AskedType => {
+      as(2)
+      putFact<AskedType>(o, "", a)
+    }
+    AskedPart => {
+      as(3)
+      putFact<AskedPart>(o, "", a)
+    }
+    AskedFit => {
+      as(4)
+      putFact<AskedFit>(o, "", a)
+    }
+    AskedPair => {
+      as(5)
+      putFact<AskedPair>(o, "", a)
+    }
+    AskedCount => {
+      as(6)
+      putFact<AskedCount>(o, "", a)
+    }
+    AskedBound => {
+      as(7)
+      putFact<AskedBound>(o, "", a)
+    }
+    AskedGrant => {
+      as(8)
+      putText(o, a.name)
+      putText(o, a.param)
+      putCount(o.b, a.grants.length)
+      for g in a.grants {
+        putText(o, g.name)
+        putBool(o.b, g.method)
+      }
+    }
+    AskedRange => {
+      as(9)
+      putNumber(o.b, a.step)
+    }
+    AskedLabel => {
+      as(10)
+      putText(o, a.name)
+      putNumber(o.b, a.its)
+      putNumber(o.b, a.at)
+      putText(o, a.there)
+    }
+    AskedNoMethod => {
+      as(11)
+      putText(o, a.name)
+      node(a.by)
+    }
+    AskedDefault => {
+      as(12)
+      putText(o, a.name)
+      putText(o, a.param)
+    }
+    // These are asked once the module is walked, and no walk leaves one.
+    AskedBreak | AskedEarly | AskedExport => {
+      o.why = "a question of a whole module"
+    }
+  }
+}
+
+// Fields are written in the order of their names.
+function getBound(r: In): AskedBound {
+  const bound = getText(r)
+  const lacks = getFact<Lack>(r, "")
+  const on = getType(r)
+  getText(r) // `q` has one value
+  return { q: "bound", on, bound, lacks }
+}
+
+function getGrant(r: In): AskedGrant {
+  const name = getText(r)
+  const param = getText(r)
+  const grants: { name: string, method: boolean }[] = []
+  for _k in 0 until getCount(r) {
+    grants.push({ name: getText(r), method: getBool(r) })
+  }
+  return { q: "not granted", name, param, grants }
+}
+
+function getAsked(r: In, node: () => i32): Asked {
+  return match getCount(r) {
+    0 => getFact<AskedName>(r, "")
+    1 => getFact<AskedPlace>(r, "")
+    2 => getFact<AskedType>(r, "")
+    3 => getFact<AskedPart>(r, "")
+    4 => getFact<AskedFit>(r, "")
+    5 => getFact<AskedPair>(r, "")
+    6 => getFact<AskedCount>(r, "")
+    7 => getBound(r)
+    8 => getGrant(r)
+    9 => { q: "never runs", step: getNumber(r) }
+    10 => {
+      q: "label order",
+      name: getText(r),
+      its: getNumber(r),
+      at: getNumber(r),
+      there: getText(r),
+    }
+    11 => { q: "not a method", name: getText(r), by: node() }
+    _ => { q: "generic default", name: getText(r), param: getText(r) }
+  }
+}
+
+// ── instances ───────────────────────────────────────────────────────────────
+
+function putWhom(o: Out, p: Place) {
+  putText(o, p.key)
+  putText(o, p.home)
+  putText(o, p.name)
+  putTypes(o, p.params)
+  putTypes(o, p.args)
+  putType(o, p.asked)
+  putBool(o.b, p.small)
+}
+
+function getWhom(r: In): Place {
+  return {
+    key: getText(r),
+    home: getText(r),
+    name: getText(r),
+    params: getTypes(r),
+    args: getTypes(r),
+    asked: getType(r),
+    small: getBool(r),
+  }
+}
+
+// Variables as `Event.unset` names them: a slot, or below -1 the declaration of a shared one.
+function putUnset(o: Out, run: Run, m: Module, vs: i32[]) {
+  putCount(o.b, vs.length)
+  for v in vs {
+    putBool(o.b, v < -1)
+    if v < -1 { putPlace(o, run, m, -2 - v, false) } else { putNumber(o.b, v) }
+  }
+}
+
+function getUnset(r: In, run: Run, m: Module): i32[] {
+  const out: i32[] = []
+  for _k in 0 until getCount(r) {
+    out.push(
+      if getBool(r) { -2 - getPlace(r, run, m, false) } else { getNumber(r) },
+    )
+  }
+  return out
+}
+
+// Whether `i` can be told to another build: it is no function inside another nor a call through a function
+// type, and rests on none. Only the walk around such a function knows what it reaches. Nor is it one of
+// `up`, which ask a module above their own, or rests on one: a ring through two modules is walked from
+// where the program enters it.
+export function isTellable(
+  ts: Types,
+  i: Instance,
+  up: {[string]: boolean},
+): boolean {
+  if i.name.includes("/")
+    || up.has(i.key)
+    || !holdsNoInner(ts, i.params.concat(i.args).concat([i.result])) {
+    return false
+  }
+  for _key, q in i.asks {
+    const p = q.whom
+    if p != null
+      && (p.name.includes("/")
+        || up.has(p.key)
+        || !holdsNoInner(ts, p.params.concat(p.args))) {
+      return false
+    }
+  }
+  return true
+}
+
+function holdsNoInner(ts: Types, all: i32[]): boolean {
+  return !all.some((t) => t >= 0 && isInner(ts, t))
+}
+
+function putInstance(o: Out, run: Run, i: Instance, up: {[string]: boolean}) {
+  const m = i.home
+  const b = o.b
+  const node = (at: i32) => { putPlace(o, run, m, at, false) }
+  if !isTellable(run.ts, i, up) { o.why = "a function inside another" }
+  putText(o, i.key)
+  putText(o, i.name)
+  putBool(b, i.decl == -2)
+  node(i.decl)
+  putTypes(o, i.params)
+  putTypes(o, i.args)
+  putType(o, i.result)
+  putType(o, i.bound)
+  putType(o, i.asked)
+  putType(o, i.gives)
+  putNumber(b, i.hands)
+  putNumber(b, i.at)
+  for x in [i.open, i.born, i.generic, i.small, i.wide, i.stuck] {
+    putBool(b, x)
+  }
+  putText(o, i.ring)
+  putText(o, i.by)
+  putCount(b, i.uses.length)
+  for u in i.uses {
+    putType(o, u.first)
+    putBool(b, u.wide)
+  }
+  putCount(b, i.raised.length)
+  for at, t in i.raised {
+    node(at)
+    putType(o, t)
+  }
+  putCount(b, i.ends.length)
+  for name in i.ends { putText(o, name) }
+  putCount(b, i.joins.length)
+  for at, all in i.joins {
+    node(at)
+    putCount(b, all.length)
+    for t in all { putType(o, t) }
+  }
+  putCount(b, i.narrow.length)
+  for at, x in i.narrow {
+    node(at)
+    putBool(b, x)
+  }
+  putCount(b, i.opens.length)
+  for key, x in i.opens {
+    putText(o, key)
+    putType(o, x.name)
+    putType(o, x.ty)
+    putText(o, x.by)
+    putText(o, x.reader)
+    putText(o, x.home)
+    putText(o, x.owner)
+  }
+  putCount(b, i.asks.length)
+  for key, q in i.asks {
+    putText(o, key)
+    putText(o, q.about)
+    putText(o, q.module)
+    putText(o, q.name)
+    putText(o, q.says)
+    putBool(b, q.whom != null)
+    if q.whom != null { putWhom(o, q.whom) }
+  }
+  putCount(b, i.events.length)
+  let unset: i32[] | null = null
+  for e in i.events {
+    putText(o, e.does)
+    putText(o, e.key)
+    node(e.node)
+    // One list stands for all events until it changes.
+    putBool(b, e.unset === unset)
+    if e.unset !== unset { putUnset(o, run, m, e.unset) }
+    unset = e.unset
+  }
+  const place = (p: PutPlace) => {
+    putText(o, p.module)
+    const home = run.modules[p.module]
+    if home == null {
+      o.why = "a place of no module"
+    } else {
+      putPlace(o, run, home, p.at, false)
+    }
+  }
+  const maybe = (p: PutPlace | null) => {
+    putBool(b, p != null)
+    if p != null { place(p) }
+  }
+  putCount(b, i.puts.puts.length)
+  for p in i.puts.puts {
+    putType(o, p.slot)
+    putType(o, p.own)
+    place(p.trace.place)
+    maybe(p.trace.kept)
+    maybe(p.trace.parts)
+  }
+  putCount(b, i.writes.length)
+  for w in i.writes {
+    putType(o, w.to)
+    putText(o, w.name)
+    putType(o, w.value)
+    node(w.node)
+  }
+  putCount(b, i.calls.length)
+  for x in i.calls {
+    node(x.node)
+    putText(o, x.key)
+    putCount(b, x.args.length)
+    for at in x.args { node(at) }
+  }
+  putBool(b, i.wrong)
+  putCount(b, i.faults.length)
+  for f in i.faults {
+    putAsked(o, f.asked, node)
+    // Whose types cause it is asked of the whole program.
+    if f.by != null { o.why = "a mistake with a cause" }
+    node(f.at.node)
+    putPlace(o, run, m, f.at.tok, true)
+  }
+  putCount(b, i.said.length)
+  for s in i.said {
+    const f = s.what
+    node(s.node)
+    putBool(b, s.holds)
+    putText(o, f.q)
+    putType(o, f.on)
+    node(f.of)
+    putText(o, f.name)
+    putBool(b, f.narrowed)
+    node(f.nul)
+  }
+  const c = i.code
+  putCount(b, c.calls.length)
+  for x in c.calls {
+    putText(o, x.key)
+    putBool(b, x.host)
+    putBool(b, x.back)
+  }
+  putCount(b, c.checks.length)
+  for x in c.checks { putText(o, x) }
+  const body = bodyBytes(run.ts, c)
+  if body.why != "" { o.why = body.why }
+  putBytes(b, body.bytes)
+  const nodes = nodesOf(c)
+  putCount(b, nodes.length)
+  for x in nodes { node(x) }
+  putBool(b, i.moved)
+  putCount(b, i.order.length)
+  for x in i.order { node(x) }
+  putCount(b, i.steps.length)
+  for x in i.steps {
+    node(x.node)
+    putCount(b, x.events)
+    putCount(b, x.code)
+    putCount(b, x.vars)
+  }
+}
+
+// The instance that `putInstance` wrote, of module `m` of this build and as part of `home`.
+function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
+  const node = () => getPlace(r, run, m, false)
+  const key = getText(r)
+  const name = getText(r)
+  const aside = getBool(r)
+  const at = node()
+  const params = getTypes(r)
+  const i = newInstance(key, home, if aside { -2 } else { at }, params, 0)
+  i.name = name
+  i.args = getTypes(r)
+  i.result = getType(r)
+  i.bound = getType(r)
+  i.asked = getType(r)
+  i.gives = getType(r)
+  i.hands = getNumber(r)
+  i.at = getNumber(r)
+  i.open = getBool(r)
+  i.born = getBool(r)
+  i.generic = getBool(r)
+  i.small = getBool(r)
+  i.wide = getBool(r)
+  i.stuck = getBool(r)
+  i.ring = getText(r)
+  i.by = getText(r)
+  i.uses = []
+  for _k in 0 until getCount(r) {
+    i.uses.push({ first: getType(r), wide: getBool(r) })
+  }
+  for _k in 0 until getCount(r) {
+    const x = node()
+    i.raised[x] = getType(r)
+  }
+  for _k in 0 until getCount(r) { i.ends.push(getText(r)) }
+  for _k in 0 until getCount(r) {
+    const x = node()
+    const all: i32[] = []
+    for _j in 0 until getCount(r) { all.push(getType(r)) }
+    i.joins[x] = all
+  }
+  for _k in 0 until getCount(r) {
+    const x = node()
+    i.narrow[x] = getBool(r)
+  }
+  for _k in 0 until getCount(r) {
+    const k = getText(r)
+    const x: OpenType = {
+      name: getType(r),
+      ty: getType(r),
+      by: getWord<OpenBy>(r),
+      reader: getWord<OpenOf>(r),
+      home: getText(r),
+      owner: getText(r),
+    }
+    i.opens[k] = x
+  }
+  for _k in 0 until getCount(r) {
+    const k = getText(r)
+    const q: Ask = {
+      about: getWord<About>(r),
+      module: getText(r),
+      name: getText(r),
+      says: getText(r),
+      whom: if getBool(r) { getWhom(r) } else { null },
+    }
+    i.asks[k] = q
+  }
+  let unset: i32[] = []
+  for _k in 0 until getCount(r) {
+    const does = getWord<Deed>(r)
+    const k = getText(r)
+    const x = node()
+    if !getBool(r) { unset = getUnset(r, run, m) }
+    i.events.push({ does, key: k, node: x, unset })
+  }
+  const place = (): PutPlace => {
+    const module = getText(r)
+    const own = run.modules[module]
+    if own == null { r.bad = true }
+    return { module, at: getPlace(r, run, own ?? m, false) }
+  }
+  const maybe = (): PutPlace | null => if getBool(r) { place() } else { null }
+  for _k in 0 until getCount(r) {
+    i.puts.puts.push(
+      {
+        slot: getType(r),
+        own: getType(r),
+        trace: { place: place(), kept: maybe(), parts: maybe() },
+      },
+    )
+  }
+  for _k in 0 until getCount(r) {
+    i.writes.push(
+      { to: getType(r), name: getText(r), value: getType(r), node: node() },
+    )
+  }
+  for _k in 0 until getCount(r) {
+    const call = node()
+    const k = getText(r)
+    const args: i32[] = []
+    for _j in 0 until getCount(r) { args.push(node()) }
+    i.calls.push({ node: call, key: k, args })
+  }
+  i.wrong = getBool(r)
+  for _k in 0 until getCount(r) {
+    const asked = getAsked(r, node)
+    const f: Fault = {
+      asked,
+      at: { node: node(), tok: getPlace(r, run, m, true) },
+      by: null,
+    }
+    i.faults.push(f)
+  }
+  for _k in 0 until getCount(r) {
+    const told = node()
+    const holds = getBool(r)
+    const what: Finding = {
+      q: getWord<FindingQ>(r),
+      on: getType(r),
+      of: node(),
+      name: getText(r),
+      narrowed: getBool(r),
+      nul: node(),
+    }
+    i.said.push({ node: told, what, holds })
+  }
+  for _k in 0 until getCount(r) {
+    i.code.calls.push(
+      {
+        key: getText(r),
+        host: getBool(r),
+        back: getBool(r),
+        params: [],
+        result: 0,
+      },
+    )
+  }
+  for _k in 0 until getCount(r) { i.code.checks.push(getText(r)) }
+  i.code.rest = getBytes(r)
+  for _k in 0 until getCount(r) { i.code.ats.push(node()) }
+  i.moved = getBool(r)
+  for _k in 0 until getCount(r) { i.order.push(node()) }
+  for _k in 0 until getCount(r) {
+    i.steps.push(
+      { node: node(), events: getCount(r), code: getCount(r), vars: getCount(r) },
+    )
+  }
+  return i
+}
+
+// ── modules ─────────────────────────────────────────────────────────────────
+
+// Module `m` of `run`, whose walk is over, or null where something in it can't be said to another build.
+// `others` are the instances of it that other modules asked for once it had closed, and `up` those that
+// ask a module above their own.
+export function savedModule(
+  run: Run,
+  m: Module,
+  others: Instance[],
+  up: {[string]: boolean},
+): u8[] | null {
+  const o = newOut(run.ts, false)
+  const some = (xs: Instance[]) => {
+    putCount(o.b, xs.length)
+    for i in xs { putInstance(o, run, i, up) }
+  }
+  putBool(o.b, m.calm)
+  // One of std's that only declares has no start.
+  putBool(o.b, m.start != null)
+  if m.start != null { putInstance(o, run, m.start, up) }
+  some(m.cells)
+  some(m.made.slice(0, m.own))
+  some(others)
+  putCount(o.b, m.asked.length)
+  for a in m.asked { putText(o, a.key) }
+  const rest = closed(o)
+  if o.why != "" { return null }
+  const out: u8[] = []
+  putBytes(out, encodeUtf8(m.face))
+  putBytes(out, rest)
+  return out
+}
+
+// What `savedModule` wrote, as a module of the build before `run`, whose module of its name is `m`:
+// null where that has another face. Its functions go into `all`.
+export function readModule(
+  run: Run,
+  m: Module,
+  b: u8[],
+  all: Instances,
+): Module | null {
+  const head: In = { ts: run.ts, b, at: 0, texts: [], types: [], bad: false }
+  if getBytes(head) != encodeUtf8(m.face) { return null }
+  const r = opened(run.ts, getBytes(head))
+  const home = newModule(
+    {
+      key: m.key,
+      root: m.root,
+      text: m.text,
+      span: m.span,
+      dep: m.dep,
+      imports: [],
+      exports: [],
+      hosts: [],
+      hostVars: [],
+    },
+  )
+  home.face = m.face
+  const one = () => getInstance(r, run, m, home)
+  home.calm = getBool(r)
+  if getBool(r) { home.start = one() }
+  // Each list is filled where it stands: one list for two fields has today's compiler check twice.
+  for _k in 0 until getCount(r) { home.cells.push(one()) }
+  for _k in 0 until getCount(r) { home.made.push(one()) }
+  const others: Instance[] = []
+  for _k in 0 until getCount(r) { others.push(one()) }
+  const asked: {[string]: boolean} = Map()
+  for _k in 0 until getCount(r) { asked[getText(r)] = true }
+  home.asked = home.made.filter((i) => asked.has(i.key))
+  if r.bad { return null }
+  for i in home.made { addInstance(all, i) }
+  for i in others { addInstance(all, i) }
+  return home
+}

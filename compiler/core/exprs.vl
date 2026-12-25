@@ -5,7 +5,9 @@ import { every } from "std:array"
 import { deliver } from "./deliver"
 import { join, settle, split } from "./joins"
 import { eitherMade, isGiven, metMade, numeralIn } from "./made"
-import { Arm, isTest, matchValue } from "./matches"
+import { unquoted } from "./annotations"
+import { branchFor, refuse, typeTestAt, within } from "./kinds"
+import { Arm, isTest, matchValue, theArm } from "./matches"
 import { asPlain, equalSeveral, pair, writtenOf } from "./tests"
 import {
   addNumbers,
@@ -67,6 +69,7 @@ import {
   Paren,
   Program,
   RetStmt,
+  SHAPE_REFUSE,
   ShapeForm,
   Spread,
   StrLit,
@@ -201,6 +204,7 @@ import { Overlap, overlap } from "./equals"
 import { tested } from "./nonempty"
 import {
   asKnown,
+  beforePart,
   bump,
   findsNull,
   forget,
@@ -211,6 +215,7 @@ import {
   nowHolds,
   nullTest,
   nullValue,
+  partHolds,
   readKnown,
   rulesOut,
   sawTest,
@@ -281,7 +286,14 @@ function valued(w: Walk, node: i32, want: i32): Value {
     AsExpr => castOf(w, n, node)
     FuncDecl => lambda(w, node)
     WhileStmt | Block => unbuilt(w, node, "a block's value")
-    ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | ShapeForm | UnionDecl => unbuilt(w, node, "this construct")
+    ShapeForm => {
+      if n.shKind != SHAPE_REFUSE {
+        return unbuilt(w, node, "a walk over the fields of a type")
+      }
+      refuse(w, node, unquoted(n.shName))
+      noValue()
+    }
+    ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | UnionDecl => unbuilt(w, node, "this construct")
   }
 }
 
@@ -471,8 +483,15 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
     return writeElement(w, p, n, node, used, joinWith)
   }
   if t is Member {
-    const wrote = writeField(w, n, t, node, used, joinWith)
+    // The field's type and the type of what the write puts there.
+    const put = [NEVER, NEVER]
+    const before = beforePart(w, at)
+    const wrote = writeField(w, n, t, node, used, joinWith, (field, value) => {
+      put[0] = field
+      put[1] = value
+    })
     bump(w, t.memProp)
+    partHolds(w, at, put[0], put[1], before)
     return wrote
   }
   if !(t is Ident) { return unbuilt(w, at, "a write to a part of a value") }
@@ -712,6 +731,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   if isGone(left.ty) || isGone(r.ty) {
     const v = goneBy([left.ty, r.ty])
     if op == "/" || op == "%" { findsZero(w, left, r, n.binRight) }
+    if op == "==" || op == "!=" { findsDeep(w, left.ty, r.ty, node) }
     // No arithmetic takes a boolean, whatever its other operand is.
     if v.ty != NEVER
       && ["-", "*", "/", "%"].includes(op)
@@ -1127,6 +1147,7 @@ function equal(
     },
   )
   if e == null { return equalAtBase(w, op, l, r, node, n) }
+  if e.ty != NEVER { findsNullBeside(w, op, l, r, node, n) }
   return if op == "==" || e.ty == NEVER { e } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [e.op] })) }
 }
 
@@ -1212,6 +1233,31 @@ function equalAtBase(
   )
 }
 
+// Notes a comparison of a side that is null alone with one that never is.
+function findsNullBeside(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+) {
+  if l.ty != NULL && r.ty != NULL { return }
+  const other = if l.ty == NULL { r } else { l }
+  const at = if l.ty == NULL { n.binRight } else { n.binLeft }
+  const nul = if l.ty == NULL { n.binLeft } else { n.binRight }
+  findsNull(
+    w,
+    node,
+    isSome(w, other),
+    "dead-null-test",
+    ownType(other.tree, other.ty),
+    at,
+    op,
+    nul,
+  )
+}
+
 function equality(
   w: Walk,
   op: string,
@@ -1227,21 +1273,7 @@ function equality(
   if isStr(w, l.ty) && isStr(w, r.ty) { return compared(w, op, l.op, r.op) }
   const a = shapeOf(w.ts, l.ty)
   const b = shapeOf(w.ts, r.ty)
-  if l.ty == NULL || r.ty == NULL {
-    const other = if l.ty == NULL { r } else { l }
-    const at = if l.ty == NULL { n.binRight } else { n.binLeft }
-    const nul = if l.ty == NULL { n.binLeft } else { n.binRight }
-    findsNull(
-      w,
-      node,
-      isSome(w, other),
-      "dead-null-test",
-      ownType(other.tree, other.ty),
-      at,
-      op,
-      nul,
-    )
-  }
+  findsNullBeside(w, op, l, r, node, n)
   if !isNum(a) || !isNum(b) { return partsEqual(w, op, l, r, node, n) }
   const t = meeting(w, l, r)
   if t == NEVER || l.tree == null && r.tree == null && a != b {
@@ -1291,6 +1323,16 @@ function leaves(node: i32): boolean {
 }
 
 function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
+  if typeTestAt(n.ifCond) >= 0 {
+    const t = branchFor(w, n)
+    let v = noValue()
+    if t == null { return v }
+    if t.body < 0 {
+      return unbuilt(w, node, "an `if` with no `else` as a value")
+    }
+    within(w, t, () => { v = theArm(w, armOf(w, t.body, want), w.b.at) })
+    return v
+  }
   const c = condition(w, n.ifCond, "if")
   if n.ifElse < 0 {
     return unbuilt(w, node, "an `if` with no `else` as a value")
@@ -1314,18 +1356,9 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   const b = if rulesOut(no) { noArm(w, n.ifElse) } else { armOf(w, n.ifElse, want) }
   forget(w, mark)
   if rulesOut(yes) != rulesOut(no) {
-    return only(w, if rulesOut(yes) { b } else { a }, outer)
+    return theArm(w, if rulesOut(yes) { b } else { a }, outer)
   }
   return choice(w, c, a, b, node, want, outer)
-}
-
-// The value of `a`, the one arm of a choice that can run, whose code goes at the end of `outer`.
-function only(w: Walk, a: Arm, outer: i32[]): Value {
-  w.b.at = outer
-  for s in a.body { w.b.at.push(s) }
-  w.unset = a.unset
-  w.live = w.live && a.live
-  return a.value
 }
 
 // Adds the values that `node` tries, the last one first.
@@ -1697,7 +1730,8 @@ function chosen(
     && (x != null || a.value.bits)
     && (y != null || b.value.bits)
     && (holdsBits(a.value) || holdsBits(b.value))
-  v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else { eitherMade(w.ts, a.value.made, b.value.made) }
+  // A choice of several types leaves each arm at its own.
+  v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else if isBox(w.ts, ty) { null } else { eitherMade(w.ts, a.value.made, b.value.made) }
   return v
 }
 
