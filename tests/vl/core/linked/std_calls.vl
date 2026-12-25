@@ -1,0 +1,321 @@
+// What std's modules are written with, in the core: lists of a given length, text from bytes, traps
+// with a reason, casts that can fail, and functions of one name in several modules.
+
+import { IoError, writeFile } from "std:fs"
+import { expect, fail, it } from "std:test"
+import { P } from "../../../../compiler/ast"
+import { Answer, compileCore } from "../../../../compiler/core/program"
+import { vlRun } from "../../support/fmtcli"
+import { scratchDir } from "../../support/harness"
+import { Import } from "../../../../compiler/core/record"
+import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
+
+function compiled(texts: Text[]): Answer {
+  forgetTexts()
+  const sources = sourcesOf(texts)
+  expect(P.diags.map((d) => d.msg).join("; ")).toEqual("")
+  return compileCore(sources, null, false)
+}
+
+function alone(src: string[]): Text[] {
+  return [{ key: "m", src: src.join("\n"), uses: [] }]
+}
+
+function wrong(texts: Text[]): string {
+  return compiled(texts).wrong.map((w) => w.text).join("; ")
+}
+
+// What the program prints, its trap included, on one line.
+function prints(name: string, texts: Text[]): string {
+  const a = compiled(texts)
+  expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+  const f = scratchDir("core-std-calls-" + name) + "/m.wasm"
+  if writeFile(f, a.bytes) is IoError { fail("cannot write " + f) }
+  const r = vlRun(["run", f], null, [])
+  return (r.out + r.err).trim().replaceAll("\n", " ")
+}
+
+it("makes a list of a given length", () => {
+  expect(
+    prints(
+      "lists",
+      alone(
+        [
+          "function filled(n: i32, v: string): string[] { return __array_new__(n, v) }",
+          "print(filled(2, \"ab\")[1])",
+          "const r = __array_new__(2, { a: 1 })",
+          "r[0].a = 5",
+          "print(r[1].a)",
+          "const z = __array_new_default__(3)",
+          "z[1] = 2.5",
+          "print(z[0])",
+          "const b: u8[] = __array_new_default__(4)",
+          "b[0] = 104",
+          "b[1] = 105",
+          "print(__str_from_bytes__(b, 0, 2))",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "ab 5 0 hi",
+  )
+  expect(wrong(alone(["const z: string[] = __array_new_default__(3)"]))).toEqual(
+    "__array_new_default__ fills every slot with the element's default value, and string has none — use __array_new__(n, fill)",
+  )
+})
+
+it("traps with the reason that the program gives", () => {
+  const out = prints(
+    "trap",
+    alone(
+      [
+        "function pick(i: i32): i32 {",
+        "  if i > 3 { __trap__(\"too \" + \"big\") }",
+        "  return i",
+        "}",
+        "print(pick(2))",
+        "print(pick(4))",
+      ],
+    ),
+  )
+  expect(out.slice(0, 2)).toEqual("2 ")
+  expect(out.includes("too big")).toEqual(true)
+})
+
+const CASTS = [
+  "function u(x: i32): i32 { return x as! u8 }",
+  "function i(x: f64): i32 { return x as! i32 }",
+  "function l(x: f64): i64 { return x as! i64 }",
+  "function n(x: i64): i32 { return x as! i32 }",
+  "function b(x: f32): i32 { return x as! u8 }",
+]
+
+it("casts a number that the type holds", () => {
+  expect(
+    prints(
+      "casts",
+      alone(
+        CASTS.concat(
+          [
+            "print(u(255))",
+            "print(i(-2147483648.0))",
+            "print(l(-9223372036854775808.0))",
+            "print(n(-5))",
+            "print(b(200.0))",
+          ],
+        ),
+      ),
+    ),
+  ).toEqual(
+    "255 -2147483648 -9223372036854775808 -5 200",
+  )
+})
+
+it("traps with the number that a type does not hold", () => {
+  const fails = (name: string, call: string, says: string) => {
+    const out = prints(name, alone(CASTS.concat(["print(" + call + ")"])))
+    expect(if out.includes(says) { says } else { out }).toEqual(says)
+  }
+  fails("byte", "u(256)", "as! u8 at 1:40: 256 is out of range")
+  fails("part", "i(1.5)", "as! i32 at 2:40: 1.5 is not a whole number")
+  fails(
+    "past",
+    "l(9223372036854775808.0)",
+    "as! i64 at 3:40: 9223372036854775808 is out of range",
+  )
+  fails("wide", "n(3000000000)", "as! i32 at 4:40: 3000000000 is out of range")
+  fails("nan", "i(0.0 / 0.0)", "as! i32 at 2:40: NaN is not a whole number")
+  fails("below", "b(-1.0)", "as! u8 at 5:40: -1 is out of range")
+})
+
+const POINT: Text = {
+  key: "a",
+  src: "export type P = { x: i32 }\nexport function show(self: P): string { return \"P\" }\nexport function mk(x: i32): P { return { x } }\nexport function size(self: P): i32 { return self.x }",
+  uses: [],
+}
+const NAMED: Text = {
+  key: "b",
+  src: "export type Q = { name: string }\nexport function show(self: Q): string { return \"Q\" }\nexport function qk(name: string): Q { return { name } }",
+  uses: [],
+}
+
+function using(src: string, uses: Import[]): Text[] {
+  return [POINT, NAMED, { key: "m", src, uses }]
+}
+
+it("finds a method in the module of its receiver's type", () => {
+  expect(prints("home", using("print(mk(3).size())", [use("mk", "a")]))).toEqual(
+    "3",
+  )
+})
+
+it("picks between two modules' functions by the receiver", () => {
+  const both = [
+    use("mk", "a"),
+    use("show", "a"),
+    use("qk", "b"),
+    use("show", "b"),
+  ]
+  expect(prints("both", using("print(mk(1).show() + qk(\"\").show())", both))).toEqual(
+    "PQ",
+  )
+  expect(wrong(using("print(show(mk(1)))", both))).toEqual(
+    "several functions are named `show`, and only a method call says which, by its receiver: `x.show(…)`",
+  )
+})
+
+it("picks between a module's own function and an imported one", () => {
+  const src = "type R = { r: i32 }\nfunction show(self: R): string { return \"R\" }\nconst r: R = { r: 1 }\nprint(r.show() + mk(1).show())"
+  expect(prints("own", using(src, [use("mk", "a"), use("show", "a")]))).toEqual(
+    "RP",
+  )
+})
+
+it("refuses two functions that one receiver could reach", () => {
+  const src = "type P = { x: i32 }\nfunction show(self: { x: i32 }): string { return \"R\" }"
+  expect(wrong(using(src, [use("show", "a")])) == "").toEqual(false)
+})
+
+it("gives a list of zeros that nothing writes to whole numbers", () => {
+  expect(
+    prints(
+      "zeros",
+      alone(
+        [
+          "function mk(n: i32) { return __array_new_default__(n) }",
+          "print(mk(4).length)",
+          "const zs = mk(3)",
+          "print(zs[2])",
+          "const fs = __array_new_default__(2)",
+          "fs[1] = 0.5",
+          "print(fs[0] + fs[1])",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "4 0 0.5",
+  )
+})
+
+it("makes a string of a list of code points", () => {
+  expect(
+    prints(
+      "points",
+      alone(
+        [
+          "const xs = [72, 233]",
+          "xs.push(33)",
+          "print(fromCodePoints(xs))",
+          "print(xs.length)",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "Hé! 3",
+  )
+})
+
+it("writes no code after a call that never returns", () => {
+  expect(
+    prints(
+      "never",
+      alone(
+        [
+          "function fail(): never { __trap__() }",
+          "function run(c: boolean) {",
+          "  if c {",
+          "    const s: string = fail()",
+          "    print(s)",
+          "  }",
+          "  print(\"ok\")",
+          "}",
+          "run(false)",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "ok",
+  )
+})
+
+it("refuses a name that is the compiler's own", () => {
+  expect(wrong(alone(["function __trap__(x: i32): i32 { return x }"]))).toEqual(
+    "'__trap__' is a compiler intrinsic and cannot be redefined — every call to it lowers to instructions inline, so this definition would never run",
+  )
+})
+
+it(
+  "picks one of several methods of a name in one module by the receiver",
+  () => {
+    const lib = [
+      "export function tag(self: i32): string { return \"n\" }",
+      "export function tag(self: string): string { return \"s\" }",
+    ].join(
+      "\n",
+    )
+    const texts = (src: string[]): Text[] => [
+      { key: "lib", src: lib, uses: [] },
+      { key: "m", src: src.join("\n"), uses: [use("tag", "lib")] },
+    ]
+    expect(
+      prints(
+        "one-module",
+        texts(
+          [
+            "function tag(self: i32[]): string { return \"l\" }",
+            "function both<T: { tag(): string }>(x: T): string { return \"b\" }",
+            "print((3).tag() + \"a\".tag() + [1].tag() + both(\"a\"))",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "nslb",
+    )
+    expect(wrong(texts(["print(tag(\"a\"))"]))).toEqual(
+      "several functions are named `tag`, and only a method call says which, by its receiver: `x.tag(…)`",
+    )
+    expect(
+      wrong(texts(["function tag(self: string): string { return \"m\" }"])),
+    ).toEqual(
+      "Duplicate binding \"tag\": this module imports it twice, or imports and declares it — rename one (`as` on the import)",
+    )
+  },
+)
+
+it(
+  "finds a method that a bound asks for only where caller and body mean one function",
+  () => {
+    const show = "export function show(self: i32): string { return \"s\" }"
+    const d = "export function d<T: { show(): string }>(x: T): string { return x.show() }"
+    const own = "function show(self: i32): string { return \"own\" }\n"
+    const texts = (
+  lib: string,
+  uses: Import[],
+  main: string,
+  mainUses: Import[],
+): Text[] => [
+      { key: "s", src: show, uses: [] },
+      { key: "lib", src: lib + d, uses },
+      { key: "m", src: main + "print(d(3))", uses: mainUses },
+    ]
+    const both = [use("show", "s"), use("d", "lib")]
+    expect(prints("bound", texts("", [use("show", "s")], "", both))).toEqual(
+      "s",
+    )
+    const refused = [
+      texts(own, [], own, [use("d", "lib")]),
+      texts("", [use("show", "s")], own, [use("d", "lib")]),
+      texts("", [], "", both),
+    ]
+    for t in refused {
+      expect(wrong(t).indexOf("a method that a bound asks for") >= 0).toEqual(
+        true,
+      )
+    }
+  },
+)
+
+it("takes no built-in method for one that a bound asks for", () => {
+  const src = "function has(self: i32[], v: i32): boolean { return false }\nfunction d<T: { has(v: i32): boolean }>(x: T): boolean { return x.has(1) }\nprint(d([1]))"
+  expect(prints("bound-own", alone([src]))).toEqual("false")
+})

@@ -1,7 +1,12 @@
 // What the answer to each question says. This is the one file that makes the sentences of the walk's
 // faults.
 
-import { nodeTokOf, tokLine, tokStreamLen } from "../ast"
+import { nodeTokOf, tokCol, tokLine, tokStreamLen } from "../ast"
+import { nodeStartTok } from "../fmt_util"
+import {
+  intrinsicNameRefusal,
+  reservedSpellingRefusal,
+} from "../check_intrinsics"
 import {
   Asked,
   AskedBound,
@@ -15,11 +20,30 @@ import {
   AskedPart,
   AskedPlace,
   AskedType,
+  Fault,
   Why,
 } from "./asked"
 import { tokOf } from "./record"
 import { F32, F64, I32, I64, Types, intText } from "./table"
 import { showType } from "./shapes"
+
+// What `f` says at its place.
+export function sentence(ts: Types, f: Fault): string {
+  const by = f.by
+  const what = words(ts, f.asked)
+  if by == null { return what }
+  const t = nodeStartTok(by.node)
+  const at = if t < 0 { "" } else { ", at " + intText(tokLine(t)) + ":" + intText(tokCol(t) + 1) }
+  return (if by.argument < 0 { "" } else { "argument " + intText(by.argument + 1) + ": " })
+    + what
+    + " (in `"
+    + by.name
+    + "`"
+    + (if by.module == "" { "" } else { " of " + by.module })
+    + at
+    + (if by.more == 0 { "" } else { ", and " + intText(by.more) + " more there" })
+    + ")"
+}
 
 export function words(ts: Types, a: Asked): string {
   if a is AskedName { return ofName(a) }
@@ -43,6 +67,15 @@ function ofName(a: AskedName): string {
     "redeclared" => "Duplicate binding \""
       + a.name
       + "\": this module imports it twice, or imports and declares it — rename one (`as` on the import)"
+    "reserved" => {
+      const known = intrinsicNameRefusal(a.name)
+      if known == "" { reservedSpellingRefusal(a.name) } else { known }
+    }
+    "which" => "several functions are named `"
+      + a.name
+      + "`, and only a method call says which, by its receiver: `x."
+      + a.name
+      + "(…)`"
     "spread call" => "`...` unpacks a list into a rest parameter, and `" + a.name + "` has none here"
     "const" => "cannot reassign `const` " + a.name
     "unassigned" => "`" + a.name + "` is used before it is assigned"
@@ -87,6 +120,9 @@ function ofPlace(a: AskedPlace): string {
 function ofType(a: AskedType, on: string): string {
   return match a.q {
     "index" => "cannot index " + on
+    "no default" => "__array_new_default__ fills every slot with the element's default value, and "
+      + on
+      + " has none — use __array_new__(n, fill)"
     "spread" => "`...` spreads a list, and this is " + on
     "small" => "a list literal mixing a `"
       + on
@@ -96,6 +132,9 @@ function ofType(a: AskedType, on: string): string {
     "key" => "A "
       + on
       + "-keyed Map is refused — a `Map`/`Set` key must be a value type `==` compares"
+    "bare return" => "this function gives "
+      + on
+      + ", so `return` needs a value; annotate its result `: void` if it gives none"
     "stored only" => "`"
       + on
       + "` is a storage type, not a value type — it may be a list element (`"

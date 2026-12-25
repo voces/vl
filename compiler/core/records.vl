@@ -2,8 +2,7 @@
 // type its place knows it; only the second decides which fields the text may name.
 
 import { BinExpr, FieldInit, Member, ObjLit, nodeAt } from "../ast"
-import { Opnd, ovOf } from "../ir"
-import { mapIndexed } from "std:array"
+import { Opnd } from "../ir"
 import { let_, mayResize, stmt } from "./code"
 import { fieldOf } from "./joins"
 import {
@@ -20,15 +19,17 @@ import {
 } from "./lists"
 import { membersOf, shapeOf } from "./shapes"
 import { kindOf, ownOf } from "./fits"
-import { NEVER, TypeNode, VOID } from "./table"
+import { NEVER, TypeNode, UNKNOWN, VOID } from "./table"
 import { recordOf } from "./types"
 import {
   Value,
   Walk,
   fault,
+  goneBy,
   heard,
   held,
   inVariable,
+  isGone,
   isNum,
   lasting,
   noValue,
@@ -164,16 +165,10 @@ function anyOrder(
   marks: i32[],
   give: (v: Value, k: i32) => Opnd,
 ): Opnd[] {
-  const out: Opnd[] = vs.map((_v): Opnd => ovOf(-1))
-  // From the last back, so that no earlier mark moves.
-  let i = vs.length - 1
-  while i >= 0 {
-    const v = held(w, vs[i], marks[i])
+  return inOrder(w, vs, marks, (v, i) => {
     v.end = -1
-    out[i] = lasting(w, give(v, i))
-    i -= 1
-  }
-  return out
+    return lasting(w, give(v, i))
+  })
 }
 
 // Where a field is: its place in the record's own type, the type it has there, and the type that
@@ -246,10 +241,10 @@ export function writeField(
   const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
   const o = w.run.expr(w, to.memObj, -1)
   if o.ty == VOID { fault(w, to.memObj, { q: "novalue" }) }
-  const p = if o.ty == VOID || o.ty == NEVER { null } else { partOf(w, o.ty, to.memProp, n.binLeft) }
+  const p = if o.ty == VOID || isGone(o.ty) { null } else { partOf(w, o.ty, to.memProp, n.binLeft) }
   if p == null {
     w.run.expr(w, if both == null { n.binRight } else { both.binRight }, -1)
-    return noValue()
+    return if o.ty == UNKNOWN { goneBy([o.ty]) } else { noValue() }
   }
   const x = if both == null { o } else { named(w, o) }
   const mark = w.b.at.length
