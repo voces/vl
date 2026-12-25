@@ -24,7 +24,6 @@ import { namesOne } from "./annotations"
 import { literalTree, opTree } from "./consts"
 import { kindOf, knownAs } from "./fits"
 import { split } from "./joins"
-import { takesNumbers } from "./joints"
 import {
   isBox,
   isSeveral,
@@ -32,11 +31,20 @@ import {
   membersOf,
   shapeMembers,
   shapeOf,
+  unionOf,
 } from "./shapes"
 import { literalText } from "./strings"
 import { BOOL, NEVER, NULL, Types, UNKNOWN, typeAt as typeNode } from "./table"
 import { answerOf, typeAt, valueOf, variableAt } from "./tops"
-import { BOX_LOOK, eachWay, isNull, literalOf, present, step } from "./unions"
+import {
+  BOX_LOOK,
+  eachWay,
+  isNull,
+  landsAs,
+  literalOf,
+  present,
+  step,
+} from "./unions"
 import {
   Binding,
   Value,
@@ -109,7 +117,7 @@ export function isTest(w: Walk, n: IsExpr, node: i32): Value {
   if v.ty == NEVER || x == NEVER { return noValue() }
   const own = literalOf(w.ts, v)
   const t = if own < 0 || typeNode(w.ts, own).form == "numeral" { v.ty } else { own }
-  if split(w.ts, t, x).yes == NEVER && !mayBe(w, n.isObj, t, x) {
+  if !mayBe(w, n.isObj, t, x) {
     fault(w, node, { q: "never is", on: t, name: n.isVariant })
     return noValue()
   }
@@ -127,11 +135,22 @@ export function sawTest(w: Walk, node: i32) {
   if b != null { w.tested[at] = b.writes }
 }
 
-// Whether a value of the type that `node` is written at may be an `x`. One whose type the caller or a test gave
-// may have been any.
+// Whether `node`, a value of type `t`, may be tested for an `x`. One whose type the caller gave may have been any.
 function mayBe(w: Walk, node: i32, t: i32, x: i32): boolean {
   const d = declaredAt(w, node)
-  return d == UNSAID || split(w.ts, if d < 0 { t } else { d }, x).yes != NEVER
+  return d == UNSAID
+    || mayPass(w.ts, if d < 0 { t } else { unionOf(w.ts, [d, t]) }, x)
+}
+
+// Whether a value of type `t` may be an `x` by what its place says: a slot may hold more than that, as a
+// record with more fields, and no test can ask for it (N2.2).
+export function mayPass(ts: Types, t: i32, x: i32): boolean {
+  const s = split(
+    ts,
+    unionOf(ts, membersOf(ts, t).map((m) => knownAs(ts, m))),
+    x,
+  )
+  return s.yes != NEVER && s.legal
 }
 
 export const UNSAID = -2
@@ -141,12 +160,13 @@ export const UNSAID = -2
 export function declaredAt(w: Walk, node: i32): i32 {
   const n = nodeAt(node)
   if n is Paren { return declaredAt(w, n.parInner) }
-  // A new record is of the one type that its uses made it.
+  // A part has the type that the place of its whole says, unless a test showed more of that.
   if n is Member {
-    return if declaredAt(w, n.memObj) == -1 || isNew(w, n.memObj) { -1 } else { UNSAID }
+    const d = declaredAt(w, n.memObj)
+    return if d == -1 || isNew(w, n.memObj) || d != UNSAID && !isShown(w, n.memObj) { -1 } else { UNSAID }
   }
   if n is Index {
-    return if declaredAt(w, n.idxArr) == -1 { -1 } else { UNSAID }
+    return if declaredAt(w, n.idxArr) == UNSAID { UNSAID } else { -1 }
   }
   const b = if n is Ident { variableAt(w, n.identName) } else { null }
   if b == null { return if isVaried(w) { UNSAID } else { -1 } }
@@ -158,6 +178,14 @@ export function declaredAt(w: Walk, node: i32): i32 {
     && !isVaried(w)
     && declaredAt(w, d.letInit) == -1
   return if ofNew { -1 } else { said }
+}
+
+// Whether something is known of variable `node`, or it is none.
+function isShown(w: Walk, node: i32): boolean {
+  const n = nodeAt(bare(node))
+  if n is Member { return isShown(w, n.memObj) }
+  const b = if n is Ident { variableAt(w, n.identName) } else { null }
+  return b == null || w.known.some((f) => f.slot == b.slot)
 }
 
 // Whether `node` is a variable that holds a new record, where no caller says the types.
@@ -263,7 +291,11 @@ export function equalSeveral(
   const y = literalOf(w.ts, r)
   const a = if x < 0 { l.ty } else { x }
   const b = if y < 0 { r.ty } else { y }
-  if !overlap(w.ts, a, b) {
+  // A number written out may go to any number type.
+  const meets_ = (v: Value, t: i32) => v.tree != null
+    && isNum(v.ty)
+    && membersOf(w.ts, t).some((m) => isNum(shapeOf(w.ts, knownAs(w.ts, m))))
+  if !overlap(w.ts, a, b) && !meets_(l, r.ty) && !meets_(r, l.ty) {
     const c = declaredAt(w, lAt)
     const d = declaredAt(w, rAt)
     if c != UNSAID
@@ -274,15 +306,28 @@ export function equalSeveral(
     }
     return plain(BOOL, imm(BOOL, 0))
   }
-  // A number equals a constant in each number type that it may have.
-  const told = (lit: i32, t: i32) => lit >= 0 && typeNode(w.ts, lit).form != "numeral" && !takesNumbers(w.ts, t)
-  if told(y, l.ty) && x < 0 {
+  const told = (lit: i32) => lit >= 0 && typeNode(w.ts, lit).form != "numeral"
+  if told(y) && x < 0 {
     return plain(BOOL, testOf(w, lasting(w, l.op), l.ty, y))
   }
-  if told(x, r.ty) && y < 0 {
+  if told(x) && y < 0 {
     return plain(BOOL, testOf(w, lasting(w, r.op), r.ty, x))
   }
-  return pair(w, l, r, same)
+  // A number written out is of the one member that it would be put in as (E3.1).
+  const lands = (v: Value, t: i32) => {
+    const at = if v.tree == null { -1 } else { literalBase(w.ts, shapeOf(w.ts, landsAs(w.ts, v, t))) }
+    const has = membersOf(w.ts, t).some(
+      (m) => literalBase(w.ts, shapeOf(w.ts, m)) == at,
+    )
+    return if has { at } else { -1 }
+  }
+  return pair(
+    w,
+    l,
+    r,
+    if l.tree == null { lands(r, l.ty) } else { lands(l, r.ty) },
+    same,
+  )
 }
 
 // Whether a value may be both an `a` and a `b`, by their members' kinds.
@@ -301,11 +346,6 @@ function overlap(ts: Types, a: i32, b: i32): boolean {
         return true
       }
       if n == m && isMade(n) { return true }
-      if isNum(literalBase(ts, p))
-        && isNum(literalBase(ts, q))
-        && !(n == "intLit" && m == "intLit") {
-        return true
-      }
     }
   }
   return false
@@ -321,11 +361,13 @@ function isMade(form: string): boolean {
     || form == "func"
 }
 
-// Whether `l` equals `r`, each member of the one beside each of the other.
+// Whether `l` equals `r`, each member of the one beside each of the other. A constant among them is a number of
+// type `at`, or of any where that is -1.
 function pair(
   w: Walk,
   l: Value,
   r: Value,
+  at: i32,
   same: (l: Value, r: Value) => Value,
 ): Value {
   const many = (v: Value) => isBox(w.ts, v.ty) || mayBeNull(w.ts, v.ty)
@@ -336,13 +378,18 @@ function pair(
       lasting(w, if many(l) { r.op } else { l.op }),
     )
     y.tree = if many(l) { r.tree } else { l.tree }
-    return plain(BOOL, eachWay(w, x, BOOL, (k) => pair(w, k, y, same).op))
+    return plain(BOOL, eachWay(w, x, BOOL, (k) => pair(w, k, y, at, same).op))
   }
   const a = asPlain(w, l)
   const b = asPlain(w, r)
   const p = shapeOf(w.ts, a.ty)
   const q = shapeOf(w.ts, b.ty)
   if p == NULL && q == NULL { return plain(BOOL, imm(BOOL, 1)) }
+  if p == NULL || q == NULL { return plain(BOOL, imm(BOOL, 0)) }
+  if (a.tree == null) != (b.tree == null) {
+    const t = literalBase(w.ts, if a.tree == null { p } else { q })
+    if !isNum(t) || at >= 0 && t != at { return plain(BOOL, imm(BOOL, 0)) }
+  }
   const alone = typeNode(w.ts, p).form == "prim"
     || typeNode(w.ts, q).form == "prim"
   if alone && p != q && a.tree == null && b.tree == null {

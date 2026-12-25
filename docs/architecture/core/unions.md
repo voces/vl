@@ -8,6 +8,17 @@
 **Invariant.** What a value of several types is, is asked in one way by every construct: the types answer
 what they can (`joins.vl:split`), and one look at the value answers the rest (`looks.vl:lookOf`).
 
+## Interface
+
+| Asks | Of | Read by |
+|---|---|---|
+| what a test leaves of a type on either side | `compiler/core/joins.vl:split` | `is`, `match`, `==`, `??` and the facts of `nulls.vl` |
+| what to look at in the value | `compiler/core/looks.vl:lookOf` | `unit.vl`, which has `boxes.vl` write it |
+| whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
+| how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
+| the member a number written out goes to | `compiler/core/unions.vl:landsAs` | deliveries and `==` |
+| the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
+
 ## How it works
 
 **The box.** A value of one of several types is a box where storage tells its members apart
@@ -26,8 +37,8 @@ member (`boxes.vl:tagsAt`), and a list read through a `readonly` view has the nu
 does not. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the
 box's number, the slot's layout, a literal, a field, or each element of a list. `is` on a record that fits
 several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). A test that no value of the declared
-type passes is refused; where the type comes from a caller or from the value itself, the arm is
-skipped. A list that nothing gave an element type yet passes each test for a list.
+type passes is refused, also where a slot holds a record with more fields than its type says; where the
+type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
 
 **`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so
 the last arm of a full `match` has no test. A pattern that is a name is a type or a constant.
@@ -42,8 +53,11 @@ one order: typed values, then new lists and records, then constants. A constant 
 the typed ones give it, and a radix constant beside an `i64` is the number it spells
 (`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A new record goes to its place as the place's type.
 
-**Equality.** Two values of several types are equal where they are values of one member and equal as that
-(`tests.vl`). A value of one type is compared with the member it can be.
+A choice inside another is made first; the arms of a `match` all meet at once.
+
+**Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two
+types are never equal, and lists of them only where both are empty. A number written out is of the one member that it
+would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
 
 ## Prevents by construction
 
@@ -57,8 +71,7 @@ the typed ones give it, and a radix constant beside an `i64` is the number it sp
 
 ## Gaps
 
-- Casts from a union, generics whose type parameter is part of one, and a test of a value that may be null
-  inside a field or an element are refused as not built.
+- Casts from a union, and generics whose type parameter is part of one, are refused as not built.
 - What a test shows of a list or a record's fields does not end at a write through another name.
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is

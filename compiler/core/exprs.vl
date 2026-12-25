@@ -11,11 +11,13 @@ import {
   addWide,
   armValue,
   besideNumbers,
+  isMixed,
   isNumeric,
+  meetsAt,
   takesNumbers,
 } from "./joints"
 import { isNull, landsAs, present } from "./unions"
-import { NO, knownAs, mayFit, stands } from "./fits"
+import { NO, kindOf, knownAs, mayFit, stands } from "./fits"
 import {
   ArrayLit,
   AsExpr,
@@ -88,7 +90,15 @@ import {
   intText,
 } from "./table"
 import { split } from "./joins"
-import { isBox, isNew, isSeveral, same, shapeOf, unionOf } from "./shapes"
+import {
+  isBox,
+  isNew,
+  isSeveral,
+  membersOf,
+  same,
+  shapeOf,
+  unionOf,
+} from "./shapes"
 import {
   Binding,
   Maybe,
@@ -148,10 +158,11 @@ import {
   listNode,
   placeOf,
   readElement,
+  smallRange,
   writeElement,
 } from "./lists"
 import { mapField, putEntry, readEntry } from "./maps"
-import { overlap } from "./equals"
+import { Overlap, overlap } from "./equals"
 import { tested } from "./nonempty"
 import {
   findsNull,
@@ -927,10 +938,32 @@ function equal(
     node,
     op,
     // Two members that have no value in common are what the two values may be, and no fault.
-    (a, b) => if overlap(w.ts, a.ty, b.ty).how == "apart" { plain(BOOL, imm(BOOL, 0)) } else { equalAtBase(w, "==", a, b, node, n) },
+    (a, b) => {
+      const o = overlap(w.ts, a.ty, b.ty)
+      if o.how == "apart" { return plain(BOOL, imm(BOOL, 0)) }
+      const typed = a.tree == null && b.tree == null
+      return if o.how == "numbers" && typed { unlike(w, a, b, o, node) } else { equalAtBase(w, "==", a, b, node, n) }
+    },
   )
   if e == null { return equalAtBase(w, op, l, r, node, n) }
   return if op == "==" || e.ty == NEVER { e } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [e.op] })) }
+}
+
+// `a == b`, two members of unions that hold numbers of two types: lists of them are equal where both are empty.
+function unlike(w: Walk, a: Value, b: Value, o: Overlap, node: i32): Value {
+  // Small integers in a list are `i32`s.
+  const isInt = (t: i32) => shapeOf(w.ts, t) == I32 || smallRange(shapeOf(w.ts, t)) != null
+  if isInt(o.a) && isInt(o.b) {
+    return unbuilt(w, node, "an equality of these types")
+  }
+  if listNode(w, a.ty) != null {
+    const none = (v: Value) => let_(w.b, BOOL, { poOp: "eq", poArgs: [lengthOf(w, v).op, imm(I32, 0)] })
+    const x = none(a)
+    return plain(BOOL, let_(w.b, BOOL, { poOp: "and", poArgs: [x, none(b)] }))
+  }
+  const n = recordNode(w, a.ty)
+  const flat = (t: i32) => membersOf(w.ts, t).every((m) => kindOf(w.ts, m).form == "prim")
+  return if isNum(shapeOf(w.ts, a.ty)) || n != null && n.kids.every(flat) { plain(BOOL, imm(BOOL, 0)) } else { unbuilt(w, node, "an equality of these types") }
 }
 
 // `l == r` where not both are numbers, nor strings, nor booleans.
@@ -1273,7 +1306,7 @@ function choice(
   want: i32,
   outer: i32[],
 ): Value {
-  const alone = want < 0 || w.nested.includes(node)
+  let alone = want < 0 || w.nested.includes(node)
   const isNumber_ = (x: Arm) => x.live && (x.value.joint == node || isNumeric(w.ts, x.value.ty, !alone))
   if !alone && !takesNumbers(w.ts, want) || !isNumber_(a) || !isNumber_(b) {
     return chosen(w, c, a, b, node, want, outer)
@@ -1291,20 +1324,30 @@ function choice(
     }
   }
   w.i.joins[node] = others
+  if others.length > 0 {
+    // A choice inside this one is made first, and has the type it has alone.
+    for x in [a, b] { x.value = madeFirst(w, x, node) }
+  }
+  let to = want
+  if alone && nodeAt(node) is MatchExpr {
+    // The arms of a `match` all meet at once.
+    to = meetsAt(w, [a.value, b.value], node, others)
+    alone = to < 0
+  }
   if alone { return alongside(w, c, a, b, node, others, outer) }
   const constants = a.value.tree != null && b.value.tree != null
   if others.length == 0 && (!constants || a.body.length + b.body.length == 0) {
-    return chosen(w, c, a, b, node, want, outer)
+    return chosen(w, c, a, b, node, to, outer)
   }
   w.unset = a.unset.concat(b.unset.filter((u) => !a.unset.includes(u)))
-  const ty = heldAt(w.ts, want)
+  const ty = heldAt(w.ts, to)
   const out = joinVar(w.b, ty)
   for x in [a, b] {
     w.b.at = x.body
     assign(
       w.b,
       out,
-      deliverTo(w, besideNumbers(w, x.value, others, want, x.node), ty, x.node),
+      deliverTo(w, besideNumbers(w, x.value, others, to, x.node), ty, x.node),
     )
   }
   w.b.at = outer
@@ -1314,8 +1357,16 @@ function choice(
   return v
 }
 
-// `choice` between numbers whose place asks for no type, where typed ones are of the types `others`. A choice
-// that is an arm of this one hears of them too.
+// The value of arm `x` of choice `node`, where it is a choice of its own between unlike constants: a number of
+// the type it has alone.
+function madeFirst(w: Walk, x: Arm, node: i32): Value {
+  const v = x.value
+  if v.tree == null || v.joint == node || !isMixed(v.tree) { return v }
+  w.b.at = x.body
+  return plain(v.ty, numberAt(w, v, v.ty, x.node))
+}
+
+// `choice` between numbers whose place asks for no type, where typed ones are of the types `others`.
 function alongside(
   w: Walk,
   c: Opnd,
@@ -1326,16 +1377,6 @@ function alongside(
   outer: i32[],
 ): Value {
   for x in [a, b] {
-    const j = x.value.joint
-    const inner = if j < 0 || j == node { null } else { w.i.joins[j] }
-    if inner != null {
-      for t in others {
-        if !inner.includes(t) {
-          inner.push(t)
-          w.again = true
-        }
-      }
-    }
     if x.value.tree != null && others.length > 1 {
       w.b.at = x.body
       x.value = besideNumbers(w, x.value, others, unionOf(w.ts, others), x.node)

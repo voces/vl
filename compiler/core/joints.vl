@@ -1,14 +1,15 @@
 // Numbers of several types that meet at one place (T3.6): each arm of a choice and each element of a new list
 // goes there by itself, and a constant goes as what it is beside the typed ones.
 
-import { includes, some } from "std:array"
+import { concat, every, includes, some } from "std:array"
 import { BinExpr, IfStmt, MatchExpr, nodeAt } from "../ast"
 import { Tree, aloneType } from "./consts"
 import { deliver } from "./deliver"
+import { knownAs } from "./fits"
 import { join, settle } from "./joins"
 import { numeralIn } from "./made"
 import { literalBase, membersOf, same, shapeOf } from "./shapes"
-import { F32, I64, NEVER, NULL, STR, Types, VOID } from "./table"
+import { F32, I64, NEVER, NULL, STR, Types, VOID, typeAt } from "./table"
 import { literalOf } from "./unions"
 import { Value, Walk, bare, isNum, numberAt, plain } from "./values"
 
@@ -57,6 +58,47 @@ export function addWide(v: Value, all: i32[]): boolean {
   return true
 }
 
+// Whether constant `t` chooses between numbers that have unlike types alone.
+export function isMixed(t: Tree): boolean {
+  if t.op != "pick" { return false }
+  const all = waysOf(t)
+  return all.some((k) => aloneType(k) != aloneType(all[0]))
+}
+
+function waysOf(t: Tree): Tree[] {
+  return if t.op == "pick" { waysOf(t.kids[0]).concat(waysOf(t.kids[1])) } else { [t] }
+}
+
+// The type at which the arms of `match` `node` meet, where constants stand beside typed numbers of types
+// `others` and no arm is known as a literal; or -1. `vs` are two of its arms, or an arm and those after it.
+export function meetsAt(w: Walk, vs: Value[], node: i32, others: i32[]): i32 {
+  // Kept beside the number types, which are at `node`.
+  const at = -2 - node
+  const all = w.i.joins[at] ?? []
+  const put = (t: i32) => {
+    if all.includes(t) { return }
+    all.push(t)
+    w.again = true
+  }
+  for v in vs {
+    if v.tree != null {
+      for k in waysOf(v.tree) { put(numeralIn(w.ts, k)) }
+    } else if v.joint != node {
+      for m in membersOf(w.ts, v.ty) { put(shapeOf(w.ts, knownAs(w.ts, m))) }
+    }
+  }
+  w.i.joins[at] = all
+  const plain_ = all.every(
+    (t) => typeAt(w.ts, t).form == "prim" || typeAt(w.ts, t).form == "numeral",
+  )
+  if others.length == 0
+    || !plain_
+    || !all.some((t) => typeAt(w.ts, t).form == "numeral") {
+    return -1
+  }
+  return settle(w.ts, join(w.ts, all))
+}
+
 // `v`, where it is a constant that meets values of number types `others` on its way to a place of type
 // `to`: a value of the type it has beside them, unless `to` has a member for that very constant.
 export function besideNumbers(
@@ -67,7 +109,8 @@ export function besideNumbers(
   node: i32,
 ): Value {
   const t = v.tree
-  if t == null || others.length == 0 { return v }
+  // Unlike constants of one choice each go there by themselves.
+  if t == null || others.length == 0 || isMixed(t) { return v }
   const own = literalOf(w.ts, v)
   if own >= 0 && membersOf(w.ts, to).some((m) => same(w.ts, m, own)) {
     return v
