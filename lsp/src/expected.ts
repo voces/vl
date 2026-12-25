@@ -16,7 +16,7 @@ type Ask = (at: Pos, arg?: number) => Promise<WasmExpected | undefined>;
 const before = (a: Pos, b: Pos): boolean => a.line < b.line || (a.line === b.line && a.character < b.character);
 
 /** The index of the last token that starts before `pos`, or -1. */
-const lastBefore = (toks: readonly Token[], pos: Pos): number => {
+export const lastBefore = (toks: readonly Token[], pos: Pos): number => {
   let [lo, hi] = [0, toks.length];
   while (lo < hi) {
     const mid = (lo + hi) >> 1;

@@ -59,12 +59,18 @@ export const importStatements = (toks: readonly Token[]): ImportStatement[] => f
 export const reexportStatements = (toks: readonly Token[]): ImportStatement[] => fromStatements(toks, "export");
 
 const fromStatements = (toks: readonly Token[], keyword: "import" | "export"): ImportStatement[] => {
-  const code = toks.filter((t) => t.kind !== "comment");
   const out: ImportStatement[] = [];
-  for (let i = 0; i < code.length; i++) {
-    const head = code[i];
+  for (let k = 0; k < toks.length; k++) {
+    const head = toks[k];
     if (head.kind !== "keyword" || head.text !== keyword) continue;
-    let j = i + 1;
+    // Such a statement ends at its first string.
+    const code: Token[] = [];
+    let last = k + 1;
+    for (; last < toks.length; last++) {
+      if (toks[last].kind !== "comment") code.push(toks[last]);
+      if (toks[last].kind === "string") break;
+    }
+    let j = 0;
     let specs: ImportSpec[] | undefined;
     if (code[j]?.text === "{" && code[j].kind === "punct") {
       specs = [];
@@ -86,7 +92,7 @@ const fromStatements = (toks: readonly Token[], keyword: "import" | "export"): I
     const path = code[j];
     if (path?.kind !== "string" || (keyword === "export" && specs === undefined)) continue;
     out.push({ path: path.text, specs, start: head.start, end: path.end, from: head.from, to: path.to });
-    i = j;
+    k = last;
   }
   return out;
 };
