@@ -396,8 +396,12 @@ let axKid: string[] = ["", ""]
 // By name, the source declarations carrying it, built at the first `srcKey`.
 let nameDecls: Map<string, i32> = Map()
 let namesBuilt = false
-// Each read of a declaration, by that declaration: node, unit pairs (`readsIndexAll`).
-let readsByDecl: Map<i32, i32[]> = Map()
+// Each read of a declaration (`readsIndexAll`): its node, its unit and the next read of the same
+// declaration, the first after the last; and by declaration its last read.
+let readNode: i32[] = []
+let readUnit: i32[] = []
+let readNext: i32[] = []
+let readLast: Map<i32, i32> = Map()
 // Each value join's operand node (an `if` arm, a `match` body), to that join (`readsIndexAll`).
 let joinUp: Map<i32, i32> = Map()
 let readsBuilt = false
@@ -608,9 +612,7 @@ export function irFnrepReset() {
   axKid = ["", ""]
   nameDecls = Map()
   namesBuilt = false
-  readsByDecl = Map()
-  joinUp = Map()
-  readsBuilt = false
+  readsDrop()
   instOrigBuilt = false
   cloneSlots = Map()
   dcCallee = []
@@ -3588,9 +3590,7 @@ export function irFnrepRetype(): i32 {
   vcSet = Map()
   flipStarts = Map()
   flipStartsAll = false
-  readsByDecl = Map()
-  joinUp = Map()
-  readsBuilt = false
+  readsDrop()
   const argRoots: Map<i32, boolean> = Map()
   for ap in vcArgs {
     for a in ap {
@@ -4529,9 +4529,7 @@ export function irFnrepRetype(): i32 {
     gckDrop()
     readRepMemoAdvance()
   }
-  readsByDecl = Map()
-  joinUp = Map()
-  readsBuilt = false
+  readsDrop()
   // A set's storage is fixed before any rep reads it (`fnSetDecidedTag`): a later move is an ICE.
   if fnTagLateMove >= 0 {
     emitFailAt(
@@ -5908,20 +5906,30 @@ function lvValueJoin(lv: i32, mu: i32, out: i32[]) {
   return 0
 }
 
+function readsDrop() {
+  readNode = []
+  readUnit = []
+  readNext = []
+  readLast = Map()
+  joinUp = Map()
+  readsBuilt = false
+}
+
 // Pushes onto `out`, as node, unit pairs, each read of declaration `d` in unit `u0` (-1 the start
 // body) or in a unit nested in it (`fnParent`), with the unit it sits in. Every unit is
 // indexed once a re-type (`readsIndexAll`), since a class's places share their units.
 function readsOf(u0: i32, d: i32, out: i32[]) {
   if !readsBuilt { readsIndexAll() }
-  const xs = readsByDecl[d] ?? []
-  let i = 0
-  while i < xs.length {
-    const u = xs[i + 1]
+  const last = readLast[d] ?? -1
+  let i = last
+  while i >= 0 {
+    i = readNext[i]
+    const u = readUnit[i]
     if readsUnder(u, u0) {
-      out.push(xs[i])
+      out.push(readNode[i])
       out.push(u)
     }
-    i = i + 2
+    if i == last { break }
   }
   return 0
 }
@@ -5940,10 +5948,13 @@ function readsUnder(u: i32, u0: i32): boolean {
 }
 
 function readsNote(u: i32, d: i32, x: i32) {
-  const xs = readsByDecl[d] ?? []
-  xs.push(x)
-  xs.push(u)
-  readsByDecl[d] = xs
+  const i = readNode.length
+  const last = readLast[d] ?? -1
+  readNode.push(x)
+  readUnit.push(u)
+  readNext.push(if last >= 0 { readNext[last] } else { i })
+  if last >= 0 { readNext[last] = i }
+  readLast[d] = i
   return 0
 }
 
