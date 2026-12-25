@@ -55,7 +55,8 @@ the features are the same for both.
   mistakes in it. A build keeps nothing.
 - **A key costs no check.** `coreEdit` compares the staged text with the checked one. Where they differ in at most
   one statement of the top level, it reads and walks that one alone, and every line below it is counted
-  from where it stands now. Where that statement doesn't parse, the others still answer. Anything else,
+  from where it stands now. Where that statement doesn't parse, the others still answer. A use elsewhere of
+  what the statement declares shows its checked type until the next check, at the place it has now. Anything else,
   an import above all, is checked as a whole.
 - **A key hands over what was typed.** The host sends the bytes that changed (`coreSpliceBegin`,
   `coreSpliceEnd`) and scans the changed lines alone for its own tokens (`lsp/src/retokenize.ts`).
@@ -79,6 +80,6 @@ the features are the same for both.
 | a name's color by what it stands for | the same as references, for one file |
 | the line on what a function writes, reads and costs | the core's own effects, which it has for the start order alone |
 | the type of a constant of a std module that the program doesn't use | a walk of that module's top level |
-| the type that a constant takes where it is used, the number of a constant made of an expression | the walk's word on the place that asked, and the folded value |
+| the type that a constant takes where it is used | the walk's word on the place that asked |
 | a name inside `typeof`, in a function literal that stands alone, or in a function that nothing calls where its type rests on the call | a walk of those places |
 | a hover on the very statement that doesn't parse, without a check | what `mend.vl` leaves of that statement, read by `coreEdit` |
