@@ -128,7 +128,7 @@ import {
   memLimits,
 } from "../mem_layout"
 import { memGiven } from "../emit_sections"
-import { abiOf, shownOf } from "./abi"
+import { HostSide, abiOf, shownOf } from "./abi"
 import { Export } from "./exports"
 import { hostKey } from "./hosts"
 import { FACTS, WINDOW } from "./machine"
@@ -196,7 +196,12 @@ type Import = {
 const TRAP_GLOBALS = ["__vl_trap_index__", "__vl_trap_length__"]
 
 // `why` says which function the lowering could not write, or is "".
-export type Built = { why: string, bytes: u8[], entries: CodeEntry[] }
+export type Built = {
+  why: string,
+  bytes: u8[],
+  entries: CodeEntry[],
+  side: HostSide | null,
+}
 
 // One build: the rep of each core type and of each storage that `layouts` numbers, what the function
 // being written uses, and the number and the name of each function.
@@ -319,8 +324,13 @@ function importsOf(all: Instance[], hosts: Host[]): Import[] {
     }
   }
   const out: Import[] = []
+  // A file that asks std's host for nothing runs where there is none.
+  const asks = all.some(prints)
+    || used
+    .keys()
+    .some((k) => HOSTS.includes(k) || fsIntrinsicSlot(k) >= 0)
   for h, i in HOSTS {
-    if i < ALWAYS || used.has(h) {
+    if asks && i < ALWAYS || used.has(h) {
       out.push(
         {
           module: "imports",
@@ -549,11 +559,11 @@ export function buildProgram(
   }
   for key, x in parts {
     const why = add(key, null, () => partOf(p, key, x))
-    if why != "" { return { why, bytes: [], entries: [] } }
+    if why != "" { return { why, bytes: [], entries: [], side: null } }
   }
   for f in calleesFirst(run, all) {
     const why = add(f.key, f.code, () => irOf(p, f))
-    if why != "" { return { why, bytes: [], entries: [] } }
+    if why != "" { return { why, bytes: [], entries: [], side: null } }
   }
   if optimized {
     const why = unitsPlan(k.store, waiting)
@@ -605,6 +615,11 @@ function factsOf(m: MemFacts): {[string]: i64} {
   out[FACTS.window] = ioWindowAt(m) as i64
   out[FACTS.windowBytes] = IO_WINDOW_BYTES as i64
   return out
+}
+
+// Whether the code of `f` prints a text, which is no call before it is lowered.
+function prints(f: Instance): boolean {
+  return f.code.stmts.some((n) => n is SEffect && n.efRhs is RPrint)
 }
 
 // Whether `n` deletes from a map, or empties one: a walk under way has to find its place again.
@@ -1848,7 +1863,7 @@ function fileOf(
     p.missing = "an exported function named `memory` beside the program's own memory"
   }
   const why = if p.missing != "" { p.missing } else { l.ukWhy }
-  if why != "" { return { why, bytes: [], entries: [] } }
+  if why != "" { return { why, bytes: [], entries: [], side: null } }
   const heap = rest.urTypes.length
   const sigs: Sigs = { first: heap, entries: [], byText: Map() }
   const memory = x.memory
@@ -1956,5 +1971,17 @@ function fileOf(
   }
   const abi = abiOf(p.ts, w, memory != null && !given)
   if abi.length > 0 { section(out, 0, abi) }
-  return { why: "", bytes: out, entries }
+  const side: HostSide = {
+    floor: x.imports
+      .filter((f) => f.module == "imports")
+      .map((f) => f.name),
+    shown: shownOf(w, memory != null && !given),
+    helpers: x.helpers,
+    ownMemory: memory != null && !given,
+    givenMemory: given,
+    traps: rest.urGlobals.some(
+      (g) => TRAP_GLOBALS.includes(g.lgName),
+    ),
+  }
+  return { why: "", bytes: out, entries, side }
 }
