@@ -20,7 +20,9 @@ A test against `null` shows what a variable is (`shownBy`), through `!`, `&&` an
 in the arm that the test guards. After an `if`, a variable is known as what both arms know of it
 (`knowBoth`), or as what the one arm that comes out knows. It names the variable
 and how often it had been written, so the next write ends it, and the write starts another: the
-variable holds what was written. A loop that writes the variable ends the fact before its first turn,
+variable holds what was written. A test counts when it reads the variable (`sawTest`), so a write
+later in the same condition leaves nothing shown. Each arm of an `if` starts from what held before
+it, since the other arm's writes are not on its path. A loop that writes the variable ends the fact before its first turn,
 since a later turn comes after the write (`forgetWritten`), and nothing that a turn shows holds after
 the loop. Where a fact leaves no type at all, the arm it guards is not walked (`rulesOut`): an
 instance is walked at the types of its call, and `if r != null` has no arm for a call that hands
