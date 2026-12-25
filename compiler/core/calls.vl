@@ -60,7 +60,14 @@ import {
 import { settle } from "./solve"
 import { floorCall } from "./floor"
 import { hole } from "./std_calls"
-import { admits, byTypeName, homeOf, meaningsOf, publicsOf } from "./overloads"
+import {
+  admits,
+  byTypeName,
+  homeOf,
+  meaningsOf,
+  publicsOf,
+  rendererOf,
+} from "./overloads"
 import {
   asksFor,
   boundBy,
@@ -102,6 +109,7 @@ import {
   argumentsAt,
   bindingOf,
   event,
+  factAt,
   fault,
   goneBy,
   handed,
@@ -144,7 +152,9 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
   const name = f.identName
   hearNear(w, n.callFn)
   if name == TPL_RENDER_LOCAL {
-    return hole(w, w.run.expr(w, n.callArgs[0], -1), n.callArgs[0])
+    const arg = n.callArgs[0]
+    const v = w.run.expr(w, arg, -1)
+    return hole(w, v, arg, (x) => texted(w, x, arg, node, n.callFn))
   }
   const own = bindingOf(w, name)
   if own != null {
@@ -179,6 +189,35 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
     return ofValue(w, n, node, want)
   }
   return callTo(w, a, n, null, -1, node, null, want)
+}
+
+// What the `toString` of the type of `v`, the value of `arg`, makes of it, or null where it has none.
+function texted(
+  w: Walk,
+  v: Value,
+  arg: i32,
+  node: i32,
+  callee: i32,
+): Value | null {
+  const a = if isGone(v.ty) { null } else { rendererOf(w, v.ty) }
+  const s = a?.sig ?? null
+  if a == null || s == null { return null }
+  const ended: Ended = { names: null, unread: false, handed: [] }
+  const got = run(
+    w,
+    a,
+    s,
+    [],
+    { nodes: [arg], vs: [v], marks: [w.b.at.length] },
+    node,
+    callee,
+    null,
+    -1,
+    ended,
+  )
+  callEnded(w, ended)
+  if isGone(got.ty) || shapeOf(w.ts, got.ty) == STR { return got }
+  return unbuilt(w, arg, "a `toString` that gives no string")
 }
 
 // The call of the value that `n` writes as its callee.
@@ -408,18 +447,8 @@ export function callTo(
 ): Value {
   const ended: Ended = { names: null, unread: false, handed: [] }
   const v = ran(w, a, n, first, firstAt, node, from, want, ended)
-  counted(w, ended)
+  callEnded(w, ended)
   return v
-}
-
-// Counts what a call that ran wrote.
-function counted(w: Walk, ended: Ended) {
-  bumpCall(w, ended.names, ended.unread)
-  // A function that is read later may write the parts of whatever it is handed.
-  for t in ended.handed {
-    if listNode(w, t) != null { mayWrite(w, elementOf(w.ts, t)) }
-    else if hasParts(w, t) { mayWrite(w, -1) }
-  }
 }
 
 function ran(
@@ -581,7 +610,7 @@ export function callValue(
   const marks = vs.map((_v) => w.b.at.length)
   const ended: Ended = { names: null, unread: false, handed: [] }
   const v = run(w, a, s, [], { nodes, vs, marks }, node, -1, f, -1, ended)
-  counted(w, ended)
+  callEnded(w, ended)
   return v
 }
 
@@ -590,6 +619,16 @@ type Given = { nodes: i32[], vs: Value[], marks: i32[] }
 
 // What a call writes: the names of its function (`Instance.ends`), or null where nothing says.
 type Ended = { names: string[] | null, unread: boolean, handed: i32[] }
+
+// Ends the facts that a call may have made untrue, once it has run.
+function callEnded(w: Walk, ended: Ended) {
+  bumpCall(w, ended.names, ended.unread)
+  // A function that is read later may write the parts of whatever it is handed.
+  for t in ended.handed {
+    if listNode(w, t) != null { mayWrite(w, elementOf(w.ts, t)) }
+    else if hasParts(w, t) { mayWrite(w, -1) }
+  }
+}
 
 // Whether a call of `i` reads what its walk finds.
 export function isRead(opens: Opens, i: Instance): boolean {
@@ -679,7 +718,7 @@ function run(
       types_ = within.args.concat(bound)
     }
   }
-  const small = s.result < 0 && w.i.narrow.has(node)
+  const small = s.result < 0 && w.i.narrow.has(factAt(w, node))
   const result = s.result
   const written = s.params
   const args_ = types_.map((t) => anyOpen(w.opens, t))
@@ -754,7 +793,7 @@ function run(
   )
   // The callee's names for what is still open mean nothing here.
   const gives = if isOpen(w.opens, i.gives) { ty } else { i.gives }
-  const made: Made | null = if gives >= 0 { { at: [node], ty: gives, list: null, held: [], parts: null } } else if i.hands >= 0 && vs[i.hands].read == null { vs[i.hands].made } else { null }
+  const made: Made | null = if gives >= 0 { { at: [factAt(w, node)], ty: gives, list: null, held: [], parts: null } } else if i.hands >= 0 && vs[i.hands].read == null { vs[i.hands].made } else { null }
   if i.gives >= 0 { ty = raisedTo(w, node) ?? ty }
   // What the uses of a new list or record out of the call made of it, the callee is told: another
   // instance makes it at that type.
@@ -801,9 +840,11 @@ function run(
     return plain(i.result, ovOf(-1))
   }
   const v = plain(ty, let_(w.b, ty, r))
-  if i.open && i.wide { v.wide = node }
+  if i.open && i.wide { v.wide = factAt(w, node) }
   for p, k in i.params {
-    if p == I64 && s.params[k] < 0 && vs[k].ty == I32 { v.wide = node }
+    if p == I64 && s.params[k] < 0 && vs[k].ty == I32 {
+      v.wide = factAt(w, node)
+    }
   }
   v.made = made
   return v
@@ -869,11 +910,13 @@ function chosen(
       && deliver(w.ts, types[k], u.first, false).how == "refused"
       && constAt(tree, u.first).amiss == "none" {
       types[k] = u.first
-    } else if u.wide && types[k] == I32 && !w.i.narrow.has(nodes[k]) {
+    } else if u.wide
+      && types[k] == I32
+      && !w.i.narrow.has(factAt(w, nodes[k])) {
       wide.push(k)
     }
   }
-  if wide.length == 0 || w.i.narrow.has(node) { return ask(types) }
+  if wide.length == 0 || w.i.narrow.has(factAt(w, node)) { return ask(types) }
   // As many of them as the body takes at an `i64`. One that it does not take stays an `i32`.
   const all = types.slice(0, types.length)
   for k in wide { all[k] = I64 }
@@ -884,7 +927,7 @@ function chosen(
     const one = if wide.length == 1 { null } else { ask(types) }
     if one == null || !isRight(w, one) {
       types[k] = I32
-      w.i.narrow[nodes[k]] = true
+      w.i.narrow[factAt(w, nodes[k])] = true
     }
   }
   return ask(types)

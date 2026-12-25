@@ -6,6 +6,7 @@ import {
   FuncDecl,
   Ident,
   Member,
+  SHAPE_FIELD,
   SHAPE_FINISH,
   ShapeForm,
   nodeAt,
@@ -13,7 +14,7 @@ import {
 } from "../ast"
 import { findIndex, includes, mapIndexed, some } from "std:array"
 import { Opnd, ovOf, sIf } from "../ir"
-import { BOOL, NULL } from "./table"
+import { BOOL, NULL, UNKNOWN } from "./table"
 import { Binding, Building } from "./record"
 import {
   Value,
@@ -22,6 +23,7 @@ import {
   bindingOf,
   choice,
   fault,
+  goneBy,
   heldAs,
   noValue,
   plain,
@@ -110,12 +112,23 @@ function storesOf(
   const n = nodeAt(node)
   if n is FuncDecl && !freeNames(node).includes(name) { return }
   if inside && n is BinExpr && n.binOp == "=" {
-    const to = nodeAt(n.binLeft)
-    const of = if to is Member { nodeAt(to.memObj) } else { null }
-    if of is Ident && of.identName == name { found(node) }
+    const to = partOf(n.binLeft)
+    if to != null && to.of == name { found(node) }
   }
   for k in nodeChildren(node) {
     storesOf(k, name, inside || n is FuncDecl, found)
+  }
+}
+
+// The variable `of` whose field `node` names, or null. A walk over fields names it by its own variable.
+function partOf(node: i32): { of: string, field: string } | null {
+  const n = nodeAt(node)
+  const at = if n is Member { n.memObj } else if n is ShapeForm && n.shKind == SHAPE_FIELD { n.shA } else { -1 }
+  const v = if at < 0 { null } else { nodeAt(at) }
+  if !(v is Ident) { return null }
+  return {
+    of: v.identName,
+    field: if n is Member { n.memProp } else if n is ShapeForm { n.shName } else { "" },
   }
 }
 
@@ -127,11 +140,8 @@ function givenIn(node: i32, name: string, out: string[]) {
     out.push("")
   }
   if n is BinExpr && n.binOp == "=" {
-    const to = nodeAt(n.binLeft)
-    const of = if to is Member { nodeAt(to.memObj) } else { null }
-    if to is Member && of is Ident && of.identName == name {
-      out.push(to.memProp)
-    }
+    const to = partOf(n.binLeft)
+    if to != null && to.of == name { out.push(to.field) }
   }
   for k in nodeChildren(node) { givenIn(k, name, out) }
 }
@@ -242,7 +252,10 @@ export function partHasValue(
     }
     whereMade(w, p, closeBody(w.b, outer), [])
   }
-  if p.fields.some((x) => w.unset.includes(x.slot)) { return }
+  // What a walk over fields writes is a value only once it is finished: nothing in its text says that it has all.
+  if w.copies.length > 0 || p.fields.some((x) => w.unset.includes(x.slot)) {
+    return
+  }
   const outer = openBody(w.b)
   store(b, plain(knownAs(w.ts, b.ty), newOf(w, b, p, node)), node)
   const body = closeBody(w.b, outer)
@@ -281,6 +294,8 @@ export function finished(w: Walk, n: ShapeForm, node: i32): Value {
   const at = nodeAt(n.shA)
   const b = if at is Ident { bindingOf(w, at.identName) } else { null }
   const p = if b == null { null } else { b.parts }
+  // A type parameter in a function that nothing calls may be a record.
+  if b != null && b.ty == UNKNOWN { return goneBy([UNKNOWN]) }
   if b == null || p == null || b.ahead {
     fault(w, node, { q: "not building", name: n.shName })
     return noValue()

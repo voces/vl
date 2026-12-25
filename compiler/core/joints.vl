@@ -2,8 +2,16 @@
 // goes there by itself, and a constant goes as what it is beside the typed ones.
 
 import { concat, every, includes, some } from "std:array"
+import { max, min } from "std:math"
 import { BinExpr, IfStmt, MatchExpr, nodeAt } from "../ast"
-import { Tree, aloneType, constAt, narrowTree } from "./consts"
+import {
+  Tree,
+  aloneType,
+  constAt,
+  isRun,
+  narrowTree,
+  valueTree,
+} from "./consts"
 import { deliver } from "./deliver"
 import { knownAs } from "./fits"
 import { join, settle } from "./joins"
@@ -22,7 +30,16 @@ import {
   typeAt,
 } from "./table"
 import { literalOf } from "./unions"
-import { Value, Walk, bare, constant, isNum, numberAt, plain } from "./values"
+import {
+  Value,
+  Walk,
+  bare,
+  constant,
+  factAt,
+  isNum,
+  numberAt,
+  plain,
+} from "./values"
 
 // The number types that the numbers of type `t` have.
 function numbersOf(ts: Types, t: i32): i32[] {
@@ -106,7 +123,7 @@ function waysOf(t: Tree): Tree[] {
 // `others` and no arm is known as a literal; or -1. `vs` are two of its arms, or an arm and those after it.
 export function meetsAt(w: Walk, vs: Value[], node: i32, others: i32[]): i32 {
   // Kept beside the number types, which are at `node`.
-  const at = -2 - node
+  const at = -2 - factAt(w, node)
   const all = w.i.joins[at] ?? []
   const put = (t: i32) => {
     if all.includes(t) { return }
@@ -148,8 +165,11 @@ export function besideNumbers(
     && !written.float
     && others.includes(I32)
     && !others.includes(I64)
+    && !(others.includes(F64) && written.kids.length == 0)
     && constAt(written, I32).amiss != "none"
-  const t = if reads { narrowTree(written) } else { written }
+  // Beside both whole types, the result of an operation is the number that its digits work out (T2.3).
+  const both = others.includes(I32) && others.includes(I64)
+  const t = if reads { narrowTree(written) } else if both && written.bits && written.kids.length > 0 { valueTree(written) } else { written }
   const own = literalOf(w.ts, v)
   if own >= 0 && membersOf(w.ts, to).some((m) => same(w.ts, m, own)) {
     return v
@@ -178,6 +198,14 @@ export function asDecimal(w: Walk, v: Value, others: i32[], node: i32): Value {
 function typeBeside(ts: Types, t: Tree, others: i32[]): i32 {
   // A radix constant is the number that it spells where an `i64` is (T2.3).
   if t.bits && !t.float && others.includes(I64) { return I64 }
+  // Written alone beside an `i32` that can't hold that number, it is a decimal one (T3.6).
+  if t.bits
+    && t.kids.length == 0
+    && !t.float
+    && others.includes(F64)
+    && constAt(t, I32).bits != constAt(t, I64).bits {
+    return F64
+  }
   const own = numeralIn(ts, t)
   const d = deliver(ts, own, settle(ts, join(ts, others.concat([own]))), true)
   return if d.how == "refused" { -1 } else { literalBase(ts, shapeOf(ts, d.at)) }
@@ -201,4 +229,54 @@ export function armValue(w: Walk, node: i32, want: i32): Value {
 function isChoice(node: i32): boolean {
   const n = nodeAt(node)
   return n is IfStmt || n is MatchExpr || n is BinExpr && n.binOp == "??"
+}
+
+// ── what a whole number is below ────────────────────────────────────────────
+
+// How many bits hold `v`, a whole number that is not negative, by what wrote it and at either width (E8.2); or
+// -1 where that doesn't say.
+export function roomOf(v: Value): i32 {
+  if v.tree == null { return v.room }
+  let most = 0
+  for k in waysOf(v.tree) {
+    const c = constAt(k, I64)
+    if isRun(k)
+      || k.float
+      || c.amiss != "none"
+      || c.bits < 0
+      || c.bits > 0x7FFFFFFF {
+      return -1
+    }
+    most = max(most, roomFor(c.bits))
+  }
+  return most
+}
+
+function roomFor(n: i64): i32 {
+  let r = 0
+  while (1 as i64) << r <= n { r += 1 }
+  return r
+}
+
+// `roomOf` for what operator `op` makes of whole numbers `l` and `r`.
+export function roomAfter(op: string, l: Value, r: Value): i32 {
+  const a = roomOf(l)
+  const b = roomOf(r)
+  if op == "&" { return if a < 0 || b >= 0 && b < a { b } else { a } }
+  if op != "%" || a < 0 { return -1 }
+  const c = if r.tree == null || r.tree.op == "pick" || b < 0 { null } else { constAt(r.tree, I64) }
+  return if c == null || c.bits < 1 { a } else { min(a, roomFor(c.bits - 1)) }
+}
+
+// `roomOf` for `l >>> by`. An `i32` shifts by no more than 31, which `by` then is.
+export function roomShifted(l: Value, by: i32): i32 {
+  if by < 1 { return roomOf(l) }
+  const had = roomOf(l)
+  return if had < 0 { 64 - by } else { max(0, min(had - by, 64 - by)) }
+}
+
+export function roomOfBoth(a: Value, b: Value): i32 {
+  const l = roomOf(a)
+  const r = roomOf(b)
+  return if l < 0 || r < 0 { -1 } else { max(l, r) }
 }

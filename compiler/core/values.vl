@@ -4,6 +4,7 @@ import { startsWith } from "std:str"
 import { Asked, Fault, Finding, Said, faultAt } from "./asked"
 import { KeptCode } from "./kept"
 import {
+  AsExpr,
   BoolLit,
   FuncDecl,
   Ident,
@@ -169,6 +170,8 @@ export type Value = {
   joint: i32,
   // Whether it is chosen from constants, and holds the bits of a radix one that spells another number.
   bits: boolean,
+  // The least `n` for which what wrote it says that it is a whole number from 0 to below 2^n, or -1.
+  room: i32,
 }
 
 // Whether a read found something, what writes the code that gives it where it did, and its type there.
@@ -205,6 +208,16 @@ export type Loop = {
   nexts: i32,
   // The number of statements before it.
   began: i32,
+  // Where its value is asked for.
+  gives: Leaving | null,
+}
+
+// How a loop or labelled block whose value goes to a place of type `want` is left: the values, each with the
+// body that is to write it. `tail` is a block's last expression, or -1.
+export type Leaving = {
+  want: i32,
+  ways: { value: Value, body: i32[], node: i32 }[],
+  tail: i32,
 }
 
 // The elements that the loop after an empty list pushes on it: at most `most`, or all of those, with
@@ -231,6 +244,8 @@ export type Walk = {
   latest: Map<string, i32>,
   // By its node, the answer of each test that the types give, what it tests, and the type that has.
   answered: Map<i32, { holds: boolean, of: i32, ty: i32 }>,
+  // Each `else if`, whose chain is judged at its head.
+  links: Map<i32, boolean>,
   // Where the innermost block's names begin.
   block: i32,
   // How many blocks are open.
@@ -238,6 +253,8 @@ export type Walk = {
   result: i32,
   top: boolean,
   loops: Loop[],
+  // By the node of a loop whose value is asked for, until it is walked.
+  leaving: Map<i32, Leaving>,
   // Whether control reaches the next statement.
   live: boolean,
   // Whether it may not after all: a call before it gives nothing because something is wrong in it.
@@ -299,8 +316,32 @@ export type Walk = {
   matched: { node: i32, b: Binding }[],
   // The choices being walked that are made before the place of the value has a say, as nodes.
   nested: i32[],
+  // The copies of field walks that the walk is in, the innermost last.
+  copies: Copy[],
   // The value of each expression that is evaluated already, for a call that takes its node.
   ready: Map<i32, Value>,
+}
+
+// The copy of a field walk's body that is walked for field `name`, at place `index`, of type `ty`, of record
+// type `of`. Its nodes are those between `first` and `walk`.
+export type Copy = {
+  walk: i32,
+  first: i32,
+  // What is added to a node of it, for what one copy alone says of it.
+  add: i32,
+  name: string,
+  index: i32,
+  ty: i32,
+  of: i32,
+}
+
+// Where the instance keeps what uses say of `node`: each copy of a field walk has a place of its own (T9.12).
+export function factAt(w: Walk, node: i32): i32 {
+  for k in w.copies.length - 1 to 0 step -1 {
+    const c = w.copies[k]
+    if node > c.first && node < c.walk { return node + c.add }
+  }
+  return node
 }
 
 // What every walk of a program shares: its types, its instances, and the walks of a statement, an
@@ -329,6 +370,8 @@ export type Run = {
   opens: Map<i32, OpenType>,
   statement: (w: Walk, node: i32) => void,
   expr: (w: Walk, node: i32, want: i32) => Value,
+  loopValue: (w: Walk, node: i32, want: i32) => Value,
+  left: (w: Walk, s: i32, i: i32, nodes: i32[]) => boolean,
   walk: (i: Instance) => void,
   // The walk that is going on, or null.
   now: Walk | null,
@@ -349,6 +392,8 @@ export type Run = {
   // An operand of one type as a place of another holds it, and a literal in a place of a type, or null.
   restored: (w: Walk, o: Opnd, from: i32, to: i32) => Opnd,
   literalInto: (w: Walk, v: Value, to: i32, node: i32) => Opnd | null,
+  // Returns `v`, what the cast at `node` did not take, from the function around it (stmts.vl).
+  giveBack: (w: Walk, v: Value, n: AsExpr, node: i32, whole: boolean) => void,
   // The build whose walks this one may take, and the modules that have a walked instance.
   before: Before | null,
   // Whether a function comes to itself at types that hold its own.
@@ -365,7 +410,7 @@ export type Run = {
 // Node `node` of the module being walked, by where it stands there: the same text says the same in any
 // build.
 export function placeName(w: Walk, node: i32): string {
-  const own = intText(node - w.m.span.node)
+  const own = intText(factAt(w, node) - w.m.span.node)
   return if w.m === w.i.home { own } else { own + "@" + w.m.key }
 }
 
@@ -378,11 +423,13 @@ export function newWalk(run: Run, i: Instance): Walk {
     names: [],
     latest: Map(),
     answered: Map(),
+    links: Map(),
     block: 0,
     depth: 0,
     result: i.result,
     top: i.decl == -1,
     loops: [],
+    leaving: Map(),
     live: true,
     doubt: false,
     unset: [],
@@ -399,6 +446,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     asks: -1,
     full: [],
     known: [],
+    copies: [],
     matched: [],
     tested: Map(),
     tick: 0,
@@ -472,6 +520,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    room: -1,
   }
 }
 
@@ -611,6 +660,7 @@ export function plain(ty: i32, op: Opnd): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    room: -1,
   }
 }
 
@@ -630,6 +680,7 @@ export function constant(t: Tree): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    room: -1,
   }
 }
 
@@ -789,6 +840,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     maybe: v.maybe,
     joint: v.joint,
     bits: v.bits,
+    room: v.room,
   }
 }
 
@@ -938,17 +990,23 @@ function changed(w: Walk, h: Instance) {
   if h === w.i { w.again = true } else { w.run.stale = true }
 }
 
+// Where `h` keeps what uses say of `node`. A shared variable has an instance for each copy of a field walk.
+export function factIn(w: Walk, h: Instance, node: i32): i32 {
+  return if startsWith(h.key, COMMON) { node } else { factAt(w, node) }
+}
+
 // Gives the variable at `node`, which `h` keeps, type `to` from the next round on.
 export function raise(w: Walk, h: Instance, node: i32, to: i32) {
-  if h.raised[node] == to { return }
-  h.raised[node] = to
+  const at = factIn(w, h, node)
+  if h.raised[at] == to { return }
+  h.raised[at] = to
   changed(w, h)
 }
 
 // The type that uses gave what `node` makes or declares, or null. A shared list in it may have taken its
 // own since.
 export function raisedTo(w: Walk, node: i32): i32 | null {
-  const t = w.i.raised[node]
+  const t = w.i.raised[factAt(w, node)]
   return if t == null { null } else { given(w.opens, t) }
 }
 
@@ -1090,6 +1148,14 @@ function deliveredNow(
       unbuilt(w, node, lacks)
       return v.op
     }
+    if d.why == "proved" {
+      unbuilt(
+        w,
+        node,
+        "a value that only a test shows to be of the type its place asks for",
+      )
+      return v.op
+    }
     fault(w, node, { q: "expected", to: to, from: from, name: "" })
     return v.op
   }
@@ -1178,7 +1244,7 @@ function deliveredNow(
     return heldAs(w, ovOf(x), some_, if slot { heldAt(w.ts, to) } else { to })
   }
   const as_ = if slot && nullable && !same(w.ts, v.ty, to) { heldAt(w.ts, to) } else { to }
-  return heldAs(w, o, v.ty, as_)
+  return atEnd(w, v, () => heldAs(w, o, v.ty, as_))
 }
 
 // The member of `to` that a value of type `m` goes to: for a function, a function type that it stands at.

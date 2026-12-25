@@ -1,0 +1,178 @@
+// A walk over the fields of a record type, `for field f: F in T { … }`, and the record that one builds,
+// `{ for field f: F in T: e }` (T9.12). An instance has one type for `T`, so its body is walked once for each
+// field, one copy after another, with the field's own type for `F`.
+
+import { Ident, Member, ShapeForm, nodeAt } from "../ast"
+import { indexOf } from "std:array"
+import { literalTree } from "./consts"
+import { ovOf } from "../ir"
+import { fieldOf } from "./joins"
+import { holdsFunc, kindOf, knownAs } from "./fits"
+import { lookedAt, within } from "./kinds"
+import { newRecord, readField } from "./records"
+import { inOrder, intoSlot } from "./lists"
+import { isNew, membersOf, same } from "./shapes"
+import { let_ } from "./code"
+import { COPY } from "./record"
+import { NEVER, STR, VOID, intText } from "./table"
+import {
+  Copy,
+  Value,
+  Walk,
+  binding,
+  bindingOf,
+  bringIn,
+  constant,
+  fault,
+  isGone,
+  noValue,
+  placeName,
+  plain,
+  scoped,
+  unbuilt,
+} from "./values"
+
+// Runs `body` for each field of the type that `n`, at `node`, walks. Whether it is one that a walk takes.
+function eachField(
+  w: Walk,
+  n: ShapeForm,
+  node: i32,
+  body: (c: Copy) => void,
+): boolean {
+  const s = nodeAt(n.shA)
+  const t = lookedAt(w, if s is Ident { s.identName } else { "" }, node)
+  if t == null { return false }
+  const k = kindOf(w.ts, t)
+  if isNew(w.ts, t) || membersOf(w.ts, t).length != 1 || k.form != "record" {
+    fault(w, node, { q: "walked", on: t })
+    return false
+  }
+  for name, index in k.names {
+    const ty = fieldOf(w.ts, t, name)
+    const c: Copy = {
+      walk: node,
+      first: n.shA,
+      add: COPY * (1 + placeOf(w, placeName(w, node) + "." + name)),
+      name,
+      index,
+      ty,
+      of: t,
+    }
+    if c.add < 0 {
+      unbuilt(w, node, "a function whose walks have so many fields")
+      return false
+    }
+    const names: Map<string, i32> = Map()
+    names[n.shTy] = ty
+    w.copies.push(c)
+    within(w, { body: n.shB, names }, () => {
+      scoped(w, () => {
+        bringIn(w, binding(n.shName, node, NEVER, -1, true, -1))
+        body(c)
+      })
+    })
+    w.copies.pop()
+    // What the types of this field say of a test, those of the next may not.
+    w.answered = Map()
+  }
+  return true
+}
+
+// The place of copy `name` among those of the instance, which it keeps from round to round; -2 for one too many.
+function placeOf(w: Walk, name: string): i32 {
+  const all = w.i.copies
+  const had = all.indexOf(name)
+  if had >= 0 { return had }
+  if all.length >= 500 { return -2 }
+  all.push(name)
+  return all.length - 1
+}
+
+// `for field f: F in T { … }`, at `node`.
+export function fieldWalk(w: Walk, n: ShapeForm, node: i32): Value {
+  eachField(w, n, node, (_c) => { w.run.statement(w, n.shB) })
+  return plain(VOID, ovOf(-1))
+}
+
+// `{ for field f: F in T: e }`, at `node`: each `e` goes to its own field.
+export function walkedRecord(w: Walk, n: ShapeForm, node: i32): Value {
+  const vs: Value[] = []
+  const marks: i32[] = []
+  const types: i32[] = []
+  let of = NEVER
+  let gone = false
+  const whole = eachField(w, n, node, (c) => {
+    of = c.of
+    if holdsFunc(w.ts, c.ty) {
+      fault(w, node, { q: "walked function", on: c.ty, name: c.name })
+      gone = true
+      return
+    }
+    const v = w.run.expr(w, n.shB, c.ty)
+    if v.ty == VOID { fault(w, n.shB, { q: "novalue" }) }
+    if v.ty == VOID || isGone(v.ty) { gone = true }
+    vs.push(v)
+    marks.push(w.b.at.length)
+    types.push(c.ty)
+  })
+  if !whole || gone { return noValue() }
+  if of == NEVER {
+    return unbuilt(w, node, "a record of a type without fields")
+  }
+  const fields = inOrder(
+    w,
+    vs,
+    marks,
+    (v, k) => intoSlot(w, v, types[k], n.shB),
+  )
+  w.b.node = node
+  return plain(of, let_(w.b, of, newRecord(fields)))
+}
+
+// `x.[f]`, at `node`: the field of `x` that the copy is for.
+export function walkedField(w: Walk, n: ShapeForm, node: i32): Value {
+  const v = w.run.expr(w, n.shA, -1)
+  const c = copyFor(w, n.shName)
+  if isGone(v.ty) || c == null { return noValue() }
+  if !same(w.ts, knownAs(w.ts, v.ty), knownAs(w.ts, c.of)) {
+    fault(w, n.shA, { q: "expected", to: c.of, from: v.ty, name: "" })
+    return noValue()
+  }
+  if holdsFunc(w.ts, c.ty) {
+    fault(w, node, { q: "walked function", on: c.ty, name: c.name })
+    return noValue()
+  }
+  return readField(w, v, c.name, node)
+}
+
+// The field of `x` that `x.[f]` writes, where `x` is a variable, or null after a fault.
+export function walkedPlace(w: Walk, n: ShapeForm): Member | null {
+  const x = nodeAt(n.shA)
+  const b = if x is Ident { bindingOf(w, x.identName) } else { null }
+  const c = copyFor(w, n.shName)
+  if b == null || c == null || isGone(b.ty) { return null }
+  if !same(w.ts, knownAs(w.ts, b.ty), knownAs(w.ts, c.of)) {
+    fault(w, n.shA, { q: "expected", to: c.of, from: b.ty, name: "" })
+    return null
+  }
+  return { memObj: n.shA, memProp: c.name, pos: n.pos }
+}
+
+// `f.name` or `f.index`, where `of` names the field of a walk, or null.
+export function ofField(w: Walk, of: i32, part: string): Value | null {
+  if w.copies.length == 0 { return null }
+  const n = nodeAt(of)
+  const c = if n is Ident { copyFor(w, n.identName) } else { null }
+  if c == null { return null }
+  return if part == "name" { plain(STR, { osAt: -1, osRep: STR, osText: c.name }) } else { constant(literalTree(intText(c.index))) }
+}
+
+// The copy that is walked for field variable `name`, or null where that names something else.
+function copyFor(w: Walk, name: string): Copy | null {
+  const b = bindingOf(w, name)
+  if b == null { return null }
+  for c in w.copies {
+    if c.walk == b.node { return c }
+  }
+  return null
+}
