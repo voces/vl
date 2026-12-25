@@ -129,7 +129,9 @@ import {
 } from "./values"
 import { answerOf, cellBinding, isAbove, topConst } from "./tops"
 import {
+  givenBy,
   isKeyed,
+  kept,
   listField,
   listNode,
   placeOf,
@@ -328,19 +330,19 @@ function put(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
   const b = bindingOf(w, t.identName) ?? topBinding(w, t.identName, node)
   if b == null { return noValue() }
   if b.ahead {
-    fault(w, at, { q: "unassigned", name: t.identName })
+    fault(w, at, { q: "early write", name: t.identName })
     return noValue()
   }
   names(w, at, b)
-  const v = expr(w, n.binRight, b.ty)
+  const own = expr(w, n.binRight, b.ty)
   if b.fixed {
     fault(w, node, { q: "const", name: t.identName })
     return noValue()
   }
-  if b.ty == NEVER || v.ty == NEVER { return noValue() }
+  if b.ty == NEVER || own.ty == NEVER { return noValue() }
+  const v = kept(w, own, b.ty, used)
   const stored = store(w, b, v, n.binRight, used)
-  // A constant stays one, for the place that takes the assignment's value.
-  return if v.tree != null && !isRun(v.tree) { constant(v.tree) } else { stored }
+  return givenBy(v, stored)
 }
 
 // The top-level variable `name` that assignment `node` stores in, or null after a fault.
@@ -356,7 +358,7 @@ function topBinding(w: Walk, name: string, node: i32): Binding | null {
       fault(w, node, { q: "const", name })
     }
     "variable" => {
-      fault(w, at, { q: "unassigned", name })
+      fault(w, at, { q: "early write", name })
     }
     _ => {
       unbuilt(w, at, "a write to a function")
@@ -783,7 +785,15 @@ function shift(
     const c = constAt(r.tree, from)
     if badConstant(w, c.amiss, rAt, from, c.text) { return noValue() }
     if c.bits < 0 || c.bits >= (if t == I32 { 32 } else { 64 }) {
-      fault(w, rAt, { q: "count", on: t, name: intText(c.bits) })
+      fault(
+        w,
+        rAt,
+        {
+          q: if c.bits < 0 { "narrow count" } else { "count" },
+          on: t,
+          name: intText(c.bits),
+        },
+      )
       return noValue()
     }
     const a = numberAt(w, l, t, lAt)
@@ -877,7 +887,7 @@ function partsEqual(
     return noValue()
   }
   if o.how == "numbers" {
-    fault(w, node, { q: "equality", left: o.a, right: o.b, op })
+    fault(w, node, { q: "part equality", left: o.a, right: o.b, op })
     return noValue()
   }
   findsDeep(w, l.ty, r.ty, node)

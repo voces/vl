@@ -1,17 +1,20 @@
 // Records: literals, field reads and field writes. A value's type says which record it is and at which
 // type its place knows it; only the second decides which fields the text may name.
 
-import { BinExpr, FieldInit, Member, ObjLit, nodeAt } from "../ast"
+import { BinExpr, FieldInit, Ident, Member, ObjLit, nodeAt } from "../ast"
 import { Opnd } from "../ir"
+import { mapIndexed } from "std:array"
 import { let_, mayResize, stmt } from "./code"
 import { fieldOf } from "./joins"
 import {
   builtAt,
+  givenBy,
   heldIn,
   inOrder,
   intoPart,
   intoSlot,
   isNamed,
+  kept,
   madeAs,
   named,
   partMade,
@@ -23,6 +26,7 @@ import { recordOf } from "./types"
 import {
   Value,
   Walk,
+  bindingOf,
   fault,
   goneBy,
   heard,
@@ -238,6 +242,11 @@ export function writeField(
 ): Value {
   const inner = nodeAt(n.binRight)
   const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
+  const at = nodeAt(to.memObj)
+  const b = if at is Ident { bindingOf(w, at.identName) } else { null }
+  if b != null && !b.ahead && w.unset.includes(b.slot) {
+    return unbuilt(w, node, "a record that gets its fields one by one")
+  }
   const o = w.run.expr(w, to.memObj, -1)
   if o.ty == VOID { fault(w, to.memObj, { q: "novalue" }) }
   const p = if o.ty == VOID || isGone(o.ty) { null } else { partOf(w, o.ty, to.memProp, n.binLeft) }
@@ -269,6 +278,7 @@ export function writeField(
   const own = recordNode(w, ownOf(w.ts, o.ty))
   if own == null || known == null { return noValue() }
   const slot = known.kids[known.names.indexOf(to.memProp)]
+  v = kept(w, v, p.seen, used)
   const s = intoPart(w, v, o.ty, slot, own.kids[p.at], to.memProp, n.binRight)
   if s == null { return noValue() }
   const y = if used || mayResize(w.b, from) { named(w, plain(p.seen, s)).op } else { s }
@@ -276,5 +286,5 @@ export function writeField(
   w.b.node = node
   replaced(w, v)
   stmt(w.b, { sfV: rec, sfIx: p.at, sfSrc: y, sfPark: false })
-  return plain(p.seen, y)
+  return givenBy(v, plain(p.seen, y))
 }
