@@ -269,8 +269,14 @@ type Build = {
 type MapLists = { own: i32, keys: i32, vals: i32 }
 
 // Heap type `heap`, still without its entry: a record of `parts`, or a list's array of the one part. `over` is the
-// one that it is a kind of, or -1.
-type Entry = { heap: i32, parts: i32[], isArray: boolean, over: i32 }
+// one that it is a kind of, or -1. `open`: others may be kinds of it.
+type Entry = {
+  heap: i32,
+  parts: i32[],
+  isArray: boolean,
+  over: i32,
+  open: boolean,
+}
 
 type Part = { rec: i32, name: string, field: i32, partOp: PartOp }
 
@@ -707,7 +713,8 @@ function minted(p: Build, r: i32): i32 {
   return own
 }
 
-// Writes the types that `minted` made: a type may hold itself, so its parts are all made before.
+// Writes the types that `minted` made: a type may hold itself, so its parts are all made before. A type
+// that no other extends is final: an engine tests a value for one by a single compare.
 function writeTypes(p: Build) {
   for m in p.maps {
     const heap = unitMapType(m.own, m.keys, m.vals)
@@ -716,9 +723,12 @@ function writeTypes(p: Build) {
     p.heaps[m.own] = unitTypeName(heap)
   }
   for x in p.later {
-    const entry: u8[] = [0x50]
-    putUleb(entry, if x.over < 0 { 0 } else { 1 })
-    if x.over >= 0 { putUleb(entry, x.over) }
+    const entry: u8[] = []
+    if x.open { entry.push(0x50, 0) }
+    if x.over >= 0 {
+      entry.push(0x4f, 1)
+      putUleb(entry, x.over)
+    }
     entry.push(if x.isArray { 0x5e } else { 0x5f })
     if !x.isArray { putUleb(entry, x.parts.length) }
     for r in x.parts {
@@ -819,8 +829,10 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
   p.heaps[own] = key
   const elem = minted(p, n.rlsElem)
   p.kids[own] = [elem]
-  p.later.push({ heap: back, parts: [elem], isArray: true, over: -1 })
-  const parts: u8[] = [0x50, 0, 0x5f, 3, 0x64]
+  p.later.push(
+    { heap: back, parts: [elem], isArray: true, over: -1, open: false },
+  )
+  const parts: u8[] = [0x5f, 3, 0x64]
   putSleb(parts, back)
   for x in [1, 0x7f, 1, 0x7f, 1] { parts.push(x) }
   unitTypeSet(list, parts)
@@ -847,7 +859,8 @@ function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
   if over >= 0 { repStoreOver(heap, over) }
   const fields = n.rrFields.map((f) => minted(p, f))
   p.kids[own] = fields
-  p.later.push({ heap, parts: fields, isArray: false, over })
+  const open = same(p.ts, t, functionObject(p.ts))
+  p.later.push({ heap, parts: fields, isArray: false, over, open })
   const all: RepNode = {
     rrFields: fields,
     rrVariant: false,
@@ -918,7 +931,7 @@ function mintedNullable(p: Build, r: i32, n: RNullable): i32 {
   const heap = unitType(key)
   const box = repReserve()
   repStoreNote(box, heap, -1)
-  p.later.push({ heap, parts: [inner], isArray: false, over: -1 })
+  p.later.push({ heap, parts: [inner], isArray: false, over: -1, open: false })
   const node: RepNode = {
     rrFields: [inner],
     rrVariant: false,
