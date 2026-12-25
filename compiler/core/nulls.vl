@@ -630,15 +630,24 @@ export function beforePart(w: Walk, node: i32): i32[] {
   return [w.tick, if p == null { -1 } else { writesNow(w, p.b) }]
 }
 
-// Notes that the field at `node`, of type `field`, holds a value of type `ty`, which a write just put
+// Whether no statement since `before`, a `beforePart`, may have stored into a list or a map.
+export function unstored(w: Walk, before: i32[]): boolean {
+  taken(w)
+  return (w.ended["[]"] ?? -1) <= before[0]
+    && (w.ended["[at]"] ?? -1) <= before[0]
+}
+
+// Notes that the part at `node`, of type `field`, holds a value of type `ty`, which a write just put
 // there. `before` is `beforePart` of the write: the object written is the one that the name leads to
-// now where nothing since wrote the variable, a field on the way, or anything.
+// now where nothing since wrote the variable, a part on the way, or anything. The write itself counts
+// the last `own` steps to the part.
 export function partHolds(
   w: Walk,
   node: i32,
   field: i32,
   ty: i32,
   before: i32[],
+  own: i32 = 1,
 ) {
   taken(w)
   if isGone(ty)
@@ -650,7 +659,9 @@ export function partHolds(
   const p = spotOf(w, node)
   if p == null || p.path == "" || writesNow(w, p.b) != before[1] { return }
   const since = (name: string) => (w.ended[name] ?? -1) > before[0]
-  if since("()") || p.steps.slice(0, p.steps.length - 1).some(since) { return }
+  if since("()") || p.steps.slice(0, p.steps.length - own).some(since) {
+    return
+  }
   const s = split(w.ts, field, NULL)
   w.known.push(
     {
@@ -870,8 +881,9 @@ export function forgetWritten(w: Walk, node: i32): i32 {
     if b != null { writes(w, b) }
   }
   for f in fields { ahead(w, f) }
-  // No element at an index is followed into a loop.
-  ahead(w, "[at]")
+  // No element at an index is followed into a loop, also one that stores nothing and calls nothing.
+  const stores = fields.includes("[]") || fields.includes("()")
+  ahead(w, "[at]", if stores { -1 } else { NO_PART })
   return if fields.includes("()") || !w.known.some((f) => f.ends && stands(w, f)) { -1 } else { w.tick }
 }
 

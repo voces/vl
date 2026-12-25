@@ -58,7 +58,8 @@ the variable that a read of it means (`tops.vl:sharedNamed`). The read of the pa
 (`asKnown`). A write to a field starts a fact as a write to a variable does (`partHolds`):
 it counts first, so the fact is the one thing known of fields of that name. It starts none where
 the value written wrote the variable, a field on the way to the part, or anything: the name may
-lead to another object then.
+lead to another object then. A write to an element at a written index starts one the same way,
+where nothing on the way stored into a list or a map (`unstored`).
 
 An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
 last steps have the names "[]", which a write of an element or an entry counts, and "[at]". That
@@ -134,8 +135,10 @@ print, or their refusal.
   walk reads later whose function does write the part. Inside a function made under a test, the
   name is kept for every instance of the function around it, and where code outside the function
   assigns the part before a call of it.
-- A test of an element at an index that is not written out shows nothing, and a write to an element
-  starts no fact; an index that is a variable needs that variable's count of writes in the fact.
+- A test of an element at an index that is not written out shows nothing; an index that is a
+  variable needs that variable's count of writes in the fact. A write to an entry of a map starts
+  no fact, and a write to one element ends what is known of every other. No element is followed
+  into a loop.
   No test after a loop's end or a `break` shows anything.
 - A fact about an element ends at every write into any list or map, and also at a `print`, at a new
   list, and at a call of a function that does one of these: the effect table has one class for all
