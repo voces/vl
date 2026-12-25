@@ -29,9 +29,12 @@ it, since the other arm's writes are not on its path. What the right side of `??
 links after `?.` come to know ends with them (`exprs.vl:armWith`), since they run only sometimes. A
 loop counts its writes before its first turn (`forgetWritten`), since a later turn comes after
 them: a variable that it assigns counts as written, a field that it writes and a call that it makes
-as done. Nothing that a turn shows holds after the loop. Where a fact leaves no type at all, the arm it guards is not walked (`rulesOut`): an
-instance is walked at the types of its call, and `if r != null` has no arm for a call that hands
-over `null`.
+as done. Nothing that a turn shows holds after the loop. Where a fact leaves no type at all, the arm it guards has no code (`rulesOut`). Where the
+types alone say so, the arm is not walked: an instance is walked at the types of its call, and
+`if r != null` has no arm for a call that hands over `null`. Where the part's whole type passes
+the test and only what was known before rules the arm out (`Fact.asked`, from `Walk.raw`), the
+arm is walked for its mistakes and its code is dropped (`ruledOut`). The part is in it what the
+test asks for, or what it was known as where the test asks for null.
 
 `??`, `?.`, `x!`, `== null` and `print` read such a value by one test, `isNull`. A read that may find
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
@@ -142,7 +145,6 @@ print, or their refusal.
   no fact, nor one to an element of a list that is itself an element or an entry, and a write to
   one element ends what is known of every other. No element is followed into a loop.
 - A write to a field of a record that is one of several types starts no fact.
-- An arm that a fact rules out is not walked, so a mistake in it is not reported.
   No test after a loop's end or a `break` shows anything.
 - A fact about an element ends at every write into any list or map, and also at a `print`, at a new
   list, and at a call of a function that does one of these: the effect table has one class for all
