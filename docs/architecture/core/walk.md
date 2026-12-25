@@ -97,15 +97,14 @@ so no walk rests on a build's settings.
 function that runs each module's top level in order. `compiler/core/abi.vl:abiOf` writes how each
 exported value crosses ([`js-embed`](../js-embed.md)), and a program whose exports take or give strings
 or `u8[]`s carries the helpers that a host makes and reads them with. The memory is there only where
-the code touches it.
+the code touches it. `compiler/core/boundary.vl:boundaryOf` gives
+`vl build --dts` what it declares: the file's imports, exports and memory.
 
 **Nominal types.** A value of `type N = new B` is stored as a `B`. A literal goes to an `N` as it
 stands, and any other value needs a cast. `compiler/core/newtypes.vl:atBase` runs an operator at the base and gives an
 `N` back where the result has the base's type; two nominal types don't meet in one. `lists.vl:madeAs`
 opens an `N` for a literal of a list, a map or a record.
 
-**Strings in loops.** A string that a loop indexes and does not write is read through a slice made
-before the first turn (`strings.vl:overViews`), so its place and length are not read again each turn.
 **What std is written with.** `floor.vl:floorCall` builds the calls of `vl:intrinsics` that work on lists,
 strings and traps; `numbers.vl:numberOp` builds those on numbers from today's table of them. A name in
 neither is undeclared. A cast that can fail (`casts.vl:checked`) takes the nearest value that its
