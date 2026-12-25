@@ -95,7 +95,7 @@ import { isNumberOp, numberOp } from "./numbers"
 import { answerOf, defaultOf, isPrint, keyOf } from "./tops"
 import { calledLocal, passedTo } from "./functions"
 import { isListCall, listCall } from "./list_calls"
-import { capturedBy, functionOf, isLambda } from "./closures"
+import { calledTok, capturedBy, functionOf, isLambda } from "./closures"
 import {
   OWN,
   Value,
@@ -148,7 +148,11 @@ function called(w: Walk, n: Call, node: i32, want: i32): Value {
   if own != null {
     if own.func == null { return ofValue(w, n, node) }
     const local = calledLocal(w, own, node)
-    return if local == null { noValue() } else { callTo(w, local, n, null, -1, node, null) }
+    if local == null { return noValue() }
+    const v = callTo(w, local, n, null, -1, node, null)
+    const told = heard(w)
+    if told != null { told.means[n.callFn] = nameTokOf(own.node, own.name) }
+    return v
   }
   if w.m.twice.has(name) {
     for arg in n.callArgs { valueIn(w, arg) }
@@ -233,7 +237,10 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
   // A field is called before any function that takes `x` (E11.6).
   const rec = recordNode(w, x.ty)
   if rec != null && rec.names.includes(name) {
-    return callValueOf(w, n, readField(w, x, name, n.callFn), node)
+    const held = readField(w, x, name, n.callFn)
+    const told = heard(w)
+    if told != null { told.types[n.callFn] = held.ty }
+    return callValueOf(w, n, held, node)
   }
   const number = isNum(shapeOf(w.ts, x.ty))
   for a in all {
@@ -279,7 +286,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32, want: i32): Value {
       return unbuilt(w, node, "a method of a union")
     }
   }
-  const by = if own != null && !own.ahead { own.node } else { all.find((a) => a.sig == null || !a.sig.self)?.node ?? -1 }
+  const by = if own != null && !own.ahead { own.func?.decl ?? own.node } else { all.find((a) => a.sig == null || !a.sig.self)?.node ?? -1 }
   fault(
     w,
     n.callFn,
@@ -418,7 +425,8 @@ function ran(
   from: Value | null,
 ): Value {
   const told = heard(w)
-  if told != null { told.means[n.callFn] = nameTokOf(a.node, a.name) }
+  // The name of a variable that holds the function is told where it is read.
+  if told != null && from == null { told.means[n.callFn] = calledTok(a) }
   let s = a.sig
   if s == null { return noValue() }
   let types_: i32[] = []

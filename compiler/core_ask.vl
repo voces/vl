@@ -11,6 +11,7 @@
 import {
   ImportDecl,
   P,
+  Param,
   Program,
   arenaEpochNow,
   declNameTokOf,
@@ -25,7 +26,16 @@ import {
 import { join } from "std:str"
 import { builtinDetailOf } from "./builtin_table"
 import { docForDeclTok } from "./doc_text"
-import { Editor, constantAt, editorOf, saidAt, takeEdit } from "./core/editor"
+import {
+  Editor,
+  callAt,
+  constantAt,
+  editorOf,
+  saidAt,
+  takeEdit,
+} from "./core/editor"
+import { expectedRows } from "./core/expects"
+import { showType } from "./core/shapes"
 import { Offer, exportsOf, membersAt, namesAt, typesOf } from "./core/offers"
 import { Module } from "./core/record"
 import { Built, coreProgram } from "./core_build"
@@ -116,6 +126,17 @@ function openedOn(built: Built): Asked | null {
 
 // The name at `line` and `col` of the staged text, or -1.
 function nameAt(a: Asked, line: i32, col: i32): i32 {
+  return tokenAt(
+    a,
+    line,
+    (tok) => tokKind(tok) == "IDENT"
+      && col >= tokCol(tok)
+      && col <= tokCol(tok) + tokText(tok).length,
+  )
+}
+
+// The first token on `line` of the staged text that is `one`, or -1.
+function tokenAt(a: Asked, line: i32, one: (tok: i32) => boolean): i32 {
   const t = a.typed
   let lo = a.first
   let end = a.last
@@ -135,12 +156,7 @@ function nameAt(a: Asked, line: i32, col: i32): i32 {
     if tokLine(mid) < at { lo = mid + 1 } else { hi = mid }
   }
   while lo < end && tokLine(lo) == at {
-    const from = tokCol(lo)
-    if tokKind(lo) == "IDENT"
-      && col >= from
-      && col <= from + tokText(lo).length {
-      return lo
-    }
+    if one(lo) { return lo }
     lo += 1
   }
   return -1
@@ -239,6 +255,40 @@ export function coreNamesAt(line: i32, col: i32): i32 {
       (o) => offered(o).concat([constantAt(a.q, o.at)]),
     ),
   )
+}
+
+// What is expected of the value or `match` whose own token starts there, or, with `arg` of 0 or more, of that
+// argument of the function named there (`expectedRows`).
+export function coreDueAt(line: i32, col: i32, arg: i32): i32 {
+  const a = asked()
+  const tok = if a == null { -1 } else if arg >= 0 { nameAt(a, line, col) } else { tokenAt(a, line, (t) => tokCol(t) == col) }
+  return if a == null || tok < 0 { say([]) } else { say(expectedRows(a.q, tok, arg)) }
+}
+
+// What the function named there takes and gives: its result, then for each parameter its name, type and
+// default value. Nothing where no function stands there.
+export function coreCallAt(line: i32, col: i32): i32 {
+  const a = asked()
+  const tok = if a == null { -1 } else { nameAt(a, line, col) }
+  const call = if a == null || tok < 0 { null } else { callAt(a.q, tok) }
+  if a == null || call == null { return say([]) }
+  const rows = [[call.ret]]
+  for p in call.asks {
+    const ty = if p.ty < 0 { "?" } else { showType(a.q.run.ts, p.ty) }
+    rows.push([p.name, ty, if p.node < 0 { "" } else { defaultText(p.node) }])
+  }
+  return say(rows)
+}
+
+// The default value of parameter `node` as it is written, or "".
+function defaultText(node: i32): string {
+  const p = nodeAt(node)
+  if !(p is Param) || p.parDefault < 0 { return "" }
+  let s = ""
+  for t in nodeStartTok(p.parDefault) to nodeLastTok(p.parDefault) {
+    s += tokText(t)
+  }
+  return s
 }
 
 // The types that the file names, declared or imported.

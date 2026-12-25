@@ -17,11 +17,14 @@ import {
 } from "../../../../compiler/ast"
 import {
   Editor,
+  callAt,
   editorOf,
   saidAt,
   takeEdit,
   walkedAgain,
 } from "../../../../compiler/core/editor"
+import { expectedRows } from "../../../../compiler/core/expects"
+import { showType } from "../../../../compiler/core/shapes"
 import { exportsOf, membersAt, namesAt } from "../../../../compiler/core/offers"
 import { nodeLastTok, nodeStartTok } from "../../../../compiler/fmt_util"
 import { parseProgram } from "../../../../compiler/parser"
@@ -453,6 +456,62 @@ it(
     }
     expect(said.join(" / ")).toEqual(
       "twice: () => string / get: (i32) => i32 | null",
+    )
+  },
+)
+
+it(
+  "says what a literal's place expects, with a record's fields as they are declared",
+  () => {
+    const q = asked(
+      [
+        {
+          key: "m",
+          src: "type P = { tag: string | null, name: string, kids: i32[] }\nfunction take(p: P) { return p.name }\nfunction f(s: string) { return s == \"x\" }\ntake({ name: \"n\", tag: null, kids: [] })\nconst p: P = { name: \"m\", tag: null, kids: [] }\nprint(p.name)\nprint(f(\"y\"))",
+          uses: [],
+        },
+      ],
+    )
+    const said: string[] = []
+    for t in 0 until tokStreamLen() {
+      if tokKind(t) != "RBRACE" && tokText(t) != "\"x\"" { continue }
+      const rows = expectedRows(q, t, -1).map((r) => r.join(" ")).join(", ")
+      if rows != "" { said.push(rows) }
+    }
+    const p = "r P, 0 tag string | null, v null, v string, 1 name string, v string, 1 kids i32[], v i32[]"
+    expect(said.join("\n")).toEqual(["v string", p, p].join("\n"))
+  },
+)
+
+it(
+  "says what a call takes, without the receiver and with what the calls give an open parameter",
+  () => {
+    const q = asked(
+      [
+        {
+          key: "m",
+          src: "function add(self: i32, n, by: i32 = 2) { return self + n + by }\nprint(1.add(2))\nprint(add(1, 2, 3))\nfunction same<T>(x: T): T { return x }\nprint(same(\"a\"))\nprint(\"b\".length)",
+          uses: [],
+        },
+      ],
+    )
+    const said: string[] = []
+    for t in 0 until tokStreamLen() {
+      if tokKind(t) != "IDENT"
+        || !["add", "same", "length"].includes(tokText(t))
+        || tokLine(t) == 1 {
+        continue
+      }
+      const c = callAt(q, t)
+      said.push(
+        if c == null { "-" } else { "("
+          + c.asks.map((a) => a.name + ": " + showType(q.run.ts, a.ty)).join(", ")
+          + ") => "
+          + c.ret },
+      )
+    }
+    expect(said.join("\n")).toEqual(
+      "(n: i32, by: i32) => i32\n(self: i32, n: i32, by: i32) => i32\n(x: T) => T\n(x: T) => T\n-",
     )
   },
 )

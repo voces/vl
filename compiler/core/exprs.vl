@@ -63,6 +63,7 @@ import {
   withParts,
 } from "./consts"
 import { nameTokOf } from "./hear"
+import { nodeLastTok } from "../fmt_util"
 import { assign, closeBody, imm, joinVar, let_, openBody, stmt } from "./code"
 import {
   BOOL,
@@ -96,6 +97,7 @@ import {
   fault,
   found,
   goneBy,
+  hearDue,
   hearNear,
   heard,
   held,
@@ -168,7 +170,7 @@ import {
 } from "./nulls"
 import { bothLists, listLiteral } from "./build_lists"
 import { varies } from "./types"
-import { functionValue } from "./closures"
+import { calledTok, functionValue } from "./closures"
 import { calledLocal, lambdaHere } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { callOf } from "./calls"
@@ -190,7 +192,10 @@ import {
 export function expr(w: Walk, node: i32, want: i32): Value {
   const v = valued(w, node, want)
   const h = heard(w)
-  if h != null { h.types[node] = ownType(v.tree, v.ty) }
+  if h != null {
+    h.types[node] = ownType(v.tree, v.ty)
+    hearDue(w, node, want)
+  }
   return v
 }
 
@@ -217,12 +222,24 @@ function valued(w: Walk, node: i32, want: i32): Value {
     ObjLit => recordLiteral(w, n, node, want)
     ArrayLit => listLiteral(w, n, node, want, armType)
     Spread => unbuilt(w, node, "a spread")
-    IsExpr | MatchExpr => unbuilt(w, node, "a type test")
+    IsExpr => typeTest(w, node, n.isObj, 2)
+    MatchExpr => typeTest(w, node, n.matchScrut, 1)
     AsExpr => castOf(w, n, node)
     FuncDecl => lambda(w, node)
     WhileStmt | Block => unbuilt(w, node, "a block's value")
     ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | ShapeForm | UnionDecl => unbuilt(w, node, "this construct")
   }
+}
+
+// Test `node` of `value`. Who hears the walk is told the type that is expected of what stands `past` tokens
+// after the value.
+function typeTest(w: Walk, node: i32, value: i32, past: i32): Value {
+  const h = heard(w)
+  if h != null {
+    const v = expr(w, value, -1)
+    if !isGone(v.ty) { h.dues[nodeLastTok(value) + past] = { node, ty: v.ty } }
+  }
+  return unbuilt(w, node, "a type test")
 }
 
 // The operand of an expression that must be a `boolean`; `what` names its place in a message.
@@ -250,6 +267,8 @@ function readName(w: Walk, n: Ident, node: i32): Value {
   if b == null {
     if w.m.twice.has(n.identName) { return goneBy([UNKNOWN]) }
     const a = answerOf(w, w.m, n.identName)
+    const h = heard(w)
+    if h != null && a.means == "function" { h.means[node] = calledTok(a) }
     return if a.means == "function" { functionValue(w, a, node) } else { asKnown(w, topConst(w, n.identName, node), node) }
   }
   names(w, node, b)
@@ -578,6 +597,10 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   if own != null { return callOwn(w, own, left, n.binLeft, [n.binRight], node) }
   const mark = w.b.at.length
   const r = expr(w, n.binRight, -1)
+  if op == "==" || op == "!=" {
+    hearDue(w, n.binLeft, r.ty)
+    hearDue(w, n.binRight, left.ty)
+  }
   if isGone(left.ty) || isGone(r.ty) {
     const v = goneBy([left.ty, r.ty])
     // No arithmetic takes a boolean, whatever its other operand is.
