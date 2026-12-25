@@ -31,6 +31,12 @@ function. A `let` that begins with a generic function which the program names th
 so it takes each function that is written there later, by any name. Two such containers that meet have one
 set. A place of a written type sees the functions there and adds none.
 
+**A list, a map or a record at a written type** is the same object, and each function in it stands at the type
+that the place has for it, at any depth (`values.vl:functionsInside`). A container of functions counts as one
+that varies (`types.vl:varies`), so the closing check asks every other name of it about a write through the
+written type (`writes.vl`). A test for a union member reads a record's other fields: its layout says nothing of
+its functions, so the test is refused where only their types differ (`looks.vl:functionsSay`).
+
 **A function inside another** (`functions.vl`) becomes an instance that takes the variables it reads
 around it as parameters after its own. `reachedBy` finds them, by itself or through a function that it
 calls, and `bringAround` gives them their names back in the instance. A name nearer than the
@@ -46,6 +52,11 @@ repeated when it grows (`settleModule`, and `askStill` for a function that nothi
 variable, so a call that may write it ends what a test showed of it (`nulls.vl`).
 A variable that nothing writes once a lambda which uses it is made (`isDoneBefore`) is captured by its value,
 and a function called by name is handed what tests showed of it.
+
+A function inside another may have type parameters of its own. Its instance is named by the types of the
+instance that declares it (`Local.within`) and then its own, so its own calls and those from beside it ask for
+the same one. One that nothing calls is walked where it is declared, for what is wrong in it, when the types of
+all its parameters are written (`walkAlone`).
 
 A function that a call gives belongs to the instance that made it, so a module where a function inside another
 gets out, or shares a variable that changes, is walked anew in each build (`saved.vl:isTellable`).
@@ -84,10 +95,11 @@ Each of these is refused by name.
 - A call of one of several functions whose results have no type in common but a union.
 - A variable that functions inside another share and that begins with no value, unless its type is a
   number type or `boolean`.
-- A function inside another that nothing calls, one with a default or type parameters of its own,
-  and any function inside one with an open type parameter.
-- A container of functions at a type that other functions than its own fit, and a function of type
-  `F` where a type with other parameters is written.
+- A function inside another with a default, or with a bound on a type parameter of its own, and one that
+  nothing calls whose parameter types are not all written.
+- Any function inside one with an open type parameter, and a call that leaves a type parameter of an inner
+  function open.
+- A function of type `F` where a type with other parameters is written.
 - A function at a type whose result is a record that holds a function, or a list of small integers written
   out in it.
 - An optional parameter in a function type, and type arguments of a function that is not called.

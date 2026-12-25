@@ -76,10 +76,12 @@ part whose fact ended at those alone is the core's, and is said by name ("not bu
 a mistake of the program. Every end says the type of the parts it may reach (`bump`, `ahead`:
 `Walk.parted`), any type by default; the ends above say none (`NO_PART`), and a write of an element
 or an entry with no parts of its own says its own type (`bumpElement`). A method of a list or a map
-says its elements' type before its statements are counted (`mayWrite`). `asKnown` notes the read
-(`lapsedAt`, `Walk.lapsed`) where a test showed the part, nothing wrote the variable since, and no
-end since reaches a part of the read's type. `shownInside` notes the reads in a function made under
-the test (`Run.shown`). `values.vl:fault` then says the name for a mistake at such a read or at the
+says its elements' type before its statements are counted (`mayWrite`), and so does a call of a
+method on a list whose function the walk reads later. `asKnown` notes the read (`lapsedAt`,
+`Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
+wrote the variable since, and no end since reaches a part of the read's type. `shownInside` notes
+the reads in a function made under the test (`Run.shown`), but for a name that the function
+declares and a part that it assigns. `values.vl:fault` then says the name for a mistake at such a read or at the
 expression it is an operand of.
 
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
@@ -130,7 +132,8 @@ print, or their refusal.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`), and for a call that the
   walk reads later whose function does write the part. Inside a function made under a test, the
-  name is kept for every instance of the function around it.
+  name is kept for every instance of the function around it, and where code outside the function
+  assigns the part before a call of it.
 - A test of an element at an index that is not written out shows nothing, and a write to an element
   starts no fact; an index that is a variable needs that variable's count of writes in the fact.
   No test after a loop's end or a `break` shows anything.
