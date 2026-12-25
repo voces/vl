@@ -8,11 +8,11 @@ import { deliver } from "./deliver"
 import { BinExpr, Index, nodeAt } from "../ast"
 import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
 import { assign, end, imm, let_, local, mayResize, stageAt, stmt } from "./code"
-import { Tree, constAt } from "./consts"
+import { Tree, constAt, isRun } from "./consts"
 import { elementOf, keyOf } from "./joins"
 import { putInto } from "./storage"
 import { byteAt, isStr } from "./strings"
-import { membersOf, shapeOf, structure, unionOf } from "./shapes"
+import { membersOf, same, shapeOf, structure, unionOf } from "./shapes"
 import { isOneOf, kindOf, knownAs, ownOf } from "./fits"
 import {
   I16,
@@ -31,6 +31,7 @@ import {
   Value,
   Walk,
   asked,
+  constant,
   convert,
   deliverTo,
   delivered,
@@ -38,6 +39,7 @@ import {
   held,
   isNum,
   isShared,
+  lasting,
   meets,
   noValue,
   plain,
@@ -245,6 +247,30 @@ export function named(w: Walk, v: Value): Value {
   return plain(v.ty, stageAt(w.b, v.ty, v.op, w.b.at.length))
 }
 
+// `v` for an assignment to a place that reads as a `t`: where the assignment's value is `used` and is
+// another type, it is kept beside what the place stores.
+export function rightSide(w: Walk, v: Value, t: i32, used: boolean): Value {
+  if !used || v.tree != null || same(w.ts, v.ty, t) { return v }
+  const x = named(w, v)
+  x.made = v.made
+  x.wide = v.wide
+  x.beside = v.beside
+  return x
+}
+
+// The value of an assignment of `v`, a `rightSide`, where `stored` is what its place reads as: the right
+// side at its own type (E7.1).
+export function assignedValue(w: Walk, v: Value, stored: Value): Value {
+  if v.tree != null {
+    return if isRun(v.tree) { stored } else { constant(v.tree) }
+  }
+  if same(w.ts, v.ty, stored.ty) { return stored }
+  const x = plain(v.ty, lasting(w, v.op))
+  x.wide = v.wide
+  x.beside = v.beside
+  return x
+}
+
 // Element `at` of list `list`, both evaluated, and where the code of each ends.
 export type Place = { list: Value, at: Value, marks: i32[], node: i32 }
 
@@ -420,6 +446,7 @@ export function writeElement(
   if v.ty == VOID { fault(w, n.binRight, { q: "novalue" }) }
   if v.ty == NEVER || v.ty == VOID { return noValue() }
   if !writable(w, p.list.ty, n.binLeft, "index assignment") { return noValue() }
+  v = rightSide(w, v, t, used)
   const o = intoPart(
     w,
     v,
@@ -437,7 +464,7 @@ export function writeElement(
   w.b.node = node
   stmt(w.b, { bcV: os[0], bcIx: os[1] })
   stmt(w.b, { lsV: os[0], lsIx: os[1], lsSrc: x, lsProven: false })
-  return plain(t, x)
+  return if used { assignedValue(w, v, plain(t, x)) } else { plain(t, x) }
 }
 
 // ── methods and fields ──────────────────────────────────────────────────────
