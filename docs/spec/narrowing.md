@@ -170,7 +170,7 @@ Over a list, `xs is K[]` is true when every element fits `K`, at every nesting d
 list type stores the elements. An empty list fits `K[]` when it is open
 ([records.md §T6.1](records.md#t6-1)) or its own element type shares a value with `K`, whatever
 the declared type of the place that holds it. Over a map typed
-`{[K]: V1}`, `m is {[K]: V2}` with `V2` narrower than `V1` is true when every value is a `V2`,
+`Map<K, V1>`, `m is Map<K, V2>` with `V2` narrower than `V1` is true when every value is a `V2`,
 whatever map type stores the values, a union of map types included; an empty map passes. Where
 the test holds, elements and values read at the narrowed type until a write that may store a
 value outside it: a write through the place or any alias of it, or a call that may write it
@@ -197,9 +197,9 @@ print(q is K[]) // prints true
 ```
 
 ```vl
-const w: {[string]: string | null} = Map()
+const w: Map<string, string | null> = Map()
 w["a"] = "x"
-print(w is {[string]: string}) // prints true
+print(w is Map<string, string>) // prints true
 ```
 
 ```vl

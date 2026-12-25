@@ -1086,9 +1086,9 @@ const w: Set<string | null> = s // refused: `w`: expected Set<string | null>, go
 
 ```vl
 // diverges: see Status
-const m: {[string]: i32} = Map()
+const m: Map<string, i32> = Map()
 m["a"] = 1
-const v: readonly {[string]: f64} = m
+const v: readonly Map<string, f64> = m
 print((v["a"] ?? 0.0) / 2.0) // prints 0.5
 ```
 

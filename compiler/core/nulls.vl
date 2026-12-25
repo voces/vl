@@ -50,6 +50,7 @@ import {
 } from "./table"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
+import { freeNames } from "./functions"
 import {
   Binding,
   Fact,
@@ -395,7 +396,10 @@ function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
     if f.slot == b.slot && f.path == path {
+      // A fact that shows no more than the type, or that the part is null, helps no read.
       return f.writes == writesNow(w, b)
+        && !same(w.ts, f.ty, ty)
+        && shapeOf(w.ts, f.ty) != NULL
         && !stands(w, f)
         && !w.parted.some(
         (p) => p[0] > f.at && (p[1] < 0 || same(w.ts, p[1], ty)),
@@ -419,17 +423,45 @@ export function mayWrite(w: Walk, ty: i32) {
 }
 
 // Marks each read in the function at `node` of a part that a test shows here: the function's own walk
-// follows no test from outside it.
+// follows no test from outside it. A name that the function declares is another variable, and a part
+// that it writes is not what the test showed.
 export function shownInside(w: Walk, node: i32) {
   if node < 0 || w.known.length == 0 { return }
+  const written: Spot[] = []
+  writtenIn(w, node, written)
+  showIn(w, node, freeNames(node), written)
+}
+
+function showIn(w: Walk, node: i32, free: string[], written: Spot[]) {
+  if node < 0 { return }
   const n = nodeAt(node)
   if n is Member || n is Index {
     const s = spotOf(w, node)
-    if s != null && s.path != "" && factOf(w, s.b, s.path) != null {
+    if s != null
+      && s.path != ""
+      && free.includes(s.b.name)
+      && !written.some((x) => x.b.slot == s.b.slot && x.path == s.path)
+      && shownAt(w, s) {
       w.run.shown[bare(node)] = true
     }
   }
-  for k in nodeChildren(node) { shownInside(w, k) }
+  for k in nodeChildren(node) { showIn(w, k, free, written) }
+}
+
+// Whether a test shows the part at `s` here as other than null.
+function shownAt(w: Walk, s: Spot): boolean {
+  const f = factOf(w, s.b, s.path)
+  return f != null && shapeOf(w.ts, f.ty) != NULL
+}
+
+function writtenIn(w: Walk, node: i32, out: Spot[]) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is BinExpr && n.binOp == "=" {
+    const s = spotOf(w, n.binLeft)
+    if s != null { out.push(s) }
+  }
+  for k in nodeChildren(node) { writtenIn(w, k, out) }
 }
 
 // The members of `known` that are members of `t` as well: the record that has the part may be known as less than

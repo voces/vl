@@ -276,7 +276,7 @@ test("wasm-memo: the diagnostics are the plain check's, message for message", { 
   // A deep-`is` program runs a SECOND pass over its rewritten walkers, and the
   // rewrite raises no diagnostic of its own, so the symbol check must agree with the plain one on a clean file:
   // none, both ways.
-  const deepIs = `type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
+  const deepIs = `type Json = null | boolean | f64 | string | Json[] | Map<string, Json>
 type Cfg = { port: i32, host: string | null }
 let g: Json = null
 function a(): i32 { if !(g is Cfg) { return 0 }; return g.port }
