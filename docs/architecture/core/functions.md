@@ -105,6 +105,11 @@ fault in it is reported where the function was handed over (`place.vl`). A lambd
 the result of `F`, as if that were written on it (`functions.vl:resultFor`), and one known at `F` may go on to a type
 whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
+A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
+(`stands.vl:staysKnown`): a choice, a record or a result may bring it together with the plain function, and forget
+`F`. Else the place knows `F` alone. A lambda takes the parameter types that its place says (`functions.vl:lambdaHere`),
+so it stays known there.
+
 A function of which only its type `F` is known, or whose way through `F` changes a value, goes to another
 function type `G` by an instance that calls through `F` (`stands.vl:relayed`): `i32` that becomes `f64` at `F`
 stays `f64` at `G`. The call through `G` branches to that instance for each function that stands at `F`, as
@@ -173,7 +178,6 @@ Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which other names know by its own functions.
 - A call of a value of type `F | G` that no test has narrowed.
-- A function inside another that gives a variable they share its first value.
 - `===` where a side may be a function or another object.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
   reads a list or record which the function writes or hands on.
