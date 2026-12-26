@@ -4,7 +4,7 @@ import { given, isOpen, underOneName } from "./opens"
 import { findsGiver } from "./redundant"
 import { layoutPart } from "./flat"
 import { every } from "std:array"
-import { deliver } from "./deliver"
+import { arrive, deliver } from "./deliver"
 import { join, settle, split } from "./joins"
 import { eitherMade, isGiven, madeBeside, metMade, numeralIn } from "./made"
 import { unquoted } from "./annotations"
@@ -83,6 +83,7 @@ import {
   NumLit,
   ObjLit,
   OptMember,
+  P,
   Param,
   Paren,
   Program,
@@ -144,6 +145,7 @@ import {
   UNKNOWN,
   VOID,
   intText,
+  typeAt,
 } from "./table"
 import {
   isBox,
@@ -181,6 +183,7 @@ import {
   hearNear,
   heard,
   held,
+  heldAs,
   inVariable,
   isBool,
   isFunction,
@@ -189,6 +192,7 @@ import {
   isTemp,
   keeperOf,
   lasting,
+  logStore,
   mayBeNull,
   meeting,
   meets,
@@ -309,6 +313,12 @@ function valued(w: Walk, node: i32, want: i32): Value {
   for m in w.matched {
     if m.node == node { return readNamed(w, m.b, node) }
   }
+  if n is OptMember || n is Call || n is Index {
+    const guard = guardOf(node)
+    if guard != null && w.ready[guard.omObj] == null {
+      return optional(w, guard, node, want)
+    }
+  }
   return match n {
     NumLit => constant(literalTree(n.numText))
     BoolLit => plain(BOOL, imm(BOOL, n.boolVal))
@@ -323,7 +333,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     NullLit => nullValue()
     Member => part(w, n, node)
     Index => element(w, n, node)
-    OptMember => optional(w, node)
+    OptMember => partOf(w, expr(w, n.omObj, -1), n.omProp, n.omObj, node)
     ObjLit => recordLiteral(w, n, node, want)
     ArrayLit => listLiteral(w, n, node, want, armType)
     Spread => unbuilt(w, node, "a spread")
@@ -476,13 +486,15 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     return u
   }
   if b.common >= 0 {
-    const from = if used { stageAt(w.b, b.ty, o, w.b.at.length) } else { toSlot(w, b.ty, o) }
+    const at = if used { stageAt(w.b, b.ty, o, w.b.at.length) } else { o }
+    const whole = heldAt(w.ts, typeAt(w.ts, b.common).kids[0])
+    const from = toSlot(w, whole, heldAs(w, at, b.ty, whole))
     if v.tree == null { puts(w, v.ty, b.ty, node) }
     w.b.node = node
     stmt(w.b, { sfV: ovOf(b.slot), sfIx: 0, sfSrc: from, sfPark: false })
     wroteShared(w, b)
     nowHolds(w, b, v.ty)
-    return if used { plain(b.ty, from) } else { plain(VOID, ovOf(-1)) }
+    return if used { plain(b.ty, at) } else { plain(VOID, ovOf(-1)) }
   }
   assign(w.b, b.slot, o)
   b.writes += 1
@@ -599,6 +611,7 @@ function put(
     const b = underWay(w, field.memObj)
     const wrote = if b != null { givePart(w, b, n, field, used, note) } else { writeField(w, n, field, node, used, joinWith, note) }
     bump(w, field.memProp)
+    logStore(w, field.memProp, put[1])
     partHolds(w, at, put[0], put[1], before)
     return wrote
   }
@@ -1066,57 +1079,87 @@ function asserted(w: Walk, at: i32, node: i32): Value {
   return present(w, held, v.ty)
 }
 
-// `a?.b`, with what plain `.`s read after it: null where `a` is, and nothing after it is read (E6.4).
-function optional(w: Walk, node: i32): Value {
-  // The links, the last one first.
-  const links = []
-  let head = node
-  let first = nodeAt(head)
-  while first is OptMember {
-    links.push(head)
-    if !first.omDot { break }
-    head = first.omObj
-    first = nodeAt(head)
+// What call `node` calls, or -1 where it is no call.
+function calledBy(node: i32): i32 {
+  const n = nodeAt(node)
+  return if n is Call { n.callFn } else { -1 }
+}
+
+// What call or element `node` is a step after, or -1 where it is neither.
+function stepBefore(node: i32): i32 {
+  const n = nodeAt(node)
+  return if n is Index { n.idxArr } else { calledBy(node) }
+}
+
+// The `?.` that guards `node`, a step of a chain, or null. One in a receiver of its own guards that alone.
+function guardOf(node: i32): OptMember | null {
+  let at = node
+  while at >= 0 && at < P.nodes.length {
+    const n = nodeAt(at)
+    if n is OptMember && !n.omDot { return n }
+    at = if n is OptMember { n.omObj } else { stepBefore(at) }
   }
-  if !(first is OptMember) { return unbuilt(w, node, "this `?.`") }
-  const of = first.omObj
-  const read = (from: Value) => {
-    let v = from
-    for k in 0 until links.length {
-      const at = links[links.length - 1 - k]
-      const n = nodeAt(at)
-      if n is OptMember && v.ty != NEVER { v = partOf(w, v, n.omProp, of, at) }
-    }
-    return v
-  }
+  return null
+}
+
+// The value of chain `node` where its guarded receiver, `of`, is `x`.
+function stepsOf(w: Walk, of: i32, x: Value, node: i32, want: i32): Value {
+  w.ready[of] = x
+  const v = expr(w, node, want)
+  w.ready.delete(of)
+  return v
+}
+
+// The chain that ends at `node`, whose `?.` is `guard`: null where its receiver is, and then no step after it
+// runs (T5.2a). The steps are walked as without the guard, and find the receiver among `ready`.
+function optional(w: Walk, guard: OptMember, node: i32, want: i32): Value {
+  const of = guard.omObj
   w.asks = bare(of)
   const v = expr(w, of, -1)
   const m = v.maybe
   if m != null || !isGone(v.ty) {
-    const n = nodeAt(head)
     findsNull(
       w,
-      head,
+      node,
       m == null && shapeOf(w.ts, v.ty) == NULL,
       "dead-optional-chain",
       v.ty,
       of,
-      if n is OptMember { n.omProp } else { "" },
+      guard.omProp,
     )
   }
   if m == null && shapeOf(w.ts, v.ty) == NULL { return v }
-  if m == null && !mayBeNull(w.ts, v.ty) { return read(v) }
+  if m == null && !mayBeNull(w.ts, v.ty) {
+    return stepsOf(w, guard.omObj, v, node, want)
+  }
   const held = if m == null { lasting(w, operand(w, v, of)) } else { v.op }
   const has = lasting(
     w,
     if m == null { let_(w.b, BOOL, { poOp: "not", poArgs: [isNull(w, held, v.ty)] }) } else { m.has },
   )
   const outer = w.b.at
+  const live = w.live
+  const unset = w.unset
   const a = armWith(
     w,
     node,
-    () => read(if m == null { present(w, held, v.ty) } else { m.take() }),
+    () => stepsOf(
+      w,
+      of,
+      if m == null { present(w, held, v.ty) } else { m.take() },
+      node,
+      want,
+    ),
   )
+  if a.live && a.value.ty == VOID {
+    // As a statement: a step that gives nothing has no value, whether it runs or not.
+    w.b.at = outer
+    w.live = live
+    w.unset = unset
+    stmt(w.b, sIf(has, a.body, [], -1, false))
+    return plain(VOID, ovOf(-1))
+  }
+  w.unset = unset
   const b = armWith(w, node, () => nullValue())
   return choice(w, has, a, b, node, -1, outer)
 }
@@ -1997,8 +2040,8 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
     return if met == other { met } else { heldAt(w.ts, slotType(w.ts, met)) }
   }
   // A constant goes where the other side's type has a place for it.
-  if takesConstant(w, a, b) { return a.ty }
-  if takesConstant(w, b, a) { return b.ty }
+  if a.tree == null && takesConstant(w, a.ty, b) { return a.ty }
+  if b.tree == null && takesConstant(w, b.ty, a) { return b.ty }
   const nullable = withNull(w, a, b)
   if nullable != NEVER { return nullable }
   const t = oneOf(w.ts, given(w.opens, a.ty), given(w.opens, b.ty))
@@ -2022,13 +2065,12 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
   return severalOf(w, a, b)
 }
 
-// Whether `v`, of several types, one of which may be `null`, has one for constant `c`.
-function takesConstant(w: Walk, v: Value, c: Value): boolean {
+// Whether `ty`, of several types, one of which may be `null`, has one for constant `c`.
+export function takesConstant(w: Walk, ty: i32, c: Value): boolean {
   const t = if c.tree != null { numeralIn(w.ts, c.tree) } else { literalOf(w.ts, c) }
   return t >= 0
-    && v.tree == null
-    && (isSeveral(w.ts, v.ty) || mayBeNull(w.ts, v.ty))
-    && deliver(w.ts, t, v.ty, true).how != "refused"
+    && (isSeveral(w.ts, ty) || mayBeNull(w.ts, ty))
+    && deliver(w.ts, t, ty, true).how != "refused"
 }
 
 // Says that values `all`, of `nodes`, are of no one type where they meet at `node`. A record that is no new
@@ -2068,6 +2110,6 @@ export function notOne(w: Walk, all: Value[], nodes: i32[], node: i32) {
 function severalOf(w: Walk, a: Value, b: Value): i32 {
   const own = (v: Value) => if v.tree == null { v.ty } else { numeralIn(w.ts, v.tree) }
   const t = settle(w.ts, join(w.ts, [own(a), own(b)]))
-  const goes = (v: Value) => v.tree != null || deliver(w.ts, v.ty, t, false).how != "refused"
+  const goes = (v: Value) => v.tree != null || arrive(w.ts, v.ty, t).how != "refused"
   return if !goes(a) || !goes(b) { NEVER } else if isBox(w.ts, t) { heldAt(w.ts, t) } else { t }
 }

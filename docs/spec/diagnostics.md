@@ -194,7 +194,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `fraction-exact-cast` | warning | `q as! T`, `T` an integer type and `q` a float that is not a constant expression, whose value as written in the module, never through a call, may hold a `/` or `%` (below); the note names the rounding functions of [E8.2](expressions.md#e8-2) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
-| `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively |
+| `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively; or a call, wherever its result is dropped, that has no other effect (below) |
 | `discarded-tail-value` | warning | a pure expression left at the tail of a function's block body that returns no value, its value discarded ([expressions.md §E13.1](expressions.md#e13-1)) |
 | `return-void-value` | warning | a block body's last statement is a `return` of a `void` value, which the bare call does alike; an earlier `return` of one is not warned |
 | `shadowed-local` | warning | a block-scoped binding hiding one of the same function, unless its name is `_` |
@@ -223,6 +223,21 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
 | `shift-mask-is-logical-shift` | hint | `(x >> k) & mask` that is exactly `x >>> k` |
 | `inferred-export-param` | hint | an uncalled export's parameter type inferred from its body |
+
+A call has no other effect when nothing it runs changes an object or variable that exists outside
+the call, or uses the host. A call that may stop the program at a `!`, an `as!` or a function that
+returns `never`, written outside std, has one: it may be there for the stop. An index or a division
+that may fail and a loop that may not end do not count. A call through a value whose function is not
+known is not warned.
+
+```vl
+const xs = [1, 2]
+xs.reversed()
+xs.reverse()
+print(xs[0]) // prints 2
+```
+
+`xs.reversed()` is warned, since nothing uses the copy; `xs.reverse()` is not, since it changes `xs`.
 
 ```vl layout
 function f(n: i32): i32 {
@@ -319,7 +334,7 @@ print(maybe(40.0)) // prints null
 > every assignment to hold a quotient because which assignment reaches the cast is a flow fact the
 > finding does not track, and a warning on a quotient since overwritten would be false.
 
-> Status: partial: a write of `null` does not narrow `x` to `null`, so `dead-coalesce-left` and `dead-optional-chain` are silent there.
+> Status: partial: a write of `null` does not narrow `x` to `null`, so `dead-coalesce-left` and `dead-optional-chain` are silent there, and a call whose result is dropped is not warned.
 
 The set of findings may grow. A new finding is never an error, so it never refuses a
 program that was legal.

@@ -145,17 +145,15 @@ import { atRep, newSteps, placeSteps } from "./retag"
 import { PartOp, Way, partFunction } from "./parts"
 import { ownOf } from "./fits"
 import {
-  BOX_VECTOR,
-  BoxHeaps,
+  BoxKind,
   Boxing,
+  REF_BOX,
   STRUCT,
   addBoxes,
-  boxHeaps,
-  boxNames,
+  boxEntry,
   crossed,
   lookFunction,
   typeOf,
-  vectorHeap,
   widening,
 } from "./boxes"
 import {
@@ -292,11 +290,11 @@ type Build = {
   deletes: boolean,
   // The functions that read or write a part of one of those, in the order they are met.
   parts: Map<string, Part>,
-  // The heap types of boxes, once there is one, and the number of each member by its layout.
-  // The heap types of boxes that the function being written may name.
-  boxed: string[],
-  boxes: BoxHeaps | null,
-  tags: Map<i32, i32>,
+  // Whether a type has values of several types, the heap types of boxes by name, those that the function
+  // being written names, and the name of each member by its layout.
+  unions: boolean,
+  boxes: Map<string, i32>,
+  boxed: Map<string, boolean>,
   members: Map<i32, string>,
   // The tests that code asks of values, by their keys, and what each one asks.
   asks: Map<string, Ask>,
@@ -626,9 +624,9 @@ export function buildProgram(
     keyLists: Map(),
     deletes,
     parts,
-    boxed: [],
-    boxes: null,
-    tags: Map(),
+    unions: false,
+    boxes: Map(),
+    boxed: Map(),
     members: Map(),
     asks,
     looks,
@@ -645,7 +643,7 @@ export function buildProgram(
   const add = (key: string, own: Code | null, make: () => IrFn): string => {
     p.uses = Map()
     p.kin = Map()
-    p.boxed = []
+    p.boxed = Map()
     p.places = ""
     p.asked = ""
     const ir = make()
@@ -1000,40 +998,32 @@ function given(p: Build, r: i32): u8[] {
   return out
 }
 
-// A box is on one heap type whatever it holds, whose members' reps tell it from the box of another union.
+// A value of several types is a reference to any struct, which is on the heap type of one of them.
 function mintedBox(p: Build, r: i32, n: RBox): i32 {
-  const heaps = boxesOf(p)
-  const own = opened(p, r, heaps.any, -1)
-  p.heaps[own] = unitTypeName(heaps.any)
+  p.unions = true
+  const own = opened(p, r, STRUCT, -1)
   return filled(p, r, own, { rbArms: n.rbArms.map((a) => minted(p, a)) })
 }
 
-function boxesOf(p: Build): BoxHeaps {
-  const h = p.boxes ?? boxHeaps()
-  p.boxes = h
-  if p.boxed.length == 0 { p.boxed = boxNames() }
-  return h
-}
-
-// The heap type of a box with a vector in it.
-function vectorsOf(p: Build): i32 {
-  const h = boxesOf(p)
-  if !p.boxed.includes(BOX_VECTOR) { p.boxed.push(BOX_VECTOR) }
-  return vectorHeap(h)
-}
-
-// The number of the member written at layout `at`, by its content. A member that only its function type
-// tells apart has the number of its arm, which a box that goes to another union is given anew (`unions.vl`).
-function tagOf(p: Build, at: i32): i32 {
-  const had = p.tags[at]
+// The heap type of the box of the member named `key`, which holds a `holds`.
+function boxOf(p: Build, key: string, holds: BoxKind): i32 {
+  const name = if key == REF_BOX { key } else { "box " + key }
+  p.boxed[name] = true
+  const had = p.boxes[name]
   if had != null { return had }
-  const key = typeKey(p.ts, at)
-  let h = 0
-  for b in key { h = (h * 31 + b) & 0x7fffffff }
-  if (p.members[h] ?? key) != key { p.missing = "two types with one number" }
-  p.members[h] = key
-  p.tags[at] = h
-  return h
+  const over = if holds == "ref" && key != REF_BOX { boxOf(p, REF_BOX, "ref") } else { -1 }
+  const heap = unitType(name)
+  p.boxes[name] = heap
+  unitTypeSet(heap, boxEntry(holds, over))
+  if over >= 0 { repStoreOver(heap, over) }
+  return heap
+}
+
+// The name of the member written at layout `at`, by its content.
+function memberKey(p: Build, at: i32): string {
+  const key = p.members[at] ?? typeKey(p.ts, at)
+  p.members[at] = key
+  return key
 }
 
 // What `boxes.vl` reads of the program.
@@ -1041,8 +1031,6 @@ function boxing(p: Build): Boxing {
   return {
     ts: p.ts,
     ls: p.layouts,
-    heaps: () => boxesOf(p),
-    vector: () => vectorsOf(p),
     rep: (r) => {
       const own = minted(p, r)
       p.kin[own] = true
@@ -1051,7 +1039,8 @@ function boxing(p: Build): Boxing {
     },
     repOf: (t) => repOf(p, t),
     storage: (t) => storageOf(p.ts, p.layouts, t),
-    tag: (at) => tagOf(p, at),
+    key: (at) => memberKey(p, at),
+    box: (key, holds) => boxOf(p, key, holds),
     look: (a) => lookAt(p, a),
     ask: (f, a, o): Rhs => {
       const key = askKey(p.ts, a)
@@ -1416,7 +1405,7 @@ function needsOf(
     unGlobals: globals
       .filter((g) => !isFact(g.key))
       .map((g) => ({ usType: g.key, usRep: repOf(p, g.ty) })),
-    unTypes: p.boxed,
+    unTypes: p.boxed.keys(),
     unCallees: ir.irSigFn.mapIndexed(
       (at, k) => ({
         ulName: p.names[at],
@@ -1492,14 +1481,14 @@ function irOf(p: Build, i: Instance): IrFn {
     )
   }
   f.irBody = if p.known.length == 0 { copied(c.body) } else { chosenIn(p, f, c.body) }
-  if p.boxes != null || p.looks.length > 0 {
+  if p.unions || p.looks.length > 0 {
     const s = newSteps(f)
     const vars = f.irVars.length
     addBoxes(boxing(p), s, c)
     for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
     placeSteps(s)
   }
-  if p.several.length > 0 || p.boxes != null { addSteps(p, f) }
+  if p.several.length > 0 || p.unions { addSteps(p, f) }
   addMapReads(p, f)
   dropUnread(f, plain)
   noteStretches(f, c)
@@ -2067,11 +2056,17 @@ function putRep(p: Build, l: UnitLink, out: u8[], r: i32) {
   out.push(if p.nullable.has(r) { 0x63 } else { 0x64 })
   const own = p.heaps[r]
   const shared = p.runtime[r]
-  if own != null { putSleb(out, unitLinkType(l, own)) }
-  else if shared != null { putSleb(out, unitLinkRuntime(l, shared)) }
-  else if n is RPrim { putSleb(out, unitLinkRuntime(l, "string")) }
-  else if n is RLayouts || p.structs.has(r) { putSleb(out, STRUCT) }
-  else { p.missing = "a parameter or a result of this type" }
+  if own != null {
+    putSleb(out, unitLinkType(l, own))
+  } else if shared != null {
+    putSleb(out, unitLinkRuntime(l, shared))
+  } else if n is RPrim {
+    putSleb(out, unitLinkRuntime(l, "string"))
+  } else if n is RLayouts || n is RBox || p.structs.has(r) {
+    putSleb(out, STRUCT)
+  } else {
+    p.missing = "a parameter or a result of this type"
+  }
 }
 
 function putSleb64(out: u8[], v: i64) {

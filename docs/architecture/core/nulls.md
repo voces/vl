@@ -28,8 +28,10 @@ later in the same condition leaves nothing shown. Each arm of an `if` starts fro
 it, since the other arm's writes are not on its path. What the right side of `??` or the
 links after `?.` come to know ends with them (`exprs.vl:armWith`), since they run only sometimes. A
 loop counts its writes before its first turn (`forgetWritten`), since a later turn comes after
-them: a variable that it assigns counts as written, a field that it writes and a call that it makes
-as done. Nothing that a turn shows holds after the loop. Where a fact leaves no type at all, the arm it guards has no code (`rulesOut`). Where the
+them: a variable that it assigns counts as written, and a field that it writes as done. What its calls
+write is known once the loop is walked. Where that ends a fact that the turns were walked under
+(`turned`), the instance keeps the names, by loop (`Instance.turns`), and its body is walked again
+with them counted ahead. Nothing that a turn shows holds after the loop. Where a fact leaves no type at all, the arm it guards has no code (`rulesOut`). Where the
 types alone say so, the arm is not walked: an instance is walked at the types of its call, and
 `if r != null` has no arm for a call that hands over `null`. Where the part's whole type passes
 the test and only what was known before rules the arm out (`Fact.byKnown`: `showSplit` splits the
@@ -41,6 +43,11 @@ is said of a read of it.
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
 the value or null (`orNull`).
 
+What follows `?.` in one chain, its calls, reads and indexes, runs only where the value before it is
+one (T5.2a). `exprs.vl:guardOf` finds the first `?.` of a chain, and `optional` tests its receiver once
+and walks the whole chain again with that receiver's value given (`Walk.ready`), so each link has the
+one walk that it has without a `?.`.
+
 A fact about a field (`o.k.j`), or about a variable that functions share, holds a count too: the
 walk counts each call and each write to a field (`bump`), and remembers the count at the last
 write of each field name and at the last call. Such a fact stands while no call and no write to a
@@ -49,8 +56,8 @@ may hold one object. A call counts where the function is decided (`calls.vl:call
 language does itself, as `print` where no declaration takes the name, ends nothing.
 
 A call counts as the writes of its function. A walk keeps the field names that it wrote
-(`Walk.wrote`), with "()" where it called a host function or a value that may be one of several functions, or wrote a variable that
-functions share, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
+(`Walk.wrote`) and the variables that functions share, each under the name of its declaration
+(`apartName`), with "()" where it called a host function or a value that may be one of several functions, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
 walked before its call is counted (`calls.vl:run`), so the call counts those names (`bumpCall`) and
 they become the caller's own: the names of a function hold those of all that it calls. One with
 type parameters and a written result type is walked later, and its call counts as "()". A caller reads
@@ -155,6 +162,9 @@ print, or their refusal.
   statement ends what is known of every element. No element is followed into a loop.
 - A write to a field of a record that is one of several types starts no fact.
 - No test after a loop's end or a `break` shows anything.
+- A `return` counts toward a result that is not written where it is in an arm that what is known
+  rules out (`Walk.ruled`), not where it follows such an `if`, another `return` or a call that never
+  returns.
 - A mistake in an arm that what is known rules out is not reported where it is in a read of the part
   that rules the arm out, where the arm is one of a `match`, or where the fact is of the record
   that holds the tested field.
@@ -162,9 +172,13 @@ print, or their refusal.
   key and a push, and also at a `print`, at a new
   list (`code.vl:changing` leaves a push out by its kind), and at a call of a function that does one of these: the effect table has one class for all
   writes. A class there for writes into a list or a map that exists already removes the last three.
-- A call in a loop ends what is known of every field and shared variable before the loop, whatever
-  its function writes. A call of a function that writes a shared variable ends everything, and so
-  does a call through a value that may be one of several functions.
+- A call through a value of a written function type ends every fact but the one below: one about a field, an element or a variable
+  that functions share. A read after it that needs the fact is refused by name.
+- A test that shows a variable's type by the fields it looked at (`u is A`, told by `k: "a"`) stands over a
+  call through a value on trust (`Fact.rests`). The instance notes the type at the read
+  (`Instance.trusts`), and every assignment to a field notes its name and the type of its value
+  (`Instance.stores`). Once the program is walked, `writes.vl:brokenTrusts` refuses the read by name if some
+  store puts another type in a field of that name, in whatever record.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.
 - A function with no written result type whose result holds its own result is refused.
