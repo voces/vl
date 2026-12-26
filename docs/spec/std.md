@@ -738,17 +738,18 @@ The result is `{ value: T } | JsonError` ([STD2.4](#std2-4)). `fromJsonValue` ha
 - **Members:** a missing member is `null` where its field takes `null`, and an error elsewhere. A
   member that the record has no field for is dropped. A name given twice is an error, as it is for `parseJson`.
 - **Strict:** both functions take a second argument, `mode`, which is `"lenient"` unless given. With
-  `"strict"`, a member that a record has no field for is an error, in nested records and lists too. A map still takes
-  any name and `Json` any value, and nothing else changes: `8080.0` is an `i32` in both modes.
+  `"strict"`, a member that a record has no field for is an error, and so it is in every record inside `T`,
+  in a list or a map too. A map itself still takes any name and `Json` any value, and nothing else changes: `8080.0` is an `i32` in both modes.
 - **Sharing:** a part that `fromJsonValue` reads as `Json`, or as a union of its members, is that part itself and not a copy.
   Every other list, map and record is new.
 
 The error is the first one met. `fromJson` goes through the text, and looks for missing members at
-the end of their object. `fromJsonValue` looks for unknown members first, and then goes through a
-record's fields in a field walk's order ([functions.md §T9.12](functions.md#t9-12)), so where several things are wrong it may give another of them.
+the end of their object. `fromJsonValue` takes one record at a time: with `"strict"` it looks for that
+record's unknown members first, and then goes through its fields in a field walk's order
+([functions.md §T9.12](functions.md#t9-12)). So where several things are wrong it may give another of them.
 - Its `kind` is `"mismatch"` for a value that doesn't fit, `"missing"` for a missing member, `"unknown"`
-  for one that has no field, and otherwise one of `parseJson`'s. After a `"mismatch"` or an `"unknown"` the rest of the text may not be JSON.
-- The `path` of these three is a JSON Pointer to the value, or to where a missing member would be.
+  for one that has no field, and otherwise one of `parseJson`'s. After any of these three the rest of the text may not be JSON.
+- The `path` of those three is a JSON Pointer to the value, or to where a missing member would be.
 - `at` is the byte offset of the value, of the unknown member's name, or of the object that lacks a member. It is 0 for an error that `fromJsonValue` finds.
 
 ```vl
