@@ -16,14 +16,14 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
-import { loadWasmChecker, seedModule } from "../../lsp/src/wasmCheckerNode.ts";
 import {
   type Completion,
   typeCompletionsFromWasm,
 } from "../../lsp/src/typeFeatures.ts";
 import type { WasmTypeName } from "../../lsp/src/wasmChecker.ts";
 import { completion, initLsp } from "../../playground/src/lspAdapter.ts";
-import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
+import { loadWasmChecker, seedModule } from "../../lsp/src/wasmCheckerNode.ts";
+import { checkerOf } from "./support/seed.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -177,8 +177,7 @@ const module = seedExists
 
 test("type completion: the playground offers the type with its prose", { skip: ignore }, async () => {
   if (!module) throw new Error(`no seed at ${SEED}`);
-  const instance = new WebAssembly.Instance(module, {});
-  initLsp(createWasmChecker(() => instance.exports as unknown as Exports));
+  initLsp(checkerOf(module));
   const cs = await completion(LOCAL, { line: 6, character: 0 });
   const pt = cs.find((c) => c.label === "Pt");
   if (pt === undefined) throw new Error("no `Pt` item");

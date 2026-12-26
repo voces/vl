@@ -3,7 +3,7 @@
 // small integer type is an `i32` once it is read.
 
 import { Held, Made, eitherExact, madeAlone, madeOpen, numeralAs } from "./made"
-import { given, givenSoFar, isOpen, withSets } from "./opens"
+import { given, givenSoFar, isOpen, ownerOf, rise, withSets } from "./opens"
 import { deliver } from "./deliver"
 import { BinExpr, Ident, Index } from "../ast"
 import { OImm, OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
@@ -37,6 +37,7 @@ import {
   functionsIn,
   holdsFunc,
   isOneOf,
+  kindOf,
   knownAs,
   madeKind,
   ownOf,
@@ -50,6 +51,7 @@ import {
   NEVER,
   NOTHING,
   TypeNode,
+  Types,
   U16,
   U8,
   UNKNOWN,
@@ -76,12 +78,14 @@ import {
   held,
   inVariable,
   isApart,
+  isFunction,
   isGone,
   isNum,
   isShared,
   lasting,
   meets,
   noValue,
+  noteRises,
   plain,
   puts,
   replaced,
@@ -226,6 +230,10 @@ export function intoPart(
   } else if v.tree == null && isOneOf(w.ts, v.ty, own) {
     const t = unionOf(w.ts, membersOf(w.ts, v.ty).map((m) => ownOf(w.ts, m)))
     o = into(w, plain(t, v.op), own, node)
+  } else if holdsFunc(w.ts, slot) && namesMore(w.ts, own, slot) {
+    // The box there says whether it is a function known by its name.
+    o = into(w, v, own, node)
+    wrote(w, to, name, plain(slot, v.op), node)
   } else {
     // What the place itself refuses is said as at any other place.
     o = into(w, v, slot, node)
@@ -233,9 +241,10 @@ export function intoPart(
       if v.tree != null && deliver(w.ts, slot, own, false).how != "refused" {
         o = into(w, v, own, node)
       } else {
-        // The functions that the value's own names know there can take one more, which isn't built.
+        // The functions that the value's own names know there take one of the written type more, from the next round on.
         if holdsFunc(w.ts, own) && blind(w.ts, own) == blind(w.ts, slot) {
           unbuilt(w, node, BY_NAME)
+          setsTake(w, own, slot)
         } else {
           fault(w, node, { q: "narrow", to: own, from: v.ty, name })
         }
@@ -243,6 +252,50 @@ export function intoPart(
     }
   }
   return if w.faults.length > wrong { null } else { o }
+}
+
+// Whether `own` differs from `slot` only in that it names functions beside each function type of `slot`.
+function namesMore(ts: Types, own: i32, slot: i32): boolean {
+  if same(ts, own, slot) { return true }
+  if membersOf(ts, slot).some((m) => isFunction(ts, m)) {
+    return isOneOf(ts, slot, own)
+  }
+  const a = kindOf(ts, own)
+  const b = kindOf(ts, slot)
+  return blind(ts, own) == blind(ts, slot)
+    && a.form == b.form
+    && a.kids.length == b.kids.length
+    && ["list", "map", "record"].includes(a.form)
+    && !b.kids
+    .mapIndexed((k, i) => namesMore(ts, a.kids[i], k))
+    .includes(false)
+}
+
+// Has each set of functions in `own` that a new list, map or record of the module began with take any function of the
+// type that `slot` has there too.
+export function setsTake(w: Walk, own: i32, slot: i32) {
+  const x = w.opens
+  const types = membersOf(w.ts, slot).filter((m) => isFunction(w.ts, m))
+  if types.length == 0 {
+    const a = kindOf(w.ts, own)
+    const b = kindOf(w.ts, slot)
+    if a.form != b.form || a.kids.length != b.kids.length { return }
+    for k, i in b.kids {
+      if holdsFunc(w.ts, k) { setsTake(w, a.kids[i], k) }
+    }
+    return
+  }
+  for o in x.all.values() {
+    if o.by != "functions" || o.ty < 0 || !same(w.ts, given(x, o.name), own) {
+      continue
+    }
+    const had = o.ty
+    for t in types { rise(x, o.name, t, "write") }
+    if o.ty != had && o.reader == "walk" && o.owner != ownerOf(w.i) {
+      w.run.told.add(o.owner)
+    }
+  }
+  noteRises(w)
 }
 
 // `o`, which `intoPart` gave for a part read as a `seen`, in a variable where the write is `used` or `later`

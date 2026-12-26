@@ -16,9 +16,10 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { codeActions, completion, diagnostics, initLsp, organizeImports, setWorkspace } from "../../playground/src/lspAdapter.ts";
-import { createWasmChecker, type Exports, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
+import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { wrapStdReader } from "../../lsp/src/editorText.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
+import { checkerOf } from "./support/seed.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -31,10 +32,9 @@ const module = seedExists
 // Returns the checker so a test can read its `graphCheckCount` call-counter.
 const init = (): WasmChecker => {
   if (!module) throw new Error(`no seed at ${SEED}`);
-  const instance = new WebAssembly.Instance(module, {});
   // `wrapStdReader` is the browser's own reader wrapper — a `std:` key resolves
   // from the embedded map — so a UFCS import fix's `import "std:test"` resolves.
-  const checker = createWasmChecker(() => instance.exports as unknown as Exports, wrapStdReader);
+  const checker = checkerOf(module, wrapStdReader);
   initLsp(checker);
   return checker;
 };

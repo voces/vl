@@ -19,9 +19,10 @@ import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 import { COMPILER, ROOT, STD, VL, binaryen, command, exists, nativeEnv } from "./support/tree.ts";
-import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
+import { createWasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { load } from "../../runtime/loader.js";
 import { optimizeModule, runWasmOpt, type Binaryen } from "../../compiler/optHost.ts";
+import { instanceOf } from "./support/seed.ts";
 
 const WASM_OPT = binaryen("wasm-opt");
 
@@ -80,16 +81,16 @@ const seed = ENABLED ? new WebAssembly.Module(readFileSync(COMPILER) as BufferSo
 // by its checkout-relative path, as the native host keys it, since a module's merge suffix (and so
 // an imported program's `--names` section) is derived from that key.
 const jsBuild = async (path: string, key: string, v: Variant): Promise<{ emitted: Uint8Array; out: Uint8Array }> => {
-  const inst = new WebAssembly.Instance(seed!, {});
-  if (v.lowMemory) (inst.exports.setLowMemoryUnused as (n: number) => number)(v.lowMemory);
-  const checker = createWasmChecker(() => inst.exports as unknown as Exports);
+  const inst = instanceOf(seed!);
+  if (v.lowMemory) (inst.setLowMemoryUnused as (n: number) => number)(v.lowMemory);
+  const checker = createWasmChecker(() => inst);
   checker.setOptimized(true);
   checker.setEmitNames(v.names === true);
   const { bytes, diagnostics } = await checker.compile(readFileSync(path, "utf8"), key, read);
   if (bytes === undefined) {
     throw new Error(`${path}: want a module, got diagnostics ${JSON.stringify(diagnostics)}`);
   }
-  const fresh = new WebAssembly.Instance(seed!, {}).exports;
+  const fresh = instanceOf(seed!);
   const out = optimizeModule(fresh, B, bytes, {
     release: v.flag === "-O3",
     names: v.names,

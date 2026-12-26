@@ -20,7 +20,7 @@ type Dump = {
 };
 
 const dump = (src: string): Dump => {
-  const e = seedExports();
+  const e = seedExports("old");
   if (typeof e.rowDumpBuild !== "function") {
     throw new Error(
       "the seed has no rowDumpBuild export; run scripts/refresh-compiler.sh",
