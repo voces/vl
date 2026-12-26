@@ -28,7 +28,8 @@ import {
   tsKindAt,
   tsTextAt,
 } from "../ast"
-import { replaceAll } from "std:str"
+import { includes, some } from "std:array"
+import { lastIndexOf, replaceAll, startsWith } from "std:str"
 import { OImm, OStr } from "../ir"
 import { isRun, namedTree } from "./consts"
 import {
@@ -38,8 +39,10 @@ import {
   Instance,
   Known,
   Module,
+  SETTLED,
   Signature,
   asideOf,
+  instanceOf,
   newInstance,
   noteAsk,
 } from "./record"
@@ -69,17 +72,21 @@ import {
   typeofIn,
 } from "./annotations"
 import { fieldOf, split, writtenTwins } from "./joins"
-import { hasOwnHash, knownAs } from "./fits"
+import { hasOwnHash, knownAs, ownOf } from "./fits"
+import { isInnerName } from "./bytes_io"
+import { MACHINE, machineAnswer } from "./numbers"
 import { overlap } from "./overlaps"
 import { baseOf, isOfBlock, shapeOf, structure } from "./shapes"
-import { newtypeOf } from "./types"
+import { funcOf, newtypeOf } from "./types"
 import {
   Binding,
+  Run,
   Value,
   Walk,
   bare,
   binding,
   bindingOf,
+  bringIn,
   constant,
   deliverTo,
   event,
@@ -90,6 +97,7 @@ import {
   mayBeNull,
   newWalk,
   noValue,
+  placeText,
   plain,
   readOf,
   unbuilt,
@@ -97,7 +105,14 @@ import {
 import { hostKey } from "./hosts"
 import { settle } from "./solve"
 import { heldAt, varies } from "./types"
-import { annTsOf, nodeAt, nodeChildren } from "./tree"
+import {
+  annTsOf,
+  callHasTyArgs,
+  callTyArgsOf,
+  fnTpBoundOf,
+  nodeAt,
+  nodeChildren,
+} from "./tree"
 
 // What `name` is at the top level of `m`. The question is logged with the asking instance, the
 // answer "absent" too, and answered once: what is wrong with the declaration is the module's.
@@ -466,7 +481,7 @@ function scopeOf(w: Walk, problems: Problem[]): Scope {
   return {
     names: {
       decls: w.m.names.decls,
-      valueType: (at, args, top) => if args.length == 0 { typeOfValue(w, at, top) } else { noTypeOf(w, at) },
+      valueType: (at, args, top) => if args.length == 0 { typeofAt(w, at, top) } else { noTypeOf(w, at) },
     },
     vars: w.i.types,
     problems,
@@ -512,6 +527,91 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
     if t >= 0 { return knownAs(w.ts, t) }
   }
   return noTypeOf(w, node)
+}
+
+// The type that `typeof` gives of the name or the field path at `node`, or -1 after a fault (T11.3).
+function typeofAt(w: Walk, node: i32, top: boolean): i32 {
+  const n = nodeAt(node)
+  const args = if callHasTyArgs(node) { callTyArgsOf(node).map((t) => typeAt(w, t)) } else { [] }
+  if args.includes(NEVER) { return -1 }
+  const own = if n is Ident && (top || bindingOf(w, n.identName) == null) { answerOf(w, w.m, n.identName) } else { null }
+  const isNamed = own != null && own.means == "function"
+  const t = if isNamed { -1 } else { typeOfValue(w, node, top) }
+  if !isNamed && t < 0 { return -1 }
+  const f = if isNamed { own } else { functionOf(w, t) }
+  const name = placeText(node)
+  if f == null {
+    if args.length == 0 { return t }
+    fault(w, node, { q: "not generic", name })
+    return -1
+  }
+  const s = f.sig
+  const holes = if s == null || s.holes == null { 0 } else { s.holes.names.length }
+  if holes == 0 && args.length > 0 {
+    fault(w, node, { q: "not generic", name })
+    return -1
+  }
+  if args.length == 0
+    && s != null
+    && (holes > 0 || s.params.some((p) => p < 0)) {
+    fault(
+      w,
+      node,
+      {
+        q: "annotation",
+        name: "`typeof "
+          + name
+          + "`: `"
+          + name
+          + "` holds a generic function, so it names no one type here — annotate the place with the instance you mean",
+      },
+    )
+    return -1
+  }
+  const at = typeOfFunction(w, f, args)
+  return if at >= 0 { at } else if isNamed || args.length > 0 { noTypeOf(w, node) } else { t }
+}
+
+// The type of function `a` at type arguments `args`, or -1 where it is not built. It takes a value for each parameter,
+// also one with a default, and a list for a rest parameter.
+function typeOfFunction(w: Walk, a: Answer, args: i32[]): i32 {
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  if a.within != null
+    || !(d is FuncDecl)
+    || d.fnTyParams.length != args.length {
+    return -1
+  }
+  const own = newWalk(w.run, asideOf(a.home))
+  for name, k in d.fnTyParams {
+    if fnTpBoundOf(a.node, k) >= 0 { return -1 }
+    own.i.types[name] = args[k]
+  }
+  const s = signatureOf(own, a.node, d)
+  if s == null
+    || s.params.some((p) => p < 0 || p == NEVER)
+    || s.result == NEVER {
+    return -1
+  }
+  let result = s.result
+  if result < 0 {
+    const i = instanceOf(
+      w.ts,
+      w.run.all,
+      a.home,
+      a.name,
+      a.node,
+      s.params,
+      args,
+      -1,
+      -1,
+      false,
+    )
+    noteAsk(w.run.all, w.i, "call", a.home.key, i.key, i)
+    settle(w.run.solve, i, w.i, w.run.walk)
+    if i.at != SETTLED || i.wrong || i.result == NEVER { return -1 }
+    result = knownAs(w.ts, i.result)
+  }
+  return funcOf(w.ts, s.params, s.params.map((_p) => false), result)
 }
 
 // The type written for a function's result at annotation `node`.
@@ -574,6 +674,10 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
       } else {
         w.faults.push(...own.faults)
       }
+    }
+    // The types written after it may name it (T11.3).
+    if ty >= 0 && ty != NEVER {
+      bringIn(w, binding(q.parName, p, ty, -1, true, -1))
     }
     params.push(ty)
     names.push(q.parName)
@@ -719,4 +823,66 @@ export function givenBack(node: i32): i32 {
     if at >= 0 { return at }
   }
   return -1
+}
+
+// Walks taken `i` once more on a copy, for the functions that it makes. False where that is going on already, or
+// where nothing says what is around `i`, a function inside another: a walk of what calls it does.
+function remade(run: Run, i: Instance): boolean {
+  if run.remaking.has(i.key) { return false }
+  run.remaking[i.key] = true
+  if i.name.includes("/") && i.stands == null && !run.placed.has(i.key) {
+    const ask = "call " + i.home.key + "#" + i.key
+    for p in run.all.list {
+      if p !== i && p.taken && p.asks.has(ask) && !run.placed.has(i.key) {
+        remade(run, p)
+      }
+    }
+  }
+  const known = !i.name.includes("/")
+    || i.stands != null
+    || run.placed.has(i.key)
+  if known { run.remake(i) }
+  run.remaking.delete(i.key)
+  return known
+}
+
+// The function of type `name` inside another of a taken module, whose maker is walked again to tell, or null.
+function madeAgain(run: Run, name: string): Answer | null {
+  const i = if isInnerName(name) { run.makes[name] } else { null }
+  if i == null || !i.taken { return null }
+  const commons = run.commons.length
+  if !remade(run, i) || run.commons.length > commons { return null }
+  return run.funcs[name]
+}
+
+// The function that a value of type `t` is, or null where its type does not say. Nothing else reads `Run.funcs`,
+// which lacks those of a taken module until something asks.
+export function functionOf(w: Walk, t: i32): Answer | null {
+  const n = typeNode(w.ts, structure(w.ts, ownOf(w.ts, t)))
+  if n.form != "known" { return null }
+  const had = w.run.funcs[n.name] ?? madeAgain(w.run, n.name)
+  if had != null && had.within != null {
+    const makers = w.run.makers[n.name] ?? []
+    if !makers.includes(w.run.open) {
+      const m = w.run.modules[w.run.open]
+      for maker in makers {
+        if m != null { m.rests[maker] = true }
+      }
+    }
+    return had
+  }
+  if isInnerName(n.name) {
+    for maker in w.run.makers[n.name] ?? [n.name.slice(0, n.name.indexOf("#"))] {
+      w.run.lost[maker] = true
+    }
+    return null
+  }
+  // A walk that names it may be one of the build before.
+  const at = n.name.lastIndexOf("#")
+  if n.name.startsWith(MACHINE) {
+    return machineAnswer(w, n.name.slice(MACHINE.length, n.name.length))
+  }
+  const m = w.run.modules[n.name.slice(0, at)]
+  const a = if m == null { null } else { answerOf(w, m, n.name.slice(at + 1, n.name.length)) }
+  return if a != null && (a.means == "function" || a.means == "extern") { a } else { null }
 }
