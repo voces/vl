@@ -56,11 +56,13 @@ import { callSite, readField, recordNode } from "./records"
 import {
   hasPart,
   isBox,
+  isNew,
   literalBase,
   membersOf,
   rootOf,
   same,
   settledName,
+  shapeMembers,
   shapeOf,
   unnamed,
 } from "./shapes"
@@ -117,6 +119,7 @@ import {
   OWN,
   Value,
   Walk,
+  alikeBase,
   argumentsAt,
   besideNull,
   bindingOf,
@@ -366,11 +369,15 @@ function methodOf(
     mayWrite(w, elementOf(w.ts, x.ty))
     return listMethod(w, x, of, name, n, node)
   }
-  if isMaps(w, x.ty) { return severalMethod(w, x, name, n, node) }
   if isKeyed(w, x.ty) {
     // An entry that is taken out reads as null, whatever the map holds.
     mayWrite(w, -1)
     return mapMethod(w, x, name, n, node)
+  }
+  const maps = if isMaps(w, x.ty) { severalMethod(w, x, name, n, node) } else { null }
+  if maps != null {
+    mayWrite(w, -1)
+    return maps
   }
   if number && isNumberOp(name) { return numberOp(w, name, n, x, of, node) }
   const home = homeOf(w, x.ty)
@@ -1088,6 +1095,19 @@ function print(w: Walk, n: Call, node: i32): Value {
 function printed(w: Walk, v: Value, node: i32, arg: i32): Value {
   const t = rootOf(w.ts, v.ty)
   if isGone(t) { return goneBy([t]) }
+  if t == NOTHING {
+    // No value of the type is ever made.
+    operand(w, v, arg)
+    return plain(VOID, ovOf(-1))
+  }
+  const ms = shapeMembers(w.ts, t)
+  if isNew(w.ts, v.ty) && ms.length > 1 {
+    return printed(w, plain(t, operand(w, v, arg)), node, arg)
+  }
+  const alike = alikeBase(w.ts, t)
+  if alike >= 0 {
+    return printed(w, plain(alike, operand(w, v, arg)), node, arg)
+  }
   if t == NULL {
     const o = operand(w, v, arg)
     if isTemp(w, o) { stmt(w.b, { dpV: o }) }
@@ -1112,13 +1132,16 @@ function printed(w: Walk, v: Value, node: i32, arg: i32): Value {
     F64 => "__print_f64__"
     _ => ""
   }
+  if base != STR && host == "" {
+    fault(w, arg, { q: "print", on: v.ty })
+    return noValue()
+  }
   event(w, "host", if base == STR { "print" } else { host }, node)
   if base == STR {
     w.b.node = node
     stmt(w.b, { efRhs: { pnV: o, pnKind: 2, pnFlush: LINE_END } })
     return plain(VOID, ovOf(-1))
   }
-  if host == "" { return unbuilt(w, node, "a print of this type") }
   w.b.node = node
   const f: Callee = {
     key: host,

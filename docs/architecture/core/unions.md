@@ -31,6 +31,10 @@ functions extend one type, at which code reads a member that may be on several. 
 tell from another member is in such a box too, one for each ([functions](functions.md)). A union whose members storage does not tell apart, as
 `{ k: "a" } | { k: "b" }`, is stored as one of them is, with no box, and a union of texts is a text.
 
+**Its text.** A string's hole asks for the `toString` of the value's own type (`overloads.vl:rendererOf`), and a type
+is that one by its declared name. A union of records loses its name in a place, where each member may be a record
+of more fields, so a hole refuses one that came out of a place and has the members of a union with a `toString`.
+
 **From one type to another.** `unions.vl:restored` writes every step between two stored forms: into a
 box, out of one, or from one member's form to another's. A place written at several types holds
 what the type says, with the layouts that its slots were given. A test accepts each of those layouts as the
@@ -45,8 +49,9 @@ place stores a number, a record or a map, and where the tested record has a fiel
 Where the type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
 
 **Lists and maps of several types.** Several types of list in one value are read, counted and walked at each
-type in turn where a box tells them apart, and as one list of all their elements' types where storage does not
-(`lists.vl:isListy`). `maps.vl:isMaps` does the same for a walk over several types of map, or of set.
+type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
+does not (`lists.vl:asOne`). `maps.vl:isMaps` does the same for a walk over several types of map, or of set, and
+`maps.vl:severalMethod` for their methods, which take one key type.
 
 **`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so
 the last arm of a full `match` has no test. A pattern that is a name is a type or a constant.
@@ -72,6 +77,8 @@ new and stores a field unlike it is refused with that field's name (`exprs.vl:no
 [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type,
 and to a union as the member whose fields and literals are the only ones to take it, or the only one of those
 with all of its fields, or with those alone (`records.vl:onlyOne`).
+A constant goes to a union with several nominal members that take it as the one made of the constant's own type,
+else of the first of `i32`, `i64`, `f64` and `f32` (`deliver.vl:landNew`).
 
 A choice inside another is made first; the arms of a `match` all meet at once.
 
@@ -124,6 +131,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 ## Gaps
 
 - A union of which one member is a union with its own `toString` is refused in a string.
+- Null goes to no nominal type whose own type has it, as `new (string | null)`.
+- A nominal type over several types, as `new (i32 | string)`, is told apart by no test.
+- A new list or record beside `??` takes the type of the way before it, also where it doesn't fit there.
 - A test between two function types is refused where the value's union has no arm for each.
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which is in
   the same box (`tests.vl:tellsViews`).
