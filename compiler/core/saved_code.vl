@@ -79,6 +79,8 @@ import {
   getTypes,
   newOut,
   opened,
+  ownIn,
+  ownOut,
   putBool,
   putCount,
   putLong,
@@ -590,8 +592,18 @@ export function nodesOf(c: Code): i32[] {
 
 // `c` as bytes, or why it can't be said to another build.
 export function bodyBytes(ts: Types, c: Code): { bytes: u8[], why: string } {
-  if c.rest != null { return { bytes: c.rest, why: "" } }
-  const o = newOut(ts, true)
+  const rest = c.rest
+  if rest != null {
+    if !c.own { return { bytes: rest, why: "" } }
+    fill(ts, c)
+    const said = bytesOf(newOut(ts, true), c)
+    pack(ts, c, rest)
+    return said
+  }
+  return bytesOf(newOut(ts, true), c)
+}
+
+function bytesOf(o: Out, c: Code): { bytes: u8[], why: string } {
   putCount(o.b, c.slots)
   putCount(o.b, c.params)
   putType(o, c.result)
@@ -630,9 +642,10 @@ export function pack(ts: Types, c: Code, said: u8[] | null) {
   if c.rest != null { return }
   let bytes = said
   if bytes == null {
-    const b = bodyBytes(ts, c)
+    const b = bytesOf(ownOut(ts), c)
     if b.why != "" { return }
     bytes = b.bytes
+    c.own = true
   }
   c.ats = nodesOf(c)
   c.rest = bytes
@@ -646,8 +659,8 @@ export function pack(ts: Types, c: Code, said: u8[] | null) {
 // Reads the body of `c` where it is still bytes.
 export function fill(ts: Types, c: Code) {
   if c.rest == null { return }
-  c.digest = digestOf(c.rest)
-  const r = opened(ts, c.rest)
+  if !c.own && c.digest == "" { c.digest = digestOf(c.rest) }
+  const r = if c.own { ownIn(ts, c.rest) } else { opened(ts, c.rest) }
   c.rest = null
   c.slots = getCount(r)
   c.params = getCount(r)
@@ -681,4 +694,15 @@ export function fill(ts: Types, c: Code) {
   for _k in 0 until getCount(r) { c.stmts.push(getNode(r)) }
   const nodes = c.ats
   c.ats = c.stmts.map((_n) => nodes[getCount(r)])
+}
+
+// Reads the body of `c`. Where it is bytes, `close` turns it back into those, which this gives.
+export function open(ts: Types, c: Code): u8[] | null {
+  const said = c.rest
+  fill(ts, c)
+  return said
+}
+
+export function close(ts: Types, c: Code, said: u8[] | null) {
+  if said != null { pack(ts, c, said) }
 }

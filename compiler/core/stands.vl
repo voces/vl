@@ -22,12 +22,31 @@ import {
   uses,
 } from "./code"
 import { functionOf, isTaken } from "./known_funcs"
-import { functionsIn, namesFunc, ownOf } from "./fits"
+import {
+  funcAt,
+  functionsIn,
+  holdsFunc,
+  kindOf,
+  namesFunc,
+  ownOf,
+} from "./fits"
 import { intoSlot } from "./lists"
-import { Answer, Instance, NEW, instanceOf, noteAsk } from "./record"
+import { Answer, Instance, Module, NEW, instanceOf, noteAsk } from "./record"
 import { blind, membersOf, same, shapeOf, structure, typeKey } from "./shapes"
+import { isOpen } from "./opens"
+import { THROUGH, isAsIs, passesBy } from "./routes"
+import { isSaid } from "./functions"
 import { settle } from "./solve"
-import { BOOL, NEVER, NOTHING, TypeNode, Types, VOID, typeAt } from "./table"
+import {
+  BOOL,
+  NEVER,
+  NOTHING,
+  TypeNode,
+  Types,
+  VOID,
+  pairKey,
+  typeAt,
+} from "./table"
 import { heldAt } from "./types"
 import { givenBack } from "./tops"
 import {
@@ -41,6 +60,7 @@ import {
   fault,
   inVariable,
   lambdaAt,
+  meets,
   noValue,
   nothing,
   placed,
@@ -48,15 +68,6 @@ import {
   unbuilt,
 } from "./values"
 import { nodeAt } from "./tree"
-
-// How the name of the function that calls through a type begins.
-export const THROUGH = "call "
-
-// The function type that values of type `t` are called through, or null.
-export function funcAt(ts: Types, t: i32): TypeNode | null {
-  const n = typeAt(ts, structure(ts, t))
-  return if n.form == "func" { n } else if n.form == "seen" { funcAt(ts, n.kids[1]) } else { null }
-}
 
 // The parameters that a call through `f` takes and what it gives, as slots of their types.
 function slotsOf(ts: Types, f: TypeNode): i32[] {
@@ -73,7 +84,7 @@ export function standingKey(ts: Types, known: i32, func: i32): string {
 // The instance that calls the function of type `known` as one of written type `func`, which the walk asks about.
 function at(w: Walk, known: i32, func: i32): Instance | null {
   const i = standingAt(w, known, func)
-  if i != null { noteAsk(w.i, "call", i.home.key, i.key, i) }
+  if i != null { noteAsk(w.run.all, w.i, "call", i.home.key, i.key, i) }
   return i
 }
 
@@ -84,16 +95,37 @@ function standingAt(w: Walk, known: i32, func: i32): Instance | null {
     if had != null { return had }
   }
   const a = functionOf(w, own)
+  if a == null { return null }
+  // One of the host or the machine is declared nowhere.
+  return calledAs(
+    w,
+    own,
+    func,
+    a.home,
+    a.name,
+    if a.node < 0 { a.home.root } else { a.node },
+  )
+}
+
+// The instance of module `home` that calls its last argument, a function of type `own`, as one of type `func`.
+function calledAs(
+  w: Walk,
+  own: i32,
+  func: i32,
+  home: Module,
+  name: string,
+  node: i32,
+): Instance | null {
   const f = funcAt(w.ts, func)
-  if a == null || f == null { return null }
+  if f == null { return null }
   const all = slotsOf(w.ts, f)
   const last = all.length - 1
   const i = instanceOf(
     w.ts,
     w.run.all,
-    a.home,
-    a.name + "/at " + typeKey(w.ts, func),
-    a.node,
+    home,
+    name + "/at " + typeKey(w.ts, func),
+    node,
     all.slice(0, last).concat([own]),
     [],
     all[last],
@@ -250,16 +282,23 @@ export function stood(w: Walk, from: i32, to: i32, node: i32, kept: boolean) {
   const via = funcAt(w.ts, from)
   const f = funcAt(w.ts, to)
   if f == null || via != null && same(w.ts, ownOf(w.ts, from), to) { return }
-  if via != null && !passesOn(w, own, via, f) {
-    unbuilt(
-      w,
-      node,
-      "a function at a type with other parameters than the one it has",
-    )
-    return
-  }
-  if n.form != "known" {
-    unbuilt(w, node, "a function at another function type than the one it has")
+  if !goesOn(w, from, to) {
+    if kept {
+      unbuilt(
+        w,
+        node,
+        "a function at a type with other parameters than the one it has",
+      )
+      return
+    }
+    if n.form != "known" {
+      relayed(w, own, to, node)
+      return
+    }
+    // The function goes to the type beside it first: a place that keeps it known only checks that it fits.
+    const by = typeAt(w.ts, structure(w.ts, from)).kids[1]
+    stood(w, own, by, node, false)
+    relayed(w, by, to, node)
     return
   }
   const i = at(w, own, to)
@@ -285,14 +324,110 @@ export function stood(w: Walk, from: i32, to: i32, node: i32, kept: boolean) {
   if w.live { event(w, "call", i.key, node) }
 }
 
+// Whether a value of type `from` that goes to function type `to` can be called there with no thought of the function
+// type it had: it has none, or only its function's own conversions count.
+export function goesOn(w: Walk, from: i32, to: i32): boolean {
+  if funcAt(w.ts, from) == null { return true }
+  const own = ownOf(w.ts, from)
+  return typeAt(w.ts, structure(w.ts, own)).form == "known"
+    && passesOn(w, own, from, to)
+}
+
+// Whether a place of function type `to` may know a function of type `from` by itself. The function then does for each
+// caller what it does as a `to`, whatever type it goes to next: `to` changes nothing that it takes or gives.
+export function staysKnown(w: Walk, from: i32, to: i32): boolean {
+  if !goesOn(w, from, to) { return false }
+  const f = funcAt(w.ts, to)
+  const own = ownOf(w.ts, from)
+  const a = functionOf(w, own)
+  const s = if a == null { null } else { a.sig }
+  if f == null || s == null { return true }
+  const last = f.kids.length - 1
+  for k in 0 until last {
+    if k < s.params.length
+      && isSaid(w, f.kids[k])
+      && (s.params[k] < 0 || !same(w.ts, f.kids[k], s.params[k])) {
+      return false
+    }
+  }
+  if !isSaid(w, f.kids[last]) { return true }
+  const gives = resultAt(w, own, to)
+  return gives < 0
+    || (gives == VOID) == (f.kids[last] == VOID)
+    && isAsIs(w.ts, gives, f.kids[last])
+}
+
+// Notes that a function of which only function type `from` is known goes where `to`, another one, is: a call
+// through `to` is then one through `from`, whose conversions it makes too.
+function relayed(w: Walk, from: i32, to: i32, node: i32) {
+  const i = calledAs(w, from, to, w.m, "passed", w.m.root)
+  if i == null { return }
+  settle(w.run.solve, i, w.i, w.run.walk)
+  if i.faults.length > 0 {
+    unbuilt(w, node, "a function at another function type than the one it has")
+    return
+  }
+  uses(w.b, calleeOf(i))
+  w.calls.push({ node, key: i.key, args: [] })
+  if w.live { event(w, "call", i.key, node) }
+}
+
+// A value of type `from` goes to a place of type `to`: the functions in it whose types a call left open take what
+// the place says of them (T9.6). `seen` has the types around them.
+export function tellsFunctions(w: Walk, from: i32, to: i32, node: i32) {
+  if w.opens.all.length > 0 && from >= 0 && to >= 0 {
+    tellsInside(w, from, to, node, Map())
+  }
+}
+
+function tellsInside(
+  w: Walk,
+  from: i32,
+  to: i32,
+  node: i32,
+  seen: Map<i64, boolean>,
+) {
+  const key = pairKey(from, to)
+  if seen.has(key) || !holdsFunc(w.ts, from) { return }
+  seen[key] = true
+  for m in membersOf(w.ts, ownOf(w.ts, from)) {
+    const n = kindOf(w.ts, m)
+    const form = if n.form == "known" { "func" } else { n.form }
+    const all = membersOf(w.ts, to).filter((t) => kindOf(w.ts, t).form == form)
+    // Several say nothing of which one this is.
+    if all.length != 1 { continue }
+    const y = kindOf(w.ts, all[0])
+    if form == "func" {
+      const a = if n.form == "known" { functionOf(w, m) } else { null }
+      const s = if a == null || a.within == null { null } else { a.sig }
+      if s == null || s.params.length != y.kids.length - 1 { continue }
+      for p, k in s.params.concat([s.result]) {
+        if p >= 0 && !isOpen(w.opens, y.kids[k]) {
+          meets(w, y.kids[k], p, "place", node)
+        }
+      }
+    } else if form == "record" {
+      for name, k in n.names {
+        const at = y.names.indexOf(name)
+        if at >= 0 { tellsInside(w, n.kids[k], y.kids[at], node, seen) }
+      }
+    } else if form == "list" || form == "map" {
+      for kid, k in n.kids { tellsInside(w, kid, y.kids[k], node, seen) }
+    }
+  }
+}
+
 function bodyOf(lambda: i32): i32 {
   const d = nodeAt(lambda)
   return if d is FuncDecl { d.fnBody } else { -1 }
 }
 
 // Whether a call through `to` of function `own`, known as a `from`, gives it what a call through `from` would: each
-// argument is a `from`'s as it is, and where the types differ the function has its own parameter written.
-function passesOn(w: Walk, own: i32, from: TypeNode, to: TypeNode): boolean {
+// argument is a `from`'s as it is, and where the types differ the function has its own parameter written; and its result becomes the same.
+function passesOn(w: Walk, own: i32, via: i32, func: i32): boolean {
+  const from = funcAt(w.ts, via)
+  const to = funcAt(w.ts, func)
+  if from == null || to == null { return false }
   if from.kids.length != to.kids.length || from.marks != to.marks {
     return false
   }
@@ -307,7 +442,14 @@ function passesOn(w: Walk, own: i32, from: TypeNode, to: TypeNode): boolean {
     )
     if !isPart { return false }
   }
-  return true
+  const last = to.kids.length - 1
+  if same(w.ts, from.kids[last], to.kids[last]) || to.kids[last] == VOID {
+    return true
+  }
+  const gives = resultAt(w, own, via)
+  return gives < 0
+    || gives == VOID
+    || passesBy(w.ts, gives, from.kids[last], to.kids[last])
 }
 
 // Calls `f`, in a variable, through function type `func` with `vs`, each out of the node in `nodes`, whose
@@ -401,7 +543,7 @@ export function standingBody(w: Walk, i: Instance) {
   const v = callThrough(
     w,
     f,
-    s.func,
+    if funcAt(w.ts, s.known) != null { s.known } else { s.func },
     i.params.slice(0, count).map((_p) => node),
     vs.slice(0, count),
     vs.slice(0, count).map((_v) => w.b.at.length),

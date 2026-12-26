@@ -2,31 +2,39 @@
 // the function that takes the variables it reads around it as parameters after its own.
 
 import { findIndex, includes, mapIndexed, some } from "std:array"
+import { join as joinText } from "std:str"
 import {
   BinExpr,
-  Block,
   Call,
   ForIn,
   ForRange,
   FuncDecl,
   Ident,
-  LetDecl,
   Param,
   WhileStmt,
 } from "../ast"
 import { closeBody, openBody, param } from "./code"
-import { byName, commonSelf, readSelf } from "./common_records"
+import {
+  EARLY,
+  byName,
+  commonSelf,
+  holdsLate,
+  readSelf,
+} from "./common_records"
 import { ovOf } from "../ir"
 import { adopted, anyOpen, isOpen } from "./opens"
 import { holdsHole } from "./fits"
+import { freeNames, readNames } from "./free_names"
 import { Answer, Instance, NEW, asideOf, instanceOf, noteAsk } from "./record"
 import { hasPart, membersOf, structure, typeKey } from "./shapes"
 import { settle } from "./solve"
 import { captures, halfBuilt, isFinished } from "./building"
+import { handedOn, keptConst } from "./nulls"
 import { signatureOf } from "./tops"
 import {
   Binding,
   Local,
+  Value,
   Walk,
   bare,
   binding,
@@ -36,13 +44,25 @@ import {
   fault,
   funcAt,
   handed,
+  inVariable,
   isByName,
   isCommonRecord,
+  isGone,
+  isTemp,
   newWalk,
   placeName,
   unbuilt,
 } from "./values"
-import { I32, NEVER, UNKNOWN, VOID, intText, setBody, typeAt } from "./table"
+import {
+  I32,
+  NEVER,
+  NOTHING,
+  UNKNOWN,
+  VOID,
+  intText,
+  setBody,
+  typeAt,
+} from "./table"
 import { newtypeOf } from "./types"
 import { fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
 
@@ -50,33 +70,47 @@ import { fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
 // `want` it gives what a function there does, with that as its written result (T8.3).
 export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
   const b = localFunction(w, "", decl)
-  const gives = resultFor(w, decl, want)
-  if b.func != null && gives >= 0 {
-    b.func.gives = gives
-    b.func.key += "=" + typeKey(w.ts, gives)
+  const d = funcAt(decl)
+  const f = b.func
+  const place = if d == null { [] } else { placeFor(w, d, want) }
+  if d == null || f == null || place.length == 0 {
+    return calledLocal(w, b, decl)
+  }
+  const said = place.map((t) => if isSaid(w, t) { t } else { -1 })
+  const last = said.length - 1
+  if d.fnRet < 0 && place[last] != VOID {
+    f.gives = if place[last] == NOTHING { NOTHING } else { said[last] }
+  }
+  f.takes = d.fnParams.mapIndexed((p, k) => {
+    const n = nodeAt(p)
+    return if n is Param && n.parType < 0 && n.parDefault < 0 { said[k] } else { -1 }
+  })
+  if f.gives >= 0 { f.key += "=" + typeKey(w.ts, f.gives) }
+  if f.takes.some((t) => t >= 0) {
+    f.key += "("
+      + f.takes
+      .map((t) => if t < 0 { "" } else { typeKey(w.ts, t) })
+      .joinText(",")
+      + ")"
   }
   return calledLocal(w, b, decl)
 }
 
-// The result that a place of type `want` asks of lambda `decl`, or -1 where it is written, or where the place
-// has no one function type with as many parameters.
-function resultFor(w: Walk, decl: i32, want: i32): i32 {
-  const d = funcAt(decl)
-  if d == null || d.fnRet >= 0 || want < 0 { return -1 }
-  const found: i32[] = []
-  for m in membersOf(w.ts, want) {
-    const n = typeAt(w.ts, structure(w.ts, m))
-    if n.form == "func" && n.kids.length == d.fnParams.length + 1 {
-      found.push(n.kids[n.kids.length - 1])
-    }
-  }
-  if found.length != 1 { return -1 }
-  const t = found[0]
-  const said = t != VOID
-    && !isOpen(w.opens, t)
-    && !hasPart(w.ts, t, [UNKNOWN, NEVER])
+// The parameter types and the result of the one function type in `want` with as many parameters as lambda `d`, or
+// none.
+function placeFor(w: Walk, d: FuncDecl, want: i32): i32[] {
+  if want < 0 { return [] }
+  const found = membersOf(w.ts, want)
+    .map((m) => typeAt(w.ts, structure(w.ts, m)))
+    .filter((n) => n.form == "func" && n.kids.length == d.fnParams.length + 1)
+  return if found.length == 1 { found[0].kids } else { [] }
+}
+
+// Whether all of `t`, a part of what a place asks for, is known. Nothing said a part that is `NOTHING` yet.
+export function isSaid(w: Walk, t: i32): boolean {
+  return !isOpen(w.opens, t)
+    && !hasPart(w.ts, t, [UNKNOWN, NEVER, NOTHING])
     && !holdsHole(w.ts, t)
-  return if said { t } else { -1 }
 }
 
 // Makes `name` mean function `decl` in the block being walked.
@@ -91,6 +125,7 @@ export function localFunction(w: Walk, name: string, decl: i32): Binding {
     within: { args: w.i.args, types: w.i.types },
     held: null,
     gives: -1,
+    takes: [],
     sig: null,
     called: false,
     object: if name != "" && isSaidOften(w, name) { commonSelf(w, "", decl) } else { null },
@@ -143,49 +178,7 @@ function saysAsValue(decl: i32, name: string): boolean {
   return said.includes(name)
 }
 
-// ── the names that a function reads around it ───────────────────────────────
-
-// The names that function `decl` uses and doesn't declare, each once, in the order of its text.
-export function freeNames(decl: i32): string[] {
-  const out: string[] = []
-  addFree(decl, [], out)
-  return out
-}
-
-function addFree(node: i32, own: string[], out: string[]) {
-  if node < 0 { return }
-  const n = nodeAt(node)
-  if n is Ident {
-    if !own.includes(n.identName) && !out.includes(n.identName) {
-      out.push(n.identName)
-    }
-    return
-  }
-  const inner = own.slice(0, own.length)
-  if n is FuncDecl {
-    for p in n.fnParams {
-      const q = nodeAt(p)
-      if q is Param { inner.push(q.parName) }
-    }
-  } else if n is Block {
-    // A name means what its block declares in all of the block.
-    for s in n.blkStmts {
-      const d = nodeAt(s)
-      if d is LetDecl { inner.push(d.letName) }
-      if d is FuncDecl { inner.push(d.fnName) }
-    }
-  } else if n is ForRange {
-    for k in [n.frFrom, n.frTo, n.frStep] { addFree(k, own, out) }
-    inner.push(n.frVar)
-    return addFree(n.frBody, inner, out)
-  } else if n is ForIn {
-    addFree(n.fiIter, own, out)
-    inner.push(n.fiVar)
-    inner.push(n.fiVar2)
-    return addFree(n.fiBody, inner, out)
-  }
-  for k in nodeChildren(node) { addFree(k, inner, out) }
-}
+// ── the variables that a function reaches ─────────────────────────────────
 
 // Whether a function under `node` assigns to a variable `name` that it doesn't declare.
 export function assignsIn(node: i32, name: string): boolean {
@@ -202,8 +195,8 @@ export function assignsIn(node: i32, name: string): boolean {
 function meantAt(w: Walk, f: Local, name: string): Binding | null {
   let at = w.latest[name] ?? -1
   while at >= 0 && w.names[at].depth > f.depth { at = w.names[at].hides }
-  // Every function reaches the variables that a module shares.
-  return if at < 0 || w.names[at].cell != "" { null } else { w.names[at] }
+  // Every function reaches the variables that a module shares: one takes what a test showed of such a constant.
+  return if at < 0 || w.names[at].cell != "" { keptConst(w, name) } else { w.names[at] }
 }
 
 // The variables and functions around `f` that its body reaches, by itself or by a function that it calls.
@@ -223,7 +216,9 @@ function reachedBy(w: Walk, f: Local): Binding[] {
         && saysAsValue(g.decl, b.name) {
         out.push(own)
       }
-      if out.some((o) => o === b) { continue }
+      if out.some((o) => o === b || o.cell != "" && o.cell == b.cell) {
+        continue
+      }
       out.push(b)
       if b.func != null && b.func !== f { todo.push(b.func) }
     }
@@ -233,10 +228,15 @@ function reachedBy(w: Walk, f: Local): Binding[] {
 
 // Whether `node`, a lambda or a name, is a function that reaches variable `b`.
 export function uses(w: Walk, node: i32, b: Binding): boolean {
+  return reachedFrom(w, node).some((x) => x === b)
+}
+
+// The variables and functions that `node`, a lambda or a name, reaches as a function.
+export function reachedFrom(w: Walk, node: i32): Binding[] {
   const n = nodeAt(node)
   const of = if n is Ident { bindingOf(w, n.identName) } else { localFunction(w, "", node) }
   const f = if of == null { null } else { of.func }
-  return f != null && reachedBy(w, f).some((x) => x === b)
+  return if f == null { [] } else { reachedBy(w, f) }
 }
 
 // Notes the records under construction that the function `b` means uses, where it is written.
@@ -258,10 +258,6 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
       .mapIndexed((_n, k) => fnTpBoundOf(f.decl, k))
       .some((at) => at >= 0) {
     unbuilt(w, node, "a bound of a function inside another")
-    return null
-  }
-  if f.within.args.some((t) => isOpen(w.opens, t)) {
-    unbuilt(w, node, "a function inside one with an open type parameter")
     return null
   }
   if d.fnParams.some((p) => {
@@ -287,6 +283,9 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
     if f.sig != null && f.gives >= 0 && f.sig.result < 0 {
       f.sig.result = f.gives
     }
+    for t, k in f.takes {
+      if t >= 0 && f.sig != null { f.sig.params[k] = t }
+    }
     for x in own.faults { w.faults.push(x) }
   }
   if w.live { f.called = true }
@@ -301,17 +300,24 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
       halfBuilt(w, x, node, true)
       return null
     }
-    if x.common >= 0 && w.unset.includes(x.slot) && assignsIn(f.decl, x.name) {
-      unbuilt(
-        w,
-        node,
-        "a function that gives a shared variable its first value",
-      )
+    if x.common >= 0
+      && !x.ahead
+      && w.unset.includes(x.slot)
+      && !w.kept.includes(node) {
+      // One that only gives it a value sees none (S3.2).
+      const reads = [b]
+        .concat(around)
+        .some((g) => g.func != null && readNames(g.func.decl).includes(x.name))
+      if !reads { continue }
+      fault(w, node, { q: "reaches", name: b.name, param: x.name })
       return null
     }
-    if x.ahead
-      || w.unset.includes(x.slot)
-        && !(isByName(w.ts, x.common) && w.kept.includes(node)) {
+    if x.common < 0 && holdsLate(w, x.ty) {
+      unbuilt(w, node, EARLY)
+      return null
+    }
+    if (x.ahead || w.unset.includes(x.slot))
+      && !(x.common >= 0 && w.kept.includes(node)) {
       fault(w, node, { q: "reaches", name: b.name, param: x.name })
       return null
     }
@@ -328,7 +334,8 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
   return {
     means: "function",
     home: w.m,
-    name: f.key,
+    // One that takes a constant of the module is told from the same function where nothing is known of it.
+    name: f.key + around.filter((x) => x.cell != "").map((x) => "?" + x.name).join(""),
     node: f.decl,
     sig: f.sig,
     known: null,
@@ -370,7 +377,7 @@ export function walkAlone(w: Walk, b: Binding, node: i32) {
   const sig = a.sig
   if sig == null { return }
   const outer = openBody(w.b)
-  const more = passedTo(a.around).map((x) => handed(w, x, node).ty)
+  const more = passedTo(a.around).map((x) => captured(w, x, node).ty)
   closeBody(w.b, outer)
   const i = instanceOf(
     w.ts,
@@ -390,9 +397,21 @@ export function walkAlone(w: Walk, b: Binding, node: i32) {
     i.reach = a.reach
     for name, t in w.i.types { i.types[name] = t }
   }
-  noteAsk(w.i, "call", i.home.key, i.key, i)
+  noteAsk(w.run.all, w.i, "call", i.home.key, i.key, i)
   settle(w.run.solve, i, w.i, w.run.walk)
   w.calls.push({ node, key: i.key, args: [] })
+}
+
+// The value of variable `b` that a function value made at `node` captures.
+export function captured(w: Walk, b: Binding, node: i32): Value {
+  const v = handed(w, b, node)
+  const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
+  if !b.fixed && assignsIn(root, b.name) { return v }
+  const seen = handedOn(w, v, b, node)
+  // Nothing runs where a test left no value.
+  if isGone(seen.ty) { return v }
+  // The object is laid out around it.
+  return if isTemp(w, seen.op) { inVariable(w, seen) } else { seen }
 }
 
 // The variables among `around`, which a call passes on.
@@ -423,6 +442,7 @@ export function bringAround(w: Walk, i: Instance, first: i32) {
         selves.push({ b: c, slot: param(w.b, ty) })
         c.written = b.written
         c.generic = b.generic
+        c.begins = b.begins
       } else if isCommonRecord(w.ts, ty) {
         c = binding(
           b.name,
@@ -435,6 +455,7 @@ export function bringAround(w: Walk, i: Instance, first: i32) {
         c.common = ty
         c.written = b.written
         c.generic = b.generic
+        c.begins = b.begins
       } else {
         c = binding(b.name, b.node, ty, param(w.b, ty), true, -1)
         c.written = true
@@ -458,6 +479,7 @@ export function bringAround(w: Walk, i: Instance, first: i32) {
       within: f.within,
       held: i.reach[at].map((k) => own[k]),
       gives: f.gives,
+      takes: f.takes,
       sig: f.sig,
       called: true,
       object: if f.object == null || has < 0 { null } else { own[has] },
