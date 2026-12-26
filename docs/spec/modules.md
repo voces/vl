@@ -582,7 +582,7 @@ std is the supported way to reach what they do.
 - The compiler intrinsics move to a reserved module, `vl:intrinsics`, with the same `__name__`
   spelling; it is the one home of every intrinsic, the numeric ones included. Any module may import
   it, with no stability promise, until std offers raw memory and call-site operations (std's
-  trap is `panic`, [statements.md §S8.2](statements.md#s8-2)); then only std may. `__callsite__` stays ambient, as a language form, and declaring any
+  trap is `panic`, [statements.md §S8.2a](statements.md#s8-2a)); then only std may. `__callsite__` stays ambient, as a language form, and declaring any
   `__name__` stays refused. `__name__` means compiler-provided, not expressible in VL, and not
   private: the ambient `__callsite__` is stable, and a name imported from `vl:intrinsics` is not.
 - `fromCodePoint` and `fromCodePoints` move to `std:str`. `Map` and `Set` stay, as type
@@ -769,7 +769,7 @@ reads across it. Every module in the cycle may declare functions and types (decl
 bindings) that refer to each other freely. No top-level statement or initialiser of a member may
 reach a value binding of another member of the same cycle, directly or through any function it
 calls; such a read is refused, naming the cycle. Naming a declared function is
-not a read; a function value escaping is a run point as in [statements.md §S3.2](statements.md#s3-2). A call whose callee cannot be resolved statically counts as a read. This is the same
+not a read; a function value escaping is a run point as in [statements.md §S3.2a](statements.md#s3-2a). A call whose callee cannot be resolved statically counts as a read. This is the same
 check as the within-module rule ([statements.md §S3.2](statements.md#s3-2)), whose set of bindings a
 function reaches spans the cycle's modules; it is not a separate mechanism. A within-module read is refused at check.
 A read across a cycle is refused exactly as a within-module read is. A top-level `const`

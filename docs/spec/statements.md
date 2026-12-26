@@ -133,8 +133,8 @@ function f(c: boolean): i32 {
 }
 ```
 
-**A lambda may use it before it is assigned**, but may not run before. What counts as running it is in
-[S3.2](#s3-2).
+**A lambda or local function may use it before it is assigned**, but may not run before. What counts
+as running it is in [S3.2a](#s3-2a).
 
 ```vl
 type P = { x: i32 }
@@ -176,8 +176,8 @@ print(g(true)) // prints 1
 - **`null`** is added to the type. Without a `null`, the variable cannot be `null`.
 - **Values that do not go together** are refused: a literal integer and a literal float, two typed
   values of different types, such as an `i32` and then an `i64`, or an `i32` and a `string`.
-- **A lambda** cannot use it before it is assigned on every path, because its type is not known
-  until then.
+- **A lambda or local function** cannot use it before it is assigned on every path, because its type
+  is not known until then.
 
 > Why: You often choose a value in an `if`, and need not write its type first. The type follows the same rule
 > as for a variable that is assigned again, so there is one rule to know.
@@ -198,7 +198,8 @@ print(p.x + p.y) // prints 3
 ```
 
 **Until then, it is not a value.** You cannot read it, pass it, return it, store it or use it in a
-lambda. You can read a field that is assigned on every path to that point.
+lambda or local function. This goes for a field that can be `null` too: it must be assigned. You can
+read a field that is assigned on every path to that point.
 
 ```vl
 type P = { x: i32, y: i32 }
@@ -209,9 +210,9 @@ function half(): P {
 }
 ```
 
-**`finish r`** is for when VL cannot see that every field is assigned, as after a loop. It checks
-when the program runs, and gives the record, or `null` if a field is missing. You cannot use `r`
-after it, not even the next time round a loop.
+**`finish r`** is for when VL cannot see that every field is assigned, as after a loop. It takes
+only the name of the variable, checks when the program runs, and gives the record, or `null` if a
+field is missing. You cannot use `r` after it, not even the next time round a loop.
 
 ```vl
 type P = { x: i32, y: i32 }
@@ -270,7 +271,7 @@ j.run = () => 1
 > VL cannot see in a loop that it is assigned once. If a repeated key is an error, the decoder must keep
 > track of it.
 
-> Status: partial: `r.[f] = v` is not built, and a `readonly` field does not parse.
+> Status: partial: a `readonly` field does not parse, a record that is assigned whole and then finished with `finish` is refused when building, and a record type that contains a type parameter of the function, as in `let r: B<T>`, cannot be built field by field.
 
 ### <a id="s2-4"></a>**S2.4** A variable that starts as a number literal
 
@@ -398,8 +399,8 @@ main() // prints 1
 - **As a method name.** The `f` of `x.f(…)` skips a variable that the block declares further down
   ([expressions.md §E11.4](expressions.md#e11-4)).
 - **A constant at the top level** can be read anywhere, if it has no annotation and its value is a
-  constant ([expressions.md §E9.1](expressions.md#e9-1)). One with an annotation, or inside a
-  function, cannot.
+  constant ([expressions.md §E9.1](expressions.md#e9-1)). One with an annotation, or inside a block
+  or function, cannot.
 
 ```vl
 print(k) // prints 4
@@ -508,10 +509,10 @@ For [S3.2](#s3-2), the top level runs a function at each of these points:
   `const t0 = nowMillis()` is fine. An `extern` for a host function that a std module declares is
   that std function, whoever declares it. Any other `extern` counts.
 
-**A function stored inside the first value of a variable** can only run through that variable. So
-for that function, the variable counts as having its value. It must be a field or element of the
-literal, at any depth, and not be passed or stored anywhere else. The other variables it uses are
-checked as usual.
+**If a function is stored only inside the first value of a variable that it uses**, it can run only
+through that variable. So storing it there does not count as running it before the variable has its
+value. It must be a field or element of the literal, at any depth, and not be passed or stored
+anywhere else. The other variables it uses are checked as usual.
 
 ```vl
 function f(): i32 { return x.n * 2 }
@@ -634,10 +635,12 @@ print(k) // prints start, 4
    function (so it does not print), and calls no function value.
 2. **What it needs has its value at the new place.** A declaration that is moved there too counts.
 3. **Nothing in between could change the result**, from the statement that needs it down to the
-   declaration. That is a change to: - the variable itself, or a `let` or parameter that the value
-   is computed from; - any list, map or record that the statement did not create, if the value is
-   computed from one that it did not create itself; - any memory, if the value is read from memory,
-   as from a byte buffer ([std.md STD3.3](std.md#std3-3)).
+   declaration. Nothing there may change:
+   - the variable itself, or a `let` or parameter that the value is computed from;
+   - any list, map or record that the changing statement did not create, if computing the value uses
+     one that the computation did not create;
+   - any memory, if the value is read from memory, as from a byte buffer
+     ([std.md STD3.3](std.md#std3-3)).
 
 ```vl
 const xs = [1, 2, 3]
@@ -744,7 +747,7 @@ for i in 0 to n { print(i) } // refused: for-range end: expected i32, got i64
 ### <a id="s5-3"></a>**S5.3** Ranges that never run
 
 If the start, end and step are all constants ([expressions.md §E9.1](expressions.md#e9-1)), a range
-that counts the wrong way is refused. So is a constant step of 0.
+that counts the wrong way is refused. A constant step of 0 is always refused.
 
 ```vl
 for i in 3 to 0 { print(i) } // refused: this range never runs: `3 to 0` counts up (step 1) from a start above its end
@@ -942,7 +945,7 @@ print("c")
 ```
 
 **Inside a labelled block, a jump to a loop outside it needs a label.** A plain `break` or
-`continue` is refused there:
+`continue` whose loop is outside the block is refused:
 
 ```vl
 for i in 0 to 3 {
@@ -1146,7 +1149,8 @@ function f(k: K): i32 {
 }
 ```
 
-The same goes for every type with a fixed set of members.
+Every `match` on a type with a fixed set of members, such as a union of types or a `boolean`, must
+cover them all or have a `_` arm.
 
 ### <a id="s7-4"></a>**S7.4** Matching a union of types
 
@@ -1568,7 +1572,8 @@ print(f()) // prints in
 ```
 
 **If a function returns a value of a local record type**, the caller sees a record with those
-fields. A value of a local `new` type cannot be returned unless the function has a return type.
+fields. VL never infers a local `new` type as a function's return type, so write the return type, or
+move the type out of the function.
 
 > Why: Functions can be declared in a body, so types can be too. A record type is its fields, so it can leave
 > the function. A `new` type is its name, and the caller has no way to write that name.

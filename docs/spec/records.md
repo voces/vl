@@ -401,7 +401,7 @@ function f(r: R) { r.foo = 2 } // refused: `foo` is read-only in R, so this func
 
 - **It is not a freeze.** Code that knows the same record by another type may still write the field.
 - **While a record is being built**, its `readonly` fields can be assigned, as long as nothing can
-  read it yet ([statements.md §S2.3](statements.md#s2-3)).
+  read it yet ([statements.md §S2.3a](statements.md#s2-3a)).
 - **As a bound**, `{ readonly foo: T }` accepts a type with a field `foo` or with a getter `foo`.
 
 **`readonly R`** is `R` with every field `readonly`. It does not cover the fields of a record inside

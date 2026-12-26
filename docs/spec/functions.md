@@ -1096,7 +1096,7 @@ print(double(3)) // refused: return: expected i32, got i32 | f64
 - **Writing through the value.** Assigning a field, an element or a map entry, or calling a method
   that writes, such as `push`, is refused, because `T` may be `readonly` or have narrower fields
   than `X`. A record that is still being built is not yet a value, so its fields can be assigned
-  ([statements.md §S2.3](statements.md#s2-3)).
+  ([statements.md §S2.3a](statements.md#s2-3a)).
 
 **Where no pattern is known.** If `T` has no union bound, nothing is known about it under `_`, or in an
 `else` where no test says what `T` fits. The same holds for the type name of a field walk outside a
@@ -1305,7 +1305,7 @@ print(names(p)) // prints ab
 | `f.name` | the field's name, as a string literal |
 | `f.index` | the field's position in the walk, as an `i32` literal |
 | `x.[f]` | reads the field from `x`, a value of type `T` |
-| `r.[f] = v` | sets the field of `r`, a `T` that is still being built ([statements.md §S2.3](statements.md#s2-3)); `v` must convert to `F` |
+| `r.[f] = v` | sets the field of `r`, a `T` that is still being built ([statements.md §S2.3a](statements.md#s2-3a)); `v` must convert to `F` |
 
 ```vl
 function total<T>(x: T): i32 {
@@ -1442,8 +1442,9 @@ print(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bou
   say of it.
 
 **Which bounds can be written.** The members cannot involve a type parameter, and cannot be bounds
-that ask for a method. The list is not a union type ([types.md §T3.1](types.md#t3-1)), so
-`<T: string | "a">` has two members, and [T3.1a](types.md#t3-1a) does not choose the member for a literal.
+that ask for a method. The list is not a union type ([types.md §T3.1](types.md#t3-1)), so `<T:
+string | "a">` has two members, and [T3.1a](types.md#t3-1a) does not choose the member for a
+literal.
 
 **Checking.** The function's body is checked once for each member, inside and outside its `match` or
 tests ([T9.11g](#t9-11g)). A call is checked against the bound. A generic function can pass its own
