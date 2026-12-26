@@ -140,7 +140,7 @@ a mistake of the program. Every end says the type of the parts it may reach (`bu
 `Walk.parted`), any type by default; the ends above say none (`NO_PART`), and a write of an element
 or an entry with no parts of its own says its own type (`bumpElement`). A method of a list or a map
 says its elements' type before its statements are counted (`mayWrite`): a map's method says an entry of its own
-type, which reads as that or null, since a map is never a map of another type. A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
+type, which reads as that or null; a set's says any type. A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
 `Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
 wrote the variable since, and no end since reaches a part of the read's type. `shownInside` notes
 the reads in a function made under the test (`Run.shown`), but for a name that the function
@@ -167,7 +167,8 @@ whichever record the write went to, each field of that name holds either what it
 `q.f = { r: 5 }` leaves `p.f` not null, and `q.f = null` ends it. A member of the fact's type that a test looked
 inside (`p.f is B` shows an `A` with the fields of a `B` too) is said by no write, whose value is known by its
 written type alone: a write of a `B` leaves the fact and a write of an `A` ends it. The fact says which of its
-steps are its place's (`Fact.hops`), so a name that the test looked at inside the field is not taken for it.
+steps are its place's (`Fact.hops`), and the field's name must be on its way once: with `p.next.next`, or a
+test that looked at a field of that name inside, a write of `next` may be one above or below the field.
 
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
@@ -251,6 +252,10 @@ print, or their refusal.
   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
   statement ends what is known of every element. In a loop, a store at another written key in the loop's own text ends the element's fact before the loop.
 - A write to a field of a record that is one of several types starts no fact.
+- A `readonly` list or map that is another's view at a wider type has another type than the one a method
+  writes through, so the refusal after `m.delete("k")` of what a test showed of `v["k"]` is named as the core's.
+- A fact that begins at a declaration, at a call's answer or in a `match` says no count of its place's steps and
+  ends at every write to a field of a name on its way.
 - No test after a loop's end or a `break` shows anything.
 - A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
   what it tests, show nothing afterwards.
