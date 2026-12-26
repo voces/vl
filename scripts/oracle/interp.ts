@@ -1322,7 +1322,7 @@ function cmpCodePoints(a: string, b: string): number {
   return x.length - y.length;
 }
 
-// E3.1: `==` on lists and records compares contents, records whatever their declared types (T4.3). A pattern (`wide`, S7.6) meets two numbers
+// E3.1: `==` on lists and records compares contents, whatever types the fields are declared at (T4.3). A pattern (`wide`, S7.6) meets two numbers
 // of different types at the wider one.
 function equal(a: Val, b: Val, wide = false): boolean {
   if (a === null || b === null) return a === b;
@@ -3322,19 +3322,13 @@ export class Interp {
     return out;
   }
 
-  // M5.1: of several functions that take a record receiver, the one declared for the receiver's own
-  // named type.
-  ownRecordFn(fns: Fn[], recv: Expr, env: Env): Fn | null {
-    if (fns.length === 1) return null;
-    try {
-      const t = this.declTy(recv, env);
-      if (!t || t.k !== "name") return null;
-      const own = this.canonTy(t, env);
-      return fns.find((f) => {
-        const p = f.decl.params[0]?.ty;
-        return !!p && p.k === "name" && this.canonTy(p, f.env) === own;
-      }) ?? null;
-    } catch { return null; }
+  // A method declared for the receiver's own named type wins over those that also take its value (M5.1).
+  ownMethod(fns: Fn[], recv: Expr, env: Env): Fn | null {
+    const st = fns.length > 1 ? this.declTy(recv, env) : null;
+    if (!st || st.k !== "name") return null;
+    const d = env.lookupTy(st.name);
+    if (!d || d === "param" || d.bound) return null;
+    return fns.find((f) => { const t = f.decl.params[0]?.ty; return t?.k === "name" && f.env.lookupTy(t.name) === d; }) ?? null;
   }
 
   // Overloads of one name are told apart by their first parameter (E11.4, O1).
@@ -4716,7 +4710,7 @@ export class Interp {
         !selfFns.some((f) => f.decl.tparams.length > 0 || !f.decl.params[0].ty || this.fits(recv, f.decl.params[0].ty, f.env))
       ) return box.v.call([recv, ...this.evalArgs(e.args, env)], this);
       if (selfFns.length) {
-        const f = this.ownRecordFn(selfFns, recvE, env) ?? this.pickOverload(selfFns, recv, env);
+        const f = this.ownMethod(selfFns, e.f.e, env) ?? this.pickOverload(selfFns, recv, env);
         return this.callFn(f, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
       }
       if (!biAside && box && box.v instanceof Bi && STD_METHOD.has(box.v.name)) return box.v.call([recv, ...this.evalArgs(e.args, env)], this);
@@ -4724,7 +4718,7 @@ export class Interp {
       // a named type finds `f` in the module that declares the type.
       const home = this.typeHomeFns(recv, name);
       if (home) {
-        const f = this.ownRecordFn(home, recvE, env) ?? this.pickOverload(home, recv, env);
+        const f = this.ownMethod(home, e.f.e, env) ?? this.pickOverload(home, recv, env);
         return this.callFn(f, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
       }
       // E11.4 step 3: a number's home is std:math, so `x.f(a)` nothing above takes is the

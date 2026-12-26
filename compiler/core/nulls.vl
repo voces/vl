@@ -35,7 +35,7 @@ import { holdsAny, ownOf, plainOf, readAt } from "./fits"
 import { isOpen } from "./opens"
 import { fieldOf, join, split, splitByField } from "./joins"
 import { testedAt, writtenType } from "./tests"
-import { looksIn } from "./looked"
+import { looksIn, looksOf } from "./looked"
 import { isPrint, sharedNamed } from "./tops"
 import {
   BOOL,
@@ -443,6 +443,17 @@ export function asKnown(w: Walk, v: Value, node: i32): Value {
 export function handedKnown(w: Walk, v: Value, b: Binding, node: i32): Value {
   const ty = if isApart(b) { -1 } else { knownAt(w, b, "") }
   return if ty < 0 || shapeOf(w.ts, ty) == NULL { v } else { atSpot(w, v, b, "", node) }
+}
+
+// The same for a function value that captures `b`, which nothing assigns again. It may run after a write to what a
+// test looked at, so it has what tests showed of the variable itself alone (N5.3).
+export function capturedKnown(w: Walk, v: Value, b: Binding, node: i32): Value {
+  const ty = if isApart(b) { -1 } else { knownAt(w, b, "") }
+  if ty < 0 || isGone(ty) || looksOf(w.ts, ty).length > 0 { return v }
+  const known = handedKnown(w, v, b, node)
+  // The others that it captures are read before this one is stored.
+  known.op = lasting(w, known.op)
+  return known
 }
 
 function atSpot(w: Walk, v: Value, b: Binding, path: string, node: i32): Value {
@@ -977,6 +988,29 @@ function typeOf(w: Walk, p: Spot): i32 {
   return t
 }
 
+// Notes the tests against null in `node`, a condition that the types of a call leave unwalked. Code
+// that no value reaches reads what they show.
+export function unwalkedTests(w: Walk, node: i32) {
+  const n = nodeAt(node)
+  if n is Paren {
+    unwalkedTests(w, n.parInner)
+  } else if n is Unary && n.unOp == "!" {
+    unwalkedTests(w, n.unArg)
+  } else if n is BinExpr && (n.binOp == "&&" || n.binOp == "||") {
+    unwalkedTests(w, n.binLeft)
+    unwalkedTests(w, n.binRight)
+  } else if n is BinExpr
+    && (n.binOp == "==" || n.binOp == "!=")
+    && n.binIdent == 0 {
+    const l = nodeAt(n.binLeft) is NullLit
+    if !l && !(nodeAt(n.binRight) is NullLit) { return }
+    const at = if l { n.binRight } else { n.binLeft }
+    const p = spotOf(w, at)
+    const t = if p == null { -1 } else { typeOf(w, p) }
+    if t >= 0 { sawTest(w, bare(at), t) }
+  }
+}
+
 // What a comparison with a literal shows of the other side.
 function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
   const l = writtenType(w, n.binLeft)
@@ -1079,6 +1113,13 @@ function callsIn(w: Walk, node: i32): boolean {
     if !(f is Ident && isPrint(w, f.identName)) { return true }
   }
   return nodeChildren(node).some((k) => callsIn(w, k))
+}
+
+// Whether the code at `node` assigns a variable that is named `name`.
+export function assigns(w: Walk, node: i32, name: string): boolean {
+  const names: string[] = []
+  written(w, node, names, [])
+  return names.includes(name)
 }
 
 // The variables that the code at `node` assigns, and the fields that it writes.

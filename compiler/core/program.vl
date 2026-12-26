@@ -20,7 +20,8 @@ import { codeOf } from "./findings"
 import { readUnits, savedUnits } from "./kept"
 import { HostSide } from "./abi"
 import { CodeEntry } from "./places"
-import { layoutsOf } from "./storage"
+import { fieldsOf, layoutsOf } from "./storage"
+import { RMakeRec, SLet } from "../ir"
 import { withEquals } from "./equals"
 import { FuncDecl, NumLit, externGlobalLinkOfNode } from "../ast"
 import { isReserved, namesOf } from "./names"
@@ -53,6 +54,7 @@ export type Answer = {
   entries: CodeEntry[],
   saved: Saved,
   side: HostSide | null,
+  // After a build its functions have no statements left: `buildProgram` lets go of them.
   run: Run,
   walked: Walked,
 }
@@ -198,7 +200,7 @@ export function compileCore(
 ): Answer {
   if readers != null { readWith(readers) }
   const ts = newTypes()
-  const run = newRun(ts, before)
+  const run = newRun(ts, before, emit)
   if run.before != null { run.before.whole = asks }
   const done = walkProgram(run, sources)
   if tookWrongly(run) {
@@ -243,15 +245,17 @@ export function compileCore(
     if x.code != null { shown.push(x.code) }
   }
   const all = reached(run, done.starts.concat(shown))
-  const layouts = layoutsOf(ts, all.map((i) => i.puts))
+  if emit {
+    for i in all { fill(ts, i.code) }
+  }
+  const layouts = if emit { layoutsOf(ts, all.map((i) => i.puts), madeBy(ts, all)) } else { null }
   const broken = brokenWrites(run, done.starts, shown, all, layouts).concat(
     brokenTrusts(run, done.starts, shown, all),
   )
   if broken.length > 0 {
     return noFile(said(ts, broken), findings, sites, saved, run, done)
   }
-  if !emit { return noFile([], findings, sites, saved, run, done) }
-  for i in all { fill(ts, i.code) }
+  if layouts == null { return noFile([], findings, sites, saved, run, done) }
   if before != null && !optimized {
     for file in before.units.values() { readUnits(ts, run.kept, file) }
   }
@@ -291,6 +295,18 @@ export function compileCore(
     run,
     walked: done,
   }
+}
+
+// The records that the code of `all` makes, by their fields.
+function madeBy(ts: Types, all: Instance[]): Set<string> {
+  const out: Set<string> = Set()
+  for i in all {
+    for n in i.code.stmts {
+      if !(n is SLet) || !(n.lRhs is RMakeRec) { continue }
+      for x in fieldsOf(ts, i.code.vars[n.lDst].ty) { out.add(x) }
+    }
+  }
+  return out
 }
 
 // The module whose file has the code of function `name`: `last` for one that serves the whole program.

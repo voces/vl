@@ -1,6 +1,7 @@
 // What the core hands `-O`, and that it runs as the plain file does.
 
 import { IoError, writeFile } from "std:fs"
+import { toString } from "std:fmt"
 import { expect, fail, it } from "std:test"
 import { compileCore } from "../../../../compiler/core/program"
 import { Import } from "../../../../compiler/core/record"
@@ -137,6 +138,69 @@ it("a list of small records holds their fields side by side", () => {
 })
 
 // A copy made element by element would take each record whole, which keeps every list of them boxed.
+// A walk of a flat list whose body is `body`, and what is made of it at `-O`: its answer, and how many
+// times it reads a record.
+function walked(body: string[]): string {
+  const src = [
+    "type R = { a: i32, b: i32, c: i32 }",
+    "function mk(n: i32): R[] {",
+    "  const l: R[] = []",
+    "  for i in 0 until n { l.push({ a: i % 3, b: i, c: i * 10 }) }",
+    "  return l",
+    "}",
+    "function run(n: i32): i32 {",
+    "  let xs = mk(n)",
+    "  let s = 0",
+    "  let i = 0",
+    "  while i < n - 1 {",
+    "    const r = xs[i]",
+    ...body,
+    "    i += 1",
+    "  }",
+    "  return s",
+    "}",
+    "print(run(9))",
+  ].join(
+    "\n",
+  )
+  const plain = made(src, false)
+  const opt = made(src, true)
+  expect(opt.out).toEqual(plain.out)
+  return opt.out + " " + toString(objects(opt.bytes))
+}
+
+it("reads a field of a flat list's record where one branch uses it", () => {
+  // `r.c` in the arm, after the test of `r.a`.
+  expect(walked(["    s += r.b", "    if r.a == 0 { s += r.c }"])).toEqual(
+    "118 4",
+  )
+  // What follows an `if` that goes on with the loop.
+  expect(walked(["    if r.a == 0 { i += 1; continue }", "    s += r.b + r.c"])).toEqual(
+    "209 4",
+  )
+  // Both arms use it, so it is read once.
+  expect(walked(["    if r.a == 0 { s += r.c } else { s -= r.c }"])).toEqual(
+    "-100 3",
+  )
+})
+
+it("keeps the read of a flat list's record before what may change it", () => {
+  const set = "{ a: 1, b: 1, c: 1 }"
+  const late = "    if r.a == 0 { s += r.c }"
+  expect(walked(["    xs[i] = " + set, late])).toEqual("90 4")
+  expect(walked(["    const k = i", "    i += 1", late, "    i = k"])).toEqual(
+    "90 3",
+  )
+  expect(walked(["    xs = mk(n)", late])).toEqual("90 3")
+  expect(walked(["    if i == 3 { xs[i] = " + set + " }", late])).toEqual(
+    "90 4",
+  )
+  // The arm that uses it writes only after the read.
+  expect(walked(["    if r.a == 0 { xs[i] = " + set + "; i += 1; s += r.c }"])).toEqual(
+    "90 5",
+  )
+})
+
 it("a list that comes from a parameter is copied whole", () => {
   const src = LISTS.replaceAll(
     "function main() {",
