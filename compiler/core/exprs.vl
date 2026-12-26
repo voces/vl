@@ -145,7 +145,6 @@ import {
   UNKNOWN,
   VOID,
   intText,
-  typeAt,
 } from "./table"
 import {
   isBox,
@@ -169,6 +168,7 @@ import {
   bare,
   bindingOf,
   canChange,
+  commonPlace,
   constant,
   deliverTo,
   dropped,
@@ -271,7 +271,7 @@ import {
 import { bothLists, listLiteral } from "./build_lists"
 import { heldAt, slotType, varies } from "./types"
 import { calledTok, functionValue } from "./closures"
-import { areOneEach, isConcrete } from "./known_funcs"
+import { isConcrete } from "./known_funcs"
 import { calledLocal, lambdaHere } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { halfBuilt, isFinished, underWay } from "./building"
@@ -371,7 +371,7 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
 function lambda(w: Walk, node: i32, want: i32): Value {
   shownInside(w, node)
   const a = lambdaHere(w, node, want)
-  return if a == null { noValue() } else { functionValue(w, a, node) }
+  return if a == null { noValue() } else { functionValue(w, a, node, null) }
 }
 
 // ── names ───────────────────────────────────────────────────────────────────
@@ -387,7 +387,7 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     const a = answerOf(w, w.m, n.identName)
     const h = heard(w)
     if h != null && a.means == "function" { h.means[node] = calledTok(a) }
-    return if a.means == "function" { functionValue(w, a, node) } else { asKnown(w, nameOf(topConst(w, n.identName, node)), node) }
+    return if a.means == "function" { functionValue(w, a, node, null) } else { asKnown(w, nameOf(topConst(w, n.identName, node)), node) }
   }
   names(w, node, b)
   if b.ahead {
@@ -397,8 +397,9 @@ function readName(w: Walk, n: Ident, node: i32): Value {
   if b.tree != null { return constant(b.tree) }
   if b.text != null { return nameOf(plain(b.ty, b.text)) }
   if b.func != null {
+    const own = b.func.object
     const a = calledLocal(w, b, node)
-    return if a == null { noValue() } else { functionValue(w, a, node) }
+    return if a == null { noValue() } else { functionValue(w, a, node, own) }
   }
   if isFinished(w, b, node) { return noValue() }
   if w.unset.includes(b.slot) {
@@ -494,11 +495,11 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   }
   if b.common >= 0 {
     const at = if used { stageAt(w.b, b.ty, o, w.b.at.length) } else { o }
-    const whole = heldAt(w.ts, typeAt(w.ts, b.common).kids[0])
+    const { ix, whole } = commonPlace(w, b)
     const from = toSlot(w, whole, heldAs(w, at, b.ty, whole))
     if v.tree == null { puts(w, v.ty, b.ty, node) }
     w.b.node = node
-    stmt(w.b, { sfV: ovOf(b.slot), sfIx: 0, sfSrc: from, sfPark: false })
+    stmt(w.b, { sfV: ovOf(b.slot), sfIx: ix, sfSrc: from, sfPark: false })
     wroteShared(w, b)
     nowHolds(w, b, v.ty)
     return if used { plain(b.ty, at) } else { plain(VOID, ovOf(-1)) }
@@ -949,9 +950,6 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
         (t) => listNode(w, t) != null || recordNode(w, t) != null || isKeyed(w, t),
       )
     const functions = isFunction(w.ts, l.ty) && isFunction(w.ts, r.ty)
-    if functions && !areOneEach(w, l.ty) && !areOneEach(w, r.ty) {
-      return unbuilt(w, node, "`===` of functions made inside another")
-    }
     if both || functions { return identity(w, op, l, r, node) }
     w.faults.push(
       {
