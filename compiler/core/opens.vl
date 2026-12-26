@@ -6,7 +6,7 @@
 // goes: into a variable, a field or another list.
 
 import { every, includes, indexOf, mapIndexed, some } from "std:array"
-import { Instance, OpenBy, OpenOf, OpenType } from "./record"
+import { Apart, Instance, OpenBy, OpenOf, OpenType } from "./record"
 import { LetDecl } from "../ast"
 import { startsWith } from "std:str"
 import { isKnown, isNumber, kindOf } from "./fits"
@@ -66,6 +66,10 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     reader: if mine { "module" } else { reader },
     home: x.i.home.key,
     owner: ownerOf(x.i),
+    arm: -1,
+    armTy: -1,
+    apart: null,
+    outside: false,
   }
   x.i.opens[key] = o
   x.all[name] = o
@@ -194,6 +198,10 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         reader: "caller",
         home: "",
         owner: "",
+        arm: -1,
+        armTy: -1,
+        apart: null,
+        outside: false,
       }
     }
   } else if n.form != "new" && n.form != "knot" {
@@ -414,6 +422,105 @@ export function namedAs(x: Opens, t: i32, to: i32): i32 {
   return if theirs.length == ours.length { withOpens(x, t, theirs, ours) } else { to }
 }
 
+// The arm of a test, `at`, that shows value `ty` to be a `needs`.
+export type Shows = { at: i32, ty: i32 }
+
+// Notes a use at `node` of a value of type `t`: of each open part in it, the arm among `shown` that the use stands
+// in, where its test is of a value with that part.
+export function usedIn(x: Opens, t: i32, shown: Shows[], node: i32) {
+  for name in openIn(x, t) {
+    const had = x.all[name]
+    if had == null { continue }
+    const o = rootOf(x, had)
+    let at = -1
+    let needs = -1
+    for f in shown {
+      for m in membersOf(x.ts, f.ty) {
+        const n = typeAt(x.ts, m)
+        if n.form != "proved" && n.form != "seen" { continue }
+        const same_ = openIn(x, n.kids[0]).some((k) => {
+          const p = x.all[k]
+          return p != null && rootOf(x, p) === o
+        })
+        if same_ {
+          at = f.at
+          needs = n.kids[1]
+        }
+      }
+    }
+    if at < 0 {
+      o.outside = true
+    } else if o.arm < 0 {
+      o.arm = at
+      o.armTy = needs
+    } else if o.apart == null && !fitEither(x, o.armTy, needs) {
+      o.apart = {
+        first: o.arm,
+        second: at,
+        at: node,
+        has: o.armTy,
+        needs,
+        param: "",
+      }
+    }
+  }
+}
+
+// Whether a value of one of the types `a` and `b` is one of the other.
+function fitEither(x: Opens, a: i32, b: i32): boolean {
+  return deliver(x.ts, a, b, false).how != "refused"
+    || deliver(x.ts, b, a, false).how != "refused"
+}
+
+// What is wrong with argument `k`, of type `t`, of the call `node` of an instance with the open parts `opens`:
+// two of its arms need a part at different types. `param` is what its type is named.
+export function apartIn(
+  x: Opens,
+  t: i32,
+  opens: Map<string, OpenType>,
+  k: i32,
+  node: i32,
+  param: string,
+) {
+  for name, j in openIn(x, t) {
+    const there = opens["in " + intText(k) + ":" + intText(j)]
+    const here = x.all[name]
+    if there == null || here == null { continue }
+    const from = rootOf(x, there)
+    const o = rootOf(x, here)
+    const a = from.apart
+    if from === o { continue }
+    if a != null && !from.outside {
+      if o.apart == null {
+        o.apart = {
+          first: a.first,
+          second: a.second,
+          at: node,
+          has: a.has,
+          needs: a.needs,
+          param,
+        }
+      }
+    } else if from.ty >= 0 && from.arm < 0 {
+      o.outside = true
+    }
+  }
+}
+
+// What two arms need apart, of the open parts that the walk of `x.i` decides.
+export function apartHere(x: Opens): Apart[] {
+  const out: Apart[] = []
+  for _key, o in x.i.opens {
+    const a = o.apart
+    if a == null || o.outside || o.reader == "caller" { continue }
+    // The key and the value of a map are open each, and one message says it.
+    if !out.some((b) => b.first == a.first && b.second == a.second) {
+      out.push(a)
+    }
+  }
+  return out
+}
+
 // The part that stands for `o` and all it has met.
 function rootOf(x: Opens, o: OpenType): OpenType {
   let r = o
@@ -498,6 +605,12 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
     const was = o.by
     o.ty = other.name
     if was == "functions" && other.by != "place" { other.by = was }
+    other.outside = other.outside || o.outside
+    other.apart = other.apart ?? o.apart
+    if other.arm < 0 {
+      other.arm = o.arm
+      other.armTy = o.armTy
+    }
     noteRise(x, o)
     if ty >= 0 { rise(x, other.name, ty, was) }
     return
@@ -668,6 +781,14 @@ export function openText(
       met.push(r.name)
     }
     s = s + intText(at) + r.by
+    const a = r.apart
+    if a != null && !r.outside {
+      s = s
+        + "!"
+        + intText(a.first - i.home.span.node)
+        + ","
+        + intText(a.second - i.home.span.node)
+    }
   }
   for key, o in i.opens {
     if !startsWith(key, "in ") { continue }

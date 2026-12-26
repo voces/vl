@@ -98,6 +98,10 @@ After null alone, the first other value `T` gives the name `T | null`.
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
 
+Each use notes the test that it stands under (`opens.vl:usedIn`). Where two tests need types of which neither fits the
+other, and no use outside a test says which, the second use is refused (T6.1), or the call where a function has both
+(`opens.vl:apartIn`).
+
 "Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
 that type and becomes what gave it.
 
