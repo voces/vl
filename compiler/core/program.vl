@@ -30,11 +30,22 @@ import { FuncDecl, NumLit, externGlobalLinkOfNode } from "../ast"
 import { isReserved, namesOf } from "./names"
 import { nameHomes, nameWords, reservedWords } from "./name_words"
 import { methodHomes } from "./advice"
+import { isOpen } from "./dead_tests"
+import { admitsImport } from "./overloads"
 import { mimpKeys } from "../missing_import"
 import { quotientsOnly } from "./quotients"
 import { wrongExterns, wrongNumbers } from "./syntax"
 import { brokenLends, brokenTrusts, brokenWrites } from "./writes"
-import { Asked, AskedBound, AskedExport, AskedPart, Fault } from "./asked"
+import {
+  Asked,
+  AskedBound,
+  AskedExport,
+  AskedFit,
+  AskedPair,
+  AskedPart,
+  AskedType,
+  Fault,
+} from "./asked"
 import { startsWith } from "std:str"
 import {
   Readers,
@@ -122,7 +133,11 @@ function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
       bindInto(s.root, uses)
     }
   }
-  const a = aroundAll(uses)
+  const a = aroundAll(uses, (ix, name, self) => {
+    const s = sources.find((s) => ix >= s.span.node && ix <= s.root)
+    const m = if s == null { null } else { run.modules[s.key] }
+    return m != null && admitsImport(run, m, name, self)
+  })
   return faults.map((f): Wrong => {
     const text = sentence(ts, f, a)
     return {
@@ -196,7 +211,8 @@ function wrongText(
         if !reached(f.at) { continue }
         const text = nameWords(names, s.key, s.root, f)
         const name = f.asked.name
-        const homes = nameHomes(name, mimpKeys.indexOf(s.key))
+        const isUnknown = ["undeclared", "unknown type"].includes(f.asked.q)
+        const homes = if isUnknown { nameHomes(name, mimpKeys.indexOf(s.key)) } else { [] }
         out.push(
           {
             node: f.at,
@@ -244,7 +260,7 @@ function wrongText(
 
 // Those of `faults` that `wrong` doesn't tell already, at the same node or of the same number. What
 // isn't built yet is no fault of a program that has another.
-function besides(wrong: Wrong[], faults: Fault[]): Fault[] {
+function besides(ts: Types, wrong: Wrong[], faults: Fault[]): Fault[] {
   const told = Map()
   const numbers = Map()
   for x in wrong {
@@ -254,11 +270,21 @@ function besides(wrong: Wrong[], faults: Fault[]): Fault[] {
   }
   return faults.filter(
     (f) => f.asked.q != "unbuilt"
+      && !isOfUnknown(ts, f.asked)
       && !told.has(f.at.node)
       && !(f.asked is AskedPart
       && ["range", "pattern", "literal"].includes(f.asked.q)
       && numbers.has(f.asked.name)),
   )
+}
+
+// Whether `asked` is about a value that holds what a wrong name stands for.
+function isOfUnknown(ts: Types, asked: Asked): boolean {
+  return asked is AskedPart && isOpen(ts, asked.on)
+    || asked is AskedType && isOpen(ts, asked.on)
+    || asked is AskedFit && isOpen(ts, asked.from)
+    || asked is AskedPair
+    && (isOpen(ts, asked.left) || isOpen(ts, asked.right))
 }
 
 // Compiles the program of `sources`, each after those it imports, and only checks it without `emit`. What
@@ -306,7 +332,7 @@ export function compileCore(
   const findings = told.filter((t) => !isSite(t))
   const sites = told.filter(isSite)
   const own = if asks { done.faults.filter((f) => f.asked.q != "exported" && !(f.asked is AskedExport)) } else { done.faults }
-  const faults = if text.length == 0 { own } else { besides(text, own) }
+  const faults = if text.length == 0 { own } else { besides(ts, text, own) }
   if text.length + faults.length > 0 {
     return noFile(
       text.concat(said(run, sources, faults)),
