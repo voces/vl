@@ -116,3 +116,10 @@ if p is PatternError {
   print(p.find("a") != null)
 }
 ```
+
+A pattern from outside can't take all the memory or run forever. `parseRegex` refuses one that needs
+more than 10,000 steps or 100 groups, and a search takes time in the text times those steps. Limit
+the length of the text too where both come from outside.
+
+To look for a user's text as it is, put `literal(text)` beside other parts, as in
+`seq([regex("^"), literal(text)])`. It has the same limit of 10,000 characters.
