@@ -1076,20 +1076,11 @@ it("gives a call of several functions the type that each result has", () => {
 })
 
 it(
-  "names a test between two function types where no written type decides it",
+  "names a test between two function types where the value's type is written",
   () => {
     expect(
       wrong(
-        [
-          "function two(b: boolean) {",
-          "  if b { return (x: i32) => x + 1 }",
-          "  return (x: string) => x.length",
-          "}",
-          "const s = two(false)",
-          "if s is (x: string) => i32 { print(s(\"abc\")) }",
-        ].join(
-          "\n",
-        ),
+        "function f(v: (x: i32) => i32 | string): boolean { return v is (x: i32) => i32 }\nprint(f((x: i32) => x))",
       ),
     ).toEqual(
       "not built yet: a test between two function types",
@@ -1686,6 +1677,54 @@ it("reads several types of map by key", () => {
   )
 })
 
+it(
+  "writes into one of several types of map only what each of them takes",
+  () => {
+    expect(
+      prints(
+        "map-writes",
+        [
+          "type E = \"a\" | \"b\"",
+          "function put(m: Map<string, string> | Map<string, E>, v: E) { m[\"k\"] = v }",
+          "const l: Map<string, E> = Map()",
+          "put(l, \"b\")",
+          "print(l[\"k\"] ?? \"none\")",
+          "function each(m: Map<string, i32> | Map<string, string | i32>, n: i32) { m[\"k\"] = n }",
+          "const w: Map<string, string | i32> = Map()",
+          "each(w, 4)",
+          "print(w[\"k\"] ?? \"none\")",
+        ],
+      ),
+    ).toEqual(
+      "b 4",
+    )
+    const e = "type E = \"a\" | \"b\"\n"
+    expect(
+      wrong(
+        e
+          + "function put(m: Map<string, string> | Map<string, E>, v: string) { m[\"k\"] = v }",
+      ),
+    ).toEqual(
+      "`m[\"k\"]`: expected E (\"a\" | \"b\"), got string",
+    )
+    expect(
+      wrong(
+        e
+          + "function put(m: Map<string, string> | Map<E, string>, k: string) { m[k] = \"v\" }",
+      ),
+    ).toEqual(
+      "map key: expected E (\"a\" | \"b\"), got string",
+    )
+    expect(
+      wrong(
+        "function put(m: Map<string, i32> | readonly Map<string, i32>) { m[\"k\"] = 1 }",
+      ),
+    ).toEqual(
+      "index assignment writes the map, and readonly Map<string, i32> is a read-only view — it may be read and its elements' own fields written, never the map itself. Declare the handle Map<string, i32> if it must be written through.",
+    )
+  },
+)
+
 it("looks into a record that came with more fields than its member has", () => {
   expect(
     prints(
@@ -2199,3 +2238,279 @@ it(
     )
   },
 )
+
+it("tells the functions that a value may be by their numbers", () => {
+  expect(
+    prints(
+      "known-functions-told",
+      [
+        "function pick(b: i32) {",
+        "  if b == 0 { return null }",
+        "  if b == 1 { return (x: i32) => x + 1 }",
+        "  if b == 3 { return (x: i32) => \"t\\{x + b}\" }",
+        "  return (x: string) => x.length",
+        "}",
+        "const s = pick(2)",
+        "if s is (x: string) => i32 { print(s(\"abc\")) }",
+        "const r = { f: pick(2) }",
+        "if r.f is (x: string) => i32 { print(\"in\") }",
+        "function show(b: i32): string {",
+        "  const f = pick(b)",
+        "  if f is (x: string) => i32 { return \"text \\{f(\"abcd\")}\" }",
+        "  if f is (x: i32) => string { return \"gives \\{f(5)}\" }",
+        "  return if f == null { \"none\" } else { \"number \\{f(5)}\" }",
+        "}",
+        "for i in 0 until 4 { print(show(i)) }",
+        "function run(f) {",
+        "  if f is (x: string) => i32 { print(f(\"abc\")) } else { print(\"other\") }",
+        "}",
+        "run(pick(2))",
+        "run(pick(1))",
+        "const all = [pick(1), pick(3), pick(2)]",
+        "print(all.filter((f) => f is (x: i32) => string).length)",
+      ],
+    ),
+  ).toEqual(
+    "3 in none number 6 text 4 gives t8 3 other 1",
+  )
+})
+
+it("compares by `===` what may be one of several objects", () => {
+  expect(
+    prints(
+      "objects-identity",
+      [
+        "type P = { x: i32 }",
+        "type Q = { y: string }",
+        "type F = (i: i32) => i32",
+        "function inc(i: i32) { return i + 1 }",
+        "const p: P = { x: 1 }",
+        "const u1: P | F = p",
+        "const u2: P | F | null = inc",
+        "const u3: P | F | null = null",
+        "function same(x: P | F | null, y: P | F | null) { return x === y }",
+        "print(\"\\{same(u1, u1)} \\{same(u1, u2)} \\{same(u3, null)} \\{same(u2, inc)} \\{same(u1, { x: 1 })}\")",
+        "const xs: i32[] | string[] = [1]",
+        "const ys: readonly i32[] | string[] = xs",
+        "print(\"\\{xs === xs} \\{ys === xs}\")",
+        "const m: Map<string, i32> | i32[] = Map()",
+        "print(\"\\{m === m} \\{m !== m}\")",
+        "function two(a: P | Q, b: P | Q | null) { print(\"\\{a === b} \\{a !== b}\") }",
+        "two(p, p)",
+        "two(p, { x: 1 })",
+        "two(p, null)",
+      ],
+    ),
+  ).toEqual(
+    "true false true true false true true true false true false false true false true",
+  )
+})
+
+it("puts an entry in a map that is one of several types", () => {
+  expect(
+    prints(
+      "unions-map-put-each",
+      [
+        "type S = Map<string, string>",
+        "type N = Map<string, string | null>",
+        "let n = 0",
+        "function next(): string {",
+        "  n += 1",
+        "  return \"v\\{n}\"",
+        "}",
+        "function put(m: S | N, k: string) {",
+        "  m[k] = next()",
+        "  if m is S { m[\"is\"] = next() }",
+        "}",
+        "const a: S = Map()",
+        "const b: N = Map()",
+        "b[\"none\"] = null",
+        "put(a, \"x\")",
+        "put(b, \"y\")",
+        "print(\"\\{a.length} \\{a[\"x\"] ?? \"-\"} \\{a[\"is\"] ?? \"-\"} \\{b.length} \\{b[\"y\"] ?? \"-\"} \\{b[\"is\"] ?? \"-\"} \\{n}\")",
+        "const c: Map<i32, i32> | Map<i32, f64> = Map<i32, f64>()",
+        "c[1] = 2",
+        "print(c[1] ?? 0)",
+      ],
+    ),
+  ).toEqual(
+    "2 v1 v2 2 v3 - 3 2",
+  )
+})
+
+it("takes written numbers, or null, from the arms of a choice", () => {
+  expect(
+    prints(
+      "unions-choice-numbers-null",
+      [
+        "type N = 1 | 2",
+        "function a(b: boolean): N | null { return if b { 1 } else { null } }",
+        "function c(b: boolean, d: boolean): N | null { return if b { null } else { if d { 1 } else { 2 } } }",
+        "print(a(true) ?? 0)",
+        "print(a(false) ?? 0)",
+        "print(c(false, false) ?? 0)",
+        "print(c(false, true) ?? 0)",
+        "let x: N | null = null",
+        "x = if x == null { 2 } else { null }",
+        "print(x ?? 0)",
+      ],
+    ),
+  ).toEqual(
+    "1 0 2 1 2",
+  )
+})
+
+it("knows a choice between written strings as those", () => {
+  expect(
+    prints(
+      "unions-choice-strings",
+      [
+        "type K = \"a\" | \"b\" | \"c\"",
+        "function k(x: K): K { return x }",
+        "function or(x: K | null): string { return x ?? \"none\" }",
+        "function f(b: boolean, l: K): K {",
+        "  const j = if b { \"a\" } else { \"b\" }",
+        "  let s = j",
+        "  s = s + \"!\"",
+        "  print(s)",
+        "  print(k(j))",
+        "  const m = if b { l } else { \"a\" }",
+        "  print(or(if b { l } else if m == \"a\" { \"b\" } else { null }))",
+        "  return m",
+        "}",
+        "print(f(true, \"c\"))",
+        "print(f(false, \"c\"))",
+        "const A = \"a\"",
+        "const B = \"b\"",
+        "const g = if f(true, \"b\") == \"b\" { B } else { A }",
+        "print(g + \"?\")",
+      ],
+    ),
+  ).toEqual(
+    "a! a c c b! b b a a! a b b?",
+  )
+})
+
+it("reads a field that may be one of two records through a union", () => {
+  expect(
+    prints(
+      "unions-field-of-two-records",
+      [
+        "const lv1: ({ r: { c2: i32 } } | { r: { s2: i32 } })[] = [",
+        "  { r: { c2: 1 } },",
+        "  { r: { s2: 2 } },",
+        "]",
+        "for x in lv1 {",
+        "  const v = x.r",
+        "  if v is { c2: i32 } { print(v.c2) } else { print(v.s2 * 10) }",
+        "}",
+      ],
+    ),
+  ).toEqual(
+    "1 20",
+  )
+})
+
+it("takes a constant for a type of its name beside literals", () => {
+  expect(
+    prints(
+      "unions-constant-named-as-type",
+      [
+        "type K = { a: i32 }",
+        "type P = { z: i32 }",
+        "const T = 3",
+        "function num(x: i32) {",
+        "  const K = 3",
+        "  return match x { K => \"k\", _ => \"other\" }",
+        "}",
+        "function lit(x: \"a\" | \"b\" | null) {",
+        "  const P = \"a\"",
+        "  return match x { P => \"is-a\", null => \"null\", _ => \"other\" }",
+        "}",
+        "function par<T>(x: i32, _y: T) { return match x { T => \"k\", _ => \"other\" } }",
+        "print(num(3) + num(4))",
+        "print(lit(\"a\") + lit(\"b\") + lit(null))",
+        "print(par(3, \"s\") + par(4, 5))",
+      ],
+    ),
+  ).toEqual(
+    "kother is-aothernull kother",
+  )
+})
+
+it("reads a radix literal as its digits at a literal past an `i32`", () => {
+  expect(
+    prints(
+      "unions-radix-wide-literal",
+      [
+        "const q: 4294967295 = 0xFFFFFFFF",
+        "print(q)",
+        "const s: 4294967295 | string = 0xFFFFFFFF",
+        "print(s)",
+        "const t: 4294967295 | 7 | null = 0x7",
+        "print(t ?? 0)",
+      ],
+    ),
+  ).toEqual(
+    "4294967295 4294967295 7",
+  )
+})
+
+it("converts a type of literals to a float that holds each of them", () => {
+  expect(
+    prints(
+      "unions-literals-to-float",
+      [
+        "type D = 9000000000 | 1",
+        "type E = 16777216 | 1",
+        "function g(b: boolean): D { return if b { 9000000000 } else { 1 } }",
+        "function h(b: boolean): E { return if b { 16777216 } else { 1 } }",
+        "const a: f64 = g(true)",
+        "const b: f64 | null = g(false)",
+        "const c: f32 = h(true)",
+        "print(a == 9000000000.0)",
+        "print(b != null && b == 1.0)",
+        "print(c == 16777216.0)",
+        "const l: f64[] = [g(true), 0.5]",
+        "print(l[0] == 9000000000.0)",
+        "const m: { v: f64 } = { v: g(false) }",
+        "print(m.v == 1.0)",
+        "let n: f64 = 0.5",
+        "n = g(true)",
+        "print(n > 0.5)",
+        "const o = l.length > 0",
+        "const p: 7 | f64 = if o { if n > 0.5 { 7 } else { 2.5 } } else { 1.5 }",
+        "print(p is 7)",
+        "const q: 7 | f64 = if o { 7 } else { 2.5 }",
+        "print(q is 7)",
+      ],
+    ),
+  ).toEqual(
+    "true true true true true true false true",
+  )
+})
+
+it("leaves out a field that is only null, and makes a list of nulls", () => {
+  expect(
+    prints(
+      "unions-only-null",
+      [
+        "type Q = { q: i32, n: null }",
+        "type R = { z: boolean }",
+        "const a: Q = { q: 1 }",
+        "const c: R | Q = { q: 3 }",
+        "if c is Q { print(c.q); print(c.n == null) }",
+        "const u: null[] | i32[] = [null, null]",
+        "print(u.length)",
+        "const v: (i32 | null)[] | string = [null]",
+        "if v is string { print(\"s\") } else { print(v.length) }",
+        "function f(x: null) { return x == \"a\" }",
+        "print(f(null))",
+        "function g(x: null) { return 5 != x }",
+        "print(g(null))",
+      ],
+    ),
+  ).toEqual(
+    "3 true 2 1 false true",
+  )
+})

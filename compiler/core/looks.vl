@@ -9,6 +9,7 @@ import {
   NEVER_FITS,
   NO,
   holdsFunc,
+  isKnown,
   isRecord,
   kindOf,
   literalAt,
@@ -40,10 +41,10 @@ import { RBox, RLayouts, RNullable } from "../rep_node"
 // A test of a value of type `t` for type `x`.
 export type Ask = { t: i32, x: i32 }
 
-// How a value is told. `one` compares it with literals; `others` are the other literals it may be, null for any
-// value. `maybe` looks for null first. In `arms`, a box holds the member numbered by type `at`, stored at `rep`,
-// and `then` asks the rest; in `layouts`, `rep` is a layout. `parts` passes a record where every field at `at` passes
-// in one of some sets, `entries` a map where each key (0) and value (1) does, `each` a list by one of `asks`.
+// How a value is told: `one` against literals, where `others` are the rest it may be, null for any value; `maybe` looks
+// for null first; `arms` by a box's member of type `at`, stored at `rep`, and `then`; `layouts` by layout `rep`;
+// `parts` where every field at `at` passes in one of some sets; `entries` where each key (0) and value (1) does; `each` for a
+// list by one of `asks`; `numbers` for a function that is one of `of`.
 export type Look = { how: "yes" }
   | { how: "no" }
   | { how: "one", literals: i32[], others: i32[] | null }
@@ -53,6 +54,7 @@ export type Look = { how: "yes" }
   | { how: "maybe", takesNull: boolean, rep: i32, then: Look }
   | { how: "each", asks: Ask[] }
   | { how: "entries", sets: PartAsk[][] }
+  | { how: "numbers", of: i32[] }
   | { how: "unbuilt", what: string }
 
 export type Way = { at: i32, rep: i32, then: Look }
@@ -154,6 +156,10 @@ function lookIn(
   }
   if sure { return { how: "yes" } }
   if ms.length > 1 && ms.every((m) => isFunction(ts, m)) {
+    if ms.every((m) => isKnown(ts, ownOf(ts, m))) {
+      const of = ms.filter((m) => answer(ts, all, m, xs) != NEVER_FITS)
+      return { how: "numbers", of: of.map((m) => ownOf(ts, m)) }
+    }
     return { how: "unbuilt", what: "a test between two function types" }
   }
   const n = repAt(ls, r)
@@ -357,6 +363,23 @@ export function asksIn(l: Look): Ask[] {
   return out
 }
 
+// The functions that `l` tells a value to be by their numbers.
+export function numberedIn(l: Look): i32[] {
+  if l.how == "numbers" { return l.of }
+  const out: i32[] = []
+  const add = (then: Look) => {
+    for t in numberedIn(then) { out.push(t) }
+  }
+  if l.how == "arms" {
+    for w in l.arms { add(w.then) }
+  }
+  if l.how == "layouts" {
+    for w in l.ways { add(w.then) }
+  }
+  if l.how == "maybe" { add(l.then) }
+  return out
+}
+
 function addSets(sets: PartAsk[][], to: Ask[]) {
   for s in sets {
     for p in s { to.push(p.ask) }
@@ -398,6 +421,8 @@ export function lookText(ts: Types, l: Look): string {
     s = s + setsText(ts, l.sets)
   } else if l.how == "each" {
     for a in l.asks { s = s + askKey(ts, a) }
+  } else if l.how == "numbers" {
+    for t in l.of { s = s + typeKey(ts, t) + "," }
   }
   return s + ")"
 }

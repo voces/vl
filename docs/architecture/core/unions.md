@@ -57,7 +57,8 @@ the first test, and each test compares that (`text_keys.vl:textKeys`).
 **Lists and maps of several types.** Several types of list in one value are read, counted and walked at each
 type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
 does not (`lists.vl:asOne`). `maps.vl:isMaps` does the same for a walk over several types of map, or of set, and
-`maps.vl:severalMethod` for their methods, which take one key type.
+`maps.vl:severalMethod` for their methods, which take one key type. A write `m[k] = v` asks each type of map
+whether it takes the key and the value, also where several are stored alike (`maps.vl:putEach`).
 
 **`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so
 the last arm of a full `match` has no test, also where it lists several patterns. A pattern that is a name is a type or a constant.
@@ -87,6 +88,10 @@ and to a union as the member whose fields and literals are the only ones to take
 with all of its fields, or with those alone (`records.vl:onlyOne`).
 A constant goes to a union with several nominal members that take it as the one made of the constant's own type,
 else of the first of `i32`, `i64`, `f64` and `f32` (`deliver.vl:landNew`).
+
+A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and
+goes to a place of those. Beside a value of a type that has them all, it takes that type
+(`exprs.vl:wordsOf`, `Value.words`).
 
 A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants and
 nulls goes to its place arm by arm, however deep it is, and says nothing to the numbers beside it
@@ -145,7 +150,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - Null goes to no nominal type whose own type has it, as `new (string | null)`.
 - A nominal type over several types, as `new (i32 | string)`, is told apart by no test.
 - A new list or record beside `??` takes the type of the way before it, also where it doesn't fit there.
-- A test between two function types is refused where the value's union has no arm for each. One for a record that
+- A test between two function types is answered by the function's number where the value's type names each
+  function (`looks.vl:numberedIn`), and refused where a written type names one and the union has no arm for each. One for a record that
   differs from the value's only in what its functions take is false, and refused where the program puts a record
   there whose own fields pass (`looks.vl:holdsNearly`).
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which is in
@@ -154,8 +160,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   it spells (`joints.vl:holdsBits`).
 - An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
   ([S7.7](../../spec/statements.md#s7-7)).
-- Several types of list that storage does not tell apart are not written into, nor are several
-  types of map.
+- Several types of list that storage does not tell apart are not written into. An entry of several types of
+  map is written where each takes it (`maps.vl:putEach`), and not where the assignment is a value.
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is
   refused.

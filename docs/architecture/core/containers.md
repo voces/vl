@@ -236,7 +236,9 @@ answer is known from how they were made.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another
   name, in a lambda, or beside another type.
 - Any call ends what is known of a list's length, also one that can't shorten it.
-- `typeof` in a declared type is refused, and so is `typeof` of anything but a variable or a field.
+- A type declared as one `typeof` is read anew at each name of it (`annotations.vl:typeofIn`), since only a
+  walk types values. `typeof` inside another declared type, in a type of a block or in one of another module
+  is refused, and so is `typeof` of anything but a variable or a field.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a

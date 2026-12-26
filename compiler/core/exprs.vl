@@ -28,6 +28,7 @@ import {
   armValue,
   asDecimal,
   besideNumbers,
+  goesApart,
   holdsBits,
   isMixed,
   isNumeric,
@@ -37,7 +38,9 @@ import {
   roomAfter,
   roomOfBoth,
   roomShifted,
+  takesLiteralNumbers,
   takesNumbers,
+  writtenType,
 } from "./joints"
 import {
   asOwn,
@@ -155,6 +158,7 @@ import {
   isBox,
   isNew,
   isSeveral,
+  literalBase,
   membersOf,
   rootOf,
   same,
@@ -247,7 +251,7 @@ import {
   smallRange,
   writeElement,
 } from "./lists"
-import { isMaps, mapField, putEntry, readEntry } from "./maps"
+import { isMaps, mapField, putEach, putEntry, readEntry } from "./maps"
 import { SIDES, bothAre } from "./equals"
 import { Overlap, isOneInt, overlap } from "./overlaps"
 import { getterOf, readGetter } from "./getters"
@@ -646,7 +650,12 @@ function assignment(
     if own != null { return putOwn(w, own, o, t, n, node, used) }
     const p = placeOf(w, t, o, n.binCompound != "")
     if p != null && isMaps(w, p.list.ty) {
-      return unbuilt(w, node, "a write into several types of map")
+      if used || n.binCompound != "" {
+        return unbuilt(w, node, "a write into several types of map")
+      }
+      const wrote = putEach(w, p, n, node)
+      storedAt(w, at)
+      return wrote
     }
     if p != null && isKeyed(w, p.list.ty) {
       const faults = w.faults.length
@@ -1016,21 +1025,12 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
       const t = objectIn(w, ty)
       return listNode(w, t) != null || recordNode(w, t) != null || isKeyed(w, t)
     }
-    const functions = isFunction(w.ts, l.ty) && isFunction(w.ts, r.ty)
-    if functions || isObject(l.ty) && isObject(r.ty) {
-      return identity(w, op, l, r, node)
+    const isEach = (v: Value) => {
+      const all = membersOf(w.ts, knownAs(w.ts, v.ty)).filter((m) => m != NULL)
+      return all.length > 0
+        && all.every((m) => isFunction(w.ts, m) || isObject(m))
     }
-    if [l, r].every(
-        (v) => membersOf(w.ts, knownAs(w.ts, v.ty)).every(
-          (m) => isFunction(w.ts, m) || isObject(m),
-        ),
-      ) {
-      return unbuilt(
-        w,
-        node,
-        "`===` of what may be a function or another object",
-      )
-    }
+    if isEach(l) && isEach(r) { return identity(w, op, l, r, node) }
     w.faults.push(
       {
         asked: { q: "identity", on: l.ty, name: op },
@@ -1437,6 +1437,11 @@ function objectIn(w: Walk, t: i32): i32 {
 
 // Whether one object can be both an `a` and a `b`.
 function mayMeet(w: Walk, a: i32, b: i32): boolean {
+  const all = membersOf(w.ts, a).filter((m) => m != NULL)
+  const others = membersOf(w.ts, b).filter((m) => m != NULL)
+  if all.length > 1 || others.length > 1 {
+    return all.some((m) => others.some((k) => mayMeet(w, m, k)))
+  }
   if isFunction(w.ts, a) && isFunction(w.ts, b) { return true }
   const x = listNode(w, a)
   const y = listNode(w, b)
@@ -2051,6 +2056,11 @@ function choice(
   if !alone && !takesNumbers(w.ts, want) || !isNumber_(a) || !isNumber_(b) {
     return chosen(w, c, a, b, node, want, outer)
   }
+  // Where the place takes literals, a choice inside this one goes there as the one number that it is alone (T3.6).
+  const isInner = w.nested.includes(node)
+  if !alone && takesLiteralNumbers(w.ts, want) {
+    for x in [a, b] { x.value = madeFirst(w, x, node, true) }
+  }
   // Every constant of the choice hears of the numbers in all of its arms.
   const others = w.i.joins[factAt(w, node)] ?? []
   for x in [a, b] {
@@ -2066,7 +2076,7 @@ function choice(
   w.i.joins[factAt(w, node)] = others
   if others.length > 0 {
     // A choice inside this one is made first, and has the type it has alone.
-    for x in [a, b] { x.value = madeFirst(w, x, node) }
+    for x in [a, b] { x.value = madeFirst(w, x, node, false) }
   }
   const p = a.value.tree
   const q = b.value.tree
@@ -2079,6 +2089,7 @@ function choice(
     && isWritten(a.value)
     && isWritten(b.value)
     && takesNumbers(w.ts, want)
+    && !(isInner && takesLiteralNumbers(w.ts, want))
   if loose { alone = false }
   let to = want
   if alone && nodeAt(node) is MatchExpr {
@@ -2110,10 +2121,15 @@ function choice(
 }
 
 // The value of arm `x` of choice `node`, where it is a choice of its own between unlike constants: a number of
-// the type it has alone.
-function madeFirst(w: Walk, x: Arm, node: i32): Value {
+// the type it has alone. With `literal` a whole constant beside a decimal one is unlike it too: the place takes
+// numbers by what they are.
+function madeFirst(w: Walk, x: Arm, node: i32, literal: boolean): Value {
   const v = x.value
-  if v.tree == null || v.joint == node || !isMixed(v.tree) { return v }
+  if v.tree == null
+    || v.joint == node
+    || !isMixed(v.tree) && !(literal && goesApart(v)) {
+    return v
+  }
   w.b.at = x.body
   return plain(v.ty, numberAt(w, v, v.ty, x.node))
 }
@@ -2145,7 +2161,8 @@ export function armAt(w: Walk, v: Value, want: i32, node: i32): Value {
   const at = if want < 0 { want } else { slotType(w.ts, want) }
   const named = if at < 0 { -1 } else { nominalFor(w, v, at, node) }
   if named >= 0 { return plain(named, v.op) }
-  if isWord(w.ts, v, want) { return plain(literalOf(w.ts, v), v.op) }
+  const word = wordFor(w.ts, v, want)
+  if word >= 0 { return plain(word, v.op) }
   const goes = at >= 0
     && v.tree == null
     && !isNum(shapeOf(w.ts, split(w.ts, v.ty, NULL).no))
@@ -2233,6 +2250,7 @@ function chosen(
   }
   const v = plain(ty, ovOf(out))
   v.wide = if a.value.wide >= 0 { a.value.wide } else { b.value.wide }
+  if a.live && b.live { v.words = wordsBoth(w.ts, a.value, b.value, ty) }
   if a.live && b.live { v.room = roomOfBoth(a.value, b.value) }
   v.bits = a.live
     && b.live
@@ -2244,12 +2262,51 @@ function chosen(
   return v
 }
 
-// Whether `v` is a text that place `want` takes for the literal that it is, and takes no other string.
-function isWord(ts: Types, v: Value, want: i32): boolean {
-  const own = if want < 0 || v.ty != STR { -1 } else { literalOf(ts, v) }
-  return own >= 0
-    && deliver(ts, STR, want, false).how == "refused"
+// The type of the literals that `v` is, where place `want` takes them and no other string or number of
+// their type; or -1.
+function wordFor(ts: Types, v: Value, want: i32): i32 {
+  if want < 0 || v.tree == null && v.ty != STR { return -1 }
+  const own = writtenType(ts, v)
+  const isTaken = own >= 0
+    && deliver(ts, v.ty, want, false).how == "refused"
     && deliver(ts, own, want, true).how != "refused"
+  return if isTaken { own } else { -1 }
+}
+
+// The type of the string literals, or of those and null, that `v` is one of; or -1.
+function wordsOf(ts: Types, v: Value): i32 {
+  if v.tree != null || isGone(v.ty) { return -1 }
+  if v.words >= 0 || v.ty == NULL {
+    return if v.ty == NULL { NULL } else { v.words }
+  }
+  if v.op is OStr && v.ty == STR { return literalOf(ts, v) }
+  const isWords = membersOf(ts, v.ty).every(
+    (m) => m == NULL || m != STR && literalBase(ts, m) == STR,
+  )
+  return if isWords { v.ty } else { -1 }
+}
+
+// `wordsOf` for a choice of `a` and `b` that is a string, or a string or null: -1 past `WAYS` literals.
+function wordsBoth(ts: Types, a: Value, b: Value, ty: i32): i32 {
+  if split(ts, ty, NULL).no != STR { return -1 }
+  const x = wordsOf(ts, a)
+  const y = wordsOf(ts, b)
+  if x < 0 || y < 0 { return -1 }
+  const n = membersOf(ts, x).length + membersOf(ts, y).length
+  return if n > WAYS { -1 } else { unionOf(ts, [x, y]) }
+}
+
+// The type of a choice between `v`, of a type of literals, and a string `other` that is one of those (T3.6);
+// or -1.
+function amongWords(ts: Types, v: Value, other: Value): i32 {
+  const own = wordsOf(ts, other)
+  const into = split(ts, v.ty, NULL).no
+  if own < 0 || isGone(v.ty) || v.ty == NULL || other.ty == NULL { return -1 }
+  if into == STR || wordsOf(ts, v) < 0 || split(ts, other.ty, NULL).no != STR {
+    return -1
+  }
+  const isIn = deliver(ts, split(ts, own, NULL).no, into, true).how != "refused"
+  return if isIn { unionOf(ts, [v.ty, own]) } else { -1 }
 }
 
 // Whether the arms `a` and `b`, which meet at no type of their own, are numbers of the place's type
@@ -2282,6 +2339,10 @@ export function armType(w: Walk, a: Value, b: Value): i32 {
     -1,
   )
   if a.ty == b.ty { return a.ty }
+  const within = amongWords(w.ts, a, b)
+  if within >= 0 { return within }
+  const around = amongWords(w.ts, b, a)
+  if around >= 0 { return around }
   const met = underOneName(w.opens, a.ty)
   const other = underOneName(w.opens, b.ty)
   if isOpen(w.opens, met) && slotType(w.ts, met) == slotType(w.ts, other) {
