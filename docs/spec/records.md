@@ -99,15 +99,16 @@ print(p == q) // prints false
 ```
 
 > Why: `==` asks whether two values are one value, so a record answers as its fields do, and
-> moving two equal values into a record never makes them unequal. Comparing only the narrower
+> moving two equal values into a record never makes them unequal. Every field compares at one type and
+> value, so `==` stays transitive and equal records are one map key ([T7.3](#t7-3)). Comparing only the narrower
 > type's fields would make `==` depend on the type a value is read at.
 
 <a id="t4-4"></a>**T4.4** An object literal must give every field whose type does not admit `null`. A field
 whose type admits `null` may be left out and reads `null`. A key may appear only once.
 
 A literal gives no field that the record type it is delivered to does not declare. This holds in a
-binding, an argument, a return, a field and an element alike. At a union,
-the member the literal lands in must declare the field. An existing record, or a binding that holds a
+binding, an argument, a return, a field and an element alike. At a union, some
+member must declare the field. An existing record, or a binding that holds a
 literal, may have more fields ([T4.6](#t4-6)), and a parameter with no annotation keeps every field of
 its literal.
 
@@ -995,7 +996,9 @@ it ([§T8.4](functions.md#t8-4)); nor are `void`, `never` and `v128`. Keys compa
 float leaves. A float leaf (`f32` or `f64`, a bare key or a component of a composite one) compares
 by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry. Every other leaf
 compares as `==` does, and a composite key (a record, a list, a map, a set or `T | null`) compares
-component by component by the key relation. A stored key is the key as first inserted, at every
+component by component by the key relation. Two record keys that are equal by [T4.3](#t4-3) are one
+key, whatever types their fields are declared at, so the hash reads field names and values and no
+declared type. An `i32` 9 and an `i64` 9 in a field stay two keys. A stored key is the key as first inserted, at every
 leaf: a later equal key updates the value and does not replace the stored key, so `keys()` shows
 the first-inserted spelling. A key mutated after insertion is lost. A number literal key at a
 number union key type is delivered at the member a delivery lands it in, the one `==` and `is`
@@ -1033,7 +1036,7 @@ type `==` compares"). A key that is a type parameter is decided at each call
 > or rewritten, so one rule holds at every leaf, a
 > key aliases the caller's value for every key type, and no key type pays for the rule. A key mutated after insertion is lost rather than re-hashed.
 
-> Status: partial: a key type holding a map or a set is refused ("A Map<i32, i32>-keyed Map isn't supported yet").
+> Status: partial: a key type holding a map or a set is refused ("A Map<i32, i32>-keyed Map isn't supported yet"). Two equal records whose fields are declared at different types are two keys.
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.

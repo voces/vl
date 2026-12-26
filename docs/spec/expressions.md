@@ -9,7 +9,7 @@ Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 <a id="e1-1"></a>**E1.1** Binary operators bind as follows, loosest first. Every level is left-associative.
 
 ```text
-||   <   &&   <   ==  !=   <   <  <=  >  >=   <   ??   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  %
+??  ||   <   &&   <   ==  !=   <   <  <=  >  >=   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  %
 ```
 
 ```vl
@@ -18,27 +18,34 @@ print(10 - 4 - 3) // prints 3
 print(1 << 2 + 1) // prints 8
 ```
 
-Every operator that computes a value binds tighter than the comparisons, and the comparisons bind
-tighter than `&&` and `||`. So `6 & 3 == 2` is `(6 & 3) == 2`.
+The bitwise operators bind tighter than the comparisons, as arithmetic does. So `6 & 3 == 2` is `(6 & 3) == 2`.
 
 > Why: Each operator then takes what the operators that bind tighter produce: `6 & (3 == 2)` has no
 > meaning.
 
 > Status: partial: `&`, `|` and `^` bind looser than the comparisons.
 
-<a id="e1-2"></a>**E1.2** `??` binds tighter than the comparisons and looser than every other operator that
-computes a value. Its default may be arithmetic, and its result may be compared without
-parentheses. Arithmetic on its result, or a type test of it ([E1.4](#e1-4)), needs them.
+<a id="e1-2"></a>**E1.2** `??` and `||` share a level. Where an operand of `??` is itself a comparison or an `&&`
+or `||` expression, or where `??` is an operand of one, the inner expression needs parentheses. Without
+them the program is refused.
+
+```vl
+const x: i32 | null = null
+const c = false
+print(x ?? 3 == 3 || c) // refused: unparenthesized `??` mixed with `||` — add parentheses to make the grouping explicit
+```
 
 ```vl
 const m = Map<string, i32>()
-print(1 + m["a"] ?? 0) // refused: operator '+' is not defined for i32 and i32 | null
+m["a"] = 5
+print((m["a"] ?? 0) > 3) // prints true
+print(m["b"] ?? 2 + 1) // prints 3
 ```
 
-> Why: `??` supplies a value where one is missing, so a comparison after it asks about that value and
-> not about the default alone.
+> Why: Languages disagree on whether `a ?? b == c` compares the value or the default, so either silent
+> reading would surprise some readers.
 
-> Status: partial: `??` binds at the level of `||`, below the comparisons, and mixing it with `||` or `&&` without parentheses is refused.
+> Status: partial: `??` beside a comparison is accepted, and the comparison is the default: `m["a"] ?? 0 > 3` is `m["a"] ?? (0 > 3)`.
 
 <a id="e1-3"></a>**E1.3** The cast operators `as`, `as?`, `as!` and `as%` bind tighter than every binary
 operator. Every prefix operator (`-`, `!`, `~`, `++`, `--`) binds tighter than a cast.
@@ -412,7 +419,7 @@ print(t("c") || t("d"))
 
 <a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b`, and the type of `a ?? b`, are defined in [records.md §T5.2](records.md#t5-2), and
 how far `?.` guards its chain in [§T5.2a](records.md#t5-2a).
-`??` binds tighter than the comparisons ([E1.2](#e1-2)).
+`??` binds at the loosest binary level ([E1.2](#e1-2)).
 
 ```vl
 type P = { name: string }
