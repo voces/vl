@@ -298,6 +298,25 @@ types. It would refuse programs that [T6.1](records.md#t6-1) accepts today.
 **Recommendation: (a), built with [S2.2](statements.md#s2-2)'s rule.** The list has no one type that fits both, and an
 answer that depends on statement order is what [S2.2](statements.md#s2-2) removes.
 
+### <a id="q28"></a>Q28. Operators written as record fields
+
+Raised by [expressions.md §E17.1](expressions.md#e17-1).
+
+**Today.** The spec leaves this out for now, and the compiler still accepts it: a field named for an
+operator is called for it.
+
+```vl
+function box(v: i32) { return { "[]": (k: i32) => v + k } }
+print(box(10)[1]) // prints 11
+```
+
+**Options.**
+(a) Only a declared function is an operator. Data the operator uses has to be a field.
+(b) A field may be one too, so a value can keep that data private. It then needs a way to write such a
+field in a `type`, and an order between a field and a declared operator.
+
+**Recommendation: (a) for now.** (b) can be added later without breaking a program that uses (a).
+
 ### <a id="q16"></a>Q16. Tuple types
 
 Raised by [records.md §T6.3](records.md#t6-3).
@@ -383,3 +402,21 @@ that does, may accept an `("a" | "b")[]` as if `xs` were `readonly string[]`
 are one fact about a parameter, inferred from the callee's body: what it writes through the
 value, and where the value escapes to. A callee that later gains a write changes which arguments
 its callers may pass, so the refusal names that write, and hover shows the inferred fact.
+
+**The same question for `as`, 2026-12-26.** A cast can select a list that others still hold at a wider
+type:
+
+```vl
+type K = 1 | 2
+const own: i32[] = [1, 2]
+function get(): i32[] | K[] { return own }
+const ks: K[] = get() as! K[]
+own[0] = 7
+print(ks[0]) // prints 7
+```
+
+A cast of a number gives a new number, so a cast of a list could give a new list. It would have to copy
+everything below the list too, since `{ n: i32 }[]` cast to `{ n: K }[]` shares its records. And a cast
+that only selects a member, such as `u as! R` for a record `R`, hands on the same object today. Until
+this is ruled, the explicit copy is `[...(get() as! K[])]` for a list of numbers. For a list `rs` of
+records it is `rs.map((r) => ({ n: r.n as! K }))`, which makes new records too.

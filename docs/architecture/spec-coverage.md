@@ -138,6 +138,7 @@ By rule, in spec order.
 | [T9.12](../spec/functions.md#t9-12) | [`inst`](inst/README.md) | unowned |
 | [T9.13](../spec/functions.md#t9-13) | [`inst`](inst/README.md) | unowned |
 | [T9.14](../spec/functions.md#t9-14) | [`fnrep`](fnrep/README.md) | unowned |
+| [T9.14a](../spec/functions.md#t9-14a) | [`fnrep`](fnrep/README.md) | unowned |
 | [T9.15](../spec/functions.md#t9-15) | [`fnrep`](fnrep/README.md) | unowned |
 | [T10.1](../spec/functions.md#t10-1) | [`ty-canon`](ty-canon.md) | partial |
 | [T10.2](../spec/functions.md#t10-2) | [`ty-canon`](ty-canon.md) | unowned |
@@ -260,6 +261,7 @@ By rule, in spec order.
 | [N4.1](../spec/narrowing.md#n4-1) | [`union-arms`](union-arms/README.md) | unowned |
 | [N4.2](../spec/narrowing.md#n4-2) | [`union-arms`](union-arms/README.md) | unowned |
 | [N5.1](../spec/narrowing.md#n5-1) | [`effects`](effects.md) | owned |
+| [N5.1a](../spec/narrowing.md#n5-1a) | [`effects`](effects.md) | unowned |
 | [N5.2](../spec/narrowing.md#n5-2) | [`effects`](effects.md) | unowned |
 | [N5.3](../spec/narrowing.md#n5-3) | [`effects`](effects.md) | partial |
 | [M1.1](../spec/modules.md#m1-1) | `modules` ([to propose](#to-propose)) | unowned |
