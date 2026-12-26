@@ -839,14 +839,15 @@ print(xs[0]) // prints 5
 
 A list is shared, not copied, so a list of one type cannot be used as a list of another. Otherwise
 code that knows it by the other type could store a value that does not belong in it. This holds even
-where the elements are stored in the same way, as with a `(1 | 2)[]` and an `i32[]`.
+where the elements are stored in the same way, as with a `string[]` and a `(string | null)[]`.
 
 ```vl
 const ns: i32[] = [1, 2]
 const fs: f64[] = ns // refused: … a container never widens implicitly, and only a readonly list is covariant
 ```
 
-To convert the elements, make a new list, for example with `.map`.
+To convert the elements, make a new list, for example with `.map` ([expressions.md
+§E8.6a](expressions.md#e8-6a)).
 
 **Use `readonly` when you only read.** `readonly T[]` is a list that you cannot change through that
 type. A function that takes one accepts a list of any type whose elements can be read as a `T`:
@@ -1074,8 +1075,8 @@ each part can be a key too.
 
 **These cannot be keys:** `u8`, `i8`, `u16` and `i16` ([§T1.3](types.md#t1-3)), `void`, `never`,
 `v128`, and a function or anything that holds one ([§T8.4](functions.md#t8-4)). For `u8`, `i8`,
-`u16` and `i16` the error says that it is a storage type. For the others it is "… is refused — a
-`Map`/`Set` key must be a value type `==` compares".
+`u16` and `i16` the error says that it is a storage type, and for `never` that it has no values. For
+the others it is "… is refused — a `Map`/`Set` key must be a value type `==` compares".
 
 ```vl
 const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
