@@ -37,6 +37,7 @@ import {
   ForPat,
   FuncDecl,
   Ident,
+  IdentEq,
   Index,
   Member,
   OP_INDEX_GET,
@@ -93,6 +94,7 @@ import {
   getDeclName,
   i32ToStr,
   isBinOpFuncName,
+  isCompareOp,
   mkArrayLit,
   mkAsExpr,
   mkBinary,
@@ -3050,10 +3052,8 @@ function parseBinary(cx: ParseCx, left: i32, minPrec: i32, leftPos: i32) {
           leftPos,
         )
       } else {
-        // `??` never shares an unparenthesized operand chain with `||` or `&&`: they sit on
-        // one precedence tier here, so `a ?? b || c` would group left to right, a coin flip
-        // for the reader. A `Paren` operand is explicit grouping; only a direct `BinExpr`
-        // operand of the other family trips the error.
+        // `??` stands beside `||`, `&&` or a comparison only with parentheses, since languages
+        // disagree on whether `a ?? b == c` compares the value or the default (E1.2).
         const mixed = coalesceMixOp(opText, acc, right)
         if mixed != "" {
           parseErr(
@@ -3144,36 +3144,38 @@ function plainSpelling(from: i32, to: i32): string {
   return out
 }
 
-// The `binOp` of node `ix` when it is a (non-parenthesized) binary expression, else "".
+// The operator of node `ix` when it is a (non-parenthesized) binary expression, else "".
 function binOpOf(ix: i32) {
   if ix >= 0 && ix < P.nodes.length {
     const n = nodeAt(ix)
     if n is BinExpr { return n.binOp }
+    const s = synAt(ix)
+    if s is IdentEq { return s.ieOp }
   }
   return ""
 }
 
-// Building `l op r`: does the coalesce-versus-logical mixing rule fire? Returns the
-// conflicting operator's text for the diagnostic, or "" when the mix is fine. The rule's
-// vocabulary is closed — `??`, `||`, `&&` — and every binary node reaches this, so it
-// dismisses by width and first character before comparing a lexeme.
-function coalesceMixOp(op: string, l: i32, r: i32) {
-  if op.length < 2 { return "" }
-  const c0 = op[0]
-  if c0 == '?' {
-    if op != "??" { return "" }
+// Building `l op r`: the operator that `??` stands beside without parentheses where the reader could
+// group either way, or "" for a mix that is fine. A comparison, `&&` or `||` is such an operand of `??`,
+// and `??` is one of `&&` or `||`; it binds looser than a comparison, so it is never an operand of one.
+function coalesceMixOp(op: string, l: i32, r: i32): string {
+  if op == "??" {
     const lo = binOpOf(l)
-    if lo == "||" || lo == "&&" { return lo }
+    if isTruthOp(lo) { return lo }
     const ro = binOpOf(r)
-    if ro == "||" || ro == "&&" { return ro }
-    return ""
+    return if isTruthOp(ro) { ro } else { "" }
   }
-  if c0 == '|' || c0 == '&' {
-    if op != "||" && op != "&&" { return "" }
-    if binOpOf(l) == "??" { return op }
-    if binOpOf(r) == "??" { return op }
-  }
-  return ""
+  if op != "||" && op != "&&" { return "" }
+  return if binOpOf(l) == "??" || binOpOf(r) == "??" { op } else { "" }
+}
+
+// Whether operator `op` gives a boolean.
+function isTruthOp(op: string): boolean {
+  return op == "&&"
+    || op == "||"
+    || op == "==="
+    || op == "!=="
+    || isCompareOp(op)
 }
 
 // The expression entry point: a unary operand, then binary precedence climbing
