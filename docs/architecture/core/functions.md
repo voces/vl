@@ -14,6 +14,12 @@ A function value is an object that holds the function's number and, after that, 
 it captured (`closures.vl`). A function that captures none is one object, made once, so `===`
 ([T8.4](../../spec/functions.md#t8-4)) compares references.
 
+A function declared inside another that uses what is around it is one object per run of its block. Where the function
+around it says its name as a value more than once, in a loop, or in a function inside (`functions.vl:isSaidOften`), the
+name has a variable of its own for the object (`Local.object`). The first read makes the object and the others
+take it (`closures.vl:functionValue`), and a function that says the name captures the variable. A lambda makes a new
+object at each evaluation.
+
 **A known function.** The type of a function value names the declaration (`known`), so a call of it is
 a call by name: `dispatch.vl` and the number take no part. The function is walked at the types of that
 call, as a call of a declared function is. That is how `map` and `filter` (`list_calls.vl`) and an
