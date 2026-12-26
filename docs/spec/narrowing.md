@@ -200,8 +200,8 @@ type parameter or an unannotated parameter, it is applied at each call, and the 
 call.
 
 > Why: Records with the same fields are one type in VL, so `is` cannot ask which type a record was
-> declared with. If no possible type declares a field, VL knows of no value that has it, so a test for it
-> is more likely a mistake.
+> declared with. If no possible type declares a field, VL knows of no value that has it, so the test would
+> promise a field that `x`'s type does not.
 
 > Status: partial: an `is` that this rule refuses checks clean when the tested type does not contain all the fields of any one record type `x` may have, and a cast to a type that shares a member's field names but no value with it is refused as not a member.
 
@@ -619,7 +619,7 @@ function f(c: boolean): boolean {
 ```
 
 **A path that always leaves** adds no types ([N3.2](#n3-2)). **A path that skips the code** does. It
-leaves the place as it was before, with whatever the failed test showed.
+leaves the place as it was before, with whatever the test that skipped the code showed.
 
 **These have several paths**, as a statement or inside an expression:
 - an `if`, including the path that skips it when it has no `else`;
@@ -731,8 +731,8 @@ function f(): i32 {
 print(f()) // prints 2
 ```
 
-Reading the place later in the same statement as the call is refused. In later statements it has its
-declared type, until you test it again.
+If a call ends the narrowing, reading the place later in the same statement is refused. In later
+statements the place has its declared type, until you test it again or assign to it ([N4.1](#n4-1)).
 
 > Why: If the place kept its narrower type after such a call, a program that checks could read a value of
 > the wrong type.

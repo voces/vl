@@ -1500,8 +1500,9 @@ as it does for a function that returns different types from several places: numb
 type ([types.md §T3.6](types.md#t3-6)), and other types combine as
 [expressions.md §E13.2](expressions.md#e13-2) says.
 
-**Every function must accept the call.** If one of them cannot take the arguments, the call is refused,
-even if that function would never run there. To avoid this, write the function type.
+**Every function must accept the call.** If one of them cannot take the arguments, the call is
+refused, even if that function would never run there. If you write the function type, each function
+is checked where you put it there instead.
 
 **If one of them returns nothing**, the call gives nothing. You can write it as a statement, but you
 cannot read its result ([types.md §T1.4](types.md#t1-4)). A `let` follows [T9.15](#t9-15) instead.
@@ -1510,7 +1511,8 @@ cannot read its result ([types.md §T1.4](types.md#t1-4)). A `let` follows [T9.1
 - An assignment or a `push` after the call counts as much as one before it. An assignment to a variable
   does not make VL forget the functions it held earlier, although it does change what you read from the
   variable ([narrowing.md §N4.1](narrowing.md#n4-1)).
-- If two variables may hold the same list, record or map, a write through one counts for the other:
+- If two variables, fields or elements may hold the same list, record or map, a write through one
+  counts for the other:
 
 ```vl
 function inc(a) { return a + 1 }
@@ -1535,8 +1537,8 @@ print(ws[0](4, 5)) // refused: argument 2: a function this call may run
   type ([modules.md §M7.1](modules.md#m7-1)).
 - What other modules may add to an exported list is in [T9.14a](#t9-14a).
 
-**An `is` test helps.** In the code that an `is` test guards, only the functions that fit the tested type
-count ([narrowing.md §N4.1](narrowing.md#n4-1)).
+**An `is` test helps.** In the code that an `is` test guards, only the functions that fit the tested
+type count ([narrowing.md §N4.1](narrowing.md#n4-1)).
 
 > Why: The type of a call should not change when you move a line, or when an unrelated function that
 > happens to fit is declared elsewhere. The price is that VL may count a function that can no longer
@@ -1607,12 +1609,13 @@ If the list holds several functions:
   `[(q) => q.name, (q) => q.age]` takes a record with a `name` and an `age`.
 - If a parameter's type is written in one function and not in another, the written type counts for
   both. A type parameter such as `<T>` counts as not written.
-- If their written parameter types differ, the list holds a union of function types. A new function has
-  to fit one member. If it fits several, [types.md §T3.1](types.md#t3-1) picks the one of its own type; a
-  function with a parameter type not written is refused.
+- If their written parameter types differ, the list holds a union of function types. A new function
+  has to fit one member. If it fits several, [types.md §T3.1](types.md#t3-1) picks the one of its
+  own type; a function with a parameter type not written is refused.
 
-An empty list takes its type from the exporting module's own uses ([records.md §T6.1](records.md#t6-1)). If
-there are none, nothing can be added from outside until its type is written.
+An empty list takes its type from the exporting module's own uses ([records.md
+§T6.1](records.md#t6-1)). If there are none, nothing can be added from outside until its type is
+written.
 
 A call through the list may then run a function its own module never saw. What such a call can change
 is in [narrowing.md §N5.1a](narrowing.md#n5-1a).
@@ -1809,12 +1812,12 @@ let a: typeof missing = 1 // refused: `typeof missing`: cannot find name `missin
 **It is not an operator on values.** `typeof` is a keyword only before a name where a type is expected
 ([lexical.md §L3.3](lexical.md#l3-3)). To ask what a value holds, use `is` ([T3](types.md#t3)).
 
-> Status: partial: a function that uses `typeof` on an unannotated variable of its block, whose own
-> first value holds that function or calls it, directly or through another, can be refused or fail to build.
-
 > Why: Inference leaves types unwritten ([T2](types.md#t2)), including record types nobody wants to
 > spell out. Only a name or a field is allowed, because any other expression would make a type depend
 > on code that never runs.
+
+> Status: partial: a function that uses `typeof` on an unannotated variable of its block, whose own
+> first value holds that function or calls it, directly or through another, can be refused or fail to build.
 
 ### <a id="t11-2"></a>**T11.2** Which type `typeof` gives
 
@@ -1867,9 +1870,9 @@ let n: typeof c.inner.n = 1 // refused: `typeof c.inner.n`: `c.inner` is {n: i32
 `typeof x` does not read the value of `x`, so `x` does not need a value yet
 ([statements.md §S2.3](statements.md#s2-3)).
 
-> Status: partial: `typeof` of a negated integer or boolean constant, and of a variable typed by its later assignments ([S2.2](statements.md#s2-2)), is refused.
-
 > Why: A type should not depend on where in the function it is written.
+
+> Status: partial: `typeof` of a negated integer or boolean constant, and of a variable typed by its later assignments ([S2.2](statements.md#s2-2)), is refused.
 
 ### <a id="t11-3"></a>**T11.3** `typeof` of a function
 
@@ -1926,10 +1929,10 @@ print(first(3)) // prints 3
 print(first("s")) // prints s
 ```
 
-> Status: partial: `typeof f<A>` of a generic whose return is inferred is refused in an annotation of a variable or parameter, and `typeof r.f<A>` through a variable that holds the generic is refused as `typeof r`. In a signature, `typeof` of an unannotated parameter, or of a variable typed by a type parameter of the function around it, is refused; write the type parameter.
-
 > Why: An annotation names one type, and a generic function has a type for each set of type
 > arguments.
+
+> Status: partial: `typeof f<A>` of a generic whose return is inferred is refused in an annotation of a variable or parameter, and `typeof r.f<A>` through a variable that holds the generic is refused as `typeof r`. In a signature, `typeof` of an unannotated parameter, or of a variable typed by a type parameter of the function around it, is refused; write the type parameter.
 
 ### <a id="t11-4"></a>**T11.4** `typeof` does not affect the type it copies
 
@@ -1957,10 +1960,10 @@ const b: typeof a = 2 // refused: `typeof a`: the type of `a` depends on itself 
 
 `typeof f` inside the body of `f` is worked out as a recursive call to `f` is.
 
-> Status: partial: a named nested function's signature that uses `typeof` on a local of its block is refused, and a circle through a lambda as first value is refused as "cannot infer a return type".
-
 > Why: A variable typed `typeof x` takes `x`'s type, so letting it affect that type would be circular.
 > In a circle any type would do, and the program does not say which.
+
+> Status: partial: a named nested function's signature that uses `typeof` on a local of its block is refused, and a circle through a lambda as first value is refused as "cannot infer a return type".
 
 ### <a id="t11-5"></a>**T11.5** Combining `typeof` with other types
 
