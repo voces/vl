@@ -142,7 +142,8 @@ A `const` with no type that begins as another name's value is made again by way 
 **Tests of an empty container.** In the arm of a type test, a use of a container that nothing gave a type yet gives it the
 tested one ([T6.1](../../spec/records.md#t6-1)). `OpenType.arm` says that only arms did, and `OpenType.outside` that a use
 elsewhere decides, which drops what the arms gave (`compiler/core/opens.vl:usedOutside`). Code that only looks into the
-container gets another one, as empty, of the tested type (`compiler/core/build_lists.vl:lookedAt`). A std function does
+container gets another one, as empty, of the tested type or else of what the code asks for
+(`compiler/core/build_lists.vl:lookedAt`). A std function does
 so where its body says no more of its first parameter than `.length`, an index or a `for`
 (`compiler/core/calls.vl:looksInto`).
 
