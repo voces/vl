@@ -1,0 +1,265 @@
+// Has the variables of a unit that are never alive at once share a local. A browser gives a call as much stack as
+// its function has locals, so code that recurses goes deeper with fewer. It runs last: the passes before it gain
+// more where a variable has one write.
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  Opnd,
+  OpndMap,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  irOutVarOf,
+  irPushBodies,
+  irRhsWith,
+  ovOf,
+} from "./ir"
+import {
+  irDuDefKinds,
+  irDuDefs,
+  irDuHeld,
+  irDuOf,
+  irDuParent,
+  irDuUses,
+} from "./ir_defuse"
+
+// Where a variable is alive: from the first to the last place of the body's order that names it, and around each
+// loop that holds only some of them.
+type Life = { from: i32, to: i32 }
+
+// A local that variables share: the one that names it, and where the last of them ends.
+type Shared = { by: i32, to: i32 }
+
+// Gives the variables of `f` that may share a local one name, and numbers the locals that are left.
+export function irShareLocals(f: IrFn) {
+  let locals = 0
+  for v in f.irVars {
+    if v.vKind == "local" { locals = locals + 1 }
+  }
+  if locals < 2 { return 0 }
+  const d = irDuOf(f)
+  irDuHeld(f, d)
+  // By statement, its place in the order the body runs through, and the place past what it holds.
+  const at = f.irNodes.map((_n) => 0)
+  const past = f.irNodes.map((_n) => 0)
+  const order: i32[] = []
+  placeIn(f, f.irBody, at, past, order)
+  const lifeOf = (v: i32): Life => {
+    const named = irDuDefs(d, v)
+    for u in irDuUses(d, v) { named.push(u) }
+    const life = { from: at[named[0]], to: at[named[0]] }
+    for id in named {
+      life.from = life.from.min(at[id])
+      life.to = life.to.max(at[id])
+    }
+    const first = life.from
+    const last = life.to
+    for id in named {
+      let o = irDuParent(d, id)
+      while o >= 0 {
+        const n = f.irNodes[o]
+        if (n is SLoop || n is SForIn) && (first < at[o] || last >= past[o]) {
+          life.from = life.from.min(at[o])
+          life.to = life.to.max(past[o])
+        }
+        o = irDuParent(d, o)
+      }
+    }
+    return life
+  }
+  // By statement, whether `renamed` can write it: 1 where it can, 2 where not, 0 until something asks.
+  const can = f.irNodes.map((_n) => 0)
+  const same: OpndMap = { omAt: (o) => o }
+  const isRewritten = (id: i32): boolean => {
+    if can[id] == 0 {
+      can[id] = if renamed(f.irNodes[id], same) == null { 2 } else { 1 }
+    }
+    return can[id] == 1
+  }
+  const mayShare = (v: i32): boolean => {
+    return f.irVars[v].vKind == "local"
+      && f.irHeld.has(v)
+      && isPlain(f, v)
+      && irDuDefKinds(d, v).every((k) => k == "assign")
+      && irDuUses(d, v).every(isRewritten)
+  }
+  // Seen, or what an `if` or a block gives, which names its variable too.
+  const seen = f.irVars.map((_v) => false)
+  for id in order {
+    const out = irOutVarOf(f.irNodes[id])
+    if out >= 0 { seen[out] = true }
+  }
+  const as = f.irVars.map((_v) => -1)
+  const byRep: Map<i32, Shared[]> = Map()
+  let gone = false
+  for id in order {
+    const n = f.irNodes[id]
+    if !(n is SAssign) || seen[n.asDst] { continue }
+    const v = n.asDst
+    seen[v] = true
+    if !mayShare(v) { continue }
+    const life = lifeOf(v)
+    const rep = f.irVars[v].vRep
+    const among = byRep[rep] ?? []
+    byRep[rep] = among
+    const free = among.find((s) => s.to < life.from)
+    if free == null {
+      among.push({ by: v, to: life.to })
+    } else {
+      free.to = life.to
+      as[v] = free.by
+      gone = true
+    }
+  }
+  if gone {
+    rename(f, order, as)
+    number(f, as)
+  }
+  return 0
+}
+
+// Notes the place of each statement of `b`, and of those inside it, after the ones in `order`.
+function placeIn(f: IrFn, b: i32[], at: i32[], past: i32[], order: i32[]) {
+  for id in b {
+    at[id] = order.length
+    order.push(id)
+    const inner: i32[][] = []
+    irPushBodies(f, id, inner, [])
+    while inner.length > 0 { placeIn(f, inner.pop() ?? [], at, past, order) }
+    past[id] = order.length
+  }
+  return 0
+}
+
+// Whether no table but the statements says something of variable `v`.
+function isPlain(f: IrFn, v: i32): boolean {
+  return !f.irStrViews.has(v)
+    && !f.irListRow.has(v)
+    && !f.irVarRow.has(v)
+    && !f.irVarHeap.has(v)
+    && !f.irNullLocals.has(v)
+    && !f.irPushRecv.has(v)
+}
+
+// Reads and writes each variable `v` of `f` as `as[v]` where that names one.
+function rename(f: IrFn, order: i32[], as: i32[]) {
+  const m: OpndMap = {
+    omAt: (o: Opnd): Opnd => if o is OVar && o.ov >= 0 && as[o.ov] >= 0 { ovOf(as[o.ov]) } else { o },
+  }
+  for id in order {
+    const n = f.irNodes[id]
+    const to = renamed(n, m)
+    if to is SAssign && as[to.asDst] >= 0 {
+      f.irNodes[id] = { asDst: as[to.asDst], asSrc: to.asSrc }
+    } else if to != null {
+      f.irNodes[id] = to
+    }
+  }
+  return 0
+}
+
+// Statement `n` with its operands as `m` reads them, or null for one whose operands stay as they are.
+function renamed(n: IrNode, m: OpndMap): IrNode | null {
+  const g = m.omAt
+  match n {
+    SLet => {
+      const r = irRhsWith(n.lRhs, m)
+      return if r == null { null } else { { lDst: n.lDst, lRhs: r } }
+    }
+    SEffect => {
+      const r = irRhsWith(n.efRhs, m)
+      return if r == null { null } else { { efRhs: r } }
+    }
+    SAssign => {
+      return { asDst: n.asDst, asSrc: g(n.asSrc) }
+    }
+    SListSet => {
+      return {
+        lsV: g(n.lsV),
+        lsIx: g(n.lsIx),
+        lsSrc: g(n.lsSrc),
+        lsProven: n.lsProven,
+      }
+    }
+    SBoundsCheck => {
+      return { bcV: g(n.bcV), bcIx: g(n.bcIx) }
+    }
+    SSetField => {
+      return {
+        sfV: g(n.sfV),
+        sfIx: n.sfIx,
+        sfSrc: g(n.sfSrc),
+        sfPark: n.sfPark,
+      }
+    }
+    SGlobalSet => {
+      return { gsSym: n.gsSym, gsSrc: g(n.gsSrc) }
+    }
+    SReturn => {
+      return { rtHas: n.rtHas, rtV: g(n.rtV) }
+    }
+    SDrop => {
+      return { dpV: g(n.dpV) }
+    }
+    SBr => {
+      return { brLabel: n.brLabel, brHas: n.brHas, brVal: g(n.brVal) }
+    }
+    SRawOp => {
+      return {
+        srOp: n.srOp,
+        srHeap: n.srHeap,
+        srArgs: n.srArgs.map(g),
+        srImm: n.srImm,
+      }
+    }
+    SIf => {
+      return {
+        siCond: g(n.siCond),
+        siThen: n.siThen,
+        siElse: n.siElse,
+        siOut: n.siOut,
+        siElseKw: n.siElseKw,
+        siJoin: n.siJoin,
+        siJoinNul: n.siJoinNul,
+        siAtDst: n.siAtDst,
+      }
+    }
+    SArmSite | SArmWrite | SBlock | SForIn | SIntSwitch | SLoop | STrap => {
+      return null
+    }
+  }
+}
+
+// Numbers the locals of `f` after its parameters, without those that `as` gave another's name.
+function number(f: IrFn, as: i32[]) {
+  let slot = f.irParams.length
+  f.irLocalAt = Map()
+  for v, i in f.irVars {
+    if v.vKind != "local" || v.vSlot < 0 { continue }
+    if as[i] >= 0 {
+      v.vSlot = -1
+    } else {
+      v.vSlot = slot
+      f.irLocalAt[slot] = i
+      slot = slot + 1
+    }
+  }
+  return 0
+}

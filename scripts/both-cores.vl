@@ -25,7 +25,8 @@
 //   --shard A/N       every Nth program, from the Ath; the checks of the editor's answers, of std's table
 //                     and of a build after another belong to shard 1
 //   --if-touched      with --check: do nothing when the branch changes nothing the new core uses
-//   --accept          write right.txt again from this run
+//   --accept          write right.txt again from this run, after --check where that is asked too. It drops a
+//                     program that isn't right only where known.txt names it, and else writes nothing
 //   --only P          the programs whose name starts with P
 //   --list V[:CAUSE]  the names with verdict V, and only those whose causes hold CAUSE
 //   --why NAME        what the new core and today's did with one program
@@ -538,12 +539,9 @@ function linesOf(file: string): string[] {
   )
 }
 
-// The programs that break the rule of `--check`. Rows of known.txt that say too much are only printed:
-// a fault that is righted breaks nothing.
-function broken(rows: Row[]): string[] {
-  const right = Map()
-  for n in linesOf(RIGHT) { right[n] = true }
-  const known = Map()
+// The verdict that known.txt gives each program it names.
+function knownRows(): Map<string, string> {
+  const known: Map<string, string> = Map()
   for l in linesOf(KNOWN) {
     const cells = split(l, "\t")
     if cells.length < 3 {
@@ -551,6 +549,15 @@ function broken(rows: Row[]): string[] {
     }
     known[cells[0]] = cells[1]
   }
+  return known
+}
+
+// The programs that break the rule of `--check`. Rows of known.txt that say too much are only printed:
+// a fault that is righted breaks nothing.
+function broken(rows: Row[]): string[] {
+  const right = Map()
+  for n in linesOf(RIGHT) { right[n] = true }
+  const known = knownRows()
   const out: string[] = []
   for r in rows {
     const v = r.now.verdict
@@ -576,6 +583,16 @@ function accept(rows: Row[]) {
       && (r.p.want != "compiles" || was.includes(r.p.name)) {
       seen[r.p.name] = true
     }
+  }
+  const known = knownRows()
+  const lost = rows.filter(
+    (r) => was.includes(r.p.name)
+      && !seen.has(r.p.name)
+      && known[r.p.name] != r.now.verdict,
+  )
+  if lost.length > 0 {
+    for r in lost { print("was right: \{r.p.name}: \{r.now.verdict}") }
+    die("both-cores: \{RIGHT} is as it was: \{KNOWN} names none of these", 1)
   }
   const names: string[] = []
   for n in seen { names.push(n) }
@@ -774,6 +791,9 @@ function main(argv: string[]) {
   if shard.of > 1 && includes(argv, "--accept") {
     die("both-cores: --accept writes every program, so it takes no --shard", 2)
   }
+  if only != "" && includes(argv, "--accept") {
+    die("both-cores: --accept writes every program, so it takes no --only", 2)
+  }
   const all = programs(only, includes(argv, "--whole"))
   if shard.of > 1 {
     own = "\{KEPT}/\{shard.at}of\{shard.of}"
@@ -850,7 +870,6 @@ function main(argv: string[]) {
   took("opt")
   for l in other { print(l) }
   if includes(argv, "--warnings") { warnings(rows, wasm, today) }
-  if includes(argv, "--accept") { accept(rows) }
   if includes(argv, "--check") {
     const right = Map()
     for n in linesOf(RIGHT) { right[n] = true }
@@ -879,6 +898,7 @@ function main(argv: string[]) {
     }
     print("nothing that was right was lost, and nothing is wrong")
   }
+  if includes(argv, "--accept") { accept(rows) }
 }
 
 const given = programArgs()
