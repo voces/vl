@@ -20,8 +20,6 @@ import {
   Paren,
   StrLit,
   Unary,
-  nodeAt,
-  nodeChildren,
 } from "../ast"
 import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join } from "./joins"
@@ -87,7 +85,6 @@ import {
 import { arrive, deliver } from "./deliver"
 import { looksOf } from "./looked"
 import { Listener, nameTokOf } from "./hear"
-import { nodeLastTok } from "../fmt_util"
 import {
   Made,
   eitherExact,
@@ -132,6 +129,7 @@ import {
 import { split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
 import { heldAt, isView, seenAs, slotType, varies } from "./types"
+import { nodeAt, nodeChildren, nodeLastTok } from "./tree"
 
 export function binding(
   name: string,
@@ -170,8 +168,8 @@ export function binding(
 
 // What an expression leaves: an operand of type `ty`, or a constant that waits for its use's type.
 // `read` is the variable an operand reads in place, as `writes` writes left it, or null.
-// `wide` is the call or `let` it came from that took a literal as an `i64`, or -1.
-// `end` is where in the open body its code ends, where statements for later operands follow, or -1.
+// `wide` is the call or `let` it came from that took a literal as an `i64`. `end` is where in the open body its
+// code ends, where statements for later operands follow. `tick` is `Walk.tick` at the read. All may be -1.
 export type Value = {
   ty: i32,
   op: Opnd,
@@ -179,6 +177,7 @@ export type Value = {
   read: Binding | null,
   writes: i32,
   end: i32,
+  tick: i32,
   wide: i32,
   // The `let` that made it an `f64` beside an `f32`, or null.
   beside: Binding | null,
@@ -601,6 +600,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     read: b,
     writes: b.writes,
     end: -1,
+    tick: -1,
     wide: b.wide,
     beside: null,
     join: null,
@@ -742,6 +742,7 @@ export function plain(ty: i32, op: Opnd): Value {
     read: null,
     writes: 0,
     end: -1,
+    tick: -1,
     wide: -1,
     beside: null,
     join: null,
@@ -763,6 +764,7 @@ export function constant(t: Tree): Value {
     read: null,
     writes: 0,
     end: -1,
+    tick: -1,
     wide: -1,
     beside: null,
     join: null,
@@ -924,6 +926,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     read: if kept { r } else { null },
     writes: v.writes,
     end: if kept { mark } else { mark + 1 },
+    tick: v.tick,
     wide: v.wide,
     beside: v.beside,
     join: v.join,
@@ -1455,6 +1458,7 @@ function deliveredNow(
   if isBox(w.ts, to) || isBox(w.ts, from) {
     if !slot && !isAt(w.ts, d.at, to) {
       if !isHeld(w.ts, to) {
+        if remade(w, v, to) { return v.op }
         moreFields(w, [v.ty, to], node)
         return v.op
       }
@@ -1492,6 +1496,7 @@ function deliveredNow(
       return eachOrNull(w, v, to, node, slot)
     }
     if !isHeld(w.ts, to) || mayBeNull(w.ts, v.ty) {
+      if remade(w, v, to) { return v.op }
       moreFields(w, [v.ty, to], node)
       return v.op
     }
@@ -1918,6 +1923,7 @@ export function inVariable(w: Walk, v: Value): Value {
   const r = plain(v.ty, ovOf(out))
   r.wide = v.wide
   r.made = v.made
+  r.tick = v.tick
   return r
 }
 
@@ -2003,10 +2009,8 @@ function armsOf(w: Walk, m: i32): i32 {
   if n.form != "proved" { return m }
   const all = knownMembers(ts, m)
   const some_ = all.filter((k) => stands(ts, n.kids[1], k, "read") != NO)
-  if !isRecord(ts, n.kids[1]) {
-    // A list that is one of several types, or that nothing has given one yet, has what the test says.
-    return if all.length > 1 || some_.length == 0 || isOpen(w.opens, n.kids[0]) { m } else { n.kids[0] }
-  }
+  // A list that nothing has given a type yet has what the test says.
+  if !isRecord(ts, n.kids[1]) && isOpen(w.opens, n.kids[0]) { return m }
   return if some_.length == 0 || some_.length == all.length { n.kids[0] } else { seenAs(ts, ownOf(ts, m), unionOf(ts, some_)) }
 }
 

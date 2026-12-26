@@ -15,7 +15,13 @@
 // `P`, and the arena `mk*` constructors. The parser's own `advance`/`peekTok`
 // cursor primitives stay private to this module.
 import { srcmapModOfTok } from "./srcmap"
-import { TokKind, foreignWordNote, keywordKind, tplPartStrLex } from "./lexer"
+import {
+  Gap,
+  TokKind,
+  foreignWordNote,
+  keywordKind,
+  tplPartStrLex,
+} from "./lexer"
 import { diagSpotOf } from "./tok_load"
 import { strListHas } from "./listutil"
 import {
@@ -138,8 +144,10 @@ import {
   mkUnionDecl,
   mkWhile,
   nodeAt,
+  nodesHold,
   opDeclName,
   paramAt,
+  pbSideOpen,
   recPatBinding,
   setAnnTs,
   setBodyTyDecl,
@@ -242,6 +250,8 @@ type ParseCx = {
   // each is a block.
   lblNames: string[],
   lblIsBlk: boolean[],
+  // The bodies that this parse leaves out or notes, if any.
+  bodies: Bodies | null,
   // How many patterns took an unnameable temporary (`patTempName`).
   patSerial: i32,
   // Second results, read right after the call that sets them. `parseArgs`: each argument's name,
@@ -297,6 +307,7 @@ function newParseCx(): ParseCx {
     shapeScope: [],
     lblNames: [],
     lblIsBlk: [],
+    bodies: null,
     patSerial: 0,
     argNames: [],
     callTyArgInst: false,
@@ -4213,12 +4224,64 @@ function parseFuncBodyInner(
     kwTrimTo(cx, kwSaved)
     return oix
   }
-  const body = parseBlock(cx)
+  const body = parseFuncBlock(cx)
   const fix = mkFunc(name, typarams, params, ret, body, funcPos)
   mkDeclNameTok(fix, nameTok)
   btTyParamsTrimTo(cx, btTpSaved)
   kwTrimTo(cx, kwSaved)
   return fix
+}
+
+// The function bodies that the parse of a module leaves out, the module's first token, and how many it has
+// come by. Where it is to `note`, `made` gets those that the next parse may leave out.
+export type Bodies = {
+  gaps: Gap[],
+  base: i32,
+  at: i32,
+  note: boolean,
+  made: Gap[],
+}
+
+// The block of a function's body, its cursor on the `{`.
+function parseFuncBlock(cx: ParseCx): i32 {
+  const bodies = cx.bodies
+  if bodies == null { return parseBlock(cx) }
+  const open = P.pos
+  if bodies.at < bodies.gaps.length
+    && bodies.gaps[bodies.at].tok == open - bodies.base {
+    const g = bodies.gaps[bodies.at]
+    bodies.at = bodies.at + 1
+    nodesHold(g.nodes, g.ts, g.kids)
+    cx.patSerial = cx.patSerial + g.pats
+    P.pos = open + g.toks + 2
+    return P.nodes.length - 1
+  }
+  if !bodies.note || cx.btDepth != 0 || cx.arrowBody { return parseBlock(cx) }
+  const was = pbSideOpen()
+  const types = cx.btSeq
+  const pats = cx.patSerial
+  const body = parseBlock(cx)
+  const toks = P.pos - open - 2
+  // A type that a body declares is a statement of the module too.
+  if toks < 1 || cx.btSeq != types || kindAt(P.pos - 1) != "RBRACE" {
+    return body
+  }
+  const now = pbSideOpen()
+  bodies.made.push(
+    {
+      tok: open - bodies.base,
+      toks,
+      nodes: now[0] - was[0],
+      ts: now[2] - was[2],
+      kids: now[3] - was[3],
+      pats: cx.patSerial - pats,
+      from: tokStart(open) + 1,
+      to: tokStart(P.pos - 1),
+      line: tokLine(P.pos - 1),
+      col: tokCol(P.pos - 1),
+    },
+  )
+  return body
 }
 
 // The body slot of a function whose body is expression `e`.
@@ -6570,12 +6633,14 @@ function skipReexport() {
 // separator, which it inserts, and how many imports sit below the code, which it hoists.
 export function parseProgramFaithful(
   ownText: boolean = false,
+  bodies: Bodies | null = null,
 ): { root: i32, sepAt: i32[], lateImports: i32 } {
   // A fresh tree retires `driver.vl`'s parse bank: its row counts index the arena this
   // call is about to fill, and the entry's own re-parse is the case that would coincide.
   arenaEpochBump()
   const cx = newParseCx()
   cx.ownText = ownText
+  cx.bodies = bodies
   const p0 = peekTok().start // the first token of the source
   const stmts: i32[] = []
   // Whether a statement or declaration has been parsed: an import after one is refused, since
@@ -6649,10 +6714,13 @@ export function parseProgramFaithful(
 
 // Parse a whole program and lower it: the entry every compile reads. Returns the root node index.
 // `ownText` says the compiler wrote the text.
-export function parseProgram(ownText: boolean = false) {
+export function parseProgram(
+  ownText: boolean = false,
+  bodies: Bodies | null = null,
+) {
   const s0 = synCount()
   const n0 = P.nodes.length
-  const root = parseProgramFaithful(ownText).root
+  const root = parseProgramFaithful(ownText, bodies).root
   lowerSyntax(s0, n0)
   return root
 }

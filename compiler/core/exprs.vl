@@ -35,6 +35,7 @@ import {
   takesNumbers,
 } from "./joints"
 import {
+  asOwn,
   byNumber,
   eachNumber,
   isNull,
@@ -99,10 +100,6 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
-  callHasTyArgs,
-  nodeAt,
-  nodeChildren,
-  nodeTokOf,
 } from "../ast"
 import { findsChain } from "./chains"
 import { findsDeep, findsZero, plainly } from "./costs"
@@ -228,7 +225,7 @@ import {
   assignedValue,
   isAlikeLists,
   isKeyed,
-  isLists,
+  isListy,
   listField,
   listNode,
   named,
@@ -239,7 +236,7 @@ import {
   smallRange,
   writeElement,
 } from "./lists"
-import { mapField, putEntry, readEntry } from "./maps"
+import { isMaps, mapField, putEntry, readEntry } from "./maps"
 import { Overlap, bothAre, overlap } from "./equals"
 import { getterOf, readGetter } from "./getters"
 import { tested } from "./nonempty"
@@ -255,6 +252,7 @@ import {
   knowAll,
   knowPast,
   knownOf,
+  lapsedAt,
   nowHolds,
   nullTest,
   nullValue,
@@ -266,6 +264,7 @@ import {
   shownBy,
   shownInside,
   shownSome,
+  stillKnown,
   storedAt,
   withNull,
   wroteShared,
@@ -297,11 +296,13 @@ import {
   lengthOf,
   literalText,
 } from "./strings"
+import { callHasTyArgs, nodeAt, nodeChildren, nodeTokOf } from "./tree"
 
 // The value of expression `node`. `want` is the type of the place it goes to, or -1: only a join
 // reads it, for its arms.
 export function expr(w: Walk, node: i32, want: i32): Value {
   const v = valued(w, node, want)
+  if v.tick < 0 { v.tick = w.tick }
   const h = heard(w)
   if h != null {
     h.types[node] = ownType(v.tree, v.ty)
@@ -420,7 +421,9 @@ function nameOf(v: Value): Value {
 // The read of variable `b` at what is known of it.
 function readNamed(w: Walk, b: Binding, node: i32): Value {
   const known = knownOf(w, b)
-  return if known < 0 { readOf(w, b, node) } else { readKnown(w, b, known, node) }
+  if known >= 0 { return readKnown(w, b, known, node) }
+  if lapsedAt(w, b, "", b.ty) { w.lapsed[bare(node)] = true }
+  return readOf(w, b, node)
 }
 
 // Tells the listener that `node` is the name of `b`.
@@ -434,7 +437,7 @@ function names(w: Walk, node: i32, b: Binding) {
 // Stores `v`, the value of `node`, in binding `b`; the value of the assignment where it is `used`.
 function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
-  if !b.written { asDeclared(w, v) }
+  if !b.written { asOwn(w, v, node) }
   let o: Opnd = ovOf(-1)
   const h = keeperOf(w, b, b.width)
   if b.width >= 0 && canChange(w, h) {
@@ -788,15 +791,9 @@ function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
     fault(w, of, { q: "novalue" })
   } else if isStr(w, v.ty) && name == "length" {
     return lengthOf(w, v)
-  } else if isLists(w, v.ty) || listNode(w, v.ty) != null {
+  } else if isListy(w, v.ty) || isAlikeLists(w, v.ty) {
     return listField(w, v, name, node)
-  } else if isAlikeLists(w, v.ty) {
-    return unbuilt(
-      w,
-      node,
-      "a part of several types of list that are stored as one",
-    )
-  } else if isKeyed(w, v.ty) {
+  } else if isKeyed(w, v.ty) || isMaps(w, v.ty) {
     return mapField(w, v, name, node)
   } else {
     return readField(w, v, name, node)
@@ -911,6 +908,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   if compares { sawTest(w, bare(n.binLeft), left.ty) }
   const mark = w.b.at.length
   const r = expr(w, n.binRight, -1)
+  stillKnown(w, left, left.tick)
   if compares {
     sawTest(w, bare(n.binRight), r.ty)
     hearDue(w, n.binLeft, r.ty)
@@ -1974,7 +1972,7 @@ function chosen(
     && (a.live && b.live)
     && a.value.ty != NEVER
     && b.value.ty != NEVER {
-    fault(w, node, { q: "unbuilt", name: "a value of several types" })
+    notOne(w, [a.value, b.value], [a.node, b.node], node)
   }
   for arm in [a, b] {
     if !arm.live && arm.body.length == 0 && !isGone(ty) && ty != VOID {
@@ -2102,6 +2100,39 @@ export function takesConstant(w: Walk, ty: i32, c: Value): boolean {
   return t >= 0
     && (isSeveral(w.ts, ty) || mayBeNull(w.ts, ty))
     && deliver(w.ts, t, ty, true).how != "refused"
+}
+
+// Says that values `all`, of `nodes`, are of no one type where they meet at `node`. A record that is no new
+// one stays what it is, so one that stores a field unlike what they are together is refused (T4.10).
+export function notOne(w: Walk, all: Value[], nodes: i32[], node: i32) {
+  const own = (v: Value) => if v.tree == null { v.ty } else { numeralIn(w.ts, v.tree) }
+  const t = settle(w.ts, join(w.ts, all.map(own)))
+  let said = false
+  for v, i in all {
+    const isNew = v.made != null && v.read == null && !isGiven(v.made)
+    if v.tree != null || isNew || isGone(v.ty) { continue }
+    for m in membersOf(w.ts, ownOf(w.ts, v.ty)) {
+      const n = kindOf(w.ts, m)
+      if said || n.form != "record" { continue }
+      for k in membersOf(w.ts, t) {
+        const y = kindOf(w.ts, k)
+        if said
+          || y.form != "record"
+          || !y.names.every((f) => n.names.includes(f))
+          || deliver(w.ts, m, k, false).how != "refused" {
+          continue
+        }
+        for f, at in y.names {
+          if said || same(w.ts, n.kids[n.names.indexOf(f)], y.kids[at]) {
+            continue
+          }
+          fault(w, nodes[i], { q: "stored", to: k, from: m, name: f })
+          said = true
+        }
+      }
+    }
+  }
+  if !said { unbuilt(w, node, "a value of several types") }
 }
 
 // The type of several that values `a` and `b` meet at, or `NEVER` where one of them does not go there as it is.
