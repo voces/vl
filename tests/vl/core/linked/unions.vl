@@ -1269,6 +1269,13 @@ it(
     )
     expect(
       wrong(
+        "type A = { n: i32 | string }\ntype B = { n: i32 }\nfunction k(own: B[]) { print(own[0].n) }\nfunction f(rs: A[] | B[]) { if rs is B[] { k(rs) } }\nf([{ n: 7 }])",
+      ),
+    ).toEqual(
+      "'rs' is narrowed by `is` only for reading its elements; it is still declared A[] and a later write may widen it, so it cannot be delivered as B[]. Copy it with 'rs.map((x) => ({ n: x.n }))'",
+    )
+    expect(
+      wrong(
         "type J = null | string | J[]\nfunction f(j: J): (string[] | string) | null {\n  if j is string[] | string { return j }\n  return null\n}\nprint(f(\"a\") == null)",
       ),
     ).toEqual(
@@ -2793,6 +2800,103 @@ it("reads the bytes of a string or the elements of a list", () => {
     "97 99 98 233 8365 100 169 7 10 9 97 5 1.5 r 2",
   )
 })
+
+it(
+  "tells members with unlike functions beside one that has fewer fields",
+  () => {
+    expect(
+      prints(
+        "unions-arms-and-less-asked",
+        [
+          "type T0 = { g: { f: () => string, n: i32 }, m: i32 }",
+          "type T1 = { g: { f: (x: i32) => i32, n: i32 }, m: i32 }",
+          "type T2 = { g: { f: () => string } }",
+          "function show(v: T0 | T1 | T2) {",
+          "  if v is T0 { print(v.g.f() + \"0\") } else { print(\"-\") }",
+          "  if v is T1 { print(v.g.f(4)) } else { print(\"-\") }",
+          "  if v is T2 { print(v.g.f() + \"2\") } else { print(\"-\") }",
+          "}",
+          "show({ g: { f: () => \"a\", n: 2 }, m: 3 })",
+          "show({ g: { f: (x: i32) => x + 1, n: 2 }, m: 3 })",
+          "show({ g: { f: () => \"b\" } })",
+          "function wide(): { g: { f: () => string, n: i32 }, m: i32 } { return { g: { f: () => \"c\", n: 1 }, m: 1 } }",
+          "const less: T2 = wide()",
+          "show(less)",
+        ],
+      ),
+    ).toEqual(
+      "a0 - a2 - 5 - - - b2 c0 - c2",
+    )
+  },
+)
+
+it("says that a cast gives the same object, and how to copy it", () => {
+  const start = "type K = 1 | 2\ntype A = { n: i32 | string }\ntype B = { n: i32 }\n"
+    + "function get(): i32[] | K[] { return [1] }\nconst rs: A[] = [{ n: 7 }]\nconst one: A = { n: 7 }\n"
+  expect(wrong(start + "const ks: K[] = get() as! K[]")).toEqual(
+    "'get() as! K[]' gives the same list, not a copy: it is still i32[] and a later write may widen it, so it can be read but not kept as K[]. Copy it with '[...(get() as! K[])]'",
+  )
+  expect(wrong(start + "const bs: B[] = rs as! B[]")).toEqual(
+    "'rs as! B[]' gives the same list, not a copy: it is still A[] and a later write may widen it, so it can be read but not kept as B[]. Copy it with '(rs as! B[]).map((x) => ({ n: x.n }))'",
+  )
+  expect(wrong(start + "const b: B = one as! B")).toEqual(
+    "'one as! B' gives the same record, not a copy: it is still A and a later write may widen it, so it can be read but not kept as B. Name it first: 'const x = one as! B'. Copy it with '{ n: x.n }'",
+  )
+  expect(
+    prints(
+      "unions-cast-copies",
+      [
+        "type K = 1 | 2",
+        "type A = { n: i32 | string }",
+        "type B = { n: i32 }",
+        "function get(): i32[] | K[] { return [1] }",
+        "const ks: K[] = [...(get() as! K[])]",
+        "const own: i32[][] = [[2]]",
+        "const deep: K[][] = (own as! K[][]).map((x) => [...x])",
+        "const rs: A[] = [{ n: 7 }]",
+        "const bs: B[] = (rs as! B[]).map((x) => ({ n: x.n }))",
+        "own[0][0] = 9",
+        "rs[0].n = \"s\"",
+        "print(ks[0])",
+        "print(deep[0][0])",
+        "print(bs[0].n)",
+      ],
+    ),
+  ).toEqual(
+    "1 2 7",
+  )
+})
+
+it(
+  "refuses a loop over a cast where a turn may write what the cast looked at",
+  () => {
+    const start = "type K = 1 | 2\nconst own: i32[] = [1, 2]\nconst r: K[] = []\nfunction bad() { own[1] = 9 }\n"
+      + "const m: Map<string, i32> = Map()\n"
+    for loop in [
+      "for v in own as! K[] { own[1] = 9; r.push(v) }",
+      "for v in own as! K[] { bad(); r.push(v) }",
+      "for _k, v in m as! Map<string, K> { m[\"b\"] = 9; r.push(v) }",
+    ] {
+      expect(wrong(start + loop)).toEqual(
+        "not built yet: what a test showed of a part, past this code",
+      )
+    }
+    expect(
+      prints(
+        "unions-loop-over-cast",
+        [
+          "type K = 1 | 2",
+          "const own: i32[] = [1, 2]",
+          "const r: K[] = []",
+          "for v in own as! K[] { r.push(v) }",
+          "print(r.length + r[1])",
+        ],
+      ),
+    ).toEqual(
+      "4",
+    )
+  },
+)
 
 it("puts each of several functions under its own type of a union", () => {
   expect(
