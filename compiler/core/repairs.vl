@@ -1,0 +1,234 @@
+// What an error's sentence says to write, as `vl check --fix` and an editor read it: a code of the
+// diagnostic's and the fields that go with it (check_messages.vl says what each code has). An error has one only
+// where its sentence says to do just that.
+
+import {
+  AsExpr,
+  BinExpr,
+  Call,
+  FuncDecl,
+  Ident,
+  LetDecl,
+  Member,
+  NumLit,
+  Paren,
+  STRICT_EQ_CODE,
+  Unary,
+} from "../ast"
+import { srcmapModOfTok } from "../srcmap"
+import { Around, holderOf, nodeOr } from "./around"
+import { declOf, homesOf, unreturned } from "./advice"
+import { paramName } from "./name_words"
+import { nameIn } from "./place_words"
+import {
+  Asked,
+  AskedBound,
+  AskedFit,
+  AskedLabel,
+  AskedName,
+  AskedPart,
+  AskedTakers,
+} from "./asked"
+import { Repair } from "./record"
+import { showType } from "./shapes"
+import { Types, intText } from "./table"
+import {
+  declNameTokOf,
+  nodeLastTok,
+  nodeStartTok,
+  tokCol,
+  tokKind,
+  tokLine,
+  tokStart,
+  tokText,
+} from "./tree"
+
+// The repair that `text`, what is said of `asked` at node `ix`, asks for, or null.
+export function repairOf(
+  ts: Types,
+  asked: Asked,
+  ix: i32,
+  text: string,
+  a: Around,
+): Repair | null {
+  if text.includes("has no `return`: write `return` before that call") {
+    return returnsOf(ix, a)
+  }
+  if asked is AskedBound {
+    const name = nameIn(asked.lacks.name)
+    return importIn(text, name, homesOf(ts, asked.on, name, ix, a), true)
+  }
+  if asked is AskedName {
+    return if asked.q == "cast" { castAt(ix, text) } else { null }
+  }
+  if asked is AskedFit { return zeroBytesAt(ix, text, a) }
+  if asked is AskedLabel { return labelsOf(ix, asked, a) }
+  if asked is AskedTakers {
+    return importIn(
+      text,
+      asked.name,
+      homesOf(ts, asked.on, asked.name, ix, a),
+      true,
+    )
+  }
+  if !(asked is AskedPart) { return null }
+  if asked.q == "identity" {
+    return { code: STRICT_EQ_CODE, tok: -1, fields: [] }
+  }
+  if asked.q == "tail" {
+    // A member is told at its last name.
+    const t = startOf(ix)
+    const isThere = t == nodeStartTok(ix) && !(nodeOr(ix) is Member)
+    return {
+      code: "missing-return",
+      tok: if isThere { -1 } else { t },
+      fields: [],
+    }
+  }
+  if asked.q == "generic let" { return typeOf(ts, asked.on, ix, a) }
+  if !["property", "member"].includes(asked.q) { return null }
+  return importIn(
+    text,
+    asked.name,
+    homesOf(ts, asked.on, asked.name, ix, a),
+    true,
+  )
+}
+
+// The import of `name` from one of `homes` that `text` says to add, where it names one alone.
+export function importIn(
+  text: string,
+  name: string,
+  homes: string[],
+  method: boolean,
+): Repair | null {
+  if homes.length != 1 { return null }
+  const from = homes[0]
+  if !text.includes("`" + name + "` is exported by \"" + from + "\"") {
+    return null
+  }
+  return {
+    code: if method { "ufcs-not-imported" } else { "missing-import" },
+    tok: -1,
+    fields: [["member", name], ["modules", from]],
+  }
+}
+
+// The token that statement `ix` starts with, before its label and its parentheses.
+function startOf(ix: i32): i32 {
+  let t = nodeStartTok(ix)
+  while t > 0 && ["LPAREN", "LABEL"].includes(tokKind(t - 1)) { t = t - 1 }
+  return t
+}
+
+function placeOf(tok: i32): string[][] {
+  return [["line", intText(tokLine(tok))], ["col", intText(tokCol(tok))]]
+}
+
+// A `return` before the last call of each function that the value at `ix` comes through.
+function returnsOf(ix: i32, a: Around): Repair | null {
+  const n = nodeOr(ix)
+  const parts = match n {
+    LetDecl => [n.letInit]
+    BinExpr => [n.binLeft, n.binRight]
+    Unary => [n.unArg]
+    _ => [ix]
+  }
+  for p in parts {
+    const fields: string[][] = []
+    for call in unreturned(p, a) {
+      const t = startOf(call)
+      if t < 0 { return null }
+      fields.push(["mod", intText(srcmapModOfTok(t))])
+      for f in placeOf(t) { fields.push(f) }
+    }
+    if fields.length > 0 {
+      return { code: "void-callee-missing-return", tok: -1, fields }
+    }
+  }
+  return null
+}
+
+// The cast at `ix` without its type.
+function castAt(ix: i32, text: string): Repair | null {
+  const n = nodeOr(ix)
+  if !(n is AsExpr) || !text.endsWith("cast does nothing — drop it") {
+    return null
+  }
+  const from = nodeStartTok(ix)
+  const to = nodeLastTok(n.asObj)
+  if from < 0 || to < from { return null }
+  const keep = tokStart(to) + tokText(to).length - tokStart(from)
+  return { code: "redundant-cast", tok: -1, fields: [["keep", intText(keep)]] }
+}
+
+// `zeroBytes(n)` for the `filled(n, 0)` at `ix`, whose file has no other thing of that name.
+function zeroBytesAt(ix: i32, text: string, a: Around): Repair | null {
+  const n = nodeOr(ix)
+  const f = if n is Call { nodeOr(n.callFn) } else { null }
+  if !(n is Call) || !(f is Ident) || f.identName != "filled" { return null }
+  if n.callArgs.length != 2 || !isZero(n.callArgs[1]) { return null }
+  if !text.includes("take zeroed bytes from `zeroBytes(n)`") { return null }
+  if !a.isFree(ix, "zeroBytes") { return null }
+  return { code: "filled-zero-bytes", tok: -1, fields: [] }
+}
+
+function isZero(ix: i32): boolean {
+  const n = nodeOr(ix)
+  return n is Paren && isZero(n.parInner)
+    || n is AsExpr && isZero(n.asObj)
+    || n is Unary && n.unOp == "-" && isZero(n.unArg)
+    || n is NumLit && ["0", "00", "0x0"].includes(n.numText)
+}
+
+// The written type of variable `k` for the `k = f` at `ix`, whose `f` has type `on`.
+function typeOf(ts: Types, on: i32, ix: i32, a: Around): Repair | null {
+  const n = nodeOr(holderOf(a, ix))
+  const to = if n is BinExpr { n.binLeft } else { -1 }
+  const at = a.uses.get(to) ?? -1
+  if !(declOf(to, a.uses) is LetDecl) { return null }
+  const t = declNameTokOf(at)
+  if t < 0 { return null }
+  const col = tokCol(t) + tokText(t).length
+  return {
+    code: "generic-binding-concrete-write",
+    tok: -1,
+    fields: [
+      ["annot", showType(ts, on)],
+      ["line", intText(tokLine(t))],
+      ["col", intText(col)],
+    ],
+  }
+}
+
+// A name for each argument from `ix` on that has none.
+function labelsOf(ix: i32, asked: AskedLabel, a: Around): Repair | null {
+  const n = nodeOr(holderOf(a, ix))
+  if !(n is Call) { return null }
+  const f = nodeOr(n.callFn)
+  const name = if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
+  const at = a.declared(n.callFn, name)
+  const d = nodeOr(at)
+  if !(d is FuncDecl) { return null }
+  const lead = if f is Member { 1 } else { 0 }
+  const free: string[] = []
+  for p in d.fnParams.slice(lead) {
+    const q = paramName(p)
+    if !n.callArgNames.includes(q) { free.push(q) }
+  }
+  const fields: string[][] = []
+  let next = 0
+  for arg, i in n.callArgs {
+    if (n.callArgNames[i] ?? "") != "" { continue }
+    if next >= free.length { return null }
+    // One before the label that moved stands where it belongs.
+    if i < asked.at - 1 {
+      next += 1
+      continue
+    }
+    fields.push(["name", free[next]])
+    for x in placeOf(nodeStartTok(arg)) { fields.push(x) }
+    next += 1
+  }
+  return { code: "named-arg-out-of-position", tok: -1, fields }
+}

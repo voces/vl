@@ -5,7 +5,7 @@ import { Run } from "./values"
 import { Walked, newRun, statementAt, walkProgram } from "./module"
 import {
   Instance,
-  MissingImport,
+  Module,
   SETTLED,
   Saved,
   Source,
@@ -15,7 +15,7 @@ import {
 } from "./record"
 import { NEVER, Types, UNKNOWN, newTypes } from "./table"
 import { aroundAll } from "./around"
-import { nameIn, sentence, writtenFunc } from "./place_words"
+import { sentence, writtenFunc } from "./place_words"
 import { showType } from "./shapes"
 import { ofFinding } from "./words"
 import { buildProgram, reached } from "./unit"
@@ -26,19 +26,27 @@ import { HostSide } from "./abi"
 import { CodeEntry } from "./places"
 import { layoutsOf } from "./storage"
 import { withEquals } from "./equals"
-import { FuncDecl, NumLit, externGlobalLinkOfNode } from "../ast"
+import {
+  ForIn,
+  ForRange,
+  FuncDecl,
+  Ident,
+  LetDecl,
+  NumLit,
+  Param,
+  externGlobalLinkOfNode,
+} from "../ast"
 import { isReserved, namesOf } from "./names"
 import { nameHomes, nameWords, reservedWords } from "./name_words"
-import { methodHomes } from "./advice"
+import { importIn, repairOf } from "./repairs"
 import { isOpen } from "./dead_tests"
-import { admitsImport } from "./overloads"
+import { admitsImport, exportersOf } from "./overloads"
 import { mimpKeys } from "../missing_import"
 import { quotientsOnly } from "./quotients"
 import { wrongExterns, wrongNumbers } from "./syntax"
 import { brokenLends, brokenTrusts, brokenWrites } from "./writes"
 import {
   Asked,
-  AskedBound,
   AskedExport,
   AskedFit,
   AskedPair,
@@ -52,6 +60,7 @@ import {
   bindInto,
   declNameTokOf,
   nodeAt,
+  nodeChildren,
   nodeTokOf,
   readWith,
   tokText,
@@ -133,46 +142,78 @@ function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
       bindInto(s.root, uses)
     }
   }
-  const a = aroundAll(uses, (ix, name, self) => {
+  const moduleOf = (ix: i32): Module | null => {
     const s = sources.find((s) => ix >= s.span.node && ix <= s.root)
-    const m = if s == null { null } else { run.modules[s.key] }
-    return m != null && admitsImport(run, m, name, self)
-  })
+    return if s == null { null } else { run.modules[s.key] }
+  }
+  const a = aroundAll(
+    uses,
+    (ix, name, self) => {
+      const m = moduleOf(ix)
+      return m != null && admitsImport(run, m, name, self)
+    },
+    (ix, name) => {
+      const m = moduleOf(ix)
+      return if m == null { -1 } else { functionAt(run, m, uses, ix, name) }
+    },
+    (ix, on, name) => {
+      const m = moduleOf(ix)
+      return if m == null { [] } else { exportersOf(run, m, mimpKeys.indexOf(m.key), name, on) }
+    },
+    (ix, name) => {
+      const m = moduleOf(ix)
+      return m != null && isFreeIn(m, m.root, name)
+    },
+  )
   return faults.map((f): Wrong => {
     const text = sentence(ts, f, a)
     return {
       node: f.at.node,
       tok: f.at.tok,
       text,
-      // An import of another module's is not this one's to add.
-      lacks: if f.by != null && f.by.module != "" { null } else { lacking(ts, f.asked, text) },
+      // What another module lacks is not this one's to write.
+      fix: if f.by == null { repairOf(ts, f.asked, f.at.node, text, a) } else if f.by.module == "" { repairOf(ts, f.asked, f.by.node, text, a) } else { null },
     }
   })
 }
 
-// The import of a method that `text`, what is said of `asked`, says to add.
-function lacking(ts: Types, asked: Asked, text: string): MissingImport | null {
-  if asked is AskedBound {
-    const name = nameIn(asked.lacks.name)
-    return lackIn(text, name, methodHomes(ts, asked.on, name), true)
+// Whether nothing at or below node `ix` of module `m` is called `name`, but for an import from std.
+function isFreeIn(m: Module, ix: i32, name: string): boolean {
+  const x = m.imports[name]
+  if x != null && !startsWith(x.key, "std:") { return false }
+  if ix < 0 { return true }
+  const n = nodeAt(ix)
+  const own = match n {
+    LetDecl => [n.letName]
+    FuncDecl => [n.fnName]
+    Param => [n.parName]
+    ForRange => [n.frVar]
+    ForIn => [n.fiVar, n.fiVar2]
+    _ => []
   }
-  if !(asked is AskedPart) || !["property", "member"].includes(asked.q) {
-    return null
-  }
-  return lackIn(text, asked.name, methodHomes(ts, asked.on, asked.name), true)
+  return !own.includes(name)
+    && nodeChildren(ix).every((k) => isFreeIn(m, k, name))
 }
 
-// The import of `name` from one of `homes` that `text` says to add, where it names one alone.
-function lackIn(
-  text: string,
+// The function that `name` at node `ix` of module `m` means, or -1. `uses` gets what the names of `m` mean, where it
+// doesn't have it.
+function functionAt(
+  run: Run,
+  m: Module,
+  uses: i32[],
+  ix: i32,
   name: string,
-  homes: string[],
-  method: boolean,
-): MissingImport | null {
-  if homes.length != 1 { return null }
-  const from = homes[0]
-  const says = text.includes("`" + name + "` is exported by \"" + from + "\"")
-  return if says { { name, from, method } } else { null }
+): i32 {
+  if nodeAt(ix) is Ident && (uses.get(ix) ?? -1) == -1 {
+    bindInto(m.root, uses)
+  }
+  const d = if nodeAt(ix) is Ident { uses.get(ix) ?? -1 } else { -1 }
+  if d >= 0 { return d }
+  const x = m.imports[name]
+  const home = if x == null { m } else { run.modules[x.key] }
+  const own = if x == null { name } else { x.name }
+  if home == null || home.shared.has(own) { return -1 }
+  return home.tops[own] ?? -1
 }
 
 // The token that names `name` in an `export { … }` of the module of nodes `from` to `root`, or -1.
@@ -218,7 +259,7 @@ function wrongText(
             node: f.at,
             tok: f.tok,
             text,
-            lacks: lackIn(text, name, homes, false),
+            fix: importIn(text, name, homes, false),
           },
         )
       }
