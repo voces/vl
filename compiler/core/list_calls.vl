@@ -2,16 +2,16 @@
 
 import { Call } from "../ast"
 import { OVar, ovOf, sIf } from "../ir"
-import { assign, closeBody, local, openBody, stmt } from "./code"
+import { assign, closeBody, local, openBody, stmt, unwritten } from "./code"
 import { builtOf, forEach, listMade } from "./build_lists"
 import { asRead, builtAt, intoSlot, partMade, readOf, slotOf } from "./lists"
 import { functionOf } from "./known_funcs"
 import { takes } from "./list_methods"
-import { funcAt } from "./fits"
+import { funcAt, holdsAny } from "./fits"
 import { Answer, hasHole } from "./record"
 import { restsOnWrites, stillKnown } from "./nulls"
 import { openAt } from "./opens"
-import { BOOL, NEVER, NOTHING, NULL, VOID } from "./table"
+import { BOOL, NEVER, NOTHING, NULL, UNKNOWN, VOID } from "./table"
 import { shapeOf } from "./shapes"
 import { listOf } from "./types"
 import {
@@ -19,6 +19,7 @@ import {
   Walk,
   factAt,
   fault,
+  goneBy,
   inVariable,
   isBool,
   isGone,
@@ -98,14 +99,22 @@ function ofNone(
   want: i32,
 ): Value {
   const live = w.live
-  w.live = false
-  const outer = openBody(w.b)
-  const r = f(noValue())
-  closeBody(w.b, outer)
+  // It is walked as a function that nothing calls is: what is wrong in it at any element is told.
+  const vars = w.b.code.vars
+  const first = vars.length
+  const r = unwritten(w.b, () => f(goneBy([UNKNOWN])))
   w.live = live
+  const hasUnknown = (t: i32) => holdsAny(w.ts, t, [UNKNOWN])
+  // Nothing uses the variables that it made.
+  for k in first until vars.length {
+    if hasUnknown(vars[k].ty) { vars[k].ty = BOOL }
+  }
   const gives = if written >= 0 { written } else { r.ty }
   if gives == VOID { fault(w, at, { q: "novalue" }) }
-  const isKnown = gives != VOID && gives != NOTHING && !isGone(gives)
+  const isKnown = gives != VOID
+    && gives != NOTHING
+    && !isGone(gives)
+    && !hasUnknown(gives)
   if name == "filter" && isKnown && !isBool(w, gives) {
     fault(w, at, { q: "expected", to: BOOL, from: gives, name: "" })
   }
