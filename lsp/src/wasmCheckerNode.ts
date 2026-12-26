@@ -86,14 +86,18 @@ export const loadWasmChecker = (
 
   // `VL_CORE=new` or `old` names the core that answers, as in every `vl` command, and the seed chooses without
   // it. Only the tooling compiler (`compiler/entry_tooling.vl`) holds the new one, so another seed is refused.
-  const named = process.env.VL_CORE;
+  const named = process.env.VL_CORE || undefined;
   let coreIsNew = false;
   const instanceOf = (module: WebAssembly.Module): Exports => {
     const made = new WebAssembly.Instance(module, {}).exports as unknown as Exports;
+    if (named !== undefined && named !== "new" && named !== "old") {
+      throw new Error(`unknown $VL_CORE \`${named}\` (new | old)`);
+    }
     if (named === "new" && made.setCoreNew === undefined) {
       throw new Error("VL_CORE=new needs a seed built from compiler/entry_tooling.vl");
     }
-    coreIsNew = made.setCoreNew?.(named === "new" ? 1 : named === "old" ? 0 : -1) === 1;
+    if (named !== undefined) made.setCoreNew?.(named === "new" ? 1 : 0);
+    coreIsNew = made.coreIsNew === undefined ? named === "new" : made.coreIsNew() === 1;
     return made;
   };
   let core: WebAssembly.Module | undefined;

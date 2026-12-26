@@ -67,7 +67,7 @@ export const REQUIRED_EXPORTS: readonly string[] = (
 
 /** Those that it calls beside them where the new core answers (`compiler/core_ask.vl`). */
 export const CORE_EXPORTS: readonly string[] = (
-  "coreCallAt coreDefAt coreDueAt coreEdit coreExportsAt coreHoverAt coreMembersAt coreNamesAt coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt setCoreNew"
+  "coreCallAt coreDefAt coreDueAt coreEdit coreExportsAt coreHoverAt coreIsNew coreMembersAt coreNamesAt coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt setCoreNew"
 ).split(" ");
 
 /** An LSP source span (0-based line, 0-based UTF-16 character — the LSP convention). */
