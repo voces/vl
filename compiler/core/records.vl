@@ -5,10 +5,14 @@ import { openFunctions } from "./opens"
 import {
   ArrayLit,
   BinExpr,
+  Block,
   Call,
   FieldInit,
   Ident,
+  IfStmt,
+  MatchExpr,
   Member,
+  Node,
   ObjLit,
 } from "../ast"
 import { srcmapSingle } from "../srcmap"
@@ -36,7 +40,7 @@ import { isBox, membersOf, same, shapeOf, unionOf } from "./shapes"
 import { asOwn, asSeen, eachWay, landsAs, narrowedTo, viewed } from "./unions"
 import { isRun } from "./consts"
 import { NO, knownAs, ownOf, stands } from "./fits"
-import { I32, NEVER, STR, TypeNode, UNKNOWN, VOID } from "./table"
+import { I32, NEVER, NULL, STR, TypeNode, Types, UNKNOWN, VOID } from "./table"
 import { isPlace } from "./tops"
 import { tokOf } from "./record"
 import { recordOf } from "./types"
@@ -66,6 +70,11 @@ import {
 import { asKnown, nullValue } from "./nulls"
 import { writtenType } from "./tests"
 import { callHasTyArgs, nodeAt, tokCol, tokLine } from "./tree"
+
+// Whether a field of type `t` may be null, or never is anything else.
+function isNullable(ts: Types, t: i32): boolean {
+  return mayBeNull(ts, t) || shapeOf(ts, t) == NULL
+}
 
 // The node of record type `t`, as its place knows a value of it, or null for any other type.
 export function recordNode(w: Walk, t: i32): TypeNode | null {
@@ -147,7 +156,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     const v = w.run.expr(
       w,
       init.fiValue,
-      if goal == null { textAsked(w, want, name) } else if at < 0 { -1 } else { goal.kids[at] },
+      if goal == null { textAsked(w, want, name, init.fiValue) } else if at < 0 { -1 } else { goal.kids[at] },
     )
     if v.ty == VOID { fault(w, init.fiValue, { q: "novalue" }) }
     if v.ty == VOID || v.ty == NEVER { known = false }
@@ -160,7 +169,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   if goal != null {
     for name, i in goal.names {
       if names.includes(name) { continue }
-      if mayBeNull(w.ts, goal.kids[i]) {
+      if isNullable(w.ts, goal.kids[i]) {
         // A field that is left out reads null (T4.4).
         names.push(name)
         nodes.push(node)
@@ -309,7 +318,7 @@ function onlyOne(w: Walk, n: ObjLit, t: i32): i32 {
   for f in n.objFields {
     const init = nodeAt(f)
     if !(init is FieldInit) { return -1 }
-    said[init.fiName] = writtenType(w, init.fiValue)
+    said[init.fiName] = saidAt(w, init.fiValue)
     if !isEmptyNew(init.fiValue) { filled.push(init.fiName) }
   }
   const all: i32[] = []
@@ -318,7 +327,7 @@ function onlyOne(w: Walk, n: ObjLit, t: i32): i32 {
     if y == null { continue }
     const may = y.names.mapIndexed((name, i) => {
       const lit = said[name]
-      return if lit == null { mayBeNull(w.ts, y.kids[i]) } else { lit < 0 || stands(w.ts, lit, y.kids[i], "value") != NO }
+      return if lit == null { isNullable(w.ts, y.kids[i]) } else { lit < 0 || stands(w.ts, lit, y.kids[i], "value") != NO }
     })
     if !may.includes(false) { all.push(m) }
   }
@@ -354,15 +363,38 @@ function isEmptyNew(node: i32): boolean {
   return f is Ident && (f.identName == "Map" || f.identName == "Set")
 }
 
+// The type of the literal that `node` is, or of those that it chooses between; or -1.
+function saidAt(w: Walk, node: i32): i32 {
+  if node < 0 { return -1 }
+  const n = nodeAt(bare(node))
+  if n is Block {
+    return if n.blkStmts.length == 1 { saidAt(w, n.blkStmts[0]) } else { -1 }
+  }
+  const ways = waysOf(n)
+  if ways.length == 0 { return writtenType(w, node) }
+  const all = ways.map((at) => saidAt(w, at))
+  return if all.includes(-1) { -1 } else { unionOf(w.ts, all) }
+}
+
+// What `n` chooses between, where it is a choice.
+function waysOf(n: Node): i32[] {
+  return if n is IfStmt { [n.ifThen, n.ifElse] } else if n is MatchExpr { n.matchBodies } else { [] }
+}
+
 // The texts that the records of union `t` have for field `name`, by which a new record finds its member; -1
-// where one of them has anything else there.
-function textAsked(w: Walk, t: i32, name: string): i32 {
+// where one of them has anything else there. Those that value `node` chooses between where a record has just them.
+function textAsked(w: Walk, t: i32, name: string, node: i32): i32 {
   if t < 0 { return -1 }
   const all = membersOf(w.ts, t)
     .map((m) => fieldOf(w.ts, m, name))
     .filter((f) => f >= 0)
   if all.length < 2 || !all.every((f) => isAll(w.ts, f, STR)) { return -1 }
-  return unionOf(w.ts, all)
+  const said = if waysOf(nodeAt(bare(node))).length > 0 { saidAt(w, node) } else { -1 }
+  const just = said >= 0
+    && all.some(
+    (f) => shapeOf(w.ts, f) != STR && stands(w.ts, said, f, "value") != NO,
+  )
+  return if just { said } else { unionOf(w.ts, all) }
 }
 
 function declaredAt(n: TypeNode | null, name: string): i32 | null {

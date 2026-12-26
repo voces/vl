@@ -154,6 +154,7 @@ export function binding(
     from: -1,
     brought: -1,
     wide: -1,
+    words: -1,
     written: false,
     cell: "",
     still: false,
@@ -205,6 +206,8 @@ export type Value = {
   called: boolean,
   // The least `n` for which what wrote it says that it is a whole number from 0 to below 2^n, or -1.
   room: i32,
+  // The type of the literals that a string is one of, though it has type `string`, or -1 (T2.7).
+  words: i32,
 }
 
 // Whether a read found something, what writes the code that gives it where it did, and its type there.
@@ -663,6 +666,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     loose: false,
     called: false,
     room: -1,
+    words: b.words,
   }
 }
 
@@ -810,6 +814,7 @@ export function plain(ty: i32, op: Opnd): Value {
     loose: false,
     called: false,
     room: -1,
+    words: -1,
   }
 }
 
@@ -833,6 +838,7 @@ export function constant(t: Tree): Value {
     loose: false,
     called: false,
     room: -1,
+    words: -1,
   }
 }
 
@@ -994,6 +1000,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     joint: v.joint,
     bits: v.bits,
     loose: v.loose,
+    words: v.words,
     called: v.called,
     room: v.room,
   }
@@ -1445,6 +1452,11 @@ function deliveredNow(
 ): Opnd {
   if v.open >= 0 { meets(w, v.open, to, "place", node) }
   if isGone(v.ty) || isGone(to) { return v.op }
+  if v.words >= 0
+    && deliver(w.ts, v.ty, to, slot).how == "refused"
+    && deliver(w.ts, v.words, to, slot).how != "refused" {
+    return deliveredNow(w, plain(v.words, v.op), to, node, slot)
+  }
   const root = rootOf(w.ts, to)
   // A name for a constant is no literal (T10.2).
   const named = isNew(w.ts, to)
@@ -1459,7 +1471,11 @@ function deliveredNow(
   const written = v.tree != null && !named || v.op is OStr || v.op is OImm
   // Two nominal types that are stored alike are several, though no literal is one of them.
   const isNamed = shapeMembers(w.ts, root).some((m) => isNew(w.ts, m))
-  const lit = if written && (isNamed || isSeveral(w.ts, root)) { w.run.literalInto(w, v, if isNew(w.ts, to) { root } else { to }, node) } else { null }
+  const alone = v.tree != null
+    && v.tree.bits
+    && literalBase(w.ts, root) == I64
+    && root != I64
+  const lit = if written && (isNamed || alone || isSeveral(w.ts, root)) { w.run.literalInto(w, v, if isNew(w.ts, to) { root } else { to }, node) } else { null }
   if lit != null { return lit }
   if isNew(w.ts, to) && literal && !isSeveral(w.ts, root) {
     return deliveredNow(w, v, root, node, slot)
@@ -2019,6 +2035,7 @@ export function inVariable(w: Walk, v: Value): Value {
   assign(w.b, out, v.op)
   const r = plain(v.ty, ovOf(out))
   r.wide = v.wide
+  r.words = v.words
   r.made = v.made
   r.tick = v.tick
   return r

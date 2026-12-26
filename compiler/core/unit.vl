@@ -57,6 +57,7 @@ import {
 } from "../ir"
 import {
   irGlobalNote,
+  irGlobalRepOf,
   irNodeNew,
   irPushBodies,
   irRhsWith,
@@ -137,10 +138,10 @@ import { hostKey } from "./hosts"
 import { FACTS, WINDOW } from "./machine"
 import { Walked } from "./module"
 import { join as joinText, startsWith } from "std:str"
-import { indexOf, mapIndexed, some } from "std:array"
+import { every, indexOf, mapIndexed, some } from "std:array"
 import { atRep, newSteps, placeSteps } from "./retag"
 import { PartOp, Way, partFunction } from "./parts"
-import { ownOf } from "./fits"
+import { NEVER_FITS, knownAs, ownOf, tests } from "./fits"
 import {
   BoxKind,
   Boxing,
@@ -160,6 +161,7 @@ import {
   isPlainLook,
   lookOf,
   lookText,
+  numberedIn,
 } from "./looks"
 import { KEY_HASH } from "./code"
 import { addReads } from "./map_steps"
@@ -194,6 +196,7 @@ import {
   shapeOf,
   structure,
   typeKey,
+  unionOf,
 } from "./shapes"
 import {
   BOOL,
@@ -574,6 +577,9 @@ export function buildProgram(
   }
   for t in throughs {
     for b in t.to { slot(b.known) }
+  }
+  for _key, l in looks {
+    for t in numberedIn(l) { slot(typeKey(ts, t)) }
   }
   // The host functions' names are the door's own; every other one is an instance's.
   const names = imports.map((f) => f.key)
@@ -1086,6 +1092,11 @@ function boxing(p: Build): Boxing {
       return callOf(k, [o])
     },
     slid: (o, a, z) => slid(p, o, a, z),
+    slot: (t) => {
+      const at = p.slots[typeKey(p.ts, t)]
+      if at == null { p.missing = "the number of a function" }
+      return at ?? 0
+    },
     missing: (what) => { p.missing = what },
   }
 }
@@ -1253,6 +1264,17 @@ function throughOf(p: Build, t: ThroughCall, digest: string): IrFn {
   )
 }
 
+// The type of the part `name` of a value of type `t`, whose members each say theirs.
+function namedPart(ts: Types, t: i32, name: string): i32 {
+  const kids: i32[] = []
+  for m in membersOf(ts, ownOf(ts, t)) {
+    const n = fieldNames(ts, m)
+    const at = if n.names.length == 0 { 0 } else { n.names.indexOf(name) }
+    if at >= 0 { kids.push(heldAt(ts, n.kids[at])) }
+  }
+  return if kids.length == 1 { kids[0] } else { unionOf(ts, kids) }
+}
+
 // The functions by which the program's code reads and writes parts of several layouts.
 function partsOf(ts: Types, ls: Layouts, g: Glance): Map<string, Part> {
   const out: Map<string, Part> = Map()
@@ -1265,7 +1287,7 @@ function partsOf(ts: Types, ls: Layouts, g: Glance): Map<string, Part> {
     out[key] = {
       rec: ownOf(ts, x.t),
       name,
-      field: heldAt(ts, n.kids[x.at]),
+      field: namedPart(ts, x.t, name),
       partOp: x.partOp,
     }
   }
@@ -1316,6 +1338,7 @@ function partOf(p: Build, key: string, x: Part): IrFn {
           part: its,
           partHeap: if repAt(p.layouts, has) is RPrim { -1 } else { repStoreHeap(its) },
           widen: widening(repAt(p.layouts, has), to),
+          barred: has != stored && isBarred(p, has, x.field),
           boxed: if has != stored && (crosses(to) || crosses(repAt(p.layouts, has))) { has } else { -1 },
         },
       )
@@ -1333,6 +1356,17 @@ function partOf(p: Build, key: string, x: Part): IrFn {
   )
   for v in f.irVars { p.kin[v.vRep] = true }
   return f
+}
+
+// Whether layout `has`, a record or a string, is of a value that no part of type `to` can be. A union is stored in
+// the layouts of all of its members, so one member's part function meets those of the others.
+function isBarred(p: Build, has: i32, to: i32): boolean {
+  const n = repAt(p.layouts, has)
+  if !(n is RRecord) && !(n is RPrim && n.rpK == "str") { return false }
+  const own = repType(p.layouts, has)
+  return membersOf(p.ts, to).every(
+    (m) => tests(p.ts, own, knownAs(p.ts, m)) == NEVER_FITS,
+  )
 }
 
 // How WebAssembly spells the type of a value of rep `n`, a number or a string.
@@ -1706,7 +1740,10 @@ function addSteps(p: Build, f: IrFn) {
       SEffect => {
         stepsIn(p, f, n.efRhs, -1, at)
       }
-      SArmSite | SArmWrite | SBlock | SBoundsCheck | SBr | SDrop | SForIn | SGlobalSet | SIf | SIntSwitch | SLoop | SRawOp | STrap => {}
+      SGlobalSet => {
+        n.gsSrc = at(n.gsSrc, irGlobalRepOf(f, n.gsSym))
+      }
+      SArmSite | SArmWrite | SBlock | SBoundsCheck | SBr | SDrop | SForIn | SIf | SIntSwitch | SLoop | SRawOp | STrap => {}
     }
   }
   placeSteps(s)

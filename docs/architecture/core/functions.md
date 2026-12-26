@@ -178,7 +178,6 @@ Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which other names know by its own functions.
 - A call of a value of type `F | G` that no test has narrowed.
-- `===` where a side may be a function or another object.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
   reads a list or record which the function writes or hands on.
 - What a test showed of a part, as `r.v != null`, inside a function value.
