@@ -176,7 +176,7 @@ import { helpNumFailFn } from "../gen_state"
 import { TRAP_FLUSH } from "../trap_flush"
 import { smallRange } from "./lists"
 import { Host, Instance } from "./record"
-import { equalKey } from "./equals"
+import { equalKey, keyOfMap, keysKey } from "./equals"
 import { Run, isNum } from "./values"
 import {
   functionObject,
@@ -305,8 +305,9 @@ type Build = {
   asked: string,
 }
 
-// A map's rep, and those of the lists of its keys and of its values, -1 for a set's.
-type MapLists = { own: i32, keys: i32, vals: i32 }
+// A map's rep, and those of the lists of its keys and of its values, -1 for a set's. `same` is the number of its own
+// function that says whether two keys are one, or -1, and `full` whether that takes no null.
+type MapLists = { own: i32, keys: i32, vals: i32, same: i32, full: boolean }
 
 // Heap type `heap`, still without its entry: a record of `parts`, or a list's array of the one part. `over` is the
 // one that it is a kind of, or -1. `open`: others may be kinds of it.
@@ -833,7 +834,7 @@ function writeTypes(p: Build) {
     unitTypeSet(x.heap, entry)
   }
   for m in p.maps {
-    if unitMap(m.own, m.keys, m.vals) < 0 {
+    if unitMap(m.own, m.keys, m.vals, m.same, m.full) < 0 {
       p.missing = "a map with keys or values of this type"
     }
   }
@@ -996,7 +997,12 @@ function mintedMap(p: Build, r: i32): i32 {
   }
   const at = filled(p, r, own, all)
   if at == own {
-    p.maps.push({ own, keys: lists[0], vals: if set { -1 } else { lists[1] } })
+    const same = p.numbers[keysKey(p.ts, p.layouts, r)] ?? -1
+    const key = storageOf(p.ts, p.layouts, keyOfMap(p.ts, p.layouts, r))
+    const full = same >= 0 && !p.nullable.has(minted(p, key))
+    p.maps.push(
+      { own, keys: lists[0], vals: if set { -1 } else { lists[1] }, same, full },
+    )
   }
   return at
 }
@@ -1957,7 +1963,7 @@ function callOf(k: i32, args: Opnd[]): RCall {
 function equalCall(p: Build, f: IrFn, c: Code, r: RValEq): RCall {
   const args = [r.veL, r.veR]
   const ts = args.map((o) => if o is OVar { c.vars[o.ov].ty } else { I32 })
-  const k = numberOf(p, equalKey(p.ts, ts[0], ts[1]))
+  const k = numberOf(p, equalKey(p.ts, r, ts[0], ts[1]))
   irSigNote(f, k, ts.map((t) => repOf(p, t)), repOf(p, BOOL))
   return {
     caCallee: k,
