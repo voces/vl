@@ -339,3 +339,4 @@ By rule, in spec order.
 | [STD3.7](../spec/std.md#std3-7) | [`host-floor`](host-floor.md) | partial |
 | [STD3.8](../spec/std.md#std3-8) | [`host-floor`](host-floor.md) | unowned |
 | [STD3.9](../spec/std.md#std3-9) | [std review](../internals/std-api-review.md) | review |
+| [STD3.10](../spec/std.md#std3-10) | [std review](../internals/std-api-review.md) | review |

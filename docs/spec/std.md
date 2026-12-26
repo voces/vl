@@ -189,16 +189,8 @@ print(parseI32("4x") ?? -1) // prints -1
 ```
 
 **[planned]** Where the caller chooses the success type through a type argument, as
-`fromJson<T>` does, the success is wrapped: `{ value: T } | E`, and `E` has no field named
+`fromJson<T>` does ([STD3.10](#std3-10)), the success is wrapped: `{ value: T } | E`, and `E` has no field named
 `value`. A std error type is a plain record, not a `new` type ([functions.md §T10.2](functions.md#t10-2)).
-
-```vl
-// diverges: see Status
-import { JsonError, fromJson } from "std:json"
-
-const r = fromJson<{ n: i32 }>("{\"n\": 3}")
-if r is JsonError { print(r.msg) } else { print(r.value.n) } // prints 3
-```
 
 > Why: A missing file or a malformed number is a normal program state the caller must handle, so
 > it is a value whose type makes the caller look at it; a trap is kept for bugs, which no caller
@@ -279,7 +271,7 @@ source, which `vl std --dump <dir>` writes out.
 | `std:fs` | files and directories |
 | `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison |
 | `std:io` | this program's standard streams as values written to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) |
-| `std:json` | RFC 8259 JSON as a VL value tree, and the value at a path in it ([STD3.9](#std3-9)) |
+| `std:json` | RFC 8259 JSON as a VL value tree, the value at a path in it ([STD3.9](#std3-9)), and JSON read as a type ([STD3.10](#std3-10)) |
 | `std:map` | updating a map entry in place |
 | `std:math` | deterministic trig and hyperbolics, length, cube root, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's); `PI`, `INFINITY` and `NAN` are constants at their use's width ([expressions.md §E9.1](expressions.md#e9-1)), and its functions are generic over `f64` and `f32` |
 | `std:options` | long command-line options read out of an argument list |
@@ -726,3 +718,62 @@ import { at, parseJson } from "std:json"
 
 const n: f64 = parseJson("[3]").at(0) // refused: `n`: expected f64, got Json
 ```
+
+<a id="std3-10"></a>**STD3.10** **[planned]** `fromJson<T>(text)` of `std:json` reads a JSON text as a `T`.
+`fromJsonValue<T>(j)` reads a value that the program already holds, such as a part that `at` found.
+The result is `{ value: T } | JsonError` ([STD2.4](#std2-4)). `fromJsonValue` hands on a `JsonError` it is given.
+
+- **Types:** `T` is built of `string`, `boolean`, `i32`, `i64`, `f64`, `f32`, `null`, string and integer
+  literals, lists, maps with `string` keys, records and `Json`.
+- **Unions:** `T | null` is read for each of these. So is a union of literals of one type, and one
+  whose members are string literals and members of `Json`, such as `"auto" | f64`.
+- **Refused:** any other `T` is refused at the call. That is a `new` type, a small integer, a `Set`, a
+  function, and any other union, records told apart by a literal field included.
+- **Numbers:** a whole-number type or an integer literal takes a number by its value, however it is
+  spelled: `8080.0` and `1e3` are `i32`s, and `2.0` is read as the literal `2`. A fraction or a value
+  out of range is an error. An `f32` is rounded from the `f64`, and a number past its range is an error.
+- **Exactness:** `fromJson` judges a whole number as it is written, so it reads an `i64` exactly.
+  `fromJsonValue` judges the `f64` that a `Json` holds, after rounding, and gives an error for an
+  `i64` past 2^53 - 1 in either direction.
+- **Members:** a missing member is `null` where its field takes `null`, and an error elsewhere. A
+  member that the record has no field for is dropped. A name given twice is an error, as it is for `parseJson`.
+- **Sharing:** a part that `fromJsonValue` reads as `Json`, or as a union of its members, is that part itself and not a copy.
+  Every other list, map and record is new.
+
+The error is the first one met. Missing members are looked for at the end of their object.
+- Its `kind` is `"mismatch"` for a value that doesn't fit, `"missing"` for a missing member, and
+  otherwise one of `parseJson`'s. After a `"mismatch"` the rest of the text may not be JSON.
+- The `path` of a `"mismatch"` or a `"missing"` is a JSON Pointer to the value, or to where the member would be.
+- `at` is the byte offset of the value, or of the object that lacks the member. It is 0 for an error that `fromJsonValue` finds.
+
+```vl
+// diverges: see Status
+import { JsonError, at, fromJson, fromJsonValue, parseJson } from "std:json"
+
+type Config = { port: i32, mode: "dark" | "light", host: string | null }
+const c = fromJson<Config>(
+  "{\"port\": 8080.0, \"mode\": \"dark\", \"extra\": 1}",
+)
+if c is JsonError { print(c.msg) } else { print(c.value.port) } // prints 8080
+const d = fromJson<Config>("{\"port\": 1, \"mode\": \"dim\"}")
+if d is JsonError { print("\{d.kind} \{d.path}") } // prints mismatch /mode
+const j = parseJson("{\"ports\": [80, null]}")
+if j is JsonError { print(j.msg) } // `at` would make it `null`
+const p = j.at("ports").fromJsonValue<i32[]>()
+if p is JsonError { print("\{p.path}: \{p.msg}") }
+// prints /1: expected a whole number that fits `i32`, found null
+```
+
+```vl
+import { fromJson } from "std:json"
+
+const r = fromJson<string | i32>("1") // refused: `fromJson` reads strings, numbers
+```
+
+> Why: A JSON number has no type, and writers print the same count as `8080`, `8080.0` or `8.08e3`, so
+> the value decides. A missing member reads as `null` as in a record literal ([records.md §T4.4](records.md#t4-4)); an extra
+> one is dropped, though a literal refuses it, because the writer of a text may be newer than the
+> program's type, and so a misspelled optional member goes unnoticed. A text can fit several records of a union, and
+> reading it as the first would lose the fields of the others.
+
+> Status: planned: a call of either function is refused with "need a newer compiler than this one".
