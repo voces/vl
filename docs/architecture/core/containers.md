@@ -124,6 +124,8 @@ A variable that functions share is made at a wider type by a use of its own name
 (`compiler/core/record.vl:Instance.raised`), and one that a function only reads by a use inside it
 (`compiler/core/functions.vl:bringAround`). A new list or record that holds a shared variable's value
 lists it (`Made.held`), and is never made at a type which that value does not have.
+A `const` with no type that begins as another name's value is made again by way of that name
+(`compiler/core/stmts.vl:cellBody`), so both hold it at one type.
 
 **Loops over strings.** `for c, i in s` gives each code point and its number
 (`compiler/core/stmts.vl:textLoop`). It reads one that is a single byte as it is, and has any other decoded.
@@ -157,7 +159,8 @@ answered by the rules of lists, and a value goes into one through `intoSlot`. A 
 is its test, and then takes the value (`compiler/core/maps.vl:readEntry`).
 
 **Equality.** The walk decides only whether two types may be compared (`compiler/core/equals.vl:overlap`):
-two number types and two types with no value in common are refused. It leaves the compare as one
+two number types, two types with no value in common, and two that would compare functions or vectors are
+refused. It leaves the compare as one
 operation. Once every storage is known, `withEquals` writes one function for each pair of types that are
 met. It compares lists by length and element, records field by field, and maps and sets by looking up each
 key of one in the other, or by trying each key where the two keep their keys differently. Records are equal by
@@ -165,7 +168,9 @@ their fields, whatever types those have ([T4.3](../../spec/records.md#t4-3)): a 
 layouts is first told apart by its layout, and fields that its place does not name count. Numbers of two types
 are never equal there (`equals.vl:Mode`), nor in a part of several types, which is compared member by member
 (`tests.vl:pair`). A list or record written out beside a value
-is made at that value's type before the compare, as at any typed place.
+is made at that value's type before the compare, as at any typed place. Lists of integers of two widths, as a
+`u8[]` and an `i32[]`, are compared by value where a union holds both or one is written out (`isOneInt`); a
+number written there that the narrow width does not have is refused (`exprs.vl:pastWidth`).
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a
 key's floats follow another rule ([T7.3](../../spec/records.md#t7-3)). They read a key of several layouts
@@ -208,7 +213,8 @@ answer is known from how they were made.
   that shape that the module or its imports fill.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
 - A map whose keys are maps, sets or values in a box is refused, and so is `m[k] += v`.
-- Lists of several types are refused.
+- The variable of a range is of a literal type only where it goes to a place of one as it is: not through another
+  name, in a lambda, or beside another type.
 - Any call ends what is known of a list's length, also one that can't shorten it.
 - `typeof` in a declared type is refused, and so is `typeof` of anything but a variable or a field.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`

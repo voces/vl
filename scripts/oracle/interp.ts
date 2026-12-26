@@ -1322,7 +1322,7 @@ function cmpCodePoints(a: string, b: string): number {
   return x.length - y.length;
 }
 
-// E3.1: `==` on lists and records compares contents, records of one shape. A pattern (`wide`, S7.6) meets two numbers
+// E3.1: `==` on lists and records compares contents, whatever types the fields are declared at (T4.3). A pattern (`wide`, S7.6) meets two numbers
 // of different types at the wider one.
 function equal(a: Val, b: Val, wide = false): boolean {
   if (a === null || b === null) return a === b;
@@ -1341,9 +1341,6 @@ function equal(a: Val, b: Val, wide = false): boolean {
   }
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => equal(x, b[i], wide));
   if (a instanceof Rec && b instanceof Rec) {
-    // Records of two concrete shapes are unequal (T4.3): a record is built at one shape.
-    const sa = shapeOf(a), sb = shapeOf(b);
-    if (sa !== null && sb !== null && sa !== sb) return false;
     if (a.f.size !== b.f.size) return false;
     for (const [k, v] of a.f) { if (!b.f.has(k) || !equal(v, b.f.get(k)!, wide)) return false; }
     return true;
@@ -1368,13 +1365,9 @@ function keyOf(v: Val): string {
   if (v === null) return "null";
   if (v instanceof Flt) return (v.w === 64 ? "f" : "g") + (v.v === 0 ? 0 : v.v);
   if (Array.isArray(v)) return "[" + v.map(keyOf).join(",") + "]";
-  if (v instanceof Rec) return "{" + [...v.f].map(([k, x]) => k + ":" + keyOf(x)).join(",") + "}";
+  if (v instanceof Rec) return "{" + [...v.f].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => k + ":" + keyOf(x)).join(",") + "}";
   throw new TypeFault("map key " + show(v));
 }
-
-// The canonical record type `o` was built at, or null where none or only a union was recorded; set
-// per interpreter.
-let shapeOf: (o: object) => string | null = () => null;
 
 const utf8 = new TextEncoder();
 const utf8d = new TextDecoder("utf-8", { fatal: true });
@@ -1405,7 +1398,6 @@ export class Interp {
   pins: Map<object, Val[]> | null;
   constructor(fuel = 5_000_000, prior: Map<object, Val[]> | null = null, pins: Map<object, Val[]> | null = null) {
     this.fuel = fuel; this.prior = prior; this.pins = pins;
-    shapeOf = (o) => { const b = builtAt.get(o); if (!b) return null; try { return b.t.k === "rec" || b.t.k === "name" ? this.canonTy(b.t, b.env) : null; } catch { return null; } };
   }
 
   // The writes the program text holds into each empty-literal site, resolved through the scopes
@@ -3330,6 +3322,15 @@ export class Interp {
     return out;
   }
 
+  // A method declared for the receiver's own named type wins over those that also take its value (M5.1).
+  ownMethod(fns: Fn[], recv: Expr, env: Env): Fn | null {
+    const st = fns.length > 1 ? this.declTy(recv, env) : null;
+    if (!st || st.k !== "name") return null;
+    const d = env.lookupTy(st.name);
+    if (!d || d === "param" || d.bound) return null;
+    return fns.find((f) => { const t = f.decl.params[0]?.ty; return t?.k === "name" && f.env.lookupTy(t.name) === d; }) ?? null;
+  }
+
   // Overloads of one name are told apart by their first parameter (E11.4, O1).
   pickOverload(fns: Fn[], first: Val, env: Env, recv: Expr | null = null): Fn {
     if (fns.length === 1) return fns[0];
@@ -4709,7 +4710,7 @@ export class Interp {
         !selfFns.some((f) => f.decl.tparams.length > 0 || !f.decl.params[0].ty || this.fits(recv, f.decl.params[0].ty, f.env))
       ) return box.v.call([recv, ...this.evalArgs(e.args, env)], this);
       if (selfFns.length) {
-        const f = this.pickOverload(selfFns, recv, env);
+        const f = this.ownMethod(selfFns, e.f.e, env) ?? this.pickOverload(selfFns, recv, env);
         return this.callFn(f, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
       }
       if (!biAside && box && box.v instanceof Bi && STD_METHOD.has(box.v.name)) return box.v.call([recv, ...this.evalArgs(e.args, env)], this);
@@ -4717,7 +4718,7 @@ export class Interp {
       // a named type finds `f` in the module that declares the type.
       const home = this.typeHomeFns(recv, name);
       if (home) {
-        const f = this.pickOverload(home, recv, env);
+        const f = this.ownMethod(home, e.f.e, env) ?? this.pickOverload(home, recv, env);
         return this.callFn(f, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
       }
       // E11.4 step 3: a number's home is std:math, so `x.f(a)` nothing above takes is the

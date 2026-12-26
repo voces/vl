@@ -83,6 +83,7 @@ import { signatureAt } from "./generics"
 import { noteGrowing, refuseGrowing } from "./growth"
 import { placeFaults, reachedFrom, walkedAt } from "./place"
 import { faceOf, reuse, reuseModule } from "./reuse"
+import { pack } from "./saved_code"
 import { isGuest } from "./saved"
 import { checkShared } from "./overloads"
 import { answerOf, cellBinding, constantCell, takes } from "./tops"
@@ -109,9 +110,14 @@ export type Walked = {
 }
 
 // A build that may take what stands of `before`.
-export function newRun(ts: Types, before: Saved | null): Run {
+export function newRun(
+  ts: Types,
+  before: Saved | null,
+  emit: boolean = true,
+): Run {
   const all = noInstances()
   const run: Run = {
+    emit,
     ts,
     all,
     modules: Map(),
@@ -155,6 +161,8 @@ export function newRun(ts: Types, before: Saved | null): Run {
     lost: false,
     standing: Map(),
     walked: Map(),
+    askers: Map(),
+    means: Map(),
   }
   run.walk = (i) => {
     // Once, before its first round: a later round goes on from what the first one learned.
@@ -206,6 +214,11 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
       }
     }
     if m.start != null { madeBy(run, m, before, settled, own, exports) }
+    if !run.emit {
+      for at in before until run.all.list.length {
+        pack(run.ts, run.all.list[at].code, null)
+      }
+    }
     if !isStd(m) || runs(m) { starts[m.key] = start }
     for i in own { asked.push(i) }
   }
@@ -671,6 +684,7 @@ function importOf(m: Module, local: string): Spot {
 function holdValues(m: Module) {
   if m.facts.held != null {
     for name in m.facts.held { m.held[name] = true }
+    for name in m.facts.set { m.set[name] = true }
     return
   }
   const todo = m.held.keys()
@@ -787,6 +801,10 @@ function checkExport(
   const sig = answerOf(newWalk(run, startOf(home)), home, name).sig
   if !(f is FuncDecl) || sig == null || called.has(at) { return }
   if f.fnTyParams.length > 0 {
+    // Its body may say its types.
+    if !home.faults.some((g) => g.asked.q == "exported" && g.at.node == at) {
+      return
+    }
     tellExport(
       home,
       {

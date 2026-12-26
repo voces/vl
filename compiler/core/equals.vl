@@ -33,14 +33,15 @@ import {
 import { forEach } from "./build_lists"
 import { kindOf, knownAs, ownOf } from "./fits"
 import { commonNumber } from "./joins"
-import { inside, lengthOf, readOf } from "./lists"
+import { inside, lengthOf, readOf, smallRange } from "./lists"
 import { WALK_COUNT, WALK_LIVE, keyAt, sizeOf, valueAt, walked } from "./maps"
 import { readField } from "./records"
 import { Instance, newInstance } from "./record"
 import {
   isBox,
-  isSeveral,
+  isNew,
   literalBase,
+  rootOf,
   shapeMembers,
   shapeOf,
   structure,
@@ -48,7 +49,7 @@ import {
 } from "./shapes"
 import { RLayouts } from "../rep_node"
 import { Layouts, repAt, repType, storageOf } from "./storage"
-import { asPlain, pair } from "./tests"
+import { pair } from "./tests"
 import { isNull, present } from "./unions"
 import { split } from "./joins"
 import { heldAt } from "./types"
@@ -63,13 +64,16 @@ import {
   NULL,
   STR,
   Types,
+  V128,
   typeAt,
 } from "./table"
 import {
   Run,
   Value,
   Walk,
+  alikeBase,
   convert,
+  isFunction,
   isNum,
   lasting,
   mayBeNull,
@@ -77,9 +81,10 @@ import {
   plain,
 } from "./values"
 
-// What `==` finds of two types: values that are equal; no value in common; two number types `a` and `b`; or a type that the core does not compare.
+// What `==` finds of two types: values that are equal; no value in common; two number types `a` and `b`; two functions,
+// or two vectors, which `==` does not compare; or a type that the core does not compare.
 export type Overlap = {
-  how: "some" | "apart" | "numbers" | "unbuilt",
+  how: "some" | "apart" | "numbers" | "functions" | "vectors" | "unbuilt",
   a: i32,
   b: i32,
 }
@@ -96,7 +101,9 @@ function overlapIn(
 ): Overlap {
   const s = shapeOf(ts, knownAs(ts, a))
   const t = shapeOf(ts, knownAs(ts, b))
-  const said = (how: "some" | "apart" | "numbers" | "unbuilt"): Overlap => ({ how, a: s, b: t })
+  const said = (
+  how: "some" | "apart" | "numbers" | "functions" | "vectors" | "unbuilt",
+): Overlap => ({ how, a: s, b: t })
   if s == NOTHING || t == NOTHING { return said("some") }
   const p = somethingOf(ts, s)
   const q = somethingOf(ts, t)
@@ -106,7 +113,7 @@ function overlapIn(
       return if both { said("some") } else { said("apart") }
     }
     const o = overlapIn(ts, p, q, open)
-    return if both && o.how != "numbers" && o.how != "unbuilt" { said("some") } else { o }
+    return if both && !isRefused(o) { said("some") } else { o }
   }
   if s == NULL || t == NULL {
     return if s == t { said("some") } else { said("apart") }
@@ -124,9 +131,20 @@ function overlapIn(
   }
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
-  const known = (form: string) => ["prim", "list", "map", "set", "record"].includes(form)
-  if !known(x.form) || !known(y.form) || x.name == "v128" {
-    return said("unbuilt")
+  if x.form == "new" || y.form == "new" {
+    // A nominal type's values are equal to those of its own type alone.
+    return if s == t { overlapIn(ts, rootOf(ts, s), rootOf(ts, t), open) } else { said("apart") }
+  }
+  const known = (form: string) => ["prim", "list", "map", "set", "record", "func", "known"].includes(form)
+  if !known(x.form) || !known(y.form) { return said("unbuilt") }
+  // A function, or a vector, has another beside it to be compared with, or is no value of the other type.
+  if isFunction(ts, s) || isFunction(ts, t) {
+    return said(
+      if isFunction(ts, s) && isFunction(ts, t) { "functions" } else { "apart" },
+    )
+  }
+  if s == V128 || t == V128 {
+    return said(if s == t { "vectors" } else { "apart" })
   }
   if x.form != y.form { return said("apart") }
   if x.form == "prim" {
@@ -149,7 +167,7 @@ function overlapIn(
     const j = if isRecord { y.names.indexOf(x.names[i]) } else { i }
     const o = overlapIn(ts, k, y.kids[j], open)
     // Two lists whose elements have nothing in common are equal where both are empty.
-    if o.how == "numbers" || o.how == "unbuilt" { return o }
+    if isRefused(o) { return o }
     if o.how == "apart" { worst = said("apart") }
   }
   return if isRecord { worst } else { said("some") }
@@ -168,8 +186,10 @@ function overlapOf(
   for m in ms {
     for k in ks {
       const o = overlapIn(ts, m, k, open)
-      if o.how == "unbuilt" { return o }
+      if isRefused(o) && o.how != "numbers" { return o }
       if o.how == "numbers" {
+        // Small integers that a list holds are `i32`s by value.
+        if isInt(o.a) && isInt(o.b) { return { how: "unbuilt", a: m, b: k } }
         // Lists of them are equal where both are empty, which no compare of parts asks.
         if !isNum(literalBase(ts, m)) { return { how: "unbuilt", a: m, b: k } }
         continue
@@ -178,6 +198,32 @@ function overlapOf(
     }
   }
   return best
+}
+
+// Whether a comparison that finds `o` is refused, wherever in the two types it is.
+function isRefused(o: Overlap): boolean {
+  return o.how != "some" && o.how != "apart"
+}
+
+// Whether all code reads a number of type `t` as an `i32`.
+function isInt(t: i32): boolean { return t == I32 || smallRange(t) != null }
+
+// Whether `a` and `b`, which `o` tells apart, are lists of integers that lists store at two widths and all
+// code reads as an `i32`, so that they are compared by value.
+export function isOneInt(ts: Types, o: Overlap, a: i32, b: i32): boolean {
+  const down = (t: i32): i32 => {
+    const n = kindOf(ts, t)
+    return if n.form == "list" { shapeOf(ts, knownAs(ts, n.kids[0])) } else { NEVER }
+  }
+  if o.how != "numbers" || !isInt(o.a) || !isInt(o.b) { return false }
+  let x = down(a)
+  let y = down(b)
+  while x != NEVER && y != NEVER {
+    if isInt(x) && isInt(y) { return true }
+    x = down(x)
+    y = down(y)
+  }
+  return false
 }
 
 // The type of a `t` that is not null: `t` where it never is, `NEVER` where it always is.
@@ -195,6 +241,9 @@ export type Mode = { keys: boolean, strict: boolean }
 function markOf(m: Mode): i32 {
   return (if m.keys { -2 } else { -1 }) - (if m.strict { 2 } else { 0 })
 }
+
+// How the two sides that a program compares are.
+export const SIDES: Mode = { keys: false, strict: false }
 
 function modeOf(at: i32): Mode {
   return { keys: at == -2 || at == -4, strict: at < -2 }
@@ -373,6 +422,14 @@ function need(w: Walk, o: Opnd) {
 // the wider type.
 export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   if !canMeet(w, a.ty, b.ty) { return imm(BOOL, 0) }
+  if isNew(w.ts, a.ty) || isNew(w.ts, b.ty) {
+    return bothAre(
+      w,
+      plain(rootOf(w.ts, a.ty), a.op),
+      plain(rootOf(w.ts, b.ty), b.op),
+      how,
+    )
+  }
   if mayBeNull(w.ts, a.ty) || mayBeNull(w.ts, b.ty) {
     return bothOrNeither(w, a, b, how)
   }
@@ -387,11 +444,13 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
       )
     }).op
   }
-  if isSeveral(w.ts, a.ty) || isSeveral(w.ts, b.ty) {
+  const one = alikeBase(w.ts, a.ty)
+  const other = alikeBase(w.ts, b.ty)
+  if one >= 0 || other >= 0 {
     return bothAre(
       w,
-      asPlain(w, plain(a.ty, a.op)),
-      asPlain(w, plain(b.ty, b.op)),
+      plain(if one >= 0 { one } else { a.ty }, a.op),
+      plain(if other >= 0 { other } else { b.ty }, b.op),
       how,
     )
   }
@@ -415,11 +474,11 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   return let_(w.b, BOOL, { veL: a.op, veR: b.op, veAt: markOf(how) })
 }
 
-// Whether `a` and `b` are two number types.
+// Whether `a` and `b` are two number types that code tells apart.
 function apart(ts: Types, a: i32, b: i32): boolean {
   const s = literalBase(ts, shapeOf(ts, a))
   const t = literalBase(ts, shapeOf(ts, b))
-  return s != t && isNum(s) && isNum(t)
+  return s != t && isNum(s) && isNum(t) && !(isInt(s) && isInt(t))
 }
 
 // `bothAre` where one of them may be null, which is equal to null alone.

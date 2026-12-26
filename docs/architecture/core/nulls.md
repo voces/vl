@@ -27,7 +27,9 @@ variable holds what was written. A test counts when it reads the variable (`sawT
 later in the same condition leaves nothing shown. Each arm of an `if` starts from what held before
 it, since the other arm's writes are not on its path. What the right side of `??` or the
 links after `?.` come to know ends with them (`exprs.vl:armWith`), since they run only sometimes.
-Past `a || b`, `a && b` and `a ?? b` two paths meet as after an `if` (`knowPast`): the one that
+A variable of a module that no function assigns (`Module.set`, the names on the left of an
+assignment in a function), that no other module reaches and that is not the host's is ended by
+no call (`Binding.still`). Past `a || b`, `a && b` and `a ?? b` two paths meet as after an `if` (`knowPast`): the one that
 skipped the right side knows what the left side shows, the other what the right side knew at its
 end, and a right side that never comes back (`x != null || panic("x")`) leaves the first alone.
 Where a test needs both sides to have run (`if a && b`), its arm also knows what the right side
@@ -121,6 +123,10 @@ A number that may be null goes to a wider number that may be null by a test
 (`values.vl:widerOrNull`). A record that may be null is read as another record only where the
 other's fields lead its own (`values.vl:otherOrNull`); any other pair is refused, since only a
 record that is there is made again.
+
+**In a function value.** A function value keeps what a test showed of a constant, or of a variable that nothing
+writes again, as its type or as not null (`nulls.vl:capturedKnown`). A test told by a field ends there, since the
+field may change before the call.
 
 ## Interface
 

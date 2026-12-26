@@ -31,7 +31,7 @@ declaration and of the types that it reaches (`identity.vl`).
 
 A module's own instances stand or fall together, since its variables' types rest on all of them, and so do the
 instances of modules below that only its file can hold (its guests, below).
-Such a module is asked nothing of itself, only what it asked of others, and that includes what its
+Such a module is asked nothing of its instances, only what it asked of others, and that includes what its
 functions asked in rounds that were thrown away (`keepAsks`): those gave its variables their types. An
 instance made later, for another module's call, stands on its own, with the functions of its module
 that it forms a ring with, if the ring is entered where it was: what its functions give can rest on
@@ -42,6 +42,10 @@ whether a function is called at all, is found for the whole program on each buil
 argument's open parts are named by their places (`opens.vl:anyOpen`), and an open part of an instance by
 the instance and the node, so the next build finds the same names. The answer to `call` says what the
 instance did with them (`opens.vl:openText`).
+
+What a function of the module itself is follows from the text and the face, so it isn't asked
+(`isSettledByText`), but for one with type parameters or a default, which may be a constant of another
+module. Any other name is asked of once in a build (`Run.means`).
 
 **A new kind of question needs a kind of its own in `About`, a `noteAsk` before the answer, and a line
 in `answerNow`.** A walk that reads another declaration without one gives a stale build.
