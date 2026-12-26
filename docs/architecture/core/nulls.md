@@ -56,7 +56,8 @@ that takes its type from the value takes that one (`unions.vl:asTyped`), and a v
 what a call hands to a parameter with no type written or with a type parameter (`calls.vl:ran`) and for what a function made as a value, or one declared
 inside, takes of a variable around it (`functions.vl:captured`): inside, the value is of the type compared at and nothing says the literal, since an
 instance is told apart by its parameters' types. A list or a record made from such a read and named is no place for the literal's type (`const r = { v: n }` is
-no `{ v: 0 | 1 }`); written at the place that asks, it is.
+no `{ v: 0 | 1 }`); written at the place that asks, it is. The value of an `if` that chooses between such reads says the join of what its arms say (`unions.vl:typedAmong`), and `as` to a number type converts
+the read as a number of its type (`casts.vl:castOf`).
 
 A chain that gives a value went through each of its `?.`, so its test also shows each receiver as not null
 (`receiversOf`); one that gives null shows nothing (N2.6). A test of an assignment is one of the
@@ -226,7 +227,7 @@ field may change before the call.
 - Logs every end: `Walk.log`, a row by `ahead`, `mayWrite` and `bumpCall`, with what a field write put
   (`wroteField`), read by `gaveWithin` for `stands` and by `lapsedAt` for the words of a refusal.
 - Says what a place takes its type as from a read that a test showed to be a literal: `Value.typed`, from `typedFrom` in
-  `readKnown` and for a part (`asKnown`), read by `unions.vl:asTyped` where a `let`, a `const`, a list, a record, an open result, a parameter with no type or a captured variable takes its type, and by
+  `readKnown` and for a part (`asKnown`) and from `unions.vl:typedAmong` for a choice between such reads (`exprs.vl:chosen`), read by `casts.vl:castOf` for a cast to a number and by `unions.vl:asTyped` where a `let`, a `const`, a list, a record, an open result, a parameter with no type or a captured variable takes its type, and by
   `stmts.vl:declare`, which notes the literal of the new variable (`beginsAs`).
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
   read by `values.vl:fault`.
@@ -267,9 +268,8 @@ print, or their refusal.
   an unknown function that does write the part. Inside a function made under a test, the
   name is kept for every instance of the function around it, and where code outside the function
   assigns the part before a call of it.
-- The value of an `if`, a `match` or `??` that chooses between reads which a test showed to be a literal is typed as the literal, so
-  `let a = if c { n } else { n }` holds nothing else, and `as` takes no literal. A comparison with a number that is no type
-  (`x == 2.5`) shows nothing.
+- A comparison with a number that is no type (`x == 2.5`) shows nothing.
+- A list that starts empty and takes its type from its first `push` takes the literal of such a read.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth

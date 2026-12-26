@@ -10,7 +10,14 @@ import { decodeUtf8Lossy } from "std:utf8"
 import { IoError, fileSize, pathExists } from "std:fs"
 import { EnvOverride } from "std:process"
 import { endsWith, indexOfFrom, replace, split, startsWith } from "std:str"
-import { env, hasNumbered, scratchDir, vlEnv, writeIn } from "./support/harness"
+import {
+  env,
+  hasNumbered,
+  newCore,
+  scratchDir,
+  vlEnv,
+  writeIn,
+} from "./support/harness"
 
 // The exit code `report` uses for a crash inside the compiler (sysexits EX_SOFTWARE).
 const EXIT_COMPILER_BUG = 70
@@ -278,6 +285,11 @@ it(
 // `$VL_TEST_COMPILER_TRAP=1` plants a trap at the same place, so the pin outlives the fix.
 const ISSUE_11280 = "type State = \"a\" | \"b\"\ntype Node = { state: State, kids: Node[] }\n"
 
+// The new core traps at the first function instead, and reads no declaration that nothing uses.
+const FUNCTION_AT_2 = "const n = 3\nfunction twice(x: i32): i32 { return x * 2 }\nprint(twice(n))\n"
+const PLANTED = if newCore() { FUNCTION_AT_2 } else { ISSUE_11280 }
+const PLANTED_NAME = if newCore() { "twice" } else { "Node" }
+
 function trapOn(): EnvOverride[] {
   return [{ name: "VL_TEST_COMPILER_TRAP", value: "1" }]
 }
@@ -286,16 +298,16 @@ it(
   "vl-compiler-trap-banner: a compiler trap names the declaration being compiled",
   () => {
     const dir = scratchDir("trap-banner-site")
-    const prog = writeIn(dir, "probe.vl", ISSUE_11280)
+    const prog = writeIn(dir, "probe.vl", PLANTED)
     const cmds: string[][] = [
       ["build", prog, "-o", dir + "/probe.wasm"],
       ["run", prog],
-      ["run", "-e", ISSUE_11280],
+      ["run", "-e", PLANTED],
       ["check", "--codegen", prog],
     ]
     for cmd in cmds {
       const name = if cmd[1] == "-e" { "source.vl" } else { prog }
-      const want = "while compiling " + name + ":2 (Node)"
+      const want = "while compiling " + name + ":2 (\{PLANTED_NAME})"
       const args: string[] = []
       for a in cmd { args.push(a) }
       args.push("--compiler")
@@ -344,7 +356,7 @@ it(
       ],
     )
     if ok.code != 0 || hasTrapSiteLine(ok.err) {
-      fail("unarmed, #11280's program should build\n" + ok.err)
+      fail("unarmed, the same program should build\n" + ok.err)
     }
   },
 )
@@ -356,12 +368,12 @@ it(
     writeIn(
       dir,
       "shapes.vl",
-      "export " + replace(ISSUE_11280, "\ntype", "\nexport type"),
+      if newCore() { "export const n = 3\nexport function twice(x: i32): i32 { return x * 2 }\n" } else { "export " + replace(ISSUE_11280, "\ntype", "\nexport type") },
     )
     const main = writeIn(
       dir,
       "main.vl",
-      "import { Node } from \"./shapes\"\nconst n: Node[] = []\nprint(n.length)\n",
+      if newCore() { "import { n, twice } from \"./shapes\"\nprint(twice(n))\n" } else { "import { Node } from \"./shapes\"\nconst n: Node[] = []\nprint(n.length)\n" },
     )
     const r = run(
       [
@@ -375,8 +387,8 @@ it(
       trapOn(),
     )
     if r.code != EXIT_COMPILER_BUG
-      || !r.err.includes("while compiling shapes.vl:2 (Node)") {
-      fail("want the trap placed at shapes.vl:2 (Node)\n" + r.err)
+      || !r.err.includes("while compiling shapes.vl:2 (\{PLANTED_NAME})") {
+      fail("want the trap placed at shapes.vl:2 (\{PLANTED_NAME})\n" + r.err)
     }
   },
 )
