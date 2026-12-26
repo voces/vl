@@ -185,9 +185,9 @@ print, or their refusal.
 - No test after a loop's end or a `break` shows anything.
 - A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
   what it tests, show nothing afterwards.
-- A `return` counts toward a result that is not written where it is in an arm that what is known
-  rules out (`Walk.ruled`), not where it follows such an `if`, another `return` or a call that never
-  returns.
+- A `return` that nothing reaches counts toward a result that is not written, as one in an arm that
+  what is known rules out does, unless a fact that the types of the call give, with no test, stands
+  there (`typedOut`): a type test that decides without a fact is not seen that way.
 - A mistake in an arm that what is known rules out is not reported where it is in a read of the part
   that rules the arm out, where the arm is one of a `match`, or where the fact is of the record
   that holds the tested field.
