@@ -29,8 +29,9 @@ it captured (`closures.vl`). A function that captures none is one object, made o
 A function declared inside another that uses what is around it is one object per run of its block. Where the function
 around it says its name as a value more than once, in a loop, or in a function inside (`functions.vl:isSaidOften`), the
 name has a variable of its own for the object (`Local.object`). The first read makes the object and the others
-take it (`closures.vl:functionValue`), and a function that says the name captures the variable. A lambda makes a new
-object at each evaluation.
+take it (`closures.vl:functionValue`), and a function that says the name captures the variable. The object holds each
+variable at one type, so a function that says the name gets what the object captures at the variable's own type, with what
+a test showed of it beside (`functions.vl:keepsWhole`). A lambda makes a new object at each evaluation.
 
 **A known function.** The type of a function value names the declaration (`known`), so a call of it is
 a call by name: `dispatch.vl` and the number take no part. The function is walked at the types of that
@@ -162,7 +163,8 @@ its set, for the place only reads its functions as `F`.
 that can be written, holds beside its own functions any of the type `F` they are written with
 ([M7.1](../../spec/modules.md#m7-1)). Once the types of a module's variables hold still, `export_slots.vl` finds those
 slots in what its exports and their results are, adds `F` to each, and the module is walked once more. So the type comes
-from the module alone, whoever imports it. Where the functions have no written type, or several, the slot keeps to
+from the module alone, whoever imports it. Another slot of the module that is given what one of those holds takes `F` in
+the same way (`Run.wants`). Where the functions have no written type, or several, the slot keeps to
 them, and a write of another is refused.
 
 What a test showed holds on past a call through such a slot (`Run.lent`), unless one of the module's own functions there
