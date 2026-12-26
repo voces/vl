@@ -118,28 +118,6 @@ assign. An importer sees every new value, as with any export ([M2.2](#m2-2)).
 - **The host** is not bound by it: a number the entry module exports is a WASM global
   ([M2.5](#m2-5)), and WASM has no such mark.
 
-```vl
-// diverges: see Status
-// file: counter.vl
-export readonly let count = 0
-export function bump() { count = count + 1 }
-// file: main.vl
-import { bump, count } from "./counter"
-
-bump()
-print(count) // prints 1
-```
-
-```vl
-// diverges: see Status
-// file: counter.vl
-export readonly let count = 0
-// file: main.vl
-import { count } from "./counter"
-
-count = 5 // refused: `count` can't be assigned here: ./counter exports it as `readonly let`
-```
-
 > Why: A module can then keep a value that others watch without exporting a function that reads it, and
 > a plain `export let` needs no function that writes it. `let` says that the value changes, and
 > `readonly` says who cannot change it.

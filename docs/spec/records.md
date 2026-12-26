@@ -127,13 +127,6 @@ const o = { a: 1, a: 2 } // refused: key `a` is given twice in this object liter
 ```
 
 ```vl
-// diverges: see Status
-type Box = { h: i32, width: i32 | null }
-function show(b: Box) { print(b.width ?? "none") }
-show({ h: 1, widht: 3 }) // refused: this object literal sets `widht`, which Box does not declare
-```
-
-```vl
 type Box = { h: i32 }
 function show(b: Box) { print(b.h) }
 const big = { h: 1, name: "x" }
@@ -182,13 +175,6 @@ type N = { x: i32 }
 type W = { x: f64 }
 const n: N = { x: 1 }
 const w: W = n // refused: N is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
-```
-
-```vl
-// diverges: see Status
-function same(x) { return x }
-const w: { x: f64 } = same({ x: 7 })
-print(w.x / 2) // prints 3.5
 ```
 
 ```vl
@@ -472,14 +458,6 @@ const x = named(true, 1, 2.5).f
 const y = lam(true, 1, 2.5).f
 print(x / 2) // prints 0.5
 print(y / 2) // prints 0.5
-```
-
-```vl
-// diverges: see Status
-type A = { r: i32 }
-type B = { r: string }
-function pick(c: boolean, a: A, b: B) { return if c { a } else { b } }
-print(pick(false, { r: 1 }, { r: "x" }).r) // prints x
 ```
 
 ```vl

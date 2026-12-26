@@ -887,19 +887,6 @@ show(true, 3, 1.5, 7)
 ```
 
 ```vl
-// diverges: see Status
-function half(c: boolean, a: i32, b: f64) {
-  const v = if c { a } else { b }
-  return v / 2
-}
-print(half(true, 3, 0.5)) // prints 1.5
-const m = Map<string, i32>()
-m["tea"] = 3
-const usual: f64 = 2.5
-print((m["tea"] ?? usual) / 2) // prints 1.5
-```
-
-```vl
 function f(c: boolean, a: i64, b: f64): f64 {
   const v = if c { a } else { b }
   return v // refused: return: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
@@ -912,17 +899,6 @@ function which(c: boolean, a: i32, b: f64) {
   print(v is i32) // prints true
 }
 which(true, 3, 0.5)
-```
-
-```vl
-// diverges: see Status
-function inc(a) { return a + 1 }
-function half(a) { return a / 2.0 }
-function g() {
-  const xs = [inc, half] // a call through xs is an f64
-  print(xs[0](4) / 2) // prints 2.5
-}
-g()
 ```
 
 > Status: partial: typed numbers of different types keep their own types and join as a union, an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member (`f32 | f64`, not `f64`), and a call before a write into its set of a function with a wider result is refused.

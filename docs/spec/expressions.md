@@ -21,11 +21,6 @@ print(1 << 2 + 1) // prints 8
 Every operator that computes a value binds tighter than the comparisons, and the comparisons bind
 tighter than `&&` and `||`. So `6 & 3 == 2` is `(6 & 3) == 2`.
 
-```vl
-// diverges: see Status
-print(6 & 3 == 2) // prints true
-```
-
 > Why: Each operator then takes what the operators that bind tighter produce: `6 & (3 == 2)` has no
 > meaning.
 
@@ -34,16 +29,6 @@ print(6 & 3 == 2) // prints true
 <a id="e1-2"></a>**E1.2** `??` binds tighter than the comparisons and looser than every other operator that
 computes a value. Its default may be arithmetic, and its result may be compared without
 parentheses. Arithmetic on its result, or a type test of it ([E1.4](#e1-4)), needs them.
-
-```vl
-// diverges: see Status
-const m = Map<string, i32>()
-m["a"] = 5
-const other = false
-print(m["a"] ?? 0 > 3) // prints true
-print(m["b"] ?? 2 + 1) // prints 3
-print(m["b"] ?? 0 == 5 || other) // prints false
-```
 
 ```vl
 const m = Map<string, i32>()

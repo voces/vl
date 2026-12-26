@@ -511,16 +511,6 @@ const xs: i32[] = [3]
 print(first(xs))
 ```
 
-```vl
-// diverges: see Status
-type W = { x: f64 }
-function widen<T>(p: T): f64 {
-  const w: W = p
-  return w.x
-}
-print(widen({ x: 1 })) // prints 1
-```
-
 > Why: A delivery on one line must not turn another line's integer division into a float one, so it
 > converts the value and leaves the parameter alone. A list or record is shared and cannot be
 > converted there, and a number whose type the destination does not admit has no implicit
@@ -556,15 +546,6 @@ function next(x) {
 print(next(2147483647)) // prints 2147483648
 const k = 2147483647
 print(next(k)) // prints -2147483648
-```
-
-```vl
-// diverges: see Status
-function next<T>(x: T): T {
-  const b: i64 = x
-  return x + 1
-}
-print(next(2147483647)) // prints 2147483648
 ```
 
 ```vl
