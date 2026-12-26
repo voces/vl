@@ -652,7 +652,7 @@ it("holds a type parameter of a function inside another to its bound", () => {
         + "function outer(k: i32) {\n  function say<T: S>(x: T): i32 { return x.n + k }\n  print(say({ m: 1 }))\n}\nouter(1)",
     ),
   ).toEqual(
-    "{m: i32} does not satisfy `S`: no `show(): string` — the bound needs a `show(self: {m: i32}, …)` function in scope at this call",
+    "{m: i32} does not satisfy `S`: no `show(): string` — the bound needs a field of that type or a `show(self: {m: i32}, …)` function in scope at this call",
   )
 })
 
@@ -2710,3 +2710,144 @@ it(
     )
   },
 )
+
+it(
+  "gives a call through a variable no names, and its rest parameter as a list",
+  () => {
+    expect(
+      prints(
+        "held_calls",
+        [
+          "function sum(a: i32, ...xs: i32[]): i32 { return a + xs.length }",
+          "const s = sum",
+          "print(sum(1, 2, 3))",
+          "print(s(1, [2, 3]))",
+          "print(s(5))",
+          "const l = (...xs: i32[]) => xs.length",
+          "print(l([1]))",
+          "function use(h) { return h(1, [2, 3]) }",
+          "print(use(sum))",
+          "print([sum][0](5, [1]))",
+          "const h = (a: i32, b: i32 = 5): i32 => a + b",
+          "print(h(1))",
+        ],
+      ),
+    ).toEqual(
+      "3 3 5 1 3 6 6",
+    )
+    const named = "a call of a function value takes no argument by name"
+    expect(wrong("const f = (n: i32) => n\nprint(f(n: 2))")).toEqual(named)
+    expect(
+      wrong("function g(n: i32) { return n }\nconst f = g\nprint(f(n: 2))"),
+    ).toEqual(
+      named,
+    )
+    expect(
+      wrong("function o() {\n  const g = (k: i32) => k\n  print(g(k: 1))\n}\no()"),
+    ).toEqual(
+      named,
+    )
+    expect(
+      wrong(
+        "function sum(...xs: i32[]): i32 { return xs.length }\nconst s = sum\nprint(s(1, 2, 3))",
+      ),
+    ).toEqual(
+      "wrong number of arguments: expected 1, got 3",
+    )
+  },
+)
+
+it(
+  "reads the type of a `const` that begins with a constant as that constant",
+  () => {
+    expect(
+      prints(
+        "typeof_constants",
+        [
+          "const mode = \"dark\"",
+          "let m: typeof mode = \"dark\"",
+          "print(m)",
+          "let q = \"in\"",
+          "let z: typeof q = \"out\"",
+          "print(z)",
+          "const w: i64 = 5",
+          "let y: typeof w = 6",
+          "print(y)",
+          "const f = 1.5",
+          "let g: typeof f = 2.5",
+          "print(g)",
+        ],
+      ),
+    ).toEqual(
+      "dark out 6 2.5",
+    )
+    for p in [
+      { init: "\"dark\"", other: "\"light\"" },
+      { init: "5", other: "6" },
+      { init: "true", other: "false" },
+    ] {
+      const src = "const k = " + p.init + "\nlet m: typeof k = " + p.other
+      expect(wrong(src + "\nprint(m)")).toEqual(
+        "`m`: expected " + p.init + ", got " + p.other,
+      )
+    }
+  },
+)
+
+it("meets a bound's method with a field that holds a function", () => {
+  const show = "function d<T: { show(): string }>(x: T): string { return x.show() }"
+  expect(
+    prints(
+      "bound_by_field",
+      [
+        show,
+        "type P = { n: i32 }",
+        "function show(self: P): string { return \"P\" }",
+        "const p: P = { n: 1 }",
+        "print(d(p))",
+        "type Q = { show: () => string }",
+        "const q: Q = { show: () => \"Q\" }",
+        "print(d(q))",
+        "print(d({ show: () => \"R\" }))",
+        "function by<T: { id(i32): i32 }>(x: T): i32 { return x.id(2) }",
+        "print(by({ id: (n) => n }))",
+      ],
+    ),
+  ).toEqual(
+    "P Q R 2",
+  )
+  expect(wrong(show + "\nprint(d({ show: () => 5 }))")).toEqual(
+    "argument 1: return: expected string, got i32 (in `d`, at 1:58)",
+  )
+})
+
+it("binds a type parameter to nothing where a function gives nothing", () => {
+  const call = "function call<T>(f: () => T): T { return f() }"
+  expect(
+    prints(
+      "gives_nothing",
+      [
+        call,
+        "call(() => print(5))",
+        "print(call(() => 6))",
+        "let n = 0",
+        "function set() { n = 4 }",
+        "call(set)",
+        "print(n)",
+        "function each<T, U>(xs: T[], f: (T) => U) { for x in xs { f(x) } }",
+        "each([1, 2], (x) => print(x))",
+        "each([1, 2], (x) => x + 1)",
+        "function twice<T>(f: () => T) { call(f)\n call(f) }",
+        "twice(() => print(8))",
+        "twice(() => 3)",
+        "function plain(f: () => void) { call(f) }",
+        "plain(set)",
+      ],
+    ),
+  ).toEqual(
+    "5 6 4 1 2 8 8",
+  )
+  expect(wrong(call + "\nconst x = call(() => print(5))")).toEqual(
+    "`call(…)` returns no value (`void`), so it cannot initialize `x`",
+  )
+})
