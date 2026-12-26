@@ -97,6 +97,7 @@ By rule, in spec order.
 | [T4.3](../spec/records.md#t4-3) | [`ir-closed`](ir-closed/README.md) | unowned |
 | [T4.4](../spec/records.md#t4-4) | [`records`](records/README.md) | unowned |
 | [T4.5](../spec/records.md#t4-5) | [`records`](records/README.md) | unowned |
+| [T4.5a](../spec/records.md#t4-5a) | [`records`](records/README.md) | unowned |
 | [T4.6](../spec/records.md#t4-6) | [`records`](records/README.md) | owned |
 | [T4.7](../spec/records.md#t4-7) | [`rep`](rep/README.md) | partial |
 | [T4.8](../spec/records.md#t4-8) | [`records`](records/README.md) | owned |
@@ -107,7 +108,9 @@ By rule, in spec order.
 | [T5.2a](../spec/records.md#t5-2a) | [`refusals`](refusals.md) | unowned |
 | [T5.3](../spec/records.md#t5-3) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [T6.1](../spec/records.md#t6-1) | [`collections`](collections/README.md) | owned |
+| [T6.1a](../spec/records.md#t6-1a) | [`collections`](collections/README.md) | owned |
 | [T6.2](../spec/records.md#t6-2) | [`collections`](collections/README.md) | owned |
+| [T6.2a](../spec/records.md#t6-2a) | [`collections`](collections/README.md) | owned |
 | [T6.3](../spec/records.md#t6-3) | `syntax` ([to propose](#to-propose)) | unowned |
 | [T6.4](../spec/records.md#t6-4) | `syntax` ([to propose](#to-propose)) | unowned |
 | [T7.1](../spec/records.md#t7-1) | [`collections`](collections/README.md) | owned |
