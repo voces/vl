@@ -62,6 +62,18 @@ One that is declared with no value holds null in that record until its first wri
 come after one (`common_vars.vl:commonLate`, `values.vl:commonType`).
 A variable that nothing writes once a lambda which uses it is made (`isDoneBefore`) is captured by its value,
 and a function called by name is handed what tests showed of it.
+A function value keeps what a test of the variable alone showed, as `x != null` does, where nothing writes the variable
+([N5.3](../../spec/narrowing.md#n5-3), `nulls.vl:handedOn`). What a test found inside the value is lost there, since
+a holder of the value may change it. A constant of the module is no variable around a function, so one that a test
+showed something of is captured like one (`keptConst`), and the function's name says which.
+
+**A declaration that a function uses above its line** (`late.vl`, [S9.1](../../spec/statements.md#s9-1)). Before each
+statement of a block, `readied` looks at the functions that the statement says. A `const` below that one of them uses
+is walked there where its value does nothing else and nothing from there to its line can change what it gives (`moves`):
+an expression over numbers, texts and variables that aren't written between, over parts of a list or record that the
+function only reads, and over calls of functions of one such expression. A declaration that can't move, whose function
+only gets another name, has its record made there, empty, as for a value that holds its own functions. The function may be
+called by that name and nothing else until the value is there (`Walk.kept`, `common_records.vl:holdsLate`).
 
 **A variable whose value holds functions that use it** (`common_records.vl`), as in
 `const st = { count: 0, inc: () => { st.count += 1 } }`. None of those functions runs before the variable has

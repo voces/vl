@@ -55,7 +55,7 @@ import {
 } from "./table"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
-import { freeNames } from "./functions"
+import { freeNames } from "./free_names"
 import {
   Binding,
   Fact,
@@ -432,8 +432,32 @@ export function asKnown(w: Walk, v: Value, node: i32): Value {
 // `v`, the value that `b` holds, as what a test showed it to be: what a function called at `node` is handed of
 // a variable around it.
 export function handedKnown(w: Walk, v: Value, b: Binding, node: i32): Value {
-  const ty = if isApart(b) { -1 } else { knownAt(w, b, "") }
+  const ty = if b.common >= 0 || shared(b) { -1 } else { knownAt(w, b, "") }
   return if ty < 0 || shapeOf(w.ts, ty) == NULL { v } else { atSpot(w, v, b, "", node) }
+}
+
+// The same for a function that may run at any time (N5.3): what a test of the variable alone showed stays true where
+// nothing writes the variable. A test that looked into the value showed what a holder of it may change.
+export function handedOn(w: Walk, v: Value, b: Binding, node: i32): Value {
+  return if isKept(w, b) { atSpot(w, v, b, "", node) } else { v }
+}
+
+// Whether what is known here of `b` holds wherever a function that captures it runs.
+function isKept(w: Walk, b: Binding): boolean {
+  if b.common >= 0 || !b.fixed { return false }
+  const f = factOf(w, b, "")
+  const own = stepsTo(b)
+  return f != null
+    && f.steps.every((s) => own.includes(s))
+    && shapeOf(w.ts, f.ty) != NULL
+}
+
+// The constant of the module that `name` means, where a test showed something of it that a function written here
+// keeps, or null.
+export function keptConst(w: Walk, name: string): Binding | null {
+  if w.known.length == 0 { return null }
+  const b = bindingOf(w, name) ?? sharedNamed(w, name)
+  return if b != null && b.cell != "" && isKept(w, b) { b } else { null }
 }
 
 function atSpot(w: Walk, v: Value, b: Binding, path: string, node: i32): Value {

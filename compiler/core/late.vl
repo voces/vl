@@ -1,0 +1,325 @@
+// Declarations of a block that functions use above their line (S3.6, S9.1). Before each statement of the
+// block, a declaration below that a function in the statement uses either runs already, where it does
+// nothing else and nothing between can change what it gives, or gets its record made, empty, so that
+// the function can be a value that holds the variable.
+
+import { includes, some } from "std:array"
+import {
+  ArrayLit,
+  BinExpr,
+  Block,
+  BoolLit,
+  Call,
+  FieldInit,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  Index,
+  LetDecl,
+  Member,
+  NullLit,
+  NumLit,
+  ObjLit,
+  Paren,
+  RetStmt,
+  StrLit,
+  Unary,
+  nodeAt,
+  nodeChildren,
+} from "../ast"
+import { commonSelf } from "./common_records"
+import { assignsIn, reachedFrom } from "./functions"
+import { Binding } from "./record"
+import { shapeOf } from "./shapes"
+import { BOOL, STR } from "./table"
+import { answerOf } from "./tops"
+import { Walk, bare, bindingOf, funcAt, isNum, lambdaAt } from "./values"
+
+// How deep a call of a function of the module is followed for what it does.
+const MOST_CALLS = 4
+
+// Readies what statement `i` of block `nodes` uses of the statements below it, which `run` walks. Those that
+// `run` walked are in `done`.
+export function readied(
+  w: Walk,
+  nodes: i32[],
+  i: i32,
+  done: i32[],
+  run: (s: i32) => void,
+) {
+  const said: i32[] = []
+  addSaid(nodes[i], said)
+  for at in said {
+    for x in reachedFrom(w, at) {
+      if !x.ahead || x.func != null || x.common >= 0 { continue }
+      const k = nodes.findIndex((s) => s == x.node)
+      if k <= i { continue }
+      if isBare(x.node) {
+        // It is made here, and the walk tells where it has no value yet. No name means it above its line.
+        if done.includes(x.node) { continue }
+        done.push(x.node)
+        run(x.node)
+        const b = bindingOf(w, x.name)
+        if b == null || b.node != x.node { continue }
+        b.ahead = true
+        if b.common >= 0 && at == aliasIn(nodes[i]) {
+          w.late.push(b)
+          w.kept.push(at)
+        }
+        continue
+      }
+      const order: i32[] = []
+      if moves(w, nodes, i, k, order, []) {
+        for s in order {
+          if done.includes(s) { continue }
+          done.push(s)
+          run(s)
+        }
+      } else if at == aliasIn(nodes[i]) && mayWait(w, x) {
+        const b = commonSelf(w, x.name, x.node)
+        x.common = b.common
+        x.slot = b.slot
+        x.ty = b.ty
+        w.unset = w.unset.concat([x.slot])
+        w.late.push(x)
+      }
+      if x.common >= 0 && at == aliasIn(nodes[i]) { w.kept.push(at) }
+    }
+  }
+}
+
+// Whether declaration `node` has a type and no value.
+function isBare(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is LetDecl && n.letInit < 0 && n.letType >= 0
+}
+
+// The name that statement `s` gives another one, or -1: `f` in `const g = f`.
+function aliasIn(s: i32): i32 {
+  const n = nodeAt(s)
+  if !(n is LetDecl) || n.letKw != "const" || n.letType >= 0 || n.letInit < 0 {
+    return -1
+  }
+  const at = bare(n.letInit)
+  return if nodeAt(at) is Ident { at } else { -1 }
+}
+
+// Whether `x`, a variable declared below, can live in a record that is made before it has its value.
+function mayWait(w: Walk, x: Binding): boolean {
+  const n = nodeAt(x.node)
+  if !(n is LetDecl) || n.letInit < 0 || lambdaAt(n.letInit) >= 0 {
+    return false
+  }
+  return n.letKw == "const" || !assignsIn(rootOf(w), n.letName)
+}
+
+function rootOf(w: Walk): i32 {
+  return if w.i.decl < 0 { w.m.root } else { w.i.decl }
+}
+
+// Adds the names and the lambdas under `node` that stand outside a function there.
+function addSaid(node: i32, out: i32[]) {
+  if node < 0 { return }
+  const under = () => {
+    for k in nodeChildren(node) { addSaid(k, out) }
+  }
+  const n = nodeAt(node)
+  match n {
+    Ident => {
+      out.push(node)
+    }
+    FuncDecl => {
+      if n.fnName == "" { out.push(node) }
+    }
+    // A lambda that a name stands for counts where the name does.
+    LetDecl => {
+      if lambdaAt(n.letInit) < 0 { under() }
+    }
+    _ => {
+      under()
+    }
+  }
+}
+
+// Whether declaration `k` of `nodes` may run before statement `i`. Adds it to `order`, after those that it needs. `open`
+// has the declarations that ask for this one.
+function moves(
+  w: Walk,
+  nodes: i32[],
+  i: i32,
+  k: i32,
+  order: i32[],
+  open: i32[],
+): boolean {
+  if order.includes(nodes[k]) { return true }
+  if open.includes(k) { return false }
+  const n = nodeAt(nodes[k])
+  if !(n is LetDecl) || n.letInit < 0 { return false }
+  // A variable that is written may be so between.
+  if n.letKw != "const" && assignsIn(rootOf(w), n.letName) { return false }
+  const at = order.length
+  const need = (name: string, inside: boolean): boolean => {
+    const b = bindingOf(w, name)
+    if b == null { return isPlainTop(w, name) }
+    if b.func != null || b.cell != "" { return false }
+    const whole = !inside || isOwn(b.node) && isOnlyRead(rootOf(w), name)
+    if b.ahead {
+      const j = nodes.findIndex((s) => s == b.node)
+      return j > i && whole && moves(w, nodes, i, j, order, open.concat([k]))
+    }
+    if w.unset.includes(b.slot) { return false }
+    if !b.fixed
+      && (nodes.slice(i, k).some((s) => assignsIn(s, name))
+        || functionsWrite(rootOf(w), name, false)) {
+      return false
+    }
+    const s = shapeOf(w.ts, b.ty)
+    return whole
+      || b.tree != null
+      || b.text != null
+      || isNum(s)
+      || s == BOOL
+      || s == STR
+  }
+  if !isStill(w, n.letInit, need, false, 0) {
+    while order.length > at { order.pop() }
+    return false
+  }
+  order.push(nodes[k])
+  return true
+}
+
+// Whether a function inside `node` assigns to a variable `name`: a call may then change it. `inner` says that `node` is in
+// one.
+function functionsWrite(node: i32, name: string, inner: boolean): boolean {
+  if node < 0 { return false }
+  if inner { return assignsIn(node, name) }
+  return nodeChildren(node).some(
+    (k) => functionsWrite(k, name, nodeAt(k) is FuncDecl),
+  )
+}
+
+// Whether `name` is a constant of the module or of another.
+function isPlainTop(w: Walk, name: string): boolean {
+  return answerOf(w, w.m, name).means == "constant"
+}
+
+// Whether declaration `node` makes a list or a record of its own.
+function isOwn(node: i32): boolean {
+  const d = if node < 0 { null } else { nodeAt(node) }
+  if !(d is LetDecl) || d.letInit < 0 { return false }
+  const n = nodeAt(bare(d.letInit))
+  return n is ArrayLit || n is ObjLit
+}
+
+// Whether node `k` reads a part of something: two of them may be objects, which `==` compares by what is in them.
+function isPart(k: i32): boolean {
+  const n = nodeAt(bare(k))
+  return n is Member || n is Index
+}
+
+// Whether each use of variable `name` under `node` reads a field or an element of it, so that nothing can change
+// what it holds.
+function isOnlyRead(node: i32, name: string): boolean {
+  if node < 0 { return true }
+  const n = nodeAt(node)
+  const under = (from: i32[]) => from.every((k) => isOnlyRead(k, name))
+  const isIt = (k: i32) => {
+    const x = nodeAt(bare(k))
+    return x is Ident && x.identName == name
+  }
+  return match n {
+    Ident => n.identName != name
+    Member => isIt(n.memObj) || isOnlyRead(n.memObj, name)
+    Index => (isIt(n.idxArr) || isOnlyRead(n.idxArr, name)) && isOnlyRead(n.idxIndex, name)
+    // A method may change it, and so may a write through it.
+    Call => !startsAt(n.callFn, name) && under(nodeChildren(node))
+    BinExpr => !(n.binOp == "=" && startsAt(n.binLeft, name)) && under(nodeChildren(node))
+    _ => under(nodeChildren(node))
+  }
+}
+
+// Whether `node` is a field or an element of variable `name`, at any depth.
+function startsAt(node: i32, name: string): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(bare(node))
+  return match n {
+    Ident => n.identName == name
+    Member => startsAt(n.memObj, name)
+    Index => startsAt(n.idxArr, name)
+    _ => false
+  }
+}
+
+// Asks a name, and whether what it holds counts too, not only which object it is.
+type Need = (name: string, inside: boolean) => boolean
+
+// Whether expression `node` gives the same wherever it runs, and does nothing else. `need` says it of a name,
+// `inside` the expression that reads it.
+function isStill(
+  w: Walk,
+  node: i32,
+  need: Need,
+  inside: boolean,
+  calls: i32,
+): boolean {
+  if node < 0 { return false }
+  const at = bare(node)
+  const n = nodeAt(at)
+  const all = (deep: boolean) => nodeChildren(at).every((k) => isStill(w, k, need, deep, calls))
+  return match n {
+    NumLit | StrLit | BoolLit | NullLit => true
+    Ident => need(n.identName, inside)
+    BinExpr => n.binOp != "="
+      && !((n.binOp == "==" || n.binOp == "!=") && isPart(n.binLeft) && isPart(n.binRight))
+      && all(true)
+    Unary => all(true)
+    // Of a part of a part only the first is this variable's own.
+    Index => !isPart(n.idxArr) && all(true)
+    Paren | ArrayLit | ObjLit | FieldInit => all(inside)
+    Member => !isPart(n.memObj) && isStill(w, n.memObj, need, true, calls)
+    IfStmt => all(true)
+    Block => n.blkStmts.length == 1 && all(inside)
+    Call => isStillCall(w, n, need, calls)
+    _ => false
+  }
+}
+
+// The same for call `n`: of a function that takes nothing and gives one such expression.
+function isStillCall(w: Walk, n: Call, need: Need, calls: i32): boolean {
+  const f = nodeAt(bare(n.callFn))
+  if !(f is Ident) || calls >= MOST_CALLS || n.callArgs.length > 0 {
+    return false
+  }
+  const b = bindingOf(w, f.identName)
+  if b != null {
+    const own = b.func
+    return own != null
+      && own.depth == w.depth
+      && takesNothing(own.decl)
+      && gives(w, bodyOf(own.decl), need, calls + 1)
+  }
+  const a = answerOf(w, w.m, f.identName)
+  return a.means == "function"
+    && a.home === w.m
+    && takesNothing(a.node)
+    && gives(w, bodyOf(a.node), (name, _i) => isPlainTop(w, name), calls + 1)
+}
+
+function takesNothing(decl: i32): boolean {
+  const d = funcAt(decl)
+  return d != null && d.fnParams.length == 0
+}
+
+function bodyOf(decl: i32): i32 { return funcAt(decl)?.fnBody ?? -1 }
+
+// Whether function body `node` is one such expression.
+function gives(w: Walk, node: i32, need: Need, calls: i32): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  return match n {
+    Block => n.blkStmts.length == 1 && gives(w, n.blkStmts[0], need, calls)
+    RetStmt => n.retArg >= 0 && gives(w, n.retArg, need, calls)
+    _ => isStill(w, node, need, true, calls)
+  }
+}

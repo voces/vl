@@ -4,13 +4,11 @@
 import { findIndex, includes, mapIndexed, some } from "std:array"
 import {
   BinExpr,
-  Block,
   Call,
   ForIn,
   ForRange,
   FuncDecl,
   Ident,
-  LetDecl,
   Param,
   WhileStmt,
   fnTpBoundOf,
@@ -18,14 +16,22 @@ import {
   nodeChildren,
 } from "../ast"
 import { closeBody, openBody, param } from "./code"
-import { byName, commonSelf, readSelf } from "./common_records"
+import {
+  EARLY,
+  byName,
+  commonSelf,
+  holdsLate,
+  readSelf,
+} from "./common_records"
 import { ovOf } from "../ir"
 import { adopted, anyOpen, isOpen } from "./opens"
 import { holdsHole } from "./fits"
+import { freeNames } from "./free_names"
 import { Answer, Instance, NEW, asideOf, instanceOf, noteAsk } from "./record"
 import { hasPart, membersOf, structure, typeKey } from "./shapes"
 import { settle } from "./solve"
 import { captures, halfBuilt, isFinished } from "./building"
+import { handedOn, keptConst } from "./nulls"
 import { signatureOf } from "./tops"
 import {
   Binding,
@@ -145,49 +151,7 @@ function saysAsValue(decl: i32, name: string): boolean {
   return said.includes(name)
 }
 
-// ── the names that a function reads around it ───────────────────────────────
-
-// The names that function `decl` uses and doesn't declare, each once, in the order of its text.
-export function freeNames(decl: i32): string[] {
-  const out: string[] = []
-  addFree(decl, [], out)
-  return out
-}
-
-function addFree(node: i32, own: string[], out: string[]) {
-  if node < 0 { return }
-  const n = nodeAt(node)
-  if n is Ident {
-    if !own.includes(n.identName) && !out.includes(n.identName) {
-      out.push(n.identName)
-    }
-    return
-  }
-  const inner = own.slice(0, own.length)
-  if n is FuncDecl {
-    for p in n.fnParams {
-      const q = nodeAt(p)
-      if q is Param { inner.push(q.parName) }
-    }
-  } else if n is Block {
-    // A name means what its block declares in all of the block.
-    for s in n.blkStmts {
-      const d = nodeAt(s)
-      if d is LetDecl { inner.push(d.letName) }
-      if d is FuncDecl { inner.push(d.fnName) }
-    }
-  } else if n is ForRange {
-    for k in [n.frFrom, n.frTo, n.frStep] { addFree(k, own, out) }
-    inner.push(n.frVar)
-    return addFree(n.frBody, inner, out)
-  } else if n is ForIn {
-    addFree(n.fiIter, own, out)
-    inner.push(n.fiVar)
-    inner.push(n.fiVar2)
-    return addFree(n.fiBody, inner, out)
-  }
-  for k in nodeChildren(node) { addFree(k, inner, out) }
-}
+// ── the variables that a function reaches ─────────────────────────────────
 
 // Whether a function under `node` assigns to a variable `name` that it doesn't declare.
 export function assignsIn(node: i32, name: string): boolean {
@@ -204,8 +168,8 @@ export function assignsIn(node: i32, name: string): boolean {
 function meantAt(w: Walk, f: Local, name: string): Binding | null {
   let at = w.latest[name] ?? -1
   while at >= 0 && w.names[at].depth > f.depth { at = w.names[at].hides }
-  // Every function reaches the variables that a module shares.
-  return if at < 0 || w.names[at].cell != "" { null } else { w.names[at] }
+  // Every function reaches the variables that a module shares: one takes what a test showed of such a constant.
+  return if at < 0 || w.names[at].cell != "" { keptConst(w, name) } else { w.names[at] }
 }
 
 // The variables and functions around `f` that its body reaches, by itself or by a function that it calls.
@@ -225,7 +189,9 @@ function reachedBy(w: Walk, f: Local): Binding[] {
         && saysAsValue(g.decl, b.name) {
         out.push(own)
       }
-      if out.some((o) => o === b) { continue }
+      if out.some((o) => o === b || o.cell != "" && o.cell == b.cell) {
+        continue
+      }
       out.push(b)
       if b.func != null && b.func !== f { todo.push(b.func) }
     }
@@ -235,10 +201,15 @@ function reachedBy(w: Walk, f: Local): Binding[] {
 
 // Whether `node`, a lambda or a name, is a function that reaches variable `b`.
 export function uses(w: Walk, node: i32, b: Binding): boolean {
+  return reachedFrom(w, node).some((x) => x === b)
+}
+
+// The variables and functions that `node`, a lambda or a name, reaches as a function.
+export function reachedFrom(w: Walk, node: i32): Binding[] {
   const n = nodeAt(node)
   const of = if n is Ident { bindingOf(w, n.identName) } else { localFunction(w, "", node) }
   const f = if of == null { null } else { of.func }
-  return f != null && reachedBy(w, f).some((x) => x === b)
+  return if f == null { [] } else { reachedBy(w, f) }
 }
 
 // Notes the records under construction that the function `b` means uses, where it is written.
@@ -311,9 +282,12 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
       )
       return null
     }
-    if x.ahead
-      || w.unset.includes(x.slot)
-        && !(isByName(w.ts, x.common) && w.kept.includes(node)) {
+    if x.common < 0 && holdsLate(w, x.ty) {
+      unbuilt(w, node, EARLY)
+      return null
+    }
+    if (x.ahead || w.unset.includes(x.slot))
+      && !(x.common >= 0 && w.kept.includes(node)) {
       fault(w, node, { q: "unassigned", name: x.name })
       return null
     }
@@ -330,7 +304,8 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
   return {
     means: "function",
     home: w.m,
-    name: f.key,
+    // One that takes a constant of the module is told from the same function where nothing is known of it.
+    name: f.key + around.filter((x) => x.cell != "").map((x) => "?" + x.name).join(""),
     node: f.decl,
     sig: f.sig,
     known: null,
@@ -370,7 +345,9 @@ export function walkAlone(w: Walk, b: Binding, node: i32) {
   const sig = a.sig
   if sig == null { return }
   const outer = openBody(w.b)
-  const more = passedTo(a.around).map((x) => handed(w, x, node).ty)
+  const more = passedTo(a.around).map(
+    (x) => handedOn(w, handed(w, x, node), x, node).ty,
+  )
   closeBody(w.b, outer)
   const i = instanceOf(
     w.ts,
