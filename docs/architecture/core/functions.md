@@ -108,7 +108,8 @@ whose parameters are part of `F`'s where its own are written (`stands.vl:passesO
 A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
 (`stands.vl:staysKnown`): a choice, a record or a result may bring it together with the plain function, and forget
 `F`. Else the place knows `F` alone. A lambda takes the parameter types that its place says (`functions.vl:lambdaHere`),
-so it stays known there.
+so it stays known there. One written in a call of a function with type parameters is known the same way
+(`calls.vl:placedArgument`): the call then counts what the lambda writes, and no more.
 
 A function of which only its type `F` is known, or whose way through `F` changes a value, goes to another
 function type `G` by an instance that calls through `F` (`stands.vl:relayed`): `i32` that becomes `f64` at `F`
