@@ -124,8 +124,8 @@ variable with no annotation, such as `const b = a`, gets the declared type.
 
 ### <a id="n2-1"></a>**N2.1** Testing for `null`
 
-Where `x != null` holds, `x` has its type without `null`. Where it fails, `x` is `null`. `x == null` is the
-same test the other way round.
+Where `x != null` holds, `x` has its type without `null`. Where it fails, `x` is `null`. `x == null`
+is the same test the other way round.
 
 ```vl
 function len(s: string | null): i32 {
@@ -153,8 +153,8 @@ print(f("abc")) // prints 3
 ### <a id="n2-2a"></a>**N2.2a** `is` with a record type
 
 A record fits a record type when it has all of the type's fields and the value in each one fits that
-field's type. Extra fields do not matter ([types.md §T3.4](types.md#t3-4)). Below, `a` was declared as an
-`A`, and it is also a `B`.
+field's type. Extra fields do not matter ([types.md §T3.4](types.md#t3-4)). Below, `a` was declared
+as an `A`, and it is also a `B`.
 
 ```vl
 type A = { x: i32 }
@@ -195,8 +195,9 @@ function f(a: A): boolean {
 }
 ```
 
-Casts ([expressions.md §E8.6](expressions.md#e8-6)) and `match` patterns follow the same rule. For a type
-parameter or an unannotated parameter, it is applied at each call, and the error names the call.
+Casts ([expressions.md §E8.6](expressions.md#e8-6)) and `match` patterns follow the same rule. For a
+type parameter or an unannotated parameter, it is applied at each call, and the error names the
+call.
 
 > Why: Records with the same fields are one type in VL, so `is` cannot ask which type a record was
 > declared with. A field that no possible type declares is one that VL knows of no value for, so the test
@@ -268,9 +269,9 @@ Reading a map by key still gives `V2 | null`, since the key may be missing.
 
 ### <a id="n2-3"></a>**N2.3** Testing for a literal
 
-Where `x is "a"` holds, `x` is `"a"`. Where it fails, `"a"` is no longer one of its types. This works for
-a literal or a union of literals. With a single literal, `x == "a"` narrows in the same way, and
-`x != "a"` is the same test the other way round.
+Where `x is "a"` holds, `x` is `"a"`. Where it fails, `"a"` is no longer one of its types. This
+works for a literal or a union of literals. With a single literal, `x == "a"` narrows in the same
+way, and `x != "a"` is the same test the other way round.
 
 ```vl
 type K = "a" | "b" | "c"
@@ -292,8 +293,8 @@ print(f("c")) // prints c
 
 ### <a id="n2-4"></a>**N2.4** Testing a field that tells records apart
 
-When the records in a union have a field with a literal type, such as `kind`, comparing that field narrows
-the whole record.
+When the records in a union have a field with a literal type, such as `kind`, comparing that field
+narrows the whole record.
 
 ```vl
 type M = { kind: "m", x: i32 }
@@ -483,8 +484,8 @@ print(y)
 
 ### <a id="n3-4"></a>**N3.4** An `if` chain that covers every type
 
-When the tests of an `if` and `else if` chain cover every type a place can have, no path skips the chain.
-A function can end with such a chain and needs no `else` or final value.
+When the tests of an `if` and `else if` chain cover every type a place can have, no path skips the
+chain. A function can end with such a chain and needs no `else` or final value.
 
 ```vl
 type A = { kind: "a", n: i32 }
@@ -493,10 +494,10 @@ function f(u: A | B): i32 { return if u is A { u.n } else if u is B { 0 } }
 print(f({ kind: "a", n: 3 })) // prints 3
 ```
 
-**Prefer this to a final `else`.** If you later add a type to the union, a chain that names every type
-stops compiling when its value has a declared type, or when it is a statement at the end of a function. An
-`else` would silently take the new type. If the function's result is inferred, there is no error, and
-the result silently gains `| null`.
+**Prefer this to a final `else`.** If you later add a type to the union, a chain that names every
+type stops compiling when its value has a declared type, or when it is a statement at the end of a
+function. An `else` would silently take the new type. If the function's result is inferred, there is
+no error, and the result silently gains `| null`.
 
 No warning is given for writing the last test, and it costs nothing when the program runs
 (**[planned]**).
@@ -544,8 +545,8 @@ function h(k: i32[], v: i32): i32 {
 ```
 
 This applies only to the built-in `push`, `add` and `pop`. A function of your own with a `self`
-parameter and one of those names has its own result type
-([expressions.md §E11.6](expressions.md#e11-6)).
+parameter and one of those names has its own result type ([expressions.md
+§E11.6](expressions.md#e11-6)).
 
 A set is known not to be empty in the same way, after the same tests or after `k.add(…)`
 ([records.md §T7.2](records.md#t7-2)). This changes no type today, since no operation on a set gives
@@ -757,8 +758,8 @@ This applies when the write may undo what the test showed. A test inside the loo
 
 ### <a id="n5-3"></a>**N5.3** Inside a closure
 
-A function written inside another, and only called by its name there, can rely on what was known where it
-was written.
+A function written inside another, and only called by its name there, can rely on what was known
+where it was written.
 
 ```vl
 type O = { v: i32 | null }
@@ -772,8 +773,8 @@ function f(o: O): i32 {
 print(f({ v: 1 })) // prints 2
 ```
 
-If the function gets out, because it is returned, stored, or passed to another function, it can no longer
-rely on what was known about:
+If the function gets out, because it is returned, stored, or passed to another function, it can no
+longer rely on what was known about:
 - a field, an element or a map value;
 - a variable that is assigned anywhere;
 - a record, list or map narrowed by `is` ([N1.2](#n1-2)), however the two types are stored.
