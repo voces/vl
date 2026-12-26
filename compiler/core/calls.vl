@@ -29,11 +29,7 @@ import {
   Spread,
   TPL_RENDER_LOCAL,
   Unary,
-  callHasTyArgs,
-  callTyArgsOf,
   hostMayCallBack,
-  nodeAt,
-  nodeChildren,
   paramDefaultIsCallsite,
 } from "../ast"
 import { ovOf } from "../ir"
@@ -55,7 +51,7 @@ import { isSpread, restOf } from "./build_lists"
 import { isListMethod, listMethod } from "./list_methods"
 import { nameTokOf } from "./hear"
 import { isKeyed, listNode } from "./lists"
-import { mapMethod, newMap } from "./maps"
+import { isMaps, mapMethod, newMap, severalMethod } from "./maps"
 import { callSite, readField, recordNode } from "./records"
 import {
   hasPart,
@@ -90,6 +86,7 @@ import {
 import { grows } from "./growth"
 import {
   hasMethod,
+  isMany,
   isStr,
   literalText,
   method,
@@ -150,8 +147,16 @@ import {
 } from "./values"
 import { asPlain } from "./tests"
 import { eachWay, literalOf } from "./unions"
-import { asKnown, bumpCall, handedKnown, hasParts, mayWrite } from "./nulls"
+import {
+  asKnown,
+  bumpCall,
+  handedKnown,
+  hasParts,
+  mayWrite,
+  stillKnown,
+} from "./nulls"
 import { elementOf } from "./joins"
+import { callHasTyArgs, callTyArgsOf, nodeAt, nodeChildren } from "./tree"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   // What a literal inside it may set is up to its own place.
@@ -290,6 +295,7 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
     w.argument = around
     marks.push(w.b.at.length)
   }
+  for v in vs { stillKnown(w, v, v.tick) }
   if via != null {
     const v = callThrough(w, g, f.ty, n.callArgs, vs, marks, node)
     bumpCall(w, null, true)
@@ -360,6 +366,7 @@ function methodOf(
     mayWrite(w, elementOf(w.ts, x.ty))
     return listMethod(w, x, of, name, n, node)
   }
+  if isMaps(w, x.ty) { return severalMethod(w, x, name, n, node) }
   if isKeyed(w, x.ty) {
     // An entry that is taken out reads as null, whatever the map holds.
     mayWrite(w, -1)
@@ -703,6 +710,7 @@ function run(
     }
   }
   if from == null && isLambda(a) { event(w, "read", keyOf(a), node) }
+  for v in vs { stillKnown(w, v, v.tick) }
   let unknown = false
   for v, i in vs {
     if v.ty == VOID { fault(w, nodes[i], { q: "novalue" }) }
@@ -1067,6 +1075,10 @@ function print(w: Walk, n: Call, node: i32): Value {
   const v = w.run.expr(w, n.callArgs[0], -1)
   if shapeOf(w.ts, v.ty) == VOID {
     fault(w, n.callArgs[0], { q: "novalue" })
+    return noValue()
+  }
+  if !isGone(v.ty) && membersOf(w.ts, v.ty).some((m) => isMany(w, m)) {
+    fault(w, n.callArgs[0], { q: "print", on: v.ty })
     return noValue()
   }
   return printed(w, asPlain(w, v), node, n.callArgs[0])

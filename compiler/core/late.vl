@@ -45,9 +45,8 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
-  nodeAt,
-  nodeChildren,
 } from "../ast"
+import { nodeAt, nodeChildren } from "./tree"
 import { commonSelf } from "./common_records"
 import { assignsIn, reachedFrom } from "./functions"
 import { Binding } from "./record"
@@ -135,8 +134,19 @@ function mayWait(w: Walk, x: Binding): boolean {
   return n.letKw == "const" || !assignsIn(rootOf(w), n.letName)
 }
 
+// The outermost function around the walk, or the code of the module: whatever writes a variable that is seen here,
+// or gives what it holds another name, stands in it.
 function rootOf(w: Walk): i32 {
-  return if w.i.decl < 0 { w.m.root } else { w.i.decl }
+  if w.i.decl < 0 { return w.m.root }
+  for s in nodeChildren(w.m.root) {
+    if holdsNode(s, w.i.decl) { return s }
+  }
+  return w.m.root
+}
+
+function holdsNode(node: i32, at: i32): boolean {
+  return node >= 0
+    && (node == at || nodeChildren(node).some((k) => holdsNode(k, at)))
 }
 
 // Adds the names and the lambdas under `node` that stand outside a function there.
@@ -164,14 +174,22 @@ function moves(
   if open.includes(k) { return false }
   const n = nodeAt(nodes[k])
   if !(n is LetDecl) || n.letInit < 0 { return false }
+  const root = rootOf(w)
   // A variable that is written may be so between.
-  if n.letKw != "const" && assignsIn(rootOf(w), n.letName) { return false }
+  if n.letKw != "const" && assignsIn(root, n.letName) { return false }
   const at = order.length
   const need = (name: string, inside: boolean): boolean => {
     const b = bindingOf(w, name)
     if b == null { return isPlainTop(w, name) }
     if b.func != null || b.cell != "" { return false }
-    const whole = !inside || isOwn(b.node) && isOnlyRead(rootOf(w), name)
+    const whole = !inside
+      || isPlain(b.node)
+      || isOwn(b.node)
+      && isOnlyRead(
+      root,
+      name,
+      w.i.decl >= 0 && root != w.i.decl && nodeAt(root) is FuncDecl,
+    )
     if b.ahead {
       const j = nodes.findIndex((s) => s == b.node)
       return j > i && whole && moves(w, nodes, i, j, order, open.concat([k]))
@@ -179,7 +197,7 @@ function moves(
     if w.unset.includes(b.slot) { return false }
     if !b.fixed
       && (nodes.slice(i, k).some((s) => assignsIn(s, name))
-        || functionsWrite(rootOf(w), name, false)) {
+        || functionsWrite(root, name, false)) {
       return false
     }
     const s = shapeOf(w.ts, b.ty)
@@ -213,6 +231,27 @@ function isPlainTop(w: Walk, name: string): boolean {
   return answerOf(w, w.m, name).means == "constant"
 }
 
+// Whether declaration `node` gives its variable a number, a string or a boolean, whatever the types in it.
+function isPlain(node: i32): boolean {
+  const d = if node < 0 { null } else { nodeAt(node) }
+  return d is LetDecl && isPlainValue(d.letInit)
+}
+
+function isPlainValue(node: i32): boolean {
+  const at = if node < 0 { -1 } else { bare(node) }
+  if at < 0 { return false }
+  const n = nodeAt(at)
+  if n is BinExpr {
+    // `+` joins lists too, but no list and a plain value.
+    return if n.binOp == "+" { isPlainValue(n.binLeft) || isPlainValue(n.binRight) } else { !["=", "??", "||", "&&"].includes(n.binOp) }
+  }
+  return n is NumLit
+    || n is StrLit
+    || n is CharLit
+    || n is BoolLit
+    || n is Unary
+}
+
 // Whether declaration `node` makes a list or a record of its own.
 function isOwn(node: i32): boolean {
   const d = if node < 0 { null } else { nodeAt(node) }
@@ -228,22 +267,25 @@ function isPart(k: i32): boolean {
 }
 
 // Whether each use of variable `name` under `node` reads a field or an element of it, so that nothing can change
-// what it holds.
-function isOnlyRead(node: i32, name: string): boolean {
+// what it holds. Where `over`, the code there is a function's around the walk, which waits: it wrote what it writes
+// before, but another name that it gave still counts.
+function isOnlyRead(node: i32, name: string, over: boolean): boolean {
   if node < 0 { return true }
   const n = nodeAt(node)
-  const under = (from: i32[]) => from.every((k) => isOnlyRead(k, name))
+  const only = (k: i32) => isOnlyRead(k, name, over && !(k >= 0 && nodeAt(k) is FuncDecl))
+  const under = (from: i32[]) => from.every(only)
   const isIt = (k: i32) => {
     const x = nodeAt(bare(k))
     return x is Ident && x.identName == name
   }
   return match n {
     Ident => n.identName != name
-    Member => isIt(n.memObj) || isOnlyRead(n.memObj, name)
-    Index => (isIt(n.idxArr) || isOnlyRead(n.idxArr, name)) && isOnlyRead(n.idxIndex, name)
+    Member => isIt(n.memObj) || only(n.memObj)
+    Index => (isIt(n.idxArr) || only(n.idxArr)) && only(n.idxIndex)
     // A method may change it, and so may a write through it.
-    Call => !startsAt(n.callFn, name) && under(nodeChildren(node))
-    BinExpr => !(n.binOp == "=" && startsAt(n.binLeft, name)) && under(nodeChildren(node))
+    Call => (over || !startsAt(n.callFn, name)) && under(nodeChildren(node))
+    BinExpr => (over || !(n.binOp == "=" && startsAt(n.binLeft, name)))
+      && under(nodeChildren(node))
     _ => under(nodeChildren(node))
   }
 }

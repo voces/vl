@@ -180,6 +180,11 @@ import {
   parsePadLens,
   parsePadsCut,
   parsePadsHold,
+  pbOpenMoved,
+  pbSideCut,
+  pbSideOpen,
+  pbTailPut,
+  pbTailTake,
   setCallSiteLoc,
   setDeclGpBase,
   setMatchPatValueName,
@@ -311,7 +316,7 @@ import { typeOrderOldOf } from "./emit_type_order"
 
 import { extCollect } from "./extents"
 import { nodeLastTok, nodePos, tokEndCol, tokEndLine } from "./fmt_util"
-import { TokKind, keywordKind, tokenize } from "./lexer"
+import { HomeCalls, Outline, TokKind, keywordKind, tokenize } from "./lexer"
 import {
   DepLink,
   DepStream,
@@ -337,6 +342,7 @@ import {
   vcParseBlocked,
 } from "./tok_load"
 import {
+  Bodies,
   importSpecCharMsg,
   parseProgram,
   parseProgramFaithful,
@@ -484,6 +490,7 @@ import {
   symUfcsScanTokAt,
 } from "./check_query"
 import {
+  LintRow,
   lint,
   lintCodeAt,
   lintColAt,
@@ -507,6 +514,7 @@ import {
 } from "./format"
 import { fmtDrift } from "./format_drift"
 import {
+  i32ListEq,
   i32ListHas,
   strLess,
   strListHas,
@@ -747,6 +755,9 @@ type ModFile = {
   reExports: ReExportRow[],
   toks: Tok[] | null,
   docs: DocLine[],
+  // What a build knows of its text, where `toks` leaves out function bodies.
+  known: Outline | null,
+  homes: HomeCalls,
 }
 // One file per module key: a source change replaces it, so an editor re-committing one file
 // keeps one entry.
@@ -1268,6 +1279,12 @@ export function setOptimized(on: i32): i32 {
 type OtherBuild = {
   build: (emit: boolean, optimized: boolean, asks: boolean) => i32,
   boundary: () => Boundary | null,
+  // What the linter found in module `key` where the types answered `sites`, if a build knows it.
+  lintHad: (key: string, sites: string) => LintRow[] | null,
+  // Notes it.
+  lintKeep: (key: string, sites: string, rows: LintRow[]) => void,
+  // What is known of the text `src` of module `key`, or null.
+  outline: (key: string, src: string) => Outline | null,
   stdExports: () => string,
 }
 let otherBuild: OtherBuild | null = null
@@ -1292,6 +1309,8 @@ export type ParsedModule = {
   hosts: ExternDecl[],
   hostVars: ExternGlobalDecl[],
   aside: boolean | null,
+  // What the next build may know of its text, where this one parsed it whole.
+  outline: Outline | null,
 }
 
 // The host's functions and variables that module `m`, a tree at `root`, declares.
@@ -1317,6 +1336,7 @@ function parsedHostVars(root: i32): ExternGlobalDecl[] {
 // The program's modules, each after those it imports: none where the graph is wrong, which leaves its
 // diagnostics. With `whole`, those of std that the host staged beside the program too, as `aside`.
 export function parsedModules(whole: boolean): ParsedModule[] {
+  skims = []
   if modKeys.length == 0 {
     const node = P.nodes.length
     const tok = tokStreamLen()
@@ -1338,6 +1358,7 @@ export function parsedModules(whole: boolean): ParsedModule[] {
         hosts: parsedHosts(0),
         hostVars: parsedHostVars(root),
         aside: false,
+        outline: null,
       },
     ]
   }
@@ -1346,7 +1367,7 @@ export function parsedModules(whole: boolean): ParsedModule[] {
     if !impWritten(r) && modIndexOfKey(r.key) < 0 { homeOn = false }
   }
   if modOrderGraph(whole) != 0 { return [] }
-  const roots = modParseAll()
+  const roots = modParseAll(!whole)
   const out: ParsedModule[] = []
   for root, o in roots {
     const m = modOrder[o]
@@ -1392,6 +1413,7 @@ export function parsedModules(whole: boolean): ParsedModule[] {
         hosts: parsedHosts(m),
         hostVars: parsedHostVars(root),
         aside: modAside[m],
+        outline: if whole { null } else { skims[o].made },
       },
     )
   }
@@ -1400,12 +1422,14 @@ export function parsedModules(whole: boolean): ParsedModule[] {
 
 // Reports a warning of the other build's: `text` at `node`, under lint code `code`.
 export function reportFound(text: string, node: i32, code: string) {
+  readBodies(node)
   recordTestWarning(node, code, text)
 }
 
 // Reports for the other build that the annotation of the binding at `node` says what its value says alone, type
 // `ty`. The fix deletes from the `:` to the `=`.
 export function reportRedundant(node: i32, ty: string) {
+  readBodies(node)
   const n = nodeAt(node)
   const tok = declNameTokOf(node)
   if !(n is LetDecl) || tok < 0 || n.letInit < 0 { return }
@@ -1437,6 +1461,7 @@ export function reportSite(node: i32, code: string) {
 
 // Reports a type error of the other build's: at token `tok`, or at `node` where it names none.
 export function reportWrong(text: string, node: i32, tok: i32) {
+  if tok < 0 { readBodies(node) } else { readBodiesOfTok(tok) }
   if tok < 0 {
     tErr(text, node)
     return
@@ -1672,6 +1697,7 @@ function plusLinksBank(): i32 {
       m = m + 1
     }
   }
+  plSitesKnown()
   let k = 0
   while k < plSrcs.length {
     const e: Map<i32, i32> = Map()
@@ -1974,6 +2000,107 @@ function lgWants(m: i32): boolean {
   return lgOther
 }
 
+// By module, where the types answered the linter's questions, as text ("" where no check of it says), and
+// what a build before found there, if the text and the answers are the same.
+let plTexts: string[] = []
+let plKnown: (LintRow[] | null)[] = []
+
+// Settles `plKnown`, and leaves in `plSites` those of the modules that are linted.
+function plSitesKnown() {
+  plTexts = []
+  plKnown = []
+  const build = otherBuild
+  if build == null || skims.length == 0 { return }
+  const nums: i32[][] = []
+  for _ in modKeys {
+    nums.push([])
+    plTexts.push("")
+    plKnown.push(null)
+  }
+  const homes: i32[] = []
+  for x in plSites {
+    const o = skimOf(x.node)
+    const m = if o < 0 { -1 } else { modLoadMod[o] }
+    homes.push(m)
+    if m < 0 { continue }
+    const table = match x.table {
+      "plus" => 0
+      "strIdx" => 1
+      "scalar" => 2
+    }
+    const k = (x.node - skims[o].open[0]) * 3 + table
+    // A walk comes to most of them in the order of the text.
+    const at = nums[m]
+    at.push(k)
+    let i = at.length - 1
+    while i > 0 && at[i - 1] > k {
+      at[i] = at[i - 1]
+      i = i - 1
+    }
+    at[i] = k
+  }
+  for m in modLoadMod {
+    let text = "at"
+    let last = -1
+    for k in nums[m] {
+      if k != last { text = text + " " + i32ToStr(k) }
+      last = k
+    }
+    plTexts[m] = text
+    plKnown[m] = build.lintHad(modKeys[m], text)
+  }
+  const left: { table: PlTable, node: i32 }[] = []
+  for x, i in plSites {
+    if homes[i] < 0 || plKnown[homes[i]] == null {
+      readBodies(x.node)
+      left.push(x)
+    }
+  }
+  plSites = left
+}
+
+// The text of `plTexts` for module `m`, where the linter works on what the last check read.
+function lintSitesOf(m: i32): string {
+  return if plArmed && m < plTexts.length && m < plSrcs.length && plSrcs[m] == modSrcs[m] { plTexts[m] } else { "" }
+}
+
+// Takes what is known of module `m` for a list of its findings, if anything is.
+function lgTakeKnown(m: i32, sites: string): boolean {
+  if sites == "" { return false }
+  const rows = plKnown[m]
+  if rows == null { return false }
+  for r in rows {
+    lgCodes.push(r.code)
+    lgMsgs.push(r.text)
+    lgSevs.push(r.level)
+    lgLines.push(r.line)
+    lgCols.push(r.col)
+    lgEnds.push(r.end)
+    lgMods.push(m)
+  }
+  return true
+}
+
+// Notes the findings from the `from`th on as those of module `m`.
+function lgKeep(m: i32, sites: string, from: i32) {
+  const build = otherBuild
+  if build == null || sites == "" { return }
+  const rows: LintRow[] = []
+  for i in from until lgCodes.length {
+    rows.push(
+      {
+        code: lgCodes[i],
+        text: lgMsgs[i],
+        level: lgSevs[i],
+        line: lgLines[i],
+        col: lgCols[i],
+        end: lgEnds[i],
+      },
+    )
+  }
+  build.lintKeep(modKeys[m], sites, rows)
+}
+
 function lintGraphRun(): i32 {
   lgCodes = []
   lgMsgs = []
@@ -1989,12 +2116,20 @@ function lintGraphRun(): i32 {
     return lgCodes.length
   }
   symSetEnabled(0)
+  // What the check left of its parse goes with the first arena.
+  skims = []
   let m = 0
   while m < modKeys.length {
     if modFound[m] != 0 && lgWants(m) {
       // Each module lints a fresh arena, so the reset is per iteration. The check banked
       // each clean module parse before it touched the tree, so that copy is replayed.
       parseStateReset()
+      const sites = lintSitesOf(m)
+      if lgTakeKnown(m, sites) {
+        m = m + 1
+        continue
+      }
+      const count = lgCodes.length
       const pbo = parseBankOpen(modOneShot)
       vcLoadToksMod(m)
       let root = parseBankServe(modKeys[m], modSrcs[m], [], pbo, true)
@@ -2006,6 +2141,7 @@ function lintGraphRun(): i32 {
         plusLinksFor(m, modSrcs[m])
         lint(root)
         lgCopySink(m)
+        lgKeep(m, sites, count)
       }
     }
     m = m + 1
@@ -3628,14 +3764,20 @@ function modScanCached(m: i32, key: string, src: string): i32 {
 }
 // `vcLoadToks` for module `m` through the cache, less the functions `depSkip` leaves out: with the
 // cache dropped, such a module is scanned again. A module whose lex left diagnostics is lexed again,
-// which raises them.
-function vcLoadToksMod(m: i32): i32 {
+// which raises them, and so is one whose tokens leave out bodies, unless the reader is to `skim` it.
+function vcLoadToksMod(m: i32, skim: boolean = false): i32 {
   entryTree = null
   const skip = if m < depSkip.length { depSkip[m] } else { [] }
   let file = modCacheLookup(modKeys[m], modSrcs[m])
   if file == null && skip.length > 0 { file = modScan(modKeys[m], modSrcs[m]) }
-  const cached = if file != null { file.toks } else { null }
+  let cached = if file != null { file.toks } else { null }
   if file == null || cached == null { return vcLoadToks(modSrcs[m], m) }
+  let docs = file.docs
+  if !skim && file.known != null {
+    const r = tokenize(modSrcs[m])
+    cached = r.tokens
+    docs = docLinesIn(r.comments)
+  }
   const dst = P.toks
   const n = cached.length
   let sk = 0
@@ -3649,7 +3791,7 @@ function vcLoadToksMod(m: i32): i32 {
       ti = ti + 1
     }
   }
-  docLinesSet(m, file.docs)
+  docLinesSet(m, docs)
   return tokStreamLen()
 }
 export function modPendingCount(): i32 { return modPending.length }
@@ -4236,7 +4378,8 @@ export function modExportNamesOf(src: string): string[] | null {
 }
 
 function modScan(key: string, src: string): ModFile {
-  const r = tokenize(src)
+  const known = if otherBuild == null { null } else { otherBuild.outline(key, src) }
+  const r = tokenize(src, if known == null { null } else { known.gaps })
   const toks = r.tokens
   const clean = r.diags.length == 0
   const file: ModFile = {
@@ -4247,6 +4390,8 @@ function modScan(key: string, src: string): ModFile {
     reExports: [],
     toks: if clean { toks } else { null },
     docs: if clean { docLinesIn(r.comments) } else { [] },
+    known,
+    homes: { holes: false, may: 0, sure: 0 },
   }
   let depth = 0
   let sawTplHole = false
@@ -4301,15 +4446,20 @@ function modScan(key: string, src: string): ModFile {
   // A module holding a template hole gets a `std:fmt` dependency it never wrote,
   // the same row a bare import records, with `name` and `local` both empty — the
   // no-pollution mechanism.
-  if sawTplHole && key != TPL_RENDER_MODULE {
+  if known == null {
+    const sure = if wantHome == 0 { 0 } else { homeSureMask(toks) }
+    file.homes = { holes: sawTplHole, may: wantHome, sure }
+  } else {
+    file.homes = known.homes
+  }
+  if file.homes.holes && key != TPL_RENDER_MODULE {
     modInjectEdge(file, TPL_RENDER_MODULE, 1)
   }
   // A built-in head's std home module, when a `.f(` spelling names one of its `self`-exports: the
   // same bare edge, so a method call can reach it with no name imported (E11.4 step 3).
-  const sureHome = if wantHome == 0 { 0 } else { homeSureMask(toks) }
   for spec, h in HOME_SPECS {
-    const line = if (sureHome & (1 << h)) != 0 { HOME_SURE_LINE } else { HOME_EDGE_LINE }
-    if (wantHome & (1 << h)) != 0 { modInjectEdge(file, spec, line) }
+    const line = if (file.homes.sure & (1 << h)) != 0 { HOME_SURE_LINE } else { HOME_EDGE_LINE }
+    if (file.homes.may & (1 << h)) != 0 { modInjectEdge(file, spec, line) }
   }
   return file
 }
@@ -5148,12 +5298,13 @@ function modOrderGraph(whole: boolean = false): i32 {
   return 0
 }
 
-// `modCompile`'s step 2: parses each module dependency-first into the SHARED arena, every one
-// even past a failure so one run reports every file's syntax errors. Tokens append to `P.toks`
-// and each `parseProgram` starts at its own module's first token. Returns the roots in
-// `modOrder`'s order.
-function modParseAll(): i32[] {
+// `modCompile`'s step 2: parses each module dependency-first into the SHARED arena, past a failure too, so
+// one run reports every file's syntax errors. Each `parseProgram` starts at its own module's first token.
+// Returns the roots in `modOrder`'s order. With `skim`, what is known of a text stands for the function
+// bodies of its module until `readBodies` parses them.
+function modParseAll(skim: boolean = false): i32[] {
   const roots: i32[] = []
+  skims = []
   modLoadStart = []
   modLoadMod = []
   modLoadNode = []
@@ -5180,6 +5331,12 @@ function modParseAll(): i32[] {
     // banked outside the arena, so it cannot carry a token the merge could read it off later.
     externSetMod(m)
     const pbo = parseBankOpen(modOneShot)
+    if skim {
+      roots.push(modSkim(m))
+      mendRaise(m)
+      o = o + 1
+      continue
+    }
     vcLoadToksMod(m)
     // A module's image carries the parse flags it set itself; the earlier modules' merge back after.
     const flagsBefore = parseFlagsTake()
@@ -5197,6 +5354,126 @@ function modParseAll(): i32[] {
     o = o + 1
   }
   return roots
+}
+
+// A module of a skimmed parse: the lengths of the tables before it (`pbSideOpen`), what stands for its
+// bodies until they are read, and what the next build may know of it.
+type Skim = { open: i32[], known: Outline | null, made: Outline | null }
+let skims: Skim[] = []
+
+// The lengths past `open` that `Outline.sizes` has.
+function sizesFrom(open: i32[]): i32[] {
+  const now = pbSideOpen()
+  return [
+    now[0] - open[0],
+    now[1] - open[1],
+    now[2] - open[2],
+    now[3] - open[3],
+  ]
+}
+
+// Parses module `m` without the bodies it is known to have, or whole, and answers its root.
+function modSkim(m: i32): i32 {
+  const open = pbSideOpen()
+  const flags = parseFlagsTake()
+  const file = modCacheLookup(modKeys[m], modSrcs[m])
+  const known = if file == null || file.toks == null { null } else { file.known }
+  const cuts = if m < depSkip.length { depSkip[m] } else { [] }
+  if known != null && i32ListEq(cuts, known.cuts) {
+    vcLoadToksMod(m, true)
+    const root = parseProgram(
+      false,
+      {
+        gaps: known.gaps,
+        base: open[1],
+        at: 0,
+        note: false,
+        made: [],
+      },
+    )
+    if P.diags.length == open[4] && i32ListEq(sizesFrom(open), known.sizes) {
+      parseFlagsTake()
+      parseFlagsMerge(flags | known.flags)
+      skims.push({ open, known, made: null })
+      return root
+    }
+    while P.diags.length > open[4] { P.diags.pop() }
+    pbSideCut(open)
+    parseFlagsTake()
+    P.pos = open[1]
+  }
+  const externs = open[24] + open[25]
+  vcLoadToksMod(m)
+  const bodies: Bodies = {
+    gaps: [],
+    base: open[1],
+    at: 0,
+    note: true,
+    made: [],
+  }
+  const root = parseProgram(false, bodies)
+  const own = parseFlagsTake()
+  parseFlagsMerge(flags | own)
+  const now = pbSideOpen()
+  const clean = file != null
+    && P.diags.length == open[4]
+    && now[24] + now[25] == externs
+  const homes = if file == null { { holes: false, may: 0, sure: 0 } } else { file.homes }
+  skims.push(
+    {
+      open,
+      known: null,
+      made: if clean { { gaps: bodies.made, cuts, sizes: sizesFrom(open), flags: own, homes } } else { null },
+    },
+  )
+  return root
+}
+
+// Parses the bodies of the module that node `at` is of, where they are left out. Every node, token and
+// spelling keeps its number.
+export function readBodies(at: i32) { return readBodiesOf(skimOf(at)) }
+
+// The same for the module that token `at` is of.
+export function readBodiesOfTok(at: i32) {
+  let o = skims.length - 1
+  while o >= 0 && skims[o].open[1] > at { o = o - 1 }
+  return readBodiesOf(o)
+}
+
+// The place among `skims` of the module that node `at` is of, or -1.
+function skimOf(at: i32): i32 {
+  let o = skims.length - 1
+  while o >= 0 && skims[o].open[0] > at { o = o - 1 }
+  return o
+}
+
+function readBodiesOf(o: i32) {
+  if o < 0 || skims[o].known == null { return 0 }
+  const s = skims[o]
+  s.known = null
+  const last = o + 1 == skims.length
+  const later = if last { pbSideOpen() } else { skims[o + 1].open }
+  const tail = pbTailTake(later)
+  pbSideCut(s.open)
+  externSetMod(modLoadMod[o])
+  P.pos = tokStreamLen()
+  vcLoadToksMod(modLoadMod[o])
+  parseProgram()
+  const now = pbSideOpen()
+  // Another number of nodes would have every later number mean another.
+  if now[0] != later[0]
+    || now[1] != later[1]
+    || now[2] != later[2]
+    || now[3] != later[3] {
+    __trap__()
+  }
+  pbTailPut(tail)
+  let k = o + 1
+  while k < skims.length {
+    skims[k].open = pbOpenMoved(skims[k].open, later, now)
+    k = k + 1
+  }
+  return 0
 }
 
 // `modCompile`'s step 2b: the reserved-name rules over each module's declarations and imports,
@@ -5459,7 +5736,7 @@ let depSkipNames: string[] = []
 // Module `m`'s tokens: the scan's when it kept them.
 function modTokens(m: i32): Tok[] {
   const file = modCacheLookup(modKeys[m], modSrcs[m])
-  const kept = if file != null { file.toks } else { null }
+  const kept = if file != null && file.known == null { file.toks } else { null }
   return kept ?? tokenize(modSrcs[m]).tokens
 }
 
