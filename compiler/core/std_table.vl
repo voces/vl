@@ -1,0 +1,150 @@
+// What std's modules export, as `vl check --std-exports` lists it: a line for each name, then one for each
+// function that a method call may reach, with its receiver's type. `scripts/gen-std.vl` makes
+// `std_receivers.vl` from it.
+
+import { every } from "std:array"
+import { join, split } from "std:str"
+import { i32ToStr } from "../ast"
+import { strLess } from "../listutil"
+import { isWord } from "./offers"
+import { shapeOf, showType } from "./shapes"
+import { Import, Module, Signature, asideOf, isStd } from "./record"
+import { answerOf } from "./tops"
+import { Run, newWalk } from "./values"
+
+// The types that a program names without an import.
+const PLAIN = ["i32", "i64", "f32", "f64", "boolean", "string", "null", "u8"]
+
+// A receiver's line without the name and the module: `home` and `name` say what declares the function.
+type Row = { home: string, name: string, tail: string }
+
+// The table of the std modules of `run`. `machine` gives a machine operation's part of its line, or "".
+export function stdTable(run: Run, machine: (name: string) => string): string {
+  const order: string[] = []
+  for key, m in run.modules {
+    if !isStd(m) { continue }
+    let k = order.length
+    order.push(key)
+    while k > 0 && strLess(key, order[k - 1]) {
+      order[k] = order[k - 1]
+      k -= 1
+    }
+    order[k] = key
+  }
+  const names: string[] = []
+  const methods: string[] = []
+  const rows: Row[] = []
+  for key in order {
+    const m = run.modules[key]
+    if m != null { ownRows(run, m, names, methods, rows) }
+  }
+  for key in order {
+    const m = run.modules[key]
+    if m != null { passedRows(m, machine, methods, rows) }
+  }
+  return join(names.concat(methods), "")
+}
+
+function line(parts: string[]): string { return join(parts, "\t") + "\n" }
+
+// What `m` declares and exports.
+function ownRows(
+  run: Run,
+  m: Module,
+  names: string[],
+  methods: string[],
+  rows: Row[],
+) {
+  const w = newWalk(run, asideOf(m))
+  for said, x in m.exports {
+    // An operator is no name that a program imports.
+    if x.key != m.key || !isWord(said) { continue }
+    // One of several functions is kept with its receiver's type.
+    const several = m.tops.keys().filter((name) => name.startsWith(said + "@"))
+    // A type is no value.
+    if several.length == 0 && !m.tops.has(said) && !m.hosts.has(said) {
+      continue
+    }
+    if !said.startsWith("__") { names.push(line(["exp", m.key, said])) }
+    for name in if several.length > 0 { several } else { [said] } {
+      const a = answerOf(w, m, name)
+      // A lambda is a value, which no method call reaches.
+      const sig = if a.means == "function" && a.node == m.tops[name] { a.sig } else { null }
+      if sig == null || !sig.self { continue }
+      const tail = tailOf(run, sig)
+      if tail == "" { continue }
+      rows.push({ home: m.key, name: said, tail })
+      methods.push(line(["recv", said, m.key, tail]))
+    }
+  }
+}
+
+// What `m` passes on: a machine operation, or a function under another name. One of the same name is
+// reached by its own line.
+function passedRows(
+  m: Module,
+  machine: (name: string) => string,
+  methods: string[],
+  rows: Row[],
+) {
+  for local, x in m.exports {
+    if x.key == m.key { continue }
+    const own = if startsWithVl(x) { machine(x.name) } else { "" }
+    if own != "" {
+      methods.push(line(["recv", local, m.key, own]))
+    } else if local != x.name {
+      for r in rows {
+        if r.home == x.key && r.name == x.name {
+          methods.push(line(["recv", local, m.key, r.tail]))
+        }
+      }
+    }
+  }
+}
+
+function startsWithVl(x: Import): boolean { return x.key.startsWith("vl:") }
+
+// The receiver's type, the type parameters, and how many arguments after the receiver a call has to give
+// and may give, -1 for any number. "" where the type has names of its module, or is no leaf, list or map
+// of leaves, or union of them.
+function tailOf(run: Run, sig: Signature): string {
+  const holes = if sig.holes == null { [] } else { sig.holes.names }
+  // One with no type written has none here.
+  if sig.params[0] < 0 { return "" }
+  const written = spelled(showType(run.ts, sig.params[0]), holes)
+  // A type of the module's may be a name for one that every program can write.
+  const self = if written != "" { written } else { spelled(showType(run.ts, shapeOf(run.ts, sig.params[0])), holes) }
+  if self == "" { return "" }
+  const after = sig.params.length - 1
+  let least = 0
+  for k in 1 to after {
+    if sig.defaults[k] < 0 && !(sig.rest && k == after) { least = k }
+  }
+  const most = if sig.rest { -1 } else { after }
+  return join([self, join(holes, ","), i32ToStr(least), i32ToStr(most)], "\t")
+}
+
+function spelled(shown: string, holes: string[]): string {
+  const view = "readonly "
+  if shown.startsWith(view) {
+    const list = shown.slice(view.length, shown.length)
+    return if list.endsWith("[]") && member(list, holes) != "" { shown } else { "" }
+  }
+  const all = split(shown, " | ").map((t) => member(t, holes))
+  return if all.every((t) => t != "") { join(all, " | ") } else { "" }
+}
+
+function member(t: string, holes: string[]): string {
+  if t.endsWith("[]") {
+    const of = member(t.slice(0, t.length - 2), holes)
+    return if of == "" { "" } else { of + "[]" }
+  }
+  if t.startsWith("Map<") {
+    const inside = t.slice(4, t.length - 1)
+    const comma = inside.indexOf(", ")
+    const key = member(inside.slice(0, comma), holes)
+    const value = member(inside.slice(comma + 2, inside.length), holes)
+    return if key == "" || value == "" { "" } else { join(["{[", key, "]:", value, "}"], "") }
+  }
+  return if PLAIN.includes(t) || holes.includes(t) { t } else { "" }
+}
