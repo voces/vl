@@ -56,7 +56,10 @@ which is judged once its calls are known (`Walk.closings`, `closed_params.vl:jud
 
 **A list, a map or a field that begins with functions** is an open part of its type (`opens.vl:openFunctions`),
 so it takes each function that is written there later, by any name, also where the functions are inside
-records or lists that go into it. Two such containers that meet have one set. A place of a written type sees the functions there and adds none.
+records or lists that go into it. Two such containers that meet have one set. A write through a place of a written type `F`, as in
+`const b: F[] = a; b[0] = g`, adds `F` to the set: at once where the write's place still names the functions, or a list that
+the walk knows is what the write reaches (`lists.vl:intoPart`), and else once the module's logs say which slots are given
+that list (`export_slots.vl:takeWritten`), after which the module is walked again.
 A new record or list that a call gives has such parts too (`opens.vl:openSets`). Where its uses add a function, the
 call asks for the instance that makes it at that type, so what another call of the function gives keeps its own set.
 
@@ -167,9 +170,9 @@ type it is refused ([T8.3](../../spec/functions.md#t8-3)). A test asks whether t
 tested type, so a function put at `F` is a `G` too where `F` fits `G`.
 
 **Known functions beside a written type.** A variable or list that takes functions of the module and a
-value of type `F` holds the set and `F`. A call tests for each known function first and goes to `F`'s
-dispatcher last (`sets.vl:callOneOf`). A container that goes to a place written at `F` adds nothing to
-its set, for the place only reads its functions as `F`.
+value of type `F` holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to
+a place of type `F[]` as it is. A call compares the number in the object with that of each known function first and goes to
+`F`'s dispatcher last (`sets.vl:callOneOf`).
 
 **What a module above may put into an export's list.** A list, map or record field that an export hands out, and
 that can be written, holds beside its own functions any of the type `F` they are written with
@@ -217,7 +220,8 @@ that hands one over names both, and changes with neither the numbers nor the oth
 
 Each of these is refused by name.
 
-- A function that a place of a written type adds to a list which other names know by its own functions.
+- A function that a place of a written type adds to a list which other names know by its own functions, where the list went
+  through another list, map or record that says so, or belongs to another module.
 - A function put into an export's list whose own functions are written with several types.
 - A call of a value of type `F | G` that no test has narrowed.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
