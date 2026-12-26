@@ -59,12 +59,10 @@ import {
   irGlobalNote,
   irGlobalRepOf,
   irNodeNew,
-  irPushBodies,
   irRhsWith,
   irSigNote,
   irVarNew,
   oiOf,
-  ovOf,
   sIf,
 } from "../ir"
 import {
@@ -76,7 +74,6 @@ import {
   runtimeType,
   unitModule,
   unitNew,
-  unitOpnds,
   unitSig,
   unitType,
   unitTypeName,
@@ -136,6 +133,8 @@ import { HostSide, abiOf, shownOf } from "./abi"
 import { Export } from "./exports"
 import { hostKey } from "./hosts"
 import { FACTS, WINDOW } from "./machine"
+import { splitNumbers } from "./null_numbers"
+import { dropUnread } from "./unread"
 import { Walked } from "./module"
 import { join as joinText, startsWith } from "std:str"
 import { every, indexOf, mapIndexed, some } from "std:array"
@@ -526,9 +525,10 @@ export function buildProgram(
   }
   const taken = kept.length
   let io = false
+  const shownKeys = w.exports.map((x) => cellOf(x))
   for key, x in g.cells {
     if [WINDOW, FACTS.window, FACTS.windowBytes].includes(key) { io = true }
-    if !isFact(key) { keep({ key, ty: x.ty }) }
+    if !isFact(key) && !isIdle(g, shownKeys, key) { keep({ key, ty: x.ty }) }
   }
   if io { keep({ key: WINDOW, ty: I32 }) }
   // What the host sees: the functions, and the variables that it gave.
@@ -775,6 +775,11 @@ export function buildProgram(
 function spent(c: Code) {
   c.stmts = []
   c.vars = []
+}
+
+// Whether the program sets the variable `key` and never reads it. The host may read those in `shown`.
+function isIdle(g: Glance, shown: string[], key: string): boolean {
+  return g.set.has(key) && !g.got.has(key) && !shown.includes(key)
 }
 
 // Which names of `Code.globals` stand for a constant that the build says, and their values.
@@ -1403,6 +1408,9 @@ function needsOf(
   let said = digest
   for g in globals {
     const v = factOf(p, g)
+    if v == null && !p.globals.has(g.key) {
+      said = said + ";" + g.key + " idle"
+    }
     if v != null { said = said + ";" + g.key + "=" + intText(v as% i32) }
     const l = p.lists[g.key]
     if l != null { said = said + ";" + g.key + "=" + l.map(opndText).join(" ") }
@@ -1414,7 +1422,7 @@ function needsOf(
     unRet: ir.irRetRep,
     unStorage: storage,
     unGlobals: globals
-      .filter((g) => !isFact(g.key))
+      .filter((g) => !isFact(g.key) && p.globals.has(g.key))
       .map((g) => ({ usType: g.key, usRep: repOf(p, g.ty) })),
     unTypes: p.boxed.keys(),
     unCallees: ir.irSigFn.mapIndexed(
@@ -1460,7 +1468,9 @@ function irOf(p: Build, i: Instance, fit: Fitted | null): IrFn {
     )
   }
   for g in c.globals {
-    if !isFact(g.key) { irGlobalNote(f, globalOf(p, g), repOf(p, g.ty)) }
+    if !isFact(g.key) && p.globals.has(g.key) {
+      irGlobalNote(f, globalOf(p, g), repOf(p, g.ty))
+    }
   }
   p.known = Map()
   for n in c.stmts {
@@ -1509,6 +1519,9 @@ function irOf(p: Build, i: Instance, fit: Fitted | null): IrFn {
   }
   if p.several.length > 0 || p.unions { addSteps(p, f) }
   addMapReads(p, f)
+  const vars = f.irVars.length
+  splitNumbers(f, p.nullable, repOf(p, BOOL))
+  for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
   dropUnread(f, plain)
   noteStretches(f, c)
   return f
@@ -1662,34 +1675,6 @@ function chosen(
     }
   }
   return out
-}
-
-// Drops each value that no statement of `f` reads, right after the one that makes it.
-function dropUnread(f: IrFn, plain: i32) {
-  const read = f.irVars.map((_v) => false)
-  for n in f.irNodes {
-    for o in unitOpnds(n) {
-      if o is OVar && o.ov >= 0 { read[o.ov] = true }
-    }
-  }
-  const unread = (id: i32): i32 => {
-    const n = f.irNodes[id]
-    return if n is SLet && f.irVars[n.lDst].vKind == "temp" && !read[n.lDst] { n.lDst } else { -1 }
-  }
-  const bodies = [f.irBody]
-  while bodies.length > 0 {
-    const body = bodies[bodies.length - 1]
-    bodies.pop()
-    for id in body { irPushBodies(f, id, bodies, []) }
-    if !body.some((id) => unread(id) >= 0) { continue }
-    const ids = copied(body)
-    body.clear()
-    for id in ids {
-      body.push(id)
-      const v = unread(id)
-      if v >= 0 { body.push(irNodeNew(f, { dpV: ovOf(v) }, -1, plain, -1)) }
-    }
-  }
 }
 
 // The number of the function or host function `key`.
@@ -1851,6 +1836,9 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
       return { asDst: n.asDst, asSrc: opndOf(p, n.asSrc) }
     }
     SGlobalSet => {
+      if !p.globals.has(c.globals[n.gsSym].key) {
+        return { dpV: opndOf(p, n.gsSrc) }
+      }
       return {
         gsSym: globalOf(p, c.globals[n.gsSym]),
         gsSrc: opndOf(p, n.gsSrc),

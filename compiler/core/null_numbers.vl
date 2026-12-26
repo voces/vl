@@ -1,0 +1,218 @@
+// A number or a boolean that may be null is in an object, and the reference to that is null. A variable of
+// one function whose value goes nowhere else needs no object: it is two variables, whether there is a
+// value and the value.
+
+import { includes } from "std:array"
+import { RNullable, RPrim, RRecord } from "../rep_node"
+import { repNodeAt } from "../rep_table"
+import {
+  IrFn,
+  OVar,
+  Opnd,
+  RDeliver,
+  RRawOp,
+  Rhs,
+  SAssign,
+  SDrop,
+  SIf,
+  SLet,
+  irNodeNew,
+  irVarNew,
+  oiOf,
+  ovOf,
+  sIf,
+} from "../ir"
+import { IrDu, irDuDefs, irDuOf, irDuUses } from "../ir_defuse"
+import { Steps, newSteps, placeSteps } from "./retag"
+
+// What stands for a variable: whether it holds a value, and the value.
+type Pair = { has: Opnd, val: Opnd }
+
+// Splits the variables of `f` that hold such a number and that nothing but tests and reads of it takes.
+// `boxed` has the heap type of the object by the rep of the reference, and `bool` is the rep of a test.
+export function splitNumbers(f: IrFn, boxed: Map<i32, i32>, bool: i32) {
+  const all = candidates(f, boxed)
+  if all.length == 0 { return }
+  const d = irDuOf(f)
+  // One that goes to a variable that stays, or comes from one, stays too.
+  let had = -1
+  while had != all.length {
+    had = all.length
+    for v in all.keys() {
+      if !isInside(f, d, all, v) { all.delete(v) }
+    }
+  }
+  if !all.keys().some((v) => f.irVars[v].vKind != "temp") { return }
+  const pairs = Map<i32, Pair>()
+  for v, plain in all {
+    // Each temp has its pair from what makes it.
+    if f.irVars[v].vKind == "temp" { continue }
+    pairs[v] = {
+      has: ovOf(irVarNew(f, bool, -1, "local", -1)),
+      val: ovOf(irVarNew(f, plain, -1, "local", -1)),
+    }
+  }
+  const s = newSteps(f)
+  // A temp may take the value of one that a later node makes.
+  const todo: i32[] = []
+  for n, id in f.irNodes {
+    if n is SLet && all.has(n.lDst) { todo.push(id) }
+  }
+  while todo.length > 0 {
+    const rest = todo.filter((id) => !made(s, all, pairs, id, bool))
+    if rest.length == todo.length { break }
+    todo.clear()
+    for id in rest { todo.push(id) }
+  }
+  for id in 0 until f.irNodes.length { used(s, pairs, id, bool) }
+  placeSteps(s)
+}
+
+// The variables of `f` that hold such a reference, each with the rep of the number.
+function candidates(f: IrFn, boxed: Map<i32, i32>): Map<i32, i32> {
+  const out = Map<i32, i32>()
+  for v, i in f.irVars {
+    if v.vKind == "param" || (boxed[v.vRep] ?? -1) < 0 { continue }
+    const n = repNodeAt(v.vRep)
+    const box = if n is RNullable { repNodeAt(n.rnInner) } else { null }
+    const plain = if box is RRecord { repNodeAt(box.rrFields[0]) } else { null }
+    // A vector has no immediate.
+    if box is RRecord
+      && plain is RPrim
+      && ["bool", "i32", "i64", "f32", "f64"].includes(plain.rpK) {
+      out[i] = box.rrFields[0]
+    }
+  }
+  return out
+}
+
+// The variable that `r` gives as it is, or -1.
+function sameAs(r: Rhs): i32 {
+  const o = if r is RDeliver && r.dvOp == "retag" { r.dvV } else { null }
+  return if o is OVar { o.ov } else { -1 }
+}
+
+function rawOf(r: Rhs, op: string): RRawOp | null {
+  return if r is RRawOp && r.rwOp == op { r } else { null }
+}
+
+// Whether variable `v` gets a new object, null or what one of `all` holds, and only a test against null, a
+// read of the number and another of `all` take it.
+function isInside(f: IrFn, d: IrDu, all: Map<i32, i32>, v: i32): boolean {
+  for id in irDuDefs(d, v) {
+    const n = if id < 0 { null } else { f.irNodes[id] }
+    if n is SAssign {
+      const o = n.asSrc
+      if !(o is OVar) || !all.has(o.ov) { return false }
+    } else if n is SLet && n.lDst == v {
+      const r = n.lRhs
+      if rawOf(r, "struct.new") == null
+        && rawOf(r, "ref.null") == null
+        && !all.has(sameAs(r)) {
+        return false
+      }
+    } else {
+      return false
+    }
+  }
+  for id in irDuUses(d, v) {
+    const n = f.irNodes[id]
+    if n is SAssign {
+      if !all.has(n.asDst) { return false }
+    } else if n is SLet {
+      const r = n.lRhs
+      if rawOf(r, "ref.is_null") == null
+        && rawOf(r, "struct.get") == null
+        && !(sameAs(r) == v && all.has(n.lDst)) {
+        return false
+      }
+    } else if !(n is SDrop) {
+      return false
+    }
+  }
+  return true
+}
+
+// Notes the pair of the temp that node `id` makes, or answers false where what it takes has none yet.
+function made(
+  s: Steps,
+  all: Map<i32, i32>,
+  pairs: Map<i32, Pair>,
+  id: i32,
+  bool: i32,
+): boolean {
+  const f = s.f
+  const n = f.irNodes[id]
+  if !(n is SLet) { return true }
+  const plain = all[n.lDst] ?? -1
+  const box = rawOf(n.lRhs, "struct.new")
+  const of = sameAs(n.lRhs)
+  const from = pairs[of]
+  if of >= 0 && from == null { return false }
+  if box == null && from == null {
+    s.instead[id] = []
+    pairs[n.lDst] = { has: oiOf(bool, 0), val: oiOf(plain, 0) }
+    return true
+  }
+  const val = if box != null { box.rwArgs[0] } else if from != null { from.val } else { oiOf(plain, 0) }
+  const t = irVarNew(f, plain, -1, "temp", -1)
+  const own = irNodeNew(
+    f,
+    { lDst: t, lRhs: { dvV: val, dvOp: "retag" } },
+    -1,
+    plain,
+    -1,
+  )
+  s.instead[id] = [own]
+  let has: Opnd = oiOf(bool, 1)
+  if from != null {
+    has = from.has
+    if has is OVar {
+      // The variable may be written before the temp is read.
+      const h = irVarNew(f, bool, -1, "local", -1)
+      s.instead[id] = [
+        irNodeNew(f, { asDst: h, asSrc: from.has }, -1, bool, -1),
+        own,
+      ]
+      has = ovOf(h)
+    }
+  }
+  pairs[n.lDst] = { has, val: ovOf(t) }
+  return true
+}
+
+// Has node `id` read the pairs in place of the variables.
+function used(s: Steps, pairs: Map<i32, Pair>, id: i32, bool: i32) {
+  const f = s.f
+  const n = f.irNodes[id]
+  const pairOf = (o: Opnd): Pair | null => if o is OVar { pairs[o.ov] } else { null }
+  if n is SIf {
+    if pairs.has(n.siOut) {
+      f.irNodes[id] = sIf(n.siCond, n.siThen, n.siElse, -1, n.siElseKw)
+    }
+  } else if n is SAssign {
+    const from = pairOf(n.asSrc)
+    const to = pairs[n.asDst]
+    if from == null || to == null { return }
+    const put = (to: Opnd, o: Opnd, rep: i32): i32 => irNodeNew(
+      f,
+      { asDst: if to is OVar { to.ov } else { -1 }, asSrc: o },
+      -1,
+      rep,
+      -1,
+    )
+    s.instead[id] = [put(to.val, from.val, bool), put(to.has, from.has, bool)]
+  } else if n is SDrop {
+    const p = pairOf(n.dpV)
+    if p != null { f.irNodes[id] = { dpV: p.val } }
+  } else if n is SLet {
+    const test = rawOf(n.lRhs, "ref.is_null")
+    const read = rawOf(n.lRhs, "struct.get")
+    const p = if test != null { pairOf(test.rwArgs[0]) } else if read != null { pairOf(read.rwArgs[0]) } else { null }
+    if p == null { return }
+    f.irNodes[id] = {
+      lDst: n.lDst,
+      lRhs: if test != null { { poOp: "not", poArgs: [p.has] } } else { { dvV: p.val, dvOp: "retag" } },
+    }
+  }
+}
