@@ -1,0 +1,283 @@
+// At `-O`, a copy of a function for each fixed text that calls hand it, where its code asks which of a few texts it
+// has. The copy has the answers, so a loop in it asks nothing. It is made of the code that the walk left, so no type
+// and no message depends on it, and wasm-opt drops a function whose calls all go to its copies.
+
+import {
+  OStr,
+  OVar,
+  RCall,
+  RRawOp,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  irRhsWrites,
+} from "../ir"
+import { BOX_LOOK, Callee, Code } from "./code"
+import { Instance, newInstance } from "./record"
+import { membersOf } from "./shapes"
+import { Types, intText, typeAt } from "./table"
+
+// The most copies of one function.
+const MOST = 8
+
+// Test `node` asks whether parameter `of` is one of `asked`.
+type TextAsk = { node: i32, of: i32, asked: string[] }
+
+// Argument `at` of call `node`, of function `key`: a fixed text, or null for what parameter `from` holds.
+type TextPass = {
+  node: i32,
+  key: string,
+  at: i32,
+  text: string | null,
+  from: i32,
+}
+
+export type TextUses = { asks: TextAsk[], passes: TextPass[] }
+
+// How a function is built: the answers of tests, and the copies that calls go to, each by its statement.
+export type Fitted = { answers: Map<i32, boolean>, calls: Map<i32, string> }
+
+// The copies, and how each function is built that has an entry, by key.
+export type TextCopies = { made: Instance[], fitted: Map<string, Fitted> }
+
+function textsOf(ts: Types, t: i32): string[] {
+  return membersOf(ts, t).map((m) => typeAt(ts, m).name)
+}
+
+// Whether every value of type `t` is one of a few texts.
+function isFew(ts: Types, t: i32): boolean {
+  return t >= 0 && membersOf(ts, t).every((m) => typeAt(ts, m).form == "strLit")
+}
+
+// The parameter whose text each variable of `c` holds, or -1: a parameter that nothing writes, and a variable that
+// is written once, from such a one.
+function sources(ts: Types, c: Code): i32[] {
+  const from = c.vars.map((_v) => -1)
+  const writes = c.vars.map((v) => if v.role == "param" { 1 } else { 0 })
+  const wrote = (v: i32) => {
+    if v >= 0 { writes[v] = writes[v] + 1 }
+  }
+  for n in c.stmts {
+    match n {
+      SAssign => {
+        wrote(n.asDst)
+      }
+      SLet => {
+        wrote(n.lDst)
+        for v in irRhsWrites(n.lRhs) { wrote(v) }
+      }
+      SEffect => {
+        for v in irRhsWrites(n.efRhs) { wrote(v) }
+      }
+      SBlock => {
+        wrote(n.bkOut)
+      }
+      SIf => {
+        wrote(n.siOut)
+      }
+      SIntSwitch => {
+        wrote(n.isOut)
+      }
+      // these write no variable, or no unit has them
+      SArmSite | SArmWrite | SBoundsCheck | SBr | SDrop | SForIn | SGlobalSet | SListSet | SLoop | SRawOp | SReturn | SSetField | STrap => {}
+    }
+  }
+  for k in 0 until c.params {
+    if writes[k] == 1 && isFew(ts, c.vars[k].ty) { from[k] = k }
+  }
+  // A copy stands after what it is made of.
+  for n in c.stmts {
+    const o = if n is SAssign { n.asSrc } else { null }
+    if n is SAssign && o is OVar && writes[n.asDst] == 1 {
+      from[n.asDst] = from[o.ov]
+    }
+  }
+  return from
+}
+
+// What code `c` does with such texts, or null for nothing. Its statements are there.
+export function textUses(ts: Types, c: Code): TextUses | null {
+  const from = sources(ts, c)
+  const out: TextUses = { asks: [], passes: [] }
+  for n, node in c.stmts {
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if r is RRawOp && r.rwOp == "call" && r.rwHeap == BOX_LOOK {
+      const o = r.rwArgs[0]
+      const of = if o is OVar { from[o.ov] } else { -1 }
+      if of >= 0 && isFew(ts, r.rwImm) {
+        out.asks.push({ node, of, asked: textsOf(ts, r.rwImm) })
+      }
+    }
+    if !(r is RCall) || c.calls[r.caCallee].host { continue }
+    const to = c.calls[r.caCallee]
+    for a, at in r.caArgs {
+      if at >= to.params.length || !isFew(ts, to.params[at]) { continue }
+      const text = if a is OStr { a.osText } else { null }
+      const by = if a is OVar { from[a.ov] } else { -1 }
+      if text != null || by >= 0 {
+        out.passes.push({ node, key: to.key, at, text, from: by })
+      }
+    }
+  }
+  return if out.asks.length + out.passes.length == 0 { null } else { out }
+}
+
+// The parameters, by function, whose text decides a test in it or in a function that it hands the text on to.
+function decisive(uses: Map<string, TextUses>): Map<string, Set<i32>> {
+  const out: Map<string, Set<i32>> = Map()
+  for key, u in uses {
+    const own: Set<i32> = Set()
+    for a in u.asks { own.add(a.of) }
+    out[key] = own
+  }
+  let more = true
+  while more {
+    more = false
+    for key, u in uses {
+      const own = out[key]
+      if own == null { continue }
+      for p in u.passes {
+        if p.from < 0 || own.has(p.from) || !(out[p.key]?.has(p.at) ?? false) {
+          continue
+        }
+        own.add(p.from)
+        more = true
+      }
+    }
+  }
+  return out
+}
+
+// Function `i` again as `key`, with statements and calls of its own.
+function copyOf(i: Instance, key: string): Instance {
+  const c = i.code
+  const out = newInstance(key, i.home, i.decl, i.params, i.result)
+  out.name = i.name
+  out.code = {
+    stmts: c.stmts.slice(0, c.stmts.length),
+    ats: c.ats,
+    vars: c.vars,
+    slots: c.slots,
+    params: c.params,
+    result: c.result,
+    body: c.body,
+    calls: c.calls.slice(0, c.calls.length),
+    globals: c.globals,
+    rest: c.rest,
+    own: c.own,
+    digest: c.digest,
+    numbers: c.numbers,
+    checks: c.checks,
+  }
+  return out
+}
+
+// `f` as a call names it that goes to `key`.
+function sentTo(f: Callee, key: string): Callee {
+  return { key, host: false, back: f.back, params: f.params, result: f.result }
+}
+
+// The copies that the calls in `all` ask for, whose functions use texts as `uses` says. It has the calls go to them.
+export function textCopies(
+  all: Instance[],
+  uses: Map<string, TextUses>,
+): TextCopies {
+  const out: TextCopies = { made: [], fitted: Map() }
+  const asked = decisive(uses)
+  const byKey: Map<string, Instance> = Map()
+  for i in all { byKey[i.key] = i }
+  const count: Map<string, i32> = Map()
+  // What each function and copy still to go through is made of, and what its parameters are known to hold.
+  const todo: { i: Instance, of: string, texts: Map<i32, string> }[] = all.map(
+    (i) => ({ i, of: i.key, texts: Map() }),
+  )
+  let next = 0
+  while next < todo.length {
+    const now = todo[next]
+    next += 1
+    const u = uses[now.of]
+    if u == null { continue }
+    const own: Fitted = { answers: Map(), calls: Map() }
+    for a in u.asks {
+      const text = now.texts[a.of]
+      if text != null { own.answers[a.node] = a.asked.includes(text) }
+    }
+    const goes: Map<i32, { key: string, texts: Map<i32, string> }> = Map()
+    for p in u.passes {
+      const text = p.text ?? now.texts[p.from]
+      if text == null || !(asked[p.key]?.has(p.at) ?? false) { continue }
+      const had = goes[p.node]
+      if had == null {
+        const texts: Map<i32, string> = Map()
+        texts[p.at] = text
+        goes[p.node] = { key: p.key, texts }
+      } else {
+        had.texts[p.at] = text
+      }
+    }
+    for node, g in goes {
+      const from = byKey[g.key]
+      if from == null || from.stands != null { continue }
+      let key = g.key + " of"
+      for at, text in g.texts {
+        key = key + " " + intText(at) + "=\"" + text + "\""
+      }
+      if !byKey.has(key) {
+        const n = count[g.key] ?? 0
+        if n == MOST { continue }
+        count[g.key] = n + 1
+        const copy = copyOf(from, key)
+        byKey[key] = copy
+        out.made.push(copy)
+        todo.push({ i: copy, of: g.key, texts: g.texts })
+      }
+      own.calls[node] = key
+      // What it calls is asked before its statements are.
+      const c = now.i.code
+      const at = c.calls.findIndex((x) => x.key == g.key)
+      if at >= 0 { c.calls = c.calls.concat([sentTo(c.calls[at], key)]) }
+    }
+    if own.answers.length + own.calls.length > 0 { out.fitted[now.i.key] = own }
+  }
+  return out
+}
+
+// Has the calls in code `c`, whose statements are there, go where `f` says.
+export function sendCalls(c: Code, f: Fitted) {
+  for node, key in f.calls {
+    const n = c.stmts[node]
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if !(r is RCall) { continue }
+    const to: RCall = {
+      caCallee: c.calls.length,
+      caArgs: r.caArgs,
+      caNever: r.caNever,
+      caEnv: r.caEnv,
+      caCaps: r.caCaps,
+      caWb: r.caWb,
+      caVia: r.caVia,
+    }
+    c.calls.push(sentTo(c.calls[r.caCallee], key))
+    if n is SLet {
+      c.stmts[node] = { lDst: n.lDst, lRhs: to }
+    } else {
+      c.stmts[node] = { efRhs: to }
+    }
+  }
+}
