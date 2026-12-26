@@ -3,6 +3,7 @@
 // nothing is, every entry is live and none moves, and the code that asks goes.
 
 import {
+  IrFn,
   IrNode,
   OVar,
   Opnd,
@@ -11,6 +12,7 @@ import {
   SAssign,
   SIf,
   SLet,
+  irRhsOpnds,
   oiOf,
 } from "../ir"
 import {
@@ -75,18 +77,65 @@ export function addReads(
   if gone.length > 0 { withoutTests(s, count, gone) }
 }
 
+// Adds to `gone` the variable of each choice whose arms give a read in it, as they do where the map may be of
+// several types.
+function passedOn(f: IrFn, count: i32, gone: Map<i32, i32>) {
+  const outs: Map<i32, boolean> = Map()
+  for id in 0 until count {
+    const n = f.irNodes[id]
+    if n is SIf && n.siOut >= 0 { outs[n.siOut] = true }
+  }
+  let more = true
+  while more {
+    more = false
+    for id in 0 until count {
+      const n = f.irNodes[id]
+      if !(n is SAssign) || !(n.asSrc is OVar) { continue }
+      const what = gone[n.asSrc.ov]
+      if what == null || !outs.has(n.asDst) || gone.has(n.asDst) { continue }
+      gone[n.asDst] = what
+      more = true
+    }
+  }
+}
+
 // Leaves out the code of the first `count` nodes that asks for a read in `gone`, by its variable.
 function withoutTests(s: Steps, count: i32, gone: Map<i32, i32>) {
   const f = s.f
+  passedOn(f, count, gone)
+  const unread: Opnd[] = []
   for id in 0 until count {
     const n = f.irNodes[id]
-    if n is SIf && n.siCond is OVar {
+    if keeps(n, gone) { s.instead[id] = [] }
+    if !(n is SIf) { continue }
+    if gone.has(n.siOut) {
+      s.instead[id] = []
+      unread.push(n.siCond)
+    } else if n.siCond is OVar {
       const what = gone[n.siCond.ov]
       if what != null {
         s.instead[id] = if what == WALK_LIVE { n.siThen } else { [] }
       }
     }
-    if keeps(n, gone) { s.instead[id] = [] }
+  }
+  withoutReads(s, count, unread)
+}
+
+// Leaves out what works out `unread`, whose readers are gone. A temp has one reader, so what only it reads goes too.
+function withoutReads(s: Steps, count: i32, unread: Opnd[]) {
+  const f = s.f
+  const made: Map<i32, i32> = Map()
+  for id in 0 until count {
+    const n = f.irNodes[id]
+    if n is SLet { made[n.lDst] = id }
+  }
+  while unread.length > 0 {
+    const o = unread.pop()
+    const at = if o is OVar && f.irVars[o.ov].vKind == "temp" { made[o.ov] } else { null }
+    const n = if at == null { null } else { f.irNodes[at] }
+    if at == null || !(n is SLet) { continue }
+    s.instead[at] = []
+    for x in irRhsOpnds(n.lRhs) { unread.push(x) }
   }
 }
 

@@ -267,6 +267,7 @@ By rule, in spec order.
 | [M2.1](../spec/modules.md#m2-1) | `modules` ([to propose](#to-propose)) | unowned |
 | [M2.2](../spec/modules.md#m2-2) | `modules` ([to propose](#to-propose)) | unowned |
 | [M2.3](../spec/modules.md#m2-3) | `modules` ([to propose](#to-propose)) | unowned |
+| [M2.3a](../spec/modules.md#m2-3a) | `modules` ([to propose](#to-propose)) | unowned |
 | [M2.4](../spec/modules.md#m2-4) | `modules` ([to propose](#to-propose)) | unowned |
 | [M2.5](../spec/modules.md#m2-5) | `modules` ([to propose](#to-propose)) | unowned |
 | [M3.1](../spec/modules.md#m3-1) | `modules` ([to propose](#to-propose)) | unowned |

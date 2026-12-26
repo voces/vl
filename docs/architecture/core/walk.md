@@ -175,6 +175,9 @@ there for its faults, and no program holds its code.
 A fault that finds no call is reported in the function, so a program with one is always refused. The
 walks at `UNKNOWN` that placing asks for are forgotten after it, so no build takes one from another.
 
+**What nothing reaches.** A statement after every path has left is walked for its mistakes, and its code is
+dropped (`stmts.vl:stmts`). A call in it asks for no instance, so its values have no type to store.
+
 ## Taking results from another build
 
 [Its own page](reuse.md): which modules and functions a build takes from the one before, what it asks first, and

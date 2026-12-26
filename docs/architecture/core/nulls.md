@@ -60,6 +60,10 @@ field of a name on its way came after it (`stands`), whatever object the write w
 may hold one object. A call counts where the function is decided (`calls.vl:callTo`), so what the
 language does itself, as `print` where no declaration takes the name, ends nothing.
 
+An operand keeps what a test found in it only while no later operand of the same expression writes there: the
+count at its read is on the value (`Value.tick`), and calls, indexes, methods and operators ask once the last
+operand is walked (`stillKnown`).
+
 A call counts as the writes of its function. A walk keeps the field names that it wrote
 (`Walk.wrote`) and the variables that functions share, each under the name of its declaration
 (`apartName`), with "()" where it called a host function or a value that may be one of several functions, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
@@ -117,6 +121,10 @@ A number that may be null goes to a wider number that may be null by a test
 (`values.vl:widerOrNull`). A record that may be null is read as another record only where the
 other's fields lead its own (`values.vl:otherOrNull`); any other pair is refused, since only a
 record that is there is made again.
+
+**In a function value.** A function value keeps what a test showed of a constant, or of a variable that nothing
+writes again, as its type or as not null (`nulls.vl:capturedKnown`). A test told by a field ends there, since the
+field may change before the call.
 
 ## Interface
 
