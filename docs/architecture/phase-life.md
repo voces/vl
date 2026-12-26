@@ -44,12 +44,12 @@ table's emptiness for "no fact".
   (`entry`, `post-build`, `lsp`, `setup`, `probe(<setter>)`). Only `post-build` exports keep a
   table alive past an entry; an unmarked export fails generation.
 - **Readers:** `compiler/emit_sections.vl:phaseAt` calls `compiler/phase_release.vl:phaseEnter`
-  and releases `emit_sections`' own tables; `compiler/driver.vl:phaseTop` calls
+  and releases `emit_sections`' own tables; `compiler/today_build.vl:phaseTop` calls
   `compiler/phase_release_top.vl:phaseEnterTop` and the driver's own release.
 
 ## Entry points
 
-- `compiler/driver.vl:pipelineReset`, `compiler/check_state_reset.vl:checkStateReset`: resets.
+- `compiler/today_build.vl:pipelineReset`, `compiler/check_state_reset.vl:checkStateReset`: resets.
 - `compiler/check_pins.vl:checkProgram`, `compiler/emit_sections.vl:elabPrepare`,
   `compiler/emit_sections.vl:buildCodePayload`: phase boundaries.
 - `compiler/phase_life.vl:phaseProbeArm`: the probe flag.
