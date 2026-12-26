@@ -146,7 +146,7 @@ dispatcher last (`sets.vl:callOneOf`). A container that goes to a place written 
 its set, for the place only reads its functions as `F`.
 
 **What a call of a set gives** is the join of the results
-([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `i32 | f64`.
+([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.
 A call of a `let` gives nothing where a function that the `let` began with (`Binding.begins`) gives nothing at that call
 ([T9.15](../../spec/functions.md#t9-15)). Where each of those gives a value and a later one doesn't, the call is
 refused as not built.
