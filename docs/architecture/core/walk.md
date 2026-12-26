@@ -28,7 +28,8 @@ refusals in the same order.
    are compared. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
    hands every function to today's passes and lowering, one at a time.
    `compiler/core/places.vl` says which function and which statement built each run of the file's bytes, for
-   the names and lines of a trap.
+   the names and lines of a trap. A read of an element has a run of its own, but not where a pass wrote its loop
+   out: a copy goes with its statement.
 
 **Names.** What is wrong with a name needs no type, so it is found on each module's syntax tree
 (`compiler/core/names.vl:namesOf`): a value or a type that nothing declares, a name that its scope

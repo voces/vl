@@ -43,7 +43,7 @@ import { deliver } from "./deliver"
 import { Guard, guardIn } from "./guards"
 import { holdsAny, kindOf, ownOf, plainOf, readAt } from "./fits"
 import { isOpen } from "./opens"
-import { fieldOf, join, split, splitByField } from "./joins"
+import { elementOf, fieldOf, join, split, splitByField } from "./joins"
 import { testedAt, writtenType } from "./tests"
 import { looksIn } from "./looked"
 import { madeAlone } from "./made"
@@ -243,6 +243,7 @@ export function standingOf(w: Walk, b: Binding, s: Shown) {
       rests: s.rests,
       byKnown: false,
       own: false,
+      hops: 0,
     },
   )
 }
@@ -311,10 +312,12 @@ function stands(w: Walk, f: Fact): boolean {
 // that `f` says already, where `f` is about a field of that name and of nothing in it: whichever record the
 // write went to, the field that `f` is about still holds what `f` says.
 function gaveWithin(w: Walk, f: Fact, s: string): boolean {
-  // A type that no test looked inside adds no step: the steps are those of the place, and the last is its field.
+  // The field is the last step of the place and the name is nowhere else on the fact's way: a write to a field
+  // of that name above it or inside it is not told from one to the field itself.
   if f.path == ""
-    || ownOf(w.ts, f.ty) != f.ty
-    || f.steps[f.steps.length - 1] != s {
+    || f.hops == 0
+    || f.steps[f.hops - 1] != s
+    || f.steps.filter((x) => x == s).length != 1 {
     return false
   }
   let t = endedAt(w, s)
@@ -326,7 +329,7 @@ function gaveWithin(w: Walk, f: Fact, s: string): boolean {
   return true
 }
 
-// Whether each member of `t` is a member of `of`.
+// Whether each member of `t` is a member of `of` that says no more than its written type.
 function allAmong(ts: Types, t: i32, of: i32): boolean {
   const all = membersOf(ts, of)
   return membersOf(ts, t).every(
@@ -505,6 +508,15 @@ function spotOf(w: Walk, node: i32): Spot | null {
     if w.gotten.has(bare(node)) { return null }
     const of = spotOf(w, objectOf(node))
     if of == null { return null }
+    // How many a list, a map or a set holds is no field: every store and method may change it. The type of an
+    // element or an entry is not followed here, and may be one.
+    if field == "length" {
+      const whole = typeOf(w, of)
+      if whole < 0
+        || membersOf(w.ts, whole).some((m) => elementOf(w.ts, m) >= 0) {
+        return null
+      }
+    }
     return fieldSpot(w, of, field)
   }
   // An element or an entry at a written number or string. One that an operator gives is no part.
@@ -956,7 +968,17 @@ export function inEither(w: Walk, f: Fact, g: Fact): Fact | null {
     rests: if past { "rests" } else if strict || !f.ends && !g.ends { "free" } else { "may" },
     byKnown: false,
     own: f.own && g.own,
+    // The steps left out below may be names that one test looked at: only alike steps keep the count.
+    hops: if f.hops == g.hops && alike(f.steps, g.steps) { f.hops } else { 0 },
   }
+}
+
+function alike(a: string[], b: string[]): boolean {
+  if a.length != b.length { return false }
+  for k in 0 until a.length {
+    if a[k] != b[k] { return false }
+  }
+  return true
 }
 
 // Has hold from here what is known where two paths meet: one that `skip` holds on, with what `held` said
@@ -1001,6 +1023,7 @@ function again(w: Walk, f: Fact): Fact {
     rests: if restsOnAll(w, f) { "rests" } else { f.rests },
     byKnown: f.byKnown,
     own: f.own,
+    hops: f.hops,
   }
 }
 
@@ -1059,6 +1082,7 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       rests: "free",
       byKnown: false,
       own: false,
+      hops: 0,
     },
   )
 }
@@ -1186,6 +1210,7 @@ function fieldsBegin(
           rests: "free",
           byKnown: false,
           own: false,
+          hops: 0,
         },
       )
     }
@@ -1255,6 +1280,7 @@ export function cameKnown(w: Walk, b: Binding, ty: i32) {
       rests: mayRest(b, looked),
       byKnown: false,
       own: false,
+      hops: 0,
     },
   )
 }
@@ -1340,6 +1366,7 @@ export function partHolds(
       rests: "free",
       byKnown: false,
       own: p.own,
+      hops: p.steps.length,
     },
   )
 }
@@ -1468,6 +1495,7 @@ function addFact(w: Walk, of: Spot, ty: i32, whole: i32, at: i32, out: Fact[]) {
     rests: if of.path == "" { mayRest(of.b, looked) } else { "free" },
     byKnown: ty == NEVER && whole != NEVER,
     own: of.own && looked.length == 0,
+    hops: of.steps.length,
   }
   if stands(w, f) { out.push(f) }
 }
