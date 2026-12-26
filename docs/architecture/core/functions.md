@@ -187,9 +187,9 @@ the same way (`Run.wants`). Where the functions have no written type, or several
 them, and a write of another is refused.
 
 A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
-anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there. A call of a parameter of an
-export ends it in that function alone (`nulls.vl:endHere`): who calls the function knows what it hands in.
-So does a call of a parameter of an exported function, where its type is written (`calls.vl:isHanded`).
+anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there.
+So does a call of a parameter of an exported function, where its type is written (`calls.vl:isHanded`). That ends facts in
+the exported function alone (`nulls.vl:endHere`): who calls it knows what the function handed in writes.
 
 **What a call of a set gives** is the join of the results
 ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.
