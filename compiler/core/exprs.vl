@@ -113,7 +113,7 @@ import {
 import { findsChain } from "./chains"
 import { findsDeep, findsZero, plainly } from "./costs"
 import { answersNull, findsArms } from "./dead_tests"
-import { grantOf } from "./generics"
+import { atWritten, grantOf } from "./generics"
 import { OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
   aloneType,
@@ -238,7 +238,7 @@ import {
   widerOf,
 } from "./values"
 import { Answer } from "./record"
-import { answerOf, sharedNamed, topConst } from "./tops"
+import { answerOf, functionOf, sharedNamed, topConst } from "./tops"
 import {
   asOne,
   assignedValue,
@@ -299,8 +299,8 @@ import {
 } from "./nulls"
 import { bothLists, listLiteral, lookedAt } from "./build_lists"
 import { funcOf, heldAt, slotType, varies } from "./types"
-import { calledTok, functionValue, isUsable } from "./closures"
-import { functionOf, isConcrete } from "./known_funcs"
+import { atTypeArgs, calledTok, functionValue, isUsable } from "./closures"
+import { isConcrete } from "./known_funcs"
 import { holdsOther } from "./closed_params"
 import { calledLocal, lambdaHere, passedTo } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
@@ -358,7 +358,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
   return match n {
     NumLit => constant(literalTree(n.numText))
     BoolLit => plain(BOOL, imm(BOOL, n.boolVal))
-    Paren => expr(w, n.parInner, want)
+    Paren => atTypeArgs(w, expr(w, n.parInner, want), node)
     Ident => readName(w, n, node)
     Unary => unary(w, n, node)
     BinExpr => binary(w, n, node, want)
@@ -367,8 +367,8 @@ function valued(w: Walk, node: i32, want: i32): Value {
     StrLit => literalText(n.strText)
     CharLit => character(n)
     NullLit => nullValue()
-    Member => part(w, n, node)
-    Index => element(w, n, node)
+    Member => atTypeArgs(w, part(w, n, node), node)
+    Index => atTypeArgs(w, element(w, n, node), node)
     OptMember => asKnown(w, partOf(w, expr(w, n.omObj, -1), n.omProp, n.omObj, node), node)
     ObjLit => recordLiteral(w, n, node, want)
     ArrayLit => listLiteral(w, n, node, want, armType)
@@ -437,16 +437,15 @@ export function innerAt(w: Walk, node: i32): Answer | null {
 
 function readName(w: Walk, n: Ident, node: i32): Value {
   hearNear(w, node)
-  if callHasTyArgs(node) {
-    return unbuilt(w, node, "type arguments of a function that is not called")
-  }
   const b = bindingOf(w, n.identName)
   if b == null {
     if w.m.twice.has(n.identName) { return goneBy([UNKNOWN]) }
     const a = answerOf(w, w.m, n.identName)
     const h = heard(w)
     if h != null && a.means == "function" { h.means[node] = calledTok(a) }
-    return if isUsable(a) { functionValue(w, a, node, null) } else { asKnown(w, nameOf(topConst(w, n.identName, node)), node) }
+    const f = if a.means == "function" && callHasTyArgs(node) { atWritten(w, a, node) } else { a }
+    if f == null { return noValue() }
+    return if isUsable(f) { functionValue(w, f, node, null) } else { asKnown(w, nameOf(topConst(w, n.identName, node)), node) }
   }
   names(w, node, b)
   if b.ahead {
@@ -461,7 +460,10 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     const own = b.func.object
     const of = () => calledLocal(w, b, node)
     const a = if own == null { of() } else { sinceDeclared(w, b.func.decl, of) }
-    return if a == null { noValue() } else { functionValue(w, a, node, own) }
+    if a == null { return noValue() }
+    if !callHasTyArgs(node) { return functionValue(w, a, node, own) }
+    const f = atWritten(w, a, node)
+    return if f == null { noValue() } else { functionValue(w, f, node, null) }
   }
   if isFinished(w, b, node) { return noValue() }
   if holdsLate(w, b.ty) && !w.kept.includes(node) {
@@ -471,7 +473,7 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     halfBuilt(w, b, node, false)
     if b.parts != null { return noValue() }
   }
-  return readNamed(w, b, node)
+  return atTypeArgs(w, readNamed(w, b, node), node)
 }
 
 // `v`, which a name stands for.

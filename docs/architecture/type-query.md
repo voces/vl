@@ -63,8 +63,8 @@ Positions are 1-based lines and byte columns, as `vl check` reports them.
 
 **The new core makes its own rows** (`VL_CORE=new`). `compiler/core_listing.vl` asks `core/editor.vl:saidAt` of each
 name, which is what a hover shows there, and takes the paths and kinds from the syntax tree
-(`core/declared.vl`). The listing's text, its filters and its words are the same. `driver.vl:otherTypeRows` gives the
-command line those rows in place of `cli_type.vl:typeRows`.
+(`core/declared.vl`). The listing's text, its filters and its words are the same. `driver.vl:checkedTypeRows` gives the
+command line the rows of the core in use; today's are `check_type_rows.vl:typeRows`.
 
 **The listing is cached per file, by the seed.** The listing depends on the file and its import
 closure, never on the query. The seed asks the host for it first (`CMD_CACHE_GET`, kind `type`,
@@ -101,7 +101,7 @@ host serves the effect and decides nothing.
 - Owner of the answer: `compiler/check_query.vl:symHoverAnswerAtTok`, reached from a position
   through `compiler/check_query.vl:symWordTokAt`.
 - Readers: `compiler/driver.vl:hoverTypeStrAt` (the seed export hover reads,
-  `lsp/src/wasmChecker.ts`) and `compiler/cli_type.vl:typeRows`. `typeListing` writes its rows, and
+  `lsp/src/wasmChecker.ts`) and `compiler/check_type_rows.vl:typeRows`. `cli_type.vl:typeListing` writes its rows, and
   `compiler/cli_type.vl:typeByNames` and `compiler/cli_type.vl:typeAt` filter them (`vl type`,
   driven by `compiler/cli.vl:cliTypeServe`).
 

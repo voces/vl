@@ -63,7 +63,7 @@ every module's rename map is built (`modCollectSelfFns`) before the first statem
 name apart (`modShadowBind`), the rule an ambient function has, so no binding captures the import.
 `std:math` re-exports them under their plain names. A plain name is bound only by an import or a
 declaration: a read that no rename row and no shadow binds is renamed apart to a spelling nothing
-declares (`compiler/driver.vl:modIntrUnboundRenamed`; the single-source rewrite adds a row for a
+declares (`compiler/today_build.vl:modIntrUnboundRenamed`; the single-source rewrite adds a row for a
 top-level declaration), so it is the undeclared name, which `undeclaredImportRaise` refuses naming
 `std:math`, the plain names' one home, whichever other module exports a same-named function.
 
@@ -126,7 +126,7 @@ declaration as its origin (`driver.vl:modExportOrigin`). `vl std
 - `compiler/driver.vl:intrOfExport`: the intrinsic a `vl:intrinsics` export binds (producer);
   `compiler/driver.vl:modIntrTarget` is its merge target and notes the plain name, which
   `modShadowBind` and `modRenamed` read to rename a same-named binding apart, and
-  `compiler/driver.vl:modImportIsIntrinsic` reads the origin for the reserved-name check.
+  `compiler/today_build.vl:modImportIsIntrinsic` reads the origin for the reserved-name check.
 - `compiler/driver.vl:stdExportsText`: the std export table the generator reads back.
 - `scripts/gen-std.vl:collectStdSources`: the walk every embedded copy is written from.
 
