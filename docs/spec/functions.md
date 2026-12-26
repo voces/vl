@@ -409,6 +409,10 @@ other value the function flows into. A function no call instances still builds: 
 parameters take the default the hole would take at check (`i32` when unconstrained). A shape
 function is the exception ([T9.11](#t9-11)).
 
+Everything [T9.5](#t9-5) and [T9.5a](#t9-5a) say of a parameter with no annotation holds of one
+annotated with an unbounded type parameter, `p: T`, where no type argument is written and every
+argument that binds `T` is a literal or a binding that holds only a record literal.
+
 ```vl
 function inc(a) { return a + 1 }
 print(inc(2)) // prints 3
@@ -428,10 +432,8 @@ function tag(a) { return a + "!" }
 print(tag(1)) // refused: operator '+' is not defined for i32 and string
 ```
 
-> Why: An unannotated parameter and an unbounded `<T>` are one hole, so deleting `<T>` changes what
-> a program means only where a literal, or a binding holding only a record literal, takes its type
-> from the body, below. A
-> function no call instances still builds because an unconstrained hole has one default, and it
+> Why: An unannotated parameter and an unbounded `<T>` are one hole, so deleting `<T>` never changes
+> what a program means. A function no call instances still builds because an unconstrained hole has one default, and it
 > applies here as it does everywhere else.
 
 > Status: partial: a body that does not check at the default is built with no body.
@@ -484,8 +486,6 @@ otherwise the literal is built there. Every other must admit the resulting type.
 - a function type, for a hole the body also meets at another function type, or calls at an arity
   or argument type it does not take.
 
-A declared `<T>` is never bound by its body's destinations; its call binds it ([T9.6](#t9-6)).
-
 ```vl
 type W = { x: f64 }
 function halfOf(p) {
@@ -510,29 +510,28 @@ print(first(xs))
 ```
 
 ```vl
+// diverges: see Status
 type W = { x: f64 }
-function widenT<T>(p: T): f64 {
-  const w: W = p // refused: {x: i32} is not W: they store field `x` differently
+function widen<T>(p: T): f64 {
+  const w: W = p
   return w.x
 }
-print(widenT({ x: 1 }))
+print(widen({ x: 1 })) // prints 1
 ```
 
 > Why: A delivery on one line must not turn another line's integer division into a float one, so it
 > converts the value and leaves the parameter alone. A list or record is shared and cannot be
 > converted there, and a number whose type the destination does not admit has no implicit
-> conversion, so a literal of either is built at the type it will be delivered at. A declared `<T>`
-> promises a body that works at every type its callers pick, so its body never chooses its type.
+> conversion, so a literal of either is built at the type it will be delivered at.
 
-> Status: partial: at a destination that is not a plain number type, only a name with a type
+> Status: partial: a parameter annotated `T` takes no type from the body. At a destination that is not a plain number type, only a name with a type
 > annotation keeps its own type; any other argument takes the destination's. A call above the
 > declaration, of a function with a declared result or through an alias, misses a destination the
 > body assigns to; above a nested function's declaration, it misses every destination.
 
 <a id="t9-5a"></a>**T9.5a** An integer literal passed to a parameter with no annotation is an `i64`,
 where it would be an `i32`, if the body delivers the parameter to an `i64` and no use needs the
-`i32`. This is an exception to [T9.5](#t9-5), which leaves the parameter at its argument's type. A
-declared `<T>` is bound by its call ([T9.6](#t9-6)), so its literal stays an `i32`.
+`i32`. This is an exception to [T9.5](#t9-5), which leaves the parameter at its argument's type.
 - **Literal:** a number written in the call, negated or in arithmetic over literals too. An `if` or
   `match` is not one, and neither is an expression that reads a name. A name keeps its type, a
   `const` included ([types.md §T2.4](types.md#t2-4)).
@@ -558,6 +557,15 @@ print(next(k)) // prints -2147483648
 ```
 
 ```vl
+// diverges: see Status
+function next<T>(x: T): T {
+  const b: i64 = x
+  return x + 1
+}
+print(next(2147483647)) // prints 2147483648
+```
+
+```vl
 function at(x) {
   const b: i64 = x
   return [10, 20][x] // an index is an i32, so `x` is one
@@ -576,7 +584,7 @@ print(r) // prints -2147483648
 > an integer division stays one. A use that needs an `i32` wins, so no call is refused for a width
 > its literal does not show.
 
-> Status: partial: a delivery from an arm of an `if`, `match` or `??` does not count. A call above
+> Status: partial: a literal passed to a parameter annotated `T` stays an `i32`. A delivery from an arm of an `if`, `match` or `??` does not count. A call above
 > the declaration, of a function with a declared result or through an alias, misses a destination
 > the body assigns to; above a nested function's declaration, it misses every destination. A
 > literal passed in a recursive call, direct or through another function, stays an `i32`. Where
@@ -586,7 +594,8 @@ print(r) // prints -2147483648
 > `i32`, the program may be refused. Each parameter that needs an `i32` is one or more further
 > checks of the program, so many of them make a check slow.
 
-<a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
+<a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments, a literal argument by
+[T9.5](#t9-5). Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or
 `f64`, `f32` to `f64`), the parameter binds at the wider type, whatever the argument order. An
 argument that only a union of type parameters admits binds every one of them to its type.

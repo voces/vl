@@ -9,7 +9,7 @@ Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 <a id="e1-1"></a>**E1.1** Binary operators bind as follows, loosest first. Every level is left-associative.
 
 ```text
-??  ||   <   &&   <   |   <   ^   <   &   <   ==  !=   <   <  <=  >  >=   <   <<  >>  >>>   <   +  -   <   *  /  %
+||   <   &&   <   ==  !=   <   <  <=  >  >=   <   ??   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  %
 ```
 
 ```vl
@@ -18,20 +18,36 @@ print(10 - 4 - 3) // prints 3
 print(1 << 2 + 1) // prints 8
 ```
 
-`&`, `|` and `^` bind looser than `==`. So `6 & 3 == 2` is `6 & (3 == 2)`, and that
-is refused.
+Every operator that computes a value binds tighter than the comparisons, and the comparisons bind
+tighter than `&&` and `||`. So `6 & 3 == 2` is `(6 & 3) == 2`.
 
 ```vl
-print(6 & 3 == 2) // refused: operator '&' is not defined for i32 and boolean
+// diverges: see Status
+print(6 & 3 == 2) // prints true
 ```
 
-<a id="e1-2"></a>**E1.2** `??` and `||` share a level, and mixing them without parentheses is refused.
+> Why: Each operator then takes operands the operators below it produce: `6 & (3 == 2)` has no meaning.
+
+> Status: partial: `&`, `|` and `^` bind looser than the comparisons.
+
+<a id="e1-2"></a>**E1.2** `??` binds tighter than the comparisons and looser than every other operator that
+computes a value. Its default may be arithmetic, and its result may be compared or tested without
+parentheses.
 
 ```vl
-const x: i32 | null = null
-const c = false
-print(x ?? 3 == 3 || c) // refused: unparenthesized `??` mixed with `||` — add parentheses to make the grouping explicit
+// diverges: see Status
+const m = Map<string, i32>()
+m["a"] = 5
+const other = false
+print(m["a"] ?? 0 > 3) // prints true
+print(m["b"] ?? 2 + 1) // prints 3
+print(m["b"] ?? 0 == 5 || other) // prints false
 ```
+
+> Why: `??` supplies a value where one is missing, so what follows applies to the value and not to
+> its default alone.
+
+> Status: partial: `??` binds at the level of `||`, below the comparisons, and mixing it with `||` or `&&` without parentheses is refused.
 
 <a id="e1-3"></a>**E1.3** The cast operators `as`, `as?`, `as!` and `as%` bind tighter than every binary
 operator. Every prefix operator (`-`, `!`, `~`, `++`, `--`) binds tighter than a cast.
@@ -405,7 +421,7 @@ print(t("c") || t("d"))
 
 <a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b`, and the type of `a ?? b`, are defined in [records.md §T5.2](records.md#t5-2), and
 how far `?.` guards its chain in [§T5.2a](records.md#t5-2a).
-`??` binds at the loosest binary level ([E1.2](#e1-2)).
+`??` binds tighter than the comparisons ([E1.2](#e1-2)).
 
 ```vl
 type P = { name: string }
@@ -1311,7 +1327,9 @@ function takes the call unless its `self` is declared with a first-parameter cla
 an un-annotated `self` or one typed by a bare type parameter always takes it. The receiver alone
 decides, as an overload is chosen by its first parameter ([modules.md §M5.1](modules.md#m5-1)): a
 function that takes the call and whose `self` type or arity does not fit is refused, never passed
-over to the built-in. Inside a generic function, a call whose receiver's type mentions a type
+over to the built-in. A record `self` admits every record with its fields
+([records.md §T4.6](records.md#t4-6)), so `x.f(a)` runs wherever `f(x, a)` does; where several `f`s
+admit `x`, [modules.md §M5.1](modules.md#m5-1) chooses. Inside a generic function, a call whose receiver's type mentions a type
 parameter is resolved per instance, in the same order, on the instance's receiver type; at an
 instance where a built-in method or a field takes the call, it must fit how the body used it (its
 arity, its argument types and, for a built-in, its result type). Every fact the language states
@@ -1330,6 +1348,16 @@ function show<T>(x: T): string { return x.tag() }
 print(show(3)) // prints fn
 const r: R = { tag: () => "field" }
 print(show(r)) // prints field
+```
+
+```vl
+type P = { x: i32 }
+type Q = { x: i32, y: i32 }
+function show(self: P) { print(self.x) }
+const q: Q = { x: 1, y: 2 }
+show(q)
+q.show()
+// prints 1, 1 (one per line)
 ```
 
 ```vl

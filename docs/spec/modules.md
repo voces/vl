@@ -106,6 +106,44 @@ print(cfg.n) // prints 9
 > assign imported `let`s, the compiler's own included; a read-only rule would need a setter for
 > each. The price is that no analysis of a module's `let` may assume only its own module writes it.
 
+<a id="m2-3a"></a>**M2.3a** `export readonly let` exports a name that importers can read and only its own module can
+assign. An importer sees every new value, as with any export ([M2.2](#m2-2)).
+
+- **The name, not the value.** `readonly` before `let` covers assigning the name, compound assignment
+  and `++` included. A list stays writable through it unless its type is `readonly` too
+  ([records.md §T6.2](records.md#t6-2)).
+- **A re-export** keeps the mark, and the module that re-exports the name is an importer of it.
+- **Elsewhere** it is refused: on a `const`, which no module can assign, and on a `let` that is not
+  exported.
+
+```vl
+// diverges: see Status
+// file: counter.vl
+export readonly let count = 0
+export function bump() { count = count + 1 }
+// file: main.vl
+import { bump, count } from "./counter"
+
+bump()
+print(count) // prints 1
+```
+
+```vl
+// diverges: see Status
+// file: counter.vl
+export readonly let count = 0
+// file: main.vl
+import { count } from "./counter"
+
+count = 5 // refused: `count` can't be assigned here: ./counter exports it as `readonly let`
+```
+
+> Why: A module can then keep a value that others watch without exporting a function that reads it, and
+> a plain `export let` needs no function that writes it. `let` says that the value changes, and
+> `readonly` says who cannot change it.
+
+> Status: planned.
+
 <a id="m2-4"></a>**M2.4** A type that an exported declaration uses need not be exported itself. An importer
 can use a value of that type through its fields and the functions that take it, but cannot
 write the type's name.
@@ -434,6 +472,9 @@ has its members' classes, so two first parameters overlap when they share a clas
 parameter, an un-annotated parameter, an anonymous record and a nullable type overlap every class.
 A one-member alias has its member's class, and a function with no parameters has a class of its
 own. A method call on a union receiver whose members reach different candidates is refused.
+A record receiver also reaches the functions declared for records with fewer fields
+([records.md §T4.6](records.md#t4-6)): the function for its own record takes the call, and with none,
+a call that reaches two is refused.
 
 ```vl
 type P = { n: i32 }
@@ -442,6 +483,18 @@ function show(self: i32 | boolean): string { return "nb" }
 const p: P = { n: 1 }
 print(p.show()) // prints P
 print((3).show()) // prints nb
+```
+
+```vl
+type P = { x: i32 }
+type Q = { x: i32, y: i32 }
+type S = { x: i32, y: i32, z: i32 }
+function show(self: P): string { return "P" }
+function show(self: Q): string { return "Q" }
+const q: Q = { x: 1, y: 2 }
+const s: S = { x: 1, y: 2, z: 3 }
+print(q.show()) // the function for its own record
+print(s.show()) // refused: `.show(…)` on S matches more than one of
 ```
 
 ```vl

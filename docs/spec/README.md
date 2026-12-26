@@ -31,8 +31,22 @@ A change to a rule here is reviewed against the languages in
 
 ## Design principles
 
+These are weighed against each other, not ranked.
+
+* **Maximal inference.** A program with one sensible meaning needs no annotation.
+* **Consistent.** One question gets one answer everywhere. Moving a value into a variable, a list, a
+  field or a function does not change what the program does.
+* **Works as expected.** Someone who knows another widely used language guesses right. What a language
+  keeps only for backward compatibility does not count.
+* **Helpful errors.** An error says what is wrong and what to write instead, for a reader that is
+  often a language model. A rule that cannot be explained that way is a candidate to change.
+* **No silent wrong answers.** A program that cannot do what it says is refused, or stops with a
+  reason.
+* **Pay only for what you use.** A feature costs nothing in a program that does not use it.
 * **One spelling.** The language spells each thing one way. A second spelling is chosen, and
   its rule says so.
+
+The standard library has its own ([std.md](std.md#std1)).
 
 ## Conventions
 
