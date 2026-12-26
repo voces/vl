@@ -9,29 +9,31 @@ import { passedTo } from "./functions"
 import { MACHINE, machineAnswer } from "./numbers"
 import { given, isOpen, isOwnOpen } from "./opens"
 import { Answer, Instance } from "./record"
-import { membersOf, structure } from "./shapes"
+import { membersOf, structure, typeKey } from "./shapes"
 import { sortOf, typeAt } from "./table"
 import { answerOf } from "./tops"
 import { Run, Walk, funcAt } from "./values"
 import { nodeAt } from "./tree"
 
-// Whether taken `i` knows what is around it, where it is a function inside another: a walk of what calls it
-// says. `seen` has those that were asked.
-function knowsAround(
-  run: Run,
-  i: Instance,
-  seen: Map<string, boolean>,
-): boolean {
-  if !i.name.includes("/") || i.stands != null { return true }
-  if seen.has(i.key) { return false }
-  seen[i.key] = true
-  const ask = "call " + i.home.key + "#" + i.key
-  const by = run.all.list.find(
-    (p) => p !== i && p.taken && p.asks.has(ask) && knowsAround(run, p, seen),
-  )
-  if by == null { return false }
-  run.remake(by)
-  return true
+// Walks taken `i` once more on a copy, for the functions that it makes. False where that is going on already, or
+// where nothing says what is around `i`, a function inside another: a walk of what calls it does.
+function remade(run: Run, i: Instance): boolean {
+  if run.remaking.has(i.key) { return false }
+  run.remaking[i.key] = true
+  if i.name.includes("/") && i.stands == null && !run.placed.has(i.key) {
+    const ask = "call " + i.home.key + "#" + i.key
+    for p in run.all.list {
+      if p !== i && p.taken && p.asks.has(ask) && !run.placed.has(i.key) {
+        remade(run, p)
+      }
+    }
+  }
+  const known = !i.name.includes("/")
+    || i.stands != null
+    || run.placed.has(i.key)
+  if known { run.remake(i) }
+  run.remaking.delete(i.key)
+  return known
 }
 
 // The function of type `name` inside another of a taken module, whose maker is walked again to tell, or null.
@@ -39,12 +41,19 @@ function madeAgain(run: Run, name: string): Answer | null {
   const i = if isInnerName(name) { run.makes[name] } else { null }
   if i == null || !i.taken { return null }
   const commons = run.commons.length
-  if !knowsAround(run, i, Map()) { return null }
-  run.remake(i)
-  return if run.commons.length > commons { null } else { run.funcs[name] }
+  if !remade(run, i) || run.commons.length > commons { return null }
+  return run.funcs[name]
 }
 
-// The function that a value of type `t` is, or null where its type does not say.
+// The types, with their names, of what a value of function type `ty` captured, or null.
+export function heldBy(w: Walk, ty: i32): i32[] | null {
+  const key = typeKey(w.ts, ty)
+  if !w.run.held.has(key) { functionOf(w, ty) }
+  return w.run.held[key]
+}
+
+// The function that a value of type `t` is, or null where its type does not say. Nothing else reads `Run.funcs`,
+// which lacks those of a taken module until something asks.
 export function functionOf(w: Walk, t: i32): Answer | null {
   const n = typeAt(w.ts, structure(w.ts, ownOf(w.ts, t)))
   if n.form != "known" { return null }
@@ -75,16 +84,9 @@ export function functionOf(w: Walk, t: i32): Answer | null {
   return if a != null && (a.means == "function" || a.means == "extern") { a } else { null }
 }
 
-// Whether the function that type `t` names is inside another of a module taken from the build before,
-// which has what it gives and not how it is made.
-export function isTaken(w: Walk, t: i32): boolean {
-  const n = typeAt(w.ts, t)
-  return n.form == "known" && isInnerName(n.name) && !w.run.funcs.has(n.name)
-}
-
 // Whether known function `m` is one made at an open type parameter that a use now decides.
 export function isPast(w: Walk, m: i32): boolean {
-  const f = w.run.funcs[typeAt(w.ts, structure(w.ts, ownOf(w.ts, m))).name]
+  const f = functionOf(w, m)
   const own = if f == null { null } else { f.within }
   return own != null
     && own.args.some(
