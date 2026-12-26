@@ -288,6 +288,12 @@ print(1.tag() + "a".tag())
   // An import names what the other module has, whatever this one calls by that name.
   const renamed = `import { count as last } from "std:array"\nconst count = "x"\nprint(last([1], 1))\nprint(count)\n`;
   assertEq((await listing(renamed, "--at", "1:10")).out.includes("=>"), true, "a name imported under another");
+  // A function inside a generic one that reads its variable.
+  const inside = "function g<T>(r: T): T {\n  const f = () => r\n  return f()\n}\nprint(g(1))\n";
+  assertEq((await listing(inside, "r", "f", "g")).out, `1:10 function g: <T>(r: T) => T
+1:15 parameter g.r: T
+2:9 local g.f: () => i32
+`, "a lambda in a generic function");
   const none = await listing(text, "nope", "--at", "6:9");
   assertEq(none.code, 1, "exit code");
   assertEq(none.err.split("\n").length, 3, "lines about what has no answer");
