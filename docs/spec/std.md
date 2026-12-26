@@ -851,6 +851,8 @@ const c = fromJson<Config>(
 if c is JsonError { print(c.msg) } else { print(c.value.port) } // prints 8080
 const d = fromJson<Config>("{\"port\": 1, \"mode\": \"dim\"}")
 if d is JsonError { print("\{d.kind} \{d.path}") } // prints mismatch /mode
+const e = fromJson<Config>("{\"prot\": 1}", "strict")
+if e is JsonError { print("\{e.kind} \{e.path}") } // prints unknown /prot
 const j = parseJson("{\"ports\": [80, null]}")
 if j is JsonError { print(j.msg) } // `at` would make it `null`
 const p = j.at("ports").fromJsonValue<i32[]>()
@@ -888,24 +890,32 @@ const r = fromJson<string | i32>("1") // refused: `fromJson` reads strings, numb
 - A member that the record has no field for is dropped.
 - A name that comes twice is an error, as for `parseJson`.
 
+**Strict reading.** Both functions take a second argument, `mode`, which is `"lenient"` if you leave it
+out. With `"strict"`, a member that the record has no field for is an error. This holds for every record
+inside `T`, also one in a list or a map. A map still takes any name and a `Json` any value, and nothing
+else changes: `8080.0` can be an `i32` in both modes.
+
 **What is shared.** A part that `fromJsonValue` reads as `Json`, or as a union of members of `Json`,
 is that part itself and not a copy. Every other list, map and record is new.
 
 **The error** is the first one found:
-- **`kind`** is `"mismatch"` for a value that does not fit, `"missing"` for a missing member, and
-  otherwise one of `parseJson`'s. After a `"mismatch"`, the rest of the text may not even be JSON.
-- **`path`**, for these two, is a JSON Pointer to the value, or to where the member would be.
-- **`at`** is the position in bytes of the value, or of the object that lacks the member. From
-  `fromJsonValue` it is 0.
+- **`kind`** is `"mismatch"` for a value that does not fit, `"missing"` for a missing member,
+  `"unknown"` for a member that has no field, and otherwise one of `parseJson`'s. After any of these
+  three, the rest of the text may not even be JSON.
+- **`path`**, for these three, is a JSON Pointer to the value, or to where a missing member would be.
+- **`at`** is the position in bytes of the value, of the unknown member's name, or of the object that
+  lacks a member. From `fromJsonValue` it is 0.
 
 `fromJson` goes through the text, and looks for missing members at the end of each object.
-`fromJsonValue` goes through the fields in the order of a field walk ([functions.md
-§T9.12](functions.md#t9-12)). So if several things are wrong, the two may give different errors.
+`fromJsonValue` takes one record at a time. With `"strict"` it first looks for members that the record
+has no field for. Then it goes through the fields in the order of a field walk
+([functions.md §T9.12](functions.md#t9-12)). So if several things are wrong, the two may give different
+errors.
 
 > Why: JSON numbers have no type, and programs write the same count as `8080`, `8080.0` or `8.08e3`. A missing
 > member is `null` as in a record literal ([records.md §T4.4](records.md#t4-4)). An extra one is refused there but
 > dropped here, because whoever wrote the text may have a newer version of the type. The price is that a
-> misspelled optional member goes unnoticed. A text can fit several records of a union, and reading it as
+> misspelled optional member goes unnoticed, unless you ask for `"strict"`. A text can fit several records of a union, and reading it as
 > the first would lose the fields of the others.
 
 > Status: planned: a call of either function is refused with "need a newer compiler than this one".
