@@ -48,6 +48,8 @@ member has may be laid out as another member is, and `Layouts.owns` says which t
 type passes is false, with a warning ([findings](findings.md)). It is refused where that rests on how a wider
 place stores a number, a record or a map, and where the tested record has a field that no member declares.
 Where the type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
+A text that can only be one of some fixed texts is told by its length, by one unit, or by its length and the few units
+where the others differ (`boxes.vl:byUnits`), so the whole text is never compared.
 
 **Lists and maps of several types.** Several types of list in one value are read, counted and walked at each
 type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
@@ -74,9 +76,10 @@ asked for there (`nulls.vl:onlyField`).
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
 one order: typed values, then new lists and records, then constants. A constant takes the type that
 the typed ones give it, and a radix constant beside an `i64` is the number it spells
-(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). Records of the same fields that no literal tells apart are one record of their fields' joins, and one that is not
-new and stores a field unlike it is refused with that field's name (`exprs.vl:notOne`,
-[T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type,
+(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A number whose type widens to another arm's type takes that one, unless an arm is a union of both already
+(`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one record of their
+fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes a
+union (`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type,
 and to a union as the member whose fields and literals are the only ones to take it, or the only one of those
 with all of its fields, or with those alone (`records.vl:onlyOne`).
 A constant goes to a union with several nominal members that take it as the one made of the constant's own type,

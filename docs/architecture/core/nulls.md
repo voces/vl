@@ -21,7 +21,8 @@ its own, and the reference to that is null.
 A test against `null` or a type shows what a variable is (`shownBy`), through `!`, `&&` and `||`; a test of a
 field also shows which types of a union the record that has it can be (`showSplit`). The fact holds
 in the arm that the test guards. After an `if`, a variable is known as what both arms know of it
-(`knowBoth`), or as what the one arm that comes out knows. It names the variable
+(`knowBoth`), or as what the one arm that comes out knows; an `if` that gives a value joins its
+arms the same way (`exprs.vl:ifValue`). It names the variable
 and how often it had been written, so the next write ends it, and the write starts another: the
 variable holds what was written. A test counts when it reads the variable (`sawTest`), so a write
 later in the same condition leaves nothing shown. Each arm of an `if` starts from what held before
@@ -146,7 +147,8 @@ field may change before the call.
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
-  written key under the key's own name.
+  written key under the key's own name. The code of `==` and `!=` runs nothing of the program, so it is left
+  out of the count (`storedSoFar`, `storedNone`).
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
   read by `values.vl:fault`; `Walk.parted` by every end, with the type of the parts it may reach.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
@@ -185,9 +187,9 @@ print, or their refusal.
 - No test after a loop's end or a `break` shows anything.
 - A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
   what it tests, show nothing afterwards.
-- A `return` counts toward a result that is not written where it is in an arm that what is known
-  rules out (`Walk.ruled`), not where it follows such an `if`, another `return` or a call that never
-  returns.
+- A `return` that nothing reaches counts toward a result that is not written, as one in an arm that
+  what is known rules out does, unless a fact that the types of the call give, with no test, stands
+  there (`typedOut`): a type test that decides without a fact is not seen that way.
 - A mistake in an arm that what is known rules out is not reported where it is in a read of the part
   that rules the arm out, where the arm is one of a `match`, or where the fact is of the record
   that holds the tested field.

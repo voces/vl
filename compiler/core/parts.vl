@@ -67,7 +67,7 @@ export function param(m: Making, rep: i32): Opnd {
   return ovOf(irVarNew(m.f, rep, -1, "param", at))
 }
 
-// A part of rep `w.part`, as the function gives it, at rep `to`.
+// A part of rep `w.part`, as the function gives it, at rep `to`, or null where no value of this layout comes there.
 function given(
   m: Making,
   w: Way,
@@ -75,8 +75,8 @@ function given(
   x: Opnd,
   field: i32,
   cross: Cross,
-): Opnd {
-  if w.boxed >= 0 { return cross(m, x, w.boxed, field) ?? x }
+): Opnd | null {
+  if w.boxed >= 0 { return cross(m, x, w.boxed, field) }
   if w.widen.length == 2 {
     return let_(
       m,
@@ -103,6 +103,10 @@ function taken(
   if w.boxed >= 0 { return cross(m, x, field, w.boxed) }
   if w.part == from { return x }
   return if w.partHeap == -1 { null } else { raw(m, "ref.cast", w.part, w.partHeap, x) }
+}
+
+function cutAt(xs: i32[], n: i32) {
+  while xs.length > n { xs.pop() }
 }
 
 // The function `name` that does `op` with a value of rep `rec` that has one of `ways`, whose part is
@@ -136,6 +140,12 @@ export function partFunction(
     const outer = m.at
     const test = if last { v } else { raw(m, "ref.test", plain.bool, w.heap, v) }
     if !last { m.at = [] }
+    const start = m.at.length
+    // What no value of this layout reaches.
+    const never = () => {
+      cutAt(m.at, start)
+      stmt(m, { tpWhy: 0 })
+    }
     let own = raw(m, "ref.cast", w.rep, w.heap, v)
     if op != "read" && op != "write" && op != "size" {
       // These take the list in a variable.
@@ -156,7 +166,8 @@ export function partFunction(
           gfShared: false,
         },
       )
-      stmt(m, { asDst: field, asSrc: given(m, w, part, x, stored, cross) })
+      const o = given(m, w, part, x, stored, cross)
+      if o == null { never() } else { stmt(m, { asDst: field, asSrc: o }) }
     } else if op == "at" {
       stmt(m, { bcV: own, bcIx: ix })
       const x = let_(
@@ -172,7 +183,8 @@ export function partFunction(
           lgSlots: -1,
         },
       )
-      back(given(m, w, part, x, stored, cross))
+      const o = given(m, w, part, x, stored, cross)
+      if o == null { never() } else { back(o) }
     } else if op == "size" {
       back(let_(m, plain.int, { llV: own, llAt: -1 }))
     } else if op == "cut" {
