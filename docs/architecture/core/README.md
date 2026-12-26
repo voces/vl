@@ -227,7 +227,8 @@ test shows a record of two types' fields that mostly no value has. A rep is a
 ## How it is checked
 
 - `scripts/both-cores.vl` runs every program of the repository on the core and grades it by what the
-  program declares. The gate row `both cores` holds `scripts/both-cores/right.txt`.
+  program declares. The gate rows `both cores`, one for each third of them, hold
+  `scripts/both-cores/right.txt`.
 - `tests/vl/core/` has a test for each rule, with the spec's own examples.
 - A test that compiles a program links nearly the whole compiler, which takes minutes, so those tests are
   modules of two files and share their builds: `tests/vl/core/linked_values.test.vl` for values and their types,

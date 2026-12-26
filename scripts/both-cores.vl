@@ -22,6 +22,8 @@
 //                     folder (`scripts/lib/core-records.vl`), as --check does as well
 //   --again         with --check: build every program that is right a second time from what the first build
 //                     left in the cache folder, and not one in four
+//   --shard A/N       every Nth program, from the Ath; the checks of the editor's answers, of std's table
+//                     and of a build after another belong to shard 1
 //   --if-touched      with --check: do nothing when the branch changes nothing the new core uses
 //   --accept          write right.txt again from this run
 //   --only P          the programs whose name starts with P
@@ -40,6 +42,7 @@
 
 import { programArgs } from "std:args"
 import { find, includes, sorted } from "std:array"
+import { parseI32 } from "std:fmt"
 import { Json, JsonError, parseJson } from "std:json"
 import { exit } from "std:process"
 import {
@@ -51,6 +54,7 @@ import {
   toUpperAscii,
   trim,
 } from "std:str"
+import { monotonicNanos } from "std:time"
 import { Utf8Error } from "std:utf8"
 import { JsonMap, die, envOr, exists } from "./lib/common"
 import {
@@ -82,12 +86,18 @@ import {
 
 const VL = envOr("VL_BIN", "scripts/vl-host/target/release/vl")
 const KEPT = "build/both-cores"
+// Where this run keeps its answers: `KEPT`, or a folder of its own for one shard, so that shards run
+// side by side.
+let own = KEPT
 const RIGHT = "scripts/both-cores/right.txt"
 const KNOWN = "scripts/both-cores/known.txt"
 
 // Seconds a program may take, compile and run: a case, and a benchmark or a compiler module.
 const SHORT = "10"
 const LONG = "300"
+// The same for a case with `-O`, which only programs that end by themselves take: wasm-opt needs seconds
+// for a large one, more on a busy machine.
+const SHORT_OPT = "100"
 // Programs one process runs: short ones, and long ones.
 const BATCH = 200
 const FEW = 5
@@ -182,6 +192,28 @@ function programs(only: string, whole: boolean): Program[] {
   return if only == "" { out } else { out.filter((p) => startsWith(p.name, only)) }
 }
 
+let since = monotonicNanos()
+// Prints what `step` took, for the log.
+function took(step: string) {
+  const t = monotonicNanos()
+  print("[\{(t - since) / 1000000000} s] \{step}")
+  since = t
+}
+
+// The part of the programs one run takes: every `of`th, from the `at`th, counted from 1.
+type Shard = { at: i32, of: i32 }
+
+function shardOf(text: string): Shard {
+  if text == "" { return { at: 1, of: 1 } }
+  const cut = split(text, "/")
+  const at = parseI32(cut[0])
+  const of = if cut.length == 2 { parseI32(cut[1]) } else { null }
+  if at == null || of == null || at < 1 || at > of {
+    die("both-cores: --shard takes A/N, not \{text}", 2)
+  }
+  return { at, of }
+}
+
 function shell(cmd: string): string {
   const r = spawn("sh", ["-c", cmd])
   if r.code != 0 { die("both-cores: `\{cmd}` failed: \{r.err}", 2) }
@@ -197,9 +229,11 @@ function tooling(today: string): string {
   )
   const w = "\{KEPT}/tooling-\{key}.wasm"
   if exists(w) { return w }
-  print("building the tooling compiler (about two minutes)")
+  print("building the tooling compiler (four minutes or so, on one core)")
+  // One shard builds it, the others wait: `flock`, where the machine has it.
+  const build = "[ -e \{w} ] || { rm -f \{KEPT}/tooling-*.wasm && VL_COMPILE_GC_BUDGET=3584M VL_GC_STATS=1 VL_CHECK_COST=1 \{VL} build compiler/entry_tooling.vl --compiler \{today} -o \{w}.part 2>&1 && mv \{w}.part \{w}; }"
   const log = shell(
-    "rm -f \{KEPT}/tooling-*.wasm && VL_COMPILE_GC_BUDGET=3584M VL_GC_STATS=1 VL_CHECK_COST=1 \{VL} build compiler/entry_tooling.vl --compiler \{today} -o \{w}.part 2>&1 && mv \{w}.part \{w}",
+    "if command -v flock > /dev/null; then flock \{KEPT}/lock sh -c '\{build}'; else \{build}; fi",
   )
   // For the log alone. Its memory: a half of the compile's heap is the most that can be live. What
   // had the whole program checked again: each cause costs a sixth of the build or so.
@@ -275,7 +309,9 @@ function runAll(
   ps: Program[],
   limit: string,
   batch: i32,
+  opt: boolean,
 ) {
+  const flags = if opt { ["-O"] } else { [] }
   let left = ps
   while left.length > 0 {
     const waves: Wave[] = []
@@ -303,6 +339,7 @@ function runAll(
             dir + "/out",
             "--compiler",
             wasm,
+            ...flags,
             ...g,
           ],
         },
@@ -328,23 +365,6 @@ function runAll(
   }
 }
 
-// Where `p`'s file built with `-O` goes.
-function builtPath(dir: string, p: Program): string {
-  return dir + "/w/" + replaceAll(p.path, "/", "__") + ".wasm"
-}
-
-// Builds `ps` with `-O`. A build that fails leaves only its `.log`.
-function buildAll(dir: string, core: string, wasm: string, ps: Program[]) {
-  writeText(
-    dir + "/builds",
-    join(ps.map((p) => "\{p.path}\n\{builtPath(dir, p)}"), "\n") + "\n",
-  )
-  const one = "rm -f \"$2\"; VL_CORE=\{core} \{VL} build -O --compiler \{wasm} \"$1\" -o \"$2\" > \"$2.log\" 2>&1 || rm -f \"$2\""
-  shell(
-    "mkdir -p \{dir}/w && xargs -P \{spawnJobs()} -n 2 sh -c '\{one}' sh < \{dir}/builds",
-  )
-}
-
 // What each of `ps` did on `wasm`'s core, from `build/both-cores/` where nothing it rests on changed.
 function answers(
   core: string,
@@ -357,9 +377,9 @@ function answers(
     "{ sha256sum < \{wasm}; sha256sum < \{VL}; find std -name '*.vl' | LC_ALL=C sort | xargs sha256sum; echo \{SHORT}; } | sha256sum | cut -c1-16",
   )
   const kind = if opt { core + ".O" } else { core }
-  const dir = "\{KEPT}/\{kind}-\{key}"
+  const dir = "\{own}/\{kind}-\{key}"
   shell(
-    "mkdir -p \{dir}/out && touch \{dir} && ls -dt \{KEPT}/\{kind}-* | tail -n +4 | xargs rm -rf",
+    "mkdir -p \{dir}/out && touch \{dir} && ls -dt \{own}/\{kind}-* | tail -n +4 | xargs rm -rf",
   )
   const index = Map()
   for l in split(rawText(dir + "/index.tsv"), "\n") {
@@ -373,38 +393,32 @@ function answers(
     keys[p.name] = k
     if index[p.name] != k { stale.push(p) }
   }
-  // The file that is run: at `-O` the built one.
-  const run = (p: Program): Program => {
-    const path = if opt { builtPath(dir, p) } else { p.path }
-    return { name: p.name, path, want: p.want, d: p.d, text: p.text }
-  }
   if stale.length > 0 {
     print(
       "running \{stale.length} programs on \{core}'s core"
         + (if opt { " with -O" } else { "" }),
     )
-    const at: string[] = stale.map((p) => answerPath(dir, run(p)))
+    const at: string[] = stale.map((p) => answerPath(dir, p))
     writeText(
       dir + "/stale",
       join(at.map((a) => "\{a}.out\n\{a}.err\n\{a}.died"), "\n") + "\n",
     )
     shell("xargs rm -f < \{dir}/stale")
     const long = (p: Program) => p.want == "text" || p.want == "compiles"
-    if opt { buildAll(dir, core, wasm, stale) }
-    const built = stale.filter((p) => !opt || exists(builtPath(dir, p)))
     runAll(
       dir,
       core,
       wasm,
-      built.filter((p) => !long(p)).map(run),
-      SHORT,
+      stale.filter((p) => !long(p)),
+      if opt { SHORT_OPT } else { SHORT },
       BATCH,
+      opt,
     )
-    runAll(dir, core, wasm, built.filter(long).map(run), LONG, FEW)
+    runAll(dir, core, wasm, stale.filter(long), LONG, FEW, opt)
     for p in stale {
       const k = keys[p.name]
       // A busy machine can end a program too: ask again what didn't end by itself.
-      const a = answerPath(dir, run(p))
+      const a = answerPath(dir, p)
       const byItself = !exists(a + ".died")
         && !(exists(a + ".err")
         && rawText(a + ".err").includes("--case-timeout"))
@@ -416,11 +430,7 @@ function answers(
   }
   const reasons = trapReasons(".")
   return ps.map((p) => {
-    const a = answerPath(dir, run(p))
-    if opt && !exists(builtPath(dir, p)) {
-      const reason = trim(rawText(builtPath(dir, p) + ".log"))
-      return { end: "refused", out: "", reason, faults: [] }
-    }
+    const a = answerPath(dir, p)
     if exists(a + ".died") {
       return { end: "crash", out: "", reason: "the process died", faults: [] }
     }
@@ -615,7 +625,7 @@ function again(rows: Row[], wasm: string, all: boolean): string[] {
     if all || i % 4 == 0 { ps.push(r) }
   }
   const dir = shell(
-    "rm -rf \{KEPT}/again && mkdir -p \{KEPT}/again && realpath \{KEPT}/again",
+    "rm -rf \{own}/again && mkdir -p \{own}/again && realpath \{own}/again",
   )
   writeText(dir + "/list", join(ps.map((r) => r.p.path), "\n") + "\n")
   const build = "\{VL} build --compiler \{wasm} \"$1\""
@@ -707,7 +717,7 @@ function checked(
   wasm: string,
   ps: Program[],
 ): Map<string, string[]> {
-  const dir = "\{KEPT}/warnings-\{core}"
+  const dir = "\{own}/warnings-\{core}"
   shell("rm -rf \{dir} && mkdir -p \{dir}")
   const waves: Wave[] = []
   const groups = roundRobin(
@@ -806,7 +816,7 @@ function warnings(rows: Row[], wasm: string, today: string) {
 
 function records(wasm: string): string[] {
   const dir = shell(
-    "rm -rf \{KEPT}/records && mkdir -p \{KEPT}/records && realpath \{KEPT}/records",
+    "rm -rf \{own}/records && mkdir -p \{own}/records && realpath \{own}/records",
   )
   return brokenRecords(
     shell("realpath $(command -v \{VL})"),
@@ -837,7 +847,7 @@ function flag(argv: string[], name: string): string {
 function main(argv: string[]) {
   const withValue = [
     "--only", "--list", "--why", "--out", "--against", "--page", "--new",
-    "--today",
+    "--today", "--shard",
   ]
   let i = 0
   while i < argv.length {
@@ -863,6 +873,7 @@ function main(argv: string[]) {
   const only = if why != "" { why } else { flag(argv, "--only") }
   const today = if flag(argv, "--today") != "" { flag(argv, "--today") } else { "build/vl-compiler.wasm" }
   const wasm = if flag(argv, "--new") != "" { flag(argv, "--new") } else { tooling(today) }
+  took("tooling")
   if includes(argv, "--records") {
     const bad = records(wasm)
     for b in bad { print(b) }
@@ -871,11 +882,25 @@ function main(argv: string[]) {
     return
   }
   const hash = hashes()
-  const ps = programs(only, includes(argv, "--whole"))
+  const shard = shardOf(flag(argv, "--shard"))
+  if shard.of > 1 && includes(argv, "--accept") {
+    die("both-cores: --accept writes every program, so it takes no --shard", 2)
+  }
+  const all = programs(only, includes(argv, "--whole"))
+  if shard.of > 1 {
+    own = "\{KEPT}/\{shard.at}of\{shard.of}"
+    shell("mkdir -p \{own}")
+  }
+  const ps: Program[] = []
+  for p, k in all {
+    if k % shard.of == shard.at - 1 { ps.push(p) }
+  }
   if ps.length == 0 {
     die("both-cores: no program's name starts with \{only}", 2)
   }
+  took("lists")
   const did = answers("new", wasm, ps, hash)
+  took("answers new")
   const both = includes(argv, "--both") || why != ""
   const asks = (p: Program, a: Answer) => p.want != "compiles"
     && (both
@@ -887,6 +912,7 @@ function main(argv: string[]) {
     if asks(ps[k], did[k]) { asked.push(ps[k]) }
   }
   const told = answers("today", today, asked, hash)
+  took("answers today")
   const rows: Row[] = []
   let next = 0
   for k in 0 until ps.length {
@@ -933,26 +959,31 @@ function main(argv: string[]) {
     )
   }
   const other = if includes(argv, "--opt") { apart(rows, wasm, hash) } else { [] }
+  took("opt")
   for l in other { print(l) }
   if includes(argv, "--warnings") { warnings(rows, wasm, today) }
   if includes(argv, "--accept") { accept(rows) }
   if includes(argv, "--check") {
-    const held = linesOf(RIGHT)
-      .filter((n) => only == "" || startsWith(n, only))
-      .length
+    const right = Map()
+    for n in linesOf(RIGHT) { right[n] = true }
+    const held = rows.filter((r) => right[r.p.name] != null).length
     const now = tally(rows, (r) => r.now.verdict)["right"] ?? 0
     if now > held {
       print("\{now - held} programs are newly right: `--accept` holds them")
     }
-    const bad = [
-      ...broken(rows),
-      ...other,
-      ...refusedByCheck(rows, wasm),
-      ...records(wasm),
-      ...again(rows, wasm, includes(argv, "--again")),
-      ...editorFails(wasm),
-      ...stdTableDiffers(wasm, today),
-    ]
+    const bad = [...broken(rows), ...other]
+    took("broken")
+    for b in refusedByCheck(rows, wasm) { bad.push(b) }
+    took("check")
+    for b in again(rows, wasm, includes(argv, "--again")) { bad.push(b) }
+    took("again")
+    if shard.at == 1 {
+      for b in records(wasm) { bad.push(b) }
+      took("records")
+      for b in editorFails(wasm) { bad.push(b) }
+      for b in stdTableDiffers(wasm, today) { bad.push(b) }
+      took("editor and std's table")
+    }
     for b in bad { print(b) }
     if bad.length > 0 {
       print("\{bad.length} programs break the rule; `--why NAME` shows one")
