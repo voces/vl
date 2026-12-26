@@ -46,7 +46,7 @@ The core has no module-level mutable state. A function takes the table it works 
 argument. It imports the syntax tree, `bind.vl`, `rep_node.vl`, `intern.vl`, `strutil.vl` and
 `const_exact.vl`, and nothing of `check_*`, `emit_*`, `elab_*` or `inst_*`. For the names it offers
 in an error it also reads `check_suggest.vl`, whose answers depend on spellings alone,
-`check_diag_text.vl` and `missing_import.vl`.
+`refusal_text.vl` and `missing_import.vl`.
 
 ## How it works
 
@@ -240,6 +240,9 @@ and the start function fills them from one data segment before it runs any modul
   itself: the two are the same bytes. With `--programs` it builds every program with that compiler and with the one
   that today's core builds, and compares words and bytes. The gate row `new core builds itself` has the core build
   today's compiler (`--entry`), which then writes for itself the bytes that it always writes.
+- `scripts/lib/todays_core.vl` lists the files that leave with today's core. `scripts/arch-ratchets.vl`
+  counts the names that every other file of the compiler imports from them, the code generator's
+  apart, and neither number may rise.
 - `tests/vl/core/` has a test for each rule, with the spec's own examples.
 - A test that compiles a program links nearly the whole compiler, which takes minutes, so those tests are
   modules of two files and share their builds: `tests/vl/core/linked_values.test.vl` for values and their types,

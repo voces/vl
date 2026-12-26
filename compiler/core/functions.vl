@@ -23,13 +23,13 @@ import {
 import { ovOf } from "../ir"
 import { adopted, anyOpen, isOpen } from "./opens"
 import { holdsHole } from "./fits"
-import { assignsIn, freeNames, readNames } from "./free_names"
+import { assignsIn, freeNames, methodNames, readNames } from "./free_names"
 import { Answer, Instance, NEW, asideOf, instanceOf, noteAsk } from "./record"
 import { hasPart, membersOf, structure, typeKey } from "./shapes"
 import { settle } from "./solve"
 import { captures, halfBuilt, isFinished } from "./building"
 import { handedOn, keptConst } from "./nulls"
-import { signatureOf } from "./tops"
+import { holedSignature } from "./tops"
 import {
   Binding,
   Local,
@@ -52,18 +52,8 @@ import {
   placeName,
   unbuilt,
 } from "./values"
-import {
-  I32,
-  NEVER,
-  NOTHING,
-  UNKNOWN,
-  VOID,
-  intText,
-  setBody,
-  typeAt,
-} from "./table"
-import { newtypeOf } from "./types"
-import { fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
+import { NEVER, NOTHING, UNKNOWN, VOID, intText, typeAt } from "./table"
+import { nodeAt, nodeChildren } from "./tree"
 
 // Lambda `decl`, which is walked where it is written, as an answer. Null after a fault. At a place of type
 // `want` it gives what a function there does, with that as its written result (T8.3).
@@ -194,7 +184,24 @@ function meantIn(w: Walk, f: Local): Binding[] {
     const b = meantAt(w, f, name)
     if b != null { out.push(b) }
   }
+  // A function around it is a method too (E11.4).
+  for name in methodNames(f.decl) {
+    const b = meantAt(w, f, name)
+    if b != null
+      && b.func != null
+      && isMethod(b.func.decl)
+      && !out.some((o) => o === b) {
+      out.push(b)
+    }
+  }
   return out
+}
+
+// Whether the first parameter of function `decl` is `self`.
+function isMethod(decl: i32): boolean {
+  const d = funcAt(decl)
+  const p = if d == null || d.fnParams.length == 0 { null } else { nodeAt(d.fnParams[0]) }
+  return p is Param && p.parName == "self"
 }
 
 // The variables and functions around `f` that its body reaches, by itself or by a function that it calls.
@@ -251,32 +258,13 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
   const f = b.func
   const d = if f == null { null } else { funcAt(f.decl) }
   if f == null || d == null { return null }
-  if d.fnTyParams
-      .mapIndexed((_n, k) => fnTpBoundOf(f.decl, k))
-      .some((at) => at >= 0) {
-    unbuilt(w, node, "a bound of a function inside another")
-    return null
-  }
-  if d.fnParams.some((p) => {
-      const q = nodeAt(p)
-      return q is Param && q.parDefault >= 0
-    }) {
-    unbuilt(w, node, "a default in a function inside another")
-    return null
-  }
   if f.sig == null {
     const isPlain = d.fnTyParams.length == 0 && f.within.types === w.i.types
     const own = newWalk(w.run, if isPlain { w.i } else { asideOf(w.m) })
     if !isPlain {
       for name, t in f.within.types { own.i.types[name] = t }
     }
-    for p in d.fnTyParams {
-      const t = newtypeOf(w.ts, w.m.key + "#" + f.key + "#" + p, [])
-      setBody(w.ts, t, I32)
-      w.ts.params.add(t)
-      own.i.types[p] = t
-    }
-    f.sig = signatureOf(own, f.decl, d)
+    f.sig = holedSignature(own, f.key, f.decl, d)
     if f.sig != null && f.gives >= 0 && f.sig.result < 0 {
       f.sig.result = f.gives
     }
@@ -500,9 +488,12 @@ export function bringAround(w: Walk, i: Instance, first: i32) {
   // What it only hands on to a function that it calls has no name here: a nearer variable may have the
   // same one. What it reads itself comes first in `around`.
   const read = freeNames(i.decl)
+  const methods = methodNames(i.decl)
   const brought: string[] = []
   for c in own {
-    if !read.includes(c.name) || brought.includes(c.name) { continue }
+    const isRead = read.includes(c.name)
+      || c.func != null && methods.includes(c.name)
+    if !isRead || brought.includes(c.name) { continue }
     brought.push(c.name)
     bringIn(w, c)
   }
