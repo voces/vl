@@ -81,10 +81,20 @@ through the same bytes (`record.vl:Saved`).
   that a walk comes to them (`stillSays`).
   Such a one is taken when the walk of its module may already stand, so its file has the answers to its questions
   about that module too, which an instance of the group follows from.
-- **How a function inside another was made is in no file.** Where a walk asks for it in a module that was taken
-  (`known_funcs.vl:functionOf`), the build starts again from nothing (`Run.lost`, `reuse.vl:tookWrongly`). So a module
-  has no file when another asks that after it closed (`Run.sought`). An editor asks about bodies, so its builds walk
-  a module with such functions again (`Before.whole`), and so does one whose start runs out of order.
+- **How a function inside another was made is in no file, but which instance made it is** (`Instance.makes`). Where
+  a walk asks for it in a module that was taken (`known_funcs.vl:functionOf`), that instance alone is walked once
+  more on a copy (`reuse.vl:remadeOf`): all it asks has settled, so it says what it said. One that is itself
+  inside another first needs what is around it, which a walk of its caller gives (`knowsAround`). Where that
+  finds nothing, the build starts again from nothing (`Run.lost`) and leaves no file of that module. What
+  values may hold asks for such functions after the last walk, so `compileCore` looks at its end too.
+- **A module that knows a function which another's walk made rests on that module's whole file** (`Module.rests`):
+  its own has the digest of that file, and counts only where the other was taken whole out of the same one. The
+  face would not do: what such a function reaches may come from a third module. Several modules may have made
+  one function (`Run.makers`); one that did itself rests on none of the others for it.
+- **The variables that functions share are in the file of the module whose walk made them** (`Module.commons`), with
+  the types that uses gave them.
+- An editor asks about bodies, so its builds walk a module with functions inside others again (`Before.whole`), and
+  so does one whose start runs out of order.
 - **Where types grow, a build takes nothing and saves nothing** (`growth.vl:noteGrowing`). A call that grows is
   refused (T9.8) by its askers one above the other, and a build that takes part of them doesn't see those. So
   each build looks for an instance that comes to three of its function at wider and wider types, or to half as
@@ -170,9 +180,8 @@ functions that were generated. [`core-walk`](walk.md#how-it-is-checked) says wha
 
 ## Gaps
 
-- A module is walked by each build where another module asks how a function inside one of its own was made, as when
-  it calls what `adder(1)` gave, and where its top level runs out of order beside a function inside another.
-- A function that only its importers call, and that hands on a function inside another, is walked where they are
-  walked (`saved.vl:isTellable`). Its code is still kept.
+- A module is walked by each build where its top level runs out of order beside a function inside another.
+- A function that another module asks for first, and that makes or takes a function inside another, is walked by each
+  build (`saved.vl:isTellable`), and what it calls with it. Its code is still kept.
 - A program in which one function comes to fifty others of itself is walked whole by each build (`growth.vl:isDeep`).
 - A parse still reads the text of every file outside its function bodies.
