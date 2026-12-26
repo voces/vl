@@ -9,16 +9,18 @@ import {
   anyOpen,
   given,
   isOpen,
+  isOwnOpen,
   namedAs,
   openSets,
   resultAt,
   toldBy,
 } from "./opens"
-import { functionsIn, isUnsaid, kindOf } from "./fits"
+import { functionsIn, holdsFunc, isUnsaid, kindOf } from "./fits"
 import {
   ArrayLit,
   BinExpr,
   Call,
+  FuncDecl,
   Ident,
   Member,
   NumLit,
@@ -138,6 +140,7 @@ import {
   isNum,
   isTemp,
   mayBeNull,
+  meets,
   noValue,
   noteRises,
   nothing,
@@ -726,6 +729,30 @@ function run(
     const given = argumentsAt(w, nodes, s.params, s.params, vs, marks)
     return externCall(w, a.name, s, given, node)
   }
+  // Nothing outside a function says what a type parameter is that its own body calls a function with.
+  if within != null && from == null && within.types === w.i.types {
+    for name, t in within.types {
+      if isOpen(w.opens, t)
+        && s.params.concat([s.result]).some((p) => p >= 0 && hasPart(w.ts, p, [t])) {
+        fault(w, node, { q: "unbound", name })
+        return noValue()
+      }
+    }
+  }
+  // An argument of a function value says what a type parameter around the function is, where nothing did yet.
+  if within != null {
+    for p, k in s.params {
+      if p >= 0 && isOpen(w.opens, p) && !isOpen(w.opens, vs[k].ty) {
+        meets(
+          w,
+          vs[k].ty,
+          p,
+          if vs[k].tree == null { "place" } else { "number" },
+          nodes[k],
+        )
+      }
+    }
+  }
   const h = s.holes
   const bare = s.params.map((_p) => false)
   const through = if h == null || args.length > 0 { -1 } else { onlyFrom(w.ts, s, h.types) }
@@ -755,7 +782,15 @@ function run(
   const small = s.result < 0 && w.i.narrow.has(factAt(w, node))
   const result = s.result
   const written = s.params
-  const args_ = types_.map((t) => anyOpen(w.opens, t))
+  // A function in the result has a type parameter that is still open in its own type, and the uses of this call
+  // alone say what it is.
+  const isApart = h != null
+    && within == null
+    && !isAround(w.i, a.node)
+    && mayGiveFunction(w, a, sig)
+  const args_ = types_.map(
+    (t) => if (isApart || within != null) && isOwnOpen(w.opens, t) { t } else { anyOpen(w.opens, t) },
+  )
   // Whether it is a function that nothing calls whose types grow.
   let idle = false
   // A type that the call gives has no name in the instance, which other calls share. Null where the types
@@ -813,18 +848,26 @@ function run(
   // parameters, of which the call reads what it writes.
   let walked = isRead(w.opens, i) || h == null
   if walked { settle(w.run.solve, i, w.i, w.run.walk) }
+  // What the walk of the callee said of a part that belongs to this one is news here.
+  if args_.some(
+      (t) => isOwnOpen(w.opens, t) && !isOpen(w.opens, given(w.opens, t)),
+    ) {
+    w.again = true
+  }
   const unbound = unboundIn(w, h, i, node)
   if unbound != "" {
     fault(w, node, { q: "unbound", name: unbound })
     return noValue()
   }
   const types = vs.map((v) => v.ty)
-  let ty = resultAt(
-    w.opens,
-    i.result,
-    toldBy(w.opens, types, i.opens, "of " + placeName(w, node)),
-    "out " + placeName(w, node),
-  )
+  const carried = toldBy(w.opens, types, i.opens, "of " + placeName(w, node))
+  for t in args_ {
+    if isOwnOpen(w.opens, t) {
+      carried.from.push(t)
+      carried.to.push(t)
+    }
+  }
+  let ty = resultAt(w.opens, i.result, carried, "out " + placeName(w, node))
   // The callee's names for what is still open mean nothing here, and its uses here say what the rest becomes.
   const gives = if i.gives >= 0 && (isOpen(w.opens, i.gives) || isOpen(w.opens, ty)) { ty } else { i.gives }
   const made: Made | null = if gives >= 0 { {
@@ -897,6 +940,29 @@ function run(
   }
   v.made = made
   return v
+}
+
+// Whether function `decl` is among those whose calls led to `i`, or `i` is of it.
+function isAround(i: Instance, decl: i32): boolean {
+  let at: Instance | null = i
+  while at != null {
+    if at.decl == decl { return true }
+    at = at.asker
+  }
+  return false
+}
+
+// Whether what function `a`, of signature `s`, gives may be a function, or hold one, that is made in its body.
+function mayGiveFunction(w: Walk, a: Answer, s: Signature): boolean {
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  return d is FuncDecl
+    && (s.result < 0 || holdsFunc(w.ts, s.result))
+    && hasFunction(d.fnBody)
+}
+
+function hasFunction(ix: i32): boolean {
+  return ix >= 0
+    && (nodeAt(ix) is FuncDecl || nodeChildren(ix).some((k) => hasFunction(k)))
 }
 
 // The parameter of `s` that alone says what type its result has: both are written as one type, and no other
