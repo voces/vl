@@ -1251,11 +1251,46 @@ function lexOperator(
 }
 
 // ---- main scanner --------------------------------------------------------
+// A function body that a reader of a module may leave out: where its `{` stands among the tokens, how
+// many tokens are between its braces, how many nodes, spellings, children of these and names for record
+// patterns its parse makes, and where in the text it begins and its `}` is.
+export type Gap = {
+  tok: i32,
+  toks: i32,
+  nodes: i32,
+  ts: i32,
+  kids: i32,
+  pats: i32,
+  from: i32,
+  to: i32,
+  line: i32,
+  col: i32,
+}
+
+// What the calls of a module's text ask of std: whether a string of it has holes, and the bits of the
+// home modules that its method calls may ask for and those they surely do (`HOME_SPECS`).
+export type HomeCalls = { holes: boolean, may: i32, sure: i32 }
+// What a build knows of a text that parsed without a mistake: the function bodies that a parse may leave
+// out, how many nodes, tokens, spellings and children of these the whole has, and its parse flags. `cuts`
+// has the tokens that the parse did without, of functions that the program doesn't reach (`depSkip`).
+export type Outline = {
+  gaps: Gap[],
+  cuts: i32[],
+  sizes: i32[],
+  flags: i32,
+  homes: HomeCalls,
+}
+
+// What stands for each token of a body that is left out.
+const unreadTok: Tok = { kind: "NEWLINE", text: "", start: -1, line: 1, col: 0 }
+
 // Tokenize `source`, returning the tokens in order terminated by an EOF token, plus any
-// diagnostics. Whitespace is skipped, NEWLINE is emitted as a real token, and `//` / `///`
-// comments are retained as trivia in `lx.comments` rather than emitted into the stream.
-export function tokenize(source: string): LexResult {
+// diagnostics. The bodies of `left`, in order, are left out: tokens that start at -1 stand for theirs.
+// Whitespace is skipped, NEWLINE is a real token, and comments go to `lx.comments`.
+export function tokenize(source: string, left: Gap[] | null = null): LexResult {
+  const gaps = left ?? []
   lexInternReset(source.length)
+  let gap = 0
   const lx: Lexer = {
     src: source,
     pos: 0,
@@ -1367,6 +1402,18 @@ export function tokenize(source: string): LexResult {
       lx.brace = lx.brace + 1
       advance(lx)
       toks.push(mkTok(lx, "LBRACE", startPos, startLine, startCol))
+      if gap < gaps.length && lx.pos == gaps[gap].from {
+        const g = gaps[gap]
+        gap = gap + 1
+        let k = 0
+        while k < g.toks {
+          toks.push(unreadTok)
+          k = k + 1
+        }
+        lx.pos = g.to
+        lx.line = g.line
+        lx.col = g.col
+      }
       continue
     }
     if c == '}' {
