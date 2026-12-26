@@ -56,7 +56,7 @@ import { isListMethod, listMethod } from "./list_methods"
 import { nameTokOf } from "./hear"
 import { isKeyed, listNode } from "./lists"
 import { mapMethod, newMap } from "./maps"
-import { callSite, readField, recordNode } from "./records"
+import { callSite, checkFields, readField, recordNode } from "./records"
 import {
   hasPart,
   isBox,
@@ -121,6 +121,7 @@ import {
   Value,
   Walk,
   argumentsAt,
+  bare,
   besideNull,
   bindingOf,
   event,
@@ -154,15 +155,6 @@ import { asKnown, bumpCall, handedKnown, hasParts, mayWrite } from "./nulls"
 import { elementOf } from "./joins"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
-  // What a literal inside it may set is up to its own place.
-  const around = w.argument
-  w.argument = false
-  const v = called(w, n, node, want)
-  w.argument = around
-  return v
-}
-
-function called(w: Walk, n: Call, node: i32, want: i32): Value {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return noValue() }
   const f = nodeAt(n.callFn)
   if f is Member { return methodOf(w, n, f.memObj, f.memProp, node, want) }
@@ -283,11 +275,8 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   const vs: Value[] = []
   const marks: i32[] = []
   for arg, i in n.callArgs {
-    const around = w.argument
-    w.argument = isLiteral(arg)
     const at = if via != null && i < via.kids.length - 1 { via.kids[i] } else { -1 }
     vs.push(w.run.expr(w, arg, at))
-    w.argument = around
     marks.push(w.b.at.length)
   }
   if via != null {
@@ -392,7 +381,7 @@ function methodOf(
 
 // The type that a record written out as the receiver is built at: that of the `self` that takes it, or -1.
 export function selfFor(w: Walk, all: Answer[], node: i32): i32 {
-  if !(nodeAt(node) is ObjLit) { return -1 }
+  if !(nodeAt(bare(node)) is ObjLit) { return -1 }
   for a in all {
     const s = a.sig
     if s != null
@@ -561,14 +550,11 @@ function ran(
   }
   for arg, i in own {
     const p = places[i]
-    const around = w.argument
-    w.argument = isLiteral(arg)
     const v = w.run.expr(
       w,
       arg,
       if hasHole(w.ts, s, s.params[p]) { -1 } else { s.params[p] },
     )
-    w.argument = around
     nodes[p] = arg
     vs[p] = if moved { inVariable(w, v) } else { v }
     marks[p] = w.b.at.length
@@ -737,6 +723,11 @@ function run(
     const at = signatureAt(w, a, bound, node)
     if at == null { return noValue() }
     s = withMore(at, nodes.length - at.params.length)
+    for p, k in sig.params {
+      if p >= 0 && hasHole(w.ts, sig, p) {
+        checkFields(w, nodes[k], s.params[k])
+      }
+    }
     for p, k in s.params {
       bare[k] = args.length == 0 && parts[k] && same(w.ts, p, vs[k].ty)
     }

@@ -17,9 +17,9 @@ import {
 } from "../ast"
 import { srcmapSingle } from "../srcmap"
 import { Opnd, RMakeRec, ovOf } from "../ir"
-import { includes, mapIndexed, some } from "std:array"
+import { every, includes, mapIndexed, some } from "std:array"
 import { imm, let_, mayResize, stmt } from "./code"
-import { fieldOf } from "./joins"
+import { elementOf, fieldOf } from "./joins"
 import {
   assignedValue,
   builtAt,
@@ -118,6 +118,7 @@ export function callSite(w: Walk, ty: i32, node: i32, callee: i32): Value {
 
 // The record that literal `n` makes, for a place of type `want` or -1.
 export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
+  loosen(w, node)
   const place = raisedTo(w, node) ?? want
   const alone = builtAt(w, place, "record")
   const to = if alone < 0 { onlyOne(w, n, place) } else { alone }
@@ -137,8 +138,13 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
       continue
     }
     const at = if goal == null { -1 } else { goal.names.indexOf(name) }
-    if goal != null && at < 0 && !w.argument {
-      fault(w, node, { q: "extra", on: to, name })
+    if goal != null && at < 0
+      || goal == null && !w.loose.includes(node) && isUnknown(w, want, name) {
+      fault(
+        w,
+        node,
+        { q: "extra", on: if goal == null { want } else { to }, name },
+      )
       known = false
     }
     const v = w.run.expr(
@@ -170,15 +176,12 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     }
   }
   if !known { return noValue() }
-  // An argument may set more fields than its parameter declares, and keeps them.
-  const extra = goal != null && names.some((name) => !goal.names.includes(name))
-  const ty = if goal != null && !extra { to } else { recordOf(
+  const ty = if goal != null { to } else { recordOf(
     w.ts,
     names.mapIndexed(
       (name, i) => ({
         name,
-        ty: declaredAt(goal, name)
-          ?? openFunctions(w.opens, placeName(w, nodes[i]) + " function", vs[i].ty),
+        ty: openFunctions(w.opens, placeName(w, nodes[i]) + " function", vs[i].ty),
         readonly_: false,
       }),
     ),
@@ -211,6 +214,69 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     ) },
   }
   return v
+}
+
+// Notes the records written in the literal at `node`, where uses gave that its type.
+export function loosen(w: Walk, node: i32) {
+  if raisedTo(w, node) != null { loosenIn(w, node) }
+}
+
+function loosenIn(w: Walk, node: i32) {
+  const at = bare(node)
+  const n = nodeAt(at)
+  if n is ArrayLit {
+    for x in n.arrElems { loosenIn(w, x) }
+  }
+  if !(n is ObjLit) || w.loose.includes(at) { return }
+  w.loose.push(at)
+  for f in n.objFields {
+    const init = nodeAt(f)
+    if init is FieldInit { loosenIn(w, init.fiValue) }
+  }
+}
+
+// The records among the members of `t`.
+function recordsIn(w: Walk, t: i32): i32[] {
+  return if t < 0 { [] } else { membersOf(w.ts, t).filter((m) => recordNode(w, m) != null) }
+}
+
+// Whether `t` has records in it, none of which has field `name`.
+function isUnknown(w: Walk, t: i32, name: string): boolean {
+  const all = recordsIn(w, t)
+  return all.length > 0 && all.every((m) => fieldOf(w.ts, m, name) < 0)
+}
+
+// Tells of each field that the literal at `node` sets and type `t` does not have, for a literal that was made
+// before its place had a type.
+export function checkFields(w: Walk, node: i32, t: i32) {
+  const n = nodeAt(bare(node))
+  if n is ArrayLit {
+    const e = elementOf(w.ts, t)
+    if e >= 0 {
+      for x in n.arrElems { checkFields(w, x, e) }
+    }
+  }
+  if !(n is ObjLit) { return }
+  const all = recordsIn(w, t)
+  if all.length == 0 { return }
+  for f in n.objFields {
+    const init = nodeAt(f)
+    if !(init is FieldInit) { continue }
+    const has = all.filter((m) => fieldOf(w.ts, m, init.fiName) >= 0)
+    if has.length == 0 {
+      fault(
+        w,
+        bare(node),
+        {
+          q: "extra",
+          on: if all.length == 1 { all[0] } else { t },
+          name: init.fiName,
+        },
+      )
+    } else if has.length == 1 {
+      checkFields(w, init.fiValue, fieldOf(w.ts, has[0], init.fiName))
+    }
+  }
 }
 
 // The member of union `t` that the fields of `n` and the literals among them leave as the only one, so that
@@ -277,11 +343,6 @@ function textAsked(w: Walk, t: i32, name: string): i32 {
     .filter((f) => f >= 0)
   if all.length < 2 || !all.every((f) => isAll(w.ts, f, STR)) { return -1 }
   return unionOf(w.ts, all)
-}
-
-function declaredAt(n: TypeNode | null, name: string): i32 | null {
-  const at = if n == null { -1 } else { n.names.indexOf(name) }
-  return if n == null || at < 0 { null } else { n.kids[at] }
 }
 
 // Whether the text of `n` gives its fields in another order than its type does: that of `goal`, or
