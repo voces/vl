@@ -27,7 +27,9 @@ variable holds what was written. A test counts when it reads the variable (`sawT
 later in the same condition leaves nothing shown. Each arm of an `if` starts from what held before
 it, since the other arm's writes are not on its path. What the right side of `??` or the
 links after `?.` come to know ends with them (`exprs.vl:armWith`), since they run only sometimes.
-Past `a || b`, `a && b` and `a ?? b` two paths meet as after an `if` (`knowPast`): the one that
+A variable of a module that no function assigns (`Module.set`, the names on the left of an
+assignment in a function), that no other module reaches and that is not the host's is ended by
+no call (`Binding.still`). Past `a || b`, `a && b` and `a ?? b` two paths meet as after an `if` (`knowPast`): the one that
 skipped the right side knows what the left side shows, the other what the right side knew at its
 end, and a right side that never comes back (`x != null || panic("x")`) leaves the first alone.
 Where a test needs both sides to have run (`if a && b`), its arm also knows what the right side
