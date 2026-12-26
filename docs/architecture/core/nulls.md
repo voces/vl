@@ -164,9 +164,10 @@ unknown, end what is known of its elements as of any list's.
 A write to a field ends what is known of every field of that name, but for a fact about the field itself that
 says no more than the written type of the value (`wroteField` notes it in `Walk.gave`, `gaveWithin` reads it):
 whichever record the write went to, each field of that name holds either what it held or that value. So
-`q.f = { r: 5 }` leaves `p.f` not null, and `q.f = null` ends it. A fact whose type a test looked inside
-(`p.f is B` where `B` is told by its fields) ends at every write: the value written is known by its written
-type alone.
+`q.f = { r: 5 }` leaves `p.f` not null, and `q.f = null` ends it. A member of the fact's type that a test looked
+inside (`p.f is B` shows an `A` with the fields of a `B` too) is said by no write, whose value is known by its
+written type alone: a write of a `B` leaves the fact and a write of an `A` ends it. The fact says which of its
+steps are its place's (`Fact.hops`), so a name that the test looked at inside the field is not taken for it.
 
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
