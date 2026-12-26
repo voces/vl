@@ -153,7 +153,16 @@ store and a test of the whole record are other mentions. No other value holds su
 of its fields says so (`Spot.own`, from `fieldSpot`), and a write to it is counted under a name of its own
 (`ownStep`) in place of the field's name: only a write through the name ends a fact about it (`wroteField`),
 that write ends nothing else and no caller hears of it, and no call ends it (`Fact.own`, read by `stands`). A
-fact one step deeper, `p.a.f`, has the field's name for `f` and ends at any write of an `f`.
+fact one step deeper, `p.a.f`, has the field's name for `f` and ends at any write of an `f`. A `const` that a
+list literal begins is the same where every identifier of its name is the list of a read or a write at an index, or
+of its `length`: a store at a written key of it is counted under a name of its own (`storedAt`), so it ends what
+is known at that key of that list alone and no caller hears of it. Any other store into a list or a map, and any
+call that stores into one, still ends what is known of its elements.
+
+A write to a field ends what is known of every field of that name, but for a fact about the field itself that
+says no more than the type of the value written (`wroteField`, `Walk.gave`, `gaveWithin`): whichever record the
+write went to, each field of that name holds either what it held or that value. So `q.f = { r: 5 }` leaves `p.f`
+not null, and `q.f = null` ends it.
 
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
@@ -221,8 +230,9 @@ print, or their refusal.
 
 - A record that its name alone reaches is found by the spelling of the name in its block, so the
   mentions of another variable of that name in the block count as its own and may make the answer no. It is a `const` begun by a record literal
-  only: not a `let` that nothing assigns, a record that a call or an `if` gives, a list, or the record inside
-  `{ a: { f: 4 } }`.
+  or a list literal only: not a `let` that nothing assigns, what a call or an `if` gives, or the record inside
+  `{ a: { f: 4 } }`. A write to an element says nothing of the type that it wrote: `ys[0] = 5` ends what is
+  known of `xs[0]` in another list that may be the same one.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`), and for a call of
   an unknown function that does write the part. Inside a function made under a test, the
@@ -232,8 +242,7 @@ print, or their refusal.
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth
   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
-  statement ends what is known of every element. In a loop, a statement that the effect table counts as
-  a store (a `for` over a map among them), and a store at another written key in the loop's own text, ends the element's fact before the loop.
+  statement ends what is known of every element. In a loop, a store at another written key in the loop's own text ends the element's fact before the loop.
 - A write to a field of a record that is one of several types starts no fact.
 - No test after a loop's end or a `break` shows anything.
 - A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes

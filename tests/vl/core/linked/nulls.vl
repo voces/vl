@@ -1591,17 +1591,84 @@ it(
     ] {
       expect(wrong(src).slice(0, 27)).toEqual("operator '+' is not defined")
     }
-    // The count of storing statements takes a `for` over a map for one: the refusal is the core's.
+    // A `for` over a map stores nothing by itself.
     expect(
-      wrong(
-        "function f(m: Map<string, i32 | null>, o: Map<string, i32>): i32 {\n  let t = 0\n  if m[\"k\"] != null {\n    for x in o { t = t + m[\"k\"] }\n  }\n  return t\n}\nconst m: Map<string, i32 | null> = Map()\nm[\"k\"] = 2\nconst o: Map<string, i32> = Map()\no[\"z\"] = 1\nprint(f(m, o))",
-      ).slice(
-        0,
-        14,
+      prints(
+        "map-walk",
+        [
+          "function f(m: Map<string, i32 | null>, o: Map<string, i32>): i32 {\n  let t = 0\n  if m[\"k\"] != null {\n    for x in o { t = t + m[\"k\"] }\n  }\n  return t\n}\nconst m: Map<string, i32 | null> = Map()\nm[\"k\"] = 2\nconst o: Map<string, i32> = Map()\no[\"z\"] = 1\nprint(f(m, o))",
+        ],
       ),
     ).toEqual(
-      "not built yet:",
+      "2",
     )
+  },
+)
+
+it(
+  "keeps what is known of a field past a write of a value of that type, and of a list that its name alone reaches",
+  () => {
+    expect(
+      prints(
+        "typed-write",
+        [
+          "type A = { r: i32 }\ntype R = { f: A | null }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = { r: 5 }\n    return p.f.r\n  }\n  return 0\n}\nconst x: R = { f: { r: 7 } }\nprint(g(x, x))\n",
+        ],
+      ),
+    ).toEqual(
+      "5",
+    )
+    expect(
+      prints(
+        "typed-write-twice",
+        [
+          "type R = { f: i32 | null, n: i32 }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = 3\n    q.f = q.n + 1\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7, n: 1 }\nprint(g(x, x))\n",
+        ],
+      ),
+    ).toEqual(
+      "3",
+    )
+    expect(
+      prints(
+        "own-list",
+        [
+          "function mk(): i32[] | null { return [1, 2] }\nfunction f(): i32 {\n  const xs: (i32[] | null)[] = [mk()]\n  function inner() {\n    const xs: (i32[] | null)[] = [null]\n    return xs[0] = null\n  }\n  if xs[0] != null {\n    inner()\n    return xs[0].length\n  }\n  return 0\n}\nprint(f())\n",
+        ],
+      ),
+    ).toEqual(
+      "2",
+    )
+    expect(
+      prints(
+        "own-list-other",
+        [
+          "function clr(zs: (i32 | null)[]) { zs[0] = null }\nfunction f(zs: (i32 | null)[]): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    clr(zs)\n    zs[0] = null\n    return xs[0] + xs.length\n  }\n  return 0\n}\nprint(f([1]))\n",
+        ],
+      ),
+    ).toEqual(
+      "6",
+    )
+    for src in [
+      "type R = { f: i32 | null }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = null\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
+      "type R = { f: i32 | null }\nfunction g(p: R, q: R, v: i32 | null): i32 {\n  if p.f != null {\n    q.f = v\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x, null))\n",
+      "type R = { f: i32 | string }\nfunction g(p: R, q: R): i32 {\n  if p.f is i32 {\n    q.f = \"s\"\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
+      "type R = { f: i32 | null }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = 3\n    q.f = null\n    q.f = 4\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
+      "type B = { g: i32 | null }\ntype R = { f: B }\nfunction g(p: R, q: R): i32 {\n  if p.f.g != null {\n    q.f = { g: null }\n    return p.f.g + 1\n  }\n  return 0\n}\nconst x: R = { f: { g: 7 } }\nprint(g(x, x))\n",
+      "type R = { f: i32 | null }\nfunction clr(q: R) { q.f = null }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = 3\n    clr(q)\n    q.f = 4\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
+      "type R = { f: i32 | null }\nfunction g(p: R, q: R, n: i32): i32 {\n  let t = 0\n  if p.f != null {\n    for i in 0 until n {\n      t += p.f\n      q.f = if i == 0 { null } else { 2 }\n    }\n  }\n  return t\n}\nconst x: R = { f: 7 }\nprint(g(x, x, 3))\n",
+      "type R = { f: i32 | null }\nfunction set(q: R) { q.f = 3 }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = (q.f = null) ?? 3\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
+      "function f(): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    xs[0] = null\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
+      "function f(i: i32): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    xs[i] = null\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f(0))\n",
+      "function clr(zs: (i32 | null)[]) { zs[0] = null }\nfunction f(): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    clr(xs)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
+      "function f(): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  const ys = xs\n  if xs[0] != null {\n    ys[0] = null\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
+      "function f(): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  const clear = () => { xs[0] = null }\n  if xs[0] != null {\n    clear()\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
+      "function f(): i32 {\n  const xs: (i32 | null)[] = [4]\n  if xs[0] != null {\n    xs.pop()\n    xs.push(null)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
+      "function f(): i32 {\n  const xs: (i32 | null)[][] = [[4, 5]]\n  const row = [xs[0]]\n  if xs[0][0] != null {\n    row[0][0] = null\n    return xs[0][0] + 1\n  }\n  return 0\n}\nprint(f())\n",
+      "function keep(): (i32 | null)[] {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    for x in xs { xs[0] = null }\n    return [xs[0] + 1]\n  }\n  return xs\n}\nprint(keep().length)\n",
+      "function inner(): (i32 | null)[] {\n  const xs: (i32 | null)[] = [null]\n  xs[0] = null\n  return xs\n}\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] != null {\n    const got = inner()\n    got[0] = null\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f([3]))\n",
+    ] {
+      expect(wrong(src).slice(0, 27)).toEqual("operator '+' is not defined")
+    }
   },
 )
 
