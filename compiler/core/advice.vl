@@ -23,6 +23,7 @@ import {
   StrLit,
   TypeRef,
   Unary,
+  exprBodyOf,
 } from "../ast"
 import { nodeAt, nodeChildren, nodeStartTok, tokCol, tokLine } from "./tree"
 import {
@@ -583,16 +584,16 @@ export function bindingNote(ix: i32): string {
 
 // That the call at `ix`, which gives nothing, is of a function that ends in a call and does not return it.
 export function lastCallNote(ix: i32, a: Around): string {
-  const d = calleeOf(ix, a)
-  const last = if d == null { null } else { lastOf(d) }
+  const d = holderFrom(ix, a)
+  const last = if d == null { null } else { lastOf(d.fn) }
   if d == null || last == null { return "" }
   if givesNothingOf(last.ix) {
     return " — `"
-      + d.fnName
+      + d.name
       + "` ends in a value and has no `return`: write `return` before that value"
   }
   return if unreturned(ix, a).length > 0 { " — `"
-    + d.fnName
+    + d.name
     + "` ends in a call and has no `return`: write `return` before that call" } else { "" }
 }
 
@@ -613,10 +614,10 @@ export function unreturned(ix: i32, a: Around): i32[] {
   const out: i32[] = []
   let at = ix
   while out.length < 100 {
-    const d = calleeOf(at, a)
+    const d = holderFrom(at, a)
     if d == null { return [] }
-    if givesValue(d) { return out }
-    const last = lastOf(d)
+    if givesValue(d.fn) { return out }
+    const last = lastOf(d.fn)
     if last == null || out.includes(last.ix) { return [] }
     if givesNothingOf(last.ix) { return out }
     out.push(last.ix)
@@ -625,7 +626,21 @@ export function unreturned(ix: i32, a: Around): i32[] {
   return []
 }
 
-function calleeOf(ix: i32, a: Around): FuncDecl | null {
+// A function, and what a call names it.
+type Callee = { fn: FuncDecl, name: string, node: i32 }
+
+// The function that the call at `ix` runs, or where that is `() => g()`, the one that `g()` runs.
+function holderFrom(ix: i32, a: Around): Callee | null {
+  let d = calleeOf(ix, a)
+  for _ in 0 until 100 {
+    const given = if d == null { -1 } else { exprBodyOf(d.node) }
+    if given < 0 { return d }
+    d = calleeOf(given, a)
+  }
+  return null
+}
+
+function calleeOf(ix: i32, a: Around): Callee | null {
   const n = nodeOr(ix)
   const inner = if n is Paren { n.parInner } else if n is AsExpr { n.asObj } else if n is BinExpr && n.binOp == "??" { n.binLeft } else { -1 }
   if inner >= 0 { return calleeOf(inner, a) }
@@ -633,19 +648,21 @@ function calleeOf(ix: i32, a: Around): FuncDecl | null {
 }
 
 // The one of two arms that gives no value, or the second.
-function calleeOfArms(then: i32, other: i32, a: Around): FuncDecl | null {
+function calleeOfArms(then: i32, other: i32, a: Around): Callee | null {
   const one = calleeOf(endOf(then), a)
-  return if one != null && !givesValue(one) { one } else { calleeOf(endOf(other), a) }
+  return if one != null && !givesValue(one.fn) { one } else { calleeOf(endOf(other), a) }
 }
 
 // The function that a call of `fn` runs, by its name or by a `const` that holds it.
-function calledBy(fn: i32, a: Around): FuncDecl | null {
+function calledBy(fn: i32, a: Around): Callee | null {
   const f = nodeOr(fn)
   const name = if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
   if name == "" { return null }
-  const d = nodeOr(a.declared(fn, name))
-  const own = if d is LetDecl && d.letKw == "const" && f is Ident { nodeOr(d.letInit) } else { d }
-  return if own is FuncDecl { own } else { null }
+  const at = a.declared(fn, name)
+  const d = nodeOr(at)
+  const node = if d is LetDecl && d.letKw == "const" && f is Ident { d.letInit } else { at }
+  const own = nodeOr(node)
+  return if own is FuncDecl { { fn: own, name: if own.fnName == "" { name } else { own.fnName }, node } } else { null }
 }
 
 // What the block at `ix` ends with, or `ix` itself.
