@@ -3,22 +3,24 @@
 
 import {
   BinExpr,
+  Call,
   FuncDecl,
   Ident,
   IfStmt,
+  ImportDecl,
   LetDecl,
   MatchExpr,
-  P,
   Param,
+  Program,
   RetStmt,
 } from "../ast"
 import { isNumIntrinsicName } from "../check_getter_effects"
-import { Around, holderOf, nodeOr, written } from "./around"
-import { AskedPair } from "./asked"
+import { Around, freshName, holderOf, nodeOr, written } from "./around"
+import { AskedEarly, AskedPair } from "./asked"
 import { F32, F64, STR, Types, intText } from "./table"
 import { beganWhole, declOf } from "./advice"
 import { nodeChildren, nodeStartTok, tokCol, tokLine } from "./tree"
-import { kindShown } from "./words"
+import { kindShown, lineOf } from "./words"
 import { showType } from "./shapes"
 
 // That the name called at `callee` is a variable, or a parameter with a type, where there is a function of that name
@@ -31,9 +33,7 @@ export function hidesNote(callee: i32, a: Around): string {
     return ""
   }
   const name = f.identName
-  if name != "print"
-    && !isNumIntrinsicName(name)
-    && !P.nodes.some((n) => n is FuncDecl && n.fnName == name) {
+  if name != "print" && !isNumIntrinsicName(name) && !isAtTop(callee, name, a) {
     return ""
   }
   const t = nodeStartTok(at)
@@ -47,6 +47,17 @@ export function hidesNote(callee: i32, a: Around): string {
     + ":"
     + intText(tokCol(t) + 1)
     + ", which hides the function of that name: rename one of the two"
+}
+
+// Whether the module of node `ix` declares or imports a function `name` at its top level.
+function isAtTop(ix: i32, name: string, a: Around): boolean {
+  let at = ix
+  while a.up[at] >= 0 { at = a.up[at] }
+  return nodeChildren(at).some((k) => {
+    const n = nodeOr(k)
+    return n is FuncDecl && n.fnName == name
+      || n is ImportDecl && n.impLocals.includes(name)
+  })
 }
 
 // That a branch of the `if` or `match` at `ix` gives nothing, where its value is stored as `name`.
@@ -104,10 +115,19 @@ export function wholeSideNote(p: AskedPair, ix: i32, a: Around): string {
 }
 
 // How code past a test keeps what the test showed of the part that `ix` reads.
-export function nameFirst(ix: i32): string {
+export function nameFirst(ix: i32, a: Around): string {
   const part = written(ix)
   if part == "" || nodeOr(ix) is Ident { return "" }
-  const v = if part.startsWith("v") { "w" } else { "v" }
+  // A part that its own statement writes needs the place, and not a copy of its value.
+  let at = holderOf(a, ix)
+  while at >= 0 && nodeOr(at) is BinExpr {
+    const n = nodeOr(at)
+    if n is BinExpr && n.binOp == "=" && written(n.binLeft) == part {
+      return ""
+    }
+    at = holderOf(a, at)
+  }
+  const v = freshName(ix)
   return " — name the value before the test, `const "
     + v
     + " = "
@@ -115,4 +135,19 @@ export function nameFirst(ix: i32): string {
     + "`, then test and use `"
     + v
     + "`"
+}
+
+// Where to put a call whose run reads a variable too early: a statement of the top level can go below it.
+export function laterNote(e: AskedEarly, ix: i32, a: Around): string {
+  const line = lineOf(e.decl)
+  const n = nodeOr(ix)
+  if e.run != "here"
+    || e.bare
+    || line == ""
+    || !(n is Call)
+    || !(nodeOr(holderOf(a, ix)) is Program) {
+    return ""
+  }
+  const name = written(n.callFn)
+  return if name == "" { "" } else { " — call `" + name + "` below the declaration" + line }
 }
