@@ -22,7 +22,7 @@ type Mode = "check" | "emit" | "sym";
 type Step = { diags: string; wasm: string; syms: string; lint: string };
 
 const instance = (replay: number): Seed => {
-  const exp = seedExports();
+  const exp = seedExports("old");
   exp.parseReplaySet(replay);
   return exp;
 };

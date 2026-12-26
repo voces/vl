@@ -4,8 +4,8 @@
 //
 //     vl run scripts/both-cores.vl [-- flags]
 //
-// Runs tests/cases, the benchmarks, std's test files and some of the compiler's modules on
-// `VL_CORE=new` (the tooling compiler, built from this tree when it changed) and grades each by what
+// Runs tests/cases, the benchmarks, std's test files, the examples of the spec and the guide, and some of
+// the compiler's modules on `VL_CORE=new` (the tooling compiler, built from this tree when it changed) and grades each by what
 // it declares (`scripts/lib/core-grade.vl`). A program that declares no output runs on today's core
 // (`build/vl-compiler.wasm`) too, and has to do the same. Answers are kept in `build/both-cores/`,
 // so a program runs again only when it, the compiler, the host or std changed.
@@ -39,17 +39,17 @@
 //   --today W         the same for today's core
 //
 // `scripts/both-cores/right.txt` holds the programs the new core gets right, one a line. known.txt
-// holds the exceptions: name, verdict and reason, tab-separated.
+// holds the exceptions: name, verdict and reason, tab-separated. A program that is refused for one mistake
+// and hides another that the new core accepts is "accepted" (`scripts/lib/core-hidden.vl`).
 
 import { programArgs } from "std:args"
 import { find, includes, sorted } from "std:array"
 import { parseI32 } from "std:fmt"
-import { Json, JsonError, parseJson } from "std:json"
 import { exit } from "std:process"
 import { endsWith, join, replaceAll, split, startsWith } from "std:str"
 import { monotonicNanos } from "std:time"
 import { Utf8Error } from "std:utf8"
-import { JsonMap, die, exists } from "./lib/common"
+import { die, exists } from "./lib/common"
 import {
   Answer,
   Grade,
@@ -68,6 +68,8 @@ import {
   tooling,
   touched,
 } from "./lib/core-programs"
+import { examplePrograms } from "./lib/core-examples"
+import { checkAll, errorLines, hiddenAccepted, place } from "./lib/core-hidden"
 import { brokenRecords } from "./lib/core-records"
 import { spawn, strField, writeText } from "./lib/corpus"
 import { trapReasons } from "./lib/corpus-oracle"
@@ -168,7 +170,7 @@ const ALL = "every file"
 function hashes(): Map<string, string> {
   const out: Map<string, string> = Map()
   const text = shell(
-    "find tests/cases bench tests/vl compiler -name '*.vl' -type f -print0 | xargs -0 sha256sum",
+    "find tests/cases bench tests/vl compiler \{own}/examples -name '*.vl' -type f -print0 | xargs -0 sha256sum",
   )
   for l in split(text, "\n") { out[l.slice(66, l.length)] = l.slice(0, 16) }
   out[ALL] = shell(
@@ -294,12 +296,28 @@ function answers(
       join(at.map((a) => "\{a}.out\n\{a}.err\n\{a}.died"), "\n") + "\n",
     )
     shell("xargs rm -f < \{dir}/stale")
+    const checks = stale.filter((p) => p.want == "checks")
+    const said = checkAll(
+      dir + "/checks",
+      core,
+      wasm,
+      checks.map((p) => p.path),
+    )
+    for p in checks {
+      const errors = (said[p.path] ?? []).filter(
+        (d) => strField(d, "severity") == "error",
+      )
+      writeText(answerPath(dir, p) + ".out", "")
+      if errors.length > 0 {
+        writeText(answerPath(dir, p) + ".err", errorLines(p.path, errors))
+      }
+    }
     const long = (p: Program) => p.want == "text" || p.want == "compiles"
     runAll(
       dir,
       core,
       wasm,
-      stale.filter((p) => !long(p)),
+      stale.filter((p) => !long(p) && p.want != "checks"),
       if opt { SHORT_OPT } else { SHORT },
       BATCH,
       opt,
@@ -612,63 +630,25 @@ function show(r: Row) {
   print("verdict: \{r.now.verdict}, today's \{r.before.verdict}")
 }
 
-function place(d: JsonMap, key: string): i32 {
-  const v = d[key]
-  return if v is f64 { v as! i32 } else { 0 }
-}
-
 // What `vl check` says of each of `ps` on one core: a line for each diagnostic, by path.
 function checked(
   core: string,
   wasm: string,
   ps: Program[],
 ): Map<string, string[]> {
-  const dir = "\{own}/warnings-\{core}"
-  shell("rm -rf \{dir} && mkdir -p \{dir}")
-  const waves: Wave[] = []
-  const groups = roundRobin(
+  const said = checkAll(
+    "\{own}/warnings-\{core}",
+    core,
+    wasm,
     ps.map((p) => p.path),
-    (ps.length + BATCH - 1) / BATCH,
   )
-  for g in groups {
-    waves.push(
-      {
-        prefix: "\{dir}/wave\{waves.length}",
-        argv: [
-          "env",
-          "VL_CORE=\{coreName(core)}",
-          VL,
-          "check",
-          "--batch",
-          "--json",
-          "--compiler",
-          wasm,
-          ...g,
-        ],
-      },
-    )
-  }
-  const why = runWaves(dir, waves, spawnJobs())
-  if why != "" { die("both-cores: " + why, 2) }
   const out: Map<string, string[]> = Map()
-  for w in waves {
-    for l in split(rawText(w.prefix + ".stdout"), "\n") {
-      const r = parseJson(l)
-      if r is JsonError || !(r is JsonMap) { continue }
-      const said: string[] = []
-      const ds = r["diagnostics"]
-      if ds is Json[] {
-        for d in ds {
-          if !(d is JsonMap) { continue }
-          const code = strField(d, "code")
-          const at = "\{place(d, "line")}:\{place(d, "col")}"
-          said.push(
-            "\{if code == "" { strField(d, "severity") } else { code }}\t\{strField(d, "file")}:\{at}: \{strField(d, "message")}",
-          )
-        }
-      }
-      out[strField(r, "file")] = said
-    }
+  for path in said {
+    out[path] = (said[path] ?? []).map((d) => {
+      const code = strField(d, "code")
+      const at = "\{place(d, "line")}:\{place(d, "col")}"
+      return "\{if code == "" { strField(d, "severity") } else { code }}\t\{strField(d, "file")}:\{at}: \{strField(d, "message")}"
+    })
   }
   return out
 }
@@ -787,7 +767,6 @@ function main(argv: string[]) {
     print("a build from the one before is the one from nothing")
     return
   }
-  const hash = hashes()
   const shard = shardOf(flag(argv, "--shard"))
   if shard.of > 1 && includes(argv, "--accept") {
     die("both-cores: --accept writes every program, so it takes no --shard", 2)
@@ -795,11 +774,17 @@ function main(argv: string[]) {
   if only != "" && includes(argv, "--accept") {
     die("both-cores: --accept writes every program, so it takes no --only", 2)
   }
-  const all = programs(only, includes(argv, "--whole"))
   if shard.of > 1 {
     own = "\{KEPT}/\{shard.at}of\{shard.of}"
     shell("mkdir -p \{own}")
   }
+  const all = [
+    ...programs(only, includes(argv, "--whole")),
+    ...examplePrograms(own + "/examples").filter(
+      (p) => startsWith(p.name, only),
+    ),
+  ]
+  const hash = hashes()
   const ps: Program[] = []
   for p, k in all {
     if k % shard.of == shard.at - 1 { ps.push(p) }
@@ -838,6 +823,21 @@ function main(argv: string[]) {
       },
     )
   }
+  const beside = rows.filter((r) => r.now.verdict == "other error")
+  const hides = hiddenAccepted(
+    own + "/hidden",
+    wasm,
+    today,
+    beside.map((r) => r.p),
+    beside.map((r) => r.did.faults),
+  )
+  for r in beside {
+    const h = hides[r.p.name]
+    if h != null {
+      r.now = { verdict: "accepted", causes: ["beside another error: " + h] }
+    }
+  }
+  took("hidden mistakes")
   if why != "" {
     for r in rows { show(r) }
     return

@@ -13,7 +13,8 @@ import { join } from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { wrapStdReader } from "../lsp/src/editorText.ts";
-import { createWasmChecker, type Exports } from "../lsp/src/wasmChecker.ts";
+import { checkerOver, type Exports } from "../lsp/src/wasmChecker.ts";
+import { STD_SOURCES } from "../std/embedded.ts";
 import {
   cacheControl,
   hashedSeed,
@@ -44,12 +45,9 @@ const loadSeedChecker = () => {
   } catch {
     return undefined;
   }
-  const instance = new WebAssembly.Instance(
-    new WebAssembly.Module(bytes as BufferSource),
-    {},
-  );
-  const exports = instance.exports as unknown as Exports;
-  return createWasmChecker(() => exports, wrapStdReader);
+  const module = new WebAssembly.Module(bytes as BufferSource);
+  const make = () => new WebAssembly.Instance(module, {}).exports as unknown as Exports;
+  return checkerOver(make, undefined, wrapStdReader, () => Object.keys(STD_SOURCES));
 };
 
 // Bundle one DOM-free entry with the real build's settings and return its JS text.

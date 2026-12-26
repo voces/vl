@@ -21,14 +21,14 @@ import { wrapStdReader } from "../../lsp/src/editorText.ts";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
-import { loadWasmChecker, seedModule } from "../../lsp/src/wasmCheckerNode.ts";
 import {
   type Completion,
   docMarkdown,
   memberCompletionsFromWasm,
 } from "../../lsp/src/typeFeatures.ts";
 import { completion, initLsp } from "../../playground/src/lspAdapter.ts";
-import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
+import { loadWasmChecker, seedModule } from "../../lsp/src/wasmCheckerNode.ts";
+import { checkerOf } from "./support/seed.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -236,8 +236,7 @@ const module = seedExists
 
 test("field docs: the playground panel carries the same prose", { skip: ignore }, async () => {
   if (!module) throw new Error(`no seed at ${SEED}`);
-  const instance = new WebAssembly.Instance(module, {});
-  initLsp(createWasmChecker(() => instance.exports as unknown as Exports, wrapStdReader));
+  initLsp(checkerOf(module, wrapStdReader));
   // `p.` — the member-completion cursor, one past the dot.
   const src = SRC.replace("print(p)", "print(p.)");
   const cs = await completion(src, { line: 12, character: 8 }, ".");
