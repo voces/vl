@@ -176,8 +176,8 @@ A list of 64 bytes or more crosses in bulk. JS can read a GC array only by a cal
 loader makes one small module with a page of memory (`runtime/loader.js:copierFor`). That module
 imports the word helpers and moves eight bytes per call between the two modules, and JS copies
 the page. It names none of the program's types, since the list crosses to it as an `eqref`, and it
-allocates nothing in them, so the two rules above hold for it. 1.76 MB of text takes about 4 ms
-each way on V8, against 45 ms by the byte. The last few bytes, a shorter list, and a module built
+allocates nothing in them, so the two rules above hold for it. A long text costs about a tenth of
+what it does by the byte on V8. The last few bytes, a shorter list, and a module built
 without the word helpers go a byte a call.
 
 **The loader.**
@@ -232,6 +232,8 @@ vl.instance;               // the raw instance
 - A `boolean` extern global is checked when the module loads. A later write by the host to a
   mutable one is not checked, because the JS API cannot tell a mutable `WebAssembly.Global` from an
   immutable one.
+- A host that calls the byte or word helpers itself with an index past the list's length, but inside
+  its backing, reads or writes bytes that the program doesn't see, with no trap.
 - `__vl_str_of_u8__` trusts its caller to pass UTF-8. The loader passes only `TextEncoder`
   output, but a host that calls the export directly can build a string that is not UTF-8.
 
@@ -245,6 +247,7 @@ No gate of its own. The checks live in these test files:
   - the extern rows equal the module's `extern` imports.
 - `tests/node/loader.ts` covers:
   - every kind in both directions, at the default build and at `-O3`;
+  - lists and texts across the copier's page boundary, and a module without the word helpers;
   - each refused value, refused by name;
   - an inferred `boolean` result;
   - an extern called from the program body that reads `memory`;

@@ -90,7 +90,9 @@ wrapper in `lsp/src/editorText.ts`. Each host serves one root for a whole compil
 binary's table (`scripts/vl-host/src/std_embedded.rs`), the LSP's and playground's
 (`std/embedded.ts`), and `compiler/std_receivers.vl`, the export and receiver table the checker's
 missing-import hint names without loading std. That last table is read off the compiler's own
-check of each std module (`stdExportsText`), so its types are resolved, not spelled. `vl std
+check of each std module (`stdExportsText`), so its types are resolved, not spelled. The hint names the
+module that declares the name, or one that the program imports from already and whose export has that
+declaration as its origin (`driver.vl:modExportOrigin`). `vl std
 --hash` and `vl --version` report which root is in use and its digest.
 
 ## Interface

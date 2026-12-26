@@ -77,6 +77,9 @@ dropped statement gives a scalar (`lint_facts.vl`). They are noted as
 findings are, the two about strings need only the callers there are, and they go to the linter's tables instead of the reader
 (`driver.vl:reportSite`).
 
+The map question has no answer without a check to go with the lint, so `map-has-guard-reread` is not given
+in the editor, which lints before it checks.
+
 A test against null of what a write just put in a variable is not found: a reader keeps it as a check
 (`Fact.wrote`).
 
