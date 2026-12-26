@@ -44,7 +44,6 @@ import {
   SETTLED,
   Signature,
   hasHole,
-  hasPart,
   instanceOf,
   noteAsk,
 } from "./record"
@@ -55,6 +54,7 @@ import { isKeyed, listNode } from "./lists"
 import { mapMethod, newMap } from "./maps"
 import { callSite, readField, recordNode } from "./records"
 import {
+  hasPart,
   isBox,
   literalBase,
   membersOf,
@@ -86,6 +86,7 @@ import {
 import { grows } from "./growth"
 import {
   hasMethod,
+  isStr,
   literalText,
   method,
   ofCodePoint,
@@ -98,8 +99,10 @@ import {
   I32,
   I64,
   NEVER,
+  NOTHING,
   NULL,
   STR,
+  Types,
   UNKNOWN,
   VOID,
 } from "./table"
@@ -114,12 +117,15 @@ import {
   Value,
   Walk,
   argumentsAt,
+  besideNull,
   bindingOf,
   event,
+  exactly,
   factAt,
   fault,
   goneBy,
   handed,
+  handedBack,
   hearNear,
   heard,
   inVariable,
@@ -251,7 +257,8 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   const all = functionsIn(w.ts, f.ty)
   if a == null && via == null && all.length == 0 {
     const form = kindOf(w.ts, f.ty).form
-    if !mayBeNull(w.ts, f.ty) && !NO_FUNCTIONS.includes(form) {
+    if f.ty == NOTHING
+      || !mayBeNull(w.ts, f.ty) && !NO_FUNCTIONS.includes(form) {
       return unbuilt(w, node, "a call of a value")
     }
     fault(w, node, { q: "no function", on: f.ty })
@@ -340,7 +347,7 @@ function methodOf(
   if asksFor(w, name) {
     return unbuilt(w, node, "a method that a bound asks for")
   }
-  if rootOf(w.ts, x.ty) == STR && hasMethod(name) {
+  if (rootOf(w.ts, x.ty) == STR || isStr(w, x.ty)) && hasMethod(name) {
     return method(w, x, name, n.callArgs, of, node)
   }
   if listNode(w, x.ty) != null && isListCall(name) {
@@ -718,6 +725,7 @@ function run(
   }
   const h = s.holes
   const bare = s.params.map((_p) => false)
+  const through = if h == null || args.length > 0 { -1 } else { onlyFrom(w.ts, s, h.types) }
   if h != null {
     const parts = s.params.map((p) => hasPart(w.ts, p, h.types))
     const met = boundBy(w, a, h, s, vs, node, want)
@@ -814,15 +822,24 @@ function run(
     toldBy(w.opens, types, i.opens, "of " + placeName(w, node)),
     "out " + placeName(w, node),
   )
-  // The callee's names for what is still open mean nothing here.
-  const gives = if isOpen(w.opens, i.gives) { ty } else { i.gives }
-  const made: Made | null = if gives >= 0 { { at: [factAt(w, node)], ty: gives, list: null, held: [], parts: null } } else if i.hands >= 0 && vs[i.hands].read == null { vs[i.hands].made } else { null }
+  // The callee's names for what is still open mean nothing here, and its uses here say what the rest becomes.
+  const gives = if i.gives >= 0 && (isOpen(w.opens, i.gives) || isOpen(w.opens, ty)) { ty } else { i.gives }
+  const made: Made | null = if gives >= 0 { {
+    at: [factAt(w, node)],
+    ty: gives,
+    lists: [],
+    held: [],
+    parts: null,
+    exact: if i.exact < 0 || isOpen(w.opens, i.exact) { null } else { i.exact },
+    empty: false,
+  } } else if i.hands >= 0 { handedBack(vs[i.hands]) } else if through >= 0 && !(vs[through].made?.empty ?? false) { handedBack(vs[through]) } else { null }
   if i.gives >= 0 {
-    ty = openSets(
-      w.opens,
-      raisedTo(w, node) ?? ty,
-      "sets " + placeName(w, node),
-    )
+    ty = raisedTo(w, node) ?? ty
+    // No code can add to what only a loop goes over.
+    if node != w.passing {
+      ty = openSets(w.opens, ty, "sets " + placeName(w, node))
+    }
+    ty = besideNull(w.ts, ty, i.result)
   }
   // What the uses of a new list or record out of the call made of it, the callee is told: another
   // instance makes it at that type.
@@ -858,13 +875,11 @@ function run(
   if i.result == VOID || i.result == NEVER {
     stmt(w.b, { efRhs: r })
     if i.result == NEVER {
-      // One that gives nothing yet, in a ring of calls, may still come back, and so would one that is
-      // wrong.
-      // What is wrong in the function being walked does not make its own call come back.
-      const own = i.decl == w.i.decl && i.key == w.i.key
-      const over = (!i.open || i.at == SETTLED) && (!i.wrong || own)
+      // One whose result its body gives may still come back: it gives nothing yet, in a ring of calls,
+      // or something is wrong in it. One written `never` does not, whatever is wrong in it.
+      const over = !i.open || i.at == SETTLED && !i.wrong
       if over { w.live = false }
-      if i.wrong && !own { w.doubt = true }
+      if !over && i.wrong { w.doubt = true }
       stmt(w.b, { tpWhy: 0 })
       if over { end(w.b) }
     }
@@ -879,6 +894,20 @@ function run(
   }
   v.made = made
   return v
+}
+
+// The parameter of `s` that alone says what type its result has: both are written as one type, and no other
+// parameter has a type parameter that is in it. Or -1.
+function onlyFrom(ts: Types, s: Signature, holes: i32[]): i32 {
+  const own = holes.filter((t) => s.result >= 0 && hasPart(ts, s.result, [t]))
+  if own.length == 0 { return -1 }
+  let at = -1
+  for p, k in s.params {
+    if p < 0 || !hasPart(ts, p, own) { continue }
+    if at >= 0 || !same(ts, p, s.result) { return -1 }
+    at = k
+  }
+  return at
 }
 
 // Signature `s` with `count` more parameters, which take the types that a call gives them.
@@ -936,7 +965,7 @@ function chosen(
     const tree = vs[k].tree
     const m = vs[k].made
     if t && m != null && u.first >= 0 {
-      const to = if deliver(w.ts, types[k], u.first, false).how == "refused" { madeAt(w.ts, m, types[k], u.first) } else { -1 }
+      const to = if deliver(w.ts, types[k], u.first, false).how == "refused" { madeAt(w.ts, exactly(w, m), types[k], u.first) } else { -1 }
       if to >= 0 { types[k] = to }
     }
     if !t { continue }

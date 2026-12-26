@@ -1,0 +1,168 @@
+// Findings about a call whose result nothing uses, where the call does nothing else: no statement around it
+// or run after it can tell that it ran. What a call does is read off the code that it runs (`effects.vl`).
+
+import { Call, Ident, Index, Member, OptMember } from "../ast"
+import {
+  IrNode,
+  RCall,
+  SBlock,
+  SBr,
+  SEffect,
+  SGlobalSet,
+  SLet,
+  SLoop,
+  SReturn,
+  STrap,
+} from "../ir"
+import { Said } from "./asked"
+import { Code, UNREACHED } from "./code"
+import { plainly } from "./costs"
+import {
+  Effect,
+  Effects,
+  askAbout,
+  changesOld,
+  effectOf,
+  ensure,
+  isOwnOfStd,
+  newEffects,
+} from "./effects"
+import { Drop, Instance, isStd } from "./record"
+import { fill } from "./saved_code"
+import { VOID } from "./table"
+import { Run, bare } from "./values"
+import { nodeAt } from "./tree"
+
+// `loud` has, for each function read so far, whether its own code does more than give a result.
+export type Unused = { run: Run, fx: Effects, loud: Map<string, boolean> }
+
+export function newUnused(run: Run): Unused {
+  return { run, fx: newEffects(run.ts, run.all, []), loud: Map() }
+}
+
+// Whether expression `node` is a call, or a part of what one gives.
+export function readsCall(node: i32): boolean { return callIn(node) >= 0 }
+
+function callIn(node: i32): i32 {
+  let at = node
+  while at >= 0 {
+    const n = nodeAt(at)
+    if n is Call { return at }
+    if n is Member { at = bare(n.memObj) }
+    else if n is OptMember { at = bare(n.omObj) }
+    else if n is Index { at = bare(n.idxArr) }
+    else { return -1 }
+  }
+  return -1
+}
+
+// What `i` drops, each with whether the call does nothing else.
+export function unusedIn(u: Unused, i: Instance): Said[] {
+  return i.drops.map((d) => {
+    const what = plainly("unused result", VOID, d.node, calledIn(d.node))
+    const said: Said = { node: d.node, what, holds: isIdle(u, i.code, d) }
+    return said
+  })
+}
+
+// The name that the call in `node` is written with, or "".
+function calledIn(node: i32): string {
+  const n = nodeAt(callIn(bare(node)))
+  const f = if n is Call && n.callFn >= 0 { nodeAt(bare(n.callFn)) } else { null }
+  return if f is Ident { f.identName } else if f is Member { f.memProp } else if f is OptMember { f.omProp } else { "" }
+}
+
+function isIdle(u: Unused, code: Code, d: Drop): boolean {
+  fill(u.run.ts, code)
+  const ids: i32[] = []
+  for id in d.from until d.to { ids.push(id) }
+  if !staysIn(code, ids) { return false }
+  // Its own part is enough to tell for most.
+  if does(effectOf(u.fx, code, ids, d.vars)) { return false }
+  const keys = calledBy(code, ids)
+  if anyLoud(u, keys) { return false }
+  ensure(u.fx, keys)
+  return !does(effectOf(u.fx, code, ids, d.vars))
+}
+
+function does(e: Effect): boolean {
+  return changesOld(e) || e.stores || e.host != "" || e.any || e.sets.length > 0
+}
+
+// Whether statements `ids` of `code` neither leave the code around them, nor write a variable of a module,
+// nor stop the program by a trap that is written there. That an index or a number may be out of range
+// doesn't count.
+function staysIn(code: Code, ids: i32[]): boolean {
+  const own: Map<i32, boolean> = Map()
+  for id in ids {
+    const n = code.stmts[id]
+    const label = if n is SBlock { n.bkLabel } else if n is SLoop { n.lpLabel } else { -1 }
+    if label >= 0 { own[label] = true }
+  }
+  for id in ids {
+    const n = code.stmts[id]
+    if n is SReturn || writes(n) || n is SBr && !own.has(n.brLabel) {
+      return false
+    }
+  }
+  return true
+}
+
+function writes(n: IrNode): boolean {
+  return n is SGlobalSet || n is STrap && n.tpWhy != UNREACHED
+}
+
+// The functions that statements `ids` of `code` call.
+function calledBy(code: Code, ids: i32[]): string[] {
+  const out: string[] = []
+  for id in ids {
+    const n = code.stmts[id]
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if r is RCall && !code.calls[r.caCallee].host {
+      out.push(code.calls[r.caCallee].key)
+    }
+  }
+  return out
+}
+
+// Whether one of the functions `from`, or one that they call, does more than give a result as its own code
+// says.
+function anyLoud(u: Unused, from: string[]): boolean {
+  const seen: Map<string, boolean> = Map()
+  const todo = from.slice(0, from.length)
+  while todo.length > 0 {
+    const key = todo.pop()
+    if seen.has(key) { continue }
+    seen[key] = true
+    if isLoud(u, key) { return true }
+    for c in u.run.all.list[u.run.all.byKey[key] ?? 0].code.calls {
+      if !c.host { todo.push(c.key) }
+    }
+  }
+  return false
+}
+
+// Whether the code of function `key` writes a variable of a module, stops by a trap that is written there, or
+// isn't known here.
+function isLoud(u: Unused, key: string): boolean {
+  const had = u.loud[key]
+  if had != null { return had }
+  const k = u.run.all.byKey[key]
+  const i = if k == null { null } else { u.run.all.list[k] }
+  if i == null || i.wrong {
+    u.loud[key] = true
+    return true
+  }
+  fill(u.run.ts, i.code)
+  // What std keeps for itself is asked about, or a change to it would not be seen.
+  for g in i.code.globals {
+    if isOwnOfStd(g.key) && !u.fx.asked.has(g.key) { askAbout(u.fx, g.key) }
+  }
+  // A stop in std is there for a wrong argument, as that of an index is.
+  const lenient = isStd(i.home) && i.home.key != "std:test"
+  const loud = i.code.stmts.some(
+    (n) => n is SGlobalSet || !lenient && writes(n),
+  )
+  u.loud[key] = loud
+  return loud
+}

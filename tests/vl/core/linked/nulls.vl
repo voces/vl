@@ -333,7 +333,7 @@ it("ends what a test showed at a write inside the tested condition", () => {
         + "function f(n: i32): i32 {\n  let x = pick(n)\n  if x != null && h(x = null) { return x + 1 }\n  return 0\n}\nprint(f(5))",
     ),
   ).toEqual(
-    "operator '+' is not defined for i32 | null and i32",
+    "operator '+' is not defined for null and i32",
   )
   expect(
     prints(
@@ -1098,6 +1098,65 @@ it(
   },
 )
 
+it("keeps past `||`, `&&` and `??` what both ways through them know", () => {
+  // A side that never comes back counts for nothing.
+  expect(
+    prints(
+      "past",
+      [
+        "function stop(): never { while true { } }\nfunction f(x: i32 | null, y: string | null, z: i32 | null): i32 {\n  x != null || stop()\n  y ?? stop()\n  z == null && stop()\n  return x + y.length + z\n}\nprint(f(1, \"ab\", 4))",
+      ],
+    ),
+  ).toEqual(
+    "7",
+  )
+  // A side that writes says what it wrote.
+  expect(
+    prints(
+      "past",
+      [
+        "function f(x: i32 | null): i32 {\n  let y = x\n  y != null || (y = 3) == 3\n  let z = x\n  z ?? (z = 7)\n  return y + z\n}\nprint(f(null))",
+      ],
+    ),
+  ).toEqual(
+    "10",
+  )
+  // Where both sides ran, an arm knows what the right one wrote.
+  expect(
+    prints(
+      "past",
+      [
+        "function t(): boolean { return true }\nfunction f(): i32 {\n  let c: i32 | null = null\n  if t() && (c = 5) > 0 { return c + 1 }\n  return 0\n}\nprint(f())",
+      ],
+    ),
+  ).toEqual(
+    "6",
+  )
+  for src in [
+    "function g(c: boolean): boolean { return c }\nfunction f(x: i32 | null, c: boolean): i32 {\n  x != null || g(c)\n  return x + 1\n}\nprint(f(1, true))",
+    "function f(x: i32 | null): i32 {\n  let y = x\n  y ?? (y = null)\n  return y + 1\n}\nprint(f(null))",
+    "let s: i32 | null = 4\nfunction wipe(): boolean { s = null\n  return true }\nfunction f(c: boolean): i32 {\n  if s == null { return 0 }\n  c && wipe()\n  return s + 1\n}\nprint(f(true))",
+    "function t(): boolean { return true }\nfunction f(): i32 {\n  let c: i32 | null = null\n  if t() || (c = 5) > 0 { return c + 1 }\n  return 0\n}\nprint(f())",
+  ] {
+    expect(wrong(src)).toEqual(
+      "operator '+' is not defined for i32 | null and i32",
+    )
+  }
+})
+
+it("calls the methods of a string on one known to be one text", () => {
+  expect(
+    prints(
+      "text",
+      [
+        "function sw(s: string): string {\n  let w = s\n  if w == \"ab!\" { return w.slice(0, 1) }\n  return w\n}\nprint(sw(\"ab!\"))",
+      ],
+    ),
+  ).toEqual(
+    "a",
+  )
+})
+
 it("refuses a function of result `never` whose end is reached", () => {
   for src in [
     "function f(k: i32): never { if k != 0 { print(1) } }\nf(1)",
@@ -1118,6 +1177,15 @@ it("refuses a function of result `never` whose end is reached", () => {
   ).toEqual(
     "`f` is declared `never` but can return — end every path in a call that never returns, such as `panic(msg)` from \"std:panic\"",
   )
+  // One error in a ring of two, called or not.
+  for src in [
+    "function a(c: boolean): never { return b(c) }\nfunction b(c: boolean): never { if c { return a(false) } }\nprint(1)",
+    "function a(c: boolean): never { return b(c) }\nfunction b(c: boolean): never { if c { return a(false) } }\nfunction use(n: i32): i32 {\n  if n > 0 { return n }\n  a(false)\n}\nprint(use(1))",
+  ] {
+    expect(wrong(src)).toEqual(
+      "`b` is declared `never` but can return — end every path in a call that never returns, such as `panic(msg)` from \"std:panic\"",
+    )
+  }
   // One that calls itself for ever, or loops, ends nowhere.
   expect(
     wrong(

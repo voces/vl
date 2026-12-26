@@ -2,7 +2,7 @@
 // stores (`slotOf`) and what a read of it gives (`readOf`) are two questions, since an element of a
 // small integer type is an `i32` once it is read.
 
-import { Held, Made, madeOpen, numeralAs } from "./made"
+import { Held, Made, eitherExact, madeAlone, madeOpen, numeralAs } from "./made"
 import { given, givenSoFar, isOpen, withSets } from "./opens"
 import { deliver } from "./deliver"
 import { BinExpr, Ident, Index } from "../ast"
@@ -54,6 +54,7 @@ import {
   UNKNOWN,
   VOID,
   intText,
+  isContainer,
   typeAt,
 } from "./table"
 import {
@@ -65,8 +66,10 @@ import {
   constant,
   deliverTo,
   delivered,
+  exactly,
   fault,
   goneBy,
+  handedBack,
   held,
   inVariable,
   isApart,
@@ -82,6 +85,7 @@ import {
   unbuilt,
   wrote,
 } from "./values"
+import { slotType } from "./types"
 import { asSeen, eachWay, landsAs, literalOf } from "./unions"
 import { nodeAt } from "./tree"
 
@@ -138,10 +142,14 @@ export function smallRange(t: i32): { least: i64, most: i64 } | null {
 // must be in its range.
 export function intoSlot(w: Walk, v: Value, slot: i32, node: i32): Opnd {
   const m = v.made
+  // A new one that a place gave a type has that one; the numbers in any other are still open.
+  const placed = m == null
+    || !isOpen(w.opens, v.ty)
+    && !same(w.ts, v.ty, madeAlone(w.ts, m.ty))
   meets(
     w,
     slot,
-    if m == null { v.ty } else { withSets(w.opens, madeOpen(w.ts, m.ty), v.ty) },
+    if m == null || placed { v.ty } else { withSets(w.opens, madeOpen(w.ts, m.ty), v.ty) },
     if v.tree == null { "write" } else { "number" },
     node,
   )
@@ -301,6 +309,24 @@ export function partMade(w: Walk, v: Value): i32 {
   return if own < 0 { v.ty } else { own }
 }
 
+// The type of the literal that `v` is, or of what `v` has in it (`Made.exact`), or null.
+export function partExact(w: Walk, v: Value): i32 | null {
+  if holdsFunc(w.ts, v.ty) { return null }
+  if v.tree != null || v.made == null { return partMade(w, v) }
+  return exactly(w, v.made).exact
+}
+
+// Notes that `v` goes into the list or map that is `m`.
+export function putWithin(w: Walk, m: Made | null, v: Value) {
+  if m == null { return }
+  const one = partExact(w, v)
+  for at in m.at {
+    const had = w.within[at]
+    w.within[at] = (if had == null { one } else if had < 0 { null } else { eitherExact(w.ts, had, one) })
+      ?? -1
+  }
+}
+
 // The parts of a new list or record that a variable shared by functions holds: it is made of `vs`, and
 // `names` are its fields, or empty for a list.
 export function heldIn(w: Walk, vs: Value[], names: string[]): Held[] {
@@ -312,7 +338,9 @@ export function heldIn(w: Walk, vs: Value[], names: string[]): Held[] {
     if isShared(w, m) {
       all.push({ path: [name], ty: v.ty })
     } else {
-      for h in m.held { all.push({ path: [name].concat(h.path), ty: h.ty }) }
+      for h in m.held {
+        all.push({ path: [name].concat(h.path), ty: h.ty, short: h.short })
+      }
     }
   }
   return all
@@ -370,7 +398,9 @@ export function isNamed(v: Value): boolean {
 // program's is read once.
 export function named(w: Walk, v: Value): Value {
   if v.tree != null || isNamed(v) || !(v.op is OVar) { return v }
-  return plain(v.ty, stageAt(w.b, v.ty, v.op, w.b.at.length))
+  const x = plain(v.ty, stageAt(w.b, v.ty, v.op, w.b.at.length))
+  x.made = handedBack(v)
+  return x
 }
 
 // `t` with each operand it reads in a variable, since a choice that `t` goes into repeats it.
@@ -542,12 +572,23 @@ export function elementAt(w: Walk, ty: i32, read: Rhs): Value {
   return plain(t, let_(w.b, t, read))
 }
 
-// What element `v` of `list` is where nothing else holds the list: it is made anew with its list.
+// What element `v` of `list`, or value `v` of a map, is where nothing else holds that one: it is made anew with it.
 export function madeElement(w: Walk, list: Value, v: Value): Made | null {
-  const m = list.made
+  const m = if list.made == null { null } else { exactly(w, list.made) }
   if m == null || isNum(shapeOf(w.ts, v.ty)) || isGone(v.ty) { return null }
   const n = typeAt(w.ts, structure(w.ts, m.ty))
-  return if n.form == "list" { { at: [], ty: n.kids[0], list: { made: m, ty: list.ty }, held: [] } } else { null }
+  if !isContainer(n) { return null }
+  const x = if m.exact == null { null } else { typeAt(w.ts, structure(w.ts, m.exact)) }
+  const exact = if x == null || x.form != n.form { null } else { x.kids[x.kids.length - 1] }
+  return {
+    at: [],
+    ty: n.kids[n.kids.length - 1],
+    lists: [{ made: m, ty: list.ty }],
+    // It has a place already, so it gets no more fields than it began with (T4.4).
+    held: [{ path: [], ty: exact ?? slotType(w.ts, v.ty), short: true }],
+    empty: false,
+    exact,
+  }
 }
 
 // Element `at` of `list`, of type `ty`, which is known to be in it. `last` says that it is the last one, and
@@ -674,6 +715,7 @@ export function writeElement(
   const o = intoPart(w, v, p.list.ty, slot, own, "", n.binRight)
   if o == null { return noValue() }
   replaced(w, v)
+  putWithin(w, p.list.made, v)
   // A call or a push in `e` may move the elements, so it has to be over before the store finds them.
   const x = writtenPart(w, o, t, slot, own, used, mayResize(w.b, from), node)
   const os = operandsOf(w, p)

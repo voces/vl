@@ -62,7 +62,7 @@ import {
 } from "../ir"
 import { irRhsEffect } from "../ir_effect"
 import { startsWith } from "std:str"
-import { Code } from "./code"
+import { Code, TRAP_END } from "./code"
 import { ownOf } from "./fits"
 import { WALK_COUNT } from "./maps"
 import { Instance, Instances } from "./record"
@@ -129,6 +129,8 @@ export type Effect = {
   // A host function that it calls, or "", and whether something in it may do anything at all.
   host: string,
   any: boolean,
+  // Whether it may print why it stops.
+  stops: boolean,
   // The code variables from before the stretch that it reads and writes.
   uses: Map<i32, boolean>,
   sets: Map<i32, boolean>,
@@ -145,6 +147,7 @@ function none(): Effect {
     stores: false,
     host: "",
     any: false,
+    stops: false,
     uses: Map(),
     sets: Map(),
   }
@@ -153,7 +156,7 @@ function none(): Effect {
 function size(e: Effect): i32 {
   let n = e.changes.length + e.looks.length + e.gives.length + e.within.length
   for _p, ps in e.puts { n += ps.length }
-  for b in [e.loads, e.stores, e.host != "", e.any] {
+  for b in [e.loads, e.stores, e.host != "", e.any, e.stops] {
     if b { n += 1 }
   }
   return n
@@ -303,6 +306,8 @@ function flat(r: Reading, body: i32[], out: i32[]) {
       if n.rtHas { use(r, [n.rtV]) }
     } else if n is SDrop {
       use(r, [n.dpV])
+    } else if n is SRawOp {
+      use(r, n.srArgs)
     } else if !(n is STrap || n is SBr && !n.brHas) {
       r.out.any = true
     }
@@ -422,7 +427,7 @@ function fieldName(r: Reading, o: Opnd, ix: i32): string {
 function step(r: Reading, id: i32) {
   const n = r.code.stmts[id]
   // The report of a failed cast, which prints.
-  if n is SRawOp { r.out.host = "print" }
+  if n is SRawOp { r.out.stops = true }
   if n is SLet {
     leave(r, n.lDst, valueOf(r, n.lRhs, id))
   } else if n is SEffect {
@@ -462,7 +467,11 @@ function valueOf(r: Reading, h: Rhs, id: i32): Places {
     return ps
   }
   if h is RPrint {
-    r.out.host = "print"
+    if h.pnFlush == TRAP_END {
+      r.out.stops = true
+    } else {
+      r.out.host = "print"
+    }
     return Map()
   }
   if h is RMakeRec {
@@ -639,6 +648,7 @@ function does(r: Reading, key: string, args: Places[], id: i32): Places {
   if e.stores { r.out.stores = true }
   if e.host != "" { r.out.host = e.host }
   if e.any { r.out.any = true }
+  if e.stops { r.out.stops = true }
   for p, ps in e.puts {
     const one: Places = Map()
     one[p] = true
