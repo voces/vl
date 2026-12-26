@@ -21,7 +21,8 @@ its own, and the reference to that is null.
 A test against `null` or a type shows what a variable is (`shownBy`), through `!`, `&&` and `||`; a test of a
 field also shows which types of a union the record that has it can be (`showSplit`). The fact holds
 in the arm that the test guards. After an `if`, a variable is known as what both arms know of it
-(`knowBoth`), or as what the one arm that comes out knows. It names the variable
+(`knowBoth`), or as what the one arm that comes out knows; an `if` that gives a value joins its
+arms the same way (`exprs.vl:ifValue`). It names the variable
 and how often it had been written, so the next write ends it, and the write starts another: the
 variable holds what was written. A test counts when it reads the variable (`sawTest`), so a write
 later in the same condition leaves nothing shown. Each arm of an `if` starts from what held before
@@ -64,7 +65,8 @@ language does itself, as `print` where no declaration takes the name, ends nothi
 
 An operand keeps what a test found in it only while no later operand of the same expression writes there: the
 count at its read is on the value (`Value.tick`), and calls, indexes, methods and operators ask once the last
-operand is walked (`stillKnown`).
+operand is walked (`stillKnown`). `map` and `filter` read a tested list between calls of a function that may write
+there: the instance notes the list's type, and the program is asked what it writes (`restsOnWrites`, `brokenTrusts`).
 
 A call counts as the writes of its function. A walk keeps the field names that it wrote
 (`Walk.wrote`) and the variables that functions share, each under the name of its declaration
@@ -82,7 +84,13 @@ it counts first, so the fact is the one thing known of fields of that name. It s
 the value written wrote the variable, a field on the way to the part, or anything: the name may
 lead to another object then. A write to an element at a written index starts one the same way:
 the store is the last thing the write does, so what the value written stored elsewhere is no
-matter.
+matter. In a place of several types that has no null, and in an entry of a map, a write says which one it is only
+where something was known of the place before (`beforePart`, [N4.1](../../spec/narrowing.md#n4-1)).
+
+A function value takes along what is known of each variable that it captures (`handedKnown`), since none of them
+is written once it is made. The one object that every read of a local function's name gives holds them as they are
+declared. What a test found inside a list or a record is not kept in the value: a function that
+is handed on reads that variable at its declared type.
 
 An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
 last steps have two names. The first is the place: "[#" and the key by its value (`keyAt`: what
@@ -139,7 +147,8 @@ field may change before the call.
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
-  written key under the key's own name.
+  written key under the key's own name. The code of `==` and `!=` runs nothing of the program, so it is left
+  out of the count (`storedSoFar`, `storedNone`).
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
   read by `values.vl:fault`; `Walk.parted` by every end, with the type of the parts it may reach.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
@@ -170,8 +179,7 @@ print, or their refusal.
   name is kept for every instance of the function around it, and where code outside the function
   assigns the part before a call of it.
 - A test of an element at an index that is not written out shows nothing; an index that is a
-  variable needs that variable's count of writes in the fact. A write to an entry of a map starts
-  no fact, nor one to an element of a list that is itself an element or an entry. A store at a
+  variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth
   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
   statement ends what is known of every element. No element is followed into a loop.
@@ -179,9 +187,9 @@ print, or their refusal.
 - No test after a loop's end or a `break` shows anything.
 - A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
   what it tests, show nothing afterwards.
-- A `return` counts toward a result that is not written where it is in an arm that what is known
-  rules out (`Walk.ruled`), not where it follows such an `if`, another `return` or a call that never
-  returns.
+- A `return` that nothing reaches counts toward a result that is not written, as one in an arm that
+  what is known rules out does, unless a fact that the types of the call give, with no test, stands
+  there (`typedOut`): a type test that decides without a fact is not seen that way.
 - A mistake in an arm that what is known rules out is not reported where it is in a read of the part
   that rules the arm out, where the arm is one of a `match`, or where the fact is of the record
   that holds the tested field.

@@ -32,7 +32,7 @@ import { fsIntrinsicSlot, fsSlotTouchesMemory } from "../check_intrinsics"
 import { typeOf } from "./boxes"
 import { BOX_LOOK, Code } from "./code"
 import { Cell, numbersSet } from "./fixed_lists"
-import { ownOf } from "./fits"
+import { kindOf, ownOf } from "./fits"
 import { Ask, askKey } from "./looks"
 import { PartOp } from "./parts"
 import { Instance } from "./record"
@@ -42,16 +42,28 @@ import { fieldsOf } from "./storage"
 import { I32, Types, intText } from "./table"
 
 // An equality of a value of type `a` with one of type `b`, the first in the code of `by`.
-export type Compare = { key: string, a: i32, b: i32, by: Instance }
+export type Compare = {
+  key: string,
+  a: i32,
+  b: i32,
+  how: Mode,
+  by: Instance,
+}
 
 // A read or write of part `at` of a value of type `t`.
 export type Touch = { t: i32, at: i32, partOp: PartOp }
+
+// A variable of `by` holds a map or a set of type `t`.
+export type MapUse = { t: i32, by: Instance }
 
 export type Glance = {
   // The fields of the records that the code makes.
   fields: Set<string>,
   compares: Compare[],
   compared: Set<string>,
+  // The types of the maps and sets in its variables, each with the first function that has one.
+  maps: MapUse[],
+  mapped: Set<i32>,
   // The tests of values in boxes by key: the value's type and what is asked. A type's number is no key, since
   // it differs between builds and so would the order.
   tests: Map<string, Ask>,
@@ -75,6 +87,8 @@ export function glanceAt(ts: Types, all: Instance[]): Glance {
     fields: Set(),
     compares: [],
     compared: Set(),
+    maps: [],
+    mapped: Set(),
     tests: Map(),
     touched: Map(),
     cells: Map(),
@@ -99,6 +113,13 @@ export function glance(ts: Types, g: Glance, i: Instance) {
     else if had.by[had.by.length - 1] !== i { had.by.push(i) }
   }
   for name in c.numbers { g.stored.add(name) }
+  for v in c.vars {
+    if v.ty < 0 || g.mapped.has(v.ty) { continue }
+    const form = kindOf(ts, v.ty).form
+    if form != "map" && form != "set" { continue }
+    g.mapped.add(v.ty)
+    g.maps.push({ t: v.ty, by: i })
+  }
   for n in c.stmts {
     if n is SSetField { touch(g, c, n.sfV, n.sfIx, "write") }
     if n is SListSet { touch(g, c, n.lsV, 0, "setAt") }
@@ -133,19 +154,35 @@ export function glance(ts: Types, g: Glance, i: Instance) {
 
 // ── equalities ──────────────────────────────────────────────────────────────
 
-// The function that compares an `a` with a `b`, as calls name it.
-export function equalKey(ts: Types, a: i32, b: i32): string {
-  return "== " + typeKey(ts, ownOf(ts, a)) + "," + typeKey(ts, ownOf(ts, b))
+// How two parts are compared: as keys, where every NaN is one key (T7.3), and strictly, where numbers of two types are
+// never equal: what a record holds is seen at no other type, as an element of a `readonly` list is.
+export type Mode = { keys: boolean, strict: boolean }
+
+function modeOf(at: i32): Mode {
+  return { keys: at == -2 || at == -4, strict: at < -2 }
+}
+
+function nameOf(m: Mode): string {
+  return (if m.keys { "key" } else { "" })
+    + (if m.strict { "=== " } else { "== " })
+}
+
+// The function that does compare `r` of an `a` with a `b`, as calls name it.
+export function equalKey(ts: Types, r: RValEq, a: i32, b: i32): string {
+  return nameOf(modeOf(r.veAt))
+    + typeKey(ts, ownOf(ts, a))
+    + ","
+    + typeKey(ts, ownOf(ts, b))
 }
 
 function compare(ts: Types, g: Glance, i: Instance, r: RValEq) {
   const side = (o: Opnd) => if o is OVar { i.code.vars[o.ov].ty } else { I32 }
   const a = side(r.veL)
   const b = side(r.veR)
-  const key = equalKey(ts, a, b)
+  const key = equalKey(ts, r, a, b)
   if g.compared.has(key) { return }
   g.compared.add(key)
-  g.compares.push({ key, a, b, by: i })
+  g.compares.push({ key, a, b, how: modeOf(r.veAt), by: i })
 }
 
 // ── parts ───────────────────────────────────────────────────────────────────

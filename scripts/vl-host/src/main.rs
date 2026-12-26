@@ -3644,6 +3644,8 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__fs_mkdirs__", floor_fs_mkdirs),
     ("__fs_rmtree__", floor_fs_rmtree),
     ("__fs_unlink__", floor_fs_unlink),
+    ("__fs_rename__", floor_fs_rename),
+    ("__proc_id__", floor_proc_id),
     ("__proc_out__", floor_proc_out),
     ("__proc_err__", floor_proc_err),
     ("__env_get__", floor_env_get),
@@ -4418,6 +4420,21 @@ fn floor_fs_unlink(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans>
         Err(err) => Err(wasi_errno(&err)),
     };
     Ok(Ans::Int(os_path(&path).and_then(unlink)))
+}
+
+/// `__fs_rename__(from, to)` — rename `from` to `to`, replacing a file there: 0, or -errno.
+fn floor_fs_rename(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
+    let (from, to) = (read_u8_list(c, &a[0])?, read_u8_list(c, &a[1])?);
+    let done = os_path(&from).and_then(|from| {
+        let to = os_path(&to)?;
+        std::fs::rename(from, to).map_err(|err| wasi_errno(&err))
+    });
+    Ok(Ans::Int(done.map(|()| 0)))
+}
+
+/// `__proc_id__()` — this process's id.
+fn floor_proc_id(_f: &Floor, _c: &mut Caller<'_, ()>, _a: &[Val]) -> Result<Ans> {
+    Ok(Ans::Quiet(Val::I32(std::process::id() as i32)))
 }
 
 /// The directory `__fs_rmtree__` may remove for `path`, or the errno it answers instead:
