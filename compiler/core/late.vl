@@ -6,24 +6,45 @@
 import { includes, some } from "std:array"
 import {
   ArrayLit,
+  AsExpr,
   BinExpr,
   Block,
   BoolLit,
+  BreakStmt,
   Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
   FieldInit,
+  ForIn,
+  ForRange,
   FuncDecl,
   Ident,
   IfStmt,
+  ImportDecl,
   Index,
+  IsExpr,
   LetDecl,
+  LoopVar,
+  MatchExpr,
   Member,
   NullLit,
   NumLit,
   ObjLit,
+  OptMember,
+  Param,
   Paren,
+  Program,
   RetStmt,
+  ShapeForm,
+  Spread,
   StrLit,
+  TypeDecl,
+  TypeRef,
   Unary,
+  UnionDecl,
+  WhileStmt,
   nodeAt,
   nodeChildren,
 } from "../ast"
@@ -120,25 +141,12 @@ function rootOf(w: Walk): i32 {
 // Adds the names and the lambdas under `node` that stand outside a function there.
 function addSaid(node: i32, out: i32[]) {
   if node < 0 { return }
-  const under = () => {
-    for k in nodeChildren(node) { addSaid(k, out) }
-  }
   const n = nodeAt(node)
-  match n {
-    Ident => {
-      out.push(node)
-    }
-    FuncDecl => {
-      if n.fnName == "" { out.push(node) }
-    }
-    // A lambda that a name stands for counts where the name does.
-    LetDecl => {
-      if lambdaAt(n.letInit) < 0 { under() }
-    }
-    _ => {
-      under()
-    }
-  }
+  const isLambda = n is FuncDecl && n.fnName == ""
+  if n is Ident || isLambda { out.push(node) }
+  // A lambda that a name stands for counts where the name does.
+  if n is FuncDecl || n is LetDecl && lambdaAt(n.letInit) >= 0 { return }
+  for k in nodeChildren(node) { addSaid(k, out) }
 }
 
 // Whether declaration `k` of `nodes` may run before statement `i`. Adds it to `order`, after those that it needs. `open`
@@ -239,16 +247,15 @@ function isOnlyRead(node: i32, name: string): boolean {
   }
 }
 
-// Whether `node` is a field or an element of variable `name`, at any depth.
+// Whether `node` is variable `name`, or a field or an element of it at any depth.
 function startsAt(node: i32, name: string): boolean {
   if node < 0 { return false }
   const n = nodeAt(bare(node))
-  return match n {
-    Ident => n.identName == name
-    Member => startsAt(n.memObj, name)
-    Index => startsAt(n.idxArr, name)
-    _ => false
-  }
+  if n is Ident { return n.identName == name }
+  return startsAt(
+    if n is Member { n.memObj } else if n is Index { n.idxArr } else { -1 },
+    name,
+  )
 }
 
 // Asks a name, and whether what it holds counts too, not only which object it is.
@@ -268,7 +275,7 @@ function isStill(
   const n = nodeAt(at)
   const all = (deep: boolean) => nodeChildren(at).every((k) => isStill(w, k, need, deep, calls))
   return match n {
-    NumLit | StrLit | BoolLit | NullLit => true
+    NumLit | StrLit | CharLit | BoolLit | NullLit => true
     Ident => need(n.identName, inside)
     BinExpr => n.binOp != "="
       && !((n.binOp == "==" || n.binOp == "!=") && isPart(n.binLeft) && isPart(n.binRight))
@@ -281,7 +288,7 @@ function isStill(
     IfStmt => all(true)
     Block => n.blkStmts.length == 1 && all(inside)
     Call => isStillCall(w, n, need, calls)
-    _ => false
+    OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Program | FieldDef | TypeDecl | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => false
   }
 }
 
