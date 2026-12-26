@@ -58,16 +58,23 @@ b.x = 5
 print(a.x) // prints 5
 ```
 
-<a id="t4-3"></a>**T4.3** `==` on records compares field values, recursively. Reference identity is a
-separate operator ([expressions.md](expressions.md)). Two records are equal only when they are
-one shape, the same field names with each field of the same type, and every field is equal. A
-record read at a narrower record type ([T4.6](#t4-6)) is compared as the record underneath,
-whatever type either is read at, so records of two shapes are unequal.
+<a id="t4-3"></a>**T4.3** `==` on records compares field values, recursively. Two records are equal when they have
+the same field names and the two values of each field are equal by `==`
+([expressions.md §E3.1](expressions.md#e3-1)), whatever types the fields are declared at. Reference
+identity is a separate operator ([expressions.md §E3.4](expressions.md#e3-4)).
+
+- **A nullable or literal field** compares by its value: a 1 held in an `i32 | null` equals a 1 held
+  in an `i32`.
+- **A record read at a narrower type** ([T4.6](#t4-6)) is compared as the record underneath, its hidden
+  fields included.
+- **A hidden field that holds numbers of two types**, such as an `i32` 9 and an `i64` 9, is unequal
+  ([expressions.md §E3.1](expressions.md#e3-1)). Where both types show the field, the compare is refused.
 
 ```vl
-type P = { x: i32 }
-const a: P = { x: 1 }
-const b: P = { x: 1 }
+type A = { f: i32 }
+type B = { f: i32 | null }
+const a: A = { f: 1 }
+const b: B = { f: 1 }
 print(a == b) // prints true
 ```
 
@@ -78,21 +85,6 @@ const w: W = { x: 7, z: 9 }
 const p: P = w
 const q: P = { x: 7 }
 print(p == q) // prints false
-```
-
-Two flat twins ([T4.8](#t4-8)) are one shape, so read at one narrower type they are equal, as
-they are at their own types. Two records whose hidden fields differ only in a number's type are
-two shapes:
-
-```vl
-flat type F = { x: i32, y: i32 }
-flat type G = { x: i32, y: i32 }
-type P = { x: i32 }
-const f: F = { x: 1, y: 2 }
-const g: G = { x: 1, y: 2 }
-const p: P = f
-const q: P = g
-print(p == q) // prints true
 ```
 
 ```vl
@@ -106,18 +98,19 @@ const q: P = b
 print(p == q) // prints false
 ```
 
-> Why: `==` compares values, as it does for numbers and strings; reference identity is a different
-> question with its own operator. Comparing only the narrower type's fields would make `==` depend
-> on the type a value is read at, which a delivery that drops fields hides. Being structural
-> ([T4.1](#t4-1)), `==` compares the shape and then the field values, so two records that are
-> equal at their own types are equal at a narrower one. Records are one
-> value only at one shape, as numbers are only at one type ([E3.1](expressions.md#e3-1)), so `==`
-> stays transitive and a record shape has one equality and one key hash.
-
-> Status: partial: two records whose declared types differ in a field's type (`{ f: i32 }` beside `{ f: i32 | null }`) compare field by field.
+> Why: `==` asks whether two values are one value, so a record answers as its fields do, and
+> moving two equal values into a record never makes them unequal. Every field compares at one type and
+> value, so `==` stays transitive and equal records are one map key ([T7.3](#t7-3)). Comparing only the narrower
+> type's fields would make `==` depend on the type a value is read at.
 
 <a id="t4-4"></a>**T4.4** An object literal must give every field whose type does not admit `null`. A field
 whose type admits `null` may be left out and reads `null`. A key may appear only once.
+
+A literal gives no field that the record type it is delivered to does not declare. This holds in a
+binding, an argument, a return, a field and an element alike. At a union, some
+member must declare the field. An existing record, or a binding that holds a
+literal, may have more fields ([T4.6](#t4-6)), and a parameter with no annotation keeps every field of
+its literal.
 
 ```vl
 type O = { a: i32 | null, b: string | null }
@@ -134,18 +127,33 @@ const o: O = {} // refused: `{}` leaves out `a`, a required field of O
 const o = { a: 1, a: 2 } // refused: key `a` is given twice in this object literal
 ```
 
+```vl
+type Box = { h: i32 }
+function show(b: Box) { print(b.h) }
+const big = { h: 1, name: "x" }
+show(big) // prints 1
+```
+
 > Why: `{}` is the limit case of the omission rule: refusing it would single out the one literal
 > that leaves out every field while one leaving out all but one is legal. A key given twice would
-> let one value silently discard the other.
+> let one value silently discard the other. Nothing could read an undeclared field of a new record, so
+> writing one is a mistake, most often a misspelled nullable field that would read `null`. A binding
+> may be read elsewhere, so its extra fields are not a mistake.
 
-<a id="t4-5"></a>**T4.5** A FRESH record, meaning an object literal at the delivery or a binding that holds
-only one, may be delivered to a record type whose fields are wider (an `i32` field into an
-`f64` field, a `T` field into `T | null`). It adopts the destination type, and only one: delivered
-to two types that store it differently, it is built as the wider and refused at the narrower;
-where neither is wider, it is refused at both. An existing
-record is not widened this way, because the destination could then write a value the
-source's type forbids. A parameter is never fresh, whatever its calls hand it, and neither is a
-binding that holds one.
+> Status: partial: an undeclared field in an argument's literal is accepted.
+
+<a id="t4-5"></a>**T4.5** A *fresh* record may be delivered to a record type whose fields are wider (an `i32` field
+into an `f64` field, a `T` field into `T | null`), and is built at that type. An existing record is not
+widened this way.
+
+- **Fresh:** an object literal at the delivery, or a binding that holds only one.
+- **One type:** delivered to two types that store it differently, it is built as the wider and refused at
+  the narrower. Where neither is wider, it is refused at both.
+- **A parameter** is not fresh inside its function, and neither is a binding that holds one. What the body
+  does with it decides the type its literal is built at ([functions.md §T9.5](functions.md#t9-5)).
+- **A call's result** is fresh when the record is a literal, written in the function or in the call, that
+  no annotation has given a type and nothing else holds. The function reads it at the type the result is
+  delivered to.
 
 ```vl
 type W = { x: f64 }
@@ -171,12 +179,10 @@ const w: W = n // refused: N is not W: they store field `x` differently (`i32` i
 ```
 
 ```vl
-type W = { x: f64 }
-function widen<T>(p: T): f64 {
-  const w: W = p // refused: {x: i32} is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
-  return w.x
-}
-print(widen({ x: 1 }))
+function same(x) { return x }
+type N = { x: i32 }
+const n: N = { x: 7 }
+const w: { x: f64 } = same(n) // refused: N is not {x: f64}: they store field `x` differently
 ```
 
 ```vl
@@ -185,11 +191,12 @@ function take(p: W): f64 { return p.x }
 print(take({ x: 1 })) // prints 1
 ```
 
-> Why: Freshness belongs to the expression at the delivery, and is not part of a type. A parameter
-> fresh because of what its calls pass would make its body's meaning depend on its call sites,
-> where an instance is chosen by types alone ([functions.md §T9.5](functions.md#t9-5)). A
-> parameter that takes a literal at a wider type is annotated, or takes the type its body delivers
-> the literal at ([functions.md §T9.5](functions.md#t9-5)), so the literal is fresh at the call.
+> Why: Freshness belongs to the expression at the delivery, and is not part of a type, and an existing
+> record cannot widen because the destination could then write a value its own type forbids. A literal
+> handed straight back is still held by nobody else, so passing it through a function changes nothing
+> about who can write it.
+
+> Status: partial: a literal written in the call and handed back is refused at a wider type.
 
 Where the two records store every field alike (a literal type into its base, a list into its
 `readonly` view), an existing record may be delivered, and is shared, provided nothing it reaches
@@ -421,15 +428,23 @@ print(q.x + 1)
 > one shallow rule for every container keeps `readonly` meaning the same thing wherever it stands.
 
 <a id="t4-10"></a>**T4.10** Two records that meet at a join (the join forms of [T3.6](types.md#t3-6)) with no
-destination have the type of one of them where the other's type can be delivered to it
-([T4.5](#t4-5), [T4.6](#t4-6)), judged by the two types alone with freshness aside, and each arm is delivered to that type, so an arm that is not
-fresh and stores a field differently is refused as [T4.5](#t4-5) refuses it. With `a: i32` and
-`b: f64`, `{ f: a }` beside `{ f: b }` is `{f: f64}`. Otherwise two records with the same field
-names and no literal field to tell them apart are one record of their fields' joins
-([T3.6](types.md#t3-6)): with `c: i64`, `{ f: c }` beside `{ f: b }` is `{f: i64 | f64}`. Any
-other two records are the members of a union. A function's instance joins its returns at its
-key's types by this rule wherever the function is written, so a lambda with hole parameters
-and a named function with the same body have one result type ([functions.md §T9.5](functions.md#t9-5)).
+destination have one type where each can be delivered to it, and are otherwise a union. The first of
+these that applies decides:
+
+1. **One's type.** The other can be delivered to it ([T4.5](#t4-5), [T4.6](#t4-6)): an existing record as
+   it is, or a fresh one built there. The types alone decide this, and a later write that
+   [T4.5](#t4-5) forbids is then refused. A literal with a field the other does not declare cannot be
+   delivered to it ([T4.4](#t4-4)), so `{ a: 1 }` beside `{ a: 1, b: 2 }` is a union. With `a: i32` and
+   `b: f64`, `{ f: a }` beside `{ f: b }` is `{f: f64}`.
+2. **One record of joined fields.** Both are fresh and have the same field names, with no literal field
+   to tell them apart. Each field has its values' join ([T3.6](types.md#t3-6)): `{ f: 1 }` beside
+   `{ f: "s" }` is `{f: i32 | string}`.
+3. **The union of the two types.** An existing record keeps its type, and a field read through the union
+   has the union of the members' field types, each number at its own type.
+
+A function's instance joins its returns at its key's types by this rule wherever the function is
+written, so a lambda with hole parameters and a named function with the same body have one result type
+([functions.md §T9.5](functions.md#t9-5)).
 
 ```vl
 function named(c: boolean, a, b) {
@@ -440,29 +455,25 @@ const lam = (c: boolean, a, b) => {
   if c { return { f: a } }
   return { f: b }
 }
-const r = named(true, 1, 2.5)
-const s = lam(true, 1, 2.5)
-const x = r.f
-const y = s.f
-if x is f64 { print(2) } else { print(1) } // prints 2
-if y is f64 { print(2) } else { print(1) } // prints 2
+const x = named(true, 1, 2.5).f
+const y = lam(true, 1, 2.5).f
+print(x / 2) // prints 0.5
+print(y / 2) // prints 0.5
 ```
 
 ```vl
-function k(c: boolean, p: { f: i32 }, b: f64) {
-  const r = if c { p } else { { f: b } } // refused: {f: i32} is not {f: f64}: they store field `f` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
-  print(r.f)
+function k(c: boolean, p: { f: i32 }) {
+  const r = if c { p } else { { f: "s" } } // {f: i32} | {f: string}
+  const n: i32 = r.f // refused: `n`: expected i32, got
 }
 ```
 
-> Why: A fresh record adopts the type it is delivered to, so a join whose arms fit one record
-> takes it, and a read of the joined field has one layout. Unlike two bare numbers, which
-> [T3.6](types.md#t3-6) keeps as `i32 | f64`, two records take the wider one: a union field would
-> make every read of it test the stored type, while widening the fresh arm costs nothing, and an
-> arm that is not fresh is refused rather than joined so that a shared record is never re-typed.
-> Where neither fits the other, the fields join as their values would. [T3.6](types.md#t3-6) governs bare
-> numbers only and does not reach record fields. A lambda and a named function are
-> one body, so the spelling of the function never changes its result type.
+> Why: A fresh record is built at the type it is delivered to, so arms that fit one record take it, and
+> a read of the field has one layout. An existing record is shared, so a join leaves it at its own
+> type, as it leaves a list ([T6.2](#t6-2)). 
+
+> Status: partial: an existing record beside another record with the same field names is refused where a
+> field of it would have to change its type.
 
 ## <a id="t5"></a>T5. Nullability
 
@@ -985,7 +996,9 @@ it ([§T8.4](functions.md#t8-4)); nor are `void`, `never` and `v128`. Keys compa
 float leaves. A float leaf (`f32` or `f64`, a bare key or a component of a composite one) compares
 by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry. Every other leaf
 compares as `==` does, and a composite key (a record, a list, a map, a set or `T | null`) compares
-component by component by the key relation. A stored key is the key as first inserted, at every
+component by component by the key relation. Two record keys that are equal by [T4.3](#t4-3) are one
+key, whatever types their fields are declared at, so the hash reads field names and values and no
+declared type. An `i32` 9 and an `i64` 9 in a field stay two keys. A stored key is the key as first inserted, at every
 leaf: a later equal key updates the value and does not replace the stored key, so `keys()` shows
 the first-inserted spelling. A key mutated after insertion is lost. A number literal key at a
 number union key type is delivered at the member a delivery lands it in, the one `==` and `is`
@@ -1023,7 +1036,7 @@ type `==` compares"). A key that is a type parameter is decided at each call
 > or rewritten, so one rule holds at every leaf, a
 > key aliases the caller's value for every key type, and no key type pays for the rule. A key mutated after insertion is lost rather than re-hashed.
 
-> Status: partial: a key type holding a map or a set is refused ("A Map<i32, i32>-keyed Map isn't supported yet").
+> Status: partial: a key type holding a map or a set is refused ("A Map<i32, i32>-keyed Map isn't supported yet"). Two equal records whose fields are declared at different types are two keys.
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.

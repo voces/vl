@@ -58,7 +58,7 @@ identifiers elsewhere:
 | `new` | after `=` in a `type` declaration |
 | `flat` | before `type` |
 | `typeof` | before a name where a type is expected ([functions.md §T11.1](functions.md#t11-1)) |
-| `readonly` | before a type with slots (a list, a record, a map or a set), or before a field name in a record type ([records.md §T4.9](records.md#t4-9)) |
+| `readonly` | before a type with slots (a list, a record, a map or a set), before a field name in a record type ([records.md §T4.9](records.md#t4-9)), or between `export` and `let` ([modules.md §M2.3a](modules.md#m2-3a)) |
 | `field` | after `for` when a name follows it, in a statement or a record literal ([functions.md §T9.12](functions.md#t9-12)) |
 | `infer` | before a name in the pattern of a type match ([functions.md §T9.11](functions.md#t9-11)) |
 | `refuse` | before a string literal as an arm's body in a type match, or as the whole block of a branch of a type test; `refuse(` is a call ([functions.md §T9.11](functions.md#t9-11)) |
