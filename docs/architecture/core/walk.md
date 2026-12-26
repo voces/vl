@@ -203,6 +203,11 @@ A record that the host may hold is never taken apart. The host sees what the exp
 the plan has to know each of those functions and variables (`umExports`, `umHostGlobals`). `fileOf` writes
 the section from one list, and a name in it that the plan was not told of stops the build.
 
+A function that asks which of a few texts it was handed has a copy for each fixed text that calls hand
+it, eight at most (`text_copies.vl:textCopies`). `caseOf(cp, "upperAscii")` in a loop then asks nothing. The
+copies are made of the code that the walk left, so no type and no message depends on them. A parameter that
+its function writes is never taken as known.
+
 ## What a function's code holds of other declarations
 
 A caller that keeps a function's code has to walk it again when one of these changes, a signature or
