@@ -17,7 +17,14 @@ import {
 import { putUleb } from "../wasm_names"
 import { Export } from "./exports"
 import { Walked } from "./module"
-import { rootOf, shapeOf, structure, typeKey, unnamed } from "./shapes"
+import {
+  membersOf,
+  rootOf,
+  shapeOf,
+  structure,
+  typeKey,
+  unnamed,
+} from "./shapes"
 import {
   BOOL,
   F32,
@@ -25,6 +32,7 @@ import {
   I32,
   I64,
   NEVER,
+  NULL,
   STR,
   Types,
   U8,
@@ -56,6 +64,19 @@ export function numberIn(ts: Types, t: i32): i32 {
   return if [I32, I64, F32, F64, BOOL].includes(n) { n } else { -1 }
 }
 
+// Whether `t` is a choice of literals. Their storage doesn't say which of them a value may be, so
+// the engine can't refuse one of another choice. `1 | null` is stored as `i32 | null` is, and a
+// host may ask it for null.
+function isChoice(ts: Types, t: i32): boolean {
+  const ms = membersOf(ts, rootOf(ts, t))
+  const forms = ms
+    .filter((m) => m != NULL)
+    .map((m) => sortOf(ts, structure(ts, m)))
+  const whole = forms.length == ms.length
+  return forms.length > 0
+    && forms.every((f) => f == "strLit" || f == "intLit" && whole)
+}
+
 // How a value of type `t` crosses.
 export function kindOf(ts: Types, t: i32): i32 {
   if t == VOID || t == NEVER { return ABI_VOID }
@@ -64,6 +85,8 @@ export function kindOf(ts: Types, t: i32): i32 {
   if rootOf(ts, t) == STR { return ABI_STR }
   const n = typeAt(ts, structure(ts, rootOf(ts, t)))
   if n.form == "list" && shapeOf(ts, n.kids[0]) == U8 { return ABI_U8S }
+  if n.form == "strLit" { return ABI_STR }
+  if n.form == "func" || isChoice(ts, t) { return ABI_SCALAR }
   // What is left of the primitives is a number type with a name of its own, or a vector.
   return if sortOf(ts, structure(ts, rootOf(ts, t))) == "prim" { ABI_SCALAR } else { ABI_REF }
 }
@@ -73,7 +96,7 @@ export function abiOf(ts: Types, w: Walked, own: boolean): u8[] {
   const shown = shownOf(w, own)
   if shown.length == 0 && w.hosts.length == 0 { return [] }
   const out: u8[] = []
-  // Two values of opaque scalar types stand for each other where the numbers of their types agree.
+  // A value crosses back only where the numbers of the two types agree.
   const domains: string[] = []
   const put = (t: i32) => {
     const k = kindOf(ts, t)

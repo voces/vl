@@ -16,8 +16,8 @@ import { fileURLToPath } from "node:url";
 import process from "node:process";
 import { test } from "node:test";
 import { COMPILER, commandAsync, exists } from "./support/tree.ts";
-import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
 import { nativeRun } from "./support/nativeRun.ts";
+import { checkerOf } from "./support/seed.ts";
 
 const V8_N = process.platform === "darwin" ? 500 : 600;
 if (V8_N !== 600) console.warn(`[deep-nesting] editor half runs ${V8_N} levels, not 600: V8 overflows near 550 on ${process.platform}/${process.arch}.`);
@@ -85,8 +85,7 @@ const want = (ls: Level[]) => [1, 0, -1].map((a) => String(expect(ls, a)));
 
 // The editor half: the same seed under V8, whose stack is the LSP's and the playground's.
 const checker = () => {
-  const inst = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(COMPILER) as BufferSource), {});
-  return createWasmChecker(() => inst.exports as unknown as Exports);
+  return checkerOf(new WebAssembly.Module(readFileSync(COMPILER) as BufferSource));
 };
 
 for (const [name, pick] of SHAPES) {
