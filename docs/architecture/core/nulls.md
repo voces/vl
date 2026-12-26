@@ -16,7 +16,10 @@ put there a value the test did not show.
 another way than what it is when it isn't, so the walk writes a step wherever one becomes the other
 (`values.vl:heldAs`): at a delivery, and at a read that a test allows. `unit.vl:restored` writes the
 step for the storage at hand. A reference is null itself. A number or a boolean is in an object of
-its own, and the reference to that is null.
+its own, and the reference to that is null. A variable of one function whose number only tests, reads
+and other such variables take has no object (`null_numbers.vl:splitNumbers`): it is two variables,
+whether there is a value and the value. One that goes to a call, a field, a list, a function's own
+variables or a result keeps its object, and so does every variable that takes its value.
 
 A test against `null` or a type shows what a variable is (`shownBy`), through `!`, `&&` and `||`; a test of a
 field also shows which types of a union the record that has it can be (`showSplit`). The fact holds
@@ -46,6 +49,14 @@ the test and only what was known before rules the arm out (`Fact.byKnown`: `show
 variable's type, or the type the part was read at, `Walk.raw`), the arm is walked for its mistakes
 with nothing reached and its code is dropped (`ruledOut`). The part has no type in it, so nothing
 is said of a read of it.
+
+A read under a fact has the fact's type. Where that is a literal which the type of the place read does not name (`n == 0` of an `i32`),
+the read also says the type that the literal is of (`Value.typed`, from `typedFrom`): a `let`, a `const`, a list or a record
+that takes its type from the value takes that one (`unions.vl:asTyped`), and a variable declared so is known as the literal until it is written (`beginsAs`). The same holds for
+what a call hands to a parameter with no type written or with a type parameter (`calls.vl:ran`) and for what a function made as a value, or one declared
+inside, takes of a variable around it (`functions.vl:captured`): inside, the value is of the type compared at and nothing says the literal, since an
+instance is told apart by its parameters' types. A list or a record made from such a read and named is no place for the literal's type (`const r = { v: n }` is
+no `{ v: 0 | 1 }`); written at the place that asks, it is.
 
 A chain that gives a value went through each of its `?.`, so its test also shows each receiver as not null
 (`receiversOf`); one that gives null shows nothing (N2.6). A test of an assignment is one of the
@@ -118,7 +129,7 @@ An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a pa
 last steps have two names. The first is the place: "[#" and the key by its value (`keyAt`: what
 `consts.vl:constAt` gives for a number at f32, the narrowest type a key may have, the decoded text for a string), so every spelling of one
 key has one name.
-A store at a written key counts under that name alone (`storedAt`), whatever list or map it
+A store at a written key counts under that name alone (`storedAt` for a list's element; `storedKey` for a map's entry, from `maps.vl:writeEntry`, which `m["k"] = v` and `m.set("k", v)` share), whatever list or map it
 writes but one that its name alone reaches, so it ends what is known at that key and leaves every other key. The second name,
 "[at]", is counted once for all other statements since the last look that may write into a list
 or a map (`code.vl:changing`, `taken`): a store at any other index, a statement that takes an
@@ -209,11 +220,14 @@ field may change before the call.
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
-  written key under the key's own name. A step of the walk over a map only reads, and
+  written key of a list under the key's own name, and `storedKey` one of a map. A step of the walk over a map only reads, and
   `changing` says so. The code of `==` and `!=` runs nothing of the program, so it is left out of the count
   (`storedSoFar`, `storedNone`).
 - Logs every end: `Walk.log`, a row by `ahead`, `mayWrite` and `bumpCall`, with what a field write put
   (`wroteField`), read by `gaveWithin` for `stands` and by `lapsedAt` for the words of a refusal.
+- Says what a place takes its type as from a read that a test showed to be a literal: `Value.typed`, from `typedFrom` in
+  `readKnown` and for a part (`asKnown`), read by `unions.vl:asTyped` where a `let`, a `const`, a list, a record, an open result, a parameter with no type or a captured variable takes its type, and by
+  `stmts.vl:declare`, which notes the literal of the new variable (`beginsAs`).
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
   read by `values.vl:fault`.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
@@ -232,6 +246,8 @@ field may change before the call.
 - A read of an element or an entry at a type that a write into any list or map, or a call that
   makes one, has made wrong: the fact is void by one count of such statements, with no list of
   the methods that write. A key of a list that its name alone reaches is counted under a name of its own.
+- A variable, a list or a record that can hold nothing but the literal which a comparison of the value it began with showed,
+  where that value's own type holds more: what takes its type from a read takes `Value.typed`, by `asTyped` alone.
 - Two ways to ask whether a value is null: every construct calls `isNull`.
 
 ## How it is checked
@@ -251,11 +267,14 @@ print, or their refusal.
   an unknown function that does write the part. Inside a function made under a test, the
   name is kept for every instance of the function around it, and where code outside the function
   assigns the part before a call of it.
+- The value of an `if`, a `match` or `??` that chooses between reads which a test showed to be a literal is typed as the literal, so
+  `let a = if c { n } else { n }` holds nothing else, and `as` takes no literal. A comparison with a number that is no type
+  (`x == 2.5`) shows nothing.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth
   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
-  statement ends what is known of every element. In a loop, a store at another written key in the loop's own text ends the element's fact before the loop.
+  statement ends what is known of every element, and so do a map's `delete` and a set's `add`. A map's `set` starts no fact of what it stored. In a loop, a store at another written key in the loop's own text ends the element's fact before the loop.
 - A write to a field of a record that is one of several types starts no fact.
 - A test of the `length` of a list, a map or a set shows nothing: it is no part (`spotOf`), since every store
   and method may change it.

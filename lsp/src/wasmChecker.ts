@@ -67,7 +67,7 @@ export const REQUIRED_EXPORTS: readonly string[] = (
 
 /** Those that it calls beside them where the new core answers (`compiler/core_ask.vl`). */
 export const CORE_EXPORTS: readonly string[] = (
-  "coreCallAt coreDefAt coreDueAt coreEdit coreExportsAt coreHoverAt coreMembersAt coreNamesAt coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt setCoreNew"
+  "coreCallAt coreDefAt coreDueAt coreEdit coreExportsAt coreHintsAt coreHoverAt coreMembersAt coreNamesAt coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt coreUsesAt setCoreNew"
 ).split(" ");
 
 /** An LSP source span (0-based line, 0-based UTF-16 character — the LSP convention). */
@@ -251,10 +251,11 @@ export type WasmUfcsCandidate = {
 
 /**
  * An unannotated declaration and its inferred type. `kind` 0 is a value binding, 1 a
- * function's return; `line`/`col` are the name end (1-based line, UTF-16 col).
+ * function's return; `line`/`col` are the name end (1-based line, UTF-16 col). Kind 2 is an argument, which
+ * starts there, with the name of its parameter for a `type`.
  */
 export type WasmInlayCandidate = {
-  kind: number; // 0=value 1=function-return
+  kind: number; // 0=value 1=function-return 2=argument
   line: number; // 1-based name-end line
   col: number; // 0-based UTF-16 name-end col
   type: string;
@@ -809,7 +810,6 @@ export const createWasmChecker = (
   const coreNames = coreRows("coreNamesAt");
   const coreTypes = coreRows("coreTypesAt"), coreCall = coreRows("coreCallAt", true);
 
-  /** The queries that the new core answers in place of today's checker. */
   /** What rows of `s`, `v`, `r`, `0`, `1` and `x` say (`check_query.vl:symDueRowsAt`), undefined for none. */
   const expectedOf = (rows: string[][]): WasmExpected | undefined => {
     const none = (): WasmExpected => ({ strings: [], others: [], records: [] });
@@ -826,7 +826,115 @@ export const createWasmChecker = (
     return rows.length > 0 ? all : undefined;
   };
 
+  /** One name of the entry (`compiler/core/uses.vl`), its declaration's place where a text holds one. */
+  type CoreUse = WasmBinding & { stands: string; short: boolean };
+  const usesOf = ({ rows, exp, source, entryKey }: CoreRows): CoreUse[] => {
+    const own = columnMap(source);
+    const maps = new Map<number, ReturnType<typeof columnMap>>();
+    return rows.map(([line, col, len, stands, short, m, declLine, declCol]) => {
+      const at = Number(line) - 1;
+      const start = { line: at, character: own.toUtf16(at, Number(col)) };
+      const range = { start, end: { line: at, character: start.character + Number(len) } };
+      if (m === undefined) return { range, isDecl: false, stands, short: short !== "" };
+      const mod = Number(m), to = Number(declLine) - 1;
+      if (!maps.has(mod)) maps.set(mod, columnMap(moduleText(exp, source, mod)));
+      const key = mod <= 0 || mod >= exp.modKeyCount() ? entryKey : moduleKey(exp, mod);
+      const decl = { key, line: to, character: maps.get(mod)!.toUtf16(to, Number(declCol)) };
+      const isDecl = mod <= 0 && to === at && decl.character === start.character;
+      return { range, isDecl, decl, stands, short: short !== "" };
+    });
+  };
+  const hintsOf = ({ rows, source }: CoreRows): WasmInlayCandidate[] => {
+    const cols = columnMap(source);
+    return rows.map(([line, col, of, type]) => ({
+      kind: ["", "result", "argument"].indexOf(of),
+      line: Number(line),
+      col: cols.toUtf16(Number(line) - 1, Number(col)),
+      type,
+    }));
+  };
+  /** The lines `from` until `until` of the checked text have others in their place, and those behind stand `by` further down. */
+  type CoreChange = { from: number; until: number; by: number; entryKey: string; name?: { was: Spot; now: Spot } };
+  type Spot = { line: number; character: number };
+  /**
+   * The question `name` about a whole file. The checked text's answer is read once for each check, and a key
+   * asks only for the statement that it changed (`compiler/core_ask.vl:coreUsesAt`); `moved` gives an answer
+   * for another line of the file as it stands now.
+   */
+  const wholeFile = <T>(
+    name: string,
+    read: (rows: CoreRows) => T[],
+    lineOf: (one: T) => number,
+    moved: (one: T, change: CoreChange) => T,
+  ) => {
+    let base: { of: Staged; all: T[] } | undefined;
+    let last: { of: Staged; source: string; all: T[] } | undefined;
+    return async (source: string, entryKey: string, reader: ModuleReader): Promise<T[]> => {
+      let of: Staged | undefined, whole: string[][] | undefined;
+      const now = await askCore(source, entryKey, reader, (exp) => {
+        of = checkedLast;
+        whole = base?.of === of ? undefined : rowsOf(exp, exp[name](0, 0));
+        return exp[name](-1, 0);
+      });
+      const [head, ...rows] = now.rows;
+      if (head === undefined || of === undefined) return [];
+      if (whole !== undefined) base = { of, all: read({ ...now, rows: whole, source: of.source }) };
+      if (last?.of === of && last.source === source) return last.all;
+      let all = read({ ...now, rows });
+      if (head[0] !== "") {
+        const [from, until, by, ...at] = head.map(Number);
+        const spot = (text: string, line: number, col: number) =>
+          ({ line: line - 1, character: columnMap(text).toUtf16(line - 1, col) });
+        const named = at.length > 0
+          ? { was: spot(of.source, at[0], at[1]), now: spot(source, at[2], at[3]) }
+          : undefined;
+        const change: CoreChange = { from: from - 1, until: until - 1, by, entryKey, name: named };
+        all = base!.all.filter((one) => lineOf(one) < change.from || lineOf(one) >= change.until)
+          .map((one) => moved(one, change)).concat(all);
+      }
+      last = { of, source, all };
+      return all;
+    };
+  };
+  const movedUse = (use: CoreUse, { from, until, by, entryKey, name }: CoreChange): CoreUse => {
+    const { decl, range } = use;
+    const line = range.start.line, to = decl?.key === entryKey ? decl.line : -1;
+    if ((line < from || by === 0) && (to < from || (to >= until && by === 0))) return use;
+    const down = line < from ? 0 : by;
+    const next = {
+      ...use,
+      range: { start: { ...range.start, line: line + down }, end: { ...range.end, line: range.end.line + down } },
+    };
+    if (to < from) return next;
+    if (to >= until) return { ...next, decl: { ...decl!, line: to + by } };
+    const isName = name !== undefined && to === name.was.line && decl!.character === name.was.character;
+    return { ...next, decl: isName ? { key: entryKey, ...name.now } : undefined };
+  };
+  const allUses = wholeFile("coreUsesAt", usesOf, (use) => use.range.start.line, movedUse);
+  const allHints = wholeFile("coreHintsAt", hintsOf, (hint) => hint.line - 1, (hint, { from, by }) =>
+    hint.line - 1 < from || by === 0 ? hint : { ...hint, line: hint.line + by });
+  const coreSame = coreRows("coreUsesAt");
+  const isMember = ({ stands, decl }: CoreUse) => decl === undefined && ["field", "method"].includes(stands);
+  const spotOf = ({ range: { start, end } }: CoreUse) =>
+    ({ line: start.line, char: start.character, length: end.character - start.character });
+  const BIND_KINDS = ["variable", "parameter", "function"];
+
+  /** The queries that the new core answers in place of today's checker. */
   const coreQueries = {
+    occurrencesAt: async (...at: At): Promise<WasmOccurrence[]> =>
+      usesOf(await coreSame(...at)).map(({ range, isDecl }) => ({ range, isDecl })),
+    bindingsAt: async (source: string, entryKey: string, read: ModuleReader): Promise<WasmBinding[]> =>
+      (await allUses(source, entryKey, read)).filter((u) => !isMember(u))
+        .map(({ range, isDecl, decl }) => ({ range, isDecl, decl })),
+    shorthandsAt: async (source: string, entryKey: string, read: ModuleReader): Promise<WasmRange[]> =>
+      (await allUses(source, entryKey, read)).filter((u) => u.short).map((u) => u.range),
+    tokensAt: async (source: string, entryKey: string, read: ModuleReader): Promise<WasmToken[]> =>
+      (await allUses(source, entryKey, read)).filter((u) => BIND_KINDS.includes(u.stands))
+        .map((u) => ({ ...spotOf(u), bindKind: BIND_KINDS.indexOf(u.stands), isDecl: u.isDecl })),
+    memberTokensAt: async (source: string, entryKey: string, read: ModuleReader): Promise<WasmMemberToken[]> =>
+      (await allUses(source, entryKey, read)).filter((u) => !BIND_KINDS.includes(u.stands))
+        .map((u) => ({ ...spotOf(u), isMethod: u.stands === "method", isGetter: u.stands === "getter" })),
+    inlayHintsAt: allHints,
     definitionSiteAt: async (...at: At): Promise<WasmDefinitionSite | undefined> => {
       const { rows: [row], exp, source, entryKey } = await coreDef(...at);
       if (row === undefined) return undefined;
@@ -919,6 +1027,10 @@ export const createWasmChecker = (
       .filter((occ) => occ >= 0)
       .map((occ) => ({ range: occRange(exp, occ, source), isDecl: (exp.symIsDecl(occ) & 1) === 1 })));
 
+  /** `query`, or the new core's in its place. */
+  const chosen = <K extends keyof typeof coreQueries, Q>(name: K, query: Q) =>
+    beside === undefined ? query : coreQueries[name];
+
   /** The spans of {@link occurrencesAt}, without the declaration when `includeDeclaration` is false. */
   const referencesAt = async (
     source: string,
@@ -928,7 +1040,7 @@ export const createWasmChecker = (
     character: number,
     includeDeclaration: boolean,
   ): Promise<WasmRange[]> =>
-    (await occurrencesAt(source, entryKey, read, line, character))
+    (await chosen("occurrencesAt", occurrencesAt)(source, entryKey, read, line, character))
       .filter((o) => includeDeclaration || !o.isDecl)
       .map((o) => o.range);
 
@@ -965,7 +1077,7 @@ export const createWasmChecker = (
     read: ModuleReader,
     target: WasmExportTarget,
   ): Promise<WasmOccurrence[]> =>
-    (await bindingsAt(source, entryKey, read)).filter(({ decl }) =>
+    (await chosen("bindingsAt", bindingsAt)(source, entryKey, read)).filter(({ decl }) =>
       decl?.key === target.key && decl.line === target.declLine - 1 && decl.character === target.declCol
     ).map(({ range, isDecl }) => ({ range, isDecl }));
 

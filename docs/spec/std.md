@@ -133,8 +133,9 @@ That it prints `null` and such unions will not change. That it refuses the other
 
 **[planned]** `print` is removed ([modules.md §M5.3a](modules.md#m5-3a)). You can then write out
 what a string takes in `\{…}` ([lexical.md §L7.3a](lexical.md#l7-3a)). That refuses a list, a map
-and a function, and a record, `new` type or union without a `toString(self: T)` in the module that
-declares it. It also refuses `null`, so for a `T | null` you write `e ?? "null"`.
+and a function, and a record or `new` type without a `toString(self: T)` in the module that declares
+it. It also refuses `null`, so for a `T | null` you write `e ?? "null"`. A union without a `toString`
+of its own is refused if one of its members is, and only then.
 
 > Why: VL does not say how a list or a record looks as text, so `print` would have to make something up. You
 > write what you want.
