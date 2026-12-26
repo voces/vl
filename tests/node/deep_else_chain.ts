@@ -11,8 +11,8 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
-import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
 import { nativeRun } from "./support/nativeRun.ts";
+import { checkerOf } from "./support/seed.ts";
 
 const N = 10_000;
 const HAVE_SEED = exists(COMPILER);
@@ -51,8 +51,7 @@ const PROGRAMS: [string, (n: number) => string, number][] = [
 
 // The editor half: the same seed under V8, whose stack is the LSP's and the playground's.
 const checker = () => {
-  const inst = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(COMPILER) as BufferSource), {});
-  return createWasmChecker(() => inst.exports as unknown as Exports);
+  return checkerOf(new WebAssembly.Module(readFileSync(COMPILER) as BufferSource));
 };
 
 for (const [name, gen, n] of PROGRAMS) {

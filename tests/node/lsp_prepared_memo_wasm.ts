@@ -18,6 +18,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+import { instanceOf } from "./support/seed.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -246,8 +247,7 @@ test("wasm-memo: a lexical scan keeps the check only over the text already stage
 const plainModule = seedExists ? new WebAssembly.Module(new Uint8Array(readFileSync(SEED))) : undefined;
 const plainCheckDiags = (source: string): string[] => {
   if (!plainModule) throw new Error(`no seed at ${SEED}`);
-  const exp = new WebAssembly.Instance(plainModule, {})
-    .exports as unknown as Record<string, (...a: number[]) => number>;
+  const exp = instanceOf(plainModule) as unknown as Record<string, (...a: number[]) => number>;
   exp.modReset();
   exp.srcReset();
   for (const ch of source) exp.srcPush(ch.codePointAt(0)!);

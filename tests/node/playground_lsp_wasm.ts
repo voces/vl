@@ -3,22 +3,27 @@
 // before a seed is wired, and the gate on a seed of another host ABI.
 import { wrapStdReader } from "../../lsp/src/editorText.ts";
 import { readFileSync } from "node:fs";
+import process from "node:process";
 import { test } from "node:test";
-import { CORE_EXPORTS, createWasmChecker, type Exports, REQUIRED_EXPORTS, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
+import { checkerOver, CORE_EXPORTS, type Exports, REQUIRED_EXPORTS, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
 import * as lsp from "../../playground/src/lspAdapter.ts";
 import { runProgram } from "../../playground/src/playground.ts";
 import { workerExecutor } from "../../playground/src/sandbox.ts";
 import { loadBrowserChecker } from "../../playground/src/wasmCheckerBrowser.ts";
+import { STD_SOURCES } from "../../std/embedded.ts";
 import { seedExports } from "./support/sharedInstance.ts";
 import { assertEq, COMPILER, SKIP } from "./support/vl.ts";
 
 /** A checker over its own instance of the seed, its exports first passed through `patch`. */
 const seedChecker = (patch: (e: Exports) => void = () => {}): WasmChecker => {
   // A copy: a wasm instance's exports are read-only.
-  const seed = { ...seedExports() } as unknown as Exports;
-  patch(seed);
-  return createWasmChecker(() => seed, wrapStdReader);
+  const make = () => {
+    const seed = { ...seedExports() };
+    patch(seed);
+    return seed;
+  };
+  return checkerOver(make, process.env.VL_CORE, wrapStdReader, () => Object.keys(STD_SOURCES));
 };
 const none = () => undefined;
 const at = (line: number, character: number) => ({ line, character });
