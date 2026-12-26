@@ -139,7 +139,8 @@ part whose fact ended at those alone is the core's, and is said by name ("not bu
 a mistake of the program. Every end says the type of the parts it may reach (`bump`, `ahead`:
 `Walk.parted`), any type by default; the ends above say none (`NO_PART`), and a write of an element
 or an entry with no parts of its own says its own type (`bumpElement`). A method of a list or a map
-says its elements' type before its statements are counted (`mayWrite`). A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
+says its elements' type before its statements are counted (`mayWrite`): a map's method says an entry of its own
+type, which reads as that or null, since a map is never a map of another type. A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
 `Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
 wrote the variable since, and no end since reaches a part of the read's type. `shownInside` notes
 the reads in a function made under the test (`Run.shown`), but for a name that the function
