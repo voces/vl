@@ -46,6 +46,11 @@ begins as `never` and only rises, and the outermost of them is walked again unti
 reads of any of them changes. One limit on rounds holds for a ring and those inside it. A ring that
 passes it is a fault of the compiler and is reported.
 
+What the functions of a ring write (`Instance.ends`) grows with the rounds too, and mostly tells a walk nothing. So a
+walk notes each call it made of a function that still waits (`Instance.leans`), and each name whose writes
+it asked after (`Instance.relied`). Where writes alone grew in a round, `spread` hands them along those calls, and the
+ring is walked again only if a walk had relied on a name that a call turns out to write.
+
 **Variables that functions share.** A module's variable that a function holds or an import can name
 is a **cell** (`Answer.cell`): an instance whose body is the value it begins with. Each module is
 walked until the types of its cells stand (`settleModule`), and then they are closed: a later module

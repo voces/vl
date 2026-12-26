@@ -106,6 +106,7 @@ import {
   RRecord,
   RepNode,
 } from "../rep_node"
+import { KEY_OP_HASH_NUM, helpKeyFn } from "../ir_eq"
 import { repNodeAt } from "../rep_table"
 import {
   repMapSlot,
@@ -160,19 +161,30 @@ import {
   lookOf,
   lookText,
 } from "./looks"
+import { KEY_HASH } from "./code"
 import { addReads } from "./map_steps"
+import { readArgs, viewOf } from "./map_views"
 import { CodeEntry, noteStretches, stretchesOf } from "./places"
 import { heldAt, listOf, slotType } from "./types"
 import { ALIKE, Callee, Code, Global, TRAP_END } from "./code"
 import { constAt } from "./consts"
 import { INTO_TEXT } from "./std_calls"
-import { helpNumFailFn } from "../gen_state"
+import { TextData, putFills, textData } from "./text_data"
+import { helpNumFailFn, helpStrHashFn } from "../gen_state"
 import { TRAP_FLUSH } from "../trap_flush"
 import { smallRange } from "./lists"
 import { Host, Instance } from "./record"
-import { Glance, equalKey } from "./glance"
+import {
+  Glance,
+  equalKey,
+  hashKey,
+  isKeyLeaf,
+  modeOf,
+  sameKey,
+  typesOf,
+} from "./glance"
 import { fill } from "./saved_code"
-import { keysKey } from "./equals"
+import { ownKeyAt } from "./equals"
 import { Run, isNum } from "./values"
 import {
   functionObject,
@@ -301,9 +313,9 @@ type Build = {
   asked: string,
 }
 
-// A map's rep, and those of the lists of its keys and of its values, -1 for a set's. `same` is the number of its own
-// function that says whether two keys are one, or -1.
-type MapLists = { own: i32, keys: i32, vals: i32, same: i32 }
+// A map's rep, and those of the lists of its keys and of its values, -1 for a set's. `fns` are the numbers of its own
+// functions that hash a key and say whether two are one, if it has them.
+type MapLists = { own: i32, keys: i32, vals: i32, fns: i32[] | null }
 
 // Heap type `heap`, still without its entry: a record of `parts`, or a list's array of the one part. `over` is the
 // one that it is a kind of, or -1. `open`: others may be kinds of it.
@@ -811,7 +823,7 @@ function minted(p: Build, r: i32): i32 {
 // that no other extends is final: an engine tests a value for one by a single compare.
 function writeTypes(p: Build) {
   for m in p.maps {
-    const heap = unitMapType(m.own, m.keys, m.vals)
+    const heap = unitMapType(m.own, m.keys, m.vals, m.fns != null)
     if heap < 0 { p.missing = "a map with keys or values of this type" }
     p.wasm[m.own] = refTo(heap)
     p.heaps[m.own] = unitTypeName(heap)
@@ -832,7 +844,7 @@ function writeTypes(p: Build) {
     unitTypeSet(x.heap, entry)
   }
   for m in p.maps {
-    if unitMap(m.own, m.keys, m.vals, m.same) < 0 {
+    if unitMap(m.own, m.keys, m.vals, m.fns) < 0 {
       p.missing = "a map with keys or values of this type"
     }
   }
@@ -874,9 +886,10 @@ function opened(p: Build, r: i32, heap: i32, back: i32): i32 {
 
 // A list: its elements, then how many there are and have room.
 function mintedList(p: Build, r: i32, n: RList): i32 {
-  // One that nothing is ever put in is a list of numbers.
+  // One that nothing is ever put in is a list of numbers, as one of nulls is.
   const t = typeAt(p.ts, structure(p.ts, repType(p.layouts, r)))
-  if shapeOf(p.ts, t.kids[0]) == NOTHING {
+  const of = shapeOf(p.ts, t.kids[0])
+  if of == NOTHING || of == NULL {
     const own = minted(p, storageOf(p.ts, p.layouts, listOf(p.ts, I32, false)))
     p.minted[r] = own
     return own
@@ -1003,9 +1016,10 @@ function mintedMap(p: Build, r: i32): i32 {
   }
   const at = filled(p, r, own, all)
   if at == own {
-    const same = p.numbers[keysKey(p.ts, p.layouts, r)] ?? -1
+    const k = ownKeyAt(p.ts, p.layouts, r)
+    const fns = if k < 0 { null } else { [numberOf(p, hashKey(p.ts, k)), numberOf(p, sameKey(p.ts, k))] }
     p.maps.push(
-      { own, keys: lists[0], vals: if set { -1 } else { lists[1] }, same },
+      { own, keys: lists[0], vals: if set { -1 } else { lists[1] }, fns },
     )
   }
   return at
@@ -1772,7 +1786,10 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
       if r is RDeliver && r.dvOp == "retag" {
         return { lDst: n.lDst, lRhs: restored(p, c, r.dvV, c.vars[n.lDst].ty) }
       }
-      return { lDst: n.lDst, lRhs: rhsOf(p, f, c, n.lRhs) }
+      return {
+        lDst: n.lDst,
+        lRhs: viewCall(p, f, c, n) ?? rhsOf(p, f, c, n.lRhs),
+      }
     }
     SEffect => {
       return { efRhs: rhsOf(p, f, c, n.efRhs) }
@@ -1896,11 +1913,31 @@ function callOf(k: i32, args: Opnd[]): RCall {
   }
 }
 
+// The call that `n` is where it reads a map that may be stored in several ways, or null.
+function viewCall(p: Build, f: IrFn, c: Code, n: SLet): RCall | null {
+  const v = viewOf(
+    p.ts,
+    p.layouts,
+    n.lRhs,
+    typesOf(c, readArgs(n.lRhs)),
+    c.vars[n.lDst].ty,
+    p.deletes,
+  )
+  if v == null { return null }
+  const k = p.numbers[v.key]
+  if k == null {
+    p.missing = "a map read as another type"
+    return null
+  }
+  irSigNote(f, k, v.takes.map((t) => repOf(p, t)), repOf(p, v.gives))
+  return callOf(k, readArgs(n.lRhs).map((o) => opndOf(p, o)))
+}
+
 // The call of the function that compares the sides of `r`.
 function equalCall(p: Build, f: IrFn, c: Code, r: RValEq): RCall {
   const args = [r.veL, r.veR]
-  const ts = args.map((o) => if o is OVar { c.vars[o.ov].ty } else { I32 })
-  const k = numberOf(p, equalKey(p.ts, r, ts[0], ts[1]))
+  const ts = typesOf(c, args)
+  const k = numberOf(p, equalKey(p.ts, ts[0], ts[1], modeOf(r.veAt)))
   irSigNote(f, k, ts.map((t) => repOf(p, t)), repOf(p, BOOL))
   return {
     caCallee: k,
@@ -1910,6 +1947,31 @@ function equalCall(p: Build, f: IrFn, c: Code, r: RValEq): RCall {
     caCaps: [],
     caWb: [],
     caVia: null,
+  }
+}
+
+// The call that gives the hash of the key or part of one that `r` has.
+function keyCall(p: Build, f: IrFn, c: Code, r: RRawOp): Rhs {
+  const args = r.rwArgs.map((o) => opndOf(p, o))
+  if isKeyLeaf(r.rwImm) {
+    const kind = numKindOf(r.rwImm)
+    const at = if kind < 0 { helpStrHashFn() } else { helpKeyFn(KEY_OP_HASH_NUM, kind) }
+    return { rwOp: "call", rwHeap: -1, rwArgs: args, rwImm: at }
+  }
+  const ts = typesOf(c, r.rwArgs)
+  const k = numberOf(p, hashKey(p.ts, r.rwImm))
+  irSigNote(f, k, ts.map((t) => repOf(p, t)), repOf(p, I32))
+  return callOf(k, args)
+}
+
+// The code generator's number for the kind of number that `t` is, a boolean as its `i32`, or -1 for a string.
+function numKindOf(t: i32): i32 {
+  return match t {
+    STR => -1
+    I64 => 3
+    F64 => 4
+    F32 => 5
+    _ => 0
   }
 }
 
@@ -1962,6 +2024,9 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
     return { rlVal: at ?? 0, rlSlot: true }
   }
   if r is RValEq { return equalCall(p, f, c, r) }
+  if r is RRawOp && r.rwOp == "call" && r.rwHeap == KEY_HASH {
+    return keyCall(p, f, c, r)
+  }
   const w = irRhsWith(r, { omAt: (o) => opndOf(p, o) })
   // The walk names a layout by a type that has it.
   if w is RRawOp && (w.rwOp == "ref.test" || w.rwOp == "ref.cast") {
@@ -2170,9 +2235,10 @@ function listed(entries: u8[][]): u8[] {
   return counted(entries.length, body)
 }
 
-// The code entry of a function that calls each of `starts`.
-function startsCode(starts: i32[]): u8[] {
+// The code entry of a function that fills the texts of `data` by function `fill`, then calls each of `starts`.
+function startsCode(starts: i32[], data: TextData | null, fill: i32): u8[] {
   const body: u8[] = [0]
+  if data != null { putFills(body, data, fill) }
   for f in starts {
     body.push(0x10)
     putUleb(body, f)
@@ -2328,10 +2394,16 @@ function fileOf(
     putUleb(funcs, sigIndex(sigs, h.lhSig))
     code.push(h.lhCode)
   }
+  const data = textData(l, rest.urGlobals, x.globals.length)
+  if data != null {
+    // It takes an offset and a string, and gives an offset.
+    putUleb(funcs, sigIndex(sigs, sigOf(p, l, [I32, STR], I32)))
+    code.push(counted(data.code.length, data.code))
+  }
   // The host starts one function, so one last function starts each module in turn.
   const from = x.imports.length + code.length
   putUleb(funcs, sigIndex(sigs, sigOf(p, l, [], VOID)))
-  code.push(startsCode(w.starts.map((i) => numberOf(p, i.key))))
+  code.push(startsCode(w.starts.map((i) => numberOf(p, i.key)), data, from - 1))
   const types: u8[] = []
   putUleb(types, sigs.entries.length + (if heap > 0 { 1 } else { 0 }))
   if heap > 0 {
@@ -2384,6 +2456,7 @@ function fileOf(
   const start: u8[] = []
   putUleb(start, from)
   section(out, 8, start)
+  if data != null { section(out, 12, [1]) }
   section(out, 10, listed(code))
   const entries: CodeEntry[] = []
   let at = out.length
@@ -2401,6 +2474,12 @@ function fileOf(
       },
     )
     at += e.length
+  }
+  if data != null {
+    const passive: u8[] = [1, 1]
+    putUleb(passive, data.segment.length)
+    pushAll(passive, data.segment)
+    section(out, 11, passive)
   }
   const abi = abiOf(p.ts, w, memory != null && !given)
   if abi.length > 0 { section(out, 0, abi) }

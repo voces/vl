@@ -68,7 +68,9 @@ import {
   typeOfResult,
 } from "./annotations"
 import { fieldOf, split, writtenTwins } from "./joins"
-import { baseOf, isBox, shapeOf, structure } from "./shapes"
+import { hasOwnHash } from "./fits"
+import { overlap } from "./overlaps"
+import { baseOf, shapeOf, structure } from "./shapes"
 import { newtypeOf } from "./types"
 import {
   Binding,
@@ -202,6 +204,7 @@ function kept(m: Module, name: string, means: AnswerKind, node: i32): Answer {
     around: [],
     reach: [],
     within: null,
+    shown: [],
   }
   m.answers[name] = a
   return a
@@ -442,12 +445,17 @@ function scopeOf(w: Walk, problems: Problem[]): Scope {
   return {
     names: {
       decls: w.m.names.decls,
-      valueType: (at, _args) => typeOfValue(w, at),
+      valueType: (at, args) => if args.length == 0 { typeOfValue(w, at) } else { noTypeOf(w, at) },
     },
     vars: w.i.types,
     problems,
     reading: w.m.reading,
   }
+}
+
+function noTypeOf(w: Walk, node: i32): i32 {
+  fault(w, node, { q: "unbuilt", name: "`typeof` of this" })
+  return -1
 }
 
 // The type of the variable or the field that `typeof` names at `node`, or -1 after a fault.
@@ -456,10 +464,13 @@ function typeOfValue(w: Walk, node: i32): i32 {
   if n is Paren { return typeOfValue(w, n.parInner) }
   if n is Ident {
     const b = bindingOf(w, n.identName)
-    const v = if b == null { topConst(w, n.identName, node).ty } else { b.ty }
-    if b != null && b.func != null {
-      fault(w, node, { q: "unbuilt", name: "`typeof` of this" })
+    if b != null && b.func != null { return noTypeOf(w, node) }
+    if b == null {
+      // A variable that only the start names has its type there alone.
+      const a = answerOf(w, w.m, n.identName)
+      if a.means == "variable" && a.cell == null { return noTypeOf(w, node) }
     }
+    const v = if b == null { topConst(w, n.identName, node).ty } else { b.ty }
     return if v == NEVER { -1 } else { v }
   }
   if n is Member {
@@ -468,8 +479,7 @@ function typeOfValue(w: Walk, node: i32): i32 {
     const t = fieldOf(w.ts, of, n.memProp)
     if t >= 0 { return t }
   }
-  fault(w, node, { q: "unbuilt", name: "`typeof` of this" })
-  return -1
+  return noTypeOf(w, node)
 }
 
 // The type written for a function's result at annotation `node`.
@@ -489,6 +499,8 @@ function written(w: Walk, node: i32, result: boolean): i32 {
       shapeOf(w.ts, t),
       w.i.types.values().map((v) => shapeOf(w.ts, v)),
     ) {
+    // What is wrong with a named type is said where it is declared.
+    if isAmiss(w.ts, shapeOf(w.ts, t), []) { return UNKNOWN }
     fault(w, node, { q: "unbuilt", name: "a value of this type" })
     return NEVER
   }
@@ -555,6 +567,22 @@ export function isPlace(ts: Types, t: i32): boolean {
   })
 }
 
+// Whether a map can have keys of type `k`: not null alone, nor a type whose own values the core can't compare.
+function isBuiltKey(ts: Types, k: i32): boolean {
+  if shapeOf(ts, k) == NULL { return false }
+  return !hasOwnHash(ts, k) || overlap(ts, k, k).how == "some"
+}
+
+// Whether something in shape `t` is no type, or a union whose members no test tells apart.
+function isAmiss(ts: Types, t: i32, seen: i32[]): boolean {
+  if t == UNKNOWN { return true }
+  if t < 0 || seen.includes(t) { return false }
+  seen.push(t)
+  const n = typeNode(ts, structure(ts, t))
+  return n.form == "union" && writtenTwins(ts, t) != null
+    || n.kids.some((k) => isAmiss(ts, shapeOf(ts, k), seen))
+}
+
 // Whether the walk can hold a value of shape `t`, a part of each of `open`.
 function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
   if isNum(t)
@@ -590,11 +618,8 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
     && n.form != "func" {
     return false
   }
-  // A key is hashed, and neither null alone nor a value in a box has a hash here.
   const keyed = n.form == "map" || n.form == "set"
-  if keyed && (shapeOf(ts, n.kids[0]) == NULL || isBox(ts, n.kids[0])) {
-    return false
-  }
+  if keyed && !isBuiltKey(ts, n.kids[0]) { return false }
   const inner = open.concat([t])
   return n.kids.every((k) => {
     const s = shapeOf(ts, k)

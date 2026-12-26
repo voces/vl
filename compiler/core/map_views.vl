@@ -1,0 +1,189 @@
+// Reads of a `readonly` map or set that may be stored in one of several ways: a slot of `readonly Map<K, V | null>` also
+// gets a `Map<K, V>`. The walk leaves each read as one operation. The functions that do them are
+// written once the storage of every type is known, one for each read of each type of slot.
+
+import {
+  MAP_OP_FIND,
+  MAP_OP_KEYS,
+  MAP_OP_VALS,
+  Opnd,
+  RMapEntryRead,
+  RMapHelperOp,
+  RMapOp,
+  RRawOp,
+  Rhs,
+  ovOf,
+  sIf,
+} from "../ir"
+import { copied } from "./build_lists"
+import { asEach, give, kindsAt } from "./by_layout"
+import { RLayouts } from "../rep_node"
+import { UNREACHED, closeBody, imm, let_, openBody, param, stmt } from "./code"
+import { kindOf, ownOf } from "./fits"
+import { split } from "./joins"
+import { slotOf } from "./lists"
+import {
+  WALK_COUNT,
+  WALK_KEY,
+  WALK_LIVE,
+  WALK_ON,
+  helper,
+  keyAt,
+  ownSlot,
+  sizeOf,
+  valueAt,
+  walked,
+} from "./maps"
+import { overlap } from "./overlaps"
+import { Instance, newInstance } from "./record"
+import { shapeOf, typeKey } from "./shapes"
+import { Layouts, repAt, storageOf } from "./storage"
+import { NEVER, Types, intText } from "./table"
+import { listOf } from "./types"
+import { narrowedTo } from "./unions"
+import { Run, Value, Walk, lasting, newWalk, plain } from "./values"
+
+// One read: the function that does it, the types of what it takes, the map first, and of what it gives.
+export type View = { key: string, takes: i32[], gives: i32 }
+
+// What `r` reads of a map, in a word, and its operands, the map first; or null for any other operation.
+function readOf(r: Rhs): { word: string, args: Opnd[] } | null {
+  if r is RMapHelperOp {
+    const word = if r.hoOp == MAP_OP_KEYS { "keys" } else if r.hoOp == MAP_OP_VALS { "values" } else if r.hoOp != MAP_OP_FIND { "" } else if r.hoHit { "has" } else { "find" }
+    return if word == "" { null } else { { word, args: r.hoArgs } }
+  }
+  if r is RMapEntryRead {
+    return { word: "value " + intText(r.meFrom), args: [r.meLoc, r.meEntry] }
+  }
+  if r is RMapOp {
+    return if r.mpOp == "size" { { word: "size", args: r.mpArgs } } else { null }
+  }
+  return stepOf(r)
+}
+
+// The same for a step of a walk over a map.
+function stepOf(r: Rhs): { word: string, args: Opnd[] } | null {
+  if !(r is RRawOp) || r.rwHeap > WALK_COUNT || r.rwHeap < WALK_ON {
+    return null
+  }
+  return { word: "walk " + intText(-r.rwHeap), args: r.rwArgs }
+}
+
+// The operands of `r`, a read of a map.
+export function readArgs(r: Rhs): Opnd[] {
+  const x = readOf(r)
+  return if x == null { [] } else { x.args }
+}
+
+// What `r` reads of a map, in a word, or "" for any other operation.
+export function readWord(r: Rhs): string {
+  const x = readOf(r)
+  return if x == null { "" } else { x.word }
+}
+
+// The function that does `r` of operands of types `takes`, for a variable of type `gives`, where its map may be stored in
+// several ways; else null.
+// `deletes` says whether the program deletes from a map.
+export function viewOf(
+  ts: Types,
+  ls: Layouts,
+  r: Rhs,
+  takes: i32[],
+  gives: i32,
+  deletes: boolean,
+): View | null {
+  const x = readOf(r)
+  // Where nothing deletes, nothing asks what became of an entry (`map_steps.vl`).
+  if x == null || !deletes && r is RRawOp && r.rwHeap <= WALK_LIVE {
+    return null
+  }
+  const t = takes[0]
+  if !(repAt(ls, storageOf(ts, ls, t)) is RLayouts) { return null }
+  const own = ownOf(ts, t)
+  const isLook = x.word == "find" || x.word == "has"
+  return {
+    key: "view " + x.word + " " + typeKey(ts, own) + "," + typeKey(ts, gives),
+    // A key that is looked for is given at the type of the map's own.
+    takes: if isLook { [t, keyType(ts, own)] } else { takes },
+    gives,
+  }
+}
+
+// The type at which map or set `own` stores its keys.
+function keyType(ts: Types, own: i32): i32 { return kindOf(ts, own).kids[0] }
+
+// The function `v`, which does `r`, or null where a key can't be looked for in a map of numbers of another type.
+export function viewFunction(
+  run: Run,
+  ls: Layouts,
+  v: View,
+  r: Rhs,
+  by: Instance,
+): Instance | null {
+  const ts = run.ts
+  const i = newInstance(v.key, by.home, -1, v.takes, v.gives)
+  const w = newWalk(run, i)
+  const os = v.takes.map((t): Opnd => ovOf(param(w.b, t)))
+  let built = true
+  asEach(w, plain(v.takes[0], os[0]), kindsAt(ts, ls, v.takes[0]), (m) => {
+    const o = readFrom(w, m, r, os, v)
+    if o == null { built = false } else { give(w, o) }
+  })
+  stmt(w.b, { tpWhy: UNREACHED })
+  i.code = w.b.code
+  i.code.result = v.gives
+  return if built && w.faults.length == 0 { i } else { null }
+}
+
+// What `r` reads of `m`, a map or set as it is stored, or null.
+function readFrom(w: Walk, m: Value, r: Rhs, os: Opnd[], v: View): Opnd | null {
+  const as_ = (x: Value) => w.run.restored(w, x.op, x.ty, v.gives)
+  if r is RMapOp { return sizeOf(w, m.op) }
+  if r is RMapEntryRead { return as_(valueAt(w, m.ty, m.op, os[1], r.meFrom)) }
+  if r is RRawOp {
+    return if r.rwHeap == WALK_KEY { as_(keyAt(w, m.ty, m.op, os[1])) } else { walked(w, v.gives, r.rwHeap, m.op, os.slice(1, os.length)) }
+  }
+  if !(r is RMapHelperOp) { return null }
+  if r.hoOp != MAP_OP_FIND { return partsIn(w, m, r.hoOp, v.gives) }
+  const at = ownSlot(w, m.ty, 0)
+  const key = plain(v.takes[1], os[1])
+  if split(w.ts, key.ty, at).yes == NEVER { return imm(v.gives, 0) }
+  const k = keyFor(w, key, at, v.gives)
+  if k == null { return null }
+  return let_(
+    w.b,
+    v.gives,
+    { hoOp: MAP_OP_FIND, hoShape: -1, hoArgs: [m.op, k], hoHit: r.hoHit },
+  )
+}
+
+// The new list of type `ty` of the keys of `m`, or of its values.
+function partsIn(w: Walk, m: Value, op: i32, ty: i32): Opnd {
+  const own = listOf(
+    w.ts,
+    ownSlot(w, m.ty, if op == MAP_OP_KEYS { 0 } else { 1 }),
+    false,
+  )
+  const o = helper(w, own, op, [m.op])
+  if shapeOf(w.ts, own) == shapeOf(w.ts, ty) { return o }
+  return copied(
+    w,
+    plain(own, lasting(w, o)),
+    ty,
+    (e) => w.run.restored(w, e.op, e.ty, slotOf(w, ty)),
+  )
+}
+
+// Key `k` of a view, as a map that stores its keys at `at` holds it, or null where it has no such form. A key that such
+// a map can't have leaves the function with `none`: it is in no entry.
+function keyFor(w: Walk, k: Value, at: i32, none: i32): Opnd | null {
+  const ts = w.ts
+  if shapeOf(ts, k.ty) == shapeOf(ts, at) { return k.op }
+  if overlap(ts, k.ty, at).how == "numbers" { return null }
+  const yes = split(ts, k.ty, at).yes
+  const has = w.run.isOne(w, k.op, k.ty, at)
+  const outer = openBody(w.b)
+  give(w, imm(none, 0))
+  stmt(w.b, sIf(has, [], closeBody(w.b, outer), -1, true))
+  return w.run.restored(w, narrowedTo(w, k.op, k.ty, yes), yes, at)
+}

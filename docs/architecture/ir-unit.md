@@ -104,7 +104,8 @@ a walk counts from 0, and `meFrom` says which an entry read takes. Maps
 stored alike share a shape, so a rep has to name the key and the value both, a set's
 value being void. String, `i32` and
 boolean keys are on the runtime's own lists; any other key a value `==` compares, numbers with `NaN`
-equal to itself. `umMapDeletes` says whether the program deletes from a map: only then does each
+equal to itself. For keys that the helpers can't read, `repKeyFnsNote` says which of the producer's
+functions hash one and compare two. `umMapDeletes` says whether the program deletes from a map: only then does each
 map number its entries and mark the live ones. A walk reads the fields `MF_*` of
 `compiler/ir_rep_store.vl` with raw operations; in a module that deletes it skips an entry whose
 `MF_LIVE` is 0 and, where the entry at its place has another number after the body, goes on from the
