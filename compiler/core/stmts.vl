@@ -4,11 +4,11 @@ import { readied } from "./late"
 import { findIndex } from "std:array"
 import { max } from "std:math"
 import { leaveBare, leaveWith } from "./loop_values"
-import { functionsIn, holdsFunc, kindOf, ownOf } from "./fits"
+import { functionsIn, holdsFunc, kindOf, nominalIn, ownOf } from "./fits"
 import { commonLate, commonOf, isCommon } from "./common_vars"
 import { commonName, commonRaised, commonSelf, partsOf } from "./common_records"
 import { isAnother } from "./generics"
-import { isGeneric } from "./known_funcs"
+import { functionOf, isGeneric } from "./known_funcs"
 import { standingBody } from "./stands"
 import { donePuts } from "./storage"
 import { isLiteral } from "./calls"
@@ -503,9 +503,13 @@ export function statement(w: Walk, node: i32) {
       const b = bindingOf(w, n.fnName)
       if !w.live && b != null && b.func != null { b.func.called = true }
     }
+    // The parser declares a type of a block beside the module's, under a name of its own.
     ImportDecl => {}
-    TypeDecl | UnionDecl => {
-      if !w.top { unbuilt(w, node, "a type inside a function") }
+    TypeDecl => {
+      noteType(w, n.tdName)
+    }
+    UnionDecl => {
+      noteType(w, n.udName)
     }
     ForIn => {
       listWalk(w, n, node)
@@ -1010,9 +1014,31 @@ function giveOpen(w: Walk, arg: i32, node: i32) {
   giveNow(w, v, arg, node)
 }
 
+// Notes that the body declares the type `name`.
+function noteType(w: Walk, name: string) {
+  w.ownTypes.push(w.m.key + "#" + name.split("<")[0])
+}
+
+// Refuses an un-annotated result `t` of a nominal type that the function itself declares (S9.2), also as what a
+// function that it gives has as its own result.
+function localType(w: Walk, t: i32, node: i32) {
+  if w.ownTypes.length == 0 { return }
+  const d = nodeAt(w.i.decl)
+  const f = functionOf(w, t)
+  const sig = if f == null { null } else { f.sig }
+  const on = nominalIn(
+    w.ts,
+    if sig == null { t } else { sig.result },
+    w.ownTypes,
+  )
+  if on < 0 || !(d is FuncDecl) { return }
+  fault(w, node, { q: "local type", on, name: d.fnName })
+}
+
 // Has the function at hand give `v`, the value of `arg`, or nothing where `arg` is -1.
 function giveNow(w: Walk, v: Value, arg: i32, node: i32) {
   const known = w.i.result
+  localType(w, v.ty, node)
   if w.i.small && narrowed(w, v) { return }
   const tree = v.tree
   const made = v.made

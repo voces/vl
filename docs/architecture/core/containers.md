@@ -96,6 +96,9 @@ A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]
 
 After null alone, the first other value `T` gives the name `T | null`.
 
+A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
+place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
+
 "Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
 that type and becomes what gave it.
 
