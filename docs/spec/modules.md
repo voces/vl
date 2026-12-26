@@ -67,8 +67,8 @@ bump()
 print(count) // prints 2
 ```
 
-<a id="m2-3"></a>**M2.3** An imported `const` is read-only in the importing module. An imported `let` may
-be assigned, and the write lands in the exporter's binding, so the exporter and every other
+<a id="m2-3"></a>**M2.3** An imported `const` is read-only in the importing module. An imported `let` may be
+assigned unless it is exported as `readonly let` ([M2.3a](#m2-3a)), and the write lands in the exporter's binding, so the exporter and every other
 importer read the new value; a re-exported `let` is written the same way through the
 re-export. The value either names may still be changed through its fields.
 
@@ -115,6 +115,8 @@ assign. An importer sees every new value, as with any export ([M2.2](#m2-2)).
 - **A re-export** keeps the mark, and the module that re-exports the name is an importer of it.
 - **Elsewhere** it is refused: on a `const`, which no module can assign, and on a `let` that is not
   exported.
+- **The host** is not bound by it: a number the entry module exports is a WASM global
+  ([M2.5](#m2-5)), and WASM has no such mark.
 
 ```vl
 // diverges: see Status
@@ -472,9 +474,11 @@ has its members' classes, so two first parameters overlap when they share a clas
 parameter, an un-annotated parameter, an anonymous record and a nullable type overlap every class.
 A one-member alias has its member's class, and a function with no parameters has a class of its
 own. A method call on a union receiver whose members reach different candidates is refused.
+
 A record receiver also reaches the functions declared for records with fewer fields
-([records.md §T4.6](records.md#t4-6)): the function for its own record takes the call, and with none,
-a call that reaches two is refused.
+([records.md §T4.6](records.md#t4-6)). A function declared for the receiver's own record takes the
+call before any of these, whether it is in scope or in the type's home module
+([expressions.md §E11.4](expressions.md#e11-4)). With none, a call that reaches two is refused.
 
 ```vl
 type P = { n: i32 }
@@ -488,12 +492,19 @@ print((3).show()) // prints nb
 ```vl
 type P = { x: i32 }
 type Q = { x: i32, y: i32 }
-type S = { x: i32, y: i32, z: i32 }
 function show(self: P): string { return "P" }
 function show(self: Q): string { return "Q" }
 const q: Q = { x: 1, y: 2 }
+print(q.show()) // prints Q
+```
+
+```vl
+type P = { x: i32 }
+type Q = { x: i32, y: i32 }
+type S = { x: i32, y: i32, z: i32 }
+function show(self: P): string { return "P" }
+function show(self: Q): string { return "Q" }
 const s: S = { x: 1, y: 2, z: 3 }
-print(q.show()) // the function for its own record
 print(s.show()) // refused: `.show(…)` on S matches more than one of
 ```
 
@@ -516,8 +527,8 @@ print([1, 2].size()) // prints 200
 ```
 
 > Why: Std modules such as `std:str` and `std:array` need the same method names for different
-> receivers. A method call picks by the receiver's kind alone, so disjoint first parameters never
-> make it ambiguous; a plain call has no receiver to pick by, so it does not choose among imports.
+> receivers. A method call picks by the receiver's type, so first parameters of disjoint
+> kinds never make it ambiguous, and between two records the receiver's own is the closer; a plain call has no receiver to pick by, so it does not choose among imports.
 > A union's classes are exactly the receivers that can reach it, so a union beside a disjoint
 > candidate gives no receiver two callees.
 

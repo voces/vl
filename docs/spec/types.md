@@ -374,7 +374,7 @@ default of [T2.1](#t2-1) or [T2.2](#t2-2). A use whose type cannot hold the exac
 keeps the kind of its spelling: one spelled as a float, or built by arithmetic with one, never
 reaches an integer type implicitly, even when its value is whole. Write the integer, or convert
 with `as`. The operators that build a constant are in [expressions.md](expressions.md) [§E9](expressions.md#e9).
-A parameter with no annotation asks for no type, so a constant passed to one by name has its default
+A parameter with no annotation, or annotated with an unbounded `T`, asks for no type, so a constant passed to one by name has its default
 type; the literal itself may take an `i64` ([functions.md §T9.5a](functions.md#t9-5a)).
 For `typeof` of an exact constant, see [T11.2](functions.md#t11-2).
 
@@ -808,7 +808,10 @@ the functions a call through a function value may run ([functions.md §T9.14](fu
 **Without a destination**, each arm is converted to the join's type:
 
 - **Typed numbers** widen by the conversions of [T2.6](#t2-6): `i32` to `i64` or `f64`, and `f32` to `f64`.
-  A type that widens to another arm's type is not a member of the join.
+  A type that widens to another arm's type is not a member of the join, and an `i32` beside both an
+  `i64` and an `f64` is the `i64`.
+- **An arm that is already a union of numbers** keeps its members, since a declaration chose them. A
+  number beside it lands at the member its own type selects ([T3.1](#t3-1)).
 - **A literal** takes a typed arm's type when it fits, and otherwise keeps its default type
   ([T2.1](#t2-1), [T2.2](#t2-2)) and joins as a typed number does. A function's result is a typed
   number, so a literal that one of several called functions returns adopts no other's type.
@@ -925,8 +928,7 @@ g()
 > Status: partial: typed numbers of different types keep their own types and join as a union, an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member (`f32 | f64`, not `f64`), and a call before a write into its set of a function with a wider result is refused.
 
 > Why: Two numbers that meet in a value convert as they do when they meet in an operator, so
-> `(if c { a } else { b }) / 2` divides as `(a + b) / 2` does, and a fraction is never dropped because
-> of the arm a value came from. Every join form follows one rule, so rewriting `??` or a list literal
+> `(if c { a } else { b }) / 2` divides as `(a + b) / 2` does. Every join form follows one rule, so rewriting `??` or a list literal
 > as the `if` it spells never changes what a program prints.
 
 <a id="t3-7"></a>**T3.7** A literal type, and a literal union of one base, admits exactly its base's

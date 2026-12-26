@@ -67,7 +67,8 @@ identity is a separate operator ([expressions.md §E3.4](expressions.md#e3-4)).
   in an `i32`.
 - **A record read at a narrower type** ([T4.6](#t4-6)) is compared as the record underneath, its hidden
   fields included.
-- **A hidden field that holds numbers of two types** is unequal, as number members of two union types are.
+- **A hidden field that holds numbers of two types**, such as an `i32` 9 and an `i64` 9, is unequal
+  ([expressions.md §E3.1](expressions.md#e3-1)). Where both types show the field, the compare is refused.
 
 ```vl
 type A = { f: i32 }
@@ -105,8 +106,10 @@ print(p == q) // prints false
 whose type admits `null` may be left out and reads `null`. A key may appear only once.
 
 A literal gives no field that the record type it is delivered to does not declare. This holds in a
-binding, an argument, a return, a field and an element alike. For a union, some member must declare
-the field. An existing record may have more fields ([T4.6](#t4-6)).
+binding, an argument, a return, a field and an element alike. At a union,
+the member the literal lands in must declare the field. An existing record, or a binding that holds a
+literal, may have more fields ([T4.6](#t4-6)), and a parameter with no annotation keeps every field of
+its literal.
 
 ```vl
 type O = { a: i32 | null, b: string | null }
@@ -140,20 +143,23 @@ show(big) // prints 1
 > Why: `{}` is the limit case of the omission rule: refusing it would single out the one literal
 > that leaves out every field while one leaving out all but one is legal. A key given twice would
 > let one value silently discard the other. Nothing could read an undeclared field of a new record, so
-> writing one is a mistake, most often a misspelled nullable field that would read `null`.
+> writing one is a mistake, most often a misspelled nullable field that would read `null`. A binding
+> may be read elsewhere, so its extra fields are not a mistake.
 
 > Status: partial: an undeclared field in an argument's literal is accepted.
 
-<a id="t4-5"></a>**T4.5** A FRESH record, meaning an object literal at the delivery or a binding that holds
-only one, may be delivered to a record type whose fields are wider (an `i32` field into an
-`f64` field, a `T` field into `T | null`). It adopts the destination type, and only one: delivered
-to two types that store it differently, it is built as the wider and refused at the narrower;
-where neither is wider, it is refused at both. An existing
-record is not widened this way, because the destination could then write a value the
-source's type forbids. Inside a function a parameter is not fresh, and neither is a binding that
-holds one: what the body does with it decides the type its literal is built at
-([functions.md §T9.5](functions.md#t9-5)). A call that hands its argument back hands back a fresh
-record when the argument is one and nothing else holds it.
+<a id="t4-5"></a>**T4.5** A *fresh* record may be delivered to a record type whose fields are wider (an `i32` field
+into an `f64` field, a `T` field into `T | null`), and is built at that type. An existing record is not
+widened this way.
+
+- **Fresh:** an object literal at the delivery, or a binding that holds only one.
+- **One type:** delivered to two types that store it differently, it is built as the wider and refused at
+  the narrower. Where neither is wider, it is refused at both.
+- **A parameter** is not fresh inside its function, and neither is a binding that holds one. What the body
+  does with it decides the type its literal is built at ([functions.md §T9.5](functions.md#t9-5)).
+- **A call's result** is fresh when the record is a literal, written in the function or in the call, that
+  no annotation has given a type and nothing else holds. The function reads it at the type the result is
+  delivered to.
 
 ```vl
 type W = { x: f64 }
@@ -198,9 +204,10 @@ function take(p: W): f64 { return p.x }
 print(take({ x: 1 })) // prints 1
 ```
 
-> Why: Freshness belongs to the expression at the delivery, and is not part of a type, so a body
-> means the same whatever its calls pass. A literal handed straight back is still held by nobody else,
-> so passing it through a function changes nothing about it.
+> Why: Freshness belongs to the expression at the delivery, and is not part of a type, and an existing
+> record cannot widen because the destination could then write a value its own type forbids. A literal
+> handed straight back is still held by nobody else, so passing it through a function changes nothing
+> about who can write it.
 
 > Status: partial: a literal written in the call and handed back is refused at a wider type.
 
@@ -438,12 +445,15 @@ destination have one type where each can be delivered to it, and are otherwise a
 these that applies decides:
 
 1. **One's type.** The other can be delivered to it ([T4.5](#t4-5), [T4.6](#t4-6)): an existing record as
-   it is, or a fresh one built there. With `a: i32` and `b: f64`, `{ f: a }` beside `{ f: b }` is
-   `{f: f64}`.
+   it is, or a fresh one built there. The types alone decide this, and a later write that
+   [T4.5](#t4-5) forbids is then refused. A literal with a field the other does not declare cannot be
+   delivered to it ([T4.4](#t4-4)), so `{ a: 1 }` beside `{ a: 1, b: 2 }` is a union. With `a: i32` and
+   `b: f64`, `{ f: a }` beside `{ f: b }` is `{f: f64}`.
 2. **One record of joined fields.** Both are fresh and have the same field names, with no literal field
    to tell them apart. Each field has its values' join ([T3.6](types.md#t3-6)): `{ f: 1 }` beside
    `{ f: "s" }` is `{f: i32 | string}`.
-3. **The union of the two types.** An existing record keeps its type.
+3. **The union of the two types.** An existing record keeps its type, and a field read through the union
+   has the union of the members' field types, each number at its own type.
 
 A function's instance joins its returns at its key's types by this rule wherever the function is
 written, so a lambda with hole parameters and a named function with the same body have one result type
@@ -481,10 +491,10 @@ function k(c: boolean, p: { f: i32 }) {
 
 > Why: A fresh record is built at the type it is delivered to, so arms that fit one record take it, and
 > a read of the field has one layout. An existing record is shared, so a join leaves it at its own
-> type, as it leaves a list ([T6.2](#t6-2)). Leaving out the annotation `A | B` never makes a program
-> illegal.
+> type, as it leaves a list ([T6.2](#t6-2)). 
 
-> Status: partial: two existing records with the same field names and different field types are refused.
+> Status: partial: an existing record beside another record with the same field names is refused where a
+> field of it would have to change its type.
 
 ## <a id="t5"></a>T5. Nullability
 

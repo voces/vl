@@ -409,7 +409,7 @@ other value the function flows into. A function no call instances still builds: 
 parameters take the default the hole would take at check (`i32` when unconstrained). A shape
 function is the exception ([T9.11](#t9-11)).
 
-Everything [T9.5](#t9-5) and [T9.5a](#t9-5a) say of a parameter with no annotation holds of one
+Everything this rule and [T9.5a](#t9-5a) say of a parameter with no annotation holds of one
 annotated with an unbounded type parameter, `p: T`, where no type argument is written and every
 argument that binds `T` is a literal or a binding that holds only a record literal.
 
@@ -432,8 +432,9 @@ function tag(a) { return a + "!" }
 print(tag(1)) // refused: operator '+' is not defined for i32 and string
 ```
 
-> Why: An unannotated parameter and an unbounded `<T>` are one hole, so deleting `<T>` never changes
-> what a program means. A function no call instances still builds because an unconstrained hole has one default, and it
+> Why: An unannotated parameter and an unbounded `<T>` that names only that parameter are one hole, so
+> deleting such a `<T>` never changes what a program means. A `T` that several parameters share also
+> says that they agree. A function no call instances still builds because an unconstrained hole has one default, and it
 > applies here as it does everywhere else.
 
 > Status: partial: a body that does not check at the default is built with no body.
@@ -477,7 +478,8 @@ that holds only a record literal ([records.md §T4.5](records.md#t4-5)). The par
 the destination's type. An existing value there is refused.
 
 A closed destination has one representation, and is a call's parameter, an annotated binding or
-field, a declared result, or a slot of a fresh literal delivered to a closed type; one holding a
+field, a declared result, the destination of the call's result where the body hands the parameter back
+([records.md §T4.5](records.md#t4-5)), or a slot of a fresh literal delivered to a closed type; one holding a
 hole, a type variable or an open `null` is not closed. Only the first in the
 body is consulted: the parameter keeps its argument's type if that destination admits it, and
 otherwise the literal is built there. Every other must admit the resulting type. These are passed over:
@@ -594,8 +596,9 @@ print(r) // prints -2147483648
 > `i32`, the program may be refused. Each parameter that needs an `i32` is one or more further
 > checks of the program, so many of them make a check slow.
 
-<a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments, a literal argument by
-[T9.5](#t9-5). Where the
+<a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where every
+argument that binds one is a literal, it is bound as a parameter with no annotation is
+([T9.5](#t9-5), [T9.5a](#t9-5a)). Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or
 `f64`, `f32` to `f64`), the parameter binds at the wider type, whatever the argument order. An
 argument that only a union of type parameters admits binds every one of them to its type.

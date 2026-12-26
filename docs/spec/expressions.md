@@ -26,13 +26,14 @@ tighter than `&&` and `||`. So `6 & 3 == 2` is `(6 & 3) == 2`.
 print(6 & 3 == 2) // prints true
 ```
 
-> Why: Each operator then takes operands the operators below it produce: `6 & (3 == 2)` has no meaning.
+> Why: Each operator then takes what the operators that bind tighter produce: `6 & (3 == 2)` has no
+> meaning.
 
 > Status: partial: `&`, `|` and `^` bind looser than the comparisons.
 
 <a id="e1-2"></a>**E1.2** `??` binds tighter than the comparisons and looser than every other operator that
-computes a value. Its default may be arithmetic, and its result may be compared or tested without
-parentheses.
+computes a value. Its default may be arithmetic, and its result may be compared without
+parentheses. Arithmetic on its result, or a type test of it ([E1.4](#e1-4)), needs them.
 
 ```vl
 // diverges: see Status
@@ -44,8 +45,13 @@ print(m["b"] ?? 2 + 1) // prints 3
 print(m["b"] ?? 0 == 5 || other) // prints false
 ```
 
-> Why: `??` supplies a value where one is missing, so what follows applies to the value and not to
-> its default alone.
+```vl
+const m = Map<string, i32>()
+print(1 + m["a"] ?? 0) // refused: operator '+' is not defined for i32 and i32 | null
+```
+
+> Why: `??` supplies a value where one is missing, so a comparison after it asks about that value and
+> not about the default alone.
 
 > Status: partial: `??` binds at the level of `||`, below the comparisons, and mixing it with `||` or `&&` without parentheses is refused.
 
@@ -364,8 +370,8 @@ function f(c: boolean): i64 | f64 {
 print(f(true) < f(false)) // refused: operator '<' over i64 | f64 and i64 | f64 mixes the members i64 and f64
 ```
 
-> Why: Two runtime numbers of different types join as their union rather than widening, so the value
-> keeps the one fact an annotation would have kept: which type it is. An operator over the union
+> Why: Two numbers join as a union only where neither type holds every value of the other
+> ([types.md §T3.6](types.md#t3-6)), so the value keeps its exact type. An operator over the union
 > computes at each member's own type, so `i64 | f64` stays exact, and a pair the scalar rule refuses
 > refuses the whole operator.
 
@@ -1237,6 +1243,9 @@ steps 1 and 2 comes before a built-in method. `f` is looked up in this order:
    `import { lastIndexOf } from "std:str"`, `xs.lastIndexOf(1)` on an `i32[]` reaches
    `std:array`'s. An un-annotated `self`, or one typed by a bare type parameter, keeps the call.
 
+A function for a record with fewer fields than `x`'s does not stop the search while a later step holds
+one for `x`'s own record ([modules.md §M5.1](modules.md#m5-1)).
+
 A function whose first parameter has another name is not a method, step 3's numeric
 intrinsics aside. Booleans, maps and
 sets have no home module, so their std methods are found only through names in scope. A free call
@@ -1327,9 +1336,10 @@ function takes the call unless its `self` is declared with a first-parameter cla
 an un-annotated `self` or one typed by a bare type parameter always takes it. The receiver alone
 decides, as an overload is chosen by its first parameter ([modules.md §M5.1](modules.md#m5-1)): a
 function that takes the call and whose `self` type or arity does not fit is refused, never passed
-over to the built-in. A record `self` admits every record with its fields
-([records.md §T4.6](records.md#t4-6)), so `x.f(a)` runs wherever `f(x, a)` does; where several `f`s
-admit `x`, [modules.md §M5.1](modules.md#m5-1) chooses. Inside a generic function, a call whose receiver's type mentions a type
+over to the built-in. Two record classes are disjoint
+unless `x`'s record has every field of `self`'s ([records.md §T4.6](records.md#t4-6)), so where `x`
+has no field `f` and one function `f` is in reach, `x.f(a)` runs wherever `f(x, a)` does. Where
+several admit `x`, [modules.md §M5.1](modules.md#m5-1) chooses. Inside a generic function, a call whose receiver's type mentions a type
 parameter is resolved per instance, in the same order, on the instance's receiver type; at an
 instance where a built-in method or a field takes the call, it must fit how the body used it (its
 arity, its argument types and, for a built-in, its result type). Every fact the language states
@@ -1401,8 +1411,7 @@ member spelling on the receivers the function admits, its own body included: `se
 > gets the function under every narrower static type too: with the built-in first, `s.slice` and
 > `u.slice` above called different functions on the same string. One reached only through a std
 > home module never shadows one, so no function a file did not bring into reach, by an import or
-> a named type, changes a built-in. Admission is by declared class, never by assignability or the
-> body's demands, so an edit to a function's body never moves a call and deleting `<T>` never
+> a named type, changes a built-in. Admission is by the declared `self` type, never by the body's demands, so an edit to a function's body never moves a call and deleting `<T>` never
 > changes one ([functions.md §T9.5](functions.md#t9-5)). Built-in methods are ambient, not members a type
 > declares, so a function in reach shadows them. Fields are not shadowed: a field is part of the receiver's own type, and
 > [E11.7](#e11-7) refuses a function no call could reach past one.

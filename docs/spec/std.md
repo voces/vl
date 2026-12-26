@@ -307,7 +307,7 @@ print("abcb".lastIndexOf("b")) // prints 3
 print([1, 2, 1].lastIndexOf(1)) // prints 2
 ```
 
-> Why: A method call picks by the receiver's kind alone, so disjoint first parameters are never
+> Why: A method call picks by the receiver's type, so disjoint first parameters are never
 > ambiguous, and modules such as `std:str` and `std:array` keep the names their users expect
 > ([modules.md §M5.1](modules.md#m5-1)).
 

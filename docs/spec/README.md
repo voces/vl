@@ -31,7 +31,7 @@ A change to a rule here is reviewed against the languages in
 
 ## Design principles
 
-These are weighed against each other, not ranked.
+These are weighed against each other, not ranked. A rule that gives one up for another says why.
 
 * **Maximal inference.** A program with one sensible meaning needs no annotation.
 * **Consistent.** One question gets one answer everywhere. Moving a value into a variable, a list, a
