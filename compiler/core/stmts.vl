@@ -267,11 +267,11 @@ import { nodeAt, nodeChildren, nodeTokOf } from "./tree"
 // ── blocks ──────────────────────────────────────────────────────────────────
 
 // The statements of a block that is not a top level. A name it declares means that variable in all of
-// it, so above the declaration a use is refused (S3.1).
-function stmts(w: Walk, nodes: i32[]) {
+// it, so above the declaration a use is refused (S3.1). The last statement is walked by `last`.
+export function stmts(w: Walk, nodes: i32[], last: (s: i32) => void) {
   for s in nodes {
     const n = nodeAt(s)
-    if n is FuncDecl && !isOperator(n.fnName) {
+    if n is FuncDecl && n.fnName != "" && !isOperator(n.fnName) {
       shownInside(w, s)
       bind(w, localFunction(w, n.fnName, s))
       continue
@@ -301,14 +301,10 @@ function stmts(w: Walk, nodes: i32[]) {
     const d = nodeAt(s)
     if next is ForRange { giveRoom(w, d, next, nodes) }
     if left(w, s, i, nodes) { break }
-    if w.live {
-      statement(w, s)
-    } else {
-      // Code that nothing reaches is walked for its mistakes, and has no part in the function.
-      const outer = openBody(w.b)
-      statement(w, s)
-      closeBody(w.b, outer)
-    }
+    const outer = if w.live { null } else { openBody(w.b) }
+    if i < nodes.length - 1 { statement(w, s) } else { last(s) }
+    // Code that nothing reaches is walked for its mistakes, and has no part in the function.
+    if outer != null { closeBody(w.b, outer) }
     if filling >= 0 { w.stored[filling] = -1 }
     filling = if d is LetDecl { countStored(w, d) } else { -1 }
   }
@@ -325,12 +321,13 @@ function stmts(w: Walk, nodes: i32[]) {
 // Whether statement `s` names a function.
 function isMade(s: i32): boolean {
   const n = nodeAt(s)
-  return n is FuncDecl || n is LetDecl && lambdaAt(n.letInit) >= 0
+  return n is FuncDecl && n.fnName != ""
+    || n is LetDecl && lambdaAt(n.letInit) >= 0
 }
 
 // Leaves a loop with the value of statement `s`, the `i`th of `nodes`, where it is one that a `break` after it
 // takes or the last of a labelled block, and says whether it did.
-export function left(w: Walk, s: i32, i: i32, nodes: i32[]): boolean {
+function left(w: Walk, s: i32, i: i32, nodes: i32[]): boolean {
   if w.loops.length == 0 { return false }
   const inner = w.loops[w.loops.length - 1]
   if inner.gives != null && inner.gives.tail == s {
@@ -483,7 +480,11 @@ function bodyOf(w: Walk, node: i32): i32[] {
 
 function inBlock(w: Walk, node: i32) {
   const n = nodeAt(node)
-  if n is Block { stmts(w, n.blkStmts) } else { statement(w, node) }
+  if n is Block {
+    stmts(w, n.blkStmts, (s) => { statement(w, s) })
+  } else {
+    statement(w, node)
+  }
 }
 
 // ── statements ──────────────────────────────────────────────────────────────
@@ -517,7 +518,9 @@ export function statement(w: Walk, node: i32) {
       giveBack(w, n.retArg, node)
     }
     Block => {
-      scoped(w, () => { stmts(w, n.blkStmts) })
+      scoped(w, () => {
+        stmts(w, n.blkStmts, (s) => { statement(w, s) })
+      })
     }
     FuncDecl => {
       if isOperator(n.fnName) {

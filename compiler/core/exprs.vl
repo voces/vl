@@ -274,7 +274,6 @@ import {
   knowPast,
   knownOf,
   lapsedAt,
-  notesAlone,
   nowHolds,
   nullTest,
   nullValue,
@@ -1794,16 +1793,14 @@ function armOf(w: Walk, node: i32, want: i32): Arm {
   scoped(w, () => {
     const n = nodeAt(node)
     const list = if n is Block { n.blkStmts } else { [node] }
-    for s in list { notesAlone(w, list, s) }
-    for s, i in list {
-      if w.run.left(w, s, i, list) { break }
-      if i < list.length - 1 || leaves(s) {
+    w.run.block(w, list, (s) => {
+      if leaves(s) {
         w.run.statement(w, s)
       } else {
         arm.node = s
         arm.value = armValue(w, s, want)
       }
-    }
+    })
   })
   if w.live && arm.node == node && arm.value.ty == NEVER {
     const n = nodeAt(node)
@@ -2314,24 +2311,31 @@ function chosen(
   }
   const x = a.value.tree
   const y = b.value.tree
+  let both = -1
   if a.live
     && b.live
     && x != null
     && y != null
     && a.body.length + b.body.length == 0
     && x.ways + y.ways <= WAYS {
-    w.b.at = outer
     const alone = want < 0 || w.nested.includes(node)
-    if want < 0 && isApart(aloneType(x), aloneType(y))
-      || alone && readsApart(x, y) {
+    const reads = alone && readsApart(x, y)
+    const two = isApart(aloneType(x), aloneType(y))
+    if reads && !two || two && reads && isNumber(w, want) {
+      w.b.at = outer
       fault(w, node, { q: "unbuilt", name: "a value of several types" })
       return noValue()
     }
-    return constant(pickTree(lasting(w, c), x, y))
+    // A whole number that needs an `i64` and a decimal that meet nothing else stay two types (T3.6).
+    if !reads && (want >= 0 || !two) {
+      w.b.at = outer
+      return constant(pickTree(lasting(w, c), x, y))
+    }
+    both = unionOf(w.ts, [I64, F64])
   }
   const place = placeOfArms(w, want, [a.value, b.value])
   // The arms meet before their place has a say, unless every one of them is a constant.
-  const met = if x != null
+  const met = if both >= 0 { both } else if x != null
     && y != null
     && (isNumber(w, want) || [a, b].every((v) => needsLiteral(w, v.value, want))) { want } else if a.value.ty == NEVER { oneArm(w, b.value, want) } else if b.value.ty == NEVER { oneArm(w, a.value, want) } else { armType(
     w,

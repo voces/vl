@@ -61,7 +61,7 @@ import {
   VOID,
 } from "./table"
 import { listOf, mapOf, setOf, slotType } from "./types"
-import { eachWay, landsAs } from "./unions"
+import { eachWay, landsAs, literalOf } from "./unions"
 import {
   Value,
   Walk,
@@ -224,23 +224,33 @@ function keyOperand(w: Walk, v: Value, m: i32, node: i32): Opnd {
 // Whether key `p.at` may be one that view `p.list` has and what it reads can't hold.
 function isPastKeys(w: Walk, p: Place): boolean {
   const n = mapNode(w, p.list.ty)
+  const at = typeOfKey(w, p.at)
   return n != null
     && n.marks[0]
-    && deliver(w.ts, p.at.ty, ownSlot(w, p.list.ty, 0), false).how
-    == "refused"
-    && deliver(w.ts, p.at.ty, n.kids[0], false).how != "refused"
+    && deliver(w.ts, at, ownSlot(w, p.list.ty, 0), false).how == "refused"
+    && deliver(w.ts, at, n.kids[0], false).how != "refused"
+}
+
+// The type of key `v`: the one of its value alone where it is written out.
+function typeOfKey(w: Walk, v: Value): i32 {
+  const one = literalOf(w.ts, v)
+  return if one >= 0 { one } else { v.ty }
 }
 
 // Whether set `p.list` has `p.at`, by each type that it may be: one that the set can't hold isn't in it.
 function hasEach(w: Walk, p: Place, node: i32): Value {
   const own = ownSlot(w, p.list.ty, 0)
   const base = alikeBase(w.ts, own)
-  const at = plain(p.at.ty, lasting(w, operand(w, p.at, p.node)))
+  const at = plain(typeOfKey(w, p.at), lasting(w, operand(w, p.at, p.node)))
   const m = lasting(w, mapIn(w, p))
   const has = (x: Value): Opnd => {
-    if overlap(w.ts, x.ty, own).how == "apart" { return imm(BOOL, 0) }
+    const meets = overlap(w.ts, x.ty, own).how
     const source = shapeOf(w.ts, x.ty)
     const to = shapeOf(w.ts, own)
+    // A number beside other types in the set is read as what it is, so one of another type isn't it.
+    if meets == "apart" || meets == "numbers" && !isNum(to) {
+      return imm(BOOL, 0)
+    }
     if source != to && isNum(source) && isNum(to) {
       const e = exactly(w, x.op, source, to)
       return choice(
