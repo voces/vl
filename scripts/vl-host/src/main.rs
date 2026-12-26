@@ -1224,11 +1224,15 @@ fn instantiate_compiler(
     store.set_gc_heap_budget(u32::try_from(budget).unwrap_or(u32::MAX));
     let mut g = Guest { store, inst, records: None };
     let core = core_named()?;
-    if core == 1 && !g.has("setCoreNew") {
+    if core == Some(true) && !g.has("setCoreNew") {
         let why = "$VL_CORE=new needs a compiler built from compiler/entry_tooling.vl, which alone has the new core";
         return Err(BadSetting(why.into()).into());
     }
-    if g.switch("setCoreNew", core, "")? != 0 {
+    if let Some(new) = core {
+        g.switch("setCoreNew", new as i32, "")?;
+    }
+    // A seed that can't tell holds the new core as a choice alone.
+    if g.call_if("coreIsNew", ())?.map_or(core == Some(true), |new| new != 0) {
         let records = records::Records::new(compiler_hash(source));
         g.switch("recordsKeep", records.keeps() as i32, "")?;
         g.records = Some(records);
@@ -3028,13 +3032,12 @@ fn arm_build(g: &mut Guest, record: &str) -> Result<()> {
     Ok(())
 }
 
-/// The core that `$VL_CORE` names, as the compiler's `setCoreNew` takes it: 1 for the one in `compiler/core/`, 0 for
-/// today's, -1 for the seed's own choice.
-fn core_named() -> Result<i32> {
+/// Whether `$VL_CORE` names the core in `compiler/core/` or today's; `None` leaves the choice to the seed.
+fn core_named() -> Result<Option<bool>> {
     match std::env::var("VL_CORE").ok().as_deref() {
-        None | Some("") => Ok(-1),
-        Some("new") => Ok(1),
-        Some("old") => Ok(0),
+        None | Some("") => Ok(None),
+        Some("new") => Ok(Some(true)),
+        Some("old") => Ok(Some(false)),
         Some(other) => Err(BadSetting(format!("unknown $VL_CORE `{other}` (new | old)")).into()),
     }
 }

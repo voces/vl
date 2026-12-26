@@ -2844,8 +2844,8 @@ export class Interp {
         if (xs instanceof VMap) {
           // T7.1: deleting while walking behaves like JS `Map`, so the walk is live.
           for (const [k, v] of xs.m.values()) {
-            const vars: [string, Box][] = [[s.v, { v: k, ty: null, mut: false }]];
-            if (s.v2) vars.push([s.v2, { v, ty: null, mut: false }]);
+            const vars: [string, Box][] = [[s.v, { v: k, ty: null, mut: true }]];
+            if (s.v2) vars.push([s.v2, { v, ty: null, mut: true }]);
             if (this.loopBody(s.body, env, s.label, ...vars)) return;
           }
           return;
@@ -2854,7 +2854,7 @@ export class Interp {
           let i = 0;
           for (const ch of xs) {
             const ix: [string, Box] | null = s.v2 ? [s.v2, { v: i, ty: null, mut: true }] : null;
-            if (this.loopBody(s.body, env, s.label, [s.v, { v: ch.codePointAt(0)!, ty: null, mut: false }], ix)) return;
+            if (this.loopBody(s.body, env, s.label, [s.v, { v: ch.codePointAt(0)!, ty: null, mut: true }], ix)) return;
             i += ch.length;
           }
           return;
@@ -2864,7 +2864,7 @@ export class Interp {
           let i = 0;
           for (const v of xs.m.values()) {
             const ix: [string, Box] | null = s.v2 ? [s.v2, { v: i++, ty: null, mut: true }] : null;
-            if (this.loopBody(s.body, env, s.label, [s.v, { v, ty: null, mut: false }], ix)) return;
+            if (this.loopBody(s.body, env, s.label, [s.v, { v, ty: null, mut: true }], ix)) return;
           }
           return;
         }
