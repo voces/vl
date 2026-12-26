@@ -69,6 +69,10 @@ once, and `compiler/ir_loops.vl` writes a short one out, turn by turn, with the 
 later field could change wait in variables. `xs[i] = e` computes `xs`, `i` and `e`, then checks the
 index and stores. `xs[i] op= e` computes the place once.
 
+**Small integers.** A `u8`, `i8`, `u16` or `i16` ([T1.3](../../spec/types.md#t1-3)) reads as an `i32`. A list
+stores each in one or two bytes, which keep the low bits. A field of a `flat` record has the room of an `i32`,
+so what goes into it is cut first (`compiler/core/lists.vl:intoField`).
+
 **Lists that start empty.** The element type of `[]` is a name of its own that stands for nothing yet
 (`compiler/core/opens.vl`), and it goes wherever the list goes. A use gives the name a type
 (`compiler/core/opens.vl:rise`), and the function is walked again with it, so every error comes from the
