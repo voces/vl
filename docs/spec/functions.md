@@ -1361,16 +1361,14 @@ the rest, of each function's result at the call's argument types. A call through
 function type is written has that type's result; the set types a call only where no function type
 is written. The functions are every one that
 may reach the called value by any write or delivery in the module ([modules.md §M7.1](modules.md#m7-1):
-an importer's write into a slot whose function type the exporter does not write may write only a
-function the exporter's set holds, since that set is the export's layout, and one into a slot with a
-written function type is checked against that type), wherever it is written: a write
+an importer's write into a slot of an export follows [T9.14a](#t9-14a)), wherever it is written: a write
 after the call counts, and a write through a list, record or map counts for every container that
 value may name, so the set does not depend on the order the program is written in. This holds at a
 binding read by name too: a call is typed by every write to its callee, not the most recent one
 ([narrowing.md §N4.1](narrowing.md#n4-1) narrows what the callee reads as a value, not the set a
 call through it may run). The set may
 hold a function that never runs at that call: it widens the call's type, and if it cannot take the
-call's arguments the call is refused. It never leaves one out. When a function the set may hold returns nothing, the call gives nothing and is a statement ([types.md §T1.4](types.md#t1-4)): reading its result is refused. A `let` keeps its initialiser's seed instead ([T9.15](#t9-15)). An `is` test on the callee
+call's arguments the call is refused. It never leaves one of the module's out. When a function the set may hold returns nothing, the call gives nothing and is a statement ([types.md §T1.4](types.md#t1-4)): reading its result is refused. A `let` keeps its initialiser's seed instead ([T9.15](#t9-15)). An `is` test on the callee
 narrows the set, for the calls it guards, to the functions that fit the tested type; a write does
 not ([narrowing.md §N4.1](narrowing.md#n4-1)). A write an imported function makes through a
 parameter counts, as part of that function's type from its own module
@@ -1414,6 +1412,59 @@ in the set and returns their join.
 > make moving a line change whether a program compiles. Counting a write through any alias of a
 > container makes the set order-free; the price is precision where a binding is re-pointed after a
 > write, never a function left out.
+
+<a id="t9-14a"></a>**T9.14a** An importer may write a function into a slot of an export, such as a list
+element or a field, when the function fits the slot's function type. This lets a module export a
+list of handlers for others to add to. The exporting module alone says what that type is
+([modules.md §M7.1](modules.md#m7-1)):
+- **Written.** The slot's function type is written there.
+- **Shared.** No type is written, and the slot's functions whose parameters are all annotated share
+  one function type, with their written or inferred results.
+- **Neither.** None of the slot's functions has every parameter annotated, or those that do have
+  several types. An importer may then write only a function the exporter's set holds.
+
+In the first two cases a call through the slot may run a function that is outside the set. The
+call's type is unchanged, and the call ends a fact about any place that such a function may write
+([narrowing.md §N5.1](narrowing.md#n5-1)), whether or not an importer writes one.
+
+```vl
+// file: lib.vl
+export const pages = [(q: string) => q]
+export function serve(q: string) {
+  for p in pages { print(p(q)) }
+}
+// file: main.vl
+import { pages, serve } from "./lib"
+
+pages.push((q: string) => q + "!")
+serve("a") // prints a, a!
+```
+
+```vl
+// file: lib.vl
+export const pages = [(q: string) => q]
+// file: main.vl
+import { pages } from "./lib"
+
+pages.push((n: i32) => "\{n}") // refused: expected (string) => string
+```
+
+```vl
+// file: lib.vl
+function same(a) { return a }
+export const made = [same]
+// file: main.vl
+import { made } from "./lib"
+
+made.push((n: i32) => n) // refused: cannot write a lambda into a container an export holds
+```
+
+> Status: partial: where no importer writes a function, a call through the slot keeps the facts; and in the third case a function is accepted when it fits one of the slot's functions.
+
+> Why: An export has one type whoever imports it, so a function an importer writes is held to what the
+> exporting module says, as a string pushed into an exported `string[]` is. Where that module says no
+> type, or several, its set of functions is all that is known, and widening it would change the
+> export.
 
 <a id="t9-15"></a>**T9.15** An un-annotated `let` of functions keeps, from its initialiser,
 whether its calls return a value, as an annotated one keeps its type

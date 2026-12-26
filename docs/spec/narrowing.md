@@ -586,7 +586,8 @@ print(g(1, false)) // prints -1
 <a id="n5-1"></a>**N5.1** A call ends a fact about a place when a function that writes the place may run
 during it. Such a function is a closure that assigns the place, a function that calls one,
 or, for a module binding or a field, any function that writes it. A call that cannot reach
-such a function keeps the fact. Code after the call reads the place at its declared type
+such a function keeps the fact. One through a slot of an export may reach what an importer writes
+there ([functions.md §T9.14a](functions.md#t9-14a)). Code after the call reads the place at its declared type
 until a new test.
 
 ```vl
