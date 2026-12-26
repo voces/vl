@@ -77,12 +77,15 @@ By rule, in spec order.
 | [T2.1](../spec/types.md#t2-1) | [`num-lits`](num-lits.md) | owned |
 | [T2.2](../spec/types.md#t2-2) | [`num-lits`](num-lits.md) | owned |
 | [T2.3](../spec/types.md#t2-3) | [`num-lits`](num-lits.md) | owned |
+| [T2.3a](../spec/types.md#t2-3a) | [`num-lits`](num-lits.md) | owned |
+| [T2.3b](../spec/types.md#t2-3b) | [`num-lits`](num-lits.md) | owned |
 | [T2.4](../spec/types.md#t2-4) | [`num-lits`](num-lits.md) | owned |
 | [T2.5](../spec/types.md#t2-5) | [`num-lits`](num-lits.md) | owned |
 | [T2.6](../spec/types.md#t2-6) | [`num-lits`](num-lits.md) | owned |
 | [T2.7](../spec/types.md#t2-7) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [T2.8](../spec/types.md#t2-8) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [T3.1](../spec/types.md#t3-1) | [`union-arms`](union-arms/README.md) | owned |
+| [T3.1a](../spec/types.md#t3-1a) | [`union-arms`](union-arms/README.md) | owned |
 | [T3.2](../spec/types.md#t3-2) | [`union-arms`](union-arms/README.md) | owned |
 | [T3.3](../spec/types.md#t3-3) | [`union-arms`](union-arms/README.md) | partial |
 | [T3.4](../spec/types.md#t3-4) | [`union-arms`](union-arms/README.md) | owned |
