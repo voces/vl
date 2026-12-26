@@ -34,6 +34,7 @@ import {
   AskedRange,
   AskedType,
   Fault,
+  PAST_TEST,
 } from "./asked"
 import { Around, holderOf, literalText, nodeOr, written } from "./around"
 import {
@@ -54,11 +55,19 @@ import {
   wantedText,
   widerNote,
 } from "./advice"
+import {
+  branchWords,
+  hidesNote,
+  inNote,
+  nameFirst,
+  noResultNote,
+  wholeSideNote,
+} from "./use_advice"
 import { rangeNeverRunsMsg } from "../check_diag_text"
 import { endsWith, startsWith } from "std:str"
 import { deliver } from "./deliver"
 import { kindOf, widens } from "./fits"
-import { membersOf, shapeOf, showType } from "./shapes"
+import { literalBase, membersOf, shapeOf, showType } from "./shapes"
 import { F32, F64, I32, I64, NULL, STR, Types, VOID, intText } from "./table"
 import { castNote, kindShown, words } from "./words"
 import { nearest } from "./name_words"
@@ -175,8 +184,8 @@ export function wordsAt(ts: Types, asked: Asked, ix: i32, a: Around): string {
   const plain = words(ts, asked)
   if ix < 0 || ix >= P.nodes.length { return plain }
   return match asked {
-    AskedFit => if asked.name == "" && !["narrow", "closed slot"].includes(asked.q) { fitWords(ts, asked, ix, a) } else { plain }
-    AskedName => if asked.q == "falls" { plain + elseNote(ix, "") } else { plain }
+    AskedFit => if asked.name == "" && !["narrow", "closed slot"].includes(asked.q) { fitWords(ts, asked, ix, a) } else if asked.name == "return" && asked.to == VOID { plain + noResultNote(ix, a) } else { plain }
+    AskedName => if asked.q == "falls" { plain + elseNote(ix, "") } else if asked.q == "unbuilt" && asked.name == PAST_TEST { plain + nameFirst(ix) } else { plain }
     AskedPair => pairWords(ts, asked, plain, ix, a)
     AskedType => typeWords(ts, asked, plain, ix, a)
     AskedRange => neverRuns(asked, ix)
@@ -194,11 +203,18 @@ function partWords(
   ix: i32,
   a: Around,
 ): string {
-  if asked.q == "condition" { return conditionWords(ts, asked, ix) }
+  if asked.q == "condition" {
+    return conditionWords(ts, asked, ix)
+      + (if asked.on == VOID { lastCallNote(ix, a.uses) } else { "" })
+  }
   if asked.q == "left" { return plain + elseNote(ix, showType(ts, asked.on)) }
   if asked.q == "extra" { return plain + extraNote(ts, asked, ix) }
   if asked.q == "float" {
-    return plain + parameterNote(ix, a) + roundNote(showType(ts, asked.on), ix)
+    const start = startNote(ts, asked.on, F64, ix, a)
+    if start != "" { return plain + start }
+    return plain
+      + parameterNote(ix, a)
+      + roundNote(showType(ts, asked.on), asked.name, ix, a)
   }
   if asked.q == "count" { return countWords(asked, operatorOver(a, ix)) }
   const n = nodeOr(ix)
@@ -245,7 +261,9 @@ function pairWords(
   a: Around,
 ): string {
   if asked.q == "disjoint" { return plain + characterNote(asked, ix) }
+  if asked.q == "mixed" { return plain + wholeSideNote(asked, ix, a) }
   if asked.q != "operator" { return plain }
+  if asked.op == "in" { return plain + inNote(ts, asked, ix) }
   const bits = bindingNote(ix)
   const n = nodeOr(ix)
   if bits != "" || !(n is BinExpr) { return plain + bits }
@@ -267,8 +285,9 @@ function typeWords(
   if asked.q == "index" { return plain + nullNote(ts, asked.on, ix, a) }
   if asked.q != "no function" { return plain }
   const n = nodeOr(ix)
-  return plain
-    + nullNote(ts, asked.on, if n is Call { n.callFn } else { ix }, a)
+  const callee = if n is Call { n.callFn } else { ix }
+  const none = nullNote(ts, asked.on, callee, a)
+  return plain + (if none == "" { hidesNote(callee, a) } else { none })
 }
 
 // What to write instead of field `p.name`, which literal `ix` sets and its type does not have.
@@ -289,6 +308,12 @@ function fitWords(ts: Types, f: AskedFit, ix: i32, a: Around): string {
   const lit = literalText(ix)
   if f.from == VOID && place == "return" {
     return "return expects a value of type " + showType(ts, f.to) + ", got void"
+  }
+  if f.to == VOID && f.from == VOID { return noValueWords(ix, a) }
+  if f.to == VOID && place == "return" {
+    return "return: expected void, got "
+      + (if lit == "" { showType(ts, f.from) } else { lit })
+      + noResultNote(ix, a)
   }
   return (if place == "" { "" } else { place + ": " })
     + "expected "
@@ -341,13 +366,24 @@ function parameterNote(ix: i32, a: Around): string {
   const d = if n is Call { declOf(n.callFn, a.uses) } else { null }
   if !(n is Call) || !(d is FuncDecl) { return "" }
   const p = nodeOr(d.fnParams.get(n.callArgs.indexOf(ix)) ?? -1)
-  return if p is Param && p.parType >= 0 { "; the parameter is `" + p.parName + ": " + textOf(p.parType) + "`" } else { "" }
+  return if p is Param && p.parType >= 0 && d.fnTyParams.length == 0 { "; the parameter is `" + p.parName + ": " + textOf(p.parType) + "`" } else { "" }
 }
 
-// How to make a whole number of type `to` of the number written at `ix`.
-function roundNote(to: string, ix: i32): string {
+// How to make a whole number of type `to` of constant `value`, which is written at `ix`. A place whose own type
+// has another name takes no plain `to`, and a constant that may be out of range has no whole number there.
+function roundNote(to: string, value: string, ix: i32, a: Around): string {
   const text = written(ix)
-  if text == "" || to != "i32" && to != "i64" { return "" }
+  const digits = value.indexOf(".")
+  if text == ""
+    || to != "i32" && to != "i64"
+    || value.includes("e")
+    || digits < 0
+    || digits > (if to == "i32" { 9 } else { 18 }) {
+    return ""
+  }
+  const n = nodeOr(holderOf(a, ix))
+  const place = if n is LetDecl && n.letType >= 0 { textOf(n.letType) } else { to }
+  if !place.split(" | ").includes(to) { return "" }
   return " — round it, `trunc("
     + text
     + ") as! "
@@ -368,12 +404,15 @@ function noValueWords(ix: i32, a: Around): string {
   const d = nodeAt(ix)
   if d is LetDecl {
     const n = nodeOr(d.letInit)
+    const branch = branchWords(d.letInit, d.letName)
+    if branch != "" { return branch }
     const f = if n is Call { nodeOr(n.callFn) } else { null }
     const name = if f is Member { "." + f.memProp } else if n is Call { written(n.callFn) } else { "" }
     return (if name == "" { "this call returns" } else { "`" + name + "(…)` returns" })
       + " no value (`void`), so it cannot initialize `"
       + d.letName
       + "`"
+      + lastCallNote(d.letInit, a.uses)
   }
   const place = placeOf(a, ix)
   const note = lastCallNote(ix, a.uses)
@@ -423,7 +462,48 @@ function lengthWords(
 
 // The first field that keeps a record of type `from` out of record type `to`.
 function recordNote(ts: Types, to: i32, from: i32): string {
-  return if to < 0 || from < 0 { "" } else { fieldNote(ts, to, from, "", []) }
+  if to < 0 || from < 0 { return "" }
+  const names = kindOf(ts, from).names
+  const alike = membersOf(ts, to).filter((m) => {
+    const n = kindOf(ts, m)
+    return n.form == "record"
+      && n.names.length == names.length
+      && names.every((x) => n.names.includes(x))
+  })
+  const place = if membersOf(ts, to).length > 1 && alike.length == 1 { alike[0] } else { to }
+  const sure = fieldNote(ts, place, from, "", [])
+  return if sure == "" { apartNote(ts, place, from) } else { sure }
+}
+
+// The one field that records `to` and `from` store in two ways, where each value of the one is a value of the other.
+function apartNote(ts: Types, to: i32, from: i32): string {
+  const a = kindOf(ts, from)
+  const b = kindOf(ts, to)
+  if a.form != "record" || b.form != "record" { return "" }
+  const apart: string[] = []
+  for name, k in b.names {
+    const at = a.names.indexOf(name)
+    const has = if at < 0 { -1 } else { shapeOf(ts, a.kids[at]) }
+    const wants = shapeOf(ts, b.kids[k])
+    // A literal is stored as its base is.
+    if has >= 0
+      && has != wants
+      && literalBase(ts, has) != wants
+      && deliver(ts, has, wants, false).how != "refused" {
+      apart.push(
+        "`"
+          + name
+          + "` differently (`"
+          + showType(ts, has)
+          + "` into `"
+          + showType(ts, wants)
+          + "`)",
+      )
+    }
+  }
+  return if apart.length == 1 { " — they store field "
+    + apart[0]
+    + ", and a record is shared, not copied: build a new one with a literal" } else { "" }
 }
 
 // The same for the field `path` of both, where `seen` are the types it stands in.
@@ -490,7 +570,7 @@ function countNote(c: AskedCount, ix: i32, uses: i32[]): string {
   if c.q == "arity" && c.got < c.least {
     const f = nodeOr(n.callFn)
     const d = if f is Ident { nodeOr(uses.get(n.callFn) ?? -1) } else { null }
-    return if d is LetDecl || d is Param { " — a call through a function value gives every argument, those with a default as well" } else { "" }
+    return if d is LetDecl || d is Param { " — a call through a function value gives every argument, those with a default as well; to leave one out, call the function by its own name" } else { "" }
   }
   if c.q != "arity of" { return "" }
   if c.name == "print" && c.got > 1 {
