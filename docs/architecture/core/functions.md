@@ -142,6 +142,13 @@ its set, for the place only reads its functions as `F`.
 
 **What a call of a set gives** is the join of the results
 ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `i32 | f64`.
+A call of a `let` gives nothing where a function that the `let` began with (`Binding.begins`) gives nothing at that call
+([T9.15](../../spec/functions.md#t9-15)). Where each of those gives a value and a later one doesn't, the call is
+refused as not built.
+
+**A function of the host or the machine as a value** is a known function like any other (`closures.vl:isUsable`). One of
+the machine's, such as `sqrt`, has no written types (`numbers.vl:machineAnswer`): each call works at the types of its
+arguments.
 
 A number is a slot of the unit until the module's functions are laid out (`Code.numbers`), and the
 branches of a type are the functions that `Code.uses` says stand there. So the code of a function
