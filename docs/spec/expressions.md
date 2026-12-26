@@ -783,7 +783,7 @@ function g(a: i32): i32 {
 > same place, so one spelling covers both.
 
 A cast's record target must be within an arm its operand is known to be in, as a record `is`
-target must ([narrowing.md §N2.2](narrowing.md#n2-2)), in all three forms. A cast to a target
+target must ([narrowing.md §N2.2a](narrowing.md#n2-2a)), in all three forms. A cast to a target
 narrower than the arm the value is held at gives that arm, `A | null` for `as? B` over `A | C`
 where `B` is narrower than `A`: the value is not delivered as `B`, as a narrowed record is not
 ([narrowing.md §N1.2](narrowing.md#n1-2)).
@@ -835,7 +835,7 @@ print(p.x) // prints 1
 > unlike a dead `!`, because its target names a type the reader would assume the value now has.
 
 A cast whose operand is a type parameter is checked once, against the function, except for the
-known-arm rule of [narrowing.md §N2.2](narrowing.md#n2-2), which applies at each instance. At an instance
+known-arm rule of [narrowing.md §N2.2a](narrowing.md#n2-2a), which applies at each instance. At an instance
 whose type holds no value the target could take, the cast misses on every run, and is not
 refused: `as?` gives `null`, `as!` traps and a bare `as` propagates, as [E8.2](#e8-2) says.
 
