@@ -6,6 +6,16 @@ It does not restate std's API. Each module's own source is the contract for that
 
 ## <a id="std1"></a>STD1. What std is
 
+std can grow where the language stays small, so it has its own design principles:
+
+* **Names follow one pattern.** `sort` is to `reverse` as `sorted` is to `reversed`. Another
+  language's name is used where it fits the pattern.
+* **It earns its place.** A function belongs in std when the obvious way to write it by hand is wrong
+  or slow.
+* **It states its accuracy.** A numeric function says how exact it is, and is that exact.
+* **Free when unused.** An import that is not called adds nothing to the program.
+* **Plain VL.** std is written as a user would write it.
+
 <a id="std1-1"></a>**STD1.1** std is a set of VL modules that ship inside the `vl` binary. A program reaches
 one by importing from `std:<name>`. There is no prelude: a free std name is in scope only when
 imported ([modules.md §M5.3](modules.md#m5-3)). A method call resolves further: on a value of a named std type in
@@ -297,7 +307,7 @@ print("abcb".lastIndexOf("b")) // prints 3
 print([1, 2, 1].lastIndexOf(1)) // prints 2
 ```
 
-> Why: A method call picks by the receiver's kind alone, so disjoint first parameters are never
+> Why: A method call picks by the receiver's type, so disjoint first parameters are never
 > ambiguous, and modules such as `std:str` and `std:array` keep the names their users expect
 > ([modules.md §M5.1](modules.md#m5-1)).
 
