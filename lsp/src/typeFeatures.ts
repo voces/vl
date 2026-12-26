@@ -141,11 +141,13 @@ export const semanticTokensDataFromWasm = (
 
 // ---- inlay hints (D6) -------------------------------------------------------
 
-/** One inferred-type inlay hint in 0-based coordinates; `label` is the full text (`": i32"`). */
+/** One inlay hint in 0-based coordinates; `label` is the full text (`": i32"`, `"width:"`). */
 export type TypeInlayHint = {
   line: number; // 0-based
   char: number; // 0-based, one past the identifier's last char
   label: string;
+  /** The name of an argument's parameter, before the argument, in place of a type. */
+  ofArgument?: true;
 };
 
 /** A 0-based half-open LSP range to filter hints by (the request's `range`). */
@@ -200,7 +202,7 @@ export const isDisplayableType = (rendered: string): boolean =>
 
 /**
  * Type inlay hints from the checker's candidates: a value's after its name, a function's
- * return type after its `)`. One already annotated (a `:` comes next) or outside `range` is
+ * return type after its `)`, and a literal argument's parameter before it. One already annotated (a `:` comes next) or outside `range` is
  * left out.
  */
 export const inlayHintsFromWasm = (
@@ -215,6 +217,12 @@ export const inlayHintsFromWasm = (
     if (!isDisplayableType(c.type)) continue;
     let next = tokenIndexAt(code, c.line - 1, c.col);
     let at = { line: c.line - 1, character: c.col };
+    if (c.kind === 2) {
+      if (!range || posInRange(at.line, at.character, range)) {
+        hints.push({ line: at.line, char: at.character, label: `${c.type}:`, ofArgument: true });
+      }
+      continue;
+    }
     if (c.kind === 1) {
       const close = closingParen(code, next);
       if (close < 0) continue;
