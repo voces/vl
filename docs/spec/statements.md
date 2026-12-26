@@ -1,15 +1,18 @@
 # Statements
 
-A statement runs for its effect. This chapter covers program structure, bindings and their
-scope, `if`, the three loops, labels and `break`, `match`, `return`, and declarations inside
-a body. The VALUE of an `if`, a `match`, a loop or a labelled block is in
-[expressions.md](expressions.md) [§E13](expressions.md#e13). Assignment is in [§E7](expressions.md#e7) there.
+A statement runs for its effect. This chapter covers how a program is built up, variables and where
+their names can be used, `if`, the three loops, labels and `break`, `match`, `return`, and
+declarations inside a function. The value of an `if`, a `match`, a loop or a labelled block is in
+[expressions.md](expressions.md) [§E13](expressions.md#e13), and assignment in
+[§E7](expressions.md#e7) there.
 
 ## <a id="s1"></a>S1. Programs
 
-<a id="s1-1"></a>**S1.1** A source file is a sequence of declarations and statements. The top-level
-statements run in order when the program starts. A function declared at the top level is
-visible in the whole file, above its declaration as well as below.
+### <a id="s1-1"></a>**S1.1** A file is a program
+
+A source file is a list of declarations and statements. The statements at the top level run in order
+when the program starts. A function declared at the top level can be used in the whole file, also
+above its declaration.
 
 ```vl
 print(g())
@@ -18,31 +21,40 @@ print("end")
 // prints 7, end
 ```
 
-<a id="s1-2"></a>**S1.2** Statements are separated by a newline or a `;` ([lexical.md §L4.1](lexical.md#l4-1)). Any expression may
-stand as a statement, and its value is discarded.
+### <a id="s1-2"></a>**S1.2** Separating statements
+
+A new line or a `;` separates statements ([lexical.md §L4.1](lexical.md#l4-1)). Any expression can
+be a statement. Its value is then dropped.
 
 ```vl
 const a = 1; const b = 2; print(a + b) // prints 3
 ```
 
-<a id="s1-3"></a>**S1.3** `return` is valid only inside a function. At the top level, directly or inside a
-top-level `if`, loop or `match`, it is refused. `exit(code)` from `std:process` ends the
-program.
+### <a id="s1-3"></a>**S1.3** `return` only in a function
+
+You cannot use `return` at the top level, not even inside an `if`, loop or `match` there. To end the
+program early, call `exit(code)` from `std:process`.
 
 ```vl
 const n = 3
 if n > 0 { return } // refused: `return` is only valid inside a function
 ```
 
-> Why: `return` names a function's exit and a module has none.
-> `exit(code)` from `std:process` already ends the program early, and reading the rest of the file
-> as unreachable would be a second, silent meaning.
+> Why: `return` leaves a function, and a file is not one. If it silently skipped the rest of the file, it
+> would have a second meaning.
 
-## <a id="s2"></a>S2. Bindings
+## <a id="s2"></a>S2. Variables
 
-<a id="s2-1"></a>**S2.1** `const` binds a name once. `let` binds a name that may be assigned again. Assigning
-to a `const` is refused. A `const` fixes the binding, not the value: a field or element of
-the value it holds can still be written.
+### <a id="s2-1"></a>**S2.1** `const` and `let`
+
+A `let` can be assigned again, and a `const` cannot:
+
+```vl
+const x = 1
+x = 2 // refused: cannot reassign `const` x
+```
+
+`const` fixes only the name. You can still change the fields or elements of what it holds:
 
 ```vl
 const p = { x: 1 }
@@ -50,12 +62,7 @@ p.x = 5
 print(p.x) // prints 5
 ```
 
-```vl
-const x = 1
-x = 2 // refused: cannot reassign `const` x
-```
-
-A parameter is a `let`: the body may assign it, and the caller's value does not change.
+A parameter works like a `let`. Assigning it does not change the caller's variable:
 
 ```vl
 function f(n: i32): i32 {
@@ -65,18 +72,24 @@ function f(n: i32): i32 {
 print(f(4)) // prints 8
 ```
 
-> Why: Rebinding a name and writing data are separate: `const` fixes only the name, and read-only data is `readonly`.
+> Why: Giving a name a new value and changing data are two things. For data that cannot be changed, use
+> `readonly`.
 
-<a id="s2-2"></a>**S2.2** A binding's type is its annotation when it has one, and otherwise its initialiser's
-type. A `const` with neither is refused; a `let` with neither is typed by its assignments
-(**[planned]**, [S2.3](#s2-3)). An unannotated binding's type does not depend on the order of its
-declaration's uses: a binding whose type comes from what it is given (an empty list, a `Map()`, a
-`let` bound to `null`, and a binding initialised by a string literal, [types.md §T2.7](types.md#t2-7)) takes the narrowest type that every write fits and every delivery accepts,
-wherever they stand, and is refused when there is none (**[planned]**).
+### <a id="s2-2"></a>**S2.2** The type of a variable
+
+A variable has the type you write, or else the type of its first value. A `const` must have one of
+the two:
 
 ```vl
 const x // refused: 'x' needs a type annotation or initializer
 ```
+
+For a `let` with neither, see [S2.3](#s2-3).
+
+**[planned]** **Some first values do not settle the type:** an empty list, an empty `Map()`, `null`
+in a `let`, and a string literal ([types.md §T2.7](types.md#t2-7)). The variable then gets the
+narrowest type that fits everything stored into it and that every place it is used at accepts. The
+order of these uses does not matter:
 
 ```vl
 // diverges: see Status
@@ -86,6 +99,8 @@ xs.push(1)
 print(g(xs)) // prints 1
 ```
 
+If no type fits them all, the program is refused:
+
 ```vl
 function g(xs: f64[]): i32 { return xs.length }
 function h(xs: i32[]): i32 { return xs.length }
@@ -94,20 +109,12 @@ print(g(xs))
 print(h(xs)) // refused: argument 1: expected i32[], got f64[]
 ```
 
-> Status: partial: such a binding takes the type of its first write or delivery, so `xs.push(1)` before `g(xs)` with `g(xs: f64[])` is refused.
+> Status: partial: such a variable takes the type of the first thing stored into it or the first place it is used at, so `xs.push(1)` before `g(xs)` with `g(xs: f64[])` is refused.
 
-<a id="s2-3"></a>**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
-every path before it is read. A closure may capture it before it is assigned; a
-run point of the closure where it may still be unassigned is refused, as at the top level ([S3.2](#s3-2)).
+### <a id="s2-3"></a>**S2.3** A `let` without a first value
 
-**[planned]** So may a `let` with no annotation. Its type comes from its assignments by the rule a
-reassignment follows ([S2.4](#s2-4)): a literal adapts, widening as a literal-born `let` does
-([types.md §T2.5](types.md#t2-5)); a typed value pins the type; and `null` joins in. A literal
-integer and a literal float, two typed values of different types (an `i32` then an `i64`), or `i32`
-and `string`, are refused. It is nullable only when `null` is assigned: a `let` is never implicitly
-`null`. A closure that captures it before it is definitely assigned is refused, since the closure
-would read it before its type is known. It exists so that a value chosen by branches needs no
-annotation written ahead of it.
+You can declare a `let` with a type and assign it later. You must assign it on every path before you
+read it:
 
 ```vl
 function f(c: boolean): i32 {
@@ -126,15 +133,8 @@ function f(c: boolean): i32 {
 }
 ```
 
-```vl
-// diverges: see Status
-function g(c: boolean): i32 {
-  let x
-  if c { x = 1 } else { x = 2 }
-  return x
-}
-print(g(true)) // prints 1
-```
+**A lambda may use it before it is assigned**, but may not run before. What counts as running it is in
+[S3.2](#s3-2).
 
 ```vl
 type P = { x: i32 }
@@ -158,31 +158,36 @@ function go() {
 go()
 ```
 
-**[planned]** A `let` with no initialiser whose annotation is a record type, or a type parameter
-the function walks ([functions.md §T9.12](functions.md#t9-12)), is a record under construction
-when a field of it is assigned where some field may be unassigned, or when it is finished; any
-other such `let` is the first paragraph's, captures included.
-- Its fields are assigned one at a time, `r.x = v`, or `r.[f] = v` in a walk over its type.
-  Assigning `r` whole assigns every field. A field may be assigned again, and the last value is
-  kept.
-- Until every field is definitely assigned, `r` is not a value: it is not read, passed, captured,
-  returned or delivered. `r.x` is read only where `x` is definitely assigned.
-- Where every field is definitely assigned, `r` is the record from there on, and a later `r.x = v`
-  is an ordinary field store into that one record, in a loop's later pass too
-  ([records.md §T4.9](records.md#t4-9) applies to it).
-- Where definite assignment cannot show every field, as after a loop, `finish r` finishes it at
-  run time. `finish` is a prefix form whose operand is the binding's name. Its value is the
-  record, of type `R | null` with `R` the annotation: the record when every field has been
-  assigned, and `null` otherwise. After it, `r` is not used again, on a loop's next pass
-  included.
-- Until `r` is first used as a value nothing else can reach it, so its `readonly` fields are assigned
-  this way too. A `readonly` field is assigned only where `r` has not been read, passed, captured,
-  returned or delivered on any path before; after that, assigning it is refused.
-- A function that reads a top-level record under construction follows [S3.2](#s3-2): a run point
-  that can reach the read before every field is assigned is refused. A function that assigns a field of one is refused for
-  now.
-- A record type with a field that holds a function type is refused as a record under
-  construction for now, as a walk that reads one is ([functions.md §T9.12](functions.md#t9-12)).
+**[planned]** **You can leave out the type too.** It then comes from what you assign, as it does
+when you assign a variable again ([S2.4](#s2-4)):
+
+```vl
+// diverges: see Status
+function g(c: boolean): i32 {
+  let x
+  if c { x = 1 } else { x = 2 }
+  return x
+}
+print(g(true)) // prints 1
+```
+
+- **A literal** can still become wider ([types.md §T2.5](types.md#t2-5)).
+- **A value with a type** settles it.
+- **`null`** is added to the type. Without a `null`, the variable cannot be `null`.
+- **Values that do not go together** are refused: a literal integer and a literal float, two typed
+  values of different types, such as an `i32` and then an `i64`, or an `i32` and a `string`.
+- **A lambda** cannot use it before it is assigned on every path, because its type is not known
+  until then.
+
+> Why: You often choose a value in an `if`, and need not write its type first. The type follows the same rule
+> as for a variable that is assigned again, so there is one rule to know.
+
+> Status: partial: a `let` with neither a type nor a first value is refused.
+
+### <a id="s2-3a"></a>**S2.3a** Building a record field by field
+
+If the type of a `let` without a first value is a record type, you can assign its fields one at a
+time. Once every field is assigned, it is a record like any other.
 
 ```vl
 type P = { x: i32, y: i32 }
@@ -191,6 +196,22 @@ p.y = 2
 p.x = 1
 print(p.x + p.y) // prints 3
 ```
+
+**Until then, it is not a value.** You cannot read it, pass it, return it, store it or use it in a
+lambda. You can read a field that is assigned on every path to that point.
+
+```vl
+type P = { x: i32, y: i32 }
+function half(): P {
+  let p: P
+  p.x = 1
+  return p // refused: `p` is under construction, and `y` may be unassigned; finish it with `finish p`
+}
+```
+
+**`finish r`** is for when VL cannot see that every field is assigned, as after a loop. It checks
+when the program runs, and gives the record, or `null` if a field is missing. You cannot use `r`
+after it, not even the next time round a loop.
 
 ```vl
 type P = { x: i32, y: i32 }
@@ -205,11 +226,16 @@ print(y(["y", "x"])) // prints 2
 print(y(["x"])) // prints -1
 ```
 
-```vl
-type J = { run: () => i32 }
-let j: J // refused: a record under construction holds no field of a function type yet
-j.run = () => 1
-```
+**When this rule applies.** It does if a field is assigned while another may still be missing, or if
+the variable is finished. Otherwise the `let` follows [S2.3](#s2-3), also for lambdas. The rule is
+also for a type parameter whose fields the function walks over ([functions.md
+§T9.12](functions.md#t9-12)). In such a walk you assign with `r.[f] = v`.
+
+**Assigning:**
+- You can assign a field more than once. The last value stays.
+- Assigning `r` itself assigns every field.
+- Once the record is complete, `r.x = v` changes that one record, also the next time round a loop.
+  So both elements of `out` are the same record here:
 
 ```vl
 type P = { x: i32, y: i32 }
@@ -223,35 +249,34 @@ for i in [1, 2] {
 print(out[0].x + out[0].y) // prints 220
 ```
 
+- A `readonly` field ([records.md §T4.9](records.md#t4-9)) can be assigned in this way too, as long
+  as `r` has not been read, passed, returned, stored or used in a lambda on any path before.
+
+**At the top level**, a function may read such a record if it runs only after every field is assigned
+([S3.2](#s3-2)). A function that assigns a field of one is refused for now.
+
+**A field that holds a function** is not allowed for now, as in a walk that reads one
+([functions.md §T9.12](functions.md#t9-12)):
+
 ```vl
-type P = { x: i32, y: i32 }
-function half(): P {
-  let p: P
-  p.x = 1
-  return p // refused: `p` is under construction, and `y` may be unassigned; finish it with `finish p`
-}
+type J = { run: () => i32 }
+let j: J // refused: a record under construction holds no field of a function type yet
+j.run = () => 1
 ```
 
-> Why: The assignments type the binding by the rule that types a reassignment, so one rule covers a
-> binding wherever its first value comes from.
->
-> A record under construction is per-field state with no partial record a program can see, which
-> is what a decoder that reads keys in any order needs. Since it is not a value until finished, it is one local and one assigned bit per field, and the
-> record is built once. Finishing has its own word because `as?` converts a value
-> ([expressions.md §E8](expressions.md#e8)) and a record under construction is not one. A field here, `readonly` included, may be assigned again: a loop cannot show a
-> field is assigned once, and a run-time refusal would need an error channel of its own. A
-> reader that refuses a repeat keeps its own record of what it has seen.
-> Once complete it is one record, so a later store, on a loop's later pass too, writes that record
-> and an alias sees it: reversing that, to a record built afresh each time it completes, changes
-> what the loop example prints from 220 to 110.
+> Why: A decoder reads keys in any order, so it needs to fill in fields as they come, without a half-built
+> record that the program could see. `finish` is its own word, because `as?` converts a value
+> ([expressions.md §E8](expressions.md#e8)) and this is not one yet. A field may be assigned twice, because
+> VL cannot see in a loop that it is assigned once. If a repeated key is an error, the decoder must keep
+> track of it.
 
-> Status: partial: an un-annotated `let` with no initialiser is refused, `r.[f] = v` on a record under construction is not built, and a `readonly` field does not parse.
+> Status: partial: `r.[f] = v` is not built, and a `readonly` field does not parse.
 
-<a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
-is used. Each read of such a `const` is typed as the literal would be in its place
-([types.md §T2.4](types.md#t2-4)), except as an argument to a parameter with no annotation or annotated with an unbounded `T`
-([functions.md §T9.5a](functions.md#t9-5a)). Such a `let` takes the type of what it is delivered to and what is stored
-into it, within the kind its literal is spelled in ([types.md §T2.5](types.md#t2-5)).
+### <a id="s2-4"></a>**S2.4** A variable that starts as a number literal
+
+Without an annotation, such a variable gets its type from how it is used.
+
+**A `const`** works as if you had written the literal in each place ([types.md §T2.4](types.md#t2-4)):
 
 ```vl
 const N = 7
@@ -259,20 +284,25 @@ const f: f64 = N
 print(f / 2.0) // prints 3.5
 ```
 
+The exception is an argument for a parameter without an annotation, or with a plain type parameter
+`T` that has no bound ([functions.md §T9.5a](functions.md#t9-5a)).
+
+**A `let`** takes the type that it is used at and that is stored into it. But a whole number stays
+an integer and a number with a point stays a float ([types.md §T2.5](types.md#t2-5)):
+
 ```vl
 let x = 0
 x = 2.5 // refused: `x`: expected i32, got 2.5 — … — `x` is an integer (from `0`); write `let x = 0.0` to make it a float
 ```
 
-> Why: Typing a literal binding from its uses lets `const N = 7` serve as an `f64` or an `i64`
-> without an annotation. Only the width follows the uses and the kind follows the spelling, because
-> letting operands re-type a value would turn `b / 3` into float division and refuse `i * 0.5`
-> beside an index.
+> Why: `const N = 7` can then be an `f64` or an `i64` without an annotation. Only the size follows the use.
+> If an integer could become a float, `b / 3` could silently turn into float division.
 
-<a id="s2-5"></a>**S2.5** A `let` initialised with a generic function, or with a lambda whose parameters
-are unannotated, keeps that generic type. Another generic function of the same shape may be
-assigned to it. A concrete function is refused, with a fix that annotates the binding. A call
-through it is typed by [functions.md §T9.14](functions.md#t9-14).
+### <a id="s2-5"></a>**S2.5** A `let` that starts as a generic function
+
+A `let` that starts as a generic function, or as a lambda whose parameters have no types, keeps that
+generic type. You can assign it another generic function of the same shape, but not one for a fixed
+type:
 
 ```vl
 function inner<U>(u: U) { print(u) }
@@ -283,22 +313,16 @@ k("s")
 k = cI32 // refused: cannot assign (i32) => void to `k`: it keeps the generic type of its initializer
 ```
 
-> Why: A type parameter accepts any argument, so a concrete function stored in a generic binding
-> would then be called at types it cannot take. Keeping the generic type
-> refuses the mistake at the write, and the fix is an annotation.
+To store such a function, annotate the variable. For calls through it, see
+[functions.md §T9.14](functions.md#t9-14).
 
-<a id="s2-6"></a>**S2.6** A record pattern `{ a, b: n }` may stand where `const` or `let` binds a name, and
-in place of a `for` loop's first name (a list's or set's element, a map's key). Each name is bound
-as the plain spelling would bind it, to what `v.a` reads (a field, a getter
-([expressions.md §E11.5](expressions.md#e11-5)), or a built-in member such as `length`):
-`const { a } = v` is `const a = v.a`, and in `for { a } in xs` each `a` is a fresh binding per
-iteration that the body may assign, as the element variable is ([S5.5](#s5-5)). The value is
-evaluated once, before any binding, and names are bound left to right. `{ a: n }` binds `n` to
-`a`: in a pattern `:` renames, and a type annotation follows the whole pattern,
-`const { a }: P = v`. A name the value's type has no member for is refused as the member read is,
-and so is a name bound twice ([S3.3](#s3-3)). A pattern never tests and never fails at run time:
-there are no list patterns, nested patterns, defaults or rests, and assigning to a pattern
-(`{ a } = v`) stays refused.
+> Why: A generic function takes any argument. If the variable then held a function for `i32`, the next call
+> could pass it a string.
+
+### <a id="s2-6"></a>**S2.6** Taking a record apart
+
+`const { a } = v` means `const a = v.a`. You can write such a pattern after `const` or `let`, and as
+the first name of a `for` loop.
 
 ```vl
 const DIRS = [{ dx: 0, dy: 1 }, { dx: 1, dy: 0 }]
@@ -307,40 +331,59 @@ const { dx: ex } = DIRS[0]
 print(ex) // prints 0
 ```
 
+- **To give a field another name**, write `{ a: n }`. A type goes after the pattern: `const { a }: P
+  = v`.
+- **You can take** a field, a getter ([expressions.md §E11.5](expressions.md#e11-5)) or a built-in
+  member such as `length`.
+- **The value is evaluated once**, before any name gets its value. The names get theirs from left to
+  right.
+- **In a `for` loop**, the pattern takes apart an element of a list or set, or a key of a map. The
+  names are new variables each time round, and you can assign them ([S5.5](#s5-5)).
+
+A name that the value does not have is refused, and so is a name that is given twice ([S3.3](#s3-3)):
+
 ```vl
 type P = { x: i32 }
 const p: P = { x: 1 }
 const { z } = p // refused: no field 'z' on P
 ```
 
+**A pattern only takes a record apart.** It never tests, and never fails when the program runs.
+There are no patterns for lists, no patterns inside patterns, no default values and no "rest". You
+cannot assign to a pattern (`{ a } = v`).
+
 ```vl
 const [a, b] = [1, 2] // refused: there are no list patterns; a list's length is not part of its type
 ```
 
-> Why: a loop over small records reads the same fields on every line, and naming them once at
-> the loop head says so; the pattern adds no meaning, so it is read as the member reads it spells.
-> A bound discriminant does not narrow its siblings: the name is a member read, and a member read
-> does not narrow the value it came from. Positional patterns are left out with tuples
-> ([records.md §T6.3](records.md#t6-3)).
+> Why: A loop over small records would otherwise name the record on every line. A pattern means the same as
+> reading the fields, so testing a name that it gave you does not narrow the record or the other names.
+> Patterns by position are left out together with tuples ([records.md §T6.3](records.md#t6-3)).
 
-## <a id="s3"></a>S3. Scope
+## <a id="s3"></a>S3. Where a name can be used
 
-<a id="s3-1"></a>**S3.1** A block `{ … }` opens a scope, and so does a module's top level. In the whole
-scope that declares it, the name of a `const` or `let` means that binding, even where a scope around
-it declares the same name. Above the declaration and in its own initialiser, reading or writing the
-name is refused, except:
-- **In a nested function:** the body of a function or lambda written there may use it, and runs
-  under [S3.2](#s3-2).
-- **As a method name:** the `f` of `x.f(…)` skips a block's binding declared below it
-  ([expressions.md §E11.4](expressions.md#e11-4)).
-- **A top-level constant:** a top-level `const` with no annotation initialised by a constant
-  ([expressions.md §E9.1](expressions.md#e9-1)) may be read anywhere, since every read computes its
-  value at its own use type. An annotated `const` and a local one may not.
+### <a id="s3-1"></a>**S3.1** A name belongs to its whole block
+
+A `const` or `let` declared in a block `{ … }` or at the top level belongs to that whole block, also
+above its declaration. It hides an outer variable of that name there. You cannot read or write it
+above the declaration, or in its own first value:
 
 ```vl
 print(k) // refused: `k` is used before it is assigned
 const k: i32 = 4
 ```
+
+```vl
+const n = 7
+function main() {
+  const n = n * 2 // refused: `n` declared at 3:9 is used before its declaration
+  print(n)
+}
+main()
+```
+
+**Three exceptions:**
+- **Inside a nested function or lambda**, you can use it. [S3.2](#s3-2) says when that function may run.
 
 ```vl
 const n = 7
@@ -352,14 +395,11 @@ function main() {
 main() // prints 1
 ```
 
-```vl
-const n = 7
-function main() {
-  const n = n * 2 // refused: `n` declared at 3:9 is used before its declaration
-  print(n)
-}
-main()
-```
+- **As a method name.** The `f` of `x.f(…)` skips a variable that the block declares further down
+  ([expressions.md §E11.4](expressions.md#e11-4)).
+- **A constant at the top level** can be read anywhere, if it has no annotation and its value is a
+  constant ([expressions.md §E9.1](expressions.md#e9-1)). One with an annotation, or inside a
+  function, cannot.
 
 ```vl
 print(k) // prints 4
@@ -373,43 +413,16 @@ const a = b - 1
 const b = 2 * 3
 ```
 
-> Status: partial: a parameter's default value that names a block's binding reads the module's
-> binding of that name instead.
+> Why: A name has one meaning in a block, so declaring the same name further out never changes what the
+> block reads. A constant has its value from the start, so the order cannot matter. With an annotation, it
+> is a value that is set where the declaration stands.
 
-> Why: With one meaning per scope, declaring a name further out never changes what a scope that
-> declares it reads. A top-level constant has no run-time initialisation, so no order can observe
-> it; an annotated `const` is one value of its annotation, initialised where it stands.
+> Status: partial: a parameter's default value that names a variable of a block reads the module's variable of that name instead.
 
-<a id="s3-2"></a>**S3.2** A function may read or write a top-level binding declared below it. Top-level code
-may run the function only where the binding is already initialised.
-- A **run point** is where top-level code can start a function body: a call that resolves to a
-  function, an operator, a getter, a method or a template hole's renderer; a function value escaping (passed, returned, or
-  stored anywhere but a `const` that is only called by name); and the end of the top level, after
-  which the host may call any entry-module export.
-- At a run point, every top-level binding that the function, or any function it can call, reads
-  or writes must be initialised on every path to that point, as definite assignment decides it
-  ([S2.3](#s2-3)). Otherwise the program is refused at the run point, naming the binding, where it
-  is initialised, the calls that reach it, and why [S3.6](#s3-6) cannot move it.
-- Every call written counts, whether or not it runs; no condition is evaluated, a literal `false`
-  included.
-- A `let` with no initialiser is initialised only where top-level code assigns it; an assignment
-  inside a function does not count, though it is not refused either: assigning a `let` that has no
-  value yet cannot observe one. A store into part of a binding, such as a field or an element,
-  reads the binding first. A `const` [S3.1](#s3-1) lets be read above its declaration is
-  initialised from the start.
-- A function value whose only escape is into its own binding's initialiser, as a field, element
-  or tuple part of that literal at any depth and not passed to a call or stored elsewhere, can
-  run only through that binding, so the binding counts as initialised at that run point; every
-  other binding it reaches is graded there as usual.
-- A run point that can reach a call of an `extern` function, directly or through any function it
-  calls, also runs every entry-module export, since the host may call one back. An `extern` counts
-  only if its host contract may call back: no std host function does
-  ([std.md STD2.7](std.md#std2-7)), so `const t0 = nowMillis()` is not such a run point. An
-  `extern` naming a host import that a std module declares is that std function, whoever declares
-  it; any other `extern` a program declares counts.
-- Inside a block or a function body, the rule applies the same way to a binding declared there that a
-  local function or closure reads or writes: a `let` with no initialiser ([S2.3](#s2-3)), or a binding declared
-  below the local function ([S9.1](#s9-1)).
+### <a id="s3-2"></a>**S3.2** Functions that use a variable declared further down
+
+A function can use a top-level variable that is declared below it. But the top level may run the
+function only after the variable has its value:
 
 ```vl
 function f(): i32 { return k + 1 }
@@ -427,6 +440,20 @@ print(f()) // refused: `k` may be read before its initializer runs
 const k = g()
 ```
 
+**What the function reaches.** Every top-level variable that it reads or writes counts, and so do
+those of every function that it can call. Each must have its value on every path to that point
+([S2.3](#s2-3)). The error names the variable, where it gets its value, the calls that lead to it,
+and why VL cannot move the declaration up ([S3.6](#s3-6)).
+
+```vl
+function w() { g.push(5) }
+w() // refused: `g` may be written before its initializer runs
+const g = [1, 2]
+print(g.length)
+```
+
+**Conditions are not looked at.** Every call that is written counts, even one behind a literal `false`:
+
 ```vl
 function rd(): i32 { return n }
 function maybe(b: boolean) {
@@ -438,6 +465,10 @@ n = 1
 print(n)
 ```
 
+**When a variable has its value:**
+- **A `let` without a first value** has one after the top level assigns it. An assignment inside a
+  function does not count. It is still allowed, since it reads nothing:
+
 ```vl
 let n: i32
 function fill() { n = 5 }
@@ -446,36 +477,56 @@ fill()
 print(rd()) // refused: `n` may be read before it is assigned
 ```
 
+- **Assigning a field or an element** reads the variable first, so it needs the value.
+- **A constant** that can be read above its declaration ([S3.1](#s3-1)) has its value from the start.
+
+**In a block or function**, the same goes for a local function or lambda that uses a `let` without a
+first value ([S2.3](#s2-3)), or a variable declared further down ([S9.1](#s9-1)).
+
+[S3.2a](#s3-2a) lists everything that counts as running a function.
+
+> Why: You can tell from the text whether a program is accepted: which variables a function uses, and where the
+> top level calls it. Stopping when the program runs would hide the bug on a path that is rarely taken.
+
+> Status: partial: where a nested block reuses the name of a `let` with no first value, giving the inner one a value
+> counts as assigning the outer one, so a read of the unassigned outer one is accepted, and stops the program, reads a
+> zero or fails to build; a function that reads the outer one can be refused although it is assigned; a function's
+> write to a `let` declared below it in its block is refused for some types that admit `null`.
+
+### <a id="s3-2a"></a>**S3.2a** What counts as running a function
+
+For [S3.2](#s3-2), the top level runs a function at each of these points:
+
+- **A call** of a function, operator, getter or method, and a `\{…}` in a string that calls a
+  function to print the value.
+- **A function used as a value:** passed, returned or stored. It could be called from then on.
+  Storing it in a `const` that is only called by its name does not count.
+- **The end of the top level.** From then on the host can call everything that the entry module exports.
+- **A call that can reach an `extern` function.** The host may call back, so this runs everything
+  that the entry module exports. It does not count if the function's host contract says that it
+  never calls back, as is so for every host function of std ([std.md STD2.7](std.md#std2-7)). So
+  `const t0 = nowMillis()` is fine. An `extern` for a host function that a std module declares is
+  that std function, whoever declares it. Any other `extern` counts.
+
+**A function stored inside the first value of a variable** can only run through that variable. So
+for that function, the variable counts as having its value. It must be a field or element of the
+literal, at any depth, and not be passed or stored anywhere else. The other variables it uses are
+checked as usual.
+
 ```vl
 function f(): i32 { return x.n * 2 }
 const x = { n: 3, g: f }
 print(x.g()) // prints 6
 ```
 
-```vl
-function w() { g.push(5) }
-w() // refused: `g` may be written before its initializer runs
-const g = [1, 2]
-print(g.length)
-```
+> Why: A function that is stored only in `x` cannot run before `x` exists.
 
-> Why: Acceptance is decided from the text a reader sees: which bindings a function reaches and
-> where top-level code calls it, with no condition evaluated and no other function's assignments
-> counted, as definite assignment within one body already decides. A read-before-write is refused
-> at check, then rescued by [S3.6](#s3-6): a trap on a read that only a rare path reaches is the
-> bug the check exists to prevent. A function stored only in `x` can run only after `x` exists,
-> so it does not make `x` a cycle.
+> Status: partial: a call through a field (`x.g()`) does not count as running a function, so some programs that would run are refused.
 
-> Status: partial: a call through a field (`x.g()`) is not a run point, so some programs that would run are refused;
-> where a nested block reuses the name of a `let` with no initialiser, giving the inner one a value counts as
-> assigning the outer one, so a read of the unassigned outer one is accepted, and traps, reads a zero or fails
-> to build; a function that reads the outer one can be refused although it is assigned; a function's write to a
-> `let` declared below it in its block is refused for some types that admit `null`.
+### <a id="s3-3"></a>**S3.3** One name, one meaning in a block
 
-<a id="s3-3"></a>**S3.3** Two bindings of one name in one scope are refused. A binding in an inner block or
-an inner function may reuse an outer name, and hides the outer binding in its block
-([S3.1](#s3-1)).
-The parameters of a function and the bindings directly in its body are one scope.
+You cannot declare a name twice in one block. A block or function inside it can use the name again,
+and then hides the outer one ([S3.1](#s3-1)):
 
 ```vl
 const x = 1
@@ -486,23 +537,13 @@ if true {
 print(x) // prints 1
 ```
 
+**The parameters of a function** and what is declared directly in its body are one block. This goes
+for a function declared there too:
+
 ```vl
 function f(x: i32): i32 {
   const x = 2 // refused: redeclared x
   return x
-}
-```
-
-A function declared directly in the body counts the same way. A function declared in an
-inner block may reuse the parameter's name. Two `type`s of one name declared in one scope, a block
-or the module, are refused the same way, in the type namespace. A `for` loop's variable lives in a scope that
-encloses its body, so a declaration of the same name inside the body hides it, as one in an inner
-block would, and is not a redeclaration.
-
-```vl
-for i in 0 until 1 {
-  const i = 10
-  print(i) // prints 10
 }
 ```
 
@@ -513,13 +554,25 @@ function outer(f: i32): i32 {
 }
 ```
 
-> Why: A name has one binding per scope, so reading a name never needs overload resolution, and a
-> parameter and a function declared directly in the body bind into that one scope. An inner block or
-> function opens a new scope, so it may hide an outer name.
+A function in an inner block can use a parameter's name again.
 
-<a id="s3-4"></a>**S3.4** A block standing as a statement runs its body once, in a new scope. An empty block
-`{}` as a statement is refused, since it does nothing. Where a value is expected, `{}` is
-an empty block, and the empty record is written `({})`.
+**The variable of a `for` loop** is outside the loop's body, so the body can hide it:
+
+```vl
+for i in 0 until 1 {
+  const i = 10
+  print(i) // prints 10
+}
+```
+
+**Two types** with one name in the same block or module are refused too. Types and variables do not
+compete for names.
+
+> Why: You can then see what a name means without looking at how it is used.
+
+### <a id="s3-4"></a>**S3.4** A block as a statement
+
+A block by itself runs once, with its own names:
 
 ```vl
 function f() {
@@ -530,6 +583,8 @@ function f() {
 f() // prints 1
 ```
 
+An empty block is refused:
+
 ```vl
 function f() {
   {} // refused: an empty block does nothing; remove it
@@ -537,47 +592,26 @@ function f() {
 }
 ```
 
-> Why: An empty block as a statement does nothing at all, so writing one is a mistake, most often an
-> empty record meant as a value. Braces in statement position open a block, so the empty record is
-> spelled `({})` to say which one is meant.
+Where a value is expected, `{}` is an empty block too. Write the empty record as `({})`.
 
-<a id="s3-5"></a>**S3.5** Where a body, branch or arm may hold a block or an object literal, braces whose
-first token is a name followed by `:` or `,` hold an object. In an `if` or `match` arm, a lone
-`{ name }` is a block whose value is `name`; after a lambda's `=>` it is an object
-([expressions.md §E13.1](expressions.md#e13-1)).
+> Why: An empty block does nothing, so it is a mistake. Often an empty record was meant.
 
-> Why: No statement is followed by a comma, so braces opening with `name,` can only be an object,
-> and reading them so changes no program's meaning. A lone `{ name }` in an `if` or `match` arm is a
-> legal block that reads naturally as one, so it stays a block; after a lambda's `=>` a block
-> returns a value only through `return`, so there it is read as the object it was meant to be.
+### <a id="s3-5"></a>**S3.5** Block or record?
 
-<a id="s3-6"></a>**S3.6** Where [S3.2](#s3-2) would refuse a read, the top-level declaration it needs
-runs earlier instead: just before the top-level statement that holds the run point. It moves only
-when all of these hold:
-- the declaration has an initialiser, and the initialiser has no effect: it writes nothing it did
-  not create, calls no host function (so does not print), and calls no function value;
-- every binding the initialiser needs is initialised at the new place, a binding moved by this
-  rule included;
-- no statement from the one holding the run point down to the declaration may change what the
-  declaration depends on:
-  - the binding itself, or a `let` or parameter the initialiser reads;
-  - any list, map or object which that statement did not create, where the initialiser uses one it did
-    not create itself;
-  - any memory, where the initialiser reads memory, as a load from a byte buffer does
-    ([std.md STD3.3](std.md#std3-3)).
+Where both a block and a record could stand, as in the body of a lambda or the branch of an `if`,
+`{` starts a record if a name follows and then a `:` or a `,`.
 
-A call of a function value counts as an effect and as changing all of these, unless the function it runs
-is known: one bound to a name that is never assigned again, or one handed to a built-in method such as
-`map`.
+`{ name }` alone is a block with the value `name` in an `if` or a `match`. After a lambda's `=>` it
+is a record ([expressions.md §E13.1](expressions.md#e13-1)).
 
-Inside a block or a function body the same rule moves a declaration there that a local function
-reads ([S9.1](#s9-1)), within that block or body. Moved declarations run in the order their
-initialisers need, and otherwise in source order. A program [S3.2](#s3-2) accepts as written runs as written.
-Nothing else moves: not a statement, not a declaration with no initialiser, and not one in
-another module ([modules.md §M6.1](modules.md#m6-1) already runs those first). A write before the
-declaration is never rescued. A move is silent. An initialiser that can trap, or does not end,
-may still move above output: the source order is refused, so there is no earlier behaviour to
-keep.
+> Why: No statement has a comma after a name, so this is certain to be a record. A lambda's block gives a
+> value only through `return`, so `{ name }` would be useless there as a block.
+
+### <a id="s3-6"></a>**S3.6** VL moves a declaration up when that is safe
+
+If [S3.2](#s3-2) would refuse a program because a top-level variable gets its value too late, VL
+runs that declaration earlier: just before the top-level statement that needs it. You do not see a
+message.
 
 ```vl
 function f(): i32 { return k + 1 }
@@ -593,6 +627,17 @@ const k = rd()
 const n = four()
 print(k) // prints start, 4
 ```
+
+**It moves only if all of these hold:**
+
+1. **Computing the value has no effect.** It writes nothing that it did not create, calls no host
+   function (so it does not print), and calls no function value.
+2. **What it needs has its value at the new place.** A declaration that is moved there too counts.
+3. **Nothing in between could change the result**, from the statement that needs it down to the
+   declaration. That is a change to: - the variable itself, or a `let` or parameter that the value
+   is computed from; - any list, map or record that the statement did not create, if the value is
+   computed from one that it did not create itself; - any memory, if the value is read from memory,
+   as from a byte buffer ([std.md STD3.3](std.md#std3-3)).
 
 ```vl
 const xs = [1, 2, 3]
@@ -611,44 +656,64 @@ seen.push(1)
 const n = base * 2 // reads only a number, so it moves past the push
 ```
 
-> Why: An initialiser with no effect has no observable time, so running it early accepts the program
-> its author evidently meant, and moving only what the source order refuses keeps every accepted
-> program's order its text. A move stops wherever something between might change what the initialiser
-> reads: two names may hold the same list, so a write through one may change what the other reads.
+**A call of a function value** counts as an effect and as changing all of these. It does not if VL
+knows the function: one with a name that is never assigned again, or one passed to a built-in method
+such as `map`.
+
+**What else to know:**
+- In a block or function, a declaration that a local function reads moves in the same way, within
+  that block ([S9.1](#s9-1)).
+- Several declarations move in the order in which they need each other, and otherwise in the order
+  written.
+- A program that [S3.2](#s3-2) accepts runs as written. Nothing else moves: no statement, no
+  declaration without a first value, and none from another module, since those run first anyway
+  ([modules.md §M6.1](modules.md#m6-1)).
+- A write above the declaration is still refused.
+- A value that could stop the program, or that never ends, can move above a `print`.
+
+> Why: When computing a value has no effect, you cannot tell when it happened, so running it early does what
+> the author meant. The move stops where something in between might change the result: two names can hold the
+> same list, so a write through one can change what the other reads. Only programs that would be refused are
+> changed, so there is no earlier behaviour to keep.
 
 > Status: partial: some programs this rule allows are refused, because the compiler does not see that the
-> statement created the list, map or object it changes: one that a nested or recursive function fills, one
+> statement created the list, map or record it changes: one that a nested or recursive function fills, one
 > returned by a function that also reads another, or one that holds others from outside, unless it is
 > written only through the `const` it was made in.
 
 ## <a id="s4"></a>S4. `if`
 
-<a id="s4-1"></a>**S4.1** `if c { … }` runs its block when `c` is true. `c` must be a `boolean`; there is no
-truthiness. Braces are required around every body. `else { … }` and `else if` follow the
-closing brace, on the same line or the next.
+### <a id="s4-1"></a>**S4.1** `if` and `else`
+
+`if c { … }` runs its block when `c` is true. `else { … }` or `else if` follows the `}`, on the same
+line or the next.
 
 ```vl
 const n = 2
 if n == 1 { print("a") } else if n == 2 { print("b") } else { print("c") } // prints b
 ```
 
+`c` must be a `boolean`. No other value counts as true or false:
+
 ```vl
 if 1 { print(1) } // refused: if-condition: expected boolean, got 1
 ```
+
+Every body needs braces:
 
 ```vl
 if false { print(1) } else print(2) // refused: an `else` body requires braces: `else { … }`
 ```
 
-> Why: Braces are the one body spelling, so the rule a reader learns from `if c print(1)` being
-> refused also holds for the `else` on the next line, and no branch keyword doubles as an
-> identifier. A chain is `else` followed by another `if`; a fused
-> `elseif` keyword would be a second spelling of the same tree.
+> Why: There is one way to write a body, for `if` and for `else`. A chain is an `else` followed by another
+> `if`, so a word like `elseif` would only be a second way to write it.
 
 ## <a id="s5"></a>S5. Loops
 
-<a id="s5-1"></a>**S5.1** `while c { … }` runs its block while `c` is true. `c` must be a `boolean`. There
-is no `do … while`.
+### <a id="s5-1"></a>**S5.1** `while`
+
+`while c { … }` runs its block as long as `c` is true. `c` must be a `boolean`. There is no `do …
+while`.
 
 ```vl
 let n = 0
@@ -656,9 +721,10 @@ while n < 3 { n += 1 }
 print(n) // prints 3
 ```
 
-<a id="s5-2"></a>**S5.2** `for i in a to b { … }` counts `i` from `a` to `b` inclusive. `a until b` stops
-before `b`. `step s` sets the increment, which may be negative. The bounds and the step
-are `i32`, and each is evaluated once, before the first iteration.
+### <a id="s5-2"></a>**S5.2** Counting with `for`
+
+`for i in a to b` counts from `a` to `b`, and includes `b`. `a until b` stops before `b`. `step s`
+counts in steps of `s`, which may be negative.
 
 ```vl
 for i in 0 until 3 { print(i) } // prints 0, 1, 2
@@ -666,23 +732,27 @@ for i in 0 to 6 step 2 { print(i) } // prints 0, 2, 4, 6
 for i in 3 to 0 step -1 { print(i) } // prints 3, 2, 1, 0
 ```
 
+The start, the end and the step are `i32`. Each is evaluated once, before the loop starts.
+
 ```vl
 const n: i64 = 3
 for i in 0 to n { print(i) } // refused: for-range end: expected i32, got i64
 ```
 
-> Why: `to` stays inclusive because the word reads inclusive in English, but index iteration wants
-> the half-open span, so the exclusive form is a second keyword, `until`,
-> rather than a new meaning for `to`.
+> Why: In English, "to" includes the end. For indexes you want to stop before it, so that has its own word.
 
-<a id="s5-3"></a>**S5.3** A range whose bounds and step are all constants ([expressions.md §E9.1](expressions.md#e9-1)), and whose direction contradicts
-its step, is refused, and so is a constant step of 0. Nothing else about a range's emptiness is refused:
-`a to a` runs once, and an empty constant range such as `a until a` runs zero times. A range
-computed at run time that cannot run runs zero times.
+### <a id="s5-3"></a>**S5.3** Ranges that never run
+
+If the start, end and step are all constants ([expressions.md §E9.1](expressions.md#e9-1)), a range
+that counts the wrong way is refused. So is a constant step of 0.
 
 ```vl
 for i in 3 to 0 { print(i) } // refused: this range never runs: `3 to 0` counts up (step 1) from a start above its end
 ```
+
+This is also so if a `const` holds the end: `3 to hi` with `const hi = 0` is the same range.
+
+Every other range that has nothing to count is allowed, and runs zero times:
 
 ```vl
 const xs = [1]
@@ -690,21 +760,21 @@ for i in 3 until xs.length { print(i) }
 print("done") // prints done
 ```
 
-> Why: A constant range that cannot run is a mistake whose wrong answer is confident and silent,
-> so it is an error, not a warning `vl run` would never show. A range computed at run time still
-> runs zero times, because that is how an inclusive range spells a possibly empty span, and an
-> empty constant range such as `a until a` is that span written out.
-
 ```vl
 for i in 2 until 2 { print(i) }
 print("done") // prints done
 ```
 
-> Why: a constant is one value wherever it is written, so `3 to hi` with `const hi = 0` is the
-> same range as `3 to 0` and gets the same answer.
+`a to a` runs once.
 
-<a id="s5-4"></a>**S5.4** A range's variable is a fresh binding for each iteration. The body may assign it,
-and the next iteration steps from the assigned value.
+> Why: A constant range that counts the wrong way is a mistake, and a loop that silently does nothing gives a
+> wrong answer. A range that is computed may well be empty in a correct program, and `a until a` is such an
+> empty range written out.
+
+### <a id="s5-4"></a>**S5.4** Changing the counter
+
+The variable of a range is new each time round. If the body assigns it, the next round counts on
+from that value:
 
 ```vl
 for i in 0 to 5 {
@@ -714,15 +784,15 @@ for i in 0 to 5 {
 // prints 0, 3
 ```
 
-<a id="s5-5"></a>**S5.5** `for x in xs { … }` runs its block once per element of the list `xs`, in order.
-`for x, i in xs` also binds the element's index. `xs` is evaluated once. The length is
-read at every step, so an element pushed during the walk is visited.
+### <a id="s5-5"></a>**S5.5** Walking a list
+
+`for x in xs` runs its block for each element of `xs`, in order. `for x, i in xs` gives the index too.
 
 ```vl
 for x, i in [10, 20] { print(x + i) } // prints 10, 21
 ```
 
-The element variable may be assigned. The assignment does not write the list.
+**Assigning `x`** does not change the list:
 
 ```vl
 const xs = [1, 2]
@@ -734,6 +804,9 @@ print(xs[0])
 // prints 10, 20, 1
 ```
 
+**The list may change.** `xs` is evaluated once, but its length is read each time round, so an
+element that you add is visited:
+
 ```vl
 const xs = [1, 2]
 for x in xs {
@@ -743,10 +816,13 @@ for x in xs {
 // prints 1, 2, 9
 ```
 
-<a id="s5-6"></a>**S5.6** `for k in m` walks a map's keys in insertion order, and `for k, v in m` its keys and
-values. `for v in s` walks a `Set` in insertion order. In a walk whose body deletes from or
-inserts into the collection it walks, an entry deleted before the walk reaches it is skipped, and
-an entry inserted during the walk is visited.
+### <a id="s5-6"></a>**S5.6** Walking a map or set
+
+`for k in m` walks the keys of a map, and `for k, v in m` its keys and values. `for v in s` walks a
+set. The order is that in which the entries were added.
+
+**The body may change what it walks.** An entry that is deleted before its turn is skipped, and one
+that is added is visited:
 
 ```vl
 const m = Map<string, i32>()
@@ -756,13 +832,8 @@ for k in m { m.delete(k) }
 print(m.length) // prints 0
 ```
 
-> Why: Mutating a map during its own walk is common, and the answer users expect is that every live entry is visited once, a deleted one is skipped, an inserted one is
-> visited. Left undefined, a delete could compact entries under the walk's cursor and skip live
-> keys.
-
-`m.keys()` and `m.values()` return a new list of the map's keys or values at the call. A walk
-over one is a list walk ([S5.5](#s5-5)) and does not see a later insert into the map; to see
-inserts, walk the map itself.
+**`m.keys()` and `m.values()`** give a new list. Walking it is walking a list ([S5.5](#s5-5)), so it
+does not see entries that are added to the map later:
 
 ```vl
 const m = Map<string, i32>()
@@ -774,15 +845,18 @@ for k in m.keys() {
 print(m.length) // prints 2
 ```
 
-> Why: a returned list is a list, so one rule covers every spelling: `for k in m.keys()` and
-> `const ks = m.keys(); for k in ks` walk the same thing.
+> Why: Changing a map while walking it is common, and people expect each entry that is still there to be
+> visited once. `m.keys()` gives a list, so it behaves the same in the loop's head as in a variable.
 
-<a id="s5-7"></a>**S5.7** `for c in s` over a `string` walks its code points, each an `i32`. `s.codePoints()`
-is the same walk kept as a list.
+### <a id="s5-7"></a>**S5.7** Walking a string
+
+`for c in s` walks the code points of a string. Each is an `i32`.
 
 ```vl
 for c in "ab" { print(c) } // prints 97, 98
 ```
+
+`s.codePoints()` gives them as a list:
 
 ```vl
 import { codePoints } from "std:str"
@@ -792,12 +866,13 @@ for c in "ab".codePoints() {
 }
 ```
 
-> Why: Removing the loop
-> would break existing programs, std included, and a future character type can replace the bare
-> `i32` element without touching the loop.
+> Why: Programs and std use this loop. If VL gets a character type, it can take the place of the `i32`
+> without changing the loop.
 
-<a id="s5-8"></a>**S5.8** A loop variable, and a binding declared in a loop body, is a new binding in each
-iteration. A closure created in one iteration keeps that iteration's value.
+### <a id="s5-8"></a>**S5.8** New variables each time round
+
+A loop's variable, and one declared in its body, is new each time round. A lambda made in one round
+keeps the variable of that round:
 
 ```vl
 const fs: (() => i32)[] = []
@@ -806,15 +881,14 @@ print(fs[0]()) // prints 0
 print(fs[2]()) // prints 2
 ```
 
-> Why: Closures capture variables by reference, so one loop variable shared by every iteration
-> would leave every closure seeing its last value. A fresh binding per iteration keeps each
-> closure's own value.
+> Why: Lambdas share the variables around them. If all rounds had one variable, every lambda would see its
+> last value.
 
 ## <a id="s6"></a>S6. Labels, `break` and `continue`
 
-<a id="s6-1"></a>**S6.1** `break` leaves the innermost loop. `continue` starts its next iteration. Either is
-refused outside a loop of the same function; a `break` in a lambda does not reach a loop
-around the lambda.
+### <a id="s6-1"></a>**S6.1** `break` and `continue`
+
+`break` leaves the innermost loop. `continue` goes on with its next round.
 
 ```vl
 let i = 0
@@ -827,13 +901,17 @@ while i < 6 {
 // prints 1, 3
 ```
 
+Both must be inside a loop of the same function. A `break` in a lambda does not reach a loop around
+the lambda.
+
 ```vl
 function f() { break } // refused: `break` is not inside a loop or labelled block of this function
 ```
 
-<a id="s6-2"></a>**S6.2** A label `@name` stands before a `while`, a `for` or a `{` on the same line. The
-jump names it with the same token: `break @name`, `continue @name`. A label names only a
-loop or block that the jump is written inside.
+### <a id="s6-2"></a>**S6.2** Labels
+
+To jump out of an outer loop, give it a label: `@name` before `while`, `for` or `{`, on the same
+line. Then write `break @name` or `continue @name` inside it.
 
 ```vl
 @outer for i in 0 until 3 {
@@ -846,9 +924,11 @@ loop or block that the jump is written inside.
 // prints 0, 10
 ```
 
-<a id="s6-3"></a>**S6.3** `@B { … }` is a labelled block. It runs once, and `break @B` leaves it early.
-`continue @B` is refused. A bare `break` or `continue` whose way to its loop crosses a
-labelled block is refused: inside a block, a jump names the frame it leaves.
+A jump can only name a loop or block that it is inside.
+
+### <a id="s6-3"></a>**S6.3** Labelled blocks
+
+`@B { … }` is a block that runs once and that `break @B` leaves early. `continue @B` is refused.
 
 ```vl
 const bad = true
@@ -861,6 +941,9 @@ print("c")
 // prints a, c
 ```
 
+**Inside a labelled block, a jump to a loop outside it needs a label.** A plain `break` or
+`continue` is refused there:
+
 ```vl
 for i in 0 to 3 {
   @B {
@@ -869,19 +952,15 @@ for i in 0 to 3 {
 }
 ```
 
-The spellings `B: { … }`, `L: while`, `break :B` and `continue :L` are refused with the `@`
-spelling to write instead.
+Other languages' forms, `B: { … }`, `L: while`, `break :B` and `continue :L`, are refused, and the
+error shows the one with `@`.
 
-> Why: A label and a value share the operand slot after `break`, so the label carries its own mark
-> and `break v` stays the short form. A bare jump never targets a block, so a block cannot silently capture a `break` meant for the loop around it.
+> Why: Both a label and a value can follow `break`, so the label has a mark of its own. If a plain `break`
+> could leave a block, a block put inside a loop would silently catch a `break` meant for the loop.
 
-<a id="s6-4"></a>**S6.4** `break v` leaves a loop with the value `v`, and the loop is then an
-expression. The type is the join of its `break` values. A `while` or `for` that can end without a
-`break v` adds `null`. `while true`, with the literal `true`, cannot end that way and does not add
-`null`. A `break` whose value is `void` is refused. `break @L v` leaves the loop labelled `@L` with
-`v`; the labelled loop's type joins every `break` value that targets it. A labelled block takes
-`break @B v` the same way ([expressions.md §E13.4](expressions.md#e13-4)). A loop's value comes only
-from `break`.
+### <a id="s6-4"></a>**S6.4** A loop as a value
+
+`break v` leaves a loop with the value `v`. The loop is then an expression:
 
 ```vl
 const xs = [3, 12, 40]
@@ -890,6 +969,19 @@ const found = for x in xs {
 }
 print(found) // prints 12
 ```
+
+**Its type** is the one that its `break` values have together ([types.md §T3.6](types.md#t3-6)). If
+the loop can end without a `break v`, `null` is added:
+
+```vl
+let i = 0
+const v: i32 = while i < 9 { // refused: `v`: expected i32, got i32 | null
+  i += 1
+  if i == 4 { break i }
+}
+```
+
+**`while true`**, with the literal `true`, ends only by a `break`, so it adds no `null`:
 
 ```vl
 let i = 0
@@ -900,13 +992,7 @@ const v: i32 = while true {
 print(v) // prints 8
 ```
 
-```vl
-let i = 0
-const v: i32 = while i < 9 { // refused: `v`: expected i32, got i32 | null
-  i += 1
-  if i == 4 { break i }
-}
-```
+**With a label**, `break @L v` gives the value to the loop `@L`. All such values count for its type.
 
 ```vl
 const xs = [1, 5, 9]
@@ -918,22 +1004,21 @@ const v = @L for x in xs {
 print(v) // prints 5
 ```
 
-> Why: A `while` or `for` whose condition fails has produced no value, and `null` is VL's absence,
-> as for an else-less `if` used as a value. `while true` cannot run out, so adding `null` would
-> force an unwrap that never fires on every search loop; the test is the literal `true`, not flow
-> analysis. A loop body runs zero or more times and has no single tail, so its value comes only from
-> `break`.
+A labelled block takes `break @B v` in the same way ([expressions.md §E13.4](expressions.md#e13-4)).
+
+- A loop has a value only through `break`. Its last expression is not one.
+- A `break` with a value of type `void` is refused.
+
+> Why: When a loop runs out, it has found nothing, and `null` says that, as for an `if` without `else`.
+> `while true` never runs out, so a `null` there would make you test for something that cannot happen.
+> A body can run many times or never, so its last expression cannot be the value.
 
 ## <a id="s7"></a>S7. `match`
 
-<a id="s7-1"></a>**S7.1** `match s { p => e, … }` runs the first arm whose pattern matches `s`. There is no
-fallthrough. Arms are separated by a comma or a newline. An arm's body is an expression or
-a block. `s` is evaluated once. In an arm, `s` reads at the facts of its patterns matching and of
-every earlier arm's failing, as an `if` chain testing them in order gives them: a literal pattern
-`p` as `s == p` ([narrowing.md §N2.3](narrowing.md#n2-3)), `null` as `s == null`
-([narrowing.md §N2.1](narrowing.md#n2-1)), a type pattern `T` as `s is T`
-([narrowing.md §N2.2](narrowing.md#n2-2)), and `_` the earlier arms' failing alone. Where `s` is
-a record's literal-typed field, the record narrows with it ([narrowing.md §N2.4](narrowing.md#n2-4)).
+### <a id="s7-1"></a>**S7.1** How `match` works
+
+`match s { p => e, … }` runs the first arm whose pattern fits `s`, and only that one. A comma or a
+new line separates arms. After `=>` comes an expression or a block. `s` is evaluated once.
 
 ```vl
 let n = 0
@@ -944,6 +1029,19 @@ match next() {
 }
 print(n) // prints one, 1
 ```
+
+**In an arm, VL knows what the test showed**, as in a chain of `if`s: this arm's pattern fits, and
+those above it do not.
+
+| pattern | same as | see |
+| --- | --- | --- |
+| a literal `p` | `s == p` | [narrowing.md §N2.3](narrowing.md#n2-3) |
+| `null` | `s == null` | [narrowing.md §N2.1](narrowing.md#n2-1) |
+| a type `T` | `s is T` | [narrowing.md §N2.2](narrowing.md#n2-2) |
+| `_` | nothing fitted so far | |
+
+If `s` is a field with a literal type, the record is narrowed too ([narrowing.md
+§N2.4](narrowing.md#n2-4)):
 
 ```vl
 type M = { kind: "m", x: i32 }
@@ -971,15 +1069,15 @@ function f(c: M | Q | R): i32 {
 }
 ```
 
-> Why: a `match` is an `if` chain over its arms ([narrowing.md §N4.2](narrowing.md#n4-2)), so an
-> arm reads what the matching `if` branch would.
+> Why: A `match` is a chain of `if`s ([narrowing.md §N4.2](narrowing.md#n4-2)), so an arm knows what the same
+> `if` branch would.
 
-<a id="s7-2"></a>**S7.2** The scrutinee is a union, an integer, a string or a `boolean` ([types.md §T3.2](types.md#t3-2)). A
-float scrutinee is refused. Over an integer or a string the patterns are literals of its type, compared by
-value (a string byte for byte), and a `_` arm is required: the set of values is open. A
-literal named twice is a redundant arm ([S7.7](#s7-7)).
-A type parameter, an `infer` name or a walk name as the scrutinee is a type match
-([functions.md §T9.11](functions.md#t9-11)).
+### <a id="s7-2"></a>**S7.2** What you can match
+
+You can match a union, an integer, a string or a `boolean` ([types.md §T3.2](types.md#t3-2)).
+
+**For a string**, the patterns are string literals, compared byte for byte. You need a `_` arm,
+because no list of strings is complete. [S7.5](#s7-5) says the same for integers.
 
 ```vl
 function f(s: string): i32 {
@@ -992,6 +1090,8 @@ function f(s: string): i32 {
 print(f("c")) // prints 2
 ```
 
+**A float** is refused:
+
 ```vl
 function f(x: f64): i32 {
   return match x { // refused: match scrutinee: expected a union, an integer or a string, got f64
@@ -1001,7 +1101,7 @@ function f(x: f64): i32 {
 }
 ```
 
-> Status: partial: a `boolean` scrutinee is refused; `true` and `false` are not patterns.
+**A `boolean`:**
 
 ```vl
 // diverges: see Status
@@ -1014,8 +1114,16 @@ function f(b: boolean): i32 {
 print(f(true)) // prints 1
 ```
 
-<a id="s7-3"></a>**S7.3** Over a literal union the patterns are its literals. `p | q` matches either. A
-`match` over a closed set must cover every member, or have a `_` arm.
+- A literal that is named twice is an unneeded arm ([S7.7](#s7-7)).
+- If `s` is a type parameter, an `infer` name or the name of a walk, the `match` is about types
+  ([functions.md §T9.11](functions.md#t9-11)).
+
+> Status: partial: a `boolean` is refused, and `true` and `false` are not patterns.
+
+### <a id="s7-3"></a>**S7.3** Matching a union of literals
+
+The patterns are its literals, and `p | q` fits either. Together the arms must cover every member,
+or there must be a `_` arm.
 
 ```vl
 type K = "a" | "b" | "c"
@@ -1038,10 +1146,25 @@ function f(k: K): i32 {
 }
 ```
 
-<a id="s7-4"></a>**S7.4** Over a union of types the patterns are type names, and `null` for a nullable
-scrutinee. An arm narrows the scrutinee as [S7.1](#s7-1) says; a type pattern `T` narrows it to the
-members that fit `T`. `T{a, b: c}` reads
-fields into arm-local constants: `a` binds field `a`, and `c` binds field `b`.
+The same goes for every type with a fixed set of members.
+
+### <a id="s7-4"></a>**S7.4** Matching a union of types
+
+The patterns are type names, and `null` if the value may be `null`. In the arm of `T`, the value has
+the members that fit `T` ([S7.1](#s7-1)).
+
+```vl
+function f(x: i32 | null): i32 {
+  return match x {
+    null => 0
+    i32 => x + 1
+  }
+}
+print(f(4)) // prints 5
+```
+
+**`T{a, b: c}`** also reads fields into constants for that arm: `a` gets field `a`, and `c` gets
+field `b`.
 
 ```vl
 type Move = { kind: "m", x: i32, y: i32 }
@@ -1056,23 +1179,10 @@ function f(c: Cmd): i32 {
 print(f({ kind: "m", x: 2, y: 5 })) // prints 7
 ```
 
-```vl
-function f(x: i32 | null): i32 {
-  return match x {
-    null => 0
-    i32 => x + 1
-  }
-}
-print(f(4)) // prints 5
-```
+### <a id="s7-4a"></a>**S7.4a** Matching a value that is already narrowed
 
-A scrutinee a narrowing left one member of its declared union takes that member's patterns
-([S7.2](#s7-2), [S7.5](#s7-5)); where an arm is a type pattern, the patterns are its declared union's
-member types. Over any narrowed scrutinee, in every vocabulary, a pattern that only a member the
-narrowing excluded could match (a type, a literal, a `const` or `null`) is accepted and never
-matches: the `dead-test` warning ([narrowing.md §N2.3](narrowing.md#n2-3),
-[diagnostics.md §D3.1](diagnostics.md#d3-1)). A pattern no member of the declared union could
-match is refused as it is without the narrowing.
+If tests above have left only one member of the union, you can use the patterns for that member
+([S7.2](#s7-2), [S7.5](#s7-5)):
 
 ```vl
 function f(x: i32 | null): i32 {
@@ -1081,6 +1191,12 @@ function f(x: i32 | null): i32 {
 }
 print(f(2)) // prints 20
 ```
+
+If one of the arms is a type, the patterns are the types of the declared union.
+
+**A pattern for a member that a test has ruled out** is allowed, and never fits. VL warns
+(`dead-test`, [narrowing.md §N2.3](narrowing.md#n2-3), [diagnostics.md §D3.1](diagnostics.md#d3-1)).
+This goes for types, literals, `const` names and `null`:
 
 ```vl
 function g(n: i32): string {
@@ -1105,6 +1221,8 @@ function h(x: "a" | "b" | null): i32 {
 print(h("b")) // prints 2
 ```
 
+**A pattern that no member of the declared union could fit** is refused, as it is without the test:
+
 ```vl
 function k(x: "a" | "b" | null): i32 {
   if x == null { return 0 }
@@ -1116,11 +1234,13 @@ function k(x: "a" | "b" | null): i32 {
 }
 ```
 
-> Why: an impossibility only a narrowing proves is dead code, not a program the design forbids, so
-> a refusal reads the declared type alone and a guard added above a `match` never breaks its arms.
+> Why: If only a test above makes an arm useless, the arm is unneeded code and not a mistake. Adding a test
+> above a `match` then never breaks it.
 
-<a id="s7-5"></a>**S7.5** Over an `i32` or `i64` scrutinee the patterns are integer literals of its type,
-negative ones included, and the `_` arm is required. `0x10` and `16` are the same pattern.
+### <a id="s7-5"></a>**S7.5** Matching an integer
+
+For an `i32` or `i64`, the patterns are integer literals of that type, and may be negative. `0x10`
+and `16` are the same pattern. You need a `_` arm:
 
 ```vl
 function f(n: i32): string {
@@ -1143,15 +1263,13 @@ function f(n: i32): i32 {
 }
 ```
 
-> Why: An integer type has too many values to list, so the `_` arm is the whole of exhaustiveness
-> for an integer `match`; without it, the scrutinee kind most likely to grow a case could fall
-> through. Float scrutinees are not admitted, because dispatching on float equality is a trap.
+> Why: An integer has too many values to list. Floats cannot be matched, because comparing them for equality
+> is a trap: 0.1 + 0.2 is not 0.3.
 
-<a id="s7-6"></a>**S7.6** A `const` whose initialiser is a literal is a pattern, and matches its value. Any
-other bare name that is not a type is refused. An unannotated such `const` reads as its literal
-wherever it is used ([S2.4](#s2-4)), so as a pattern it is read in the scrutinee's context exactly
-as the literal written there is ([T2.3](types.md#t2-3)), and is refused where that literal would be
-([S7.4](#s7-4)). An annotated one is its value at its annotation ([E9.1](expressions.md#e9-1)).
+### <a id="s7-6"></a>**S7.6** Names in patterns
+
+A name in a pattern must be a type, or a `const` whose first value is a literal. The `const` fits
+its value:
 
 ```vl
 const MAGIC = 7
@@ -1165,6 +1283,20 @@ function f(n: i32): string {
 }
 print(f(9)) // prints root
 ```
+
+Any other name is refused:
+
+```vl
+function f(n: i32): string {
+  return match n {
+    MAGICK => "magic" // refused: unknown name `MAGICK` in match pattern
+    _ => "?"
+  }
+}
+```
+
+**Without an annotation**, the `const` works as if you had written its literal there ([S2.4](#s2-4),
+[types.md §T2.3](types.md#t2-3)). It is refused where the literal would be ([S7.4a](#s7-4a)):
 
 ```vl
 const W = 0xFFFFFFFF
@@ -1182,28 +1314,17 @@ function g(h: 4294967295 | i32): string {
 }
 ```
 
-```vl
-function f(n: i32): string {
-  return match n {
-    MAGICK => "magic" // refused: unknown name `MAGICK` in match pattern
-    _ => "?"
-  }
-}
-```
+**With an annotation**, it is the value that it has at that type ([expressions.md
+§E9.1](expressions.md#e9-1)).
 
-> Why: VL has no binding patterns, so a bare name in a pattern has no meaning other than a type or a
-> constant. Refusing any other name closes the hazard where renaming a constant silently turns
-> its arm into a catch-all binding. A literal `const` reads as its literal in a pattern as it does
-> at a typed destination (`const z: i64 = W` is 4294967295), so naming a literal never changes what
-> it matches. With no context, `print(W)`, it
-> keeps its default width.
+> Why: In some languages a new name in a pattern fits everything. If you then rename a constant, its arm
+> silently catches every value. VL has no such patterns. Giving a literal a name never changes what it fits.
 
-<a id="s7-7"></a>**S7.7** An arm that earlier arms already cover (a type arm by the members that fit its type, so a
-record arm after the arm of a record type it is assignable to; a literal arm by its value, so
-`0x10` after `16`) warns, and so does an
-arm after `_`, and so does a `_` after arms that already cover every member: each is dead code,
-not a program the design forbids. The last of these matters most: such a `_` would silently
-absorb a member added to the type later, which the exhaustiveness check would otherwise report.
+### <a id="s7-7"></a>**S7.7** Arms that never run
+
+VL warns about an arm that can never run, because those above it cover it already.
+
+**A literal** is covered by the same value, even if written in another way:
 
 ```vl
 function f(n: i32): i32 {
@@ -1215,6 +1336,9 @@ function f(n: i32): i32 {
 }
 print(f(16)) // prints 1
 ```
+
+**A type** is covered if every member that fits it fits an arm above. So the arm of a record type
+goes below those with more fields:
 
 ```vl
 type A = { x: i32 }
@@ -1240,6 +1364,8 @@ function f(v: A | B): i32 {
 print(f({ x: 1, y: 2 })) // prints 2
 ```
 
+**An arm after `_`** never runs:
+
 ```vl
 function f(n: i32): i32 {
   return match n {
@@ -1250,6 +1376,8 @@ function f(n: i32): i32 {
 }
 print(f(1)) // prints 0
 ```
+
+**A `_` when every member has an arm** never runs either:
 
 ```vl
 type D = "a" | "b"
@@ -1264,14 +1392,21 @@ function f(d: D): i32 {
 print(f("a")) // prints 1
 ```
 
-> Status: partial: an arm after `_` is refused as unreachable, and a `_` after full coverage is silent.
+This last warning matters most. If the type gets a new member later, such a `_` would silently take
+it, and you would not hear that an arm is missing.
+
+> Why: Such an arm is unneeded code and not a mistake, so it is allowed.
+
+> Status: partial: an arm after `_` is refused as unreachable, and a `_` when every member has an arm gives no warning.
 
 ## <a id="s8"></a>S8. `return` and `never`
 
-<a id="s8-1"></a>**S8.1** `return e` leaves the function with `e`, and a bare `return` leaves a function that
-returns nothing. A function with a declared non-`void` return type must return a value on
-every path, unless its return type admits `null`, where falling off the end returns `null`.
-A block body returns a value only through `return` ([expressions.md §E13.1](expressions.md#e13-1)).
+### <a id="s8-1"></a>**S8.1** `return`
+
+`return e` leaves the function with the value `e`. A plain `return` leaves a function that returns
+nothing.
+
+**If the function has a return type**, other than `void`, it must return a value on every path:
 
 ```vl
 function f(c: boolean): i32 {
@@ -1283,7 +1418,10 @@ function f(c: boolean): i32 {
 function f(): i32 { return } // refused: return needs a value of type i32
 ```
 
-Code after a `return` in the same block is legal. It never runs, and `vl check` warns.
+The exception is a return type that allows `null`. Reaching the end then returns `null`. In a body
+with braces, only `return` gives a value ([expressions.md §E13.1](expressions.md#e13-1)).
+
+**Code after a `return`** in the same block never runs. It is allowed, and `vl check` warns:
 
 ```vl
 function f(): i32 {
@@ -1293,28 +1431,10 @@ function f(): i32 {
 print(f()) // prints 1
 ```
 
-<a id="s8-2"></a>**S8.2** A call to `__trap__()`, or to a function whose result is `never` (a declaration, an
-`extern function` or a function-typed value), ends its path, and so does a `while true` that no
-`break` leaves. Code after it is unreachable, and a path that ends in it needs no `return`.
-`never` is legal only as a result ([T1.5](types.md#t1-5)), and a `never` function must end every path in such
-a call or loop.
+### <a id="s8-2"></a>**S8.2** Code that never returns
 
-A program stops on a bug with `panic(msg)` from `std:panic`. It stops with
-`panic at <file>:<line>:<col>: <msg>` as its trap reason ([diagnostics.md §D6.1](diagnostics.md#d6-1)), naming its call site,
-then traps; its result is `never`. `<file>` is the module's path as `vl` was given it, and
-`<line>:<col>` are 1-based. `__trap__` is the compiler intrinsic under it
-([modules.md §M5.3](modules.md#m5-3)). `panic` takes its call site as a defaulted parameter
-([expressions.md §E11.3a](expressions.md#e11-3a)), so it is not a `(string) => never` value; a
-lambda, `(m: string) => panic(m)`, is one.
-
-```vl
-import { panic } from "std:panic"
-
-function orElse(x: i32 | null, die: (m: string) => never): i32 {
-  return x ?? die("none")
-}
-print(orElse(5, (m: string) => panic(m))) // prints 5
-```
+A function whose return type is `never` does not come back. A path that ends in a call to one needs
+no `return`, and code after the call never runs:
 
 ```vl
 import { panic } from "std:panic"
@@ -1326,7 +1446,41 @@ function g(x: i32 | null): i32 {
 print(g(3)) // prints 3
 ```
 
-A wrapper that should name its own caller forwards the site.
+**These end a path:**
+- a call of a function with the return type `never`: a declared one, an `extern function` or a
+  function value;
+- a call of `__trap__()`;
+- a `while true` that no `break` leaves.
+
+```vl
+import { panic } from "std:panic"
+
+function orElse(x: i32 | null, die: (m: string) => never): i32 {
+  return x ?? die("none")
+}
+print(orElse(5, (m: string) => panic(m))) // prints 5
+```
+
+**A `never` function** must end every path in one of these ways:
+
+```vl
+function fail(): never { print("x") } // refused: `fail` is declared `never` but can return
+```
+
+`never` can only be a return type ([types.md §T1.5](types.md#t1-5)). VL never works it out for you:
+a function without it does not end a path.
+
+> Why: If VL worked it out, the type of a function would change when its body happens to stop the program, and
+> others may rely on the type of an exported function.
+
+### <a id="s8-2a"></a>**S8.2a** Stopping on a bug with `panic`
+
+`panic(msg)` from `std:panic` stops the program with the message `panic at <file>:<line>:<col>:
+<msg>` ([diagnostics.md §D6.1](diagnostics.md#d6-1)). It names the place of the call. `<file>` is
+the module's path as `vl` was given it, and lines and columns count from 1. Its return type is
+`never`.
+
+**To name your own caller instead**, pass the place on:
 
 ```vl
 import { PanicSite, panic } from "std:panic"
@@ -1337,28 +1491,23 @@ function fail(msg: string, at: PanicSite = __callsite__): never {
 fail("stop") // traps
 ```
 
-```vl
-function fail(): never { print("x") } // refused: `fail` is declared `never` but can return
-```
+`panic` takes the place as a parameter with a default ([expressions.md
+§E11.3a](expressions.md#e11-3a)), so you cannot use it as a `(string) => never`. Use a lambda: `(m:
+string) => panic(m)`.
 
-> Why: Only a declared `never` ends a path. Inferring it would change the type of an existing
-> function whose body happens to trap, and an exported function's return type is API surface. A bug stops through a std name rather
-> than the `__trap__` intrinsic so a program needs no compiler-internal import to fail loudly. The message names its call site
-> as `x!`'s does ([expressions.md §E8.8](expressions.md#e8-8)), because a bug report without a
-> place sends the reader to the frames, which a host may not print.
+`panic` is built on `__trap__`, which belongs to the compiler ([modules.md §M5.3](modules.md#m5-3)).
 
-> Why: Its message is a trap's reason, not output: `panic` is a reasoned trap, and every reasoned
-> trap's reason takes the host's trap-reason import ([diagnostics.md §D6.1](diagnostics.md#d6-1)),
-> since two channels for one event would be a second error channel.
+> Why: A program can stop on a bug without an import from inside the compiler. The message says where, as that
+> of `x!` does ([expressions.md §E8.8](expressions.md#e8-8)), because not every host prints the calls that
+> led there. It goes out as the reason for the stop and not as printed text, so there is one channel for
+> errors.
 
 ## <a id="s9"></a>S9. Declarations in a body
 
-<a id="s9-1"></a>**S9.1** A `function` declared in a block is visible throughout that block, as a top-level
-function is throughout its module: it may be called above its declaration, and two local
-functions may call each other. It may read the bindings around it and may call itself. A call
-that can read a captured binding before that binding's initializer ran is refused at the call
-([S3.2](#s3-2)), unless [S3.6](#s3-6) moves the initializer above it. A call
-from outside the block does not see the function.
+### <a id="s9-1"></a>**S9.1** Local functions
+
+A `function` declared in a block can be used in that whole block, also above its declaration. It can
+use the variables around it, call itself, and call other local functions that call it back.
 
 ```vl
 function outer(n: i32): i32 {
@@ -1378,15 +1527,7 @@ function outer(): i32 {
 print(outer()) // prints 1
 ```
 
-```vl
-function late(): i32 {
-  const r = g()
-  let x = 5
-  function g(): i32 { return x }
-  return r
-}
-print(late()) // prints 5
-```
+Outside the block it does not exist:
 
 ```vl
 function outer(c: boolean): i32 {
@@ -1397,12 +1538,24 @@ function outer(c: boolean): i32 {
 }
 ```
 
-> Why: A nested function is a declaration, as a top-level one is, so it is in scope throughout its
-> block and two local functions may call each other as top-level ones can.
+**It must not run before the variables it uses have their values** ([S3.2](#s3-2)). VL moves a
+declaration up if it can ([S3.6](#s3-6)), as it does with `x` here, and otherwise refuses the call:
 
-<a id="s9-2"></a>**S9.2** A `type` declared in a block is scoped to that block and hides an outer type of
-the same name. A local record type leaves the function as its shape. A local nominal type
-(`new`) cannot be a function's inferred return type.
+```vl
+function late(): i32 {
+  const r = g()
+  let x = 5
+  function g(): i32 { return x }
+  return r
+}
+print(late()) // prints 5
+```
+
+> Why: A local function follows the same rule as one at the top level.
+
+### <a id="s9-2"></a>**S9.2** Local types
+
+A `type` declared in a block exists only there, and hides an outer type of that name.
 
 ```vl
 type P = { x: i32 }
@@ -1414,7 +1567,8 @@ function f(): string {
 print(f()) // prints in
 ```
 
-> Why: A named function is already legal in a body, and a declaration legal there for functions but
-> not for types is a rule nobody would choose. A local record type leaves as its shape because the
-> shape is the type; a nominal type's identity is its name, and a caller cannot name a type declared
-> inside the function, so it cannot be an inferred return.
+**If a function returns a value of a local record type**, the caller sees a record with those
+fields. A value of a local `new` type cannot be returned unless the function has a return type.
+
+> Why: Functions can be declared in a body, so types can be too. A record type is its fields, so it can leave
+> the function. A `new` type is its name, and the caller has no way to write that name.

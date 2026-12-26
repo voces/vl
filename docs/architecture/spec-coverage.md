@@ -226,11 +226,13 @@ By rule, in spec order.
 | [S2.1](../spec/statements.md#s2-1) | `modules` | unowned |
 | [S2.2](../spec/statements.md#s2-2) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [S2.3](../spec/statements.md#s2-3) | [`hole-infer`](hole-infer/README.md) | unowned |
+| [S2.3a](../spec/statements.md#s2-3a) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [S2.4](../spec/statements.md#s2-4) | [`num-lits`](num-lits.md) | owned |
 | [S2.5](../spec/statements.md#s2-5) | [`fnrep`](fnrep/README.md) | unowned |
 | [S2.6](../spec/statements.md#s2-6) | [`for-patterns`](for-patterns.md) | partial |
 | [S3.1](../spec/statements.md#s3-1) | `modules` | unowned |
 | [S3.2](../spec/statements.md#s3-2) | `modules` | unowned |
+| [S3.2a](../spec/statements.md#s3-2a) | `modules` | unowned |
 | [S3.3](../spec/statements.md#s3-3) | `modules` | unowned |
 | [S3.4](../spec/statements.md#s3-4) | `modules` | unowned |
 | [S3.5](../spec/statements.md#s3-5) | `syntax` ([to propose](#to-propose)) | unowned |
@@ -252,11 +254,13 @@ By rule, in spec order.
 | [S7.2](../spec/statements.md#s7-2) | [`union-arms`](union-arms/README.md) | unowned |
 | [S7.3](../spec/statements.md#s7-3) | [`union-arms`](union-arms/README.md) | unowned |
 | [S7.4](../spec/statements.md#s7-4) | [`records`](records/README.md) | unowned |
+| [S7.4a](../spec/statements.md#s7-4a) | [`records`](records/README.md) | unowned |
 | [S7.5](../spec/statements.md#s7-5) | [`union-arms`](union-arms/README.md) | unowned |
 | [S7.6](../spec/statements.md#s7-6) | [`union-arms`](union-arms/README.md) | unowned |
 | [S7.7](../spec/statements.md#s7-7) | [`union-arms`](union-arms/README.md) | unowned |
 | [S8.1](../spec/statements.md#s8-1) | [`ir-closed`](ir-closed/README.md) | partial |
 | [S8.2](../spec/statements.md#s8-2) | [`union-arms`](union-arms/README.md) | unowned |
+| [S8.2a](../spec/statements.md#s8-2a) | [`union-arms`](union-arms/README.md) | unowned |
 | [S9.1](../spec/statements.md#s9-1) | `modules` | unowned |
 | [S9.2](../spec/statements.md#s9-2) | `modules` | unowned |
 | [N1.1](../spec/narrowing.md#n1-1) | [`union-arms`](union-arms/README.md) | unowned |
