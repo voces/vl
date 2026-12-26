@@ -2,7 +2,8 @@
 // `machine.vl`), and nominal types (`newtypes.vl`).
 
 import { expect, it } from "std:test"
-import { P } from "../../../../compiler/ast"
+import { P, nodeTokOf, tokLine } from "../../../../compiler/ast"
+import { compileCore } from "../../../../compiler/core/program"
 import { Walked, newRun, walkProgram } from "../../../../compiler/core/module"
 import { showType } from "../../../../compiler/core/shapes"
 import { Types, newTypes } from "../../../../compiler/core/table"
@@ -314,4 +315,54 @@ it("takes a name for a constant as a value of the constant's own type", () => {
   expect(wrong("type N = new i32\nconst raw = 7\nconst n: N = raw")).toEqual(
     "expected N, got i32",
   )
+})
+
+// What makes the file of `src` import something from its host: the words, the import and the text there.
+function needOf(src: string): string {
+  forgetTexts()
+  const r = compileCore(sourcesOf([{ key: "m", src, uses: [] }]), null, false)
+  expect(r.wrong.map((w) => w.text).join("; ")).toEqual("")
+  const n = r.needs
+  if n == null { return "nothing" }
+  const at = if n.node < 0 { "nowhere" } else { "line \{tokLine(nodeTokOf(n.node))}" }
+  return "\{n.what}, \{n.name}, \{at}"
+}
+
+it("says what makes a file need its host, and where", () => {
+  expect(
+    [
+      "const n = 2\nprint(n)",
+      "export function f(n: i32): i32 {\n  if n < 0 { __trap__(\"neg\") }\n  return n\n}",
+      "export function f(v: i64): i32 {\n  return v as! i32\n}",
+      "extern function tick(): void\nexport function f(): i32 { return 1 }",
+      "function unused() { print(1) }\nexport function f(n: i32): i32 { return n + 1 }",
+    ].map(
+      needOf,
+    ),
+  ).toEqual(
+    [
+      "`print`, __print_i32__, line 2",
+      "`__trap__` with a reason, __trap_flush__, line 2",
+      "a checked `as!`, __print_i32__, line 2",
+      "an `extern` declaration, tick, nowhere",
+      "nothing",
+    ],
+  )
+})
+
+it("lets files outside the program call an export without types", () => {
+  const wrong = (src: string, outside: boolean): string => {
+    forgetTexts()
+    const s = sourcesOf([{ key: "m", src, uses: [] }])
+    const r = compileCore(s, null, false, false, false, false, null, outside)
+    return r.wrong.map((w) => w.text.slice(0, 24)).join("; ")
+  }
+  const open = "export function same(a) { return a }"
+  const generic = "export function one<T>(x: T): T { return x }"
+  const apart = "export function f(a) { return a.length + a * 2 }"
+  expect([open, generic, apart].map((t) => wrong(t, false) != "")).toEqual(
+    [true, true, true],
+  )
+  expect([open, generic].map((t) => wrong(t, true))).toEqual(["", ""])
+  expect(wrong(apart, true) != "").toEqual(true)
 })
