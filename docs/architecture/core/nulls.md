@@ -252,6 +252,8 @@ print, or their refusal.
   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
   statement ends what is known of every element. In a loop, a store at another written key in the loop's own text ends the element's fact before the loop.
 - A write to a field of a record that is one of several types starts no fact.
+- A test of the `length` of a list, a map or a set shows nothing: it is no part (`spotOf`), since every store
+  and method may change it.
 - A `readonly` list or map that is another's view at a wider type has another type than the one a method
   writes through, so the refusal after `m.delete("k")` of what a test showed of `v["k"]` is named as the core's.
 - A fact that begins at a declaration, at a call's answer or in a `match` says no count of its place's steps and
