@@ -53,3 +53,5 @@ from the one before with a build from nothing.
 - A method of a type's module that has no `self` type is not weighed against a getter of the same name.
 - A getter that is read through a parameter with no written type is refused where the parameter is
   named, with or without `!`. Read through `a ?? b` or the result of a call, it runs.
+- A result that is a function whose own result is a local nominal type is refused only where that function's result is
+  written.
