@@ -1,7 +1,8 @@
 // What the new core keeps of each module between builds, as files under `<cache dir>/records`: the
-// walk of a module's text, and the generated code of its functions. The compiler says what the
-// bytes mean and whether they still stand (`compiler/core/saved.vl`). A file's name is a digest of the
-// compiler, the module's path and, for a walk, its text; a file that is not whole counts as missing.
+// walk of a module's text, what that text alone settles, and the generated code of its functions. The
+// compiler says what the bytes mean and whether they still stand (`compiler/core/saved.vl`). A file's name
+// is a digest of the compiler, the module's path and, but for code, its text; a file that is not whole
+// counts as missing.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,6 +20,8 @@ pub const WALK: i32 = 1;
 pub const CODE: i32 = 2;
 /// The paths of the modules a build walked, one a line, for `$VL_WALK_LOG`.
 pub const WALKED: i32 = 3;
+/// What a module's text alone settles.
+pub const TEXT: i32 = 4;
 
 /// One compiler instance's records.
 pub struct Records {
@@ -57,7 +60,7 @@ impl Records {
         let (dir, compiler) = self.at.as_ref()?;
         let mut name = compiler.to_vec();
         name.push(kind as u8);
-        if kind == WALK {
+        if kind == WALK || kind == TEXT {
             name.extend(self.texts.get(key)?);
         }
         if !key.starts_with("std:") {
@@ -77,8 +80,8 @@ impl Records {
         let digest = sha256(text.as_bytes());
         let had = self.texts.insert(key.to_string(), digest);
         let kinds: &[i32] = match had {
-            None => &[WALK, CODE],
-            Some(d) if d != digest => &[WALK],
+            None => &[WALK, CODE, TEXT],
+            Some(d) if d != digest => &[WALK, TEXT],
             Some(_) => &[],
         };
         kinds.iter().filter_map(|&k| Some((k, read(&self.path(k, key)?)?))).collect()

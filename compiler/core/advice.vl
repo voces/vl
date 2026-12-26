@@ -13,12 +13,13 @@ import {
   IsExpr,
   LetDecl,
   Member,
-  nodeAt,
-  nodeChildren,
-  tokCol,
-  tokLine,
+  NullLit,
+  Paren,
+  RetStmt,
+  TypeRef,
+  Unary,
 } from "../ast"
-import { nodeStartTok } from "../fmt_util"
+import { nodeAt, nodeChildren, nodeStartTok, tokCol, tokLine } from "./tree"
 import {
   listMethodNames,
   listMethodSpellFrom,
@@ -36,15 +37,19 @@ import {
   stdRecvSelf,
   stdRecvSpec,
 } from "../std_receivers"
-import { startsWith } from "std:str"
+import { split, startsWith, trim } from "std:str"
+import { mimpSpecsFor } from "../missing_import"
 import { deliver } from "./deliver"
 import { kindOf, widens } from "./fits"
 import { nearest } from "./name_words"
-import { Around, holderOf, nodeOr, written } from "./around"
-import { baseOf, membersOf, showType, unionOf } from "./shapes"
+import { Around, holderOf, literalText, nodeOr, written } from "./around"
+import { baseOf, literalBase, membersOf, showType, unionOf } from "./shapes"
 import {
+  F32,
+  F64,
   I16,
   I32,
+  I64,
   I8,
   NOTHING,
   NULL,
@@ -68,11 +73,21 @@ function mayBeNull(ts: Types, t: i32): boolean {
 export function nullNote(ts: Types, on: i32, ix: i32, a: Around): string {
   if !mayBeNull(ts, on) { return "" }
   const o = written(ix)
-  if o == "" {
-    return " — this value may be `null`: name it, `const v = …`, and use it inside `if v != null { … }`"
+  const known = if o == "" { "" } else { testedAs(a, ix, o) }
+  if known == "null" { return "" }
+  const v = if o == "v" { "w" } else { "v" }
+  if o == "" || isElementAt(ix) {
+    return " — "
+      + (if o == "" { "this value" } else { "`" + o + "`" })
+      + " may be `null`: name it, `const "
+      + v
+      + " = "
+      + (if o == "" { "…" } else { o })
+      + "`, and use it inside `if "
+      + v
+      + " != null { … }`"
   }
-  if isInTest(a, ix, o) {
-    const v = if o == "v" { "w" } else { "v" }
+  if known == "value" {
     return " — `"
       + o
       + "` may be `null` again here: a call or a write since the test may have changed it. Name the value first, `const "
@@ -90,26 +105,56 @@ export function nullNote(ts: Types, on: i32, ix: i32, a: Around): string {
     + " != null { … }`"
 }
 
-// Whether `ix` stands in what an `if` runs where its condition tests `o`.
-function isInTest(a: Around, ix: i32, o: string): boolean {
+// Whether `ix` is an element at a place that only the run knows, which no test tells anything of.
+function isElementAt(ix: i32): boolean {
+  const n = nodeOr(ix)
+  if n is Paren { return isElementAt(n.parInner) }
+  if n is Member { return isElementAt(n.memObj) }
+  return n is Index && (literalText(n.idxIndex) == "" || isElementAt(n.idxArr))
+}
+
+type Tested = "value" | "null" | ""
+
+// What the nearest `if` around `ix` that tells of `o` shows it to be: a "value", "null", or "" for neither.
+function testedAs(a: Around, ix: i32, o: string): Tested {
   let at = ix
   let h = holderOf(a, at)
   while h >= 0 && !(nodeAt(h) is FuncDecl) {
     const n = nodeAt(h)
-    if n is IfStmt && at != n.ifCond && testsName(n.ifCond, o) { return true }
+    if n is IfStmt && at != n.ifCond {
+      const p = proves(n.ifCond, o, at == n.ifThen)
+      if p != "" { return p }
+    }
     at = h
     h = holderOf(a, at)
   }
-  return false
+  return ""
 }
 
-function testsName(ix: i32, o: string): boolean {
+// What condition `ix` shows `o` to be where it `holds`, or does not.
+function proves(ix: i32, o: string, holds: boolean): Tested {
   const n = nodeOr(ix)
-  if n is IsExpr { return written(n.isObj) == o }
-  if n is BinExpr && (n.binOp == "==" || n.binOp == "!=") {
-    return written(n.binLeft) == o || written(n.binRight) == o
+  if n is Paren { return proves(n.parInner, o, holds) }
+  if n is Unary && n.unOp == "!" { return proves(n.unArg, o, !holds) }
+  if n is IsExpr && written(n.isObj) == o {
+    const is_ = (n.isNeg == 0) == holds
+    if n.isVariant == "null" { return if is_ { "null" } else { "value" } }
+    return if is_ && !n.isVariant.includes("null") { "value" } else { "" }
   }
-  return n != null && nodeChildren(ix).some((k) => testsName(k, o))
+  if !(n is BinExpr) { return "" }
+  if n.binOp == "&&" || n.binOp == "||" {
+    const l = proves(n.binLeft, o, holds)
+    const r = proves(n.binRight, o, holds)
+    // Both sides are known where `&&` holds and where `||` does not.
+    if (n.binOp == "&&") == holds { return if l == "" { r } else { l } }
+    return if l == r { l } else { "" }
+  }
+  if n.binOp != "==" && n.binOp != "!=" { return "" }
+  const other = if written(n.binLeft) == o { n.binRight } else if written(n.binRight) == o { n.binLeft } else { -1 }
+  if other < 0 { return "" }
+  const same = (n.binOp == "==") == holds
+  if nodeOr(other) is NullLit { return if same { "null" } else { "value" } }
+  return if same && literalText(other) != "" { "value" } else { "" }
 }
 
 // The members of `on` that have no field `name`, where others have it.
@@ -178,6 +223,61 @@ function stdMethods(spec: string, self: string): string[] {
   return out
 }
 
+// Where std exports what is called as method `name` on a value of type `on` at `ix`: a call finds only names
+// in scope.
+export function methodNote(ts: Types, on: i32, name: string): string {
+  const all = mimpSpecsFor(name, -1, -1).filter((s) => startsWith(s, "std:"))
+  stdRecvLoad()
+  const takes = all.filter((s) => {
+    const self = stdSelf(name, s)
+    return self != ""
+      && membersOf(ts, on).every(
+      (m) => split(self, "|").some((t) => stdTakes(ts, m, trim(t))),
+    )
+  })
+  if takes.length == 1 {
+    return " — `"
+      + name
+      + "` is exported by \""
+      + takes[0]
+      + "\", and a method call finds only names in scope: add `import { "
+      + name
+      + " } from \""
+      + takes[0]
+      + "\"`"
+  }
+  const isNumber = [I32, I64, F32, F64].includes(on)
+  if !isNumber || !all.includes("std:math") || stdRecvName.includes(name) {
+    return ""
+  }
+  return " — `"
+    + name
+    + "` is a function of \"std:math\", not a method: call it as `"
+    + name
+    + "(…)`, with `import { "
+    + name
+    + " } from \"std:math\"`"
+}
+
+// The receiver type of `name` as module `spec` of std writes it, or "" for a function that is no method.
+function stdSelf(name: string, spec: string): string {
+  for n, k in stdRecvName {
+    if n == name && stdRecvSpec[k] == spec { return stdRecvSelf[k] }
+  }
+  return ""
+}
+
+// Whether std's receiver type `self` takes a value of type `t`.
+function stdTakes(ts: Types, t: i32, self: string): boolean {
+  const own = if startsWith(self, "readonly ") { self.slice(9, self.length) } else { self }
+  const n = kindOf(ts, t)
+  if own == "T[]" {
+    return n.form == "list" && ![U8, I8, U16, I16].includes(n.kids[0])
+  }
+  if startsWith(own, "{[") { return n.form == "map" }
+  return showType(ts, literalBase(ts, t)) == own
+}
+
 // ── containers ──────────────────────────────────────────────────────────────
 
 // How a value of element type `has` is made one of `wants` as `x`, or "" where that can't be.
@@ -218,6 +318,7 @@ export function widerNote(
   }
   const has = a.kids[last]
   const wants = b.kids[last]
+  const onlyRead = (a.marks.get(0) ?? false) && !(b.marks.get(0) ?? false)
   if has == NOTHING || wants == NOTHING || mayBeNull(ts, from) { return "" }
   const one = copied(ts, has, wants)
   if one == "" { return "" }
@@ -255,8 +356,8 @@ export function widerNote(
   const but = ways.length - 1
   return " — a "
     + a.form
-    + " never widens, since "
-    + (if b.marks.get(0) ?? false { "its elements are stored in another way there" } else { "a write through the `"
+    + (if onlyRead { " that may only be read never becomes one that may be written" } else { " never widens, since " })
+    + (if onlyRead { "" } else if b.marks.get(0) ?? false { "its elements are stored in another way there" } else { "a write through the `"
     + showType(ts, place)
     + "` could put in what the `"
     + showType(ts, from)
@@ -272,7 +373,7 @@ function madeAt(ix: i32, uses: i32[]): string {
 }
 
 // The declaration that the name at `ix` means, or null.
-function declOf(ix: i32, uses: i32[]): LetDecl | FuncDecl | null {
+export function declOf(ix: i32, uses: i32[]): LetDecl | FuncDecl | null {
   const n = nodeOr(ix)
   const d = if n is Ident { nodeOr(uses.get(ix) ?? -1) } else { null }
   return if d is LetDecl { d } else if d is FuncDecl { d } else { null }
@@ -302,19 +403,45 @@ export function openNote(
   if first == name { return "" }
   const t = nodeStartTok(first)
   const both = showType(ts, unionOf(ts, [to, from]))
+  const text = if isType(both) { kind } else { "" }
   return "; `"
     + d.letName
     + "` starts empty and was given its type by its first use, at "
     + intText(tokLine(t))
     + ":"
     + intText(tokCol(t) + 1)
-    + (if kind == "list" { "; to hold both, write `"
+    + (if text == "list" { "; to hold both, write `"
     + d.letKw
     + " "
     + d.letName
     + ": ("
     + both
-    + ")[] = []`" } else { "; to hold both, write its type out" })
+    + ")[] = []`" } else { "; to hold both, write "
+    + (if text == "" || isKey(ix, a) { "its type out" } else { "`"
+    + d.letKw
+    + " "
+    + d.letName
+    + " = "
+    + kind
+    + (if kind == "Map" { "<…, " } else { "<" })
+    + both
+    + ">()`"
+    + (if kind == "Map" { ", with the type of its keys" } else { "" }) }) })
+}
+
+// Whether the text `shown` for a type is one that a program can write.
+export function isType(shown: string): boolean {
+  return !["=> _", "(_", ", _", "<_", "function", " or ", "nothing"].some(
+    (x) => shown.includes(x),
+  )
+}
+
+// Whether the value at `ix` is the key of what is put in a map.
+function isKey(ix: i32, a: Around): boolean {
+  const n = nodeOr(holderOf(a, ix))
+  if n is Index { return n.idxIndex == ix }
+  const f = if n is Call { nodeOr(n.callFn) } else { null }
+  return n is Call && f is Member && f.memProp == "set" && n.callArgs[0] == ix
 }
 
 // The variable whose list, map or set the value at `ix` is put in, or -1.
@@ -410,10 +537,24 @@ export function lastCallNote(ix: i32, uses: i32[]): string {
   if !(d is FuncDecl) || d.fnRet >= 0 { return "" }
   const body = nodeOr(d.fnBody)
   if !(body is Block) || body.blkStmts.length == 0 { return "" }
-  const last = body.blkStmts[body.blkStmts.length - 1]
-  return if nodeOr(last) is Call { " — `"
+  const last = nodeOr(body.blkStmts[body.blkStmts.length - 1])
+  const f = if last is Call { declOf(last.callFn, uses) } else { null }
+  return if f is FuncDecl && givesValue(f) { " — `"
     + d.fnName
     + "` ends in a call and has no `return`: write `return` before that call" } else { "" }
+}
+
+// Whether function `d` is written to give a value.
+function givesValue(d: FuncDecl): boolean {
+  const t = nodeOr(d.fnRet)
+  if t is TypeRef { return t.tyName != "void" && t.tyName != "never" }
+  return d.fnRet >= 0 || returnsIn(d.fnBody)
+}
+
+function returnsIn(ix: i32): boolean {
+  const n = nodeOr(ix)
+  if n is RetStmt { return n.retArg >= 0 }
+  return n != null && !(n is FuncDecl) && nodeChildren(ix).some(returnsIn)
 }
 
 // Why the type parameter in `to` is none of the types of a union's members, where no argument gives it one.
@@ -428,19 +569,25 @@ export function smallNote(ts: Types, to: i32, from: i32): string {
     const n = kindOf(ts, t)
     return if n.form == "list" && [U8, I8, U16, I16].includes(n.kids[0]) { showType(ts, n.kids[0]) } else { "" }
   }
+  const place = membersOf(ts, to).find((m) => kindOf(ts, m).form == "list")
+    ?? to
   const has = small(from)
-  const wants = small(to)
+  const wants = small(place)
   const a = kindOf(ts, from)
-  const b = kindOf(ts, to)
+  const b = kindOf(ts, place)
   if has == wants || a.form != "list" || b.form != "list" { return "" }
   if wants == "" {
+    const el = b.kids[0]
+    if el != I32 && !widens(I32, el) { return "" }
     return " — `"
       + has
-      + "` is a storage type, so `T[]` with a type parameter never takes a `"
+      + "` is a storage type, and a `"
       + has
-      + "[]`: write the parameter as `"
+      + "[]` is a list of its own: write the place's type as `"
       + has
-      + "[]`, or pass a copy, `.map((x) => x)`"
+      + "[]`, or give it a copy, `.map((x) => x"
+      + (if el == I32 { "" } else { " as " + showType(ts, el) })
+      + ")`"
   }
   if has != "" || a.kids[0] != I32 { return "" }
   return " — only a written type makes a list of `"
@@ -451,8 +598,66 @@ export function smallNote(ts: Types, to: i32, from: i32): string {
     + (if wants == "u8" { ", or take zeroed bytes from `zeroBytes(n)` of \"std:bytes\"" } else { "" })
 }
 
-// Where the `if` that ends function body `at` lets a path through.
-export function elseNote(at: i32): string {
+// That the variable which the value at `ix` is stored in began as a whole number, or that the one at `ix`
+// took its type from its literal, where another number type is wanted.
+export function startNote(
+  ts: Types,
+  to: i32,
+  from: i32,
+  ix: i32,
+  a: Around,
+): string {
+  const isFloat = (t: i32) => t == F64 || t == F32
+  const n = nodeOr(holderOf(a, ix))
+  const kept = declOf(
+    if n is BinExpr && n.binOp == "=" { n.binLeft } else { -1 },
+    a.uses,
+  )
+  if (to == I32 || to == I64) && membersOf(ts, from).some(isFloat) {
+    const start = if kept is LetDecl && kept.letType < 0 { literalText(kept.letInit) } else { "" }
+    if !(kept is LetDecl) || start == "" || !isWhole(start) { return "" }
+    return " — `"
+      + kept.letName
+      + "` is an integer (from `"
+      + start
+      + "`); write `"
+      + kept.letKw
+      + " "
+      + kept.letName
+      + " = "
+      + start
+      + ".0` to make it a float"
+  }
+  const d = declOf(ix, a.uses)
+  if to != F32
+    || from != F64
+    || !(d is LetDecl)
+    || d.letType >= 0
+    || literalText(d.letInit) == "" {
+    return ""
+  }
+  return " — `"
+    + d.letName
+    + "` has no type, so its literal is an `f64`: write `"
+    + d.letKw
+    + " "
+    + d.letName
+    + ": f32 = "
+    + literalText(d.letInit)
+    + "`"
+}
+
+function isWhole(text: string): boolean {
+  for i in 0 until text.length {
+    const c = text[i]
+    if (c < '0' || c > '9') && !(c == '-' && i == 0) { return false }
+  }
+  return true
+}
+
+// Where the `if` that ends function body `at` lets a path through, and the values that take it where
+// `left` says their type.
+export function elseNote(at: i32, left: string): string {
   const b = nodeOr(at)
   const last = if b is Block && b.blkStmts.length > 0 { b.blkStmts[b.blkStmts.length - 1] } else { -1 }
   let end = last
@@ -465,7 +670,9 @@ export function elseNote(at: i32): string {
         + intText(tokLine(t))
         + ":"
         + intText(tokCol(t) + 1)
-        + " holds: add an `else` that returns, or a `return` after it"
+        + " holds"
+        + (if left == "" { "" } else { " (still possible there: " + left + ")" })
+        + ": add an `else` that returns, or a `return` after it"
     }
     end = n.ifElse
   }

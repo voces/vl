@@ -64,7 +64,7 @@ it(
 )
 
 it("says that a length is read-only, and how to empty what has one", () => {
-  expect(said("const xs = [1]\nxs.length = 0")).toEqual(
+  expect(said("let xs = [1]\nxs.length = 0")).toEqual(
     "`length` is read-only; to empty a list use `xs.clear()` or `xs = []`",
   )
 })
@@ -195,5 +195,121 @@ it("says what a function gives where another type is wanted", () => {
     said("function f(n: i32): i32 {\n  if n > 1 { return 1 }\n}\nprint(f(1))"),
   ).toEqual(
     "not all code paths return a value in 'f' — nothing is returned where no test of the `if` at 2:3 holds: add an `else` that returns, or a `return` after it",
+  )
+})
+
+it(
+  "says that a variable began as a whole number where it is given a float",
+  () => {
+    const lossy = "`t`: expected i32, got f64 — the conversion is lossy and must be made explicit with `as` (write `x as! i32` to trap when it does not fit, or `x as? i32` for an `i32 | null`)"
+    const fix = " — `t` is an integer (from `0`); write `let t = 0.0` to make it a float"
+    expect(said("let t = 0\nfor x in [1.5] { t = t + x }\nprint(t)")).toEqual(
+      lossy + fix,
+    )
+    expect(said("let t = 0\nfor x in [1.5] { t += x }\nprint(t)")).toEqual(
+      lossy + fix,
+    )
+    expect(said("let t: i32 = 0\nfor x in [1.5] { t = t + x }\nprint(t)")).toEqual(
+      lossy,
+    )
+  },
+)
+
+it("says how a map holds values of two types", () => {
+  expect(
+    said("const m = Map()\nm[\"a\"] = 1\nm[\"b\"] = \"x\"\nprint(m.length)"),
+  ).toEqual(
+    "`m[\"b\"]`: expected i32, got \"x\"; `m` starts empty and was given its type by its first use, at 2:1; to hold both, write `const m = Map<…, string | i32>()`, with the type of its keys",
+  )
+})
+
+it("names what the tests of a function that ends without a value leave", () => {
+  expect(
+    said(
+      "type K = \"a\" | \"b\"\nfunction f(k: K): i32 { if k == \"a\" { return 1 } }\nprint(f(\"a\"))",
+    ),
+  ).toEqual(
+    "not all code paths return a value in 'f' — nothing is returned where no test of the `if` at 2:25 holds (still possible there: \"b\"): add an `else` that returns, or a `return` after it",
+  )
+  expect(
+    said(
+      "function g(k: i32 | string): i32 { if k is i32 { return 1 } }\nprint(g(1))",
+    ),
+  ).toEqual(
+    "not all code paths return a value in 'g' — nothing is returned where no test of the `if` at 1:36 holds (still possible there: string): add an `else` that returns, or a `return` after it",
+  )
+})
+
+it("names the parameter that a number does not fit", () => {
+  expect(
+    said(
+      "function f(digits: i32) { print(digits) }\nlet x = 1.5\nx = x * 2\nf(x)",
+    ).endsWith(
+      "; the parameter is `digits: i32`",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(said("function f(digits: i32) { print(digits) }\nf(1.5)")).toEqual(
+    "constant 1.5 is a float, so i32 cannot hold it; the parameter is `digits: i32` — round it, `trunc(1.5) as! i32` with `trunc` from \"std:math\", or write a whole number",
+  )
+})
+
+it("gives no advice that would not help", () => {
+  for c in [
+    ["print([1].at(0))", "no method '.at' on i32[]"],
+    ["print((5).trim())", "no method '.trim' on i32"],
+    [
+      "function log(n: i32) { print(n) }\nprint(log(1))",
+      "print expects a value, got void",
+    ],
+    [
+      "const b: u8[] = [1]\nconst s: string[] = b\nprint(s.length)",
+      "`s`: expected string[], got u8[]",
+    ],
+    [
+      "const xs = [1]\nxs.length = 0",
+      "`length` is read-only; to empty a list use `xs.clear()`",
+    ],
+    [
+      "function f(v: string | null, w: string | null): i32 {\n  if v != null && w == null { return w.length }\n  return 0\n}\nprint(f(\"a\", null))",
+      "no field 'length' on null",
+    ],
+  ] {
+    expect(said(c[0])).toEqual(c[1])
+  }
+})
+
+it(
+  "says that no test holds for an element at an index that only the run knows",
+  () => {
+    expect(
+      said(
+        "function f(a: (i32 | null)[], i: i32): i32 {\n  if a[i] != null { return a[i] + 1 }\n  return 0\n}\nprint(f([1], 0))",
+      ),
+    ).toEqual(
+      "operator '+' is not defined for i32 | null and i32 — `a[i]` may be `null`: name it, `const v = a[i]`, and use it inside `if v != null { … }`",
+    )
+  },
+)
+
+it(
+  "says why a list that may only be read is not one that may be written",
+  () => {
+    expect(
+      said("const xs: readonly i32[] = [1]\nconst f: i32[] = xs\nprint(f.length)"),
+    ).toEqual(
+      "`f`: expected i32[], got readonly i32[] — a list that may only be read never becomes one that may be written: copy it with `.map((x): i32 => x)`, or to only read it, declare the place `readonly i32[]`",
+    )
+  },
+)
+
+it("names the field that a misspelled one may mean", () => {
+  const src = "type Box = { h: i32, width: i32 | null }\nfunction show(b: Box) { print(b.width) }\n"
+  expect(said(src + "show({ h: 1, widht: 3 })")).toEqual(
+    "this object literal sets `widht`, which Box does not declare; did you mean `width`?",
+  )
+  expect(said(src + "show({ h: 1, width: 1, widht: 3 })")).toEqual(
+    "this object literal sets `widht`, which Box does not declare — remove it, or declare it there",
   )
 })

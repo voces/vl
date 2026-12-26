@@ -34,7 +34,7 @@ it("refuses a literal that leaves out a field, or gives one too many", () => {
     "this object literal leaves out `y`, which K has",
   )
   expect(wrong("type K = { x: i32 }\nconst k: K = { x: 1, y: 2 }")).toEqual(
-    "this object literal sets `y`, which K does not declare",
+    "this object literal sets `y`, which K does not declare — remove it, or declare it there",
   )
 })
 
@@ -512,9 +512,77 @@ it("says which field a literal inside an argument should not set", () => {
         + "function g(k: K): i32 { return k.x }\nprint(f({ x: ks.push({ x: 1, y: 2 }) }))",
     ),
   ).toEqual(
-    "this object literal sets `y`, which K does not declare",
+    "this object literal sets `y`, which K does not declare — remove it, or declare it there",
   )
-  expect(wrong(src + "print(f({ x: 1, y: 2 }))")).toEqual("")
+})
+
+it(
+  "refuses a field that the place of a literal does not declare, wherever it is written",
+  () => {
+    const src = "type A = { k: i32, legs: i64 }\ntype B = { s: string }\ntype Box = { pet: A | B }\n"
+      + "function f(a: A): i64 { return a.legs }\nfunction g(b: Box): boolean { return b.pet is A }\n"
+      + "function h(self: A): i64 { return self.legs }\nfunction rest(...xs: A[]): i32 { return xs.length }\n"
+      + "function each<T>(xs: { v: T }[]): i32 { return xs.length }\n"
+      + "function all<T>(...xs: { v: T }[]): i32 { return xs.length }\nconst via = [(a: A) => a.k]\n"
+    const lit = "{ k: 1, legs: 4, purr: true }"
+    for use in [
+      "f(\{lit})",
+      "f((\{lit}))",
+      "\{lit}.h()",
+      "(\{lit}).h()",
+      "rest(\{lit})",
+      "via[0](\{lit})",
+    ] {
+      expect(wrong(src + "print(\{use})")).toEqual(
+        "this object literal sets `purr`, which A does not declare — remove it, or declare it there",
+      )
+    }
+    expect(wrong(src + "print(g({ pet: \{lit} }))")).toEqual(
+      "this object literal sets `purr`, which A | B does not declare — remove it, or declare it there",
+    )
+    for use in ["each([{ v: 1, w: 2 }])", "all({ v: 1, w: 2 })"] {
+      expect(wrong(src + "print(\{use})")).toEqual(
+        "this object literal sets `w`, which {v: i32} does not declare — remove it, or declare it there",
+      )
+    }
+  },
+)
+
+it("keeps every field of a literal at a type parameter", () => {
+  const src = "function size<T>(xs: T[]): i32 { return xs.length }\nfunction last<T>(_x: T, y: T): T { return y }\n"
+    + "function held<T>(b: { v: T, o: T | null }): T { return b.v }\n"
+  expect(
+    prints(
+      "literal-at-type-parameter",
+      [
+        src
+          + "print(size([{ k: 1, z: 2 }, { k: 2 }]))\nprint(last({ k: 3 }, { k: 1, z: 2 }).k)\n"
+          + "print(held({ v: { k: 4 }, o: { k: 5, z: 6 } }).k)",
+      ],
+    ),
+  ).toEqual(
+    "2 1 4",
+  )
+})
+
+it("lets a record in a variable have more fields than its place", () => {
+  const src = "type A = { k: i32, legs: i64 }\ntype B = { s: string }\ntype Box = { pet: A | B }\n"
+    + "function g(b: Box): boolean { return b.pet is A }\nfunction f(a: A): i64 { return a.legs }\n"
+  expect(
+    prints(
+      "more-fields",
+      [
+        src
+          + "const x = { k: 1, legs: 4, purr: true }\nprint(f(x))\n"
+          + "const y = { pet: { k: 1, legs: 4, purr: true } }\nprint(g(y))\n"
+          + "const l = [{ pet: { k: 1, legs: 4, purr: true } }]\nconst m: Box[] = l\nprint(g(m[0]))\n"
+          + "function h(b: { o: { k: i32 } | null }): i32 { return b.o?.k ?? 0 }\n"
+          + "const z = { o: { k: 5, z: 6 } }\nprint(h(z))",
+      ],
+    ),
+  ).toEqual(
+    "4 true true 5",
+  )
 })
 
 it(
@@ -1049,7 +1117,8 @@ it(
           "print(m.in_.x / 2)",
           "print(n.in_.z)",
           "function first(p: P): f64 { return p.x / 2 }",
-          "print(first({ x: 1, w: \"w\" }))",
+          "const more = { x: 1, w: \"w\" }",
+          "print(first(more))",
         ],
       ),
     ).toEqual(

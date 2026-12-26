@@ -7,9 +7,10 @@ Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 ## <a id="e1"></a>E1. Precedence and grouping
 
 <a id="e1-1"></a>**E1.1** Binary operators bind as follows, loosest first. Every level is left-associative.
+Casts ([E1.3](#e1-3)) and type tests ([E1.4](#e1-4)) bind tighter than all of them.
 
 ```text
-??  ||   <   &&   <   |   <   ^   <   &   <   ==  !=   <   <  <=  >  >=   <   <<  >>  >>>   <   +  -   <   *  /  %
+??  ||   <   &&   <   ==  !=   <   <  <=  >  >=   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  %
 ```
 
 ```vl
@@ -18,20 +19,39 @@ print(10 - 4 - 3) // prints 3
 print(1 << 2 + 1) // prints 8
 ```
 
-`&`, `|` and `^` bind looser than `==`. So `6 & 3 == 2` is `6 & (3 == 2)`, and that
-is refused.
+The bitwise operators bind tighter than the comparisons, as arithmetic does. So `6 & 3 == 2` is `(6 & 3) == 2`.
 
 ```vl
-print(6 & 3 == 2) // refused: operator '&' is not defined for i32 and boolean
+print(6 & 3 == 2) // prints true
 ```
 
-<a id="e1-2"></a>**E1.2** `??` and `||` share a level, and mixing them without parentheses is refused.
+> Why: Each operator then takes what the operators that bind tighter produce: `6 & (3 == 2)` has no
+> meaning.
+
+<a id="e1-2"></a>**E1.2** `??` and `||` share a level. Where an operand of `??` is itself a comparison, a type
+test ([E1.4](#e1-4)) or an `&&` or `||` expression, or where `??` is an operand of one, the inner
+expression needs parentheses. Without them the program is refused.
 
 ```vl
 const x: i32 | null = null
 const c = false
 print(x ?? 3 == 3 || c) // refused: unparenthesized `??` mixed with `||` — add parentheses to make the grouping explicit
 ```
+
+```vl
+const m = Map<string, i32>()
+m["a"] = 5
+print((m["a"] ?? 0) > 3) // prints true
+print(m["b"] ?? 2 + 1) // prints 3
+```
+
+```vl
+const m = Map<string, i32>()
+print(m["a"] ?? 0 > 3) // refused: unparenthesized `??` mixed with `>` — add parentheses to make the grouping explicit
+```
+
+> Why: Languages disagree on whether `a ?? b == c` compares the value or the default, so either silent
+> reading would surprise some readers.
 
 <a id="e1-3"></a>**E1.3** The cast operators `as`, `as?`, `as!` and `as%` bind tighter than every binary
 operator. Every prefix operator (`-`, `!`, `~`, `++`, `--`) binds tighter than a cast.
@@ -348,8 +368,8 @@ function f(c: boolean): i64 | f64 {
 print(f(true) < f(false)) // refused: operator '<' over i64 | f64 and i64 | f64 mixes the members i64 and f64
 ```
 
-> Why: Two runtime numbers of different types join as their union rather than widening, so the value
-> keeps the one fact an annotation would have kept: which type it is. An operator over the union
+> Why: Two numbers join as a union only where neither type holds every value of the other
+> ([types.md §T3.6](types.md#t3-6)), so the value keeps its exact type. An operator over the union
 > computes at each member's own type, so `i64 | f64` stays exact, and a pair the scalar rule refuses
 > refuses the whole operator.
 
@@ -1311,7 +1331,10 @@ function takes the call unless its `self` is declared with a first-parameter cla
 an un-annotated `self` or one typed by a bare type parameter always takes it. The receiver alone
 decides, as an overload is chosen by its first parameter ([modules.md §M5.1](modules.md#m5-1)): a
 function that takes the call and whose `self` type or arity does not fit is refused, never passed
-over to the built-in. Inside a generic function, a call whose receiver's type mentions a type
+over to the built-in. Two record classes are disjoint
+unless `x`'s record has every field of `self`'s ([records.md §T4.6](records.md#t4-6)), so where `x`
+has no field `f` and one function `f` is in reach, `x.f(a)` runs wherever `f(x, a)` does. Where
+several admit `x`, [modules.md §M5.1](modules.md#m5-1) chooses. Inside a generic function, a call whose receiver's type mentions a type
 parameter is resolved per instance, in the same order, on the instance's receiver type; at an
 instance where a built-in method or a field takes the call, it must fit how the body used it (its
 arity, its argument types and, for a built-in, its result type). Every fact the language states
@@ -1330,6 +1353,16 @@ function show<T>(x: T): string { return x.tag() }
 print(show(3)) // prints fn
 const r: R = { tag: () => "field" }
 print(show(r)) // prints field
+```
+
+```vl
+type P = { x: i32 }
+type Q = { x: i32, y: i32 }
+function show(self: P) { print(self.x) }
+const q: Q = { x: 1, y: 2 }
+show(q)
+q.show()
+// prints 1, 1 (one per line)
 ```
 
 ```vl
@@ -1373,8 +1406,7 @@ member spelling on the receivers the function admits, its own body included: `se
 > gets the function under every narrower static type too: with the built-in first, `s.slice` and
 > `u.slice` above called different functions on the same string. One reached only through a std
 > home module never shadows one, so no function a file did not bring into reach, by an import or
-> a named type, changes a built-in. Admission is by declared class, never by assignability or the
-> body's demands, so an edit to a function's body never moves a call and deleting `<T>` never
+> a named type, changes a built-in. Admission is by the declared `self` type, never by the body's demands, so an edit to a function's body never moves a call and deleting `<T>` never
 > changes one ([functions.md §T9.5](functions.md#t9-5)). Built-in methods are ambient, not members a type
 > declares, so a function in reach shadows them. Fields are not shadowed: a field is part of the receiver's own type, and
 > [E11.7](#e11-7) refuses a function no call could reach past one.

@@ -19,11 +19,12 @@ import {
   sIf,
 } from "../ir"
 import { refHeapOf, repMint, unitNew } from "../ir_unit"
-import { repStoreHeap, repStoreNote } from "../ir_rep_store"
+import { repMapSlot, repStoreHeap, repStoreNote } from "../ir_rep_store"
 import { putSleb, putUleb } from "../wasm_names"
 import { Code } from "./code"
 import { Tree, constAt, literalTree, opTree } from "./consts"
 import { Ask, Look, PartAsk, isPlainLook } from "./looks"
+import { WALK_COUNT, WALK_KEY, WALK_LIVE } from "./maps"
 import { Making, let_, param, raw, stmt } from "./parts"
 import { Steps, addBefore, keptBefore } from "./retag"
 import { armName, structure } from "./shapes"
@@ -61,6 +62,7 @@ export function boxEntry(holds: BoxKind, over: i32): u8[] {
     "f32" => 0x7d
     "f64" => 0x7c
     "i32" => 0x7f
+    "vector" => 0x7b
   }
   if over >= 0 {
     entry.push(0x4f, 1)
@@ -152,10 +154,10 @@ function asRef(heap: i32): i32 {
   return r
 }
 
-// What the box of a value stored as `n` holds: "own" for one that is stored as itself.
-type InUnion = "i32" | "i64" | "f32" | "f64" | "ref" | "none" | "own" | "vector"
+export type BoxKind = "i32" | "i64" | "f32" | "f64" | "ref" | "none" | "vector"
 
-export type BoxKind = "i32" | "i64" | "f32" | "f64" | "ref" | "none"
+// What the box of a value stored as `n` holds: "own" for one that is stored as itself.
+type InUnion = BoxKind | "own"
 
 function heldIn(b: Boxing, r: i32): InUnion {
   const at = layoutsOf(b, r)[0]
@@ -193,14 +195,8 @@ function heapOf(b: Boxing, at: i32): i32 {
   const h = heldAt(b, at)
   return match h {
     "own" => refHeapOf(b.rep(b.storage(at)))
-    "vector" => noVector(b)
-    "i32" | "i64" | "f32" | "f64" | "ref" | "none" => b.box(b.key(at), h)
+    "i32" | "i64" | "f32" | "f64" | "ref" | "none" | "vector" => b.box(b.key(at), h)
   }
-}
-
-function noVector(b: Boxing): i32 {
-  b.missing("a vector in a value of several types")
-  return STRUCT
 }
 
 // `o` as the member written at layout `at` of a value of several types.
@@ -685,6 +681,10 @@ function asksOf(q: Asking, l: Look, o: Opnd, r: i32) {
     for a in l.asks { eachPasses(q, a, o) }
     return
   }
+  if l.how == "entries" {
+    for set in l.sets { entriesPass(q, set, o, r) }
+    return
+  }
   b.missing(l.what)
 }
 
@@ -719,8 +719,66 @@ function partsPass(q: Asking, set: PartAsk[], k: i32, o: Opnd) {
   endIf(q, is_, outer)
 }
 
+// Returns `true` where every entry of map or set `o`, stored at `r`, passes `set`: part 0 is its key and part 1
+// its value.
+function entriesPass(q: Asking, set: PartAsk[], o: Opnd, r: i32) {
+  const m = q.m
+  const shape = repMapSlot(q.b.rep(r))
+  eachTurn(
+    q,
+    (at, out) => {
+      const live = walkStep(m, m.plain.bool, WALK_LIVE, [o, at])
+      const outer = startIf(q)
+      for p in set {
+        const rep = q.b.repOf(p.ask.t)
+        const x = if p.at == 0 { walkStep(m, rep, WALK_KEY, [o, at]) } else { let_(m, rep, { meLoc: o, meEntry: at, meFrom: 0, meShape: shape, meNul: false }) }
+        leaveWhereNot(m, passes(q, p.ask, x), out)
+      }
+      endIf(q, live, outer)
+    },
+    () => walkStep(m, m.plain.int, WALK_COUNT, [o]),
+  )
+}
+
+// A read of a map's own field, as a walk over one asks for it (`map_steps.vl`).
+function walkStep(m: Making, rep: i32, what: i32, args: Opnd[]): Opnd {
+  return let_(m, rep, { rwOp: "call", rwHeap: what, rwArgs: args, rwImm: -1 })
+}
+
+// Goes on after block `out` unless `go`.
+function leaveWhereNot(m: Making, go: Opnd, out: i32) {
+  const then = m.at
+  m.at = []
+  stmt(m, { brLabel: out, brHas: false, brVal: oiOf(m.plain.bool, 0) })
+  const leave = m.at
+  m.at = then
+  stmt(m, sIf(go, [], leave, -1, true))
+}
+
 // Returns `true` where every element of list `o` passes `a`.
 function eachPasses(q: Asking, a: Ask, o: Opnd) {
+  const m = q.m
+  eachTurn(
+    q,
+    (at, out) => {
+      const x = let_(
+        m,
+        q.b.repOf(a.t),
+        { elV: o, elIx: at, elRow: -1, elNul: false, elTake: false },
+      )
+      leaveWhereNot(m, passes(q, a, x), out)
+    },
+    () => let_(m, m.plain.int, { llV: o, llAt: -1 }),
+  )
+}
+
+// Writes `turn` for each number under what `most` gives, and returns `true` after the last one. A turn that
+// leaves by the label it is given ends the loop.
+function eachTurn(
+  q: Asking,
+  turn: (at: Opnd, out: i32) => void,
+  most: () => Opnd,
+) {
   const m = q.m
   const int = m.plain.int
   const at = irVarNew(m.f, int, -1, "local", -1)
@@ -730,27 +788,19 @@ function eachPasses(q: Asking, a: Ask, o: Opnd) {
   q.labels += 2
   const outer = m.at
   m.at = []
-  const most = let_(m, int, { llV: o, llAt: -1 })
-  const done_ = let_(m, m.plain.bool, { poOp: "ge", poArgs: [ovOf(at), most] })
-  yesWhere(q, done_)
-  const x = let_(
+  const done_ = let_(
     m,
-    q.b.repOf(a.t),
-    { elV: o, elIx: ovOf(at), elRow: -1, elNul: false, elTake: false },
+    m.plain.bool,
+    { poOp: "ge", poArgs: [ovOf(at), most()] },
   )
-  const go = passes(q, a, x)
-  const then = m.at
-  m.at = []
-  stmt(m, { brLabel: out, brHas: false, brVal: oiOf(m.plain.bool, 0) })
-  const leave = m.at
-  m.at = then
-  stmt(m, sIf(go, [], leave, -1, true))
+  yesWhere(q, done_)
+  turn(ovOf(at), out)
   const t = let_(m, int, { poOp: "add", poArgs: [ovOf(at), oiOf(int, 1)] })
   stmt(m, { asDst: at, asSrc: t })
   stmt(m, { brLabel: next, brHas: false, brVal: oiOf(m.plain.bool, 0) })
-  const turn = m.at
+  const body = m.at
   m.at = []
-  stmt(m, { lpLabel: next, lpBody: turn })
+  stmt(m, { lpLabel: next, lpBody: body })
   const run = m.at
   m.at = outer
   stmt(m, { bkLabel: out, bkBody: run, bkOut: -1 })

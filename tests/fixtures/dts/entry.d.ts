@@ -42,6 +42,8 @@ export interface VlExports {
   __vl_u8_from__(bytes: unknown): unknown;
   __vl_u8_len__(list: unknown): number;
   __vl_u8_get__(list: unknown, index: number): number;
+  __vl_u8_load8__(list: unknown, index: number): bigint;
+  __vl_u8_store8__(list: unknown, index: number, bytes: bigint): number;
   /** The string conversions the VL loader crosses a `string` through. */
   __vl_str_of_u8__(list: unknown): unknown;
   __vl_u8_of_str__(s: unknown): unknown;

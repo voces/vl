@@ -22,13 +22,7 @@ import {
   TypeRef,
   Unary,
   WhileStmt,
-  nodeAt,
-  tokCol,
-  tokLine,
-  tokStart,
-  tokText,
 } from "../ast"
-import { nodeLastTok, nodeStartTok } from "../fmt_util"
 import {
   Asked,
   AskedCount,
@@ -45,26 +39,38 @@ import { Around, holderOf, literalText, nodeOr, written } from "./around"
 import {
   bindingNote,
   closestNote,
+  declOf,
   elseNote,
   lastCallNote,
   memberNote,
+  methodNote,
   nearNote,
   nominalNote,
   nullNote,
   openNote,
   openTypeNote,
   smallNote,
+  startNote,
   wantedText,
   widerNote,
 } from "./advice"
 import { rangeNeverRunsMsg } from "../check_diag_text"
-import { mimpSpecsFor } from "../missing_import"
-import { startsWith } from "std:str"
+import { endsWith, startsWith } from "std:str"
 import { deliver } from "./deliver"
 import { kindOf, widens } from "./fits"
 import { membersOf, shapeOf, showType } from "./shapes"
 import { F32, F64, I32, I64, NULL, STR, Types, VOID, intText } from "./table"
 import { castNote, kindShown, words } from "./words"
+import { nearest } from "./name_words"
+import {
+  nodeAt,
+  nodeLastTok,
+  nodeStartTok,
+  tokCol,
+  tokLine,
+  tokStart,
+  tokText,
+} from "./tree"
 
 // What the value at `ix` is for: "`x`" for what a variable or a part is given, "argument 2", "return",
 // or "" where the text gives it no name. A part of a list or a record written out is for what that
@@ -170,7 +176,7 @@ export function wordsAt(ts: Types, asked: Asked, ix: i32, a: Around): string {
   if ix < 0 || ix >= P.nodes.length { return plain }
   return match asked {
     AskedFit => if asked.name == "" && asked.q != "narrow" { fitWords(ts, asked, ix, a) } else { plain }
-    AskedName => if asked.q == "falls" { plain + elseNote(ix) } else { plain }
+    AskedName => if asked.q == "falls" { plain + elseNote(ix, "") } else { plain }
     AskedPair => pairWords(ts, asked, plain, ix, a)
     AskedType => typeWords(ts, asked, plain, ix, a)
     AskedRange => neverRuns(asked, ix)
@@ -189,13 +195,19 @@ function partWords(
   a: Around,
 ): string {
   if asked.q == "condition" { return conditionWords(ts, asked, ix) }
-  if asked.q == "extra" {
-    return plain + nearNote(ts, asked.on, asked.name, false)
+  if asked.q == "left" { return plain + elseNote(ix, showType(ts, asked.on)) }
+  if asked.q == "extra" { return plain + extraNote(ts, asked, ix) }
+  if asked.q == "float" {
+    return plain + parameterNote(ix, a) + roundNote(showType(ts, asked.on), ix)
   }
   if asked.q == "count" { return countWords(asked, operatorOver(a, ix)) }
   const n = nodeOr(ix)
   if n is Member && n.memProp == "length" && isWritten(a, ix) {
-    return lengthWords(showType(ts, asked.on), written(n.memObj))
+    return lengthWords(
+      showType(ts, asked.on),
+      written(n.memObj),
+      declOf(n.memObj, a.uses),
+    )
   }
   return if ["property", "member", "field"].includes(asked.q) { memberWords(ts, asked, plain, ix, a) } else { plain }
 }
@@ -216,7 +228,7 @@ function memberWords(
   const some = memberNote(ts, asked.on, asked.name)
   if some != "" { return plain + some }
   if plain.includes("did you mean") { return plain }
-  const std = methodNote(asked.name, ix, a)
+  const std = if called { methodNote(ts, asked.on, asked.name) } else { "" }
   const isMethod = called
     && asked.q == "member"
     && kindOf(ts, asked.on).form != "record"
@@ -259,6 +271,18 @@ function typeWords(
     + nullNote(ts, asked.on, if n is Call { n.callFn } else { ix }, a)
 }
 
+// What to write instead of field `p.name`, which literal `ix` sets and its type does not have.
+function extraNote(ts: Types, p: AskedPart, ix: i32): string {
+  const n = nodeOr(ix)
+  const said = if n is ObjLit { n.objFields.map((f) => {
+    const init = nodeOr(f)
+    return if init is FieldInit { init.fiName } else { "" }
+  }) } else { [] }
+  const free = kindOf(ts, p.on).names.filter((name) => !said.includes(name))
+  const near = nearest(p.name, free)
+  return if near == "" { " — remove it, or declare it there" } else { "; did you mean `" + near + "`?" }
+}
+
 function fitWords(ts: Types, f: AskedFit, ix: i32, a: Around): string {
   const at = placeOf(a, ix)
   const place = if at == "index" && f.to != I32 { "map key" } else { at }
@@ -295,8 +319,11 @@ function fitNote(
   if isEmptyList(ix) {
     return " — an empty list fits more than one type here: bind it to a variable with the type it should have, and use that"
   }
+  const cast = castNote(f.to, f.from)
+  const start = startNote(ts, f.to, f.from, ix, a)
   const notes = [
-    castNote(f.to, f.from),
+    cast
+      + (if cast != "" && start == "" { parameterNote(ix, a) } else { start }),
     smallNote(ts, f.to, f.from),
     openTypeNote(ts, f.to, f.from),
     nominalNote(ts, f.to, f.from),
@@ -306,6 +333,26 @@ function fitNote(
     maybeNote(ts, f, ix, a),
   ]
   return notes.find((n) => n != "") ?? ""
+}
+
+// The parameter that the argument at `ix` goes to, as it is declared.
+function parameterNote(ix: i32, a: Around): string {
+  const n = nodeOr(holderOf(a, ix))
+  const d = if n is Call { declOf(n.callFn, a.uses) } else { null }
+  if !(n is Call) || !(d is FuncDecl) { return "" }
+  const p = nodeOr(d.fnParams.get(n.callArgs.indexOf(ix)) ?? -1)
+  return if p is Param && p.parType >= 0 { "; the parameter is `" + p.parName + ": " + textOf(p.parType) + "`" } else { "" }
+}
+
+// How to make a whole number of type `to` of the number written at `ix`.
+function roundNote(to: string, ix: i32): string {
+  const text = written(ix)
+  if text == "" || to != "i32" && to != "i64" { return "" }
+  return " — round it, `trunc("
+    + text
+    + ") as! "
+    + to
+    + "` with `trunc` from \"std:math\", or write a whole number"
 }
 
 // That only a `null` keeps the value at `ix` from its place.
@@ -336,24 +383,6 @@ function noValueWords(ix: i32, a: Around): string {
     + note
 }
 
-// Where std exports what is called as method `name`: a call finds only names in scope.
-function methodNote(name: string, ix: i32, a: Around): string {
-  const h = holderOf(a, ix)
-  const n = nodeOr(h)
-  if !(n is Call) || n.callFn != ix { return "" }
-  const std = mimpSpecsFor(name, -1, -1).filter((s) => startsWith(s, "std:"))
-  if std.length != 1 { return "" }
-  return " — `"
-    + name
-    + "` is exported by \""
-    + std[0]
-    + "\", and a method call finds only names in scope: add `import { "
-    + name
-    + " } from \""
-    + std[0]
-    + "\"`"
-}
-
 // Where a number is compared with a string of one character: how the character is written.
 function characterNote(p: AskedPair, ix: i32): string {
   const n = nodeAt(ix)
@@ -374,11 +403,19 @@ function isWritten(a: Around, ix: i32): boolean {
   return n is BinExpr && n.binOp == "=" && isWithin(a, ix, n.binLeft)
 }
 
-function lengthWords(on: string, name: string): string {
+function lengthWords(
+  on: string,
+  name: string,
+  d: LetDecl | FuncDecl | null,
+): string {
   const x = if name == "" { "xs" } else { name }
+  if startsWith(on, "readonly ") { return "`length` is read-only" }
   return "`length` is read-only"
     + (match kindShown(on) {
-    "list" => "; to empty a list use `" + x + ".clear()` or `" + x + " = []`"
+    "list" => "; to empty a list use `"
+      + x
+      + ".clear()`"
+      + (if d is LetDecl && d.letKw == "const" { "" } else { " or `" + x + " = []`" })
     "map" | "set" => "; to empty a map or set use `" + x + ".clear()`"
     _ => ""
   })
@@ -489,11 +526,13 @@ function defaultNote(ix: i32, a: Around): string {
       + "`'s default is substituted at each call site, so it cannot name a parameter, a local, or a call"
   }
   const t = nodeOr(p.parType)
+  const own = if t is TypeRef { t.tyName } else { "T" }
+  const declared = if endsWith(own, "|null") { own.slice(0, own.length - 5) + " | null" } else { own + " | null" }
   return " — `"
     + p.parName
     + "` takes a list or a record: declare it `"
-    + (if t is TypeRef { t.tyName } else { "T" })
-    + " | null = null`, and put its value in the body with `??`"
+    + declared
+    + " = null`, and put its value in the body with `??`"
 }
 
 function conditionWords(ts: Types, c: AskedPart, ix: i32): string {

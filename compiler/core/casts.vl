@@ -5,6 +5,7 @@
 
 import { every, find, includes, some } from "std:array"
 import { AsExpr } from "../ast"
+import { wrapFloatText } from "../check_diag_text"
 import { OVar, Opnd, PrimOp, RNumIntr, SLet, ovOf, sIf } from "../ir"
 import {
   assign,
@@ -31,7 +32,14 @@ import {
   wholeFloat,
   wrappedAt,
 } from "./consts"
-import { membersOf, rootOf, shapeOf, showType, unionOf } from "./shapes"
+import {
+  literalBase,
+  membersOf,
+  rootOf,
+  shapeOf,
+  showType,
+  unionOf,
+} from "./shapes"
 import {
   BOOL,
   F32,
@@ -163,9 +171,11 @@ function eachNumber(
     return refused(
       w,
       node,
-      "`as%` wraps between integer widths, and "
-        + showType(w.ts, all.find((m) => m == F32 || m == F64) ?? to.ty)
-        + " is a float — use the exact family (`as!` traps, `as?` yields null)",
+      wrapFloatText(
+        showType(w.ts, all.find((m) => m == F32 || m == F64) ?? to.ty),
+        if to.bits == 0 { showType(w.ts, to.ty) } else { n.asTy },
+        true,
+      ),
     )
   }
   const o = eachWay(w, v, to.ty, (x) => {
@@ -185,7 +195,7 @@ function numberCast(
 ): Value {
   const from = rootOf(w.ts, v.ty)
   if n.asMode == "wrap" {
-    if !isNum(from) || from == F32 || from == F64 || to.bits == 0 {
+    if !isNum(from) {
       return refused(
         w,
         node,
@@ -193,9 +203,12 @@ function numberCast(
           + showType(w.ts, v.ty)
           + "` to `"
           + n.asTy
-          + "` is not that"
-          + (if isNum(from) { " — use `as!`, which traps, or `as?`, which gives null, where it does not fit" } else { "" }),
+          + "` is not that",
       )
+    }
+    if from == F32 || from == F64 || to.bits == 0 {
+      const name = if to.bits == 0 { showType(w.ts, to.ty) } else { n.asTy }
+      return refused(w, node, wrapFloatText(showType(w.ts, from), name, false))
     }
     if v.tree != null { return plain(to.ty, lowBits(w, v.tree, to, node)) }
     return plain(to.ty, cut(w, v.op, from, to))
@@ -228,7 +241,7 @@ const NUMBERS_ONLY = "`as` supports numeric conversions only"
 // How a number is read from a string, which no cast does.
 function readNote(w: Walk, from: i32, to: string): string {
   const k = ["i32", "i64", "f64"].indexOf(to)
-  if k < 0 || shapeOf(w.ts, from) != STR { return "" }
+  if k < 0 || literalBase(w.ts, shapeOf(w.ts, from)) != STR { return "" }
   const f = ["parseI32", "parseI64", "parseF64"][k]
   return "; to read a number from a string, call `"
     + f
@@ -340,7 +353,7 @@ function checked(
         to.ty,
         {
           nxArgs: [x],
-          nxOp: if to.ty == I64 { SAT_I64 } else { SAT_I32 },
+          nxOp: if to.ty == I64 { CUT_I64 } else { CUT_I32 },
           nxSel: "op",
           nxPrim: "f64",
         },
@@ -375,6 +388,11 @@ function wholeFits(w: Walk, x: Opnd, from: i32, low: Opnd, to: Target): Opnd {
 // counts. Converting it and back takes V8 twice as long. NaN is within no bounds.
 function floatFits(w: Walk, x: Opnd, to: Target, how: Rounding): Opnd {
   const test = (op: PrimOp, l: Opnd, r: Opnd) => let_(w.b, BOOL, { poOp: op, poArgs: [l, r] })
+  if to.bits == 32 && how == "whole" {
+    // Of whole numbers, those from -2^31 to 2^31 - 1 are as far from -0.5 as -2^31 or nearer: one test.
+    const off = let_(w.b, F64, { poOp: "add", poArgs: [x, imm(F64, HALF)] })
+    return test("lt", raw(w, off, "f64", ABS_F64, F64), imm(F64, TWO_31_HALF))
+  }
   const past = if to.bits == 8 { TWO_8 } else if to.bits == 32 { TWO_31 } else { TWO_63 }
   // The greatest whole number below the type, or for an `i64`, which has none as an `f64`, the least in it.
   const above = if to.bits == 64 { test("ge", x, imm(F64, LOW_63)) } else { test("gt", x, imm(F64, if to.bits == 8 { UNDER_0 } else { UNDER_31 })) }
@@ -411,7 +429,9 @@ function uncut(w: Walk, o: Opnd): Opnd {
   return n.lRhs.nxArgs[0]
 }
 
-// The bits of 2^8, 2^31, 2^63, -1, -2^31 - 1 and -2^63 as an `f64`.
+// The bits of 0.5, 2^31 + 0.5, 2^8, 2^31, 2^63, -1, -2^31 - 1 and -2^63 as an `f64`.
+const HALF: i64 = 0x3fe0000000000000
+const TWO_31_HALF: i64 = 0x41e0000000100000
 const TWO_8: i64 = 0x4070000000000000
 const TWO_31: i64 = 0x41e0000000000000
 const TWO_63: i64 = 0x43e0000000000000
@@ -419,9 +439,11 @@ const UNDER_0: i64 = -0x4010000000000000
 const UNDER_31: i64 = -0x3e1fffffffe00000
 const LOW_63: i64 = -0x3c20000000000000
 
-// `i32.trunc_sat_f64_s` and `i64.trunc_sat_f64_s`.
-const SAT_I32 = 0xfc02
-const SAT_I64 = 0xfc06
+// `f64.abs`, `i32.trunc_f64_s` and `i64.trunc_sat_f64_s`. V8 converts to an `i32` faster with the one that
+// traps, and to an `i64` with the one that saturates.
+const ABS_F64 = 0x99
+const CUT_I32 = 0xaa
+const CUT_I64 = 0xfc06
 
 function inSlot(w: Walk, ty: i32, o: Opnd): Opnd {
   const v = local(w.b, ty)

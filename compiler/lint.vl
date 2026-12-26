@@ -113,6 +113,16 @@ import { annNameOf } from "./parser"
 let lintDecl: i32[] = []
 function lintDeclOf(ix: i32): i32 { return i32ListAt(lintDecl, ix) }
 
+// One finding, as a build keeps it: `level` is its severity.
+export type LintRow = {
+  code: string,
+  text: string,
+  level: string,
+  line: i32,
+  col: i32,
+  end: i32,
+}
+
 // ── diagnostic sink ──────────────────────────────────────────────────────────
 
 // Parallel arrays, mirroring the native checker's `T.diags` shape but kept as module
@@ -363,6 +373,14 @@ function nameReassignedIn(ix: i32, name: string) {
 // "present" across needs an aliasing analysis. The fix is a spelling and there are
 // two, which is why this is `info` and names both.
 
+// Whether the paired check knows read `ix`, an index or an `as!` of one, to be of a map that never
+// holds `null`. In any other, only the guard tells a stored `null` from a missing key.
+function hgrNeverNull(ix: i32): boolean {
+  const n = nodeAt(ix)
+  const tk = nodeTokOf(if n is AsExpr { unwrapParen(n.asObj) } else { ix })
+  return tk >= 0 && (bacStrIdx[tokStart(tk)] ?? 0) == 2
+}
+
 // Conservative: a plain-name receiver and a plain-name-or-literal key only, and it
 // declines when the guard body assigns to either or calls a mutating method on it.
 function hasGuardRereadVisit(ix: i32) {
@@ -385,6 +403,7 @@ function hasGuardRereadVisit(ix: i32) {
     // told the guard is the redundant half, since `as!` asserts presence on its own.
     const bang = blockRereadsAsBang(s.ifThen, rn, key)
     if bang >= 0 {
+      if !hgrNeverNull(bang) { return 0 }
       lintEmit(
         "map-has-guard-reread",
         "`"
@@ -398,7 +417,7 @@ function hasGuardRereadVisit(ix: i32) {
       return 0
     }
     const hit = blockRereads(s.ifThen, rn, key)
-    if hit >= 0 {
+    if hit >= 0 && hgrNeverNull(hit) {
       lintEmit(
         "map-has-guard-reread",
         "`"
@@ -1618,7 +1637,7 @@ function dollarHoleEnd(s: string, at: i32, mark: boolean): i32 {
 const bacMsg = "`s[i]` is a byte, not a character; use `for cp in s` or `codePoints(s)[i]`"
 
 // The index reads the check typed, by anchor byte offset: 1 when the receiver checked as a
-// `string` on every check of it. Unknown unless the caller paired this lint with its check;
+// `string` on every check of it, 2 when as a map without `null`. Unknown unless the caller paired this lint with its check;
 // then `bacAstIdx` stands in, marking the reads whose receiver is visibly a string.
 let bacStrIdx: Map<i32, i32> = Map()
 let bacStrIdxKnown = false

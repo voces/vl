@@ -20,10 +20,8 @@ import {
   StrLit,
   TS_NAME,
   Unary,
-  annTsOf,
   exprBodyOf,
-  nodeAt,
-  nodeChildren,
+  getDeclExported,
   paramDefaultIsCallsite,
   tsKidAt,
   tsKidN,
@@ -96,6 +94,7 @@ import {
 import { hostKey } from "./hosts"
 import { settle } from "./solve"
 import { heldAt, varies } from "./types"
+import { annTsOf, nodeAt, nodeChildren } from "./tree"
 
 // What `name` is at the top level of `m`. The question is logged with the asking instance, the
 // answer "absent" too, and answered once: what is wrong with the declaration is the module's.
@@ -368,6 +367,16 @@ export function isAbove(w: Walk, a: Answer): boolean {
 // What the module variable or constant of answer `a` is called in every module.
 export function keyOf(a: Answer): string { return a.home.key + "#" + a.name }
 
+// Whether no function assigns the variable of answer `a`: none of its module does by its name, no other
+// module reaches it, and the host has no hand in it.
+function isStill(a: Answer): boolean {
+  const m = a.home
+  return !m.set.has(a.name)
+    && !m.hostVars.has(a.node)
+    && !getDeclExported(a.node)
+    && !m.exports.values().some((x) => x.key == m.key && x.name == a.name)
+}
+
 // The variable that answer `a` stands for, in `cell`, as walk `w` reads and writes it.
 export function cellBinding(w: Walk, a: Answer, cell: Instance): Binding {
   noteAsk(w.i, "cell", a.home.key, a.name, cell)
@@ -382,6 +391,7 @@ export function cellBinding(w: Walk, a: Answer, cell: Instance): Binding {
     if cell.born { a.node } else { -1 },
   )
   b.cell = cell.key
+  b.still = isStill(a)
   b.written = d is LetDecl && d.letType >= 0
   b.wide = if cell.wide { a.node } else { -1 }
   b.generic = cell.generic
@@ -522,10 +532,9 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
     names.push(q.parName)
     defaults.push(q.parDefault)
   }
-  const nothing = exprBodyOf(at) < 0 && !returnsIn(d.fnBody)
   return {
     params,
-    result: if d.fnRet >= 0 { written(w, d.fnRet, true) } else if nothing { VOID } else { -1 },
+    result: if d.fnRet >= 0 { written(w, d.fnRet, true) } else if givesNothing(w.m, at, d) { VOID } else { -1 },
     names,
     defaults,
     rest,
@@ -594,6 +603,19 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
 }
 
 function returnsIn(node: i32): boolean { return givenBack(node) >= 0 }
+
+// Whether function `at` of `m` has a body with no value to give. The answer is kept, so that it needs no body.
+function givesNothing(m: Module, at: i32, d: FuncDecl): boolean {
+  const own = at >= m.span.node && at < m.span.nodeEnd
+  const known = if own { m.facts.nothing[at - m.span.node] } else { null }
+  if known != null { return known }
+  const nothing = exprBodyOf(at) < 0 && !returnsIn(d.fnBody)
+  if own {
+    m.facts.nothing[at - m.span.node] = nothing
+    m.facts.bytes = null
+  }
+  return nothing
+}
 
 // The first value that a `return` in `node` gives, outside the functions in it, or -1.
 export function givenBack(node: i32): i32 {

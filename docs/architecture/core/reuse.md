@@ -31,7 +31,7 @@ declaration and of the types that it reaches (`identity.vl`).
 
 A module's own instances stand or fall together, since its variables' types rest on all of them, and so do the
 instances of modules below that only its file can hold (its guests, below).
-Such a module is asked nothing of itself, only what it asked of others, and that includes what its
+Such a module is asked nothing of its instances, only what it asked of others, and that includes what its
 functions asked in rounds that were thrown away (`keepAsks`): those gave its variables their types. An
 instance made later, for another module's call, stands on its own, with the functions of its module
 that it forms a ring with, if the ring is entered where it was: what its functions give can rest on
@@ -42,6 +42,10 @@ whether a function is called at all, is found for the whole program on each buil
 argument's open parts are named by their places (`opens.vl:anyOpen`), and an open part of an instance by
 the instance and the node, so the next build finds the same names. The answer to `call` says what the
 instance did with them (`opens.vl:openText`).
+
+What a function of the module itself is follows from the text and the face, so it isn't asked
+(`isSettledByText`), but for one with type parameters or a default, which may be a constant of another
+module. Any other name is asked of once in a build (`Run.means`).
 
 **A new kind of question needs a kind of its own in `About`, a `noteAsk` before the answer, and a line
 in `answerNow`.** A walk that reads another declaration without one gives a stale build.
@@ -55,6 +59,7 @@ through the same bytes (`record.vl:Saved`).
 | File of a module | What it holds | What its name follows from |
 |---|---|---|
 | walks (`saved.vl`) | the instances of the module and its guests: what each gives, asks, does and writes, and its body | the compiler, the module's path and its text. The module's face has its name as this build spells it, which messages and code repeat |
+| text (`texts.vl`) | what the module's text alone settles, and what its linter found (below) | the compiler, the module's path and its text |
 | code (`kept.vl:savedUnits`) | the code of the module's functions, each under its key | the compiler and the path, so that an edit finds the code of the functions it left alone |
 
 - **Nothing in a file counts what one process has met.** A type is written by its shape and its
@@ -101,6 +106,27 @@ through the same bytes (`record.vl:Saved`).
   [caches](../../cli.md#caches).
 - `VL_WALK_LOG=file` lists the modules that a command walked, one a line.
 
+## Reading only what changed
+
+What a module's text alone settles (`record.vl:Facts`) is kept beside its walk: whether its numbers and names
+are right, which of its variables are held, which functions give nothing, and what the linter found. The
+linter's findings also rest on what the types answered at its sites, so those are kept with them (`driver.vl:plSitesKnown`).
+
+A parse of a text that a build knows **leaves out the function bodies** (`Outline`). The lexer steps over
+each, and the parser holds its place with as many nodes, tokens and spellings as it makes, so every number is
+that of a whole parse, and so is every name that the parser makes up: `Gap.pats` counts on for those of record
+patterns (`patTempName`). The core reads the tree through `tree.vl`: the first look into a body that is left out
+parses its module whole, in place (`driver.vl:readBodiesOf`).
+
+- **What the core reads of a node or a token comes through `tree.vl`.** An import from `ast.vl` in its place
+  meets the node that stands for a body.
+- **State of the parser that outlives a body needs a count in `Gap`**, or the body is always parsed, as one that
+  declares a type is: such a type is the module's (`ParseCx.btSeq`).
+- What the core still takes from `ast.vl` asks about a declaration that is always parsed (`declBoundOf`,
+  `declHasExportKw`, `exprBodyOf`), or reads a table once `bindInto` has read the module whole (`recDupList`,
+  `shapeRowN`).
+- An editor's builds, today's compiler, the formatter and the linter parse everything.
+
 ## Keeping the code of a function
 
 `compiler/core/kept.vl` holds the code of the last build's functions, on `Run`. `unit.vl:buildProgram` writes down every function's IR, and generates code only where the
@@ -124,6 +150,7 @@ A `new` type whose declaration changed is another type, so what uses one is gene
 ## Prevents by construction
 
 - Code kept from a build whose storage or callees were different.
+- A tree read with a body missing from it.
 - A module's record that differs with the program it was built in.
 
 ## How it is checked
@@ -138,4 +165,4 @@ functions that were generated. [`core-walk`](walk.md#how-it-is-checked) says wha
   it calls what `adder(1)` gave, and where its top level runs out of order beside a function inside another.
 - A function that only its importers call, and that hands on a function inside another, is walked where they are
   walked (`saved.vl:isTellable`). Its code is still kept.
-- A check that takes everything still reads and lints every file.
+- A parse still reads the text of every file outside its function bodies.

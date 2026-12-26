@@ -10,16 +10,12 @@ import {
   Ident,
   Member,
   ObjLit,
-  callHasTyArgs,
-  nodeAt,
-  tokCol,
-  tokLine,
 } from "../ast"
 import { srcmapSingle } from "../srcmap"
 import { Opnd, RMakeRec, ovOf } from "../ir"
-import { includes, mapIndexed, some } from "std:array"
+import { every, includes, mapIndexed, some } from "std:array"
 import { imm, let_, mayResize, stmt } from "./code"
-import { fieldOf } from "./joins"
+import { elementOf, fieldOf } from "./joins"
 import {
   assignedValue,
   builtAt,
@@ -37,7 +33,7 @@ import {
   writtenPart,
 } from "./lists"
 import { isBox, membersOf, same, shapeOf, unionOf } from "./shapes"
-import { asSeen, eachWay, landsAs, narrowedTo, viewed } from "./unions"
+import { asOwn, asSeen, eachWay, landsAs, narrowedTo, viewed } from "./unions"
 import { isRun } from "./consts"
 import { NO, knownAs, ownOf, stands } from "./fits"
 import { I32, NEVER, STR, TypeNode, UNKNOWN, VOID } from "./table"
@@ -47,7 +43,6 @@ import { recordOf } from "./types"
 import {
   Value,
   Walk,
-  asDeclared,
   bare,
   factAt,
   fault,
@@ -70,6 +65,7 @@ import {
 } from "./values"
 import { asKnown, nullValue } from "./nulls"
 import { writtenType } from "./tests"
+import { callHasTyArgs, nodeAt, tokCol, tokLine } from "./tree"
 
 // The node of record type `t`, as its place knows a value of it, or null for any other type.
 export function recordNode(w: Walk, t: i32): TypeNode | null {
@@ -118,6 +114,7 @@ export function callSite(w: Walk, ty: i32, node: i32, callee: i32): Value {
 
 // The record that literal `n` makes, for a place of type `want` or -1.
 export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
+  loosen(w, node)
   const place = raisedTo(w, node) ?? want
   const alone = builtAt(w, place, "record")
   const to = if alone < 0 { onlyOne(w, n, place) } else { alone }
@@ -127,6 +124,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   const vs: Value[] = []
   const marks: i32[] = []
   let known = true
+  const loose = w.loose.includes(node)
   const moved = isMoved(n, goal)
   for f in n.objFields {
     const init = nodeAt(f)
@@ -137,8 +135,13 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
       continue
     }
     const at = if goal == null { -1 } else { goal.names.indexOf(name) }
-    if goal != null && at < 0 && !w.argument {
-      fault(w, node, { q: "extra", on: to, name })
+    if !loose
+      && (if goal != null { at < 0 } else { isUnknown(w, want, name) }) {
+      fault(
+        w,
+        node,
+        { q: "extra", on: if goal == null { want } else { to }, name },
+      )
       known = false
     }
     const v = w.run.expr(
@@ -148,7 +151,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     )
     if v.ty == VOID { fault(w, init.fiValue, { q: "novalue" }) }
     if v.ty == VOID || v.ty == NEVER { known = false }
-    if goal == null { asDeclared(w, v) }
+    if goal == null { asOwn(w, v, init.fiValue) }
     names.push(name)
     nodes.push(init.fiValue)
     vs.push(if moved && !isNamed(v) { inVariable(w, v) } else { v })
@@ -170,7 +173,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     }
   }
   if !known { return noValue() }
-  // An argument may set more fields than its parameter declares, and keeps them.
+  // One inside a variable's literal keeps the fields that its place does not have (T4.6).
   const extra = goal != null && names.some((name) => !goal.names.includes(name))
   const ty = if goal != null && !extra { to } else { recordOf(
     w.ts,
@@ -211,6 +214,89 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     ) },
   }
   return v
+}
+
+// Notes the records written in the literal at `node`, where uses gave that its type.
+export function loosen(w: Walk, node: i32) {
+  if raisedTo(w, node) != null { loosenIn(w, node) }
+}
+
+function loosenIn(w: Walk, node: i32) {
+  const n = nodeAt(bare(node))
+  const at = bare(node)
+  if n is ArrayLit {
+    for x in n.arrElems { loosenIn(w, x) }
+  }
+  if !(n is ObjLit) || w.loose.includes(at) { return }
+  w.loose.push(at)
+  for f in n.objFields {
+    const init = nodeAt(f)
+    if init is FieldInit { loosenIn(w, init.fiValue) }
+  }
+}
+
+// The records among the members of `t`.
+function recordsIn(w: Walk, t: i32): i32[] {
+  return if t < 0 { [] } else { membersOf(w.ts, t).filter((m) => recordNode(w, m) != null) }
+}
+
+// Whether `t` has records in it, none of which has field `name`.
+function isUnknown(w: Walk, t: i32, name: string): boolean {
+  const all = recordsIn(w, t)
+  return all.length > 0 && all.every((m) => fieldOf(w.ts, m, name) < 0)
+}
+
+// Tells of each field that the literal at `node` sets and `written`, the type of a parameter with type
+// parameters `holes` in it, does not have. `t` is that type as the call binds it. A type parameter declares
+// no field, so a literal at one keeps all of its own.
+export function checkFields(
+  w: Walk,
+  node: i32,
+  t: i32,
+  written: i32,
+  holes: i32[],
+) {
+  if t < 0
+    || written < 0
+    || membersOf(w.ts, written).some((m) => holes.includes(m)) {
+    return
+  }
+  const n = nodeAt(bare(node))
+  if n is ArrayLit {
+    const e = elementOf(w.ts, written)
+    if e >= 0 {
+      for x in n.arrElems { checkFields(w, x, elementOf(w.ts, t), e, holes) }
+    }
+  }
+  if !(n is ObjLit) { return }
+  const all = recordsIn(w, written)
+  if all.length == 0 { return }
+  const bound = recordsIn(w, t)
+  for f in n.objFields {
+    const init = nodeAt(f)
+    if !(init is FieldInit) { continue }
+    const has = all.filter((m) => fieldOf(w.ts, m, init.fiName) >= 0)
+    if has.length == 0 {
+      fault(
+        w,
+        bare(node),
+        {
+          q: "extra",
+          on: if bound.length == 1 { bound[0] } else { t },
+          name: init.fiName,
+        },
+      )
+    } else if has.length == 1 {
+      const to = bound.find((m) => fieldOf(w.ts, m, init.fiName) >= 0)
+      checkFields(
+        w,
+        init.fiValue,
+        if to == null { -1 } else { fieldOf(w.ts, to, init.fiName) },
+        fieldOf(w.ts, has[0], init.fiName),
+        holes,
+      )
+    }
+  }
 }
 
 // The member of union `t` that the fields of `n` and the literals among them leave as the only one, so that

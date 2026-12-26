@@ -4,7 +4,7 @@
 import { max } from "std:math"
 import { boundsText, signatureAt } from "./generics"
 import { noteGrowing } from "./growth"
-import { LetDecl, i32ToStr, nodeAt, paramDefaultIsCallsite } from "../ast"
+import { LetDecl, i32ToStr, paramDefaultIsCallsite } from "../ast"
 import { OImm, OStr, Opnd } from "../ir"
 import { typeOfDecl } from "./annotations"
 import { isRead, isRight } from "./calls"
@@ -34,7 +34,8 @@ import { settle } from "./solve"
 import { standingKey } from "./stands"
 import { BOOL, NEVER, STR, Types } from "./table"
 import { answerOf, constantCell, keyOf, knownDefault, publicOf } from "./tops"
-import { Run, isNum, newWalk } from "./values"
+import { Run, Walk, isNum, newWalk } from "./values"
+import { nodeAt } from "./tree"
 
 // Module `m` as the build before left it, or null where its text or its imports are others.
 function before(run: Run, m: Module): Module | null {
@@ -312,6 +313,9 @@ function stillSays(t: Taking, o: Instance): boolean {
     // The instance around a function inside another is walked again, and that one with it.
     if at != null && at.name.includes("/") { return false }
     if q.about == "right" || q.about == "code" { continue }
+    if at == null && q.module == t.m.key && isSettledByText(run, t.m, q.name) {
+      continue
+    }
     if at != null && at.home == t.m.key {
       const mine = t.inside[at.key]
       if mine != null {
@@ -333,6 +337,27 @@ function stillSays(t: Taking, o: Instance): boolean {
     if answerNow(run, q) != q.says || !isOver(run, q) { return false }
   }
   return true
+}
+
+// Whether `name` is a function of `m` of which `textOf` says only what the text of `m` and the types that it
+// imports settle: a default may be a constant of another module.
+function isSettledByText(run: Run, m: Module, name: string): boolean {
+  const a = answerOf(askerOf(run, m), m, name)
+  const s = a.sig
+  return a.means == "function"
+    && a.home === m
+    && s != null
+    && s.holes == null
+    && s.defaults.every((d) => d < 0)
+}
+
+// A walk of `m` that only asks what names are.
+function askerOf(run: Run, m: Module): Walk {
+  const had = run.askers[m.key]
+  if had != null { return had }
+  const w = newWalk(run, asideOf(m))
+  run.askers[m.key] = w
+  return w
 }
 
 // Whether what gave the variables of `m` their types has its old answers. The instances made to tell are
@@ -555,7 +580,7 @@ export function faceOf(run: Run, m: Module): string {
 function instanceNow(run: Run, p: Place): Instance | null {
   const m = run.modules[p.home]
   if m == null || p.name == "" { return null }
-  const a = answerOf(newWalk(run, asideOf(m)), m, p.name)
+  const a = answerOf(askerOf(run, m), m, p.name)
   if a.cell != null { return if a.cell.key == p.key { a.cell } else { null } }
   const h = if a.sig == null { null } else { a.sig.holes }
   if (if h == null { 0 } else { h.names.length }) != p.args.length {
@@ -589,17 +614,21 @@ function answerNow(run: Run, q: Ask): string {
     if q.about == "right" {
       return if isRight(newWalk(run, asideOf(i.home)), i) { "right" } else { "wrong" }
     }
-    if q.about == "call" && !isRead(newWalk(run, asideOf(i.home)).opens, i) {
-      return ""
-    }
+    if q.about == "call" && !isRead(askerOf(run, i.home).opens, i) { return "" }
     settle(run.solve, i, null, run.walk)
     return if q.about == "uses" { usesText(run.ts, i) } else { resultText(run, i) }
   }
   const m = run.modules[q.module]
   if m == null { return "none" }
-  const w = newWalk(run, asideOf(m))
+  // Many ask about the same names, and what a name is stays the same.
+  const key = q.about + " " + q.module + "#" + q.name
+  const had = run.means[key]
+  if had != null { return had }
+  const w = askerOf(run, m)
   const a = if q.about == "public" { publicOf(w, q.module, q.name) } else { answerOf(w, m, q.name) }
-  return if a == null { "none" } else { textOf(run, a) }
+  const says = if a == null { "none" } else { textOf(run, a) }
+  run.means[key] = says
+  return says
 }
 
 // Whether two instances that call a function as one of the same written type give the same.
@@ -620,6 +649,7 @@ function resultText(run: Run, i: Instance): string {
     + (if i.born { " born" } else { "" })
     + (if i.generic { " generic" } else { "" })
     + (if i.wide { " wide" } else { "" })
+    + (if i.home.set.has(i.name) { " set" } else { "" })
 }
 
 // Whether a value of type `t` has no parts that a caller could still make at another type.

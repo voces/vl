@@ -71,6 +71,7 @@ import {
 } from "../ir"
 import {
   RuntimeType,
+  UnitSig,
   repMint,
   repReserve,
   repSet,
@@ -108,7 +109,6 @@ import {
   RRecord,
   RepNode,
 } from "../rep_node"
-import { eqRepElem } from "../ir_eq"
 import { repNodeAt } from "../rep_table"
 import {
   repMapSlot,
@@ -453,6 +453,8 @@ const BYTE_HELPERS = [
   "__vl_u8_from__",
   "__vl_u8_len__",
   "__vl_u8_get__",
+  "__vl_u8_load8__",
+  "__vl_u8_store8__",
 ]
 const TEXT_HELPERS = ["__vl_str_of_u8__", "__vl_u8_of_str__"]
 
@@ -582,6 +584,7 @@ export function buildProgram(
     names.push(h)
   }
   const deletes = all.some((f) => f.code.stmts.some(isDelete))
+  const touches = all.some(touchesMemory)
   unitsOpen(
     {
       umImports: imports.length,
@@ -637,8 +640,8 @@ export function buildProgram(
   const k = if optimized { newKeptCode() } else { run.kept }
   k.made = []
   const made: Map<string, KeptUnit> = Map()
-  // The functions as the code generator got them, and at `-O` those whose code waits for all the others.
-  const irs: Map<string, IrFn> = Map()
+  // The functions' types, and at `-O` the functions whose code waits for all the others.
+  const sigs: Map<string, UnitSig> = Map()
   const waiting: PlanUnit[] = []
   const add = (key: string, own: Code | null, make: () => IrFn): string => {
     p.uses = Map()
@@ -655,7 +658,7 @@ export function buildProgram(
       digest,
       if own == null { [] } else { own.globals },
     )
-    irs[key] = ir
+    if own != null { spent(own) }
     if optimized {
       waiting.push({ puFn: ir, puNeeds: needs })
       return if p.missing != "" { "not built yet: " + p.missing } else { "" }
@@ -664,6 +667,7 @@ export function buildProgram(
     if p.missing != "" { return "not built yet: " + p.missing }
     if u.kuWhy != "" { return key + ": " + u.kuWhy }
     made[key] = u
+    sigs[key] = unitSig(ir)
     return ""
   }
   for key, x in parts {
@@ -676,6 +680,7 @@ export function buildProgram(
     const why = add(key, null, () => {
       const l = lookAt(p, a)
       const f = lookFunction(boxing(p), key, a.t, l)
+      addMapReads(p, f)
       for v in f.irVars { p.kin[v.vRep] = true }
       return f
     })
@@ -711,6 +716,7 @@ export function buildProgram(
         return { why: name + ": " + u.kuWhy, bytes: [], entries: [], units: [] }
       }
       made[name] = u
+      sigs[name] = unitSig(x.puFn)
     }
   }
   const units: KeptUnit[] = []
@@ -736,9 +742,15 @@ export function buildProgram(
     globals: kept,
     taken,
     helpers,
-    memory: if all.some(touchesMemory) || io { memory } else { null },
+    memory: if touches || io { memory } else { null },
   }
-  return fileOf(p, w, all, x, unitLinkOpen(k.store), units, irs)
+  return fileOf(p, w, all, x, unitLinkOpen(k.store), units, sigs)
+}
+
+// Lets go of the statements of `c`, once its IR is made: those of a large program don't fit beside its code.
+function spent(c: Code) {
+  c.stmts = []
+  c.vars = []
 }
 
 // Which names of `Code.globals` stand for a constant that the build says, and their values.
@@ -797,6 +809,12 @@ function repOf(p: Build, t: i32): i32 {
 function minted(p: Build, r: i32): i32 {
   const had = p.minted[r]
   if had != null { return had }
+  if shapeOf(p.ts, repType(p.layouts, r)) == NOTHING {
+    // Nothing says what a value of the type is, and none is ever made: it is stored as a number.
+    const number = repOf(p, I32)
+    p.minted[r] = number
+    return number
+  }
   const inner = p.minting
   p.minting = true
   const own = made(p, r, repAt(p.layouts, r))
@@ -980,12 +998,20 @@ function mintedMap(p: Build, r: i32): i32 {
   const own = repReserve()
   p.minted[r] = own
   const n = typeAt(p.ts, structure(p.ts, repType(p.layouts, r)))
+  const kids: i32[] = []
   const lists = n.kids.map((k) => {
     const one = if shapeOf(p.ts, k) == NOTHING { I32 } else { k }
-    if shapeOf(p.ts, one) == BOOL { return boolWords(p) }
-    return minted(p, storageOf(p.ts, p.layouts, listOf(p.ts, one, false)))
+    if shapeOf(p.ts, one) == BOOL {
+      kids.push(repOf(p, BOOL))
+      return boolWords(p)
+    }
+    const l = storageOf(p.ts, p.layouts, listOf(p.ts, one, false))
+    const own = minted(p, l)
+    const e = repAt(p.layouts, l)
+    // The list may hold this very map, and says nothing of its elements yet.
+    kids.push(if e is RList { minted(p, e.rlsElem) } else { NEVER })
+    return own
   })
-  const kids = lists.map((l) => eqRepElem(l))
   const set = n.form == "set"
   p.kids[own] = kids
   p.keyLists[own] = lists[0]
@@ -1045,6 +1071,7 @@ function boxing(p: Build): Boxing {
     rep: (r) => {
       const own = minted(p, r)
       p.kin[own] = true
+      if p.keyLists.has(own) { p.uses[repType(p.layouts, r)] = own }
       return own
     },
     repOf: (t) => repOf(p, t),
@@ -1499,22 +1526,26 @@ function irOf(p: Build, i: Instance): IrFn {
     placeSteps(s)
   }
   if p.several.length > 0 || p.unions { addSteps(p, f) }
-  if usesMap(p) {
-    const s = newSteps(f)
-    const reps = {
-      bool: repOf(p, BOOL),
-      int: plain,
-      long: repOf(p, I64),
-      keysOf: (m: i32) => p.keyLists[m] ?? -1,
-    }
-    const vars = f.irVars.length
-    addReads(s, f.irNodes.length, reps, p.deletes)
-    for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
-    placeSteps(s)
-  }
+  addMapReads(p, f)
   dropUnread(f, plain)
   noteStretches(f, c)
   return f
+}
+
+// Writes out what `f` reads of the maps that it walks.
+function addMapReads(p: Build, f: IrFn) {
+  if !usesMap(p) { return }
+  const s = newSteps(f)
+  const reps = {
+    bool: repOf(p, BOOL),
+    int: repOf(p, I32),
+    long: repOf(p, I64),
+    keysOf: (m: i32) => p.keyLists[m] ?? -1,
+  }
+  const vars = f.irVars.length
+  addReads(s, f.irNodes.length, reps, p.deletes)
+  for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
+  placeSteps(s)
 }
 
 // The numbers of each variable of `c` that holds a list of numbers which never changes: what reads one
@@ -2284,6 +2315,9 @@ function helperSig(p: Build, l: UnitLink, name: string): u8[] {
     putType(p, l, out, bytes)
     return out
   }
+  // These take the list as an eqref.
+  if name == "__vl_u8_load8__" { return [0x60, 2, 0x6d, 0x7f, 1, 0x7e] }
+  if name == "__vl_u8_store8__" { return [0x60, 3, 0x6d, 0x7f, 0x7e, 1, 0x7f] }
   return match name {
     "__vl_u8_new__" => sigOf(p, l, [I32], bytes)
     "__vl_u8_set__" => sigOf(p, l, [bytes, I32, I32], I32)
@@ -2323,15 +2357,14 @@ function fileOf(
   x: Outside,
   l: UnitLink,
   units: KeptUnit[],
-  irs: Map<string, IrFn>,
+  typed: Map<string, UnitSig>,
 ): Built {
   const code: u8[][] = units.map((u) => unitLink(l, u))
   // Before the types are counted: a parameter may be all that names one.
   const own = p.names
     .slice(x.imports.length, p.names.length - x.helpers.length)
     .map((k) => {
-      const f = irs[k]
-      const g = if f == null { { sgParams: [], sgResults: [] } } else { unitSig(f) }
+      const g = typed[k] ?? { sgParams: [], sgResults: [] }
       return sigText(p, l, g.sgParams, g.sgResults)
     })
   for h in x.helpers { own.push(helperSig(p, l, h)) }

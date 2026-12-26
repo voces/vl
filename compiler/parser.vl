@@ -15,7 +15,13 @@
 // `P`, and the arena `mk*` constructors. The parser's own `advance`/`peekTok`
 // cursor primitives stay private to this module.
 import { srcmapModOfTok } from "./srcmap"
-import { TokKind, foreignWordNote, keywordKind, tplPartStrLex } from "./lexer"
+import {
+  Gap,
+  TokKind,
+  foreignWordNote,
+  keywordKind,
+  tplPartStrLex,
+} from "./lexer"
 import { diagSpotOf } from "./tok_load"
 import { strListHas } from "./listutil"
 import {
@@ -37,8 +43,11 @@ import {
   ForPat,
   FuncDecl,
   Ident,
+  IdentEq,
   Index,
+  IsExpr,
   Member,
+  NegIs,
   OP_INDEX_GET,
   OP_INDEX_SET,
   OptMember,
@@ -93,6 +102,7 @@ import {
   getDeclName,
   i32ToStr,
   isBinOpFuncName,
+  isCompareOp,
   mkArrayLit,
   mkAsExpr,
   mkBinary,
@@ -136,8 +146,10 @@ import {
   mkUnionDecl,
   mkWhile,
   nodeAt,
+  nodesHold,
   opDeclName,
   paramAt,
+  pbSideOpen,
   recPatBinding,
   setAnnTs,
   setBodyTyDecl,
@@ -240,6 +252,8 @@ type ParseCx = {
   // each is a block.
   lblNames: string[],
   lblIsBlk: boolean[],
+  // The bodies that this parse leaves out or notes, if any.
+  bodies: Bodies | null,
   // How many patterns took an unnameable temporary (`patTempName`).
   patSerial: i32,
   // Second results, read right after the call that sets them. `parseArgs`: each argument's name,
@@ -295,6 +309,7 @@ function newParseCx(): ParseCx {
     shapeScope: [],
     lblNames: [],
     lblIsBlk: [],
+    bodies: null,
     patSerial: 0,
     argNames: [],
     callTyArgInst: false,
@@ -899,7 +914,7 @@ function takeSep(startsElem: boolean): boolean {
 
 // Binary-operator binding power; higher binds tighter, and `0` means "not a binary
 // operator", which is also the climber's loop-terminating sentinel. The ladder, loosest
-// first: `??`/`||` < `&&` < `|` < `^` < `&` < `==`/`!=` < relational < shifts < `+`/`-` <
+// first: `??`/`||` < `&&` < `==`/`!=` < relational < `|` < `^` < `&` < shifts < `+`/`-` <
 // `*` `/` `%`. A flat `==` ladder, since the common answer is `0`.
 function binPrec(kind: TokKind): i32 {
   // Exhaustive over `TokKind` and `_`-less: `0` is "not a binary operator", a real answer, so
@@ -926,22 +941,22 @@ function binPrec(kind: TokKind): i32 {
       return 11
     }
     "EQ" => {
-      return 7
+      return 4
     }
     "NE" => {
-      return 7
+      return 4
     }
     "LT" => {
-      return 8
+      return 5
     }
     "GT" => {
-      return 8
+      return 5
     }
     "LE" => {
-      return 8
+      return 5
     }
     "GE" => {
-      return 8
+      return 5
     }
     "AND" => {
       return 3
@@ -969,13 +984,13 @@ function binPrec(kind: TokKind): i32 {
       return 1
     }
     "PIPE" => {
-      return 4 // bitwise OR  (`|`  -> i32.or)
+      return 6 // bitwise OR  (`|`  -> i32.or)
     }
     "CARET" => {
-      return 5 // bitwise XOR (`^`  -> i32.xor) — between | and &
+      return 7 // bitwise XOR (`^`  -> i32.xor), between `|` and `&`
     }
     "AMPERSAND" => {
-      return 6 // bitwise AND (`&`  -> i32.and)
+      return 8 // bitwise AND (`&`  -> i32.and)
     }
     "SHL" => {
       return 9 // left shift           (`<<`  -> i32.shl)
@@ -2996,7 +3011,7 @@ function parseVariantAtom(cx: ParseCx) {
 // The binding power of `in` after an operand on the same line: the relational tier, so
 // `x in xs && y` is one refused comparison and one `&&`. Parsed only for the checker to refuse
 // with the receiver's own spelling; `in` stays a soft keyword that a `for` head consumes itself.
-const IN_PREC = 8
+const IN_PREC = 5
 
 // Precedence climbing from `minPrec`, seeded by an already-parsed `left`. A
 // binary expression anchors at its left operand's start offset (`leftPos`, the
@@ -3050,10 +3065,8 @@ function parseBinary(cx: ParseCx, left: i32, minPrec: i32, leftPos: i32) {
           leftPos,
         )
       } else {
-        // `??` never shares an unparenthesized operand chain with `||` or `&&`: they sit on
-        // one precedence tier here, so `a ?? b || c` would group left to right, a coin flip
-        // for the reader. A `Paren` operand is explicit grouping; only a direct `BinExpr`
-        // operand of the other family trips the error.
+        // `??` stands beside `||`, `&&`, a comparison or a type test only with parentheses, since languages
+        // disagree on whether `a ?? b == c` compares the value or the default (E1.2).
         const mixed = coalesceMixOp(opText, acc, right)
         if mixed != "" {
           parseErr(
@@ -3144,36 +3157,43 @@ function plainSpelling(from: i32, to: i32): string {
   return out
 }
 
-// The `binOp` of node `ix` when it is a (non-parenthesized) binary expression, else "".
+// The operator of node `ix` when it is a (non-parenthesized) binary expression or a type test, else "".
 function binOpOf(ix: i32) {
   if ix >= 0 && ix < P.nodes.length {
     const n = nodeAt(ix)
     if n is BinExpr { return n.binOp }
+    if n is IsExpr { return "is" }
+    if synAt(ix) is NegIs { return "!is" }
+    const s = synAt(ix)
+    if s is IdentEq { return s.ieOp }
   }
   return ""
 }
 
-// Building `l op r`: does the coalesce-versus-logical mixing rule fire? Returns the
-// conflicting operator's text for the diagnostic, or "" when the mix is fine. The rule's
-// vocabulary is closed — `??`, `||`, `&&` — and every binary node reaches this, so it
-// dismisses by width and first character before comparing a lexeme.
-function coalesceMixOp(op: string, l: i32, r: i32) {
-  if op.length < 2 { return "" }
-  const c0 = op[0]
-  if c0 == '?' {
-    if op != "??" { return "" }
+// Building `l op r`: the operator that `??` stands beside without parentheses where the reader could
+// group either way, or "" for a mix that is fine. A comparison, a type test, `&&` or `||` is such an
+// operand of `??`, and `??` is one of `&&` or `||`; it binds looser than a comparison, so it is never an
+// operand of one.
+function coalesceMixOp(op: string, l: i32, r: i32): string {
+  if op == "??" {
     const lo = binOpOf(l)
-    if lo == "||" || lo == "&&" { return lo }
+    if isTruthOp(lo) { return lo }
     const ro = binOpOf(r)
-    if ro == "||" || ro == "&&" { return ro }
-    return ""
+    return if isTruthOp(ro) { ro } else { "" }
   }
-  if c0 == '|' || c0 == '&' {
-    if op != "||" && op != "&&" { return "" }
-    if binOpOf(l) == "??" { return op }
-    if binOpOf(r) == "??" { return op }
-  }
-  return ""
+  if op != "||" && op != "&&" { return "" }
+  return if binOpOf(l) == "??" || binOpOf(r) == "??" { op } else { "" }
+}
+
+// Whether operator `op` gives a boolean.
+function isTruthOp(op: string): boolean {
+  return op == "&&"
+    || op == "||"
+    || op == "==="
+    || op == "!=="
+    || op == "is"
+    || op == "!is"
+    || isCompareOp(op)
 }
 
 // The expression entry point: a unary operand, then binary precedence climbing
@@ -4211,12 +4231,64 @@ function parseFuncBodyInner(
     kwTrimTo(cx, kwSaved)
     return oix
   }
-  const body = parseBlock(cx)
+  const body = parseFuncBlock(cx)
   const fix = mkFunc(name, typarams, params, ret, body, funcPos)
   mkDeclNameTok(fix, nameTok)
   btTyParamsTrimTo(cx, btTpSaved)
   kwTrimTo(cx, kwSaved)
   return fix
+}
+
+// The function bodies that the parse of a module leaves out, the module's first token, and how many it has
+// come by. Where it is to `note`, `made` gets those that the next parse may leave out.
+export type Bodies = {
+  gaps: Gap[],
+  base: i32,
+  at: i32,
+  note: boolean,
+  made: Gap[],
+}
+
+// The block of a function's body, its cursor on the `{`.
+function parseFuncBlock(cx: ParseCx): i32 {
+  const bodies = cx.bodies
+  if bodies == null { return parseBlock(cx) }
+  const open = P.pos
+  if bodies.at < bodies.gaps.length
+    && bodies.gaps[bodies.at].tok == open - bodies.base {
+    const g = bodies.gaps[bodies.at]
+    bodies.at = bodies.at + 1
+    nodesHold(g.nodes, g.ts, g.kids)
+    cx.patSerial = cx.patSerial + g.pats
+    P.pos = open + g.toks + 2
+    return P.nodes.length - 1
+  }
+  if !bodies.note || cx.btDepth != 0 || cx.arrowBody { return parseBlock(cx) }
+  const was = pbSideOpen()
+  const types = cx.btSeq
+  const pats = cx.patSerial
+  const body = parseBlock(cx)
+  const toks = P.pos - open - 2
+  // A type that a body declares is a statement of the module too.
+  if toks < 1 || cx.btSeq != types || kindAt(P.pos - 1) != "RBRACE" {
+    return body
+  }
+  const now = pbSideOpen()
+  bodies.made.push(
+    {
+      tok: open - bodies.base,
+      toks,
+      nodes: now[0] - was[0],
+      ts: now[2] - was[2],
+      kids: now[3] - was[3],
+      pats: cx.patSerial - pats,
+      from: tokStart(open) + 1,
+      to: tokStart(P.pos - 1),
+      line: tokLine(P.pos - 1),
+      col: tokCol(P.pos - 1),
+    },
+  )
+  return body
 }
 
 // The body slot of a function whose body is expression `e`.
@@ -6568,12 +6640,14 @@ function skipReexport() {
 // separator, which it inserts, and how many imports sit below the code, which it hoists.
 export function parseProgramFaithful(
   ownText: boolean = false,
+  bodies: Bodies | null = null,
 ): { root: i32, sepAt: i32[], lateImports: i32 } {
   // A fresh tree retires `driver.vl`'s parse bank: its row counts index the arena this
   // call is about to fill, and the entry's own re-parse is the case that would coincide.
   arenaEpochBump()
   const cx = newParseCx()
   cx.ownText = ownText
+  cx.bodies = bodies
   const p0 = peekTok().start // the first token of the source
   const stmts: i32[] = []
   // Whether a statement or declaration has been parsed: an import after one is refused, since
@@ -6647,10 +6721,13 @@ export function parseProgramFaithful(
 
 // Parse a whole program and lower it: the entry every compile reads. Returns the root node index.
 // `ownText` says the compiler wrote the text.
-export function parseProgram(ownText: boolean = false) {
+export function parseProgram(
+  ownText: boolean = false,
+  bodies: Bodies | null = null,
+) {
   const s0 = synCount()
   const n0 = P.nodes.length
-  const root = parseProgramFaithful(ownText).root
+  const root = parseProgramFaithful(ownText, bodies).root
   lowerSyntax(s0, n0)
   return root
 }

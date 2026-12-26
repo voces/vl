@@ -1,7 +1,7 @@
 // The functions that std calls by a name of the machine's: linear memory, atomics, vectors, and the
 // host's functions for files, processes and streams. Their tables are check_intrinsics.vl's.
 
-import { Call, Ident, NumLit, nodeAt } from "../ast"
+import { Call, Ident, NumLit } from "../ast"
 import {
   Intrinsic,
   fsIntrinsicArity,
@@ -14,8 +14,25 @@ import {
   simdRow,
   simdRowLaneMax,
 } from "../check_intrinsics"
-import { MemOpArm, Opnd, Rhs, ovOf } from "../ir"
-import { let_, readGlobal, stmt, writeGlobal } from "./code"
+import { MemOpArm, Opnd, Rhs, ovOf, sIf } from "../ir"
+import {
+  Callee,
+  assign,
+  branch,
+  call,
+  closeBody,
+  closeLoop,
+  imm,
+  leaveUnless,
+  let_,
+  local,
+  newLabel,
+  openBody,
+  readGlobal,
+  stepOn,
+  stmt,
+  writeGlobal,
+} from "./code"
 import { constAt, isRun } from "./consts"
 import { hostCall } from "./hosts"
 import {
@@ -32,7 +49,16 @@ import {
 } from "./table"
 import { listOf } from "./types"
 import { startsWith } from "std:str"
-import { Value, Walk, argumentsAt, fault, noValue, plain } from "./values"
+import {
+  Value,
+  Walk,
+  argumentsAt,
+  event,
+  fault,
+  noValue,
+  plain,
+} from "./values"
+import { nodeAt } from "./tree"
 
 // What a build says about its memory, as code reads it: the file writer puts the values in.
 export const FACTS = {
@@ -134,6 +160,56 @@ function done(w: Walk, r: Rhs, ty: i32, node: i32): Value {
   w.b.node = node
   if ty != VOID { return plain(ty, let_(w.b, ty, r)) }
   stmt(w.b, { efRhs: r })
+  return plain(VOID, ovOf(-1))
+}
+
+// `__log__(offset, length)`: prints the number of each pair in that part of memory. The first `i32` of a pair says
+// what the second is, and only 0, a plain number, is known.
+export function logged(w: Walk, n: Call, node: i32): Value {
+  const os = argumentsOf(w, "__log__", n, n.callArgs, [I32, I32], node)
+  const word = intrinsicOf("__load_i32__")
+  if os == null || word == null { return noValue() }
+  const at = local(w.b, I32)
+  assign(w.b, at, os[0])
+  const end = local(w.b, I32)
+  assign(w.b, end, let_(w.b, I32, { poOp: "add", poArgs: [ovOf(at), os[1]] }))
+  const read = (offset: i64) => let_(
+    w.b,
+    I32,
+    {
+      mmArgs: [ovOf(at)],
+      mmOp: word.inOp,
+      mmAlign: word.inAlign,
+      mmPrim: "i32",
+      mmSlot: -1,
+      mmOff: offset,
+    },
+  )
+  const out = newLabel(w.b)
+  const again = newLabel(w.b)
+  const outer = openBody(w.b)
+  leaveUnless(
+    w.b,
+    let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(at), ovOf(end)] }),
+    out,
+  )
+  const other = let_(w.b, BOOL, { poOp: "ne", poArgs: [read(0), imm(I32, 0)] })
+  const inner = openBody(w.b)
+  stmt(w.b, { tpWhy: 0 })
+  stmt(w.b, sIf(other, closeBody(w.b, inner), [], -1, false))
+  const f: Callee = {
+    key: "__print_i32__",
+    host: true,
+    back: false,
+    params: [I32],
+    result: VOID,
+  }
+  event(w, "host", f.key, node)
+  w.b.node = node
+  stmt(w.b, { efRhs: call(w.b, f, [read(4)]) })
+  stepOn(w.b, at, imm(I32, 8))
+  branch(w.b, again)
+  closeLoop(w.b, outer, again, out)
   return plain(VOID, ovOf(-1))
 }
 

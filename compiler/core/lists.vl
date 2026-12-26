@@ -5,7 +5,7 @@
 import { Held, Made, eitherExact, madeAlone, madeOpen, numeralAs } from "./made"
 import { given, givenSoFar, isOpen, withSets } from "./opens"
 import { deliver } from "./deliver"
-import { BinExpr, Ident, Index, nodeAt } from "../ast"
+import { BinExpr, Ident, Index } from "../ast"
 import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
 import {
   assign,
@@ -19,7 +19,7 @@ import {
   stmt,
 } from "./code"
 import { Tree, constAt, isRun, withParts } from "./consts"
-import { asKnown, bump, bumpElement } from "./nulls"
+import { asKnown, bump, bumpElement, stillKnown } from "./nulls"
 import { elementOf, keyOf } from "./joins"
 import { areOneEach, isGeneric } from "./known_funcs"
 import { byteAt, isStr } from "./strings"
@@ -85,8 +85,9 @@ import {
   unbuilt,
   wrote,
 } from "./values"
-import { slotType } from "./types"
+import { listOf, mapOf, setOf, slotType } from "./types"
 import { asSeen, eachWay, landsAs, literalOf } from "./unions"
+import { nodeAt } from "./tree"
 
 // ── what a list holds ───────────────────────────────────────────────────────
 
@@ -272,6 +273,8 @@ function outside(t: Tree, least: i64, most: i64): i64 | null {
 
 // ── parts of a new value ────────────────────────────────────────────────────
 
+const ALIKE_WRITE = "a write into several types of list that are stored as one"
+
 // Writes `v` to element `p` of one of several lists.
 function writeInto(w: Walk, p: Place, v: Value, at: i32, node: i32): Value {
   const x = inVariable(w, v)
@@ -279,6 +282,10 @@ function writeInto(w: Walk, p: Place, v: Value, at: i32, node: i32): Value {
   const os = operandsOf(w, p)
   const i = lasting(w, os[1])
   eachWay(w, plain(p.list.ty, os[0]), VOID, (l): Opnd => {
+    if isAlikeLists(w, l.ty) {
+      unbuilt(w, at, ALIKE_WRITE)
+      return ovOf(-1)
+    }
     const o = intoPart(w, x, l.ty, slotOf(w, l.ty), ownSlot(w, l.ty), "", at)
     if o == null { return ovOf(-1) }
     w.b.node = node
@@ -482,11 +489,11 @@ export function placeOf(
   const from = w.b.at.length
   const key = if isGone(o.ty) || !isKeyed(w, o.ty) { I32 } else { keyRead(w, o.ty) }
   const i = w.run.expr(w, n.idxIndex, key)
+  stillKnown(w, list, o.tick)
   if o.open >= 0 { fault(w, n.idxArr, { q: "unknown" }) }
   if o.ty == NEVER || i.ty == NEVER { return null }
   if o.ty != UNKNOWN
-    && !isLists(w, o.ty)
-    && listNode(w, o.ty) == null
+    && !isListy(w, o.ty)
     && !isStr(w, o.ty)
     && !isKeyed(w, o.ty) {
     if isAlikeLists(w, o.ty) {
@@ -495,6 +502,8 @@ export function placeOf(
         n.idxArr,
         "an element of several types of list that are stored as one",
       )
+    } else if membersOf(w.ts, o.ty).every((m) => isKeyed(w, m)) {
+      unbuilt(w, n.idxArr, "an entry of several types of map")
     } else {
       fault(w, n.idxArr, { q: "index", on: o.ty })
     }
@@ -511,8 +520,38 @@ export function isLists(w: Walk, t: i32): boolean {
     && membersOf(w.ts, t).every((m) => listNode(w, m) != null)
 }
 
+// Whether `t` is a list, or several types of list whose elements read alike.
+export function isListy(w: Walk, t: i32): boolean {
+  if listNode(w, t) != null || isLists(w, t) { return true }
+  if !isAlikeLists(w, t) { return false }
+  const boxed = isBox(w.ts, elementOf(w.ts, t))
+  return membersOf(w.ts, t).every(
+    (m) => isBox(w.ts, elementOf(w.ts, m)) == boxed,
+  )
+}
+
+// `v`, which may be a list, a map or a set of several types that are stored as one, as one of a type for all of them
+// that is only read.
+export function asOne(w: Walk, v: Value): Value {
+  if v.ty < 0 || isBox(w.ts, v.ty) { return v }
+  const ms = membersOf(w.ts, v.ty)
+  if ms.length < 2 { return v }
+  const form = madeAs(w, ms[0]).form
+  if form != "list" && form != "map" && form != "set"
+    || !ms.every((m) => madeAs(w, m).form == form) {
+    return v
+  }
+  const e = elementOf(w.ts, v.ty)
+  // The lists alone may tell what one element does not.
+  if isBox(w.ts, e) && !isBox(w.ts, elementOf(w.ts, ms[0])) { return v }
+  return plain(
+    if form == "list" { listOf(w.ts, e, true) } else if form == "set" { setOf(w.ts, e, true) } else { mapOf(w.ts, keyOf(w.ts, v.ty), e, true) },
+    v.op,
+  )
+}
+
 // Whether `t` is several types of list that are stored as one.
-export function isAlikeLists(w: Walk, t: i32): boolean {
+function isAlikeLists(w: Walk, t: i32): boolean {
   const ms = membersOf(w.ts, t)
   return ms.length > 1
     && !isBox(w.ts, t)
@@ -704,6 +743,7 @@ export function writeElement(
   if v.ty == VOID { fault(w, n.binRight, { q: "novalue" }) }
   if v.ty == NEVER || v.ty == VOID { return noValue() }
   if !writable(w, p.list.ty, n.binLeft, "index assignment") { return noValue() }
+  if isAlikeLists(w, p.list.ty) { return unbuilt(w, n.binLeft, ALIKE_WRITE) }
   if isLists(w, p.list.ty) {
     bump(w, "[]")
     return writeInto(w, p, v, n.binRight, node)

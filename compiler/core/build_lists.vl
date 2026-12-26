@@ -2,8 +2,9 @@
 // the arguments that a rest parameter takes. Everything is evaluated first and put together after, so
 // a list that a later part grows is copied grown.
 
+import { loosen } from "./records"
 import { elementOf } from "./joins"
-import { ArrayLit, Ident, NumLit, Spread, nodeAt } from "../ast"
+import { ArrayLit, Ident, NumLit, Spread } from "../ast"
 import { Opnd, ovOf, sIf } from "../ir"
 import { every, some } from "std:array"
 import {
@@ -21,7 +22,7 @@ import {
   stmt,
   storedAsNew,
 } from "./code"
-import { ownOf, widens } from "./fits"
+import { knownAs, ownOf, widens } from "./fits"
 import {
   builtAt,
   cutTo,
@@ -46,7 +47,14 @@ import {
 import { Made, eitherExact, eitherType } from "./made"
 import { addNumbers, addWide, armValue, besideNumbers } from "./joints"
 import { isOpen, openAt, openFunctions } from "./opens"
-import { same, shapeOf, typeKey } from "./shapes"
+import {
+  literalBase,
+  membersOf,
+  same,
+  shapeMembers,
+  shapeOf,
+  typeKey,
+} from "./shapes"
 import {
   BOOL,
   F64,
@@ -59,11 +67,11 @@ import {
   typeAt,
 } from "./table"
 import { listOf } from "./types"
+import { asOwn } from "./unions"
 import {
   Room,
   Value,
   Walk,
-  asDeclared,
   bare,
   eitherNow,
   factAt,
@@ -77,6 +85,7 @@ import {
   plain,
   raisedTo,
 } from "./values"
+import { nodeAt } from "./tree"
 
 // The most values that one instruction makes a list of.
 const AT_ONCE = 10000
@@ -100,6 +109,7 @@ export function listLiteral(
   want: i32,
   meet: Meet,
 ): Value {
+  loosen(w, node)
   const to = builtAt(w, raisedTo(w, node) ?? want, "list")
   if n.arrElems.length > AT_ONCE || n.arrElems.some(isSpread) {
     const p = partsOf(w, n.arrElems, to)
@@ -123,7 +133,7 @@ export function listLiteral(
     const v = armValue(w, e, read)
     if v.ty == VOID { fault(w, e, { q: "novalue" }) }
     if v.ty == VOID || v.ty == NEVER { known = false }
-    if to < 0 { asDeclared(w, v) }
+    if to < 0 { asOwn(w, v, e) }
     vs.push(v)
     marks.push(w.b.at.length)
   }
@@ -137,7 +147,8 @@ export function listLiteral(
   }
   const all = if to >= 0 { to } else if vs.length == 0 { listOf(w.ts, openAt(w.opens, placeName(w, node), "walk"), false) } else { typeOfAll(w, vs, n.arrElems, meet) }
   if all < 0 { return noValue() }
-  const ty = if to >= 0 || vs.length == 0 { all } else { takesFunctions(w, all, node) }
+  const small = if to >= 0 { -1 } else { smallIn(w, raisedTo(w, node) ?? want, all) }
+  const ty = if to >= 0 || vs.length == 0 { all } else if small >= 0 { small } else { takesFunctions(w, all, node) }
   const slot = slotOf(w, ty)
   const others = numbersOf(w, if to >= 0 { vs } else { [] })
   const elems = inOrder(
@@ -158,6 +169,23 @@ export function listLiteral(
   )
   v.made = listMade(w, vs, node, slot)
   return v
+}
+
+// The one list of small integers in `want` for a new list `t` of `i32`s, where no other list in it takes a number,
+// or -1.
+function smallIn(w: Walk, want: i32, t: i32): i32 {
+  if want < 0 || shapeOf(w.ts, elementOf(w.ts, t)) != I32 { return -1 }
+  const small: i32[] = []
+  for m in membersOf(w.ts, want) {
+    const n = listNode(w, m)
+    if n == null { continue }
+    if smallRange(shapeOf(w.ts, n.kids[0])) != null {
+      small.push(knownAs(w.ts, m))
+    } else if shapeMembers(w.ts, n.kids[0]).some((k) => isNum(literalBase(w.ts, k))) {
+      return -1
+    }
+  }
+  return if small.length == 1 { small[0] } else { -1 }
 }
 
 // Type `t` of the new list that literal `node` makes, where the list also takes the functions written there later.

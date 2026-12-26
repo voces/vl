@@ -11,10 +11,6 @@ import {
   LetDecl,
   P,
   Param,
-  nodeAt,
-  nodeTokOf,
-  tokCol,
-  tokLine,
   tokStreamLen,
 } from "../ast"
 import { radixLitTooWideMsg } from "../check_diag_text"
@@ -40,6 +36,7 @@ import {
   AskedPart,
   AskedPlace,
   AskedRange,
+  AskedTakers,
   AskedType,
   Finding,
   Why,
@@ -51,23 +48,26 @@ import {
   F64,
   I32,
   I64,
+  NULL,
   STR,
   Types,
   U8,
   UNKNOWN,
+  V128,
   intText,
 } from "./table"
-import { membersOf, showType } from "./shapes"
+import { membersOf, same, showType } from "./shapes"
 import { mixes } from "./joins"
 import { endsWith, join, replaceAll, split, startsWith } from "std:str"
 import { bare, placeText } from "./values"
 import { kindOf, knownAs } from "./fits"
 import { unproved } from "./types"
+import { nodeAt, nodeTokOf, tokCol, tokLine } from "./tree"
 
 export function words(ts: Types, a: Asked): string {
   if a is AskedName { return ofName(a) }
   if a is AskedPlace { return ofPlace(a) }
-  if a is AskedType { return ofType(a, showType(ts, a.on)) }
+  if a is AskedType { return ofType(ts, a, showType(ts, a.on)) }
   if a is AskedPart { return ofPart(a, showType(ts, a.on)) }
   if a is AskedFit {
     return if a.q == "shown" { ofShown(ts, a) } else { ofFit(a, showType(ts, a.to), showType(ts, a.from)) }
@@ -85,6 +85,7 @@ export function words(ts: Types, a: Asked): string {
       + "` may be read before it is assigned: "
       + (if a.name == "" { "this function reads it, and may run before then" } else { "running `" + a.name + "` here reaches it" })
   }
+  if a is AskedTakers { return ofTakers(ts, a) }
   if a is AskedDefault {
     return "parameter `"
       + a.param
@@ -132,11 +133,6 @@ function ofName(a: AskedName): string {
     "not generic" => "`"
       + a.name
       + "` is not generic, so it takes no type arguments — drop the `<…>`"
-    "generic let" => "cannot assign this function to `"
-      + a.name
-      + "`: it keeps the generic type of its initializer, so a function written to it must be generic too; to hold this one, write the type of `"
-      + a.name
-      + "`"
     "unbound" => "cannot infer type parameter `"
       + a.name
       + "`: no argument binds it, and the function's own body asks it to be one type"
@@ -195,7 +191,17 @@ function ofPlace(a: AskedPlace): string {
   }
 }
 
-function ofType(a: AskedType, on: string): string {
+// What a `for` over a `t`, shown as `on`, says.
+function loopText(ts: Types, t: i32, on: string): string {
+  if kindOf(ts, t).form != "record" {
+    return "for-in: expected a list, a map or a string, got " + on
+  }
+  return "a struct's fields are not a sequence, so `for … in "
+    + on
+    + "` has nothing to iterate — use a map (`Map<string, i32>`) for keyed iteration, or read the fields by name"
+}
+
+function ofType(ts: Types, a: AskedType, on: string): string {
   return match a.q {
     "index" => "cannot index " + on
     "no function" => "called value is not a function (" + on + ")"
@@ -203,6 +209,12 @@ function ofType(a: AskedType, on: string): string {
       + on
       + " needs a matching \"[]\" operator: an index that cannot be read cannot be written either"
     "spread" => "`...` spreads a list, and this is " + on + spreadNote(on)
+    "print" => "print expects one scalar or string value (i32 | i64 | f32 | f64 | boolean | string), got "
+      + on
+      + " — print the elements or fields individually, e.g. `print(xs[0])`"
+    "hole" => "an interpolation hole is `string`, i32 | i64 | boolean | f64 | f32, or a type whose own module declares `toString(self: T): string` — this one is "
+      + on
+    "loop" => loopText(ts, a.on, on)
     "no default" => "__array_new_default__ fills every slot with the element's default value, and "
       + on
       + " has none — use __array_new__(n, fill)"
@@ -311,6 +323,17 @@ function ofPart(a: AskedPart, on: string): string {
       + "` is `__callsite__`, so its type must be `{ file: string, line: i32, col: i32 }` — got "
       + on
     "condition" => a.name + "-condition: expected boolean, got " + on
+    "left" => "not all code paths return a value"
+      + (if a.name == "" { "" } else { " in '" + a.name + "'" })
+    "generic let" => "cannot assign "
+      + on
+      + " to `"
+      + a.name
+      + "`: it keeps the generic type of its initializer, so a function written to it must be generic too — to hold this one, annotate it, `let "
+      + a.name
+      + ": "
+      + on
+      + " = …`"
     "void tail" => (if a.name == "" { "this function" } else { "`" + a.name + "`" })
       + " returns "
       + on
@@ -358,6 +381,12 @@ function ofShown(ts: Types, a: AskedFit): string {
 function ofFit(a: AskedFit, to: string, from: string): string {
   return match a.q {
     "shown" => ""
+    "stored" => from
+      + " is not "
+      + to
+      + ": they store field `"
+      + a.name
+      + "` differently, and a record is shared, not copied: build a new one with a literal"
     "expected" | "closed" => (if a.name == "" { "" } else { a.name + ": " })
       + "expected "
       + to
@@ -437,8 +466,46 @@ function ofPair(ts: Types, a: AskedPair, left: string, right: string): string {
       + (if [a.left, a.right].some((t) => t == F32 || t == F64) { "f64" } else { "i64" })
       + "`)"
     "part equality" => numbersApart(a.op, left, right)
+    "functions" => "`"
+      + a.op
+      + "` compares values, and a function has none: `"
+      + left
+      + "` and `"
+      + right
+      + "` can both hold a function — "
+      + functionAdvice(ts, a)
+    "vectors" => vectorText(ts, a, left, right)
     "disjoint" => "cannot compare " + left + " with " + right
   }
+}
+
+function vectorText(
+  ts: Types,
+  a: AskedPair,
+  left: string,
+  right: string,
+): string {
+  const has = (t: i32) => membersOf(ts, t).some((m) => same(ts, m, V128))
+  if !has(a.left) && !has(a.right) {
+    return left
+      + " isn't equatable (a field is not value-comparable) — it holds a 128-bit vector, so compare its other parts"
+  }
+  return "`"
+    + a.op
+    + "` does not compare 128-bit vectors: "
+    + (if has(a.left) { left } else { right })
+    + " has four lanes and no single answer — compare lane by lane (`a.eq(b)` in std:simd) and select on the mask"
+}
+
+// What to write in place of `==` over two functions.
+function functionAdvice(ts: Types, a: AskedPair): string {
+  const forms = [a.left, a.right].map((t) => {
+    const ms = membersOf(ts, t).filter((m) => knownAs(ts, m) != NULL)
+    return if ms.length == 1 { kindOf(ts, ms[0]).form } else { "" }
+  })
+  if forms.includes("") { return "narrow both to the same arm first" }
+  const is_ = "use `" + a.op + "=` for identity"
+  return if forms.includes("record") { "compare the other fields, or " + is_ } else { is_ }
 }
 
 function numbersApart(op: string, left: string, right: string): string {
@@ -543,6 +610,29 @@ function ofNoMethod(a: AskedNoMethod): string {
     + (if n is LetDecl { n.letKw } else { "parameter" })
     + (if t < 0 { "" } else { " at " + intText(tokLine(t)) + ":" + intText(tokCol(t) + 1) })
     + ", not a function with a `self` parameter"
+}
+
+function ofTakers(ts: Types, a: AskedTakers): string {
+  const each = a.takes
+    .map((t) => "`self: " + showType(ts, t) + "`")
+    .join(" and ")
+  if a.q == "no method" {
+    return "no method '"
+      + a.name
+      + "' for "
+      + showType(ts, a.on)
+      + " — the function `"
+      + a.name
+      + "` takes "
+      + each
+  }
+  return "`."
+    + a.name
+    + "(…)` on "
+    + showType(ts, a.on)
+    + " matches more than one of "
+    + each
+    + " — give the value one of these types first, or rename one of the functions"
 }
 
 // How to write the bits of whole constant `text`, which number type `ty` only holds as a pattern.
@@ -824,7 +914,7 @@ export function ofFinding(ts: Types, a: Finding): string {
       + "; annotate to freeze the export"
     "written" => ""
     "redundant-type" => ty
-    "joins text" | "reads byte" | "reads scalar" => ""
+    "joins text" | "reads byte" | "reads present" | "reads scalar" => ""
     "same-type-members" => a.name
       + " ("
       + ty
