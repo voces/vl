@@ -2,7 +2,7 @@
 
 import { callOneOf } from "./sets"
 import { callThrough, funcAt } from "./stands"
-import { Asked } from "./asked"
+import { Asked, AskedTakers } from "./asked"
 import { Made, madeAt } from "./made"
 import {
   Opens,
@@ -14,7 +14,7 @@ import {
   resultAt,
   toldBy,
 } from "./opens"
-import { functionsIn, isUnsaid, kindOf } from "./fits"
+import { functionsIn, kindOf } from "./fits"
 import {
   ArrayLit,
   BinExpr,
@@ -39,6 +39,7 @@ import { deliver } from "./deliver"
 import { externCall, hostKey } from "./hosts"
 import {
   Answer,
+  Holes,
   Instance,
   NEW,
   SETTLED,
@@ -68,12 +69,13 @@ import { settle } from "./solve"
 import { floorCall } from "./floor"
 import { hole } from "./std_calls"
 import {
-  admits,
   byTypeName,
   homeOf,
   meaningsOf,
   publicsOf,
   rendererOf,
+  takersOf,
+  takesSelf,
 } from "./overloads"
 import {
   asksFor,
@@ -81,6 +83,7 @@ import {
   grantOf,
   signatureAt,
   unboundIn,
+  unbounded,
   writtenArgs,
 } from "./generics"
 import { grows } from "./growth"
@@ -345,12 +348,14 @@ function methodOf(
     if a.means == "machine" && number {
       return numberOp(w, a.name, n, x, of, node)
     }
-    if takesSelf(w, a, x) { return callTo(w, a, n, x, of, node, null, want) }
   }
-  for near in byTypeName(w, x.ty, name) {
-    if takesSelf(w, near, x) {
-      return callTo(w, near, n, x, of, node, null, want)
+  for found in [all, byTypeName(w, x.ty, name)] {
+    const fit = takersOf(w, found, x)
+    if fit.length > 1 {
+      fault(w, n.callFn, takers("several take", name, x.ty, fit))
+      return noValue()
     }
+    if fit.length == 1 { return callTo(w, fit[0], n, x, of, node, null, want) }
   }
   // `boundBy` lets through only a method that this module has too.
   if asksFor(w, name) {
@@ -382,24 +387,36 @@ function methodOf(
       return unbuilt(w, node, "this function of std")
     }
   }
-  for a in all {
-    const s = a.sig
-    if s != null && s.self && kindOf(w.ts, s.params[0]).form == "union" {
-      return unbuilt(w, node, "a method of a union")
-    }
-  }
   const by = if own != null && !own.ahead { own.func?.decl ?? own.node } else { all.find((a) => a.sig == null || !a.sig.self)?.node ?? -1 }
   fault(
     w,
     n.callFn,
-    if by < 0 { { q: "member", on: x.ty, name } } else { { q: "not a method", name, by } },
+    if by >= 0 { { q: "not a method", name, by } } else if all.every((a) => a.sig == null) { { q: "member", on: x.ty, name } } else { takers("no method", name, x.ty, all) },
   )
   return noValue()
+}
+
+// Question `q` of method `name` on a value of type `on`, which the functions `all` are about.
+function takers(
+  q: "no method" | "several take",
+  name: string,
+  on: i32,
+  all: Answer[],
+): AskedTakers {
+  const takes: i32[] = []
+  for a in all {
+    const s = a.sig
+    if s != null && s.params.length > 0 && s.params[0] >= 0 {
+      takes.push(s.params[0])
+    }
+  }
+  return { q, name, on, takes }
 }
 
 // The type that a record written out as the receiver is built at: that of the `self` that takes it, or -1.
 export function selfFor(w: Walk, all: Answer[], node: i32): i32 {
   if !(nodeAt(node) is ObjLit) { return -1 }
+  let at = -1
   for a in all {
     const s = a.sig
     if s != null
@@ -407,17 +424,12 @@ export function selfFor(w: Walk, all: Answer[], node: i32): i32 {
       && s.params[0] >= 0
       && !hasHole(w.ts, s, s.params[0])
       && recordNode(w, s.params[0]) != null {
-      return s.params[0]
+      // What the record has says which of several takes it.
+      if at >= 0 { return -1 }
+      at = s.params[0]
     }
   }
-  return -1
-}
-
-// Whether a method call on `x` calls function `a`.
-export function takesSelf(w: Walk, a: Answer, x: Value): boolean {
-  const s = a.sig
-  // A parameter that has no type yet takes the method's.
-  return s != null && s.self && (isUnsaid(w.ts, x.ty) || admits(w, s, x.ty))
+  return at
 }
 
 // Walks argument `a` of a call of something unknown.
@@ -735,19 +747,23 @@ function run(
     return externCall(w, a.name, s, given, node)
   }
   const h = s.holes
-  const bare = s.params.map((_p) => false)
+  // The parameters that the body has a say in: with no type written, or with a type parameter in it that has no
+  // bound (T9.5).
+  const free = if h == null || args.length > 0 { [] } else { unbounded(a.node, h.types) }
+  const loose = s.params.map((p) => p < 0 || hasPart(w.ts, p, free))
+  const holed = s.params.map(
+    (p) => h != null && args.length == 0 && p >= 0 && hasPart(w.ts, p, h.types),
+  )
+  let bare = s.params.map((_p) => false)
   const through = if h == null || args.length > 0 { -1 } else { onlyFrom(w.ts, s, h.types) }
   if h != null {
-    const parts = s.params.map((p) => hasPart(w.ts, p, h.types))
     const met = boundBy(w, a, h, s, vs, node, want)
     if met == null { return noValue() }
     const bound = met.map((t) => settledName(w.ts, t))
     const at = signatureAt(w, a, bound, node)
     if at == null { return noValue() }
     s = withMore(at, nodes.length - at.params.length)
-    for p, k in s.params {
-      bare[k] = args.length == 0 && parts[k] && same(w.ts, p, vs[k].ty)
-    }
+    bare = s.params.mapIndexed((p, k) => holed[k] && same(w.ts, p, vs[k].ty))
     types_ = bound
     if within != null {
       if bound.some((t) => isOpen(w.opens, t)) {
@@ -761,20 +777,20 @@ function run(
     }
   }
   const small = s.result < 0 && w.i.narrow.has(factAt(w, node))
-  const result = s.result
-  const written = s.params
-  const args_ = types_.map((t) => anyOpen(w.opens, t))
+  const first_: Bound = { s, args: types_.map((t) => anyOpen(w.opens, t)) }
+  let now = first_
   // Whether it is a function that nothing calls whose types grow.
   let idle = false
   // A type that the call gives has no name in the instance, which other calls share. Null where the types
   // of such calls grow without end.
   const askAt = (types: i32[], asked: i32): Instance | null => {
-    if asked < 0 && grows(w.run, w.i, a.node, types.concat(args_), node) {
-      idle = types.concat(args_).some((t) => hasPart(w.ts, t, [UNKNOWN]))
+    const all = types.concat(now.args)
+    if asked < 0 && grows(w.run, w.i, a.node, all, node) {
+      idle = all.some((t) => hasPart(w.ts, t, [UNKNOWN]))
       return null
     }
     const own = types.mapIndexed(
-      (t, k) => if written[k] < 0 || isOpen(w.opens, t) { anyOpen(w.opens, t) } else { t },
+      (t, k) => if now.s.params[k] < 0 || isOpen(w.opens, t) { anyOpen(w.opens, t) } else { t },
     )
     const i = instanceOf(
       w.ts,
@@ -783,8 +799,8 @@ function run(
       a.name,
       a.node,
       own,
-      args_,
-      result,
+      now.args,
+      now.s.result,
       if asked < 0 { -1 } else { anyOpen(w.opens, asked) },
       small,
     )
@@ -800,14 +816,33 @@ function run(
     noteAsk(w.i, "call", a.home.key, i.key, i)
     return i
   }
-  const ask = (types: i32[]) => askAt(types, -1)
-  const at = chosen(w, ask, s.params, nodes, vs, node)
+  // The type parameters are bound anew where the body gives an argument another type than its own.
+  const ask = (types: i32[]) => {
+    const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, types, node, want) }
+    now = next ?? first_
+    if h == null { return askAt(types, -1) }
+    return askAt(
+      types.mapIndexed(
+        (t, k) => if holed[k] { placed(
+          w,
+          plain(if next == null { vs[k].ty } else { t }, vs[k].op),
+          now.s.params[k],
+        ) } else { t },
+      ),
+      -1,
+    )
+  }
+  const at = chosen(w, ask, s.params, loose, nodes, vs, node)
   if at == null {
     if idle { return goneBy([UNKNOWN]) }
     fault(w, node, { q: "grows", name: a.name })
     return noValue()
   }
   let i = at
+  if now !== first_ {
+    s = now.s
+    bare = s.params.mapIndexed((p, k) => holed[k] && same(w.ts, p, vs[k].ty))
+  }
   const os = argumentsAt(
     w,
     nodes,
@@ -843,7 +878,7 @@ function run(
     parts: null,
     exact: if i.exact < 0 || isOpen(w.opens, i.exact) { null } else { i.exact },
     empty: false,
-  } } else if i.hands >= 0 { handedBack(vs[i.hands]) } else if through >= 0 && !(vs[through].made?.empty ?? false) { handedBack(vs[through]) } else { null }
+  } } else if i.hands >= 0 && loose[i.hands] { handedBack(vs[i.hands]) } else if through >= 0 && !(vs[through].made?.empty ?? false) { handedBack(vs[through]) } else { null }
   if i.gives >= 0 {
     ty = raisedTo(w, node) ?? ty
     // No code can add to what only a loop goes over.
@@ -899,7 +934,7 @@ function run(
   const v = plain(ty, let_(w.b, ty, r))
   if i.open && i.wide { v.wide = factAt(w, node) }
   for p, k in i.params {
-    if p == I64 && s.params[k] < 0 && vs[k].ty == I32 {
+    if p == I64 && loose[k] && first_.s.params[k] != I64 && vs[k].ty == I32 {
       v.wide = factAt(w, node)
     }
   }
@@ -945,12 +980,63 @@ export function isLiteral(node: i32): boolean {
   return n is ObjLit || n is ArrayLit || n is Paren && isLiteral(n.parInner)
 }
 
-// The instance that a call at `vs` runs. A parameter with no written type takes its argument's,
-// except that the body has a say in a number written in the call (T9.5, T9.5a). Null where `ask` gives none.
+// A signature at the types that a call binds its type parameters to, which are `args`, after those of the
+// functions around it.
+type Bound = { s: Signature, args: i32[] }
+
+// What the call binds where its arguments have the types `types`, some of them as the body uses them. Null where
+// those are the arguments' own, as in `first`, or where another argument has no way to what is bound then.
+function boundAt(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  sig: Signature,
+  first: Bound,
+  vs: Value[],
+  types: i32[],
+  node: i32,
+  want: i32,
+): Bound | null {
+  const own = vs.mapIndexed((v, k) => {
+    const p = first.s.params[k]
+    const isOwn = k >= sig.params.length
+      || !hasPart(w.ts, sig.params[k], h.types)
+      || same(w.ts, types[k], placed(w, v, p))
+    return if isOwn { v } else { plain(types[k], v.op) }
+  })
+  if own.mapIndexed((v, k) => v === vs[k]).every((x) => x) { return null }
+  const said = w.faults.length
+  const met = boundBy(w, a, h, sig, own, node, want)
+  const s = if met == null { null } else { signatureAt(w, a, met.map((t) => settledName(w.ts, t)), node) }
+  const fits = s != null
+    && w.faults.length == said
+    && s.params
+    .mapIndexed((p, k) => isTaken(w, own[k], p))
+    .every((x) => x)
+  while w.faults.length > said { w.faults.pop() }
+  if met == null || s == null || !fits { return null }
+  const around = first.args.slice(0, first.args.length - h.types.length)
+  return {
+    s: withMore(s, vs.length - s.params.length),
+    args: around.concat(met.map((t) => anyOpen(w.opens, settledName(w.ts, t)))),
+  }
+}
+
+// Whether argument `v` goes to a parameter of type `p`.
+function isTaken(w: Walk, v: Value, p: i32): boolean {
+  if p < 0 || deliver(w.ts, v.ty, p, false).how != "refused" { return true }
+  const m = v.made
+  return v.tree != null && constAt(v.tree, unnamed(w.ts, p)).amiss == "none"
+    || m != null && deliver(w.ts, m.ty, p, true).how != "refused"
+}
+
+// The instance that a call at `vs` runs. A parameter that is `loose` takes its argument's type,
+// except that the body has a say in what is written in the call (T9.5, T9.5a). Null where `ask` gives none.
 function chosen(
   w: Walk,
   ask: (types: i32[]) => Instance | null,
   params: i32[],
+  loose: boolean[],
   nodes: i32[],
   vs: Value[],
   node: i32,
@@ -960,7 +1046,7 @@ function chosen(
   for p, k in params {
     types.push(if p < 0 { vs[k].ty } else { placed(w, vs[k], p) })
     told.push(
-      p < 0
+      loose[k]
         && (vs[k].made != null
         || vs[k].tree != null && isWritten(nodes[k])
         || isLiteralAt(vs[k], nodes[k])),
@@ -1000,7 +1086,19 @@ function chosen(
       wide.push(k)
     }
   }
-  if wide.length == 0 || w.i.narrow.has(factAt(w, node)) { return ask(types) }
+  if wide.length == 0 { return ask(types) }
+  // Where a use needs the result as an `i32`, those that make it an `i64` stay `i32`s.
+  if w.i.narrow.has(factAt(w, node)) {
+    const result = ask(types)?.result ?? -1
+    for k in wide {
+      types[k] = I64
+      const one = ask(types)
+      if one == null || !isRight(w, one) || one.result != result {
+        types[k] = I32
+      }
+    }
+    return ask(types)
+  }
   // As many of them as the body takes at an `i64`. One that it does not take stays an `i32`.
   const all = types.slice(0, types.length)
   for k in wide { all[k] = I64 }
