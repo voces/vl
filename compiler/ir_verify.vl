@@ -18,6 +18,7 @@ import {
   repBoolNiche,
   repIsNoValue,
   repIsScalar,
+  repPackedRow,
   repPrim,
   repSubWord,
   repWhat,
@@ -614,6 +615,11 @@ function globalReadAtTyOrStorage(sym: i32, dst: i32, at: i32): boolean {
   return st >= 0 && dst == repNodeOfTy(st)
 }
 
+// Whether a list whose elements have rep `el` holds a value of rep `r` as a boolean in a byte, as units do.
+function boolByte(el: i32, r: i32): boolean {
+  return vf.irUnit && r == vfBool && repPackedRow(el) == 0
+}
+
 // Rule 2's list receiver `v` of an operation at node `at`, a variable the operation reads more than
 // once: its element rep, -1 off a list.
 function listElemOf(v: Opnd, at: i32): i32 {
@@ -948,7 +954,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       const nulUnit = repPrim(el) == "null"
       const want = if packed || nulUnit { vfI32 } else { el }
       for e in r.mlElems {
-        if opRep(e) != want {
+        if opRep(e) != want && !boolByte(el, opRep(e)) {
           return fail(2, at, "an element's rep is not the list's")
         }
       }
@@ -994,7 +1000,9 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       const fw = if repPrim(fe) == "null" { vfI32 } else { fe }
       for v in r.lnFill {
         // A unit holds a packed element as a plain i32.
-        if opRep(v) != fw && !(repSubWord(fe) && opRep(v) == vfI32) {
+        if opRep(v) != fw
+          && !(repSubWord(fe) && opRep(v) == vfI32)
+          && !boolByte(fe, opRep(v)) {
           return fail(2, at, "the fill's rep is not the element's")
         }
       }
@@ -1058,6 +1066,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       // A sub-word element (`repSubWord`) reads into an i32.
       const packed = repSubWord(kidAt(l, 0)) && dst == vfI32
+        || boolByte(kidAt(l, 0), dst)
       // A nullable element may read recovered at its inner rep.
       const en = repNodeAt(kidAt(l, 0))
       const recovered = en is RNullable && en.rnInner == dst
@@ -1218,7 +1227,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       // A packed list's element is pushed as a plain i32, which its backing truncates; a `null[]`
       // list's as its i32 storage's sentinel.
       const want = if repSubWord(el) || repPrim(el) == "null" { vfI32 } else { el }
-      if vfRule == 0 && opRep(r.lpX) != want {
+      if vfRule == 0 && opRep(r.lpX) != want && !boolByte(el, opRep(r.lpX)) {
         return fail(2, at, "a push of a non-element")
       }
       if dst >= 0 && dst != vfI32 {
@@ -1264,7 +1273,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
         return fail(2, at, "an element's index is an i32 read again")
       }
       // A packed element is the i32 it is read as; a union's box read at a union is that box.
-      const vr = if repSubWord(el) { vfI32 } else { el }
+      const vr = if boolByte(el, dst) { dst } else if repSubWord(el) { vfI32 } else { el }
       const dn = repNodeAt(dst)
       const boxes = repIsBoxShaped(dst) && repIsBoxShaped(vr)
       const nul = r.elNul && dn is RNullable && dn.rnInner == vr
@@ -2114,7 +2123,9 @@ function stmt(id: i32, prev: i32) {
       const asI32 = ln is RList
         && (repSubWord(ln.rlsElem) || repPrim(ln.rlsElem) == "null")
       const want = if asI32 { vfI32 } else { kidAt(l, 0) }
-      if (!(ln is RList) || opRep(n.lsIx) != vfI32 || want != opRep(n.lsSrc)) {
+      const fits = want == opRep(n.lsSrc)
+        || boolByte(kidAt(l, 0), opRep(n.lsSrc))
+      if (!(ln is RList) || opRep(n.lsIx) != vfI32 || !fits) {
         return fail(2, id, "an element write's reps do not match the list")
       }
       0

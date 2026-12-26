@@ -1451,7 +1451,9 @@ error where the function returns a value: by its return type, or through a value
 elsewhere in its body. An assignment is a statement there, not a value; an `if` with no `else`
 is a statement whose arm's last expression is the body's tail in turn; `const _ = e` keeps only
 `e`'s effect. Anywhere else, a pure expression at the tail warns
-(`discarded-tail-value`) and a call does not. Both carry a fix that inserts `return`.
+(`discarded-tail-value`). A call there warns only where it has no other effect
+(`unused-pure-expression`, [diagnostics.md §D3.1](diagnostics.md#d3-1)). The error and
+`discarded-tail-value` carry a fix that inserts `return`.
 
 It exists so that an accidental tail value cannot silently change a function's inferred type: it
 cannot become the result, and it cannot be dropped from a function whose `return`s give one, which

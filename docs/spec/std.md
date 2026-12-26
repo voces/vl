@@ -271,7 +271,7 @@ source, which `vl std --dump <dir>` writes out.
 | `std:io` | this program's standard streams as values written to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) |
 | `std:json` | RFC 8259 JSON as a VL value tree, and the value at a path in it ([STD3.9](#std3-9)) |
 | `std:map` | updating a map entry in place |
-| `std:math` | deterministic trig, length, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's); `PI`, `INFINITY` and `NAN` are constants at their use's width ([expressions.md §E9.1](expressions.md#e9-1)), and its functions are generic over `f64` and `f32` |
+| `std:math` | deterministic trig and hyperbolics, length, cube root, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's); `PI`, `INFINITY` and `NAN` are constants at their use's width ([expressions.md §E9.1](expressions.md#e9-1)), and its functions are generic over `f64` and `f32` |
 | `std:options` | long command-line options read out of an argument list |
 | `std:panic` | stopping this program on a bug |
 | `std:path` | POSIX-style path text: the directory part, the file name, the extension, joining |

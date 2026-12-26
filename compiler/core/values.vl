@@ -33,6 +33,7 @@ import {
   imm,
   joinVar,
   let_,
+  local,
   newBuilder,
   openBody,
   readGlobal,
@@ -46,6 +47,7 @@ import {
   Binding,
   Called,
   Deed,
+  Drop,
   Event,
   Host,
   Instance,
@@ -86,7 +88,15 @@ import { arrive, deliver } from "./deliver"
 import { looksOf } from "./looked"
 import { Listener, nameTokOf } from "./hear"
 import { nodeLastTok } from "../fmt_util"
-import { Made, leavesOut, madeAt } from "./made"
+import {
+  Made,
+  eitherExact,
+  eitherMade,
+  inner,
+  leavesOut,
+  madeAt,
+  withElement,
+} from "./made"
 import {
   NO,
   functionsIn,
@@ -121,7 +131,7 @@ import {
 } from "./shapes"
 import { split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
-import { heldAt, isView, listOf, seenAs, slotType, varies } from "./types"
+import { heldAt, isView, seenAs, slotType, varies } from "./types"
 
 export function binding(
   name: string,
@@ -142,6 +152,7 @@ export function binding(
     width,
     writes: 0,
     from: -1,
+    brought: -1,
     wide: -1,
     written: false,
     cell: "",
@@ -184,6 +195,8 @@ export type Value = {
   joint: i32,
   // Whether it is chosen from constants, and holds the bits of a radix one that spells another number.
   bits: boolean,
+  // Whether it is a text that a name stands for, which goes to no nominal type (T10.2).
+  called: boolean,
   // The least `n` for which what wrote it says that it is a whole number from 0 to below 2^n, or -1.
   room: i32,
 }
@@ -282,6 +295,7 @@ export type Walk = {
   again: boolean,
   faults: Fault[],
   said: Said[],
+  drops: Drop[],
   calls: Called[],
   // The instance whose body this is.
   i: Instance,
@@ -340,6 +354,8 @@ export type Walk = {
   room: Map<i32, Room>,
   // The variable that counts the elements stored so far in the list in a slot, or -1.
   stored: Map<i32, i32>,
+  // For the node of a new list or map, what the walk saw go into it so far (`Made.exact`), or -1 where that is not known.
+  within: Map<i32, i32>,
   // The `match`es being walked over a value that no name has, each with the variable that holds it.
   matched: { node: i32, b: Binding }[],
   // The choices being walked that are made before the place of the value has a say, as nodes.
@@ -348,6 +364,11 @@ export type Walk = {
   copies: Copy[],
   // The value of each expression that is evaluated already, for a call that takes its node.
   ready: Map<i32, Value>,
+  // The node whose value a loop goes over and nothing else reads, or -1.
+  passing: i32,
+  // The functions that stand as a part of the value which the walk gives a variable: none of them runs before
+  // the variable has it.
+  kept: i32[],
 }
 
 // The copy of a field walk's body that is walked for field `name`, at place `index`, of type `ty`, of record
@@ -393,6 +414,8 @@ export type Run = {
   // By name, what keeps the types of the variables of common_vars.vl; and by function, the names of its own.
   commons: Map<string, Instance>,
   commonIn: Map<i32, string[]>,
+  // By function: the names that it says as a value more than once, or where that may run again (closures.vl).
+  saidOften: Map<i32, string[]>,
   // What the program takes from its host, by name, in the order it is first declared.
   hosts: Map<string, Host>,
   // The key of the module whose variables may still change their types, or "", and whether one has
@@ -486,6 +509,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     again: false,
     faults: [],
     said: [],
+    drops: [],
     calls: [],
     i,
     events: [],
@@ -518,8 +542,11 @@ export function newWalk(run: Run, i: Instance): Walk {
     pushed: -1,
     room: Map(),
     stored: Map(),
+    within: Map(),
     nested: [],
     ready: Map(),
+    passing: -1,
+    kept: [],
     opens: {
       ts: run.ts,
       i,
@@ -547,21 +574,24 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     if b.ty != NEVER { op = readGlobal(w.b, b.cell, b.ty) }
   } else if b.common >= 0 {
     w.b.node = node
-    const whole = heldAt(w.ts, typeAt(w.ts, b.common).kids[0])
-    op = let_(
-      w.b,
-      whole,
-      {
-        gfV: ovOf(b.slot),
-        gfIx: 0,
-        gfAt: -1,
-        gfStored: false,
-        gfStr: false,
-        gfShared: false,
-      },
-    )
-    // One declared with no value is null until its first write, which each read comes after.
-    op = w.run.narrowed(w, op, whole, b.ty)
+    // One that holds itself has no type in the first round.
+    if b.ty != NEVER {
+      const { ix, whole } = commonPlace(w, b)
+      op = let_(
+        w.b,
+        whole,
+        {
+          gfV: ovOf(b.slot),
+          gfIx: ix,
+          gfAt: -1,
+          gfStored: false,
+          gfStr: false,
+          gfShared: false,
+        },
+      )
+      // One declared with no value is null until its first write, which each read comes after.
+      op = w.run.narrowed(w, op, whole, b.ty)
+    }
   }
   return {
     ty: b.ty,
@@ -578,6 +608,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    called: false,
     room: -1,
   }
 }
@@ -718,6 +749,7 @@ export function plain(ty: i32, op: Opnd): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    called: false,
     room: -1,
   }
 }
@@ -738,6 +770,7 @@ export function constant(t: Tree): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    called: false,
     room: -1,
   }
 }
@@ -898,6 +931,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     maybe: v.maybe,
     joint: v.joint,
     bits: v.bits,
+    called: v.called,
     room: v.room,
   }
 }
@@ -959,6 +993,11 @@ export function isNum(t: i32): boolean {
   return t == I32 || t == I64 || t == F32 || t == F64
 }
 
+// The parameter whose value `b` holds and whose type its uses may choose, or -1.
+export function givenBy(b: Binding): i32 {
+  return if b.from >= 0 { b.from } else { b.brought }
+}
+
 // Notes that `v` goes to a place written at type `to`.
 export function asked(w: Walk, v: Value, at: i32) {
   const to = unnamed(w.ts, at)
@@ -969,13 +1008,14 @@ export function asked(w: Walk, v: Value, at: i32) {
       notesNeeded(w, r)
     }
   }
-  if r == null || r.from < 0 || r.writes != v.writes { return }
+  const from = if r == null { -1 } else { givenBy(r) }
+  if r == null || from < 0 || r.writes != v.writes { return }
   const among = isAmong(w, to)
   if !isNum(to) && !among && (isNum(shapeOf(w.ts, r.ty)) || !isClosed(w, to)) {
     return
   }
   if isUnsaid(w.ts, r.ty) && holdsUnsaid(w.ts, to) { return }
-  const u = w.i.uses[r.from]
+  const u = w.i.uses[from]
   if u.first < 0 { u.first = to }
   if to == I64 { u.wide = true }
 }
@@ -1065,6 +1105,23 @@ export function isCommonRecord(ts: Types, t: i32): boolean {
   return t >= 0 && startsWith(ts.nodes[t].name, COMMON)
 }
 
+// Whether shared record `t` is known by its name alone, as one whose variable holds functions that use the
+// variable: the type of what it holds would have itself as a part.
+export function isByName(ts: Types, t: i32): boolean {
+  return isCommonRecord(ts, t) && ts.nodes[t].form == "known"
+}
+
+// The place that shared variable `b` has in its record, and the type there.
+export function commonPlace(w: Walk, b: Binding): { ix: i32, whole: i32 } {
+  if isByName(w.ts, b.common) {
+    return {
+      ix: 1,
+      whole: heldAt(w.ts, unionOf(w.ts, [slotType(w.ts, b.ty), NULL])),
+    }
+  }
+  return { ix: 0, whole: heldAt(w.ts, typeAt(w.ts, b.common).kids[0]) }
+}
+
 // What keeps the type of the variable of common_vars.vl that has `name`, in every function that uses it.
 export function commonHolder(w: Walk, name: string): Instance {
   const had = w.run.commons[name]
@@ -1088,7 +1145,11 @@ export function keeperOf(w: Walk, b: Binding, node: i32): Instance {
 
 // What a function that uses `b` around it is handed: its value, or the record that it lives in.
 export function handed(w: Walk, b: Binding, node: i32): Value {
-  return if b.common < 0 { readOf(w, b, node) } else { plain(b.common, ovOf(b.slot)) }
+  if b.common < 0 { return readOf(w, b, node) }
+  if !isByName(w.ts, b.common) { return plain(b.common, ovOf(b.slot)) }
+  const at = local(w.b, b.common)
+  assign(w.b, at, let_(w.b, b.common, { dvV: ovOf(b.slot), dvOp: "retag" }))
+  return plain(b.common, ovOf(at))
 }
 
 // The instance that keeps the type of the `let` at `node`: its cell, or the one being walked.
@@ -1099,6 +1160,7 @@ export function holderOf(w: Walk, node: i32): Instance {
 // Whether a variable that functions share holds `m`: only a use of its own name may make it anew.
 export function isShared(w: Walk, m: Made): boolean {
   return m.at.some((k) => w.run.cells[k] != null)
+    || m.lists.some((l) => isShared(w, l.made))
 }
 
 // Whether a use may give a variable that `h` keeps another type.
@@ -1135,35 +1197,88 @@ export function raisedTo(w: Walk, node: i32): i32 | null {
 // makes it so.
 function remade(w: Walk, v: Value, to: i32): boolean {
   const m = v.made
+  if m == null { return false }
+  // What a use in this round gave its open parts, the next round reads.
+  const now = given(w.opens, v.ty)
+  if w.again && now != v.ty && same(w.ts, now, to) { return true }
   // Only a literal where it is written may leave a field out (T4.4).
-  return m != null
-    && !(v.read != null && leavesOut(w.ts, m.ty, split(w.ts, to, NULL).no))
+  return !(v.read != null && leavesOut(w.ts, m.ty, split(w.ts, to, NULL).no))
     && madeAgain(w, m, v.ty, to)
 }
 
-function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
-  const t = madeAt(w.ts, m, have, to)
-  const l = m.list
-  if t >= 0 && l != null {
-    return madeAgain(w, l.made, l.ty, listOf(w.ts, t, false))
+// What `v` is where something other than its name gives it, as a call that it goes to does. One with a name gets no more fields (T4.4).
+export function handedBack(v: Value): Made | null {
+  const m = v.made
+  if m == null || v.read == null { return m }
+  return {
+    at: m.at,
+    ty: m.ty,
+    lists: m.lists,
+    held: m.held.concat([{ path: [], ty: m.ty, short: true }]),
+    parts: m.parts,
+    exact: m.exact,
+    empty: m.empty,
   }
-  // The type that an earlier round gave it stays unless this one takes it too.
-  if t < 0
-    || m.at.some((k) => {
-      const h = holderOf(w, k)
-      const had = h.raised[k]
-      return !canChange(w, h)
-        || had != null
-        && (had == t || deliver(w.ts, had, t, true).how == "refused")
-    }) {
-    return false
-  }
+}
+
+// `t`, and null beside it where `beside` may be null and `t` can't.
+export function besideNull(ts: Types, t: i32, beside: i32): i32 {
+  return if mayBeNull(ts, beside) && !mayBeNull(ts, t) { unionOf(ts, [t, NULL]) } else { t }
+}
+
+// `eitherMade` of `a` and `b` as they are now.
+export function eitherNow(
+  w: Walk,
+  a: Made | null,
+  b: Made | null,
+): Made | null {
+  if a == null || b == null { return null }
+  return eitherMade(w.ts, exactly(w, a), exactly(w, b))
+}
+
+// Whether `m`, which began empty, may be taken to hold only what this walk saw go in. What other functions put in one
+// that they share is not known, once it gave the elements a type.
+function holdsNothing(w: Walk, m: Made): boolean {
+  return !isShared(w, m)
+    || shapeOf(w.ts, inner(typeAt(w.ts, structure(w.ts, m.ty)))) == NOTHING
+}
+
+// `m` with what the walk saw go into it after it began.
+export function exactly(w: Walk, m: Made): Made {
+  const began = m.exact == null
+    && m.empty
+    && m.at.length == 1
+    && holdsNothing(w, m)
+  const puts: i32[] = []
   for k in m.at {
-    const h = holderOf(w, k)
-    h.raised[k] = t
+    const put = w.within[k]
+    if put != null { puts.push(put) }
+  }
+  if puts.length == 0 && !began { return m }
+  let all: i32 | null = if m.exact != null { inner(typeAt(w.ts, m.exact)) } else if began { NOTHING } else { null }
+  for put in puts {
+    all = if put < 0 { null } else { eitherExact(w.ts, all, put) }
+  }
+  return {
+    at: m.at,
+    ty: m.ty,
+    lists: m.lists,
+    held: m.held,
+    parts: m.parts,
+    exact: if all == null { null } else { withElement(w.ts, m.ty, all) },
+    empty: m.empty,
+  }
+}
+
+function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
+  const all: { at: i32, ty: i32 }[] = []
+  if !findMade(w, m, have, to, all) { return false }
+  for x in all {
+    const h = holderOf(w, x.at)
+    h.raised[x.at] = x.ty
     changed(w, h)
   }
-  if m.at.some((k) => holderOf(w, k) === w.i) {
+  if all.some((x) => holderOf(w, x.at) === w.i) {
     // What open lists took from the type it had is found anew.
     for _k, o in w.i.opens {
       o.ty = -1
@@ -1171,6 +1286,44 @@ function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
     }
   }
   return true
+}
+
+// Whether `t` is the type of a map of functions, which takes each as it is and is not made again.
+export function keepsFunctions(w: Walk, t: i32): boolean {
+  return kindOf(w.ts, t).form == "map" && holdsFunc(w.ts, given(w.opens, t))
+}
+
+// Adds to `all` what has to be made at which type for `m`, a `have` so far, to go to a place of type `to`: false where
+// something in it can't be.
+function findMade(
+  w: Walk,
+  m: Made,
+  have: i32,
+  to: i32,
+  all: { at: i32, ty: i32 }[],
+): boolean {
+  const t = madeAt(w.ts, exactly(w, m), have, to)
+  if t < 0 || m.empty && keepsFunctions(w, t) { return false }
+  for k in m.at {
+    // The type that an earlier round gave it stays unless this one takes it too.
+    const h = holderOf(w, k)
+    const had = h.raised[k]
+    if had == t { continue }
+    if !canChange(w, h)
+      || had != null && deliver(w.ts, had, t, true).how == "refused" {
+      return false
+    }
+    all.push({ at: k, ty: t })
+  }
+  for l in m.lists {
+    const n = typeAt(w.ts, structure(w.ts, slotType(w.ts, l.ty)))
+    const in_ = withElement(w.ts, l.ty, besideNull(w.ts, t, inner(n)))
+    // One that has the type by now stays as it is.
+    if !same(w.ts, in_, l.ty) && !findMade(w, l.made, l.ty, in_, all) {
+      return false
+    }
+  }
+  return all.length > 0
 }
 
 // Asks for another round where a use gave an open part a type.
@@ -1437,20 +1590,23 @@ function functionsInside(
       continue
     }
     const a = kindOf(w.ts, own)
-    const b = kindOf(w.ts, readAt(w.ts, at)[0])
-    if a.form != b.form || !["list", "map", "record"].includes(a.form) {
-      unbuilt(
-        w,
-        node,
-        "a value whose functions are of other types than its place says",
-      )
-      return false
-    }
-    for k, i in b.kids {
-      const j = if a.form == "record" { a.names.indexOf(b.names[i]) } else { i }
-      if j >= 0
-        && !functionsInside(w, given(w.opens, a.kids[j]), k, node, seen) {
+    // A record may be several members of `to`, and each may have functions that another doesn't.
+    for r in readAt(w.ts, at) {
+      const b = kindOf(w.ts, r)
+      if a.form != b.form || !["list", "map", "record"].includes(a.form) {
+        unbuilt(
+          w,
+          node,
+          "a value whose functions are of other types than its place says",
+        )
         return false
+      }
+      for k, i in b.kids {
+        const j = if a.form == "record" { a.names.indexOf(b.names[i]) } else { i }
+        if j >= 0
+          && !functionsInside(w, given(w.opens, a.kids[j]), k, node, seen) {
+          return false
+        }
       }
     }
   }
