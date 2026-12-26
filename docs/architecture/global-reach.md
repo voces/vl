@@ -69,7 +69,8 @@ read of its name keeps it, a stem collision with an unmerged spelling included, 
   its layout.
 - `tests/cases/globals/unread-global-operator-overload-runs.vl` pins an unread global whose
   initialiser applies a declared operator: it runs.
-- `tests/vl/global_reach.test.vl` pins the bytes: an unread list adds none, and `std:math`'s
+- `tests/vl/global_reach.test.vl` pins the bytes: an unread list adds none (in the new core,
+  whose rule is [`core-walk`](core/walk.md)'s, at most its type), and `std:math`'s
   tables cost an importer of `sqrt` none.
 
 ## Prevents by construction

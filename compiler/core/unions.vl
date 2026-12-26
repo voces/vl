@@ -390,11 +390,14 @@ export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
 // Whether a union that holds `x` at one place holds it by the same reference at the other: a record that its own
 // type tells apart is in no box.
 function isKeptAsIs(ts: Types, x: Way): boolean {
-  return x.from == x.to
-    || x.from != NEVER
-    && [x.from, x.to].every(
-    (l) => armName(ts, l) == "" && typeAt(ts, structure(ts, l)).form == "record",
-  )
+  return x.from == x.to || isOwnRecord(ts, x.from) && isOwnRecord(ts, x.to)
+}
+
+// Whether a union holds what it has at place `l` as a record in no box.
+function isOwnRecord(ts: Types, l: i32): boolean {
+  return l != NEVER
+    && armName(ts, l) == ""
+    && typeAt(ts, structure(ts, l)).form == "record"
 }
 
 // Value `o` of type `from`, which is known to be a `to`, some of the members of `from`.
@@ -403,13 +406,24 @@ export function narrowedTo(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   if to == NEVER || shapeOf(ts, from) == shapeOf(ts, to) { return o }
   if to == NULL { return imm(NULL, 0) }
   if !isBox(ts, from) { return heldAs(w, o, from, to) }
-  const ways = waysIn(ts, to)
-  // A member has one number in every union, but an arm has one of its own in each.
-  for x in ways {
-    x.from = placesIn(ts, from, membersOf(ts, x.ty)[0]).find(
-      (l) => armType(ts, l) == armType(ts, x.to),
+  const ways: Way[] = []
+  // A member has one number in every union, but an arm has one of its own in each. Members that `to` stores alike
+  // may be in arms of their own in `from`.
+  for x in waysIn(ts, to) {
+    const own = ways.length
+    const ms = membersOf(ts, x.ty)
+    const places = ms.map(
+      (m) => placesIn(ts, from, m).find((l) => armType(ts, l) == armType(ts, x.to)) ?? NEVER,
     )
-      ?? NEVER
+    for m, k in ms {
+      const at = if places[k] != NEVER { places[k] } else { places.find((l) => l != NEVER) ?? NEVER }
+      const had = ways.findIndex((y) => y.from == at && y.to == x.to)
+      if had >= own {
+        ways[had].ty = unionOf(ts, [ways[had].ty, m])
+      } else {
+        ways.push({ ty: m, from: at, to: x.to, num: x.num, as_: x.as_ })
+      }
+    }
   }
   if isBox(ts, to) && ways.every((x) => isKeptAsIs(ts, x)) {
     return let_(w.b, to, { dvV: o, dvOp: "retag" })
@@ -860,6 +874,10 @@ type Arm = { value: Value, body: i32[] }
 // What value `o` of type `from` is by way `x`.
 function take(w: Walk, o: Opnd, from: i32, x: Way): Opnd {
   if x.from == NULL { return if from == NULL { o } else { imm(NULL, 0) } }
+  // A record in no numbered arm is stored as it is, though a value of an arm may have its layout.
+  if isBox(w.ts, from) && isOwnRecord(w.ts, x.from) {
+    return step(w, x.ty, BOX_VIEW, o, x.ty)
+  }
   return if isBox(w.ts, from) { step(w, x.ty, BOX_TAKE, o, x.ty) } else { heldAs(w, o, from, x.ty) }
 }
 

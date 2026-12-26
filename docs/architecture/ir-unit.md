@@ -84,6 +84,11 @@ length, or whether an index is outside. `RListCut` drops the tail, to a length n
 `RListJoin` make a fresh list, `RListPushMany` appends one, and `RListNew` takes a length and its fill, or
 none for zeros and nulls. A store or a push reads the backing after its value has run, since a call in the value can replace it.
 
+**Constant objects.** A raw `struct.new` with no operand or one immediate reads an object that the module holds once
+(`ir_lower.vl:rawConstBox`). A producer may write one only of a type whose field is never written and whose
+objects are never compared, as a number's box is; nothing checks that. In a function of more than 2,000
+statements, such as one that fills a table, each is made where it is used.
+
 **Constant lists.** `RMakeList` with `mlIter` and `mlAt` -1 reads a list that the module holds once per type and the constants that build it.
 Its elements are immediates and string literals. The producer promises that nothing writes the list or keeps
 it, and `unitReady` refuses the unit where a variable that holds it does more than give an element or the length, have an index checked, be
