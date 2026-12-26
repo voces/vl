@@ -207,7 +207,9 @@ import {
   fnSetRep,
   fnTagLateMove,
   fnTagRepRead,
+  fnTagSetMoved,
   fnTagStorageWrite,
+  fnTagWrites,
   fnTagged,
   fvaListCopyReset,
 } from "./check_fn_tag_facts"
@@ -2108,6 +2110,7 @@ export function elabFnValNote(t: i32, d: i32) {
   }
   if d < 0 || !elabFnValWanted(t) { return 0 }
   const one: i32[] = [d]
+  if elabFnSetTy.has(t) { fnTagSetMoved() }
   elabFnSetTy[t] = fnSetIntern(
     fnSetUnion(elabFnSetTy[t] ?? -1, fnSetIntern(one)),
   )
@@ -5704,10 +5707,27 @@ export function fnTagRepTyOf(t: i32): i32 { return fnTagRepTyOfIn(t, false) }
 // The spelling type `t` is stored at, each tagged record field its `i32` id as its row stores it:
 // a pin's name or a row's key, never a type a value is read at.
 export function fnTagStoredTyOf(t: i32): i32 {
+  const n = elabFnSetTy.length + fnTagNoOneSig.length
+  if (
+    ftStored.epoch != tyMutEpoch
+    || ftStored.writes != fnTagWrites
+    || ftStored.sets != n
+  ) {
+    ftStored = { epoch: tyMutEpoch, writes: fnTagWrites, sets: n, of: Map() }
+  }
+  const had = ftStored.of[t]
+  if had != null { return had }
   const path: i32[] = []
   const memo: Map<i32, i32> = Map()
-  return fnTagRepTyIn(t, false, path, true, memo, [0])
+  const r = fnTagRepTyIn(t, false, path, true, memo, [0])
+  ftStored.of[t] = r
+  return r
 }
+
+// `fnTagStoredTyOf`'s answers, kept while no type is mutated in place, no set moves its storage and
+// no type is given a set: a record on a type cycle is walked whole each time.
+type StoredTys = { epoch: i32, writes: i32, sets: i32, of: Map<i32, i32> }
+let ftStored: StoredTys = { epoch: -1, writes: 0, sets: 0, of: Map() }
 
 // Type `t` with every list element and record field that is a tagged set its `i32` id, through
 // lists, records, nullables and map values: one storage rule for every container slot; `t` itself
@@ -6130,6 +6150,7 @@ export function fnTagBindSetReset() {
 // Forgets every tagging decision, before the checker's last pass makes them again.
 export function fnTagUndecide() {
   fnTagHeldRep = Map()
+  ftStored = { epoch: -1, writes: 0, sets: 0, of: Map() }
   fnTagged = Map()
   fnTagRepRead = Map()
   fnTagLateMove = -1
@@ -6260,6 +6281,7 @@ export function elabCapReset() {
   fnTagRepRead = Map()
   fnTagLateMove = -1
   fnTagHeldRep = Map()
+  ftStored = { epoch: -1, writes: 0, sets: 0, of: Map() }
   elabFactsReset()
   fnTagLeaf = Map()
   fnTagLeafSet = Map()
