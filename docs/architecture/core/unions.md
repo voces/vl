@@ -68,6 +68,12 @@ does not (`lists.vl:asOne`). A string beside them gives its bytes to an index an
 or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write `m[k] = v` asks each type of map
 whether it takes the key and the value, also where several are stored alike (`maps.vl:putEach`).
 
+A generic function whose parameter is a list, map or set of a type parameter is called for each member in an arm
+of its own (`calls.vl:runEach`, `unions.vl:byContainer`, [T9.9](../../spec/functions.md#t9-9)), with the arguments made
+once, before the arms. The call is walked once for each arm, and `walks.vl:inCopy` keeps what each walk learns
+apart. A second such argument is told inside each arm; a third is refused, and so are members that storage does
+not tell apart.
+
 **`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so
 the last arm of a full `match` has no test, also where it lists several patterns. A pattern that is a name is a type or a constant.
 A value of one type that is no whole number, string or `boolean`, with no union inside, has no patterns
