@@ -2,6 +2,7 @@
 // holds. Counts end a fact: the variable's writes, and for a part that a function can reach, the calls and
 // field writes of the walk (`stands`).
 
+import { ANY } from "./record"
 import { startsWith } from "std:str"
 import { decodeStr, strToCps } from "../strutil"
 import {
@@ -228,19 +229,25 @@ export function isPut(w: Walk, at: i32): boolean {
   return f != null && f.wrote
 }
 
+// When a write or a call last ended what is known of parts named `name`, or -1.
+function endedAt(w: Walk, name: string): i32 {
+  if w.i.leans.length > 0 { w.i.relied.add(name) }
+  return w.ended[name] ?? -1
+}
+
 // Whether no call and no write to a field on its way came after fact `f`. A call of something unknown ends
 // none about a variable of the walk's own: `Instance.trusts` has the program asked what it writes.
 function stands(w: Walk, f: Fact): boolean {
   if !f.ends { return true }
   taken(w)
-  const last = (name: string) => w.ended[name] ?? -1
+  const last = (name: string) => endedAt(w, name)
   return (f.rests != "free" || last("()") <= f.at)
     && f.steps.every((s) => last(s) <= f.at)
 }
 
 // Whether fact `f`, which stands, does so only if no function writes what its test looked at.
 function restsOnAll(w: Walk, f: Fact): boolean {
-  return f.rests == "rests" || f.rests == "may" && (w.ended["()"] ?? -1) > f.at
+  return f.rests == "rests" || f.rests == "may" && endedAt(w, "()") > f.at
 }
 
 // Whether what a test shows of variable `b` by looking at the fields `looked` can rest on what the whole
@@ -493,6 +500,7 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
     if f.slot == b.slot && f.path == path {
+      if w.i.leans.length > 0 { w.i.relied.add(ANY) }
       // A fact that shows no more than the type, or that the part is null, helps no read.
       return f.writes == writesNow(w, b)
         && !same(w.ts, f.ty, ty)
@@ -731,10 +739,12 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
 // Gives `v`, read where the count stood at `since`, its declared type where a later operand of the same expression
 // may have written what a test looked at to know it.
 export function stillKnown(w: Walk, v: Value, since: i32) {
-  if since < 0 || w.tick == since || isGone(v.ty) { return }
+  if since < 0 || isGone(v.ty) || w.tick == since && w.i.leans.length == 0 {
+    return
+  }
   const looked = looksIn(w.ts, v.ty)
   if looked.length == 0 { return }
-  const ended = (name: string) => (w.ended[name] ?? -1) > since
+  const ended = (name: string) => endedAt(w, name) > since
   if looked.some(ended) || ended("()") && looked.includes("[]") {
     asDeclared(w, v)
   } else if ended("()") && !w.trusts.has(v.ty) {
@@ -815,7 +825,7 @@ export function partHolds(
   }
   const p = spotOf(w, node)
   if p == null || p.path == "" || writesNow(w, p.b) != before[1] { return }
-  const since = (name: string) => (w.ended[name] ?? -1) > before[0]
+  const since = (name: string) => endedAt(w, name) > before[0]
   if since("()") || p.steps.slice(0, p.steps.length - own).some(since) {
     return
   }
@@ -1097,9 +1107,7 @@ export function turned(w: Walk, node: i32, taken_: Fact[]) {
   const before = names.length
   for f in taken_ {
     for name in f.steps.concat(["()"]) {
-      if (w.ended[name] ?? -1) > f.at
-        && !names.includes(name)
-        && name != "[at]" {
+      if endedAt(w, name) > f.at && !names.includes(name) && name != "[at]" {
         names.push(name)
       }
     }
