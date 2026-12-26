@@ -270,6 +270,7 @@ import {
   knowPast,
   knownOf,
   lapsedAt,
+  notesAlone,
   nowHolds,
   nullTest,
   nullValue,
@@ -1737,6 +1738,7 @@ function armOf(w: Walk, node: i32, want: i32): Arm {
   scoped(w, () => {
     const n = nodeAt(node)
     const list = if n is Block { n.blkStmts } else { [node] }
+    for s in list { notesAlone(w, list, s) }
     for s, i in list {
       if w.run.left(w, s, i, list) { break }
       if i < list.length - 1 || leaves(s) {
@@ -2182,6 +2184,14 @@ export function armAt(
   return if goes { plain(placed(w, v, at), v.op) } else { v }
 }
 
+// What of place `want` the values `vs` can go to: the place without null where none of them may be null.
+function placeOfArms(w: Walk, want: i32, vs: Value[]): i32 {
+  const at = if want < 0 { want } else { slotType(w.ts, want) }
+  const mayBe = (v: Value) => v.ty == NULL || isGone(v.ty) || mayBeNull(w.ts, v.ty)
+  if at < 0 || !mayBeNull(w.ts, at) || vs.some(mayBe) { return want }
+  return split(w.ts, at, NULL).no
+}
+
 // `choice`, whose arms meet at one type.
 function chosen(
   w: Walk,
@@ -2220,11 +2230,14 @@ function chosen(
     }
     return constant(pickTree(lasting(w, c), x, y))
   }
+  const place = placeOfArms(w, want, [a.value, b.value])
   // The arms meet before their place has a say, unless every one of them is a constant.
-  const met = if x != null && y != null && isNumber(w, want) { want } else if a.value.ty == NEVER { oneArm(w, b.value, want) } else if b.value.ty == NEVER { oneArm(w, a.value, want) } else { armType(
+  const met = if x != null
+    && y != null
+    && (isNumber(w, want) || [a, b].every((v) => needsLiteral(w, v.value, want))) { want } else if a.value.ty == NEVER { oneArm(w, b.value, want) } else if b.value.ty == NEVER { oneArm(w, a.value, want) } else { armType(
     w,
-    armAt(w, a.value, want, a.node, b.value.ty),
-    armAt(w, b.value, want, b.node, a.value.ty),
+    armAt(w, a.value, place, a.node, b.value.ty),
+    armAt(w, b.value, place, b.node, a.value.ty),
   ) }
   const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && numbersAt(w, a.value, b.value, want) { want } else { met }
   const out = joinVar(w.b, ty)
@@ -2330,6 +2343,16 @@ function amongWords(ts: Types, v: Value, other: Value): i32 {
   }
   const isIn = deliver(ts, split(ts, own, NULL).no, into, true).how != "refused"
   return if isIn { unionOf(ts, [v.ty, own]) } else { -1 }
+}
+
+// Whether `v` is a constant number that place `want` takes for its literals alone.
+function needsLiteral(w: Walk, v: Value, want: i32): boolean {
+  return want >= 0
+    && isNum(shapeOf(w.ts, v.ty))
+    && deliver(w.ts, v.ty, want, false).how == "refused"
+    && membersOf(w.ts, want).some(
+    (m) => isNum(literalBase(w.ts, shapeOf(w.ts, m))),
+  )
 }
 
 // Whether the arms `a` and `b`, which meet at no type of their own, are numbers of the place's type
