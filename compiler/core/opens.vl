@@ -5,7 +5,7 @@
 // comes from the last walk alone. A name's type only ever rises. The name goes wherever the type
 // goes: into a variable, a field or another list.
 
-import { includes, indexOf, mapIndexed, some } from "std:array"
+import { every, includes, indexOf, mapIndexed, some } from "std:array"
 import { Instance, OpenBy, OpenOf, OpenType } from "./record"
 import { LetDecl } from "../ast"
 import { startsWith } from "std:str"
@@ -72,6 +72,13 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
   return name
 }
 
+// The type that uses gave the place `key`, or -1 where they gave none yet.
+export function givenAt(x: Opens, key: string): i32 {
+  const o = x.i.opens[key]
+  const t = if o == null || o.ty < 0 { -1 } else { given(x, o.ty) }
+  return if isOpen(x, t) { -1 } else { t }
+}
+
 // The type of the part `key` of a new list or record, which begins with functions of type `t`: those, and each
 // that is written there later.
 export function openFunctions(x: Opens, key: string, t: i32): i32 {
@@ -123,7 +130,19 @@ function addsOnlyFunctions(x: Opens, has: i32, t: i32): boolean {
 
 // The functions of both `a` and `b`, types that name functions.
 function together(x: Opens, a: i32, b: i32): i32 {
-  return unionOf(x.ts, membersOf(x.ts, a).concat(membersOf(x.ts, b)))
+  return withoutPast(
+    x,
+    unionOf(x.ts, membersOf(x.ts, a).concat(membersOf(x.ts, b))),
+  )
+}
+
+// `t` without the functions of an earlier round whose type parameter a use has decided since: the same code makes
+// one at that type now.
+export function withoutPast(x: Opens, t: i32): i32 {
+  if x.all.length == 0 || !hasKnown(x, t) { return t }
+  const ms = membersOf(x.ts, t)
+  const left = ms.filter((m) => !(isKnown(x.ts, m) && x.ts.knownIsPast(m)))
+  return if left.length == 0 || left.length == ms.length { t } else { unionOf(x.ts, left) }
 }
 
 function ownerOf(i: Instance): string {
@@ -190,6 +209,21 @@ export function isOpen(x: Opens, t: i32): boolean {
 
 const NAMED = "open "
 
+// Whether `t` is an open part that an instance knows by a name of its own, and not one that any caller may have.
+export function isOwnOpen(x: Opens, t: i32): boolean {
+  const o = x.all[t]
+  return o != null && o.home != ""
+}
+
+// Whether the walk may give each open part of `t` its type: it is of the instance being walked, or of a variable of
+// the module.
+export function isOurs(x: Opens, t: i32): boolean {
+  return openIn(x, t).every((name) => {
+    const o = x.all[name]
+    return o != null && (o.reader == "module" || o.owner == ownerOf(x.i))
+  })
+}
+
 // The names of open parts in `t`, each once, whether a use has given them a type or not. A type may hold
 // another by many ways, so each is looked through once.
 function namesOf(ts: Types, t: i32): i32[] {
@@ -253,7 +287,8 @@ function rebuilt(x: Opens, t: i32, leaf: (p: i32) => i32): i32 {
     "union" => unionOf(x.ts, kids)
     "held" => heldAt(x.ts, kids[0])
     "seen" | "proved" => kids[0]
-    "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "func" | "known" | "new" | "alias" | "knot" => t
+    "func" => node(x.ts, "func", "", [], n.marks, kids)
+    "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "known" | "new" | "alias" | "knot" => t
   }
 }
 
