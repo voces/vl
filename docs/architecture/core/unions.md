@@ -48,7 +48,9 @@ does not. Where one side is empty the test has its answer. Otherwise `lookOf` sa
 heap type, the slot's layout, a literal, a field, each element of a list, or each entry of a map. `is` on a record that fits
 several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). Records that are laid out alike and
 told apart only by the functions in them are asked as one type, whose parts have the types of all of them
-(`looks.vl:together`): each part is then told by its function's number. A record that came with more fields than its
+(`looks.vl:together`): each part is then told by its function's number. In a numbered arm the functions are of
+that member's types, so its type answers. A test is refused by name where a function of the program would pass and
+the type of its place says no (`looks.vl:passesPast`). A record that came with more fields than its
 member has may be laid out as another member is, and `Layouts.owns` says which types the program lays out so. A test that no value of the declared
 type passes is false, with a warning ([findings](findings.md)). It is refused where that rests on how a wider
 place stores a number, a record or a map, and where the tested record has a field that no member declares.
