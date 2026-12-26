@@ -2,12 +2,12 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-findings`
 
-**Status:** partial. Eighteen findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
+**Status:** partial. Nineteen findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
 `dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `divide-by-zero`, `deep-record-compare`, `fraction-exact-cast`,
 `discarded-tail-value`, `return-void-value`, `same-type-members`, `dead-test`,
 `test-cannot-tell`, `contained-arm-is-test`, `collapsed-arm-value-test`, `prefer-match`,
-`inferred-export-param` and `redundant-type`.
+`inferred-export-param`, `redundant-type` and, for calls, `unused-pure-expression`.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
 the type it rests on is a caller's choice.
@@ -62,6 +62,15 @@ since their uses are not in the walk. A number literal keeps its annotation wher
 number type. A function whose types a caller chooses is judged once, with nothing known of them.
 `driver.vl:reportRedundant` finds the text that `--fix` deletes.
 
+`unused-pure-expression` is the linter's for a value without a call in it. The core adds a call whose result
+nothing uses and that does nothing else (`unused.vl`). The walk notes which statements of code each such
+call made (`Instance.drops`), and `findings.vl:agreed` asks `effects.vl` what those do once the program has
+settled, the functions that they run included. So `xs.map(f)` is found for an `f` that only computes, and not for
+one that prints. A call is passed over where it changes something that it didn't make, writes a variable of a
+module, calls the host, calls a function through a value of a written function type, or may stop at a `!`, an
+`as!` or a call that never returns, which it may be written for. An index or a division that may fail, a stop
+in std's own code and a loop that may not end don't count as doing something.
+
 The linter asks the types three things: whether a `+` joins strings, whether an index reads a string's
 byte, and whether a read in a dropped statement gives a scalar (`lint_facts.vl`). They are noted as
 findings are, the two about strings need only the callers there are, and they go to the linter's tables instead of the reader
@@ -82,3 +91,5 @@ A test against null of what a write just put in a variable is not found: a reade
 - `redundant-type` is not found for a variable that a function inside another shares, or a function whose
   result is not written and that lies inside another function.
 - A list that a shared list of unions takes can be told redundant and need its annotation.
+- Of two annotations that lean on each other, as in `const p: i32 = k` and `let c: i32 = p`, each is told
+  redundant by itself.
