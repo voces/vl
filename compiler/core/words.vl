@@ -38,7 +38,6 @@ import {
   AskedRange,
   AskedTakers,
   AskedType,
-  Fault,
   Finding,
   Why,
 } from "./asked"
@@ -63,25 +62,7 @@ import { endsWith, join, replaceAll, split, startsWith } from "std:str"
 import { bare, placeText } from "./values"
 import { kindOf, knownAs } from "./fits"
 import { unproved } from "./types"
-import { nodeAt, nodeStartTok, nodeTokOf, tokCol, tokLine } from "./tree"
-
-// What `f` says at its place.
-export function sentence(ts: Types, f: Fault): string {
-  const by = f.by
-  const what = words(ts, f.asked)
-  if by == null { return what }
-  const t = nodeStartTok(by.node)
-  const at = if t < 0 { "" } else { ", at " + intText(tokLine(t)) + ":" + intText(tokCol(t) + 1) }
-  return (if by.argument < 0 { "" } else { "argument " + intText(by.argument + 1) + ": " })
-    + what
-    + " (in `"
-    + by.name
-    + "`"
-    + (if by.module == "" { "" } else { " of " + by.module })
-    + at
-    + (if by.more == 0 { "" } else { ", and " + intText(by.more) + " more there" })
-    + ")"
-}
+import { nodeAt, nodeTokOf, tokCol, tokLine } from "./tree"
 
 export function words(ts: Types, a: Asked): string {
   if a is AskedName { return ofName(a) }
@@ -98,6 +79,12 @@ export function words(ts: Types, a: Asked): string {
   if a is AskedLabel { return ofLabel(a) }
   if a is AskedRange { return "this range never runs" }
   if a is AskedNoMethod { return ofNoMethod(a) }
+  if a is AskedDefault && a.q == "reaches" {
+    return "`"
+      + a.param
+      + "` may be read before it is assigned: "
+      + (if a.name == "" { "this function reads it, and may run before then" } else { "running `" + a.name + "` here reaches it" })
+  }
   if a is AskedTakers { return ofTakers(ts, a) }
   if a is AskedDefault {
     return "parameter `"
@@ -146,16 +133,11 @@ function ofName(a: AskedName): string {
     "not generic" => "`"
       + a.name
       + "` is not generic, so it takes no type arguments — drop the `<…>`"
-    "generic let" => "cannot assign this function to `"
-      + a.name
-      + "`: it keeps the generic type of its initializer, so a function written to it must be generic too; to hold this one, write the type of `"
-      + a.name
-      + "`"
     "unbound" => "cannot infer type parameter `"
       + a.name
       + "`: no argument binds it, and the function's own body asks it to be one type"
     "grows" => "this call to `"
-      + a.name
+      + ownName(a.name)
       + "` binds one of its types to a type built from itself, so every level of the recursion needs a new instance; recurse at the same types"
     "label" => "no parameter named '" + a.name + "'"
     "label twice" => "`" + a.name + "` is already given by an argument before this one; give it once"
@@ -171,6 +153,13 @@ function ofName(a: AskedName): string {
     "unsettled" => "compiler bug: the types of '" + a.name + "' do not settle"
     "endless" => "cannot infer a return type for '" + a.name + "' — annotate a return type"
   }
+}
+
+// The name that a function has where it is declared.
+function ownName(name: string): string {
+  const own = name.slice(name.lastIndexOf("/") + 1, name.length)
+  const at = own.indexOf("@")
+  return if at < 0 { own } else { own.slice(0, at) }
 }
 
 // Record `x`, whose field `f` has no value where `of` is `x.f`.
@@ -334,9 +323,24 @@ function ofPart(a: AskedPart, on: string): string {
       + "` is `__callsite__`, so its type must be `{ file: string, line: i32, col: i32 }` — got "
       + on
     "condition" => a.name + "-condition: expected boolean, got " + on
-    "tail" => "`"
+    "left" => "not all code paths return a value"
+      + (if a.name == "" { "" } else { " in '" + a.name + "'" })
+    "generic let" => "cannot assign "
+      + on
+      + " to `"
       + a.name
-      + "` returns "
+      + "`: it keeps the generic type of its initializer, so a function written to it must be generic too — to hold this one, annotate it, `let "
+      + a.name
+      + ": "
+      + on
+      + " = …`"
+    "void tail" => (if a.name == "" { "this function" } else { "`" + a.name + "`" })
+      + " returns "
+      + on
+      + ", and its last statement has no value: write a `return` after it"
+      + (if on.includes(" | null") { ", such as `return null`" } else { "" })
+    "tail" => (if a.name == "" { "this function" } else { "`" + a.name + "`" })
+      + " returns "
       + on
       + ", but a block body returns a value only through `return`: write `return` before its last expression"
   }
@@ -758,28 +762,6 @@ function spreadNote(on: string): string {
   return if ["map", "set"].includes(kindShown(on)) { " — a set's or a map's values are `.values()`" } else { "" }
 }
 
-// What to do with a list or a map of numbers that would have to widen.
-export function widenNote(ts: Types, to: i32, from: i32): string {
-  const want = showType(ts, to)
-  const has = showType(ts, from)
-  if kindShown(want) != "list" || kindShown(has) != "list" { return "" }
-  const a = elementShown(want)
-  const b = elementShown(has)
-  if !(b == "i32" && (a == "i64" || a == "f64") || b == "f32" && a == "f64") {
-    return ""
-  }
-  return " — a list never widens: copy it with `.map((x) => x as "
-    + a
-    + ")`, or, to only read it, declare the place `readonly "
-    + a
-    + "[]`"
-}
-
-function elementShown(on: string): string {
-  const t = if startsWith(on, "readonly ") { on.slice(9, on.length) } else { on }
-  return t.slice(0, t.length - 2)
-}
-
 function ofView(what: string, on: string): string {
   const kind = kindShown(on)
   if kind == "" {
@@ -810,7 +792,7 @@ function ofEarly(e: AskedEarly): string {
     + names[0]
     + (if e.run == "back" { " back from here" } else { " after the top level" })
     + through } else { "running " + names[0] + " here reaches it" + through }
-  const what = if e.bare && e.run == "inner" { "not every path before this point assigns it" } else if e.bare { "no top-level code assigns it on every path before this point" } else { "it is initialised" + lineOf(e.decl) }
+  const what = if e.bare { "no top-level code assigns it on every path before this point" } else { "it is initialised" + lineOf(e.decl) }
   const why = if e.why == null { "" } else { ", and it cannot move above here: " + whyWords(e.why) }
   return "`"
     + e.name
