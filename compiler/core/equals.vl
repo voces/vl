@@ -4,17 +4,7 @@
 // says. There is one for each pair of types, and it calls those of the parts.
 
 import { concat, includes, some } from "std:array"
-import {
-  MAP_OP_FIND,
-  OVar,
-  Opnd,
-  RValEq,
-  Rhs,
-  SEffect,
-  SLet,
-  ovOf,
-  sIf,
-} from "../ir"
+import { MAP_OP_FIND, Opnd, Rhs, ovOf, sIf } from "../ir"
 import {
   assign,
   branch,
@@ -31,11 +21,12 @@ import {
   stmt,
 } from "./code"
 import { forEach } from "./build_lists"
-import { kindOf, knownAs, ownOf } from "./fits"
+import { kindOf, knownAs } from "./fits"
 import { commonNumber } from "./joins"
 import { inside, lengthOf, readOf, smallRange } from "./lists"
 import { WALK_COUNT, WALK_LIVE, keyAt, sizeOf, valueAt, walked } from "./maps"
 import { readField } from "./records"
+import { Glance, Mode, glance } from "./glance"
 import { Instance, newInstance } from "./record"
 import {
   isBox,
@@ -233,10 +224,6 @@ function somethingOf(ts: Types, t: i32): i32 {
 
 // ── the functions ───────────────────────────────────────────────────────────
 
-// How two parts are compared: as keys, where every NaN is one key (T7.3), and strictly, where numbers of two types are
-// never equal: what a record holds is seen at no other type, as an element of a `readonly` list is.
-export type Mode = { keys: boolean, strict: boolean }
-
 // Mode `m` as an `RValEq.veAt`, which is -1 for neither.
 function markOf(m: Mode): i32 {
   return (if m.keys { -2 } else { -1 }) - (if m.strict { 2 } else { 0 })
@@ -244,23 +231,6 @@ function markOf(m: Mode): i32 {
 
 // How the two sides that a program compares are.
 export const SIDES: Mode = { keys: false, strict: false }
-
-function modeOf(at: i32): Mode {
-  return { keys: at == -2 || at == -4, strict: at < -2 }
-}
-
-function nameOf(m: Mode): string {
-  return (if m.keys { "key" } else { "" })
-    + (if m.strict { "=== " } else { "== " })
-}
-
-// The function that does compare `r` of an `a` with a `b`, as calls name it.
-export function equalKey(ts: Types, r: RValEq, a: i32, b: i32): string {
-  return nameOf(modeOf(r.veAt))
-    + typeKey(ts, ownOf(ts, a))
-    + ","
-    + typeKey(ts, ownOf(ts, b))
-}
 
 // The function that says whether two keys of a map of rep `r` are one key, as calls name it, or "" where the runtime's
 // own does: records of several layouts are equal by the fields of each (T4.3).
@@ -289,52 +259,44 @@ function differs(ts: Types, ls: Layouts, t: i32, seen: i32[]): boolean {
     )
 }
 
-// The types of the two sides of compare `r` in the code of `i`.
-export function sidesOf(i: Instance, r: RValEq): i32[] {
-  return [r.veL, r.veR].map(
-    (o) => if o is OVar { i.code.vars[o.ov].ty } else { I32 },
-  )
-}
-
-// `all` with the functions that its compares need, each before those that need it.
-export function withEquals(run: Run, all: Instance[], ls: Layouts): Instance[] {
+// `all` with the functions that its compares and its maps need, each before those that need it. `g` is of
+// `all`, and then of those too.
+export function withEquals(
+  run: Run,
+  g: Glance,
+  all: Instance[],
+  ls: Layouts,
+): Instance[] {
   const made: Instance[] = []
-  const seen: Map<string, boolean> = Map()
-  const need_ = (key: string, a: i32, b: i32, how: Mode, by: Instance) => {
+  const seen: Set<string> = Set()
+  const add = (key: string, a: i32, b: i32, how: Mode, by: Instance) => {
     if seen.has(key) { return }
-    seen[key] = true
-    made.push(equalOf(run, ls, key, a, b, how, by))
+    seen.add(key)
+    const i = equalOf(run, ls, key, a, b, how, by)
+    made.push(i)
+    glance(run.ts, g, i)
   }
-  const add = (i: Instance) => {
-    for v in i.code.vars {
-      const form = if v.ty < 0 { "" } else { kindOf(run.ts, v.ty).form }
-      if form != "map" && form != "set" { continue }
-      const r = storageOf(run.ts, ls, v.ty)
+  let maps = 0
+  let compares = 0
+  while maps < g.maps.length || compares < g.compares.length {
+    if maps < g.maps.length {
+      const x = g.maps[maps]
+      maps += 1
+      const r = storageOf(run.ts, ls, x.t)
       const key = keysKey(run.ts, ls, r)
       if key == "" { continue }
       const k = keyOfMap(run.ts, ls, r)
-      need_(key, k, k, { keys: true, strict: false }, i)
-    }
-    for n in i.code.stmts {
-      const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-      if !(r is RValEq) { continue }
-      const ab = sidesOf(i, r)
-      const key = equalKey(run.ts, r, ab[0], ab[1])
-      need_(key, ab[0], ab[1], modeOf(r.veAt), i)
+      add(key, k, k, { keys: true, strict: false }, x.by)
+    } else {
+      const x = g.compares[compares]
+      compares += 1
+      add(x.key, x.a, x.b, x.how, x.by)
     }
   }
-  for i in all { add(i) }
-  let k = 0
-  while k < made.length {
-    add(made[k])
-    k += 1
-  }
+  if made.length == 0 { return all }
   const out: Instance[] = []
-  while k > 0 {
-    k -= 1
-    out.push(made[k])
-  }
-  return if out.length == 0 { all } else { out.concat(all) }
+  while made.length > 0 { out.push(made.pop()) }
+  return out.concat(all)
 }
 
 // The types of the values that a slot of type `t` holds, each as it is stored.
