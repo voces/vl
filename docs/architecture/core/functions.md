@@ -99,7 +99,7 @@ called by that name and nothing else until the value is there (`Walk.kept`, `com
 
 **A variable whose value holds functions that use it** (`common_records.vl`), as in
 `const st = { count: 0, inc: () => { st.count += 1 } }`. None of those functions runs before the variable has
-its value (S3.2), so the walk makes the variable's record first, empty, and each function captures that. The type of
+its value (S3.2a), so the walk makes the variable's record first, empty, and each function captures that. The type of
 the record can't be a part of the functions' types, since those are a part of what it holds. A function therefore knows
 the record by a name alone (`values.vl:isByName`), and the record is an object of the kind that functions are, which
 the function casts to its own type. What the variable holds is kept under the name from round to round

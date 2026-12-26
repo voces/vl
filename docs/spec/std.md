@@ -167,7 +167,7 @@ print(toString(42) + "!") // prints 42!
 <a id="std2-4"></a>**STD2.4** A std function never traps on an expected failure. Expected absence is a
 `T | null` result, and a failure with a reason is a `T | E` result whose error type `E` the
 caller narrows with `is`. A trap inside std is a bug in the program, for example an index
-out of range, or a bug in std. `panic` ([statements.md §S8.2](statements.md#s8-2)) traps by
+out of range, or a bug in std. `panic` ([statements.md §S8.2a](statements.md#s8-2a)) traps by
 design: it is how a program reports a bug of its own.
 
 ```vl
@@ -250,7 +250,7 @@ caller without running any of the program's exports, on every host, an embedder'
 > only what it can call keeps its module small and its host requirements exact. The reachable set
 > may only shrink, so a program that loads on a host keeps loading there. A host function that never
 > calls back lets start-up code call it before every binding an export reads is initialised
-> ([statements.md S3.2](statements.md#s3-2)).
+> ([statements.md S3.2a](statements.md#s3-2a)).
 
 ## <a id="std3"></a>STD3. The modules
 

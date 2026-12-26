@@ -5,11 +5,10 @@ primitive, literal and union types they are built from are in [types.md](types.m
 
 ## <a id="t4"></a>T4. Records
 
-<a id="t4-1"></a>**T4.1** `{ f: T, g: U }` is a record type. Records are structural: two record types with
-the same field names and field types are the same type, whatever they are called and in
-whatever order the fields are written. `A | B` of two same-shape records is `A`. A flat record
-type is the exception: it is identified by its declaration ([T4.8](#t4-8)), so this rule and the
-`A | B` collapse do not join it with another type.
+### <a id="t4-1"></a>**T4.1** Record types
+
+`{ f: T, g: U }` is a record type. Two record types with the same field names and field types are
+the same type, whatever they are called and in whatever order the fields are written.
 
 ```vl
 type A = { x: i32, y: i32 }
@@ -19,12 +18,11 @@ const b: B = a
 print(b.x) // prints 1
 ```
 
-> Why: A union member is a type, not a name, so two records of one shape are one type, and a
-> shared literal field already tells apart the members a program needs to distinguish. A flat
-> type's layout is part of its meaning, so it alone is identified by its declaration.
+A `flat` type is different: it is equal only to itself ([T4.8](#t4-8)).
 
-A union written with two members of one type warns, and so does an `is` or `match` arm naming a
-member the test cannot tell from another.
+**Unions of equal records.** If `A` and `B` are the same type in this way, `A | B` is just `A`. VL
+warns when you write such a union, and when an `is` test or a `match` arm names a member that it
+cannot tell from another:
 
 ```vl
 type NotFound = { msg: string }
@@ -44,11 +42,15 @@ function f(e: NotFound | Denied): i32 {
 print(f({ msg: "x" })) // prints 1
 ```
 
-> Why: The warning takes the place of nominal union members: it names the case where a reader
-> expects two members and the type has one, and a discriminant field is the fix.
+To tell the two apart, give each a field with its own literal, such as `kind: "denied"`.
 
-<a id="t4-2"></a>**T4.2** A record is a shared reference. Binding or passing it does not copy it, and a
-write through one name is seen through every other.
+> Why: A member of a union is a type, not a name. The warning is there because a reader would expect two
+> members.
+
+### <a id="t4-2"></a>**T4.2** Records are shared, not copied
+
+Assigning or passing a record does not copy it. If you change it through one variable, every other
+variable that holds it sees the change.
 
 ```vl
 type P = { x: i32 }
@@ -58,17 +60,11 @@ b.x = 5
 print(a.x) // prints 5
 ```
 
-<a id="t4-3"></a>**T4.3** `==` on records compares field values, recursively. Two records are equal when they have
-the same field names and the two values of each field are equal by `==`
-([expressions.md §E3.1](expressions.md#e3-1)), whatever types the fields are declared at. Reference
-identity is a separate operator ([expressions.md §E3.4](expressions.md#e3-4)).
+### <a id="t4-3"></a>**T4.3** Comparing records
 
-- **A nullable or literal field** compares by its value: a 1 held in an `i32 | null` equals a 1 held
-  in an `i32`.
-- **A record read at a narrower type** ([T4.6](#t4-6)) is compared as the record underneath, its hidden
-  fields included.
-- **A hidden field that holds numbers of two types**, such as an `i32` 9 and an `i64` 9, is unequal
-  ([expressions.md §E3.1](expressions.md#e3-1)). Where both types show the field, the compare is refused.
+`==` compares two records field by field. They are equal when they have the same field names and the
+values of each field are equal ([expressions.md §E3.1](expressions.md#e3-1)). The types the fields
+were declared with do not matter.
 
 ```vl
 type A = { f: i32 }
@@ -78,6 +74,11 @@ const b: B = { f: 1 }
 print(a == b) // prints true
 ```
 
+This also goes for records inside records. To ask whether two variables hold the very same record, use
+`===` ([expressions.md §E3.4](expressions.md#e3-4)).
+
+**Extra fields count**, even when the type you read the record at does not show them ([T4.6](#t4-6)):
+
 ```vl
 type P = { x: i32 }
 type W = { x: i32, z: i32 }
@@ -86,6 +87,10 @@ const p: P = w
 const q: P = { x: 7 }
 print(p == q) // prints false
 ```
+
+**Numbers of different types are not equal.** An `i32` 9 and an `i64` 9 in a field that neither type
+shows make the records unequal. If both types show the field, the comparison is refused
+([expressions.md §E3.1](expressions.md#e3-1)).
 
 ```vl
 type P = { x: i32 }
@@ -98,19 +103,14 @@ const q: P = b
 print(p == q) // prints false
 ```
 
-> Why: `==` asks whether two values are one value, so a record answers as its fields do, and
-> moving two equal values into a record never makes them unequal. Every field compares at one type and
-> value, so `==` stays transitive and equal records are one map key ([T7.3](#t7-3)). Comparing only the narrower
-> type's fields would make `==` depend on the type a value is read at.
+> Why: Putting two equal values into records should not make them unequal. If extra fields were ignored,
+> the answer would depend on the type you read the record at. Equal records are also one map key
+> ([T7.3](#t7-3)).
 
-<a id="t4-4"></a>**T4.4** An object literal must give every field whose type does not admit `null`. A field
-whose type admits `null` may be left out and reads `null`. A key may appear only once.
+### <a id="t4-4"></a>**T4.4** Which fields a record literal needs
 
-A literal gives no field that the record type it is delivered to does not declare. This holds in a
-binding, an argument, a return, a field and an element alike. At a union, some
-member must declare the field. An existing record, or a binding that holds a
-literal, may have more fields ([T4.6](#t4-6)), and a parameter with no annotation keeps every field of
-its literal.
+A record literal must give every field, except those that can be `null`. A field you leave out is
+`null`.
 
 ```vl
 type O = { a: i32 | null, b: string | null }
@@ -123,9 +123,18 @@ type O = { a: i32, b: string | null }
 const o: O = {} // refused: `{}` leaves out `a`, a required field of O
 ```
 
+You cannot give a field twice:
+
 ```vl
 const o = { a: 1, a: 2 } // refused: key `a` is given twice in this object literal
 ```
+
+**You cannot give a field that the type does not have.** This holds wherever a literal goes to a
+record type: a variable, an argument, a return, a field or an element. If the type is a union, one
+of its members must have the field.
+
+An existing record may have more fields than the type ([T4.6](#t4-6)). So may a variable that holds a
+literal:
 
 ```vl
 type Box = { h: i32 }
@@ -134,26 +143,24 @@ const big = { h: 1, name: "x" }
 show(big) // prints 1
 ```
 
-> Why: `{}` is the limit case of the omission rule: refusing it would single out the one literal
-> that leaves out every field while one leaving out all but one is legal. A key given twice would
-> let one value silently discard the other. Nothing could read an undeclared field of a new record, so
-> writing one is a mistake, most often a misspelled nullable field that would read `null`. A binding
-> may be read elsewhere, so its extra fields are not a mistake.
+A literal passed to an unannotated parameter keeps all its fields.
 
-> Status: partial: an undeclared field in an argument's literal is accepted.
+> Why: No code could read the extra field of a new record, so it is a mistake. Often it is a misspelled
+> name, and the field you meant would silently be `null`. A variable may be read elsewhere too, so its
+> extra fields can be useful.
 
-<a id="t4-5"></a>**T4.5** A *fresh* record may be delivered to a record type whose fields are wider (an `i32` field
-into an `f64` field, a `T` field into `T | null`), and is built at that type. An existing record is not
-widened this way.
+> Status: partial: a field that the type does not have is accepted in an argument's literal.
 
-- **Fresh:** an object literal at the delivery, or a binding that holds only one.
-- **One type:** delivered to two types that store it differently, it is built as the wider and refused at
-  the narrower. Where neither is wider, it is refused at both.
-- **A parameter** is not fresh inside its function, and neither is a binding that holds one. What the body
-  does with it decides the type its literal is built at ([functions.md §T9.5b](functions.md#t9-5b)).
-- **A call's result** is fresh when the record is a literal, written in the function or in the call, that
-  no annotation has given a type and nothing else holds. The function reads it at the type the result is
-  delivered to.
+### <a id="t4-5"></a>**T4.5** A new record takes the type it is needed at
+
+A record literal can go where the fields have wider types, such as `f64` for an `i32` or `T | null`
+for a `T`. The record is then built with those types.
+
+```vl
+type W = { x: f64 }
+function take(p: W): f64 { return p.x }
+print(take({ x: 1 })) // prints 1
+```
 
 ```vl
 type W = { x: f64 }
@@ -163,13 +170,8 @@ w.x = 0.5
 print(w.x) // prints 0.5
 ```
 
-```vl
-type N = { x: i32 }
-type W = { x: f64 }
-const lit = { x: 1 }
-const n: N = lit // refused: `n`: expected N, got W — field `x`: expected i32, got f64 (`lit` holds only a literal, so it is built as the `W` it is delivered to; annotate it to keep its own type, and copy it for the other use)
-const w: W = lit
-```
+An existing record cannot be changed in this way. It is refused, because another part of the program may
+use it at its own type:
 
 ```vl
 type N = { x: i32 }
@@ -179,29 +181,51 @@ const w: W = n // refused: N is not W: they store field `x` differently (`i32` i
 ```
 
 ```vl
+type B = { x: i32, y: i32 }
+type W = { x: f64 }
+const b: B = { x: 1, y: 2 }
+const w: W = b // refused: B is not W
+```
+
+Make a copy instead: `const w: W = { x: n.x }`.
+
+**Which records count as new:**
+- **A record literal** written there, or a variable that holds only a literal, such as `lit` above.
+- **The result of a call**, when the record is a literal written in the function or in the call, no
+  annotation has given it a type, and nothing else holds it. The function then works with it at the type
+  that the result is needed at.
+- **Not a parameter**, inside its own function, nor a variable that holds one. What the body does with a
+  parameter decides the type of the literal that is passed ([functions.md §T9.5b](functions.md#t9-5b)).
+
+```vl
 function same(x) { return x }
 type N = { x: i32 }
 const n: N = { x: 7 }
 const w: { x: f64 } = same(n) // refused: N is not {x: f64}: they store field `x` differently
 ```
 
+**A variable that is needed at two types that store a field differently** gets the wider one, and is
+refused at the narrower. If neither is wider, it is refused at both.
+
 ```vl
+type N = { x: i32 }
 type W = { x: f64 }
-function take(p: W): f64 { return p.x }
-print(take({ x: 1 })) // prints 1
+const lit = { x: 1 }
+const n: N = lit // refused: `n`: expected N, got W — field `x`: expected i32, got f64 (`lit` holds only a literal, so it is built as the `W` it is delivered to; annotate it to keep its own type, and copy it for the other use)
+const w: W = lit
 ```
 
-> Why: Freshness belongs to the expression at the delivery, and is not part of a type, and an existing
-> record cannot widen because the destination could then write a value its own type forbids. A literal
-> handed straight back is still held by nobody else, so passing it through a function changes nothing
-> about who can write it.
+> Why: If an existing record could be widened, code that knows it by the wider type could store a value
+> that the record's own type does not allow. Copying it without a word would break the rule that records
+> are shared. Nobody else holds a new record, so neither can happen.
 
 > Status: partial: a literal written in the call and handed back is refused at a wider type.
 
-Where the two records store every field alike (a literal type into its base, a list into its
-`readonly` view), an existing record may be delivered, and is shared, provided nothing it reaches
-writes a field whose type the destination widens. Such a write is refused at the delivery, naming
-the write.
+### <a id="t4-5a"></a>**T4.5a** An existing record where a field is wider but stored the same way
+
+Some types are wider than another but stored in the same way: `i32` is wider than `1 | 2`, and a
+`readonly` list is wider than the list. An existing record can be used where its fields have such
+wider types. It is shared, not copied.
 
 ```vl
 type L = { k: 1 | 2 }
@@ -211,6 +235,9 @@ const l: L = { k: 2 }
 print(show(l)) // prints 2
 ```
 
+This is refused if the wider field is written anywhere the record goes from there, through another
+variable or in another function. The error names the write:
+
 ```vl
 type L = { k: 1 | 2 }
 type B = { k: i32 }
@@ -219,29 +246,16 @@ const l: L = { k: 2 }
 bump(l) // refused: a L cannot be delivered as B here: the assignment on line 3 writes a widened field
 ```
 
-A read-only field ([T4.9](#t4-9)) states this promise in the type. The tier permits, so it is one-way:
-reversing it would break every shared same-storage delivery, such as `show(l)` above.
+It is also refused if VL cannot follow where the record goes. A `readonly` field ([T4.9](#t4-9))
+promises in the type that no such write happens.
 
-> Why: Records alias as lists do: the callee receives the caller's record, so a store of a wider
-> value through the wider type would break the source's own type. A record has no converting copy
-> to fall back on, so a delivery is legal only where nothing it reaches writes a widened field,
-> and a handle the check cannot follow is refused.
+> Why: The function gets the caller's own record. If it stored a `7` in `k`, the caller's `1 | 2` would be
+> wrong.
 
-```vl
-type B = { x: i32, y: i32 }
-type W = { x: f64 }
-const b: B = { x: 1, y: 2 }
-const w: W = b // refused: B is not W
-```
+### <a id="t4-6"></a>**T4.6** Using a record with more fields
 
-> Why: Copying the record at the delivery would silently change aliasing, so only a record nothing
-> else holds may widen, and a binding that holds one takes the destination type at every read, as
-> its annotated twin does. The test is whether the two records store a field differently, not
-> whether their types differ, so same-storage deliveries stay shared.
-
-<a id="t4-6"></a>**T4.6** A record with more fields may be delivered where a record with a subset of its
-fields is expected (width subtyping). The value keeps its extra fields. They are not readable
-through the narrower type, though `==` compares them ([T4.3](#t4-3)).
+A record with extra fields can be used where a type with fewer is expected. The record keeps its extra
+fields, but you cannot read them through the smaller type. `==` still compares them ([T4.3](#t4-3)).
 
 ```vl
 type Animal = { name: string }
@@ -251,12 +265,20 @@ const a: Animal = c
 print(a.name) // prints tom
 ```
 
-The narrower binding is the record itself, at the record's own type: no copy is made, and a
-declared record parameter is instantiated per concrete record. A slot given records of two
-layouts holds both: it becomes a view, with no spelling, and `is` may narrow it back to its
-concrete record.
+```vl
+type A = { x: i32 }
+type B = { x: i32, y: i32 }
+const b: B = { x: 1, y: 2 }
+const n: B | null = b
+const m: A | null = n
+print(m?.x ?? 0) // prints 1
+```
 
-> Status: partial: only option A is built: a slot given records of two layouts is refused.
+No copy is made: `a` above is the same record as `c`.
+
+**One variable for records with different extra fields.** A variable, field or element whose type is
+one record type may be given records with different extra fields. It then holds any of them, and
+`is` can tell which it is.
 
 ```vl
 // diverges: see Status
@@ -268,20 +290,13 @@ j = w
 print(j.b) // prints 2
 ```
 
-> Why: Specialising per concrete record keeps every write through the narrower name on the one
-> record, which a copy would split, at any depth. Only a storage that actually receives two
-> layouts becomes a view, so programs that never mix layouts pay nothing.
+> Why: A copy would mean that a write through the smaller type does not reach the record.
 
-```vl
-type A = { x: i32 }
-type B = { x: i32, y: i32 }
-const b: B = { x: 1, y: 2 }
-const n: B | null = b
-const m: A | null = n
-print(m?.x ?? 0) // prints 1
-```
+> Status: partial: a variable, field or element of one record type can be refused when it is given records that are laid out differently, as `j = w` is above.
 
-<a id="t4-7"></a>**T4.7** A record type may be recursive through a nullable field, a list or a union.
+### <a id="t4-7"></a>**T4.7** Records that contain their own type
+
+A record type can refer to itself through a nullable field, a list or a union.
 
 ```vl
 type Tree = { v: i32, left: Tree | null, right: Tree | null }
@@ -289,16 +304,11 @@ const t: Tree = { v: 1, left: { v: 2, left: null, right: null }, right: null }
 print(t.left?.v ?? 0) // prints 2
 ```
 
-<a id="t4-8"></a>**T4.8** `flat type P = { … }` declares a flat record: a record with a declared byte layout.
-It is for data whose bytes must match a format outside the program (a file or wire format, a
-buffer shared with the host, another runtime's structs), or to keep many records in one byte
-buffer ([std.md §STD3.3](std.md#std3-3)), addressed by `P.size` and `P.f` offsets, with no
-per-record allocation.
+### <a id="t4-8"></a>**T4.8** `flat` records: exact bytes
 
-Each field's offset is the sum of the declared widths before it, in declaration order. No byte is
-inserted, so there is no padding or alignment. The size is the total, and a nested flat field is
-inlined at its own size; as a value, that field holds a shared record ([T4.2](#t4-2)). `P.size` is the
-size in bytes and `P.f` is field `f`'s offset, both `i32`.
+`flat type P = { … }` declares a record whose layout in bytes you control. Use it for data that must
+match a format outside the program, such as a file, a network message or a buffer shared with the
+host. You can also use it to keep many records in one byte buffer ([std.md §STD3.3](std.md#std3-3)).
 
 ```vl
 flat type TValue = { value: i64, tt: i32, pad: i32 }
@@ -309,8 +319,13 @@ print(Odd.b) // prints 4
 print(Odd.size) // prints 13
 ```
 
-A buffer row is read and written field by field at those offsets. No operation moves a whole flat
-record into or out of a buffer.
+- `P.size` is the size in bytes, and `P.f` is where field `f` starts. Both are `i32`.
+- Fields are laid out in the order you declare them, with nothing between them. The size is their total.
+- A `flat` field inside another is laid out in place, at its own size. When you read it as a value,
+  it is a shared record ([T4.2](#t4-2)).
+
+**Reading and writing a buffer** is done one field at a time. No operation moves a whole record in
+or out.
 
 ```vl
 import { Buffer, loadI32, storeI32 } from "std:buffer"
@@ -321,20 +336,35 @@ storeI32(rows, 3 * TValue.size + TValue.tt, 7)
 print(loadI32(rows, 56)) // prints 7
 ```
 
-A field is `i32`, `i64`, `f32`, `f64`, a storage width (`u8`, `i8`, `u16`, `i16`, [T1.3](types.md#t1-3)), a
-newtype over `i32`, `i64`, `f32` or `f64`, or another flat type. A `boolean`, a reference, a type parameter and a
-field named `size` are refused. A flat type may be declared wherever a `type` may.
+**Which fields are allowed.** `i32`, `i64`, `f32`, `f64`, the small integers `u8`, `i8`, `u16` and
+`i16` ([T1.3](types.md#t1-3)), a `new` type over `i32`, `i64`, `f32` or `f64`, or another `flat`
+type. Anything else is refused, and so is a field named `size`.
 
 ```vl
 flat type B = { ok: boolean } // refused: field 'ok' cannot be in a `flat` type: `boolean` has no declared byte width
 ```
 
-A flat type is its own type, identified by its declaration, so a value's layout is always the one
-its declaration names, never one the compiler picks between equal types. A record of any other
-type, flat or not, is not delivered to it, even one with the same fields in the same order; an
-object literal, or a binding that holds only one ([T4.5](#t4-5)), builds one. A flat record may itself be
-delivered to a plain record type as any record is ([T4.6](#t4-6)). An alias of a flat type ([T10.1](functions.md#t10-1))
-is the same type and has its layout constants. Its values are records, shared as any record is.
+**A `flat` type is equal only to itself.** No other type fits it, not even one with the same fields
+in the same order:
+
+```vl
+flat type P = { x: i32, y: i32 }
+flat type Q = { y: i32, x: i32 }
+const q: Q = { y: 1, x: 2 }
+const p: P = q // refused: expected P, got Q
+```
+
+To make one, use a record literal, or a variable that holds only one ([T4.5](#t4-5)). An alias of a
+`flat` type is the same type ([T10.1](functions.md#t10-1)):
+
+```vl
+flat type Q = { y: i32, x: i32 }
+type R = Q
+print(R.x) // prints 4
+```
+
+In other ways its values are ordinary records. They are shared, and can be used where a plain record
+type is expected ([T4.6](#t4-6)).
 
 ```vl
 flat type P = { x: i32, y: i32 }
@@ -344,44 +374,15 @@ print(first(p)) // prints 1
 print(P.y) // prints 4
 ```
 
-```vl
-flat type P = { x: i32, y: i32 }
-flat type Q = { y: i32, x: i32 }
-const q: Q = { y: 1, x: 2 }
-const p: P = q // refused: expected P, got Q
-```
+You can declare a `flat` type wherever you can declare a `type`.
 
-```vl
-flat type Q = { y: i32, x: i32 }
-type R = Q
-print(R.x) // prints 4
-```
+> Why: An outside format expects exactly the declared bytes, so VL never adds any.
 
-> Why: No byte is inserted, so a flat record's bytes are exactly its declared fields, the layout
-> an outside format or buffer expects.
+### <a id="t4-9"></a>**T4.9** `readonly` fields
 
-<a id="t4-9"></a>**T4.9** A record field may be marked read-only: `{ readonly foo: T }`. A read-only field is never
-written through that type, except while a record under construction is assigned, before anything
-can read it ([statements.md §S2.3](statements.md#s2-3)). It is not a freeze: another type that holds the same record may still
-write the field. As a bound, `{ readonly foo: T }` is satisfied by a field `foo` or by a getter
-`foo`. It exists so a function can accept records whose fields store differently, as [T4.5](#t4-5)
-refuses for a writable field, and promise not to write them.
-
-`readonly R` is `R` with every field marked read-only. It is shallow: it covers `R`'s own fields,
-not the fields of a record inside `R`. One rule covers every container: `readonly` marks the
-container's own slots, which are a record's fields, a list's elements and length ([T6.2](#t6-2)), a
-map's entries and a set's members ([T7.5](#t7-5)).
-
-A record whose field `foo` holds an `S` may be delivered where `{ readonly foo: T }` is expected
-when an `S` converts to a `T`, and never the reverse. An existing record is not delivered to a
-writable field that stores differently ([T4.5](#t4-5)); within one storage, [T4.5](#t4-5)'s reads-only tier
-applies.
-A read across different storage is specialised per type: no adaptor and no run-time view is
-built, and a position that cannot be specialised (a mixed list, a function-typed parameter, a
-record field) is refused. A write through a read-only field is refused at the write. This gives
-[T4.5](#t4-5)'s same-storage reads-only tier a spelling; that rule stays.
-
-> Status: partial: `readonly` applies only to lists, maps and sets; a read-only field is a parse error and `readonly R` of a record is refused.
+`{ readonly foo: T }` is a record type whose field `foo` cannot be written through that type. A
+function can use it to promise that it will not change the field. In return, it accepts records
+whose field is stored in another way, which [T4.5](#t4-5) refuses for an ordinary field.
 
 ```vl
 // diverges: see Status
@@ -398,6 +399,14 @@ type R = { readonly foo: i32 }
 function f(r: R) { r.foo = 2 } // refused: `foo` is read-only in R, so this function may not write it
 ```
 
+- **It is not a freeze.** Code that knows the same record by another type may still write the field.
+- **While a record is being built**, its `readonly` fields can be assigned, as long as nothing can
+  read it yet ([statements.md §S2.3a](statements.md#s2-3a)).
+- **As a bound**, `{ readonly foo: T }` accepts a type with a field `foo` or with a getter `foo`.
+
+**`readonly R`** is `R` with every field `readonly`. It does not cover the fields of a record inside
+`R`.
+
 ```vl
 // diverges: see Status
 type R = { foo: i32 }
@@ -405,11 +414,22 @@ function f(r: readonly R) { print(r.foo) }
 f({ foo: 1 }) // prints 1
 ```
 
+`readonly` always covers only the thing it is written on: a record's fields, a list's elements and
+length ([T6.2](#t6-2)), a map's entries and a set's members ([T7.5](#t7-5)).
+
+**What fits.** A record whose `foo` is an `S` can be used where `{ readonly foo: T }` is expected,
+if an `S` converts to a `T`. The other way round is refused:
+
 ```vl
 // diverges: see Status
 type W = { foo: i32 }
 function g(r: { readonly foo: i32 }) { const w: W = r } // refused: a read-only `foo` cannot be delivered where `foo` is writable
 ```
+
+[T4.5](#t4-5) and [T4.5a](#t4-5a) still say what fits an ordinary field.
+
+**In three places, a record that is stored in another way is refused even so:** in a list of mixed
+records, through a parameter whose type is a function, and in a record field:
 
 ```vl
 // diverges: see Status
@@ -423,28 +443,39 @@ ks[0](q) // refused: a function value held in a list cannot be specialised for a
 print(q.x + 1)
 ```
 
-> Why: Specialising each read per delivered type keeps it as fast as a read at the record's own
-> type, with no adaptor and no run-time view. `readonly R` is sugar for marking every field, and
-> one shallow rule for every container keeps `readonly` meaning the same thing wherever it stands.
+> Why: Each read is compiled for the record's own type, so it is as fast as an ordinary read.
 
-<a id="t4-10"></a>**T4.10** Two records that meet at a join (the join forms of [T3.6](types.md#t3-6)) with no
-destination have one type where each can be delivered to it, and are otherwise a union. The first of
-these that applies decides:
+> Status: partial: `readonly` applies only to lists, maps and sets; a `readonly` field is a parse error and `readonly R` of a record is refused.
 
-1. **One's type.** The other can be delivered to it ([T4.5](#t4-5), [T4.6](#t4-6)): an existing record as
-   it is, or a fresh one built there. The types alone decide this, and a later write that
-   [T4.5](#t4-5) forbids is then refused. A literal with a field the other does not declare cannot be
-   delivered to it ([T4.4](#t4-4)), so `{ a: 1 }` beside `{ a: 1, b: 2 }` is a union. With `a: i32` and
-   `b: f64`, `{ f: a }` beside `{ f: b }` is `{f: f64}`.
-2. **One record of joined fields.** Both are fresh and have the same field names, with no literal field
-   to tell them apart. Each field has its values' join ([T3.6](types.md#t3-6)): `{ f: 1 }` beside
-   `{ f: "s" }` is `{f: i32 | string}`.
-3. **The union of the two types.** An existing record keeps its type, and a field read through the union
-   has the union of the members' field types, each number at its own type.
+### <a id="t4-10"></a>**T4.10** Records that meet
 
-A function's instance joins its returns at its key's types by this rule wherever the function is
-written, so a lambda with hole parameters and a named function with the same body have one result type
-([functions.md §T9.5](functions.md#t9-5)).
+When several records can end up in one place, as in the branches of an `if` ([T3.6](types.md#t3-6)),
+and no type is asked for, the first of these that applies decides the type:
+
+1. **One record fits the other's type** ([T4.5](#t4-5), [T4.5a](#t4-5a), [T4.6](#t4-6)). That type
+   is used: an existing record goes there as it is, and a new one is built with it. With `a: i32`
+   and `b: f64`, `{ f: a }` beside `{ f: b }` is `{f: f64}`.
+2. **Both are new and have the same field names**, and no literal field tells them apart. The result
+   is one record, and each field gets the type that its values have together
+   ([T3.6](types.md#t3-6)). `{ f: 1 }` beside `{ f: "s" }` is `{f: i32 | string}`.
+3. **Otherwise** the type is the union of the two. An existing record keeps its type. Reading a
+   field of the union gives the union of that field's types, and numbers are not converted.
+
+```vl
+function k(c: boolean, p: { f: i32 }) {
+  const r = if c { p } else { { f: "s" } } // {f: i32} | {f: string}
+  const n: i32 = r.f // refused: `n`: expected i32, got
+}
+```
+
+Two details of the first case:
+- Only the types are compared. If a later write is one that [T4.5a](#t4-5a) forbids, the write is
+  refused.
+- A literal with a field that the other type does not have does not fit it ([T4.4](#t4-4)). So `{ a:
+  1 }` beside `{ a: 1, b: 2 }` is a union.
+
+**Returns of a function** follow the same rule, at the types of each call. It makes no difference
+whether the function is a lambda or has a name ([functions.md §T9.5](functions.md#t9-5)).
 
 ```vl
 function named(c: boolean, a, b) {
@@ -461,26 +492,19 @@ print(x / 2) // prints 0.5
 print(y / 2) // prints 0.5
 ```
 
-```vl
-function k(c: boolean, p: { f: i32 }) {
-  const r = if c { p } else { { f: "s" } } // {f: i32} | {f: string}
-  const n: i32 = r.f // refused: `n`: expected i32, got
-}
-```
-
-> Why: A fresh record is built at the type it is delivered to, so arms that fit one record take it, and
-> a read of the field has one layout. An existing record is shared, so a join leaves it at its own
-> type, as it leaves a list ([T6.2](#t6-2)). 
+> Why: A new record can be built with any type that fits. An existing one is shared, so it keeps its own, as
+> a list does ([T6.2](#t6-2)).
 
 > Status: partial: an existing record beside another record with the same field names is refused where a
 > field of it would have to change its type.
 
 ## <a id="t5"></a>T5. Nullability
 
-<a id="t5-1"></a>**T5.1** `T | null` is the type of an optional `T`. Every operator, member access and call on
-a value whose type admits `null` is refused until a test removes `null` ([narrowing.md](narrowing.md)), except
-`==`, `!=`, `===`, `!==`, `??`, `?.`, `is`, a cast ([expressions.md §E8.6](expressions.md#e8-6)) and the
-non-null assertion `x!` ([expressions.md §E8.8](expressions.md#e8-8)).
+### <a id="t5-1"></a>**T5.1** Values that may be `null`
+
+`T | null` is the type of a `T` that may be missing. You must test for `null` before you use an
+operator on the value, read a member of it or call it ([narrowing.md](narrowing.md)). Passing it on
+as a `T | null` needs no test.
 
 ```vl
 function len(s: string | null): i32 {
@@ -491,29 +515,35 @@ print(len("abc")) // prints 3
 ```
 
 ```vl
+function len(s: string | null): i32 { return s.length } // refused: member access '.length' on non-object string | null
+```
+
+These work without a test: `==`, `!=`, `===`, `!==`, `??`, `?.`, `is`, a cast
+([expressions.md §E8.6](expressions.md#e8-6)), and `x!`, which says that the value is not `null`
+([expressions.md §E8.8](expressions.md#e8-8)).
+
+```vl
 type P = { x: i32 }
 function f(p: P | null): i32 { return p?.x ?? 0 }
 print(f(null)) // prints 0
 print(f({ x: 3 })) // prints 3
 ```
 
-```vl
-function len(s: string | null): i32 { return s.length } // refused: member access '.length' on non-object string | null
-```
-
 > Status: partial: the refusal names neither `null` nor the fix.
 
-<a id="t5-2"></a>**T5.2** `a?.f` is `null` when `a` is `null` and `a.f` otherwise. `a ?? b` is `a` when `a`
-is not `null` and `b` otherwise. `?.` guards `null` only, not other union members. The type of
-`a ?? b` is `a`'s type without `null`, joined with `b`'s type as the arms of a valued `if` are
-([T3.6](types.md#t3-6), [expressions.md §E13.2](expressions.md#e13-2)). So for `x: null`, `x ?? "m"` is `"m"`; at a
-binding it is widened today ([T2.7](types.md#t2-7)).
+### <a id="t5-2"></a>**T5.2** `?.` and `??`
+
+`a?.f` is `null` when `a` is `null`, and `a.f` otherwise. `a ?? b` is `b` when `a` is `null`, and `a`
+otherwise.
 
 ```vl
 type P = { name: string }
 function n(p: P | null): string { return p?.name ?? "none" }
 print(n(null)) // prints none
 ```
+
+**The type of `a ?? b`** is the type of `a` without `null`, combined with the type of `b` as the
+branches of an `if` are ([T3.6](types.md#t3-6), [expressions.md §E13.2](expressions.md#e13-2)).
 
 ```vl
 function f(x: i32 | null): i32 | string { return x ?? "none" }
@@ -525,18 +555,18 @@ print(f(4)) // prints 4
 function g(x: i32 | null): i32 { return x ?? "none" } // refused: return: expected i32, got i32 | string
 ```
 
+If `x` is only ever `null`, `x ?? "m"` is `"m"`. Stored in a variable, it becomes a `string` today
+([T2.7](types.md#t2-7)).
+
+**`?.` handles only `null`.** For any other member of a union, test with `is` first:
+
 ```vl
 type P = { name: string }
 function n(p: P | i32): string { return p?.name ?? "none" } // refused: member access '?.name' on non-object P | i32
 ```
 
-> Why: A `null` from `?.` always means the receiver was `null`, never that it was another union
-> member; a non-null member is told apart with `is`.
-
-`x?.f` is `null` whenever `x` is `null`, also when `x`'s type is only `null`: a binding of
-`null`, or a hole or type parameter handed `null`. Outside a generic instance this is the
-`dead-optional-chain` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)): the expression is
-always `null`.
+**When the value is always `null`**, `x?.f` is `null` too. This lets a generic function work when it is
+called with `null`:
 
 ```vl
 type P = { n: i32 }
@@ -549,23 +579,22 @@ print(n(first([]))) // prints 0
 print(n(null)) // prints 0
 ```
 
+Outside a generic function, VL warns, since `?.` is then useless
+([diagnostics.md §D3.1](diagnostics.md#d3-1)):
+
 ```vl
 const x = null
 const v = x?.n ?? 3 // warns: `?.n` here is always null
 print(v) // prints 3
 ```
 
-> Why: `?.` exists to absorb `null`, and generic code written for `R | null` must compose when
-> handed `null`; a refusal at the `null` instance would fail a body that checked.
+> Why: When `?.` gives `null` because of the value before it, that value was `null`, never another member
+> of the union.
 
-<a id="t5-2a"></a>**T5.2a** A `?.` guards the rest of its postfix chain. When its receiver is `null`, every
-later step of the same chain is skipped and the whole chain is `null`: a member read (`.f`,
-`.length`, a getter), a method call, an index `[i]`, a call `(args)` and a later `?.` alike. A
-skipped step's arguments and subscripts are not evaluated. Otherwise each step reads the value the
-chain has reached as the same step written without the guard would. The chain's type is its last
-step's type joined with `null` ([T3.6](types.md#t3-6)), so `?.` itself reads any member a `.` reads.
-When the receiver of the first `?.` is only ever `null` ([T5.2](#t5-2)), the whole chain is `null`
-however many steps follow. A `?.` whose receiver cannot be `null` reads as `.` does.
+### <a id="t5-2a"></a>**T5.2a** `?.` covers the rest of the chain
+
+When the value before `?.` is `null`, everything after it in the chain is skipped, and the whole
+chain is `null`. You write `?.` once, not at every step.
 
 ```vl
 type P = { xs: i32[], name: string }
@@ -584,6 +613,9 @@ print(head({ xs: [], name: "abc" })) // prints ab
 print(head(null)) // prints null
 ```
 
+This covers every kind of step: a field, `.length`, a getter, a method call, an index, a call, and a
+later `?.`. The arguments and indexes of a skipped step are not evaluated:
+
 ```vl
 type H = { fs: ((x: i32) => i32)[] }
 let calls = 0
@@ -597,9 +629,11 @@ print(calls) // prints 0
 print(run({ fs: [(x: i32) => x + 1] })) // prints 2
 ```
 
-The guard covers only the `null` its `?.` met. A later step whose own receiver may be `null` in its
-own right, a nullable field or an element of a `(T | null)[]`, is refused, and takes a `?.` of its
-own, as at the first link.
+When the value is not `null`, the chain works as if you had written `.`. The type of the chain is
+the type of its last step, or `null`. If the value before `?.` can never be `null`, `?.` works like
+`.`. If the value is only ever `null` ([T5.2](#t5-2)), so is the whole chain.
+
+**A later step that may be `null` itself** needs its own `?.`:
 
 ```vl
 type Q = { n: i32 }
@@ -615,20 +649,13 @@ print(a({ qs: [null] })) // prints null
 print(a({ qs: [{ n: 3 }] })) // prints 3
 ```
 
-The chain ends at a closing parenthesis, at a binary operator, and at a postfix `!`
-([expressions.md §E8.8](expressions.md#e8-8)), which asserts the chain's value. A step after any of
-them reads that value, `null` included, so `(p?.xs).length` is refused as `.length` on
-`i32[] | null` is, and `p?.xs.length ?? 0` applies `??` to the whole chain. A guarded chain is not
-a place: a write through one is refused.
+**Where the chain ends.** At a closing parenthesis, at an operator between two values, and at `!`
+([expressions.md §E8.8](expressions.md#e8-8)). What follows sees the result of the chain, which may
+be `null`:
 
 ```vl
 type P = { xs: i32[] }
 function g(p: P | null): i32 | null { return (p?.xs).length } // refused: member access '.length' on non-object i32[] | null
-```
-
-```vl
-type P = { xs: i32[] }
-function f(p: P | null) { p?.xs[0] = 1 } // refused: a `?.` chain is not a place
 ```
 
 ```vl
@@ -638,19 +665,22 @@ print(g(null)) // prints 0
 print(g({ xs: [4, 5, 6] })) // prints 3
 ```
 
-> Status: partial: at a generic instance a chain whose first receiver is only ever `null` is refused at its second step, and a method step in an un-annotated or generic body is refused at a nullable instance.
+**You cannot assign through a chain:**
 
-> Why: one `?.` answers one question, whether its receiver is there, so the steps written after it
-> belong to the same answer; a guard that stopped after one step would make `p?.xs.length` read
-> `.length` off `null`. A per-step `?.`
-> would add a `?.` to every later step. A step's own `null` is not absorbed, so a nullable field
-> read without `?.` stays an error rather than silently turning into the chain's `null`. A write
-> through a chain is refused: skipping the right side when the chain meets `null` would make one
-> `=` a conditional write whose right side may not run.
+```vl
+type P = { xs: i32[] }
+function f(p: P | null) { p?.xs[0] = 1 } // refused: a `?.` chain is not a place
+```
 
-<a id="t5-3"></a>**T5.3** `let x = null` declares a binding whose type is `T | null`, where `T` comes from
-its later stores. `let x: T` with no initialiser is not nullable. It must be assigned on
-every path before it is read.
+> Why: One `?.` answers one question: is this value there? A `null` that comes from a later step is not
+> hidden, so forgetting a second `?.` is an error and not a wrong answer. Assigning through a chain would
+> make `=` skip its right side without saying so.
+
+> Status: partial: in a generic call, a chain whose first value is only ever `null` is refused at its second step, and a method step in an unannotated or generic body is refused in a call with a nullable type.
+
+### <a id="t5-3"></a>**T5.3** Variables that start as `null` or without a value
+
+`let x = null` gives `x` the type `T | null`, where `T` comes from what you assign later.
 
 ```vl
 let x = null
@@ -658,25 +688,22 @@ x = 3
 print(x ?? 0) // prints 3
 ```
 
+`let x: T` without a value is not nullable. You must assign it on every path before you read it:
+
 ```vl
 let x: i32
 print(x) // refused: `x` is used before it is assigned
 ```
 
-> Why: `null` alone leaves the binding's other type open, so later writes choose it and
-> `let x = null; if c { x = f() }` needs no annotation. A `let` declared without a value is not implicitly
-> `null`: that would add `| null` to every declare-then-assign binding, while a required
-> initialiser would let a dummy value hide a missed assignment.
+> Why: If a missing value meant `null`, every variable that is declared first and assigned later would have
+> to be tested for `null`. If a first value were required, a made-up one could hide a forgotten assignment.
 
 ## <a id="t6"></a>T6. Lists
 
-<a id="t6-1"></a>**T6.1** `T[]` is a growable list of `T`. `xs[i]` with `i` out of range traps. A list
-literal takes its element type from its elements or its context. An empty literal with neither
-takes it from its uses, wherever in the program they are: a value written to it, a typed place
-it goes to, or a typed list it is joined with, added to (`+`) or compared with (`==`). If no use
-fixes it, its type is open and it fits every `is T[]`. Giving it another name, such as an
-un-annotated parameter, fixes nothing; a use through that name does. Uses that disagree follow
-[S2.2](statements.md#s2-2), except two joins ([Q27](OPEN-QUESTIONS.md#q27)).
+### <a id="t6-1"></a>**T6.1** Lists
+
+`T[]` is a list of `T` that can grow. Reading or writing `xs[i]` when `i` is out of range stops the
+program.
 
 ```vl
 const xs = [1, 2]
@@ -684,15 +711,58 @@ xs.push(3)
 print(xs.length) // prints 3
 ```
 
+A list literal takes its element type from its elements, or from the type asked for where it is written.
+[T6.1a](#t6-1a) covers an empty list.
+
+A list that holds only `null` needs an annotation, unless the place it goes to names the element
+type. The error is "a list of only `null` has no element type; annotate it".
+
+**Callbacks that change the list.** `.map`, `.filter`, and `reduce`, `mapIndexed`, `some` and
+`every` from `std:array` read the list's length once, before they call your function. An element
+that your function adds is not visited:
+
 ```vl
-const xs = []
-print(xs.length) // prints 0
+const xs = [1, 2]
+const ys = xs.map((x) => {
+  xs.push(9)
+  return x
+})
+print(ys.length) // prints 2
+print(xs.length) // prints 4
 ```
+
+If your function removes elements, `filter`, `reduce`, `some` and `every` skip the missing indexes.
+`map` and `mapIndexed` stop the program with the out-of-range error.
+
+> Why: A function that adds an element each time it is called must still finish. `map` cannot leave a gap in
+> its result, so it stops.
+
+### <a id="t6-1a"></a>**T6.1a** The type of an empty list
+
+An empty list `[]` takes its element type from how the program uses it, before or after:
 
 ```vl
 const xs = []
 xs.push(1)
 xs.push("a") // refused: push: expected i32, got "a"; the list's element type was inferred as i32 from its first use
+```
+
+**What decides the type:**
+- writing a value to the list;
+- using the list where a type is written;
+- combining it with a list that has a type: as branches that meet, with `+`, or with `==`.
+
+Giving the list another name decides nothing, and neither does passing it to an unannotated
+parameter. Using it through the new name or the parameter does decide. If two uses disagree,
+[S2.2](statements.md#s2-2) says what happens, except when two joins disagree
+([Q27](OPEN-QUESTIONS.md#q27)).
+
+**If nothing decides**, the type stays open, and the list passes every `is T[]` test. A list that
+came out of an `if` with a typed list has that list's type:
+
+```vl
+const xs = []
+print(xs.length) // prints 0
 ```
 
 ```vl
@@ -705,22 +775,9 @@ print(isStrings([])) // prints true
 print(isStrings(pick(true))) // prints false
 ```
 
-> Why: No element type is guessed for an empty list, so nothing later contradicts a guess. An open
-> list holds no value and `never` fits every type, so its `is T[]` answer is never observed wrong.
-> A join has one type, so every test of a list out of it agrees.
-
-> `[null]` with no destination that names its element type is a check error: "a list of only
-> `null` has no element type; annotate it".
-
-In the then arm of a test it passes, an open list, `Map()` or `Set()` ([T7.2](#t7-2)) is read at
-the tested type. There, even giving it another name fixes its type to the tested one, as does
-writing to it, passing, returning, storing or comparing it, adding to it or joining it. Uses
-outside such arms decide first: a test of a type that shares no value with the one they fixed then
-never matches, and no arm fixes anything. Two arms that need different types are refused. Only
-looking into it (`.length`, an index, a `for`, a built-in method that does not write it) fixes
-nothing. `x.f()` hands `x` to `f` as `f(x)` does ([E11.4](expressions.md#e11-4)). A test of an
-un-annotated parameter does all this at each call, to the collection that call hands it, directly
-or inside a list.
+**Inside an `is` test.** In the block that the test guards, an open list has the tested type. An
+open `Map()` or `Set()` works the same way ([T7.2](#t7-2)). Any use there gives it that type for
+good, even giving it another name:
 
 ```vl
 const s = Set()
@@ -732,6 +789,13 @@ print(s.length) // prints 1
 print(s is Set<i32>) // prints false
 ```
 
+- Only looking at it decides nothing: `.length`, an index, a `for` loop, or a built-in method that
+  does not write.
+- `x.f()` counts as passing `x` to `f` ([E11.4](expressions.md#e11-4)).
+- Two such blocks that need different types are refused.
+- In a function with an unannotated parameter, all this happens for each call, to the list, map or set
+  that the call passes, directly or inside a list:
+
 ```vl
 function tag(x) {
   if x is Set<string> { x.add("a") }
@@ -741,6 +805,9 @@ tag(s)
 print(s.length) // prints 1
 ```
 
+**Uses outside such blocks decide first**, wherever they are, and then no such block decides
+anything. A test for a type that shares no value with theirs never passes:
+
 ```vl
 const xs = []
 if xs is string[] { print(xs.length) } // the write below fixes `xs` first, so this arm never runs
@@ -748,16 +815,8 @@ xs.push(1)
 print(xs.length) // prints 1
 ```
 
-> Why: The test promises the arm a collection of the tested type, so the arm's uses are uses at
-> that type. Letting outside uses decide first keeps the answer independent of statement order.
-
-> Status: partial: a join fixes nothing where a list's type comes from a parameter each call types, unless the body's own test names that type, or from a call that joined one; where another open list, a `null` or a value that is no list meets the empty list before the typed one; where returns meet and one sits under a test of an un-annotated parameter; at `??`; or where the lists sit inside a joined record or list; once a use fixes the type of a list that has a name, came from a call or sits in a map, a test inside a function the list is handed to can still pass for another type, also where the use is a write through a record field or in an arm of the list's own test; `pop`, `clear` and `delete` in an arm fix nothing; `x.f()` in an arm fixes nothing and loses what `f` writes; and a second arm is accepted at a type within the first one's.
-
-> Open question: the type of an empty list joined with lists of two element types
-> ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.
-
-A read of an element nothing has written puts no constraint on a join that types a list:
-`xs[0] = if c { ys[0] } else { x }`, with `ys` an open list, types `xs` as `xs[0] = x` does.
+**Reading an element of an open list** adds nothing where values meet. Below, `ys` has no type, so
+`xs` gets its type as if you had written `xs[0] = 5`:
 
 ```vl
 const ys = []
@@ -767,39 +826,31 @@ xs[0] = if c { ys[0] } else { 5 }
 print(xs[0]) // prints 5
 ```
 
-`.map`, `.filter` and `std:array`'s `reduce`, `mapIndexed`, `some` and `every` read the list's
-length once, before the first call of the callback. An element the callback pushes is not
-visited. An index the callback removes (by `pop` or `clear`) is skipped by `filter`, `reduce`,
-`some` and `every`, and ends `map` and `mapIndexed` with the out-of-range trap.
+> Why: VL never guesses a type for an empty list, so nothing later can contradict a guess. An open list
+> holds no value, so passing every test is never wrong. Uses outside a test go first so that the order of
+> the statements does not matter.
+
+> Status: partial: a join fixes nothing where a list's type comes from a parameter each call types, unless the body's own test names that type, or from a call that joined one; where another open list, a `null` or a value that is no list meets the empty list before the typed one; where returns meet and one sits under a test of an unannotated parameter; at `??`; or where the lists sit inside a joined record or list; once a use fixes the type of a list that has a name, came from a call or sits in a map, a test inside a function the list is handed to can still pass for another type, also where the use is a write through a record field or in the block of the list's own test; `pop`, `clear` and `delete` in such a block fix nothing; `x.f()` in such a block fixes nothing and loses what `f` writes; and a second block is accepted at a type within the first one's.
+
+> Open question: the type of an empty list joined with lists of two element types
+> ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.
+
+### <a id="t6-2"></a>**T6.2** Using a list as a list of another type
+
+A list is shared, not copied, so a list of one type cannot be used as a list of another. Otherwise
+code that knows it by the other type could store a value that does not belong in it. This holds even
+where the elements are stored in the same way, as with a `string[]` and a `(string | null)[]`.
 
 ```vl
-const xs = [1, 2]
-const ys = xs.map((x) => {
-  xs.push(9)
-  return x
-})
-print(ys.length) // prints 2
-print(xs.length) // prints 4
+const ns: i32[] = [1, 2]
+const fs: f64[] = ns // refused: … a container never widens implicitly, and only a readonly list is covariant
 ```
 
-> Why: An arm that contributes nothing must not change what a program's `is` answers. A callback
-> that pushes on every call must still end, so the length is fixed at entry;
-> `map` traps rather than leave a hole, since a list has no hole.
+To convert the elements, make a new list, for example with `.map` ([expressions.md
+§E8.6a](expressions.md#e8-6a)).
 
-<a id="t6-2"></a>**T6.2** A list is a shared reference. A mutable `S[]` is not a `T[]` for any `S` other than `T`,
-whether or not the element's storage changes, because a write through the `T[]` could store a `T`
-that is not an `S`. The one exception is a list of records delivered as a list of a narrower
-record ([T4.6](#t4-6)): it is shared, and a write that would store another layout is refused (below).
-`readonly T[]` is a read-only view of a list. It exists so a function that only reads a list can
-accept lists of every element type that converts to its own, and its caller knows the list is not
-written. A `readonly` list is covariant: an `S[]` may
-be delivered where `readonly T[]` is expected when each `S` reads as a `T` in place: a number
-that widens, a `string`, `boolean` or reference into its nullable, a union into a wider union
-that stores it the same way, a record into a narrower record or a union holding it, or a list,
-map or set into a `readonly` one whose elements or values the source's read as in place, the
-same type included. A delivery that would store each element differently, such as a number into its
-nullable, or a string, a map or any other list put into a union of other types, is refused, since
-a view never copies. Converting the list itself needs a copy, such as `.map`.
+**Use `readonly` when you only read.** `readonly T[]` is a list that you cannot change through that
+type. A function that takes one accepts a list of any type whose elements can be read as a `T`:
 
 ```vl
 function sum(xs: readonly f64[]): f64 { return xs[0] + xs[1] }
@@ -808,13 +859,27 @@ print(sum(ns)) // prints 3
 ```
 
 ```vl
-const ns: i32[] = [1, 2]
-const fs: f64[] = ns // refused: … a container never widens implicitly, and only a readonly list is covariant
-```
-
-```vl
 function f(xs: readonly i32[]) { return xs.push(1) } // refused: `.push()` writes the list, and readonly i32[] is a read-only view
 ```
+
+**Which elements can be read as a `T`:**
+- a number that converts without loss ([T2.6](types.md#t2-6));
+- a `string`, a `boolean`, or a record, list or other shared value, where `T` also allows `null`;
+- a union, where `T` is a wider union that stores it in the same way;
+- a record, where `T` is a record with fewer fields or a union that holds it;
+- a list, map or set, where `T` is a `readonly` one whose elements or values can be read in the same
+  way:
+
+```vl
+const xs: i32[][] = [[1]]
+const y: readonly (readonly f64[] | string)[] = xs
+xs.push([3])
+print(y.length) // prints 2
+```
+
+An element that would have to be stored in another way is refused, because `readonly` never makes a
+copy. Examples are a number as `i32 | null`, and, as a member of a union with other types, a string,
+a map, or a list that does not become a `readonly` one:
 
 ```vl
 const xs: string[][] = [["a"]]
@@ -826,19 +891,9 @@ const xs: string[] = ["a"]
 const y: readonly (string | i32)[] = xs // refused: … a container never widens implicitly
 ```
 
-```vl
-const xs: i32[][] = [[1]]
-const y: readonly (readonly f64[] | string)[] = xs
-xs.push([3])
-print(y.length) // prints 2
-```
+A `readonly` list cannot be used where an ordinary list is expected.
 
-> Status: partial: refused though allowed: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`), a list of maps or sets as a `readonly` list of `readonly` ones of a wider value or element, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: a `readonly` list put into a union of its mutable form and a wider `readonly` list, which lands in the mutable one; lists of different element types that meet at `break` values; and, where the compiler finds no wider element written, lists that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some lists returned by an un-annotated function, an un-annotated list delivered at two element types, and a list whose narrower record is nullable or in a union.
-
-`readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
-read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
-mutable list of read-only lists. `readonly` on a type with no slots (a primitive, a function) is
-refused; on a record it marks the fields ([T4.9](#t4-9)). An alias of a list type takes `readonly` as the list does.
+**`readonly` covers only one list**, the one it is written on. The lists inside it can still be changed:
 
 ```vl
 const xs: readonly i32[][] = [[1]]
@@ -851,6 +906,8 @@ const xs: readonly i32[][] = [[1]]
 xs.push([2]) // refused: `.push()` writes the list, and readonly i32[][] is a read-only view
 ```
 
+Parentheses put it on the inner lists:
+
 ```vl
 const xs: (readonly i32[])[] = [[1]]
 xs.push([2])
@@ -862,9 +919,8 @@ const xs: (readonly i32[])[] = [[1]]
 xs[0].push(2) // refused: `.push()` writes the list, and readonly i32[] is a read-only view
 ```
 
-```vl
-const xs: (readonly i32)[] = [1] // refused: `readonly i32`: `readonly` describes a list, a map or a set
-```
+`readonly` works on an alias of a list, map or set type, and on a record it covers the fields
+([T4.9](#t4-9)). On a number, a function or another type with nothing to write, it is refused:
 
 ```vl
 type L = i32[]
@@ -872,14 +928,13 @@ function f(xs: readonly L): i32 { return xs[0] }
 print(f([1])) // prints 1
 ```
 
-> Why: Lists alias, so an implicit converting copy would silently cut a callee's writes off from
-> the caller's list, and an implicit view would let a write store a wider element into the
-> narrower list. A `readonly` list needs neither a copy nor a write check, which is why it alone
-> is covariant, and it converts one way only, or one binding could launder every write the marker
-> forbids.
+```vl
+const xs: (readonly i32)[] = [1] // refused: `readonly i32`: `readonly` describes a list, a map or a set
+```
 
-A mutable list of records delivered as a list of a narrower record is shared, not copied, so a
-write through it that would store a record of another layout is refused.
+**The exception: records with fewer fields.** A list of records can be used as a list of a type with
+fewer fields ([T4.6](#t4-6)). It is still the same list, so adding a record with other fields is
+refused:
 
 ```vl
 type Animal = { a: string }
@@ -889,16 +944,31 @@ const animals: Animal[] = cats
 animals.push({ a: "dog" }) // refused: an existing list keeps its elements' own record layout where it is delivered (no copy is made)
 ```
 
-A list binding that holds only literals, which nothing else holds, is fresh, as a fresh record
-is ([T4.5](#t4-5)): delivered to a wider list type of its own kind (`i32[]` to `i64[]`, `f32[]`
-to `f64[]`), it adopts that type at every read, before the delivery and after it. A delivery of
-the other kind is refused, since a binding never changes kind ([T2.5](types.md#t2-5)), and so is an
-existing list. A literal's width comes from its uses, its kind from its spelling.
+> Why: Copying the list without a word would cut the function's changes off from the caller's list. A
+> `readonly` list needs no copy, because nothing can be stored through it.
 
-A fresh list binding adopts its destination's type when it has one destination, or destinations
-that differ only by wider record fields, where it is built as the wider ([T4.5](#t4-5)). Otherwise
-it keeps its literal's element type, and each delivery that would need a copy is refused, as an
-existing list's is.
+> Status: partial: refused though allowed: a list of records into a `readonly` list member of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`), a list of maps or sets as a `readonly` list of `readonly` ones of a wider value or element, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: a `readonly` list put into a union of its mutable form and a wider `readonly` list, which takes the mutable one; lists of different element types that meet at `break` values; and, where the compiler finds no wider element written, lists that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some lists returned by an unannotated function, an unannotated list used at two element types, and a list whose narrower record is nullable or in a union.
+
+### <a id="t6-2a"></a>**T6.2a** A list literal takes the type it is needed at
+
+An unannotated variable that holds only list literals, and whose list nothing else holds, takes the
+type it is used at, as a record does ([T4.5](#t4-5)). It has that type everywhere, before and after
+that use.
+
+```vl
+const xs = [1, 2]
+const ys: i64[] = xs
+ys.push(5000000000)
+print(ys.length) // prints 3
+// diverges: see Status
+```
+
+- **For a list of numbers, only the size can change:** `i32[]` can become `i64[]`, and `f32[]` can
+  become `f64[]`. An `i32[]` cannot become an `f64[]` ([T2.5](types.md#t2-5)). A list of records can
+  get wider fields, as a record can ([T4.5](#t4-5)).
+- **With several uses**, the list takes a type only if the uses differ in nothing but wider record
+  fields. It is then built with the wider ones. Otherwise it keeps the type of its elements, and
+  each use that would need a copy is refused:
 
 ```vl
 type Circle = { r: i32 }
@@ -909,18 +979,10 @@ const c: Circle[] = xs
 const a: Shape[] = xs // refused: … a container never widens implicitly. Its elements would be stored differently
 ```
 
-> Status: partial: a literal-holding list binding of numbers or of lists takes its literal's type, so its delivery to a wider list type is refused; one of records adopts.
+An existing list never changes ([T6.2](#t6-2)).
 
-```vl
-const xs = [1, 2]
-const ys: i64[] = xs
-ys.push(5000000000)
-print(ys.length) // prints 3
-// diverges: see Status
-```
-
-When a list fits more than one list member of a destination union, it lands in the member its
-element would land in ([T3.1](types.md#t3-1)).
+**In a union with several list types**, a list takes the member that its elements would take
+([T3.1a](types.md#t3-1a)):
 
 ```vl
 const xs: i32[] = [1, 2]
@@ -928,34 +990,30 @@ const v: readonly f64[] | readonly i64[] = xs
 print(v is readonly i64[]) // prints true
 ```
 
-> Why: A literal-holding binding is a literal written once and read where it is delivered, as a
-> fresh record is. A list landing in another member than its elements would let a list and its
-> elements disagree about which member they are.
+> Why: A variable that holds only a literal works as if you had written the literal where you use it. If a
+> list could take another member than its elements, the two would disagree about which member they are.
 
-<a id="t6-3"></a>**T6.3** There are no tuples. `(1, 2)` is a parse error. A function returns several values
-as a record, which a record pattern may unpack ([statements.md §S2.6](statements.md#s2-6)).
+> Status: partial: a variable that holds only literal lists of numbers or of lists takes the literal's type, so using it at a wider list type is refused; one of records adopts the wider type.
 
-> Why: A small record returned from a call and not kept by the caller is the compiler's to lower
-> without an allocation, so returning a record costs what a tuple would, and a second spelling for
-> several results would add syntax without saving anything.
+### <a id="t6-3"></a>**T6.3** No tuples
 
-<a id="t6-4"></a>**T6.4** There is no fixed-length array type. `i32[3]` is a parse error.
+VL has no tuples, and `(1, 2)` is a parse error. To return several values, return a record. The
+caller can take it apart with a pattern ([statements.md §S2.6](statements.md#s2-6)).
+
+> Why: A small record that the caller does not keep can be returned without allocating it, so a tuple would
+> be no faster, only a second way to write the same thing.
+
+### <a id="t6-4"></a>**T6.4** No fixed-length arrays
+
+There is no array type with a fixed length, and `i32[3]` is a parse error.
 
 > Status: planned: a fixed-length array type `T[N]`, an immutable value, once a consumer needs it.
 
 ## <a id="t7"></a>T7. Maps and sets
 
-<a id="t7-1"></a>**T7.1** `Map<K, V>` is the built-in map. `m[k]` is `V | null`; a missing key reads `null`.
-`m[k] = v` inserts or replaces. `for k, v in m` walks the map in insertion order.
+### <a id="t7-1"></a>**T7.1** Maps
 
-`Map<K, V>` is the only way to write the type. `{[K]: V}` is an error whose message spells the
-replacement, and `vl check --fix` writes it where it can ([diagnostics.md D4.5](diagnostics.md#d4-5)).
-In a module with a `Map` type of its own ([modules.md §M5.3](modules.md#m5-3)), the built-in map is
-reached through an alias that another module exports.
-
-```vl
-const m: {[string]: i32} = Map() // refused: a map type has no `{[K]: V}` form: write `Map<string, i32>`
-```
+`Map<K, V>` is the built-in map from keys to values.
 
 ```vl
 const m = Map<string, i32>()
@@ -968,15 +1026,26 @@ for k, v in m {
 }
 ```
 
-> Why: A record is a fixed set of named fields, and a program pays for hashing only where it uses
-> a map. A map walks in insertion order so a program's output is deterministic. `Set<T>` is its
-> own type rather than `Map<T, boolean>` because a set spelled as a boolean map invites the bugs a
-> distinct type rules out.
+- `m[k]` gives `V | null`. It is `null` when the key is missing.
+- `m[k] = v` adds an entry or replaces the value.
+- `for k, v in m` visits the entries in the order they were added.
 
-<a id="t7-2"></a>**T7.2** `Set<T>` is a distinct type with `add`, `has` and `delete`. It is not a map to
-`boolean`, and it has no index. `==` on two sets compares their members, whatever the order
-they were added in ([expressions.md E3.1](expressions.md#e3-1)). An empty `Map()` or `Set()` nothing annotates is
-open as an empty list is, and its tests and narrowed uses follow [T6.1](#t6-1).
+**There is no other way to write the type.** `{[K]: V}` is an error that shows what to write, and
+`vl check --fix` changes it where it can ([diagnostics.md D4.5](diagnostics.md#d4-5)).
+
+```vl
+const m: {[string]: i32} = Map() // refused: a map type has no `{[K]: V}` form: write `Map<string, i32>`
+```
+
+If your module has its own type named `Map` ([modules.md §M5.3](modules.md#m5-3)), you can reach the
+built-in one through an alias that another module exports.
+
+> Why: A record has a fixed set of fields and a map does not, so they are different types. A fixed order
+> makes a program print the same thing each time it runs.
+
+### <a id="t7-2"></a>**T7.2** Sets
+
+`Set<T>` is a set of values, with `add`, `has` and `delete`. It has no index.
 
 ```vl
 const s = Set<i32>()
@@ -989,29 +1058,37 @@ const s = Set<i32>()
 print(s[0]) // refused: a Set has no index — test membership with `.has(x)`
 ```
 
-<a id="t7-3"></a>**T7.3** A map key or set element may be any type `==` accepts: a primitive other than `u8` (a
-storage type, [§T1.3](types.md#t1-3)), `boolean`, `string`, a record, a list, a map or a set, and `T | null`, when
-each part is itself a key type. A record with a function field is not a key, since `==` refuses
-it ([§T8.4](functions.md#t8-4)); nor are `void`, `never` and `v128`. Keys compare by the key relation: `==`, made reflexive at
-float leaves. A float leaf (`f32` or `f64`, a bare key or a component of a composite one) compares
-by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry. Every other leaf
-compares as `==` does, and a composite key (a record, a list, a map, a set or `T | null`) compares
-component by component by the key relation. Two record keys that are equal by [T4.3](#t4-3) are one
-key, whatever types their fields are declared at, so the hash reads field names and values and no
-declared type. An `i32` 9 and an `i64` 9 in a field stay two keys. A stored key is the key as first inserted, at every
-leaf: a later equal key updates the value and does not replace the stored key, so `keys()` shows
-the first-inserted spelling. A key mutated after insertion is lost. A number literal key at a
-number union key type is delivered at the member a delivery lands it in, the one `==` and `is`
-read it at ([types.md §T3.4](types.md#t3-4)), so with `Map<f32 | f64, i32>` holding the `f32` key
-`2.0`, `has(2)` is false.
+`==` on two sets compares their members. The order they were added in does not matter
+([expressions.md E3.1](expressions.md#e3-1)).
+
+An unannotated empty `Map()` or `Set()` gets its type from how it is used, as an empty list does
+([T6.1a](#t6-1a)).
+
+> Why: A set is its own type, because a map to `boolean` invites mistakes, such as a member that is present
+> with the value `false`.
+
+### <a id="t7-3"></a>**T7.3** What can be a key
+
+A map key or a set element can have any type that `==` can compare. That is every primitive type
+except the ones below, records, lists, maps, sets, and unions of these or with `null`, as long as
+each part can be a key too.
+
+**These cannot be keys:** `u8`, `i8`, `u16` and `i16` ([§T1.3](types.md#t1-3)), `void`, `never`,
+`v128`, and a function or anything that holds one ([§T8.4](functions.md#t8-4)). For `u8`, `i8`,
+`u16` and `i16` the error says that it is a storage type, and for `never` that it has no values. For
+the others it is "… is refused — a `Map`/`Set` key must be a value type `==` compares".
 
 ```vl
-const m = Map<f64, i32>()
-m.set(-0.0, 1)
-m.set(0.0, 2)
-print(m.length) // prints 1
-for k in m.keys() { print(1.0 / k) } // prints -Infinity
+const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 ```
+
+If the key type is a type parameter, each call is checked ([functions.md §T9.1](functions.md#t9-1)).
+
+**When two keys are the same.** They are the same when `==` says so, also for each part of a record,
+list, map or set. Two equal records are one key, whatever types their fields were declared with
+([T4.3](#t4-3)), but an `i32` 9 and an `i64` 9 in a field make two keys. There is one difference
+from `==`: every NaN is the same key, although `NaN == NaN` is false. `-0.0` and `0.0` are the same
+key, as they are equal.
 
 ```vl
 const n = 0.0 / 0.0
@@ -1022,24 +1099,32 @@ print(m.get(n) ?? 0) // prints 2
 print(m.length) // prints 1
 ```
 
+**The first key is kept.** When you set an equal key again, the value changes and the stored key
+does not. Below, the key stays `-0.0`:
+
 ```vl
-const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
+const m = Map<f64, i32>()
+m.set(-0.0, 1)
+m.set(0.0, 2)
+print(m.length) // prints 1
+for k in m.keys() { print(1.0 / k) } // prints -Infinity
 ```
 
-A key type this rule does not admit is refused ("… is refused — a `Map`/`Set` key must be a value
-type `==` compares"). A key that is a type parameter is decided at each call
-([functions.md §T9.1](functions.md#t9-1)).
+**Do not change a record or list after using it as a key.** The map can then no longer find it.
 
-> Why: the key relation is `==` with one chosen change, reflexivity at float leaves: IEEE `==` would silently lose a NaN key after `m.set(k, v)` (a
-> set used to drop duplicates keeps growing, a memo cache never hits), and splitting `-0` from
-> `0` is worse for numeric and JSON keys. A stored key is never copied
-> or rewritten, so one rule holds at every leaf, a
-> key aliases the caller's value for every key type, and no key type pays for the rule. A key mutated after insertion is lost rather than re-hashed.
+**A number written as a key**, in a map whose keys are a union of numbers, has the type that `==`
+and `is` give it ([types.md §T3.4](types.md#t3-4)). If a `Map<f32 | f64, i32>` holds the `f32` key
+`2.0`, `has(2)` is false.
+
+> Why: With plain `==`, a NaN key could never be found again, and a set used to remove duplicates would keep
+> growing. VL never copies or rewrites a key, so the map holds the same record or list that you gave it.
 
 > Status: partial: a key type holding a map or a set is refused ("A Map<i32, i32>-keyed Map isn't supported yet"). Two equal records whose fields are declared at different types are two keys.
 
-<a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
-member count. Writing an existing key or adding an existing member does not change it.
+### <a id="t7-4"></a>**T7.4** `.length`
+
+`.length` is the number of elements in a list, entries in a map or members in a set. It is an `i32`.
+Setting a key again or adding a member again does not change it.
 
 ```vl
 const m = Map<string, i32>()
@@ -1053,28 +1138,27 @@ s.add(4)
 print(s.length) // prints 1
 ```
 
-> Why: One name for a count across lists, maps and sets is one spelling for a reader to learn.
-> `length` takes no parentheses because it is O(1) and read-only.
+> Why: One name for all three is one thing to remember. It has no parentheses because it is fast and changes
+> nothing.
 
-<a id="t7-5"></a>**T7.5** A map or set is delivered to a mutable one only at its own value or element type,
-and to a `readonly` one also at a wider type, where its values or elements read in place as a list's
-do ([T6.2](#t6-2)).
+### <a id="t7-5"></a>**T7.5** Using a map or set as one of another type
 
-- **Mutable.** This holds whether or not anything writes to it and whether or not the two
-  values are stored alike. The one exception is [T6.2](#t6-2)'s, a map of records delivered as a
-  map of a narrower record: it is shared, and a write that would store another layout is refused.
-- **Read-only.** `readonly Map<K, T>` is a read-only view of the map it is given, not a copy: a later
-  write to the map shows in the view. It refuses `m[k] = v`, `set`, `delete` and `clear`, and is
-  never delivered to a mutable map.
-- **Keys.** A map's key type never widens, `readonly` or not.
-- **Sets.** A mutable set has no record exception. `readonly Set<T>` refuses `add`, `delete` and
-  `clear`. Its `has` takes any `T`, and is `true` when an element, read as a `T`, is the same key
-  ([T7.3](#t7-3)).
+Maps and sets follow the same rule as lists ([T6.2](#t6-2)). A map or set cannot be used as one with
+another value or element type:
 
 ```vl
 const m = Map<string, string>()
 const w: Map<string, string | null> = m // refused: … a container never widens implicitly, and only a readonly map is covariant
 ```
+
+```vl
+const s: Set<string> = Set()
+const w: Set<string | null> = s // refused: `w`: expected Set<string | null>, got Set<string>
+```
+
+This holds even if nothing writes to it and the values are stored in the same way.
+
+**A `readonly` one can have a wider type**, for the same values that a list allows:
 
 ```vl
 function count(x: readonly Map<string, string | null>): i32 { return x.length }
@@ -1086,20 +1170,11 @@ print(count(m)) // prints 1
 ```
 
 ```vl
-function f(x: readonly Map<string, i32>) { x["a"] = 1 } // refused: index assignment writes the map, and readonly Map<string, i32> is a read-only view
-```
-
-```vl
 const s: Set<string> = Set()
 const v: readonly Set<string | null> = s
 s.add("a")
 print(v.has("a")) // prints true
 print(v.has(null)) // prints false
-```
-
-```vl
-const s: Set<string> = Set()
-const w: Set<string | null> = s // refused: `w`: expected Set<string | null>, got Set<string>
 ```
 
 ```vl
@@ -1110,9 +1185,26 @@ const v: readonly Map<string, f64> = m
 print((v["a"] ?? 0.0) / 2.0) // prints 0.5
 ```
 
-> Why: One rule for lists and maps means a reader need not know how a value is stored to tell
-> whether a delivery is allowed. A set's element is all it holds, so a
-> `readonly` set must widen by it or not at all. A map widens by its value, and its key type stays
-> the one its lookups are checked against.
+- It is not a copy. A later change to the map or set shows in it.
+- You cannot write through it. A `readonly` map refuses `m[k] = v`, `set`, `delete` and `clear`, and a
+  `readonly` set refuses `add`, `delete` and `clear`:
 
-> Status: partial: refused though allowed: a value or a set element read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map, a set or a list of a wider element inside a `readonly` map or set, a list, map or spread of a union whose map or set lands in another member of the wider union, most maps and sets of a narrower record, a set of `boolean` as one of `boolean | null`, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: maps of different value types that meet at `break` values; and, where the compiler finds no wider value written, maps that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some maps returned by an un-annotated function, an un-annotated map delivered at two value types, a map whose narrower record is nullable or in a union, a map keyed by a record at a narrower record key, and a map a generic function delivers to a union in which two members fit it.
+```vl
+function f(x: readonly Map<string, i32>) { x["a"] = 1 } // refused: index assignment writes the map, and readonly Map<string, i32> is a read-only view
+```
+
+- It cannot be used where an ordinary map or set is expected.
+
+**Keys** never get another type, not even in a `readonly` map.
+
+**A `readonly Set<T>`** accepts any `T` in `has`. The answer is true when an element, read as a `T`,
+is the same key ([T7.3](#t7-3)).
+
+**The exception: records with fewer fields.** A map of records can be used as a map of a type with
+fewer fields. It is still the same map, so storing a record with other fields is refused
+([T6.2](#t6-2)). Sets have no such exception.
+
+> Why: With one rule for lists, maps and sets, you do not need to know how a value is stored. The key type
+> stays the same because every lookup is checked against it.
+
+> Status: partial: refused though allowed: a value or a set element read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map, a set or a list of a wider element inside a `readonly` map or set, a list, map or spread of a union whose map or set takes another member of the wider union, most maps and sets of a narrower record, a set of `boolean` as one of `boolean | null`, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: maps of different value types that meet at `break` values; and, where the compiler finds no wider value written, maps that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some maps returned by an unannotated function, an unannotated map used at two value types, a map whose narrower record is nullable or in a union, a map keyed by a record at a narrower record key, and a map a generic function gives to a union in which two members fit it.

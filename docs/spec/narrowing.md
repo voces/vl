@@ -113,7 +113,7 @@ function f(xs: i32[]): K[] {
 }
 ```
 
-This does not depend on how the two types are stored ([records.md §T4.5](records.md#t4-5)). A new
+This does not depend on how the two types are stored ([records.md §T4.5a](records.md#t4-5a)). A new
 variable with no annotation, such as `const b = a`, gets the declared type.
 
 > Why: A record, list or map is shared, not copied. Code that knows it by its declared type may later
@@ -230,7 +230,7 @@ print(q is K[]) // prints true
 ```
 
 **An empty list** fits `K[]` in either of these cases, whatever type its variable was declared with:
-- its element type is still undecided ([records.md §T6.1](records.md#t6-1));
+- its element type is still undecided ([records.md §T6.1a](records.md#t6-1a));
 - some value could belong to both its element type and `K`. This is why an empty `string[]` is not a
   `K[]` above.
 
@@ -286,7 +286,7 @@ print(f("c")) // prints c
 - `==` and `!=` narrow everywhere `is` does: in both branches, after a branch that exits
   ([N3.2](#n3-2)), and with `&&`, `||` and `!` ([N2.5](#n2-5)).
 - A later comparison or `match` arm for a literal that is already ruled out gets the `dead-test` warning
-  ([expressions.md §E3.1](expressions.md#e3-1)).
+  ([expressions.md §E3.1a](expressions.md#e3-1a)).
 - For numbers, [types.md §T3.3](types.md#t3-3) says what `x is L` tests and what it narrows `x` to.
 
 > Why: `x is L` and `x == L` read the same, so it would be a trap if only one of them narrowed.
