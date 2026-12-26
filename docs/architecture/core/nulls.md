@@ -160,7 +160,10 @@ A variable with no type written that begins with a new record, or is given a rec
 type that a use gave it: `const r = { f: 7 }` is a `J` where `r` goes to a place of type `{ f: i32 | null }`
 ([T4.5](../../spec/records.md#t4-5)). `beginsWith` then notes each field as what the record itself says, as a write
 to it does, so `r.f + 1` stands until something may write `f`. A record out of a call counts from before the call: where
-the call itself writes a field of that name, nothing is known of it. Where no such note stands, in a function
+the call itself writes a field of that name, nothing is known of it. That holds for the records that literals in the
+initializer write out, and for one that a call there always makes (`Instance.isMaker`). A record that had a name or a
+place before (`const b = a`, `{ in: a }`, `id(a)`) may have been written since its own literal, so nothing is noted of
+its fields. Where no such note stands, in a function
 that reads a variable of the module or at an element of a list, `begunAs` puts the read in `Walk.lapsed`, so that a
 mistake there is said not to be built.
 

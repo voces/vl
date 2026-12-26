@@ -75,6 +75,7 @@ import {
   asDeclared,
   bare,
   bindingOf,
+  factAt,
   fault,
   finds,
   goneBy,
@@ -1007,13 +1008,18 @@ export function beginsWith(
   if b.written || m == null || isGone(b.ty) || isGone(v.ty) || isAlone(w, b) {
     return
   }
+  // An older record that comes with it may have been written since its own literal.
+  const isNew = m.at.length > 0
+    && m.at.every((k) => madeIn(w, node, k))
+    && !m.held.some((h) => h.path.length == 0)
+  if !isNew { return }
   taken(w)
   const n = nodeAt(bare(node))
   const at = if n is ObjLit || n is ArrayLit { w.tick } else { since }
   if at < 0 { return }
   const has = madeAlone(w.ts, m.ty)
   if !(n is ArrayLit) {
-    fieldsBegin(w, b, has, b.ty, "", stepsTo(b), at, [])
+    fieldsBegin(w, b, has, b.ty, "", stepsTo(b), at, node)
     return
   }
   const x = kindOf(w.ts, has)
@@ -1021,10 +1027,21 @@ export function beginsWith(
   if x.form != "list" || y.form != "list" || same(w.ts, has, b.ty) { return }
   for e, k in n.arrElems {
     if k >= MANY || nodeAt(e) is Spread { return }
+    if !(nodeAt(bare(e)) is ObjLit) { continue }
     const key = numberKey(intText(k))
     const steps = stepsTo(b).concat([AT + key, "[at]"])
-    fieldsBegin(w, b, x.kids[0], y.kids[0], "[" + key + "]", steps, at, [])
+    fieldsBegin(w, b, x.kids[0], y.kids[0], "[" + key + "]", steps, at, e)
   }
+}
+
+// Whether `made`, one of `Made.at`, is a literal in the expression `node`, or a call there that makes what it gives.
+function madeIn(w: Walk, node: i32, made: i32): boolean {
+  if node < 0 { return false }
+  if factAt(w, node) == made {
+    const n = nodeAt(node)
+    return n is ObjLit || n is ArrayLit || w.makers.has(made)
+  }
+  return nodeChildren(node).some((k) => madeIn(w, k, made))
 }
 
 // How many elements of a new list are known each by itself.
@@ -1056,8 +1073,8 @@ function partIn(ts: Types, t: i32, node: i32): i32 {
   return if at < 0 { -1 } else { k.kids[at] }
 }
 
-// The same for the fields of the record at `path` of `b`, made as a `has` and stored as a `to`. `within` has the types
-// of the records around it.
+// The same for the fields of the record at `path` of `b`, made as a `has` and stored as a `to` by `node`. A record in
+// it is followed where a literal there writes it out: any other may be an older one.
 function fieldsBegin(
   w: Walk,
   b: Binding,
@@ -1066,13 +1083,12 @@ function fieldsBegin(
   path: string,
   steps: string[],
   at: i32,
-  within: i32[],
+  node: i32,
 ) {
-  // A type that holds itself has no end.
-  if within.includes(has) { return }
   const x = kindOf(w.ts, has)
   const y = kindOf(w.ts, to)
   if x.form != "record" || y.form != "record" { return }
+  const lit = nodeAt(bare(node))
   for name, k in y.names {
     const from = x.names.indexOf(name)
     if from < 0 { continue }
@@ -1102,8 +1118,20 @@ function fieldsBegin(
         },
       )
     }
-    fieldsBegin(w, b, ty, held, part, way, at, within.concat([has]))
+    const inner = if lit is ObjLit { fieldValue(lit, name) } else { -1 }
+    if inner >= 0 && nodeAt(bare(inner)) is ObjLit {
+      fieldsBegin(w, b, ty, held, part, way, at, inner)
+    }
   }
+}
+
+// The value that literal `n` gives field `name`, or -1.
+function fieldValue(n: ObjLit, name: string): i32 {
+  for f in n.objFields {
+    const x = nodeAt(f)
+    if x is FieldInit && x.fiName == name { return x.fiValue }
+  }
+  return -1
 }
 
 // The member of `t` that a new record goes to where it has only one record, or NEVER.
