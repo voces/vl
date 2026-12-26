@@ -82,11 +82,19 @@ through the same bytes (`record.vl:Saved`).
   Such a one is taken when the walk of its module may already stand, so its file has the answers to its questions
   about that module too, which an instance of the group follows from.
 - **How a function inside another was made is in no file, but which instance made it is** (`Instance.makes`). Where
-  a walk asks for it in a module that was taken (`known_funcs.vl:functionOf`), that instance alone is walked once
-  more on a copy (`reuse.vl:remadeOf`): all it asks has settled, so it says what it said. One that is itself
-  inside another first needs what is around it, which a walk of its caller gives (`knowsAround`). Where that
-  finds nothing, the build starts again from nothing (`Run.lost`) and leaves no file of that module. What
-  values may hold asks for such functions after the last walk, so `compileCore` looks at its end too.
+  something asks for it in a module that was taken, that instance is walked once more on a copy
+  (`reuse.vl:remadeOf`): all it asks has settled, so it says what it said. One that is itself inside another first
+  needs what is around it, which a walk of what calls it gives (`known_funcs.vl:remade`). An instance is walked
+  so once at a time, since what calls it may ask for the same function. Where nothing tells, the build starts
+  again from nothing (`Run.lost`) and leaves no file of that module. What values may hold asks for such functions
+  after the last walk, so `compileCore` looks at its end too.
+- **`functionOf` and `heldBy` are the only readers of how a function was made**, messages included (`Types.knownText`):
+  `Run.funcs` and `Run.held` lack those of a taken module until something asks.
+- **A field of `Instance` that no file has must not be read on a taken one.** What an instance inside another gets
+  from its caller (`around`, `reach`, `shown`) is there once `Run.placed` has it. What a call gives is in the file only
+  for an instance with `stands`, which `resultAt` reads.
+- **What only a body tells and a question asks of an instance is saved with it**, as `Instance.guard` is: the
+  bodies of a taken module are not parsed.
 - **A module that knows a function which another's walk made rests on that module's whole file** (`Module.rests`):
   its own has the digest of that file, and counts only where the other was taken whole out of the same one. The
   face would not do: what such a function reaches may come from a third module. Several modules may have made
@@ -171,6 +179,7 @@ A `new` type whose declaration changed is another type, so what uses one is gene
 - Code kept from a build whose storage or callees were different.
 - A tree read with a body missing from it.
 - A module's record that differs with the program it was built in.
+- A message that differs with what the build took.
 
 ## How it is checked
 
