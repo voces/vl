@@ -205,6 +205,10 @@ record's layout only where the program makes a record with those fields (`progra
 test shows a record of two types' fields that mostly no value has. A rep is a
 `RepNode`, the vocabulary of today's IR ([`rep`](../rep/README.md)).
 
+**Fixed texts.** A text of the program is one global, a string with a backing of its own size, since a string is
+appended to in place where its backing has room. A short one lists its bytes there. The others start as zeros,
+and the start function fills them from one data segment before it runs any module (`text_data.vl:textData`).
+
 ## One module or the whole program
 
 | A module settles it | Needs every module |

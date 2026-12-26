@@ -166,6 +166,7 @@ import { heldAt, listOf, slotType } from "./types"
 import { ALIKE, Callee, Code, Global, TRAP_END } from "./code"
 import { constAt } from "./consts"
 import { INTO_TEXT } from "./std_calls"
+import { TextData, putFills, textData } from "./text_data"
 import { helpNumFailFn } from "../gen_state"
 import { TRAP_FLUSH } from "../trap_flush"
 import { smallRange } from "./lists"
@@ -2170,9 +2171,10 @@ function listed(entries: u8[][]): u8[] {
   return counted(entries.length, body)
 }
 
-// The code entry of a function that calls each of `starts`.
-function startsCode(starts: i32[]): u8[] {
+// The code entry of a function that fills the texts of `data` by function `fill`, then calls each of `starts`.
+function startsCode(starts: i32[], data: TextData | null, fill: i32): u8[] {
   const body: u8[] = [0]
+  if data != null { putFills(body, data, fill) }
   for f in starts {
     body.push(0x10)
     putUleb(body, f)
@@ -2328,10 +2330,16 @@ function fileOf(
     putUleb(funcs, sigIndex(sigs, h.lhSig))
     code.push(h.lhCode)
   }
+  const data = textData(l, rest.urGlobals, x.globals.length)
+  if data != null {
+    // It takes an offset and a string, and gives an offset.
+    putUleb(funcs, sigIndex(sigs, sigOf(p, l, [I32, STR], I32)))
+    code.push(counted(data.code.length, data.code))
+  }
   // The host starts one function, so one last function starts each module in turn.
   const from = x.imports.length + code.length
   putUleb(funcs, sigIndex(sigs, sigOf(p, l, [], VOID)))
-  code.push(startsCode(w.starts.map((i) => numberOf(p, i.key))))
+  code.push(startsCode(w.starts.map((i) => numberOf(p, i.key)), data, from - 1))
   const types: u8[] = []
   putUleb(types, sigs.entries.length + (if heap > 0 { 1 } else { 0 }))
   if heap > 0 {
@@ -2384,6 +2392,7 @@ function fileOf(
   const start: u8[] = []
   putUleb(start, from)
   section(out, 8, start)
+  if data != null { section(out, 12, [1]) }
   section(out, 10, listed(code))
   const entries: CodeEntry[] = []
   let at = out.length
@@ -2401,6 +2410,12 @@ function fileOf(
       },
     )
     at += e.length
+  }
+  if data != null {
+    const passive: u8[] = [1, 1]
+    putUleb(passive, data.segment.length)
+    pushAll(passive, data.segment)
+    section(out, 11, passive)
   }
   const abi = abiOf(p.ts, w, memory != null && !given)
   if abi.length > 0 { section(out, 0, abi) }
