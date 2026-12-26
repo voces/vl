@@ -692,6 +692,8 @@ Another branch can decide the element type, as in `if c { [] } else { [1] }`, wh
 parameters are optional, it takes the member that has all of its parameters. Otherwise, if it has an
 unannotated parameter and fits several members, it is refused.
 
+**If a value's type picks no member**, the value is refused.
+
 > Why: A union is a set, so the order you write it in should not matter. A literal states a value, so
 > `x = 1; x is 1` should be true wherever `1` is a member. A constant that fits both float types takes
 > `f64`, which loses nothing and is the default float.
