@@ -247,7 +247,8 @@ import {
   writeElement,
 } from "./lists"
 import { isMaps, mapField, putEntry, readEntry } from "./maps"
-import { Overlap, SIDES, bothAre, isOneInt, overlap } from "./equals"
+import { SIDES, bothAre } from "./equals"
+import { Overlap, isOneInt, overlap } from "./overlaps"
 import { getterOf, readGetter } from "./getters"
 import { tested } from "./nonempty"
 import {
@@ -271,6 +272,7 @@ import {
   readKnown,
   ruledOut,
   rulesOut,
+  sawCall,
   sawTest,
   shownBy,
   shownInside,
@@ -288,7 +290,7 @@ import { bothLists, listLiteral } from "./build_lists"
 import { heldAt, slotType, varies } from "./types"
 import { calledTok, functionValue, isUsable } from "./closures"
 import { isConcrete } from "./known_funcs"
-import { calledLocal, lambdaHere } from "./functions"
+import { calledLocal, lambdaHere, passedTo } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { halfBuilt, isFinished, underWay } from "./building"
 import {
@@ -355,7 +357,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     NullLit => nullValue()
     Member => part(w, n, node)
     Index => element(w, n, node)
-    OptMember => partOf(w, expr(w, n.omObj, -1), n.omProp, n.omObj, node)
+    OptMember => asKnown(w, partOf(w, expr(w, n.omObj, -1), n.omProp, n.omObj, node), node)
     ObjLit => recordLiteral(w, n, node, want)
     ArrayLit => listLiteral(w, n, node, want, armType)
     Spread => unbuilt(w, node, "a spread")
@@ -380,6 +382,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
 
 // The operand of an expression that must be a `boolean`; `what` names its place in a message.
 export function condition(w: Walk, node: i32, what: string): Opnd {
+  sawCall(w, node)
   const v = expr(w, node, BOOL)
   if !isGone(v.ty) && !isBool(w, v.ty) {
     fault(w, node, { q: "condition", on: v.ty, name: what })
@@ -391,6 +394,31 @@ function lambda(w: Walk, node: i32, want: i32): Value {
   shownInside(w, node)
   const a = lambdaHere(w, node, want)
   return if a == null { noValue() } else { functionValue(w, a, node, null) }
+}
+
+// The function inside this one that `node` is or names, where it reads variables around it and takes one value;
+// null for any other, or after a fault.
+export function innerAt(w: Walk, node: i32): Answer | null {
+  const at = bare(node)
+  if at < 0 { return null }
+  const n = nodeAt(at)
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  if !(n is FuncDecl) && (b == null || b.func == null || b.ahead) {
+    return null
+  }
+  const wrong = w.faults.length
+  if n is FuncDecl { shownInside(w, at) }
+  const a = if n is FuncDecl { lambdaHere(w, at, -1) } else if b != null { calledLocal(w, b, at) } else { null }
+  if a == null || w.faults.length > wrong { return null }
+  const s = a.sig
+  if s == null
+    || s.rest
+    || s.params.length != 1
+    || passedTo(a.around).length == 0 {
+    return null
+  }
+  if b != null { names(w, at, b) }
+  return a
 }
 
 // ── names ───────────────────────────────────────────────────────────────────
@@ -497,7 +525,15 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   } else if varies(w.ts, known)
     && (!isBox(w.ts, b.ty)
       || !isAt(w.ts, deliver(w.ts, v.ty, b.ty, false).at, b.ty)) {
-    rise(w, b, placed(w, v, known))
+    const to = placed(w, v, known)
+    if b.node < 0 && !same(w.ts, to, b.ty) {
+      return unbuilt(
+        w,
+        node,
+        "a record of another type, in a field that a walk over fields gives",
+      )
+    }
+    rise(w, b, to)
   }
   fills(w, b, v)
   if b.width >= 0

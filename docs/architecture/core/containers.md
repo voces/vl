@@ -20,8 +20,9 @@ how anything is stored, and no refusal depends on it.
 - `compiler/core/records.vl:recordLiteral` makes a record.
 - `compiler/core/maps.vl`: `newMap` makes a map or a set, `readEntry` and `writeEntry` are `m[k]`,
   `mapMethod` is a method call on one, and `walked` and `keyAt` are what a walk reads.
-- `compiler/core/equals.vl`: `overlap` answers whether two types have a value in common, and `withEquals`
-  adds the functions that a program's compares call.
+- `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common.
+- `compiler/core/equals.vl`: `withEquals` adds the functions that a program's compares and its maps' keys call.
+- `compiler/core/map_views.vl`: `viewFunction` reads a `readonly` map or set that is stored as another type's.
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
 - `compiler/core/values.vl:Maybe` is a read that may find nothing.
@@ -162,7 +163,7 @@ and a map has them as `i32`s, which `keys()` and `values()` copy into bytes. So 
 answered by the rules of lists, and a value goes into one through `intoSlot`. A read finds the entry, which
 is its test, and then takes the value (`compiler/core/maps.vl:readEntry`).
 
-**Equality.** The walk decides only whether two types may be compared (`compiler/core/equals.vl:overlap`):
+**Equality.** The walk decides only whether two types may be compared (`compiler/core/overlaps.vl:overlap`):
 two number types, two types with no value in common, and two that would compare functions or vectors are
 refused. It leaves the compare as one
 operation. Once every storage is known, `withEquals` writes one function for each pair of types that are
@@ -170,23 +171,34 @@ met. It compares lists by length and element, records field by field, and maps a
 key of one in the other, or by trying each key where the two keep their keys differently. Records are equal by
 their fields, whatever types those have ([T4.3](../../spec/records.md#t4-3)): a side that may have several
 layouts is first told apart by its layout, and fields that its place does not name count. Numbers of two types
-are never equal there (`equals.vl:Mode`), nor in a part of several types, which is compared member by member
-(`tests.vl:pair`). A list or record written out beside a value
+are never equal there (`glance.vl:Mode`), nor in a part of several types, which is compared member by member
+(`tests.vl:pair`). Two members with numbers of two types in the same part are equal only where both are empty
+lists, maps or sets (`overlaps.vl:clash`). A list or record written out beside a value
 is made at that value's type before the compare, as at any typed place. Lists of integers of two widths, as a
 `u8[]` and an `i32[]`, are compared by value where a union holds both or one is written out (`isOneInt`); a
 number written there that the narrow width does not have is refused (`exprs.vl:pastWidth`).
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a
-key's floats follow another rule ([T7.3](../../spec/records.md#t7-3)). They read a key of several layouts
-as a union whose member is told by its heap type (`compiler/ir_eq.vl:eqUnionSide`). The hash is of the values
-alone. Two keys that hold records of several layouts are compared by the function that `==` would use, with
-every NaN equal (`equals.vl:keysKey`), so records that are equal are one key. They don't read the
-core's boxes, so a key of several types is one of literals of one type, or one that may be null.
+key's floats follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the
+core's boxes nor a map, so for keys that are or hold one, a `readonly` list or records of several layouts
+(`compiler/core/equals.vl:ownKeyAt`), the program has
+two functions of its own: `equals.vl:hashOf`, and the compare of two values as keys (`Mode.keys`), where a
+`NaN` is itself. `withEquals` adds both for each map type that the program names, and `unit.vl:mintedMap`
+tells the helpers their numbers (`compiler/ir_eq.vl:keyFnsAre`). Two keys that are one have one
+hash: a list's numbers are hashed as `f64`, since a `readonly` list may hold narrower ones than its type
+says, a record's fields in the order of their names, and a map's entries in no order.
 
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and
 after its body whether the entries have moved. The questions are written by name, and
 `compiler/core/map_steps.vl:addReads` turns them into code once the whole program is known: where nothing is
 ever deleted or cleared, they are left out.
+
+**Maps read as another type.** A slot of type `readonly Map<K, V | null>` also takes a `Map<K, V>`, which may be
+stored another way. The walk writes each read of such a slot as it writes any other. Once every storage is known,
+`map_views.vl:viewOf` finds the reads whose map may have several layouts, and `viewFunction` writes one function for
+each kind of read and type of slot: it tests which layout the map has (`by_layout.vl:asEach`), reads it at its own
+type, and gives the result at the slot's. `unit.vl:viewCall` calls it in place of the read. A key that such a map
+can't hold is in no entry. Nothing writes through a `readonly` slot, so only reads need this.
 
 **Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and
 an `i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.
@@ -216,7 +228,8 @@ answer is known from how they were made.
 - Slots are told apart by their type's shape, so a write in one list counts for the records of every list of
   that shape that the module or its imports fill.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
-- A map whose keys are maps, sets or values in a box is refused, and so is `m[k] += v`.
+- A map whose keys are records with lists of two number types in one field (`{ a: i32[] } | { a: f64[] }`) is
+  refused, and so is `m[k] += v`.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another
   name, in a lambda, or beside another type.
 - Any call ends what is known of a list's length, also one that can't shorten it.

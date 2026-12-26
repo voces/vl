@@ -6,6 +6,7 @@
 import { concat, includes, some } from "std:array"
 import { MAP_OP_FIND, Opnd, Rhs, ovOf, sIf } from "../ir"
 import {
+  KEY_HASH,
   assign,
   branch,
   closeBody,
@@ -21,41 +22,40 @@ import {
   stmt,
 } from "./code"
 import { forEach } from "./build_lists"
-import { kindOf, knownAs } from "./fits"
-import { commonNumber } from "./joins"
-import { inside, lengthOf, readOf, smallRange } from "./lists"
+import { asEach, give, kindsAt } from "./by_layout"
+import { hasOwnHash, kindOf } from "./fits"
+import { inside, lengthOf, readOf } from "./lists"
+import { viewFunction, viewOf } from "./map_views"
+import { Glance, KEYS, Mode, glance, hashKey, sameKey } from "./glance"
 import { WALK_COUNT, WALK_LIVE, keyAt, sizeOf, valueAt, walked } from "./maps"
 import { readField } from "./records"
-import { Glance, Mode, glance } from "./glance"
 import { Instance, newInstance } from "./record"
 import {
   isBox,
   isNew,
+  isSeveral,
   literalBase,
   rootOf,
-  shapeMembers,
   shapeOf,
   structure,
-  typeKey,
 } from "./shapes"
-import { RLayouts } from "../rep_node"
-import { Layouts, repAt, repType, storageOf } from "./storage"
-import { pair } from "./tests"
-import { isNull, present } from "./unions"
-import { split } from "./joins"
+import { Layouts, repType, storageOf } from "./storage"
+import { asPlain, pair } from "./tests"
 import { heldAt } from "./types"
+import { clash, isInt, overlap, somethingOf } from "./overlaps"
+import { eachWay, isNull, present } from "./unions"
 import { compared } from "./strings"
 import {
   BOOL,
   F32,
   F64,
   I32,
+  I64,
   NEVER,
   NOTHING,
   NULL,
   STR,
   Types,
-  V128,
   typeAt,
 } from "./table"
 import {
@@ -64,163 +64,12 @@ import {
   Walk,
   alikeBase,
   convert,
-  isFunction,
   isNum,
   lasting,
   mayBeNull,
   newWalk,
   plain,
 } from "./values"
-
-// What `==` finds of two types: values that are equal; no value in common; two number types `a` and `b`; two functions,
-// or two vectors, which `==` does not compare; or a type that the core does not compare.
-export type Overlap = {
-  how: "some" | "apart" | "numbers" | "functions" | "vectors" | "unbuilt",
-  a: i32,
-  b: i32,
-}
-
-export function overlap(ts: Types, a: i32, b: i32): Overlap {
-  return overlapIn(ts, a, b, Map())
-}
-
-function overlapIn(
-  ts: Types,
-  a: i32,
-  b: i32,
-  open: Map<string, boolean>,
-): Overlap {
-  const s = shapeOf(ts, knownAs(ts, a))
-  const t = shapeOf(ts, knownAs(ts, b))
-  const said = (
-  how: "some" | "apart" | "numbers" | "functions" | "vectors" | "unbuilt",
-): Overlap => ({ how, a: s, b: t })
-  if s == NOTHING || t == NOTHING { return said("some") }
-  const p = somethingOf(ts, s)
-  const q = somethingOf(ts, t)
-  if p != s || q != t {
-    const both = (p != s || s == NULL) && (q != t || t == NULL)
-    if p == NEVER || q == NEVER {
-      return if both { said("some") } else { said("apart") }
-    }
-    const o = overlapIn(ts, p, q, open)
-    return if both && !isRefused(o) { said("some") } else { o }
-  }
-  if s == NULL || t == NULL {
-    return if s == t { said("some") } else { said("apart") }
-  }
-  const ms = shapeMembers(ts, s)
-  const ks = shapeMembers(ts, t)
-  if ms.length > 1 || ks.length > 1 {
-    return overlapOf(ts, ms, ks, open, said("apart"))
-  }
-  const l = literalBase(ts, s)
-  const r = literalBase(ts, t)
-  if l != s || r != t {
-    // Two literals are one value or have none in common, and a literal is one of its type's.
-    return if l == r && l != s && r != t && s != t { said("apart") } else { overlapIn(ts, l, r, open) }
-  }
-  const x = typeAt(ts, structure(ts, s))
-  const y = typeAt(ts, structure(ts, t))
-  if x.form == "new" || y.form == "new" {
-    // A nominal type's values are equal to those of its own type alone.
-    return if s == t { overlapIn(ts, rootOf(ts, s), rootOf(ts, t), open) } else { said("apart") }
-  }
-  const known = (form: string) => ["prim", "list", "map", "set", "record", "func", "known"].includes(form)
-  if !known(x.form) || !known(y.form) { return said("unbuilt") }
-  // A function, or a vector, has another beside it to be compared with, or is no value of the other type.
-  if isFunction(ts, s) || isFunction(ts, t) {
-    return said(
-      if isFunction(ts, s) && isFunction(ts, t) { "functions" } else { "apart" },
-    )
-  }
-  if s == V128 || t == V128 {
-    return said(if s == t { "vectors" } else { "apart" })
-  }
-  if x.form != y.form { return said("apart") }
-  if x.form == "prim" {
-    return said(
-      if s == t { "some" } else if s != BOOL && s != STR && t != BOOL && t != STR { "numbers" } else { "apart" },
-    )
-  }
-  // A type inside itself meets where its own pair does.
-  const key = typeKey(ts, s) + "," + typeKey(ts, t)
-  if open.has(key) { return said("some") }
-  open[key] = true
-  if x.form == "record"
-    && (x.names.length != y.names.length
-      || x.names.some((n) => !y.names.includes(n))) {
-    return said("apart")
-  }
-  const isRecord = x.form == "record"
-  let worst = said("some")
-  for k, i in x.kids {
-    const j = if isRecord { y.names.indexOf(x.names[i]) } else { i }
-    const o = overlapIn(ts, k, y.kids[j], open)
-    // Two lists whose elements have nothing in common are equal where both are empty.
-    if isRefused(o) { return o }
-    if o.how == "apart" { worst = said("apart") }
-  }
-  return if isRecord { worst } else { said("some") }
-}
-
-// The same for members `ms` and `ks` of two unions, each beside each: numbers of two types there are no fault, and
-// have no value in common. `apart` is the answer where no two of them have one.
-function overlapOf(
-  ts: Types,
-  ms: i32[],
-  ks: i32[],
-  open: Map<string, boolean>,
-  apart: Overlap,
-): Overlap {
-  let best = apart
-  for m in ms {
-    for k in ks {
-      const o = overlapIn(ts, m, k, open)
-      if isRefused(o) && o.how != "numbers" { return o }
-      if o.how == "numbers" {
-        // Small integers that a list holds are `i32`s by value.
-        if isInt(o.a) && isInt(o.b) { return { how: "unbuilt", a: m, b: k } }
-        // Lists of them are equal where both are empty, which no compare of parts asks.
-        if !isNum(literalBase(ts, m)) { return { how: "unbuilt", a: m, b: k } }
-        continue
-      }
-      if o.how == "some" { best = o }
-    }
-  }
-  return best
-}
-
-// Whether a comparison that finds `o` is refused, wherever in the two types it is.
-function isRefused(o: Overlap): boolean {
-  return o.how != "some" && o.how != "apart"
-}
-
-// Whether all code reads a number of type `t` as an `i32`.
-function isInt(t: i32): boolean { return t == I32 || smallRange(t) != null }
-
-// Whether `a` and `b`, which `o` tells apart, are lists of integers that lists store at two widths and all
-// code reads as an `i32`, so that they are compared by value.
-export function isOneInt(ts: Types, o: Overlap, a: i32, b: i32): boolean {
-  const down = (t: i32): i32 => {
-    const n = kindOf(ts, t)
-    return if n.form == "list" { shapeOf(ts, knownAs(ts, n.kids[0])) } else { NEVER }
-  }
-  if o.how != "numbers" || !isInt(o.a) || !isInt(o.b) { return false }
-  let x = down(a)
-  let y = down(b)
-  while x != NEVER && y != NEVER {
-    if isInt(x) && isInt(y) { return true }
-    x = down(x)
-    y = down(y)
-  }
-  return false
-}
-
-// The type of a `t` that is not null: `t` where it never is, `NEVER` where it always is.
-function somethingOf(ts: Types, t: i32): i32 {
-  return if t == NULL { NEVER } else if mayBeNull(ts, t) { shapeOf(ts, split(ts, t, NULL).no) } else { t }
-}
 
 // ── the functions ───────────────────────────────────────────────────────────
 
@@ -232,65 +81,81 @@ function markOf(m: Mode): i32 {
 // How the two sides that a program compares are.
 export const SIDES: Mode = { keys: false, strict: false }
 
-// The function that says whether two keys of a map of rep `r` are one key, as calls name it, or "" where the runtime's
-// own does: records of several layouts are equal by the fields of each (T4.3).
-export function keysKey(ts: Types, ls: Layouts, r: i32): string {
-  const k = keyOfMap(ts, ls, r)
-  return if k >= 0 && !mayBeNull(ts, k) && differs(ts, ls, k, []) { "key== " + typeKey(ts, k) + "," + typeKey(ts, k) } else { "" }
-}
-
-// What the maps of rep `r` hold as keys, or -1 where it is no map's.
-function keyOfMap(ts: Types, ls: Layouts, r: i32): i32 {
+// The type that map storage `r` has for its keys, where the program hashes and compares them itself, or -1.
+export function ownKeyAt(ts: Types, ls: Layouts, r: i32): i32 {
   const n = typeAt(ts, structure(ts, repType(ls, r)))
-  return if n.form == "map" || n.form == "set" { heldAt(ts, n.kids[0]) } else { -1 }
+  if n.form != "map" && n.form != "set" { return -1 }
+  const k = n.kids[0]
+  return if hasOwnHash(ts, k) || differs(ts, ls, heldAt(ts, k), []) { k } else { -1 }
 }
 
-// Whether a slot in a `t`, or one of type `t`, holds records of several layouts.
+// Whether a slot of type `t`, or one in a `t`, holds records of several layouts, which are equal by the fields of each
+// (T4.3).
 function differs(ts: Types, ls: Layouts, t: i32, seen: i32[]): boolean {
   const s = shapeOf(ts, t)
   if seen.includes(s) || s == NOTHING { return false }
   seen.push(s)
   const kinds = kindsAt(ts, ls, t)
-  return kinds.length > 1
-    || [t]
+  if kinds.length > 1 { return true }
+  return [t]
     .concat(kinds)
     .some(
       (k) => kindOf(ts, k).kids.some((x) => differs(ts, ls, heldAt(ts, x), seen)),
     )
 }
 
-// `all` with the functions that its compares and its maps need, each before those that need it. `g` is of
-// `all`, and then of those too.
+// `all` with the functions that its compares, its maps' keys and its reads of maps stored in several ways need, each
+// before those that need it. `g` is of `all`, and then of those too.
 export function withEquals(
   run: Run,
   g: Glance,
   all: Instance[],
   ls: Layouts,
 ): Instance[] {
+  const ts = run.ts
   const made: Instance[] = []
   const seen: Set<string> = Set()
-  const add = (key: string, a: i32, b: i32, how: Mode, by: Instance) => {
+  const want = (key: string, make: () => Instance | null) => {
     if seen.has(key) { return }
     seen.add(key)
-    const i = equalOf(run, ls, key, a, b, how, by)
+    const i = make()
+    if i == null { return }
     made.push(i)
-    glance(run.ts, g, i)
+    glance(ts, g, i)
   }
   let maps = 0
   let compares = 0
-  while maps < g.maps.length || compares < g.compares.length {
+  let hashes = 0
+  let reads = 0
+  while true {
     if maps < g.maps.length {
       const x = g.maps[maps]
       maps += 1
-      const r = storageOf(run.ts, ls, x.t)
-      const key = keysKey(run.ts, ls, r)
-      if key == "" { continue }
-      const k = keyOfMap(run.ts, ls, r)
-      add(key, k, k, { keys: true, strict: false }, x.by)
-    } else {
+      const at = ownKeyAt(ts, ls, storageOf(ts, ls, x.t))
+      if at < 0 { continue }
+      const k = heldAt(ts, kindOf(ts, x.t).kids[0])
+      // The build refuses a map whose keys have no functions.
+      if overlap(ts, k, k).how != "some" { continue }
+      const hash = hashKey(ts, at)
+      const one = sameKey(ts, at)
+      want(hash, () => hashOf(run, ls, hash, k, x.by))
+      want(one, () => equalOf(run, ls, one, KEYS, k, k, x.by))
+    } else if compares < g.compares.length {
       const x = g.compares[compares]
       compares += 1
-      add(x.key, x.a, x.b, x.how, x.by)
+      want(x.key, () => equalOf(run, ls, x.key, x.how, x.a, x.b, x.by))
+    } else if hashes < g.hashes.length {
+      const x = g.hashes[hashes]
+      hashes += 1
+      const key = hashKey(ts, x.t)
+      want(key, () => hashOf(run, ls, key, x.t, x.by))
+    } else if reads < g.reads.length {
+      const x = g.reads[reads]
+      reads += 1
+      const v = viewOf(ts, ls, x.read, x.takes, x.gives, g.deletes)
+      if v != null { want(v.key, () => viewFunction(run, ls, v, x.read, x.by)) }
+    } else {
+      break
     }
   }
   if made.length == 0 { return all }
@@ -299,31 +164,32 @@ export function withEquals(
   return out.concat(all)
 }
 
-// The types of the values that a slot of type `t` holds, each as it is stored.
-function kindsAt(ts: Types, ls: Layouts, t: i32): i32[] {
-  const r = storageOf(ts, ls, t)
-  const n = repAt(ls, r)
-  return if n is RLayouts { n.rlOf.map((l) => repType(ls, l)) } else { [repType(ls, r)] }
+// Whether a value of type `t` is told apart by its box or by null before its parts are.
+function isParted(ts: Types, t: i32): boolean {
+  return isBox(ts, t) || mayBeNull(ts, t)
 }
 
+// Function `key`, which compares an `a` with a `b` as `how` says.
 function equalOf(
   run: Run,
   ls: Layouts,
   key: string,
+  how: Mode,
   a: i32,
   b: i32,
-  how: Mode,
   by: Instance,
 ): Instance {
   const xs = kindsAt(run.ts, ls, a)
   const ys = kindsAt(run.ts, ls, b)
-  const p = if xs.length == 1 { xs[0] } else { a }
-  const q = if ys.length == 1 { ys[0] } else { b }
+  const p = if xs.length == 1 && !isParted(run.ts, a) { xs[0] } else { a }
+  const q = if ys.length == 1 && !isParted(run.ts, b) { ys[0] } else { b }
   const i = newInstance(key, by.home, -1, [p, q], BOOL)
   const w = newWalk(run, i)
   const x = plain(p, ovOf(param(w.b, p)))
   const y = plain(q, ovOf(param(w.b, q)))
-  if xs.length == 1 && ys.length == 1 {
+  if isParted(run.ts, a) || isParted(run.ts, b) {
+    give(w, bothAre(w, x, y, how))
+  } else if xs.length == 1 && ys.length == 1 {
     // Two places of one type may hold records known to be of different ones.
     if canMeet(w, p, q) {
       sameParts(w, ls, x, y, how)
@@ -347,32 +213,6 @@ function equalOf(
   return i
 }
 
-// Does `each` with `v` as the one of `kinds` that it is. It never comes back from there.
-function asEach(w: Walk, v: Value, kinds: i32[], each: (v: Value) => void) {
-  for t in kinds {
-    if t == v.ty {
-      each(v)
-      return
-    }
-    const has = let_(
-      w.b,
-      BOOL,
-      { rwOp: "ref.test", rwHeap: t, rwArgs: [v.op], rwImm: 0 },
-    )
-    const outer = openBody(w.b)
-    const x = local(w.b, t)
-    assign(
-      w.b,
-      x,
-      let_(w.b, t, { rwOp: "ref.cast", rwHeap: t, rwArgs: [v.op], rwImm: 0 }),
-    )
-    each(plain(t, ovOf(x)))
-    stmt(w.b, sIf(has, closeBody(w.b, outer), [], -1, false))
-  }
-}
-
-function give(w: Walk, o: Opnd) { stmt(w.b, { rtHas: true, rtV: o }) }
-
 // Gives false unless `o`.
 function need(w: Walk, o: Opnd) {
   const outer = openBody(w.b)
@@ -380,8 +220,21 @@ function need(w: Walk, o: Opnd) {
   stmt(w.b, sIf(o, [], closeBody(w.b, outer), -1, true))
 }
 
-// Whether `a` and `b`, two parts, are equal, or are one key where `how` says so. Where they are numbers, `a` is of
-// the wider type.
+// The number type at which numbers of types `a` and `b` are compared as parts: neither of `i32` and `f32` holds
+// every value of the other.
+function meeting(a: i32, b: i32): i32 {
+  if isInt(a) && isInt(b) { return I32 }
+  return if a == b { a } else if a == I64 || b == I64 { I64 } else { F64 }
+}
+
+// Whether nothing is in either of `a` and `b`, lists, sets or maps.
+function bothEmpty(w: Walk, a: Value, b: Value): Opnd {
+  const size = (v: Value) => if kindOf(w.ts, v.ty).form == "list" { lengthOf(w, v.op) } else { sizeOf(w, v.op) }
+  const all = let_(w.b, I32, { poOp: "add", poArgs: [size(a), size(b)] })
+  return let_(w.b, BOOL, { poOp: "eq", poArgs: [all, imm(I32, 0)] })
+}
+
+// Whether `a` and `b`, two parts, are equal, or are one key where `how` says so.
 export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   if !canMeet(w, a.ty, b.ty) { return imm(BOOL, 0) }
   if isNew(w.ts, a.ty) || isNew(w.ts, b.ty) {
@@ -397,12 +250,11 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   }
   if isBox(w.ts, a.ty) || isBox(w.ts, b.ty) {
     return pair(w, a, b, -1, (x, y) => {
-      const n = shapeOf(w.ts, x.ty)
       // Numbers of two types are never equal here.
-      const same = !isNum(n) || n == shapeOf(w.ts, y.ty)
+      const c = if overlap(w.ts, x.ty, y.ty).how == "numbers" { clash(w.ts, x.ty, y.ty, []) } else { "" }
       return plain(
         BOOL,
-        if same { bothAre(w, x, y, how) } else { imm(BOOL, 0) },
+        if c == "" { bothAre(w, x, y, how) } else if c == "empty" { bothEmpty(w, x, y) } else { imm(BOOL, 0) },
       )
     }).op
   }
@@ -421,12 +273,14 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   if s == STR { return compared(w, "==", a.op, b.op).op }
   if s == BOOL || isNum(s) {
     if how.strict && apart(w.ts, a.ty, b.ty) { return imm(BOOL, 0) }
-    const o = if a.ty == b.ty || s == BOOL { b.op } else { convert(w, b.op, shapeOf(w.ts, b.ty), s) }
-    if !how.keys || s != F64 && s != F32 {
-      return let_(w.b, BOOL, { poOp: "eq", poArgs: [a.op, o] })
+    const n = shapeOf(w.ts, b.ty)
+    const at = if s == BOOL { s } else { meeting(s, n) }
+    const both = if s == BOOL { [a.op, b.op] } else { [convert(w, a.op, s, at), convert(w, b.op, n, at)] }
+    if !how.keys || at != F64 && at != F32 {
+      return let_(w.b, BOOL, { poOp: "eq", poArgs: both })
     }
-    const x = lasting(w, a.op)
-    const y = lasting(w, o)
+    const x = lasting(w, both[0])
+    const y = lasting(w, both[1])
     const none = (v: Opnd) => let_(w.b, BOOL, { poOp: "ne", poArgs: [v, v] })
     const isX = none(x)
     const nans = let_(w.b, BOOL, { poOp: "and", poArgs: [isX, none(y)] })
@@ -533,7 +387,7 @@ function sameParts(w: Walk, ls: Layouts, x: Value, y: Value, how: Mode) {
     forEach(w, x, "never", (e, k) => {
       const from = shapeOf(w.ts, e.ty)
       const of = shapeOf(w.ts, readOf(w, y.ty))
-      const t = if isNum(from) && isNum(of) { commonNumber(w.ts, from, of) } else { from }
+      const t = if isNum(from) && isNum(of) { meeting(from, of) } else { from }
       const one = if from != t { plain(t, lasting(w, convert(w, e.op, from, t))) } else { e }
       need(w, bothAre(w, one, inside(w, y.ty, y.op, k, false), how))
     })
@@ -549,23 +403,7 @@ function sameParts(w: Walk, ls: Layouts, x: Value, y: Value, how: Mode) {
         }
         assign(w.b, at, let_(w.b, I32, find))
       } else {
-        // A map finds only keys that are stored as its own.
-        assign(w.b, at, imm(I32, 0))
-        eachEntry(w, y, (j) => {
-          const is_ = bothAre(
-            w,
-            keyAt(w, x.ty, x.op, k),
-            keyAt(w, y.ty, y.op, j),
-            { keys: true, strict: how.strict },
-          )
-          const outer = openBody(w.b)
-          assign(
-            w.b,
-            at,
-            let_(w.b, I32, { poOp: "add", poArgs: [j, imm(I32, 1)] }),
-          )
-          stmt(w.b, sIf(is_, closeBody(w.b, outer), [], -1, false))
-        })
+        findsByAll(w, x, y, k, at, how)
       }
       need(w, let_(w.b, BOOL, { poOp: "ne", poArgs: [ovOf(at), imm(I32, 0)] }))
       if n.form == "set" { return }
@@ -581,4 +419,128 @@ function sameParts(w: Walk, ls: Layouts, x: Value, y: Value, how: Mode) {
     })
   }
   give(w, imm(BOOL, 1))
+}
+
+// Assigns `at` the entry of map `y` whose key is that of entry `k` of map `x`, counted from 1, or 0: a map finds only
+// keys that are stored as its own.
+function findsByAll(w: Walk, x: Value, y: Value, k: Opnd, at: i32, how: Mode) {
+  assign(w.b, at, imm(I32, 0))
+  eachEntry(w, y, (j) => {
+    const is_ = bothAre(
+      w,
+      keyAt(w, x.ty, x.op, k),
+      keyAt(w, y.ty, y.op, j),
+      { keys: true, strict: how.strict },
+    )
+    const outer = openBody(w.b)
+    assign(w.b, at, let_(w.b, I32, { poOp: "add", poArgs: [j, imm(I32, 1)] }))
+    stmt(w.b, sIf(is_, closeBody(w.b, outer), [], -1, false))
+  })
+}
+
+// ── a map's keys ────────────────────────────────────────────────────────────
+
+const NULL_HASH = 0x2545f491
+
+// Function `key`, which gives the hash of a `t`: one for all values that are one key with it.
+function hashOf(
+  run: Run,
+  ls: Layouts,
+  key: string,
+  t: i32,
+  by: Instance,
+): Instance {
+  const xs = kindsAt(run.ts, ls, t)
+  const p = if xs.length == 1 && !isParted(run.ts, t) { xs[0] } else { t }
+  const i = newInstance(key, by.home, -1, [p], I32)
+  const w = newWalk(run, i)
+  const v = plain(p, ovOf(param(w.b, p)))
+  if isParted(run.ts, t) {
+    give(w, hashed(w, v))
+  } else {
+    asEach(w, v, xs, (one) => { give(w, partsHash(w, one)) })
+    if xs.length > 1 { give(w, imm(I32, 0)) }
+  }
+  i.code = w.b.code
+  i.code.result = I32
+  return i
+}
+
+// The hash of `v`, a key or a part of one.
+function hashed(w: Walk, v: Value): Opnd {
+  if isNew(w.ts, v.ty) { return hashed(w, plain(rootOf(w.ts, v.ty), v.op)) }
+  const s = shapeOf(w.ts, v.ty)
+  if s == NULL { return imm(I32, NULL_HASH) }
+  if isBox(w.ts, v.ty) { return eachWay(w, v, I32, (x) => hashed(w, x)) }
+  if mayBeNull(w.ts, v.ty) {
+    const o = lasting(w, v.op)
+    const out = local(w.b, I32)
+    const none = isNull(w, o, v.ty)
+    const outer = openBody(w.b)
+    assign(w.b, out, imm(I32, NULL_HASH))
+    const then = closeBody(w.b, outer)
+    const other = openBody(w.b)
+    assign(w.b, out, hashed(w, present(w, o, v.ty)))
+    stmt(w.b, sIf(none, then, closeBody(w.b, other), -1, true))
+    return ovOf(out)
+  }
+  if isSeveral(w.ts, v.ty) { return hashed(w, asPlain(w, plain(v.ty, v.op))) }
+  return let_(
+    w.b,
+    I32,
+    { rwOp: "call", rwHeap: KEY_HASH, rwArgs: [v.op], rwImm: s },
+  )
+}
+
+// `h` with hash `x` folded in, so that another order of the parts gives another hash.
+function folded(w: Walk, h: Opnd, x: Opnd): Opnd {
+  const up = let_(w.b, I32, { poOp: "mul", poArgs: [h, imm(I32, 31)] })
+  const both = let_(w.b, I32, { poOp: "xor", poArgs: [x, up] })
+  return let_(w.b, I32, { poOp: "mul", poArgs: [both, imm(I32, -1640531527)] })
+}
+
+// `names` in ascending order: two records with the same fields may have them in any.
+function inOrder(names: string[]): string[] {
+  const out: string[] = []
+  for name in names {
+    let k = out.length
+    out.push(name)
+    while k > 0 && out[k - 1] > name {
+      out[k] = out[k - 1]
+      k -= 1
+    }
+    out[k] = name
+  }
+  return out
+}
+
+// The hash of list, record, map or set `v`, stored as its type says, by those of its parts.
+function partsHash(w: Walk, v: Value): Opnd {
+  const n = kindOf(w.ts, v.ty)
+  const h = local(w.b, I32)
+  if n.form == "record" {
+    assign(w.b, h, imm(I32, 17))
+    for name in inOrder(n.names) {
+      assign(w.b, h, folded(w, ovOf(h), hashed(w, readField(w, v, name, -1))))
+    }
+    return ovOf(h)
+  }
+  if n.form == "list" {
+    assign(w.b, h, lengthOf(w, v.op))
+    forEach(w, v, "never", (e, _k) => {
+      // A `readonly` list may hold narrower numbers than its type says, which are the same keys.
+      const s = shapeOf(w.ts, e.ty)
+      const x = if isNum(s) { plain(F64, convert(w, e.op, s, F64)) } else { e }
+      assign(w.b, h, folded(w, ovOf(h), hashed(w, x)))
+    })
+    return ovOf(h)
+  }
+  // Two maps are equal in whatever order their entries came.
+  assign(w.b, h, sizeOf(w, v.op))
+  eachEntry(w, v, (k) => {
+    const key = lasting(w, hashed(w, keyAt(w, v.ty, v.op, k)))
+    const x = if n.form == "set" { folded(w, imm(I32, 17), key) } else { folded(w, key, hashed(w, valueAt(w, v.ty, v.op, k, 0))) }
+    assign(w.b, h, let_(w.b, I32, { poOp: "add", poArgs: [ovOf(h), x] }))
+  })
+  return ovOf(h)
 }

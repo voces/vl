@@ -1,8 +1,16 @@
 // `match`: the arms in order, each on what the arms before it left of the value.
 
-import { Block, Ident, IsExpr, MatchExpr, NumLit, StrLit } from "../ast"
+import {
+  Block,
+  Ident,
+  IsExpr,
+  LetDecl,
+  MatchExpr,
+  NumLit,
+  StrLit,
+} from "../ast"
 import { concat } from "std:array"
-import { Opnd, ovOf } from "../ir"
+import { OImm, Opnd, ovOf } from "../ir"
 import {
   UNREACHED,
   assign,
@@ -14,7 +22,7 @@ import {
   stmt,
 } from "./code"
 import { findsPattern, findsTest, findsTwin } from "./dead_tests"
-import { isRecord } from "./fits"
+import { isRecord, knownAs } from "./fits"
 import { split } from "./joins"
 import { armFor, matchesType, within } from "./kinds"
 import {
@@ -28,14 +36,37 @@ import {
   showSplit,
 } from "./nulls"
 import { looksIn } from "./looked"
-import { isBox, literalBase, shapeOf, unionOf } from "./shapes"
-import { BOOL, NEVER, UNKNOWN, typeAt as typeNode } from "./table"
+import {
+  isBox,
+  literalBase,
+  membersOf,
+  rootOf,
+  shapeMembers,
+  shapeOf,
+  unionOf,
+} from "./shapes"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  NULL,
+  Types,
+  UNKNOWN,
+  typeAt as typeNode,
+} from "./table"
+import { constAt } from "./consts"
+import { intLit } from "./types"
 import {
   UNSAID,
   constantNamed,
+  constantSaid,
   declaredAt,
   functionsTest,
   isCallers,
+  literalAt,
   mayBe,
   mayPass,
   nearlyIs,
@@ -44,7 +75,7 @@ import {
   writtenOf,
   writtenType,
 } from "./tests"
-import { answerOf, typeAt, variableAt } from "./tops"
+import { answerOf, sharedNamed, typeAt, variableAt } from "./tops"
 import { literalOf } from "./unions"
 import {
   Binding,
@@ -61,6 +92,7 @@ import {
   heard,
   isApart,
   isGone,
+  isNum,
   lasting,
   mayBeNull,
   noValue,
@@ -98,8 +130,15 @@ export type StatementArms = (
 ) => void
 
 // What a `match` tests: the variable that holds it, the type it has there, what the arms so far left,
-// and the literals they name.
-type Subject = { b: Binding, from: i32, left: i32, declared: i32, seen: i32[] }
+// the literals they name, and whether the value may be of one member that no fact names (`beganAs`).
+type Subject = {
+  b: Binding,
+  from: i32,
+  left: i32,
+  declared: i32,
+  seen: i32[],
+  began: boolean,
+}
 
 // `match` as a value.
 export function matchValue(
@@ -210,11 +249,27 @@ export function isTest(w: Walk, n: IsExpr, node: i32): Value {
   )
 }
 
+// Whether `n` names a variable that begins with a value whose type may be one member of what it is written with: the
+// patterns are then those of that member (S7.5).
+function beganAs(w: Walk, n: Ident | null): boolean {
+  if n == null { return false }
+  const b = bindingOf(w, n.identName) ?? sharedNamed(w, n.identName)
+  if b == null || b.node < 0 { return false }
+  const d = nodeAt(b.node)
+  if !(d is LetDecl) || d.letInit < 0 { return false }
+  const v = literalAt(w, d.letInit)
+  if v == null { return true }
+  const x = literalOf(w.ts, v)
+  return x < 0
+    || !shapeMembers(w.ts, shapeOf(w.ts, b.ty)).includes(shapeOf(w.ts, x))
+}
+
 // Runs `build` with what `n` tests in a variable. An arm that names it, and what the arm takes of its fields,
 // read that variable.
 function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
   const at = nodeAt(n.matchScrut)
-  const own = if at is Ident { variableAt(w, at.identName) } else { null }
+  const name = if at is Ident { at } else { null }
+  const own = if name != null { variableAt(w, name.identName) } else { null }
   if own != null
     && own.tree == null
     && own.text == null
@@ -232,6 +287,7 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
         left: if known < 0 { own.ty } else { known },
         declared: said,
         seen: [],
+        began: beganAs(w, name),
       },
     )
     return
@@ -253,6 +309,7 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
         // A part has the type that its place says, whatever a test before showed.
         declared: if declaredAt(w, n.matchScrut) == -1 { unionOf(w.ts, [v.ty, w.raw[bare(n.matchScrut)] ?? v.ty]) } else { UNSAID },
         seen: [],
+        began: beganAs(w, name),
       },
     )
     w.matched.pop()
@@ -362,18 +419,89 @@ function patternType(w: Walk, p: i32, s: Subject): i32 {
     if n is StrLit { label = n.strText }
     if n is NumLit { label = n.numText }
   }
-  if x < 0 || x == NEVER {
+  const from = if s.declared < 0 { s.left } else { s.declared }
+  // Whether the digits spell a member, and the pattern is another number.
+  let misread = false
+  if x != NEVER {
+    const at = numberFor(w, p, from)
+    if at != NEVER {
+      const says = digitsOf(w, p)
+      misread = says >= 0 && says != at && !isNoMember(w.ts, s.left, says)
+      x = at
+    }
+  }
+  if x < 0 || x == NEVER || typeNode(w.ts, x).form == "numeral" {
     // What is wrong with a type is said where it is read.
     if x == NEVER && n is IsExpr { return NEVER }
+    // A number that is no whole one is none of a type without such numbers.
+    if x != NEVER && !isGone(from) && !holdsFloats(w.ts, from) {
+      fault(w, p, { q: "never matches", on: from, name: label })
+      return NEVER
+    }
     fault(w, p, { q: "unbuilt", name: "this pattern" })
     return NEVER
   }
-  const from = if s.declared < 0 { s.left } else { s.declared }
-  if s.declared != UNSAID && !mayPass(w.ts, from, x) {
+  if s.declared != UNSAID
+    && (!mayPass(w.ts, from, x)
+      || (!s.began || misread) && isNoMember(w.ts, s.left, x)) {
     fault(w, p, { q: "never matches", on: from, name: label })
     return NEVER
   }
   return x
+}
+
+// Whether `x` is a string or number literal that `left`, a union of several types, has only as a value of one of them:
+// the patterns there are its members (S7.4).
+function isNoMember(ts: Types, left: i32, x: i32): boolean {
+  const s = shapeOf(ts, x)
+  const base = literalBase(ts, s)
+  const ms = shapeMembers(ts, shapeOf(ts, knownAs(ts, left))).filter(
+    (m) => m != NULL,
+  )
+  return base != s && base != BOOL && ms.length > 1 && !ms.includes(s)
+}
+
+// The type of the whole number that pattern `p` spells for a value of type `from`, where the digits or the constant alone
+// don't say it: a radix literal is read at the width of what it is compared with (T2.3), and a constant with a
+// written type at that. `NEVER` for any other pattern.
+function numberFor(w: Walk, p: i32, from: i32): i32 {
+  const n = nodeAt(p)
+  const name = if n is IsExpr { n.isVariant } else { "" }
+  if name != "" && isTypeName(w, name) { return NEVER }
+  const v = if name == "" { literalAt(w, p) } else { constantNamed(w, name) }
+  if v == null || !isNum(shapeOf(w.ts, v.ty)) && v.tree == null { return NEVER }
+  const written = if name == "" || bindingOf(w, name) != null { -1 } else { constantSaid(w, name) }
+  const said = if written < 0 { -1 } else { rootOf(w.ts, written) }
+  const t = v.tree
+  if t == null {
+    const o = v.op
+    return if o is OImm && (v.ty == I32 || v.ty == I64) { intLit(w.ts, o.oiBits) } else { NEVER }
+  }
+  if said < 0 && !t.bits { return NEVER }
+  const ms = membersOf(w.ts, from).map((m) => shapeOf(w.ts, m))
+  const has = (base: i32) => ms.some((m) => literalBase(w.ts, m) == base)
+  // Beside an `i32` it is one, whatever literals the union has.
+  const at = if said >= 0 { said } else if ms.includes(I32) || !has(I64) && has(I32) { I32 } else if has(I64) { I64 } else { NEVER }
+  if at != I32 && at != I64 { return NEVER }
+  const c = constAt(t, at)
+  return if c.amiss == "none" && !c.run { intLit(w.ts, c.bits) } else { NEVER }
+}
+
+// The type of the number that the digits of radix pattern `p` spell, or -1 where it is none.
+function digitsOf(w: Walk, p: i32): i32 {
+  const n = nodeAt(p)
+  const v = if n is IsExpr { constantNamed(w, n.isVariant) } else { literalAt(w, p) }
+  const t = if v == null { null } else { v.tree }
+  if t == null || !t.bits { return -1 }
+  const c = constAt(t, I64)
+  return if c.amiss == "none" && !c.run { intLit(w.ts, c.bits) } else { -1 }
+}
+
+function holdsFloats(ts: Types, t: i32): boolean {
+  return membersOf(ts, t).some((m) => {
+    const b = literalBase(ts, shapeOf(ts, m))
+    return b == F32 || b == F64 || typeNode(ts, b).form == "numeral"
+  })
 }
 
 // Whether `name` is a type here. A type hides no constant, as the two are never declared alike.
@@ -430,7 +558,14 @@ function armsFrom(
       w,
       n,
       k + 1,
-      { b: s.b, from: s.from, left: a.no, declared: s.declared, seen: s.seen },
+      {
+        b: s.b,
+        from: s.from,
+        left: a.no,
+        declared: s.declared,
+        seen: s.seen,
+        began: s.began,
+      },
       node,
       want,
       how,
@@ -539,7 +674,14 @@ function runFrom(
         w,
         n,
         k + 1,
-        { b: s.b, from: s.from, left: a.no, declared: s.declared, seen: s.seen },
+        {
+          b: s.b,
+          from: s.from,
+          left: a.no,
+          declared: s.declared,
+          seen: s.seen,
+          began: s.began,
+        },
         node,
         arms,
       )

@@ -2,6 +2,7 @@
 // holds. Counts end a fact: the variable's writes, and for a part that a function can reach, the calls and
 // field writes of the walk (`stands`).
 
+import { Module, Rests, Shown, asideOf } from "./record"
 import { startsWith } from "std:str"
 import { decodeStr, strToCps } from "../strutil"
 import {
@@ -13,6 +14,7 @@ import {
   Member,
   NullLit,
   NumLit,
+  OptMember,
   P,
   Paren,
   StrLit,
@@ -31,6 +33,7 @@ import {
   storedLast,
 } from "./code"
 import { deliver } from "./deliver"
+import { Guard, guardIn } from "./guards"
 import { holdsAny, ownOf, plainOf, readAt } from "./fits"
 import { isOpen } from "./opens"
 import { fieldOf, join, split, splitByField } from "./joins"
@@ -58,7 +61,7 @@ import { freeNames } from "./free_names"
 import {
   Binding,
   Fact,
-  Rests,
+  Run,
   Value,
   Walk,
   asDeclared,
@@ -74,6 +77,7 @@ import {
   isTemp,
   lasting,
   mayBeNull,
+  newWalk,
   noValue,
   operand,
   plain,
@@ -187,6 +191,49 @@ export function knownAt(w: Walk, b: Binding, path: string): i32 {
   if f == null { return -1 }
   if restsOnAll(w, f) && !w.trusts.has(f.ty) { w.trusts[f.ty] = w.b.node }
   return f.ty
+}
+
+// What stands here of `b` and of its parts, as a function that uses it is handed it.
+export function factsOf(w: Walk, b: Binding): Shown[] {
+  const out: Shown[] = []
+  for k in 0 until w.known.length {
+    const f = w.known[w.known.length - 1 - k]
+    if f.slot != b.slot || out.some((s) => s.path == f.path) { continue }
+    const ty = knownAt(w, b, f.path)
+    if ty >= 0 {
+      out.push(
+        { name: b.name, path: f.path, steps: f.steps, ty, rests: f.rests },
+      )
+    }
+  }
+  return out
+}
+
+// Whether a test looked at what is in the variable that `node` reads, or in a part of it.
+export function looksAt(w: Walk, node: i32): boolean {
+  const s = if w.known.length == 0 { null } else { spotOf(w, node) }
+  return s != null
+    && w.known.some(
+    (f) => f.slot == s.b.slot && looksIn(w.ts, f.ty).length > 0,
+  )
+}
+
+// Notes that `s` holds of `b` where the walk begins.
+export function standingOf(w: Walk, b: Binding, s: Shown) {
+  w.known.push(
+    {
+      slot: b.slot,
+      ty: s.ty,
+      writes: writesNow(w, b),
+      path: s.path,
+      steps: s.steps,
+      ends: true,
+      at: w.tick,
+      wrote: false,
+      rests: s.rests,
+      byKnown: false,
+    },
+  )
 }
 
 function factOf(w: Walk, b: Binding, path: string): Fact | null {
@@ -351,14 +398,15 @@ type Spot = { b: Binding, path: string, steps: string[] }
 
 function spotOf(w: Walk, node: i32): Spot | null {
   const n = nodeAt(bare(node))
-  if n is Member {
+  const field = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
+  if field != "" {
     // What a getter gives may change with any field that it reads.
     if w.gotten.has(bare(node)) { return null }
-    const of = spotOf(w, n.memObj)
+    const of = spotOf(w, objectOf(node))
     if of == null { return null }
     const steps = of.steps.slice(0, of.steps.length)
-    steps.push(n.memProp)
-    return { b: of.b, path: of.path + "." + n.memProp, steps }
+    steps.push(field)
+    return { b: of.b, path: of.path + "." + field, steps }
   }
   // An element or an entry at a written number or string. One that an operator gives is no part.
   if n is Index {
@@ -376,6 +424,19 @@ function spotOf(w: Walk, node: i32): Spot | null {
   const own = bindingOf(w, name)
   const b = if own == null && name != "" { sharedNamed(w, name) } else { own }
   return if b == null || b.tree != null || b.text != null { null } else { { b, path: "", steps: stepsTo(b) } }
+}
+
+// The node that the field read at `node` reads from, or -1.
+function objectOf(node: i32): i32 {
+  const n = nodeAt(bare(node))
+  return if n is Member { n.memObj } else if n is OptMember { n.omObj } else { -1 }
+}
+
+// The part that a test of `node` is about. An assignment stands for what it writes.
+function testedSpot(w: Walk, node: i32): Spot | null {
+  const n = nodeAt(bare(node))
+  const isStore = n is BinExpr && n.binOp == "=" && n.binCompound == ""
+  return spotOf(w, if n is BinExpr && isStore { n.binLeft } else { node })
 }
 
 // What a write at a written number or text is counted under, before the key. A write at any other index
@@ -944,6 +1005,11 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
     }
   } else if n is IsExpr {
     showSplit(w, n.isObj, testedAt(w, node), yes, out)
+  } else if n is Call {
+    const g = w.guards[node]
+    if g != null && g.at >= 0 && (g.exact || g.some == yes) {
+      showSplit(w, g.at, NULL, g.some != yes, out)
+    }
   }
 }
 
@@ -963,7 +1029,68 @@ export function showSplit(
   yes: boolean,
   out: Fact[],
 ) {
+  const from = receiversOf(node)
+  if from.length == 0 {
+    showPart(w, node, x, yes, out)
+    return
+  }
+  // A chain that gives null says nothing of its parts. One that gives a value went through every `?.` (N2.6).
+  const at = w.testedAt[bare(node)]
   const p = spotOf(w, node)
+  if at == null
+    || p == null
+    || (shapeOf(w.ts, x) == NULL || mayBeNull(w.ts, x)) == yes
+    || w.tested[bare(node)] != writesNow(w, p.b) {
+    return
+  }
+  const mark = w.known.length
+  for r in from {
+    const of = spotOf(w, r)
+    const t = if of == null { -1 } else { typeOf(w, of) }
+    if of == null || t < 0 { continue }
+    const all = if of.path == "" { of.b.ty } else { t }
+    const had = out.length
+    addFact(w, of, split(w.ts, t, NULL).no, split(w.ts, all, NULL).no, at, out)
+    know(w, out.slice(had, out.length))
+  }
+  showPart(w, node, x, yes, out)
+  forget(w, mark)
+}
+
+// The receivers of the `?.` in chain `node`, the first one first.
+function receiversOf(node: i32): i32[] {
+  const out: i32[] = []
+  let at = bare(node)
+  while at >= 0 {
+    const n = nodeAt(at)
+    if n is OptMember && !n.omDot { out.push(bare(n.omObj)) }
+    const of = objectOf(at)
+    at = if of < 0 { -1 } else { bare(of) }
+  }
+  return out.reversed()
+}
+
+// Adds that part `of` is a `ty` to `out`, by a test at `at`. `whole` is what the test alone says.
+function addFact(w: Walk, of: Spot, ty: i32, whole: i32, at: i32, out: Fact[]) {
+  const looked = looksIn(w.ts, ty)
+  const f: Fact = {
+    slot: of.b.slot,
+    ty,
+    writes: writesNow(w, of.b),
+    path: of.path,
+    steps: of.steps.concat(looked),
+    ends: of.path != "" || shared(of.b) || looked.length > 0,
+    at,
+    wrote: false,
+    rests: if of.path == "" { mayRest(of.b, looked) } else { "free" },
+    byKnown: ty == NEVER && whole != NEVER,
+  }
+  if stands(w, f) { out.push(f) }
+}
+
+// `showSplit` for the part at `node` itself.
+function showPart(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
+  const p = testedSpot(w, node)
   const at = w.testedAt[bare(node)]
   const read = w.testedTy[bare(node)]
   if p == null || at == null || read == null || x == NEVER { return }
@@ -972,21 +1099,7 @@ export function showSplit(
   // A write since the test, as one in the condition itself, leaves nothing shown.
   if w.tested[bare(node)] != writesNow(w, p.b) { return }
   const add = (of: Spot, s: Split, whole: i32) => {
-    const ty = if yes { s.yes } else { s.no }
-    const looked = looksIn(w.ts, ty)
-    const f: Fact = {
-      slot: of.b.slot,
-      ty,
-      writes: writesNow(w, of.b),
-      path: of.path,
-      steps: of.steps.concat(looked),
-      ends: of.path != "" || shared(of.b) || looked.length > 0,
-      at,
-      wrote: false,
-      rests: if of.path == "" { mayRest(of.b, looked) } else { "free" },
-      byKnown: ty == NEVER && whole != NEVER,
-    }
-    if stands(w, f) { out.push(f) }
+    addFact(w, of, if yes { s.yes } else { s.no }, whole, at, out)
   }
   const known = knownAt(w, p.b, p.path)
   const t = if known >= 0 { known } else if p.path == "" { p.b.ty } else { read }
@@ -1092,12 +1205,49 @@ function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
 
 // Notes that a test against null reads the part at `node` now, as a value of type `ty`.
 export function sawTest(w: Walk, node: i32, ty: i32) {
-  const p = spotOf(w, node)
+  const p = testedSpot(w, node)
   if p == null { return }
   taken(w)
   w.tested[node] = writesNow(w, p.b)
   w.testedAt[node] = w.tick
   w.testedTy[node] = ty
+}
+
+// Notes the parts that a call in test `node` is handed, before anything of it runs: its function may be a guard.
+export function sawCall(w: Walk, node: i32) {
+  const at = bare(node)
+  if at < 0 { return }
+  const n = nodeAt(at)
+  if !(n is Call) || n.callFn < 0 { return }
+  w.guards[at] = { at: -1, some: false, exact: false }
+  const of = objectOf(n.callFn)
+  for a in if of < 0 { n.callArgs } else { [of].concat(n.callArgs) } {
+    const p = spotOf(w, a)
+    const t = if p == null { -1 } else { typeOf(w, p) }
+    if t >= 0 { sawTest(w, bare(a), t) }
+  }
+}
+
+// Notes that the call at `node`, where it is a test, runs function `decl` of module `home` with the arguments at
+// `nodes`.
+export function sawCallee(
+  w: Walk,
+  node: i32,
+  home: Module,
+  decl: i32,
+  nodes: i32[],
+) {
+  if !w.guards.has(node) { return }
+  const g = guardOf(w.run, home, decl)
+  w.guards[node] = if g == null || g.param >= nodes.length { { at: -1, some: false, exact: false } } else { { at: nodes[g.param], some: g.some, exact: g.of < 0 } }
+}
+
+// What function `decl` of `home` tests of a parameter, or null. A test for a type that null may pass says nothing.
+export function guardOf(run: Run, home: Module, decl: i32): Guard | null {
+  const g = guardIn(decl)
+  if g == null || g.of < 0 { return g }
+  const t = testedAt(newWalk(run, asideOf(home)), g.of)
+  return if isGone(t) || shapeOf(run.ts, t) == NULL || mayBeNull(run.ts, t) { null } else { g }
 }
 
 // Whether `facts` say that no value gets here: a test that they come from is never true.

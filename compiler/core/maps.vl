@@ -19,7 +19,7 @@ import {
 import { copied } from "./build_lists"
 import { deliver } from "./deliver"
 import { assign, imm, let_, local, stmt } from "./code"
-import { holdsEntries, holdsFunc, isKeyType, ownOf } from "./fits"
+import { holdsFunc, isKeyType, ownOf } from "./fits"
 import { elementOf, keyOf } from "./joins"
 import {
   Place,
@@ -116,7 +116,7 @@ function keysOf(w: Walk, t: i32): i32 {
 }
 
 // The type at which `t` stores its keys, for `at` 0, or its values, for 1, whatever its place says.
-function ownSlot(w: Walk, t: i32, at: i32): i32 {
+export function ownSlot(w: Walk, t: i32, at: i32): i32 {
   const n = mapNode(w, ownOf(w.ts, t))
   return if n == null { NEVER } else { n.kids[at] }
 }
@@ -189,16 +189,16 @@ function typeOfNew(
       fault(w, node, { q: "key", on: ts[0] })
       return NEVER
     }
-    return if isBuilt(w, ts[0], node) { both(ts) } else { NEVER }
+    return both(ts)
   }
   const to = builtAt(
     w,
     raisedTo(w, node) ?? want,
     if set { "set" } else { "map" },
   )
-  if to >= 0 {
-    return if isBuilt(w, keyRead(w, to), node) { to } else { NEVER }
-  }
+  const n = if to < 0 { null } else { mapNode(w, to) }
+  // Whatever place gave it the type, a new map is written through its own name.
+  if n != null { return if n.marks[0] { both(n.kids) } else { to } }
   const key = openAt(w.opens, placeName(w, node) + " key", "walk")
   return both(
     if set { [key] } else { [key, openAt(w.opens, placeName(w, node), "walk")] },
@@ -207,7 +207,7 @@ function typeOfNew(
 
 // ── entries ─────────────────────────────────────────────────────────────────
 
-function helper(w: Walk, ty: i32, op: i32, args: Opnd[]): Opnd {
+export function helper(w: Walk, ty: i32, op: i32, args: Opnd[]): Opnd {
   return let_(w.b, ty, { hoOp: op, hoShape: -1, hoArgs: args, hoHit: false })
 }
 
@@ -223,10 +223,6 @@ export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
     fault(w, p.node, { q: "key", on: p.at.ty })
     return null
   }
-  const key = keyRead(w, p.list.ty)
-  if !isBuilt(w, if isOpen(w.opens, key) { p.at.ty } else { key }, p.node) {
-    return null
-  }
   const n = mapNode(w, p.list.ty)
   if n != null
     && n.marks[0]
@@ -239,13 +235,6 @@ export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
   const k = keyOperand(w, p.at, p.list.ty, p.node)
   if w.faults.length > wrong { return null }
   return if now { k } else { lasting(w, k) }
-}
-
-// Whether keys of type `t` can be stored: one that holds a map or a set is refused.
-function isBuilt(w: Walk, t: i32, node: i32): boolean {
-  if !holdsEntries(w.ts, t) { return true }
-  unbuilt(w, node, "a map or a set as a key, or in one")
-  return false
 }
 
 // The map that `p` names, whatever is assigned to its name after.

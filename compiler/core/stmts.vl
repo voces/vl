@@ -81,6 +81,7 @@ import {
 } from "./code"
 import { isSpread } from "./build_lists"
 import { Tree, constAt, isRun, literalTree, namedTree } from "./consts"
+import { knowHanded } from "./handed_facts"
 import { Instance, Step } from "./record"
 import {
   BOOL,
@@ -109,8 +110,8 @@ import {
 } from "./exprs"
 import { readsCall } from "./unused"
 import { namesOne } from "./annotations"
+import { assignsIn } from "./free_names"
 import {
-  assignsIn,
   bringAround,
   localFunction,
   uses,
@@ -134,6 +135,7 @@ import {
   knowAll,
   knowBoth,
   knownOf,
+  looksAt,
   nowHolds,
   nullValue,
   ruledOut,
@@ -473,7 +475,7 @@ export function statement(w: Walk, node: i32) {
       turning(w, node, () => { whileLoop(w, n, node) })
     }
     ForRange => {
-      turning(w, node, () => { rangeLoop(w, n, node) })
+      rangeWalk(w, n, bounds(w, n, node), node)
     }
     BreakStmt => {
       jump(w, n.brkLabel, node, true, n.brkHasVal != 0)
@@ -506,7 +508,7 @@ export function statement(w: Walk, node: i32) {
       if !w.top { unbuilt(w, node, "a type inside a function") }
     }
     ForIn => {
-      turning(w, node, () => { listLoop(w, n, node) })
+      listWalk(w, n, node)
     }
     _ => {
       if assigned(w, node) { return }
@@ -1247,6 +1249,24 @@ function turning(w: Walk, node: i32, walk: () => void) {
   forget(w, mark)
 }
 
+function rangeWalk(w: Walk, n: ForRange, range: Range, node: i32) {
+  turning(w, node, () => { rangeLoop(w, n, range, node) })
+}
+
+// The value that `n` goes over is read once, before the first turn. A test that looked at its elements says nothing
+// of them past a write in the loop.
+function listWalk(w: Walk, n: ForIn, node: i32) {
+  if looksAt(w, n.fiIter) {
+    turning(w, node, () => { listLoop(w, n, iterated(w, n), node) })
+  } else {
+    listTurns(w, n, iterated(w, n), node)
+  }
+}
+
+function listTurns(w: Walk, n: ForIn, v: Value, node: i32) {
+  turning(w, node, () => { listLoop(w, n, v, node) })
+}
+
 // Control after loop `l`, which it reached where `was`: from its test, with `unset`, where `tested`,
 // and from each `break`.
 function afterLoop(
@@ -1356,9 +1376,10 @@ function knownBits(o: Opnd): i64 | null {
   return if o is OImm { o.oiBits } else { null }
 }
 
-// `for v in a to b step s`. The passes know the loop by its shape: the test at the top, `v` against
-// a constant or a variable, and last `t = v + s; v = t` and the way back.
-function rangeLoop(w: Walk, n: ForRange, node: i32) {
+type Range = { from: Opnd, to: Opnd, step: Opnd }
+
+// The bounds and the step of `n`, which are read once, before the first turn.
+function bounds(w: Walk, n: ForRange, node: i32): Range {
   const wrong = w.faults.length
   const from = bound(w, node, n.frFrom, "for-range start")
   const to = bound(w, node, n.frTo, "for-range end")
@@ -1381,6 +1402,15 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
       },
     )
   }
+  return { from, to, step: by }
+}
+
+// `for v in a to b step s`. The passes know the loop by its shape: the test at the top, `v` against
+// a constant or a variable, and last `t = v + s; v = t` and the way back.
+function rangeLoop(w: Walk, n: ForRange, range: Range, node: i32) {
+  const from = range.from
+  const to = range.to
+  const by = range.step
   const was = w.live
   const v = local(w.b, I32)
   assign(w.b, v, from)
@@ -1393,6 +1423,9 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
   w.loops.push(l)
   const inner = openBody(w.b)
   const each = binding(n.frVar, node, I32, v, false, -1)
+  const a = knownBits(from)
+  const z = knownBits(to)
+  const s = knownBits(by)
   if a != null && z != null && s != null && !assigns(w, n.frBody, n.frVar) {
     each.among = valuesOf(a, z, s, n.frExcl)
   }
@@ -1422,12 +1455,16 @@ function holderIn(node: i32): i32 {
   return if n is Member { holderIn(n.memObj) } else { at }
 }
 
-// `for x, i in xs`. The length is read at every turn, or once where nothing in the body can change
-// it. The test comes first and the step last, as in a range's loop.
-function listLoop(w: Walk, n: ForIn, node: i32) {
+function iterated(w: Walk, n: ForIn): Value {
   w.passing = holderIn(n.fiIter)
   const v = asOne(w, expr(w, n.fiIter, -1))
   w.passing = -1
+  return v
+}
+
+// `for x, i in xs`, where `v` is `xs`. The length is read at every turn, or once where nothing in the body
+// can change it. The test comes first and the step last, as in a range's loop.
+function listLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   if v.ty == NEVER { return }
   if v.ty == UNKNOWN {
     unknownLoop(w, n, node)
@@ -1972,6 +2009,7 @@ function functionBody(w: Walk, i: Instance) {
   }
   bindTypes(w, d, own.map((b) => b.ty))
   bringAround(w, i, d.fnParams.length)
+  knowHanded(w, i)
   for b, k in own {
     // A write in the body gives it another type than the call did.
     const to = i.raised[b.node]
