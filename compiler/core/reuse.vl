@@ -1,7 +1,7 @@
 // A build after another: an instance or a module whose text is the same, and whose questions have
 // the answers they had, is taken from the build before and not walked.
 
-import { guardOf } from "./nulls"
+import { guardText } from "./nulls"
 import { max } from "std:math"
 import { boundsText, signatureAt } from "./generics"
 import { letGo, noteCalls } from "./growth"
@@ -32,7 +32,7 @@ import { isShown } from "./overloads"
 import { namesKey, shapeOf, showType, sized, typeKey } from "./shapes"
 import { settle } from "./solve"
 import { standingKey } from "./stands"
-import { BOOL, NEVER, STR, Types } from "./table"
+import { BOOL, COMMON, NEVER, STR, Types } from "./table"
 import {
   answerOf,
   constantCell,
@@ -41,7 +41,7 @@ import {
   knownDefault,
   publicOf,
 } from "./tops"
-import { Run, Walk, isNum, newWalk } from "./values"
+import { Run, Walk, addMaker, isNum, newWalk } from "./values"
 import { nodeAt } from "./tree"
 
 // Module `m` as the build before left it, or null where its text or its imports are others.
@@ -175,11 +175,11 @@ function comingBack(run: Run): Map<string, boolean> {
 // (T9.8), which only a walk of everything finds, or where something asks how a function inside another of
 // a taken module is made.
 export function tookWrongly(run: Run): boolean {
-  return (run.grew || run.lost) && tookAny(run)
+  return (run.grew || run.lost.length > 0) && tookAny(run)
 }
 
 // Whether `run` took any module of the build before.
-export function tookAny(run: Run): boolean {
+function tookAny(run: Run): boolean {
   const b = run.before
   return b != null && b.modules.values().some((m) => m != null)
 }
@@ -281,8 +281,6 @@ export function savedWalks(run: Run): Map<string, u8[]> {
   for m in changed {
     const made: Map<string, boolean> = Map()
     for i in m.made.slice(0, m.own) { made[i.key] = true }
-    // Another module asks how a function that this walk made comes to be.
-    if run.sought.has(m.key) { continue }
     const group = groupOf(run, m, back)
     const has = of[m.key]
     const own = if has == null { [] } else { has.all }
@@ -294,7 +292,7 @@ export function savedWalks(run: Run): Map<string, u8[]> {
     for i in others { keep(i.asks, m, Map()) }
     for _k, i in group { keep(i.asks, m, group) }
     keep(m.thrown, m, group)
-    const bytes = savedModule(run, m, group, others)
+    const bytes = savedModule(run, m, group, others, out)
     if bytes != null { out[m.key] = bytes }
   }
   return out
@@ -329,8 +327,6 @@ function stillSays(t: Taking, o: Instance): boolean {
         continue
       }
     }
-    // The instance around a function inside another is walked again, and that one with it.
-    if at != null && at.name.includes("/") { return false }
     if q.about == "right" || q.about == "code" { continue }
     if at == null && q.module == t.m.key && isSettledByText(run, t.m, q.name) {
       continue
@@ -433,7 +429,10 @@ function take(
     if i == null { return false }
     // A module below, or another above it, has made this one already.
     if whole && o.home.key != m.key && i.at != NEW {
-      if i.at != SETTLED || !isStanding(o.name) || !givesAlike(run.ts, i, o) {
+      if i.at != SETTLED
+        || !givesAlike(run.ts, i, o)
+        || resultText(run, i) != resultText(run, o)
+        || usesText(run.ts, i) != usesText(run.ts, o) {
         return false
       }
       continue
@@ -441,8 +440,20 @@ function take(
     news.push(i)
     taken.push(o)
   }
+  const mine: string[] = []
+  for h in had.commons {
+    const name = h.key.slice(COMMON.length, h.key.length)
+    if whole && !run.commons.has(name) {
+      run.commons[name] = h
+      mine.push(name)
+    }
+  }
   for o, n in taken {
     fill(news[n], o, n > 0)
+    for name in o.makes {
+      run.makes[name] = news[n]
+      addMaker(run, name, m.key)
+    }
     openAgain(run.opens, o)
     noteCalls(run, news[n])
   }
@@ -461,6 +472,7 @@ function take(
   })
   if !stands {
     for i, n in news { empty(i, n > 0) }
+    for name in mine { run.commons.delete(name) }
   }
   return stands
 }
@@ -521,6 +533,7 @@ function fill(i: Instance, o: Instance, settled: boolean) {
   i.born = o.born
   i.generic = o.generic
   i.wide = o.wide
+  i.guard = o.guard
   i.stuck = o.stuck
   i.deeper = o.deeper
   i.uses = o.uses
@@ -549,6 +562,7 @@ function fill(i: Instance, o: Instance, settled: boolean) {
   i.faults = o.faults
   i.said = o.said
   i.drops = o.drops
+  i.makes = o.makes
   i.wrong = o.wrong
   i.proof = "unknown"
   i.taken = true
@@ -557,6 +571,44 @@ function fill(i: Instance, o: Instance, settled: boolean) {
     i.at = o.at
     i.by = o.by
   }
+}
+
+// A copy of taken `i` to be walked once more, with all that its uses said.
+export function remadeOf(i: Instance): Instance {
+  const c = newInstance(
+    i.key,
+    i.home,
+    i.decl,
+    i.params,
+    if i.open { -1 } else { i.result },
+  )
+  fill(c, i, true)
+  c.name = i.name
+  c.around = i.around
+  c.reach = i.reach
+  c.shown = i.shown
+  c.stands = i.stands
+  c.args = i.args
+  c.types = i.types
+  c.result = i.result
+  c.bound = i.bound
+  c.asked = i.asked
+  c.small = i.small
+  // The walk adds to these.
+  c.uses = i.uses.map((u) => ({ first: u.first, wide: u.wide }))
+  c.ends = i.ends.slice(0, i.ends.length)
+  c.copies = i.copies.slice(0, i.copies.length)
+  c.makes = i.makes.slice(0, i.makes.length)
+  c.raised = Map()
+  c.joins = Map()
+  c.narrow = Map()
+  c.opens = Map()
+  c.asks = Map()
+  for at, t in i.raised { c.raised[at] = t }
+  for at, all in i.joins { c.joins[at] = all }
+  for at, x in i.narrow { c.narrow[at] = x }
+  for key, x in i.opens { c.opens[key] = x }
+  return c
 }
 
 function empty(i: Instance, settled: boolean) {
@@ -602,6 +654,11 @@ export function faceOf(run: Run, m: Module): string {
 function instanceNow(run: Run, p: Place): Instance | null {
   const m = run.modules[p.home]
   if m == null || p.name == "" { return null }
+  // Only a walk around a function inside another can ask for it.
+  if p.name.includes("/") {
+    const at = run.all.byKey[p.key]
+    return if at == null { null } else { run.all.list[at] }
+  }
   const a = answerOf(askerOf(run, m), m, p.name)
   if a.cell != null { return if a.cell.key == p.key { a.cell } else { null } }
   const h = if a.sig == null { null } else { a.sig.holes }
@@ -664,15 +721,6 @@ function endsText(ends: string[]): string {
   return ends.map((e) => i32ToStr(e.length) + ":" + e).join(" ")
 }
 
-// What a test that calls `i` says of an argument.
-function guardText(run: Run, i: Instance): string {
-  const g = guardOf(run, i.home, i.decl)
-  return if g == null { "" } else { " guard "
-    + i32ToStr(g.param)
-    + (if g.some { " some" } else { " none" })
-    + (if g.of < 0 { "" } else { " part" }) }
-}
-
 function resultText(run: Run, i: Instance): string {
   const ts = run.ts
   return typeText(ts, i.result)
@@ -684,7 +732,8 @@ function resultText(run: Run, i: Instance): string {
     + (if i.born { " born" } else { "" })
     + (if i.generic { " generic" } else { "" })
     + (if i.wide { " wide" } else { "" })
-    + (if i.home.set.has(i.name) { " set" } else { "" })
+    // Of a function, only a walk of its module would know that name.
+    + (if i.decl >= 0 && nodeAt(i.decl) is LetDecl && i.home.set.has(i.name) { " set" } else { "" })
 }
 
 // Whether a value of type `t` has no parts that a caller could still make at another type.

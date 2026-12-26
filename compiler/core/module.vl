@@ -86,7 +86,7 @@ import { signatureAt } from "./generics"
 import { letGo, refuseGrowing } from "./growth"
 import { placeFaults, reachedFrom, walkedAt } from "./place"
 import { openSlots, refusedBelow, takeWritten } from "./export_slots"
-import { faceOf, reuse, reuseModule } from "./reuse"
+import { faceOf, remadeOf, reuse, reuseModule } from "./reuse"
 import { pack } from "./saved_code"
 import { isGuest } from "./saved"
 import { checkShared } from "./overloads"
@@ -171,10 +171,14 @@ export function newRun(
     funcs: Map(),
     held: Map(),
     makers: Map(),
-    sought: Map(),
-    lost: false,
+    makes: Map(),
+    remake: (_i) => {},
+    lost: Map(),
+    remaking: Map(),
+    placed: Map(),
     standing: Map(),
     walked: Map(),
+    whole: Map(),
     askers: Map(),
     means: Map(),
   }
@@ -190,6 +194,7 @@ export function newRun(
     }
     walkInstance(run, i)
   }
+  run.remake = (i) => { walkInstance(run, remadeOf(i)) }
   const now = () => run.now ?? newWalk(run, asideOf(run.modules.values()[0]))
   ts.knownFits = (known, func) => {
     const fits = standsAt(now(), known, func)
@@ -344,6 +349,8 @@ function keptOf(
       if old != null {
         m.thrown = old.thrown
         m.below = old.below
+        m.rests = old.rests
+        m.twins = old.twins
       }
       return kept
     }
@@ -367,6 +374,7 @@ function settleModule(
   const kept = keptOf(run, m, start, before)
   if kept != null {
     closeCommons(run)
+    run.whole[m.key] = true
     const old = run.before?.modules[m.key]?.start ?? start
     lentBy(
       run,
@@ -375,6 +383,8 @@ function settleModule(
     )
     return kept
   }
+  // Of one that is taken, the record has them, since only its bodies tell.
+  if !isStd(m) && m.facts.twinsWithin { findTwins(run, m) }
   const lent = run.lent.length
   run.walked[m.key] = true
   const commons = run.commons.length
@@ -612,15 +622,19 @@ function declared(run: Run, s: Source): Module {
     }
   }
   if !isStd(m) {
-    const scope = {
-      names: m.names,
-      vars: Map(),
-      problems: [],
-      reading: m.reading,
-    }
-    if m.facts.twins { m.said = sameMembers(run.ts, m, scope) }
+    if m.facts.twins && !m.facts.twinsWithin { findTwins(run, m) }
   }
   return m
+}
+
+function findTwins(run: Run, m: Module) {
+  const scope = {
+    names: m.names,
+    vars: Map(),
+    problems: [],
+    reading: m.reading,
+  }
+  m.twins = sameMembers(run.ts, m, scope)
 }
 
 // The field of declaration `at` whose type is written at `tree`, or the declaration.
@@ -786,7 +800,13 @@ function isFixed(decl: i32): boolean {
 // have only what the bounds name: anything else read of them is wrong whatever calls it.
 function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
   const called: Map<i32, boolean> = Map()
-  noteCalled(run, called, own)
+  // Asked first where a function leaves something open, since it goes through all that `own` reach.
+  let asked = false
+  const isCalled = (node: i32): boolean => {
+    if !asked { noteCalled(run, called, own) }
+    asked = true
+    return called.has(node)
+  }
   const out: Instance[] = []
   eachFunction(run, m, (sig, at, node) => {
     if hasBound(node) {
@@ -796,13 +816,13 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
         // A part of what the bound names has its type at every call.
         const known = q is AskedPart
           && q.q == "member"
-          && !called.has(node)
+          && !isCalled(node)
           && !holdsAny(run.ts, q.on, sig.holes?.types ?? [])
         if q.q == "not granted" || known { m.faults.push(f) }
       }
     }
     const d = nodeAt(node)
-    if !(d is FuncDecl) || called.has(node) || isWhole(sig) { return }
+    if !(d is FuncDecl) || isWhole(sig) || isCalled(node) { return }
     const params = sig.params.map((t) => if t < 0 { UNKNOWN } else { t })
     const args = d.fnTyParams.map((_n) => UNKNOWN)
     const i = askStill(

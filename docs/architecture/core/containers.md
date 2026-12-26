@@ -100,7 +100,7 @@ A test shows the elements of such a list at the type that it asks for. The name 
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
 
 Each use notes the test that it stands under (`opens.vl:usedIn`). Where two tests need types of which neither fits the
-other, and no use outside a test says which, the second use is refused (T6.1), or the call where a function has both
+other, and no use outside a test says which, the second use is refused (T6.1a), or the call where a function has both
 (`opens.vl:apartIn`).
 
 "Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
@@ -119,7 +119,7 @@ out of (`Made.lists`), so a place that gives the element a type gives it to the 
 that gives an argument back is made of that argument, and so is one whose result and one parameter are
 written as the same type parameter (`compiler/core/calls.vl:onlyFrom`). One with a name, or in a container,
 takes no more fields (`handedBack`, `madeElement`, [T4.4](../../spec/records.md#t4-4)). A container that began
-empty takes its type from the place instead ([T6.1](../../spec/records.md#t6-1)), and the literals put in it are
+empty takes its type from the place instead ([T6.1a](../../spec/records.md#t6-1a)), and the literals put in it are
 written at that type. A map of functions is never made again (`keepsFunctions`): its type names each function put in it, and those keep their own types.
 
 `Made.ty` joins the literals of a list to one type, so `["a", "b"]` is a `string[]`. `Made.exact` keeps them
@@ -140,7 +140,7 @@ A `const` with no type that begins as another name's value is made again by way 
 (`compiler/core/stmts.vl:cellBody`), so both hold it at one type.
 
 **Tests of an empty container.** In the arm of a type test, a use of a container that nothing gave a type yet gives it the
-tested one ([T6.1](../../spec/records.md#t6-1)). `OpenType.arm` says that only arms did, and `OpenType.outside` that a use
+tested one ([T6.1a](../../spec/records.md#t6-1a)). `OpenType.arm` says that only arms did, and `OpenType.outside` that a use
 elsewhere decides, which drops what the arms gave (`compiler/core/opens.vl:usedOutside`). Code that only looks into the
 container gets another one, as empty, of the tested type or else of what the code asks for
 (`compiler/core/build_lists.vl:lookedAt`). One that holds functions stays the container it is, since what is read of it may

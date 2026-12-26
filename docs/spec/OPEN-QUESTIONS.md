@@ -118,7 +118,7 @@ measured against today's wrap, and how a range interacts with [Q17](#q17) and [Q
 
 ### <a id="q21"></a>Q21. Giving an expression a type without converting it
 
-Raised by [types.md §T3.1](types.md#t3-1) and [expressions.md §E8.1](expressions.md#e8-1).
+Raised by [types.md §T3.1a](types.md#t3-1a) and [expressions.md §E8.1a](expressions.md#e8-1a).
 
 **Today.** A value gets context only from where it is delivered: a binding's annotation, a
 parameter, a return type. Where that destination is a union the value cannot choose, such as an
@@ -276,7 +276,7 @@ mainstream language does for plain bindings.
 
 ### <a id="q27"></a>Q27. An empty list joined with lists of two element types
 
-Raised by [records.md §T6.1](records.md#t6-1).
+Raised by [records.md §T6.1a](records.md#t6-1a).
 
 **Today.** The list takes the type of the first one it is joined with, so its answer depends on
 the order of the joins.
@@ -292,11 +292,30 @@ print(isInts(b)) // prints false
 
 **Options.**
 (a) Refuse the program, as [S2.2](statements.md#s2-2) plans for writes and deliveries of two
-types. It would refuse programs that [T6.1](records.md#t6-1) accepts today.
+types. It would refuse programs that [T6.1a](records.md#t6-1a) accepts today.
 (b) Today's behaviour: the first join decides.
 
 **Recommendation: (a), built with [S2.2](statements.md#s2-2)'s rule.** The list has no one type that fits both, and an
 answer that depends on statement order is what [S2.2](statements.md#s2-2) removes.
+
+### <a id="q28"></a>Q28. Operators written as record fields
+
+Raised by [expressions.md §E17.1](expressions.md#e17-1).
+
+**Today.** The spec leaves this out for now, and the compiler still accepts it: a field named for an
+operator is called for it.
+
+```vl
+function box(v: i32) { return { "[]": (k: i32) => v + k } }
+print(box(10)[1]) // prints 11
+```
+
+**Options.**
+(a) Only a declared function is an operator. Data the operator uses has to be a field.
+(b) A field may be one too, so a value can keep that data private. It then needs a way to write such a
+field in a `type`, and an order between a field and a declared operator.
+
+**Recommendation: (a) for now.** (b) can be added later without breaking a program that uses (a).
 
 ### <a id="q16"></a>Q16. Tuple types
 

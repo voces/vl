@@ -6,8 +6,7 @@ This page maps every normative rule of the language spec (`docs/spec/`, each rul
 mechanism that implements it. It answers two questions: which rules no mechanism owns, and which
 mechanism each such rule belongs to. A change's spec rules and mechanisms can be read off the
 rows it touches. `tests/vl-scripts/spec_coverage.test.vl` fails when a spec rule has
-no row here, when a row names a rule that no longer exists, or when a row's mechanism and status
-disagree with the mechanism table.
+no row here, or a row names a missing rule or disagrees with the mechanism table.
 
 ## Status
 
@@ -38,7 +37,7 @@ list in the same change.
 
 ## <a id="rules"></a>Rules
 
-By rule, in spec order.
+By rule, in spec order. A sub-rule with the same mechanism and status can share its rule's row.
 
 | rule | mechanism | status |
 |---|---|---|
@@ -77,12 +76,15 @@ By rule, in spec order.
 | [T2.1](../spec/types.md#t2-1) | [`num-lits`](num-lits.md) | owned |
 | [T2.2](../spec/types.md#t2-2) | [`num-lits`](num-lits.md) | owned |
 | [T2.3](../spec/types.md#t2-3) | [`num-lits`](num-lits.md) | owned |
+| [T2.3a](../spec/types.md#t2-3a) | [`num-lits`](num-lits.md) | owned |
+| [T2.3b](../spec/types.md#t2-3b) | [`num-lits`](num-lits.md) | owned |
 | [T2.4](../spec/types.md#t2-4) | [`num-lits`](num-lits.md) | owned |
 | [T2.5](../spec/types.md#t2-5) | [`num-lits`](num-lits.md) | owned |
 | [T2.6](../spec/types.md#t2-6) | [`num-lits`](num-lits.md) | owned |
 | [T2.7](../spec/types.md#t2-7) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [T2.8](../spec/types.md#t2-8) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [T3.1](../spec/types.md#t3-1) | [`union-arms`](union-arms/README.md) | owned |
+| [T3.1a](../spec/types.md#t3-1a) | [`union-arms`](union-arms/README.md) | owned |
 | [T3.2](../spec/types.md#t3-2) | [`union-arms`](union-arms/README.md) | owned |
 | [T3.3](../spec/types.md#t3-3) | [`union-arms`](union-arms/README.md) | partial |
 | [T3.4](../spec/types.md#t3-4) | [`union-arms`](union-arms/README.md) | owned |
@@ -94,6 +96,8 @@ By rule, in spec order.
 | [T4.3](../spec/records.md#t4-3) | [`ir-closed`](ir-closed/README.md) | unowned |
 | [T4.4](../spec/records.md#t4-4) | [`records`](records/README.md) | unowned |
 | [T4.5](../spec/records.md#t4-5) | [`records`](records/README.md) | unowned |
+| [T4.5a](../spec/records.md#t4-5a) | [`records`](records/README.md) | unowned |
+| [T4.5b](../spec/records.md#t4-5b) | [`records`](records/README.md) | unowned |
 | [T4.6](../spec/records.md#t4-6) | [`records`](records/README.md) | owned |
 | [T4.7](../spec/records.md#t4-7) | [`rep`](rep/README.md) | partial |
 | [T4.8](../spec/records.md#t4-8) | [`records`](records/README.md) | owned |
@@ -104,7 +108,9 @@ By rule, in spec order.
 | [T5.2a](../spec/records.md#t5-2a) | [`refusals`](refusals.md) | unowned |
 | [T5.3](../spec/records.md#t5-3) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [T6.1](../spec/records.md#t6-1) | [`collections`](collections/README.md) | owned |
+| [T6.1a](../spec/records.md#t6-1a) | [`collections`](collections/README.md) | owned |
 | [T6.2](../spec/records.md#t6-2) | [`collections`](collections/README.md) | owned |
+| [T6.2a](../spec/records.md#t6-2a) | [`collections`](collections/README.md) | owned |
 | [T6.3](../spec/records.md#t6-3) | `syntax` ([to propose](#to-propose)) | unowned |
 | [T6.4](../spec/records.md#t6-4) | `syntax` ([to propose](#to-propose)) | unowned |
 | [T7.1](../spec/records.md#t7-1) | [`collections`](collections/README.md) | owned |
@@ -122,6 +128,7 @@ By rule, in spec order.
 | [T9.4](../spec/functions.md#t9-4) | [`ty-canon`](ty-canon.md) | unowned |
 | [T9.5](../spec/functions.md#t9-5) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.5a](../spec/functions.md#t9-5a) | [`hole-infer`](hole-infer/README.md) | partial |
+| [T9.5b](../spec/functions.md#t9-5b) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.6](../spec/functions.md#t9-6) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.7](../spec/functions.md#t9-7) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.8](../spec/functions.md#t9-8) | [`hole-infer`](hole-infer/README.md) | owned |
@@ -138,6 +145,7 @@ By rule, in spec order.
 | [T9.12](../spec/functions.md#t9-12) | [`inst`](inst/README.md) | unowned |
 | [T9.13](../spec/functions.md#t9-13) | [`inst`](inst/README.md) | unowned |
 | [T9.14](../spec/functions.md#t9-14) | [`fnrep`](fnrep/README.md) | unowned |
+| [T9.14a](../spec/functions.md#t9-14a) | [`fnrep`](fnrep/README.md) | unowned |
 | [T9.15](../spec/functions.md#t9-15) | [`fnrep`](fnrep/README.md) | unowned |
 | [T10.1](../spec/functions.md#t10-1) | [`ty-canon`](ty-canon.md) | partial |
 | [T10.2](../spec/functions.md#t10-2) | [`ty-canon`](ty-canon.md) | unowned |
@@ -159,6 +167,7 @@ By rule, in spec order.
 | [E2.6](../spec/expressions.md#e2-6) | [`collections`](collections/README.md) | partial |
 | [E2.7](../spec/expressions.md#e2-7) | [`refusals`](refusals.md) | unowned |
 | [E3.1](../spec/expressions.md#e3-1) | [`ir-closed`](ir-closed/README.md) | unowned |
+| [E3.1a](../spec/expressions.md#e3-1a) | [`ir-closed`](ir-closed/README.md) | unowned |
 | [E3.2](../spec/expressions.md#e3-2) | [`refusals`](refusals.md) | unowned |
 | [E3.3](../spec/expressions.md#e3-3) | [`refusals`](refusals.md) | unowned |
 | [E3.4](../spec/expressions.md#e3-4) | [`ir-closed`](ir-closed/README.md) | unowned |
@@ -171,19 +180,25 @@ By rule, in spec order.
 | [E7.2](../spec/expressions.md#e7-2) | [`refusals`](refusals.md) | unowned |
 | [E7.3](../spec/expressions.md#e7-3) | [`refusals`](refusals.md) | unowned |
 | [E8.1](../spec/expressions.md#e8-1) | [`refusals`](refusals.md) | unowned |
+| [E8.1a](../spec/expressions.md#e8-1a) | [`refusals`](refusals.md) | unowned |
 | [E8.2](../spec/expressions.md#e8-2) | [`refusals`](refusals.md) | unowned |
+| [E8.2a](../spec/expressions.md#e8-2a) | [`refusals`](refusals.md) | unowned |
 | [E8.3](../spec/expressions.md#e8-3) | [`refusals`](refusals.md) | unowned |
 | [E8.4](../spec/expressions.md#e8-4) | [`refusals`](refusals.md) | unowned |
+| [E8.4a](../spec/expressions.md#e8-4a) | [`refusals`](refusals.md) | unowned |
 | [E8.5](../spec/expressions.md#e8-5) | [`refusals`](refusals.md) | unowned |
 | [E8.6](../spec/expressions.md#e8-6) | [`union-arms`](union-arms/README.md) | owned |
+| [E8.6a](../spec/expressions.md#e8-6a) | [`union-arms`](union-arms/README.md) | unowned |
 | [E8.7](../spec/expressions.md#e8-7) | [`refusals`](refusals.md) | unowned |
 | [E8.8](../spec/expressions.md#e8-8) | [`refusals`](refusals.md) | unowned |
 | [E9.1](../spec/expressions.md#e9-1) | [`num-lits`](num-lits.md) | owned |
+| [E9.1a](../spec/expressions.md#e9-1a) | [`num-lits`](num-lits.md) | owned |
 | [E10.1](../spec/expressions.md#e10-1) | [`stackify`](stackify.md) | owned |
 | [E10.2](../spec/expressions.md#e10-2) | [`stackify`](stackify.md) | owned |
 | [E11.1](../spec/expressions.md#e11-1) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [E11.2](../spec/expressions.md#e11-2) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [E11.3](../spec/expressions.md#e11-3) | [`hole-infer`](hole-infer/README.md) | unowned |
+| [E11.3a](../spec/expressions.md#e11-3a) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [E11.4](../spec/expressions.md#e11-4) | [`member-call`](member-call.md) | unowned |
 | [E11.5](../spec/expressions.md#e11-5) | `modules` | unowned |
 | [E11.6](../spec/expressions.md#e11-6) | `modules` | unowned |
@@ -191,6 +206,7 @@ By rule, in spec order.
 | [E12.1](../spec/expressions.md#e12-1) | [`collections`](collections/README.md) | owned |
 | [E13.1](../spec/expressions.md#e13-1) | [`union-arms`](union-arms/README.md) | unowned |
 | [E13.2](../spec/expressions.md#e13-2) | [`union-arms`](union-arms/README.md) | unowned |
+| [E13.2a](../spec/expressions.md#e13-2a) | [`union-arms`](union-arms/README.md) | unowned |
 | [E13.3](../spec/expressions.md#e13-3) | [`union-arms`](union-arms/README.md) | unowned |
 | [E13.4](../spec/expressions.md#e13-4) | [`union-arms`](union-arms/README.md) | unowned |
 | [E14.1](../spec/expressions.md#e14-1) | [`fnrep`](fnrep/README.md) | owned |
@@ -210,11 +226,13 @@ By rule, in spec order.
 | [S2.1](../spec/statements.md#s2-1) | `modules` | unowned |
 | [S2.2](../spec/statements.md#s2-2) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [S2.3](../spec/statements.md#s2-3) | [`hole-infer`](hole-infer/README.md) | unowned |
+| [S2.3a](../spec/statements.md#s2-3a) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [S2.4](../spec/statements.md#s2-4) | [`num-lits`](num-lits.md) | owned |
 | [S2.5](../spec/statements.md#s2-5) | [`fnrep`](fnrep/README.md) | unowned |
 | [S2.6](../spec/statements.md#s2-6) | [`for-patterns`](for-patterns.md) | partial |
 | [S3.1](../spec/statements.md#s3-1) | `modules` | unowned |
 | [S3.2](../spec/statements.md#s3-2) | `modules` | unowned |
+| [S3.2a](../spec/statements.md#s3-2a) | `modules` | unowned |
 | [S3.3](../spec/statements.md#s3-3) | `modules` | unowned |
 | [S3.4](../spec/statements.md#s3-4) | `modules` | unowned |
 | [S3.5](../spec/statements.md#s3-5) | `syntax` ([to propose](#to-propose)) | unowned |
@@ -236,17 +254,21 @@ By rule, in spec order.
 | [S7.2](../spec/statements.md#s7-2) | [`union-arms`](union-arms/README.md) | unowned |
 | [S7.3](../spec/statements.md#s7-3) | [`union-arms`](union-arms/README.md) | unowned |
 | [S7.4](../spec/statements.md#s7-4) | [`records`](records/README.md) | unowned |
+| [S7.4a](../spec/statements.md#s7-4a) | [`records`](records/README.md) | unowned |
 | [S7.5](../spec/statements.md#s7-5) | [`union-arms`](union-arms/README.md) | unowned |
 | [S7.6](../spec/statements.md#s7-6) | [`union-arms`](union-arms/README.md) | unowned |
 | [S7.7](../spec/statements.md#s7-7) | [`union-arms`](union-arms/README.md) | unowned |
 | [S8.1](../spec/statements.md#s8-1) | [`ir-closed`](ir-closed/README.md) | partial |
 | [S8.2](../spec/statements.md#s8-2) | [`union-arms`](union-arms/README.md) | unowned |
+| [S8.2a](../spec/statements.md#s8-2a) | [`union-arms`](union-arms/README.md) | unowned |
 | [S9.1](../spec/statements.md#s9-1) | `modules` | unowned |
 | [S9.2](../spec/statements.md#s9-2) | `modules` | unowned |
 | [N1.1](../spec/narrowing.md#n1-1) | [`union-arms`](union-arms/README.md) | unowned |
 | [N1.2](../spec/narrowing.md#n1-2) | [`union-arms`](union-arms/README.md) | unowned |
 | [N2.1](../spec/narrowing.md#n2-1) | [`union-arms`](union-arms/README.md) | unowned |
 | [N2.2](../spec/narrowing.md#n2-2) | [`records`](records/README.md) | unowned |
+| [N2.2a](../spec/narrowing.md#n2-2a) | [`records`](records/README.md) | unowned |
+| [N2.2b](../spec/narrowing.md#n2-2b) | [`records`](records/README.md) | unowned |
 | [N2.3](../spec/narrowing.md#n2-3) | [`union-arms`](union-arms/README.md) | unowned |
 | [N2.4](../spec/narrowing.md#n2-4) | [`records`](records/README.md) | unowned |
 | [N2.5](../spec/narrowing.md#n2-5) | [`union-arms`](union-arms/README.md) | unowned |
@@ -260,6 +282,7 @@ By rule, in spec order.
 | [N4.1](../spec/narrowing.md#n4-1) | [`union-arms`](union-arms/README.md) | unowned |
 | [N4.2](../spec/narrowing.md#n4-2) | [`union-arms`](union-arms/README.md) | unowned |
 | [N5.1](../spec/narrowing.md#n5-1) | [`effects`](effects.md) | owned |
+| [N5.1a](../spec/narrowing.md#n5-1a) | [`effects`](effects.md) | unowned |
 | [N5.2](../spec/narrowing.md#n5-2) | [`effects`](effects.md) | unowned |
 | [N5.3](../spec/narrowing.md#n5-3) | [`effects`](effects.md) | partial |
 | [M1.1](../spec/modules.md#m1-1) | `modules` ([to propose](#to-propose)) | unowned |
@@ -282,9 +305,9 @@ By rule, in spec order.
 | [M4.3](../spec/modules.md#m4-3) | `modules` ([to propose](#to-propose)) | unowned |
 | [M4.4](../spec/modules.md#m4-4) | `modules` ([to propose](#to-propose)) | unowned |
 | [M4.5](../spec/modules.md#m4-5) | `modules` ([to propose](#to-propose)) | unowned |
-| [M5.1](../spec/modules.md#m5-1) | `modules` | unowned |
+| [M5.1](../spec/modules.md#m5-1), [M5.1a](../spec/modules.md#m5-1a) | `modules` | unowned |
 | [M5.2](../spec/modules.md#m5-2) | `modules` | unowned |
-| [M5.3](../spec/modules.md#m5-3) | `modules` | unowned |
+| [M5.3](../spec/modules.md#m5-3), [M5.3a](../spec/modules.md#m5-3a), [M5.3b](../spec/modules.md#m5-3b) | `modules` | unowned |
 | [M5.4](../spec/modules.md#m5-4) | [`member-call`](member-call.md) | unowned |
 | [M6.1](../spec/modules.md#m6-1) | `modules` ([to propose](#to-propose)) | unowned |
 | [M6.2](../spec/modules.md#m6-2) | `modules` ([to propose](#to-propose)) | unowned |
@@ -299,7 +322,7 @@ By rule, in spec order.
 | [D2.5](../spec/diagnostics.md#d2-5) | [`refusals`](refusals.md) | owned |
 | [D2.6](../spec/diagnostics.md#d2-6) | [`refusals`](refusals.md) | owned |
 | [D2.7](../spec/diagnostics.md#d2-7) | [`refusals`](refusals.md) | owned |
-| [D3.1](../spec/diagnostics.md#d3-1) | [`refusals`](refusals.md) | unowned |
+| [D3.1](../spec/diagnostics.md#d3-1), [D3.1a](../spec/diagnostics.md#d3-1a), [D3.1b](../spec/diagnostics.md#d3-1b), [D3.1c](../spec/diagnostics.md#d3-1c), [D3.1d](../spec/diagnostics.md#d3-1d), [D3.1e](../spec/diagnostics.md#d3-1e) | [`refusals`](refusals.md) | unowned |
 | [D3.2](../spec/diagnostics.md#d3-2) | [`refusals`](refusals.md) | unowned |
 | [D3.3](../spec/diagnostics.md#d3-3) | [`refusals`](refusals.md) | unowned |
 | [D3.4](../spec/diagnostics.md#d3-4) | [`refusals`](refusals.md) | partial |
@@ -326,7 +349,7 @@ By rule, in spec order.
 | [STD2.1](../spec/std.md#std2-1) | [std review](../internals/std-api-review.md) | review |
 | [STD2.2](../spec/std.md#std2-2) | [std review](../internals/std-api-review.md) | review |
 | [STD2.3](../spec/std.md#std2-3) | [std review](../internals/std-api-review.md) | review |
-| [STD2.4](../spec/std.md#std2-4) | [std review](../internals/std-api-review.md) | review |
+| [STD2.4](../spec/std.md#std2-4), [STD2.4a](../spec/std.md#std2-4a) | [std review](../internals/std-api-review.md) | review |
 | [STD2.5](../spec/std.md#std2-5) | [std review](../internals/std-api-review.md) | review |
 | [STD2.6](../spec/std.md#std2-6) | [`refusals`](refusals.md) | unowned |
 | [STD2.7](../spec/std.md#std2-7) | [`host-floor`](host-floor.md) | partial |
@@ -335,8 +358,8 @@ By rule, in spec order.
 | [STD3.3](../spec/std.md#std3-3) | [std review](../internals/std-api-review.md) | review |
 | [STD3.4](../spec/std.md#std3-4) | [std review](../internals/std-api-review.md) | review |
 | [STD3.5](../spec/std.md#std3-5) | [`host-floor`](host-floor.md) | partial |
-| [STD3.6](../spec/std.md#std3-6) | [`host-floor`](host-floor.md) | partial |
+| [STD3.6](../spec/std.md#std3-6), [STD3.6a](../spec/std.md#std3-6a), [STD3.6b](../spec/std.md#std3-6b) | [`host-floor`](host-floor.md) | partial |
 | [STD3.7](../spec/std.md#std3-7) | [`host-floor`](host-floor.md) | partial |
-| [STD3.8](../spec/std.md#std3-8) | [`host-floor`](host-floor.md) | unowned |
+| [STD3.8](../spec/std.md#std3-8), [STD3.8a](../spec/std.md#std3-8a) | [`host-floor`](host-floor.md) | unowned |
 | [STD3.9](../spec/std.md#std3-9) | [std review](../internals/std-api-review.md) | review |
 | [STD3.10](../spec/std.md#std3-10) | [std review](../internals/std-api-review.md) | review |

@@ -11,6 +11,7 @@ import {
   ImportDecl,
   LetDecl,
   Member,
+  OptMember,
   P,
   Param,
   Program,
@@ -18,6 +19,7 @@ import {
   UnionDecl,
   addNode,
   declGpParamsOf,
+  isBodyTyDecl,
   nodeValueChildren,
 } from "../ast"
 import { some } from "std:array"
@@ -64,7 +66,7 @@ import { walkInstance } from "./stmts"
 import { NEVER, NOTHING, UNKNOWN, intText, setBody, typeAt } from "./table"
 import { answerOf, keyOf, signatureOf, typeAt as writtenAt } from "./tops"
 import { aliasOf } from "./types"
-import { Run, newWalk } from "./values"
+import { Run, lambdaAt, newWalk } from "./values"
 import {
   declNameTokOf,
   nodeAt,
@@ -77,6 +79,11 @@ import {
 // What a name is: its type as a person reads it, "" where none is known, and the token of its
 // declaration, or -1.
 export type Said = { ty: string, at: i32 }
+
+// Whether token `tok` follows a dot, so that its name is one of what stands before that.
+export function isAfterDot(tok: i32): boolean {
+  return tok > 0 && ["DOT", "QUESTION_DOT"].includes(tokKind(tok - 1))
+}
 
 // What one instance's walk said, by the token of each name.
 type Heard = {
@@ -118,10 +125,13 @@ export type Editor = {
   // The type, as text, of each top-level name asked about, by the token that declares it. None of the
   // statement being typed is in it.
   tops: Map<i32, string>,
-  // The functions inside others that something calls, the lambdas among them.
-  inner: i32[],
+  // The functions that something calls and that are no statement of a top level, the lambdas among them, with
+  // their tokens, in the order of the text.
+  inner: Inner[],
   edit: Edit | null,
 }
+
+type Inner = { decl: i32, from: i32, to: i32 }
 
 // A declared function and its module, or the module's top level where `decl` is -1.
 type Around = { home: Module, decl: i32 }
@@ -148,10 +158,18 @@ export function editorOf(run: Run, w: Walked): Editor {
       },
     ),
   )
-  const inner: i32[] = []
+  const inner: Inner[] = []
+  const met: Map<i32, boolean> = Map()
   for all in [made, alone] {
     for _key, group in all {
-      if group[0].name.includes("/") { inner.push(group[0].decl) }
+      const decl = group[0].decl
+      const d = if decl < 0 { null } else { nodeAt(decl) }
+      const isTop = d is FuncDecl
+        && d.fnName != ""
+        && !group[0].name.includes("/")
+      if d == null || isTop || met.has(decl) { continue }
+      met[decl] = true
+      inner.push({ decl, from: nodeStartTok(decl), to: nodeLastTok(decl) })
     }
   }
   return {
@@ -162,9 +180,27 @@ export function editorOf(run: Run, w: Walked): Editor {
     opens: newWalk(run, none).opens,
     heard: Map(),
     tops: Map(),
-    inner,
+    inner: inOrder(inner),
     edit: null,
   }
+}
+
+// `all` by the token that each starts at.
+function inOrder(all: Inner[]): Inner[] {
+  if all.length < 2 { return all }
+  const half = all.length / 2
+  const a = inOrder(all.slice(0, half))
+  const b = inOrder(all.slice(half, all.length))
+  const out: Inner[] = []
+  let k = 0
+  for x in a {
+    while k < b.length && b[k].from < x.from {
+      out.push(b[k])
+      k += 1
+    }
+    out.push(x)
+  }
+  return out.concat(b.slice(k, b.length))
 }
 
 // Takes statement `now` for `was` of module `m`, or for a new one where `was` is -1, in the questions
@@ -378,9 +414,10 @@ function topNamed(q: Editor, p: Around, tok: i32): Said | null {
     const n = nodeAt(x)
     return n is Param && readsAt(n.parDefault, tok)
   })
-  if !inDefault && !isImported(p.home, tok) { return null }
+  const bound = importedAs(p.home, tok)
+  if !inDefault && bound == "" { return null }
   const w = newWalk(q.run, asideOf(p.home))
-  const a = answerOf(w, p.home, tokText(tok))
+  const a = answerOf(w, p.home, if bound == "" { tokText(tok) } else { bound })
   if a.node < 0 { return null }
   const at = nameTokOf(a.node, a.name)
   const said = if at == tok { null } else { saidAt(q, at) }
@@ -395,13 +432,15 @@ function readsAt(node: i32, tok: i32): boolean {
   return nodeValueChildren(node).some((k) => readsAt(k, tok))
 }
 
-function isImported(m: Module, tok: i32): boolean {
+// The name in module `m` of what an import names at token `tok`, or "" where no import does.
+function importedAs(m: Module, tok: i32): string {
   const p = if m.root < 0 || m.root >= P.nodes.length { null } else { nodeAt(m.root) }
-  return p is Program
-    && p.progStmts.some((s) => {
+  for s in if p is Program { p.progStmts } else { [] } {
     const n = nodeAt(s)
-    return n is ImportDecl && n.impNameToks.includes(tok)
-  })
+    const k = if n is ImportDecl { n.impNameToks.indexOf(tok) } else { -1 }
+    if n is ImportDecl && k >= 0 { return n.impLocals[k] }
+  }
+  return ""
 }
 
 function valueAt(q: Editor, p: Around, tok: i32): Said | null {
@@ -421,8 +460,10 @@ function valueAt(q: Editor, p: Around, tok: i32): Said | null {
   }
   if !met { return null }
   const g = functionAt(q, at)
-  if g != null && called.length > 0 {
-    return { ty: signature(q, g, called, own.sure, true, 0), at }
+  // The same call runs one function here and another there, by the types it is handed.
+  const runs = if g == null { [] } else { called.filter((i) => i.decl == g.decl) }
+  if g != null && runs.length > 0 {
+    return { ty: signature(q, g, runs, own.sure, true, 0), at }
   }
   if g != null {
     const all = instancesOf(q, g)
@@ -441,13 +482,35 @@ function valueAt(q: Editor, p: Around, tok: i32): Said | null {
 function typeNamed(q: Editor, p: Around, tok: i32): Said | null {
   const name = tokText(tok)
   const f = if p.decl < 0 { null } else { nodeAt(p.decl) }
-  if tokKind(tok) != "IDENT" || tok > 0 && tokKind(tok - 1) == "DOT" {
-    return null
-  }
+  if isAfterDot(tok) { return null }
   if tokKind(tok + 1) == "COLON" { return fieldAt(q, p, tok) }
+  if tokKind(tok) != "IDENT" { return null }
   if f is FuncDecl && f.fnTyParams.includes(name) { return null }
-  const d = p.home.names.decls[name]
+  const inner = typeInside(p, tok)
+  const d = p.home.names.decls[if inner == "" { name } else { inner }]
   return if d == null { null } else { declared(q, d, p.home) }
+}
+
+// What the tree calls the type that `p`, a function, declares by the name at token `tok`, or "" for none and
+// where it is unclear which of several is meant.
+function typeInside(p: Around, tok: i32): string {
+  const root = nodeAt(p.home.root)
+  const all = if root is Program { root.progStmts } else { [] }
+  const met: string[] = []
+  let k = all.length - 1
+  while p.decl >= 0 && k >= 0 && isBodyTyDecl(all[k]) {
+    const at = declNameTokOf(all[k])
+    const n = nodeAt(all[k])
+    const name = if n is TypeDecl { n.tdName } else if n is UnionDecl { n.udName } else { "" }
+    if at == tok { return name }
+    if tokText(at) == tokText(tok)
+      && nodeStartTok(p.decl) <= at
+      && at <= nodeLastTok(p.decl) {
+      met.push(name)
+    }
+    k -= 1
+  }
+  return if met.length == 1 { met[0] } else { "" }
 }
 
 // What the type that `d` declares is, as module `m` reads it.
@@ -561,8 +624,10 @@ function functionAt(q: Editor, tok: i32): Around | null {
   if p.decl >= 0 && declNameTokOf(p.decl) == tok { return p }
   // A `const` that is a function, inside another and at the top level.
   if tok > 0 && tokKind(tok - 1) == "CONST" {
-    const x = q.inner.findIndex((d) => nodeStartTok(d) == tok + 2)
-    if x >= 0 { return { home: p.home, decl: q.inner[x] } }
+    const x = lastFrom(q, tok + 2)
+    if x >= 0 && q.inner[x].from == tok + 2 {
+      return { home: p.home, decl: q.inner[x].decl }
+    }
   }
   if p.decl >= 0 { return null }
   const at = p.home.tops[tokText(tok)]
@@ -601,6 +666,11 @@ function joined(q: Editor, types: i32[], sure: boolean): i32 {
     }
   }
   if known.length == 0 { return -1 }
+  // A list that nothing is ever put in says nothing beside one with elements.
+  const full = known.filter((t) => !showType(ts, t).includes("nothing"))
+  if full.length > 0 && full.length < known.length {
+    return joined(q, full, sure)
+  }
   return if known.length == 1 { known[0] } else { unionOf(ts, known) }
 }
 
@@ -748,7 +818,7 @@ export function callAt(
   const g = named ?? heldBy(q, p.home, types)
   if g != null {
     const all = instancesOf(q, g)
-    const skip = if named != null && tokKind(tok - 1) == "DOT" { 1 } else { 0 }
+    const skip = if named != null && isAfterDot(tok) { 1 } else { 0 }
     const t = takes(q, g, all.all, all.sure, false, skip)
     return if t == null { null } else { { asks: t.asks, ret: t.ret } }
   }
@@ -810,7 +880,7 @@ function newHeard(): Heard {
 // What `l` heard, by token.
 function heardIn(q: Editor, l: Listener): Heard {
   const h = newHeard()
-  h.result = asRead(q.opens, l.of.result)
+  h.result = asRead(q.opens, if l.gives < 0 { l.of.result } else { l.gives })
   h.trees = l.trees
   for tok, t in l.names {
     h.types[tok] = asRead(q.opens, t)
@@ -822,7 +892,7 @@ function heardIn(q: Editor, l: Listener): Heard {
     const tok = nameOf(node)
     if tok >= 0 { h.types[tok] = own }
     const last = nodeLastTok(node)
-    if tokKind(last + 1) == "DOT" { h.owners[last + 2] = own }
+    if isAfterDot(last + 2) { h.owners[last + 2] = own }
   }
   const dues = l.dues
   for tok, d in dues {
@@ -928,11 +998,22 @@ function instancesOf(q: Editor, p: Around): { all: Instance[], sure: boolean } {
   const made = q.made[key]
   const had = made ?? q.alone[key]
   if had != null { return { all: had, sure: made != null } }
-  const d = if p.decl < 0 { null } else { nodeAt(p.decl) }
-  const sig = if d is FuncDecl && d.fnName != "" && !q.inner.includes(p.decl) { answerOf(newWalk(q.run, asideOf(p.home)), p.home, d.fnName).sig } else { null }
-  const one = if d is FuncDecl && sig != null { [unasked(q, p.home, p.decl, d.fnName, sig)] } else { [] }
+  const name = topNameOf(q, p)
+  const sig = if name == "" { null } else { answerOf(newWalk(q.run, asideOf(p.home)), p.home, name).sig }
+  const one = if sig == null { [] } else { [unasked(q, p.home, p.decl, name, sig)] }
   q.alone[key] = one
   return { all: one, sure: false }
+}
+
+// The name that function `p` has at the top level of its module, or "".
+function topNameOf(q: Editor, p: Around): string {
+  const d = if p.decl < 0 { null } else { nodeAt(p.decl) }
+  if !(d is FuncDecl) || isInner(q, p.decl) { return "" }
+  if d.fnName != "" { return d.fnName }
+  // A `const` that is a function.
+  const at = p.home.tops[tokText(nodeStartTok(p.decl) - 2)]
+  const n = if at == null { null } else { nodeAt(at) }
+  return if n is LetDecl && n.letInit == p.decl { n.letName } else { "" }
 }
 
 // What the constant whose name in its declaration is token `tok` stands for (`toldOf`), or "" for no
@@ -962,7 +1043,7 @@ export function constantAt(q: Editor, tok: i32): string {
 // the parser made of a pattern.
 function nameOf(node: i32): i32 {
   const n = nodeAt(node)
-  const name = if n is Ident { n.identName } else if n is Member { n.memProp } else { "" }
+  const name = if n is Ident { n.identName } else if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
   const tok = nodeLastTok(node)
   return if tok >= 0 && name != "" && tokText(tok) == name { tok } else { -1 }
 }
@@ -1024,12 +1105,33 @@ function copyOf(run: Run, i: Instance, home: Module, decl: i32): Instance {
   c.args = args
   const params: i32[] = []
   for t, k in i.params {
-    const p = nodeAt(d.fnParams[k])
+    // Behind its own come the variables of the functions around it.
+    const p = if k < d.fnParams.length { nodeAt(d.fnParams[k]) } else { null }
     const named = if p is Param && p.parType >= 0 { writtenAt(w, p.parType) } else { t }
     params.push(if same(run.ts, named, t) { named } else { t })
   }
   c.params = params
   return c
+}
+
+// The last of `q.inner` that starts at token `tok` or before it, or -1.
+function lastFrom(q: Editor, tok: i32): i32 {
+  let lo = 0
+  let hi = q.inner.length
+  while lo < hi {
+    const mid = lo + (hi - lo) / 2
+    if q.inner[mid].from <= tok { lo = mid + 1 } else { hi = mid }
+  }
+  return lo - 1
+}
+
+function isInner(q: Editor, decl: i32): boolean {
+  let x = lastFrom(q, nodeStartTok(decl))
+  while x >= 0 && q.inner[x].from == nodeStartTok(decl) {
+    if q.inner[x].decl == decl { return true }
+    x -= 1
+  }
+  return false
 }
 
 // What of the program holds token `tok`: a function, or the top level of a module.
@@ -1045,24 +1147,30 @@ export function around(q: Editor, tok: i32): Around | null {
     const p = if m.root < 0 { null } else { nodeAt(m.root) }
     if !(p is Program) || p.progStmts.length == 0 { continue }
     const all = p.progStmts
-    if tok < nodeStartTok(all[0]) || tok > nodeLastTok(all[all.length - 1]) {
-      continue
-    }
+    // Behind the last stand the types that functions declare.
+    let hi = all.length - 1
+    while hi > 0 && isBodyTyDecl(all[hi]) { hi -= 1 }
+    if tok < nodeStartTok(all[0]) || tok > nodeLastTok(all[hi]) { continue }
     // The first statement that ends at `tok` or after it.
     let k = 0
-    let hi = all.length - 1
     while k < hi {
       const mid = k + (hi - k) / 2
       if nodeLastTok(all[mid]) < tok { k = mid + 1 } else { hi = mid }
     }
     let decl = if nodeAt(all[k]) is FuncDecl && nodeStartTok(all[k]) <= tok { all[k] } else { -1 }
-    let from = nodeStartTok(all[k])
-    for x in q.inner {
-      const at = nodeStartTok(x)
-      if at >= from && at <= tok && tok <= nodeLastTok(x) {
-        decl = x
-        from = at
-      }
+    const from = nodeStartTok(all[k])
+    let x = lastFrom(q, tok)
+    while x >= 0 && q.inner[x].from >= from {
+      if tok <= q.inner[x].to { return { home: m, decl: q.inner[x].decl } }
+      x -= 1
+    }
+    const s = nodeAt(all[k])
+    if s is LetDecl
+      && s.letKw == "const"
+      && s.letInit >= 0
+      && lambdaAt(s.letInit) == s.letInit
+      && tok >= nodeStartTok(s.letInit) {
+      decl = s.letInit
     }
     return { home: m, decl }
   }

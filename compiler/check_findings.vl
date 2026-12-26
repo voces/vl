@@ -1,10 +1,10 @@
 // `check_findings.vl` — the warnings and hints the checker records for `vl check`, the editor and
-// the corpus oracle, held apart from its errors (`T.diags`). A recorder beside the rule it reports
-// adds a row here; `check_query.vl` reads the rows once the check is done, and a rolled-back walk
+// the corpus oracle, held apart from its errors (`E.diags`). A recorder beside the rule it reports
+// adds a row here; the driver and the command line read the rows once the check is done, and a rolled-back walk
 // drops the ones it added (`lintWalk`). `findingsReset` replaces them all per checker pass.
 
 import { tokCol, tokLine } from "./ast"
-import { jwTokIsGenerated } from "./check_sym_occ"
+import { findingSeverity } from "./finding_sev"
 import {
   nodeLastTok,
   nodeSpanEndTok,
@@ -67,7 +67,7 @@ export function findingsTruncate(redun: i32, warns: i32, isTests: i32) {
 // The token a node-anchored finding starts at: the node's first token, else its last, since a
 // node minted after parsing owns no start. `-1` when it has neither, which drops the finding
 // rather than placing it where the author wrote nothing. The raise family's
-// `tErrPushNodeSpan` takes the same two rungs, for the same reason.
+// `errorTokens` takes the same two rungs, for the same reason.
 export function findingStartTok(ix: i32) {
   const first = nodeStartTok(ix)
   if first >= 0 { return first }
@@ -82,6 +82,22 @@ export function findingNewTok(rows: Finding[], ix: i32): i32 {
     if r.tok == tk { return -1 }
   }
   return tk
+}
+
+// The first token of the generated walkers, or -1 before the driver appends them. The walker
+// fragment is parsed onto the end of the token stream, so one comparison separates a finding
+// about the user's source from one about code they never wrote. The style tier is filtered out;
+// errors are not, since a diagnostic inside a walker means the generator emitted something bad.
+export let jwGenTokStart = -1
+
+export function jwSetGenTokStart(t: i32): i32 {
+  jwGenTokStart = t
+  return 0
+}
+
+export function jwTokIsGenerated(tok: i32): boolean {
+  if jwGenTokStart < 0 { return false }
+  return tok >= jwGenTokStart
 }
 
 // `findingNewTok` for a warning, which code the compiler generated never draws.
@@ -119,3 +135,51 @@ export function findingAdd(
     },
   )
 }
+
+// Records a warning of code `code` at node `ix`, anchored at its first token.
+export function warnNote(ix: i32, code: string, msg: string) {
+  warnNoteAt(ix, findingStartTok(ix), code, msg)
+}
+
+// `warnNote` anchored at token `tk` instead: once per token and code,
+// and none at -1 or in code the compiler generated.
+export function warnNoteAt(ix: i32, tk: i32, code: string, msg: string) {
+  // A code with no severity would be dropped by every reader: the table lists it first.
+  if findingSeverity(code) == "" { __trap__() }
+  if tk < 0 || jwTokIsGenerated(tk) || warnAt(tk, code) { return }
+  findingAdd(fnd.warns, ix, tk, code, msg)
+}
+
+// The redundant-annotation rows.
+export function redunSLineAt(i: i32) { return redunRows()[i].sLine }
+export function redunSColAt(i: i32) { return redunRows()[i].sCol }
+export function redunELineAt(i: i32) { return redunRows()[i].eLine }
+export function redunEColAt(i: i32) { return redunRows()[i].eCol }
+
+// The finding's human message, and the single spelling of it: the CLI report,
+// `--fix`'s companion output and the wasm driver's `redunMsg*` byte ABI all read it
+// here, so no consumer can drift from another's wording.
+export function redunMsgAt(i: i32) {
+  const advice = " — remove it to lean on inference"
+  return "redundant type annotation: `"
+    + redunRows()[i].name
+    + "` is inferred as `"
+    + redunRows()[i].ty
+    + "`"
+    + advice
+}
+
+// ── The checker's warnings, then its `is` value tests ────────────────────────
+export function rcoalCount() { return warnRows().length }
+export function rcoalLineAt(i: i32) { return warnRows()[i].line }
+export function rcoalColAt(i: i32) { return warnRows()[i].col }
+export function rcoalEndAt(i: i32) { return warnRows()[i].end }
+export function rcoalCodeAt(i: i32) { return warnRows()[i].code }
+export function rcoalMsgAt(i: i32) { return warnRows()[i].msg }
+export function isvalCount() { return isTestRows().length }
+export function isvalLineAt(i: i32) { return isTestRows()[i].line }
+export function isvalColAt(i: i32) { return isTestRows()[i].col }
+export function isvalEndAt(i: i32) { return isTestRows()[i].end }
+export function isvalTokAt(i: i32) { return isTestRows()[i].tok }
+export function isvalMsgAt(i: i32) { return isTestRows()[i].msg }
+export function isvalCodeAt(i: i32) { return isTestRows()[i].code }

@@ -206,7 +206,7 @@ of its holes.
    its members, whose literals carry no open mark. Not yet: other rows fix none.
 8. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
    shared by every write and value use through the narrowed row. A test an unwritten collection passes vacuously ([records.md
-   §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a
+   §T6.1a](../../spec/records.md#t6-1a)) narrows it to the tested row. A write through that row, or a
    read of it that flows on as a value, is a demand on the collection, which pins it to the tested
    row (`compiler/check_relate_core.vl:narPinUseAt`, `narPinDemandAt`); one already pinned apart is
    refused. A read that only looks into a collection itself unwritten (a member's object, an index's
