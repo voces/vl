@@ -41,12 +41,15 @@ import {
   Ident,
   IfStmt,
   ImportDecl,
+  Index,
   IsExpr,
   LetDecl,
   MatchExpr,
   Member,
   Node,
   NumLit,
+  ObjLit,
+  OptMember,
   P,
   Param,
   Paren,
@@ -65,7 +68,14 @@ import { findsChain } from "./chains"
 import { findsReads } from "./lint_facts"
 import { findsWritten, gotAlone, gotShared, isDropped } from "./redundant"
 import { findsArms } from "./dead_tests"
-import { findsTail, findsVoid, lastIn, leavesValue, testsOnly } from "./ends"
+import {
+  findsTail,
+  findsVoid,
+  lastIn,
+  leavesValue,
+  leavesValues,
+  testsOnly,
+} from "./ends"
 import { OImm, OStr, OVar, Opnd, PrimOp, SReturn, ovOf, sIf } from "../ir"
 import { numbersOf, shareNumbers } from "./fixed_lists"
 import {
@@ -1921,7 +1931,7 @@ function walkRounds(run: Run, i: Instance) {
         fault(
           w,
           a.at,
-          { q: "apart in", least: a.first, most: a.second, got: 0, name: a.param },
+          { q: "apart in", first: a.first, second: a.second, name: a.param },
         )
       }
     }
@@ -2082,6 +2092,15 @@ function tailOf(at: i32): i32 {
     || n is BinExpr
     || n is Unary
     || n is Paren
+    || n is Member
+    || n is OptMember
+    || n is Index
+    || n is ArrayLit
+    || n is ObjLit
+    || n is AsExpr
+    || n is IsExpr
+    || n is FuncDecl && n.fnName == ""
+    || n is MatchExpr && n.matchBodies.every((b) => tailOf(b) >= 0)
   return if says || both || n is Call { at } else { -1 }
 }
 
@@ -2176,13 +2195,20 @@ function functionBody(w: Walk, i: Instance) {
       w.live = false
     }
   } else if w.live && result != VOID && result != NEVER {
-    const tail = tailOf(d.fnBody)
-    if tail < 0 && !w.i.open && namesNull(w, d) {
+    const isNull = namesNull(w, d)
+    const end = tailOf(d.fnBody)
+    const n = if end < 0 { null } else { nodeAt(end) }
+    // A choice with an arm that ends in no value is there for what it does, and null is a result.
+    const does = isNull
+      && (n is IfStmt || n is MatchExpr)
+      && !leavesValues(w, end)
+    const tail = if does { -1 } else { end }
+    if tail < 0 && !w.i.open && isNull {
       // A body that ends with no `return` gives null where the result may be null.
       const o = deliverTo(w, nullValue(), result, d.fnBody)
       w.b.node = d.fnBody
       giveValue(w.b, o)
-    } else if tail < 0 && w.i.open && namesNull(w, d) {
+    } else if tail < 0 && w.i.open && isNull {
       boundValue(w, nullValue(), d.fnBody, d.fnBody)
       w.live = false
     } else if tail < 0 {
