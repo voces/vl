@@ -835,8 +835,8 @@ the functions a call through a function value may run ([functions.md §T9.14](fu
   destination has one ([T3.1](#t3-1); a float literal never is one, [T3.3](#t3-3)). Otherwise it lands as the
   join's type above, as the join bound to a `const` first does: `0.1` beside an `f32` arm is an
   `f32`, also into `f64`. Write `0.1 as f64` to keep it exact.
-- **A nested join**, a numeric `else if` link or a numeric `if` or `match` that is an arm's value,
-  is joined first, has the type it would have bound to a `const`, and is delivered as one value.
+- **A nested join**, a numeric `else if` link or a numeric `??`, `if` or `match` that is an arm's
+  value, is joined first, has the type it would have bound to a `const`, and is delivered as one value.
 
 A numeric union is delivered to one numeric type only when the conversion is exact for every
 member. Arithmetic on a numeric union is specified in [expressions.md](expressions.md).

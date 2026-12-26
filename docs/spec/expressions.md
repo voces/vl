@@ -7,6 +7,7 @@ Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 ## <a id="e1"></a>E1. Precedence and grouping
 
 <a id="e1-1"></a>**E1.1** Binary operators bind as follows, loosest first. Every level is left-associative.
+Casts ([E1.3](#e1-3)) and type tests ([E1.4](#e1-4)) bind tighter than all of them.
 
 ```text
 ??  ||   <   &&   <   ==  !=   <   <  <=  >  >=   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  %
