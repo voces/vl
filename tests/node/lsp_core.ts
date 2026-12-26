@@ -285,6 +285,9 @@ print(1.tag() + "a".tag())
 11:1 builtin print: (i32 | i64 | f32 | f64 | boolean | string) => void
 11:11 function first: (xs: i32[]) => i32
 `, "one name and three places");
+  // An import names what the other module has, whatever this one calls by that name.
+  const renamed = `import { count as last } from "std:array"\nconst count = "x"\nprint(last([1], 1))\nprint(count)\n`;
+  assertEq((await listing(renamed, "--at", "1:10")).out.includes("=>"), true, "a name imported under another");
   const none = await listing(text, "nope", "--at", "6:9");
   assertEq(none.code, 1, "exit code");
   assertEq(none.err.split("\n").length, 3, "lines about what has no answer");
