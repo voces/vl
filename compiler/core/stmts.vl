@@ -1,6 +1,7 @@
 // Statements, and the walk of a whole body.
 
 import { findIndex } from "std:array"
+import { max } from "std:math"
 import { leaveBare, leaveWith } from "./loop_values"
 import { functionsIn, holdsFunc, kindOf, ownOf } from "./fits"
 import { commonLate, commonOf, isCommon } from "./common_vars"
@@ -91,6 +92,7 @@ import {
   UNKNOWN,
   VOID,
   intText,
+  sortOf,
 } from "./table"
 import { hasPart, membersOf, same, shapeOf, showType, unnamed } from "./shapes"
 import { deliver } from "./deliver"
@@ -1698,12 +1700,16 @@ function walkRounds(run: Run, i: Instance) {
     else { functionBody(w, i) }
     const t = if i.open { resultOf(w) } else { -1 }
     if i.open {
+      const grew = t >= 0
+        && i.result >= 0
+        && depthOf(run.ts, t, Map()) > depthOf(run.ts, i.result, Map())
+      if grew { i.deeper += 1 }
       if t >= 0
         && i.result >= 0
         && run.ts.nodes[i.result].kids.length > 0
         && !same(run.ts, t, i.result)
-        && wraps(run.ts, t, i.result) {
-        // Each round would wrap the result of the one before.
+        && (wraps(run.ts, t, i.result) || i.deeper >= DEEPER) {
+        // Each round would wrap the result of the one before, or parts of it.
         w.faults.push(
           faultAt(i.decl, { q: "unbuilt", name: "a result that holds itself" }),
         )
@@ -1749,6 +1755,26 @@ function walkRounds(run: Run, i: Instance) {
     return
   }
   i.faults.push(unsettled(i))
+}
+
+// How many walks of a function may each find a result with a level more. One that takes parts of its own result into
+// new records gets deeper in every round.
+const DEEPER = 4
+
+// How many levels of parts `t` has, up to a name for a type that holds itself. `known` has those of its parts.
+function depthOf(ts: Types, t: i32, known: Map<i32, i32>): i32 {
+  const s = shapeOf(ts, t)
+  if sortOf(ts, s) == "knot" { return 0 }
+  const had = known[s]
+  if had != null { return had }
+  // A union, and what places say of a value, are no level of their own.
+  const level = if ["list", "map", "set", "record", "func"].includes(sortOf(ts, s)) { 1 } else { 0 }
+  let most = 0
+  for k in ts.nodes[s].kids {
+    if k >= 0 { most = max(most, level + depthOf(ts, k, known)) }
+  }
+  known[s] = most
+  return most
 }
 
 // Whether a part of type `t`, at any depth, is one of `parts`.

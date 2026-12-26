@@ -163,17 +163,20 @@ two number types, two types with no value in common, and two that would compare 
 refused. It leaves the compare as one
 operation. Once every storage is known, `withEquals` writes one function for each pair of types that are
 met. It compares lists by length and element, records field by field, and maps and sets by looking up each
-key of one in the other. Records are equal only at one type
-([T4.3](../../spec/records.md#t4-3)), so a side that may have several layouts is first told apart by its
-layout, and fields that its place does not name count. A part of several types is compared member by member
-(`tests.vl:pair`), where numbers of two types are never equal. A list or record written out beside a value
+key of one in the other, or by trying each key where the two keep their keys differently. Records are equal by
+their fields, whatever types those have ([T4.3](../../spec/records.md#t4-3)): a side that may have several
+layouts is first told apart by its layout, and fields that its place does not name count. Numbers of two types
+are never equal there (`equals.vl:Mode`), nor in a part of several types, which is compared member by member
+(`tests.vl:pair`). A list or record written out beside a value
 is made at that value's type before the compare, as at any typed place. Lists of integers of two widths, as a
 `u8[]` and an `i32[]`, are compared by value where a union holds both or one is written out (`isOneInt`); a
 number written there that the narrow width does not have is refused (`exprs.vl:pastWidth`).
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a
 key's floats follow another rule ([T7.3](../../spec/records.md#t7-3)). They read a key of several layouts
-as a union whose member is told by its heap type (`compiler/ir_eq.vl:eqUnionSide`). They don't read the
+as a union whose member is told by its heap type (`compiler/ir_eq.vl:eqUnionSide`). The hash is of the values
+alone. Two keys that hold records of several layouts are compared by the function that `==` would use, with
+every NaN equal (`equals.vl:keysKey`), so records that are equal are one key. They don't read the
 core's boxes, so a key of several types is one of literals of one type, or one that may be null.
 
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and
