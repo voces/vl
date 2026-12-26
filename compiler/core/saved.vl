@@ -43,6 +43,7 @@ import {
   isInner,
   isInnerName,
   newOut,
+  newShared,
   opened,
   putBool,
   putBytes,
@@ -53,7 +54,7 @@ import {
   putTypes,
 } from "./bytes_io"
 import { digestOf, digestOfText } from "./digest"
-import { bodyBytes, nodesOf } from "./saved_code"
+import { nodesOf, putBody } from "./saved_code"
 import {
   About,
   Ask,
@@ -470,6 +471,7 @@ function putSaid(o: Out, all: Said[], node: (at: i32) => void) {
 // Writes `i`, one of `group` or one that can be told alone.
 function putInstance(
   o: Out,
+  bodies: Out,
   run: Run,
   i: Instance,
   group: Map<string, Instance>,
@@ -629,9 +631,9 @@ function putInstance(
   }
   putCount(b, c.checks.length)
   for x in c.checks { putText(o, x) }
-  const body = bodyBytes(run.ts, c)
-  if body.why != "" { o.why = body.why }
-  putBytes(b, body.bytes)
+  putCount(b, bodies.b.length)
+  putBody(bodies, c)
+  putText(o, c.digest)
   const nodes = nodesOf(c)
   putCount(b, nodes.length)
   for x in nodes { node(x) }
@@ -822,7 +824,8 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
     )
   }
   for _k in 0 until getCount(r) { i.code.checks.push(getText(r)) }
-  i.code.rest = getBytes(r)
+  i.code.rest = { b: [], at: getCount(r), of: r.bodies }
+  i.code.digest = getText(r)
   for _k in 0 until getCount(r) { i.code.ats.push(node()) }
   i.moved = getBool(r)
   for _k in 0 until getCount(r) { i.order.push(node()) }
@@ -871,10 +874,11 @@ export function savedModule(
   files: Map<string, u8[]>,
 ): u8[] | null {
   const o = newOut(run.ts, false, m.key)
+  const bodies = newOut(run.ts, true)
   const inner = group.values().some((i) => i.name.includes("/"))
   const some = (xs: Instance[]) => {
     putCount(o.b, xs.length)
-    for i in xs { putInstance(o, run, i, group) }
+    for i in xs { putInstance(o, bodies, run, i, group) }
   }
   // Such a start is walked again (`module.vl:keptOf`), and makes its functions anew.
   if inner && m.start != null && m.start.moved {
@@ -894,13 +898,13 @@ export function savedModule(
   putSaid(o, m.twins, (at: i32) => { putPlace(o, run, m, at, false) })
   // One of std's that only declares has no start.
   putBool(o.b, m.start != null)
-  if m.start != null { putInstance(o, run, m.start, group) }
+  if m.start != null { putInstance(o, bodies, run, m.start, group) }
   some(m.cells)
   some(m.made.slice(0, m.own))
   putCount(o.b, guests.length)
   for g in guests {
     putText(o, g.home.key)
-    putInstance(o, run, g, group)
+    putInstance(o, bodies, run, g, group)
   }
   some(others)
   const commons: Instance[] = []
@@ -911,7 +915,7 @@ export function savedModule(
   putCount(o.b, commons.length)
   for h in commons {
     putText(o, h.home.key)
-    putInstance(o, run, h, group)
+    putInstance(o, bodies, run, h, group)
   }
   const thrown = thrownOf(m, group)
   if isLone(run, m, thrown, Map()) { o.why = "a function handed down" }
@@ -919,7 +923,8 @@ export function savedModule(
   putCount(o.b, m.asked.length)
   for a in m.asked { putText(o, a.key) }
   const rest = closed(o)
-  if o.why != "" { return null }
+  const codes = closed(bodies)
+  if o.why != "" || bodies.why != "" { return null }
   for name in o.inner {
     const makers = makersOf(run, name)
     if makers.includes(m.key) { continue }
@@ -936,16 +941,27 @@ export function savedModule(
   }
   const all = on.slice(0, on.length)
   for x in rest { all.push(x) }
+  for x in codes { all.push(x) }
   const out: u8[] = []
   putBytes(out, encodeUtf8(m.face))
   putBytes(out, encodeUtf8(digestOf(all)))
   putBytes(out, on)
   putBytes(out, rest)
+  putBytes(out, codes)
   return out
 }
 
 function bytesOf(ts: Types, b: u8[]): In {
-  return { ts, b, at: 0, texts: [], types: [], own: false, bad: false }
+  return {
+    ts,
+    b,
+    at: 0,
+    texts: [],
+    types: [],
+    own: false,
+    bad: false,
+    bodies: null,
+  }
 }
 
 // The digest in a module's file of all that is after it.
@@ -985,6 +1001,7 @@ export function readModule(
   getBytes(head)
   const on = bytesOf(run.ts, getBytes(head))
   const r = opened(run.ts, getBytes(head))
+  r.bodies = newShared(getBytes(head))
   const home = newModule(
     {
       key: m.key,
