@@ -79,13 +79,16 @@ through the same bytes (`record.vl:Saved`).
 - **An instance that is saved alone knows no function inside another and doesn't come back** (`isTellable`). Nor is
   anything taken that rests on what is still being walked, and what is taken asks its questions in the order
   that a walk comes to them (`stillSays`).
+  Such a one is taken when the walk of its module may already stand, so its file has the answers to its questions
+  about that module too, which an instance of the group follows from.
 - **How a function inside another was made is in no file.** Where a walk asks for it in a module that was taken
   (`known_funcs.vl:functionOf`), the build starts again from nothing (`Run.lost`, `reuse.vl:tookWrongly`). So a module
   has no file when another asks that after it closed (`Run.sought`). An editor asks about bodies, so its builds walk
   a module with such functions again (`Before.whole`), and so does one whose start runs out of order.
-- **Whether types grow without end (T9.8) shows only in a walk of everything** (`growth.vl:grows`). So a build in
-  which a function comes to itself at types that hold its own (`noteGrowing`) takes nothing and saves nothing: if
-  it took something before that shows, it starts again.
+- **Where types grow, a build takes nothing and saves nothing** (`growth.vl:noteGrowing`). A call that grows is
+  refused (T9.8) by its askers one above the other, and a build that takes part of them doesn't see those. So
+  each build looks for an instance that comes to three of its function at wider and wider types, by whatever
+  calls: that is never less than what is refused. If it took something before that shows, it starts again.
 - **What a round that is gone asked is kept apart** (`Module.thrown`). It has to be answered as before, since it gave
   the variables their types, and the instances made to answer it are forgotten. What it asked of a guest is left out:
   the guest's own questions are kept in its place (`module.vl:keepAsks`).
@@ -125,6 +128,8 @@ parses its module whole, in place (`driver.vl:readBodiesOf`).
 - What the core still takes from `ast.vl` asks about a declaration that is always parsed (`declBoundOf`,
   `declHasExportKw`, `exprBodyOf`), or reads a table once `bindInto` has read the module whole (`recDupList`,
   `shapeRowN`).
+- **A look through every body needs a note in `Facts` of whether there was anything to find**, as
+  `Facts.twinsWithin` has for unions, or it reads the bodies of the whole program in each build.
 - An editor's builds, today's compiler, the formatter and the linter parse everything.
 
 ## Keeping the code of a function
