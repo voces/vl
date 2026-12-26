@@ -138,7 +138,7 @@ element out or moves elements, or a right-hand side that writes anything, by wha
 effect table says of it (`irRhsEffect`). A push is none: it writes no place that the list has
 already. Nor is a new list or a `print`. A call is no such statement: it counts as its function's writes, and a store at a written key
 in the function is one at that key to its caller (`endsOf`): the key's name is its value, the same in every function. An
-element is followed into a loop whose text stores into no list or map (`forgetWritten`); where a statement or a
+element is followed into a loop whose text stores into no list or map, or only at other written indexes (`forgetWritten`); where a statement or a
 call of a turn stores into one, `turned` has the function walked again with the element's fact ended before the
 loop, as for a field that a call in the loop writes. What a `for` goes over and the bounds of a range are read before the first turn, so
 they are read with what is known there, but for a list whose elements a test looked at: its loop reads them at each
@@ -274,7 +274,7 @@ print, or their refusal.
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth
   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
-  statement ends what is known of every element, and so do a map's `delete` and a set's `add`. A map's `set` starts no fact of what it stored. In a loop, a store at another written key in the loop's own text ends the element's fact before the loop.
+  statement ends what is known of every element, and so do a map's `delete` and a set's `add`. A map's `set` starts no fact of what it stored.
 - A write to a field of a record that is one of several types starts no fact.
 - A test of the `length` of a list, a map or a set shows nothing: it is no part (`spotOf`), since every store
   and method may change it.
