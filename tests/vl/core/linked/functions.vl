@@ -1842,3 +1842,124 @@ it(
     )
   },
 )
+
+it(
+  "keeps what a function type makes of a value where its function meets the same one again",
+  () => {
+    const head = [
+      "function g(): i32 { return 1 }",
+      "function k(x: i32 | f64): string { return if x is i32 { \"i\" } else { \"f\" } }",
+      "type F = () => f64",
+      "type G = () => i32 | f64",
+    ]
+    const both = "not built yet: a function that goes to a function type both at once and through another"
+    for body in [
+      ["const b = if c { a } else { g }"],
+      ["const r = if c { { f: a } } else { { f: g } }", "const b = r.f"],
+      ["const o = if c { a } else { null }", "const b = o ?? g"],
+      ["const all = [a, g]", "const b = all[0]"],
+      ["const mk = () => if c { a } else { g }", "const b = mk()"],
+    ] {
+      const code = ["function main(c: boolean) {", "const a: F = g"]
+        .concat(body)
+        .concat(["const to: G = b", "print(to() is i32)", "}", "main(true)"])
+      expect(wrong(head.concat(code).join("\n"))).toEqual(both)
+    }
+    expect(
+      prints(
+        "function-meets-itself",
+        head.concat(
+          [
+            "function main(c: boolean) {",
+            "  const a: F = g",
+            "  const b = if c { a } else { g }",
+            "  const v: i32 | f64 = b()",
+            "  print(v is i32)",
+            "  const w: (x: f64) => string = k",
+            "  const each: (x: i32) => string = w",
+            "  print(each(1))",
+            "  const twice: (x: f64) => f64 = (x) => x / 2",
+            "  print(twice(3))",
+            "}",
+            "main(true)",
+            "main(false)",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "false f 1.5 true f 1.5",
+    )
+  },
+)
+
+it(
+  "lets a function give a variable around it a value before it has one",
+  () => {
+    expect(
+      prints(
+        "function-first-value",
+        [
+          "function go() {",
+          "  let u: i32",
+          "  const set = (k: i32) => { u = k }",
+          "  function twice(k: i32) {",
+          "    set(k)",
+          "    set(k + 1)",
+          "  }",
+          "  twice(3)",
+          "  u = 4",
+          "  print(u)",
+          "  twice(5)",
+          "  print(u)",
+          "}",
+          "go()",
+        ],
+      ),
+    ).toEqual(
+      "4 6",
+    )
+    expect(
+      wrong(
+        [
+          "function go() {",
+          "  let u: i32",
+          "  function add(k: i32) { u += k }",
+          "  add(3)",
+          "  u = 4",
+          "  print(u)",
+          "}",
+          "go()",
+        ].join(
+          "\n",
+        ),
+      ),
+    ).toEqual(
+      "`u` may be read before it is assigned: running `add` here reaches it, and not every path before this point assigns it",
+    )
+  },
+)
+
+it("moves no declaration that reads what a declared operator gave", () => {
+  expect(
+    wrong(
+      [
+        "type V = { a: i32 }",
+        "function -(self: V, o: V): V { return self }",
+        "function main(n: i32) {",
+        "  const p: V = { a: n }",
+        "  const v = p - p",
+        "  print(f())",
+        "  v.a = 50",
+        "  const c = v.a * 2",
+        "  function f(): i32 { return c }",
+        "  print(c)",
+        "}",
+        "main(2)",
+      ].join(
+        "\n",
+      ),
+    ),
+  ).toEqual(
+    "`c` is used before it is assigned",
+  )
+})

@@ -183,7 +183,7 @@ function moves(
     if b == null { return isPlainTop(w, name) }
     if b.func != null || b.cell != "" { return false }
     const whole = !inside
-      || isPlain(b.node)
+      || isPlain(w, b.node)
       || isOwn(b.node)
       && isOnlyRead(
       root,
@@ -231,25 +231,34 @@ function isPlainTop(w: Walk, name: string): boolean {
   return answerOf(w, w.m, name).means == "constant"
 }
 
-// Whether declaration `node` gives its variable a number, a string or a boolean, whatever the types in it.
-function isPlain(node: i32): boolean {
+// Whether declaration `node` gives its variable a number, a string or a boolean, as its text alone says.
+function isPlain(w: Walk, node: i32): boolean {
   const d = if node < 0 { null } else { nodeAt(node) }
-  return d is LetDecl && isPlainValue(d.letInit)
+  return d is LetDecl && isPlainValue(w, d.letInit)
 }
 
-function isPlainValue(node: i32): boolean {
+function isPlainValue(w: Walk, node: i32): boolean {
   const at = if node < 0 { -1 } else { bare(node) }
   if at < 0 { return false }
   const n = nodeAt(at)
   if n is BinExpr {
-    // `+` joins lists too, but no list and a plain value.
-    return if n.binOp == "+" { isPlainValue(n.binLeft) || isPlainValue(n.binRight) } else { !["=", "??", "||", "&&"].includes(n.binOp) }
+    // An operator that the program declares is for a type of its own on the left, and may give an object (E17.1).
+    return ["==", "!="].includes(n.binOp)
+      || !["=", "??", "||", "&&"].includes(n.binOp)
+      && isPlainOperand(w, n.binLeft)
   }
-  return n is NumLit
-    || n is StrLit
-    || n is CharLit
-    || n is BoolLit
-    || n is Unary
+  if n is Unary { return n.unOp == "!" || isPlainOperand(w, n.unArg) }
+  return n is NumLit || n is StrLit || n is CharLit || n is BoolLit
+}
+
+// Whether `node` is a plain value by its text, or a variable that has one.
+function isPlainOperand(w: Walk, node: i32): boolean {
+  const n = if node < 0 { null } else { nodeAt(bare(node)) }
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  if b == null { return isPlainValue(w, node) }
+  if b.ahead { return isPlain(w, b.node) }
+  const s = shapeOf(w.ts, b.ty)
+  return isNum(s) || s == BOOL || s == STR
 }
 
 // Whether declaration `node` makes a list or a record of its own.

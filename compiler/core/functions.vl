@@ -2,6 +2,7 @@
 // the function that takes the variables it reads around it as parameters after its own.
 
 import { findIndex, includes, mapIndexed, some } from "std:array"
+import { join as joinText } from "std:str"
 import {
   BinExpr,
   Call,
@@ -23,7 +24,7 @@ import {
 import { ovOf } from "../ir"
 import { adopted, anyOpen, isOpen } from "./opens"
 import { holdsHole } from "./fits"
-import { freeNames } from "./free_names"
+import { freeNames, readNames } from "./free_names"
 import { Answer, Instance, NEW, asideOf, instanceOf, noteAsk } from "./record"
 import { hasPart, membersOf, structure, typeKey } from "./shapes"
 import { settle } from "./solve"
@@ -60,33 +61,45 @@ import { fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
 // `want` it gives what a function there does, with that as its written result (T8.3).
 export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
   const b = localFunction(w, "", decl)
-  const gives = resultFor(w, decl, want)
-  if b.func != null && gives >= 0 {
-    b.func.gives = gives
-    b.func.key += "=" + typeKey(w.ts, gives)
+  const d = funcAt(decl)
+  const f = b.func
+  const place = if d == null { [] } else { placeFor(w, d, want) }
+  if d == null || f == null || place.length == 0 {
+    return calledLocal(w, b, decl)
+  }
+  const said = place.map((t) => if isSaid(w, t) { t } else { -1 })
+  const last = said.length - 1
+  if d.fnRet < 0 && place[last] != VOID { f.gives = said[last] }
+  f.takes = d.fnParams.mapIndexed((p, k) => {
+    const n = nodeAt(p)
+    return if n is Param && n.parType < 0 && n.parDefault < 0 { said[k] } else { -1 }
+  })
+  if f.gives >= 0 { f.key += "=" + typeKey(w.ts, f.gives) }
+  if f.takes.some((t) => t >= 0) {
+    f.key += "("
+      + f.takes
+      .map((t) => if t < 0 { "" } else { typeKey(w.ts, t) })
+      .joinText(",")
+      + ")"
   }
   return calledLocal(w, b, decl)
 }
 
-// The result that a place of type `want` asks of lambda `decl`, or -1 where it is written, or where the place
-// has no one function type with as many parameters.
-function resultFor(w: Walk, decl: i32, want: i32): i32 {
-  const d = funcAt(decl)
-  if d == null || d.fnRet >= 0 || want < 0 { return -1 }
-  const found: i32[] = []
-  for m in membersOf(w.ts, want) {
-    const n = typeAt(w.ts, structure(w.ts, m))
-    if n.form == "func" && n.kids.length == d.fnParams.length + 1 {
-      found.push(n.kids[n.kids.length - 1])
-    }
-  }
-  if found.length != 1 { return -1 }
-  const t = found[0]
-  const said = t != VOID
-    && !isOpen(w.opens, t)
+// The parameter types and the result of the one function type in `want` with as many parameters as lambda `d`, or
+// none.
+function placeFor(w: Walk, d: FuncDecl, want: i32): i32[] {
+  if want < 0 { return [] }
+  const found = membersOf(w.ts, want)
+    .map((m) => typeAt(w.ts, structure(w.ts, m)))
+    .filter((n) => n.form == "func" && n.kids.length == d.fnParams.length + 1)
+  return if found.length == 1 { found[0].kids } else { [] }
+}
+
+// Whether a place says all of its part `t`.
+function isSaid(w: Walk, t: i32): boolean {
+  return !isOpen(w.opens, t)
     && !hasPart(w.ts, t, [UNKNOWN, NEVER])
     && !holdsHole(w.ts, t)
-  return if said { t } else { -1 }
 }
 
 // Makes `name` mean function `decl` in the block being walked.
@@ -101,6 +114,7 @@ export function localFunction(w: Walk, name: string, decl: i32): Binding {
     within: { args: w.i.args, types: w.i.types },
     held: null,
     gives: -1,
+    takes: [],
     sig: null,
     called: false,
     object: if name != "" && isSaidOften(w, name) { commonSelf(w, "", decl) } else { null },
@@ -258,6 +272,9 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
     if f.sig != null && f.gives >= 0 && f.sig.result < 0 {
       f.sig.result = f.gives
     }
+    for t, k in f.takes {
+      if t >= 0 && f.sig != null { f.sig.params[k] = t }
+    }
     for x in own.faults { w.faults.push(x) }
   }
   if w.live { f.called = true }
@@ -272,11 +289,30 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
       halfBuilt(w, x, node, true)
       return null
     }
-    if x.common >= 0 && w.unset.includes(x.slot) && assignsIn(f.decl, x.name) {
-      unbuilt(
+    if x.common >= 0
+      && !x.ahead
+      && w.unset.includes(x.slot)
+      && !w.kept.includes(node) {
+      // One that only gives it a value sees none (S3.2).
+      const all = [b].concat(around).filter((g) => g.func != null)
+      const reads = all.filter(
+        (g) => g.func != null && readNames(g.func.decl).includes(x.name),
+      )
+      if reads.length == 0 { continue }
+      const by = if reads.some((g) => g === b) { [b] } else { [b, reads[0]] }
+      fault(
         w,
         node,
-        "a function that gives a shared variable its first value",
+        {
+          q: "early",
+          name: x.name,
+          decl: x.node,
+          run: "inner",
+          by: by.map((g) => g.name),
+          bare: true,
+          write: false,
+          why: null,
+        },
       )
       return null
     }
@@ -333,7 +369,9 @@ export function walkAlone(w: Walk, b: Binding, node: i32) {
   const a = calledLocal(w, b, node)
   if a == null {
     // Only a call of it would come before a variable has its value.
-    const early = ["unassigned", "half built", "half captured", "finished"]
+    const early = [
+      "unassigned", "early", "half built", "half captured", "finished",
+    ]
     if w.faults.length > wrong && early.includes(w.faults[wrong].asked.q) {
       while w.faults.length > wrong { w.faults.pop() }
       unbuilt(w, node, "a function inside another that nothing calls")
@@ -445,6 +483,7 @@ export function bringAround(w: Walk, i: Instance, first: i32) {
       within: f.within,
       held: i.reach[at].map((k) => own[k]),
       gives: f.gives,
+      takes: f.takes,
       sig: f.sig,
       called: true,
       object: if f.object == null || has < 0 { null } else { own[has] },
