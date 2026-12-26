@@ -289,7 +289,9 @@ print("\{0xFFFFFFFF}") // prints -1
   declares. This goes for `i32`, `i64`, `f32`, `f64` and `boolean`.
 - **A declared record, `new` type or union** is written by its own `toString(self: T)`: a function
   with that one parameter, in the module that declares `T`. You need not export or import it.
-- **A union without a `toString` of its own** is written as the member that the value is.
+- **A union without a `toString` of its own** is written as the member that the value is. Each of its
+  members must be one that a string takes. If a member is a declared union with a `toString`, that
+  writes it.
 
 ```vl
 type P = { x: i32 }
@@ -300,11 +302,22 @@ const x: f32 = 2.5
 print("x=\{x}") // prints x=2.5
 ```
 
+```vl
+function show(v: i32 | string): string { return "<\{v}>" }
+print(show(4)) // prints <4>
+```
+
 Everything else is refused, also a value that may be `null`.
+
+```vl
+function f(v: i32 | i32[]): string { return "\{v}" } // refused: an interpolation hole is `string`, … — this one is i32 | i32[]
+```
 
 > Why: What a string means should not depend on the file's imports. In the whole program there is one
 > `toString` that counts for a type. One declared elsewhere works as a method in its file, but never changes
 > how a string is written.
+
+> Status: partial: a union is refused if it is not the value of a variable or parameter, as in `\{e ?? "null"}`, if one of its members is a declared union, and if it is `f32 | string`; a union of a `string` and a `new` number type with a `toString` fails to build; a `toString` for a `new string` or a union of strings is not used.
 
 ### <a id="l7-3b"></a>**L7.3b** How a float is written
 
