@@ -1486,7 +1486,7 @@ print(x.sin()) // refused: member access '.sin' on non-object f64 — `sin` is a
 
 **A name in scope for another kind of value is passed over.** After `import { lastIndexOf } from
 "std:str"`, a call `xs.lastIndexOf(1)` on an `i32[]` still finds the one in `std:array`. The kinds
-are those of [modules.md §M5.1](modules.md#m5-1), such as number, string and list. If `self` has no
+are those of [modules.md §M5.1a](modules.md#m5-1a), such as number, string and list. If `self` has no
 annotation or a type that overlaps with every kind, such as a type parameter or a type that may be
 `null`, the function takes the call.
 
@@ -1571,10 +1571,10 @@ print(f("hello"))    // prints 1
 ```
 
 **Only the kind of `x` decides whether a function takes the call.** The kinds are those of
-[modules.md §M5.1](modules.md#m5-1): number, string, list, map, set, `boolean`, function, and each
+[modules.md §M5.1a](modules.md#m5-1a): number, string, list, map, set, `boolean`, function, and each
 record or `new` type. A union has the kinds of its members. If `self` and `x` share a kind, or
 `self` has no annotation or a type that overlaps with every kind, such as a type parameter or a type
-that may be `null` ([modules.md §M5.1](modules.md#m5-1)), the function takes the call. If its exact
+that may be `null` ([modules.md §M5.1a](modules.md#m5-1a)), the function takes the call. If its exact
 type or its number of parameters then does not fit, the call is refused. VL does not go on to the
 built-in method:
 
@@ -1604,7 +1604,7 @@ q.show()
 // prints 1, 1 (one per line)
 ```
 
-If several functions accept `x`, [modules.md §M5.1](modules.md#m5-1) chooses.
+If several functions accept `x`, [modules.md §M5.1a](modules.md#m5-1a) chooses.
 
 **In a module where a function hides a built-in method**, you cannot reach the built-in with a dot
 on values that the function accepts, not even inside the function itself: `self.push(x)` inside
@@ -2039,7 +2039,7 @@ print(1 + 2)
 ```
 
 - **An operator can be declared for several types**, one declaration for each. In one module they
-  follow the rule for functions with the same name ([modules.md §M5.1](modules.md#m5-1)). `P` and
+  follow the rule for functions with the same name ([modules.md §M5.1a](modules.md#m5-1a)). `P` and
   `Q` below are one type, so the second is refused:
 
 ```vl

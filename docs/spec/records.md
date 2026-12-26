@@ -1037,7 +1037,7 @@ for k, v in m {
 const m: {[string]: i32} = Map() // refused: a map type has no `{[K]: V}` form: write `Map<string, i32>`
 ```
 
-If your module has its own type named `Map` ([modules.md §M5.3](modules.md#m5-3)), you can reach the
+If your module has its own type named `Map` ([modules.md §M5.3b](modules.md#m5-3b)), you can reach the
 built-in one through an alias that another module exports.
 
 > Why: A record has a fixed set of fields and a map does not, so they are different types. A fixed order

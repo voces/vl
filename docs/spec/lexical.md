@@ -124,7 +124,8 @@ print(a) // prints -1
 ### <a id="l4-2"></a>**L4.2** Lines that continue the one above
 
 If a line starts with something that cannot start an expression, it continues the line above. That
-is `.`, `?.`, or an operator between two values other than `-`.
+is `.`, `?.`, or an operator that stands between two operands, such as `+`, `&&` or `is`. The one
+exception is `-` ([L4.3](#l4-3)).
 
 ```vl
 function doubled(self: i32): i32 { return self * 2 }
@@ -146,14 +147,15 @@ print(remaining) // prints 270
 print(chained) // prints 31
 ```
 
-A line that starts with `!`, `(`, `[`, `{`, a name or a literal does not continue the one above.
+If the line above could end there, a line that starts with `!`, `(`, `[`, `{`, a name or a literal
+starts a new statement.
 
 > Why: A long chain or condition can then be split over lines. Such a line could mean nothing by itself, so
 > there is no doubt about it.
 
 ### <a id="l4-3"></a>**L4.3** Lines that start with `-`
 
-With a space after the `-`, the line continues the one above, as a subtraction. Without one, it
+With white space after the `-`, the line continues the one above, as a subtraction. Without one, it
 starts a new statement:
 
 ```vl
@@ -194,8 +196,9 @@ print(1__0) // refused: `_` may only separate digits in a numeric literal
 
 ### <a id="l5-2"></a>**L5.2** Hex, binary and octal
 
-These start with `0x`, `0b` or `0o`. The letter can also be a capital. They stand for bits, and
-[types.md §T2.3](types.md#t2-3) says what type and value they have.
+These start with `0x`, `0b` or `0o`, followed by digits of that base. The letter can also be a
+capital. They stand for bits, and [types.md §T2.3](types.md#t2-3) says what type and value they
+have.
 
 ```vl
 print(0x10 + 0b11 + 0o7) // prints 26
@@ -235,8 +238,8 @@ print('') // refused: Empty char literal
 ### <a id="l7-1"></a>**L7.1** Strings and line breaks
 
 A string is written between `"` and `"`. It can run over several lines, and the line breaks are then
-part of it. A `\` at the end of a line removes the line break and the spaces at the start of the
-next line:
+part of it. A `\` at the end of a line removes the line break and the white space at the start of
+the next line:
 
 ```vl
 const t = "joined \

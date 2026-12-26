@@ -26,7 +26,7 @@ modules in STD3 is refused.
 std holds the stable promises. Compiler-provided mechanism that VL cannot express is not std: it
 is the `__name__` intrinsics, whose module is the unstable `vl:intrinsics` (the numeric ones today), which std
 wraps where it adds a contract and re-exports where it does not; the ambient set is planned to
-shrink to the language's own names ([modules.md §M5.3](modules.md#m5-3)).
+shrink to the language's own names ([modules.md §M5.3a](modules.md#m5-3a)).
 
 ```vl
 import { join, split } from "std:str"
@@ -98,7 +98,7 @@ list, a map, a record or a function value is not printable, nor is a union with 
 the caller formats it, by printing an element or a field, or by joining a list into a string.
 That `null` and a union of printable members print is a fixed meaning; a container staying
 unprintable is the part a later rule may relax. **[planned]** `print` is removed
-([modules.md §M5.3](modules.md#m5-3)); what is printable becomes what a hole renders
+([modules.md §M5.3a](modules.md#m5-3a)); what is printable becomes what a hole renders
 ([L7.3a](lexical.md#l7-3a)), which refuses a list, a map, a function value, and a record, newtype or union with no
 `toString(self: T)` in its declaring module, and `null` no longer prints: a value of type `T | null` is written `e ?? "null"`.
 
@@ -302,7 +302,7 @@ print([1, 2, 1].lastIndexOf(1)) // prints 2
 
 > Why: A method call picks by the receiver's type, so disjoint first parameters are never
 > ambiguous, and modules such as `std:str` and `std:array` keep the names their users expect
-> ([modules.md §M5.1](modules.md#m5-1)).
+> ([modules.md §M5.1a](modules.md#m5-1a)).
 
 <a id="std3-2"></a>**STD3.2** A re-export is the same function, not a copy. `split` imported from `std:fmt`
 is `std:str`'s `split` ([modules.md §M4.5](modules.md#m4-5)).
