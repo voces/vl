@@ -5,6 +5,7 @@ import { expect, it } from "std:test"
 import { compileCore } from "../../../../compiler/core/program"
 import { Saved } from "../../../../compiler/core/record"
 import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
+import { prints } from "../../support/core_programs"
 
 // What is wrong with each program that `texts` are in turn, each build taken from the one before and
 // seen to equal a build from nothing.
@@ -279,7 +280,7 @@ it(
           + "function f(x: V, y: V): i32 {\n  if y.v != null {\n    const n = x + y\n    return n + y.v\n  }\n  return 0\n}\nprint(f(a, b))",
       ),
     ).toEqual(
-      "operator '+' is not defined for i32 and i32 | null",
+      "operator '+' is not defined for i32 and i32 | null — `y.v` may be `null` again here: a call or a write since the test may have changed it. Name the value first, `const v = y.v`, then test and use `v`",
     )
     expect(
       wrong(
@@ -287,7 +288,7 @@ it(
           + "function f(x: V, y: V): i32 {\n  let n = 0\n  if y.v != null {\n    for i in 0 until 2 {\n      n = n + y.v\n      n = n + (x + y)\n    }\n  }\n  return n\n}\nprint(f(a, b))",
       ),
     ).toEqual(
-      "operator '+' is not defined for i32 and i32 | null",
+      "operator '+' is not defined for i32 and i32 | null — `y.v` may be `null` again here: a call or a write since the test may have changed it. Name the value first, `const v = y.v`, then test and use `v`",
     )
   },
 )
@@ -308,4 +309,75 @@ it("ends what a test against null showed at a call of a value", () => {
       true,
     )
   }
+})
+
+it("runs types declared inside functions and blocks", () => {
+  expect(
+    prints(
+      "inside",
+      [
+        "type P = { x: i32 }",
+        "function pick<T>(x: T) {",
+        "  type Inner = { v: T }",
+        "  type Outer<U> = { u: U, w: Inner }",
+        "  type Tail = Outer<i32>[]",
+        "  const b: Tail = [{ u: 1, w: { v: x } }]",
+        "  return b[0].w.v",
+        "}",
+        "print(pick(3))",
+        "print(pick(\"q\"))",
+        "function f() {",
+        "  type P = { s: string }",
+        "  type Id = new i32",
+        "  const p: P = { s: \"in\" }",
+        "  const id = (n: i32) => n as Id",
+        "  return () => \"\\{p.s}\\{(id(4) as i32) + 1}\"",
+        "}",
+        "print(f()())",
+        "const p: P = { x: 9 }",
+        "print(p.x)",
+      ],
+    ),
+  ).toEqual(
+    "3 q in5 9",
+  )
+})
+
+it("refuses a result that only the function itself can name", () => {
+  const refusal = (f: string, id: string) => "return type `"
+    + id
+    + "` is declared inside `"
+    + f
+    + "` and no caller can name it; annotate the return or move `"
+    + id
+    + "` to module scope"
+  expect(
+    wrong(
+      "function f() {\n  type Id = new i32\n  return [1 as Id]\n}\nprint(f().length)",
+    ),
+  ).toEqual(
+    refusal("f", "Id"),
+  )
+  expect(
+    wrong(
+      "function g() {\n  type R = new { a: i32 }\n  return (): R => ({ a: 1 })\n}\nprint(g()().a)",
+    ),
+  ).toEqual(
+    refusal("g", "R"),
+  )
+  expect(
+    prints(
+      "inner-result",
+      [
+        "function f() {",
+        "  type Id = new i32",
+        "  function g() { return 7 as Id }",
+        "  return g() as i32",
+        "}",
+        "print(f())",
+      ],
+    ),
+  ).toEqual(
+    "7",
+  )
 })

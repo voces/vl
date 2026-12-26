@@ -19,7 +19,7 @@ import {
 import { copied } from "./build_lists"
 import { deliver } from "./deliver"
 import { assign, imm, let_, local, stmt } from "./code"
-import { holdsEntries, holdsFunc, isKeyType, ownOf } from "./fits"
+import { holdsFunc, isKeyType, ownOf } from "./fits"
 import { elementOf, keyOf } from "./joins"
 import {
   Place,
@@ -116,7 +116,7 @@ function keysOf(w: Walk, t: i32): i32 {
 }
 
 // The type at which `t` stores its keys, for `at` 0, or its values, for 1, whatever its place says.
-function ownSlot(w: Walk, t: i32, at: i32): i32 {
+export function ownSlot(w: Walk, t: i32, at: i32): i32 {
   const n = mapNode(w, ownOf(w.ts, t))
   return if n == null { NEVER } else { n.kids[at] }
 }
@@ -189,16 +189,16 @@ function typeOfNew(
       fault(w, node, { q: "key", on: ts[0] })
       return NEVER
     }
-    return if isBuilt(w, ts[0], node) { both(ts) } else { NEVER }
+    return both(ts)
   }
   const to = builtAt(
     w,
     raisedTo(w, node) ?? want,
     if set { "set" } else { "map" },
   )
-  if to >= 0 {
-    return if isBuilt(w, keyRead(w, to), node) { to } else { NEVER }
-  }
+  const n = if to < 0 { null } else { mapNode(w, to) }
+  // Whatever place gave it the type, a new map is written through its own name.
+  if n != null { return if n.marks[0] { both(n.kids) } else { to } }
   const key = openAt(w.opens, placeName(w, node) + " key", "walk")
   return both(
     if set { [key] } else { [key, openAt(w.opens, placeName(w, node), "walk")] },
@@ -207,7 +207,7 @@ function typeOfNew(
 
 // ── entries ─────────────────────────────────────────────────────────────────
 
-function helper(w: Walk, ty: i32, op: i32, args: Opnd[]): Opnd {
+export function helper(w: Walk, ty: i32, op: i32, args: Opnd[]): Opnd {
   return let_(w.b, ty, { hoOp: op, hoShape: -1, hoArgs: args, hoHit: false })
 }
 
@@ -223,10 +223,6 @@ export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
     fault(w, p.node, { q: "key", on: p.at.ty })
     return null
   }
-  const key = keyRead(w, p.list.ty)
-  if !isBuilt(w, if isOpen(w.opens, key) { p.at.ty } else { key }, p.node) {
-    return null
-  }
   const n = mapNode(w, p.list.ty)
   if n != null
     && n.marks[0]
@@ -239,13 +235,6 @@ export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
   const k = keyOperand(w, p.at, p.list.ty, p.node)
   if w.faults.length > wrong { return null }
   return if now { k } else { lasting(w, k) }
-}
-
-// Whether keys of type `t` can be stored: one that holds a map or a set is refused.
-function isBuilt(w: Walk, t: i32, node: i32): boolean {
-  if !holdsEntries(w.ts, t) { return true }
-  unbuilt(w, node, "a map or a set as a key, or in one")
-  return false
 }
 
 // The map that `p` names, whatever is assigned to its name after.
@@ -267,7 +256,7 @@ export function readEntry(w: Walk, p: Place, node: i32): Value {
     plainly("reads present", p.list.ty, node, ""),
   )
   const asked = isAsked(w, node)
-  const key = keyIn(w, p, true)
+  const key = keyIn(w, p, true) ?? keyMeanwhile(w, p)
   if key == null { return noValue() }
   const m = mapIn(w, p)
   w.b.node = node
@@ -285,6 +274,16 @@ export function readEntry(w: Walk, p: Place, node: i32): Value {
     },
     p.list.ty,
   )
+}
+
+// Key `p.at` where this round gave the keys of `p.list` their type, so that nothing is made of it, and an entry holds
+// functions: what is written into the entry here tells which ones. Any other entry waits as `saysValue` does.
+function keyMeanwhile(w: Walk, p: Place): Opnd | null {
+  if !isOpen(w.opens, ownSlot(w, p.list.ty, 0)) || holdsFunc(w.ts, p.at.ty) {
+    return null
+  }
+  const e = given(w.opens, elementOf(w.ts, p.list.ty))
+  return if holdsFunc(w.ts, e) { operand(w, p.at, p.node) } else { null }
 }
 
 // `readEntry` for one of several types of map, as each of them in an arm of its own.
@@ -406,6 +405,44 @@ export function putEntry(
   }
   saysValue(w, p, v, n.binRight)
   return noValue()
+}
+
+// `m[k] = e`, where `p` is `m[k]`, `m` is one of several types of map and `n` the assignment, whose value is not
+// used: what is put there fits each of them.
+export function putEach(w: Walk, p: Place, n: BinExpr, node: i32): Value {
+  if isSet(w, membersOf(w.ts, p.list.ty)[0]) {
+    fault(w, node, { q: "set index" })
+    return noValue()
+  }
+  const i = named(w, p.at)
+  const types = membersOf(w.ts, p.list.ty).map((m) => elementOf(w.ts, m))
+  const alike = types.every((t) => same(w.ts, t, types[0]))
+  const v = named(
+    w,
+    w.run.expr(w, n.binRight, if alike { types[0] } else { -1 }),
+  )
+  if isGone(v.ty) { return noValue() }
+  eachWay(w, p.list, VOID, (x): Opnd => {
+    const o = lasting(w, x.op)
+    const outer = w.b.at
+    // Types of map that are stored alike each say what goes in, and one write serves them all.
+    for m, k in membersOf(w.ts, x.ty) {
+      if k > 0 { w.b.at = [] }
+      const one: Place = {
+        list: plain(m, o),
+        at: i,
+        marks: p.marks,
+        node: p.node,
+      }
+      if mapWritable(w, one.list, n.binLeft, "index assignment") {
+        const key = keyIn(w, one, false)
+        if key != null { writeEntry(w, one, key, v, node, n.binRight, false) }
+      }
+    }
+    w.b.at = outer
+    return ovOf(-1)
+  })
+  return plain(VOID, ovOf(-1))
 }
 
 // Tells map `p.list` of `v`, a value for a key whose type is still open. One written out here waits, since a
@@ -600,7 +637,7 @@ export function severalMethod(
   }
   if name == "clear" {
     w.b.node = node
-    eachWay(w, all, VOID, (x) => {
+    eachWay(w, all, VOID, (x): Opnd => {
       stmt(
         w.b,
         {

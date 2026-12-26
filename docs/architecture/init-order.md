@@ -107,8 +107,10 @@ local from before a later write, or a function value kept from an earlier run of
 
 ## How it is built
 
-1. **The touch set (built).** The columns `touchRd` and
-   `touchWr` of `compiler/check_effect_rows.vl`, filled by the effect walk with the edges above;
+1. **The touch set (built).** The column `touch` of
+   `compiler/check_effect_rows.vl`, filled by the effect walk with the edges above. A row keeps its own
+   bindings and which rows it joined, and `esTouched` makes the two sets when the check asks for them:
+   kept whole, the sets of a program whose functions reach most of it outgrow its syntax tree;
    `VL_TOUCH_SET=1 vl check --codegen` dumps them; `vl build` and `vl run` drop them when emission
    begins (`compiler/check_pins.vl:checkedDrop`).
 2. **The check (partial).** Run points come from the one site table: the listener

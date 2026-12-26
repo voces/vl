@@ -6,7 +6,7 @@ import { Held, Made, eitherExact, madeAlone, madeOpen, numeralAs } from "./made"
 import { given, givenSoFar, isOpen, withSets } from "./opens"
 import { deliver } from "./deliver"
 import { BinExpr, Ident, Index } from "../ast"
-import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
+import { OImm, OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
 import {
   assign,
   end,
@@ -25,6 +25,7 @@ import { areOneEach, isGeneric } from "./known_funcs"
 import { byteAt, isStr } from "./strings"
 import {
   blind,
+  erased,
   isBox,
   membersOf,
   same,
@@ -62,7 +63,9 @@ import {
   Value,
   Walk,
   asked,
+  atEnd,
   bare,
+  besideNull,
   constant,
   deliverTo,
   delivered,
@@ -85,7 +88,7 @@ import {
   unbuilt,
   wrote,
 } from "./values"
-import { listOf, mapOf, setOf, slotType } from "./types"
+import { heldAt, listOf, mapOf, setOf, slotType } from "./types"
 import { asSeen, eachWay, landsAs, literalOf } from "./unions"
 import { nodeAt } from "./tree"
 
@@ -177,6 +180,26 @@ export function intoSlot(w: Walk, v: Value, slot: i32, node: i32): Opnd {
   return deliverTo(w, v, I32, node)
 }
 
+// `intoSlot` for a field, which takes the room of an `i32` also where it holds a small integer: the low bits are
+// cut out, as a list's elements cut them by their own width.
+export function intoField(w: Walk, v: Value, slot: i32, node: i32): Opnd {
+  const o = intoSlot(w, v, slot, node)
+  const cut = (gone: i32, back: "shr" | "shru"): Opnd => {
+    if o is OImm { return o }
+    return atEnd(w, v, () => {
+      const top = let_(w.b, I32, { poOp: "shl", poArgs: [o, imm(I32, gone)] })
+      return let_(w.b, I32, { poOp: back, poArgs: [top, imm(I32, gone)] })
+    })
+  }
+  return match shapeOf(w.ts, slot) {
+    U8 => cut(24, "shru")
+    I8 => cut(24, "shr")
+    U16 => cut(16, "shru")
+    I16 => cut(16, "shr")
+    _ => o
+  }
+}
+
 // Puts `v` in part `name` ("" for an element) of a value of type `to`, whose place knows that part at
 // type `slot`: the operand to store, or null for a fault. Where the value is known to store the part
 // at another type, `own`, it takes only what is of that very type.
@@ -190,19 +213,21 @@ export function intoPart(
   node: i32,
 ): Opnd | null {
   const wrong = w.faults.length
+  const into = if name == "" { intoSlot } else { intoField }
   let o = v.op
-  if shapeOf(w.ts, own) == shapeOf(w.ts, slot) {
-    o = intoSlot(w, v, slot, node)
+  // Where nothing gave it a type yet, what the place knows by a test does.
+  if shapeOf(w.ts, own) == shapeOf(w.ts, slot) || isOpen(w.opens, own) {
+    o = into(w, v, slot, node)
     wrote(w, to, name, plain(landsAs(w.ts, v, slot), v.op), node)
   } else if v.tree == null && isOneOf(w.ts, v.ty, own) {
     const t = unionOf(w.ts, membersOf(w.ts, v.ty).map((m) => ownOf(w.ts, m)))
-    o = intoSlot(w, plain(t, v.op), own, node)
+    o = into(w, plain(t, v.op), own, node)
   } else {
     // What the place itself refuses is said as at any other place.
-    o = intoSlot(w, v, slot, node)
+    o = into(w, v, slot, node)
     if w.faults.length == wrong {
       if v.tree != null && deliver(w.ts, slot, own, false).how != "refused" {
-        o = intoSlot(w, v, own, node)
+        o = into(w, v, own, node)
       } else {
         // The functions that the value's own names know there can take one more, which isn't built.
         if holdsFunc(w.ts, own) && blind(w.ts, own) == blind(w.ts, slot) {
@@ -297,7 +322,7 @@ function writeInto(w: Walk, p: Place, v: Value, at: i32, node: i32): Value {
   return if w.faults.length > wrong { noValue() } else { x }
 }
 
-// The type that a new list or record has for its part `v` (`Made`).
+// The type that a new list or record has for its part `v` (`Made`), null beside it where `v` may be null.
 export function partMade(w: Walk, v: Value): i32 {
   const m = v.made
   const t = v.tree
@@ -310,7 +335,7 @@ export function partMade(w: Walk, v: Value): i32 {
       if n != null && n.form == "intLit" { n.name } else { "" },
     )
   }
-  if m != null { return m.ty }
+  if m != null { return besideNull(w.ts, m.ty, v.ty) }
   const own = literalOf(w.ts, v)
   return if own < 0 { v.ty } else { own }
 }
@@ -541,10 +566,25 @@ export function asOne(w: Walk, v: Value): Value {
   const e = elementOf(w.ts, v.ty)
   // The lists alone may tell what one element does not.
   if isBox(w.ts, e) && !isBox(w.ts, elementOf(w.ts, ms[0])) { return v }
+  const ty = if form == "list" { listOf(w.ts, e, true) } else if form == "set" { setOf(w.ts, e, true) } else { mapOf(w.ts, keyOf(w.ts, v.ty), e, true) }
+  if erased(w.ts, v.ty) == erased(w.ts, ty) { return plain(ty, v.op) }
+  // The lists may have more layouts than a slot of type `ty` has room for.
+  puts(w, v.ty, ty, w.b.node)
+  const all = heldAt(w.ts, ty)
   return plain(
-    if form == "list" { listOf(w.ts, e, true) } else if form == "set" { setOf(w.ts, e, true) } else { mapOf(w.ts, keyOf(w.ts, v.ty), e, true) },
-    v.op,
+    all,
+    atEnd(
+      w,
+      v,
+      () => lasting(w, let_(w.b, all, { dvV: v.op, dvOp: "retag" })),
+    ),
   )
+}
+
+// `v`, whose elements are read, as `asOne` where its slot may have more layouts than a list of its elements has.
+export function asRead(w: Walk, v: Value): Value {
+  const one = asOne(w, v)
+  return if one.op == v.op { v } else { one }
 }
 
 // Whether `t` is several types of list that are stored as one.
@@ -654,7 +694,9 @@ export function inside(
 
 // Whether a list of type `t` came out of a slot, which may have lists stored in several ways.
 export function isHeld(w: Walk, t: i32): boolean {
-  return typeAt(w.ts, ownOf(w.ts, t)).form == "held"
+  return membersOf(w.ts, ownOf(w.ts, t)).some(
+    (m) => typeAt(w.ts, m).form == "held",
+  )
 }
 
 // Cuts `list` to its first `most` elements.

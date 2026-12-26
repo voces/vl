@@ -28,7 +28,7 @@ import {
   newEffects,
 } from "./effects"
 import { Drop, Instance, isStd } from "./record"
-import { fill } from "./saved_code"
+import { close, open } from "./saved_code"
 import { VOID } from "./table"
 import { Run, bare } from "./values"
 import { nodeAt } from "./tree"
@@ -37,7 +37,7 @@ import { nodeAt } from "./tree"
 export type Unused = { run: Run, fx: Effects, loud: Map<string, boolean> }
 
 export function newUnused(run: Run): Unused {
-  return { run, fx: newEffects(run.ts, run.all, [], !run.emit), loud: Map() }
+  return { run, fx: newEffects(run.ts, run.all, []), loud: Map() }
 }
 
 // Whether expression `node` is a call, or a part of what one gives.
@@ -73,7 +73,13 @@ function calledIn(node: i32): string {
 }
 
 function isIdle(u: Unused, code: Code, d: Drop): boolean {
-  fill(u.run.ts, code)
+  const said = open(u.run.ts, code)
+  const idle = givesOnly(u, code, d)
+  close(u.run.ts, code, said)
+  return idle
+}
+
+function givesOnly(u: Unused, code: Code, d: Drop): boolean {
   const ids: i32[] = []
   for id in d.from until d.to { ids.push(id) }
   if !staysIn(code, ids) { return false }
@@ -153,16 +159,19 @@ function isLoud(u: Unused, key: string): boolean {
     u.loud[key] = true
     return true
   }
-  fill(u.run.ts, i.code)
+  const said = open(u.run.ts, i.code)
+  const loud = isLoudItself(u, i)
+  close(u.run.ts, i.code, said)
+  u.loud[key] = loud
+  return loud
+}
+
+function isLoudItself(u: Unused, i: Instance): boolean {
   // What std keeps for itself is asked about, or a change to it would not be seen.
   for g in i.code.globals {
     if isOwnOfStd(g.key) && !u.fx.asked.has(g.key) { askAbout(u.fx, g.key) }
   }
   // A stop in std is there for a wrong argument, as that of an index is.
   const lenient = isStd(i.home) && i.home.key != "std:test"
-  const loud = i.code.stmts.some(
-    (n) => n is SGlobalSet || !lenient && writes(n),
-  )
-  u.loud[key] = loud
-  return loud
+  return i.code.stmts.some((n) => n is SGlobalSet || !lenient && writes(n))
 }

@@ -4,11 +4,24 @@
 import { some } from "std:array"
 import { ovOf } from "../ir"
 import { BOX_IS, assign, let_, local, numberOf } from "./code"
-import { placesIn, typeKey, unionOf } from "./shapes"
-import { isKnown } from "./fits"
+import { placesIn, same, typeKey, unionOf } from "./shapes"
+import { functionsIn, isKnown } from "./fits"
 import { narrowedTo, step } from "./unions"
 import { BOOL, I32, NEVER, VOID } from "./table"
-import { Value, Walk, fault, inVariable, noValue, plain } from "./values"
+import { BinExpr, Ident } from "../ast"
+import { functionOf } from "./known_funcs"
+import { Answer, Binding } from "./record"
+import { nodeAt, nodeChildren } from "./tree"
+import {
+  Value,
+  Walk,
+  bare,
+  fault,
+  inVariable,
+  isLent,
+  noValue,
+  plain,
+} from "./values"
 
 // Calls `f`, in a variable, which is one of `all`, with `vs`, each out of the node in `nodes`.
 export function callOneOf(
@@ -35,7 +48,16 @@ export function callOneOf(
     return w.run.choose(
       w,
       test,
-      () => w.run.call(w, plain(last, narrowedTo(w, f.op, f.ty, last)), nodes, args, node),
+      () => {
+        w.guest = isLent(w, f.ty)
+        return w.run.call(
+          w,
+          plain(last, narrowedTo(w, f.op, f.ty, last)),
+          nodes,
+          args,
+          node,
+        )
+      },
       () => w.run.call(
         w,
         inVariable(w, plain(known, narrowedTo(w, f.op, f.ty, known))),
@@ -43,7 +65,9 @@ export function callOneOf(
         args,
         node,
       ),
-      f.read != null && !f.read.fixed,
+      (first) => f.read != null
+        && !f.read.fixed
+        && refuseVoid(w, f.read, if first { last } else { known }, node),
       node,
     )
   }
@@ -64,7 +88,18 @@ export function callOneOf(
       },
     ),
   )
-  return callFrom(w, { f, all, nodes, args, number, node }, 0)
+  const b = f.read
+  const c: SetCall = {
+    f,
+    all,
+    nodes,
+    args,
+    number,
+    node,
+    first: if b == null || b.begins < 0 { [] } else { functionsIn(w.ts, b.begins) },
+    drops: b == null || b.fixed,
+  }
+  return callFrom(w, c, 0)
 }
 
 // A call of a value `f` that is one of `all`, whose number is in the variable `number`.
@@ -75,22 +110,63 @@ type SetCall = {
   args: Value[],
   number: i32,
   node: i32,
+  // The functions that its variable began with. `drops`: one of those gives nothing, so no call has a value (T9.15).
+  first: i32[],
+  drops: boolean,
 }
 
 // The call `c` of a value that is none of the first `k` functions of its set.
 function callFrom(w: Walk, c: SetCall, k: i32): Value {
   const known = plain(c.all[k], c.f.op)
-  const runs = () => w.run.call(w, known, c.nodes, c.args, c.node)
+  const runs = () => {
+    const v = w.run.call(w, known, c.nodes, c.args, c.node)
+    if v.ty == VOID && w.live && c.first.some((m) => same(w.ts, m, c.all[k])) {
+      c.drops = true
+    }
+    return v
+  }
   if k == c.all.length - 1 { return runs() }
   const own = numberOf(w.b, typeKey(w.ts, c.all[k]))
   const test = let_(w.b, BOOL, { poOp: "eq", poArgs: [ovOf(c.number), own] })
-  const seeded = c.f.read != null && !c.f.read.fixed
   return w.run.choose(
     w,
     test,
     runs,
     () => callFrom(w, c, k + 1),
-    seeded,
+    (first) => c.f.read != null
+      && !c.drops
+      && refuseVoid(w, c.f.read, c.all[if first { k } else { k + 1 }], c.node),
     c.node,
   )
+}
+
+// Refuses the write to `b` of a function of type `t`, which gives nothing: at that write, or at the call `node` where no
+// write names the function.
+function refuseVoid(w: Walk, b: Binding, t: i32, node: i32): boolean {
+  const a = functionOf(w, t)
+  const at = if a == null { -1 } else { writeOf(w.m.root, b.name, a) }
+  fault(
+    w,
+    if at < 0 { node } else { at },
+    { q: "void let", on: t, name: b.name },
+  )
+  return true
+}
+
+// The write of function `a` to a variable `name` at or under `node`, or -1.
+function writeOf(node: i32, name: string, a: Answer): i32 {
+  if node < 0 { return -1 }
+  const n = nodeAt(node)
+  if n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(bare(n.binLeft))
+    const from = nodeAt(bare(n.binRight))
+    const isIt = bare(n.binRight) == a.node
+      || from is Ident && from.identName == a.name
+    if to is Ident && to.identName == name && isIt { return node }
+  }
+  for k in nodeChildren(node) {
+    const at = writeOf(k, name, a)
+    if at >= 0 { return at }
+  }
+  return -1
 }

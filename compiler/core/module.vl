@@ -10,8 +10,11 @@ import {
   lackedAt,
   pickedBy,
   standsAt,
+  staysKnown,
   stood,
+  tellsFunctions,
 } from "./stands"
+import { isPast } from "./known_funcs"
 import { testOf } from "./tests"
 import { reservedSpellingRefusal } from "../check_intrinsics"
 import { agreed } from "./findings"
@@ -47,7 +50,6 @@ import {
   again,
   asideOf,
   beforeOf,
-  forget,
   holdNames,
   instanceOf,
   isStd,
@@ -69,19 +71,20 @@ import {
   Types,
   UNKNOWN,
 } from "./table"
-import { armType, choose, expr } from "./exprs"
+import { armType, choose, expr, innerAt } from "./exprs"
 import { judgeGetters } from "./contract"
 import { idleOperators } from "./operators"
 import { isShown } from "./overloads"
-import { callValue } from "./calls"
+import { callAgain, callValue } from "./calls"
 import { left, missed, statement, walkInstance } from "./stmts"
 import { loopValue } from "./loop_values"
 import { typeDigests } from "./identity"
 import { Export, exportsOf } from "./exports"
 import { declareHosts } from "./hosts"
 import { signatureAt } from "./generics"
-import { noteGrowing, refuseGrowing } from "./growth"
+import { letGo, refuseGrowing } from "./growth"
 import { placeFaults, reachedFrom, walkedAt } from "./place"
+import { openSlots, refusedBelow } from "./export_slots"
 import { faceOf, reuse, reuseModule } from "./reuse"
 import { pack } from "./saved_code"
 import { isGuest } from "./saved"
@@ -131,6 +134,8 @@ export function newRun(
     stale: false,
     shown: Map(),
     grew: false,
+    reached: Map(),
+    deep: Map(),
     solve: newSolve(ts),
     opens: Map(),
     statement,
@@ -145,9 +150,16 @@ export function newRun(
     giveBack: missed,
     walk: (_i) => {},
     call: callValue,
+    innerAt,
+    callAgain,
     stood,
+    tellsFunctions,
+    staysKnown,
     fitsSeveral,
     lacks: lackedAt,
+    refusedBelow,
+    lent: [],
+    wants: [],
     choose,
     gives: givesAt,
     now: null,
@@ -177,8 +189,17 @@ export function newRun(
     walkInstance(run, i)
   }
   const now = () => run.now ?? newWalk(run, asideOf(run.modules.values()[0]))
-  ts.knownFits = (known, func) => standsAt(now(), known, func)
-  ts.knownPicks = (known, funcs) => pickedBy(now(), known, funcs)
+  ts.knownFits = (known, func) => {
+    const fits = standsAt(now(), known, func)
+    ts.leaned = true
+    return fits
+  }
+  ts.knownIsPast = (known) => isPast(now(), known)
+  ts.knownPicks = (known, funcs) => {
+    const picked = pickedBy(now(), known, funcs)
+    ts.leaned = true
+    return picked
+  }
   return run
 }
 
@@ -324,7 +345,7 @@ function keptOf(
       }
       return kept
     }
-    forget(run.all, before)
+    letGo(run, before)
   }
   return null
 }
@@ -344,18 +365,27 @@ function settleModule(
   const kept = keptOf(run, m, start, before)
   if kept != null {
     closeCommons(run)
+    const old = run.before?.modules[m.key]?.start ?? start
+    lentBy(
+      run,
+      start,
+      old.stores.filter((s) => s.name == LENT_SLOT).map((s) => s.value),
+    )
     return kept
   }
+  const lent = run.lent.length
   run.walked[m.key] = true
   const commons = run.commons.length
   let rounds = 0
   let own: Instance[] = []
   while true {
     run.stale = false
+    run.wants = []
     for c in m.cells { again(c) }
     walkInstance(run, start)
     walkAsked(run)
     own = if isStd(m) { [] } else { walkRest(run, m) }
+    if !run.stale && !isStd(m) { openSlots(run, m, start) }
     if !run.stale { break }
     rounds += 1
     // Each round gives a variable another type, and none takes more than four.
@@ -363,12 +393,25 @@ function settleModule(
       start.faults.push(unsettled(start))
       break
     }
-    noteGrowing(run, before)
     keepAsks(run, m, start, before)
-    forget(run.all, before)
+    letGo(run, before)
   }
   closeCommons(run)
+  lentBy(run, start, run.lent.slice(lent, run.lent.length))
   return own
+}
+
+// In `Instance.stores` of a module's start, the types of the slots there that take functions of a module above.
+const LENT_SLOT = "(lent slot)"
+
+// Has `run` know the slots of types `lent` of the module that begins with `start`, whose record keeps them.
+function lentBy(run: Run, start: Instance, lent: i32[]) {
+  for value in lent {
+    if !run.lent.includes(value) { run.lent.push(value) }
+    if !start.stores.some((s) => s.name == LENT_SLOT && s.value == value) {
+      start.stores.push({ name: LENT_SLOT, value })
+    }
+  }
 }
 
 // Lets the variables of common_vars.vl made until now keep their types.
@@ -391,7 +434,7 @@ function askStill<T>(run: Run, ask: () => T): T {
       return out
     }
     rounds += 1
-    forget(run.all, before)
+    letGo(run, before)
   }
 }
 
@@ -785,7 +828,7 @@ function checkExports(run: Run, modules: Module[]) {
       checkExport(run, home, x.name, shown, called)
     }
   }
-  forget(run.all, count)
+  letGo(run, count)
 }
 
 // The same for function `name` of `home`, exported as `shown`.
@@ -1057,8 +1100,7 @@ function declareTop(run: Run, m: Module, node: i32) {
   }
   const had = m.tops[name]
   // A name that means both is neither, and nothing more is said of what reads it.
-  const apart = had != null && !(n is FuncDecl) && nodeAt(had) is FuncDecl
-    || had != null && n is FuncDecl && !(nodeAt(had) is FuncDecl)
+  const apart = had != null && !(n is FuncDecl && nodeAt(had) is FuncDecl)
   if apart
     || m.imports.has(name)
     || m.hosts.has(name) && !m.hostVars.has(node)

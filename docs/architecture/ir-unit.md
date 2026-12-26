@@ -40,8 +40,10 @@ module, and none is kept.
 5. `unitCode` refuses a unit with an operation the lowering can't write without a syntax node
    (`rhsNotBare`, `nodeNotBare`). It then writes the loops as any function's are
    (`compiler/ir_loops.vl:irUnitLoops`), copies in the offered functions it calls, and runs the passes
-   every function gets (`compiler/ir_passes.vl:irUnitPasses`), the verifier
-   ([`ir-verify`](ir-verify.md)) and the lowering, and answers the code entry and the indexes in it, or
+   every function gets (`compiler/ir_passes.vl:irUnitPasses`). In a plain build, variables of one rep
+   that are never alive at once then share a local (`compiler/ir_share.vl:irShareLocals`), since each
+   local of a function costs stack at every call. It runs the verifier
+   ([`ir-verify`](ir-verify.md)) and the lowering last, and answers the code entry and the indexes in it, or
    why the unit is broken.
 6. `compiler/ir_unit_store.vl:unitOffer` offers a unit to the ones kept or made after it, and forgets an
    earlier offer of it. Where it answers true, a plain build may copy the unit's body where it is
@@ -104,7 +106,8 @@ a walk counts from 0, and `meFrom` says which an entry read takes. Maps
 stored alike share a shape, so a rep has to name the key and the value both, a set's
 value being void. String, `i32` and
 boolean keys are on the runtime's own lists; any other key a value `==` compares, numbers with `NaN`
-equal to itself. `umMapDeletes` says whether the program deletes from a map: only then does each
+equal to itself. For keys that the helpers can't read, `repKeyFnsNote` says which of the producer's
+functions hash one and compare two. `umMapDeletes` says whether the program deletes from a map: only then does each
 map number its entries and mark the live ones. A walk reads the fields `MF_*` of
 `compiler/ir_rep_store.vl` with raw operations; in a module that deletes it skips an entry whose
 `MF_LIVE` is 0 and, where the entry at its place has another number after the body, goes on from the

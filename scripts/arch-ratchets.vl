@@ -25,6 +25,7 @@ import { parseI32, toString } from "std:fmt"
 import { endsWith, join, split, startsWith, trim } from "std:str"
 import { findFrom } from "./lib/common"
 import { sortStrings } from "./lib/corpus"
+import { todaysCore } from "./lib/todays_core"
 import { concat, includes } from "std:array"
 
 const LINES = "compiler-lines"
@@ -96,6 +97,20 @@ function compilerFiles(prefix: string): string[] {
     if startsWith(n, prefix) && endsWith(n, ".vl") { out.push("compiler/" + n) }
   }
   return sortStrings(out)
+}
+
+// The files of the new core, sorted.
+function coreFiles(): string[] {
+  const names = listDir("compiler/core")
+  if names is IoError {
+    fail("cannot list compiler/core (\{names.msg})")
+    return []
+  }
+  return sortStrings(
+    names
+      .filter((n) => endsWith(n, ".vl"))
+      .map((n) => "compiler/core/" + n),
+  )
 }
 
 function identByte(b: i32): boolean {
@@ -190,6 +205,7 @@ const IR_OWNED = [
   // The vl-abi crossing kind and the host-boundary helper table: boundary metadata like
   // `emit_dts.vl`, calling no legacy emitter, its bodies IR.
   "emit_abi_kind.vl",
+  "emit_boundary.vl",
   "emit_dts.vl",
   "emit_inst_key.vl",
   "emit_plan_arm_lead.vl",
@@ -607,8 +623,72 @@ function counts(): Count[] {
       what: "irBStage*/ifBelowLead*/takeThenSpill references",
     },
   ]
+    .concat(todaysCoreCounts())
     .concat(frozenCounts())
     .concat(lineCounts())
+}
+
+// The files of the code generator, whose names from today's core are counted apart.
+const GENERATOR = ["ir_", "gen_", "emit_bytes.vl"]
+
+// What the files that stay import from those that leave with today's core (scripts/lib/todays_core.vl):
+// the names of each file, added up, of the code generator and of the rest.
+function todaysCoreCounts(): Count[] {
+  const leaves: Map<string, boolean> = Map()
+  for name in todaysCore() { leaves[name] = true }
+  let generator = 0
+  let rest = 0
+  for f in compilerFiles("").concat(coreFiles()) {
+    const parts = split(f, "/")
+    const file = parts[parts.length - 1]
+    if parts.length == 2 && leaves[file.slice(0, file.length - 3)] != null {
+      continue
+    }
+    const n = namesFrom(readText(f), leaves)
+    const made = parts.length == 2 && GENERATOR.some((p) => startsWith(file, p))
+    if made { generator = generator + n } else { rest = rest + n }
+  }
+  return [
+    {
+      name: "todays-core-names",
+      n: rest,
+      what: "names that files which stay import from today's core, the code generator apart (scripts/lib/todays_core.vl)",
+    },
+    {
+      name: "todays-core-names-generator",
+      n: generator,
+      what: "the same for the code generator: compiler/ir_*.vl, gen_*.vl and emit_bytes.vl",
+    },
+  ]
+}
+
+// The names in the `import { … } from` and `export { … } from` lists of `text` whose module is in `from`.
+function namesFrom(text: string, from: Map<string, boolean>): i32 {
+  let n = 0
+  let open = false
+  let held = 0
+  for ln in split(text, "\n") {
+    let code = split(ln, "//")[0]
+    if startsWith(code, "import {") || startsWith(code, "export {") {
+      open = true
+      held = 0
+      code = code.slice(8, code.length)
+    }
+    if !open { continue }
+    const close = findFrom(code, "}", 0)
+    const list = if close < 0 { code } else { code.slice(0, close) }
+    for name in split(list, ",") {
+      if trim(name) != "" { held = held + 1 }
+    }
+    if close < 0 { continue }
+    open = false
+    const path = split(ln, "\"")
+    if path.length < 2 { continue }
+    const steps = split(path[1], "/")
+    const isOwn = startsWith(path[1], "./") || startsWith(path[1], "../")
+    if isOwn && from[steps[steps.length - 1]] != null { n = n + held }
+  }
+  return n
 }
 
 // P1's frozen places and I1a's three type producers, read outside the one

@@ -1,0 +1,133 @@
+// A type parameter that stands for a generic function, and what a variable typed with it may hold (T9.10): another
+// generic function of the same signature, or one with written types where the function around it calls what it has
+// of that type at those types alone (T9.1).
+
+import { includes, mapIndexed, some } from "std:array"
+import { BinExpr, Call, FuncDecl, Ident, LetDecl, Param, TypeRef } from "../ast"
+import { isAnother } from "./generics"
+import { functionOf, isConcrete } from "./known_funcs"
+import { Signature } from "./record"
+import { same } from "./shapes"
+import { VOID } from "./table"
+import { nodeAt, nodeChildren } from "./tree"
+import { Walk, bare, fault, unbuilt } from "./values"
+
+// The type parameter of the function being walked that the type written at `node` names, or "".
+export function holeAt(w: Walk, node: i32): string {
+  const t = if node < 0 { null } else { nodeAt(node) }
+  const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
+  if !(t is TypeRef) || !(d is FuncDecl) { return "" }
+  return if includes(d.fnTyParams, t.tyName) { t.tyName } else { "" }
+}
+
+// Whether variable `name`, typed as `hole`, which stands for the function of type `to`, holds the function of type
+// `from` that `node` gives as that function. What is wrong with it is told here.
+export function holdsOther(
+  w: Walk,
+  from: i32,
+  to: i32,
+  hole: string,
+  name: string,
+  node: i32,
+): boolean {
+  if isAnother(w, from, to, node) { return true }
+  const s = signatureOf(w, from)
+  const r = signatureOf(w, to)
+  if hole == "" || s == null || r == null || r.holes == null || s === r {
+    return false
+  }
+  if isConcrete(w, from) {
+    if s.params.some((p) => p < 0) || s.params.length != r.params.length {
+      return false
+    }
+    w.closings.push({ hole, name, node, ty: from, params: s.params })
+    return true
+  }
+  if !isWritten(s) || !isWritten(r) || r.result == VOID || s.rest || r.rest {
+    return false
+  }
+  fault(w, node, { q: "expected", to, from, name: "`" + name + "`" })
+  return true
+}
+
+function signatureOf(w: Walk, t: i32): Signature | null {
+  const a = functionOf(w, t)
+  return if a == null { null } else { a.sig }
+}
+
+function isWritten(s: Signature): boolean {
+  return s.result >= 0 && s.params.every((p) => p >= 0)
+}
+
+// Judges `Walk.closings` once the calls of the function are known.
+export function judgeClosings(w: Walk) {
+  const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
+  if !(d is FuncDecl) { return }
+  for c in w.closings {
+    const u: Uses = { hole: c.hole, names: [], calls: [], others: false }
+    for p in d.fnParams {
+      const q = nodeAt(p)
+      if q is Param && isNamed(q.parType, c.hole) { u.names.push(q.parName) }
+    }
+    addNames(u, d.fnBody)
+    addUses(u, d.fnBody)
+    let isClosed = u.calls.length > 0
+    for node in u.calls {
+      const all = w.calls.filter((x) => x.node == node)
+      if all.length == 0 { u.others = true }
+      for x in all {
+        const at = w.run.all.byKey[x.key]
+        const i = if at == null { null } else { w.run.all.list[at] }
+        if i == null
+          || i.params.length != c.params.length
+          || c.params
+            .mapIndexed((p, k) => same(w.ts, p, i.params[k]))
+            .some((alike) => !alike) {
+          isClosed = false
+        }
+      }
+    }
+    if u.others {
+      unbuilt(w, c.node, "a variable that holds one of several functions")
+    } else if !isClosed {
+      fault(w, c.node, { q: "generic parameter", on: c.ty, name: c.name })
+    }
+  }
+}
+
+// How a function uses its variables typed as `hole`: the calls of them, and whether there is any other use.
+type Uses = { hole: string, names: string[], calls: i32[], others: boolean }
+
+function isNamed(node: i32, hole: string): boolean {
+  const t = if node < 0 { null } else { nodeAt(node) }
+  return t is TypeRef && t.tyName == hole
+}
+
+function addNames(u: Uses, node: i32) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is LetDecl && isNamed(n.letType, u.hole) { u.names.push(n.letName) }
+  for k in nodeChildren(node) { addNames(u, k) }
+}
+
+function isIt(u: Uses, node: i32): boolean {
+  const n = if node < 0 { null } else { nodeAt(bare(node)) }
+  return n is Ident && u.names.includes(n.identName)
+}
+
+function addUses(u: Uses, node: i32) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if isIt(u, node) {
+    u.others = true
+    return
+  }
+  const isCall = n is Call && isIt(u, n.callFn)
+  if isCall { u.calls.push(node) }
+  const isCopy = n is LetDecl && isNamed(n.letType, u.hole)
+  const isWrite = n is BinExpr && n.binOp == "=" && isIt(u, n.binLeft)
+  for k in nodeChildren(node) {
+    if (isCall || isCopy || isWrite) && isIt(u, k) { continue }
+    addUses(u, k)
+  }
+}

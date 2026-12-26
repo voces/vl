@@ -18,7 +18,6 @@ it("tells the members of a union apart by `is`, `match` and `==`", () => {
         "  return match u {",
         "    i32 => \"int\"",
         "    f64 => \"float\"",
-        "    \"x\" => \"the x\"",
         "    string => \"text \" + u",
         "    boolean => if u { \"yes\" } else { \"no\" }",
         "    R => \"record\"",
@@ -35,7 +34,7 @@ it("tells the members of a union apart by `is`, `match` and `==`", () => {
       ],
     ),
   ).toEqual(
-    "int float the x text y yes record list null true true false",
+    "int float text x text y yes record list null true true false",
   )
   expect(
     prints(
@@ -301,7 +300,7 @@ it("refuses a test or an arm that no value passes", () => {
     "non-exhaustive match — missing null (add the arm or a `_`)",
   )
   expect(wrong("const v: i32[] | string[] = []\nprint(v.length)")).toEqual(
-    "`v`: expected i32[] | string[], got nothing[]",
+    "`v`: expected i32[] | string[], got an empty list — an empty list fits more than one type here: bind it to a variable with the type it should have, and use that",
   )
   expect(
     wrong(
@@ -645,7 +644,7 @@ it(
     ).toEqual(
       "3 0",
     )
-    const held = "not built yet: a value that only a test shows to be of the type its place asks for"
+    const held = "'u' is narrowed by `is` only for reading its fields; it is still declared W and a later write may widen it, so it cannot be delivered as N. Copy it with '{ v: u.v }'"
     const uses = [
       [held, "const k: N = u", ""],
       [held, "take(u)", "function take(k: N) { print(k.v) }"],
@@ -931,6 +930,39 @@ it(
   },
 )
 
+it(
+  "tells fixed texts of one length apart by the letters where they differ",
+  () => {
+    expect(
+      prints(
+        "unions-fixed-texts-one-length",
+        [
+          "type W = \"axc\" | \"axd\" | \"bxc\" | \"bxd\" | \"\" | \"\u{e9}x\" | \"\u{e8}x\"",
+          "function at(w: W): i32 {",
+          "  return match w {",
+          "    \"axd\" => 1",
+          "    \"bxc\" | \"\" => 2",
+          "    \"\u{e8}x\" => 3",
+          "    \"axc\" => 4",
+          "    \"\u{e9}x\" => 5",
+          "    \"bxd\" => 6",
+          "  }",
+          "}",
+          "function read(s: string): i32 { return if s is W { at(s) } else { 0 } }",
+          "const all: W[] = [\"axc\", \"axd\", \"bxc\", \"bxd\", \"\", \"\u{e9}x\", \"\u{e8}x\"]",
+          "let t = \"\"",
+          "for w in all { t = t + \"\\{at(w)}\" }",
+          "print(t)",
+          "const long = \"-axd-ayd-bxc-\"",
+          "print(\"\\{read(long.slice(1, 4))}\\{read(long.slice(5, 8))}\\{read(long.slice(9, 12))}\\{read(long.slice(0, 3))}\")",
+        ],
+      ),
+    ).toEqual(
+      "4126253 1020",
+    )
+  },
+)
+
 it("gives back the value that a `match` arm of several records tested", () => {
   const types = "type D = { d: i32 }\ntype N = { n: i32 }\ntype L = { l: i32 }\ntype U = L | N | D\n"
   expect(
@@ -1028,7 +1060,7 @@ it("gives a call of several functions the type that each result has", () => {
         "function wide(a): i64 { return 7 }",
         "const xs = [inc, half]",
         "print(xs[1](3))",
-        "print(xs[0](3) is i32)",
+        "print(xs[0](3) is f64)",
         "print(xs[0](3) + 1)",
         "xs.push((x) => x / 4.0)",
         "print(xs[2](3))",
@@ -1039,25 +1071,16 @@ it("gives a call of several functions the type that each result has", () => {
       ],
     ),
   ).toEqual(
-    "1.5 true 5 0.75 6 2.5 wide",
+    "1.5 true 5 0.75 wide 2.5 wide",
   )
 })
 
 it(
-  "names a test between two function types where no written type decides it",
+  "names a test between two function types where the value's type is written",
   () => {
     expect(
       wrong(
-        [
-          "function two(b: boolean) {",
-          "  if b { return (x: i32) => x + 1 }",
-          "  return (x: string) => x.length",
-          "}",
-          "const s = two(false)",
-          "if s is (x: string) => i32 { print(s(\"abc\")) }",
-        ].join(
-          "\n",
-        ),
+        "function f(v: (x: i32) => i32 | string): boolean { return v is (x: i32) => i32 }\nprint(f((x: i32) => x))",
       ),
     ).toEqual(
       "not built yet: a test between two function types",
@@ -1243,6 +1266,13 @@ it(
       ),
     ).toEqual(
       "'xs' is narrowed by `is` only for reading its elements; it is still declared i32[] and a later write may widen it, so it cannot be delivered as K[]. Copy it with 'xs.map((x) => x)'",
+    )
+    expect(
+      wrong(
+        "type J = null | string | J[]\nfunction f(j: J): (string[] | string) | null {\n  if j is string[] | string { return j }\n  return null\n}\nprint(f(\"a\") == null)",
+      ),
+    ).toEqual(
+      "'j' is narrowed by `is` only for reading its elements; it is still declared J[] and a later write may widen it, so it cannot be delivered as string[] | string | null. Copy it with 'j.map((x) => x)'",
     )
   },
 )
@@ -1565,10 +1595,10 @@ it(
     )
     expect(
       wrong(
-        "function k(c: boolean, p: { f: i32 }, b: f64) {\nconst r = if c { p } else { { f: b } }\nprint(r.f)\n}\nk(true, { f: 1 }, 2.5)",
+        "function k(p: { f: i32 }) {\nconst r: { f: f64 } = p\nprint(r.f)\n}\nk({ f: 1 })",
       ),
     ).toEqual(
-      "{f: i32} is not {f: f64}: they store field `f` differently, and a record is shared, not copied: build a new one with a literal",
+      "`r`: expected {f: f64}, got {f: i32} — they store field `f` differently (`i32` into `f64`), and a record is shared, not copied: build a new one with a literal",
     )
   },
 )
@@ -1654,6 +1684,89 @@ it("reads several types of map by key", () => {
   )
 })
 
+it("tells records and lists by which functions are in them", () => {
+  expect(
+    prints(
+      "functions-in-records",
+      [
+        "type F = (x: string) => i32",
+        "type B = { f: F }",
+        "type C = { f: F, n: i32 }",
+        "function pick(b: i32) {",
+        "  if b == 1 { return { f: (x: i32) => x + 1, n: 1 } }",
+        "  if b == 2 { return { f: (x: string) => x.length, n: 2 } }",
+        "  return { f: (x: string) => x.length, n: 3 }",
+        "}",
+        "for i in 1 to 3 {",
+        "  const a = pick(i)",
+        "  print(a is C)",
+        "  print(a is B)",
+        "  const l = [a]",
+        "  print(l is B[])",
+        "  const o = { p: a }",
+        "  print(o is { p: B })",
+        "}",
+        "function list(b: i32) {",
+        "  if b == 1 { return [(x: i32) => x + 1] }",
+        "  return [(x: string) => x.length]",
+        "}",
+        "print(list(1) is F[])",
+        "print(list(2) is F[])",
+      ],
+    ),
+  ).toEqual(
+    "false false false false true true true true true true true true false true",
+  )
+})
+
+it(
+  "writes into one of several types of map only what each of them takes",
+  () => {
+    expect(
+      prints(
+        "map-writes",
+        [
+          "type E = \"a\" | \"b\"",
+          "function put(m: Map<string, string> | Map<string, E>, v: E) { m[\"k\"] = v }",
+          "const l: Map<string, E> = Map()",
+          "put(l, \"b\")",
+          "print(l[\"k\"] ?? \"none\")",
+          "function each(m: Map<string, i32> | Map<string, string | i32>, n: i32) { m[\"k\"] = n }",
+          "const w: Map<string, string | i32> = Map()",
+          "each(w, 4)",
+          "print(w[\"k\"] ?? \"none\")",
+        ],
+      ),
+    ).toEqual(
+      "b 4",
+    )
+    const e = "type E = \"a\" | \"b\"\n"
+    expect(
+      wrong(
+        e
+          + "function put(m: Map<string, string> | Map<string, E>, v: string) { m[\"k\"] = v }",
+      ),
+    ).toEqual(
+      "`m[\"k\"]`: expected E (\"a\" | \"b\"), got string",
+    )
+    expect(
+      wrong(
+        e
+          + "function put(m: Map<string, string> | Map<E, string>, k: string) { m[k] = \"v\" }",
+      ),
+    ).toEqual(
+      "map key: expected E (\"a\" | \"b\"), got string",
+    )
+    expect(
+      wrong(
+        "function put(m: Map<string, i32> | readonly Map<string, i32>) { m[\"k\"] = 1 }",
+      ),
+    ).toEqual(
+      "index assignment writes the map, and readonly Map<string, i32> is a read-only view — it may be read and its elements' own fields written, never the map itself. Declare the handle Map<string, i32> if it must be written through.",
+    )
+  },
+)
+
 it("looks into a record that came with more fields than its member has", () => {
   expect(
     prints(
@@ -1713,7 +1826,7 @@ it(
         "const xs: (i32 | null)[] = [1, 2, 3]\nfunction poison(): i32 { xs[1] = null; return 1 }\nfunction sum(l, p: i32) { let t = p; for v in l { t = t + v }; return t }\nif xs is i32[] { print(sum(xs, poison())) }",
       ),
     ).toEqual(
-      "argument 1: operator '+' is not defined for i32 and i32 | null (in `sum`, at 3:55)",
+      "argument 1: operator '+' is not defined for i32 and i32 | null",
     )
     expect(
       wrong(
@@ -1734,7 +1847,7 @@ it(
         "type R = { v: i32 | null }\nconst r: R = { v: 1 }\nfunction poison(): i32 { r.v = null; return 0 }\nfunction add(q, p: i32) { return q.v + p }\nif r is { v: i32 } { print(add(r, poison())) }",
       ),
     ).toEqual(
-      "argument 1: operator '+' is not defined for i32 | null and i32 (in `add`, at 4:34)",
+      "argument 1: operator '+' is not defined for i32 | null and i32",
     )
   },
 )
@@ -1923,3 +2036,659 @@ it(
     )
   },
 )
+
+it("gives a value of some records to a place of more of them as it is", () => {
+  // How many casts (`ref.cast`) the file makes for `n` record types.
+  const casts = (n: i32): i32 => {
+    const names: string[] = []
+    const lines: string[] = []
+    for i in 0 until n {
+      names.push("R\{i}")
+      lines.push("type R\{i} = { a\{i}: i32, b\{i}: string }")
+    }
+    lines.push(
+      "type Few = " + names.join(" | "),
+      "type More = Few | { z: i32 } | null",
+      "function all(m: More): i32 { return if m is R1 { m.a1 } else { 0 } }",
+      "function some_(f: Few): i32 { return all(f) }",
+      "function back(m: More): i32 { return if m is Few { some_(m) } else { -1 } }",
+      "print(some_({ a1: 7, b1: \"x\" }))",
+      "print(back({ a0: 7, b0: \"x\" }))",
+      "print(back({ z: 7 }))",
+      "print(back(null))",
+    )
+    expect(prints("unions-as-is-\{n}", lines)).toEqual("7 0 -1 -1")
+    forgetTexts()
+    const b = compileCore(
+      sourcesOf([{ key: "m", src: lines.join("\n"), uses: [] }]),
+      null,
+      false,
+    ).bytes
+    let found = 0
+    for i in 1 until b.length {
+      if b[i - 1] == 0xfb && (b[i] == 22 || b[i] == 23) { found = found + 1 }
+    }
+    return found
+  }
+  expect(casts(12)).toEqual(casts(4))
+})
+
+it(
+  "asks for one of several fixed texts where another of them is shorter",
+  () => {
+    expect(
+      prints(
+        "unions-fixed-texts-shorter",
+        [
+          "type A = \"abc\" | \"x\"",
+          "type U = A | \"abd\" | \"aaa\"",
+          "function isA(u: U): i32 { return if u is A { 1 } else { 2 } }",
+          "const us: U[] = [\"x\", \"abc\", \"abd\", \"aaa\"]",
+          "for u in us { print(isA(u)) }",
+          "type E = \"\" | \"bb\"",
+          "function isE(u: E | \"aa\"): i32 { return if u is E { 1 } else { 2 } }",
+          "const es: (E | \"aa\")[] = [\"\", \"bb\", \"aa\"]",
+          "for e in es { print(isE(e)) }",
+        ],
+      ),
+    ).toEqual(
+      "1 1 2 2 1 1 2",
+    )
+  },
+)
+
+it("asks a text for one of many by one number, whatever sets it", () => {
+  // `one`: a parameter. `two`: a variable that a loop sets, asked before and after. `three`: a variable set in
+  // the block that asks first. `four`: texts of no length, of one and of more, and with bytes above 127.
+  expect(
+    prints(
+      "unions-text-numbers",
+      [
+        "type K = \"axc\" | \"axd\" | \"bxc\" | \"bxd\" | \"bxe\" | \"cx\"",
+        "const ks: K[] = [\"axc\", \"axd\", \"bxc\", \"bxd\", \"bxe\", \"cx\"]",
+        "function one(k: K): i32 {",
+        "  match k {",
+        "    \"axc\" | \"axd\" => { return 1 }",
+        "    \"bxc\" => { return 2 }",
+        "    \"bxd\" | \"bxe\" => { return 3 }",
+        "    \"cx\" => { return 4 }",
+        "  }",
+        "}",
+        "function two(): i32 {",
+        "  let k: K = \"axc\"",
+        "  let n = 0",
+        "  for next in ks {",
+        "    if k == \"axd\" { n += 1 }",
+        "    k = next",
+        "    if k == \"axd\" { n += 10 }",
+        "    if k == \"bxc\" || k == \"bxd\" { n += 100 }",
+        "  }",
+        "  return n",
+        "}",
+        "function three(i: i32): i32 {",
+        "  let k: K",
+        "  if i < 9 {",
+        "    k = ks[i]",
+        "    if k == \"axc\" { return 7 }",
+        "  } else { return 0 }",
+        "  return if k == \"bxc\" { 1 } else if k == \"bxd\" { 2 } else { 3 }",
+        "}",
+        "type W = \"\" | \"é\" | \"è\" | \"a\" | \"b\" | \"ab\" | \"abcdé\" | \"abcdè\"",
+        "const ws: W[] = [\"\", \"é\", \"è\", \"a\", \"b\", \"ab\", \"abcdé\", \"abcdè\"]",
+        "function four(w: W): i32 {",
+        "  return match w {",
+        "    \"é\" => 1",
+        "    \"è\" => 2",
+        "    \"a\" => 3",
+        "    \"ab\" => 4",
+        "    \"abcdé\" => 5",
+        "    \"abcdè\" => 6",
+        "    \"\" => 7",
+        "    \"b\" => 8",
+        "  }",
+        "}",
+        "for k in ks { print(one(k)) }",
+        "print(two())",
+        "for i in 0 until 6 { print(three(i)) }",
+        "for w in ws { print(four(w)) }",
+      ],
+    ),
+  ).toEqual(
+    "1 1 2 3 3 4 211 7 3 1 2 3 3 7 1 2 3 8 4 5 6",
+  )
+})
+
+it(
+  "reads, copies and compares a list that a test leaves of several types",
+  () => {
+    expect(
+      prints(
+        "tested lists",
+        [
+          "type B = (boolean | string)[]",
+          "type V = B | (1 | boolean)[] | (i32 | boolean)[]",
+          "const b: (1 | boolean)[] = [true, false]",
+          "function k(x: V): string {",
+          "  if x is B {",
+          "    const y = x[0]",
+          "    const n = x.filter((v) => v is boolean).length + x.map((v) => 1).length + [...x].length",
+          "    return if y is boolean { \"boolean \\{n}\" } else { \"text \\{y.length}\" }",
+          "  }",
+          "  return \"no\"",
+          "}",
+          "print(k(b))",
+          "print(k([\"ab\"]))",
+          "print(k([1]))",
+          "function same(x: readonly f64[], y: readonly f64[]): boolean { return x == y }",
+          "const ints: i32[] = [16777217]",
+          "const singles: f32[] = [16777216.0]",
+          "print(same(ints, singles))",
+          "print(same(singles, [16777216.0]))",
+          "type L = f64[] | (1 | 2)[] | null",
+          "const halves = [1.5]",
+          "const none: (1 | 2)[] = []",
+          "const ls: L[] = [halves, none, null]",
+          "const empty: f64[] = []",
+          "for l in ls { print(\"\\{l == ls[0]},\\{l == empty}\") }",
+        ],
+      ),
+    ).toEqual(
+      "boolean 6 text 2 no false true true,false false,true false,false",
+    )
+  },
+)
+
+it(
+  "takes a number pattern at the width of what it is compared with, and a typed constant at its own",
+  () => {
+    expect(
+      prints(
+        "unions-number-patterns",
+        [
+          "const W = 0xFFFFFFFF",
+          "const L: i64 = 3",
+          "const U: i32 = 0xFFFFFFFF",
+          "function f(h: 4294967295 | \"s\"): string { return match h { W => \"w\", \"s\" => h + \"!\" } }",
+          "function k(n: i64): string { return match n { U => \"u\", L => \"l\", 0xFFFFFFFF => \"x\", _ => \"o\" } }",
+          "function i(n: i32): string { return match n { 0xFFFFFFFF => \"m\", W => \"never\", L => \"l\", _ => \"o\" } }",
+          "function z(n: 4294967295 | 7 | null): string { return match n { 0xFFFFFFFF => \"w\", 0x7 => \"s\", null => \"0\" } }",
+          "print(f(4294967295) + f(\"s\"))",
+          "print(k(4294967295) + k(-1) + k(3) + k(4))",
+          "print(i(-1) + i(3) + i(4))",
+          "print(z(4294967295) + z(7) + z(null))",
+          "function around(k: i32): string {",
+          "  const Q = 9",
+          "  const g = (j: i32) => match j { Q => \"q\", _ => \"n\" }",
+          "  return g(k)",
+          "}",
+          "print(around(9) + around(8))",
+          "function stored(n: i32): i32 {",
+          "  let x: i32 | string = n",
+          "  return match x { 1 => 10, 2 => 20, _ => 30 }",
+          "}",
+          "print(stored(2) + stored(5))",
+        ],
+      ),
+    ).toEqual(
+      "ws! xulo mlo ws0 qn 50",
+    )
+    expect(
+      wrong(
+        "function f(a: 4294967295 | i32): i32 { return match a { 0xFFFFFFFF => 1, _ => 2 } }\nprint(f(3))",
+      ),
+    ).toEqual(
+      "match pattern `0xFFFFFFFF` is not a member of 4294967295 | i32",
+    )
+    expect(
+      wrong(
+        "const a: 4294967295 | i32 = 0xFFFFFFFF\nmatch a { 0xFFFFFFFF => print(1), _ => print(2) }",
+      ),
+    ).toEqual(
+      "match pattern `0xFFFFFFFF` is not a member of 4294967295 | i32",
+    )
+    expect(
+      wrong(
+        "function a(x: i32): i32 { return match x { 1.5 => 1, _ => 2 } }\nprint(a(1))",
+      ),
+    ).toEqual(
+      "match pattern `1.5` is not a member of i32",
+    )
+  },
+)
+
+it(
+  "writes a union that has a `toString` of its own into a string by that",
+  () => {
+    expect(
+      prints(
+        "unions-own-text",
+        [
+          "type Sq = { side: i32 }",
+          "type Ci = { r: i32 }",
+          "type Shape = Sq | Ci",
+          "function toString(self: Shape): string { return if self is Sq { \"sq\" } else { \"ci\" } }",
+          "const xs: Shape[] = [{ r: 1 }]",
+          "print(\"\\{xs[0]}\")",
+          "for x in xs { print(\"\\{x}\") }",
+          "function show<T>(v: T) { print(\"v=\\{v}\") }",
+          "const s: Shape = { side: 1 }",
+          "show(s)",
+        ],
+      ),
+    ).toEqual(
+      "ci ci v=sq",
+    )
+  },
+)
+
+it("tells the functions that a value may be by their numbers", () => {
+  expect(
+    prints(
+      "known-functions-told",
+      [
+        "function pick(b: i32) {",
+        "  if b == 0 { return null }",
+        "  if b == 1 { return (x: i32) => x + 1 }",
+        "  if b == 3 { return (x: i32) => \"t\\{x + b}\" }",
+        "  return (x: string) => x.length",
+        "}",
+        "const s = pick(2)",
+        "if s is (x: string) => i32 { print(s(\"abc\")) }",
+        "const r = { f: pick(2) }",
+        "if r.f is (x: string) => i32 { print(\"in\") }",
+        "function show(b: i32): string {",
+        "  const f = pick(b)",
+        "  if f is (x: string) => i32 { return \"text \\{f(\"abcd\")}\" }",
+        "  if f is (x: i32) => string { return \"gives \\{f(5)}\" }",
+        "  return if f == null { \"none\" } else { \"number \\{f(5)}\" }",
+        "}",
+        "for i in 0 until 4 { print(show(i)) }",
+        "function run(f) {",
+        "  if f is (x: string) => i32 { print(f(\"abc\")) } else { print(\"other\") }",
+        "}",
+        "run(pick(2))",
+        "run(pick(1))",
+        "const all = [pick(1), pick(3), pick(2)]",
+        "print(all.filter((f) => f is (x: i32) => string).length)",
+      ],
+    ),
+  ).toEqual(
+    "3 in none number 6 text 4 gives t8 3 other 1",
+  )
+})
+
+it(
+  "asks the functions inside a record that others of its types have too",
+  () => {
+    expect(
+      prints(
+        "functions-inside",
+        [
+          "function inc(x: i32): i32 { return x + 1 }",
+          "function len(x: string): i32 { return x.length }",
+          "function pick(b: i32) {",
+          "  if b == 0 { return { f: len, n: 1 } }",
+          "  if b == 1 { return { f: len, s: \"s\" } }",
+          "  return { f: inc, n: 1 }",
+          "}",
+          "function few(b: i32) {",
+          "  if b == 0 { return { f: inc, n: 1 } }",
+          "  if b == 1 { return { f: len, s: \"s\" } }",
+          "  return { f: inc }",
+          "}",
+          "function list(b: i32) {",
+          "  if b == 0 { return [{ f: len, n: 1 }] }",
+          "  if b == 1 { return [{ f: len, n: 2 }] }",
+          "  return [{ f: inc, n: 3 }]",
+          "}",
+          "type I = { f: (x: i32) => i32 }",
+          "type N = { f: (x: i32) => i32, n: i32 }",
+          "function yes(b: boolean): string { return if b { \"y\" } else { \"n\" } }",
+          "for i in 0 until 3 {",
+          "  const o = { p: pick(i) }",
+          "  if o is { p: I } { print(o.p.f(4)) } else { print(\"no\") }",
+          "  const a = few(i)",
+          "  const q = { p: a }",
+          "  print(yes(a is I) + yes(a is N) + yes(q is { p: I }) + yes(q is { p: N }) + yes(list(i) is I[]))",
+          "}",
+        ],
+      ),
+    ).toEqual(
+      "no yyyyn no nnnnn 5 ynyny",
+    )
+  },
+)
+
+it("puts a record under the type that its function is written with", () => {
+  expect(
+    prints(
+      "functions-two-fits",
+      [
+        "type I = (x: i32) => string",
+        "type D = (x: f64) => string",
+        "type R = { f: I, n: i32 } | { f: D, n: i32 }",
+        "type Q = { f: D, n: i32 } | { f: I, n: i32 }",
+        "function show(u: I | D): string { return if u is D { \"D\" + u(2.5) } else { \"I\" + u(2) } }",
+        "const r: R = { f: (x: f64): string => \"r\", n: 1 }",
+        "print(show(r.f))",
+        "const k = (x: f64): string => \"k\"",
+        "const a = { f: k, n: 1 }",
+        "const b: R = a",
+        "const c: Q = a",
+        "print(show(b.f) + show(c.f))",
+        "const d: R[] = [{ f: (x: i32): string => \"d\", n: 2 }, a]",
+        "for e in d { print(show(e.f)) }",
+      ],
+    ),
+  ).toEqual(
+    "Dr DkDk Id Dk",
+  )
+})
+
+it(
+  "puts a record that may lack its function under the type that takes the function",
+  () => {
+    expect(
+      prints(
+        "functions-or-null",
+        [
+          "type A = { run: (() => string) | null, n: i32 }",
+          "type B = { run: ((x: i32) => string) | null, n: i32 }",
+          "function tell(v: A | B): string {",
+          "  if v is A {",
+          "    const g = v.run",
+          "    return if g == null { \"none\" } else { \"a\" + g() }",
+          "  }",
+          "  const h = v.run",
+          "  return if h == null { \"gone\" } else { \"b\" + h(1) }",
+          "}",
+          "function name(x: i32): string { return \"n\" }",
+          "const x: A | B = { run: (x: i32) => \"k\", n: 0 }",
+          "function made(): A { return { run: () => \"z\", n: 1 } }",
+          "const y: A | B = { run: name, n: 2 }",
+          "const all: (A | B)[] = [x, made(), y, { run: null, n: 3 }]",
+          "for v in all { print(tell(v)) }",
+        ],
+      ),
+    ).toEqual(
+      "bk az bn none",
+    )
+  },
+)
+
+it("compares by `===` what may be one of several objects", () => {
+  expect(
+    prints(
+      "objects-identity",
+      [
+        "type P = { x: i32 }",
+        "type Q = { y: string }",
+        "type F = (i: i32) => i32",
+        "function inc(i: i32) { return i + 1 }",
+        "const p: P = { x: 1 }",
+        "const u1: P | F = p",
+        "const u2: P | F | null = inc",
+        "const u3: P | F | null = null",
+        "function same(x: P | F | null, y: P | F | null) { return x === y }",
+        "print(\"\\{same(u1, u1)} \\{same(u1, u2)} \\{same(u3, null)} \\{same(u2, inc)} \\{same(u1, { x: 1 })}\")",
+        "const xs: i32[] | string[] = [1]",
+        "const ys: readonly i32[] | string[] = xs",
+        "print(\"\\{xs === xs} \\{ys === xs}\")",
+        "const m: Map<string, i32> | i32[] = Map()",
+        "print(\"\\{m === m} \\{m !== m}\")",
+        "function two(a: P | Q, b: P | Q | null) { print(\"\\{a === b} \\{a !== b}\") }",
+        "two(p, p)",
+        "two(p, { x: 1 })",
+        "two(p, null)",
+      ],
+    ),
+  ).toEqual(
+    "true false true true false true true true false true false false true false true",
+  )
+})
+
+it("puts an entry in a map that is one of several types", () => {
+  expect(
+    prints(
+      "unions-map-put-each",
+      [
+        "type S = Map<string, string>",
+        "type N = Map<string, string | null>",
+        "let n = 0",
+        "function next(): string {",
+        "  n += 1",
+        "  return \"v\\{n}\"",
+        "}",
+        "function put(m: S | N, k: string) {",
+        "  m[k] = next()",
+        "  if m is S { m[\"is\"] = next() }",
+        "}",
+        "const a: S = Map()",
+        "const b: N = Map()",
+        "b[\"none\"] = null",
+        "put(a, \"x\")",
+        "put(b, \"y\")",
+        "print(\"\\{a.length} \\{a[\"x\"] ?? \"-\"} \\{a[\"is\"] ?? \"-\"} \\{b.length} \\{b[\"y\"] ?? \"-\"} \\{b[\"is\"] ?? \"-\"} \\{n}\")",
+        "const c: Map<i32, i32> | Map<i32, f64> = Map<i32, f64>()",
+        "c[1] = 2",
+        "print(c[1] ?? 0)",
+      ],
+    ),
+  ).toEqual(
+    "2 v1 v2 2 v3 - 3 2",
+  )
+})
+
+it("takes written numbers, or null, from the arms of a choice", () => {
+  expect(
+    prints(
+      "unions-choice-numbers-null",
+      [
+        "type N = 1 | 2",
+        "function a(b: boolean): N | null { return if b { 1 } else { null } }",
+        "function c(b: boolean, d: boolean): N | null { return if b { null } else { if d { 1 } else { 2 } } }",
+        "print(a(true) ?? 0)",
+        "print(a(false) ?? 0)",
+        "print(c(false, false) ?? 0)",
+        "print(c(false, true) ?? 0)",
+        "let x: N | null = null",
+        "x = if x == null { 2 } else { null }",
+        "print(x ?? 0)",
+      ],
+    ),
+  ).toEqual(
+    "1 0 2 1 2",
+  )
+})
+
+it("knows a choice between written strings as those", () => {
+  expect(
+    prints(
+      "unions-choice-strings",
+      [
+        "type K = \"a\" | \"b\" | \"c\"",
+        "function k(x: K): K { return x }",
+        "function or(x: K | null): string { return x ?? \"none\" }",
+        "function f(b: boolean, l: K): K {",
+        "  const j = if b { \"a\" } else { \"b\" }",
+        "  let s = j",
+        "  s = s + \"!\"",
+        "  print(s)",
+        "  print(k(j))",
+        "  const m = if b { l } else { \"a\" }",
+        "  print(or(if b { l } else if m == \"a\" { \"b\" } else { null }))",
+        "  return m",
+        "}",
+        "print(f(true, \"c\"))",
+        "print(f(false, \"c\"))",
+        "const A = \"a\"",
+        "const B = \"b\"",
+        "const g = if f(true, \"b\") == \"b\" { B } else { A }",
+        "print(g + \"?\")",
+      ],
+    ),
+  ).toEqual(
+    "a! a c c b! b b a a! a b b?",
+  )
+})
+
+it("reads a field that may be one of two records through a union", () => {
+  expect(
+    prints(
+      "unions-field-of-two-records",
+      [
+        "const lv1: ({ r: { c2: i32 } } | { r: { s2: i32 } })[] = [",
+        "  { r: { c2: 1 } },",
+        "  { r: { s2: 2 } },",
+        "]",
+        "for x in lv1 {",
+        "  const v = x.r",
+        "  if v is { c2: i32 } { print(v.c2) } else { print(v.s2 * 10) }",
+        "}",
+      ],
+    ),
+  ).toEqual(
+    "1 20",
+  )
+})
+
+it("takes a constant for a type of its name beside literals", () => {
+  expect(
+    prints(
+      "unions-constant-named-as-type",
+      [
+        "type K = { a: i32 }",
+        "type P = { z: i32 }",
+        "const T = 3",
+        "function num(x: i32) {",
+        "  const K = 3",
+        "  return match x { K => \"k\", _ => \"other\" }",
+        "}",
+        "function lit(x: \"a\" | \"b\" | null) {",
+        "  const P = \"a\"",
+        "  return match x { P => \"is-a\", null => \"null\", _ => \"other\" }",
+        "}",
+        "function par<T>(x: i32, _y: T) { return match x { T => \"k\", _ => \"other\" } }",
+        "print(num(3) + num(4))",
+        "print(lit(\"a\") + lit(\"b\") + lit(null))",
+        "print(par(3, \"s\") + par(4, 5))",
+      ],
+    ),
+  ).toEqual(
+    "kother is-aothernull kother",
+  )
+})
+
+it("reads a radix literal as its digits at a literal past an `i32`", () => {
+  expect(
+    prints(
+      "unions-radix-wide-literal",
+      [
+        "const q: 4294967295 = 0xFFFFFFFF",
+        "print(q)",
+        "const s: 4294967295 | string = 0xFFFFFFFF",
+        "print(s)",
+        "const t: 4294967295 | 7 | null = 0x7",
+        "print(t ?? 0)",
+      ],
+    ),
+  ).toEqual(
+    "4294967295 4294967295 7",
+  )
+})
+
+it("converts a type of literals to a float that holds each of them", () => {
+  expect(
+    prints(
+      "unions-literals-to-float",
+      [
+        "type D = 9000000000 | 1",
+        "type E = 16777216 | 1",
+        "function g(b: boolean): D { return if b { 9000000000 } else { 1 } }",
+        "function h(b: boolean): E { return if b { 16777216 } else { 1 } }",
+        "const a: f64 = g(true)",
+        "const b: f64 | null = g(false)",
+        "const c: f32 = h(true)",
+        "print(a == 9000000000.0)",
+        "print(b != null && b == 1.0)",
+        "print(c == 16777216.0)",
+        "const l: f64[] = [g(true), 0.5]",
+        "print(l[0] == 9000000000.0)",
+        "const m: { v: f64 } = { v: g(false) }",
+        "print(m.v == 1.0)",
+        "let n: f64 = 0.5",
+        "n = g(true)",
+        "print(n > 0.5)",
+        "const o = l.length > 0",
+        "const p: 7 | f64 = if o { if n > 0.5 { 7 } else { 2.5 } } else { 1.5 }",
+        "print(p is 7)",
+        "const q: 7 | f64 = if o { 7 } else { 2.5 }",
+        "print(q is 7)",
+        "function r(c: i32): 1 | 2 | f32 { return if c == 0 { 2 } else if c == 1 { 2 } else { 0.5 } }",
+        "print(r(1) is 2)",
+        "print(r(2) is f32)",
+        "function k(x: i32): i32 { return x }",
+        "function s(c: i32): 1 | 2 | f32 { return if c == 0 { 2 } else { if c == 1 { k(1); 1 } else { 2 } } }",
+        "print(s(1) is 1)",
+        "function t(c: i32, x: f32): f32 { return if c < 2 { if c == 0 { x } else { 1 } } else { if c == 2 { 2 } else { 2.5 } } }",
+        "print(t(1, 1.5) == t(0, 1.0))",
+        "print(t(3, 1.5) > t(2, 1.5))",
+        "function u(c: i32): 1 | 2 | f64 { return if c == 0 { k(1); 1 } else if c == 1 { 30 } else { 2 } }",
+        "print(u(0) is 1)",
+        "print(u(1) == 30.0)",
+        "print(u(2) is 2)",
+        "function v(c: i32): 1 | f64 | null { return if c == 0 { k(1); null } else if c == 1 { 1 } else { null } }",
+        "print(v(1) is 1)",
+      ],
+    ),
+  ).toEqual(
+    "true true true true true true false true true true true true true true true true true",
+  )
+})
+
+it("leaves out a field that is only null, and makes a list of nulls", () => {
+  expect(
+    prints(
+      "unions-only-null",
+      [
+        "type Q = { q: i32, n: null }",
+        "type R = { z: boolean }",
+        "const a: Q = { q: 1 }",
+        "const c: R | Q = { q: 3 }",
+        "if c is Q { print(c.q); print(c.n == null) }",
+        "const u: null[] | i32[] = [null, null]",
+        "print(u.length)",
+        "const v: (i32 | null)[] | string = [null]",
+        "if v is string { print(\"s\") } else { print(v.length) }",
+        "function f(x: null) { return x == \"a\" }",
+        "print(f(null))",
+        "function g(x: null) { return 5 != x }",
+        "print(g(null))",
+      ],
+    ),
+  ).toEqual(
+    "3 true 2 1 false true",
+  )
+})
+
+it("calls the function that a list was given in place of another", () => {
+  expect(
+    prints(
+      "unions-function-in-place",
+      [
+        "function inc(x: i32) { return x + 1 }",
+        "function dbl(x: i32) { return x * 2 }",
+        "function go(f: (x: i32) => i32) {",
+        "  const r = [inc]",
+        "  r[0] = f",
+        "  print(r[0](3))",
+        "}",
+        "go(dbl)",
+        "function inner(inc: (x: i32) => i32) { return [3].map(inc)[0] }",
+        "print(inner(dbl))",
+      ],
+    ),
+  ).toEqual(
+    "6 6",
+  )
+})

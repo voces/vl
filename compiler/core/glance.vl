@@ -1,0 +1,297 @@
+// What the file of a program asks of all its code before it writes any: each body is read once, and
+// goes back to bytes (`saved_code.vl:close`), since the bodies of a large program don't fit beside each other.
+
+import {
+  MAP_OP_CLEAR,
+  MAP_OP_DELETE,
+  OVar,
+  Opnd,
+  RAtomic,
+  RCall,
+  RGetField,
+  RListCut,
+  RListGet,
+  RListLen,
+  RListPush,
+  RMakeRec,
+  RMapHelperOp,
+  RMemAccess,
+  RMemOp,
+  RPrint,
+  RRawOp,
+  RValEq,
+  Rhs,
+  SEffect,
+  SGlobalSet,
+  SLet,
+  SListSet,
+  SRawOp,
+  SSetField,
+} from "../ir"
+import { fsIntrinsicSlot, fsSlotTouchesMemory } from "../check_intrinsics"
+import { typeOf } from "./boxes"
+import { BOX_LOOK, Code, KEY_HASH } from "./code"
+import { Cell, numbersSet } from "./fixed_lists"
+import { ownOf } from "./fits"
+import { readArgs, readWord } from "./map_views"
+import { Ask, askKey } from "./looks"
+import { PartOp } from "./parts"
+import { Instance } from "./record"
+import { close, open } from "./saved_code"
+import { shapeOf, structure, typeKey } from "./shapes"
+import { fieldsOf } from "./storage"
+import { BOOL, I32, STR, Types, intText, typeAt } from "./table"
+import { TextUses, textUses } from "./text_copies"
+import { isNum } from "./values"
+
+// An equality of a value of type `a` with one of type `b`, the first in the code of `by`.
+export type Compare = {
+  key: string,
+  a: i32,
+  b: i32,
+  how: Mode,
+  by: Instance,
+}
+
+// A read or write of part `at` of a value of type `t`.
+export type Touch = { t: i32, at: i32, partOp: PartOp }
+
+// A variable of `by` holds a map or a set of type `t`, or its code asks the hash of a `t`.
+export type MapUse = { t: i32, by: Instance }
+
+// A read of a map in the code of `by`: the types of what it takes, the map first, and of what it gives.
+export type MapRead = { read: Rhs, takes: i32[], gives: i32, by: Instance }
+
+export type Glance = {
+  // The fields of the records that the code makes.
+  fields: Set<string>,
+  compares: Compare[],
+  compared: Set<string>,
+  // The types of the maps and sets in its variables, each with the first function that has one, and all types seen.
+  maps: MapUse[],
+  mapped: Set<i32>,
+  // The types of the keys whose hash it asks.
+  hashes: MapUse[],
+  hashed: Set<i32>,
+  reads: MapRead[],
+  read: Set<string>,
+  // The tests of values in boxes by key: the value's type and what is asked. A type's number is no key, since
+  // it differs between builds and so would the order.
+  tests: Map<string, Ask>,
+  touched: Map<string, Touch>,
+  // The variables of modules by key, each with its type and the functions that name it.
+  cells: Map<string, Cell>,
+  // Those that one statement sets, and to a list of a few numbers.
+  lists: Map<string, Opnd[]>,
+  set: Set<string>,
+  // The functions whose numbers the code stores, by the name that a function's type has.
+  stored: Set<string>,
+  prints: boolean,
+  // Whether the code uses the linear memory.
+  memory: boolean,
+  // Whether it deletes from a map: a walk under way has to find its place again.
+  deletes: boolean,
+  // At `-O`, what each function does with a text that is one of a few.
+  texts: Map<string, TextUses>,
+}
+
+export function glanceAt(
+  ts: Types,
+  all: Instance[],
+  optimized: boolean = false,
+): Glance {
+  const g: Glance = {
+    fields: Set(),
+    compares: [],
+    compared: Set(),
+    maps: [],
+    mapped: Set(),
+    hashes: [],
+    hashed: Set(),
+    reads: [],
+    read: Set(),
+    tests: Map(),
+    touched: Map(),
+    cells: Map(),
+    lists: Map(),
+    set: Set(),
+    stored: Set(),
+    prints: false,
+    memory: false,
+    deletes: false,
+    texts: Map(),
+  }
+  for i in all { glance(ts, g, i, optimized) }
+  return g
+}
+
+// Adds what the code of `i` asks to `g`.
+export function glance(
+  ts: Types,
+  g: Glance,
+  i: Instance,
+  optimized: boolean = false,
+) {
+  const c = i.code
+  const said = open(ts, c)
+  const texts = if optimized { textUses(ts, c) } else { null }
+  if texts != null { g.texts[i.key] = texts }
+  for x in c.globals {
+    const had = g.cells[x.key]
+    if had == null {
+      g.cells[x.key] = { ty: x.ty, by: [i] }
+      mapsIn(ts, g, x.ty, i)
+    } else if had.by[had.by.length - 1] !== i {
+      had.by.push(i)
+    }
+  }
+  for name in c.numbers { g.stored.add(name) }
+  for v in c.vars { mapsIn(ts, g, v.ty, i) }
+  for n in c.stmts {
+    if n is SSetField { touch(g, c, n.sfV, n.sfIx, "write") }
+    if n is SListSet { touch(g, c, n.lsV, 0, "setAt") }
+    if n is SRawOp { g.prints = true }
+    if n is SGlobalSet {
+      const key = c.globals[n.gsSym].key
+      const vals = if g.set.has(key) { [] } else { numbersSet(c, n) }
+      g.set.add(key)
+      if vals.length > 0 { g.lists[key] = vals } else { g.lists.delete(key) }
+    }
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if r == null { continue }
+    if n is SLet && r is RMakeRec {
+      for x in fieldsOf(ts, c.vars[n.lDst].ty) { g.fields.add(x) }
+    }
+    if n is SLet && r is RRawOp && r.rwOp == "call" && r.rwHeap == BOX_LOOK {
+      const t = typeOf(c, r.rwArgs[0])
+      const a: Ask = { t, x: r.rwImm }
+      g.tests[askKey(ts, a)] = a
+    }
+    if n is SEffect && r is RPrint { g.prints = true }
+    if usesMemory(c, r) { g.memory = true }
+    if r is RMapHelperOp
+      && (r.hoOp == MAP_OP_DELETE || r.hoOp == MAP_OP_CLEAR) {
+      g.deletes = true
+    }
+    if r is RValEq { compare(ts, g, i, r) }
+    if r is RRawOp
+      && r.rwOp == "call"
+      && r.rwHeap == KEY_HASH
+      && !isKeyLeaf(r.rwImm)
+      && !g.hashed.has(r.rwImm) {
+      g.hashed.add(r.rwImm)
+      g.hashes.push({ t: r.rwImm, by: i })
+    }
+    if n is SLet { readIn(g, i, r, c.vars[n.lDst].ty) }
+    touchIn(g, c, r)
+  }
+  close(ts, c, said)
+}
+
+// ── equalities ──────────────────────────────────────────────────────────────
+
+// How two parts are compared: as keys, where every NaN is one key (T7.3), and strictly, where numbers of two types are
+// never equal: what a record holds is seen at no other type, as an element of a `readonly` list is.
+export type Mode = { keys: boolean, strict: boolean }
+
+export const KEYS: Mode = { keys: true, strict: false }
+
+export function modeOf(at: i32): Mode {
+  return { keys: at == -2 || at == -4, strict: at < -2 }
+}
+
+function nameOf(m: Mode): string {
+  return (if m.keys { "key" } else { "" })
+    + (if m.strict { "=== " } else { "== " })
+}
+
+// The function that compares an `a` with a `b` as `how` says, as calls name it.
+export function equalKey(ts: Types, a: i32, b: i32, how: Mode): string {
+  return nameOf(how)
+    + typeKey(ts, ownOf(ts, a))
+    + ","
+    + typeKey(ts, ownOf(ts, b))
+}
+
+// The function that says whether two keys of type `t` are one key of a map.
+export function sameKey(ts: Types, t: i32): string {
+  return equalKey(ts, t, t, KEYS)
+}
+
+// The function that gives the hash of a `t` as a map's key.
+export function hashKey(ts: Types, t: i32): string {
+  return "key hash " + typeKey(ts, ownOf(ts, t))
+}
+
+// Whether the code generator has the hash and the compare of keys of type `t`, a shape.
+export function isKeyLeaf(t: i32): boolean {
+  return t == STR || t == BOOL || isNum(t)
+}
+
+function compare(ts: Types, g: Glance, i: Instance, r: RValEq) {
+  const at = typesOf(i.code, [r.veL, r.veR])
+  const how = modeOf(r.veAt)
+  const key = equalKey(ts, at[0], at[1], how)
+  if g.compared.has(key) { return }
+  g.compared.add(key)
+  g.compares.push({ key, a: at[0], b: at[1], how, by: i })
+}
+
+// ── maps ────────────────────────────────────────────────────────────────────
+
+// Notes the maps and sets that a value of type `t` holds, or is.
+function mapsIn(ts: Types, g: Glance, t: i32, by: Instance) {
+  if t < 0 || g.mapped.has(t) { return }
+  g.mapped.add(t)
+  const n = typeAt(ts, structure(ts, shapeOf(ts, t)))
+  if n.form == "map" || n.form == "set" { g.maps.push({ t, by }) }
+  for k in n.kids { mapsIn(ts, g, k, by) }
+}
+
+// Notes `r`, which gives a `gives`, where it reads a map.
+function readIn(g: Glance, i: Instance, r: Rhs, gives: i32) {
+  const args = readArgs(r)
+  if args.length == 0 { return }
+  const takes = typesOf(i.code, args)
+  const key = readWord(r)
+    + " "
+    + takes.concat([gives]).map((t) => intText(t)).join(",")
+  if g.read.has(key) { return }
+  g.read.add(key)
+  g.reads.push({ read: r, takes, gives, by: i })
+}
+
+// The types of operands `os` in code `c`.
+export function typesOf(c: Code, os: Opnd[]): i32[] {
+  return os.map((o) => if o is OVar { c.vars[o.ov].ty } else { I32 })
+}
+
+// ── parts ───────────────────────────────────────────────────────────────────
+
+function touch(g: Glance, c: Code, o: Opnd, at: i32, op: PartOp) {
+  if !(o is OVar) { return }
+  const t = c.vars[o.ov].ty
+  const key = intText(t) + " " + op + " " + intText(at)
+  if !g.touched.has(key) { g.touched[key] = { t, at, partOp: op } }
+}
+
+// The part that `r` reads or writes. Any other operation on a value of several layouts is written out
+// by the walk, part by part.
+function touchIn(g: Glance, c: Code, r: Rhs) {
+  if r is RGetField { touch(g, c, r.gfV, r.gfIx, "read") }
+  else if r is RListGet { touch(g, c, r.lgV, 0, "at") }
+  else if r is RListLen { touch(g, c, r.llV, 0, "size") }
+  else if r is RListPush { touch(g, c, r.lpV, 0, "append") }
+  else if r is RListCut { touch(g, c, r.lkV, 0, "cut") }
+}
+
+// ── memory ──────────────────────────────────────────────────────────────────
+
+// Whether `r` reads or writes the linear memory, or asks its size.
+function usesMemory(c: Code, r: Rhs): boolean {
+  return r is RMemAccess
+    || r is RMemOp
+    || r is RAtomic && r.amArgs.length > 0
+    || r is RCall
+    && fsSlotTouchesMemory(fsIntrinsicSlot(c.calls[r.caCallee].key))
+}

@@ -2,12 +2,16 @@
 
 import { Call } from "../ast"
 import { OVar, ovOf, sIf } from "../ir"
-import { assign, closeBody, local, openBody, stmt } from "./code"
-import { builtOf, forEach } from "./build_lists"
-import { builtAt, intoSlot, partMade, readOf, slotOf } from "./lists"
+import { assign, closeBody, local, openBody, stmt, unwritten } from "./code"
+import { builtOf, forEach, listMade } from "./build_lists"
+import { asRead, builtAt, intoSlot, partMade, readOf, slotOf } from "./lists"
+import { functionOf } from "./known_funcs"
 import { takes } from "./list_methods"
+import { funcAt, holdsAny } from "./fits"
+import { Answer, hasHole } from "./record"
 import { restsOnWrites, stillKnown } from "./nulls"
-import { BOOL, NEVER, NOTHING, NULL, VOID } from "./table"
+import { openAt } from "./opens"
+import { BOOL, NEVER, NOTHING, NULL, UNKNOWN, VOID } from "./table"
 import { shapeOf } from "./shapes"
 import { listOf } from "./types"
 import {
@@ -15,13 +19,15 @@ import {
   Walk,
   factAt,
   fault,
+  goneBy,
   inVariable,
   isBool,
+  isGone,
   noValue,
   operand,
+  placeName,
   plain,
   raisedTo,
-  unbuilt,
 } from "./values"
 
 export function isListCall(name: string): boolean {
@@ -31,39 +37,108 @@ export function isListCall(name: string): boolean {
 // `v.map(f)` and `v.filter(f)`. Both take the elements that the list has when they begin (E11.6).
 export function listCall(
   w: Walk,
-  v: Value,
+  from: Value,
   name: string,
   n: Call,
   node: i32,
   want: i32,
 ): Value {
   if !takes(w, n, node, name, 1, 1) { return noValue() }
+  const v = asRead(w, from)
   const list = inVariable(w, v)
   const at = n.callArgs[0]
-  const g = w.run.expr(w, at, -1)
+  const wrong = w.faults.length
+  const own = w.run.innerAt(w, at)
+  if w.faults.length > wrong { return noValue() }
+  const g = if own == null { w.run.expr(w, at, -1) } else { noValue() }
   if g.ty == VOID { fault(w, at, { q: "novalue" }) }
-  if g.ty == NEVER || g.ty == VOID { return noValue() }
-  const f = inVariable(w, g)
+  if own == null && (g.ty == NEVER || g.ty == VOID) { return noValue() }
+  const value = if own == null { inVariable(w, g) } else { g }
+  // A function inside this one runs only here, so it is called as itself.
+  const f = (e: Value) => if own != null { w.run.callAgain(w, own, [at], [e], node) } else { w.run.call(w, value, [at], [e], node) }
   stillKnown(w, list, v.tick)
   if shapeOf(w.ts, readOf(w, v.ty)) == NOTHING {
-    return unbuilt(
+    return ofNone(
       w,
+      name,
+      f,
+      writtenResult(w, own ?? functionOf(w, g.ty), g.ty),
+      at,
       node,
-      "`.map()` or `.filter()` of a list that nothing is in yet",
+      want,
     )
   }
   w.b.node = node
   const since = w.tick
-  const out = if name == "map" { mapped(w, list, f, at, node, want) } else { filtered(w, list, f, at, node) }
+  const out = if name == "map" { mapped(w, list, f, at, node, want) } else { filtered(w, list, f, at) }
   // What one round writes is what the next one reads.
   restsOnWrites(w, list, since, node)
   return out
 }
 
+// The result that is written for function `a`, or for a value of function type `t`, or -1 where none is or a type
+// parameter is in it.
+function writtenResult(w: Walk, a: Answer | null, t: i32): i32 {
+  if a == null {
+    const f = funcAt(w.ts, t)
+    return if f == null { -1 } else { f.kids[f.kids.length - 1] }
+  }
+  const s = a.sig
+  return if s == null || s.result < 0 || hasHole(w.ts, s, s.result) { -1 } else { s.result }
+}
+
+// The same for a list that nothing is ever put in: another that is empty. `f` never runs, so what it gives is known
+// only where its result is written, as `written`, or else -1.
+function ofNone(
+  w: Walk,
+  name: string,
+  f: (e: Value) => Value,
+  written: i32,
+  at: i32,
+  node: i32,
+  want: i32,
+): Value {
+  const live = w.live
+  // It is walked as a function that nothing calls is: what is wrong in it at any element is told.
+  const vars = w.b.code.vars
+  const first = vars.length
+  const r = unwritten(w.b, () => f(goneBy([UNKNOWN])))
+  w.live = live
+  const hasUnknown = (t: i32) => holdsAny(w.ts, t, [UNKNOWN])
+  // Nothing uses the variables that it made.
+  for k in first until vars.length {
+    if hasUnknown(vars[k].ty) { vars[k].ty = BOOL }
+  }
+  const gives = if written >= 0 { written } else { r.ty }
+  if gives == VOID { fault(w, at, { q: "novalue" }) }
+  const isKnown = gives != VOID
+    && gives != NOTHING
+    && !isGone(gives)
+    && !hasUnknown(gives)
+  if name == "filter" && isKnown && !isBool(w, gives) {
+    fault(w, at, { q: "expected", to: BOOL, from: gives, name: "" })
+  }
+  const to = if name == "map" { builtAt(w, raisedTo(w, node) ?? want, "list") } else { -1 }
+  const ty = if to >= 0 { to } else if name == "map" && isKnown { listOf(w.ts, gives, false) } else { listOf(w.ts, openAt(w.opens, "none " + placeName(w, node), "walk"), false) }
+  w.b.node = node
+  const v = plain(
+    ty,
+    builtOf(
+      w,
+      { nodes: [], vs: [], lists: [] },
+      ty,
+      true,
+      (x, _at) => x.op,
+    ),
+  )
+  if to < 0 { v.made = listMade(w, [], node, slotOf(w, ty)) }
+  return v
+}
+
 function mapped(
   w: Walk,
   list: Value,
-  f: Value,
+  f: (e: Value) => Value,
   at: i32,
   node: i32,
   want: i32,
@@ -83,7 +158,7 @@ function mapped(
   let ty = NEVER
   let part = NEVER
   forEach(w, list, "trap", (e, _k) => {
-    const r = w.run.call(w, f, [at], [e], node)
+    const r = f(e)
     if r.ty == VOID { fault(w, at, { q: "novalue" }) }
     if r.ty == NEVER || r.ty == VOID { return }
     if to < 0 && r.ty == NULL {
@@ -111,7 +186,12 @@ function mapped(
   return v
 }
 
-function filtered(w: Walk, list: Value, f: Value, at: i32, node: i32): Value {
+function filtered(
+  w: Walk,
+  list: Value,
+  f: (e: Value) => Value,
+  at: i32,
+): Value {
   const ty = listOf(w.ts, slotOf(w, list.ty), false)
   const out = local(w.b, ty)
   assign(
@@ -122,7 +202,7 @@ function filtered(w: Walk, list: Value, f: Value, at: i32, node: i32): Value {
   let known = false
   forEach(w, list, "skip", (e, _k) => {
     const x = inVariable(w, e)
-    const r = w.run.call(w, f, [at], [x], node)
+    const r = f(x)
     if r.ty == NEVER { return }
     if !isBool(w, r.ty) {
       fault(w, at, { q: "expected", to: BOOL, from: r.ty, name: "" })

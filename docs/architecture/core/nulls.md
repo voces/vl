@@ -7,8 +7,8 @@ variable is, or a field, an element or an entry of one at any depth.
 
 **Invariant.** A value that may be null is read by one test, whatever it is stored as, and a read
 at what a test showed is void as soon as the variable is written again, and for a field, an
-element, an entry or a variable that functions share, as soon as anything that could write it has
-run.
+element, an entry or a variable that functions share, as soon as something has run that could have
+put there a value the test did not show.
 
 ## How it works
 
@@ -21,7 +21,8 @@ its own, and the reference to that is null.
 A test against `null` or a type shows what a variable is (`shownBy`), through `!`, `&&` and `||`; a test of a
 field also shows which types of a union the record that has it can be (`showSplit`). The fact holds
 in the arm that the test guards. After an `if`, a variable is known as what both arms know of it
-(`knowBoth`), or as what the one arm that comes out knows. It names the variable
+(`knowBoth`), or as what the one arm that comes out knows; an `if` that gives a value joins its
+arms the same way (`exprs.vl:ifValue`). It names the variable
 and how often it had been written, so the next write ends it, and the write starts another: the
 variable holds what was written. A test counts when it reads the variable (`sawTest`), so a write
 later in the same condition leaves nothing shown. Each arm of an `if` starts from what held before
@@ -46,6 +47,14 @@ variable's type, or the type the part was read at, `Walk.raw`), the arm is walke
 with nothing reached and its code is dropped (`ruledOut`). The part has no type in it, so nothing
 is said of a read of it.
 
+A chain that gives a value went through each of its `?.`, so its test also shows each receiver as not null
+(`receiversOf`); one that gives null shows nothing (N2.6). A test of an assignment is one of the
+variable or part that it writes (`testedSpot`). A call whose function gives `p == null` or `p != null`
+of a parameter (`guards.vl:guardIn`) is such a test of the argument: `sawCall` notes the parts that
+the call is handed before anything of it runs, and `sawCallee` which of them the function
+tests. What a caller took from that is in what a later build asks of the function
+(`reuse.vl:guardText`).
+
 `??`, `?.`, `x!`, `== null` and `print` read such a value by one test, `isNull`. A read that may find
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
 the value or null (`orNull`).
@@ -59,7 +68,7 @@ A fact about a field (`o.k.j`), or about a variable that functions share, holds 
 walk counts each call and each write to a field (`bump`), and remembers the count at the last
 write of each field name and at the last call. Such a fact stands while no call and no write to a
 field of a name on its way came after it (`stands`), whatever object the write went to: two names
-may hold one object. A call counts where the function is decided (`calls.vl:callTo`), so what the
+may hold one object. The one write that leaves it is of a value of its own type, below. A call counts where the function is decided (`calls.vl:callTo`), so what the
 language does itself, as `print` where no declaration takes the name, ends nothing.
 
 An operand keeps what a test found in it only while no later operand of the same expression writes there: the
@@ -69,10 +78,12 @@ there: the instance notes the list's type, and the program is asked what it writ
 
 A call counts as the writes of its function. A walk keeps the field names that it wrote
 (`Walk.wrote`) and the variables that functions share, each under the name of its declaration
-(`apartName`), with "()" where it called a host function or a value that may be one of several functions, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
+(`apartName`), with "()" where it called a host function that may call the program back (`hostMayCallBack`; the host's clocks and entropy write nothing) or a value that may be one of several functions, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
 walked before its call is counted (`calls.vl:run`), so the call counts those names (`bumpCall`) and
-they become the caller's own: the names of a function hold those of all that it calls. One with
-type parameters and a written result type is walked later, and its call counts as "()". A caller reads
+they become the caller's own: the names of a function hold those of all that it calls. The names only grow from
+round to round, so a call that asks for no function yet, because an argument has no type in this round,
+counts none. A call through a function type counts as "()" where the value's type doesn't say which
+function it is (`throughEnded`). A caller reads
 them as it reads the callee's result, so functions that call each other go round until the names
 stand (`solve.vl:rounds`), and a caller built again from an earlier command asks for them
 (`reuse.vl:resultText`). `effects.vl` answers a like question of finished code, after the walk; the
@@ -91,40 +102,89 @@ is written once it is made. The one object that every read of a local function's
 declared. What a test found inside a list or a record is not kept in the value: a function that
 is handed on reads that variable at its declared type.
 
+A function inside another that is called by its name begins with what stands at the call
+([N5.3](../../spec/narrowing.md#n5-3)). `handed_facts.vl:handedFacts` lists the facts of each part of a variable that it
+reads around it, and of each variable of its module that it names. They are part of the instance's key
+(`record.vl:Shown`), and the instance's walk takes them as its first facts (`knowHanded`), which end there by the
+same counts as any other. So two calls that know different things are two instances, and a body that writes the part
+ends the fact for itself. `map` and `filter` call the function that they are given the same way
+(`calls.vl:callAgain`); where a call ends one of the facts that the next one begins with, the function is walked
+again with the fact ended before the call (`turned`), and a call that assigns a variable that it is handed a fact
+of is refused by name.
+A function that is stored or handed on may run at any time: it is handed only what a test showed of a name that
+nothing assigns again, where the test looked at no field or element.
+
 An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
 last steps have two names. The first is the place: "[#" and the key by its value (`keyAt`: what
 `consts.vl:constAt` gives for a number at f32, the narrowest type a key may have, the decoded text for a string), so every spelling of one
 key has one name.
 A store at a written key counts under that name alone (`storedAt`), whatever list or map it
-writes, so it ends what is known at that key and leaves every other key. The second name,
+writes but one that its name alone reaches, so it ends what is known at that key and leaves every other key. The second name,
 "[at]", is counted once for all other statements since the last look that may write into a list
 or a map (`code.vl:changing`, `taken`): a store at any other index, a statement that takes an
 element out or moves elements, or a right-hand side that writes anything, by what the code's own
 effect table says of it (`irRhsEffect`). A push is none: it writes no place that the list has
-already. A call is no such statement: it counts as its function's writes, and a store at a written key
-in the function is "[at]" to its caller (`endsOf`), which knows no index of a callee apart. No
-element is followed into a loop.
+already. Nor is a new list or a `print`. A call is no such statement: it counts as its function's writes, and a store at a written key
+in the function is one at that key to its caller (`endsOf`): the key's name is its value, the same in every function. An
+element is followed into a loop whose text stores into no list or map (`forgetWritten`); where a statement or a
+call of a turn stores into one, `turned` has the function walked again with the element's fact ended before the
+loop, as for a field that a call in the loop writes. What a `for` goes over and the bounds of a range are read before the first turn, so
+they are read with what is known there, but for a list whose elements a test looked at: its loop reads them at each
+turn (`stmts.vl:listWalk`).
 
-Some ends are more than the language asks: the count of storing statements ("[at]"), a call whose
-function the walk reads later (one with a type parameter and a written result), and the walk of a
+Some ends are more than the language asks: the count of storing statements ("[at]"), a call of a value
+that may be any function of its type (`bumpUnknown`), and the walk of a
 function made under the test, which follows no test from outside. A mistake found at a read of a
 part whose fact ended at those alone is the core's, and is said by name ("not built yet"), not as
 a mistake of the program. Every end says the type of the parts it may reach (`bump`, `ahead`:
 `Walk.parted`), any type by default; the ends above say none (`NO_PART`), and a write of an element
 or an entry with no parts of its own says its own type (`bumpElement`). A method of a list or a map
-says its elements' type before its statements are counted (`mayWrite`). A call whose function the
-walk reads later says the elements' type of each list that it is handed, and any type for each
-other value with parts. A loop whose text stores nothing and calls nothing says none. `asKnown` notes the read (`lapsedAt`,
+says its elements' type before its statements are counted (`mayWrite`): a map's method says an entry of its own
+type, which reads as that or null; a set's says any type. A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
 `Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
 wrote the variable since, and no end since reaches a part of the read's type. `shownInside` notes
 the reads in a function made under the test (`Run.shown`), but for a name that the function
 declares and a part that it assigns. `values.vl:fault` then says the name for a mistake at such a read or at the
 expression it is an operand of.
 
+A `const` of a block in a function that a record literal begins is a record that its name alone reaches, where
+every identifier of that name in the block is the object of a read or a write of one of the literal's fields,
+outside any function made there (`nulls.vl:notesAlone`, `Walk.alone`). A method call, a spread, an argument, a
+store and a test of the whole record are other mentions. No other value holds such a record. A part that is one
+of its fields says so (`Spot.own`, from `fieldSpot`), and a write to it is counted under a name of its own
+(`ownStep`) in place of the field's name: only a write through the name ends a fact about it (`wroteField`),
+that write ends nothing else and no caller hears of it, and no call ends it (`Fact.own`, read by `stands`). A
+fact one step deeper, `p.a.f`, has the field's name for `f` and ends at any write of an `f`. A `const` that a
+list literal begins is a list that its name alone reaches where every identifier of its name is the list of a read or a write at an
+index, or of its `length`: a store at a written key of it is counted under a name of its own (`Spot.keyed`, read
+by `storedAt`), so it ends what is known at that key of that list alone and no caller hears of it, and a store
+at that key of another list ends nothing of it. A store at a key that is not written, and a call of something
+unknown, end what is known of its elements as of any list's.
+
+A write to a field ends what is known of every field of that name, but for a fact about the field itself that
+says no more than the written type of the value (`wroteField` notes it in `Walk.gave`, `gaveWithin` reads it):
+whichever record the write went to, each field of that name holds either what it held or that value. So
+`q.f = { r: 5 }` leaves `p.f` not null, and `q.f = null` ends it. A member of the fact's type that a test looked
+inside (`p.f is B` shows an `A` with the fields of a `B` too) is said by no write, whose value is known by its
+written type alone: a write of a `B` leaves the fact and a write of an `A` ends it. The fact says which of its
+steps are its place's (`Fact.hops`), and the field's name must be on its way once: with `p.next.next`, or a
+test that looked at a field of that name inside, a write of `next` may be one above or below the field.
+
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
 refuses the value, so a round that is not walked again leaves no store out.
+
+A variable with no type written that begins with a new record, or is given a record literal later, may have the wider
+type that a use gave it: `const r = { f: 7 }` is a `J` where `r` goes to a place of type `{ f: i32 | null }`
+([T4.5](../../spec/records.md#t4-5)). `beginsWith` then notes each field as what the record itself says, as a write
+to it does, so `r.f + 1` stands until something may write `f`. A record out of a call counts from before the call: where
+the call itself writes a field of that name, nothing is known of it. That holds for the records that literals in the
+initializer write out, and for one that a call there always makes (`Instance.isMaker`). A record that had a name or a
+place before (`const b = a`, `{ in: a }`, `id(a)`) may have been written since its own literal, so nothing is noted of
+its fields. Where no such note stands, in a function
+that reads a variable of the module or at an element of a list, `begunAs` puts the read in `Walk.lapsed`, so that a
+mistake there is said not to be built.
 
 A number that may be null goes to a wider number that may be null by a test
 (`values.vl:widerOrNull`). A record that may be null is read as another record only where the
@@ -132,21 +192,23 @@ other's fields lead its own (`values.vl:otherOrNull`); any other pair is refused
 record that is there is made again.
 
 **In a function value.** A function value keeps what a test showed of a constant, or of a variable that nothing
-writes again, as its type or as not null (`nulls.vl:capturedKnown`). A test told by a field ends there, since the
+writes again, as its type or as not null (`nulls.vl:handedOn`). A test told by a field ends there, since the
 field may change before the call.
 
 ## Interface
 
 - Shows a fact: `sawTest` at the read of a test, `shownBy` for the arms, `nowHolds` at a write to a
   variable, `partHolds` at a write to a field or to an element at a written index.
-- Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `bump` at a field write,
+- Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `wroteField` at a field write,
   `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
 - Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
-  written key under the key's own name.
+  written key under the key's own name. The code of `==` and `!=`, and of the walk over a map
+  (`stmts.vl:mapLoop`), runs nothing of the program, so it is left out of the count (`storedSoFar`, `storedNone`).
+- Says what type a field write put: `Walk.gave`, made by `wroteField` and read by `gaveWithin` for `stands`.
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
   read by `values.vl:fault`; `Walk.parted` by every end, with the type of the parts it may reach.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
@@ -158,10 +220,13 @@ field may change before the call.
 - A read at a type that a write since the test has made wrong: the fact is void by the count of
   writes, with no list of places that end it.
 - A read of a field or a shared variable at a type that a call or a write through another name
-  has made wrong: the fact is void by the count of calls and of writes to a field of that name.
+  has made wrong: the fact is void by the count of calls and of writes to a field of that name, less the writes of a value of
+  the type it says. A field of
+  a record that its name alone reaches has a name that only writes through it are counted under, and is
+  told that no call reaches it by `notesAlone` alone.
 - A read of an element or an entry at a type that a write into any list or map, or a call that
   makes one, has made wrong: the fact is void by one count of such statements, with no list of
-  the methods that write.
+  the methods that write. A key of a list that its name alone reaches is counted under a name of its own.
 - Two ways to ask whether a value is null: every construct calls `isNull`.
 
 ## How it is checked
@@ -171,30 +236,40 @@ print, or their refusal.
 
 ## Gaps
 
+- A record that its name alone reaches is found by the spelling of the name in its block, so the
+  mentions of another variable of that name in the block count as its own and may make the answer no. It is a `const` begun by a record literal
+  or a list literal only: not a `let` that nothing assigns, what a call or an `if` gives, or the record inside
+  `{ a: { f: 4 } }`. A write to an element says nothing of the type that it wrote: `ys[0] = 5` ends what is
+  known of `xs[0]` in another list that may be the same one.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
-  that the test's fact would not have put right (`const s: string = xs[0]`), and for a call that the
-  walk reads later whose function does write the part. Inside a function made under a test, the
+  that the test's fact would not have put right (`const s: string = xs[0]`), and for a call of
+  an unknown function that does write the part. Inside a function made under a test, the
   name is kept for every instance of the function around it, and where code outside the function
   assigns the part before a call of it.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth
   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
-  statement ends what is known of every element. No element is followed into a loop.
+  statement ends what is known of every element. In a loop, a store at another written key in the loop's own text ends the element's fact before the loop.
 - A write to a field of a record that is one of several types starts no fact.
+- A test of the `length` of a list, a map or a set shows nothing: it is no part (`spotOf`), since every store
+  and method may change it.
+- A `readonly` list or map that is another's view at a wider type has another type than the one a method
+  writes through, so the refusal after `m.delete("k")` of what a test showed of `v["k"]` is named as the core's.
+- A fact that begins at a declaration, at a call's answer or in a `match` says no count of its place's steps and
+  ends at every write to a field of a name on its way.
 - No test after a loop's end or a `break` shows anything.
 - A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
   what it tests, show nothing afterwards.
-- A `return` counts toward a result that is not written where it is in an arm that what is known
-  rules out (`Walk.ruled`), not where it follows such an `if`, another `return` or a call that never
-  returns.
+- A `return` that nothing reaches counts toward a result that is not written, as one in an arm that
+  what is known rules out does, unless a fact that the types of the call give, with no test, stands
+  there (`typedOut`): a type test that decides without a fact is not seen that way.
 - A mistake in an arm that what is known rules out is not reported where it is in a read of the part
   that rules the arm out, where the arm is one of a `match`, or where the fact is of the record
   that holds the tested field.
 - A fact about an element ends at every write into any list or map but a store at another written
-  key and a push, and also at a `print`, at a new
-  list (`code.vl:changing` leaves a push out by its kind), and at a call of a function that does one of these: the effect table has one class for all
-  writes. A class there for writes into a list or a map that exists already removes the last three.
+  key and a push, and at a call of a function that does one of these. The effect table has one class for all writes, so
+  `code.vl:changing` leaves out a push, a new list and a `print` by their kind.
 - A call through a value of a written function type ends every fact but the one below: one about a field, an element or a variable
   that functions share. A read after it that needs the fact is refused by name.
 - A test that shows a variable's type by the fields it looked at (`u is A`, told by `k: "a"`) stands over a

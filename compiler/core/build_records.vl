@@ -10,9 +10,9 @@ import {
   SHAPE_FINISH,
   ShapeForm,
 } from "../ast"
-import { findIndex, includes, mapIndexed, some } from "std:array"
+import { find, findIndex, includes, mapIndexed, some } from "std:array"
 import { Opnd, ovOf, sIf } from "../ir"
-import { BOOL, NULL, UNKNOWN } from "./table"
+import { BOOL, I32, NULL, UNKNOWN } from "./table"
 import { Binding, Building } from "./record"
 import {
   Value,
@@ -25,6 +25,7 @@ import {
   heldAs,
   noValue,
   plain,
+  raisedTo,
   readOf,
   unbuilt,
 } from "./values"
@@ -41,11 +42,11 @@ import {
 } from "./code"
 import { fieldAt, newRecord, recordNode } from "./records"
 import { givesParts, isFinished } from "./building"
-import { freeNames } from "./functions"
+import { freeNames } from "./free_names"
 import { holdsFunc, knownAs } from "./fits"
 import { heldAt } from "./types"
-import { intoPart, intoSlot } from "./lists"
-import { isNew, membersOf, unionOf } from "./shapes"
+import { intoField, intoPart, intoSlot, smallRange } from "./lists"
+import { isNew, membersOf, same, shapeOf, unionOf } from "./shapes"
 import { nodeAt, nodeChildren } from "./tree"
 
 // What `exprs.vl:store` does.
@@ -54,9 +55,9 @@ type Store = (b: Binding, v: Value, node: i32) => Value
 // Notes for `b`, a variable declared with no value, that its fields may get theirs one by one.
 export function mayBuild(w: Walk, b: Binding) {
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
-  const names: string[] = []
-  givenIn(root, b.name, names)
-  if names.length == 0
+  const given: Given[] = []
+  givenIn(root, b.name, given)
+  if given.length == 0
     || membersOf(w.ts, b.ty).length != 1
     || isNew(w.ts, knownAs(w.ts, b.ty)) {
     return
@@ -65,8 +66,13 @@ export function mayBuild(w: Walk, b: Binding) {
   if r == null { return }
   const fields: Binding[] = []
   for name, k in r.names {
-    const ty = heldAt(w.ts, r.kids[k])
-    const f = binding(b.name + "." + name, -1, ty, local(w.b, ty), false, -1)
+    // It is told apart by its first write. A later round may know it at a type with more members than the field's.
+    const first = given.find((g) => g.field == name)
+    const at = if first == null { -1 } else { first.at }
+    const raised = if at < 0 { null } else { raisedTo(w, at) }
+    const small = smallRange(shapeOf(w.ts, r.kids[k])) != null
+    const ty = if small { I32 } else if raised == null { heldAt(w.ts, r.kids[k]) } else { raised }
+    const f = binding(b.name + "." + name, at, ty, local(w.b, ty), false, -1)
     f.written = true
     fields.push(f)
     w.unset = w.unset.concat([f.slot])
@@ -80,7 +86,7 @@ export function mayBuild(w: Walk, b: Binding) {
     names: r.names,
     fields,
     made: flag(),
-    has: if names.includes("") { fields.map((_f) => flag()) } else { [] },
+    has: if given.some((g) => g.field == "") { fields.map((_f) => flag()) } else { [] },
     loops: w.loops.length,
     begun: false,
     uses: [],
@@ -131,16 +137,19 @@ function partOf(node: i32): { of: string, field: string } | null {
   }
 }
 
-// The fields of a variable `name` that the code at `node` writes, and "" where it finishes one.
-function givenIn(node: i32, name: string, out: string[]) {
+// A write to a field of a variable, or "" where the variable is finished.
+type Given = { field: string, at: i32 }
+
+// The writes to fields of a variable `name` in the code at `node`, and where it finishes one.
+function givenIn(node: i32, name: string, out: Given[]) {
   if node < 0 { return }
   const n = nodeAt(node)
   if n is ShapeForm && n.shKind == SHAPE_FINISH && n.shName == name {
-    out.push("")
+    out.push({ field: "", at: node })
   }
   if n is BinExpr && n.binOp == "=" {
     const to = partOf(n.binLeft)
-    if to != null && to.of == name { out.push(to.field) }
+    if to != null && to.of == name { out.push({ field: to.field, at: node }) }
   }
   for k in nodeChildren(node) { givenIn(k, name, out) }
 }
@@ -153,6 +162,7 @@ function maybeMade(w: Walk, p: Building): boolean {
 function isMade(p: Building): Opnd { return ovOf(p.made) }
 
 function madeRecord(w: Walk, b: Binding): Opnd {
+  if b.common >= 0 { return readOf(w, b, w.b.node).op }
   return if b.cell == "" { ovOf(b.slot) } else { readGlobal(w.b, b.cell, b.ty) }
 }
 
@@ -179,6 +189,7 @@ export function readPart(
   if !maybeMade(w, p) {
     return plain(f.ty, stageAt(w.b, f.ty, ovOf(f.slot), w.b.at.length))
   }
+  if isWider(w, b, f, k) { return unbuilt(w, node, WIDER) }
   return plain(
     f.ty,
     choice(
@@ -213,6 +224,22 @@ export function partGiven(
   return p.fields[k]
 }
 
+// `v` as field `name` of record `b` keeps it: a field of a storage width has its low bits.
+export function asKept(
+  w: Walk,
+  b: Binding,
+  name: string,
+  v: Value,
+  node: i32,
+): Value {
+  const r = recordNode(w, b.ty)
+  const k = if r == null { -1 } else { r.names.indexOf(name) }
+  if r == null || k < 0 || smallRange(shapeOf(w.ts, r.kids[k])) == null {
+    return v
+  }
+  return plain(I32, intoField(w, v, r.kids[k], node))
+}
+
 function refusesFunctions(w: Walk, b: Binding): boolean {
   if !holdsFunc(w.ts, b.ty) { return false }
   fault(w, b.node, { q: "function field" })
@@ -236,6 +263,10 @@ export function partHasValue(
   const again = maybeMade(w, p)
   if p.has.length > 0 { assign(w.b, p.has[k], imm(BOOL, 1)) }
   if again {
+    if isWider(w, b, f, k) {
+      unbuilt(w, node, WIDER)
+      return
+    }
     const outer = openBody(w.b)
     const v = intoPart(
       w,
@@ -263,6 +294,14 @@ export function partHasValue(
   } else {
     for s in body { w.b.at.push(s) }
   }
+}
+
+const WIDER = "a record that may be made already, with a field that several types are put in"
+
+// Whether variable `f` of field `k` of record `b` is known at another type than the field.
+function isWider(w: Walk, b: Binding, f: Binding, k: i32): boolean {
+  const r = recordNode(w, b.ty)
+  return r != null && !same(w.ts, f.ty, heldAt(w.ts, r.kids[k]))
 }
 
 function whereMade(w: Walk, p: Building, yes: i32[], no: i32[]) {
@@ -309,13 +348,36 @@ export function finished(w: Walk, n: ShapeForm, node: i32): Value {
   w.unset = w.unset.concat([p.made])
   const record = () => heldAs(w, madeRecord(w, b), b.ty, ty)
   if whole { return plain(ty, record()) }
-  if b.cell != "" {
+  if b.cell != "" || b.common >= 0 {
     return unbuilt(w, node, "`finish` of a record that functions share")
   }
-  let from = (): Opnd => heldAs(w, newOf(w, b, p, node), knownAs(w.ts, b.ty), ty)
-  for has in p.has {
-    const yes = from
-    from = () => choice(w, ty, ovOf(has), yes, () => heldAs(w, imm(NULL, 0), NULL, ty))
-  }
-  return plain(ty, choice(w, ty, isMade(p), record, from))
+  const fresh = () => heldAs(w, newOf(w, b, p, node), knownAs(w.ts, b.ty), ty)
+  return plain(
+    ty,
+    choice(
+      w,
+      ty,
+      isMade(p),
+      record,
+      () => whereAll(w, p.has, p.has.length, ty, fresh),
+    ),
+  )
+}
+
+// What `made` writes, of type `ty`, or null where one of the first `n` variables of `has` is false.
+function whereAll(
+  w: Walk,
+  has: i32[],
+  n: i32,
+  ty: i32,
+  made: () => Opnd,
+): Opnd {
+  if n == 0 { return made() }
+  return choice(
+    w,
+    ty,
+    ovOf(has[n - 1]),
+    () => whereAll(w, has, n - 1, ty, made),
+    () => heldAs(w, imm(NULL, 0), NULL, ty),
+  )
 }

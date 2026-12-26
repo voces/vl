@@ -24,8 +24,9 @@ refusals in the same order.
 3. `compiler/core/exprs.vl` and `compiler/core/stmts.vl` type each expression and write its code in
    the same step, as the IR's own statements ([`ir-unit`](../ir-unit.md)). Where the IR has a rep the
    code holds a core type, and where it has a function's number it holds the instance's key.
-4. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
-   hands every function to today's passes and lowering.
+4. `compiler/core/glance.vl` reads all the code once for what the whole file depends on, such as which types
+   are compared. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
+   hands every function to today's passes and lowering, one at a time.
    `compiler/core/places.vl` says which function and which statement built each run of the file's bytes, for
    the names and lines of a trap.
 
@@ -44,6 +45,11 @@ that asks (`compiler/core/solve.vl:settle`). Functions that call each other go i
 begins as `never` and only rises, and the outermost of them is walked again until nothing a caller
 reads of any of them changes. One limit on rounds holds for a ring and those inside it. A ring that
 passes it is a fault of the compiler and is reported.
+
+What the functions of a ring write (`Instance.ends`) grows with the rounds too, and mostly tells a walk nothing. So a
+walk notes each call it made of a function that still waits (`Instance.leans`), and each name whose writes
+it asked after (`Instance.relied`). Where writes alone grew in a round, `spread` hands them along those calls, and the
+ring is walked again only if a walk had relied on a name that a call turns out to write.
 
 **Variables that functions share.** A module's variable that a function holds or an import can name
 is a **cell** (`Answer.cell`): an instance whose body is the value it begins with. Each module is
@@ -118,7 +124,8 @@ number: a float by the type's bounds, and by cutting off its fraction unless it 
 whole number by its low bits. Where the type doesn't hold it, one function of the file prints the
 cast's place, the number and why, and the program traps. The report is a call so that a small
 function around a cast stays small enough to be copied into its callers. A whole number in a string is a hole of the join around it
-(`strings.vl:wholeHole`), which writes its digits in place with std's own function.
+(`strings.vl:wholeHole`), which writes its digits in place with std's own function. So is a call of `std:fmt`'s
+`toString` on one (`std_calls.vl:isWholeText`), and no string is made for its digits.
 
 **One name for several functions.** `overloads.vl:meaningsOf` lists what a name means in a module: its
 own functions and those it imports, whose first parameters are of kinds that share no value
@@ -195,6 +202,11 @@ fields side by side ([`flat-lists`](../flat-lists.md)); the core's list operatio
 A record that the host may hold is never taken apart. The host sees what the export section names, and
 the plan has to know each of those functions and variables (`umExports`, `umHostGlobals`). `fileOf` writes
 the section from one list, and a name in it that the plan was not told of stops the build.
+
+A function that asks which of a few texts it was handed has a copy for each fixed text that calls hand
+it, eight at most (`text_copies.vl:textCopies`). `caseOf(cp, "upperAscii")` in a loop then asks nothing. The
+copies are made of the code that the walk left, so no type and no message depends on them. A parameter that
+its function writes is never taken as known.
 
 ## What a function's code holds of other declarations
 

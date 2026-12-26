@@ -33,7 +33,7 @@ import { functionOf } from "./known_funcs"
 import { commonNumber, fieldOf, join } from "./joins"
 import { looksAt } from "./kind_forms"
 import { listNode, madeElement, readOf } from "./lists"
-import { isOpen, openAt } from "./opens"
+import { givenAt, isOpen, isOwnOpen, openAt } from "./opens"
 import { broughtTo, meaningsIn, takersOf } from "./overloads"
 import {
   Answer,
@@ -67,6 +67,7 @@ import {
 } from "./table"
 import {
   answerOf,
+  holedSignature,
   partAt,
   resultAtNode,
   signatureOf,
@@ -258,7 +259,12 @@ export function boundBy(
     )
     return if free { want } else { own }
   }
-  let out = met.mapIndexed(bound)
+  const placeOfHole = (k: i32) => "of " + placeName(w, node) + " " + h.names[k]
+  // What the uses of the result said in an earlier round.
+  let out = met.mapIndexed((found, k) => {
+    const t = bound(found, k)
+    return if t < 0 { givenAt(w.opens, placeOfHole(k)) } else { t }
+  })
   // What a function gives rests on what it takes, and so on the types that the other arguments bind.
   const funcs: i32[] = []
   for p, i in s.params {
@@ -319,11 +325,7 @@ export function boundBy(
       )
       if found.length > 0 { return typeOf(w, found) }
     }
-    return openAt(
-      w.opens,
-      "of " + placeName(w, node) + " " + h.names[k],
-      "walk",
-    )
+    return openAt(w.opens, placeOfHole(k), "walk")
   })
   return if isBounded(w, a, h, out, node) { out } else { null }
 }
@@ -687,7 +689,8 @@ function isBounded(
   for name, k in h.names { own.i.types[name] = args[k] }
   for t, k in args {
     const at = fnTpBoundOf(a.node, k)
-    if at < 0 { continue }
+    // One that is still open is asked once a use says what it is.
+    if at < 0 || isOpen(w.opens, t) { continue }
     const lacks = missingIn(w, own, a.node, t, annTsOf(at), node, false)
     if own.faults.length > 0 {
       for f in own.faults { w.faults.push(f) }
@@ -762,7 +765,7 @@ export function grantOf(
   name: string,
   node: i32,
 ): Value | null {
-  // A function inside another has no bounds of its own.
+  // A function inside another is walked for its calls alone, at the types that they give.
   const k = if w.i.name.includes("/") { -1 } else { w.i.args.indexOf(t) }
   const d = if k < 0 { null } else { nodeAt(w.i.decl) }
   if !(d is FuncDecl) { return null }
@@ -898,7 +901,10 @@ function methodIn(
     at,
     if a == null { null } else { a.sig },
   )
-  if lacks != null || a == null { return lacks }
+  if lacks != null && a != null {
+    return { part: "unfit", name: lacks.name, ty: lacks.ty }
+  }
+  if a == null { return lacks }
   // The body looks the method up from its own module, which has to give the caller's.
   if own.m.key != w.m.key {
     const b = if isOpen(w.opens, t) { null } else { foundIn(w, own.m, t, tsTextAt(at)) }
@@ -960,21 +966,22 @@ function methodBy(
 export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
   const i = w.i
   if d.fnTyParams.length == 0 { return }
-  if i.name.includes("/") {
-    // Those of the function around it come first, and a call leaves none of its own open.
-    const first = i.args.length - d.fnTyParams.length
-    for name, k in d.fnTyParams { i.types[name] = i.args[first + k] }
+  // Those of the functions around it come first.
+  const first = i.args.length - d.fnTyParams.length
+  const args = i.args.slice(first)
+  if args.every((t) => !isOpen(w.opens, t)) {
+    for name, k in d.fnTyParams { i.types[name] = args[k] }
     return
   }
-  const s = answerOf(w, i.home, d.fnName).sig
+  const s = if i.name.includes("/") { innerSignature(w, d) } else { answerOf(w, i.home, d.fnName).sig }
   const h = if s == null { null } else { s.holes }
   for name, k in d.fnTyParams {
-    const t = i.args[k]
+    const t = args[k]
     if !isOpen(w.opens, t) {
       i.types[name] = t
       continue
     }
-    const own = openAt(w.opens, "type " + name, "walk")
+    const own = if isOwnOpen(w.opens, t) { t } else { openAt(w.opens, "type " + name, "walk") }
     i.types[name] = own
     if s == null || h == null { continue }
     const met: Met[] = []
@@ -991,6 +998,13 @@ export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
     }
     for m in met { meets(w, m.v.ty, own, "place", -1) }
   }
+}
+
+// The signature of `d`, a function inside another whose body `w` walks, with its type parameters open.
+function innerSignature(w: Walk, d: FuncDecl): Signature | null {
+  const own = newWalk(w.run, asideOf(w.m))
+  for name, t in w.i.types { own.i.types[name] = t }
+  return holedSignature(own, w.i.name, w.i.decl, d)
 }
 
 // The body of function `decl` gives a `t` where its result is written with a type parameter that is open.

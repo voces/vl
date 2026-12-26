@@ -66,9 +66,12 @@ import {
   typeOfDecl,
   typeOfPart,
   typeOfResult,
+  typeofIn,
 } from "./annotations"
 import { fieldOf, split, writtenTwins } from "./joins"
-import { baseOf, isBox, shapeOf, structure } from "./shapes"
+import { hasOwnHash, knownAs } from "./fits"
+import { overlap } from "./overlaps"
+import { baseOf, isOfBlock, shapeOf, structure } from "./shapes"
 import { newtypeOf } from "./types"
 import {
   Binding,
@@ -99,7 +102,7 @@ import { annTsOf, nodeAt, nodeChildren } from "./tree"
 // What `name` is at the top level of `m`. The question is logged with the asking instance, the
 // answer "absent" too, and answered once: what is wrong with the declaration is the module's.
 export function answerOf(w: Walk, m: Module, name: string): Answer {
-  noteAsk(w.i, "name", m.key, name, null)
+  noteAsk(w.run.all, w.i, "name", m.key, name, null)
   const had = m.answers[name]
   if had != null { return had }
   const from = m.imports[name]
@@ -185,7 +188,7 @@ export function passedOn(
 // What the public name `name` of module `key` is, or null for one that the program doesn't hold.
 export function publicOf(w: Walk, key: string, name: string): Answer | null {
   const m = w.run.modules[key]
-  noteAsk(w.i, "public", key, name, null)
+  noteAsk(w.run.all, w.i, "public", key, name, null)
   const from = if m == null { null } else { m.exports[name] }
   return if m == null || from == null { null } else if from.key == key { answerOf(w, m, from.name) } else { passedOn(w, m, name, from) }
 }
@@ -202,6 +205,7 @@ function kept(m: Module, name: string, means: AnswerKind, node: i32): Answer {
     around: [],
     reach: [],
     within: null,
+    shown: [],
   }
   m.answers[name] = a
   return a
@@ -379,7 +383,7 @@ function isStill(a: Answer): boolean {
 
 // The variable that answer `a` stands for, in `cell`, as walk `w` reads and writes it.
 export function cellBinding(w: Walk, a: Answer, cell: Instance): Binding {
-  noteAsk(w.i, "cell", a.home.key, a.name, cell)
+  noteAsk(w.run.all, w.i, "cell", a.home.key, a.name, cell)
   settle(w.run.solve, cell, w.i, w.run.walk)
   const d = if a.node < 0 { null } else { nodeAt(a.node) }
   const b = binding(
@@ -422,6 +426,17 @@ export function typeWritten(w: Walk, name: string): i32 {
   return if d == null || d.params.length > 0 { -1 } else { typeOfDecl(w.ts, d, [], scopeOf(w, [])) }
 }
 
+// Has `w`, the walk of a module's start, say what is wrong with each `typeof` that a declaration of the
+// module stands for, also where nothing names the type.
+export function checkTypeofs(w: Walk) {
+  for name, d in w.m.names.decls {
+    const isOwn = !w.m.imports.has(name) && !isOfBlock(d.key)
+    if isOwn && d.params.length == 0 && typeofIn(d) >= 0 {
+      typeWritten(w, name)
+    }
+  }
+}
+
 // The type named `name` where `w` is, or -1 where it has none that is built.
 export function typeNamed(w: Walk, name: string): i32 {
   const own = w.i.types[name]
@@ -442,7 +457,7 @@ function scopeOf(w: Walk, problems: Problem[]): Scope {
   return {
     names: {
       decls: w.m.names.decls,
-      valueType: (at, _args) => typeOfValue(w, at),
+      valueType: (at, args, top) => if args.length == 0 { typeOfValue(w, at, top) } else { noTypeOf(w, at) },
     },
     vars: w.i.types,
     problems,
@@ -450,26 +465,44 @@ function scopeOf(w: Walk, problems: Problem[]): Scope {
   }
 }
 
-// The type of the variable or the field that `typeof` names at `node`, or -1 after a fault.
-function typeOfValue(w: Walk, node: i32): i32 {
-  const n = nodeAt(node)
-  if n is Paren { return typeOfValue(w, n.parInner) }
-  if n is Ident {
-    const b = bindingOf(w, n.identName)
-    const v = if b == null { topConst(w, n.identName, node).ty } else { b.ty }
-    if b != null && b.func != null {
-      fault(w, node, { q: "unbuilt", name: "`typeof` of this" })
-    }
-    return if v == NEVER { -1 } else { v }
-  }
-  if n is Member {
-    const of = typeOfValue(w, n.memObj)
-    if of < 0 { return -1 }
-    const t = fieldOf(w.ts, of, n.memProp)
-    if t >= 0 { return t }
-  }
+function noTypeOf(w: Walk, node: i32): i32 {
   fault(w, node, { q: "unbuilt", name: "`typeof` of this" })
   return -1
+}
+
+// The module's own variable `name` where the walk of its start has declared it, or null.
+function outermost(w: Walk, name: string): Binding | null {
+  if !w.top { return null }
+  let b = bindingOf(w, name)
+  while b != null && b.depth > 0 {
+    b = if b.hides < 0 { null } else { w.names[b.hides] }
+  }
+  return b
+}
+
+// The type of the variable or the field that `typeof` names at `node`, or -1 after a fault. `top` is
+// whether only the module's own names are seen there.
+function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
+  const n = nodeAt(node)
+  if n is Paren { return typeOfValue(w, n.parInner, top) }
+  if n is Ident {
+    const b = if top { outermost(w, n.identName) } else { bindingOf(w, n.identName) }
+    if b != null && b.func != null { return noTypeOf(w, node) }
+    if b == null {
+      // A variable that only the start names has its type there alone.
+      const a = answerOf(w, w.m, n.identName)
+      if a.means == "variable" && a.cell == null { return noTypeOf(w, node) }
+    }
+    const v = if b == null { topConst(w, n.identName, node).ty } else { b.ty }
+    return if v == NEVER { -1 } else { knownAs(w.ts, v) }
+  }
+  if n is Member {
+    const of = typeOfValue(w, n.memObj, top)
+    if of < 0 { return -1 }
+    const t = fieldOf(w.ts, of, n.memProp)
+    if t >= 0 { return knownAs(w.ts, t) }
+  }
+  return noTypeOf(w, node)
 }
 
 // The type written for a function's result at annotation `node`.
@@ -489,6 +522,8 @@ function written(w: Walk, node: i32, result: boolean): i32 {
       shapeOf(w.ts, t),
       w.i.types.values().map((v) => shapeOf(w.ts, v)),
     ) {
+    // What is wrong with a named type is said where it is declared.
+    if isAmiss(w.ts, shapeOf(w.ts, t), []) { return UNKNOWN }
     fault(w, node, { q: "unbuilt", name: "a value of this type" })
     return NEVER
   }
@@ -543,6 +578,23 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
   }
 }
 
+// The signature of `d`, a function at `at` that is written inside another, with a hole for each type parameter.
+// `own` is a walk of no code that knows the types around it, and `name` tells its holes from those of others.
+export function holedSignature(
+  own: Walk,
+  name: string,
+  at: i32,
+  d: FuncDecl,
+): Signature | null {
+  for p in d.fnTyParams {
+    const t = newtypeOf(own.ts, own.m.key + "#" + name + "#" + p, [])
+    setBody(own.ts, t, I32)
+    own.ts.params.add(t)
+    own.i.types[p] = t
+  }
+  return signatureOf(own, at, d)
+}
+
 // Whether `t` is the type of `__callsite__`: `{ file: string, line: i32, col: i32 }`.
 export function isPlace(ts: Types, t: i32): boolean {
   const n = typeNode(ts, structure(ts, t))
@@ -555,8 +607,35 @@ export function isPlace(ts: Types, t: i32): boolean {
   })
 }
 
-// Whether the walk can hold a value of shape `t`, a part of each of `open`.
-function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
+// Whether a map can have keys of type `k`: not null alone, nor a type whose own values the core can't compare.
+function isBuiltKey(ts: Types, k: i32): boolean {
+  if shapeOf(ts, k) == NULL { return false }
+  return !hasOwnHash(ts, k) || overlap(ts, k, k).how == "some"
+}
+
+// Whether something in shape `t` is no type, or a union whose members no test tells apart.
+function isAmiss(ts: Types, t: i32, seen: i32[]): boolean {
+  if t == UNKNOWN { return true }
+  if t < 0 || seen.includes(t) { return false }
+  seen.push(t)
+  const n = typeNode(ts, structure(ts, t))
+  return n.form == "union" && writtenTwins(ts, t) != null
+    || n.kids.some((k) => isAmiss(ts, shapeOf(ts, k), seen))
+}
+
+// Whether the walk can hold a value of shape `t`, where it can hold each of `given`.
+function isBuilt(ts: Types, t: i32, given: i32[]): boolean {
+  const done: Set<i32> = Set()
+  for g in given { done.add(g) }
+  const all = isBuiltPast(ts, t, done)
+  if all && given.length == 0 {
+    for d in done { ts.built.add(d) }
+  }
+  return all
+}
+
+// The same past the shapes `done`: one that can't be held makes the whole one that can't.
+function isBuiltPast(ts: Types, t: i32, done: Set<i32>): boolean {
   if isNum(t)
     || t == BOOL
     || t == STR
@@ -564,20 +643,24 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
     || t == VOID
     || t == NEVER
     || t == NULL
-    || open.includes(t) {
+    || done.has(t)
+    || ts.built.has(t) {
     return true
   }
+  done.add(t)
   const n = typeNode(ts, structure(ts, t))
   if n.form == "strLit" || n.form == "intLit" || n.form == "boolLit" {
     return true
   }
+  // A type parameter may stand for one of several functions.
+  if n.form == "known" { return true }
   if n.form == "new" {
-    return isBuilt(ts, shapeOf(ts, baseOf(ts, t)), open.concat([t]))
+    return isBuiltPast(ts, shapeOf(ts, baseOf(ts, t)), done)
   }
   if n.form == "union" {
     for k in n.kids {
       const m = shapeOf(ts, k)
-      if !isBuilt(ts, m, open) { return false }
+      if !isBuiltPast(ts, m, done) { return false }
     }
     return writtenTwins(ts, t) == null
   }
@@ -588,17 +671,13 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
     && n.form != "func" {
     return false
   }
-  // A key is hashed, and neither null alone nor a value in a box has a hash here.
   const keyed = n.form == "map" || n.form == "set"
-  if keyed && (shapeOf(ts, n.kids[0]) == NULL || isBox(ts, n.kids[0])) {
-    return false
-  }
-  const inner = open.concat([t])
+  if keyed && !isBuiltKey(ts, n.kids[0]) { return false }
   return n.kids.every((k) => {
     const s = shapeOf(ts, k)
     return (s == VOID || s == NEVER) && n.form == "func"
-      || s >= U8 && s <= I16 && n.form == "list"
-      || s != VOID && s != NEVER && isBuilt(ts, s, inner)
+      || s >= U8 && s <= I16 && (n.form == "list" || n.form == "record")
+      || s != VOID && s != NEVER && isBuiltPast(ts, s, done)
   })
 }
 

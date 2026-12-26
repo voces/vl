@@ -34,6 +34,9 @@ don't change when another module does.
 | `names.vl` | which declaration a name means, and what is wrong with a name | `compiler/core/names.vl:namesOf`, `compiler/core/name_words.vl:nameWords` |
 | `syntax.vl` | what is wrong with a number or an `extern` whatever its type | `compiler/core/syntax.vl:wrongNumbers`, `compiler/core/syntax.vl:wrongExterns` |
 | `words.vl`, `place_words.vl` | the sentence of a fault, from its facts and from the text around it | `compiler/core/words.vl:words`, `compiler/core/place_words.vl:wordsAt` |
+| `advice.vl` | what a sentence adds about how to put a mistake right | `compiler/core/advice.vl:widerNote`, `compiler/core/advice.vl:nullNote` |
+| `use_advice.vl` | the same for how a value is used: a name that hides a function, a branch or call that gives nothing | `compiler/core/use_advice.vl:hidesNote`, `compiler/core/use_advice.vl:nameFirst` |
+| `around.vl` | what holds a node, and how a value is written | `compiler/core/around.vl:aroundAll` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 
 One function answers each question. A caller that combines two of them to decide a third is asking
@@ -43,7 +46,7 @@ The core has no module-level mutable state. A function takes the table it works 
 argument. It imports the syntax tree, `bind.vl`, `rep_node.vl`, `intern.vl`, `strutil.vl` and
 `const_exact.vl`, and nothing of `check_*`, `emit_*`, `elab_*` or `inst_*`. For the names it offers
 in an error it also reads `check_suggest.vl`, whose answers depend on spellings alone,
-`check_diag_text.vl` and `missing_import.vl`.
+`refusal_text.vl` and `missing_import.vl`.
 
 ## How it works
 
@@ -55,14 +58,16 @@ itself; `baseOf` is the one way to what it is made of, and storage, reads and te
 
 **Kept answers.** `membersOf`, `stands`, `tests`, `deliver`, `split` and `join` keep their answers
 in the `Types` table, by handle. An answer rests on the bodies of the names in it, which are set
-before it is asked, and on `knownFits`, so none is ever dropped. No answer rests on what a slot
-holds: a slot whose type is still open has another handle once it is settled. `deliver` also keeps
-the answer for each record of a union, because each arm of a long `match` leaves another union of
-the same records. It doesn't for a record a test showed, whose answer rests on the other members, or
-inside a question still open. Members are found by key, so listing or joining a union costs about
-one step for each member. In the first delivery of a union of records, a record known as a member of
-the place goes to that member, and is asked about only the members it isn't known as. `brokenBy`
-keeps the types that a part has in the values of a slot in the closed table, which nothing changes.
+before it is asked, and on `knownFits`. Those are dropped together (`table.vl:dropAnswers`) where
+the walk of a function begins and where it ends, if `knownFits` was asked since: each function asks
+it itself and is noted as asking, so that an edit of the function asked about walks it again. No answer rests on what a slot holds: a slot whose type is still open has another
+handle once it is settled. `deliver` also keeps the answer for each record of a union, because each
+arm of a long `match` leaves another union of the same records. It doesn't for a record a test
+showed, whose answer rests on the other members, or inside a question still open. Members are found
+by key, so listing or joining a union costs about one step for each member. In the first delivery of
+a union of records, a record known as a member of the place goes to that member, and is asked about
+only the members it isn't known as. `brokenBy` keeps the types that a part has in the values of a
+slot in the closed table, which nothing changes.
 
 **Recursive types.** A type's nodes form a graph. The nodes that contain each other are taken as
 one group and split by what tells them apart until nothing does, which is how a minimal automaton
@@ -203,6 +208,10 @@ record's layout only where the program makes a record with those fields (`progra
 test shows a record of two types' fields that mostly no value has. A rep is a
 `RepNode`, the vocabulary of today's IR ([`rep`](../rep/README.md)).
 
+**Fixed texts.** A text of the program is one global, a string with a backing of its own size, since a string is
+appended to in place where its backing has room. A short one lists its bytes there. The others start as zeros,
+and the start function fills them from one data segment before it runs any module (`text_data.vl:textData`).
+
 ## One module or the whole program
 
 | A module settles it | Needs every module |
@@ -225,7 +234,15 @@ test shows a record of two types' fields that mostly no value has. A rep is a
 ## How it is checked
 
 - `scripts/both-cores.vl` runs every program of the repository on the core and grades it by what the
-  program declares. The gate row `both cores` holds `scripts/both-cores/right.txt`.
+  program declares. The gate rows `both cores`, one for each quarter of them, hold
+  `scripts/both-cores/right.txt`.
+- `scripts/new-core-fixpoint.vl` has the core build the compiler with both cores, and that compiler build
+  itself: the two are the same bytes. With `--programs` it builds every program with that compiler and with the one
+  that today's core builds, and compares words and bytes. The gate row `new core builds itself` has the core build
+  today's compiler (`--entry`), which then writes for itself the bytes that it always writes.
+- `scripts/lib/todays_core.vl` lists the files that leave with today's core. `scripts/arch-ratchets.vl`
+  counts the names that every other file of the compiler imports from them, the code generator's
+  apart, and neither number may rise.
 - `tests/vl/core/` has a test for each rule, with the spec's own examples.
 - A test that compiles a program links nearly the whole compiler, which takes minutes, so those tests are
   modules of two files and share their builds: `tests/vl/core/linked_values.test.vl` for values and their types,

@@ -62,12 +62,13 @@ import {
 } from "../ir"
 import { irRhsEffect } from "../ir_effect"
 import { startsWith } from "std:str"
-import { Code, TRAP_END } from "./code"
+import { Code, TRAP_END, isFunctionObject } from "./code"
 import { ownOf } from "./fits"
 import { WALK_COUNT } from "./maps"
 import { Instance, Instances } from "./record"
-import { fill, pack } from "./saved_code"
-import { shapeOf, structure } from "./shapes"
+import { THROUGH } from "./routes"
+import { close, open } from "./saved_code"
+import { shapeOf, structure, typeKey } from "./shapes"
 import {
   BOOL,
   F32,
@@ -178,8 +179,8 @@ export type Effects = {
   spilt: Map<i32, boolean>,
   // The functions that a host function may call back.
   exports: Instance[],
-  // Whether a body kept as bytes goes back to them once it is asked, since nothing builds it.
-  packs: boolean,
+  // The numbers of those that stand at each written function type, by the key of a call through it.
+  through: Map<string, i32[]>,
 }
 
 // The variables asked about whose objects `e` itself, and not only what it calls, may change.
@@ -199,8 +200,15 @@ export function newEffects(
   ts: Types,
   all: Instances,
   exports: Instance[],
-  packs: boolean,
 ): Effects {
+  const through: Map<string, i32[]> = Map()
+  for i, k in all.list {
+    const s = i.stands
+    if s == null { continue }
+    const key = THROUGH + typeKey(ts, s.func)
+    const had = through[key]
+    if had == null { through[key] = [k] } else { had.push(k) }
+  }
   return {
     ts,
     all,
@@ -209,8 +217,15 @@ export function newEffects(
     names: [],
     spilt: Map(),
     exports,
-    packs,
+    through,
   }
+}
+
+// The numbers of the functions that a call of `key` may run: the one of the name, or each that stands at the
+// written type that it goes through.
+export function runBy(fx: Effects, key: string): i32[] {
+  const k = fx.all.byKey[key]
+  return if k == null { fx.through[key] ?? [] } else { [k] }
 }
 
 // Asks about the variable `key` too. To come before the first function's effects.
@@ -472,7 +487,10 @@ function valueOf(r: Reading, h: Rhs, id: i32): Places {
   if h is RCall { return called(r, h, id) }
   if h is RGlobalGet {
     const ps: Places = Map()
-    const key = r.code.globals[h.ggSym].key
+    const g = r.code.globals[h.ggSym]
+    // Nothing changes such an object.
+    if isFunctionObject(r.fx.ts, g) { return ps }
+    const key = g.key
     const n = r.fx.asked[key]
     if n != null { ps[place(ASKED, n)] = true }
     else if !isOwnOfStd(key) { ps[ELSEWHERE] = true }
@@ -633,8 +651,15 @@ function called(r: Reading, h: RCall, id: i32): Places {
 // Notes what a run of function `key` over `args` does at statement `id`, and gives what it returns.
 function does(r: Reading, key: string, args: Places[], id: i32): Places {
   const e = r.fx.of[key]
-  // A callee that is not read yet: its caller is read again after it.
-  if e == null { return Map() }
+  if e == null {
+    const out: Places = Map()
+    // One that is not read yet does nothing here: its caller is read again after it.
+    if r.fx.all.byKey.has(key) { return out }
+    for k in r.fx.through[key] ?? [] {
+      addAll(out, does(r, r.fx.all.list[k].key, args, id))
+    }
+    return out
+  }
   const from = (ps: Places): Places => {
     const out: Places = Map()
     for p, _t in ps {
@@ -706,7 +731,11 @@ function calleesOf(fx: Effects, code: Code): string[] {
   const out: string[] = []
   let back = false
   for c in code.calls {
-    if !c.host { out.push(c.key) } else if c.back { back = true }
+    if !c.host {
+      for k in runBy(fx, c.key) { out.push(fx.all.list[k].key) }
+    } else if c.back {
+      back = true
+    }
   }
   if back {
     for x in fx.exports { out.push(x.key) }
@@ -720,7 +749,9 @@ export function ensure(fx: Effects, keys: string[]) {
   const seen: Map<string, boolean> = Map()
   // A chain of calls may be longer than the stack is deep. "" says that the one below it is done.
   const todo: string[] = []
-  for k in keys { todo.push(k) }
+  for key in keys {
+    for k in runBy(fx, key) { todo.push(fx.all.list[k].key) }
+  }
   while todo.length > 0 {
     const key = todo.pop()
     if key == "" {
@@ -745,8 +776,6 @@ export function ensure(fx: Effects, keys: string[]) {
       if had == null { callers[c] = [k] } else { had.push(k) }
     }
   }
-  const packed = order.map((i) => i.code.rest)
-  for i in order { fill(fx.ts, i.code) }
   const waits = order.map((_i) => true)
   let more = true
   while more {
@@ -755,7 +784,9 @@ export function ensure(fx: Effects, keys: string[]) {
       if !waits[k] { continue }
       waits[k] = false
       const had = fx.of[i.key]
+      const said = open(fx.ts, i.code)
       const e = effectOf(fx, i.code, i.code.body, 0)
+      close(fx.ts, i.code, said)
       fx.of[i.key] = e
       if had != null && size(had) == size(e) { continue }
       for c in callers[i.key] ?? [] {
@@ -763,10 +794,5 @@ export function ensure(fx: Effects, keys: string[]) {
         if c <= k { more = true }
       }
     }
-  }
-  if !fx.packs { return }
-  for i, k in order {
-    const said = packed[k]
-    if said != null { pack(fx.ts, i.code, said) }
   }
 }

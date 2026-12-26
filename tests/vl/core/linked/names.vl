@@ -5,6 +5,7 @@ import { expect, it } from "std:test"
 import { toString } from "std:fmt"
 import { P, tokCol, tokLine } from "../../../../compiler/ast"
 import { Import } from "../../../../compiler/core/record"
+import { mimpMissed } from "../../../../compiler/missing_import"
 import { compileCore } from "../../../../compiler/core/program"
 import { forgetTexts, sourcesOf, use } from "../../support/core_program"
 
@@ -105,6 +106,76 @@ it("refuses a name that its scope binds twice", () => {
   )
   expect(said("type P = { x: i32, x: i32 }")).toEqual(
     "1:19 field `x` is declared twice in this record type (first at 1:12)",
+  )
+})
+
+it("says nothing more of what reads a name declared twice", () => {
+  for src in [
+    "const xs = [1]\nconst xs = 0\nprint(xs.length)",
+    "function f(a: string) { const a = 0\n print(a.length) }\nf(\"s\")",
+    "function f() { let n = [1]\n let n = 0\n print(n.length) }\nf()",
+    "function f() { const g = (x: i32) => x\n const g = 5\n print(g(3)) }\nf()",
+    "const r = [1, 2].map((x) => { const x = 3\n return x })\nprint(r)",
+    "const r = [1, 2].map((x) => { const x = 3\n return x })\nprint(r)",
+  ] {
+    const all = said(src)
+    expect(all.includes("redeclared")).toEqual(true)
+    expect(all.split("\n").length).toEqual(1)
+  }
+  // An inner block's own name keeps its type.
+  expect(
+    said(
+      "function f() { let w = 1\n if true { const w = \"s\"\n print(w.size) }\n print(w) }\nf()",
+    ),
+  ).toEqual(
+    "no field 'size' on string",
+  )
+})
+
+it("names the import that a sentence says to add, for `--fix`", () => {
+  const lacks = (src: string) => {
+    forgetTexts()
+    const r = compileCore(sourcesOf([{ key: "m", src, uses: [] }]), null, false)
+    return r.wrong
+      .map((w) => {
+        const l = w.fix
+        return if l == null { "-" } else { l.fields[0][1]
+          + " "
+          + l.fields[1][1]
+          + (if l.code == "ufcs-not-imported" { " method" } else { "" }) }
+      })
+      .join("; ")
+  }
+  // One that the module's own names have no room for is no advice.
+  const shows = "type S = { toString(): string }\nfunction f<T: S>(x: T): string { return x.toString() }\nprint(f(true))\n"
+  expect(lacks(shows + "const toString = 5")).toEqual("-")
+  expect(lacks(shows + "function toString(self: i32): i32 { return self }")).toEqual(
+    "-",
+  )
+  expect(
+    lacks(shows + "function toString(self: string): string { return self }"),
+  ).toEqual(
+    "toString std:fmt method",
+  )
+  expect(lacks("type hypot = i32\nprint(hypot(3.0, 4.0))")).toEqual("-")
+  expect(lacks("type toString = i32\n" + shows)).toEqual("-")
+  expect(lacks("extern function toString(a: i32): i32\n" + shows)).toEqual("-")
+  expect(lacks("print(hypot(3.0, 4.0))\nprint(absent)")).toEqual(
+    "hypot std:math; -",
+  )
+  // A file beside the program may export either, so the command is asked to look.
+  expect(mimpMissed.includes("hypot") && mimpMissed.includes("absent")).toEqual(
+    true,
+  )
+  expect(lacks("const n = 4\nprint(n.toString())\nprint(n.absent())")).toEqual(
+    "toString std:fmt method; -",
+  )
+  expect(
+    lacks(
+      "type S = { toString(): string }\nfunction f<T: S>(x: T): string { return x.toString() }\nprint(f(7))",
+    ),
+  ).toEqual(
+    "toString std:fmt method",
   )
 })
 

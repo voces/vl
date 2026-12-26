@@ -20,7 +20,8 @@ import {
 import { unitOpnds } from "../ir_unit"
 import { Builder, Code } from "./code"
 import { Instance } from "./record"
-import { intText } from "./table"
+import { close, open } from "./saved_code"
+import { Types, intText } from "./table"
 
 // The most numbers that an answer keeps of a list.
 const MOST_KEPT = 16
@@ -55,38 +56,42 @@ function lastLet(b: Builder, o: Opnd): SLet | null {
 }
 
 // The numbers of each variable of a module that holds one list of a few for good, by its key: one
-// statement of `all`, the program's functions, sets it, and no use of it but reads the list. The host has
-// a hand on those `shown` to it.
+// statement of `all`, the program's functions, sets it, as `lists` has it, and no use of it but reads the
+// list. `cells` has who names each variable. The host has a hand on those `shown` to it.
 export function fixedLists(
+  ts: Types,
   all: Instance[],
+  lists: Map<string, Opnd[]>,
+  cells: Map<string, Cell>,
   shown: string[],
 ): Map<string, Opnd[]> {
   const out: Map<string, Opnd[]> = Map()
-  const seen = Map<string, boolean>()
-  for key in shown { seen[key] = true }
-  for f in all {
-    for n in f.code.stmts {
-      if !(n is SGlobalSet) { continue }
-      const key = f.code.globals[n.gsSym].key
-      const vals = if seen.has(key) { [] } else { numbersSet(f.code, n) }
-      seen[key] = true
-      if vals.length > 0 { out[key] = vals } else { out.delete(key) }
-    }
+  for key, vals in lists {
+    if !shown.includes(key) { out[key] = vals }
   }
   if out.length == 0 { return out }
   const byKey = Map<string, Instance>()
   for f in all { byKey[f.key] = f }
+  const users = Map<string, boolean>()
   const readers: Reader[] = []
-  for f in all {
-    if !f.code.globals.some((g) => out.has(g.key)) { continue }
-    for n in f.code.stmts {
-      const r = if n is SLet { n.lRhs } else { null }
-      const o = if n is SGlobalSet { n.gsSrc } else { null }
-      if n is SLet && r is RGlobalGet {
-        readers.push({ key: f.code.globals[r.ggSym].key, at: { f, v: n.lDst } })
-      } else if n is SGlobalSet && o is OVar {
-        readers.push({ key: f.code.globals[n.gsSym].key, at: { f, v: o.ov } })
+  for key in out.keys() {
+    const c = cells[key]
+    if c == null { continue }
+    for f in c.by {
+      if users.has(f.key) { continue }
+      users[f.key] = true
+      const said = open(ts, f.code)
+      const gs = f.code.globals
+      for n in f.code.stmts {
+        const r = if n is SLet { n.lRhs } else { null }
+        const o = if n is SGlobalSet { n.gsSrc } else { null }
+        if n is SLet && r is RGlobalGet {
+          readers.push({ key: gs[r.ggSym].key, at: { f, v: n.lDst } })
+        } else if n is SGlobalSet && o is OVar {
+          readers.push({ key: gs[n.gsSym].key, at: { f, v: o.ov } })
+        }
       }
+      close(ts, f.code, said)
     }
   }
   for key in out.keys() {
@@ -94,10 +99,13 @@ export function fixedLists(
     for r in readers {
       if r.key == key { at.push(r.at) }
     }
-    if !onlyRead(byKey, key, at) { out.delete(key) }
+    if !onlyRead(ts, byKey, key, at) { out.delete(key) }
   }
   return out
 }
+
+// A module's variable: its type, and the functions that name it.
+export type Cell = { ty: i32, by: Instance[] }
 
 // A variable of the code of `f` that may hold the list in question.
 type Holder = { f: Instance, v: i32 }
@@ -105,7 +113,7 @@ type Holder = { f: Instance, v: i32 }
 type Reader = { key: string, at: Holder }
 
 // The numbers of the list that `n` sets a variable to, or none.
-function numbersSet(c: Code, n: SGlobalSet): Opnd[] {
+export function numbersSet(c: Code, n: SGlobalSet): Opnd[] {
   const o = n.gsSrc
   if !(o is OVar) { return [] }
   for x in c.stmts {
@@ -122,6 +130,7 @@ function numbersSet(c: Code, n: SGlobalSet): Opnd[] {
 // Whether the list that the variables `from` hold is only read there, and in all that takes it from them:
 // another variable, or what a function called with it is given. The module's variable `key` is theirs.
 function onlyRead(
+  ts: Types,
   byKey: Map<string, Instance>,
   key: string,
   from: Holder[],
@@ -133,25 +142,39 @@ function onlyRead(
     const id = intText(h.v) + " " + h.f.key
     if seen.has(id) { continue }
     seen[id] = true
-    const c = h.f.code
-    for n in c.stmts {
-      if n is SAssign && holdsIt(n.asSrc, h.v) {
-        todo.push({ f: h.f, v: n.asDst })
-        continue
+    const said = open(ts, h.f.code)
+    const good = readsIt(byKey, key, h, todo)
+    close(ts, h.f.code, said)
+    if !good { return false }
+  }
+  return true
+}
+
+// Whether the code of `h` only reads the list there; who takes it from `h` goes to `todo`.
+function readsIt(
+  byKey: Map<string, Instance>,
+  key: string,
+  h: Holder,
+  todo: Holder[],
+): boolean {
+  const c = h.f.code
+  for n in c.stmts {
+    if n is SAssign && holdsIt(n.asSrc, h.v) {
+      todo.push({ f: h.f, v: n.asDst })
+      continue
+    }
+    if n is SGlobalSet && c.globals[n.gsSym].key == key { continue }
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if r is RCall {
+      const to = byKey[c.calls[r.caCallee].key]
+      for a, k in r.caArgs {
+        if !holdsIt(a, h.v) { continue }
+        if to == null || k >= to.code.params { return false }
+        todo.push({ f: to, v: k })
       }
-      if n is SGlobalSet && c.globals[n.gsSym].key == key { continue }
-      const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-      if r is RCall {
-        const to = byKey[c.calls[r.caCallee].key]
-        for a, k in r.caArgs {
-          if !holdsIt(a, h.v) { continue }
-          if to == null || k >= to.code.params { return false }
-          todo.push({ f: to, v: k })
-        }
-        if r.caCaps.some((a) => holdsIt(a, h.v)) { return false }
-      } else if othersOf(n).some((a) => holdsIt(a, h.v)) {
-        return false
-      }
+      if r.caCaps.some((a) => holdsIt(a, h.v)) { return false }
+    } else if othersOf(n).some((a) => holdsIt(a, h.v)) {
+      return false
     }
   }
   return true

@@ -21,6 +21,7 @@ import {
   repKeyAt,
   repMapAt,
   repMapVal,
+  repStoreHeap,
 } from "./ir_rep_store"
 import { decodeStr, strToCps } from "./strutil"
 import { idxFailFn, idxFailResult } from "./ir_index_trap"
@@ -106,6 +107,8 @@ import {
   KEY_OP_HASH,
   KEY_OP_HASH_NUM,
   KEY_OP_IDENT,
+  KEY_OP_OWN_HASH,
+  KEY_OP_OWN_SAME,
   KEY_OP_PROBE,
   KEY_OP_RESIZE,
   KEY_OP_SAME,
@@ -184,6 +187,7 @@ import {
   isOneClass,
   isPartPlan,
   isPartsOf,
+  keyOwnFn,
   listRepHeaps,
   mapProbeFnOf,
   mapResizeFnOf,
@@ -209,6 +213,7 @@ import {
 import {
   gHelpRvSync,
   gHelpViewRoot,
+  gHelpsOnAsk,
   gInitGLocs,
   gInitGNames,
   gInitReaders,
@@ -1651,13 +1656,14 @@ function ifValue(c: Opnd, o: OVar, a: i32[], b: i32[]): Opnd {
 }
 
 // The probe's back edge: the advanced slot, unless it wrapped to `start`, loops; a probe that
-// saw every slot traps, with a reason when the module reserves `__trap_flush__`.
+// saw every slot traps, with a reason when the module reserves `__trap_flush__`. A unit's module has the
+// bare trap: the text would make the lookup too long for an engine to copy into its callers.
 function probeBackEdge(slot: OVar, mask: OVar, start: OVar, loopLabel: i32) {
   exitIf(
     test("ne", tee(slot, op(I32(), "and", add(slot, i32(1)), mask)), start),
     loopLabel,
   )
-  if gTrapFlushIdx >= 0 {
+  if gTrapFlushIdx >= 0 && !gHelpsOnAsk {
     printText("map probe found no free slot (internal invariant)")
     eff("call", -1, [], gTrapFlushIdx)
   }
@@ -2051,7 +2057,7 @@ function irMapSetValRep(vk: string, heap: i32): i32 {
 // The rep of a map store's key of key kind `kk`.
 function mapSetKeyRep(kk: i32): i32 {
   if mapKeyIsStr(kk) { return if kk >= MAP_KEY_VAL { strKey() } else { str() } }
-  if kk >= MAP_KEY_VAL { return eqReadRep(keyValRep(kk - MAP_KEY_VAL)) }
+  if kk >= MAP_KEY_VAL { return keyReadRep(keyValRep(kk - MAP_KEY_VAL)) }
   return I32()
 }
 
@@ -2540,7 +2546,7 @@ export function irMapResizeIntFnCode(out: u8[], keyKind: i32): i32 {
   open()
   if keyKind >= 3 {
     const e = keyValRep(keyKind - 3)
-    set(tag, keyHashOf(e, raw(eqReadRep(e), "array.get", back, [kb, i], 0)))
+    set(tag, keyHashOf(e, raw(keyReadRep(e), "array.get", back, [kb, i], 0)))
   } else {
     set(tag, aget(aTy(), kb, i))
   }
@@ -2726,7 +2732,7 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
       const e = keyValRep(t.keyKind - MAP_KEY_VAL)
       set(
         tag,
-        keyHashOf(e, raw(eqReadRep(e), "array.get", t.keysBack, [kb, i], 0)),
+        keyHashOf(e, raw(keyReadRep(e), "array.get", t.keysBack, [kb, i], 0)),
       )
     } else {
       set(tag, aget(t.keysBack, kb, i))
@@ -4112,7 +4118,19 @@ const KEY_NAN_HASH = 0x5bd1e995
 // The rep value key index `i`'s keys are stored and compared at.
 function keyValRep(i: i32): i32 { return mapValKeyElemRep(MAP_KEY_VAL + i) }
 
-// The hash of value `v` read at key rep `e` (`eqReadRep`).
+// The rep a helper takes and reads a key of rep `e` at: one that the producer hashes is a reference.
+function keyReadRep(e: i32): i32 {
+  return if keyOwnFn(KEY_OP_OWN_HASH, e) >= 0 { repRawOf(repStoreHeap(e), true) } else { eqReadRep(e) }
+}
+
+// Key `v` of rep `e` as the producer's own functions take it.
+function keyAsGiven(e: i32, v: Opnd): Opnd {
+  if repNodeAt(e) is RNullable { return v }
+  const h = repStoreHeap(e)
+  return raw(repRawOf(h, false), "ref.as_non_null", h, [v], 0)
+}
+
+// The hash of value `v` read at key rep `e` (`keyReadRep`).
 function keyHashOf(e: i32, v: Opnd): Opnd {
   const k = eqRepNumKind(e)
   const nl = hKeyNum
@@ -4126,6 +4144,8 @@ function keyHashOf(e: i32, v: Opnd): Opnd {
       helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(k)),
     )
   }
+  const own = keyOwnFn(KEY_OP_OWN_HASH, e)
+  if own >= 0 { return raw(I32(), "call", -1, [keyAsGiven(e, v)], own) }
   return raw(I32(), "call", -1, [v], helpKeyFn(KEY_OP_HASH, e))
 }
 
@@ -4170,7 +4190,7 @@ function keyNumKind(k: i32): i32 { return if k == 1 || k == 2 { 0 } else { k } }
 // Whether value key index `i`'s stored key at `kb[ev]` is the key `key` under the key relation.
 function keyValSameAt(i: i32, kb: Opnd, ev: Opnd, key: Opnd): Opnd {
   const e = keyValRep(i)
-  const stored = raw(eqReadRep(e), "array.get", mValKeyBackOf(i), [kb, ev], 0)
+  const stored = raw(keyReadRep(e), "array.get", mValKeyBackOf(i), [kb, ev], 0)
   const k = eqRepNumKind(e)
   const nl = hKeyNum
   if nl != null && k >= 0 && k < 4 { return test("eq", stored, key) }
@@ -4178,11 +4198,10 @@ function keyValSameAt(i: i32, kb: Opnd, ev: Opnd, key: Opnd): Opnd {
     set(nl.ksv, stored)
     return keyFeq(nl.ksv, key)
   }
-  return test(
-    "ne",
-    raw(I32(), "call", -1, [stored, key], helpKeyFn(KEY_OP_SAME, e)),
-    i32(0),
-  )
+  const own = keyOwnFn(KEY_OP_OWN_SAME, e)
+  const fn = if own < 0 { helpKeyFn(KEY_OP_SAME, e) } else { own }
+  const as = (v: Opnd) => if own < 0 { v } else { keyAsGiven(e, v) }
+  return test("ne", raw(I32(), "call", -1, [as(stored), as(key)], fn), i32(0))
 }
 
 // The code of map key helper row `row` (`helpKeyFn`).
@@ -4210,7 +4229,7 @@ export function irKeyHelpFuncType(row: i32) {
     const back = arr(mValKeyBackOf(arg), false)
     wULEB(if op == KEY_OP_PROBE { 5 } else { 4 })
     wParamValtype(arr(aTy(), false))
-    if op == KEY_OP_PROBE { wParamValtype(eqReadRep(keyValRep(arg))) }
+    if op == KEY_OP_PROBE { wParamValtype(keyReadRep(keyValRep(arg))) }
     wParamValtype(back)
     if op == KEY_OP_PROBE {
       wParamValtype(I32())
@@ -4552,7 +4571,7 @@ function irMapProbeValFnCode(out: u8[], i: i32): i32 {
   const back = mValKeyBackOf(i)
   begin(I32())
   const ix = param(arr(aTy(), false))
-  const key = param(eqReadRep(e))
+  const key = param(keyReadRep(e))
   const kb = param(arr(back, false))
   const count = param(I32())
   const lv = param(arr(aTy(), false))

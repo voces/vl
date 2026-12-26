@@ -41,6 +41,7 @@ import {
   blind,
   erased,
   isArmed,
+  isBox,
   literalBase,
   membersOf,
   ownLayout,
@@ -79,6 +80,9 @@ export function knownMembers(ts: Types, m: i32): i32[] {
 // `m` without what places and tests say of it: its own type, or its slot's where a slot gave it.
 export function ownOf(ts: Types, m: i32): i32 {
   const n = typeAt(ts, m)
+  if n.form == "union" && n.kids.some((k) => ownOf(ts, k) != k) {
+    return unionOf(ts, n.kids.map((k) => ownOf(ts, k)))
+  }
   return if n.form == "seen" || n.form == "proved" { ownOf(ts, n.kids[0]) } else { m }
 }
 
@@ -100,6 +104,12 @@ export function kindOf(ts: Types, t: i32): TypeNode {
   const at = opened(ts, known)
   ts.kinds[known] = at
   return typeAt(ts, at)
+}
+
+// The function type that values of type `t` are called through, or null.
+export function funcAt(ts: Types, t: i32): TypeNode | null {
+  const n = typeAt(ts, structure(ts, t))
+  return if n.form == "func" { n } else if n.form == "seen" { funcAt(ts, n.kids[1]) } else { null }
 }
 
 // The type that `t` is without its own name: a container with the types of its parts as they are written.
@@ -236,7 +246,7 @@ export function holdsExactly(text: string, t: i32): boolean {
   return v <= most && v >= -most
 }
 
-export function wholeOf(text: string): i64 {
+function wholeOf(text: string): i64 {
   let v: i64 = 0
   let neg = false
   // Built below zero, where the smallest `i64` has room.
@@ -515,6 +525,13 @@ function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
   const base = literalBase(ts, a)
   if base != a && base == b { return YES }
   if isNumber(base) && isNumber(b) {
+    const isFloat = b == F32 || b == F64
+    if place == "value"
+      && isFloat
+      && x.form == "intLit"
+      && holdsExactly(x.name, b) {
+      return YES
+    }
     return if place != "field" && widens(base, b) { YES } else { NO }
   }
   if x.form == "known" && y.form == "func" {
@@ -562,11 +579,42 @@ function records(
     if place == "field" || place == "value" {
       if !readonly_ && storedApart(ts, x.kids[at], y.kids[i]) { return NO }
     }
-    const part: Place = if place == "fresh" || place == "slot" { place } else if readonly_ { "read" } else { "field" }
+    // A record keeps its own layout under the type of its place, so a box of functions there is read as one.
+    const part: Place = if place == "fresh" || place == "slot" { place } else if boxesFunctions(ts, x.kids[at], y.kids[i]) { "slot" } else if readonly_ { "read" } else { "field" }
+    if place == "fresh" && cutsTo(ts, x.kids[at], shapeOf(ts, y.kids[i])) {
+      continue
+    }
     r = least(r, ask(ts, q, x.kids[at], y.kids[i], part))
     if r == NO { return NO }
   }
   return r
+}
+
+// Whether a slot of type `a` holds functions in a box, and one of type `b` a function alone.
+function boxesFunctions(ts: Types, a: i32, b: i32): boolean {
+  return slotKind(ts, a) == "box" && slotKind(ts, b) == "func"
+}
+
+// Whether a field of a new record that is given a `t` can be of storage width `width`: it keeps the low bits of an
+// `i32`, but a number written out has to be in its range (T1.3).
+function cutsTo(ts: Types, t: i32, width: i32): boolean {
+  if storageBase(width) == width { return false }
+  return shapeMembers(ts, t).every((m) => {
+    const n = typeAt(ts, m)
+    return match n.form {
+      "intLit" => literalBase(ts, m) == I32 && inStorage(n.name, width)
+      "numeral" => numeralAlone(n) == I32 && n.names.every((v) => v == "" || inStorage(v, width))
+      "prim" | "boolLit" | "strLit" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" | "seen" | "proved" => m == I32
+    }
+  })
+}
+
+// Whether the whole number `text` is in the range of storage width `t`.
+export function inStorage(text: string, t: i32): boolean {
+  const v = wholeOf(text)
+  if t == U8 { return v >= 0 && v <= 255 }
+  if t == I8 { return v >= -128 && v <= 127 }
+  return if t == U16 { v >= 0 && v <= 65535 } else { v >= -32768 && v <= 32767 }
 }
 
 // Whether today's emitter stores fields of types `a` and `b` in two ways though one slot would
@@ -837,12 +885,27 @@ export function storageBase(t: i32): i32 {
 // Whether a value of type `t` can hold a function anywhere inside it. Two places that can cannot be
 // compared with `==`.
 export function holdsFunc(ts: Types, t: i32): boolean {
-  return holdsPart(ts, t, [], (n) => n.form == "func" || n.form == "known")
+  const s = shapeOf(ts, t)
+  const had = ts.withFuncs[s]
+  if had != null { return had }
+  const done: Set<i32> = Set()
+  const holds = holdsPart(
+    ts,
+    s,
+    done,
+    (n) => n.form == "func" || n.form == "known",
+  )
+  ts.withFuncs[s] = holds
+  // Then no part of it does either.
+  if !holds {
+    for d in done { ts.withFuncs[d] = false }
+  }
+  return holds
 }
 
 // Whether a place of type `t` knows a function anywhere inside it by name.
 export function namesFunc(ts: Types, t: i32): boolean {
-  return holdsPart(ts, t, [], (n) => n.form == "known")
+  return holdsPart(ts, t, Set(), (n) => n.form == "known")
 }
 
 // The name of `unsaidOf`, which no program can write.
@@ -866,12 +929,12 @@ export function isUnsaid(ts: Types, t: i32): boolean {
 export function holdsAny(ts: Types, t: i32, types: i32[]): boolean {
   return types.length > 0
     && (types.includes(t)
-    || holdsPart(ts, t, [], (n) => n.kids.some((k) => types.includes(k))))
+    || holdsPart(ts, t, Set(), (n) => n.kids.some((k) => types.includes(k))))
 }
 
 // Whether `t` is the type of `unsaidOf` or holds it at any depth.
 export function holdsUnsaid(ts: Types, t: i32): boolean {
-  return holdsPart(ts, t, [], (n) => n.form == "new" && n.name == UNSAID)
+  return holdsPart(ts, t, Set(), (n) => n.form == "new" && n.name == UNSAID)
 }
 
 // Whether `t` can be a map's key or a set's element: a type `==` compares, and not a storage width,
@@ -882,14 +945,22 @@ export function isKeyType(ts: Types, t: i32): boolean {
   return !holdsPart(
     ts,
     s,
-    [],
+    Set(),
     (n) => n.form == "func" || n.form == "known" || n.form == "prim" && n.name == "v128",
   )
 }
 
-// Whether `t` is a map or a set, or holds one at any depth.
-export function holdsEntries(ts: Types, t: i32): boolean {
-  return holdsPart(ts, t, [], (n) => n.form == "map" || n.form == "set")
+// Whether a map hashes and compares its keys of type `t` by functions that the program has for them: the code
+// generator has its own for any that holds no value in a box, no map or set and no `readonly` list, which may
+// be one of narrower numbers.
+export function hasOwnHash(ts: Types, t: i32): boolean {
+  return isBox(ts, t)
+    || holdsPart(ts, t, Set(), (n) => {
+    return n.form == "map"
+      || n.form == "set"
+      || n.form == "list" && n.marks[0]
+      || n.kids.some((k) => isBox(ts, k))
+  })
 }
 
 export const STORED_ONLY = [VOID, NEVER, U8, I8, U16, I16]
@@ -900,8 +971,20 @@ export function holdsHole(ts: Types, t: i32): boolean {
   return holdsPart(
     ts,
     t,
-    [],
+    Set(),
     (n) => n.form == "new" && n.name.indexOf("#") != n.name.lastIndexOf("#"),
+  )
+}
+
+// The nominal type that `t` is or holds at any depth and whose name is one of `keys`, or -1.
+export function nominalIn(ts: Types, t: i32, keys: string[]): i32 {
+  if t < 0 { return -1 }
+  return partIn(
+    ts,
+    t,
+    Set(),
+    false,
+    (n) => n.form == "new" && keys.includes(n.name.split("@")[0]),
   )
 }
 
@@ -909,16 +992,33 @@ export function holdsHole(ts: Types, t: i32): boolean {
 function holdsPart(
   ts: Types,
   t: i32,
-  done: i32[],
+  done: Set<i32>,
   test: (n: TypeNode) => boolean,
 ): boolean {
+  return partIn(ts, t, done, true, test) >= 0
+}
+
+// The first of `t` and its parts, at any depth, that passes `test`, or -1. What a function uses from around it is a
+// part where `captures` says so.
+function partIn(
+  ts: Types,
+  t: i32,
+  done: Set<i32>,
+  captures: boolean,
+  test: (n: TypeNode) => boolean,
+): i32 {
   const s = shapeOf(ts, t)
-  if done.includes(s) { return false }
-  done.push(s)
   const n = typeAt(ts, structure(ts, s))
-  if test(n) { return true }
-  if n.form == "new" { return holdsPart(ts, baseOf(ts, s), done, test) }
-  return n.kids.some((c) => holdsPart(ts, c, done, test))
+  if test(n) { return s }
+  if n.kids.length == 0 && n.form != "new" || done.has(s) { return -1 }
+  done.add(s)
+  if n.form == "known" && !captures { return -1 }
+  if n.form == "new" { return partIn(ts, baseOf(ts, s), done, captures, test) }
+  for c in n.kids {
+    const at = partIn(ts, c, done, captures, test)
+    if at >= 0 { return at }
+  }
+  return -1
 }
 
 // The functions that a value of type `t` may be, or none where its type does not say. One written function type

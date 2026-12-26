@@ -25,15 +25,24 @@ import { annTsOf, callTyArgsOf, nodeAt, nodeChildren, udTsRootAt } from "./tree"
 
 const PLAIN = ["i32", "i64", "f32", "f64", "boolean", "string", "null", "void"]
 
-type Look = { ts: Types, facts: Facts, out: Finding[] }
+// `bodies` is whether to look into those of functions, and `within` whether this is one.
+type Look = {
+  ts: Types,
+  facts: Facts,
+  out: Finding[],
+  bodies: boolean,
+  within: boolean,
+}
 type Kept = { name: string, shape: i32 }
 
 // What to find in the types written in module `m`, whose names `scope` has. Notes whether there is a union
-// for it to be in.
+// for it to be in, so that the next build reads no body for nothing.
 export function sameMembers(ts: Types, m: Module, scope: Scope): Said[] {
   const out: Finding[] = []
-  m.facts.twins = false
-  m.facts.bytes = null
+  const f = m.facts
+  const had = [f.twins, f.twinsWithin]
+  f.twins = false
+  f.twinsWithin = false
   // What is wrong is reported where a type is read for its place.
   const s: Scope = {
     names: scope.names,
@@ -41,8 +50,9 @@ export function sameMembers(ts: Types, m: Module, scope: Scope): Said[] {
     problems: [],
     reading: scope.reading,
   }
-  const l: Look = { ts, facts: m.facts, out }
+  const l: Look = { ts, facts: f, out, bodies: had[1], within: false }
   under(l, m.root, s)
+  if f.twins != had[0] || f.twinsWithin != had[1] { f.bytes = null }
   return out.map((what): Said => ({ node: what.of, what, holds: true }))
 }
 
@@ -67,7 +77,12 @@ function under(l: Look, at: i32, scope: Scope) {
     among(l, trees, scope, at)
     for t in trees { look(l, t, scope, at) }
   }
-  for k in nodeChildren(at) { under(l, k, scope) }
+  for k in nodeChildren(at) {
+    const outside = !l.within
+    if n is FuncDecl && k == n.fnBody { l.within = true }
+    if !l.within || l.bodies { under(l, k, scope) }
+    if outside { l.within = false }
+  }
   for p in own { scope.vars.delete(p) }
 }
 
@@ -82,6 +97,7 @@ function look(l: Look, tree: i32, scope: Scope, at: i32) {
 function among(l: Look, trees: i32[], scope: Scope, at: i32) {
   if trees.filter(isNamed).length < 2 { return }
   l.facts.twins = true
+  if l.within { l.facts.twinsWithin = true }
   const kept: Kept[] = []
   const twins: { shape: i32, says: string }[] = []
   for k in trees {

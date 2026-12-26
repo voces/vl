@@ -54,6 +54,7 @@ import { bodyBytes, nodesOf } from "./saved_code"
 import {
   About,
   Ask,
+  CALLED,
   COPY,
   Deed,
   Instance,
@@ -68,7 +69,6 @@ import {
   newInstance,
   newModule,
 } from "./record"
-import { Place as PutPlace } from "./storage"
 import { Types } from "./table"
 import { Run } from "./values"
 import { encodeUtf8 } from "std:utf8"
@@ -231,7 +231,7 @@ function putAsked(o: Out, a: Asked, node: (at: i32) => void) {
       putTypes(o, a.takes)
     }
     AskedDefault => {
-      as(12)
+      as(if a.q == "reaches" { 14 } else { 12 })
       putText(o, a.name)
       putText(o, a.param)
     }
@@ -288,7 +288,8 @@ function getAsked(r: In, node: () => i32): Asked {
     }
     11 => { q: "not a method", name: getText(r), by: node() }
     12 => { q: "generic default", name: getText(r), param: getText(r) }
-    _ => getTakers(r)
+    13 => getTakers(r)
+    _ => { q: "reaches", name: getText(r), param: getText(r) }
   }
 }
 
@@ -382,6 +383,7 @@ function getAsks(r: In, to: Map<string, Ask>) {
   for _k in 0 until getCount(r) {
     const k = getText(r)
     const q: Ask = {
+      key: k,
       about: getWord<About>(r),
       module: getText(r),
       name: getText(r),
@@ -459,7 +461,7 @@ function putInstance(
   putType(o, i.exact)
   putNumber(b, i.hands)
   putNumber(b, i.at)
-  for x in [i.open, i.born, i.generic, i.small, i.wide, i.stuck] {
+  for x in [i.open, i.born, i.generic, i.small, i.wide, i.stuck, i.isMaker] {
     putBool(b, x)
   }
   putText(o, i.ring)
@@ -499,6 +501,20 @@ function putInstance(
     putText(o, x.reader)
     putText(o, x.home)
     putText(o, x.owner)
+    putBool(b, x.arm == CALLED)
+    if x.arm != CALLED { node(x.arm) }
+    putType(o, x.armTy)
+    putBool(b, x.outside)
+    const a = x.apart
+    putBool(b, a != null)
+    if a != null {
+      node(a.first)
+      node(a.second)
+      node(a.at)
+      putType(o, a.has)
+      putType(o, a.needs)
+      putText(o, a.param)
+    }
   }
   putAsks(o, i.asks)
   putCount(b, i.events.length)
@@ -512,26 +528,16 @@ function putInstance(
     if e.unset !== unset { putUnset(o, run, m, e.unset) }
     unset = e.unset
   }
-  const place = (p: PutPlace) => {
-    putText(o, p.module)
-    const home = run.modules[p.module]
-    if home == null {
-      o.why = "a place of no module"
-    } else {
-      putPlace(o, run, home, p.at, false)
-    }
-  }
-  const maybe = (p: PutPlace | null) => {
-    putBool(b, p != null)
-    if p != null { place(p) }
-  }
-  putCount(b, i.puts.puts.length)
-  for p in i.puts.puts {
-    putType(o, p.slot)
-    putType(o, p.own)
-    place(p.trace.place)
-    maybe(p.trace.kept)
-    maybe(p.trace.parts)
+  putText(o, i.puts.module)
+  const home = run.modules[i.puts.module]
+  if home == null { o.why = "a place of no module" }
+  const rows = i.puts.rows
+  putCount(b, rows.length / 3)
+  for k in 0 until rows.length step 3 {
+    putCount(b, rows[k] & 3)
+    putType(o, rows[k] >> 2)
+    putType(o, rows[k + 1])
+    putPlace(o, run, home ?? m, rows[k + 2], false)
   }
   putCount(b, i.writes.length)
   for w in i.writes {
@@ -548,6 +554,11 @@ function putInstance(
   putCount(b, i.trusts.length)
   for ty, at in i.trusts {
     putType(o, ty)
+    node(at)
+  }
+  putCount(b, i.lends.length)
+  for name, at in i.lends {
+    putText(o, name)
     node(at)
   }
   putCount(b, i.calls.length)
@@ -647,6 +658,7 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
   i.small = getBool(r)
   i.wide = getBool(r)
   i.stuck = getBool(r)
+  i.isMaker = getBool(r)
   i.ring = getText(r)
   i.by = getText(r)
   i.uses = []
@@ -679,6 +691,17 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
       reader: getWord<OpenOf>(r),
       home: getText(r),
       owner: getText(r),
+      arm: if getBool(r) { CALLED } else { node() },
+      armTy: getType(r),
+      outside: getBool(r),
+      apart: if getBool(r) { {
+        first: node(),
+        second: node(),
+        at: node(),
+        has: getType(r),
+        needs: getType(r),
+        param: getText(r),
+      } } else { null },
     }
     i.opens[k] = x
   }
@@ -691,22 +714,17 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
     if !getBool(r) { unset = getUnset(r, run, m) }
     i.events.push({ does, key: k, node: x, unset })
   }
-  const place = (): PutPlace => {
-    const module = getText(r)
-    const own = run.modules[module]
-    if own == null { r.bad = true }
-    return { module, at: getPlace(r, run, own ?? m, false) }
-  }
-  const maybe = (): PutPlace | null => if getBool(r) { place() } else { null }
+  const module = getText(r)
+  const own = run.modules[module]
+  if own == null { r.bad = true }
+  const rows: i32[] = []
   for _k in 0 until getCount(r) {
-    i.puts.puts.push(
-      {
-        slot: getType(r),
-        own: getType(r),
-        trace: { place: place(), kept: maybe(), parts: maybe() },
-      },
-    )
+    const how = getCount(r)
+    rows.push(getType(r) * 4 + how)
+    rows.push(getType(r))
+    rows.push(getPlace(r, run, own ?? m, false))
   }
+  i.puts = { module, rows, seen: null }
   for _k in 0 until getCount(r) {
     i.writes.push(
       { to: getType(r), name: getText(r), value: getType(r), node: node() },
@@ -718,6 +736,10 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
   for _k in 0 until getCount(r) {
     const ty = getType(r)
     i.trusts[ty] = node()
+  }
+  for _k in 0 until getCount(r) {
+    const looked = getText(r)
+    i.lends[looked] = node()
   }
   for _k in 0 until getCount(r) {
     const call = node()
@@ -862,7 +884,15 @@ export function readModule(
   all: Instances,
   whole: boolean,
 ): Module | null {
-  const head: In = { ts: run.ts, b, at: 0, texts: [], types: [], bad: false }
+  const head: In = {
+    ts: run.ts,
+    b,
+    at: 0,
+    texts: [],
+    types: [],
+    own: false,
+    bad: false,
+  }
   if getBytes(head) != encodeUtf8(m.face) { return null }
   const r = opened(run.ts, getBytes(head))
   const home = newModule(

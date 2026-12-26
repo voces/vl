@@ -3,6 +3,27 @@
 // prints, the type-parameter binding and erasure that walk uses, and the sole-reference
 // and value-use tables a narrowed read consults.
 // Does not import the checker.
+import {
+  homeMaskOf,
+  isBuiltinCallName,
+  isNumIntrinsicName,
+} from "./check_builtin_names"
+import {
+  ATOMIC_SIG_LOAD,
+  ATOMIC_SIG_WAIT,
+  SIMD_SIG_LOAD,
+  atomicRow,
+  atomicRowSig,
+  intrinsicWrittenArg,
+  nameIsFsIntrinsic,
+  nameIsMemBulkIntrinsic,
+  nameIsMemLoadIntrinsic,
+  nameIsMemStoreIntrinsic,
+  nameIsSimdIntrinsic,
+  simdRow,
+  simdRowSig,
+  truncSatOp,
+} from "./check_intrinsics"
 import { nodeLastTok } from "./fmt_util"
 import { methodWrites } from "./write_sites"
 import {
@@ -120,26 +141,8 @@ import {
   esRows,
   esScopeBase,
   esTouchGone,
+  esTouchStep,
 } from "./check_effect_rows"
-import {
-  ATOMIC_SIG_LOAD,
-  ATOMIC_SIG_WAIT,
-  SIMD_SIG_LOAD,
-  atomicRow,
-  atomicRowSig,
-  floatIntrArity,
-  intIntrArity,
-  intrinsicWrittenArg,
-  nameIsEmitterIntrinsic,
-  nameIsFsIntrinsic,
-  nameIsMemBulkIntrinsic,
-  nameIsMemLoadIntrinsic,
-  nameIsMemStoreIntrinsic,
-  nameIsSimdIntrinsic,
-  simdRow,
-  simdRowSig,
-  truncSatOp,
-} from "./check_intrinsics"
 import {
   nodeTyIsNulString,
   nodeTyIx,
@@ -597,20 +600,6 @@ export function homeModuleFor(recvTy: i32, name: string): i32 {
   return ufcsHomeAt(k)
 }
 
-// Which home modules have a `self`-export `name`, or a number's intrinsic of that name: bit `k` for
-// `HOME_SPECS[k]`.
-export function homeMaskOf(name: string): i32 {
-  stdRecvLoad()
-  let out = 0
-  for nm, r in stdRecvName {
-    if nm == name {
-      const k = strListIndexOf(HOME_SPECS, stdRecvSpec[r])
-      if k >= 0 { out = out | (1 << k) }
-    }
-  }
-  return out
-}
-
 // The numeric intrinsic a method `.name(…)` on `recvTy` reaches through the receiver's home module
 // (`x.sqrt()`, `a.min(b)` through `std:math`, E11.4 step 3), or "": a home module the merge holds
 // whose receiver rows list `name` (`std_receivers.vl`, from its exports). Whether the intrinsic
@@ -666,29 +655,6 @@ export function bitcastArgTy(name: string) {
   if name == "f32fromBits" { return TY_I32 }
   if name == "f64fromBits" { return TY_I64 }
   return -1
-}
-
-// Is `name` one of the numeric-opcode intrinsics at all? The emitter's import scan asks
-// this: an intrinsic RESULT type appears nowhere as an annotation (`f64bits(x)` is an
-// i64, `f32fromBits(b)` an f32), so the scan that decides the `__print_*__` imports has
-// to recognize the call itself and read its recorded type.
-export function isNumIntrinsicName(name: string) {
-  if bitcastArgTy(name) >= 0 { return true }
-  if floatIntrArity(name) > 0 { return true }
-  return intIntrArity(name) > 0
-}
-
-// Whether `nm` is a builtin a call reaches with nothing declared or imported: a lowered library
-// value (`print`, `Map`, `Set`, `fromCodePoint`), a numeric intrinsic or an emitter intrinsic.
-// A `__`-spelled intrinsic is the compiler's floor, std's to call, so it is not one.
-export function isBuiltinCallName(nm: string): boolean {
-  if nm.length >= 2 && nm.slice(0, 2) == "__" { return false }
-  return nm == "print"
-    || nm == "Map"
-    || nm == "Set"
-    || nm == "fromCodePoint"
-    || isNumIntrinsicName(nm)
-    || nameIsEmitterIntrinsic(nm)
 }
 
 // The sentence for calling a non-function binding that hides a builtin or a module function of its
@@ -1569,14 +1535,7 @@ export function gcIdent(r: i32, n: Ident, ix: i32): i32 {
 export function esNoteBinding(r: i32, d: i32, write: boolean) {
   if esTouchGone || d < 0 || d >= P.nodes.length { return 0 }
   if !(nodeAt(d) is LetDecl) && !esIsLetDecl(d) { return 0 }
-  if write {
-    const w = esRows.touchWr[r]
-    w[d] = true
-  } else {
-    const rd = esRows.touchRd[r]
-    rd[d] = true
-  }
-  return 0
+  return esTouchStep(r, d, if write { -2 } else { -1 })
 }
 
 // Row `r` takes the touch set of row `to`, a lambda or function it creates or names as a value:
@@ -1592,11 +1551,8 @@ export function esTouchEdge(r: i32, to: i32) {
 // Row `s`'s touch set gains row `c`'s.
 export function esTouchJoin(s: i32, c: i32) {
   if s == c || esTouchGone { return 0 }
-  const rd = esRows.touchRd[s]
-  for d in esRows.touchRd[c].keys() { rd[d] = true }
-  const wr = esRows.touchWr[s]
-  for d in esRows.touchWr[c].keys() { wr[d] = true }
-  return 0
+  const n = esRows.touch[c].length
+  return if n == 0 { 0 } else { esTouchStep(s, c, n) }
 }
 
 // Whether `nm` names an `extern let` binding: a mutable global the host provides.

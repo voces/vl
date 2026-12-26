@@ -8252,6 +8252,7 @@ export function monoStateReset() {
   monoInstName = []
   monoInstFe = []
   cadRowReset()
+  monoDeliveredArgs = Map()
   mdaAsg = Map()
   mdaUpTo = 0
   mdaEdits = 0
@@ -24566,7 +24567,7 @@ function monoNoteBindDeliveryCall(at: i32, ctx: i32, callIx: i32, annTy: i32) {
       sigTys = vf.fnParamTypes
     }
   }
-  monoDeliveredArgs.push(monoReadNameNode(at))
+  monoDeliveredArgs[monoReadNameNode(at)] = true
   // A hole lambda the name reaches that nothing has pinned yet takes the signature in place,
   // as its own contextual type would pin it.
   const fe = monoLamValueFe(at, ctx)
@@ -25098,7 +25099,7 @@ function monoNameShadowedAt(name: string, at: i32, ctx: i32): boolean {
 }
 
 // The name nodes `monoNoteBindDelivery` recorded: each is a call of what it reads.
-let monoDeliveredArgs: i32[] = []
+let monoDeliveredArgs: Map<i32, boolean> = Map()
 
 // Marks the binding read at `at` (a name or a capture cell's `d[0]`) in frame `ctx`, and every
 // binding its initializer chain names, as called, when the call has signature `sig`.
@@ -25797,8 +25798,7 @@ function monoTopFrameOf(ix: i32): i32 {
 // export, so nothing calls it; a lambda is named by the `const` it initializes.
 function monoTopFnUnnamed(fx: i32): boolean {
   const f = nodeAt(fx)
-  let nm = ""
-  if f is FuncDecl { nm = f.fnName }
+  let nm = if f is FuncDecl { f.fnName } else { "" }
   if nm != "" && monoNameIsExported(nm) { return false }
   if nm == "" || criFnIsAnonLambda(fnStmtsPosOf(fx)) {
     monoProgNamesIdent("")
@@ -26561,7 +26561,6 @@ export function monomorphize(stmts: i32[]) {
   monoCellCoercedSig = Map()
   monoHoleLamSlots = Map()
   monoBuiltinCbLamsBuilt = false
-  monoDeliveredArgs = []
   monoStubSlots = []
   monoRetCopyReads = []
   mfrInertValues = []
@@ -26920,6 +26919,11 @@ export function monomorphize(stmts: i32[]) {
     if monoBindingAdoptInit(ai, bodyKeys[ai]) < 0 { return -1 }
     ai = ai + 1
   }
+  // Only the rewrites above read these, and they outgrow what the module is written from.
+  mfrUses = Map()
+  mfrCand = Map()
+  mfrPlannedRoots = Map()
+  mfrPlannedRootsState = Map()
   return prc
 }
 
@@ -27726,7 +27730,7 @@ function monoFrameNameUnread(fe: i32, target: string, calls: boolean): boolean {
       }
     }
     const nd = nodeAt(ix)
-    if i32ListHas(monoDeliveredArgs, ix) { callees.push(ix) }
+    if monoDeliveredArgs[ix] ?? false { callees.push(ix) }
     if nd is Call && nd.callFn >= 0 {
       // A call through `v`, `v[i]` or a cell's `v[0]` goes through `v`.
       const cf = nodeAt(nd.callFn)
@@ -27990,12 +27994,8 @@ function monoNameUnread(
 // The name of the un-annotated `const` node `ix` declares with initializer `init`, or "".
 function monoConstInitName(ix: i32, init: i32): string {
   const nd = nodeAt(ix)
-  if nd is LetDecl {
-    if nd.letInit == init && nd.letKw == "const" && nd.letType < 0 {
-      return nd.letName
-    }
-  }
-  return ""
+  if !(nd is LetDecl) || nd.letInit != init { return "" }
+  return if nd.letKw == "const" && nd.letType < 0 { nd.letName } else { "" }
 }
 
 // The body of function node `ix`, which `nodeChildren` does not enter; -1 for any other node.
@@ -28066,7 +28066,7 @@ export function phaseRelease_emit_mono(p: i32) {
     monoChoiceBindGen = []
     monoChoiceBindTy = []
     monoDeclWrites = Map()
-    monoDeliveredArgs = []
+    monoDeliveredArgs = Map()
     monoElemInst = Map()
     monoElemWrites = Map()
     monoFieldWrites = Map()

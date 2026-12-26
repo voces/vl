@@ -12,7 +12,9 @@ import {
   RListElem,
   RListPush,
   RListPushMany,
+  RMakeList,
   RMapSet,
+  RPrint,
   RRawOp,
   RStrOp,
   Rhs,
@@ -39,7 +41,7 @@ import {
 } from "../ir"
 import { irNodeEndsPath, irRhsWrites, oiOf, ovOf, sIf } from "../ir"
 import { irRhsEffect } from "../ir_effect"
-import { BOOL, I32 } from "./table"
+import { BOOL, I32, Types, typeAt } from "./table"
 
 export type CodeVar = { ty: i32, role: VarKind, slot: i32 }
 
@@ -59,6 +61,8 @@ export type Code = {
   // The body as the build before saved it, while nothing has asked for more than whom it calls, or null.
   // Until then `ats` has each syntax node once, and the body which of them made a statement.
   rest: u8[] | null,
+  // Whether `rest` is in the numbers of this build's table (`bytes_io.vl:ownOut`).
+  own: boolean,
   // What `bodyDigest` said of it, or "".
   digest: string,
   // The functions whose numbers it stores, by the name that a function's type has: an `RRel`'s value is
@@ -70,6 +74,12 @@ export type Code = {
 
 // A module's variable as code names it, by the key of its cell.
 export type Global = { key: string, ty: i32 }
+
+// Whether `g` is the one object of a function that captures nothing.
+export function isFunctionObject(ts: Types, g: Global): boolean {
+  const n = typeAt(ts, g.ty)
+  return n.form == "known" && n.name == g.key
+}
 
 // A function as a call names it: `key` is an instance's name, or a host function's with `host`, which
 // may call the program `back`.
@@ -96,6 +106,7 @@ export function newCode(result: i32): Code {
     calls: [],
     globals: [],
     rest: null,
+    own: false,
     digest: "",
     numbers: [],
     checks: [],
@@ -174,6 +185,22 @@ export function closeBody(b: Builder, outer: i32[]): i32[] {
   if b.ended === body { b.ended = null }
   b.at = outer
   return body
+}
+
+// Runs `make` for what its walk finds: what it writes is no part of the code, nor is any function that only it calls.
+export function unwritten<T>(b: Builder, make: () => T): T {
+  const calls = b.code.calls.length
+  const checks = b.code.checks.length
+  const outer = openBody(b)
+  end(b)
+  const out = make()
+  closeBody(b, outer)
+  while b.code.calls.length > calls {
+    const f = b.code.calls.pop()
+    if f != null { b.calls.delete(f.key) }
+  }
+  while b.code.checks.length > checks { b.code.checks.pop() }
+  return out
 }
 
 // Leaves for `out` unless `go` holds: a loop's test.
@@ -273,15 +300,11 @@ function runsCode(f: Callee): boolean { return !f.host || f.back }
 // function writes.
 function changing(n: IrNode): boolean {
   const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-  // A push writes no place that the list has already.
+  // A push writes no place that the list has already, a new list is no list that exists, and a print writes out.
   if r is RListPush || r is RListPushMany { return false }
+  if r is RMakeList || r is RPrint { return false }
   // What makes a box, tests one or takes out what it holds only reads.
-  if r is RRawOp
-    && r.rwOp == "call"
-    && r.rwHeap <= BOX_PUT
-    && r.rwHeap >= BOX_VIEW {
-    return false
-  }
+  if r is RRawOp && isTypedStep(r.rwOp, r.rwHeap) { return false }
   return n is SListSet
     || n is SRawOp
     || n is SArmWrite
@@ -510,3 +533,10 @@ export const BOX_IS = -22
 export const BOX_LOOK = -23
 // A record read as another type that a test finds it to be.
 export const BOX_VIEW = -24
+// The hash of a map's key or a part of one (T7.3).
+export const KEY_HASH = -25
+
+// Whether call operation `op` on `heap` is a step with a type beside it, which only reads.
+export function isTypedStep(op: string, heap: i32): boolean {
+  return op == "call" && heap <= BOX_PUT && heap >= KEY_HASH
+}

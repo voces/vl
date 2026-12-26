@@ -1,3 +1,4 @@
+import { boundaryHere } from "./emit_boundary"
 import { binderReset } from "./bind"
 import { widthsOwed, widthsReset } from "./check_literal_width"
 import { symScopeRows } from "./check_sym_occ"
@@ -18,6 +19,7 @@ import {
   decodeStr,
   strToCps,
 } from "./strutil"
+import { diagDataField } from "./diag_data"
 import {
   mimpAddExport,
   mimpBegin,
@@ -233,13 +235,12 @@ import {
   unionArmsStoreMembers,
 } from "./emit_sections"
 import {
-  ABI_GEN,
-  ABI_SCALAR,
   abiKindOfDeclared,
   abiParamKinds,
   abiResultKind,
   abiScalarKeys,
 } from "./emit_abi_kind"
+import { ABI_GEN, ABI_SCALAR } from "./abi_kinds"
 import { cpsToUtf8 } from "./strutil"
 import { topLetScalarOf } from "./check_nj_join"
 import {
@@ -410,7 +411,7 @@ import {
   homeMaskOf,
   isBuiltinCallName,
   isNumIntrinsicName,
-} from "./check_getter_effects"
+} from "./check_builtin_names"
 import { T, demangleMsg, nearNameAmong } from "./check_types"
 import {
   SymText,
@@ -1289,8 +1290,10 @@ type OtherBuild = {
 }
 let otherBuild: OtherBuild | null = null
 export function setOtherBuild(build: OtherBuild) { otherBuild = build }
-export function otherBoundary(): Boundary | null {
-  return if otherBuild != null { otherBuild.boundary() } else { null }
+// What the file that the last compile wrote has at its host's side.
+export function builtBoundary(): Boundary {
+  const other = if otherBuild == null { null } else { otherBuild.boundary() }
+  return other ?? boundaryHere()
 }
 
 // A parsed module: its `Program`, and by the module that declares it each name it imports or exports.
@@ -1331,6 +1334,26 @@ function parsedHostVars(root: i32): ExternGlobalDecl[] {
     }
   }
   return out
+}
+
+// Whether the check that comes next is the only one, whose sources nothing reads again.
+let checksOnce = false
+
+export function setChecksOnce(on: boolean) { checksOnce = on }
+
+// Holds the program's tokens as columns and drops the sources' own, where nothing is compiled after it, unless
+// a function body is still to be parsed (`readBodies`). For a build whose modules are all parsed.
+export function packParsed() {
+  if modOneShot == 0 && !checksOnce
+    || phaseProbeIsArmed()
+    || modKeys.length == 0 {
+    return
+  }
+  for s in skims {
+    if s.known != null { return }
+  }
+  modCache = Map()
+  tokStreamPack()
 }
 
 // The program's modules, each after those it imports: none where the graph is wrong, which leaves its
@@ -1465,10 +1488,26 @@ export function reportSite(node: i32, code: string) {
 }
 
 // Reports a type error of the other build's: at token `tok`, or at `node` where it names none.
-export function reportWrong(text: string, node: i32, tok: i32) {
+// `fix` is what the text says to write.
+export function reportWrong(
+  text: string,
+  node: i32,
+  tok: i32,
+  fix: { code: string, fields: string[][] } | null,
+) {
+  let data = ""
+  const code = if fix == null { "" } else { fix.code }
+  if fix != null {
+    for f in fix.fields { data = data + diagDataField(f[0], f[1]) }
+  }
   if tok < 0 { readBodies(node) } else { readBodiesOfTok(tok) }
   if tok < 0 {
+    const had = T.diags.length
     tErr(text, node)
+    if T.diags.length > had {
+      T.diags[had].tcode = code
+      T.diags[had].tdata = data
+    }
     return
   }
   T.diags.push(
@@ -1478,8 +1517,8 @@ export function reportWrong(text: string, node: i32, tok: i32) {
       tline: tokLine(tok),
       tcol: tokCol(tok),
       tendTok: tok,
-      tcode: "",
-      tdata: "",
+      tcode: code,
+      tdata: data,
     },
   )
 }
@@ -3599,7 +3638,7 @@ export function diagCodeByte(i: i32, j: i32): i32 { return vcDiagCode(i)[j] }
 // The diagnostic's structured payload, "" when it has none — the second half of
 // the coded-diagnostic ABI. The code names a bare category (`ufcs-not-imported`)
 // and this carries what that category needs, netstring-encoded so no value's
-// characters can bite the framing (`typecheck.diagDataField` documents it).
+// characters can bite the framing (`diag_data.diagDataField` documents it).
 export function vcDiagData(i: i32): string {
   if i < P.diags.length { return "" }
   const j = i - P.diags.length

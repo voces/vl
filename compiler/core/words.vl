@@ -13,7 +13,7 @@ import {
   Param,
   tokStreamLen,
 } from "../ast"
-import { radixLitTooWideMsg } from "../check_diag_text"
+import { radixLitTooWideMsg } from "../refusal_text"
 import { cexOfLexeme, cexPatternHex } from "../const_exact"
 import {
   intrinsicNameRefusal,
@@ -38,7 +38,6 @@ import {
   AskedRange,
   AskedTakers,
   AskedType,
-  Fault,
   Finding,
   Why,
 } from "./asked"
@@ -56,32 +55,15 @@ import {
   UNKNOWN,
   V128,
   intText,
+  typeAt,
 } from "./table"
-import { membersOf, same, showType } from "./shapes"
+import { membersOf, same, showType, structure } from "./shapes"
 import { mixes } from "./joins"
 import { endsWith, join, replaceAll, split, startsWith } from "std:str"
 import { bare, placeText } from "./values"
-import { kindOf, knownAs } from "./fits"
+import { kindOf, knownAs, ownOf } from "./fits"
 import { unproved } from "./types"
-import { nodeAt, nodeStartTok, nodeTokOf, tokCol, tokLine } from "./tree"
-
-// What `f` says at its place.
-export function sentence(ts: Types, f: Fault): string {
-  const by = f.by
-  const what = words(ts, f.asked)
-  if by == null { return what }
-  const t = nodeStartTok(by.node)
-  const at = if t < 0 { "" } else { ", at " + intText(tokLine(t)) + ":" + intText(tokCol(t) + 1) }
-  return (if by.argument < 0 { "" } else { "argument " + intText(by.argument + 1) + ": " })
-    + what
-    + " (in `"
-    + by.name
-    + "`"
-    + (if by.module == "" { "" } else { " of " + by.module })
-    + at
-    + (if by.more == 0 { "" } else { ", and " + intText(by.more) + " more there" })
-    + ")"
-}
+import { nodeAt, nodeTokOf, tokCol, tokLine } from "./tree"
 
 export function words(ts: Types, a: Asked): string {
   if a is AskedName { return ofName(a) }
@@ -89,7 +71,7 @@ export function words(ts: Types, a: Asked): string {
   if a is AskedType { return ofType(ts, a, showType(ts, a.on)) }
   if a is AskedPart { return ofPart(a, showType(ts, a.on)) }
   if a is AskedFit {
-    return if a.q == "shown" { ofShown(ts, a) } else { ofFit(a, showType(ts, a.to), showType(ts, a.from)) }
+    return if a.q == "shown" { ofShown(ts, a) } else { ofFit(ts, a, showType(ts, a.to), showType(ts, a.from)) }
   }
   if a is AskedPair {
     return ofPair(ts, a, showType(ts, a.left), showType(ts, a.right))
@@ -98,6 +80,12 @@ export function words(ts: Types, a: Asked): string {
   if a is AskedLabel { return ofLabel(a) }
   if a is AskedRange { return "this range never runs" }
   if a is AskedNoMethod { return ofNoMethod(a) }
+  if a is AskedDefault && a.q == "reaches" {
+    return "`"
+      + a.param
+      + "` may be read before it is assigned: "
+      + (if a.name == "" { "this function reads it, and may run before then" } else { "running `" + a.name + "` here reaches it" })
+  }
   if a is AskedTakers { return ofTakers(ts, a) }
   if a is AskedDefault {
     return "parameter `"
@@ -146,16 +134,11 @@ function ofName(a: AskedName): string {
     "not generic" => "`"
       + a.name
       + "` is not generic, so it takes no type arguments — drop the `<…>`"
-    "generic let" => "cannot assign this function to `"
-      + a.name
-      + "`: it keeps the generic type of its initializer, so a function written to it must be generic too; to hold this one, write the type of `"
-      + a.name
-      + "`"
     "unbound" => "cannot infer type parameter `"
       + a.name
-      + "`: no argument binds it, and the function's own body asks it to be one type"
+      + "`: no argument says what it is — give it in the call, `<…>(…)`, or use it in the type of a parameter"
     "grows" => "this call to `"
-      + a.name
+      + ownName(a.name)
       + "` binds one of its types to a type built from itself, so every level of the recursion needs a new instance; recurse at the same types"
     "label" => "no parameter named '" + a.name + "'"
     "label twice" => "`" + a.name + "` is already given by an argument before this one; give it once"
@@ -171,6 +154,13 @@ function ofName(a: AskedName): string {
     "unsettled" => "compiler bug: the types of '" + a.name + "' do not settle"
     "endless" => "cannot infer a return type for '" + a.name + "' — annotate a return type"
   }
+}
+
+// The name that a function has where it is declared.
+function ownName(name: string): string {
+  const own = name.slice(name.lastIndexOf("/") + 1, name.length)
+  const at = own.indexOf("@")
+  return if at < 0 { own } else { own.slice(0, at) }
 }
 
 // Record `x`, whose field `f` has no value where `of` is `x.f`.
@@ -334,9 +324,50 @@ function ofPart(a: AskedPart, on: string): string {
       + "` is `__callsite__`, so its type must be `{ file: string, line: i32, col: i32 }` — got "
       + on
     "condition" => a.name + "-condition: expected boolean, got " + on
-    "tail" => "`"
+    "local type" => "return type `"
+      + on
+      + "` is declared inside `"
       + a.name
-      + "` returns "
+      + "` and no caller can name it; annotate the return or move `"
+      + on
+      + "` to module scope"
+    "left" => "not all code paths return a value"
+      + (if a.name == "" { "" } else { " in '" + a.name + "'" })
+    "generic let apart" => "cannot assign "
+      + on
+      + " to `"
+      + a.name
+      + "`: it keeps the generic type of its initializer, which can't be held as "
+      + on
+      + " — use another variable for this one"
+    "generic parameter" => "cannot assign "
+      + on
+      + " to `"
+      + a.name
+      + "`: its type is a type parameter that stands for a generic function here, and the calls of what has that type don't all take what this one takes, so a function written to it must be generic too"
+    "void let" => "cannot assign "
+      + on
+      + " to `"
+      + a.name
+      + "`: it returns nothing, and `"
+      + a.name
+      + "` began with a function that returns a value, which a call of it may read"
+    "generic let" => "cannot assign "
+      + on
+      + " to `"
+      + a.name
+      + "`: it keeps the generic type of its initializer, so a function written to it must be generic too — to hold this one, annotate it, `let "
+      + a.name
+      + ": "
+      + on
+      + " = …`"
+    "void tail" => (if a.name == "" { "this function" } else { "`" + a.name + "`" })
+      + " returns "
+      + on
+      + ", and its last statement has no value: write a `return` after it"
+      + (if on.includes(" | null") { ", such as `return null`" } else { "" })
+    "tail" => (if a.name == "" { "this function" } else { "`" + a.name + "`" })
+      + " returns "
       + on
       + ", but a block body returns a value only through `return`: write `return` before its last expression"
   }
@@ -374,9 +405,29 @@ function ofShown(ts: Types, a: AskedFit): string {
   })
 }
 
-function ofFit(a: AskedFit, to: string, from: string): string {
+// The functions that type `t` names, by their names.
+function functionNames(ts: Types, t: i32): string {
+  const names = membersOf(ts, t).map((m) => {
+    const all = typeAt(ts, structure(ts, ownOf(ts, m))).name.split("#")
+    const own = all[all.length - 1]
+    return if own == "" { "a function" } else if own.includes("/@") { "a lambda" } else { "'" + own + "'" }
+  })
+  return join(names, " and ")
+}
+
+function ofFit(ts: Types, a: AskedFit, to: string, from: string): string {
   return match a.q {
     "shown" => ""
+    "apart" => "this narrowed write or use needs the collection as "
+      + to
+      + ", but another already fixed it as "
+      + from
+      + "; an unwritten collection takes one type"
+    "closed slot" => "cannot write "
+      + functionNames(ts, a.from)
+      + " into a container an export holds: an export's type comes from its own module, where that slot holds "
+      + functionNames(ts, a.to)
+      + " — write the type of the functions there in the module that exports it"
     "stored" => from
       + " is not "
       + to
@@ -516,6 +567,15 @@ function numbersApart(op: string, left: string, right: string): string {
 function ofCount(a: AskedCount): string {
   const least = intText(a.least)
   const got = intText(a.got)
+  if a.q == "apart in" {
+    return "an empty value handed to '"
+      + a.name
+      + "' is written as one type in the `is` arm"
+      + lineOf(a.least)
+      + " and as another in the one"
+      + lineOf(a.most)
+      + "; annotate the argument"
+  }
   if a.q == "type arguments" {
     return "`"
       + a.name
@@ -524,6 +584,20 @@ function ofCount(a: AskedCount): string {
       + (if a.least == 1 { " type argument" } else { " type arguments" })
       + ", but the call gives "
       + got
+  }
+  if a.q == "parameters" {
+    const names = ["a", "b", "c", "d"]
+      .slice(0, if a.least > 4 { 4 } else { a.least })
+      .join(", ")
+    return "a function with "
+      + (if a.least == 0 { "no parameters" } else { least + (if a.least == 1 { " parameter" } else { " parameters" }) })
+      + " goes here, and this one has "
+      + (if a.got == 0 { "none" } else { got })
+      + (if a.least > 4 { "" } else { " — write one that takes "
+      + (if a.least == 0 { "none" } else { "as many" })
+      + ", `("
+      + names
+      + ") => …`" })
   }
   if a.q == "arity of" {
     const wanted = if a.most == 0 { "no arguments" } else if a.most == a.least { least + (if a.least == 1 { " argument" } else { " arguments" }) } else if a.most < 0 { least + " or more arguments" } else { least + " to " + intText(a.most) + " arguments" }
@@ -667,6 +741,11 @@ function ofBound(ts: Types, a: AskedBound): string {
       + "(self: "
       + on
       + ", …)` function in scope at this call"
+    "unfit" => "the bound asks for `"
+      + method
+      + "`, and the `"
+      + short
+      + "` in scope here has other parameters or another result"
     "itself" => "it is no `" + showType(ts, a.lacks.ty) + "`"
     "type" => "`" + name + "` there names a type that is not known here"
   })
@@ -758,32 +837,13 @@ function spreadNote(on: string): string {
   return if ["map", "set"].includes(kindShown(on)) { " — a set's or a map's values are `.values()`" } else { "" }
 }
 
-// What to do with a list or a map of numbers that would have to widen.
-export function widenNote(ts: Types, to: i32, from: i32): string {
-  const want = showType(ts, to)
-  const has = showType(ts, from)
-  if kindShown(want) != "list" || kindShown(has) != "list" { return "" }
-  const a = elementShown(want)
-  const b = elementShown(has)
-  if !(b == "i32" && (a == "i64" || a == "f64") || b == "f32" && a == "f64") {
-    return ""
-  }
-  return " — a list never widens: copy it with `.map((x) => x as "
-    + a
-    + ")`, or, to only read it, declare the place `readonly "
-    + a
-    + "[]`"
-}
-
-function elementShown(on: string): string {
-  const t = if startsWith(on, "readonly ") { on.slice(9, on.length) } else { on }
-  return t.slice(0, t.length - 2)
-}
-
 function ofView(what: string, on: string): string {
   const kind = kindShown(on)
   if kind == "" {
-    return what + " writes a value that is `readonly` here: " + on
+    return what
+      + " writes a value that is `readonly` here: "
+      + on
+      + " — declare it without `readonly` if it must be written"
   }
   const open = if startsWith(on, "readonly ") { on.slice(9, on.length) } else { on }
   return what
@@ -806,7 +866,7 @@ function ofEarly(e: AskedEarly): string {
   }
   const rest = names.slice(1, names.length).join(" and ")
   const through = if rest == "" { ", and " } else { ", through " + rest + ", and " }
-  const how = if names.length == 0 { "" } else if e.run != "here" { "the host may call the export "
+  const how = if names.length == 0 { "" } else if e.run == "back" || e.run == "after" { "the host may call the export "
     + names[0]
     + (if e.run == "back" { " back from here" } else { " after the top level" })
     + through } else { "running " + names[0] + " here reaches it" + through }
@@ -829,7 +889,7 @@ function whyWords(w: Why): string {
     "itself" => "its initializer reads it"
     "unassigned" => "it has no initializer"
     "writes" => "its initializer writes "
-      + (if w.text == "" { "something that it did not create" } else { name })
+      + (if w.text == "" { "a variable, list, map or object that was there before it" } else { name })
     "host" => "its initializer calls the host function " + name
     "unknown" => "its initializer calls a function that is not known here"
     "needs" => "its initializer needs "
@@ -850,7 +910,7 @@ function whyWords(w: Why): string {
 }
 
 // The line of `node`, or nothing where the tokens of its file are not at hand.
-function lineOf(node: i32): string {
+export function lineOf(node: i32): string {
   const tok = if node < 0 { -1 } else { nodeTokOf(node) }
   return if tok < 0 || tok >= tokStreamLen() { "" } else { " at line " + intText(tokLine(tok)) }
 }

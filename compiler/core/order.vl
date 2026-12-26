@@ -5,7 +5,7 @@
 // variable that it reaches shows which. Only the others are looked into, and only then is anything
 // worked out of what a function changes (effects.vl).
 
-import { some } from "std:array"
+import { concat, some } from "std:array"
 import { startsWith } from "std:str"
 import { LetDecl, hostMayCallBack, i32ToStr } from "../ast"
 import { isDigit } from "../lexer"
@@ -20,6 +20,7 @@ import {
   isOwnOfStd,
   looksAtOld,
   newEffects,
+  runBy,
 } from "./effects"
 import { Event, Instance, Module } from "./record"
 import { walkInstance } from "./stmts"
@@ -210,7 +211,7 @@ function asking(
     looked: Map(),
     named: Map(),
     mv: {
-      fx: newEffects(run.ts, run.all, codes, !run.emit),
+      fx: newEffects(run.ts, run.all, codes),
       effects: Map(),
       needs: Map(),
       stuck: Map(),
@@ -422,6 +423,17 @@ function throughHost(a: Asking, base: i32): i32[][] {
     }
   }
   for k in a.exports { out.push([host, k - base]) }
+  return out
+}
+
+// The calls that go through a written function type, for `callersOf` from the first function on.
+function throughTypes(a: Asking): i32[][] {
+  const out: i32[][] = []
+  for i, k in a.run.all.list {
+    for c in i.code.calls {
+      for to in a.mv.fx.through[c.key] ?? [] { out.push([k, to]) }
+    }
+  }
   return out
 }
 
@@ -690,9 +702,8 @@ function whyNot(
   const any = sums.any[d] > sums.any[s]
     && (looksAtOld(x)
     || x.loads
-    || names.reads.length > 0
-    || x.uses.length > 0
-    || n.letKw == "let")
+    || n.letKw == "let" && isWritten(a, own)
+    || names.reads.keys().some((key) => isWritten(a, key)))
   if objects || bytes || any {
     for t in s until d {
       const y = effectAt(a, t)
@@ -816,11 +827,9 @@ function namesAt(a: Asking, t: i32): Names {
   while todo.length > 0 {
     for x in todo.pop() ?? [] {
       if runs(x) {
-        const i = a.run.all.byKey[x.key]
-        if i != null && !seen.has(x.key) {
-          seen[x.key] = true
-          todo.push(a.run.all.list[i].events)
-        }
+        if seen.has(x.key) { continue }
+        seen[x.key] = true
+        for i in runBy(a.mv.fx, x.key) { todo.push(a.run.all.list[i].events) }
       } else if (x.does == "read" || x.does == "write") && !isOwnOfStd(x.key) {
         const to = if x.does == "read" { out.reads } else { out.writes }
         to[x.key] = true
@@ -850,6 +859,13 @@ function writersOf(a: Asking, key: string): i32[] {
   const out = if fns == null { own } else { stepsRunning(a, reaching(a, fns)).concat(own) }
   a.mv.writers[key] = out
   return out
+}
+
+// Whether some function may write the variable of module `key`: one that is called without being known may be it.
+function isWritten(a: Asking, key: string): boolean {
+  if !startsWith(key, a.start.home.key + "#") { return true }
+  writersOf(a, key)
+  return a.open.has(key) || a.mv.writes?.fns[key] != null
 }
 
 function noteWrites(to: Map<string, i32[]>, events: Event[], by: i32) {
@@ -892,7 +908,7 @@ function changersOf(a: Asking, key: string): boolean[] | null {
 function reaching(a: Asking, ks: i32[]): boolean[] {
   let c = a.mv.callers
   if c == null {
-    c = callersOf(a.run, 0, throughHost(a, 0))
+    c = callersOf(a.run, 0, throughHost(a, 0).concat(throughTypes(a)))
     a.mv.callers = c
   }
   const does = filled(a.run.all.list.length + 1, -1)
@@ -907,8 +923,8 @@ function stepsRunning(a: Asking, does: boolean[]): i32[] {
   let t = 0
   for x, k in a.start.events {
     while a.start.steps[t].events <= k { t += 1 }
-    const at = if x.does == "back" { a.run.all.list.length } else if runs(x) { a.run.all.byKey[x.key] } else { null }
-    if at != null && does[at] {
+    const at = if x.does == "back" { [a.run.all.list.length] } else if runs(x) { runBy(a.mv.fx, x.key) } else { [] }
+    if at.some((i) => does[i]) {
       if out.length == 0 || out[out.length - 1] != t { out.push(t) }
     }
   }

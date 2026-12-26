@@ -2,6 +2,7 @@
 // and how long a test of a variable holds.
 
 import { expect, it } from "std:test"
+import { has } from "../../support/fmtcli"
 import { compiledAll, prints, wrong } from "../../support/core_programs"
 
 it("holds a string, a number, a boolean and a record that may be null", () => {
@@ -618,7 +619,7 @@ it(
       },
     ]
     expect(compiledAll(texts).wrong.map((w) => w.text).join("; ")).toEqual(
-      "operator '+' is not defined for i32 and i32 | null",
+      "operator '+' is not defined for i32 and i32 | null — `s` may be `null` here: use it inside `if s != null { … }`",
     )
   },
 )
@@ -996,14 +997,13 @@ it(
 it(
   "names what it does not follow where no write since the test could have reached the part",
   () => {
-    // A call of a function with a type parameter, and a function made under the test that reads the
-    // part.
+    // A call of any function of a type, and a function made under the test that is
+    // put in a list.
     for src in [
-      "function id<T>(x: T): T { return x }\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] == null { return -1 }\n  const k = id(1)\n  return xs[0] + k\n}\nprint(f([5, null]))",
-      "const xs: (i32 | null)[] = [1, 2, null]\nif xs[0] != null {\n  const f = () => xs[0] + 1\n  print(f())\n}",
-      "function f(xs: (i32 | null)[]): i32 {\n  if xs[0] != null {\n    const g = () => {\n      xs[0] += 1\n      return 1\n    }\n    return g()\n  }\n  return 0\n}\nprint(f([1]))",
+      "function f(xs: (i32 | null)[], gs: (() => i32)[]): i32 {\n  if xs[0] == null { return -1 }\n  const k = gs[0]()\n  return xs[0] + k\n}\nprint(f([5, null], [() => 1, () => 2]))",
+      "const xs: (i32 | null)[] = [1, 2, null]\nif xs[0] != null {\n  const f = () => xs[0] + 1\n  const fs = [f]\n  print(fs[0]())\n}",
     ] {
-      expect(wrong(src)).toEqual(
+      expect(wrong(src).split(" — ")[0]).toEqual(
         "not built yet: what a test showed of a part, past this code",
       )
     }
@@ -1023,6 +1023,7 @@ it("says what a write of null left in an element", () => {
   for src in [
     "function f(xs: (i32 | null)[]): i32 {\n  if xs[0] == null { return -1 }\n  xs[0] = null\n  return xs[0] + 1\n}\nprint(f([5, null]))",
     "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] != null {\n  const f = () => {\n    xs[0] = null\n    return xs[0] + 1\n  }\n  print(f())\n}",
+    "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] == null {\n  const f = () => xs[0] + 1\n  print(f())\n}",
     "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] == null {\n  ss.push(\"b\")\n  print(xs[0] + 1)\n}",
   ] {
     expect(wrong(src)).toEqual("operator '+' is not defined for null and i32")
@@ -1081,6 +1082,15 @@ it(
     for src in [
       "function f(x0: i32 | null) {\n  let x = x0\n  x = 7\n  if x == null { return \"s\" }\n  return x\n}\nlet q = f(null)\nq = \"t\"\nprint(q)",
       "function f(x0: i32 | null) {\n  let x = x0\n  x = 7\n  const r = if x == null { return \"s\" } else { x }\n  return r\n}\nlet q = f(null)\nq = \"t\"\nprint(q)",
+    ] {
+      expect(prints("returns", [src])).toEqual("t")
+    }
+    // So does one past an `if` that what is known decides, past another `return`, and past a call that never
+    // comes back.
+    for src in [
+      "function g(x0: i32 | null) {\n  let x = x0\n  x = 7\n  if x != null { return x }\n  return \"s\"\n}\nlet q = g(null)\nq = \"t\"\nprint(q)",
+      "function f() {\n  return 1\n  return \"z\"\n}\nlet q = f()\nq = \"t\"\nprint(q)",
+      "function stop(): never { while true { } }\nfunction f(k: i32) {\n  if k > 0 { return 1 }\n  stop()\n  return \"z\"\n}\nlet q = f(1)\nq = \"t\"\nprint(q)",
     ] {
       expect(prints("returns", [src])).toEqual("t")
     }
@@ -1182,6 +1192,621 @@ it(
         "operator '+' is not defined for i32 | null and i32",
       )
     }
+  },
+)
+
+it(
+  "tests a field again at what its record's type says, past a test that showed less",
+  () => {
+    expect(
+      prints(
+        "again",
+        [
+          "type N2 = { a: f64, b: \"a\" | \"b\" }\nconst c: N2 = { a: 4.5, b: \"b\" }\nif c.b is \"a\" { print(1) } else if c.b !is \"a\" { print(2) }",
+        ],
+      ),
+    ).toEqual(
+      "2",
+    )
+    expect(
+      prints(
+        "again-element",
+        [
+          "type N = { b: \"a\" | \"b\" }\ntype M = { n: N | null }\nfunction f(m: M) {\n  if m.n != null {\n    if m.n.b is \"a\" { print(1) } else if m.n.b !is \"a\" { print(2) }\n  }\n  const xs: N[] = [{ b: \"b\" }]\n  if xs[0].b is \"a\" { print(3) } else if xs[0].b is \"b\" { print(4) }\n}\nf({ n: { b: \"a\" } })\nf({ n: null })",
+        ],
+      ),
+    ).toEqual(
+      "1 4 4",
+    )
+    expect(
+      wrong(
+        "type N2 = { a: f64, b: \"a\" | \"b\" }\nconst c: N2 = { a: 4.5, b: \"b\" }\nif c.b is \"c\" { print(1) }",
+      ),
+    ).toEqual(
+      "`is` check type '\"c\"' can never match a value of type \"a\" | \"b\"",
+    )
+  },
+)
+
+it("keeps past an `if` that gives a value what both of its arms know", () => {
+  expect(
+    prints(
+      "if-value",
+      [
+        "function nn(v: i32): i32 | null {\n  if v < 0 { return null }\n  return v\n}\nfunction value(k: i32) {\n  let x = nn(k)\n  const y = if x == null { x = 0; 10 } else { 20 }\n  return x + y\n}\nprint(value(-1))\nprint(value(4))",
+      ],
+    ),
+  ).toEqual(
+    "10 24",
+  )
+  expect(
+    prints(
+      "if-value-ends",
+      [
+        "function nn(v: i32): i32 | null {\n  if v < 0 { return null }\n  return v\n}\nfunction stop(): never { while true { } }\nfunction f(k: i32) {\n  let x = nn(k)\n  const y = if x == null { stop() } else { 20 }\n  return x + y\n}\nfunction g(k: i32) {\n  let x = nn(k)\n  const y = if x == null { return -1 } else { 20 }\n  return x + y\n}\nfunction h(k: i32) {\n  let x = nn(k)\n  let z = nn(k)\n  const y = if x == null || z == null { x = 1; z = 2; 10 } else { 20 }\n  return x + y + z\n}\nprint(f(4))\nprint(g(-4))\nprint(h(-4))\nprint(h(4))",
+      ],
+    ),
+  ).toEqual(
+    "24 -1 13 28",
+  )
+  for src in [
+    "function nn(v: i32): i32 | null {\n  if v < 0 { return null }\n  return v\n}\nfunction f(k: i32) {\n  let x = nn(k)\n  const y = if k > 0 { x = 0; 10 } else { 20 }\n  return x + y\n}\nprint(f(-1))",
+    "function nn(v: i32): i32 | null {\n  if v < 0 { return null }\n  return v\n}\nfunction f(k: i32) {\n  let x = nn(k)\n  if x == null { return 0 }\n  const y = if k > 3 { x = null; 10 } else { 20 }\n  return x + y\n}\nprint(f(5))",
+    "function nn(v: i32): i32 | null {\n  if v < 0 { return null }\n  return v\n}\nfunction f(k: i32) {\n  let x = nn(k)\n  const y = if x == null { 10 } else { x = nn(k - 9); 20 }\n  return x + y\n}\nprint(f(5))",
+    "function nn(v: i32): i32 | null {\n  if v < 0 { return null }\n  return v\n}\nfunction f(k: i32) {\n  let x = nn(k)\n  const y = if x != null { 10 }\n  return x + 1\n}\nprint(f(-5))",
+  ] {
+    expect(wrong(src)).toEqual(
+      "operator '+' is not defined for i32 | null and i32",
+    )
+  }
+})
+
+it(
+  "keeps what a comparison showed of an element past the comparing itself",
+  () => {
+    expect(
+      prints(
+        "equal-element",
+        [
+          "type K = \"a\" | \"bb\"\nconst m: Map<string, K> = Map()\nm[\"k\"] = \"bb\"\nif m[\"k\"] == \"bb\" { print(m[\"k\"].length) }\nif m[\"k\"] == \"bb\" && m[\"k\"].length == 2 { print(\"and\") }",
+        ],
+      ),
+    ).toEqual(
+      "2 and",
+    )
+    expect(
+      prints(
+        "equal-elements",
+        [
+          "type R = { x: \"a\" | \"bb\" | null }\nconst r: R = { x: \"bb\" }\nif r.x == \"bb\" { print(r.x.length) }\nconst xs: (\"a\" | \"bb\" | null)[] = [\"bb\"]\nif xs[0] == \"bb\" { print(xs[0].length) }",
+        ],
+      ),
+    ).toEqual(
+      "2 2",
+    )
+    for src in [
+      "const xs: (i32 | null)[] = [3]\nfunction wipe(): i32 { xs[0] = null; return 3 }\nif xs[0] == wipe() { print(xs[0] + 1) }",
+      "const m: Map<string, i32> = Map()\nm[\"k\"] = 3\nfunction wipe(): i32 { m.delete(\"k\"); return 3 }\nif m[\"k\"] == wipe() { print(m[\"k\"] + 1) }",
+      "const xs: (i32 | null)[] = [3]\nif xs[0] == 3 { xs.pop(); print(xs[0] + 1) }",
+    ] {
+      expect(wrong(src)).toEqual(
+        "operator '+' is not defined for i32 | null and i32",
+      )
+    }
+  },
+)
+
+it(
+  "gives null at the end of a body whose written result of a record or a list may be null",
+  () => {
+    expect(
+      prints(
+        "ends-null",
+        [
+          "function src(): { r: f64 } | null {\n}\nfunction rd() {\n  const g1 = src() ?? { r: 2.5 }\n  print(g1.r)\n}\nrd()\ntype R = { v: i32 }\nfunction a(k: i32): R | null {\n  if k > 0 { return { v: k } }\n}\nprint(a(3)?.v ?? -1)\nprint(a(-3)?.v ?? -1)\nfunction b(k: i32): i32[] | null {\n  if k > 0 { return [k] }\n}\nprint(b(2)?.length ?? -1)\nprint(b(-2)?.length ?? -1)",
+        ],
+      ),
+    ).toEqual(
+      "2.5 3 -1 1 -1",
+    )
+    expect(
+      wrong(
+        "type R = { v: i32 }\nfunction a(k: i32): R {\n  if k > 0 { return { v: k } }\n}\nprint(a(3).v)",
+      ),
+    ).toEqual(
+      "not all code paths return a value in 'a' — nothing is returned where no test of the `if` at 3:3 holds: add an `else` that returns, or a `return` after it",
+    )
+    expect(
+      wrong(
+        "function pick<T>(x: T, k: i32): T {\n  if k > 0 { return x }\n}\nconst v: { r: i32 } | null = null\nprint(pick(v, 0) == null)",
+      ),
+    ).toEqual(
+      "not all code paths return a value in 'pick' — nothing is returned where no test of the `if` at 2:3 holds: add an `else` that returns, or a `return` after it",
+    )
+  },
+)
+
+it(
+  "reads a part that a test showed to be one text as a text where its type says string",
+  () => {
+    expect(
+      prints(
+        "one-text-field",
+        [
+          "type R = { s: string | null }\nfunction f(r: R) {\n  if r.s != null && r.s == \"bb\" { print(r.s.length) }\n}\nf({ s: \"bb\" })",
+        ],
+      ),
+    ).toEqual(
+      "2",
+    )
+    expect(
+      prints(
+        "one-text-entry",
+        [
+          "function main(m: Map<string, string>, xs: (string | null)[]) {\n  if m[\"k\"] != null && m[\"k\"] == \"bb\" { print(m[\"k\"].length) }\n}\nconst m: Map<string, string> = Map()\nm[\"k\"] = \"bb\"\nmain(m, [\"q\"])",
+        ],
+      ),
+    ).toEqual(
+      "2",
+    )
+    expect(
+      prints(
+        "one-text-element",
+        [
+          "function main(m: Map<string, string>, xs: (string | null)[]) {\n  if xs[0] != null && xs[0] != \"zz\" && xs[0] == \"q\" { print(xs[0].length) }\n}\nconst m: Map<string, string> = Map()\nm[\"k\"] = \"bb\"\nmain(m, [\"q\"])",
+        ],
+      ),
+    ).toEqual(
+      "1",
+    )
+    for src in [
+      "type R = { s: string | null }\nfunction f(r: R) {\n  if r.s != null && r.s == \"bb\" { r.s = null; print(r.s.length) }\n}\nf({ s: \"bb\" })",
+      "type R = { s: string | null }\nfunction f(r: R) {\n  if r.s != \"bb\" { print(r.s.length) }\n}\nf({ s: \"bb\" })",
+    ] {
+      expect(wrong(src)).toEqual("no field 'length' on null")
+    }
+  },
+)
+
+it(
+  "keeps what is known of a field of a new record that its name alone reaches, past a call and another write",
+  () => {
+    expect(
+      prints(
+        "alone-k1",
+        [
+          "type A = { me: i32, f: i32 | null }\nfunction g(o: A): i32 {\n  const p: A = { me: 1, f: 4 }\n  const n = p.me\n  if p.f != null {\n    o.f = null\n    return p.f + n\n  }\n  return 0\n}\nprint(g({ me: 0, f: 1 }))",
+        ],
+      ),
+    ).toEqual(
+      "5",
+    )
+    expect(
+      prints(
+        "alone-k2",
+        [
+          "type A = { me: i32, f: i32 | null }\nfunction clr(o: A) { o.f = null }\nfunction g(o: A): i32 {\n  const p: A = { me: 1, f: 4 }\n  if p.f != null {\n    clr(o)\n    return p.f + 1\n  }\n  return 0\n}\nprint(g({ me: 0, f: 1 }))",
+        ],
+      ),
+    ).toEqual(
+      "5",
+    )
+    expect(
+      prints(
+        "alone-k4",
+        [
+          "type A = { me: i32, f: i32 | null }\nfunction other(o: A) { o.f = null }\nfunction g(o: A): i32 {\n  const p: A = { me: 1, f: 4 }\n  let t = 0\n  for i in 0 until 3 {\n    if p.f != null {\n      other(o)\n      t += p.f\n    }\n  }\n  p.f = null\n  return t\n}\nprint(g({ me: 0, f: 1 }))",
+        ],
+      ),
+    ).toEqual(
+      "12",
+    )
+    expect(
+      prints(
+        "alone-k5",
+        [
+          "type A = { me: i32, f: i32 | null }\nfunction g(run: () => void): i32 {\n  const p: A = { me: 1, f: 4 }\n  const q: A = { me: 2, f: 5 }\n  if p.f != null && q.f != null {\n    q.f = null\n    run()\n    return p.f + p.me\n  }\n  return 0\n}\nprint(g(() => {}))",
+        ],
+      ),
+    ).toEqual(
+      "5",
+    )
+    expect(
+      prints(
+        "alone-k3",
+        [
+          "type A = { me: i32, f: i32 | null }\nfunction go(p: A) {\n  if p.f != null {\n    {\n      const p: A = { me: 0, f: 1 }\n      p.f = null\n      print(p.f == null)\n    }\n    print(p.f + 1)\n  }\n}\ngo({ me: 0, f: 41 })",
+        ],
+      ),
+    ).toEqual(
+      "true 42",
+    )
+    expect(
+      prints(
+        "alone-k6",
+        [
+          "type B = { f: i32 | null }\ntype A = { a: B | null, n: i32 }\nfunction g(o: B | null): i32 {\n  const p: A = { a: o, n: 1 }\n  if p.a?.f != null { return p.a.f + p.n }\n  return 0\n}\nprint(g({ f: 2 }))",
+        ],
+      ),
+    ).toEqual(
+      "3",
+    )
+    expect(
+      prints(
+        "alone-k7",
+        [
+          "type A = { me: i32, f: i32 | null }\nfunction some(x: i32 | null): boolean { return x != null }\nfunction g(): i32 {\n  const p: A = { me: 1, f: 4 }\n  if some(p.f) { return p.f + p.me }\n  return 0\n}\nprint(g())",
+        ],
+      ),
+    ).toEqual(
+      "5",
+    )
+    expect(
+      prints(
+        "alone-k8",
+        [
+          "type X = { k: i32, v: i32 }\ntype Y = { k: null, w: i32 }\ntype H = { a: X | Y, n: i32 }\nfunction g(u: X | Y): i32 {\n  const p: H = { a: u, n: 1 }\n  if p.a.k != null { return p.a.v + p.n }\n  return 0\n}\nprint(g({ k: 1, v: 5 }))",
+        ],
+      ),
+    ).toEqual(
+      "6",
+    )
+    expect(
+      prints(
+        "alone-k9",
+        [
+          "type A = { me: i32, f: i32 | null }\nfunction clr(o: A) { o.f = null }\nfunction g(o: A): i32 {\n  const p: A = { me: 1, f: 4 }\n  p.me += 1\n  if p.f != null { clr(o); return p.f + p.me }\n  return 0\n}\nprint(g({ me: 0, f: 1 }))",
+        ],
+      ),
+    ).toEqual(
+      "6",
+    )
+  },
+)
+
+it(
+  "ends it at a write through the name, and for a record that anything else may hold",
+  () => {
+    for src in [
+      "type A = { me: i32, f: i32 | null }\nfunction g(o: A): i32 {\n  const p: A = { me: 1, f: 4 }\n  if p.f != null {\n    p.f = null\n    return p.f + 1\n  }\n  return 0\n}\nprint(g({ me: 0, f: 1 }))",
+      "type A = { me: i32, f: i32 | null }\nfunction g(o: A): i32 {\n  const p: A = { me: 1, f: 4 }\n  const q = p\n  if p.f != null {\n    q.f = null\n    return p.f + 1\n  }\n  return 0\n}\nprint(g({ me: 0, f: 1 }))",
+      "type A = { me: i32, f: i32 | null }\nfunction clr(o: A) { o.f = null }\nfunction g(): i32 {\n  const p: A = { me: 1, f: 4 }\n  if p.f != null {\n    clr(p)\n    return p.f + 1\n  }\n  return 0\n}\nprint(g())",
+      "type A = { me: i32, f: i32 | null }\nfunction g(): i32 {\n  const p: A = { me: 1, f: 4 }\n  const wipe = () => { p.f = null }\n  if p.f != null {\n    wipe()\n    return p.f + 1\n  }\n  return 0\n}\nprint(g())",
+      "type A = { me: i32, f: i32 | null }\nfunction g(): i32 {\n  const p: A = { me: 1, f: 4 }\n  let k = 0\n  let t = 0\n  while k < 2 {\n    if p.f != null {\n      if k == 1 { p.f = null }\n      t += p.f + 1\n    }\n    k += 1\n  }\n  return t\n}\nprint(g())",
+      "type A = { me: i32, f: i32 | null }\nfunction g(): i32 {\n  const p: A = { me: 1, f: 4 }\n  const xs: A[] = []\n  let k = 0\n  while k < 2 {\n    if p.f != null {\n      if k == 1 { xs[0].f = null }\n      print(p.f + 1)\n    }\n    xs.push(p)\n    k += 1\n  }\n  return 0\n}\nprint(g())",
+      "type A = { me: i32, f: i32 | null }\ntype H = { a: A }\nfunction g(): i32 {\n  const p: A = { me: 1, f: 4 }\n  const h: H = { a: p }\n  if p.f != null {\n    h.a.f = null\n    return p.f + 1\n  }\n  return 0\n}\nprint(g())",
+      "type A = { me: i32, f: i32 | null }\nfunction keep(o: A): A { return o }\nfunction g(): i32 {\n  const p: A = { me: 1, f: 4 }\n  if p.f != null {\n    keep(p).f = null\n    return p.f + 1\n  }\n  return 0\n}\nprint(g())",
+      "type A = { me: i32, f: i32 | null }\nfunction wipe(self: A) { self.f = null }\nfunction g(): i32 {\n  const p: A = { me: 1, f: 4 }\n  if p.f != null {\n    p.wipe()\n    return p.f + 1\n  }\n  return 0\n}\nprint(g())",
+      "type A = { me: i32, f: i32 | null }\nfunction g(): i32 {\n  const p: A = { me: 1, f: 4 }\n  const hold = [p]\n  if p.f != null {\n    hold[0].f = null\n    return p.f + 1\n  }\n  return 0\n}\nprint(g())",
+      "type A = { me: i32, f: i32 | null }\nfunction g(): i32 {\n  const p: A = { me: 1, f: 4 }\n  const clear = () => { p.f = null }\n  if p.f != null {\n    clear()\n    return p.f + 1\n  }\n  return 0\n}\nprint(g())",
+      "type A = { me: i32, f: i32 | null }\nfunction g(): i32 {\n  const p: A = { me: 1, f: 4 }\n  let t = 0\n  for i in 0 until 3 {\n    if p.f != null {\n      if i == 1 { p.f = null }\n      t += p.f\n    }\n  }\n  return t\n}\nprint(g())",
+      "type A = { me: i32, f: i32 | null }\nfunction g(): i32 {\n  const p: A = { me: 1, f: 4 }\n  const q: A = { me: 2, f: 5 }\n  if p.f != null && q.f != null {\n    p.f = null\n    return p.f + q.f\n  }\n  return 0\n}\nprint(g())",
+      "type X = { k: i32 | null, v: i32 }\nfunction g(): i32 {\n  const p: X = { k: 1, v: 5 }\n  if p.k != null {\n    p.k = null\n    return p.k + p.v\n  }\n  return 0\n}\nprint(g())",
+    ] {
+      expect(wrong(src).slice(0, 27)).toEqual("operator '+' is not defined")
+    }
+    // One step deeper the field's name ends it: a call of a function value may write any record.
+    expect(
+      wrong(
+        "type B = { f: i32 | null }\ntype A = { a: B, n: i32 }\nfunction g(o: B, run: () => void): i32 {\n  const p: A = { a: o, n: 1 }\n  if p.a.f != null {\n    run()\n    return p.a.f + 1\n  }\n  return 0\n}\nconst b: B = { f: 3 }\nprint(g(b, () => { b.f = null }))",
+      ).slice(
+        0,
+        14,
+      ),
+    ).toEqual(
+      "not built yet:",
+    )
+  },
+)
+
+it(
+  "ends at a call only what is known at the keys that its function stores at",
+  () => {
+    expect(
+      prints(
+        "keyed-callee-k1",
+        [
+          "function clr(m: Map<string, i32 | null>) { m[\"@x\"] = null }\nconst m: Map<string, i32 | null> = Map()\nm[\"ab\"] = 1\nif m[\"ab\"] != null {\n  clr(m)\n  print(m[\"ab\"] + 1)\n}",
+        ],
+      ),
+    ).toEqual(
+      "2",
+    )
+    expect(
+      prints(
+        "keyed-callee-k2",
+        [
+          "function clr(xs: (i32 | null)[]) { xs[1] = null }\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] != null {\n    clr(xs)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f([4, 5]))",
+        ],
+      ),
+    ).toEqual(
+      "5",
+    )
+    expect(
+      prints(
+        "alone-in-value-block",
+        [
+          "type A = { me: i32, f: i32 | null }\nfunction clr(o: A) { o.f = null }\nfunction g(o: A, c: boolean): i32 {\n  return if c {\n    const p: A = { me: 1, f: 4 }\n    if p.f != null {\n      clr(o)\n      p.f + p.me\n    } else {\n      0\n    }\n  } else {\n    0\n  }\n}\nprint(g({ me: 0, f: 1 }, true))",
+        ],
+      ),
+    ).toEqual(
+      "5",
+    )
+    for src in [
+      "function clr(m: Map<string, i32 | null>) { m[\"ab\"] = null }\nconst m: Map<string, i32 | null> = Map()\nm[\"ab\"] = 1\nif m[\"ab\"] != null {\n  clr(m)\n  print(m[\"ab\"] + 1)\n}",
+      "function clr(xs: (i32 | null)[]) { xs[0x0] = null }\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] != null {\n    clr(xs)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f([4, 5]))",
+      "function clr(xs: (i32 | null)[], i: i32) { xs[i] = null }\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] != null {\n    clr(xs, 0)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f([4, 5]))",
+      "function clr(xs: (i32 | null)[]) { xs[1] = null; xs.pop(); xs.pop(); xs.push(null) }\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] != null {\n    clr(xs)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f([4]))",
+      "function inner(xs: (i32 | null)[]) { xs[0] = null }\nfunction clr(xs: (i32 | null)[]) { xs[1] = null; inner(xs) }\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] != null {\n    clr(xs)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f([4, 5]))",
+      "function clr(xs: (i32 | null)[]) {\n  for i in 0 until 1 { xs[1] = null; xs[i] = null }\n}\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] != null {\n    clr(xs)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f([4, 5]))",
+      "function clr(xs: (i32 | null)[]) { xs[1] = null; xs.reverse() }\nfunction reverse(self: (i32 | null)[]) { const a = self[0]; self[0] = self[1]; self[1] = a }\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] != null {\n    clr(xs)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f([4, 5]))",
+      "function clr(m: Map<string, i32 | null>, g: () => void) { m[\"@x\"] = null; g() }\nconst m: Map<string, i32 | null> = Map()\nm[\"ab\"] = 1\nif m[\"ab\"] != null {\n  clr(m, () => { m[\"ab\"] = null })\n  print(m[\"ab\"] + 1)\n}",
+      "type A = { me: i32, f: i32 | null }\nfunction clr(o: A) { o.f = null }\nfunction g(c: boolean): i32 {\n  return if c {\n    const p: A = { me: 1, f: 4 }\n    if p.f != null {\n      clr(p)\n      p.f + p.me\n    } else {\n      0\n    }\n  } else {\n    0\n  }\n}\nprint(g(true))",
+    ] {
+      expect(wrong(src).slice(0, 27)).toEqual("operator '+' is not defined")
+    }
+  },
+)
+
+it(
+  "follows what is known of an element into a loop that stores into no list or map",
+  () => {
+    expect(
+      prints(
+        "entry-in-loop",
+        [
+          "function f(m: Map<string, i32 | null>, xs: string[]): i32 {\n  let t = 0\n  if m[\"k\"] != null {\n    for x in xs { t = t + m[\"k\"] }\n  }\n  return t\n}\nconst m: Map<string, i32 | null> = Map()\nm[\"k\"] = 2\nprint(f(m, [\"a\", \"b\"]))",
+        ],
+      ),
+    ).toEqual(
+      "4",
+    )
+    expect(
+      prints(
+        "entry-in-loop-reads",
+        [
+          "function f(m: Map<string, i32 | null>, o: Map<string, i32>, xs: string[]): i32 {\n  let t = 0\n  if m[\"k\"] != null {\n    for x in xs { t = t + m[\"k\"] + (o[x] ?? 0) }\n  }\n  return t\n}\nconst m: Map<string, i32 | null> = Map()\nm[\"k\"] = 2\nconst o: Map<string, i32> = Map()\nprint(f(m, o, [\"a\", \"b\"]))",
+        ],
+      ),
+    ).toEqual(
+      "4",
+    )
+    expect(
+      prints(
+        "element-in-loop",
+        [
+          "function f(xs: (i32 | null)[], n: i32): i32 {\n  let t = 0\n  if xs[0] != null {\n    for i in 0 until n { t += xs[0] + i }\n  }\n  return t\n}\nprint(f([4, 5], 3))",
+        ],
+      ),
+    ).toEqual(
+      "15",
+    )
+    for src in [
+      "function f(xs: (i32 | null)[], n: i32): i32 {\n  let t = 0\n  if xs[0] != null {\n    for i in 0 until n { t += xs[0] + i; xs.pop(); xs.pop(); xs.push(null) }\n  }\n  return t\n}\nprint(f([4], 3))",
+      "function clr(xs: (i32 | null)[]) { xs[0] = null }\nfunction f(xs: (i32 | null)[], n: i32): i32 {\n  let t = 0\n  if xs[0] != null {\n    for i in 0 until n { t += xs[0] + i; clr(xs) }\n  }\n  return t\n}\nprint(f([4, 5], 3))",
+      "function f(xs: (i32 | null)[], n: i32): i32 {\n  let t = 0\n  if xs[0] != null {\n    let i = 0\n    while i < n { t += xs[0] + i; i += 1; xs[i - 1] = null }\n  }\n  return t\n}\nprint(f([4, 5], 3))",
+      "function f(xs: (i32 | null)[], ys: (i32 | null)[], n: i32): i32 {\n  let t = 0\n  if xs[0] != null {\n    for i in 0 until n { t += xs[0] + i; ys[0] = null }\n  }\n  return t\n}\nconst a: (i32 | null)[] = [4, 5]\nprint(f(a, a, 3))",
+      "function f(xs: (i32 | null)[], g: () => void, n: i32): i32 {\n  let t = 0\n  if xs[0] != null {\n    for i in 0 until n { t += xs[0] + i; g() }\n  }\n  return t\n}\nconst a: (i32 | null)[] = [4, 5]\nprint(f(a, () => { a[0] = null }, 3))",
+      "function f(xs: (i32 | null)[], n: i32): i32 {\n  let t = 0\n  if xs[0] != null {\n    for i in 0 until n {\n      for j in 0 until 2 { t += xs[0] + j }\n      const ys = xs\n      ys.reverse()\n    }\n  }\n  return t\n}\nfunction reverse(self: (i32 | null)[]) { const a = self[0]; self[0] = self[1]; self[1] = a }\nprint(f([4, null], 3))",
+    ] {
+      expect(wrong(src).slice(0, 27)).toEqual("operator '+' is not defined")
+    }
+    // A `for` over a map stores nothing by itself.
+    expect(
+      prints(
+        "map-walk",
+        [
+          "function f(m: Map<string, i32 | null>, o: Map<string, i32>): i32 {\n  let t = 0\n  if m[\"k\"] != null {\n    for x in o { t = t + m[\"k\"] }\n  }\n  return t\n}\nconst m: Map<string, i32 | null> = Map()\nm[\"k\"] = 2\nconst o: Map<string, i32> = Map()\no[\"z\"] = 1\nprint(f(m, o))",
+        ],
+      ),
+    ).toEqual(
+      "2",
+    )
+  },
+)
+
+it(
+  "keeps what is known of a field past a write of a value of that type, and of a list that its name alone reaches",
+  () => {
+    expect(
+      prints(
+        "typed-write",
+        [
+          "type A = { r: i32 }\ntype R = { f: A | null }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = { r: 5 }\n    return p.f.r\n  }\n  return 0\n}\nconst x: R = { f: { r: 7 } }\nprint(g(x, x))\n",
+        ],
+      ),
+    ).toEqual(
+      "5",
+    )
+    expect(
+      prints(
+        "typed-write-twice",
+        [
+          "type R = { f: i32 | null, n: i32 }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = 3\n    q.f = q.n + 1\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7, n: 1 }\nprint(g(x, x))\n",
+        ],
+      ),
+    ).toEqual(
+      "3",
+    )
+    expect(
+      prints(
+        "own-list",
+        [
+          "function mk(): i32[] | null { return [1, 2] }\nfunction f(): i32 {\n  const xs: (i32[] | null)[] = [mk()]\n  function inner() {\n    const xs: (i32[] | null)[] = [null]\n    return xs[0] = null\n  }\n  if xs[0] != null {\n    inner()\n    return xs[0].length\n  }\n  return 0\n}\nprint(f())\n",
+        ],
+      ),
+    ).toEqual(
+      "2",
+    )
+    expect(
+      prints(
+        "own-list-other",
+        [
+          "function clr(zs: (i32 | null)[]) { zs[0] = null }\nfunction f(zs: (i32 | null)[]): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    clr(zs)\n    zs[0] = null\n    return xs[0] + xs.length\n  }\n  return 0\n}\nprint(f([1]))\n",
+        ],
+      ),
+    ).toEqual(
+      "6",
+    )
+    for src in [
+      "type R = { f: i32 | null }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = null\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
+      "type R = { f: i32 | null }\nfunction g(p: R, q: R, v: i32 | null): i32 {\n  if p.f != null {\n    q.f = v\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x, null))\n",
+      "type R = { f: i32 | string }\nfunction g(p: R, q: R): i32 {\n  if p.f is i32 {\n    q.f = \"s\"\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
+      "type R = { f: i32 | null }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = 3\n    q.f = null\n    q.f = 4\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
+      "type B = { g: i32 | null }\ntype R = { f: B }\nfunction g(p: R, q: R): i32 {\n  if p.f.g != null {\n    q.f = { g: null }\n    return p.f.g + 1\n  }\n  return 0\n}\nconst x: R = { f: { g: 7 } }\nprint(g(x, x))\n",
+      "type R = { f: i32 | null }\nfunction clr(q: R) { q.f = null }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = 3\n    clr(q)\n    q.f = 4\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
+      "type R = { f: i32 | null }\nfunction g(p: R, q: R, n: i32): i32 {\n  let t = 0\n  if p.f != null {\n    for i in 0 until n {\n      t += p.f\n      q.f = if i == 0 { null } else { 2 }\n    }\n  }\n  return t\n}\nconst x: R = { f: 7 }\nprint(g(x, x, 3))\n",
+      "function f(): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    xs[0] = null\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
+      "function f(i: i32): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    xs[i] = null\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f(0))\n",
+      "function clr(zs: (i32 | null)[]) { zs[0] = null }\nfunction f(): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    clr(xs)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
+      "function f(): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  const ys = xs\n  if xs[0] != null {\n    ys[0] = null\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
+      "function f(): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  const clear = () => { xs[0] = null }\n  if xs[0] != null {\n    clear()\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
+      "function f(): i32 {\n  const xs: (i32 | null)[] = [4]\n  if xs[0] != null {\n    xs.pop()\n    xs.push(null)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
+      "function f(): i32 {\n  const xs: (i32 | null)[][] = [[4, 5]]\n  const row = [xs[0]]\n  if xs[0][0] != null {\n    row[0][0] = null\n    return xs[0][0] + 1\n  }\n  return 0\n}\nprint(f())\n",
+      "function keep(): (i32 | null)[] {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    for x in xs { xs[0] = null }\n    return [xs[0] + 1]\n  }\n  return xs\n}\nprint(keep().length)\n",
+      "function inner(): (i32 | null)[] {\n  const xs: (i32 | null)[] = [null]\n  xs[0] = null\n  return xs\n}\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] != null {\n    const got = inner()\n    got[0] = null\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f([3]))\n",
+    ] {
+      expect(wrong(src).slice(0, 27)).toEqual("operator '+' is not defined")
+    }
+    expect(
+      prints(
+        "member-write",
+        [
+          "type A = { r: i32, u: boolean }\ntype B = { r: i32, s: string }\ntype R = { f: A | B | null }\nfunction g(p: R, q: R): string {\n  if p.f is B {\n    q.f = { r: 5, s: \"new\" }\n    return p.f.s\n  }\n  return \"\"\n}\nconst x: R = { f: { r: 7, s: \"ok\" } }\nprint(g(x, x))\n",
+        ],
+      ),
+    ).toEqual(
+      "new",
+    )
+    // A field name twice on the way: the write may be to the one above.
+    expect(
+      wrong(
+        "type N = { v: i32, next: N | null }\nfunction g(p: N, q: N, t: N): i32 {\n  if p.next != null && p.next.next != null {\n    q.next = t\n    return p.next.next.v\n  }\n  return 0\n}\nconst c: N = { v: 3, next: null }\nconst b: N = { v: 2, next: c }\nconst a: N = { v: 1, next: b }\nprint(g(a, a, c))\n",
+      ).slice(
+        0,
+        8,
+      ),
+    ).toEqual(
+      "no field",
+    )
+    // A member that a test looked inside is said by no written type.
+    for src in [
+      "type A = { r: i32, u: boolean }\ntype B = { r: i32, s: string }\ntype R = { f: A | B }\nfunction g(p: R, q: R): string {\n  if p.f is B {\n    q.f = { r: 5, u: true }\n    return p.f.s\n  }\n  return \"\"\n}\nconst x: R = { f: { r: 7, s: \"ok\" } }\nprint(g(x, x))\n",
+      "type S = { s: string }\ntype T = { f: T | S }\ntype TS = { f: S }\nfunction g(q: T, t: T): string {\n  const p = { f: q }\n  if p.f is TS {\n    q.f = t\n    return p.f.f.s\n  }\n  return \"\"\n}\nconst leaf: T = { f: { s: \"ok\" } }\nconst deep: T = { f: leaf }\nprint(g(leaf, deep))\n",
+      "type A = { r: i32, u: boolean }\ntype B = { r: i32, s: string }\ntype R = { f: A | B }\nfunction g(p: R, q: R, w: A): string {\n  if p.f is B {\n    q.f = { r: 5, s: \"n\" }\n    q.f = w\n    return p.f.s\n  }\n  return \"\"\n}\nconst x: R = { f: { r: 7, s: \"ok\" } }\nprint(g(x, x, { r: 1, u: true }))\n",
+      "type S = { s: string }\ntype T = { f: T | S }\ntype TS = { f: S }\nfunction g(p: T, q: T, t: T): string {\n  if p.f is TS {\n    q.f = t\n    return p.f.f.s\n  }\n  return \"\"\n}\nconst leaf: T = { f: { s: \"ok\" } }\nconst mid: T = { f: leaf }\nconst deep: T = { f: mid }\nprint(g(mid, leaf, deep))\n",
+    ] {
+      expect(wrong(src).slice(0, 8)).toEqual("no field")
+    }
+  },
+)
+
+it(
+  "names as its own the refusal past a method of a map whose entries are of another type",
+  () => {
+    expect(
+      wrong(
+        "const m: Map<string, Map<string, i32> | i32> = Map()\nconst inner: Map<string, i32> = Map()\ninner[\"a\"] = 1\ninner[\"b\"] = 2\nm[\"k\"] = inner\nif m[\"k\"] is Map<string, i32> {\n  m[\"k\"].delete(\"a\")\n  print(m[\"k\"].length)\n}\n",
+      ).slice(
+        0,
+        14,
+      ),
+    ).toEqual(
+      "not built yet:",
+    )
+    expect(
+      wrong(
+        "const m: Map<string, Map<string, i32> | i32> = Map()\nconst inner: Map<string, i32> = Map()\ninner[\"a\"] = 1\ninner[\"b\"] = 2\nm[\"k\"] = inner\nconst o: Map<string, i32> = Map()\no[\"z\"] = 1\nif m[\"k\"] is Map<string, i32> {\n  o.delete(\"z\")\n  print(m[\"k\"].length)\n}\n",
+      ).slice(
+        0,
+        14,
+      ),
+    ).toEqual(
+      "not built yet:",
+    )
+    for src in [
+      "const m: Map<string, Map<string, i32> | i32> = Map()\nconst inner: Map<string, i32> = Map()\ninner[\"a\"] = 1\nm[\"k\"] = inner\nconst o: Map<string, Map<string, i32> | i32> = Map()\nconst p: Map<string, i32> = Map()\np[\"k\"] = 1\nconst q = p\nif p[\"k\"] != null {\n  q.delete(\"k\")\n  print(p[\"k\"] + 1)\n}\n",
+      "const inner: Map<string, i32> = Map()\ninner[\"a\"] = 1\nconst p: Map<string, i32> = inner\nif inner[\"a\"] != null {\n  p.clear()\n  print(inner[\"a\"] + 1)\n}\n",
+      "const s: Set<string> = Set()\ns.add(\"k\")\nconst p: Map<string, i32> = Map()\np[\"k\"] = 1\nif p[\"k\"] != null {\n  s.delete(\"k\")\n  print(p[\"k\"] + 1)\n}\n",
+    ] {
+      expect(wrong(src).slice(0, 27)).toEqual("operator '+' is not defined")
+    }
+    expect(
+      wrong(
+        "const m: Map<string, Map<string, i32> | i32> = Map()\nconst inner: Map<string, i32> = Map()\ninner[\"a\"] = 1\nm[\"k\"] = inner\nconst o: Map<string, Map<string, i32> | i32> = Map()\nconst p: Map<string, i32> = Map()\np[\"k\"] = 1\nif m[\"k\"] is Map<string, i32> {\n  o.delete(\"k\")\n  print(m[\"k\"].length)\n}\n",
+      ).slice(
+        0,
+        8,
+      ),
+    ).toEqual(
+      "no field",
+    )
+  },
+)
+
+it(
+  "takes how many a list, a map or a set holds for no part that a test shows",
+  () => {
+    for src in [
+      "function g(m: Map<string, i32>): i32 {\n  if m.length == 2 { m.delete(\"a\"); const two: 2 = m.length; return two }\n  return 0\n}\nconst m: Map<string, i32> = Map()\nm[\"a\"] = 1\nm[\"b\"] = 1\nprint(g(m))\n",
+      "function g(xs: i32[]): i32 {\n  if xs.length == 2 { xs.pop(); const two: 2 = xs.length; return two }\n  return 0\n}\nprint(g([1, 2]))\n",
+      "function g(xs: i32[], ys: i32[]): i32 {\n  if xs.length == 2 { ys.push(1); const two: 2 = xs.length; return two }\n  return 0\n}\nconst a = [1, 2]\nprint(g(a, a))\n",
+      "function g(s: Set<string>, o: Set<string>): i32 {\n  if s.length == 2 { o.add(\"z\"); const two: 2 = s.length; return two }\n  return 0\n}\nconst s: Set<string> = Set()\ns.add(\"a\"); s.add(\"b\")\nprint(g(s, s))\n",
+      "function mk(a: i32[]): Map<string, i32[]> { const m: Map<string, i32[]> = Map(); m[\"k\"] = a; return m }\nfunction mm(): Map<string, i32> { const m: Map<string, i32> = Map(); m[\"a\"] = 1; m[\"b\"] = 2; return m }\nfunction grow(ys: i32[]) { ys.push(3) }\nconst a = [1, 2]\nconst sa = [\"x\", \"y\"]\nconst ss: Set<i32> = Set()\nss.add(1); ss.add(2)\nconst m2 = mm()\nfunction g(xss: i32[][], ys: i32[]): i32 {\n  if xss[0].length == 2 {\n    ys.push(3)\n    const two: 2 = xss[0].length\n    return two\n  }\n  return 0\n}\nprint(g([a], a))\n",
+      "function mk(a: i32[]): Map<string, i32[]> { const m: Map<string, i32[]> = Map(); m[\"k\"] = a; return m }\nfunction mm(): Map<string, i32> { const m: Map<string, i32> = Map(); m[\"a\"] = 1; m[\"b\"] = 2; return m }\nfunction grow(ys: i32[]) { ys.push(3) }\nconst a = [1, 2]\nconst sa = [\"x\", \"y\"]\nconst ss: Set<i32> = Set()\nss.add(1); ss.add(2)\nconst m2 = mm()\nfunction g(m: Map<string, i32[]>, ys: i32[]): i32 {\n  if m[\"k\"] != null && m[\"k\"].length == 2 {\n    ys.push(3)\n    const two: 2 = m[\"k\"].length\n    return two\n  }\n  return 0\n}\nprint(g(mk(a), a))\n",
+      "function mk(a: i32[]): Map<string, i32[]> { const m: Map<string, i32[]> = Map(); m[\"k\"] = a; return m }\nfunction mm(): Map<string, i32> { const m: Map<string, i32> = Map(); m[\"a\"] = 1; m[\"b\"] = 2; return m }\nfunction grow(ys: i32[]) { ys.push(3) }\nconst a = [1, 2]\nconst sa = [\"x\", \"y\"]\nconst ss: Set<i32> = Set()\nss.add(1); ss.add(2)\nconst m2 = mm()\nfunction g(rs: { xs: i32[] }[], ys: i32[]): i32 {\n  if rs[0].xs.length == 2 {\n    ys.push(3)\n    const two: 2 = rs[0].xs.length\n    return two\n  }\n  return 0\n}\nprint(g([{ xs: a }], a))\n",
+    ] {
+      expect(wrong(src).slice(0, 22)).toEqual("`two`: expected 2, got")
+    }
+    expect(
+      wrong(
+        "function g(m: Map<string, i32>, o: Map<string, i32>): string {\n  if m.length == 2 {\n    o[\"c\"] = 3\n    return match m.length { 2 => \"two\", }\n  }\n  return \"-\"\n}\nconst m: Map<string, i32> = Map()\nm[\"a\"] = 1\nm[\"b\"] = 1\nprint(g(m, m))\n",
+      ).slice(
+        0,
+        20,
+      ),
+    ).toEqual(
+      "non-exhaustive match",
+    )
+  },
+)
+
+it(
+  "keeps past a call of the host's clock what is known, and past no other host function",
+  () => {
+    expect(
+      prints(
+        "host-clock",
+        [
+          "extern function nowMillis(): i64\ntype P = { v: string | null }\nfunction f(p: P): i32 {\n  if p.v != null {\n    nowMillis()\n    return p.v.length\n  }\n  return 0\n}\nprint(f({ v: \"abc\" }))",
+        ],
+      ),
+    ).toEqual(
+      "3",
+    )
+    expect(
+      wrong(
+        "extern function poke(): i32\ntype P = { v: string | null }\nfunction f(p: P): i32 {\n  if p.v != null {\n    poke()\n    return p.v.length\n  }\n  return 0\n}\nexport function g(): i32 { return f({ v: \"abc\" }) }",
+      ),
+    ).toEqual(
+      "no field 'length' on null",
+    )
+  },
+)
+
+it(
+  "reads an entry as what a test showed where another map names the same type otherwise",
+  () => {
+    expect(
+      prints(
+        "same-type-two-names",
+        [
+          "type E = { f: i32 | string }\nconst m: Map<string, { f: i32 | string }> = Map()\nm[\"k\"] = { f: 3 }\nif m[\"k\"] != null { print(m[\"k\"].f is i32) }\nconst me: Map<string, E> = Map()\nme[\"k\"] = { f: 3 }\nif me[\"k\"] != null {\n  print(me[\"k\"].f is string)\n}",
+        ],
+      ),
+    ).toEqual(
+      "true false",
+    )
   },
 )
 
@@ -1344,13 +1969,23 @@ it(
     ).toEqual(
       "9",
     )
-    // The same key in another list, under a list at that key, or stored by a function
-    // that is called; an index that is not written out; a method that moves the elements.
+    // A function that is called stores at another key.
+    expect(
+      prints(
+        "kept",
+        [
+          "function g(ys: (i32 | null)[]) { ys[1] = null }\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] == null { return 0 }\n  g(xs)\n  return xs[0] + 1\n}\nprint(f([4, 2]))",
+        ],
+      ),
+    ).toEqual(
+      "5",
+    )
+    // The same key in another list or under a list at that key; an index that is not written
+    // out; a method that moves the elements.
     for src in [
       "function f(xs: (i32 | null)[], i: i32): i32 {\n  if xs[0] == null { return 0 }\n  xs[i] = null\n  return xs[0] + 1\n}\nprint(f([4, 2], 0))",
       "function f(xs: (i32 | null)[]): i32 {\n  if xs[0] == null { return 0 }\n  xs.pop()\n  xs.push(null)\n  return xs[0] + 1\n}\nprint(f([4]))",
       "function f(xs: (i32 | null)[], ys: (i32 | null)[]): i32 {\n  if xs[0] == null { return 0 }\n  ys[0] = null\n  return xs[0] + 1\n}\nconst a: (i32 | null)[] = [4]\nprint(f(a, a))",
-      "function g(ys: (i32 | null)[]) { ys[1] = null }\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] == null { return 0 }\n  g(xs)\n  return xs[0] + 1\n}\nprint(f([4, 2]))",
       "function f(xs: (i32 | null)[][]): i32 {\n  if xs[0][1] == null { return 0 }\n  xs[0] = [null, null]\n  return xs[0][1] + 1\n}\nprint(f([[1, 2], [3, 4]]))",
       "function f(xs: (i32 | null)[][], ys: (i32 | null)[]): i32 {\n  if xs[0][1] == null { return 0 }\n  ys[1] = null\n  return xs[0][1] + 1\n}\nconst r: (i32 | null)[] = [1, 2]\nprint(f([r], r))",
       "function f(xs: (i32 | null)[]): i32 {\n  if xs[0] == null { return 0 }\n  for i in 0 until 2 { xs[i] = null }\n  return xs[0] + 1\n}\nprint(f([4, 2]))",
@@ -1375,7 +2010,7 @@ it(
 
 it("leaves a mistake as it is where the test does not help the read", () => {
   // A test that has closed, one that showed null, a function read later that is handed the list or the
-  // record, a function that has a list of that name itself, and one made where the test showed null.
+  // record, and a function that has a list of that name itself.
   for src in [
     "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] != null { print(1) }\nss.push(\"b\")\nprint(xs[0] + 1)",
     "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[2] != null { print(2) }\nif xs[0] != null {\n  ss.push(\"b\")\n  print(xs[2] + 1)\n}",
@@ -1384,7 +2019,6 @@ it("leaves a mistake as it is where the test does not help the read", () => {
     "type O = { k: i32 | null }\nfunction touch<T>(self: O, v: T): i32 { self.k = null\n  return 0 }\nfunction f(o: O): i32 {\n  if o.k == null { return 0 }\n  o.touch(3)\n  return o.k + 1\n}\nprint(f({ k: 1 }))",
     "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] != null {\n  const f = (xs: (i32 | null)[]) => xs[0] + 1\n  print(f([null]))\n}",
     "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] != null {\n  const f = () => {\n    const xs: (i32 | null)[] = [null]\n    return xs[0] + 1\n  }\n  print(f())\n}",
-    "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] == null {\n  const f = () => xs[0] + 1\n  print(f())\n}",
   ] {
     expect(wrong(src)).toEqual(
       "operator '+' is not defined for i32 | null and i32",
@@ -1466,7 +2100,7 @@ it("keeps a test over calls and loops that write something else", () => {
         + "\ntype S = { m: i32, k: string, n: string }\nconst s: S = { m: 1, k: \"p\", n: \"x\" }\nfunction wr() { s.k = \"zzz\" }\nfunction f(u: A | B): string {\n  let t = \"\"\n  if u is A {\n    for i in 0 until 3 {\n      const q: \"p\" | \"h\" = u.k\n      t = t + q\n      wr()\n    }\n  }\n  return t\n}\nprint(f(s))",
     ),
   ).toEqual(
-    "no field 'k' on B | A",
+    "no field 'k' on B | A — narrow with `is` first (no 'k' on B)",
   )
 })
 
@@ -1593,7 +2227,7 @@ it(
         "type A = { a: i32 }\ntype B = { b: i32 }\ntype C = { c: i32 }\nfunction f(x: A | B | C) {\n  if x is A { return x.a }\n  else if x is B { return x.b }\n}\nconst r = f({ c: 1 })",
       ),
     ).toEqual(
-      "not all code paths return a value in 'f'",
+      "not all code paths return a value in 'f' — nothing is returned where no test of the `if` at 5:3 holds (still possible there: C): add an `else` that returns, or a `return` after it",
     )
   },
 )
@@ -1703,3 +2337,566 @@ it(
     )
   },
 )
+
+it(
+  "ends a fact at a call that comes back to a function whose write is read later",
+  () => {
+    // `g` is walked while nothing says yet what `f`, which called it, writes.
+    const ring = (writes: string[]) => [
+      "type R = { a: i32 | null, b: i32 | null }",
+      "function f(r: R, n: i32) {",
+      "  if n > 0 { g(r, n) }",
+      "  if n > 5 { h(r, n) }",
+      "}",
+      "function g(r: R, n: i32) {",
+      "  if r.a != null {",
+      "    f(r, n - 1)",
+      "    print(r.a + 1)",
+      "  }",
+      "}",
+      "function h(r: R, n: i32) {",
+      "  if n > 9 { f(r, n - 1) }",
+      "  k(r)",
+      "}",
+    ]
+      .concat(writes)
+      .concat(["f({ a: 1, b: 2 }, 1)"])
+    expect(prints("ring-other", ring(["function k(r: R) { r.b = null }"]))).toEqual(
+      "2",
+    )
+    expect(wrong(ring(["function k(r: R) { r.a = null }"]).join("\n"))).toEqual(
+      "operator '+' is not defined for i32 | null and i32",
+    )
+  },
+)
+
+it(
+  "knows in a function called behind a test what the test showed of the parts it reads",
+  () => {
+    expect(
+      prints(
+        "handed-parts",
+        [
+          "type O = { v: i32 | null, w: { s: string | i32 } }",
+          "function mk(n: i32): O { return { v: n, w: { s: \"abc\" } } }",
+          "const o = mk(3)",
+          "if o.v != null {",
+          "  const g = (): i32 => o.v + 1",
+          "  print(g())",
+          "  o.v = 9",
+          "  print(g())",
+          "}",
+          "function f(p: O): i32 {",
+          "  if p.v != null && p.w.s is string {",
+          "    const g = (k: i32): i32 => p.v + k + p.w.s.length",
+          "    return g(1) + g(2)",
+          "  }",
+          "  return 0",
+          "}",
+          "print(f(o))",
+          "const xs: (i32 | null)[] = [5, null]",
+          "if xs[0] != null {",
+          "  const h = (): i32 => xs[0] + 2",
+          "  print(h())",
+          "}",
+          "let gl: i32 | string = 4",
+          "function set(s: i32 | string) { gl = s }",
+          "if gl is i32 {",
+          "  const c = (): i32 => gl * 2",
+          "  print(c())",
+          "}",
+          "const m = Map<string, i32>()",
+          "m[\"a\"] = 7",
+          "if m[\"a\"] != null {",
+          "  const e = (): i32 => m[\"a\"] * 2",
+          "  print(e())",
+          "}",
+          "function outer(p: O): i32 {",
+          "  if p.v != null {",
+          "    const inner = (): i32 => p.v * 10",
+          "    const mid = (): i32 => inner() + p.v",
+          "    return mid()",
+          "  }",
+          "  return -1",
+          "}",
+          "print(outer(o))",
+          "const k: i32 | string = if o.v == 9 { \"nine\" } else { 1 }",
+          "if k is string {",
+          "  const l = (): string => k + \"!\"",
+          "  const fs = [l]",
+          "  print(fs[0]())",
+          "  print([1, 2].map((x) => k.length + x)[1])",
+          "}",
+        ],
+      ),
+    ).toEqual(
+      "4 10 27 7 8 14 99 nine! 6",
+    )
+  },
+)
+
+it(
+  "ends what a test showed of a part at a write before the function runs",
+  () => {
+    const o = "type O = { v: i32 | null }\nconst o: O = { v: 1 }\n"
+    const clear = "function clear() { o.v = null }\n"
+    expect(
+      wrong(
+        o
+          + clear
+          + "if o.v != null {\n  const g = (): i32 => { clear(); return o.v + 1 }\n  print(g())\n}",
+      ),
+    ).toEqual(
+      "not built yet: what a test showed of a part, past this code — name the value before the test, `const v = o.v`, then test and use `v`",
+    )
+    expect(
+      wrong(
+        o
+          + "if o.v != null {\n  const g = (): i32 => o.v + 1\n  o.v = null\n  print(g())\n}",
+      ),
+    ).toEqual(
+      "not built yet: what a test showed of a part, past this code — name the value before the test, `const v = o.v`, then test and use `v`",
+    )
+    expect(
+      wrong(
+        o
+          + clear
+          + "function f(p: O): () => i32 {\n  if p.v != null { return (): i32 => p.v + 1 }\n  return (): i32 => 0\n}\nprint(f(o)())",
+      ),
+    ).toEqual(
+      "not built yet: what a test showed of a part, past this code — name the value before the test, `const v = p.v`, then test and use `v`",
+    )
+    expect(
+      wrong(
+        "let g: i32 | string = 4\nfunction set() { g = \"s\" }\nif g is i32 {\n  const c = (): i32 => { const r = g * 2; set(); return r }\n  print(c())\n  print(c())\n}",
+      ),
+    ).toEqual(
+      "operator '*' is not defined for i32 | string and i32",
+    )
+  },
+)
+
+it(
+  "shows a part by a chain that finds it, by a guard function and by an assignment",
+  () => {
+    expect(
+      prints(
+        "nulls-chains-guards",
+        [
+          "type P = { x: i32 }",
+          "type I = { y: i32 | \"q\" | \"abc\" }",
+          "type A = { k: \"a\", v: i32 }",
+          "type B = { k: \"b\", s: string }",
+          "type D = { in: I | null }",
+          "type C = { d: D | null }",
+          "function present(self: P | null) { return self != null }",
+          "function gone(p: P | null) { return !(p != null) }",
+          "function isP(p: P | string | null) { return p is P }",
+          "function f(x: I | null): i32 {",
+          "  if x?.y is i32 { return x.y + 1 }",
+          "  return if x?.y == \"q\" { x.y.length } else { 0 }",
+          "}",
+          "print(f({ y: 4 }))",
+          "print(f({ y: \"q\" }))",
+          "print(f(null))",
+          "function k(x: A | B | null): i32 {",
+          "  if x?.k == \"a\" { return x.v }",
+          "  if x?.k != \"b\" { return -1 }",
+          "  return 2",
+          "}",
+          "print(k({ k: \"a\", v: 9 }))",
+          "print(k({ k: \"b\", s: \"z\" }))",
+          "print(k(null))",
+          "function deep(c: C | null): i32 {",
+          "  if c?.d?.in?.y is i32 { return c.d.in.y }",
+          "  if c?.d?.in == null { return -1 }",
+          "  const y = c.d.in.y",
+          "  return if y is i32 { 0 } else { y.length }",
+          "}",
+          "print(deep({ d: { in: { y: 3 } } }))",
+          "print(deep({ d: { in: { y: \"abc\" } } }))",
+          "print(deep({ d: { in: null } }))",
+          "print(deep({ d: null }))",
+          "print(deep(null))",
+          "function g(p: P | null): i32 {",
+          "  if gone(p) { return -1 }",
+          "  return p.x",
+          "}",
+          "print(g({ x: 5 }))",
+          "print(g(null))",
+          "function h(p: P | string | null): i32 {",
+          "  if !isP(p) { return -1 }",
+          "  return if p == null { 0 } else { 1 }",
+          "}",
+          "print(h({ x: 5 }))",
+          "print(h(\"s\"))",
+          "function a(n: i32) {",
+          "  let c: C = { d: null }",
+          "  if (c.d = if n > 0 { { in: null } } else { null }) != null { print(c.d.in == null) } else { print(c.d == null) }",
+          "}",
+          "a(0)",
+          "a(1)",
+        ],
+      ),
+    ).toEqual(
+      "5 1 0 9 2 -1 3 3 -1 -1 -1 5 -1 1 -1 true true",
+    )
+  },
+)
+
+it(
+  "shows nothing by a chain that finds null, or by a call that is no test of the part as it is",
+  () => {
+    expect(
+      wrong(
+        "type P = { x: i32 }\nfunction present(self: P | null, q: P | null) { return self != null }\nfunction f(p: P | null) {\n  let v = p\n  if present(v, (v = null)) { print(v.x) }\n}\nf({ x: 1 })",
+      ),
+    ).toEqual(
+      "no field 'x' on null",
+    )
+    expect(
+      wrong(
+        "type P = { x: i32 }\nfunction maybeP(self: P | null) {\n  if self == null { return true }\n  return self != null\n}\nfunction f(v: P | null) { if maybeP(v) { print(v.x) } }\nf(null)",
+      ),
+    ).toEqual(
+      "no field 'x' on null",
+    )
+    expect(
+      wrong(
+        "type P = { x: i32 }\ntype B = { p: P | null }\nfunction clear(b: B, p: P | null) { b.p = null; return p != null }\nfunction f(b: B) { if clear(b, b.p) { print(b.p.x) } }\nf({ p: { x: 1 } })",
+      ),
+    ).toEqual(
+      "no field 'x' on null",
+    )
+    expect(
+      wrong(
+        "type I = { y: i32 | null }\nfunction f(x: I | null): i32 {\n  if x?.y == null { return x.y }\n  return 0\n}\nprint(f(null))",
+      ),
+    ).toEqual(
+      "no field 'y' on null",
+    )
+    expect(
+      wrong(
+        "type I = { y: i32 | null }\nfunction f(x: I | null): i32 {\n  if !(x?.y is i32) { return x.y ?? 0 }\n  return x.y\n}\nprint(f(null))",
+      ),
+    ).toEqual(
+      "no field 'y' on null",
+    )
+  },
+)
+
+it("takes from a call of one of several guards only what they all test", () => {
+  expect(
+    prints(
+      "guards-several",
+      [
+        "function some(v: i32 | null): boolean { return v != null }",
+        "function none(v: i32 | null): boolean { return v == null }",
+        "function full(v: i32 | null): boolean { return !(v == null) }",
+        "function any(v: i32 | null): boolean { return true }",
+        "function t(c: boolean, x: i32 | null): i32 {",
+        "  const g = if c { some } else { none }",
+        "  if g(x) { return x ?? -1 }",
+        "  return -2",
+        "}",
+        "function u(k: i32, x: i32 | null): i32 {",
+        "  if [any, some][k](x) { return x ?? -3 }",
+        "  return -4",
+        "}",
+        "function s(c: boolean, x: i32 | null): i32 {",
+        "  const g = if c { some } else { full }",
+        "  if g(x) { return x + 1 }",
+        "  return -5",
+        "}",
+        "function w(g: (v: i32 | null) => boolean, x: i32 | null): i32 {",
+        "  if g(x) { return x ?? -6 }",
+        "  return -7",
+        "}",
+        "print([t(false, null), t(true, 4), u(0, null), u(1, null), s(true, 3), s(false, null), w(any, null), w(some, 2)].map((e) => \"\\{e}\").length)",
+        "for e in [t(false, null), t(true, 4), u(0, null), u(1, null), s(true, 3), s(false, null), w(any, null), w(some, 2)] { print(e) }",
+      ],
+    ),
+  ).toEqual(
+    "8 -1 4 -3 -4 4 -5 -6 2",
+  )
+})
+
+it("lets a function given to `map` write what a test looked at", () => {
+  expect(
+    prints(
+      "map-writes-tested",
+      [
+        "function f(x: i32 | null, xs: i32[]): i32 {",
+        "  if x != null {",
+        "    const a = xs.map((e) => {",
+        "      const r = e + (x ?? 0)",
+        "      x = r",
+        "      return r",
+        "    })",
+        "    return a[1]",
+        "  }",
+        "  return 0",
+        "}",
+        "print(f(1, [1, 2]))",
+        "type R = { v: i32 | null }",
+        "function g(r: R, xs: i32[]): i32 {",
+        "  if r.v != null {",
+        "    const a = xs.filter((e) => {",
+        "      const has = r.v == null",
+        "      r.v = null",
+        "      return has",
+        "    })",
+        "    return a.length",
+        "  }",
+        "  return 0",
+        "}",
+        "print(g({ v: 1 }, [1, 2, 3]))",
+      ],
+    ),
+  ).toEqual(
+    "4 2",
+  )
+})
+
+const WIDER = "type J = { f: i32 | null }\ntype N = { a: J | null }\ntype U = { f: i32 | string }\nfunction show(j: J) { print(j.f ?? 0) }\nfunction put(j: J) { j.f = null }\nfunction showN(n: N) { print(n.a?.f ?? 0) }\nfunction showU(u: U) { if u.f is i32 { print(u.f) } }\nfunction same(x) { return x }\nfunction lost() {\n  const r = { f: 1 }\n  put(r)\n  return r\n}\n"
+
+it("reads a field of a new record as what the literal gave it", () => {
+  expect(
+    prints(
+      "literal-at-wider",
+      [
+        WIDER,
+        "const r = { f: 7 }",
+        "show(r)",
+        "print(r.f + 1)",
+        "const n = { a: { f: 3 } }",
+        "showN(n)",
+        "print(n.a.f + 1)",
+        "const u = { f: 5 }",
+        "showU(u)",
+        "print(u.f + 1)",
+        "const h = same({ f: 8 })",
+        "show(h)",
+        "print(h.f + 1)",
+        "let q = { f: 1 }",
+        "put(q)",
+        "q = { f: 2 }",
+        "print(q.f + 1)",
+        "function inside() {",
+        "  const r = { f: 10 }",
+        "  const k = () => { show(r) }",
+        "  k()",
+        "  print(r.f + 1)",
+        "}",
+        "inside()",
+      ],
+    ),
+  ).toEqual(
+    "7 8 3 4 5 6 8 9 3 10 11",
+  )
+})
+
+it("reads what a literal gave as deep as its records go", () => {
+  expect(
+    prints(
+      "literal-depth",
+      [
+        "type D = { a: { b: { c: { d: { f: i32 | null } } } } }",
+        "function show(d: D) { print(d.a.b.c.d.f ?? -1) }",
+        "const r = { a: { b: { c: { d: { f: 4 } } } } }",
+        "show(r)",
+        "print(r.a.b.c.d.f + 1)",
+        "type T = { v: i32 | null, next: T | null }",
+        "function sum(t: T): i32 {",
+        "  const n = t.next",
+        "  return (t.v ?? 0) + (if n == null { 0 } else { sum(n) })",
+        "}",
+        "const t = { v: 1, next: { v: 2, next: { v: 3, next: null } } }",
+        "print(sum(t))",
+        "print(t.v + t.next.v + t.next.next.v)",
+      ],
+    ),
+  ).toEqual(
+    "4 5 6 6",
+  )
+})
+
+it("knows nothing of an older record that a new name or literal holds", () => {
+  const J = "type J = { f: i32 | null, g: i32 }\nfunction clear(j: J) { j.f = null }\nfunction id(x) { return x }\nconst a = { f: 7, g: 1 }\n"
+  expect(
+    prints(
+      "older-record",
+      [
+        J + "clear(a)",
+        "const b = a",
+        "print(b.f ?? 1)",
+        "const c = { in: a, k: 3 }",
+        "print(c.in.f ?? 2)",
+        "const d = [a]",
+        "print(d[0].f ?? 3)",
+        "const e = id(a)",
+        "print(e.f ?? 4)",
+        "function first() {",
+        "  const xs = [a]",
+        "  return xs[0]",
+        "}",
+        "const g = first()",
+        "print(g.f ?? 5)",
+        "function outer() {",
+        "  const r = { f: 1, g: 2 }",
+        "  clear(r)",
+        "  const k = () => r",
+        "  const s = k()",
+        "  print(s.f ?? 6)",
+        "}",
+        "outer()",
+        "function pick(js: J[]): i32 {",
+        "  for j in js { j.f = null }",
+        "  return 1",
+        "}",
+        "const h = { f: 7, g: 1 }",
+        "const l = { in: h, g: pick([h]) }",
+        "print(l.in.f ?? 7)",
+      ],
+    ),
+  ).toEqual(
+    "1 2 3 4 5 6 7",
+  )
+  expect(
+    has(wrong(J + "clear(a)\nconst b = a\nprint(b.f + 1)"), "i32 | null and i32"),
+  ).toEqual(
+    true,
+  )
+})
+
+it("keeps the null of a field that begins as an empty list or null", () => {
+  expect(
+    prints(
+      "null-or-empty-field",
+      [
+        "const w = { f: if 1 == 2 { [] } else { null } }",
+        "const g = w.f",
+        "print(if g == null { -1 } else { g.length })",
+        "const x = { f: if 1 == 1 { [] } else { null } }",
+        "const h = x.f",
+        "print(if h == null { -1 } else { h.length })",
+      ],
+    ),
+  ).toEqual(
+    "-1 0",
+  )
+})
+
+it("reads it at the wider type once something may have written it", () => {
+  const ended = (lines: string) => has(wrong(WIDER + lines), "operator '+' is not defined for i32 | null and i32")
+  expect(ended("const r = { f: 7 }\nput(r)\nprint(r.f + 1)")).toEqual(true)
+  expect(
+    ended("const r = { f: 7 }\nconst q = r\nshow(q)\nq.f = null\nprint(r.f + 1)"),
+  ).toEqual(
+    true,
+  )
+  expect(
+    ended("const r = { f: 7 }\nconst k = () => put(r)\nk()\nprint(r.f + 1)"),
+  ).toEqual(
+    true,
+  )
+  expect(
+    ended(
+      "const r = { f: 7 }\nfor i in 0 until 2 {\n  print(r.f + 1)\n  put(r)\n}",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(ended("const h = lost()\nshow(h)\nprint(h.f + 1)")).toEqual(true)
+})
+
+it("says that a function's read at what the literal gave isn't built", () => {
+  const says = (lines: string) => wrong(WIDER + "const r = { f: 7 }\n" + lines)
+  const unbuilt = "not built yet: a field at the type that its record's literal gave it, in another function or list"
+  expect(says("const k = () => r.f + 1\nshow(r)\nprint(k())")).toEqual(unbuilt)
+  expect(says("function g(): i32 { return r.f + 1 }\nshow(r)\nprint(g())")).toEqual(
+    unbuilt,
+  )
+  expect(
+    has(
+      says("function g(j: J): i32 { return j.f + 1 }\nprint(g(r))"),
+      "operator '+'",
+    ),
+  ).toEqual(
+    true,
+  )
+})
+
+it("keeps what a test showed past a call that a lambda is written in", () => {
+  expect(
+    prints(
+      "callee-with-lambda",
+      [
+        "type M = { exact: i32 | null, ty: i32 }",
+        "function any<T>(xs: T[], p: (T) => boolean): boolean {",
+        "  for x in xs { if p(x) { return true } }",
+        "  return false",
+        "}",
+        "function a(m: M, xs: i32[]): i32 {",
+        "  if m.exact == null || any(xs, (k) => k == 1) { return -1 }",
+        "  return m.exact + 1",
+        "}",
+        "function first<T>(xs: T[]): T { return xs[0] }",
+        "function b(m: M, xs: i32[]): i32 {",
+        "  if m.exact == null || first(xs) == 1 { return -2 }",
+        "  return m.exact + 1",
+        "}",
+        "type A = { x: i32 }",
+        "function q(ps: i32[], r: A): boolean { return any(ps, (k) => k == r.x || q([], r)) }",
+        "function c(m: M, xs: i32[]): i32 {",
+        "  const e = if m.exact == null || q(xs, { x: 1 }) { m.ty } else { m.exact }",
+        "  return e + 1",
+        "}",
+        "const m = { exact: 4, ty: 2 }",
+        "print(a(m, [2]))",
+        "print(a(m, [1]))",
+        "print(b(m, [2]))",
+        "print(b(m, [1]))",
+        "print(c(m, [2]))",
+        "print(c(m, [1]))",
+      ],
+    ),
+  ).toEqual(
+    "5 -1 5 -2 5 3",
+  )
+})
+
+it("knows a choice that is not null in a place that may be", () => {
+  expect(
+    prints(
+      "choice-not-null",
+      [
+        "type V = { tree: i32 | null, made: i32 }",
+        "function v(n: i32): V { return { tree: null, made: n } }",
+        "function f(vs: V[]): i32 {",
+        "  let all: V | null = null",
+        "  for x in vs {",
+        "    if all == null {",
+        "      all = x",
+        "      continue",
+        "    }",
+        "    all = if x.made > all.made { x } else { all }",
+        "    all.made += 10",
+        "  }",
+        "  return if all == null { 0 } else { all.made }",
+        "}",
+        "print(f([]))",
+        "print(f([v(1), v(3), v(2)]))",
+        "function g(c: boolean): i32 {",
+        "  let u: V | null = v(1)",
+        "  u = if c { v(2) } else { null }",
+        "  return if u == null { -1 } else { u.made }",
+        "}",
+        "print(g(true))",
+        "print(g(false))",
+      ],
+    ),
+  ).toEqual(
+    "0 23 2 -1",
+  )
+})

@@ -24,6 +24,8 @@ function asFresh(s: Source[], taken: Answer): string {
   )
   expect(taken.wrong.map((w) => w.node)).toEqual(fresh.wrong.map((w) => w.node))
   expect(taken.bytes).toEqual(fresh.bytes)
+  const told = (a: Answer): string => a.findings.map((f) => "\{f.node} \{f.code} \{f.text}").join("; ")
+  expect(told(taken)).toEqual(told(fresh))
   return taken.run.walked.keys().join("")
     + (if taken.wrong.length > 0 { " refused" } else { "" })
 }
@@ -264,13 +266,26 @@ it("walks nothing for an answer that only written code rests on", () => {
     return compileCore(s, saved, true).run.walked.keys().join("")
   }
   if start != null {
-    noteAsk(start, "code", "a", "gone", null)
-    for _key, q in start.asks {
-      if q.about == "code" { q.says = "another" }
+    noteAsk(first.all, start, "code", "a", "gone", null)
+    const said = (about: string) => {
+      for key in start.asks.keys() {
+        const q = start.asks[key]
+        if q != null && (about == "" || q.about == about) {
+          start.asks[key] = {
+            key,
+            about: q.about,
+            module: q.module,
+            name: q.name,
+            whom: q.whom,
+            says: "another",
+          }
+        }
+      }
     }
+    said("code")
     expect(next()).toEqual("")
-    for _key, q in start.asks { q.says = "another" }
-    noteAsk(start, "name", "a", "gone", null)
+    said("")
+    noteAsk(first.all, start, "name", "a", "gone", null)
     expect(next()).toEqual("a")
   }
 })
@@ -674,7 +689,7 @@ it(
     // A new field goes to `saved.vl:putInstance` and `getInstance` and to `reuse.vl:fill`, unless
     // each build works it out.
     expect(fieldsOf(i)).toEqual(
-      " args around asked askedAt asker asks at born bound by calls code copies decl drops ends events exact faults generic gives hands home joins key low moved name narrow open opens order params proof puts raised reach result ring round said small stands steps stores stuck taken tried trusts turns types uses wide writes wrong",
+      " args around asked askedAt asker asks at born bound by calls code copies decl deeper drops ends events exact faults generic gives hands home isMaker joins key leans lends low moved name narrow open opens order params proof puts raised reach relied result ring round said shown small stands steps stores stuck taken tried trusts turns types uses wide writes wrong",
     )
     const s: Signature = {
       params: [],
@@ -874,6 +889,30 @@ it(
   },
 )
 
+it(
+  "tells the keys that a callee stores at apart, whatever text a key holds",
+  () => {
+    const f = (s: string) => "export type M = Map<string, i32 | null>\nexport function f(m: M): i32 { "
+      + s
+      + "return 1 }"
+    const rest: Text[] = [
+      {
+        key: "b",
+        src: "export function g(m: M): i32 { return f(m) }",
+        uses: [use("M", "a"), use("f", "a")],
+      },
+      {
+        key: "c",
+        src: "function h(m: M): i32 {\n  if m[\"b\"] != null {\n    const k = g(m)\n    return m[\"b\"] + k\n  }\n  return 0\n}\nconst m: M = Map()\nm[\"b\"] = 1\nprint(h(m))",
+        uses: [use("M", "a"), use("g", "b")],
+      },
+    ]
+    const one = f("m[\"a [#\\\"b\"] = null; ")
+    const two = f("m[\"a\"] = null; m[\"b\"] = null; ")
+    expect(edits([one, one, two, one], rest)).toEqual("abc, , abc refused, abc")
+  },
+)
+
 it("walks again what hands a function of a module on", () => {
   const f = (s: string) => "export function f(x: i32): i32 { return x * " + s + " }"
   const rest: Text[] = [
@@ -915,6 +954,11 @@ it("finds a function that another module gives", () => {
 
 // The modules walked after each text of module `b`, which imports `f` of `a`.
 function editsAbove(a: string, bs: string[]): string {
+  return editsOver(a, bs, ["f"])
+}
+
+// The same where it imports `names`.
+function editsOver(a: string, bs: string[], names: string[]): string {
   forgetTexts()
   const out: string[] = []
   let before: Saved | null = null
@@ -922,7 +966,7 @@ function editsAbove(a: string, bs: string[]): string {
     const s = sourcesOf(
       [
         { key: "a", src: a, uses: [] },
-        { key: "b", src, uses: [use("f", "a")] },
+        { key: "b", src, uses: names.map((n) => use(n, "a")) },
       ],
     )
     const taken = compileCore(s, before, true)
@@ -1032,11 +1076,43 @@ it("takes a few steps of growing types, as a build from nothing does", () => {
     out.push(asFresh(s, taken))
     before = taken.saved
   }
-  expect(out.join(", ")).toEqual("ab, ab, ab")
+  expect(out.join(", ")).toEqual("ab, b, b")
   const ring = "export function f(n) { return g([n]) }\nexport function g(n) { return f(n) }"
   expect(editsAbove(ring, ["print(f(5))", "// 1\nprint(f(5))"])).toEqual(
     "ab refused, ab refused",
   )
+})
+
+it("walks the edited module alone where a type meets its union", () => {
+  const tree = "export type Fork = { l: Fork | i32, r: Fork | i32 }\nfunction both(t: Fork): i32 { return f(t.l) + f(t.r) }\nexport function f(t: Fork | i32): i32 { return if t is i32 { t } else { both(t) } }"
+  const top = "const l = { l: 1, r: 2 }\nprint(f(l))"
+  expect(editsAbove(tree, [top, "// 1\n" + top])).toEqual("ab, b")
+})
+
+it("finds a call too deep where a walk that is forgotten meets it", () => {
+  const depth = "export function f(x) {\n  if x is i32[][][][][] { return 0 } else { return f([x]) + 1 }\n}\nprint(f([[[[1]]]]))"
+  const go = "function go(self: i32, y) { return f(y) + self }\nfunction go(self: string, y) { return self.length + (if y == 1 { 1 } else { 2 }) }\nfunction go(self: boolean, y) { return if self && y == 1 { 1 } else { 2 } }\nprint(\"s\".go(1))\nprint(true.go(1))\nprint(5.go([[[[1]]]]))\n"
+  expect(
+    editsAbove(
+      depth,
+      [go + "print(5.go([[[1]]]))", go + "export function e(x) { return x.go(1) }"],
+    ),
+  ).toEqual(
+    "ab, ab refused",
+  )
+})
+
+it("finds more calls than may be open where most are taken", () => {
+  let a = "export type N0 = { v: i32 }\n"
+  for n in 1 to 120 { a = a + "export type N\{n} = { next: N\{n - 1} }\n" }
+  a = a
+    + "export function f(x, y): i32 {\n  if x is N0 { return x.v } else { return f(x.next, other(y)) }\n}\nfunction other(y) { if y is i32 { return \"a\" } else { return 1 } }"
+  const at = (n: i32) => {
+    let v = "{ v: 1 }"
+    for _k in 0 until n { v = "{ next: \{v} }" }
+    return "print(f(\{v}, 1))"
+  }
+  expect(editsAbove(a, [at(60), at(120)])).toEqual("ab, ab refused")
 })
 
 it(
@@ -1070,7 +1146,7 @@ it(
         before = taken.saved
       }
     }
-    expect(out.join(", ")).toEqual("ab, ab, ab, ab")
+    expect(out.join(", ")).toEqual("ab, b, ab, b")
   },
 )
 
@@ -1261,6 +1337,37 @@ it("asks a kept read again whether what a test showed stands", () => {
 })
 
 it(
+  "walks a caller again whose callee begins or ends to be a test of what it is given",
+  () => {
+    const f = (s: string) => "export type P = { x: i32 }\nexport function f(v: P | null): boolean { return "
+      + s
+      + " }"
+    const rest: Text[] = [
+      {
+        key: "b",
+        src: "function g(v: P | null): i32 {\n  if f(v) { return v.x }\n  return 0\n}\nprint(g({ x: 1 }))",
+        uses: [use("P", "a"), use("f", "a")],
+      },
+    ]
+    const said = edits(
+      [
+        f("v != null"),
+        f("v == null"),
+        f("v != null"),
+        f("true"),
+        f("null != v"),
+      ],
+      rest,
+    ).split(
+      ", ",
+    )
+    expect(said.map((s) => s.endsWith("refused"))).toEqual(
+      [false, true, false, true, false],
+    )
+  },
+)
+
+it(
   "walks a loop again whose callee begins or ends to write what it reads",
   () => {
     const a = (body: string) => "export type P = { v: i32 | null }\nexport function f(p: P) { \{body} }"
@@ -1279,6 +1386,46 @@ it(
     const still = "print(p.v == null)"
     const said = edits([a(still), a("p.v = null"), a(still)], rest).split(", ")
     expect(said.map((s) => s.endsWith("refused"))).toEqual([false, true, false])
+  },
+)
+
+it(
+  "keeps which functions pass a test where the module was walked more than once",
+  () => {
+    const a = "export const fns = [(x: i32) => x]\nfunction pick(b: i32) {\n  if b == 0 { return null }\n  if b == 1 { return (x: i32) => x + 1 }\n  return (x: string) => x.length\n}\nfunction run(f) { print(if f is (x: string) => i32 { f(\"abc\") } else { 0 }) }\nrun(pick(2))\nrun(pick(1))"
+    expect(edits([a, a], [])).toEqual("a, ")
+  },
+)
+
+it(
+  "walks each function that tests a function again once an edit gives that one another type",
+  () => {
+    const a = (t: string) => "export function g(x: "
+      + t
+      + "): i32 { return 1 }\nexport function k(x: string): i32 { return 2 }"
+    const tests = (n: string) => "type F = (x: string) => i32\nfunction "
+      + n
+      + "(v) { return if v is F { v(\"abc\") } else { 0 } }\nprint("
+      + n
+      + "(pick(1)))\nprint("
+      + n
+      + "(pick(2)))"
+    const uses: Text[] = [
+      {
+        key: "b",
+        src: "export function pick(n: i32) { return if n == 1 { g } else { k } }\n"
+          + tests("ask"),
+        uses: [use("g", "a"), use("k", "a")],
+      },
+      {
+        key: "c",
+        src: tests("also"),
+        uses: [use("pick", "b")],
+      },
+    ]
+    expect(edits([a("i32"), a("string"), a("i32")], uses)).toEqual(
+      "abc, abc, abc",
+    )
   },
 )
 
@@ -1313,3 +1460,72 @@ it(
     )
   },
 )
+
+it(
+  "asks again whether an annotation is redundant once a callee puts something in the list",
+  () => {
+    const a = (first: string) => "export function via(xs): i32 {\n\{first}  return xs.length\n}\n"
+    for main in [
+      "const a: string[] = []\nprint(via(a))",
+      "function g(n) {\n  const a: string[] = []\n  return via(a) + n\n}\nprint(g(1))",
+    ] {
+      const rest: Text[] = [{ key: "b", src: main, uses: [use("via", "a")] }]
+      expect(edits([a(""), a("  xs.push(\"w\")\n"), a("")], rest)).toEqual(
+        "ab, ab, ab",
+      )
+    }
+  },
+)
+
+it("asks again what type a function has that an export's list holds", () => {
+  const f = (t: string) => "export function f(x: i32) { return x " + t + " }"
+  expect(
+    edits(
+      [f("+ 1"), f("/ 2.0"), f("+ 2")],
+      [
+        { key: "b", src: "export const all = [f]", uses: [use("f", "a")] },
+        {
+          key: "c",
+          src: "all.push((x: i32) => x * 2)\nfor g in all { print(g(3)) }",
+          uses: [use("all", "b")],
+        },
+      ],
+    ),
+  ).toEqual(
+    "abc, abc, abc",
+  )
+})
+
+it(
+  "asks what an export's list was given of a module that did not change",
+  () => {
+    const push = (t: string) => "hs.push(() => { " + t + " })\nrun()"
+    const lib = "export const g: { v: i32 | null } = { v: 1 }\nexport const hs = [() => { print(0) }]\n"
+      + "export function run() {\n  if g.v != null {\n    hs[0]()\n    print(g.v + 1)\n  }\n}"
+    expect(
+      editsOver(
+        lib,
+        [push("print(1)"), push("g.v = null"), push("print(2)")],
+        ["g", "hs", "run"],
+      ),
+    ).toEqual(
+      "ab, b refused, b",
+    )
+  },
+)
+
+it("names the type of a function that only a kept module shows", () => {
+  const a = (t: string) => "export function g(x: string): i32 { return " + t + " }"
+  const main = "const f = hand().f\ntype H = (x: string) => string\nprint(f is H)"
+  const rest: Text[] = [
+    {
+      key: "b",
+      src: "export function hand() { return { f: g } }",
+      uses: [use("g", "a")],
+    },
+    { key: "c", src: main, uses: [use("hand", "b")] },
+  ]
+  expect(edits([a("1"), a("x.length"), a("2")], rest)).toEqual(
+    "abc refused, ac refused, ac refused",
+  )
+})

@@ -993,9 +993,9 @@ function lowerStr(r: RStrOp): i32 {
       const lit = strEqLitOf(r.soAt)
       const wide = eqOperandRecovers(strEqFirstOf(e, lit), fnIx)
       if lit >= 0 {
-        strEq(r.soArgs, strLitBytes(lit), wide, false)
+        strEq(r.soArgs, strLitBytes(lit), null, wide, false)
       } else {
-        strEq(r.soArgs, null, wide, eqOperandRecovers(e.binRight, fnIx))
+        strEq(r.soArgs, null, null, wide, eqOperandRecovers(e.binRight, fnIx))
       }
       strEqNegTail(e)
     }
@@ -1046,9 +1046,13 @@ function strFree(r: RStrOp): i32 {
     // The literal goes second, where a comparison's own form can take it.
     const x = r.soArgs[0]
     const y = r.soArgs[1]
-    if y is OStr { return strEq([x, y], strBytesOf(y.osText), false, false) }
-    if x is OStr { return strEq([y, x], strBytesOf(x.osText), false, false) }
-    return strEq(r.soArgs, null, false, false)
+    if y is OStr {
+      return strEq([x, y], strBytesOf(y.osText), r.soTells, false, false)
+    }
+    if x is OStr {
+      return strEq([y, x], strBytesOf(x.osText), r.soTells, false, false)
+    }
+    return strEq(r.soArgs, null, null, false, false)
   }
   if strJoinsViews(r) {
     // A part held as a header in locals is read there and pushes nothing. The string that an append
@@ -1084,18 +1088,19 @@ function strFree(r: RStrOp): i32 {
 }
 
 // Whether strings `a[0]` and `a[1]` are equal, as an i32; `lit` is `a[1]`'s bytes where it is a
-// literal, which is written only where its form takes it. `wide0` and `wide1`: that operand is read
-// as a nullable and is not null here.
+// literal, which is written only where its form takes it, and `tells` its `soTells`. `wide0` and
+// `wide1`: that operand is read as a nullable and is not null here.
 function strEq(
   a: Opnd[],
   lit: i32[] | null,
+  tells: i32[] | null,
   wide0: boolean,
   wide1: boolean,
 ): i32 {
   // A compare whose first operand is a header in locals reads its fields there.
   if !sameOpnd(a[0], a[1]) {
     const hv = irLViewOf(a[0])
-    if hv.length == 3 { return viewEq(a, lit, hv, wide1) }
+    if hv.length == 3 { return viewEq(a, lit, tells, hv, wide1) }
   }
   irLOpnd(a[0])
   if wide0 { fbRefAsNonNull() }
@@ -1104,8 +1109,8 @@ function strEq(
     if wide1 { fbRefAsNonNull() }
     return emitStrEqCore()
   }
-  const f = strEqLitForm(lit.length)
-  strEqLitHead(lit, f)
+  const f = if tells == null { strEqLitForm(lit.length) } else { 2 }
+  strEqLitHead(lit, f, tells)
   if f == 3 { irLOpnd(a[1]) } else { irLSkip(a[1]) }
   return strEqLitTail(f)
 }
@@ -1119,6 +1124,7 @@ const VIEW_EQ_INLINE_BYTES = 8
 function viewEq(
   a: Opnd[],
   bytes: i32[] | null,
+  tells: i32[] | null,
   hv: i32[],
   wide1: boolean,
 ): i32 {
@@ -1136,10 +1142,12 @@ function viewEq(
   fbI32Const(bytes.length)
   fbI32Bin(70) // i32.eq
   fbIf(127)
-  if bytes.length <= VIEW_EQ_INLINE_BYTES {
+  if tells != null || bytes.length <= VIEW_EQ_INLINE_BYTES {
     irLSkip(a[1])
-    let k = 0
-    while k < bytes.length {
+    const n = if tells == null { bytes.length } else { tells.length }
+    let i = 0
+    while i < n {
+      const k = if tells == null { i } else { tells[i] }
       fbLocalGet(hv[0])
       fbLocalGet(hv[1])
       if k > 0 {
@@ -1149,8 +1157,8 @@ function viewEq(
       fbArrayGet(sBackTy())
       fbI32Const(bytes[k])
       fbI32Bin(70)
-      if k > 0 { fbI32Bin(113) } // i32.and
-      k = k + 1
+      if i > 0 { fbI32Bin(113) } // i32.and
+      i = i + 1
     }
   } else {
     viewFields(hv)

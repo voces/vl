@@ -554,3 +554,148 @@ it(
     expect(checks(arms.bytes) > 0).toEqual(true)
   },
 )
+
+it(
+  "long texts are kept as they are written, and each is a string of its own",
+  () => {
+    const lines = [
+      "let s = \"a rather long text that a file keeps, naïve ✓\"",
+      "s = s + \"!\"",
+      "for i in 0 until 3 { s += \"x\" }",
+      "print(s)",
+      "print(\"a rather long text that a file keeps, naïve ✓\")",
+      "print(\"a second text beside the first one\")",
+      "const all: string[] = []",
+    ]
+    for i in 0 until 70 {
+      lines.push(
+        "all.push(\"entry number \" + \"of the long list, \{i + 100}\")",
+      )
+    }
+    lines.push("print(all.length)", "print(all[0])", "print(all[69])")
+    const src = lines.join("\n")
+    const want = "a rather long text that a file keeps, naïve ✓!xxx "
+      + "a rather long text that a file keeps, naïve ✓ "
+      + "a second text beside the first one 70 "
+      + "entry number of the long list, 100 entry number of the long list, 169"
+    for o in [false, true] {
+      const m = made(src, o)
+      expect(m.out).toEqual(want)
+      // `ïve ✓` stands in the file as its bytes.
+      const b = m.bytes
+      let found = 0
+      for i in 8 until b.length {
+        if b[i - 1] == 0xc3
+          && b[i] == 0xaf
+          && b[i + 1] == 0x76
+          && b[i + 2] == 0x65 {
+          found = found + 1
+        }
+      }
+      expect(found).toEqual(1)
+    }
+  },
+)
+
+it("the last arm of a full `match` reads nothing of the text", () => {
+  // How many times the file reads a byte (`array.get_u`).
+  const reads = (last: string): i32 => {
+    const src = [
+      "type K = \"axc\" | \"axd\" | \"bxc\" | \"bxd\"",
+      "function f(k: K): i32 {",
+      "  return match k {",
+      "    \"axc\" => 1",
+      "    " + last + " => 2",
+      "  }",
+      "}",
+      "const ks: K[] = [\"axc\", \"axd\", \"bxc\", \"bxd\"]",
+      "let sum = 0",
+      "for k in ks { sum = sum * 10 + f(k) }",
+      "print(sum)",
+    ].join(
+      "\n",
+    )
+    const m = made(src, false)
+    expect(m.out).toEqual("1222")
+    let n = 0
+    for i in 1 until m.bytes.length {
+      if m.bytes[i - 1] == 0xfb && m.bytes[i] == 13 { n = n + 1 }
+    }
+    return n
+  }
+  expect(reads("\"axd\" | \"bxc\" | \"bxd\"")).toEqual(reads("_"))
+})
+
+// How many functions the file `b` has code for.
+function functions(b: u8[]): i32 {
+  let at = 8
+  while at < b.length {
+    const id = b[at]
+    let size = 0
+    let shift = 0
+    at = at + 1
+    while b[at] >= 128 {
+      size = size + ((b[at] & 127) << shift)
+      shift = shift + 7
+      at = at + 1
+    }
+    size = size + (b[at] << shift)
+    at = at + 1
+    // A small program has fewer than 128.
+    if id == 10 { return b[at] }
+    at = at + size
+  }
+  return 0
+}
+
+it(
+  "a function is copied for each text that calls hand it, where it asks which",
+  () => {
+    const way = "type Way = \"up\" | \"down\" | \"both\"\nlet kept: Way = \"both\"\n"
+    const step = "function step(n: i32, w: Way): i32 {\n  if w == \"down\" { return n - 1 }\n"
+      + "  return match w { \"up\" => n + 1\n _ => n * 10 }\n}\n"
+    const cases = [
+      // One for each text, and none for a text that only the running program knows.
+      {
+        src: step
+          + "print(step(3, \"up\") + step(3, \"up\") + step(3, \"down\") + step(3, kept))",
+        out: "40",
+        copies: 2,
+      },
+      // A text handed on makes a copy of both functions.
+      {
+        src: step
+          + "function twice(w: Way, n: i32): i32 {\n  const v = w\n  return step(step(n, v), w)\n}\nprint(twice(\"down\", 9))",
+        out: "7",
+        copies: 2,
+      },
+      // A function that writes the parameter asks as before.
+      {
+        src: "function turn(w: Way, n: i32): i32 {\n  let t = n\n  for i in 0 until 3 {\n    if w == \"up\" { t = t + 1 } else { t = t * 2 }\n"
+          + "    w = \"down\"\n  }\n  return t\n}\nprint(turn(\"up\", 1))",
+        out: "8",
+        copies: 0,
+      },
+      // One that asks nothing of it has no copy.
+      {
+        src: "function long(w: Way): i32 { return w.length }\nprint(long(\"down\"))",
+        out: "4",
+        copies: 0,
+      },
+      // A ring of calls ends with one for each text.
+      {
+        src: "function ring(w: Way, n: i32): i32 {\n  if n == 0 { return if w == \"up\" { 1 } else { 2 } }\n"
+          + "  if w == \"up\" { return ring(\"down\", n - 1) }\n  return ring(\"up\", n - 1)\n}\nprint(ring(\"up\", 5))",
+        out: "2",
+        copies: 2,
+      },
+    ]
+    for x in cases {
+      const plain = made(way + x.src + "\n", false)
+      const opt = made(way + x.src + "\n", true)
+      expect(plain.out).toEqual(x.out)
+      expect(opt.out).toEqual(x.out)
+      expect(functions(opt.bytes) - functions(plain.bytes)).toEqual(x.copies)
+    }
+  },
+)
