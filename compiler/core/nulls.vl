@@ -232,6 +232,7 @@ export function isPut(w: Walk, at: i32): boolean {
 // When a write or a call last ended what is known of parts named `name`, or -1.
 function endedAt(w: Walk, name: string): i32 {
   if w.i.leans.length > 0 { w.i.relied.add(name) }
+  catchUp(w)
   return w.ended[name] ?? -1
 }
 
@@ -307,10 +308,11 @@ function partless(w: Walk, t: i32): boolean {
 
 // Notes a call that ran: it writes `names`, what its function does, or anything where nothing says.
 // `unread` is whether nothing says because the walk reads the function's body later, or doesn't know which
-// function runs.
+// function runs. `by` is the function's key where there are names.
 export function bumpCall(
   w: Walk,
   names: string[] | null,
+  by: string,
   unread: boolean = false,
 ) {
   if names == null {
@@ -318,15 +320,41 @@ export function bumpCall(
     return
   }
   if names.length == 0 { return }
-  // One moment for all: a function of a large program may write hundreds.
   w.tick += 1
-  for name in names {
-    w.ended[name] = w.tick
-    w.wrote[name] = true
+  const had = w.late[by]
+  if had != null && had.many == names.length {
+    had.tick = w.tick
+  } else {
+    const isPart = (name: string) => startsWith(name, "[") || name == "()"
+    for name in names { w.wrote[name] = true }
+    w.late[by] = {
+      names,
+      many: names.length,
+      tick: w.tick,
+      seen: 0,
+      part: names.some(isPart),
+      other: !names.every(isPart),
+    }
   }
-  const isPart = (name: string) => startsWith(name, "[") || name == "()"
-  if names.some(isPart) { w.parted.push([w.tick, CALLED]) }
-  if !names.every(isPart) { w.parted.push([w.tick, -1]) }
+  w.behind = true
+  const l = w.late[by]
+  if l != null && l.part { w.parted.push([w.tick, CALLED]) }
+  if l != null && l.other { w.parted.push([w.tick, -1]) }
+}
+
+// Has `Walk.ended` say what the calls so far wrote. A function of a large program may write hundreds of
+// names, and most walks know nothing that a call could end.
+export function catchUp(w: Walk) {
+  if !w.behind { return }
+  w.behind = false
+  for _by, l in w.late {
+    if l.seen == l.tick { continue }
+    l.seen = l.tick
+    for k in 0 until l.many {
+      const name = l.names[k]
+      if (w.ended[name] ?? -1) < l.tick { w.ended[name] = l.tick }
+    }
+  }
 }
 
 // What this walk wrote, with `had`, what an earlier walk of the same function did.
