@@ -1,5 +1,6 @@
 // Calls: which function, at which types, and what the call gives.
 
+import { nodeOr } from "./around"
 import { callOneOf } from "./sets"
 import { callThrough, lambdaStays } from "./stands"
 import { Asked, AskedTakers, PAST_TEST } from "./asked"
@@ -727,10 +728,13 @@ export function callValue(
   if s.rest { return unbuilt(w, node, "a function here with other parameters") }
   const takes = s.params.length
   if takes != vs.length {
+    // A written call is what is wrong, where for one that a method like `map` makes the function is.
+    const n = nodeAt(node)
+    const isWritten = n is Call && !(nodeOr(n.callFn) is Member)
     fault(
       w,
       node,
-      { q: "parameters", least: vs.length, most: vs.length, got: takes, name: "" },
+      if isWritten { { q: "arity", least: takes, most: takes, got: vs.length, name: "" } } else { { q: "parameters", least: vs.length, most: vs.length, got: takes, name: "" } },
     )
     return noValue()
   }
@@ -953,26 +957,22 @@ function run(
     }
     bare = s.params.mapIndexed((p, k) => holed[k] && same(w.ts, p, vs[k].ty))
     types_ = bound
-    if within != null {
-      if bound.some((t) => isOpen(w.opens, t)) {
-        return unbuilt(
-          w,
-          node,
-          "a function inside another with an open type parameter",
-        )
-      }
-      types_ = within.args.concat(bound)
-    }
+    if within != null { types_ = within.args.concat(bound) }
   }
   const small = s.result < 0 && w.i.narrow.has(factAt(w, node))
   // A function in the result has a type parameter that is still open in its own type, and the uses of this call
   // alone say what it is.
   const isApart = h != null
-    && within == null
     && !isAround(w.i, a.node)
     && mayGiveFunction(w, a, sig)
-  const keeps = isApart || within != null
-  const first_: Bound = { s, args: types_.map((t) => argumentAt(w, t, keeps)) }
+  // The types of the functions around it are those of the instance that made it.
+  const outer = if within == null { 0 } else { within.args.length }
+  const first_: Bound = {
+    s,
+    args: types_.mapIndexed(
+      (t, k) => argumentAt(w, t, isApart || k < outer),
+    ),
+  }
   let now = first_
   // Whether it is a function that nothing calls whose types grow.
   let idle = false
@@ -1016,7 +1016,7 @@ function run(
   }
   // The type parameters are bound anew where the body gives an argument another type than its own.
   const ask = (types: i32[]) => {
-    const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, types, node, want, keeps) }
+    const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, types, node, want, isApart) }
     now = next ?? first_
     if h == null { return askAt(types, -1) }
     return askAt(

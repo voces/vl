@@ -6,15 +6,27 @@ import { recordNode } from "./records"
 import { listNode } from "./lists"
 import { deliver } from "./deliver"
 import { every, find, includes, some } from "std:array"
-import { lastIndexOf } from "std:str"
+import { lastIndexOf, split, startsWith, trim } from "std:str"
+import { ovOf } from "../ir"
+import { mimpKeys, mimpSpecsFor } from "../missing_import"
 import { isUnsaid, kindOf, knownAs } from "./fits"
-import { getDeclExported, getDeclPropOf } from "../ast"
+import { FuncDecl, getDeclExported, getDeclPropOf } from "../ast"
+import { nodeAt } from "./tree"
 import { Answer, Import, Module, Signature, hasHole, startOf } from "./record"
 import { argumentOf, membersOf, same, shapeMembers, shapeOf } from "./shapes"
 import { BOOL, NEVER, NULL, STR, Types, intText, typeAt } from "./table"
 import { answerOf, passedOn, publicOf } from "./tops"
 import { isView } from "./types"
-import { Run, Value, Walk, givenBy, isAll, isNum, newWalk } from "./values"
+import {
+  Run,
+  Value,
+  Walk,
+  givenBy,
+  isAll,
+  isNum,
+  newWalk,
+  plain,
+} from "./values"
 
 // Everything that `name` is at the top level of the module of `w`: what a plain call of it means, then
 // what only a method call reaches.
@@ -248,6 +260,71 @@ function kindNamed(ts: Types, m: i32): string {
 
 function overlap(a: string[], b: string[]): boolean {
   return a.includes("any") || b.includes("any") || a.some((k) => b.includes(k))
+}
+
+// Whether module `m` may import function `name`, whose first parameter is written `self`, beside what it
+// declares: a value could reach no other one.
+export function admitsImport(
+  run: Run,
+  m: Module,
+  name: string,
+  self: string,
+): boolean {
+  const kinds = split(self, "|").map((t) => kindWritten(t.trim()))
+  return hasRoom(newWalk(run, startOf(m)), m, name, kinds)
+}
+
+// Whether what `name` means in `m` leaves values of `kinds` to another function.
+function hasRoom(w: Walk, m: Module, name: string, kinds: string[]): boolean {
+  const top = m.tops[name]
+  if top != null && !(nodeAt(top) is FuncDecl) { return false }
+  if m.names.decls.has(name) || m.hosts.has(name) { return false }
+  if top == null && !m.imports.has(name) && !m.shared.has(name) { return true }
+  return meaningsOf(w, name).every((a) => {
+    const s = a.sig
+    return s != null && !overlap(kindsOf(w.ts, s), kinds)
+  })
+}
+
+// How module `m`, which is number `from`, writes the others of the program that export a method `name` which a value
+// of type `t` reaches, and that `m` has room for beside its own.
+export function exportersOf(
+  run: Run,
+  m: Module,
+  from: i32,
+  name: string,
+  t: i32,
+): string[] {
+  const w = newWalk(run, startOf(m))
+  const all = mimpSpecsFor(name, from, -1)
+  const out: string[] = []
+  for key, o in run.modules {
+    const x = o.exports[name]
+    if x == null || key == m.key || startsWith(key, "std:") { continue }
+    const home = run.modules[x.key]
+    if home == null { continue }
+    const a = answerOf(w, home, x.name)
+    const s = a.sig
+    if s == null
+      || !s.self
+      || takersOf(w, [a], plain(t, ovOf(-1))).length == 0 {
+      continue
+    }
+    const kinds = kindsOf(run.ts, s)
+    if !hasRoom(w, m, name, kinds) { continue }
+    // What is written for the others leaves out how this one is.
+    const rest = mimpSpecsFor(name, from, mimpKeys.indexOf(key))
+    for spec in all {
+      if !rest.includes(spec) { out.push(spec) }
+    }
+  }
+  return out
+}
+
+function kindWritten(self: string): string {
+  if self.endsWith("[]") { return "list" }
+  if ["i32", "i64", "f32", "f64"].includes(self) { return "number" }
+  return if ["string", "boolean"].includes(self) { self } else { "any" }
 }
 
 // Refuses each name of `m` that has two functions a value could reach both of.

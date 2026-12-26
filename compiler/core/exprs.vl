@@ -295,9 +295,10 @@ import {
   wroteShared,
 } from "./nulls"
 import { bothLists, listLiteral, lookedAt } from "./build_lists"
-import { heldAt, slotType, varies } from "./types"
+import { funcOf, heldAt, slotType, varies } from "./types"
 import { calledTok, functionValue, isUsable } from "./closures"
-import { isConcrete } from "./known_funcs"
+import { functionOf, isConcrete } from "./known_funcs"
+import { holdsOther } from "./closed_params"
 import { calledLocal, lambdaHere, passedTo } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { halfBuilt, isFinished, underWay } from "./building"
@@ -492,6 +493,23 @@ function names(w: Walk, node: i32, b: Binding) {
   h.means[node] = nameTokOf(b.node, b.name)
 }
 
+// Whether each function of `t` can be held at the written type of the functions of `like`.
+function keepsAs(w: Walk, t: i32, like: i32): boolean {
+  return functionsIn(w.ts, like).every((m) => {
+    const a = functionOf(w, m)
+    const s = if a == null { null } else { a.sig }
+    if s == null || s.params.some((p) => p < 0) { return false }
+    const plainly = s.params.map((_p) => false)
+    const to = funcOf(
+      w.ts,
+      s.params,
+      plainly,
+      if s.result < 0 { VOID } else { s.result },
+    )
+    return functionsIn(w.ts, t).every((f) => w.ts.knownFits(f, to))
+  })
+}
+
 // Stores `v`, the value of `node`, in binding `b`; the value of the assignment where it is `used`.
 function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
@@ -512,7 +530,14 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     }
   }
   if b.generic && isConcrete(w, v.ty) {
-    fault(w, node, { q: "generic let", on: v.ty, name: b.name })
+    const q: "generic let" | "generic let apart" = if keepsAs(w, b.ty, v.ty) { "generic let" } else { "generic let apart" }
+    fault(w, node, { q, on: v.ty, name: b.name })
+    return v
+  }
+  if b.stands >= 0
+    && !same(w.ts, ownOf(w.ts, v.ty), b.stands)
+    && !holdsOther(w, v.ty, b.stands, b.hole, b.name, node) {
+    return unbuilt(w, node, "a variable that holds one of several functions")
   }
   const known = knownAs(w.ts, b.ty)
   const all = if b.written && b.width < 0 { wholeType(w, b, v) } else { NEVER }
@@ -701,7 +726,7 @@ function assignment(
     }
     const b = underWay(w, field.memObj)
     const wrote = if b != null { givePart(w, b, n, field, used, note) } else { writeField(w, n, field, node, used, joinWith, note) }
-    wroteField(w, at, field.memProp)
+    wroteField(w, at, field.memProp, put[0], put[1])
     logStore(w, field.memProp, put[1])
     partHolds(w, at, put[0], put[1], before)
     return wrote
@@ -1980,14 +2005,14 @@ function armWith(w: Walk, node: i32, give: () => Value): Arm {
 }
 
 // What `a` gives where `test` holds, and `b` where it doesn't: nothing where one of them gives nothing, and
-// one of several numbers at its own type (T3.6). `seeded` says, once both have run, whether the value that a
-// variable of functions began with decides that its calls give something (T9.15).
+// one of several numbers at its own type (T3.6). `refused` is asked where one of them gives a value and the other
+// none, `a` where it is told true: it refuses that where a variable of functions began with a value (T9.15).
 export function choose(
   w: Walk,
   test: Opnd,
   a: () => Value,
   b: () => Value,
-  seeded: () => boolean,
+  refused: (first: boolean) => boolean,
   node: i32,
 ): Value {
   const outer = w.b.at
@@ -1996,12 +2021,13 @@ export function choose(
   w.unset = unset
   const y = armWith(w, node, b)
   const none = x.value.ty == VOID && x.live || y.value.ty == VOID && y.live
-  if none && (x.value.ty != y.value.ty) && x.live && y.live && seeded() {
-    return unbuilt(
-      w,
-      node,
-      "a variable of functions of which only some give a value",
-    )
+  const tells = (z: Arm) => z.live && z.value.ty != NEVER
+  if none
+    && (x.value.ty != y.value.ty)
+    && tells(x)
+    && tells(y)
+    && refused(x.value.ty == VOID) {
+    return noValue()
   }
   if none {
     w.b.at = outer

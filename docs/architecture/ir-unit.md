@@ -40,8 +40,10 @@ module, and none is kept.
 5. `unitCode` refuses a unit with an operation the lowering can't write without a syntax node
    (`rhsNotBare`, `nodeNotBare`). It then writes the loops as any function's are
    (`compiler/ir_loops.vl:irUnitLoops`), copies in the offered functions it calls, and runs the passes
-   every function gets (`compiler/ir_passes.vl:irUnitPasses`), the verifier
-   ([`ir-verify`](ir-verify.md)) and the lowering, and answers the code entry and the indexes in it, or
+   every function gets (`compiler/ir_passes.vl:irUnitPasses`). In a plain build, variables of one rep
+   that are never alive at once then share a local (`compiler/ir_share.vl:irShareLocals`), since each
+   local of a function costs stack at every call. It runs the verifier
+   ([`ir-verify`](ir-verify.md)) and the lowering last, and answers the code entry and the indexes in it, or
    why the unit is broken.
 6. `compiler/ir_unit_store.vl:unitOffer` offers a unit to the ones kept or made after it, and forgets an
    earlier offer of it. Where it answers true, a plain build may copy the unit's body where it is

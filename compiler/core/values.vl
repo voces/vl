@@ -52,6 +52,7 @@ import {
   Before,
   Binding,
   Called,
+  Closing,
   Deed,
   Drop,
   Event,
@@ -184,6 +185,8 @@ export function binding(
     func: null,
     generic: false,
     begins: -1,
+    hole: "",
+    stands: -1,
     parts: null,
     among: [],
   }
@@ -332,6 +335,10 @@ export type Walk = {
   said: Said[],
   drops: Drop[],
   calls: Called[],
+  // Where the functions are declared whose objects are getting their types.
+  forming: i32[],
+  // What of its calls says whether a variable may hold the function written to it.
+  closings: Closing[],
   // The instance whose body this is.
   i: Instance,
   events: Event[],
@@ -397,6 +404,9 @@ export type Walk = {
   // The count at each end that the language asks for, with the type of the parts it may reach, or -1 for
   // any type.
   parted: i32[][],
+  // The writes to a field whose value's type is known: the count that each is, the field's name, the members
+  // of the field's type that it then holds, and the count that ended the name before (`nulls.vl:wroteField`).
+  gave: { tick: i32, name: string, ty: i32, before: i32 }[],
   // The reads, as nodes, of a part that a test showed, where what it showed ended at none of those, and with false
   // those of a part that a literal gave another type.
   lapsed: Map<i32, boolean>,
@@ -504,7 +514,7 @@ export type Run = {
   // What a function value gives when it is called as one of a function type (stands.vl).
   gives: (w: Walk, f: Value, func: i32, node: i32) => Value | null,
   // The value of a call that runs one of two functions by a test (exprs.vl).
-  choose: (w: Walk, test: Opnd, a: () => Value, b: () => Value, seeded: () => boolean, node: i32) => Value,
+  choose: (w: Walk, test: Opnd, a: () => Value, b: () => Value, refused: (first: boolean) => boolean, node: i32) => Value,
   // Notes that a value of the first type goes where the second is known of it (stands.vl).
   stood: (w: Walk, from: i32, to: i32, node: i32, kept: boolean) => void,
   tellsFunctions: (w: Walk, from: i32, to: i32, node: i32) => void,
@@ -613,6 +623,8 @@ export function newWalk(run: Run, i: Instance): Walk {
     said: [],
     drops: [],
     calls: [],
+    closings: [],
+    forming: [],
     i,
     events: [],
     given: [],
@@ -648,6 +660,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     valued: Set(),
     whole: Set(),
     parted: [],
+    gave: [],
     lapsed: Map(),
     cellWrites: Map(),
     pushed: -1,
@@ -1618,11 +1631,17 @@ function deliveredNow(
       return v.op
     }
     const name = placeText(node)
-    if d.why == "proved"
-      && name != ""
-      && membersOf(w.ts, from).every((m) => sortOf(w.ts, m) == "proved") {
-      fault(w, node, { q: "shown", to, from, name })
-      return v.op
+    if d.why == "proved" && name != "" {
+      const tested = unionOf(
+        w.ts,
+        membersOf(w.ts, from).filter(
+          (m) => sortOf(w.ts, m) == "proved",
+        ),
+      )
+      if arrive(w.ts, tested, to).how == "refused" {
+        fault(w, node, { q: "shown", to, from: tested, name })
+        return v.op
+      }
     }
     if d.why == "proved" {
       unbuilt(
@@ -1772,9 +1791,13 @@ function functionsInside(
       w.run.stood(w, m, at, node, false)
       continue
     }
+    // One of several functions of the program is the one that the place names, or isn't what goes there.
+    if isElse(w.ts, own, at) { continue }
     const a = kindOf(w.ts, own)
-    // A record may be several members of `to`, and each may have functions that another doesn't.
-    for r in readAt(w.ts, at) {
+    // A record may be several members of `to`, and is one that its functions go to where there is any.
+    const all = readAt(w.ts, at)
+    const near = if all.length > 1 { all.filter((r) => !lacksIn(w, own, r, Map())) } else { all }
+    for r in if near.length > 0 { near } else { all } {
       const b = kindOf(w.ts, r)
       if a.form != b.form || !["list", "map", "record"].includes(a.form) {
         unbuilt(
@@ -1794,6 +1817,46 @@ function functionsInside(
     }
   }
   return true
+}
+
+// Whether a place of type `at` names one of several functions `own` of the program.
+function isElse(ts: Types, own: i32, at: i32): boolean {
+  return kindOf(ts, at).form == "known"
+    && membersOf(ts, own).some((k) => same(ts, k, at))
+}
+
+// Whether a `from` may be, or hold at some depth, a function that `to` has no type for. `met` are the answers so far.
+function lacksIn(w: Walk, from: i32, to: i32, met: Map<i64, boolean>): boolean {
+  const key = pairKey(from, to)
+  const had = met[key]
+  if had != null { return had }
+  met[key] = false
+  const lacks = membersOf(w.ts, from).some((m) => {
+    if m == NEVER || !holdsFunc(w.ts, m) { return false }
+    const at = memberFor(w.ts, m, to)
+    const own = ownOf(w.ts, m)
+    if same(w.ts, own, at)
+      || kindOf(w.ts, at).form == "func"
+      || isElse(w.ts, own, at) {
+      return false
+    }
+    const a = kindOf(w.ts, own)
+    return readAt(w.ts, at).every((r) => {
+      const b = kindOf(w.ts, r)
+      if a.form != b.form || !["list", "map", "record"].includes(a.form) {
+        return true
+      }
+      for k, i in b.kids {
+        const j = if a.form == "record" { a.names.indexOf(b.names[i]) } else { i }
+        if j >= 0 && lacksIn(w, given(w.opens, a.kids[j]), k, met) {
+          return true
+        }
+      }
+      return false
+    })
+  })
+  met[key] = lacks
+  return lacks
 }
 
 // Whether the step from a `from` to a `to`, one of which may be null, would read a record as one
