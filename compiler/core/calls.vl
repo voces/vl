@@ -16,14 +16,7 @@ import {
   resultAt,
   toldBy,
 } from "./opens"
-import {
-  funcAt,
-  functionsIn,
-  holdsFunc,
-  isKnown,
-  kindOf,
-  ownOf,
-} from "./fits"
+import { funcAt, functionsIn, holdsFunc, isKnown, kindOf, ownOf } from "./fits"
 import {
   ArrayLit,
   BinExpr,
@@ -132,6 +125,7 @@ import { calledTok, capturedBy, isLambda } from "./closures"
 import { functionOf } from "./known_funcs"
 import {
   OWN,
+  PAST_TEST,
   Value,
   Walk,
   alikeBase,
@@ -173,8 +167,13 @@ import {
   bumpUnknown,
   handedKnown,
   mayWrite,
+  sawAny,
+  sawCallee,
   stillKnown,
+  takenInto,
+  turned,
 } from "./nulls"
+import { handedFacts, standingFor } from "./handed_facts"
 import { elementOf } from "./joins"
 import { callHasTyArgs, callTyArgsOf, nodeAt, nodeChildren } from "./tree"
 
@@ -305,6 +304,7 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   }
   for v in vs { stillKnown(w, v, v.tick) }
   if via != null {
+    sawAny(w, node)
     const v = callThrough(w, g, f.ty, n.callArgs, vs, marks, node)
     throughEnded(w, f)
     return v
@@ -653,6 +653,7 @@ export function callValue(
 ): Value {
   const via = funcAt(w.ts, f.ty)
   if via != null {
+    sawAny(w, node)
     const v = callThrough(
       w,
       f,
@@ -675,6 +676,7 @@ export function callValue(
   }
   const marks = vs.map((_v) => w.b.at.length)
   if a.means == "machine" {
+    sawAny(w, node)
     return numberOver(w, a.name, nodes, vs, marks, node)
   }
   const ended: Ended = { names: null, by: "" }
@@ -692,6 +694,38 @@ export function callValue(
   )
   callEnded(w, ended)
   return v
+}
+
+// Calls `a`, a function inside this one, with `vs`, each out of the node in `nodes`, in code that runs again and again:
+// what stands of the variables that `a` reads has to outlast the call.
+export function callAgain(
+  w: Walk,
+  a: Answer,
+  nodes: i32[],
+  vs: Value[],
+  node: i32,
+): Value {
+  const s = a.sig
+  if s == null { return noValue() }
+  const held = takenInto(w, node)
+  const before = standingFor(w, a)
+  const marks = vs.map((_v) => w.b.at.length)
+  const ended: Ended = { names: null, by: "" }
+  const v = run(
+    w,
+    a,
+    s,
+    [],
+    { nodes, vs, marks, rest: [] },
+    node,
+    -1,
+    null,
+    -1,
+    ended,
+  )
+  callEnded(w, ended)
+  turned(w, node, held)
+  return if w.again || standingFor(w, a) == before { v } else { unbuilt(w, node, PAST_TEST) }
 }
 
 // The arguments of a call by parameter: the node of each, its value, and where in the open body its code ends.
@@ -729,12 +763,15 @@ function run(
   const nodes = g.nodes.slice(0, g.nodes.length)
   const vs = g.vs.slice(0, g.vs.length)
   const marks = g.marks.slice(0, g.marks.length)
+  // One that asks for no instance runs nothing: another round may, and what it writes then is added.
+  ended.names = []
   let s = sig
   let types_ = args
+  sawCallee(w, node, a.home, a.node, g.nodes)
   const told = heard(w)
   const within = a.within
   if within != null {
-    types_ = within.args
+    types_ = within.args.concat(args)
     const more = if from != null { capturedBy(w, from, node) } else { passedTo(a.around).map((b) => handedKnown(w, handed(w, b, node), b, node)) }
     s = withMore(s, more.length)
     for v in more {
@@ -745,6 +782,7 @@ function run(
   }
   if from == null && isLambda(a) { event(w, "read", keyOf(a), node) }
   for v in vs { stillKnown(w, v, v.tick) }
+  const shown = if within == null || from != null { a.shown } else { handedFacts(w, a, false) }
   let unknown = false
   for v, i in vs {
     if v.ty == VOID { fault(w, nodes[i], { q: "novalue" }) }
@@ -765,6 +803,8 @@ function run(
     return if s.result < 0 || hasHole(w.ts, s, s.result) { noValue() } else { nothing(w, s.result) }
   }
   if a.means == "extern" {
+    // One that calls nothing of the program back writes nothing of it (S3.2).
+    if hostMayCallBack(a.name) { ended.names = null }
     const given = argumentsAt(w, nodes, s.params, s.params, vs, marks)
     return externCall(w, a.name, s, given, node)
   }
@@ -874,6 +914,7 @@ function run(
       now.s.result,
       if asked < 0 { -1 } else { anyOpen(w.opens, asked) },
       small,
+      shown,
     )
     if i.at == NEW && i.asker == null {
       i.asker = w.i
@@ -882,6 +923,7 @@ function run(
     if within != null && i.at == NEW {
       i.around = a.around
       i.reach = a.reach
+      i.shown = shown
       for name, t in within.types { i.types[name] = t }
     }
     noteAsk(w.run.all, w.i, "call", a.home.key, i.key, i)
