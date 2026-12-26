@@ -482,6 +482,97 @@ function outbound(k, v, where, cx, key = 0) {
   }
 }
 
+// ── bulk copies ──────────────────────────────────────────────────────────────
+
+// A module's `u8[]` is a GC array, which JS reads by a call per byte. This small module copies one
+// through a page of its own memory, eight bytes a call between the two modules, which costs about
+// a tenth. It names no type of the program's (an `eqref` and numbers cross) and allocates nothing
+// in it, so `--closed-world` still holds. In text:
+//
+//     (import "p" "load8" (func $load8 (param eqref i32) (result i64)))
+//     (import "p" "store8" (func $store8 (param eqref i32 i64) (result i32)))
+//     (memory (export "memory") 1)
+//     (func (export "out") (param $l eqref) (param $at i32) (param $n i32) (local $k i32)
+//       (loop $next
+//         (i64.store align=1 (local.get $k)
+//           (call $load8 (local.get $l) (i32.add (local.get $at) (local.get $k))))
+//         (br_if $next (i32.lt_u
+//           (local.tee $k (i32.add (local.get $k) (i32.const 8))) (local.get $n)))))
+//     (func (export "in") …the same, with
+//         (drop (call $store8 (local.get $l) (i32.add (local.get $at) (local.get $k))
+//           (i64.load align=1 (local.get $k)))) …)
+//
+// `$n` is a multiple of eight, and at least eight.
+const PAGE = 65536;
+const nameBytes = (/** @type {string} */ s) => [s.length, ...enc.encode(s)];
+const sectionBytes = (/** @type {number} */ id, /** @type {number[]} */ body) => [id, ...ulebBytes(body.length), ...body];
+/** A function that runs `step` for each `$k`, as above. */
+const loopFn = (/** @type {number[]} */ step) => {
+  const body = [
+    1, 1, 0x7f, 0x03, 0x40, ...step,
+    0x20, 3, 0x41, 8, 0x6a, 0x22, 3, 0x20, 2, 0x49, 0x0d, 0, 0x0b, 0x0b,
+  ];
+  return [body.length, ...body];
+};
+/** The list and the place in it, `$at + $k`. */
+const AT = [0x20, 0, 0x20, 1, 0x20, 3, 0x6a];
+const copierBytes = () =>
+  Uint8Array.from([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...sectionBytes(1, [3, 0x60, 2, 0x6d, 0x7f, 1, 0x7e, 0x60, 3, 0x6d, 0x7f, 0x7e, 1, 0x7f, 0x60, 3, 0x6d, 0x7f, 0x7f, 0]),
+    ...sectionBytes(2, [2, ...nameBytes("p"), ...nameBytes("load8"), 0, 0, ...nameBytes("p"), ...nameBytes("store8"), 0, 1]),
+    ...sectionBytes(3, [2, 2, 2]),
+    ...sectionBytes(5, [1, 0, 1]),
+    ...sectionBytes(7, [3, ...nameBytes("memory"), 2, 0, ...nameBytes("out"), 0, 2, ...nameBytes("in"), 0, 3]),
+    ...sectionBytes(10, [
+      2,
+      ...loopFn([0x20, 3, ...AT, 0x10, 0, 0x37, 0, 0]),
+      ...loopFn([...AT, 0x20, 3, 0x29, 0, 0, 0x10, 1, 0x1a]),
+    ]),
+  ]);
+/** @type {WebAssembly.Module | null} */
+let copierModule = null;
+
+// A shorter list is copied byte by byte: the copier would cost more than it saves.
+const BULK_MIN = 64;
+
+/**
+ * The bulk copier of the program with exports `raw`, or null for one built without its helpers.
+ * @param {Record<string, any>} raw
+ */
+function copierFor(raw) {
+  if (!raw.__vl_u8_load8__ || !raw.__vl_u8_store8__) return null;
+  copierModule ??= new WebAssembly.Module(copierBytes());
+  const x = /** @type {any} */ (
+    new WebAssembly.Instance(copierModule, { p: { load8: raw.__vl_u8_load8__, store8: raw.__vl_u8_store8__ } }).exports
+  );
+  const page = new Uint8Array(x.memory.buffer);
+  /** How many of `n` bytes go in bulk; the rest are fewer than eight. @param {number} n */
+  const whole = (n) => n - (n % 8);
+  return {
+    /** Copies list `l` into `to`; answers how many bytes it copied. @param {unknown} l @param {Uint8Array} to */
+    out(l, to) {
+      const end = whole(to.length);
+      for (let at = 0; at < end; at += PAGE) {
+        const n = Math.min(PAGE, end - at);
+        x.out(l, at, n);
+        to.set(page.subarray(0, n), at);
+      }
+      return end;
+    },
+    /** Copies `from` into list `l`; answers how many bytes it copied. @param {Uint8Array} from @param {unknown} l */
+    in(from, l) {
+      const end = whole(from.length);
+      for (let at = 0; at < end; at += PAGE) {
+        const n = Math.min(PAGE, end - at);
+        page.set(from.subarray(at, at + n));
+        x.in(l, at, n);
+      }
+      return end;
+    },
+  };
+}
+
 // ── load ─────────────────────────────────────────────────────────────────────
 
 // A host-floor row's prefix and the std module it belongs to (host-floor's prefix convention), so a
@@ -693,13 +784,17 @@ export async function load(source, options = {}) {
   rawExports = /** @type {Record<string, any>} */ (instance.exports);
   const raw = rawExports;
   const brand = new WeakSet();
+  /** @type {ReturnType<typeof copierFor> | undefined} */
+  let made;
+  /** The bulk copier for `n` bytes, made at the first use. @param {number} n */
+  const copier = (n) => (n < BULK_MIN ? null : (made === undefined ? (made = copierFor(raw)) : made));
   const cx = {
     brand,
     scalars: new WeakMap(),
     /** @param {Uint8Array} b */
     toU8(b) {
       const l = raw.__vl_u8_new__(b.length);
-      for (let i = 0; i < b.length; i++) raw.__vl_u8_set__(l, i, b[i]);
+      for (let i = copier(b.length)?.in(b, l) ?? 0; i < b.length; i++) raw.__vl_u8_set__(l, i, b[i]);
       return l;
     },
     /** @param {string} s */
@@ -710,7 +805,7 @@ export async function load(source, options = {}) {
     fromU8(l) {
       const n = raw.__vl_u8_len__(l);
       const out = new Uint8Array(n);
-      for (let i = 0; i < n; i++) out[i] = raw.__vl_u8_get__(l, i);
+      for (let i = copier(n)?.out(l, out) ?? 0; i < n; i++) out[i] = raw.__vl_u8_get__(l, i);
       return out;
     },
     /** @param {unknown} s */

@@ -228,8 +228,9 @@ test shows a record of two types' fields that mostly no value has. A rep is a
   program declares. The gate row `both cores` holds `scripts/both-cores/right.txt`.
 - `tests/vl/core/` has a test for each rule, with the spec's own examples.
 - A test that compiles a program links nearly the whole compiler, which takes minutes, so those tests are
-  modules of one file, `tests/vl/core/linked.test.vl`, and share its build: put a new one in
-  `tests/vl/core/linked/` as `<name>.vl`, import it there, and it costs seconds. A test that asks about types alone compiles in
+  modules of two files and share their builds: `tests/vl/core/linked_values.test.vl` for values and their types,
+  `tests/vl/core/linked.test.vl` for the rest. Put a new one in `tests/vl/core/linked/` as `<name>.vl`, import it in
+  one of the two, and it costs seconds. A test that asks about types alone compiles in
   seconds and is a `.test.vl` of its own.
 - `tests/vl/core/laws.test.vl` holds these laws on random types, recursive ones included: one type
   spelled two ways has one key in two tables; what goes in two steps goes in one; a join takes each

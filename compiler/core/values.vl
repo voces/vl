@@ -114,6 +114,7 @@ import {
 import { Opens, given, isOpen, meetOpens } from "./opens"
 import {
   isBox,
+  isNew,
   isSeveral,
   layoutsIn,
   literalBase,
@@ -164,6 +165,7 @@ export function binding(
     func: null,
     generic: false,
     parts: null,
+    among: [],
   }
 }
 
@@ -482,6 +484,10 @@ export type Run = {
   // The taken instances that call a function as one of a written type, by both types.
   standing: Map<string, Instance>,
   walked: Map<string, boolean>,
+  // By module, the walk that asks it what a build before asked; and by question, what a name of a module is, as
+  // text (reuse.vl).
+  askers: Map<string, Walk>,
+  means: Map<string, string>,
 }
 
 // Node `node` of the module being walked, by where it stands there: the same text says the same in any
@@ -1020,13 +1026,14 @@ export function asked(w: Walk, v: Value, at: i32) {
   const from = if r == null { -1 } else { givenBy(r) }
   if r == null || from < 0 || r.writes != v.writes { return }
   const among = isAmong(w, to)
+  const places = shapeMembers(w.ts, to).filter((m) => m != NULL)
+  if places.length == 1 && places[0] == I64 { w.i.uses[from].wide = true }
   if !isNum(to) && !among && (isNum(shapeOf(w.ts, r.ty)) || !isClosed(w, to)) {
     return
   }
   if isUnsaid(w.ts, r.ty) && holdsUnsaid(w.ts, to) { return }
   const u = w.i.uses[from]
   if u.first < 0 { u.first = to }
-  if to == I64 { u.wide = true }
 }
 
 // Notes that the annotation of `b`, which a constant number begins, keeps it from the type of a use.
@@ -1357,6 +1364,17 @@ export function deliverTo(w: Walk, v: Value, to: i32, node: i32): Opnd {
   return delivered(w, v, to, node, false)
 }
 
+// Whether each of `all`, of which there is one, is a value of type `t`, which names whole numbers.
+function isEachOf(ts: Types, all: i32[], t: i32): boolean {
+  const ms = shapeMembers(ts, shapeOf(ts, t))
+  const names = ms.map(
+    (m) => if literalBase(ts, m) == I32 { typeAt(ts, m).name } else { "" },
+  )
+  return all.length > 0
+    && !names.includes("")
+    && all.every((k) => names.includes(intText(k)))
+}
+
 // `deliverTo`, where `slot` says that the place holds a value of any type that goes there.
 export function delivered(
   w: Walk,
@@ -1377,22 +1395,29 @@ function deliveredNow(
 ): Opnd {
   if v.open >= 0 { meets(w, v.open, to, "place", node) }
   if isGone(v.ty) || isGone(to) { return v.op }
-  if v.tree != null {
-    const at = rootOf(w.ts, to)
-    // A name for a constant is no literal (T10.2).
-    const named = at != shapeOf(w.ts, to)
-      && node >= 0
-      && nodeAt(bare(node)) is Ident
-    if isNum(at) && !named { return numberAt(w, v, at, node) }
+  const root = rootOf(w.ts, to)
+  // A name for a constant is no literal (T10.2).
+  const named = isNew(w.ts, to)
+    && v.tree != null
+    && node >= 0
+    && nodeAt(bare(node)) is Ident
+  if v.tree != null && isNum(root) && !named {
+    return numberAt(w, v, root, node)
   }
-  if v.tree == null
-    && isLiteralAt(v, node)
-    && rootOf(w.ts, to) == shapeOf(w.ts, v.ty) {
+  const literal = isLiteralAt(v, node) && !named
+  if v.tree == null && literal && root == shapeOf(w.ts, v.ty) { return v.op }
+  const written = v.tree != null && !named || v.op is OStr || v.op is OImm
+  // Two nominal types that are stored alike are several, though no literal is one of them.
+  const isNamed = shapeMembers(w.ts, root).some((m) => isNew(w.ts, m))
+  const lit = if written && (isNamed || isSeveral(w.ts, root)) { w.run.literalInto(w, v, if isNew(w.ts, to) { root } else { to }, node) } else { null }
+  if lit != null { return lit }
+  if isNew(w.ts, to) && literal && !isSeveral(w.ts, root) {
+    return deliveredNow(w, v, root, node, slot)
+  }
+  if isNew(w.ts, to) && shapeOf(w.ts, v.ty) == NULL && mayBeNull(w.ts, root) {
+    unbuilt(w, node, "null in a nominal type")
     return v.op
   }
-  const written = v.tree != null || v.op is OStr || v.op is OImm
-  const lit = if written && isSeveral(w.ts, to) { w.run.literalInto(w, v, to, node) } else { null }
-  if lit != null { return lit }
   const seen = typeAt(w.ts, to)
   if seen.form == "seen" && isKnown(w.ts, seen.kids[0]) {
     if !same(w.ts, ownOf(w.ts, v.ty), seen.kids[0]) {
@@ -1407,10 +1432,10 @@ function deliveredNow(
   const inner = if mayBeNull(w.ts, to) { split(w.ts, to, NULL).no } else { to }
   if v.tree != null && inner != to {
     const at = rootOf(w.ts, inner)
-    const named = at != shapeOf(w.ts, inner)
+    const isCalled = at != shapeOf(w.ts, inner)
       && node >= 0
       && nodeAt(bare(node)) is Ident
-    if isNum(at) && !named {
+    if isNum(at) && !isCalled {
       return heldAs(w, numberAt(w, v, at, node), inner, to)
     }
   }
@@ -1450,6 +1475,7 @@ function deliveredNow(
       )
       return v.op
     }
+    if isEachOf(w.ts, v.read?.among ?? [], to) { return v.op }
     fault(w, node, { q: "expected", to: to, from: from, name: "" })
     return v.op
   }
@@ -1714,6 +1740,32 @@ function isHeld(ts: Types, t: i32): boolean {
 export function mayBeNull(ts: Types, t: i32): boolean {
   const ms = shapeMembers(ts, shapeOf(ts, t))
   return ms.length > 1 && ms.includes(NULL)
+}
+
+// What each member of `t` is a literal of or is made of, at any depth.
+function basesOf(ts: Types, t: i32): i32[] {
+  const out: i32[] = []
+  for m in shapeMembers(ts, rootOf(ts, t)) {
+    if isNew(ts, m) {
+      for b in basesOf(ts, m) { out.push(b) }
+    } else {
+      out.push(literalBase(ts, m))
+    }
+  }
+  return out
+}
+
+// The one primitive that all members of `t`, of which there are several, are stored as, as a nominal type and what it
+// is made of are, or -1.
+export function alikeBase(ts: Types, t: i32): i32 {
+  if isBox(ts, t)
+    || mayBeNull(ts, t)
+    || shapeMembers(ts, shapeOf(ts, t)).length < 2 && !isSeveral(ts, t) {
+    return -1
+  }
+  const all = basesOf(ts, t)
+  return if [STR, BOOL, I32, I64, F32, F64].includes(all[0])
+    && all.every((m) => m == all[0]) { all[0] } else { -1 }
 }
 
 // `o`, a value of type `from`, as a place of type `to` holds it, or the other way round: one that may
