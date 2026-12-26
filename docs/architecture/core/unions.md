@@ -146,7 +146,7 @@ parameter took its type from the call, it is a miss.
 
 What a test or a cast shows of a record, a list or a map is for reading it alone (N1.2, E8.6). A cast makes no copy:
 it gives the object it was given, and a place of the cast's type refuses it with the code of a copy
-(`words.vl:ofCast`), as deep as the types differ. A loop or a `map` over a cast rests on what the program writes
+(`words.vl:ofUnnamed`), as deep as the types differ. A loop or a `map` over a cast rests on what the program writes
 (`nulls.vl:restsOnWrites`): where a turn may write another kind of element, the program is refused by name. A place
 with no type of its own takes the type that the value was declared with, or that of the member which the test's type
 is within (`values.vl:asDeclared`, `unions.vl:atArm`), and a place that asks for the narrower type is refused with the
