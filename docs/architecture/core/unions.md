@@ -70,6 +70,8 @@ whether it takes the key and the value, also where several are stored alike (`ma
 
 **`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so
 the last arm of a full `match` has no test, also where it lists several patterns. A pattern that is a name is a type or a constant.
+A value of one type that is no whole number, string or `boolean` has no patterns (`matches.vl:hasPatterns`), but
+for one whose type a call gave.
 
 **What a test shows.** A variable is known as `split`'s answer in the arm the test guards, by the facts
 that a test against `null` uses ([nulls](nulls.md)). A record known by a test as a type whose fields its
