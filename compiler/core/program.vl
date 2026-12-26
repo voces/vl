@@ -22,7 +22,7 @@ import { sentence, writtenFunc } from "./place_words"
 import { showType } from "./shapes"
 import { ofFinding } from "./words"
 import { buildProgram, reached } from "./unit"
-import { glanceAt } from "./glance"
+import { HostNeed, glanceAt } from "./glance"
 import { codeOf } from "./findings"
 import { readUnits, savedUnits } from "./kept"
 import { HostSide } from "./abi"
@@ -80,6 +80,8 @@ export type Answer = {
   // Where the linter's questions of the types have the answer yes.
   sites: Told[],
   bytes: u8[],
+  // What makes the file import something from its host, or null.
+  needs: HostNeed | null,
   entries: CodeEntry[],
   saved: Saved,
   side: HostSide | null,
@@ -101,6 +103,7 @@ function noFile(
     findings,
     sites,
     bytes: [],
+    needs: null,
     entries: [],
     side: null,
     saved,
@@ -285,7 +288,11 @@ function wrongText(
     }
     for h in hosts {
       const own = if names == null { s.root } else { names.values[h] ?? s.root }
-      if own == s.root || externGlobalLinkOfNode(own) >= 0 { continue }
+      if own == s.root
+        || externGlobalLinkOfNode(own) >= 0
+        || isSameHost(sources, s, h) {
+        continue
+      }
       out.push(
         {
           node: own,
@@ -312,6 +319,16 @@ function wrongText(
     }
   }
   return out
+}
+
+// Whether `s` imports as `name` the function of the host's that it declares as `name` itself.
+function isSameHost(sources: Source[], s: Source, name: string): boolean {
+  const x = s.imports.find((i) => i.local == name)
+  const own = s.hosts.find((d) => d.vl == name)
+  if x == null || own == null { return false }
+  const home = sources.find((o) => o.key == x.key)
+  return home != null
+    && home.hosts.some((d) => d.vl == x.name && d.link == own.link)
 }
 
 // Those of `faults` that `wrong` doesn't tell already, at the same node or of the same number. What
@@ -343,10 +360,15 @@ function isOfUnknown(ts: Types, asked: Asked): boolean {
     && (isOpen(ts, asked.left) || isOpen(ts, asked.right))
 }
 
-// Compiles the program of `sources`, each after those it imports, and only checks it without `emit`. What
-// `before` walked and still stands is not walked again; with `keep`, `saved` has what the next build may
-// take, but for an `optimized` file. Where an editor `asks`, what only a host would need is no fault, since
-// others may import the file. `readers` parse the bodies that the parse of `sources` left out.
+// Whether `f` says that the host can't call an export.
+function isForHost(f: Fault): boolean {
+  return f.asked.q == "exported" || f.asked is AskedExport
+}
+
+// Compiles the program of `sources`, or only checks it without `emit`. What `before` walked and still stands is
+// not walked again; with `keep`, `saved` has what the next build may take, but for an `optimized` file. Where an
+// editor `asks`, what only a host would need is no fault; `outside` files may import this one, and only an export
+// whose uses disagree is wrong. `readers` parse the bodies that the parse of `sources` left out.
 export function compileCore(
   sources: Source[],
   before: Saved | null,
@@ -355,6 +377,7 @@ export function compileCore(
   optimized: boolean = false,
   asks: boolean = false,
   readers: Readers | null = null,
+  outside: boolean = false,
 ): Answer {
   if readers != null { readWith(readers) }
   const ts = newTypes()
@@ -362,7 +385,16 @@ export function compileCore(
   if run.before != null { run.before.whole = asks }
   const done = walkProgram(run, sources)
   if tookWrongly(run) {
-    return compileCore(sources, null, keep, emit, optimized, asks)
+    return compileCore(
+      sources,
+      null,
+      keep,
+      emit,
+      optimized,
+      asks,
+      null,
+      outside,
+    )
   }
   const saved = nothingSaved()
   if keep {
@@ -387,7 +419,7 @@ export function compileCore(
   })
   const findings = told.filter((t) => !isSite(t))
   const sites = told.filter(isSite)
-  const own = if asks { done.faults.filter((f) => f.asked.q != "exported" && !(f.asked is AskedExport)) } else { done.faults }
+  const own = if asks || outside { done.faults.filter((f) => !isForHost(f) || !asks && f.asked.q == "export apart") } else { done.faults }
   const faults = if text.length == 0 { own } else { besides(ts, text, own) }
   if text.length + faults.length > 0 {
     return noFile(
@@ -428,11 +460,26 @@ export function compileCore(
   )
   // The code asks how a function of a taken module is made, which its record doesn't say.
   if took && run.lost {
-    return compileCore(sources, null, keep, emit, optimized, asks)
+    return compileCore(
+      sources,
+      null,
+      keep,
+      emit,
+      optimized,
+      asks,
+      null,
+      outside,
+    )
   }
   if b.why != "" {
     return noFile(
-      [{ node: -1, tok: -1, text: b.why }],
+      [
+        {
+          node: -1,
+          tok: -1,
+          text: if startsWith(b.why, "not built yet") { b.why } else { "internal compiler error: the code of " + b.why },
+        },
+      ],
       findings,
       sites,
       saved,
@@ -453,12 +500,29 @@ export function compileCore(
     findings,
     sites,
     bytes: b.bytes,
+    needs: g.needs ?? otherNeed(done, b.side),
     entries: b.entries,
     side: b.side,
     saved,
     run,
     walked: done,
   }
+}
+
+// What the file of `w` imports though no statement asks for it, its `memory` among that, or null.
+function otherNeed(w: Walked, side: HostSide | null): HostNeed | null {
+  if w.hosts.length > 0 {
+    return { what: "an `extern` declaration", name: w.hosts[0].name, node: -1 }
+  }
+  if side == null { return null }
+  if side.floor.length > 0 {
+    return {
+      what: "code that no statement asks for",
+      name: side.floor[0],
+      node: -1,
+    }
+  }
+  return if side.givenMemory { { what: "`--import-memory`", name: "memory", node: -1 } } else { null }
 }
 
 // The module whose file has the code of function `name`: `last` for one that serves the whole program.
