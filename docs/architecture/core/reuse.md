@@ -192,5 +192,9 @@ functions that were generated. [`core-walk`](walk.md#how-it-is-checked) says wha
 - A module is walked by each build where its top level runs out of order beside a function inside another.
 - A function that another module asks for first, and that makes or takes a function inside another, is walked by each
   build (`saved.vl:isTellable`), and what it calls with it. Its code is still kept.
+- So is a module that knows a function made inside such a one, and one whose file `Run.lost` leaves out, with all that
+  rests on it: nothing says there how that function was made.
+- The copy that `remadeOf` makes has no `asker`, so a generic function that calls itself through another could ask there
+  for another instance than its first walk did (`calls.vl:isAround`). No program is known that shows it.
 - A program in which one function comes to fifty others of itself is walked whole by each build (`growth.vl:isDeep`).
 - A parse still reads the text of every file outside its function bodies.
