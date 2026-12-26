@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { engineRefusal, invalidClaimedModule, invalidHeadline } from "../../lsp/src/claimFallback.ts";
 import { COMPILER, exists } from "./support/tree.ts";
+import { instanceOf } from "./support/seed.ts";
 
 const ignore = !exists(COMPILER);
 const compiled = ignore ? undefined : new WebAssembly.Module(readFileSync(COMPILER));
@@ -22,7 +23,7 @@ print(add(1, 2))
 
 /** `SRC` compiled on a fresh instance: the instance and the module bytes. */
 const compile = (): { exp: Exports; bytes: Uint8Array } => {
-  const exp = new WebAssembly.Instance(compiled!, {}).exports as unknown as Exports;
+  const exp = instanceOf(compiled!, "old") as unknown as Exports;
   exp.srcReset();
   for (const ch of SRC) exp.srcPush(ch.codePointAt(0)!);
   const rc = exp.compileSrc();

@@ -12,6 +12,7 @@
 
 import {
   createWasmChecker,
+  nameCore,
   type Exports,
   type WasmChecker,
 } from "../../lsp/src/wasmChecker.ts";
@@ -23,12 +24,13 @@ let loadOnce: Promise<WasmChecker | undefined> | undefined;
 
 /**
  * Load (once) the browser wasm checker from the response `fetchSeed` yields, or undefined when it
- * fails. `wrapReader` decides how a reader answers `std:` keys. Concurrent callers share one load;
- * later arguments are ignored once a load has started.
+ * fails. `wrapReader` decides how a reader answers `std:` keys, and `stdKeys` lists them. Concurrent
+ * callers share one load; later arguments are ignored once a load has started.
  */
 export const loadBrowserChecker = (
   fetchSeed: () => Promise<Response>,
   wrapReader?: (read: ModuleReader) => ModuleReader,
+  stdKeys?: () => string[],
 ): Promise<WasmChecker | undefined> => {
   if (loadOnce !== undefined) return loadOnce;
   loadOnce = (async () => {
@@ -40,6 +42,7 @@ export const loadBrowserChecker = (
       seedModule = module;
       const instantiate = async () => (await WebAssembly.instantiate(module, {})).exports as unknown as Exports;
       let [serving, spare] = [await instantiate(), await instantiate() as Exports | undefined];
+      const second = nameCore(serving, undefined) ? await instantiate() : undefined;
       checker = createWasmChecker((broken) => {
         if (broken === serving && spare !== undefined) {
           serving = spare;
@@ -47,7 +50,7 @@ export const loadBrowserChecker = (
           instantiate().then((next) => spare = next, () => {});
         }
         return broken === serving ? undefined : serving;
-      }, wrapReader);
+      }, wrapReader, undefined, undefined, false, second && (() => second), stdKeys);
       return checker;
     } catch {
       return undefined;
