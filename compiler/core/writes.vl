@@ -10,9 +10,9 @@
 import { concat, includes } from "std:array"
 import { Fault, faultAt } from "./asked"
 import { Instance, Module, Write } from "./record"
-import { NEVER, Types, sortOf } from "./table"
+import { NEVER, Types, pairKey, sortOf } from "./table"
 import { holdsFunc, isOneOf } from "./fits"
-import { blind } from "./shapes"
+import { blind, layoutsIn } from "./shapes"
 import { slotType } from "./types"
 import { Broken, Layouts, brokenBy, valuesOf } from "./storage"
 import { ImportDecl, P, Program } from "../ast"
@@ -113,13 +113,22 @@ export function brokenTrusts(
       stores[s.name] = had
     }
   }
+  const met: Map<i64, Write> = Map()
+  for i in seen {
+    for p in i.writes {
+      if p.name == "" { met[pairKey(p.to, p.value)] = p }
+    }
+  }
+  const puts = met.values()
   const holds: Map<i32, boolean> = Map()
   const told: Map<i32, boolean> = Map()
   for i in seen {
     for ty, at in i.trusts {
       const known = holds[ty]
         ?? looksOf(ts, ty).every(
-        (l) => (stores[l.name] ?? []).every((v) => v != NEVER && isOneOf(ts, v, l.ty)),
+        (l) => (stores[l.name] ?? []).every((v) => v != NEVER && isOneOf(ts, v, l.ty))
+          && (l.name != "[]"
+          || puts.every((p) => isOneOf(ts, p.value, l.ty) || !mayBeOne(ts, p.to, l.of))),
       )
       holds[ty] = known
       if known || told.has(at) { continue }
@@ -128,6 +137,12 @@ export function brokenTrusts(
     }
   }
   return out
+}
+
+// Whether a list or a map of type `a` may be one that a place of type `b` holds: their elements are stored alike.
+function mayBeOne(ts: Types, a: i32, b: i32): boolean {
+  const all = layoutsIn(ts, slotType(ts, b))
+  return layoutsIn(ts, slotType(ts, a)).some((l) => all.includes(l))
 }
 
 // Where the code of the modules `keys` starts, and their functions that nothing has to call.
