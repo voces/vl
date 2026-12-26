@@ -89,7 +89,9 @@ through the same bytes (`record.vl:Saved`).
   refused (T9.8) by its askers one above the other, and a build that takes part of them doesn't see those. So
   each build looks for an instance that comes to three of its function at wider and wider types, or to half as
   many as the deepest chain of calls that is allowed. If it took something before that shows, it starts again.
-  **Instances are forgotten through `letGo`**, which looks first: a call may have been refused among them.
+  **Instances are forgotten through `letGo`**, which looks first: a call may have been refused among them. Only
+  an editor's question about an edited statement (`editor.vl:withoutTrace`) forgets directly: its build has
+  saved its records already.
 - **What a round that is gone asked is kept apart** (`Module.thrown`). It has to be answered as before, since it gave
   the variables their types, and the instances made to answer it are forgotten. What it asked of a guest is left out:
   the guest's own questions are kept in its place (`module.vl:keepAsks`).
@@ -171,4 +173,5 @@ functions that were generated. [`core-walk`](walk.md#how-it-is-checked) says wha
   it calls what `adder(1)` gave, and where its top level runs out of order beside a function inside another.
 - A function that only its importers call, and that hands on a function inside another, is walked where they are
   walked (`saved.vl:isTellable`). Its code is still kept.
+- A program in which one function comes to fifty others of itself is walked whole by each build (`growth.vl:isDeep`).
 - A parse still reads the text of every file outside its function bodies.
