@@ -108,7 +108,9 @@ reads around it, and of each variable of its module that it names. They are part
 (`record.vl:Shown`), and the instance's walk takes them as its first facts (`knowHanded`), which end there by the
 same counts as any other. So two calls that know different things are two instances, and a body that writes the part
 ends the fact for itself. `map` and `filter` call the function that they are given the same way
-(`calls.vl:callAgain`), and are refused by name where a call may end one of the facts that the next one begins with.
+(`calls.vl:callAgain`); where a call ends one of the facts that the next one begins with, the function is walked
+again with the fact ended before the call (`turned`), and a call that assigns a variable that it is handed a fact
+of is refused by name.
 A function that is stored or handed on may run at any time: it is handed only what a test showed of a name that
 nothing assigns again, where the test looked at no field or element.
 
@@ -123,8 +125,10 @@ or a map (`code.vl:changing`, `taken`): a store at any other index, a statement 
 element out or moves elements, or a right-hand side that writes anything, by what the code's own
 effect table says of it (`irRhsEffect`). A push is none: it writes no place that the list has
 already. Nor is a new list or a `print`. A call is no such statement: it counts as its function's writes, and a store at a written key
-in the function is one at that key to its caller (`endsOf`): the key's name is its value, the same in every function. No
-element is followed into a loop. What a `for` goes over and the bounds of a range are read before the first turn, so
+in the function is one at that key to its caller (`endsOf`): the key's name is its value, the same in every function. An
+element is followed into a loop whose text stores into no list or map (`forgetWritten`); where a statement or a
+call of a turn stores into one, `turned` has the function walked again with the element's fact ended before the
+loop, as for a field that a call in the loop writes. What a `for` goes over and the bounds of a range are read before the first turn, so
 they are read with what is known there, but for a list whose elements a test looked at: its loop reads them at each
 turn (`stmts.vl:listWalk`).
 
@@ -135,7 +139,7 @@ part whose fact ended at those alone is the core's, and is said by name ("not bu
 a mistake of the program. Every end says the type of the parts it may reach (`bump`, `ahead`:
 `Walk.parted`), any type by default; the ends above say none (`NO_PART`), and a write of an element
 or an entry with no parts of its own says its own type (`bumpElement`). A method of a list or a map
-says its elements' type before its statements are counted (`mayWrite`). A loop whose text stores nothing and calls nothing says none. `asKnown` notes the read (`lapsedAt`,
+says its elements' type before its statements are counted (`mayWrite`). A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
 `Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
 wrote the variable since, and no end since reaches a part of the read's type. `shownInside` notes
 the reads in a function made under the test (`Run.shown`), but for a name that the function
@@ -228,7 +232,8 @@ print, or their refusal.
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth
   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
-  statement ends what is known of every element. No element is followed into a loop.
+  statement ends what is known of every element. In a loop, a statement that the effect table counts as
+  a store (a `for` over a map among them), and a store at another written key in the loop's own text, ends the element's fact before the loop.
 - A write to a field of a record that is one of several types starts no fact.
 - No test after a loop's end or a `break` shows anything.
 - A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
