@@ -1,0 +1,177 @@
+// What the file of a program asks of all its code before it writes any: each body is read once, and
+// goes back to bytes (`saved_code.vl:close`), since the bodies of a large program don't fit beside each other.
+
+import {
+  MAP_OP_CLEAR,
+  MAP_OP_DELETE,
+  OVar,
+  Opnd,
+  RAtomic,
+  RCall,
+  RGetField,
+  RListCut,
+  RListGet,
+  RListLen,
+  RListPush,
+  RMakeRec,
+  RMapHelperOp,
+  RMemAccess,
+  RMemOp,
+  RPrint,
+  RRawOp,
+  RValEq,
+  Rhs,
+  SEffect,
+  SGlobalSet,
+  SLet,
+  SListSet,
+  SRawOp,
+  SSetField,
+} from "../ir"
+import { fsIntrinsicSlot, fsSlotTouchesMemory } from "../check_intrinsics"
+import { typeOf } from "./boxes"
+import { BOX_LOOK, Code } from "./code"
+import { Cell, numbersSet } from "./fixed_lists"
+import { ownOf } from "./fits"
+import { Ask } from "./looks"
+import { PartOp } from "./parts"
+import { Instance } from "./record"
+import { close, open } from "./saved_code"
+import { typeKey } from "./shapes"
+import { fieldsOf } from "./storage"
+import { I32, Types, intText } from "./table"
+
+// An equality of a value of type `a` with one of type `b`, the first in the code of `by`.
+export type Compare = { key: string, a: i32, b: i32, by: Instance }
+
+// A read or write of part `at` of a value of type `t`.
+export type Touch = { t: i32, at: i32, partOp: PartOp }
+
+export type Glance = {
+  // The fields of the records that the code makes.
+  fields: Set<string>,
+  compares: Compare[],
+  compared: Set<string>,
+  // The tests of values in boxes, each once: the value's type and what is asked.
+  tests: Map<string, Ask>,
+  touched: Map<string, Touch>,
+  // The variables of modules by key, each with its type and the functions that name it.
+  cells: Map<string, Cell>,
+  // Those that one statement sets, and to a list of a few numbers.
+  lists: Map<string, Opnd[]>,
+  set: Set<string>,
+  // The functions whose numbers the code stores, by the name that a function's type has.
+  stored: Set<string>,
+  prints: boolean,
+  // Whether the code uses the linear memory.
+  memory: boolean,
+  // Whether it deletes from a map: a walk under way has to find its place again.
+  deletes: boolean,
+}
+
+export function glanceAt(ts: Types, all: Instance[]): Glance {
+  const g: Glance = {
+    fields: Set(),
+    compares: [],
+    compared: Set(),
+    tests: Map(),
+    touched: Map(),
+    cells: Map(),
+    lists: Map(),
+    set: Set(),
+    stored: Set(),
+    prints: false,
+    memory: false,
+    deletes: false,
+  }
+  for i in all { glance(ts, g, i) }
+  return g
+}
+
+// Adds what the code of `i` asks to `g`.
+export function glance(ts: Types, g: Glance, i: Instance) {
+  const c = i.code
+  const said = open(ts, c)
+  for x in c.globals {
+    const had = g.cells[x.key]
+    if had == null { g.cells[x.key] = { ty: x.ty, by: [i] } }
+    else if had.by[had.by.length - 1] !== i { had.by.push(i) }
+  }
+  for name in c.numbers { g.stored.add(name) }
+  for n in c.stmts {
+    if n is SSetField { touch(g, c, n.sfV, n.sfIx, "write") }
+    if n is SListSet { touch(g, c, n.lsV, 0, "setAt") }
+    if n is SRawOp { g.prints = true }
+    if n is SGlobalSet {
+      const key = c.globals[n.gsSym].key
+      const vals = if g.set.has(key) { [] } else { numbersSet(c, n) }
+      g.set.add(key)
+      if vals.length > 0 { g.lists[key] = vals } else { g.lists.delete(key) }
+    }
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if r == null { continue }
+    if n is SLet && r is RMakeRec {
+      for x in fieldsOf(ts, c.vars[n.lDst].ty) { g.fields.add(x) }
+    }
+    if n is SLet && r is RRawOp && r.rwOp == "call" && r.rwHeap == BOX_LOOK {
+      const t = typeOf(c, r.rwArgs[0])
+      g.tests[intText(t) + " " + intText(r.rwImm)] = { t, x: r.rwImm }
+    }
+    if n is SEffect && r is RPrint { g.prints = true }
+    if usesMemory(c, r) { g.memory = true }
+    if r is RMapHelperOp
+      && (r.hoOp == MAP_OP_DELETE || r.hoOp == MAP_OP_CLEAR) {
+      g.deletes = true
+    }
+    if r is RValEq { compare(ts, g, i, r) }
+    touchIn(g, c, r)
+  }
+  close(ts, c, said)
+}
+
+// ── equalities ──────────────────────────────────────────────────────────────
+
+// The function that compares an `a` with a `b`, as calls name it.
+export function equalKey(ts: Types, a: i32, b: i32): string {
+  return "== " + typeKey(ts, ownOf(ts, a)) + "," + typeKey(ts, ownOf(ts, b))
+}
+
+function compare(ts: Types, g: Glance, i: Instance, r: RValEq) {
+  const side = (o: Opnd) => if o is OVar { i.code.vars[o.ov].ty } else { I32 }
+  const a = side(r.veL)
+  const b = side(r.veR)
+  const key = equalKey(ts, a, b)
+  if g.compared.has(key) { return }
+  g.compared.add(key)
+  g.compares.push({ key, a, b, by: i })
+}
+
+// ── parts ───────────────────────────────────────────────────────────────────
+
+function touch(g: Glance, c: Code, o: Opnd, at: i32, op: PartOp) {
+  if !(o is OVar) { return }
+  const t = c.vars[o.ov].ty
+  const key = intText(t) + " " + op + " " + intText(at)
+  if !g.touched.has(key) { g.touched[key] = { t, at, partOp: op } }
+}
+
+// The part that `r` reads or writes. Any other operation on a value of several layouts is written out
+// by the walk, part by part.
+function touchIn(g: Glance, c: Code, r: Rhs) {
+  if r is RGetField { touch(g, c, r.gfV, r.gfIx, "read") }
+  else if r is RListGet { touch(g, c, r.lgV, 0, "at") }
+  else if r is RListLen { touch(g, c, r.llV, 0, "size") }
+  else if r is RListPush { touch(g, c, r.lpV, 0, "append") }
+  else if r is RListCut { touch(g, c, r.lkV, 0, "cut") }
+}
+
+// ── memory ──────────────────────────────────────────────────────────────────
+
+// Whether `r` reads or writes the linear memory, or asks its size.
+function usesMemory(c: Code, r: Rhs): boolean {
+  return r is RMemAccess
+    || r is RMemOp
+    || r is RAtomic && r.amArgs.length > 0
+    || r is RCall
+    && fsSlotTouchesMemory(fsIntrinsicSlot(c.calls[r.caCallee].key))
+}
