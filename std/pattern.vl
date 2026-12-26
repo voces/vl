@@ -1,14 +1,14 @@
 // `std:pattern` — finding, taking apart and replacing text by a pattern.
 //
-//     import { find, readFields, regex, replaceMatches } from "std:pattern"
+//     import { find, findFields, regex, replaceMatches } from "std:pattern"
 //
-// A pattern is a value: write it in regex syntax, `regex("\\d+")`, or build it from named parts,
-// `digit.some()`. Both match as JavaScript's `u` regexes do: the leftmost match, by whole
-// characters, `.` stopping at a line's end. Time grows with the text times the pattern, never
-// exponentially, so there are no backreferences and no lookaround. Offsets are bytes, as in
-// `slice`. Not here: matching without regard to case, `^` and `$` at each line, and a `split`.
+// Write a pattern in regex syntax, `regex("\\d+")`, or build it from parts, `digit.some()`. Both match
+// as JavaScript's `u` regexes do. One search takes time in the text times the pattern, never
+// exponential, and `findAll` may take that once per match. Offsets are bytes, as in `slice`; a byte
+// that isn't UTF-8 is U+FFFD. A pattern over 10,000 steps, about one per character, traps. Not here:
+// backreferences, lookaround, `\p{…}`, ignoring case, `^` and `$` at each line, a `split`.
 
-import { filled } from "std:array"
+import { filled, sorted } from "std:array"
 import { parseF64, parseI32, parseI64 } from "std:fmt"
 import { max, min } from "std:math"
 import {
@@ -19,11 +19,13 @@ import {
   join,
 } from "std:str"
 
-// A pattern: immutable, so one may be used in many others. Its parts are this module's own.
-export type Pattern = { steps: Step[], names: string[] }
+// A pattern, a value that others can be built from. Its fields are this module's own: read and
+// write neither.
+export type Pattern = { steps: readonly Step[], names: readonly string[] }
 
-// Where a match lies, `[start, end)` in bytes, its text, and the text of each named group that
-// took part. A group without a name is under its number: `"1"` for the first `(`.
+// Where a match lies, `[start, end)` in bytes, its text, and the text of each group that took part.
+// A group without a name is under its number, counting every group from 1. A misspelt name reads as
+// a group that took no part; `findFields` checks the names.
 export type Match = {
   start: i32,
   end: i32,
@@ -34,7 +36,7 @@ export type Match = {
 // Why `parseRegex` refused its text; `at` is a byte offset into it.
 export type PatternError = { at: i32, msg: string }
 
-// Why `readFields` could not fill a record: the field (or the group) and the reason.
+// Why `findFields` could not fill a record from a match: the field and the reason.
 export type FieldError = { field: string, msg: string }
 
 // One step of the machine `search` runs. `x` and `y` are how far a "jump" or a "split" goes (a
@@ -48,79 +50,94 @@ type Op = "set"
   | "end"
   | "edge"
   | "inside"
-type Step = { op: Op, ranges: i32[], not: boolean, x: i32, y: i32 }
+type Step = { op: Op, ranges: readonly i32[], x: i32, y: i32 }
+
+// A pattern being built. A group without a name is `""` in `names`.
+type Draft = { steps: Step[], names: string[] }
 
 // A pattern holds at most this many steps, so a count inside a count can't fill the memory.
 const MAX_STEPS = 10000
 const MAX_COUNT = 1000
 const MAX_DEPTH = 200
 
-const DIGITS = ['0', '9']
-const WORDS = ['0', '9', 'A', 'Z', '_', '_', 'a', 'z']
-const SPACES = [
+const DIGITS: readonly i32[] = ['0', '9']
+const WORDS: readonly i32[] = ['0', '9', 'A', 'Z', '_', '_', 'a', 'z']
+const SPACES: readonly i32[] = [
   9, 13, 32, 32, 0xA0, 0xA0, 0x1680, 0x1680, 0x2000, 0x200A, 0x2028, 0x2029,
   0x202F, 0x202F, 0x205F, 0x205F, 0x3000, 0x3000, 0xFEFF, 0xFEFF,
 ]
-const LINE_ENDS = [10, 10, 13, 13, 0x2028, 0x2029]
+const LINE_ENDS: readonly i32[] = [10, 10, 13, 13, 0x2028, 0x2029]
 
 // ── building ─────────────────────────────────────────────────────────────────
 
-function step(op: Op, x: i32, y: i32): Step {
-  return { op, ranges: [], not: false, x, y }
-}
+function step(op: Op, x: i32, y: i32): Step { return { op, ranges: [], x, y } }
 
 function one(op: Op): Pattern { return { steps: [step(op, 0, 0)], names: [] } }
 
-function oneOf(ranges: i32[], not: boolean): Pattern {
-  return { steps: [{ op: "set", ranges, not, x: 0, y: 0 }], names: [] }
+// One character inside `ranges`, which are pairs of a first and a last character.
+function oneOf(ranges: readonly i32[]): Pattern {
+  return { steps: [{ op: "set", ranges, x: 0, y: 0 }], names: [] }
 }
 
-function nothing(): Pattern { return { steps: [], names: [] } }
+function nothing(): Draft { return { steps: [], names: [] } }
 
-// `q`'s steps after `p`'s, in place. A group both have shares one slot.
-function append(p: Pattern, q: Pattern) {
-  if p.steps.length + q.steps.length > MAX_STEPS {
-    __trap__("std:pattern: the pattern is too large")
-  }
+// `q`'s steps after `p`'s, in place. A name both have shares one slot.
+function append(p: Draft, q: Pattern) {
   const to: i32[] = []
   for n in q.names {
-    let g = p.names.indexOf(n) ?? -1
+    let g = if n == "" { -1 } else { p.names.indexOf(n) }
     if g < 0 {
       g = p.names.length
       p.names.push(n)
     }
     to.push(g)
   }
+  const steps: Step[] = []
   for s in q.steps {
-    if s.op == "save" {
-      p.steps.push(step("save", 2 * to[s.x >> 1] + (s.x & 1), 0))
-    } else if s.op == "clear" {
-      p.steps.push(step("clear", to[s.x], 0))
-    } else {
-      p.steps.push(s)
-    }
+    steps.push(
+      match s.op {
+        "save" => step("save", 2 * to[s.x >> 1] + (s.x & 1), 0)
+        "clear" => step("clear", to[s.x], 0)
+        _ => s
+      },
+    )
   }
+  addSteps(p, steps)
+}
+
+function addSteps(p: Draft, steps: readonly Step[]) {
+  if p.steps.length + steps.length > MAX_STEPS {
+    __trap__("std:pattern: the pattern is over 10,000 steps")
+  }
+  for s in steps { p.steps.push(s) }
+}
+
+function hasName(p: Pattern, name: string): boolean {
+  for n in p.names {
+    if n == name { return true }
+  }
+  return false
 }
 
 // A name that both `p` and `q` capture, or null.
 function sharedName(p: Pattern, q: Pattern): string | null {
   for n in q.names {
-    if p.names.includes(n) { return n }
+    if n != "" && hasName(p, n) { return n }
   }
   return null
 }
 
 // A decimal digit, `0` to `9`: regex's `\d`.
-export const digit: Pattern = oneOf(DIGITS, false)
+export const digit: Pattern = oneOf(DIGITS)
 
 // An ASCII letter, a digit or `_`: regex's `\w`.
-export const wordChar: Pattern = oneOf(WORDS, false)
+export const wordChar: Pattern = oneOf(WORDS)
 
 // One character of white space, line ends and Unicode's spaces included: regex's `\s`.
-export const space: Pattern = oneOf(SPACES, false)
+export const spaceChar: Pattern = oneOf(SPACES)
 
 // Any one character, line ends included, where regex's `.` takes no line end.
-export const anyChar: Pattern = oneOf([], true)
+export const anyChar: Pattern = oneOf(others([]))
 
 // The start of the text, taking no character: regex's `^`.
 export const textStart: Pattern = one("start")
@@ -128,13 +145,15 @@ export const textStart: Pattern = one("start")
 // The end of the text, taking no character: regex's `$`.
 export const textEnd: Pattern = one("end")
 
-// The edge of a word, between a `wordChar` and anything else, taking no character: regex's `\b`.
+// The edge of a word, between a `wordChar` and anything else, taking no character: regex's
+// `\b`. `é` is no `wordChar`, so `café` has an edge before its `é`.
 export const wordEdge: Pattern = one("edge")
 
-// Exactly the text `s`, with no character special. An empty `s` matches everywhere.
+// Exactly the text `s`, with no character special. An empty `s` matches everywhere, and one over
+// 10,000 characters traps; `indexOf` finds a text of any length.
 export function literal(s: string): Pattern {
   const p = nothing()
-  for c in s { append(p, oneOf([c, c], false)) }
+  for c in s { append(p, oneOf([c, c])) }
   return p
 }
 
@@ -148,13 +167,11 @@ function pairs(chars: string): i32[] {
 }
 
 // One character that is in `chars`. Nothing is special, so `"a-z"` is three characters.
-export function anyOf(chars: string): Pattern {
-  return oneOf(pairs(chars), false)
-}
+export function anyOf(chars: string): Pattern { return oneOf(pairs(chars)) }
 
 // One character that is not in `chars`, which may be a line end.
 export function noneOf(chars: string): Pattern {
-  return oneOf(pairs(chars), true)
+  return oneOf(others(pairs(chars)))
 }
 
 // Each of `parts` in order, one right after the other. Traps where two of them name one group.
@@ -170,10 +187,8 @@ export function seq(parts: Pattern[]): Pattern {
 
 // `self`, or `other` where `self` leads to no match. Both may name the same group.
 export function or(self: Pattern, other: Pattern): Pattern {
-  const p: Pattern = {
-    steps: [step("split", 1, self.steps.length + 2)],
-    names: [],
-  }
+  const p = nothing()
+  p.steps.push(step("split", 1, self.steps.length + 2))
   append(p, self)
   p.steps.push(step("jump", other.steps.length + 1, 0))
   append(p, other)
@@ -212,46 +227,58 @@ export function times(
   const body = nothing()
   if top != 1 || max == null {
     for g in 0 until self.names.length { body.steps.push(step("clear", g, 0)) }
-    body.names.push(...self.names)
   }
-  append(body, self)
+  // `body` has the groups of `self` in the same order, so its steps need no new slots.
+  addSteps(body, self.steps)
   const n = body.steps.length
   const enter = (past: i32) => if prefer == "most" { step("split", 1, past) } else { step("split", past, 1) }
-  const p = nothing()
-  for _ in 0 until min { append(p, body) }
+  const p: Draft = { steps: [], names: self.names.slice(0, self.names.length) }
+  for _ in 0 until min { addSteps(p, body.steps) }
   if max == null {
     p.steps.push(enter(n + 2))
-    append(p, body)
+    addSteps(p, body.steps)
     p.steps.push(step("jump", 0 - n - 1, 0))
   } else {
     // Each further round is entered only from the one before it.
     for left in 0 until max - min {
       p.steps.push(enter((max - min - left) * (n + 1)))
-      append(p, body)
+      addSteps(p, body.steps)
     }
   }
   return p
 }
 
-// `self`, its text kept in the match's `groups` as `name`: regex's `(?<name>…)`. Traps where
-// `self` already has a group of that name.
+// `self`, its text kept in the match's `groups` as `name`: regex's `(?<name>…)`. Traps where `name`
+// is not letters, digits and `_` with no digit first, or where `self` already has that group.
 export function named(self: Pattern, name: string): Pattern {
-  if self.names.includes(name) {
+  if !isName(name.codePoints()) {
+    __trap__("std:pattern.named: '\{name}' is not letters, digits and `_`")
+  }
+  if hasName(self, name) {
     __trap__("std:pattern.named: the name '\{name}' is used twice")
   }
-  const p: Pattern = { steps: [step("save", 0, 0)], names: [name] }
-  append(p, self)
-  p.steps.push(step("save", 1, 0))
-  return p
+  return grouped(self, name)
+}
+
+function grouped(p: Pattern, name: string): Pattern {
+  const out: Draft = { steps: [step("save", 0, 0)], names: [name] }
+  append(out, p)
+  out.steps.push(step("save", 1, 0))
+  return out
+}
+
+function isName(cs: i32[]): boolean {
+  for c in cs {
+    if !isNameChar(c) { return false }
+  }
+  return cs.length > 0 && !cs[0].isAsciiDigit()
 }
 
 // ── regex syntax ─────────────────────────────────────────────────────────────
 
 type Reader = {
-  text: string,
   cs: i32[],
   at: i32,
-  groups: i32,
   depth: i32,
   bad: PatternError | null,
 }
@@ -267,18 +294,11 @@ export function regex(source: string): Pattern {
   return p
 }
 
-// The pattern `source` writes in regex syntax, or why it is none. It takes `( ) (?: ) (?<n> ) |
+// The pattern `self` writes in regex syntax, or why it is none. It takes `( ) (?: ) (?<n> ) |
 // * + ? {2,4}`, each repeat with a `?` for the fewest, `. ^ $ [a-z] [^a-z]`, `\d \w \s \b` and
 // their capitals, `\n \r \t \f \v \0 \x41 \u0041 \u{41}`, and `\` before punctuation.
-export function parseRegex(source: string): Pattern | PatternError {
-  const r: Reader = {
-    text: source,
-    cs: source.codePoints(),
-    at: 0,
-    groups: 0,
-    depth: 0,
-    bad: null,
-  }
+export function parseRegex(self: string): Pattern | PatternError {
+  const r: Reader = { cs: self.codePoints(), at: 0, depth: 0, bad: null }
   const p = alternatives(r)
   if r.at < r.cs.length {
     fail(r, r.at, "a `)` closes nothing; write `\\)` for the character")
@@ -314,8 +334,8 @@ function alternatives(r: Reader): Pattern {
   while r.bad == null && skip(r, '|') { arms.push(sequence(r)) }
   // From the last to the first, so each arm is copied once more at most.
   let p = arms[arms.length - 1]
-  for i in 2 to arms.length {
-    const a = arms[arms.length - i]
+  for i in arms.length - 2 to 0 step -1 {
+    const a = arms[i]
     if tooLarge(r, a.steps.length + p.steps.length + 2) { return p }
     p = a.or(p)
   }
@@ -406,7 +426,7 @@ function atom(r: Reader): Pattern {
   r.at = at + 1
   if c == '(' { return group(r, at) }
   if c == '[' { return charClass(r, at) }
-  if c == '.' { return oneOf(LINE_ENDS, true) }
+  if c == '.' { return oneOf(others(LINE_ENDS)) }
   if c == '^' { return textStart }
   if c == '$' { return textEnd }
   if c == '*' || c == '+' || c == '?' || c == '{' {
@@ -417,19 +437,19 @@ function atom(r: Reader): Pattern {
       "a repeat needs a character or a group before it; write `\\\{ch}` for the character",
     )
   }
-  if c != '\\' { return oneOf([c, c], false) }
+  if c != '\\' { return oneOf([c, c]) }
   if skip(r, 'b') { return wordEdge }
   if skip(r, 'B') { return one("inside") }
-  return oneOf(escaped(r, at), false)
+  return oneOf(escaped(r, at))
 }
 
 // The rest of a group whose `(` is at `at`.
 function group(r: Reader, at: i32): Pattern {
-  let name: string | null = null
-  if !skip(r, '?') {
-    r.groups = r.groups + 1
-    name = "\{r.groups}"
-  } else if !skip(r, ':') {
+  let isKept = true
+  let name = ""
+  if skip(r, '?') && skip(r, ':') {
+    isKept = false
+  } else if r.at > at + 1 {
     const next = if r.at + 1 < r.cs.length { r.cs[r.at + 1] } else { -1 }
     if !skip(r, '<') || next == '=' || next == '!' {
       fail(
@@ -440,15 +460,12 @@ function group(r: Reader, at: i32): Pattern {
       return nothing()
     }
     const from = r.at
-    while isNameChar(peek(r)) && (r.at > from || !peek(r).isAsciiDigit()) {
-      r.at = r.at + 1
-    }
+    while isNameChar(peek(r)) { r.at = r.at + 1 }
     const cs = r.cs.slice(from, r.at)
-    if cs.length == 0 || !skip(r, '>') {
+    if !isName(cs) || !skip(r, '>') {
       fail(r, at, "a group's name is letters, digits and `_`, then `>`")
       return nothing()
     }
-    r.groups = r.groups + 1
     name = fromCodePoints(cs)
   }
   r.depth = r.depth + 1
@@ -459,12 +476,12 @@ function group(r: Reader, at: i32): Pattern {
   const p = alternatives(r)
   r.depth = r.depth - 1
   if !skip(r, ')') { fail(r, at, "this `(` is never closed") }
-  if name == null || r.bad != null { return p }
-  if p.names.includes(name) {
+  if !isKept || r.bad != null { return p }
+  if name != "" && hasName(p, name) {
     fail(r, at, "the group name `\{name}` is used twice")
     return p
   }
-  return p.named(name)
+  return grouped(p, name)
 }
 
 function isNameChar(c: i32): boolean {
@@ -501,18 +518,18 @@ function charClass(r: Reader, at: i32): Pattern {
         out.push(high[0])
       }
     } else {
-      out.push(...low)
+      for c in low { out.push(c) }
     }
   }
   skip(r, ']')
-  return oneOf(out, not)
+  return oneOf(if not { others(out) } else { out })
 }
 
-function isOneChar(ranges: i32[]): boolean {
+function isOneChar(ranges: readonly i32[]): boolean {
   return ranges.length == 2 && ranges[0] == ranges[1]
 }
 
-function classPart(r: Reader): i32[] {
+function classPart(r: Reader): readonly i32[] {
   const at = r.at
   const c = peek(r)
   r.at = at + 1
@@ -522,7 +539,7 @@ function classPart(r: Reader): i32[] {
 }
 
 // What an escape stands for, as ranges; its `\` is at `at` and read already.
-function escaped(r: Reader, at: i32): i32[] {
+function escaped(r: Reader, at: i32): readonly i32[] {
   const c = peek(r)
   r.at = r.at + 1
   const code = match if c < 0 { "" } else { fromCodePoint(c) } {
@@ -551,11 +568,17 @@ function escaped(r: Reader, at: i32): i32[] {
     "v" => 11
     "0" => if peek(r).isAsciiDigit() { -1 } else { 0 }
     "x" => hex(r, 2)
-    "u" => if skip(r, '{') { braced(r) } else { hex(r, 4) }
+    "u" => unicode(r)
     _ => if c > 32 && c < 127 && !c.isAsciiAlnum() { c } else { -1 }
   }
-  if code >= 0 { return [code, code] }
-  if c == -1 {
+  if code >= 0 && !isHalf(code) { return [code, code] }
+  if code >= 0 {
+    fail(
+      r,
+      at,
+      "half of a surrogate pair is no character; write both or `\\u{…}`",
+    )
+  } else if c == -1 {
     fail(r, at, "a `\\` needs a character after it")
   } else if c.isAsciiDigit() || c == 'k' {
     fail(r, at, "there are no backreferences")
@@ -565,21 +588,23 @@ function escaped(r: Reader, at: i32): i32[] {
   return [0, 0]
 }
 
-// Every character outside `ranges`, which are in order.
-function others(ranges: i32[]): i32[] {
+// Every character outside `ranges`, in order.
+function others(ranges: readonly i32[]): i32[] {
+  const starts: i32[] = []
+  for i in 0 until ranges.length step 2 { starts.push(i) }
   const out: i32[] = []
   let from = 0
-  let i = 0
-  while i < ranges.length {
+  for i in starts.sorted((a, b) => ranges[a] < ranges[b]) {
     if ranges[i] > from {
       out.push(from)
       out.push(ranges[i] - 1)
     }
-    from = ranges[i + 1] + 1
-    i = i + 2
+    from = max(from, ranges[i + 1] + 1)
   }
-  out.push(from)
-  out.push(0x10FFFF)
+  if from <= 0x10FFFF {
+    out.push(from)
+    out.push(0x10FFFF)
+  }
   return out
 }
 
@@ -595,6 +620,23 @@ function hex(r: Reader, n: i32): i32 {
   return v
 }
 
+function isHalf(c: i32): boolean { return c >= 0xD800 && c <= 0xDFFF }
+
+// What follows `\u`: `{…}`, or four digits, or the two halves of a surrogate pair. -1 for neither.
+function unicode(r: Reader): i32 {
+  if skip(r, '{') { return braced(r) }
+  const high = hex(r, 4)
+  const at = r.at
+  if high >= 0xD800 && high < 0xDC00 && skip(r, '\\') && skip(r, 'u') {
+    const low = hex(r, 4)
+    if low >= 0xDC00 && low <= 0xDFFF {
+      return 0x10000 + ((high - 0xD800) << 10) + low - 0xDC00
+    }
+  }
+  r.at = at
+  return high
+}
+
 function braced(r: Reader): i32 {
   let n = 0
   while r.at + n < r.cs.length && r.cs[r.at + n].isAsciiHexDigit() { n = n + 1 }
@@ -608,7 +650,7 @@ function braced(r: Reader): i32 {
 // A search under way: every way to match is followed at once, in order of preference, one
 // character at a time. `mark` says at which position a step was last entered.
 type Machine = {
-  steps: Step[],
+  steps: readonly Step[],
   groups: i32,
   text: string,
   mark: i32[],
@@ -692,13 +734,11 @@ function enter(m: Machine, pc: i32, slots: i32[], i: i32) {
   }
 }
 
-function takes(s: Step, c: i32): boolean {
-  let i = 0
-  while i < s.ranges.length {
-    if c >= s.ranges[i] && c <= s.ranges[i + 1] { return !s.not }
-    i = i + 2
+function takes(ranges: readonly i32[], c: i32): boolean {
+  for i in 0 until ranges.length step 2 {
+    if c >= ranges[i] && c <= ranges[i + 1] { return true }
   }
-  return s.not
+  return false
 }
 
 // The first match from byte `from` on: its start and end, then each group's, -1 for none.
@@ -723,9 +763,8 @@ function search(m: Machine, from: i32): i32[] | null {
     if i < t.length {
       c = t[i]
       if c >= 0x80 {
-        c = charAt(t, i)
-        next = i
-          + max(1, if c == 0xFFFD && t[i] != 0xEF { 1 } else { width(c) })
+        next = i + sizeAt(t, i)
+        c = charAt(t, i, next)
       }
     }
     const pcs = m.pcs
@@ -738,7 +777,7 @@ function search(m: Machine, from: i32): i32[] | null {
         best[1] = i
         break
       }
-      if c >= 0 && takes(m.steps[pcs[k]], c) {
+      if c >= 0 && takes(m.steps[pcs[k]].ranges, c) {
         enter(m, pcs[k] + 1, slots[k], next)
       }
     }
@@ -747,24 +786,32 @@ function search(m: Machine, from: i32): i32[] | null {
   }
 }
 
-// The character that begins at byte `i`, or U+FFFD for a byte that begins none.
-function charAt(t: string, i: i32): i32 {
+// How many bytes the character at `i` takes; 1 for a byte that begins none.
+function sizeAt(t: string, i: i32): i32 {
   const b = t[i]
-  const n = if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else { 2 }
-  if b < 0xC2 || b > 0xF4 || i + n > t.length { return 0xFFFD }
-  let c = b & (0xFF >> (n + 1))
+  const n = if b < 0xC2 || b > 0xF4 { 1 } else if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else { 2 }
+  if i + n > t.length { return 1 }
   for k in 1 until n {
-    if (t[i + k] & 0xC0) != 0x80 { return 0xFFFD }
-    c = c << 6 | (t[i + k] & 0x3F)
+    if (t[i + k] & 0xC0) != 0x80 { return 1 }
   }
-  return if width(c) == n { c } else { 0xFFFD }
+  return n
+}
+
+// The character in the bytes `[i, end)`, which `sizeAt` measured, or U+FFFD for none.
+function charAt(t: string, i: i32, end: i32): i32 {
+  const n = end - i
+  if n == 1 { return if t[i] < 0x80 { t[i] } else { 0xFFFD } }
+  let c = t[i] & (0xFF >> (n + 1))
+  for k in i + 1 until end { c = c << 6 | (t[k] & 0x3F) }
+  return if width(c) == n && !isHalf(c) && c <= 0x10FFFF { c } else { 0xFFFD }
 }
 
 function toMatch(p: Pattern, t: string, at: i32[]): Match {
   const groups = Map<string, string>()
   for g in 0 until p.names.length {
     if at[2 * g + 3] >= 0 {
-      groups[p.names[g]] = t.slice(at[2 * g + 2], at[2 * g + 3])
+      const name = if p.names[g] == "" { "\{g + 1}" } else { p.names[g] }
+      groups[name] = t.slice(at[2 * g + 2], at[2 * g + 3])
     }
   }
   return { start: at[0], end: at[1], text: t.slice(at[0], at[1]), groups }
@@ -789,8 +836,7 @@ export function findAll(self: Pattern, t: string): Match[] {
     out.push(toMatch(self, t, at))
     from = at[1]
     if at[0] == at[1] {
-      from = from + 1
-      while from < t.length && (t[from] & 0xC0) == 0x80 { from = from + 1 }
+      from = from + (if from < t.length { sizeAt(t, from) } else { 1 })
     }
   }
   return out
@@ -816,36 +862,36 @@ export function replaceMatches(
 
 // ── typed groups ─────────────────────────────────────────────────────────────
 
-// The first match of `self` in `t` as a record: each field of `T` takes the group of its name, as
-// text or as the number the text writes, and a `| null` field is null where the group took no
-// part. Null for no match. A `FieldError` for text that is no such number, for a group left out
-// that the field needs, and where the fields and the named groups are not the same names.
-export function readFields<T>(
+// The first match of `self` in `t` as a record, or null: each field of `T` takes the group of its
+// name, as text or as the number it writes, and a `| null` field is null for a group that took no
+// part. A `FieldError` for text that is no such number, or a needed group that took no part. Traps
+// where the names of `T`'s fields and of the groups differ, whether or not `t` matches.
+export function findFields<T>(
   self: Pattern,
   t: string,
 ): { value: T } | FieldError | null {
-  const m = self.find(t)
-  if m == null { return null }
   for n in self.names {
-    let isField = n[0].isAsciiDigit()
+    let isField = n == ""
     for field f: F in T {
       if f.name == n { isField = true }
     }
     if !isField {
-      return {
-        field: n,
-        msg: "the pattern has this group, but the type has no such field",
-      }
+      __trap__(
+        "std:pattern.findFields: the type has no field for the group '\{n}'",
+      )
     }
   }
+  for field f: F in T {
+    if !hasName(self, f.name) {
+      __trap__(
+        "std:pattern.findFields: the pattern has no group for the field '\{f.name}'",
+      )
+    }
+  }
+  const m = self.find(t)
+  if m == null { return null }
   let r: T
   for field f: F in T {
-    if !self.names.includes(f.name) {
-      return {
-        field: f.name,
-        msg: "the type has this field, but the pattern has no such group",
-      }
-    }
     const read: F[] = []
     const why = readField<F>(read, m.groups[f.name])
     if why != null { return { field: f.name, msg: why } }
@@ -887,7 +933,7 @@ function readField<F>(out: F[], got: string | null): string | null {
       if got != null && n == null { return "'\{got}' is not an i64" }
       if n != null { out.push(n) }
     }
-    _ => refuse "a field `readFields` fills is a string, an i32, i64 or f64, or one of them or null"
+    _ => refuse "a field `findFields` fills is a string, an i32, i64 or f64, or one of them or null"
   }
   return if got == null { "the group took no part in the match" } else { null }
 }

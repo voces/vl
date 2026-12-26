@@ -24,21 +24,22 @@ if m != null {
 
 A `\` in a string is written twice, so the regex `\d` is `"\\d"`.
 
-The syntax is that of JavaScript's `u` regexes, without backreferences (`\1`) and lookaround
-(`(?=…)`). In return, no pattern gets slow on an unlucky text: the time grows with the length of
-the text times the length of the pattern.
+The syntax is that of JavaScript's `u` regexes, without backreferences (`\1`), lookaround
+(`(?=…)`), `\p{…}` and flags such as `(?i:…)`. In return, no text makes one search take forever:
+the time grows with the length of the text times the length of the pattern. As in JavaScript, `\w`
+and `\b` know only ASCII letters, so `é` is not part of a word.
 
 ## Reading a match into a record
 
-`readFields` fills a record from the groups with the same names, and turns text into numbers:
+`findFields` fills a record from the groups with the same names, and turns text into numbers:
 
 ```vl
-import { FieldError, readFields, regex } from "std:pattern"
+import { FieldError, findFields, regex } from "std:pattern"
 
 type Range = { from: f64, to: f64 | null }
 const range = regex("^(?<from>[\\d.]+)(?: - (?<to>[\\d.]+))?$")
 for t in ["3 - 5", "7", "1.2.3"] {
-  const r = range.readFields<Range>(t)
+  const r = range.findFields<Range>(t)
   if r is FieldError { print("\{r.field}: \{r.msg}") }
   else if r != null { print(r.value.to ?? r.value.from) }
 }
@@ -49,7 +50,7 @@ for t in ["3 - 5", "7", "1.2.3"] {
 
 The answer is `null` where the pattern doesn't match. A field may be a `string`, an `i32`, `i64`
 or `f64`, or one of them `| null` for a group that may be left out. A field without a group, or a
-named group without a field, is a `FieldError` too.
+named group without a field, stops the program the first time the line runs.
 
 ## Replacing and listing matches
 
@@ -91,7 +92,7 @@ if m != null { print(m.groups["to"] ?? "none") } // prints 5
 | part | regex |
 | --- | --- |
 | `literal("a.b")` | `a\.b` |
-| `digit`, `wordChar`, `space` | `\d`, `\w`, `\s` |
+| `digit`, `wordChar`, `spaceChar` | `\d`, `\w`, `\s` |
 | `anyOf("abc")`, `noneOf("abc")` | `[abc]`, `[^abc]` |
 | `anyChar` | `[^]`, any character, line ends included |
 | `textStart`, `textEnd`, `wordEdge` | `^`, `$`, `\b` |
