@@ -145,6 +145,19 @@ value of type `F` holds the set and `F`. A call tests for each known function fi
 dispatcher last (`sets.vl:callOneOf`). A container that goes to a place written at `F` adds nothing to
 its set, for the place only reads its functions as `F`.
 
+**What a module above may put into an export's list.** A list, map or record field that an export hands out, and
+that can be written, holds beside its own functions any of the type `F` they are written with
+([M7.1](../../spec/modules.md#m7-1)). Once the types of a module's variables hold still, `export_slots.vl` finds those
+slots in what its exports and their results are, adds `F` to each, and the module is walked once more. So the type comes
+from the module alone, whoever imports it. Where the functions have no written type, or several, the slot keeps to
+them, and a write of another is refused.
+
+What a test showed holds on past a call through such a slot (`Run.lent`), unless one of the module's own functions there
+ends it. The read notes what its test looked at in `Instance.lends`, a function that another module puts there is noted
+under `LENT` in `Instance.stores`, and once the program is walked `writes.vl:brokenLends` refuses the read where one of
+those may write what was looked at. A caller of a function with such a call learns of it by the name `LENT` in
+`Instance.ends`.
+
 **What a call of a set gives** is the join of the results
 ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.
 A call of a `let` gives nothing where a function that the `let` began with (`Binding.begins`) gives nothing at that call
@@ -177,6 +190,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which other names know by its own functions.
+- A function put into an export's list whose own functions are written with several types.
 - A call of a value of type `F | G` that no test has narrowed.
 - `===` where a side may be a function or another object.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
