@@ -233,6 +233,9 @@ and the start function fills them from one data segment before it runs any modul
 - `scripts/both-cores.vl` runs every program of the repository on the core and grades it by what the
   program declares. The gate rows `both cores`, one for each third of them, hold
   `scripts/both-cores/right.txt`.
+- `scripts/new-core-fixpoint.vl` has the core build the compiler with both cores, and that compiler build
+  itself: the two are the same bytes. With `--programs` it builds every program with that compiler and with the one
+  that today's core builds, and compares words and bytes.
 - `tests/vl/core/` has a test for each rule, with the spec's own examples.
 - A test that compiles a program links nearly the whole compiler, which takes minutes, so those tests are
   modules of two files and share their builds: `tests/vl/core/linked_values.test.vl` for values and their types,
