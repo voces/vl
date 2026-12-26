@@ -1365,7 +1365,7 @@ function keyOf(v: Val): string {
   if (v === null) return "null";
   if (v instanceof Flt) return (v.w === 64 ? "f" : "g") + (v.v === 0 ? 0 : v.v);
   if (Array.isArray(v)) return "[" + v.map(keyOf).join(",") + "]";
-  if (v instanceof Rec) return "{" + [...v.f].map(([k, x]) => k + ":" + keyOf(x)).join(",") + "}";
+  if (v instanceof Rec) return "{" + [...v.f].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => k + ":" + keyOf(x)).join(",") + "}";
   throw new TypeFault("map key " + show(v));
 }
 
