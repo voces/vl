@@ -53,7 +53,7 @@ import { isListMethod, listMethod } from "./list_methods"
 import { nameTokOf } from "./hear"
 import { isKeyed, listNode } from "./lists"
 import { isMaps, mapMethod, newMap, severalMethod } from "./maps"
-import { callSite, readField, recordNode } from "./records"
+import { callSite, checkFields, readField, recordNode } from "./records"
 import {
   hasPart,
   isBox,
@@ -124,6 +124,7 @@ import {
   Walk,
   alikeBase,
   argumentsAt,
+  bare,
   besideNull,
   bindingOf,
   event,
@@ -165,15 +166,6 @@ import { elementOf } from "./joins"
 import { callHasTyArgs, callTyArgsOf, nodeAt, nodeChildren } from "./tree"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
-  // What a literal inside it may set is up to its own place.
-  const around = w.argument
-  w.argument = false
-  const v = called(w, n, node, want)
-  w.argument = around
-  return v
-}
-
-function called(w: Walk, n: Call, node: i32, want: i32): Value {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return noValue() }
   const f = nodeAt(n.callFn)
   if f is Member { return methodOf(w, n, f.memObj, f.memProp, node, want) }
@@ -238,7 +230,7 @@ function texted(
     a,
     s,
     [],
-    { nodes: [arg], vs: [v], marks: [w.b.at.length] },
+    { nodes: [arg], vs: [v], marks: [w.b.at.length], rest: [] },
     node,
     callee,
     null,
@@ -294,11 +286,8 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   const vs: Value[] = []
   const marks: i32[] = []
   for arg, i in n.callArgs {
-    const around = w.argument
-    w.argument = isLiteral(arg)
     const at = if via != null && i < via.kids.length - 1 { via.kids[i] } else { -1 }
     vs.push(w.run.expr(w, arg, at))
-    w.argument = around
     marks.push(w.b.at.length)
   }
   for v in vs { stillKnown(w, v, v.tick) }
@@ -422,7 +411,7 @@ function takers(
 
 // The type that a record written out as the receiver is built at: that of the `self` that takes it, or -1.
 export function selfFor(w: Walk, all: Answer[], node: i32): i32 {
-  if !(nodeAt(node) is ObjLit) { return -1 }
+  if !(nodeAt(bare(node)) is ObjLit) { return -1 }
   let at = -1
   for a in all {
     const s = a.sig
@@ -587,14 +576,11 @@ function ran(
   }
   for arg, i in own {
     const p = places[i]
-    const around = w.argument
-    w.argument = isLiteral(arg)
     const v = w.run.expr(
       w,
       arg,
       if hasHole(w.ts, s, s.params[p]) { -1 } else { s.params[p] },
     )
-    w.argument = around
     nodes[p] = arg
     vs[p] = if moved { inVariable(w, v) } else { v }
     marks[p] = w.b.at.length
@@ -627,7 +613,12 @@ function ran(
     a,
     s,
     types_,
-    { nodes, vs, marks },
+    {
+      nodes,
+      vs,
+      marks,
+      rest: if s.rest { n.callArgs.slice(own.length) } else { [] },
+    },
     node,
     n.callFn,
     from,
@@ -668,13 +659,25 @@ export function callValue(
   }
   const marks = vs.map((_v) => w.b.at.length)
   const ended: Ended = { names: null, unread: false, handed: [] }
-  const v = run(w, a, s, [], { nodes, vs, marks }, node, -1, f, -1, ended)
+  const v = run(
+    w,
+    a,
+    s,
+    [],
+    { nodes, vs, marks, rest: [] },
+    node,
+    -1,
+    f,
+    -1,
+    ended,
+  )
   callEnded(w, ended)
   return v
 }
 
 // The arguments of a call by parameter: the node of each, its value, and where in the open body its code ends.
-type Given = { nodes: i32[], vs: Value[], marks: i32[] }
+// `rest` has the nodes of those that the last parameter takes as a list.
+type Given = { nodes: i32[], vs: Value[], marks: i32[], rest: i32[] }
 
 // What a call writes: the names of its function (`Instance.ends`), or null where nothing says.
 type Ended = { names: string[] | null, unread: boolean, handed: i32[] }
@@ -770,6 +773,17 @@ function run(
     const at = signatureAt(w, a, bound, node)
     if at == null { return noValue() }
     s = withMore(at, nodes.length - at.params.length)
+    for p, k in sig.params {
+      if p >= 0 && hasHole(w.ts, sig, p) {
+        checkFields(w, nodes[k], s.params[k], p, h.types)
+        if sig.rest && k == sig.params.length - 1 {
+          const each = elementOf(w.ts, s.params[k])
+          for x in g.rest {
+            checkFields(w, x, each, elementOf(w.ts, p), h.types)
+          }
+        }
+      }
+    }
     bare = s.params.mapIndexed((p, k) => holed[k] && same(w.ts, p, vs[k].ty))
     types_ = bound
     if within != null {
