@@ -31,6 +31,12 @@ the type, where no value has the name `T`. For a type parameter that is the type
 **`__callsite__`.** `compiler/core/records.vl:callSite` builds the record of file, line and column at a
 call that leaves out a parameter with that default. Anywhere else the name is refused.
 
+**A type declared in a block** ([S9.2](../../spec/statements.md#s9-2)). The parser declares it beside the module's,
+under its name with `$b` and a number, and adds the type parameters of the functions around it that its text uses,
+also through another such type. `Walk.declared` holds those of the body at hand, and `stmts.vl:localType` refuses a
+result with no written type that holds a nominal one of them. A function inside the block may give one, since
+every place that calls it can name it.
+
 ## Prevents by construction
 
 - A left operand that is evaluated twice.
