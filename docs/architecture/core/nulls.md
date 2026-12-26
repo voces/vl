@@ -47,6 +47,14 @@ variable's type, or the type the part was read at, `Walk.raw`), the arm is walke
 with nothing reached and its code is dropped (`ruledOut`). The part has no type in it, so nothing
 is said of a read of it.
 
+A chain that gives a value went through each of its `?.`, so its test also shows each receiver as not null
+(`receiversOf`); one that gives null shows nothing (N2.6). A test of an assignment is one of the
+variable or part that it writes (`testedSpot`). A call whose function gives `p == null` or `p != null`
+of a parameter (`guards.vl:guardIn`) is such a test of the argument: `sawCall` notes the parts that
+the call is handed before anything of it runs, and `sawCallee` which of them the function
+tests. What a caller took from that is in what a later build asks of the function
+(`reuse.vl:guardText`).
+
 `??`, `?.`, `x!`, `== null` and `print` read such a value by one test, `isNull`. A read that may find
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
 the value or null (`orNull`).
@@ -70,7 +78,7 @@ there: the instance notes the list's type, and the program is asked what it writ
 
 A call counts as the writes of its function. A walk keeps the field names that it wrote
 (`Walk.wrote`) and the variables that functions share, each under the name of its declaration
-(`apartName`), with "()" where it called a host function or a value that may be one of several functions, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
+(`apartName`), with "()" where it called a host function that may call the program back (`hostMayCallBack`; the host's clocks and entropy write nothing) or a value that may be one of several functions, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
 walked before its call is counted (`calls.vl:run`), so the call counts those names (`bumpCall`) and
 they become the caller's own: the names of a function hold those of all that it calls. One with
 type parameters and a written result type is walked later, and its call counts as "()". A caller reads
@@ -92,6 +100,16 @@ is written once it is made. The one object that every read of a local function's
 declared. What a test found inside a list or a record is not kept in the value: a function that
 is handed on reads that variable at its declared type.
 
+A function inside another that is called by its name begins with what stands at the call
+([N5.3](../../spec/narrowing.md#n5-3)). `handed_facts.vl:handedFacts` lists the facts of each part of a variable that it
+reads around it, and of each variable of its module that it names. They are part of the instance's key
+(`record.vl:Shown`), and the instance's walk takes them as its first facts (`knowHanded`), which end there by the
+same counts as any other. So two calls that know different things are two instances, and a body that writes the part
+ends the fact for itself. `map` and `filter` call the function that they are given the same way
+(`calls.vl:callAgain`), and are refused by name where a call may end one of the facts that the next one begins with.
+A function that is stored or handed on may run at any time: it is handed only what a test showed of a name that
+nothing assigns again, where the test looked at no field or element.
+
 An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
 last steps have two names. The first is the place: "[#" and the key by its value (`keyAt`: what
 `consts.vl:constAt` gives for a number at f32, the narrowest type a key may have, the decoded text for a string), so every spelling of one
@@ -102,9 +120,11 @@ writes, so it ends what is known at that key and leaves every other key. The sec
 or a map (`code.vl:changing`, `taken`): a store at any other index, a statement that takes an
 element out or moves elements, or a right-hand side that writes anything, by what the code's own
 effect table says of it (`irRhsEffect`). A push is none: it writes no place that the list has
-already. A call is no such statement: it counts as its function's writes, and a store at a written key
+already. Nor is a new list or a `print`. A call is no such statement: it counts as its function's writes, and a store at a written key
 in the function is "[at]" to its caller (`endsOf`), which knows no index of a callee apart. No
-element is followed into a loop.
+element is followed into a loop. What a `for` goes over and the bounds of a range are read before the first turn, so
+they are read with what is known there, but for a list whose elements a test looked at: its loop reads them at each
+turn (`stmts.vl:listWalk`).
 
 Some ends are more than the language asks: the count of storing statements ("[at]"), a call whose
 function the walk reads later (one with a type parameter and a written result), and the walk of a
@@ -194,9 +214,8 @@ print, or their refusal.
   that rules the arm out, where the arm is one of a `match`, or where the fact is of the record
   that holds the tested field.
 - A fact about an element ends at every write into any list or map but a store at another written
-  key and a push, and also at a `print`, at a new
-  list (`code.vl:changing` leaves a push out by its kind), and at a call of a function that does one of these: the effect table has one class for all
-  writes. A class there for writes into a list or a map that exists already removes the last three.
+  key and a push, and at a call of a function that does one of these. The effect table has one class for all writes, so
+  `code.vl:changing` leaves out a push, a new list and a `print` by their kind.
 - A call through a value of a written function type ends every fact but the one below: one about a field, an element or a variable
   that functions share. A read after it that needs the fact is refused by name.
 - A test that shows a variable's type by the fields it looked at (`u is A`, told by `k: "a"`) stands over a

@@ -1,0 +1,48 @@
+// Functions that are written once the storage of every type is known, for a value that came out of a slot: they test
+// which layout it has and handle it as what it is, not as what its place says.
+
+import { Opnd, ovOf, sIf } from "../ir"
+import { RLayouts } from "../rep_node"
+import { assign, closeBody, let_, local, openBody, stmt } from "./code"
+import { Layouts, repAt, repType, storageOf } from "./storage"
+import { BOOL, Types } from "./table"
+import { Value, Walk, plain } from "./values"
+
+// The types of the values that a slot of type `t` holds, each as it is stored.
+export function kindsAt(ts: Types, ls: Layouts, t: i32): i32[] {
+  const r = storageOf(ts, ls, t)
+  const n = repAt(ls, r)
+  return if n is RLayouts { n.rlOf.map((l) => repType(ls, l)) } else { [repType(ls, r)] }
+}
+
+// Does `each` with `v` as the one of `kinds` that it is. It never comes back from there.
+export function asEach(
+  w: Walk,
+  v: Value,
+  kinds: i32[],
+  each: (v: Value) => void,
+) {
+  for t in kinds {
+    if t == v.ty {
+      each(v)
+      return
+    }
+    const has = let_(
+      w.b,
+      BOOL,
+      { rwOp: "ref.test", rwHeap: t, rwArgs: [v.op], rwImm: 0 },
+    )
+    const outer = openBody(w.b)
+    const x = local(w.b, t)
+    assign(
+      w.b,
+      x,
+      let_(w.b, t, { rwOp: "ref.cast", rwHeap: t, rwArgs: [v.op], rwImm: 0 }),
+    )
+    each(plain(t, ovOf(x)))
+    stmt(w.b, sIf(has, closeBody(w.b, outer), [], -1, false))
+  }
+}
+
+// Leaves the function with `o`.
+export function give(w: Walk, o: Opnd) { stmt(w.b, { rtHas: true, rtV: o }) }

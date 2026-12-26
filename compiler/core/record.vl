@@ -120,6 +120,11 @@ export const COPY = 4194304
 
 // `open` says that its body gives its result. `at`, `round` and `low` are solve.vl's: how far it is,
 // the round that last walked it, and the outermost open instance its walk read a result of.
+// A call of `to`, whose `ends` had `had` names then.
+export type Lean = { to: Instance, had: i32 }
+// In `Instance.relied`: whatever a callee writes.
+export const ANY = "*"
+
 export type Instance = {
   key: string,
   // The name that its module finds it by, with a "/" for a function inside another.
@@ -128,6 +133,8 @@ export type Instance = {
   around: Binding[],
   // For each function among those, the places there of what it reaches.
   reach: i32[][],
+  // The facts of a test around it that a call hands over.
+  shown: Shown[],
   // For one that calls a function as a value of a written function type: the types of both.
   stands: Standing | null,
   home: Module,
@@ -169,6 +176,10 @@ export type Instance = {
   // The names of the fields and of the variables shared by functions that it writes, what it calls included,
   // and "()" where it may write any. It only grows.
   ends: string[],
+  // While it is walked in rounds: the callees that weren't settled when it read their `ends`, and the names
+  // that what it knew after such a call rests on (`solve.vl:spread`).
+  leans: Lean[],
+  relied: Set<string>,
   // The copies that its walks over fields made (T9.12), one per field: what the uses in a copy say of
   // node `n` stands below under `n + COPY * (k + 1)`, for the k-th of them.
   copies: string[],
@@ -347,6 +358,20 @@ export type AnswerKind = "absent"
   | "several" // functions of other modules, of which a method call picks one
   | "constant" // `known` is its value
   | "variable"
+// Part `path` of variable `name`, "" for the variable itself, which a function is handed as known to be a `ty`. `steps`
+// and `rests` are as in a fact of a walk.
+export type Shown = {
+  name: string,
+  path: string,
+  steps: string[],
+  ty: i32,
+  rests: Rests,
+}
+
+// Whether a fact stands only as long as no function of the program writes, at another type, a field that its
+// test looked at: "may" from the next call of something unknown on.
+export type Rests = "free" | "may" | "rests"
+
 export type Answer = {
   means: AnswerKind,
   // The module that declares it, and its name there.
@@ -361,6 +386,8 @@ export type Answer = {
   around: Binding[],
   reach: i32[][],
   within: Within | null,
+  // For a function made behind a test, what holds inside it for good.
+  shown: Shown[],
 }
 
 // What a walk does at `node` that the order of a start rests on. `key` is the variable or the function,
@@ -660,7 +687,7 @@ export function newModule(s: Source): Module {
     tops: Map(),
     hosts: Map(),
     hostVars: Map(),
-    names: { decls: Map(), valueType: (_operand, _args) => -1 },
+    names: { decls: Map(), valueType: null },
     reading: newReading(),
     answers: Map(),
     held: Map(),
@@ -707,6 +734,7 @@ export function newInstance(
     name: "",
     around: [],
     reach: [],
+    shown: [],
     stands: null,
     home,
     decl,
@@ -730,6 +758,8 @@ export function newInstance(
     exact: -1,
     hands: -1,
     ends: [],
+    leans: [],
+    relied: Set(),
     copies: [],
     turns: Map(),
     raised: Map(),
@@ -776,6 +806,7 @@ export function instanceOf(
   result: i32,
   asked: i32,
   small: boolean,
+  shown: Shown[] | null = null,
 ): Instance {
   let key = home.key + "#" + name + "("
   const d = if decl < 0 { null } else { nodeAt(decl) }
@@ -786,6 +817,8 @@ export function instanceOf(
   }
   for t in args { key = key + "<" + argumentKey(ts, t) }
   if small { key = key + "i32" }
+  const known = shown ?? []
+  for s in known { key = key + shownKey(ts, s) }
   if asked >= 0 { key = key + "=" + givenKey(ts, asked) }
   const had = all.byKey[key]
   if had != null { return all.list[had] }
@@ -795,10 +828,19 @@ export function instanceOf(
   if varying { f.bound = to }
   f.name = name
   f.small = small
+  f.shown = known
   f.args = args
   f.asked = asked
   addInstance(all, f)
   return f
+}
+
+export function shownKey(ts: Types, s: Shown): string {
+  return "!"
+    + s.name
+    + s.path
+    + (if s.rests == "free" { ":" } else { "?" })
+    + givenKey(ts, s.ty)
 }
 
 function isWritten(params: i32[], k: i32): boolean {

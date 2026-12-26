@@ -205,6 +205,10 @@ record's layout only where the program makes a record with those fields (`progra
 test shows a record of two types' fields that mostly no value has. A rep is a
 `RepNode`, the vocabulary of today's IR ([`rep`](../rep/README.md)).
 
+**Fixed texts.** A text of the program is one global, a string with a backing of its own size, since a string is
+appended to in place where its backing has room. A short one lists its bytes there. The others start as zeros,
+and the start function fills them from one data segment before it runs any module (`text_data.vl:textData`).
+
 ## One module or the whole program
 
 | A module settles it | Needs every module |
@@ -227,7 +231,8 @@ test shows a record of two types' fields that mostly no value has. A rep is a
 ## How it is checked
 
 - `scripts/both-cores.vl` runs every program of the repository on the core and grades it by what the
-  program declares. The gate row `both cores` holds `scripts/both-cores/right.txt`.
+  program declares. The gate rows `both cores`, one for each third of them, hold
+  `scripts/both-cores/right.txt`.
 - `tests/vl/core/` has a test for each rule, with the spec's own examples.
 - A test that compiles a program links nearly the whole compiler, which takes minutes, so those tests are
   modules of two files and share their builds: `tests/vl/core/linked_values.test.vl` for values and their types,
