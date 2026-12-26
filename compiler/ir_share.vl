@@ -4,6 +4,7 @@
 import {
   IrFn,
   IrNode,
+  IrVar,
   OVar,
   Opnd,
   OpndMap,
@@ -47,13 +48,21 @@ type Life = { from: i32, to: i32 }
 // A local that variables share: the one that names it, and where the last of them ends.
 type Shared = { by: i32, to: i32 }
 
-// Gives the variables of `f` that may share a local one name, and numbers the locals that are left.
-export function irShareLocals(f: IrFn) {
+// What `irShareLocals` changes of a function.
+export type Unshared = {
+  nodes: IrNode[],
+  vars: IrVar[],
+  localAt: Map<i32, i32>,
+}
+
+// Gives the variables of `f` that may share a local one name, and numbers the locals that are left. Answers what
+// `f` had before, for `irUnshare`, or null where nothing changed.
+export function irShareLocals(f: IrFn): Unshared | null {
   let locals = 0
   for v in f.irVars {
     if v.vKind == "local" { locals = locals + 1 }
   }
-  if locals < 2 { return 0 }
+  if locals < 2 { return null }
   const d = irDuOf(f)
   irDuHeld(f, d)
   // By statement, its place in the order the body runs through, and the place past what it holds.
@@ -128,11 +137,23 @@ export function irShareLocals(f: IrFn) {
       gone = true
     }
   }
-  if gone {
-    rename(f, order, as)
-    number(f, as)
-  }
-  return 0
+  if !gone { return null }
+  const was = { nodes: f.irNodes, vars: f.irVars, localAt: f.irLocalAt }
+  f.irNodes = was.nodes.map((n) => n)
+  f.irVars = was.vars.map((v): IrVar => {
+    return { vRep: v.vRep, vTy: v.vTy, vKind: v.vKind, vSlot: v.vSlot }
+  })
+  rename(f, order, as)
+  number(f, as)
+  return was
+}
+
+// Puts back what `irShareLocals` changed, once the code is written. A function that copies `f` then finds the
+// body it finds where the code of `f` was kept and never written.
+export function irUnshare(f: IrFn, was: Unshared) {
+  f.irNodes = was.nodes
+  f.irVars = was.vars
+  f.irLocalAt = was.localAt
 }
 
 // Notes the place of each statement of `b`, and of those inside it, after the ones in `order`.
