@@ -29,10 +29,11 @@ import {
   SRawOp,
   SSetField,
 } from "../ir"
+import { AsExpr } from "../ast"
 import { TRAP_FLUSH } from "../trap_flush"
 import { fsIntrinsicSlot, fsSlotTouchesMemory } from "../check_intrinsics"
 import { typeOf } from "./boxes"
-import { BOX_LOOK, Code, KEY_HASH } from "./code"
+import { BOX_LOOK, Code, KEY_HASH, TRAP_END } from "./code"
 import { Cell, numbersSet } from "./fixed_lists"
 import { ownOf } from "./fits"
 import { readArgs, readWord } from "./map_views"
@@ -43,6 +44,7 @@ import { close, open } from "./saved_code"
 import { shapeOf, structure, typeKey } from "./shapes"
 import { fieldsOf } from "./storage"
 import { BOOL, I32, STR, Types, intText, typeAt } from "./table"
+import { nodeAt } from "./tree"
 import { TextUses, textUses } from "./text_copies"
 import { isNum } from "./values"
 import { startsWith } from "std:str"
@@ -136,29 +138,16 @@ export function glanceAt(
 
 // What statement `n` of `c`, made for `node`, asks the host for, or null.
 function hostNeed(c: Code, n: IrNode, node: i32): HostNeed | null {
-  if n is SRawOp {
-    return { what: "a checked `as!`", name: "__print_i32__", node }
-  }
   const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-  const f = hostOf(c, n)
-  if r is RPrint || f != null && startsWith(f, "__print_") {
-    // A stop with a reason prints it and then flushes.
-    for m, k in c.stmts {
-      if c.ats[k] == node && hostOf(c, m) == TRAP_FLUSH {
-        return { what: "`__trap__` with a reason", name: TRAP_FLUSH, node }
-      }
-    }
-    return { what: "`print`", name: "__print_i32__", node }
+  const stops = n is SRawOp || r is RPrint && r.pnFlush == TRAP_END
+  if stops {
+    return if nodeAt(node) is AsExpr { { what: "a checked `as!`", name: "__print_i32__", node } } else { { what: "`__trap__` with a reason", name: TRAP_FLUSH, node } }
   }
-  return if f == null { null } else { { what: "`" + f + "`", name: f, node } }
-}
-
-// The host's function that statement `n` of `c` calls, or null.
-function hostOf(c: Code, n: IrNode): string | null {
-  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+  if r is RPrint { return { what: "`print`", name: "__print_i32__", node } }
   if !(r is RCall) { return null }
   const f = c.calls[r.caCallee]
-  return if f.host { f.key } else { null }
+  if !f.host { return null }
+  return if startsWith(f.key, "__print_") { { what: "`print`", name: "__print_i32__", node } } else { { what: "`" + f.key + "`", name: f.key, node } }
 }
 
 // Adds what the code of `i` asks to `g`.
