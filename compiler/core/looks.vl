@@ -23,6 +23,7 @@ import {
   armName,
   armType,
   blind,
+  erased,
   isReadonlyList,
   layoutsIn,
   membersOf,
@@ -73,14 +74,14 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
   const ms = membersOf(ts, a.t)
   if n is RNullable && ms.includes(NULL) {
     const some_ = ms.filter((m) => m != NULL)
-    const then = lookIn(ts, ls, n.rnInner, some_, some_, a.x)
+    const then = lookIn(ts, ls, n.rnInner, some_, some_, a.x, false)
     const takesNull = membersOf(ts, a.x).includes(NULL)
     if then.how == "yes" && takesNull || then.how == "no" && !takesNull {
       return then
     }
     return { how: "maybe", takesNull, rep: n.rnInner, then }
   }
-  if !(n is RBox) { return lookIn(ts, ls, r, ms, ms, a.x) }
+  if !(n is RBox) { return lookIn(ts, ls, r, ms, ms, a.x, false) }
   const arms: Way[] = []
   let all = true
   for arm, i in ls.arms[r] {
@@ -111,7 +112,15 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
         }
       }
     }
-    const then = lookIn(ts, ls, n.rbArms[i], ms, own, a.x)
+    const then = lookIn(
+      ts,
+      ls,
+      n.rbArms[i],
+      ms,
+      own,
+      a.x,
+      armName(ts, arm.at) != "",
+    )
     if then.how != "yes" { all = false }
     if then.how != "no" { arms.push({ at: arm.at, rep: n.rbArms[i], then }) }
   }
@@ -135,7 +144,8 @@ function answer(ts: Types, all: i32[], m: i32, xs: i32[]): i32 {
   return best
 }
 
-// `lookOf` for a value of one of the members `ms` of `all`, stored at `r`, which is no box.
+// `lookOf` for a value of one of the members `ms` of `all`, stored at `r`, which is no box. `numbered` says that
+// the box around it has an arm for those members alone.
 function lookIn(
   ts: Types,
   ls: Layouts,
@@ -143,6 +153,7 @@ function lookIn(
   all: i32[],
   ms: i32[],
   x: i32,
+  numbered: boolean,
 ): Look {
   const xs = membersOf(ts, x)
   let some_ = false
@@ -164,11 +175,20 @@ function lookIn(
     return { how: "unbuilt", what: "a test between two function types" }
   }
   const n = repAt(ls, r)
-  if !(n is RLayouts) { return layoutLook(ts, ls, r, all, xs) }
+  if !(n is RLayouts) {
+    return layoutLook(ts, ls, r, if numbered { ms } else { all }, xs, numbered)
+  }
   const ways: Way[] = []
   let every_ = true
   for l in n.rlOf {
-    const then = layoutLook(ts, ls, l, all, xs)
+    const then = layoutLook(
+      ts,
+      ls,
+      l,
+      if numbered { ms } else { all },
+      xs,
+      numbered,
+    )
     if then.how != "yes" { every_ = false }
     if then.how != "no" { ways.push({ at: -1, rep: l, then }) }
   }
@@ -194,12 +214,13 @@ function layoutLook(
   l: i32,
   all: i32[],
   xs: i32[],
+  numbered: boolean,
 ): Look {
   let own = repType(ls, l)
   const stored = typeAt(ts, structure(ts, own)).names
   let tested = xs
   if holdsFunc(ts, own) {
-    const say = functionsSay(ts, ls, own, all, xs)
+    const say = functionsSay(ts, ls, own, all, xs, numbered)
     if say == NEVER { return { how: "no" } }
     if say == UNKNOWN {
       return { how: "unbuilt", what: "a test between two function types" }
@@ -299,6 +320,7 @@ function functionsSay(
   own: i32,
   all: i32[],
   xs: i32[],
+  numbered: boolean,
 ): i32 {
   const as_ = xs.map((x) => blind(ts, x))
   const held: i32[] = []
@@ -317,13 +339,76 @@ function functionsSay(
   // A new record or list has the type of the slot it is made for, and no put says so.
   for m in all { look(slotType(ts, ownOf(ts, m))) }
   for slot in ls.values {
+    if numbered
+      && !all.some((m) => same(ts, slotType(ts, ownOf(ts, m)), slotType(ts, slot))) {
+      continue
+    }
     look(slotType(ts, slot))
     for p in ls.values[slot] ?? [] { look(ownOf(ts, p.own)) }
   }
   if !some_ { return NEVER }
   if !hidden { return ANY }
-  return held.find((t) => held.every((k) => tests(ts, k, t) == FITS))
+  // What is in a numbered arm has functions of that member's types.
+  const arm = if numbered { all.map((m) => slotType(ts, ownOf(ts, m))).find((k) => held.includes(k)) } else { null }
+  const t = arm
+    ?? held.find((k) => held.every((o) => tests(ts, o, k) == FITS))
     ?? together(ts, held)
+  const met: Map<string, boolean> = Map()
+  // A function of the program may pass where the type of its place says no, and no look at the value tells.
+  return if t != UNKNOWN && held.some((k) => xs.some((x) => passesPast(ts, k, t, x, met))) { UNKNOWN } else { t }
+}
+
+// Whether a function in a `k` that goes where a `t` has its own passes a test for `x` which none that the `t`
+// has there does. `met` are the answers so far.
+function passesPast(
+  ts: Types,
+  k: i32,
+  t: i32,
+  x: i32,
+  met: Map<string, boolean>,
+): boolean {
+  if same(ts, k, t) || !holdsFunc(ts, k) { return false }
+  const key = askKey(ts, { t: k, x }) + askKey(ts, { t, x })
+  const had = met[key]
+  if had != null { return had }
+  met[key] = false
+  const xs = membersOf(ts, slotType(ts, x))
+  const places = membersOf(ts, slotType(ts, t))
+  const goes = (m: i32) => isFunction(ts, m) && answer(ts, [m], m, xs) != NEVER_FITS
+  const past = membersOf(ts, slotType(ts, k)).some((m) => {
+    if isFunction(ts, m) {
+      return goes(m)
+        && !places.some(goes)
+        && places.some(
+        (l) => isFunction(ts, l) && stands(ts, m, l, "value") != NO,
+      )
+    }
+    const n = typeAt(ts, structure(ts, slotType(ts, m)))
+    const near = places
+      .map((l) => typeAt(ts, structure(ts, slotType(ts, l))))
+      .filter((z) => z.form == n.form)
+    const alike = near.filter((z) => z.names == n.names)
+    const by = if alike.length > 0 { alike } else { near }
+    return by.length > 0
+      && xs.some((o) => {
+      const y = typeAt(ts, structure(ts, slotType(ts, o)))
+      return y.form == n.form
+        && by.every((z) => {
+        for kid, i in y.kids {
+          const a = if n.form == "record" { n.names.indexOf(y.names[i]) } else { i }
+          const b = if n.form == "record" { z.names.indexOf(y.names[i]) } else { i }
+          if a >= 0
+            && b >= 0
+            && passesPast(ts, n.kids[a], z.kids[b], kid, met) {
+            return true
+          }
+        }
+        return false
+      })
+    })
+  })
+  met[key] = past
+  return past
 }
 
 // The type of a record or list whose parts are of any of the types that those of `held`, stored alike, have: each
@@ -339,11 +424,18 @@ function together(ts: Types, held: i32[]): i32 {
   for kid, i in n.kids {
     const all = ns.map((o) => o.kids[i])
     const alike = all.every((k) => same(ts, k, kid))
-    if !alike && !all.every((k) => holdsFunc(ts, k)) { return UNKNOWN }
+    const ty = if alike { kid } else { unionOf(ts, all) }
+    // Functions of several types may be stored in a box, where those of one type are not.
+    if !alike
+      && !all.every(
+        (k) => holdsFunc(ts, k) && same(ts, erased(ts, k), erased(ts, ty)),
+      ) {
+      return UNKNOWN
+    }
     fields.push(
       {
         name: if n.form == "list" { "" } else { n.names[i] },
-        ty: if alike { kid } else { unionOf(ts, all) },
+        ty,
         readonly_: n.marks[i],
       },
     )
@@ -359,19 +451,14 @@ function splitByFunctions(ts: Types, t: i32, x: i32, met: string[]): boolean {
   met.push(key)
   const ms = membersOf(ts, slotType(ts, t))
   const xs = membersOf(ts, slotType(ts, x))
-  const own = ms.filter((m) => isFunction(ts, m))
-  const n = own.filter((m) => answer(ts, ms, m, xs) != NEVER_FITS).length
-  if n > 0 && n < own.length { return true }
-  // One passes, and only the functions in another keep that from passing.
+  // One passes, and another doesn't for its function or those in it. What is in a slot may have more fields.
   const as_ = xs.map((k) => blind(ts, k))
-  const passes = (m: i32) => answer(ts, ms, m, xs) != NEVER_FITS
-  const isKept = (m: i32) => {
-    const seen = blind(ts, m)
-    return !isFunction(ts, m)
-      && !passes(m)
-      && answer(ts, [seen], seen, as_) != NEVER_FITS
+  const holds = (m: i32, ks: i32[]) => {
+    const at = heldAt(ts, m)
+    return answer(ts, [at], at, ks) != NEVER_FITS
   }
-  if ms.some(passes) && ms.some(isKept) { return true }
+  const isKept = (m: i32) => !holds(m, xs) && holds(blind(ts, m), as_)
+  if ms.some((m) => holds(m, xs)) && ms.some(isKept) { return true }
   return ms.some((m) => {
     const a = typeAt(ts, structure(ts, slotType(ts, m)))
     if !["record", "list", "map", "set"].includes(a.form) { return false }
