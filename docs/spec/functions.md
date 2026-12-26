@@ -1368,7 +1368,7 @@ binding read by name too: a call is typed by every write to its callee, not the 
 ([narrowing.md §N4.1](narrowing.md#n4-1) narrows what the callee reads as a value, not the set a
 call through it may run). The set may
 hold a function that never runs at that call: it widens the call's type, and if it cannot take the
-call's arguments the call is refused. It never leaves one of the module's out. When a function the set may hold returns nothing, the call gives nothing and is a statement ([types.md §T1.4](types.md#t1-4)): reading its result is refused. A `let` keeps its initialiser's seed instead ([T9.15](#t9-15)). An `is` test on the callee
+call's arguments the call is refused. It never leaves out a function the module itself puts there. When a function the set may hold returns nothing, the call gives nothing and is a statement ([types.md §T1.4](types.md#t1-4)): reading its result is refused. A `let` keeps its initialiser's seed instead ([T9.15](#t9-15)). An `is` test on the callee
 narrows the set, for the calls it guards, to the functions that fit the tested type; a write does
 not ([narrowing.md §N4.1](narrowing.md#n4-1)). A write an imported function makes through a
 parameter counts, as part of that function's type from its own module
@@ -1420,12 +1420,13 @@ list of handlers for others to add to. The exporting module alone says what that
 - **Written.** The slot's function type is written there.
 - **Shared.** No type is written, and the slot's functions whose parameters are all annotated share
   one function type, with their written or inferred results.
-- **Neither.** None of the slot's functions has every parameter annotated, or those that do have
-  several types. An importer may then write only a function the exporter's set holds.
+- **Neither.** None of the slot's functions has every parameter annotated, the slot has no functions,
+  or those that are annotated differ in a parameter or result type. An importer may then write only a
+  function the exporter's set holds.
 
 In the first two cases a call through the slot may run a function that is outside the set. The
-call's type is unchanged. The call ends a fact about a place only where a function that some module
-of the program puts in the slot may write that place ([narrowing.md §N5.1](narrowing.md#n5-1)).
+call's type is unchanged, and what the call ends follows [narrowing.md §N5.1](narrowing.md#n5-1), as
+for a function that another module passes in.
 
 ```vl
 // file: lib.vl
@@ -1459,7 +1460,7 @@ import { made } from "./lib"
 made.push((n: i32) => n) // refused: cannot write a lambda into a container an export holds
 ```
 
-> Status: partial: in the third case a function is accepted when it fits one of the slot's functions.
+> Status: partial: where the annotated functions have several types, a function is accepted when it fits one of them, or the union of their results where their parameters agree.
 
 > Why: An export has one type whoever imports it, so a function an importer writes is held to what the
 > exporting module says, as a string pushed into an exported `string[]` is. Where that module says no
