@@ -27,9 +27,9 @@ print(6 & 3 == 2) // prints true
 > Why: Each operator then takes what the operators that bind tighter produce: `6 & (3 == 2)` has no
 > meaning.
 
-<a id="e1-2"></a>**E1.2** `??` and `||` share a level. Where an operand of `??` is itself a comparison or an `&&`
-or `||` expression, or where `??` is an operand of one, the inner expression needs parentheses. Without
-them the program is refused.
+<a id="e1-2"></a>**E1.2** `??` and `||` share a level. Where an operand of `??` is itself a comparison, a type
+test ([E1.4](#e1-4)) or an `&&` or `||` expression, or where `??` is an operand of one, the inner
+expression needs parentheses. Without them the program is refused.
 
 ```vl
 const x: i32 | null = null
