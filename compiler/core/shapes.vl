@@ -189,41 +189,53 @@ function inOrder(ts: Types, ms: i32[]): boolean {
 
 // `flat` without repeats and without members another member contains.
 function absorbed(ts: Types, flat: i32[]): i32[] {
-  const has: Map<i32, boolean> = Map()
-  // What a slot written at one of these types gives back is a member too.
-  const slots: Map<i32, boolean> = Map()
   const all: i32[] = []
+  // What a slot written at one of these types gives back is a member too.
+  const written: i32[] = []
+  // Most unions are small, and a list is looked through faster than a set is made.
+  const isLarge = flat.length > 8
+  const has: Set<i32> = Set()
+  const slots: Set<i32> = Set()
   let bools = 0
   for m in flat {
-    if m == NOTHING || m == NEVER || has.has(m) { continue }
-    has[m] = true
+    if m == NOTHING
+      || m == NEVER
+      || (if isLarge { has.has(m) } else { all.includes(m) }) {
+      continue
+    }
     all.push(m)
+    if isLarge { has.add(m) }
     const n = typeAt(ts, m)
-    if n.form == "held" { slots[n.kids[0]] = true }
+    if n.form == "held" {
+      written.push(n.kids[0])
+      if isLarge { slots.add(n.kids[0]) }
+    }
     if n.form == "boolLit" { bools = bools + 1 }
   }
-  const ms = all.filter((m) => !contained(ts, has, slots, m))
-  if bools < 2 || has.has(BOOL) { return ms }
+  const isOne = (m: i32) => if isLarge { has.has(m) } else { all.includes(m) }
+  const isSlot = (m: i32) => if isLarge { slots.has(m) } else { written.includes(m) }
+  const ms = all.filter((m) => !contained(ts, isOne, isSlot, m))
+  if bools < 2 || isOne(BOOL) { return ms }
   const rest = ms.filter((m) => sortOf(ts, m) != "boolLit")
   rest.push(BOOL)
   return rest
 }
 
-// Whether every value of member `m` is one of another member, told by the members alone: `has` holds
-// them, and `slots` what the slots among them are written at. What a place or a test says of a value
+// Whether every value of member `m` is one of another member, told by the members alone: `isOne` finds
+// them, and `isSlot` what the slots among them are written at. What a place or a test says of a value
 // is no part of the value, so a `seen` member stands beside its own type.
 function contained(
   ts: Types,
-  has: Map<i32, boolean>,
-  slots: Map<i32, boolean>,
+  isOne: (m: i32) => boolean,
+  isSlot: (m: i32) => boolean,
   m: i32,
 ): boolean {
   const n = typeAt(ts, m)
   return match n.form {
-    "strLit" | "intLit" | "boolLit" => has.has(literalBase(ts, m))
+    "strLit" | "intLit" | "boolLit" => isOne(literalBase(ts, m))
     "seen" => false
-    "proved" => has.has(n.kids[0])
-    "prim" | "numeral" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" => slots.has(m)
+    "proved" => isOne(n.kids[0])
+    "prim" | "numeral" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" => isSlot(m)
   }
 }
 
@@ -853,10 +865,13 @@ export function membersOf(ts: Types, t: i32): i32[] {
 }
 
 // The members of `t` as its declaration writes them, each once, also those that `membersOf` leaves
-// out because another member takes all their values.
+// out because another member takes all their values. The list is kept, so no caller may change it.
 export function writtenMembers(ts: Types, t: i32): i32[] {
+  const had = ts.spelled[t]
+  if had != null { return had }
   const out: i32[] = []
   addWritten(ts, t, [], out)
+  ts.spelled[t] = out
   return out
 }
 
@@ -877,6 +892,9 @@ function addWritten(ts: Types, t: i32, open: i32[], out: i32[]) {
 
 // Each of `shapes` by the first of `named` that is that type, where there is one.
 function asNamed(ts: Types, shapes: i32[], named: i32[]): i32[] {
+  if named.length <= 8 {
+    return shapes.map((s) => named.find((m) => ts.shapes[m] == s) ?? s)
+  }
   const first: Map<i32, i32> = Map()
   for m in named {
     const s = ts.shapes[m]
