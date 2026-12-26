@@ -5,7 +5,8 @@
 **Status:** partial. `compiler/core/` decides types and storage, and [its walk](walk.md) reads them
 for programs of numbers, strings, functions, and [lists and records](containers.md). Only the tooling compiler
 (`compiler/entry_tooling.vl`, through `compiler/core_build.vl`) holds it, and a check or a compile uses it only
-when `VL_CORE=new` asks for it. It answers [what the editor asks](editor.md) too.
+when `VL_CORE=new` asks for it. `VL_CORE=old` names today's core, and without either the compiler's own
+choice holds (`core_build.vl:isNew`). It answers [what the editor asks](editor.md) too.
 
 **Invariant.** What a type is, what fits where and what a join gives are functions of the types
 alone; only the table closed after the last module says how a slot is stored. A module's answers
@@ -241,8 +242,8 @@ and the start function fills them from one data segment before it runs any modul
   `scripts/both-cores/right.txt`.
 - `scripts/new-core-fixpoint.vl` has the core build the compiler with both cores, and that compiler build
   itself: the two are the same bytes. With `--programs` it builds every program with that compiler and with the one
-  that today's core builds, and compares words and bytes. The gate row `new core builds itself` has the core build
-  today's compiler (`--entry`), which then writes for itself the bytes that it always writes.
+  that today's core builds, and compares words and bytes. The gate row `new core builds itself` has that
+  compiler build `compiler/entry.vl` on today's core (`--entry`), to the bytes that today's compiler writes.
 - `scripts/lib/todays_core.vl` lists the files that leave with today's core. `scripts/arch-ratchets.vl`
   counts the names that every other file of the compiler imports from them, the code generator's
   apart, and neither number may rise.
