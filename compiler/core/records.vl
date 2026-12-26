@@ -13,7 +13,7 @@ import {
 } from "../ast"
 import { srcmapSingle } from "../srcmap"
 import { Opnd, RMakeRec, ovOf } from "../ir"
-import { every, includes, mapIndexed } from "std:array"
+import { every, includes, mapIndexed, some } from "std:array"
 import { imm, let_, mayResize, stmt } from "./code"
 import { elementOf, fieldOf } from "./joins"
 import {
@@ -124,6 +124,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   const vs: Value[] = []
   const marks: i32[] = []
   let known = true
+  const loose = w.loose.includes(node)
   const moved = isMoved(n, goal)
   for f in n.objFields {
     const init = nodeAt(f)
@@ -134,8 +135,8 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
       continue
     }
     const at = if goal == null { -1 } else { goal.names.indexOf(name) }
-    if goal != null && at < 0
-      || goal == null && !w.loose.includes(node) && isUnknown(w, want, name) {
+    if !loose
+      && (if goal != null { at < 0 } else { isUnknown(w, want, name) }) {
       fault(
         w,
         node,
@@ -172,12 +173,15 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     }
   }
   if !known { return noValue() }
-  const ty = if goal != null { to } else { recordOf(
+  // One inside a variable's literal keeps the fields that its place does not have (T4.6).
+  const extra = goal != null && names.some((name) => !goal.names.includes(name))
+  const ty = if goal != null && !extra { to } else { recordOf(
     w.ts,
     names.mapIndexed(
       (name, i) => ({
         name,
-        ty: openFunctions(w.opens, placeName(w, nodes[i]) + " function", vs[i].ty),
+        ty: declaredAt(goal, name)
+          ?? openFunctions(w.opens, placeName(w, nodes[i]) + " function", vs[i].ty),
         readonly_: false,
       }),
     ),
@@ -242,19 +246,32 @@ function isUnknown(w: Walk, t: i32, name: string): boolean {
   return all.length > 0 && all.every((m) => fieldOf(w.ts, m, name) < 0)
 }
 
-// Tells of each field that the literal at `node` sets and type `t` does not have, for a place whose type
-// the arguments of its call decide.
-export function checkFields(w: Walk, node: i32, t: i32) {
+// Tells of each field that the literal at `node` sets and `written`, the type of a parameter with type
+// parameters `holes` in it, does not have. `t` is that type as the call binds it. A type parameter declares
+// no field, so a literal at one keeps all of its own.
+export function checkFields(
+  w: Walk,
+  node: i32,
+  t: i32,
+  written: i32,
+  holes: i32[],
+) {
+  if t < 0
+    || written < 0
+    || membersOf(w.ts, written).some((m) => holes.includes(m)) {
+    return
+  }
   const n = nodeAt(bare(node))
   if n is ArrayLit {
-    const e = elementOf(w.ts, t)
+    const e = elementOf(w.ts, written)
     if e >= 0 {
-      for x in n.arrElems { checkFields(w, x, e) }
+      for x in n.arrElems { checkFields(w, x, elementOf(w.ts, t), e, holes) }
     }
   }
   if !(n is ObjLit) { return }
-  const all = recordsIn(w, t)
+  const all = recordsIn(w, written)
   if all.length == 0 { return }
+  const bound = recordsIn(w, t)
   for f in n.objFields {
     const init = nodeAt(f)
     if !(init is FieldInit) { continue }
@@ -265,12 +282,19 @@ export function checkFields(w: Walk, node: i32, t: i32) {
         bare(node),
         {
           q: "extra",
-          on: if all.length == 1 { all[0] } else { t },
+          on: if bound.length == 1 { bound[0] } else { t },
           name: init.fiName,
         },
       )
     } else if has.length == 1 {
-      checkFields(w, init.fiValue, fieldOf(w.ts, has[0], init.fiName))
+      const to = bound.find((m) => fieldOf(w.ts, m, init.fiName) >= 0)
+      checkFields(
+        w,
+        init.fiValue,
+        if to == null { -1 } else { fieldOf(w.ts, to, init.fiName) },
+        fieldOf(w.ts, has[0], init.fiName),
+        holes,
+      )
     }
   }
 }
@@ -339,6 +363,11 @@ function textAsked(w: Walk, t: i32, name: string): i32 {
     .filter((f) => f >= 0)
   if all.length < 2 || !all.every((f) => isAll(w.ts, f, STR)) { return -1 }
   return unionOf(w.ts, all)
+}
+
+function declaredAt(n: TypeNode | null, name: string): i32 | null {
+  const at = if n == null { -1 } else { n.names.indexOf(name) }
+  return if n == null || at < 0 { null } else { n.kids[at] }
 }
 
 // Whether the text of `n` gives its fields in another order than its type does: that of `goal`, or
