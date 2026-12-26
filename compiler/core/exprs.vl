@@ -140,6 +140,7 @@ import {
   I32,
   I64,
   NEVER,
+  NOTHING,
   NULL,
   STR,
   Types,
@@ -149,6 +150,7 @@ import {
   typeAt,
 } from "./table"
 import {
+  hasPart,
   isBox,
   isNew,
   isSeveral,
@@ -245,7 +247,7 @@ import {
   writeElement,
 } from "./lists"
 import { isMaps, mapField, putEntry, readEntry } from "./maps"
-import { Overlap, bothAre, isOneInt, overlap } from "./equals"
+import { Overlap, SIDES, bothAre, isOneInt, overlap } from "./equals"
 import { getterOf, readGetter } from "./getters"
 import { tested } from "./nonempty"
 import {
@@ -258,6 +260,7 @@ import {
   isPut,
   know,
   knowAll,
+  knowBoth,
   knowPast,
   knownOf,
   lapsedAt,
@@ -274,6 +277,8 @@ import {
   shownSome,
   stillKnown,
   storedAt,
+  storedNone,
+  storedSoFar,
   unwalkedTests,
   withNull,
   wroteShared,
@@ -464,7 +469,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     }
   }
   if b.generic && isConcrete(w, v.ty) {
-    fault(w, node, { q: "generic let", name: b.name })
+    fault(w, node, { q: "generic let", on: v.ty, name: b.name })
   }
   const known = knownAs(w.ts, b.ty)
   const all = if b.written && b.width < 0 { wholeType(w, b, v) } else { NEVER }
@@ -947,6 +952,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     sawTest(w, bare(n.binRight), r.ty)
     hearDue(w, n.binLeft, r.ty)
     hearDue(w, n.binRight, left.ty)
+    storedSoFar(w)
   }
   if isGone(left.ty) || isGone(r.ty) {
     const v = goneBy([left.ty, r.ty])
@@ -980,7 +986,12 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     )
     return noValue()
   }
-  if compares { return equal(w, op, l, r, node, n) }
+  if compares {
+    // Comparing runs no code of the program, so what a test showed of an element stands past it.
+    const v = equal(w, op, l, r, node, n)
+    storedNone(w)
+    return v
+  }
   asPlain(w, l)
   asPlain(w, r)
   return match op {
@@ -1424,7 +1435,9 @@ function equal(
 
 // `a == b`, two members of unions that hold numbers of two types: lists of them are equal where both are empty.
 function unlike(w: Walk, a: Value, b: Value, o: Overlap, node: i32): Value {
-  if isOneInt(w.ts, o, a.ty, b.ty) { return plain(BOOL, bothAre(w, a, b)) }
+  if isOneInt(w.ts, o, a.ty, b.ty) {
+    return plain(BOOL, bothAre(w, a, b, SIDES))
+  }
   if listNode(w, a.ty) != null {
     const none = (v: Value) => let_(w.b, BOOL, { poOp: "eq", poArgs: [lengthOf(w, v).op, imm(I32, 0)] })
     const x = none(a)
@@ -1551,9 +1564,7 @@ function partsEqual(
     fault(w, if isNew(l) { n.binLeft } else { n.binRight }, past)
     return noValue()
   }
-  if !oneInt
-    && (o.how == "numbers" || o.how == "none")
-    && (isNew(l) || isNew(r)) {
+  if !oneInt && o.how == "numbers" && (isNew(l) || isNew(r)) {
     // What is written out there is made at the other side's type. One with a name keeps its own.
     const lone = (v: Value) => if isNew(v) { v } else { plain(v.ty, v.op) }
     const t = armType(w, lone(l), lone(r))
@@ -1576,10 +1587,7 @@ function partsEqual(
     return noValue()
   }
   findsDeep(w, l.ty, r.ty, node)
-  if o.how == "none" {
-    return plain(BOOL, imm(BOOL, if op == "==" { 0 } else { 1 }))
-  }
-  const same = bothAre(w, x, y)
+  const same = bothAre(w, x, y, SIDES)
   return plain(
     BOOL,
     if op == "==" { same } else { let_(w.b, BOOL, { poOp: "not", poArgs: [same] }) },
@@ -1720,6 +1728,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   if rulesOut(yes) { ruledOut(w, yes, () => { armOf(w, n.ifThen, want) }) }
   const a = if rulesOut(yes) { noArm(w, n.ifThen) } else { armOf(w, n.ifThen, want) }
   while w.full.length > full { w.full.pop() }
+  const thenKnown = heldNow(w)
   forget(w, mark)
   w.unset = unset
   // The other arm's writes did not run on this path.
@@ -1730,7 +1739,14 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   }
   // With no `else` the value is null (E13.2).
   const b = if rulesOut(no) { noArm(w, node) } else if n.ifElse < 0 { armWith(w, node, () => nullValue()) } else { armOf(w, n.ifElse, want) }
+  const elseKnown = heldNow(w)
   forget(w, mark)
+  // Past an arm that never ends or is never taken, what the other one knows still holds.
+  const thenEnds = a.live && !rulesOut(yes)
+  const elseEnds = b.live && !rulesOut(no)
+  if thenEnds && elseEnds { knowBoth(w, thenKnown, elseKnown) }
+  else if thenEnds { knowAll(w, thenKnown) }
+  else if elseEnds { knowAll(w, elseKnown) }
   if rulesOut(yes) != rulesOut(no) {
     return theArm(w, if rulesOut(yes) { b } else { a }, outer)
   }
@@ -1829,7 +1845,11 @@ function firstOf(
   const a = if m == null { armWith(w, at, () => present(w, held, l.ty)) } else { foundArm(w, m, at) }
   if m == null { a.value.made = handedBack(l) }
   const v = a.value
-  const to = if want >= 0 || isGone(v.ty) { want } else { v.ty }
+  // A record beside another type of record keeps its own (T4.10).
+  const free = want >= 0
+    || isGone(v.ty)
+    || membersOf(w.ts, v.ty).every((m) => recordNode(w, m) != null)
+  const to = if free { want } else { v.ty }
   let ran = knew
   const b = armWith(w, ways[0], () => {
     const rest = firstOf(w, ways.slice(0, ways.length - 1), node, to, false)
@@ -2292,7 +2312,15 @@ export function notOne(w: Walk, all: Value[], nodes: i32[], node: i32) {
 // The type of several that values `a` and `b` meet at, or `NEVER` where one of them does not go there as it is.
 function severalOf(w: Walk, a: Value, b: Value): i32 {
   const own = (v: Value) => if v.tree == null { v.ty } else { numeralIn(w.ts, v.tree) }
-  const t = settle(w.ts, join(w.ts, [own(a), own(b)]))
-  const goes = (v: Value) => v.tree != null || arrive(w.ts, v.ty, t).how != "refused"
-  return if !goes(a) || !goes(b) { NEVER } else if isBox(w.ts, t) { heldAt(w.ts, t) } else { t }
+  const goes = (v: Value, t: i32) => v.tree != null || arrive(w.ts, v.ty, t).how != "refused"
+  const met = settle(w.ts, join(w.ts, [own(a), own(b)]))
+  // Two records that don't both go to one type stay what they are (T4.10).
+  const each = settle(w.ts, unionOf(w.ts, [own(a), own(b)]))
+  const whole = goes(a, met) && goes(b, met)
+  if !whole
+    && (hasPart(w.ts, each, [NOTHING]) || !goes(a, each) || !goes(b, each)) {
+    return NEVER
+  }
+  const t = if whole { met } else { each }
+  return if isBox(w.ts, t) { heldAt(w.ts, t) } else { t }
 }

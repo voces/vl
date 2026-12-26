@@ -4,9 +4,7 @@
 import {
   ArrayLit,
   BinExpr,
-  BoolLit,
   Call,
-  CharLit,
   FieldInit,
   ForRange,
   FuncDecl,
@@ -16,13 +14,11 @@ import {
   LetDecl,
   Member,
   Node,
-  NumLit,
   ObjLit,
   P,
   Param,
   Paren,
   RetStmt,
-  StrLit,
   TypeRef,
   Unary,
   WhileStmt,
@@ -31,53 +27,50 @@ import {
   Asked,
   AskedCount,
   AskedFit,
+  AskedName,
   AskedPair,
   AskedPart,
   AskedPlace,
   AskedRange,
+  AskedType,
+  Fault,
 } from "./asked"
+import { Around, holderOf, literalText, nodeOr, written } from "./around"
+import {
+  bindingNote,
+  closestNote,
+  declOf,
+  elseNote,
+  lastCallNote,
+  memberNote,
+  methodNote,
+  nearNote,
+  nominalNote,
+  nullNote,
+  openNote,
+  openTypeNote,
+  smallNote,
+  startNote,
+  wantedText,
+  widerNote,
+} from "./advice"
 import { rangeNeverRunsMsg } from "../check_diag_text"
-import { mimpSpecsFor } from "../missing_import"
-import { startsWith } from "std:str"
+import { endsWith, startsWith } from "std:str"
 import { deliver } from "./deliver"
 import { kindOf, widens } from "./fits"
-import { shapeOf, showType } from "./shapes"
-import { F32, F64, I32, I64, STR, Types, VOID, intText } from "./table"
+import { membersOf, shapeOf, showType } from "./shapes"
+import { F32, F64, I32, I64, NULL, STR, Types, VOID, intText } from "./table"
+import { castNote, kindShown, words } from "./words"
 import { nearest } from "./name_words"
-import { castNote, kindShown, widenNote, words } from "./words"
 import {
   nodeAt,
-  nodeChildren,
   nodeLastTok,
   nodeStartTok,
+  tokCol,
+  tokLine,
   tokStart,
   tokText,
 } from "./tree"
-
-// The node that holds each node, or -1.
-export type Around = { up: i32[] }
-
-export function aroundAll(): Around {
-  const up = P.nodes.map((_n) => -1)
-  for ix in 0 until P.nodes.length {
-    for k in nodeChildren(ix) {
-      if k >= 0 && k < up.length { up[k] = ix }
-    }
-  }
-  return { up }
-}
-
-// The node that holds `ix`, parentheses aside, or -1.
-export function holderOf(a: Around, ix: i32): i32 {
-  let h = if ix < 0 || ix >= a.up.length { -1 } else { a.up[ix] }
-  while h >= 0 && nodeAt(h) is Paren { h = a.up[h] }
-  return h
-}
-
-// The node at `ix`, or null where there is none.
-function nodeOr(ix: i32): Node | null {
-  return if ix < 0 || ix >= P.nodes.length { null } else { nodeAt(ix) }
-}
 
 // What the value at `ix` is for: "`x`" for what a variable or a part is given, "argument 2", "return",
 // or "" where the text gives it no name. A part of a list or a record written out is for what that
@@ -123,45 +116,6 @@ function isWithin(a: Around, ix: i32, top: i32): boolean {
   return at == top
 }
 
-// A name, a field, an element or a literal as it is written, or "" for any other value.
-export function written(ix: i32): string {
-  const n = nodeOr(ix)
-  return match n {
-    Ident => n.identName
-    Paren => written(n.parInner)
-    Member => after(written(n.memObj), "." + n.memProp)
-    Index => {
-      const at = written(n.idxIndex)
-      if at == "" { "" } else { after(written(n.idxArr), "[" + at + "]") }
-    }
-    _ => literalText(ix)
-  }
-}
-
-function after(of: string, part: string): string {
-  return if of == "" { "" } else { of + part }
-}
-
-// A literal as it is written, or "" for any other value.
-export function literalText(ix: i32): string {
-  const n = nodeOr(ix)
-  const text = match n {
-    Paren => literalText(n.parInner)
-    NumLit => n.numText
-    BoolLit => if n.boolVal == 1 { "true" } else { "false" }
-    Unary => {
-      const of = nodeOr(n.unArg)
-      if n.unOp == "-" && of is NumLit { "-" + of.numText } else { "" }
-    }
-    StrLit | CharLit => {
-      const t = nodeStartTok(ix)
-      if t < 0 || t != nodeLastTok(ix) { "" } else { tokText(t) }
-    }
-    _ => ""
-  }
-  return text
-}
-
 // The text of `ix`, on one line, with a space wherever the program has any between two tokens.
 function textOf(ix: i32): string {
   const first = nodeStartTok(ix)
@@ -197,6 +151,24 @@ export function isAsked(a: Around, ix: i32): boolean {
 
 // ── the sentences that say it ───────────────────────────────────────────────
 
+// What `f` says at its place.
+export function sentence(ts: Types, f: Fault, a: Around): string {
+  const by = f.by
+  if by == null { return wordsAt(ts, f.asked, f.at.node, a) }
+  const what = if by.module == "" { wordsAt(ts, f.asked, by.node, a) } else { words(ts, f.asked) }
+  // The place in the function would read as a second one of the call.
+  const said = if f.asked is AskedFit && startsWith(what, "argument ") { what.slice(what.indexOf(": ") + 2, what.length) } else { what }
+  const t = nodeStartTok(by.node)
+  const at = if t < 0 { "" } else { ", at " + intText(tokLine(t)) + ":" + intText(tokCol(t) + 1) }
+  return (if by.argument < 0 { "" } else { "argument " + intText(by.argument + 1) + ": " })
+    + said
+    + (if by.name == "" { " (in the function" } else { " (in `" + by.name + "`" })
+    + (if by.module == "" { "" } else { " of " + by.module })
+    + at
+    + (if by.more == 0 { "" } else { ", and " + intText(by.more) + " more there" })
+    + ")"
+}
+
 // What `asked` says at node `ix`: words.vl's sentence, or a longer one where the text around it says
 // more.
 export function wordsAt(ts: Types, asked: Asked, ix: i32, a: Around): string {
@@ -204,9 +176,11 @@ export function wordsAt(ts: Types, asked: Asked, ix: i32, a: Around): string {
   if ix < 0 || ix >= P.nodes.length { return plain }
   return match asked {
     AskedFit => if asked.name == "" && asked.q != "narrow" { fitWords(ts, asked, ix, a) } else { plain }
-    AskedPair => if asked.q == "disjoint" { plain + characterNote(asked, ix) } else { plain }
+    AskedName => if asked.q == "falls" { plain + elseNote(ix, "") } else { plain }
+    AskedPair => pairWords(ts, asked, plain, ix, a)
+    AskedType => typeWords(ts, asked, plain, ix, a)
     AskedRange => neverRuns(asked, ix)
-    AskedCount => plain + countNote(asked, ix)
+    AskedCount => plain + countNote(asked, ix, a.uses)
     AskedPlace => if asked.q == "novalue" { noValueWords(ix, a) } else if asked.q == "default value" { plain + defaultNote(ix, a) } else { plain }
     AskedPart => partWords(ts, asked, plain, ix, a)
     _ => words(ts, asked)
@@ -221,13 +195,80 @@ function partWords(
   a: Around,
 ): string {
   if asked.q == "condition" { return conditionWords(ts, asked, ix) }
+  if asked.q == "left" { return plain + elseNote(ix, showType(ts, asked.on)) }
   if asked.q == "extra" { return plain + extraNote(ts, asked, ix) }
+  if asked.q == "float" {
+    return plain + parameterNote(ix, a) + roundNote(showType(ts, asked.on), ix)
+  }
   if asked.q == "count" { return countWords(asked, operatorOver(a, ix)) }
   const n = nodeOr(ix)
   if n is Member && n.memProp == "length" && isWritten(a, ix) {
-    return lengthWords(showType(ts, asked.on), written(n.memObj))
+    return lengthWords(
+      showType(ts, asked.on),
+      written(n.memObj),
+      declOf(n.memObj, a.uses),
+    )
   }
-  return if ["property", "member"].includes(asked.q) { plain + methodNote(asked.name, ix, a) } else { plain }
+  return if ["property", "member", "field"].includes(asked.q) { memberWords(ts, asked, plain, ix, a) } else { plain }
+}
+
+// A field or a method that the value read at `ix` does not have.
+function memberWords(
+  ts: Types,
+  asked: AskedPart,
+  plain: string,
+  ix: i32,
+  a: Around,
+): string {
+  const n = nodeOr(ix)
+  const call = nodeOr(holderOf(a, ix))
+  const called = call is Call && call.callFn == ix
+  const none = if n is Member { nullNote(ts, asked.on, n.memObj, a) } else { "" }
+  if none != "" { return plain + none }
+  const some = memberNote(ts, asked.on, asked.name)
+  if some != "" { return plain + some }
+  if plain.includes("did you mean") { return plain }
+  const std = if called { methodNote(ts, asked.on, asked.name) } else { "" }
+  const isMethod = called
+    && asked.q == "member"
+    && kindOf(ts, asked.on).form != "record"
+  const said = if isMethod { "no method '." + asked.name + "' on " + showType(ts, asked.on) } else { plain }
+  return said
+    + (if std == "" { nearNote(ts, asked.on, asked.name, called) } else { std })
+}
+
+function pairWords(
+  ts: Types,
+  asked: AskedPair,
+  plain: string,
+  ix: i32,
+  a: Around,
+): string {
+  if asked.q == "disjoint" { return plain + characterNote(asked, ix) }
+  if asked.q != "operator" { return plain }
+  const bits = bindingNote(ix)
+  const n = nodeOr(ix)
+  if bits != "" || !(n is BinExpr) { return plain + bits }
+  // What is always `null` there has no other use.
+  if asked.left == NULL || asked.right == NULL { return plain }
+  const left = nullNote(ts, asked.left, n.binLeft, a)
+  const none = if left == "" { nullNote(ts, asked.right, n.binRight, a) } else { left }
+  const last = if asked.left == VOID { n.binLeft } else if asked.right == VOID { n.binRight } else { -1 }
+  return plain + (if last < 0 { none } else { lastCallNote(last, a.uses) })
+}
+
+function typeWords(
+  ts: Types,
+  asked: AskedType,
+  plain: string,
+  ix: i32,
+  a: Around,
+): string {
+  if asked.q == "index" { return plain + nullNote(ts, asked.on, ix, a) }
+  if asked.q != "no function" { return plain }
+  const n = nodeOr(ix)
+  return plain
+    + nullNote(ts, asked.on, if n is Call { n.callFn } else { ix }, a)
 }
 
 // What to write instead of field `p.name`, which literal `ix` sets and its type does not have.
@@ -251,16 +292,76 @@ function fitWords(ts: Types, f: AskedFit, ix: i32, a: Around): string {
   }
   return (if place == "" { "" } else { place + ": " })
     + "expected "
-    + showType(ts, f.to)
+    + wantedText(ts, f.to)
     + ", got "
-    + (if lit == "" { showType(ts, f.from) } else { lit })
-    + castNote(f.to, f.from)
-    + widenNote(ts, f.to, f.from)
+    + (if lit != "" { lit } else if isEmptyList(ix) { "an empty list" } else { showType(ts, f.from) })
+    + fitNote(ts, f, lit, ix, a)
     + mapNote(ts, f.to, ix)
     + recordNote(ts, f.to, f.from)
     + (if f.to == STR && lit != "" && lit[0] == '\'' { " — a char literal is its i32 code point; use double quotes for a string: \""
     + lit.slice(1, lit.length - 1)
     + "\"" } else { "" })
+}
+
+function isEmptyList(ix: i32): boolean {
+  const n = nodeOr(ix)
+  return n is ArrayLit && n.arrElems.length == 0
+}
+
+// Why a value of type `from` is none of `to`, and what is.
+function fitNote(
+  ts: Types,
+  f: AskedFit,
+  lit: string,
+  ix: i32,
+  a: Around,
+): string {
+  if isEmptyList(ix) {
+    return " — an empty list fits more than one type here: bind it to a variable with the type it should have, and use that"
+  }
+  const cast = castNote(f.to, f.from)
+  const start = startNote(ts, f.to, f.from, ix, a)
+  const notes = [
+    cast
+      + (if cast != "" && start == "" { parameterNote(ix, a) } else { start }),
+    smallNote(ts, f.to, f.from),
+    openTypeNote(ts, f.to, f.from),
+    nominalNote(ts, f.to, f.from),
+    openNote(ts, f.to, f.from, ix, a),
+    closestNote(ts, f.to, lit),
+    widerNote(ts, f.to, f.from, ix, a.uses),
+    maybeNote(ts, f, ix, a),
+  ]
+  return notes.find((n) => n != "") ?? ""
+}
+
+// The parameter that the argument at `ix` goes to, as it is declared.
+function parameterNote(ix: i32, a: Around): string {
+  const n = nodeOr(holderOf(a, ix))
+  const d = if n is Call { declOf(n.callFn, a.uses) } else { null }
+  if !(n is Call) || !(d is FuncDecl) { return "" }
+  const p = nodeOr(d.fnParams.get(n.callArgs.indexOf(ix)) ?? -1)
+  return if p is Param && p.parType >= 0 { "; the parameter is `" + p.parName + ": " + textOf(p.parType) + "`" } else { "" }
+}
+
+// How to make a whole number of type `to` of the number written at `ix`.
+function roundNote(to: string, ix: i32): string {
+  const text = written(ix)
+  if text == "" || to != "i32" && to != "i64" { return "" }
+  return " — round it, `trunc("
+    + text
+    + ") as! "
+    + to
+    + "` with `trunc` from \"std:math\", or write a whole number"
+}
+
+// That only a `null` keeps the value at `ix` from its place.
+function maybeNote(ts: Types, f: AskedFit, ix: i32, a: Around): string {
+  if membersOf(ts, f.to).includes(NULL) { return "" }
+  const rest = membersOf(ts, f.from).filter((m) => m != NULL)
+  const fits = rest.length > 0
+    && rest.every((m) => deliver(ts, m, f.to, false).how != "refused")
+  return if fits { nullNote(ts, f.from, ix, a) } else { "" }
 }
 
 function noValueWords(ix: i32, a: Around): string {
@@ -275,27 +376,11 @@ function noValueWords(ix: i32, a: Around): string {
       + "`"
   }
   const place = placeOf(a, ix)
-  if place == "" { return "this call gives no value" }
+  const note = lastCallNote(ix, a.uses)
+  if place == "" { return "this call gives no value" + note }
   return place
     + (if place == "print" { " expects a value, got void" } else { ": expected a value, got void" })
-}
-
-// Where std exports what is called as method `name`: a call finds only names in scope.
-function methodNote(name: string, ix: i32, a: Around): string {
-  const h = holderOf(a, ix)
-  const n = nodeOr(h)
-  if !(n is Call) || n.callFn != ix { return "" }
-  const std = mimpSpecsFor(name, -1, -1).filter((s) => startsWith(s, "std:"))
-  if std.length != 1 { return "" }
-  return " — `"
-    + name
-    + "` is exported by \""
-    + std[0]
-    + "\", and a method call finds only names in scope: add `import { "
-    + name
-    + " } from \""
-    + std[0]
-    + "\"`"
+    + note
 }
 
 // Where a number is compared with a string of one character: how the character is written.
@@ -318,11 +403,19 @@ function isWritten(a: Around, ix: i32): boolean {
   return n is BinExpr && n.binOp == "=" && isWithin(a, ix, n.binLeft)
 }
 
-function lengthWords(on: string, name: string): string {
+function lengthWords(
+  on: string,
+  name: string,
+  d: LetDecl | FuncDecl | null,
+): string {
   const x = if name == "" { "xs" } else { name }
+  if startsWith(on, "readonly ") { return "`length` is read-only" }
   return "`length` is read-only"
     + (match kindShown(on) {
-    "list" => "; to empty a list use `" + x + ".clear()` or `" + x + " = []`"
+    "list" => "; to empty a list use `"
+      + x
+      + ".clear()`"
+      + (if d is LetDecl && d.letKw == "const" { "" } else { " or `" + x + " = []`" })
     "map" | "set" => "; to empty a map or set use `" + x + ".clear()`"
     _ => ""
   })
@@ -391,9 +484,15 @@ function mapNote(ts: Types, to: i32, ix: i32): string {
     + "()`"
 }
 
-function countNote(c: AskedCount, ix: i32): string {
+function countNote(c: AskedCount, ix: i32, uses: i32[]): string {
   const n = nodeAt(ix)
-  if c.q != "arity of" || !(n is Call) { return "" }
+  if !(n is Call) { return "" }
+  if c.q == "arity" && c.got < c.least {
+    const f = nodeOr(n.callFn)
+    const d = if f is Ident { nodeOr(uses.get(n.callFn) ?? -1) } else { null }
+    return if d is LetDecl || d is Param { " — a call through a function value gives every argument, those with a default as well" } else { "" }
+  }
+  if c.q != "arity of" { return "" }
   if c.name == "print" && c.got > 1 {
     const parts = n.callArgs.map((x) => "\\{" + textOf(x) + "}")
     return " — print one string, `\"" + parts.join(" ") + "\"`"
@@ -427,11 +526,13 @@ function defaultNote(ix: i32, a: Around): string {
       + "`'s default is substituted at each call site, so it cannot name a parameter, a local, or a call"
   }
   const t = nodeOr(p.parType)
+  const own = if t is TypeRef { t.tyName } else { "T" }
+  const declared = if endsWith(own, "|null") { own.slice(0, own.length - 5) + " | null" } else { own + " | null" }
   return " — `"
     + p.parName
     + "` takes a list or a record: declare it `"
-    + (if t is TypeRef { t.tyName } else { "T" })
-    + " | null = null`, and put its value in the body with `??`"
+    + declared
+    + " = null`, and put its value in the body with `??`"
 }
 
 function conditionWords(ts: Types, c: AskedPart, ix: i32): string {
@@ -470,4 +571,20 @@ function countWords(c: AskedPart, op: string): string {
     + " "
     + c.name
     + "`) or give it an i64 destination" } else { "" })
+}
+
+// The type of the function declared at `node` as its parameters and its result are written, `_` for a parameter
+// that has no type there, and `result` for a result.
+export function writtenFunc(node: i32, result: string): string {
+  const d = nodeOr(node)
+  if !(d is FuncDecl) { return "function" }
+  const typed = (ix: i32) => if ix < 0 { "_" } else { textOf(ix) }
+  const ps = d.fnParams.map((k) => {
+    const p = nodeOr(k)
+    return if p is Param { typed(p.parType) } else { "_" }
+  })
+  return "("
+    + ps.join(", ")
+    + ") => "
+    + (if d.fnRet < 0 { result } else { typed(d.fnRet) })
 }
