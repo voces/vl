@@ -219,7 +219,8 @@ stored another way. The walk writes each read of such a slot as it writes any ot
 `map_views.vl:viewOf` finds the reads whose map may have several layouts, and `viewFunction` writes one function for
 each kind of read and type of slot: it tests which layout the map has (`by_layout.vl:asEach`), reads it at its own
 type, and gives the result at the slot's. `unit.vl:viewCall` calls it in place of the read. A key that such a map
-can't hold is in no entry. Nothing writes through a `readonly` slot, so only reads need this.
+can't hold is in no entry. Where the walk knows the set's own type, `compiler/core/maps.vl:hasEach` asks by each
+type that the key may have, and a type that the set can't hold gives false. Nothing writes through a `readonly` slot, so only reads need this.
 
 **Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and
 an `i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.

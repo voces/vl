@@ -298,7 +298,7 @@ import {
   wroteShared,
 } from "./nulls"
 import { bothLists, listLiteral, lookedAt } from "./build_lists"
-import { funcOf, heldAt, slotType, varies } from "./types"
+import { funcOf, heldAt, listOf, slotType, varies } from "./types"
 import { calledTok, functionValue, isUsable } from "./closures"
 import { functionOf, isConcrete } from "./known_funcs"
 import { holdsOther } from "./closed_params"
@@ -1895,7 +1895,9 @@ function addWays(node: i32, ways: i32[]) {
 function otherwise(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const ways = [n.binRight]
   addWays(n.binLeft, ways)
-  return firstOf(w, ways, node, want, true)
+  const v = firstOf(w, ways, node, want, true)
+  // The ways before the last meet first, whatever their order here.
+  return if want < 0 && ways.length > 2 && fitsSeveral(w, n.binRight, v.ty) { unfit(w, n.binRight, v.ty) } else { v }
 }
 
 // The `??` in chain `node` that asks for the first of the last `left` ways.
@@ -2257,6 +2259,25 @@ function placeOfArms(w: Walk, want: i32, vs: Value[]): i32 {
   return split(w.ts, at, NULL).no
 }
 
+// Whether `node` is an empty list written out beside a value of type `other`, which may be lists of several types: the
+// list has the type of none of them (T3.1a).
+function fitsSeveral(w: Walk, node: i32, other: i32): boolean {
+  const n = nodeAt(bare(node))
+  return n is ArrayLit
+    && n.arrElems.length == 0
+    && !isGone(other)
+    && membersOf(w.ts, other).filter((m) => listNode(w, m) != null).length > 1
+}
+
+function unfit(w: Walk, node: i32, to: i32): Value {
+  fault(
+    w,
+    bare(node),
+    { q: "expected", to, from: listOf(w.ts, NOTHING, false), name: "" },
+  )
+  return noValue()
+}
+
 // `choice`, whose arms meet at one type.
 function chosen(
   w: Walk,
@@ -2282,6 +2303,14 @@ function chosen(
     if arm.value.ty == VOID {
       fault(w, bare(arm.node), { q: "novalue" })
       arm.value = noValue()
+    }
+  }
+  if want < 0 && a.live && b.live {
+    for arm, i in [a, b] {
+      const beside = if i == 0 { b } else { a }
+      if fitsSeveral(w, arm.node, beside.value.ty) {
+        return unfit(w, arm.node, beside.value.ty)
+      }
     }
   }
   const x = a.value.tree

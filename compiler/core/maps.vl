@@ -39,6 +39,7 @@ import {
 } from "./lists"
 import { maybe, takes } from "./list_methods"
 import { given, isOpen, openAt } from "./opens"
+import { overlap } from "./overlaps"
 import { plainly } from "./costs"
 import {
   isBox,
@@ -63,6 +64,7 @@ import { eachWay, landsAs } from "./unions"
 import {
   Value,
   Walk,
+  alikeBase,
   factAt,
   fault,
   finds,
@@ -216,6 +218,45 @@ function keyOperand(w: Walk, v: Value, m: i32, node: i32): Opnd {
   return intoSlot(w, v, ownSlot(w, m, 0), node)
 }
 
+// Whether key `p.at` may be one that view `p.list` has and what it reads can't hold.
+function isPastKeys(w: Walk, p: Place): boolean {
+  const n = mapNode(w, p.list.ty)
+  return n != null
+    && n.marks[0]
+    && deliver(w.ts, p.at.ty, ownSlot(w, p.list.ty, 0), false).how
+    == "refused"
+    && deliver(w.ts, p.at.ty, n.kids[0], false).how != "refused"
+}
+
+// Whether set `p.list` has `p.at`, by each type that it may be: one that the set can't hold isn't in it.
+function hasEach(w: Walk, p: Place, node: i32): Value {
+  const own = ownSlot(w, p.list.ty, 0)
+  const base = alikeBase(w.ts, own)
+  const at = plain(p.at.ty, lasting(w, p.at.op))
+  const m = lasting(w, mapIn(w, p))
+  const has = (x: Value): Opnd => {
+    if overlap(w.ts, x.ty, own).how == "apart" { return imm(BOOL, 0) }
+    // Literals are stored as what they are literals of.
+    const isAlike = base >= 0 && deliver(w.ts, x.ty, base, false).how == "asIs"
+    const from = w.b.at.length
+    const one: Place = {
+      list: plain(p.list.ty, m),
+      at: if isAlike { plain(own, x.op) } else { x },
+      marks: [from, from],
+      node: p.node,
+    }
+    const key = keyIn(w, one, true)
+    if key == null { return imm(BOOL, 0) }
+    w.b.node = node
+    return let_(
+      w.b,
+      BOOL,
+      { hoOp: MAP_OP_FIND, hoShape: -1, hoArgs: [m, key], hoHit: true },
+    )
+  }
+  return plain(BOOL, eachWay(w, at, BOOL, has))
+}
+
 // Key `p.at` of map `p.list`, as an operand, or null after a fault. `now` says that nothing is computed between
 // this and its use.
 export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
@@ -223,11 +264,7 @@ export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
     fault(w, p.node, { q: "key", on: p.at.ty })
     return null
   }
-  const n = mapNode(w, p.list.ty)
-  if n != null
-    && n.marks[0]
-    && deliver(w.ts, p.at.ty, ownSlot(w, p.list.ty, 0), false).how == "refused"
-    && deliver(w.ts, p.at.ty, n.kids[0], false).how != "refused" {
+  if isPastKeys(w, p) {
     unbuilt(w, p.node, "a key that a view has and what it reads can't hold")
     return null
   }
@@ -535,6 +572,7 @@ export function mapMethod(
     node: n.callArgs[0],
   }
   if name == "get" { return readEntry(w, p, node) }
+  if name == "has" && isPastKeys(w, p) { return hasEach(w, p, node) }
   const key = keyIn(w, p, many == 1)
   if name == "set" {
     const x = w.run.expr(w, n.callArgs[1], elementOf(w.ts, v.ty))
