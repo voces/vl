@@ -17,6 +17,7 @@ import {
   ovOf,
 } from "../ir"
 import { copied } from "./build_lists"
+import { exactly } from "./casts"
 import { deliver } from "./deliver"
 import { WALK_KEY, assign, imm, let_, local, stmt } from "./code"
 import { holdsFunc, isKeyType, ownOf } from "./fits"
@@ -65,12 +66,14 @@ import {
   Value,
   Walk,
   alikeBase,
+  choice,
   factAt,
   fault,
   finds,
   held,
   isAsked,
   isGone,
+  isNum,
   lasting,
   noValue,
   operand,
@@ -232,10 +235,26 @@ function isPastKeys(w: Walk, p: Place): boolean {
 function hasEach(w: Walk, p: Place, node: i32): Value {
   const own = ownSlot(w, p.list.ty, 0)
   const base = alikeBase(w.ts, own)
-  const at = plain(p.at.ty, lasting(w, p.at.op))
+  const at = plain(p.at.ty, lasting(w, operand(w, p.at, p.node)))
   const m = lasting(w, mapIn(w, p))
   const has = (x: Value): Opnd => {
     if overlap(w.ts, x.ty, own).how == "apart" { return imm(BOOL, 0) }
+    const source = shapeOf(w.ts, x.ty)
+    const to = shapeOf(w.ts, own)
+    if source != to && isNum(source) && isNum(to) {
+      const e = exactly(w, x.op, source, to)
+      return choice(
+        w,
+        BOOL,
+        e.fits,
+        () => let_(
+          w.b,
+          BOOL,
+          { hoOp: MAP_OP_FIND, hoShape: -1, hoArgs: [m, e.held()], hoHit: true },
+        ),
+        () => imm(BOOL, 0),
+      )
+    }
     // Literals are stored as what they are literals of.
     const isAlike = base >= 0 && deliver(w.ts, x.ty, base, false).how == "asIs"
     const from = w.b.at.length
