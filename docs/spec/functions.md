@@ -110,7 +110,7 @@ still the same function ([T8.4](#t8-4)). A function sees later changes to the va
 as `get` does above.
 
 **A union of function types.** A function used where such a union is expected takes one of its
-members ([types.md §T3.1](types.md#t3-1)).
+members ([types.md §T3.1a](types.md#t3-1a)).
 - If all its parameters are annotated, it takes the member of its own type. If there is none, it takes
   the one member it fits, and is refused if it fits several, except as described below for optional
   parameters.
@@ -1443,7 +1443,7 @@ print(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bou
 
 **Which bounds can be written.** The members cannot involve a type parameter, and cannot be bounds
 that ask for a method. The list is not a union type ([types.md §T3.1](types.md#t3-1)), so
-`<T: string | "a">` has two members, and [T3.1](types.md#t3-1) does not choose the member for a literal.
+`<T: string | "a">` has two members, and [T3.1a](types.md#t3-1a) does not choose the member for a literal.
 
 **Checking.** The function's body is checked once for each member, inside and outside its `match` or
 tests ([T9.11g](#t9-11g)). A call is checked against the bound. A generic function can pass its own
@@ -1610,7 +1610,7 @@ If the list holds several functions:
 - If a parameter's type is written in one function and not in another, the written type counts for
   both. A type parameter such as `<T>` counts as not written.
 - If their written parameter types differ, the list holds a union of function types. A new function
-  has to fit one member. If it fits several, [types.md §T3.1](types.md#t3-1) picks the one of its
+  has to fit one member. If it fits several, [types.md §T3.1a](types.md#t3-1a) picks the one of its
   own type; a function with a parameter type not written is refused.
 
 An empty list takes its type from the exporting module's own uses ([records.md

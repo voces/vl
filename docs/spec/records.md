@@ -920,7 +920,7 @@ print(ys.length) // prints 3
 ```
 
 When a list fits more than one list member of a destination union, it lands in the member its
-element would land in ([T3.1](types.md#t3-1)).
+element would land in ([T3.1a](types.md#t3-1a)).
 
 ```vl
 const xs: i32[] = [1, 2]

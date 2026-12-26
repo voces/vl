@@ -141,7 +141,7 @@ function f(x: never) {} // refused: `never` has no values, so it is legal only a
 **What such a function must do.** Every path in it must end in a call that never returns, such as
 `panic(msg)` ([statements.md §S8.2](statements.md#s8-2)), or in a `while true` that no `break` leaves.
 
-> Why: VL never infers `never`. Otherwise a function's type would change because its body happens to stop
+> Why: VL never infers `never` as a function's result. Otherwise a function's type would change because its body happens to stop
 > the program today.
 
 **A list of `never`.** A type parameter can turn out to be `never` when the argument is an empty
@@ -201,7 +201,7 @@ let s = "abc"
 s[0] = 65 // refused: index assignment on a string: strings are immutable
 ```
 
-Reading past the end stops the program:
+Reading at an index that is out of range stops the program:
 
 ```vl
 const s = "abc"
@@ -210,7 +210,7 @@ print(s[5]) // traps: index 5 is out of range for length 3
 
 **A string can hold bytes that are not valid UTF-8.** A literal and the result of `decodeUtf8` in
 `std:utf8` are always valid, and so is what `+` or a `"\{…}"` hole makes from valid strings. These
-may not be: a `slice` that cuts a character in two, `decodeUtf8Unchecked` in `std:bytes`, and text
+may not be: a `slice` that cuts a code point in two, `decodeUtf8Unchecked` in `std:bytes`, and text
 read with `std:io`. To check a string, call `decodeUtf8(s.bytes())`.
 
 > Why: Programs read text from start to end, or measure from its length, and rarely ask for the tenth
@@ -240,7 +240,8 @@ print(9223372036854775808) // refused: integer literal … overflows i64
 ### <a id="t2-2"></a>**T2.2** Numbers with a fraction or an exponent
 
 A number written with a fraction or an exponent is an `f64`, unless an `f32` is asked for. As an
-`f32`, it is rounded to the nearest one.
+`f32`, it is rounded to the nearest one. A number too large for any `f32`, such as `1e40`, is
+refused there.
 
 ```vl
 const x: f32 = 0.1
@@ -287,8 +288,8 @@ print(0xFFFFFFFF as f32) // prints 4294967300
 
 A minus sign negates the number that was read.
 
-A float must hold the number exactly, as for a decimal whole number ([T2.2](#t2-2)). Only `as f32` or
-`as f64` rounds it.
+A float that is asked for, or that is the other side of an operator, must hold the number exactly,
+as for a decimal whole number ([T2.2](#t2-2)). Only `as f32` or `as f64` rounds it.
 
 ```vl
 const b: f32 = 0xFFFFFFFF // refused: `b`: expected f32, got 0xFFFFFFFF — constant 4294967295 is not exact at f32
@@ -314,7 +315,7 @@ The number types in the union decide how the bits are read:
 | `i32` but not `i64` | for an `i32` |
 | `i64` but not `i32` | for an `i64` |
 | `f32` or `f64`, and no `i32` or `i64` | for a float |
-| none of these, but a literal larger than `i32` | for an `i64` |
+| none of these, but a whole-number literal that does not fit `i32` | for an `i64` |
 | both `i32` and `i64` | see below |
 
 A literal member, such as the `4294967295` below, matters only in the fourth row.
@@ -337,8 +338,9 @@ const g: 1 | f64 = 0xFFFFFFFFFFFFFFFF // refused: `g`: expected 1 | f64, got 0xF
 **With both `i32` and `i64`**, a float member makes no difference:
 - Up to 32 bits, it is the number that the digits spell. It becomes an `i64` if it does not fit `i32`
   ([T3.1a](#t3-1a)).
-- With more than 32 bits, it is the `i64` with those bits. A minus sign negates that `i64`, so
-  `-0x8000000000000000` is the smallest `i64`.
+- With more than 32 bits, and not part of a calculation, it is the `i64` with those bits. A minus
+  sign negates that `i64`, so `-0x8000000000000000` is the smallest `i64`. In a calculation it is
+  the number that the digits spell ([T2.3b](#t2-3b)).
 
 ```vl
 const c: i64 | i32 = 0xFFFFFFFF
@@ -348,13 +350,13 @@ print(z) // prints -9223372036854775808
 ```
 
 > Why: With both integer types, up to 32 bits could mean either one, so the digits decide. More than 32
-> bits can only be an `i64`. A literal member is a value, and you may have meant its bits, so it does not
-> decide while a number type can.
+> bits can only be an `i64`. A literal member is one value, not a type, so it decides only when no number type does.
 
 ### <a id="t2-3b"></a>**T2.3b** Arithmetic on hexadecimal numbers
 
-In arithmetic on constants, one hexadecimal, binary or octal number makes the whole calculation work on
-bits. It is then worked out at the width of the type asked for, and wraps around.
+In arithmetic on constants, one hexadecimal, binary or octal number makes the whole calculation work
+on bits. It is then worked out at the width of the type asked for, or as an `i32` if none is asked
+for, and wraps around.
 
 ```vl
 const i: i32 = (1 << 31) - 0x1
@@ -367,8 +369,9 @@ print((2147483647 + 1 + 0x0) as i32) // prints -2147483648
 The whole calculation wraps, including its decimal parts: `1 << 31` alone does not fit `i32`, but it is
 fine in `(1 << 31) - 0x1`.
 
-**Where the digits count as a number**, the calculation is exact and does not wrap. That is so for a
-float, and for a union with both `i32` and `i64`, however large the numbers are.
+**Where the digits count as a number**, the calculation is exact and does not wrap. That is so where
+a float is asked for, where another number in the arithmetic is a float, and for a union with both
+`i32` and `i64`, however large the numbers are.
 
 ```vl
 print(1.5 + 0xFFFFFFFF) // prints 4294967296.5
@@ -391,7 +394,7 @@ const w: i64 | i32 | f64 = 0x7FFFFFFFFFFFFFFF + 1
 print(w) // prints 9223372036854776000
 ```
 
-- `/` is integer division, as in `y` above.
+- `/` between two whole numbers is integer division, as in `y` above.
 - The result must fit the type, or a member of the union, exactly:
 
 ```vl
@@ -402,10 +405,10 @@ const r: f64 = 0x7FFFFFFF * 0x7FFFFFFF // refused: constant 4611686014132420609 
 const t: i64 | i32 = 0x7FFFFFFFFFFFFFFF + 1 // refused: constant 9223372036854775808 fits no member of i64 | i32
 ```
 
-- `>>>` has no exact meaning without a width ([E6.1](expressions.md#e6-1)). It uses 64 bits if its left
-  side has a hexadecimal, binary or octal number in it, other than as the count of a shift. Otherwise it
-  uses the width of the left side's default type ([T2.1](#t2-1)). If the left side is an `if` or another
-  expression with several branches, that is the width of the widest branch.
+- `>>>` depends on how many bits its left side has ([E6.1](expressions.md#e6-1)). That is 64 bits if
+  the left side contains a hexadecimal, binary or octal number that is not just the count of a
+  shift. Otherwise it is the width of the left side's default type ([T2.1](#t2-1)). If the left side
+  is an `if` or another expression with several branches, that is the width of the widest branch.
 
 ```vl
 const n: i64 | i32 = -0x1 >>> 1
@@ -418,8 +421,9 @@ print(u) // prints 2147483647
 
 **Two things do not make a calculation wrap at `i32`:**
 - A hexadecimal number used only as the count of a shift. `1 << 0x1F` is treated as `1 << 31`.
-- A decimal number that does not fit `i32`. It makes the whole calculation an `i64`, so it is refused
-  where an `i32` is asked for, even if the result would fit.
+- A number too large for `i32`: a decimal number that does not fit it, or a hexadecimal, binary or
+  octal one with more than 32 bits. It makes the whole calculation an `i64`, so it is refused where
+  an `i32` is asked for, even if the result would fit.
 
 ```vl
 const u: i32 = 1 << 0x1F // refused: constant 2147483648 overflows i32 — write 0x80000000 for its bit pattern
@@ -431,7 +435,8 @@ own rule ([E8.4](expressions.md#e8-4)). Arithmetic on decimal numbers alone is i
 [E9.1](expressions.md#e9-1).
 
 > Why: Someone who writes `(1 << 31) - 0x1` is working with bits that wrap, and checking the decimal part
-> on its own would refuse it. A decimal number states an amount, so it never wraps without a word.
+> on its own would refuse it. A decimal number that does not fit `i32` states an amount, so it makes the calculation wider and is not cut
+> down to 32 bits.
 
 > Status: partial: where the calculation works on bits, a decimal `const` in it is first checked at the type asked for, so `const K = 2147483647 + 1; const x: i32 = K | 0x0` is refused.
 
@@ -488,9 +493,9 @@ function g(x: f64): f64 { return x / 2 }
 print(g(n)) // prints 0.5
 ```
 
-- **These uses can make it larger:** passing, assigning or returning the variable where a type is
-  written, and assigning to it with `x = e` or `x += e`. So `i32` can become `i64`, and `f32` can
-  become `f64`.
+- **These uses can make it larger:** passing or returning the variable, or putting it in a variable,
+  field or element, where a type is written, and assigning to it with `x = e` or `x += e`. So `i32`
+  can become `i64`, and `f32` can become `f64`.
 - **Using it in arithmetic does not** change its type.
 - **Using an integer where a float is needed** converts the value there. The variable stays an
   integer, as `n` does above.
@@ -577,9 +582,10 @@ place it is used ([statements.md §S2.2](statements.md#s2-2)). So `let s = "a"; 
 `"a" | "b"`.
 
 **Using it as a `string`.** A value with a string literal type can be used wherever a `string` is
-expected ([T3.2](#t3-2)). A list or record that holds such values cannot. If a function returns
-`["a"]` and declares no result, you cannot use its result as a `string[]`. Declare the result as
-`string[]`, or as the record's type ([T6.2](records.md#t6-2), [T4.5](records.md#t4-5)).
+expected ([T3.2](#t3-2)). A list or record that a function returns without a declared result type
+does not convert this way: if a function returns `["a"]` and declares no result, you cannot use its
+result as a `string[]`. Declare the result as `string[]`, or as the record's type
+([T6.2](records.md#t6-2), [T4.5](records.md#t4-5)).
 
 > Why: A `string` accepts every string, so a typo would go through. Programs lose little, since a literal
 > type can be used as a `string`.
@@ -634,7 +640,8 @@ print(v is i64) // prints true
 converts to without loss ([T2.6](#t2-6)), with `i64` before `f64`.
 
 **A whole number written in the code**, with or without a minus sign, looks first for a member that
-is that very literal. A variable that holds the same number does not:
+is that very literal. A variable with the type `i32` that holds the same number does not, but an
+unannotated constant counts as the number itself ([T2.4](#t2-4)):
 
 ```vl
 let x: 1 | 2 | f64 = 2.5
@@ -647,7 +654,7 @@ x = k
 print(x is f64) // prints true
 ```
 
-**A constant that no integer member can hold** takes a float member that holds it exactly
+**A whole-number constant that no integer member can hold** takes a float member that holds it exactly
 ([T2.2](#t2-2)), and `f64` if both `f32` and `f64` do. If none does, it is refused.
 
 ```vl
@@ -679,11 +686,11 @@ print(v is i32[]) // prints true
 const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | string[]` has no type, since the union has more than one list member
 ```
 
-Where the values of several branches meet, another branch can decide the element type of an empty list.
+Another branch can decide the element type, as in `if c { [] } else { [1] }`, which is an `i32[]`.
 
-**A function** follows [T8.3](functions.md#t8-3). It is refused if it has an unannotated parameter and
-fits several members. If it fits several only because its last parameters are optional, it takes the
-member that has all of its parameters.
+**A function** follows [T8.3](functions.md#t8-3). If it fits several members only because its last
+parameters are optional, it takes the member that has all of its parameters. Otherwise, if it has an
+unannotated parameter and fits several members, it is refused.
 
 > Why: A union is a set, so the order you write it in should not matter. A literal states a value, so
 > `x = 1; x is 1` should be true wherever `1` is a member. A constant that fits both float types takes
@@ -727,7 +734,7 @@ print(f({ ok: true, v: 3 })) // prints 3
 
 > Why: `{ ok: true, … } | { ok: false, … }` is a common way to write a result.
 
-> Status: planned.
+> Status: partial: negative numbers, `true` and `false` are not types yet, and `true` and `false` are not patterns yet.
 
 ### <a id="t3-3"></a>**T3.3** Number literals as types and in `is`
 
@@ -737,14 +744,13 @@ A whole number can be a type, but a float cannot, and a type such as `2` does no
 type X = 1.5 // refused: a float literal cannot be a type
 ```
 
-**`x is 2` looks at the type of `x`, then at the value.** Take the members of `x`'s type in this
-order, and use the first line that applies:
+**`x is 2` looks at the type of `x`, then at the value.** Use the first line that applies:
 
 | `x`'s type has | the test holds for | where it holds, `x` is |
 | --- | --- | --- |
 | the literal's own type (`i32` for `2`) | a value of that member equal to 2 | `2` |
 | another integer type | a value of an integer member equal to 2 | that integer type |
-| only float types | a value equal to 2 of the float member that the literal would take ([T3.1a](#t3-1a)) | that float type |
+| a float type and no integer type | a value equal to 2 in `f64`, or in `f32` if there is no `f64` ([T3.1a](#t3-1a)) | that float type |
 
 ```vl
 const x: f64 = 2.0
@@ -844,7 +850,8 @@ print(y is 2) // prints false
 print(y == 2.0) // prints true
 ```
 
-With two float types, the literal is an `f64`, so an `f32` that holds `2.0` is neither:
+With two float types and no integer type, the literal is an `f64`, so an `f32` that holds `2.0` is
+neither:
 
 ```vl
 function g(): f32 | f64 {
@@ -867,9 +874,10 @@ if x is 2 {
 
 A number used as a map key follows the same rule ([records.md §T7.3](records.md#t7-3)).
 
-`is` narrows a number as above, and `==` does not. `==` narrows only a union of literals, or a
-record whose field you compare ([narrowing.md §N2.3](narrowing.md#n2-3),
-[§N2.4](narrowing.md#n2-4)).
+`is` narrows a number as above. `==` against a literal narrows a union of literals
+([narrowing.md §N2.3](narrowing.md#n2-3)), and a record by one of its fields
+([narrowing.md §N2.4](narrowing.md#n2-4)). Apart from a test for `null`
+([narrowing.md §N2.1](narrowing.md#n2-1)), `==` narrows nothing else.
 
 > Why: Two records with the same fields have the same type in VL, so `is` could not tell which name one was
 > declared with. If extra fields did matter, a `{ x, z }` passed as an `A` would fit no member of `A | B`,
@@ -887,7 +895,8 @@ const s: Small = 1
 print(s) // prints 1
 ```
 
-You can write `!T` only there and after `is`, as `x !is T`. Anywhere else it is refused:
+You can write `!T` only there. To test that a value is not a `T`, write `x !is T` ([T3.4](#t3-4)).
+Anywhere else `!T` is refused:
 
 ```vl
 type N = !string // refused: `!string` is a NEGATION, which says what a value is not
@@ -977,10 +986,10 @@ run(null, 3)
 
 - **A value with a type** takes the member its own type picks ([T3.1a](#t3-1a)), as `k` does.
 - **Literals only:** each takes its own member, so `3` is an `i32` in the last test above.
-- **A literal beside a typed value** takes a member that is that very literal, as `1` does. If there is
-  none, it takes the type it would have if none were asked for, as `7` does. A float is never a literal
-  type ([T3.3](#t3-3)), so `0.1` beside an `f32` is an `f32`, even where an `f64` is asked for. Write
-  `0.1 as f64` to keep it exact.
+- **A literal beside a typed value** takes a member that is that very literal, as `1` does. If there
+  is none, it takes the type that the whole join would have if none were asked for, as `7` does. A
+  float is never a literal type ([T3.3](#t3-3)), so `0.1` beside an `f32` is an `f32`, even where an
+  `f64` is asked for. Write `0.1 as f64` to keep it exact.
 
 ```vl
 function x32(): f32 { return 1.5 }

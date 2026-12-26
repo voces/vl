@@ -214,7 +214,7 @@ is silent.
 records whose declared types pair them at an element or field, at any depth, are refused, naming
 the two types and the `as` cast that converts one side. A number literal takes the other
 operand's type ([types.md §T2](types.md#t2)), so `x == 0` compares at `x`'s type; beside a number
-union it takes the member a delivery lands it in ([types.md §T3.1](types.md#t3-1)), which is the
+union it takes the member a delivery lands it in ([types.md §T3.1a](types.md#t3-1a)), which is the
 member `is` selects ([types.md §T3.3](types.md#t3-3)). Over any union,
 `==` compares per member pair: two values are equal when they are one value that fits both the
 left's member and the right's member, so number members of two types are never equal. List and
@@ -546,9 +546,9 @@ integer type cannot fail.
 ([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and the cast converts that value. So
 `1.00000017881393432617187 as f32` rounds twice, to `f64` and then to `f32`, where the same
 literal at an `f32` destination rounds once from its exact value ([E9.1](#e9-1)). The one
-exception is width. Under `as`, `as?` and `as!`, a radix constant tree ([types.md §T2.3](types.md#t2-3): a literal
+exception is width. Under `as`, `as?` and `as!`, a radix constant tree ([types.md §T2.3b](types.md#t2-3b): a literal
 tree with a radix leaf that is not only a shift's count) computes at its target's width, 64 bits
-under `i64` or `f64` or where [T2.3](types.md#t2-3) makes the tree `i64`-wide, and 32 bits under any other target, so `(0xFFFFFFFF + 1) as i64` is 4294967296 and `(0x7FFFFFFF + 0x1) as? i32` is
+under `i64` or `f64` or where [T2.3b](types.md#t2-3b) makes the tree `i64`-wide, and 32 bits under any other target, so `(0xFFFFFFFF + 1) as i64` is 4294967296 and `(0x7FFFFFFF + 0x1) as? i32` is
 -2147483648. A decimal tree stays exact ([E9.1](#e9-1)) and takes its type with no context, so one
 past `i64` is refused, as `9223372036854775808 as f64` is; its `>>>` acts at its left operand's
 width ([E6.1](#e6-1)), except under `as i64`, where every literal tree computes at 64 bits and
@@ -961,7 +961,7 @@ A join ([types.md §T3.6](types.md#t3-6)) whose every value is such an expressio
 one value per path: an `if` or `match`, or a loop or labelled block whose every `break` value is
 one. Its conditions run once, as at run time. A path's value is the expression with the join
 replaced by that path's arm, after the arms meet as [T3.6](types.md#t3-6) joins them (an integer arm beside a float
-arm is a float), computed at the width and radix reading [types.md §T2.3](types.md#t2-3) gives
+arm is a float), computed at the width and radix reading [types.md §T2.3b](types.md#t2-3b) gives
 the whole tree. A use admits each path's value as it admits a constant of that value. A `const`
 bound to the join, or to a tree over one, holds the value its path chose, at the type its paths'
 values take with no context ([T2.1](types.md#t2-1)): it is not a literal `const`
@@ -1001,15 +1001,15 @@ Infinity or NaN.
 A radix literal (`0x…`, `0b…`, `0o…`) is read as [types.md §T2.3](types.md#t2-3) says, as a
 pattern at its use's width or as the value its digits spell, under every operator. In a pattern
 context a radix tree computes at a fixed width and wraps
-([types.md §T2.3](types.md#t2-3)); under `as%` ([E8.4](#e8-4)) and in a value context it
+([types.md §T2.3b](types.md#t2-3b)); under `as%` ([E8.4](#e8-4)) and in a value context it
 is exact, as above.
 A constant shift count is still bounded ([E6.2](#e6-2)).
 
 > Why: A read of a literal `const` is the literal written there, so a tree of literals folds the
 > same whether written in place or held by a `const`. Integer constants are exact, so a value its use cannot hold is refused instead of silently wrapping, except a radix tree
-> that [types.md §T2.3](types.md#t2-3) computes at a fixed width. A branch over constants is
+> that [types.md §T2.3b](types.md#t2-3b) computes at a fixed width. A branch over constants is
 > checked as its straight-line spelling is, after its arms meet ([T3.6](types.md#t3-6)), except where
-> [T2.3](types.md#t2-3) reads the whole join at its widest arm. Each path is judged because its
+> [T2.3b](types.md#t2-3b) reads the whole join at its widest arm. Each path is judged because its
 > straight-line spelling is already judged. Float constants
 > fold in IEEE at their use type, so turning a constant into a variable never changes a result.
 
