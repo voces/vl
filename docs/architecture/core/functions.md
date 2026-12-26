@@ -70,8 +70,9 @@ showed something of is captured like one (`keptConst`), and the function's name 
 **A declaration that a function uses above its line** (`late.vl`, [S9.1](../../spec/statements.md#s9-1)). Before each
 statement of a block, `readied` looks at the functions that the statement says. A `const` below that one of them uses
 is walked there where its value does nothing else and nothing from there to its line can change what it gives (`moves`):
-an expression over numbers, texts and variables that aren't written between, over parts of a list or record that the
-function only reads, and over calls of functions of one such expression. A declaration that can't move, whose function
+an expression over numbers, texts and variables that aren't written between, over parts of a list or record that is
+only read, and over calls of functions of one such expression. What writes a variable, or gives a list or record another
+name, is looked for in the whole of the outermost function: a function beside this one may do it while this one runs. A declaration that can't move, whose function
 only gets another name, has its record made there, empty, as for a value that holds its own functions. The function may be
 called by that name and nothing else until the value is there (`Walk.kept`, `common_records.vl:holdsLate`).
 
