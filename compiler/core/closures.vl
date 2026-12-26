@@ -6,6 +6,7 @@ import { given, keptBy } from "./opens"
 import { isDoneBefore } from "./common_vars"
 import { join } from "std:str"
 import { every, mapIndexed } from "std:array"
+import { Ident } from "../ast"
 import { ovOf, sIf } from "../ir"
 import {
   assign,
@@ -18,7 +19,8 @@ import {
   readGlobal,
   stmt,
 } from "./code"
-import { ownOf } from "./fits"
+import { functionsIn, ownOf } from "./fits"
+import { atWritten } from "./generics"
 import { fieldOf } from "./joins"
 import { intoSlot } from "./lists"
 import { assignsIn } from "./free_names"
@@ -39,14 +41,15 @@ import {
   typeAt,
 } from "./table"
 import { MACHINE, isNumberOp } from "./numbers"
-import { functionOf, heldBy } from "./known_funcs"
-import { keyOf } from "./tops"
+import { heldBy } from "./known_funcs"
+import { functionOf, keyOf } from "./tops"
 import { heldAt, knownFunc, slotType } from "./types"
 import {
   Value,
   Walk,
   commonPlace,
   event,
+  fault,
   funcAt,
   heldAs,
   isGone,
@@ -58,6 +61,7 @@ import {
   readOf,
   unbuilt,
 } from "./values"
+import { callHasTyArgs, nodeAt } from "./tree"
 
 // Whether `a` is a function that a program may use as a value: its own, the host's, or one of the machine's.
 export function isUsable(a: Answer): boolean {
@@ -71,6 +75,8 @@ export function isUsable(a: Answer): boolean {
 function nameOf(w: Walk, a: Answer, held: i32[]): string {
   const i = a.within
   return (if a.means == "machine" { MACHINE + a.name } else { keyOf(a) })
+    // As one inside another, it is only known where it is made.
+    + (if i == null || a.name.includes("/") { "" } else { "/" })
     + (if i == null { "" } else { i.args.map((t) => "<" + argumentKey(w.ts, t)).join("") })
     + held.map((t) => namesKey(w.ts, t)).join("")
 }
@@ -97,6 +103,33 @@ function nestedIn(w: Walk, t: i32, decl: i32, seen: Map<i32, i32>): i32 {
   }
   seen[t] = most
   return most
+}
+
+// Function value `v` at the type arguments written at `node`, where there are any (T9.1).
+export function atTypeArgs(w: Walk, v: Value, node: i32): Value {
+  if !callHasTyArgs(node) || isGone(v.ty) { return v }
+  if functionsIn(w.ts, v.ty).length > 1 {
+    return unbuilt(w, node, "type arguments of one of several functions")
+  }
+  const a = functionOf(w, v.ty)
+  if a == null {
+    const n = nodeAt(node)
+    fault(
+      w,
+      node,
+      { q: "not generic", name: if n is Ident { n.identName } else { "" } },
+    )
+    return noValue()
+  }
+  if passedTo(a.around).length > 0 {
+    return unbuilt(
+      w,
+      node,
+      "type arguments of a value that captures a variable",
+    )
+  }
+  const own = atWritten(w, a, node)
+  return if own == null { noValue() } else { newFunction(w, own, node, null) }
 }
 
 // Function `a` as a value: the object that `own` holds, which the first read of its name makes (T8.4), or a new one.

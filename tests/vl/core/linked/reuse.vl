@@ -768,7 +768,7 @@ it(
     // A new field goes to `saved.vl:putInstance` and `getInstance` and to `reuse.vl:fill`, unless
     // each build works it out.
     expect(fieldsOf(i)).toEqual(
-      " args around asked askedAt asker asks at born bound by calls code copies decl deeper drops ends events exact faults generic gives guard hands home isMaker joins key leans lends low makes moved name narrow open opens order params proof puts raised reach relied result ring round said shown small stands steps stores stuck taken tried trusts turns types uses wide writes wrong",
+      " args around asked askedAt asker asks at born bound by calls code copies decl deeper drops ends events exact faults generic gives guard hands home isMaker joins key leans low makes moved name narrow open opens order params proof puts raised reach relied result ring round said shown small stands steps stores stuck taken tried trusts turns types uses wide writes wrong",
     )
     const s: Signature = {
       params: [],
@@ -915,6 +915,24 @@ it(
     expect(pairs(as.map((x) => ({ a: a(x), b })), ["dbl", "mk"])).toEqual(
       "ab, , ab, , ab, ab, ",
     )
+  },
+)
+
+// The top level of `a` is walked again once `w` has its type, and calls `inc` as an `F` in the first walk too.
+it(
+  "takes a module whose record of functions goes to a place of a written type",
+  () => {
+    const a = "export type F = (x: i32) => i32\nexport function inc(x: i32) { return x + 1 }\nconst w = { f: inc }\nconst v: { f: F } = w\nexport function grow() { return v.f(1) }\nexport function put(g: (x: i32) => i32 | null) { return g(2) ?? 0 }"
+    const bs = [
+      "print(grow())",
+      "print(grow() + 1)",
+      "print(inc(4))",
+      "print(put(inc))",
+      "print(put(inc) + grow())",
+    ]
+    // Each is held against a build from nothing.
+    const walked = pairs(bs.map((b) => ({ a, b })), ["grow", "inc", "put"])
+    expect(walked.includes("refused")).toEqual(false)
   },
 )
 
@@ -1829,11 +1847,11 @@ it("asks again what type a function has that an export's list holds", () => {
 })
 
 it(
-  "asks what an export's list was given of a module that did not change",
+  "runs what an importer put into an export's list of a module that did not change",
   () => {
     const push = (t: string) => "hs.push(() => { " + t + " })\nrun()"
     const lib = "export const g: { v: i32 | null } = { v: 1 }\nexport const hs = [() => { print(0) }]\n"
-      + "export function run() {\n  if g.v != null {\n    hs[0]()\n    print(g.v + 1)\n  }\n}"
+      + "export function run() {\n  for h in hs { h() }\n  print(g.v ?? 0)\n}"
     expect(
       editsOver(
         lib,
@@ -1841,7 +1859,7 @@ it(
         ["g", "hs", "run"],
       ),
     ).toEqual(
-      "ab, b refused, b",
+      "ab, b, b",
     )
   },
 )
@@ -1883,6 +1901,41 @@ it("names the type of a function that only a kept module shows", () => {
     "abc refused, ac refused, ac refused",
   )
 })
+
+it(
+  "makes a function at written type arguments anew where only a kept module makes it",
+  () => {
+    const a = (t: string) => "export function g<T>(x: T): T { print(" + t + ")\n return x }"
+    const b = "export const h = g<i32>\nexport function hand() { return { f: g<string> } }"
+    const c = (t: string) => "print(h(" + t + "))\nprint(hand().f(\"s\"))"
+    forgetTexts()
+    const out: string[] = []
+    let before: Saved | null = null
+    for t in [
+      { a: "1", c: "3" },
+      { a: "1", c: "4" },
+      { a: "\"x\"", c: "4" },
+      { a: "\"x\"", c: "x" },
+      { a: "2", c: "4" },
+    ] {
+      const s = sourcesOf(
+        [
+          { key: "a", src: a(t.a), uses: [] },
+          { key: "b", src: b, uses: [use("g", "a")] },
+          {
+            key: "c",
+            src: c(t.c),
+            uses: [use("h", "b"), use("hand", "b")],
+          },
+        ],
+      )
+      const taken = compileCore(s, before, true)
+      out.push(asFresh(s, taken))
+      before = taken.saved
+    }
+    expect(out.join(", ")).toEqual("abc, c, a, c refused, ac")
+  },
+)
 
 it("gives a variable its global back once something reads it", () => {
   const a = "export let n = 0\nexport function f(x: i32): i32 {\n  n = x\n  return x\n}"

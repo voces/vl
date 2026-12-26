@@ -923,18 +923,51 @@ function namedMembers(ts: Types, t: i32, out: i32[]) {
 // The text of `t` in a message, as the spec writes types.
 export function showType(ts: Types, t: i32): string { return showIn(ts, t, []) }
 
+// What `Types.titles` calls record or union `t` by, whether or not it takes `null`.
+export function titleKey(ts: Types, t: i32): string {
+  const all: i32[] = []
+  for m in shapeMembers(ts, t) {
+    let at = m
+    // What a place or a test says of a value is no part of its name.
+    while ["seen", "proved", "held"].includes(sortOf(ts, at)) {
+      const n = typeAt(ts, at)
+      at = n.kids[n.kids.length - 1]
+    }
+    const s = shapeOf(ts, at)
+    if s != NULL && !all.includes(s) { all.push(s) }
+  }
+  all.orderBy((a, b) => a < b)
+  return all.map((m) => intText(m)).join(" ")
+}
+
+// The name in `Types.titles` for `t`, or "".
+function titleOf(ts: Types, t: i32): string {
+  const form = typeAt(ts, t).form
+  if ts.titles.length == 0 || form != "record" && form != "union" { return "" }
+  const name = ts.titles[titleKey(ts, t)] ?? ""
+  const isOne = form == "union" && typeAt(ts, t).kids.includes(NULL)
+  return if name != "" && isOne { name + " | null" } else { name }
+}
+
 function showIn(ts: Types, t: i32, open: i32[]): string {
   const n = typeAt(ts, t)
+  const title = titleOf(ts, t)
+  if title != "" { return title }
   if open.includes(t) { return "…" }
   const show = (c: i32) => showIn(
     ts,
     c,
     if n.form == "knot" || n.form == "alias" { open.concat([t]) } else { open },
   )
+  // A function that is said by what it takes and gives.
+  const isSaid = (c: i32) => sortOf(ts, c) == "known"
+    && (ts.written[typeAt(ts, c).name] ?? "").includes("=>")
   // A union or a function before `[]`, and a function in a union, needs its own parentheses.
   const atom = (c: i32) => {
     const named = sortOf(ts, c)
-    const sort = if named == "knot" { sortOf(ts, ts.bodies[c]) } else { named }
+    const title = titleOf(ts, c)
+    if title != "" && !title.includes(" ") { return title }
+    const sort = if named == "knot" { sortOf(ts, ts.bodies[c]) } else if isSaid(c) { "func" } else { named }
     return if sort == "union" || sort == "func" || isReadonlyList(ts, c) { "(" + show(c) + ")" } else { show(c) }
   }
   const ro = (s: string) => if n.marks[0] { "readonly " + s } else { s }
@@ -957,11 +990,14 @@ function showIn(ts: Types, t: i32, open: i32[]): string {
       const ms = n.kids.filter((m) => m != NULL)
       const said: string[] = []
       for m in ms {
-        const one = if sortOf(ts, m) == "func" { atom(m) } else { show(m) }
+        const one = if sortOf(ts, m) == "func" || isSaid(m) { atom(m) } else { show(m) }
         if !said.includes(one) { said.push(one) }
       }
       const s = said.join(" | ")
-      if ms.length < n.kids.length { s + " | null" } else { s }
+      // Functions that read alike are one.
+      if ms.length < n.kids.length { s + " | null" }
+      else if said.length == 1 { show(ms[0]) }
+      else { s }
     }
     "func" => {
       const ps = n.marks.mapIndexed(
