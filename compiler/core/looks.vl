@@ -9,6 +9,7 @@ import {
   NEVER_FITS,
   NO,
   holdsFunc,
+  isRecord,
   kindOf,
   literalAt,
   ownOf,
@@ -97,6 +98,16 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
     if view != null {
       own.push(seenAs(ts, armType(ts, arm.at), slotType(ts, view)))
     }
+    // So has a record given at a member with fewer fields, where its layout is another member's. A numbered arm
+    // holds only what is given at its own member.
+    for l in if armName(ts, arm.at) == "" { arm.layouts } else { [] } {
+      for o in ls.owns[l] ?? [] {
+        if !own.some((m) => tests(ts, o, slotType(ts, m)) == FITS)
+          && ms.some((m) => stands(ts, o, slotType(ts, m), "value") != NO) {
+          own.push(o)
+        }
+      }
+    }
     const then = lookIn(ts, ls, n.rbArms[i], ms, own, a.x)
     if then.how != "yes" { all = false }
     if then.how != "no" { arms.push({ at: arm.at, rep: n.rbArms[i], then }) }
@@ -138,7 +149,9 @@ function lookIn(
     if v != FITS { sure = false }
     if v != NEVER_FITS { some_ = true }
   }
-  if !some_ { return { how: "no" } }
+  if !some_ {
+    return if ms.some((m) => holdsNearly(ts, ls, m, xs)) { { how: "unbuilt", what: "a test between two function types" } } else { { how: "no" } }
+  }
   if sure { return { how: "yes" } }
   if ms.length > 1 && ms.every((m) => isFunction(ts, m)) {
     return { how: "unbuilt", what: "a test between two function types" }
@@ -154,6 +167,17 @@ function lookIn(
   }
   if ways.length == 0 { return { how: "no" } }
   return if every_ { { how: "yes" } } else { { how: "layouts", ways } }
+}
+
+// Whether a value that the program puts in a place of record type `m` is one of `xs` by the types of the functions
+// in its own fields, which `m` says otherwise.
+function holdsNearly(ts: Types, ls: Layouts, m: i32, xs: i32[]): boolean {
+  const at = slotType(ts, m)
+  if !isRecord(ts, at) || !holdsFunc(ts, at) { return false }
+  return (ls.values[shapeOf(ts, at)] ?? []).some((p) => {
+    const own = ownOf(ts, p.own)
+    return answer(ts, [own], own, xs) != NEVER_FITS
+  })
 }
 
 // `lookOf` for a value of layout `l`, which is told by what is in it.
@@ -208,8 +232,8 @@ function layoutLook(
       for f, i in y.names {
         const at = n.names.indexOf(f)
         const ask = {
-          t: heldAt(ts, n.kids[at]),
-          x: unionOf(ts, unnamed(ts, y.kids[i])),
+          t: heldAt(ts, storageBase(n.kids[at])),
+          x: unionOf(ts, unnamed(ts, storageBase(y.kids[i]))),
         }
         if !fits(ts, ask) { parts.push({ at, ask }) }
       }
