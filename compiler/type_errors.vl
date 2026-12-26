@@ -1,15 +1,18 @@
-// The errors found in a program's types, whichever core checked it: the rows, and which tokens an
-// error at a node covers. The driver reads them for `vl check`, `vl build` and the editor.
+// What a check finds in a program's types, whichever core checked it: the rows, and which tokens an error at
+// a node covers. The driver reads them for `vl check`, `vl build` and the editor.
 
 import {
   FuncDecl,
   LetDecl,
   Member,
   OptMember,
+  P,
   TypeDecl,
   UnionDecl,
+  declNameTokOf,
+  nodeAt,
+  tokStreamLen,
 } from "./ast"
-import { P, declNameTokOf, nodeAt, tokStreamLen } from "./ast"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
 
 // A type diagnostic: a message, the node it is raised at, 1-based `tline` (0 = no position)
@@ -26,8 +29,23 @@ export type TDiag = {
   tdata: string,
 }
 
-// The errors of the program being checked, in the order the checks raise them.
-export let E: { diags: TDiag[] } = { diags: [] }
+export type Found = {
+  // The errors, in the order the checks raise them.
+  diags: TDiag[],
+  // Code that has no effect at its type: a dead `??` default, a dead null test, a record `==`
+  // that compares a whole list, and the lint codes `recordTestWarning` takes.
+  warns: Finding[],
+  // An `is` that tests a value rather than telling two arms apart.
+  isTests: Finding[],
+  redun: RedunRow[],
+}
+
+// What the checks found in the program being checked.
+export let E: Found = { diags: [], warns: [], isTests: [], redun: [] }
+
+export function errorsReset() {
+  E = { diags: [], warns: [], isTests: [], redun: [] }
+}
 
 // The first and last token an error at node `at` covers, or null when nothing places it. A node
 // whose own name is the subject covers that one token: a declaration's declared name, a member
@@ -54,4 +72,26 @@ export function errorTokens(at: i32): { first: i32, last: i32 } | null {
     return { first, last: if last < first { first } else { last } }
   }
   return if last >= 0 { { first: last, last } } else { null }
+}
+
+// One finding over the first line of the node it names.
+export type Finding = {
+  line: i32, // 1-based line of the node's first token
+  col: i32,  // 0-based start column
+  end: i32,  // 0-based exclusive end column, on `line`
+  tok: i32,  // the anchor token: its module owns the finding
+  code: string,
+  msg: string,
+}
+
+// A `let x: T = init` whose annotation is exactly the type inference gives the initializer on its
+// own. The span is the text the fix deletes, from the `:` to the `=`.
+export type RedunRow = {
+  sLine: i32,
+  sCol: i32,
+  eLine: i32,
+  eCol: i32,
+  name: string,
+  ty: string, // the inferred type, in the user's spelling
+  tok: i32,   // the name token: its module owns the finding
 }

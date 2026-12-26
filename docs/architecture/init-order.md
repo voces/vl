@@ -97,7 +97,7 @@ local from before a later write, or a function value kept from an earlier run of
   types (`compiler/check_operators.vl:lateWriteWhy`). A block inside a top-level binding's initializer
   follows the same rule.
 - **Readers:** `compiler/check_init_order.vl:initMovesApply` puts each planned statement list
-  in run order as check's last step before the elaboration (`compiler/driver.vl`), in place,
+  in run order as check's last step before the elaboration (`compiler/today_build.vl`), in place,
   so that every statement-list reader gets the run order with no second carrier; the start order (`compiler/emit_state.vl:startStmtOrd`,
   `compiler/emit_state.vl:globalStmtOrd`), written by `compiler/emit_collect.vl:collectFns`, and
   every body's lowering read it, before `compiler/emit_mono.vl:monoFlowKeepIndex` inserts into it and before
