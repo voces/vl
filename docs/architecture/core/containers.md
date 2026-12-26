@@ -145,7 +145,8 @@ elsewhere decides, which drops what the arms gave (`compiler/core/opens.vl:usedO
 container gets another one, as empty, of the tested type or else of what the code asks for
 (`compiler/core/build_lists.vl:lookedAt`). A std function does
 so where its body says no more of its first parameter than `.length`, an index or a `for`
-(`compiler/core/calls.vl:looksInto`).
+(`compiler/core/calls.vl:looksInto`), and one whose parameter is a `readonly T[]` does where arms gave the type
+(`onlyRead`).
 
 **Loops over strings.** `for c, i in s` gives each code point and its number
 (`compiler/core/stmts.vl:textLoop`). It reads one that is a single byte as it is, and has any other decoded.
