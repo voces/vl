@@ -1,0 +1,146 @@
+// The new core builds the compiler with both cores, and that compiler builds itself to the same bytes.
+// Kind: gate
+// Siblings: scripts/native-fixpoint.vl does it for today's core; scripts/both-cores.vl grades the programs.
+//
+//     vl run scripts/new-core-fixpoint.vl [-- flags]
+//
+// A is the compiler with both cores as today's core builds it (`scripts/lib/core-programs.vl:tooling`). With
+// `VL_CORE=new` A builds B out of the same source, and B builds C: B and C are the same bytes.
+//
+//   --programs        then build every program that scripts/both-cores.vl runs, and the compiler, with A and with B,
+//                     on either core: the same words and the same bytes. About an hour and a half on 4 cores
+//   --only P          with --programs: those whose name starts with P
+//   --core C          with --programs: `today` or `new` alone
+//   --if-touched      do nothing when the branch changes nothing the new core uses
+//   --today W         the compiler that builds A, in place of build/vl-compiler.wasm
+//   --new W           a compiler with both cores to use as A
+//   --built W         one that A built, to use as B: C is not built then
+//
+// What it builds stays in `build/new-core-fixpoint/`.
+
+import { programArgs } from "std:args"
+import { includes } from "std:array"
+import { exit } from "std:process"
+import { join, split, startsWith } from "std:str"
+import { monotonicNanos } from "std:time"
+import { Utf8Error } from "std:utf8"
+import { die } from "./lib/common"
+import { VL, programs, shell, tooling, touched } from "./lib/core-programs"
+import { spawn, writeText } from "./lib/corpus"
+import { spawnJobs } from "./lib/directives"
+
+const OUT = "build/new-core-fixpoint"
+const SOURCE = "compiler/entry_tooling.vl"
+
+// Has `wasm` build the compiler with both cores on its new core, and prints what that took.
+function build(name: string, wasm: string): string {
+  const out = "\{OUT}/\{name}.wasm"
+  const from = monotonicNanos()
+  const r = spawn(
+    "env",
+    [
+      "VL_CORE=new",
+      "VL_NO_CACHE=1",
+      "VL_GC_STATS=1",
+      VL,
+      "build",
+      SOURCE,
+      "--names",
+      "-o",
+      out,
+      "--compiler",
+      wasm,
+    ],
+  )
+  if r.code != 0 {
+    die("new-core-fixpoint: \{name} was not built:\n\{r.out}\{r.err}", 1)
+  }
+  print("\{name}: \{(monotonicNanos() - from) / 1000000000} s")
+  for l in split(r.out + r.err, "\n") {
+    if startsWith(l, "vl: compile gc") { print("  \{l}") }
+  }
+  return out
+}
+
+// Builds program `$1` with both compilers and prints its path where words, exit or bytes differ.
+function comparing(core: string, a: string, b: string, limit: i32): string {
+  const env = "VL_CORE=\{core} VL_NO_CACHE=1 NO_COLOR=1 timeout \{limit}"
+  const one = (wasm: string, to: string) => "\{env} \{VL} build \"$1\" -o $t/o --compiler \{wasm} > $t/\{to}.txt 2>&1; "
+    + "echo $? >> $t/\{to}.txt; [ ! -e $t/o ] || mv $t/o $t/\{to}.wasm; "
+  return "t=$(mktemp -d); touch $t/a.wasm $t/b.wasm; "
+    + one(a, "a")
+    + one(b, "b")
+    + "cmp -s $t/a.txt $t/b.txt && cmp -s $t/a.wasm $t/b.wasm || echo \"$1\"; rm -rf $t"
+}
+
+// The programs at `paths` that `a` and `b` build in another way on `core`.
+function apart(
+  core: string,
+  a: string,
+  b: string,
+  paths: string[],
+  limit: i32,
+  jobs: i32,
+): string[] {
+  const list = "\{OUT}/list"
+  writeText(list, join(paths, "\n") + "\n")
+  const said = shell(
+    "xargs -P \{jobs} -n 1 sh -c '\{comparing(core, a, b, limit)}' sh < \{list}",
+  )
+  return split(said, "\n").filter((l) => l != "")
+}
+
+function flag(argv: string[], name: string): string {
+  const at = argv.indexOf(name)
+  return if at < 0 || at + 1 >= argv.length { "" } else { argv[at + 1] }
+}
+
+function main(argv: string[]) {
+  const valued = ["--only", "--core", "--today", "--new", "--built"]
+  for a, i in argv {
+    if i > 0 && includes(valued, argv[i - 1]) { continue }
+    if !includes([...valued, "--programs", "--if-touched"], a) {
+      die("new-core-fixpoint: unknown argument \{a}", 2)
+    }
+  }
+  if includes(argv, "--if-touched") && !touched() {
+    print("nothing the new core uses changed")
+    return
+  }
+  shell("mkdir -p \{OUT} build/both-cores")
+  const today = if flag(argv, "--today") != "" { flag(argv, "--today") } else { "build/vl-compiler.wasm" }
+  const a = if flag(argv, "--new") != "" { flag(argv, "--new") } else { tooling(today) }
+  let b = flag(argv, "--built")
+  if b == "" {
+    b = build("B", a)
+    const c = build("C", b)
+    if spawn("cmp", [b, c]).code != 0 {
+      print("B and C differ: compare the functions of \{b} and \{c}")
+      exit(1)
+    }
+    print("B and C are the same \{shell("wc -c < \{b}")} bytes")
+  }
+  if !includes(argv, "--programs") { return }
+  const ps = programs(flag(argv, "--only"), true)
+  const cores = if flag(argv, "--core") != "" { [flag(argv, "--core")] } else { ["today", "new"] }
+  let bad = 0
+  for core in cores {
+    const from = monotonicNanos()
+    const small = ps.filter((p) => p.want != "compiles").map((p) => p.path)
+    const large = ps.filter((p) => p.want == "compiles").map((p) => p.path)
+    const differ = [
+      ...apart(core, a, b, small, 60, spawnJobs()),
+      ...apart(core, a, b, large, 1800, 1),
+    ]
+    for p in differ { print("\{core}'s core: A and B differ on \{p}") }
+    const took = (monotonicNanos() - from) / 1000000000
+    print(
+      "\{core}'s core: \{ps.length - differ.length} of \{ps.length} programs the same, \{took} s",
+    )
+    bad += differ.length
+  }
+  if bad > 0 { exit(1) }
+}
+
+const given = programArgs()
+main(if given is Utf8Error { [] } else { given })
