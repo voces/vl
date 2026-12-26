@@ -934,6 +934,61 @@ export function irU8GetFnCode(out: u8[]): i32 {
   return finish("__vl_u8_get__", out)
 }
 
+// Any reference as a host's, `eqref`: the one parameter type of the word helpers, so that a module
+// the host makes can import them without this one's types.
+function hostRef(): i32 { return arr(-19, true) }
+
+// The backing of the `u8[]` that the host handed in as `x`; anything else traps.
+function hostBytes(x: Opnd): Opnd {
+  const l = raw(repRawOf(bl8Ty(), false), "ref.cast", bl8Ty(), [x], 0)
+  return field(l, bl8Ty(), 0, repRawOf(ba8Ty(), true))
+}
+
+// `__vl_u8_load8__(l, i) -> i64`: the eight bytes of `u8[]` `l` from `i`, the first the lowest; an `i`
+// whose eighth byte lies past the backing traps.
+export function irU8Load8FnCode(out: u8[]): i32 {
+  begin(I64())
+  const l = param(hostRef())
+  const i = param(I32())
+  const bk = local(repRawOf(ba8Ty(), true), 2)
+  set(bk, hostBytes(l))
+  const half = (from: i32) => {
+    const at = (k: i32) => raw(I32(), "array.get", ba8Ty(), [bk, add(i, i32(from + k))], 0)
+    let v = at(0)
+    let k = 1
+    while k < 4 {
+      v = op(I32(), "or", v, op(I32(), "shl", at(k), i32(8 * k)))
+      k = k + 1
+    }
+    return instr(I64(), 0xad, [v])
+  }
+  const low = half(0)
+  ret(op(I64(), "or", low, op(I64(), "shl", half(4), oiOf(I64(), 32))))
+  return finish("__vl_u8_load8__", out)
+}
+
+// `__vl_u8_store8__(l, i, w) -> i`: stores `w` as `__vl_u8_load8__` reads it.
+export function irU8Store8FnCode(out: u8[]): i32 {
+  begin(I32())
+  const l = param(hostRef())
+  const i = param(I32())
+  const w = param(I64())
+  const bk = local(repRawOf(ba8Ty(), true), 3)
+  set(bk, hostBytes(l))
+  const half = local(I32(), 4)
+  let k = 0
+  while k < 8 {
+    if k == 0 { set(half, instr(I32(), 0xa7, [w])) }
+    if k == 4 {
+      set(half, instr(I32(), 0xa7, [op(I64(), "shru", w, oiOf(I64(), 32))]))
+    }
+    eff("array.set", ba8Ty(), [bk, add(i, i32(k)), shru(half, 8 * (k % 4))], 0)
+    k = k + 1
+  }
+  ret(i)
+  return finish("__vl_u8_store8__", out)
+}
+
 // `__vl_str_of_u8__(l) -> (ref str)`: a fresh string holding a copy of `l`'s live bytes, which
 // the host guarantees is UTF-8.
 export function irStrOfU8FnCode(out: u8[]): i32 {
