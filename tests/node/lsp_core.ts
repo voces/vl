@@ -4,6 +4,7 @@
 // Needs the tooling compiler, which alone holds the core: `vl build compiler/entry_tooling.vl -o
 // /tmp/t.wasm`, then `VL_TOOLING_COMPILER=/tmp/t.wasm node --test tests/node/lsp_core.ts`.
 // `scripts/both-cores.vl --check` runs it with the one it built.
+import { writeFileSync } from "node:fs";
 import process from "node:process";
 import { test } from "node:test";
 import { completionsAt, definitionAt, hoverAt, signatureHelpAt } from "../../lsp/src/features.ts";
@@ -12,7 +13,7 @@ import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { LITERAL_PLACES, MATCH_ARMS, RECORD_PLACES, TYPES } from "./support/expected.ts";
 import { exists } from "./support/tree.ts";
-import { assertEq } from "./support/vl.ts";
+import { assertEq, exec, VL, withDir } from "./support/vl.ts";
 
 const COMPILER = process.env.VL_TOOLING_COMPILER ?? "";
 const skip = !(COMPILER && exists(COMPILER)) && "needs the tooling compiler ($VL_TOOLING_COMPILER)";
@@ -49,6 +50,12 @@ const hover = async (marked: string): Promise<string | null> => {
   await check();
   return await hoverAt(text, pos, ctx);
 };
+// What `vl type` lists of `text`.
+const listing = (text: string, ...asks: string[]) =>
+  withDir("vl-type", (dir) => {
+    writeFileSync(`${dir}/a.vl`, text);
+    return exec(VL, ["type", `${dir}/a.vl`, ...asks, "--compiler", COMPILER], { env: { VL_CORE: "new" } });
+  });
 // The labels offered at the caret when `checked` is the text that the editor had checked last.
 const offers = async (checked: string, marked: string): Promise<string[]> => {
   const { text, pos, ctx } = at(marked);
@@ -241,4 +248,44 @@ print(many(1))
     if (said !== `\`\`\`vl\n${hovered}\n\`\`\`` || place !== line) wrong.push(`${mark}: ${said} at ${place}`);
   }
   assertEq(wrong, [], "answers");
+});
+
+test("lsp-core: vl type lists every name that a file declares, with the types of its calls", { skip }, async () => {
+  const text = `type Point = { x: i32, y: i32 }
+function first<T>(xs: T[]): T { return xs[0] }
+const inc = (n) => n + 1
+function total(ps: Point[]) {
+  let sum = 0
+  for p in ps { sum = sum + p.x }
+  return sum
+}
+function tag(self: i32) { return "i" }
+function tag(self: string) { return "s" }
+print(inc(first([1])) + total([{ x: 1, y: 2 }]))
+print(1.tag() + "a".tag())
+`;
+  assertEq((await listing(text)).out, `1:6 type Point: {x: i32, y: i32}
+1:16 field Point.x: i32
+1:24 field Point.y: i32
+2:10 function first: <T>(xs: T[]) => T
+2:19 parameter first.xs: T[]
+3:7 binding inc: (n: i32) => i32
+3:14 parameter inc.n: i32
+4:10 function total: (ps: Point[]) => i32
+4:16 parameter total.ps: Point[]
+5:7 local total.sum: i32
+6:7 local total.p: Point
+9:10 function tag: (self: i32) => string
+9:14 parameter tag.self: i32
+10:10 function tag: (self: string) => string
+10:14 parameter tag.self: string
+`, "the listing");
+  assertEq((await listing(text, "sum", "--at", "6:31", "--at", "11:1", "--at", "11:11")).out, `5:7 local total.sum: i32
+6:31 member x: i32
+11:1 builtin print: (i32 | i64 | f32 | f64 | boolean | string) => void
+11:11 function first: (xs: i32[]) => i32
+`, "one name and three places");
+  const none = await listing(text, "nope", "--at", "6:9");
+  assertEq(none.code, 1, "exit code");
+  assertEq(none.err.split("\n").length, 3, "lines about what has no answer");
 });

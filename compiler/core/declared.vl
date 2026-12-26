@@ -1,0 +1,69 @@
+// The names that the text of a module declares, each with its path: its name behind those of the
+// declarations around it (`total.sum`). They are read off the syntax tree, so one that no walk meets is
+// here too.
+
+import {
+  FieldDef,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  LetDecl,
+  Param,
+  TypeDecl,
+  UnionDecl,
+  nodeChildrenPush,
+} from "../ast"
+import { nameTokOf } from "./hear"
+import { declNameTokOf, nodeAt, nodeStartTok, readWhole, tokText } from "./tree"
+
+// `kind` is one of function, parameter, binding, local, type and field.
+export type Declared = { kind: string, path: string, node: i32 }
+
+// The declarations under `root`, by the token of each name.
+export function declaredIn(root: i32): Map<i32, Declared> {
+  const out: Map<i32, Declared> = Map()
+  if root < 0 { return out }
+  readWhole(root)
+  walk(out, root, "")
+  return out
+}
+
+function walk(out: Map<i32, Declared>, node: i32, around: string) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  let path = around
+  const note = (kind: string, name: string, tok: i32) => {
+    // A name that the parser made stands nowhere.
+    if name == "" || tok < 0 || tokText(tok) != name { return around }
+    const own = if around == "" { name } else { around + "." + name }
+    out[tok] = { kind, path: own, node }
+    return own
+  }
+  const value = if around == "" { "binding" } else { "local" }
+  if n is FuncDecl && n.fnName != "" {
+    // One of several with one name has another in the tree.
+    const at = declNameTokOf(node)
+    path = note("function", if at < 0 { "" } else { tokText(at) }, at)
+  }
+  if n is LetDecl { path = note(value, n.letName, declNameTokOf(node)) }
+  if n is Param { path = note("parameter", n.parName, declNameTokOf(node)) }
+  if n is ForRange { path = note(value, n.frVar, declNameTokOf(node)) }
+  if n is ForIn {
+    path = note(value, n.fiVar, nameTokOf(node, n.fiVar))
+    if n.fiVar2 != "" { note(value, n.fiVar2, nameTokOf(node, n.fiVar2)) }
+  }
+  if n is TypeDecl { path = note("type", plain(n.tdName), declNameTokOf(node)) }
+  if n is UnionDecl {
+    path = note("type", plain(n.udName), declNameTokOf(node))
+  }
+  if n is FieldDef { path = note("field", n.fdName, nodeStartTok(node)) }
+  const kids = if n is TypeDecl { n.tdFields.concat([]) } else { [] }
+  nodeChildrenPush(node, kids)
+  for k in kids { walk(out, k, path) }
+}
+
+// The name of a type without its parameters.
+function plain(name: string): string {
+  const at = name.indexOf("<")
+  return if at < 0 { name } else { name.slice(0, at) }
+}

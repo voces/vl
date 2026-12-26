@@ -33,6 +33,9 @@ token once more, as each instance that a call made of it, with a listener (`comp
 - **Names that no walk meets.** What a function's first line or an import names is answered at its
   declaration, and a type's name from the declarations of its module, with the fields as they are written.
 
+**What `vl type` lists** (`compiler/core_listing.vl`): `saidAt` of every name in the file, with the path and the kind that
+`declared.vl` reads off the syntax tree. So a declaration that no walk meets has a row too, with no type.
+
 **What it offers while a name is typed** (`compiler/core/offers.vl`). The text holds some name at the
 place, the part already typed or one that the editor puts there.
 

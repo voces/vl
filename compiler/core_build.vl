@@ -1,7 +1,7 @@
 // Compiles a program by the new core in place of the pipeline that `driver.vl` runs
 // (docs/architecture/core/README.md). Only the tooling compiler holds it.
 
-import { P, i32ToStr } from "./ast"
+import { P, i32ToStr, tokStreamLen } from "./ast"
 import { textDigest } from "./core/identity"
 import { CodeEntry } from "./core/places"
 import { boundaryOf } from "./core/boundary"
@@ -9,7 +9,7 @@ import { stdTable } from "./core/std_table"
 import { stdRecvRowOf } from "./std_exports"
 import { Boundary } from "./emit_dts"
 import { compileCore } from "./core/program"
-import { Facts, Saved, nothingSaved } from "./core/record"
+import { Facts, Module, Saved, nothingSaved } from "./core/record"
 import { factsBytes, factsOf } from "./core/texts"
 import { Outline } from "./lexer"
 import { LintRow } from "./lint"
@@ -32,7 +32,14 @@ import { Run } from "./core/values"
 import { ropePush, wBytes, wName, wSection, wTarget, wULEB } from "./emit_bytes"
 import { W, gEmitNames, gEmitSrcMap } from "./gen_state"
 import { u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
-import { srcmapEntryKey, srcmapFileOfTok, srcmapPlaceOfTok } from "./srcmap"
+import {
+  srcmapEntryKey,
+  srcmapFileOfTok,
+  srcmapModOfTok,
+  srcmapPlaceOfTok,
+} from "./srcmap"
+import { listed } from "./core_listing"
+import { TypeRow } from "./type_rows"
 import { vcParseBlocked } from "./tok_load"
 import { decodeUtf8Unchecked } from "std:bytes"
 import { encodeUtf8 } from "std:utf8"
@@ -208,6 +215,17 @@ function stdExports(): string {
 
 export function coreProgram(): Built | null { return asked }
 
+// What `vl type` lists of that program's file, the last of its modules.
+function typeRows(): TypeRow[] {
+  if asked == null { return [] }
+  let home: Module | null = null
+  for _key, m in asked.run.modules { home = m }
+  const end = tokStreamLen()
+  let from = end
+  while from > 0 && srcmapModOfTok(from - 1) == 0 { from -= 1 }
+  return if home == null { [] } else { listed(asked.run, asked.walked, home, from, end) }
+}
+
 // The digest of each module's source.
 type Digest = { src: string, digest: string }
 const digests: Map<string, Digest> = Map()
@@ -333,7 +351,15 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
 export function setCoreNew(on: i32): i32 {
   if on != 0 {
     setOtherBuild(
-      { build, boundary: () => boundary, lintHad, lintKeep, outline, stdExports },
+      {
+        build,
+        boundary: () => boundary,
+        lintHad,
+        lintKeep,
+        outline,
+        stdExports,
+        typeRows,
+      },
     )
   }
   return 0
