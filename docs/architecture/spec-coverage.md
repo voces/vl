@@ -326,6 +326,11 @@ By rule, in spec order.
 | [D2.6](../spec/diagnostics.md#d2-6) | [`refusals`](refusals.md) | owned |
 | [D2.7](../spec/diagnostics.md#d2-7) | [`refusals`](refusals.md) | owned |
 | [D3.1](../spec/diagnostics.md#d3-1) | [`refusals`](refusals.md) | unowned |
+| [D3.1a](../spec/diagnostics.md#d3-1a) | [`refusals`](refusals.md) | unowned |
+| [D3.1b](../spec/diagnostics.md#d3-1b) | [`refusals`](refusals.md) | unowned |
+| [D3.1c](../spec/diagnostics.md#d3-1c) | [`refusals`](refusals.md) | unowned |
+| [D3.1d](../spec/diagnostics.md#d3-1d) | [`refusals`](refusals.md) | unowned |
+| [D3.1e](../spec/diagnostics.md#d3-1e) | [`refusals`](refusals.md) | unowned |
 | [D3.2](../spec/diagnostics.md#d3-2) | [`refusals`](refusals.md) | unowned |
 | [D3.3](../spec/diagnostics.md#d3-3) | [`refusals`](refusals.md) | unowned |
 | [D3.4](../spec/diagnostics.md#d3-4) | [`refusals`](refusals.md) | partial |
@@ -353,6 +358,7 @@ By rule, in spec order.
 | [STD2.2](../spec/std.md#std2-2) | [std review](../internals/std-api-review.md) | review |
 | [STD2.3](../spec/std.md#std2-3) | [std review](../internals/std-api-review.md) | review |
 | [STD2.4](../spec/std.md#std2-4) | [std review](../internals/std-api-review.md) | review |
+| [STD2.4a](../spec/std.md#std2-4a) | [std review](../internals/std-api-review.md) | review |
 | [STD2.5](../spec/std.md#std2-5) | [std review](../internals/std-api-review.md) | review |
 | [STD2.6](../spec/std.md#std2-6) | [`refusals`](refusals.md) | unowned |
 | [STD2.7](../spec/std.md#std2-7) | [`host-floor`](host-floor.md) | partial |
@@ -362,7 +368,10 @@ By rule, in spec order.
 | [STD3.4](../spec/std.md#std3-4) | [std review](../internals/std-api-review.md) | review |
 | [STD3.5](../spec/std.md#std3-5) | [`host-floor`](host-floor.md) | partial |
 | [STD3.6](../spec/std.md#std3-6) | [`host-floor`](host-floor.md) | partial |
+| [STD3.6a](../spec/std.md#std3-6a) | [`host-floor`](host-floor.md) | partial |
+| [STD3.6b](../spec/std.md#std3-6b) | [`host-floor`](host-floor.md) | partial |
 | [STD3.7](../spec/std.md#std3-7) | [`host-floor`](host-floor.md) | partial |
 | [STD3.8](../spec/std.md#std3-8) | [`host-floor`](host-floor.md) | unowned |
+| [STD3.8a](../spec/std.md#std3-8a) | [`host-floor`](host-floor.md) | unowned |
 | [STD3.9](../spec/std.md#std3-9) | [std review](../internals/std-api-review.md) | review |
 | [STD3.10](../spec/std.md#std3-10) | [std review](../internals/std-api-review.md) | review |
