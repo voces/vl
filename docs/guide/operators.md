@@ -323,13 +323,15 @@ const x = 3.9 as? i32 // refused: constant 3.9 is not a whole number, so `i32` c
 
 A float-to-integer cast never rounds, so a fraction fails just as an out-of-range value does.
 `2.5 as! i32` traps and `2.5 as? i32` is `null`, while `2.0 as! i32` is `2`. To drop the
-fraction on purpose, round first with `trunc`, `floor`, `ceil` or `nearest`:
+fraction on purpose, round first with `trunc`, `floor`, `ceil`,
+`nearest` or `roundHalfUp`:
 
 ```vl
-import { floor, trunc } from "std:math"
+import { floor, roundHalfUp, trunc } from "std:math"
 
 print(trunc(2.7) as! i32) // prints 2
 print(floor(-2.5) as! i32) // prints -3
+print(roundHalfUp(2.5) as! i32) // prints 3
 ```
 
 `x as u8` is the same cast with the range 0 to 255. Its result is an ordinary `i32` in that

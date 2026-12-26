@@ -115,6 +115,7 @@ const NEEDS = {
   __fs_mkdirs__: "--allow-write",
   __fs_rmtree__: "--allow-write and --allow-sys=homedir",
   __fs_unlink__: "--allow-read and --allow-write",
+  __fs_rename__: "--allow-read and --allow-write",
 };
 function errnoOf(row, e) {
   // The module trapped while it built the answer: a trap, not the row's failure.
@@ -539,6 +540,16 @@ const floor = {
     }
     return -errno;
   },
+  __fs_rename__: (from, to) => {
+    try {
+      fs.renameSync(pathOf(from), pathOf(to));
+      errno = 0;
+    } catch (e) {
+      errno = errnoOf("__fs_rename__", e);
+    }
+    return -errno;
+  },
+  __proc_id__: () => process.pid,
   __proc_out__: () => listOf(procIo[0]),
   __proc_err__: () => listOf(procIo[1]),
   __proc_exit__: (code) => {

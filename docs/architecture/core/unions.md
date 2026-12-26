@@ -43,7 +43,8 @@ member (`boxes.vl:heapsAt`), and a list read through a `readonly` view is in the
 **A test.** `split(ts, t, target)` gives what is left of `t` where a test for `target` holds and where it
 does not. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the
 heap type, the slot's layout, a literal, a field, each element of a list, or each entry of a map. `is` on a record that fits
-several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). A test that no value of the declared
+several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). A record that came with more fields than its
+member has may be laid out as another member is, and `Layouts.owns` says which types the program lays out so. A test that no value of the declared
 type passes is false, with a warning ([findings](findings.md)). It is refused where that rests on how a wider
 place stores a number, a record or a map, and where the tested record has a field that no member declares.
 Where the type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
@@ -135,15 +136,17 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - Null goes to no nominal type whose own type has it, as `new (string | null)`.
 - A nominal type over several types, as `new (i32 | string)`, is told apart by no test.
 - A new list or record beside `??` takes the type of the way before it, also where it doesn't fit there.
-- A test between two function types is refused where the value's union has no arm for each.
+- A test between two function types is refused where the value's union has no arm for each. One for a record that
+  differs from the value's only in what its functions take is false, and refused where the program puts a record
+  there whose own fields pass (`looks.vl:holdsNearly`).
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which is in
   the same box (`tests.vl:tellsViews`).
 - A cast is refused where its operand is a choice that holds a radix constant's bits in place of the number
   it spells (`joints.vl:holdsBits`).
 - An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
   ([S7.7](../../spec/statements.md#s7-7)).
-- Several types of list that storage does not tell apart are not written into, and several types of map are not
-  read by key.
+- Several types of list that storage does not tell apart are not written into, nor are several
+  types of map.
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is
   refused.
