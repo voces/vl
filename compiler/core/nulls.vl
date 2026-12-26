@@ -865,7 +865,10 @@ function atSpot(w: Walk, v: Value, b: Binding, path: string, node: i32): Value {
     if isTemp(w, o) { stmt(w.b, { dpV: o }) }
     return nullValue()
   }
-  return if to == NEVER { plain(v.ty, o) } else { seenAsKnown(w, plain(to, narrowedTo(w, o, v.ty, to)), node) }
+  if to == NEVER { return plain(v.ty, o) }
+  const read = seenAsKnown(w, plain(to, narrowedTo(w, o, v.ty, to)), node)
+  read.typed = typedFrom(w.ts, v.ty, to)
+  return read
 }
 
 // Whether a test showed the part at `path` of `b`, which reads as a `ty`, and what it showed is not followed to here,
@@ -1095,6 +1098,48 @@ function knowNow(w: Walk, f: Fact) {
   w.known.push(f)
 }
 
+// The type that a place takes from a read of a place of type `own` which a test showed to be a `ty`, or -1 where
+// that is `ty`. A literal that `own` does not name is a value of the type it is of there (N2.3): the test compared
+// values of that type, and what begins with one may hold another.
+function typedFrom(ts: Types, own: i32, ty: i32): i32 {
+  const named = membersOf(ts, own).map((m) => plainOf(ts, m))
+  const out: i32[] = []
+  let wider = false
+  for m in membersOf(ts, ty) {
+    const p = plainOf(ts, m)
+    const of = literalBase(ts, shapeOf(ts, p))
+    const stays = of == shapeOf(ts, p)
+      || named.some((k) => same(ts, k, p))
+      || !named.some((k) => same(ts, k, of))
+    if !stays { wider = true }
+    out.push(if stays { m } else { of })
+  }
+  return if wider { unionOf(ts, out) } else { -1 }
+}
+
+// Notes that `b`, which has just been declared with the value of a read that a test showed to be a `ty`, holds
+// a `ty` until it is written.
+export function beginsAs(w: Walk, b: Binding, ty: i32) {
+  if isGone(ty) || isGone(b.ty) || same(w.ts, ty, b.ty) { return }
+  w.known.push(
+    {
+      slot: b.slot,
+      ty,
+      writes: writesNow(w, b),
+      path: "",
+      steps: stepsTo(b),
+      ends: shared(b),
+      at: w.tick,
+      wrote: true,
+      rests: "free",
+      byKnown: false,
+      by: -1,
+      own: false,
+      hops: 0,
+    },
+  )
+}
+
 // The read of variable `b` at what it is known to be, `ty`.
 export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
   if ty == NULL { return nullValue() }
@@ -1118,6 +1163,7 @@ export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
     node,
   )
   v.made = b.made
+  v.typed = typedFrom(w.ts, b.ty, ty)
   if b.words >= 0 && v.ty == STR { v.words = split(w.ts, b.words, NULL).no }
   return v
 }

@@ -47,6 +47,14 @@ variable's type, or the type the part was read at, `Walk.raw`), the arm is walke
 with nothing reached and its code is dropped (`ruledOut`). The part has no type in it, so nothing
 is said of a read of it.
 
+A read under a fact has the fact's type. Where that is a literal which the type of the place read does not name (`n == 0` of an `i32`),
+the read also says the type that the literal is of (`Value.typed`, from `typedFrom`): a `let`, a `const`, a list or a record
+that takes its type from the value takes that one (`unions.vl:asTyped`), and a variable declared so is known as the literal until it is written (`beginsAs`). The same holds for
+what a call hands to a parameter with no type written or with a type parameter (`calls.vl:ran`) and for what a function made as a value, or one declared
+inside, takes of a variable around it (`functions.vl:captured`): inside, the value is of the type compared at and nothing says the literal, since an
+instance is told apart by its parameters' types. A list or a record made from such a read and named is no place for the literal's type (`const r = { v: n }` is
+no `{ v: 0 | 1 }`); written at the place that asks, it is.
+
 A chain that gives a value went through each of its `?.`, so its test also shows each receiver as not null
 (`receiversOf`); one that gives null shows nothing (N2.6). A test of an assignment is one of the
 variable or part that it writes (`testedSpot`). A call whose function gives `p == null` or `p != null`
@@ -214,6 +222,9 @@ field may change before the call.
   (`storedSoFar`, `storedNone`).
 - Logs every end: `Walk.log`, a row by `ahead`, `mayWrite` and `bumpCall`, with what a field write put
   (`wroteField`), read by `gaveWithin` for `stands` and by `lapsedAt` for the words of a refusal.
+- Says what a place takes its type as from a read that a test showed to be a literal: `Value.typed`, from `typedFrom` in
+  `readKnown` and for a part (`asKnown`), read by `unions.vl:asTyped` where a `let`, a `const`, a list, a record, an open result, a parameter with no type or a captured variable takes its type, and by
+  `stmts.vl:declare`, which notes the literal of the new variable (`beginsAs`).
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
   read by `values.vl:fault`.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
@@ -232,6 +243,8 @@ field may change before the call.
 - A read of an element or an entry at a type that a write into any list or map, or a call that
   makes one, has made wrong: the fact is void by one count of such statements, with no list of
   the methods that write. A key of a list that its name alone reaches is counted under a name of its own.
+- A variable, a list or a record that can hold nothing but the literal which a comparison of the value it began with showed,
+  where that value's own type holds more: what takes its type from a read takes `Value.typed`, by `asTyped` alone.
 - Two ways to ask whether a value is null: every construct calls `isNull`.
 
 ## How it is checked
@@ -251,6 +264,9 @@ print, or their refusal.
   an unknown function that does write the part. Inside a function made under a test, the
   name is kept for every instance of the function around it, and where code outside the function
   assigns the part before a call of it.
+- The value of an `if`, a `match` or `??` that chooses between reads which a test showed to be a literal is typed as the literal, so
+  `let a = if c { n } else { n }` holds nothing else, and `as` takes no literal. A comparison with a number that is no type
+  (`x == 2.5`) shows nothing.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth
