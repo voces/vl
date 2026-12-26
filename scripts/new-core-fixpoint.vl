@@ -8,9 +8,11 @@
 // `VL_CORE=new` A builds B out of the same source, and B builds C: B and C are the same bytes.
 //
 //   --programs        then build every program that scripts/both-cores.vl runs, and the compiler, with A and with B,
-//                     on either core: the same words and the same bytes. About an hour and a half on 4 cores
+//                     on either core: the same words and the same bytes. About 35 minutes on 4 cores
 //   --only P          with --programs: those whose name starts with P
 //   --core C          with --programs: `today` or `new` alone
+//   --entry           only today's compiler: A builds E on its new core, and E builds itself to the bytes that A
+//                     writes on today's core. Four minutes, where B and C take nine
 //   --if-touched      do nothing when the branch changes nothing the new core uses
 //   --today W         the compiler that builds A, in place of build/vl-compiler.wasm
 //   --new W           a compiler with both cores to use as A
@@ -30,25 +32,33 @@ import { spawn, writeText } from "./lib/corpus"
 import { spawnJobs } from "./lib/directives"
 
 const OUT = "build/new-core-fixpoint"
-const SOURCE = "compiler/entry_tooling.vl"
+const BOTH = "compiler/entry_tooling.vl"
+const ENTRY = "compiler/entry.vl"
 
 // A compiler that stops says where, by addresses in its own file, how large that is and what it had no memory for.
 const ADDRESSES = "/^ +[0-9]+: +/d; s/(seed|allocation of) [0-9]+ bytes//"
 
-// Has `wasm` build the compiler with both cores on its new core, and prints what that took.
-function build(name: string, wasm: string): string {
+// Has `wasm` build `source` on `core`'s core, and prints what that took.
+function build(
+  name: string,
+  core: string,
+  wasm: string,
+  source: string,
+  flags: string[],
+): string {
   const out = "\{OUT}/\{name}.wasm"
   const from = monotonicNanos()
   const r = spawn(
     "env",
     [
-      "VL_CORE=new",
+      "VL_CORE=\{core}",
       "VL_NO_CACHE=1",
       "VL_GC_STATS=1",
+      "VL_COMPILE_GC_BUDGET=3584M",
       VL,
       "build",
-      SOURCE,
-      "--names",
+      source,
+      ...flags,
       "-o",
       out,
       "--compiler",
@@ -63,6 +73,27 @@ function build(name: string, wasm: string): string {
     if startsWith(l, "vl: compile gc") { print("  \{l}") }
   }
   return out
+}
+
+function isSame(a: string, b: string): boolean {
+  return spawn("cmp", [a, b]).code == 0
+}
+
+// Has `a` build today's compiler on its new core, and that compiler build itself: what `a` writes on today's core,
+// which is `today` where that has built itself.
+function buildsToday(a: string, today: string) {
+  const e = build("E", "new", a, ENTRY, [])
+  const own = build("E-builds-itself", "today", e, ENTRY, [])
+  if !isSame(own, today)
+    && !isSame(own, build("A-builds-E", "today", a, ENTRY, [])) {
+    print(
+      "today's compiler, built by the new core, builds itself in another way than A does",
+    )
+    exit(1)
+  }
+  print(
+    "today's compiler, built by the new core, writes today's \{shell("wc -c < \{own}")} bytes for itself",
+  )
 }
 
 // Builds program `$1` with both compilers and prints its path where words, exit or bytes differ.
@@ -102,7 +133,7 @@ function main(argv: string[]) {
   const valued = ["--only", "--core", "--today", "--new", "--built"]
   for a, i in argv {
     if i > 0 && includes(valued, argv[i - 1]) { continue }
-    if !includes([...valued, "--programs", "--if-touched"], a) {
+    if !includes([...valued, "--programs", "--entry", "--if-touched"], a) {
       die("new-core-fixpoint: unknown argument \{a}", 2)
     }
   }
@@ -113,11 +144,15 @@ function main(argv: string[]) {
   shell("mkdir -p \{OUT} build/both-cores")
   const today = if flag(argv, "--today") != "" { flag(argv, "--today") } else { "build/vl-compiler.wasm" }
   const a = if flag(argv, "--new") != "" { flag(argv, "--new") } else { tooling(today) }
+  if includes(argv, "--entry") {
+    buildsToday(a, today)
+    return
+  }
   let b = flag(argv, "--built")
   if b == "" {
-    b = build("B", a)
-    const c = build("C", b)
-    if spawn("cmp", [b, c]).code != 0 {
+    b = build("B", "new", a, BOTH, ["--names"])
+    const c = build("C", "new", b, BOTH, ["--names"])
+    if !isSame(b, c) {
       print("B and C differ: compare the functions of \{b} and \{c}")
       exit(1)
     }
