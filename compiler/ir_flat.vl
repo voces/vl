@@ -28,6 +28,7 @@ import {
   flatDecided,
   flatIsRec,
   flatNamed,
+  flatRowOf,
 } from "./ir_flat_rows"
 import {
   DConv,
@@ -146,6 +147,7 @@ import {
   irOpndRep,
 } from "./ir"
 import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
+import { irLateRead } from "./ir_flat_late"
 import { hiddenVars } from "./ir_rec_sroa"
 import { mValKeyHasBack } from "./ir_val_key"
 
@@ -673,9 +675,26 @@ export function flatHolds(r: i32): boolean {
   return flatIsRec(recHeapOf(nonNull(r)))
 }
 
+// Moves the reads of unit `f`'s flat lists to where their fields are used.
+function lateReads(f: IrFn) {
+  let d: IrDu | null = null
+  const count = f.irNodes.length
+  for id in 0 until count {
+    const n = f.irNodes[id]
+    const r = if n is SLet { n.lRhs } else { null }
+    if !(r is RListGet) { continue }
+    if flatRowOf(repStoreBack(nonNull(irOpndRep(f, r.lgV)))) < 0 { continue }
+    const w = d ?? irDuOf(f)
+    d = w
+    // One that no body holds is not there.
+    if irDuParent(w, id) != -2 { irLateRead(f, w, id) }
+  }
+}
+
 // Notes on each read of a flat list in `f` the slots its element is read at.
 export function flatMarkReads(f: IrFn) {
   if !flatAny() { return 0 }
+  if f.irUnit { lateReads(f) }
   let u: Unit | null = null
   for n in f.irNodes {
     const v = if n is SLet { n.lDst } else if n is SForIn { n.xfVar } else { -1 }

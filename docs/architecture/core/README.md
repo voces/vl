@@ -198,7 +198,9 @@ written union is told apart the same way, its members that are no record or text
 members may share a rep, so an arm is found by its place and not by its rep. `putInto` logs, per
 module, that a value of one type goes into a slot written at another, and `testedAs` what a test
 leaves a value known as. `layoutsOf` closes the logs of all modules: what a slot is given, every
-slot its values are read into is given too, and a record brings the slots inside it. A rep is a
+slot its values are read into is given too, and a record brings the slots inside it. A slot is given a
+record's layout only where the program makes a record with those fields (`program.vl:madeBy`), since a
+test shows a record of two types' fields that mostly no value has. A rep is a
 `RepNode`, the vocabulary of today's IR ([`rep`](../rep/README.md)).
 
 ## One module or the whole program
