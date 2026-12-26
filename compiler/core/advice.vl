@@ -6,6 +6,7 @@ import {
   BinExpr,
   Block,
   Call,
+  FieldInit,
   FuncDecl,
   Ident,
   IfStmt,
@@ -14,6 +15,7 @@ import {
   LetDecl,
   Member,
   NullLit,
+  ObjLit,
   Paren,
   RetStmt,
   TypeRef,
@@ -596,6 +598,41 @@ export function smallNote(ts: Types, to: i32, from: i32): string {
     + wants
     + "[] = []` and push each element"
     + (if wants == "u8" { ", or take zeroed bytes from `zeroBytes(n)` of \"std:bytes\"" } else { "" })
+}
+
+// The number that keeps the record named at `ix` out of `to`, where its literal has one that a small field can't hold.
+export function smallFieldNote(ts: Types, to: i32, ix: i32, a: Around): string {
+  const d = declOf(ix, a.uses)
+  const made = if d is LetDecl { nodeOr(d.letInit) } else { null }
+  const b = kindOf(ts, to)
+  if !(made is ObjLit) || b.form != "record" { return "" }
+  for f in made.objFields {
+    const x = nodeOr(f)
+    if !(x is FieldInit) || !b.names.includes(x.fiName) { continue }
+    const t = b.kids[b.names.indexOf(x.fiName)]
+    const least = if t == I8 { -128 } else if t == I16 { -32768 } else { 0 }
+    const most = if t == U8 { 255 } else if t == I8 { 127 } else if t == U16 { 65535 } else if t == I16 { 32767 } else { -1 }
+    const text = literalText(x.fiValue)
+    if most < 0 || !isWhole(text) { continue }
+    let n = 0
+    for c in text {
+      if c != '-' && n < 100000 { n = n * 10 + (c - '0') }
+    }
+    if startsWith(text, "-") { n = 0 - n }
+    if n < least || n > most {
+      return " — field `"
+        + x.fiName
+        + "` is "
+        + text
+        + ", and `"
+        + showType(ts, t)
+        + "` holds "
+        + intText(least)
+        + " to "
+        + intText(most)
+    }
+  }
+  return ""
 }
 
 // That the variable which the value at `ix` is stored in began as a whole number, or that the one at `ix`
