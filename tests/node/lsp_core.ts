@@ -174,20 +174,18 @@ const expected = async (marked: string): Promise<string> => {
 test("lsp-core: a record literal is offered the fields it lacks", { skip }, async () => {
   for (const [code, want] of RECORD_PLACES) {
     const got = await expected(TYPES + code + "\n");
-    // The core holds no value of two record types yet, and then says nothing.
-    if (code.includes("A | B") && got === "") continue;
     assertEq(got, want, code);
   }
 });
 
-test("lsp-core: a place of literals is offered them, or nothing where the core holds no such value yet", { skip }, async () => {
+test("lsp-core: a place of literals is offered them", { skip }, async () => {
   const wrong: string[] = [];
   // What a test left of a type is in the core's own order.
   const sorted = (names: string) => names.split(" ").sort().join(" ");
   const places = LITERAL_PLACES.concat(MATCH_ARMS.map(([arms, want]) => [`function f(d: D) { match d {\n${arms}\n} }`, want]));
   for (const [code, want] of places) {
     const got = await expected(TYPES + code + "\n");
-    if (sorted(got) !== sorted(want) && got !== "") wrong.push(`${code}: want ${want}, got ${got}`);
+    if (sorted(got) !== sorted(want)) wrong.push(`${code}: want ${want}, got ${got}`);
   }
   assertEq(wrong, [], "places");
   assertEq(await expected(TYPES + "go(1, ‸)\n"), '"north" "south" "east-ish"', "an argument");
@@ -325,4 +323,111 @@ print(top)
   const none = await listing(text, "nope", "--at", "6:9");
   assertEq(none.code, 1, "exit code");
   assertEq(none.err.split("\n").length, 3, "lines about what has no answer");
+});
+
+const SHAPES = `export type Dot = { x: i32 }
+export type Line = { from: i32, to: i32 }
+export type Shape = Dot | Line
+export function shapeAt(i: i32): Shape { return if i == 0 { { x: 1 } } else { { from: 1, to: 2 } } }
+`;
+const DRAWN = `import { Shape, shapeAt } from "./shapes"
+type Size = new { w: i32, h: i32 }
+get area(self: Size): i32 { return self.w * self.h }
+function grown(s: Size, by): Size { return { w: s.w + by, h: s.h } }
+function never(s, k: i32) {
+  const n = k
+  return s.name + n.nope(k) + s.area
+}
+const first = shapeAt(0)
+const big = grown({ w: 1, h: 2 }, 3)
+let h = big.area
+h = h + 1
+print(h)
+print(first is { x: i32 })
+`;
+const drawnReader = wrapStdReader((key: string) => key.includes("shapes") ? SHAPES : undefined);
+type Named = { range: { start: { line: number; character: number }; end: { character: number } }; isDecl?: boolean };
+const DRAWN_KEY = "/w/drawn.vl";
+// The text of `line:character` places as `name@line:column`, counted from 1, in the order of the file.
+const spots = (text: string, all: readonly { line: number; char: number }[]) =>
+  all.toSorted((a, b) => a.line - b.line || a.char - b.char)
+    .map((t) => `${text.split("\n")[t.line].slice(t.char).match(/^\w*/)![0]}@${t.line + 1}:${t.char + 1}`);
+// All that the server asks about a whole file, each as one text.
+const wholeOf = async (c: WasmChecker, text: string): Promise<Record<string, string>> => {
+  const by = async <T extends { line: number; char: number }>(all: Promise<readonly T[]>, kind: (t: T) => unknown) =>
+    (await all).toSorted((a, b) => a.line - b.line || a.char - b.char)
+      .map((t) => `${spots(text, [t])[0]} ${kind(t)}`).join("\n");
+  const uses = await c.bindingsAt(text, DRAWN_KEY, drawnReader);
+  return {
+    colors: await by(c.tokensAt(text, DRAWN_KEY, drawnReader), (t) => ["variable", "parameter", "function"][t.bindKind]),
+    fields: await by(c.memberTokensAt!(text, DRAWN_KEY, drawnReader), (t) => t.isMethod ? "method" : t.isGetter ? "getter" : "field"),
+    hints: (await c.inlayHintsAt(text, DRAWN_KEY, drawnReader)).toSorted((a, b) => a.line - b.line || a.col - b.col)
+      .map((h) => `${h.line}:${h.col} ${["", "gives ", "for "][h.kind]}${h.type}`).join("\n"),
+    uses: uses.map((u) => {
+      const to = u.decl === undefined ? "-" : `${u.decl.key.split("/").at(-1)}:${u.decl.line + 1}:${u.decl.character + 1}`;
+      return `${u.range.start.line + 1}:${u.range.start.character + 1} ${to}`;
+    }).sort().join("\n"),
+  };
+};
+
+test("lsp-core: references, highlights and colors of a file", { skip }, async () => {
+  const same = async (line: number, word: string) => {
+    const all: readonly Named[] = await checker!.occurrencesAt(DRAWN, DRAWN_KEY, drawnReader, line - 1, DRAWN.split("\n")[line - 1].search(`\\b${word}\\b`));
+    return spots(DRAWN, all.map((r) => ({ line: r.range.start.line, char: r.range.start.character }))).join(" ");
+  };
+  assertEq(await same(11, "h"), "h@11:5 h@12:1 h@12:5 h@13:7", "a variable, not the field of its name");
+  assertEq(await same(4, "by"), "by@4:25 by@4:55", "a parameter");
+  assertEq(await same(6, "n"), "n@6:9 n@7:19", "a variable of a function that nothing calls");
+  assertEq(await same(3, "area"), "area@3:5 area@11:13", "a getter");
+  assertEq(await same(9, "shapeAt"), "shapeAt@9:15", "an imported name, whose place in the import the server adds");
+  const { colors, fields } = await wholeOf(checker!, DRAWN);
+  for (const line of ["shapeAt@9:15 function", "grown@4:10 function", "by@4:55 parameter", "h@12:1 variable", "k@7:26 parameter"]) {
+    assertEq(colors.split("\n").includes(line), true, `${line} in\n${colors}`);
+  }
+  for (const line of ["w@4:51 field", "area@11:13 getter", "name@7:12 field", "nope@7:21 method"]) {
+    assertEq(fields.split("\n").includes(line), true, `${line} in\n${fields}`);
+  }
+});
+
+test("lsp-core: inlay hints name types, results and literal arguments", { skip }, async () => {
+  const { hints } = await wholeOf(checker!, DRAWN);
+  assertEq(hints, `4:26 i32
+6:9 i32
+9:11 Shape
+9:22 for i
+10:9 Size
+10:34 for by
+11:5 i32`, "hints");
+  // `null` stands beside the name.
+  const text = `import { Shape, shapeAt } from "./shapes"
+function maybe(i: i32) { return if i > 1 { shapeAt(i) } else { null } }
+const all = [shapeAt(1)]
+const m = maybe(2)
+print(all.length)
+print(m == null)
+`;
+  assertEq((await wholeOf(checker!, text)).hints.split("\n").filter((h) => !h.includes(" for ")).join("\n"),
+    "2:14 gives Shape | null\n3:9 Shape[]\n4:7 Shape | null", "a union by its name");
+});
+
+test("lsp-core: after a key a whole file reads as a check of it would", { skip }, async () => {
+  const other = load();
+  await checker!.check(DRAWN, DRAWN_KEY, drawnReader);
+  await wholeOf(checker!, DRAWN);
+  for (const [from, to] of [
+    ["  const n = k\n", "  const more = k\n  const n = more\n"],
+    ["{ return { w: s.w + by, h: s.h } }", "{\n  const w = s.w + by\n  return { w, h: s.h }\n}"],
+    ["get area(self: Size)", "// The size.\nget area(self: Size)"],
+    ["function grown(s: Size, by)", "\nfunction grown(s: Size, by)"],
+    ["  return s.name + n.nope(k) + s.area\n", "  return k\n"],
+    ["let h = big.area\n", "let h = big.area + grown(big, 2).w\n"],
+  ]) {
+    const now = DRAWN.replace(from, to);
+    const before = checker!.graphCheckCount();
+    const got = await wholeOf(checker!, now);
+    assertEq(checker!.graphCheckCount() - before, 0, `checks for ${JSON.stringify(to)}`);
+    await other.check(now, DRAWN_KEY, drawnReader);
+    const want = await wholeOf(other, now);
+    for (const k of Object.keys(want)) assertEq(got[k].split("\n").sort().join("\n"), want[k].split("\n").sort().join("\n"), `${k} after ${JSON.stringify(to)}`);
+  }
 });

@@ -577,7 +577,7 @@ connection.onHover(async (params): Promise<Hover | null> => {
 });
 
 // Inlay hints (D6): the inferred type after each declaration that lacks a visible
-// annotation (`x: i32`), within the request's range.
+// annotation (`x: i32`), and with the new core the parameter of each literal argument, within the request's range.
 connection.languages.inlayHint.on(async (params): Promise<InlayHint[]> => {
   const doc = documents.get(params.textDocument.uri);
   const ctx = featureContext(params.textDocument.uri);
@@ -585,9 +585,9 @@ connection.languages.inlayHint.on(async (params): Promise<InlayHint[]> => {
   const hints = await inlayHintsAt(doc.getText(), params.range, ctx);
   return hints.map((h): InlayHint => ({
     position: { line: h.line, character: h.char },
-    label: h.label, // `: <type>`
-    kind: InlayHintKind.Type,
-    paddingLeft: true, // keep it unobtrusive: a space before `: type`
+    label: h.label, // `: <type>`, or `<parameter>:`
+    kind: h.ofArgument ? InlayHintKind.Parameter : InlayHintKind.Type,
+    ...(h.ofArgument ? { paddingRight: true } : { paddingLeft: true }), // a space between it and the code
   }));
 });
 
