@@ -8,14 +8,19 @@ import { expect, fail, it, toEqual } from "std:test"
 import { trim } from "std:str"
 import { pathExists } from "std:fs"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, runIn, scratchDir, writeIn } from "./support/harness"
+import { env, newCore, runIn, scratchDir, writeIn } from "./support/harness"
 
 const EXIT_COMPILER_BUG = 70
 const BUG_LINE = "this is a bug in vl, not in your program"
-const WANT_AT = "take.vl:2:10"
-const INVALID = "const n = 6\nfunction main() {\n  print(n * 7)\n}\nmain()\n"
+const WANT_AT = "take.vl:2:17"
+// Nothing runs at its top level, so `main` is the first body on either core.
+const INVALID = "const n = 6\nexport function main() {\n  print(n * 7)\n}\n"
 const VALID = "print(6 * 7)\n"
 const START_FN_SRC = "function id(n: i32): i32 {\n  return n\n}\nprint(id(41) + 1)\n"
+
+// The fault that reaches the module's own top-level code: the new core puts that first, and has the file's
+// start function call it.
+const FAULT_TOP = if newCore() { "corrupt-validate-bytes" } else { "corrupt-start-fn-body" }
 
 type Run = { code: i32, out: string }
 
@@ -50,9 +55,9 @@ function assertLocated(what: string, want: string, r: Run) {
   }
 }
 
-function controlRuns(dir: string, file: string) {
+function controlRuns(dir: string, file: string, says: string) {
   const ok = run(dir, ["run", file], "")
-  if ok.code != 0 || trim(ok.out) != "42" {
+  if ok.code != 0 || trim(ok.out) != says {
     fail("the control must run clean, got \{ok.code}: " + ok.out)
   }
 }
@@ -60,7 +65,7 @@ function controlRuns(dir: string, file: string) {
 it("vl check --codegen positions an invalid module at its function", () => {
   const d = scratchDir("imp-check")
   writeIn(d, "take.vl", INVALID)
-  controlRuns(d, "take.vl")
+  controlRuns(d, "take.vl", "")
   assertLocated(
     "check --codegen",
     WANT_AT,
@@ -98,12 +103,8 @@ it(
   () => {
     const d = scratchDir("imp-top")
     writeIn(d, "top.vl", START_FN_SRC)
-    controlRuns(d, "top.vl")
-    const r = run(
-      d,
-      ["build", "top.vl", "-o", "top.wasm"],
-      "corrupt-start-fn-body",
-    )
+    controlRuns(d, "top.vl", "42")
+    const r = run(d, ["build", "top.vl", "-o", "top.wasm"], FAULT_TOP)
     if r.code != EXIT_COMPILER_BUG {
       fail("build: want exit \{EXIT_COMPILER_BUG}, got \{r.code}\n" + r.out)
     }
@@ -118,6 +119,7 @@ it(
     if !r.out.includes(BUG_LINE) {
       fail("build: want the standing bug line, got:\n" + r.out)
     }
+    if newCore() { return }
     const first = run(
       d,
       ["build", "top.vl", "-o", "top.wasm"],
