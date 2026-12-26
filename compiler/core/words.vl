@@ -17,7 +17,6 @@ import {
   tokLine,
   tokStreamLen,
 } from "../ast"
-import { nodeStartTok } from "../fmt_util"
 import { radixLitTooWideMsg } from "../check_diag_text"
 import { cexOfLexeme, cexPatternHex } from "../const_exact"
 import {
@@ -42,7 +41,6 @@ import {
   AskedPlace,
   AskedRange,
   AskedType,
-  Fault,
   Finding,
   Why,
 } from "./asked"
@@ -66,24 +64,6 @@ import { bare, placeText } from "./values"
 import { kindOf, knownAs } from "./fits"
 import { unproved } from "./types"
 
-// What `f` says at its place.
-export function sentence(ts: Types, f: Fault): string {
-  const by = f.by
-  const what = words(ts, f.asked)
-  if by == null { return what }
-  const t = nodeStartTok(by.node)
-  const at = if t < 0 { "" } else { ", at " + intText(tokLine(t)) + ":" + intText(tokCol(t) + 1) }
-  return (if by.argument < 0 { "" } else { "argument " + intText(by.argument + 1) + ": " })
-    + what
-    + " (in `"
-    + by.name
-    + "`"
-    + (if by.module == "" { "" } else { " of " + by.module })
-    + at
-    + (if by.more == 0 { "" } else { ", and " + intText(by.more) + " more there" })
-    + ")"
-}
-
 export function words(ts: Types, a: Asked): string {
   if a is AskedName { return ofName(a) }
   if a is AskedPlace { return ofPlace(a) }
@@ -99,6 +79,12 @@ export function words(ts: Types, a: Asked): string {
   if a is AskedLabel { return ofLabel(a) }
   if a is AskedRange { return "this range never runs" }
   if a is AskedNoMethod { return ofNoMethod(a) }
+  if a is AskedDefault && a.q == "reaches" {
+    return "`"
+      + a.param
+      + "` may be read before it is assigned: "
+      + (if a.name == "" { "this function reads it, and may run before then" } else { "running `" + a.name + "` here reaches it" })
+  }
   if a is AskedDefault {
     return "parameter `"
       + a.param
@@ -155,7 +141,7 @@ function ofName(a: AskedName): string {
       + a.name
       + "`: no argument binds it, and the function's own body asks it to be one type"
     "grows" => "this call to `"
-      + a.name
+      + ownName(a.name)
       + "` binds one of its types to a type built from itself, so every level of the recursion needs a new instance; recurse at the same types"
     "label" => "no parameter named '" + a.name + "'"
     "label twice" => "`" + a.name + "` is already given by an argument before this one; give it once"
@@ -171,6 +157,13 @@ function ofName(a: AskedName): string {
     "unsettled" => "compiler bug: the types of '" + a.name + "' do not settle"
     "endless" => "cannot infer a return type for '" + a.name + "' — annotate a return type"
   }
+}
+
+// The name that a function has where it is declared.
+function ownName(name: string): string {
+  const own = name.slice(name.lastIndexOf("/") + 1, name.length)
+  const at = own.indexOf("@")
+  return if at < 0 { own } else { own.slice(0, at) }
 }
 
 // Record `x`, whose field `f` has no value where `of` is `x.f`.
@@ -318,9 +311,13 @@ function ofPart(a: AskedPart, on: string): string {
       + "` is `__callsite__`, so its type must be `{ file: string, line: i32, col: i32 }` — got "
       + on
     "condition" => a.name + "-condition: expected boolean, got " + on
-    "tail" => "`"
-      + a.name
-      + "` returns "
+    "void tail" => (if a.name == "" { "this function" } else { "`" + a.name + "`" })
+      + " returns "
+      + on
+      + ", and its last statement has no value: write a `return` after it"
+      + (if on.includes(" | null") { ", such as `return null`" } else { "" })
+    "tail" => (if a.name == "" { "this function" } else { "`" + a.name + "`" })
+      + " returns "
       + on
       + ", but a block body returns a value only through `return`: write `return` before its last expression"
   }
@@ -673,28 +670,6 @@ function spreadNote(on: string): string {
     return " — a string's characters are `s.split(\"\")`, with `split` from `std:str`"
   }
   return if ["map", "set"].includes(kindShown(on)) { " — a set's or a map's values are `.values()`" } else { "" }
-}
-
-// What to do with a list or a map of numbers that would have to widen.
-export function widenNote(ts: Types, to: i32, from: i32): string {
-  const want = showType(ts, to)
-  const has = showType(ts, from)
-  if kindShown(want) != "list" || kindShown(has) != "list" { return "" }
-  const a = elementShown(want)
-  const b = elementShown(has)
-  if !(b == "i32" && (a == "i64" || a == "f64") || b == "f32" && a == "f64") {
-    return ""
-  }
-  return " — a list never widens: copy it with `.map((x) => x as "
-    + a
-    + ")`, or, to only read it, declare the place `readonly "
-    + a
-    + "[]`"
-}
-
-function elementShown(on: string): string {
-  const t = if startsWith(on, "readonly ") { on.slice(9, on.length) } else { on }
-  return t.slice(0, t.length - 2)
 }
 
 function ofView(what: string, on: string): string {

@@ -34,6 +34,8 @@ don't change when another module does.
 | `names.vl` | which declaration a name means, and what is wrong with a name | `compiler/core/names.vl:namesOf`, `compiler/core/name_words.vl:nameWords` |
 | `syntax.vl` | what is wrong with a number or an `extern` whatever its type | `compiler/core/syntax.vl:wrongNumbers`, `compiler/core/syntax.vl:wrongExterns` |
 | `words.vl`, `place_words.vl` | the sentence of a fault, from its facts and from the text around it | `compiler/core/words.vl:words`, `compiler/core/place_words.vl:wordsAt` |
+| `advice.vl` | what a sentence adds about how to put a mistake right | `compiler/core/advice.vl:widerNote`, `compiler/core/advice.vl:nullNote` |
+| `around.vl` | what holds a node, and how a value is written | `compiler/core/around.vl:aroundAll` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 
 One function answers each question. A caller that combines two of them to decide a third is asking
