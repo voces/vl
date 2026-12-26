@@ -193,7 +193,8 @@ So does a call of a parameter of an exported function, where its type is written
 the exported function alone (`nulls.vl:endHere`): who calls it knows what the function handed in writes.
 
 **`typeof` of a `const`** with no written type that begins with a string, a whole number or a boolean is that literal's
-type (`tops.vl:literalNamed`, [T11.2](../../spec/functions.md#t11-2)).
+type (`tops.vl:literalNamed`, [T11.2](../../spec/functions.md#t11-2)). One that begins with a `const` whose type is written is no
+constant (`Value.annotated`).
 
 **A call through a variable** names no arguments ([T8.1](../../spec/functions.md#t8-1)), and gives a rest parameter as
 one list ([E11.3a](../../spec/expressions.md#e11-3a)). A `const` that a lambda begins is such a variable, inside a
@@ -234,6 +235,8 @@ Each of these is refused by name.
 - A function put into an export's list whose own functions are written with several types.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
+- Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function
+  reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
 - N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a
   test stands past the call wherever none of them writes what it looked at, and the module takes more than the rule does.
 - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
