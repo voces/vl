@@ -1,6 +1,6 @@
-// An `is`-chain that provably covers its union elides the LAST arm's tag comparison, and
-// only then: an `else` arm or a member the chain may not see keeps every comparison.
-// Counted as `i32.eq` (not `i32.eqz`) lines in the module's first function.
+// An `is`-chain that provably covers its union elides the LAST arm's test: one fewer than its arms.
+// An `else` arm after such a chain never runs, so the new core has no last test there either. Counted as
+// the lines of the module's largest function that compare a tag or test a type.
 
 import { expect, fail, it, toEqual } from "std:test"
 import { split, startsWith } from "std:str"
@@ -10,6 +10,7 @@ import {
   build,
   env,
   mustRun,
+  newCore,
   scratchDir,
   vl,
   writeIn,
@@ -17,7 +18,8 @@ import {
 
 const PRE = "type Circle = { r: i32 }\ntype Square = { s: i32 }\ntype Tri = { t: i32 }\n"
 
-type Spec = { name: string, src: string, want: i32, out: string }
+// `want` is how many tests the new core writes, and `today` today's.
+type Spec = { name: string, src: string, want: i32, today: i32, out: string }
 
 const PROGRAMS: Spec[] = [
   {
@@ -25,13 +27,15 @@ const PROGRAMS: Spec[] = [
     src: PRE
       + "type Shape = Circle | Square\nfunction area(sh: Shape): i32 {\n  if sh is Circle {\n    return sh.r\n  } else if sh is Square {\n    return sh.s\n  }\n}\nprint(area({ r: 2 }))\nprint(area({ s: 3 }))\n",
     want: 1,
+    today: 1,
     out: "2\n3\n",
   },
   {
     name: "with_else",
     src: PRE
       + "type Shape = Circle | Square\nfunction area(sh: Shape): i32 {\n  if sh is Circle {\n    return sh.r\n  } else if sh is Square {\n    return sh.s\n  } else {\n    return 0\n  }\n}\nprint(area({ r: 2 }))\nprint(area({ s: 3 }))\n",
-    want: 2,
+    want: 1,
+    today: 2,
     out: "2\n3\n",
   },
   {
@@ -39,27 +43,24 @@ const PROGRAMS: Spec[] = [
     src: PRE
       + "type Shape = Circle | Square | Tri\nfunction area(sh: Shape): i32 {\n  if sh is Circle {\n    return sh.r\n  } else if sh is Square {\n    return sh.s\n  } else if sh is Tri {\n    return sh.t\n  }\n}\nprint(area({ r: 2 }))\nprint(area({ s: 3 }))\nprint(area({ t: 4 }))\n",
     want: 2,
+    today: 2,
     out: "2\n3\n4\n",
   },
 ]
 
-// The `i32.eq` lines in the first `(func …)` of `wat`, up to the next function or export.
-function firstFuncEqs(wat: string): i32 {
-  let inFirst = false
-  let seen = false
+// The tests of a tag or a type in the function of `wat` that has the most.
+function testsIn(wat: string): i32 {
   let n = 0
+  let most = 0
   for l in split(wat, "\n") {
-    if startsWith(l, " (func ") || startsWith(l, " (export ") {
-      if seen { return n }
-      if startsWith(l, " (func ") {
-        seen = true
-        inFirst = true
-      }
+    if startsWith(l, " (func ") { n = 0 }
+    if l.includes("i32.eq") && !l.includes("i32.eqz")
+      || l.includes("ref.test") {
+      n += 1
+      if n > most { most = n }
     }
-    if inFirst && l.includes("i32.eq") && !l.includes("i32.eqz") { n = n + 1 }
   }
-  if !seen { fail("no function in the disassembly") }
-  return n
+  return most
 }
 
 it(
@@ -75,7 +76,8 @@ it(
           "running \{p.name} failed (rc \{r.code}): " + decodeUtf8Lossy(r.stderr),
         )
       }
-      expect(firstFuncEqs(mustRun(binaryen("wasm-dis"), [w]))).toEqual(p.want)
+      const n = testsIn(mustRun(binaryen("wasm-dis"), [w, "--all-features"]))
+      expect(n).toEqual(if newCore() { p.want } else { p.today })
       expect(decodeUtf8Lossy(r.stdout)).toEqual(p.out)
     }
   },
