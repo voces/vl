@@ -49,13 +49,15 @@ import {
   F64,
   I32,
   I64,
+  NULL,
   STR,
   Types,
   U8,
   UNKNOWN,
+  V128,
   intText,
 } from "./table"
-import { membersOf, showType } from "./shapes"
+import { membersOf, same, showType } from "./shapes"
 import { mixes } from "./joins"
 import { endsWith, join, replaceAll, split, startsWith } from "std:str"
 import { bare, placeText } from "./values"
@@ -84,7 +86,7 @@ export function sentence(ts: Types, f: Fault): string {
 export function words(ts: Types, a: Asked): string {
   if a is AskedName { return ofName(a) }
   if a is AskedPlace { return ofPlace(a) }
-  if a is AskedType { return ofType(a, showType(ts, a.on)) }
+  if a is AskedType { return ofType(ts, a, showType(ts, a.on)) }
   if a is AskedPart { return ofPart(a, showType(ts, a.on)) }
   if a is AskedFit {
     return if a.q == "shown" { ofShown(ts, a) } else { ofFit(a, showType(ts, a.to), showType(ts, a.from)) }
@@ -200,7 +202,17 @@ function ofPlace(a: AskedPlace): string {
   }
 }
 
-function ofType(a: AskedType, on: string): string {
+// What a `for` over a `t`, shown as `on`, says.
+function loopText(ts: Types, t: i32, on: string): string {
+  if kindOf(ts, t).form != "record" {
+    return "for-in: expected a list, a map or a string, got " + on
+  }
+  return "a struct's fields are not a sequence, so `for … in "
+    + on
+    + "` has nothing to iterate — use a map (`Map<string, i32>`) for keyed iteration, or read the fields by name"
+}
+
+function ofType(ts: Types, a: AskedType, on: string): string {
   return match a.q {
     "index" => "cannot index " + on
     "no function" => "called value is not a function (" + on + ")"
@@ -208,6 +220,12 @@ function ofType(a: AskedType, on: string): string {
       + on
       + " needs a matching \"[]\" operator: an index that cannot be read cannot be written either"
     "spread" => "`...` spreads a list, and this is " + on + spreadNote(on)
+    "print" => "print expects one scalar or string value (i32 | i64 | f32 | f64 | boolean | string), got "
+      + on
+      + " — print the elements or fields individually, e.g. `print(xs[0])`"
+    "hole" => "an interpolation hole is `string`, i32 | i64 | boolean | f64 | f32, or a type whose own module declares `toString(self: T): string` — this one is "
+      + on
+    "loop" => loopText(ts, a.on, on)
     "no default" => "__array_new_default__ fills every slot with the element's default value, and "
       + on
       + " has none — use __array_new__(n, fill)"
@@ -234,12 +252,6 @@ function ofType(a: AskedType, on: string): string {
       + "` is a storage type, not a value type — it may be a list element (`"
       + on
       + "[]`), and a map holds values, which are `i32`"
-    "turns" => "for-in: expected a list, a map or a string, got " + on
-    "print" => "print expects one scalar or string value (i32 | i64 | f32 | f64 | boolean | string), got "
-      + on
-      + " — print the elements or fields individually, e.g. `print(xs[0])`"
-    "hole" => "an interpolation hole is `string`, i32 | i64 | boolean | f64 | f32, or a type whose own module declares `toString(self: T): string` — this one is "
-      + on
     "several fit" => "this function fits more than one member of the union "
       + on
       + "; its parameters need a type so one is chosen"
@@ -450,8 +462,46 @@ function ofPair(ts: Types, a: AskedPair, left: string, right: string): string {
       + (if [a.left, a.right].some((t) => t == F32 || t == F64) { "f64" } else { "i64" })
       + "`)"
     "part equality" => numbersApart(a.op, left, right)
+    "functions" => "`"
+      + a.op
+      + "` compares values, and a function has none: `"
+      + left
+      + "` and `"
+      + right
+      + "` can both hold a function — "
+      + functionAdvice(ts, a)
+    "vectors" => vectorText(ts, a, left, right)
     "disjoint" => "cannot compare " + left + " with " + right
   }
+}
+
+function vectorText(
+  ts: Types,
+  a: AskedPair,
+  left: string,
+  right: string,
+): string {
+  const has = (t: i32) => membersOf(ts, t).some((m) => same(ts, m, V128))
+  if !has(a.left) && !has(a.right) {
+    return left
+      + " isn't equatable (a field is not value-comparable) — it holds a 128-bit vector, so compare its other parts"
+  }
+  return "`"
+    + a.op
+    + "` does not compare 128-bit vectors: "
+    + (if has(a.left) { left } else { right })
+    + " has four lanes and no single answer — compare lane by lane (`a.eq(b)` in std:simd) and select on the mask"
+}
+
+// What to write in place of `==` over two functions.
+function functionAdvice(ts: Types, a: AskedPair): string {
+  const forms = [a.left, a.right].map((t) => {
+    const ms = membersOf(ts, t).filter((m) => knownAs(ts, m) != NULL)
+    return if ms.length == 1 { kindOf(ts, ms[0]).form } else { "" }
+  })
+  if forms.includes("") { return "narrow both to the same arm first" }
+  const is_ = "use `" + a.op + "=` for identity"
+  return if forms.includes("record") { "compare the other fields, or " + is_ } else { is_ }
 }
 
 function numbersApart(op: string, left: string, right: string): string {
