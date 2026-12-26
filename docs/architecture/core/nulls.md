@@ -7,8 +7,8 @@ variable is, or a field, an element or an entry of one at any depth.
 
 **Invariant.** A value that may be null is read by one test, whatever it is stored as, and a read
 at what a test showed is void as soon as the variable is written again, and for a field, an
-element, an entry or a variable that functions share, as soon as anything that could write it has
-run.
+element, an entry or a variable that functions share, as soon as something has run that could have
+put there a value the test did not show.
 
 ## How it works
 
@@ -68,7 +68,7 @@ A fact about a field (`o.k.j`), or about a variable that functions share, holds 
 walk counts each call and each write to a field (`bump`), and remembers the count at the last
 write of each field name and at the last call. Such a fact stands while no call and no write to a
 field of a name on its way came after it (`stands`), whatever object the write went to: two names
-may hold one object. A call counts where the function is decided (`calls.vl:callTo`), so what the
+may hold one object. The one write that leaves it is of a value of its own type, below. A call counts where the function is decided (`calls.vl:callTo`), so what the
 language does itself, as `print` where no declaration takes the name, ends nothing.
 
 An operand keeps what a test found in it only while no later operand of the same expression writes there: the
@@ -119,7 +119,7 @@ last steps have two names. The first is the place: "[#" and the key by its value
 `consts.vl:constAt` gives for a number at f32, the narrowest type a key may have, the decoded text for a string), so every spelling of one
 key has one name.
 A store at a written key counts under that name alone (`storedAt`), whatever list or map it
-writes, so it ends what is known at that key and leaves every other key. The second name,
+writes but one that its name alone reaches, so it ends what is known at that key and leaves every other key. The second name,
 "[at]", is counted once for all other statements since the last look that may write into a list
 or a map (`code.vl:changing`, `taken`): a store at any other index, a statement that takes an
 element out or moves elements, or a right-hand side that writes anything, by what the code's own
@@ -153,7 +153,19 @@ store and a test of the whole record are other mentions. No other value holds su
 of its fields says so (`Spot.own`, from `fieldSpot`), and a write to it is counted under a name of its own
 (`ownStep`) in place of the field's name: only a write through the name ends a fact about it (`wroteField`),
 that write ends nothing else and no caller hears of it, and no call ends it (`Fact.own`, read by `stands`). A
-fact one step deeper, `p.a.f`, has the field's name for `f` and ends at any write of an `f`.
+fact one step deeper, `p.a.f`, has the field's name for `f` and ends at any write of an `f`. A `const` that a
+list literal begins is a list that its name alone reaches where every identifier of its name is the list of a read or a write at an
+index, or of its `length`: a store at a written key of it is counted under a name of its own (`Spot.keyed`, read
+by `storedAt`), so it ends what is known at that key of that list alone and no caller hears of it, and a store
+at that key of another list ends nothing of it. A store at a key that is not written, and a call of something
+unknown, end what is known of its elements as of any list's.
+
+A write to a field ends what is known of every field of that name, but for a fact about the field itself that
+says no more than the written type of the value (`wroteField` notes it in `Walk.gave`, `gaveWithin` reads it):
+whichever record the write went to, each field of that name holds either what it held or that value. So
+`q.f = { r: 5 }` leaves `p.f` not null, and `q.f = null` ends it. A fact whose type a test looked inside
+(`p.f is B` where `B` is told by its fields) ends at every write: the value written is known by its written
+type alone.
 
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
@@ -191,8 +203,9 @@ field may change before the call.
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
-  written key under the key's own name. The code of `==` and `!=` runs nothing of the program, so it is left
-  out of the count (`storedSoFar`, `storedNone`).
+  written key under the key's own name. The code of `==` and `!=`, and of the walk over a map
+  (`stmts.vl:mapLoop`), runs nothing of the program, so it is left out of the count (`storedSoFar`, `storedNone`).
+- Says what type a field write put: `Walk.gave`, made by `wroteField` and read by `gaveWithin` for `stands`.
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
   read by `values.vl:fault`; `Walk.parted` by every end, with the type of the parts it may reach.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
@@ -204,12 +217,13 @@ field may change before the call.
 - A read at a type that a write since the test has made wrong: the fact is void by the count of
   writes, with no list of places that end it.
 - A read of a field or a shared variable at a type that a call or a write through another name
-  has made wrong: the fact is void by the count of calls and of writes to a field of that name. A field of
+  has made wrong: the fact is void by the count of calls and of writes to a field of that name, less the writes of a value of
+  the type it says. A field of
   a record that its name alone reaches has a name that only writes through it are counted under, and is
   told that no call reaches it by `notesAlone` alone.
 - A read of an element or an entry at a type that a write into any list or map, or a call that
   makes one, has made wrong: the fact is void by one count of such statements, with no list of
-  the methods that write.
+  the methods that write. A key of a list that its name alone reaches is counted under a name of its own.
 - Two ways to ask whether a value is null: every construct calls `isNull`.
 
 ## How it is checked
@@ -221,8 +235,9 @@ print, or their refusal.
 
 - A record that its name alone reaches is found by the spelling of the name in its block, so the
   mentions of another variable of that name in the block count as its own and may make the answer no. It is a `const` begun by a record literal
-  only: not a `let` that nothing assigns, a record that a call or an `if` gives, a list, or the record inside
-  `{ a: { f: 4 } }`.
+  or a list literal only: not a `let` that nothing assigns, what a call or an `if` gives, or the record inside
+  `{ a: { f: 4 } }`. A write to an element says nothing of the type that it wrote: `ys[0] = 5` ends what is
+  known of `xs[0]` in another list that may be the same one.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`), and for a call of
   an unknown function that does write the part. Inside a function made under a test, the
@@ -232,8 +247,7 @@ print, or their refusal.
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth
   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
-  statement ends what is known of every element. In a loop, a statement that the effect table counts as
-  a store (a `for` over a map among them), and a store at another written key in the loop's own text, ends the element's fact before the loop.
+  statement ends what is known of every element. In a loop, a store at another written key in the loop's own text ends the element's fact before the loop.
 - A write to a field of a record that is one of several types starts no fact.
 - No test after a loop's end or a `break` shows anything.
 - A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
