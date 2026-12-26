@@ -133,7 +133,7 @@ other's fields lead its own (`values.vl:otherOrNull`); any other pair is refused
 record that is there is made again.
 
 **In a function value.** A function value keeps what a test showed of a constant, or of a variable that nothing
-writes again, as its type or as not null (`nulls.vl:capturedKnown`). A test told by a field ends there, since the
+writes again, as its type or as not null (`nulls.vl:handedOn`). A test told by a field ends there, since the
 field may change before the call.
 
 ## Interface

@@ -55,7 +55,7 @@ import {
 } from "./table"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
-import { freeNames } from "./functions"
+import { freeNames } from "./free_names"
 import {
   Binding,
   Fact,
@@ -328,13 +328,13 @@ export function bumpCall(
   }
   if names.length == 0 { return }
   w.tick += 1
-  const had = w.late[by]
+  const had = w.wroteBy[by]
   if had != null && had.many == names.length {
     had.tick = w.tick
   } else {
     const isPart = (name: string) => startsWith(name, "[") || name == "()"
     for name in names { w.wrote[name] = true }
-    w.late[by] = {
+    w.wroteBy[by] = {
       names,
       many: names.length,
       tick: w.tick,
@@ -344,7 +344,7 @@ export function bumpCall(
     }
   }
   w.behind = true
-  const l = w.late[by]
+  const l = w.wroteBy[by]
   if l != null && l.part { w.parted.push([w.tick, CALLED]) }
   if l != null && l.other { w.parted.push([w.tick, -1]) }
 }
@@ -354,7 +354,7 @@ export function bumpCall(
 export function catchUp(w: Walk) {
   if !w.behind { return }
   w.behind = false
-  for _by, l in w.late {
+  for _by, l in w.wroteBy {
     if l.seen == l.tick { continue }
     l.seen = l.tick
     for k in 0 until l.many {
@@ -488,8 +488,32 @@ export function asKnown(w: Walk, v: Value, node: i32): Value {
 // `v`, the value that `b` holds, as what a test showed it to be: what a function called at `node` is handed of
 // a variable around it.
 export function handedKnown(w: Walk, v: Value, b: Binding, node: i32): Value {
-  const ty = if isApart(b) { -1 } else { knownAt(w, b, "") }
+  const ty = if b.common >= 0 || shared(b) { -1 } else { knownAt(w, b, "") }
   return if ty < 0 || isGone(ty) || shapeOf(w.ts, ty) == NULL { v } else { atSpot(w, v, b, "", node) }
+}
+
+// The same for a function that may run at any time (N5.3): what a test of the variable alone showed stays true where
+// nothing writes the variable. A test that looked into the value showed what a holder of it may change.
+export function handedOn(w: Walk, v: Value, b: Binding, node: i32): Value {
+  return if b.common < 0 && isKept(w, b) { atSpot(w, v, b, "", node) } else { v }
+}
+
+// Whether what is known here of `b`, which nothing writes, holds wherever a function that captures it runs.
+function isKept(w: Walk, b: Binding): boolean {
+  const f = factOf(w, b, "")
+  const own = stepsTo(b)
+  return f != null
+    && f.steps.every((s) => own.includes(s))
+    && looksIn(w.ts, f.ty).length == 0
+    && shapeOf(w.ts, f.ty) != NULL
+}
+
+// The constant of the module that `name` means, where a test showed something of it that a function written here
+// keeps, or null.
+export function keptConst(w: Walk, name: string): Binding | null {
+  if w.known.length == 0 { return null }
+  const b = bindingOf(w, name) ?? sharedNamed(w, name)
+  return if b != null && b.cell != "" && b.fixed && isKept(w, b) { b } else { null }
 }
 
 // Notes that function `decl` is declared here. What stands now of a variable that nothing assigns again stands at each
@@ -500,27 +524,16 @@ export function declares(w: Walk, decl: i32) {
   }
 }
 
-// `v`, the value that `b` holds, as the one object of function `decl` captures it, which every read of its name has. It
-// may run after a write to what a test looked at, so it has what tests showed of the variable itself alone (N5.3).
-export function capturedKnown(
-  w: Walk,
-  v: Value,
-  b: Binding,
-  decl: i32,
-  node: i32,
-): Value {
-  const facts = w.declared[decl]
-  if facts == null {
-    // A read above the declaration has seen less, and is one of the same object.
-    w.declared[decl] = []
-    return v
-  }
+// What `go` gives where what is known of the variables is what stood at the declaration of function `decl`: every read
+// of its name has the one object, and holds the same.
+export function sinceDeclared<T>(w: Walk, decl: i32, go: () => T): T {
   const now = w.known
-  w.known = facts
-  const ty = if isApart(b) { -1 } else { knownAt(w, b, "") }
-  const known = if ty < 0 || isGone(ty) || looksIn(w.ts, ty).length > 0 { v } else { handedKnown(w, v, b, node) }
+  // A read above the declaration has seen less, and is one of the same object.
+  if !w.declared.has(decl) { w.declared[decl] = [] }
+  w.known = w.declared[decl] ?? []
+  const out = go()
   w.known = now
-  return known
+  return out
 }
 
 function atSpot(w: Walk, v: Value, b: Binding, path: string, node: i32): Value {
@@ -631,7 +644,9 @@ function amongst(w: Walk, t: i32, known: i32): i32 {
   const out: i32[] = []
   for k in membersOf(ts, known) {
     const own = plainOf(ts, k)
-    const m = all.find((x) => plainOf(ts, x) == own)
+    // One text or number that a test showed is a value of the type it is of.
+    const of = literalBase(ts, shapeOf(ts, own))
+    const m = all.find((x) => plainOf(ts, x) == own || plainOf(ts, x) == of)
     if m == null { continue }
     out.push(
       if sortOf(ts, m) == "proved" && sortOf(ts, k) != "proved" { m } else { k },
