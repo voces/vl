@@ -118,7 +118,7 @@ An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a pa
 last steps have two names. The first is the place: "[#" and the key by its value (`keyAt`: what
 `consts.vl:constAt` gives for a number at f32, the narrowest type a key may have, the decoded text for a string), so every spelling of one
 key has one name.
-A store at a written key counts under that name alone (`storedAt`), whatever list or map it
+A store at a written key counts under that name alone (`storedAt` for a list's element; `storedKey` for a map's entry, from `maps.vl:writeEntry`, which `m["k"] = v` and `m.set("k", v)` share), whatever list or map it
 writes but one that its name alone reaches, so it ends what is known at that key and leaves every other key. The second name,
 "[at]", is counted once for all other statements since the last look that may write into a list
 or a map (`code.vl:changing`, `taken`): a store at any other index, a statement that takes an
@@ -209,7 +209,7 @@ field may change before the call.
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
-  written key under the key's own name. A step of the walk over a map only reads, and
+  written key of a list under the key's own name, and `storedKey` one of a map. A step of the walk over a map only reads, and
   `changing` says so. The code of `==` and `!=` runs nothing of the program, so it is left out of the count
   (`storedSoFar`, `storedNone`).
 - Logs every end: `Walk.log`, a row by `ahead`, `mayWrite` and `bumpCall`, with what a field write put
@@ -255,7 +255,7 @@ print, or their refusal.
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth
   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
-  statement ends what is known of every element. In a loop, a store at another written key in the loop's own text ends the element's fact before the loop.
+  statement ends what is known of every element, and so do a map's `delete` and a set's `add`. A map's `set` starts no fact of what it stored. In a loop, a store at another written key in the loop's own text ends the element's fact before the loop.
 - A write to a field of a record that is one of several types starts no fact.
 - A test of the `length` of a list, a map or a set shows nothing: it is no part (`spotOf`), since every store
   and method may change it.
