@@ -47,6 +47,7 @@ import { isOpen } from "./opens"
 import { elementOf, fieldOf, join, split, splitByField } from "./joins"
 import { testedAt, writtenType } from "./tests"
 import { looksIn } from "./looked"
+import { ownRecords } from "./own_records"
 import { madeAlone } from "./made"
 import { isPrint, sharedNamed } from "./tops"
 import {
@@ -71,7 +72,6 @@ import {
   Binding,
   End,
   Fact,
-  LENT,
   Run,
   Value,
   Walk,
@@ -293,10 +293,7 @@ export function isPut(w: Walk, at: i32): boolean {
 
 // When a write or a call last ended what is known of parts named `name`, or -1.
 function endedAt(w: Walk, name: string): i32 {
-  if w.i.leans.length > 0 {
-    w.i.relied.add(name)
-    w.i.relied.add(LENT)
-  }
+  if w.i.leans.length > 0 { w.i.relied.add(name) }
   catchUp(w)
   return w.ended[name] ?? -1
 }
@@ -438,26 +435,20 @@ export function bumpCall(w: Walk, names: string[] | null, by: string) {
     return
   }
   if names.length == 0 { return }
-  if w.run.lent.length > 0 && names.includes(LENT) {
-    for f in w.known {
-      if f.ends && stands(w, f) { lend(w, f.steps, w.b.node) }
-    }
-  }
   w.tick += 1
   const had = w.wroteBy[by]
   if had != null && had.many == names.length {
     had.tick = w.tick
   } else {
     const isPart = (name: string) => startsWith(name, "[") || name == "()"
-    const said = names.filter((name) => name != LENT)
     for name in names { w.wrote[name] = true }
     w.wroteBy[by] = {
       names,
       many: names.length,
       tick: w.tick,
       seen: 0,
-      part: said.some(isPart),
-      other: !said.every(isPart),
+      part: names.some(isPart),
+      other: !names.every(isPart),
     }
   }
   w.behind = true
@@ -489,14 +480,6 @@ export function catchUp(w: Walk) {
   }
 }
 
-// Notes that what a test showed by looking at `steps` is taken to hold, at `node`, past a call through a slot which a
-// module above may put functions into: the program is asked what those write.
-function lend(w: Walk, steps: string[], node: i32) {
-  for s in steps {
-    if !w.lends.has(s) { w.lends[s] = node }
-  }
-}
-
 // What this walk wrote, with `had`, what an earlier walk of the same function did.
 export function endsOf(w: Walk, had: string[]): string[] {
   taken(w)
@@ -514,7 +497,7 @@ export function endsOf(w: Walk, had: string[]): string[] {
 
 // A variable or a field of one, at any depth, that a fact can be about.
 // `steps` are the names whose writes end a fact about it, `plain` its fields' names, and `own` says that it is
-// a field of a record that its name alone reaches.
+// a field of a record that its name alone reaches, or that its module keeps to itself.
 type Spot = {
   b: Binding,
   path: string,
@@ -572,11 +555,12 @@ function spotOf(w: Walk, node: i32): Spot | null {
 
 // The field `field` of the part `of`.
 function fieldSpot(w: Walk, of: Spot, field: string): Spot {
-  const own = of.path == "" && isAlone(w, of.b)
+  const alone = of.path == "" && isAlone(w, of.b)
+  const own = alone || of.path == "" && isOurs(w, of.b)
   return {
     b: of.b,
     path: of.path + "." + field,
-    steps: of.steps.concat([if own { ownStep(of.b, field) } else { field }]),
+    steps: of.steps.concat([if alone { ownStep(of.b, field) } else { field }]),
     plain: of.plain.concat([field]),
     own,
     keyed: "",
@@ -592,6 +576,13 @@ function ownStep(b: Binding, field: string): string {
 }
 
 function isAlone(w: Walk, b: Binding): boolean { return w.alone.has(b.node) }
+
+// Whether `b` is a constant of the module whose record no function can change.
+function isOurs(w: Walk, b: Binding): boolean {
+  return b.fixed
+    && w.m.tops[b.name] == b.node
+    && ownRecords(w.m).includes(b.name)
+}
 
 // Notes whether `decl`, a statement of the block `nodes`, declares a record that nothing but its own name
 // reaches: a `const` that a record literal begins, each mention of which in the block reads or writes one of the
@@ -658,7 +649,7 @@ export function wroteField(
   value: i32,
 ) {
   const s = spotOf(w, node)
-  if s != null && s.own {
+  if s != null && s.own && isAlone(w, s.b) {
     ahead(w, s.steps[s.steps.length - 1])
     return
   }
@@ -1277,7 +1268,6 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
   const looked = looksIn(w.ts, v.ty)
   if looked.length == 0 { return }
   const ended = (name: string) => endedAt(w, name) > since
-  if ended(LENT) { lend(w, looked, w.b.node) }
   if looked.some(ended) || ended("()") && looked.includes("[]") {
     asDeclared(w, v)
   } else if ended("()") && !w.trusts.has(v.ty) {
@@ -1290,7 +1280,6 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
 export function restsOnWrites(w: Walk, v: Value, since: i32, node: i32) {
   const ended = (name: string) => endedAt(w, name) > since
   const looked = looksIn(w.ts, v.ty)
-  if ended(LENT) { lend(w, looked, node) }
   if looked.some(ended) || looked.length > 0 && ended("()") {
     if !w.trusts.has(v.ty) { w.trusts[v.ty] = node }
   }
@@ -1384,7 +1373,6 @@ export function partHolds(
   if since("()") || p.steps.slice(0, p.steps.length - own).some(since) {
     return
   }
-  if since(LENT) { lend(w, p.steps, node) }
   w.known.push(
     {
       slot: p.b.slot,

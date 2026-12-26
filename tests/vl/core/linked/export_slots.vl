@@ -149,16 +149,17 @@ it(
   },
 )
 
-// A module that reads a field after calls of its own functions, and what `main` does with it.
-function kept(main: string[], names: string[]): Text[] {
+// A module that reads `now` after calls of its own functions, where `g.v` is a number before them.
+function kept(now: string, main: string[], names: string[]): Text[] {
   return both(
     [
       "export const g: { v: i32 | null } = { v: 1 }",
       "export const hs = [() => { print(0) }]",
       "export function run() {",
       "  if g.v != null {",
+      "    const v = g.v",
       "    for h in hs { h() }",
-      "    print(g.v + 1)",
+      "    print(" + now + " + 1)",
       "  }",
       "}",
     ],
@@ -168,96 +169,88 @@ function kept(main: string[], names: string[]): Text[] {
 }
 
 it(
-  "keeps what a test showed past a call of what an importer may put there",
+  "ends what a test showed at a call of what an importer may put there, whatever the program puts",
   () => {
-    expect(printsAll("export-kept", kept(["run()"], ["run"]))).toEqual("0 2")
+    const past = "operator '+' is not defined for i32 | null and i32 — `g.v` may be `null` again here: a call or a write since the test may have changed it. Name the value first, `const v = g.v`, then test and use `v`"
+    expect(wrongIn(kept("g.v", ["run()"], ["run"]))).toEqual(past)
+    expect(
+      wrongIn(
+        kept("g.v", ["hs.push(() => { g.v = null })", "run()"], ["g", "hs", "run"]),
+      ),
+    ).toEqual(
+      past,
+    )
+    expect(
+      printsAll(
+        "export-named-first",
+        kept("v", ["hs.push(() => { g.v = null })", "run()"], ["g", "hs", "run"]),
+      ),
+    ).toEqual(
+      "0 2",
+    )
+  },
+)
+
+it(
+  "ends it at a call of a parameter of an export, but for what is known of a parameter itself",
+  () => {
+    const lib = (f: string, now: string) => [
+      "let own: i32 | null = 1",
+      "export function clear() { own = null }",
+      "export function get(p: i32 | null, " + f + "): i32 {",
+      "  if p != null && own != null {",
+      "    const kept = own",
+      "    f()",
+      "    return p + " + now,
+      "  }",
+      "  return 0",
+      "}",
+    ]
+    const main = ["print(get(3, () => { print(2) }))", "clear()"]
+    const no = "operator '+' is not defined for i32 and i32 | null"
+    const more = " — `own` may be `null` again here: a call or a write since the test may have changed it. Name the value first, `const v = own`, then test and use `v`"
+    for f in ["f", "f: () => void"] {
+      const says = if f == "f" { "argument 2: " + no + " (in `get` of lib, at 7:12)" } else { no + more }
+      expect(wrongIn(both(lib(f, "own"), main, ["clear", "get"]))).toEqual(says)
+      expect(
+        printsAll(
+          "export-parameter",
+          both(lib(f, "kept"), main, ["clear", "get"]),
+        ),
+      ).toEqual(
+        "2 4",
+      )
+    }
+  },
+)
+
+it(
+  "ends it for a caller of such a function, but for a record that the caller's module keeps to itself",
+  () => {
+    const main = (f: string) => [
+      "const o: { w: i32 | null } = { w: 5 }",
+      "let n = 0",
+      f,
+      "function show(p: i32 | null) {",
+      "  if o.w != null && p != null {",
+      "    run()",
+      "    print(p + n)",
+      "    print(o.w + n)",
+      "  }",
+      "}",
+      "show(7)",
+    ]
     expect(
       printsAll(
         "export-kept-by-another",
-        kept(
-          [
-            "const o: { w: i32 | null } = { w: 5 }",
-            "let n = 0",
-            "hs.push(() => { n += 1 })",
-            "function show() {",
-            "  if o.w != null {",
-            "    run()",
-            "    print(o.w + n)",
-            "  }",
-            "}",
-            "show()",
-          ],
-          ["hs", "run"],
-        ),
+        kept("v", main("hs.push(() => { n += 1 })"), ["hs", "run"]),
       ),
     ).toEqual(
-      "0 2 6",
+      "0 2 8 6",
     )
-  },
-)
-
-it(
-  "refuses that where an importer puts one there that writes the place",
-  () => {
-    const past = "not built yet: what a test showed of a part, past a call of a function that another module put here"
-    expect(
-      wrongIn(
-        kept(["hs.push(() => { g.v = null })", "run()"], ["g", "hs", "run"]),
-      ),
-    ).toEqual(
-      past,
-    )
-    expect(
-      wrongIn(
-        kept(
-          [
-            "const o: { w: i32 | null } = { w: 5 }",
-            "const f = () => { o.w = null }",
-            "hs[0] = f",
-            "if o.w != null {",
-            "  run()",
-            "  print(o.w + 1)",
-            "}",
-          ],
-          ["hs", "run"],
-        ),
-      ),
-    ).toEqual(
-      past,
-    )
-  },
-)
-
-it(
-  "counts a function that the module itself put into another of its lists",
-  () => {
-    const lib = [
-      "export let cur: string | null = \"abc\"",
-      "export const pages = [(q: string) => q]",
-      "export const others = [(q: string) => {",
-      "  cur = null",
-      "  return q",
-      "}]",
-      "export function serve(q: string): i32 {",
-      "  if cur != null {",
-      "    print(pages[pages.length - 1](q))",
-      "    return cur.length",
-      "  }",
-      "  return -1",
-      "}",
-    ]
-    for put in [
-      "pages.push(others[0])",
-      "const o = others\npages[0] = o[o.length - 1]",
-      "for f in others { pages.push(f) }",
-      "pages.push(...others)",
-    ] {
-      expect(
-        wrongIn(
-          both(lib, [put, "print(serve(\"a\"))"], ["others", "pages", "serve"]),
-        ),
-      ).toEqual(
-        "not built yet: what a test showed of a part, past a call of a function that another module put here",
+    for f in ["hs.push(() => { o.w = null })", "const all = [o]"] {
+      expect(wrongIn(kept("v", main(f), ["hs", "run"]))).toEqual(
+        "operator '+' is not defined for i32 | null and i32 — `o.w` may be `null` again here: a call or a write since the test may have changed it. Name the value first, `const v = o.w`, then test and use `v`",
       )
     }
   },
@@ -297,7 +290,7 @@ it(
       },
     ]
     expect(wrongIn(texts("reg([() => { g.v = null }])"))).toEqual(
-      "not built yet: what a test showed of a part, past a call of a function that another module put here",
+      "operator '+' is not defined for i32 | null and i32 — `g.v` may be `null` again here: a call or a write since the test may have changed it. Name the value first, `const v = g.v`, then test and use `v`",
     )
   },
 )

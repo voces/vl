@@ -137,7 +137,6 @@ import { calledLocal, holdsMethod, keepsWhole, passedTo } from "./functions"
 import { isListCall, listCall } from "./list_calls"
 import { calledTok, capturedBy, functionValue, isLambda } from "./closures"
 import {
-  LENT,
   OWN,
   Value,
   Walk,
@@ -303,8 +302,11 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   }
   // The arguments may put another value where this one is read.
   const g = inVariable(w, f)
+  const guest = isHanded(w, f)
   if a != null && via == null {
-    return callTo(w, a, n, null, -1, node, g, want)
+    const v = callTo(w, a, n, null, -1, node, g, want)
+    if guest { bumpCall(w, null, "") }
+    return v
   }
   if n.callArgs.some(isSpread) {
     return unbuilt(w, node, "a spread in a call of a value")
@@ -320,12 +322,14 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   if via != null {
     sawAny(w, node)
     const v = callThrough(w, g, f.ty, n.callArgs, vs, marks, node)
-    throughEnded(w, f)
+    if guest { bumpCall(w, null, "") } else { throughEnded(w, f) }
     return v
   }
   const b = f.read
   g.read = b
-  return callOneOf(w, g, all, n.callArgs, vs, node)
+  const v = callOneOf(w, g, all, n.callArgs, vs, node)
+  if guest { bumpCall(w, null, "") }
+  return v
 }
 
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
@@ -740,7 +744,8 @@ export function callValue(
   node: i32,
 ): Value {
   const via = funcAt(w.ts, f.ty)
-  const guest = w.guest
+  // A function that this module never sees writes anything that others can reach (N5.1a).
+  const guest = w.guest || isHanded(w, f)
   w.guest = false
   if via != null {
     sawAny(w, node)
@@ -753,11 +758,15 @@ export function callValue(
       vs.map((_v) => w.b.at.length),
       node,
     )
-    if guest { bumpCall(w, [LENT], LENT) } else { throughEnded(w, f) }
+    if guest { bumpCall(w, null, "") } else { throughEnded(w, f) }
     return v
   }
   const all = functionsIn(w.ts, f.ty)
-  if all.length > 1 { return callOneOf(w, f, all, nodes, vs, node) }
+  if all.length > 1 {
+    const v = callOneOf(w, f, all, nodes, vs, node)
+    if guest { bumpCall(w, null, "") }
+    return v
+  }
   const a = functionOf(w, f.ty)
   const s = if a == null { null } else { a.sig }
   if a == null || s == null { return unbuilt(w, node, "a call of a value") }
@@ -793,7 +802,17 @@ export function callValue(
     ended,
   )
   callEnded(w, ended)
+  if guest { bumpCall(w, null, "") }
   return v
+}
+
+// Whether `f` is read from a parameter of a function that the module exports, which any function may come in through.
+function isHanded(w: Walk, f: Value): boolean {
+  const p = if f.read == null { null } else { nodeOr(f.read.node) }
+  if !(p is Param) || w.i.decl < 0 { return false }
+  const at = w.i.name.indexOf("/")
+  const own = if at < 0 { w.i.name } else { w.i.name.slice(0, at) }
+  return w.m.exports.values().some((x) => x.key == w.m.key && x.name == own)
 }
 
 // Calls `a`, a function inside this one, with `vs`, each out of the node in `nodes`, in code that runs again and again:
