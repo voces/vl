@@ -16,7 +16,7 @@ import { deliver } from "./deliver"
 import { knownAs } from "./fits"
 import { join, settle } from "./joins"
 import { numeralIn } from "./made"
-import { literalBase, membersOf, same, shapeOf } from "./shapes"
+import { isNew, literalBase, membersOf, same, shapeOf, unionOf } from "./shapes"
 import {
   F32,
   F64,
@@ -120,9 +120,55 @@ function waysOf(t: Tree): Tree[] {
   return if t.op == "pick" { waysOf(t.kids[0]).concat(waysOf(t.kids[1])) } else { [t] }
 }
 
-// Whether every number that `v` may be is written out: `v` is a constant, null, or a choice of those.
-export function isWritten(v: Value): boolean {
-  return v.tree != null || v.loose || v.ty == NULL
+// Whether `v` and `x`, the arms of a choice, go to a place of type `to` each by itself: every number that they may be is
+// written out, beside texts and nulls. Two bare constants, neither of them `coded`, are one constant instead.
+export function goesByArm(
+  ts: Types,
+  v: Value,
+  x: Value,
+  coded: boolean,
+  to: i32,
+): boolean {
+  if to < 0 || numbersOf(ts, to).length == 0 { return false }
+  if v.tree != null && x.tree != null { return coded }
+  return (isWritten(v) || isWritten(x))
+    && (isWritten(v) || isNoNumber(ts, v))
+    && (isWritten(x) || isNoNumber(ts, x))
+}
+
+// The part of place `to` that `vs`, which go there each by itself, may be.
+export function partFor(ts: Types, vs: Value[], to: i32): i32 {
+  const at = numbersOf(ts, to)
+  const bases: i32[] = []
+  for v in vs {
+    if v.tree == null {
+      for m in membersOf(ts, v.ty) {
+        bases.push(literalBase(ts, shapeOf(ts, m)))
+      }
+    } else {
+      for t in waysOf(v.tree) {
+        // A whole constant beside a decimal one goes there as what it is. A number of a type that the place
+        // doesn't name may be any of its numbers.
+        const own = aloneType(if t.op == "float" { t.kids[0] } else { t })
+        if at.includes(own) {
+          bases.push(own)
+        } else {
+          for n in at { bases.push(n) }
+        }
+      }
+    }
+  }
+  const all = membersOf(ts, to)
+  const kept = all.filter(
+    (m) => isNew(ts, m) || bases.includes(literalBase(ts, shapeOf(ts, m))),
+  )
+  return if kept.length == 0 || kept.length == all.length { to } else { unionOf(ts, kept) }
+}
+
+function isWritten(v: Value): boolean { return v.tree != null || v.loose }
+
+function isNoNumber(ts: Types, v: Value): boolean {
+  return numbersOf(ts, v.ty).length == 0 && isNumeric(ts, v.ty, true)
 }
 
 // Whether `v` chooses between a whole constant and a decimal one, which a place takes each as it is written.

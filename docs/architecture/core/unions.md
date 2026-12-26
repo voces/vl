@@ -86,9 +86,9 @@ with all of its fields, or with those alone (`records.vl:onlyOne`).
 A constant goes to a union with several nominal members that take it as the one made of the constant's own type,
 else of the first of `i32`, `i64`, `f64` and `f32` (`deliver.vl:landNew`).
 
-A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants and
+A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants, texts and
 nulls goes to its place arm by arm, however deep it is, and says nothing to the numbers beside it
-(`exprs.vl:choice`, `joints.vl:isWritten`).
+(`exprs.vl:choice`, `joints.vl:goesByArm`).
 
 **Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
 gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).
