@@ -62,6 +62,11 @@ since their uses are not in the walk. A number literal keeps its annotation wher
 number type. A function whose types a caller chooses is judged once, with nothing known of them.
 `driver.vl:reportRedundant` finds the text that `--fix` deletes.
 
+An error that `vl check --fix` repairs carries its `Repair`: the code of the repair, the token it starts at and
+the facts that the command reads (`repairs.vl:repairOf`). `driver.vl:reportWrong` writes them beside the text.
+A repair is given only where the text says the same thing to do: an import where one module has the name and
+nothing in the file is called so, and a variable's type where what it begins with can be held at it.
+
 `unused-pure-expression` is the linter's for a value without a call in it. The core adds a call whose result
 nothing uses and that does nothing else (`unused.vl`). The walk notes which statements of code each such
 call made (`Instance.drops`), and `findings.vl:agreed` asks `effects.vl` what those do once the program has

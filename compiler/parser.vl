@@ -1232,10 +1232,21 @@ function btDeclaredInScope(cx: ParseCx, name: string): boolean {
 function btLookup(cx: ParseCx, name: string): i32 {
   let i = cx.btNames.length - 1
   while i >= 0 {
-    if cx.btNames[i] == name { return i }
+    if cx.btNames[i] == name { return if cx.btBases[i] == "" { -1 } else { i } }
     i = i - 1
   }
   return -1
+}
+
+// Hides the block's `type` that type parameter `name` shares its name with, until the rows are trimmed: a
+// row with no base name is a type parameter.
+function btHide(cx: ParseCx, name: string) {
+  if btLookup(cx, name) < 0 { return 0 }
+  cx.btNames.push(name)
+  cx.btBases.push("")
+  cx.btArgs.push("")
+  cx.btIsNew.push(false)
+  return 0
 }
 
 // Trim the three scope columns back to `saved` rows (rebuilt rather than popped —
@@ -3502,6 +3513,14 @@ function parseTypeDeclArrSuffix(cx: ParseCx): i32 {
 // the source offset of a preceding `flat` modifier, or -1, and doubles as the declaration's
 // position: the formatter reprints from a verbatim slice at `pos`, which would drop `flat`.
 function parseTypeDecl(cx: ParseCx, flatAt: i32) {
+  // The row of the declaration itself stays to the end of its block, those of its type parameters don't.
+  const kept = cx.btNames.length + (if cx.btDepth > 0 { 1 } else { 0 })
+  const ix = parseTypeDeclRow(cx, flatAt)
+  if cx.btNames.length > kept { btTrimTo(cx, kept) }
+  return ix
+}
+
+function parseTypeDeclRow(cx: ParseCx, flatAt: i32): i32 {
   let p0 = peekTok().start // the `type` keyword
   if flatAt >= 0 { p0 = flatAt }
   const isFlat = flatAt >= 0
@@ -3525,6 +3544,7 @@ function parseTypeDecl(cx: ParseCx, flatAt: i32) {
     gpBase = name
     name = parseTypeDeclTyParams(name, gpNames)
   }
+  const ownParams = gpNames.length
   // A body-scoped declaration is minted unique, and the scope row goes in before the
   // body is parsed. `cx.btDepth > 0` is "inside a block", the parser's own nesting rather than a
   // list of positions. The row is pushed here so a recursive local type resolves its own
@@ -3578,6 +3598,11 @@ function parseTypeDecl(cx: ParseCx, flatAt: i32) {
   // body is parsed.
   if cx.btPendingBase != "" && (isNew == 1 || isFlat) {
     if cx.btIsNew.length > 0 { cx.btIsNew[cx.btIsNew.length - 1] = true }
+  }
+  let own = 0
+  while own < ownParams {
+    btHide(cx, gpNames[own])
+    own = own + 1
   }
   // `type N = A | B | C` — a discriminated-union alias, parsed as `member (PIPE member)*`
   // into a `UnionDecl`; a single bare name is a one-member union. A `{`-leading right side is
@@ -4668,11 +4693,14 @@ function parseFuncHead(cx: ParseCx, requireName: boolean): i32 {
   const typarams: string[] = []
   const tpBoundIxs: i32[] = []
   const tpBoundAnns: i32[] = []
+  const btSaved = cx.btNames.length
   if peekKind() == "LT" {
     advance() // "<"
     let tgoing = peekKind() == "IDENT"
     while tgoing {
-      typarams.push(advance().text)
+      const tpName = advance().text
+      typarams.push(tpName)
+      btHide(cx, tpName)
       if peekKind() == "COLON" {
         advance() // ":"
         tpBoundIxs.push(typarams.length - 1)
@@ -4687,7 +4715,7 @@ function parseFuncHead(cx: ParseCx, requireName: boolean): i32 {
     }
     expectClose("GT") // ">"
   }
-  return parseFuncTailBounded(
+  const fix = parseFuncTailBounded(
     cx,
     name,
     typarams,
@@ -4696,6 +4724,8 @@ function parseFuncHead(cx: ParseCx, requireName: boolean): i32 {
     nameTok,
     p0,
   )
+  if cx.btNames.length > btSaved { btTrimTo(cx, btSaved) }
+  return fix
 }
 
 // `parseFuncTail`, plus the bound bank. Split so the four other `parseFuncTail`

@@ -31,7 +31,10 @@ around it says its name as a value more than once, in a loop, or in a function i
 name has a variable of its own for the object (`Local.object`). The first read makes the object and the others
 take it (`closures.vl:functionValue`), and a function that says the name captures the variable. The object holds each
 variable at one type, so a function that says the name gets what the object captures at the variable's own type, with what
-a test showed of it beside (`functions.vl:keepsWhole`). A lambda makes a new object at each evaluation.
+a test showed of it beside (`functions.vl:keepsWhole`). The type of the object is known where a function that says the name
+is made (`closures.vl:formObjects`), since a module above may be the first to call that one. A variable that functions
+share is a record known by its name or by its fields alone, and the object keeps the name where a read
+gives it (`closures.vl:asKept`). A lambda makes a new object at each evaluation.
 
 **A known function.** The type of a function value names the declaration (`known`), so a call of it is
 a call by name: `dispatch.vl` and the number take no part. The function is walked at the types of that
@@ -45,6 +48,11 @@ it. The call (`sets.vl:callOneOf`) branches on the number and runs each function
 arguments, and gives each result at its own type (`exprs.vl:choose`). A set at a written type stands there function by
 function. A `let` that begins with a generic function which the program names there takes only generic ones
 (`Binding.generic`, [T9.3](../../spec/functions.md#t9-3)).
+
+**A variable whose type is a type parameter** that stands for a generic function ([T9.10](../../spec/functions.md#t9-10))
+holds what is written to it as that function (`closed_params.vl:holdsOther`). Another generic function has to have the same
+signature. One with written types goes in where the function around calls what it has of that type at those types alone,
+which is judged once its calls are known (`Walk.closings`, `closed_params.vl:judgeClosings`).
 
 **A list, a map or a field that begins with functions** is an open part of its type (`opens.vl:openFunctions`),
 so it takes each function that is written there later, by any name, also where the functions are inside
@@ -60,7 +68,7 @@ its functions, so the test is refused where only their types differ (`looks.vl:f
 
 **A function inside another** (`functions.vl`) becomes an instance that takes the variables it reads
 around it as parameters after its own. `reachedBy` finds them, by itself or through a function that it
-calls, and `bringAround` gives them their names back in the instance. A name nearer than the
+calls, also as a method (`x.f()`), and `bringAround` gives them their names back in the instance. A name nearer than the
 function's declaration doesn't hide them (`meantAt`). A function value captures the same variables,
 and a call reads them out of the object (`capturedBy`).
 
@@ -101,7 +109,9 @@ give them a type. Only a function that stands in the literal itself, at any dept
 
 A function inside another may have type parameters of its own. Its instance is named by the types of the
 instance that declares it (`Local.within`) and then its own, so its own calls and those from beside it ask for
-the same one. One that nothing calls is walked where it is declared, for what is wrong in it, when the types of
+the same one. What a call leaves open (`first([], 1)`) is named by its place, as in a call of a function of the module, so
+a function that calls itself with an empty list has one instance, not one for each level. Its body ties such a type
+parameter to what its parameters have in that place (`generics.vl:bindTypes`). One that nothing calls is walked where it is declared, for what is wrong in it, when the types of
 all its parameters are written (`walkAlone`).
 
 A function that a call gives belongs to the instance that made it, so a module where a function inside another
@@ -177,8 +187,8 @@ module: one below may have a slot of the type before an export lends it. Once th
 **What a call of a set gives** is the join of the results
 ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.
 A call of a `let` gives nothing where a function that the `let` began with (`Binding.begins`) gives nothing at that call
-([T9.15](../../spec/functions.md#t9-15)). Where each of those gives a value and a later one doesn't, the call is
-refused as not built.
+([T9.15](../../spec/functions.md#t9-15)). Where each of those gives a value and a later one doesn't, the write
+of the later one is refused (`sets.vl:refuseVoid`).
 
 **A function of the host or the machine as a value** is a known function like any other (`closures.vl:isUsable`). One of
 the machine's, such as `sqrt`, has no written types (`numbers.vl:machineAnswer`): each call works at the types of its
@@ -214,10 +224,8 @@ Each of these is refused by name.
 - A function that captures one made at its own place, eight deep: a lambda in a loop that is written to the
   variable it captures (`closures.vl:nestedIn`).
 - A function written into a container after the round in which another container met its set.
-- A function inside another with a default, or with a bound on a type parameter of its own, and one that
-  nothing calls whose parameter types are not all written.
-- A function that one function makes with an open type parameter and gives to another that decides it, and a call that
-  leaves a type parameter of an inner function open.
+- A function inside another that nothing calls and whose parameter types are not all written.
+- A function that one function makes with an open type parameter and gives to another that decides it.
 - A function that reaches one function type by two ways that make different types of what a call hands over or
   gets back, as `i32` for the one and `f64` for the other.
 - A function at a type whose result is a record that holds a function, or a list of small integers written
