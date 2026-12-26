@@ -71,8 +71,9 @@ module, calls the host, calls a function through a value of a written function t
 `as!` or a call that never returns, which it may be written for. An index or a division that may fail, a stop
 in std's own code and a loop that may not end don't count as doing something.
 
-The linter asks the types three things: whether a `+` joins strings, whether an index reads a string's
-byte, and whether a read in a dropped statement gives a scalar (`lint_facts.vl`). They are noted as
+The linter asks the types four things: whether a `+` joins strings, whether an index reads a string's
+byte, whether it reads a map that never holds `null` (`maps.vl:neverHoldsNull`), and whether a read in a
+dropped statement gives a scalar (`lint_facts.vl`). They are noted as
 findings are, the two about strings need only the callers there are, and they go to the linter's tables instead of the reader
 (`driver.vl:reportSite`).
 

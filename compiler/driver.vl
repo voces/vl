@@ -19,6 +19,7 @@ import {
   strToCps,
 } from "./strutil"
 import {
+  mimpAddAgain,
   mimpAddExport,
   mimpBegin,
   mimpExportedByNote,
@@ -384,6 +385,7 @@ import {
   plusLinkTokAt,
   strIdxCount,
   strIdxStrAt,
+  strIdxPresentAt,
   strIdxTokAt,
 } from "./check_core_state"
 import { checkNotIntrinsicImportLocal } from "./check_emit_queries"
@@ -495,6 +497,7 @@ import {
   lintSetPlusLinks,
   lintSetScalarReads,
   lintSetSource,
+  lintSetPresentReads,
   lintSetStrIndexes,
   lintSevAt,
 } from "./lint"
@@ -1430,6 +1433,7 @@ export function reportSite(node: i32, code: string) {
   const table: PlTable = match code {
     "site plus" => "plus"
     "site strIdx" => "strIdx"
+    "site present" => "present"
     _ => "scalar"
   }
   plSites.push({ table, node })
@@ -1623,11 +1627,12 @@ function checkSrcOnce(): i32 {
 
 // ── the typed sites the last check banked, for the lint ─────────────────────────
 // Per module and byte offset: `+` left operands and index receivers that checked as a string,
-// and reads under a discarded operator statement that checked as a plain scalar. Only a lint
+// index receivers that checked as a map whose values are never null, and reads under a discarded operator statement that checked as a plain scalar. Only a lint
 // paired with that check reads them (`lintUseCheck`): equal text is another program elsewhere.
 let plSrcs: string[] = []
 let plLinks: Map<i32, i32>[] = []
 let plStrIdx: Map<i32, i32>[] = []
+let plPresent: Map<i32, i32>[] = []
 let plScalar: Map<i32, i32>[] = []
 // The sites of the other build.
 let plSites: { table: PlTable, node: i32 }[] = []
@@ -1643,6 +1648,7 @@ function plusLinksClear(): i32 {
   plSrcs = []
   plLinks = []
   plStrIdx = []
+  plPresent = []
   plScalar = []
   return 0
 }
@@ -1661,6 +1667,7 @@ function plusLinksBank(): i32 {
   plSrcs = []
   plLinks = []
   plStrIdx = []
+  plPresent = []
   plScalar = []
   plBankGen = plGen
   if modKeys.length == 0 {
@@ -1678,25 +1685,27 @@ function plusLinksBank(): i32 {
     plLinks.push(e)
     const x: Map<i32, i32> = Map()
     plStrIdx.push(x)
+    plPresent.push(Map())
     const c: Map<i32, i32> = Map()
     plScalar.push(c)
     k = k + 1
   }
   plBankSites(plLinks, "plus")
   plBankSites(plStrIdx, "strIdx")
+  plBankSites(plPresent, "present")
   plBankSites(plScalar, "scalar")
   return 0
 }
 
-// The checker's three site tables `plBankSites` folds.
-type PlTable = "plus" | "strIdx" | "scalar"
+// The checker's site tables `plBankSites` folds.
+type PlTable = "plus" | "strIdx" | "present" | "scalar"
 
 // Fold the checker's rows of `table` into `banks`, one map per module: a site reads 1 only
 // when every check of it answered 1.
 function plBankSites(banks: Map<i32, i32>[], table: PlTable): i32 {
   const n = match table {
     "plus" => plusLinkCount()
-    "strIdx" => strIdxCount()
+    "strIdx" | "present" => strIdxCount()
     "scalar" => discLeafCollect()
   }
   let i = 0
@@ -1711,6 +1720,10 @@ function plBankSites(banks: Map<i32, i32>[], table: PlTable): i32 {
       "strIdx" => {
         tk = strIdxTokAt(i)
         v = strIdxStrAt(i)
+      }
+      "present" => {
+        tk = strIdxTokAt(i)
+        v = strIdxPresentAt(i)
       }
       "scalar" => {
         tk = discLeafTokAt(i)
@@ -1742,11 +1755,13 @@ function plusLinksFor(m: i32, src: string): i32 {
   if ok && m < plStrIdx.length && m < plScalar.length && plSrcs[m] == src {
     lintSetPlusLinks(plLinks[m], true)
     lintSetStrIndexes(plStrIdx[m], true)
+    lintSetPresentReads(plPresent[m])
     lintSetScalarReads(plScalar[m], true)
   } else {
     const none: Map<i32, i32> = Map()
     lintSetPlusLinks(none, false)
     lintSetStrIndexes(none, false)
+    lintSetPresentReads(none)
     lintSetScalarReads(none, false)
   }
   return 0
@@ -5073,8 +5088,8 @@ function modNotExportedNote(
 }
 
 // Fills the missing-import index for this graph, once, before any diagnostic can ask it.
-// A re-export joins only when its origin exports no such name, i.e. under a new name;
-// otherwise it names a declaration already indexed, and the declaring module is the answer.
+// A re-export under a new name joins as an export. Under the origin's own name it names a
+// declaration already indexed, and is the answer only where its module is imported already.
 function modMissingImportIndex() {
   // The written imports only: an injected home edge is no import a hint can tell the author to edit.
   const wMod: i32[] = []
@@ -5095,6 +5110,8 @@ function modMissingImportIndex() {
     const origin = modIndexOfKey(x.key)
     if origin < 0 || !modExportsHas(origin, x.name) {
       mimpAddExport(x.name, x.mod)
+    } else {
+      mimpAddAgain(x.name, x.mod, origin)
     }
   }
   return 0

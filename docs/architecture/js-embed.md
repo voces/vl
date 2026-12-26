@@ -46,7 +46,7 @@ into an instance.
 **Why the helpers are program exports and not a host-built companion.** `--closed-world`
 assumes the module allocated every GC value of its own types, so the constructors
 (`__vl_u8_new__`, `__vl_u8_set__`, `__vl_u8_from__`) must be in the program. With the readers
-exported beside them, no second module exists and the loader needs no type-section parser
+exported beside them, no second module holds the program's types and the loader needs no type-section parser
 (JS engine executors).
 
 **Why the loader, not the emitter, defers the program body.** The body is the wasm start
@@ -168,11 +168,17 @@ exports. The helpers are:
 
 - `__vl_u8_new__`, `__vl_u8_set__` and `__vl_u8_from__`, which build a `u8[]`;
 - `__vl_u8_len__` and `__vl_u8_get__`, which read one;
+- `__vl_u8_load8__` and `__vl_u8_store8__`, which read and write eight bytes as an `i64`;
 - `__vl_str_of_u8__`, which makes a `string` over a `u8[]`'s bytes;
 - `__vl_u8_of_str__`, which gives a string's bytes as a `u8[]`.
 
-The loader calls them once per byte, as print already crosses a string. A bulk path through
-memory comes later, if a program measures a need.
+A list of 64 bytes or more crosses in bulk. JS can read a GC array only by a call per byte, so the
+loader makes one small module with a page of memory (`runtime/loader.js:copierFor`). That module
+imports the word helpers and moves eight bytes per call between the two modules, and JS copies
+the page. It names none of the program's types, since the list crosses to it as an `eqref`, and it
+allocates nothing in them, so the two rules above hold for it. 1.76 MB of text takes about 4 ms
+each way on V8, against 45 ms by the byte. The last few bytes, a shorter list, and a module built
+without the word helpers go a byte a call.
 
 **The loader.**
 
@@ -228,7 +234,6 @@ vl.instance;               // the raw instance
   immutable one.
 - `__vl_str_of_u8__` trusts its caller to pass UTF-8. The loader passes only `TextEncoder`
   output, but a host that calls the export directly can build a string that is not UTF-8.
-- The helpers copy one byte per call.
 
 ## How it is checked
 

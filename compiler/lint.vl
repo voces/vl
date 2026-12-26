@@ -250,6 +250,7 @@ export function lint(progRoot: i32) {
     // again is judged as having none, never as having the previous module's.
     lintSetPlusLinks(Map(), false)
     lintSetStrIndexes(Map(), false)
+    lintSetPresentReads(Map())
     lintSetScalarReads(Map(), false)
     txSource = ""
   }
@@ -361,7 +362,24 @@ function nameReassignedIn(ix: i32, name: string) {
 // `if m.has(k) { … m[k] … }` probes the map twice, and the guard buys nothing: it does
 // not narrow the read, and cannot — `m[k]` is not a stable place, so carrying
 // "present" across needs an aliasing analysis. The fix is a spelling and there are
-// two, which is why this is `info` and names both.
+// two, which is why this is `info` and names both. Where the map may hold `null`, only the guard
+// tells a stored `null` from a missing key, so the rule fires on the reads that the check knows
+// to be of a map without one.
+
+// Those reads, by anchor byte offset: 1 on every check of it. Empty without the paired check.
+let hgrPresent: Map<i32, i32> = Map()
+
+export function lintSetPresentReads(sites: Map<i32, i32>) {
+  hgrPresent = sites
+  return 0
+}
+
+// Whether read `ix`, an index or an `as!` of one, is of a map that never holds `null`.
+function hgrNeverNull(ix: i32): boolean {
+  const n = nodeAt(ix)
+  const tk = nodeTokOf(if n is AsExpr { unwrapParen(n.asObj) } else { ix })
+  return tk >= 0 && (hgrPresent[tokStart(tk)] ?? 0) == 1
+}
 
 // Conservative: a plain-name receiver and a plain-name-or-literal key only, and it
 // declines when the guard body assigns to either or calls a mutating method on it.
@@ -385,6 +403,7 @@ function hasGuardRereadVisit(ix: i32) {
     // told the guard is the redundant half, since `as!` asserts presence on its own.
     const bang = blockRereadsAsBang(s.ifThen, rn, key)
     if bang >= 0 {
+      if !hgrNeverNull(bang) { return 0 }
       lintEmit(
         "map-has-guard-reread",
         "`"
@@ -398,7 +417,7 @@ function hasGuardRereadVisit(ix: i32) {
       return 0
     }
     const hit = blockRereads(s.ifThen, rn, key)
-    if hit >= 0 {
+    if hit >= 0 && hgrNeverNull(hit) {
       lintEmit(
         "map-has-guard-reread",
         "`"

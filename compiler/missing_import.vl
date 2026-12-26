@@ -12,6 +12,8 @@ let mimpHead: Map<string, i32> = Map()
 let mimpNext: i32[] = []
 let mimpRowName: string[] = []
 let mimpRowMod: i32[] = []
+// Re-exports under the origin's own name: module `mod` hands on `name`, which module `of` declares.
+let mimpAgain: { name: string, mod: i32, of: i32 }[] = []
 // The driver's module keys and import rows, shared by reference for the spelling.
 export let mimpKeys: string[] = []
 let mimpImpMod: i32[] = []
@@ -95,6 +97,7 @@ export function mimpBegin(
   mimpNext = []
   mimpRowName = []
   mimpRowMod = []
+  mimpAgain = []
   mimpKeys = keys
   mimpImpMod = impMod
   mimpImpKey = impKey
@@ -110,6 +113,27 @@ export function mimpAddExport(name: string, m: i32) {
   mimpRowName.push(name)
   mimpRowMod.push(m)
   return 0
+}
+
+// Records that module `m` re-exports `name`, which module `of` declares under that name.
+export function mimpAddAgain(name: string, m: i32, of: i32) {
+  mimpAgain.push({ name, mod: m, of })
+  return 0
+}
+
+// The module to import `name` from instead of `d`, which declares it: one that hands it on and
+// that `from` imports from already, unless `from` imports from `d` too. Else `d`.
+function mimpNearer(name: string, d: i32, from: i32): i32 {
+  if mimpImportsKey(from, mimpKeys[d]) { return d }
+  for r in mimpAgain {
+    if r.of == d
+      && r.mod != from
+      && r.name == name
+      && mimpImportsKey(from, mimpKeys[r.mod]) {
+      return r.mod
+    }
+  }
+  return d
 }
 
 function mimpStdBuild() {
@@ -151,7 +175,8 @@ export function mimpExportNames(from: i32): string[] {
 
 // Every specifier module `from` (-1 when the program is one file) can write to import
 // `name`: program modules, then files outside the graph (entry only), then std, without
-// duplicates. Module `skip` is left out, and so is one `from` has no correct spelling for.
+// duplicates. A module `from` imports from already stands for the declaring one it re-exports
+// from. Module `skip` is left out, and so is one `from` has no correct spelling for.
 export function mimpSpecsFor(name: string, from: i32, skip: i32): string[] {
   const out: string[] = []
   const mods: i32[] = []
@@ -162,9 +187,12 @@ export function mimpSpecsFor(name: string, from: i32, skip: i32): string[] {
     r = mimpNext[r]
   }
   // The chain runs newest first; module order reads better in a sentence.
+  const replaced: string[] = []
   let k = mods.length - 1
   while k >= 0 {
-    const spec = mimpSpecFrom(from, mods[k])
+    const d = mimpNearer(name, mods[k], from)
+    if d != mods[k] { replaced.push(mimpKeys[mods[k]]) }
+    const spec = mimpSpecFrom(from, d)
     if spec != "" && !strListHas(out, spec) { out.push(spec) }
     k = k - 1
   }
@@ -189,7 +217,11 @@ export function mimpSpecsFor(name: string, from: i32, skip: i32): string[] {
   }
   let j = std.length - 1
   while j >= 0 {
-    if std[j] != skipKey && !strListHas(out, std[j]) { out.push(std[j]) }
+    if std[j] != skipKey
+      && !strListHas(out, std[j])
+      && !strListHas(replaced, std[j]) {
+      out.push(std[j])
+    }
     j = j - 1
   }
   return out
@@ -288,6 +320,17 @@ export function mimpImportsSpec(from: i32, spec: string): boolean {
   let i = 0
   while i < mimpImpMod.length {
     if mimpImpMod[i] == m && mimpImpSpec[i] == spec { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// Whether module `from` imports something from the module keyed `key`.
+function mimpImportsKey(from: i32, key: string): boolean {
+  const m = mimpFromIx(from)
+  let i = 0
+  while i < mimpImpMod.length {
+    if mimpImpMod[i] == m && mimpImpKey[i] == key { return true }
     i = i + 1
   }
   return false
