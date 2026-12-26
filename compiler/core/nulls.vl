@@ -305,7 +305,34 @@ function stands(w: Walk, f: Fact): boolean {
   taken(w)
   const last = (name: string) => endedAt(w, name)
   return (f.rests != "free" || last("()") <= f.at || f.own)
-    && f.steps.every((s) => last(s) <= f.at)
+    && f.steps.every((s) => last(s) <= f.at || gaveWithin(w, f, s))
+}
+
+// Whether every end of the name `s` since fact `f` is a write to a field that put there a value of a type
+// that `f` says already, where `f` is about a field of that name and of nothing in it: whichever record the
+// write went to, the field that `f` is about still holds what `f` says.
+function gaveWithin(w: Walk, f: Fact, s: string): boolean {
+  // A type that no test looked inside adds no step: the steps are those of the place, and the last is its field.
+  if f.path == ""
+    || ownOf(w.ts, f.ty) != f.ty
+    || f.steps[f.steps.length - 1] != s {
+    return false
+  }
+  let t = endedAt(w, s)
+  while t > f.at {
+    const g = w.gave.find((x) => x.tick == t && x.name == s)
+    if g == null || !allAmong(w.ts, g.ty, f.ty) { return false }
+    t = g.before
+  }
+  return true
+}
+
+// Whether each member of `t` is a member of `of`.
+function allAmong(ts: Types, t: i32, of: i32): boolean {
+  const all = membersOf(ts, of)
+  return membersOf(ts, t).every(
+    (k) => all.some((x) => ownOf(ts, x) == x && same(ts, plainOf(ts, x), plainOf(ts, k))),
+  )
 }
 
 // Whether fact `f`, which stands, does so only if no function writes what its test looked at.
@@ -467,6 +494,8 @@ type Spot = {
   steps: string[],
   plain: string[],
   own: boolean,
+  // The name that a store at it is counted under, where it is a key of a list that its name alone reaches.
+  keyed: string,
 }
 
 function spotOf(w: Walk, node: i32): Spot | null {
@@ -485,8 +514,9 @@ function spotOf(w: Walk, node: i32): Spot | null {
     if key == "" || w.gotten.has(bare(node)) { return null }
     const of = spotOf(w, n.idxArr)
     if of == null { return null }
+    const keyed = if of.path == "" && isAlone(w, of.b) { ownStep(of.b, AT + key) } else { "" }
     const steps = of.steps.slice(0, of.steps.length)
-    steps.push(AT + key)
+    steps.push(if keyed == "" { AT + key } else { keyed })
     steps.push("[at]")
     return {
       b: of.b,
@@ -494,13 +524,14 @@ function spotOf(w: Walk, node: i32): Spot | null {
       steps,
       plain: of.plain.concat([AT + key, "[at]"]),
       own: false,
+      keyed,
     }
   }
   // Any other expression is no part of a variable.
   const name = if n is Ident { n.identName } else { "" }
   const own = bindingOf(w, name)
   const b = if own == null && name != "" { sharedNamed(w, name) } else { own }
-  return if b == null || b.tree != null || b.text != null { null } else { { b, path: "", steps: stepsTo(b), plain: stepsTo(b), own: false } }
+  return if b == null || b.tree != null || b.text != null { null } else { { b, path: "", steps: stepsTo(b), plain: stepsTo(b), own: false, keyed: "" } }
 }
 
 // The field `field` of the part `of`.
@@ -512,6 +543,7 @@ function fieldSpot(w: Walk, of: Spot, field: string): Spot {
     steps: of.steps.concat([if own { ownStep(of.b, field) } else { field }]),
     plain: of.plain.concat([field]),
     own,
+    keyed: "",
   }
 }
 
@@ -533,53 +565,72 @@ export function notesAlone(w: Walk, nodes: i32[], decl: i32) {
   const n = nodeAt(decl)
   if !(n is LetDecl) || n.letKw != "const" || n.letInit < 0 { return }
   const made = nodeAt(bare(n.letInit))
-  if !(made is ObjLit) { return }
-  const fields: string[] = []
-  for f in made.objFields {
-    const x = nodeAt(f)
-    if x is FieldInit { fields.push(x.fiName) }
+  // A new list is read and written at its indexes, and has a length.
+  const fields: string[] = if made is ArrayLit { ["length"] } else { [] }
+  if made is ObjLit {
+    for f in made.objFields {
+      const x = nodeAt(f)
+      if x is FieldInit { fields.push(x.fiName) }
+    }
+  } else if !(made is ArrayLit) {
+    return
   }
-  if nodes.every((s) => usesParts(s, n.letName, fields, false)) {
-    w.alone[decl] = true
-  }
+  const use: Mention = { name: n.letName, fields, indexed: made is ArrayLit }
+  if nodes.every((s) => usesParts(s, use, false)) { w.alone[decl] = true }
 }
+
+// How the block of a new record or list may mention it: by the fields `fields`, and at an index.
+type Mention = { name: string, fields: string[], indexed: boolean }
 
 // Whether every identifier spelt `name` under `node` is the object of a read or a write of one of `fields`.
 // `inner` says that `node` is in a function made in the block, or in a form that names places. One that another
 // declaration of the name binds counts too: the answer is then no where it could be yes, never the reverse.
-function usesParts(
-  node: i32,
-  name: string,
-  fields: string[],
-  inner: boolean,
-): boolean {
+function usesParts(node: i32, u: Mention, inner: boolean): boolean {
   if node < 0 { return true }
   const n = nodeAt(node)
-  if n is Ident { return n.identName != name }
+  if n is Ident { return n.identName != u.name }
   const of = if n is Member { nodeAt(n.memObj) } else if n is OptMember { nodeAt(n.omObj) } else { null }
-  if of is Ident && of.identName == name {
+  if of is Ident && of.identName == u.name {
     const field = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
-    return !inner && fields.includes(field)
+    return !inner && u.fields.includes(field)
+  }
+  const list = if n is Index { nodeAt(n.idxArr) } else { null }
+  if n is Index && list is Ident && list.identName == u.name {
+    return !inner && u.indexed && usesParts(n.idxIndex, u, inner)
   }
   // A method takes what it is called on.
   if n is Call
     && n.callFn >= 0
-    && !usesParts(objectOf(n.callFn), name, [], inner) {
+    && !usesParts(
+      objectOf(n.callFn),
+      { name: u.name, fields: [], indexed: false },
+      inner,
+    ) {
     return false
   }
   const within = inner || n is FuncDecl || n is ShapeForm
-  return nodeChildren(node).every((k) => usesParts(k, name, fields, within))
+  return nodeChildren(node).every((k) => usesParts(k, u, within))
 }
 
 // Notes the write to the field at `node`, which is named `name`. One into a record that its name alone reaches
 // ends what is known of that record only, and no caller needs to hear of it.
-export function wroteField(w: Walk, node: i32, name: string) {
+export function wroteField(
+  w: Walk,
+  node: i32,
+  name: string,
+  field: i32,
+  value: i32,
+) {
   const s = spotOf(w, node)
   if s != null && s.own {
     ahead(w, s.steps[s.steps.length - 1])
-  } else {
-    bump(w, name)
+    return
   }
+  const before = endedAt(w, name)
+  bump(w, name)
+  if isGone(field) || isGone(value) { return }
+  const held = heldBy(w.ts, field, value)
+  if held != NEVER { w.gave.push({ tick: w.tick, name, ty: held, before }) }
 }
 
 // The node that the field read at `node` reads from, or -1.
@@ -625,7 +676,13 @@ export function storedAt(w: Walk, at: i32) {
   const key = if n is Index { keyAt(n.idxIndex) } else { "" }
   if key == "" || !storedLast(w.b) || w.b.changes != w.changed + 1 { return }
   w.changed = w.b.changes
-  bump(w, AT + key, NO_PART)
+  // A store into a list that its name alone reaches is one that no caller needs to hear of.
+  const s = spotOf(w, at)
+  if s != null && s.keyed != "" {
+    ahead(w, s.keyed, NO_PART)
+  } else {
+    bump(w, AT + key, NO_PART)
+  }
 }
 
 // What a call that writes `b` itself says that it writes.
@@ -1462,6 +1519,7 @@ function showPart(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
     steps: p.steps.slice(0, p.steps.length - 1),
     plain: p.plain.slice(0, p.plain.length - 1),
     own: false,
+    keyed: "",
   }
   const o = typeOf(w, of)
   if o >= 0 && membersOf(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {

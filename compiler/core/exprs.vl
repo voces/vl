@@ -295,9 +295,9 @@ import {
   wroteShared,
 } from "./nulls"
 import { bothLists, listLiteral, lookedAt } from "./build_lists"
-import { heldAt, slotType, varies } from "./types"
+import { funcOf, heldAt, slotType, varies } from "./types"
 import { calledTok, functionValue, isUsable } from "./closures"
-import { isConcrete } from "./known_funcs"
+import { functionOf, isConcrete } from "./known_funcs"
 import { calledLocal, lambdaHere, passedTo } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { halfBuilt, isFinished, underWay } from "./building"
@@ -492,6 +492,23 @@ function names(w: Walk, node: i32, b: Binding) {
   h.means[node] = nameTokOf(b.node, b.name)
 }
 
+// Whether each function of `t` can be held at the written type of the functions of `like`.
+function keepsAs(w: Walk, t: i32, like: i32): boolean {
+  return functionsIn(w.ts, like).every((m) => {
+    const a = functionOf(w, m)
+    const s = if a == null { null } else { a.sig }
+    if s == null || s.params.some((p) => p < 0) { return false }
+    const plainly = s.params.map((_p) => false)
+    const to = funcOf(
+      w.ts,
+      s.params,
+      plainly,
+      if s.result < 0 { VOID } else { s.result },
+    )
+    return functionsIn(w.ts, t).every((f) => w.ts.knownFits(f, to))
+  })
+}
+
 // Stores `v`, the value of `node`, in binding `b`; the value of the assignment where it is `used`.
 function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
@@ -512,7 +529,8 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     }
   }
   if b.generic && isConcrete(w, v.ty) {
-    fault(w, node, { q: "generic let", on: v.ty, name: b.name })
+    const q: "generic let" | "generic let apart" = if keepsAs(w, b.ty, v.ty) { "generic let" } else { "generic let apart" }
+    fault(w, node, { q, on: v.ty, name: b.name })
   }
   const known = knownAs(w.ts, b.ty)
   const all = if b.written && b.width < 0 { wholeType(w, b, v) } else { NEVER }
@@ -701,7 +719,7 @@ function assignment(
     }
     const b = underWay(w, field.memObj)
     const wrote = if b != null { givePart(w, b, n, field, used, note) } else { writeField(w, n, field, node, used, joinWith, note) }
-    wroteField(w, at, field.memProp)
+    wroteField(w, at, field.memProp, put[0], put[1])
     logStore(w, field.memProp, put[1])
     partHolds(w, at, put[0], put[1], before)
     return wrote
