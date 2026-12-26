@@ -1,0 +1,57 @@
+// The errors found in a program's types, whichever core checked it: the rows, and which tokens an
+// error at a node covers. The driver reads them for `vl check`, `vl build` and the editor.
+
+import {
+  FuncDecl,
+  LetDecl,
+  Member,
+  OptMember,
+  TypeDecl,
+  UnionDecl,
+} from "./ast"
+import { P, declNameTokOf, nodeAt, tokStreamLen } from "./ast"
+import { nodeLastTok, nodeStartTok } from "./fmt_util"
+
+// A type diagnostic: a message, the node it is raised at, 1-based `tline` (0 = no position)
+// and 0-based `tcol` for the start, and `tendTok` — the TOKEN the span ends at, so
+// `diagEndLine` and `diagEndCol` read one token and cannot disagree; `-1` for no end.
+// `tcode` is the stable category code, `""` for a soundness verdict; `tdata` the payload.
+export type TDiag = {
+  tmsg: string,
+  tat: i32,
+  tline: i32,
+  tcol: i32,
+  tendTok: i32,
+  tcode: string,
+  tdata: string,
+}
+
+// The errors of the program being checked, in the order they were raised.
+export let E: { diags: TDiag[] } = { diags: [] }
+
+// The first and last token an error at node `at` covers, or null when nothing places it. A node
+// whose own name is the subject covers that one token: a declaration's declared name, a member
+// access's property. Every other node is covered whole, across lines.
+export function errorTokens(at: i32): { first: i32, last: i32 } | null {
+  if at >= 0 && at < P.nodes.length {
+    const n = nodeAt(at)
+    // A loop's binder and a parameter's name carry `declNameTok` too, and neither is its
+    // construct's subject: the diagnostics there are about the loop and the parameter.
+    if n is FuncDecl || n is TypeDecl || n is UnionDecl || n is LetDecl {
+      const name = declNameTokOf(at)
+      if name >= 0 && name < tokStreamLen() {
+        return { first: name, last: name }
+      }
+    } else if n is Member || n is OptMember {
+      const name = nodeLastTok(at)
+      if name >= 0 { return { first: name, last: name } }
+    }
+  }
+  const last = nodeLastTok(at)
+  const first = nodeStartTok(at)
+  // Both tokens are of the node's own module; a last token at or before the start is a one-token node.
+  if first >= 0 {
+    return { first, last: if last < first { first } else { last } }
+  }
+  return if last >= 0 { { first: last, last } } else { null }
+}
