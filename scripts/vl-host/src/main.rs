@@ -5847,6 +5847,7 @@ fn compile_test_file_cold(
     g.stage_argv(["test", path].into_iter().chain(flags.split('\n')))?;
     g.stage_vl_root_and_cwd()?;
     arm_core(&mut g)?;
+    g.switch("setOneShot", 1, "")?;
     g.call("cliTestPoolStage", 2)?;
     let mut bytes: Option<Vec<u8>> = None;
     let mut printed = String::new();
