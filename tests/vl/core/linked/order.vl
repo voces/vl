@@ -235,3 +235,84 @@ it("moves a function that goes where null may be up past a change", () => {
     "xs f",
   )
 })
+
+it(
+  "moves nothing past a call of a function that a list, map or record holds",
+  () => {
+    const printing = "const fs: (() => i32)[] = []\n"
+      + "fs.push(() => {\n"
+      + "  print(\"side\")\n"
+      + "  return 4\n"
+      + "})\n"
+      + "print(peek())\n"
+      + "print(\"between\")\n"
+      + "const total = fs[0]()\n"
+      + "print(total)\n"
+      + "function peek(): i32 { return total }\n"
+    expect(start(printing)).toEqual(
+      "`total` may be read before its initializer runs: running `peek` here reaches it, and it is initialised at line 8, and it cannot move above here: its initializer calls the host function `print`",
+    )
+    const reading = "const seen: string[] = []\n"
+      + "const hooks: ((s: string) => void)[] = []\n"
+      + "hooks.push((s) => { seen.push(s) })\n"
+      + "function emit(s: string) { for h in hooks { h(s) } }\n"
+      + "function count(): i32 { return first }\n"
+      + "print(count())\n"
+      + "emit(\"a\")\n"
+      + "const first = seen.length\n"
+      + "print(first)\n"
+    expect(start(reading)).toEqual(
+      "`first` may be read before its initializer runs: running `count` here reaches it, and it is initialised at line 8, and it cannot move above here: what runs at line 7 changes a list, map or object, which may be what its initializer reads",
+    )
+    const writing = "let n = 0\n"
+      + "const fs: (() => void)[] = []\n"
+      + "fs.push(() => { n += 1 })\n"
+      + "print(peek())\n"
+      + "fs[0]()\n"
+      + "const total = n * 1\n"
+      + "print(total)\n"
+      + "function peek(): i32 { return total }\n"
+    expect(start(writing)).toEqual(
+      "`total` may be read before its initializer runs: running `peek` here reaches it, and it is initialised at line 6, and it cannot move above here: what runs at line 5 writes `n`, which its initializer reads",
+    )
+    const mapped = "const reg = Map<string, () => i32>()\n"
+      + "let n = 0\n"
+      + "function on(k: string, f: () => i32) { reg[k] = f }\n"
+      + "on(\"a\", () => {\n"
+      + "  n += 1\n"
+      + "  return n\n"
+      + "})\n"
+      + "print(first())\n"
+      + "fire()\n"
+      + "const snap = [n]\n"
+      + "print(snap[0])\n"
+      + "function fire() { for _k, f in reg { f() } }\n"
+      + "function first(): i32 { return snap[0] }\n"
+    expect(start(mapped)).toEqual(
+      "`snap` may be read before its initializer runs: running `first` here reaches it, and it is initialised at line 10, and it cannot move above here: what runs at line 9 writes `n`, which its initializer reads",
+    )
+    const within = "type S = { on: (n: i32) => i32 }\n"
+      + "const log: i32[] = []\n"
+      + "function make(): S { return { on: (n) => log.push(n) } }\n"
+      + "function use(s: S): i32 { return s.on(3) }\n"
+      + "const s: S = make()\n"
+      + "print(peek())\n"
+      + "print(log.length)\n"
+      + "const total = use(s)\n"
+      + "print(total)\n"
+      + "function peek(): i32 { return total }\n"
+    expect(start(within)).toEqual(
+      "`total` may be read before its initializer runs: running `peek` here reaches it, and it is initialised at line 8, and it cannot move above here: its initializer writes something that it did not create",
+    )
+  },
+)
+
+it(
+  "moves a declaration past a call of a stored function that touches nothing of it",
+  () => {
+    const src = "let seen = 0\nconst fs: ((k: i32) => i32)[] = [(k) => k + 1]\nprint(peek())\nseen = fs[0](1)\n"
+      + "const late = [1, 2].map(double).length\nfunction double(x: i32): i32 { return x * 2 }\n"
+      + "function peek(): i32 { return late }"
+    expect(start(src)).toEqual("seen fs late")
+  },
+)

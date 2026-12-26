@@ -5,7 +5,7 @@
 // variable that it reaches shows which. Only the others are looked into, and only then is anything
 // worked out of what a function changes (effects.vl).
 
-import { some } from "std:array"
+import { concat, some } from "std:array"
 import { startsWith } from "std:str"
 import { LetDecl, hostMayCallBack, i32ToStr } from "../ast"
 import { isDigit } from "../lexer"
@@ -20,6 +20,7 @@ import {
   isOwnOfStd,
   looksAtOld,
   newEffects,
+  runBy,
 } from "./effects"
 import { Event, Instance, Module } from "./record"
 import { walkInstance } from "./stmts"
@@ -425,6 +426,17 @@ function throughHost(a: Asking, base: i32): i32[][] {
   return out
 }
 
+// The calls that go through a written function type, for `callersOf` from the first function on.
+function throughTypes(a: Asking): i32[][] {
+  const out: i32[][] = []
+  for i, k in a.run.all.list {
+    for c in i.code.calls {
+      for to in a.mv.fx.through[c.key] ?? [] { out.push([k, to]) }
+    }
+  }
+  return out
+}
+
 function filled(n: i32, x: i32): i32[] {
   const out: i32[] = []
   for _k in 0 until n { out.push(x) }
@@ -815,11 +827,9 @@ function namesAt(a: Asking, t: i32): Names {
   while todo.length > 0 {
     for x in todo.pop() ?? [] {
       if runs(x) {
-        const i = a.run.all.byKey[x.key]
-        if i != null && !seen.has(x.key) {
-          seen[x.key] = true
-          todo.push(a.run.all.list[i].events)
-        }
+        if seen.has(x.key) { continue }
+        seen[x.key] = true
+        for i in runBy(a.mv.fx, x.key) { todo.push(a.run.all.list[i].events) }
       } else if (x.does == "read" || x.does == "write") && !isOwnOfStd(x.key) {
         const to = if x.does == "read" { out.reads } else { out.writes }
         to[x.key] = true
@@ -898,7 +908,7 @@ function changersOf(a: Asking, key: string): boolean[] | null {
 function reaching(a: Asking, ks: i32[]): boolean[] {
   let c = a.mv.callers
   if c == null {
-    c = callersOf(a.run, 0, throughHost(a, 0))
+    c = callersOf(a.run, 0, throughHost(a, 0).concat(throughTypes(a)))
     a.mv.callers = c
   }
   const does = filled(a.run.all.list.length + 1, -1)
@@ -913,8 +923,8 @@ function stepsRunning(a: Asking, does: boolean[]): i32[] {
   let t = 0
   for x, k in a.start.events {
     while a.start.steps[t].events <= k { t += 1 }
-    const at = if x.does == "back" { a.run.all.list.length } else if runs(x) { a.run.all.byKey[x.key] } else { null }
-    if at != null && does[at] {
+    const at = if x.does == "back" { [a.run.all.list.length] } else if runs(x) { runBy(a.mv.fx, x.key) } else { [] }
+    if at.some((i) => does[i]) {
       if out.length == 0 || out[out.length - 1] != t { out.push(t) }
     }
   }
