@@ -19,6 +19,7 @@ export type Out = {
   shapes: boolean,
   home: string,
   why: string,
+  own: boolean,
 }
 
 export function newOut(ts: Types, shapes: boolean, home: string = ""): Out {
@@ -31,7 +32,22 @@ export function newOut(ts: Types, shapes: boolean, home: string = ""): Out {
     shapes,
     home,
     why: "",
+    own: false,
   }
+}
+
+// One whose bytes only this table reads: its types and texts are the table's own numbers, so nothing says
+// what they are.
+export function ownOut(ts: Types): Out {
+  const o = newOut(ts, true)
+  o.own = true
+  o.texts = ts.bodyTextAt
+  return o
+}
+
+// The reader of what `ownOut` wrote.
+export function ownIn(ts: Types, b: u8[]): In {
+  return { ts, b, at: 0, texts: ts.bodyTexts, types: [], own: true, bad: false }
 }
 
 // `n`, 0 or more, in as few bytes as it takes.
@@ -68,6 +84,7 @@ export function putText(o: Out, s: string) {
   if at < 0 {
     at = o.texts.length
     o.texts[s] = at
+    if o.own { o.ts.bodyTexts.push(s) }
   }
   putCount(o.b, at)
 }
@@ -90,7 +107,7 @@ export function putTypes(o: Out, ts: i32[]) {
 }
 
 function typeNo(o: Out, t: i32): i32 {
-  if t < PRIMS { return t + 1 }
+  if t < PRIMS || o.own { return t + 1 }
   const had = o.types[t]
   if had != null { return PRIMS + 1 + had }
   // A type refers to its parts by number, and a name's own type comes after all of them, so the parts
@@ -122,6 +139,7 @@ export function isInnerName(name: string): boolean {
 // The whole: the texts, the types, and all that stands in `b`.
 export function closed(o: Out): u8[] {
   const main = o.b
+  if o.own { return main.slice(0, main.length) }
   const rows: u8[] = []
   o.b = rows
   // Writing a name's own type can add more.
@@ -178,6 +196,7 @@ export type In = {
   at: i32,
   texts: string[],
   types: i32[],
+  own: boolean,
   bad: boolean,
 }
 
@@ -229,7 +248,7 @@ export function getTypes(r: In): i32[] {
 }
 
 function typeOf(r: In, no: i32): i32 {
-  return if no <= PRIMS { no - 1 } else { r.types[no - PRIMS - 1] }
+  return if no <= PRIMS || r.own { no - 1 } else { r.types[no - PRIMS - 1] }
 }
 
 const SORTS: Sort[] = [
@@ -255,7 +274,7 @@ const SORTS: Sort[] = [
 
 // Opens `b`, which `closed` gave, past its texts and types.
 export function opened(ts: Types, b: u8[]): In {
-  const r: In = { ts, b, at: 0, texts: [], types: [], bad: false }
+  const r: In = { ts, b, at: 0, texts: [], types: [], own: false, bad: false }
   for _k in 0 until getCount(r) {
     const n = getCount(r)
     r.texts.push(decodeUtf8Unchecked(b, r.at, n))
