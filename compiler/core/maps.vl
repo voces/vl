@@ -58,6 +58,7 @@ import {
   NOTHING,
   NULL,
   TypeNode,
+  Types,
   UNKNOWN,
   VOID,
 } from "./table"
@@ -238,6 +239,12 @@ function typeOfKey(w: Walk, v: Value): i32 {
   return if one >= 0 && literalBase(w.ts, one) != one { one } else { v.ty }
 }
 
+// The number type that every key of type `t` is stored as, numbers written out in a type among them, or -1.
+function storedNumber(ts: Types, t: i32): i32 {
+  const all = shapeMembers(ts, t).map((m) => literalBase(ts, m))
+  return if isNum(all[0]) && all.every((m) => m == all[0]) { all[0] } else { -1 }
+}
+
 // Whether set `p.list` has `p.at`, by each type that it may be: one that the set can't hold isn't in it.
 function hasEach(w: Walk, p: Place, node: i32): Value {
   const own = ownSlot(w, p.list.ty, 0)
@@ -245,17 +252,21 @@ function hasEach(w: Walk, p: Place, node: i32): Value {
   const at = plain(typeOfKey(w, p.at), lasting(w, operand(w, p.at, p.node)))
   const m = lasting(w, mapIn(w, p))
   const has = (x: Value): Opnd => {
-    const meets = overlap(w.ts, x.ty, own).how
     const source = shapeOf(w.ts, x.ty)
-    const to = shapeOf(w.ts, own)
+    const to = storedNumber(w.ts, own)
+    const meets = overlap(
+      w.ts,
+      x.ty,
+      if isNum(source) && to >= 0 { to } else { own },
+    ).how
     // A number beside other types in the set is read as what it is, so one of another type isn't it.
     const isOther = isNum(source)
-      && !isNum(to)
+      && to < 0
       && shapeMembers(w.ts, own).every(
       (m) => literalBase(w.ts, m) != source,
     )
     if meets == "apart" || isOther { return imm(BOOL, 0) }
-    if source != to && isNum(source) && isNum(to) {
+    if source != to && isNum(source) && to >= 0 {
       const e = exactly(w, x.op, source, to)
       return choice(
         w,
