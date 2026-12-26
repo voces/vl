@@ -31,7 +31,7 @@ program it checks.
   answers the named type's module when it exports `name`, else the head's home module. Every reader
   that has the method's name asks `homeModuleFor`.
 - **Membership.** The driver's token scan (`compiler/driver.vl:modScan`) adds an
-  injected edge to the `HOME_SPECS` module whose bit `check_getter_effects.vl:homeMaskOf` sets when a module spells a `.f(` whose `f` is a list or
+  injected edge to the `HOME_SPECS` module whose bit `check_builtin_names.vl:homeMaskOf` sets when a module spells a `.f(` whose `f` is a list or
   string `self`-export, or a number's intrinsic, in the generated receiver table (`compiler/std_receivers.vl`); the module
   gate arms on the same spelling (`cliHasHomeMethod`, which every host reaches through the seed's
   `srcNeedsModules`). The host fetches the module.

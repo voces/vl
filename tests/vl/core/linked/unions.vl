@@ -644,7 +644,7 @@ it(
     ).toEqual(
       "3 0",
     )
-    const held = "not built yet: a value that only a test shows to be of the type its place asks for"
+    const held = "'u' is narrowed by `is` only for reading its fields; it is still declared W and a later write may widen it, so it cannot be delivered as N. Copy it with '{ v: u.v }'"
     const uses = [
       [held, "const k: N = u", ""],
       [held, "take(u)", "function take(k: N) { print(k.v) }"],
@@ -1266,6 +1266,13 @@ it(
       ),
     ).toEqual(
       "'xs' is narrowed by `is` only for reading its elements; it is still declared i32[] and a later write may widen it, so it cannot be delivered as K[]. Copy it with 'xs.map((x) => x)'",
+    )
+    expect(
+      wrong(
+        "type J = null | string | J[]\nfunction f(j: J): (string[] | string) | null {\n  if j is string[] | string { return j }\n  return null\n}\nprint(f(\"a\") == null)",
+      ),
+    ).toEqual(
+      "'j' is narrowed by `is` only for reading its elements; it is still declared J[] and a later write may widen it, so it cannot be delivered as string[] | string | null. Copy it with 'j.map((x) => x)'",
     )
   },
 )
@@ -2310,6 +2317,105 @@ it("tells the functions that a value may be by their numbers", () => {
   )
 })
 
+it(
+  "asks the functions inside a record that others of its types have too",
+  () => {
+    expect(
+      prints(
+        "functions-inside",
+        [
+          "function inc(x: i32): i32 { return x + 1 }",
+          "function len(x: string): i32 { return x.length }",
+          "function pick(b: i32) {",
+          "  if b == 0 { return { f: len, n: 1 } }",
+          "  if b == 1 { return { f: len, s: \"s\" } }",
+          "  return { f: inc, n: 1 }",
+          "}",
+          "function few(b: i32) {",
+          "  if b == 0 { return { f: inc, n: 1 } }",
+          "  if b == 1 { return { f: len, s: \"s\" } }",
+          "  return { f: inc }",
+          "}",
+          "function list(b: i32) {",
+          "  if b == 0 { return [{ f: len, n: 1 }] }",
+          "  if b == 1 { return [{ f: len, n: 2 }] }",
+          "  return [{ f: inc, n: 3 }]",
+          "}",
+          "type I = { f: (x: i32) => i32 }",
+          "type N = { f: (x: i32) => i32, n: i32 }",
+          "function yes(b: boolean): string { return if b { \"y\" } else { \"n\" } }",
+          "for i in 0 until 3 {",
+          "  const o = { p: pick(i) }",
+          "  if o is { p: I } { print(o.p.f(4)) } else { print(\"no\") }",
+          "  const a = few(i)",
+          "  const q = { p: a }",
+          "  print(yes(a is I) + yes(a is N) + yes(q is { p: I }) + yes(q is { p: N }) + yes(list(i) is I[]))",
+          "}",
+        ],
+      ),
+    ).toEqual(
+      "no yyyyn no nnnnn 5 ynyny",
+    )
+  },
+)
+
+it("puts a record under the type that its function is written with", () => {
+  expect(
+    prints(
+      "functions-two-fits",
+      [
+        "type I = (x: i32) => string",
+        "type D = (x: f64) => string",
+        "type R = { f: I, n: i32 } | { f: D, n: i32 }",
+        "type Q = { f: D, n: i32 } | { f: I, n: i32 }",
+        "function show(u: I | D): string { return if u is D { \"D\" + u(2.5) } else { \"I\" + u(2) } }",
+        "const r: R = { f: (x: f64): string => \"r\", n: 1 }",
+        "print(show(r.f))",
+        "const k = (x: f64): string => \"k\"",
+        "const a = { f: k, n: 1 }",
+        "const b: R = a",
+        "const c: Q = a",
+        "print(show(b.f) + show(c.f))",
+        "const d: R[] = [{ f: (x: i32): string => \"d\", n: 2 }, a]",
+        "for e in d { print(show(e.f)) }",
+      ],
+    ),
+  ).toEqual(
+    "Dr DkDk Id Dk",
+  )
+})
+
+it(
+  "puts a record that may lack its function under the type that takes the function",
+  () => {
+    expect(
+      prints(
+        "functions-or-null",
+        [
+          "type A = { run: (() => string) | null, n: i32 }",
+          "type B = { run: ((x: i32) => string) | null, n: i32 }",
+          "function tell(v: A | B): string {",
+          "  if v is A {",
+          "    const g = v.run",
+          "    return if g == null { \"none\" } else { \"a\" + g() }",
+          "  }",
+          "  const h = v.run",
+          "  return if h == null { \"gone\" } else { \"b\" + h(1) }",
+          "}",
+          "function name(x: i32): string { return \"n\" }",
+          "const x: A | B = { run: (x: i32) => \"k\", n: 0 }",
+          "function made(): A { return { run: () => \"z\", n: 1 } }",
+          "const y: A | B = { run: name, n: 2 }",
+          "const all: (A | B)[] = [x, made(), y, { run: null, n: 3 }]",
+          "for v in all { print(tell(v)) }",
+        ],
+      ),
+    ).toEqual(
+      "bk az bn none",
+    )
+  },
+)
+
 it("compares by `===` what may be one of several objects", () => {
   expect(
     prints(
@@ -2562,5 +2668,27 @@ it("leaves out a field that is only null, and makes a list of nulls", () => {
     ),
   ).toEqual(
     "3 true 2 1 false true",
+  )
+})
+
+it("calls the function that a list was given in place of another", () => {
+  expect(
+    prints(
+      "unions-function-in-place",
+      [
+        "function inc(x: i32) { return x + 1 }",
+        "function dbl(x: i32) { return x * 2 }",
+        "function go(f: (x: i32) => i32) {",
+        "  const r = [inc]",
+        "  r[0] = f",
+        "  print(r[0](3))",
+        "}",
+        "go(dbl)",
+        "function inner(inc: (x: i32) => i32) { return [3].map(inc)[0] }",
+        "print(inner(dbl))",
+      ],
+    ),
+  ).toEqual(
+    "6 6",
   )
 })
