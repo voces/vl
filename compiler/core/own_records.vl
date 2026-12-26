@@ -1,0 +1,106 @@
+// The records that a module keeps to itself: no other value holds one, and no function writes its fields, so no
+// function that the module can't see changes what a test of a field showed (N5.1a).
+
+import {
+  BinExpr,
+  Call,
+  FieldInit,
+  FuncDecl,
+  Ident,
+  LetDecl,
+  Member,
+  ObjLit,
+  OptMember,
+  Program,
+  ShapeForm,
+  getDeclExported,
+} from "../ast"
+import { Module } from "./record"
+import { nodeAt, nodeChildren } from "./tree"
+import { bare } from "./values"
+
+// How code mentions each name: the fields it reads or writes of it, and the names it uses in any other way.
+type Uses = { fields: Map<string, string[]>, whole: Set<string> }
+
+// The names of `m`'s constants that hold such a record.
+export function ownRecords(m: Module): string[] {
+  const had = m.keeps
+  if had != null { return had }
+  const p = if m.root < 0 { null } else { nodeAt(m.root) }
+  const all = if p is Program { p.progStmts } else { [] }
+  const shown: Set<string> = Set()
+  for x in m.exports.values() {
+    if x.key == m.key { shown.add(x.name) }
+  }
+  const out = recordsIn(all).filter((name) => !shown.has(name))
+  m.keeps = out
+  return out
+}
+
+// The names of the constants declared in the block `nodes` that hold such a record, as far as the block says.
+function recordsIn(nodes: i32[]): string[] {
+  const out: string[] = []
+  const made: Map<string, string[]> = Map()
+  for s in nodes {
+    const n = nodeAt(s)
+    if !(n is LetDecl)
+      || n.letKw != "const"
+      || n.letInit < 0
+      || getDeclExported(s) {
+      continue
+    }
+    const x = nodeAt(bare(n.letInit))
+    if !(x is ObjLit) { continue }
+    const fields: string[] = []
+    for f in x.objFields {
+      const y = nodeAt(f)
+      if y is FieldInit { fields.push(y.fiName) }
+    }
+    made[n.letName] = fields
+  }
+  if made.length == 0 { return out }
+  const u: Uses = { fields: Map(), whole: Set() }
+  for s in nodes { noteUses(s, u, false) }
+  for name, fields in made {
+    if u.whole.has(name) { continue }
+    // A field that the literal lacks is a getter, which takes the record.
+    let own = true
+    for f in u.fields[name] ?? [] {
+      if !fields.includes(f) { own = false }
+    }
+    if own { out.push(name) }
+  }
+  return out
+}
+
+// Adds how the code at `node` mentions names. `inner` says that it is in a function.
+function noteUses(node: i32, u: Uses, inner: boolean) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is Ident {
+    u.whole.add(n.identName)
+    return
+  }
+  const owner = ownerNamed(node)
+  if owner != "" {
+    const field = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
+    const had = u.fields[owner]
+    if had == null { u.fields[owner] = [field] }
+    else if !had.includes(field) { had.push(field) }
+    return
+  }
+  // A function writes the field, or a method takes the record.
+  const taken = if n is BinExpr && n.binOp == "=" && inner { n.binLeft } else if n is Call { n.callFn } else { -1 }
+  const of = if taken < 0 { "" } else { ownerNamed(bare(taken)) }
+  if of != "" { u.whole.add(of) }
+  const within = inner || n is FuncDecl || n is ShapeForm
+  for k in nodeChildren(node) { noteUses(k, u, within) }
+}
+
+// The name that the field read at `node` reads from, or "".
+function ownerNamed(node: i32): string {
+  const n = nodeAt(node)
+  const of = if n is Member { n.memObj } else if n is OptMember { n.omObj } else { -1 }
+  const x = if of < 0 { null } else { nodeAt(of) }
+  return if x is Ident { x.identName } else { "" }
+}
