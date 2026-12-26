@@ -138,6 +138,7 @@ By rule, in spec order.
 | [T9.12](../spec/functions.md#t9-12) | [`inst`](inst/README.md) | unowned |
 | [T9.13](../spec/functions.md#t9-13) | [`inst`](inst/README.md) | unowned |
 | [T9.14](../spec/functions.md#t9-14) | [`fnrep`](fnrep/README.md) | unowned |
+| [T9.14a](../spec/functions.md#t9-14a) | [`fnrep`](fnrep/README.md) | unowned |
 | [T9.15](../spec/functions.md#t9-15) | [`fnrep`](fnrep/README.md) | unowned |
 | [T10.1](../spec/functions.md#t10-1) | [`ty-canon`](ty-canon.md) | partial |
 | [T10.2](../spec/functions.md#t10-2) | [`ty-canon`](ty-canon.md) | unowned |
