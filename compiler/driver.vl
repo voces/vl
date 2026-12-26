@@ -19,7 +19,6 @@ import {
   strToCps,
 } from "./strutil"
 import {
-  mimpAddAgain,
   mimpAddExport,
   mimpBegin,
   mimpExportedByNote,
@@ -385,7 +384,6 @@ import {
   plusLinkTokAt,
   strIdxCount,
   strIdxStrAt,
-  strIdxPresentAt,
   strIdxTokAt,
 } from "./check_core_state"
 import { checkNotIntrinsicImportLocal } from "./check_emit_queries"
@@ -497,7 +495,6 @@ import {
   lintSetPlusLinks,
   lintSetScalarReads,
   lintSetSource,
-  lintSetPresentReads,
   lintSetStrIndexes,
   lintSevAt,
 } from "./lint"
@@ -1432,11 +1429,12 @@ export function reportRedundant(node: i32, ty: string) {
 export function reportSite(node: i32, code: string) {
   const table: PlTable = match code {
     "site plus" => "plus"
-    "site strIdx" => "strIdx"
-    "site present" => "present"
+    "site strIdx" | "site present" => "strIdx"
     _ => "scalar"
   }
-  plSites.push({ table, node })
+  plSites.push(
+    { table, node, answer: if code == "site present" { 2 } else { 1 } },
+  )
 }
 
 // Reports a type error of the other build's: at token `tok`, or at `node` where it names none.
@@ -1626,16 +1624,15 @@ function checkSrcOnce(): i32 {
 }
 
 // ── the typed sites the last check banked, for the lint ─────────────────────────
-// Per module and byte offset: `+` left operands and index receivers that checked as a string,
-// index receivers that checked as a map whose values are never null, and reads under a discarded operator statement that checked as a plain scalar. Only a lint
-// paired with that check reads them (`lintUseCheck`): equal text is another program elsewhere.
+// Per module and byte offset: `+` left operands that checked as a string, index receivers that did
+// or that checked as a map without null (2), and reads under a discarded operator statement that
+// checked as a plain scalar. Only a lint paired with that check reads them (`lintUseCheck`).
 let plSrcs: string[] = []
 let plLinks: Map<i32, i32>[] = []
 let plStrIdx: Map<i32, i32>[] = []
-let plPresent: Map<i32, i32>[] = []
 let plScalar: Map<i32, i32>[] = []
 // The sites of the other build.
-let plSites: { table: PlTable, node: i32 }[] = []
+let plSites: { table: PlTable, node: i32, answer: i32 }[] = []
 let plGen = 0
 let plBankGen = -1
 let plArmed = false
@@ -1648,7 +1645,6 @@ function plusLinksClear(): i32 {
   plSrcs = []
   plLinks = []
   plStrIdx = []
-  plPresent = []
   plScalar = []
   return 0
 }
@@ -1667,7 +1663,6 @@ function plusLinksBank(): i32 {
   plSrcs = []
   plLinks = []
   plStrIdx = []
-  plPresent = []
   plScalar = []
   plBankGen = plGen
   if modKeys.length == 0 {
@@ -1685,27 +1680,25 @@ function plusLinksBank(): i32 {
     plLinks.push(e)
     const x: Map<i32, i32> = Map()
     plStrIdx.push(x)
-    plPresent.push(Map())
     const c: Map<i32, i32> = Map()
     plScalar.push(c)
     k = k + 1
   }
   plBankSites(plLinks, "plus")
   plBankSites(plStrIdx, "strIdx")
-  plBankSites(plPresent, "present")
   plBankSites(plScalar, "scalar")
   return 0
 }
 
 // The checker's site tables `plBankSites` folds.
-type PlTable = "plus" | "strIdx" | "present" | "scalar"
+type PlTable = "plus" | "strIdx" | "scalar"
 
-// Fold the checker's rows of `table` into `banks`, one map per module: a site reads 1 only
-// when every check of it answered 1.
+// Fold the checker's rows of `table` into `banks`, one map per module: a site reads what
+// every check of it answered, and 0 where they differ.
 function plBankSites(banks: Map<i32, i32>[], table: PlTable): i32 {
   const n = match table {
     "plus" => plusLinkCount()
-    "strIdx" | "present" => strIdxCount()
+    "strIdx" => strIdxCount()
     "scalar" => discLeafCollect()
   }
   let i = 0
@@ -1721,10 +1714,6 @@ function plBankSites(banks: Map<i32, i32>[], table: PlTable): i32 {
         tk = strIdxTokAt(i)
         v = strIdxStrAt(i)
       }
-      "present" => {
-        tk = strIdxTokAt(i)
-        v = strIdxPresentAt(i)
-      }
       "scalar" => {
         tk = discLeafTokAt(i)
         v = discLeafScalarAt(i)
@@ -1735,8 +1724,8 @@ function plBankSites(banks: Map<i32, i32>[], table: PlTable): i32 {
       if m >= 0 && m < banks.length {
         const bank = banks[m]
         const off = tokStart(tk)
-        const was = bank[off] ?? 1
-        bank[off] = if was == 1 && v == 1 { 1 } else { 0 }
+        const was = bank[off] ?? v
+        bank[off] = if was == v { v } else { 0 }
       }
     }
     i = i + 1
@@ -1744,7 +1733,7 @@ function plBankSites(banks: Map<i32, i32>[], table: PlTable): i32 {
   for x in plSites {
     const tk = if x.table == table { nodeTokOf(x.node) } else { -1 }
     const m = if tk < 0 { -1 } else { modOfTok(tk) }
-    if m >= 0 && m < banks.length { banks[m][tokStart(tk)] = 1 }
+    if m >= 0 && m < banks.length { banks[m][tokStart(tk)] = x.answer }
   }
   return 0
 }
@@ -1755,13 +1744,11 @@ function plusLinksFor(m: i32, src: string): i32 {
   if ok && m < plStrIdx.length && m < plScalar.length && plSrcs[m] == src {
     lintSetPlusLinks(plLinks[m], true)
     lintSetStrIndexes(plStrIdx[m], true)
-    lintSetPresentReads(plPresent[m])
     lintSetScalarReads(plScalar[m], true)
   } else {
     const none: Map<i32, i32> = Map()
     lintSetPlusLinks(none, false)
     lintSetStrIndexes(none, false)
-    lintSetPresentReads(none)
     lintSetScalarReads(none, false)
   }
   return 0
@@ -5105,13 +5092,13 @@ function modMissingImportIndex() {
     }
   }
   mimpBegin(modKeys, wMod, wKey, wSpec, wLocal)
-  for x in exps { mimpAddExport(x.name, x.mod) }
+  for x in exps { mimpAddExport(x.name, x.mod, -1) }
   for x in reExps {
     const origin = modIndexOfKey(x.key)
     if origin < 0 || !modExportsHas(origin, x.name) {
-      mimpAddExport(x.name, x.mod)
+      mimpAddExport(x.name, x.mod, -1)
     } else {
-      mimpAddAgain(x.name, x.mod, origin)
+      mimpAddExport(x.name, x.mod, origin)
     }
   }
   return 0
