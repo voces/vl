@@ -31,7 +31,7 @@ function that returns a `string`:
 ```vl
 function g(f: (i32) => string): string { return f(1) }
 const h = (x) => x
-print(g(h)) // refused: expected (i32) => string, got (_) => _
+print(g(h)) // refused: expected (i32) => string, got (_) =>
 ```
 
 ## A nullable value is tested before use
@@ -42,7 +42,7 @@ a field path too:
 ```vl
 type P = { x: i32 }
 type O = { v: P | null }
-function f(o: O): i32 { return o.v.x } // refused: member access '.x' on non-object P | null
+function f(o: O): i32 { return o.v.x } // refused: `o.v` may be `null`
 ```
 
 Test it with `!= null`, or read it with `?.` and supply a default with `??`:

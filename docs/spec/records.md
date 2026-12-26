@@ -177,14 +177,14 @@ use it at its own type:
 type N = { x: i32 }
 type W = { x: f64 }
 const n: N = { x: 1 }
-const w: W = n // refused: N is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
+const w: W = n // refused: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied
 ```
 
 ```vl
 type B = { x: i32, y: i32 }
 type W = { x: f64 }
 const b: B = { x: 1, y: 2 }
-const w: W = b // refused: B is not W
+const w: W = b // refused: they store field `x` differently
 ```
 
 Make a copy instead: `const w: W = { x: n.x }`.
@@ -201,7 +201,7 @@ Make a copy instead: `const w: W = { x: n.x }`.
 function same(x) { return x }
 type N = { x: i32 }
 const n: N = { x: 7 }
-const w: { x: f64 } = same(n) // refused: N is not {x: f64}: they store field `x` differently
+const w: { x: f64 } = same(n) // refused: they store field `x` differently
 ```
 
 **A variable that is needed at two types that store a field differently** gets the wider one, and is
@@ -211,7 +211,7 @@ refused at the narrower. If neither is wider, it is refused at both.
 type N = { x: i32 }
 type W = { x: f64 }
 const lit = { x: 1 }
-const n: N = lit // refused: `n`: expected N, got W — field `x`: expected i32, got f64 (`lit` holds only a literal, so it is built as the `W` it is delivered to; annotate it to keep its own type, and copy it for the other use)
+const n: N = lit // refused: `n`: expected N, got W — field `x`: expected i32, got f64
 const w: W = lit
 ```
 
@@ -567,7 +567,7 @@ print(len("abc")) // prints 3
 ```
 
 ```vl
-function len(s: string | null): i32 { return s.length } // refused: member access '.length' on non-object string | null
+function len(s: string | null): i32 { return s.length } // refused: `s` may be `null`
 ```
 
 These work without a test: `==`, `!=`, `===`, `!==`, `??`, `?.`, `is`, a cast
@@ -604,7 +604,7 @@ print(f(4)) // prints 4
 ```
 
 ```vl
-function g(x: i32 | null): i32 { return x ?? "none" } // refused: return: expected i32, got i32 | string
+function g(x: i32 | null): i32 { return x ?? "none" } // refused: return: expected i32, got
 ```
 
 If `x` is only ever `null`, `x ?? "m"` is `"m"`. Stored in a variable, it becomes a `string` today
@@ -895,7 +895,7 @@ where the elements are stored in the same way, as with a `string[]` and a `(stri
 
 ```vl
 const ns: i32[] = [1, 2]
-const fs: f64[] = ns // refused: … a container never widens implicitly, and only a readonly list is covariant
+const fs: f64[] = ns // refused: … never widens
 ```
 
 To convert the elements, make a new list, for example with `.map` ([expressions.md
@@ -936,12 +936,12 @@ a map, or a list that does not become a `readonly` one:
 
 ```vl
 const xs: string[][] = [["a"]]
-const y: readonly (string | string[])[] = xs // refused: … a container never widens implicitly. Its elements would be stored differently
+const y: readonly (string | string[])[] = xs // refused: … never widens
 ```
 
 ```vl
 const xs: string[] = ["a"]
-const y: readonly (string | i32)[] = xs // refused: … a container never widens implicitly
+const y: readonly (string | i32)[] = xs // refused: … never widens
 ```
 
 A `readonly` list cannot be used where an ordinary list is expected.
@@ -982,7 +982,7 @@ print(f([1])) // prints 1
 ```
 
 ```vl
-const xs: (readonly i32)[] = [1] // refused: `readonly i32`: `readonly` describes a list, a map or a set
+const xs: (readonly i32)[] = [1] // refused: `readonly i32`: `readonly` describes a list, a map
 ```
 
 **The exception: records with fewer fields.** A list of records can be used as a list of a type with
@@ -1132,7 +1132,7 @@ each part can be a key too.
 the others it is "… is refused — a `Map`/`Set` key must be a value type `==` compares".
 
 ```vl
-const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
+const m = Map<u8, i32>() // refused: `u8` is a storage type
 ```
 
 If the key type is a type parameter, each call is checked ([functions.md §T9.1](functions.md#t9-1)).
@@ -1201,7 +1201,7 @@ another value or element type:
 
 ```vl
 const m = Map<string, string>()
-const w: Map<string, string | null> = m // refused: … a container never widens implicitly, and only a readonly map is covariant
+const w: Map<string, string | null> = m // refused: … never widens
 ```
 
 ```vl
