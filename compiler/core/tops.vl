@@ -555,8 +555,19 @@ export function isPlace(ts: Types, t: i32): boolean {
   })
 }
 
-// Whether the walk can hold a value of shape `t`, a part of each of `open`.
-function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
+// Whether the walk can hold a value of shape `t`, where it can hold each of `given`.
+function isBuilt(ts: Types, t: i32, given: i32[]): boolean {
+  const done: Set<i32> = Set()
+  for g in given { done.add(g) }
+  const all = isBuiltPast(ts, t, done)
+  if all && given.length == 0 {
+    for d in done { ts.built.add(d) }
+  }
+  return all
+}
+
+// The same past the shapes `done`: one that can't be held makes the whole one that can't.
+function isBuiltPast(ts: Types, t: i32, done: Set<i32>): boolean {
   if isNum(t)
     || t == BOOL
     || t == STR
@@ -564,9 +575,11 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
     || t == VOID
     || t == NEVER
     || t == NULL
-    || open.includes(t) {
+    || done.has(t)
+    || ts.built.has(t) {
     return true
   }
+  done.add(t)
   const n = typeNode(ts, structure(ts, t))
   if n.form == "strLit" || n.form == "intLit" || n.form == "boolLit" {
     return true
@@ -574,12 +587,12 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
   // A type parameter may stand for one of several functions.
   if n.form == "known" { return true }
   if n.form == "new" {
-    return isBuilt(ts, shapeOf(ts, baseOf(ts, t)), open.concat([t]))
+    return isBuiltPast(ts, shapeOf(ts, baseOf(ts, t)), done)
   }
   if n.form == "union" {
     for k in n.kids {
       const m = shapeOf(ts, k)
-      if !isBuilt(ts, m, open) { return false }
+      if !isBuiltPast(ts, m, done) { return false }
     }
     return writtenTwins(ts, t) == null
   }
@@ -595,12 +608,11 @@ function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
   if keyed && (shapeOf(ts, n.kids[0]) == NULL || isBox(ts, n.kids[0])) {
     return false
   }
-  const inner = open.concat([t])
   return n.kids.every((k) => {
     const s = shapeOf(ts, k)
     return (s == VOID || s == NEVER) && n.form == "func"
       || s >= U8 && s <= I16 && (n.form == "list" || n.form == "record")
-      || s != VOID && s != NEVER && isBuilt(ts, s, inner)
+      || s != VOID && s != NEVER && isBuiltPast(ts, s, done)
   })
 }
 

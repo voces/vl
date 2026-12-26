@@ -868,12 +868,27 @@ export function storageBase(t: i32): i32 {
 // Whether a value of type `t` can hold a function anywhere inside it. Two places that can cannot be
 // compared with `==`.
 export function holdsFunc(ts: Types, t: i32): boolean {
-  return holdsPart(ts, t, [], (n) => n.form == "func" || n.form == "known")
+  const s = shapeOf(ts, t)
+  const had = ts.withFuncs[s]
+  if had != null { return had }
+  const done: Set<i32> = Set()
+  const holds = holdsPart(
+    ts,
+    s,
+    done,
+    (n) => n.form == "func" || n.form == "known",
+  )
+  ts.withFuncs[s] = holds
+  // Then no part of it does either.
+  if !holds {
+    for d in done { ts.withFuncs[d] = false }
+  }
+  return holds
 }
 
 // Whether a place of type `t` knows a function anywhere inside it by name.
 export function namesFunc(ts: Types, t: i32): boolean {
-  return holdsPart(ts, t, [], (n) => n.form == "known")
+  return holdsPart(ts, t, Set(), (n) => n.form == "known")
 }
 
 // The name of `unsaidOf`, which no program can write.
@@ -897,12 +912,12 @@ export function isUnsaid(ts: Types, t: i32): boolean {
 export function holdsAny(ts: Types, t: i32, types: i32[]): boolean {
   return types.length > 0
     && (types.includes(t)
-    || holdsPart(ts, t, [], (n) => n.kids.some((k) => types.includes(k))))
+    || holdsPart(ts, t, Set(), (n) => n.kids.some((k) => types.includes(k))))
 }
 
 // Whether `t` is the type of `unsaidOf` or holds it at any depth.
 export function holdsUnsaid(ts: Types, t: i32): boolean {
-  return holdsPart(ts, t, [], (n) => n.form == "new" && n.name == UNSAID)
+  return holdsPart(ts, t, Set(), (n) => n.form == "new" && n.name == UNSAID)
 }
 
 // Whether `t` can be a map's key or a set's element: a type `==` compares, and not a storage width,
@@ -913,14 +928,14 @@ export function isKeyType(ts: Types, t: i32): boolean {
   return !holdsPart(
     ts,
     s,
-    [],
+    Set(),
     (n) => n.form == "func" || n.form == "known" || n.form == "prim" && n.name == "v128",
   )
 }
 
 // Whether `t` is a map or a set, or holds one at any depth.
 export function holdsEntries(ts: Types, t: i32): boolean {
-  return holdsPart(ts, t, [], (n) => n.form == "map" || n.form == "set")
+  return holdsPart(ts, t, Set(), (n) => n.form == "map" || n.form == "set")
 }
 
 export const STORED_ONLY = [VOID, NEVER, U8, I8, U16, I16]
@@ -931,7 +946,7 @@ export function holdsHole(ts: Types, t: i32): boolean {
   return holdsPart(
     ts,
     t,
-    [],
+    Set(),
     (n) => n.form == "new" && n.name.indexOf("#") != n.name.lastIndexOf("#"),
   )
 }
@@ -940,14 +955,14 @@ export function holdsHole(ts: Types, t: i32): boolean {
 function holdsPart(
   ts: Types,
   t: i32,
-  done: i32[],
+  done: Set<i32>,
   test: (n: TypeNode) => boolean,
 ): boolean {
   const s = shapeOf(ts, t)
   const n = typeAt(ts, structure(ts, s))
   if test(n) { return true }
-  if n.kids.length == 0 && n.form != "new" || done.includes(s) { return false }
-  done.push(s)
+  if n.kids.length == 0 && n.form != "new" || done.has(s) { return false }
+  done.add(s)
   if n.form == "new" { return holdsPart(ts, baseOf(ts, s), done, test) }
   return n.kids.some((c) => holdsPart(ts, c, done, test))
 }

@@ -1,7 +1,7 @@
 // Calls: which function, at which types, and what the call gives.
 
 import { callOneOf } from "./sets"
-import { callThrough } from "./stands"
+import { callThrough, lambdaStays } from "./stands"
 import { Asked, AskedTakers } from "./asked"
 import { Made, madeAt } from "./made"
 import {
@@ -16,7 +16,14 @@ import {
   resultAt,
   toldBy,
 } from "./opens"
-import { funcAt, functionsIn, holdsFunc, isKnown, kindOf } from "./fits"
+import {
+  funcAt,
+  functionsIn,
+  holdsFunc,
+  isKnown,
+  kindOf,
+  ownOf,
+} from "./fits"
 import {
   ArrayLit,
   BinExpr,
@@ -116,6 +123,7 @@ import {
   UNKNOWN,
   VOID,
 } from "./table"
+import { seenAs } from "./types"
 import { isNumberOp, numberOp, numberOver } from "./numbers"
 import { answerOf, defaultOf, isPrint, keyOf } from "./tops"
 import { calledLocal, passedTo } from "./functions"
@@ -886,10 +894,11 @@ function run(
     if h == null { return askAt(types, -1) }
     return askAt(
       types.mapIndexed(
-        (t, k) => if holed[k] { placed(
+        (t, k) => if holed[k] { placedArgument(
           w,
           plain(if next == null { vs[k].ty } else { t }, vs[k].op),
           now.s.params[k],
+          nodes[k],
         ) } else { t },
       ),
       -1,
@@ -1128,6 +1137,16 @@ function isTaken(w: Walk, v: Value, p: i32): boolean {
     || m != null && deliver(w.ts, m.ty, p, true).how != "refused"
 }
 
+// The type that a parameter written at `p` has for `v`, out of argument `node`. A lambda written there takes its
+// parameter types from it, and nothing else has that lambda: the parameter knows it by itself.
+function placedArgument(w: Walk, v: Value, p: i32, node: i32): i32 {
+  const own = if nodeAt(bare(node)) is FuncDecl && funcAt(w.ts, v.ty) == null { ownOf(w.ts, v.ty) } else { -1 }
+  return if own >= 0
+    && funcAt(w.ts, p) != null
+    && isKnown(w.ts, own)
+    && lambdaStays(w, own, p) { seenAs(w.ts, own, p) } else { placed(w, v, p) }
+}
+
 // The instance that a call at `vs` runs. A parameter that is `loose` takes its argument's type,
 // except that the body has a say in what is written in the call (T9.5, T9.5a). Null where `ask` gives none.
 function chosen(
@@ -1142,7 +1161,9 @@ function chosen(
   const types: i32[] = []
   const told: boolean[] = []
   for p, k in params {
-    types.push(if p < 0 { vs[k].ty } else { placed(w, vs[k], p) })
+    types.push(
+      if p < 0 { vs[k].ty } else { placedArgument(w, vs[k], p, nodes[k]) },
+    )
     told.push(
       loose[k]
         && (vs[k].made != null
