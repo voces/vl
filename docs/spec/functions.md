@@ -1442,9 +1442,8 @@ print(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bou
   say of it.
 
 **Which bounds can be written.** The members cannot involve a type parameter, and cannot be bounds
-that ask for a method. The list is not a union type ([types.md §T3.1](types.md#t3-1)), so `<T:
-string | "a">` has two members, and [T3.1a](types.md#t3-1a) does not choose the member for a
-literal.
+that ask for a method. The list is not a union type ([types.md §T3.1](types.md#t3-1)), so
+`<T: string | "a">` has two members, and [T3.1a](types.md#t3-1a) does not choose the member for a literal.
 
 **Checking.** The function's body is checked once for each member, inside and outside its `match` or
 tests ([T9.11g](#t9-11g)). A call is checked against the bound. A generic function can pass its own
