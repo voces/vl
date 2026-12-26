@@ -25,9 +25,36 @@ if m != null {
 A `\` in a string is written twice, so the regex `\d` is `"\\d"`.
 
 The syntax is that of JavaScript's `u` regexes, without backreferences (`\1`), lookaround
-(`(?=…)`), `\p{…}` and flags such as `(?i:…)`. In return, no text makes one search take forever:
+(`(?=…)`) and `\p{…}`. In return, no text makes one search take forever:
 the time grows with the length of the text times the length of the pattern. As in JavaScript, `\w`
 and `\b` know only ASCII letters, so `é` is not part of a word.
+
+Flags go at the start, as in `(?i)dune`, or hold for one group, as in `(?i:vol) \d+`: `i` takes
+either case of an ASCII letter, `m` makes `^` and `$` match at every line, and `s` lets `.` take a
+line end. `é` and `É` stay different under `i`.
+
+## Where a match may lie
+
+`find` looks anywhere in the text. `matchWhole` takes the whole text or nothing, `findFrom` starts
+at a byte, and `matchAt` matches only at one byte:
+
+```vl
+import { findFrom, matchAt, matchWhole, regex } from "std:regex"
+
+const word = regex("\\w+")
+print(word.matchWhole("to be") != null) // prints false
+print(word.matchAt("to be", 2) != null) // prints false
+let m = word.findFrom("to be", 0)
+while m != null {
+  print(m.text)
+  m = word.findFrom("to be", m.end)
+}
+// prints to
+// prints be
+```
+
+`^` and `\b` still see the text before the byte, which `slice` would cut off. A regex that can match
+nothing needs a step forward in such a loop after an empty match; `findAll` makes that step itself.
 
 ## Reading a match into a record
 
@@ -87,6 +114,8 @@ if m != null { print(m.groups["to"] ?? "none") } // prints 5
 | `anyOf("abc")`, `noneOf("abc")` | `[abc]`, `[^abc]` |
 | `anyChar` | `[^]`, any character, line ends included |
 | `textStart`, `textEnd`, `wordEdge` | `^`, `$`, `\b` |
+| `lineStart`, `lineEnd` | `(?m:^)`, `(?m:$)` |
+| `p.ignoreAsciiCase()` | `(?i:p)` |
 | `seq([p, q])`, `p.or(q)` | `pq`, `p\|q` |
 | `p.many()`, `p.some()`, `p.optional()` | `p*`, `p+`, `p?` |
 | `p.times(2, 4, "most")`, `p.times(1, null, "fewest")` | `p{2,4}`, `p+?` |

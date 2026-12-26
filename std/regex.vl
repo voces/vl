@@ -6,9 +6,9 @@
 // as JavaScript's `u` regexes do. One search takes time in the text times the pattern, never
 // exponential, and `findAll` may take that once per match. Offsets are bytes, as in `slice`; a byte
 // that isn't UTF-8 is U+FFFD. A pattern traps over 100 groups or 10,000 steps, about one per
-// character. Not here: backreferences, lookaround, `\p{…}`, ignoring case, `^` at each line, a `split`.
+// character. Not here: backreferences, lookaround, `\p{…}`, a `split`.
 
-import { filled, sorted } from "std:array"
+import { filled } from "std:array"
 import { parseF64, parseI32, parseI64 } from "std:fmt"
 import { max, min } from "std:math"
 import {
@@ -48,9 +48,11 @@ type Op = "set"
   | "clear"
   | "start"
   | "end"
+  | "lineStart"
+  | "lineEnd"
   | "edge"
   | "inside"
-type Step = { op: Op, ranges: readonly i32[], x: i32, y: i32 }
+type Step = { op: Op, ranges: readonly i32[], not: boolean, x: i32, y: i32 }
 
 // A pattern being built. A group without a name is `""` in `names`.
 type Draft = { steps: Step[], names: string[] }
@@ -72,13 +74,15 @@ const LINE_ENDS: readonly i32[] = [10, 10, 13, 13, 0x2028, 0x2029]
 
 // ── building ─────────────────────────────────────────────────────────────────
 
-function step(op: Op, x: i32, y: i32): Step { return { op, ranges: [], x, y } }
+function step(op: Op, x: i32, y: i32): Step {
+  return { op, ranges: [], not: false, x, y }
+}
 
 function one(op: Op): Regex { return { steps: [step(op, 0, 0)], names: [] } }
 
-// One character inside `ranges`, which are pairs of a first and a last character.
-function oneOf(ranges: readonly i32[]): Regex {
-  return { steps: [{ op: "set", ranges, x: 0, y: 0 }], names: [] }
+// One character inside `ranges`, pairs of a first and a last character, or with `not` outside them.
+function oneOf(ranges: readonly i32[], not: boolean): Regex {
+  return { steps: [{ op: "set", ranges, not, x: 0, y: 0 }], names: [] }
 }
 
 function nothing(): Draft { return { steps: [], names: [] } }
@@ -133,22 +137,30 @@ function sharedName(p: Regex, q: Regex): string | null {
 }
 
 // A decimal digit, `0` to `9`: regex's `\d`.
-export const digit: Regex = oneOf(DIGITS)
+export const digit: Regex = oneOf(DIGITS, false)
 
 // An ASCII letter, a digit or `_`: regex's `\w`.
-export const wordChar: Regex = oneOf(WORDS)
+export const wordChar: Regex = oneOf(WORDS, false)
 
 // One character of white space, line ends and Unicode's spaces included: regex's `\s`.
-export const spaceChar: Regex = oneOf(SPACES)
+export const spaceChar: Regex = oneOf(SPACES, false)
 
 // Any one character, line ends included, where regex's `.` takes no line end.
-export const anyChar: Regex = oneOf(others([]))
+export const anyChar: Regex = oneOf([], true)
 
 // The start of the text, taking no character: regex's `^`.
 export const textStart: Regex = one("start")
 
 // The end of the text, taking no character: regex's `$`.
 export const textEnd: Regex = one("end")
+
+// The start of a line, taking no character: the text's start, or just after a line end. Regex's `^`
+// under `(?m)`.
+export const lineStart: Regex = one("lineStart")
+
+// The end of a line, taking no character: the text's end, or just before a line end. Regex's `$`
+// under `(?m)`.
+export const lineEnd: Regex = one("lineEnd")
 
 // The edge of a word, between a `wordChar` and anything else, taking no character: regex's
 // `\b`. `é` is no `wordChar`, so `café` has an edge before its `é`.
@@ -158,7 +170,7 @@ export const wordEdge: Regex = one("edge")
 // 10,000 characters traps; `indexOf` finds a text of any length.
 export function literal(s: string): Regex {
   const p = nothing()
-  for c in s { append(p, oneOf([c, c])) }
+  for c in s { append(p, oneOf([c, c], false)) }
   return p
 }
 
@@ -172,11 +184,13 @@ function pairs(chars: string): i32[] {
 }
 
 // One character that is in `chars`. Nothing is special, so `"a-z"` is three characters.
-export function anyOf(chars: string): Regex { return oneOf(pairs(chars)) }
+export function anyOf(chars: string): Regex {
+  return oneOf(pairs(chars), false)
+}
 
 // One character that is not in `chars`, which may be a line end.
 export function noneOf(chars: string): Regex {
-  return oneOf(others(pairs(chars)))
+  return oneOf(pairs(chars), true)
 }
 
 // Each of `parts` in order, one right after the other. Traps where two of them name one group.
@@ -249,6 +263,18 @@ export function times(
   return p
 }
 
+// `self`, with each ASCII letter in it also taking its other case: regex's `(?i:…)`. Letters past
+// ASCII are as they were, so `é` takes no `É`.
+export function ignoreAsciiCase(self: Regex): Regex {
+  const steps: Step[] = []
+  for s in self.steps {
+    steps.push(
+      { op: s.op, ranges: bothCases(s.ranges), not: s.not, x: s.x, y: s.y },
+    )
+  }
+  return { steps, names: self.names }
+}
+
 // `self`, its text kept in the match's `groups` as `name`: regex's `(?<name>…)`. Traps where `name`
 // is not letters, digits and `_` with no digit first, or where `self` already has that group.
 export function named(self: Regex, name: string): Regex {
@@ -277,7 +303,12 @@ function isName(cs: i32[]): boolean {
 
 // ── regex syntax ─────────────────────────────────────────────────────────────
 
-type Reader = { groups: i32,
+// What `(?ims)` sets: `i`, `m` and `s`.
+type Flags = { anyCase: boolean, perLine: boolean, dotAll: boolean }
+
+type Reader = {
+  flags: Flags,
+  groups: i32,
   cs: i32[],
   at: i32,
   depth: i32,
@@ -295,14 +326,21 @@ export function regex(source: string): Regex {
 
 // The pattern `self` writes in regex syntax, or why it is none. It takes `( ) (?: ) (?<n> ) |
 // * + ? {2,4}`, each repeat with a `?` for the fewest, `. ^ $ [a-z] [^a-z]`, `\d \w \s \b` and
-// their capitals, `\n \r \t \f \v \0 \x41 \u0041 \u{41}`, and `\` before punctuation. Safe on any text.
+// their capitals, `\n \r \t \f \v \0 \x41 \u0041 \u{41}`, `\` before punctuation, and the
+// flags `(?ims)` at the start or `(?i:…)`: any ASCII case, `^ $` per line, `.` taking line ends.
 export function parseRegex(self: string): Regex | RegexError {
   const r: Reader = {
+    flags: { anyCase: false, perLine: false, dotAll: false },
     groups: 0,
     cs: self.codePoints(),
     at: 0,
     depth: 0,
     bad: null,
+  }
+  if r.cs.length > 2 && r.cs[0] == '(' && r.cs[1] == '?' {
+    r.at = 2
+    const flags = flagsAt(r)
+    if flags != null && skip(r, ')') { r.flags = flags } else { r.at = 0 }
   }
   const p = alternatives(r)
   if r.at < r.cs.length {
@@ -310,6 +348,23 @@ export function parseRegex(self: string): Regex | RegexError {
   }
   const bad = r.bad
   return if bad != null { bad } else { p }
+}
+
+// The flags in force with the letters at `r.at` added, or null where there are none.
+function flagsAt(r: Reader): Flags | null {
+  const from = r.at
+  const f = r.flags
+  const out: Flags = {
+    anyCase: f.anyCase,
+    perLine: f.perLine,
+    dotAll: f.dotAll,
+  }
+  while true {
+    if skip(r, 'i') { out.anyCase = true }
+    else if skip(r, 'm') { out.perLine = true }
+    else if skip(r, 's') { out.dotAll = true }
+    else { return if r.at > from { out } else { null } }
+  }
 }
 
 // Notes the first mistake, at character `at`.
@@ -431,9 +486,11 @@ function atom(r: Reader): Regex {
   r.at = at + 1
   if c == '(' { return group(r, at) }
   if c == '[' { return charClass(r, at) }
-  if c == '.' { return oneOf(others(LINE_ENDS)) }
-  if c == '^' { return textStart }
-  if c == '$' { return textEnd }
+  if c == '.' {
+    return if r.flags.dotAll { anyChar } else { oneOf(LINE_ENDS, true) }
+  }
+  if c == '^' { return if r.flags.perLine { lineStart } else { textStart } }
+  if c == '$' { return if r.flags.perLine { lineEnd } else { textEnd } }
   if c == '*' || c == '+' || c == '?' || c == '{' {
     const ch = fromCodePoint(c)
     fail(
@@ -442,25 +499,39 @@ function atom(r: Reader): Regex {
       "a repeat needs a character or a group before it; write `\\\{ch}` for the character",
     )
   }
-  if c != '\\' { return oneOf([c, c]) }
+  if c != '\\' { return cased(r, [c, c], false) }
   if skip(r, 'b') { return wordEdge }
   if skip(r, 'B') { return one("inside") }
-  return oneOf(escaped(r, at))
+  return cased(r, escaped(r, at), false)
 }
 
 // The rest of a group whose `(` is at `at`.
 function group(r: Reader, at: i32): Regex {
   let isKept = true
   let name = ""
-  if skip(r, '?') && skip(r, ':') {
+  const outer = r.flags
+  const isPlain = !skip(r, '?')
+  const flags = if isPlain { null } else { flagsAt(r) }
+  if flags != null {
+    if !skip(r, ':') {
+      fail(
+        r,
+        at,
+        "flags are `(?i)` at the pattern's start or `(?i:…)`, of `i`, `m` and `s`",
+      )
+      return nothing()
+    }
     isKept = false
-  } else if r.at > at + 1 {
+    r.flags = flags
+  } else if !isPlain && skip(r, ':') {
+    isKept = false
+  } else if !isPlain {
     const next = if r.at + 1 < r.cs.length { r.cs[r.at + 1] } else { -1 }
     if !skip(r, '<') || next == '=' || next == '!' {
       fail(
         r,
         at,
-        "a group begins `(`, `(?:` or `(?<name>`; there is no lookaround and no flag",
+        "a group begins `(`, `(?:`, `(?<name>` or `(?i:`; there is no lookaround",
       )
       return nothing()
     }
@@ -489,6 +560,7 @@ function group(r: Reader, at: i32): Regex {
   }
   const p = alternatives(r)
   r.depth = r.depth - 1
+  r.flags = outer
   if !skip(r, ')') { fail(r, at, "this `(` is never closed") }
   if !isKept || r.bad != null { return p }
   if name != "" && hasName(p, name) {
@@ -536,7 +608,7 @@ function charClass(r: Reader, at: i32): Regex {
     }
   }
   skip(r, ']')
-  return oneOf(if not { others(out) } else { out })
+  return cased(r, out, not)
 }
 
 function isOneChar(ranges: readonly i32[]): boolean {
@@ -602,23 +674,19 @@ function escaped(r: Reader, at: i32): readonly i32[] {
   return [0, 0]
 }
 
-// Every character outside `ranges`, in order.
+// Every character outside `ranges`, which are in order and apart.
 function others(ranges: readonly i32[]): i32[] {
-  const starts: i32[] = []
-  for i in 0 until ranges.length step 2 { starts.push(i) }
   const out: i32[] = []
   let from = 0
-  for i in starts.sorted((a, b) => ranges[a] < ranges[b]) {
+  for i in 0 until ranges.length step 2 {
     if ranges[i] > from {
       out.push(from)
       out.push(ranges[i] - 1)
     }
-    from = max(from, ranges[i + 1] + 1)
+    from = ranges[i + 1] + 1
   }
-  if from <= 0x10FFFF {
-    out.push(from)
-    out.push(0x10FFFF)
-  }
+  out.push(from)
+  out.push(0x10FFFF)
   return out
 }
 
@@ -632,6 +700,31 @@ function hex(r: Reader, n: i32): i32 {
     r.at = r.at + 1
   }
   return v
+}
+
+// `oneOf`, under the reader's flags.
+function cased(r: Reader, ranges: readonly i32[], not: boolean): Regex {
+  return oneOf(if r.flags.anyCase { bothCases(ranges) } else { ranges }, not)
+}
+
+// `ranges`, and the other case of each ASCII letter in them.
+function bothCases(ranges: readonly i32[]): i32[] {
+  const out = ranges.slice(0, ranges.length)
+  for i in 0 until ranges.length step 2 {
+    shifted(out, ranges[i], ranges[i + 1], 'A', 32)
+    shifted(out, ranges[i], ranges[i + 1], 'a', -32)
+  }
+  return out
+}
+
+// Adds to `out` the letters of `[low, high]` among the 26 from `first`, moved by `by`.
+function shifted(out: i32[], low: i32, high: i32, first: i32, by: i32) {
+  const from = max(low, first)
+  const to = min(high, first + 25)
+  if from <= to {
+    out.push(from + by)
+    out.push(to + by)
+  }
 }
 
 function isHalf(c: i32): boolean { return c >= 0xD800 && c <= 0xDFFF }
@@ -688,6 +781,22 @@ function isWordAt(t: string, i: i32): boolean {
   return t[i].isAsciiAlnum() || t[i] == '_'
 }
 
+// Whether a line end begins at byte `i` of `t`; U+2028 and U+2029 are three bytes.
+function beginsLineEnd(t: string, i: i32): boolean {
+  if t[i] == 10 || t[i] == 13 { return true }
+  return t[i] == 0xE2
+    && i + 2 < t.length
+    && t[i + 1] == 0x80
+    && (t[i + 2] | 1) == 0xA9
+}
+
+// Whether a line end ends just before byte `i` of `t`.
+function endsLine(t: string, i: i32): boolean {
+  return t[i - 1] == 10
+    || t[i - 1] == 13
+    || (i > 2 && beginsLineEnd(t, i - 3) && t[i - 3] == 0xE2)
+}
+
 // Adds to `m` each step that takes a character and is reached from `pc` at byte `i` without one.
 function enter(m: Machine, pc: i32, slots: i32[], i: i32) {
   const pcs = [pc]
@@ -736,6 +845,12 @@ function enter(m: Machine, pc: i32, slots: i32[], i: i32) {
       "end" => {
         if i != m.text.length { continue }
       }
+      "lineStart" => {
+        if i != 0 && !endsLine(m.text, i) { continue }
+      }
+      "lineEnd" => {
+        if i != m.text.length && !beginsLineEnd(m.text, i) { continue }
+      }
       "edge" => {
         if isWordAt(m.text, i - 1) == isWordAt(m.text, i) { continue }
       }
@@ -748,29 +863,36 @@ function enter(m: Machine, pc: i32, slots: i32[], i: i32) {
   }
 }
 
-function takes(ranges: readonly i32[], c: i32): boolean {
-  for i in 0 until ranges.length step 2 {
-    if c >= ranges[i] && c <= ranges[i + 1] { return true }
+function takes(s: Step, c: i32): boolean {
+  for i in 0 until s.ranges.length step 2 {
+    if c >= s.ranges[i] && c <= s.ranges[i + 1] { return !s.not }
   }
-  return false
+  return s.not
 }
 
-// The first match from byte `from` on: its start and end, then each group's, -1 for none.
-function search(m: Machine, from: i32): i32[] | null {
+// The first match from byte `from` on: its start and end, then each group's, -1 for none. `"at"`
+// lets it begin only at `from`, and `"whole"` also end only at the text's end.
+function search(
+  m: Machine,
+  from: i32,
+  how: "any" | "at" | "whole",
+): i32[] | null {
   const t = m.text
   const isAnchored = m.steps.length > 0 && m.steps[0].op == "start"
+  // The last byte a match may begin at.
+  const last = if how != "any" { from } else if isAnchored { 0 } else { t.length }
   let best: i32[] | null = null
   m.pcs = []
   m.slots = []
   m.mark = filled(m.steps.length + 1, -1)
   let i = from
   while true {
-    if best == null && !(isAnchored && i > 0) {
+    if best == null && i <= last {
       const blank = filled(2 * m.groups + 2, -1)
       blank[0] = i
       enter(m, 0, blank, i)
     }
-    if m.pcs.length == 0 && (best != null || isAnchored) { return best }
+    if m.pcs.length == 0 && (best != null || i >= last) { return best }
     // The character at `i`, and where the next one begins.
     let c = -1
     let next = i + 1
@@ -787,11 +909,12 @@ function search(m: Machine, from: i32): i32[] | null {
     m.slots = []
     for k in 0 until pcs.length {
       if pcs[k] == m.steps.length {
+        if how == "whole" && i < t.length { continue }
         best = slots[k]
         best[1] = i
         break
       }
-      if c >= 0 && takes(m.steps[pcs[k]].ranges, c) {
+      if c >= 0 && takes(m.steps[pcs[k]], c) {
         enter(m, pcs[k] + 1, slots[k], next)
       }
     }
@@ -831,11 +954,40 @@ function toMatch(p: Regex, t: string, at: i32[]): Match {
   return { start: at[0], end: at[1], text: t.slice(at[0], at[1]), groups }
 }
 
-// The first match of `self` in `t`, or null. It may lie anywhere, and may be empty; put
-// `textStart` or `^` first to look only at the front.
-export function find(self: Regex, t: string): Match | null {
-  const at = search(machine(self, t), 0)
+function answer(
+  self: Regex,
+  t: string,
+  from: i32,
+  how: "any" | "at" | "whole",
+): Match | null {
+  if from < 0 || from > t.length { return null }
+  const at = search(machine(self, t), from, how)
   return if at == null { null } else { toMatch(self, t, at) }
+}
+
+// The first match of `self` in `t`, or null. It may lie anywhere, and may be empty: `matchAt` and
+// `matchWhole` say where it lies.
+export function find(self: Regex, t: string): Match | null {
+  return answer(self, t, 0, "any")
+}
+
+// The first match of `self` that begins at byte `from` of `t` or later, or null. `^` and `\b` still
+// see the text before `from`. A negative `from` counts as 0, and past the end there is no match. In
+// a loop, go on from `m.end`, but from a later byte after an empty match, or it is found again.
+export function findFrom(self: Regex, t: string, from: i32): Match | null {
+  return answer(self, t, max(from, 0), "any")
+}
+
+// The match of `self` that begins exactly at byte `at` of `t`, or null, also for an `at` outside
+// `t`: for reading a text one word at a time. `^` and `\b` still see the text before `at`.
+export function matchAt(self: Regex, t: string, at: i32): Match | null {
+  return answer(self, t, at, "at")
+}
+
+// The match of `self` that takes the whole of `t`, or null. It is not `find`'s where a shorter one
+// comes first: `a|ab` matches the whole of `"ab"`.
+export function matchWhole(self: Regex, t: string): Match | null {
+  return answer(self, t, 0, "whole")
 }
 
 // Every match of `self` in `t`, from left to right, none overlapping another; an empty list for
@@ -845,7 +997,7 @@ export function findAll(self: Regex, t: string): Match[] {
   const m = machine(self, t)
   let from = 0
   while from <= t.length {
-    const at = search(m, from)
+    const at = search(m, from, "any")
     if at == null { break }
     out.push(toMatch(self, t, at))
     from = at[1]
