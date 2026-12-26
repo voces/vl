@@ -111,8 +111,8 @@ which returns it from the function around the cast.
 A cast that names no member is refused where the type of its operand is written. In a call of a function whose
 parameter took its type from the call, it is a miss.
 
-What a test or a cast shows of a record is for reading it alone (N1.2, E8.6). A place with no type of its own takes
-the type that the record was declared with, or that of the member which the test's type is within
+What a test or a cast shows of a record, a list or a map is for reading it alone (N1.2, E8.6). A place with no
+type of its own takes the type that the value was declared with, or that of the member which the test's type is within
 (`values.vl:asDeclared`, `unions.vl:atArm`), and a place that asks for the narrower type is refused with the copy to
 write (`words.vl:ofShown`).
 
