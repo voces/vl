@@ -178,7 +178,8 @@ parameters it is written with, then the one whose result it has (`stands.vl:pick
 type it is refused ([T8.3](../../spec/functions.md#t8-3)). A test asks whether the member fits the
 tested type, so a function put at `F` is a `G` too where `F` fits `G`. A function in a place of one function type has
 no such box: a test for another type compares its number with those of the program's functions that come to such
-places and fit the tested type (`looks.vl:byNumber`).
+places and fit the tested type (`looks.vl:byNumber`). Where the two types say that no function is of both and the
+program has one that is, the test is refused.
 
 **Known functions beside a written type.** A variable or list that takes functions of the module and a
 value of type `F` holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to
