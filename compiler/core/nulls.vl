@@ -68,6 +68,7 @@ import { FindingQ } from "./asked"
 import { freeNames } from "./free_names"
 import {
   Binding,
+  End,
   Fact,
   LENT,
   Run,
@@ -322,9 +323,9 @@ function gaveWithin(w: Walk, f: Fact, s: string): boolean {
   }
   let t = endedAt(w, s)
   while t > f.at {
-    const g = w.gave.find((x) => x.tick == t && x.name == s)
-    if g == null || !allAmong(w.ts, g.ty, f.ty) { return false }
-    t = g.before
+    const e = endAt(w, s, t)
+    if e == null || e.gave < 0 || !allAmong(w.ts, e.gave, f.ty) { return false }
+    t = e.prev
   }
   return true
 }
@@ -384,9 +385,22 @@ export const CALLED = -3
 
 // Ends what is known of fields named `name` without a write here, as for one that a loop comes to.
 function ahead(w: Walk, name: string, ty: i32 = -1) {
+  catchUp(w)
   w.tick += 1
+  w.log.push(
+    { tick: w.tick, name, reach: ty, gave: -1, prev: w.ended[name] ?? -1 },
+  )
   w.ended[name] = w.tick
-  if ty != NO_PART { w.parted.push([w.tick, ty]) }
+}
+
+// The end of `name` that count `t` is, or null where a call made it.
+function endAt(w: Walk, name: string, t: i32): End | null {
+  let k = w.log.length - 1
+  while k >= 0 && w.log[k].tick >= t {
+    if w.log[k].tick == t && w.log[k].name == name { return w.log[k] }
+    k -= 1
+  }
+  return null
 }
 
 // Notes a write of an element or an entry of type `ty`. One with no parts of its own reaches parts of its
@@ -441,8 +455,12 @@ export function bumpCall(w: Walk, names: string[] | null, by: string) {
   }
   w.behind = true
   const l = w.wroteBy[by]
-  if l != null && l.part { w.parted.push([w.tick, CALLED]) }
-  if l != null && l.other { w.parted.push([w.tick, -1]) }
+  if l != null && l.part {
+    w.log.push({ tick: w.tick, name: "", reach: CALLED, gave: -1, prev: -1 })
+  }
+  if l != null && l.other {
+    w.log.push({ tick: w.tick, name: "", reach: -1, gave: -1, prev: -1 })
+  }
 }
 
 // Notes a call of a value that may be any function: it counts as one that writes anything, though the language asks
@@ -637,11 +655,10 @@ export function wroteField(
     ahead(w, s.steps[s.steps.length - 1])
     return
   }
-  const before = endedAt(w, name)
   bump(w, name)
   if isGone(field) || isGone(value) { return }
   const held = heldBy(w.ts, field, value)
-  if held != NEVER { w.gave.push({ tick: w.tick, name, ty: held, before }) }
+  if held != NEVER { w.log[w.log.length - 1].gave = held }
 }
 
 // The node that the field read at `node` reads from, or -1.
@@ -832,7 +849,9 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
         && !same(w.ts, f.ty, ty)
         && shapeOf(w.ts, f.ty) != NULL
         && !stands(w, f)
-        && !w.parted.some((p) => p[0] > f.at && reaches(p[1]))
+        && !w.log.some(
+        (e) => e.tick > f.at && e.reach != NO_PART && reaches(e.reach),
+      )
     }
   }
   return false
@@ -843,11 +862,14 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
 export function mayWrite(w: Walk, ty: i32) {
   taken(w)
   w.tick += 1
-  w.parted.push(
-    [
-      w.tick,
-      if ty >= 0 && membersOf(w.ts, ty).every((m) => partless(w, m)) { ty } else { -1 },
-    ],
+  w.log.push(
+    {
+      tick: w.tick,
+      name: "",
+      reach: if ty >= 0 && membersOf(w.ts, ty).every((m) => partless(w, m)) { ty } else { -1 },
+      gave: -1,
+      prev: -1,
+    },
   )
 }
 
