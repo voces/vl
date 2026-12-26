@@ -11,8 +11,8 @@
 //                     on either core: the same words and the same bytes. About 35 minutes on 4 cores
 //   --only P          with --programs: those whose name starts with P
 //   --core C          with --programs: `today` or `new` alone
-//   --entry           only today's compiler: A builds E on its new core, and E builds itself to the bytes that A
-//                     writes on today's core. Four minutes, where B and C take nine
+//   --entry           in place of C: B builds `compiler/entry.vl` on today's core to the bytes that A writes
+//                     there. Six minutes, where C takes ten
 //   --if-touched      do nothing when the branch changes nothing the new core uses
 //   --today W         the compiler that builds A, in place of build/vl-compiler.wasm
 //   --new W           a compiler with both cores to use as A
@@ -27,7 +27,14 @@ import { join, split, startsWith, trim } from "std:str"
 import { monotonicNanos } from "std:time"
 import { Utf8Error } from "std:utf8"
 import { die } from "./lib/common"
-import { VL, programs, shell, tooling, touched } from "./lib/core-programs"
+import {
+  VL,
+  coreName,
+  programs,
+  shell,
+  tooling,
+  touched,
+} from "./lib/core-programs"
 import { spawn, writeText } from "./lib/corpus"
 import { spawnJobs } from "./lib/directives"
 
@@ -51,7 +58,7 @@ function build(
   const r = spawn(
     "env",
     [
-      "VL_CORE=\{core}",
+      "VL_CORE=\{coreName(core)}",
       "VL_NO_CACHE=1",
       "VL_GC_STATS=1",
       "VL_COMPILE_GC_BUDGET=3584M",
@@ -79,27 +86,26 @@ function isSame(a: string, b: string): boolean {
   return spawn("cmp", [a, b]).code == 0
 }
 
-// Has `a` build today's compiler on its new core, and that compiler build itself: what `a` writes on today's core,
-// which is the fixpoint of `today` where that has one.
-function buildsToday(a: string, today: string) {
-  const e = build("E", "new", a, ENTRY, [])
-  const own = build("E-builds-itself", "today", e, ENTRY, [])
+// Has `b` build today's compiler on today's core: what `a` writes there, which is the fixpoint of `today` where
+// that has one.
+function buildsToday(a: string, b: string, today: string) {
+  const own = build("B-builds-entry", "today", b, ENTRY, [])
   const plain = spawn("scripts/fixpoint-seed.sh", [today])
   if !(plain.code == 0 && isSame(own, trim(plain.out)))
-    && !isSame(own, build("A-builds-E", "today", a, ENTRY, [])) {
+    && !isSame(own, build("A-builds-entry", "today", a, ENTRY, [])) {
     print(
-      "today's compiler, built by the new core, builds itself in another way than A does",
+      "the compiler that the new core built writes another entry.vl than A does",
     )
     exit(1)
   }
   print(
-    "today's compiler, built by the new core, writes today's \{shell("wc -c < \{own}")} bytes for itself",
+    "the compiler that the new core built writes today's \{shell("wc -c < \{own}")} bytes of entry.vl",
   )
 }
 
 // Builds program `$1` with both compilers and prints its path where words, exit or bytes differ.
 function comparing(core: string, a: string, b: string, limit: i32): string {
-  const env = "VL_CORE=\{core} VL_NO_CACHE=1 NO_COLOR=1 timeout \{limit}"
+  const env = "VL_CORE=\{coreName(core)} VL_NO_CACHE=1 NO_COLOR=1 timeout \{limit}"
   const one = (wasm: string, to: string) => "\{env} \{VL} build \"$1\" -o $t/o --compiler \{wasm} > $t/\{to}.txt 2>&1; "
     + "echo $? >> $t/\{to}.txt; sed -E -i \"\{ADDRESSES}\" $t/\{to}.txt; [ ! -e $t/o ] || mv $t/o $t/\{to}.wasm; "
   return "t=$(mktemp -d); touch $t/a.wasm $t/b.wasm; "
@@ -145,13 +151,13 @@ function main(argv: string[]) {
   shell("mkdir -p \{OUT} build/both-cores")
   const today = if flag(argv, "--today") != "" { flag(argv, "--today") } else { "build/vl-compiler.wasm" }
   const a = if flag(argv, "--new") != "" { flag(argv, "--new") } else { tooling(today) }
+  const given = flag(argv, "--built")
+  const b = if given != "" { given } else { build("B", "new", a, BOTH, ["--names"]) }
   if includes(argv, "--entry") {
-    buildsToday(a, today)
+    buildsToday(a, b, today)
     return
   }
-  let b = flag(argv, "--built")
-  if b == "" {
-    b = build("B", "new", a, BOTH, ["--names"])
+  if given == "" {
     const c = build("C", "new", b, BOTH, ["--names"])
     if !isSame(b, c) {
       print("B and C differ: compare the functions of \{b} and \{c}")
