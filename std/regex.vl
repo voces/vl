@@ -1,6 +1,6 @@
-// `std:pattern` — finding, taking apart and replacing text by a pattern.
+// `std:regex` — finding, taking apart and replacing text by a pattern.
 //
-//     import { find, findFields, regex, replaceMatches } from "std:pattern"
+//     import { find, findFields, regex, replaceMatches } from "std:regex"
 //
 // Write a pattern in regex syntax, `regex("\\d+")`, or build it from parts, `digit.some()`. Both match
 // as JavaScript's `u` regexes do. One search takes time in the text times the pattern, never
@@ -21,7 +21,7 @@ import {
 
 // A pattern, a value that others can be built from. Its fields are this module's own: read and
 // write neither.
-export type Pattern = { steps: readonly Step[], names: readonly string[] }
+export type Regex = { steps: readonly Step[], names: readonly string[] }
 
 // Where a match lies, `[start, end)` in bytes, its text, and the text of each group that took part.
 // A group without a name is under its number, counting every group from 1. A misspelt name reads as
@@ -34,7 +34,7 @@ export type Match = {
 }
 
 // Why `parseRegex` refused its text; `at` is a byte offset into it.
-export type PatternError = { at: i32, msg: string }
+export type RegexError = { at: i32, msg: string }
 
 // Why `findFields` could not fill a record from a match: the field and the reason.
 export type FieldError = { field: string, msg: string }
@@ -74,17 +74,17 @@ const LINE_ENDS: readonly i32[] = [10, 10, 13, 13, 0x2028, 0x2029]
 
 function step(op: Op, x: i32, y: i32): Step { return { op, ranges: [], x, y } }
 
-function one(op: Op): Pattern { return { steps: [step(op, 0, 0)], names: [] } }
+function one(op: Op): Regex { return { steps: [step(op, 0, 0)], names: [] } }
 
 // One character inside `ranges`, which are pairs of a first and a last character.
-function oneOf(ranges: readonly i32[]): Pattern {
+function oneOf(ranges: readonly i32[]): Regex {
   return { steps: [{ op: "set", ranges, x: 0, y: 0 }], names: [] }
 }
 
 function nothing(): Draft { return { steps: [], names: [] } }
 
 // `q`'s steps after `p`'s, in place. A name both have shares one slot.
-function append(p: Draft, q: Pattern) {
+function append(p: Draft, q: Regex) {
   const to: i32[] = []
   for n in q.names {
     let g = if n == "" { -1 } else { p.names.indexOf(n) }
@@ -95,7 +95,7 @@ function append(p: Draft, q: Pattern) {
     to.push(g)
   }
   if p.names.length > MAX_GROUPS {
-    __trap__("std:pattern: the pattern has over 100 groups")
+    __trap__("std:regex: the pattern has over 100 groups")
   }
   const steps: Step[] = []
   for s in q.steps {
@@ -112,12 +112,12 @@ function append(p: Draft, q: Pattern) {
 
 function addSteps(p: Draft, steps: readonly Step[]) {
   if p.steps.length + steps.length > MAX_STEPS {
-    __trap__("std:pattern: the pattern is over 10,000 steps")
+    __trap__("std:regex: the pattern is over 10,000 steps")
   }
   for s in steps { p.steps.push(s) }
 }
 
-function hasName(p: Pattern, name: string): boolean {
+function hasName(p: Regex, name: string): boolean {
   for n in p.names {
     if n == name { return true }
   }
@@ -125,7 +125,7 @@ function hasName(p: Pattern, name: string): boolean {
 }
 
 // A name that both `p` and `q` capture, or null.
-function sharedName(p: Pattern, q: Pattern): string | null {
+function sharedName(p: Regex, q: Regex): string | null {
   for n in q.names {
     if n != "" && hasName(p, n) { return n }
   }
@@ -133,30 +133,30 @@ function sharedName(p: Pattern, q: Pattern): string | null {
 }
 
 // A decimal digit, `0` to `9`: regex's `\d`.
-export const digit: Pattern = oneOf(DIGITS)
+export const digit: Regex = oneOf(DIGITS)
 
 // An ASCII letter, a digit or `_`: regex's `\w`.
-export const wordChar: Pattern = oneOf(WORDS)
+export const wordChar: Regex = oneOf(WORDS)
 
 // One character of white space, line ends and Unicode's spaces included: regex's `\s`.
-export const spaceChar: Pattern = oneOf(SPACES)
+export const spaceChar: Regex = oneOf(SPACES)
 
 // Any one character, line ends included, where regex's `.` takes no line end.
-export const anyChar: Pattern = oneOf(others([]))
+export const anyChar: Regex = oneOf(others([]))
 
 // The start of the text, taking no character: regex's `^`.
-export const textStart: Pattern = one("start")
+export const textStart: Regex = one("start")
 
 // The end of the text, taking no character: regex's `$`.
-export const textEnd: Pattern = one("end")
+export const textEnd: Regex = one("end")
 
 // The edge of a word, between a `wordChar` and anything else, taking no character: regex's
 // `\b`. `é` is no `wordChar`, so `café` has an edge before its `é`.
-export const wordEdge: Pattern = one("edge")
+export const wordEdge: Regex = one("edge")
 
 // Exactly the text `s`, with no character special. An empty `s` matches everywhere, and one over
 // 10,000 characters traps; `indexOf` finds a text of any length.
-export function literal(s: string): Pattern {
+export function literal(s: string): Regex {
   const p = nothing()
   for c in s { append(p, oneOf([c, c])) }
   return p
@@ -172,26 +172,26 @@ function pairs(chars: string): i32[] {
 }
 
 // One character that is in `chars`. Nothing is special, so `"a-z"` is three characters.
-export function anyOf(chars: string): Pattern { return oneOf(pairs(chars)) }
+export function anyOf(chars: string): Regex { return oneOf(pairs(chars)) }
 
 // One character that is not in `chars`, which may be a line end.
-export function noneOf(chars: string): Pattern {
+export function noneOf(chars: string): Regex {
   return oneOf(others(pairs(chars)))
 }
 
 // Each of `parts` in order, one right after the other. Traps where two of them name one group.
-export function seq(parts: Pattern[]): Pattern {
+export function seq(parts: Regex[]): Regex {
   const p = nothing()
   for q in parts {
     const n = sharedName(p, q)
-    if n != null { __trap__("std:pattern.seq: the name '\{n}' is used twice") }
+    if n != null { __trap__("std:regex.seq: the name '\{n}' is used twice") }
     append(p, q)
   }
   return p
 }
 
 // `self`, or `other` where `self` leads to no match. Both may name the same group.
-export function or(self: Pattern, other: Pattern): Pattern {
+export function or(self: Regex, other: Regex): Regex {
   const p = nothing()
   p.steps.push(step("split", 1, self.steps.length + 2))
   append(p, self)
@@ -201,17 +201,13 @@ export function or(self: Pattern, other: Pattern): Pattern {
 }
 
 // `self` any number of times, as many as fit: regex's `*`.
-export function many(self: Pattern): Pattern {
-  return times(self, 0, null, "most")
-}
+export function many(self: Regex): Regex { return times(self, 0, null, "most") }
 
 // `self` one or more times, as many as fit: regex's `+`.
-export function some(self: Pattern): Pattern {
-  return times(self, 1, null, "most")
-}
+export function some(self: Regex): Regex { return times(self, 1, null, "most") }
 
 // `self` or nothing, `self` where it fits: regex's `?`.
-export function optional(self: Pattern): Pattern {
+export function optional(self: Regex): Regex {
   return times(self, 0, 1, "most")
 }
 
@@ -219,14 +215,14 @@ export function optional(self: Pattern): Pattern {
 // regex's `{2,4}` and `{2,4}?`. A round may take no text, and a group in it is then `""`, where
 // JavaScript leaves it out. Traps unless `0 <= min <= max <= 1000`.
 export function times(
-  self: Pattern,
+  self: Regex,
   min: i32,
   max: i32 | null,
   prefer: "most" | "fewest",
-): Pattern {
+): Regex {
   const top = max ?? min
   if min < 0 || top < min || top > MAX_COUNT {
-    __trap__("std:pattern.times: the counts are not 0 <= min <= max <= 1000")
+    __trap__("std:regex.times: the counts are not 0 <= min <= max <= 1000")
   }
   // A new round forgets what the groups inside held in the last one.
   const body = nothing()
@@ -255,17 +251,17 @@ export function times(
 
 // `self`, its text kept in the match's `groups` as `name`: regex's `(?<name>…)`. Traps where `name`
 // is not letters, digits and `_` with no digit first, or where `self` already has that group.
-export function named(self: Pattern, name: string): Pattern {
+export function named(self: Regex, name: string): Regex {
   if !isName(name.codePoints()) {
-    __trap__("std:pattern.named: '\{name}' is not letters, digits and `_`")
+    __trap__("std:regex.named: '\{name}' is not letters, digits and `_`")
   }
   if hasName(self, name) {
-    __trap__("std:pattern.named: the name '\{name}' is used twice")
+    __trap__("std:regex.named: the name '\{name}' is used twice")
   }
   return grouped(self, name)
 }
 
-function grouped(p: Pattern, name: string): Pattern {
+function grouped(p: Regex, name: string): Regex {
   const out: Draft = { steps: [step("save", 0, 0)], names: [name] }
   append(out, p)
   out.steps.push(step("save", 1, 0))
@@ -285,24 +281,22 @@ type Reader = { groups: i32,
   cs: i32[],
   at: i32,
   depth: i32,
-  bad: PatternError | null,
+  bad: RegexError | null,
 }
 
 // The pattern `source` writes in regex syntax. Traps on a mistake in it, so it is for a pattern
 // written in the program; `parseRegex` takes one that comes from elsewhere. A `\` in a string
 // literal is written twice: `regex("\\d+")`.
-export function regex(source: string): Pattern {
+export function regex(source: string): Regex {
   const p = parseRegex(source)
-  if p is PatternError {
-    __trap__("std:pattern.regex: \{p.msg}, at byte \{p.at}")
-  }
+  if p is RegexError { __trap__("std:regex.regex: \{p.msg}, at byte \{p.at}") }
   return p
 }
 
 // The pattern `self` writes in regex syntax, or why it is none. It takes `( ) (?: ) (?<n> ) |
 // * + ? {2,4}`, each repeat with a `?` for the fewest, `. ^ $ [a-z] [^a-z]`, `\d \w \s \b` and
 // their capitals, `\n \r \t \f \v \0 \x41 \u0041 \u{41}`, and `\` before punctuation. Safe on any text.
-export function parseRegex(self: string): Pattern | PatternError {
+export function parseRegex(self: string): Regex | RegexError {
   const r: Reader = {
     groups: 0,
     cs: self.codePoints(),
@@ -340,7 +334,7 @@ function skip(r: Reader, c: i32): boolean {
   return true
 }
 
-function alternatives(r: Reader): Pattern {
+function alternatives(r: Reader): Regex {
   const arms = [sequence(r)]
   while r.bad == null && skip(r, '|') { arms.push(sequence(r)) }
   // From the last to the first, so each arm is copied once more at most.
@@ -358,7 +352,7 @@ function tooLarge(r: Reader, steps: i32): boolean {
   return r.bad != null
 }
 
-function sequence(r: Reader): Pattern {
+function sequence(r: Reader): Regex {
   const p = nothing()
   while r.bad == null && peek(r) != -1 && peek(r) != '|' && peek(r) != ')' {
     const at = r.at
@@ -372,7 +366,7 @@ function sequence(r: Reader): Pattern {
 }
 
 // `q`, which began at character `from`, under the repeat that follows it, if one does.
-function repeated(r: Reader, q: Pattern, from: i32): Pattern {
+function repeated(r: Reader, q: Regex, from: i32): Regex {
   if r.bad != null { return q }
   const at = r.at
   let min = 0
@@ -431,7 +425,7 @@ function count(r: Reader): i32 | null {
   return n
 }
 
-function atom(r: Reader): Pattern {
+function atom(r: Reader): Regex {
   const at = r.at
   const c = r.cs[at]
   r.at = at + 1
@@ -455,7 +449,7 @@ function atom(r: Reader): Pattern {
 }
 
 // The rest of a group whose `(` is at `at`.
-function group(r: Reader, at: i32): Pattern {
+function group(r: Reader, at: i32): Regex {
   let isKept = true
   let name = ""
   if skip(r, '?') && skip(r, ':') {
@@ -509,7 +503,7 @@ function isNameChar(c: i32): boolean {
 }
 
 // The rest of a class whose `[` is at `at`.
-function charClass(r: Reader, at: i32): Pattern {
+function charClass(r: Reader, at: i32): Regex {
   const not = skip(r, '^')
   const out: i32[] = []
   while r.bad == null && peek(r) != ']' {
@@ -678,7 +672,7 @@ type Machine = {
   slots: i32[][],
 }
 
-function machine(p: Pattern, text: string): Machine {
+function machine(p: Regex, text: string): Machine {
   return {
     steps: p.steps,
     groups: p.names.length,
@@ -826,7 +820,7 @@ function charAt(t: string, i: i32, end: i32): i32 {
   return if width(c) == n && !isHalf(c) && c <= 0x10FFFF { c } else { 0xFFFD }
 }
 
-function toMatch(p: Pattern, t: string, at: i32[]): Match {
+function toMatch(p: Regex, t: string, at: i32[]): Match {
   const groups = Map<string, string>()
   for g in 0 until p.names.length {
     if at[2 * g + 3] >= 0 {
@@ -839,14 +833,14 @@ function toMatch(p: Pattern, t: string, at: i32[]): Match {
 
 // The first match of `self` in `t`, or null. It may lie anywhere, and may be empty; put
 // `textStart` or `^` first to look only at the front.
-export function find(self: Pattern, t: string): Match | null {
+export function find(self: Regex, t: string): Match | null {
   const at = search(machine(self, t), 0)
   return if at == null { null } else { toMatch(self, t, at) }
 }
 
 // Every match of `self` in `t`, from left to right, none overlapping another; an empty list for
 // none. After an empty match the search goes on one character later.
-export function findAll(self: Pattern, t: string): Match[] {
+export function findAll(self: Regex, t: string): Match[] {
   const out: Match[] = []
   const m = machine(self, t)
   let from = 0
@@ -865,7 +859,7 @@ export function findAll(self: Pattern, t: string): Match[] {
 // `t` with each match of `self` replaced by what `by` answers for it, and the rest unchanged:
 // `digit.some().replaceMatches("a1b22", (m) => "<\{m.text}>")` is `"a<1>b<22>"`.
 export function replaceMatches(
-  self: Pattern,
+  self: Regex,
   t: string,
   by: (m: Match) => string,
 ): string {
@@ -887,7 +881,7 @@ export function replaceMatches(
 // part. A `FieldError` for text that is no such number, or a needed group that took no part. Traps
 // where the names of `T`'s fields and of the groups differ, whether or not `t` matches.
 export function findFields<T>(
-  self: Pattern,
+  self: Regex,
   t: string,
 ): { value: T } | FieldError | null {
   for n in self.names {
@@ -897,14 +891,14 @@ export function findFields<T>(
     }
     if !isField {
       __trap__(
-        "std:pattern.findFields: the type has no field for the group '\{n}'",
+        "std:regex.findFields: the type has no field for the group '\{n}'",
       )
     }
   }
   for field f: F in T {
     if !hasName(self, f.name) {
       __trap__(
-        "std:pattern.findFields: the pattern has no group for the field '\{f.name}'",
+        "std:regex.findFields: the pattern has no group for the field '\{f.name}'",
       )
     }
   }

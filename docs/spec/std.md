@@ -285,7 +285,7 @@ source, which `vl std --dump <dir>` writes out.
 | `std:options` | long command-line options read out of an argument list |
 | `std:panic` | stopping this program on a bug |
 | `std:path` | POSIX-style path text: the directory part, the file name, the extension, joining |
-| `std:pattern` | finding, taking apart and replacing text by a pattern, built from parts or written in regex syntax |
+| `std:regex` | finding, taking apart and replacing text by a pattern, built from parts or written in regex syntax |
 | `std:process` | running another program, and this program's id and exit |
 | `std:random` | a seedable SplitMix64 generator, and bytes from the system's entropy source |
 | `std:simd` | 128-bit vectors: four f32 lanes, or 16 u8, 8 u16, 8 i16 or 4 i32 lanes; its methods are keyed on the receiver's shape |

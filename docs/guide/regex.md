@@ -1,13 +1,13 @@
 # Finding text by a pattern
 
-`std:pattern` finds text, takes it apart and replaces it. You can write a pattern in regex syntax
+`std:regex` finds text, takes it apart and replaces it. You can write a pattern in regex syntax
 or build it from named parts; both make the same kind of value. What a string can do without a
 pattern (`indexOf`, `split`, `trim`) is in [Lists, maps and sets](collections.md) and `std:str`.
 
 ## Finding a match
 
 ```vl
-import { find, regex } from "std:pattern"
+import { find, regex } from "std:regex"
 
 const book = regex("Book (?<n>\\d+)")
 const m = book.find("Dune, Book 3")
@@ -34,7 +34,7 @@ and `\b` know only ASCII letters, so `é` is not part of a word.
 `findFields` fills a record from the groups with the same names, and turns text into numbers:
 
 ```vl
-import { FieldError, findFields, regex } from "std:pattern"
+import { FieldError, findFields, regex } from "std:regex"
 
 type Range = { from: f64, to: f64 | null }
 const range = regex("^(?<from>[\\d.]+)(?: - (?<to>[\\d.]+))?$")
@@ -55,7 +55,7 @@ named group without a field, stops the program the first time the line runs.
 ## Replacing and listing matches
 
 ```vl
-import { findAll, regex, replaceMatches } from "std:pattern"
+import { findAll, regex, replaceMatches } from "std:regex"
 
 const number = regex("\\d+")
 print(number.replaceMatches("a1 b22", (m) => "<\{m.text}>")) // prints a<1> b<22>
@@ -67,16 +67,7 @@ print(number.findAll("a1 b22").length) // prints 2
 A long regex is hard to read back. The same pattern in parts gives each piece a name:
 
 ```vl
-import {
-  digit,
-  find,
-  literal,
-  named,
-  optional,
-  or,
-  seq,
-  some,
-} from "std:pattern"
+import { digit, find, literal, named, optional, or, seq, some } from "std:regex"
 
 const number = digit.or(literal(".")).some()
 const range = seq(
@@ -107,10 +98,10 @@ if m != null { print(m.groups["to"] ?? "none") } // prints 5
 pattern that a user typed, `parseRegex` answers what is wrong and where:
 
 ```vl
-import { PatternError, find, parseRegex } from "std:pattern"
+import { RegexError, find, parseRegex } from "std:regex"
 
 const p = parseRegex("(a")
-if p is PatternError {
+if p is RegexError {
   print("\{p.msg}, at \{p.at}") // prints this `(` is never closed, at 0
 } else {
   print(p.find("a") != null)

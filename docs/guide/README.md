@@ -19,7 +19,7 @@ front page, [README.md](../../README.md), shows how to install `vl` and run a pr
 10. [What the type checker guarantees](soundness.md): what a program that checks clean can and
     cannot do.
 11. [Writing tests](testing.md): `*.test.vl` files, `vl test` and the matchers of `std:test`.
-12. [Finding text by a pattern](patterns.md): regex syntax, patterns from parts, and reading a
+12. [Finding text by a pattern](regex.md): regex syntax, patterns from parts, and reading a
     match into a record.
 
 ## Performance and data
