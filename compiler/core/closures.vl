@@ -24,6 +24,7 @@ import { atWritten } from "./generics"
 import { fieldOf } from "./joins"
 import { intoSlot } from "./lists"
 import { assignsIn } from "./free_names"
+import { signedAs } from "./export_slots"
 import { calledLocal, captured, passedTo, sinceFacts } from "./functions"
 import { nameTokOf } from "./hear"
 import { sinceDeclared } from "./nulls"
@@ -52,6 +53,7 @@ import {
   fault,
   funcAt,
   heldAs,
+  isFunction,
   isGone,
   keeperOf,
   noValue,
@@ -84,6 +86,9 @@ function nameOf(w: Walk, a: Answer, held: i32[]): string {
 // How many functions of one declaration may hold each other. One that captures the variable which it is then
 // written to holds one more in each round (`f = (x) => g(f(x))` in a loop).
 const MOST_NESTED = 8
+
+// How many of those are known by name.
+const NAMED_NESTED = 4
 
 // How many functions of declaration `decl` a value of type `t` has inside each other. `seen` has what is
 // known of the types met.
@@ -218,7 +223,13 @@ function newFunction(
   const vs = if alone { read() } else { sinceDeclared(w, a.node, read) }
   // What it captures has no value in code that the types rule out, which makes no object.
   if vs.some((v) => v.ty == NEVER) { return noValue() }
-  const held = asKept(w, own, vs.map((v) => slotType(w.ts, v.ty)))
+  // One that captures itself at each turn of a loop knows what it captures by its written type alone from there on.
+  const held = asKept(w, own, vs.map((v) => slotType(w.ts, v.ty))).map((t) => {
+    const isDeep = isFunction(w.ts, t)
+      && nestedIn(w, t, a.node, Map()) >= NAMED_NESTED
+    const to = if isDeep { signedAs(w, t) } else { -1 }
+    return if to < 0 { t } else { to }
+  })
   if held.some((t) => nestedIn(w, t, a.node, Map()) >= MOST_NESTED) {
     return unbuilt(
       w,
