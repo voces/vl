@@ -2,6 +2,7 @@
 // holds. Counts end a fact: the variable's writes, and for a part that a function can reach, the calls and
 // field writes of the walk (`stands`).
 
+import { ANY } from "./record"
 import { startsWith } from "std:str"
 import { decodeStr, strToCps } from "../strutil"
 import {
@@ -229,19 +230,26 @@ export function isPut(w: Walk, at: i32): boolean {
   return f != null && f.wrote
 }
 
+// When a write or a call last ended what is known of parts named `name`, or -1.
+function endedAt(w: Walk, name: string): i32 {
+  if w.i.leans.length > 0 { w.i.relied.add(name) }
+  catchUp(w)
+  return w.ended[name] ?? -1
+}
+
 // Whether no call and no write to a field on its way came after fact `f`. A call of something unknown ends
 // none about a variable of the walk's own: `Instance.trusts` has the program asked what it writes.
 function stands(w: Walk, f: Fact): boolean {
   if !f.ends { return true }
   taken(w)
-  const last = (name: string) => w.ended[name] ?? -1
+  const last = (name: string) => endedAt(w, name)
   return (f.rests != "free" || last("()") <= f.at)
     && f.steps.every((s) => last(s) <= f.at)
 }
 
 // Whether fact `f`, which stands, does so only if no function writes what its test looked at.
 function restsOnAll(w: Walk, f: Fact): boolean {
-  return f.rests == "rests" || f.rests == "may" && (w.ended["()"] ?? -1) > f.at
+  return f.rests == "rests" || f.rests == "may" && endedAt(w, "()") > f.at
 }
 
 // Whether what a test shows of variable `b` by looking at the fields `looked` can rest on what the whole
@@ -307,10 +315,11 @@ function partless(w: Walk, t: i32): boolean {
 
 // Notes a call that ran: it writes `names`, what its function does, or anything where nothing says.
 // `unread` is whether nothing says because the walk reads the function's body later, or doesn't know which
-// function runs.
+// function runs. `by` is the function's key where there are names.
 export function bumpCall(
   w: Walk,
   names: string[] | null,
+  by: string,
   unread: boolean = false,
 ) {
   if names == null {
@@ -318,15 +327,41 @@ export function bumpCall(
     return
   }
   if names.length == 0 { return }
-  // One moment for all: a function of a large program may write hundreds.
   w.tick += 1
-  for name in names {
-    w.ended[name] = w.tick
-    w.wrote[name] = true
+  const had = w.wroteBy[by]
+  if had != null && had.many == names.length {
+    had.tick = w.tick
+  } else {
+    const isPart = (name: string) => startsWith(name, "[") || name == "()"
+    for name in names { w.wrote[name] = true }
+    w.wroteBy[by] = {
+      names,
+      many: names.length,
+      tick: w.tick,
+      seen: 0,
+      part: names.some(isPart),
+      other: !names.every(isPart),
+    }
   }
-  const isPart = (name: string) => startsWith(name, "[") || name == "()"
-  if names.some(isPart) { w.parted.push([w.tick, CALLED]) }
-  if !names.every(isPart) { w.parted.push([w.tick, -1]) }
+  w.behind = true
+  const l = w.wroteBy[by]
+  if l != null && l.part { w.parted.push([w.tick, CALLED]) }
+  if l != null && l.other { w.parted.push([w.tick, -1]) }
+}
+
+// Has `Walk.ended` say what the calls so far wrote. A function of a large program may write hundreds of
+// names, and most walks know nothing that a call could end.
+export function catchUp(w: Walk) {
+  if !w.behind { return }
+  w.behind = false
+  for _by, l in w.wroteBy {
+    if l.seen == l.tick { continue }
+    l.seen = l.tick
+    for k in 0 until l.many {
+      const name = l.names[k]
+      if (w.ended[name] ?? -1) < l.tick { w.ended[name] = l.tick }
+    }
+  }
 }
 
 // What this walk wrote, with `had`, what an earlier walk of the same function did.
@@ -534,6 +569,7 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
     if f.slot == b.slot && f.path == path {
+      if w.i.leans.length > 0 { w.i.relied.add(ANY) }
       // A fact that shows no more than the type, or that the part is null, helps no read.
       return f.writes == writesNow(w, b)
         && !same(w.ts, f.ty, ty)
@@ -779,10 +815,12 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
 // Gives `v`, read where the count stood at `since`, its declared type where a later operand of the same expression
 // may have written what a test looked at to know it.
 export function stillKnown(w: Walk, v: Value, since: i32) {
-  if since < 0 || w.tick == since || isGone(v.ty) { return }
+  if since < 0 || isGone(v.ty) || w.tick == since && w.i.leans.length == 0 {
+    return
+  }
   const looked = looksIn(w.ts, v.ty)
   if looked.length == 0 { return }
-  const ended = (name: string) => (w.ended[name] ?? -1) > since
+  const ended = (name: string) => endedAt(w, name) > since
   if looked.some(ended) || ended("()") && looked.includes("[]") {
     asDeclared(w, v)
   } else if ended("()") && !w.trusts.has(v.ty) {
@@ -793,7 +831,7 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
 // Notes that code at `node` read `v` at what a test showed of it, whatever ran since the count stood at `since`: where
 // that may have written what the test looked at, the program is asked what it writes.
 export function restsOnWrites(w: Walk, v: Value, since: i32, node: i32) {
-  const ended = (name: string) => (w.ended[name] ?? -1) > since
+  const ended = (name: string) => endedAt(w, name) > since
   const looked = looksIn(w.ts, v.ty)
   if looked.some(ended) || looked.length > 0 && ended("()") {
     if !w.trusts.has(v.ty) { w.trusts[v.ty] = node }
@@ -882,7 +920,7 @@ export function partHolds(
   if held == NEVER || same(w.ts, held, field) { return }
   const p = spotOf(w, node)
   if p == null || p.path == "" || writesNow(w, p.b) != before.writes { return }
-  const since = (name: string) => (w.ended[name] ?? -1) > before.tick
+  const since = (name: string) => endedAt(w, name) > before.tick
   if since("()") || p.steps.slice(0, p.steps.length - own).some(since) {
     return
   }
@@ -1165,9 +1203,7 @@ export function turned(w: Walk, node: i32, taken_: Fact[]) {
   const before = names.length
   for f in taken_ {
     for name in f.steps.concat(["()"]) {
-      if (w.ended[name] ?? -1) > f.at
-        && !names.includes(name)
-        && name != "[at]" {
+      if endedAt(w, name) > f.at && !names.includes(name) && name != "[at]" {
         names.push(name)
       }
     }
