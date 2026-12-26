@@ -4,7 +4,7 @@
 import { guardOf } from "./nulls"
 import { max } from "std:math"
 import { boundsText, signatureAt } from "./generics"
-import { noteGrowing } from "./growth"
+import { letGo, noteCalls } from "./growth"
 import { LetDecl, i32ToStr, paramDefaultIsCallsite } from "../ast"
 import { OImm, OStr, Opnd } from "../ir"
 import { typeOfDecl } from "./annotations"
@@ -22,7 +22,6 @@ import {
   SETTLED,
   addInstance,
   asideOf,
-  forget,
   instanceOf,
   newInstance,
   placeOf,
@@ -84,8 +83,7 @@ export function reuseModule(
     for c in m.cells { empty(c, true) }
   }
   const news = run.all.list.slice(count, run.all.list.length)
-  noteGrowing(run, count)
-  forget(run.all, count)
+  letGo(run, count)
   if !taken { return null }
   for i in news {
     if i.home.key != m.key || kept.has(i.key) { addInstance(run.all, i) }
@@ -278,17 +276,15 @@ export function savedWalks(run: Run): Map<string, u8[]> {
     const group = groupOf(run, m, back)
     const has = of[m.key]
     const own = if has == null { [] } else { has.all }
+    const others = own.filter(
+      (i) => i.at == SETTLED && i.decl >= 0 && !made.has(i.key) && !isCellOf(m, i),
+    )
     for i in own { keep(i.asks, m, group) }
+    // These are taken one by one, when the group may stand already.
+    for i in others { keep(i.asks, m, Map()) }
     for _k, i in group { keep(i.asks, m, group) }
     keep(m.thrown, m, group)
-    const bytes = savedModule(
-      run,
-      m,
-      group,
-      own.filter(
-        (i) => i.at == SETTLED && i.decl >= 0 && !made.has(i.key) && !isCellOf(m, i),
-      ),
-    )
+    const bytes = savedModule(run, m, group, others)
     if bytes != null { out[m.key] = bytes }
   }
   return out
@@ -384,8 +380,7 @@ function stillCame(run: Run, had: Module, m: Module): boolean {
       same = answerNow(run, q) == q.says
     }
   }
-  noteGrowing(run, count)
-  forget(run.all, count)
+  letGo(run, count)
   return same
 }
 
@@ -439,6 +434,7 @@ function take(
   for o, n in taken {
     fill(news[n], o, n > 0)
     openAgain(run.opens, o)
+    noteCalls(run, news[n])
   }
   // Whether anything is wrong in what a call reaches is asked of the filled ones.
   const stands = olds.every((o) => {
