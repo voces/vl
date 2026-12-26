@@ -27,7 +27,7 @@ the list the emitter collects from, so the global section, the start function an
 init windows never see them.
 The emitter narrows the program's root to that list in place, so the root keeps its arena index: a
 node past it was minted since the parse, which is how `compiler/emit_local_scope.vl:lfFnAt` places a
-read. `compiler/driver.vl:modCompile` empties each module's own `Program` once the merged program and the
+read. `compiler/today_build.vl:modCompile` empties each module's own `Program` once the merged program and the
 lazy check's starting set have read it.
 
 **A global joins the reach as a function does.** A `let` or `const` is filed by name, not rooted,

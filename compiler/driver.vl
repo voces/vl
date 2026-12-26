@@ -1,14 +1,14 @@
-import { pinHintDrop } from "./check_pin_hints"
-import { findingsReset } from "./check_findings"
-import { trapSiteRender } from "./trap_site"
-import { E, errorTokens } from "./type_errors"
+import { expInfTokAt, pinHintDrop } from "./check_pin_hints"
 import {
+  findingsReset,
   isvalTokAt,
   redunMsgAt,
   redunRows,
   warnNote,
   warnRows,
 } from "./check_findings"
+import { trapSiteRender } from "./trap_site"
+import { E, errorTokens } from "./type_errors"
 import { binderReset } from "./bind"
 import { symScopeRows } from "./check_sym_occ"
 import { findingSeverity } from "./finding_sev"
@@ -20,6 +20,7 @@ import {
   cpAccReset,
   cpAccString,
   cpAccTake,
+  cpsToUtf8,
   decodeStr,
   strToCps,
 } from "./strutil"
@@ -94,7 +95,6 @@ import {
   tokText,
   tplRenderNamesSet,
 } from "./ast"
-import { cpsToUtf8 } from "./strutil"
 import {
   srcmapEntryName,
   srcmapModOfTok,
@@ -113,12 +113,17 @@ import {
   wTarget,
   wULEB,
 } from "./emit_bytes"
-import { emitErrAt, emitErrCursorAt } from "./gen_state"
-import { W } from "./gen_state"
-import { emitErr, globalStmts } from "./gen_state"
+import { emitErr, emitErrAt, emitErrCursorAt } from "./gen_refusal"
+import { W, globalStmts } from "./gen_state"
 
 import { extCollect } from "./extents"
-import { nodeLastTok, nodePos, tokEndCol, tokEndLine } from "./fmt_util"
+import {
+  nodeLastTok,
+  nodePos,
+  nodeStartTok,
+  tokEndCol,
+  tokEndLine,
+} from "./fmt_util"
 import { HomeCalls, Outline, TokKind, keywordKind, tokenize } from "./lexer"
 import {
   DocLine,
@@ -146,7 +151,6 @@ import { parseBankKeep, parseBankOpen, parseBankServe } from "./parse_bank"
 // the eight in-place name writers (the module merge's renames below).
 import { nodePruneReset, nodeSrcOf } from "./symbols"
 import { demangleSpelling } from "./tyname"
-import { nodeStartTok } from "./fmt_util"
 import {
   homeMaskOf,
   isBuiltinCallName,
@@ -224,7 +228,6 @@ import {
   symUfcsScanNameLen,
   symUfcsScanTokAt,
 } from "./check_query"
-import { expInfTokAt } from "./check_pin_hints"
 import {
   LintRow,
   lint,
@@ -303,7 +306,7 @@ export function vcSource(): string {
 let modResolveDiagN = 0
 
 // ── H3 module-table state (globals precede their first textual use; the module
-// SUBSYSTEM itself — exports, scan, pipeline, rewrite — lives at the bottom of
+// SUBSYSTEM itself — exports, scan, order — lives at the bottom of
 // this file) ──────────────────────────────────────────────────────────────────
 export let modKeys: string[] = [] // resolved module keys, [0] = the entry
 export let modSrcs: string[] = [] // module sources ("" when missing)
@@ -675,7 +678,7 @@ export type Core = {
   after: AfterCore,
 }
 // What a core says once it stopped, for a report about the compiler or the file it wrote.
-export type AfterCore = {
+type AfterCore = {
   // The innermost declaration being compiled, or -1.
   place: () => i32,
   // The row of the body at byte `off` of the file, or -1; then of row `i` its kind (`emitFnSpanKindOf`),
@@ -1047,7 +1050,7 @@ export function plusLinksBank(rows: PlRow[]): i32 {
 }
 
 // What the linter asks the types: `plLinks`, `plStrIdx` and `plScalar`.
-export type PlTable = "plus" | "strIdx" | "scalar"
+type PlTable = "plus" | "strIdx" | "scalar"
 
 // An answer of the types to the linter's question of `table`, at token `tok`.
 export type PlRow = { table: PlTable, tok: i32, answer: i32 }
@@ -1761,7 +1764,6 @@ export function redunCount(): i32 {
 export function redunModuleAt(i: i32): i32 {
   return modOfTok(redunRows()[i].tok)
 }
-// Whether finding `i` is a function's return annotation, which `check --fix` leaves alone.
 
 // The redundant-annotation finding's message, per code point — the same byte ABI
 // `lintMsg*`/`diagMsg*` use. Type-informed, so it never appears in the parse-only
@@ -3509,7 +3511,7 @@ function modRecomputePending(): i32 {
   return 0
 }
 
-// ── module pipeline (order/validate → parse-merge → rename/rewrite) ───────────
+// ── module pipeline (load, order, validate) ─────────────────────────────────
 // DFS state lives at the top of this file: 0 unvisited, 1 loading (a back-edge
 // is a cycle), 2 done. Records one module-resolution diagnostic, deduped on
 // (module, message): the same missing module imported by two files is two findings.
