@@ -12,6 +12,7 @@
 //   6. `std:io`'s writes on the line sinks: call order, partial lines, flush on return and throw.
 //   7. `std:io`'s reads from the `stdin` option: lines then the rest in order, bytes kept, and
 //      the end of input when it is not given.
+//      A module without the bulk helpers crosses the same values, a byte a call.
 //   8. A leading byte order mark is kept in every text the loader decodes.
 //
 // @test-timing native
@@ -79,8 +80,25 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
     assertEq([...x.rev(Uint8Array.of(1, 2, 3))], [3, 2, 1], "u8[] both ways");
     assertEq(x.unbox(x.box(7)), 7, "an opaque reference round trip");
     assertEq(x.flag, true, "an exported boolean global");
+    // A long list crosses in bulk, a page of eight-byte words at a time, and its last bytes singly.
+    for (const n of [0, 1, 63, 64, 65, 71, 72, 65535, 65536, 65537, 65543, 65544, 131073]) {
+      const b = Uint8Array.from({ length: n }, (_, i) => (i * 7 + (i >> 8)) & 255);
+      if (Buffer.compare(x.rev(b), b.toReversed())) throw new Error(`u8[] of ${n} bytes both ways`);
+    }
+    const long = "héllo 🚀 漢字 ".repeat(9000);
+    assertEq(x.shout(long) === long + "!", true, "a long string both ways");
   });
 }
+
+test("loader: a module without the word helpers crosses a long list a byte a call", { skip: SKIP }, async () => {
+  const bytes = Buffer.from(build(KINDS));
+  const at = bytes.indexOf("__vl_u8_load8__");
+  if (at < 0) throw new Error("CONTROL: the module exports no `__vl_u8_load8__`");
+  bytes.write("__xx", at);
+  const x = (await load(bytes, { print: () => {} })).exports;
+  const b = Uint8Array.from({ length: 1000 }, (_, i) => i & 255);
+  assertEq(Buffer.compare(x.rev(b), b.toReversed()), 0, "u8[] both ways");
+});
 
 test("loader: a value outside its kind is refused by name", { skip: SKIP }, async () => {
   const x = (await load(build(KINDS), { print: () => {} })).exports;
