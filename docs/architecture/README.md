@@ -175,7 +175,8 @@ program compiled by the previous seed.
 - **No host imports.** The seed loads with no host imports beyond its ABI. Every build of it sets
   `VL_NO_HOST_IMPORTS=1`, under which the import section refuses itself when it would write any
   entry (`emitImportSection`, so no reservation escapes the check), naming the first construct the
-  demand record (`compiler/host_demand.vl`) saw demand one and where it is written. This prevents
+  demand record (`compiler/host_demand.vl`) saw demand one and where it is written. The new core refuses
+  the same by what its code asks first (`core/glance.vl:hostNeed`). This prevents
   by construction a seed that cannot load for an import it declares.
 - **Cost and size** are gated (`scripts/self-compile-time.sh`, `scripts/seed-size.vl`). A cost
   regression appears one bootstrap step late. A seed is sized only at its fixpoint, since one
