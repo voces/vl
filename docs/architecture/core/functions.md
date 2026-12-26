@@ -105,6 +105,11 @@ fault in it is reported where the function was handed over (`place.vl`). A lambd
 the result of `F`, as if that were written on it (`functions.vl:resultFor`), and one known at `F` may go on to a type
 whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
+A function of which only its type `F` is known, or whose way through `F` changes a value, goes to another
+function type `G` by an instance that calls through `F` (`stands.vl:relayed`): `i32` that becomes `f64` at `F`
+stays `f64` at `G`. The call through `G` branches to that instance for each function that stands at `F`, as
+`routes.vl` finds them, by the shortest way. The object keeps its one number, so `===` holds.
+
 **A type parameter from a function.** A call binds one from the types that the function handed over has written, and from
 what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`).
 One that several functions meet at stands for each of them. A variable typed by one that stands for a function
@@ -173,7 +178,8 @@ Each of these is refused by name.
   nothing calls whose parameter types are not all written.
 - A function that one function makes with an open type parameter and gives to another that decides it, and a call that
   leaves a type parameter of an inner function open.
-- A function of which only its type `F` is known, where a type with other parameters is written.
+- A function that reaches one function type by two ways that make different types of what a call hands over or
+  gets back, as `i32` for the one and `f64` for the other.
 - A function at a type whose result is a record that holds a function, or a list of small integers written
   out in it.
 - A variable typed by a type parameter that a function stands for, given a function whose signature is

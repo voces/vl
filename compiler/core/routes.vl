@@ -1,0 +1,161 @@
+// The ways by which a function comes to stand at a written function type: at once, or out of a place of
+// another function type, whose own conversions a call then makes first (T8.3).
+//
+// The object of a function has one number, whatever types it went through, so a call through a type has one
+// branch per function. Two ways to the same type are one where every value that a call hands over or gets
+// back becomes the same members of the same types on both.
+
+import { find, some } from "std:array"
+import { Callee } from "./code"
+import { memberFor } from "./deliver"
+import { funcAt } from "./fits"
+import { Instance } from "./record"
+import { membersOf, same, typeKey } from "./shapes"
+import { Types, VOID, typeAt } from "./table"
+
+// How the name of the function that calls through a type begins.
+export const THROUGH = "call "
+
+// The function that calls through one type, and the functions of the program that stand at it, each with
+// the instance that calls it as the type says. `twoWays` is one that two ways lead to.
+export type ThroughCall = {
+  key: string,
+  call: Callee,
+  to: { known: string, key: string }[],
+  twoWays: boolean,
+}
+
+// A function that stands at a type: `first` is the instance that a call of that type goes to, and `way`
+// says what becomes of each value on the way.
+type Arrival = { known: string, first: string, way: string }
+
+// The types that member `m` has on its way to the last of `steps`, each named once.
+function chain(ts: Types, m: i32, steps: i32[]): string {
+  let at = m
+  let out = typeKey(ts, m)
+  for s in steps {
+    const next = memberFor(ts, at, s)
+    if !same(ts, next, at) { out = out + " > " + typeKey(ts, next) }
+    at = next
+  }
+  return out
+}
+
+// What becomes of each value of type `t` that goes to each of `steps` in turn.
+function chains(ts: Types, t: i32, steps: i32[]): string {
+  let out = ""
+  for m in membersOf(ts, t) { out = out + chain(ts, m, steps) + "; " }
+  return out
+}
+
+// Whether a value of type `t` becomes the same by way of `mid` as at once.
+export function passesBy(ts: Types, t: i32, mid: i32, to: i32): boolean {
+  return chains(ts, t, [mid, to]) == chains(ts, t, [to])
+}
+
+// Function types that each take the next one's values, from the one called to one whose own functions a call may
+// reach. `first` is the instance that leads from the first to the second, or "".
+type Trail = { path: i32[], first: string }
+
+// The functions that a call through `func` may reach, and every way that leads to each, the shortest first: a
+// call that goes by the first way is a step nearer to its function each time, also around a ring of types.
+function arrivals(ts: Types, standing: Instance[], func: i32): Arrival[] {
+  const out: Arrival[] = []
+  const met: Map<string, boolean> = Map()
+  const trails: Trail[] = [{ path: [func], first: "" }]
+  let next = 0
+  while next < trails.length {
+    const t = trails[next]
+    next += 1
+    const last = t.path[t.path.length - 1]
+    for i in standing {
+      const s = i.stands
+      if s == null || !same(ts, s.func, last) { continue }
+      const first = if t.first == "" { i.key } else { t.first }
+      if funcAt(ts, s.known) == null {
+        const known = typeKey(ts, s.known)
+        const way = wayOf(ts, t.path, i)
+        if !out.some((a) => a.known == known && a.way == way) {
+          out.push({ known, first, way })
+        }
+        continue
+      }
+      const path = t.path.concat([s.known])
+      // Two trails to one type that make the same of every value go on alike.
+      const key = typeKey(ts, s.known) + trailOf(ts, path)
+      if !met.has(key) {
+        met[key] = true
+        trails.push({ path, first })
+      }
+    }
+  }
+  return out
+}
+
+// What the types of `path` make of what a call through the first hands over, and of what the last one gives.
+function trailOf(ts: Types, path: i32[]): string {
+  const types = path.map((p) => kidsOf(ts, p))
+  const count = types[0].length - 1
+  let out = ""
+  for k in 0 until count {
+    out = out
+      + " ("
+      + chains(ts, types[0][k], types.slice(1, types.length).map((t) => t[k]))
+  }
+  if types[0][count] == VOID { return out }
+  const back = types.map((t) => t[t.length - 1])
+  back.reverse()
+  return out + " => " + chains(ts, back[0], back.slice(1, back.length))
+}
+
+// What becomes of what a call through the first of `path` hands to the function of `i`, which stands at the
+// last, and of what that gives.
+function wayOf(ts: Types, path: i32[], i: Instance): string {
+  const to = i.code.calls.find((c) => !c.host)
+  const types = path.map((p) => kidsOf(ts, p))
+  if to == null { return "" }
+  let out = to.key
+  const last = types[0].length - 1
+  for k in 0 until last {
+    const steps = types.slice(1, types.length).map((t) => t[k])
+    if k < to.params.length { steps.push(to.params[k]) }
+    out = out + " (" + chains(ts, types[0][k], steps)
+  }
+  if types[0][last] == VOID || to.result == VOID { return out }
+  const back = types.map((t) => t[last])
+  back.reverse()
+  return out + " => " + chains(ts, to.result, back)
+}
+
+function kidsOf(ts: Types, func: i32): i32[] {
+  const f = funcAt(ts, func) ?? typeAt(ts, func)
+  return f.kids
+}
+
+// The types that the code of `all` calls through.
+export function throughsOf(ts: Types, all: Instance[]): ThroughCall[] {
+  const out: ThroughCall[] = []
+  const standing = all.filter((i) => i.stands != null)
+  for f in all {
+    for c in f.code.calls {
+      if c.host
+        || !c.key.startsWith(THROUGH)
+        || out.some((t) => t.key == c.key) {
+        continue
+      }
+      const func = c.params[c.params.length - 1]
+      const ways = arrivals(ts, standing, func)
+      const to: { known: string, key: string }[] = []
+      let twoWays = false
+      for a in ways {
+        if to.some((b) => b.known == a.known) {
+          twoWays = true
+        } else {
+          to.push({ known: a.known, key: a.first })
+        }
+      }
+      out.push({ key: c.key, call: c, to, twoWays })
+    }
+  }
+  return out
+}
