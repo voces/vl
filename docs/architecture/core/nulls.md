@@ -207,8 +207,9 @@ field may change before the call.
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
-  written key under the key's own name. The code of `==` and `!=`, and of the walk over a map
-  (`stmts.vl:mapLoop`), runs nothing of the program, so it is left out of the count (`storedSoFar`, `storedNone`).
+  written key under the key's own name. A step of the walk over a map only reads, and
+  `changing` says so. The code of `==` and `!=` runs nothing of the program, so it is left out of the count
+  (`storedSoFar`, `storedNone`).
 - Logs every end: `Walk.log`, a row by `ahead`, `mayWrite` and `bumpCall`, with what a field write put
   (`wroteField`), read by `gaveWithin` for `stands` and by `lapsedAt` for the words of a refusal.
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
