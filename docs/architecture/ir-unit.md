@@ -42,7 +42,9 @@ module, and none is kept.
    (`compiler/ir_loops.vl:irUnitLoops`), copies in the offered functions it calls, and runs the passes
    every function gets (`compiler/ir_passes.vl:irUnitPasses`). In a plain build, variables of one rep
    that are never alive at once then share a local (`compiler/ir_share.vl:irShareLocals`), since each
-   local of a function costs stack at every call. It runs the verifier
+   local of a function costs stack at every call. Only the code has them so: the `IrFn` has its own variables
+   back when `unitCode` is done, since a copy of a function is of the same body whether its code was made or kept.
+   It runs the verifier
    ([`ir-verify`](ir-verify.md)) and the lowering last, and answers the code entry and the indexes in it, or
    why the unit is broken.
 6. `compiler/ir_unit_store.vl:unitOffer` offers a unit to the ones kept or made after it, and forgets an
@@ -283,7 +285,8 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
 - A write to a list isn't checked against the entry of its array type, as one to a map is: a producer
   that reads `Sub[]`'s lists at a wider type must not write through it.
 - One join takes at most 32 integers.
-- A string literal over 10,000 bytes is built each time it is read, with no data segment.
+- The lowering writes zeros for a text over 10,000 bytes, and the producer fills it from a data segment as the
+  program starts (`compiler/core/text_data.vl`).
 - `unitCode` refuses a function with a variable that is a list of atoms or `boolean | null`.
 - A record field is read and written at its full width: a producer's `struct` entry must not pack one.
 - What a function's `IrFn` holds because of another declaration (a value known not to be null after a call,

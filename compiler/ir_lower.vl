@@ -2,7 +2,6 @@ import { ListHeld, lzp } from "./emit_lazy_plans"
 import { VKind } from "./value_kinds"
 import { atomNullable, irRecvRow, recHeapOf, repHeldAsI32 } from "./ir_reps"
 import { repBoolNiche, repIsNoValue, repPrim, repSubWord } from "./rep_table"
-import { strBuildTail, strBytesOf } from "./emit_str_parts"
 
 // The IR lowering (ir-design-2026-11.md §1.6): a claimed function's IR is lowered to a code
 // entry, beside its statement spans. A temp goes back onto the stack at its one use, which holds
@@ -1983,7 +1982,7 @@ function strOpnd(o: OStr) {
     if !lw.irUnit || repPrim(o.osRep) != "str" {
       return irLMiss("string literal node")
     }
-    return strTextTail(o.osText)
+    return fbGlobalGet(synthStrIdx(o.osText))
   }
   const n = nodeAt(o.osAt)
   if repNodeAt(o.osRep) is RAtom && n is StrLit {
@@ -1991,12 +1990,6 @@ function strOpnd(o: OStr) {
     return 0
   }
   return emitStrLitAt(o.osAt, lw.irAt)
-}
-
-// A unit's literal `text`: the global that holds it, or one too long for a constant built in place.
-function strTextTail(text: string) {
-  if text.length <= NEW_FIXED_MAX { return fbGlobalGet(synthStrIdx(text)) }
-  return strBuildTail(strBytesOf(text))
 }
 
 // The bytes written since the top live value ended are stack-neutral, as a value set into a local
@@ -4768,10 +4761,9 @@ function forIterConst(r: RMakeList, h: i32[]): i32 {
     const one: u8[] = []
     wTarget(one)
     forIterElem(r.mlElems[i], if r.mlAt < 0 { -1 } else { xs[i] })
-    // A unit's text is one global's read, where it isn't built in place.
+    // A unit's text is one global's read.
     const e = r.mlElems[i]
-    ok = isOneConstIns(one)
-      || e is OStr && e.osAt < 0 && e.osText.length <= NEW_FIXED_MAX
+    ok = isOneConstIns(one) || e is OStr && e.osAt < 0
     for x in one { init.push(x) }
     i = i + 1
   }
@@ -7191,8 +7183,16 @@ function inlFrame(pos: i32): i32 {
 // Writes temp `v`'s definition, `v` the destination its plans read (`lwDst`).
 function tempRhsWrite(v: i32) {
   lwBuildDst.push(v)
+  const from = curLen()
   const rc = tempRhsWriteAt(v)
   lwBuildDst.pop()
+  const read = if lw.irUnit { lwRowOpenTemp[v] ?? -1 } else { -1 }
+  if read >= 0 && curLen() > from {
+    lwRowAst.push(read)
+    lwRowFrom.push(from)
+    lwRowTo.push(curLen())
+    lwRowKind.push(5)
+  }
   return rc
 }
 
@@ -7625,7 +7625,13 @@ function rowOpenNote(id: i32) {
 
 // Marks temp `v` as the row node `id` opens, when it opens one, so `tempOpenNote` re-notes it.
 function tempOpenMark(id: i32, v: i32) {
-  if lw.irHasRowOpens && lw.irRowOpens.has(id) { lwRowOpenTemp[v] = id }
+  if lw.irUnit {
+    // A unit's element read has a row of its own, since it may be written far from its statement.
+    const n = lw.irNodes[id]
+    if n is SLet && n.lRhs is RListGet { lwRowOpenTemp[v] = id }
+  } else if lw.irHasRowOpens && lw.irRowOpens.has(id) {
+    lwRowOpenTemp[v] = id
+  }
   return 0
 }
 
