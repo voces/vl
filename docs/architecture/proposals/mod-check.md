@@ -73,7 +73,7 @@ re-pays for the std it imports.
 - **Producer:** the checker, run on the served set as its own program (the uncached path).
 - **Readers:** the importer's check and elaboration, and each whole-program join, through the
   restore (step 2) or the `ModSlot` read (step 3). Verify mode and step 3's trap check the fact.
-- **Entry point:** `compiler/driver.vl:modCompile`, before the merged check of the entry's modules.
+- **Entry point:** `compiler/today_build.vl:modCompile`, before the merged check of the entry's modules.
 
 ## Fit with what exists
 
@@ -88,7 +88,7 @@ re-pays for the std it imports.
 0. **The instrument**, `scripts/self-compile-time.sh`, prices each step: L2 self-compile fuel and
    peak live.
 1. **The uncached path: the closure checked first.**
-   - Built: when the graph has both, the merge (`compiler/driver.vl:modMergeRoots`) gives two
+   - Built: when the graph has both, the merge (`compiler/today_build.vl:modMergeRoots`) gives two
      roots, the closure (every `std:` module in the graph) and the rest. Each check pass partitions
      the program root's statements between them (`compiler/check_program.vl:ckRootsSplit`), checks
      and settles the closure root, then the rest's.

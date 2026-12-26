@@ -51,9 +51,10 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
                                            refusals)                                  function)
 ```
 
-- **Driver** (`compiler/driver.vl`): `compileSrc` and `checkSrc` reset the module state, load and
-  parse one module or a module graph, and check. `compileSrc` then elaborates instances, emits and
-  appends the `vl-src` section. Return codes: 0 success, 1 lex or parse error, 2 type error, 3
+- **Driver** (`compiler/driver.vl`): `compileSrc` and `checkSrc` reset the module state and hand the
+  program to a core, a list of functions (`Core`) that the host's entry sets. Today's
+  (`compiler/today_build.vl`) loads and parses one module or a module graph, merges it and checks;
+  a compile then elaborates instances, emits and appends the `vl-src` section. Return codes: 0 success, 1 lex or parse error, 2 type error, 3
   emit refusal. `compiler/entry.vl` is the seed's export surface.
 - **Lexer** (`compiler/lexer.vl`) turns source into tokens. **Parser** (`compiler/parser.vl`)
   builds the node arena; a node is its index. One lexical binder walk per module
@@ -62,7 +63,7 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   and each `let` are entered before its statements are walked. Every reader takes the declaration
   the binder gives, because resolving through the checker's scope stack as it walks would be a
   second, late producer of the same fact. Two rewrites resolve names themselves and keep the same
-  rule: the module merge, which renames before binding (`compiler/driver.vl:modRwBlock`), and the
+  rule: the module merge, which renames before binding (`compiler/today_build.vl:modRwBlock`), and the
   deep `is` walk, which moves reads after it (`compiler/json_walk.vl:jwDeclares`). Each goes once it
   can read the binder's answer. An identifier
   minted after binding takes its declaration from its source, never from its name. Emit asks about a

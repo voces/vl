@@ -14,7 +14,7 @@ dependency's function the program cannot reach is not reported).
 
 A dependency is a std module or a module under another root than the entry's
 (`compiler/driver.vl:modIsDep`, diagnostics.md D4.7). The driver leaves dependency functions out of
-the parse (`compiler/driver.vl:lazyReach`), then prunes dependency function bodies (`lazyStartSet`).
+the parse (`compiler/today_build.vl:lazyReach`), then prunes dependency function bodies (`lazyStartSet`).
 It does neither when the program holds no dependency or std is the entry. For an editor host, whose
 completion reads every imported std declaration's checked facts (`setLazyCheck`), it does so only to
 a module no import reaches. An error inside a dependency function the program does not reach is
@@ -127,7 +127,7 @@ by them, so the driver reports the first such demand as an internal error. The b
 
 ## Interface
 
-- **Producers:** `compiler/driver.vl:lazyReach` (the spelled names and the parse filter, from
+- **Producers:** `compiler/today_build.vl:lazyReach` (the spelled names and the parse filter, from
   `compiler/dep_reach.vl:depSpelledIn` and `depUnreached`), `depOpenDrop` (the dependencies read
   whole, from `dep_reach.vl:depFixed`), `lazyStartSet` (the starting set),
   `compiler/symbols.vl:nodesPrune`, `nodesHold` and `nodeUnprune` (the mask),

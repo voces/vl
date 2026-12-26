@@ -142,7 +142,6 @@ import {
   shapeMembers,
   shapeOf,
   structure,
-  typeKey,
   unionOf,
   unnamed,
 } from "./shapes"
@@ -228,6 +227,9 @@ export type Value = {
   room: i32,
   // The type of the literals that a string is one of, though it has type `string`, or -1 (T2.7).
   words: i32,
+  // For a read that a test showed to be a literal which the type of its place does not name: the type that a
+  // variable, a list or a record takes from it, the literal as a value of the type it is of (N2.3). Else -1.
+  typed: i32,
 }
 
 // Whether a read found something, what writes the code that gives it where it did, and its type there.
@@ -251,7 +253,8 @@ export type Fact = {
   byKnown: boolean,
   // What the test that shows it is of, as a node, or -1.
   by: i32,
-  // Whether it is about a field of a record that its name alone reaches (`nulls.vl:notesAlone`): no call ends it.
+  // Whether it is about a field of a record that its name alone reaches (`nulls.vl:notesAlone`), or that its module
+  // keeps to itself: no call of a function that nothing is known of ends it.
   own: boolean,
   // How many of `steps`, from the first, are those of the place; the rest are names that the test looked at in
   // it. 0 where the maker does not say.
@@ -366,7 +369,6 @@ export type Walk = {
   // As in `Instance`.
   stores: Store[],
   trusts: Map<i32, i32>,
-  lends: Map<string, i32>,
   // Whether the function called next is one that another module put into a slot of `Run.lent`.
   guest: boolean,
   opens: Opens,
@@ -642,7 +644,6 @@ export function newWalk(run: Run, i: Instance): Walk {
     writes: [],
     stores: [],
     trusts: Map(),
-    lends: Map(),
     guest: false,
     asks: -1,
     loose: [],
@@ -746,6 +747,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     called: false,
     room: -1,
     words: b.words,
+    typed: -1,
   }
 }
 
@@ -823,10 +825,6 @@ export const BY_NAME = "a function written through its type where others know th
 
 // What isn't built where a use gave a field of a new record a wider type.
 const AS_GIVEN = "a field at the type that its record's literal gave it, in another function or list"
-
-// The name of what functions that other modules put into the slots `Run.lent` write. In `Walk.stores`, `guestsOf`
-// names with it what went into each such slot.
-export const LENT = "(lent)"
 
 export function fault(w: Walk, node: i32, asked: Asked) {
   const lost = asked.q != "unbuilt"
@@ -907,6 +905,7 @@ export function plain(ty: i32, op: Opnd): Value {
     called: false,
     room: -1,
     words: -1,
+    typed: -1,
   }
 }
 
@@ -931,6 +930,7 @@ export function constant(t: Tree): Value {
     called: false,
     room: -1,
     words: -1,
+    typed: -1,
   }
 }
 
@@ -1093,6 +1093,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     bits: v.bits,
     loose: v.loose,
     words: v.words,
+    typed: v.typed,
     called: v.called,
     room: v.room,
   }
@@ -1605,7 +1606,6 @@ function deliveredNow(
   }
   if !slot { meets(w, v.ty, to, "place", node) }
   w.run.tellsFunctions(w, v.ty, to, node)
-  logGuests(w, v.ty, to)
   // A number that goes where null may be too takes the width of the number there.
   const inner = if mayBeNull(w.ts, to) { split(w.ts, to, NULL).no } else { to }
   if v.tree != null && inner != to {
@@ -2055,71 +2055,6 @@ export function isLent(w: Walk, t: i32): boolean {
   return w.run.lent.some((l) => same(w.ts, l, ownOf(w.ts, t)))
 }
 
-// Whether a slot of type `t` holds functions of its own and any of a written type.
-function isMixed(ts: Types, t: i32): boolean {
-  const all = functionsIn(ts, t)
-  return all.some((k) => isKnown(ts, k)) && !all.every((k) => isKnown(ts, k))
-}
-
-// The name that `logGuests` uses for a slot of type `t`.
-export function guestsOf(ts: Types, t: i32): string {
-  return LENT + typeKey(ts, t)
-}
-
-// Logs the functions in a value of type `from` that goes to one of type `to`, for each slot there that holds
-// functions of its own and takes others: each function that the slot's type doesn't name, `NEVER` for one that
-// isn't known, and the type of another such slot for what others put there. A module above may be the first
-// that has the slot in an export, so each is logged.
-function logGuests(w: Walk, from: i32, to: i32) {
-  const ts = w.ts
-  if !holdsFunc(ts, to) { return }
-  const own = given(w.opens, ownOf(ts, from))
-  if own < 0 || same(ts, own, to) { return }
-  const slots = heldIn(w, given(w.opens, to)).mixed
-  if slots.length == 0 { return }
-  const held = heldIn(w, own)
-  for slot in slots {
-    const name = guestsOf(ts, slot)
-    const known = functionsIn(ts, slot)
-    const goes = (k: i32) => {
-      if !isKnown(ts, k) {
-        logStore(w, name, NEVER)
-      } else if !known.some((o) => same(ts, o, k)) {
-        logStore(w, name, structure(ts, k))
-      }
-    }
-    for k in held.functions { goes(k) }
-    for s in held.mixed {
-      if same(ts, s, slot) { continue }
-      logStore(w, name, s)
-      for k in functionsIn(ts, s) {
-        if isKnown(ts, k) { goes(k) }
-      }
-    }
-  }
-}
-
-// What a value of type `t` holds at any depth, itself included: slots that hold functions of their own and any
-// of a written type, and the types of the functions in none of those.
-function heldIn(w: Walk, t: i32): { mixed: i32[], functions: i32[] } {
-  const ts = w.ts
-  const mixed: i32[] = []
-  const functions: i32[] = []
-  const seen: Map<i32, boolean> = Map()
-  const rest = [t]
-  while rest.length > 0 {
-    const at = rest.pop() ?? NEVER
-    const own = if at < 0 { at } else { given(w.opens, ownOf(ts, at)) }
-    if own < 0 || seen.has(own) || !holdsFunc(ts, own) { continue }
-    seen[own] = true
-    const n = typeAt(ts, structure(ts, own))
-    if isMixed(ts, own) { mixed.push(own) }
-    else if n.form == "known" || n.form == "func" { functions.push(own) }
-    else { rest.push(...n.kids) }
-  }
-  return { mixed, functions }
-}
-
 // Whether a value that is an `at` in its place is stored as a value of type `to` is.
 export function isAt(ts: Types, at: i32, to: i32): boolean {
   if at == to || at == NULL || same(ts, at, to) { return true }
@@ -2278,6 +2213,7 @@ export function inVariable(w: Walk, v: Value): Value {
   const r = plain(v.ty, ovOf(out))
   r.wide = v.wide
   r.words = v.words
+  r.typed = v.typed
   r.made = v.made
   r.tick = v.tick
   return r
