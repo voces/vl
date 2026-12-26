@@ -41,6 +41,11 @@ a call by name: `dispatch.vl` and the number take no part. The function is walke
 call, as a call of a declared function is. That is how `map` and `filter` (`list_calls.vl`) and an
 un-annotated parameter call what they are given.
 
+**A generic function at written type arguments** (`id<i32>`, [T9.1](../../spec/functions.md#t9-1)) is a known function
+whose type parameters are bound as those of a function around it are (`generics.vl:atWritten`), so its calls ask for the
+instances that calls with these arguments ask for. Its name ends in the arguments and counts as an inner one: a later
+build knows it only where a module makes it.
+
 **One of several functions.** A place with no type written has the set of functions that it may hold for
 its type, a union of known functions ([T9.14](../../spec/functions.md#t9-14)). A write adds to the set
 (`exprs.vl:store`), and the next round walks each call at the whole set, so a call counts the writes after
@@ -238,4 +243,6 @@ Each of these is refused by name.
 - A variable typed by a type parameter that a function stands for, given a function whose signature is
   another or has a type left out.
 - A function of an importer written into a list or record that this module made.
-- An optional parameter in a function type, and type arguments of a function that is not called.
+- An optional parameter in a function type.
+- Type arguments of a value that captures a variable, or of one of several functions. By the name of its function a
+  value takes them.
