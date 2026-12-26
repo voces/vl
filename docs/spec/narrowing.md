@@ -656,6 +656,65 @@ A read later in the same statement as such a call is refused.
 > member), so keeping a narrowing across a call that may reassign the binding would trap. Only a call that may reach a writer ends it, so
 > an unrelated callback such as `xs.map((x) => x + 1)` keeps the narrowing.
 
+<a id="n5-1a"></a>**N5.1a** A module can be handed a function it cannot see: as an argument, inside a list
+or record it shares, or as a method of a type it does not know. Calling one ends what a test showed
+about anything other modules could change.
+
+```vl
+// file: lib.vl
+let v: i32 | null = 1
+export function clear() { v = null }
+export function get(f: () => void): i32 {
+  if v != null {
+    f() // may call clear
+    return v // refused: return: expected i32, got i32 | null
+  }
+  return 0
+}
+// file: main.vl
+import { clear, get } from "./lib"
+
+print(get(() => { clear() }))
+```
+
+To keep the value, give it a name before the call:
+
+```vl
+// file: lib.vl
+let v: i32 | null = 1
+export function clear() { v = null }
+export function get(f: () => void): i32 {
+  if v != null {
+    const now = v
+    f()
+    return now
+  }
+  return 0
+}
+// file: main.vl
+import { clear, get } from "./lib"
+
+print(get(() => { clear() })) // prints 1
+```
+
+Other modules could change:
+- a `let` of the module that is exported, or that a function other modules can reach writes;
+- a parameter or a local `let` that a closure writes, once that closure has been handed on;
+- what a record, list or map holds, unless no other module can reach it. This includes what `is` or a
+  length test showed.
+
+Any other test of a parameter, a `const` or a local `let` itself keeps holding, such as `p != null`. So
+does `c.kind == "m"` where that record's `kind` can hold nothing else.
+
+The same holds when the module calls its own function, and that one calls the function handed in. A
+function that a module imports by name is not such a function: its own module
+says what it changes and whether it runs functions it was handed.
+
+> Why: A module checks the same whoever imports it, and an error is in the module that has to change
+> ([modules.md §M7.1](modules.md#m7-1)).
+
+> Status: partial: such a call ends a test only where some module of the program hands in a function that writes the place.
+
 <a id="n5-2"></a>**N5.2** Inside a loop, a fact from outside the loop that a write in the loop may falsify is
 refused at its reads, since a read before the write runs again after it. A test inside the
 loop narrows each iteration.

@@ -1413,20 +1413,8 @@ in the set and returns their join.
 > container makes the set order-free; the price is precision where a binding is re-pointed after a
 > write, never a function left out.
 
-<a id="t9-14a"></a>**T9.14a** An importer may write a function into a slot of an export, such as a list
-element or a field, when the function fits the slot's function type. This lets a module export a
-list of handlers for others to add to. The exporting module alone says what that type is
-([modules.md §M7.1](modules.md#m7-1)):
-- **Written.** The slot's function type is written there.
-- **Shared.** No type is written, and the slot's functions whose parameters are all annotated share
-  one function type, with their written or inferred results.
-- **Neither.** None of the slot's functions has every parameter annotated, the slot has no functions,
-  or those that are annotated differ in a parameter or result type. An importer may then write only a
-  function the exporter's set holds.
-
-In the first two cases a call through the slot may run a function that is outside the set. The
-call's type is unchanged, and what the call ends follows [narrowing.md §N5.1](narrowing.md#n5-1), as
-for a function that another module passes in.
+<a id="t9-14a"></a>**T9.14a** A module can export a list of functions for other modules to add to. A
+function can be added when it fits the type of the functions in the list.
 
 ```vl
 // file: lib.vl
@@ -1450,22 +1438,56 @@ import { pages } from "./lib"
 pages.push((n: i32) => "\{n}") // refused: expected (string) => string
 ```
 
+The same holds for a function in a map or a record field.
+
+The type is the one written on the list. If none is written, it is the one inferred from the exporting
+module alone, as for every export. A function whose parameters have no types has a full type too:
+
+| in the list | type | what it means |
+|---|---|---|
+| `(q) => q` | `<T>(T) => T` | takes anything and returns a value of the same type |
+| `(q) => q.name` | `<T>({ name: T }) => T` | takes a record with a `name` and returns what `name` holds |
+| `(a, b) => a + b` | no way to write it yet | takes two values that can be added and returns the type of their sum |
+
+A function *fits* when it can be used as that type ([T8.3](#t8-3)): it takes everything the type takes,
+and what it returns can be used as what the type returns. This counts everything the type takes, not
+only what the program passes:
+- `(x) => x` fits `(q) => q`. `(x: i32) => x + 1` does not, because it takes only an `i32`.
+- `(q) => q.name + "!"` does not fit `(q) => q.name`, because a `name` that is a number cannot be
+  added to a string.
+- `(a, b) => a * b` does not fit `(a, b) => a + b`, because strings can be added but not multiplied.
+
 ```vl
 // file: lib.vl
-function same(a) { return a }
-export const made = [same]
+export const pages = [(q) => q]
 // file: main.vl
-import { made } from "./lib"
+import { pages } from "./lib"
 
-made.push((n: i32) => n) // refused: cannot write a lambda into a container an export holds
+pages.push((q: i32) => q + 1) // refused: cannot write a lambda into a container an export holds
 ```
 
-> Status: partial: where the annotated functions have several types, a function is accepted when it fits one of them, or the union of their results where their parameters agree.
+If the list holds several functions:
+- If they take the same parameters, they share one type, which returns the join of their results
+  ([types.md §T3.6](types.md#t3-6)). `[(q: string) => 1, (q: string) => "a"]` holds
+  `(string) => i32 | string`.
+- If they need different things of a parameter, the shared type takes only what has them all.
+  `[(q) => q.name, (q) => q.age]` takes a record with a `name` and an `age`.
+- If a parameter's type is written in one function and not in another, the written type counts for
+  both. A type parameter such as `<T>` counts as not written.
+- If their written parameter types differ, the list holds a union of function types. A new function has
+  to fit one member. If it fits several, [types.md §T3.1](types.md#t3-1) picks the one of its own type; a
+  function with a parameter type not written is refused.
 
-> Why: An export has one type whoever imports it, so a function an importer writes is held to what the
-> exporting module says, as a string pushed into an exported `string[]` is. Where that module says no
-> type, or several, its set of functions is all that is known, and widening it would change the
-> export.
+An empty list takes its type from the exporting module's own uses ([records.md §T6.1](records.md#t6-1)). If
+there are none, nothing can be added from outside until its type is written.
+
+A call through the list may then run a function its own module never saw. What such a call can change
+is in [narrowing.md §N5.1a](narrowing.md#n5-1a).
+
+> Why: An export has one type, whoever imports it ([modules.md §M7.1](modules.md#m7-1)). A list of functions is
+> no exception: a function added to it is checked as a string added to an exported `string[]` is.
+
+> Status: partial: where no function in the list has all its parameter types written, only a function the list already holds can be added.
 
 <a id="t9-15"></a>**T9.15** An un-annotated `let` of functions keeps, from its initialiser,
 whether its calls return a value, as an annotated one keeps its type

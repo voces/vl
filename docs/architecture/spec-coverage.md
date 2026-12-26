@@ -261,6 +261,7 @@ By rule, in spec order.
 | [N4.1](../spec/narrowing.md#n4-1) | [`union-arms`](union-arms/README.md) | unowned |
 | [N4.2](../spec/narrowing.md#n4-2) | [`union-arms`](union-arms/README.md) | unowned |
 | [N5.1](../spec/narrowing.md#n5-1) | [`effects`](effects.md) | owned |
+| [N5.1a](../spec/narrowing.md#n5-1a) | [`effects`](effects.md) | unowned |
 | [N5.2](../spec/narrowing.md#n5-2) | [`effects`](effects.md) | unowned |
 | [N5.3](../spec/narrowing.md#n5-3) | [`effects`](effects.md) | partial |
 | [M1.1](../spec/modules.md#m1-1) | `modules` ([to propose](#to-propose)) | unowned |
