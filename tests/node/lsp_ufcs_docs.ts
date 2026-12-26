@@ -21,8 +21,9 @@ import {
   ufcsCompletions,
 } from "../../lsp/src/typeFeatures.ts";
 import { completion, initLsp } from "../../playground/src/lspAdapter.ts";
-import { createWasmChecker, type Exports, type WasmUfcsCandidate } from "../../lsp/src/wasmChecker.ts";
+import type { WasmUfcsCandidate } from "../../lsp/src/wasmChecker.ts";
 import { wrapStdReader } from "../../lsp/src/editorText.ts";
+import { checkerOf } from "./support/seed.ts";
 
 // The compiler's resolver, which an import edit's specifier is checked against
 // (`WasmChecker.resolveSpecifier`); these helpers need a seed for it.
@@ -233,9 +234,8 @@ const module = seedExists
 
 test("ufcs docs: the playground offers the method, with its prose", { skip: ignore }, async () => {
   if (!module) throw new Error(`no seed at ${SEED}`);
-  const instance = new WebAssembly.Instance(module, {});
   // The browser's own reader wrapper: the UFCS probe imports std modules.
-  initLsp(createWasmChecker(() => instance.exports as unknown as Exports, wrapStdReader));
+  initLsp(checkerOf(module, wrapStdReader));
   // `p.` — the member-completion cursor, one past the dot.
   const src = SRC.replace("print(p.x)", "print(p.)");
   const cs = await completion(src, { line: 18, character: 8 }, ".");
