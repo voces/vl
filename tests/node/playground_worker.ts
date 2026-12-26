@@ -11,11 +11,7 @@
 // Run: node --test tests/node/
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import {
-  createWasmChecker,
-  type Exports,
-  type WasmChecker,
-} from "../../lsp/src/wasmChecker.ts";
+import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
 import { runProgram } from "../../playground/src/playground.ts";
 import {
@@ -26,21 +22,21 @@ import {
   workerExecutor,
 } from "../../playground/src/sandbox.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
+import { checkerOf, instanceOf } from "./support/seed.ts";
 
 const module = SEED_SKIP
   ? undefined
   : new WebAssembly.Module(new Uint8Array(readFileSync(COMPILER)));
 const seedChecker = (): WasmChecker => {
   if (!module) throw new Error(`no seed at ${COMPILER}`);
-  const instance = new WebAssembly.Instance(module, {});
-  return createWasmChecker(() => instance.exports as unknown as Exports);
+  return checkerOf(module);
 };
 
 // A short budget keeps the suite fast; the page's is RUN_BUDGET_MS, pinned below.
 const BUDGET = 400;
 const execute = workerExecutor(sourceRunWorker, BUDGET);
 // A fresh seed instance renders a trap's report, as the page's `freshSeed` does.
-const seed = () => (module ? new WebAssembly.Instance(module, {}).exports : undefined);
+const seed = () => (module ? instanceOf(module) : undefined);
 // The `at` lines of a trap's report.
 const frames = (report: string | undefined): string[] =>
   (report ?? "").split("\n").filter((l) => l.startsWith("    at ")).map((l) => l.trim());

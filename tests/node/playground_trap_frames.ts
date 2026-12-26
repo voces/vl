@@ -18,11 +18,12 @@
 
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createWasmChecker, type Exports, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
+import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { runProgram } from "../../playground/src/playground.ts";
 import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
 import { workerExecutor } from "../../playground/src/sandbox.ts";
 import { COMPILER, SKIP } from "./support/vl.ts";
+import { checkerOf, instanceOf } from "./support/seed.ts";
 
 const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
   const a = JSON.stringify(actual);
@@ -36,11 +37,10 @@ const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
 const module = SKIP ? undefined : new WebAssembly.Module(new Uint8Array(readFileSync(COMPILER)));
 const seedChecker = (): WasmChecker => {
   if (!module) throw new Error(`no seed at ${COMPILER}`);
-  const instance = new WebAssembly.Instance(module, {});
-  return createWasmChecker(() => instance.exports as unknown as Exports);
+  return checkerOf(module);
 };
 
-const seed = () => (module ? new WebAssembly.Instance(module, {}).exports : undefined);
+const seed = () => (module ? instanceOf(module) : undefined);
 const frames = (report: string | undefined): string[] =>
   (report ?? "").split("\n").filter((l) => l.startsWith("    at ")).map((l) => l.trim());
 

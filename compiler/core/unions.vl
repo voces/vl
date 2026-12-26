@@ -15,6 +15,7 @@ import {
   closeBody,
   end,
   imm,
+  isNumbered,
   joinVar,
   let_,
   openBody,
@@ -49,6 +50,7 @@ import {
   shapeMembers,
   shapeOf,
   structure,
+  typeKey,
   unionOf,
 } from "./shapes"
 import { numeralIn } from "./made"
@@ -58,6 +60,7 @@ import {
   constAt,
   isRun,
   narrowTree,
+  spelled,
   valueTree,
 } from "./consts"
 import {
@@ -356,7 +359,7 @@ export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
     const x = lasting(w, o)
     const both = split(ts, from, apart)
     const out = joinVar(w.b, to)
-    const cond = step(w, BOOL, BOX_LOOK, x, apart)
+    const cond = if isKnown(ts, apart) && !boxed { isThat(w, x, from, apart) } else { step(w, BOOL, BOX_LOOK, x, apart) }
     const outer = openBody(w.b)
     assign(
       w.b,
@@ -387,6 +390,25 @@ export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
     to,
     (x) => put(w, take(w, box, from, x), x, to),
   )
+}
+
+// Whether `o`, a function of type `from` or null, is `known`, by its number.
+function isThat(w: Walk, o: Opnd, from: i32, known: i32): Opnd {
+  const eq = () => isNumbered(
+    w.b,
+    narrowedTo(w, o, from, split(w.ts, from, NULL).no),
+    typeKey(w.ts, known),
+  )
+  if !mayBeNull(w.ts, from) { return eq() }
+  const none = isNull(w, o, from)
+  const out = joinVar(w.b, BOOL)
+  const outer = openBody(w.b)
+  assign(w.b, out, imm(BOOL, 0))
+  const absent = closeBody(w.b, outer)
+  w.b.at = []
+  assign(w.b, out, eq())
+  stmt(w.b, sIf(none, absent, closeBody(w.b, outer), out, true))
+  return ovOf(out)
 }
 
 // Whether a union that holds `x` at one place holds it by the same reference at the other: a record that its own
@@ -1095,7 +1117,13 @@ export function literalInto(
     return choice(w, to, t.at, () => way(0), () => way(1))
   }
   const read = readFor(w.ts, v, to)
-  if read != null { return literalInto(w, read, to, node) }
+  if read != null {
+    const o = literalInto(w, read, to, node)
+    if o != null || t == null || !(read.tree?.float ?? false) { return o }
+    // More than an `i64` holds, where no float takes it.
+    fault(w, node, { q: "no member", on: to, name: spelled(t) })
+    return ovOf(-1)
+  }
   const own = literalOf(w.ts, v)
   if own < 0 { return null }
   const d = deliver(w.ts, own, to, true)

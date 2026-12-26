@@ -13,7 +13,7 @@ import { functionNames } from "./support/vl.ts";
 // The `len` instances of `src`. A copy made for a closure (`compiler/ir_clo_copy.vl`) keeps its
 // instance's name, so a name counts once.
 const lenInstances = (src: string): string[] => {
-  const e = seedExports();
+  const e = seedExports("old");
   e.modReset();
   e.setEmitNames(1);
   e.srcReset();
