@@ -12,7 +12,7 @@ import {
 } from "../ast"
 import { findIndex, includes, mapIndexed, some } from "std:array"
 import { Opnd, ovOf, sIf } from "../ir"
-import { BOOL, NULL, UNKNOWN } from "./table"
+import { BOOL, I32, NULL, UNKNOWN } from "./table"
 import { Binding, Building } from "./record"
 import {
   Value,
@@ -44,8 +44,8 @@ import { givesParts, isFinished } from "./building"
 import { freeNames } from "./functions"
 import { holdsFunc, knownAs } from "./fits"
 import { heldAt } from "./types"
-import { intoField, intoPart } from "./lists"
-import { isNew, membersOf, unionOf } from "./shapes"
+import { intoField, intoPart, intoSlot, smallRange } from "./lists"
+import { isNew, membersOf, shapeOf, unionOf } from "./shapes"
 import { nodeAt, nodeChildren } from "./tree"
 
 // What `exprs.vl:store` does.
@@ -65,7 +65,8 @@ export function mayBuild(w: Walk, b: Binding) {
   if r == null { return }
   const fields: Binding[] = []
   for name, k in r.names {
-    const ty = heldAt(w.ts, r.kids[k])
+    const small = smallRange(shapeOf(w.ts, r.kids[k])) != null
+    const ty = if small { I32 } else { heldAt(w.ts, r.kids[k]) }
     const f = binding(b.name + "." + name, -1, ty, local(w.b, ty), false, -1)
     f.written = true
     fields.push(f)
@@ -213,6 +214,22 @@ export function partGiven(
   return p.fields[k]
 }
 
+// `v` as field `name` of record `b` keeps it: a field of a storage width has its low bits.
+export function asKept(
+  w: Walk,
+  b: Binding,
+  name: string,
+  v: Value,
+  node: i32,
+): Value {
+  const r = recordNode(w, b.ty)
+  const k = if r == null { -1 } else { r.names.indexOf(name) }
+  if r == null || k < 0 || smallRange(shapeOf(w.ts, r.kids[k])) == null {
+    return v
+  }
+  return plain(I32, intoField(w, v, r.kids[k], node))
+}
+
 function refusesFunctions(w: Walk, b: Binding): boolean {
   if !holdsFunc(w.ts, b.ty) { return false }
   fault(w, b.node, { q: "function field" })
@@ -274,7 +291,7 @@ function newOf(w: Walk, b: Binding, p: Building, node: i32): Opnd {
   const r = recordNode(w, b.ty)
   if r == null { return ovOf(-1) }
   const fields = p.fields.mapIndexed(
-    (f, k): Opnd => intoField(w, plain(f.ty, ovOf(f.slot)), r.kids[k], node),
+    (f, k): Opnd => intoSlot(w, plain(f.ty, ovOf(f.slot)), r.kids[k], node),
   )
   return let_(w.b, knownAs(w.ts, b.ty), newRecord(fields))
 }
