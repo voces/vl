@@ -70,7 +70,7 @@ there: the instance notes the list's type, and the program is asked what it writ
 
 A call counts as the writes of its function. A walk keeps the field names that it wrote
 (`Walk.wrote`) and the variables that functions share, each under the name of its declaration
-(`apartName`), with "()" where it called a host function or a value that may be one of several functions, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
+(`apartName`), with "()" where it called a host function that may call the program back (`hostMayCallBack`; the host's clocks and entropy write nothing) or a value that may be one of several functions, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
 walked before its call is counted (`calls.vl:run`), so the call counts those names (`bumpCall`) and
 they become the caller's own: the names of a function hold those of all that it calls. One with
 type parameters and a written result type is walked later, and its call counts as "()". A caller reads
