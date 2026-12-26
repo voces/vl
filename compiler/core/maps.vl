@@ -40,9 +40,9 @@ import {
 import { maybe, takes } from "./list_methods"
 import { given, isOpen, openAt } from "./opens"
 import { isBox, membersOf, same, shapeOf, unionOf } from "./shapes"
-import { BOOL, I32, NEVER, NOTHING, TypeNode, VOID } from "./table"
+import { BOOL, I32, NEVER, NOTHING, NULL, TypeNode, VOID } from "./table"
 import { listOf, mapOf, setOf } from "./types"
-import { eachWay, waysOf } from "./unions"
+import { eachWay, landsAs, waysOf } from "./unions"
 import {
   Value,
   Walk,
@@ -53,6 +53,7 @@ import {
   isGone,
   lasting,
   noValue,
+  operand,
   placeName,
   plain,
   raisedTo,
@@ -236,10 +237,11 @@ function mapIn(w: Walk, p: Place): Opnd {
 
 // The value at key `p.at`, for whoever reads `node`.
 export function readEntry(w: Walk, p: Place, node: i32): Value {
-  if isSet(w, p.list.ty) {
+  if isSet(w, membersOf(w.ts, p.list.ty)[0]) {
     fault(w, node, { q: "set index" })
     return noValue()
   }
+  if isMaps(w, p.list.ty) { return eachEntry(w, p, node) }
   const asked = isAsked(w, node)
   const key = keyIn(w, p, true)
   if key == null { return noValue() }
@@ -259,6 +261,34 @@ export function readEntry(w: Walk, p: Place, node: i32): Value {
     },
     p.list.ty,
   )
+}
+
+// `readEntry` for one of several types of map, as each of them in an arm of its own.
+function eachEntry(w: Walk, p: Place, node: i32): Value {
+  const ts = w.ts
+  const ms = membersOf(ts, p.list.ty)
+  if !isBox(ts, p.list.ty)
+    || p.at.tree == null
+      && ms.some((m) => !same(ts, keyRead(w, m), keyRead(w, ms[0]))) {
+    return unbuilt(w, node, SEVERAL)
+  }
+  const m = lasting(w, mapIn(w, p))
+  const at = if p.at.tree == null { plain(p.at.ty, lasting(w, operand(w, p.at, p.node))) } else { p.at }
+  const ty = unionOf(ts, [elementOf(ts, p.list.ty), NULL])
+  // An arm has nothing to say of an entry that isn't there.
+  const asks = w.asks
+  w.asks = -1
+  const v = eachMap(w, p.list.ty, m, ty, (t, x) => {
+    const from = w.b.at.length
+    const got = readEntry(
+      w,
+      { list: plain(t, x), at, marks: [from, from], node: p.node },
+      node,
+    )
+    return if isGone(got.ty) { got.op } else { w.run.restored(w, got.op, got.ty, ty) }
+  })
+  w.asks = asks
+  return plain(ty, v)
 }
 
 // The value at entry `at` of map `m` of type `ty`, counted from `from`: 1 as a find gives it, 0 as a walk does.
@@ -328,6 +358,7 @@ export function putEntry(
   n: BinExpr,
   node: i32,
   used: boolean,
+  put: (value: i32) => void,
 ): Value {
   if isSet(w, p.list.ty) {
     fault(w, node, { q: "set index" })
@@ -337,7 +368,10 @@ export function putEntry(
   if n.binCompound != "" { return unbuilt(w, node, "null") }
   const key = keyIn(w, p, false)
   const v = w.run.expr(w, n.binRight, elementOf(w.ts, p.list.ty))
-  if key != null { return writeEntry(w, p, key, v, node, n.binRight, used) }
+  if key != null {
+    put(landsAs(w.ts, v, elementOf(w.ts, p.list.ty)))
+    return writeEntry(w, p, key, v, node, n.binRight, used)
+  }
   saysValue(w, p, v, n.binRight)
   return noValue()
 }
@@ -477,6 +511,20 @@ export function severalMethod(
 ): Value {
   const ts = w.ts
   const ms = membersOf(ts, v.ty)
+  if name == "get" && !isSet(w, ms[0]) {
+    if !takes(w, n, node, name, 1, 1) { return noValue() }
+    const m = named(w, v)
+    const from = w.b.at.length
+    const at = w.run.expr(w, n.callArgs[0], keysOf(w, v.ty))
+    if at.ty == VOID { fault(w, n.callArgs[0], { q: "novalue" }) }
+    stillKnown(w, m, v.tick)
+    if at.ty == NEVER || at.ty == VOID { return noValue() }
+    return eachEntry(
+      w,
+      { list: m, at, marks: [from, w.b.at.length], node: n.callArgs[0] },
+      node,
+    )
+  }
   const arg = if n.callArgs.length == 1 { nodeAt(n.callArgs[0]) } else { null }
   const lists = ["keys", "values"].includes(name) && n.callArgs.length == 0
   const has = name == "has"

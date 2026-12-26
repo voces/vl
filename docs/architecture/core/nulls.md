@@ -62,7 +62,8 @@ language does itself, as `print` where no declaration takes the name, ends nothi
 
 An operand keeps what a test found in it only while no later operand of the same expression writes there: the
 count at its read is on the value (`Value.tick`), and calls, indexes, methods and operators ask once the last
-operand is walked (`stillKnown`).
+operand is walked (`stillKnown`). `map` and `filter` read a tested list between calls of a function that may write
+there: the instance notes the list's type, and the program is asked what it writes (`restsOnWrites`, `brokenTrusts`).
 
 A call counts as the writes of its function. A walk keeps the field names that it wrote
 (`Walk.wrote`) and the variables that functions share, each under the name of its declaration
@@ -80,7 +81,13 @@ it counts first, so the fact is the one thing known of fields of that name. It s
 the value written wrote the variable, a field on the way to the part, or anything: the name may
 lead to another object then. A write to an element at a written index starts one the same way:
 the store is the last thing the write does, so what the value written stored elsewhere is no
-matter.
+matter. In a place of several types that has no null, and in an entry of a map, a write says which one it is only
+where something was known of the place before (`beforePart`, [N4.1](../../spec/narrowing.md#n4-1)).
+
+A function value takes along what is known of each variable that it captures (`handedKnown`), since none of them
+is written once it is made. The one object that every read of a local function's name gives holds them as they are
+declared. What a test found inside a list or a record is not kept in the value: a function that
+is handed on reads that variable at its declared type.
 
 An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
 last steps have two names. The first is the place: "[#" and the key by its value (`keyAt`: what
@@ -164,8 +171,7 @@ print, or their refusal.
   name is kept for every instance of the function around it, and where code outside the function
   assigns the part before a call of it.
 - A test of an element at an index that is not written out shows nothing; an index that is a
-  variable needs that variable's count of writes in the fact. A write to an entry of a map starts
-  no fact, nor one to an element of a list that is itself an element or an entry. A store at a
+  variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth
   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
   statement ends what is known of every element. No element is followed into a loop.
