@@ -41,8 +41,8 @@ export type Ask = { t: i32, x: i32 }
 
 // How a value is told. `one` compares it with literals; `others` are the other literals it may be, null for any
 // value. `maybe` looks for null first. In `arms`, a box holds the member numbered by type `at`, stored at `rep`,
-// and `then` asks the rest; in `layouts`, `rep` is a layout. `parts` passes a record where every field at `at`
-// passes in one of some sets, and `each` a list where every element passes one of `asks`.
+// and `then` asks the rest; in `layouts`, `rep` is a layout. `parts` passes a record where every field at `at` passes
+// in one of some sets, `entries` a map where each key (0) and value (1) does, `each` a list by one of `asks`.
 export type Look = { how: "yes" }
   | { how: "no" }
   | { how: "one", literals: i32[], others: i32[] | null }
@@ -51,6 +51,7 @@ export type Look = { how: "yes" }
   | { how: "parts", sets: PartAsk[][] }
   | { how: "maybe", takesNull: boolean, rep: i32, then: Look }
   | { how: "each", asks: Ask[] }
+  | { how: "entries", sets: PartAsk[][] }
   | { how: "unbuilt", what: string }
 
 export type Way = { at: i32, rep: i32, then: Look }
@@ -176,6 +177,7 @@ function layoutLook(
   }
   const literals: i32[] = []
   const sets: PartAsk[][] = []
+  const entries: PartAsk[][] = []
   const asks: Ask[] = []
   for t in tested {
     const x = rootOf(ts, t)
@@ -213,7 +215,15 @@ function layoutLook(
       }
       sets.push(parts)
     } else {
-      return { how: "unbuilt", what: "a test of what is in a " + n.form }
+      const parts = entryAsks(ts, n.kids, y.kids)
+      if parts.length == 0 { return { how: "yes" } }
+      // As for a list, a map with a part that can never pass is no such map when it is empty either.
+      if parts.some(
+          (p) => isFlat(ts, p.ask.t) && lookOf(ts, ls, p.ask).how == "no",
+        ) {
+        continue
+      }
+      entries.push(parts)
     }
   }
   if literals.length > 0 {
@@ -221,7 +231,29 @@ function layoutLook(
     return { how: "one", literals, others }
   }
   if sets.length > 0 { return { how: "parts", sets } }
+  if entries.length > 0 { return { how: "entries", sets: entries } }
   return if asks.length > 0 { { how: "each", asks } } else { { how: "no" } }
+}
+
+// What a test asks of each key, part 0, and each value, part 1, of a map or a set of parts `own` to know it as
+// one of parts `asked`.
+function entryAsks(ts: Types, own: i32[], asked: i32[]): PartAsk[] {
+  const out: PartAsk[] = []
+  for k, at in own {
+    const ask = {
+      t: heldAt(ts, storageBase(k)),
+      x: unionOf(ts, unnamed(ts, asked[at])),
+    }
+    if !fits(ts, ask) { out.push({ at, ask }) }
+  }
+  return out
+}
+
+// Whether no value of type `t` has parts of its own.
+function isFlat(ts: Types, t: i32): boolean {
+  return membersOf(ts, t).every(
+    (m) => typeAt(ts, structure(ts, slotType(ts, m))).kids.length == 0,
+  )
 }
 
 // What values of layout `own`, which says nothing of the types of the functions in it, say of a test for one of
@@ -292,17 +324,32 @@ export function asksIn(l: Look): Ask[] {
   } else if l.how == "layouts" {
     for w in l.ways { addAll(asksIn(w.then), out) }
   } else if l.how == "parts" {
-    for s in l.sets {
-      for p in s { out.push(p.ask) }
-    }
+    addSets(l.sets, out)
+  } else if l.how == "entries" {
+    addSets(l.sets, out)
   } else if l.how == "each" {
     addAll(l.asks, out)
   }
   return out
 }
 
+function addSets(sets: PartAsk[][], to: Ask[]) {
+  for s in sets {
+    for p in s { to.push(p.ask) }
+  }
+}
+
 function addAll(from: Ask[], to: Ask[]) {
   for a in from { to.push(a) }
+}
+
+function setsText(ts: Types, sets: PartAsk[][]): string {
+  let s = ""
+  for p in sets {
+    for a in p { s = s + intText(a.at) + askKey(ts, a.ask) }
+    s = s + ","
+  }
+  return s
 }
 
 // `l` in text, for what is kept of the code that asks it.
@@ -322,10 +369,9 @@ export function lookText(ts: Types, l: Look): string {
   } else if l.how == "layouts" {
     for w in l.ways { s = s + lookText(ts, w.then) + "," }
   } else if l.how == "parts" {
-    for p in l.sets {
-      for a in p { s = s + intText(a.at) + askKey(ts, a.ask) }
-      s = s + ","
-    }
+    s = s + setsText(ts, l.sets)
+  } else if l.how == "entries" {
+    s = s + setsText(ts, l.sets)
   } else if l.how == "each" {
     for a in l.asks { s = s + askKey(ts, a) }
   }

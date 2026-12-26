@@ -48,9 +48,6 @@ import {
   WhileStmt,
   exprBodyOf,
   getDeclPropOf,
-  nodeAt,
-  nodeChildren,
-  nodeTokOf,
 } from "../ast"
 import { findsChain } from "./chains"
 import { findsReads } from "./lint_facts"
@@ -98,7 +95,15 @@ import {
 } from "./table"
 import { hasPart, membersOf, same, shapeOf, showType, unnamed } from "./shapes"
 import { deliver } from "./deliver"
-import { armType, assigned, condition, expr, takesConstant } from "./exprs"
+import { recordNode } from "./records"
+import {
+  armType,
+  assigned,
+  condition,
+  expr,
+  notOne,
+  takesConstant,
+} from "./exprs"
 import { readsCall } from "./unused"
 import {
   assignsIn,
@@ -135,7 +140,7 @@ import {
   checkedAt,
   isHeld,
   isKeyed,
-  isLists,
+  isListy,
   isSet,
   listNode,
   madeElement,
@@ -147,9 +152,10 @@ import {
   WALK_MARK,
   WALK_MOVED,
   WALK_ON,
+  isMaps,
   keyAt,
   valueAt,
-  walked,
+  walkedIn,
 } from "./maps"
 import { heldAt } from "./types"
 import { mayBuild } from "./build_records"
@@ -164,6 +170,7 @@ import {
 } from "./strings"
 import { byTypeName, meaningsOf } from "./overloads"
 import { answerOf, cellBinding, keyOf, resultAtNode, typeAt } from "./tops"
+import { asOwn } from "./unions"
 import {
   Binding,
   Fact,
@@ -173,7 +180,6 @@ import {
   Unset,
   Value,
   Walk,
-  asDeclared,
   asked,
   badConstant,
   bare,
@@ -215,6 +221,7 @@ import {
   toSlot,
   unbuilt,
 } from "./values"
+import { nodeAt, nodeChildren, nodeTokOf } from "./tree"
 
 // ── blocks ──────────────────────────────────────────────────────────────────
 
@@ -600,7 +607,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   // A type parameter that stands for a function is its signature here, and the variable holds the function that
   // is written to it (T9.10).
   if written >= 0 && isAnother(w, v.ty, written, n.letInit) { written = -1 }
-  if written < 0 { asDeclared(w, v) }
+  if written < 0 { asOwn(w, v, n.letInit) }
   const tree = v.tree
   if self == null && written < 0 && fixed && tree != null && !isRun(tree) {
     // Each read takes it at its own type, so whether a whole number fits is judged there.
@@ -778,7 +785,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
     if b.written && !dropped || wider && b.made != null { b.ty } else { -1 },
   )
   if b.written { findsWritten(w, n, node, b.ty) }
-  if !b.written || dropped { asDeclared(w, v) }
+  if !b.written || dropped { asOwn(w, v, n.letInit) }
   if dropped { gotShared(w, node, v) }
   bind(w, b)
   event(w, "write", b.cell, node)
@@ -797,7 +804,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
 function cellBody(w: Walk, i: Instance, n: LetDecl) {
   if !i.open || n.letInit < 0 { return }
   const v = expr(w, n.letInit, i.raised[i.decl] ?? -1)
-  if n.letType < 0 { asDeclared(w, v) }
+  if n.letType < 0 { asOwn(w, v, n.letInit) }
   i.born = v.tree != null && !isRun(v.tree)
   i.generic = n.letKw == "let" && n.letType < 0 && isGeneric(w, v.ty)
   const m = v.made
@@ -958,7 +965,7 @@ function giveBack(w: Walk, arg: i32, node: i32) {
 function giveOpen(w: Walk, arg: i32, node: i32) {
   const live = w.live
   const v = if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, -1) }
-  asDeclared(w, v)
+  asOwn(w, v, arg)
   findsVoid(w, v.ty, node)
   // A value that never comes says nothing.
   if v.ty == NEVER && live { w.i.stuck = true }
@@ -1126,7 +1133,7 @@ function resultOf(w: Walk): i32 {
     }
     const t = armType(w, all, v)
     if t == NEVER {
-      fault(w, g.node, { q: "unbuilt", name: "a value of several types" })
+      notOne(w, given.map((x) => x.value), given.map((x) => x.node), g.node)
       return -1
     }
     const made = eitherNow(w, all.made, v.made)
@@ -1374,7 +1381,7 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
     unknownLoop(w, n, node)
     return
   }
-  if isKeyed(w, v.ty) {
+  if isKeyed(w, v.ty) || isMaps(w, v.ty) {
     mapLoop(w, n, v, node)
     return
   }
@@ -1382,8 +1389,14 @@ function listLoop(w: Walk, n: ForIn, node: i32) {
     textLoop(w, n, v, node)
     return
   }
-  if !isLists(w, v.ty) && listNode(w, v.ty) == null {
-    unbuilt(w, node, "a loop over a value of this type")
+  if !isListy(w, v.ty) {
+    if isNum(shapeOf(w.ts, v.ty))
+      || recordNode(w, v.ty) != null
+      || v.ty == VOID {
+      fault(w, n.fiIter, { q: "turns", on: v.ty })
+    } else {
+      unbuilt(w, node, "a loop over a value of this type")
+    }
     return
   }
   const b = v.read
@@ -1522,7 +1535,7 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
 function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const m = lasting(w, v.op)
   const was = w.live
-  const set = isSet(w, v.ty)
+  const set = isSet(w, membersOf(w.ts, v.ty)[0])
   const at = local(w.b, I32)
   const mark = local(w.b, I64)
   const turns = if set && n.fiVar2 != "" { local(w.b, I32) } else { -1 }
@@ -1558,18 +1571,18 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
     BOOL,
     {
       poOp: "lt",
-      poArgs: [ovOf(at), walked(w, I32, WALK_COUNT, m, [])],
+      poArgs: [ovOf(at), walkedIn(w, v.ty, I32, WALK_COUNT, m, [])],
     },
   )
   leaveUnless(w.b, go, l.out)
-  const live = walked(w, BOOL, WALK_LIVE, m, [ovOf(at)])
+  const live = walkedIn(w, v.ty, BOOL, WALK_LIVE, m, [ovOf(at)])
   const visit = openBody(w.b)
-  assign(w.b, mark, walked(w, I64, WALK_MARK, m, [ovOf(at)]))
+  assign(w.b, mark, walkedIn(w, v.ty, I64, WALK_MARK, m, [ovOf(at)]))
   runTurn(w, l, body)
   if w.live || l.nexts > 0 {
-    const moved = walked(w, BOOL, WALK_MOVED, m, [ovOf(at), ovOf(mark)])
+    const moved = walkedIn(w, v.ty, BOOL, WALK_MOVED, m, [ovOf(at), ovOf(mark)])
     const find = openBody(w.b)
-    assign(w.b, at, walked(w, I32, WALK_ON, m, [ovOf(mark)]))
+    assign(w.b, at, walkedIn(w, v.ty, I32, WALK_ON, m, [ovOf(mark)]))
     stmt(w.b, sIf(moved, closeBody(w.b, find), [], -1, false))
   }
   stmt(w.b, sIf(live, closeBody(w.b, visit), [], -1, false))

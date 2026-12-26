@@ -16,6 +16,7 @@ import {
 import { testOf } from "./tests"
 import { reservedSpellingRefusal } from "../check_intrinsics"
 import { agreed } from "./findings"
+import { noteHeld } from "./texts"
 import { sameMembers } from "./same_members"
 import { AskedFit, AskedPart, Fault, Said, Spot, faultAt } from "./asked"
 import { newKeptCode } from "./kept"
@@ -31,10 +32,7 @@ import {
   declBoundOf,
   declGpParamsOf,
   declHasExportKw,
-  declNameTokOf,
-  fnTpBoundOf,
   getDeclPropOf,
-  nodeAt,
   opDeclOpOf,
   ovDeclPlain,
 } from "../ast"
@@ -93,6 +91,7 @@ import { listOf } from "./types"
 import { fieldTree, typeOfDecl } from "./annotations"
 import { literalInto, narrowedTo, restored } from "./unions"
 import { Run, funcAt, newWalk } from "./values"
+import { declNameTokOf, fnTpBoundOf, nodeAt } from "./tree"
 
 // The instances that are the modules' top levels, in the order they run, every fault, and what the
 // program gives its host and takes from it. `asked` are the functions that nothing had to call, at their
@@ -498,6 +497,9 @@ function runs(m: Module): boolean {
 // Module `s` with its names declared and its types read.
 function declared(run: Run, s: Source): Module {
   const m = newModule(s)
+  const b = run.before
+  const facts = if b == null || b.whole { null } else { b.saved.texts[s.key] }
+  if facts != null && facts.text == s.text { m.facts = facts }
   run.modules[s.key] = m
   for x in s.imports {
     const home = run.modules[x.key]
@@ -514,7 +516,7 @@ function declared(run: Run, s: Source): Module {
   }
   for at in statementsOf(m) {
     declareTop(run, m, at)
-    holdNames(m, at, false)
+    if m.facts.held == null { holdNames(m, at, false) }
   }
   for name, all in m.shared {
     if name[0] == '.' && all.some((x) => isShown(m, x)) {
@@ -552,7 +554,7 @@ function declared(run: Run, s: Source): Module {
       problems: [],
       reading: m.reading,
     }
-    m.said = sameMembers(run.ts, m.root, scope)
+    if m.facts.twins { m.said = sameMembers(run.ts, m, scope) }
   }
   return m
 }
@@ -669,6 +671,10 @@ function importOf(m: Module, local: string): Spot {
 
 // Holds each name in the value of a held variable, whose cell reads it.
 function holdValues(m: Module) {
+  if m.facts.held != null {
+    for name in m.facts.held { m.held[name] = true }
+    return
+  }
   const todo = m.held.keys()
   let k = 0
   while k < todo.length {
@@ -680,6 +686,7 @@ function holdValues(m: Module) {
     const now = m.held.keys()
     for i in before until now.length { todo.push(now[i]) }
   }
+  noteHeld(m)
 }
 
 function statementsOf(m: Module): i32[] {
@@ -810,7 +817,7 @@ function checkExport(
           q: if uses.apart { "export apart" } else { "export" },
           name: shown,
           param: sig.names[p],
-          fits: if uses.apart { uses.wants } else if right.length >= GUESSES.length + (if uses.unbuilt { 0 } else { 1 }) { [] } else { right },
+          fits: if uses.apart { uses.wants } else if right.length >= GUESSES.length { [] } else { right },
         },
       ),
     )
@@ -974,7 +981,7 @@ function eachFunction(
   }
 }
 
-// Every operator and every number type refuses one of these, beside a list.
+// Every operator and every number type refuses one of these, beside a list, which `print` refuses too.
 const GUESSES = [I32, I64, F32, F64, BOOL, STR]
 
 // Walks every instance that is not walked yet, and those that they ask for.

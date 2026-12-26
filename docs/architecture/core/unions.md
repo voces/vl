@@ -38,11 +38,15 @@ member (`boxes.vl:heapsAt`), and a list read through a `readonly` view is in the
 
 **A test.** `split(ts, t, target)` gives what is left of `t` where a test for `target` holds and where it
 does not. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the
-heap type, the slot's layout, a literal, a field, or each element of a list. `is` on a record that fits
+heap type, the slot's layout, a literal, a field, each element of a list, or each entry of a map. `is` on a record that fits
 several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). A test that no value of the declared
 type passes is false, with a warning ([findings](findings.md)). It is refused where that rests on how a wider
 place stores a number, a record or a map, and where the tested record has a field that no member declares.
 Where the type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
+
+**Lists and maps of several types.** Several types of list in one value are read, counted and walked at each
+type in turn where a box tells them apart, and as one list of all their elements' types where storage does not
+(`lists.vl:isListy`). `maps.vl:isMaps` does the same for a walk over several types of map, or of set.
 
 **`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so
 the last arm of a full `match` has no test. A pattern that is a name is a type or a constant.
@@ -63,7 +67,9 @@ asked for there (`nulls.vl:onlyField`).
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
 one order: typed values, then new lists and records, then constants. A constant takes the type that
 the typed ones give it, and a radix constant beside an `i64` is the number it spells
-(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A new record goes to its place as the place's type,
+(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). Records of the same fields that no literal tells apart are one record of their fields' joins, and one that is not
+new and stores a field unlike it is refused with that field's name (`exprs.vl:notOne`,
+[T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type,
 and to a union as the member whose fields and literals are the only ones to take it, or the only one of those
 with all of its fields, or with those alone (`records.vl:onlyOne`).
 
@@ -107,8 +113,8 @@ which returns it from the function around the cast.
 A cast that names no member is refused where the type of its operand is written. In a call of a function whose
 parameter took its type from the call, it is a miss.
 
-What a test or a cast shows of a record is for reading it alone (N1.2, E8.6). A place with no type of its own takes
-the type that the record was declared with, or that of the member which the test's type is within
+What a test or a cast shows of a record, a list or a map is for reading it alone (N1.2, E8.6). A place with no
+type of its own takes the type that the value was declared with, or that of the member which the test's type is within
 (`values.vl:asDeclared`, `unions.vl:atArm`), and a place that asks for the narrower type is refused with the copy to
 write (`words.vl:ofShown`).
 
@@ -125,6 +131,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   it spells (`joints.vl:holdsBits`).
 - An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
   ([S7.7](../../spec/statements.md#s7-7)).
+- Several types of list that storage does not tell apart are not written into, and several types of map are not
+  read by key.
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is
   refused.
