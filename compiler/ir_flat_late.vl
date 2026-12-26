@@ -1,0 +1,302 @@
+// Moves the reads of a flat list's fields to where they are used (`flat-lists`): a field that one arm of a
+// later `if` alone reads is loaded at the start of that arm, and one that only what follows an `if` that
+// may leave reads, after it. The element is read again there, unguarded, at the same place of the list.
+
+import { IrDu, irDuParent, irDuUses, irWritesIn } from "./ir_defuse"
+import { irRhsEffect } from "./ir_effect"
+import { bodyHolding, stepAt } from "./ir_hold"
+import { i32ListHas, i32ListIndexOf } from "./listutil"
+import { repNever } from "./rep_table"
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  Opnd,
+  RCopy,
+  RGetField,
+  RListGet,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  irNodeNew,
+  irPushBodies,
+  irVarNew,
+  ovOf,
+} from "./ir"
+
+// How many statements a read is: the check of its index, itself, and the copy into a local.
+const READ_NODES = 3
+
+// An element that is read: `leGet` reads it, `leVars` are the variables that hold it so far, and
+// `leUses` the statements that read a field of one.
+type Elem = { leGet: RListGet, leVars: i32[], leUses: i32[] }
+
+// Moves what it can of the flat list read at node `id` of unit `f`, whose def-use before any move is `d`.
+export function irLateRead(f: IrFn, d: IrDu, id: i32) {
+  const n = f.irNodes[id]
+  const r = if n is SLet { n.lRhs } else { null }
+  if !(n is SLet) || !(r is RListGet) { return }
+  if r.lgAgain || !keeps(f, r.lgV) || !keeps(f, r.lgIx) { return }
+  const uses: i32[] = []
+  if !fieldUses(f, d, n.lDst, [], uses) { return }
+  const home = irDuParent(d, id)
+  const b = bodyHolding(f, home, id)
+  moveIn(
+    f,
+    d,
+    home,
+    b,
+    i32ListIndexOf(b, id) + 1,
+    { leGet: r, leVars: [n.lDst], leUses: uses },
+  )
+}
+
+// Whether operand `o` may be read again: a temp's one read takes it.
+function keeps(f: IrFn, o: Opnd): boolean {
+  return !(o is OVar) || o.ov >= 0 && f.irVars[o.ov].vKind != "temp"
+}
+
+// Collects the statements that read a field of `v` or of a copy of it; false where one does more, or the
+// one read of a temp is a field's.
+function fieldUses(f: IrFn, d: IrDu, v: i32, seen: i32[], out: i32[]): boolean {
+  if i32ListHas(seen, v) { return true }
+  seen.push(v)
+  for at in irDuUses(d, v) {
+    const n = if at >= 0 { f.irNodes[at] } else { null }
+    const to = if n == null { -1 } else { copyOf(n, [v]) }
+    if to >= 0 {
+      if !fieldUses(f, d, to, seen, out) { return false }
+    } else if n != null && fieldRead(n) != null && f.irVars[v].vKind != "temp" {
+      out.push(at)
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+// The variable that `n` copies one of `vars` to, or -1.
+function copyOf(n: IrNode, vars: i32[]): i32 {
+  if n is SAssign {
+    const s = n.asSrc
+    return if s is OVar && i32ListHas(vars, s.ov) { n.asDst } else { -1 }
+  }
+  const r = if n is SLet { n.lRhs } else { null }
+  if !(n is SLet) || !(r is RCopy) { return -1 }
+  const s = r.cpV
+  return if s is OVar && i32ListHas(vars, s.ov) { n.lDst } else { -1 }
+}
+
+function fieldRead(n: IrNode): RGetField | null {
+  const r = if n is SLet { n.lRhs } else { null }
+  return if r is RGetField && r.gfV is OVar && r.gfIx >= 0 { r } else { null }
+}
+
+// Follows element `e` through body `b` of node `home` from place `from` on, as far as nothing writes
+// the list, and moves the fields that one part of what follows alone reads.
+function moveIn(f: IrFn, d: IrDu, home: i32, b: i32[], from: i32, e: Elem) {
+  let i = from
+  // Only the statements before it read this element.
+  const last = endOf(f, b, from, e)
+  const till = if last < b.length { b[last] } else { -1 }
+  while i < b.length && b[i] != till {
+    const id = b[i]
+    const n = f.irNodes[id]
+    const to = copyOf(n, e.leVars)
+    if to >= 0 {
+      e.leVars.push(to)
+      i = i + 1
+      continue
+    }
+    if n is SIf && !irDuNew(d, id) {
+      moveTo(f, d, home, b, from, till, id, n.siThen, 0, e)
+      moveTo(f, d, home, b, from, till, id, n.siElse, 0, e)
+    }
+    if !keepsElem(f, id, e.leGet) { return }
+    i = i + 1
+    if n is SIf && (leaves(f, n.siThen) || leaves(f, n.siElse)) {
+      moveTo(f, d, home, b, from, till, home, b, i, e)
+    }
+  }
+}
+
+// Whether a move made node `id`, so `d` does not know it.
+function irDuNew(d: IrDu, id: i32): boolean { return irDuParent(d, id) == -2 }
+
+// Whether the element that `r` reads is the same once statement `id` has run, where that goes on after it.
+function keepsElem(f: IrFn, id: i32, r: RListGet): boolean {
+  const n = f.irNodes[id]
+  if !(n is SIf) || n.siOut >= 0 {
+    return quiet(f, id) && !writesOf(f, id, r.lgV) && !writesOf(f, id, r.lgIx)
+  }
+  for b in [n.siThen, n.siElse] {
+    if leaves(f, b) { continue }
+    for k in b {
+      if !keepsElem(f, k, r) { return false }
+    }
+  }
+  return true
+}
+
+function writesOf(f: IrFn, id: i32, o: Opnd): boolean {
+  return o is OVar && irWritesIn(f, id, o.ov)
+}
+
+// Whether `b` ends by going elsewhere. One that ends in a trap hardly ever runs.
+function leaves(f: IrFn, b: i32[]): boolean {
+  const n = if b.length > 0 { f.irNodes[b[b.length - 1]] } else { null }
+  return n is SBr || n is SReturn
+}
+
+// The place in `b`, from `from` on, of the first statement that gives a variable of element `e` another
+// value.
+function endOf(f: IrFn, b: i32[], from: i32, e: Elem): i32 {
+  const vars = e.leVars.slice(0, e.leVars.length)
+  let i = from
+  while i < b.length {
+    const to = copyOf(f.irNodes[b[i]], vars)
+    if to >= 0 {
+      vars.push(to)
+    } else {
+      for v in vars {
+        if irWritesIn(f, b[i], v) { return i }
+      }
+    }
+    i = i + 1
+  }
+  return i
+}
+
+// Reads element `e` again at place `at` of body `to` of node `owner`, for the fields that nothing but
+// what stands there and after it reads. `b`, of node `home`, holds `to` or is it, and the element from
+// place `from` on, up to statement `till`.
+function moveTo(
+  f: IrFn,
+  d: IrDu,
+  home: i32,
+  b: i32[],
+  from: i32,
+  till: i32,
+  owner: i32,
+  to: i32[],
+  at: i32,
+  e: Elem,
+) {
+  let here = 0
+  let else_ = 0
+  const mine: i32[] = []
+  for u in e.leUses {
+    const r = fieldRead(f.irNodes[u])
+    const v = if r == null { null } else { r.gfV }
+    if r == null || !(v is OVar) || !i32ListHas(e.leVars, v.ov) { continue }
+    const k = i32ListIndexOf(b, stepAt(d, u, home))
+    if k < from || till >= 0 && k >= i32ListIndexOf(b, till) { continue }
+    if i32ListIndexOf(to, stepAt(d, u, owner)) >= at {
+      here = here | (1 << r.gfIx)
+      mine.push(u)
+    } else {
+      else_ = else_ | (1 << r.gfIx)
+    }
+  }
+  here = here & (-1 - else_)
+  if here == 0 { return }
+  const v = again(f, e, to, at)
+  const moved: i32[] = []
+  for u in mine {
+    const r = fieldRead(f.irNodes[u])
+    if r != null && (here >> r.gfIx & 1) == 1 {
+      r.gfV = ovOf(v)
+      moved.push(u)
+    }
+  }
+  moveIn(
+    f,
+    d,
+    owner,
+    to,
+    at + READ_NODES,
+    { leGet: e.leGet, leVars: [v], leUses: moved },
+  )
+}
+
+// Writes the read of element `e` once more at place `at` of `to`, into a new local, and returns it.
+function again(f: IrFn, e: Elem, to: i32[], at: i32): i32 {
+  const rep = f.irVars[e.leVars[0]].vRep
+  const t = irVarNew(f, rep, -1, "temp", -1)
+  const v = irVarNew(f, rep, -1, "local", -1)
+  f.irHeld[v] = true
+  const g = e.leGet
+  const r: RListGet = {
+    lgV: g.lgV,
+    lgIx: g.lgIx,
+    lgAt: g.lgAt,
+    lgStored: g.lgStored,
+    lgAgain: false,
+    lgProven: true,
+    lgSlots: -1,
+  }
+  const add = [
+    irNodeNew(f, { bcV: g.lgV, bcIx: g.lgIx }, -1, repNever(), -1),
+    irNodeNew(f, { lDst: t, lRhs: r }, -1, rep, -1),
+    irNodeNew(f, { asDst: v, asSrc: ovOf(t) }, -1, repNever(), -1),
+  ]
+  for id in add { to.push(id) }
+  let k = to.length - 1
+  while k >= at + READ_NODES {
+    to[k] = to[k - READ_NODES]
+    k = k - 1
+  }
+  for id, i in add { to[at + i] = id }
+  return v
+}
+
+// Whether statement `id` of `f` and what it holds write no list and call nothing.
+function quiet(f: IrFn, id: i32): boolean {
+  const n = f.irNodes[id]
+  const calm = match n {
+    SLet => harmless(n)
+    SAssign |
+      SBlock |
+      SBoundsCheck |
+      SBr |
+      SDrop |
+      SGlobalSet |
+      SIf |
+      SIntSwitch |
+      SLoop |
+      SReturn |
+      SSetField |
+      STrap => true
+    SArmSite | SArmWrite | SEffect | SForIn | SListSet | SRawOp => false
+  }
+  if !calm { return false }
+  const bodies: i32[][] = []
+  irPushBodies(f, id, bodies, [])
+  for b in bodies {
+    for k in b {
+      if !quiet(f, k) { return false }
+    }
+  }
+  return true
+}
+
+function harmless(n: SLet): boolean {
+  const e = irRhsEffect(n.lRhs)
+  return !e.rxWrite && !e.rxCall && !e.rxRuns
+}

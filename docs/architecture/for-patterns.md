@@ -75,8 +75,6 @@ can fail; a hidden temporary that captures or is captured by a user name.
 
 ## Status and gaps
 
-- The temporary's serial (`patSerial`) is not reset between parses, so the `#N` a message shows
-  for a second pattern drifts across re-parses in one LSP session.
 - Lints that reason about one binding skip the generated ones (`prefer-const`, `compiler/lint.vl`).
 
 ## Why lowering, not the binder
