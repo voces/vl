@@ -9,10 +9,12 @@ lists what the modules are for.
 std can grow where the language stays small, so it has its own design principles:
 
 * **Names follow one pattern.** `sort` is to `reverse` as `sorted` is to `reversed`. Another
-language's name is used where it fits the pattern. * **It earns its place.** A function belongs in
-std when the obvious way to write it by hand is wrong or slow. * **It states its accuracy.** A
-numeric function says how exact it is, and is that exact. * **Free when unused.** An import that is
-not called adds nothing to the program. * **Plain VL.** std is written as a user would write it.
+  language's name is used where it fits the pattern.
+* **It earns its place.** A function belongs in std when the obvious way to write it by hand is
+  wrong or slow.
+* **It states its accuracy.** A numeric function says how exact it is, and is that exact.
+* **Free when unused.** An import that is not called adds nothing to the program.
+* **Plain VL.** std is written as a user would write it.
 
 ### <a id="std1-1"></a>**STD1.1** Importing from std
 
@@ -59,7 +61,7 @@ b.storeI32(0, 7)
 print(b.loadI8(0)) // prints 7
 ```
 
-- on a list, a string or a number, if it is in `std:array`, `std:str` or `std:math`:
+- on a list, a string or a number, if it is in `std:array`, `std:str` or `std:math`, in that order:
 
 ```vl
 print("a,b".split(",").length) // prints 2
@@ -86,7 +88,7 @@ These need no import and are not std:
 **Built-in methods only store and read.** Today they are `push`, `pop`, `clear`, `length`, the
 index, and the operations of maps and sets. Everything else that you can do with a built-in type is
 a std function. Called without a dot, it needs an import. Called with one on a list, a string or a
-number, it does not ([STD1.2](#std1-2)).
+number, it does not if it is in `std:array`, `std:str` or `std:math` ([STD1.2](#std1-2)).
 
 ```vl
 import { includes } from "std:array"
@@ -296,7 +298,7 @@ program's exports, on every host, also on one that you write.
 | --- | --- |
 | `std:args` | the program's command-line arguments |
 | `std:array` | list helpers, for any element type |
-| `std:atomic` | reads, writes and waits on an i32 in a `Buf` that nothing can interrupt, for instances that share one memory |
+| `std:atomic` | reads and writes of an `i32` in a `Buf` that nothing can interrupt, and waits on one, for instances that share one memory |
 | `std:base64` | base64 as in RFC 4648, with the standard alphabet and padding |
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
@@ -695,8 +697,8 @@ function answer(i: WasmInstance): i32 {
 and you can go on using the instance. The reason that a `"program"` guest gives is the `msg` of the
 error. It is not written to your standard error.
 
-**Using an instance or module after it was dropped**, or one that never existed, is a bug in your
-program and stops it.
+**Using an instance after it was dropped**, or an instance or module that never existed, is a bug in
+your program and stops it.
 
 **Hosts.** `vl run` and `vl test` provide this module. `vl run --engine=node`, `bun`, `deno` or `js`
 and the JavaScript loader refuse a program that calls into it ([STD2.7](#std2-7)).
@@ -834,9 +836,9 @@ const n: f64 = parseJson("[3]").at(0) // refused: `n`: expected f64, got Json
 ### <a id="std3-10"></a>**STD3.10** Reading JSON as a type
 
 **[planned]** `fromJson<T>(text)` from `std:json` reads a JSON text as a `T`. `fromJsonValue<T>(j)`
-does the same for a value that you already have, such as one that `at` found. The result is `{
-value: T } | JsonError` ([STD2.4a](#std2-4a)). If you give `fromJsonValue` a `JsonError`, you get it
-back.
+does the same for a value that you already have, such as one that `at` found. The result is
+`{ value: T } | JsonError` ([STD2.4a](#std2-4a)). If you give `fromJsonValue` a `JsonError`, you get
+it back.
 
 ```vl
 // diverges: see Status
@@ -878,8 +880,8 @@ const r = fromJson<string | i32>("1") // refused: `fromJson` reads strings, numb
   of range is an error.
 - **An `f32`** is rounded from the `f64`. A number past its range is an error.
 - **An `i64`** is read exactly by `fromJson`, since it looks at the text. `fromJsonValue` looks at
-  the `f64` that a `Json` holds, which is already rounded, and gives an error for an `i64` past 2^53
-  - 1 in either direction.
+  the `f64` that a `Json` holds, which is already rounded, and gives an error for an `i64` past
+  `2^53 - 1` in either direction.
 
 **Objects:**
 - A missing member is `null` if its field can be `null`, and otherwise an error.

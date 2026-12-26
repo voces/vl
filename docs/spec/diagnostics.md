@@ -54,8 +54,8 @@ const b: string = 1 // refused: `b`: expected string, got 1
 ### <a id="d2-2"></a>**D2.2** Errors in the syntax
 
 A syntax error is an error like any other. If VL can go on without guessing, it does, and checks the
-rest of the file too. The summary names the first stage that failed: `(parse error)` or `(type
-error)`.
+rest of the file too. The summary names the first stage that failed: `(parse error)` or
+`(type error)`.
 
 ```vl
 const a = (1 // refused: expected `)` but found end of input
@@ -76,8 +76,8 @@ print(10 / a) // refused: division by zero in a constant expression
 ### <a id="d2-4"></a>**D2.4** What passes the check builds and runs
 
 If `vl check` finds no error, the program builds and runs. If the build refuses it all the same,
-that is a defect in the compiler and not a rule: either the program is legal and must build, or `vl
-check` should have reported the error.
+that is a defect in the compiler and not a rule: either the program is legal and must build, or
+`vl check` should have reported the error.
 
 > Why: A check promises two things: no value ever has the wrong type when the program runs, and nothing is
 > refused because the compiler cannot do it yet.
@@ -135,10 +135,11 @@ const x = g(1) // refused: `g(…)` returns no value (`void`), so it cannot init
 
 Some errors carry a note that shows how VL writes it. A note never changes what is refused.
 
-**A type used as a value.** The note says that the name is a type. For `T.m` it says so too, and:
-- if `T` is a union of string literals, it gives the literal that `m` spells, in capitals or not, or
-  else the first four;
-- if `T` is not `flat` and `m` is `size` or a field of the record `T`, it says that only a `flat`
+**A type used as a value.** The note says that the name is a type. For `T.m`, where `T` is not
+`flat`, it says so too, with one exception:
+- if `T` is a union of string literals, it also gives the literal that `m` spells, in capitals or
+  not, or else the first four;
+- the exception: if `m` is `size` or a field of the record `T`, it says instead that only a `flat`
   type has a layout.
 
 ```vl
@@ -202,8 +203,8 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `unused-import` | warning | an imported name that is never used |
 | `duplicate-import` | warning | a name imported twice from one module |
 | `unreachable-code` | warning | a statement after a `return`, a `break` or a branch that never comes back |
-| `dead-test` | warning | an `is` test, `==` or `match` arm that cannot succeed only because of what came before: a test, an assignment, or an arm that covers it |
-| `constant-condition` | warning | an `if` or `while` with a literal `true` or `false` as its condition, so that a branch never runs |
+| `dead-test` | warning | an `is` test, `==` or `match` arm that only what came before makes impossible: a test, an assignment, or an arm that covers it |
+| `constant-condition` | warning | an `if` or `while` whose condition is a literal `true` or `false`, where that makes a branch that never runs |
 | `divide-by-zero` | warning | a float `/` or `%` by a literal zero ([D6.3](#d6-3)) |
 | `fraction-exact-cast` | warning | an `as!` to an integer type of a float that comes from a `/` or `%` ([D3.1c](#d3-1c)) |
 | `range-inclusive-length` | warning | `0 to xs.length`, which goes one past the last index |
@@ -226,7 +227,7 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `non-home-to-string` | warning | a `toString(self: T)` outside the module that declares `T`, in a file that puts a `T` into a string, where the one of that module is used |
 | `prefer-const` | info | a `let` that is never assigned again |
 | `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
-| `map-has-guard-reread` | info | a `has` test before a read of the same key, `m[k]` or `m[k] as!` |
+| `map-has-guard-reread` | info | a `has` test that guards a read of the same key, `m[k]` or `m[k] as!` |
 | `union-let-no-melt` | info | a `let` with a union type that is written on more than one path inside a loop |
 | `collapsed-arm-value-test` | hint | `x is L` for a literal `L`, where the union of `x` holds `L` only inside a wider member, so the test compares the value, as `==` does |
 | `contained-arm-is-test` | hint | `x is T` where another member of the union includes `T`, so the test looks at the value |
@@ -282,7 +283,7 @@ xs.reverse()
 print(xs[0]) // prints 2
 ```
 
-**An expression that is not a call** is reported:
+**An expression without effects that is not a call** is reported:
 - as a statement that is not the last one of its block;
 - as the last one of a block whose value is dropped, such as a loop's body or a branch of an `if`
   statement, and so on for blocks inside.
@@ -315,7 +316,7 @@ const y = x ?? 2 // warns: this `??` always takes its default
 print(f(3) + y) // prints 5
 ```
 
-They are not reported for a call of a generic function or one without annotations, where the type
+Inside a generic function, or one without annotations, they are not reported for a value whose type
 comes from the caller ([functions.md §T9.5](functions.md#t9-5)).
 
 > Why: The operator does nothing there, and a reader would think that it does.
@@ -359,7 +360,8 @@ A read that leads back to a variable that is already being followed does not cou
 **Not reported:**
 - a value that comes from a call, even if the function divides;
 - a constant, because VL knows its value ([expressions.md §E8.2](expressions.md#e8-2));
-- a call of a generic function or one without annotations, as in [D3.1b](#d3-1b).
+- inside a generic function, or one without annotations, a value whose type comes from the caller,
+  as in [D3.1b](#d3-1b).
 
 > Why: In other languages such a cast drops the fraction. In VL it stops the program, and `/` and `%` are the
 > operators that make a fraction out of whole numbers. An assigned variable counts only if every value does,
@@ -456,8 +458,8 @@ is reported once, with the code `range-never-runs`.
 
 ### <a id="d3-5"></a>**D3.5** `typeof` counts as a use
 
-`typeof x` counts as a read of `x`, and `typeof x.f` as one of its field `f` ([functions.md
-§T11](functions.md#t11)). That goes for every finding about something unused:
+`typeof x` counts as a read of `x`, and `typeof x.f` as a read of `x` and of its field `f`
+([functions.md §T11](functions.md#t11)). That goes for every finding about something unused:
 
 ```vl
 const defaults = { size: 3 }
@@ -537,9 +539,9 @@ keeps a change, and drops one that would stop a building file from building.
 - **Map types.** The refused `{[K]: V}` becomes `Map<K, V>` ([records.md §T7.1](records.md#t7-1)).
   It stays if the file has another syntax error or its own `Map` type, or if there is a comment
   beside its brackets.
-- **Empty maps and sets.** In a file without errors, `const x: Map<K, V> = Map()` becomes `const x =
-  Map<K, V>()`. The same goes for `let` and for `Set`. It stays if the file uses the name for
-  something else.
+- **Empty maps and sets.** In a file without errors, `const x: Map<K, V> = Map()` becomes
+  `const x = Map<K, V>()`. The same goes for `let` and for `Set`. It stays if the file uses the name
+  for something else.
 - **Imports.** An unused import is removed, but a whole import only if it is from a `std:` module
   ([modules.md §M6.1](modules.md#m6-1)). An import that an error names is added. If several modules
   export the name, the one that fits the value is taken: `xs.lastIndexOf(1)` on a list gets the one
@@ -622,12 +624,14 @@ const p: P = { n: 1 }
 print(p.show())
 ```
 
-- every function that writes to or uses a top-level variable, if the variable gets its type that way
-  ([statements.md §S2.2](statements.md#s2-2)) and is itself reached. So the type of a declaration
-  never depends on what an importer uses ([modules.md §M7.1](modules.md#m7-1)).
+- every function that writes to a top-level variable or hands it on (passes, returns or stores it),
+  if code that is reached names the variable and it gets its type that way ([statements.md
+  §S2.2](statements.md#s2-2)). So the type of a declaration never depends on what an importer uses
+  ([modules.md §M7.1](modules.md#m7-1)).
 
-**An error in a function that is not reached** can be in its name, its parameters or its body. It
-can be a syntax error too, unless it hides where the function ends, as a missing bracket does.
+**An error in a function that is not reached** can be in its name, its parameters, its result type
+or its body. It can be a syntax error too, unless it hides where the function ends, as a missing
+bracket does.
 
 **[planned]** A module of a dependency is not even read, if its top level declares only functions
 and types, it imports only modules that are not read either, and only functions that are not reached

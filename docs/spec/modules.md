@@ -1,7 +1,7 @@
 # Modules
 
-A program is one or more files, and each file is a module. The file that you give to `vl run` or `vl
-build` is the entry module. The program is the entry together with every module that it imports,
+A program is one or more files, and each file is a module. The file that you give to `vl run` or
+`vl build` is the entry module. The program is the entry together with every module that it imports,
 directly or through another one. This chapter says what a module exports, how another one imports
 it, which names you can use without an import, and in what order modules run.
 
@@ -422,8 +422,8 @@ import { f } from "./m2"
 export { f } // refused: `export { f }` names an imported binding; re-export it with `export { f } from "./m2"`
 ```
 
-To export your own declaration, write `export` before it. To pass on an import, write `export { x }
-from "./file"`.
+To export your own declaration, write `export` before it. To pass on an import, write
+`export { x } from "./file"`.
 
 > Why: There is then one way to write each.
 

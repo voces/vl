@@ -580,7 +580,7 @@ print(n(null)) // prints 0
 ```
 
 Outside a generic function, VL warns, since `?.` is then useless
-([diagnostics.md §D3.1](diagnostics.md#d3-1)):
+([diagnostics.md §D3.1b](diagnostics.md#d3-1b)):
 
 ```vl
 const x = null
