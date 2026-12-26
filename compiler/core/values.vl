@@ -53,6 +53,7 @@ import {
   Module,
   OpenBy,
   OpenType,
+  Rests,
   SETTLED,
   Store,
   Write,
@@ -198,6 +199,8 @@ export type Value = {
   joint: i32,
   // Whether it is chosen from constants, and holds the bits of a radix one that spells another number.
   bits: boolean,
+  // Whether every number that it may be is written out, each at the type it has at the place by itself (T3.6).
+  loose: boolean,
   // Whether it is a text that a name stands for, which goes to no nominal type (T10.2).
   called: boolean,
   // The least `n` for which what wrote it says that it is a whole number from 0 to below 2^n, or -1.
@@ -224,10 +227,6 @@ export type Fact = {
   // Whether `ty` is NEVER only by a standing fact: the part's whole type passes the test.
   byKnown: boolean,
 }
-
-// Whether a fact stands only as long as no function of the program writes, at another type, a field that its
-// test looked at: "may" from the next call of something unknown on.
-export type Rests = "free" | "may" | "rests"
 
 // The statement that joined strings `args`, the variables read in place among them, and which of them
 // are whole numbers, whose text it writes.
@@ -265,6 +264,17 @@ export type Unset = i32[]
 
 // What a `return` gives, and the type it is written at. A `bare` one is written with no value.
 export type Given = { value: Value, ty: i32, node: i32, bare: boolean }
+
+// The first `many` of `names`, written by the calls of one function, the last at count `tick`. `Walk.ended` has
+// them as of `seen`. `part` is whether some are elements or anything, `other` whether some are fields.
+export type CallWrites = {
+  names: string[],
+  many: i32,
+  tick: i32,
+  seen: i32,
+  part: boolean,
+  other: boolean,
+}
 
 // The walk of one function's body, or of a module's top level. `again` says that
 // what the instance keeps between rounds changed on this one.
@@ -305,6 +315,8 @@ export type Walk = {
   events: Event[],
   // What each `return` of an un-annotated result gave, and the type it is written at.
   given: Given[],
+  // The types that the body declares, as `m#name`.
+  ownTypes: string[],
   // What goes into slots.
   puts: Puts,
   // What is written through slots.
@@ -330,6 +342,9 @@ export type Walk = {
   // "()" for a call.
   tick: i32,
   ended: Map<string, i32>,
+  // By function called: what its calls wrote, and whether `ended` lacks some of it (`nulls.vl:catchUp`).
+  wroteBy: Map<string, CallWrites>,
+  behind: boolean,
   // The value of `Builder.changes` that the count has taken in, as a write to "[at]".
   changed: i32,
   // The field names that this walk wrote, "()" for all that a call of something unknown may write.
@@ -341,6 +356,9 @@ export type Walk = {
   ranAt: Map<i32, Fact[]>,
   // The type that each part read at a node has where no test is counted.
   raw: Map<i32, i32>,
+  // By a call that is a test: the argument that its function tests, or -1, whether the result is true where
+  // that is not null, whether it is false only where it is null, and whether a function of the call is known.
+  guards: Map<i32, { at: i32, some: boolean, exact: boolean, heard: boolean }>,
   // The parts that a getter gave, as nodes.
   gotten: Map<i32, boolean>,
   // The expression statements whose value nothing took.
@@ -410,6 +428,8 @@ export type Plain = {
   got: Map<i32, i32>,
 }
 
+export type Reached = { first: string, more: Map<string, boolean> | null }
+
 export type Run = {
   // Whether a file is asked for. A check walks no function a second time only for how the host has its values.
   emit: boolean,
@@ -447,6 +467,10 @@ export type Run = {
   now: Walk | null,
   // The call of function value `f` with `vs`, each out of the node in `nodes`.
   call: (w: Walk, f: Value, nodes: i32[], vs: Value[], node: i32) => Value,
+  // The function inside this one that a node is or names, where it reads variables around it, or null; and its
+  // call, which runs again and again.
+  innerAt: (w: Walk, node: i32) => Answer | null,
+  callAgain: (w: Walk, a: Answer, nodes: i32[], vs: Value[], node: i32) => Value,
   // What a function value gives when it is called as one of a function type (stands.vl).
   gives: (w: Walk, f: Value, func: i32, node: i32) => Value | null,
   // The value of a call that runs one of two functions by a test (exprs.vl).
@@ -476,8 +500,11 @@ export type Run = {
   giveBack: (w: Walk, v: Value, n: AsExpr, node: i32, whole: boolean) => void,
   // The build whose walks this one may take, and the modules that have a walked instance.
   before: Before | null,
-  // Whether a function comes to itself at types that hold its own.
+  // Whether types may grow as far as a call is refused for (`growth.vl`).
   grew: boolean,
+  // By node, the instances that a call asked for, and the functions of which one asked for very many.
+  reached: Map<i32, Reached>,
+  deep: Map<i32, boolean>,
   // The code of the functions of that build and this.
   kept: KeptCode,
   // By the name that its type has: each function that is a value somewhere.
@@ -532,6 +559,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     i,
     events: [],
     given: [],
+    ownTypes: [],
     puts: newPuts(i.home.key),
     writes: [],
     stores: [],
@@ -546,12 +574,15 @@ export function newWalk(run: Run, i: Instance): Walk {
     tested: Map(),
     tick: 0,
     ended: Map(),
+    wroteBy: Map(),
+    behind: false,
     changed: 0,
     wrote: Map(),
     testedAt: Map(),
     testedTy: Map(),
     ranAt: Map(),
     raw: Map(),
+    guards: Map(),
     gotten: Map(),
     valued: Set(),
     whole: Set(),
@@ -629,6 +660,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    loose: false,
     called: false,
     room: -1,
   }
@@ -771,6 +803,7 @@ export function plain(ty: i32, op: Opnd): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    loose: false,
     called: false,
     room: -1,
   }
@@ -793,6 +826,7 @@ export function constant(t: Tree): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    loose: false,
     called: false,
     room: -1,
   }
@@ -955,6 +989,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     maybe: v.maybe,
     joint: v.joint,
     bits: v.bits,
+    loose: v.loose,
     called: v.called,
     room: v.room,
   }

@@ -37,7 +37,8 @@ of more fields, so a hole refuses one that came out of a place and has the membe
 
 **From one type to another.** `unions.vl:restored` writes every step between two stored forms: into a
 box, out of one, or from one member's form to another's. A place written at several types holds
-what the type says, with the layouts that its slots were given. A test accepts each of those layouts as the
+what the type says, with the layouts that its slots were given. A record is no step from one union to another
+(`unions.vl:isKeptAsIs`). A test accepts each of those layouts as the
 member (`boxes.vl:heapsAt`), and a list read through a `readonly` view is in the box of its own layout.
 
 **A test.** `split(ts, t, target)` gives what is left of `t` where a test for `target` holds and where it
@@ -57,7 +58,7 @@ does not (`lists.vl:asOne`). `maps.vl:isMaps` does the same for a walk over seve
 `maps.vl:severalMethod` for their methods, which take one key type.
 
 **`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so
-the last arm of a full `match` has no test. A pattern that is a name is a type or a constant.
+the last arm of a full `match` has no test, also where it lists several patterns. A pattern that is a name is a type or a constant.
 
 **What a test shows.** A variable is known as `split`'s answer in the arm the test guards, by the facts
 that a test against `null` uses ([nulls](nulls.md)). A record known by a test as a type whose fields its
@@ -85,7 +86,9 @@ with all of its fields, or with those alone (`records.vl:onlyOne`).
 A constant goes to a union with several nominal members that take it as the one made of the constant's own type,
 else of the first of `i32`, `i64`, `f64` and `f32` (`deliver.vl:landNew`).
 
-A choice inside another is made first; the arms of a `match` all meet at once.
+A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants and
+nulls goes to its place arm by arm, however deep it is, and says nothing to the numbers beside it
+(`exprs.vl:choice`, `joints.vl:isWritten`).
 
 **Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
 gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).
@@ -135,7 +138,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
-- A union of which one member is a union with its own `toString` is refused in a string.
+- A union of which one member is a union with its own `toString` is refused in a string. So is one with
+  the members of two declared unions that each have a `toString`: a value's type keeps the members and not the name.
 - Null goes to no nominal type whose own type has it, as `new (string | null)`.
 - A nominal type over several types, as `new (i32 | string)`, is told apart by no test.
 - A new list or record beside `??` takes the type of the way before it, also where it doesn't fit there.
