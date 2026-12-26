@@ -136,7 +136,9 @@ Some ends are more than the language asks: the count of storing statements ("[at
 that may be any function of its type (`bumpUnknown`), and the walk of a
 function made under the test, which follows no test from outside. A mistake found at a read of a
 part whose fact ended at those alone is the core's, and is said by name ("not built yet"), not as
-a mistake of the program. Every end is one row of `Walk.log` (`ahead`) and says the type of the parts it may reach (`End.reach`),
+a mistake of the program. Every end that a write makes is one row of `Walk.log` (`ahead`). A call's row has no name, and the names it
+ends are in `Walk.wroteBy` (`catchUp`), so a write's `End.prev` that is a call's count leads to no row. A row
+says the type of the parts it may reach (`End.reach`),
 any type by default; the ends above say none (`NO_PART`), and a write of an element
 or an entry with no parts of its own says its own type (`bumpElement`). A method of a list or a map
 says its elements' type before its statements are counted (`mayWrite`): a map's method says an entry of its own
@@ -272,7 +274,9 @@ print, or their refusal.
   that holds the tested field.
 - A fact about an element ends at every write into any list or map but a store at another written
   key and a push, and at a call of a function that does one of these. The effect table has one class for all writes, so
-  `code.vl:changing` leaves out a push, a new list and a `print` by their kind.
+  `code.vl:changing` leaves out a push, a new list and a `print` by their kind, and the steps that the core itself
+  names (on a value of several types, and of a walk over a map), which only read. A class in the effect table for
+  a write into a list or a map that exists would take the place of that list.
 - A call through a value of a written function type ends every fact but the one below: one about a field, an element or a variable
   that functions share. A read after it that needs the fact is refused by name.
 - A test that shows a variable's type by the fields it looked at (`u is A`, told by `k: "a"`) stands over a
