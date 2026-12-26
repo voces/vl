@@ -102,10 +102,25 @@ fn version_report() -> String {
     out
 }
 
+/// A variable of the environment that the compiler can't be made with, which no other seed cures.
+#[derive(Debug)]
+struct BadSetting(String);
+
+impl std::fmt::Display for BadSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BadSetting {}
+
 /// The seed reads the command line, so a seed that does not load ends the run: its error, then
 /// how to restore one.
 fn seed_unloaded(e: Error) -> ! {
     eprintln!("Error: {e:#}");
+    if e.downcast_ref::<BadSetting>().is_some() {
+        std::process::exit(EXIT_FAILED);
+    }
     eprintln!(
         "vl: the command line is read by the compiler seed, which did not load — restore it with \
          `scripts/refresh-compiler.sh --allow-refetch` in a checkout; elsewhere, download a `vl` \
@@ -1208,8 +1223,15 @@ fn instantiate_compiler(
     let budget = heap_size("VL_COMPILE_GC_BUDGET", COMPILE_HEAP_BUDGET)?;
     store.set_gc_heap_budget(u32::try_from(budget).unwrap_or(u32::MAX));
     let mut g = Guest { store, inst, records: None };
-    if core_new() {
-        g.records = Some(records::Records::new(compiler_hash(source)));
+    let core = core_named()?;
+    if core == 1 && !g.has("setCoreNew") {
+        let why = "$VL_CORE=new needs a compiler built from compiler/entry_tooling.vl, which alone has the new core";
+        return Err(BadSetting(why.into()).into());
+    }
+    if g.switch("setCoreNew", core, "")? != 0 {
+        let records = records::Records::new(compiler_hash(source));
+        g.switch("recordsKeep", records.keeps() as i32, "")?;
+        g.records = Some(records);
     }
     check_seed_abi(&mut g, source)?;
     // `$VL_TEST_COMPILER_TRAP=1` (tests only): the compiler traps at the first record type it
@@ -1907,7 +1929,7 @@ fn read_once(path: &std::path::Path) -> Option<Vec<u8>> {
 struct Guest {
     store: Store<()>,
     inst: Instance,
-    /// Set where the new core compiles (`arm_core`).
+    /// Set where the new core compiles.
     records: Option<records::Records>,
 }
 
@@ -3006,26 +3028,21 @@ fn arm_build(g: &mut Guest, record: &str) -> Result<()> {
     Ok(())
 }
 
-/// Picks the compiler's core: `VL_CORE=new` checks and compiles with the one in `compiler/core/`.
-fn arm_core(g: &mut Guest) -> Result<()> {
-    if core_new() {
-        g.switch("setCoreNew", 1, "$VL_CORE")?;
-        if let Some(keeps) = g.records.as_ref().map(|r| r.keeps()) {
-            g.switch("recordsKeep", keeps as i32, "")?;
-        }
+/// The core that `$VL_CORE` names, as the compiler's `setCoreNew` takes it: 1 for the one in `compiler/core/`, 0 for
+/// today's, -1 for the seed's own choice.
+fn core_named() -> Result<i32> {
+    match std::env::var("VL_CORE").ok().as_deref() {
+        None | Some("") => Ok(-1),
+        Some("new") => Ok(1),
+        Some("old") => Ok(0),
+        Some(other) => Err(BadSetting(format!("unknown $VL_CORE `{other}` (new | old)")).into()),
     }
-    Ok(())
 }
 
-fn core_new() -> bool {
-    std::env::var("VL_CORE").is_ok_and(|v| v == "new")
-}
-
-/// Arms what every compiler instance reads, a compile's or a check's: its core, the
+/// Arms what every compiler instance reads, a compile's or a check's: the
 /// classifier census and `$VL_TEST_FAULT`'s test-only faults, whose spec
 /// goes over a byte at a time, then 0 (`compiler/test_fault.vl`).
 fn arm_check(g: &mut Guest) -> Result<()> {
-    arm_core(g)?;
     if knob_on("VL_CLS_CENSUS") {
         g.switch("setClsCensus", 1, "")?;
     }
@@ -5863,7 +5880,6 @@ fn compile_test_file_cold(
 ) -> Result<std::result::Result<Vec<u8>, String>> {
     g.stage_argv(["test", path].into_iter().chain(flags.split('\n')))?;
     g.stage_vl_root_and_cwd()?;
-    arm_core(&mut g)?;
     g.switch("setOneShot", 1, "")?;
     g.call("cliTestPoolStage", 2)?;
     let mut bytes: Option<Vec<u8>> = None;
