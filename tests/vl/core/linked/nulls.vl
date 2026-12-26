@@ -1208,11 +1208,119 @@ it(
       "2",
     )
     expect(
+      prints(
+        "again-element",
+        [
+          "type N = { b: \"a\" | \"b\" }\ntype M = { n: N | null }\nfunction f(m: M) {\n  if m.n != null {\n    if m.n.b is \"a\" { print(1) } else if m.n.b !is \"a\" { print(2) }\n  }\n  const xs: N[] = [{ b: \"b\" }]\n  if xs[0].b is \"a\" { print(3) } else if xs[0].b is \"b\" { print(4) }\n}\nf({ n: { b: \"a\" } })\nf({ n: null })",
+        ],
+      ),
+    ).toEqual(
+      "1 4 4",
+    )
+    expect(
       wrong(
         "type N2 = { a: f64, b: \"a\" | \"b\" }\nconst c: N2 = { a: 4.5, b: \"b\" }\nif c.b is \"c\" { print(1) }",
       ),
     ).toEqual(
       "`is` check type '\"c\"' can never match a value of type \"a\" | \"b\"",
+    )
+  },
+)
+
+it("keeps past an `if` that gives a value what both of its arms know", () => {
+  expect(
+    prints(
+      "if-value",
+      [
+        "function nn(v: i32): i32 | null {\n  if v < 0 { return null }\n  return v\n}\nfunction value(k: i32) {\n  let x = nn(k)\n  const y = if x == null { x = 0; 10 } else { 20 }\n  return x + y\n}\nprint(value(-1))\nprint(value(4))",
+      ],
+    ),
+  ).toEqual(
+    "10 24",
+  )
+  expect(
+    prints(
+      "if-value-ends",
+      [
+        "function nn(v: i32): i32 | null {\n  if v < 0 { return null }\n  return v\n}\nfunction stop(): never { while true { } }\nfunction f(k: i32) {\n  let x = nn(k)\n  const y = if x == null { stop() } else { 20 }\n  return x + y\n}\nfunction g(k: i32) {\n  let x = nn(k)\n  const y = if x == null { return -1 } else { 20 }\n  return x + y\n}\nfunction h(k: i32) {\n  let x = nn(k)\n  let z = nn(k)\n  const y = if x == null || z == null { x = 1; z = 2; 10 } else { 20 }\n  return x + y + z\n}\nprint(f(4))\nprint(g(-4))\nprint(h(-4))\nprint(h(4))",
+      ],
+    ),
+  ).toEqual(
+    "24 -1 13 28",
+  )
+  for src in [
+    "function nn(v: i32): i32 | null {\n  if v < 0 { return null }\n  return v\n}\nfunction f(k: i32) {\n  let x = nn(k)\n  const y = if k > 0 { x = 0; 10 } else { 20 }\n  return x + y\n}\nprint(f(-1))",
+    "function nn(v: i32): i32 | null {\n  if v < 0 { return null }\n  return v\n}\nfunction f(k: i32) {\n  let x = nn(k)\n  if x == null { return 0 }\n  const y = if k > 3 { x = null; 10 } else { 20 }\n  return x + y\n}\nprint(f(5))",
+    "function nn(v: i32): i32 | null {\n  if v < 0 { return null }\n  return v\n}\nfunction f(k: i32) {\n  let x = nn(k)\n  const y = if x == null { 10 } else { x = nn(k - 9); 20 }\n  return x + y\n}\nprint(f(5))",
+    "function nn(v: i32): i32 | null {\n  if v < 0 { return null }\n  return v\n}\nfunction f(k: i32) {\n  let x = nn(k)\n  const y = if x != null { 10 }\n  return x + 1\n}\nprint(f(-5))",
+  ] {
+    expect(wrong(src)).toEqual(
+      "operator '+' is not defined for i32 | null and i32",
+    )
+  }
+})
+
+it(
+  "keeps what a comparison showed of an element past the comparing itself",
+  () => {
+    expect(
+      prints(
+        "equal-element",
+        [
+          "type K = \"a\" | \"bb\"\nconst m: Map<string, K> = Map()\nm[\"k\"] = \"bb\"\nif m[\"k\"] == \"bb\" { print(m[\"k\"].length) }\nif m[\"k\"] == \"bb\" && m[\"k\"].length == 2 { print(\"and\") }",
+        ],
+      ),
+    ).toEqual(
+      "2 and",
+    )
+    expect(
+      prints(
+        "equal-elements",
+        [
+          "type R = { x: \"a\" | \"bb\" | null }\nconst r: R = { x: \"bb\" }\nif r.x == \"bb\" { print(r.x.length) }\nconst xs: (\"a\" | \"bb\" | null)[] = [\"bb\"]\nif xs[0] == \"bb\" { print(xs[0].length) }",
+        ],
+      ),
+    ).toEqual(
+      "2 2",
+    )
+    for src in [
+      "const xs: (i32 | null)[] = [3]\nfunction wipe(): i32 { xs[0] = null; return 3 }\nif xs[0] == wipe() { print(xs[0] + 1) }",
+      "const m: Map<string, i32> = Map()\nm[\"k\"] = 3\nfunction wipe(): i32 { m.delete(\"k\"); return 3 }\nif m[\"k\"] == wipe() { print(m[\"k\"] + 1) }",
+      "const xs: (i32 | null)[] = [3]\nif xs[0] == 3 { xs.pop(); print(xs[0] + 1) }",
+    ] {
+      expect(wrong(src)).toEqual(
+        "operator '+' is not defined for i32 | null and i32",
+      )
+    }
+  },
+)
+
+it(
+  "gives null at the end of a body whose written result of a record or a list may be null",
+  () => {
+    expect(
+      prints(
+        "ends-null",
+        [
+          "function src(): { r: f64 } | null {\n}\nfunction rd() {\n  const g1 = src() ?? { r: 2.5 }\n  print(g1.r)\n}\nrd()\ntype R = { v: i32 }\nfunction a(k: i32): R | null {\n  if k > 0 { return { v: k } }\n}\nprint(a(3)?.v ?? -1)\nprint(a(-3)?.v ?? -1)\nfunction b(k: i32): i32[] | null {\n  if k > 0 { return [k] }\n}\nprint(b(2)?.length ?? -1)\nprint(b(-2)?.length ?? -1)",
+        ],
+      ),
+    ).toEqual(
+      "2.5 3 -1 1 -1",
+    )
+    expect(
+      wrong(
+        "type R = { v: i32 }\nfunction a(k: i32): R {\n  if k > 0 { return { v: k } }\n}\nprint(a(3).v)",
+      ),
+    ).toEqual(
+      "not all code paths return a value in 'a'",
+    )
+    expect(
+      wrong(
+        "function pick<T>(x: T, k: i32): T {\n  if k > 0 { return x }\n}\nconst v: { r: i32 } | null = null\nprint(pick(v, 0) == null)",
+      ),
+    ).toEqual(
+      "not all code paths return a value in 'pick'",
     )
   },
 )

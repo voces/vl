@@ -259,6 +259,7 @@ import {
   isPut,
   know,
   knowAll,
+  knowBoth,
   knowPast,
   knownOf,
   lapsedAt,
@@ -275,6 +276,8 @@ import {
   shownSome,
   stillKnown,
   storedAt,
+  storedNone,
+  storedSoFar,
   unwalkedTests,
   withNull,
   wroteShared,
@@ -948,6 +951,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     sawTest(w, bare(n.binRight), r.ty)
     hearDue(w, n.binLeft, r.ty)
     hearDue(w, n.binRight, left.ty)
+    storedSoFar(w)
   }
   if isGone(left.ty) || isGone(r.ty) {
     const v = goneBy([left.ty, r.ty])
@@ -981,7 +985,12 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     )
     return noValue()
   }
-  if compares { return equal(w, op, l, r, node, n) }
+  if compares {
+    // Comparing runs no code of the program, so what a test showed of an element stands past it.
+    const v = equal(w, op, l, r, node, n)
+    storedNone(w)
+    return v
+  }
   asPlain(w, l)
   asPlain(w, r)
   return match op {
@@ -1715,6 +1724,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   if rulesOut(yes) { ruledOut(w, yes, () => { armOf(w, n.ifThen, want) }) }
   const a = if rulesOut(yes) { noArm(w, n.ifThen) } else { armOf(w, n.ifThen, want) }
   while w.full.length > full { w.full.pop() }
+  const thenKnown = heldNow(w)
   forget(w, mark)
   w.unset = unset
   // The other arm's writes did not run on this path.
@@ -1725,7 +1735,14 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   }
   // With no `else` the value is null (E13.2).
   const b = if rulesOut(no) { noArm(w, node) } else if n.ifElse < 0 { armWith(w, node, () => nullValue()) } else { armOf(w, n.ifElse, want) }
+  const elseKnown = heldNow(w)
   forget(w, mark)
+  // Past an arm that never ends or is never taken, what the other one knows still holds.
+  const thenEnds = a.live && !rulesOut(yes)
+  const elseEnds = b.live && !rulesOut(no)
+  if thenEnds && elseEnds { knowBoth(w, thenKnown, elseKnown) }
+  else if thenEnds { knowAll(w, thenKnown) }
+  else if elseEnds { knowAll(w, elseKnown) }
   if rulesOut(yes) != rulesOut(no) {
     return theArm(w, if rulesOut(yes) { b } else { a }, outer)
   }
