@@ -1,0 +1,366 @@
+// The names in the text of one module, each with the declaration it means: what references, a rename and
+// the colors of an editor read.
+//
+// A name that no dot stands before means what the scopes of the text say, which the binder reads off the
+// syntax tree (`bind.vl`). So a use is found where no call reaches it and where its type isn't known.
+// What a walk said goes before that: which function of several a call runs, and what a name after a
+// dot is.
+
+import {
+  BoolLit,
+  Call,
+  CharLit,
+  FieldInit,
+  FuncDecl,
+  Ident,
+  IsExpr,
+  NullLit,
+  NumLit,
+  Param,
+  Program,
+  StrLit,
+  Unary,
+  addNode,
+  matchPatValueName,
+  nodeChildrenPush,
+} from "../ast"
+import { declaredIn } from "./declared"
+import { max, min } from "std:math"
+import { calledTok } from "./closures"
+import {
+  Editor,
+  around,
+  constantAt,
+  functionAt,
+  heardOf,
+  instancesOf,
+  isAfterDot,
+  resultText,
+  saidAt,
+  wording,
+} from "./editor"
+import { kindOf } from "./fits"
+import { meaningsIn } from "./overloads"
+import { nameTokOf } from "./hear"
+import { Instance, Module, asideOf } from "./record"
+import { answerOf } from "./tops"
+import {
+  bindInto,
+  nodeAt,
+  nodeLastTok,
+  nodeStartTok,
+  tokKind,
+  tokText,
+} from "./tree"
+import { Walk, isGone, newWalk } from "./values"
+
+export type Stands = "variable"
+  | "parameter"
+  | "function"
+  | "field"
+  | "method"
+  | "getter"
+
+// `at` is the token of the declaration, or -1 for one that no text holds. `short` tells whether the name is
+// that of a record's field too, as in `{ a }`.
+export type Use = { at: i32, sense: Stands, short: boolean }
+
+// The names in statement `only` of `home`, or in all of it for -1.
+export function usesOf(q: Editor, home: Module, only: i32): Map<i32, Use> {
+  const out: Map<i32, Use> = Map()
+  const root = rootOf(home, only)
+  const all = declaredIn(root)
+
+  // What stands at token `at`, which declares a name of this module or of another.
+  const standing = (at: i32): Stands => {
+    const own = all[at]
+    if own != null {
+      return if own.kind == "function" { "function" } else if own.kind == "parameter" { "parameter" } else { "variable" }
+    }
+    return if at > 0 && tokKind(at - 1) == "FUNCTION" { "function" } else { "variable" }
+  }
+  const fields: Set<i32> = Set()
+  fieldsIn(fields, root)
+  const w = newWalk(q.run, asideOf(home))
+  const bound: i32[] = []
+  const early = bindInto(root, bound)
+  // The nodes of a statement stand together, itself at the end.
+  const from = if only < 0 { 0 } else { firstNode(only) }
+  for node in from until bound.length {
+    const d = bound[node]
+    if d == -1 && only < 0 { continue }
+    const n = nodeAt(node)
+    const name = if n is Ident { n.identName } else if n is IsExpr { matchPatValueName(node, n.isVariant) } else { "" }
+    const tok = if n is IsExpr { nodeStartTok(node) } else { nodeLastTok(node) }
+    if name == ""
+      || name == "_"
+      || tok < 0
+      || !name.startsWith(tokText(tok))
+      || isAfterDot(tok) {
+      continue
+    }
+    const outer = early[node] ?? -1
+    const to = if outer >= 0 { outer } else { d }
+    const a = if to >= 0 { null } else { answerOf(w, home, name) }
+    // A statement by itself doesn't say what the others declare.
+    if d == -1 && a != null && a.means == "absent" { continue }
+    const at = if a == null { nameTokOf(to, name) } else if a.node >= 0 { nameTokOf(a.node, a.name) } else { -1 }
+    out[tok] = {
+      at,
+      sense: if at < 0 { "function" } else { standing(at) },
+      short: fields.has(tok),
+    }
+  }
+  for tok, d in all {
+    if d.kind == "type" || d.kind == "field" { continue }
+    out[tok] = { at: tok, sense: standing(tok), short: isField(tok) }
+  }
+  // By the token of a name after a dot, whether a walk knew the type of what stands before it.
+  const known: Set<i32> = Set()
+  for i in instancesIn(q, home, root) {
+    const h = heardOf(q, i)
+    for tok, t in h.owners {
+      if t >= 0 && !isGone(t) { known.add(tok) }
+    }
+    for tok, at in h.means {
+      const dotted = isAfterDot(tok)
+      if at < 0 || all.has(tok) || tokKind(tok) != "IDENT" { continue }
+      const getter = dotted && at > 0 && tokText(at - 1) == "get"
+      out[tok] = {
+        at,
+        sense: if getter { "getter" } else { standing(at) },
+        short: fields.has(tok),
+      }
+    }
+    for tok, t in h.types {
+      if out.has(tok) || !isAfterDot(tok) { continue }
+      const isFunc = t >= 0 && kindOf(q.run.ts, t).form == "func"
+      out[tok] = {
+        at: -1,
+        sense: if isFunc { "method" } else { "field" },
+        short: false,
+      }
+    }
+  }
+  const p = if root < 0 { null } else { nodeAt(root) }
+  for s in if p is Program { p.progStmts } else { [] } {
+    for tok in nodeStartTok(s) to nodeLastTok(s) {
+      if tokKind(tok) != "IDENT" || !isAfterDot(tok) || out.has(tok) {
+        continue
+      }
+      const called = tokKind(tok + 1) == "LPAREN"
+      const at = if known.has(tok) { -1 } else { methodNamed(w, home, if called { tokText(tok) } else { "." + tokText(tok) }) }
+      if at < 0 {
+        out[tok] = {
+          at,
+          sense: if called { "method" } else { "field" },
+          short: false,
+        }
+      } else {
+        out[tok] = {
+          at,
+          sense: if called { "function" } else { "getter" },
+          short: false,
+        }
+      }
+    }
+  }
+  return out
+}
+
+// The tree of `home`, or of its statement `only` alone.
+function rootOf(home: Module, only: i32): i32 {
+  return if only < 0 { home.root } else { addNode({ progStmts: [only], pos: 0 }) }
+}
+
+// The least node of the tree at `node`.
+function firstNode(node: i32): i32 {
+  const kids: i32[] = []
+  nodeChildrenPush(node, kids)
+  let least = node
+  for k in kids {
+    if k >= 0 { least = min(least, firstNode(k)) }
+  }
+  return least
+}
+
+// The one function that a dot in module `home` can call by `name`, by its token, or -1: what a name after a dot is
+// taken for where the type of what stands before the dot isn't known. A getter's name starts with a dot.
+function methodNamed(w: Walk, home: Module, name: string): i32 {
+  const all = meaningsIn(w, home, name).filter((a) => {
+    const d = if a.node < 0 { null } else { nodeAt(a.node) }
+    const p = if d is FuncDecl && d.fnParams.length > 0 { nodeAt(d.fnParams[0]) } else { null }
+    return p is Param && p.parName == "self"
+  })
+  return if all.length == 1 { calledTok(all[0]) } else { -1 }
+}
+
+// What an editor writes at token `tok`. `of` is "" for the type of a name that is declared without one, "result"
+// for that of what a function gives, and "argument" for the name of the parameter that takes what starts there.
+export type Hint = { tok: i32, of: string, text: string }
+
+// The hints for `home`: no type that no annotation can spell, or that isn't known, nor that of a number that
+// takes the type its place asks for. An argument has one where it is a literal, which doesn't say what it is.
+export function hintsOf(
+  q: Editor,
+  home: Module,
+  only: i32,
+  uses: Map<i32, Use>,
+): Hint[] {
+  const out: Hint[] = []
+  const root = rootOf(home, only)
+  for tok, d in declaredIn(root) {
+    if d.kind == "type" || d.kind == "field" || tokKind(tok + 1) == "COLON" {
+      continue
+    }
+    if d.node < 0 { continue }
+    const n = nodeAt(d.node)
+    const result = n is FuncDecl
+    if n is FuncDecl && n.fnRet >= 0 { continue }
+    const said = if result || constantAt(q, tok) != "" { null } else { saidAt(q, tok) }
+    const ty = if result { resultText(q, home, d.node) } else if said == null { "" } else { said.ty }
+    if ty != ""
+      && !UNSPELLED.some((w) => ty.includes(w))
+      && isOne(q, home, tok, if result { d.node } else { -1 }, ty) {
+      out.push({ tok, of: if result { "result" } else { "" }, text: ty })
+    }
+  }
+  argumentsIn(out, q, uses, root)
+  return out
+}
+
+// Whether `ty` is the type of what token `tok` declares, or with a `decl` of what that function gives, whatever a
+// call hands over: a parameter that takes a number here and a text there has no one type to write.
+function isOne(
+  q: Editor,
+  home: Module,
+  tok: i32,
+  decl: i32,
+  ty: string,
+): boolean {
+  const p = if decl >= 0 { { home, decl } } else { around(q, tok) }
+  if p == null { return true }
+  const met: string[] = []
+  for i in instancesOf(q, p).all {
+    const h = heardOf(q, i)
+    const t = if decl >= 0 { h.result } else { h.types[tok] }
+    const says = if t == null { "" } else { wording(q, t) }
+    if says != "" && !met.includes(says) { met.push(says) }
+  }
+  const d = if p.decl < 0 { null } else { nodeAt(p.decl) }
+  return met.length < 2
+    || d is FuncDecl && d.fnTyParams.some((x) => names(ty, x))
+}
+
+// Whether the text of a type names type `name`.
+function names(ty: string, name: string): boolean {
+  const isPart = (k: i32) => k >= 0 && k < ty.length && !"<>()[]{}|&,: =".includes(ty.slice(k, k + 1))
+  let at = ty.indexOf(name)
+  while at >= 0 && (isPart(at - 1) || isPart(at + name.length)) {
+    const next = ty.slice(at + 1, ty.length).indexOf(name)
+    at = if next < 0 { -1 } else { at + 1 + next }
+  }
+  return at >= 0
+}
+
+function argumentsIn(out: Hint[], q: Editor, uses: Map<i32, Use>, node: i32) {
+  const n = nodeAt(node)
+  if n is Call {
+    const tok = nodeLastTok(n.callFn)
+    const u = uses[tok]
+    const f = if u == null { null } else { functionAt(q, u.at) }
+    const d = if f == null || f.decl < 0 { null } else { nodeAt(f.decl) }
+    const from = if isAfterDot(tok) { 1 } else { 0 }
+    for arg, k in n.callArgs {
+      if !(d is FuncDecl) || from + k >= d.fnParams.length { break }
+      const p = nodeAt(d.fnParams[from + k])
+      const at = nodeStartTok(arg)
+      if p is Param
+        && p.parRest == 0
+        && isLiteral(arg)
+        && tokKind(at - 1) != "COLON" {
+        out.push({ tok: at, of: "argument", text: p.parName })
+      }
+    }
+  }
+  const kids: i32[] = []
+  nodeChildrenPush(node, kids)
+  for k in kids {
+    if k >= 0 { argumentsIn(out, q, uses, k) }
+  }
+}
+
+function isLiteral(node: i32): boolean {
+  const n = nodeAt(node)
+  if n is Unary {
+    return n.unOp != "p!" && n.unArg >= 0 && nodeAt(n.unArg) is NumLit
+  }
+  return n is NumLit
+    || n is StrLit
+    || n is CharLit
+    || n is BoolLit
+    || n is NullLit
+}
+
+// What a text of a type has in it where a part has no spelling.
+const UNSPELLED = ["?", "function", "nothing"]
+
+// Every instance of a function in the text of `home`, and of its start.
+function instancesIn(q: Editor, home: Module, root: i32): Instance[] {
+  const p = nodeAt(root)
+  const all = if p is Program { p.progStmts } else { [] }
+  const decls = if root == home.root { [-1] } else { [] }
+  for s in all {
+    if nodeAt(s) is FuncDecl { decls.push(s) }
+  }
+  if all.length > 0 {
+    // The types that functions declare stand behind the rest.
+    const first = nodeStartTok(all[0])
+    let last = -1
+    for s in all { last = max(last, nodeLastTok(s)) }
+    for d in q.inner {
+      if d.from >= first && d.from <= last { decls.push(d.decl) }
+    }
+  }
+  const out: Instance[] = []
+  for decl in decls {
+    for i in instancesOf(q, { home, decl }).all { out.push(i) }
+  }
+  return out
+}
+
+// Adds to `out` the token of each value under `node` that gives its name to a record's field, as in `{ a }`.
+function fieldsIn(out: Set<i32>, node: i32) {
+  const n = nodeAt(node)
+  const value = if n is FieldInit && n.fiValue >= 0 { nodeAt(n.fiValue) } else { null }
+  if n is FieldInit && value is Ident {
+    const tok = nodeLastTok(n.fiValue)
+    if value.identName == n.fiName && nodeStartTok(node) == tok { out.add(tok) }
+  }
+  const kids: i32[] = []
+  nodeChildrenPush(node, kids)
+  for k in kids {
+    if k >= 0 { fieldsIn(out, k) }
+  }
+}
+
+// Whether the name that is declared at token `tok` names a field too: it stands alone between commas in the braces of a
+// pattern.
+function isField(tok: i32): boolean {
+  if !["LBRACE", "COMMA"].includes(tokKind(tok - 1))
+    || !["RBRACE", "COMMA", "EQUAL"].includes(tokKind(tok + 1)) {
+    return false
+  }
+  let depth = 0
+  let k = tok - 1
+  while k >= 0 {
+    const kind = tokKind(k)
+    if ["RPAREN", "RBRACK", "RBRACE"].includes(kind) { depth += 1 }
+    if ["LPAREN", "LBRACK", "LBRACE"].includes(kind) {
+      if depth == 0 { return kind == "LBRACE" }
+      depth -= 1
+    }
+    k -= 1
+  }
+  return false
+}

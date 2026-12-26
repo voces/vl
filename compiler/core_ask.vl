@@ -9,6 +9,7 @@
 // and walks that statement alone, so a key costs no check of the file.
 
 import {
+  FuncDecl,
   ImportDecl,
   P,
   Param,
@@ -34,9 +35,10 @@ import {
   isAfterDot,
   saidAt,
   takeEdit,
+  wording,
 } from "./core/editor"
 import { expectedRows } from "./core/expects"
-import { showType } from "./core/shapes"
+import { Hint, Use, hintsOf, usesOf } from "./core/uses"
 import { Offer, exportsOf, membersAt, namesAt, typesOf } from "./core/offers"
 import { Module } from "./core/record"
 import { Built, coreProgram } from "./core_build"
@@ -63,6 +65,10 @@ type Typed = {
   was: i32,
 }
 
+// The names of the statement `only` that stands in place of a checked one; with an `only` of -1 those of the whole
+// text, where what the other statements mean may differ too.
+type Now = { uses: Map<i32, Use>, only: i32 }
+
 // The checked program as an editor asks of it: `home` is the module of the file, whose tokens are those
 // from `first` until `last`. The answers hold while the arena is at `epoch`.
 type Asked = {
@@ -73,6 +79,10 @@ type Asked = {
   last: i32,
   epoch: i32,
   typed: Typed | null,
+  // The names of the checked text, once they are asked for.
+  uses: Map<i32, Use> | null,
+  // What the statement in place of a checked one has.
+  now: Now | null,
 }
 
 let held: Asked | null = null
@@ -116,12 +126,14 @@ function openedOn(built: Built): Asked | null {
   while first > 0 && srcmapModOfTok(first - 1) == 0 { first -= 1 }
   return {
     built,
-    q: editorOf(built.run, built.walked),
+    q: editorOf(built.run, built.walked, home),
     home,
     first,
     last,
     epoch: arenaEpochNow(),
     typed: null,
+    uses: null,
+    now: null,
   }
 }
 
@@ -275,7 +287,7 @@ export function coreCallAt(line: i32, col: i32): i32 {
   if a == null || call == null { return say([]) }
   const rows = [[call.ret]]
   for p in call.asks {
-    const ty = if p.ty < 0 { "?" } else { showType(a.q.run.ts, p.ty) }
+    const ty = if p.ty < 0 { "?" } else { wording(a.q, p.ty) }
     rows.push([p.name, ty, if p.node < 0 { "" } else { defaultText(p.node) }])
   }
   return say(rows)
@@ -290,6 +302,147 @@ function defaultText(node: i32): string {
     s += tokText(t)
   }
   return s
+}
+
+// The names that mean what the one at `line` and `col` does (`usesOf`): the place and length of each, what it stands for,
+// "1" for one that names a field too, then where it is declared. With a `line` of 0, every name of the checked text.
+// With one of -1, those of the statement that the staged text changed, behind a row of what `changeOf` says, or with
+// an empty such row those of the whole text.
+export function coreUsesAt(line: i32, col: i32): i32 {
+  const a = asked()
+  if a == null { return say([]) }
+  const rows: string[][] = []
+  if line == 0 {
+    for tok, u in checkedUses(a) { rows.push(checkedUse(tok, u)) }
+    return say(rows)
+  }
+  const now = nowOf(a)
+  if line < 0 {
+    rows.push(changeOf(a, now))
+    for tok, u in now.uses { rows.push(useRow(a, tok, u)) }
+    return say(rows)
+  }
+  const tok = nameAt(a, line, col)
+  const one = now.uses[tok] ?? checkedUses(a)[tok]
+  const to = if one == null || one.at < 0 { -1 } else { stagedTok(a, one.at) }
+  if to < 0 { return say([]) }
+  if now.only >= 0 || a.q.edit == null {
+    for k, u in checkedUses(a) {
+      if !isGone(a, k) && u.at >= 0 && stagedTok(a, u.at) == to {
+        rows.push(useRow(a, k, u))
+      }
+    }
+  }
+  for k, u in now.uses {
+    if u.at >= 0 && stagedTok(a, u.at) == to { rows.push(useRow(a, k, u)) }
+  }
+  return say(rows)
+}
+
+function useRow(a: Asked, tok: i32, u: Use): string[] {
+  const at = if u.at < 0 { -1 } else { stagedTok(a, u.at) }
+  return said(tok, lineOf(a, tok), u).concat(
+    if at < 0 { [] } else { place(a, at) },
+  )
+}
+
+// The same in the checked text.
+function checkedUse(tok: i32, u: Use): string[] {
+  const mod = if u.at < 0 { -1 } else { srcmapModOfTok(u.at) }
+  return said(tok, tokLine(tok), u).concat(
+    if u.at < 0 { [] } else { [i32ToStr(mod), i32ToStr(tokLine(u.at)), i32ToStr(tokCol(u.at))] },
+  )
+}
+
+function said(tok: i32, line: i32, u: Use): string[] {
+  return [
+    i32ToStr(line),
+    i32ToStr(tokCol(tok)),
+    i32ToStr(tokText(tok).length),
+    u.sense,
+    if u.short { "1" } else { "" },
+  ]
+}
+
+// The lines of the checked text that are gone, from the first until the last, how many further down those behind them
+// are, and the old and the new place of the name that the statement declares.
+function changeOf(a: Asked, now: Now): string[] {
+  const t = a.typed
+  if t == null { return ["0", "0", "0"] }
+  if a.q.edit != null && now.only < 0 { return ["", "", ""] }
+  const was = if t.was < 0 { -1 } else { declNameTokOf(t.was) }
+  const to = if was < 0 { -1 } else { stagedTok(a, was) }
+  return [i32ToStr(t.first), i32ToStr(t.until), i32ToStr(t.by)].concat(
+    if to < 0 { [] } else { [tokLine(was), tokCol(was), lineOf(a, to), tokCol(to)].map((n) => i32ToStr(n)) },
+  )
+}
+
+// What an editor writes into the text (`hintsOf`): the line, the column, what it is of, and the words. `line` is as for
+// `coreUsesAt`: 0 for the checked text and -1 for what the staged one has in its place.
+export function coreHintsAt(line: i32, _col: i32): i32 {
+  const a = asked()
+  if a == null { return say([]) }
+  const rows: string[][] = []
+  const add = (h: Hint, at: i32) => {
+    const wide = if h.of == "argument" { 0 } else { tokText(h.tok).length }
+    rows.push([i32ToStr(at), i32ToStr(tokCol(h.tok) + wide), h.of, h.text])
+  }
+  const e = a.q.edit
+  if line == 0 {
+    const uses = checkedUses(a)
+    a.q.edit = null
+    for h in hintsOf(a.q, a.home, -1, uses) { add(h, tokLine(h.tok)) }
+    a.q.edit = e
+    return say(rows)
+  }
+  const now = nowOf(a)
+  rows.push(changeOf(a, now))
+  if e != null {
+    for h in hintsOf(a.q, e.home, now.only, now.uses) {
+      add(h, lineOf(a, h.tok))
+    }
+  }
+  return say(rows)
+}
+
+function checkedUses(a: Asked): Map<i32, Use> {
+  const had = a.uses
+  if had != null { return had }
+  const e = a.q.edit
+  a.q.edit = null
+  const uses = usesOf(a.q, a.home, -1)
+  a.q.edit = e
+  a.uses = uses
+  return uses
+}
+
+function nowOf(a: Asked): Now {
+  const had = a.now
+  if had != null { return had }
+  const e = a.q.edit
+  // What a function of the same name does inside changes nothing that the others name.
+  const was = if a.typed == null || a.typed.was < 0 { null } else { nodeAt(a.typed.was) }
+  const d = if e == null { null } else { nodeAt(e.now) }
+  const isSame = d is FuncDecl && was is FuncDecl && d.fnName == was.fnName
+  const only = if e != null && isSame { e.now } else { -1 }
+  const uses: Map<i32, Use> = Map()
+  if e != null {
+    for tok, u in usesOf(a.q, e.home, only) {
+      if !isGone(a, tok) { uses[tok] = u }
+    }
+  }
+  const now: Now = { uses, only }
+  a.now = now
+  return now
+}
+
+// Whether token `tok` is in a statement that the staged text has another for.
+function isGone(a: Asked, tok: i32): boolean {
+  const t = a.typed
+  return t != null
+    && t.was >= 0
+    && tok >= nodeStartTok(t.was)
+    && tok <= nodeLastTok(t.was)
 }
 
 // The types that the file names, declared or imported.
@@ -327,6 +480,7 @@ export function coreEdit(): i32 {
   if t != null && t.src == src { return if t.sound { 1 } else { -1 } }
   const old = a.built.src
   a.typed = null
+  a.now = null
   a.q.edit = null
   if old == src { return 1 }
   const root = nodeAt(a.home.root)

@@ -454,7 +454,7 @@ print(k + j + g()) // prints 6
 ### <a id="d3-4"></a>**D3.4** `step 0`
 
 A range with `step 0` is an error and not a finding ([statements.md §S5.3](statements.md#s5-3)). It
-is reported once, with the code `range-never-runs`.
+is reported once and, like every error, without a code ([D4.4](#d4-4)).
 
 ### <a id="d3-5"></a>**D3.5** `typeof` counts as a use
 
