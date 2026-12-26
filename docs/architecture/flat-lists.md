@@ -2,8 +2,8 @@
 
 [Architecture](README.md) › `flat-lists`
 
-**Status:** partial. Built in `compiler/ir_flat.vl`, `compiler/ir_flat_rows.vl` and
-`compiler/ir_flat_help.vl`; the lists it leaves boxed are below.
+**Status:** partial. Built in `compiler/ir_flat.vl`, `compiler/ir_flat_rows.vl`,
+`compiler/ir_flat_late.vl` and `compiler/ir_flat_help.vl`; the lists it leaves boxed are below.
 
 **Spec:** none new. A program prints the same and traps the same whether a list is flat or boxed.
 
@@ -64,11 +64,16 @@ compare through a union.
   slots its element is read at, since binaryen cannot remove a load that may trap. A slot is found
   by the field's name over every struct row of the heap: record types that list the same fields in
   different orders share one.
+- **Late reads** (`compiler/ir_flat_late.vl:irLateRead`), in a unit: a field that one arm of a later `if`
+  alone reads is loaded at the start of that arm, and one that only what follows an `if` that goes
+  elsewhere reads, after that `if`. The element is read again there, unguarded. Nothing between
+  the two reads may write a list, call, or set the list's or the index's variable.
 
 ## How it is checked
 
 - `tests/vl-opt/release_inline.test.vl` holds which fixture lists are flat, what the programs print
   and how many allocations are left; `flat-field-orders` holds record types in two field orders.
+- `tests/vl/core/linked/optimized.vl` holds which reads move, and the writes that keep one in place.
 - `tests/vl-opt/release_bounds.test.vl` holds the trap of an index out of range.
 
 ## Status and gaps

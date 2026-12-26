@@ -185,6 +185,7 @@ import {
   held,
   heldAs,
   inVariable,
+  isAt,
   isBool,
   isFunction,
   isGone,
@@ -266,6 +267,7 @@ import {
   shownSome,
   stillKnown,
   storedAt,
+  unwalkedTests,
   withNull,
   wroteShared,
 } from "./nulls"
@@ -468,7 +470,15 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
       && functionsIn(w.ts, v.ty).length > 0
       && deliver(w.ts, v.ty, b.ty, false).how == "refused" {
     rise(w, b, ownOf(w.ts, v.ty))
-  } else if varies(w.ts, known) && !isBox(w.ts, b.ty) {
+  } else if b.cell != ""
+    && w.i.decl >= 0
+    && v.made == null
+    && varies(w.ts, v.ty) {
+    // A later module may call this function with a record of more fields, when the variable keeps its type.
+    rise(w, b, heldAt(w.ts, known))
+  } else if varies(w.ts, known)
+    && (!isBox(w.ts, b.ty)
+      || !isAt(w.ts, deliver(w.ts, v.ty, b.ty, false).at, b.ty)) {
     rise(w, b, placed(w, v, known))
   }
   fills(w, b, v)
@@ -1024,6 +1034,9 @@ function shortcut(w: Walk, n: BinExpr, node: i32): Value {
   // The right side is not walked where the types rule it out.
   if rulesOut(shown) {
     ruledOut(w, shown, () => { condition(w, n.binRight, n.binOp) })
+    if shown.some((f) => f.ty == NEVER && !f.byKnown) {
+      unwalkedTests(w, n.binRight)
+    }
   }
   assign(
     w.b,
@@ -1946,6 +1959,12 @@ function chosen(
   w.live = w.live && (a.live || b.live)
   if want < 0 {
     for arm in [a, b] { asDeclared(w, arm.value) }
+  }
+  const ends = [a, b].filter((arm) => arm.live)
+  if ends.length > 0 && ends.every((arm) => arm.value.ty == VOID) {
+    w.b.at = outer
+    stmt(w.b, sIf(c, a.body, b.body, -1, false))
+    return plain(VOID, ovOf(-1))
   }
   const x = a.value.tree
   const y = b.value.tree
