@@ -73,7 +73,7 @@ keeps an expression over such numbers as a tree and computes it at the type its 
 with that type (`Instance.raised`).
 
 **Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is
-new in the call, a number, a list or a record ([T9.5](../../spec/functions.md#t9-5)): `Instance.uses` says
+new in the call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says
 what it does with each parameter, and the call tries an `i64` where some use takes one, keeping it if nothing
 is wrong in the instance and in what that calls (`calls.vl:chosen`). A parameter whose type has a type
 parameter in it is the same: `calls.vl:boundAt` binds the call's types anew from what the body makes of the
