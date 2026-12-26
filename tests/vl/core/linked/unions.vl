@@ -1043,22 +1043,27 @@ it("gives a call of several functions the type that each result has", () => {
   )
 })
 
-it("names a test that only the types of functions decide", () => {
-  expect(
-    wrong(
-      [
-        "type F = { f: (p: string) => i32 }",
-        "type G = { f: (p: string | null) => i32 }",
-        "function t(f: F): boolean { return f is G }",
-        "print(t({ f: (p) => 1 }))",
-      ].join(
-        "\n",
+it(
+  "names a test between two function types where no written type decides it",
+  () => {
+    expect(
+      wrong(
+        [
+          "function two(b: boolean) {",
+          "  if b { return (x: i32) => x + 1 }",
+          "  return (x: string) => x.length",
+          "}",
+          "const s = two(false)",
+          "if s is (x: string) => i32 { print(s(\"abc\")) }",
+        ].join(
+          "\n",
+        ),
       ),
-    ),
-  ).toEqual(
-    "not built yet: a test between two function types",
-  )
-})
+    ).toEqual(
+      "not built yet: a test between two function types",
+    )
+  },
+)
 
 it(
   "makes the parts of a new tree for the one member that its literals leave",
@@ -1569,6 +1574,138 @@ it(
 )
 
 it(
+  "keeps what a test or a write shows of an element, an entry, a field and a captured variable",
+  () => {
+    expect(
+      prints(
+        "shown-parts",
+        [
+          "type K = \"a\" | \"bb\"",
+          "function f(xs: (i32 | K)[], m: Map<string, i32 | string>) {",
+          "  if xs[0] is i32 { print(xs[0] + 1) } else { print(xs[0] + \"!\") }",
+          "  if m[\"k\"] is string { m[\"k\"] = 5; print(m[\"k\"] + 1) }",
+          "}",
+          "const m: Map<string, i32 | string> = Map()",
+          "m[\"k\"] = \"s\"",
+          "f([1], m)",
+          "f([\"bb\"], m)",
+          "type O = { v: { n: i32 | string } | null }",
+          "function g(o: O) {",
+          "  const v = o.v",
+          "  if v != null && v.n is string { v.n = 3; print(v.n + 1) }",
+          "}",
+          "g({ v: { n: \"s\" } })",
+          "function h(k: i32 | K, n: i32 | string): i32 {",
+          "  let x: i32 | K = k",
+          "  x = \"a\"",
+          "  print(x + \"?\")",
+          "  const u = match k { \"a\" => () => 5, \"bb\" => () => 6, i32 => () => k + 1 }",
+          "  if n is i32 {",
+          "    const add = (d: i32) => n + d",
+          "    return u() + [1, 2].map(add)[1]",
+          "  }",
+          "  return u()",
+          "}",
+          "print(h(3, 10))",
+          "print(h(\"bb\", \"z\"))",
+          "type W = { m: Map<string, i32 | string>, tag: i32 }",
+          "function w(w: W): string {",
+          "  if w is { m: Map<string, i32> } { let n = w.tag; for k, x in w.m { n = n + x }; return \"i\\{n}\" }",
+          "  if w is { m: Map<string, string> } { let s = \"\"; for k, x in w.m { s = s + x }; return \"s\" + s }",
+          "  return \"mixed\"",
+          "}",
+          "const q: W = { m: Map(), tag: 100 }",
+          "q.m[\"a\"] = 1",
+          "print(w(q))",
+          "q.m[\"b\"] = \"x\"",
+          "print(w(q))",
+          "q.m.delete(\"a\")",
+          "print(w(q))",
+        ],
+      ),
+    ).toEqual(
+      "2 6 bb! 4 a? 16 a? 6 i101 mixed sx",
+    )
+  },
+)
+
+it("reads several types of map by key", () => {
+  expect(
+    prints(
+      "map-keys",
+      [
+        "function f(m: Map<string, i32> | Map<string, string>, k: string) {",
+        "  const v = m.get(k)",
+        "  if v is i32 { print(v + 1) } else if v is string { print(v + \"!\") } else { print(\"none\") }",
+        "  print(m.get(\"zz\") ?? \"dflt\")",
+        "  print(m[k] ?? 7)",
+        "}",
+        "const a: Map<string, i32> = Map()",
+        "a[\"k\"] = 4",
+        "const b: Map<string, string> = Map()",
+        "b[\"k\"] = \"s\"",
+        "f(a, \"k\")",
+        "f(b, \"k\")",
+        "f(b, \"q\")",
+      ],
+    ),
+  ).toEqual(
+    "5 dflt 4 s! dflt s none dflt 7",
+  )
+})
+
+it("looks into a record that came with more fields than its member has", () => {
+  expect(
+    prints(
+      "wider-than-its-member",
+      [
+        "type One = { a: i32 }",
+        "type Two = { a: i32, y: 1 | 2 }",
+        "type Wide = { a: i32, y: i32 }",
+        "type In = { a: i32, z: { y: 1 | 2 } }",
+        "type WideIn = { a: i32, z: { y: i32 } }",
+        "function wide(n: i32): Wide { return { a: 1, y: n } }",
+        "function wideIn(n: i32): WideIn { return { a: 1, z: { y: n } } }",
+        "function two(v: One | Two): boolean { return v is Two }",
+        "function inner(v: One | In): boolean { return v is In }",
+        "const xs: (One | Two)[] = [wide(7), wide(2), { a: 1, y: 1 }, { a: 1 }]",
+        "for x in xs { print(two(x)) }",
+        "print(inner(wideIn(7)))",
+        "print(inner(wideIn(2)))",
+        "const w: One | Two = wide(7)",
+        "print(match w { Two{y} => y, One{a} => a + 10 })",
+      ],
+    ),
+  ).toEqual(
+    "false true true false false true 11",
+  )
+})
+
+it(
+  "tells a record that differs from a test only in what its functions take",
+  () => {
+    expect(
+      prints(
+        "function-fields",
+        [
+          "type W = { a: (p: boolean) => i32, b: i32 }",
+          "type N = { a: (p: boolean | null) => i32, b: i32 }",
+          "function s(v: W): string { if v is N { return \"n\" }; return \"w\" }",
+          "function t(v: W | string): string { return if v is N { \"n\" } else if v is string { v } else { \"w\" } }",
+          "print(s({ a: (p: boolean | null) => 1, b: 1 }))",
+          "print(t({ a: (p: boolean) => 1, b: 1 }))",
+          "print(t(\"text\"))",
+          "const n: N = { a: (p: boolean | null) => 1, b: 1 }",
+          "print(n.a(null))",
+        ],
+      ),
+    ).toEqual(
+      "w w text 1",
+    )
+  },
+)
+
+it(
   "ends what a test found in an operand where a later one of the expression writes there",
   () => {
     expect(
@@ -1598,6 +1735,35 @@ it(
       ),
     ).toEqual(
       "argument 1: operator '+' is not defined for i32 | null and i32 (in `add`, at 4:34)",
+    )
+  },
+)
+
+it(
+  "keeps a tested list for the function that `map` and `filter` call, unless the program writes into one like it",
+  () => {
+    expect(
+      prints(
+        "tested-list-calls",
+        [
+          "const out: i32[] = []",
+          "function f(ys: (i32 | null)[], g: (v: i32) => i32): i32 {",
+          "  if ys is i32[] { return ys.filter((v) => v > 1).length + ys.map(g).length }",
+          "  return 0",
+          "}",
+          "print(f([1, 2], (v) => { out.push(v); return v + 1 }))",
+          "print(out.length)",
+        ],
+      ),
+    ).toEqual(
+      "3 2",
+    )
+    expect(
+      wrong(
+        "const xs: (i32 | null)[] = [1, 2, 3]\nif xs is i32[] { print(xs.map((v) => { xs[2] = null; return v + 1 }).length) }",
+      ),
+    ).toEqual(
+      "not built yet: what a test showed of a part, past this code",
     )
   },
 )
