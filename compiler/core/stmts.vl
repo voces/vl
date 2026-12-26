@@ -30,6 +30,7 @@ import {
   Ident,
   IfStmt,
   ImportDecl,
+  IsExpr,
   LetDecl,
   MatchExpr,
   Member,
@@ -114,7 +115,7 @@ import {
   writtenHere,
 } from "./functions"
 import { bindTypes, meetsResult, unbounded } from "./generics"
-import { faultAt } from "./asked"
+import { AskedName, AskedPart, faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
 import { branchFor, typeTestAt, within } from "./kinds"
 import { matchStatement } from "./matches"
@@ -129,6 +130,7 @@ import {
   know,
   knowAll,
   knowBoth,
+  knownOf,
   nowHolds,
   nullValue,
   ruledOut,
@@ -1891,6 +1893,18 @@ function tailOf(at: i32): i32 {
   return if says || both || n is Call { at } else { -1 }
 }
 
+// That function `d` ends without a value, with what its last tests leave of the variable they test.
+function fallsOff(w: Walk, d: FuncDecl): AskedName | AskedPart {
+  const last = lastIn(d.fnBody)
+  const n = if last < 0 { null } else { nodeAt(last) }
+  const test = if n is IfStmt { nodeAt(bare(n.ifCond)) } else { null }
+  const on = if test is IsExpr { test.isObj } else if test is BinExpr && test.binOp == "==" { test.binLeft } else { -1 }
+  const v = if on < 0 { null } else { nodeAt(bare(on)) }
+  const b = if v is Ident { bindingOf(w, v.identName) } else { null }
+  const left = if b == null { -1 } else { knownOf(w, b) }
+  return if left < 0 || left == NEVER { { q: "falls", name: d.fnName } } else { { q: "left", on: left, name: d.fnName } }
+}
+
 function functionBody(w: Walk, i: Instance) {
   if i.decl < 0 || i.decl >= P.nodes.length { return }
   const d = nodeAt(i.decl)
@@ -1963,7 +1977,7 @@ function functionBody(w: Walk, i: Instance) {
       fault(w, last, { q: "tail", on: some_.value.ty, name: d.fnName })
     } else if some_ != null && testsOnly(w, last) {
       // Its author took the chain for whole (N3.4).
-      fault(w, d.fnBody, { q: "falls", name: d.fnName })
+      fault(w, d.fnBody, fallsOff(w, d))
     } else if w.given.length == 0 || some_ != null {
       giveNow(w, nullValue(), d.fnBody, d.fnBody)
       w.live = false
@@ -1976,9 +1990,17 @@ function functionBody(w: Walk, i: Instance) {
       w.b.node = d.fnBody
       giveValue(w.b, o)
     } else if tail < 0 {
-      fault(w, d.fnBody, { q: "falls", name: d.fnName })
+      fault(w, d.fnBody, fallsOff(w, d))
     } else {
-      fault(w, tail, { q: "tail", on: result, name: d.fnName })
+      fault(
+        w,
+        tail,
+        {
+          q: if leavesValue(w, tail) { "tail" } else { "void tail" },
+          on: result,
+          name: d.fnName,
+        },
+      )
     }
   } else if w.live && result == NEVER && saysNever(d) {
     fault(w, d.fnBody, { q: "ends", name: d.fnName })
