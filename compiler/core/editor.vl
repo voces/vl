@@ -19,6 +19,7 @@ import {
   UnionDecl,
   addNode,
   declGpParamsOf,
+  isBodyTyDecl,
   nodeValueChildren,
 } from "../ast"
 import { some } from "std:array"
@@ -459,8 +460,10 @@ function valueAt(q: Editor, p: Around, tok: i32): Said | null {
   }
   if !met { return null }
   const g = functionAt(q, at)
-  if g != null && called.length > 0 {
-    return { ty: signature(q, g, called, own.sure, true, 0), at }
+  // The same call runs one function here and another there, by the types it is handed.
+  const runs = if g == null { [] } else { called.filter((i) => i.decl == g.decl) }
+  if g != null && runs.length > 0 {
+    return { ty: signature(q, g, runs, own.sure, true, 0), at }
   }
   if g != null {
     const all = instancesOf(q, g)
@@ -479,11 +482,35 @@ function valueAt(q: Editor, p: Around, tok: i32): Said | null {
 function typeNamed(q: Editor, p: Around, tok: i32): Said | null {
   const name = tokText(tok)
   const f = if p.decl < 0 { null } else { nodeAt(p.decl) }
-  if tokKind(tok) != "IDENT" || isAfterDot(tok) { return null }
+  if isAfterDot(tok) { return null }
   if tokKind(tok + 1) == "COLON" { return fieldAt(q, p, tok) }
+  if tokKind(tok) != "IDENT" { return null }
   if f is FuncDecl && f.fnTyParams.includes(name) { return null }
-  const d = p.home.names.decls[name]
+  const inner = typeInside(p, tok)
+  const d = p.home.names.decls[if inner == "" { name } else { inner }]
   return if d == null { null } else { declared(q, d, p.home) }
+}
+
+// What the tree calls the type that `p`, a function, declares by the name at token `tok`, or "" for none and
+// where it is unclear which of several is meant.
+function typeInside(p: Around, tok: i32): string {
+  const root = nodeAt(p.home.root)
+  const all = if root is Program { root.progStmts } else { [] }
+  const met: string[] = []
+  let k = all.length - 1
+  while p.decl >= 0 && k >= 0 && isBodyTyDecl(all[k]) {
+    const at = declNameTokOf(all[k])
+    const n = nodeAt(all[k])
+    const name = if n is TypeDecl { n.tdName } else if n is UnionDecl { n.udName } else { "" }
+    if at == tok { return name }
+    if tokText(at) == tokText(tok)
+      && nodeStartTok(p.decl) <= at
+      && at <= nodeLastTok(p.decl) {
+      met.push(name)
+    }
+    k -= 1
+  }
+  return if met.length == 1 { met[0] } else { "" }
 }
 
 // What the type that `d` declares is, as module `m` reads it.
@@ -853,7 +880,7 @@ function newHeard(): Heard {
 // What `l` heard, by token.
 function heardIn(q: Editor, l: Listener): Heard {
   const h = newHeard()
-  h.result = asRead(q.opens, l.of.result)
+  h.result = asRead(q.opens, if l.gives < 0 { l.of.result } else { l.gives })
   h.trees = l.trees
   for tok, t in l.names {
     h.types[tok] = asRead(q.opens, t)
@@ -1120,12 +1147,12 @@ export function around(q: Editor, tok: i32): Around | null {
     const p = if m.root < 0 { null } else { nodeAt(m.root) }
     if !(p is Program) || p.progStmts.length == 0 { continue }
     const all = p.progStmts
-    if tok < nodeStartTok(all[0]) || tok > nodeLastTok(all[all.length - 1]) {
-      continue
-    }
+    // Behind the last stand the types that functions declare.
+    let hi = all.length - 1
+    while hi > 0 && isBodyTyDecl(all[hi]) { hi -= 1 }
+    if tok < nodeStartTok(all[0]) || tok > nodeLastTok(all[hi]) { continue }
     // The first statement that ends at `tok` or after it.
     let k = 0
-    let hi = all.length - 1
     while k < hi {
       const mid = k + (hi - k) / 2
       if nodeLastTok(all[mid]) < tok { k = mid + 1 } else { hi = mid }

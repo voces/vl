@@ -294,6 +294,34 @@ print(1.tag() + "a".tag())
 1:15 parameter g.r: T
 2:9 local g.f: () => i32
 `, "a lambda in a generic function");
+  // A type that a function declares, the names of a pattern, and fields with keywords for names.
+  const places = `type Move = { plain: i32, type: i32 }
+function f(m: Move | null): i32 {
+  type P = { x: i32 }
+  const p: P = { x: 1 }
+  return match m {
+    Move{plain, type: t} => plain + t + p.x
+    null => 0
+  }
+}
+const top = f({ plain: 1, type: 2 })
+print(top)
+`;
+  assertEq((await listing(places)).out, `1:6 type Move: {plain: i32, type: i32}
+1:15 field Move.plain: i32
+1:27 field Move.type: i32
+2:10 function f: (m: Move | null) => i32
+2:12 parameter f.m: Move | null
+3:8 type P: {x: i32}
+3:14 field f.P.x: i32
+4:9 local f.p: P
+6:10 local f.plain: i32
+6:23 local f.t: i32
+10:7 binding top: i32
+`, "names in a function's own type and in a pattern");
+  // What a generic function gives, whatever its calls hand it.
+  assertEq((await listing("function same<T>(x: T) { return x }\nprint(same(1))\nprint(same(\"s\"))\n", "same")).out,
+    "1:10 function same: <T>(x: T) => T\n", "a generic function's result");
   const none = await listing(text, "nope", "--at", "6:9");
   assertEq(none.code, 1, "exit code");
   assertEq(none.err.split("\n").length, 3, "lines about what has no answer");
