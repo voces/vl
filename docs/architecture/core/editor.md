@@ -3,7 +3,7 @@
 [Architecture](../README.md) › [`core`](README.md) › the editor
 
 **Status:** partial. With `VL_CORE=new` and a compiler built from `compiler/entry_tooling.vl`, the editor's
-server takes its diagnostics, hover, definitions, completion and signatures from the core. What it still lacks is listed
+server takes all that it asks of a checked program from the core. What it still lacks is listed
 [below](#not-answered-yet).
 
 ## In the core
@@ -32,6 +32,22 @@ token once more, as each instance that a call made of it, with a listener (`comp
   made it (`Editor.inner`).
 - **Names that no walk meets.** What a function's first line or an import names is answered at its
   declaration, and a type's name from the declarations of its module, with the fields as they are written.
+
+- **A type is said by its name.** A record or union that has no name of its own takes the one that the file can read for
+  it, and a union of three or more members the only one that the program declares (`titlesOf`).
+
+**What the names of a file stand for** (`compiler/core/uses.vl:usesOf`). One table, by token: where each name is declared,
+and whether it is a variable, a parameter, a function, a field, a method or a getter. References, highlights,
+rename, lenses and colors all read it.
+
+- The syntax tree comes first: `bindInto` finds the declaration of every variable and parameter, also in a function that
+  nothing calls. Then each function is walked, for the names whose meaning rests on a type: overloads, methods, getters.
+- A name after a dot whose receiver has no known type stands for the one function of that name that the module can
+  call there, if there is one, so that a rename doesn't pass it by.
+
+**What stands beside the text** (`hintsOf`): the type of each `const`, `let` and parameter that has none written, what a function
+gives, and the parameter's name before a literal argument. Where the calls of a function give a parameter different
+types, there is none.
 
 **What `vl type` lists** (`compiler/core_listing.vl`): `saidAt` of every name in the file, with the path and the kind that
 `declared.vl` reads off the syntax tree. So a declaration that no walk meets has a row too, with no type.
@@ -62,7 +78,7 @@ the calls give it. A type that the core builds no value of yet is read from the 
 ## From the server to the core
 
 `compiler/core_ask.vl` holds the exported questions: `coreHoverAt`, `coreDefAt`, `coreMembersAt`, `coreNamesAt`,
-`coreTypesAt`, `coreExportsAt`, `coreDueAt` and `coreCallAt`. Each answers with one text of rows, which the host reads through `coreTextAt`.
+`coreTypesAt`, `coreExportsAt`, `coreDueAt`, `coreCallAt`, `coreUsesAt` and `coreHintsAt`. Each answers with one text of rows, which the host reads through `coreTextAt`.
 `lsp/src/wasmChecker.ts` puts them behind the queries that the server's features ask of today's checker, so
 the features are the same for both.
 
@@ -73,6 +89,8 @@ the features are the same for both.
   from where it stands now. Where that statement doesn't parse, the others still answer. A use elsewhere of
   what the statement declares shows its checked type until the next check, at the place it has now. Anything else,
   an import above all, is checked as a whole.
+- **A question about a whole file is answered once for each check** (`wasmChecker.ts:wholeFile`). After a key the core gives the
+  rows of the statement that changed and says which lines they replace, and the server moves the rows below them.
 - **A key hands over what was typed.** The host sends the bytes that changed (`coreSpliceBegin`,
   `coreSpliceEnd`) and scans the changed lines alone for its own tokens (`lsp/src/retokenize.ts`).
 - **A check waits for a pause in the typing** that is as long as the last check took, up to a second, so
@@ -89,14 +107,9 @@ the features are the same for both.
 
 | Question | What it needs |
 |---|---|
-| what a place of a union or of literal types expects (literals, `match` cases, fields of either record) | values of such types in the core: the walk stops at the annotation. An argument directly after `(` or `,` answers, from the function's own annotation |
 | the fields of a record that a generic function takes at `T` | the type that the other arguments give `T`, as `Listener.dues` of an open type |
 | the signature of a method that a bound asks for | the bound's own member, told at the call |
-| the parameters of a function inside a union, a list or a result, which reads `function` | `showType` of a type that names its function |
 | names inside a lambda or a local function of the statement being typed | the instances that the walk of that statement makes, kept for `around` |
-| references, highlights, rename, lenses | the uses of each declaration: `Listener.means` has them for one function, so every function of the file is asked, and an exported name in each file that imports it |
-| inlay hints | the type of each declared name of a file (`Listener.names`) and the parameter names of each call |
-| a name's color by what it stands for | the same as references, for one file |
 | the line on what a function writes, reads and costs | the core's own effects, which it has for the start order alone |
 | the type of a constant of a std module that the program doesn't use | a walk of that module's top level |
 | the type that a constant takes where it is used | the walk's word on the place that asked |
