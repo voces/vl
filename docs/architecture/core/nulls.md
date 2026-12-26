@@ -26,7 +26,12 @@ and how often it had been written, so the next write ends it, and the write star
 variable holds what was written. A test counts when it reads the variable (`sawTest`), so a write
 later in the same condition leaves nothing shown. Each arm of an `if` starts from what held before
 it, since the other arm's writes are not on its path. What the right side of `??` or the
-links after `?.` come to know ends with them (`exprs.vl:armWith`), since they run only sometimes. A
+links after `?.` come to know ends with them (`exprs.vl:armWith`), since they run only sometimes.
+Past `a || b`, `a && b` and `a ?? b` two paths meet as after an `if` (`knowPast`): the one that
+skipped the right side knows what the left side shows, the other what the right side knew at its
+end, and a right side that never comes back (`x != null || panic("x")`) leaves the first alone.
+Where a test needs both sides to have run (`if a && b`), its arm also knows what the right side
+knew at its end (`Walk.ranAt`). A
 loop counts its writes before its first turn (`forgetWritten`), since a later turn comes after
 them: a variable that it assigns counts as written, and a field that it writes as done. What its calls
 write is known once the loop is walked. Where that ends a fact that the turns were walked under
@@ -162,6 +167,8 @@ print, or their refusal.
   statement ends what is known of every element. No element is followed into a loop.
 - A write to a field of a record that is one of several types starts no fact.
 - No test after a loop's end or a `break` shows anything.
+- A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
+  what it tests, show nothing afterwards.
 - A `return` counts toward a result that is not written where it is in an arm that what is known
   rules out (`Walk.ruled`), not where it follows such an `if`, another `return` or a call that never
   returns.

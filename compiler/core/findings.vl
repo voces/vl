@@ -5,8 +5,9 @@ import { FindingQ, Said } from "./asked"
 import { Instance, Module, forget, isStd } from "./record"
 import { Run } from "./values"
 import { judgeWritten } from "./redundant"
-import { openIn, reachedFrom, unknownAt } from "./place"
+import { Slot, openIn, reachedFrom, unknownAt } from "./place"
 import { intText } from "./table"
+import { Unused, newUnused, unusedIn } from "./unused"
 
 // What every walk agrees on that `from` reaches. Where a caller chooses types of the body, the walk with
 // nothing known of those has to agree too, so nothing is found that rests on the callers there are.
@@ -20,9 +21,14 @@ export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
   for i in live {
     if i.home === entry { judgeWritten(run, i, known) }
   }
+  // What a call does is asked again in every build: the functions that it runs may be other ones now.
+  const u = newUnused(run)
+  const says = live.map(
+    (i) => if i.home === entry && i.drops.length > 0 { i.said.concat(unusedIn(u, i)) } else { i.said },
+  )
   const no: Map<string, boolean> = Map()
-  for i in live {
-    for s in i.said {
+  for said in says {
+    for s in said {
       if !s.holds { no[keyOf(s)] = true }
     }
   }
@@ -31,8 +37,8 @@ export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
   for m in modules {
     for s in m.said { out.push(s) }
   }
-  for i in live {
-    for s in i.said {
+  for i, k in live {
+    for s in says[k] {
       const key = keyOf(s)
       if !s.holds || s.what.q == "written" || no.has(key) || told.has(key) {
         continue
@@ -43,13 +49,26 @@ export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
         || s.what.q == "redundant-type"
         || s.what.q == "joins text"
         || s.what.q == "reads byte"
-        || unknownAt(run, i, open).said.some((x) => x.holds && keyOf(x) == key) {
+        || isUnknown(run, u, i, s, open) {
         out.push(s)
       }
     }
   }
   forget(run.all, count)
   return out
+}
+
+// Whether the walk of `i` with nothing known of `open` finds `s` too.
+function isUnknown(
+  run: Run,
+  u: Unused,
+  i: Instance,
+  s: Said,
+  open: Slot[],
+): boolean {
+  const x = unknownAt(run, i, open)
+  const said = if s.what.q == "unused result" { unusedIn(u, x) } else { x.said }
+  return said.some((t) => t.holds && keyOf(t) == keyOf(s))
 }
 
 // The code that finding `q` is told under (diagnostics.md D3.1).
@@ -65,6 +84,7 @@ export function codeOf(q: FindingQ): string {
     "dead-coalesce-default" | "dead-coalesce-left" | "dead-optional-chain" | "dead-null-test" => q
     "dead-non-null-assertion" | "divide-by-zero" | "fraction-exact-cast" | "discarded-tail-value" => q
     "written" => ""
+    "unused result" => "unused-pure-expression"
     "redundant-type" | "inferred-export-param" | "prefer-match" | "same-type-members" | "return-void-value" | "deep-record-compare" => q
   }
 }
