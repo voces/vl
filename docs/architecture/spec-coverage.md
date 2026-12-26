@@ -6,8 +6,7 @@ This page maps every normative rule of the language spec (`docs/spec/`, each rul
 mechanism that implements it. It answers two questions: which rules no mechanism owns, and which
 mechanism each such rule belongs to. A change's spec rules and mechanisms can be read off the
 rows it touches. `tests/vl-scripts/spec_coverage.test.vl` fails when a spec rule has
-no row here, when a row names a rule that no longer exists, or when a row's mechanism and status
-disagree with the mechanism table.
+no row here, or a row names a missing rule or disagrees with the mechanism table.
 
 ## Status
 
@@ -98,6 +97,7 @@ By rule, in spec order.
 | [T4.4](../spec/records.md#t4-4) | [`records`](records/README.md) | unowned |
 | [T4.5](../spec/records.md#t4-5) | [`records`](records/README.md) | unowned |
 | [T4.5a](../spec/records.md#t4-5a) | [`records`](records/README.md) | unowned |
+| [T4.5b](../spec/records.md#t4-5b) | [`records`](records/README.md) | unowned |
 | [T4.6](../spec/records.md#t4-6) | [`records`](records/README.md) | owned |
 | [T4.7](../spec/records.md#t4-7) | [`rep`](rep/README.md) | partial |
 | [T4.8](../spec/records.md#t4-8) | [`records`](records/README.md) | owned |
