@@ -28,6 +28,7 @@ import {
   membersOf,
   placesIn,
   rootOf,
+  same,
   shapeOf,
   structure,
   typeKey,
@@ -35,7 +36,7 @@ import {
 } from "./shapes"
 import { Layouts, repAt, repType, storageOf } from "./storage"
 import { NEVER, NULL, Types, UNKNOWN, intText, typeAt } from "./table"
-import { heldAt, seenAs, slotType } from "./types"
+import { Field, heldAt, listOf, recordOf, seenAs, slotType } from "./types"
 import { RBox, RLayouts, RNullable } from "../rep_node"
 
 // A test of a value of type `t` for type `x`.
@@ -321,7 +322,33 @@ function functionsSay(
   }
   if !some_ { return NEVER }
   if !hidden { return ANY }
-  return held.find((t) => held.every((k) => tests(ts, k, t) == FITS)) ?? UNKNOWN
+  return held.find((t) => held.every((k) => tests(ts, k, t) == FITS))
+    ?? together(ts, held)
+}
+
+// The type of a record or list whose parts are of any of the types that those of `held`, stored alike, have: each
+// part is then asked for its own functions. `UNKNOWN` where they differ in more than those.
+function together(ts: Types, held: i32[]): i32 {
+  const ns = held.map((t) => typeAt(ts, structure(ts, t)))
+  const n = ns[0]
+  if !["record", "list"].includes(n.form)
+    || ns.some((o) => o.form != n.form || o.name != "" || o.names != n.names) {
+    return UNKNOWN
+  }
+  const fields: Field[] = []
+  for kid, i in n.kids {
+    const all = ns.map((o) => o.kids[i])
+    const alike = all.every((k) => same(ts, k, kid))
+    if !alike && !all.every((k) => holdsFunc(ts, k)) { return UNKNOWN }
+    fields.push(
+      {
+        name: if n.form == "list" { "" } else { n.names[i] },
+        ty: if alike { kid } else { unionOf(ts, all) },
+        readonly_: n.marks[i],
+      },
+    )
+  }
+  return if n.form == "list" { listOf(ts, fields[0].ty, fields[0].readonly_) } else { recordOf(ts, fields) }
 }
 
 // Whether a value of type `t` can pass a test for `x` or not by which functions are in it. `met` are the pairs
@@ -335,6 +362,16 @@ function splitByFunctions(ts: Types, t: i32, x: i32, met: string[]): boolean {
   const own = ms.filter((m) => isFunction(ts, m))
   const n = own.filter((m) => answer(ts, ms, m, xs) != NEVER_FITS).length
   if n > 0 && n < own.length { return true }
+  // One passes, and only the functions in another keep that from passing.
+  const as_ = xs.map((k) => blind(ts, k))
+  const passes = (m: i32) => answer(ts, ms, m, xs) != NEVER_FITS
+  const isKept = (m: i32) => {
+    const seen = blind(ts, m)
+    return !isFunction(ts, m)
+      && !passes(m)
+      && answer(ts, [seen], seen, as_) != NEVER_FITS
+  }
+  if ms.some(passes) && ms.some(isKept) { return true }
   return ms.some((m) => {
     const a = typeAt(ts, structure(ts, slotType(ts, m)))
     if !["record", "list", "map", "set"].includes(a.form) { return false }

@@ -22,6 +22,7 @@ import {
 import { agrees, arrive, deliver } from "./deliver"
 import {
   NO,
+  holdsFunc,
   isRecord,
   kindOf,
   knownMembers,
@@ -193,13 +194,51 @@ function layoutOf(ts: Types, at: i32, to: i32): i32 {
     const own = ownOf(ts, m)
     // A function of the program that `to` does not name stands at the type that its place has for it.
     const ks = if membersOf(ts, to).some((x) => same(ts, x, own)) { [own] } else { readAt(ts, m).concat([own]) }
-    const k = ks.find((x) => armNumber(ts, to, x) >= 0)
+    const arms = closest(
+      ts,
+      own,
+      ks.filter((x) => armNumber(ts, to, x) >= 0),
+      [],
+    )
+    const k = if arms.length == 0 { null } else { arms[0] }
     const l = if k != null { placesIn(ts, to, k)[0] } else { plainLayoutOf(ts, m, to) }
     const lost = k == null && placesIn(ts, to, own).includes(NEVER)
     if lost || out >= 0 && out != l { return NEVER }
     out = l
   }
   return out
+}
+
+// Those of `ks`, types that a value of type `own` fits, that each function in it picks where it could go to several of
+// them by itself (T3.1); all of them where no one type has every pick. `met` are the types around `own`.
+function closest(ts: Types, own: i32, ks: i32[], met: i32[]): i32[] {
+  if ks.length < 2 || met.includes(own) || !holdsFunc(ts, own) { return ks }
+  const n = kindOf(ts, own)
+  if n.form == "known" {
+    const p = ts.knownPicks(own, ks)
+    return if p < 0 { ks } else { ks.filter((k) => same(ts, k, p)) }
+  }
+  if !["record", "list", "map", "set"].includes(n.form) { return ks }
+  let all = ks
+  for kid, i in n.kids {
+    const kidOf = (k: i32) => {
+      const y = kindOf(ts, k)
+      const at = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
+      return if y.form == n.form && at >= 0 { y.kids[at] } else { -1 }
+    }
+    const kids: i32[] = []
+    for k in all {
+      const x = kidOf(k)
+      if x >= 0 && !kids.some((o) => same(ts, o, x)) { kids.push(x) }
+    }
+    const picked = closest(ts, kid, kids, met.concat([own]))
+    const near = all.filter((k) => {
+      const x = kidOf(k)
+      return x < 0 || picked.some((o) => same(ts, o, x))
+    })
+    if near.length > 0 { all = near }
+  }
+  return all
 }
 
 function plainLayoutOf(ts: Types, at: i32, to: i32): i32 {

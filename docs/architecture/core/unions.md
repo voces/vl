@@ -38,13 +38,17 @@ of more fields, so a hole refuses one that came out of a place and has the membe
 **From one type to another.** `unions.vl:restored` writes every step between two stored forms: into a
 box, out of one, or from one member's form to another's. A place written at several types holds
 what the type says, with the layouts that its slots were given. A record is no step from one union to another
-(`unions.vl:isKeptAsIs`). A test accepts each of those layouts as the
+(`unions.vl:isKeptAsIs`). A record that fits
+several members stored alike goes to the one that each function in it picks by itself (`unions.vl:closest`,
+[T3.1](../../spec/types.md#t3-1)). A test accepts each of those layouts as the
 member (`boxes.vl:heapsAt`), and a list read through a `readonly` view is in the box of its own layout.
 
 **A test.** `split(ts, t, target)` gives what is left of `t` where a test for `target` holds and where it
 does not. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the
 heap type, the slot's layout, a literal, a field, each element of a list, or each entry of a map. `is` on a record that fits
-several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). A record that came with more fields than its
+several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). Records that are laid out alike and
+told apart only by the functions in them are asked as one type, whose parts have the types of all of them
+(`looks.vl:together`): each part is then told by its function's number. A record that came with more fields than its
 member has may be laid out as another member is, and `Layouts.owns` says which types the program lays out so. A test that no value of the declared
 type passes is false, with a warning ([findings](findings.md)). It is refused where that rests on how a wider
 place stores a number, a record or a map, and where the tested record has a field that no member declares.
