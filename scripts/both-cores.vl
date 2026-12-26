@@ -45,18 +45,10 @@ import { find, includes, sorted } from "std:array"
 import { parseI32 } from "std:fmt"
 import { Json, JsonError, parseJson } from "std:json"
 import { exit } from "std:process"
-import {
-  endsWith,
-  join,
-  replaceAll,
-  split,
-  startsWith,
-  toUpperAscii,
-  trim,
-} from "std:str"
+import { endsWith, join, replaceAll, split, startsWith } from "std:str"
 import { monotonicNanos } from "std:time"
 import { Utf8Error } from "std:utf8"
-import { JsonMap, die, envOr, exists } from "./lib/common"
+import { JsonMap, die, exists } from "./lib/common"
 import {
   Answer,
   Grade,
@@ -66,26 +58,26 @@ import {
   answerOf,
   gradeOf,
 } from "./lib/core-grade"
+import {
+  KEPT,
+  VL,
+  programs,
+  shell,
+  tooling,
+  touched,
+} from "./lib/core-programs"
 import { brokenRecords } from "./lib/core-records"
 import { spawn, strField, writeText } from "./lib/corpus"
-import {
-  EXPECTED_DIVERGENCES,
-  oracleCases,
-  trapReasons,
-} from "./lib/corpus-oracle"
+import { trapReasons } from "./lib/corpus-oracle"
 import {
   Wave,
-  parseCaseDirectives,
   rawText,
   roundRobin,
   runWaves,
   spawnJobs,
-  tierOf,
   walkVl,
 } from "./lib/directives"
 
-const VL = envOr("VL_BIN", "scripts/vl-host/target/release/vl")
-const KEPT = "build/both-cores"
 // Where this run keeps its answers: `KEPT`, or a folder of its own for one shard, so that shards run
 // side by side.
 let own = KEPT
@@ -101,11 +93,6 @@ const SHORT_OPT = "100"
 // Programs one process runs: short ones, and long ones.
 const BATCH = 200
 const FEW = 5
-
-// The compiler's modules that stand for its source, smallest first.
-const MODULES = [
-  "ast", "parser", "check_init_order", "check_call_resolve", "typecheck",
-]
 
 // The chapter of the plan that builds what "not built yet: <key>" names.
 const CHAPTER_OF = Map()
@@ -137,61 +124,6 @@ for c in [
 
 type Row = { p: Program, now: Grade, before: Grade, did: Answer, was: Answer }
 
-function program(
-  name: string,
-  path: string,
-  want: string,
-  text: string,
-): Program {
-  return { name, path, want, d: parseCaseDirectives(""), text }
-}
-
-// The meta key of a benchmark's expected output: `expect`, and `expectOptFast` for `opt-fast.vl`.
-function expectKey(stem: string): string {
-  if stem == "main" { return "expect" }
-  let key = "expect"
-  for part in split(stem.replaceAll("_", "-"), "-") {
-    key = key + toUpperAscii(part.slice(0, 1)) + part.slice(1, part.length)
-  }
-  return key
-}
-
-function benches(out: Program[]) {
-  for f in walkVl(".", "bench") {
-    const at = f.lastIndexOf("/")
-    const meta = f.slice(0, at) + "/meta.json"
-    if !exists(meta) { continue }
-    const m = parseJson(rawText(meta))
-    if m is JsonError || !(m is JsonMap) || strField(m, "void") != "" {
-      continue
-    }
-    const own = strField(m, expectKey(f.slice(at + 1, f.length - 3)))
-    const text = if own != "" { own } else { strField(m, "expect") }
-    out.push(program(f, f, "text", text))
-  }
-}
-
-function programs(only: string, whole: boolean): Program[] {
-  const out: Program[] = []
-  for c in oracleCases("tests/cases") {
-    if EXPECTED_DIVERGENCES[c.name] != null { continue }
-    const d = parseCaseDirectives(rawText(c.entry))
-    const tier = tierOf(d)
-    if tier == "" || d.skip != null || d.noInstantiate.length > 0 { continue }
-    out.push({ name: c.name, path: c.entry, want: tier, d, text: "" })
-  }
-  benches(out)
-  for f in walkVl(".", "tests/vl") {
-    if startsWith(f, "tests/vl/std_") && endsWith(f, ".test.vl") {
-      out.push(program(f, f, "suite", ""))
-    }
-  }
-  for m in if whole { [...MODULES, "entry_tooling"] } else { MODULES } {
-    out.push(program("compiler/\{m}.vl", "compiler/\{m}.vl", "compiles", ""))
-  }
-  return if only == "" { out } else { out.filter((p) => startsWith(p.name, only)) }
-}
-
 let since = monotonicNanos()
 // Prints what `step` took, for the log.
 function took(step: string) {
@@ -212,50 +144,6 @@ function shardOf(text: string): Shard {
     die("both-cores: --shard takes A/N, not \{text}", 2)
   }
   return { at, of }
-}
-
-function shell(cmd: string): string {
-  const r = spawn("sh", ["-c", cmd])
-  if r.code != 0 { die("both-cores: `\{cmd}` failed: \{r.err}", 2) }
-  return trim(r.out)
-}
-
-const LIST_VL = "find compiler std -name '*.vl' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16"
-
-// The tooling compiler of this tree.
-function tooling(today: string): string {
-  const key = shell(
-    "{ \{LIST_VL}; sha256sum < \{today}; } | sha256sum | cut -c1-16",
-  )
-  const w = "\{KEPT}/tooling-\{key}.wasm"
-  if exists(w) { return w }
-  print("building the tooling compiler (four minutes or so, on one core)")
-  // One shard builds it, the others wait: `flock`, where the machine has it.
-  const build = "[ -e \{w} ] || { rm -f \{KEPT}/tooling-*.wasm && VL_COMPILE_GC_BUDGET=3584M VL_GC_STATS=1 VL_CHECK_COST=1 \{VL} build compiler/entry_tooling.vl --compiler \{today} -o \{w}.part 2>&1 && mv \{w}.part \{w}; }"
-  const log = shell(
-    "if command -v flock > /dev/null; then flock \{KEPT}/lock sh -c '\{build}'; else \{build}; fi",
-  )
-  // For the log alone. Its memory: a half of the compile's heap is the most that can be live. What
-  // had the whole program checked again: each cause costs a sixth of the build or so.
-  for l in split(log, "\n") {
-    if startsWith(l, "vl: compile gc") { print("\{l} of 2097152 KiB") }
-    if startsWith(l, "[check-cost]")
-      && (l.includes(": pass pin:") || l.includes(": lamRet ")) {
-      print(l)
-    }
-  }
-  return w
-}
-
-// Whether the branch or the working tree changes a file the new core is built from or graded by.
-// Today's checker and what only it feeds are left out.
-function touched(): boolean {
-  const base = spawn("git", ["merge-base", "HEAD", "origin/master"])
-  if base.code != 0 { return true }
-  const files = shell(
-    "{ git diff --name-only \{trim(base.out)}; git ls-files --others --exclude-standard; } | grep -E '^(compiler|std|scripts/vl-host|lsp/src)/|^scripts/(both-cores|lib/core-grade)|^tests/node/lsp_core' | grep -vE '^compiler/(check|elab|fnrep|inst|mono|typecheck)' | head -1",
-  )
-  return files != ""
 }
 
 // What fails of the editor's questions to the core of compiler `wasm`.
