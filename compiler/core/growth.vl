@@ -4,7 +4,7 @@
 
 import { faultAt } from "./asked"
 import { hasPart, same, shapeOf } from "./shapes"
-import { Instance, Instances, Twins } from "./record"
+import { Instance, Instances, Twins, forget } from "./record"
 import { Types, UNKNOWN, pairKey, typeAt } from "./table"
 import { Run } from "./values"
 
@@ -83,17 +83,61 @@ function fitsIn(ts: Types, part: i32, t: i32): boolean {
   return fits
 }
 
+// Forgets the instances of `run` after the first `count`, once what they show of types that grow is noted: a
+// walk of everything may have refused a call among them.
+export function letGo(run: Run, count: i32) {
+  noteGrowing(run, count)
+  forget(run.all, count)
+}
+
+// Notes the calls of `i`, whose walk is over or was taken from the build before, for `isDeep`.
+export function noteCalls(run: Run, i: Instance) {
+  for c in i.calls {
+    const at = run.all.byKey[c.key]
+    if at == null { continue }
+    const o = run.all.list[at]
+    if o.params.length + o.args.length == 0 { continue }
+    const had = run.reached[c.node]
+    if had == null {
+      run.reached[c.node] = { first: c.key, more: null }
+    } else if had.more != null {
+      had.more[c.key] = true
+    } else if had.first != c.key {
+      const more: Map<string, boolean> = Map()
+      more[had.first] = true
+      more[c.key] = true
+      had.more = more
+    }
+    if had != null && had.more != null && had.more.length >= DEEP / 2 {
+      run.deep[o.decl] = true
+    }
+  }
+}
+
+// Whether `i` comes to about as many others of its function as `grows` lets one call come to. A call that
+// no build saw reach half as many can't be one of those.
+function isDeep(run: Run, i: Instance): boolean {
+  if !run.deep.has(i.decl) { return false }
+  let met = 0
+  reachedBy(run.all, i, (o) => {
+    if o.decl == i.decl { met += 1 }
+    return met >= DEEP / 2
+  })
+  return met >= DEEP / 2
+}
+
 // Notes in `run` whether one of its instances from the `count`th on comes to others of its function at wider
-// and wider types, as many times as `grows` counts, by whatever calls. A build that took part of its
-// instances can't tell in which order a walk of everything comes to them.
-export function noteGrowing(run: Run, count: i32) {
+// and wider types, as many times as `grows` counts, or to very many, by whatever calls. A build that took
+// part of its instances can't tell in which order a walk of everything comes to them.
+function noteGrowing(run: Run, count: i32) {
   const all = run.all
   if run.grew || all.list.length == count { return }
   for k in count until all.list.length {
     const i = all.list[k]
     const twins = all.twins[i.decl]
     if twins == null || twins.all.length <= STEPS { continue }
-    if isBelow(run, twins.all, i, STEPS) && climbs(run, twins.all, i, STEPS) {
+    if isDeep(run, i)
+      || isBelow(run, twins.all, i, STEPS) && climbs(run, twins.all, i, STEPS) {
       run.grew = true
       return
     }
@@ -119,6 +163,20 @@ function widerOf(run: Run, all: Instance[], than: Instance): Instance[] {
 
 // Whether what `from` asks, and what that asks, comes to one of `to`.
 function reaches(all: Instances, from: Instance, to: Instance[]): boolean {
+  let met = false
+  reachedBy(all, from, (o) => {
+    if to.some((x) => x === o) { met = true }
+    return met
+  })
+  return met
+}
+
+// Goes through what `from` asks, and what that asks, until `ends` says so.
+function reachedBy(
+  all: Instances,
+  from: Instance,
+  ends: (o: Instance) => boolean,
+) {
   const seen: Map<string, boolean> = Map()
   const next = [from]
   while next.length > 0 {
@@ -131,11 +189,10 @@ function reaches(all: Instances, from: Instance, to: Instance[]): boolean {
       const at = all.byKey[p.key]
       if at == null { continue }
       const o = all.list[at]
-      if to.some((x) => x === o) { return true }
+      if ends(o) { return }
       next.push(o)
     }
   }
-  return false
 }
 
 // Refuses a call that grew `STEPS` times, whichever call of the program came to it first.

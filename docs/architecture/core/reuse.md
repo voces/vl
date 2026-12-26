@@ -87,8 +87,9 @@ through the same bytes (`record.vl:Saved`).
   a module with such functions again (`Before.whole`), and so does one whose start runs out of order.
 - **Where types grow, a build takes nothing and saves nothing** (`growth.vl:noteGrowing`). A call that grows is
   refused (T9.8) by its askers one above the other, and a build that takes part of them doesn't see those. So
-  each build looks for an instance that comes to three of its function at wider and wider types, by whatever
-  calls: that is never less than what is refused. If it took something before that shows, it starts again.
+  each build looks for an instance that comes to three of its function at wider and wider types, or to half as
+  many as the deepest chain of calls that is allowed. If it took something before that shows, it starts again.
+  **Instances are forgotten through `letGo`**, which looks first: a call may have been refused among them.
 - **What a round that is gone asked is kept apart** (`Module.thrown`). It has to be answered as before, since it gave
   the variables their types, and the instances made to answer it are forgotten. What it asked of a guest is left out:
   the guest's own questions are kept in its place (`module.vl:keepAsks`).

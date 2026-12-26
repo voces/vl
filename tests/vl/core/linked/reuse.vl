@@ -1039,6 +1039,38 @@ it("takes a few steps of growing types, as a build from nothing does", () => {
   )
 })
 
+it("walks the edited module alone where a type meets its union", () => {
+  const tree = "export type Fork = { l: Fork | i32, r: Fork | i32 }\nfunction both(t: Fork): i32 { return f(t.l) + f(t.r) }\nexport function f(t: Fork | i32): i32 { return if t is i32 { t } else { both(t) } }"
+  const top = "const l = { l: 1, r: 2 }\nprint(f(l))"
+  expect(editsAbove(tree, [top, "// 1\n" + top])).toEqual("ab, b")
+})
+
+it("finds a call too deep where a walk that is forgotten meets it", () => {
+  const depth = "export function f(x) {\n  if x is i32[][][][][] { return 0 } else { return f([x]) + 1 }\n}\nprint(f([[[[1]]]]))"
+  const go = "function go(self: i32, y) { return f(y) + self }\nfunction go(self: string, y) { return self.length + (if y == 1 { 1 } else { 2 }) }\nfunction go(self: boolean, y) { return if self && y == 1 { 1 } else { 2 } }\nprint(\"s\".go(1))\nprint(true.go(1))\nprint(5.go([[[[1]]]]))\n"
+  expect(
+    editsAbove(
+      depth,
+      [go + "print(5.go([[[1]]]))", go + "export function e(x) { return x.go(1) }"],
+    ),
+  ).toEqual(
+    "ab, ab refused",
+  )
+})
+
+it("finds more calls than may be open where most are taken", () => {
+  let a = "export type N0 = { v: i32 }\n"
+  for n in 1 to 120 { a = a + "export type N\{n} = { next: N\{n - 1} }\n" }
+  a = a
+    + "export function f(x, y): i32 {\n  if x is N0 { return x.v } else { return f(x.next, other(y)) }\n}\nfunction other(y) { if y is i32 { return \"a\" } else { return 1 } }"
+  const at = (n: i32) => {
+    let v = "{ v: 1 }"
+    for _k in 0 until n { v = "{ next: \{v} }" }
+    return "print(f(\{v}, 1))"
+  }
+  expect(editsAbove(a, [at(60), at(120)])).toEqual("ab, ab refused")
+})
+
 it(
   "refuses types that grow by who called first, whichever way the calls go",
   () => {
