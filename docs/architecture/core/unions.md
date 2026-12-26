@@ -28,7 +28,8 @@ Any other member is in a box whose heap type is that member's own, named by the 
 (`unit.vl:memberKey`) and not by its place in a union. So a value goes from a union to a wider one as it is, two
 modules agree without asking each other, and a test is one compare of types. The boxes of lists, maps and
 functions extend one type, at which code reads a member that may be on several. A record that only function types
-tell from another member is in such a box too, one for each ([functions](functions.md)). A union whose members storage does not tell apart, as
+tell from another member is in such a box too, one for each ([functions](functions.md)), and a record beside them that
+fields tell is in none, though it may be laid out as one of those is (`unions.vl:take`). A union whose members storage does not tell apart, as
 `{ k: "a" } | { k: "b" }`, is stored as one of them is, with no box, and a union of texts is a text.
 
 **Its text.** A string's hole asks for the `toString` of the value's own type (`overloads.vl:rendererOf`), and a type
@@ -62,8 +63,9 @@ the first test, and each test compares that (`text_keys.vl:textKeys`).
 
 **Lists and maps of several types.** Several types of list in one value are read, counted and walked at each
 type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
-does not (`lists.vl:asOne`). `maps.vl:isMaps` does the same for a walk over several types of map, or of set, and
-`maps.vl:severalMethod` for their methods, which take one key type. A write `m[k] = v` asks each type of map
+does not (`lists.vl:asOne`). A string beside them gives its bytes to an index and its code points to a loop
+(`lists.vl:isMixed`, `stmts.vl:eitherAt`). `maps.vl:isMaps` does the same for a walk over several types of map,
+or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write `m[k] = v` asks each type of map
 whether it takes the key and the value, also where several are stored alike (`maps.vl:putEach`).
 
 **`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so

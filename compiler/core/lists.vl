@@ -130,6 +130,10 @@ export function builtAt(
 // The type that reading an element of list type `t` gives. Where uses above in this very walk gave it one, that
 // one, whose own open parts keep their names for the uses below.
 export function readOf(w: Walk, t: i32): i32 {
+  if isMixed(w, t) {
+    const lists = membersOf(w.ts, t).filter((m) => !isStr(w, m))
+    return unionOf(w.ts, [I32, readOf(w, unionOf(w.ts, lists))])
+  }
   return givenSoFar(w.opens, elementOf(w.ts, t))
 }
 
@@ -595,9 +599,18 @@ export function isLists(w: Walk, t: i32): boolean {
     && membersOf(w.ts, t).every((m) => listNode(w, m) != null)
 }
 
-// Whether `t` is a list, or several types of list whose elements read alike.
+// Whether `t` is a string or a list, of one type or several, whose bytes or elements are read.
+export function isMixed(w: Walk, t: i32): boolean {
+  if t < 0 || !isBox(w.ts, t) { return false }
+  const ms = membersOf(w.ts, t)
+  return ms.some((m) => isStr(w, m))
+    && ms.some((m) => listNode(w, m) != null)
+    && ms.every((m) => isStr(w, m) || listNode(w, m) != null)
+}
+
+// Whether `t` is a list, or several types of list whose elements read alike, or a string beside those.
 export function isListy(w: Walk, t: i32): boolean {
-  if listNode(w, t) != null || isLists(w, t) { return true }
+  if listNode(w, t) != null || isLists(w, t) || isMixed(w, t) { return true }
   if !isAlikeLists(w, t) { return false }
   const boxed = isBox(w.ts, elementOf(w.ts, t))
   return membersOf(w.ts, t).every(
@@ -673,8 +686,9 @@ function readAt(w: Walk, p: Place, node: i32): Value {
 
 // Element `at` of `list`, of type `ty`, once its index is checked.
 export function checkedAt(w: Walk, ty: i32, list: Opnd, at: Opnd): Value {
-  if !isLists(w, ty) {
+  if !isLists(w, ty) && !isMixed(w, ty) {
     stmt(w.b, { bcV: list, bcIx: at })
+    if isStr(w, ty) { return plain(I32, let_(w.b, I32, load(list, at))) }
     return elementAt(w, ty, load(list, at))
   }
   const seen = readOf(w, ty)
@@ -788,7 +802,7 @@ export function lengthOf(w: Walk, list: Opnd): Opnd {
 
 // The length of `list` of type `ty`, which may be one of several.
 export function sizeAt(w: Walk, ty: i32, list: Opnd): Opnd {
-  return if isLists(w, ty) { eachWay(w, plain(ty, list), I32, (x) => lengthOf(w, x.op)) } else { lengthOf(w, list) }
+  return if isLists(w, ty) || isMixed(w, ty) { eachWay(w, plain(ty, list), I32, (x) => lengthOf(w, x.op)) } else { lengthOf(w, list) }
 }
 
 // Whether list type `t` may be written, after a fault at `node` where it may not.
@@ -816,7 +830,7 @@ export function writeElement(
     w.run.expr(w, if both == null { n.binRight } else { both.binRight }, -1)
     return if p == null { noValue() } else { goneBy([UNKNOWN]) }
   }
-  if isStr(w, p.list.ty) {
+  if isStr(w, p.list.ty) || isMixed(w, p.list.ty) {
     fault(w, node, { q: "immutable" })
     return noValue()
   }
