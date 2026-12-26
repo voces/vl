@@ -31,7 +31,10 @@ around it says its name as a value more than once, in a loop, or in a function i
 name has a variable of its own for the object (`Local.object`). The first read makes the object and the others
 take it (`closures.vl:functionValue`), and a function that says the name captures the variable. The object holds each
 variable at one type, so a function that says the name gets what the object captures at the variable's own type, with what
-a test showed of it beside (`functions.vl:keepsWhole`). A lambda makes a new object at each evaluation.
+a test showed of it beside (`functions.vl:keepsWhole`). The type of the object is known where a function that says the name
+is made (`closures.vl:formObjects`), since a module above may be the first to call that one. A variable that functions
+share is a record known by its name or by its fields alone, and the object keeps the name where a read
+gives it (`closures.vl:asKept`). A lambda makes a new object at each evaluation.
 
 **A known function.** The type of a function value names the declaration (`known`), so a call of it is
 a call by name: `dispatch.vl` and the number take no part. The function is walked at the types of that
@@ -45,6 +48,11 @@ it. The call (`sets.vl:callOneOf`) branches on the number and runs each function
 arguments, and gives each result at its own type (`exprs.vl:choose`). A set at a written type stands there function by
 function. A `let` that begins with a generic function which the program names there takes only generic ones
 (`Binding.generic`, [T9.3](../../spec/functions.md#t9-3)).
+
+**A variable whose type is a type parameter** that stands for a generic function ([T9.10](../../spec/functions.md#t9-10))
+holds what is written to it as that function (`closed_params.vl:holdsOther`). Another generic function has to have the same
+signature. One with written types goes in where the function around calls what it has of that type at those types alone,
+which is judged once its calls are known (`Walk.closings`, `closed_params.vl:judgeClosings`).
 
 **A list, a map or a field that begins with functions** is an open part of its type (`opens.vl:openFunctions`),
 so it takes each function that is written there later, by any name, also where the functions are inside
@@ -177,8 +185,8 @@ module: one below may have a slot of the type before an export lends it. Once th
 **What a call of a set gives** is the join of the results
 ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.
 A call of a `let` gives nothing where a function that the `let` began with (`Binding.begins`) gives nothing at that call
-([T9.15](../../spec/functions.md#t9-15)). Where each of those gives a value and a later one doesn't, the call is
-refused as not built.
+([T9.15](../../spec/functions.md#t9-15)). Where each of those gives a value and a later one doesn't, the write
+of the later one is refused (`sets.vl:refuseVoid`).
 
 **A function of the host or the machine as a value** is a known function like any other (`closures.vl:isUsable`). One of
 the machine's, such as `sqrt`, has no written types (`numbers.vl:machineAnswer`): each call works at the types of its
