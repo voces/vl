@@ -54,18 +54,28 @@ The standard library has its own ([std.md](std.md#std1)).
 rule is refused by `vl check` with an error, unless the rule says it traps at run time, or the
 break is in a dependency function the program does not reach ([diagnostics.md D4.7](diagnostics.md#d4-7)).
 
-**Rule shape.** A rule reads in this order:
+**Rule shape.** The spec is written for someone who writes VL programs, not for someone who builds
+the compiler. A rule reads in this order:
 
-1. A lead sentence that states what the rule allows or refuses, in plain words, readable alone.
-2. Bullets for the conditions that change the outcome, one condition each, with a bold label
-   when there are more than two. A term is set in italics where it is defined. A list of cases
-   that map inputs to results is a table.
-3. Examples: at least one the rule permits and one it refuses, at its boundary. Programs that
-   permit share one example where they can, and an extra example shows a different boundary.
-4. `Why:` and `Status:`, each only where it applies. A rule whose reason is evident from its text has no `Why:`.
+1. A title that names what the programmer is doing, as a heading.
+2. One or two plain sentences on what the rule lets you do, or what it is for.
+3. A short example, straight away: one that works, and one that is refused where the rule refuses
+   something.
+4. The cases, as bullets or short paragraphs with a bold label, each beside its own example. A list
+   that maps inputs to results is a table. The common case is first and rare exceptions are last.
+5. `Why:` and `Status:`, each only where it applies. A rule whose reason is evident from its text has no `Why:`.
+
+**Wording.**
+
+- One idea in each sentence. A condition is written "if …, …", not as a clause in the middle.
+- A refusal says what you cannot do, why, and what to write instead.
+- Everyday words: *variable*, *field*, *element*, *assign*, *pass*, *unannotated parameter*. A term the
+  spec makes up is set in italics and explained where it is first used in a rule.
+- A link to another rule goes at the end of its sentence or clause, and the sentence reads on without it.
+- What the compiler does inside is left out.
 
 A rule whose prose passes about 40 lines
-is split into lettered sub-rules (`T9.11a`, `T9.11b`) under one heading, each in this shape.
+is split into lettered sub-rules (`T9.11a`, `T9.11b`), each in this shape.
 
 **Examples.** Every example in these chapters runs against the current compiler in CI
 (`tests/vl-scripts/spec_examples.test.vl`). `// prints` gives the program's whole output. `// refused:` quotes the
