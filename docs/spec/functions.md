@@ -1614,7 +1614,7 @@ If the list holds several functions:
   own type; a function with a parameter type not written is refused.
 
 An empty list takes its type from the exporting module's own uses ([records.md
-§T6.1](records.md#t6-1)). If there are none, nothing can be added from outside until its type is
+§T6.1a](records.md#t6-1a)). If there are none, nothing can be added from outside until its type is
 written.
 
 A call through the list may then run a function its own module never saw. What such a call can change

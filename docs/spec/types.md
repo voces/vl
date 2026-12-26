@@ -350,7 +350,7 @@ print(z) // prints -9223372036854775808
 ```
 
 > Why: With both integer types, up to 32 bits could mean either one, so the digits decide. More than 32
-> bits can only be an `i64`. A literal member is one value, not a type, so it decides only when no number type does.
+> bits can only be an `i64`. A literal member is one value, not a number type, so it decides only when no number type does.
 
 ### <a id="t2-3b"></a>**T2.3b** Arithmetic on hexadecimal numbers
 

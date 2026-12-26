@@ -113,7 +113,7 @@ function f(xs: i32[]): K[] {
 }
 ```
 
-This does not depend on how the two types are stored ([records.md §T4.5](records.md#t4-5)). A new
+This does not depend on how the two types are stored ([records.md §T4.5a](records.md#t4-5a)). A new
 variable with no annotation, such as `const b = a`, gets the declared type.
 
 > Why: A record, list or map is shared, not copied. Code that knows it by its declared type may later
@@ -230,7 +230,7 @@ print(q is K[]) // prints true
 ```
 
 **An empty list** fits `K[]` in either of these cases, whatever type its variable was declared with:
-- its element type is still undecided ([records.md §T6.1](records.md#t6-1));
+- its element type is still undecided ([records.md §T6.1a](records.md#t6-1a));
 - some value could belong to both its element type and `K`. This is why an empty `string[]` is not a
   `K[]` above.
 

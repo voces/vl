@@ -20,9 +20,9 @@ print(b.x) // prints 1
 
 A `flat` type is different: it is equal only to itself ([T4.8](#t4-8)).
 
-**Unions of equal records.** If `A` and `B` have the same fields, `A | B` is just `A`. VL warns when
-you write such a union, and when an `is` test or a `match` arm names a member that it cannot tell
-from another:
+**Unions of equal records.** If `A` and `B` are the same type in this way, `A | B` is just `A`. VL
+warns when you write such a union, and when an `is` test or a `match` arm names a member that it
+cannot tell from another:
 
 ```vl
 type NotFound = { msg: string }
@@ -204,8 +204,8 @@ const n: N = { x: 7 }
 const w: { x: f64 } = same(n) // refused: N is not {x: f64}: they store field `x` differently
 ```
 
-**A variable that is needed at two types** gets the wider one, and is refused at the narrower. If
-neither is wider, it is refused at both.
+**A variable that is needed at two types that store a field differently** gets the wider one, and is
+refused at the narrower. If neither is wider, it is refused at both.
 
 ```vl
 type N = { x: i32 }
@@ -223,9 +223,9 @@ const w: W = lit
 
 ### <a id="t4-5a"></a>**T4.5a** An existing record where a field is wider but stored the same way
 
-Some types differ but are stored in the same way, such as `1 | 2` and `i32`, or a list and its
-`readonly` form. An existing record can be used where its fields have such types. It is shared, not
-copied.
+Some types are wider than another but stored in the same way: `i32` is wider than `1 | 2`, and a
+`readonly` list is wider than the list. An existing record can be used where its fields have such
+wider types. It is shared, not copied.
 
 ```vl
 type L = { k: 1 | 2 }
@@ -235,8 +235,8 @@ const l: L = { k: 2 }
 print(show(l)) // prints 2
 ```
 
-This is refused if the code that receives the record writes the wider field, and the error names the
-write:
+This is refused if the wider field is written anywhere the record goes from there, through another
+variable or in another function. The error names the write:
 
 ```vl
 type L = { k: 1 | 2 }
@@ -276,8 +276,9 @@ print(m?.x ?? 0) // prints 1
 
 No copy is made: `a` above is the same record as `c`.
 
-**One variable for records with different fields.** A variable, field or element may be given
-records whose fields are not the same. It then holds either one, and `is` can tell which it is.
+**One variable for records with different extra fields.** A variable, field or element whose type is
+one record type may be given records with different extra fields. It then holds any of them, and
+`is` can tell which it is.
 
 ```vl
 // diverges: see Status
@@ -291,7 +292,7 @@ print(j.b) // prints 2
 
 > Why: A copy would mean that a write through the smaller type does not reach the record.
 
-> Status: partial: a variable, field or element given records with different fields is refused.
+> Status: partial: a variable, field or element of one record type can be refused when it is given records that are laid out differently, as `j = w` is above.
 
 ### <a id="t4-7"></a>**T4.7** Records that contain their own type
 
@@ -427,9 +428,8 @@ function g(r: { readonly foo: i32 }) { const w: W = r } // refused: a read-only 
 
 [T4.5](#t4-5) and [T4.5a](#t4-5a) still say what fits an ordinary field.
 
-**Where VL cannot make a version for the record's own type**, a record that is stored in another way
-is refused. That is so for a list of mixed records, a parameter whose type is a function, and a
-record field:
+**In three places, a record that is stored in another way is refused even so:** in a list of mixed
+records, through a parameter whose type is a function, and in a record field:
 
 ```vl
 // diverges: see Status
@@ -452,9 +452,9 @@ print(q.x + 1)
 When several records can end up in one place, as in the branches of an `if` ([T3.6](types.md#t3-6)),
 and no type is asked for, the first of these that applies decides the type:
 
-1. **One record fits the other's type** ([T4.5](#t4-5), [T4.6](#t4-6)). That type is used: an
-   existing record goes there as it is, and a new one is built with it. With `a: i32` and `b: f64`,
-   `{ f: a }` beside `{ f: b }` is `{f: f64}`.
+1. **One record fits the other's type** ([T4.5](#t4-5), [T4.5a](#t4-5a), [T4.6](#t4-6)). That type
+   is used: an existing record goes there as it is, and a new one is built with it. With `a: i32`
+   and `b: f64`, `{ f: a }` beside `{ f: b }` is `{f: f64}`.
 2. **Both are new and have the same field names**, and no literal field tells them apart. The result
    is one record, and each field gets the type that its values have together
    ([T3.6](types.md#t3-6)). `{ f: 1 }` beside `{ f: "s" }` is `{f: i32 | string}`.
@@ -502,8 +502,9 @@ print(y / 2) // prints 0.5
 
 ### <a id="t5-1"></a>**T5.1** Values that may be `null`
 
-`T | null` is the type of a `T` that may be missing. You must test for `null` before you use the value
-([narrowing.md](narrowing.md)).
+`T | null` is the type of a `T` that may be missing. You must test for `null` before you use an
+operator on the value, read a member of it or call it ([narrowing.md](narrowing.md)). Passing it on
+as a `T | null` needs no test.
 
 ```vl
 function len(s: string | null): i32 {
@@ -629,8 +630,8 @@ print(run({ fs: [(x: i32) => x + 1] })) // prints 2
 ```
 
 When the value is not `null`, the chain works as if you had written `.`. The type of the chain is
-the type of its last step, or `null`. Before `?.` you can also have a value that is never `null`; it
-then works like `.`. If it is only ever `null` ([T5.2](#t5-2)), so is the whole chain.
+the type of its last step, or `null`. If the value before `?.` can never be `null`, `?.` works like
+`.`. If the value is only ever `null` ([T5.2](#t5-2)), so is the whole chain.
 
 **A later step that may be `null` itself** needs its own `?.`:
 
@@ -751,9 +752,10 @@ xs.push("a") // refused: push: expected i32, got "a"; the list's element type wa
 - using the list where a type is written;
 - combining it with a list that has a type: as branches that meet, with `+`, or with `==`.
 
-Giving the list another name decides nothing, and passing it to an unannotated parameter is just
-that. Using it through that name does decide. If two uses disagree, [S2.2](statements.md#s2-2) says
-what happens, except when two joins disagree ([Q27](OPEN-QUESTIONS.md#q27)).
+Giving the list another name decides nothing, and neither does passing it to an unannotated
+parameter. Using it through the new name or the parameter does decide. If two uses disagree,
+[S2.2](statements.md#s2-2) says what happens, except when two joins disagree
+([Q27](OPEN-QUESTIONS.md#q27)).
 
 **If nothing decides**, the type stays open, and the list passes every `is T[]` test. A list that
 came out of an `if` with a typed list has that list's type:
@@ -803,8 +805,8 @@ tag(s)
 print(s.length) // prints 1
 ```
 
-**Uses outside such blocks decide first**, wherever they are. A test for a type that shares no value
-with theirs then never passes, and its block decides nothing:
+**Uses outside such blocks decide first**, wherever they are, and then no such block decides
+anything. A test for a type that shares no value with theirs never passes:
 
 ```vl
 const xs = []
@@ -836,7 +838,8 @@ print(xs[0]) // prints 5
 ### <a id="t6-2"></a>**T6.2** Using a list as a list of another type
 
 A list is shared, not copied, so a list of one type cannot be used as a list of another. Otherwise
-code that knows it by the other type could store a value that does not belong in it.
+code that knows it by the other type could store a value that does not belong in it. This holds even
+where the elements are stored in the same way, as with a `(1 | 2)[]` and an `i32[]`.
 
 ```vl
 const ns: i32[] = [1, 2]
@@ -874,8 +877,8 @@ print(y.length) // prints 2
 ```
 
 An element that would have to be stored in another way is refused, because `readonly` never makes a
-copy. Examples are a number as `i32 | null`, and a string, a map or a list as a member of a union
-with other types:
+copy. Examples are a number as `i32 | null`, and, as a member of a union with other types, a string,
+a map, or a list that does not become a `readonly` one:
 
 ```vl
 const xs: string[][] = [["a"]]
@@ -959,8 +962,9 @@ print(ys.length) // prints 3
 // diverges: see Status
 ```
 
-- **Only the size of numbers can change:** `i32[]` can become `i64[]`, and `f32[]` can become
-  `f64[]`. An `i32[]` cannot become an `f64[]` ([T2.5](types.md#t2-5)).
+- **For a list of numbers, only the size can change:** `i32[]` can become `i64[]`, and `f32[]` can
+  become `f64[]`. An `i32[]` cannot become an `f64[]` ([T2.5](types.md#t2-5)). A list of records can
+  get wider fields, as a record can ([T4.5](#t4-5)).
 - **With several uses**, the list takes a type only if the uses differ in nothing but wider record
   fields. It is then built with the wider ones. Otherwise it keeps the type of its elements, and
   each use that would need a copy is refused:
@@ -1065,12 +1069,13 @@ An unannotated empty `Map()` or `Set()` gets its type from how it is used, as an
 ### <a id="t7-3"></a>**T7.3** What can be a key
 
 A map key or a set element can have any type that `==` can compare. That is every primitive type
-except the ones below, records, lists, maps, sets, and `T | null`, as long as each part can be a key
-too.
+except the ones below, records, lists, maps, sets, and unions of these or with `null`, as long as
+each part can be a key too.
 
 **These cannot be keys:** `u8`, `i8`, `u16` and `i16` ([§T1.3](types.md#t1-3)), `void`, `never`,
-`v128`, and a function or anything that holds one ([§T8.4](functions.md#t8-4)). The error is "… is
-refused — a `Map`/`Set` key must be a value type `==` compares".
+`v128`, and a function or anything that holds one ([§T8.4](functions.md#t8-4)). For `u8`, `i8`,
+`u16` and `i16` the error says that it is a storage type. For the others it is "… is refused — a
+`Map`/`Set` key must be a value type `==` compares".
 
 ```vl
 const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
@@ -1081,9 +1086,8 @@ If the key type is a type parameter, each call is checked ([functions.md §T9.1]
 **When two keys are the same.** They are the same when `==` says so, also for each part of a record,
 list, map or set. Two equal records are one key, whatever types their fields were declared with
 ([T4.3](#t4-3)), but an `i32` 9 and an `i64` 9 in a field make two keys. There is one difference
-from `==`, for floats:
-- every NaN is the same key, although `NaN == NaN` is false;
-- `-0.0` and `0.0` are the same key.
+from `==`: every NaN is the same key, although `NaN == NaN` is false. `-0.0` and `0.0` are the same
+key, as they are equal.
 
 ```vl
 const n = 0.0 / 0.0
