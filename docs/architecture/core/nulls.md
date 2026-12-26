@@ -151,7 +151,9 @@ A variable with no type written that begins with a new record, or is given a rec
 type that a use gave it: `const r = { f: 7 }` is a `J` where `r` goes to a place of type `{ f: i32 | null }`
 ([T4.5](../../spec/records.md#t4-5)). `beginsWith` then notes each field as what the record itself says, as a write
 to it does, so `r.f + 1` stands until something may write `f`. A record out of a call counts from before the call: where
-the call itself writes a field of that name, nothing is known of it.
+the call itself writes a field of that name, nothing is known of it. Where no such note stands, in a function
+that reads a variable of the module or at an element of a list, `begunAs` puts the read in `Walk.lapsed`, so that a
+mistake there is said not to be built.
 
 A number that may be null goes to a wider number that may be null by a test
 (`values.vl:widerOrNull`). A record that may be null is read as another record only where the

@@ -6,6 +6,7 @@ import { ANY, Module, Rests, Shown, asideOf } from "./record"
 import { startsWith } from "std:str"
 import { decodeStr, strToCps } from "../strutil"
 import {
+  ArrayLit,
   BinExpr,
   Call,
   Ident,
@@ -18,6 +19,7 @@ import {
   OptMember,
   P,
   Paren,
+  Spread,
   StrLit,
   Unary,
 } from "../ast"
@@ -493,8 +495,13 @@ function keyAt(node: i32): string {
     return "\"" + fromCodePoints(decodeStr(strToCps(at.strText)))
   }
   if !(at is NumLit) { return "" }
+  return numberKey(at.numText)
+}
+
+// The name of the place at the index written `text`.
+function numberKey(text: string): string {
   // The narrowest number type that a key may have: two spellings of one key at any type are one there.
-  const c = constAt(literalTree(at.numText), F32)
+  const c = constAt(literalTree(text), F32)
   if c.amiss != "none" || c.run { return "" }
   return intText(c.bits)
 }
@@ -549,7 +556,7 @@ function writes(w: Walk, b: Binding) {
 
 // `v`, the value read at `node`, as what a test showed that part to be.
 export function asKnown(w: Walk, v: Value, node: i32): Value {
-  const s = if w.known.length == 0 { null } else { spotOf(w, node) }
+  const s = if w.known.length == 0 && !mayBeNull(w.ts, v.ty) { null } else { spotOf(w, node) }
   return if s == null || s.path == "" && !isApart(s.b) { v } else { atSpot(w, v, s.b, s.path, node) }
 }
 
@@ -605,6 +612,9 @@ export function sinceDeclared<T>(w: Walk, decl: i32, go: () => T): T {
 }
 
 function atSpot(w: Walk, v: Value, b: Binding, path: string, node: i32): Value {
+  if !isGone(v.ty) && knownAt(w, b, path) < 0 && begunAs(w, b, node, v.ty) {
+    w.lapsed[bare(node)] = false
+  }
   if w.known.length == 0
     || isGone(v.ty)
     || v.maybe != null
@@ -896,9 +906,56 @@ export function beginsWith(
   const m = v.made
   if b.written || m == null || isGone(b.ty) || isGone(v.ty) { return }
   taken(w)
-  const at = if nodeAt(bare(node)) is ObjLit { w.tick } else { since }
+  const n = nodeAt(bare(node))
+  const at = if n is ObjLit || n is ArrayLit { w.tick } else { since }
   if at < 0 { return }
-  fieldsBegin(w, b, madeAlone(w.ts, m.ty), b.ty, "", stepsTo(b), at)
+  const has = madeAlone(w.ts, m.ty)
+  if !(n is ArrayLit) {
+    fieldsBegin(w, b, has, b.ty, "", stepsTo(b), at)
+    return
+  }
+  const x = kindOf(w.ts, has)
+  const y = kindOf(w.ts, b.ty)
+  if x.form != "list" || y.form != "list" || same(w.ts, has, b.ty) { return }
+  for e, k in n.arrElems {
+    if k >= MANY || nodeAt(e) is Spread { return }
+    const key = numberKey(intText(k))
+    const steps = stepsTo(b).concat([AT + key, "[at]"])
+    fieldsBegin(w, b, x.kids[0], y.kids[0], "[" + key + "]", steps, at)
+  }
+}
+
+// How many elements of a new list are known each by itself.
+const MANY = 8
+
+// Whether the part at `node` of variable `b`, a `ty` that may be null, was no null in the literal that `b` began with,
+// and this walk writes no such part: what other functions write isn't followed to here.
+function begunAs(w: Walk, b: Binding, node: i32, ty: i32): boolean {
+  const m = b.made
+  const first = if m == null { b.begins } else { m.exact ?? m.ty }
+  if b.written || first < 0 || !mayBeNull(w.ts, ty) { return false }
+  const p = spotOf(w, node)
+  if p == null || p.steps.length == 0 { return false }
+  const name = p.steps[p.steps.length - 1]
+  if endedAt(w, name) >= 0 || endedAt(w, "()") >= 0 { return false }
+  const t = partIn(w.ts, first, node)
+  return t >= 0 && !isGone(t) && !mayBeNull(w.ts, t)
+}
+
+// The type of the part that `node` reads of a variable that is a `t`, or -1.
+function partIn(ts: Types, t: i32, node: i32): i32 {
+  const n = nodeAt(bare(node))
+  if n is Ident { return t }
+  const of = partIn(
+    ts,
+    t,
+    if n is Member { n.memObj } else if n is Index { n.idxArr } else { return -1 },
+  )
+  if of < 0 { return -1 }
+  const k = kindOf(ts, of)
+  if n is Index { return if k.form == "list" { k.kids[0] } else { -1 } }
+  const at = if n is Member && k.form == "record" { k.names.indexOf(n.memProp) } else { -1 }
+  return if at < 0 { -1 } else { k.kids[at] }
 }
 
 // How many fields in that goes. A type that holds itself has no end.
