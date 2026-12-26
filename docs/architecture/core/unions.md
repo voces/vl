@@ -63,8 +63,9 @@ the first test, and each test compares that (`text_keys.vl:textKeys`).
 
 **Lists and maps of several types.** Several types of list in one value are read, counted and walked at each
 type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
-does not (`lists.vl:asOne`). A string beside them is read by its bytes (`lists.vl:isMixed`). `maps.vl:isMaps`
-does the same for a walk over several types of map, or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write `m[k] = v` asks each type of map
+does not (`lists.vl:asOne`). A string beside them gives its bytes to an index and its code points to a loop
+(`lists.vl:isMixed`, `stmts.vl:eitherAt`). `maps.vl:isMaps` does the same for a walk over several types of map,
+or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write `m[k] = v` asks each type of map
 whether it takes the key and the value, also where several are stored alike (`maps.vl:putEach`).
 
 **`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so
