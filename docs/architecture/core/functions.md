@@ -110,6 +110,16 @@ One that several functions meet at stands for each of them. A variable typed by 
 ([T9.10](../../spec/functions.md#t9-10)) takes any function of the same signature, and holds that one
 (`generics.vl:isAnother`).
 
+**A type parameter around a function that a use decides** ([T9.6](../../spec/functions.md#t9-6)), as in
+`mkId()(1.5)` where `mkId<A>()` gives `(x: A) => x`. The argument of such a call is an open part of the instance that
+makes it, by the name that it has there, and not a nameless one that all callers share (`opens.vl:isOwnOpen`,
+`record.vl:argumentKey`). The function in the result has that name in its own types, so each call makes one apart. What
+the function is called with (`calls.vl:run`), and the written type of a place it goes to (`stands.vl:tellsFunctions`),
+give the part its type, and the next round asks for the maker at that type. A variable, field or list that held the function of the
+round before takes the new one in its place (`opens.vl:withoutPast`). Only the instance that made the call may give the part
+a type, and a call in the maker's own body of a function that names the part is refused, as nothing outside says what it is.
+A call in a function that is on the way to itself has a nameless part, or each turn would ask for another instance.
+
 **A union of function types.** Members that only their function types tell apart have the one
 storage, so each has a numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a
 record too, and `is` and `match` read which box it is. An
@@ -160,8 +170,8 @@ Each of these is refused by name.
 - A function written into a container after the round in which another container met its set.
 - A function inside another with a default, or with a bound on a type parameter of its own, and one that
   nothing calls whose parameter types are not all written.
-- Any function inside one with an open type parameter, and a call that leaves a type parameter of an inner
-  function open.
+- A function that one function makes with an open type parameter and gives to another that decides it, and a call that
+  leaves a type parameter of an inner function open.
 - A function of which only its type `F` is known, where a type with other parameters is written.
 - A function at a type whose result is a record that holds a function, or a list of small integers written
   out in it.
