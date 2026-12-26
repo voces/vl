@@ -402,21 +402,3 @@ that does, may accept an `("a" | "b")[]` as if `xs` were `readonly string[]`
 are one fact about a parameter, inferred from the callee's body: what it writes through the
 value, and where the value escapes to. A callee that later gains a write changes which arguments
 its callers may pass, so the refusal names that write, and hover shows the inferred fact.
-
-**The same question for `as`, 2026-12-26.** A cast can select a list that others still hold at a wider
-type:
-
-```vl
-type K = 1 | 2
-const own: i32[] = [1, 2]
-function get(): i32[] | K[] { return own }
-const ks: K[] = get() as! K[]
-own[0] = 7
-print(ks[0]) // prints 7
-```
-
-A cast of a number gives a new number, so a cast of a list could give a new list. It would have to copy
-everything below the list too, since `{ n: i32 }[]` cast to `{ n: K }[]` shares its records. And a cast
-that only selects a member, such as `u as! R` for a record `R`, hands on the same object today. Until
-this is ruled, the explicit copy is `[...(get() as! K[])]` for a list of numbers. For a list `rs` of
-records it is `rs.map((r) => ({ n: r.n as! K }))`, which makes new records too.
