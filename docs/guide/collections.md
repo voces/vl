@@ -157,6 +157,16 @@ print(s.split("")[1]) // prints é
 `fromCodePoint(c)` turns a character into text, where `"\{c}"` writes its number. `s.slice(from, to)`
 takes both ends, as byte positions.
 
+A string can span lines, and `\{…}` works inside it, so a block of HTML needs no `\n`:
+
+```vl
+const name = "Dune"
+const card = "<div>
+  <b>\{name}</b>
+</div>"
+print(card.split("\n").length) // prints 3
+```
+
 ## Read-only lists and maps
 
 `readonly T[]` is a view of a list that cannot write to it. Passing a `T[]` where a
