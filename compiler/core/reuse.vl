@@ -283,7 +283,7 @@ export function savedWalks(run: Run): Map<string, u8[]> {
     for i in others { keep(i.asks, m, Map()) }
     for _k, i in group { keep(i.asks, m, group) }
     keep(m.thrown, m, group)
-    const bytes = savedModule(run, m, group, others)
+    const bytes = savedModule(run, m, group, others, out)
     if bytes != null { out[m.key] = bytes }
   }
   return out
@@ -318,8 +318,6 @@ function stillSays(t: Taking, o: Instance): boolean {
         continue
       }
     }
-    // The instance around a function inside another is walked again, and that one with it.
-    if at != null && at.name.includes("/") { return false }
     if q.about == "right" || q.about == "code" { continue }
     if at == null && q.module == t.m.key && isSettledByText(run, t.m, q.name) {
       continue
@@ -432,6 +430,10 @@ function take(
   }
   for o, n in taken {
     fill(news[n], o, n > 0)
+    for name in o.makes {
+      run.makes[name] = news[n]
+      if !run.makers.has(name) { run.makers[name] = m.key }
+    }
     openAgain(run.opens, o)
     noteCalls(run, news[n])
   }
@@ -536,6 +538,7 @@ function fill(i: Instance, o: Instance, settled: boolean) {
   i.faults = o.faults
   i.said = o.said
   i.drops = o.drops
+  i.makes = o.makes
   i.wrong = o.wrong
   i.proof = "unknown"
   i.taken = true
@@ -544,6 +547,41 @@ function fill(i: Instance, o: Instance, settled: boolean) {
     i.at = o.at
     i.by = o.by
   }
+}
+
+// A copy of taken `i` to be walked once more, with all that its uses said.
+export function remadeOf(i: Instance): Instance {
+  const c = newInstance(
+    i.key,
+    i.home,
+    i.decl,
+    i.params,
+    if i.open { -1 } else { i.result },
+  )
+  fill(c, i, true)
+  c.name = i.name
+  c.stands = i.stands
+  c.args = i.args
+  c.types = i.types
+  c.result = i.result
+  c.bound = i.bound
+  c.asked = i.asked
+  c.small = i.small
+  // The walk adds to these.
+  c.uses = i.uses.map((u) => ({ first: u.first, wide: u.wide }))
+  c.ends = i.ends.slice(0, i.ends.length)
+  c.copies = i.copies.slice(0, i.copies.length)
+  c.makes = i.makes.slice(0, i.makes.length)
+  c.raised = Map()
+  c.joins = Map()
+  c.narrow = Map()
+  c.opens = Map()
+  c.asks = Map()
+  for at, t in i.raised { c.raised[at] = t }
+  for at, all in i.joins { c.joins[at] = all }
+  for at, x in i.narrow { c.narrow[at] = x }
+  for key, x in i.opens { c.opens[key] = x }
+  return c
 }
 
 function empty(i: Instance, settled: boolean) {
@@ -589,6 +627,11 @@ export function faceOf(run: Run, m: Module): string {
 function instanceNow(run: Run, p: Place): Instance | null {
   const m = run.modules[p.home]
   if m == null || p.name == "" { return null }
+  // Only a walk around a function inside another can ask for it.
+  if p.name.includes("/") {
+    const at = run.all.byKey[p.key]
+    return if at == null { null } else { run.all.list[at] }
+  }
   const a = answerOf(askerOf(run, m), m, p.name)
   if a.cell != null { return if a.cell.key == p.key { a.cell } else { null } }
   const h = if a.sig == null { null } else { a.sig.holes }

@@ -39,6 +39,7 @@ import {
   getType,
   getTypes,
   isInner,
+  isInnerName,
   newOut,
   opened,
   putBool,
@@ -49,7 +50,7 @@ import {
   putType,
   putTypes,
 } from "./bytes_io"
-import { digestOfText } from "./digest"
+import { digestOf, digestOfText } from "./digest"
 import { bodyBytes, nodesOf } from "./saved_code"
 import {
   About,
@@ -70,6 +71,7 @@ import {
 } from "./record"
 import { Types } from "./table"
 import { Run } from "./values"
+import { decodeUtf8Unchecked } from "std:bytes"
 import { encodeUtf8 } from "std:utf8"
 
 // ── places ──────────────────────────────────────────────────────────────────
@@ -411,10 +413,11 @@ export function isGuest(ts: Types, i: Instance, key: string): boolean {
     .some((t) => holdsOwn(ts, t, key))
 }
 
-// Whether something that `asks` are about can be found only in the build that asked: a function inside
-// another, or an instance that knows one, unless it is one of `group`, which are saved together.
+// Whether something that `asks` of module `m` are about can be found only in the build that asked: a function
+// inside one of `m`, or an instance that knows one, unless it is one of `group`, which are saved together.
 function isLone(
-  ts: Types,
+  run: Run,
+  m: Module,
   asks: Map<string, Ask>,
   group: Map<string, Instance>,
 ): boolean {
@@ -422,11 +425,21 @@ function isLone(
     const p = q.whom
     if p != null
       && !group.has(p.key)
-      && (p.name.includes("/") || !holdsNoInner(ts, p.params.concat(p.args))) {
+      && (p.home == m.key && p.name.includes("/")
+        || p.params.concat(p.args).some((t) => t >= 0 && knowsOwn(run, t, m.key))) {
       return true
     }
   }
   return false
+}
+
+// Whether type `t` has a part that is a function inside another which the walk of module `key` made.
+function knowsOwn(run: Run, t: i32, key: string): boolean {
+  const n = run.ts.nodes[t]
+  return n.form == "known"
+    && isInnerName(n.name)
+    && (run.makers[n.name] ?? key) == key
+    || n.kids.some((k) => k >= 0 && knowsOwn(run, k, key))
 }
 
 // Writes `i`, one of `group` or one that can be told alone.
@@ -443,7 +456,9 @@ function putInstance(
     putCount(b, if at < 0 { 0 } else { at / COPY })
     node(if at < 0 { at } else { at % COPY })
   }
-  if isLone(run.ts, i.asks, group) { o.why = "a function inside another" }
+  if isLone(run, run.modules[o.home] ?? m, i.asks, group) {
+    o.why = "a function inside another"
+  }
   putText(o, i.key)
   putText(o, i.name)
   const stands = i.stands
@@ -602,6 +617,8 @@ function putInstance(
     putCount(b, x.to)
     putCount(b, x.vars)
   }
+  putCount(b, i.makes.length)
+  for name in i.makes { putText(o, name) }
 }
 
 function standingOf(two: i32[]): Standing {
@@ -762,6 +779,7 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
       { node: node(), from: getCount(r), to: getCount(r), vars: getCount(r) },
     )
   }
+  for _k in 0 until getCount(r) { i.makes.push(getText(r)) }
   return i
 }
 
@@ -786,12 +804,13 @@ function thrownOf(m: Module): Map<string, Ask> {
 
 // Module `m` of `run`, whose walk is over, or null where something in it can't be said to another build.
 // `group` are the instances that its walk made, which stand together, and `others` those of it that other
-// modules asked for once it had closed.
+// modules asked for once it had closed. `files` has those of the modules before it.
 export function savedModule(
   run: Run,
   m: Module,
   group: Map<string, Instance>,
   others: Instance[],
+  files: Map<string, u8[]>,
 ): u8[] | null {
   const o = newOut(run.ts, false, m.key)
   const inner = group.values().some((i) => i.name.includes("/"))
@@ -826,16 +845,59 @@ export function savedModule(
   }
   some(others)
   const thrown = thrownOf(m)
-  if isLone(run.ts, thrown, Map()) { o.why = "a function handed down" }
+  if isLone(run, m, thrown, Map()) { o.why = "a function handed down" }
   putAsks(o, thrown)
   putCount(o.b, m.asked.length)
   for a in m.asked { putText(o, a.key) }
   const rest = closed(o)
   if o.why != "" { return null }
+  for name in o.inner {
+    const maker = run.makers[name] ?? ""
+    if maker != m.key { m.rests[maker] = true }
+  }
+  const on: u8[] = []
+  putCount(on, m.rests.length)
+  for key, _x in m.rests {
+    const file = files[key]
+    // One that is walked by each build makes its functions anew.
+    if file == null { return null }
+    putBytes(on, encodeUtf8(key))
+    putBytes(on, markOfFile(run.ts, file))
+  }
+  const all = on.slice(0, on.length)
+  for x in rest { all.push(x) }
   const out: u8[] = []
   putBytes(out, encodeUtf8(m.face))
+  putBytes(out, encodeUtf8(digestOf(all)))
+  putBytes(out, on)
   putBytes(out, rest)
   return out
+}
+
+function bytesOf(ts: Types, b: u8[]): In {
+  return { ts, b, at: 0, texts: [], types: [], own: false, bad: false }
+}
+
+// The digest in a module's file of all that is after it.
+function markOfFile(ts: Types, b: u8[]): u8[] {
+  const head = bytesOf(ts, b)
+  getBytes(head)
+  return getBytes(head)
+}
+
+// Whether each module that a file rests on, as `on` says, was taken whole out of the file it had then.
+function restsAsBefore(run: Run, on: In, home: Module): boolean {
+  for _k in 0 until getCount(on) {
+    const name = getBytes(on)
+    const key = decodeUtf8Unchecked(name, 0, name.length)
+    const mark = getBytes(on)
+    const file = if run.before == null { null } else { run.before.saved.modules[key] }
+    if file == null || !run.whole.has(key) || markOfFile(run.ts, file) != mark {
+      return false
+    }
+    home.rests[key] = true
+  }
+  return true
 }
 
 // What `savedModule` wrote, as a module of the build before `run`, whose module of its name is `m`:
@@ -848,16 +910,10 @@ export function readModule(
   all: Instances,
   whole: boolean,
 ): Module | null {
-  const head: In = {
-    ts: run.ts,
-    b,
-    at: 0,
-    texts: [],
-    types: [],
-    own: false,
-    bad: false,
-  }
+  const head = bytesOf(run.ts, b)
   if getBytes(head) != encodeUtf8(m.face) { return null }
+  getBytes(head)
+  const on = bytesOf(run.ts, getBytes(head))
   const r = opened(run.ts, getBytes(head))
   const home = newModule(
     {
@@ -873,6 +929,7 @@ export function readModule(
     },
   )
   home.face = m.face
+  if !restsAsBefore(run, on, home) { return null }
   if getBool(r) && whole { return null }
   for _k in 0 until getCount(r) {
     const key = getText(r)
