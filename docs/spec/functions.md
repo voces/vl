@@ -410,8 +410,12 @@ parameters take the default the hole would take at check (`i32` when unconstrain
 function is the exception ([T9.11](#t9-11)).
 
 Everything this rule and [T9.5a](#t9-5a) say of a parameter with no annotation holds of one
-annotated with an unbounded type parameter, `p: T`, where no type argument is written and every
-argument that binds `T` is a literal or a binding that holds only a record literal.
+annotated with an unbounded type parameter `T`, or with a type that holds it, such as `T[]` or
+`{ v: T }`, where the call writes no type argument. A function no call instances is included. `T` is
+bound to the type the literal takes, and every other argument that binds `T` must be deliverable at
+that type. Otherwise `T` is bound from the arguments alone ([T9.6](#t9-6)). So with `n: i32`,
+`f(1, n)` binds `T` to `i64` where the body delivers the first parameter to an `i64`, and an existing
+`{ x: i32 }` never becomes an `{ x: f64 }`.
 
 ```vl
 function inc(a) { return a + 1 }
@@ -577,9 +581,8 @@ print(r) // prints -2147483648
 > `i32`, the program may be refused. Each parameter that needs an `i32` is one or more further
 > checks of the program, so many of them make a check slow.
 
-<a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where every
-argument that binds one is a literal, it is bound as a parameter with no annotation is
-([T9.5](#t9-5), [T9.5a](#t9-5a)). Where the
+<a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. A literal argument
+may first take a type from the body ([T9.5](#t9-5), [T9.5a](#t9-5a)). Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or
 `f64`, `f32` to `f64`), the parameter binds at the wider type, whatever the argument order. An
 argument that only a union of type parameters admits binds every one of them to its type.

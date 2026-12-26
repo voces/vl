@@ -1228,9 +1228,6 @@ steps 1 and 2 comes before a built-in method. `f` is looked up in this order:
    `import { lastIndexOf } from "std:str"`, `xs.lastIndexOf(1)` on an `i32[]` reaches
    `std:array`'s. An un-annotated `self`, or one typed by a bare type parameter, keeps the call.
 
-A function for a record with fewer fields than `x`'s does not stop the search while a later step holds
-one for `x`'s own record ([modules.md §M5.1](modules.md#m5-1)).
-
 A function whose first parameter has another name is not a method, step 3's numeric
 intrinsics aside. Booleans, maps and
 sets have no home module, so their std methods are found only through names in scope. A free call

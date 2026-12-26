@@ -454,9 +454,12 @@ A one-member alias has its member's class, and a function with no parameters has
 own. A method call on a union receiver whose members reach different candidates is refused.
 
 A record receiver also reaches the functions declared for records with fewer fields
-([records.md §T4.6](records.md#t4-6)). A function declared for the receiver's own record takes the
-call before any of these, whether it is in scope or in the type's home module
-([expressions.md §E11.4](expressions.md#e11-4)). With none, a call that reaches two is refused.
+([records.md §T4.6](records.md#t4-6)). Where several functions
+found at one step of [expressions.md §E11.4](expressions.md#e11-4) accept the receiver, one declared
+for the receiver's own named type takes the call. With none, the call is refused, as it is for a
+receiver whose type has no name. An earlier step still comes first: a function in scope for a record
+with fewer fields takes the call before one that only the type's home module exports, and the plain
+call `f(x)` reaches the same function.
 
 ```vl
 type P = { n: i32 }
@@ -487,6 +490,29 @@ print(s.show()) // refused: `.show(…)` on S matches more than one of
 ```
 
 ```vl
+type P = { x: i32 }
+type Q = { x: i32, y: i32 }
+function show(self: P): string { return "P" }
+function show(self: Q): string { return "Q" }
+const r = { x: 1, y: 2 }
+print(r.show()) // refused: `.show(…)` on {x: i32, y: i32} matches more than one of
+```
+
+```vl
+// file: lib.vl
+export type Q = { x: i32, y: i32 }
+export function show(self: Q): string { return "Q" }
+// file: main.vl
+import { Q } from "./lib"
+
+type P = { x: i32 }
+function show(self: P): string { return "P" }
+const q: Q = { x: 1, y: 2 }
+print(q.show()) // prints P
+print(show(q)) // prints P
+```
+
+```vl
 function show(self: f64): string { return "f" }
 function show(self: i32 | boolean): string { return "nb" } // refused: redeclared show
 ```
@@ -506,7 +532,8 @@ print([1, 2].size()) // prints 200
 
 > Why: Std modules such as `std:str` and `std:array` need the same method names for different
 > receivers. A method call picks by the receiver's type, so first parameters of disjoint
-> kinds never make it ambiguous, and between two records the receiver's own is the closer; a plain call has no receiver to pick by, so it does not choose among imports.
+> kinds never make it ambiguous, and between two
+> functions in reach the one for the receiver's own type is the closer; a plain call has no receiver to pick by, so it does not choose among imports.
 > A union's classes are exactly the receivers that can reach it, so a union beside a disjoint
 > candidate gives no receiver two callees.
 
