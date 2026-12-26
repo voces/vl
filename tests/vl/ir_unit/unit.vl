@@ -1798,6 +1798,52 @@ it("says why a function is broken", () => {
   expect(why(bytes).includes("is a list no unit can use")).toBeTrue()
 })
 
+// Which of `vars` have a local of their own once `f` is written, the others sharing one of those.
+function ownLocals(f: IrFn, vars: i32[]): boolean[] {
+  expect(unitCode(f).ucWhy).toEqual("")
+  return vars.map((v) => f.irVars[v].vSlot >= 0)
+}
+
+it("has variables that are never alive at once share a local", () => {
+  R = open(0)
+  // One in each arm.
+  fn("arms")
+  const a = local(R.i)
+  const b = local(R.i)
+  const arm = (v: i32, x: i32) => {
+    return body(() => {
+      set(v, k(x))
+      ret(add(ovOf(v), ovOf(v)))
+    })
+  }
+  stmt(sIf(prim(R.b, "ne", N, k(0)), arm(a, 1), arm(b, 2), -1, true))
+  ret(k(0))
+  expect(ownLocals(done(), [a, b])).toEqual([true, false])
+  // Before a loop that reads it: alive through every turn, so apart from what a turn sets after that read.
+  fn("turns")
+  const step = local(R.i)
+  const sum = local(R.i)
+  const twice = local(R.i)
+  const last = local(R.i)
+  set(step, k(3))
+  set(sum, k(0))
+  loop(
+    body(() => {
+      stmt(
+        sIf(prim(R.b, "lt", ovOf(0), ovOf(sum)), body(() => br(0)), [], -1, false),
+      )
+      set(sum, add(ovOf(sum), ovOf(step)))
+      set(twice, prim(R.i, "mul", ovOf(sum), k(2)))
+      stmt({ dpV: add(ovOf(twice), ovOf(twice)) })
+    }),
+  )
+  set(last, ovOf(sum))
+  ret(prim(R.i, "mul", ovOf(last), ovOf(last)))
+  expect(ownLocals(done(), [step, sum, twice, last])).toEqual(
+    [true, true, true, false],
+  )
+})
+
 it("says for each setting of a module how kept code answers for it", () => {
   const source = readTextFile("compiler/ir_unit.vl")
   if !(source is string) { fail("could not read ir_unit.vl") }
