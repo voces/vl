@@ -65,6 +65,7 @@ import {
   sortOf,
   typeAt as typeNode,
 } from "./table"
+import { unproved } from "./types"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
 import { freeNames } from "./free_names"
@@ -256,10 +257,36 @@ function factOf(w: Walk, b: Binding, path: string): Fact | null {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
     if f.slot == b.slot && f.path == path {
-      return if f.writes == writesNow(w, b) && stands(w, f) { f } else { null }
+      return if f.writes == writesNow(w, b) { standing(w, f) } else { null }
     }
   }
   return null
+}
+
+// What is left of fact `f` here, or null. A write into the value ends what a test showed of its fields or
+// elements, and which member of its type the value is stays true.
+function standing(w: Walk, f: Fact): Fact | null {
+  if stands(w, f) { return f }
+  // Where the maker does not say how many steps the place has, only a variable of the walk's own has none.
+  if f.hops == 0 && (f.path != "" || f.slot < 0) { return null }
+  const ty = unproved(w.ts, f.ty)
+  if ty == f.ty { return null }
+  const own: Fact = {
+    slot: f.slot,
+    ty,
+    writes: f.writes,
+    path: f.path,
+    steps: f.steps.slice(0, f.hops),
+    ends: f.hops > 0,
+    at: f.at,
+    wrote: f.wrote,
+    rests: "free",
+    byKnown: false,
+    own: false,
+    hops: f.hops,
+    by: f.by,
+  }
+  return if stands(w, own) { own } else { null }
 }
 
 // Notes whether finding `q` about operand `of`, of type `ty`, holds at `node`. `name` is the operator.
@@ -886,12 +913,11 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
     if f.slot == b.slot && f.path == path {
+      if f.writes != writesNow(w, b) || stands(w, f) { return false }
       if w.i.leans.length > 0 { w.i.relied.add(ANY) }
       // A fact that shows no more than the type, or that the part is null, helps no read.
-      return f.writes == writesNow(w, b)
-        && !same(w.ts, f.ty, ty)
+      return !same(w.ts, f.ty, ty)
         && shapeOf(w.ts, f.ty) != NULL
-        && !stands(w, f)
         && !w.log.some(
         (e) => e.tick > f.at && e.reach != NO_PART && reaches(e.reach),
       )
@@ -939,6 +965,12 @@ function showIn(w: Walk, node: i32, free: string[], written: Spot[]) {
     }
   }
   for k in nodeChildren(node) { showIn(w, k, free, written) }
+}
+
+// Whether a test shows the element or entry that `node` reads as other than null: it is there.
+export function isShown(w: Walk, node: i32): boolean {
+  const s = if w.known.length == 0 { null } else { spotOf(w, node) }
+  return s != null && s.path != "" && shownAt(w, s)
 }
 
 // Whether a test shows the part at `s` here as other than null.
@@ -991,7 +1023,12 @@ export function heldNow(w: Walk): Fact[] {
     if !newer { out.push(f) }
     k -= 1
   }
-  return out.filter((f) => writesOf(w, f.slot) == f.writes && stands(w, f))
+  const left: Fact[] = []
+  for f in out {
+    const s = if writesOf(w, f.slot) == f.writes { standing(w, f) } else { null }
+    if s != null { left.push(s) }
+  }
+  return left
 }
 
 function writesOf(w: Walk, slot: i32): i32 {

@@ -12,6 +12,7 @@ import {
 } from "./asked"
 import { KeptCode } from "./kept"
 import {
+  ArrayLit,
   AsExpr,
   BinExpr,
   BoolLit,
@@ -149,7 +150,8 @@ import {
 import { split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
 import { heldAt, isView, seenAs, slotType, varies } from "./types"
-import { nodeAt, nodeChildren, nodeLastTok } from "./tree"
+import { codeText } from "./around"
+import { nodeAt, nodeChildren, nodeLastTok, nodeTokOf } from "./tree"
 
 export function binding(
   name: string,
@@ -1646,8 +1648,16 @@ function deliveredNow(
       unbuilt(w, node, lacks)
       return v.op
     }
-    const name = placeText(node)
-    if d.why == "proved" && name != "" {
+    const place = placeText(node)
+    if d.why == "proved" && isBuiltHere(w, node) {
+      unbuilt(
+        w,
+        node,
+        "a list, a map or a record that the function built itself, kept at the type of a cast",
+      )
+      return v.op
+    }
+    if d.why == "proved" && !isFunction(w.ts, to) {
       const tested = unionOf(
         w.ts,
         membersOf(w.ts, from).filter(
@@ -1655,7 +1665,16 @@ function deliveredNow(
         ),
       )
       if arrive(w.ts, tested, to).how == "refused" {
-        fault(w, node, { q: "shown", to, from: tested, name })
+        fault(
+          w,
+          node,
+          {
+            q: if place == "" { "shown value" } else { "shown" },
+            to,
+            from: tested,
+            name: if place == "" { codeText(bare(node)) } else { place },
+          },
+        )
         return v.op
       }
     }
@@ -2289,6 +2308,33 @@ export function placeText(node: i32): string {
 function keyText(node: i32): string {
   const k = nodeAt(node)
   return if k is NumLit { "[" + k.numText + "]" } else if k is StrLit { "[" + k.strText + "]" } else { "" }
+}
+
+// Whether `node` may be a cast of what this function built, which nothing else holds and nothing uses later: that can
+// be kept without a copy (E8.6a). It answers for a literal, and for the last use of a variable that began with one.
+function isBuiltHere(w: Walk, node: i32): boolean {
+  const cast = nodeAt(bare(node))
+  if !(cast is AsExpr) { return false }
+  const of = nodeAt(bare(cast.asObj))
+  if of is ArrayLit || of is ObjLit { return true }
+  const b = if of is Ident { bindingOf(w, of.identName) } else { null }
+  const d = if b == null || b.node < 0 { null } else { nodeAt(b.node) }
+  if !(of is Ident) || !(d is LetDecl) || d.letInit < 0 { return false }
+  const began = nodeAt(bare(d.letInit))
+  const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
+  return (began is ArrayLit || began is ObjLit)
+    && lastNamed(root, of.identName) <= nodeTokOf(node)
+}
+
+// The last token of a name `name` in the code at `node`, or -1.
+function lastNamed(node: i32, name: string): i32 {
+  const n = nodeAt(node)
+  let last = if n is Ident && n.identName == name { nodeTokOf(node) } else { -1 }
+  for k in nodeChildren(node) {
+    const at = if k < 0 { -1 } else { lastNamed(k, name) }
+    if at > last { last = at }
+  }
+  return last
 }
 
 // Gives `v`, which goes to a place with no type of its own, the type that its declaration says: what a test shows
