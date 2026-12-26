@@ -47,6 +47,8 @@ several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). A test th
 type passes is false, with a warning ([findings](findings.md)). It is refused where that rests on how a wider
 place stores a number, a record or a map, and where the tested record has a field that no member declares.
 Where the type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
+A text that can only be one of some fixed texts is told by its length, by one unit, or by its length and the few units
+where the others differ (`boxes.vl:byUnits`), so the whole text is never compared.
 
 **Lists and maps of several types.** Several types of list in one value are read, counted and walked at each
 type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
