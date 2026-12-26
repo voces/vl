@@ -13,7 +13,7 @@ import {
   nominalIn,
   ownOf,
 } from "./fits"
-import { commonLate, commonOf, isCommon } from "./common_vars"
+import { commonLate, commonOf, isCommon, isDoneBefore } from "./common_vars"
 import { commonName, commonRaised, commonSelf, partsOf } from "./common_records"
 import { holdsOther, holeAt, judgeClosings } from "./closed_params"
 import { signedAs } from "./export_slots"
@@ -252,6 +252,7 @@ import {
   plain,
   raise,
   raisedTo,
+  readOf,
   scoped,
   storeShared,
   toSlot,
@@ -1510,6 +1511,31 @@ function bounds(w: Walk, n: ForRange, node: i32): Range {
   return { from, to, step: by }
 }
 
+// Binds `b`, which a loop gives a value at each turn of its `body`.
+function bindTurn(w: Walk, b: Binding, body: i32) {
+  bind(w, ofTurn(w, b, body))
+}
+
+// `b`, or the variable that functions made in `body` share where that writes it once one is made. Each turn has its own.
+function ofTurn(w: Walk, b: Binding, body: i32): Binding {
+  if isGone(b.ty) || !assignsIn(body, b.name) || isDoneBefore(body, b.name) {
+    return b
+  }
+  const x = commonOf(
+    w,
+    b.name,
+    commonName(w, b.node, b.ty) + " " + b.name,
+    b.node,
+    b.ty,
+    plain(b.ty, ovOf(b.slot)),
+    b.node,
+    -1,
+  )
+  x.written = true
+  x.open = b.open
+  return x
+}
+
 // `for v in a to b step s`. The passes know the loop by its shape: the test at the top, `v` against
 // a constant or a variable, and last `t = v + s; v = t` and the way back.
 function rangeLoop(w: Walk, n: ForRange, range: Range, node: i32) {
@@ -1534,16 +1560,28 @@ function rangeLoop(w: Walk, n: ForRange, range: Range, node: i32) {
   if a != null && z != null && s != null && !assigns(w, n.frBody, n.frVar) {
     each.among = valuesOf(a, z, s, n.frExcl)
   }
+  let own = each
   scoped(w, () => {
-    bringIn(w, each)
-    hearName(w, each)
+    own = ofTurn(w, each, n.frBody)
+    bringIn(w, own)
+    hearName(w, own)
     eachTurn(w, () => scoped(w, () => { inBlock(w, n.frBody) }))
   })
   const body = closeBody(w.b, inner)
   w.loops.pop()
   runTurn(w, l, body)
   if w.live || l.nexts > 0 {
-    leaveBeforeWrap(w, ovOf(v), to, by, n.frExcl, each.writes > 0, l.out)
+    const isKept = own.common >= 0
+    if isKept { assign(w.b, v, readOf(w, own, node).op) }
+    leaveBeforeWrap(
+      w,
+      ovOf(v),
+      to,
+      by,
+      n.frExcl,
+      isKept || each.writes > 0,
+      l.out,
+    )
     stepOn(w.b, v, by)
     branch(w.b, again)
   }
@@ -1621,11 +1659,11 @@ function listLoop(w: Walk, n: ForIn, v: Value, node: i32) {
     const b = binding(n.fiVar, node, e.ty, x, false, -1)
     b.made = madeElement(w, v, e)
     b.open = e.open
-    bind(w, b)
+    bindTurn(w, b, n.fiBody)
     if n.fiVar2 != "" {
       const i = local(w.b, I32)
       assign(w.b, i, ovOf(k))
-      bind(w, binding(n.fiVar2, node, I32, i, false, -1))
+      bindTurn(w, binding(n.fiVar2, node, I32, i, false, -1), n.fiBody)
     }
     eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
   })
@@ -1708,12 +1746,12 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   w.loops.push(l)
   const inner = openBody(w.b)
   scoped(w, () => {
-    bind(w, binding(n.fiVar, node, I32, c, false, -1))
+    bindTurn(w, binding(n.fiVar, node, I32, c, false, -1), n.fiBody)
     if n.fiVar2 != "" {
       const i = local(w.b, I32)
       assign(w.b, i, ovOf(count))
       add(count, 1)
-      bind(w, binding(n.fiVar2, node, I32, i, false, -1))
+      bindTurn(w, binding(n.fiVar2, node, I32, i, false, -1), n.fiBody)
     }
     eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
   })
@@ -1747,7 +1785,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
       if e.ty != NEVER { assign(w.b, x, e.op) }
       const b = binding(name, node, e.ty, x, false, -1)
       b.open = e.open
-      bind(w, b)
+      bindTurn(w, b, n.fiBody)
     }
     // The walk's own code stores into no list or map.
     storedSoFar(w)

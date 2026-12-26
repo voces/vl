@@ -81,6 +81,8 @@ repeated when it grows (`settleModule`, and `askStill` for a function that nothi
 variable, so a call that may write it ends what a test showed of it (`nulls.vl`).
 One that is declared with no value holds null in that record until its first write, and every read is checked to
 come after one (`common_vars.vl:commonLate`, `values.vl:commonType`).
+A loop's variable is another one at each turn. It lives in such a record only where the body writes it once a
+function that uses it is made, and a range goes on from what the record holds when the turn ends (`stmts.vl:ofTurn`).
 A variable that nothing writes once a lambda which uses it is made (`isDoneBefore`) is captured by its value,
 and a function called by name is handed what tests showed of it.
 A function value keeps what a test of the variable alone showed, as `x != null` does, where nothing writes the variable
