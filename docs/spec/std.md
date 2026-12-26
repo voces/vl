@@ -740,7 +740,9 @@ The result is `{ value: T } | JsonError` ([STD2.4](#std2-4)). `fromJsonValue` ha
 - **Sharing:** a part that `fromJsonValue` reads as `Json`, or as a union of its members, is that part itself and not a copy.
   Every other list, map and record is new.
 
-The error is the first one met. Missing members are looked for at the end of their object.
+The error is the first one met. `fromJson` goes through the text, and looks for missing members at
+the end of their object. `fromJsonValue` goes through a record's fields in a field walk's order
+([functions.md §T9.12](functions.md#t9-12)), so where several things are wrong it may give another of them.
 - Its `kind` is `"mismatch"` for a value that doesn't fit, `"missing"` for a missing member, and
   otherwise one of `parseJson`'s. After a `"mismatch"` the rest of the text may not be JSON.
 - The `path` of a `"mismatch"` or a `"missing"` is a JSON Pointer to the value, or to where the member would be.
