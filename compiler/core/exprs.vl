@@ -1496,27 +1496,32 @@ function pastWidth(ts: Types, o: Overlap, l: Value, r: Value): Asked | null {
   return null
 }
 
-// Constant `v` beside a value of type `t`, one of several with a nominal one: the nominal member that it goes to there
-// (E3.1), or the number that all of them are stored as.
-function besideSeveral(w: Walk, v: Value, t: i32, node: i32): Value {
-  if v.tree == null && !(v.op is OStr) { return v }
+// The nominal member of `t`, one of several types, that constant `v` goes to there, or -1.
+export function nominalFor(w: Walk, v: Value, t: i32, node: i32): i32 {
+  if v.tree == null && !(v.op is OStr) { return -1 }
   const all = shapeMembers(w.ts, shapeOf(w.ts, t))
-  if all.length < 2 || !all.some((m) => isNew(w.ts, m)) { return v }
+  if all.length < 2 || !all.some((m) => isNew(w.ts, m)) { return -1 }
   const own = literalOf(w.ts, v)
   // A name for a constant is no literal (T10.2).
-  const isCalled = v.called || nodeAt(bare(node)) is Ident
-  if own >= 0 && !isCalled {
-    const d = deliver(w.ts, own, t, true)
-    if d.how != "refused" && isNew(w.ts, d.at) {
-      const at = numberOf(w.ts, rootOf(w.ts, d.at))
-      return plain(
-        d.at,
-        if v.tree == null { v.op } else { numberAt(w, v, at, node) },
-      )
-    }
+  if own < 0 || v.called || nodeAt(bare(node)) is Ident { return -1 }
+  const d = deliver(w.ts, own, t, true)
+  return if d.how != "refused" && isNew(w.ts, d.at) { d.at } else { -1 }
+}
+
+// Constant `v` beside a value of type `t`: the nominal member that it goes to there (E3.1), or the number that all
+// members are stored as where one is nominal.
+function besideSeveral(w: Walk, v: Value, t: i32, node: i32): Value {
+  const at = nominalFor(w, v, t, node)
+  if at >= 0 {
+    return plain(
+      at,
+      if v.tree == null { v.op } else { numberAt(w, v, numberOf(w.ts, rootOf(w.ts, at)), node) },
+    )
   }
-  const base = alikeBase(w.ts, t)
-  return if v.tree != null && base >= 0 && shapeOf(w.ts, v.ty) == base { plain(v.ty, numberAt(w, v, base, node)) } else { v }
+  if v.tree == null { return v }
+  const all = shapeMembers(w.ts, shapeOf(w.ts, t))
+  const base = if all.some((m) => isNew(w.ts, m)) { alikeBase(w.ts, t) } else { -1 }
+  return if base >= 0 && shapeOf(w.ts, v.ty) == base { plain(v.ty, numberAt(w, v, base, node)) } else { v }
 }
 
 // `l == r` where not both are numbers, nor strings, nor booleans.
@@ -2041,10 +2046,12 @@ function alongside(
 
 // `v`, one of several values that go to a place of type `want`, at the type it has there. A record keeps its own
 // type, and is known at its place's. A number is converted later.
-export function armAt(w: Walk, v: Value, want: i32): Value {
-  if isWord(w.ts, v, want) { return plain(literalOf(w.ts, v), v.op) }
+export function armAt(w: Walk, v: Value, want: i32, node: i32): Value {
   // An element's place stands for the type that it holds.
   const at = if want < 0 { want } else { slotType(w.ts, want) }
+  const named = if at < 0 { -1 } else { nominalFor(w, v, at, node) }
+  if named >= 0 { return plain(named, v.op) }
+  if isWord(w.ts, v, want) { return plain(literalOf(w.ts, v), v.op) }
   const goes = at >= 0
     && v.tree == null
     && !isNum(shapeOf(w.ts, split(w.ts, v.ty, NULL).no))
@@ -2093,7 +2100,7 @@ function chosen(
     return constant(pickTree(lasting(w, c), x, y))
   }
   // The arms meet before their place has a say, unless every one of them is a constant.
-  const met = if x != null && y != null && isNumber(w, want) { want } else if a.value.ty == NEVER { oneArm(w, b.value, want) } else if b.value.ty == NEVER { oneArm(w, a.value, want) } else { armType(w, armAt(w, a.value, want), armAt(w, b.value, want)) }
+  const met = if x != null && y != null && isNumber(w, want) { want } else if a.value.ty == NEVER { oneArm(w, b.value, want) } else if b.value.ty == NEVER { oneArm(w, a.value, want) } else { armType(w, armAt(w, a.value, want, a.node), armAt(w, b.value, want, b.node)) }
   const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && numbersAt(w, a.value, b.value, want) { want } else { met }
   const out = joinVar(w.b, ty)
   if ty == NEVER
