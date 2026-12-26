@@ -3,10 +3,11 @@
 import { Call } from "../ast"
 import { OVar, ovOf, sIf } from "../ir"
 import { assign, closeBody, local, openBody, stmt } from "./code"
-import { builtOf, forEach } from "./build_lists"
+import { builtOf, forEach, listMade } from "./build_lists"
 import { asRead, builtAt, intoSlot, partMade, readOf, slotOf } from "./lists"
 import { takes } from "./list_methods"
 import { restsOnWrites, stillKnown } from "./nulls"
+import { openAt } from "./opens"
 import { BOOL, NEVER, NOTHING, NULL, VOID } from "./table"
 import { shapeOf } from "./shapes"
 import { listOf } from "./types"
@@ -17,11 +18,12 @@ import {
   fault,
   inVariable,
   isBool,
+  isGone,
   noValue,
   operand,
+  placeName,
   plain,
   raisedTo,
-  unbuilt,
 } from "./values"
 
 export function isListCall(name: string): boolean {
@@ -52,11 +54,7 @@ export function listCall(
   const f = (e: Value) => if own != null { w.run.callAgain(w, own, [at], [e], node) } else { w.run.call(w, value, [at], [e], node) }
   stillKnown(w, list, v.tick)
   if shapeOf(w.ts, readOf(w, v.ty)) == NOTHING {
-    return unbuilt(
-      w,
-      node,
-      "`.map()` or `.filter()` of a list that nothing is in yet",
-    )
+    return ofNone(w, name, f, own?.sig?.result ?? -1, at, node, want)
   }
   w.b.node = node
   const since = w.tick
@@ -64,6 +62,46 @@ export function listCall(
   // What one round writes is what the next one reads.
   restsOnWrites(w, list, since, node)
   return out
+}
+
+// The same for a list that nothing is ever put in: another that is empty. `f` never runs, so what it gives is known
+// only where its type is written, as `written` for a function inside this one, which is -1 otherwise.
+function ofNone(
+  w: Walk,
+  name: string,
+  f: (e: Value) => Value,
+  written: i32,
+  at: i32,
+  node: i32,
+  want: i32,
+): Value {
+  const live = w.live
+  w.live = false
+  const outer = openBody(w.b)
+  const r = f(noValue())
+  closeBody(w.b, outer)
+  w.live = live
+  const gives = if written >= 0 { written } else { r.ty }
+  if gives == VOID { fault(w, at, { q: "novalue" }) }
+  const isKnown = gives != VOID && gives != NOTHING && !isGone(gives)
+  if name == "filter" && isKnown && !isBool(w, gives) {
+    fault(w, at, { q: "expected", to: BOOL, from: gives, name: "" })
+  }
+  const to = if name == "map" { builtAt(w, raisedTo(w, node) ?? want, "list") } else { -1 }
+  const ty = if to >= 0 { to } else if name == "map" && isKnown { listOf(w.ts, gives, false) } else { listOf(w.ts, openAt(w.opens, "none " + placeName(w, node), "walk"), false) }
+  w.b.node = node
+  const v = plain(
+    ty,
+    builtOf(
+      w,
+      { nodes: [], vs: [], lists: [] },
+      ty,
+      true,
+      (x, _at) => x.op,
+    ),
+  )
+  if to < 0 { v.made = listMade(w, [], node, slotOf(w, ty)) }
+  return v
 }
 
 function mapped(
