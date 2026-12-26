@@ -46,16 +46,18 @@ argument out. When the argument is passed, it is a `T`.
   default `b: T = e` as `b?: T`, and a rest parameter `...xs: T[]` as `xs?: T[]`. See
   [expressions.md §E11.3](expressions.md#e11-3).
 
-> Status: planned.
-
 > Why: If names were part of the type, two lambdas that differ only in a parameter's name could not
 > be assigned to each other. `?` in a type adds no `null`, because the function that runs fills in
 > its own default, while a declaration's `?` supplies the default `null` itself.
 
+> Status: planned.
+
 ### <a id="t8-2"></a>**T8.2** Optional, default and rest parameters
 
 A declared function or a lambda can have parameters that a call may leave out, and can collect any
-number of arguments into a list. This works in a direct call and in a call through a function value
+number of arguments into a list. A call can leave out an optional or default
+parameter whether it calls the function directly or through a function value. Only a direct call can
+pass separate arguments to a rest parameter; through a function value, you pass one list
 ([expressions.md §E11.1](expressions.md#e11-1)).
 
 ```vl
@@ -99,15 +101,20 @@ A function `f` fits a function type when all of these hold:
   `i32 | null`.
 - `f`'s result converts to the type's result.
 - A parameter that is optional in the type is optional in `f`.
-- Any further parameter of `f` is optional. A call through the type leaves it out, and `f` fills in
-  its own default ([expressions.md §E11.3](expressions.md#e11-3)).
+- Any further parameter of `f` is one a call can leave out: optional, default or rest. A call
+  through the type leaves it out, and `f` fills in its own default ([expressions.md
+  §E11.3](expressions.md#e11-3)).
 
 A call then behaves as if a small wrapper converted the arguments and the result, but the value is
 still the same function ([T8.4](#t8-4)). A function sees later changes to the variables it captures,
 as `get` does above.
 
-**A union of function types.** A function used where such a union is expected must fit exactly one of
-its members. If it fits none or several, it is refused ([types.md §T3.1](types.md#t3-1)).
+**A union of function types.** A function used where such a union is expected takes one of its
+members ([types.md §T3.1](types.md#t3-1)).
+- If all its parameters are annotated, it takes the member of its own type. If there is none, it takes
+  the one member it fits, and is refused if it fits several.
+- If a parameter is unannotated, it must fit exactly one member. If it fits several, it is refused.
+- If it fits none, it is refused.
 
 ```vl
 function str(_a) { return "s" }
@@ -121,8 +128,9 @@ function ff(x) { return x + 1 }
 const u: ((x: i32) => i32) | ((x: f64) => f64) = ff // refused: this function fits more than one member of the union
 ```
 
-If the function fits several members only because its last parameters are optional, the member that
-has all of its parameters is chosen. If there is no such member, it is refused.
+A function such as `(a: i32, b?: i32) => i32` fits a member with one parameter and a member with two.
+When a function fits several members only for this reason, it takes the one that has all of its
+parameters, and is refused if there is none.
 
 A lambda with an unannotated parameter follows a stricter rule, because its body has no types until a
 member is chosen. Only its number of parameters, its annotated parameters and its annotated result
@@ -284,8 +292,9 @@ print(fs[0](1.5)) // prints 1.5
 
 Type arguments are refused when:
 - the function is not generic, or is a built-in method;
-- the value may hold several functions at that call, after narrowing, and they declare different type
-  parameters ([narrowing.md §N4.1](narrowing.md#n4-1)). The arguments then have no one order.
+- the value may hold several functions at that call, after narrowing, and their lists of type
+  parameters differ, in the parameters or their order ([narrowing.md §N4.1](narrowing.md#n4-1)). The
+  arguments then have no one order.
 
 ```vl
 const inc = (x: i32) => x + 1
@@ -300,13 +309,14 @@ print(inc<i32>(3)) // refused: `inc` is not generic, so it takes no type argumen
 Type arguments follow narrowing, but the type of the call's result does not: it counts every function
 the value may hold ([T9.14](#t9-14)).
 
-**`<` can also be a comparison.** `<…>` is read as type arguments when what follows the `>` is one of:
-- a `(` directly after it;
-- unless a call's result comes before the `<`, something that cannot continue an expression: the end
-  of the line, `)`, `]`, `}`, `,` or `;`;
-- a `.`, which is refused.
+**`<` can also be a comparison.** What follows the `>` decides:
+- a `(` directly after it: `<…>` is type arguments, as in `f<A>(x)`;
+- the end of the line, `)`, `]`, `}`, `,` or `;`: also type arguments, as in `[f<A>]`. After a call's
+  result, such as `mk()<A>`, it is a comparison instead;
+- a `.`: refused;
+- anything else: a comparison.
 
-Otherwise `<` compares. To pass a comparison as an argument, put it in parentheses: `(o.n < b)`.
+To pass a comparison as an argument, put it in parentheses: `(o.n < b)`.
 
 ```vl
 function two(a: boolean, b: boolean) { print(a && b) }
@@ -320,7 +330,7 @@ two(o.n<b, d>(d)) // refused: wrong number of arguments: expected 2, got 1
 > calls. Type arguments belong to the function's type, not to how the function is spelled, so every
 > place that holds a generic function can take them.
 
-> Status: partial: `f<A>` with no call, where `A` is a type parameter of the function around it, is refused; so is one at module level that is read at an annotation it must convert to, or whose type parameter appears only in its result.
+> Status: partial: `f<A>` with no call, where `A` is a type parameter of the function around it, is refused; so is one at module level, if it must convert to an annotation or if its type parameter appears only in its result.
 
 ### <a id="t9-2"></a>**T9.2** Bounds: what a type parameter must have
 
@@ -454,7 +464,7 @@ suggests, or `i32` if nothing does.
 
 ```vl
 function tag(a) { return a + "!" }
-const fs = { t: tag } // stored, never called: tag gets no instance; its body does not check at the i32 default, and the program still builds
+const fs = { t: tag } // stored and never called: its body does not check at `i32`, and the program still builds
 print("built") // prints built
 ```
 
@@ -530,7 +540,8 @@ print(next(k)) // prints -2147483648
 
 **What counts as a literal.** A number written in the call, with a minus sign or in arithmetic on
 other literals too. An `if`, a `match` and anything that reads a name, even a `const`, do not count.
-A hexadecimal or other radix literal is read as an `i64`, so `0xFFFFFFFF` is 4294967295.
+When a hexadecimal, octal or binary literal becomes an `i64` it is read as one, so `0xFFFFFFFF` is
+4294967295.
 
 **What asks for an `i64`.** The parameter is assigned, passed or returned where `i64` or `i64 | null`
 is declared, directly or through an unannotated variable. These do not count:
@@ -538,7 +549,7 @@ is declared, directly or through an unannotated variable. These do not count:
 - passing the parameter on to another unannotated parameter.
 
 **What keeps it an `i32`.** Any use that would refuse an `i64`:
-- an index or the end of a range;
+- an index, or the start or end of a range;
 - a place declared `i32`, or arithmetic that goes to one;
 - a place declared `f64`, or arithmetic with a float ([types.md §T2.6](types.md#t2-6)).
 
@@ -566,7 +577,7 @@ call through a parameter there is no known body to read, so a literal argument s
 > does not wrap at 32 bits. It stays a whole number either way, so an integer division stays one. An
 > `i32` use wins, so no call is refused for a width that its literal does not show.
 
-> Status: partial: a literal passed to a parameter annotated `T` stays an `i32`. A use from a branch of an `if`, `match` or `??` does not count. A call above
+> Status: partial: a literal passed to a parameter annotated `T` stays an `i32`. Assigning, passing or returning the parameter as an `i64` from a branch of an `if`, `match` or `??` does not count. A call above
 > the declaration, of a function with a declared result or through an alias, misses a place
 > the body assigns to; above a nested function's declaration, it misses every place. A
 > literal passed in a recursive call, direct or through another function, stays an `i32`. Where
@@ -595,8 +606,9 @@ print(first([3])) // prints 1.5
 ```
 
 This works only for a literal, or a variable that holds nothing but a record literal
-([records.md §T4.5](records.md#t4-5)). An existing value already has its type, so it is refused. To
-fix that, give the value the type the function needs where it is created.
+([records.md §T4.5](records.md#t4-5)). An existing value keeps its type, so it is
+refused if the body needs another. To fix that, give the value the type the function needs where it is
+created.
 
 ```vl
 function first(l) {
@@ -623,10 +635,11 @@ parameter, unannotated parameter or undecided `null` in it:
 - a field or element of a literal that itself goes to a place with a single type.
 
 These are skipped:
-- a union, unless it is a union of literals or one type with `null`;
+- a union whose members are stored in different ways, such as `i32 | string`. A union of literals and a
+  type with `null` do count;
 - an assignment to a nullable place ([T9.5](#t9-5));
-- a function type, when the body also uses the parameter at another function type, or calls it with a
-  number or type of arguments the function type does not take.
+- a function type, if the body also uses the parameter as a function of another type, or calls it with
+  arguments that function type does not take.
 
 > Why: A list or record is shared, so it cannot be converted when it reaches the body, and some
 > numbers have no safe conversion. A literal is new, so it can be built at the right type from the
@@ -658,14 +671,16 @@ print(f(a, 1.5)) // refused: argument 2: expected i64, got 1.5
 ```
 
 A literal argument may first take a type from the body ([T9.5](#t9-5), [T9.5a](#t9-5a),
-[T9.5b](#t9-5b)). When a parameter's type is a union of type parameters, such as `A | B` above, and
-only the union as a whole accepts the argument, each of them takes the argument's type.
+[T9.5b](#t9-5b)). When a parameter's type is a union of type parameters, an argument
+that fits only the union as a whole gives each of them its type: `G(5)` above makes both `A` and `B` an
+`i32`.
 
-**When no argument decides.** The type parameter comes from, in this order:
+**When no argument decides it.** This is a type parameter that no parameter mentions, or one whose
+argument is itself undecided, such as the generic function `gid` below. It comes from, in this order:
 1. The type expected where the call's result goes.
 2. For a parameter that appears only in the result, how the result is used later. Each call is
    decided separately, and two uses that need different types are refused.
-3. Otherwise it is `never`, described below.
+3. Otherwise it is `never`.
 
 ```vl
 function gid<T>(x: T): T { return x }
@@ -699,10 +714,13 @@ q.push("s")
 print(p.length + q.length) // prints 2
 ```
 
-**When nothing decides.** A type parameter is `never` for a call when nothing gives it a type. This
-happens when another member of a union accepts the whole argument, as when `v: A | i32` is given a
-`5`, or when its argument is an empty `[]`. In the result's type, a union member that becomes
-`never` disappears. The body's return is checked with `never` too.
+**When the arguments leave it open.** A type parameter is `never` at once, whatever type is expected,
+if no other argument decides it and either of these holds:
+- another member of a union accepts the whole argument, as when `v: A | i32` is given a `5`;
+- the argument is an empty `[]`.
+
+In the result's type, a union member that becomes `never` disappears. The body's return is checked
+with `never` too.
 
 ```vl
 function G<A>(v: A | i32): A { return v }
@@ -728,9 +746,10 @@ function gid<T>(x: T): T { return x }
 const f: (x: f64) => string = [gid][0] // refused: `f`: expected (x: f64) => string, got (T) => T
 ```
 
-If the place's own type still has an undecided type parameter, it decides nothing. A generic value
-that is called or passed there follows the rules above, exactly as the declared function would. If a
-type parameter cannot be decided, the program is refused. It is never built at a guessed type.
+The expected type may itself be a parameter's type that still holds a type parameter the call has not
+decided. Such a type decides nothing. A generic value that is called, or passed to such a parameter,
+is then treated as the declared function would be: if a call to that function would be refused, the
+same call through the value is refused too. It is never built at a guessed type.
 
 > Why: Using the first argument's type would make the order of the parameters matter. A type
 > parameter comes from what the program says, never from a guess, and where a function is read from
@@ -774,9 +793,10 @@ const p: P = { n: 1 }
 print(twice(p)) // prints P
 ```
 
-A call inside another generic function is typed by the same requirements. A type parameter that a
-function chooses a branch by, or whose fields it walks, carries no requirements, unless its bound is
-a union that decides the branch ([T9.11](#t9-11)).
+A call inside another generic function is typed by the same requirements. There are no such
+requirements on a type parameter that the function matches on, tests or walks the fields of
+([T9.11](#t9-11)). A type parameter with a union bound that decides the `match` or test does keep
+them.
 
 > Why: Fixing the parameter to one type would refuse callers that the body works for.
 
@@ -799,12 +819,12 @@ type L<T> = { v: T, next: L<L<T>> | null } // refused: the generic type `L` uses
 const x: L<i32> = { v: 1, next: null }
 ```
 
-It is refused only if the program uses it: calls it, or takes it as a value, at a known type. The use
-counts at the top level, in any function that is not generic, and in a generic function that is
-itself used.
+Either is refused only if the program uses it at a known type: a function that is called or taken as a
+value, or an alias that is written in a type. The use counts at the top level, in any function that is
+not generic, and in a generic function that is itself used.
 
 ```vl
-function g<T>(u: T | null, n: i32) { // the program does not instance `g`
+function g<T>(u: T | null, n: i32) { // nothing uses `g`
   if n > 0 { g<T[]>(null, n - 1) }
 }
 print(1) // prints 1
@@ -842,8 +862,8 @@ At most two arguments of a call can be such unions. A call with more is refused.
 
 ### <a id="t9-10"></a>**T9.10** Variables annotated with a type parameter
 
-`let b: F = a1` inside a generic function gives `b` the type that `F` has in that call. `b` holds
-what is assigned to it, and nothing else of that type.
+`let b: F = a1` inside a generic function gives `b` the type that `F` has in that call. `b` is
+always the very value that was assigned to it, never another value of that type.
 
 ```vl
 function mid<F>(a1: F, call: (f: F) => i32): i32 {
@@ -873,7 +893,8 @@ print(mid(cI32, (f) => f("s"))) // refused: argument 1: expected i32, got "s"
 
 **[planned]** A generic function can branch on the type a call gives its type parameter. Each version
 of the function keeps only the branch that its type takes. This is how a printer, a JSON encoder or a
-fast path for one type can be written in VL.
+fast path for one type can be written in VL. Such a function is called a *shape function*, and
+[T9.11d](#t9-11d) defines the term exactly.
 
 ```vl
 function kind<T>(x: T): string {
@@ -892,7 +913,7 @@ The parts of this rule are:
 - [T9.11a](#t9-11a) `match T`, and [T9.11c](#t9-11c) `if T is X`;
 - [T9.11b](#t9-11b) which types a pattern accepts, and [T9.11f](#t9-11f) naming a part of a type;
 - [T9.11d](#t9-11d) which functions count as shape functions, and [T9.11g](#t9-11g) when they are
-  checked and used;
+  checked and how they can be used;
 - [T9.11e](#t9-11e) what a branch may do with a value of type `T`.
 
 ### <a id="t9-11a"></a>**T9.11a** `match` on a type
@@ -1012,8 +1033,9 @@ involve the type parameter. The type argument can be written, worked out from th
 ([T9.6](#t9-6)), or taken from the expected type when the shape function is used as a value.
 - An unannotated parameter ([T9.5](#t9-5)) counts as a type parameter, so
   `function log(v) { print(show(v)) }` is a shape function if `show` is.
-- Only the declaration decides this, so an unannotated lambda parameter counts as involving the type
-  parameter:
+- Inside a generic function, passing an unannotated lambda parameter to a shape function counts as
+  passing the type parameter on, whatever type the lambda parameter turns out to have. Below, `v`
+  makes `names` a shape function:
 
 ```vl
 // diverges: see Status
@@ -1051,7 +1073,8 @@ or test is refused.
 ### <a id="t9-11e"></a>**T9.11e** Using a value inside a branch
 
 Inside a branch where `T` fits `X`, you can read a value of type `T` as an `X`: use its fields, its
-operators and its methods. It still has the type `T`, so you can return it where a `T` is expected.
+operators and its methods, and call it if `X` is a function type. It still has the type `T`, so you
+can return it where a `T` is expected.
 
 What a branch does not allow:
 - **Returning an `X` as a `T`.** A value from elsewhere that goes to a `T` is checked at each call.
@@ -1073,13 +1096,17 @@ print(double(3)) // refused: return: expected i32, got i32 | f64
   than `X`. A record that is still being built is not yet a value, so its fields can be assigned
   ([statements.md §S2.3](statements.md#s2-3)).
 
-**Where no pattern is known.** Under `_`, in a final `else`, for the type name of a field walk before
-a `match` on it, and outside the branches, nothing is known about the type. You can pass such a value
-to a function, assign it, or compare it with `null`, which is decided at each call. An operator or a
-field on it is refused, with "match `F` first".
+**Where no pattern is known.** If `T` has no union bound, nothing is known about it under `_`, or in an
+`else` where no test says what `T` fits. The same holds for the type name of a field walk outside a
+`match` or test on it. You can pass such a value to a function, assign it, or compare it with `null`,
+which is decided at each call. An operator or a field on it is refused, with "match `F` first".
 
-A function that only passes its type parameter on to a shape function is different: it follows
-[T9.7](#t9-7), and its body's requirements are checked at each call.
+**Outside the branches**, if `T` has no union bound, what the body does with it is checked at each call
+([T9.11g](#t9-11g)). With a union bound, it is checked once for each member ([T9.13](#t9-13)).
+
+A type parameter that the function only passes on to a shape function is different, even if the
+function looks at another one: it follows [T9.7](#t9-7), and what the body asks of it is checked at each
+call.
 
 **Tests on values.** `x is P`, where `P` is a type parameter, an `infer` name or the type name of a
 field walk, tests against the type `P` has in that call ([narrowing.md §N2.7](narrowing.md#n2-7)).
@@ -1143,8 +1170,7 @@ signature or a type alias:
   fits only maps with `string` keys. A written type cannot use an `infer` name from outside the
   pattern. `K` can always be used as a key type ([records.md §T7.3](records.md#t7-3)).
 - **The name hides** any type of the same name until the arm ends, such as a type parameter, a
-  declared type, or an `infer` name of an arm around it
-  ([statements.md §S3.3](statements.md#s3-3)).
+  declared type, or an `infer` name of an arm around it ([statements.md §S3.3](statements.md#s3-3)).
 
 ```vl
 function pick<T, U>(x: T, d: U): string {
@@ -1192,7 +1218,7 @@ function twice<T>(_x: T): string {
 A shape function that chooses by a type parameter with a union bound is checked once, where it is
 declared. Any other shape function is checked at each call.
 
-**With a union bound** ([T9.13](#t9-13)):
+**With a union bound**, as in the examples of [T9.13](#t9-13):
 - A `match` must have an arm for every member of the bound. No branch may be `refuse`: leave the
   member out of the bound instead.
 - Each branch is checked once for each member it handles, with the type parameter read as that
@@ -1200,8 +1226,9 @@ declared. Any other shape function is checked at each call.
 - The function follows [T9.7](#t9-7). A caller can pass its own type parameter if it has the same bound.
 
 **Without one:**
-- Whatever does not depend on a type parameter is checked at the declaration. Whatever does is checked
-  at each call, starting from the outermost call that is not itself in a shape function.
+- Whatever does not depend on a type parameter is checked at the declaration. Whatever does, or
+  depends on an `infer` name or a walk's type name, is checked at each call that takes its branch,
+  starting from the outermost call that is not itself in a shape function.
 - An error lists the calls that led to it, and the branch taken or field walked:
 
 ```vl
@@ -1215,11 +1242,13 @@ function dflt<T>(): T {
 const k: "b" = dflt() // refused: return: expected "b", got "" (the body of `dflt`; T = "b")
 ```
 
-**Calling a shape function from inside one.** A shape function that looks at a type itself may call a
-shape function only at a *part* of its own types, if the type argument involves them. Any other such
-call is refused, since it might never end ([T9.8](#t9-8)). A function that only passes its type
-parameter on is not limited, so it can call `toJson([x])`. The parts of a type are the type itself
-and the parts of:
+**Calling a shape function from inside one.** Take a shape function that looks at a type itself. If
+a call in it gives a shape function a type argument that involves any of its own type parameters,
+`infer` names or walk type names, that argument must be a *part* of the types it was called with,
+such as the type of a field. A type built from them, such as `T[]` or `U[]`, is refused, because
+that might never end ([T9.8](#t9-8)). Other type arguments are not limited. Nor is a function that
+only passes its type parameter on, so such a function can call `toJson([x])`. The parts of a type
+are the type itself and the parts of:
 - a record's field types, including optional ones, which are nullable
   ([records.md §T5.1](records.md#t5-1));
 - the element type of a list or a set;
@@ -1250,7 +1279,7 @@ type, because that would take a branch no program asked for.
 > cannot satisfy a method bound, because the function that has the bound was already checked, and a
 > `refuse` would then appear inside it and not at the call that chose the type.
 
-> Status: partial: not built are `T !is X`, an `infer` pattern in a type test, a `match` or test on a type parameter with a bound, a shape function as a value where the check records no types for it, and a function that passes its type parameter on and holds a lambda; a match bound to a local, passed or under `??` joins its arms.
+> Status: partial: not built are `T !is X`, an `infer` pattern in a type test, a `match` or test on a type parameter with a union bound, a shape function as a value where the check records no types for it, and a function that passes its type parameter on and holds a lambda; a match bound to a local, passed or under `??` joins its arms.
 
 ### <a id="t9-12"></a>**T9.12** Walking a record's fields
 
@@ -1270,7 +1299,7 @@ print(names(p)) // prints ab
 
 | form | meaning |
 | --- | --- |
-| `F` | the field's type; use `match F` before using a value of it ([T9.11e](#t9-11e)) |
+| `F` | the field's type; nothing is known about it until a `match` or test on `F` ([T9.11e](#t9-11e)) |
 | `f.name` | the field's name, as a string literal |
 | `f.index` | the field's position in the walk, as an `i32` literal |
 | `x.[f]` | reads the field from `x`, a value of type `T` |
@@ -1359,13 +1388,13 @@ function count<T>(x: T): i32 {
 print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 ```
 
-> Status: partial: a walk body that uses `F` with no match is refused at each field, not at the declaration.
-
 > Why: Records with the same fields in another order are one type
 > ([records.md §T4.1](records.md#t4-1)), so the order of the walk cannot depend on how the type is
 > written. `x.[f]` has its own spelling because `x.f` reads a field that is named `f`. A finished
 > value is only read, so a walk cannot change a `readonly` field
 > ([records.md §T4.9](records.md#t4-9)).
+
+> Status: partial: a walk body that uses `F` with no match is refused at each field, not at the declaration.
 
 ### <a id="t9-13"></a>**T9.13** Bounds that list the accepted types
 
@@ -1406,8 +1435,8 @@ const v: i32 | f64 = 1
 print(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bound admits one member
 ```
 
-- A number written in the call takes the one member it fits, and is refused if it fits two. `1` fits
-  `i32` and `i64`, but not `f64`. This looks at the number as written, not at what an `is` test would
+- A literal written in the call takes the one member it fits, and is refused if it fits two. `1` fits
+  `i32` and `i64`, but not `f64`. This looks at the literal as written, not at what an `is` test would
   say of it.
 
 **Which bounds can be written.** The members cannot involve a type parameter, and cannot be bounds
@@ -1439,11 +1468,11 @@ function inv<T: i32 | f64>(x: T): T {
 }
 ```
 
-> Status: planned.
-
 > Why: Taking one member at a time keeps each branch exact: inside it, `T` is that member. A union of
 > members would need the body to run for both, which no branch says. A `new` type is refused because
 > a branch would use it as its base type, which only its own `as` may do ([T10.2](#t10-2)).
+
+> Status: planned.
 
 <a id="t9-14"></a>**T9.14** A call through a value that may hold more than one function has the type
 the returns of one function with no written return type would have: the join, by
@@ -1506,7 +1535,6 @@ in the set and returns their join.
 > container makes the set order-free; the price is precision where a binding is re-pointed after a
 > write, never a function left out.
 
-
 ### <a id="t9-15"></a>**T9.15** A `let` that holds functions: do its calls give a value?
 
 The first value of an unannotated `let` decides whether calls through it give a value. Later
@@ -1523,8 +1551,8 @@ m = inner // refused: cannot write 'inner' to 'm'
 m(7)
 ```
 
-The refusal is at the assignment, and applies when the variable is called, or passed where a function
-type is expected. If neither happens, the assignment is allowed.
+The refusal is at the assignment. It applies when the variable is called, or is assigned, passed or
+returned where a function type is expected. If none of these happens, the assignment is allowed.
 
 **If the first function returns nothing**, any function can be assigned later, but the result of a call
 can never be read:
@@ -1552,7 +1580,7 @@ give nothing:
 function inner(u) { print(u) }
 function retV(v) { return v }
 function pick(c: boolean) {
-  let m = if c { inner } else { retV } // seeded with nothing: inner returns nothing
+  let m = if c { inner } else { retV } // calls give nothing: `inner` may be the first value
   print(m(3)) // refused: print expects a value
 }
 pick(true)
@@ -1563,11 +1591,11 @@ comes before or after a call. Apart from this, later assignments follow [T8.3](#
 [types.md §T1.4](types.md#t1-4). A `let` with no first value (**[planned]**,
 [statements.md §S2.3](statements.md#s2-3)) follows [T9.14](#t9-14) instead.
 
-> Status: partial: the refusal to read a result names `void | i32`, and the refusal of an assignment says "must return one type".
-
 > Why: If calls give a value, some caller may read it, so a function that returns nothing cannot be
 > added. If calls give nothing, no caller reads a result, so a function that returns one can be added
 > and its result is dropped, as in a call statement ([T1.4](types.md#t1-4)).
+
+> Status: partial: the refusal to read a result names `void | i32`, and the refusal of an assignment says "must return one type".
 
 ## <a id="t10"></a>T10. Aliases and nominal types
 
@@ -1618,8 +1646,6 @@ const f: Feet = 2.0
 print(m + f) // refused: operator '+' mixes Meters and Feet
 ```
 
-> Status: partial: the refusal calls the conversion lossy.
-
 **Generic `new` types.** Each set of type arguments makes a different type, so `Handle<Texture>` and
 `Handle<Mesh>` do not mix.
 
@@ -1637,8 +1663,8 @@ const h: Handle<Texture> = 1
 const m: Handle<Mesh> = h // refused: `m`: expected Handle<Mesh>, got Handle<Texture>
 ```
 
-**In a union.** A union cannot hold a `new` type together with its base, or two `new` types over the same
-base. They look the same when the program runs, so `is` could not tell them apart.
+**In a union.** A union cannot hold a `new` type together with its base, or two `new` types over the
+same base. They look the same when the program runs, so `is` could not tell them apart.
 
 ```vl
 type Handle<T> = new i32
@@ -1653,6 +1679,8 @@ type Either = EntityId | PlayerSlot // refused: union members 'EntityId' and 'Pl
 
 > Why: Passing one kind of id where another is expected is the mistake a `new` type exists to catch.
 > A literal needs no `as` because it has no earlier meaning to confuse.
+
+> Status: partial: the refusal calls the conversion lossy.
 
 ## <a id="t11"></a>T11. `typeof` in a type
 
@@ -1714,7 +1742,8 @@ print(paint(cfg.size)) // prints 6
 ```
 
 **A test does not change it.** Inside `if v != null`, `v` is narrowed but `typeof v` is not
-([narrowing.md](narrowing.md)). An assignment does not change it either.
+([narrowing.md](narrowing.md)). An assignment that narrows `v` does not change it
+either.
 
 ```vl
 let v: i32 | null = 3
@@ -1768,7 +1797,8 @@ print(op(3, 4)) // prints 12
 
 **A generic function has no single type**, so `typeof` of one is refused. That covers a generic function
 ([T9.1](#t9-1)), a function or lambda with an unannotated parameter ([T9.5](#t9-5)), and a variable
-([T9.3](#t9-3)) or a record field that holds one.
+([T9.3](#t9-3)) or a record field that holds one, or that holds a record or list with one anywhere
+inside it.
 
 ```vl
 function id<T>(x: T): T { return x }
@@ -1816,9 +1846,9 @@ print(first("s")) // prints s
 
 ### <a id="t11-4"></a>**T11.4** `typeof` does not affect the type it copies
 
-Assigning to a variable typed `typeof x` has no effect on the type of `x`, although an ordinary use of
-`x` can decide it ([statements.md §S2.2](statements.md#s2-2), [T2.5](types.md#t2-5)). Below, `g(n)` makes
-`n` an `i64`, and `m` follows.
+Assigning to a variable typed `typeof x` has no effect on the type of `x`, although an ordinary use
+of `x` can decide it ([statements.md §S2.2](statements.md#s2-2), [T2.5](types.md#t2-5)). Below,
+`g(n)` makes `n` an `i64`, and `m` follows.
 
 ```vl
 let n = 1

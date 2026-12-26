@@ -150,7 +150,7 @@ widened this way.
 - **One type:** delivered to two types that store it differently, it is built as the wider and refused at
   the narrower. Where neither is wider, it is refused at both.
 - **A parameter** is not fresh inside its function, and neither is a binding that holds one. What the body
-  does with it decides the type its literal is built at ([functions.md §T9.5](functions.md#t9-5)).
+  does with it decides the type its literal is built at ([functions.md §T9.5b](functions.md#t9-5b)).
 - **A call's result** is fresh when the record is a literal, written in the function or in the call, that
   no annotation has given a type and nothing else holds. The function reads it at the type the result is
   delivered to.
