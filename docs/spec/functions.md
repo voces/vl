@@ -1361,16 +1361,14 @@ the rest, of each function's result at the call's argument types. A call through
 function type is written has that type's result; the set types a call only where no function type
 is written. The functions are every one that
 may reach the called value by any write or delivery in the module ([modules.md §M7.1](modules.md#m7-1):
-an importer's write into a slot whose function type the exporter does not write may write only a
-function the exporter's set holds, since that set is the export's layout, and one into a slot with a
-written function type is checked against that type), wherever it is written: a write
+an importer's write into a slot of an export follows [T9.14a](#t9-14a)), wherever it is written: a write
 after the call counts, and a write through a list, record or map counts for every container that
 value may name, so the set does not depend on the order the program is written in. This holds at a
 binding read by name too: a call is typed by every write to its callee, not the most recent one
 ([narrowing.md §N4.1](narrowing.md#n4-1) narrows what the callee reads as a value, not the set a
 call through it may run). The set may
 hold a function that never runs at that call: it widens the call's type, and if it cannot take the
-call's arguments the call is refused. It never leaves one out. When a function the set may hold returns nothing, the call gives nothing and is a statement ([types.md §T1.4](types.md#t1-4)): reading its result is refused. A `let` keeps its initialiser's seed instead ([T9.15](#t9-15)). An `is` test on the callee
+call's arguments the call is refused. It never leaves out a function the module itself puts there. When a function the set may hold returns nothing, the call gives nothing and is a statement ([types.md §T1.4](types.md#t1-4)): reading its result is refused. A `let` keeps its initialiser's seed instead ([T9.15](#t9-15)). An `is` test on the callee
 narrows the set, for the calls it guards, to the functions that fit the tested type; a write does
 not ([narrowing.md §N4.1](narrowing.md#n4-1)). A write an imported function makes through a
 parameter counts, as part of that function's type from its own module
@@ -1414,6 +1412,82 @@ in the set and returns their join.
 > make moving a line change whether a program compiles. Counting a write through any alias of a
 > container makes the set order-free; the price is precision where a binding is re-pointed after a
 > write, never a function left out.
+
+<a id="t9-14a"></a>**T9.14a** A module can export a list of functions for other modules to add to. A
+function can be added when it fits the type of the functions in the list.
+
+```vl
+// file: lib.vl
+export const pages = [(q: string) => q]
+export function serve(q: string) {
+  for p in pages { print(p(q)) }
+}
+// file: main.vl
+import { pages, serve } from "./lib"
+
+pages.push((q: string) => q + "!")
+serve("a") // prints a, a!
+```
+
+```vl
+// file: lib.vl
+export const pages = [(q: string) => q]
+// file: main.vl
+import { pages } from "./lib"
+
+pages.push((n: i32) => "\{n}") // refused: expected (string) => string
+```
+
+The same holds for a function in a map or a record field.
+
+The type is the one written on the list. If none is written, it is the one inferred from the exporting
+module alone, as for every export. A function whose parameters have no types has a full type too:
+
+| in the list | type | what it means |
+|---|---|---|
+| `(q) => q` | `<T>(T) => T` | takes anything and returns a value of the same type |
+| `(q) => q.name` | `<T>({ name: T }) => T` | takes a record with a `name` and returns what `name` holds |
+| `(a, b) => a + b` | no way to write it yet | takes two values that can be added and returns the type of their sum |
+
+A function *fits* when it can be used as that type ([T8.3](#t8-3)): it takes everything the type takes,
+and what it returns can be used as what the type returns. This counts everything the type takes, not
+only what the program passes:
+- `(x) => x` fits `(q) => q`. `(x: i32) => x + 1` does not, because it takes only an `i32`.
+- `(q) => q.name + "!"` does not fit `(q) => q.name`, because a `name` that is a number cannot be
+  added to a string.
+- `(a, b) => a * b` does not fit `(a, b) => a + b`, because strings can be added but not multiplied.
+
+```vl
+// file: lib.vl
+export const pages = [(q) => q]
+// file: main.vl
+import { pages } from "./lib"
+
+pages.push((q: i32) => q + 1) // refused: cannot write a lambda into a container an export holds
+```
+
+If the list holds several functions:
+- If they take the same parameters, they share one type, which returns the join of their results
+  ([types.md §T3.6](types.md#t3-6)). `[(q: string) => 1, (q: string) => "a"]` holds
+  `(string) => i32 | string`.
+- If they need different things of a parameter, the shared type takes only what has them all.
+  `[(q) => q.name, (q) => q.age]` takes a record with a `name` and an `age`.
+- If a parameter's type is written in one function and not in another, the written type counts for
+  both. A type parameter such as `<T>` counts as not written.
+- If their written parameter types differ, the list holds a union of function types. A new function has
+  to fit one member. If it fits several, [types.md §T3.1](types.md#t3-1) picks the one of its own type; a
+  function with a parameter type not written is refused.
+
+An empty list takes its type from the exporting module's own uses ([records.md §T6.1](records.md#t6-1)). If
+there are none, nothing can be added from outside until its type is written.
+
+A call through the list may then run a function its own module never saw. What such a call can change
+is in [narrowing.md §N5.1a](narrowing.md#n5-1a).
+
+> Why: An export has one type, whoever imports it ([modules.md §M7.1](modules.md#m7-1)). A list of functions is
+> no exception: a function added to it is checked as a string added to an exported `string[]` is.
+
+> Status: partial: where no function in the list has all its parameter types written, only a function the list already holds can be added.
 
 <a id="t9-15"></a>**T9.15** An un-annotated `let` of functions keeps, from its initialiser,
 whether its calls return a value, as an annotated one keeps its type
