@@ -99,6 +99,10 @@ After null alone, the first other value `T` gives the name `T | null`.
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
 
+Each use notes the test that it stands under (`opens.vl:usedIn`). Where two tests need types of which neither fits the
+other, and no use outside a test says which, the second use is refused (T6.1), or the call where a function has both
+(`opens.vl:apartIn`).
+
 "Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
 that type and becomes what gave it.
 
@@ -134,6 +138,14 @@ A variable that functions share is made at a wider type by a use of its own name
 lists it (`Made.held`), and is never made at a type which that value does not have.
 A `const` with no type that begins as another name's value is made again by way of that name
 (`compiler/core/stmts.vl:cellBody`), so both hold it at one type.
+
+**Tests of an empty container.** In the arm of a type test, a use of a container that nothing gave a type yet gives it the
+tested one ([T6.1](../../spec/records.md#t6-1)). `OpenType.arm` says that only arms did, and `OpenType.outside` that a use
+elsewhere decides, which drops what the arms gave (`compiler/core/opens.vl:usedOutside`). Code that only looks into the
+container gets another one, as empty, of the tested type or else of what the code asks for
+(`compiler/core/build_lists.vl:lookedAt`). A std function does
+so where its body says no more of its first parameter than `.length`, an index or a `for`
+(`compiler/core/calls.vl:looksInto`).
 
 **Loops over strings.** `for c, i in s` gives each code point and its number
 (`compiler/core/stmts.vl:textLoop`). It reads one that is a single byte as it is, and has any other decoded.
