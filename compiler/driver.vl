@@ -99,6 +99,7 @@ import {
   P,
   Param,
   Paren,
+  PbTail,
   Program,
   RetStmt,
   SHAPE_FIELD,
@@ -5422,7 +5423,13 @@ function modParseAll(skim: boolean = false): i32[] {
 
 // A module of a skimmed parse: the lengths of the tables before it (`pbSideOpen`), what stands for its
 // bodies until they are read, and what the next build may know of it.
-type Skim = { open: i32[], known: Outline | null, made: Outline | null }
+type Skim = {
+  open: i32[],
+  known: Outline | null,
+  made: Outline | null,
+  // Whether `readBodiesFrom` is to parse it.
+  wanted: boolean,
+}
 let skims: Skim[] = []
 
 // The lengths past `open` that `Outline.sizes` has.
@@ -5458,7 +5465,7 @@ function modSkim(m: i32): i32 {
     if P.diags.length == open[4] && i32ListEq(sizesFrom(open), known.sizes) {
       parseFlagsTake()
       parseFlagsMerge(flags | known.flags)
-      skims.push({ open, known, made: null })
+      skims.push({ open, known, made: null, wanted: false })
       return root
     }
     while P.diags.length > open[4] { P.diags.pop() }
@@ -5488,6 +5495,7 @@ function modSkim(m: i32): i32 {
       open,
       known: null,
       made: if clean { { gaps: bodies.made, cuts, sizes: sizesFrom(open), flags: own, homes } } else { null },
+      wanted: false,
     },
   )
   return root
@@ -5513,31 +5521,72 @@ function skimOf(at: i32): i32 {
 
 function readBodiesOf(o: i32) {
   if o < 0 || skims[o].known == null { return 0 }
-  const s = skims[o]
-  s.known = null
-  const last = o + 1 == skims.length
-  const later = if last { pbSideOpen() } else { skims[o + 1].open }
-  const tail = pbTailTake(later)
-  pbSideCut(s.open)
-  const cut = pbSideOpen()
-  externSetMod(modLoadMod[o])
-  P.pos = tokStreamLen()
-  vcLoadToksMod(modLoadMod[o])
-  parseProgram()
-  const now = pbSideOpen()
-  // Another number of nodes would have every later number mean another.
-  if now[0] != later[0]
-    || now[1] != later[1]
-    || now[2] != later[2]
-    || now[3] != later[3] {
-    __trap__()
+  return readBodiesFrom(o)
+}
+
+// Parses the bodies of every module that one of `nodes` is of. The rows of all other modules are moved once,
+// however many modules that is.
+export function readBodiesOfAll(nodes: i32[]) {
+  let first = skims.length
+  for at in nodes {
+    const o = skimOf(at)
+    if o >= 0 && skims[o].known != null {
+      skims[o].wanted = true
+      if o < first { first = o }
+    }
   }
-  pbTailPut(tail)
-  const again = { open: s.open, end: later, cut, now }
-  let k = o + 1
+  if first == skims.length { return 0 }
+  return readBodiesFrom(first)
+}
+
+// Parses the bodies of module `o` and of each wanted one after it. The rows of the others are taken out from the
+// last on, and put back in their order.
+function readBodiesFrom(o: i32) {
+  skims[o].wanted = true
+  let end = pbSideOpen()
+  const tails: PbTail[] = []
+  let k = skims.length - 1
+  while k > o {
+    if skims[k].wanted {
+      pbSideCut(skims[k].open)
+    } else {
+      tails.push(pbTailTake(skims[k].open))
+    }
+    k = k - 1
+  }
+  pbSideCut(skims[o].open)
+  k = o
   while k < skims.length {
-    skims[k].open = pbOpenMoved(skims[k].open, again)
+    const s = skims[k]
     k = k + 1
+    if !s.wanted {
+      const tail = tails.pop()
+      if tail != null { pbTailPut(tail) }
+      continue
+    }
+    s.wanted = false
+    s.known = null
+    const later = if k == skims.length { end } else { skims[k].open }
+    const cut = pbSideOpen()
+    externSetMod(modLoadMod[k - 1])
+    P.pos = tokStreamLen()
+    vcLoadToksMod(modLoadMod[k - 1])
+    parseProgram()
+    const now = pbSideOpen()
+    // Another number of nodes would have every later number mean another.
+    if now[0] != later[0]
+      || now[1] != later[1]
+      || now[2] != later[2]
+      || now[3] != later[3] {
+      __trap__()
+    }
+    const again = { open: s.open, end: later, cut, now }
+    let j = k
+    while j < skims.length {
+      skims[j].open = pbOpenMoved(skims[j].open, again)
+      j = j + 1
+    }
+    end = pbOpenMoved(end, again)
   }
   return 0
 }
