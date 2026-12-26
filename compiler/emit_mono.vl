@@ -35,6 +35,7 @@ import {
   mfrParentOf,
   monoProgHeldStamp,
   monoProgTop,
+  noProgNames,
 } from "./mono_cols"
 import {
   monoLamTplNote,
@@ -25800,44 +25801,43 @@ function monoTopFnUnnamed(fx: i32): boolean {
   if f is FuncDecl { nm = f.fnName }
   if nm != "" && monoNameIsExported(nm) { return false }
   if nm == "" || criFnIsAnonLambda(fnStmtsPosOf(fx)) {
-    nm = ""
-    for st in monoProgStmts {
-      if nm == "" { nm = monoConstNameOfInit(st, fx) }
-    }
+    monoProgNamesIdent("")
+    nm = monoProgNames.inits[fx] ?? ""
     if nm == "" || monoNameIsExported(nm) { return false }
   }
   return !monoProgNamesIdent(nm)
 }
 
-// The identifiers the program's statements name (`monoSubtreeNamesIdent` over each), and whether
-// a walk passed its depth bound, which answers every name; banked like `monoProgTop`.
-let monoProgNames: Map<string, boolean> = Map()
-let monoProgNamesDeep = false
-let monoProgNamesStamp = 0 - 1
+// Banked like `monoProgTop`. A walk that passed its depth bound answers every name.
+let monoProgNames = noProgNames()
 
 // Whether some statement of the program mentions the identifier `nm`.
 function monoProgNamesIdent(nm: string): boolean {
-  const stamp = monoArenaStamp() + monoProgStmts.length
-  if stamp != monoProgNamesStamp {
-    // The program's nodes are the ones `monoProgTop` holds, read off its walk at this stamp.
-    monoProgTopOf(-1)
-    const names: Map<string, boolean> = Map()
-    const top = monoProgTop
-    if !monoProgTopDeep {
-      let ix = 0
-      while ix < top.length {
-        if top[ix] != -2 {
-          const n = nodeAt(ix)
-          if n is Ident { names[n.identName] = true }
+  monoProgTopOf(-1)
+  if monoProgHeldStamp != monoProgNames.stamp {
+    const named = Set<string>()
+    const inits: Map<i32, string> = Map()
+    for t, ix in monoProgTop {
+      if t == -2 || monoProgTopDeep { continue }
+      const n = nodeAt(ix)
+      if n is Ident { named.add(n.identName) }
+    }
+    for st in monoProgStmts {
+      const stack: i32[] = [st]
+      while stack.length > 0 {
+        const cur = stack.pop() ?? -1
+        if cur < 0 || cur >= P.nodes.length { continue }
+        const n = nodeAt(cur)
+        if n is LetDecl && !inits.has(n.letInit) {
+          const bn = monoConstInitName(cur, n.letInit)
+          if bn != "" { inits[n.letInit] = bn }
         }
-        ix = ix + 1
+        if !(n is FuncDecl) || cur == st { nodeChildrenPush(cur, stack) }
       }
     }
-    monoProgNames = names
-    monoProgNamesDeep = monoProgTopDeep
-    monoProgNamesStamp = stamp
+    monoProgNames = { named, inits, stamp: monoProgHeldStamp }
   }
-  return monoProgNamesDeep || (monoProgNames[nm] ?? false)
+  return monoProgTopDeep || monoProgNames.named.has(nm)
 }
 
 // The name of the un-annotated `const` in the subtree at `ix` whose initializer is `init`, or "".
@@ -26589,10 +26589,8 @@ export function monomorphize(stmts: i32[]) {
   monoRegisterElabJoinRows()
   monoProgHeldStamp = 0 - 1
   monoProgTopDeep = false
-  monoProgNamesStamp = 0 - 1
   monoProgTop = []
-  monoProgNames = Map()
-  monoProgNamesDeep = false
+  monoProgNames = noProgNames()
   monoNoRename = []
   monoBundleReads = []
   monoArmCall = -1
@@ -28092,7 +28090,7 @@ export function phaseRelease_emit_mono(p: i32) {
     monoPinHoleT = []
     monoProgLamNames = []
     monoProgLetBySid = []
-    monoProgNames = Map()
+    monoProgNames = noProgNames()
     monoReachStmts = []
     monoRetDeliveredAt = Map()
     monoRetWidenFns = Map()

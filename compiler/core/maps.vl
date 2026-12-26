@@ -5,7 +5,7 @@
 // reads (`values.vl:Maybe`), and no value that may be null is made.
 
 import { bumpElement, stillKnown } from "./nulls"
-import { BinExpr, Call, Ident, NumLit, StrLit } from "../ast"
+import { BinExpr, Call } from "../ast"
 import {
   MAP_OP_CLEAR,
   MAP_OP_DELETE,
@@ -39,15 +39,33 @@ import {
 } from "./lists"
 import { maybe, takes } from "./list_methods"
 import { given, isOpen, openAt } from "./opens"
-import { isBox, membersOf, same, shapeOf, unionOf } from "./shapes"
-import { BOOL, I32, NEVER, NOTHING, NULL, TypeNode, VOID } from "./table"
-import { listOf, mapOf, setOf } from "./types"
-import { eachWay, landsAs, waysOf } from "./unions"
+import { plainly } from "./costs"
+import {
+  isBox,
+  membersOf,
+  same,
+  shapeMembers,
+  shapeOf,
+  unionOf,
+} from "./shapes"
+import {
+  BOOL,
+  I32,
+  NEVER,
+  NOTHING,
+  NULL,
+  TypeNode,
+  UNKNOWN,
+  VOID,
+} from "./table"
+import { listOf, mapOf, setOf, slotType } from "./types"
+import { eachWay, landsAs } from "./unions"
 import {
   Value,
   Walk,
   factAt,
   fault,
+  finds,
   held,
   isAsked,
   isGone,
@@ -61,7 +79,7 @@ import {
   unbuilt,
 } from "./values"
 import { typeAt as writtenAt } from "./tops"
-import { callHasTyArgs, callTyArgsOf, nodeAt } from "./tree"
+import { callHasTyArgs, callTyArgsOf } from "./tree"
 
 // ── types ───────────────────────────────────────────────────────────────────
 
@@ -242,6 +260,12 @@ export function readEntry(w: Walk, p: Place, node: i32): Value {
     return noValue()
   }
   if isMaps(w, p.list.ty) { return eachEntry(w, p, node) }
+  finds(
+    w,
+    node,
+    neverHoldsNull(w, p.list.ty),
+    plainly("reads present", p.list.ty, node, ""),
+  )
   const asked = isAsked(w, node)
   const key = keyIn(w, p, true)
   if key == null { return noValue() }
@@ -289,6 +313,14 @@ function eachEntry(w: Walk, p: Place, node: i32): Value {
   })
   w.asks = asks
   return plain(ty, v)
+}
+
+// Whether no value of map type `ty` is null, whatever the caller chose.
+function neverHoldsNull(w: Walk, ty: i32): boolean {
+  const n = mapNode(w, ty)
+  if n == null { return false }
+  const ms = shapeMembers(w.ts, shapeOf(w.ts, slotType(w.ts, n.kids[1])))
+  return !ms.includes(NULL) && !ms.includes(UNKNOWN)
 }
 
 // The value at entry `at` of map `m` of type `ty`, counted from `from`: 1 as a find gives it, 0 as a walk does.
@@ -500,17 +532,16 @@ export function mapMethod(
 
 const SEVERAL = "this part of several types of map"
 
-// The call `n` of method `name` on `v`, one of several types of map or set, as each of them in an arm of its own. The
-// argument is a name or a literal, so that each arm may read it.
+// The call `n` of method `name` on `v`, one of several types of map or set whose keys are of one, as each of them in
+// an arm of its own, or null where no map has the method.
 export function severalMethod(
   w: Walk,
   v: Value,
   name: string,
   n: Call,
   node: i32,
-): Value {
-  const ts = w.ts
-  const ms = membersOf(ts, v.ty)
+): Value | null {
+  const ms = membersOf(w.ts, v.ty)
   if name == "get" && !isSet(w, ms[0]) {
     if !takes(w, n, node, name, 1, 1) { return noValue() }
     const m = named(w, v)
@@ -525,28 +556,95 @@ export function severalMethod(
       node,
     )
   }
-  const arg = if n.callArgs.length == 1 { nodeAt(n.callArgs[0]) } else { null }
-  const lists = ["keys", "values"].includes(name) && n.callArgs.length == 0
-  const has = name == "has"
-    && (arg is Ident || arg is StrLit || arg is NumLit)
-    && ms.every((m) => same(ts, keyRead(w, m), keyRead(w, ms[0])))
-  if !isBox(ts, v.ty)
-    || !lists && !has
-    || waysOf(ts, v.ty).some((t) => mapNode(w, t) == null) {
-    return unbuilt(w, node, SEVERAL)
+  const lists = name == "keys" || name == "values"
+  const keyed = name == "has" || name == "delete"
+  if !isBox(w.ts, v.ty)
+    || !lists && !keyed && name != "clear"
+    || keyed && ms.some((m) => !same(w.ts, keyRead(w, m), keyRead(w, ms[0]))) {
+    const known = lists
+      || keyed
+      || ["clear", "get", "set", "add"].includes(name)
+    return if known { unbuilt(w, node, SEVERAL) } else { null }
   }
-  const at = if name == "values" { 1 } else { 0 }
-  const kid = (m: i32): i32 => {
-    const x = mapNode(w, m)
-    return if x == null { NEVER } else { x.kids[if x.kids.length > 1 { at } else { 0 }] }
+  if !takes(
+      w,
+      n,
+      node,
+      name,
+      if keyed { 1 } else { 0 },
+      if keyed { 1 } else { 0 },
+    ) {
+    return noValue()
   }
-  const ty = if has { BOOL } else { unionOf(ts, ms.map((m) => listOf(ts, kid(m), false))) }
+  const writes = name == "clear" || name == "delete"
+  if writes
+    && !ms.every((m) => mapWritable(w, plain(m, v.op), node, "`." + name + "()`")) {
+    return noValue()
+  }
+  const all = named(w, v)
+  if lists {
+    const at = if name == "keys" || isSet(w, ms[0]) { 0 } else { 1 }
+    const ty = unionOf(
+      w.ts,
+      ms.map(
+        (m) => listOf(w.ts, mapNode(w, m)?.kids[at] ?? NEVER, false),
+      ),
+    )
+    return plain(
+      ty,
+      eachWay(w, all, ty, (x) => {
+        const l = partsOf(w, x, at == 0, node)
+        return w.run.restored(w, l.op, l.ty, ty)
+      }),
+    )
+  }
+  if name == "clear" {
+    w.b.node = node
+    eachWay(w, all, VOID, (x) => {
+      stmt(
+        w.b,
+        {
+          efRhs: { hoOp: MAP_OP_CLEAR, hoShape: -1, hoArgs: [x.op], hoHit: false },
+        },
+      )
+      return ovOf(-1)
+    })
+    return plain(VOID, ovOf(-1))
+  }
+  const from = w.b.at.length
+  const k = w.run.expr(w, n.callArgs[0], keyRead(w, ms[0]))
+  if k.ty == VOID { fault(w, n.callArgs[0], { q: "novalue" }) }
+  if k.ty == NEVER || k.ty == VOID { return noValue() }
+  stillKnown(w, all, v.tick)
+  const key = keyIn(
+    w,
+    {
+      list: plain(ms[0], all.op),
+      at: k,
+      marks: [from, w.b.at.length],
+      node: n.callArgs[0],
+    },
+    false,
+  )
+  if key == null { return noValue() }
+  w.b.node = node
   return plain(
-    ty,
-    eachMap(w, v.ty, v.op, ty, (t, m) => {
-      const x = mapMethod(w, plain(t, m), name, n, node)
-      return if isGone(x.ty) { x.op } else { w.run.restored(w, x.op, x.ty, ty) }
-    }),
+    BOOL,
+    eachWay(
+      w,
+      all,
+      BOOL,
+      (x) => let_(
+        w.b,
+        BOOL,
+        {
+          hoOp: if name == "has" { MAP_OP_FIND } else { MAP_OP_DELETE },
+          hoShape: -1,
+          hoArgs: [x.op, key],
+          hoHit: name == "has",
+        },
+      ),
+    ),
   )
 }
 

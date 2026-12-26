@@ -288,20 +288,65 @@ export type Layouts = {
   arms: Arm[][],
 }
 
-// The closed table of `logs`, one log per module.
-export function layoutsOf(ts: Types, logs: Puts[]): Layouts {
-  const given: Map<i32, i32[]> = Map()
+// The closed table of `logs`, one log per module. A record is given to a slot only where the program makes one
+// with its fields, which `made` names by `fieldsOf`; null takes every one for made.
+export function layoutsOf(
+  ts: Types,
+  logs: Puts[],
+  made: Set<string> | null = null,
+): Layouts {
+  const out = valuesOf(ts, logs)
   // Slots that are stored alike share their layouts, whoever they are written by.
   for at, ps in closed(ts, logs, (slot) => erased(ts, slot)) {
     if !varies(ts, at) { continue }
     const own = ownLayout(ts, at)
-    const out: Map<i32, boolean> = Map()
+    const others: Map<i32, boolean> = Map()
     for p in ps {
       const l = ownLayout(ts, erased(ts, p.own))
-      if l != own { out[l] = true }
+      if l != own && (made == null || isMade(ts, l, made)) { others[l] = true }
     }
-    given[at] = out.keys()
+    out.given[at] = others.keys()
   }
+  return out
+}
+
+// Whether some value has layout `l`: one of a record's needs a record that is made with its fields. What a test
+// shows of a record has the fields of two types, and most such pairs are no record of the program.
+function isMade(ts: Types, l: i32, made: Set<string>): boolean {
+  return inside(ts, l).form != "record"
+    || fieldsOf(ts, l).some((x) => made.has(x))
+}
+
+// The names of the fields of each record that `t` is made of, as one text whatever their order.
+export function fieldsOf(ts: Types, t: i32): string[] {
+  const n = typeAt(ts, plainOf(ts, t))
+  return shapeMembers(
+    ts,
+    if n.form == "held" { n.kids[0] } else { plainOf(ts, t) },
+  )
+    .map((m) => inside(ts, m))
+    .filter((x) => x.form == "record")
+    .map((x) => inOrder(x.names))
+}
+
+// `names` as one text, in the order of the alphabet.
+function inOrder(names: string[]): string {
+  const left = names.slice(0, names.length)
+  let out = ""
+  while left.length > 0 {
+    let at = 0
+    for x, i in left {
+      if x < left[at] { at = i }
+    }
+    out += left[at] + " "
+    left[at] = left[left.length - 1]
+    left.pop()
+  }
+  return out
+}
+
+// The part of that table that says which values a slot holds, without the layouts it is given.
+export function valuesOf(ts: Types, logs: Puts[]): Layouts {
   const values = closed(ts, logs, (slot) => shapeOf(ts, slot))
   const kept: Map<i32, Put[]> = Map()
   const owns: Map<i32, i32[]> = Map()
@@ -324,7 +369,7 @@ export function layoutsOf(ts: Types, logs: Puts[]): Layouts {
     }
   }
   return {
-    given,
+    given: Map(),
     values,
     kept,
     owns,

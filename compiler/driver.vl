@@ -1369,31 +1369,34 @@ export function parsedModules(whole: boolean): ParsedModule[] {
   if modOrderGraph(whole) != 0 { return [] }
   const roots = modParseAll(!whole)
   const out: ParsedModule[] = []
+  const named = (local: string, d: i32, name: string): Declared => {
+    // An operator is declared under a quoted name.
+    if local[0] == '"' {
+      const op = local.slice(1, local.length - 1)
+      return { local: op, key: modKeys[d], name: op }
+    }
+    const from = modExportOrigin(d, name)
+    return { local, key: modKeys[from.oMod], name: from.oName }
+  }
+  // By module, what it imports and what it exports.
+  const takes: Declared[][] = modKeys.map((_k) => [])
+  const gives: Declared[][] = modKeys.map((_k) => [])
+  const taken = modKeys.map((_k) => false)
+  for m in modOrder { taken[m] = modKeys[m] != INTR_KEY }
+  for r in imps {
+    if taken[r.mod] && r.name != "" && impWritten(r) {
+      takes[r.mod].push(named(r.local, modIndexOfKey(r.key), r.name))
+    }
+  }
+  for x in exps {
+    if taken[x.mod] { gives[x.mod].push(named(x.name, x.mod, x.name)) }
+  }
+  for x in reExps {
+    if taken[x.mod] { gives[x.mod].push(named(x.name, x.mod, x.name)) }
+  }
   for root, o in roots {
     const m = modOrder[o]
-    if modKeys[m] == INTR_KEY { continue }
-    const named = (local: string, d: i32, name: string): Declared => {
-      // An operator is declared under a quoted name.
-      if local[0] == '"' {
-        const op = local.slice(1, local.length - 1)
-        return { local: op, key: modKeys[d], name: op }
-      }
-      const from = modExportOrigin(d, name)
-      return { local, key: modKeys[from.oMod], name: from.oName }
-    }
-    const rows: Declared[] = []
-    for r in imps {
-      if r.mod == m && r.name != "" && impWritten(r) {
-        rows.push(named(r.local, modIndexOfKey(r.key), r.name))
-      }
-    }
-    const exports: Declared[] = []
-    for x in exps {
-      if x.mod == m { exports.push(named(x.name, m, x.name)) }
-    }
-    for x in reExps {
-      if x.mod == m { exports.push(named(x.name, m, x.name)) }
-    }
+    if !taken[m] { continue }
     const last = o + 1 == roots.length
     out.push(
       {
@@ -1408,8 +1411,8 @@ export function parsedModules(whole: boolean): ParsedModule[] {
           tokEnd: if last { tokStreamLen() } else { modLoadStart[o + 1] },
         },
         dep: modIsDep(m),
-        imports: rows,
-        exports,
+        imports: takes[m],
+        exports: gives[m],
         hosts: parsedHosts(m),
         hostVars: parsedHostVars(root),
         aside: modAside[m],
@@ -1453,10 +1456,12 @@ export function reportRedundant(node: i32, ty: string) {
 export function reportSite(node: i32, code: string) {
   const table: PlTable = match code {
     "site plus" => "plus"
-    "site strIdx" => "strIdx"
+    "site strIdx" | "site present" => "strIdx"
     _ => "scalar"
   }
-  plSites.push({ table, node })
+  plSites.push(
+    { table, node, answer: if code == "site present" { 2 } else { 1 } },
+  )
 }
 
 // Reports a type error of the other build's: at token `tok`, or at `node` where it names none.
@@ -1647,15 +1652,15 @@ function checkSrcOnce(): i32 {
 }
 
 // ── the typed sites the last check banked, for the lint ─────────────────────────
-// Per module and byte offset: `+` left operands and index receivers that checked as a string,
-// and reads under a discarded operator statement that checked as a plain scalar. Only a lint
-// paired with that check reads them (`lintUseCheck`): equal text is another program elsewhere.
+// Per module and byte offset: `+` left operands that checked as a string, index receivers that did
+// or that checked as a map without null (2), and reads under a discarded operator statement that
+// checked as a plain scalar. Only a lint paired with that check reads them (`lintUseCheck`).
 let plSrcs: string[] = []
 let plLinks: Map<i32, i32>[] = []
 let plStrIdx: Map<i32, i32>[] = []
 let plScalar: Map<i32, i32>[] = []
 // The sites of the other build.
-let plSites: { table: PlTable, node: i32 }[] = []
+let plSites: { table: PlTable, node: i32, answer: i32 }[] = []
 let plGen = 0
 let plBankGen = -1
 let plArmed = false
@@ -1714,11 +1719,11 @@ function plusLinksBank(): i32 {
   return 0
 }
 
-// The checker's three site tables `plBankSites` folds.
+// The checker's site tables `plBankSites` folds.
 type PlTable = "plus" | "strIdx" | "scalar"
 
-// Fold the checker's rows of `table` into `banks`, one map per module: a site reads 1 only
-// when every check of it answered 1.
+// Fold the checker's rows of `table` into `banks`, one map per module: a site reads what
+// every check of it answered, and 0 where they differ.
 function plBankSites(banks: Map<i32, i32>[], table: PlTable): i32 {
   const n = match table {
     "plus" => plusLinkCount()
@@ -1748,8 +1753,8 @@ function plBankSites(banks: Map<i32, i32>[], table: PlTable): i32 {
       if m >= 0 && m < banks.length {
         const bank = banks[m]
         const off = tokStart(tk)
-        const was = bank[off] ?? 1
-        bank[off] = if was == 1 && v == 1 { 1 } else { 0 }
+        const was = bank[off] ?? v
+        bank[off] = if was == v { v } else { 0 }
       }
     }
     i = i + 1
@@ -1757,7 +1762,7 @@ function plBankSites(banks: Map<i32, i32>[], table: PlTable): i32 {
   for x in plSites {
     const tk = if x.table == table { nodeTokOf(x.node) } else { -1 }
     const m = if tk < 0 { -1 } else { modOfTok(tk) }
-    if m >= 0 && m < banks.length { banks[m][tokStart(tk)] = 1 }
+    if m >= 0 && m < banks.length { banks[m][tokStart(tk)] = x.answer }
   }
   return 0
 }
@@ -2025,10 +2030,10 @@ function plSitesKnown() {
     if m < 0 { continue }
     const table = match x.table {
       "plus" => 0
-      "strIdx" => 1
+      "strIdx" => if x.answer == 2 { 3 } else { 1 }
       "scalar" => 2
     }
-    const k = (x.node - skims[o].open[0]) * 3 + table
+    const k = (x.node - skims[o].open[0]) * 4 + table
     // A walk comes to most of them in the order of the text.
     const at = nums[m]
     at.push(k)
@@ -2049,7 +2054,7 @@ function plSitesKnown() {
     plTexts[m] = text
     plKnown[m] = build.lintHad(modKeys[m], text)
   }
-  const left: { table: PlTable, node: i32 }[] = []
+  const left: { table: PlTable, node: i32, answer: i32 }[] = []
   for x, i in plSites {
     if homes[i] < 0 || plKnown[homes[i]] == null {
       readBodies(x.node)
@@ -5223,8 +5228,8 @@ function modNotExportedNote(
 }
 
 // Fills the missing-import index for this graph, once, before any diagnostic can ask it.
-// A re-export joins only when its origin exports no such name, i.e. under a new name;
-// otherwise it names a declaration already indexed, and the declaring module is the answer.
+// A re-export under a new name joins as an export. Under the name its declaration has, that is
+// indexed already, and the re-export is the answer only where its module is imported already.
 function modMissingImportIndex() {
   // The written imports only: an injected home edge is no import a hint can tell the author to edit.
   const wMod: i32[] = []
@@ -5240,12 +5245,11 @@ function modMissingImportIndex() {
     }
   }
   mimpBegin(modKeys, wMod, wKey, wSpec, wLocal)
-  for x in exps { mimpAddExport(x.name, x.mod) }
+  for x in exps { mimpAddExport(x.name, x.mod, -1) }
   for x in reExps {
-    const origin = modIndexOfKey(x.key)
-    if origin < 0 || !modExportsHas(origin, x.name) {
-      mimpAddExport(x.name, x.mod)
-    }
+    const from = modExportOrigin(x.mod, x.name)
+    const same = from.oMod != x.mod && from.oName == x.name
+    mimpAddExport(x.name, x.mod, if same { from.oMod } else { -1 })
   }
   return 0
 }

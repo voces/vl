@@ -3,6 +3,7 @@
 // another, `restored` writes what that takes.
 
 import { every, find, includes, some } from "std:array"
+import { Ident } from "../ast"
 import { OImm, OStr, Opnd, ovOf, sIf } from "../ir"
 import {
   BOX_IS,
@@ -39,7 +40,9 @@ import {
   literalBase,
   membersOf,
   placesIn,
+  rootOf,
   same,
+  shapeMembers,
   shapeOf,
   structure,
   unionOf,
@@ -63,10 +66,12 @@ import {
   Types,
   VOID,
   node,
+  pairKey,
   sortOf,
   typeAt,
 } from "./table"
 import { mixes, split, works } from "./joins"
+import { nodeAt } from "./tree"
 import { testedAs } from "./storage"
 import {
   boolLit,
@@ -81,6 +86,7 @@ import {
   Value,
   Walk,
   asDeclared,
+  bare,
   beside,
   choice,
   constant,
@@ -150,11 +156,6 @@ function waysIn(ts: Types, t: i32): Way[] {
     out[0] = x
   }
   return out
-}
-
-// The type of each way that a value of type `t` may be stored.
-export function waysOf(ts: Types, t: i32): i32[] {
-  return waysIn(ts, t).map((x) => x.ty)
 }
 
 // A member of `from` that `to` stores apart from another which `from` stores like it, or `NEVER`. Only a look at
@@ -371,14 +372,38 @@ export function viewed(w: Walk, v: Value, node: i32): Value {
 function viewedAs(w: Walk, v: Value, to: i32, node: i32): Value {
   const ts = w.ts
   testedAs(ts, w.puts, v.ty, node)
-  for m in membersOf(ts, v.ty) {
-    if !readAt(ts, m).every((k) => same(ts, heldAt(ts, k), to)) {
-      puts(w, m, to, node)
-    }
-  }
+  const key = pairKey(v.ty, to)
+  const had = ts.going[key]
+  const into = if had == null { membersOf(ts, v.ty).filter(
+    (m) => !readAt(ts, m).every((k) => same(ts, heldAt(ts, k), to)),
+  ) } else { had }
+  if had == null { ts.going[key] = into }
+  for m in into { puts(w, m, to, node) }
   const view = (x: Value) => if same(ts, ownOf(ts, x.ty), to) { x.op } else { step(w, to, BOX_VIEW, x.op, to) }
   if !isBox(ts, v.ty) { return plain(to, view(v)) }
+  if isSameIn(ts, v.ty, to) {
+    return plain(to, step(w, to, BOX_VIEW, v.op, to))
+  }
   return plain(to, eachWay(w, v, to, view))
+}
+
+// Whether a value of type `from`, of several types, is the same reference as a `to`: each member is a record,
+// which is stored as itself.
+function isSameIn(ts: Types, from: i32, to: i32): boolean {
+  return !hasArms(ts, from)
+    && !hasArms(ts, to)
+    && [from, to].every(
+    (t) => membersOf(ts, t).every((m) => isRecordIn(ts, m)),
+  )
+}
+
+// Whether member `m` is a record, also one that a slot gave or a test found.
+function isRecordIn(ts: Types, m: i32): boolean {
+  const own = ownOf(ts, m)
+  const n = typeAt(ts, own)
+  return shapeMembers(ts, if n.form == "held" { n.kids[0] } else { own }).every(
+    (k) => isRecord(ts, k),
+  )
 }
 
 // `v`, which a cast found to be an `x`, as the one record type that its operand is known to be of and that has an
@@ -454,6 +479,12 @@ function viewedApart(w: Walk, v: Value, node: i32): Value {
     }
   }
   const to = unionOf(ts, all)
+  if isBox(ts, v.ty) && isSameIn(ts, v.ty, to) {
+    return plain(
+      to,
+      if isBox(ts, to) { let_(w.b, to, { dvV: v.op, dvOp: "retag" }) } else { step(w, to, BOX_VIEW, v.op, to) },
+    )
+  }
   // What a test finds in one record is several members, which are stored alike.
   const each = (x: Value) => {
     const xs = membersOf(ts, x.ty)
@@ -596,9 +627,13 @@ function oneOfWays(
   const give = (v: Opnd) => {
     if out >= 0 { assign(w.b, out, v) }
   }
+  const live = w.live
   const outer = openBody(w.b)
   give(build(x))
   const then = closeBody(w.b, outer)
+  // A way that never ends leaves the others.
+  const thenLive = w.live
+  w.live = live
   w.b.at = []
   if ways.length > 1 {
     give(oneOfWays(w, o, from, ways.slice(1, ways.length), other, ty, build))
@@ -606,6 +641,7 @@ function oneOfWays(
     give(other())
   }
   const rest = closeBody(w.b, outer)
+  w.live = w.live || thenLive
   stmt(w.b, sIf(is_, then, rest, out, out >= 0))
   return ovOf(out)
 }
@@ -712,11 +748,16 @@ function ofWays(
 ): Value {
   const outer = openBody(w.b)
   const arms: Arm[] = []
+  const live = w.live
+  let ends = false
   for x in ways {
     w.b.at = []
+    w.live = live
     const value = go(plain(x.from, take(w, v.op, v.ty, x)))
     arms.push({ value, body: w.b.at })
+    ends = ends || w.live
   }
+  w.live = ends
   closeBody(w.b, outer)
   if arms.some((x) => isGone(x.value.ty)) { return noValue() }
   const ty = unionOf(w.ts, arms.map((x) => x.value.ty))
@@ -765,19 +806,27 @@ function put(w: Walk, o: Opnd, x: Way, to: i32): Opnd {
 // does not go where it is asked for (N1.2).
 export function seenAsKnown(w: Walk, v: Value, node: i32): Value {
   const ts = w.ts
-  const to = viewOf(ts, v.ty)
+  const had = ts.asShown[v.ty]
+  const right = if had == null { isShown(ts, v.ty) } else { had }
+  ts.asShown[v.ty] = right
+  return if right { viewed(w, v, node) } else { v }
+}
+
+// Whether a value of type `t` is read as what its tests showed.
+function isShown(ts: Types, t: i32): boolean {
+  const to = viewOf(ts, t)
+  const ms = membersOf(ts, t)
   if to == NEVER {
-    const right = membersOf(ts, v.ty).every(
+    return ms.every(
       (m) => !isHidden(ts, m)
         || readAt(ts, m).every((k) => agrees(ts, plainOf(ts, m), k, "value", [])),
     )
-    return if right { viewedApart(w, v, node) } else { v }
   }
   const k = slotType(ts, to)
-  const ms = membersOf(ts, v.ty)
-  if ms.some((m) => !agrees(ts, plainOf(ts, m), k, "value", [])) { return v }
-  const own = ms.filter((m) => hasAll(ts, ownOf(ts, m), k))
-  return if own.some((m) => deliver(ts, m, to, false).how == "refused") { v } else { viewed(w, v, node) }
+  return ms.every((m) => agrees(ts, plainOf(ts, m), k, "value", []))
+    && !ms.some(
+    (m) => hasAll(ts, ownOf(ts, m), k) && deliver(ts, m, to, false).how == "refused",
+  )
 }
 
 // A part stored at type `own` in a value whose place knows it, or whose test showed it, to be a `seen`.
@@ -905,8 +954,14 @@ export function literalInto(
   const own = literalOf(w.ts, v)
   if own < 0 { return null }
   const d = deliver(w.ts, own, to, true)
+  // A name for a constant is no literal (T10.2).
+  const isCalled = t != null && node >= 0 && nodeAt(bare(node)) is Ident
   if d.how == "refused" || v.called && isNew(w.ts, d.at) { return null }
-  const n = numberOf(w.ts, d.at)
+  if isCalled && isNew(w.ts, d.at) {
+    fault(w, node, { q: "expected", to, from: own, name: "" })
+    return ovOf(-1)
+  }
+  const n = numberOf(w.ts, rootOf(w.ts, d.at))
   return restored(
     w,
     if n < 0 { v.op } else { numberAt(w, v, n, node) },
