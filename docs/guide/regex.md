@@ -29,7 +29,7 @@ The syntax is that of JavaScript's `u` regexes, without backreferences (`\1`), l
 the time grows with the length of the text times the length of the pattern. As in JavaScript, `\w`
 and `\b` know only ASCII letters, so `é` is not part of a word.
 
-Flags go at the start, as in `(?i)dune`, or hold for one group, as in `(?i:vol) \d+`: `i` takes
+Flags go at the start, as in `(?i)dune`, which JavaScript doesn't have, or hold for one group, as in `(?i:vol) \d+`: `i` takes
 either case of an ASCII letter, `m` makes `^` and `$` match at every line, and `s` lets `.` take a
 line end. `é` and `É` stay different under `i`.
 
@@ -54,7 +54,8 @@ while m != null {
 ```
 
 `^` and `\b` still see the text before the byte, which `slice` would cut off. A regex that can match
-nothing needs a step forward in such a loop after an empty match; `findAll` makes that step itself.
+nothing needs `m.end + 1` in such a loop after an empty match, or it finds the same one again.
+`findAll` makes that step itself.
 
 ## Reading a match into a record
 

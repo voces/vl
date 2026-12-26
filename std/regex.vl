@@ -6,7 +6,7 @@
 // as JavaScript's `u` regexes do. One search takes time in the text times the pattern, never
 // exponential, and `findAll` may take that once per match. Offsets are bytes, as in `slice`; a byte
 // that isn't UTF-8 is U+FFFD. A pattern traps over 100 groups or 10,000 steps, about one per
-// character. Not here: backreferences, lookaround, `\p{…}`, a `split`.
+// character. Not here: backreferences, lookaround, `\p{…}`, case past ASCII, a `split`.
 
 import { filled } from "std:array"
 import { parseF64, parseI32, parseI64 } from "std:fmt"
@@ -14,6 +14,7 @@ import { max, min } from "std:math"
 import {
   codePoints,
   isAsciiAlnum,
+  isAsciiAlpha,
   isAsciiDigit,
   isAsciiHexDigit,
   join,
@@ -339,7 +340,7 @@ export function parseRegex(self: string): Regex | RegexError {
   }
   if r.cs.length > 2 && r.cs[0] == '(' && r.cs[1] == '?' {
     r.at = 2
-    const flags = flagsAt(r)
+    const flags = flagsAt(r, 0)
     if flags != null && skip(r, ')') { r.flags = flags } else { r.at = 0 }
   }
   const p = alternatives(r)
@@ -350,8 +351,11 @@ export function parseRegex(self: string): Regex | RegexError {
   return if bad != null { bad } else { p }
 }
 
-// The flags in force with the letters at `r.at` added, or null where there are none.
-function flagsAt(r: Reader): Flags | null {
+const FLAGS_MSG = "flags are `(?i)` at the pattern's start or `(?i:…)`, of `i`, `m` and `s`"
+
+// The flags in force with the letters at `r.at` added, or null where there are none. The group's `(`
+// is at `at`.
+function flagsAt(r: Reader, at: i32): Flags | null {
   const from = r.at
   const f = r.flags
   const out: Flags = {
@@ -359,12 +363,18 @@ function flagsAt(r: Reader): Flags | null {
     perLine: f.perLine,
     dotAll: f.dotAll,
   }
-  while true {
-    if skip(r, 'i') { out.anyCase = true }
-    else if skip(r, 'm') { out.perLine = true }
-    else if skip(r, 's') { out.dotAll = true }
-    else { return if r.at > from { out } else { null } }
+  while peek(r).isAsciiAlpha() || peek(r) == '-' {
+    const c = r.cs[r.at]
+    if r.cs.slice(from, r.at).includes(c) {
+      fail(r, at, "the flag `\{fromCodePoint(c)}` is written twice")
+    }
+    if c == 'i' { out.anyCase = true }
+    else if c == 'm' { out.perLine = true }
+    else if c == 's' { out.dotAll = true }
+    else { fail(r, at, FLAGS_MSG) }
+    r.at = r.at + 1
   }
+  return if r.at > from { out } else { null }
 }
 
 // Notes the first mistake, at character `at`.
@@ -511,14 +521,10 @@ function group(r: Reader, at: i32): Regex {
   let name = ""
   const outer = r.flags
   const isPlain = !skip(r, '?')
-  const flags = if isPlain { null } else { flagsAt(r) }
+  const flags = if isPlain { null } else { flagsAt(r, at) }
   if flags != null {
     if !skip(r, ':') {
-      fail(
-        r,
-        at,
-        "flags are `(?i)` at the pattern's start or `(?i:…)`, of `i`, `m` and `s`",
-      )
+      fail(r, at, FLAGS_MSG)
       return nothing()
     }
     isKept = false
@@ -717,14 +723,17 @@ function bothCases(ranges: readonly i32[]): i32[] {
   return out
 }
 
-// Adds to `out` the letters of `[low, high]` among the 26 from `first`, moved by `by`.
+// Adds to `out` the letters of `[low, high]` among the 26 from `first`, moved by `by`, unless one
+// of its ranges has them already.
 function shifted(out: i32[], low: i32, high: i32, first: i32, by: i32) {
   const from = max(low, first)
   const to = min(high, first + 25)
-  if from <= to {
-    out.push(from + by)
-    out.push(to + by)
+  if from > to { return }
+  for i in 0 until out.length step 2 {
+    if out[i] <= from + by && out[i + 1] >= to + by { return }
   }
+  out.push(from + by)
+  out.push(to + by)
 }
 
 function isHalf(c: i32): boolean { return c >= 0xD800 && c <= 0xDFFF }
@@ -954,6 +963,18 @@ function toMatch(p: Regex, t: string, at: i32[]): Match {
   return { start: at[0], end: at[1], text: t.slice(at[0], at[1]), groups }
 }
 
+// Where the character that byte `i` lies inside of ends, or `i` where one begins or there is none.
+function characterFrom(t: string, i: i32): i32 {
+  if i <= 0 || i >= t.length || (t[i] & 0xC0) != 0x80 { return i }
+  for k in i - 1 to max(i - 3, 0) step -1 {
+    if (t[k] & 0xC0) != 0x80 {
+      const end = k + sizeAt(t, k)
+      return if end > i { end } else { i }
+    }
+  }
+  return i
+}
+
 function answer(
   self: Regex,
   t: string,
@@ -972,16 +993,17 @@ export function find(self: Regex, t: string): Match | null {
 }
 
 // The first match of `self` that begins at byte `from` of `t` or later, or null. `^` and `\b` still
-// see the text before `from`. A negative `from` counts as 0, and past the end there is no match. In
-// a loop, go on from `m.end`, but from a later byte after an empty match, or it is found again.
+// see the text before `from`. A `from` inside a character counts as the next one, and a negative one
+// as 0. In a loop, go on from `m.end`, or from `m.end + 1` after an empty match.
 export function findFrom(self: Regex, t: string, from: i32): Match | null {
-  return answer(self, t, max(from, 0), "any")
+  return answer(self, t, characterFrom(t, max(from, 0)), "any")
 }
 
 // The match of `self` that begins exactly at byte `at` of `t`, or null, also for an `at` outside
-// `t`: for reading a text one word at a time. `^` and `\b` still see the text before `at`.
+// `t` or inside a character: for reading a text one word at a time. `^` and `\b` still see the text
+// before `at`.
 export function matchAt(self: Regex, t: string, at: i32): Match | null {
-  return answer(self, t, at, "at")
+  return if characterFrom(t, at) != at { null } else { answer(self, t, at, "at") }
 }
 
 // The match of `self` that takes the whole of `t`, or null. It is not `find`'s where a shorter one
