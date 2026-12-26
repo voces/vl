@@ -65,10 +65,12 @@ keeps an expression over such numbers as a tree and computes it at the type its 
 `let` that begins as one takes an `i64` where a later use needs it, and its function is walked again
 with that type (`Instance.raised`).
 
-**Arguments.** A parameter with no written type takes its argument's. The body has a say only in a
-number written in the call ([T9.5](../../spec/functions.md#t9-5)): `Instance.uses` says what it does
-with each parameter, and the call tries an `i64` where some use takes one, keeping it if nothing is
-wrong in the instance and in what that calls.
+**Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is
+new in the call, a number, a list or a record ([T9.5](../../spec/functions.md#t9-5)): `Instance.uses` says
+what it does with each parameter, and the call tries an `i64` where some use takes one, keeping it if nothing
+is wrong in the instance and in what that calls (`calls.vl:chosen`). A parameter whose type has a type
+parameter in it is the same: `calls.vl:boundAt` binds the call's types anew from what the body makes of the
+argument, and keeps them if every other argument still goes in.
 
 **Type parameters.** `compiler/core/generics.vl` holds what they add. In a signature, `T` is a type of its
 own that stands for nothing (`Signature.holes`). `boundBy` finds each one's type from the arguments at a
@@ -122,8 +124,13 @@ function around a cast stays small enough to be copied into its callers. A whole
 own functions and those it imports, whose first parameters are of kinds that share no value
 ([M5.1](../../spec/modules.md#m5-1)). The parser names each of several in one module `name@Self`, and
 `Module.shared` lists them under the plain name. A name with both public and private ones is not
-built. A method call takes the one whose `self` takes the receiver. Next it asks the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the
-methods built in for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
+built.
+
+A method call takes the function whose `self` takes the receiver as an argument, or is of its kind
+(`overloads.vl:takersOf`). Where several do, the one of its kind is called; with none, as for
+`show(self: P)` and `show(self: R)` on a record with the fields of both, the call is refused. Next it asks
+the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the methods built in
+for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
 receiver to go by and is refused.
 
 **A type's name goes with it.** The same types under other names can find other methods, so the declared

@@ -3,18 +3,18 @@
 // receiver's type (E11.4).
 
 import { recordNode } from "./records"
-import { isKeyed, listNode } from "./lists"
+import { listNode } from "./lists"
 import { deliver } from "./deliver"
 import { every, find, includes, some } from "std:array"
 import { lastIndexOf } from "std:str"
-import { kindOf, knownAs } from "./fits"
+import { isUnsaid, kindOf, knownAs } from "./fits"
 import { getDeclExported, getDeclPropOf } from "../ast"
 import { Answer, Import, Module, Signature, hasHole, startOf } from "./record"
 import { argumentOf, membersOf, same, shapeMembers, shapeOf } from "./shapes"
 import { BOOL, NEVER, STR, Types, intText, typeAt } from "./table"
 import { answerOf, passedOn, publicOf } from "./tops"
 import { isView } from "./types"
-import { Run, Walk, isAll, isNum, newWalk } from "./values"
+import { Run, Value, Walk, givenBy, isAll, isNum, newWalk } from "./values"
 
 // Everything that `name` is at the top level of the module of `w`: what a plain call of it means, then
 // what only a method call reaches.
@@ -130,7 +130,51 @@ export function holdsRendered(w: Walk, t: i32): boolean {
   return false
 }
 
-// Whether the `self` of `s` is of the kind of a value of type `t`.
+// The functions of `all` that a method call on `x` may mean (E11.6): each whose `self` is of the kind of `x` or
+// takes it as an argument, and of several only the one that is of its kind (M5.1).
+export function takersOf(w: Walk, all: Answer[], x: Value): Answer[] {
+  let out = all.filter((a) => takesSelf(w, a, x))
+  if out.length == 0 { out = all.filter((a) => takesGiven(w, a, x)) }
+  if out.length < 2 { return out }
+  const own = out.filter((a) => {
+    const s = a.sig
+    return s != null && isOfKind(w.ts, s, x.ty)
+  })
+  // Two of its kind are refused where they are declared.
+  return if own.length > 0 { [own[0]] } else { out }
+}
+
+// Whether a method call on `x` may mean function `a`.
+export function takesSelf(w: Walk, a: Answer, x: Value): boolean {
+  const s = a.sig
+  if s == null || !s.self { return false }
+  // A parameter that has no type yet takes the method's.
+  if isUnsaid(w.ts, x.ty) || admits(w, s, x.ty) { return true }
+  // A record that nothing else holds is built at the type of `self`, as any argument is (T4.5).
+  const m = x.made
+  return m != null && buildsSelf(w, s, m.ty)
+}
+
+// Whether function `a` takes the record `x` that a parameter with no written type holds, if the call gave it a new
+// one: the use here then says its type (T9.5).
+function takesGiven(w: Walk, a: Answer, x: Value): boolean {
+  const s = a.sig
+  const r = x.read
+  return s != null
+    && s.self
+    && r != null
+    && givenBy(r) >= 0
+    && typeAt(w.ts, knownAs(w.ts, x.ty)).form == "record"
+    && buildsSelf(w, s, x.ty)
+}
+
+function buildsSelf(w: Walk, s: Signature, t: i32): boolean {
+  return !hasHole(w.ts, s, s.params[0])
+    && deliver(w.ts, t, s.params[0], true).how != "refused"
+}
+
+// Whether the `self` of `s` takes a value of type `t` or is of its kind. One of its kind that doesn't take it
+// is refused, and never passed over (E11.6).
 export function admits(w: Walk, s: Signature, t: i32): boolean {
   const self = s.params[0]
   if self < 0 { return true }
@@ -140,26 +184,21 @@ export function admits(w: Walk, s: Signature, t: i32): boolean {
     const form = n.form
     if form == "map" || form == "set" { return kindOf(w.ts, t).form == form }
     if n.form != "record" { return true }
-    const r = recordNode(w, t)
-    return r != null && n.names.every((f) => r.names.includes(f))
+    return membersOf(w.ts, t).every((m) => {
+      const r = recordNode(w, m)
+      return r != null && n.names.every((f) => r.names.includes(f))
+    })
   }
-  const a = shapeOf(w.ts, self)
-  const b = shapeOf(w.ts, t)
-  if a == b || isNum(a) && isNum(b) { return true }
-  if a == STR && isAll(w.ts, t, STR) { return true }
-  if listNode(w, a) != null { return listNode(w, b) != null }
-  if kindOf(w.ts, a).form == "union" {
-    return deliver(w.ts, t, self, false).how != "refused"
-  }
-  if isKeyed(w, a) { return kindOf(w.ts, a).form == kindOf(w.ts, b).form }
-  const x = recordNode(w, a)
-  const y = recordNode(w, t)
-  // A record type with a name is a kind of its own, and one without is of every kind that it fits.
-  return x != null
-    && y != null
-    && (shapeOf(w.ts, knownAs(w.ts, t)) == a
-    || typeAt(w.ts, knownAs(w.ts, t)).form == "record"
-    && deliver(w.ts, t, self, false).how != "refused")
+  return deliver(w.ts, t, self, false).how != "refused" || isOfKind(w.ts, s, t)
+}
+
+// Whether the first parameter of `s` says that it takes the kind of each member of `t`.
+function isOfKind(ts: Types, s: Signature, t: i32): boolean {
+  const own = kindsOf(ts, s)
+  return membersOf(ts, t).every((m) => {
+    const k = kindNamed(ts, m)
+    return k != "any" && own.includes(k)
+  })
 }
 
 // The module of std that every value of type `t` has its methods from, or "".
@@ -179,9 +218,10 @@ function kindsOf(ts: Types, s: Signature): string[] {
 }
 
 function kindNamed(ts: Types, m: i32): string {
-  const t = shapeOf(ts, m)
+  const known = knownAs(ts, m)
+  const t = shapeOf(ts, known)
   const n = kindOf(ts, m)
-  const name = typeAt(ts, knownAs(ts, m))
+  const name = typeAt(ts, known)
   if name.form == "new" { return "type " + name.name }
   if isNum(t) || n.form == "intLit" { return "number" }
   if t == STR || n.form == "strLit" { return "string" }
