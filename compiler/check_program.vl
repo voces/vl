@@ -276,6 +276,7 @@ import {
   esRows,
   esScopeBase,
   esTouchGone,
+  esTouched,
 } from "./check_effect_rows"
 import {
   ES_EXTERN,
@@ -5973,8 +5974,7 @@ export function esRowFor(decl: i32, names: string[], tys: i32[]): i32 {
   esRows.ext.push(false)
   esRows.readLet.push("")
   esRows.readLetVia.push(-1)
-  esRows.touchRd.push(Map())
-  esRows.touchWr.push(Map())
+  esRows.touch.push([])
   esRows.callOut.push([])
   esRows.runsParam.push([])
   esRows.runsOn.push([])
@@ -6937,18 +6937,15 @@ function touchDumpText(): string {
       const n = nodeAt(ix)
       if n is FuncDecl {
         const r = esDeclRow(ix)
-        if r < 0
-          || r >= esRows.touchRd.length
-          || r >= esRows.touchWr.length
-          || r >= esRows.unknown.length {
+        if r < 0 || r >= esRows.touch.length || r >= esRows.unknown.length {
           continue
         }
         out = out
           + name
           + "\tread "
-          + touchNames(esRows.touchRd[r])
+          + touchNames(esTouched(r).rd)
           + "\twrite "
-          + touchNames(esRows.touchWr[r])
+          + touchNames(esTouched(r).wr)
         if esRows.unknown[r] != "" { out = out + "\tunknown" }
         out = out + "\n"
       }
@@ -7244,12 +7241,12 @@ function ioMayMove(d: i32): boolean {
 // moves above it where it can.
 function ioDemandTop(mv: IoMoves, fn: i32, t: i32) {
   const r = esDeclRow(fn)
-  if r < 0 || r >= esRows.touchRd.length { return 0 }
+  if r < 0 || r >= esRows.touch.length { return 0 }
   // A write before the declaration is never rescued, so a binding the run writes stays put.
-  for d in ioInPlan(mv.top, esRows.touchRd[r]) {
+  for d in ioInPlan(mv.top, esTouched(r).rd) {
     const after = (mv.top.at[d] ?? -1) > (mv.top.at[t] ?? -1)
     if after
-      && !esRows.touchWr[r].has(d)
+      && !esTouched(r).wr.has(d)
       && ioMayMove(d)
       && ufcsModOfNode(d) == ufcsModOfNode(t) {
       ioTryMove(mv, mv.top, d, t)
@@ -7262,10 +7259,10 @@ function ioDemandTop(mv: IoMoves, fn: i32, t: i32) {
 // moves above the statement of its block holding `site`, where it can.
 function ioDemandBody(mv: IoMoves, fn: i32, site: i32) {
   const r = esDeclRow(fn)
-  if r < 0 || r >= esRows.touchRd.length { return 0 }
-  for d in esRows.touchRd[r].keys() {
+  if r < 0 || r >= esRows.touch.length { return 0 }
+  for d in esTouched(r).rd.keys() {
     if ioMayMove(d)
-      && !esRows.touchWr[r].has(d)
+      && !esTouched(r).wr.has(d)
       && !mv.top.at.has(d)
       && cwEnclosingFnOf(d) == cwEnclosingFnOf(site)
       && !ioBodyBefore(mv, d, site) {
@@ -7311,14 +7308,14 @@ function ioTryMove(mv: IoMoves, pl: IoPlan, d: i32, t: i32): boolean {
   // A failed move is final: no later move brings what it needs any earlier.
   if d == t || (mv.busy[d] ?? false) || (mv.why[d] ?? "") != "" { return false }
   const r = esDeclRow(d)
-  if r < 0 || r >= esRows.touchRd.length { return false }
+  if r < 0 || r >= esRows.touch.length { return false }
   const why = ioEffectWhy(r)
   if why != "" {
     mv.why[d] = why
     return false
   }
   mv.busy[d] = true
-  const needs = ioInPlan(pl, esRows.touchRd[r])
+  const needs = ioInPlan(pl, esTouched(r).rd)
   for n in needs {
     // A function in `d`'s own initializer that reads `d` is graded where it stands.
     if n != d
@@ -7392,9 +7389,9 @@ function ioChangeWhy(w: i32, r: i32, d: i32): string {
   const above = ". To give "
     + nm
     + " its value before that change, write its declaration above this statement; to give it after, move this statement below the declaration"
-  if esRows.touchWr[w].has(d) { return "writes it" }
-  for n in esRows.touchRd[r].keys() {
-    if esRows.touchWr[w].has(n) && esIsLetDecl(n) {
+  if esTouched(w).wr.has(d) { return "writes it" }
+  for n in esTouched(r).rd.keys() {
+    if esTouched(w).wr.has(n) && esIsLetDecl(n) {
       return "writes `" + ioNameOf(n) + "`, which its initializer reads" + above
     }
   }
@@ -7455,16 +7452,14 @@ function ioOwnBinding(i: i32): i32 {
 // for an export.
 function ioGrade(mv: IoMoves, fn: i32, site: i32, j: i32, live: i32[]) {
   const r = esDeclRow(fn)
-  if r < 0 || r >= esRows.touchRd.length || r >= esRows.touchWr.length {
-    return 0
-  }
+  if r < 0 || r >= esRows.touch.length { return 0 }
   // A binding the run both reads and writes is reported as the write, which nothing rescues.
-  for d in esRows.touchRd[r].keys() {
-    if nodeAt(d) is LetDecl && (!esRows.touchWr[r].has(d) || ioNoInit(d)) {
+  for d in esTouched(r).rd.keys() {
+    if nodeAt(d) is LetDecl && (!esTouched(r).wr.has(d) || ioNoInit(d)) {
       ioGradeOne(mv, d, false, fn, site, j, live)
     }
   }
-  for d in esRows.touchWr[r].keys() {
+  for d in esTouched(r).wr.keys() {
     if nodeAt(d) is LetDecl { ioGradeOne(mv, d, true, fn, site, j, live) }
   }
   return 0

@@ -8,6 +8,8 @@ import {
   FuncDecl,
   Ident,
   Param,
+  TypeRef,
+  tsTypeofOps,
 } from "../ast"
 import { LintRow } from "../lint"
 import { Outline } from "../lexer"
@@ -17,12 +19,12 @@ import { OStr, Opnd } from "../ir"
 import { Fault, Said } from "./asked"
 import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
-import { NEVER, Types, VOID } from "./table"
+import { NEVER, Types, VOID, typeAt } from "./table"
 import { hasPart, namesKey, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
 import { Made } from "./made"
-import { nodeAt, nodeChildren, nodeTokOf } from "./tree"
+import { annTsWrittenOf, nodeAt, nodeChildren, nodeTokOf } from "./tree"
 
 // The sentence for what is wrong, at node `node`, or at its token `tok` where that is not -1.
 export type Wrong = { node: i32, tok: i32, text: string }
@@ -65,10 +67,10 @@ export type OpenOf = "walk" | "caller" | "module"
 // to (-1 for none), and whether an `i64` is one of them.
 export type Use = { first: i32, wide: boolean }
 
-// A question that a walk asked of another declaration: what a name of a module is, what one of its
-// public names is, what a call of instance `whom` gives, how it uses its parameters, whether anything
-// is wrong in it, or what the variable that it is the cell of holds. "code" is asked while code is
-// written, and its answer changes no walk. `says` is the answer, once a build is kept for the next.
+// A question that a walk asked of another declaration, by what it is about: a name of a module, a public
+// name, what a call of `whom` gives, its parameters' uses, whether anything is wrong in it, or what its
+// variable holds. "code" is asked while code is written, and its answer changes no walk. `says` is the
+// answer, once a build is kept for the next. All who ask the same share one (`noteAsk`): never write to it.
 export type About = "name"
   | "public"
   | "call"
@@ -78,6 +80,7 @@ export type About = "name"
   | "common" // the type that uses gave a variable of common_vars.vl
   | "code"
 export type Ask = {
+  key: string,
   about: About,
   module: string,
   name: string,
@@ -153,6 +156,8 @@ export type Instance = {
   wide: boolean,
   // Whether a `return` waits for a call that gives nothing yet.
   stuck: boolean,
+  // How many walks found that the result has a level more than the walk before said.
+  deeper: i32,
   uses: Use[],
   // The type of a new list or record that each call gets (`Made`), or that a `const` which functions
   // share begins with, or -1.
@@ -298,6 +303,8 @@ export type Binding = {
   func: Local | null,
   // Whether no type is written and it begins with a generic function that the program names there (T9.3).
   generic: boolean,
+  // The type of what it begins with, where no type is written, or -1.
+  begins: i32,
   // Where its fields may get their values one by one.
   parts: Building | null,
   // The values that the variable of a loop over a short constant range takes, where nothing else is put in it.
@@ -318,6 +325,8 @@ export type Local = {
   within: Within,
   held: Binding[] | null,
   gives: i32,
+  // The types that its place gives its parameters, -1 for each that the place says nothing of.
+  takes: i32[],
   sig: Signature | null,
   called: boolean,
   // Holds the one object that it is as a value, once made, where several reads of its name may ask for that.
@@ -537,12 +546,13 @@ export type Instances = {
   // Those that take parameters or types, by declaration, in the order of the list.
   twins: Map<i32, Twins>,
   walked: i32,
+  asks: Map<string, Ask>,
 }
 
 export type Twins = { all: Instance[] }
 
 export function noInstances(): Instances {
-  return { list: [], byKey: Map(), twins: Map(), walked: 0 }
+  return { list: [], byKey: Map(), twins: Map(), walked: 0, asks: Map() }
 }
 
 export function beforeOf(saved: Saved): Before {
@@ -551,6 +561,7 @@ export function beforeOf(saved: Saved): Before {
 
 // Notes that `i` asks this, before the answer is known.
 export function noteAsk(
+  all: Instances,
   i: Instance,
   about: About,
   module: string,
@@ -559,8 +570,17 @@ export function noteAsk(
 ) {
   const key = about + " " + module + "#" + name
   if i.asks[key] != null { return }
-  const place = if at == null { null } else { placeOf(at) }
-  i.asks[key] = { about, module, name, whom: place, says: "" }
+  const q: Ask = all.asks[key]
+    ?? {
+    key,
+    about,
+    module,
+    name,
+    whom: if at == null { null } else { placeOf(at) },
+    says: "",
+  }
+  all.asks[key] = q
+  i.asks[q.key] = q
 }
 
 export function placeOf(i: Instance): Place {
@@ -583,11 +603,16 @@ function setNames(m: Module, node: i32) {
   }
 }
 
-// Notes the names in the functions under `node`.
+// Notes the names in the functions under `node`, also those that `typeof` asks for in a written type.
 export function holdNames(m: Module, node: i32, inside: boolean) {
   const n = nodeAt(node)
   if n is Ident && inside { m.held[n.identName] = true }
   if n is BinExpr && n.binOp == "=" && inside { setNames(m, n.binLeft) }
+  if n is TypeRef && inside {
+    const asked: i32[] = []
+    tsTypeofOps(annTsWrittenOf(node), asked)
+    for a in asked { holdNames(m, a, true) }
+  }
   const within = inside || n is FuncDecl
   for k in nodeChildren(node) {
     if k >= 0 { holdNames(m, k, within) }
@@ -699,6 +724,7 @@ export function newInstance(
     small: false,
     wide: false,
     stuck: false,
+    deeper: 0,
     uses: params.map((_p): Use => ({ first: -1, wide: false })),
     gives: -1,
     exact: -1,
@@ -757,7 +783,7 @@ export function instanceOf(
     const own = d is FuncDecl && args.length == 0 && isWritten(d.fnParams, k)
     key = key + (if own { typeKey(ts, p) } else { givenKey(ts, p) }) + ";"
   }
-  for t in args { key = key + "<" + givenKey(ts, t) }
+  for t in args { key = key + "<" + argumentKey(ts, t) }
   if small { key = key + "i32" }
   if asked >= 0 { key = key + "=" + givenKey(ts, asked) }
   const had = all.byKey[key]
@@ -783,6 +809,15 @@ function isWritten(params: i32[], k: i32): boolean {
 export function hasHole(ts: Types, s: Signature, t: i32): boolean {
   const h = s.holes
   return h != null && hasPart(ts, t, h.types)
+}
+
+// A type argument as the key of an instance has it: an open part of the caller's own by its name.
+export function argumentKey(ts: Types, t: i32): string {
+  const n = typeAt(ts, t)
+  const isOwn = n.form == "alias"
+    && startsWith(n.name, "open ")
+    && !startsWith(n.name, "open slot ")
+  return givenKey(ts, t) + (if isOwn { "[" + n.name + "]" } else { "" })
 }
 
 // A type as the key of an instance has it. The names in it choose the methods that its body finds (E11.6).

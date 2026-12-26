@@ -102,6 +102,12 @@ export function kindOf(ts: Types, t: i32): TypeNode {
   return typeAt(ts, at)
 }
 
+// The function type that values of type `t` are called through, or null.
+export function funcAt(ts: Types, t: i32): TypeNode | null {
+  const n = typeAt(ts, structure(ts, t))
+  return if n.form == "func" { n } else if n.form == "seen" { funcAt(ts, n.kids[1]) } else { null }
+}
+
 // The type that `t` is without its own name: a container with the types of its parts as they are written.
 function opened(ts: Types, t: i32): i32 {
   let at = t
@@ -236,7 +242,7 @@ export function holdsExactly(text: string, t: i32): boolean {
   return v <= most && v >= -most
 }
 
-export function wholeOf(text: string): i64 {
+function wholeOf(text: string): i64 {
   let v: i64 = 0
   let neg = false
   // Built below zero, where the smallest `i64` has room.
@@ -563,10 +569,35 @@ function records(
       if !readonly_ && storedApart(ts, x.kids[at], y.kids[i]) { return NO }
     }
     const part: Place = if place == "fresh" || place == "slot" { place } else if readonly_ { "read" } else { "field" }
+    if place == "fresh" && cutsTo(ts, x.kids[at], shapeOf(ts, y.kids[i])) {
+      continue
+    }
     r = least(r, ask(ts, q, x.kids[at], y.kids[i], part))
     if r == NO { return NO }
   }
   return r
+}
+
+// Whether a field of a new record that is given a `t` can be of storage width `width`: it keeps the low bits of an
+// `i32`, but a number written out has to be in its range (T1.3).
+function cutsTo(ts: Types, t: i32, width: i32): boolean {
+  if storageBase(width) == width { return false }
+  return shapeMembers(ts, t).every((m) => {
+    const n = typeAt(ts, m)
+    return match n.form {
+      "intLit" => literalBase(ts, m) == I32 && inStorage(n.name, width)
+      "numeral" => numeralAlone(n) == I32 && n.names.every((v) => v == "" || inStorage(v, width))
+      "prim" | "boolLit" | "strLit" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" | "seen" | "proved" => m == I32
+    }
+  })
+}
+
+// Whether the whole number `text` is in the range of storage width `t`.
+export function inStorage(text: string, t: i32): boolean {
+  const v = wholeOf(text)
+  if t == U8 { return v >= 0 && v <= 255 }
+  if t == I8 { return v >= -128 && v <= 127 }
+  return if t == U16 { v >= 0 && v <= 65535 } else { v >= -32768 && v <= 32767 }
 }
 
 // Whether today's emitter stores fields of types `a` and `b` in two ways though one slot would

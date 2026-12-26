@@ -571,7 +571,7 @@ it(
     ).toEqual(
       "not built yet: a function written through its type where others know the functions by name",
     )
-    expect(as(["gs.push(2)"])).toEqual("push: expected function, got 2")
+    expect(as(["gs.push(2)"])).toEqual("push: expected () => _, got 2")
   },
 )
 
@@ -594,7 +594,7 @@ it(
     ]
     expect(prints("text-at-union", lines)).toEqual("aa 2")
     expect(wrong(lines.concat(["print(show(\"c\"))"]).join("\n"))).toEqual(
-      "argument 1: expected K, got string (in `show`, at 4:16)",
+      "argument 1: `r`: expected K (\"a\" | \"b\"), got string (in `show`, at 4:16)",
     )
   },
 )
@@ -803,7 +803,7 @@ it("joins the numbers that one of several functions gives", () => {
         "function half(a) { return a / 2.0 }",
         "const xs = [inc, half]",
         "print(xs[1](3))",
-        "print(xs[0](3) is i32)",
+        "print(xs[0](3) is f64)",
         "print(xs[1](3) is f64)",
         "const d: f64 = xs[0](7)",
         "print(d / 3)",
@@ -1393,7 +1393,7 @@ it(
         "function f() {\n  function rd(): i32 { return x.n }\n  const x = { n: rd(), g: () => x.n }\n  print(x.g())\n}\nf()",
       ),
     ).toEqual(
-      "`x` is used before it is assigned",
+      "`x` may be read before it is assigned: running `rd` here reaches it",
     )
   },
 )
@@ -1507,6 +1507,484 @@ it(
       ),
     ).toEqual(
       "12 g 7",
+    )
+  },
+)
+
+it(
+  "keeps what a test showed of a variable or a constant in a function that captures it",
+  () => {
+    expect(
+      prints(
+        "function-passing",
+        [
+          "const m: string | null = [null, \"mm\"][1]",
+          "const n: string | null = [\"nnn\", null][0]",
+          "const g = (q: i32): string => \"\\{m == null}\\{n == null}\\{q}\"",
+          "if m != null { print([1].map((q) => q + m.length)[0]) }",
+          "if n != null { print([1].map((q) => q + n.length)[0]) }",
+          "if m != null { print([1].map(g)[0]) }",
+          "if n != null && m != null { print([1].map((q) => q + n.length * 10 + m.length)[0]) }",
+          "function main(p: string | null) {",
+          "  if p == null { return }",
+          "  const all = [() => p.length, () => p.length + 1]",
+          "  for h in all { print(h()) }",
+          "  if n != null { print([(): i32 => n.length + p.length].map((e) => e())[0]) }",
+          "}",
+          "main(\"four\")",
+          "main(null)",
+        ],
+      ),
+    ).toEqual(
+      "3 4 falsefalse1 33 4 5 7",
+    )
+  },
+)
+
+it("runs a declaration above its line where a function there uses it", () => {
+  expect(
+    prints(
+      "function-passing",
+      [
+        "function five() { return 5 }",
+        "function main(n: i32) {",
+        "  let m = n + 1",
+        "  print(f())",
+        "  const again = late",
+        "  const xs = [n, m]",
+        "  const r = { v: xs[1] }",
+        "  const c = r.v * 2",
+        "  m += 1",
+        "  function f(): i32 { return c + five() }",
+        "  function late(): i32 { return w }",
+        "  const w = f() + m",
+        "  print(again())",
+        "}",
+        "main(1)",
+      ],
+    ),
+  ).toEqual(
+    "9 12",
+  )
+})
+
+it(
+  "keeps a declaration below what another function writes, also where the two are inside a third",
+  () => {
+    const around = (
+  before: string,
+  inner: string,
+  writes: string,
+  reads: string,
+  call: string,
+) => "function main(n: i32) {\n"
+      + "  let t = n\n  const o = { a: n }\n  function poke() { t = 50 }\n  \{before}\n"
+      + "  function inner(\{inner}): i32 {\n    print(f())\n    \{writes}\n    const c = \{reads} * 2\n    function f(): i32 { return c }\n    return c\n  }\n"
+      + "  print(inner(\{call}))\n}\nmain(2)"
+    const refused = "`c` may be read before it is assigned: running `f` here reaches it"
+    expect(wrong(around("", "", "poke()", "t", ""))).toEqual(refused)
+    expect(wrong(around("", "p: { a: i32 }", "p.a = 50", "o.a", "o"))).toEqual(
+      refused,
+    )
+    expect(wrong(around("const q = [o]", "", "q[0].a = 50", "o.a", ""))).toEqual(
+      refused,
+    )
+    // What the function around has written by then changes nothing any more.
+    expect(prints("around-late", [around("o.a = 50", "", "poke()", "o.a", "")])).toEqual(
+      "100 100",
+    )
+    expect(
+      prints(
+        "chain-late",
+        [
+          "function main(n: i32) {",
+          "  print(f())",
+          "  const a = n + 1",
+          "  const b = a * 2",
+          "  const c = b + a + early()",
+          "  function early(): i32 { return d + 1 }",
+          "  const d = n * 7",
+          "  function f(): i32 { return c + b }",
+          "}",
+          "main(2)",
+        ],
+      ),
+    ).toEqual(
+      "30",
+    )
+  },
+)
+
+it("writes to a new map that a reader of maps was handed", () => {
+  expect(
+    prints(
+      "function-passing",
+      [
+        "function s(v: readonly Map<string, i32>): i32 { return v.length }",
+        "const o = Map()",
+        "print(s(o))",
+        "o[\"k\"] = 1",
+        "print(s(o))",
+        "const q = Set()",
+        "const seen: readonly Set<i32 | null> = q",
+        "q.add(2)",
+        "print(seen.length)",
+      ],
+    ),
+  ).toEqual(
+    "0 1 1",
+  )
+})
+
+it("hands on a record or a list of functions that may be null", () => {
+  expect(
+    prints(
+      "function-passing",
+      [
+        "type F = (q: boolean) => i32",
+        "type K = { a: F, c: i32 }",
+        "type W = { a: F, c: i32, y: f64 }",
+        "function one(q: boolean): i32 { return if q { 1 } else { 2 } }",
+        "function show(v: K | i32 | null): i32 { return if v is i32 { v } else if v == null { -1 } else { v.a(true) } }",
+        "function f(a: W | null, l: F[] | null) {",
+        "  const c: K | null = a",
+        "  const m: F[] | i32 | null = l",
+        "  print(show(c))",
+        "  print(if m is i32 { 9 } else if m == null { 8 } else { m[0](false) })",
+        "}",
+        "f({ a: one, c: 1, y: 0.5 }, [one])",
+        "f(null, null)",
+        "f({ a: (q: boolean) => 7, c: 1, y: 0.5 }, [(q) => 5])",
+      ],
+    ),
+  ).toEqual(
+    "1 2 -1 8 7 5",
+  )
+})
+
+it(
+  "lets the uses of a call's result decide a type parameter around the function in it",
+  () => {
+    const makers = [
+      "function mkId<A>(): (x: A) => A { return (x: A) => x }",
+      "function mk2<A>() { return (x: A) => x }",
+      "function konst<A, B>(a: A): (b: B) => A { return (_b: B) => a }",
+      "function pipe<A, B, C>(f: (x: A) => B, g: (x: B) => C): (x: A) => C { return (x: A) => g(f(x)) }",
+      "function both<A, B>() { return { l: (a: A) => a, r: (b: B) => b } }",
+      "function box<T>(): { get: () => T | null, set: (t: T) => void } {",
+      "  let held: T | null = null",
+      "  return { get: () => held, set: (t: T) => { held = t } }",
+      "}",
+      "function first<A, B>(a: A, _b: B): A { return a }",
+      "function bind<A, B>(f: (a: A, b: B) => A, a: A): (b: B) => A { return (b: B) => f(a, b) }",
+    ]
+    expect(
+      prints(
+        "open-around",
+        makers.concat(
+          [
+            "print(mkId()(1.5))",
+            "print(mk2()(\"two\"))",
+            "const v = mkId()",
+            "print(v(3))",
+            "const w: (x: string) => string = mkId()",
+            "print(w(\"four\"))",
+            "print(konst(5)(true))",
+            "print(pipe((x) => x * 2, (y) => y + 0.5)(6))",
+            "const b: (b: string) => f64 = bind(first, 7.5)",
+            "print(b(\"b\"))",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "1.5 two 3 four 5 12.5 7.5",
+    )
+    expect(
+      prints(
+        "open-around-held",
+        makers.concat(
+          [
+            "function main() {",
+            "  const p = both()",
+            "  print(p.l(1))",
+            "  print(p.r(\"r\"))",
+            "  const c = box()",
+            "  c.set(2.5)",
+            "  print(c.get())",
+            "  const all = [mk2(), mkId()]",
+            "  print(all[1](3))",
+            "}",
+            "main()",
+            "let f = mkId()",
+            "if [1].length == 1 { f = mk2() }",
+            "print(f(4))",
+            "const fs: ((x: i32) => i32)[] = [mkId()]",
+            "fs.push(mk2())",
+            "print(fs[1](5))",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "1 r 2.5 3 4 5",
+    )
+    expect(
+      wrong(makers[0] + "\nconst f = mkId()\nprint(f(\"s\"))\nprint(f(1))"),
+    ).toEqual(
+      "argument 1: expected string, got 1",
+    )
+    expect(
+      wrong(
+        "function f<U>(n: i32) {\n  const g = (_x: i32): U[] => []\n  return g(n).length\n}\nprint(f(1))",
+      ),
+    ).toEqual(
+      "cannot infer type parameter `U`: no argument binds it, and the function's own body asks it to be one type (in `f`, at 3:10)",
+    )
+  },
+)
+
+it(
+  "hands a function from one function type to another, whose calls make the conversions of both",
+  () => {
+    const head = [
+      "const three = (): i32 => 3",
+      "function show(x: i32 | f64) { print(if x is i32 { \"i32\" } else { \"f64\" }) }",
+      "function wide(k: () => i32 | f64) { show(k()) }",
+      "function half(q: () => f64) { wide(q) }",
+    ]
+    expect(
+      prints(
+        "function-relayed",
+        head.concat(
+          [
+            "half(three)",
+            "const g: () => f64 = three",
+            "const h: () => i32 | f64 = g",
+            "show(h())",
+            "print(h === three)",
+            "type Op = (a: i32) => i32",
+            "type Wide = (a: i32) => i32 | null",
+            "const ops: Op[] = [(a) => a + 1, (a) => a * 2]",
+            "let total = 0",
+            "function each(w: Wide) { total += w(5) ?? 0 }",
+            "for o in ops { each(o) }",
+            "print(total)",
+            "function same_(x: Wide, y: Op): boolean { return x === y }",
+            "print(same_(ops[0], ops[0]))",
+            "print(same_(ops[0], ops[1]))",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "f64 f64 true 16 true false",
+    )
+    // The object of a function has one number, so two ways to one type have to come to the same.
+    expect(
+      wrong(
+        head
+          .concat(
+            [
+              "const all: (() => i32 | f64)[] = [three]",
+              "const some: (() => f64)[] = [three]",
+              "for f in some { all.push(f) }",
+              "for f in all { show(f()) }",
+            ],
+          )
+          .join("\n"),
+      ),
+    ).toEqual(
+      "not built yet: a function that goes to a function type both at once and through another",
+    )
+  },
+)
+
+it(
+  "calls a variable of functions for what it began with, and one of the host's functions as a value",
+  () => {
+    const head = [
+      "function inner(u) { print(\"I\"); print(u) }",
+      "function retV(v) { print(\"R\"); print(v); return v }",
+    ]
+    expect(
+      prints(
+        "function-let-of-nothing",
+        head.concat(
+          [
+            "extern function nowMillis(): i64",
+            "let m = inner",
+            "m = retV",
+            "m(7)",
+            "function local(c: boolean) {",
+            "  let k = if c { inner } else { retV }",
+            "  k(1)",
+            "  const again = () => { k(3) }",
+            "  k = retV",
+            "  again()",
+            "}",
+            "local(true)",
+            "const at = [nowMillis, () => 7 as i64]",
+            "print(at[0]() > 10)",
+            "print(at[1]())",
+            "const now: () => i64 = nowMillis",
+            "print(now() > 10)",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "R 7 I 1 R 3 true 7 true",
+    )
+    expect(
+      wrong(head.concat(["let k = inner", "k = retV", "print(k(3))"]).join("\n")),
+    ).toEqual(
+      "print expects a value, got void",
+    )
+    expect(wrong(head.concat(["let k = retV", "k = inner", "k(3)"]).join("\n"))).toEqual(
+      "not built yet: a variable of functions of which only some give a value",
+    )
+  },
+)
+
+it(
+  "keeps what a function type makes of a value where its function meets the same one again",
+  () => {
+    const head = [
+      "function g(): i32 { return 1 }",
+      "function k(x: i32 | f64): string { return if x is i32 { \"i\" } else { \"f\" } }",
+      "type F = () => f64",
+      "type G = () => i32 | f64",
+    ]
+    const both = "not built yet: a function that goes to a function type both at once and through another"
+    for body in [
+      ["const b = if c { a } else { g }"],
+      ["const r = if c { { f: a } } else { { f: g } }", "const b = r.f"],
+      ["const o = if c { a } else { null }", "const b = o ?? g"],
+      ["const all = [a, g]", "const b = all[0]"],
+      ["const mk = () => if c { a } else { g }", "const b = mk()"],
+    ] {
+      const code = ["function main(c: boolean) {", "const a: F = g"]
+        .concat(body)
+        .concat(["const to: G = b", "print(to() is i32)", "}", "main(true)"])
+      expect(wrong(head.concat(code).join("\n"))).toEqual(both)
+    }
+    expect(
+      prints(
+        "function-meets-itself",
+        head.concat(
+          [
+            "function main(c: boolean) {",
+            "  const a: F = g",
+            "  const b = if c { a } else { g }",
+            "  const v: i32 | f64 = b()",
+            "  print(v is i32)",
+            "  const w: (x: f64) => string = k",
+            "  const each: (x: i32) => string = w",
+            "  print(each(1))",
+            "  const twice: (x: f64) => f64 = (x) => x / 2",
+            "  print(twice(3))",
+            "}",
+            "main(true)",
+            "main(false)",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "false f 1.5 false f 1.5",
+    )
+  },
+)
+
+it(
+  "lets a function give a variable around it a value before it has one",
+  () => {
+    expect(
+      prints(
+        "function-first-value",
+        [
+          "function go() {",
+          "  let u: i32",
+          "  const set = (k: i32) => { u = k }",
+          "  function twice(k: i32) {",
+          "    set(k)",
+          "    set(k + 1)",
+          "  }",
+          "  twice(3)",
+          "  u = 4",
+          "  print(u)",
+          "  twice(5)",
+          "  print(u)",
+          "}",
+          "go()",
+        ],
+      ),
+    ).toEqual(
+      "4 6",
+    )
+    expect(
+      wrong(
+        [
+          "function go() {",
+          "  let u: i32",
+          "  function add(k: i32) { u += k }",
+          "  add(3)",
+          "  u = 4",
+          "  print(u)",
+          "}",
+          "go()",
+        ].join(
+          "\n",
+        ),
+      ),
+    ).toEqual(
+      "`u` may be read before it is assigned: running `add` here reaches it",
+    )
+  },
+)
+
+it("moves no declaration that reads what a declared operator gave", () => {
+  expect(
+    wrong(
+      [
+        "type V = { a: i32 }",
+        "function -(self: V, o: V): V { return self }",
+        "function main(n: i32) {",
+        "  const p: V = { a: n }",
+        "  const v = p - p",
+        "  print(f())",
+        "  v.a = 50",
+        "  const c = v.a * 2",
+        "  function f(): i32 { return c }",
+        "  print(c)",
+        "}",
+        "main(2)",
+      ].join(
+        "\n",
+      ),
+    ),
+  ).toEqual(
+    "`c` may be read before it is assigned: running `f` here reaches it",
+  )
+})
+
+it(
+  "gives a choice of functions, or null, through a function of any type",
+  () => {
+    expect(
+      prints(
+        "choice-or-null",
+        [
+          "function inc(a) { return a + 1 }",
+          "function str(_a) { return \"s\" }",
+          "function maybe<T>(t: T): T | null { return t }",
+          "function first<T>(a: T, _o: T | null): T { return a }",
+          "for yes in [true, false] {",
+          "  const f = if yes { inc } else { str }",
+          "  const m = maybe(f)",
+          "  if m != null { print(m(2)) }",
+          "  print(first(f, null)(5))",
+          "}",
+        ],
+      ),
+    ).toEqual(
+      "3 6 s s",
     )
   },
 )

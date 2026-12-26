@@ -97,9 +97,10 @@ through the same bytes (`record.vl:Saved`).
   the guest's own questions are kept in its place (`module.vl:keepAsks`).
 - **What a reader sees of another module's declaration is in the answer's text** (`reuse.vl:textOf`): that it is
   a lambda, or that a getter is public.
-- **A body stays bytes until something reads it** (`Code.rest`, `saved_code.vl:fill`). A check reads the
-  bodies that the order of a start rests on, and a build all of them. A body's types have no names, so no
-  message shows one by its name.
+- **A finished body is bytes but while something reads it** (`Code.rest`, `saved_code.vl:open` and `close`): the
+  bodies of a large program don't fit beside each other as objects. One that this build walked has its types
+  by their numbers in the table (`Code.own`), and a file has them by what they are. A body's types have no
+  names, so no message shows one by its name.
 - **A module that was taken whole keeps its file**, so two programs that share a module, each with
   instances of its own, walk only what the other's file lacks.
 - **A program of one file has its records under its path**, and a module of std that only declares has

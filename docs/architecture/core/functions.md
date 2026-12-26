@@ -62,6 +62,19 @@ One that is declared with no value holds null in that record until its first wri
 come after one (`common_vars.vl:commonLate`, `values.vl:commonType`).
 A variable that nothing writes once a lambda which uses it is made (`isDoneBefore`) is captured by its value,
 and a function called by name is handed what tests showed of it.
+A function value keeps what a test of the variable alone showed, as `x != null` does, where nothing writes the variable
+([N5.3](../../spec/narrowing.md#n5-3), `nulls.vl:handedOn`). What a test found inside the value is lost there, since
+a holder of the value may change it. A constant of the module is no variable around a function, so one that a test
+showed something of is captured like one (`keptConst`), and the function's name says which.
+
+**A declaration that a function uses above its line** (`late.vl`, [S9.1](../../spec/statements.md#s9-1)). Before each
+statement of a block, `readied` looks at the functions that the statement says. A `const` below that one of them uses
+is walked there where its value does nothing else and nothing from there to its line can change what it gives (`moves`):
+an expression over numbers, texts and variables that aren't written between, over parts of a list or record that is
+only read, and over calls of functions of one such expression. What writes a variable, or gives a list or record another
+name, is looked for in the whole of the outermost function: a function beside this one may do it while this one runs. A declaration that can't move, whose function
+only gets another name, has its record made there, empty, as for a value that holds its own functions. The function may be
+called by that name and nothing else until the value is there (`Walk.kept`, `common_records.vl:holdsLate`).
 
 **A variable whose value holds functions that use it** (`common_records.vl`), as in
 `const st = { count: 0, inc: () => { st.count += 1 } }`. None of those functions runs before the variable has
@@ -92,11 +105,31 @@ fault in it is reported where the function was handed over (`place.vl`). A lambd
 the result of `F`, as if that were written on it (`functions.vl:resultFor`), and one known at `F` may go on to a type
 whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
+A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
+(`stands.vl:staysKnown`): a choice, a record or a result may bring it together with the plain function, and forget
+`F`. Else the place knows `F` alone. A lambda takes the parameter types that its place says (`functions.vl:lambdaHere`),
+so it stays known there.
+
+A function of which only its type `F` is known, or whose way through `F` changes a value, goes to another
+function type `G` by an instance that calls through `F` (`stands.vl:relayed`): `i32` that becomes `f64` at `F`
+stays `f64` at `G`. The call through `G` branches to that instance for each function that stands at `F`, as
+`routes.vl` finds them, by the shortest way. The object keeps its one number, so `===` holds.
+
 **A type parameter from a function.** A call binds one from the types that the function handed over has written, and from
 what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`).
 One that several functions meet at stands for each of them. A variable typed by one that stands for a function
 ([T9.10](../../spec/functions.md#t9-10)) takes any function of the same signature, and holds that one
 (`generics.vl:isAnother`).
+
+**A type parameter around a function that a use decides** ([T9.6](../../spec/functions.md#t9-6)), as in
+`mkId()(1.5)` where `mkId<A>()` gives `(x: A) => x`. The argument of such a call is an open part of the instance that
+makes it, by the name that it has there, and not a nameless one that all callers share (`opens.vl:isOwnOpen`,
+`record.vl:argumentKey`). The function in the result has that name in its own types, so each call makes one apart. What
+the function is called with (`calls.vl:run`), and the written type of a place it goes to (`stands.vl:tellsFunctions`),
+give the part its type, and the next round asks for the maker at that type. A variable, field or list that held the function of the
+round before takes the new one in its place (`opens.vl:withoutPast`). Only the instance that made the call may give the part
+a type, and a call in the maker's own body of a function that names the part is refused, as nothing outside says what it is.
+A call in a function that is on the way to itself has a nameless part, or each turn would ask for another instance.
 
 **A union of function types.** Members that only their function types tell apart have the one
 storage, so each has a numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a
@@ -113,7 +146,14 @@ dispatcher last (`sets.vl:callOneOf`). A container that goes to a place written 
 its set, for the place only reads its functions as `F`.
 
 **What a call of a set gives** is the join of the results
-([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `i32 | f64`.
+([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.
+A call of a `let` gives nothing where a function that the `let` began with (`Binding.begins`) gives nothing at that call
+([T9.15](../../spec/functions.md#t9-15)). Where each of those gives a value and a later one doesn't, the call is
+refused as not built.
+
+**A function of the host or the machine as a value** is a known function like any other (`closures.vl:isUsable`). One of
+the machine's, such as `sqrt`, has no written types (`numbers.vl:machineAnswer`): each call works at the types of its
+arguments.
 
 A number is a slot of the unit until the module's functions are laid out (`Code.numbers`), and the
 branches of a type are the functions that `Code.uses` says stand there. So the code of a function
@@ -138,15 +178,19 @@ Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which other names know by its own functions.
 - A call of a value of type `F | G` that no test has narrowed.
-- A function inside another that gives a variable they share its first value.
+- `===` where a side may be a function or another object.
+- A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
+  reads a list or record which the function writes or hands on.
+- What a test showed of a part, as `r.v != null`, inside a function value.
 - A function that captures one made at its own place, eight deep: a lambda in a loop that is written to the
   variable it captures (`closures.vl:nestedIn`).
 - A function written into a container after the round in which another container met its set.
 - A function inside another with a default, or with a bound on a type parameter of its own, and one that
   nothing calls whose parameter types are not all written.
-- Any function inside one with an open type parameter, and a call that leaves a type parameter of an inner
-  function open.
-- A function of which only its type `F` is known, where a type with other parameters is written.
+- A function that one function makes with an open type parameter and gives to another that decides it, and a call that
+  leaves a type parameter of an inner function open.
+- A function that reaches one function type by two ways that make different types of what a call hands over or
+  gets back, as `i32` for the one and `f64` for the other.
 - A function at a type whose result is a record that holds a function, or a list of small integers written
   out in it.
 - A variable typed by a type parameter that a function stands for, given a function whose signature is

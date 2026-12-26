@@ -21,10 +21,10 @@ import {
 import { ownOf } from "./fits"
 import { fieldOf } from "./joins"
 import { intoSlot } from "./lists"
-import { assignsIn, passedTo } from "./functions"
+import { assignsIn, captured, passedTo } from "./functions"
 import { nameTokOf } from "./hear"
-import { capturedKnown, handedKnown } from "./nulls"
-import { Answer, Binding, givenKey } from "./record"
+import { sinceDeclared } from "./nulls"
+import { Answer, Binding, argumentKey } from "./record"
 import { namesKey, same, structure, typeKey } from "./shapes"
 import {
   BOOL,
@@ -36,6 +36,7 @@ import {
   node as typeNode,
   typeAt,
 } from "./table"
+import { MACHINE, isNumberOp } from "./numbers"
 import { keyOf } from "./tops"
 import { heldAt, knownFunc, slotType } from "./types"
 import {
@@ -44,23 +45,28 @@ import {
   commonPlace,
   event,
   funcAt,
-  handed,
   heldAs,
   isGone,
   keeperOf,
-  lasting,
   plain,
   raise,
   readOf,
   unbuilt,
 } from "./values"
 
+// Whether `a` is a function that a program may use as a value: its own, the host's, or one of the machine's.
+export function isUsable(a: Answer): boolean {
+  return a.means == "function"
+    || a.means == "extern"
+    || a.means == "machine" && isNumberOp(a.name)
+}
+
 // The name that a type has for function `a` that captured values of the types `held`: the same one for each
 // time its declaration is run at them.
 function nameOf(w: Walk, a: Answer, held: i32[]): string {
   const i = a.within
-  return keyOf(a)
-    + (if i == null { "" } else { i.args.map((t) => "<" + givenKey(w.ts, t)).join("") })
+  return (if a.means == "machine" { MACHINE + a.name } else { keyOf(a) })
+    + (if i == null { "" } else { i.args.map((t) => "<" + argumentKey(w.ts, t)).join("") })
     + held.map((t) => namesKey(w.ts, t)).join("")
 }
 
@@ -137,7 +143,7 @@ export function functionValue(
 }
 
 // A new object of function `a`, or the only one of a function that uses no variable around it. `alone` says that no
-// other read has it, so that it may hold all that is known here of the variables.
+// other read has it: it holds what is known here of the variables.
 function newFunction(w: Walk, a: Answer, node: i32, alone: boolean): Value {
   const around = passedTo(a.around)
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
@@ -155,13 +161,8 @@ function newFunction(w: Walk, a: Answer, node: i32, alone: boolean): Value {
     }
   }
   if isLambda(a) { event(w, "read", keyOf(a), node) }
-  // None of these is written once the function is made, so what a test showed of one holds inside it.
-  const vs = around.map((b) => {
-    const own = handed(w, b, node)
-    const v = if alone { handedKnown(w, own, b, node) } else { capturedKnown(w, own, b, a.node, node) }
-    v.op = lasting(w, v.op)
-    return v
-  })
+  const read = () => around.map((b) => captured(w, b, node))
+  const vs = if alone { read() } else { sinceDeclared(w, a.node, read) }
   const held = vs.map((v) => slotType(w.ts, v.ty))
   if held.some((t) => nestedIn(w, t, a.node, Map()) >= MOST_NESTED) {
     return unbuilt(

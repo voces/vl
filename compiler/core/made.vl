@@ -312,7 +312,11 @@ export function metMade(
     const at = if placed(x, a) { becomes(ts, y, b, a) } else { NEVER }
     if at != NEVER { return at }
     const there = if placed(y, b) { becomes(ts, x, a, b) } else { NEVER }
-    return if there != NEVER { there } else { madeAlone(ts, t) }
+    if there != NEVER { return there }
+    const both = madeAlone(ts, t)
+    // A part from elsewhere keeps its type, and with it the record that it is in.
+    const stay = (m: Made) => m.held.concat(m.parts ?? []).every((h) => staysAt(ts, h, both))
+    return if stay(x) && stay(y) { both } else { NEVER }
   }
   if x != null && madeAt(ts, x, a, b) >= 0 { return b }
   return if y != null && madeAt(ts, y, b, a) >= 0 { a } else { NEVER }
@@ -435,6 +439,15 @@ function withRest(ts: Types, t: i32, to: i32): i32 {
   return if rest { recordOf(ts, fields) } else { to }
 }
 
+// Container type `t` without its own `readonly`, where one made at that goes to a `want` too: a place that only
+// reads it says nothing of who else writes it.
+function writableFor(ts: Types, t: i32, want: i32): i32 {
+  const n = typeAt(ts, structure(ts, t))
+  if !isContainer(n) || !n.marks[0] { return t }
+  const own = node(ts, n.form, "", n.names, [false], n.kids)
+  return if deliver(ts, own, want, true).how == "refused" { t } else { own }
+}
+
 // The type that `m`, a `have` so far, is made at for a place of type `want`, or -1 where it can't be.
 export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   // An element of a list that began empty is what goes in.
@@ -448,7 +461,7 @@ export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   // One that several members of `want` take is built as what they say of it together.
   const at = if d.how == "build" && sortOf(ts, d.at) == "seen" { settled(ts, ownOf(ts, d.at)) } else { slotType(ts, d.at) }
   if meetsNew(ts, ty, at) { return -1 }
-  const to = withRest(ts, ty, at)
+  const to = writableFor(ts, withRest(ts, ty, at), want)
   if same(ts, to, have)
     || to != at && deliver(ts, to, want, true).how == "refused"
     || m.held.some((h) => !staysAt(ts, h, to)) {
