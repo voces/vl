@@ -1,3 +1,4 @@
+import { memGiven, writeMemLimits } from "./host_memory"
 import { initChecker } from "./check_core_state"
 import { fnrepBundleKs } from "./fnrep_state"
 import { cloHasSubs } from "./gen_state"
@@ -41,7 +42,6 @@ import {
   memLayoutReset,
   writeMemLayoutExports,
   writeMemLayoutGlobals,
-  writeMemLimits,
 } from "./mem_layout"
 import {
   trapFlushAssign,
@@ -526,14 +526,11 @@ import {
   gFoldPool,
   gFsIdx,
   gFsUse,
-  gHeapBase,
   gHeapGlobalIdx,
-  gHeapLimit,
   gHeapUsed,
   gHelpSvFill,
   gHelpSvLen,
   gHelpSvMk,
-  gImportMemory,
   gInitAny,
   gInitAt,
   gInitAtNode,
@@ -548,9 +545,7 @@ import {
   gInitProgIdx,
   gInitRank,
   gInitStartOrd,
-  gInitialMemPages,
   gLitSegAt,
-  gMaxMemPages,
   gMemLogIdx,
   gNeedsAsFail,
   gNeedsF64Rem,
@@ -558,7 +553,6 @@ import {
   gPromoInStart,
   gPromoOk,
   gPromoSlot,
-  gSharedMemPages,
   gStrDataIx,
   gStrDataLen,
   gStrDataParts,
@@ -638,7 +632,6 @@ import {
   vbI64Idx,
   vbV128Idx,
 } from "./emit_state"
-import { gLowMemUnused } from "./gen_state"
 import {
   W,
   fa32Ty,
@@ -657,13 +650,7 @@ import {
   mStructI32Idx,
   mapDeleteReset,
 } from "./gen_state"
-import {
-  gEmitNames,
-  gEmitSrcMap,
-  svDstOn,
-  svPairOn,
-  svPairs,
-} from "./gen_state"
+import { gEmitNames, svDstOn, svPairOn, svPairs } from "./gen_state"
 import {
   ByteChunk,
   ByteRope,
@@ -977,69 +964,6 @@ import {
   instParamPinSet,
 } from "./inst_src"
 
-// Host opt-in for the name section (see `gEmitNames`). The driver does NOT call
-// this, so every golden/fixpoint emit leaves names OFF; only the native tool
-// turns it on. Idempotent — any nonzero `on` enables, `0` disables.
-export function setEmitNames(on: i32) {
-  if on != 0 { gEmitNames = 1 } else { gEmitNames = 0 }
-  return 0
-}
-
-// Host opt-out for the `vl-src` section (see `gEmitSrcMap`); the name section is unaffected.
-// Any nonzero `on` keeps it, `0` drops it.
-export function setEmitSrcMap(on: i32) {
-  if on != 0 { gEmitSrcMap = 1 } else { gEmitSrcMap = 0 }
-  return 0
-}
-
-// Host opt-in for importing the linear memory (see `gImportMemory`). Like `setEmitNames`
-// the driver never calls it, so the default emit is unchanged. Any nonzero `on` enables.
-export function setImportMemory(on: i32) {
-  if on != 0 { gImportMemory = 1 } else { gImportMemory = 0 }
-  return 0
-}
-
-// Host opt-in for a shared linear memory with a max of `pages` (see `gSharedMemPages`); the
-// driver never calls it. Refuses (-1, unchanged) outside [1, 65536], the i32 memory's page range.
-export function setSharedMemory(pages: i32) {
-  if pages < 1 || pages > 65536 { return -1 }
-  gSharedMemPages = pages
-  return 0
-}
-
-// Host opt-in for the memory's initial size and unshared max, in pages (see `gInitialMemPages`);
-// `max` 0 declares none. Refuses (-1, unchanged) an initial outside [1, 65536], a max below it or
-// past 65536, or an initial past a `--shared-memory` max already set.
-export function setMemoryPages(initial: i32, max: i32) {
-  if initial < 1 || initial > 65536 { return -1 }
-  if max != 0 && (max < initial || max > 65536) { return -1 }
-  if gSharedMemPages > 0 && (initial > gSharedMemPages || max != 0) {
-    return -1
-  }
-  gInitialMemPages = initial
-  gMaxMemPages = max
-  return 0
-}
-
-// Host opt-in for the low-memory promise (see `gLowMemUnused`); the driver never calls it.
-// Refuses (-1, unchanged) a negative size; 0 withdraws the promise.
-export function setLowMemoryUnused(bytes: i32) {
-  if bytes < 0 { return -1 }
-  gLowMemUnused = bytes
-  return 0
-}
-
-// Host opt-in for a `std:buffer` heap window (see `gHeapBase`); the driver never calls it.
-// Refuses (-1, window unchanged) unless both ends are positive multiples of 8 and the limit is
-// at least the base: a base of 0 would make `base == 0` a real `Buf`.
-export function setHeapWindow(base: i32, limit: i32) {
-  if base <= 0 || (base & 7) != 0 { return -1 }
-  if limit < base || (limit & 7) != 0 { return -1 }
-  gHeapBase = base
-  gHeapLimit = limit
-  return 0
-}
-
 // Whether the last module emitted reads the heap window, for the host's warning about a
 // unit that shares a memory with no window of its own. 1 or 0.
 export function heapWindowRead(): i32 {
@@ -1047,12 +971,18 @@ export function heapWindowRead(): i32 {
   return 0
 }
 
+// The std:fs intrinsics that this module imports, in the import section's order.
+export function fsNamesUsed(): string[] {
+  const out: string[] = []
+  for k in 0 until fsIntrinsicCount() {
+    if fsUsedAt(k) { out.push(fsIntrinsicNameAt(k)) }
+  }
+  return out
+}
+
 // Whether this module takes its memory as the `env.memory` import rather than defining it.
 // A module that touches no linear memory has none to import, so the opt-in changes nothing.
 export function memImported(): boolean { return memUsed && memGiven() }
-
-// Whether the host gives a module that needs a memory one of its own.
-export function memGiven(): boolean { return gImportMemory != 0 }
 
 // ── module header ────────────────────────────────────────────────────────────
 function emitHeader() {

@@ -4,12 +4,7 @@
 // floor flags and the export alias rows — so the declaration and the binary cannot disagree.
 // Scalars map to their JS marshalling (`i64` is a `bigint`); a WasmGC value is `unknown`.
 // `VlApi` is the same exports as the JS loader gives them, typed by `vl-abi` crossing kind.
-import { VKind } from "./value_kinds"
-import { idxFailUsed } from "./ir_index_trap"
-import { trapFlushUsed } from "./trap_flush"
 import {
-  FuncDecl,
-  Param,
   externArityAt,
   externCount,
   externGlobalCount,
@@ -19,45 +14,22 @@ import {
   externParamNameAt,
   externRetAt,
   i32ToStr,
-  nodeAt,
 } from "./ast"
-import { topLetScalarOf } from "./check_nj_join"
 import {
   fsIntrinsicCount,
   fsIntrinsicNameAt,
   fsIntrinsicSig,
 } from "./check_intrinsics"
-import { fsUsedAt, memUsed, reExpName, reExpTarget } from "./emit_state"
-import {
-  fnStmts,
-  gImports,
-  gNeedsF32Print,
-  gNeedsF64Print,
-  gNeedsI64Print,
-} from "./gen_state"
-import {
-  exportGlobalShownRows,
-  exportPublicNames,
-  exportTargetSlots,
-  fnOwnResultKind,
-  memImported,
-} from "./emit_sections"
-import { fnOwnParamKind } from "./fnrep_param_kind"
 import {
   ABI_BOOL,
   ABI_F32,
   ABI_F64,
   ABI_I32,
   ABI_I64,
-  ABI_REF,
   ABI_STR,
   ABI_U8S,
   ABI_VOID,
-  abiKindOfDeclared,
-  abiParamKinds,
-  abiResultKind,
-  hostHelperIdx,
-} from "./emit_abi_kind"
+} from "./abi_kinds"
 
 // How one value crosses: the TS type of the raw wasm value, and its `vl-abi` kind.
 export type DtsValue = { name: string, raw: string, abi: i32 }
@@ -86,7 +58,7 @@ export type Boundary = {
 let dtsText = ""
 
 // The TS type of a WasmGC reference, which a JS host can neither build nor read.
-function dtsOfReference(): string { return "unknown" }
+export function dtsOfReference(): string { return "unknown" }
 
 // The TS type a VL scalar spelling crosses as; any other spelling is a reference.
 function dtsOfSpelling(t: string): string {
@@ -95,15 +67,6 @@ function dtsOfSpelling(t: string): string {
   }
   if t == "i64" { return "bigint" }
   if t == "void" || t == "never" || t == "" { return "void" }
-  return dtsOfReference()
-}
-
-// The TS type a wasm valtype kind crosses as: a scalar's JS marshalling; every other kind is a
-// reference.
-function dtsOfKind(k: VKind | null): string {
-  if k == null { return "void" }
-  if k == "i32" || k == "f32" || k == "f64" { return "number" }
-  if k == "i64" { return "bigint" }
   return dtsOfReference()
 }
 
@@ -336,73 +299,8 @@ function dtsExports(b: Boundary): string {
     + "  __vl_trap_index__: WebAssembly.Global;\n  __vl_trap_length__: WebAssembly.Global;\n"
 }
 
-// The exported function of slot `ti` under public name `name`, or null for a slot that holds none.
-function boundaryFn(name: string, ti: i32): DtsFn | null {
-  if ti < 0 || ti >= fnStmts.length { return null }
-  const fn = nodeAt(fnStmts[ti])
-  if !(fn is FuncDecl) { return null }
-  const kinds = abiParamKinds(ti)
-  const params: DtsValue[] = []
-  for pix, i in fn.fnParams {
-    const p = nodeAt(pix)
-    params.push(
-      {
-        name: if p is Param { p.parName } else { "" },
-        raw: dtsOfKind(fnOwnParamKind(ti, i)),
-        abi: if i < kinds.length { kinds[i] } else { ABI_REF },
-      },
-    )
-  }
-  const rk = fnOwnResultKind(ti)
-  const abi = if rk == null { ABI_VOID } else { abiResultKind(ti, rk) }
-  return { name, params, result: { name: "", raw: dtsOfKind(rk), abi } }
-}
-
-// The boundary of the file that the tables of the last compile wrote.
-function boundaryHere(): Boundary {
-  const floor: string[] = []
-  if gImports != 0 {
-    floor.push("__print_i32__")
-    floor.push("__print_bool__")
-    floor.push("__print_char__")
-    floor.push("__print_str_flush__")
-    if gNeedsI64Print { floor.push("__print_i64__") }
-    if gNeedsF64Print { floor.push("__print_f64__") }
-    if gNeedsF32Print { floor.push("__print_f32__") }
-    if trapFlushUsed() { floor.push("__trap_flush__") }
-    for k in 0 until fsIntrinsicCount() {
-      if fsUsedAt(k) { floor.push(fsIntrinsicNameAt(k)) }
-    }
-  }
-  const names = exportPublicNames()
-  const slots = exportTargetSlots()
-  const fns: DtsFn[] = []
-  for name, k in names {
-    const f = if k < slots.length { boundaryFn(name, slots[k]) } else { null }
-    if f != null { fns.push(f) }
-  }
-  const ownMemory = memUsed && !memImported()
-  const vars: DtsVar[] = []
-  for row in exportGlobalShownRows(names, ownMemory) {
-    const ty = topLetScalarOf(reExpTarget[row])
-    vars.push({ name: reExpName[row], ty, abi: abiKindOfDeclared(ty) })
-  }
-  return {
-    floor,
-    fns,
-    vars,
-    bytes: hostHelperIdx("__vl_u8_new__") >= 0,
-    text: hostHelperIdx("__vl_str_of_u8__") >= 0,
-    ownMemory,
-    givenMemory: memImported(),
-    traps: idxFailUsed(),
-  }
-}
-
-// Builds the declaration of the last compile, whose boundary is `other` or else what its tables hold, and
-// returns its length.
-export function dtsBuild(other: Boundary | null): i32 {
-  const b = other ?? boundaryHere()
+// Builds the declaration of the file whose boundary is `b`, and returns its length.
+export function dtsBuild(b: Boundary): i32 {
   let out = "// Generated by `vl build --dts` from the module's import and export sections; do not edit.\n\n"
   out = out
     + "export interface VlImports {\n"
