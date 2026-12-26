@@ -1,0 +1,130 @@
+// Functions that a module above may put into what an export holds (M7.1). A list, map or record of functions that
+// an export hands out holds, beside the functions its own module puts there, any function of their written type.
+
+import { every, some } from "std:array"
+import { Instance, Module } from "./record"
+import { given, withPart } from "./opens"
+import { functionsIn, isKnown } from "./fits"
+import { functionOf, isGeneric } from "./known_funcs"
+import { membersOf, same, structure, unionOf } from "./shapes"
+import { resultAt } from "./stands"
+import { NEVER, VOID, typeAt } from "./table"
+import { answerOf } from "./tops"
+import { funcOf, slotType } from "./types"
+import { Run, Walk, newWalk } from "./values"
+
+// What the walk over the exports of a module has met: the types, the functions, and the types of the slots that
+// can be written.
+type Shown = { w: Walk, types: i32[], funcs: i32[], slots: i32[] }
+
+// Lets each slot for functions that an export of `m` hands out take others of their type. `start` is the top
+// level of `m`, whose variables have their types by now but for this: where one takes more, the module is
+// walked again.
+export function openSlots(run: Run, m: Module, start: Instance) {
+  const all = [start].concat(m.cells)
+  if !all.some((i) => i.opens.length > 0) { return }
+  const w = newWalk(run, start)
+  const s: Shown = { w, types: [], funcs: [], slots: [] }
+  for name, _x in m.exports {
+    const a = answerOf(w, m, name)
+    const cell = a.cell
+    if a.means == "function" { showFunction(s, a.node) }
+    else if cell != null { showType(s, cell.result) }
+  }
+  for slot in s.slots {
+    const f = writtenOf(w, slot)
+    if f < 0 { continue }
+    const to = unionOf(w.ts, membersOf(w.ts, slot).concat([f]))
+    for i in all {
+      for o in i.opens.values() {
+        const t = if o.ty < 0 { o.ty } else { withPart(w.opens, o.ty, slot, to) }
+        if t != o.ty {
+          o.ty = t
+          run.stale = true
+        }
+      }
+      for key, had in i.raised {
+        const t = withPart(w.opens, had, slot, to)
+        if t != had {
+          i.raised[key] = t
+          run.stale = true
+        }
+      }
+    }
+  }
+}
+
+// What the function declared at `node` gives, in each instance of it, a module above can have.
+function showFunction(s: Shown, node: i32) {
+  if s.funcs.includes(node) { return }
+  s.funcs.push(node)
+  for i in s.w.run.all.list {
+    if i.decl == node && i.stands == null { showType(s, i.result) }
+  }
+}
+
+function showType(s: Shown, ty: i32) {
+  const ts = s.w.ts
+  const t = if ty < 0 { ty } else { given(s.w.opens, ty) }
+  if t < 0 || s.types.includes(t) { return }
+  s.types.push(t)
+  const n = typeAt(ts, structure(ts, t))
+  if n.form == "known" {
+    const a = functionOf(s.w, t)
+    if a != null { showFunction(s, a.node) }
+    return
+  }
+  for k, i in n.kids {
+    const at = given(s.w.opens, k)
+    const fixed = if n.form == "record" { n.marks[i] } else { n.marks.length > 0 && n.marks[0] }
+    const holds = n.form == "record" || n.form == "list" || n.form == "map"
+    if holds
+      && !fixed
+      && membersOf(ts, at).some((x) => isKnown(ts, x))
+      && !s.slots.includes(at) {
+      s.slots.push(at)
+    }
+    showType(s, k)
+  }
+}
+
+// The one function type that the functions in a slot of type `t` are written with, or -1. One that leaves a type
+// open has none of its own.
+function writtenOf(w: Walk, t: i32): i32 {
+  const all = functionsIn(w.ts, t)
+  if !all.every((k) => isKnown(w.ts, k)) { return -1 }
+  let one = -1
+  for k in all {
+    const a = functionOf(w, k)
+    const s = if a == null { null } else { a.sig }
+    if s == null { return -1 }
+    if s.holes != null
+      || s.rest
+      || s.params.some((p) => p < 0)
+      || s.defaults.some((d) => d >= 0) {
+      continue
+    }
+    const plain = s.params.map((_p) => false)
+    const own = if s.result >= 0 { s.result } else { resultAt(w, k, funcOf(w.ts, s.params, plain, VOID)) }
+    if own < 0 || own == NEVER { return -1 }
+    const f = funcOf(
+      w.ts,
+      s.params,
+      plain,
+      if own == VOID { own } else { slotType(w.ts, own) },
+    )
+    if one >= 0 && !same(w.ts, one, f) { return -1 }
+    one = f
+  }
+  return one
+}
+
+// Whether `t` is the type of a slot for functions that only a module below has, and that none written outside it fits.
+export function isClosedSlot(w: Walk, t: i32): boolean {
+  if !isGeneric(w, t) { return false }
+  const homes = w.opens.all
+    .values()
+    .filter((o) => o.home != "" && same(w.ts, given(w.opens, o.name), t))
+    .map((o) => o.home)
+  return homes.length > 0 && !homes.includes(w.opens.open)
+}

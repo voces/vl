@@ -1,0 +1,127 @@
+// Functions that an importer puts into the lists, maps and records of an export
+// (`compiler/core/export_slots.vl`).
+
+import { expect, it } from "std:test"
+import { Text, use } from "../../support/core_program"
+import { compiledAll, printsAll } from "../../support/core_programs"
+
+// The modules `lib` and, after it, `main`, which imports `names`.
+function both(lib: string[], main: string[], names: string[]): Text[] {
+  return [
+    { key: "lib", src: lib.join("\n"), uses: [] },
+    {
+      key: "main",
+      src: main.join("\n"),
+      uses: names.map((n) => use(n, "lib")),
+    },
+  ]
+}
+
+function wrongIn(texts: Text[]): string {
+  return compiledAll(texts).wrong.map((w) => w.text).join("; ")
+}
+
+it(
+  "takes a function of the type that an export's list, map or record holds",
+  () => {
+    expect(
+      printsAll(
+        "export-slots",
+        both(
+          [
+            "const steps = [(n: i32) => n]",
+            "export function all() { return steps }",
+            "export const m = Map()",
+            "m[\"a\"] = (n: i32) => n + 1",
+            "export const r = { f: (n: i32) => n + 2 }",
+            "export function run(n: i32) {",
+            "  for s in steps { print(s(n)) }",
+            "  for _k, f in m { print(f(n)) }",
+            "  print(r.f(n))",
+            "}",
+          ],
+          [
+            "let k = 0",
+            "all().push((n: i32) => { k += n",
+            "  return k })",
+            "all()[0] = (n) => n * 10",
+            "m[\"b\"] = (n: i32) => n * 20",
+            "r.f = (n: i32) => n * 30",
+            "run(3)",
+            "run(3)",
+          ],
+          ["all", "m", "r", "run"],
+        ),
+      ),
+    ).toEqual(
+      "30 3 4 60 90 30 6 4 60 90",
+    )
+  },
+)
+
+it("takes one where the export's lists are in records of a list", () => {
+  expect(
+    printsAll(
+      "export-slots-nested",
+      both(
+        [
+          "export const groups = [",
+          "  { all: [{ on: [(n: i32) => n * 2], tag: 1 }] },",
+          "  { all: [] },",
+          "]",
+          "export function run(n: i32) {",
+          "  for g in groups { for x in g.all { for h in x.on { print(h(n) + x.tag) } } }",
+          "}",
+        ],
+        [
+          "groups.push({ all: [{ on: [(n: i32) => n + 1], tag: 0 }, { on: [], tag: 0 }] })",
+          "groups[0].all.push({ on: [(n) => n + 5], tag: 0 })",
+          "run(3)",
+        ],
+        ["groups", "run"],
+      ),
+    ),
+  ).toEqual(
+    "7 8 4",
+  )
+})
+
+it("refuses one where the export's functions have no written type", () => {
+  expect(
+    wrongIn(
+      both(
+        ["function same(a) { return a }", "export const made = [same]"],
+        ["function text(a) { return \"s\" }", "made[0] = text"],
+        ["made"],
+      ),
+    ),
+  ).toEqual(
+    "cannot write 'text' into a container an export holds: an export's type comes from its own module, where that slot holds 'same'",
+  )
+})
+
+it(
+  "takes a call of a function that an importer can put there for one that may do anything",
+  () => {
+    expect(
+      wrongIn(
+        both(
+          [
+            "export const g: { v: i32 | null } = { v: 1 }",
+            "export const hs = [() => { print(1) }]",
+            "export function run() {",
+            "  if g.v != null {",
+            "    for h in hs { h() }",
+            "    print(g.v + 1)",
+            "  }",
+            "}",
+          ],
+          ["hs.push(() => { g.v = null })", "run()"],
+          ["g", "hs", "run"],
+        ),
+      ),
+    ).toEqual(
+      "operator '+' is not defined for i32 | null and i32",
+    )
+  },
+)
