@@ -105,7 +105,7 @@ a constant's name. What a build says of its memory (`FACTS`: where the heap begi
 the io window) is a read of a variable of that name in the function's code. `unit.vl` puts the number there,
 so no walk rests on a build's settings.
 
-**What is left out.** An `if` whose test is a constant has code for one arm. The other is walked for its
+**What is left out.** An `if` statement whose test is a constant has code for one arm. The other is walked for its
 mistakes, and what it calls is checked without a place in the file (`code.vl:neverRuns`). A variable
 of a module that the program sets and never reads, and that the host doesn't see, has no global
 (`unit.vl:isIdle`): its value is still computed and then dropped. `unread.vl:dropUnread` drops what a
@@ -257,6 +257,9 @@ that with a build from nothing; `--again` takes all of them.
 
 ## Gaps
 
+- An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
+  Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
+- A variable that only its own assignments read (`hits = hits + 1`) counts as read.
 - A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
 - An exported function that nothing calls is refused where its body takes more than one of seven types
   for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is
