@@ -222,7 +222,7 @@ vl.instance;               // the raw instance
 
 ## Interface
 
-- **Producer:** `compiler/emit_abi_kind.vl:abiKindOf`, which `compiler/driver.vl:emitAbiSection`
+- **Producer:** `compiler/emit_abi_kind.vl:abiKindOf`, which `compiler/today_build.vl:emitAbiSection`
   reads. The same module plans the helpers
   (`hostHelpersPlan`). `compiler/emit_dts.vl` writes `VlApi`, the loader's view
   of the module, written from the same rows as `VlExports`: its `Boundary`, which the new core fills too.
