@@ -1,0 +1,182 @@
+// The records that shared variables live in (common_vars.vl): their names, what uses gave their variables,
+// and those that a function knows by name alone.
+
+import { mapIndexed } from "std:array"
+import { join } from "std:str"
+import {
+  ArrayLit,
+  FieldInit,
+  FuncDecl,
+  Ident,
+  ObjLit,
+  nodeAt,
+  nodeChildren,
+} from "../ast"
+import { Opnd } from "../ir"
+import { assign, imm, let_, local } from "./code"
+import { isKnown } from "./fits"
+import { given } from "./opens"
+import { noteAsk } from "./record"
+import { typeKey, unionOf } from "./shapes"
+import {
+  CLOSURE,
+  COMMON,
+  I32,
+  NEVER,
+  NULL,
+  intText,
+  node as typeNode,
+  typeAt,
+} from "./table"
+import { heldAt, knownFunc, slotType } from "./types"
+import {
+  Binding,
+  Walk,
+  bare,
+  binding,
+  commonHolder,
+  commonPlace,
+  heldAs,
+  isByName,
+  isCommonRecord,
+  placeName,
+} from "./values"
+
+// The name of the variable that `node` declares here with a first value of type `ty`, for what its uses
+// give it, the same one in every build. The types that the function is called at are in it, as each gives
+// the variable a type of its own.
+export function commonName(w: Walk, node: i32, ty: i32): string {
+  const own = (ts: i32[]) => ts.map((t) => shownIn(w, t)).join(";")
+  return w.i.home.key
+    + "#"
+    + placeName(w, node)
+    + "("
+    + own(w.i.params)
+    + "<"
+    + own(w.i.args)
+    + "="
+    + shownIn(w, ty)
+}
+
+// Type `t` in such a name. A shared variable that a function captured shows by what it holds: its name would
+// hold the types of the call that made it, and a call in itself would have another one each time.
+function shownIn(w: Walk, t: i32): string {
+  const n = typeAt(w.ts, t)
+  if isByName(w.ts, t) { return "[" + n.name + "]" }
+  if isCommonRecord(w.ts, t) { return "[" + shownIn(w, n.kids[0]) + "]" }
+  if !isKnown(w.ts, t) || n.form != "known" { return typeKey(w.ts, t) }
+  return n.name + "{" + n.kids.map((k) => shownIn(w, k)).join(",") + "}"
+}
+
+// The type that uses gave the variable of `name`, or null.
+export function commonRaised(w: Walk, name: string, node: i32): i32 | null {
+  noteAsk(w.i, "common", w.m.key, name, null)
+  const t = commonHolder(w, name).raised[node]
+  return if t == null { null } else { given(w.opens, t) }
+}
+
+// ── a variable whose value holds functions that use it ──────────────────────
+
+// The functions that stand as a part of literal `node`, at any depth.
+export function partsOf(node: i32): i32[] {
+  const out: i32[] = []
+  addParts(node, out)
+  return out
+}
+
+function addParts(node: i32, out: i32[]) {
+  if node < 0 { return }
+  const at = bare(node)
+  if hasParts(at) {
+    for k in nodeChildren(at) { addParts(k, out) }
+  } else if mayBeFunction(at) {
+    out.push(at)
+  }
+}
+
+function hasParts(at: i32): boolean {
+  if at < 0 { return false }
+  const n = nodeAt(at)
+  return n is ObjLit || n is ArrayLit || n is FieldInit
+}
+
+function mayBeFunction(at: i32): boolean {
+  if at < 0 { return false }
+  const n = nodeAt(at)
+  return n is FuncDecl || n is Ident
+}
+
+// Declares variable `x` at `node`, which gets its value next, in a record that the functions in that value hold.
+// They know the record by its name, and its type is what the last round gave it.
+export function commonSelf(w: Walk, x: string, node: i32): Binding {
+  const name = commonName(w, node, NEVER)
+  const b = byName(w, x, node, knownFunc(w.ts, COMMON + name, []))
+  const rec = selfRecord(w, b)
+  b.slot = local(w.b, rec)
+  w.b.node = node
+  const fields = [imm(I32, 0)]
+  if b.ty != NEVER {
+    fields.push(heldAs(w, imm(NULL, 0), NULL, commonPlace(w, b).whole))
+  }
+  assign(w.b, b.slot, madeOf(w, rec, fields))
+  return b
+}
+
+// Reads the record of `b` out of `o`, a parameter of the function being walked.
+export function readSelf(w: Walk, b: Binding, o: Opnd) {
+  const rec = selfRecord(w, b)
+  b.slot = local(w.b, rec)
+  assign(
+    w.b,
+    b.slot,
+    let_(w.b, rec, { rwOp: "ref.cast", rwHeap: rec, rwArgs: [o], rwImm: 0 }),
+  )
+}
+
+// Variable `x` of node `node`, in the record that is known by its name `ty`.
+export function byName(w: Walk, x: string, node: i32, ty: i32): Binding {
+  const name = w.ts.nodes[ty].name
+  const t = commonRaised(w, name.slice(COMMON.length, name.length), node)
+  const b = binding(
+    x,
+    node,
+    if t == null { NEVER } else { heldAt(w.ts, slotType(w.ts, t)) },
+    -1,
+    true,
+    -1,
+  )
+  b.common = ty
+  return b
+}
+
+// The record of `b`: an object as a function's is, so that a function can hold it without its type.
+function selfRecord(w: Walk, b: Binding): i32 {
+  const kids = [I32]
+  if b.ty != NEVER { kids.push(unionOf(w.ts, [slotType(w.ts, b.ty), NULL])) }
+  return typeNode(
+    w.ts,
+    "record",
+    CLOSURE + w.ts.nodes[b.common].name,
+    kids.mapIndexed((_t, k) => intText(k)),
+    kids.map((_t) => false),
+    kids,
+  )
+}
+
+// A new record of type `rec` with the fields `os`.
+export function madeOf(w: Walk, rec: i32, os: Opnd[]): Opnd {
+  return let_(
+    w.b,
+    rec,
+    {
+      mrFields: os,
+      mrLayout: os.mapIndexed((_o, k) => k),
+      mrSrc: [],
+      mrAt: -1,
+      mrRow: -1,
+      mrVariant: false,
+      mrBuiltRow: -1,
+      mrSet: false,
+    },
+  )
+}

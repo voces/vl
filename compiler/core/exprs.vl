@@ -120,6 +120,7 @@ import {
 } from "./consts"
 import { nameTokOf } from "./hear"
 import {
+  UNREACHED,
   assign,
   closeBody,
   end,
@@ -144,7 +145,6 @@ import {
   UNKNOWN,
   VOID,
   intText,
-  typeAt,
 } from "./table"
 import {
   isBox,
@@ -168,6 +168,7 @@ import {
   bare,
   bindingOf,
   canChange,
+  commonPlace,
   constant,
   deliverTo,
   dropped,
@@ -253,6 +254,7 @@ import {
   isPut,
   know,
   knowAll,
+  knowPast,
   knownOf,
   nowHolds,
   nullTest,
@@ -264,6 +266,7 @@ import {
   sawTest,
   shownBy,
   shownInside,
+  shownSome,
   storedAt,
   withNull,
   wroteShared,
@@ -271,7 +274,7 @@ import {
 import { bothLists, listLiteral } from "./build_lists"
 import { heldAt, slotType, varies } from "./types"
 import { calledTok, functionValue } from "./closures"
-import { areOneEach, isConcrete } from "./known_funcs"
+import { isConcrete } from "./known_funcs"
 import { calledLocal, lambdaHere } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { halfBuilt, isFinished, underWay } from "./building"
@@ -371,7 +374,7 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
 function lambda(w: Walk, node: i32, want: i32): Value {
   shownInside(w, node)
   const a = lambdaHere(w, node, want)
-  return if a == null { noValue() } else { functionValue(w, a, node) }
+  return if a == null { noValue() } else { functionValue(w, a, node, null) }
 }
 
 // ── names ───────────────────────────────────────────────────────────────────
@@ -387,7 +390,7 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     const a = answerOf(w, w.m, n.identName)
     const h = heard(w)
     if h != null && a.means == "function" { h.means[node] = calledTok(a) }
-    return if a.means == "function" { functionValue(w, a, node) } else { asKnown(w, nameOf(topConst(w, n.identName, node)), node) }
+    return if a.means == "function" { functionValue(w, a, node, null) } else { asKnown(w, nameOf(topConst(w, n.identName, node)), node) }
   }
   names(w, node, b)
   if b.ahead {
@@ -397,8 +400,9 @@ function readName(w: Walk, n: Ident, node: i32): Value {
   if b.tree != null { return constant(b.tree) }
   if b.text != null { return nameOf(plain(b.ty, b.text)) }
   if b.func != null {
+    const own = b.func.object
     const a = calledLocal(w, b, node)
-    return if a == null { noValue() } else { functionValue(w, a, node) }
+    return if a == null { noValue() } else { functionValue(w, a, node, own) }
   }
   if isFinished(w, b, node) { return noValue() }
   if w.unset.includes(b.slot) {
@@ -502,11 +506,11 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   }
   if b.common >= 0 {
     const at = if used { stageAt(w.b, b.ty, o, w.b.at.length) } else { o }
-    const whole = heldAt(w.ts, typeAt(w.ts, b.common).kids[0])
+    const { ix, whole } = commonPlace(w, b)
     const from = toSlot(w, whole, heldAs(w, at, b.ty, whole))
     if v.tree == null { puts(w, v.ty, b.ty, node) }
     w.b.node = node
-    stmt(w.b, { sfV: ovOf(b.slot), sfIx: 0, sfSrc: from, sfPark: false })
+    stmt(w.b, { sfV: ovOf(b.slot), sfIx: ix, sfSrc: from, sfPark: false })
     wroteShared(w, b)
     nowHolds(w, b, v.ty)
     return if used { plain(b.ty, at) } else { plain(VOID, ovOf(-1)) }
@@ -908,7 +912,7 @@ function wrongOperands(
 function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const op = n.binOp
   if op == "=" { return assignment(w, n, node, true, null) }
-  if op == "&&" || op == "||" { return shortcut(w, n) }
+  if op == "&&" || op == "||" { return shortcut(w, n, node) }
   if op == "??" { return otherwise(w, n, node, want) }
   if (op == "==" || op == "!=") && n.binIdent == 0 {
     if nodeAt(n.binRight) is NullLit {
@@ -957,9 +961,6 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
         (t) => listNode(w, t) != null || recordNode(w, t) != null || isKeyed(w, t),
       )
     const functions = isFunction(w.ts, l.ty) && isFunction(w.ts, r.ty)
-    if functions && !areOneEach(w, l.ty) && !areOneEach(w, r.ty) {
-      return unbuilt(w, node, "`===` of functions made inside another")
-    }
     if both || functions { return identity(w, op, l, r, node) }
     w.faults.push(
       {
@@ -1033,14 +1034,17 @@ function computed(
 }
 
 // `a && b` and `a || b`: `b` runs only where `a` leaves the answer open.
-function shortcut(w: Walk, n: BinExpr): Value {
+function shortcut(w: Walk, n: BinExpr, node: i32): Value {
   const and = n.binOp == "&&"
   const a = condition(w, n.binLeft, n.binOp)
   const out = joinVar(w.b, BOOL)
   const outer = openBody(w.b)
   const before = w.unset
   const mark = w.known.length
+  const held = heldNow(w)
+  const skip = shownBy(w, n.binLeft, !and)
   const shown = shownBy(w, n.binLeft, and)
+  const live = w.live
   know(w, shown)
   // The right side is not walked where the types rule it out.
   if rulesOut(shown) {
@@ -1051,6 +1055,10 @@ function shortcut(w: Walk, n: BinExpr): Value {
     out,
     if rulesOut(shown) { imm(BOOL, 0) } else { condition(w, n.binRight, n.binOp) },
   )
+  const ran = heldNow(w)
+  const over = rulesOut(shown) || !w.live
+  w.ranAt[node] = if over { [] } else { ran }
+  w.live = live
   forget(w, mark)
   const rest = closeBody(w.b, outer)
   w.unset = before
@@ -1067,6 +1075,7 @@ function shortcut(w: Walk, n: BinExpr): Value {
       true,
     ),
   )
+  knowPast(w, held, skip, ran, over)
   return plain(BOOL, ovOf(out))
 }
 
@@ -1675,6 +1684,15 @@ function firstOf(
     if l.ty == UNKNOWN { eachWay(w, ways, want) }
     return l
   }
+  if m == null || m.ty >= 0 {
+    sawTest(
+      w,
+      bare(at),
+      if m == null { l.ty } else { join(w.ts, [m.ty, NULL]) },
+    )
+  }
+  const knew = heldNow(w)
+  const some = shownSome(w, at)
   const of = coalesceOf(node, ways.length)
   const none = m == null && shapeOf(w.ts, l.ty) == NULL
   // Beside a way before it, a null says nothing of what is left of its `??`.
@@ -1705,15 +1723,19 @@ function firstOf(
   if m == null { a.value.made = handedBack(l) }
   const v = a.value
   const to = if want >= 0 || isGone(v.ty) { want } else { v.ty }
-  const b = armWith(
-    w,
-    ways[0],
-    () => firstOf(w, ways.slice(0, ways.length - 1), node, to, false),
-  )
+  let ran = knew
+  const b = armWith(w, ways[0], () => {
+    const rest = firstOf(w, ways.slice(0, ways.length - 1), node, to, false)
+    ran = heldNow(w)
+    return rest
+  })
   if v.open >= 0 && !isGone(b.value.ty) {
     meets(w, v.open, b.value.ty, "view", node)
   }
-  return choice(w, has, a, b, node, want, outer)
+  const out = choice(w, has, a, b, node, want, outer)
+  // Past it, the first way gave something or the others ran.
+  knowPast(w, knew, some, ran, !b.live)
+  return out
 }
 
 // Walks each of `ways` but the last, which nothing says the need of.
@@ -1726,7 +1748,7 @@ function eachWay(w: Walk, ways: i32[], want: i32) {
 // An arm that the types rule out, which is not walked.
 function noArm(w: Walk, node: i32): Arm {
   const outer = openBody(w.b)
-  stmt(w.b, { tpWhy: 0 })
+  stmt(w.b, { tpWhy: UNREACHED })
   return {
     body: closeBody(w.b, outer),
     value: noValue(),
@@ -1994,7 +2016,7 @@ function chosen(
       // An arm that every path leaves may end in a choice of its own: a stop that nothing reaches
       // says that it writes no value.
       w.b.at = arm.body
-      stmt(w.b, { tpWhy: 0 })
+      stmt(w.b, { tpWhy: UNREACHED })
     }
     if !arm.live || ty == NEVER || arm.value.ty == NEVER { continue }
     if arm.value.ty == VOID {
@@ -2008,7 +2030,7 @@ function chosen(
   w.b.at = outer
   stmt(w.b, sIf(c, a.body, b.body, out, true))
   if !a.live && !b.live {
-    stmt(w.b, { tpWhy: 0 })
+    stmt(w.b, { tpWhy: UNREACHED })
     end(w.b)
   }
   const v = plain(ty, ovOf(out))

@@ -5,17 +5,21 @@ import { findIndex, includes, mapIndexed, some } from "std:array"
 import {
   BinExpr,
   Block,
+  Call,
   ForIn,
   ForRange,
   FuncDecl,
   Ident,
   LetDecl,
   Param,
+  WhileStmt,
   fnTpBoundOf,
   nodeAt,
   nodeChildren,
 } from "../ast"
 import { closeBody, openBody, param } from "./code"
+import { byName, commonSelf, readSelf } from "./common_records"
+import { ovOf } from "../ir"
 import { adopted, anyOpen, isOpen } from "./opens"
 import { holdsHole } from "./fits"
 import { Answer, Instance, NEW, asideOf, instanceOf, noteAsk } from "./record"
@@ -29,11 +33,13 @@ import {
   Walk,
   bare,
   binding,
+  bindingOf,
   bringIn,
   commonType,
   fault,
   funcAt,
   handed,
+  isByName,
   isCommonRecord,
   newWalk,
   placeName,
@@ -89,8 +95,54 @@ export function localFunction(w: Walk, name: string, decl: i32): Binding {
     gives: -1,
     sig: null,
     called: false,
+    object: if name != "" && isSaidOften(w, name) { commonSelf(w, "", decl) } else { null },
   }
   return b
+}
+
+// ── functions as values ─────────────────────────────────────────────────────
+
+// A function said as a value more than once has a variable for its object, which has no name of its own.
+// Whether the function being walked says `name` as a value more than once, or where that may run again: in a loop,
+// or in a function inside it.
+function isSaidOften(w: Walk, name: string): boolean {
+  const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
+  const had = w.run.saidOften[root]
+  if had != null { return had.includes(name) }
+  const once: string[] = []
+  const often: string[] = []
+  for k in nodeChildren(root) { addSaid(k, false, once, often) }
+  w.run.saidOften[root] = often
+  return often.includes(name)
+}
+
+// Adds the names that stand as a value under `node`.
+function addSaid(node: i32, again: boolean, once: string[], often: string[]) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is Ident {
+    (if again || once.includes(n.identName) { often } else { once }).push(
+      n.identName,
+    )
+    return
+  }
+  const inner = again
+    || n is FuncDecl
+    || n is WhileStmt
+    || n is ForRange
+    || n is ForIn
+  for k in nodeChildren(node) {
+    if !(n is Call && k == n.callFn && nodeAt(bare(k)) is Ident) {
+      addSaid(k, inner, once, often)
+    }
+  }
+}
+
+// Whether function `decl` says `name` as a value.
+function saysAsValue(decl: i32, name: string): boolean {
+  const said: string[] = []
+  for k in nodeChildren(decl) { addSaid(k, true, said, said) }
+  return said.includes(name)
 }
 
 // ── the names that a function reads around it ───────────────────────────────
@@ -166,12 +218,27 @@ function reachedBy(w: Walk, f: Local): Binding[] {
     todo.pop()
     // What a call handed over is known, and a name nearer may hide it here.
     for b in g.held ?? freeNames(g.decl).map((name) => meantAt(w, g, name)) {
-      if b == null || out.some((o) => o === b) { continue }
+      if b == null { continue }
+      const own = if b.func == null || g.held != null { null } else { b.func.object }
+      if own != null
+        && !out.some((o) => o === own)
+        && saysAsValue(g.decl, b.name) {
+        out.push(own)
+      }
+      if out.some((o) => o === b) { continue }
       out.push(b)
       if b.func != null && b.func !== f { todo.push(b.func) }
     }
   }
   return out
+}
+
+// Whether `node`, a lambda or a name, is a function that reaches variable `b`.
+export function uses(w: Walk, node: i32, b: Binding): boolean {
+  const n = nodeAt(node)
+  const of = if n is Ident { bindingOf(w, n.identName) } else { localFunction(w, "", node) }
+  const f = if of == null { null } else { of.func }
+  return f != null && reachedBy(w, f).some((x) => x === b)
 }
 
 // Notes the records under construction that the function `b` means uses, where it is written.
@@ -244,7 +311,9 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
       )
       return null
     }
-    if x.ahead || w.unset.includes(x.slot) {
+    if x.ahead
+      || w.unset.includes(x.slot)
+        && !(isByName(w.ts, x.common) && w.kept.includes(node)) {
       fault(w, node, { q: "unassigned", name: x.name })
       return null
     }
@@ -338,6 +407,7 @@ export function passedTo(around: Binding[]): Binding[] {
 export function bringAround(w: Walk, i: Instance, first: i32) {
   if i.around.length == 0 { return }
   const own: Binding[] = []
+  const selves: { b: Binding, slot: i32 }[] = []
   let k = first
   for b in i.around {
     let c = binding(b.name, b.node, b.ty, -1, true, -1)
@@ -348,7 +418,12 @@ export function bringAround(w: Walk, i: Instance, first: i32) {
       c.text = b.text
     } else if b.func == null {
       const ty = adopted(w.opens, i.params[k], "in " + intText(k), "caller")
-      if isCommonRecord(w.ts, ty) {
+      if isByName(w.ts, ty) {
+        c = byName(w, b.name, b.node, ty)
+        selves.push({ b: c, slot: param(w.b, ty) })
+        c.written = b.written
+        c.generic = b.generic
+      } else if isCommonRecord(w.ts, ty) {
         c = binding(
           b.name,
           b.node,
@@ -370,9 +445,12 @@ export function bringAround(w: Walk, i: Instance, first: i32) {
     }
     own.push(c)
   }
+  // Each parameter comes before the other variables.
+  for s in selves { readSelf(w, s.b, ovOf(s.slot)) }
   for b, at in i.around {
     const f = b.func
     if f == null { continue }
+    const has = i.around.findIndex((x) => x === f.object)
     own[at].func = {
       key: f.key,
       decl: f.decl,
@@ -382,6 +460,7 @@ export function bringAround(w: Walk, i: Instance, first: i32) {
       gives: f.gives,
       sig: f.sig,
       called: true,
+      object: if f.object == null || has < 0 { null } else { own[has] },
     }
   }
   // What it only hands on to a function that it calls has no name here: a nearer variable may have the
