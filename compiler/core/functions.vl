@@ -9,6 +9,7 @@ import {
   ForRange,
   FuncDecl,
   Ident,
+  LetDecl,
   Param,
   WhileStmt,
 } from "../ast"
@@ -24,11 +25,20 @@ import { ovOf } from "../ir"
 import { adopted, anyOpen, isOpen } from "./opens"
 import { holdsHole } from "./fits"
 import { assignsIn, freeNames, methodNames, readNames } from "./free_names"
-import { Answer, Instance, NEW, asideOf, instanceOf, noteAsk } from "./record"
-import { hasPart, membersOf, structure, typeKey } from "./shapes"
+import {
+  Answer,
+  Instance,
+  NEW,
+  Shown,
+  asideOf,
+  instanceOf,
+  noteAsk,
+} from "./record"
+import { hasPart, membersOf, same, structure, typeKey } from "./shapes"
 import { settle } from "./solve"
 import { captures, halfBuilt, isFinished } from "./building"
-import { handedOn, keptConst } from "./nulls"
+import { looksIn } from "./looked"
+import { factsOf, handedOn, keptConst, sinceDeclared } from "./nulls"
 import { holedSignature } from "./tops"
 import {
   Binding,
@@ -48,11 +58,20 @@ import {
   isCommonRecord,
   isGone,
   isTemp,
+  lambdaAt,
   newWalk,
   placeName,
   unbuilt,
 } from "./values"
-import { NEVER, NOTHING, UNKNOWN, VOID, intText, typeAt } from "./table"
+import {
+  NEVER,
+  NOTHING,
+  UNKNOWN,
+  VOID,
+  intText,
+  orderBy,
+  typeAt,
+} from "./table"
 import { nodeAt, nodeChildren } from "./tree"
 
 // Lambda `decl`, which is walked where it is written, as an answer. Null after a fault. At a place of type
@@ -184,21 +203,23 @@ function meantIn(w: Walk, f: Local): Binding[] {
     const b = meantAt(w, f, name)
     if b != null { out.push(b) }
   }
-  // A function around it is a method too (E11.4).
+  // A function around it is a method too, also one that a variable holds (E11.4).
   for name in methodNames(f.decl) {
     const b = meantAt(w, f, name)
-    if b != null
-      && b.func != null
-      && isMethod(b.func.decl)
-      && !out.some((o) => o === b) {
-      out.push(b)
-    }
+    if b != null && holdsMethod(b) && !out.some((o) => o === b) { out.push(b) }
   }
   return out
 }
 
+// Whether `b` is a function whose first parameter is `self`, or a variable that its declaration gives such a lambda.
+export function holdsMethod(b: Binding): boolean {
+  if b.func != null { return isMethod(b.func.decl) }
+  const d = if b.node < 0 { null } else { nodeAt(b.node) }
+  return d is LetDecl && isMethod(lambdaAt(d.letInit))
+}
+
 // Whether the first parameter of function `decl` is `self`.
-function isMethod(decl: i32): boolean {
+export function isMethod(decl: i32): boolean {
   const d = funcAt(decl)
   const p = if d == null || d.fnParams.length == 0 { null } else { nodeAt(d.fnParams[0]) }
   return p is Param && p.parName == "self"
@@ -335,6 +356,44 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
   }
 }
 
+// What begins the path of a fact that stands where a function is declared, whose `Local.key` follows.
+export const SINCE = "@"
+
+// What stands for good of the variables around `a` where each function that `a` reads as a value is declared: the
+// object of that one holds each variable as it is known there, whatever is known of it in `a`.
+export function sinceFacts(w: Walk, a: Answer): Shown[] {
+  const out: Shown[] = []
+  const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
+  for g in a.around {
+    const f = g.func
+    const own = if f == null { null } else { f.object }
+    if f == null || own == null || !a.around.some((x) => x === own) { continue }
+    for b in passedTo(a.around) {
+      if b.common >= 0 || !b.fixed && assignsIn(root, b.name) { continue }
+      for s in sinceDeclared(w, f.decl, () => factsOf(w, b)) {
+        if s.path != ""
+          || isGone(s.ty)
+          || same(w.ts, s.ty, b.ty)
+          || looksIn(w.ts, s.ty).length > 0 {
+          continue
+        }
+        out.push(
+          {
+            name: s.name,
+            path: SINCE + f.key,
+            steps: s.steps,
+            ty: s.ty,
+            rests: s.rests,
+          },
+        )
+      }
+    }
+  }
+  // The name of the object's type has them, and each walk that makes the object comes to them in another order.
+  out.orderBy((x, y) => x.path + " " + x.name < y.path + " " + y.name)
+  return out
+}
+
 // Walks the function that `b` means, which nothing in its block calls, at `node`, its declaration, where every type
 // of its parameters is written: what is wrong in it is wrong, and no code calls it.
 export function walkAlone(w: Walk, b: Binding, node: i32) {
@@ -365,6 +424,7 @@ export function walkAlone(w: Walk, b: Binding, node: i32) {
   const outer = openBody(w.b)
   const more = passedTo(a.around).map((x) => captured(w, a, x, node).ty)
   closeBody(w.b, outer)
+  const shown = sinceFacts(w, a)
   const i = instanceOf(
     w.ts,
     w.run.all,
@@ -376,12 +436,14 @@ export function walkAlone(w: Walk, b: Binding, node: i32) {
     sig.result,
     -1,
     false,
+    shown,
   )
-  if i.at == NEW {
-    if i.asker == null { i.asker = w.i }
+  if i.at == NEW && i.asker == null { i.asker = w.i }
+  if i.at == NEW || i.taken {
     i.around = a.around
     i.reach = a.reach
     for name, t in w.i.types { i.types[name] = t }
+    w.run.placed[i.key] = true
   }
   noteAsk(w.run.all, w.i, "call", i.home.key, i.key, i)
   settle(w.run.solve, i, w.i, w.run.walk)
@@ -421,10 +483,10 @@ export function passedTo(around: Binding[]): Binding[] {
 }
 
 // Brings what a call gives instance `i` from around its function into its walk `w`. `first` is how many
-// parameters are its own.
-export function bringAround(w: Walk, i: Instance, first: i32) {
-  if i.around.length == 0 { return }
+// parameters are its own. Gives them all, also those that only a function called here reads.
+export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
   const own: Binding[] = []
+  if i.around.length == 0 { return own }
   const selves: { b: Binding, slot: i32 }[] = []
   let k = first
   for b in i.around {
@@ -492,9 +554,10 @@ export function bringAround(w: Walk, i: Instance, first: i32) {
   const brought: string[] = []
   for c in own {
     const isRead = read.includes(c.name)
-      || c.func != null && methods.includes(c.name)
+      || methods.includes(c.name) && holdsMethod(c)
     if !isRead || brought.includes(c.name) { continue }
     brought.push(c.name)
     bringIn(w, c)
   }
+  return own
 }

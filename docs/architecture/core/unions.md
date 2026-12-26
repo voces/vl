@@ -152,6 +152,10 @@ with no type of its own takes the type that the value was declared with, or that
 is within (`values.vl:asDeclared`, `unions.vl:atArm`), and a place that asks for the narrower type is refused with the
 copy to write (`words.vl:ofShown`).
 
+The value after `??` joins the one before it as the arms of an `if` do, so `xs ?? [1]` for a `boolean[]` is a
+`boolean[] | i32[]`. A lambda and a list of nothing but nulls there say too little to have a type of their own, and
+take the type before them (`exprs.vl:takesType`).
+
 `Value.room` says how many bits hold a whole number by what wrote it (`& 0xFF`, `>>> 24`, `% 200` of one of
 those, a choice of them). A cast to a type with that room converts and can't miss.
 
@@ -161,7 +165,6 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   the members of two declared unions that each have a `toString`: a value's type keeps the members and not the name.
 - Null goes to no nominal type whose own type has it, as `new (string | null)`.
 - A nominal type over several types, as `new (i32 | string)`, is told apart by no test.
-- A new list or record beside `??` takes the type of the way before it, also where it doesn't fit there.
 - A test between two function types is answered by the function's number where the value's type names each
   function (`looks.vl:numberedIn`), and refused where a written type names one and the union has no arm for each. One for a record that
   differs from the value's only in what its functions take is false, and refused where the program puts a record

@@ -90,7 +90,7 @@ tests showed. A part of a view is a view of the part, and one test more meets wh
 
 **What fits.** `deliver` says how a value gets to a place: as it is, converted to a wider number,
 member by member, built there from a literal, or refused with a reason. `guarded` marks a place
-that may not write a part whose type it widens ([T4.5](../../spec/records.md#t4-5)), and a function
+that may not write a part whose type it widens ([T4.5a](../../spec/records.md#t4-5a)), and a function
 is guarded where one of its arguments or its result is. A recursive pair of types asks its question
 again inside itself. `solve` starts every pair at the best answer and lowers it until nothing
 changes, in sweeps over the pairs met. There are finitely many pairs
@@ -267,7 +267,7 @@ and the start function fills them from one data segment before it runs any modul
 
 - The [walk](walk.md) takes one module, so `brokenBy` is asked of the whole program's logs at once.
 - `storedApart` refuses the shared records that today's emitter stores in two ways, which
-  [T4.5](../../spec/records.md#t4-5) allows.
+  [T4.5a](../../spec/records.md#t4-5a) allows.
 - The sets of arms a join of large recursive families meets are finite, but nothing bounds their
   number closely.
 - `twinsIn` finds the members of one union that are one type at run time, a nominal type beside its

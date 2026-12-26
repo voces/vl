@@ -5,7 +5,7 @@
 **Status:** partial
 
 **Invariant.** `==` and `!=` over two operand types are admitted by one relation, the overlap
-relation ([E3.1](../spec/expressions.md#e3-1)): two types overlap when some value belongs to both.
+relation ([E3.1a](../spec/expressions.md#e3-1a)): two types overlap when some value belongs to both.
 Two numbers overlap only at one primitive; two unions where some member pair does, `null` with
 `null` included; two lists where their elements do; two records of one field set where every field
 pair does. The emitter compares each admitted pair by the same relation over reps, so a pair that

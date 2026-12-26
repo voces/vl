@@ -44,7 +44,7 @@ argument out. When the argument is passed, it is a `T`.
 - Two function types are different types if a parameter is optional in one and required in the other.
 - In the type of a declared function or lambda, an optional `b?: T` appears as `b?: T | null`, a
   default `b: T = e` as `b?: T`, and a rest parameter `...xs: T[]` as `xs?: T[]`. See
-  [expressions.md §E11.3](expressions.md#e11-3).
+  [expressions.md §E11.3a](expressions.md#e11-3a).
 
 > Why: If names were part of the type, two lambdas that differ only in a parameter's name could not
 > be assigned to each other. `?` in a type adds no `null`, because the function that runs fills in
@@ -103,14 +103,14 @@ A function `f` fits a function type when all of these hold:
 - A parameter that is optional in the type is optional in `f`.
 - Any further parameter of `f` is one a call can leave out: optional, default or rest. A call
   through the type leaves it out, and `f` fills in its own default ([expressions.md
-  §E11.3](expressions.md#e11-3)).
+  §E11.3a](expressions.md#e11-3a)).
 
 A call then behaves as if a small wrapper converted the arguments and the result, but the value is
 still the same function ([T8.4](#t8-4)). A function sees later changes to the variables it captures,
 as `get` does above.
 
 **A union of function types.** A function used where such a union is expected takes one of its
-members ([types.md §T3.1](types.md#t3-1)).
+members ([types.md §T3.1a](types.md#t3-1a)).
 - If all its parameters are annotated, it takes the member of its own type. If there is none, it takes
   the one member it fits, and is refused if it fits several, except as described below for optional
   parameters.
@@ -1096,7 +1096,7 @@ print(double(3)) // refused: return: expected i32, got i32 | f64
 - **Writing through the value.** Assigning a field, an element or a map entry, or calling a method
   that writes, such as `push`, is refused, because `T` may be `readonly` or have narrower fields
   than `X`. A record that is still being built is not yet a value, so its fields can be assigned
-  ([statements.md §S2.3](statements.md#s2-3)).
+  ([statements.md §S2.3a](statements.md#s2-3a)).
 
 **Where no pattern is known.** If `T` has no union bound, nothing is known about it under `_`, or in an
 `else` where no test says what `T` fits. The same holds for the type name of a field walk outside a
@@ -1305,7 +1305,7 @@ print(names(p)) // prints ab
 | `f.name` | the field's name, as a string literal |
 | `f.index` | the field's position in the walk, as an `i32` literal |
 | `x.[f]` | reads the field from `x`, a value of type `T` |
-| `r.[f] = v` | sets the field of `r`, a `T` that is still being built ([statements.md §S2.3](statements.md#s2-3)); `v` must convert to `F` |
+| `r.[f] = v` | sets the field of `r`, a `T` that is still being built ([statements.md §S2.3a](statements.md#s2-3a)); `v` must convert to `F` |
 
 ```vl
 function total<T>(x: T): i32 {
@@ -1443,7 +1443,7 @@ print(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bou
 
 **Which bounds can be written.** The members cannot involve a type parameter, and cannot be bounds
 that ask for a method. The list is not a union type ([types.md §T3.1](types.md#t3-1)), so
-`<T: string | "a">` has two members, and [T3.1](types.md#t3-1) does not choose the member for a literal.
+`<T: string | "a">` has two members, and [T3.1a](types.md#t3-1a) does not choose the member for a literal.
 
 **Checking.** The function's body is checked once for each member, inside and outside its `match` or
 tests ([T9.11g](#t9-11g)). A call is checked against the bound. A generic function can pass its own
@@ -1610,11 +1610,11 @@ If the list holds several functions:
 - If a parameter's type is written in one function and not in another, the written type counts for
   both. A type parameter such as `<T>` counts as not written.
 - If their written parameter types differ, the list holds a union of function types. A new function
-  has to fit one member. If it fits several, [types.md §T3.1](types.md#t3-1) picks the one of its
+  has to fit one member. If it fits several, [types.md §T3.1a](types.md#t3-1a) picks the one of its
   own type; a function with a parameter type not written is refused.
 
 An empty list takes its type from the exporting module's own uses ([records.md
-§T6.1](records.md#t6-1)). If there are none, nothing can be added from outside until its type is
+§T6.1a](records.md#t6-1a)). If there are none, nothing can be added from outside until its type is
 written.
 
 A call through the list may then run a function its own module never saw. What such a call can change
