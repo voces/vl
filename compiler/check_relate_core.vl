@@ -1,3 +1,4 @@
+import { E, TDiag, errorTokens } from "./type_errors"
 import {
   litNullSkips,
   litWideAt,
@@ -173,7 +174,6 @@ import {
   arenaEditSlotAt,
   callHasTyArgs,
   callTyArgsOf,
-  declNameTokOf,
   dgLostName,
   fnNameIsLambda,
   hasNamedArgs,
@@ -678,7 +678,6 @@ import {
 import {
   RET_PENDING,
   T,
-  TDiag,
   TY_BOOL,
   TY_ERR,
   TY_F32,
@@ -2794,59 +2793,37 @@ export function tErrCoded(msg: string, at: i32, code: string) {
   return tErrCodedData(msg, at, code, "")
 }
 
-// `tErrCoded` plus the structured payload — the only raise that fills `tdata`. Anchoring: a node
-// whose own NAME is the subject spans that one token — a declaration's declared name, a member
-// access's property, the names `driver.vl`'s emit and module anchors already prefer. Every other
-// kind spans WHOLE, which is `tErrPushNodeSpan`'s arm.
+// `tErrCoded` plus the structured payload, the only raise that fills `tdata`. It covers what
+// `errorTokens` says of the node.
 export function tErrCodedData(
   msg: string,
   at: i32,
   code: string,
   data: string,
 ) {
-  if at >= 0 && at < P.nodes.length {
-    const n = nodeAt(at)
-    // A loop's binder and a parameter's name carry `declNameTok` too, and neither is its
-    // construct's subject — the diagnostics there are about the loop and the parameter.
-    if n is FuncDecl || n is TypeDecl || n is UnionDecl || n is LetDecl {
-      const nm = declNameTokOf(at)
-      if nm >= 0 && nm < tokStreamLen() {
-        return tErrPushTok(msg, at, nm, code, data)
-      }
-    } else if n is Member || n is OptMember {
-      const tk = nodeLastTok(at)
-      if tk >= 0 { return tErrPushTok(msg, at, tk, code, data) }
-    }
-  }
-  return tErrPushNodeSpan(msg, at, code, data)
-}
-
-// Raise `msg` over node `at`'s whole span: its first token through its last, across lines.
-// `nodeStartTok` resolves inside the node's own module, so the two bound one span; a last
-// token at or before the start is a one-token node. With no start token: the `nodeToks`
-// anchor, else positionless.
-function tErrPushNodeSpan(msg: string, at: i32, code: string, data: string) {
-  const first = nodeStartTok(at)
-  if first >= 0 {
-    let end = nodeLastTok(at)
-    if end < first { end = first }
-    return tErrPush(msg, at, tokLine(first), tokCol(first), end, code, data)
-  }
-  const last = nodeLastTok(at)
-  if last >= 0 { return tErrPushTok(msg, at, last, code, data) }
-  return tErrPush(msg, at, 0, 0, -1, code, data)
+  const on = errorTokens(at)
+  if on == null { return tErrPush(msg, at, 0, 0, -1, code, data) }
+  return tErrPush(
+    msg,
+    at,
+    tokLine(on.first),
+    tokCol(on.first),
+    on.last,
+    code,
+    data,
+  )
 }
 
 // Raises diagnostic `d`, already noted, again at node `at`'s whole span: its message, code and
 // data as they stand, with no note added; an exact repeat there is dropped.
 export function tErrReraise(d: TDiag, at: i32) {
-  for e in T.diags {
+  for e in E.diags {
     if e.tat == at && e.tmsg == d.tmsg { return 0 }
   }
   const first = nodeStartTok(at)
   let end = nodeLastTok(at)
   if end < first { end = first }
-  T.diags.push(
+  E.diags.push(
     {
       tmsg: d.tmsg,
       tat: at,
@@ -2908,12 +2885,12 @@ export function tErrPush(
   // error at the same position. Drop the repeat; the diagnostic count stays small, so the scan is
   // cheap.
   let di = 0
-  while di < T.diags.length {
-    const d = T.diags[di]
+  while di < E.diags.length {
+    const d = E.diags[di]
     if d.tat == at && d.tmsg == msg { return 0 }
     di = di + 1
   }
-  numLitNoteQueue(msg, at, T.diags.length)
+  numLitNoteQueue(msg, at, E.diags.length)
   if recAdProg.origDecl.length > 0 && !recAdRaising {
     if recAdWholeErr(at) || recAdMentions(at, 6) {
       msg = msg + recAdNoteFor(at)
@@ -2923,7 +2900,7 @@ export function tErrPush(
       recAdPass.looseAt.push(at)
     }
   }
-  T.diags.push(
+  E.diags.push(
     {
       tmsg: msg,
       tat: at,
@@ -9240,7 +9217,7 @@ export function setCallArgRefuse(ds: i32[], args: i32[], pts: i32[]) {
 // Raises the last walk's noted set-call argument and cross-module write refusals, where the check
 // refused nothing else: a program another refusal already stops is not refused twice for one call.
 export function setCallRefusalRaise() {
-  if T.diags.length > 0 { return 0 }
+  if E.diags.length > 0 { return 0 }
   let i = 0
   while i < setCallRefusalAt.length {
     tErr(setCallRefusalMsg[i], setCallRefusalAt[i])
@@ -9302,10 +9279,10 @@ function setMemberFixedFits(d: i32, wp: i32[]): boolean {
 // (a binding no call makes owes nothing); empty when the ask records a diagnostic.
 export function setMemberRetsQuiet(ms: i32[], ft: i32): i32[] {
   const q = quietRunOpen()
-  const d0 = T.diags.length
+  const d0 = E.diags.length
   const rs: i32[] = []
   for m in ms { rs.push(setMemberRetAt(m, ft)) }
-  const typed = T.diags.length == d0
+  const typed = E.diags.length == d0
   quietRunEnd(q)
   quietRunDrop(q, RB_ALL, "set-member-rets")
   return if typed { rs } else { [] }
@@ -9360,9 +9337,9 @@ export function memberRetQuiet(
   lam: boolean,
 ): i32 {
   const qr = quietRunOpen()
-  const d0 = T.diags.length
+  const d0 = E.diags.length
   const r = if lam { holeLamRetAt(m, ft, names, tys) } else { setMemberRetAt(m, ft) }
-  const typed = T.diags.length == d0
+  const typed = E.diags.length == d0
   quietRunEnd(qr)
   quietRunDrop(qr, RB_ALL, "arrow-compose")
   return if typed { r } else { 0 - 1 }
