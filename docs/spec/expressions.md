@@ -7,6 +7,7 @@ Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 ## <a id="e1"></a>E1. Precedence and grouping
 
 <a id="e1-1"></a>**E1.1** Binary operators bind as follows, loosest first. Every level is left-associative.
+Casts ([E1.3](#e1-3)) and type tests ([E1.4](#e1-4)) bind tighter than all of them.
 
 ```text
 ??  ||   <   &&   <   ==  !=   <   <  <=  >  >=   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  %
@@ -27,9 +28,9 @@ print(6 & 3 == 2) // prints true
 > Why: Each operator then takes what the operators that bind tighter produce: `6 & (3 == 2)` has no
 > meaning.
 
-<a id="e1-2"></a>**E1.2** `??` and `||` share a level. Where an operand of `??` is itself a comparison or an `&&`
-or `||` expression, or where `??` is an operand of one, the inner expression needs parentheses. Without
-them the program is refused.
+<a id="e1-2"></a>**E1.2** `??` and `||` share a level. Where an operand of `??` is itself a comparison, a type
+test ([E1.4](#e1-4)) or an `&&` or `||` expression, or where `??` is an operand of one, the inner
+expression needs parentheses. Without them the program is refused.
 
 ```vl
 const x: i32 | null = null
